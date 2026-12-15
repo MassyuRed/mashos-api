@@ -651,10 +651,10 @@ def saved_original_literal_piece(source: PieceSourceSnapshot):
     text = source.original_text.strip()
     if '\n' in text:
         if text.count('\n') == 2 and '\n\n' in text and text.endswith('。'):
-            from piece_v2_linked_diary import saved_wish_and_first_outcome
-            prefix = saved_wish_and_first_outcome(source)
-            if prefix is not None:
-                return prefix
+            from piece_v2_linked_diary import saved_wish_and_matching_outcome
+            pair = saved_wish_and_matching_outcome(source)
+            if pair is not None:
+                return pair
         return _saved_complete_diary(source, text)
     word = text[:-1] if text.endswith('。') else text
     from piece_v2_expression import _REFERENCE
@@ -1865,7 +1865,8 @@ _DIARY_THOUGHT_END = re.compile(r'、?' + _PLAN_THOUGHT + r'\Z')
 _DIARY_SINCE_THEN = re.compile(
     rf'(?:あれ|あの(?:時|とき|日|頃|ころ))から、?(?:{_DIARY_SELF}は、?)?'
     rf'(?:少しずつ|ちょっとずつ|一歩ずつ|ゆっくり|前より(?:も)?|以前より(?:も)?)、?'
-    rf'(?:前に|一人で|ひとりで|自分で)?{_DIARY_CAPABILITY}(?:て(?:い?る|い?ない|きた)|るようになった)')
+    rf'(?:前に|一人で|ひとりで|自分で)?(?:{_DIARY_CAPABILITY}(?:て(?:い?る|い?ない|きた)|るようになった)|'
+    r'落ち着いて(?:い?る|い?ない|きた))')
 
 
 def _since_then_impression(words):
@@ -1919,7 +1920,7 @@ _DIARY_ABANDON_INTENT = re.compile(
 # In particular neither a plan nor a potential is evidence of completion.
 _DIARY_UNSPOKEN_STATE = re.compile(
     rf'{_DIARY_TOPIC}(?:うまく|上手く|ちゃんと|素直に|はっきりと?)?'
-    r'(?:言え|伝えられ|話せ|表現でき|笑え|言葉にでき)なかった(?:けど|けれども?|のに)、?'
+    r'(?P<attempt>言え|伝えられ|話せ|表現でき|笑え|言葉にでき)なかった(?:けど|けれども?|のに)、?'
     rf'(?:本当は|ほんとうは|実は|心の中では)?、?{_SHORT_MEMO_STATE_PREDICATE}')
 _DIARY_ELAPSED_INTENT = re.compile(
     rf'{_DIARY_CLAUSE_START.pattern}(?:{_DIARY_BARE_VERB}(?:つもり|予定)だった|{_DIARY_VOLITION}と思ってい?た)'
@@ -2258,7 +2259,7 @@ def _diary_predicate(sentence, *, standalone=False, previous='', adjacent=''):
 # a quote ending in と nor proof that today's action caused the feeling.
 _DIARY_OCCASION = re.compile(
     r'(?:(?:家|自宅|うち|部屋)に)?帰(?:る|って[く来]る)|'
-    r'(?:朝|夜|夕方|一人|ひとり)になる|(?:朝)?起きる|布団に入る|外に出る|'
+    r'(?:朝|夜|夕方|一人|ひとり)になる|(?:一人|ひとり)でいる|(?:朝)?起きる|布団に入る|外に出る|'
     r'(?:仕事|学校|練習|授業|一日)が終わる|(?:散歩|運動|深呼吸|読書|料理|勉強)する|'
     r'(?:好きな|お気に入りの)?(?:(?:音楽|曲|雨の音|波の音)を[聴聞]く|'
     r'本を読む|(?:空|星|海|夕日)を(?:見る|見上げる))')
@@ -2269,6 +2270,9 @@ _DIARY_RECURRING_STATE = re.compile(
 
 
 def _recurring_diary_thought(line):
+    # The と in こと belongs to the topic, not the conditional.
+    if match := re.fullmatch(r'(?:明日|明後日|来週|来月|将来)のことを考えると、?(.+)', line):
+        return bool(_DIARY_RECURRING_STATE.fullmatch(match[1]))
     occasion, link, reaction = line.partition('と')
     return bool(link and _DIARY_OCCASION.fullmatch(occasion)
                 and _DIARY_RECURRING_STATE.fullmatch(reaction.removeprefix('、')))
@@ -2366,10 +2370,21 @@ _DIARY_WISH_START = re.compile(
 def _diary_wish_in_sequence(line):
     # Do not infer a speaker from a たい ending after an arbitrary name.
     words = _soft_wish_base(line) or line
+    if re.fullmatch(rf'{_SHORT_MEMO_THOUGHT_TOPIC}(?:{_DIARY_REACTION_BASE})し(?:たい|たくない)', words):
+        return True
     predicate = words[_DIARY_WISH_START.match(words).end():]
     return bool(predicate.endswith(('たい', 'たくない'))
                 and (predicate == '元気になりたい'
                      or _DIARY_INFLECTION.fullmatch(predicate.removeprefix('元気に'))))
+
+
+# A date can remain unnamed in a verbatim comparison. Each state must
+# have its own complete predicate, without supplying an event or cause.
+_DIARY_TIME_STATE = re.compile(
+    rf'(?:{_DIARY_WHEN}(?:[はも]、?|、)|今でも、?)(?:(?:{_DIARY_SELF}は|毎日が)、?)?'
+    rf'(?:{_SHORT_MEMO_STATE_PREDICATE}|{_SHORT_MEMO_DEGREE}(?:'
+    rf'(?:緊張|{_DIARY_REACTION_BASE})してい?[るた]|'
+    r'(?:よく|なかなか|あまり)?眠れ(?:なかった|るようになった)))')
 
 
 def _diary_time_sequence(lines):
@@ -2391,12 +2406,22 @@ def _diary_time_sequence(lines):
         if not _diary_voice_allowed(clause):
             return False
         if _REFERENCE.search(clause):
-            if not (_DIARY_UNSPOKEN_STATE.fullmatch(clause) or _since_then_impression(clause)):
+            if not (_DIARY_UNSPOKEN_STATE.fullmatch(clause) or _since_then_impression(clause)
+                    or _DIARY_TIME_STATE.fullmatch(clause)):
                 return False
             timed = True
+        elif index and re.fullmatch(
+                r'(?:今|今度|次)なら、?(?:うまく|素直に|ちゃんと)?'
+                r'(?:話せ|伝えられ|言え|表現でき)るかもしれ(?:ない|ません)', clause):
+            # Leave the possible conversation hypothetical, next to the
+            # writer's own account of what was previously left unsaid.
+            previous = _DIARY_UNSPOKEN_STATE.fullmatch(lines[index - 1])
+            if not previous or previous['attempt'] == '笑え':
+                return False
         elif not (_DIARY_OWN_STATE.fullmatch(clause) or _SHORT_MEMO_INTENTION.fullmatch(clause)
                   or _diary_wish_in_sequence(clause)
-                  or re.fullmatch(r'今でも、?' + _SHORT_MEMO_STATE_PREDICATE, clause)):
+                  or _DIARY_TIME_STATE.fullmatch(clause)
+                  or re.fullmatch(r'(?:明日|明後日|来週|来月)が' + _SHORT_MEMO_STATE_PREDICATE, clause)):
             return False
     return timed
 
@@ -2431,7 +2456,8 @@ def _diary_thoughts_together(lines, *, separate_action=False):
                 rf'(?:明日|来週|次)(?:は|も)、?(?:きっと|たぶん|多分){_REASSURANCE}', line):
             continue
         link = _DIARY_CONNECTOR.match(line)
-        if (link and i and _DIARY_OWN_STATE.fullmatch(lines[i - 1])
+        if (link and i and (_DIARY_OWN_STATE.fullmatch(lines[i - 1])
+                            or (not separate_action and _recurring_diary_thought(lines[i - 1])))
                 and _DIARY_OWN_STATE.fullmatch(line[link.end():])):
             continue
         if _verbatim_diary(line, entire_memo=True):

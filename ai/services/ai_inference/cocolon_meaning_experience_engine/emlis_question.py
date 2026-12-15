@@ -2443,11 +2443,19 @@ _SCENE_NOUN = (r'(?:(?:初めての|新しい|今の|次の|[一-鿿々ァ-ヺ�
                r'(?:[一-鿿々ァ-ヺー]{2,18}|打ち合わせ|引っ越し|人前)')
 _SCENE_START = r'(?:(?:今日|明日|明後日|週末|来週|来月|来年|今度)(?:から|に)?[、，,]?)?'
 _SCENE_DEGREE = r'(?P<degree>少し|ちょっと|すごく|とても|かなり)?'
-_DATED_OCCASION = re.compile(
-    r'(?:今日|明日|明後日|週末|来週|来月|今度)の(?:面接|試験|発表|プレゼン|会議|授業|実習|試合|本番|打ち合わせ|説明会)')
+_OCCASION_DAY = r'(?:今日|明日|明後日|週末|来週|来月|来年|今度)'
+_OCCASION_NAME = (r'(?:初めての|学校の|会社の|職場の|大学の)?'
+                  r'(?:面接|試験|発表会?|プレゼン|会議|授業|実習|試合|本番|打ち合わせ|説明会|講習会|研修|面談|大会)')
+_DATED_OCCASION = re.compile(rf'{_OCCASION_DAY}の{_OCCASION_NAME}')
+# A date and an event do not identify the speaker, performer or attendee.
+# Keep this separate from an explicit first-person action.
+_EVENT_ON_DATE = re.compile(
+    rf'(?P<day>{_OCCASION_DAY})(?:[のはに])?[、，,]?(?P<event>{_OCCASION_NAME})'
+    r'(?:が(?:ある|あります)|です|だ)?')
+
 _TOPIC_FEELING = re.compile(
     _DECISION_SELF + rf'(?P<topic>(?:今日|明日|明後日|週末|来週|来月|来年|今度)の{_SCENE_NOUN})'
-    r'(?:が|のことを考えると)[、，,]?' + _SCENE_DEGREE +
+    r'(?:が|(?:のこと)?を考えると)[、，,]?' + _SCENE_DEGREE +
     r'(?P<feeling>(?:怖い|こわい)(?:です)?|緊張(?:する|します|しています|している))')
 # A dated activity and a feeling can be given separately. Keep a complete
 # verb with its object so that a wish or a conditional never becomes a plan.
@@ -2458,7 +2466,7 @@ _SCENE_FUTURE = re.compile(
     rf'(?:{_SCENE_NOUN}が始ま(?:る|ります)|{_SCENE_NOUN}で働(?:く|きます)|'
     rf'(?:{_SCENE_NOUN}で)?(?:急に|突然|急きょ|急遽)?[一-鿿々ァ-ヺー]{{2,12}}することにな(?:った|りました)|'
     rf'{_DAY_ACTIVITY}(?:に(?:行く|行きます|通う|通います|会う|会います)|を(?:受ける|受けます|始める|始めます))|'
-    r'(?:出張|発表|参加|登壇|出演|転職|異動)(?:する|します))')
+    r'(?:出張|発表|参加|登壇|出演|転職|異動)(?:する|します)|発表を(?:する|します))')
 _SCENE_EVENT = re.compile(
     _DECISION_SELF + _REQUEST_DATE + rf'(?:初めて)?(?:{_SCENE_NOUN}で)?'
     rf'(?:(?:{_SCENE_NOUN}を)?(?:発表|説明|報告|挨拶|演奏|自己紹介|発言|登壇|出演|参加)(?:した|しました)|'
@@ -2468,7 +2476,7 @@ _SCENE_EVENT = re.compile(
     rf'{_ADDRESSEE}(?:に|から)(?:(?:ほめ|褒め)られ|「[^「」『』。！？!?]{{1,24}}」と言われ)(?:た|ました))')
 _SCENE_AFFECT = re.compile(
     r'(?P<vague>なんとなく|何となく|なぜか|なんだか)?[、，,]?' + _SCENE_DEGREE +
-    r'(?P<feeling>(?:不安|心配)(?:だ|です)?|緊張(?:した|しました|しています|している|する)|'
+    r'(?P<feeling>(?:不安|心配)(?:だ|です)?|(?:怖い|こわい)(?:です)?|緊張(?:した|しました|してい?ます|してい?る|する|します)?|'
     r'(?:素直に)?喜べなかった|(?:寂し|悲し|さびし)かった(?:です)?)')
 _WEIGHING_REPLY = re.compile(
     r'(?P<early>まだ)?(?P<option>引き受ける|引き受けよう|断る|断ろう|行く|行こう|参加する|参加しよう|返事をする|返信する)'
@@ -2506,10 +2514,10 @@ class OpenExperience(NamedTuple):
 # should come first are separate answers, never a completed decision.
 _SCHEDULE_PLAN = r'(?:先約|(?:別の|前からの|ほかの|他の|家族との|友達との|友人との|仕事の)?(?:予定|約束))'
 _SCHEDULE_ANSWERS = (
-    re.compile(rf'(?P<plan>{_SCHEDULE_PLAN})が(?:ある(?:から(?:です)?)?|あります(?:から)?)'),
-    re.compile(r'(?P<check>(?:先約|予定|約束|日程|時間)(?:を変更できる|を変えられる|をずらせる|が重なる|が重ならない|がかぶる)か)'
+    re.compile(rf'(?P<plan>{_SCHEDULE_PLAN})が(?:(?:ある|入ってい?る)(?:から(?:です)?|ので(?:す)?)?|(?:あります|入ってい?ます)(?:から)?)'),
+    re.compile(r'(?P<check>(?:先約|予定|約束|日程|時間)(?:を変更できる|を変えられる|をずらせる|が重なる|が重ならない|がかぶる|がかぶらない)か)'
                r'(?:どうか)?(?:を)?(?:確認したい|確かめたい)(?:です)?'),
-    re.compile(r'(?P<value>(?:先約|先にした約束|前からの約束|相手との約束|自分の予定)(?:を守る|を優先する|を大切にする)こと)'
+    re.compile(r'(?P<value>(?:先約|先にした約束|前からの約束|相手との約束|自分の予定|家族との約束|友人との約束|友達との約束)(?:を守る|を優先する|を大切にする)こと)'
                r'(?:です|を大切にしています)?'),
 )
 
@@ -2530,7 +2538,7 @@ def schedule_prompt(scene, answers):
     return None
 
 
-def open_experience(memo, action):
+def open_experience(memo, action, *, anxiety_degree=''):
     """Return a bounded question and a noncausal observation of the same evidence."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
@@ -2590,17 +2598,38 @@ def open_experience(memo, action):
         # Do not ask a follow-up that presupposes a reply in this case.
         return OpenExperience(f'{context}のですね。どんなことが気になっていますか？',
                               f'{context}のですね。', event, considering, not about_reply)
+    dated = _EVENT_ON_DATE.fullmatch(memo)
+    if dated and re.fullmatch(r'自信が(?:ない(?:です)?|ありません)', action):
+        topic = f"{dated['day']}の{dated['event']}"
+        return OpenExperience(f'{topic}について、どんなところに自信が持てずにいますか？',
+                              f'{topic}のことで、自信が持てずにいるのですね。', topic, '自信がない')
     mood = _SCENE_AFFECT.fullmatch(action)
     if not mood or re.search(r'誰|何|仮定|伝聞|想像|予定変更|例えば', memo):
         return None
-    # The topic alone doesn't identify who will speak or participate.
-    if _DATED_OCCASION.fullmatch(memo) and not mood['vague']:
-        state = mood['feeling'].removesuffix('です').removesuffix('だ')
+    state = mood['feeling'].removesuffix('です').removesuffix('だ')
+    state = {'緊張しています': '緊張している', '緊張してる': '緊張している', '緊張してます': '緊張している',
+             '緊張します': '緊張する', '緊張': '緊張している'}.get(state, state)
+    afraid = state in ('怖い', 'こわい')
+    # A single selected anxiety level applies to an unqualified expression
+    # of anxiety. It cannot grade confidence, nerves or someone else's state.
+    degree = mood['degree'] or (anxiety_degree if state == '不安' and not mood['vague'] else '')
+    if dated and not mood['vague']:
+        topic = f"{dated['day']}の{dated['event']}"
+        reaction = degree + state
         if state in ('不安', '心配'):
-            reaction = (mood['degree'] or '') + state
-            return OpenExperience(f'{memo}について、どんなことが{state}ですか？',
-                                  f'{memo}のことが{reaction}なのですね。', memo, reaction)
-    if not (_SCENE_EVENT.fullmatch(memo) or _SCENE_FUTURE.fullmatch(memo)):
+            ask = f'どんなことが{state}ですか？'
+            thought = f'{topic}のことが{reaction}なのですね。'
+        elif afraid:
+            ask = 'どんなことに怖さを感じますか？'
+            thought = f'{topic}が{reaction}のですね。'
+        elif state in ('緊張している', '緊張する'):
+            ask = 'どんなことに緊張していますか？' if state == '緊張している' else 'どんなことに緊張しますか？'
+            thought = f'{topic}のことで、{reaction}のですね。'
+        else:
+            return None
+        return OpenExperience(f'{topic}について、{ask}', thought, topic, reaction)
+    future = _SCENE_FUTURE.fullmatch(memo)
+    if not (future or _SCENE_EVENT.fullmatch(memo)) or (afraid and not future):
         return None
     event = memo
     for polite, plain in (('しました', 'した'), ('歌いました', '歌った'), ('働きます', '働く'),
@@ -2610,17 +2639,18 @@ def open_experience(memo, action):
         if memo.endswith(polite):
             event = memo.removesuffix(polite) + plain
             break
-    feeling = mood['feeling'].replace('しました', 'した').replace('しています', 'している').removesuffix('です')
-    qualifier = (mood['vague'] or '') + (mood['degree'] or '')
-    if feeling.removesuffix('だ') in ('不安', '心配'):
-        feeling = feeling.removesuffix('だ')
+    feeling = state.replace('しました', 'した')
+    qualifier = (mood['vague'] or '') + degree
+    if feeling in ('不安', '心配'):
         ask = f'どんなことが{feeling}ですか？'
         feeling += 'な'
     else:
         ask = f'{feeling}のはどんなときでしたか？' if feeling.endswith('た') else f'{feeling}のはどんなときですか？'
     if mood['vague']:
         ask = f'「{action}」とのことですが、何か心当たりはありますか？'
-    elif feeling in ('緊張している', '緊張する') and _SCENE_FUTURE.fullmatch(memo):
+    elif afraid:
+        ask = f'{event}とのことですが、どんなことに怖さを感じますか？'
+    elif feeling in ('緊張している', '緊張する') and future:
         ask = f'{event}とのことですが、どんなことに緊張していますか？'
     elif '喜べなかった' in feeling:
         ask = f'{event}とのことですが、{feeling}のはどうしてですか？'

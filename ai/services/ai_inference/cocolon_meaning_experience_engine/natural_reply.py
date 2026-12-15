@@ -4399,7 +4399,7 @@ def _receive_open_setting(original, visible, *, before_question):
         if thought:
             event = memo.replace('ました', 'た')
             return f'{event}とき、黙っていたのですね。{thought}も、Emlisに伝わりました。'
-    experience = open_experience(memo, action)
+    experience = open_experience(memo, action, anxiety_degree=_selected_emotion_degree(original, '不安'))
     if experience and not before_question:
         return experience.observation
     received = _receive_action_reaction(original, visible, before_question=before_question)
@@ -9153,8 +9153,12 @@ def _open_experience_response(scene, answer):
                 if scene.feeling.endswith(detail[2]):
                     return f'{scene.subject}で、{detail[1]}、{scene.feeling}なのですね。'
                 return f'{scene.observation}{detail[1]}、{detail[2]}なのですね。'
-        if scene.feeling.endswith(('こわい', '怖い')):
-            return f'{scene.subject}のことで、{detail[1]}、{detail[2]}なのですね。'
+        if scene.feeling.endswith(('こわい', '怖い', '自信がない')):
+            return f'{scene.observation}{detail[1]}、{detail[2]}なのですね。'
+        if scene.feeling.endswith(('不安な', '心配な')):
+            if scene.feeling.endswith(detail[2] + 'な'):
+                return f'{scene.subject}のですね。{detail[1]}、{scene.feeling}のですね。'
+            return f'{scene.observation}{detail[1]}、{detail[2]}なのですね。'
         if scene.feeling.endswith(('緊張する', '緊張している')):
             return f'{scene.observation}{detail[1]}、{detail[2]}なのですね。'
         return f'{scene.subject}のですね。{detail[1]}、{detail[2]}なのですね。'
@@ -9162,7 +9166,10 @@ def _open_experience_response(scene, answer):
     if feeling.endswith(('緊張する', '緊張している')) and words.endswith(('たくないからです', 'たくないから')):
         why = words.removesuffix('です').removesuffix('から')
         if not re.search(r'は|が|と聞|と言|もし|仮に|なら|たら', why):
-            return f'{scene.subject}のことを考えると{feeling}のは、{why}からなのですね。'
+            from .emlis_question import _SCENE_EVENT, _SCENE_FUTURE
+            if _SCENE_FUTURE.fullmatch(scene.subject) or _SCENE_EVENT.fullmatch(scene.subject):
+                return f'{scene.subject}ことを考えると{feeling}のは、{why}からなのですね。'
+            return f'{scene.subject}のことで{feeling}のは、{why}からなのですね。'
     if feeling.endswith('た'):
         when = re.fullmatch(r'([^、，,]{2,42}(?:とき|時|瞬間))(?:です|でした)?', words)
         if when:
@@ -9435,7 +9442,7 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
         memo = (original.get('memo') or '').strip()
         action = (original.get('memo_action') or '').strip()
         from .emlis_question import open_experience
-        experience = open_experience(memo, action)
+        experience = open_experience(memo, action, anxiety_degree=_selected_emotion_degree(original, '不安'))
         if experience and experience.prompt == question.prompt_private:
             return _open_experience_response(experience, answer)
         pending = pending_invitation(memo, action)

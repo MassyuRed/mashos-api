@@ -1,4 +1,4 @@
-"""Keep a matching first event directly from the original, without sending a partial field."""
+"""Keep only the matching event directly from the original, without sending a partial field."""
 import pytest
 
 from piece_v2_contract import canonical_json_bytes
@@ -13,19 +13,29 @@ def _record(memo, action, stamp):
                 category=["生活"], emotions=["平穏"], emotion_details=[dict(type="平穏", strength="medium")])
 
 
-@pytest.mark.parametrize("tier,memo,event,later", [
-    ("free", "本を読みたい。", "夕食の後に本を読んだ。", "部屋を掃除した。"),
-    ("plus", "手紙を書きたかった。", "結局、手紙を書けなかった。", "写真を撮った。"),
-    ("premium", "映画を見たい。", "夜に映画を見た。", "朝から仕事をした。"),
+@pytest.mark.parametrize("tier,memo,earlier,event,later", [
+    ("free", "本を読みたい。", "", "夕食の後に本を読んだ。", "部屋を掃除した。"),
+    ("plus", "手紙を書きたかった。", "", "結局、手紙を書けなかった。", "写真を撮った。"),
+    ("premium", "映画を見たい。", "", "夜に映画を見た。", "朝から仕事をした。"),
+    ("free", "本を読みたい。", "部屋を掃除した。", "本を読んだ。", ""),
+    ("plus", "手紙を書きたかった。", "写真を撮った。", "結局、手紙を書けなかった。", ""),
+    ("premium", "映画を見たい。", "朝から仕事をした。", "夜に映画を見た。", ""),
+    ("plus", "今日は少し疲れた。寝る前に本を読みたかった。", "部屋を掃除した。", "本を読んだ。", "写真を撮った。"),
+    ("free", "写真を撮りたい。", "朝から仕事をした。部屋を掃除した。", "夜に写真を撮った。", ""),
+    ("free", "今日は早く帰りたい。", "", "残業した。帰れなかった。", ""),
+    ("plus", "早く寝たかった。", "部屋を掃除した。", "結局、早く寝られなかった。", ""),
+    ("premium", "一人で歩きたい。", "部屋を掃除した。", "駅まで歩いた。", ""),
+    ("plus", "今日は早く帰りたかった。", "", "朝から仕事をした。でも、早く帰れなかった。", ""),
 ])
-def test_exact_original_prefix_survives_independent_review(saved_piece_db, monkeypatch, tier, memo, event, later):
+def test_exact_original_event_survives_independent_review(
+        saved_piece_db, monkeypatch, tier, memo, earlier, event, later):
     stamp = saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")["rows"][0]["stamp"]
-    state = _prepare_saved_request(saved_piece_db, monkeypatch, _record(memo, event + later, stamp),
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, _record(memo, earlier + event + later, stamp),
                                    tier=tier, receive_questions=False)
     result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
     assert result["detail"]["content_payload"]["body_blocks"] == [memo, event]
     assert result["detail"]["piece_text"] == result["preview"]["piece_text"] == memo + "\n\n" + event
-    assert result["original"]["memo_action"] == event + later
+    assert result["original"]["memo_action"] == earlier + event + later
     assert result["source_unchanged"] and result["emlis_unchanged"] and result["quota_consumptions"] == 1
 
 
@@ -35,11 +45,66 @@ def test_exact_original_prefix_survives_independent_review(saved_piece_db, monke
     "本を読んだ。たぶん。", "本を読んだ。今日も本を買った。", "本を読んだ。小説を読んだ。",
     "本を読んだ。部屋を掃除しなかった。", "本を読んだ。部屋を掃除した。訂正。", "本を読んだ。公開しないで。",
     "先生が本を読んだ。部屋を掃除した。", "本を読んだ。母が部屋を掃除した。", "本を読んだ。それを片付けた。",
-    "手紙を読んだ。部屋を掃除した。", "部屋を掃除した。本を読んだ。", "本を読んだ。部屋を掃除した",
+    "手紙を読んだ。部屋を掃除した。", "本を読んだ。部屋を掃除した",
+    "部屋を掃除しなかった。本を読んだ。", "部屋を掃除した。それでも、本を読んだ。",
+    "部屋を掃除した。そのまま本を読んだ。", "部屋を掃除した。でも、本を読んだ。",
+    "部屋を掃除した。本を読まなかった。本を読んだ。", "部屋を掃除した。本を読んだ。訂正。",
+    "部屋を掃除した。本を読んだ。実は読んでいない。", "部屋を掃除した。本を読んだ。たぶん。",
+    "部屋を掃除した。母が本を読んだ。", "部屋を掃除した。手紙を読んだ。",
+    "本を買った。本を読んだ。", "小説を読んだ。本を読んだ。", "写真を撮ったので、本を読んだ。",
+    "明日は部屋を掃除する。本を読んだ。", "公開しないで。本を読んだ。",
 ])
-def test_uncertain_or_linked_remainder_never_authorizes_a_literal_prefix(action):
+def test_uncertain_or_linked_events_never_authorize_an_excerpt(action):
     memo = "本を読みたい。"
     raw = canonical_json_bytes(_record(memo, action, "2026-12-15T00:00:00Z"))
     source = PieceSourceSnapshot("owner", "diary-outcome", "emlis.current_input_bundle.v1",
                                   memo + "\n\n" + action, saved_original_json=raw)
     assert saved_original_literal_piece(source) is None
+
+
+@pytest.mark.parametrize("memo,action", [
+    ("早く帰りたい。", "母が残業した。帰れなかった。"),
+    ("早く帰りたい。", "残業した。帰れなかった。やっぱり帰れた。"),
+    ("早く寝たい。", "残業した。帰れなかった。"),
+    ("早く帰りたい。", "残業した。帰れなかったら困る。"),
+    ("読みたい。", "部屋を掃除した。読んだ。"),
+    ("一人で歩きたい。", "駅まで歩いた。夜に歩いた。"),
+    ("お茶を飲みたい。", "写真を撮った。けれど、お茶を飲めなかった。"),
+])
+def test_no_guessed_result_or_detached_qualification(memo, action):
+    raw = canonical_json_bytes(_record(memo, action, "2026-12-15T00:00:00Z"))
+    source = PieceSourceSnapshot("owner", "diary-outcome", "emlis.current_input_bundle.v1",
+                                 memo + "\n\n" + action, saved_original_json=raw)
+    assert saved_original_literal_piece(source) is None
+
+
+@pytest.mark.parametrize("tier,memo", [
+    ("free", "あの時は本当に嬉しかった。今でも嬉しい。"),
+    ("plus", "あの時は寂しかった。今も少し寂しい。"),
+    ("premium", "あの時は怖かった。今は少し安心している。"),
+    ("plus", "あの時は緊張していた。今はほっとしている。"),
+    ("premium", "明日のことを考えると少し不安。でも、ちょっと楽しみ。"),
+    ("free", "あの頃はうまく言えなかったけど、本当は寂しかった。今なら話せるかもしれない。"),
+    ("plus", "あの日は不安だった。あれから少しずつ落ち着いてきた気がする。"),
+    ("premium", "一人でいるとほっとする。今日はゆっくりしたい。"),
+])
+def test_time_is_not_an_unresolved_object(saved_piece_db, monkeypatch, tier, memo):
+    from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize("memo,draft", [
+    ("あの時は寂しかった。今も少し寂しい。", "あの時は寂しかった。今は寂しくない。"),
+    ("あの時は本当に嬉しかった。今でも嬉しい。", "今でも嬉しい。"),
+    ("あの時は母が寂しかった。今も少し寂しい。", None),
+    ("あの頃は言えなかったけど、本当は寂しかった。今なら話せるかもしれない。", "今なら話せる。"),
+    ("あの時は嬉しかった。今なら話せるかもしれない。", None),
+    ("あの時はそれを見た。今はほっとしている。", None),
+])
+def test_retention_cannot_reassign_change_or_omit_a_state(saved_piece_db, monkeypatch, memo, draft):
+    from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, "", [draft or memo], False,
+                               receive_questions=False)

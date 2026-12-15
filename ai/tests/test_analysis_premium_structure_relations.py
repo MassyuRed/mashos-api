@@ -931,9 +931,23 @@ def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, 
      '私は写真講座を受講した。時間に余裕があったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は写真講座を受講した／時間に余裕がなかった → 私は写真講座を受講しなかった'),
+    ('これからのこと', 'learning_goal', '学ぶ項目はいくつまでなら一度に取りかかれますか？',
+     '一度にいくつまでなら、無理なく学び始められそうですか？', '資格試験を受験した',
+     '受験したのは、どんな理由からですか？',
+     '先月、時間に余裕がなかったので、私は資格試験を受験しなかった。',
+     '私は資格試験を受験した。時間に余裕があったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は資格試験を受験した／時間に余裕がなかった → 私は資格試験を受験しなかった'),
+    ('これからのこと', 'learning_goal', '学ぶ項目はいくつまでなら一度に取りかかれますか？',
+     '一度にいくつまでなら、無理なく学び始められそうですか？', '休みを申請した',
+     '申請したのは、どんな理由からですか？',
+     '先月、時間に余裕がなかったので、私は休みを申請しなかった。',
+     '私は休みを申請した。時間に余裕があったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は休みを申請した／時間に余裕がなかった → 私は休みを申請しなかった'),
 ], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates', 'past_introductions',
         'wanted_swap', 'class_participation', 'book_group_registration', 'concert_application',
-        'class_booking', 'course_taken'])
+        'class_booking', 'course_taken', 'exam_taken', 'leave_request'])
 def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         saved_map_source, monkeypatch, theme, scene, prior, theme_body, quote, record_body, first, second, factor, label):
     from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run
@@ -997,6 +1011,7 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
     text = artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text']
     actions = {
         '読書会に申し込んだ': '読書会に申し込む', '発表会に応募できなかった': '発表会に応募する',
+        '資格試験を受験した': '資格試験を受験する', '休みを申請した': '休みを申請する',
         '水泳教室を予約した': '水泳教室を予約する', '写真講座を受講した': '写真講座を受講する',
     }
     if event := actions.get(quote):
@@ -1055,6 +1070,26 @@ def test_booking_does_not_prove_attendance_or_the_reverse(other):
     _as_answer(snapshot['members'][0], first, '新しいことを学ぶとき、何を大切にしますか？')
     row = snapshot['members'][1]
     _as_answer(row, second, '「写真講座を予約した」と書いていましたが、予約したのは、どんな理由からですか？')
+    row['deep_insight'].update(lane='records', theme=None)
+    snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
+    snapshot['members'][3]['original'].update(memo='窓辺の花に水をやった。', memo_action='')
+    artifact, _, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert not graph['overview']['primary_structures'] and not graph['edges']
+
+
+@pytest.mark.parametrize('other', [
+    '私は資格試験を受験できなかった。', '私は資格試験に申し込まなかった。',
+    '私は資格試験に合格しなかった。', '私は資格試験を受験しないつもりだった。',
+    '妹は資格試験を受験しなかった。', '私は入学試験を受験しなかった。',
+])
+def test_exam_outcome_or_intent_does_not_prove_the_choice_to_take_it(other):
+    snapshot = source_snapshot(4, tier='premium')
+    first = '先月、時間に余裕があったので、私は資格試験を受験した。'
+    second = f'この前、{other}時間に余裕がなかったからです。'
+    _as_answer(snapshot['members'][0], first, '新しいことを学ぶとき、何を大切にしますか？')
+    row = snapshot['members'][1]
+    _as_answer(row, second, '「資格試験を受験した」と書いていましたが、受験したのは、どんな理由からですか？')
     row['deep_insight'].update(lane='records', theme=None)
     snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
     snapshot['members'][3]['original'].update(memo='窓辺の花に水をやった。', memo_action='')

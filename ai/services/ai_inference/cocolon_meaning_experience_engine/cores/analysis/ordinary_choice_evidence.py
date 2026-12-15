@@ -947,6 +947,7 @@ class _RequestReply:
     modifier: str
     prior: str = ''
     considered: str = ''
+    earlier: str = ''
 
 
 # A book, a route or a task can be the object of a feeling. Do not
@@ -1061,6 +1062,18 @@ def _reply_contrast(text, *, invitation):
     return clauses
 
 
+# A completed first reply is neither a wish nor a reason. Keep a
+# subsequent change of plans separate, and only connect it to the last
+# reply when the writer supplies the causal link.
+_CHANGED_PLANS = re.compile(
+    r'(?:いったん|一旦|最初は|初めは|一度)?[、，, ]*'
+    r'(?P<reply>断った|引き受けた|誘いに応じた|(?:行く|行かない)と返事を?した|返事を保留した)'
+    r'(?:けれども?|けど|が|。(?:その後|あとで|後で|そのあと|でも))[、，, ]*'
+    r'(?P<reason>(?:予定|時間)が空いた|(?:先約|予定|用事)がなくなった|'
+    r'(?:別の予定|急用|用事|仕事|予定)が(?:入った|できた)|予定が変わった)'
+    r'(?:ので|から)')
+
+
 def _request_reply(context, action, *, invitation=False):
     request = (_INVITATION_EVENT if invitation else _REQUEST_EVENT).match(context)
     if not request or not source_context_allows_finite_hints(request[0]):
@@ -1071,13 +1084,19 @@ def _request_reply(context, action, *, invitation=False):
         return None
     thought = re.sub(r'^(?:。|(?:とき|時|日)は)[、，, ]*', '', tail)
     link = thought[-2:] if thought.endswith(('ので', 'から')) else ''
-    prior = considered = ''
-    if not invitation and link and (initial := _RECONSIDERED_REPLY.match(thought)):
+    prior = considered = earlier = ''
+    if change := _CHANGED_PLANS.fullmatch(thought):
+        earlier = change['reply']
+        if (invitation and earlier == '引き受けた'
+                or not invitation and earlier not in ('断った', '引き受けた', '返事を保留した')):
+            return None
+        thought = change['reason']
+    elif not invitation and link and (initial := _RECONSIDERED_REPLY.match(thought)):
         considered = initial['option']
         thought = thought[initial.end():]
         if len(thought) <= len(link):
             return None
-    if thought:
+    if thought and not earlier:
         # A thought alongside the reply is not automatically its motive.
         # A prediction never establishes the other person's response.
         reason = thought.removesuffix(link)
@@ -1117,7 +1136,7 @@ def _request_reply(context, action, *, invitation=False):
         if forms:
             inviter = request['inviter']
             event = (inviter + 'から' if inviter else '') + target + 'に誘われた'
-            return _RequestReply(event, target, thought, link, forms, modifier, prior)
+            return _RequestReply(event, target, thought, link, forms, modifier, prior, earlier=earlier)
         return None
     reply = re.sub(rf'^(?:{re.escape(target)}を|その依頼を|それを)', '', text)
     # 予定を確認したいと伝えた records a completed speech act, not
@@ -1131,7 +1150,7 @@ def _request_reply(context, action, *, invitation=False):
             return None
         stem = re.sub(r'し(?:た|ました)$', '', held)
         forms = (stem + 'した', stem + 'しました')
-    return _RequestReply(request[0], target, thought, link, forms, modifier, prior, considered=considered)
+    return _RequestReply(request[0], target, thought, link, forms, modifier, prior, considered=considered, earlier=earlier)
 
 
 # Asking for help and receiving it are different events. Only the
@@ -1295,6 +1314,11 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
                              paired_topic=_SUPPORT_EDGE)
     reply = _request_reply(context, action, invitation=invitation)
     if not reply:
+        return None
+    # Both replies and the change between them must come from a recorded
+    # event. A separate wish or a contemplated answer is insufficient.
+    if (reply.earlier and (number, memo.strip(_STOPS)) not in memo_events
+            and not all((number, q.strip(_STOPS)) in memo_events for q in spans)):
         return None
     if reply.considered and (not request_deliberation or not any(
             (number, q.strip(_STOPS)) in memo_events for q in (memo, spans[0]))):

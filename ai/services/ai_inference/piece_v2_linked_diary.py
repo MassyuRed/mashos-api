@@ -237,8 +237,54 @@ def _independent_event(text, kept, obj):
     return bool(_ROUTINE_ACTIVITY.fullmatch(text.removesuffix('。')))
 
 
-def saved_wish_and_first_outcome(source):
-    """Retain an exact prefix of the sealed original, with no model input."""
+_WORK_PERIOD = re.compile(
+    rf'(?:{_TIME}(?:から|は|に)?、?)?(?:残業(?:を)?した|仕事をした|働いた|'
+    r'(?:仕事|会議|打ち合わせ)が(?:長引いた|延びた))。')
+
+
+def _matching_outcome(memo, action):
+    """Keep a unique outcome and any necessary context, without inferring why it happened."""
+    from piece_v2_expression import _DEPENDENT_START
+
+    if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]{1,159}。', memo)
+            or not re.fullmatch(r'(?:[一-龥々ぁ-んァ-ヴー、]{1,96}。){2,3}', action)):
+        return None
+    events = [words + '。' for words in action[:-1].split('。')]
+    # Only the author's own states may surround a wish. Retain them all.
+    wish = memo[:-1].rsplit('。', 1)[-1] + '。'
+    if wish != memo:
+        wish = re.sub(r'^(?:でも|だけど|けれども?)、?', '', wish)
+    desire = _desire(wish)
+    if not desire:
+        return None
+    # An intransitive result needs a concrete predicate. Never treat a
+    # missing direct object (e.g. 読んだ) as evidence of which one it was.
+    if not desire[0] and desire[1] not in ('寝', '帰', '休', '歩', '眠'):
+        return None
+    matches = [i for i, event in enumerate(events) if _same_attempt(wish, event)]
+    if len(matches) != 1:
+        return None
+    index = matches[0]
+    outcome = events[index]
+    if (len(events) == 2 and index == 1 and not desire[0]
+            and desire[1] in ('寝', '帰', '休', '眠')
+            and _WORK_PERIOD.fullmatch(events[0]) and outcome.endswith('なかった。')
+            and (memo == wish or _wish_with_context(memo, outcome))):
+        # Leave both sentences intact. In particular, do not insert a
+        # causal connector or turn an inability into a deliberate choice.
+        return action
+    # An adversative or pointer cannot be detached from an earlier event.
+    if (outcome.startswith(('その', 'それ')) or (index and _DEPENDENT_START.search(outcome))
+            or (memo != wish and not _wish_with_context(memo, outcome))):
+        return None
+    if any(not _independent_event(event, memo + outcome, desire[0])
+           for i, event in enumerate(events) if i != index):
+        return None
+    return outcome
+
+
+def saved_wish_and_matching_outcome(source):
+    """Retain the whole memo and its unique complete event, with no model input."""
     from cocolon_meaning_experience_engine.piece_source import (
         _ROLE, _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
     )
@@ -248,22 +294,15 @@ def saved_wish_and_first_outcome(source):
         if len(fields) != 2:
             return None
         memo, action = parts
-        if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。', memo)
-                or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。[^。]{1,24}。', action)):
-            return None
-        first, stop, remainder = action.partition('。')
-        outcome = first + stop
-        wish = _desire(memo)
-        if (not wish or not wish[0]
-                or not _same_attempt(memo, outcome) or first.startswith(('その', 'それ'))
-                or not _independent_event(remainder, memo + outcome, wish[0])
+        outcome = _matching_outcome(memo, action)
+        if (not outcome
                 or _ACTOR_OR_CONTROL.search(source.original_text) or re.search(_ROLE, source.original_text)
                 or _role_bindings(source.original_text)
                 or review_piece_source_text(source.original_text).decision != 'unchanged'):
             return None
         _selected_feeling_bindings(source, (), ())
         check_existing_detectors(source.original_text)
-        if source.original_text != memo + '\n\n' + outcome + remainder:
+        if source.original_text != memo + '\n\n' + action:
             return None
         return _literal_artifact((memo, outcome))
     except PieceContractError:

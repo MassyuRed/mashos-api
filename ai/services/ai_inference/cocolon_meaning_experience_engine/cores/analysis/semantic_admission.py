@@ -3794,9 +3794,16 @@ def _read_choice_clauses(condition, action, *, causal, attendance=False):
         # an activity named in the question.
         from .ordinary_choice_evidence import _ATTENDANCE, _NAMED_ACTIVITY
         written = action[actor.end():]
-        if activity := re.fullmatch(rf'{_NAMED_ACTIVITY}([にを])({_ACTIVITY_ENDING})', written):
-            particle, ending = activity.groups()
-            if particle == _choice_particle(ending):
+        if activity := re.fullmatch(rf'(.+?)([にを])({_ACTIVITY_ENDING})', written):
+            subject, particle, ending = activity.groups()
+            # Applications for leave and sitting an exam have their own
+            # objects. Neither is evidence of attending a named class.
+            target = _NAMED_ACTIVITY
+            if ending.startswith('受験'):
+                target = r'[一-鿿々ァ-ヺー]{0,12}(?:試験|検定|テスト|入試)'
+            elif ending.startswith('申請'):
+                target = r'(?:休み|休暇|有休|有給|有給休暇|代休|振替休日|育休|育児休業|介護休暇)'
+            if particle == _choice_particle(ending) and re.fullmatch(target, subject):
                 return condition, action, _ACTIVITY_FORMS[ending], ''
         if event := _ATTENDANCE.fullmatch(written):
             stem = event['verb'] + 'し'
@@ -4336,6 +4343,8 @@ _ACTIVITY_OUTCOMES = (
     ('応募した', '応募しました'), ('応募しなかった', '応募しませんでした'),
     ('予約した', '予約しました'), ('予約しなかった', '予約しませんでした'),
     ('受講した', '受講しました'), ('受講しなかった', '受講しませんでした'),
+    ('受験した', '受験しました'), ('受験しなかった', '受験しませんでした'),
+    ('申請した', '申請しました'), ('申請しなかった', '申請しませんでした'),
 )
 _ACTIVITY_FORMS = {word: pair for pair in _ACTIVITY_OUTCOMES for word in pair}
 _ACTIVITY_ENDING = '|'.join(_ACTIVITY_FORMS)
@@ -4349,6 +4358,8 @@ _COMPARED_CHOICE_FORMS = (
     ('応募した', ('応募しなかった',), '応募する'),
     ('予約した', ('予約しなかった',), '予約する'),
     ('受講した', ('受講しなかった',), '受講する'),
+    ('受験した', ('受験しなかった',), '受験する'),
+    ('申請した', ('申請しなかった',), '申請する'),
 )
 _CONDITION_SUBJECT = re.compile(r'([一-鿿々ァ-ヺー]{1,12}(?:の[一-鿿々ァ-ヺー]{1,12})?)[がを]')
 _WRITTEN_CLOCK_TIME = (r'(?:朝|昼|正午|午後|夕方|夜|'

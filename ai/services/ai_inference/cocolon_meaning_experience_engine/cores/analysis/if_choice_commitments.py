@@ -241,10 +241,62 @@ class _BeforeConsent:
         return False
 
 
+# Answering on someone else's behalf is a different constraint from
+# asking them to answer first. It does not preclude taking on their work.
+_OWN_REPLY = re.compile(
+    rf'(?:(?:私|自分|わたし)は、?)?(?P<peer>{_PERSON}|部下|相手)の(?:分まで|分も|代わりに)[、 ]*'
+    r'(?:(?:私|自分|わたし)が)?(?:返事|回答|返答)(?:を)?'
+    r'(?:したくない|したくありません|しません|しない|するのは避けたい)(?:です)?')
+
+
+def _answers_for(peer):
+    person = rf'(?:{peer}|その人|本人|相手)'
+    return re.compile(
+        rf'(?:{person}の(?:分まで|分も|代わりに)[、 ]*(?:(?:私|自分|わたし)が)?(?:まとめて)?'
+        r'(?:(?:返事|回答|返答)を?(?:します|して|する)|答え(?:ます|て|る)|断(?:ります|って|る))'
+        r'(?=。|、|$|自分|から)|'
+        rf'(?:{person}も(?:一緒に)?|[二２2]人(?:とも|で))'
+        r'(?:出勤|参加|出席)(?:します|する)」?と(?:上司に)?(?:伝え|答え|返事を?し)(?:ます|て|、))')
+
+
+# A request for advice must come from the person who is being helped.
+# Asking whether advice is wanted is not itself advice or their request.
+_ADVICE_ON_REQUEST = re.compile(
+    rf'(?P<peer>{_PERSON}|本人|相手|部下)(?:に|から)(?:(?:助言|アドバイス|意見)を)?'
+    r'(?:頼まれる|求められる)まで(?:は)?[、 ]*(?:アドバイス|助言)を?'
+    r'(?:したくない|したくありません|しません|しない)(?:です)?')
+_GIVES_ADVICE = re.compile(
+    r'(?:(?:アドバイス|助言)(?:を)?(?:し(?:ます|て|、)|する)|'
+    rf'(?:解決策|解決方法|対処法)を(?:(?:{_PERSON}|本人|相手)に)?(?:提案し(?:ます|て|、)|提案する|伝え(?:ます|て|る)))'
+    r'(?=。|、|$|自分|から|その後)')
+
+
+@dataclass(frozen=True)
+class _UnaskedAdvice:
+    peer: str
+
+    def search(self, text):
+        subject = rf'(?:{self.peer}|本人|相手)'
+        advice = r'(?:アドバイス|助言|意見)を'
+        request = (rf'(?:{subject}(?:に|から)(?:(?:頼まれ|求められ)|{advice}(?:頼まれ|求められ|聞かれ))|'
+                   rf'{subject}が{advice}(?:求め|頼んでくれ|聞いてくれ))'
+                   r'(?:たら|たとき|た時|た場合|てから)')
+        for offer in _GIVES_ADVICE.finditer(text):
+            if not re.search(request, text[:offer.start()].split('。')[-1]):
+                return True
+        return False
+
+
 def express_limits(limits):
     """Return a check and a specific clarification for each explicit condition."""
     for limit in limits:
         for part in re.split(r'[。\n]', limit):
+            if own := _OWN_REPLY.fullmatch(part.strip()):
+                peer = own['peer']
+                yield _answers_for(peer), f'{peer}の返事は本人に任せて、ご自身の希望をどう伝えたいですか？'
+            if request := _ADVICE_ON_REQUEST.fullmatch(part.strip()):
+                peer = request['peer']
+                yield _UnaskedAdvice(peer), f'{peer}から助言を求められるまで、どんなふうに関わっていたいですか？'
             if day := _DAY_OFF.fullmatch(part.strip()):
                 yield _books_work(day['day']), f"{day['day']}日に仕事を入れずに、どんな形でなら協力できそうですか？"
             if consent := _CONSENT.fullmatch(part.strip()):
@@ -375,13 +427,78 @@ def _ask_with_permission(peer, action):
                 '自分が聞きたいことをいったん脇に置くこと', f'{peer}の希望')
 
 
+_PAIRED_SHIFT = re.compile(
+    rf'上司(?:に|から)(?P<peer>{_PERSON}|部下)と(?:[二2２]人で|一緒に)(?:休日|週末)に'
+    r'出勤してほしいと頼まれ(?:た|ました)。(?:自分|私|わたし)は(?:手伝い|協力し)たい(?:です)?。?')
+
+
+def _separate_replies(peer, action):
+    """Keep the proposed way of helping. Neither person's answer has been given."""
+    if peer not in action:
+        return None
+    if re.search(r'(?:業務|仕事|作業|タスク)', action) and re.search(r'任せ|分け|分担', action):
+        return ('自分にできる仕事を先に示す自分',
+                f'上司に仕事の内容を聞き、自分が担当できる部分を伝えます。{peer}が引き受けるかどうかは、本人が決めます。'
+                '誰かと一緒に頼まれても、まず自分ができることから考える。これからもそういう自分でいたいですか？',
+                '仕事を分けられるかは、作業の内容によります。',
+                '自分が担当できる作業を整理すること', '二人でないとできない作業の有無')
+    if re.search(r'直接(?:対応|返事|回答|連絡)', action):
+        return ('自分の希望だけを伝える自分',
+                f'自分は手伝いたいと上司に伝え、{peer}の返事は本人から直接聞いてもらいます。'
+                '同じ依頼を受けたとき、自分のことだけを答えて、相手の返事は本人に任せる自分をどう思いますか？',
+                f'{peer}が上司に直接連絡できるかは分かりません。',
+                '上司に自分の希望を伝えること', f'{peer}が上司に連絡する方法')
+    if re.search(r'傍らで|そばで|支え|サポート', action) and re.search(r'本人|対応|判断', action):
+        return (f'{peer}が自分で考える時間をつくる自分',
+                f'上司には手伝いたいと伝えたうえで、返事の期限を聞きます。{peer}にはその期限を伝え、返事は本人に任せます。'
+                '自分の気持ちが決まっていても、相手が考える時間を大切にする自分をどう感じますか？',
+                '返事までにどれくらい時間があるかは分かりません。',
+                '期限を確かめて伝えること', '返事の期限')
+
+
+_OFFER_SUPPORT = re.compile(
+    rf'(?P<peer>{_PERSON}|部下)(?:から|に)(?:悩み|困っていること)を'
+    r'(?:打ち明けられ|相談され)(?:た|ました)。力になりたい(?:です)?。?')
+
+
+def _listen_without_advising(peer, action):
+    """Distinguish listening, giving space and leaving a way back into the conversation."""
+    if re.search(r'話を(?:ただ)?聞|耳を傾け', action) and re.search(r'共感|そば|傍|相づち', action):
+        return ('今は話を聞くことを選ぶ自分',
+                f'{peer}が話す間は、相づちを打ちながら聞きます。意見を求められるまで、こちらからは助言をしません。'
+                '自分にも言いたいことが浮かんだとき、まず相手の話に耳を傾ける自分をどう思いますか？',
+                f'今、{peer}がどれくらい話したいかは分かりません。',
+                '話を聞く時間を確保すること', '今、話せる時間')
+    if re.search(r'自分で(?:答え|考え)|一人で考え', action) and re.search(r'距離|見守|待', action):
+        return ('一人で考える時間も大切にする自分',
+                f'もう少し話したいか、いったん一人で考えたいかを{peer}に聞きます。'
+                '力になりたいときも、どこまで関わるかを相手に確かめる。これからもそういう自分でいたいですか？',
+                f'{peer}が今、どちらを望んでいるかは分かりません。',
+                '話を続けたいかを確かめること', f'{peer}が今望んでいる関わり方')
+    if re.search(r'いつでも|また|次の機会', action) and re.search(r'話しかけ|話せる|相談して', action):
+        return ('また話せるように声をかける自分',
+                f'話の続きがあればまた聞きたいと{peer}に伝えます。次に話すかどうかは本人に任せます。'
+                'その場で答えを出さず、後からでも話せるようにしておく自分をどう感じますか？',
+                'また話すとしたら、いつ時間が合うかは分かりません。',
+                'また話を聞きたいと伝えること', 'お互いに時間を取れる日')
+
+
 def proposal_in_context(limit, intent, action, effort):
     """Only used for the three matched AI extensions, never for authored choices."""
     if any(pattern.search(action) for pattern, _ in express_limits([limit])):
         return None
-    if (day := _DAY_OFF.fullmatch(limit.rstrip('。'))) and (intent is None or _WORK_REQUEST.fullmatch(intent)):
+    condition = limit.rstrip('。')
+    if own := _OWN_REPLY.fullmatch(condition):
+        shift = _PAIRED_SHIFT.fullmatch(intent or '')
+        if intent is None or (shift and shift['peer'] == own['peer']):
+            return _separate_replies(own['peer'], action)
+    if request := _ADVICE_ON_REQUEST.fullmatch(condition):
+        support = _OFFER_SUPPORT.fullmatch(intent or '')
+        if intent is None or (support and support['peer'] == request['peer']):
+            return _listen_without_advising(request['peer'], action)
+    if (day := _DAY_OFF.fullmatch(condition)) and (intent is None or _WORK_REQUEST.fullmatch(intent)):
         return _work_around_day(day['day'], action)
-    if consent := _CONSENT.fullmatch(limit.rstrip('。')):
+    if consent := _CONSENT.fullmatch(condition):
         advice = _ASK_FOR_ADVICE.fullmatch(intent or '')
         if intent is None or (advice and advice['peer'] == consent['peer']):
             return _ask_with_permission(consent['peer'], action)

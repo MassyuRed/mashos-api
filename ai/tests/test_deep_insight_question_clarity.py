@@ -240,3 +240,43 @@ def test_intent_error_and_silence_keep_their_own_question(quote, rest, expected)
 def test_absent_invitation_other_speaker_or_explained_action_has_no_reason_prompt(quote, rest):
     result, _ = run(material(source(quote + rest + "。")), ask(quote=quote), "そうしたのはなぜですか？")
     assert result.candidate is None
+
+
+@pytest.mark.parametrize('quote,question', [
+    ('来月の検定に申し込もうと思っていた', '申し込もうと考えたきっかけは何でしたか？'),
+    ('試験の準備を始めた', '準備を始めたきっかけは何でしたか？'),
+    ('休みを申請した', '申請したのは、どんな理由からですか？'),
+    ('資格試験を受験しました', '受験したのは、どんな理由からですか？'),
+    ('資格試験を受験しなかった', 'そのとき、どんな事情で受験しなかったのですか？'),
+    ('資格試験を受験できなかった', 'そのとき、どんな事情で受験できなかったのですか？'),
+    ('面接を受けた', '面接を受けたのは、どんな理由からですか？'),
+    ('試験を受けませんでした', 'どんな事情で試験を受けなかったのですか？'),
+    ('試験を受けられなかった', 'そのとき、どんな事情で試験を受けられなかったのですか？'),
+    ('試験を受けるのをやめた', '試験を受けるのをやめたのは、どんな理由からですか？'),
+    ('申し込みを見送った', 'どんな事情で見送りましたか？'),
+    ('友達に相談した', '相談したのは、どんな理由からですか？'),
+    ('友達には相談しなかった', 'そのとき、どんな事情で相談しなかったのですか？'),
+    ('同僚に頼んだ', '頼んだのは、どんな理由からですか？'),
+    ('先輩に手伝ってもらった', 'どんな経緯で手伝ってもらうことになったのですか？'),
+    ('同僚に手伝ってほしいと伝えた', '手伝ってほしいと伝えたのは、どんな理由からですか？'),
+    ('上司の提案を受け入れた', '提案を受け入れる決め手は何でしたか？'),
+])
+def test_reflection_keeps_the_stage_of_the_decision(quote, question):
+    result, _ = run(material(source(quote + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
+    assert result.candidate.text == f'「{quote}」と書いていましたが、{question}'
+
+
+@pytest.mark.parametrize('quote,rest', [
+    ('資格試験に合格した', ''), ('資格試験に落ちた', ''), ('検定に不合格でした', ''),
+    ('書類選考に落ち', 'てしまった'), ('仕事の面接に受かりました', ''),
+    ('上司に申請を却下された', ''), ('申請が却下され', 'てしまいました'),
+    ('先輩には相談を断られてしまった', ''), ('返事がまだ来ていない', ''),
+    ('友人から返信が来ませんでした', ''), ('通知が届かなかった', ''),
+    ('合格の連絡が届いた', ''), ('発表の順番が決まった', ''),
+    ('先輩が手伝ってくれた', ''), ('同僚に注意された', ''),
+    ('転職のために資格試験を受けた', ''), ('妹が試験を受けた', ''),
+    ('休みを申請した', 'のは同僚です'), ('友達に相談した', '。一人では決められなかったからです'),
+])
+def test_external_outcome_or_replied_reason_is_not_a_personal_choice(quote, rest):
+    result, _ = run(material(source(quote + rest + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
+    assert result.candidate is None

@@ -225,7 +225,8 @@ def _receive_practice(current, records, visible):
 
 _CONTRAST = r'(?:です)?(?:[。！]\s*(?:でも|ただ|けれど)?|だけど|けど|ですが|けれども?)[、，,]?\s*'
 _SHARED_NEWS = re.compile(
-    rf'(?P<peer>{_SENDER})が(?P<result>合格|優勝|入賞|受賞|卒業)して[、，,]?'
+    rf'(?P<peer>{_SENDER})(?:が(?P<result>合格|優勝|入賞|受賞|卒業)して|'
+    r'の(?P<settled>就職|転職|進学|入学|採用|留学|出場|出演)が決まって)[、，,]?'
     rf'(?:私(?:は|も))?(?:嬉しい|うれしい){_CONTRAST}'
     r'(?P<day>明日|明後日|今日|来週|今度)の(?:自分|私|わたし|僕)の'
     r'(?P<event>試験|面接|発表|本番|大会|試合|審査|入試|受験|オーディション)(?:が|は)(?P<mood>心配|不安)(?:だ|です)?')
@@ -249,7 +250,9 @@ def _news_and_exam(memo, action, levels):
     news, message = _SHARED_NEWS.fullmatch(memo), _CONTACT.fullmatch(action)
     if not news or not message or message['sender'] != news['peer']:
         return None
-    if not re.fullmatch(news['result'] + r'(?:した|しました)(?:よ)?', message['words']):
+    result = (news['settled'] + r'が決ま(?:った|りました)' if news['settled'] else
+              news['result'] + r'(?:した|しました)')
+    if not re.fullmatch(result + r'(?:よ)?', message['words']):
         return None
     who = _RELATIVE_ADDRESS[news['peer']]
     heard = f'{who}から「{message["words"]}」と{message["kind"]}が届いて'
@@ -257,8 +260,8 @@ def _news_and_exam(memo, action, levels):
     subject = f'{news["day"]}はご自身の{news["event"]}があって'
     worry = _DEGREE[levels['不安']] + news['mood']
     if levels['不安'] == 'strong':
-        return (f'{heard}、{joy}一方で、{subject}、{worry}なのですね。'
-                f'落ち着いて{news["event"]}に臨めるよう、Emlisも願っています。')
+        return (f'{heard}、{joy}のですね。'
+                f'{subject}、{worry}だというお気持ちも、Emlisに伝わりました。')
     return (f'{heard}、{joy}と伺い、Emlisも一緒に喜んでいます。'
             f'{subject}、{worry}なのですね。')
 
@@ -289,6 +292,8 @@ def _receive_mixed_practice(current, records, text, visible):
     occasion, topic, mood, deed, levels = now
     joy, worry = _DEGREE[levels['喜び']] + '楽しみ', _DEGREE[levels['不安']] + mood
     opening = f'{occasion}が{joy}な一方で、{topic}、{worry}なのですね。'
+    if levels['不安'] != 'weak' and levels['喜び'] == 'weak':
+        opening = f'{occasion}が{joy}で、{topic}、{worry}な気持ちもあるのですね。'
     actions = f'{deed[0]}と伺いました。'
     contrast = ''
     if records:

@@ -498,7 +498,8 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
         return None
     x, y = pair
     same_task = x.target == y.target
-    same_reason = bool(x.link and y.link and x.thought == y.thought and not (x.prior or y.prior or x.considered or y.considered))
+    same_reason = bool(x.link and y.link and x.thought == y.thought
+                       and not (x.prior or y.prior or x.considered or y.considered or x.earlier or y.earlier))
     # A shared task is a comparison in its own right. Across different
     # tasks, require a shared aim stated as the reason on both occasions.
     if not same_task and not (same_reason and x.thought.endswith('たかった') and len(x.thought) >= 8):
@@ -523,7 +524,7 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
     lead = f'どちらも、{events[0]}場面です。' if same_event else ''
     # The opening statement can be read on its own, including from a
     # short edge description. Introduce the other occasion only with it.
-    standalone = same_event and (x.considered or y.considered) and not saved_pair_lead
+    standalone = same_event and (x.considered or y.considered or x.earlier or y.earlier) and not saved_pair_lead
     if standalone:
         lead = events[0] + 'とき、'
     contrast = '別のときには、' if standalone else '一方、'
@@ -543,7 +544,12 @@ def _request_comparison(actions, thoughts, *, invitation=False, saved_pair_lead=
         # complete request in each branch if it distinguishes the two.
         context = ['一緒に書いたこと', written]
         choices.append(first + r.modifier + polite + '。')
-        if r.considered:
+        if r.earlier:
+            initial = '断りました' if r.earlier == '断った' else r.earlier[:-1] + 'ました'
+            summary.append(f'{first}最初は{initial}が、{reason}{r.link}{r.modifier}{polite}。')
+            details.append(f'{first}いったん{initial}。その後、{r.modifier}{plain}のは、{reason}からです。')
+            context = ['選んだ理由', reason]
+        elif r.considered:
             # A possibility is not a decision. Only the reason after the
             # contrast is causal. Keep the original span in the diagram.
             summary.append(f'{first}「{r.considered}か」と考えましたが、{reason}{r.link}、{r.modifier}{polite}。')

@@ -755,7 +755,7 @@ def _bind_anchor(source, quote):
 _CHOICE_END = re.compile(
     r"(?:[をはも](?P<timing>その場で|すぐに?|その日のうちに|即座に)?"
     r"(?P<act>引き受け(?:た|ました)|断(?:った|りました)|選(?:んだ|びました)|"
-    r"買(?:った|いました)|(?:購入|辞退|保留)し(?:た|ました))|(?:参加|応募|申請|購入|出席|出場|契約|受講|注文|登壇|予約)"
+    r"買(?:った|いました)|(?:購入|辞退|保留)し(?:た|ました))|(?:参加|応募|申請|購入|出席|出場|契約|受講|受験|注文|登壇|予約|申し込み)"
     r"[をはも](?P<defer>見送(?:った|りました)))\Z")
 _FIGURATIVE_BUY = re.compile(
     r"(?:反感|怒り|恨み|不評|ひんしゅく|顰蹙|けんか|ケンカ|喧嘩|不興|歓心|失笑|不信|好感|信頼|苦労)[をはも]買")
@@ -768,14 +768,22 @@ _PENDING_REPLY = re.compile(
 # Distinguish decisions, arrangements and outcomes. A past grammatical
 # ending alone does not say that the writer chose to cause the event.
 _RECORD_EVENT = re.compile(
-    r"(?P<intent>予約|連絡|返信|申請|参加|応募|相談|受講|出席)しようと(?:思って|考えて)い?(?:た|ました)|"
+    r"(?P<intent>受験|予約|連絡|返信|申請|参加|応募|相談|受講|出席)しようと(?:思って|考えて)い?(?:た|ました)|"
+    r"(?P<apply_intent>申し込もう)と(?:思って|考えて)い?(?:た|ました)|"
+    r"(?P<exam>試験|面接|検定|テスト)を受け(?P<took>た|ました|なかった|ませんでした)|"
+    r"(?P<quit>試験|面接|検定|テスト)を受けるのをやめ(?:た|ました)|"
+    r"(?P<started>準備|練習|勉強)を始め(?:た|ました)|"
     r"(?P<mistake>日時|日付|日程|時刻|時間|曜日|場所)を間違え(?:た|ました|てしまった|てしまいました)|"
     r"(?P<cancel>を取り消)(?:した|しました)|"
     r"(?P<withdraw>を取りやめ)(?:た|ました)|"
     r"(?P<absent>を休)(?:んだ|みました)|"
     r"(?P<postpone>を先延ばしにし)(?:た|ました)|"
     r"(?P<gave_up>諦め|あきらめ)(?:た|ました)|"
+    r"(?P<ask_help>手伝ってほしいと伝え)(?:た|ました)|"
+    r"(?P<help>手伝ってもら)(?:った|いました)|"
+    r"(?P<accepted>提案|申し出|助言)を受け入れ(?:た|ました)|"
     r"(?P<request>変更|延期|交代)を頼(?:んだ|みました)|"
+    r"(?P<asked>に頼)(?:んだ|みました)|"
     r"(?P<no_leave>休みを取)(?:らなかった|りませんでした)|"
     r"(?P<assigned>ことにな(?:った|りました))|"
     r"(?P<plan>(?:る|う|く|ぐ|す|む|ぶ|つ|ぬ)予定(?:だった|でした|です|だ)?)|"
@@ -788,7 +796,7 @@ _RECORD_EVENT = re.compile(
     r"(?P<forced>欠席|延期|中止|キャンセル)せざるを得(?:なかった|ませんでした)|"
     r"(?P<late>遅刻し|に遅れ)(?:た|ました|てしまった|てしまいました)|"
     r"(?P<change>欠席|延期|中止|キャンセル)し(?:た|ました)|"
-    r"(?P<activity>参加|出席|応募|出場|予約|受講)(?P<did>し(?:た|ました)|でき(?:た|ました))")
+    r"(?P<activity>参加|出席|応募|出場|予約|受講|申請|受験|相談|挑戦)(?P<did>し(?:た|ました)|でき(?:た|ました))")
 _RECORD_EVENT_END = re.compile(r"(?:" + _RECORD_EVENT.pattern + r")\Z")
 
 
@@ -796,7 +804,7 @@ def _event_context(quote, event):
     # Here the intention or error is the topic itself. Do not treat its
     # exact ending as a qualification of another claim (と思, 間違, 取り消).
     # A briefing (の説明会) is not an attributed explanation (の説明).
-    if event["intent"] or event["mistake"] or event["cancel"]:
+    if event.lastgroup in {"intent", "apply_intent", "ask_help", "mistake", "cancel"}:
         quote = quote[:event.start()]
     return quote.replace("の説明会", "説明会")
 
@@ -804,6 +812,16 @@ def _event_context(quote, event):
 def _event_question(event):
     if event["intent"]:
         return f"{event['intent']}しようと考えたきっかけは何でしたか？"
+    if event["apply_intent"]:
+        return "申し込もうと考えたきっかけは何でしたか？"
+    if event["exam"]:
+        if event["took"] in ("た", "ました"):
+            return f"{event['exam']}を受けたのは、どんな理由からですか？"
+        return f"どんな事情で{event['exam']}を受けなかったのですか？"
+    if event["quit"]:
+        return f"{event['quit']}を受けるのをやめたのは、どんな理由からですか？"
+    if event["started"]:
+        return f"{event['started']}を始めたきっかけは何でしたか？"
     if event["mistake"]:
         return f"{event['mistake']}を間違えたとき、どんな状況でしたか？"
     if event["cancel"]:
@@ -816,6 +834,14 @@ def _event_question(event):
         return "どんな事情で先延ばしにしたのですか？"
     if event["gave_up"]:
         return "諦めるきっかけになったのは、どんなことでしたか？"
+    if event["ask_help"]:
+        return "手伝ってほしいと伝えたのは、どんな理由からですか？"
+    if event["help"]:
+        return "どんな経緯で手伝ってもらうことになったのですか？"
+    if event["accepted"]:
+        return f"{event['accepted']}を受け入れる決め手は何でしたか？"
+    if event["asked"]:
+        return "頼んだのは、どんな理由からですか？"
     if event["request"]:
         return f"{event['request']}を頼んだのは、どんな理由からですか？"
     if event["no_leave"]:
@@ -853,7 +879,7 @@ _LIMITED_TIMING = re.compile(r"(その場では|すぐには|その日のうち�
 _NOT_DONE_END = re.compile(
     r"(?:[をはも](?:引き受け(?:なかった|ませんでした)|(?:選ば|断ら|買わ)なかった|(?:選び|断り|買い)ませんでした)"
     r"|[にをはも]申し込(?:まなかった|みませんでした)"
-    r"|(?:参加|応募|出席|申請|予約|受講|登壇|購入)し(?:なかった|ませんでした))\Z")
+    r"|(?:参加|応募|出席|申請|予約|受講|受験|相談|登壇|購入)し(?:なかった|ませんでした))\Z")
 _PLAIN_NEGATIVE_STEMS = {"選び": "選ば", "断り": "断ら", "申し込み": "申し込ま", "買い": "買わ"}
 _CHOICE_GROUND = re.compile(
     r"(?:ので|たから|ないから|だから|たくて|なくて|るために|たため|ないため)[、，,]\s*")
@@ -1007,6 +1033,17 @@ def _reason_in_matching_record_field(anchor, sources):
 # cannot supply a personal motive. Check the whole sentence when a clip
 # ends before the external outcome, but allow a later first-person reaction.
 _EXTERNAL_OUTCOME = re.compile(
+    # A result, an incoming reply or the other person's help does not
+    # establish a decision made by the writer. Match the final predicate
+    # so a subsequent reaction can still be the topic of a question.
+    r"(?:断られ|却下され|受理され|承認され|採用され|注意され|手伝ってくれ|助けてくれ|合格し|"
+    r"(?:試験|検定|面接|選考|テスト)に(?:落ち|受か[っり])|(?:順番|日程|日時)が決ま[っり]|"
+    r"(?:連絡|通知|返事|返信|結果)[がはも](?:まだ)?(?:届[いき]|来))"
+    r"(?:た|ました|てしまった|てしまいました)\Z|"
+    r"(?:不?合格|不?採用)(?:だった|でした)\Z|"
+    r"(?:連絡|通知|返事|返信|結果)[がはも](?:まだ)?"
+    r"(?:(?:届か|来)(?:なかった|ない|ずに終わった)|(?:届い|来)てい?(?:ない|ません)|"
+    r"(?:届き|来)ませんでした)\Z|"
     r"(?:(?:誘って|招待して|声を[か掛]けて)(?:もらえ|くれ)|誘われ|招待され)(?:なかった|ませんでした)\Z|"
     r"(?:(?:中止|延期|キャンセル)にな(?:っ|り)|(?:変更|中止|延期|キャンセル)され|"
     r"延期してもらっ|ように言われ|抽選に(?:当たっ|落ち)|(?:落選|当選)し)"
@@ -1258,7 +1295,7 @@ _DIFFICULTY_END = re.compile(
     r"何も言え|言え|質問でき|質問ができ|確認でき|確認ができ|返事でき|発言でき|発言ができ|連絡ができ|"
     r"相談ができ|話せ|始められ|選べ|決められ|読め|買え|購入でき|声をかけられ|声を掛けられ|"
     r"引き受けられ|予約でき|申し込め|楽しめ|出席でき|応募でき|出場でき|受け入れられ|行け|"
-    r"受講でき|申請でき|返信でき|返信ができ|通え|休みを取れ|"
+    r"試験を受けられ|面接を受けられ|検定を受けられ|テストを受けられ|受験でき|受講でき|申請でき|返信でき|返信ができ|通え|休みを取れ|"
     r"(?:引き受ける|断る|決める|選ぶ|伝える|言い出す|話す|頼む|参加する|予約する|申し込む)ことができ)"
     r"(?:なかった|ませんでした|ずに終わ(?:った|りました))\Z")
 _OTHER_PERSON_STATEMENT = re.compile(r"(?:先輩|後輩|友達|友だち|部下|先生)(?:は|が|も)")
