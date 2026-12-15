@@ -2389,6 +2389,7 @@ def _diary_with_time_or_place(words):
     lines = [part.strip() for paragraph in SAVED_PIECE_PARAGRAPH_BREAK.split(words)
              if paragraph.strip() for part in re.split(r'[。！!]', paragraph.strip().rstrip('。！!'))]
     return bool(_REFERENCE.search(words) and (
+        (len(lines) == 1 and _past_personal_difficulty(lines[0])) or
         _diary_outlook_comparison(lines) or
         (2 <= len(lines) <= ENVELOPES['short_essay'][2] and _diary_thoughts_together(lines))))
 
@@ -2606,6 +2607,14 @@ _DIARY_EVENT = re.compile(
     r'(?:本|小説|絵本|漫画|パン|お弁当|お菓子|食材|野菜|牛乳|飲み物|コーヒー)を買[ぁ-ん]{1,8}))')
 
 
+def _past_personal_difficulty(line):
+    """Keep a dated inability without supplying what the writer wanted to say or do."""
+    earlier = _DIARY_OUTLOOK_PAST.fullmatch(line)
+    # The attempt branch requires the writer's own complete negative
+    # predicate. A bare assessment like 無理だと思った does not qualify.
+    return bool(earlier and earlier['attempt'] and _diary_voice_allowed(line))
+
+
 def _mixed_diary_sequence(lines):
     """Keep a comparison local to its own sentences inside a complete diary."""
     from piece_v2_content_policy import ENVELOPES
@@ -2614,24 +2623,31 @@ def _mixed_diary_sequence(lines):
     if not 2 <= len(lines) <= ENVELOPES['short_essay'][2]:
         return False
     index = 0
-    event = reflection = False
+    event = reflection = personal = False
     while index < len(lines):
         line = lines[index]
         # A new topic cannot supply a missing object or complete a thought
         # several sentences later. Match only a self-contained comparison
         # or the immediately adjacent past and prospect.
         if _diary_outlook_comparison([line], beside_routine=True):
-            reflection = True
+            personal = True
             index += 1
             continue
         if index + 1 < len(lines) and _diary_outlook_comparison(lines[index:index + 2], beside_routine=True):
-            reflection = True
+            personal = True
             index += 2
             continue
         clause = _DIARY_TIME_LINK.sub('', line, count=1) if index else line
         index += 1
         if not _diary_voice_allowed(clause):
             return False
+        if _past_personal_difficulty(clause):
+            # A present prospect must already have matched the same
+            # verb in the adjacent pair above. Never detach a mismatch.
+            if index < len(lines) and _DIARY_OUTLOOK_NOW.fullmatch(_DIARY_TIME_LINK.sub('', lines[index], count=1)):
+                return False
+            personal = True
+            continue
         if _REFERENCE.search(clause):
             if not (_DIARY_TIME_STATE.fullmatch(clause) or _DIARY_UNSPOKEN_STATE.fullmatch(clause)
                     or _since_then_impression(clause)):
@@ -2653,7 +2669,9 @@ def _mixed_diary_sequence(lines):
                 and _short_memo_written_argument(clause + '。', thought=True, memo_only=True)):
             return False
         event = True
-    return event and reflection
+    # A difficulty or comparison can accompany feelings alone. No
+    # additional completed activity is needed to establish its meaning.
+    return personal or (event and reflection)
 
 
 def _diary_thoughts_together(lines, *, separate_action=False):
@@ -2714,7 +2732,8 @@ def _verbatim_diary_lines(units, *, separate_action=False):
     if _diary_outlook_comparison(lines):
         return True
     if len(lines) == 1:
-        return bool(_DIARY_PACE_RESOLUTION.fullmatch(lines[0]) and '、' in lines[0])
+        return bool(_past_personal_difficulty(lines[0])
+                    or (_DIARY_PACE_RESOLUTION.fullmatch(lines[0]) and '、' in lines[0]))
     if _diary_thoughts_together(lines):
         return True
     if not 2 <= len(lines) <= 3:
