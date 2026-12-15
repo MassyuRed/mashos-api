@@ -200,3 +200,43 @@ def test_event_change_booking_and_inability_have_distinct_questions(quote, expec
 def test_outside_result_or_known_reason_is_not_a_motive_for_the_writer(quote, rest):
     result, _ = run(material(source(quote + rest + "。")), ask(quote=quote), "そうしたのはなぜですか？")
     assert result.candidate is None
+
+
+@pytest.mark.parametrize("quote,rest,expected", [
+    ("何も言えずに終わった", "", "そのとき、どんな事情で何も言えなかったのですか？"),
+    ("打ち合わせで何も言えず", "に終わりました", "そのとき、どんな事情で何も言えなかったのですか？"),
+    ("予約しようと思っていた", "", "予約しようと考えたきっかけは何でしたか？"),
+    ("講座を予約しよう", "と思っていました", "予約しようと考えたきっかけは何でしたか？"),
+    ("面談の時間を間違えた", "", "時間を間違えたとき、どんな状況でしたか？"),
+    ("待ち合わせの場所を間違え", "てしまった", "場所を間違えたとき、どんな状況でしたか？"),
+    ("友達と会う約束を取り消した", "", "どんな事情で取り消したのですか？"),
+    ("読書会を休んだ", "", "どんな事情で休んだのですか？"),
+    ("応募を取りやめた", "", "どんな事情で取りやめたのですか？"),
+    ("話し合いを先延ばしにした", "", "どんな事情で先延ばしにしたのですか？"),
+    ("あのときは諦めた", "", "諦めるきっかけになったのは、どんなことでしたか？"),
+    ("変更を頼んだ", "", "変更を頼んだのは、どんな理由からですか？"),
+    ("休みを取らなかった", "", "どんな事情で休みを取らなかったのですか？"),
+])
+def test_intent_error_and_silence_keep_their_own_question(quote, rest, expected):
+    text = quote + rest
+    result, _ = run(material(source(text + "。")), ask(quote=quote), "そうしたのはなぜですか？")
+    assert result.candidate.text == f"「{text}」と書いていましたが、{expected}"
+    assert result.candidate.receipt["end"] == len(text)
+
+
+@pytest.mark.parametrize("quote,rest", [
+    ("誘ってもらえなかった", ""),
+    ("集まりに誘って", "もらえませんでした"),
+    ("誰も声をかけてくれなかった", ""),
+    ("食事に誘われませんでした", ""),
+    ("何も言えずに終わった", "のは姉です"),
+    ("緊張して何も言えずに終わった", ""),
+    ("予約しようと思っていた", "と友人が話した"),
+    ("講座を予約しようと思っていた", "。早めに席を取りたかったからです"),
+    ("面談の時間を間違えた", "のは同僚だった"),
+    ("面談の時間を間違えた", "。手帳に違う時刻を書いたからです"),
+    ("姉は読書会を休んだ", ""),
+])
+def test_absent_invitation_other_speaker_or_explained_action_has_no_reason_prompt(quote, rest):
+    result, _ = run(material(source(quote + rest + "。")), ask(quote=quote), "そうしたのはなぜですか？")
+    assert result.candidate is None

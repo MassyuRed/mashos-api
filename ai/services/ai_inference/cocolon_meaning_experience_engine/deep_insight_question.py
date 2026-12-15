@@ -768,6 +768,15 @@ _PENDING_REPLY = re.compile(
 # Distinguish decisions, arrangements and outcomes. A past grammatical
 # ending alone does not say that the writer chose to cause the event.
 _RECORD_EVENT = re.compile(
+    r"(?P<intent>予約|連絡|返信|申請|参加|応募|相談|受講|出席)しようと(?:思って|考えて)い?(?:た|ました)|"
+    r"(?P<mistake>日時|日付|日程|時刻|時間|曜日|場所)を間違え(?:た|ました|てしまった|てしまいました)|"
+    r"(?P<cancel>を取り消)(?:した|しました)|"
+    r"(?P<withdraw>を取りやめ)(?:た|ました)|"
+    r"(?P<absent>を休)(?:んだ|みました)|"
+    r"(?P<postpone>を先延ばしにし)(?:た|ました)|"
+    r"(?P<gave_up>諦め|あきらめ)(?:た|ました)|"
+    r"(?P<request>変更|延期|交代)を頼(?:んだ|みました)|"
+    r"(?P<no_leave>休みを取)(?:らなかった|りませんでした)|"
     r"(?P<assigned>ことにな(?:った|りました))|"
     r"(?P<plan>(?:る|う|く|ぐ|す|む|ぶ|つ|ぬ)予定(?:だった|でした|です|だ)?)|"
     r"(?P<pending>連絡|申し込み|申請|予約|応募)(?:を|は|も)?(?:まだ)?してい?(?:ない|ません)|"
@@ -783,10 +792,34 @@ _RECORD_EVENT = re.compile(
 _RECORD_EVENT_END = re.compile(r"(?:" + _RECORD_EVENT.pattern + r")\Z")
 
 
-def _event_question(quote):
-    event = _RECORD_EVENT_END.search(quote)
-    if not event:
-        return None
+def _event_context(quote, event):
+    # Here the intention or error is the topic itself. Do not treat its
+    # exact ending as a qualification of another claim (と思, 間違, 取り消).
+    # A briefing (の説明会) is not an attributed explanation (の説明).
+    if event["intent"] or event["mistake"] or event["cancel"]:
+        quote = quote[:event.start()]
+    return quote.replace("の説明会", "説明会")
+
+
+def _event_question(event):
+    if event["intent"]:
+        return f"{event['intent']}しようと考えたきっかけは何でしたか？"
+    if event["mistake"]:
+        return f"{event['mistake']}を間違えたとき、どんな状況でしたか？"
+    if event["cancel"]:
+        return "どんな事情で取り消したのですか？"
+    if event["withdraw"]:
+        return "どんな事情で取りやめたのですか？"
+    if event["absent"]:
+        return "どんな事情で休んだのですか？"
+    if event["postpone"]:
+        return "どんな事情で先延ばしにしたのですか？"
+    if event["gave_up"]:
+        return "諦めるきっかけになったのは、どんなことでしたか？"
+    if event["request"]:
+        return f"{event['request']}を頼んだのは、どんな理由からですか？"
+    if event["no_leave"]:
+        return "どんな事情で休みを取らなかったのですか？"
     if event["assigned"]:
         return "どんな経緯で、そうすることになったのですか？"
     if event["plan"]:
@@ -837,11 +870,9 @@ def _recorded_choice_question(anchor):
     before = re.split(r"[。！？!?\n\r]", anchor.source.text[:anchor.start])[-1]
     if before.strip() or anchor.source.text[anchor.end:].lstrip()[:1] not in ("", "。", "！", "!"):
         return None
-    # の説明会 names a briefing, not an attributed explanation (の説明).
-    # Disambiguate this noun only in the event check. Keep the citation intact.
-    if question := _event_question(anchor.quote):
-        context = anchor.quote.replace("の説明会", "説明会")
-        return question if source_context_allows_finite_hints(context) else None
+    if event := _RECORD_EVENT_END.search(anchor.quote):
+        context = _event_context(anchor.quote, event)
+        return _event_question(event) if source_context_allows_finite_hints(context) else None
     if not source_context_allows_finite_hints(anchor.quote):
         return None
     if pending := _PENDING_REPLY.search(anchor.quote):
@@ -934,7 +965,9 @@ def _stated_reason(anchor):
             later_sentences = tuple(
                 clause.group().strip() for clause in _RECORD_SENTENCE.finditer(remainder, following.end())
             )
-            if (source_context_allows_finite_hints(sentence, following["cause"], *later_sentences)
+            event = _RECORD_EVENT_END.search(sentence) if whole_state else None
+            context = _event_context(sentence, event) if event else sentence
+            if (source_context_allows_finite_hints(context, following["cause"], *later_sentences)
                     and not any(_LATER_REASON_QUALIFICATION.search(clause) for clause in later_sentences)):
                 return True
     # A reason-only follow-up has no new target when this feeling is already
@@ -974,6 +1007,7 @@ def _reason_in_matching_record_field(anchor, sources):
 # cannot supply a personal motive. Check the whole sentence when a clip
 # ends before the external outcome, but allow a later first-person reaction.
 _EXTERNAL_OUTCOME = re.compile(
+    r"(?:(?:誘って|招待して|声を[か掛]けて)(?:もらえ|くれ)|誘われ|招待され)(?:なかった|ませんでした)\Z|"
     r"(?:(?:中止|延期|キャンセル)にな(?:っ|り)|(?:変更|中止|延期|キャンセル)され|"
     r"延期してもらっ|ように言われ|抽選に(?:当たっ|落ち)|(?:落選|当選)し)"
     r"(?:た|ました|てしまった|てしまいました)\Z")
@@ -1221,12 +1255,12 @@ _DECISION_END = re.compile(r"(?:ことにし|[にと]決め)(?:た|ました)\Z"
 _PRACTICE_END = re.compile(r"(?:こと|よう)にして(?:いる|います|いた|いました)\Z")
 _DIFFICULTY_END = re.compile(
     r"(?P<stem>断れ|言い出せ|伝えられ|答えられ|頼め|相談でき|聞け|休め|帰れ|参加でき|返事ができ|連絡でき|"
-    r"言え|質問でき|質問ができ|確認でき|確認ができ|返事でき|発言でき|発言ができ|連絡ができ|"
+    r"何も言え|言え|質問でき|質問ができ|確認でき|確認ができ|返事でき|発言でき|発言ができ|連絡ができ|"
     r"相談ができ|話せ|始められ|選べ|決められ|読め|買え|購入でき|声をかけられ|声を掛けられ|"
     r"引き受けられ|予約でき|申し込め|楽しめ|出席でき|応募でき|出場でき|受け入れられ|行け|"
     r"受講でき|申請でき|返信でき|返信ができ|通え|休みを取れ|"
     r"(?:引き受ける|断る|決める|選ぶ|伝える|言い出す|話す|頼む|参加する|予約する|申し込む)ことができ)"
-    r"(?:なかった|ませんでした)\Z")
+    r"(?:なかった|ませんでした|ずに終わ(?:った|りました))\Z")
 _OTHER_PERSON_STATEMENT = re.compile(r"(?:先輩|後輩|友達|友だち|部下|先生)(?:は|が|も)")
 _CONDITIONAL_INTRO = re.compile(r"(?:ときは?|時は?|場合は?|には|では|なら|たら|れば|ても|でも|けれども?|けど|のに)[、，,]\s*\Z")
 _OBSTACLE_REASON = re.compile(

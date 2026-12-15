@@ -197,14 +197,9 @@ def needs_literal_continuation(pair):
             or _wish_with_context(*pair))
 
 
-def saved_diary_continuation(source):
-    """Rebuild the same sentence or pair at generation and independent review."""
+def _literal_artifact(blocks):
     from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
 
-    pair = linked_diary_fields(source)
-    if pair is None or not needs_literal_continuation(pair):
-        return None
-    blocks = pair if pair[0].endswith('。') else (''.join(pair),)
     text = '\n\n'.join(blocks)
     if review_piece_source_text(text).decision != 'unchanged':
         return None
@@ -213,3 +208,63 @@ def saved_diary_continuation(source):
                              'short_essay', ('short_essay',))
     validate_candidate_text(artifact.content_payload())
     return artifact
+
+
+def saved_diary_continuation(source):
+    """Rebuild the same sentence or pair at generation and independent review."""
+    pair = linked_diary_fields(source)
+    if pair is None or not needs_literal_continuation(pair):
+        return None
+    return _literal_artifact(pair if pair[0].endswith('。') else (''.join(pair),))
+
+
+# Only a separately complete, affirmative event with a different object
+# and predicate can be left out. Do not accept arbitrary verbal nouns here:
+# 訂正した and 撤回した can change the meaning of the preceding sentence.
+_DISTINCT_EVENT = re.compile(
+    rf'(?:{_TIME}(?:から|は|に)?、?)?(?P<object>{_OBJECT})を'
+    r'(?:[一-龥々](?:[いっし]た|[いん]だ)|[見寝着煮]た|(?:散歩|掃除|洗濯|仕事|料理)し(?:た|ました))。')
+
+
+def _independent_event(text, kept, obj):
+    from piece_v2_generation import _ROUTINE_ACTIVITY, _shares_diary_term
+
+    if _shares_diary_term(kept, text) or _shares_diary_term(text, kept):
+        return False
+    event = _DISTINCT_EVENT.fullmatch(text)
+    if event:
+        return obj != event['object']
+    return bool(_ROUTINE_ACTIVITY.fullmatch(text.removesuffix('。')))
+
+
+def saved_wish_and_first_outcome(source):
+    """Retain an exact prefix of the sealed original, with no model input."""
+    from cocolon_meaning_experience_engine.piece_source import (
+        _ROLE, _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
+    )
+
+    try:
+        _, parts, fields = _saved_field_bounds(source)
+        if len(fields) != 2:
+            return None
+        memo, action = parts
+        if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。', memo)
+                or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。[^。]{1,24}。', action)):
+            return None
+        first, stop, remainder = action.partition('。')
+        outcome = first + stop
+        wish = _desire(memo)
+        if (not wish or not wish[0]
+                or not _same_attempt(memo, outcome) or first.startswith(('その', 'それ'))
+                or not _independent_event(remainder, memo + outcome, wish[0])
+                or _ACTOR_OR_CONTROL.search(source.original_text) or re.search(_ROLE, source.original_text)
+                or _role_bindings(source.original_text)
+                or review_piece_source_text(source.original_text).decision != 'unchanged'):
+            return None
+        _selected_feeling_bindings(source, (), ())
+        check_existing_detectors(source.original_text)
+        if source.original_text != memo + '\n\n' + outcome + remainder:
+            return None
+        return _literal_artifact((memo, outcome))
+    except PieceContractError:
+        return None

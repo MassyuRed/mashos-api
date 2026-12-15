@@ -650,6 +650,11 @@ def saved_original_literal_piece(source: PieceSourceSnapshot):
         return None
     text = source.original_text.strip()
     if '\n' in text:
+        if text.count('\n') == 2 and '\n\n' in text and text.endswith('。'):
+            from piece_v2_linked_diary import saved_wish_and_first_outcome
+            prefix = saved_wish_and_first_outcome(source)
+            if prefix is not None:
+                return prefix
         return _saved_complete_diary(source, text)
     word = text[:-1] if text.endswith('。') else text
     from piece_v2_expression import _REFERENCE
