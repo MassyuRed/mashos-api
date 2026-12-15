@@ -49,3 +49,71 @@ def test_condition_by_itself_cannot_supply_the_result():
 
     for words in ("少し休んだら、", "考えれば考えるほど、", "昨日は眠れなかったけど、今日は"):
         assert not _intact_diary_thought(words)
+
+
+@pytest.mark.parametrize("tier,memo", [
+    ("free", "今日は眠い。明日はちゃんと起きられるかな。"),
+    ("plus", "少し休んだら、また頑張れそう。今日はもう寝よう。"),
+    ("premium", "考えれば考えるほど、分からなくなる。少し休もう。"),
+    ("free", "無理して笑うの、もうやめよう。明日はゆっくり休みたい。"),
+    ("plus", "昨日は眠れなかったけど、今日はぐっすり眠れそう。明日は早く起きたい。"),
+    ("premium", "気にしないようにしても、やっぱり気になる。どうしてだろう。"),
+    ("free", "少し休んだら、また頑張れそう。明日はちゃんと起きられるかな。"),
+    ("plus", "今日は疲れた\n少し休んだら、また頑張れそう"),
+    ("premium", "少し休んだら、また頑張れそう。\n今日はもう寝よう。"),
+    ("free", "あのときはうまく言えなかったけど、本当はうれしかった。今でも嬉しい。"),
+    ("plus", "今日はぐっすり眠れそう。明日はちゃんと起きられるかな。"),
+    ("premium", "今日は疲れた。少し休んだら、また頑張れそう。今日はもう寝よう。"),
+    # Existing paths can keep explicit third-person accounts unchanged.
+    ("plus", "健太が疲れた。少し休んだら、また頑張れそう。"),
+    ("plus", "少し休んだら、また頑張れそう。今日はもう寝ようと聞いた。"),
+])
+def test_complete_diary_with_another_thought_rereads_in_order(saved_piece_db, monkeypatch, tier, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize("memo,draft", [
+    ("少し休んだら、また頑張れそう。今日はもう寝よう。", ["今日はもう寝よう。"]),
+    ("少し休んだら、また頑張れそう。今日はもう寝よう。", ["少し休んだら、また頑張った。今日はもう寝よう。"]),
+    ("今日は眠い。明日はちゃんと起きられるかな。", ["今日は眠い。明日はちゃんと起きられる。"]),
+    ("今日は眠い。明日はちゃんと起きられるかな。", ["今日は眠いから、明日はちゃんと起きられるかな。"]),
+    ("今日は疲れた\n少し休んだら、また頑張れそう", ["少し休んだら、また頑張れそう", "今日は疲れた"]),
+    ("気にしないようにしても、やっぱり気になる。どうしてだろう。", ["気にしないようにしても、やっぱり気になる。心配だからだ。"]),
+    ("あのときはうまく言えなかったけど、本当はうれしかった。今でも嬉しい。", ["今でも嬉しい。"]),
+    ("あのときはうまく言えなかったけど、本当はうれしかった。それは今でも嬉しい。", None),
+    ("少し休んだら、また頑張れそう。明日はちゃんと。", None),
+    ("今日は眠い。母は明日ちゃんと起きられるかな。", None),
+    ("健太が疲れた。少し休んだら、また頑張れそう。", ["私が疲れた。少し休んだら、また頑張れそう。"]),
+    ("少し休んだら、また頑張れそう。共有しよう。", None),
+    ("少し休んだら、また頑張れそう。今日はもう寝ようと聞いた。", ["少し休んだら、また頑張れそう。今日はもう寝よう。"]),
+])
+def test_diary_neighbors_do_not_authorize_omission_or_inference(saved_piece_db, monkeypatch, memo, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, "", draft, False,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize("tier,memo", [
+    ("free", "あれから、少しずつ前に進めている気がする。"),
+    ("plus", "あの日から、前よりも眠れていない気がします。"),
+    ("premium", "あの頃から少しずつ一人で歩けてきたかもしれない。"),
+    ("free", "あれから、私は以前より自分で決められてる気がする。"),
+])
+def test_ongoing_impression_does_not_name_the_unnamed_event(saved_piece_db, monkeypatch, tier, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize("memo,action,draft", [
+    ("あれから、少しずつ前に進めている気がする。", "", ["あれから、少しずつ前に進めている。"]),
+    ("あれから、少しずつ前に進めている気がする。", "", ["転職してから、少しずつ前に進めている気がする。"]),
+    ("あの日から、前よりも眠れていない気がします。", "", ["あの日から、前よりも眠れている気がします。"]),
+    ("あれから、少しずつ前に進めている気がする。", "会社を辞めた。", None),
+    ("あれから、少しずつ前に。", "", None),
+    ("あれから、妹は少しずつ歩けている気がする。", "", None),
+    ("あれから、少しずつそれを読めている気がする。", "", None),
+    ("あれから、少しずつ前に進めている気がする。", "", ["少しずつ前に進めている気がする。"]),
+])
+def test_since_then_does_not_supply_or_discard_context(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, action, draft, False,
+                               receive_questions=False)

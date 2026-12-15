@@ -106,7 +106,10 @@ _ACTUAL_EVENT_INTRO = re.compile(
     rf"|{_PAST_OCCASION}は?[、，,]実際に[、，,]?)")
 _EXPERIENCE_SUBJECT = r"(?:私|わたし|僕|ぼく|自分|俺)は"
 _DATED_EVENT = re.compile(
-    rf"^{_PAST_OCCASION}(?:は?[、，,]\s*|は(?![ず])|(?={_EXPERIENCE_SUBJECT}))")
+    # 「先週のことですが、」 names the occasion, not the reason for
+    # the decision. Still require a completed act by the author below.
+    rf"^(?:{_PAST_OCCASION}|この前|このあいだ)(?:(?:の(?:こと|話)(?:ですが|だけど)|は?)[、，,]\s*"
+    rf"|は(?![ず])|(?={_EXPERIENCE_SUBJECT}))")
 _INVENTED_SCENE = re.compile(r"架空|仮想|想像|仮定の(?:場面|状況)")
 _EXPERIENCE_CAUSE = r"[^。、，,]{2,90}(?:ので|から|ため)[、，,]"
 _EXPERIENCE_ACT = re.compile(
@@ -163,9 +166,11 @@ def explicit_experience_passage(field, *, ordinary=False, question=''):
     # needs a reference to an actual experience or a specific past occasion.
     if not intro and (not ordinary or statement == text):
         return None
-    if not source_context_allows_finite_hints(statement):
-        return None
     event = statement[intro.end():] if intro else statement
+    # 「先週の話ですが、」 is a time marker. Check the entire remaining
+    # statement for hearsay, corrections or conditional language.
+    if not source_context_allows_finite_hints(event):
+        return None
     if len(parts) == 2:
         # A complete first-person choice may be explained in the next
         # sentence. Let the existing choice reader verify the action and

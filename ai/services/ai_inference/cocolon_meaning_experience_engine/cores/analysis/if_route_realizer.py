@@ -1506,6 +1506,9 @@ def prepare_if_model_request(request, *, response=None):
                     variants.insert(0, (variants[0][0] + _IF_SAME_ACTION, selected))
                 elif variants[0][0] == _IF_SELF_OVER_TIME:
                     variants.insert(0, (_IF_SELF_OVER_TIME + _IF_DISTINCT_REASONS, selected))
+        if (variants[0][0] == _IF_SELF_OVER_TIME + _IF_DISTINCT_REASONS
+                and _leaves_speaking_optional([s['text'] for s in constraints])):
+            variants.insert(0, (_IF_SELF_OVER_TIME + _IF_VOLUNTARY_VOICE + _IF_DISTINCT_REASONS, selected))
         if response is not None:
             variants.extend((old, anchors) for old in instructions if old != current or selected != anchors)
         for instruction, branch in variants:
@@ -1725,6 +1728,29 @@ def _contradicts_action(text, action, reply_limit):
     return False
 
 
+_IF_VOLUNTARY_VOICE = """
+発言するかどうかは一人ひとりが決めます。全員が話すことを前提にせず、聞くだけの人がいても成立する三案にします。本人がどんな場を作るかを描き、参加者が喜ぶ、本人がその自分を好きになる、といった結末は付けません。"""
+
+
+def _leaves_speaking_optional(limits):
+    """Bind this condition to who speaks, not to attendance or how long to speak."""
+    return any(re.search(
+        r'(?:(?:(?:感想|意見|考え)を(?:話す|言う|伝える|述べる)|発言する)か(?:どうか)?(?:は|を)[、 ]*'
+        r'(?:一人ひとり|一人一人|各自|それぞれ|本人|参加者本人)に(?:任せたい|委ねたい|任せる|任せます)|'
+        r'(?:発言|感想の発表|意見の発表)(?:は|を)(?:自由|任意|希望者だけ)(?:にしたい|です|にする|にします))'
+        r'(?:です)?[。．.]?$', line.strip())
+        for limit in limits for line in limit.split('。'))
+
+
+def _requires_everyone_to_speak(text):
+    # Inviting everyone or hearing from everyone who wants to speak is allowed.
+    return bool(re.search(
+        r'(?:(?:全員|みんな|参加者全員)(?:に|が|は|で)[、 ]*(?:一人ずつ|順番に|必ず|一言ずつ|一言|[、 ])*'
+        r'(?:(?:感想|意見|考え)を(?:言っ|述べ|話し|伝え|発表し)|発言し)(?:てもらいます|ていただきます|ます|てもらう|ていただく)|'
+        r'(?:感想|意見)(?:は|を)[、 ]*(?:一人ずつ|全員で|順番に)(?:必ず)?(?:発表し|話し|伝え)ます|'
+        r'(?:全員の)?(?:発言|感想の発表|意見の発表)を(?:必須|義務)にします)(?=[。！、]|$)', text))
+
+
 def _assumes_evaluation(text, written):
     """A hypothetical route is not evidence of a verdict, even in an UNKNOWN."""
     # "We don't know if guilt will fill the evening" still invents guilt
@@ -1732,12 +1758,17 @@ def _assumes_evaluation(text, written):
     if any(word in text and word not in written
            for word in ('罪悪感', '後ろめたさ', '約束を破った', '期待を裏切', '休日を差し出', '休みを差し出')):
         return True
+    # Liking one aspect of an imagined self does not establish a wish to
+    # keep living that way. A question or a quotation can leave this open.
+    if re.search(r'(?:こう|そう|(?:そんな|その|こんな)自分に?)(?:なりたい|ありたい|でいたい)'
+                 r'(?:と思うでしょう|はずです|に違いありません)(?=[。！]|$)', text):
+        return True
     # Observed approval on a previous occasion does not establish the
     # response to the proposed action. Leave conditional questions open.
     if re.search(
-            r'(?:^|[。、！？])(?:上司|後輩|同僚|先輩|相手|家族|友達|友人)(?:は|が|も)[、 ]*'
+            r'(?:^|[。、！？])(?:上司|後輩|同僚|先輩|相手|家族|友達|友人|近所の人|周りの人|参加者|子ども|仲間)(?:は|が|も)[、 ]*'
             r'(?:(?:きっと|もっと|必ず|私のことを|私を|こちらを|私に|それを|それに)[、 ]*){0,3}'
-            r'(?:(?:信頼|評価|感謝|理解|納得|安心|賛成|承諾|同意)し(?:てくれ)?|喜び|喜んでくれ)'
+            r'(?:(?:信頼|評価|感謝|理解|納得|安心|賛成|承諾|同意)し(?:てくれ)?|喜び|喜んでくれ|好きになり)'
             r'(?:ます|るでしょう|るはずです|るに違いありません)(?=。|！|$)', text):
         return True
     return bool(re.search(
@@ -3005,7 +3036,9 @@ def _realize_model_set(prepared, response, packet):
     restated_intent = set()
     choice_flow = seed['anchors'] != _base(seed['projection'], seed['private'],
                                            request.base_observed_map_ref, request.branch_point_id)
-    instruction = prepared.messages()[0]['content']
+    # The added instruction constrains generation only. Keep using the
+    # same three-way reading and receipt validation as the original prompt.
+    instruction = prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '')
     shared = _shared_time_hypotheses(packet) if _IF_SHARED_TIME in instruction else None
     if shared is not None:
         packet = shared
@@ -3027,6 +3060,7 @@ def _realize_model_set(prepared, response, packet):
     settled = _settled_action(request.branch_intent.text) if instruction.endswith(_IF_SAME_ACTION) else None
     reply_limit = settled == '保留' and any(_REPLY_LIMIT.fullmatch(limit) for limit in limits)
     prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits), *_unwanted_actions(limits))
+    optional_voice = _leaves_speaking_optional(limits)
     reserved = tuple(_reserved_time(limits))
     direct_returns = tuple(_direct_return_events(written)) if daily else ()
     if two_sentences and (_IF_SHARED_TIME in instruction or _IF_TIME_TOGETHER in instruction):
@@ -3089,6 +3123,7 @@ def _realize_model_set(prepared, response, packet):
             if raw_step['origin'] == 'SIMULATED_EXTENSION':
                 raw_text = _model_surface(raw_step['text'])
                 if ((two_sentences and _predicts_choice_result(raw_text))
+                        or (optional_voice and _requires_everyone_to_speak(raw_text))
                         or (settled and _contradicts_action(raw_text, settled, reply_limit))
                         or (settled and direct_returns and _detour_on_return(raw_text, direct_returns))
                         or any(limit.search(raw_text) for limit in prohibited)

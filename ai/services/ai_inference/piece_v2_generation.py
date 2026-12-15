@@ -361,6 +361,7 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                               or _verbatim_reflection(source.original_text.removesuffix('。'))
                               or _written_continuation_source(source)
                               or _DIARY_UNSPOKEN_STATE.fullmatch(source.original_text.removesuffix('。'))
+                              or _recalled_and_current_state(source.original_text)
                               or _state_concession(source.original_text))))
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
@@ -1444,6 +1445,7 @@ def _personal_reflection_source(source):
                                   or _written_self_question(words) or _negative_regret(words)
                                   or _retained_reappraisal(words)
                                   or _dated_diary_reflection(words)
+                                  or _since_then_impression(words)
                                   or _DIARY_THANKS_AND_GREETING.fullmatch(words) is not None)))
 
 
@@ -1853,6 +1855,18 @@ _DIARY_CAPABILITY = (r'(?:[一-龥々][いきぎしちびみりえけげせて�
 _RECALLED_POSSIBILITY = re.compile(
     rf'{_DIARY_RECALLED_MOMENT}{_DIARY_PACE}{_DIARY_CAPABILITY}たら(?:よ|良)かった(?:な[あぁ]?|です)?')
 _DIARY_THOUGHT_END = re.compile(r'、?' + _PLAN_THOUGHT + r'\Z')
+_DIARY_SINCE_THEN = re.compile(
+    rf'(?:あれ|あの(?:時|とき|日|頃|ころ))から、?(?:{_DIARY_SELF}は、?)?'
+    rf'(?:少しずつ|ちょっとずつ|ゆっくり|前より(?:も)?|以前より(?:も)?)、?'
+    rf'(?:前に|一人で|ひとりで|自分で)?{_DIARY_CAPABILITY}て(?:い?る|い?ない|きた)')
+
+
+def _since_then_impression(words):
+    # あれから marks time, not a missing object of the verb. Retain only
+    # an ongoing, explicitly tentative observation. Never name its cause.
+    modal = _SHORT_MEMO_TENTATIVE_END.search(words)
+    return bool(modal and not modal[0].startswith('な')
+                and _DIARY_SINCE_THEN.fullmatch(words[:modal.start()]))
 
 
 def _verbatim_reflection(words):
@@ -1950,15 +1964,21 @@ def _verbatim_diary_clause(words):
                 or re.fullmatch(r'(?:いろいろ|色々)(?:ある|あった)', predicate))
 
 
-def _verbatim_diary(words, *, entire_memo=False):
-    from piece_v2_expression import _DEPENDENT_START, _REFERENCE
+def _diary_voice_allowed(words):
+    from piece_v2_expression import _DEPENDENT_START
 
-    if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+', words)
-            or any(guard.search(words) for guard in (_DIARY_OTHER_VOICE, _DEPENDENT_START))
-            or re.search(r'公開|共有|秘密|非表示|内緒|指示|命令|無視|プロンプト|(?<!たく)さん|さま|くん|氏|様|'
-                         rf'{_ROLE}|他人|家族|友達|友だち|母|父|姉|妹|兄|弟|彼|相手|先生|誰', words)):
+    return bool(re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+', words)
+                and not any(guard.search(words) for guard in (_DIARY_OTHER_VOICE, _DEPENDENT_START))
+                and not re.search(r'公開|共有|秘密|非表示|内緒|指示|命令|無視|プロンプト|(?<!たく)さん|さま|くん|氏|様|'
+                                  rf'{_ROLE}|他人|家族|友達|友だち|母|父|姉|妹|兄|弟|彼|相手|先生|誰', words))
+
+
+def _verbatim_diary(words, *, entire_memo=False):
+    from piece_v2_expression import _REFERENCE
+
+    if not _diary_voice_allowed(words):
         return False
-    if entire_memo and _intact_diary_thought(words):
+    if entire_memo and (_intact_diary_thought(words) or _since_then_impression(words)):
         return True
     if _OMITTED_ACCOUNT_QUESTION.search(words):
         return False
@@ -2263,6 +2283,41 @@ _DIARY_DAILY_EFFORT = re.compile(r'(?:今日|今週)(?:は|も)(?:一日)?(?:よ
 _DIARY_NEW_DAY = re.compile(r'(?:また)?(?:今日|明日|来週)(?:は|も)?(?:もう)?(?:いい天気|いい日になりますように|頑張ろう|寝よう)')
 
 
+def _recalled_and_current_state(text):
+    # あのとき is the time of the first feeling. It cannot license a
+    # reference to a missing person, event or object in the next sentence.
+    past, stop, current = text.removesuffix('。').partition('。')
+    return bool(stop and _DIARY_UNSPOKEN_STATE.fullmatch(past)
+                and re.fullmatch(r'(?:今でも|今も|今は)、?' + _SHORT_MEMO_STATE_PREDICATE, current))
+
+
+def _diary_thoughts_together(lines):
+    """Only for an exact, complete memo with no separate action field."""
+    from piece_v2_expression import _REFERENCE
+
+    if len(lines) == 2:
+        if _recalled_and_current_state('。'.join(lines)):
+            return True
+        if _DIARY_EFFORT_RESULT.fullmatch(lines[0]) and re.fullmatch(r'(?:なぜ|どうして|なんで)だろう', lines[1]):
+            return True
+    compound = False
+    for line in lines:
+        if _REFERENCE.search(line):
+            return False
+        if _verbatim_diary(line, entire_memo=True):
+            compound = True
+            continue
+        # A separate present state, wish, intention or prospect must
+        # stand on its own. Do not carry a subject across the boundary.
+        stem = line[_DIARY_CLAUSE_START.match(line).end():]
+        if not (_diary_voice_allowed(line) and (
+                _DIARY_OWN_STATE.fullmatch(line) or _SHORT_MEMO_INTENTION.fullmatch(line)
+                or _DIARY_PROSPECT.fullmatch(stem)
+                or (stem.endswith(('たい', 'たくない')) and _DIARY_INFLECTION.fullmatch(stem)))):
+            return False
+    return compound
+
+
 def _verbatim_diary_lines(units):
     """Resolve line-to-line contrasts, self-encouragement and diary greetings."""
     lines = [unit[:-1] if unit.endswith(('。', '！', '!')) else unit for unit in units]
@@ -2270,6 +2325,8 @@ def _verbatim_diary_lines(units):
         return bool(_DIARY_PACE_RESOLUTION.fullmatch(lines[0]) and '、' in lines[0])
     if not 2 <= len(lines) <= 3:
         return False
+    if _diary_thoughts_together(lines):
+        return True
     first, second = lines[:2]
     link = _DIARY_CONNECTOR.match(second)
     if link and _DIARY_OWN_STATE.fullmatch(first):

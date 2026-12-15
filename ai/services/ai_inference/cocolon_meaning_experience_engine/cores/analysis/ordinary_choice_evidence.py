@@ -943,6 +943,7 @@ class _RequestReply:
     forms: tuple[str, str]
     modifier: str
     prior: str = ''
+    considered: str = ''
 
 
 # A book, a route or a task can be the object of a feeling. Do not
@@ -1032,7 +1033,12 @@ def _request_reply(context, action, *, invitation=False):
         return None
     thought = re.sub(r'^(?:。|(?:とき|時|日)は)[、，, ]*', '', tail)
     link = thought[-2:] if thought.endswith(('ので', 'から')) else ''
-    prior = ''
+    prior = considered = ''
+    if not invitation and link and (initial := _RECONSIDERED_REPLY.match(thought)):
+        considered = initial['option']
+        thought = thought[initial.end():]
+        if len(thought) <= len(link):
+            return None
     if thought:
         # A thought alongside the reply is not automatically its motive.
         # A prediction never establishes the other person's response.
@@ -1048,7 +1054,9 @@ def _request_reply(context, action, *, invitation=False):
         elif not ((parts and not parts[0] and parts[2] == bool(link))
                 or _REQUEST_CIRCUMSTANCE.fullmatch(reason)
                 or invitation and _INVITATION_SCHEDULE.fullmatch(reason)
-                or _FORECAST.fullmatch(reason) or _CONSIDERED_OPTION.fullmatch(reason)):
+                or _FORECAST.fullmatch(reason)
+                or (not considered and _CONSIDERED_OPTION.fullmatch(reason))
+                or (considered and _PERSONAL_RESERVATION.fullmatch(reason))):
             return None
         thought = reason
     text = _SELF.sub('', action, count=1)
@@ -1082,7 +1090,7 @@ def _request_reply(context, action, *, invitation=False):
             return None
         stem = re.sub(r'し(?:た|ました)$', '', held)
         forms = (stem + 'した', stem + 'しました')
-    return _RequestReply(request[0], target, thought, link, forms, modifier)
+    return _RequestReply(request[0], target, thought, link, forms, modifier, considered=considered)
 
 
 # Asking for help and receiving it are different events. Only the
@@ -1166,7 +1174,8 @@ def _support_step(context, action):
     return _SupportStep(scene, reason, link, forms, solo)
 
 
-def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=False, support=False):
+def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=False, support=False,
+                    request_deliberation=False):
     from .semantic_admission import _semantic_qualification_spans
 
     first, last = roots[0], roots[-1]
@@ -1224,6 +1233,9 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
     reply = _request_reply(context, action, invitation=invitation)
     if not reply:
         return None
+    if reply.considered and (not request_deliberation or not any(
+            (number, q.strip(_STOPS)) in memo_events for q in (memo, spans[0]))):
+        return None
     forms = (_invitation_choice(reply.forms),) if invitation else reply.forms
     return WrittenChoice(record, tuple(roots), context, action, forms,
                          'invitation_context' if invitation else 'request_context', paired_topic=reply.target)
@@ -1231,7 +1243,7 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
 
 def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
                       situated_context=False, scene_reason=False, deliberation=False, request_context=False,
-                      invitation_context=False, support_context=False):
+                      invitation_context=False, support_context=False, request_deliberation=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -1253,7 +1265,7 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
         if choice := _context_choice(record, roots, thoughts, events, memo_events, invitation=True):
             return choice
     if request_context and _REQUEST_EVENT.match(roots[0]['quote']):
-        return _context_choice(record, roots, thoughts, events, memo_events)
+        return _context_choice(record, roots, thoughts, events, memo_events, request_deliberation=request_deliberation)
     first, last = roots[0], roots[-1]
     written = first['quote'].rstrip('。．.')
     bridge = _NEXT_THOUGHT.search(written) if linked_context else None
@@ -1612,6 +1624,14 @@ _CONSIDERED_OPTION = re.compile(
     r'(?P<option>引き受けよう|断ろう|返事を保留しよう|予定を確認しよう|予定を確認したいと(?:言おう|伝えよう))'
     r'かと(?:思った|考えた|思いました|考えました)')
 _CONSIDERED_REPLY = re.compile(_CONSIDERED_OPTION.pattern + r'。(?:でも|けれども?|しかし|ただ)[、，, ]*')
+_RECONSIDERED_REPLY = re.compile(
+    _CONSIDERED_OPTION.pattern + r'(?:。(?:でも|けれども?|しかし|ただ)|けれども?|けど|が)[、，, ]*')
+# The writer's stated reservation belongs to the option, not the other
+# person's opinion. Keep the subject and reported judgment explicit.
+_PERSONAL_RESERVATION = re.compile(
+    rf'{_SELF_REFERENCE}が(?:{_COMPANION}|相手|先生|店長|部長|課長)に'
+    r'(?:そう|それを)(?:言う|伝える|頼む|お願いする)のは(?:違う|難しい|失礼だ)と'
+    r'(?:思った|考えた|感じた|思いました|考えました|感じました)')
 _REPLY_BRIDGE = re.compile(r'^(?:だから|そのため|その理由で|そこで)[、，, ]*')
 
 
@@ -1735,7 +1755,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
                      allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
                      allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
-                     allow_invitation_context=False, allow_support_context=False):
+                     allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -1790,7 +1810,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                                         linked_context=allow_linked_context, related_context=allow_related_context,
                                         situated_context=allow_situated_context, scene_reason=allow_scene_reason,
                                         deliberation=allow_deliberation, request_context=allow_request_context,
-                                        invitation_context=allow_invitation_context, support_context=allow_support_context)
+                                        invitation_context=allow_invitation_context, support_context=allow_support_context,
+                                        request_deliberation=allow_request_deliberation)
             if context:
                 choices.append(context)
         all_sentences = []

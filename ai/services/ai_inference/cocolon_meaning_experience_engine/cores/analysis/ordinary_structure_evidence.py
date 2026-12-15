@@ -498,7 +498,7 @@ def _request_comparison(actions, thoughts, *, invitation=False):
         return None
     x, y = pair
     same_task = x.target == y.target
-    same_reason = bool(x.link and y.link and x.thought == y.thought and not (x.prior or y.prior))
+    same_reason = bool(x.link and y.link and x.thought == y.thought and not (x.prior or y.prior or x.considered or y.considered))
     # A shared task is a comparison in its own right. Across different
     # tasks, require a shared aim stated as the reason on both occasions.
     if not same_task and not (same_reason and x.thought.endswith('たかった') and len(x.thought) >= 8):
@@ -531,7 +531,17 @@ def _request_comparison(actions, thoughts, *, invitation=False):
         # complete request in each branch if it distinguishes the two.
         context = ['一緒に書いたこと', written]
         choices.append(first + r.modifier + polite + '。')
-        if r.link:
+        if r.considered:
+            # A possibility is not a decision. Only the reason after the
+            # contrast is causal. Keep the original span in the diagram.
+            summary.append(f'{first}「{r.considered}か」と考えましたが、{reason}{r.link}、{r.modifier}{polite}。')
+            initial = f'{first}「{r.considered}か」と考えました。'
+            if r.modifier == '今回は':
+                details.append(f'{initial}今回は{polite}。{reason}からです。')
+            else:
+                details.append(f'{initial}{r.modifier}{plain}のは、{reason}からです。')
+            context = ['選んだ理由', reason]
+        elif r.link:
             cause = f'{r.prior}けれど、{reason}' if r.prior else reason
             summary.append(first + cause + r.link + '、' + r.modifier + polite + '。')
             if r.prior:
@@ -564,7 +574,7 @@ def _request_comparison(actions, thoughts, *, invitation=False):
     else:
         if repeated and x.link and y.link and _context_key(x.thought) != _context_key(y.thought):
             lead += f'どちらも{x.forms[1]}。その理由は場面によって違います。'
-        elif (not repeated and x.link and y.link and same_event
+        elif (not repeated and x.link and y.link and same_event and not (x.considered or y.considered)
               and any(re.fullmatch(r'(?:予定が空いていた|(?:先約|予定|用事)がなかった)', r.thought) for r in pair)
               and any(re.fullmatch(r'(?:[一-鿿々ァ-ヺー]{1,12}との?)?(?:予定|先約|約束|用事)'
                                    r'(?:が(?:あった|入っていた)|を(?:守り|優先し|大切にし)たかった)', r.thought) for r in pair)):
@@ -1160,7 +1170,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
                                   allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
                                   allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
-                                  allow_invitation_context=False, allow_support_context=False,
+                                  allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
                                   pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
@@ -1256,7 +1266,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_linked_context=allow_linked_context, allow_related_context=allow_related_context,
                                    allow_situated_context=allow_situated_context, allow_scene_reason=allow_scene_reason,
                                    allow_deliberation=allow_deliberation, allow_request_context=allow_request_context,
-                                   allow_invitation_context=allow_invitation_context, allow_support_context=allow_support_context):
+                                   allow_invitation_context=allow_invitation_context, allow_support_context=allow_support_context,
+                                   allow_request_deliberation=allow_request_deliberation):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

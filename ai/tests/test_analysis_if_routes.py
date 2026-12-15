@@ -2488,3 +2488,59 @@ def test_incomplete_set_cannot_move_a_home_activity_to_the_commute():
     value['scenarios'][1]['nodes'][1]['text'] = '朝食中に英語の本を読む。'
     out = if_route.admit_if_model_response(prepared, response(prepared, value))
     assert out.status is EngineStatus.QUESTION_PENDING and out.artifact is None
+
+
+def _voluntary_group():
+    return _everyday_options('近所の人と読書会を続けたい。何を大事にするか考えたい。','感想を言うかどうかは、一人ひとりに任せたい。',(
+        ('違う意見に耳を傾ける自分','気になった場面を一つ紹介します。次も迷ったら、違う意見に耳を傾けます。','会場で本を開ける'),
+        ('一人で考える時間を取る自分','最初に各自で読み返す時間を取ります。感想を聞く前に自分の考えを整理します。','時間を取れる'),
+        ('次の本を一緒に選ぶ自分','次に読みたい本を提案します。次の本はみんなで相談して選びます。','候補の本が見つかる')))
+
+
+@pytest.mark.parametrize('substitute', [
+    '家族が私を好きになります。',
+    '近所の人が必ず喜んでくれます。',
+    'こういう自分が好きなので、こうなりたいはずです。',
+    'この自分が好きなので、これからもこうありたいと思うでしょう。',
+    '全員に感想を言ってもらいます。',
+    '感想は一人ずつ必ず発表します。',
+    '全員の発言を必須にします。',
+])
+def test_voluntary_expression_respects_the_listener_and_leaves_evaluation_open(substitute):
+    prepared, value = _voluntary_group()
+    value['scenarios'][1]['nodes'][1]['text'] = '最初に各自で読み返す時間を取ります。' + substitute
+    result = if_route.admit_if_model_response(prepared, response(prepared, value))
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+
+
+@pytest.mark.parametrize('previous', [True, False])
+def test_listening_does_not_require_taking_a_turn_and_old_inflight_prompts_replay(previous):
+    prepared, value = _voluntary_group()
+    messages = prepared.messages()
+    assert '聞くだけの人がいても成立する' in messages[0]['content']
+    if previous:
+        messages[0]['content'] = messages[0]['content'].replace(if_route._IF_VOLUNTARY_VOICE, '')
+        key = commitment([if_route.if_request_binding(prepared.request), json.loads(prepared.base_seed_json), messages])[7:]
+        prepared = replace(prepared, request_ref='analysis-if-request:' + key, messages_json=if_route._json(messages))
+    receipt = response(prepared, value)
+    replay = if_route.prepare_if_model_request(prepared.request, response=receipt)
+    assert replay.messages() == messages
+    result = if_route.admit_if_model_response(replay, receipt)
+    assert result.status is EngineStatus.GENERATED
+    stored = result.artifact.to_storage()
+    assert stored['model_receipt']['raw'] == receipt.raw
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    for row, original in zip(stored['safe_projection']['scenarios'], value['scenarios'], strict=True):
+        assert row['nodes'][1]['visible_label'].startswith(original['nodes'][1]['text'])
+        assert row['nodes'][1]['visible_label'].endswith('？')
+        assert row['required_conditions'] == ['感想を言うかどうかは、一人ひとりに任せたい。']
+
+
+@pytest.mark.parametrize('line', [
+    '参加者全員に感想を聞いてみます。', '全員に発言してもらう必要はありません。',
+    '全員に感想を言ってもらうかどうか、司会の人に聞きます。', '希望者に感想を言ってもらいます。',
+])
+def test_optional_voice_keeps_an_invitation_or_a_question(line):
+    assert not if_route._requires_everyone_to_speak(line)
+    assert not if_route._leaves_speaking_optional(['発言する時間は参加者本人に任せたい。'])
+    assert if_route._leaves_speaking_optional(['発言は任意にしたい。'])

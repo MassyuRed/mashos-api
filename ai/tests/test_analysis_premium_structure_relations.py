@@ -693,6 +693,14 @@ def saved_map_source(sql_source):
     ('実体験ですが、私は朗読会の司会を断りました。会場が遠かったからです。', True),
     ('実際には、私は朗読会の司会を断った。その理由は、会場が遠かったためです。', True),
     ('私の実体験では、わたしは朗読会の司会を断った。理由は会場が遠かったからです。', True),
+    ('先週のことですが、私は朗読会の司会を断った。会場が遠かったからです。', True),
+    ('先月の話だけど、会場が遠かったので、私は朗読会の司会を断った。', True),
+    ('この前、私は朗読会の司会を断った。会場が遠かったからです。', True),
+    ('先日の話ですが、妹は朗読会の司会を断った。会場が遠かったからです。', False),
+    ('先日のことですが、私は朗読会の司会を断りたかった。会場が遠かったからです。', False),
+    ('先週の話ですが、私は朗読会の司会を断った。妹の話では会場が遠かったからです。', False),
+    ('来週の話ですが、私は朗読会の司会を断った。会場が遠かったからです。', False),
+    ('このあいだ、私は朗読会の司会を断った。会場が遠かったからかもしれません。', False),
     ('実際には、妹は朗読会の司会を断った。会場が遠かったからです。', False),
     ('実際には、私は朗読会の司会を断りたかった。会場が遠かったからです。', False),
     ('実際には、私は朗読会の司会を断った。たぶん会場が遠かったからです。', False),
@@ -874,7 +882,14 @@ def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, 
      '先週は、勤務が半日ではなかったので、私は土曜の当番を断った。',
      '勤務が半日だったかどうか',
      '勤務が半日だった → 私は土曜の当番を引き受けた／勤務が半日ではなかった → 私は土曜の当番を断った'),
-], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates'])
+    ('人間関係', 'favors', '頼まれたことのうち、どこまでなら自分で引き受けられますか？',
+     'どこまでなら自分で無理なく引き受けられますか？', '陶芸教室の受付を引き受けられなかった',
+     'そのとき、どんな事情で引き受けられなかったのですか？',
+     '先週のことですが、時間に余裕があったので、私は陶芸教室の受付を引き受けた。',
+     'この前、私は陶芸教室の受付を断った。時間に余裕がなかったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は陶芸教室の受付を引き受けた／時間に余裕がなかった → 私は陶芸教室の受付を断った'),
+], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates', 'past_introductions'])
 def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         saved_map_source, monkeypatch, theme, scene, prior, theme_body, quote, record_body, first, second, factor, label):
     from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run

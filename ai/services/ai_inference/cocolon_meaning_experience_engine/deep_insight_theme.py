@@ -1333,6 +1333,16 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "messages", "cue"): "返事をする前に、届いたメッセージのどんな点を確かめますか？",
     ("これからのこと", "support", "priority"): "一人で続けるより、誰かに協力を頼もうと思う決め手は何ですか？",
     ("これからのこと", "tradition", "first_action"): "一年目に向けて、まずどんな準備をしますか？",
+    ("人間関係", "shared_news", "change"): "すぐに伝えず、少し待とうと思うのはどんな場合ですか？",
+    ("人間関係", "praise", "change"): "どんな場合なら、その言葉を素直に受け取れそうですか？",
+    ("自分の価値観", "repair", "outcome"): "修理を選んだ場合、使ってみてどんな点に満足できれば、直してよかったと思えますか？",
+    ("自分の価値観", "luck", "first_action"): "これまでの経緯を振り返るなら、まず何をしますか？",
+    ("仕事・学び", "new_method", "first_action"): "まず、作業のどの部分に取り入れますか？",
+    ("仕事・学び", "finish", "change"): "どんな気づきがあれば、次は進め方を変えますか？",
+    ("日々の過ごし方", "quiet_time", "boundary"): "ほかの予定に響かない範囲で、どれくらいの時間を確保できそうですか？",
+    ("日々の過ごし方", "music", "outcome"): "聴いたあとにどんな気分なら、その曲を聴いてよかったと思えますか？",
+    ("これからのこと", "six_months", "outcome"): "今と比べて何が変わっていたら、前進したと思えますか？",
+    ("これからのこと", "time_budget", "first_action"): "時間を確保するために、まずどの予定を見直しますか？",
 }
 
 
@@ -1539,6 +1549,14 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("自分の価値観", "money", "change"),
     ("仕事・学び", "error", "outcome"),
     ("これからのこと", "support", "priority"),
+    ("人間関係", "shared_news", "change"),
+    ("自分の価値観", "luck", "first_action"),
+    ("仕事・学び", "new_method", "first_action"),
+    ("仕事・学び", "finish", "change"),
+    ("日々の過ごし方", "quiet_time", "boundary"),
+    ("日々の過ごし方", "music", "outcome"),
+    ("これからのこと", "six_months", "outcome"),
+    ("これからのこと", "time_budget", "first_action"),
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {

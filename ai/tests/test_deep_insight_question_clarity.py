@@ -52,3 +52,37 @@ def test_theme_repair_retains_the_scene_and_asks_for_the_first_topic(draft):
     assert len(calls) == 3 and calls[-1][1]["body"] == repaired
     failed, calls = theme_run("人間関係", draft)
     assert failed.candidate is None and len(calls) == 2
+
+
+@pytest.mark.parametrize("quote,expected", [
+    ("陶芸教室の受付を引き受けられなかった", "そのとき、どんな事情で引き受けられなかったのですか？"),
+    ("私は担当を断ることができませんでした", "そのとき、どんな事情で断ることができなかったのですか？"),
+    ("会場で強い不安を感じた", "どんなことに不安を感じましたか？"),
+    ("駅で寂しさを感じています", "どんなことに寂しさを感じていますか？"),
+    ("職場で安心できませんでした", "そのとき、どんな事情で安心できなかったのですか？"),
+    ("初めての演奏で緊張している", "どんなことに緊張していますか？"),
+    ("初めての演奏で緊張しなかった", "緊張しなかったのは、どんな理由からですか？"),
+    ("突然の変更に戸惑っていた", "どんな点に戸惑っていましたか？"),
+    ("初めての応募で不安を感じていなかった", "不安を感じなかったのは、どんな理由からですか？"),
+])
+def test_record_state_is_not_a_deliberate_action(quote, expected):
+    result, calls = run(material(source(quote + "。")), ask(quote=quote), "そうしたのはなぜですか？")
+    assert result.candidate.text == f"「{quote}」と書いていましたが、{expected}"
+    review = calls[-1][1]
+    if "question" in review:
+        assert review["question"] == result.candidate.text
+    else:
+        assert review["citation"] == quote and review["body"] == expected
+
+
+@pytest.mark.parametrize("text", [
+    "昨日祖母は会場で不安を感じた。",
+    "先輩は本番の会場で安心できなかった。",
+    "手違いがあったので、私は当番を引き受けられなかった。",
+    "会場の変更を知って不安を感じた。",
+    "会場で不安を感じた。時間がなかったからです。",
+    "係の依頼を引き受けられなかった。時間がなかったからです。",
+])
+def test_record_state_does_not_borrow_the_speaker_or_repeat_the_reason(text):
+    result, _ = run(material(source(text)), ask(quote=text.split("。")[0]), "そうしたのはなぜですか？")
+    assert result.candidate is None

@@ -181,9 +181,19 @@ _FEELING_CHANGE = (
     r"|(?P<tension>緊張)(?:した|しました|していた|していました)"
     r"|(?P<ease>安心)でき(?:た|ました)|(?P<confusion>戸惑)(?:った|いました)"
     r"|(?P<concern>が気にな)(?:った|りました)|(?P<drop>落ち込)(?:んだ|みました)")
+# Explicitly experienced feelings need a question about their trigger, even
+# when the planner supplies a generic question about the reason for an act.
+_FELT_STATE = (
+    rf"(?P<felt>不安|緊張|安心|安心感|(?:{_FEELING_STEM})さ)を感じ"
+    r"(?P<time>た|ました|ていた|ていました|ている|ています)"
+    r"|(?P<uneasy>安心でき|落ち着け)(?:なかった|ませんでした)"
+    r"|(?P<ongoing>緊張し|戸惑っ)て(?:いる|います)"
+    r"|(?P<confused>戸惑っ)て(?:いた|いました)"
+    r"|(?P<absent>緊張|安心|ほっと|ホッと)し(?:なかった|ませんでした)"
+    rf"|(?P<unfelt>不安|緊張|安心感|(?:{_FEELING_STEM})さ)を感じ(?:てい)?(?:なかった|ませんでした)")
 _FEELING_END = re.compile(
     rf"(?P<stem>{_FEELING_STEM})(?P<ending>{_FEELING_ENDING})(?:です)?\Z"
-    rf"|(?P<relief>{_FEELING_RELIEF})(?:した|しました)\Z|(?:{_FEELING_CHANGE})\Z")
+    rf"|(?P<relief>{_FEELING_RELIEF})(?:した|しました)\Z|(?:{_FEELING_CHANGE}|{_FELT_STATE})\Z")
 # A trigger can be joined directly to the feeling (会えて嬉しかった).
 # A topic (〜について) or a change of sentence does not give its reason.
 _FEELING_IN_SAME_EVENT = re.compile(
@@ -191,7 +201,7 @@ _FEELING_IN_SAME_EVENT = re.compile(
     r"|(?:[いえきけげせぜてでねへべぺめれっ]て|[んい]で)(?<!について))(?P<feeling>"
     r"(?:(?:少し|ちょっと|とても|かなり|すごく|本当に|なんだか|やや)\s*)?"
     rf"(?:(?:{_FEELING_STEM}|辛)(?:{_FEELING_ENDING})|不安(?:だ|に|を)|"
-    rf"(?:{_FEELING_RELIEF})し|{_FEELING_CHANGE})[^、,，]*)"
+    rf"(?:{_FEELING_RELIEF})し|{_FEELING_CHANGE}|{_FELT_STATE})[^、,，]*)"
 )
 _PENDING_ACTION = re.compile(
     r"まだ[^、,]*(?:途中|未着手|終わっていな|済んでいな)|やりかけ|"
@@ -910,14 +920,15 @@ def _foreign_reason_anchor(anchor):
               or _PENDING_REPLY.search(anchor.quote) or _options_question(anchor.quote)
               or _DIFFICULTY_END.search(anchor.quote)
               or _REFLECTION_END.search(anchor.quote))
-    if choice or _practice_or_difficulty(anchor.quote) or _feeling_reason_question(anchor):
+    feeling = _feeling_reason_question(anchor)
+    if choice or _practice_or_difficulty(anchor.quote) or feeling:
         clauses = re.split(r"[、,，]", preceding + anchor.quote)
         # The actor can change across a contrast, even within a single
         # citation. A recipient (先輩には) is not a subject (先輩は).
         for part in clauses:
-            subject = _CHOICE_TIME.sub("", part.strip()) if choice else part.strip()
+            subject = _CHOICE_TIME.sub("", part.strip()) if choice or feeling else part.strip()
             if (_OTHER_PERSON_STATEMENT.match(subject) or _FOREIGN_ACTOR.match(subject)
-                    or (choice and _CHOICE_ACTOR.match(subject))):
+                    or ((choice or feeling) and _CHOICE_ACTOR.match(subject))):
                 return True
     clauses = re.split(r"[、,，]", preceding)
     # A comma immediately after the subject (同僚は、…) does not
@@ -1110,7 +1121,8 @@ _PRACTICE_END = re.compile(r"(?:こと|よう)にして(?:いる|います|い�
 _DIFFICULTY_END = re.compile(
     r"(?P<stem>断れ|言い出せ|伝えられ|答えられ|頼め|相談でき|聞け|休め|帰れ|参加でき|返事ができ|連絡でき|"
     r"言え|質問でき|質問ができ|確認でき|確認ができ|返事でき|発言でき|発言ができ|連絡ができ|"
-    r"相談ができ|話せ|始められ|選べ|決められ|読め|買え|購入でき|声をかけられ|声を掛けられ)"
+    r"相談ができ|話せ|始められ|選べ|決められ|読め|買え|購入でき|声をかけられ|声を掛けられ|"
+    r"引き受けられ|(?:引き受ける|断る|決める|選ぶ|伝える|話す|頼む|参加する)ことができ)"
     r"(?:なかった|ませんでした)\Z")
 _OTHER_PERSON_STATEMENT = re.compile(r"(?:先輩|後輩|友達|友だち|部下|先生)(?:は|が|も)")
 _CONDITIONAL_INTRO = re.compile(r"(?:ときは?|時は?|場合は?|には|では|なら|たら|れば|ても|でも|けれども?|けど|のに)[、，,]\s*\Z")
@@ -1180,6 +1192,19 @@ def _feeling_reason_question(anchor, *, draft=None):
     match = _FEELING_END.search(anchor.quote)
     if not match:
         return None
+    if match["felt"]:
+        tense = "ていますか" if match["time"] in ("ている", "ています") else "ましたか"
+        return f"どんなことに{match['felt']}を感じ{tense}？"
+    if match["uneasy"]:
+        return f"そのとき、どんな事情で{match['uneasy']}なかったのですか？"
+    if match["ongoing"]:
+        return "どんなことに緊張していますか？" if match["ongoing"] == "緊張し" else "どんな点に戸惑っていますか？"
+    if match["confused"]:
+        return "どんな点に戸惑っていましたか？"
+    if match["absent"]:
+        return f"{match['absent']}しなかったのは、どんな理由からですか？"
+    if match["unfelt"]:
+        return f"{match['unfelt']}を感じなかったのは、どんな理由からですか？"
     if match["worry"]:
         if match["worry"] == "心配":
             return "どんな点が心配になりましたか？" if "が心配にな" in anchor.quote else "何が心配になりましたか？"
