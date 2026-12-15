@@ -316,3 +316,40 @@ def test_reflection_names_the_document_or_communication_action(quote, expected):
 def test_third_party_events_or_known_reasons_do_not_require_motives(quote, rest):
     result, _ = run(material(source(quote + rest + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
     assert result.candidate is None
+
+
+@pytest.mark.parametrize('quote,expected', [
+    ('返信したかったけれど、できなかった', 'どんな事情で返信ができなかったのですか？'),
+    ('友人に返信するつもりだった', '返信しようと考えたきっかけは何でしたか？'),
+    ('返信するつもりはなかった', '返信するつもりがなかったのは、どんな理由からですか？'),
+    ('兄に電話しようとした', '電話しようとしたきっかけは何でしたか？'),
+    ('友人への返信を後回しにした', '返信を後回しにしたのは、どんな理由からですか？'),
+    ('返事を急いでしまった', '返事を急いだのは、どんな理由からですか？'),
+    ('返事を待った', '返事を待ったのは、どんな理由からですか？'),
+    ('返事を待ってもらいました', 'どんな事情で返事を待ってもらったのですか？'),
+    ('先輩に連絡を入れた', '連絡を入れたきっかけは何でしたか？'),
+    ('兄に電話をかけなかった', 'どんな事情で電話をかけなかったのですか？'),
+    ('友人を食事に誘った', '誘ったきっかけは何でしたか？'),
+    ('同僚を勉強会に誘わなかった', 'どんな事情で誘わなかったのですか？'),
+    ('友達を食事に誘えなかった', 'そのとき、どんな事情で誘えなかったのですか？'),
+    ('映画の誘いを一度断った', '一度断ったのは、どんな理由からですか？'),
+    ('飲み会の誘いに応じた', '誘いに応じる決め手は何でしたか？'),
+    ('講習を受けた', '講習を受けたのは、どんな理由からですか？'),
+    ('講習を受けませんでした', 'どんな事情で講習を受けなかったのですか？'),
+    ('講習を受けられなかった', 'そのとき、どんな事情で講習を受けられなかったのですか？'),
+    ('講習を受けるのをやめた', '講習を受けるのをやめたのは、どんな理由からですか？'),
+    ('説明会に行かなかった', 'どんな事情で説明会に行かなかったのですか？'),
+])
+def test_reflection_separates_actions_intentions_and_obstacles(quote, expected):
+    result, _ = run(material(source(quote + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
+    assert result.candidate.text == f'「{quote}」と書いていましたが、{expected}'
+
+
+@pytest.mark.parametrize('quote', [
+    '友人からメールをもらった', '先輩から返事が返ってきた', 'その日のうちに返事をもらえなかった',
+    '妹から折り返しの電話があった', '先生に返事を急かされた', '返信を求められた', '友達の誘いを受けた',
+    '同僚は連絡を入れなかった', '友人が返信するつもりだった', '予定が合わなかったので誘いを断った',
+])
+def test_incoming_messages_and_others_plans_do_not_prompt_for_the_writers_motive(quote):
+    result, _ = run(material(source(quote + '。')), ask(quote=quote), 'そうしたのはなぜですか？')
+    assert result.candidate is None

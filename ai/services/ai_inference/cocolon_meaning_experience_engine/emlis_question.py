@@ -2513,16 +2513,40 @@ _REFLECTION_TIMING = r'(?:(?:もう少し|もっと)?早く|先に|すぐに?|�
 _REFLECTION_CONTEXT = (
     rf'{_DECISION_SELF}{_REFLECTION_WHEN}(?:{_REFLECTION_TIMING}[、，,]?)?'
     rf'(?:{_ADDRESSEE}(?:に|と|の))?(?:{_REFLECTION_TIMING}[、，,]?)?'
-    r'(?:(?:自分の|本当の|正直な)?(?:気持ち|考え|意見|本音|お礼|話|仕事|残業|依頼|誘い|当番|役割|手伝い|事情)を|ありがとうと)?')
+    r'(?:(?:自分の|本当の|正直な)?(?:気持ち|考え|意見|本音|お礼|話|仕事|残業|依頼|誘い|当番|役割|手伝い|事情)を|'
+    r'(?:話す|過ごす)時間を|仕事のことを|ありがとうと)?'
+    rf'(?:{_REFLECTION_TIMING})?')
 _PREFERRED_IN_HINDSIGHT = re.compile(
     rf'(?P<reflection>{_REFLECTION_CONTEXT}(?:(?:相談|確認|連絡|返信|発言|返事を?)(?:すれ|しておけ)|'
-    r'(?:断|謝|帰)(?:れ|っておけ)|聞(?:け|いておけ)|話(?:せ|しておけ)|'
+    r'(?:断|謝|帰)(?:れ|っておけ)|言(?:え|っておけ)|作れ|聞(?:け|いておけ)|話(?:せ|しておけ)|'
     r'休(?:め|んでおけ)|(?:伝え|任せ|引き受け)(?:れ|ておけ))ば(?:よ|良)かった)'
     r'(?:な[あぁ]?|です|と(?:思う|思った|思っています|思いました|思っている))?')
+# Having no opportunity is not an intentional refusal. An action that did
+# not happen also says nothing by itself about regret or the person's wish.
+_CONTACT_SETTING = rf'(?:(?:職場|学校|会議|授業|面談|打ち合わせ)で)?(?:{_ADDRESSEE}(?:に|と))?'
+_CONTACT_TOPIC = r'(?:(?:自分の|本当の|正直な)?(?:気持ち|考え|意見|本音|お礼|感謝)を|ありがとうと|思ったことを)?'
+_ATTENDANCE_EVENT = (
+    rf'(?:{_ADDRESSEE}の)?(?:発表会|演奏会|試合|大会|運動会|入学式|卒業式|結婚式|勉強会|説明会|集まり|同窓会)')
+_MISSED_EVENT = _ATTENDANCE_EVENT + r'(?:を見に行け|に(?:行け|参加でき|出席でき))'
+_UNREALIZED = (
+    rf'(?:(?:{_ADDRESSEE}の)?話を(?:最後まで|ちゃんと|十分に|もっと|ゆっくり)?聞け|'
+    rf'{_CONTACT_SETTING}(?:ゆっくり|もっと|ちゃんと|うまく)?{_CONTACT_TOPIC}'
+    r'(?:話せ|言え|伝えられ|会え|謝れ|質問でき|相談でき|発言でき|連絡でき|'
+    r'(?:話す|謝る|会う|伝える|お礼を言う|相談する|質問する)ことができ)|'
+    rf'{_MISSED_EVENT})')
+_MISSED_CHANCE = (
+    rf'{_CONTACT_SETTING}(?:ゆっくり|もっと|ちゃんと)?{_CONTACT_TOPIC}'
+    r'(?:話す|会う|謝る|言う|伝える|質問する|相談する|発言する|連絡する)'
+    r'(?:(?:機会|時間|タイミング)が(?:なかった|ありませんでした|(?:取れ|作れ)(?:なかった|ませんでした))|'
+    r'(?:機会|タイミング)を逃(?:した|しました))')
+_MISSING_CIRCUMSTANCE = re.compile(
+    rf'{_DECISION_SELF}{_REFLECTION_WHEN}(?:{_UNREALIZED}(?:なかった|ませんでした)|{_MISSED_CHANCE})')
 _REPORTED_REGRET = re.compile(
     rf'(?P<reflection>{_REFLECTION_CONTEXT}(?:何も)?(?:言わ|言え|聞か|聞け|謝ら|謝れ|話さ|話せ|伝え|伝えられ|'
     r'任せ|任せられ|(?:相談|確認|連絡|返信|発言|返事を?)(?:し|でき))なかったこと|'
-    rf'{_REFLECTION_CONTEXT}(?:言い|話し|引き受け|頼み)すぎたこと)'
+    rf'{_REFLECTION_CONTEXT}(?:言い|話し|引き受け|頼み)すぎたこと|'
+    rf'{_DECISION_SELF}{_REFLECTION_WHEN}(?:{_UNREALIZED}なかった|{_MISSED_CHANCE}|'
+    rf'{_ATTENDANCE_EVENT}(?:を見に行か|に(?:行か|参加し|出席し))なかった|(?:{_ADDRESSEE}の)?話を(?:途中で)?遮(?:った|ってしまった))(?:の|こと))'
     r'を(?P<degree>今も|少し|とても)?後悔(?P<tense>している|しています|してる|した|しました)')
 
 
@@ -2533,6 +2557,7 @@ class OpenExperience(NamedTuple):
     feeling: str
     pending: bool = False
     hindsight: bool = False
+    circumstances: bool = False
 
 
 # The calendar constraint is explicit. Whether it can move and what
@@ -2576,11 +2601,16 @@ def open_experience(memo, action, *, anxiety_degree=''):
             return OpenExperience(f'「{focus}」と思うきっかけになったのは、どんなことですか？',
                                   f'「{focus}」と{tense}のですね。', focus, tense, hindsight=True)
         if regret := _REPORTED_REGRET.fullmatch(memo):
-            focus = regret['reflection']
+            focus = re.sub(r'の$', 'こと', regret['reflection'])
             tense = '後悔した' if regret['tense'] in ('した', 'しました') else '後悔している'
             feeling = (regret['degree'] or '') + tense
             return OpenExperience(f'「{focus}」を{feeling}のは、どんな理由からですか？',
                                   f'「{focus}」を{feeling}のですね。', focus, feeling, hindsight=True)
+        if _MISSING_CIRCUMSTANCE.fullmatch(memo):
+            focus = (memo.replace('ありませんでした', 'なかった').replace('ませんでした', 'なかった')
+                     .replace('逃しました', '逃した'))
+            return OpenExperience(f'「{focus}」とのことですが、そのときはどんな状況でしたか？',
+                                  f'「{focus}」と伺いました。', focus, '', circumstances=True)
         named = _TOPIC_FEELING.fullmatch(memo)
         if not named or re.search(r'誰|何|失敗|不合格|遅刻|心配|不安|事故|理由|仮定|伝聞', named['topic']):
             return None

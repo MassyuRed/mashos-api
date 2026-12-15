@@ -1211,7 +1211,10 @@ def _separate_diary_action(source, memo, action, arguments):
         if (not body or any(argument in body for argument in arguments)
                 or _shares_diary_term(memo, body) or _shares_diary_term(body, memo)):
             return False
-        if (_ROUTINE_ERRAND.fullmatch(event) or _SHORT_INTRANSITIVE.fullmatch(body) or _ACTION_FINITE.fullmatch(body)
+        # Recheck the complete routine here too. Its time marker (e.g.
+        # after arriving home) need not belong to the bare verb grammar.
+        if (_ROUTINE_ERRAND.fullmatch(event) or _ROUTINE_ACTIVITY.fullmatch(event)
+                or _SHORT_INTRANSITIVE.fullmatch(body) or _ACTION_FINITE.fullmatch(body)
                 or (_DIARY_INFLECTION.fullmatch(body) and body.endswith(('た', 'んだ')))):
             continue
         if (_ACTION_WITH_SURU.fullmatch(body)
@@ -1774,8 +1777,9 @@ _DIARY_WHY_STATE = re.compile(
 # time/speaker, the interrogative and a complete inner predicate together.
 # Retain the uncertainty and any unnamed occasion. Never supply an answer.
 _DIARY_SELF = r'(?:自分|私|わたし|僕|ぼく|俺|おれ)'
-_DIARY_WHEN = (r'(?:(?:この時間、)?(?:昨日|先週|先月|去年|昨年|一昨年|前の年)(?:の今頃|の今ごろ)?'
-               r'|(?:あの|その)(?:時|とき|日|頃|ころ)|今|今日|最近)')
+_DIARY_PAST_WHEN = (r'(?:(?:この時間、)?(?:昨日|先週|先月|去年|昨年|一昨年|前の年)(?:の今頃|の今ごろ)?'
+                    r'|(?:あの|その)(?:時|とき|日|頃|ころ))')
+_DIARY_WHEN = rf'(?:{_DIARY_PAST_WHEN}|今|今日|最近)'
 _DIARY_TOPIC = rf'(?:{_DIARY_WHEN}(?:[にはも]、?|、|の(?={_DIARY_SELF}は)))?(?:{_DIARY_SELF}は、?)?'
 _DIARY_WONDER_END = r'(?:(?:ん|の)だろうか?|の?かな[あぁ]?)'
 _DIARY_FUTURE_SELF = re.compile(
@@ -2316,7 +2320,7 @@ _ROUTINE_ERRAND = re.compile(
     _ROUTINE_TIME + r'(?:(?:スーパー|コンビニ|商店街|近所の店)で)?'
     r'(?:買い物(?:を)?し(?:た|ました)|お?[一-龥々ァ-ヴー]{1,12}を買(?:った|いました))')
 _ROUTINE_ACTIVITY = re.compile(
-    _ROUTINE_TIME + r'(?:ずっと|しばらく|少し|ゆっくり)?'
+    _ROUTINE_TIME + r'(?:一人で|ひとりで)?(?:ずっと|しばらく|少し|ゆっくり)?'
     r'(?:働(?:いた|きました)|(?:散歩|掃除|洗濯|仕事|料理)(?:を)?し(?:た|ました))')
 
 
@@ -2328,7 +2332,7 @@ def _dated_diary_beside_routine(memo, action):
     if not (_ROUTINE_ACTIVITY.fullmatch(event) or _ROUTINE_ERRAND.fullmatch(event)):
         return False
     lines = [part.strip() for part in memo[:-1].split('。')]
-    if _diary_time_sequence(lines):
+    if _diary_time_sequence(lines) or _diary_outlook_comparison(lines, beside_routine=True):
         return True
     if not lines or not _diary_voice_allowed(lines[0]):
         return False
@@ -2353,8 +2357,9 @@ def _diary_with_time_or_place(words):
     from piece_v2_expression import _REFERENCE
 
     lines = [part.strip() for part in re.split(r'[。！!]', words.rstrip('！!'))]
-    return bool(2 <= len(lines) <= ENVELOPES['short_essay'][2] and _REFERENCE.search(words)
-                and _diary_thoughts_together(lines))
+    return bool(_REFERENCE.search(words) and (
+        _diary_outlook_comparison(lines) or
+        (2 <= len(lines) <= ENVELOPES['short_essay'][2] and _diary_thoughts_together(lines))))
 
 
 def _diary_company_wish(memo):
@@ -2389,17 +2394,30 @@ _DIARY_TIME_STATE = re.compile(
 _DIARY_RECALL = re.compile(
     r'今(?:でも|は|も)?、?(?:まだ)?(?:(?:あの|その)(?:時|とき|日|頃|ころ)のことを)?'
     r'(?:思い出す|思い返す|振り返る|思う)と、?(?P<reaction>.+)')
-_DIARY_TIME_LINK = re.compile(r'(?:でも|それでも|だけど|けれども?|それなのに|ところが|その一方で|しかし|けど)、?')
+_DIARY_TIME_LINK = re.compile(r'^(?:でも|それでも|だけど|けれども?|それなのに|ところが|その一方で|しかし|けど)、?')
 _DIARY_CHANGE_IN_STATE = re.compile(
     rf'(?:(?:今|最近)(?:は|も)、?)?(?:前よりも?|以前よりも?|{_DIARY_SPEED})'
     r'(?:楽に|元気に|穏やかに|安心できるように|眠れるように)な(?:った|ってきた)')
 # A self-contained prospect is not a report of success. Require the
 # direction or a verb that stands on its own, never bare できる or a
 # supplied object. The complete modal and degree stay in the source.
+_DIARY_PROSPECT_END = (r'(?:そう(?:です|だ|な気が(?:する|した|します|しました))?|'
+                       r'る(?:気が(?:する|した|します|しました)|かもしれ(?:ない|ません)))')
+_DIARY_SELF_CAPACITY = r'(?:前を向け|前に進め|立ち直れ|落ち着け|笑え|眠れ|踏ん張れ|頑張れ)'
 _DIARY_FELT_POSSIBILITY = re.compile(
-    rf'(?:今|今日|最近)(?:は|も|なら)、?(?:また|もう一度)?(?:{_DIARY_SPEED}|{_SHORT_MEMO_DEGREE})'
-    r'(?:前を向け|前に進め|立ち直れ|落ち着け|笑え|眠れ|踏ん張れ|頑張れ)'
-    r'(?:そう(?:です|だ|な気が(?:する|した|します|しました))?|る(?:気が(?:する|した|します|しました)|かもしれ(?:ない|ません)))')
+    rf'(?:今|今日|最近|今夜)(?:は|も|なら)、?(?:また|もう一度)?(?:{_DIARY_SPEED}|{_SHORT_MEMO_DEGREE})'
+    rf'(?:{_DIARY_SELF_CAPACITY}|ぐっすり眠れ){_DIARY_PROSPECT_END}')
+_DIARY_NAMED_CAPACITY = rf'(?:{_DIARY_SELF_CAPACITY}|話せ|言え|伝えられ|表現でき|寝られ|歩け)'
+_DIARY_OUTLOOK_PAST = re.compile(
+    rf'(?:{_DIARY_PAST_WHEN}|以前|前|当時)(?:[はも]、?|、)(?:{_DIARY_SELF}(?:には?|は)、?)?'
+    r'(?:一人では|ひとりでは|なかなか|どうしても|うまく|上手く|素直に|心から)?'
+    rf'(?:(?P<attempt>{_DIARY_NAMED_CAPACITY})なかった|'
+    rf'(?:無理だ|難しい|できない|(?P<expectation>{_DIARY_NAMED_CAPACITY})ない)'
+    r'と(?:思(?:った|ってい?た|いました|っていました)|感じ(?:た|てい?た|ました|ていました)))')
+_DIARY_OUTLOOK_NOW = re.compile(
+    rf'(?:今|いま|今日|最近|今夜|次|今度)(?:は|なら)、?(?:{_DIARY_SELF}(?:にも|は)、?)?'
+    rf'(?:一人でも|ひとりでも|また|もう一度)?(?:{_DIARY_SPEED}|{_SHORT_MEMO_DEGREE})'
+    rf'(?:うまく|上手く|素直に|心から|ぐっすり)?(?P<verb>でき|{_DIARY_NAMED_CAPACITY}){_DIARY_PROSPECT_END}')
 _DIARY_CURRENT_REACTION = re.compile(
     rf'{_SHORT_MEMO_DEGREE}(?:(?:緊張|{_DIARY_REACTION_BASE})してい?[るた]|楽しみにしてい?[るた])')
 _DIARY_LATER_STATE = re.compile(
@@ -2410,6 +2428,33 @@ _DIARY_NEXT_STEP = re.compile(
 _DIARY_OCCASIONAL_STATE = re.compile(
     rf'(?:時々|ときどき|たまに|たまには|時には)?{_SHORT_MEMO_DEGREE}'
     rf'(?:{_SHORT_FEELING_STEM}い|不安な|心配な|怖い|つらい)(?:日|時|とき)[もが]あった')
+
+
+def _diary_outlook_comparison(lines, *, beside_routine=False):
+    """Keep a past doubt and a tentative capacity together, as written."""
+    if not 1 <= len(lines) <= 3:
+        return False
+    if len(lines) == 1:
+        pair = re.split(r'(?:けど|けれども?|のに)、?', lines[0])
+        if len(pair) != 2:
+            return False
+        past, prospect = pair
+    else:
+        past, prospect = lines[:2]
+        prospect = _DIARY_TIME_LINK.sub('', prospect, count=1)
+    before = _DIARY_OUTLOOK_PAST.fullmatch(past)
+    after = _DIARY_OUTLOOK_NOW.fullmatch(prospect)
+    if not (before and after and _diary_voice_allowed(past) and _diary_voice_allowed(prospect)):
+        return False
+    # Only a stated earlier assessment of possibility can pair with
+    # generic できる. A separate action might supply its missing object.
+    verb = before['attempt'] or before['expectation']
+    if (verb or 'でき') != after['verb'] or (not verb and beside_routine):
+        return False
+    if len(lines) == 3:
+        closing = _DIARY_TIME_LINK.sub('', lines[2], count=1)
+        return bool(_diary_voice_allowed(closing) and _DIARY_OWN_STATE.fullmatch(closing))
+    return True
 
 
 def _diary_after_recollection(clause):
@@ -2530,6 +2575,8 @@ def _verbatim_diary_lines(units, *, separate_action=False):
     lines = [unit[:-1] if unit.endswith(('。', '！', '!')) else unit for unit in units]
     if separate_action:
         return len(lines) >= 2 and _diary_thoughts_together(lines, separate_action=True)
+    if _diary_outlook_comparison(lines):
+        return True
     if len(lines) == 1:
         return bool(_DIARY_PACE_RESOLUTION.fullmatch(lines[0]) and '、' in lines[0])
     if _diary_thoughts_together(lines):

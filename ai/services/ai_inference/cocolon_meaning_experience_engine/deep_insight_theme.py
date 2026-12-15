@@ -1112,6 +1112,23 @@ THEME_VERIFIED_BODIES = {
 # These examples replace older wording at the same scene and answer
 # target. Keep those exact drafts available for correction before review.
 THEME_CLARIFIED_FORMS = {
+    ("人間関係", "asking_help", "first_action"): "相談するなら、相手にまず何を伝えますか？",
+    ("人間関係", "photo", "cue"): "写真を見せる前に、友達に何を確かめておきたいですか？",
+    ("人間関係", "late", "cue"): "遅れるという連絡が入ったら、相手に何を確かめたいですか？",
+    ("自分の価値観", "custom", "boundary"): "その習慣のどこまでなら、無理なく取り入れられそうですか？",
+    ("自分の価値観", "repair", "priority"): "直して使い続けるかどうかの決め手は何ですか？",
+    ("自分の価値観", "recognition", "priority"): "自分では、何を基準に頑張りを評価しますか？",
+    ("自分の価値観", "shared_cost", "boundary"): "自分が多めに払う場合、納得できる金額の上限はいくらですか？",
+    ("仕事・学び", "interrupt", "first_action"): "作業を中断するなら、あとで再開できるようにまず何をしておきますか？",
+    ("仕事・学び", "tools", "boundary"): "ほかの人が待っていたら、一度に使う時間は長くて何分くらいですか？",
+    ("仕事・学び", "notes", "outcome"): "後で読み返して何が分かると、メモを取ってよかったと思いますか？",
+    ("日々の過ごし方", "housework", "priority"): "最初に済ませる用事を選ぶ決め手は何ですか？",
+    ("日々の過ごし方", "quiet_time", "first_action"): "ゆっくり過ごすために、まず何を整えますか？",
+    ("日々の過ごし方", "commute", "boundary"): "寄り道をするなら、使える時間は長くて何分くらいですか？",
+    ("日々の過ごし方", "waiting", "priority"): "並ぶかどうかの決め手は何ですか？",
+    ("日々の過ごし方", "waiting", "boundary"): "何分くらいまでなら待てそうですか？",
+    ("日々の過ごし方", "library", "first_action"): "まずどんな方法で探し始めますか？",
+    ("これからのこと", "change_habits", "first_action"): "新しい生活でも続けたい習慣のために、まず何を準備しますか？",
     ("人間関係", "thanks", "change"): "どんな事情があれば、いつもと違う言葉でお礼を言いますか？",
     ("自分の価値観", "luck", "outcome"): "次に似た場面で何ができれば、今回の努力が生きたと感じますか？",
     ("日々の過ごし方", "rest_day", "change"): "どんな変化があれば、予定より長く休むことにしますか？",
@@ -1308,7 +1325,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "between_tasks", "outcome"): "次の用事に移る際、どんな変化があれば、空き時間をうまく使えたと感じますか？",
     ("これからのこと", "time_budget", "cue"): "使える時間を見積もる前に、これから半年間の予定で何を確かめますか？",
     ("これからのこと", "change_place", "priority"): "候補がいくつかあるとしたら、場所を選ぶうえで何を重視しますか？",
-    ("人間関係", "reconnect", "boundary"): "返事が来ず、もう一度連絡するとしたら、最初の連絡からどれくらい待ちますか？",
+    ("人間関係", "reconnect", "boundary"): "返事がなく、もう一度連絡するなら、最初の連絡からどれくらい待ちますか？",
     ("人間関係", "borrow", "boundary"): "貸すとしたら、いつまでに返してもらえれば困らずにすみますか？",
     ("自分の価値観", "giving_credit", "cue"): "一人ひとりが担当したことについて、何を確かめてから伝えますか？",
     ("自分の価値観", "custom", "cue"): "その習慣の背景を知るために、相手に何を聞いてみたいですか？",
@@ -1484,7 +1501,7 @@ THEME_EDITING_FORMS = {
     ("仕事・学び", "handover", "boundary"): "引き継ぎを終えたあと、相手の作業をどこまで手伝えそうですか？",
     ("仕事・学び", "mentor", "boundary"): "後輩の作業のうち、どこまでなら自分で引き受けますか？",
     ("仕事・学び", "meeting", "cue"): "自分の案が成り立つかどうか、話す前に何を確かめますか？",
-    ("日々の過ごし方", "messages", "boundary"): "くつろぐ時間のうち、返信にどれくらいまで時間を使えそうですか？",
+    ("日々の過ごし方", "messages", "boundary"): "返信にはどれくらいの時間を使えそうですか？",
     ("日々の過ごし方", "week", "cue"): "予定を入れ始める前に、その週のことについて何を確認しておきたいですか？",
     ("日々の過ごし方", "memory", "priority"): "残したい出来事を選ぶ決め手は何ですか？",
     ("これからのこと", "revisit", "cue"): "もう一度始められそうか判断するために、以前とのどんな違いを確かめたいですか？",
@@ -1561,9 +1578,11 @@ THEME_REDUNDANT_BODIES = {
     ("これからのこと", "long_trip", "cue"): ("その場所について、何を確かめておきたいですか？",),
 }
 
-# These question bodies used to repeat a condition already present in
-# their scene. Recognise only the exact versions previously shown.
+# These question bodies repeated part of the scene or asked the same
+# question in a more complicated way. Recognise only the exact versions previously shown.
 _PREVIOUS_CONDITIONAL_BODIES = {
+    ("日々の過ごし方", "messages", "boundary"): "くつろぐ時間のうち、返信にどれくらいまで時間を使えそうですか？",
+    ("人間関係", "reconnect", "boundary"): "返事が来ず、もう一度連絡するとしたら、最初の連絡からどれくらい待ちますか？",
     ("これからのこと", "future_self", "outcome"): "一年後に読み返してどんな気持ちになれたら、書いてよかったと思えますか？",
     ("人間関係", "group", "outcome"): "決めたあと、みんなのどんな様子を見て、この決め方でよかったと思いますか？",
     ("人間関係", "thanks", "change"): "どんなときに、感謝を伝える言葉をいつもと変えますか？",
@@ -1594,6 +1613,23 @@ for _position, _body in _PREVIOUS_CONDITIONAL_BODIES.items():
 # Only these edits keep the original scene, condition and requested answer.
 # A scene ID alone cannot identify the wording that the person answered.
 _SAME_TARGET_DISPLAY_EDITS = (
+    ("人間関係", "asking_help", "first_action"),
+    ("人間関係", "photo", "cue"),
+    ("人間関係", "late", "cue"),
+    ("自分の価値観", "custom", "boundary"),
+    ("自分の価値観", "repair", "priority"),
+    ("自分の価値観", "recognition", "priority"),
+    ("自分の価値観", "shared_cost", "boundary"),
+    ("仕事・学び", "interrupt", "first_action"),
+    ("仕事・学び", "tools", "boundary"),
+    ("仕事・学び", "notes", "outcome"),
+    ("日々の過ごし方", "housework", "priority"),
+    ("日々の過ごし方", "quiet_time", "first_action"),
+    ("日々の過ごし方", "commute", "boundary"),
+    ("日々の過ごし方", "waiting", "priority"),
+    ("日々の過ごし方", "waiting", "boundary"),
+    ("日々の過ごし方", "library", "first_action"),
+    ("これからのこと", "change_habits", "first_action"),
     ("人間関係", "cancel", "first_action"),
     ("自分の価値観", "risk", "priority"),
     ("仕事・学び", "question", "first_action"),

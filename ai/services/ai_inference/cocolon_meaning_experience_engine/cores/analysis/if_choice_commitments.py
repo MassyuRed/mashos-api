@@ -6,7 +6,9 @@ as 'leave it free'. It does not exclude doing something with that person.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from decimal import Decimal
 import re
+import unicodedata
 
 _PERSON = (r'家族|両親|親|母親?|父親?|兄弟|姉妹|兄|姉|妹|弟|子供|子ども|こども|夫|妻|'
            r'パートナー|恋人|友人|友達|友だち|仲間|同僚|先輩|後輩|祖父母|祖母|祖父')
@@ -325,10 +327,94 @@ def _requires_action(activity):
         rf'{activity}を(?:(?:必須に|義務に|強制)(?:します|する)|義務[づ付]け(?:ます|る)))(?=。|！|、|$|自分)')
 
 
+# Only an explicit total, never an estimate or a per-person allowance.
+# Compare amounts within the same proposed choice, never across options.
+_KANJI_DIGIT = '一二三四五六七八九'
+_YEN = (rf'(?<![0-9,.〇零{_KANJI_DIGIT}十百千万])'
+        rf'([0-9]{{1,3}}(?:,[0-9]{{3}})+|[0-9]{{1,9}}(?:\.[0-9]{{1,3}}(?= *[千万]))?|'
+        rf'[{_KANJI_DIGIT}]|(?=千)) *(千|万)?円')
+_AMOUNT = re.compile(_YEN)
+_CEILING = re.compile(
+    rf'(?:予算(?:は|を)(?:全部で|合計で|総額で)?|合計で|全部で){_YEN}'
+    r'(?:以内|まで)(?:に(?:したい|抑えたい|します|する))?(?:です)?')
+_SPEND = re.compile(r'(?:買い|贈り|購入し|注文し|選び|添え|付け|用意し|使い|払[いえ]|かけ|出し|かかり)'
+                    r'ます$|(?:送料(?:込み)?|手数料|配達料|合計|総額|全部)(?:は|が|で|も)?' + _YEN + r'です$')
+_TOTAL = re.compile(r'合計|総額|全部で|送料込みで')
+_ESTIMATE = re.compile(r'(?:予算|上限)(?:は|が|を|の|で)? *$')
+
+
+def _yen(match):
+    # 千円, 一万円 and 1.5万円 represent whole yen. Reject a partial
+    # suffix of an unsupported compound amount such as 一万二千円.
+    value = match[1].replace(',', '') or '1'
+    unit = {'万': 10000, '千': 1000, None: 1}[match[2]]
+    if value in _KANJI_DIGIT:
+        return (_KANJI_DIGIT.index(value) + 1) * unit
+    return int(Decimal(value) * unit)
+
+
+@dataclass(frozen=True)
+class _TotalBudget:
+    ceiling: int
+
+    def search(self, text):
+        committed = 0
+        for line in re.split(r'[。！？\n]', unicodedata.normalize('NFKC', text)):
+            if re.search(r'予算を(?:超え|越え)(?:ても|てでも)(?:買い|用意し|贈り|注文し|購入し)ます$', line):
+                return True
+            if not _SPEND.search(line) or re.search(r'「|」|なら|たら|定価|割引|値引き|値下げ|残り', line):
+                continue
+            # Two alternatives are not two expenses. A stated total must
+            # not be charged again on top of the individual line items.
+            amounts = list(_AMOUNT.finditer(line))
+            if not amounts:
+                continue
+            prices = []
+            for i, amount in enumerate(amounts):
+                stop = amounts[i + 1].start() if i + 1 < len(amounts) else len(line)
+                part = line[amount.end():stop]
+                if (_ESTIMATE.search(line[:amount.start()]) or part.startswith(('以内', 'まで', 'の予算', 'の範囲'))
+                        or re.search(r'代わりに|買わず|見送って|避けて|ではなく|でなく|かけずに', part)):
+                    continue
+                units = re.match(r'の[^。、]{1,12}を([1-9][0-9]?)(?:個|冊|枚|本|つ)', part)
+                prices.append(_yen(amount) * (int(units[1]) if units else 1))
+            if max(prices, default=0) > self.ceiling:
+                return True
+            if _TOTAL.search(line) or re.search(r'または|もしくは|どちらか|円[^円。]{0,14}か[0-9]', line):
+                continue
+            committed += sum(prices)
+        return committed > self.ceiling
+
+
+_INVITEE = re.compile(
+    rf'(?:一緒に)?(?:行く|参加する|出席する|来る)か(?:どうか)?(?:は|を)、?(?P<peer>{_PERSON}|相手|本人)'
+    r'(?:本人|自身)?に(?:任せたい|委ねたい|決めてほしい|選んでほしい)(?:です)?')
+
+
+def _accepts_for(peer):
+    who = rf'(?:{peer}|相手|本人|その人)'
+    me = r'(?:私|わたし|こちら|自分)(?:が|で)'
+    return re.compile(
+        rf'(?:{who}(?:が|も)(?:一緒に)?(?:行く|来る|参加する|出席する)か(?:どうか)?|'
+        rf'{who}の(?:参加|出席|出欠))(?:は|を)[、 ]*{me}(?:決め|決定し)ます[。！]|'
+        rf'{who}(?:は|も|が)(?:きっと|必ず|当然)?(?:一緒に)?(?:来てくれ|行き|参加し(?:てくれ)?|出席し)ます[。！]|'
+        rf'{who}を(?:無理に|強引に|必ず)(?:連れ出し|連れて行き|参加させ)ます[。！]|'
+        rf'(?:^|。|(?:私が|私は|こちらで)[、 ]*)(?:{who}の分も(?:先に|勝手に|まとめて)?|'
+        rf'(?:{who}の)?返事を待たずに[、 ]*(?:二人分|2人分|{who}の分)(?:の|も)?)'
+        r'(?:申し込み|予約を?し|手配し)ます[。！]|'
+        r'断られても(?:何度も|繰り返し|しつこく)誘います[。！]')
+
+
 def express_limits(limits):
     """Return a check and a specific clarification for each explicit condition."""
     for limit in limits:
         for part in re.split(r'[。\n]', limit):
+            if total := _CEILING.fullmatch(unicodedata.normalize('NFKC', part.strip())):
+                ceiling = _yen(total)
+                yield _TotalBudget(ceiling), f'合計で{ceiling:,}円以内にするとしたら、どんな方法がありそうですか？'
+            if invitee := _INVITEE.fullmatch(part.strip()):
+                peer = invitee['peer']
+                yield _accepts_for(peer), f'{peer}が参加するかどうかを自分で選べるように、どんなふうに誘いたいですか？'
             if period := _KEEP_TIME.fullmatch(part.strip()):
                 sleep = period['time'] in ('睡眠時間', '睡眠', '寝る時間')
                 when = '睡眠時間' if sleep else '休憩時間'
@@ -528,11 +614,124 @@ def _listen_without_advising(peer, action):
                 'また話を聞きたいと伝えること', 'お互いに時間を取れる日')
 
 
+_GIVE = re.compile(
+    rf'(?P<peer>{_PERSON})(?:の(?:誕生日|記念日|卒業|就職|結婚|引っ越し))?に[、 ]*'
+    r'(?:(?:お祝い|感謝|お礼)(?:の気持ち)?を(?:伝え|し)|(?:プレゼント|贈り物)を贈り)たい(?:です)?。?')
+
+
+def _giving(peer, action, ceiling):
+    """Keep the proposed way of giving, with one ceiling on the entire idea.
+    The recipient's preferences and eventual response are not observations.
+    """
+    if (re.search(r'やめ|せず|断念|しません|選びません|書きません|作りません|諦め|「|」', action)
+            or peer and any(_SAME.get(p, p) != _SAME.get(peer, peer)
+                            for p in re.findall(rf'({_PERSON})(?=の|に|と)', action))):
+        return None
+    budget = f'{ceiling:,}円以内'
+    if (re.search(r'(?:手作り|手書き)の?カード', action)
+            and re.search(r'(?:言葉|文章|メッセージ)を(?:記し|書き|書い|添え)', action)
+            and re.search(r'(?:贈り物|プレゼント)を(?:選び|買い|用意し)ます', action)):
+        return ('手書きの言葉を添える自分',
+                f'手作りのカードに、{peer}に伝えたいことを短く書きます。'
+                f'カードの材料と小さな贈り物を合わせて{budget}に収めます。'
+                '贈り物にいつも自分の言葉を書き添えるとしたら、そんな自分をどう思いますか？',
+                'カードの材料をそろえたあと、贈り物にいくら使えるかは分かりません。',
+                '伝えたいことを短い言葉にすること', 'カードの材料と贈り物の合計金額')
+    if (re.search(r'(?:趣味|好み|好きなもの)に合', action)
+            and re.search(r'(?:調べ|探し|選び|見比べ)', action)):
+        return ('相手の好みを手がかりにする自分',
+                f'{peer}が好きだと話していたことがあれば、それを手がかりに贈り物を探します。'
+                f'費用が合計で{budget}に収まるものから選びます。'
+                '贈る相手の好きなものを思い浮かべて選ぶ自分を、どう感じますか？',
+                '相手の好みに合いそうなものが予算内で見つかるかは分かりません。',
+                '相手の好きなものを思い浮かべて候補を探すこと', '候補ごとの合計金額')
+    keepsake = re.search(r'(?:手作りの)?(小物|アルバム|写真立て|しおり|カード)を(?:作り|作っ|作る)', action)
+    if keepsake and re.search(r'(?:二人|一緒)に?で?[^。]{0,16}思い出', action):
+        return ('一緒に過ごした時間を形にする自分',
+                f'{peer}と過ごした中で心に残っている場面を一つ選び、それをもとに{keepsake[1]}を作ります。'
+                f'材料などにかける費用は合計で{budget}にします。'
+                'これからも、二人の思い出を形にして贈る自分でいたいですか？',
+                f'予算内で{keepsake[1]}の材料をそろえられるかは分かりません。',
+                f'思い出をどんな{keepsake[1]}にするか考えること', '必要な材料の種類と値段')
+    return None
+
+
+_OUTING = r'(?:(?:休日|週末|土曜日|日曜日)の)?(?:散歩|散策|食事|映画|お茶|買い物|ハイキング|読書会|美術館|展覧会|演奏会)'
+_ASK_ALONG = re.compile(rf'(?:({_OUTING})に({_PERSON})を|({_PERSON})を({_OUTING})に)誘いたい(?:です)?。?')
+
+
+def _offer_an_outing(intent, peer, action):
+    """Invitation, agreement and choosing details are separate decisions.
+    The activity stays the person's. Do not rehearse the invitee's reply.
+    """
+    wish = _ASK_ALONG.fullmatch(intent or '')
+    if intent is not None and (not wish or _SAME.get(wish[2] or wish[3], wish[2] or wish[3]) != _SAME.get(peer, peer)):
+        return None
+    if (any(_SAME.get(p, p) != _SAME.get(peer, peer)
+            for p in re.findall(rf'({_PERSON})(?=の|に|と|が)', action))
+            or re.search(r'断らせない|無理やり|強制|必ず|断られても|待ちません|誘いません|取り消し', action)):
+        return None
+    outing = (wish[1] or wish[4]) if wish else ''
+    if (re.search(r'声をかけ|誘い|誘っ', action)
+            and re.search(r'(?:返事|反応|答え|返信)を待(?:ち|つ|っ)', action)):
+        return ('返事の時期を相手に任せる自分',
+                f'{peer}を{outing}に誘い、今すぐ返事をしなくてもいいと伝えます。'
+                '一緒に行きたいときも、相手が考える時間を残して待つ自分をどう感じますか？',
+                'いつ返事をもらえるかは分かりません。', '予定を決める前に返事を待つこと', '出かけるまでに待てる時間')
+    if (re.search(r'どちら|いくつか|複数', action)
+            and re.search(r'選択肢を(?:提示|提案)|候補を(?:出|挙げ|示)|選んだ方', action)):
+        return ('一緒に行きたいかを先に確かめる自分',
+                f'{outing}に誘うとき、まず{peer}に一緒に行きたいかを聞きます。'
+                '行きたいという返事があったら、いくつかの行き先を挙げて相談します。'
+                '詳しい予定を決める前に、まず相手の希望を確かめる自分でいたいですか？',
+                '二人が使える時間の中で、どこまで行けるかは分かりません。', 'いくつかの行き先を考えておくこと', '行き先ごとの所要時間')
+    if re.search(r'(?:空いていれば|都合が合えば|よかったら|もしよければ)', action) and re.search(
+            r'(?:たいな|たいです|出かけたい|行きたい|歩きたい|見たい|食べたい|希望)[^。]{0,20}(?:伝え|話し)', action):
+        return ('一緒に行きたい気持ちを伝える自分',
+                f'{peer}に、{outing}に行きたいことを話し、都合が合えば一緒にどうかと誘います。'
+                '相手の返事を決めつけずに、一緒に行きたい気持ちを伝える自分をどう思いますか？',
+                'その日に相手の予定が空いているかは分かりません。',
+                '自分がどう過ごしたいかを言葉にすること', '相手のその日の予定')
+    return None
+
+
+def changes_someones_choice(intent, limits, text):
+    """Check the final wording only. A hypothesis is not the other person's
+    answer. A private source is not an invitation to a different person.
+    """
+    if len(limits) != 1:
+        return False
+    condition = limits[0].strip().removesuffix('。')
+    if _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)) and (gift := _GIVE.fullmatch(intent)):
+        peer = gift['peer']
+        if re.search(r'(?:確実に|必ず|絶対に)(?:相手が|本人が)?(?:喜ばれる|喜んでくれる|気に入る|喜ぶ)', text):
+            return True
+        roles = r'の(?:趣味|好み|誕生日)|に(?:贈り|プレゼントを渡し|渡し)'
+    elif (choice := _INVITEE.fullmatch(condition)) and (wish := _ASK_ALONG.fullmatch(intent)):
+        peer = choice['peer']
+        if _SAME.get(wish[2] or wish[3], wish[2] or wish[3]) != _SAME.get(peer, peer):
+            return True
+        if re.search(rf'(?:{peer}|相手|本人)(?:が|は)「[^」]+」と(?:返|答|言)|'
+                     rf'(?:{peer}|相手|本人)(?:が|は)[^。]{{1,32}}(?:性格|性質)', text):
+            return True
+        roles = r'の(?:返事|希望|答え)|を(?:誘い|誘う|誘っ)|に声をかけ'
+    else:
+        return False
+    return any(_SAME.get(other, other) != _SAME.get(peer, peer) for other in re.findall(
+        rf'({_PERSON})(?={roles})', text))
+
+
 def proposal_in_context(limit, intent, action, effort):
     """Only used for the three matched AI extensions, never for authored choices."""
     if any(pattern.search(action) for pattern, _ in express_limits([limit])):
         return None
     condition = limit.rstrip('。')
+    if invitee := _INVITEE.fullmatch(condition):
+        return _offer_an_outing(intent, invitee['peer'], action)
+    if total := _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)):
+        recipient = _GIVE.fullmatch(intent or '')
+        if intent is None or recipient:
+            return _giving(recipient['peer'] if recipient else '', action, _yen(total))
     if own := _OWN_REPLY.fullmatch(condition):
         shift = _PAIRED_SHIFT.fullmatch(intent or '')
         if intent is None or (shift and shift['peer'] == own['peer']):

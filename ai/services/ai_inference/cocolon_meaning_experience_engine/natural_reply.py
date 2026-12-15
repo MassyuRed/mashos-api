@@ -4401,7 +4401,7 @@ def _receive_open_setting(original, visible, *, before_question):
             return f'{event}とき、黙っていたのですね。{thought}も、Emlisに伝わりました。'
     experience = open_experience(memo, action, anxiety_degree=_selected_emotion_degree(original, '不安'))
     if experience and not before_question:
-        if experience.hindsight:
+        if experience.hindsight or experience.circumstances:
             return _open_experience_response(experience, None, original=original)
         return experience.observation
     received = _receive_action_reaction(original, visible, before_question=before_question)
@@ -9111,10 +9111,10 @@ def _revised_reply_reason(scene, words):
 
 
 def _open_experience_response(scene, answer, *, original=None):
-    if scene.hindsight and answer is None and (feeling := _decision_feeling(original or {})):
-        return scene.observation + f'{feeling}も、Emlisに伝わりました。'
+    feeling = _decision_feeling(original or {}) if scene.hindsight or scene.circumstances else None
+    follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
     if answer is None:
-        return scene.observation
+        return scene.observation + follow
     words = answer.strip().rstrip('。．.')
     if re.fullmatch(r'(?:今は)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
         return scene.observation + '今はまだ、はっきりしないのですね。'
@@ -9124,13 +9124,17 @@ def _open_experience_response(scene, answer, *, original=None):
         return revised
     if len(words) > 92 or re.search(r'[「」『』。！？\r\n]', words):
         return None
-    if scene.hindsight:
+    if scene.hindsight or scene.circumstances:
         # Keep the reason tied to the writer's reflection, never to the
         # counterfactual action. A later explanation is not an earlier motive.
         why = re.fullmatch(r'([^「」『』。！？、，,\r\n]{1,56}(?:た|だ|ない|いる))から(?:です|だ)?', words)
         if why:
             link = 'と' if scene.feeling.startswith('思') else 'を'
-            return f'「{scene.subject}」{link}{scene.feeling}のは、{why[1]}からなのですね。'
+            subject = scene.subject if scene.circumstances else f'「{scene.subject}」{link}{scene.feeling}'
+            return f'{subject}のは、{why[1]}からなのですね。' + follow
+        if scene.circumstances:
+            # An adjacent circumstance is not necessarily an explanation.
+            return f'{scene.observation}そのときのことを「{words}」と聞かせてくださって、ありがとうございます。' + follow
         return f'振り返って「{words}」とお話しくださったこと、Emlisは心に留めています。'
     if scene.feeling.startswith('まだ') and scene.pending:
         delay = re.fullmatch(r'((?:返事をするのを|返信するのを)?忘れていた|(?:まだ)?予定が(?:分からなかった|わからなかった)|'
@@ -9381,7 +9385,13 @@ def premium_decision_text(request, prepared):
                 if daily:
                     text = (_receive_daily_reason(action, reason)
                             + f'{different}というお話から、{priority}お気持ちも伝わってきました。')
-                elif outing or limit['schedule']:
+                elif outing or (action.endswith('の誘いを断った') and 'からの' in action):
+                    # A refusal can already be in its normalized form. Keep the
+                    # reason on the choice and the priority on the third answer.
+                    stated = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
+                    text = (f'今回、{action}のは、{reason}からなのですね。'
+                            f'「{different}」と考えていて、{stated}と伺いました。')
+                elif limit['schedule']:
                     text = (f'今回、{action}のは、{reason}からなのですね。'
                             f'{different}というお話から、{priority}お気持ちもEmlisに伝わりました。')
                 elif 'に興味があった' in reason or 'に関心があった' in reason:

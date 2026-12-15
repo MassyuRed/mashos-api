@@ -15,7 +15,7 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_choice_commitments import (decides_for_someone, express_limits, shared_windows,
+from .if_choice_commitments import (changes_someones_choice, decides_for_someone, express_limits, shared_windows,
                                     supports_action_reflection, ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
 from .if_route_contracts import (
@@ -3461,6 +3461,9 @@ def _realize_model_set(prepared, response, packet):
                 if (optional_voice and setting is None and any(
                         re.search(r'^(?:最小限|最低限)の自分$|(?:発言|発表)の義務を(?:完全に)?撤廃', part)
                         and part not in supplied_text for part in proposed_words)):
+                    invalid_ai_choice = True
+                if explicit and changes_someones_choice(request.branch_intent.text, limits,
+                                                        '。'.join([*proposed_words, *frictions, *factors])):
                     invalid_ai_choice = True
                 if explicit and ungrounded_report(request.branch_intent.text, limits,
                                                   '。'.join([*proposed_words, *frictions, *factors])):

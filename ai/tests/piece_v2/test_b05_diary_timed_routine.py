@@ -35,3 +35,50 @@ def test_memo_keeps_the_writers_own_time_and_modality(saved_piece_db, monkeypatc
 def test_does_not_change_or_guess_a_reference(saved_piece_db, monkeypatch, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", "あれから少しずつ前に進めている気がする。",
                                action, [draft] if draft else None, False, receive_questions=False)
+
+
+@pytest.mark.parametrize("tier,memo,action", [
+    ("free", "あの時は無理だと思った。今ならできるかもしれない。", ""),
+    ("plus", "あの頃は自分にはできないと思っていた。でも、今ならできそうな気がする。", ""),
+    ("premium", "あの日はうまく話せなかった。だけど、今なら少し話せるかもしれない。", ""),
+    ("free", "あの時は一人では無理だと思った。今なら一人でもできる気がする。", ""),
+    ("plus", "あの頃は無理だと思っていたけど、今なら少しできそうな気がする。", ""),
+    ("premium", "あの頃はなかなか眠れなかった。けれど、今夜は少し眠れそうな気がする。", "朝から仕事をした。"),
+    ("plus", "あの日は不安だった。今夜はぐっすり眠れそうな気がする。", ""),
+    ("free", "あの時はできないと思った。今ならできるかもしれない。でも、まだ怖い。", ""),
+    ("premium", "あの時はうまく伝えられなかった。でも、今なら伝えられる気がする。", "今朝は散歩した。"),
+])
+def test_retain_past_doubt_and_qualified_outlook(saved_piece_db, monkeypatch, tier, memo, action):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
+                               receive_questions=False)
+
+
+@pytest.mark.parametrize("memo,action,draft", [
+    ("あの時は無理だと思った。今ならできるかもしれない。", "", "今ならできるかもしれない。"),
+    ("あの時は無理だと思った。今ならできるかもしれない。", "", "あの時は無理だと思った。今ならできる。"),
+    ("あの時は無理だと思った。今ならできるかもしれない。", "", "あの時は無理だと思った。今なら仕事ができるかもしれない。"),
+    ("あの頃は自分にはできないと思っていた。でも、今ならできそうな気がする。", "", "前は無理だった。今はできた。"),
+    ("あの時は無理だと思った。今ならそれができるかもしれない。", "", None),
+    ("あの時は無理だと言われた。今ならできるかもしれない。", "", None),
+    ("あの時は無理だと思った。今なら母にもできるかもしれない。", "", None),
+    ("あの時は無理だと思った。今ならできるかもしれない。共有しないで。", "", None),
+    ("あの時は無理だと思った。今ならできるかもしれない。", "朝から働いた。", None),
+    ("あの日は言えなかった。今なら少し話せるかもしれない。", "", None),
+    ("あの日はうまく話せなかった。今なら話せる気がする。", "母と話した。", None),
+    ("あの頃は眠れなかった。今夜は眠れそうな気がする。", "帰りにそれを買った。", None),
+])
+def test_outlook_cannot_supply_an_object_speaker_or_success(saved_piece_db, monkeypatch, memo, action, draft):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, action, [draft] if draft else None,
+                               False, receive_questions=False)
+
+
+@pytest.mark.parametrize("memo,action,eligible", [
+    ("あの日は言えなかった。今なら素直に言えるかもしれない。", "帰宅後に掃除をした。", True),
+    ("あの時はうまく話せないと思った。でも、今なら話せるかもしれない。", "夜に一人で散歩した。", True),
+    ("あの時はうまく話せないと思った。でも、今なら話せるかもしれない。", "夜に母と散歩した。", False),
+    ("あの日は言えなかった。今なら素直に言えるかもしれない。", "帰宅後にそれを伝えた。", False),
+    ("あの頃は無理だと思った。今ならできる気がする。", "帰宅後に掃除をした。", False),
+])
+def test_dated_routine_stays_separate(saved_piece_db, monkeypatch, memo, action, eligible):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, "free", memo, action, None, eligible,
+                               receive_questions=False)

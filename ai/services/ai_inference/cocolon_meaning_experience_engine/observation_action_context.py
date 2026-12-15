@@ -375,8 +375,12 @@ def _receive_mixed_practice(current, records, text, visible):
             contrast = f'前の記録と比べると、楽しみな気持ちは{positive}、{mood}は{negative}なっていますね。'
     if group == 'travel' and topic.endswith('乗り遅れないか'):
         wish = '安心して旅に出られるよう、Emlisも願っています。'
-    elif group == 'music' and '演奏会' in occasion and topic.endswith('間違えないか'):
-        wish = '演奏を楽しめるよう、Emlisも応援しています。'
+    elif group == 'music' and topic.endswith('間違えないか'):
+        if '演奏会' in occasion:
+            wish = '演奏を楽しめるよう、Emlisも応援しています。'
+        else:
+            event = '発表会' if '発表会' in occasion else '本番'
+            wish = f'少しでも落ち着いて{event}を迎えられるよう、Emlisも応援しています。'
     else:
         wish = _practice_wish(topic) or f'その{mood}が少しでも和らぐよう、Emlisも願っています。'
     received = opening + contrast + actions + wish

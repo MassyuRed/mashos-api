@@ -770,12 +770,25 @@ _PENDING_REPLY = re.compile(
 _RECORD_EVENT = re.compile(
     r"(?P<intent>提出|共有|電話|発表|提案|受験|予約|連絡|返信|申請|参加|応募|相談|受講|出席)しようと(?:思って|考えて)い?(?:た|ました)|"
     r"(?P<apply_intent>申し込もう)と(?:思って|考えて)い?(?:た|ました)|"
-    r"(?P<exam>試験|面接|検定|テスト)を受け(?P<took>た|ました|なかった|ませんでした)|"
-    r"(?P<quit>試験|面接|検定|テスト)を受けるのをやめ(?:た|ました)|"
+    r"(?P<exam>試験|面接|検定|テスト|講習|講座|研修|授業)を受け(?P<took>た|ました|なかった|ませんでした)|"
+    r"(?P<quit>試験|面接|検定|テスト|講習|講座|研修|授業)を受けるのをやめ(?:た|ました)|"
+    r"(?P<no_intent>返信|連絡|電話|参加|返事)(?:を)?するつもり(?:は|が)?(?:なかった|ありませんでした)|"
+    r"(?P<planned>返信|連絡|電話|参加|返事)(?:を)?するつもり(?:だった|でした)|"
+    r"(?P<tried>返信|連絡|電話|返事)(?:を)?しようとし(?:た|ました)|"
+    r"(?P<unmet>返信|連絡|電話|返事)(?:を)?したかった(?:けれども?|けど|のに)[、，,]?でき(?:なかった|ませんでした)|"
+    r"(?P<deferred>返信|返事|連絡)を後回しにし(?:た|ました)|"
+    r"(?P<rushed>返信|返事)を急(?:いだ|ぎました|いでしまった|いでしまいました)|"
+    r"(?P<waited>返事|返信|連絡)を待(?:った|ちました)|"
+    r"(?P<asked_wait>返事|返信)を待ってもら(?:った|いました)|"
+    r"(?P<contact>連絡を入れ)(?P<contact_end>た|ました|なかった|ませんでした)|"
+    r"(?P<invite>(?:食事|映画|勉強会|飲み会|集まり|旅行|遊び|お茶|ランチ|講習)に誘)(?P<invite_end>った|いました|わなかった|いませんでした)|"
+    r"(?P<accepted_invite>誘いに応じ)(?:た|ました)|"
+    r"(?P<declined_invite>誘いを一度断)(?:った|りました)|"
+    r"(?P<trip>説明会|講習|研修|勉強会|面接)に行(?P<trip_end>った|きました|かなかった|きませんでした)|"
     r"(?P<expired>締め切り|締切|期限)を過ぎ(?:た|ました|てしまった|てしまいました)|"
     r"(?P<redo>送り直)(?:した|しました)|"
     r"(?P<stopped>返事|返信|連絡|電話)(?:を)?するのをやめ(?:た|ました)|"
-    r"(?P<call>電話をかけ)(?:た|ました)|"
+    r"(?P<call>電話をかけ)(?P<call_end>た|ました|なかった|ませんでした)|"
     r"(?P<sent>メール|写真|書類|資料|メッセージ)を送(?P<send_end>った|りました|らなかった|りませんでした)|"
     r"(?P<news>知らせ|結果)を(?:友人|友達|家族|同僚|先輩|後輩|上司)に伝え(?:た|ました)|"
     r"(?P<started>準備|練習|勉強)を始め(?:た|ました)|"
@@ -810,7 +823,7 @@ def _event_context(quote, event):
     # Here the intention or error is the topic itself. Do not treat its
     # exact ending as a qualification of another claim (と思, 間違, 取り消).
     # A briefing (の説明会) is not an attributed explanation (の説明).
-    if event.lastgroup in {"intent", "apply_intent", "ask_help", "mistake", "cancel", "news"}:
+    if event.lastgroup in {"intent", "apply_intent", "ask_help", "mistake", "cancel", "news", "planned", "no_intent"}:
         quote = quote[:event.start()]
     return quote.replace("の説明会", "説明会")
 
@@ -826,6 +839,39 @@ def _event_question(event):
         return f"どんな事情で{event['exam']}を受けなかったのですか？"
     if event["quit"]:
         return f"{event['quit']}を受けるのをやめたのは、どんな理由からですか？"
+    if activity := event["planned"] or event["tried"] or event["unmet"] or event["no_intent"]:
+        action = "返事を" if activity == "返事" else activity
+        if event["no_intent"]:
+            return f"{action}するつもりがなかったのは、どんな理由からですか？"
+        if event["unmet"]:
+            return f"どんな事情で{activity}ができなかったのですか？"
+        if event["tried"]:
+            return f"{action}しようとしたきっかけは何でしたか？"
+        return f"{action}しようと考えたきっかけは何でしたか？"
+    if event["deferred"]:
+        return f"{event['deferred']}を後回しにしたのは、どんな理由からですか？"
+    if event["rushed"]:
+        return f"{event['rushed']}を急いだのは、どんな理由からですか？"
+    if event["waited"]:
+        return f"{event['waited']}を待ったのは、どんな理由からですか？"
+    if event["asked_wait"]:
+        return f"どんな事情で{event['asked_wait']}を待ってもらったのですか？"
+    if event["contact"]:
+        if event["contact_end"] in ("た", "ました"):
+            return "連絡を入れたきっかけは何でしたか？"
+        return "どんな事情で連絡を入れなかったのですか？"
+    if event["invite"]:
+        if event["invite_end"] in ("った", "いました"):
+            return "誘ったきっかけは何でしたか？"
+        return "どんな事情で誘わなかったのですか？"
+    if event["accepted_invite"]:
+        return "誘いに応じる決め手は何でしたか？"
+    if event["declined_invite"]:
+        return "一度断ったのは、どんな理由からですか？"
+    if event["trip"]:
+        if event["trip_end"] in ("った", "きました"):
+            return f"{event['trip']}に行ったのは、どんな理由からですか？"
+        return f"どんな事情で{event['trip']}に行かなかったのですか？"
     if event["expired"]:
         return f"{event['expired']}を過ぎたとき、どんな状況でしたか？"
     if event["redo"]:
@@ -833,7 +879,9 @@ def _event_question(event):
     if event["stopped"]:
         return f"{event['stopped']}をするのをやめたのは、どんな理由からですか？"
     if event["call"]:
-        return "電話をかけたきっかけは何でしたか？"
+        if event["call_end"] in ("た", "ました"):
+            return "電話をかけたきっかけは何でしたか？"
+        return "どんな事情で電話をかけなかったのですか？"
     if event["sent"]:
         if event["send_end"] in ("った", "りました"):
             return f"{event['sent']}を送ったのは、どんな理由からですか？"
@@ -1058,10 +1106,13 @@ _EXTERNAL_OUTCOME = re.compile(
     # A result, an incoming reply or the other person's help does not
     # establish a decision made by the writer. Match the final predicate
     # so a subsequent reaction can still be the topic of a question.
+    r"(?:(?:返事|返信|連絡|メール|メッセージ)を(?:もら[っい]|受け取[っり])|"
+    r"(?:返事|返信|連絡)(?:が返って[き来]|を(?:求められ|急かされ))|誘いを受け)(?:た|ました)\Z|"
+    r"(?:返事|返信|連絡|メール|メッセージ)をもらえ(?:なかった|ませんでした)\Z|"
     r"(?:差し戻され|修正を求められ|お願いされ|受け付けられ|褒めてくれ|"
     r"(?:資料|報告書|書類|課題)を返され|(?:提出期限|期限|締め切り)が延び|許可が出|"
     r"電話がかかって[き来])(?:た|ました|てしまった|てしまいました)\Z|"
-    r"(?:(?:予定|日程)が変わ|仕事が入|(?:返事|連絡|返信)があ|(?:資料|書類)を受け取)(?:った|りました)\Z|"
+    r"(?:(?:予定|日程)が変わ|仕事が入|(?:返事|連絡|返信|電話)があ|(?:資料|書類)を受け取)(?:った|りました)\Z|"
     r"(?:返事|連絡|返信)が(?:なかった|ありませんでした)\Z|"
     r"(?:断られ|却下され|受理され|承認され|採用され|注意され|手伝ってくれ|助けてくれ|合格し|"
     r"(?:試験|検定|面接|選考|テスト)に(?:落ち|受か[っり])|(?:順番|日程|日時)が決ま[っり]|"
@@ -1323,6 +1374,7 @@ _DIFFICULTY_END = re.compile(
     r"相談ができ|話せ|始められ|選べ|決められ|読め|買え|購入でき|声をかけられ|声を掛けられ|"
     r"引き受けられ|予約でき|申し込め|楽しめ|出席でき|応募でき|出場でき|受け入れられ|行け|"
     r"提出でき|提出ができ|共有でき|発表でき|提案でき|電話でき|電話ができ|"
+    r"誘え|講習を受けられ|講座を受けられ|研修を受けられ|授業を受けられ|"
     r"試験を受けられ|面接を受けられ|検定を受けられ|テストを受けられ|受験でき|受講でき|申請でき|返信でき|返信ができ|通え|休みを取れ|"
     r"(?:引き受ける|断る|決める|選ぶ|伝える|言い出す|話す|頼む|参加する|予約する|申し込む)ことができ)"
     r"(?:なかった|ませんでした|ずに終わ(?:った|りました))\Z")

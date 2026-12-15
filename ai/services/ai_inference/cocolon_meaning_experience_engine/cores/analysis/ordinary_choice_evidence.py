@@ -1045,6 +1045,22 @@ def _invitation_choice(forms):
     return '断った' if verb == 'お断りした' else verb
 
 
+def _schedule_basis(reason):
+    """Only a stated earlier commitment or an explicitly *next* morning.
+
+    Keep the actual clause for display. A bare appointment, a work shift,
+    a different actor or a different day cannot stand in for either one.
+    """
+    if re.fullmatch(r'(?:先約が(?:あった|入っていた)|'
+                    r'(?:先に|すでに|既に|前から|以前から)(?:予定|約束)が(?:入っていた|あった)|'
+                    r'(?:予定|約束)が(?:先に|すでに|既に|前から|以前から)入っていた)', reason):
+        return '先に入っていた予定'
+    if re.fullmatch(r'(?:翌朝|翌日の朝|次の朝|次の日の朝|(?:翌日|次の日)は[、，, ]*朝)'
+                    r'(?:が|は)早(?:い|かった)', reason):
+        return '翌朝が早いこと'
+    return None
+
+
 def _reply_contrast(text, *, invitation):
     # A wish, a schedule and a role-based thought can each occur on
     # either side of an explicit contrast. Validate each in full: never
@@ -1055,7 +1071,7 @@ def _reply_contrast(text, *, invitation):
         return None
     specific = _INVITATION_SCHEDULE if invitation else _RESPONSE_THOUGHT
     for clause in clauses:
-        if specific.fullmatch(clause) or _REQUEST_CIRCUMSTANCE.fullmatch(clause):
+        if specific.fullmatch(clause) or _REQUEST_CIRCUMSTANCE.fullmatch(clause) or _schedule_basis(clause):
             continue
         if not clause or _saved_context_parts(clause) != ('', clause, False):
             return None
@@ -1112,6 +1128,7 @@ def _request_reply(context, action, *, invitation=False):
             prior, reason = pair
         elif not ((parts and not parts[0] and parts[2] == bool(link))
                 or _REQUEST_CIRCUMSTANCE.fullmatch(reason)
+                or link and _schedule_basis(reason)
                 or not invitation and link and _RESPONSE_THOUGHT.fullmatch(reason)
                 or invitation and _INVITATION_SCHEDULE.fullmatch(reason)
                 or _FORECAST.fullmatch(reason)

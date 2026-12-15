@@ -959,9 +959,24 @@ def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, 
      '私は会議資料を共有した。時間に余裕があったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は会議資料を共有した／時間に余裕がなかった → 私は会議資料を共有しなかった'),
+    ('日々の過ごし方', 'messages', 'くつろぐ時間のうち、返信にどれくらいまで時間を使えそうですか？',
+     '返信にはどれくらいの時間を使えそうですか？', '友人に返信した',
+     '返信したのは、どんな理由からですか？',
+     '先月、時間に余裕がなかったので、私は友人に返信しなかった。',
+     '私は友人に返信した。時間に余裕があったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は友人に返信した／時間に余裕がなかった → 私は友人に返信しなかった'),
+    ('人間関係', 'reconnect', '返事が来ず、もう一度連絡するとしたら、最初の連絡からどれくらい待ちますか？',
+     '返事がなく、もう一度連絡するなら、最初の連絡からどれくらい待ちますか？', '同僚に連絡した',
+     '連絡したのは、どんな理由からですか？',
+     '先月、時間に余裕がなかったので、私は同僚に連絡しなかった。',
+     '私は同僚に連絡した。時間に余裕があったからです。',
+     '時間に余裕があったかどうか',
+     '時間に余裕があった → 私は同僚に連絡した／時間に余裕がなかった → 私は同僚に連絡しなかった'),
 ], ids=['shift', 'shopping', 'shopping_with_wish', 'without_intro', 'past_dates', 'past_introductions',
         'wanted_swap', 'class_participation', 'book_group_registration', 'concert_application',
-        'class_booking', 'course_taken', 'exam_taken', 'leave_request', 'report_submission', 'document_sharing'])
+        'class_booking', 'course_taken', 'exam_taken', 'leave_request', 'report_submission', 'document_sharing',
+        'recipient_reply', 'recipient_contact'])
 def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
         saved_map_source, monkeypatch, theme, scene, prior, theme_body, quote, record_body, first, second, factor, label):
     from test_deep_insight_question_generation import ask, run, select_theme_angle, theme_run
@@ -1026,6 +1041,7 @@ def test_two_generated_questions_supply_the_two_choices_in_one_saved_map(
     actions = {
         '読書会に申し込んだ': '読書会に申し込む', '発表会に応募できなかった': '発表会に応募する',
         '報告書を提出した': '報告書を提出する', '会議資料を共有した': '会議資料を共有する',
+        '友人に返信した': '友人に返信する', '同僚に連絡した': '同僚に連絡する',
         '資格試験を受験した': '資格試験を受験する', '休みを申請した': '休みを申請する',
         '水泳教室を予約した': '水泳教室を予約する', '写真講座を受講した': '写真講座を受講する',
     }
@@ -1125,6 +1141,26 @@ def test_document_choice_needs_the_same_action_and_object(other):
     _as_answer(snapshot['members'][0], first, '仕事を進めるとき、何を大切にしますか？')
     row = snapshot['members'][1]
     _as_answer(row, second, '「報告書を提出した」と書いていましたが、提出したのは、どんな理由からですか？')
+    row['deep_insight'].update(lane='records', theme=None)
+    snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
+    snapshot['members'][3]['original'].update(memo='窓辺の花に水をやった。', memo_action='')
+    artifact, _, _ = _artifact(second, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    assert not graph['overview']['primary_structures'] and not graph['edges']
+
+
+@pytest.mark.parametrize('other', [
+    '私は友人に返信できなかった。', '私は友人に連絡しなかった。',
+    '私は友人に返信しようと思っていた。', '私は友人に返信しないつもりだった。',
+    '友人が私に返信しなかった。', '私は同僚に返信しなかった。',
+])
+def test_recipient_contrast_requires_actual_reply(other):
+    snapshot = source_snapshot(4, tier='premium')
+    first = '先月、時間に余裕があったので、私は友人に返信した。'
+    second = f'この前、{other}時間に余裕がなかったからです。'
+    _as_answer(snapshot['members'][0], first, '返事をするとき、何を大切にしますか？')
+    row = snapshot['members'][1]
+    _as_answer(row, second, '「友人に返信した」と書いていましたが、返信したのは、どんな理由からですか？')
     row['deep_insight'].update(lane='records', theme=None)
     snapshot['members'][2]['original'].update(memo='帰宅して窓を閉めた。', memo_action='')
     snapshot['members'][3]['original'].update(memo='窓辺の花に水をやった。', memo_action='')
