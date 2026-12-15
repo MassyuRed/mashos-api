@@ -1957,6 +1957,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
     from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
+                                 next_day_outing_reason,
                                  listening_detail, hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
                                  _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
     completed = decision_detail = None
@@ -2220,7 +2221,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             targets = () if role == 'observation' else focus
             temporal_anchor = answer.envelope.envelope_id
         else:
-            if _OTHER_TIME.match(text):
+            if _OTHER_TIME.match(text) and not (
+                    completed and len(thread.answers) == 1 and next_day_outing_reason(event, text)):
                 unresolved.append(EmlisUnresolvedPartV1(ev, "explicit_other_time_target_unresolved"))
                 continue
             offset = (then.end() if then else now.end() if now else 0)

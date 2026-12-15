@@ -949,6 +949,7 @@ class _RequestReply:
     considered: str = ''
     earlier: str = ''
     grounds: tuple[str, ...] = ()
+    extended: bool = False
 
 
 # A book, a route or a task can be the object of a feeling. Do not
@@ -1068,16 +1069,8 @@ def _reply_ground(text):
     return _schedule_basis(text)
 
 
-def _two_reply_clauses(reason):
-    parts = re.split(r'(?<=[たい])し[、，, ]*', reason)
-    if len(parts) != 2:
-        return None
-    parts[1] = re.sub(r'^(先約|翌朝|翌日の朝|次の朝|次の日の朝)も', r'\1が', parts[1])
-    return parts
-
-
 def _joint_reply_reasons(text):
-    """Read both reasons in AしBので. Keep the full original for each branch."""
+    """Keep a preceding wish out of the grounds for the final answer."""
     clauses = _CONCESSION.split(text)
     if len(clauses) > 2:
         return None
@@ -1086,15 +1079,8 @@ def _joint_reply_reasons(text):
             r'(?:本当は|ほんとは)?(?:行き|見|会い|話し|参加し|出席し|手伝い|引き受け)たかった', wish):
         return None
     reason = clauses[-1].lstrip('、，, ') if wish else text
-    parts = _two_reply_clauses(reason)
-    if not parts:
-        return None
-    # Never take just the familiar half of a statement. In particular
-    # a denial, another person's plans or a guess invalidate the pair.
-    grounds = tuple(_reply_ground(part) for part in parts)
-    if not all(grounds) or grounds[0] == grounds[1] or not any(_schedule_basis(part) for part in parts):
-        return None
-    return wish, reason, grounds
+    if parsed := _linked_reply_grounds(reason, changed=False):
+        return wish, reason, *parsed
 
 
 def _reply_contrast(text, *, invitation):
@@ -1128,27 +1114,61 @@ _PLAN_CHANGE = re.compile(
     r'(?:別の予定|急用|用事|仕事|予定)が(?:入った|できた)|予定が変わった')
 
 
-def _changed_reply_grounds(reason):
-    """Require an explicit change, keeping any second cause with the final reply."""
-    if _PLAN_CHANGE.fullmatch(reason):
-        return ()
-    parts = _two_reply_clauses(reason)
-    if not parts:
-        return None
-    changes = [part for part in parts if _PLAN_CHANGE.fullmatch(part)]
-    if len(changes) != 1:
+# Conjunctive inflections are permitted only inside an explicitly linked
+# reason. Keep the original span intact for the actual evidence and chart.
+_REASON_INFLECTIONS = (
+    ('あって', 'あった'), ('なくて', 'なかった'), ('なくなって', 'なくなった'),
+    ('入って', '入った'), ('空いて', '空いた'), ('できて', 'できた'),
+    ('変わって', '変わった'), ('いて', 'いた'), ('おり', 'いた'),
+    ('早くて', '早い'), ('早く', '早い'), ('悪くて', '悪かった'), ('たくて', 'たかった'),
+)
+_REPLY_DESIRE = re.compile(r'(?:久しぶりに|ゆっくり)?(?:会い|話し|行き|参加し|手伝い)たかった')
+_REPLY_STATE = re.compile(r'時間に余裕が(?:あった|なかった)|体調が悪かった|準備が終わっていなかった')
+_REPLY_CLAUSE_BREAK = re.compile(
+    r'(?<=[たい])し[、，, ]*|(?<=[てりく])[、，, ]+|(?<=て)(?!い|おり|[、，, ])')
+
+
+def _linked_reply_grounds(reason, *, changed):
+    """All predicates must belong to this writer and the same final reply."""
+    if changed and _PLAN_CHANGE.fullmatch(reason):
+        return (), False
+    parts = _REPLY_CLAUSE_BREAK.split(reason)
+    if len(parts) < 2:
         return None
     grounds = []
-    for part in parts:
-        if part in changes or re.fullmatch(r'(?:久しぶりに|ゆっくり)?(?:会い|話し|行き|参加し|手伝い)たかった', part):
-            grounds.append(part + 'こと')
-        elif ground := _reply_ground(part):
-            if ground == '先に入っていた予定' and changes[0].endswith(('空いた', 'なくなった')):
+    change = ''
+    # Earlier relation receipts admitted exactly two clauses joined by
+    # し with a schedule or change of plans. Preserve their narrow scope.
+    extended = len(parts) != 2 or not re.search(r'(?<=[たい])し', reason)
+    has_schedule = False
+    for index, part in enumerate(parts):
+        if index:
+            part = re.sub(r'^(先約|翌朝|翌日の朝|次の朝|次の日の朝|体調|準備|時間に余裕)も', r'\1が', part)
+        if index < len(parts) - 1:
+            for ending, past in _REASON_INFLECTIONS:
+                if part.endswith(ending):
+                    part = part[:-len(ending)] + past
+                    break
+        if _PLAN_CHANGE.fullmatch(part):
+            if change:
                 return None
-            grounds.append(ground)
+            change = part
+            extended |= not changed
+            ground = part + 'こと'
+        elif _REPLY_DESIRE.fullmatch(part) or _REPLY_STATE.fullmatch(part):
+            extended |= not changed or bool(_REPLY_STATE.fullmatch(part))
+            ground = part + 'こと'
         else:
+            ground = _reply_ground(part)
+            has_schedule |= bool(_schedule_basis(part))
+        if not ground or ground in grounds:
             return None
-    return tuple(grounds)
+        grounds.append(ground)
+    if (changed and not change
+            or '先に入っていた予定' in grounds and change.endswith(('空いた', 'なくなった'))
+            or {'時間に余裕があったこと', '時間に余裕がなかったこと'}.issubset(grounds)):
+        return None
+    return tuple(grounds), extended or not (changed or has_schedule)
 
 
 def _request_reply(context, action, *, invitation=False):
@@ -1163,15 +1183,17 @@ def _request_reply(context, action, *, invitation=False):
     link = thought[-2:] if thought.endswith(('ので', 'から')) else ''
     prior = considered = earlier = ''
     grounds = ()
+    extended = False
     if change := _CHANGED_PLANS.fullmatch(thought):
         earlier = re.sub('ました$', 'た', change['reply'].replace('断りました', '断った'))
         if (invitation and earlier == '引き受けた'
                 or not invitation and earlier not in ('断った', '引き受けた', '返事を保留した')):
             return None
         thought = change['reason']
-        grounds = _changed_reply_grounds(thought)
-        if grounds is None:
+        parsed = _linked_reply_grounds(thought, changed=True)
+        if not parsed:
             return None
+        grounds, extended = parsed
     elif not invitation and link and (initial := _RECONSIDERED_REPLY.match(thought)):
         considered = initial['option']
         thought = thought[initial.end():]
@@ -1186,7 +1208,7 @@ def _request_reply(context, action, *, invitation=False):
         check = re.sub(r'^(?:少し|ちょっと)(?=(?:時間|余裕)が)', '', thought)
         parts = _saved_context_parts(check)
         if link and not considered and (joint := _joint_reply_reasons(reason)):
-            prior, reason, grounds = joint
+            prior, reason, grounds, extended = joint
         elif invitation and link and parts and parts[0] and parts[2] and _CONCESSION.search(reason):
             # The first desire and the expressly stated final reason can
             # point in opposite directions. Keep only the latter causal.
@@ -1220,7 +1242,8 @@ def _request_reply(context, action, *, invitation=False):
         if forms:
             inviter = request['inviter']
             event = (inviter + 'から' if inviter else '') + target + 'に誘われた'
-            return _RequestReply(event, target, thought, link, forms, modifier, prior, earlier=earlier, grounds=grounds)
+            return _RequestReply(event, target, thought, link, forms, modifier, prior,
+                                 earlier=earlier, grounds=grounds, extended=extended)
         return None
     reply = re.sub(rf'^(?:{re.escape(target)}を|その依頼を|それを)', '', text)
     # 予定を確認したいと伝えた records a completed speech act, not
@@ -1235,7 +1258,7 @@ def _request_reply(context, action, *, invitation=False):
         stem = re.sub(r'し(?:た|ました)$', '', held)
         forms = (stem + 'した', stem + 'しました')
     return _RequestReply(request[0], target, thought, link, forms, modifier, prior,
-                         considered=considered, earlier=earlier, grounds=grounds)
+                         considered=considered, earlier=earlier, grounds=grounds, extended=extended)
 
 
 # Asking for help and receiving it are different events. Only the
@@ -1342,7 +1365,7 @@ def _support_step(context, action):
 
 
 def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=False, support=False,
-                    request_deliberation=False):
+                    request_deliberation=False, reply_chain=False):
     from .semantic_admission import _semantic_qualification_spans
 
     first, last = roots[0], roots[-1]
@@ -1377,6 +1400,10 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
         else:
             return None
         selected = memo_events
+    # A plan can select the event and the separate recorded answer,
+    # omitting only the complete reason between them. The original memo
+    # must then parse in full, with no disputed source or missing action.
+    recover_reason = False
     # The complete, contiguous original field is the evidence even
     # when the two sentences were selected independently.
     if ((number, memo.strip(_STOPS)) not in selected
@@ -1385,7 +1412,10 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
         # A planner may cite the setting with the action, then cite the
         # desire separately. Only a recorded setting plus the complete
         # remainder of this same field recovers the original pair.
-        if not (support and len(roots) == 2 and len(spans) == 1
+        recover_reason = (reply_chain and not support and len(roots) == len(spans) == 2
+                          and (number, spans[0].strip(_STOPS)) in memo_events
+                          and spans[-1].endswith(('ので', 'から')))
+        if not recover_reason and not (support and len(roots) == 2 and len(spans) == 1
                 and (place := _SUPPORT_SETTING.match(context))
                 and (number, place['scene']) in memo_events
                 and (number, context[place.end():]) in thoughts):
@@ -1398,7 +1428,8 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
         return WrittenChoice(record, tuple(roots), context, action, step.forms, 'support_context',
                              paired_topic=_SUPPORT_EDGE)
     reply = _request_reply(context, action, invitation=invitation)
-    if not reply:
+    if (not reply or (reply.extended and not reply_chain)
+            or recover_reason and not reply.grounds):
         return None
     # Both replies and the change between them must come from a recorded
     # event. A separate wish or a contemplated answer is insufficient.
@@ -1415,7 +1446,7 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
 
 def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
                       situated_context=False, scene_reason=False, deliberation=False, request_context=False,
-                      invitation_context=False, support_context=False, request_deliberation=False):
+                      invitation_context=False, support_context=False, request_deliberation=False, reply_chain=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -1434,10 +1465,11 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
         if choice := _context_choice(record, roots, thoughts, events, memo_events, support=True):
             return choice
     if invitation_context and _INVITATION_EVENT.match(roots[0]['quote']):
-        if choice := _context_choice(record, roots, thoughts, events, memo_events, invitation=True):
+        if choice := _context_choice(record, roots, thoughts, events, memo_events, invitation=True, reply_chain=reply_chain):
             return choice
     if request_context and _REQUEST_EVENT.match(roots[0]['quote']):
-        return _context_choice(record, roots, thoughts, events, memo_events, request_deliberation=request_deliberation)
+        return _context_choice(record, roots, thoughts, events, memo_events,
+                               request_deliberation=request_deliberation, reply_chain=reply_chain)
     first, last = roots[0], roots[-1]
     written = first['quote'].rstrip('。．.')
     bridge = _NEXT_THOUGHT.search(written) if linked_context else None
@@ -1927,7 +1959,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
                      allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
                      allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
-                     allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False):
+                     allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
+                     allow_reply_chain=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -1983,7 +2016,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                                         situated_context=allow_situated_context, scene_reason=allow_scene_reason,
                                         deliberation=allow_deliberation, request_context=allow_request_context,
                                         invitation_context=allow_invitation_context, support_context=allow_support_context,
-                                        request_deliberation=allow_request_deliberation)
+                                        request_deliberation=allow_request_deliberation,
+                                        reply_chain=allow_reply_chain)
             if context:
                 choices.append(context)
         all_sentences = []

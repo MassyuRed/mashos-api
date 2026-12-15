@@ -11,7 +11,7 @@ import hashlib
 import re
 
 from piece_v2_contract import PieceContractError
-from piece_v2_content_policy import check_existing_detectors, validate_candidate_text
+from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
 from piece_v2_safe_transform import review_piece_source_text
 
 
@@ -109,7 +109,7 @@ def _wish_with_context(memo, action):
     """Match one wish to the entire outcome. Other sentences must be the writer's own state."""
     from piece_v2_generation import _DIARY_OWN_STATE
 
-    if not memo.endswith('。') or memo.count('。') > 4:
+    if not memo.endswith('。') or memo.count('。') + 1 > ENVELOPES['short_essay'][2]:
         return False
     event = _AFTER.sub('', _ACTUAL.sub('', action))
     if memo.count('。') == 1 and event == action:
@@ -156,18 +156,23 @@ _TASK_PAST = {
 }
 
 
-def _named_task_outcome(memo, action):
+def _diary_outcome(memo, action, *, grouped=False):
     """Match a separately recorded event without deciding whether the writer succeeded."""
     from piece_v2_generation import _DIARY_TASKS, _diary_outlook_comparison
 
     # A paragraph boundary can separate the two clauses of a comparison.
-    # Never join partial words or more than the three available model slots.
+    # Only the literal reader can group several lines into one visible block.
     if (not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97
             or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+。?(?:\r?\n)*', action)):
         return False
     paragraphs = [s for s in re.split(r'\r?\n', memo) if s]
-    if not 1 <= len(paragraphs) <= 2:
+    if not paragraphs or (not grouped and len(paragraphs) > 2):
         return False
+    # A wish and the writer's surrounding states need the same reading
+    # with or without a paragraph break. Never splice partial words.
+    if (len(paragraphs) > 1 and all(p.endswith('。') for p in paragraphs)
+            and _wish_with_context(''.join(paragraphs), action.rstrip('\r\n'))):
+        return True
     event = _RESULT.sub('', action.rstrip('\r\n').removesuffix('。'), count=1)
     prefix = _PREFIX.match(event)
     obj = prefix['object']
@@ -199,7 +204,7 @@ def _written_link(memo, action):
     return bool(link and _personal_clause(memo[:link.start()]) and _past_event(action))
 
 
-def linked_diary_fields(source):
+def linked_diary_fields(source, *, grouped=False):
     """Return exactly two safe saved strings, or leave selection unchanged."""
     from cocolon_meaning_experience_engine.piece_source import (
         _ROLE, _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
@@ -215,7 +220,7 @@ def linked_diary_fields(source):
         memo, action = parts
         if _ACTOR_OR_CONTROL.search(source.original_text) or re.search(_ROLE, source.original_text):
             return None
-        if not (_named_task_outcome(memo, action) or (
+        if not (_diary_outcome(memo, action, grouped=grouped) or (
                 re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]{1,160}', memo)
                 and re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。', action)
                 and _written_link(memo, action))):
@@ -232,7 +237,7 @@ def linked_diary_fields(source):
 def needs_literal_continuation(pair):
     """The ordinary source plan cannot read this boundary in isolation."""
     return (not pair[0].endswith('。') or pair[1].startswith(('そのまま', 'そのため'))
-            or _wish_with_context(*pair) or _named_task_outcome(*pair))
+            or _wish_with_context(*pair) or _diary_outcome(*pair))
 
 
 def _literal_artifact(blocks):
@@ -253,7 +258,7 @@ def saved_diary_continuation(source):
     pair = linked_diary_fields(source)
     if pair is None or not needs_literal_continuation(pair):
         return None
-    if _named_task_outcome(*pair):
+    if _diary_outcome(*pair):
         return _literal_artifact(tuple(line for line in source.original_text.splitlines() if line))
     return _literal_artifact(pair if pair[0].endswith('。') else (''.join(pair),))
 

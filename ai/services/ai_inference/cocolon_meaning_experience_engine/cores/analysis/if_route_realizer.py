@@ -15,8 +15,8 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_choice_commitments import (changes_someones_choice, decides_for_someone, discussion_peer, express_limits,
-                                    shared_windows, supports_action_reflection, ungrounded_report)
+from .if_choice_commitments import (changes_someones_choice, decides_for_someone, express_limits,
+                                    shared_windows, supports_action_reflection, ungrounded_report, waits_for_peer)
 from .if_choice_setting import outside_home, situated_choices
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
@@ -3264,7 +3264,7 @@ def _realize_model_set(prepared, response, packet):
     elif not alternatives and not trim_opener and instruction == _IF_SELF_OVER_TIME + _IF_REFLECTION_CONTEXT:
         # The extra reflection section changes the prompt, not the person's
         # ability to imagine these three choices. Keep all attached conditions.
-        if len(limits) == 1 and discussion_peer(limits[0], request.branch_intent.text):
+        if len(limits) == 1 and waits_for_peer(limits[0], request.branch_intent.text):
             setting = situated_choices(packet, request.branch_intent.text,
                                        optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         if setting is None:

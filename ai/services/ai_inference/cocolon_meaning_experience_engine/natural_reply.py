@@ -1763,7 +1763,7 @@ _QUESTION_ENDING = re.compile(r"(?:でしょうか|でしたか|ましたか|で
 _QUESTION_MARKER = re.compile(r'[?？]')
 _REPORTED_QUESTION_QUOTE = re.compile(
     r'(?P<quote>「[^「」『』\r\n]+」|『[^「」『』\r\n]+』)'
-    r'(?P<attribution>という(?:言葉|ひと言|一言|声|問い|質問)'
+    r'(?P<attribution>という(?:言葉|ひと言|一言|声|問い|質問|(?:メッセージ|連絡|メール|返信|返事)が届いた)'
     r'|(?:と|って)[、，]?(?:聞(?:い|かれ)|訊(?:い|かれ)|尋ね(?:た|られ)|言(?:っ|われ)|声をかけ))')
 _INDIRECT_QUESTION_ENDING = re.compile(
     r'(?:\A|(?<=[。！？\r\n]))[ \t\u3000]*[^。！？\r\n]{0,100}'
@@ -8905,6 +8905,17 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
     return opening + f'{degree}{feeling}気持ちも、Emlisは受け止めています。'
 
 
+def _receive_listening(event, answers, original):
+    from .emlis_question import listening_detail
+
+    text = _listening_text(event, answers)
+    # Keep the writer's uncertainty about what the other person wanted
+    # separate from their own selected emotion. Respect withheld answers.
+    if text and all(listening_detail(event, answer, index) for index, answer in enumerate(answers, 1)):
+        text += _decision_follow(original, ''.join(answers))
+    return text
+
+
 def _listening_text(event, answers):
     from .emlis_question import _RECIPIENT, listening_detail
 
@@ -8925,7 +8936,7 @@ def _listening_text(event, answers):
     reading = impression['reading'] + (impression['opinion'] or '')
     verb = '感じた' if impression['thought'].startswith('感じ') else '思った'
     if len(answers) == 1:
-        return f'{event[0]}のは、相手が{reading}と{verb}からなのですね。'
+        return f'{event[0]}のは、「{reading}」と{verb}からなのですね。'
     cue = listening_detail(event, answers[1], 2)
     if not cue:
         return None
@@ -9340,12 +9351,14 @@ def premium_decision_text(request, prepared):
                 return None
         if personal:
             return _personal_reply_reception(event, fields, answers)
-        observed = _listening_text(event, answers)
+        observed = _receive_listening(event, answers, fields)
         return (earlier + '今回、' if earlier else '') + observed if observed else None
     first, second = answers[:2]
     reason = authored_decision_reason(first)
     outing = _INVITATION_DECISION.fullmatch(event[0])
     action = outing_choice(outing) if outing else event[0]
+    # An invitation can date the request separately from the writer's reply.
+    occasion = '' if '今回は' in action or (outing and outing['request_date']) else '今回、'
     if steps[0] == 'expectation':
         experience = authored_decision_reason(second)
         if not experience:
@@ -9372,7 +9385,7 @@ def premium_decision_text(request, prepared):
                 return None
         else:
             reason = '疲れていた' if reason == '疲れてた' else reason
-            text = f'今回、{action}のは、{reason}からなのですね。'
+            text = f'{occasion}{action}のは、{reason}からなのですね。'
         if 'boundary' in steps:
             limit = decision_boundary(event[0], answers[steps.index('boundary') + 1], '仕事' in thread.original.categories)
             if not limit:
@@ -9420,7 +9433,7 @@ def premium_decision_text(request, prepared):
                     # A refusal can already be in its normalized form. Keep the
                     # reason on the choice and the priority on the third answer.
                     stated = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
-                    text = (f'今回、{action}のは、{reason}からなのですね。'
+                    text = (f'{occasion}{action}のは、{reason}からなのですね。'
                             f'「{different}」と考えていて、{stated}と伺いました。')
                 elif limit['schedule']:
                     text = (f'今回、{action}のは、{reason}からなのですね。'
@@ -9533,7 +9546,7 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
                     return f'「{answer.rstrip("。．.")}」と、お話しくださってありがとうございます。'
                 return None
             if isinstance(decision[2], dict) and decision[2].get('consultation'):
-                text = _listening_text(decision, (answer,))
+                text = _receive_listening(decision, (answer,), original)
                 if text:
                     return text
             paired = isinstance(decision[2], dict) and decision[2].get('paired')
@@ -9581,6 +9594,14 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
                 answer)
             if reflection:
                 return f'{decision[0]}ことを今振り返って、{reflection[1]}と感じているのですね。'
+            if ((decision[2]['task'] or _INVITATION_DECISION.fullmatch(decision[0])
+                    or decision[0].endswith('の誘いを断った'))
+                    and re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?[。．.]?', answer)):
+                # The choice is known. Only its reason remains open. Keep the
+                # original request and leave the selected emotion separate.
+                received = _decision_reception(original, memo, action)
+                if received:
+                    return received.replace('のですね。', 'のですね。そうした理由は、今はまだはっきりしないと伺いました。', 1)
             if len(answer) <= 92 and not re.search(r'[「」『』\r\n]', answer):
                 return f'「{answer.rstrip("。．.")}」と、今のお考えを聞かせてくださったのですね。'
             return None
@@ -10681,6 +10702,17 @@ class SelfHostedNaturalReplySource:
                         if not any(material.get(key) for key in ('current_answers', 'past_user_records',
                                                                 'interpretation_corrections', 'user_frame_feedback')):
                             received = _receive_reply_timing(material['current'], before_question=False)
+                            if received:
+                                return validate_reply(replace(reply, text=received), request, check_pre_question=True)
+                    if (exc.reason == 'question_marker' and self.model == QWEN_9B_NATURAL_ALIAS
+                            and not writer.get('source_context_version') and len(writer.get('records', ())) == 1
+                            and request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION):
+                        from .observation_action_context import recover_quoted_invitation
+
+                        material = json.loads(request.material_json)
+                        if not any(material.get(key) for key in ('current_answers', 'past_user_records',
+                                                                'interpretation_corrections', 'user_frame_feedback')):
+                            received = recover_quoted_invitation(material['current'])
                             if received:
                                 return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     received = _receive_shared_praise_before_question(reply, request)

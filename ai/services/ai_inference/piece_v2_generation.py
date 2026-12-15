@@ -522,14 +522,14 @@ def _matches_written_memo(candidate, blocks, paragraphs):
             and tuple(slot['literal'] for slot in slots.values()) == paragraphs)
 
 
-def _diary_blocks(lines, breaks):
+def _diary_blocks(lines, breaks, *, max_blocks=3):
     """Preserve written stanza breaks when they fit in the three visible blocks."""
     if not breaks:
         breaks = list(range(2, len(lines), 2))
     # Keep complete groups together. If there are too many, combine the
     # shortest neighbours first, never skipping or reordering a line.
     boundaries = [0, *breaks, len(lines)]
-    while len(boundaries) > 4:
+    while len(boundaries) > max_blocks + 1:
         del boundaries[min(range(1, len(boundaries) - 1),
                            key=lambda i: boundaries[i + 1] - boundaries[i - 1])]
     for start, stop in zip(boundaries, boundaries[1:]):
@@ -580,8 +580,29 @@ def _retained_diary_context(lines, index):
     return False
 
 
+def _independent_diary_lines(lines):
+    for i, line in enumerate(lines):
+        if (_short_memo_written_argument(line, thought=True, memo_only=True)
+                or _diary_predicate(line, previous=lines[i - 1] if i else '')):
+            continue
+        if _retained_diary_context(lines, i):
+            continue
+        # A plan must follow the author's own context, not a speaker's
+        # reported words. A final wish preceding it can stand alone.
+        ending = re.sub(r'[！!]\Z', '', line)
+        if _SHORT_MEMO_INTENTION.fullmatch(ending.removesuffix('。')):
+            if i != len(lines) - 1:
+                return False
+            previous = lines[i - 1].removesuffix('。')
+            if not (_diary_plan_after(previous, ending) or _SHORT_MEMO_PLAIN_END.search(previous)):
+                return False
+        elif not _complete_single_thought(line):
+            return False
+    return True
+
+
 def _saved_complete_diary(source, text):
-    """Fit four to six short, complete lines without dropping or rewriting any sentence."""
+    """Group complete diary lines and keep a related outcome in its own block."""
     from cocolon_meaning_experience_engine.piece_source import (
         _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
         _WRITTEN_MEMO_CHOICE_START, long_piece_memo_span,
@@ -589,43 +610,45 @@ def _saved_complete_diary(source, text):
     from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
     from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
     from piece_v2_contract import PieceContractError
+    from piece_v2_linked_diary import linked_diary_fields
 
-    lines, breaks = [], []
-    for line in re.split(r'\r?\n', text):
-        if not line.strip(' \t　'):
-            if lines and (not breaks or breaks[-1] != len(lines)):
-                breaks.append(len(lines))
-        else:
-            lines.append(line)
-    if not (4 <= len(lines) <= min(6, ENVELOPES['short_essay'][2])):
+    if text.count('\n') < 3:
         return None
     try:
-        _, _, fields = _saved_field_bounds(source)
-        if (len(fields) != 1 or fields[0][0] != 'memo' or _WRITTEN_MEMO_CHOICE_START.search(text)
-                or long_piece_memo_span(text) is not None or _role_bindings(text)):
+        _, parts, fields = _saved_field_bounds(source)
+        memo = parts[0].strip()
+        action = parts[1] if len(fields) == 2 else ''
+        if (fields[0][0] != 'memo' or _WRITTEN_MEMO_CHOICE_START.search(text)
+                or long_piece_memo_span(memo) is not None or _role_bindings(text)):
             return None
-        for i, line in enumerate(lines):
-            if line != line.strip() or not line:
+        lines, breaks = [], []
+        for line in re.split(r'\r?\n', memo):
+            if not line.strip(' \t　'):
+                if lines and (not breaks or breaks[-1] != len(lines)):
+                    breaks.append(len(lines))
+            else:
+                lines.append(line)
+        if len(lines) < (3 if action else 4) or any(line != line.strip() for line in lines):
+            return None
+        units = tuple(unit for line in lines for unit in re.split(r'(?<=[。！!])(?!$)', line))
+        if len(units) > ENVELOPES['short_essay'][2]:
+            return None
+        outcome = ()
+        if action:
+            # Keep a verified second field in its own final block. Otherwise
+            # require the same independent event proof as for shorter diaries.
+            if pair := linked_diary_fields(source, grouped=True):
+                outcome = (pair[1].rstrip('\r\n'),)
+            elif not (len(lines) >= 4 and memo == parts[0] and all(u.endswith(('。', '！', '!')) for u in units)
+                      and (_verbatim_diary_lines(units, separate_action=True)
+                           or _dated_diary_beside_routine(memo, action))
+                      and _separate_diary_action(source, memo, action, tuple(u[:-1] for u in units))):
                 return None
-            if (_short_memo_written_argument(line, thought=True, memo_only=True)
-                    or _diary_predicate(line, previous=lines[i - 1] if i else '')):
-                continue
-            if _retained_diary_context(lines, i):
-                continue
-            # A plan must follow the author's own context, not a speaker's
-            # reported words. A final wish preceding it can stand alone.
-            ending = re.sub(r'[！!]\Z', '', line)
-            if _SHORT_MEMO_INTENTION.fullmatch(ending.removesuffix('。')):
-                if i != len(lines) - 1:
-                    return None
-                previous = lines[i - 1].removesuffix('。')
-                if not (_diary_plan_after(previous, ending) or _SHORT_MEMO_PLAIN_END.search(previous)):
-                    return None
-            elif not _complete_single_thought(line):
-                return None
+        elif not _verbatim_diary_lines(units) and not _independent_diary_lines(lines):
+            return None
         _selected_feeling_bindings(source, (), ())
         check_existing_detectors(source.original_text)
-        paragraphs = tuple(_diary_blocks(lines, breaks))
+        paragraphs = tuple(_diary_blocks(lines, breaks, max_blocks=3 - len(outcome))) + outcome
         rendered = '\n\n'.join(paragraphs)
         artifact = PieceArtifact(paragraphs, rendered, hashlib.sha256(rendered.encode()).hexdigest(),
                                  'short_essay', ('short_essay',))
@@ -2450,16 +2473,20 @@ _DIARY_OCCASIONAL_STATE = re.compile(
 
 def _diary_outlook_comparison(lines, *, beside_routine=False, required_object=None):
     """Keep a past doubt and a tentative capacity together, as written."""
-    if not 1 <= len(lines) <= 3:
+    from piece_v2_content_policy import ENVELOPES
+
+    # A matched outcome occupies one of the essay's sentence positions.
+    if not lines or len(lines) + int(required_object is not None) > ENVELOPES['short_essay'][2]:
         return False
-    if len(lines) == 1:
-        pair = re.split(r'(?:けど|けれども?|のに|(?<=でした)が)、?', lines[0])
-        if len(pair) != 2:
-            return False
+    pair = re.split(r'(?:けど|けれども?|のに|(?<=でした)が)、?', lines[0])
+    if len(pair) == 2:
         past, prospect = pair
-    else:
-        past, prospect = lines[:2]
+        reactions = lines[1:]
+    elif len(lines) >= 2:
+        past, prospect, *reactions = lines
         prospect = _DIARY_TIME_LINK.sub('', prospect, count=1)
+    else:
+        return False
     before = _DIARY_OUTLOOK_PAST.fullmatch(past)
     after = _DIARY_OUTLOOK_NOW.fullmatch(prospect)
     if not (before and after and _diary_voice_allowed(past) and _diary_voice_allowed(prospect)):
@@ -2480,9 +2507,12 @@ def _diary_outlook_comparison(lines, *, beside_routine=False, required_object=No
         verb = before['attempt'] or before['expectation']
         if (verb or 'でき') != after['verb'] or (not verb and beside_routine):
             return False
-    if len(lines) == 3:
-        closing = _DIARY_TIME_LINK.sub('', lines[2], count=1)
-        return bool(_diary_voice_allowed(closing) and _DIARY_OWN_STATE.fullmatch(closing))
+    # Mixed feelings do not cancel each other. Prove each closing clause
+    # independently and retain them all, including contrasts and polarity.
+    for reaction in reactions:
+        closing = _DIARY_TIME_LINK.sub('', reaction, count=1)
+        if not (_diary_voice_allowed(closing) and _DIARY_OWN_STATE.fullmatch(closing)):
+            return False
     return True
 
 

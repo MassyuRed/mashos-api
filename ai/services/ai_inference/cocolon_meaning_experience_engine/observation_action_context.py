@@ -27,8 +27,13 @@ _REPORTED_INVITATION = re.compile(
     rf'(?P<sender>{_SENDER})(?:に|から)「(?P<words>(?:今日|明日|明後日|来週|後で|あとで)?'
     r'(?:少し|ちょっと)?(?:話そう|話しましょう|話せる|話せますか|時間ある|時間ありますか)[？?]?)」'
     r'(?:と|って)(?:言われた|言われました|聞かれた|聞かれました)')
+_WRITTEN_INVITATION = re.compile(
+    rf'(?P<sender>{_SENDER})から「(?P<words>(?:今日|明日|明後日|来週|後で|あとで)?'
+    r'(?:少し|ちょっと)?(?:話せる|話せますか|時間ある|時間ありますか)[？?])」'
+    r'(?:と|って|という)(?P<kind>メッセージ|連絡|メール|返信|返事)が(?:来た|きた|届いた|来ました|届きました)')
 _UNSETTLED_OUTCOME = re.compile(
-    r'(?P<topic>(?:このまま|また|これからも|次も|今後も)?(?:(?:仕事|担当|役割|発表|企画|プロジェクト|案件)を)?'
+    r'(?P<topic>(?:このまま|また|これからも|次も|今後も)?'
+    r'(?:(?:(?:明日|明後日|来週|来月|次回)の)?(?:仕事|担当|役割|発表|企画|プロジェクト|案件)(?:を|も))?'
     r'(?:任せてもらえる|続けられる|担当できる|参加できる|引き受けてもらえる|間に合う|うまくいく)(?:の)?か)'
     r'[、，,]?(?P<degree>少し|ちょっと|すごく|かなり|とても)?(?P<mood>心配|不安)(?:です|だ)?')
 _MIND_READING = re.compile(
@@ -48,7 +53,8 @@ def _degree(record, label):
 def _receive_open_outcome(current, memo, action, text, visible):
     """The timing of an invitation to talk does not date or explain a concern."""
     thought = _UNSETTLED_OUTCOME.fullmatch(memo)
-    invitation = _REPORTED_INVITATION.fullmatch(action)
+    written = _WRITTEN_INVITATION.fullmatch(action)
+    invitation = written or _REPORTED_INVITATION.fullmatch(action)
     degree = _degree(current, '不安')
     if not thought or not invitation or degree is None:
         return None
@@ -56,12 +62,16 @@ def _receive_open_outcome(current, memo, action, text, visible):
     state = (thought['degree'] or degree) + thought['mood']
     sender = invitation['sender']
     words = f'「{invitation["words"]}」'
+    who = sender if sender in ('先輩', '後輩', '上司') else _RELATIVE_ADDRESS[sender]
+    if written:
+        received = (f'{who}から{words}という{written["kind"]}が届いたのですね。'
+                    f'{topic}、{state}だというお気持ちがEmlisに伝わりました。')
+        return received if received != text else None
     if (words in text and all(t in visible for t in (sender, topic, state, 'Emlis'))
             and not re.search(r'瞬間|途端|きっかけ|直後|言われて|言われたとき|ことで|からこそ|せい|おかげ|備え|'
                               r'に違い|でしょう|安心|に決ま|はず|和らい|消え|強ま|なくな|始ま|募っ|芽生え|わいた|湧いた', visible)
             and not _MIND_READING.search(visible)):
         return None
-    who = sender if sender in ('先輩', '後輩', '上司') else _RELATIVE_ADDRESS[sender]
     return (f'{who}から{words}と声をかけられたのですね。'
             f'{topic}、{state}だというお気持ちがEmlisに伝わりました。')
 
@@ -155,15 +165,43 @@ def _same_occasion(topic, earlier_topic, now, then):
     return elapsed + _DAY_OFFSET[current['day']] == _DAY_OFFSET[previous['day']]
 
 
-def _practice(record):
+def recover_quoted_invitation(current):
+    """Reconstruct only the sender's exact, attributed question, never a new one."""
+    memo, action = ((current.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
+    if _WRITTEN_INVITATION.fullmatch(action):
+        return _receive_open_outcome(current, memo, action, '', '')
+
+
+# Only a past-tense predicate that passes the same independent-action and
+# object checks below can be compared. Do not change the saved input.
+_PLAIN_ACTION_ENDINGS = (
+    ('読みました', '読んだ'), ('読み直しました', '読み直した'), ('読み返しました', '読み返した'),
+    ('書き直しました', '書き直した'), ('見せました', '見せた'), ('送りました', '送った'),
+    ('練習しました', '練習した'), ('復習しました', '復習した'), ('確認しました', '確認した'),
+    ('見直しました', '見直した'), ('まとめました', 'まとめた'), ('調べました', '調べた'),
+    ('確かめました', '確かめた'),
+)
+
+
+def _preparation_fields(record):
     memo, action = ((record.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
+    if action.endswith('ました'):
+        for polite, plain in _PLAIN_ACTION_ENDINGS:
+            if action.endswith(polite):
+                action = action[:-len(polite)] + plain
+                break
+    return memo, action
+
+
+def _practice(record):
+    memo, action = _preparation_fields(record)
     concern, deed = _CONCERN.fullmatch(memo), _PRACTICED.fullmatch(action)
     degree = _degree(record, '不安')
     dated = _EVENT_DAY.fullmatch(concern['topic']) if concern else None
     # The の in 明日の説明 names the day. 母の説明 and 先生の話
     # still carry a speaker and are not a first-person account.
     subject = dated['event'] if dated else memo
-    if (not concern or not deed or degree is None or not _independent_action(record)
+    if (not concern or not deed or degree is None or not _independent_action(dict(record, memo_action=action))
             or not source_context_allows_finite_hints(subject, action)
             or re.search(r'自分以外|ため|ので|から|ように|たくて|代わりに|明後日|明日|昨日|今日|来週|前回|次回|さっき', subject + action)):
         return None
@@ -211,9 +249,44 @@ def _prior_context(current, records):
     return earlier
 
 
+def _latest_preparation(current, records, topic, read):
+    """A retrieval rank is not a date. Use the latest comparable entry in JST.
+
+    Only compare multiple hits when the occasion has an explicit date.
+    Do not reach past an answer, correction or ambiguous timestamp.
+    """
+    if len(records) <= 1:
+        return _prior_context(current, records)
+    dated = _EVENT_DAY.fullmatch(topic)
+    if not dated:
+        return None
+    latest = None
+    tied = False
+    for row in records:
+        context = _plain_prior(current, [row])
+        if not context:
+            return None
+        past, before, after = context
+        if current['category'] != past['category']:
+            continue
+        earlier = read(past)
+        if not earlier:
+            # An unparsed entry about this event might change its meaning.
+            if dated['event'] in (past.get('memo') or ''):
+                return None
+            continue
+        if not _same_occasion(topic, earlier[0], after, before):
+            continue
+        if latest is None or before > latest[1]:
+            latest, tied = context, False
+        elif before == latest[1]:
+            tied = True
+    return None if tied else latest
+
+
 def _receive_practice(current, records, visible):
     now = _practice(current)
-    if not now or len(records) > 1:
+    if not now:
         return None
     topic, degree, feeling, deed = now
     state = degree + feeling
@@ -232,7 +305,7 @@ def _receive_practice(current, records, visible):
 
     # Compare one strictly earlier, uncorrected record about the same concern
     # and object. No continuity or causal effect is inferred between dates.
-    context = _prior_context(current, records)
+    context = _latest_preparation(current, records, topic, _practice)
     if context is None:
         return None
     past, before, after = context
@@ -242,7 +315,7 @@ def _receive_practice(current, records, visible):
         return None
     _, earlier_degree, _, previous = last
     earlier = earlier_degree + feeling
-    if (not unsupported and _PRIOR.search(visible) and topic in visible
+    if (len(records) == 1 and not unsupported and _PRIOR.search(visible) and topic in visible
             and previous[0] in visible and deed[0] in visible
             and visible.find(previous[0]) <= visible.rfind(deed[0])
             and earlier in visible and state in visible
@@ -350,7 +423,7 @@ def _preparation_group(event, action):
 
 def _mixed_practice(record):
     """Two explicit first-person feelings, with a separate, completed preparation."""
-    memo, action = ((record.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
+    memo, action = _preparation_fields(record)
     # Both orders refer to one occasion. When it is dated in the concern,
     # require the second clause to repeat that event, not a different one.
     scene = _PREPARING.fullmatch(memo) or _DATED_CONCERN.fullmatch(memo) or _CONCERN_FIRST.fullmatch(memo)
@@ -366,7 +439,7 @@ def _mixed_practice(record):
     if (prospective or scene['event'].endswith('旅行')) and not group:
         return None
     deed = _PRACTICED.fullmatch(action) or (group and _RESEARCHED.fullmatch(action))
-    if (not levels or not concern or concern['degree'] or not deed or not _independent_action(record)
+    if (not levels or not concern or concern['degree'] or not deed or not _independent_action(dict(record, memo_action=action))
             or not source_context_allows_finite_hints('' if prospective else scene['concern'], action)
             or re.search(rf'{_SENDER}|他人|相手|誰|彼|昨日|明日|今日|来週|今度|前回|次回|代わりに|ために',
                          concern['topic'] + deed['object'])
@@ -394,7 +467,7 @@ def _receive_mixed_practice(current, records, text, visible):
         if prior[0]['category'] != current['category']:
             records = ()
     if records:
-        context = _prior_context(current, records)
+        context = _latest_preparation(current, records, occasion, _mixed_practice)
         if not context:
             return None
         earlier, before, after = context
@@ -407,7 +480,8 @@ def _receive_mixed_practice(current, records, text, visible):
         elif group and last[5] == group:
             # The two deeds differ. Do not transfer yesterday's verb to
             # today's object, or make the deed the cause of the change.
-            actions = f'前は「{last[3][0]}」、今回は「{deed[0]}」と伺いました。'
+            past_action, this_action = (r['memo_action'].strip().removesuffix('。') for r in (earlier, current))
+            actions = f'前は「{past_action}」、今回は「{this_action}」と伺いました。'
         else:
             return None
         prior = last[4]
@@ -418,16 +492,23 @@ def _receive_mixed_practice(current, records, text, visible):
             return '同じくらい' if a == b else '大きく' if a < b else '小さく'
 
         positive, negative = change('喜び'), change('不安')
+        # For several records name the comparison instead of implying
+        # the two latest hits are about the same event.
+        reference, prior_time, same_time = '前の記録', '前のとき', '前'
+        if len(records) > 1:
+            previous = last[3][0]
+            reference = prior_time = same_time = f'{previous}とき'
+            actions = f'今回も{deed[0]}のですね。' if previous == deed[0] else f'今回は{deed[0]}と伺いました。'
         if positive == negative:
-            contrast = ('どちらの気持ちも、前のときと同じくらいなのですね。'
+            contrast = (f'どちらの気持ちも、{prior_time}と同じくらいなのですね。'
                         if positive == '同じくらい' else
-                        f'前の記録と比べると、どちらの気持ちも{positive}なっていますね。')
+                        f'{reference}と比べると、どちらの気持ちも{positive}なっていますね。')
         elif '同じくらい' in (positive, negative):
             same, other, direction = (('楽しみな気持ち', mood, negative) if positive == '同じくらい'
                                       else (mood, '楽しみな気持ち', positive))
-            contrast = f'{same}は前と同じくらいで、{other}は前よりも{direction}なっていますね。'
+            contrast = f'{same}は{same_time}と同じくらいで、{other}は前よりも{direction}なっていますね。'
         else:
-            contrast = f'前の記録と比べると、楽しみな気持ちは{positive}、{mood}は{negative}なっていますね。'
+            contrast = f'{reference}と比べると、楽しみな気持ちは{positive}、{mood}は{negative}なっていますね。'
     if group == 'travel' and topic.endswith('乗り遅れないか'):
         wish = '安心して旅に出られるよう、Emlisも願っています。'
     elif group == 'rules' and topic.endswith('間違えないか'):

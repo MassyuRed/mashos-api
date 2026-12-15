@@ -341,11 +341,15 @@ def discussion_peer(limit, intent):
     return None
 
 
-def _interrupts(peer):
+def _participant(peer):
     names = {peer, '相手', 'その人', '本人'}
     names.update(k for k, v in _SAME.items() if v == _SAME.get(peer, peer))
     names.add(_SAME.get(peer, peer))
-    person = '(?:' + '|'.join(sorted(names)) + ')'
+    return '(?:' + '|'.join(sorted(names)) + ')'
+
+
+def _interrupts(peer):
+    person = _participant(peer)
     during = (rf'(?:{person}が(?:話し終(?:わる|える)前に|話している(?:途中|間)(?:に|でも|で)?)|'
               rf'{person}の(?:話|説明|発言)の途中で)')
     interruption = r'(?:口を挟(?:みます|む|み、|んで)|割り込(?:みます|む|み、|んで))'
@@ -356,6 +360,62 @@ def _interrupts(peer):
         rf'途中で{interruption}|{during}[、 ]*(?:{interruption}|'
         r'発言(?:します|する|し、|して)|(?:自分の|私の)?(?:意見|考え)を(?:伝え|述べ)(?:ます|る|、|て)))'
         r'(?:(?<=[てで、])(?!は|いな|いま|しまわ|も)|(?=。|、|$|自分|ことにし))')
+
+
+# Agreeing on a date is different from offering dates to choose from.
+_MEETING_DAY = r'(?:(?:次に|次の|今度)?会う日(?:時)?|(?:次の|新しい)?(?:日程|日時|日付))'
+_CHECK_AVAILABILITY = re.compile(
+    rf'(?P<peer>{_SPEAKER})(?:の|に)(?:都合|予定|希望日)を(?:聞く|尋ねる|確認する|確かめる)'
+    rf'(?:まで|前に)(?:は)?[、 ]*{_MEETING_DAY}(?:を|は)'
+    r'(?:決め|確定し|決定し)(?:たくない(?:です)?|たくありません|ません|ない)')
+_CHANGE_DATE = re.compile(
+    rf'(?P<peer>{_SPEAKER})と(?:(?:会う日に(?:仕事|用事|別の予定)が入った(?:ので|から)[、 ]*|'
+    r'の約束を)?(?:別の日|ほかの日|他の日)に(?:会えないか|変更できないか|変えられないか)|'
+    r'(?:会う日|の約束)(?:を|について))相談したい(?:です)?。?')
+_DAY_VALUE = r'(?:(?:今週|来週|再来週)の?)?(?:[月火水木金土日]曜日?|[0-9０-９]{1,2}日)'
+_SET_DATE = re.compile(
+    rf'(?:{_MEETING_DAY}(?:を|は)[、 ]*(?:先に|こちらで|自分で|一方的に|すぐに|勝手に|一つに)?|'
+    rf'{_DAY_VALUE}に)'
+    r'(?:(?:決め|確定し|決定し)(?:ます|て(?:おきます|しまいます)?|、)|決める|確定する|決定する)'
+    r'(?:(?<=、)|(?=[、。！ ]|$|から|ことにし|自分)|(?<=て)(?=伝え|連絡し))')
+
+
+@dataclass(frozen=True)
+class _DateBeforeChecking:
+    peer: str
+
+    def search(self, text):
+        person = _participant(self.peer)
+        checked = (
+            rf'(?:{person}(?:の|に)|お互いの|双方の)(?:予定|都合|希望日)を'
+            r'(?:(?:聞い|尋ね|確認し|確かめ)(?:て(?:から|[、 ]|$)|た(?:ら|後|あと|上で|うえで))|'
+            r'(?:聞き|尋ね|確認し|確かめ)(?:ます。|、))|'
+            rf'(?:{person}の)?(?:返事|返信)(?:を待って|が(?:来たら|届いたら))|'
+            rf'(?:{person}と(?:一緒に|相談して|話し合って)|一緒に|二人で|お互いの都合が合えば)')
+        for choice in _SET_DATE.finditer(text):
+            before = text[:choice.start()]
+            if re.search(r'(?:候補(?:の|として)?|仮に|仮の|仕事の|勤務の|出張の)$', before):
+                continue
+            if not re.search(checked, before) or re.search(
+                    r'(?:返事を待たず|都合を聞かず|一方的に|勝手に|自分の都合だけで)', before):
+                return True
+        return False
+
+
+def _scheduling_peer(limit, intent):
+    check = _CHECK_AVAILABILITY.fullmatch(limit.rstrip('。'))
+    if not check:
+        return None
+    if intent is None:
+        return check['peer']
+    wish = _CHANGE_DATE.fullmatch(intent)
+    if wish and re.fullmatch(_participant(check['peer']), wish['peer']):
+        return check['peer']
+    return None
+
+
+def waits_for_peer(limit, intent):
+    return bool(discussion_peer(limit, intent) or _scheduling_peer(limit, intent))
 
 
 # Check the duration itself. Moving an activity or waking up earlier does
@@ -534,6 +594,9 @@ def express_limits(limits):
             if turn := _LET_FINISH.fullmatch(part):
                 peer = turn['speaker'] or turn['owner']
                 yield _interrupts(peer), f'{peer}が話し終わるまで待つとしたら、その後、どんなふうに話したいですか？'
+            if appointment := _CHECK_AVAILABILITY.fullmatch(part):
+                peer = appointment['peer']
+                yield _DateBeforeChecking(peer), f'{peer}の都合を聞いてから日を決めるために、まず何を伝えたいですか？'
             if day := _DAY_OFF.fullmatch(part):
                 yield _books_work(day['day']), f"{day['day']}日に仕事を入れずに、どんな形でなら協力できそうですか？"
             if consent := _CONSENT.fullmatch(part):
@@ -609,6 +672,61 @@ def _after_listening(peer, action):
                 'それから自分の意見を伝えます。意見を交わすたびに、まず自分の受け取り方を確かめる自分をどう思いますか？',
                 '質問する時間が取れるかは分かりません。',
                 '自分がどう受け取ったかを言葉にすること', '質問に使える時間')
+    return None
+
+
+def _plan_together(peer, action):
+    """Resolve the first step, never an implied date or the other person's reply."""
+    person = _participant(peer)
+    if (re.search(r'ません|ずに|やめ|断念|必ず|強引|一方的|ない(?!か)|無理に|無断で|勝手に', action)
+            or any(not re.fullmatch(person, p)
+                   for p in re.findall(rf'({_SPEAKER})(?=の|に|が|と|から)', action))):
+        return None
+    # Only the act of asking/offering is reusable. A proposed line of
+    # dialogue is not evidence of a particular day, reason or reply.
+    first, pause, rest = action.partition('。')
+    if not pause:
+        return None
+    question = re.fullmatch(
+        rf'{person}に「[^「」。！？]{{0,64}}(?:都合の(?:いい|良い|よい)日|空いて|会え|いつ)'
+        r'[^「」。！？]{0,24}？」と(.*)', first)
+    if question:
+        first = question[1]
+    if not re.fullmatch(r'(?:[^。！？「」『』]{4,180}。){1,2}', first + '。' + rest):
+        return None
+    compare = re.search(r'(?:お互い|二人|双方)の(?:予定|都合|カレンダー)を(?:見比べ|照らし合わせ|すり合わせ)', first)
+    if (re.search(r'(?:空いている時間帯|空き時間|空いている日)を探し', first)
+            and re.search(r'(?:二人とも|お互いに)(?:都合の(?:いい|良い|よい)|空いている)日を(?:選び|探し)', rest)):
+        compare = True
+    offer = re.search(r'(?:候補日?|日程の候補|(?:行ける|空いている|会える)日)を'
+                      r'(?:いくつか|何日か|複数|[二三23２３]つ)?(?:挙げ|示し|伝え|提案し|提示し|送[りっ]|出し)', first)
+    ask = (question and re.fullmatch(r'(?:丁寧に)?(?:尋ね|聞き|確認し)ます', first)) or re.search(
+        rf'{person}(?:の|に)(?:都合の(?:いい|よい|良い)日|希望日|予定|都合|いつなら会えるか)を?'
+        r'(?:先に|まず)?(?:聞き|尋ね|確認し|確かめ)ます', first)
+    if sum(bool(option) for option in (compare, offer, ask)) != 1:
+        return None
+    # Proposing a date *after* checking with someone is not the same
+    # approach as going first. Keep mixed or reversed actions intact.
+    if offer and re.search(r'聞|尋ね|返事|返答|希望を確認|都合を確認', first[:offer.start()]):
+        return None
+    if compare:
+        return ('一緒に予定を見比べる自分',
+                f'{peer}に、別の日に会えそうかを聞きます。お互いの予定を見比べながら、二人とも会える日を探します。'
+                '予定が変わるたびに、二人で考える時間を取る自分をどう思いますか？',
+                '一緒に予定を確認する時間が取れるかは分かりません。',
+                '予定を見比べる時間をつくること', '二人で予定を確認できる時間')
+    if offer:
+        return ('候補日を先に提案する自分',
+                f'自分が空いている日を候補として{peer}に伝えます。ほかの日も含めて、いつなら会えるかを聞きます。'
+                'これからも、自分の希望を伝えたうえで相手の希望を聞く自分でいたいですか？',
+                '今の予定で、候補にできる日があるかは分かりません。',
+                '自分の予定を確かめて候補日を挙げること', '自分が会える日')
+    if ask:
+        return ('相手の都合を先に聞く自分',
+                f'{peer}に、いつなら会えそうかを先に聞きます。返事をもらったら、自分の予定と照らし合わせます。'
+                '自分にも希望の日があるとき、先に相手の都合を聞く自分をどう感じますか？',
+                f'{peer}がいつ予定を確かめられるかは分かりません。',
+                '返事を待ってから自分の予定と照らし合わせること', f'{peer}が予定を確かめられる時期')
     return None
 
 
@@ -912,7 +1030,13 @@ def changes_someones_choice(intent, limits, text):
 
 
 def _changes_choice(intent, condition, text):
-    if _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)) and (gift := _GIVE.fullmatch(intent)):
+    if peer := _scheduling_peer(condition, intent):
+        person = _participant(peer)
+        if re.search(rf'{person}(?:が|は)[^。]{{0,16}}(?:承諾し|納得し|同意し|喜び|安心し|合わせてくれ)ます[。！]', text):
+            return True
+        roles = r'の(?:予定|都合|希望日|返事|返答)|に(?:予定|都合|いつ|希望日)|と(?:会う日|相談し|予定を)'
+        return any(not re.fullmatch(person, other) for other in re.findall(rf'({_SPEAKER})(?={roles})', text))
+    elif _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)) and (gift := _GIVE.fullmatch(intent)):
         peer = gift['peer']
         if re.search(r'(?:確実に|必ず|絶対に)(?:相手が|本人が)?(?:喜ばれる|喜んでくれる|気に入る|喜ぶ)', text):
             return True
@@ -948,6 +1072,8 @@ def proposal_in_context(limit, intent, action, effort):
     condition = limit.rstrip('。')
     if peer := discussion_peer(limit, intent):
         return _after_listening(peer, action)
+    if peer := _scheduling_peer(limit, intent):
+        return _plan_together(peer, action)
     if invitee := _INVITEE.fullmatch(condition):
         return _offer_an_outing(intent, invitee['peer'], action)
     if total := _CEILING.fullmatch(unicodedata.normalize('NFKC', condition)):
