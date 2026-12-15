@@ -8936,7 +8936,7 @@ def _listening_text(event, answers):
     reading = impression['reading'] + (impression['opinion'] or '')
     verb = '感じた' if impression['thought'].startswith('感じ') else '思った'
     if len(answers) == 1:
-        return f'{event[0]}のは、「{reading}」と{verb}からなのですね。'
+        return f'{event[0]}のは、相手が{reading}と{verb}からなのですね。'
     cue = listening_detail(event, answers[1], 2)
     if not cue:
         return None

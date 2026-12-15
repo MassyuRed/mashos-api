@@ -96,4 +96,4 @@ def test_answered_listening_is_the_writers_interpretation(natural_questions, qdb
     dto = run(answer(owner, user, dto, '話を聞いてほしいのかなと思いました。', 'answer-1'))
     assert dto == run(owner.get(user, key)) and dto['issued_count'] == 1 and dto['state'] == 'COMPLETED'
     text = dto['current_observation']['text']
-    assert '「話を聞いてほしいのかな」と思った' in text and '今回の不安' in text and '共感' not in text
+    assert '相手が話を聞いてほしいのかなと思った' in text and '今回の不安' in text and '共感' not in text
