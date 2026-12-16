@@ -1957,7 +1957,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
     from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
-                                 next_day_outing_reason, routine_reason,
+                                 next_day_outing_reason, routine_reason, routine_condition,
+                                 routine_action, routine_boundary,
                                  listening_detail, hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
                                  _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
     completed = decision_detail = None
@@ -1987,8 +1988,13 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                                       issued_prompt=question.prompt_private)
             if next_step and same_question_prompt(next_step[1], question.prompt_private):
                 plain = answer.source.answer_text_private.strip().rstrip('。．.')
+                routine = (isinstance(event[2], dict) and event[2].get('routine')
+                           and routine_reason(event[2], prior[0]))
                 completed = True
                 if ((next_step[0] == 'boundary' and decision_boundary(event[0], plain, '仕事' in thread.original.categories))
+                        or (routine and next_step[0] == 'boundary'
+                            and (routine_condition(event[2], plain) or routine_boundary(event[2], plain)))
+                        or (routine and next_step[0] == 'alternative' and routine_action(event[2], plain))
                         or (next_step[0] == 'setting' and plain in _SETTING_YES + _SETTING_NO)
                         or (next_step[0] == 'prior_commitment' and _PRIOR_COMMITMENT.fullmatch(plain))
                         or (next_step[0] in ('criterion', 'prior_commitment') and _DECISION_VALUE.fullmatch(plain))):

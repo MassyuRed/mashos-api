@@ -9272,9 +9272,25 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
     return text + follow
 
 
+def _routine_action_plain(act):
+    from .emlis_question import _TRANSPORT
+
+    if method := re.fullmatch(rf'({_TRANSPORT})(?:です)?', act):
+        return method[1] + 'で通勤する'
+    for polite, plain in (('します', 'する'), ('寝ます', '寝る'), ('休みます', '休む'),
+                          ('走ります', '走る'), ('歩きます', '歩く'), ('読みます', '読む'),
+                          ('聴きます', '聴く'), ('見ます', '見る'), ('乗ります', '乗る'),
+                          ('通います', '通う'), ('行きます', '行く'), ('買います', '買う'),
+                          ('食べます', '食べる')):
+        if act.endswith(polite):
+            return act.removesuffix(polite) + plain
+    return act
+
+
 def _routine_reply(event, answers, original):
     """Keep the decision, alternative and priority on their respective turns."""
-    from .emlis_question import _DECISION_VALUE, authored_decision_reason, decision_boundary, routine_reason
+    from .emlis_question import (_DECISION_VALUE, authored_decision_reason, decision_boundary, routine_reason,
+                                 routine_condition, routine_action, routine_boundary)
 
     first = routine_reason(event[2], answers[0])
     words = answers[-1].strip().rstrip('。．.')
@@ -9298,16 +9314,18 @@ def _routine_reply(event, answers, original):
             return None  # The usual single-answer path still receives this reason.
         text = f'{event[0]}のですね。'
     elif first:
-        choice = decision_boundary(event[0], answers[1].strip().rstrip('。．.'), False)
-        if choice:
-            act = choice['act']
-            for polite, plain in (('します', 'する'), ('寝ます', '寝る'), ('休みます', '休む'),
-                                  ('走ります', '走る'), ('歩きます', '歩く'), ('読みます', '読む'),
-                                  ('聴きます', '聴く'), ('見ます', '見る')):
-                if act.endswith(polite):
-                    act = act.removesuffix(polite) + plain
-                    break
-            alternative = choice['condition'] + act
+        second = answers[1].strip().rstrip('。．.')
+        choice = routine_boundary(event[2], second) or decision_boundary(event[0], second, False)
+        condition = routine_condition(event[2], second)
+        if condition:
+            if len(answers) == 3 and routine_action(event[2], words):
+                when = condition if condition.endswith('たら') else condition + 'は'
+                return text + f'{when}、{_routine_action_plain(words)}というお考えも伺いました。' + follow
+            text += f'変えるとしたら「{condition}」とのことですね。'
+            if len(answers) == 2:
+                return text + follow
+        elif choice:
+            alternative = choice['condition'] + _routine_action_plain(choice['act'])
             if len(answers) == 3 and (value := _DECISION_VALUE.fullmatch(words)):
                 priority = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
                 return text + f'「{alternative}」と考えていて、{priority}と伺いました。' + follow
@@ -9315,7 +9333,8 @@ def _routine_reply(event, answers, original):
             if len(answers) == 2:
                 return text + follow
         if unknown:
-            focus = 'どんなときに変えるか' if len(answers) == 2 else '何を大切にしたいか'
+            focus = 'どんなときに変えるか' if len(answers) == 2 else (
+                'そのときにどうするか' if condition else '何を大切にしたいか')
             return text + f'{focus}は、今はまだはっきりしないのですね。' + follow
     else:
         return None
@@ -9412,7 +9431,9 @@ def premium_decision_text(request, prepared):
         observed = _receive_listening(event, answers, fields)
         return (earlier + '今回、' if earlier else '') + observed if observed else None
     if isinstance(event[2], dict) and event[2].get('routine'):
-        return _routine_reply(event, answers, fields)
+        received = _routine_reply(event, answers, fields)
+        if received or not event[2].get('daily_prompt'):
+            return received
     first, second = answers[:2]
     reason = authored_decision_reason(first)
     outing = _INVITATION_DECISION.fullmatch(event[0])

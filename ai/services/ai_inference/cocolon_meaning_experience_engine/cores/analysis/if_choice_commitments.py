@@ -10,6 +10,8 @@ from decimal import Decimal
 import re
 import unicodedata
 
+from .if_shared_work import shared_work
+
 _PERSON = (r'家族|両親|親|母親?|父親?|兄弟|姉妹|兄|姉|妹|弟|子供|子ども|こども|夫|妻|'
            r'パートナー|恋人|友人|友達|友だち|仲間|同僚|先輩|後輩|祖父母|祖母|祖父')
 _SAME = {'友達': '友人', '友だち': '友人', '子供': '子ども', 'こども': '子ども', '母親': '母', '父親': '父'}
@@ -463,8 +465,9 @@ def meeting_notice_peer(limit, intent):
     return goal['peer'] if goal else None
 
 
-def timing_condition(limit, intent):
-    return bool(discussion_peer(limit, intent) or _scheduling_peer(limit, intent) or meeting_notice_peer(limit, intent))
+def choice_condition(limit, intent):
+    return bool(discussion_peer(limit, intent) or _scheduling_peer(limit, intent)
+                or meeting_notice_peer(limit, intent) or shared_work(limit, intent))
 
 
 # Check the duration itself. Moving an activity or waking up earlier does
@@ -649,6 +652,8 @@ def express_limits(limits):
             if schedule := _OWN_CALENDAR.fullmatch(part):
                 calendar = schedule['calendar']
                 yield _PromiseBeforeSchedule(calendar), f'{calendar}が分かるまでは会う日を決めずに、何を先に伝えたいですか？'
+            if work := shared_work(part):
+                yield work, f'{work.peer}の代わりに全部は作らずに、{work.work}のどの部分なら手伝えそうですか？'
             if day := _DAY_OFF.fullmatch(part):
                 yield _books_work(day['day']), f"{day['day']}日に仕事を入れずに、どんな形でなら協力できそうですか？"
             if consent := _CONSENT.fullmatch(part):
@@ -1146,6 +1151,8 @@ def changes_someones_choice(intent, limits, text):
 
 
 def _changes_choice(intent, condition, text):
+    if work := shared_work(condition, intent):
+        return work.drops_goal(text)
     if peer := _scheduling_peer(condition, intent) or meeting_notice_peer(condition, intent):
         person = _participant(peer)
         if re.search(rf'{person}(?:が|は)[^。]{{0,16}}(?:承諾し|納得し|同意し|喜び|安心し|合わせてくれ)ます[。！]', text):
@@ -1186,6 +1193,8 @@ def proposal_in_context(limit, intent, action, effort, *, label='', factor=''):
     if any(pattern.search(action) for pattern, _ in express_limits([limit])):
         return None
     condition = limit.rstrip('。')
+    if work := shared_work(condition, intent):
+        return work.view(action)
     if peer := discussion_peer(limit, intent):
         return _after_listening(peer, action)
     if peer := _scheduling_peer(limit, intent):

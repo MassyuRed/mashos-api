@@ -353,6 +353,7 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
         if (type(source) is PieceSourceSnapshot and model_candidate is not None
                 and layout_fit_max_characters is None and requested_format in (None, 'short_essay')
                 and (outcome.reason_codes == ('source_line_mid_sentence',)
+                     or outcome.reason_codes == ('complete_sentence_required',)
                      or outcome.reason_codes == ('expression_meaning_not_admitted',)
                      or (outcome.reason_codes == ('unresolved_reference',)
                          and (_SHORT_MEMO_LOCAL_MOTION.match(source.original_text.strip())
@@ -366,6 +367,17 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                 and model_candidate.prepared.payload()['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE):
             from cocolon_meaning_experience_engine.piece_semantic_admission import validate_piece_model_input
             blocks = validate_piece_model_input(request, model_candidate)
+            if outcome.reason_codes in (('complete_sentence_required',), ('source_line_mid_sentence',)):
+                # A list can be one sentence. Reprove it from the full saved
+                # field; no other source error or proposed edit is waived.
+                diary = _saved_complete_diary(source, source.original_text.strip(), parallel_only=True)
+                if diary is not None:
+                    original = tuple(s for s in source.original_text.splitlines() if s.strip())
+                    if blocks not in (original, diary.body_blocks):
+                        raise unavailable('piece_model_source_mismatch')
+                    return diary.as_candidate()
+                if outcome.reason_codes == ('complete_sentence_required',):
+                    raise unavailable('complete_sentence_required')
             if len(blocks) in (2, 3):
                 from piece_v2_linked_diary import saved_diary_continuation
                 continuation = saved_diary_continuation(source)
@@ -608,7 +620,7 @@ def _independent_diary_lines(lines):
     return True
 
 
-def _saved_complete_diary(source, text):
+def _saved_complete_diary(source, text, *, parallel_only=False):
     """Group complete diary lines and keep a related outcome in its own block."""
     from cocolon_meaning_experience_engine.piece_source import (
         _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
@@ -619,7 +631,9 @@ def _saved_complete_diary(source, text):
     from piece_v2_contract import PieceContractError
     from piece_v2_linked_diary import linked_diary_fields
 
-    if text.count('\n') < 3:
+    if not parallel_only and text.count('\n') < 3:
+        return None
+    if parallel_only and text.count('。') + text.count('\n') + 1 <= ENVELOPES['short_essay'][2]:
         return None
     try:
         _, parts, fields = _saved_field_bounds(source)
@@ -635,13 +649,20 @@ def _saved_complete_diary(source, text):
                     breaks.append(len(lines))
             else:
                 lines.append(line)
-        if len(lines) < (3 if action else 4) or any(line != line.strip() for line in lines):
+        if (not parallel_only and len(lines) < (3 if action else 4)) or any(line != line.strip() for line in lines):
             return None
         units = tuple(unit for line in lines for unit in re.split(r'(?<=[。！!])(?!$)', line))
-        if len(units) > ENVELOPES['short_essay'][2]:
-            return None
         outcome = ()
-        if action:
+        paragraphs = None
+        if len(units) > ENVELOPES['short_essay'][2]:
+            if action or memo != parts[0].strip('\r\n') or len(memo) > ENVELOPES['short_essay'][1]:
+                return None
+            paragraphs = _parallel_diary_blocks(lines, breaks)
+            if not paragraphs:
+                return None
+        elif parallel_only:
+            return None
+        elif action:
             # Keep a verified second field in its own final block. Otherwise
             # require the same independent event proof as for shorter diaries.
             if pair := linked_diary_fields(source, grouped=True):
@@ -655,7 +676,8 @@ def _saved_complete_diary(source, text):
             return None
         _selected_feeling_bindings(source, (), ())
         check_existing_detectors(source.original_text)
-        paragraphs = tuple(_diary_blocks(lines, breaks, max_blocks=3 - len(outcome))) + outcome
+        if paragraphs is None:
+            paragraphs = tuple(_diary_blocks(lines, breaks, max_blocks=3 - len(outcome))) + outcome
         rendered = '\n\n'.join(paragraphs)
         artifact = PieceArtifact(paragraphs, rendered, hashlib.sha256(rendered.encode()).hexdigest(),
                                  'short_essay', ('short_essay',))
@@ -2615,12 +2637,12 @@ def _past_personal_difficulty(line):
     return bool(earlier and earlier['attempt'] and _diary_voice_allowed(line))
 
 
-def _mixed_diary_sequence(lines):
+def _mixed_diary_sequence(lines, *, beside_schedule=False):
     """Keep a comparison local to its own sentences inside a complete diary."""
     from piece_v2_content_policy import ENVELOPES
     from piece_v2_expression import _REFERENCE
 
-    if not 2 <= len(lines) <= ENVELOPES['short_essay'][2]:
+    if not lines or len(lines) > ENVELOPES['short_essay'][2] or (len(lines) == 1 and not beside_schedule):
         return False
     index = 0
     event = reflection = personal = False
@@ -2656,7 +2678,8 @@ def _mixed_diary_sequence(lines):
             continue
         if (_DIARY_OWN_STATE.fullmatch(clause) or _DIARY_TIME_STATE.fullmatch(clause)
                 or _DIARY_UPCOMING_STATE.fullmatch(clause) or _recurring_diary_thought(clause)
-                or _diary_after_recollection(clause)):
+                or _diary_after_recollection(clause)
+                or (beside_schedule and _diary_wish_in_sequence(clause))):
             # A contrast can start a new line even without a full stop.
             reflection |= clause != line
             continue
@@ -2671,7 +2694,76 @@ def _mixed_diary_sequence(lines):
         event = True
     # A difficulty or comparison can accompany feelings alone. No
     # additional completed activity is needed to establish its meaning.
-    return personal or (event and reflection)
+    return beside_schedule or personal or (event and reflection)
+
+
+# Only nominal lists with their own explicit time on every item. Do
+# not join a date to a time of day or treat two names as a schedule.
+_DIARY_TIMES = {
+    word: (group, order)
+    for group, times in enumerate((
+        ('一昨日', '昨日', '今日', '明日', '明後日'),
+        ('早朝', '朝', '午前中', '昼', '午後', '夕方', '夜', '深夜'),
+        ('月曜日', '火曜日', '水曜日', '木曜日', '金曜日', '土曜日', '日曜日'),
+    ))
+    for order, word in enumerate(times)
+}
+_DIARY_TIMES['午前'] = _DIARY_TIMES['午前中']
+_DIARY_TIMES.update({day[:-1]: slot for day, slot in _DIARY_TIMES.items() if day.endswith('曜日')})
+_DIARY_SCHEDULE_ITEM = re.compile(
+    rf"({'|'.join(_DIARY_TIMES)})は(?:{_DIARY_ACTIVITY_TOPIC}|"
+    r'お?休み|休日|休暇|当番|勤務|出勤|夜勤|非番|通院|通学|通勤|研修|部活|'
+    r'雨|雪|晴れ|曇り|小雨|大雨|快晴|'
+    r'散歩|掃除|洗濯|料理|読書|運動|買い物|買い出し|片[付づ]け|昼寝|休憩)')
+
+
+def _parallel_diary_blocks(lines, breaks):
+    """Join adjacent time labels, retaining every word, date and qualification."""
+    from piece_v2_content_policy import ENVELOPES
+
+    visible = []
+    boundaries = []
+    previous = None
+    surrounding = []
+    joined = False
+    sentence_count = 0
+    for index, line in enumerate(lines):
+        # Keep the author's paragraph breaks. For longer line-by-line
+        # diaries an empty line still marks a hard boundary between lists.
+        if index in breaks:
+            boundaries.append(len(visible))
+        if index in breaks or len(lines) <= 3:
+            previous = None
+        # A final line without a stop is still a sentence. Count every
+        # written unit before rendering, including unpunctuated lines.
+        for written in re.split(r'(?<=。)(?!$)', line):
+            unit = written.removesuffix('。')
+            label = _DIARY_SCHEDULE_ITEM.fullmatch(unit)
+            if label:
+                if surrounding and not _mixed_diary_sequence(surrounding, beside_schedule=True):
+                    return None
+                surrounding = []
+                current = _DIARY_TIMES[label[1]]
+            else:
+                surrounding.append(unit)
+                current = None
+            if previous and current and previous[0] == current[0]:
+                if previous[1] >= current[1]:
+                    return None
+                visible[-1] = visible[-1].removesuffix('。') + '、' + written
+                joined = True
+            else:
+                sentence_count += 1
+                if sentence_count > ENVELOPES['short_essay'][2]:
+                    return None
+                if len(lines) <= 3 and len(visible) > index:
+                    visible[-1] += written
+                else:
+                    visible.append(written)
+            previous = current
+    if not joined or (surrounding and not _mixed_diary_sequence(surrounding, beside_schedule=True)):
+        return None
+    return tuple(visible) if len(visible) <= 3 else tuple(_diary_blocks(visible, boundaries))
 
 
 def _diary_thoughts_together(lines, *, separate_action=False):
@@ -3051,6 +3143,12 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
                       for sentence in re.split(r'(?<=[。！!])(?!$)', line))
         sentences = tuple(re.sub(r'[！!]\Z', '', unit) for unit in units)
         if len(sentences) > ENVELOPES['short_essay'][2]:
+            # Independent review, including a visual-only edit, reconstructs
+            # the same display from the sealed original rather than the draft.
+            if not action and not action_only and verbatim_blocks:
+                diary = _saved_complete_diary(source, selected, parallel_only=True)
+                if diary is not None and verbatim_blocks == diary.body_blocks:
+                    return diary
             return None
         if not single and not action_only and verbatim_blocks == paragraphs:
             # A final return has no model slot. Allow it after a closed
