@@ -20,12 +20,18 @@ worker = SimpleNamespace(**runpy.run_path(str(OPS / "post_save.py")))
 TAKE = "emlis_effect_take"
 BEGIN = "emlis_effect_begin"
 FINISH = "emlis_effect_finish"
+ATOMIC = "emlis_effect_begin_atomic"
+SNAPSHOT = "emlis_pattern_snapshot"
+COMMIT = "emlis_pattern_commit"
+NOTIFY = "emlis_queue_notification"
+POST_RPC = {TAKE, BEGIN, FINISH, ATOMIC, SNAPSHOT, COMMIT, NOTIFY, "emlis_queue_aggregate"}
 
 
 @pytest.fixture(scope="module")
 def combined(atomic):
     db, source = atomic
-    for name in ("post_dispatch.sql", "aggregate_fixture.sql", "aggregate_jobs.sql"):
+    for name in ("post_dispatch.sql", "aggregate_fixture.sql", "aggregate_jobs.sql",
+                 "pattern_fixture.sql", "pattern_jobs.sql"):
         sql = Path(__file__).with_name(name).read_text()
         db.proc.stdin.write(json.dumps({"sql": sql, "script": True}) + "\n")
         db.proc.stdin.flush()
@@ -45,9 +51,9 @@ def case(combined):
 
 
 def raw_rpc(db, name, payload, role="service_role"):
-    assert name in (TAKE, BEGIN, FINISH, "emlis_queue_aggregate")
+    assert name in POST_RPC
     named = ",".join(f"{key} => ${i+1}" for i, key in enumerate(payload))
-    values = [json.dumps(v) if isinstance(v, dict) else v for v in payload.values()]
+    values = [json.dumps(v) if isinstance(v, (dict, list)) else v for v in payload.values()]
     return db.query(f"select public.{name}({named}) as value", values, role, error_message=True)
 
 
@@ -275,13 +281,13 @@ def _worker_after_loss(pipe, user, key, stop):
         scheduled = asyncio.Event()
         patch.setattr(maps, "read_maps", AsyncMock(return_value={"subscription_tier":"plus","items":[]}))
         engine = route.astor_engine
-        patch.setattr(engine._matcher, "match", Mock(return_value=[SimpleNamespace(key="sample",score=0.5)]))
-        patch.setattr(engine._patterns, "get_user_patterns", Mock(return_value={"structures":{}}))
-        written = Mock()
+        patch.setattr(type(engine._matcher), "match", Mock(return_value=[SimpleNamespace(key="sample",score=0.5)]))
+        patch.setattr(engine._patterns, "get_user_patterns", Mock(side_effect=AssertionError("Legacy read")))
+        written = Mock(side_effect=AssertionError("Unscoped write"))
         patch.setattr(engine._patterns, "_write", written)
 
         async def rpc(name, payload, **kwargs):
-            if name in {TAKE, BEGIN, FINISH, "emlis_queue_aggregate"}:
+            if name in POST_RPC:
                 value = sql(db, name, **payload)
                 if name==TAKE and value is None:
                     scheduled.set()
@@ -315,8 +321,8 @@ def _worker_after_loss(pipe, user, key, stop):
         assert 0 in tracked
         provider.assert_awaited_once()
         route._fetch_follow_viewer_ids.assert_not_awaited()
-        written.assert_called_once()
-        patterns = written.call_args.args[1]
+        written.assert_not_called()
+        patterns = rows(db, "select structures from public.mymodel_structure_patterns where user_id=$1", uid)[0]["structures"]
         assert patterns["sample"]["stats"]["count"] == 1
         assert patterns["sample"]["triggers"][0]["is_secret"] is True
         assert statuses(db,input_id) == {**{k:"queued" for k in worker.AGGREGATES},"ingest":"processed"}

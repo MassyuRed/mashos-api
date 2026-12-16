@@ -58,6 +58,7 @@ def test_isolated_candidate_has_no_live_command(role, tmp_path):
     assert ("submit_logging.patch" in patches) == (role in {"api", "worker"})
     assert ("cors_candidate.patch" in patches) == (role == "api")
     assert (out / base / "post_save.py").is_file() == (role == "worker")
+    assert (out / base / "pattern_effects.py").is_file() == (role == "worker")
     assert ("atomic_save.patch" in patches) == (role == "api")
     assert (out / base / "initial_submission.py").is_file() == (role == "api")
     assert ("initial_worker_loop.patch" in patches) == (role == "worker")

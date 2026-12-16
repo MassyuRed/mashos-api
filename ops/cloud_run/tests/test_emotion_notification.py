@@ -36,6 +36,7 @@ async def exercise():
     import emotion_follower_visibility as visibility
     import emotion_notification as notice
     import fcm_push_queue as push
+    import supabase_client
     import httpx
 
     owner, key, viewer, muted, denied = (str(uuid4()) for _ in range(5))
@@ -70,6 +71,9 @@ async def exercise():
                                          if uid in params["viewer_user_id"]])
 
     async def rpc(name, payload, **kw):
+        if name == "emlis_notification_current":
+            assert payload["p_owner"] == owner and payload["p_viewer"] == viewer
+            return httpx.Response(200, json=mode != "removed")
         if name == "emotion_notification_recipients_allowed":
             if mode == "grants":
                 raise TimeoutError(PRIVATE)
@@ -102,7 +106,7 @@ async def exercise():
         return httpx.Response(201, json=[row])
 
     api._sb_get_shared, api._sb_post_shared = get, insert
-    visibility.sb_post_rpc = api.sb_post_rpc = rpc
+    supabase_client.sb_post_rpc = visibility.sb_post_rpc = api.sb_post_rpc = rpc
     queue.enqueue_job = AsyncMock()
     push.sb_post = enqueue
     for mode in ("myprofile_links", "profiles", "grants", "emotion_notification_settings", "bad_settings"):
@@ -134,17 +138,17 @@ async def exercise():
     # Feed and device permissions are independent in time. Exercise the
     # actual FCM worker including its last-moment token ownership check.
     job = SimpleNamespace(**{**row, "attempts": 1})
-    for mode in ("mute", "revoke", "emotion_notification_settings", "partial", "lost", "sent"):
+    for mode in ("mute", "revoke", "emotion_notification_settings", "removed", "partial", "lost", "sent"):
         outcomes = [{"status": "sent"}, TimeoutError(PRIVATE)] if mode == "partial" else [
             TimeoutError(PRIVATE) if mode == "lost" else {"status": "sent"}]
         worker._send_fcm_push = AsyncMock(side_effect=outcomes)
         done, failed = AsyncMock(side_effect=TimeoutError(PRIVATE)), AsyncMock()
         await notice.settle_once(job, "worker", worker._handle_send_fcm_push_v1, done, failed)
-        if mode in ("mute", "revoke", "emotion_notification_settings"):
+        if mode in ("mute", "revoke", "emotion_notification_settings", "removed"):
             worker._send_fcm_push.assert_not_called()
         else:
             assert worker._send_fcm_push.await_count == len(outcomes)
-        if mode in ("partial", "lost", "emotion_notification_settings"):
+        if mode in ("partial", "lost", "emotion_notification_settings", "removed"):
             expected = "emotion_delivery_partial" if mode == "partial" else "emotion_delivery_unconfirmed"
             assert failed.await_args.kwargs["error"] == expected
             done.assert_not_called()

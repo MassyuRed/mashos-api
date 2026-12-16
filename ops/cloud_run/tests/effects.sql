@@ -19,6 +19,8 @@ create table recovery_model.effects (
   attempts int not null default 0,
   source_tag bytea not null,
   requested_at timestamptz not null,
+  original_time text,
+  atomic_started boolean not null default false,
   primary key(input_id,kind)
 );
 create index fixture_effect_order on recovery_model.effects(available_at,input_id)
@@ -27,6 +29,7 @@ create table recovery_model.unplanned (
   input_id uuid primary key references public.emotions(id) on delete cascade,
   source_tag bytea not null,
   requested_at timestamptz not null,
+  original_time text,
   notify boolean not null,
   deadline timestamptz not null default clock_timestamp()+interval '5 minutes'
 );
@@ -40,13 +43,15 @@ returns bytea language sql stable security invoker set search_path='' as $$
 $$;
 
 create function recovery_model.plan_effects(e public.emotions,notify boolean,
-  requested timestamptz default null)
+  requested timestamptz default null,original_time text default null)
 returns void language plpgsql security invoker set search_path='' as $$
 declare
   tag bytea := recovery_model.effect_tag(e);
 begin
-  insert into recovery_model.effects(input_id,kind,source_tag,requested_at)
-    select e.id,k,tag,coalesce(requested,e.created_at at time zone 'UTC') from unnest(array['map','notify','ingest','snapshot','ranking','account','global']) k
+  insert into recovery_model.effects(input_id,kind,source_tag,requested_at,original_time)
+    select e.id,k,tag,coalesce(requested,e.created_at at time zone 'UTC'),
+      case when k='ingest' then original_time end
+      from unnest(array['map','notify','ingest','snapshot','ranking','account','global']) k
     where k<>'notify' or (notify is true and exists(
       select 1 from jsonb_array_elements(e.emotion_details::jsonb) item
       where jsonb_typeof(item)='object' and btrim(item->>'type') in ('喜び','悲しみ','怒り','不安','平穏')));
@@ -66,12 +71,12 @@ begin
   if not found or fault.deadline<=clock_timestamp()
     or fault.source_tag is distinct from recovery_model.effect_tag(e)
     or exists(select from recovery_model.effects where input_id=p_input_id) then return false; end if;
-  perform recovery_model.plan_effects(e,fault.notify,fault.requested_at);
+  perform recovery_model.plan_effects(e,fault.notify,fault.requested_at,fault.original_time);
   return true;
 end $$;
 
--- Only aggregation uses an atomic enqueue + finish. Never reclaim a started
--- external notification or read/modify/write structure update after a crash.
+-- Legacy non-transactional effects stay fenced on timeout. New effects can
+-- only be reclaimed when their writes and acknowledgement share one transaction.
 create function public.emlis_effect_take()
 returns jsonb language plpgsql security invoker set search_path='' as $$
 declare
@@ -84,13 +89,14 @@ begin
       array_position(array['map','notify','ingest','snapshot','ranking','account','global'],j.kind)
     limit 1 for update skip locked;
   if not found then return null; end if;
-  if item.attempts>=3 or (item.state='started' and item.kind in ('notify','ingest'))
+  if item.attempts>=3 or (item.state='started' and item.kind in ('notify','ingest')
+        and not item.atomic_started)
     or (item.kind='notify' and item.enqueue_time+interval '5 minutes'<=clock_timestamp()) then
     update recovery_model.effects set state='inspect',token=null,expires_at=null
       where input_id=item.input_id and kind=item.kind;
     return null;
   end if;
-  update recovery_model.effects set state='leased',token=gen_random_uuid(),attempts=attempts+1,
+  update recovery_model.effects set state='leased',atomic_started=false,token=gen_random_uuid(),attempts=attempts+1,
     expires_at=clock_timestamp()+interval '30 seconds'
     where input_id=item.input_id and kind=item.kind returning * into item;
   return jsonb_build_object('p_input_id',item.input_id,'p_kind',item.kind,'p_token',item.token);
@@ -111,7 +117,14 @@ begin
     perform 1 from public.profiles where id=e.user_id for update;
     if not found then return null; end if;
     if exists(select from recovery_model.effects j join public.emotions src on src.id=j.input_id
-       where j.kind='ingest' and j.state='started' and src.user_id=e.user_id) then return null; end if;
+       where j.kind='ingest' and j.state='started' and src.user_id=e.user_id) then
+      -- Overlapping work for the same account is not a failed attempt.
+      update recovery_model.effects set state='pending', attempts=greatest(0,attempts-1),
+        available_at=clock_timestamp()+interval '2 seconds', token=null, expires_at=null
+        where input_id=p_input_id and kind=p_kind and token=p_token and state='leased'
+          and expires_at>clock_timestamp();
+      return null;
+    end if;
   end if;
   select * into item from recovery_model.effects where input_id=p_input_id and kind=p_kind
     and token=p_token and state='leased' and expires_at>clock_timestamp() for update;
@@ -140,6 +153,33 @@ begin
   return payload;
 end $$;
 
+-- The older worker must never be handed an expired transactional claim
+-- as if it were a confirmed write. Only this new entry point opts into
+-- replay-safe DB writes. It does not deliver anything to a device.
+create function public.emlis_effect_begin_atomic(p_input_id uuid,p_kind text,p_token uuid)
+returns jsonb language plpgsql security invoker set search_path='' as $$
+declare
+  payload jsonb;
+  original text;
+begin
+  if p_kind not in ('notify','ingest') or p_kind is null then return null; end if;
+  payload := public.emlis_effect_begin(p_input_id,p_kind,p_token);
+  if payload is null then return null; end if;
+  update recovery_model.effects set atomic_started=true,
+      expires_at=clock_timestamp()+interval '60 seconds'
+    where input_id=p_input_id and kind=p_kind and token=p_token and state='started'
+    returning original_time into original;
+  if not found then raise exception 'Missing atomic claim'; end if;
+  -- Structure triggers are matched by the precise input timestamp string
+  -- when the legacy privacy setting changes. Preserve .123Z vs .123000Z.
+  if p_kind='ingest' and original is not null then
+    payload := payload || jsonb_build_object('created_at',original);
+  end if;
+  return payload;
+end $$;
+revoke all on function public.emlis_effect_begin_atomic(uuid,text,uuid) from public,anon,authenticated;
+grant execute on function public.emlis_effect_begin_atomic(uuid,text,uuid) to service_role;
+
 create function public.emlis_effect_finish(p_input_id uuid,p_kind text,p_token uuid,p_outcome text)
 returns boolean language plpgsql security invoker set search_path='' as $$
 begin
@@ -156,11 +196,11 @@ begin
   return found;
 end $$;
 
-revoke all on function recovery_model.plan_effects(public.emotions,boolean,timestamptz),
+revoke all on function recovery_model.plan_effects(public.emotions,boolean,timestamptz,text),
   recovery_model.effect_tag(public.emotions),recovery_model.repair_effects(uuid,uuid),
   public.emlis_effect_take(),public.emlis_effect_begin(uuid,text,uuid),
   public.emlis_effect_finish(uuid,text,uuid,text) from public,anon,authenticated;
-grant execute on function recovery_model.plan_effects(public.emotions,boolean,timestamptz),
+grant execute on function recovery_model.plan_effects(public.emotions,boolean,timestamptz,text),
   recovery_model.effect_tag(public.emotions),recovery_model.repair_effects(uuid,uuid),
   public.emlis_effect_take(),public.emlis_effect_begin(uuid,text,uuid),
   public.emlis_effect_finish(uuid,text,uuid,text) to service_role;

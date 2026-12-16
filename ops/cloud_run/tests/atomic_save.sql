@@ -97,12 +97,12 @@ begin
     -- Keep the legacy diary column as-is. Downstream jobs previously received
     -- the original ISO instant, including its offset. No zone means UTC.
     perform recovery_model.plan_effects(saved,coalesce((p_record->>'notify_followers')::boolean,false),
-      (p_record->>'created_at')::timestamptz);
+      (p_record->>'created_at')::timestamptz,p_record->>'created_at');
   exception when others then
     begin
-      insert into recovery_model.unplanned(input_id,source_tag,notify,requested_at)
+      insert into recovery_model.unplanned(input_id,source_tag,notify,requested_at,original_time)
         values(saved.id,recovery_model.effect_tag(saved),coalesce((p_record->>'notify_followers')::boolean,false),
-               (p_record->>'created_at')::timestamptz);
+               (p_record->>'created_at')::timestamptz,p_record->>'created_at');
     exception when others then
       raise warning 'Post-save work and its recovery record unavailable';
     end;

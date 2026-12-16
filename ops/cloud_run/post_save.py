@@ -13,17 +13,7 @@ def _id(value):
         return False
 
 
-async def _ingest(*, user_id, created_at, emotion_details, avg_strength, memo, is_secret):
-    from api_emotion_submit import astor_engine, AstorEmotionPayload, AstorRequest, AstorMode
-    request = AstorRequest(mode=AstorMode.EMOTION_INGEST, emotion=AstorEmotionPayload(
-        user_id=user_id, created_at=created_at, emotions=emotion_details,
-        emotion_strength_avg=avg_strength if avg_strength is not None else 0.0,
-        memo=memo, is_secret=is_secret))
-    result = await asyncio.to_thread(astor_engine.handle, request)
-    return "processed" if result.meta.get("status") == "processed" else "inspect"
-
-
-async def process_effect(rpc, stop_event, *, notify=None, aggregate=None, ingest=_ingest):
+async def process_effect(rpc, stop_event, *, notify=None, aggregate=None, ingest=None):
     """Acknowledge once. Never send again from a Python exception handler."""
     if stop_event.is_set():
         return "stopping"
@@ -36,16 +26,29 @@ async def process_effect(rpc, stop_event, *, notify=None, aggregate=None, ingest
         return "inspect"
     if stop_event.is_set():
         return "stopping"
-    payload = await rpc("emlis_effect_begin", task)
+    kind = task["p_kind"]
+    # Explicit callbacks model the earlier non-transactional implementation
+    # in comparison tests. They may not opt a claim into automatic recovery.
+    transactional = (kind == "notify" and notify is None) or (kind == "ingest" and ingest is None)
+    payload = await rpc("emlis_effect_begin_atomic" if transactional else "emlis_effect_begin", task)
     if (type(payload) is not dict or not _id(payload.get("user_id"))
             or not payload.get("created_at")):
         return "inspect"
-    kind = task["p_kind"]
     # No lease was released on lost acknowledgement. DB rules own recovery.
     if stop_event.is_set():
         return "stopping"
     try:
-        if kind in AGGREGATES:
+        if transactional and kind == "ingest":
+            from pattern_effects import process_pattern
+            return await process_pattern(rpc, task, payload)
+        if transactional and kind == "notify":
+            from emotion_notification import queue_notification
+            outcome = await queue_notification(rpc, task, payload)
+            if outcome in ("queued", "skipped"):
+                return outcome  # The DB already closed the lease in the same transaction.
+            if outcome != "retry":
+                return "uncertain"
+        elif kind in AGGREGATES:
             if aggregate is None:
                 from aggregate_effects import queue_aggregate as aggregate
             outcome = await aggregate(task["p_input_id"], kind, task["p_token"], payload["user_id"])
@@ -54,8 +57,6 @@ async def process_effect(rpc, stop_event, *, notify=None, aggregate=None, ingest
             if outcome != "skipped":
                 return "uncertain"  # The DB, never the client, determines if a retry is safe.
         elif kind == "notify":
-            if notify is None:
-                from emotion_notification import notify
             outcome = await notify(owner_user_id=payload["user_id"], input_id=task["p_input_id"],
                                    emotion_details=payload["emotion_details"], created_at=payload["created_at"])
             if outcome not in ("queued", "skipped", "inspect", "retry"):
@@ -65,7 +66,7 @@ async def process_effect(rpc, stop_event, *, notify=None, aggregate=None, ingest
             if outcome != "processed":
                 outcome = "inspect"
     except Exception:
-        if kind in AGGREGATES:
+        if transactional or kind in AGGREGATES:
             return "uncertain"
         outcome = "inspect"
     saved = await rpc("emlis_effect_finish", {**task, "p_outcome": outcome})

@@ -158,7 +158,7 @@ def stage(repo, name, dest, *, candidate=False, rollback=False):
                     patches["emotion_notification.patch"] = apply_candidate(
                         dest, ["api_emotion_submit.py", "astor_worker.py", "astor_job_queue.py",
                                "astor_emotion_log_feed_enqueue.py"], "emotion_notification.patch")
-                    for extra in ("post_save.py", "emotion_notification.py", "aggregate_effects.py"):
+                    for extra in ("post_save.py", "emotion_notification.py", "aggregate_effects.py", "pattern_effects.py"):
                         target = f"{INFERENCE}/{extra}"
                         if (dest / target).exists():
                             raise ValueError("Worker module already exists")

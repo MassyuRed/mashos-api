@@ -2,6 +2,7 @@
 import json
 from pathlib import Path
 
+from notification_fixture import existing_notifications_sql
 from test_aggregate_jobs import existing_queue_sql
 from test_recovery_model import rows
 
@@ -9,10 +10,16 @@ HERE = Path(__file__).resolve().parent
 MIGRATIONS = HERE.parents[2] / "supabase/migrations"
 LAYERS = ("recovery_model", "paid_model", "admitted_model", "dispatch", "initial_job_rpc",
           "coexist", "safety_model", "atomic_save", "submission_key", "effects",
-          "post_dispatch", "aggregate_jobs")
+          "post_dispatch", "aggregate_jobs", "pattern_jobs", "notification_jobs")
 # pg_proc.prosrc comparisons from the 2026-12-16 read-only catalog query.
 # Detect drift in these bodies only. This is not a signature for a database.
 BODIES = {
+    "lock_pair": "2c94afd1010536b3eda97de37d4df6a5",
+    "emotion_notification_recipients_allowed": "72a77fd90e3eda4a7f3fab00a641183e",
+    "moderation_blocked_user_ids_v1": "03e3412e6fd91e415bc3bb9f2c0083a3",
+    "web_push_enqueue_event": "6971416feb1c313a3a9c844aa9f5f36e",
+    "web_push_from_emotion_log": "ba9a54ac51fbb4a84a6d0244d16a00c4",
+    "web_push_from_native_job": "26683c2c6873a3f599433bf46b44a0ff",
     "analysis_observed_invalidate": "9cde78bbe6a39332fb4e46303207430e",
     "emlis_parent_source": "43ecc2ca0f00346fc6d5aa554087eaf1",
     "emlis_parent_visible": "a6c7fc45007d044e2cee09f79fe96b30",
@@ -31,7 +38,9 @@ BODIES = {
 READ = ("emlis_saved_initial", "emlis_read_submission")
 WRITE = ("emlis_initial_ready", "emlis_initial_take", "emlis_initial_job_commit",
          "emlis_interactive_job_commit", "emlis_save_with_initial", "emlis_submit_once",
-         "emlis_effect_take", "emlis_effect_begin", "emlis_effect_finish", "emlis_queue_aggregate")
+         "emlis_effect_take", "emlis_effect_begin", "emlis_effect_finish", "emlis_queue_aggregate",
+         "emlis_effect_begin_atomic", "emlis_pattern_snapshot", "emlis_pattern_commit",
+         "emlis_queue_notification", "emlis_notification_current")
 TRIGGERS = {
     "emlis_input_threads": ("fixture_fence", "fixture_fence_update", "fixture_finish_question"),
     "emlis_thread_events": ("fixture_event", "fixture_interactive", "fixture_track_stage"),
@@ -89,7 +98,7 @@ def existing_sql(*, native=False):
             public.analysis_map_correction_source_deleted() from public,anon,authenticated,service_role;
         revoke all on function public.analysis_if_source_deleted() from public,anon,authenticated;
         grant execute on function public.analysis_if_source_deleted() to service_role;
-    """ + existing_queue_sql() + """
+    """ + existing_queue_sql() + (HERE / "pattern_fixture.sql").read_text() + existing_notifications_sql() + """
         grant delete on public.astor_jobs to service_role;
         -- Public functions are granted to these roles by default in the inspected project.
         alter default privileges in schema public grant execute on functions to anon,authenticated,service_role;
@@ -105,7 +114,8 @@ def existing(db):
     result = script(db, existing_sql())
     assert "code" not in result, result
     found = rows(db, """select proname, md5(prosrc) as checksum from pg_proc
-            where pronamespace in ('public'::regnamespace,'analysis_history_internal'::regnamespace)
+            where pronamespace in ('public'::regnamespace,'analysis_history_internal'::regnamespace,
+                                   'moderation_internal'::regnamespace)
             and proname=any($1::text[])""", list(BODIES))
     assert len(found) == len(BODIES) and {x["proname"]: x["checksum"] for x in found} == BODIES, found
 
@@ -151,7 +161,9 @@ def install_sql(*, interrupt=False):
 
 def switch_sql(*, candidate, interrupt=False):
     # A stopped fleet is a prerequisite. No attempt to stop cloud processes here.
-    # These are the six new triggers and ten new write entry points only.
+    # Keep only the two read endpoints on rollback. The lease-scoped snapshot
+    # is operational, not part of fallback receipt recovery.
+    web = (HERE / "web_push_state.sql").read_text(encoding="utf-8")
     mode = "enable" if candidate else "disable"
     toggle = "\n".join(f"alter table public.{table} {mode} trigger {trigger};"
                        for table, names in TRIGGERS.items() for trigger in names)
@@ -171,13 +183,16 @@ def switch_sql(*, candidate, interrupt=False):
       end if;
       set local lock_timeout='1s';
       lock table public.emotions,public.emlis_input_threads,public.emlis_thread_events,
-        public.astor_jobs,recovery_model.jobs,recovery_model.effects,recovery_model.missed,
+        public.mymodel_structure_patterns,public.friend_emotion_feed,public.web_push_subscriptions,
+        public.web_push_events,public.web_push_deliveries,public.astor_jobs,recovery_model.notification_links,
+        recovery_model.jobs,recovery_model.effects,recovery_model.missed,
         recovery_model.unplanned,recovery_model.receipts in share row exclusive mode;
       if exists (select from public.emlis_input_threads where active_attempt_id is not null)
         or exists (select from recovery_model.jobs where state<>'done')
         or exists (select from recovery_model.effects where state not in ('processed','skipped','queued'))
         or exists (select from recovery_model.missed)
         or exists (select from recovery_model.unplanned)
+        or (select blocked from (""" + web + """) as deliveries)
         or exists (select from public.astor_jobs where status='running'
           or (job_type in ('send_fcm_push_v1','send_web_push_v1') and status='queued')
           or (starts_with(job_key,'fcm_push:emotion_log_once:') and status<>'done')) then
@@ -189,7 +204,7 @@ def switch_sql(*, candidate, interrupt=False):
         execute format('""" + change + """',endpoint);
         targets := targets + 1;
       end loop;
-      if targets <> 10 then raise exception 'Unexpected endpoint count'; end if;
+      if targets <> """ + str(len(WRITE)) + """ then raise exception 'Unexpected endpoint count'; end if;
     """ + ("raise exception 'Injected switch failure' using errcode='P9922';" if interrupt else "") + """
     end $switch$;
     """

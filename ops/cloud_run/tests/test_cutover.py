@@ -15,7 +15,7 @@ from test_coexist import model
 from test_dispatch import install, process_one, seed, take
 from test_initial_job_runtime import candidate
 from test_initial_reply_stop import BODY
-from test_post_save import sql, TAKE, BEGIN, FINISH, queue as aggregate
+from test_post_save import sql, TAKE, BEGIN, ATOMIC, SNAPSHOT, COMMIT, queue as aggregate
 from test_recovery_model import rows
 
 
@@ -127,13 +127,15 @@ def test_busy_or_uncertain_delivery_blocks_rollback(prepared, kind, status):
 def drain(db, user):
     seen = set()
     while job := sql(db, TAKE):
-        assert sql(db, BEGIN, **job)["user_id"] == user
         kind = job["p_kind"]
+        assert sql(db, ATOMIC if kind == "ingest" else BEGIN, **job)["user_id"] == user
         assert kind not in seen
         seen.add(kind)
         if kind == "ingest":
-            # Simulated local structure matcher. No inference or push is performed.
-            assert sql(db, FINISH, **job, p_outcome="processed")
+            # No matches. Use the same revision and atomic completion as a real worker.
+            claim = {k: v for k, v in job.items() if k != "p_kind"}
+            snap = sql(db, SNAPSHOT, **claim)
+            assert sql(db, COMMIT, **claim, p_revision=snap["revision"], p_structures=snap["structures"])
         else:
             assert aggregate(db, job, user)
     assert seen == {"map","snapshot","ranking","account","global","ingest"}
@@ -227,3 +229,37 @@ def test_user_deletion_on_fallback_is_not_undone(prepared, monkeypatch):
     assert execute(db, SUBMIT, req)["rows"][0]["result"] == {"conflict":True}
     assert not rows(db, "select from public.emotions where user_id=$1", user)
     assert take(db) is None and sql(db, TAKE) is None
+
+
+@pytest.mark.parametrize("outcome", ["accepted", "unknown", "claimed", "failed", "retry", None])
+def test_done_parent_requires_device_evidence(prepared, outcome):
+    db, (owner, _, _) = prepared
+    actor, source = str(uuid4()), str(uuid4())
+    rows(db, "insert into auth.users(id) values ($1)", actor)
+    rows(db, "insert into public.profiles(id) values ($1)", actor)
+    sub, = rows(db, """insert into public.web_push_subscriptions(owner_id,endpoint,p256dh,auth_secret,vapid_key_id)
+        values($1,'https://push.invalid/'||gen_random_uuid(),repeat('a',87),repeat('b',22),repeat('c',64))
+        returning id""", owner)
+    try:
+        assert rows(db, "select public.web_push_enqueue_event('follow_request',$1,$2,$3) as ok",
+                    source, actor, owner) == [{"ok": True}]
+        event, = rows(db, "select id from public.web_push_events where source_id=$1", source)
+        key = "web_push:" + event["id"]
+        rows(db, "update public.astor_jobs set status='done' where job_key=$1", key)
+        if outcome:
+            rows(db, """insert into public.web_push_deliveries(event_id,subscription_id,state,claim_id,attempts)
+                values($1,$2,$3,gen_random_uuid(),1)""", event["id"], sub["id"], outcome)
+        if outcome == "accepted":
+            switch(db, active=False)
+            switch(db, active=True)
+        else:
+            switch(db, active=False, error="P9920")
+        actual = rows(db, "select state from public.web_push_deliveries where event_id=$1", event["id"])
+        assert actual == ([{"state":outcome}] if outcome else [])
+    finally:
+        # Discard only this synthetic fixture. Never reclassify or resend a real delivery.
+        rows(db, """delete from public.astor_jobs where job_key in
+             (select 'web_push:'||id::text from public.web_push_events where source_id=$1)""", source)
+        rows(db, "delete from public.web_push_events where source_id=$1", source)
+        rows(db, "delete from public.web_push_subscriptions where id=$1", sub["id"])
+        rows(db, "delete from auth.users where id=$1", actor)
