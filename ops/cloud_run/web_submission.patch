@@ -1,0 +1,66 @@
+--- a/app/app/record-session.ts
++++ b/app/app/record-session.ts
+@@ -1,6 +1,6 @@
+-import { clearDemoRecords, hasUserText, type RecordDraft, type SubmitBody } from './records-api';
++import { clearDemoRecords, hasUserText, toSubmitBody, type RecordDraft, type SubmitBody } from './records-api';
+
+ const draftLifetime = 48 * 60 * 60 * 1000;
+-let sessionDraft: { owner: string; savedAt: number; value: RecordDraft; pending: SubmitBody | null } | undefined;
++let sessionDraft: { owner: string; savedAt: number; value: RecordDraft; pending: SubmitBody | null; attempt?: { key: string; time: string } } | undefined;
+
+ export function clearRecordSession(resetDemo = false) {
+@@ -22,4 +22,18 @@
+   const hasContent = !value.notify || hasUserText(value.memo) || hasUserText(value.memoAction)
+     || value.emotions.length > 0 || value.categories.length > 0;
+-  sessionDraft = pending || hasContent ? { owner, savedAt: Date.now(), value, pending } : undefined;
++  // Keep only a random key and the first timestamp across the existing
++  // in-memory return-to-edit path. An edit or a change of account ends it.
++  const saved = getDraft(owner);
++  const attempt = saved?.value === value ? saved.attempt : undefined;
++  sessionDraft = pending || hasContent ? { owner, savedAt: Date.now(), value, pending, attempt } : undefined;
+ }
++
++export function beginRecordSubmission(owner: string, value: RecordDraft) {
++  const body = toSubmitBody(value);
++  const saved = getDraft(owner);
++  const attempt = saved?.value === value && saved.attempt
++    ? saved.attempt : { key: crypto.randomUUID(), time: body.created_at };
++  body.created_at = attempt.time;
++  sessionDraft = { owner, savedAt: Date.now(), value, pending: body, attempt };
++  return { body, key: attempt.key };
++}
+--- a/app/app/records.tsx
++++ b/app/app/records.tsx
+@@ -9,5 +9,5 @@
+ import { invalidatePieceReads } from './piece-retained-reads';
+ import { recentHistory } from './reading-session';
+-import { clearRecordSession, discardDraft, getDraft, rememberDraft } from './record-session';
++import { beginRecordSubmission, clearRecordSession, discardDraft, getDraft, rememberDraft } from './record-session';
+ import {
+   categories, deleteDemoRecord, displayDate, emotionNames, getDemoThread, hasUserText, historyDate, homeDate,
+@@ -204,13 +204,17 @@
+     event.preventDefault();
+     if (!isValid || request.current || possibleSave) return;
+-    const body = toSubmitBody(draft);
+     if (demo) {
++      const body = toSubmitBody(draft);
+       confirmSaved({ id: saveDemoRecord(userId, tier ?? 'free', body) });
+       return;
+     }
++    if (!globalThis.crypto?.randomUUID) {
++      setStatus('この接続では送信の確認ができません。安全な接続で開き直してください。');
++      return;
++    }
++    const { body, key } = beginRecordSubmission(owner, draft);
+     const controller = new AbortController();
+     request.current = controller;
+     recentHistory.clear();
+-    rememberDraft(owner, draft, body);
+     setBusy(true);
+     setStatus('');
+@@ -218,4 +222,5 @@
+     try {
+       const result = await api<SubmitResult>('/emotion/submit', {
++        headers: { 'Idempotency-Key': key },
+         method: 'POST', cache: 'no-store', signal: controller.signal, body: JSON.stringify(body),
+       });

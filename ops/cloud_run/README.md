@@ -15,7 +15,7 @@
 
 停止中の問い通知は対象外。各対象の完全なコミット ID と依存ファイルの Git 識別子は [stage.py](stage.py) に固定した。一般販売、配信、クラウドの課金や権限を変更する処理は含まない。
 
-**12月16日の結果**　隔離試験は重複を除き205件通過、1件未実施。前回の121件を含み、現行の欠落を再現する試験も通過数に含めた。PostgreSQL 17.12 の未確定取引を複数プロセスで順に検証した2件は含む。この端末でソケットが作れなかったため、独立した2接続の同時競合は試していない。既存の Pydantic 廃止予告あり。4処理の起動確認は別途実施。
+**12月16日の結果**　隔離試験は重複を除き206件通過、1件未実施。前回の121件を含み、現行の欠落を再現する試験も通過数に含めた。PostgreSQL 17.12 の未確定取引を複数プロセスで順に検証した2件は含む。この端末でソケットが作れなかったため、独立した2接続の同時競合は試していない。既存の Pydantic 廃止予告あり。4処理の起動確認は別途実施。
 
 ## 1. 起動準備
 
@@ -56,7 +56,9 @@ done
 
 ## 2. 試験の再実行
 
-Python 3.12、pytest、API の通常依存、Node.js、PGlite 0.5.8 を用意。PGlite は作業端末内で動く PostgreSQL 互換の試験用データベース。`Q2_PGLITE_MODULE` はインストール先の絶対パスに置き換える。直前の4件の抽出で作った `OUT` を使う。日次・配信の比較用ファイルは Git の対象版から取り出す。外部から受け取った不明なソースは実行しない。
+Python 3.12、pytest、API の通常依存、Node.js 24.24.0、PGlite 0.5.8 を用意。PGlite は作業端末内で動く PostgreSQL 互換の試験用データベース。`Q2_PGLITE_MODULE` はインストール先の絶対パスに置き換える。直前の4件の抽出で作った `OUT` を使う。日次・配信の比較用ファイルは Git の対象版から取り出す。外部から受け取った不明なソースは実行しない。
+
+Web の試験には [Web 検証版](https://github.com/MassyuRed/emlis-web/tree/3a10213d2a7879df3b51b836c687aac8537b7330) の作業ディレクトリを `EMLIS_WEB_CHECKOUT` で指定する。4ファイルの Git 識別子を照合して一時フォルダにコピーし、[変更候補](web_submission.patch) をコピーにだけ適用する。未指定ではこの試験を省く。
 
 ```bash
 D="$(mktemp -d)"
@@ -73,7 +75,7 @@ done
 for file in api_cron_distribution.py report_distribution_settings_store.py; do
   git show "72f867ef110c7b33831cad55d68bc58db9182521:ai/services/ai_inference/$file" > "$D/push/$file" || exit 1
 done
-EMLIS_CRON_CONTEXTS="$OUT" EMLIS_CRON_SOURCES="$D" EMLIS_STANDALONE_PG_BIN=/path/to/postgresql/17/bin \
+EMLIS_WEB_CHECKOUT=/path/to/pinned-emlis-web EMLIS_CRON_CONTEXTS="$OUT" EMLIS_CRON_SOURCES="$D" EMLIS_STANDALONE_PG_BIN=/path/to/postgresql/17/bin \
   Q2_PGLITE_MODULE=/path/to/node_modules/@electric-sql/pglite \
   PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -m pytest -p no:cacheprovider -q -rs ops/cloud_run/tests
 ```
@@ -87,6 +89,7 @@ EMLIS_CRON_CONTEXTS="$OUT" EMLIS_CRON_SOURCES="$D" EMLIS_STANDALONE_PG_BIN=/path
 | [保存先](tests/test_local_data.py)・[通知設定](tests/test_push_settings.py)・[出力](tests/test_cron_entry.py) | 変更候補の HTTP 応答を模擬。設定取得の途中失敗、通知オフ、時刻前、集約先の異常、識別子を含む出力を検査 |
 | [従来の二段階の予約](tests/test_dispatch.py) と [再開](tests/test_initial_job_runtime.py) | 比較用に [前回の差分](initial_job_dispatch.patch) を保持。予約確定前に停止すると未確定のまま残る。現候補では次の試験に移行 |
 | [保存と再送](tests/test_atomic_save.py) | 保存確定直後の強制終了、完了通知の消失、予約失敗の復旧、同一キーの再送・内容の不一致・削除後の再送、自己理解入力、非公開と問い・通知の設定を確認。本人認証・AI・外部送信は模擬 |
+| [Web から再送](tests/web_submission.mjs) | Web の送信関数、下書き管理、通信関数を Node 上で実行。応答消失、同じ画面での連打抑止、保存状態の確認後に入力に戻る操作、65秒後の再送を模擬。取り出した2通の送信番号と本文を候補 API に渡し、1件保存・初回応答・再読を確認 |
 | [有料プランの再開](tests/test_paid_reclaim.py) | 初回記録直後に例外で中断。即時応答と問いを確認。本人の入力、参照履歴、利用権、訂正情報の変更、問いの発行後、AI 呼出し後を区別 |
 | [常駐ワーカー](tests/test_initial_worker_loop.py) | 集計待機中の初回処理、停止通知後の取得抑止、処理中の猶予、打切り、障害時の待機とログを確認。停止通知は登録された関数の呼出しで模擬 |
 | [既存の会話](tests/test_coexist.py)・[通常の AI に送らない場合](tests/test_safety_model.py) | 既存の会話を新規予約から除外し、再読・回答・簡単な訂正を確認。通常の生成を経ない完了は、本人向けの文を残す場合と本文を表示しない場合の両方で再送なし |
@@ -118,7 +121,7 @@ python -B ops/cloud_run/check_endpoints.py --bundle ../emlis-web/.next/static --
 
 ## 5. 本番切替までの残件
 
-- 初回公開用 Web で送信キーの発行と同じ投稿の再送、再読、削除、下書きの変更を確認。iOS・Android は各初回公開前に対応。実通信・プロキシのヘッダー通過、保存が不明なときの画面表示、照合記録の保持期間を確認する。
+- Web の試作は同じページ内の下書きが維持されている場合に限る。確定後の新規投稿、編集、アカウント変更、下書き期限切れでは別のキーになる。ページ再読込み・端末再起動時はキーを失う。実際の Web ビルド、画面遷移、履歴からの保存確認、削除・再送を確認。iOS・Android は各初回公開前に対応。実通信・プロキシのヘッダー通過、保存が不明なときの画面表示、照合記録の保持期間を確認する。API の対応が先。ヘッダーを無視する旧版へ再送してはならない。
 - 保存直後に停止した場合、返事以外の通知・集計が開始されていない可能性がある。再送では二重に開始しないため、必要な後処理を個別に照合して補う。予約失敗の検出・復旧、AI 送信後の結果不明、通知の重複を扱う手順を整える。
 - 実際のテーブル定義・権限・既存の重複・再生成を伴う訂正・同時回答を確認し、DB 変更と切り戻しを別途設計する。実際の2接続、継続負荷、同期処理中の停止を試験する。
 - Docker でのビルドと Google Cloud の検証先での4処理、外部接続、署名、購入確認、障害復旧と切り戻しを検証する。ストア未設定の警告は外部の認証情報を渡していないために出る。日記の取扱条件・ログと初回公開用 Web の接続先を確認する。

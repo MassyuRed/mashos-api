@@ -17,6 +17,7 @@ from test_initial_job_runtime import candidate
 from test_recovery_model import model, rows, state
 
 OPS = Path(__file__).resolve().parents[1]
+WEB_CHECKOUT = os.getenv("EMLIS_WEB_CHECKOUT")  # Capture before the DB fixture clears the environment.
 SAVE = "emlis_save_with_initial"
 READ = "emlis_saved_initial"
 SUBMIT = "emlis_submit_once"
@@ -68,6 +69,9 @@ async def _send(patch, db, user, key, mode):
     from home_gateway import command_gateway
     from test_emlis_natural_reply_application import _active_application_owner
 
+    web = mode if type(mode) is list else None
+    if web:
+        mode = "key-replay"
     keyed = mode.startswith("key-")
     calls = []
     async def rpc(name, payload, **kwargs):
@@ -118,6 +122,9 @@ async def _send(patch, db, user, key, mode):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
         if keyed:
             headers = {"Authorization": "Bearer synthetic", "Idempotency-Key": key}
+            if web:
+                assert web[0] == web[1] and web[0]["key"] == key
+                data = web[0]["body"]
             if mode == "key-invalid":
                 headers["Idempotency-Key"] = "bad-key"
             first = await client.post("/emotion/submit", headers=headers, json=data)
@@ -125,7 +132,7 @@ async def _send(patch, db, user, key, mode):
                 assert first.status_code == 400 and not calls
                 os._exit(api.STOPPED)
             assert first.status_code == (502 if mode == "key-both" else 200), first.text
-            changed = dict(data)
+            changed = web[1]["body"] if web else dict(data)
             if mode == "key-modified":
                 changed["memo"] = "別の内容"
             elif mode == "key-notify":
@@ -455,3 +462,46 @@ def test_key_rolls_back_with_diary(atomic):
     assert not rows(db, "select 1 from recovery_model.receipts where owner_id=$1", args["p_user_id"])
     assert execute(db, SUBMIT, args)["rows"][0]["result"]["initial_queued"]
     assert take(db)["input_id"] == args["p_input_id"]
+
+
+def test_web_resubmission(atomic, monkeypatch, tmp_path):
+    """Run pinned Web submit logic, then pass both captured requests into the candidate API."""
+    from hashlib import sha1
+    import subprocess
+
+    source_dir = WEB_CHECKOUT
+    if not source_dir:
+        pytest.skip("Set EMLIS_WEB_CHECKOUT to the pinned Web checkout for the client test")
+    # Pinned massyured/emlis-web 3a10213d2a7879df3b51b836c687aac8537b7330.
+    files = {"client.ts": "da99d66cb3335cba91557bc4431f381275e6eb6c",
+             "records-api.ts": "9d6f4397285b1792524309c6a143db6585de38c8",
+             "record-session.ts": "f1b1ba2f06671f3e5c8726067f15edcfd5bb2c3e",
+             "records.tsx": "8451161de5e2b8a6fde43bcd627d9a2dd38626b4"}
+    out = tmp_path / "app/app"
+    out.mkdir(parents=True)
+    for name, expected in files.items():
+        raw = (Path(source_dir) / "app/app" / name).read_bytes()
+        assert sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest() == expected
+        (out / name).write_bytes(raw)
+    env = {"PATH": os.environ["PATH"], "HOME": str(tmp_path), "GIT_CONFIG_NOSYSTEM": "1",
+           "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CEILING_DIRECTORIES": str(tmp_path.parent)}
+    subprocess.run(["git", "apply", "--no-index", "--whitespace=error", OPS / "web_submission.patch"],
+                   env=env, cwd=tmp_path, check=True, timeout=10)
+    output = subprocess.check_output(["node", "--disable-warning=ExperimentalWarning",
+                                      OPS / "tests/web_submission.mjs"],
+                                     env=env, cwd=tmp_path, timeout=15)
+    requests = json.loads(output)
+    assert len(requests) == 2 and requests[0] == requests[1]
+    db, source = atomic
+    user, _ = seed(db, "free", only_user=True)
+    with monkeypatch.context() as child:
+        child.syspath_prepend(str(source))
+        child.setattr(api, "_submit_process", _atomic_child)
+        api._run_api(db, user, requests[0]["key"], stop=requests)
+    record, = rows(db, "select id,memo from public.emotions where user_id=$1", user)
+    assert record["memo"] == requests[0]["body"]["memo"]
+    owner, provider, _ = install(db, monkeypatch)
+    assert asyncio.run(process_one(owner)) == "complete"
+    assert asyncio.run(process_one(owner)) == "idle"
+    provider.assert_awaited_once()
+    asyncio.run(api._reopen(monkeypatch, db, user, record["id"], stop=False))
