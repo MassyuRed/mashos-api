@@ -44,17 +44,20 @@ def run(phase):
             def respond(value):
                 print(json.dumps(value),file=response_stream,flush=True)
             async def main():
-                headers={'Authorization':'Bearer before'}
                 async with httpx.AsyncClient(transport=httpx.ASGITransport(app=client.app),base_url='https://app.invalid',trust_env=False) as http:
                     count=0
-                    displayed=[]
+                    screens={}
+                    first_read={}
+                    first_body=None
+                    print("PG17_DUAL_INITIAL total=64 pending=43 ordinary=21",file=sys.stderr,flush=True)
                     marked=set()
                     all_ids=set(start)
                     initial=True
                     for line in sys.stdin:
                         item=json.loads(line)
                         if item.get('finish'):
-                            assert marked==all_ids and count==4 and displayed==[]
+                            assert marked==all_ids==set(first_read) and count==8 and screens=={'A':[], 'B':[]}
+                            assert first_read=={key:v[0] for key,v in rows().items()}
                             assert (await client.call(n.STATUS))['feed_unread'] is False
                             assert await client.call(n.PAGE+'0')==[]
                             assert all(x['is_read'] for x in await client.call())
@@ -63,6 +66,8 @@ def run(phase):
                             print('SQL_OK confirmed=64 catch_up=43 ordinary=21 unread=0 cursor_count=0',file=sys.stderr,flush=True)
                             respond({'complete':True})
                             return
+                        screen=item['screen']
+                        assert screen in ('A','B')
                         path,method=item['path'],item['method']
                         assert path in {n.FEED,n.STATUS,n.READ}
                         post=path==n.READ
@@ -72,8 +77,18 @@ def run(phase):
                         if post:
                             body=json.loads(item['body'])
                             assert set(body)=={'displayed_ids','last_seen_created_at'} and body['last_seen_created_at']=='displayed_ids_only'
+                            displayed=screens[screen]
                             assert sorted(body['displayed_ids'])==sorted(displayed)
-                            assert marked.isdisjoint(displayed) and len(displayed)==[20,20,20,4][count]
+                            assert len(displayed)==[20,20,20,4][count//2]
+                            assert screen=='ABBAABBA'[count]
+                            previous_ack=(count%2==1)
+                            if previous_ack:
+                                assert body==first_body and set(displayed)<=marked
+                                following=screens['B' if screen=='A' else 'A']
+                                assert len(following)==[20,20,4,0][count//2] and marked.isdisjoint(following)
+                            else:
+                                assert screens['A']==screens['B']==displayed and marked.isdisjoint(displayed)
+                                first_body=body
                         previous=rows()
                         wire=await http.request(method,path,content=item.get('body'),headers=h)
                         assert wire.status_code==200,(method,path,wire.status_code)
@@ -85,6 +100,7 @@ def run(phase):
                             assert obj['supports_displayed_ids'] is True
                             assert len(obj['items'])==20
                             displayed=[r['id'] for r in obj['items'] if not r['is_read']]
+                            screens[screen]=displayed
                             assert len(set(displayed))==len(displayed)==min(20,64-len(marked))
                             assert marked.isdisjoint(displayed)
                             if initial:
@@ -98,10 +114,19 @@ def run(phase):
                         newest=rows()
                         assert set(newest)==all_ids
                         assert {k for k,r in newest.items() if r[0] is not None}==marked
-                        assert {k for k in start if newest[k]!=previous[k]}==(set(displayed) if post else set())
+                        changed={k for k in start if newest[k]!=previous[k]}
+                        assert changed==(set(displayed) if post and not previous_ack else set())
+                        if post and previous_ack:
+                            assert previous==newest
+                            assert all(newest[key][0] is None for key in following)
+                        for key in changed:
+                            first_read[key]=newest[key][0]
+                        assert all(stamp is not None and newest[key][0]==stamp for key,stamp in first_read.items())
                         assert c.execute('select count(*) from public.friend_feed_reads where user_id=%s',(viewer,)).fetchone()==(0,)
                         if post:
-                            print('POST_OK',count,len(displayed),'remaining',64-len(marked),'catchup_remaining',sum(v[1] and v[0] is None for v in newest.values()),file=sys.stderr,flush=True)
+                            print(f"POST_OK step={count} screen={screen} stale={int(previous_ack)} submitted={len(displayed)} "
+                                  f"db_changed={len(changed)} remaining={64-len(marked)} first_stamps_intact={len(first_read)} "
+                                  f"pending={sum(v[1] and v[0] is None for v in newest.values())}",file=sys.stderr,flush=True)
                         respond({'code':wire.status_code,'response':wire.text})
                     raise RuntimeError('incomplete bridge')
             with contextlib.redirect_stdout(sys.stderr):
