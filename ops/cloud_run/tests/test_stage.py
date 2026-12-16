@@ -65,3 +65,19 @@ def test_isolated_candidate_has_no_live_command(role, tmp_path):
     assert ("push_settings.patch" in patches) == (role == "push")
     assert (out / base / "initial_worker.py").is_file() == (role == "worker")
     assert not list(out.rglob("*.sql"))
+
+
+def test_rollback_profile_is_exclusive_and_offline(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    out = tmp_path / "rollback"
+    for role in ("worker","daily","push","api"):
+        with pytest.raises(ValueError, match="separate offline API"):
+            code["stage"](root, role, out, candidate=role == "api", rollback=True)
+        assert not out.exists()
+    code["stage"](root, "api", out, rollback=True)
+    record = json.loads((out / "manifest.json").read_text())
+    assert record["runtime_argv"] is None and record["commit"] == code["SHARED"]
+    assert set(record["candidate_patches"]) == {
+        "no_local_data.patch", "submit_logging.patch", "cors_candidate.patch", "rollback_key_guard.patch"}
+    assert not (out / base / "initial_submission.py").exists()
+    assert not list(out.rglob("*.sql"))

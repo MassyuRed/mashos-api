@@ -1,0 +1,13 @@
+--- a/ai/services/ai_inference/api_emotion_submit.py
++++ b/ai/services/ai_inference/api_emotion_submit.py
+@@ -2257,4 +2257,10 @@
+         user_id = await _resolve_user_id_from_token(access_token)
+
++        # Rollback build only. The old insert cannot honor a diary receipt.
++        # Never strip this header or downgrade a retry to an unkeyed insert.
++        if "idempotency-key" in request.headers:
++            raise HTTPException(status_code=503, detail="Submission receipt unavailable",
++                                headers={"Cache-Control": "no-store"})
++
+         client_meta = extract_client_meta(request.headers)
+         has_memo_input = bool(str(payload.memo or "").strip() or str(payload.memo_action or "").strip())

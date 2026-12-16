@@ -18,6 +18,7 @@ create table recovery_model.effects (
   expires_at timestamptz,
   attempts int not null default 0,
   source_tag bytea not null,
+  requested_at timestamptz not null,
   primary key(input_id,kind)
 );
 create index fixture_effect_order on recovery_model.effects(available_at,input_id)
@@ -25,6 +26,7 @@ create index fixture_effect_order on recovery_model.effects(available_at,input_i
 create table recovery_model.unplanned (
   input_id uuid primary key references public.emotions(id) on delete cascade,
   source_tag bytea not null,
+  requested_at timestamptz not null,
   notify boolean not null,
   deadline timestamptz not null default clock_timestamp()+interval '5 minutes'
 );
@@ -37,13 +39,14 @@ returns bytea language sql stable security invoker set search_path='' as $$
   select sha256(convert_to((to_jsonb(e)-'flower')::text,'UTF8'))
 $$;
 
-create function recovery_model.plan_effects(e public.emotions,notify boolean)
+create function recovery_model.plan_effects(e public.emotions,notify boolean,
+  requested timestamptz default null)
 returns void language plpgsql security invoker set search_path='' as $$
 declare
   tag bytea := recovery_model.effect_tag(e);
 begin
-  insert into recovery_model.effects(input_id,kind,source_tag)
-    select e.id,k,tag from unnest(array['map','notify','ingest','snapshot','ranking','account','global']) k
+  insert into recovery_model.effects(input_id,kind,source_tag,requested_at)
+    select e.id,k,tag,coalesce(requested,e.created_at at time zone 'UTC') from unnest(array['map','notify','ingest','snapshot','ranking','account','global']) k
     where k<>'notify' or (notify is true and exists(
       select 1 from jsonb_array_elements(e.emotion_details::jsonb) item
       where jsonb_typeof(item)='object' and btrim(item->>'type') in ('喜び','悲しみ','怒り','不安','平穏')));
@@ -63,7 +66,7 @@ begin
   if not found or fault.deadline<=clock_timestamp()
     or fault.source_tag is distinct from recovery_model.effect_tag(e)
     or exists(select from recovery_model.effects where input_id=p_input_id) then return false; end if;
-  perform recovery_model.plan_effects(e,fault.notify);
+  perform recovery_model.plan_effects(e,fault.notify,fault.requested_at);
   return true;
 end $$;
 
@@ -121,7 +124,8 @@ begin
   end if;
   update recovery_model.effects set state='started',expires_at=clock_timestamp()+interval '5 minutes'
     where input_id=p_input_id and kind=p_kind;
-  payload := jsonb_build_object('user_id',e.user_id,'created_at',e.created_at);
+  payload := jsonb_build_object('user_id',e.user_id,'created_at',
+    to_char(item.requested_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
   if item.kind='ingest' then
     payload := payload || jsonb_build_object('memo',e.memo,'is_secret',e.is_secret,
       'avg_strength',e.emotion_strength_avg,'emotion_details',e.emotion_details);
@@ -152,11 +156,11 @@ begin
   return found;
 end $$;
 
-revoke all on function recovery_model.plan_effects(public.emotions,boolean),
+revoke all on function recovery_model.plan_effects(public.emotions,boolean,timestamptz),
   recovery_model.effect_tag(public.emotions),recovery_model.repair_effects(uuid,uuid),
   public.emlis_effect_take(),public.emlis_effect_begin(uuid,text,uuid),
   public.emlis_effect_finish(uuid,text,uuid,text) from public,anon,authenticated;
-grant execute on function recovery_model.plan_effects(public.emotions,boolean),
+grant execute on function recovery_model.plan_effects(public.emotions,boolean,timestamptz),
   recovery_model.effect_tag(public.emotions),recovery_model.repair_effects(uuid,uuid),
   public.emlis_effect_take(),public.emlis_effect_begin(uuid,text,uuid),
   public.emlis_effect_finish(uuid,text,uuid,text) to service_role;

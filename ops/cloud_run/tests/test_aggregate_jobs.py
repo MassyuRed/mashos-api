@@ -1,6 +1,7 @@
 """Atomic per-input aggregation against a disposable, serial PostgreSQL fixture."""
 import asyncio
 import json
+from hashlib import sha1
 from pathlib import Path
 import runpy
 from unittest.mock import AsyncMock
@@ -16,10 +17,29 @@ queue_aggregate = runpy.run_path(str(Path(__file__).resolve().parents[1] / "aggr
 KINDS = ("map", "snapshot", "ranking", "account", "global")
 
 
+def existing_queue_sql():
+    """Only the existing queue and map stages. No push triggers."""
+    migrations = Path(__file__).resolve().parents[3] / "supabase/migrations"
+    scripts = [Path(__file__).with_name("aggregate_fixture.sql").read_text()]
+    for name, pin in (
+        ("20261128215500_analysis_map_stage_resume.sql", "babdffbc15efda8fd57544b85d43c5a799247f51"),
+        ("20261129004111_analysis_map_merge_phase_resume.sql", "100ea526fbed78f8dcabc705c3e9ea65478b56e3"),
+    ):
+        data = (migrations / name).read_bytes()
+        if sha1(f"blob {len(data)}\0".encode() + data).hexdigest() != pin:
+            raise ValueError(f"Review changed map-stage migration {name}")
+        scripts.append(data.decode("utf-8"))
+    return "\n".join(scripts)
+
+
+def aggregate_fixture_sql():
+    return existing_queue_sql() + "\n" + Path(__file__).with_name("aggregate_jobs.sql").read_text()
+
+
 @pytest.fixture(scope="module")
 def queue(model):
-    files = ("atomic_save.sql", "submission_key.sql", "effects.sql", "aggregate_fixture.sql", "aggregate_jobs.sql")
-    sql = "\n".join(Path(__file__).with_name(f).read_text() for f in files)
+    files = ("atomic_save.sql", "submission_key.sql", "effects.sql")
+    sql = "\n".join(Path(__file__).with_name(f).read_text() for f in files) + "\n" + aggregate_fixture_sql()
     model.proc.stdin.write(json.dumps({"sql": sql, "script": True}) + "\n")
     model.proc.stdin.flush()
     result = json.loads(model.proc.stdout.readline())
@@ -55,7 +75,7 @@ def case(queue, monkeypatch):
     import analysis_cumulative_service as maps
     import supabase_client
 
-    rows(queue, "truncate public.astor_jobs, recovery_model.effects")
+    rows(queue, "truncate public.astor_jobs, analysis_history_internal.map_stage_resume, recovery_model.effects")
     user, key = seed(queue, "plus")
     monkeypatch.setenv("COCOLON_ANALYSIS_OBSERVED_MODE", "development")
     monkeypatch.setenv("ASTOR_WORKER_QUEUE_ENABLED", "true")
@@ -100,25 +120,54 @@ def test_only_unfinished_reservations_and_no_replay(case):
 
 @pytest.mark.parametrize("state,error,forced", [
     ("queued","analysis_model_provider_busy",False), ("queued","analysis_model_rate_limited",False),
-    ("queued",None,True), ("queued",None,False), ("running",None,False), ("done",None,False)])
+    ("queued",None,True), ("queued",None,False), ("running",None,False), ("done",None,False),
+    ("failed",None,False)])
 def test_map_refresh_keeps_active_worker_and_provider_backoff(case, state, error, forced):
     db, user, key = case
     plan(db, user, key, ["map"])
     job = begin(db, key, "map")
     rows(db, """insert into public.astor_jobs(job_key,job_type,user_id,payload,priority,status,
-        last_error,worker_id,attempts,run_after) values ($1,'myprofile_latest_refresh_v1',$2,$3,99,$4,
-        $5,'worker',4,now()+interval '1 hour')""", f"myprofile_latest_refresh:{user}", user,
-         json.dumps({"force": forced}), state, error)
+        last_error,worker_id,attempts,max_attempts,started_at,run_after)
+        values ($1,'myprofile_latest_refresh_v1',$2,$3,99,$4,$5,'worker',4,6,
+        now()-interval '10 minutes',now()+interval '1 hour')""", f"myprofile_latest_refresh:{user}",
+         user, json.dumps({"force": forced}), state, error)
+    rows(db, """insert into analysis_history_internal.map_stage_resume
+             (job_key,user_id,job_type,source_guard,tier,period_start,period_end,model_binding,
+              parent_ref,leaves,merge_checkpoint,expires_at)
+             select job_key,user_id,job_type,'fixture','plus',now()-interval '1 day',now(),
+                    'fixture','fixture','{}','{"synthetic":true}',now()+interval '1 hour'
+             from public.astor_jobs""")
     old = rows(db, "select * from public.astor_jobs")[0]
+    checkpoint = "select * from analysis_history_internal.map_stage_resume"
+    stage = rows(db, checkpoint)
+    receipt = "select * from recovery_model.effects where kind='map'"
+    claimed = rows(db, receipt)
+    expected_stage = stage if error or forced else []
+    # A rollback must restore even a checkpoint deleted by the real UPDATE trigger.
+    rows(db, "begin")
+    try:
+        assert offer(db, job, user)["rows"] == [{"ok": True}]
+        assert rows(db, checkpoint) == expected_stage
+        assert rows(db, receipt)[0]["state"] == "queued"
+    finally:
+        rows(db, "rollback")
+    assert rows(db, "select * from public.astor_jobs") == [old]
+    assert rows(db, checkpoint) == stage and rows(db, receipt) == claimed
     assert offer(db, job, user)["rows"] == [{"ok": True}]
+    assert rows(db, checkpoint) == expected_stage
     saved = rows(db, "select * from public.astor_jobs")[0]
+    assert saved["created_at"] == old["created_at"]
     if error or forced:
         assert saved == old
     elif state == "running":
         assert saved["last_error"] == "map_updated_while_running"
-        assert all(saved[k] == old[k] for k in ("status", "worker_id", "attempts", "run_after", "payload"))
+        assert all(saved[k] == old[k] for k in ("status", "worker_id", "attempts", "run_after", "payload",
+                                                 "priority", "max_attempts", "started_at"))
+    elif state == "queued":
+        assert all(saved[k] == old[k] for k in ("status", "attempts", "run_after", "priority", "max_attempts"))
     else:
-        assert saved["status"] == "queued" and saved["attempts"] == (4 if state == "queued" else 0)
+        assert (saved["status"], saved["attempts"], saved["max_attempts"], saved["priority"]) == ("queued", 0, 8, 50)
+        assert saved["worker_id"] is saved["started_at"] is None
 
 
 def test_wrong_role_changed_source_and_expiry_rollback(case):
@@ -205,3 +254,59 @@ def test_response_lost_after_commit_is_not_replayed(case, monkeypatch):
     call.assert_awaited_once()
     assert rows(db, "select state from recovery_model.effects where kind='global'") == [{"state": "queued"}]
     assert rows(db, "select public.emlis_effect_take() as job") == [{"job": None}]
+
+
+def test_queue_fixture_defaults_constraints_and_rls(case):
+    db, user, _ = case
+    assert rows(db, """select relrowsecurity,relforcerowsecurity,rolbypassrls
+            from pg_class cross join pg_roles where pg_class.oid = 'public.astor_jobs'::regclass
+            and rolname='service_role'""") == [
+        {"relrowsecurity": True, "relforcerowsecurity": False, "rolbypassrls": True}]
+    insert = "insert into public.astor_jobs(job_key,job_type,user_id) values('fixture','synthetic',$1)"
+    for role in ("anon", "authenticated"):
+        assert db.query(insert, [user], role)["code"] == "42501"
+    assert db.query(insert, [user], "service_role")["rows"] == []
+    row = rows(db, "select * from public.astor_jobs")[0]
+    assert row["payload"] == {} and row["status"] == "queued"
+    assert row["priority"] == row["attempts"] == 0 and row["max_attempts"] == 8
+    assert row["created_at"] and row["created_at"] == row["updated_at"] == row["run_after"]
+    assert db.query(insert, [user], "service_role")["code"] == "23505"
+    assert db.query("update public.astor_jobs set status='invalid'", [], "service_role")["code"] == "23514"
+    assert db.query("update public.astor_jobs set run_after=null", [], "service_role")["code"] == "23502"
+
+
+@pytest.mark.parametrize("mismatch", ["owner", "type"])
+def test_existing_incompatible_job_stops_before_receipt(case, mismatch):
+    db, user, key = case
+    plan(db, user, key, ["account"])
+    job = begin(db, key, "account")
+    rows(db, """insert into public.astor_jobs(job_key,job_type,user_id) values($1,$2,$3)""",
+         f"account_status_refresh_v1:{user}",
+         "synthetic" if mismatch == "type" else "refresh_account_status_v1",
+         str(uuid4()) if mismatch == "owner" else user)
+    baseline = rows(db, "select * from public.astor_jobs")
+    assert offer(db, job, user)["message"] == "Incompatible queue entry"
+    assert rows(db, "select * from public.astor_jobs") == baseline
+    assert rows(db, "select state,token from recovery_model.effects where kind='account'") == [
+        {"state": "started", "token": job["p_token"]}]
+
+
+@pytest.mark.parametrize("state", ["queued", "running"])
+def test_preserve_existing_nonmap_retry_limits_and_claim_on_collision(case, state):
+    db, user, key = case
+    plan(db, user, key, ["account"])
+    job = begin(db, key, "account")
+    rows(db, """insert into public.astor_jobs(job_key,job_type,user_id,priority,status,
+        worker_id,attempts,max_attempts,started_at,updated_at,run_after)
+        values ($1,'refresh_account_status_v1',$2,99,$3,
+        case when $3='running' then 'worker' end,9,12,
+        case when $3='running' then now()-interval '1 minute' end,
+        now()+interval '1 second',now()+interval '1 hour')""", f"account_status_refresh_v1:{user}", user, state)
+    old = rows(db, "select *,updated_at::text as exact_time from public.astor_jobs")[0]
+    assert offer(db, job, user)["rows"] == [{"ok": True}]
+    saved = rows(db, "select * from public.astor_jobs")[0]
+    assert all(saved[k] == old[k] for k in ("status", "worker_id", "attempts", "run_after", "created_at",
+                                             "priority", "max_attempts", "started_at"))
+    assert saved["payload"]["target_user_id"] == user
+    assert rows(db, "select updated_at > $1::timestamptz as revised from public.astor_jobs",
+                old["exact_time"]) == [{"revised": True}]

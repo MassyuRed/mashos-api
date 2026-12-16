@@ -9,9 +9,16 @@ begin
   end if;
 end $$;
 
--- The reference Q3 fixture grants only read/update on its emotions
--- table. Exercise the INSERT under the role the server actually uses.
-grant insert on public.emotions to service_role;
+-- Only older empty unit fixtures require this scaffolding.
+do $unit$
+begin
+  if to_regclass('pg_temp.offline_existing_schema') is null then
+    -- The reference Q3 fixture grants only read/update on its emotions
+    -- table. Exercise the INSERT under the role the server actually uses.
+    grant insert on public.emotions to service_role;
+  end if;
+end $unit$;
+
 grant insert(input_id) on recovery_model.jobs to service_role;
 
 alter table recovery_model.jobs

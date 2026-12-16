@@ -1,4 +1,5 @@
--- Disposable substitute matching ai/tests/deep_insight_sql.cjs. No live queue.
+-- Disposable queue only. Matches the inspected column, key, status and RLS contract.
+-- The test harness installs the two pinned map-stage migrations afterwards.
 begin;
 do $$
 begin
@@ -7,9 +8,22 @@ begin
   end if;
 end $$;
 create table public.astor_jobs(
-  job_key text primary key, job_type text not null, user_id uuid not null, payload jsonb not null,
-  priority integer, run_after timestamptz, updated_at timestamptz default now(),
-  status text default 'queued', attempts integer default 0, max_attempts integer default 8,
-  worker_id text, started_at timestamptz, finished_at timestamptz, last_error text);
+  job_key text primary key,
+  job_type text not null,
+  user_id uuid not null,
+  payload jsonb not null default '{}'::jsonb,
+  status text not null default 'queued' check (status in ('queued','running','done','failed')),
+  priority integer not null default 0,
+  run_after timestamptz not null default now(),
+  attempts integer not null default 0,
+  max_attempts integer not null default 8,
+  worker_id text,
+  started_at timestamptz,
+  finished_at timestamptz,
+  last_error text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+alter table public.astor_jobs enable row level security;
 grant select,insert,update on public.astor_jobs to service_role;
 commit;

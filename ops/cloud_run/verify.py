@@ -75,12 +75,18 @@ def main():
     role = record["role"]
     if record["candidate_patches"]:
         check(record["runtime_argv"] is None, "Unexpected candidate launch command")
-        if role in {"api", "worker"}:
+        rollback = "rollback_key_guard.patch" in record["candidate_patches"]
+        if rollback:
+            check(role == "api" and set(record["candidate_patches"]) == {
+                "rollback_key_guard.patch", "no_local_data.patch", "submit_logging.patch",
+                "cors_candidate.patch"} and not (APP / "initial_submission.py").exists(),
+                "Mixed rollback and forward API")
+        if role in {"api", "worker"} and not rollback:
             from emlis_thread_service import EmlisThreadService
             from emlis_thread_store import EmlisThreadStore
             check(callable(EmlisThreadService.run_initial_job) and
                   callable(EmlisThreadStore.for_initial_job), "Missing initial job support")
-        if role == "api":
+        if role == "api" and not rollback:
             import initial_submission
             check(callable(initial_submission.reserve_initial) and
                   asyncio.iscoroutinefunction(initial_submission.save_with_initial),

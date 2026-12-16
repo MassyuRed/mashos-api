@@ -13,7 +13,7 @@ import pytest
 
 
 @pytest.fixture
-def standalone():
+def isolated_backend():
     location = os.getenv("EMLIS_STANDALONE_PG_BIN")
     if not location:
         pytest.skip("Set EMLIS_STANDALONE_PG_BIN to opt in to an isolated PostgreSQL test")
@@ -38,16 +38,22 @@ def standalone():
             assert not any(level in result.stderr for level in ("ERROR:", "FATAL:", "PANIC:")), result.stderr
             assert 'finished = "1"' in result.stdout, result.stdout
 
-        run("""
-            create role service_role;
-            create temporary table offline_recovery_fixture(dummy int);
-            create table public.emotions(id uuid primary key);
-            create table public.emlis_input_threads(id uuid primary key,
-                original_emotion_id uuid unique references public.emotions);
-            create table public.emlis_thread_events(thread_id uuid references public.emlis_input_threads,
-                kind text, payload jsonb);
-        """, Path(__file__).with_name("recovery_model.sql").read_text(encoding="utf-8"))
         yield run
+
+
+@pytest.fixture
+def standalone(isolated_backend):
+    run = isolated_backend
+    run("""
+        create role service_role;
+        create temporary table offline_recovery_fixture(dummy int);
+        create table public.emotions(id uuid primary key);
+        create table public.emlis_input_threads(id uuid primary key,
+            original_emotion_id uuid unique references public.emotions);
+        create table public.emlis_thread_events(thread_id uuid references public.emlis_input_threads,
+            kind text, payload jsonb);
+    """, Path(__file__).with_name("recovery_model.sql").read_text(encoding="utf-8"))
+    return run
 
 
 def expect_error(statement, code):

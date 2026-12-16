@@ -81,7 +81,56 @@ create trigger fixture_interactive before insert on public.emlis_thread_events
   for each row when (recovery_model.interactive(new.thread_id))
   execute function recovery_model.interactive_event();
 
-create unique index fixture_once_per_attempt on public.emlis_thread_events
-  (thread_id,attempt_id,(case when kind='OBSERVATION' then 'OBSERVATION' else payload->>'stage' end))
-  where kind='OBSERVATION' or payload->>'stage' in ('NATURAL_REPLY_CALL_STARTED','NATURAL_REPLY_RECEIVED');
+-- A unique index on the shared event log would reject valid, pre-existing
+-- histories. Only record keys of new, enrolled events in this transaction.
+create table recovery_model.attempt_stages (
+  event_id uuid primary key references public.emlis_thread_events(id)
+    on update cascade on delete cascade,
+  thread_id uuid not null,
+  attempt_id uuid not null,
+  stage text not null check (stage in
+    ('NATURAL_REPLY_CALL_STARTED','NATURAL_REPLY_RECEIVED','OBSERVATION')),
+  unique(thread_id,attempt_id,stage)
+);
+alter table recovery_model.attempt_stages enable row level security;
+revoke all on recovery_model.attempt_stages from public,anon,authenticated,service_role;
+grant insert on recovery_model.attempt_stages to service_role;
+
+create function recovery_model.track_stage() returns trigger
+language plpgsql security invoker set search_path='' as $$
+declare
+  enrolled boolean;
+  stage text := case when new.kind='OBSERVATION' then 'OBSERVATION'
+    when new.payload->>'stage' in ('NATURAL_REPLY_CALL_STARTED','NATURAL_REPLY_RECEIVED')
+      then new.payload->>'stage' end;
+begin
+  if tg_op='INSERT' and stage is null then return new; end if;
+  select exists(select from public.emlis_input_threads t
+    join recovery_model.jobs j on j.input_id=t.original_emotion_id
+    where t.id=new.thread_id) into enrolled;
+  if tg_op='UPDATE' and old.thread_id<>new.thread_id and (enrolled or exists(
+    select from public.emlis_input_threads t join recovery_model.jobs j
+      on j.input_id=t.original_emotion_id where t.id=old.thread_id)) then
+    raise exception 'Cannot move a managed event' using errcode='23514';
+  end if;
+  if not enrolled then return new; end if;
+  if tg_op='UPDATE' and (old.kind='OBSERVATION' or old.payload->>'stage' in
+      ('NATURAL_REPLY_CALL_STARTED','NATURAL_REPLY_RECEIVED')) then
+    -- Q3 appends events. Do not permit in-place edits to release a stage.
+    if old.attempt_id is distinct from new.attempt_id or stage is distinct from
+        (case when old.kind='OBSERVATION' then 'OBSERVATION' else old.payload->>'stage' end) then
+      raise exception 'Cannot change a managed attempt stage' using errcode='23514';
+    end if;
+    return new;
+  end if;
+  if stage is not null then
+    insert into recovery_model.attempt_stages(event_id,thread_id,attempt_id,stage)
+      values(new.id,new.thread_id,new.attempt_id,stage);
+  end if;
+  return new;
+end $$;
+revoke all on function recovery_model.track_stage() from public,anon,authenticated;
+grant execute on function recovery_model.track_stage() to service_role;
+create trigger fixture_track_stage after insert or update of thread_id,attempt_id,kind,payload
+  on public.emlis_thread_events for each row execute function recovery_model.track_stage();
 commit;

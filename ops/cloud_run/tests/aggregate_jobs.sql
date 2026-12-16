@@ -39,7 +39,7 @@ begin
 
   actor := e.user_id;
   body := jsonb_build_object('trigger','emotion_submit',
-    'requested_at',to_char(e.created_at,'YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
+    'requested_at',to_char(item.requested_at at time zone 'UTC','YYYY-MM-DD"T"HH24:MI:SS.US"Z"'));
   if p_kind<>'map' then body := body || jsonb_build_object('debounce_seconds',delay); end if;
   if p_kind in ('ranking','account','global') then
     body := body || jsonb_build_object('phase','rpc_kernel_v1');
@@ -74,7 +74,7 @@ begin
     when 'global' then
       actor := (p_options->>'system_user')::uuid;
       if actor is null or nullif(zone_name,'') is null then return false; end if;
-      bucket := to_char((e.created_at at time zone 'UTC') at time zone zone_name,'YYYY-MM-DD');
+      bucket := to_char(item.requested_at at time zone zone_name,'YYYY-MM-DD');
       task_key := 'global_summary_refresh_v1:' || bucket || ':' || translate(zone_name,'/ :','__');
       task_type := 'refresh_global_summary_v1';
       body := body || jsonb_build_object('actor_user_id',e.user_id,'timezone',zone_name,'activity_date',bucket);
@@ -101,11 +101,16 @@ begin
         updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond'),
         last_error=case when p_kind='map' then 'map_updated_while_running' else last_error end,
         payload=case when p_kind='map' then payload else body end,
-        user_id=actor,priority=case when p_kind='map' then priority else weight end
+        user_id=actor,priority=case when p_kind='map' then priority else greatest(priority,weight) end
         where job_key=task_key;
     else
-      update public.astor_jobs set user_id=actor,payload=body,priority=weight,status='queued',
-        run_after=due,max_attempts=8,attempts=case when status='queued' then attempts else 0 end,
+      -- A coalesced request cannot spend a different retry budget, advance
+      -- a deferred job or demote higher-priority work. Only terminal jobs reset.
+      update public.astor_jobs set user_id=actor,payload=body,status='queued',
+        priority=case when status='queued' then greatest(priority,weight) else weight end,
+        run_after=case when status='queued' then greatest(run_after,due) else due end,
+        max_attempts=case when status='queued' then max_attempts else 8 end,
+        attempts=case when status='queued' then attempts else 0 end,
         last_error=null,started_at=null,worker_id=null,finished_at=null,
         updated_at=greatest(clock_timestamp(),updated_at+interval '1 microsecond')
         where job_key=task_key;

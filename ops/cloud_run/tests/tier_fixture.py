@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 
 
-def install_tier(db):
+def tier_sql():
     # The fixture has only the Emlis RPCs. Keep their actual migration rewrite,
     # omitting targets for other products and the unrelated Deep Insight helpers.
     path = Path(__file__).resolve().parents[3] / "supabase/migrations/20261205113000_subscription_effective_tier.sql"
@@ -21,13 +21,17 @@ def install_tier(db):
                if line.strip().startswith("'public.emlis_thread_")]
     assert len(targets) == 7
     # Only synthetic Stripe entitlement rows, no payment provider or billing writes.
-    script = """
+    return """
         begin;
         create table public.subscription_entitlements(
             user_id uuid references auth.users on delete cascade, store text,
             plan_code text, status text, expires_at timestamptz);
         grant select on public.subscription_entitlements to service_role;
     """ + reader + rewrite[:first] + ",\n".join(targets) + "\n" + rewrite[last:] + "commit;"
+
+
+def install_tier(db):
+    script = tier_sql()
     db.proc.stdin.write(json.dumps({"sql": script, "script": True}) + "\n")
     db.proc.stdin.flush()
     result = json.loads(db.proc.stdout.readline())

@@ -109,7 +109,9 @@ def apply_candidate(dest, filenames, patch_name):
     return sha256(patch).hexdigest()
 
 
-def stage(repo, name, dest, *, candidate=False):
+def stage(repo, name, dest, *, candidate=False, rollback=False):
+    if rollback and (candidate or name != "api"):
+        raise ValueError("Rollback is a separate offline API profile")
     commit, deps, command = TARGETS[name]
     requirements = f"{INFERENCE}/requirements.txt" if name == "api" else "requirements.txt"
     # Do not merge with an old directory, including one carrying local credentials.
@@ -124,27 +126,32 @@ def stage(repo, name, dest, *, candidate=False):
         if name == "worker" and f"{INFERENCE}/astor_worker.py" not in hashes:
             raise ValueError("Missing worker")
         patches = {}
-        if candidate:
+        if candidate or rollback:
             patches["no_local_data.patch"] = apply_candidate(
                 dest, ["astor_core.py", "astor_patterns.py"], "no_local_data.patch")
             if name in {"worker", "api"}:
-                patches["initial_job_runtime.patch"] = apply_candidate(
-                    dest, ["emlis_thread_service.py", "emlis_thread_store.py"],
-                    "initial_job_runtime.patch")
+                if not rollback:
+                    patches["initial_job_runtime.patch"] = apply_candidate(
+                        dest, ["emlis_thread_service.py", "emlis_thread_store.py"],
+                        "initial_job_runtime.patch")
                 patches["submit_logging.patch"] = apply_candidate(
                     dest, ["api_emotion_submit.py", "supabase_client.py"], "submit_logging.patch")
                 if name == "api":
                     patches["cors_candidate.patch"] = apply_candidate(
                         dest, ["app.py"], "cors_candidate.patch")
-                    patches["atomic_save.patch"] = apply_candidate(
-                        dest, ["api_emotion_submit.py", "emotion_submit_service.py",
-                               "emlis_ai_reply_service.py", "home_gateway/command_gateway.py"],
-                        "atomic_save.patch")
-                    submission = f"{INFERENCE}/initial_submission.py"
-                    if (dest / submission).exists():
-                        raise ValueError("Submission adapter already exists")
-                    shutil.copyfile(HERE / "initial_submission.py", dest / submission)
-                    hashes[submission] = sha256((dest / submission).read_bytes()).hexdigest()
+                    if rollback:
+                        patches["rollback_key_guard.patch"] = apply_candidate(
+                            dest, ["api_emotion_submit.py"], "rollback_key_guard.patch")
+                    else:
+                        patches["atomic_save.patch"] = apply_candidate(
+                            dest, ["api_emotion_submit.py", "emotion_submit_service.py",
+                                   "emlis_ai_reply_service.py", "home_gateway/command_gateway.py"],
+                            "atomic_save.patch")
+                        submission = f"{INFERENCE}/initial_submission.py"
+                        if (dest / submission).exists():
+                            raise ValueError("Submission adapter already exists")
+                        shutil.copyfile(HERE / "initial_submission.py", dest / submission)
+                        hashes[submission] = sha256((dest / submission).read_bytes()).hexdigest()
                 else:
                     patches["initial_worker_loop.patch"] = apply_candidate(
                         dest, ["astor_worker.py"], "initial_worker_loop.patch")
@@ -175,7 +182,7 @@ def stage(repo, name, dest, *, candidate=False):
             hashes[out.name] = sha256(out.read_bytes()).hexdigest()
         # No candidate has a deployable command: its DB and external
         # dependencies are synthetic. Never suggest a live fallback.
-        if candidate:
+        if candidate or rollback:
             command = None
         record = {"candidate_patches": patches, "role": name, "commit": commit,
                   "requirements_blob": deps,
@@ -192,11 +199,14 @@ if __name__ == "__main__":
     parser.add_argument("role", choices=TARGETS)
     parser.add_argument("new_directory", type=Path)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
-    parser.add_argument("--candidate", action="store_true",
-                        help="Apply the test candidates only to extracted verification files")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--rollback", action="store_true",
+                      help="Verify the old API while refusing keyed submissions")
+    mode.add_argument("--candidate", action="store_true",
+                      help="Apply the test candidates only to extracted verification files")
     args = parser.parse_args()
     try:
-        count = stage(args.repo, args.role, args.new_directory, candidate=args.candidate)
+        count = stage(args.repo, args.role, args.new_directory, candidate=args.candidate, rollback=args.rollback)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Stage failed ({type(error).__name__}). Check the local Git objects for "
                  f"{TARGETS[args.role][0]}, dependency blob and unused output path.")

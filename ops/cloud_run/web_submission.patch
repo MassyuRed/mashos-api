@@ -64,3 +64,38 @@
 +        headers: { 'Idempotency-Key': key },
          method: 'POST', cache: 'no-store', signal: controller.signal, body: JSON.stringify(body),
        });
+@@ -256,8 +261,31 @@
+       const result = await searchRecords(api, userId, { query: '', filter: 'all', order: 'desc', offset: 0, signal: controller.signal });
+       if (controller.signal.aborted) return;
+-      const matches = result.entries.filter(row => Date.parse(row.created_at) === Date.parse(possibleSave.created_at)
++      // Web sends UTC milliseconds. PostgREST returns the same wall time without
++      // a zone and can omit trailing zeros. Never round a different instant.
++      const historyMillis = (value: string) => {
++        const parts = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})?$/i.exec(value);
++        if (!parts) return NaN;
++        const [, date, time, fraction = '', zone = 'Z'] = parts;
++        if (/[1-9]/.test(fraction.slice(3))) return NaN;
++        const wall = `${date}T${time}.${fraction.padEnd(3, '0').slice(0, 3)}`;
++        const utc = new Date(wall + 'Z');
++        if (!Number.isFinite(utc.getTime()) || utc.toISOString() !== wall + 'Z') return NaN;
++        return Date.parse(wall + zone.toUpperCase());
++      };
++      const submitted = Date.parse(possibleSave.created_at);
++      const matches = result.entries.filter(row => historyMillis(row.created_at) === submitted
+         && row.memo === possibleSave.memo && row.memo_action === (possibleSave.memo_action ?? ''));
+-      if (matches.length === 1) confirmSaved({ id: matches[0].id, waitForInitial: true });
+-      else {
++      const match = matches.length === 1 ? matches[0] : undefined;
++      // Rows are newest first. A tie at a page boundary may hide a second match.
++      const last = result.entries[result.entries.length - 1];
++      const complete = result.next === null || (last && historyMillis(last.created_at) < submitted);
++      if (match && match.id && complete && match.is_secret === possibleSave.is_secret
++        && match.category.length === possibleSave.category.length
++        && match.category.every((value, i) => value === possibleSave.category[i])
++        && match.emotions.length === possibleSave.emotions.length
++        && match.emotions.every(({ type, strength }, i) =>
++          type === possibleSave.emotions[i]?.type && strength === possibleSave.emotions[i]?.strength)) {
++        confirmSaved({ id: match.id, waitForInitial: true });
++      } else {
+         setStatus('同じ記録を確認できませんでした。もう一度確認するか、入力に戻れます。');
+         setCheckedSave(true);

@@ -17,13 +17,19 @@ create table recovery_model.jobs (
   expires_at timestamptz
 );
 
-create function recovery_model.enqueue() returns trigger language plpgsql as $$
+-- Only older empty unit fixtures require this scaffolding.
+do $unit$
 begin
-  insert into recovery_model.jobs(input_id) values (new.id);
-  return new;
-end $$;
-create trigger fixture_enqueue after insert on public.emotions
-  for each row execute function recovery_model.enqueue();
+  if to_regclass('pg_temp.offline_existing_schema') is null then
+    create function recovery_model.enqueue() returns trigger language plpgsql as $enqueue$
+    begin
+      insert into recovery_model.jobs(input_id) values (new.id);
+      return new;
+    end $enqueue$;
+    create trigger fixture_enqueue after insert on public.emotions
+      for each row execute function recovery_model.enqueue();
+  end if;
+end $unit$;
 
 -- An expired lease is safe to reclaim only BEFORE thread admission.
 -- A thread with an incomplete attempt needs separate reconciliation.

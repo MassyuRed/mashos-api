@@ -7,12 +7,18 @@ begin
     raise exception 'Requires the disposable recovery test fixture';
   end if;
 end $$;
-drop trigger fixture_enqueue on public.emotions;
--- Extra input columns omitted by the Q3 unit fixture. Not a production DDL.
-alter table public.emotions
-  add column is_secret boolean not null default false,
-  add column emotion_strength_avg real,
-  add column flower jsonb;
+-- Only older empty unit fixtures require this scaffolding.
+do $unit$
+begin
+  if to_regclass('pg_temp.offline_existing_schema') is null then
+    drop trigger fixture_enqueue on public.emotions;
+    -- Extra input columns omitted by the Q3 unit fixture. Not a production DDL.
+    alter table public.emotions
+      add column is_secret boolean not null default false,
+      add column emotion_strength_avg real,
+      add column flower jsonb;
+  end if;
+end $unit$;
 
 -- Evidence only for newly approved submissions whose queue write failed.
 -- A diary without evidence must never be picked up by a historical scan.
@@ -36,7 +42,7 @@ returns jsonb language sql stable security invoker set search_path='' as $$
 $$;
 
 create function public.emlis_save_with_initial(p_user_id uuid,p_input_id uuid,p_record jsonb)
-returns jsonb language plpgsql security invoker set search_path='' as $$
+returns jsonb language plpgsql security invoker set search_path='' set timezone='UTC' as $$
 declare
   draft public.emotions;
   saved public.emotions;
@@ -88,11 +94,15 @@ begin
     end;
   end;
   begin
-    perform recovery_model.plan_effects(saved,coalesce((p_record->>'notify_followers')::boolean,false));
+    -- Keep the legacy diary column as-is. Downstream jobs previously received
+    -- the original ISO instant, including its offset. No zone means UTC.
+    perform recovery_model.plan_effects(saved,coalesce((p_record->>'notify_followers')::boolean,false),
+      (p_record->>'created_at')::timestamptz);
   exception when others then
     begin
-      insert into recovery_model.unplanned(input_id,source_tag,notify)
-        values(saved.id,recovery_model.effect_tag(saved),coalesce((p_record->>'notify_followers')::boolean,false));
+      insert into recovery_model.unplanned(input_id,source_tag,notify,requested_at)
+        values(saved.id,recovery_model.effect_tag(saved),coalesce((p_record->>'notify_followers')::boolean,false),
+               (p_record->>'created_at')::timestamptz);
     exception when others then
       raise warning 'Post-save work and its recovery record unavailable';
     end;

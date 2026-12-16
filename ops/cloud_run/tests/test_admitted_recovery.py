@@ -147,9 +147,14 @@ def test_no_blind_restart(model, monkeypatch, case):
                                            finishing_attempt=attempt))
     elif case == "unexpected-receipt":
         # Contradictory evidence: reject even with a lease still marked admitted.
-        rows(db, """insert into public.emlis_thread_events(id,thread_id,seq,kind,round_index,payload)
-            select gen_random_uuid(),id,2,'OPERATION',0,'{"stage":"NATURAL_REPLY_RECEIVED"}'
-            from public.emlis_input_threads where original_emotion_id=$1""", key)
+        # An unbound receipt now fails at insertion. A receipt with a real
+        # attempt but no dispatch must still prevent a blind restart.
+        receipt = """insert into public.emlis_thread_events
+            (id,thread_id,seq,kind,round_index,payload,attempt_id)
+            select gen_random_uuid(),id,2,'OPERATION',0,'{"stage":"NATURAL_REPLY_RECEIVED"}',$2
+            from public.emlis_input_threads where original_emotion_id=$1"""
+        assert db.query(receipt, [key, None]).get("code") == "23502"
+        rows(db, receipt, key, attempt)
     elif case == "changed-input":
         rows(db, "update public.emotions set memo='変更後' where id=$1", key)
     elif case == "changed-tier":
