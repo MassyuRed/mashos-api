@@ -111,6 +111,10 @@ class Delivery(Cleanup, RES['Resident']):
         guard(claims['aud']==audience and claims['email']==email and claims['exp']>time.time()+240,'token claims')
         return value
 
+    def await_web(self, revision):
+        # The single-repository rehearsal never keeps a service running for other callers.
+        pass
+
     def exercise_jobs(self):
         self.run_job('prepare')
         revision = self.service('primary')
@@ -153,6 +157,7 @@ class Delivery(Cleanup, RES['Resident']):
         self.stage = 'chrome'
         browser(call)
         guard(self.inspect_service('primary')==revision,'revision change')
+        self.await_web(revision)
         self.remove('primary')
         emit('TOKYO_DELIVERY_VERIFIED')
 
