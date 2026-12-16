@@ -1,4 +1,5 @@
 """Simulate Tokyo operations without accessing a cloud account or workstation Docker."""
+import datetime as dt
 import hashlib
 from pathlib import Path
 import runpy
@@ -18,16 +19,24 @@ IMAGES = {name: "sha256:" + hashlib.sha256(name.encode()).hexdigest() for name i
 def test_setup(monkeypatch, capsys):
     g = S["setup"].__globals__
     monkeypatch.setitem(g, "HASH", HASH)
-    calls, pools = [], {}
+    calls, grants = [], []
+    until = (dt.datetime.now(dt.timezone.utc)+dt.timedelta(days=29)).strftime('%Y-%m-%dT%H:%M:%SZ')
+    pools = dict(state='ACTIVE',description=S['MARK']+' until '+until,
+                 name=f"projects/{NUMBER}/locations/global/workloadIdentityPools/{S['POOL']}")
+    regname = f"projects/{PROJECT}/locations/{S['REGION']}/repositories/{S['REPO']}"
+    registry = [{'name':regname}]
     def invoke(project, step, *args, **kwargs):
         assert project == PROJECT
         calls.append((step,args))
         if step == 'project':
             return dict(projectId=project,name='Emlis Validation',projectNumber=NUMBER,lifecycleState="ACTIVE")
         if step == 'services':
-            return [{"config":{"name":"iam.googleapis.com"}}]
+            return [{"config":{"name":api+'.googleapis.com'}} for api in ['iam','run','artifactregistry']]
+        if step == 'inventory':
+            assert '--location=all' in args
+            return registry
         if step == 'registry':
-            return dict(description=S['MARK'],format="DOCKER",labels={"emlis":"trial"},
+            return dict(name=regname,description=S['MARK'],format="DOCKER",labels={"emlis":"trial"},
                         vulnerabilityScanningConfig={"enablementConfig":"DISABLED"},
                         cleanupPolicies={"emlis-abandoned":{"action":"DELETE","condition":
                           {"olderThan":"86400s","packageNamePrefixes":["emlis-probe-"]}}})
@@ -45,12 +54,21 @@ def test_setup(monkeypatch, capsys):
         if step == 'provider':
             return dict(name=parent+'/providers/'+S['PROVIDER'],state='ACTIVE',oidc={'issuerUri':S['ISSUER']},
                         attributeCondition=S['RULE'],attributeMapping=S['ATTRS'])
-        if step == 'project-grants':
-            return {'bindings':[]}
+        if step in ('project-grants','verify-project'):
+            return {'bindings':list(grants)}
+        if args[:2]==('projects','add-iam-policy-binding'):
+            role=args[-2].split('=',1)[1]
+            member=args[-3].split('=',1)[1]
+            cond=dict(kv.split('=',1) for kv in args[-1].split('=',1)[1].split(','))
+            grants.append(dict(role=role, members=[member],condition=cond))
     monkeypatch.setitem(g,'command',invoke)
     S['setup'](PROJECT)
     out = capsys.readouterr().out
     assert 'Emlis-TOKYO-READY' in out and PROJECT not in out and NUMBER not in out
+    assert len(grants)==4 and all(until in item['condition']['expression'] for item in grants)
+    registry.append({'name':'other'})
+    with pytest.raises(SystemExit,match='inventory'):
+        S['setup'](PROJECT)
     grants = [args for _,args in calls if 'add-iam-policy-binding' in args]
     assert len(grants) == 10 and len({args[-1] for args in grants}) == 1
     assert all("request.time < timestamp" in args[-1] for args in grants)

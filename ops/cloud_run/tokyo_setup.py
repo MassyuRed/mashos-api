@@ -90,16 +90,20 @@ def setup(project):
     services = read('services','services','list','--enabled')
     check(isinstance(services,list) and all(x['config']['name'] != 'containerscanning.googleapis.com'
           for x in services), 'scanning-enabled')
-    g('apis','services','enable','run.googleapis.com','artifactregistry.googleapis.com')
+    check({'run.googleapis.com','artifactregistry.googleapis.com'}
+          <= {x['config']['name'] for x in services}, 'services-not-ready')
     print('Emlis 2/5  Private image storage and cleanup',flush=True)
     ar = ['artifacts','repositories']
     def registry():
         return read('registry', *ar,'describe',REPO,PLACE,missing=True)
     repo = registry()
-    if repo is None:
-        g('registry-create', *ar,'create',REPO,PLACE,'--repository-format=docker',
-          '--labels=emlis=trial','--description=' + MARK,'--disable-vulnerability-scanning')
-        repo = registry()
+    # Resume the pre-created trial only. Repository IAM policies do not accept
+    # conditions. Keep the original deadline on inherited grants in the isolated
+    # project, and stop before any grants if it has other repositories.
+    repositories = read('inventory', *ar, 'list', '--location=all')
+    check(repo and len(repositories) == 1
+          and repositories[0]['name'] == repo['name']
+          and repo['name'].endswith('/locations/'+REGION+'/repositories/'+REPO),'inventory')
     check(repo and repo.get('description') == MARK and repo.get('format') == 'DOCKER'
           and repo.get('labels',{}).get('emlis') == 'trial'
           and repo.get('vulnerabilityScanningConfig',{}).get('enablementConfig') == 'DISABLED','registry-match')
@@ -143,10 +147,7 @@ def setup(project):
     now = dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
     latest = now + dt.timedelta(days=30)
     prefix = MARK + ' until '
-    if pool is None:
-        g('pool-create',*pools,'create',POOL,'--location=global','--display-name=Emlis Tokyo',
-          '--description=' + prefix + latest.strftime('%Y-%m-%dT%H:%M:%SZ'))
-        pool = read('pool',*desc)
+    check(pool, 'missing-original-pool')
     parent = 'projects/'+number+'/locations/global/workloadIdentityPools/'+POOL
     check(pool['name'] == parent and pool.get('state') == 'ACTIVE' and not pool.get('disabled')
           and pool.get('description','').startswith(prefix),'pool-match')
@@ -176,17 +177,24 @@ def setup(project):
         g(step, *group, 'add-iam-policy-binding',target,*extra,'--member='+member,'--role='+role,
           "--condition=title=EmlisTokyo" + PIN[:10] + ",expression=request.time < timestamp('" + until + "')")
     project_role = 'projects/'+project+'/roles/'
+    repo_roles = [(pub,'roles/artifactregistry.writer'),(pub,project_role+'EmlisTrialPurge'),
+                  (deploy,'roles/artifactregistry.reader')]
+    grants = [(deploy,project_role+'EmlisTrialRun'), *repo_roles]
+    def valid(b):
+        return (len(b['members']) == 1 and (b['members'][0],b['role']) in grants
+                and b.get('condition',{}).get('title') == 'EmlisTokyo'+PIN[:10]
+                and b.get('condition',{}).get('expression') == "request.time < timestamp('" + until + "')")
     existing = read('project-grants','projects','get-iam-policy',project)
     for b in existing['bindings']:
         # A new validation runtime must not inherit project roles directly.
         check(not any('serviceAccount:'+email(x) in b['members'] for x in RUNTIME),'runtime-roles')
         if pub in b['members'] or deploy in b['members']:
-            check(b['role'] == project_role+'EmlisTrialRun' and b['members'] == [deploy]
-                  and b.get('condition',{}).get('title') == 'EmlisTokyo'+PIN[:10], 'operator-roles')
-    binding('deploy-role',['projects'],project,deploy,project_role+'EmlisTrialRun')
-    for user,role in [(pub,'roles/artifactregistry.writer'),(pub,project_role+'EmlisTrialPurge'),
-                      (deploy,'roles/artifactregistry.reader')]:
-        binding('repo-'+role.split('/')[-1],ar,REPO,user,role,PLACE)
+            check(valid(b), 'operator-roles')
+    for user,role in grants:
+        if not any(b['role']==role and user in b['members'] for b in existing['bindings']):
+            binding('trial-'+role.split('/')[-1],['projects'],project,user,role)
+    verified = read('verify-project','projects','get-iam-policy',project)
+    check({(b['members'][0],b['role']) for b in verified['bindings'] if valid(b)} == set(grants), 'grants')
     for account in RUNTIME:
         binding('use-'+account,sa,email(account),deploy,'roles/iam.serviceAccountUser')
     for account in USERS:
