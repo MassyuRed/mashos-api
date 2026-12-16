@@ -1,6 +1,6 @@
 # Emlis 検証プロジェクトでの初回確認
 
-2026年12月16日。Google Cloud の検証専用プロジェクトを作成。作成直後は請求未接続。認証の初期設定より前に Mash の Cloud Shell で対象 ID と ACTIVE、請求先の接続 True、有効サービスの一覧は空、完了表示を確認した。Docker は使用可能。Cloud Run は未有効。請求先の接続と、クレジット残高・利用料の確認は別に扱う。本番の通知用プロジェクトと Firebase は変更していない。プロジェクト番号、メール、請求先の情報は記載しない。
+2026年12月16日。Google Cloud の検証専用プロジェクトを作成。作成直後は請求未接続。認証の初期設定より前に Mash の Cloud Shell で対象 ID と ACTIVE、請求先の接続 True、有効サービスの一覧は空、完了表示を確認した。この時点で Docker は使用可能。Cloud Run は未有効だった。請求先の接続と、クレジット残高・利用料の確認は別に扱う。本番の通知用プロジェクトと Firebase は変更していない。プロジェクト番号、メール、請求先の情報は記載しない。
 
 ## 段階と目的
 
@@ -8,8 +8,8 @@
 |---|---|---|
 | プロジェクト作成 | 既存の通知や購入確認を扱うプロジェクトとは分離 | 検証用の作成完了 |
 | GitHub Actions の Docker | 2接続の競合と4処理の起動を隔離して検証 | [5件すべて通過](https://github.com/MassyuRed/mashos-api/actions/runs/49725337322)。Cloud Shell での再実行は不要 |
-| GitHub から Google への照会 | 専用の実行元、検証先の一致、実効権限 | [12月16日15時27分に成功](https://github.com/MassyuRed/mashos-api/actions/runs/49733144070/job/153209653463)。配備は別途許可が必要 |
-| 東京の Cloud Run | 実環境での起動、認証、ログ、設定、停止・復旧 | 費用と権限を確認後に別途実施。検証用の接続先だけを指定する |
+| GitHub から Google への照会 | 専用の実行元、検証先の一致、実効権限 | [12月16日15時27分に成功](https://github.com/MassyuRed/mashos-api/actions/runs/49733144070/job/153209653463)。配備には別の権限が必要 |
+| 東京の Cloud Run | 実環境での起動、認証、ログ、設定、停止・復旧 | [初回起動試験](#東京での初回起動試験)は検証先のみ。業務処理の接続や復旧は次の段階 |
 | 本番 | 日記取扱条件と外部接続、履歴、購入、通知、切り戻し | 通し試験と契約条件を確認して判断する。今は Render を維持 |
 
 ## GitHub から検証先を読み取る手順
@@ -36,6 +36,24 @@
 [設定の模擬試験](tests/test_github_read.py) は13件。別の対象、無効な状態、異なる発行元、許可先の追加、過大な権限、期限切れを拒否する。Google の実環境への接続結果と区別する。
 
 参考　[Google の GitHub 認証手順](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines) ・ [権限の期限](https://docs.cloud.google.com/iam/docs/configuring-temporary-access) ・ [GitHub の再実行](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+
+## 東京での初回起動試験
+
+12月16日、Render の API・ワーカー・配信・日次集計の稼働版が[準備資料](README.md)の基準と変わっていないことを確認。GitHub の [実行1](https://github.com/MassyuRed/mashos-api/actions/runs/49736778342/attempts/1) は15時41分に終了。固定した4つの入力からすべてのコンテナを作成し、外部通信なしで起動した。GitHub が発行する実行元の情報も確認した。この段階の Google 呼び出しは0件。各処理の合計は約1.23 GB（圧縮前の重複を含む）。認証・権限・安全な削除等の模擬試験は今回11件と従来25件で計36件通過。
+
+**実施範囲**　[試験プログラム](https://github.com/MassyuRed/mashos-api/blob/144293eedcb7d03b5ee253a5aba57db79b18917d/ops/cloud_run/tokyo_probe.py) は GitHub の同じ版と実行に固定。Google 側の初回は GitHub の実行2、失敗した場合に限り実行3で1回だけ再試行する。試験中は4処理を順番に作成し、確認して削除する。他の実行やタグを消さない。削除時は担当と版を照合する。
+
+| 検証対象 | 東京の試験条件 | この試験に含めないこと |
+|---|---|---|
+| 受付 | 内部通信に限定。最小0・最大1台。起動時に構成と未認証の履歴拒否を検査し、Cloud Run の起動確認で `/healthz` だけに応答 | 日記の受付・保存、外部インターネット公開 |
+| 返事の準備 | 単発ジョブでワーカーと保存後の処理を読み込み、起動時の検査を行う | 常駐、実際のキューの取得、AI への送信 |
+| 配信・日次集計 | 対応する起動処理を各1回ずつ単発ジョブで確認。定時実行なし | 通知の送信、日付の更新、集計の保存、停止中の問い通知 |
+
+**権限**　[初期設定](https://github.com/MassyuRed/mashos-api/blob/4857a20a70e51b7a2287d5199c9c8ddd5018e52c/ops/cloud_run/tokyo_setup.py) は検証専用。GitHub 環境 `emlis-validation-tokyo` は準備ブランチ1本に限定。保管担当と配備担当、権限を付けない実行用4アカウントに分ける。試験の許可は最長30日、実行時の認証は各10分。配備担当の Cloud Run 作成・取得・実行・削除の権限は検証プロジェクト単位で、東京と対象名の指定は固定したプログラム内で行う。今回の権限では別の版の配備や本番更新は行えない。24時間の照会用権限とは独立している。試験後には API の有効化、空の保管場所、アカウント、認証設定と期限付きの権限が残る。
+
+**見積もり**　各1 vCPU・1 GiB、サービスの課金対象を180秒、各ジョブを180秒と仮定して、計算処理は1回約0.01557米ドル。保管を2 GiB・24時間と仮定して約0.00658米ドル。1ドル150円の仮定で合計約3.3円。通常ログや通信量等も考慮し、目安は1回3〜5円。実行時間、保管期間、為替、税、無料枠、クレジット適用で変わる。上限や実際の請求額は示さない。高額な追加検査を自動で開始しない。イメージは各試験後に削除し、途中で中断した場合に備えて専用の名前で1日以上経過したものを削除対象にする。保管領域の解放には時間差がある。
+
+[Cloud Run の料金](https://cloud.google.com/run/pricing) ・ [保管と転送の料金](https://cloud.google.com/artifact-registry/pricing) ・ [ログ料金](https://cloud.google.com/products/observability/pricing) ・ [短時間認証の制限](https://docs.cloud.google.com/iam/docs/federated-identity-supported-services) ・ [保管物の自動削除](https://docs.cloud.google.com/artifact-registry/docs/repositories/cleanup-policy)
 
 ## 自動試験の記録
 
