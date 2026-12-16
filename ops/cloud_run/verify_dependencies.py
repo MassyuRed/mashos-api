@@ -24,12 +24,13 @@ def collect(lines):
         req = pending.pop()
         name = canonicalize_name(req.name)
         key = (name, frozenset(req.extras))
+        # Validate every incoming constraint. Only traversal can be skipped.
+        dist = result.get(name) or distribution(name)
+        if req.url or not req.specifier.contains(dist.version):
+            raise ValueError("Unmatched dependency: " + name)
         if key in seen:
             continue
         seen.add(key)
-        dist = distribution(name)
-        if req.url or not req.specifier.contains(dist.version):
-            raise ValueError("Unmatched dependency: " + name)
         result[name] = dist
         for line in dist.requires or []:
             child = Requirement(line)
