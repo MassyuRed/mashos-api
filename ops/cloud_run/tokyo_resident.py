@@ -150,7 +150,7 @@ class Resident(REC['Recovery']):
         guard(state['labels'].get('emlis-trial')==self.stamp and not state.get('reconciling')
               and state['terminalCondition']['state']=='CONDITION_SUCCEEDED'
               and state.get('latestReadyRevision') and state['latestReadyRevision']==state['latestCreatedRevision']
-              and state['ingress']==expected['ingress'] and state.get('defaultUriDisabled') is True
+              and state['ingress']==expected['ingress'] and state.get('defaultUriDisabled',False) is expected['defaultUriDisabled']
               and not state.get('invokerIamDisabled') and not state.get('customAudiences')
               and scale['scalingMode']=='MANUAL' and scale['manualInstanceCount']==1,'private service')
         unit=state['template']

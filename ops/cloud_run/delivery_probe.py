@@ -22,7 +22,7 @@ def install(db, stamp):
                insert into refresh.display values(true,'edit');""")
 
 
-def chart_app(reader, stamp):
+def chart_app(reader, stamp, *, snapshot=None):
     """Expose only the read route. Stub token, plan, test clock and PostgREST transport."""
     import refresh_work as work
     from fastapi import FastAPI, HTTPException
@@ -48,13 +48,18 @@ def chart_app(reader, stamp):
 
     async def fetch(uid, start, end, now):
         assert uid == owner
-        rows = reader.execute("""
-            select item from refresh.inputs join refresh.display using(scenario)
-             where item->>'user_id'=%s and item->>'is_secret'='false'
+        if snapshot is None:
+            source = "select item from refresh.inputs join refresh.display using(scenario) where "
+            params = ()
+        else:
+            source = "select item from refresh.frozen where phase=%s and "
+            params = (snapshot.get(),)
+        rows = reader.execute(source + """
+              item->>'user_id'=%s and item->>'is_secret'='false'
                and (item->>'created_at')::timestamptz >= %s
                and (item->>'created_at')::timestamptz < %s
                and (item->>'created_at')::timestamptz <= %s
-             order by (item->>'created_at')::timestamptz,id""", (uid, start, end, now))
+             order by (item->>'created_at')::timestamptz,id""", params + (uid, start, end, now))
         return [{k: r[k] for k in ('id','user_id','created_at','emotions','emotion_details','is_secret')}
                 for r, in rows]
 

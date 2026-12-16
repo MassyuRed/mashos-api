@@ -12,9 +12,7 @@ REMOVE = runpy.run_path(str(HERE / 'retire_input_secret.py'))
 PREVIOUS = 'bd0856b1caa9d89398e6e4d9ec3609c25a009bc85fe264031cf7bd425ce083b3'
 
 
-def stage(dest):
-    if dest.is_relative_to(BASE['ROOT']) or dest.exists():
-        raise ValueError('Provide a new directory outside this repository')
+def sources():
     files = BASE['bundle']()
     with tempfile.TemporaryFile() as archive:
         BASE['PKG']['write_tar'](files, archive)
@@ -25,6 +23,13 @@ def stage(dest):
         REMOVE['overlay'](files, prefix)
     for name in ('delivery_probe.py', 'delivery_oracle.json'):
         files['ops/cloud_run/'+name] = (HERE / name).read_bytes()
+    return files
+
+
+def stage(dest):
+    if dest.is_relative_to(BASE['ROOT']) or dest.exists():
+        raise ValueError('Provide a new directory outside this repository')
+    files = sources()
     # The previous scripts include old request payloads. Do not run those clients
     # in the delivery exercise or expose any deployable entrypoint.
     for name in ('Dockerfile', 'ops/cloud_run/tests/test_tokyo_diary_flow.py',

@@ -1,4 +1,4 @@
-name: Emlis Tokyo automatic refresh after input changes
+name: Emlis Tokyo authenticated chart delivery
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']
@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Rehearse chart and analysis refresh after edits, removal and privacy changes
+      - name: Rehearse 35 reads and isolated cross-origin Chrome requests
         shell: bash
         run: |
           set -euo pipefail
@@ -35,9 +35,9 @@ jobs:
           do
             git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
           done
-          python3 -IB ops/cloud_run/regen_narrative_check.py
-          python3 -IB ops/cloud_run/tokyo_refresh.py build
-      - name: Rehearse automatic refresh once in Tokyo on attempt 2 and remove the trial
+          google-chrome --version
+          python3 -IB ops/cloud_run/tokyo_delivery.py build
+      - name: Attempt 1 is offline. Attempt 2 alone checks the authenticated Tokyo reader and removes the trial
         env:
           TARGET: ${{ secrets.EMLIS_TOKYO_TARGET }}
-        run: python3 -IB ops/cloud_run/tokyo_refresh.py check
+        run: python3 -IB ops/cloud_run/tokyo_delivery.py check
