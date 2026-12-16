@@ -6,18 +6,16 @@
 
 | 段階 | 何を確認するか | 進める条件 |
 |---|---|---|
-| プロジェクト作成 | 既存の通知や購入確認を扱うプロジェクトとは分離 | 検証専用であることを確認。ここまで完了 |
-| Cloud Shell の Docker | 下記の5試験。テスト対象は架空の入力と起動確認だけ | ビルドと起動の結果を個別に確認。Google Cloud の請求設定の変更は不要 |
+| プロジェクト作成 | 既存の通知や購入確認を扱うプロジェクトとは分離 | 検証用の作成完了 |
+| GitHub Actions の Docker | 2接続の競合と4処理の起動を隔離して検証 | [5件すべて通過](https://github.com/MassyuRed/mashos-api/actions/runs/49725337322)。Cloud Shell での再実行は不要 |
 | 東京の Cloud Run | 実環境での起動、認証、ログ、設定、停止・復旧 | 費用と権限を確認後に別途実施。検証用の接続先だけを指定する |
 | 本番 | 日記取扱条件と外部接続、履歴、購入、通知、切り戻し | 通し試験と契約条件を確認して判断する。今は Render を維持 |
 
-## 実行する人向け
+## 自動試験の記録
 
-受け取った試験用 ZIP を展開せず、[Cloud Shell](https://shell.cloud.google.com/) の「︙」からホームへアップロードする。移行用のソースを含むため、他の人とは共有しない。ZIP をアップロードした端末で次を実行する。
+12月16日14時20分（日本時間）に [GitHub Actions](../../.github/workflows/emlis-cloud-run-smoke.yml) で5件すべて通過した。検証対象の版は `1d950f0c`。移行準備ブランチの指定ファイルを更新した場合だけ実行する。リポジトリの読取りだけを許可し、Google の認証、環境変数の秘密値、コンテナの外部登録は使用しない。端末でのアップロードは不要。
 
-```bash
-python3 ~/Emlis-Check.zip
-```
+API・ワーカー、通知、日次の配備元3版と検証用の変更から試験用 ZIP をその場で生成した。SHA-256 は `8086cb5ae27c324b8066ec52f797dcb717a4632a94d3bd93c46b956a17a95118` で事前に作成したものと一致した。これは入力の照合値。配備先で必要なコンテナの digest は別途取得する。
 
 この ZIP は [shell_probe.py](shell_probe.py) を実行する。Docker がベースイメージ・OS パッケージ・Python 依存を外部から取得する。各テストコンテナは外部ネットワークなし、ホストのファイル共有なし、読取り専用のルート、専用の一時領域で実行する。Cloud Run の配備、イメージの外部公開、秘密情報の読取り、請求の変更、定時実行の登録は行わない。
 
@@ -29,16 +27,25 @@ python3 ~/Emlis-Check.zip
 | push | 配信対象版の定時処理を確認して終了。配信しない |
 | daily | 日次集計対象版の起動条件を確認して終了。集計は行わない |
 
-失敗した処理だけを再実行する例は `python3 ~/Emlis-Check.zip db api`。画面末尾の PASS、FAIL、件数だけを共有する。全件成功でも実際の Cloud Run への配備や利用許可は確定しない。コンテナは終了後に破棄し、ZIP と Docker のイメージやビルドキャッシュは端末に残り得る。他の作業のファイルやキャッシュを一括削除しない。
+GitHub の記録には結果とローカルのイメージ ID の先頭だけを出す。実際の Cloud Run での動作、外部サービスへの接続、契約上の許可はこの結果からは判定できない。
 
-## 再作成する人向け
+## 東京の初回起動用の設定
+
+[設定生成](sandbox_plan.py) は検証用のプロジェクト ID と4種類の異なるイメージの digest を受け取る。指定 ID と検証用 ID の一致を確認し、認証済みの環境からプロジェクトの情報を読み取る。照会先の ID と ACTIVE 状態を確かめ、番号は同じ応答から取得する。別の ID、照会失敗、番号の欠落、タグ指定では設定を書き出さない。作成先はリポジトリ外の新しいフォルダに限る。生成処理によるクラウドの変更はない。
+
+- API は内部からのみ到達できるサービス1つ。呼出し権限の確認を有効にし、最小0台、リビジョンごとに最大1台、同時処理1件。起動時に /healthz を確認する。インターネットからの疎通確認は想定しない。
+- ワーカー、通知、日次は各1回の起動確認用ジョブ。各1タスク、再試行0、スケジュールなし。ワーカーの常駐と終了処理は別の検証が必要。停止中の通知は含めない。
+- 全処理とも東京、1 vCPU・1 GiB、タイムアウト180秒、実行用アカウントを分離する。本番の認証情報や接続先は設定しない。
+- 実際の配備前に請求先・費用と権限を確認する。検証用の保存先と専用アカウントを準備し、対象のソースからビルドして登録したイメージと digest の対応を照合する。形式だけでは生成元を保証できない。設定の作成と配備を分け、実際のアクセス許可と起動状態を確認する。
+
+## 開発環境での再現手順
 
 配備元3版の Git オブジェクトを用意する。履歴が浅い場合は [stage.py](stage.py) の TARGETS に指定されたコミット3つを取得してから作業する。アプリの現行作業フォルダをそのままビルドに渡さない。リポジトリのルートで実行する。
 
 ```bash
 OUT="$(mktemp -d)"
 python3 -B ops/cloud_run/shell_package.py "$OUT/Emlis-Check.zip"
-python3 -B ops/cloud_run/sandbox_package.py api "$OUT/api.tar"
+python3 -B "$OUT/Emlis-Check.zip"
 ```
 
 [作成処理](shell_package.py) は [検査済みの構成](sandbox_versions.json) に一致する [ビルド入力](sandbox_package.py) を使う。更新時は取り出した版、差分、依存の変更を確認し、試験を通した版だけを採用する。未登録のファイル、リンク、版の違い、書換えを検出したものを使用しない。入力の照合はファイル内容の同一性を調べるもので、署名による発行者の証明は行わない。
@@ -59,5 +66,6 @@ python3 -B ops/cloud_run/project_check.py --validation-project "$VALIDATION_PROJ
 - [起動検査](tests/test_sandbox_entry.py) は候補版で実際の子プロセスを使う。HTTP の待受けは模擬する。
 - [実行手順の検査](tests/test_shell_probe.py) は Docker 呼出しを模擬し、スキップや失敗を成功としないことを確認する。
 - [プロジェクト照会の検査](tests/test_project_check.py) は Google 側の応答を模擬する。試験中に認証情報や支払い情報を要求しない。
+- [設定生成の検査](tests/test_sandbox_plan.py) は架空の照会結果で4処理の設定と誤った対象の拒否を確認した。Google 側での設定の受理は未確認。
 
-参考　[Cloud Shell のファイル操作](https://docs.cloud.google.com/shell/docs/uploading-and-downloading-files) ・ [Cloud Run の実行条件](https://docs.cloud.google.com/run/docs/container-contract) ・ [Docker のビルド入力](https://docs.docker.com/build/concepts/context/) ・ [Docker のネットワークなし設定](https://docs.docker.com/engine/network/drivers/none/)
+参考　[Cloud Run の設定仕様](https://docs.cloud.google.com/run/docs/reference/yaml/v1) ・ [Cloud Run の実行条件](https://docs.cloud.google.com/run/docs/container-contract) ・ [Docker のビルド入力](https://docs.docker.com/build/concepts/context/) ・ [Docker のネットワークなし設定](https://docs.docker.com/engine/network/drivers/none/)
