@@ -1,4 +1,4 @@
-name: Emlis Tokyo analysis result recovery
+name: Emlis Tokyo analysis regeneration before checkpoint
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']
@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Rehearse paired analysis requests and a server crash during result publication on private PostgreSQL 17
+      - name: Check daily and monthly summaries and regenerate after a crash before the first checkpoint
         shell: bash
         run: |
           set -euo pipefail
@@ -35,8 +35,9 @@ jobs:
           do
             git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
           done
-          python3 -IB ops/cloud_run/tokyo_result.py build
-      - name: Rehearse result recovery once in Tokyo on attempt 2 and remove the trial
+          python3 -IB ops/cloud_run/regen_narrative_check.py
+          python3 -IB ops/cloud_run/tokyo_regen.py build
+      - name: Rehearse analysis regeneration once in Tokyo on attempt 2 and remove the trial
         env:
           TARGET: ${{ secrets.EMLIS_TOKYO_TARGET }}
-        run: python3 -IB ops/cloud_run/tokyo_result.py check
+        run: python3 -IB ops/cloud_run/tokyo_regen.py check

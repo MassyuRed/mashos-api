@@ -140,33 +140,40 @@ def _label_ja(l: str) -> str:
 
 
 
-def _top_label(share: Dict[str, float]) -> Optional[str]:
-    if not share:
-        return None
-    return sorted(share.items(), key=lambda kv: kv[1], reverse=True)[0][0]
-
+def _leaders(week: WeeklySnapshot) -> List[str]:
+    # Weekly shares already include intensity. Zeroes are never observations.
+    if week.n_events <= 0:
+        return []
+    peak = max(week.share.values(), default=0.0)
+    return [key for key in LABELS if peak > 0 and week.share.get(key) == peak]
 
 
 def narrate_monthly(report: MonthlyReport) -> Narrative:
     weeks = report.weeks
     period = report.period
-    first_top = _top_label(weeks[0].share) if weeks else None
-    last_top = _top_label(weeks[-1].share) if weeks else None
-
-    pivot = None
-    for i in range(1, len(weeks)):
-        if _top_label(weeks[i - 1].share) != _top_label(weeks[i].share):
-            pivot = i + 0
-            break
+    leaders = [_leaders(w) for w in weeks]
+    unique = [labels[0] if len(labels) == 1 else None for labels in leaders]
+    pivot = next((i for i in range(1, len(weeks))
+                  if unique[i - 1] and unique[i] and unique[i - 1] != unique[i]), None)
 
     parts = []
-    if first_top and last_top:
+    if unique and all(unique):
+        # Preserve the existing continuous, unambiguous series.
+        first_top, last_top = unique[0], unique[-1]
         parts.append(f"今月は{_label_ja(first_top)}と{_label_ja(last_top)}が中心に現れ、全体を通して緩やかなリズムが続いた。")
-    elif first_top:
-        parts.append(f"今月は{_label_ja(first_top)}が中心に現れた。")
+    else:
+        # Never infer a transition across a gap or from an arbitrary tie winner.
+        for index, labels in enumerate(leaders, 1):
+            if not labels:
+                continue
+            names = ("と" if len(labels) == 2 else "、").join(f"「{_label_ja(key)}」" for key in labels)
+            if len(labels) == 1:
+                parts.append(f"第{index}週は{names}が中心に現れた。")
+            else:
+                parts.append(f"第{index}週は{names}が同じ割合で最も高かった。")
     if pivot is not None:
         parts.append(
-            f"第{pivot + 1}週を境に、重心が{_label_ja(_top_label(weeks[pivot - 1].share))}から{_label_ja(_top_label(weeks[pivot].share))}方向へと移行した兆しがある。"
+            f"第{pivot + 1}週を境に、重心が{_label_ja(unique[pivot - 1])}から{_label_ja(unique[pivot])}方向へと移行した兆しがある。"
         )
 
     total_by_name: Dict[str, int] = {}
@@ -194,6 +201,13 @@ def narrate_monthly(report: MonthlyReport) -> Narrative:
             {"key": "center_shift", "status": "ok", "text": "重心の移動は段階的に進みました。"},
         ],
     }
+    if not all(unique) or not unique:
+        evidence["items"][-1] = {
+            "key": "center_shift",
+            "status": "ok" if pivot is not None else "insufficient",
+            "text": (f"第{pivot}週と第{pivot + 1}週の記録を比較しました。" if pivot is not None
+                     else "隣り合う週で、中心となる感情が別の感情に変わったとは確認できませんでした。"),
+        }
     return Narrative(
         type="monthly",
         period=period,

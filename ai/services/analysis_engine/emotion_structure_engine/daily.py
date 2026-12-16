@@ -1,7 +1,7 @@
 
 from __future__ import annotations
 from typing import List, Dict, Optional
-from collections import defaultdict
+from collections import Counter, defaultdict
 from datetime import datetime
 from ..models import EmotionEntry, Narrative, LABELS
 
@@ -33,25 +33,37 @@ def _timeline_block(hour: int) -> str:
     return "night"
 
 def _timeline_summary(entries: List[EmotionEntry]) -> List[str]:
-    # For each block, find the modal label among entries in that time block
-    blocks = {"morning": [], "afternoon": [], "night": []}
+    # Count each emotion once per event. Intensity only affects the headline.
+    blocks = {"morning": Counter(), "afternoon": Counter(), "night": Counter()}
     for e in entries:
         try:
             dt = datetime.fromisoformat(e.timestamp)
             blk = _timeline_block(dt.hour)
-            blocks[blk].append(e.label)
+            blocks[blk][e.label] += 1
         except Exception:
             # If timestamp parse fails, ignore for timeline
             continue
     out = []
-    for blk, labels in blocks.items():
-        if not labels:
+    order = {label: i for i, label in enumerate(LABELS)}
+    for blk, counts in blocks.items():
+        if not counts:
             continue
-        # simple mode; fallback to first if ambiguous
-        label = max(set(labels), key=labels.count)
-        jp = _label_ja(label)
+        # Keep every co-leader in the same display order across workers.
+        peak = max(counts.values())
+        leaders = sorted(
+            (label for label, count in counts.items() if count == peak),
+            key=lambda label: (order.get(label, len(order)), label),
+        )
         jp_blk = {"morning":"朝", "afternoon":"昼", "night":"夜"}[blk]
-        out.append(f"{jp_blk}は「{jp}」が多く見られました")
+        if len(leaders) == 1:
+            out.append(f"{jp_blk}は「{_label_ja(leaders[0])}」が多く見られました")
+            continue
+        separator = "と" if len(leaders) == 2 else "、"
+        names = separator.join(f"「{_label_ja(label)}」" for label in leaders)
+        if len(leaders) == len(counts):
+            out.append(f"{jp_blk}は{names}が同じ回数記録されました")
+        else:
+            out.append(f"{jp_blk}は{names}が同じ回数で並び、ほかの感情より多く記録されました")
     return out
 
 def _quote_memos(entries: List[EmotionEntry], max_items: int = 3) -> List[str]:
