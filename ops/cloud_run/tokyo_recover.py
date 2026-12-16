@@ -26,7 +26,7 @@ SQL='https://sqladmin.googleapis.com/v1/projects/'
 SM='https://secretmanager.googleapis.com/v1/projects/'
 
 
-def offline(iid):
+def offline(iid, phases=PHASES, restart_after='reply'):
     # Fresh, network-isolated PG17 on a separate volume, no secret from Google.
     net='pg-'+secrets.token_hex(6)
     docker('pull','postgres:17-bookworm')
@@ -44,7 +44,7 @@ def offline(iid):
         ready()
         docker('exec',db,'psql','-U','postgres','-v','ON_ERROR_STOP=1','-c',
             "create role fixture login createdb createrole nosuperuser nobypassrls password 'only-local-rehearsal'")
-        for phase in PHASES:
+        for phase in phases:
             p=subprocess.run(['docker','run','--rm','--network',net,'--read-only','--tmpfs',
                 '/tmp:rw,nosuid,nodev,size=750m','--cpus=1','--memory=2g','--cap-drop=ALL',
                 '--security-opt=no-new-privileges','-e','REC_LOCAL=yes','-e','REC_STAMP=t12345678900-2',
@@ -54,8 +54,14 @@ def offline(iid):
                 if re.fullmatch(r'RECOVERY_(?:TRACE [a-z_]+\.py [0-9]+|STOP [A-Za-z]+)',line):
                     emit(line)
             guard(not p.returncode and 'RECOVERY_OK '+phase in p.stdout.splitlines(),'offline '+phase)
+            if phases != PHASES:
+                cases = [ln for ln in p.stdout.splitlines() if ln.startswith('DURABLE_CASE_OK ')]
+                guard(cases == ['DURABLE_CASE_OK ' + phase + ' ' + case for case in
+                                ('daily','push','emotion')], 'case count')
+                for ln in cases:
+                    emit(ln)
             emit('OFFLINE_RECOVERY_OK',phase)
-            if phase=='reply':
+            if phase==restart_after:
                 docker('kill','--signal=KILL',db)
                 docker('start',db)
                 ready()
@@ -67,12 +73,12 @@ def offline(iid):
         docker('network','rm',net)
 
 
-def build(work):
-    m=runpy.run_path(str(HERE/'recover_bundle.py'))
+def build(work, *, bundle='recover_bundle.py', pin=PIN, cmd=CMD, phases=PHASES, restart_after='reply'):
+    m=runpy.run_path(str(HERE/bundle))
     with tempfile.TemporaryFile() as src:
         m['PKG']['write_tar'](m['bundle'](),src)
         src.seek(0)
-        guard(hashlib.file_digest(src,'sha256').hexdigest()==PIN,'bundle')
+        guard(hashlib.file_digest(src,'sha256').hexdigest()==pin,'bundle')
         src.seek(0)
         p=subprocess.run(['docker','build','--quiet','-'],stdin=src,timeout=540,capture_output=True,
             text=True,env={k:os.environ[k] for k in ('PATH','HOME')})
@@ -81,15 +87,28 @@ def build(work):
     obj,=json.loads(docker('image','inspect',iid))
     cfg=obj['Config']
     guard(obj['Size']<=1024**3 and obj['Architecture']=='amd64' and obj['Os']=='linux'
-          and cfg['Cmd']==CMD and cfg['User']=='65532:65532' and not cfg.get('Entrypoint')
+          and cfg['Cmd']==cmd and cfg['User']=='65532:65532' and not cfg.get('Entrypoint')
           and not cfg.get('ExposedPorts') and not cfg.get('Volumes'),'image')
     emit('RECOVERY_BUILD_OK',obj['Size'])
-    offline(iid)
+    if phases != PHASES:
+        # Compare installed software separately from Docker's compressed and
+        # uncompressed byte accounting. Never print package or host details.
+        driver=docker('info','--format','{{.Driver}} {{json .DriverStatus}}')
+        kind='containerd' if 'io.containerd.snapshotter.v1' in driver else 'other'
+        inventory=docker('run','--rm','--network','none','--read-only','--cap-drop=ALL',
+            '--security-opt=no-new-privileges','--entrypoint','/bin/sh',iid,'-ec',
+            'python --version && python -m pip list --format=freeze && dpkg-query -W')
+        emit('DURABLE_SOURCE',pin)
+        emit('DURABLE_PACKAGES',hashlib.sha256(inventory.encode()).hexdigest())
+        emit('DURABLE_STORAGE',kind,len(obj['RootFS']['Layers']))
+    offline(iid, phases, restart_after)
     work.write_text(json.dumps({'worker':iid}))
 
 
 class Recovery(T['Trial']):
     roles=('worker',)
+    phases=PHASES
+    restart_after='reply'
 
     def __init__(self,target):
         guard(os.environ['GITHUB_RUN_ATTEMPT']=='2','single attempt')
@@ -253,7 +272,7 @@ class Recovery(T['Trial']):
         raise T['Stop']('deletion unconfirmed')
 
     def run_job(self,phase):
-        guard(phase in PHASES and not self.created,'isolated phase')
+        guard(phase in self.phases and not self.created,'isolated phase')
         root=self.location+'/jobs'
         name='emlis-recover-'+phase+'-'+self.stamp
         path=root+'/'+name
@@ -302,6 +321,10 @@ class Recovery(T['Trial']):
         result=self.wait(self.request('deploy',path+':run',{'etag':state['etag']}),seconds=SECONDS+100)
         guard(result.get('completionTime') and result.get('succeededCount')==1
               and not result.get('failedCount') and not result.get('retriedCount'),'task failed')
+        if self.phases != PHASES:
+            executed,=result['template']['containers']
+            guard(executed['image']==image and result.get('taskCount')==1,'execution image')
+            emit('DURABLE_EXECUTION_IMAGE',phase,self.images['worker'])
         emit('TOKYO_RECOVERED',phase)
         self.remove(phase)
 
@@ -311,11 +334,11 @@ class Recovery(T['Trial']):
             self.inspect_secret(initial=True)
             self.upload(images)
             self.launch()
-            for phase in PHASES:
+            for phase in self.phases:
                 self.run_job(phase)
-                if phase=='reply':
+                if phase==self.restart_after:
                     self.restart()
-            emit('TOKYO_RESTORE_VERIFIED')
+            emit('TOKYO_RESTORE_VERIFIED' if self.phases == PHASES else 'TOKYO_DURABLE_VERIFIED')
         except Exception as exc:
             T['report'](self.stage,exc)
             raise T['Stop']('incomplete') from None
