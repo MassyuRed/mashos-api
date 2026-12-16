@@ -1,0 +1,181 @@
+--- a/ai/services/ai_inference/emotion_notification.py
++++ b/ai/services/ai_inference/emotion_notification.py
+@@ -4,6 +4,7 @@
+ notify is the pre-atomic comparison path for regression tests. No queued
+ result implies actual delivery to a device.
+ """
++from contextvars import ContextVar
+ from hashlib import sha256
+ from uuid import UUID
+ 
+@@ -205,6 +206,26 @@
+     return response.status_code == 200 and response.json() is True
+ 
+ 
++# The bearer token and registration are never added to the queue.
++# Keep the owning revision local to this async invocation, including on error.
++_native_claim = ContextVar("emotion_native_claim", default=None)
++
++
++async def begin_native(token):
++    from supabase_client import sb_post_rpc
++
++    claim = _native_claim.get()
++    if claim is None:
++        return False
++    job, actor = claim
++    response = await sb_post_rpc("emlis_begin_native", {
++        "p_job_key": job.job_key, "p_worker_id": actor, "p_updated_at": job.updated_at,
++        "p_owner": job.user_id, "p_viewer": job.payload["recipient_user_ids"][0],
++        "p_token_hash": sha256(token.encode()).hexdigest(),
++    }, timeout=5.0)
++    return response.status_code == 200 and response.json() is True
++
++
+ async def settle_once(job, worker_id, deliver, mark_done, mark_failed):
+     """Never re-dispatch after a lost settlement, partial acceptance or lost response."""
+     error = "emotion_delivery_unconfirmed"
+@@ -215,7 +236,11 @@
+                 and type(payload.get("recipient_user_ids")) is list and len(payload["recipient_user_ids"]) == 1):
+             if not await _current(job, worker_id):
+                 raise ValueError("notification_no_longer_confirmed")
+-            result = await deliver(user_id=job.user_id, payload=payload)
++            scope = _native_claim.set((job, worker_id))
++            try:
++                result = await deliver(user_id=job.user_id, payload=payload)
++            finally:
++                _native_claim.reset(scope)
+             status = result["status"]
+             if status in ("skipped_no_recipient", "skipped_no_token"):
+                 error = None
+--- a/ai/services/ai_inference/api_emotion_submit.py
++++ b/ai/services/ai_inference/api_emotion_submit.py
+@@ -1482,6 +1482,11 @@
+         payload: Dict[str, Any] = {"message": message}
+ 
+         async with httpx.AsyncClient(timeout=FCM_TIMEOUT_SEC) as client:
++            if data_str.get("type") == "emotion_log":
++                from emotion_notification import begin_native
++                if not await begin_native(tok):
++                    return False, 0, "emotion_dispatch_denied"
++                retry_on_401 = False
+             resp = await client.post(url, headers=headers, json=payload)
+ 
+         if resp.status_code == 200:
+@@ -1586,6 +1591,10 @@
+             if data:
+                 payload["data"] = data
+ 
++            if (data or {}).get("type") == "emotion_log":
++                from emotion_notification import begin_native
++                if len(batch) != 1 or not await begin_native(batch[0]):
++                    return {"status": "denied", "success": 0, "failure": len(uniq), "provider": "legacy"}
+             resp = await client.post(FCM_API_URL, headers=headers, json=payload)
+             if resp.status_code != 200:
+                 total_failure += len(batch)
+--- a/ai/services/ai_inference/web_push.py
++++ b/ai/services/ai_inference/web_push.py
+@@ -186,6 +186,7 @@
+     subscription: dict,
+     event_type: str,
+     event_id: str,
++    *, notice=None,
+ ) -> str:
+     """Send only an event kind and opaque identifier using Web Push encryption."""
+     from py_vapid import Vapid
+@@ -220,13 +221,22 @@
+         # Transport-level dispatch avoids redirect following and HTTP client URL logging.
+         request = httpx.Request("POST", endpoint, content=encoded["body"], headers=headers,
+                                 extensions={"timeout": httpx.Timeout(5.0).as_dict()})
++        if event_type == "emotion_log":
++            if not notice:
++                return "failed"
++            registration = [endpoint, keys["p256dh"], keys["auth"]]
++            tag = hashlib.sha256(chr(31).join(registration).encode()).hexdigest()
++            ticket = await web_push_rpc("emlis_begin_web", {**notice, "p_target_hash": tag})
++            if ticket is None:
++                return "failed"
++            subscription["claim_id"] = valid_uuid(ticket)
+         response = await transport.handle_async_request(request)
+         try:
+             status = response.status_code
+         finally:
+             await response.aclose()
+     except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+-        return "retry"
++        return "unknown" if notice else "retry"
+     except httpx.RequestError:
+         # The provider can have accepted the request before a response was lost.
+         return "unknown"
+@@ -236,7 +246,7 @@
+     if status in (404, 410):
+         return "expired"
+     if status in (429, 500, 502, 503, 504):
+-        return "retry"
++        return "unknown" if notice else "retry"
+     return "failed"
+ 
+ 
+@@ -251,7 +261,7 @@
+     return count
+ 
+ 
+-async def deliver_web_push_job(owner_id: str, payload: dict) -> dict:
++async def deliver_web_push_job(owner_id: str, payload: dict, *, claim=None) -> dict:
+     config = web_push_config()
+     if not config:
+         return {"status": "disabled"}
+@@ -272,19 +282,36 @@
+             event = await eligible_notice(owner_id, event_id)
+             if event is None:
+                 break
+-            subscription = await web_push_rpc("web_push_claim_delivery", {
+-                **arguments, "p_subscription": subscription_id,
+-            })
++            target = {**arguments, "p_subscription": subscription_id}
++            notice = None
++            if event["type"] == "emotion_log":
++                # Encryption and signing do not consume the delivery claim.
++                # Reserve it once, under the parent revision, only at dispatch.
++                if not claim or claim.job_key != "web_push:" + event_id:
++                    raise RuntimeError("Missing emotion notification owner")
++                notice = {**target, "p_worker_id": claim.worker_id, "p_updated_at": claim.updated_at}
++                subscription = await web_push_rpc("emlis_prepare_web", notice)
++            else:
++                subscription = await web_push_rpc("web_push_claim_delivery", target)
+             if subscription is None:
+                 continue
+             if type(subscription) is not dict:
+                 raise RuntimeError("Invalid Web Push claim")
+ 
++            if notice:
++                status = await send_web_push(transport, config, subscription, event["type"], event_id,
++                                             notice=notice)
++                if "claim_id" not in subscription:
++                    counts["blocked"] = counts.get("blocked", 0) + 1
++                    continue
++            else:
++                valid_uuid(subscription["claim_id"])
++                status = await send_web_push(transport, config, subscription, event["type"], event_id)
+             claim_id = valid_uuid(subscription["claim_id"])
+-            status = await send_web_push(transport, config, subscription, event["type"], event_id)
+-            await web_push_rpc("web_push_finish_delivery", {
++            if await web_push_rpc("web_push_finish_delivery", {
+                 "p_event": event_id, "p_subscription": subscription_id, "p_claim": claim_id, "p_state": status,
+-            })
++            }) is not True:
++                raise RuntimeError("Web Push claim changed")
+             counts[status] = counts.get(status, 0) + 1
+             retry |= status == "retry"
+     if retry:
+--- a/ai/services/ai_inference/astor_worker.py
++++ b/ai/services/ai_inference/astor_worker.py
+@@ -4458,7 +4458,7 @@
+                     logger.info("Retired emotion report job settled. key=%s type=%s", claimed.job_key, claimed.job_type)
+ 
+             elif claimed.job_type == WEB_PUSH_JOB_TYPE:
+-                result = await deliver_web_push_job(claimed.user_id, claimed.payload or {})
++                result = await deliver_web_push_job(claimed.user_id, claimed.payload or {}, claim=claimed)
+                 done = await mark_done_if_unchanged(
+                     job_key=claimed.job_key,
+                     worker_id=worker_id,

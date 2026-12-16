@@ -73,7 +73,8 @@ def offline(iid, phases=PHASES, restart_after='reply'):
         docker('network','rm',net)
 
 
-def build(work, *, bundle='recover_bundle.py', pin=PIN, cmd=CMD, phases=PHASES, restart_after='reply'):
+def build(work, *, bundle='recover_bundle.py', pin=PIN, cmd=CMD, phases=PHASES, restart_after='reply',
+          rehearsal=offline):
     m=runpy.run_path(str(HERE/bundle))
     with tempfile.TemporaryFile() as src:
         m['PKG']['write_tar'](m['bundle'](),src)
@@ -101,7 +102,7 @@ def build(work, *, bundle='recover_bundle.py', pin=PIN, cmd=CMD, phases=PHASES, 
         emit('DURABLE_SOURCE',pin)
         emit('DURABLE_PACKAGES',hashlib.sha256(inventory.encode()).hexdigest())
         emit('DURABLE_STORAGE',kind,len(obj['RootFS']['Layers']))
-    offline(iid, phases, restart_after)
+    rehearsal(iid, phases, restart_after)
     work.write_text(json.dumps({'worker':iid}))
 
 
@@ -271,8 +272,11 @@ class Recovery(T['Trial']):
             time.sleep(4)
         raise T['Stop']('deletion unconfirmed')
 
-    def run_job(self,phase):
-        guard(phase in self.phases and not self.created,'isolated phase')
+    def may_create(self, phase):
+        return not self.created
+
+    def provision(self,phase):
+        guard(phase in self.phases and self.may_create(phase),'isolated phase')
         root=self.location+'/jobs'
         name='emlis-recover-'+phase+'-'+self.stamp
         path=root+'/'+name
@@ -316,9 +320,13 @@ class Recovery(T['Trial']):
               and limits.get('cpu') in ('1','1000m') and limits.get('memory') in ('2Gi','2048Mi')
               and set(limits)=={'cpu','memory'} and state['template']['taskCount']==state['template']['parallelism']==1
               and not actual.get('maxRetries') and actual['timeout']==str(SECONDS)+'s','job configuration')
+        return path,state['etag'],image
+
+    def run_job(self,phase):
+        path,etag,image=self.provision(phase)
         self.stage='start '+phase
         emit('START_ONCE',phase)
-        result=self.wait(self.request('deploy',path+':run',{'etag':state['etag']}),seconds=SECONDS+100)
+        result=self.wait(self.request('deploy',path+':run',{'etag':etag}),seconds=SECONDS+100)
         guard(result.get('completionTime') and result.get('succeededCount')==1
               and not result.get('failedCount') and not result.get('retriedCount'),'task failed')
         if self.phases != PHASES:
@@ -328,17 +336,20 @@ class Recovery(T['Trial']):
         emit('TOKYO_RECOVERED',phase)
         self.remove(phase)
 
+    def exercise_jobs(self):
+        for phase in self.phases:
+            self.run_job(phase)
+            if phase==self.restart_after:
+                self.restart()
+        emit('TOKYO_RESTORE_VERIFIED' if self.phases == PHASES else 'TOKYO_DURABLE_VERIFIED')
+
     def start(self,images):
         self.precheck()
         try:
             self.inspect_secret(initial=True)
             self.upload(images)
             self.launch()
-            for phase in self.phases:
-                self.run_job(phase)
-                if phase==self.restart_after:
-                    self.restart()
-            emit('TOKYO_RESTORE_VERIFIED' if self.phases == PHASES else 'TOKYO_DURABLE_VERIFIED')
+            self.exercise_jobs()
         except Exception as exc:
             T['report'](self.stage,exc)
             raise T['Stop']('incomplete') from None

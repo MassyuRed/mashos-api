@@ -1,0 +1,24 @@
+diff --git a/ai/services/ai_inference/astor_job_queue.py b/ai/services/ai_inference/astor_job_queue.py
+--- a/ai/services/ai_inference/astor_job_queue.py
++++ b/ai/services/ai_inference/astor_job_queue.py
+@@ -281,6 +281,20 @@
+         "max_attempts": int(max_attempts or 8),
+         "updated_at": now_iso,
+     }
++    # Only the public period analysis uses the immutable user/scope/input key.
++    # Never fall through to a generic upsert on a lost or ambiguous RPC reply.
++    period = jt == "analyze_emotion_structure_standard_v1"
++    if period or jk.startswith("analysis_emotion_structure_standard:"):
++        if not period or JOBS_TABLE != "astor_jobs":
++            raise ValueError("invalid_period_analysis_queue")
++        resp = await sb_post_rpc("emlis_reserve_period_analysis", {"p_row": row}, timeout=8.0)
++        state = resp.json() if resp.status_code == 200 else None
++        if state == "review":
++            raise RuntimeError("period_analysis_requires_review")
++        if state not in ("created", "merged", "duplicate"):
++            raise RuntimeError("period_analysis_reservation_unconfirmed")
++        return
++
+     if jt == "myprofile_latest_refresh_v1":
+         trigger = row["payload"].get("trigger")
+         force = row["payload"].get("force")

@@ -1,0 +1,84 @@
+--- a/ai/services/ai_inference/api_cron_distribution.py
++++ b/ai/services/ai_inference/api_cron_distribution.py
+@@ -1364,6 +1364,8 @@
+     user_id: str,
+     distribution_key: str,
+     bundle_rows: List[Dict[str, Any]],
++    candidate_rows: List[Dict[str, Any]],
++    settings: Dict[str, Any],
+     dry_run: bool,
+ ) -> Dict[str, Any]:
+     payload = _build_report_distribution_push_payload(bundle_rows, distribution_key=distribution_key)
+@@ -1382,17 +1384,47 @@
+             if not token:
+                 send_status = "skipped_no_recipient"
+             else:
+-                send_result = await _send_fcm_push(
+-                    tokens=[token],
+-                    title=str(payload.get("title") or "Cocolon"),
+-                    body=str(payload.get("body") or "新しいレポートが届きました"),
+-                    data=data_payload,
+-                )
++                # A reservation never authorizes I/O. Only one current owner
++                # can commit the transition immediately before provider I/O.
++                from hashlib import sha256
++                import json
++                from uuid import UUID
++                from supabase_client import sb_post_rpc
++
++                def digest(value):
++                    return sha256(json.dumps(value, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
++
++                title = str(payload.get("title") or "Cocolon")
++                text = str(payload.get("body") or "新しいレポートが届きました")
++                request = {
++                    "user_id": uid, "distribution_key": distribution_key,
++                    "target_hash": digest(token), "message_hash": digest([title, text, data_payload]),
++                    "candidates": sorted([[r["id"], r["report_family"], r["created_at"]] for r in candidate_rows]),
++                    "delivery_time_local": settings["delivery_time_local"],
++                    "timezone_name": settings["timezone_name"],
++                }
++                reservation = await sb_post_rpc("emlis_report_prepare", {"p_request": request}, timeout=5.0)
++                if reservation.status_code != 200 or not isinstance(reservation.json(), str):
++                    raise RuntimeError("report reservation unavailable")
++                attempt = str(UUID(reservation.json()))
++                started = await sb_post_rpc("emlis_report_begin", {
++                    "p_request": request, "p_attempt": attempt,
++                }, timeout=5.0)
++                if started.status_code != 200 or started.json() is not True:
++                    raise RuntimeError("report permission denied")
++                send_result = await _send_fcm_push(tokens=[token], title=title, body=text, data=data_payload)
+                 send_status = str((send_result or {}).get("status") or "failed")
+                 if send_status != "sent":
+                     raise RuntimeError(
+-                        f"report_distribution push send failed: status={send_status} result={send_result}"
++                        "report acceptance unconfirmed"
+                     )
++                # The offline provider supplies an attempt-bound proof.
++                # Missing or unverified evidence must never permit a resend.
++                closed = await sb_post_rpc("emlis_report_finish", {
++                    "p_request": request, "p_attempt": attempt, "p_proof": send_result.get("provider_id"),
++                }, timeout=5.0)
++                if closed.status_code != 200 or closed.json() is not True:
++                    raise RuntimeError("report acceptance unconfirmed")
+         except Exception as exc:
+             logger.warning(
+                 "report_distribution_push FCM send failed. user=%s distribution_key=%s err=%s",
+@@ -1630,6 +1662,8 @@
+                 user_id=uid,
+                 distribution_key=dist_key,
+                 bundle_rows=enabled_bundle_rows,
++                candidate_rows=bundle_rows,
++                settings=settings,
+                 dry_run=bool(body.dry_run),
+             )
+             send_status = str((send_res or {}).get("send_status") or "sent")
+@@ -1641,7 +1675,7 @@
+                 "settings": settings,
+                 "fcm_result": dict((send_res or {}).get("fcm_result") or {}),
+             }
+-            if not body.dry_run:
++            if not body.dry_run and send_status != "sent":
+                 await store.mark_bundle_delivered(
+                     user_id=uid,
+                     distribution_key=dist_key,
