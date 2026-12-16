@@ -1,0 +1,443 @@
+[
+  [
+    "daily",
+    "\n            select id,user_id,created_at,emotions,emotion_details,memo,memo_action,category,\n                   is_secret,emotion_strength_avg from public.emotions\n            where user_id=$1 and is_secret is false\n              and (created_at at time zone 'UTC') between $2::timestamptz and $3::timestamptz\n            order by created_at,id limit $4 offset $5",
+    5,
+    null,
+    false
+  ],
+  [
+    "daily",
+    "\n        select e.id, e.user_id, e.emotion_details,\n               to_char(e.created_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as utc\n        from public.emotions e join recovery_model.jobs j on j.input_id=e.id\n        join recovery_model.receipts r on r.input_id=e.id and r.owner_id=e.user_id\n        where e.id=$1 and e.user_id=$2 and r.submission_id=$3 and not e.is_secret\n          and j.state='done' and j.approved_tier='plus'",
+    3,
+    null,
+    false
+  ],
+  [
+    "daily",
+    "\n        select state from recovery_model.effects\n        where input_id=$1 and kind='snapshot'",
+    1,
+    null,
+    false
+  ],
+  [
+    "daily",
+    "select to_regclass('pg_temp.offline_recovery_fixture') is not null as isolated",
+    0,
+    null,
+    false
+  ],
+  [
+    "push",
+    "\n        select e.id, e.user_id, e.emotion_details,\n               to_char(e.created_at,'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as utc\n        from public.emotions e join recovery_model.jobs j on j.input_id=e.id\n        join recovery_model.receipts r on r.input_id=e.id and r.owner_id=e.user_id\n        where e.id=$1 and e.user_id=$2 and r.submission_id=$3 and not e.is_secret\n          and j.state='done' and j.approved_tier='plus'",
+    3,
+    null,
+    false
+  ],
+  [
+    "push",
+    "\n        select l.input_id, j.status, j.payload->'recipient_user_ids' as recipients,\n               sha256(convert_to(j.payload::text,'UTF8'))=l.payload_tag as intact\n        from public.astor_jobs j\n        left join recovery_model.notification_links l on j.job_key=l.job_key\n        where j.user_id=$1 and j.job_type='send_fcm_push_v1'",
+    1,
+    null,
+    false
+  ],
+  [
+    "push",
+    "\n        select viewer_user_id, items from public.friend_emotion_feed\n        where owner_user_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "push",
+    "\n        select w.owner_id, w.actor_id, j.status, j.user_id,\n               j.payload=jsonb_build_object('event_id',w.id) as linked\n        from public.web_push_events w\n        left join public.astor_jobs j on j.job_key='web_push:'||w.id::text and j.job_type='send_web_push_v1'\n        where w.source_id=$1 and w.kind='emotion_log'",
+    1,
+    null,
+    false
+  ],
+  [
+    "push",
+    "select to_regclass('pg_temp.offline_recovery_fixture') is not null as isolated",
+    0,
+    null,
+    false
+  ],
+  [
+    "reread",
+    "select * from public.astor_jobs order by job_key",
+    0,
+    null,
+    false
+  ],
+  [
+    "reread",
+    "select id,memo,memo_action,category,emotion_details,is_secret,receive_emlis_questions\n        from public.emotions where user_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "reread",
+    "select input_id from recovery_model.receipts\n        where owner_id=$1 and submission_id=$2",
+    2,
+    null,
+    false
+  ],
+  [
+    "reread",
+    "select kind,state from recovery_model.effects where input_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "reread",
+    "select owner_id from public.web_push_events where source_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "reread",
+    "select public.emlis_effect_take() as value",
+    0,
+    "service_role",
+    true
+  ],
+  [
+    "reread",
+    "select public.emlis_initial_take() as value",
+    0,
+    "service_role",
+    true
+  ],
+  [
+    "reread",
+    "select public.emlis_submit_once($1,$2,$3,$4,$5) as result",
+    5,
+    "service_role",
+    true
+  ],
+  [
+    "reread",
+    "select public.emlis_thread_history_read(p_user_id => $1,p_input_id => $2) as value",
+    2,
+    "service_role",
+    true
+  ],
+  [
+    "reread",
+    "select public.emlis_thread_read(p_user_id => $1,p_input_id => $2,p_thread_id => $3) as value",
+    3,
+    "service_role",
+    true
+  ],
+  [
+    "reread",
+    "select state,approved_tier from recovery_model.jobs where input_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "reread",
+    "select to_regclass('pg_temp.offline_recovery_fixture')\n        is not null as isolated",
+    0,
+    null,
+    false
+  ],
+  [
+    "reread",
+    "select viewer_user_id,items from public.friend_emotion_feed where owner_user_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "insert into auth.users values ($1)",
+    1,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "insert into public.friend_notification_settings(viewer_user_id,owner_user_id,is_enabled)\n                values ($1,$2,false)",
+    2,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "insert into public.myprofile_links values ($1,$2)",
+    2,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "insert into public.profiles values ($1,$2)",
+    2,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "insert into public.profiles(id,subscription_tier,push_enabled) values ($1,'free',$2)",
+    2,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "insert into public.web_push_subscriptions(owner_id,endpoint,p256dh,auth_secret,vapid_key_id)\n        values ($1,'https://synthetic.invalid/'||$1::uuid,repeat('a',87),repeat('b',22),repeat('c',64))",
+    1,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "select id,memo,memo_action,category,emotion_details,is_secret,receive_emlis_questions\n        from public.emotions where user_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "select input_id from recovery_model.receipts\n        where owner_id=$1 and submission_id=$2",
+    2,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "select kind,state from recovery_model.effects where input_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "select public.emlis_submit_once($1,$2,$3,$4,$5) as result",
+    5,
+    "service_role",
+    true
+  ],
+  [
+    "submit",
+    "select state from recovery_model.jobs where input_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "submit",
+    "select to_regclass('pg_temp.offline_recovery_fixture')\n        is not null as isolated",
+    0,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select * from public.astor_jobs order by job_key",
+    0,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select current_setting('recovery_model.token',true) as t",
+    0,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select id,memo,memo_action,category,emotion_details,is_secret,receive_emlis_questions\n        from public.emotions where user_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select input_id from recovery_model.receipts\n        where owner_id=$1 and submission_id=$2",
+    2,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select kind,state from recovery_model.effects where input_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select owner_id from public.web_push_events where source_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select public.emlis_effect_begin(p_kind => $1,p_token => $2,p_input_id => $3) as value",
+    3,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_effect_begin_atomic(p_kind => $1,p_token => $2,p_input_id => $3) as value",
+    3,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_effect_finish(p_kind => $1,p_token => $2,p_input_id => $3,p_outcome => $4) as value",
+    4,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_effect_take() as value",
+    0,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_initial_job_commit(p_user_id => $1,p_input_id => $2,p_thread_id => $3,p_expected_revision => $4,p_source_snapshot => $5,p_access_tier => $6,p_next => $7,p_events => $8,p_finishing_attempt => $9,p_lease_token => $10) as value",
+    10,
+    "anon",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_initial_job_commit(p_user_id => $1,p_input_id => $2,p_thread_id => $3,p_expected_revision => $4,p_source_snapshot => $5,p_access_tier => $6,p_next => $7,p_events => $8,p_finishing_attempt => $9,p_lease_token => $10) as value",
+    10,
+    "authenticated",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_initial_job_commit(p_user_id => $1,p_input_id => $2,p_thread_id => $3,p_expected_revision => $4,p_source_snapshot => $5,p_access_tier => $6,p_next => $7,p_events => $8,p_finishing_attempt => $9,p_lease_token => $10) as value",
+    10,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_initial_take() as value",
+    0,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_pattern_commit(p_input_id => $1,p_token => $2,p_revision => $3,p_structures => $4) as value",
+    4,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_pattern_snapshot(p_input_id => $1,p_token => $2) as value",
+    2,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_queue_aggregate(p_input_id => $1,p_kind => $2,p_token => $3,p_options => $4) as value",
+    4,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_queue_notification(p_input_id => $1,p_token => $2,p_recipients => $3) as value",
+    3,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_thread_read(p_user_id => $1,p_input_id => $2,p_thread_id => $3) as value",
+    3,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emlis_thread_related_context(p_user_id => $1,p_input_id => $2,p_context_guards => $3) as value",
+    3,
+    "service_role",
+    true
+  ],
+  [
+    "work",
+    "select public.emotion_notification_recipients_allowed($1,$2) as ok",
+    2,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select set_config('recovery_model.caller',$1,false)",
+    1,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select set_config('recovery_model.token',$1,false)",
+    1,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select state from recovery_model.jobs where input_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select state,approved_tier from recovery_model.jobs where input_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select to_regclass('pg_temp.offline_recovery_fixture')\n        is not null as isolated",
+    0,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select viewer_user_id from public.myprofile_links where owner_user_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select viewer_user_id,items from public.friend_emotion_feed where owner_user_id=$1",
+    1,
+    null,
+    false
+  ],
+  [
+    "work",
+    "select viewer_user_id,owner_user_id,is_enabled\n                from public.emotion_notification_settings where owner_user_id=$1 and not is_enabled",
+    1,
+    null,
+    false
+  ]
+]

@@ -1,4 +1,4 @@
-name: Emlis Tokyo diary and recovery checks
+name: Emlis Tokyo isolated server handoff
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']
@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Build the fixed test image and run the read-only recovery suite
+      - name: Verify four callers against a dedicated database on an isolated network
         shell: bash
         run: |
           set -euo pipefail
@@ -35,8 +35,8 @@ jobs:
           do
             git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
           done
-          python3 -IB ops/cloud_run/tokyo_flow.py build
-      - name: Verify identity and run one isolated job with cleanup on attempt 2 only
+          python3 -IB ops/cloud_run/tokyo_link.py build
+      - name: Check identity and run one linked trial with cleanup on attempt 2 only
         env:
           TARGET: ${{ secrets.EMLIS_TOKYO_TARGET }}
-        run: python3 -IB ops/cloud_run/tokyo_flow.py check
+        run: python3 -IB ops/cloud_run/tokyo_link.py check
