@@ -1,0 +1,92 @@
+--- a/ai/services/ai_inference/api_emotion_submit.py
++++ b/ai/services/ai_inference/api_emotion_submit.py
+@@ -1394,6 +1394,7 @@
+     title: str,
+     body: str,
+     data: Optional[Dict[str, Any]] = None,
++    report_permit=None,
+ ) -> Dict[str, Any]:
+     """FCM HTTP v1 (Direct HTTP + OAuth2) で push を送る（best-effort）。
+ 
+@@ -1470,6 +1471,10 @@
+         payload: Dict[str, Any] = {"message": message}
+ 
+         async with httpx.AsyncClient(timeout=FCM_TIMEOUT_SEC) as client:
++            if data_str.get("type") == "report_distribution" or report_permit is not None:
++                if len(uniq) != 1 or not report_permit or not await report_permit(tok, title, body, data_str):
++                    return False, 0, "report_dispatch_denied"
++                retry_on_401 = False
+             resp = await client.post(url, headers=headers, json=payload)
+ 
+         if resp.status_code == 200:
+@@ -1529,6 +1534,7 @@
+     title: str,
+     body: str,
+     data: Optional[Dict[str, Any]] = None,
++    report_permit=None,
+ ) -> Dict[str, Any]:
+     """FCM Legacy API で push を送る（best-effort）。"""
+     if not FCM_PUSH_ENABLED:
+@@ -1573,6 +1579,9 @@
+             if data:
+                 payload["data"] = data
+ 
++            if (data or {}).get("type") == "report_distribution" or report_permit is not None:
++                if len(uniq) != 1 or not report_permit or not await report_permit(batch[0], title, body, data):
++                    return {"status": "denied", "success": 0, "failure": len(uniq), "provider": "legacy"}
+             resp = await client.post(FCM_API_URL, headers=headers, json=payload)
+             if resp.status_code != 200:
+                 total_failure += len(batch)
+@@ -1622,6 +1631,7 @@
+     title: str,
+     body: str,
+     data: Optional[Dict[str, Any]] = None,
++    report_permit=None,
+ ) -> Dict[str, Any]:
+     """FCM Push を送る（best-effort）。
+ 
+@@ -1633,9 +1643,11 @@
+         return {"status": "disabled", "success": 0, "failure": 0, "provider": "none"}
+ 
+     if _has_fcm_v1_credentials() or os.path.isfile("/etc/secrets/firebase_service_account.json"):
+-        return await _send_fcm_push_v1(tokens=tokens, title=title, body=body, data=data)
+-
+-    return await _send_fcm_push_legacy(tokens=tokens, title=title, body=body, data=data)
++        return await _send_fcm_push_v1(tokens=tokens, title=title, body=body, data=data,
++                                        report_permit=report_permit)
++
++    return await _send_fcm_push_legacy(tokens=tokens, title=title, body=body, data=data,
++                                        report_permit=report_permit)
+ 
+ async def _push_notify_followers_about_emotion(
+     *,
+--- a/ai/services/ai_inference/api_cron_distribution.py
++++ b/ai/services/ai_inference/api_cron_distribution.py
+@@ -1407,12 +1407,21 @@
+                 if reservation.status_code != 200 or not isinstance(reservation.json(), str):
+                     raise RuntimeError("report reservation unavailable")
+                 attempt = str(UUID(reservation.json()))
+-                started = await sb_post_rpc("emlis_report_begin", {
+-                    "p_request": request, "p_attempt": attempt,
+-                }, timeout=5.0)
+-                if started.status_code != 200 or started.json() is not True:
+-                    raise RuntimeError("report permission denied")
+-                send_result = await _send_fcm_push(tokens=[token], title=title, body=text, data=data_payload)
++
++                # Only claim I/O after local credentials and the envelope
++                # are ready. A failure above that boundary leaves a renewable
++                # reservation. Once committed, even a timeout stays fenced.
++                async def report_permit(target, heading, message, fields):
++                    if (digest(target) != request["target_hash"] or
++                            digest([heading, message, fields]) != request["message_hash"]):
++                        return False
++                    started = await sb_post_rpc("emlis_report_begin", {
++                        "p_request": request, "p_attempt": attempt,
++                    }, timeout=5.0)
++                    return started.status_code == 200 and started.json() is True
++
++                send_result = await _send_fcm_push(tokens=[token], title=title, body=text, data=data_payload,
++                                                   report_permit=report_permit)
+                 send_status = str((send_result or {}).get("status") or "failed")
+                 if send_status != "sent":
+                     raise RuntimeError(

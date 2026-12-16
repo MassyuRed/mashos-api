@@ -1,0 +1,87 @@
+--- a/ai/services/ai_inference/api_emotion_log.py
++++ b/ai/services/ai_inference/api_emotion_log.py
+@@ -13,6 +13,9 @@
+ from typing import Any, Dict, Optional
+ 
+ from fastapi import FastAPI, Header, HTTPException, Response
++from pydantic import StrictInt
++
++from emotion_follower_visibility import _query_result, _validate_feed_rows
+ 
+ from api_follow import (
+     FriendUnreadMarkReadBody,
+@@ -37,6 +40,10 @@
+ get_emotion_log_unread_status_payload_for_user = get_friend_unread_status_payload_for_user
+ 
+ 
++class DisplayedFeed(FriendUnreadMarkReadBody):
++    displayed_ids: Optional[list[StrictInt]] = None
++
++
+ def register_emotion_log_routes(app: FastAPI) -> None:
+     """Register current EmotionLog feed / unread routes on the given FastAPI app."""
+ 
+@@ -44,6 +51,7 @@
+     async def get_emotion_log_feed(
+         authorization: Optional[str] = Header(default=None, alias="Authorization"),
+         response: Response = None,
++        catch_up_after: Optional[int] = None,
+     ) -> Dict[str, Any]:
+         access_token = _extract_bearer_token(authorization)
+         if not access_token:
+@@ -54,8 +62,20 @@
+         if response is not None:
+             response.headers["Cache-Control"] = "private, no-store"
+         # A READY projection can predate the author's latest cutoff.
+-        feed = await _fetch_live_emotion_log_read_state(me, limit=20)
+-        return {"status": "ok", "items": _build_friend_feed_response_items(feed["items"])}
++        if catch_up_after is None:
++            rows = (await _fetch_live_emotion_log_read_state(me, limit=20))["items"]
++        else:
++            if not 0 <= catch_up_after < 2**63:
++                raise HTTPException(422, "Invalid feed cursor")
++            try:
++                rows = await _query_result("emlis_notice_page", {
++                    "p_viewer": me, "p_after": catch_up_after,
++                })
++                _validate_feed_rows(rows, me, 20, with_read_state=True)
++            except RuntimeError:
++                raise HTTPException(503, "Emotion log unavailable") from None
++        return {"status": "ok", "items": _build_friend_feed_response_items(rows),
++                "supports_displayed_ids": True}
+ 
+     @app.get("/emotion-log/unread-status", response_model=FriendUnreadStatusResponse)
+     async def get_friend_unread_status(
+@@ -74,7 +94,7 @@
+ 
+     @app.post("/emotion-log/unread/read-feed", response_model=FriendUnreadMarkReadResponse)
+     async def post_emotion_log_feed_mark_read(
+-        body: Optional[FriendUnreadMarkReadBody] = None,
++        body: Optional[DisplayedFeed] = None,
+         authorization: Optional[str] = Header(default=None, alias="Authorization"),
+     ) -> FriendUnreadMarkReadResponse:
+         access_token = _extract_bearer_token(authorization)
+@@ -83,6 +103,23 @@
+ 
+         me = await _resolve_user_id_from_token(access_token)
+         requested_last_read_at = str((body.last_seen_created_at if body else "") or "").strip() or None
++        if body is not None and "displayed_ids" in body.model_fields_set:
++            ids = body.displayed_ids
++            # The explicit marker makes a rollback to the old timestamp-only
++            # endpoint fail validation instead of applying an empty-body read.
++            if (requested_last_read_at not in (None, "displayed_ids_only")
++                    or not ids or len(ids) > 20 or len(ids) != len(set(ids))
++                    or any(not 0 < value < 2**63 for value in ids)):
++                raise HTTPException(422, "Invalid displayed feed entries")
++            try:
++                result = await _query_result("emlis_notice_read", {"p_viewer": me, "p_ids": ids})
++            except RuntimeError:
++                raise HTTPException(503, "Emotion log unavailable") from None
++            if result is not True:
++                raise HTTPException(409, "Displayed entries no longer available")
++            await _invalidate_friend_api_caches(me)
++            return FriendUnreadMarkReadResponse(last_read_at=await _fetch_last_read_at("friend_feed_reads", me))
++
+         if requested_last_read_at and _parse_iso_utc(requested_last_read_at) is None:
+             raise HTTPException(status_code=422, detail="Invalid displayed emotion log timestamp")
+         current_last_read_at, latest_feed_created_at = await asyncio.gather(

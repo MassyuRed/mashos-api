@@ -1,0 +1,16 @@
+FROM python:3.12-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHON_DOTENV_DISABLED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 HOME=/tmp
+WORKDIR /trial
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    ca-certificates tzdata libstdc++6 libgcc-s1 && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir --prefer-binary -r requirements.txt && python -m pip check
+COPY ai/ ai/
+COPY ops/ ops/
+COPY stages/ stages/
+COPY supabase/ supabase/
+RUN groupadd -g 65532 trial && useradd -r -u 65532 -g trial -d /tmp -s /usr/sbin/nologin trial \
+    && mkdir -p ai/data/state stages/api/ai/data/state stages/worker/ai/data/state stages/push/ai/data/state stages/daily/ai/data/state
+USER 65532:65532
+RUN --network=none test -z "$(find /trial -writable -print -quit)" && python -IB -c 'import pytest, fastapi, psycopg'
+CMD ["python","-IB","ops/cloud_run/resident_entry.py"]
