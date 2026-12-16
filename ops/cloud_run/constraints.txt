@@ -1,0 +1,9 @@
+# Direct library versions from the isolated Python 3.12 test, not a production lock.
+fastapi==0.141.1
+uvicorn==0.52.1
+httpx==0.28.1
+firebase-admin==7.8.0
+google-auth==2.63.7
+app-store-server-library==3.1.2
+jsonschema==4.26.0
+pywebpush==2.5.0

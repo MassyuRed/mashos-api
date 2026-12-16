@@ -1,0 +1,130 @@
+"""Build a new, local-only Docker context from a pinned Git tree. Never deploy."""
+import argparse
+from hashlib import sha256
+import json
+import os
+from pathlib import Path, PurePosixPath
+import shutil
+import subprocess
+import sys
+
+HERE = Path(__file__).resolve().parent
+INFERENCE = "ai/services/ai_inference"
+SHARED = "840c25594baa0281d8619dcec27465ed8da77ebd"
+# Source commit, dependency blob, eventual runtime command (not run by this tool).
+TARGETS = {
+    "api": (SHARED, "5edc54f35eb8b7cc59dc6923db1293a785f82e50",
+            ["python", "start_api.py"]),
+    "worker": (SHARED, "87a90b2899c80277d652c3491209d1c9e3b777e4",
+               ["python", f"{INFERENCE}/astor_worker.py"]),
+    "push": ("72f867ef110c7b33831cad55d68bc58db9182521",
+             "363a29f4b718884d95658d5ed911a54d0c4b55bb",
+             ["python", f"{INFERENCE}/app.py", "report_distribution_push", "300"]),
+    "daily": ("599b153762a0c4627f7393b31858b137b9cae798",
+              "c0820c017528b354db1502ae78a8a60332ab0b21",
+              ["python", f"{INFERENCE}/app.py", "rollover"]),
+}
+DATA = {"ai/data/config/astor_structure_dict.json", "ai/data/processed/features.json",
+        "ai/data/processed/structure_dictionary.json"}
+ROOTS = f"{INFERENCE}/subscription_apple_trust_roots.pem"
+
+
+def included(path):
+    if path in DATA or path == ROOTS:
+        return True
+    p = PurePosixPath(path)
+    if any(x.startswith(".") or x in {"tests", "_samples", "__pycache__"} for x in p.parts):
+        return False
+    if p.suffix == ".py":
+        return path.startswith((INFERENCE + "/", "ai/services/analysis_engine/",
+                                "ai/services/structure_engine/"))
+    if str(p.parent) == INFERENCE:
+        return p.name in {"analysis_report_schema.json", "myweb_report_schema.json"}
+    return (str(p.parent), p.suffix) in {
+        (f"{INFERENCE}/config", ".json"), (f"{INFERENCE}/templates", ".json"),
+        (f"{INFERENCE}/prompts", ".txt")}
+
+
+def git(repo, *args, data=None):
+    return subprocess.run(["git", "-C", str(repo), "--no-replace-objects", *args],
+                          env={**os.environ, "GIT_NO_LAZY_FETCH": "1", "GIT_ALLOW_PROTOCOL": "",
+                               "GIT_TERMINAL_PROMPT": "0"},
+                          input=data, check=True, stdout=subprocess.PIPE).stdout
+
+
+def blobs(repo, commit, requirements, expected):
+    listing = git(repo, "ls-tree", "-rz", commit, "--", "ai/services", "ai/data", requirements)
+    entries = {}
+    for line in listing.rstrip(b"\x00").split(b"\x00"):
+        meta, raw_path = line.split(b"\t", 1)
+        path = raw_path.decode()
+        if not included(path) and path != requirements:
+            continue
+        mode, kind, oid = meta.split()
+        if kind != b"blob" or mode not in {b"100644", b"100755"}:
+            raise ValueError("Non-regular runtime file")
+        entries[path] = oid
+    if entries.get(requirements) != expected.encode():
+        raise ValueError("Wrong requirements for the selected target")
+    required = DATA | {f"{INFERENCE}/app.py"}
+    if f"{INFERENCE}/subscription_verifier_ios.py" in entries:
+        required.add(ROOTS)
+    if not required <= entries.keys():
+        raise ValueError("Incomplete runtime assets")
+    result = git(repo, "cat-file", "--batch", data=b"".join(oid+b"\n" for oid in entries.values()))
+    offset = 0
+    for path, oid in entries.items():
+        end = result.index(b"\n", offset)
+        got, kind, length = result[offset:end].split()
+        if got != oid or kind != b"blob":
+            raise ValueError("Missing Git object")
+        offset = end + 1
+        content = result[offset:offset+int(length)]
+        offset += int(length) + 1
+        if len(content) != int(length) or content.startswith(b"version https://git-lfs."):
+            raise ValueError("Incomplete blob or LFS pointer")
+        if path == ROOTS and (b"PRIVATE KEY" in content or b"BEGIN CERTIFICATE" not in content):
+            raise ValueError("Unexpected trust bundle")
+        yield ("requirements.txt" if path == requirements else path), content
+
+
+def stage(repo, name, dest):
+    commit, deps, command = TARGETS[name]
+    requirements = f"{INFERENCE}/requirements.txt" if name == "api" else "requirements.txt"
+    # Do not merge with an old directory, including one carrying local credentials.
+    dest.mkdir(mode=0o700)
+    try:
+        hashes = {}
+        for path, content in blobs(repo, commit, requirements, deps):
+            out = dest / path
+            out.parent.mkdir(parents=True, exist_ok=True)
+            out.write_bytes(content)
+            hashes[path] = sha256(content).hexdigest()
+        if name == "worker" and f"{INFERENCE}/astor_worker.py" not in hashes:
+            raise ValueError("Missing worker")
+        (dest / "ai/data/state").mkdir()
+        for filename in ["verify.py", "constraints.txt", "Dockerfile.verify", "start_api.py"]:
+            out = dest / ("Dockerfile" if filename == "Dockerfile.verify" else filename)
+            shutil.copyfile(HERE / filename, out)
+            hashes[out.name] = sha256(out.read_bytes()).hexdigest()
+        record = {"role": name, "commit": commit, "requirements_blob": deps,
+                  "runtime_argv": command, "sha256": hashes}
+        (dest / "manifest.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
+        return len(hashes)
+    except BaseException:
+        shutil.rmtree(dest)
+        raise
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("role", choices=TARGETS)
+    parser.add_argument("new_directory", type=Path)
+    parser.add_argument("--repo", type=Path, default=Path.cwd())
+    args = parser.parse_args()
+    try:
+        count = stage(args.repo, args.role, args.new_directory)
+    except (OSError, ValueError, subprocess.CalledProcessError) as error:
+        sys.exit(f"Stage failed ({type(error).__name__}). Check the local Git objects for "
+                 f"{TARGETS[args.role][0]}, dependency blob and unused output path.")
+    print(args.role, TARGETS[args.role][0], count, "verified inputs")
