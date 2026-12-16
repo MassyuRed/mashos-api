@@ -28,7 +28,8 @@ def bundle():
         path=HERE/f
         if path!=path.resolve() or not path.is_file():
             raise RuntimeError('input')
-        files[OPS+f if f!='Dockerfile.recover' else 'Dockerfile']=path.read_bytes()
+        data = FLOW['original_trial'](f) if f in ('link_diary.py', 'recover_old.py') else path.read_bytes()
+        files[OPS+f if f!='Dockerfile.recover' else 'Dockerfile']=data
     with tempfile.TemporaryDirectory() as tmp:
         fallback=Path(tmp)/'old'
         S['stage'](ROOT,'api',fallback,rollback=True)

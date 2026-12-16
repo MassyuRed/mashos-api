@@ -72,7 +72,7 @@ Deprecated rows remain listed until their compatibility window is closed.
 | PATCH | `/report-distribution/settings` | `report_distribution.settings.patch.v1` | `false` |  | Bundled MyWeb/MyProfile distribution push settings |
 | GET | `/emotion/history/search` | `emotion.history.search.read.v1` | `false` |  |  |
 | POST | `/emotion/history/search` | `emotion.history.search.query.v1` | `false` |  |  |
-| POST | `/emotion/secret` | `emotion.secret.update.v1` | `false` |  |  |
+| POST | `/emotion/secret` | `emotion.secret.update.v1` | `true` |  | Retired compatibility route (HTTP 410). |
 | POST | `/friends/request` | `friends.request.v1` | `true` | /follow/request |  |
 | POST | `/friends/requests/{request_id}/accept` | `friends.requests.accept.v1` | `true` | /follow/requests/{request_id}/accept |  |
 | POST | `/friends/requests/{request_id}/reject` | `friends.requests.reject.v1` | `true` | /follow/requests/{request_id}/reject |  |

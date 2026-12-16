@@ -78,7 +78,7 @@ async def _guard(patch, route, service, meta):
     patch.setattr(service, "_start_post_submit_background_tasks", Mock())
     patch.setattr(service, "render_emlis_ai_reply", AsyncMock(side_effect=AssertionError("generation")))
     body = dict(memo=diary.THOUGHT, memoAction=diary.ACTION, category=["仕事"], emotions=diary.FEELING,
-                is_secret=True, send_friend_notification=False, receive_emlis_questions=False)
+                is_secret=False, send_friend_notification=False, receive_emlis_questions=False)
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
                                  trust_env=False) as client:
         for receipt in (meta["receipt"], str(uuid4())):

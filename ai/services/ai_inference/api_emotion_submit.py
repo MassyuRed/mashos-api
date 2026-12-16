@@ -875,7 +875,7 @@ class EmotionSubmitRequest(BaseModel):
     )
     is_secret: Optional[bool] = Field(
         default=False,
-        description="MyModel external からの照会制御用フラグ（感情通知には影響しない）。",
+        description="旧形式の判定用。true の場合は保存せず終了する。感情通知とは独立。",
     )
 
     receive_emlis_questions: StrictBool = Field(
@@ -2257,6 +2257,9 @@ def register_emotion_submit_routes(app: FastAPI) -> None:
         user_id = await _resolve_user_id_from_token(access_token)
 
         client_meta = extract_client_meta(request.headers)
+        # Do not silently turn a legacy private submission into a regular entry.
+        if payload.is_secret:
+            raise HTTPException(status_code=410, detail="シークレット設定の入力は終了しました。記録は保存されていません。")
         has_memo_input = bool(str(payload.memo or "").strip() or str(payload.memo_action or "").strip())
         if has_memo_input and not payload.category:
             logger.info(

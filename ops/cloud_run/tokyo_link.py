@@ -25,7 +25,7 @@ def bundle():
     files = flow['bundle']()
     for file in ('link_entry.py','link_database.py','link_diary.py','link_schedule.py','link_queries.json'):
         src = HERE/file
-        data = src.read_bytes()
+        data = flow['original_trial'](file) if file == 'link_diary.py' else src.read_bytes()
         guard(src.resolve()==src and not flow['PKG']['SECRET'].search(data) and b'\0' not in data, 'trial file')
         files['ops/cloud_run/'+file] = data
     stem, old = files['Dockerfile'].rsplit(b'\nCMD ',1)

@@ -77,7 +77,7 @@ def _record(db, meta):
         from public.emotions where user_id=$1""", meta["user"])
     key = record["id"]
     assert record == dict(id=key, memo=THOUGHT, memo_action=ACTION, category=["仕事"],
-                          emotion_details=FEELING, is_secret=not meta["notify"], receive_emlis_questions=False)
+                          emotion_details=FEELING, is_secret=False, receive_emlis_questions=False)
     return key
 
 

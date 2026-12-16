@@ -91,7 +91,7 @@ PUBLIC_API_CONTRACTS: Tuple[ApiContractEntry, ...] = (
     ApiContractEntry('PATCH', '/report-distribution/settings', 'report_distribution.settings.patch.v1', OWNER_PUBLIC_API, REQUEST_POLICY_ADDITIVE_ONLY, RESPONSE_POLICY_ADDITIVE_ONLY, notes='Bundled MyWeb/MyProfile distribution push settings'),
     ApiContractEntry('GET', '/emotion/history/search', 'emotion.history.search.read.v1', OWNER_PUBLIC_API, REQUEST_POLICY_ADDITIVE_ONLY, RESPONSE_POLICY_ADDITIVE_ONLY),
     ApiContractEntry('POST', '/emotion/history/search', 'emotion.history.search.query.v1', OWNER_PUBLIC_API, REQUEST_POLICY_ADDITIVE_ONLY, RESPONSE_POLICY_ADDITIVE_ONLY),
-    ApiContractEntry('POST', '/emotion/secret', 'emotion.secret.update.v1', OWNER_PUBLIC_API, REQUEST_POLICY_ADDITIVE_ONLY, RESPONSE_POLICY_ADDITIVE_ONLY),
+    ApiContractEntry('POST', '/emotion/secret', 'emotion.secret.update.v1', OWNER_PUBLIC_API, REQUEST_POLICY_ADDITIVE_ONLY, RESPONSE_POLICY_ADDITIVE_ONLY, deprecated=True, notes='Retired compatibility route (HTTP 410)'),
     ApiContractEntry('POST', '/friends/request', 'friends.request.v1', OWNER_PUBLIC_API, REQUEST_POLICY_ADDITIVE_ONLY, RESPONSE_POLICY_ADDITIVE_ONLY, deprecated=True, replacement='/follow/request'),
     ApiContractEntry('POST', '/friends/requests/{request_id}/accept', 'friends.requests.accept.v1', OWNER_PUBLIC_API, REQUEST_POLICY_ADDITIVE_ONLY, RESPONSE_POLICY_ADDITIVE_ONLY, deprecated=True, replacement='/follow/requests/{request_id}/accept'),
     ApiContractEntry('POST', '/friends/requests/{request_id}/reject', 'friends.requests.reject.v1', OWNER_PUBLIC_API, REQUEST_POLICY_ADDITIVE_ONLY, RESPONSE_POLICY_ADDITIVE_ONLY, deprecated=True, replacement='/follow/requests/{request_id}/reject'),

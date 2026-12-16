@@ -32,6 +32,7 @@ def test_piece_and_ranking_routes_are_registered_once(app_module):
     ("GET", "/account/profile-create"),
     ("GET", "/profile-create/questions"),
     ("POST", "/profile-create/answers"),
+    ("POST", "/emotion/secret"),
     ("GET", "/ranking/input_count"),
     ("GET", "/ranking/input_length"),
     ("GET", "/ranking/login_streak"),

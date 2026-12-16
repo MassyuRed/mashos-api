@@ -22,6 +22,10 @@ def register_retired_legacy_compat_routes(app: FastAPI) -> None:
     async def profile_create_retired() -> Any:
         raise _gone("固定質問による自己紹介は終了しました。")
 
+    @app.post("/emotion/secret")
+    async def emotion_secret_retired() -> Any:
+        raise _gone("感情入力のシークレット設定は終了しました。記録は変更されていません。")
+
     @app.get("/friends/manage")
     async def friends_manage_retired() -> Any:
         raise _gone("Friends manage is no longer available")

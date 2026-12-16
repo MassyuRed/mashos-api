@@ -37,6 +37,13 @@ APPS = ['ai/tests/test_emlis_' + n + '_application.py' for n in
         ('q2','q3','natural_reply','natural_question')] + ['ai/tests/helpers/emlis_q2_postgres.cjs']
 
 
+def original_trial(name):
+    """Read the byte-identical, hash-checked 12/16 rehearsal rather than today's client cases."""
+    if name not in ('tests/test_tokyo_diary_flow.py', 'link_diary.py', 'recover_old.py'):
+        raise ValueError('Unknown historical case')
+    return S['git'](ROOT, 'show', 'ced900f42fc44cc28daf86a9dde5153079db956c:' + OPS + name)
+
+
 def bundle():
     files = {}
     def put(name, data):
@@ -71,7 +78,12 @@ def bundle():
     for name in SOURCES:
         add(OPS+name)
     for name in TESTS:
-        add(OPS+'tests/'+name+'.py')
+        # Preserve the exact historical rehearsal bundle. Current-client tests run separately.
+        if name == 'test_tokyo_diary_flow':
+            key = OPS+'tests/'+name+'.py'
+            put(key, original_trial('tests/'+name+'.py'))
+        else:
+            add(OPS+'tests/'+name+'.py')
     for name in FIXTURES:
         add(OPS+'tests/'+name+'.sql')
     refs = set()

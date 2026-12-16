@@ -120,7 +120,6 @@ from api_emotion_submit import (
 )
 from api_emotion_piece import register_emotion_piece_routes
 from api_emlis_thread import register_emlis_thread_routes
-from api_emotion_secret import register_emotion_secret_routes
 from api_emotion_history_search import register_emotion_history_search_routes
 from api_emotion_history_manage import register_emotion_history_manage_routes
 from api_self_structure import register_myprofile_legacy_request_routes
@@ -280,7 +279,6 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
     register_emlis_thread_routes(app)
     register_emotion_piece_routes(app, include_preview=not preview_candidate,
                                  include_quota=not preview_candidate)
-    register_emotion_secret_routes(app)
     register_emotion_history_search_routes(app)
     register_emotion_history_manage_routes(app)
     register_connect_routes(app)

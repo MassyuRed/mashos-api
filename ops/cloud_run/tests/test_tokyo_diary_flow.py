@@ -80,7 +80,7 @@ async def _submit(patch, db, user, case, stop):
     app = FastAPI()
     endpoint.register_emotion_submit_routes(app)
     body = dict(memo=THOUGHT, memoAction=ACTION, category=["仕事"], emotions=FEELING,
-                is_secret=not case["notify"], send_friend_notification=case["notify"],
+                is_secret=False, send_friend_notification=case["notify"],
                 receive_emlis_questions=False)
     headers = {"Authorization": "Bearer synthetic", "Idempotency-Key": case["receipt"]}
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -213,9 +213,19 @@ async def _read(patch, db, user, key, other):
     provider.assert_not_awaited()
 
 
-@pytest.mark.parametrize("tier", ["free", "plus", "premium"])
-def test_diary_survives_restart(runtime, monkeypatch, tier):
+@pytest.fixture(scope="module")
+def ordinary_runtime(runtime):
     db, api, background = runtime
+    retire = runpy.run_path(str(OPS / "retire_input_secret.py"))["retire"]
+    for folder in (api, background):
+        retire(folder.parents[2])
+    return db, api, background
+
+
+@pytest.mark.parametrize("notify", [False, True])
+@pytest.mark.parametrize("tier", ["free", "plus", "premium"])
+def test_diary_survives_restart(ordinary_runtime, monkeypatch, tier, notify):
+    db, api, background = ordinary_runtime
     # The global/ranking entries are coalesced across owners. Start each case
     # without existing aggregate jobs to measure exactly which work it creates.
     rows(db, "delete from public.astor_jobs")
@@ -223,7 +233,6 @@ def test_diary_survives_restart(runtime, monkeypatch, tier):
     viewer, muted = (follow(db, user)["viewer_user_id"] for _ in range(2))
     rows(db, """insert into public.friend_notification_settings(viewer_user_id,owner_user_id,is_enabled)
                 values ($1,$2,false)""", muted, user)
-    notify = tier == "plus"
 
     def step(phase, source, **extra):
         with monkeypatch.context() as child:
@@ -237,7 +246,7 @@ def test_diary_survives_restart(runtime, monkeypatch, tier):
         from public.emotions where user_id=$1""", user)
     key = record["id"]
     assert record == dict(id=key, memo=THOUGHT, memo_action=ACTION, category=["仕事"],
-                          emotion_details=FEELING, is_secret=not notify, receive_emlis_questions=False)
+                          emotion_details=FEELING, is_secret=False, receive_emlis_questions=False)
     assert state(db, key) == [{"state": "queued"}]
     kinds = worker.AGGREGATES | {"ingest"} | ({"notify"} if notify else set())
     assert statuses(db, key) == dict.fromkeys(kinds, "pending")
