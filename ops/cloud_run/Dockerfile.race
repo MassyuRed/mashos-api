@@ -1,4 +1,4 @@
-# Isolated context: this file and the two test files, all in the same directory.
+# Isolated context: this file and the three test files, all in the same directory.
 # docker build -f Dockerfile.race -t emlis-claim-race .
 # docker run --rm --network=none --read-only --tmpfs /tmp:rw,nosuid,nodev,size=384m emlis-claim-race
 FROM postgres:17-bookworm
@@ -9,13 +9,13 @@ ENV EMLIS_TEST_PG_BIN=/usr/lib/postgresql/17/bin \
     PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
     HOME=/tmp
 WORKDIR /race
-COPY test_claim_race.py recovery_model.sql ./
-RUN chmod 0444 test_claim_race.py recovery_model.sql
+COPY test_claim_race.py test_queue_pressure.py recovery_model.sql ./
+RUN chmod 0444 test_claim_race.py test_queue_pressure.py recovery_model.sql
 USER postgres
 RUN test -x "$EMLIS_TEST_PG_BIN/initdb" && test -x "$EMLIS_TEST_PG_BIN/postgres" \
     && test -r test_claim_race.py && test -r recovery_model.sql \
     && python3 -B -c "import psycopg, pytest"
 # The test owns initdb, the socket directory, server readiness and shutdown.
-# pytest returns zero for a skipped test. Require the one real passing case.
+# pytest returns zero for a skipped test. Require the four real passing cases.
 ENTRYPOINT []
-CMD ["bash", "-euo", "pipefail", "-c", "python3 -B -m pytest -p no:cacheprovider -q -rs --color=no test_claim_race.py | tee /tmp/result; grep -Eq '^1 passed(, [0-9]+ warnings?)? in ' /tmp/result"]
+CMD ["bash", "-euo", "pipefail", "-c", "python3 -B -m pytest -p no:cacheprovider -q -rs --color=no test_claim_race.py test_queue_pressure.py | tee /tmp/result; grep -Eq '^4 passed(, [0-9]+ warnings?)? in ' /tmp/result"]

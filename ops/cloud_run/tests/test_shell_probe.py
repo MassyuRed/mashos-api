@@ -35,13 +35,13 @@ def test_shell_inputs(bundle):
         for role in SHELL["ROLES"]:
             assert sha256(archive.read(role + ".tar")).hexdigest() == pins[role]
         with tarfile.open(fileobj=io.BytesIO(archive.read("db.tar"))) as tar:
-            assert set(tar.getnames()) == {"test_claim_race.py","recovery_model.sql","Dockerfile"}
-            for name in ("test_claim_race.py","recovery_model.sql"):
+            assert set(tar.getnames()) == {"test_claim_race.py","test_queue_pressure.py","recovery_model.sql","Dockerfile"}
+            for name in ("test_claim_race.py","test_queue_pressure.py","recovery_model.sql"):
                 assert tar.extractfile(name).read() == (HERE / "tests" / name).read_bytes()
             assert tar.extractfile("Dockerfile").read() == (HERE / "Dockerfile.race").read_bytes()
 
 
-@pytest.mark.parametrize("fault", ["none", "skip", "build", "http", "wrong_id", "interrupt"])
+@pytest.mark.parametrize("fault", ["none", "skip", "metrics", "build", "http", "wrong_id", "interrupt"])
 def test_isolation_and_verdict(bundle, monkeypatch, fault, capsys):
     calls = []
     tag = "sha256:" + "a"*64
@@ -67,7 +67,11 @@ def test_isolation_and_verdict(bundle, monkeypatch, fault, capsys):
         if "--env=PORT=8080" in argv:
             out = b"" if fault == "http" else b"HTTP CHECK PASSED\n"
         else:
-            out = b"1 skipped" if fault == "skip" else b"1 passed in 1.2s"
+            lines = [f"QUEUE count={i} first_ms=0.234 median_ms=0.337 p95_ms=0.425 "
+                     "last_ms=0.430 max_queue_ms=0.419" for i in (1, 10, 100)]
+            if fault == "metrics":
+                lines.pop()
+            out = b"1 skipped" if fault == "skip" else ("\n".join(lines)+"\n4 passed in 1.2s").encode()
         return subprocess.CompletedProcess(argv, 0, stdout=out)
 
     monkeypatch.setattr(subprocess, "run", run)

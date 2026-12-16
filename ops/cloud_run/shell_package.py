@@ -19,7 +19,7 @@ def add(z, name, data):
 
 
 def race():
-    files = {f:(HERE / "tests" / f).read_bytes() for f in ("test_claim_race.py","recovery_model.sql")}
+    files = {f:(HERE / "tests" / f).read_bytes() for f in ("test_claim_race.py","test_queue_pressure.py","recovery_model.sql")}
     files["Dockerfile"] = (HERE / "Dockerfile.race").read_bytes()
     data = io.BytesIO()
     P["write_tar"](files, data)

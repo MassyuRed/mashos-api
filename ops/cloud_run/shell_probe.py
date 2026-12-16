@@ -87,8 +87,17 @@ def check(role, payload):
                     raise RuntimeError("health probe incomplete")
             else:
                 out = docker(*common, image)
-                if role == "db" and not re.search(r"\b1 passed\b", out):
-                    raise RuntimeError("database race not confirmed")
+                if role == "db":
+                    if not re.search(r"(?m)^4 passed(?:, [0-9]+ warnings?)? in ", out):
+                        raise RuntimeError("database race or load checks not confirmed")
+                    metrics = re.findall(
+                        r"(?m)^QUEUE count=(?:1|10|100) first_ms=[0-9]+[.][0-9]{3}"
+                        r" median_ms=[0-9]+[.][0-9]{3} p95_ms=[0-9]+[.][0-9]{3}"
+                        r" last_ms=[0-9]+[.][0-9]{3} max_queue_ms=[0-9]+[.][0-9]{3}$", out)
+                    if [line.split()[1] for line in metrics] != ["count=1", "count=10", "count=100"]:
+                        raise RuntimeError("missing queue measurements")
+                    for line in metrics:
+                        print(line, flush=True)
         except (subprocess.TimeoutExpired, KeyboardInterrupt):
             # A timed-out client can leave its own test container running.
             cid = Path(tmp) / "id"
