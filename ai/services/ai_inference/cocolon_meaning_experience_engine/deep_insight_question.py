@@ -787,6 +787,8 @@ _REPLY_AFTER_OTHER = re.compile(
     r"(?:引き受け(?:た|ました)|断(?:った|りました))|返事を保留し(?:た|ました)))"
 )
 _FINAL_REPLY = re.compile(rf"(?:{_REPLY_OUTCOME})\Z")
+_DENIED_REPLY = re.compile(
+    rf"(?:{_REPLY_STAGE})(?:わけ|訳|の)(?:では|じゃ)(?:な(?:い|かった)(?:です)?|ありません(?:でした)?)\Z")
 _REPORTED_REPLY = re.compile(
     rf"(?:{_REPLY_OUTCOME})(?:と(?:聞い|知っ|言われ|書かれ)(?:た|ました)|らしい|そうだ|そうです|かもしれ(?:ない|ません))\Z")
 
@@ -858,7 +860,8 @@ _REPLY_IMPRESSION = re.compile(
 
 
 _REPLY_PURPOSE = re.compile(
-    r"(?:後輩|新人|同僚|先輩|相手|部下)が(?:自分の)?(?:希望|意見|考え)を(?:言える|伝えられる)ようにしたかった"
+    r"(?:後輩|新人|同僚|先輩|相手|部下)が(?:"
+    r"(?:自分の)?(?:希望|意見|考え)を(?:言える|伝えられる)|断りやすい|断れる|返事をしやすい)ようにしたかった"
 )
 
 
@@ -884,6 +887,10 @@ _RECORD_EVENT = re.compile(
     rf"(?P<tried>{_COMMUNICATION})(?:を)?しようとし(?:た|ました)|"
     rf"(?P<unmet>{_COMMUNICATION})(?:を)?したかった(?:けれども?|けど|のに)[、，,]?でき(?:なかった|ませんでした)|"
     rf"(?P<spoken_reply>{_SPOKEN_REPLY})|"
+    r"(?P<reply_time>その場で|すぐに?|その日のうちに|即座に|予定を確認する前に|しばらく考えてから)"
+    r"(?P<timed_reply>引き受け(?:た|ました)|断(?:った|りました))|"
+    r"(?P<held>いったん|一旦)(?:返事|返答)を保留に?し(?:た|ました)|"
+    r"(?P<delay>すぐには|その場では|その日のうちには)(?P<delayed>返事|返信)を?し(?:なかった|ませんでした)|"
     r"(?P<give_time>考える時間を(?:残し|渡し))(?:た|ました)|"
     r"(?P<first_reply>先に返事をしてもら)(?:った|いました)|"
     r"(?P<unhurried>返事を急(?:がなかった|ぎませんでした))|"
@@ -911,7 +918,7 @@ _RECORD_EVENT = re.compile(
     r"(?P<deferred>返信|返事|連絡)を後回しにし(?:た|ました)|"
     r"(?P<rushed>返信|返事)を急(?:いだ|ぎました|いでしまった|いでしまいました)|"
     r"(?P<waited>返事|返信|連絡)を待(?:った|ちました)|"
-    r"(?P<asked_wait>返事|返信)を待ってもら(?:った|いました)|"
+    r"(?P<asked_wait>返事|返信)[をは](?P<duration>少し|一日|翌日まで|明日まで|週末まで)?待ってもら(?:った|いました)|"
     r"(?P<contact>連絡を入れ)(?P<contact_end>た|ました|なかった|ませんでした)|"
     r"(?P<invite>(?:食事|映画|勉強会|飲み会|集まり|旅行|遊び|お茶|ランチ|講習)に誘)(?P<invite_end>った|いました|わなかった|いませんでした)|"
     r"(?P<accepted_invite>誘いに応じ)(?:た|ました)|"
@@ -987,6 +994,19 @@ def _event_question(event):
         return f"{action}しようと考えたきっかけは何でしたか？"
     if event["spoken_reply"]:
         return _spoken_reply_reason(event["spoken_reply"])
+    if event["reply_time"]:
+        accept = event["timed_reply"].startswith("引き受け")
+        choice = "引き受ける" if accept else "断る"
+        if event["reply_time"] == "しばらく考えてから":
+            return f"考えた末に、{choice}決め手になったのは何でしたか？"
+        if event["reply_time"] == "予定を確認する前に":
+            return f"予定を確かめる前に、何をもとに{choice}と決めましたか？"
+        decision = "引き受けた" if accept else "断った"
+        return f"{event['reply_time']}{decision}とき、何が決め手になりましたか？"
+    if event["held"]:
+        return "そのとき、どんな事情で返事を保留しましたか？"
+    if event["delay"]:
+        return f"{event['delay']}{event['delayed']}をしなかったのは、どんな事情からですか？"
     if event["give_time"]:
         return f"{event['give_time']}たのは、どんな理由からですか？"
     if event["first_reply"]:
@@ -1054,7 +1074,10 @@ def _event_question(event):
     if event["waited"]:
         return f"{event['waited']}を待ったのは、どんな理由からですか？"
     if event["asked_wait"]:
-        return f"どんな事情で{event['asked_wait']}を待ってもらったのですか？"
+        duration = event["duration"] or ""
+        if duration == "明日まで":
+            duration = "翌日まで"
+        return f"どんな事情で{event['asked_wait']}を{duration}待ってもらったのですか？"
     if event["contact"]:
         if event["contact_end"] in ("た", "ました"):
             return "連絡を入れたきっかけは何でしたか？"
@@ -1291,7 +1314,8 @@ def _stated_reason(anchor):
         event = _RECORD_EVENT_END.search(sentence) if whole_state else None
         impression = whole_state and _personal_impression(sentence)
         reply = (turn or impression or _FINAL_REPLY.search(sentence)
-                 or (event and (event["listened"] or event["refrained"] or event["advice"])))
+                 or (event and (event["listened"] or event["refrained"] or event["advice"]
+                                or event["delay"] or event["asked_wait"])))
         if not following and whole_state and (reason := _DIRECT_REASON.match(remainder)
                                               or (reply and _REPLY_EXPLANATION.match(remainder))):
             cause = reason["cause"]
@@ -1397,7 +1421,8 @@ def _foreign_reason_anchor(anchor):
         return not _whole_record_sentence(anchor)
     if _REPLY_IMPRESSION.search(anchor.quote + rest):
         return True
-    if _EXTERNAL_OUTCOME.search(anchor.quote + rest) or _REPORTED_REPLY.search(anchor.quote + rest):
+    if (_DENIED_REPLY.search(anchor.quote) or _EXTERNAL_OUTCOME.search(anchor.quote + rest)
+            or _REPORTED_REPLY.search(anchor.quote + rest)):
         return True
     # The invitation or request is the other person's act. A generic
     # reason question would ask the recipient to supply their motive.
@@ -1478,6 +1503,10 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                 and len(quote) < 6 and _FINAL_REPLY.fullmatch(quote) and selected.text.count(quote) == 1):
             for sentence in _RECORD_SENTENCE.findall(selected.text):
                 turn = _REPLY_TURN.fullmatch(sentence.strip()) or _REPLY_AFTER_OTHER.fullmatch(sentence.strip())
+                timed = _RECORD_EVENT_END.search(sentence.strip())
+                if timed and timed["reply_time"] and timed["timed_reply"] == quote:
+                    quote = sentence.strip()
+                    break
                 if turn and turn["final"].endswith(quote):
                     quote = turn.group()
                     break
@@ -1983,9 +2012,11 @@ def _confirm_reading(raw, plan, *, citation_verified=False):
     anchor = plan.anchor
     if plan.is_record_reason and not plan.condition:
         # A reader can accept a literal quote yet miss that its continuation
-        # changes the speaker or negates the wish. Do not issue that fragment.
+        # changes the speaker or negates the reply or wish. Do not issue that fragment.
         tail = re.split(r"[。！？!?\n\r]", anchor.source.text[anchor.end:], maxsplit=1)[0].strip()
         quote = anchor.quote
+        if _FINAL_REPLY.search(quote) and re.match(r"わけ|訳|の(?:では|じゃ|かも)|と(?!き|ころ)|って|かも|らしい|そう", tail):
+            return False
         if tail and (_FEELING_END.search(quote) or any(
                 wish.start() < len(quote) <= wish.end() < len(quote + tail)
                 for wish in _WISH_PREDICATE.finditer(quote + tail))):
@@ -2620,6 +2651,14 @@ async def generate_question(prepared, sources, *, material, generate):
         plan_guidance += ("\n相手の返事と本人の返事が同じ一文にあるとき、どちらが何を言ったかを分けてください。"
                           "本人の判断の理由がまだ分からなければ、二人の返事を一続きに引用し、"
                           "相手の返事のあと、本人が返事をするまでに何を考えたかを尋ねてください。")
+    if any(row.field in {"thought", "action"} and
+           any((event := _RECORD_EVENT_END.search(sentence.strip())) and
+               (event["reply_time"] or event["delay"] or event["duration"] or event["held"])
+               for sentence in _RECORD_SENTENCE.findall(row.text))
+           for row in sources.values()):
+        plan_guidance += ("\n返事をした時点も判断の一部です。その場で引き受けたことと、"
+                          "その場では返事をしなかったことを分け、いつどうしたかが分かる一文を引用します。"
+                          "理由や目的が続く文に書かれていたら聞き直しません。")
     if any(row.field in {"thought", "action"} and _PENDING_REPLY.search(row.text.rstrip("。！!"))
            for row in sources.values()):
         plan_guidance += ("\n保留中、まだ返事をしていない、返事ができていないという本人の言葉を区別します。"

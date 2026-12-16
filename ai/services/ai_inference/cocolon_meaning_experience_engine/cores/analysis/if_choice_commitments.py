@@ -11,6 +11,7 @@ import re
 import unicodedata
 
 from .if_shared_work import shared_work
+from .if_study_help import study_help
 
 _PERSON = (r'家族|両親|親|母親?|父親?|兄弟|姉妹|兄|姉|妹|弟|子供|子ども|こども|夫|妻|'
            r'パートナー|恋人|友人|友達|友だち|仲間|同僚|先輩|後輩|祖父母|祖母|祖父')
@@ -467,7 +468,8 @@ def meeting_notice_peer(limit, intent):
 
 def choice_condition(limit, intent):
     return bool(discussion_peer(limit, intent) or _scheduling_peer(limit, intent)
-                or meeting_notice_peer(limit, intent) or shared_work(limit, intent))
+                or meeting_notice_peer(limit, intent) or shared_work(limit, intent)
+                or study_help(limit, intent))
 
 
 # Check the duration itself. Moving an activity or waking up earlier does
@@ -652,6 +654,8 @@ def express_limits(limits):
             if schedule := _OWN_CALENDAR.fullmatch(part):
                 calendar = schedule['calendar']
                 yield _PromiseBeforeSchedule(calendar), f'{calendar}が分かるまでは会う日を決めずに、何を先に伝えたいですか？'
+            if help_with_study := study_help(part):
+                yield help_with_study, f'{help_with_study.learner}に答えを教えずに手伝うとしたら、どんなことができそうですか？'
             if work := shared_work(part):
                 yield work, f'{work.peer}の代わりに全部は作らずに、{work.work}のどの部分なら手伝えそうですか？'
             if day := _DAY_OFF.fullmatch(part):
@@ -1193,6 +1197,8 @@ def proposal_in_context(limit, intent, action, effort, *, label='', factor=''):
     if any(pattern.search(action) for pattern, _ in express_limits([limit])):
         return None
     condition = limit.rstrip('。')
+    if study := study_help(condition, intent):
+        return study.view(action)
     if work := shared_work(condition, intent):
         return work.view(action)
     if peer := discussion_peer(limit, intent):

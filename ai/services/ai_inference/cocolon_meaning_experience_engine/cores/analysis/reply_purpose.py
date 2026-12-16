@@ -2,10 +2,13 @@
 from dataclasses import dataclass
 import re
 
-from .ordinary_choice_evidence import _COMPANION, _REQUEST_EVENT, _SELF, _STOPS, _request_reply, WrittenChoice
+from .ordinary_choice_evidence import (
+    _COMPANION, _NAMED_CONTEXT, _REQUEST_EVENT, _SELF, _STOPS, _request_reply, WrittenChoice,
+)
 
 
 PURPOSE_EDGE = '返事に共通する目的'
+DIFFERENCE_EDGE = '依頼に対する返事の違い'
 # Match the beneficiary and the whole purpose. Two notes mentioning a
 # colleague or a request do not by themselves establish a shared aim.
 _PURPOSE = re.compile(
@@ -16,6 +19,11 @@ _PURPOSE = re.compile(
     r'(?:断り|返事をし|意見を言い|希望を言い)やすい|(?:自分で)?予定を確認できる)ように|'
     r'にも?(?:(?:自分で)?(?:決める|選ぶ|考える|断る|返事をする|予定を確認する|希望を言う)(?:余地|時間)|'
     r'選択肢|考える余裕)を(?P<verb>残|確保)(?:したかった(?:ので|から)|したくて|す(?:る)?ために))')
+# An explicit aim in the writer's own decision can be read without
+# claiming that they actually checked, consulted, protected or secured it.
+_PERSONAL_AIM = re.compile(
+    rf'(?:(?:{_COMPANION}との)?{_NAMED_CONTEXT}を(?:確認する|確かめる|調整する|守る|確保する|優先する|大切にする|聞く|考える|進める|終える|終わらせる)|'
+    rf'{_COMPANION}(?:に|と)相談する|{_COMPANION}と(?:話す|会う|過ごす))ために')
 # A complete earlier action by the named person, not a prediction that
 # they will agree. Preserve the content of speech, including したい.
 _BEFORE_REPLY = re.compile(
@@ -38,18 +46,19 @@ class _Reply:
     polite: str
 
 
-def _read(text):
+def _read(text, *, contrast=False):
     event = _REQUEST_EVENT.match(text)
     if not event or not text[event.end():].startswith('。'):
         return None
     tail = text[event.end() + 1:].rstrip('。．.')
     purpose = _PURPOSE.match(tail)
-    if not purpose:
+    if not purpose and not contrast:
         return None
-    person = purpose['person']
-    remainder = tail[purpose.end():].lstrip('、，, ')
+    person = purpose['person'] if purpose else ''
+    aim = purpose or _PERSONAL_AIM.match(tail)
+    remainder = tail[aim.end():].lstrip('、，, ') if aim else tail
     timing = ''
-    if remainder.startswith(person + 'が'):
+    if person and remainder.startswith(person + 'が'):
         previous = _BEFORE_REPLY.match(remainder, len(person) + 1)
         if not previous:
             return None
@@ -61,8 +70,10 @@ def _read(text):
     if not reply:
         return None
     prefix += reply.modifier
-    phrase = purpose[0]
-    if purpose['verb']:
+    phrase = aim[0] if aim else ''
+    if not purpose:
+        intent = phrase.removesuffix('ために')
+    elif purpose['verb']:
         stem = phrase[:purpose.end('verb')]
         intent = stem + ('す' if purpose['verb'] == '残' else 'する')
         if phrase.endswith('ために') and phrase != intent + 'ために':
@@ -83,9 +94,9 @@ def passage(roots):
     return roots[0]['quote'].rstrip(_STOPS) + '、' + roots[1]['quote'].rstrip('。．.') + '。'
 
 
-def recorded_purpose(record, roots, thoughts, events, memo_events):
-    reply = _read(passage(roots))
-    if not reply:
+def recorded_purpose(record, roots, thoughts, events, memo_events, *, contrast=False):
+    reply = _read(passage(roots), contrast=contrast)
+    if not reply or not reply.purpose:
         return None
     number, last = roots[0]['field'], roots[-1]['field']
     # The model can cite the setting, aim and reply in separate units.
@@ -130,3 +141,45 @@ def comparison(explanations):
     return dict(title=title, criterion=criterion, description=description, labels=[r.action for r in pair],
                 detail=detail, contexts=[['行動の目的', r.purpose.removesuffix('ので').removesuffix('から')]
                                          for r in pair], flow_titles=titles)
+
+
+def difference(explanations):
+    """Contrast two replies to the same task without giving them a shared motive."""
+    pair = [_read(text, contrast=True) for text in explanations]
+    x, y = pair
+    if not x or not y or x.decision == y.decision or x.intent == y.intent:
+        return None
+    tasks = [_REQUEST_EVENT.fullmatch(r.event)['target'] for r in pair]
+    if tasks[0] != tasks[1]:
+        return None
+    events = [re.sub(r'ました$', 'た', r.event) for r in pair]
+    same = events[0] == events[1]
+    title = tasks[0] + 'を頼まれたときの二つの返事'
+    both = bool(x.intent and y.intent)
+    contexts, summaries, details, titles, replies = [], [], [], [], []
+    for i, r in enumerate(pair):
+        start = '別のときは、' if i and same else events[i] + 'とき、'
+        when = r.timing + '、あなたは' if r.timing else ''
+        cause = r.purpose + '、' if r.purpose else ''
+        summaries.append(start + cause + when + r.polite + '。')
+        replies.append(start + when + r.polite + '。')
+        # Do not draw an arrow from a request to a reply as if the request
+        # itself were a reason. Keep the lone purpose on its own branch.
+        context = (['行動の目的', r.purpose.removesuffix('ので').removesuffix('から')]
+                   if r.intent else ['一緒に書いたこと', r.event])
+        contexts.append(context)
+        heading = '' if same else events[i] + 'とき、'
+        titles.append(heading + ('' if both else cause) + when + r.plain)
+        if r.intent:
+            details.append(f'{r.plain}のは、{r.intent}ためでした。')
+    if same and not (x.timing or y.timing):
+        contrast = f'{events[0]}とき、{x.plain}ことも、{y.plain}こともありました。'
+    else:
+        contrast = ''.join(replies)
+    description = ''.join(summaries)
+    criterion = summaries[0]
+    detail = contrast + ''.join(details)
+    if len(criterion) > 160 or max(map(len, titles)) > 80 or max(len(description), len(detail)) > 360:
+        return None
+    return dict(title=title, criterion=criterion, description=description, labels=[r.action for r in pair],
+                detail=detail, contexts=contexts, flow_titles=titles)

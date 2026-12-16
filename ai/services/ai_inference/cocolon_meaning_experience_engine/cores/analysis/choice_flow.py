@@ -6,7 +6,7 @@ alternative alone is insufficient to put a reason above an action.
 from collections import Counter
 import re
 
-from .reply_purpose import PURPOSE_EDGE, comparison as purpose_comparison
+from .reply_purpose import PURPOSE_EDGE, DIFFERENCE_EDGE, comparison as purpose_comparison, difference
 from .ordinary_choice_evidence import (
     _CONTEXT_EDGE, _COMPETING_EDGE, _REPEATED_CONTEXT_EDGE, _REPEATED_REASON_EDGE, _context_action, _saved_context_parts,
     _COMMON_REASON_EDGE, _EVENT_SELECTION_EDGE, _SWAPPED_REASON_EDGE, _SCENE_REASON_EDGE, _SCENE_THOUGHT_EDGE, _context_separator, _REQUEST_EDGE,
@@ -356,7 +356,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
         if (len(links) != 1 or {links[0]['from_ref'], links[0]['to_ref']} != set(refs)
                 or (links[0]['explanation'] != axis['criterion']
                     and not (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
-                             and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, PURPOSE_EDGE)
+                             and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE)
                              and links[0]['explanation'] == axis['description'] and len(axis['description']) <= 160))):
             continue
         pair = [by_ref[r] for r in refs]
@@ -364,9 +364,10 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                or n['context'] or n['unknowns'] or not n.get('evidence_badge_count') for n in pair):
             continue
         if (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
-                and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE, PURPOSE_EDGE)):
-            if links[0]['label'] == PURPOSE_EDGE:
-                branches = purpose_comparison([node['explanation'] for node in pair])
+                and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE)):
+            if links[0]['label'] in (PURPOSE_EDGE, DIFFERENCE_EDGE):
+                compare = purpose_comparison if links[0]['label'] == PURPOSE_EDGE else difference
+                branches = compare([node['explanation'] for node in pair])
             else:
                 from .ordinary_structure_evidence import _request_comparison, _support_comparison
                 from .ordinary_choice_evidence import _reply_explanation

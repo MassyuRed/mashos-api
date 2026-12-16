@@ -363,10 +363,19 @@ _SHARED_NEWS = re.compile(
     rf'(?:私(?:は|も))?(?:嬉|うれ)し(?P<tense>い|かった){_CONTRAST}'
     r'(?P<day>明日|明後日|今日|来週|今度)の(?:自分|私|わたし|僕)の'
     r'(?P<event>試験|面接|発表|本番|大会|試合|審査|入試|受験|オーディション)(?:が|は)(?P<mood>心配|不安)(?:だ|です)?')
-_OCCASION = (
-    rf'(?P<occasion>(?:{_EVENT_WHEN})?(?P<event>発表|発表会|演奏会|講演|面接|プレゼン|報告会|'
+_EVENT_NAME = (
+    r'(?P<event>発表|発表会|演奏会|講演|面接|プレゼン|報告会|'
     r'説明会|試験|大会|試合|本番|スピーチ|面談|研修|授業|オーディション|(?:初めての)?(?:国内|海外)?旅行)'
-    r'(?:を(?:受ける|する)の|に(?:出る|参加する)の)?)')
+)
+_OCCASION = (rf'(?P<occasion>(?:{_EVENT_WHEN})?{_EVENT_NAME}'
+             r'(?:を(?:受ける|する)の|に(?:出る|参加する)の)?)')
+# Only an explicit move identifies an earlier time as the same event.
+# Two records with different times alone cannot establish this.
+_MOVED_EVENT = re.compile(
+    rf'(?P<occasion>(?P<day>今日|明日|明後日)の{_EVENT_NAME})(?:の(?:時間|開始時刻))?[がは][、，]?'
+    rf'(?P<slot>{_CLOCK_TEXT})から(?P<new>{_CLOCK_TEXT})に'
+    r'(?:変更にな(?:った|りました)|変わ(?:った|りました))。\s*'
+    r'楽しみ' + _CONTRAST + r'(?P<concern>.+)')
 _EVENT_PREFIX = re.compile(_OCCASION)
 _PREPARING = re.compile(_OCCASION + r'(?:が|は)楽しみ' + _CONTRAST + r'(?P<concern>.+)')
 _CONCERN_FIRST = re.compile(
@@ -497,12 +506,12 @@ def _receive_encouragement(current, memo, action, text, visible):
     return result if result != text else None
 
 
-def _mixed_practice(record):
+def _mixed_practice(record, *, moved=None):
     """Two first-person feelings and an explicit account of the preparation."""
     memo, action = _preparation_fields(record)
     # Both orders refer to one occasion. When it is dated in the concern,
     # require the second clause to repeat that event, not a different one.
-    scene = _PREPARING.fullmatch(memo) or _DATED_CONCERN.fullmatch(memo) or _CONCERN_FIRST.fullmatch(memo)
+    scene = moved or _PREPARING.fullmatch(memo) or _DATED_CONCERN.fullmatch(memo) or _CONCERN_FIRST.fullmatch(memo)
     if not scene:
         return None
     if scene.re is _CONCERN_FIRST and _EVENT_PREFIX.match(scene['concern']):
@@ -539,7 +548,13 @@ def _mixed_practice(record):
                 or not re.fullmatch(r'(?:' + scene['event'] + r'の)?(?:原稿|台本|資料|スライド|話す内容|受け答え|自己紹介)',
                                     missed['object'])):
             return None
-    return scene['occasion'], concern['topic'], concern['feeling'], deed, levels, group
+    occasion = scene['occasion']
+    if moved:
+        if _event_slot(moved['new']) in (None, _event_slot(moved['slot'])):
+            return None
+        # The old slot is for looking up the prior entry only.
+        occasion = f'{moved["day"]}{moved["slot"]}の{moved["event"]}'
+    return occasion, concern['topic'], concern['feeling'], deed, levels, group
 
 
 def _different_time_only(current, occasion, records):
@@ -561,20 +576,63 @@ def _different_time_only(current, occasion, records):
     return True
 
 
+_ACTION_PAIR = re.compile(
+    r'(?P<first>[^。！？\n]{1,70}?)(?:。\s*(?:でも|ただ|けれど)?|けど|けれども?|が)[、，]?'
+    r'(?P<second>[^。！？\n]{1,70})')
+
+
+def _preparation_progress(current, moved):
+    """Keep both parts of a report. Completing a step says nothing about relief."""
+    _, action = _preparation_fields(current)
+    pair = _ACTION_PAIR.fullmatch(action)
+    if not pair:
+        return None
+    first, second = pair['first'], pair['second']
+    prior = _mixed_practice(dict(current, memo_action=first), moved=moved)
+    if not prior or not prior[5]:
+        return None
+    deed = prior[3]
+    if first.startswith('昨日は') and second.startswith('今日は') and deed.re is _MISSED_PREPARATION:
+        # An omitted object is recoverable only for the exact same operation.
+        if not deed['attempt'] or deed['aloud']:
+            return None
+        done = _ATTEMPT_VERBS[deed['attempt']]
+        possible = deed['attempt'] + 'た'
+        verb = second.removeprefix('今日は').lstrip('、，')
+        verb = verb.removeprefix(deed['object'] + 'を')
+        if verb == possible[:-1] + 'ました':
+            verb = possible
+        if verb not in (done, possible):
+            return None
+        return prior, f'{deed[0].removesuffix("です")}ものの、今日は{verb}と伺いました。'
+    if (prior[5] == 'speech' and deed.re is _PRACTICED
+            and deed['did'] in ('読んだ', '読み直した', '読み返した', '見直した')
+            and re.fullmatch(r'まだ声に出して(?:練習できて|練習して|読めて|読んで)いない',
+                             _preparation_status(second)) and not second.startswith('今日は')):
+        return prior, f'{deed[0]}ものの、{_preparation_status(second)}と伺いました。'
+    return None
+
+
 def _receive_mixed_practice(current, records, text, visible):
     """Never infer improvement from practice, nor rank two different feelings."""
-    now = _mixed_practice(current)
+    moved = _MOVED_EVENT.fullmatch(_preparation_fields(current)[0])
+    now = _mixed_practice(current, moved=moved)
+    progress = ''
     if not now:
-        return None
+        pair = _preparation_progress(current, moved)
+        if not pair:
+            return None
+        now, progress = pair
     occasion, topic, mood, deed, levels, group = now
     joy, worry = _DEGREE[levels['喜び']] + '楽しみ', _DEGREE[levels['不安']] + mood
-    opening = f'{occasion}が{joy}な一方で、{topic}、{worry}なのですね。'
+    event_name = moved['event'] if moved else occasion
+    opening = f'{event_name}が{joy}な一方で、{topic}、{worry}なのですね。'
     if levels['不安'] != 'weak' and levels['喜び'] == 'weak':
-        opening = f'{occasion}が{joy}で、{topic}、{worry}な気持ちもあるのですね。'
+        opening = f'{event_name}が{joy}で、{topic}、{worry}な気持ちもあるのですね。'
     missed = deed.re is _MISSED_PREPARATION
     today = '今日は' if current['memo_action'].strip().startswith('今日は') else ''
     this_action = today + deed[0].removesuffix('です')
-    actions = f'{this_action}と伺いました。'
+    actions = progress or f'{this_action}と伺いました。'
     contrast = ''
     distinct_time = bool(records) and _different_time_only(current, occasion, records)
     if distinct_time:
@@ -593,7 +651,7 @@ def _receive_mixed_practice(current, records, text, visible):
         if (not last or not _same_occasion(occasion, last[0], after, before)
                 or last[1:3] != (topic, mood)):
             return None
-        separate = (missed or last[3].re is _MISSED_PREPARATION
+        separate = (bool(moved or progress) or missed or last[3].re is _MISSED_PREPARATION
                     or bool(today) or earlier['memo_action'].strip().startswith('今日は'))
         if separate:
             if (not _EVENT_DAY.fullmatch(occasion) or '昨日' in last[3][0]
@@ -651,10 +709,15 @@ def _receive_mixed_practice(current, records, text, visible):
             wish = f'少しでも落ち着いて{event}を迎えられるよう、Emlisも応援しています。'
     else:
         wish = _practice_wish(topic) or f'その{mood}が少しでも和らぐよう、Emlisも願っています。'
+    if moved:
+        # Keep the timetable separate from the object of anticipation.
+        opening = (f'{moved["occasion"]}は{moved["slot"]}から{moved["new"]}に変わったのですね。'
+                   + actions + f'{event_name}を{joy}にしながらも、{topic}、{worry}なのですね。')
+        actions = ''
     received = opening + contrast + actions + wish
     if text == received:
         return None
-    if (not records and not missed and not distinct_time and not today
+    if (not records and not moved and not progress and not missed and not distinct_time and not today
             and all(part in visible for part in (occasion, joy, topic, worry, deed[0], 'Emlis'))
             and not _UNWRITTEN_RESULT.search(visible) and not _INFERRED_PRACTICE.search(visible)
             and not (group and re.search(r'慎重|前向き|自信|真剣|昨日|特別なもの|地道な努力', visible))

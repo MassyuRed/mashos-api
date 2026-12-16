@@ -933,12 +933,13 @@ def _paired_context(mode, topic, choices, records, scenes):
     from .semantic_admission import _named_choice_object
 
     left, right = choices
-    if mode == 'reply_purpose':
-        from .reply_purpose import PURPOSE_EDGE, comparison
-        branches = comparison([s[2] for s in scenes])
+    if mode in ('reply_purpose', 'reply_difference'):
+        from .reply_purpose import PURPOSE_EDGE, DIFFERENCE_EDGE, comparison, difference
+        compare, label = (comparison, PURPOSE_EDGE) if mode == 'reply_purpose' else (difference, DIFFERENCE_EDGE)
+        branches = compare([s[2] for s in scenes])
         if not branches or branches['labels'] != [s[1] for s in scenes]:
             return None
-        return branches['title'], branches['criterion'], branches['description'], PURPOSE_EDGE, scenes
+        return branches['title'], branches['criterion'], branches['description'], label, scenes
     if mode == 'support_context':
         from .ordinary_choice_evidence import _SUPPORT_EDGE
         branches = _support_comparison([s[1] for s in scenes], [c.condition for c in choices])
@@ -1184,7 +1185,7 @@ def _structure(comparison, choices, records=None):
         different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'recorded_context',
                                       'common_reason', 'event_selection')
                              or mode in ('action_appraisal', 'scene_reason', 'scene_thought', 'request_context', 'request_aim',
-                                         'invitation_context', 'support_context', 'reply_purpose') and choices[0].forms != choices[1].forms)
+                                         'invitation_context', 'support_context', 'reply_purpose', 'reply_difference') and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
         mode, topic = comparison
@@ -1456,7 +1457,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
                                   allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
                                   allow_reply_chain=False, allow_reply_explanation=False, allow_reply_purpose=False,
-                                  pending_appraisals=()):
+                                  allow_reply_difference=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -1555,7 +1556,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_deliberation=allow_deliberation, allow_request_context=allow_request_context,
                                    allow_invitation_context=allow_invitation_context, allow_support_context=allow_support_context,
                                    allow_request_deliberation=allow_request_deliberation, allow_reply_chain=allow_reply_chain,
-                                   allow_reply_explanation=allow_reply_explanation, allow_reply_purpose=allow_reply_purpose):
+                                   allow_reply_explanation=allow_reply_explanation, allow_reply_purpose=allow_reply_purpose,
+                                   allow_reply_difference=allow_reply_difference):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
@@ -1592,9 +1594,19 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     replies = defaultdict(list)
     parallel, repeated, related = defaultdict(list), defaultdict(list), defaultdict(list)
     schedules, joint, multiple = defaultdict(list), defaultdict(list), set()
+    requests = defaultdict(list)
     for choice in choices:
         if choice.paired_topic:
             topics[choice.kind, choice.paired_topic].append(choice)
+            if allow_reply_difference and choice.kind in ('request_context', 'reply_purpose'):
+                # A task can match even when just one person-facing aim was
+                # recorded. Prefer existing, fully shared comparisons below.
+                from .ordinary_choice_evidence import _REQUEST_EVENT
+                first = choice.roots[0]
+                event = _REQUEST_EVENT.match(first['quote'])
+                if (event and (choice.kind == 'reply_purpose' or choice.condition == event[0])
+                        and any(f == first['field'] and event[0] in q for f, q in memo_events)):
+                    requests['reply_difference', event['target']].append(choice)
             if choice.kind in ('request_context', 'invitation_context'):
                 from .ordinary_choice_evidence import _request_reply, _schedule_basis
                 invitation = choice.kind == 'invitation_context'
@@ -1669,7 +1681,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     joint = {key: cases for key, cases in joint.items() if key in multiple}
     for comparison, cases in (*topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
                               *contexts.items(), *parallel.items(), *repeated.items(), *related.items(), *schedules.items(),
-                              *joint.items()):
+                              *joint.items(), *requests.items()):
         mode, _ = comparison
         for left, right in combinations(cases, 2):
             compared = {left.record, right.record}
@@ -1686,7 +1698,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                 continue
             if (entry := _structure(comparison, (left, right), records)) is None:
                 continue
-            if allow_reply_explanation and mode in ('request_context', 'request_aim', 'invitation_context', 'reply_purpose'):
+            if allow_reply_explanation and mode in ('request_context', 'request_aim', 'invitation_context', 'reply_purpose', 'reply_difference'):
                 entry['paired_summary'] = True
             candidates.append(entry)
             used.update((left.record, right.record))

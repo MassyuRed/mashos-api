@@ -376,8 +376,6 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                     if blocks not in (original, diary.body_blocks):
                         raise unavailable('piece_model_source_mismatch')
                     return diary.as_candidate()
-                if outcome.reason_codes == ('complete_sentence_required',):
-                    raise unavailable('complete_sentence_required')
             if len(blocks) in (2, 3):
                 from piece_v2_linked_diary import saved_diary_continuation
                 continuation = saved_diary_continuation(source)
@@ -385,6 +383,8 @@ def generate_piece_candidate(source: PieceSourceSnapshot, *, authenticated_owner
                     if blocks != tuple(line for line in source.original_text.splitlines() if line):
                         raise unavailable('piece_model_source_mismatch')
                     return continuation.as_candidate()
+            if outcome.reason_codes == ('complete_sentence_required',):
+                raise unavailable('complete_sentence_required')
             fallback = saved_original_short_memo_piece(
                 source, require_single_thought=outcome.reason_codes == ('expression_meaning_not_admitted',),
                 verbatim_blocks=blocks)
@@ -657,7 +657,8 @@ def _saved_complete_diary(source, text, *, parallel_only=False):
         if len(units) > ENVELOPES['short_essay'][2]:
             if action or memo != parts[0].strip('\r\n') or len(memo) > ENVELOPES['short_essay'][1]:
                 return None
-            paragraphs = _parallel_diary_blocks(lines, breaks)
+            paragraphs = (_parallel_diary_blocks(lines, breaks)
+                          or _parallel_diary_blocks(lines, breaks, include_actions=True))
             if not paragraphs:
                 return None
         elif parallel_only:
@@ -2683,7 +2684,8 @@ def _mixed_diary_sequence(lines, *, beside_schedule=False):
             # A contrast can start a new line even without a full stop.
             reflection |= clause != line
             continue
-        if _DIARY_WEATHER.fullmatch(clause) or _ROUTINE_ACTIVITY.fullmatch(clause):
+        if (_DIARY_WEATHER.fullmatch(clause) or _ROUTINE_ACTIVITY.fullmatch(clause)
+                or _completed_diary_action(clause)):
             event = True
             continue
         # A separate activity is not an outcome inferred for the previous thought.
@@ -2717,13 +2719,48 @@ _DIARY_SCHEDULE_ITEM = re.compile(
     r'散歩|掃除|洗濯|料理|読書|運動|買い物|買い出し|片[付づ]け|昼寝|休憩)')
 
 
-def _parallel_diary_blocks(lines, breaks):
-    """Join adjacent time labels, retaining every word, date and qualification."""
+# Only the non-final verbs of a list take the connective stem. The
+# final verb must already express the same past tense and register.
+# A whole object + predicate match keeps a recipient, quotation,
+# future plan or failed attempt out of the list.
+_DIARY_PAST_ACTION = re.compile(
+    r'(?:(?P<time>早朝|朝|午前中?|昼|午後|夕方|夜|深夜)(?:は|に|から)、?)?'
+    r'(?:ゆっくり|少し|一人で|ひとりで|しばらく)?'
+    r'(?:(?:掃除|洗濯|散歩|仕事|料理|運動|読書|勉強|練習|買い物|昼寝|休憩)を?し|'
+    r'(?:部屋|家|机|台所|洗濯物|荷物)を(?:片[付づ]け|掃除し|整理し)|'
+    r'(?:(?:公園|外|近所|川沿い|海辺|街|道)を|(?:駅|学校|家|会社)まで)(?:歩|走|散歩し)|'
+    r'(?:本|小説|絵本|漫画)を読|(?:日記|手紙)を書|絵を描|'
+    r'(?:本|小説|絵本|漫画|パン|お弁当|お菓子|食材|野菜|牛乳|飲み物|コーヒー)を買|'
+    r'(?:コーヒー|お茶|水|牛乳)を飲|(?:朝|昼|晩)?(?:ご飯|ごはん)を食べ)'
+    r'(?P<ending>た|いた|った|んだ|[きみりい]?ました)')
+_DIARY_ACTION_ENDINGS = {
+    'し': ('た', ''), 'け': ('た', ''), 'べ': ('た', ''),
+    '歩': ('いた', 'き'), '書': ('いた', 'き'), '描': ('いた', 'き'),
+    '走': ('った', 'り'), '買': ('った', 'い'), '読': ('んだ', 'み'), '飲': ('んだ', 'み'),
+}
+
+
+def _completed_diary_action(unit):
+    match = _DIARY_PAST_ACTION.fullmatch(unit)
+    if not match:
+        return None
+    stem = unit[:match.start('ending')]
+    plain, suffix = _DIARY_ACTION_ENDINGS[stem[-1]]
+    if match['ending'] not in (plain, suffix + 'ました'):
+        return None
+    time = _DIARY_TIMES[match['time']][1] if match['time'] else None
+    return time, match['ending'].endswith('ました'), stem + suffix
+
+
+def _parallel_diary_blocks(lines, breaks, *, include_actions=False):
+    """Join adjacent time labels or a sequence of completed activities."""
     from piece_v2_content_policy import ENVELOPES
 
     visible = []
     boundaries = []
     previous = None
+    previous_action = None
+    consecutive = 0
     surrounding = []
     joined = False
     sentence_count = 0
@@ -2734,20 +2771,35 @@ def _parallel_diary_blocks(lines, breaks):
             boundaries.append(len(visible))
         if index in breaks or len(lines) <= 3:
             previous = None
+            previous_action = None
         # A final line without a stop is still a sentence. Count every
         # written unit before rendering, including unpunctuated lines.
         for written in re.split(r'(?<=。)(?!$)', line):
             unit = written.removesuffix('。')
             label = _DIARY_SCHEDULE_ITEM.fullmatch(unit)
-            if label:
+            action = _completed_diary_action(unit) if include_actions else None
+            if label or action:
                 if surrounding and not _mixed_diary_sequence(surrounding, beside_schedule=True):
                     return None
                 surrounding = []
-                current = _DIARY_TIMES[label[1]]
+                current = _DIARY_TIMES[label[1]] if label else None
             else:
                 surrounding.append(unit)
                 current = None
-            if previous and current and previous[0] == current[0]:
+            connect = False
+            if previous_action and action:
+                before, polite, stem, prior_unit = previous_action
+                when, register, _ = action
+                if before is not None and when is not None and before >= when:
+                    return None
+                # Limit each group to three. Do not extend a time marker
+                # over an undated event, or give an earlier verb a new date.
+                connect = (consecutive < 3 and polite == register
+                           and (before is None) == (when is None) and prior_unit != unit)
+            if connect:
+                visible[-1] = visible[-1].removesuffix('。')[:-len(prior_unit)] + stem + '、' + written
+                joined = True
+            elif previous and current and previous[0] == current[0]:
                 if previous[1] >= current[1]:
                     return None
                 visible[-1] = visible[-1].removesuffix('。') + '、' + written
@@ -2761,6 +2813,8 @@ def _parallel_diary_blocks(lines, breaks):
                 else:
                     visible.append(written)
             previous = current
+            previous_action = (*action, unit) if action else None
+            consecutive = consecutive + 1 if connect else 1
     if not joined or (surrounding and not _mixed_diary_sequence(surrounding, beside_schedule=True)):
         return None
     return tuple(visible) if len(visible) <= 3 else tuple(_diary_blocks(visible, boundaries))

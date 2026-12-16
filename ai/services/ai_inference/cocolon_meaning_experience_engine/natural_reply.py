@@ -4294,6 +4294,8 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
                 return f'{event}のですね。そのとき、{_selected_emotion_degree(original, feeling)}{state}ことも伝わってきました。'
             return f'{event}のですね。{received}も、Emlisに伝わりました。'
         if isinstance(detail, dict) and detail.get('daily'):
+            if detail.get('preparation'):
+                received = f"{detail['preparation']}ことも、{received}"
             return f'{event}のですね。{received}も、Emlisに伝わりました。'
         if detail['task']:
             when = detail['request_date'] + '、' if detail['request_date'] else ''
@@ -9287,17 +9289,33 @@ def _routine_action_plain(act):
     return act
 
 
+def _routine_alternative(detail, words):
+    from .emlis_question import _STUDY_TIME
+
+    if detail['routine'] == 'study' and (when := re.fullmatch(rf'({_STUDY_TIME})(?:です|にします)?', words)):
+        return when[1] + 'に勉強する'
+    return _routine_action_plain(words)
+
+
 def _routine_reply(event, answers, original):
     """Keep the decision, alternative and priority on their respective turns."""
     from .emlis_question import (_DECISION_VALUE, authored_decision_reason, decision_boundary, routine_reason,
                                  routine_condition, routine_action, routine_boundary)
 
-    first = routine_reason(event[2], answers[0])
+    detail = event[2]
+    first = routine_reason(detail, answers[0])
     words = answers[-1].strip().rstrip('。．.')
+    # A single answer can state both the condition and the alternative,
+    # or even the criterion. Read them together without fabricating a turn.
+    pair = re.fullmatch(r'([^。．.]{1,80})[。．.]\s*([^。．.]{1,80})', words)
+    if len(answers) == 1 and pair and routine_boundary(detail, pair[2]):
+        first = routine_reason(detail, pair[1])
     unknown = re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words)
     refused = re.fullmatch(r'(?:今は)?(?:答え|話し|言い)たく(?:ない|ありません)(?:です)?', words)
     feeling = _decision_feeling(original)
     follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
+    if preparation := detail.get('preparation'):
+        follow = f'{preparation}ことも、' + (follow or 'Emlisに伝わりました。')
     if first:
         if first.endswith('のため'):
             text = f'{first}に、{event[0]}のですね。'
@@ -9307,6 +9325,9 @@ def _routine_reply(event, answers, original):
             text = _receive_daily_reason(event[0], first)
     if len(answers) == 1:
         if first:
+            if pair and (choice := routine_boundary(detail, pair[2])):
+                alt = _routine_alternative(detail, choice['act'])
+                text += f"{choice['condition']}、{alt}というお考えも伺いました。"
             return text + follow
         if unknown:
             return f'{event[0]}理由は、今はまだはっきりしないのですね。' + follow
@@ -9315,18 +9336,23 @@ def _routine_reply(event, answers, original):
         text = f'{event[0]}のですね。'
     elif first:
         second = answers[1].strip().rstrip('。．.')
-        choice = routine_boundary(event[2], second) or decision_boundary(event[0], second, False)
-        condition = routine_condition(event[2], second)
+        extra = words if len(answers) == 3 else ''
+        if len(answers) == 2 and pair and (
+                (routine_boundary(detail, pair[1]) and _DECISION_VALUE.fullmatch(pair[2]))
+                or (routine_condition(detail, pair[1]) and routine_action(detail, pair[2]))):
+            second, extra = pair[1], pair[2]
+        choice = routine_boundary(detail, second) or decision_boundary(event[0], second, False)
+        condition = routine_condition(detail, second)
         if condition:
-            if len(answers) == 3 and routine_action(event[2], words):
+            if extra and routine_action(detail, extra):
                 when = condition if condition.endswith('たら') else condition + 'は'
-                return text + f'{when}、{_routine_action_plain(words)}というお考えも伺いました。' + follow
+                return text + f'{when}、{_routine_alternative(detail, extra)}というお考えも伺いました。' + follow
             text += f'変えるとしたら「{condition}」とのことですね。'
             if len(answers) == 2:
                 return text + follow
         elif choice:
-            alternative = choice['condition'] + _routine_action_plain(choice['act'])
-            if len(answers) == 3 and (value := _DECISION_VALUE.fullmatch(words)):
+            alternative = choice['condition'] + _routine_alternative(detail, choice['act'])
+            if extra and (value := _DECISION_VALUE.fullmatch(extra)):
                 priority = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
                 return text + f'「{alternative}」と考えていて、{priority}と伺いました。' + follow
             text += f'{alternative}というお考えも伺いました。'

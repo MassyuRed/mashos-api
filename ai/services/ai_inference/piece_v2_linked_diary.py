@@ -156,7 +156,53 @@ _TASK_PAST = {
 }
 
 
-def _diary_outcome(memo, action, *, grouped=False):
+def _diary_after_activities(paragraphs, action, obj, activity):
+    """Keep a named wish and its actual outcome after unrelated chores."""
+    from piece_v2_generation import (
+        _completed_diary_action, _DIARY_OWN_STATE, _diary_outlook_comparison, _parallel_diary_blocks,
+    )
+
+    if len(paragraphs) > 2 or not all(p.endswith('。') for p in paragraphs):
+        return None
+    # Only the first paragraph can supply a sequence of activities.
+    # Neither an earlier mention of the same task nor another person
+    # can stand in for a wish or give the outcome a different subject.
+    first = paragraphs[0]
+    day = re.match(r'(?:今日|昨日)[はも](?:お?休み|休日|仕事|出勤|夜勤|非番)。', first)
+    intro = day[0] if day else ''
+    for unit in first[len(intro):-1].split('。'):
+        if not _completed_diary_action(unit):
+            break
+        if obj in unit:
+            return None
+        intro += unit + '。'
+    if not intro or (day and intro == day[0]):
+        return None
+    remaining = ''.join(paragraphs)[len(intro):]
+    if not remaining:
+        return None
+    lines = remaining[:-1].split('。')
+    if not _diary_outlook_comparison(lines, required_object=obj):
+        found = False
+        for line in lines:
+            clause = re.sub(r'^(?:でも|だけど|けれども?)、?', '', line)
+            wish = _desire(clause + '。')
+            if wish and wish[:2] == (obj, activity[:-1]) and not found:
+                found = True
+            elif clause.endswith(('たい', 'たくない')) or not _DIARY_OWN_STATE.fullmatch(clause):
+                return None
+        if not found:
+            return None
+    limit = ENVELOPES['short_essay'][2]
+    if intro.count('。') + len(lines) + 1 > limit:
+        joined = _parallel_diary_blocks([intro], [], include_actions=True)
+        if not joined or joined[0].count('。') + len(lines) + 1 > limit:
+            return None
+        paragraphs = [joined[0] + paragraphs[0][len(intro):], *paragraphs[1:]]
+    return (*paragraphs, action.rstrip('\r\n'))
+
+
+def _diary_outcome_blocks(memo, action, *, grouped=False):
     """Match a separately recorded event without deciding whether the writer succeeded."""
     from piece_v2_generation import _DIARY_TASKS, _diary_outlook_comparison
 
@@ -164,30 +210,32 @@ def _diary_outcome(memo, action, *, grouped=False):
     # Only the literal reader can group several lines into one visible block.
     if (not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97
             or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+。?(?:\r?\n)*', action)):
-        return False
+        return None
     paragraphs = [s for s in re.split(r'\r?\n', memo) if s]
     if not paragraphs or (not grouped and len(paragraphs) > 2):
-        return False
+        return None
     # A wish and the writer's surrounding states need the same reading
     # with or without a paragraph break. Never splice partial words.
     if (len(paragraphs) > 1 and all(p.endswith('。') for p in paragraphs)
             and _wish_with_context(''.join(paragraphs), action.rstrip('\r\n'))):
-        return True
+        return (*paragraphs, action.rstrip('\r\n'))
     event = _RESULT.sub('', action.rstrip('\r\n').removesuffix('。'), count=1)
     prefix = _PREFIX.match(event)
     obj = prefix['object']
     if obj not in _DIARY_TASKS:
-        return False
+        return None
     activity, _ = _DIARY_TASKS[obj]
     if not re.fullmatch(_TASK_PAST[activity], event[prefix.end():]):
-        return False
+        return None
     # The thought must name the object independently. A trial, actual
     # outcome, inability or decision not to act keeps its original words.
     lines = [line for part in paragraphs for line in part.removesuffix('。').split('。')]
     if _diary_outlook_comparison(lines, required_object=obj):
-        return True
+        return (*paragraphs, action.rstrip('\r\n'))
     wish = _desire(lines[0] + '。') if len(lines) == 1 else None
-    return bool(wish and wish[:2] == (obj, activity[:-1]))
+    if wish and wish[:2] == (obj, activity[:-1]):
+        return (*paragraphs, action.rstrip('\r\n'))
+    return _diary_after_activities(paragraphs, action, obj, activity)
 
 
 def _written_link(memo, action):
@@ -220,7 +268,7 @@ def linked_diary_fields(source, *, grouped=False):
         memo, action = parts
         if _ACTOR_OR_CONTROL.search(source.original_text) or re.search(_ROLE, source.original_text):
             return None
-        if not (_diary_outcome(memo, action, grouped=grouped) or (
+        if not (_diary_outcome_blocks(memo, action, grouped=grouped) or (
                 re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]{1,160}', memo)
                 and re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}。', action)
                 and _written_link(memo, action))):
@@ -237,7 +285,7 @@ def linked_diary_fields(source, *, grouped=False):
 def needs_literal_continuation(pair):
     """The ordinary source plan cannot read this boundary in isolation."""
     return (not pair[0].endswith('。') or pair[1].startswith(('そのまま', 'そのため'))
-            or _wish_with_context(*pair) or _diary_outcome(*pair))
+            or _wish_with_context(*pair) or _diary_outcome_blocks(*pair) is not None)
 
 
 def _literal_artifact(blocks):
@@ -258,8 +306,8 @@ def saved_diary_continuation(source):
     pair = linked_diary_fields(source)
     if pair is None or not needs_literal_continuation(pair):
         return None
-    if _diary_outcome(*pair):
-        return _literal_artifact(tuple(line for line in source.original_text.splitlines() if line))
+    if lines := _diary_outcome_blocks(*pair):
+        return _literal_artifact(lines)
     return _literal_artifact(pair if pair[0].endswith('。') else (''.join(pair),))
 
 

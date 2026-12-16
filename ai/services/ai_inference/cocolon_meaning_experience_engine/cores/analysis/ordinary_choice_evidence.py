@@ -1479,7 +1479,7 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
 def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
                       situated_context=False, scene_reason=False, deliberation=False, request_context=False,
                       invitation_context=False, support_context=False, request_deliberation=False, reply_chain=False,
-                      reply_explanation=False, reply_purpose=False):
+                      reply_explanation=False, reply_purpose=False, reply_difference=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -1496,7 +1496,7 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
         roots.append(dict(field=field['field'], quote=text))
     if reply_purpose and _REQUEST_EVENT.match(roots[0]['quote']):
         from .reply_purpose import recorded_purpose
-        if choice := recorded_purpose(record, roots, thoughts, events, memo_events):
+        if choice := recorded_purpose(record, roots, thoughts, events, memo_events, contrast=reply_difference):
             return choice
     if support_context and _SUPPORT_ACTION.search(roots[-1]['quote'].rstrip('。．.')):
         if choice := _context_choice(record, roots, thoughts, events, memo_events, support=True):
@@ -1999,7 +1999,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
                      allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
                      allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
-                     allow_reply_chain=False, allow_reply_explanation=False, allow_reply_purpose=False):
+                     allow_reply_chain=False, allow_reply_explanation=False, allow_reply_purpose=False,
+                     allow_reply_difference=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -2057,7 +2058,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                                         invitation_context=allow_invitation_context, support_context=allow_support_context,
                                         request_deliberation=allow_request_deliberation,
                                         reply_chain=allow_reply_chain, reply_explanation=allow_reply_explanation,
-                                        reply_purpose=allow_reply_purpose)
+                                        reply_purpose=allow_reply_purpose, reply_difference=allow_reply_difference)
             if context:
                 choices.append(context)
         all_sentences = []
