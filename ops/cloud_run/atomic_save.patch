@@ -1,0 +1,103 @@
+--- a/ai/services/ai_inference/api_emotion_submit.py
++++ b/ai/services/ai_inference/api_emotion_submit.py
+@@ -491,4 +491,5 @@
+     is_secret: bool,
+     receive_emlis_questions: bool = True,
++    initial_receipt: Optional[dict] = None,
+ ) -> Dict[str, Any]:
+     """
+@@ -514,4 +515,10 @@
+     if emotion_strength_avg is not None:
+         payload["emotion_strength_avg"] = emotion_strength_avg
++
++    if initial_receipt is not None:
++        from initial_submission import save_with_initial
++        saved, queued = await save_with_initial(payload, initial_receipt)
++        initial_receipt["queued"] = queued
++        return saved
+
+     resp = await _sb_post_shared(
+@@ -2280,4 +2287,5 @@
+                 "notify_friends": notify_friends,
+                 "receive_emlis_questions": payload.receive_emlis_questions,
++                "submission_key": request.headers.get("Idempotency-Key"),
+             },
+             user_id=user_id,
+--- a/ai/services/ai_inference/home_gateway/command_gateway.py
++++ b/ai/services/ai_inference/home_gateway/command_gateway.py
+@@ -62,4 +62,5 @@
+             notify_friends=True if payload.get("notify_friends") is None else bool(payload.get("notify_friends")),
+             receive_emlis_questions=payload.get("receive_emlis_questions", True),
++            submission_key=payload.get("submission_key"),
+         )
+
+--- a/ai/services/ai_inference/emotion_submit_service.py
++++ b/ai/services/ai_inference/emotion_submit_service.py
+@@ -1229,4 +1229,5 @@
+     notify_friends: bool = True,
+     receive_emlis_questions: bool = True,
++    submission_key: Optional[str] = None,
+ ) -> Dict[str, Any]:
+     """Persist one emotion submission and trigger the existing post-submit flow."""
+@@ -1242,5 +1243,13 @@
+
+     effective_created_at = str(created_at or "").strip() or datetime.now(timezone.utc).isoformat()
++    from initial_submission import reserve_initial
++    receipt = {} if reserve_initial() else None
++    if submission_key is not None:
++        if receipt is None:
++            raise HTTPException(503, "Submission replay unavailable")
++        receipt.update(key=submission_key, requested_at=str(created_at or "").strip(),
++                       notify=bool(notify_friends))
+     inserted = await _insert_emotion_row(
++        **({"initial_receipt": receipt} if receipt is not None else {}),
+         user_id=str(user_id or "").strip(),
+         emotions=normalized["emotions_tags"],
+@@ -1273,13 +1282,14 @@
+         pass
+
+-    _start_post_submit_background_tasks(
+-        user_id=str(user_id or "").strip(),
+-        emotion_details=normalized["emotion_details"],
+-        created_at=effective_created_at,
+-        avg_strength=normalized["emotion_strength_avg"],
+-        memo=memo,
+-        is_secret=bool(is_secret),
+-        notify_friends=bool(notify_friends),
+-    )
++    if not (receipt and receipt.get("replayed")):
++        _start_post_submit_background_tasks(
++            user_id=str(user_id or "").strip(),
++            emotion_details=normalized["emotion_details"],
++            created_at=inserted.get("created_at", effective_created_at),
++            avg_strength=normalized["emotion_strength_avg"],
++            memo=memo,
++            is_secret=bool(is_secret),
++            notify_friends=bool(notify_friends),
++        )
+
+     input_feedback_seed = (
+@@ -1325,4 +1335,5 @@
+         reply = await asyncio.wait_for(
+             render_emlis_ai_reply(
++                **({"initial_queued": receipt.get("queued", False)} if receipt is not None else {}),
+                 user_id=str(user_id or "").strip(),
+                 subscription_tier=subscription_tier,
+--- a/ai/services/ai_inference/emlis_ai_reply_service.py
++++ b/ai/services/ai_inference/emlis_ai_reply_service.py
+@@ -150,4 +150,5 @@
+     timezone_name: Optional[str] = None,
+     composer_client: Any = None,
++    initial_queued: Optional[bool] = None,
+ ) -> ReplyEnvelope:
+     """Render one immediate observation through the I5 canonical path.
+@@ -166,5 +167,8 @@
+         if owner.response_profile:
+             pending = writes_enabled() and callable(owner.natural_reply_source)
+-            if pending:
++            if mode == "active":
++                # Never race a durable reservation with a second API task.
++                pending = initial_queued is True
++            elif pending:
+                 schedule_initial_reply(owner, user_id, str(current_input["id"]))
+             return ReplyEnvelope(comment_text="", meta={

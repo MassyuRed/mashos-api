@@ -1,5 +1,5 @@
 -- Load after paid_model.sql on an empty Q3 test fixture only.
--- Scope: the first Free natural reply. No renewal of an expired attempt.
+-- Scope: the first natural reply before any question or call. No renewal of an expired attempt.
 begin;
 do $$
 begin
@@ -49,6 +49,8 @@ declare
   t public.emlis_input_threads;
   fresh uuid;
   instant timestamptz;
+  context_now jsonb;
+  same_context boolean := false;
 begin
   select * into parent from public.emotions where id=input and user_id=uid for share;
   if not found then return null; end if;
@@ -63,7 +65,27 @@ begin
   if not found then return null; end if;
 
   instant := clock_timestamp();
-  if tier='free' and t.data->>'started_tier'='free'
+  if tier='free' then
+    same_context := true;
+  elsif tier in ('plus','premium') and t.data->>'started_tier'=tier
+    and t.data->'question_first'='true'::jsonb
+    and t.data->>'natural_question_policy'='native_bound_question.v1'
+    and t.data->'natural_questions_enabled'='true'::jsonb
+    and public.emlis_parent_visible(parent.created_at,tier,instant)
+    and t.source_snapshot=public.emlis_parent_source(parent) then
+    -- Re-select only to compare. Never replace the original admission's evidence.
+    -- An ambiguous timestamp tie or a different selection fails closed.
+    context_now := public.emlis_thread_related_context(uid,input,null);
+    same_context := t.data->'context_guards'=(
+      select coalesce(jsonb_agg(h->'guard' order by n),'[]'::jsonb)
+      from jsonb_array_elements(context_now->'history') with ordinality as history(h,n))
+      and t.data->'context_feedback'=(
+        select coalesce(jsonb_agg(jsonb_build_array(f->'frame_key',f->'version') order by n),'[]'::jsonb)
+        from jsonb_array_elements(context_now->'feedback') with ordinality as feedback(f,n))
+      and t.data->'frame_target_dependencies'=context_now->'frame_target_dependencies';
+    instant := clock_timestamp();
+  end if;
+  if same_context and t.data->>'started_tier'=tier
     and t.data->>'runtime_profile'='q3.plan.sequential.v1'
     and t.data->>'response_profile'='natural_reply.v1'
     and public.emlis_parent_visible(parent.created_at,tier,instant)

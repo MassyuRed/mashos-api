@@ -80,9 +80,15 @@ def main():
             from emlis_thread_store import EmlisThreadStore
             check(callable(EmlisThreadService.run_initial_job) and
                   callable(EmlisThreadStore.for_initial_job), "Missing initial job support")
+        if role == "api":
+            import initial_submission
+            check(callable(initial_submission.reserve_initial) and
+                  asyncio.iscoroutinefunction(initial_submission.save_with_initial),
+                  "Missing initial submission candidate")
         if role == "worker":
             import initial_worker
-            check(asyncio.iscoroutinefunction(initial_worker.process_one), "Missing worker candidate")
+            check(asyncio.iscoroutinefunction(initial_worker.process_one) and
+                  asyncio.iscoroutinefunction(initial_worker.supervise), "Missing worker candidate")
     if role == "api":
         asyncio.run(check_api())
     elif role == "worker":

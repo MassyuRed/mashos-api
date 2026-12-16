@@ -1,8 +1,8 @@
 diff --git a/ai/services/ai_inference/emlis_thread_service.py b/ai/services/ai_inference/emlis_thread_service.py
-index 663562c..8c060c4 100644
+index 663562c..fa61fec 100644
 --- a/ai/services/ai_inference/emlis_thread_service.py
 +++ b/ai/services/ai_inference/emlis_thread_service.py
-@@ -1170,6 +1170,47 @@ class EmlisThreadService:
+@@ -1170,6 +1170,57 @@ class EmlisThreadService:
          snapshot = await self._hydrate(user_id, await self.store.read(user_id, input_id=input_id))
          if _check(snapshot):
              return self._dto(snapshot)
@@ -12,7 +12,7 @@ index 663562c..8c060c4 100644
 +        """Internal worker only. The DB must check the lease on every commit.
 +
 +        No implicit restart on an existing thread. Only an explicitly reclaimed
-+        Free attempt, before dispatch and before its original deadline, can resume.
++        attempt before a question or dispatch and before its original deadline can resume.
 +        """
 +        self._require_write()
 +        if (not self.enforce_application_policy or not self.paid_question_policy
@@ -26,13 +26,18 @@ index 663562c..8c060c4 100644
 +        if not t and expected_attempt_id is None:
 +            return await worker._admit_initial(user_id, input_id, await worker._hydrate(user_id, snapshot))
 +
++        paid = snapshot["tier"] in {"plus", "premium"}
 +        events = snapshot["events"]
 +        event = events[0] if len(events) == 1 else {}
 +        if (not t or not expected_attempt_id or t["active_attempt_id"] != expected_attempt_id
 +                or not t["active_operation_id"] or t["revision"] != 1 or t["state"] != "INITIALIZING"
 +                or t["issued_count"] or t.get("last_observation_event_id") or t.get("latest_answer_event_id")
-+                or t.get("current_meaning_event_id") or snapshot["tier"] != "free"
-+                or t["data"].get("started_tier") != "free" or t["data"].get("runtime_profile") != Q3_PROFILE
++                or t.get("current_meaning_event_id") or (not paid and snapshot["tier"] != "free")
++                or t["data"].get("started_tier") != snapshot["tier"]
++                or (paid and (t["data"].get("question_first") is not True
++                    or t["data"].get("natural_questions_enabled") is not True
++                    or t["data"].get("natural_question_policy") != NATURAL_QUESTION_POLICY))
++                or t["data"].get("runtime_profile") != Q3_PROFILE
 +                or t["data"].get("response_profile") != NATURAL_REPLY_PROFILE
 +                or event.get("kind") != "OPERATION" or event.get("idempotency_key") != "initial"
 +                or event.get("payload") != {"status": "RUNNING", "stage": "INITIAL"}
@@ -40,7 +45,12 @@ index 663562c..8c060c4 100644
 +                or event.get("operation_id") != t["active_operation_id"]
 +                or parse_iso_utc(t["processing_deadline_at"]) <= _now(snapshot) + timedelta(seconds=3)):
 +            raise ThreadStoreError("initial_resume_unavailable", 409)
-+        snapshot = await worker._hydrate(user_id, snapshot)
++        # _hydrate(fresh=True) works on a copy. Compare to the original
++        # admission before allowing any newly selected history to be used.
++        snapshot = await worker._hydrate(user_id, snapshot, fresh=paid)
++        if paid and any(t["data"].get(field) != snapshot["thread"]["data"].get(field)
++                        for field in ("context_guards", "context_feedback", "frame_target_dependencies")):
++            raise ThreadStoreError("initial_resume_source_changed", 409)
 +        if (not _generation_current(snapshot)
 +                or admit_emlis_thread(_request(snapshot)).source_prefix_ref != t["source_prefix_ref"]):
 +            raise ThreadStoreError("initial_resume_source_changed", 409)

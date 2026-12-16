@@ -45,7 +45,7 @@ def model():
             rows(db, "create temp table offline_recovery_fixture (dummy int)")
             # Exercise the same guards for all tiers, including the handoff to the user.
             for filename in ("recovery_model.sql", "paid_model.sql", "admitted_model.sql",
-                             "dispatch.sql", "initial_job_rpc.sql"):
+                             "dispatch.sql", "initial_job_rpc.sql", "coexist.sql", "safety_model.sql"):
                 sql = Path(__file__).with_name(filename).read_text(encoding="utf-8")
                 db.proc.stdin.write(json.dumps({"sql": sql, "script": True}) + "\n")
                 db.proc.stdin.flush()

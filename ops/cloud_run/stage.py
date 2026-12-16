@@ -134,9 +134,18 @@ def stage(repo, name, dest, *, candidate=False):
                 patches["submit_logging.patch"] = apply_candidate(
                     dest, ["api_emotion_submit.py", "supabase_client.py"], "submit_logging.patch")
                 if name == "api":
-                    patches["initial_job_dispatch.patch"] = apply_candidate(
-                        dest, ["emlis_ai_reply_service.py"], "initial_job_dispatch.patch")
+                    patches["atomic_save.patch"] = apply_candidate(
+                        dest, ["api_emotion_submit.py", "emotion_submit_service.py",
+                               "emlis_ai_reply_service.py", "home_gateway/command_gateway.py"],
+                        "atomic_save.patch")
+                    submission = f"{INFERENCE}/initial_submission.py"
+                    if (dest / submission).exists():
+                        raise ValueError("Submission adapter already exists")
+                    shutil.copyfile(HERE / "initial_submission.py", dest / submission)
+                    hashes[submission] = sha256((dest / submission).read_bytes()).hexdigest()
                 else:
+                    patches["initial_worker_loop.patch"] = apply_candidate(
+                        dest, ["astor_worker.py"], "initial_worker_loop.patch")
                     worker = f"{INFERENCE}/initial_worker.py"
                     if (dest / worker).exists():
                         raise ValueError("Worker adapter already exists")

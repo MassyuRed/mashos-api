@@ -127,7 +127,10 @@ def test_accepted_submit_survives_exit_without_local_generation(candidate, monke
     # Only the child API sees the new dispatch route.
     folder = tmp_path / "api"
     stage = runpy.run_path(str(OPS / "stage.py"))
-    stage["stage"](OPS.parents[1], "api", folder, candidate=True)
+    # Keep this as a regression test for the earlier two-step candidate.
+    # test_atomic_save.py exercises the new single transaction.
+    stage["stage"](OPS.parents[1], "api", folder)
+    stage["apply_candidate"](folder, ["emlis_ai_reply_service.py"], "initial_job_dispatch.patch")
     with monkeypatch.context() as child:
         child.syspath_prepend(str(folder / stage["INFERENCE"]))
         child.setattr(api, "_submit_process", _queued_child)
