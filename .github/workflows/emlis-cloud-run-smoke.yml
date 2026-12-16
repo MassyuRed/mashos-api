@@ -1,0 +1,35 @@
+name: Emlis isolated migration checks
+'on':
+  push:
+    branches: ['agent/emlis-cloud-run-prep-20261216']
+    paths:
+      - '.github/workflows/emlis-cloud-run-smoke.yml'
+      - 'ops/cloud_run/sandbox_versions.json'
+      - 'ops/cloud_run/Dockerfile.race'
+      - 'ops/cloud_run/Dockerfile.sandbox'
+      - 'ops/cloud_run/shell_probe.py'
+      - 'ops/cloud_run/sandbox_entry.py'
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    if: github.repository == 'MassyuRed/mashos-api' && github.event.repository.private == false
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Prepare isolated inputs from pinned sources
+        run: |
+          set -euo pipefail
+          for rev in 840c25594baa0281d8619dcec27465ed8da77ebd 72f867ef110c7b33831cad55d68bc58db9182521 599b153762a0c4627f7393b31858b137b9cae798
+          do
+            git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
+          done
+          python3 -B ops/cloud_run/shell_package.py "$RUNNER_TEMP/Emlis-Check.zip"
+      - name: Check two PostgreSQL connections and four containers
+        run: python3 -B "$RUNNER_TEMP/Emlis-Check.zip"
