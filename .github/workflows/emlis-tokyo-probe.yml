@@ -1,4 +1,4 @@
-name: Emlis Tokyo isolated server handoff
+name: Emlis Tokyo PostgreSQL recovery and guarded rollback
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']
@@ -15,7 +15,7 @@ jobs:
       github.ref == 'refs/heads/agent/emlis-cloud-run-prep-20261216' &&
       github.run_attempt <= 2
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 90
     environment:
       name: emlis-validation-tokyo
       deployment: false
@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Verify four callers against a dedicated database on an isolated network
+      - name: Recover three records across fresh containers and a PostgreSQL crash
         shell: bash
         run: |
           set -euo pipefail
@@ -35,8 +35,8 @@ jobs:
           do
             git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
           done
-          python3 -IB ops/cloud_run/tokyo_link.py build
-      - name: Check identity and run one linked trial with cleanup on attempt 2 only
+          python3 -IB ops/cloud_run/tokyo_recover.py build
+      - name: Run one Tokyo recovery trial on attempt 2 only and remove its resources
         env:
           TARGET: ${{ secrets.EMLIS_TOKYO_TARGET }}
-        run: python3 -IB ops/cloud_run/tokyo_link.py check
+        run: python3 -IB ops/cloud_run/tokyo_recover.py check
