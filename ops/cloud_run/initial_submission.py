@@ -45,6 +45,7 @@ async def save_with_initial(payload, receipt):
 
     identity = {"p_user_id": payload["user_id"], "p_input_id": str(uuid4())}
     record = {key: value for key, value in payload.items() if key != "user_id"}
+    record["notify_followers"] = receipt["notify"]
     if "key" in receipt:
         proof = make_proof(payload, receipt)
         calls = (("emlis_submit_once", {**identity, **proof, "p_record": record}),
@@ -78,7 +79,6 @@ async def save_with_initial(payload, receipt):
                     continue
             except ValueError:
                 continue
-            receipt["replayed"] = row["id"] != identity["p_input_id"]
         elif row.get("id") != identity["p_input_id"]:
             continue
         return row, result["initial_queued"]

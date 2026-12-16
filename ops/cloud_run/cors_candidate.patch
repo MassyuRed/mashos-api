@@ -1,0 +1,44 @@
+--- a/ai/services/ai_inference/app.py
++++ b/ai/services/ai_inference/app.py
+@@ -190,7 +190,29 @@
+ PORT = int(os.getenv("MYMODEL_PORT", "8765"))
+ HOST = os.getenv("MYMODEL_HOST", "0.0.0.0")
+-# For release, set MYMODEL_CORS_ORIGINS to a comma-separated list of allowed origins.
+-ALLOWED_ORIGINS_RAW = os.getenv("MYMODEL_CORS_ORIGINS", "*")
+-ALLOWED_ORIGINS = [o.strip() for o in ALLOWED_ORIGINS_RAW.split(",")] if ALLOWED_ORIGINS_RAW else ["*"]
++
++def _candidate_origins():
++    """Require an explicit list of HTTPS Web origins. Never default to '*'."""
++    values = [v.strip() for v in os.getenv("MYMODEL_CORS_ORIGINS", "").split(",")]
++    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
++    for value in values:
++        match = re.fullmatch(rf"https://{label}(?:[.]{label})*(?::([1-9][0-9]{{0,4}}))?", value)
++        if not match or (match[1] and (match[1] == "443" or int(match[1]) > 65535)):
++            return []  # An invalid list disables only requests carrying Origin.
++    return values
++
++
++class _CandidateCORS(CORSMiddleware):
++    async def __call__(self, scope, receive, send):
++        # CORS alone hides a disallowed response but can still invoke the route.
++        # Reject unexpected origins before a write, including simple POSTs.
++        if scope["type"] == "http":
++            from starlette.datastructures import Headers
++            from starlette.responses import Response
++            origins = Headers(scope=scope).getlist("origin")
++            if origins and (len(origins) != 1 or not self.is_allowed_origin(origins[0])):
++                response = Response(status_code=403, headers={"Vary": "Origin", "Cache-Control": "no-store"})
++                return await response(scope, receive, send)
++        return await super().__call__(scope, receive, send)
++
+
+ # Supabase (for MyProfileID access control)
+@@ -260,6 +282,6 @@
+
+     app.add_middleware(
+-        CORSMiddleware,
+-        allow_origins=ALLOWED_ORIGINS if ALLOWED_ORIGINS != ["*"] else ["*"],
++        _CandidateCORS,
++        allow_origins=_candidate_origins(),
+         allow_credentials=True,
+         allow_methods=["*"],

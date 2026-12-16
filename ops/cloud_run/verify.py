@@ -87,6 +87,12 @@ def main():
                   "Missing initial submission candidate")
         if role == "worker":
             import initial_worker
+            import post_save
+            import aggregate_effects
+            import emotion_notification
+            check(all(asyncio.iscoroutinefunction(fn) for fn in (
+                post_save.poll, aggregate_effects.queue_aggregate, emotion_notification.notify)),
+                "Missing post-save handlers")
             check(asyncio.iscoroutinefunction(initial_worker.process_one) and
                   asyncio.iscoroutinefunction(initial_worker.supervise), "Missing worker candidate")
     if role == "api":

@@ -46,7 +46,8 @@ begin
   if p_user_id is null or p_input_id is null
     or jsonb_typeof(p_record) is distinct from 'object'
     or (p_record - array['emotions','memo','memo_action','category','emotion_details',
-      'created_at','is_secret','emotion_strength_avg','receive_emlis_questions']) <> '{}'::jsonb
+      'created_at','is_secret','emotion_strength_avg','receive_emlis_questions','notify_followers']) <> '{}'::jsonb
+    or (p_record ? 'notify_followers' and jsonb_typeof(p_record->'notify_followers') is distinct from 'boolean')
     or jsonb_typeof(p_record->'is_secret') is distinct from 'boolean'
     or jsonb_typeof(p_record->'receive_emlis_questions') is distinct from 'boolean' then
     raise exception 'Invalid input envelope' using errcode='22023';
@@ -84,6 +85,16 @@ begin
     exception when others then
       -- The input still takes priority, even if evidence storage is unavailable.
       raise warning 'Initial registration and its recovery record unavailable';
+    end;
+  end;
+  begin
+    perform recovery_model.plan_effects(saved,coalesce((p_record->>'notify_followers')::boolean,false));
+  exception when others then
+    begin
+      insert into recovery_model.unplanned(input_id,source_tag,notify)
+        values(saved.id,recovery_model.effect_tag(saved),coalesce((p_record->>'notify_followers')::boolean,false));
+    exception when others then
+      raise warning 'Post-save work and its recovery record unavailable';
     end;
   end;
   return jsonb_build_object('inserted',to_jsonb(saved),'initial_queued',allowed);

@@ -38,7 +38,7 @@
 
 
 -async def _worker_loop() -> None:
-+async def _worker_loop(*, initial_owner) -> None:
++async def _worker_loop(*, initial_owner, post_save_loop=None) -> None:
 +    from initial_worker import supervise
 +
 +    stop_event = asyncio.Event()
@@ -60,7 +60,7 @@
 +    except Exception:
 +        pass
 +
-+    await supervise(initial_owner, stop_event, _aggregate_loop)
++    await supervise(initial_owner, stop_event, _aggregate_loop, post_save_loop=post_save_loop)
 +
 +
 +async def _aggregate_loop(stop_event) -> None:

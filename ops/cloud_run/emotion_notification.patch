@@ -1,0 +1,153 @@
+--- a/ai/services/ai_inference/api_emotion_submit.py
++++ b/ai/services/ai_inference/api_emotion_submit.py
+@@ -929,7 +929,7 @@
+     )
+
+
+-async def _fetch_follow_viewer_ids(user_id: str) -> List[str]:
++async def _fetch_follow_viewer_ids(user_id: str, *, strict=False) -> List[str]:
+     """myprofile_links テーブルから、指定ユーザーをフォローしている viewer を取得する。
+
+     前提:
+@@ -951,8 +951,14 @@
+             },
+             timeout=5.0,
+         )
++        if strict and resp.status_code != 200:
++            raise ValueError
+         if resp.status_code < 300:
+             rows = resp.json()
++            if strict and (type(rows) is not list or any(
++                    not isinstance(row, dict) or not _is_uuid_like(row.get("viewer_user_id"))
++                    for row in rows)):
++                raise ValueError
+             if isinstance(rows, list):
+                 for row in rows:
+                     viewer_id = row.get("viewer_user_id")
+@@ -961,6 +967,8 @@
+         else:
+             logger.error("Supabase select from myprofile_links failed: status=%s", resp.status_code)
+     except Exception as exc:
++        if strict:
++            raise RuntimeError("Follow lookup unavailable") from None
+         logger.error("Failed to fetch myprofile_links")
+
+     return list(viewer_ids_set)
+@@ -1096,8 +1104,8 @@
+             return ids
+
+         rows = resp.json()
+-        if require_read and (type(rows) is not list or any(
+-            not isinstance(row, dict) or not _is_uuid_like(row.get("viewer_user_id"))
++        if require_read and (resp.status_code != 200 or type(rows) is not list or any(
++            not isinstance(row, dict) or row.get("viewer_user_id") not in queryable_viewer_ids
+             for row in rows
+         )):
+             raise RuntimeError("Emotion notification preferences unavailable")
+@@ -1133,7 +1141,7 @@
+     return recipients
+
+
+-async def _fetch_profile_display_name(user_id: str) -> str:
++async def _fetch_profile_display_name(user_id: str, *, strict=False) -> str:
+     """profiles テーブルから display_name を取得する。レコードが無い場合は「ユーザー」を返す。"""
+     _ensure_supabase_config()
+     if not user_id:
+@@ -1151,6 +1159,8 @@
+             params=params,
+             timeout=5.0,
+         )
++        if strict and resp.status_code != 200:
++            raise ValueError
+         if resp.status_code >= 300:
+             logger.error("Supabase select from profiles failed: status=%s", resp.status_code)
+             return "ユーザー"
+@@ -1161,6 +1171,8 @@
+             if isinstance(display_name, str) and display_name.strip():
+                 return display_name.strip()
+     except Exception as exc:
++        if strict:
++            raise RuntimeError("Profile lookup unavailable") from None
+         logger.error("Failed to fetch profile")
+
+     return "ユーザー"
+@@ -1381,7 +1393,7 @@
+
+
+ def _is_private_deep_insight_push(data: Optional[Dict[str, Any]]) -> bool:
+-    return (data or {}).get("type") in ("deep_insight_theme_ready", "deep_insight_record_ready")
++    return (data or {}).get("type") in ("deep_insight_theme_ready", "deep_insight_record_ready", "emotion_log")
+
+
+ async def _send_fcm_push_v1(
+@@ -1604,6 +1616,8 @@
+                         if errs:
+                             errors.extend(str(e) for e in errs[:5])
+                             logger.warning("FCM delivery failure")
++            elif (data or {}).get("type") == "emotion_log":
++                total_failure += len(batch)
+             else:
+                 total_success += len(batch)
+
+--- a/ai/services/ai_inference/astor_emotion_log_feed_enqueue.py
++++ b/ai/services/ai_inference/astor_emotion_log_feed_enqueue.py
+@@ -178,14 +178,8 @@
+             run_after_iso=run_after_iso,
+         )
+         return True
+-    except Exception as exc:
+-        logger.error(
+-            "emotion log feed enqueue failed (viewer_user_id=%s trigger=%s owner_user_id=%s): %s",
+-            viewer_uid,
+-            trig,
+-            owner_uid or "",
+-            exc,
+-        )
++    except Exception:
++        logger.error("Emotion log feed enqueue failed")
+         return False
+
+
+--- a/ai/services/ai_inference/astor_job_queue.py
++++ b/ai/services/ai_inference/astor_job_queue.py
+@@ -433,6 +433,17 @@
+     }
+
+     params = {"job_key": f"eq.{jk}", "status": "eq.queued"}
++    if jk.startswith("fcm_push:emotion_log_once:"):
++        # An earlier poll may predate a claim and a subsequent stale requeue.
++        # Only the original queued revision is allowed to enter delivery.
++        if (candidate is None or candidate.job_key != jk or candidate.job_type != "send_fcm_push_v1"
++                or candidate.attempts != attempts or not candidate.updated_at):
++            return None
++        params.update(job_type="eq.send_fcm_push_v1", attempts=f"eq.{attempts}",
++                      max_attempts=f"eq.{candidate.max_attempts}", updated_at="eq." + candidate.updated_at)
++        if attempts != 0 or candidate.max_attempts != 1:
++            patch = dict(status="failed", last_error="emotion_delivery_unconfirmed",
++                         finished_at=now_iso, updated_at=now_iso)
+     if candidate is not None and candidate.job_type in MAP_JOB_TYPES:
+         if candidate.job_key != jk or candidate.attempts != attempts:
+             return None
+@@ -630,6 +641,8 @@
+     rows = response.json()
+     if not isinstance(rows, list) or len(rows) > 1:
+         raise MapJobClaimUnavailable('map_retry_unavailable')
++    if not rows and job.job_key.startswith("fcm_push:emotion_log_once:"):
++        raise MapJobClaimUnavailable("emotion_notification_settlement_unconfirmed")
+     if not rows:
+         run_after = now
+         retry_error = None
+--- a/ai/services/ai_inference/astor_worker.py
++++ b/ai/services/ai_inference/astor_worker.py
+@@ -4476,6 +4476,11 @@
+                 logger.info("Web Push job settled. result=%s", result)
+
+             elif claimed.job_type == "send_fcm_push_v1":
++                if claimed.job_key.startswith("fcm_push:emotion_log_once:"):
++                    from emotion_notification import settle_once
++                    await settle_once(claimed, worker_id, _handle_send_fcm_push_v1,
++                                      mark_done_if_unchanged, mark_failed)
++                    continue
+                 push_res = await _handle_send_fcm_push_v1(
+                     user_id=claimed.user_id,
+                     payload=(claimed.payload or {}),

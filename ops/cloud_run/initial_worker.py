@@ -79,14 +79,16 @@ async def poll_initial(owner, stop_event):
         await wait_or_stop(stop_event, delay)
 
 
-async def supervise(owner, stop_event, aggregate_loop, *, grace_seconds=7):
-    """Share SIGTERM across two independent async loops and allow cooperative drain."""
+async def supervise(owner, stop_event, aggregate_loop, *, post_save_loop=None, grace_seconds=7):
+    """Share SIGTERM across independent async loops and allow cooperative drain."""
     if owner is None:
         raise ValueError("Missing initial worker dependency")
     if stop_event.is_set():
         return
     workers = (asyncio.create_task(poll_initial(owner, stop_event)),
                asyncio.create_task(aggregate_loop(stop_event)))
+    if post_save_loop is not None:
+        workers += (asyncio.create_task(post_save_loop(stop_event)),)
     stop = asyncio.create_task(stop_event.wait())
     tasks = (*workers, stop)
     try:

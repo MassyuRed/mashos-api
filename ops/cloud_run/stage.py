@@ -134,6 +134,8 @@ def stage(repo, name, dest, *, candidate=False):
                 patches["submit_logging.patch"] = apply_candidate(
                     dest, ["api_emotion_submit.py", "supabase_client.py"], "submit_logging.patch")
                 if name == "api":
+                    patches["cors_candidate.patch"] = apply_candidate(
+                        dest, ["app.py"], "cors_candidate.patch")
                     patches["atomic_save.patch"] = apply_candidate(
                         dest, ["api_emotion_submit.py", "emotion_submit_service.py",
                                "emlis_ai_reply_service.py", "home_gateway/command_gateway.py"],
@@ -146,6 +148,15 @@ def stage(repo, name, dest, *, candidate=False):
                 else:
                     patches["initial_worker_loop.patch"] = apply_candidate(
                         dest, ["astor_worker.py"], "initial_worker_loop.patch")
+                    patches["emotion_notification.patch"] = apply_candidate(
+                        dest, ["api_emotion_submit.py", "astor_worker.py", "astor_job_queue.py",
+                               "astor_emotion_log_feed_enqueue.py"], "emotion_notification.patch")
+                    for extra in ("post_save.py", "emotion_notification.py", "aggregate_effects.py"):
+                        target = f"{INFERENCE}/{extra}"
+                        if (dest / target).exists():
+                            raise ValueError("Worker module already exists")
+                        shutil.copyfile(HERE / extra, dest / target)
+                        hashes[target] = sha256((dest / target).read_bytes()).hexdigest()
                     worker = f"{INFERENCE}/initial_worker.py"
                     if (dest / worker).exists():
                         raise ValueError("Worker adapter already exists")

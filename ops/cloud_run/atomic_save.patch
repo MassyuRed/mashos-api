@@ -43,7 +43,7 @@
 
      effective_created_at = str(created_at or "").strip() or datetime.now(timezone.utc).isoformat()
 +    from initial_submission import reserve_initial
-+    receipt = {} if reserve_initial() else None
++    receipt = {"notify": bool(notify_friends)} if reserve_initial() else None
 +    if submission_key is not None:
 +        if receipt is None:
 +            raise HTTPException(503, "Submission replay unavailable")
@@ -65,7 +65,7 @@
 -        is_secret=bool(is_secret),
 -        notify_friends=bool(notify_friends),
 -    )
-+    if not (receipt and receipt.get("replayed")):
++    if receipt is None:
 +        _start_post_submit_background_tasks(
 +            user_id=str(user_id or "").strip(),
 +            emotion_details=normalized["emotion_details"],

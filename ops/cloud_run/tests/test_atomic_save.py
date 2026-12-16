@@ -28,7 +28,7 @@ LOOKUP = "emlis_read_submission"
 def atomic(candidate, tmp_path_factory):
     db = candidate
     sql = "\n".join(Path(__file__).with_name(f).read_text()
-                    for f in ("atomic_save.sql", "submission_key.sql"))
+                    for f in ("atomic_save.sql", "submission_key.sql", "effects.sql"))
     db.proc.stdin.write(json.dumps({"sql": sql, "script": True}) + "\n")
     db.proc.stdin.flush()
     result = json.loads(db.proc.stdout.readline())
@@ -77,6 +77,9 @@ async def _send(patch, db, user, key, mode):
     async def rpc(name, payload, **kwargs):
         calls.append(name)
         assert payload["p_user_id"] == user
+        if name in {SUBMIT, SAVE}:
+            assert payload["p_record"]["notify_followers"] is (mode == "notify" or
+                (mode == "key-notify" and len(calls)>1))
         if not keyed:
             assert payload["p_input_id"] == key
         else:
@@ -117,6 +120,8 @@ async def _send(patch, db, user, key, mode):
     data = dict(memo=api.MEMO, memoAction="資料を読み返した。", is_secret=True,
                 category=["仕事"], receive_emlis_questions=False, send_friend_notification=False,
                 emotions=[{"type": "平穏", "strength": "medium"}])
+    if mode == "notify":
+        data.update(is_secret=False, send_friend_notification=True)
     if mode == "insight":
         data["emotions"] = [{"type": "自己理解", "strength": "medium"}]
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
@@ -149,7 +154,7 @@ async def _send(patch, db, user, key, mode):
                 assert second.json()["input_feedback"]["emlis_ai"]["rejection_reasons"] == ["thread_reply_pending"]
             assert calls == ([SUBMIT, LOOKUP, SUBMIT] if mode in {"key-lost", "key-both"}
                              else [SUBMIT, SUBMIT])
-            assert service._start_post_submit_background_tasks.call_count == (0 if mode=="key-both" else 1)
+            service._start_post_submit_background_tasks.assert_not_called()
             route._sb_post_shared.assert_not_awaited()
             factory.schedule_initial_reply.assert_not_called()
             provider.assert_not_awaited()
@@ -166,7 +171,7 @@ async def _send(patch, db, user, key, mode):
         assert response.json()["id"] == key
         assert response.json()["input_feedback"]["emlis_ai"]["rejection_reasons"] == ["thread_reply_pending"]
         assert "initial_queued" not in response.text and api.MEMO not in response.text
-        assert not service._start_post_submit_background_tasks.call_args.kwargs["notify_friends"]
+        service._start_post_submit_background_tasks.assert_not_called()
     os._exit(api.STOPPED)
 
 
@@ -184,6 +189,8 @@ def test_save_and_handoff(atomic, monkeypatch, mode):
     assert record == dict(id=key, memo=api.MEMO, memo_action="資料を読み返した。", is_secret=True,
                           receive_emlis_questions=False, emotions=["自己理解" if mode=="insight" else "平穏"])
     assert state(db, key) == [{"state": "queued"}]
+    assert rows(db, """select count(*)::int as n, count(*) filter (where kind='notify')::int as notices
+        from recovery_model.effects where input_id=$1""", key) == [{"n": 6, "notices": 0}]
     owner, provider, checked = install(db, monkeypatch)
     assert asyncio.run(process_one(owner)) == "complete"
     assert asyncio.run(process_one(owner)) == "idle"
@@ -231,6 +238,9 @@ def test_service_only_and_no_reenrollment(atomic):
         assert execute(db, READ, identity, role)["code"] == "42501"
     assert execute(db, SAVE, request)["code"] == "23505"
     assert take(db)["input_id"] == identity["p_input_id"] and take(db) is None
+    # A later test must not reclaim this deliberately unfinished lease.
+    rows(db, "delete from public.emotions where id=$1", identity["p_input_id"])
+    assert not state(db, identity["p_input_id"])
 
 
 def test_delivery_setup_failure_keeps_diary(atomic):
@@ -426,6 +436,8 @@ def test_client_retry(atomic, monkeypatch, mode):
     key = record["id"]
     assert key != request_id
     assert state(db, key) == [{"state": "queued"}]
+    assert rows(db, """select count(*)::int as n, count(*) filter (where kind='notify')::int as notices
+        from recovery_model.effects where input_id=$1""", key) == [{"n": 6, "notices": 0}]
     owner, provider, _ = install(db, monkeypatch)
     assert asyncio.run(process_one(owner)) == "complete"
     assert asyncio.run(process_one(owner)) == "idle"
@@ -462,6 +474,9 @@ def test_key_rolls_back_with_diary(atomic):
     assert not rows(db, "select 1 from recovery_model.receipts where owner_id=$1", args["p_user_id"])
     assert execute(db, SUBMIT, args)["rows"][0]["result"]["initial_queued"]
     assert take(db)["input_id"] == args["p_input_id"]
+    # A later test must not reclaim this deliberately unfinished lease.
+    rows(db, "delete from public.emotions where id=$1", args["p_input_id"])
+    assert not state(db, args["p_input_id"])
 
 
 def test_web_resubmission(atomic, monkeypatch, tmp_path):
