@@ -1,0 +1,22 @@
+# The DB lives in memory. No ports, live service command, keys or connection strings.
+FROM node:24-bookworm-slim AS db
+WORKDIR /db
+RUN npm install --ignore-scripts --no-audit --no-fund --omit=dev @electric-sql/pglite@0.5.8
+FROM python:3.12-slim-bookworm
+ENV PYTHONDONTWRITEBYTECODE=1 PYTHON_DOTENV_DISABLED=1 PIP_DISABLE_PIP_VERSION_CHECK=1 HOME=/tmp
+WORKDIR /flow
+COPY --from=db /usr/local/bin/node /usr/local/bin/node
+COPY --from=db /db/node_modules/@electric-sql/pglite /db/pglite
+RUN apt-get update && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+    git ca-certificates tzdata libstdc++6 libgcc-s1 && rm -rf /var/lib/apt/lists/*
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir --prefer-binary -r requirements.txt && python -m pip check
+COPY ai/ ai/
+COPY ops/ ops/
+COPY stages/ stages/
+COPY supabase/ supabase/
+COPY flow_entry.py .
+RUN mkdir -p ai/data/state && chmod -R a-w /flow
+USER 65532:65532
+RUN --network=none node -e "require('/db/pglite')" && python -B -c 'import pytest, fastapi'
+CMD ["python", "-IB", "flow_entry.py"]

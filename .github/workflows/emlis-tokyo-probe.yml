@@ -1,4 +1,4 @@
-name: Emlis isolated Tokyo startup
+name: Emlis Tokyo diary and recovery checks
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']
@@ -13,7 +13,7 @@ jobs:
       github.repository_id == '1110966051' && github.repository_owner_id == '175191163' &&
       github.actor_id == '175191163' && github.event_name == 'push' &&
       github.ref == 'refs/heads/agent/emlis-cloud-run-prep-20261216' &&
-      github.run_attempt <= 3
+      github.run_attempt <= 2
     runs-on: ubuntu-24.04
     timeout-minutes: 35
     environment:
@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Build and test offline before requesting Google credentials
+      - name: Build the fixed test image and run the offline suite
         shell: bash
         run: |
           set -euo pipefail
@@ -35,8 +35,8 @@ jobs:
           do
             git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
           done
-          python3 -IB ops/cloud_run/tokyo_probe.py build
-      - name: Check identity, then perform the approved startup and cleanup on re-run only
+          python3 -IB ops/cloud_run/tokyo_flow.py build
+      - name: Verify identity and run one isolated job with cleanup on attempt 2 only
         env:
           TARGET: ${{ secrets.EMLIS_TOKYO_TARGET }}
-        run: python3 -IB ops/cloud_run/tokyo_probe.py check
+        run: python3 -IB ops/cloud_run/tokyo_flow.py check

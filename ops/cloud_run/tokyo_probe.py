@@ -139,6 +139,13 @@ def payloads(project, number, digests, stamp):
 
 
 class Trial:
+    roles = tuple(PINS)
+    job_seconds = 180
+    complete = 'TOKYO_FOUR_STARTUPS_CLEAN'
+
+    def specs(self):
+        return payloads(self.project, self.number, self.images, self.stamp)
+
     def __init__(self, target):
         self.number, self.project = target.split(':')
         guard(hashlib.sha256(self.project.encode()).hexdigest() == PLAN['PROJECT_HASH']
@@ -188,12 +195,12 @@ class Trial:
         emit('TOKYO_TARGET_OK')
 
     def upload(self, images):
-        guard(set(images) == set(PINS) and len(set(images.values())) == 4, 'image set')
+        guard(set(images) == set(self.roles) and len(set(images.values())) == len(self.roles), 'image set')
         with tempfile.TemporaryDirectory() as config:
             self.stage = 'login'
             docker('login','--username','oauth2accesstoken','--password-stdin','https://' + HOST,
                    data=self.credential('publish').encode(), config=config)
-            for role in PINS:
+            for role in self.roles:
                 self.stage = 'upload ' + role
                 iid = images[role]
                 guard(re.fullmatch('sha256:[0-9a-f]{64}',iid), 'image')
@@ -246,10 +253,16 @@ class Trial:
                   and state['latestReadyRevision'] == state['latestCreatedRevision'], 'private service')
             emit('PRIVATE_STARTUP_OK', role)
         else:
+            limits = container['resources']['limits']
+            memory = body['template']['template']['containers'][0]['resources']['limits']['memory']
+            guard(limits.get('cpu') in ('1','1000m') and set(limits)=={'cpu','memory'}
+                  and limits.get('memory') in (memory, {'1Gi':'1024Mi','2Gi':'2048Mi'}[memory])
+                  and state['template']['parallelism']==1, 'job resources')
             guard(state['template']['taskCount'] == 1 and not unit.get('maxRetries')
-                  and unit['timeout'] == '180s', 'job limits')
+                  and unit['timeout'] == str(self.job_seconds) + 's', 'job limits')
             self.stage = 'execute ' + role
-            result = self.wait(self.request('deploy', path + ':run', {'etag':state['etag']}))
+            result = self.wait(self.request('deploy', path + ':run', {'etag':state['etag']}),
+                               seconds=self.job_seconds + 120)
             guard(result.get('completionTime') and result.get('succeededCount') == 1
                   and not result.get('failedCount') and not result.get('retriedCount'), 'task incomplete')
             emit('ONE_TASK_OK', role)
@@ -320,7 +333,8 @@ class Trial:
         self.precheck()
         try:
             self.upload(images)
-            specs = payloads(self.project, self.number, self.images, self.stamp)
+            specs = self.specs()
+            guard(set(specs) == set(self.roles), 'unexpected roles')
             for role, spec in specs.items():
                 self.exercise(role, spec)
                 self.remove(role)
@@ -342,7 +356,7 @@ class Trial:
                     report(self.stage, exc)
                     failed = True
             guard(not failed, 'cleanup incomplete')
-        emit('TOKYO_FOUR_STARTUPS_CLEAN')
+        emit(self.complete)
 
 
 def report(stage, exc):
