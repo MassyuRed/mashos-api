@@ -82,6 +82,9 @@ def entry(argv, *, load_fixture=None):
 
     def offline(event, args):
         nonlocal attempted_io
+        # urllib3 probes IPv6 at import. Deny even the loopback probe.
+        if event == "socket.bind" and args[1][:2] == ("::1", 0):
+            raise OSError("IPv6 loopback disabled during verification")
         if event in {"socket.connect", "socket.bind", "socket.getaddrinfo",
                      "socket.sendto", "subprocess.Popen", "os.system"}:
             attempted_io = True

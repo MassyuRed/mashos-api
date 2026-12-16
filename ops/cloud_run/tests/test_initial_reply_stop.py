@@ -75,7 +75,8 @@ async def _submit(patch, db, user, input_id, stop):
             "emotions,emotion_details) values ($1,$2,$3::timestamptz at time zone 'UTC',"
             "$4,$5,$6,$7,$8) returning id",
             [input_id, user, row["created_at"], row["memo"], row["memo_action"] or "",
-             row["category"], row["emotions"], json.dumps(row["emotion_details"])])
+             row["category"], row["emotions"], json.dumps(row["emotion_details"])],
+            "service_role" if stop in ("queued", "lost-ack", "reject") else None)
         assert result["rows"] == [{"id": input_id}]
         return {"id": input_id, "created_at": row["created_at"]}
 
@@ -110,7 +111,18 @@ async def _submit(patch, db, user, input_id, stop):
             json={"memo": MEMO, "category": ["仕事"], "notify_friends": False,
                   "emotions": [{"type": "平穏", "strength": "medium"}]})
     assert response.status_code == 200 and response.json()["id"] == input_id
+    if stop in ("reject", "lost-ack"):
+        assert not response.json().get("input_feedback")
+        assert (user, input_id) not in factory._initial_tasks
+        start.assert_not_awaited()
+        provider.assert_not_awaited()
+        os._exit(STOPPED)
     assert response.json()["input_feedback"]["emlis_ai"]["rejection_reasons"] == ["thread_reply_pending"]
+    if stop == "queued":
+        assert (user, input_id) not in factory._initial_tasks
+        start.assert_not_awaited()
+        provider.assert_not_awaited()
+        os._exit(STOPPED)
     task = factory._initial_tasks[(user, input_id)]
     assert not task.done()
     start.assert_not_awaited()

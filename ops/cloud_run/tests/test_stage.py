@@ -42,3 +42,22 @@ def test_stage_from_pinned_checkout(role, tmp_path):
     assert code["DATA"] <= info["sha256"].keys()
     assert info["runtime_argv"][1] in info["sha256"]
     assert 'CMD ["python", "-B", "verify.py"]' in (out / "Dockerfile").read_text()
+
+
+@pytest.mark.parametrize("role", ["api", "worker", "push", "daily"])
+def test_isolated_candidate_has_no_live_command(role, tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    out = tmp_path / role
+    code["stage"](root, role, out, candidate=True)
+    info = json.loads((out / "manifest.json").read_text())
+    assert info["runtime_argv"] is None
+    assert info["commit"] == code["TARGETS"][role][0]
+    assert (code["ROOTS"] in info["sha256"]) == (role != "push")
+    patches = info["candidate_patches"]
+    assert "no_local_data.patch" in patches
+    assert ("submit_logging.patch" in patches) == (role in {"api", "worker"})
+    assert ("initial_job_dispatch.patch" in patches) == (role == "api")
+    assert ("initial_job_runtime.patch" in patches) == (role in {"api", "worker"})
+    assert ("push_settings.patch" in patches) == (role == "push")
+    assert (out / base / "initial_worker.py").is_file() == (role == "worker")
+    assert not list(out.rglob("*.sql"))

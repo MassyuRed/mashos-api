@@ -52,7 +52,9 @@ declare
 begin
   select * into parent from public.emotions where id=input and user_id=uid for share;
   if not found then return null; end if;
-  select subscription_tier into tier from public.profiles where id=uid for update;
+  perform 1 from public.profiles where id=uid for update;
+  if not found then return null; end if;
+  tier := public.subscription_effective_tier(uid);
   select * into t from public.emlis_input_threads
     where original_emotion_id=input and user_id=uid for update;
   if not found or t.active_attempt_id is distinct from expected_attempt then return null; end if;

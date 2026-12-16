@@ -67,7 +67,9 @@ def blobs(repo, commit, requirements, expected):
     if entries.get(requirements) != expected.encode():
         raise ValueError("Wrong requirements for the selected target")
     required = DATA | {f"{INFERENCE}/app.py"}
-    if f"{INFERENCE}/subscription_verifier_ios.py" in entries:
+    # Only the old push tree predates Apple webhook verification. Its iOS
+    # verifier has no trust bundle dependency. Do not relax later targets.
+    if commit != TARGETS["push"][0] or f"{INFERENCE}/subscription_webhooks_apple.py" in entries:
         required.add(ROOTS)
     if not required <= entries.keys():
         raise ValueError("Incomplete runtime assets")
@@ -125,6 +127,21 @@ def stage(repo, name, dest, *, candidate=False):
         if candidate:
             patches["no_local_data.patch"] = apply_candidate(
                 dest, ["astor_core.py", "astor_patterns.py"], "no_local_data.patch")
+            if name in {"worker", "api"}:
+                patches["initial_job_runtime.patch"] = apply_candidate(
+                    dest, ["emlis_thread_service.py", "emlis_thread_store.py"],
+                    "initial_job_runtime.patch")
+                patches["submit_logging.patch"] = apply_candidate(
+                    dest, ["api_emotion_submit.py", "supabase_client.py"], "submit_logging.patch")
+                if name == "api":
+                    patches["initial_job_dispatch.patch"] = apply_candidate(
+                        dest, ["emlis_ai_reply_service.py"], "initial_job_dispatch.patch")
+                else:
+                    worker = f"{INFERENCE}/initial_worker.py"
+                    if (dest / worker).exists():
+                        raise ValueError("Worker adapter already exists")
+                    shutil.copyfile(HERE / "initial_worker.py", dest / worker)
+                    hashes[worker] = sha256((dest / worker).read_bytes()).hexdigest()
             if name == "push":
                 patches["push_settings.patch"] = apply_candidate(
                     dest, ["api_cron_distribution.py", "report_distribution_settings_store.py"],
@@ -136,9 +153,9 @@ def stage(repo, name, dest, *, candidate=False):
             out = dest / ("Dockerfile" if filename == "Dockerfile.verify" else filename)
             shutil.copyfile(HERE / filename, out)
             hashes[out.name] = sha256(out.read_bytes()).hexdigest()
-        # Old cron entrypoints expose raw delivery details. Keep the candidate
-        # inspection-only until the production adapter can emit safe counts.
-        if candidate and name in {"push", "daily"}:
+        # No candidate has a deployable command: its DB and external
+        # dependencies are synthetic. Never suggest a live fallback.
+        if candidate:
             command = None
         record = {"candidate_patches": patches, "role": name, "commit": commit,
                   "requirements_blob": deps,
@@ -156,7 +173,7 @@ if __name__ == "__main__":
     parser.add_argument("new_directory", type=Path)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
     parser.add_argument("--candidate", action="store_true",
-                        help="Apply privacy changes only to the extracted verification files")
+                        help="Apply the test candidates only to extracted verification files")
     args = parser.parse_args()
     try:
         count = stage(args.repo, args.role, args.new_directory, candidate=args.candidate)

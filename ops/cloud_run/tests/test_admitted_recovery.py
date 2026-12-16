@@ -26,6 +26,7 @@ def _cut_process(pipe, user, key, stage):
 
         async def cut(name, payload, **kwargs):
             if name == "emlis_thread_commit" and payload["p_expected_revision"] == 0:
+                assert rows(db, "select public.emlis_initial_ready($1,$2) as ok", uid, input_id)[0]["ok"]
                 use(db, claim(db, input_id))
             response = await rpc(name, payload, **kwargs)
             if name == "emlis_thread_commit" and response.status_code == 200 and any(

@@ -73,6 +73,16 @@ def main():
     os.chdir(ROOT)
     sys.path.insert(0, str(APP))
     role = record["role"]
+    if record["candidate_patches"]:
+        check(record["runtime_argv"] is None, "Unexpected candidate launch command")
+        if role in {"api", "worker"}:
+            from emlis_thread_service import EmlisThreadService
+            from emlis_thread_store import EmlisThreadStore
+            check(callable(EmlisThreadService.run_initial_job) and
+                  callable(EmlisThreadStore.for_initial_job), "Missing initial job support")
+        if role == "worker":
+            import initial_worker
+            check(asyncio.iscoroutinefunction(initial_worker.process_one), "Missing worker candidate")
     if role == "api":
         asyncio.run(check_api())
     elif role == "worker":

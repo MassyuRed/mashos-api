@@ -1,0 +1,21 @@
+--- a/ai/services/ai_inference/emlis_ai_reply_service.py
++++ b/ai/services/ai_inference/emlis_ai_reply_service.py
+@@ -162,10 +162,16 @@
+     mode = application_mode()
+     if mode != "legacy" and current_input.get("id"):
+-        from emlis_thread_factory import application_thread_service, schedule_initial_reply
++        from emlis_thread_factory import application_thread_service
+         owner = application_thread_service()
+         if owner.response_profile:
+             pending = writes_enabled() and callable(owner.natural_reply_source)
+             if pending:
+-                schedule_initial_reply(owner, user_id, str(current_input["id"]))
++                # This candidate queues only the existing pending path. The
++                # API must not acknowledge a job if the RPC result is unknown.
++                try:
++                    pending = (await owner.store._rpc("emlis_initial_ready", {
++                        "p_user_id": user_id, "p_input_id": str(current_input["id"])})) is True
++                except Exception:
++                    pending = False
+             return ReplyEnvelope(comment_text="", meta={
+                 "observation_status": "unavailable", "used_sources": ["current_input"],
