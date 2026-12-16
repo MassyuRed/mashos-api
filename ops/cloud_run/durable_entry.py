@@ -18,7 +18,11 @@ def connector(env, phase, stamp):
     from recover_entry import MARK, REGION, TARGET, credential
     if env.get('REC_LOCAL') == 'yes':
         assert not any(k in env for k in ('K_SERVICE', 'CLOUD_RUN_JOB', 'CLOUD_RUN_EXECUTION'))
+        import socket
         endpoint = {'host':'pg','user':'fixture','password':'only-local-rehearsal'}
+        # Resolve the sole internal fixture before installing the child's
+        # no-network hook. libpq receives the numeric address on every open.
+        endpoint['hostaddr'] = socket.gethostbyname(endpoint['host'])
     else:
         project, number = env['REC_PROJECT'], env['REC_NUMBER']
         assert hashlib.sha256(project.encode()).hexdigest() == TARGET

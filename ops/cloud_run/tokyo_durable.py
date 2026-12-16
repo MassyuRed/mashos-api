@@ -9,7 +9,7 @@ HERE = Path(__file__).resolve().parent
 REC = runpy.run_path(str(HERE/'tokyo_recover.py'))
 T = REC['T']
 PHASES = runpy.run_path(str(HERE/'durable_entry.py'))['PHASES']
-PIN = 'a85db6436010438bcbb9ef0f57a9af98641271ba59bd72cb59a52d745935da82'
+PIN = 'dfe0fc72dc617595c0398b14cfcbf7dc29411e99e6f621aa13a034f1f0408a45'
 
 
 class Durable(REC['Recovery']):

@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Rehearse delivery uncertainty and interrupted rollups on isolated PostgreSQL 17
+      - name: Rehearse delivery uncertainty and interrupted rollups with a fixed internal PostgreSQL 17 endpoint
         shell: bash
         run: |
           set -euo pipefail
