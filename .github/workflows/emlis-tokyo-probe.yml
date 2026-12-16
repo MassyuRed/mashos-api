@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Build the fixed test image and run the offline suite
+      - name: Build the fixed test image and run the isolated test suite
         shell: bash
         run: |
           set -euo pipefail

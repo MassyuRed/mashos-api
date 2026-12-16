@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 T = runpy.run_path(str(HERE / 'tokyo_probe.py'))
 guard, emit = T['guard'], T['emit']
-PIN = '58e896172075d3cce99ed9bcdb01af5eadc6d8a2c9ed1935b283b7f1e8931596'
+PIN = '7ec19f5ae534b66d9b275363fb466eb192212f33cd5c8a71a6cf9a7c64437967'
 CMD = ['python', '-IB', 'flow_entry.py']
 
 
@@ -63,6 +63,8 @@ def build(work):
                                 timeout=380, capture_output=True, text=True, env=env)
         checks = result.stdout.splitlines()
         for line in checks:
+            if re.fullmatch(r'FLOW_TRACE [a-zA-Z0-9_.]+', line):
+                emit(line)
             if re.fullmatch(r'FLOW_(?:STOP|CHECKED) [a-z_]+ [0-9]+', line):
                 emit(line)
         guard(result.returncode == 0 and checks == ['FLOW_CHECKED '+name+' '+str(n) for name,n in suite],
