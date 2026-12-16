@@ -12,7 +12,7 @@ import tempfile
 HERE = Path(__file__).resolve().parent
 T = runpy.run_path(str(HERE / 'tokyo_probe.py'))
 guard, emit = T['guard'], T['emit']
-PIN = '7ec19f5ae534b66d9b275363fb466eb192212f33cd5c8a71a6cf9a7c64437967'
+PIN = '9c429369a58c30aa7c943cc9f817902bb580bca5f26e968d64742e75e9c9c027'
 CMD = ['python', '-IB', 'flow_entry.py']
 
 

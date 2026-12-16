@@ -17,7 +17,7 @@ COPY stages/ stages/
 COPY supabase/ supabase/
 COPY flow_entry.py .
 RUN groupadd -g 65532 trial && useradd -r -u 65532 -g trial -d /tmp -s /usr/sbin/nologin trial \
-    && mkdir -p ai/data/state && chmod -R a-w /flow
+    && mkdir -p ai/data/state stages/api/ai/data/state stages/worker/ai/data/state stages/push/ai/data/state stages/daily/ai/data/state && chmod -R a-w /flow
 USER 65532:65532
 RUN --network=none node -e "require('/db/pglite')" && python -B -c 'import pytest, fastapi'
 CMD ["python", "-IB", "flow_entry.py"]
