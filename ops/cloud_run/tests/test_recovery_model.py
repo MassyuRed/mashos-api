@@ -41,11 +41,13 @@ def model():
         try:
             db.migrate()
             rows(db, "create temp table offline_recovery_fixture (dummy int)")
-            sql = Path(__file__).with_name("recovery_model.sql").read_text(encoding="utf-8")
-            db.proc.stdin.write(json.dumps({"sql": sql, "script": True}) + "\n")
-            db.proc.stdin.flush()
-            result = json.loads(db.proc.stdout.readline())
-            assert "code" not in result, result
+            # Exercise the same guards for all tiers, including the handoff to the user.
+            for filename in ("recovery_model.sql", "paid_model.sql", "admitted_model.sql"):
+                sql = Path(__file__).with_name(filename).read_text(encoding="utf-8")
+                db.proc.stdin.write(json.dumps({"sql": sql, "script": True}) + "\n")
+                db.proc.stdin.flush()
+                result = json.loads(db.proc.stdout.readline())
+                assert "code" not in result, result
             yield db
         finally:
             db.proc.stdin.close()

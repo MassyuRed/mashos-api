@@ -1,0 +1,120 @@
+--- a/ai/services/ai_inference/api_cron_distribution.py
++++ b/ai/services/ai_inference/api_cron_distribution.py
+@@ -1532,14 +1532,22 @@
+             continue
+         bundles.setdefault((uid, dist_key), []).append(row)
+
+-    settings_store = ReportDistributionSettingsStore() if ReportDistributionSettingsStore is not None else None
++    selected = sorted(bundles.items(), key=lambda item: (item[0][1], item[0][0]))
++    selected = selected[:max(1, int(body.limit or 300))]
+     settings_map: Dict[str, Dict[str, Any]] = {}
+-    if settings_store is not None and bundles:
++    if selected:
++        ids = sorted({uid for (uid, _), _rows in selected})
+         try:
+-            settings_map = await settings_store.fetch_settings_map_for_users(sorted({uid for (uid, _dist) in bundles.keys()}))
++            if ReportDistributionSettingsStore is None:
++                raise RuntimeError
++            settings_map = await ReportDistributionSettingsStore().fetch_settings_map_for_users(ids)
++            if set(settings_map) != set(ids) or any(
++                type(settings_map[uid]["notification_enabled"]) is not bool for uid in ids
++            ):
++                raise ValueError
+         except Exception:
+-            logger.exception("report_distribution_push: fetch settings map failed")
+-            settings_map = {}
++            # Hold the entire batch before any delivery or suppression write.
++            raise HTTPException(status_code=503, detail="distribution_settings_unavailable") from None
+
+     processed = 0
+     sent = 0
+@@ -1549,14 +1557,10 @@
+     skipped_users: List[str] = []
+     error_samples: List[str] = []
+
+-    for (uid, dist_key), bundle_rows in sorted(bundles.items(), key=lambda item: (item[0][1], item[0][0]))[: max(1, int(body.limit or 300))]:
++    for (uid, dist_key), bundle_rows in selected:
+         processed += 1
+         try:
+-            settings = dict((settings_map or {}).get(uid) or {
+-                "notification_enabled": REPORT_DISTRIBUTION_DEFAULT_NOTIFICATION_ENABLED,
+-                "delivery_time_local": REPORT_DISTRIBUTION_DEFAULT_DELIVERY_TIME,
+-                "timezone_name": REPORT_DISTRIBUTION_DEFAULT_TIMEZONE,
+-            })
++            settings = settings_map[uid]
+             enabled_bundle_rows = [
+                 row
+                 for row in (bundle_rows or [])
+@@ -1594,7 +1598,7 @@
+             ]
+             candidate_created_at = max(created_values) if created_values else None
+
+-            if settings_store is not None and not bool(settings.get("notification_enabled", True)):
++            if not settings["notification_enabled"]:
+                 skipped += 1
+                 skipped_users.append(uid)
+                 if not body.dry_run:
+@@ -1613,7 +1617,7 @@
+                     )
+                 continue
+
+-            if settings_store is not None and not is_bundle_due_for_settings(
++            if not is_bundle_due_for_settings(
+                 candidate_created_at=candidate_created_at,
+                 settings=settings,
+                 now_utc=now_utc,
+--- a/ai/services/ai_inference/report_distribution_settings_store.py
++++ b/ai/services/ai_inference/report_distribution_settings_store.py
+@@ -214,20 +214,40 @@
+         ids = [str(x or "").strip() for x in (user_ids or []) if str(x or "").strip()]
+         if not ids:
+             return {}
+-        rows = await self._select_rows(
+-            params={
+-                "select": "*",
+-                "user_id": _in_filter(ids),
+-                "limit": str(len(ids)),
+-            },
+-        )
++        ensure_supabase_config()
+         out: Dict[str, Dict[str, Any]] = {}
+-        for row in rows:
+-            uid = str((row or {}).get("user_id") or "").strip()
+-            if not uid:
+-                continue
+-            out[uid] = _settings_public(row)
++        # Bound the encoded URL size. Only a complete result distinguishes
++        # an absent preference from a row omitted by a response limit.
++        for offset in range(0, len(ids), 64):
++            chunk = ids[offset:offset + 64]
++            resp = await sb_get(
++                f"/rest/v1/{REPORT_DISTRIBUTION_SETTINGS_TABLE}",
++                params={
++                    "select": "user_id,notification_enabled,delivery_time_local,timezone_name",
++                    "user_id": _in_filter(chunk),
++                    "limit": str(len(chunk)),
++                },
++                prefer="count=exact",
++                timeout=10.0,
++            )
++            if resp.status_code != 200:
++                raise ValueError("Settings query failed")
++            rows = resp.json()
++            if not isinstance(rows, list):
++                raise ValueError("Invalid settings response")
++            expected = f"0-{len(rows) - 1}/{len(rows)}" if rows else "*/0"
++            if resp.headers.get("content-range") != expected:
++                raise ValueError("Incomplete settings response")
++            for row in rows:
++                uid = row["user_id"]
++                if (uid not in chunk or uid in out
++                        or type(row.get("notification_enabled")) is not bool):
++                    raise ValueError("Invalid settings row")
++                out[uid] = _settings_public(row)
++            for uid in chunk:
++                if uid not in out:
++                    out[uid] = report_distribution_default_settings_public()
+         return out
+
+
+ __all__ = [

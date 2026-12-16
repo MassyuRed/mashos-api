@@ -88,7 +88,26 @@ def blobs(repo, commit, requirements, expected):
         yield ("requirements.txt" if path == requirements else path), content
 
 
-def stage(repo, name, dest):
+def apply_candidate(dest, filenames, patch_name):
+    """Apply only to an isolated staging directory. A checkout is never patched."""
+    patch = (HERE / patch_name).read_bytes()
+    expected = {f"{INFERENCE}/{name}" for name in filenames}
+    targets = {line[6:].decode() for line in patch.splitlines() if line.startswith(b"+++ b/")}
+    if targets != expected:
+        raise ValueError("Unexpected patch targets")
+    before = {name: (dest / name).read_bytes() for name in expected}
+    subprocess.run(["git", "apply", "--no-index", "--whitespace=error",
+                    *("--include=" + name for name in sorted(expected)), "-"],
+                   cwd=dest, check=True, input=patch,
+                   env={"PATH": os.environ.get("PATH", os.defpath),
+                        "GIT_CEILING_DIRECTORIES": str(dest.resolve().parent),
+                        "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull})
+    if any((dest / name).read_bytes() == original for name, original in before.items()):
+        raise ValueError("Candidate patch was not fully applied")
+    return sha256(patch).hexdigest()
+
+
+def stage(repo, name, dest, *, candidate=False):
     commit, deps, command = TARGETS[name]
     requirements = f"{INFERENCE}/requirements.txt" if name == "api" else "requirements.txt"
     # Do not merge with an old directory, including one carrying local credentials.
@@ -102,12 +121,27 @@ def stage(repo, name, dest):
             hashes[path] = sha256(content).hexdigest()
         if name == "worker" and f"{INFERENCE}/astor_worker.py" not in hashes:
             raise ValueError("Missing worker")
+        patches = {}
+        if candidate:
+            patches["no_local_data.patch"] = apply_candidate(
+                dest, ["astor_core.py", "astor_patterns.py"], "no_local_data.patch")
+            if name == "push":
+                patches["push_settings.patch"] = apply_candidate(
+                    dest, ["api_cron_distribution.py", "report_distribution_settings_store.py"],
+                    "push_settings.patch")
+            for path in hashes:
+                hashes[path] = sha256((dest / path).read_bytes()).hexdigest()
         (dest / "ai/data/state").mkdir()
         for filename in ["verify.py", "constraints.txt", "Dockerfile.verify", "start_api.py"]:
             out = dest / ("Dockerfile" if filename == "Dockerfile.verify" else filename)
             shutil.copyfile(HERE / filename, out)
             hashes[out.name] = sha256(out.read_bytes()).hexdigest()
-        record = {"role": name, "commit": commit, "requirements_blob": deps,
+        # Old cron entrypoints expose raw delivery details. Keep the candidate
+        # inspection-only until the production adapter can emit safe counts.
+        if candidate and name in {"push", "daily"}:
+            command = None
+        record = {"candidate_patches": patches, "role": name, "commit": commit,
+                  "requirements_blob": deps,
                   "runtime_argv": command, "sha256": hashes}
         (dest / "manifest.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n")
         return len(hashes)
@@ -121,9 +155,11 @@ if __name__ == "__main__":
     parser.add_argument("role", choices=TARGETS)
     parser.add_argument("new_directory", type=Path)
     parser.add_argument("--repo", type=Path, default=Path.cwd())
+    parser.add_argument("--candidate", action="store_true",
+                        help="Apply privacy changes only to the extracted verification files")
     args = parser.parse_args()
     try:
-        count = stage(args.repo, args.role, args.new_directory)
+        count = stage(args.repo, args.role, args.new_directory, candidate=args.candidate)
     except (OSError, ValueError, subprocess.CalledProcessError) as error:
         sys.exit(f"Stage failed ({type(error).__name__}). Check the local Git objects for "
                  f"{TARGETS[args.role][0]}, dependency blob and unused output path.")
