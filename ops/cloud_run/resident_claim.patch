@@ -1,0 +1,220 @@
+--- a/ai/services/ai_inference/astor_job_queue.py
++++ b/ai/services/ai_inference/astor_job_queue.py
+@@ -458,6 +458,13 @@
+         if attempts != 0 or candidate.max_attempts != 1:
+             patch = dict(status="failed", last_error="emotion_delivery_unconfirmed",
+                          finished_at=now_iso, updated_at=now_iso)
++    if candidate is not None and candidate.job_type == "snapshot_generate_v1":
++        # A result from a poll before takeover must not consume a later retry.
++        if (candidate.job_key != jk or candidate.attempts != attempts
++                or not candidate.updated_at or not patch["worker_id"]):
++            return None
++        params.update(job_type="eq.snapshot_generate_v1", attempts=f"eq.{attempts}",
++                      max_attempts=f"eq.{candidate.max_attempts}", updated_at="eq." + candidate.updated_at)
+     if candidate is not None and candidate.job_type in MAP_JOB_TYPES:
+         if candidate.job_key != jk or candidate.attempts != attempts:
+             return None
+@@ -504,6 +511,15 @@
+ 
+ 
+ def _settlement_claim_params(job: AstorJob) -> Dict[str, str]:
++    if job.job_type == "snapshot_generate_v1":
++        if (not job.worker_id or job.attempts < 1 or not job.started_at
++                or not job.updated_at or not job.user_id or not job.job_key):
++            raise MapJobClaimUnavailable("snapshot_claim_incomplete")
++        return {
++            "job_key": "eq." + job.job_key, "job_type": "eq." + job.job_type, "status": "eq.running",
++            "user_id": "eq." + job.user_id, "worker_id": "eq." + job.worker_id,
++            "attempts": f"eq.{job.attempts}", "started_at": "eq." + job.started_at,
++        }
+     if job.job_type not in PUSH_JOB_TYPES:
+         return _map_claim_params(job)
+     if not job.worker_id or job.attempts < 1 or not job.started_at or not job.updated_at:
+@@ -660,6 +676,10 @@
+     if not rows:
+         run_after = now
+         retry_error = None
++        if job.job_type == "snapshot_generate_v1":
++            # A newer input on our own still-running claim retains its debounce.
++            # The owner filter excludes every replacement and terminal state.
++            run_after = patch.get("run_after", now)
+         if job.job_type in MAP_JOB_TYPES and patch.get('last_error') in _MAP_PROVIDER_WAIT_ERRORS:
+             # A new source starts a fresh generation within the provider's existing wait.
+             run_after = patch.get('run_after', now)
+@@ -911,6 +931,11 @@
+             "updated_at": now_iso,
+         }
+         filters = {"job_key": f"eq.{jk}", "status": "eq.running"}
++        if row.get("job_type") == "snapshot_generate_v1":
++            # Do not reclaim another worker that started after the stale scan.
++            for field in ("job_type", "worker_id", "started_at", "updated_at", "attempts", "max_attempts"):
++                value = row.get(field)
++                filters[field] = "is.null" if value is None else f"eq.{value}"
+         if row.get('job_type') in MAP_JOB_TYPES:
+             # A phase heartbeat, a new enqueue, or another claim after this
+             # scan must win. A dead final attempt must not be launched again.
+--- a/ai/services/ai_inference/astor_worker.py
++++ b/ai/services/ai_inference/astor_worker.py
+@@ -535,7 +535,7 @@
+             logger.warning("queue stats fetch failed. worker_id=%s err=%s", worker_id, exc)
+ 
+ 
+-async def _handle_snapshot_generate_v1(*, user_id: str, payload: dict) -> dict:
++async def _handle_snapshot_generate_v1(*, user_id: str, payload: dict, claim=None, deferred=None) -> dict:
+     """Generate internal/public material snapshots for a user (v1).
+ 
+     - Uses generation_lock to avoid concurrent runs for same user/scope.
+@@ -575,7 +575,14 @@
+         return {"status": "skipped_locked", "user_id": uid, "scope": scope, "debounce_seconds": debounce_seconds}
+ 
+     try:
+-        res = await generate_and_store_material_snapshots(user_id=uid, scope=scope, trigger=trigger)
++        options = {}
++        if claim is not None and scope.startswith(("emotion_daily:", "emotion_weekly:", "emotion_monthly:")):
++            options["snapshot_claim"] = dict(
++                job_key=claim.job_key, job_type=claim.job_type, user_id=claim.user_id,
++                worker_id=claim.worker_id, started_at=claim.started_at, updated_at=claim.updated_at,
++                attempts=claim.attempts, scope=scope)
++            options["deferred"] = deferred
++        res = await generate_and_store_material_snapshots(user_id=uid, scope=scope, trigger=trigger, **options)
+         res["debounce_seconds"] = debounce_seconds
+         return res
+     finally:
+@@ -3747,7 +3754,8 @@
+ 
+         # Only a MAP claimant may settle its running generation.
+         map_claim = claimed if claimed.job_type in MAP_JOB_TYPES else None
+-        settlement_claim = claimed if map_claim is not None or claimed.job_type in PUSH_JOB_TYPES else None
++        snapshot = claimed.job_type == "snapshot_generate_v1"
++        settlement_claim = claimed if snapshot or map_claim is not None or claimed.job_type in PUSH_JOB_TYPES else None
+         # Process claimed job
+         try:
+             if claimed.job_type == "myprofile_latest_refresh_v1":
+@@ -3781,15 +3789,17 @@
+                 logger.info("DeepInsight record assessment %s", status)
+             elif claimed.job_type == "snapshot_generate_v1":
+                 # Central material snapshots (internal/public). Debounced via run_after and requeue delay.
+-                snap_res = await _handle_snapshot_generate_v1(user_id=claimed.user_id, payload=(claimed.payload or {}))
++                deferred = []
++                snap_res = await _handle_snapshot_generate_v1(
++                    user_id=claimed.user_id, payload=claimed.payload or {}, claim=claimed, deferred=deferred)
+                 snap_status = str((snap_res or {}).get("status") or "")
+                 if snap_status == "skipped_locked":
+-                    await requeue(job_key=claimed.job_key, worker_id=worker_id, error="locked", delay_seconds=10)
++                    await requeue(job_key=claimed.job_key, worker_id=worker_id, error="locked", delay_seconds=10, claim=claimed)
+                 else:
+                     done = await mark_done_if_unchanged(
+                         job_key=claimed.job_key,
+                         worker_id=worker_id,
+-                        expected_updated_at=claimed.updated_at,
++                        expected_updated_at=claimed.updated_at, claim=claimed,
+                     )
+                     if not done:
+                         # Updated while running: apply debounce delay (default 5min) before re-run.
+@@ -3800,13 +3810,19 @@
+                         await requeue(
+                             job_key=claimed.job_key,
+                             worker_id=worker_id,
+-                            error="updated_while_running",
++                            error="updated_while_running", claim=claimed,
+                             delay_seconds=max(1, delay),
+                         )
+                     elif snap_status == "skipped_no_input":
+                         # Zero-input periods are a normal no-op; do not fan out downstream work.
+                         pass
+                     else:
++                        # A resumed worker must not enqueue before winning completion.
++                        for intent in deferred:
++                            try:
++                                await enqueue_job(**intent)
++                            except Exception as exc:
++                                logger.error("Period analysis reservation failed: %s", type(exc).__name__)
+                         # Snapshot committed without concurrent updates -> enqueue downstream generation jobs.
+                         try:
+                             internal = (snap_res or {}).get("internal") or {}
+--- a/ai/services/ai_inference/astor_material_snapshots.py
++++ b/ai/services/ai_inference/astor_material_snapshots.py
+@@ -2113,6 +2113,8 @@
+     user_id: str,
+     scope: str,
+     trigger: str,
++    snapshot_claim: Optional[dict] = None,
++    deferred: Optional[list] = None,
+ ) -> Dict[str, Any]:
+     """Generate internal/public emotion period snapshots (daily/weekly/monthly) and store them."""
+     uid = str(user_id or "").strip()
+@@ -2299,8 +2301,8 @@
+     )
+ 
+     # 6) Store snapshots
+-    inserted_internal = await _insert_snapshot_row(user_id=uid, scope=sc, snapshot_type="internal", source_hash=internal_hash, payload=internal_payload)
+-    inserted_public = await _insert_snapshot_row(user_id=uid, scope=sc, snapshot_type="public", source_hash=public_hash, payload=public_payload)
++    inserted_internal = await _insert_snapshot_row(user_id=uid, scope=sc, snapshot_type="internal", source_hash=internal_hash, payload=internal_payload, snapshot_claim=snapshot_claim)
++    inserted_public = await _insert_snapshot_row(user_id=uid, scope=sc, snapshot_type="public", source_hash=public_hash, payload=public_payload, snapshot_claim=snapshot_claim)
+ 
+     # 6.5) Downstream: enqueue emotion structure analysis (standard) for latest public snapshot.
+     #      Best-effort and safe to call multiple times because job_key coalesces.
+@@ -2310,7 +2312,7 @@
+             latest_public_hash = str((latest_public or {}).get("source_hash") or "").strip()
+             latest_public_snapshot_id = str((latest_public or {}).get("id") or "").strip()
+             if latest_public_hash:
+-                await enqueue_job(
++                intent = dict(
+                     job_key=f"analysis_emotion_structure_standard:{uid}:{sc}:{latest_public_hash}",
+                     job_type="analyze_emotion_structure_standard_v1",
+                     user_id=uid,
+@@ -2323,6 +2325,10 @@
+                     },
+                     priority=18,
+                 )
++                if snapshot_claim is not None:
++                    deferred.append(intent)
++                else:
++                    await enqueue_job(**intent)
+     except Exception as exc:
+         logger.error("Failed to enqueue analyze_emotion_structure_standard_v1: %s", exc)
+ 
+@@ -2378,6 +2384,7 @@
+     snapshot_type: str,
+     source_hash: str,
+     payload: Dict[str, Any],
++    snapshot_claim: Optional[dict] = None,
+ ) -> bool:
+     """Insert a snapshot row. Returns True if inserted, False if skipped."""
+     uid = str(user_id or "").strip()
+@@ -2407,6 +2414,14 @@
+         "created_at": _now_iso_z(),
+     }
+ 
++    if snapshot_claim is not None:
++        # Never fall back to an unconditional insert on a lost reply or conflict.
++        response = await _sb_post_json("/rest/v1/rpc/emlis_store_claimed_snapshot",
++            json_body={"p_claim": snapshot_claim, "p_row": row}, prefer="return=representation")
++        result = response.json() if response.status_code == 200 else None
++        if result not in ("stored", "unchanged"):
++            raise RuntimeError("snapshot_store_unconfirmed")
++        return result == "stored"
+     resp = await _sb_post_json(f"/rest/v1/{MATERIAL_SNAPSHOTS_TABLE}", json_body=row, prefer="return=minimal")
+     if resp.status_code in (200, 201, 204):
+         return True
+@@ -2419,6 +2434,8 @@
+     user_id: str,
+     scope: str = SNAPSHOT_SCOPE_DEFAULT,
+     trigger: str = "worker",
++    snapshot_claim: Optional[dict] = None,
++    deferred: Optional[list] = None,
+ ) -> Dict[str, Any]:
+     """Generate internal/public snapshots for a user and store them.
+ 
+@@ -2436,7 +2453,10 @@
+     sc = str(scope or "").strip() or SNAPSHOT_SCOPE_DEFAULT
+ 
+     if _is_emotion_period_scope(sc):
+-        return await _generate_and_store_emotion_period_snapshots(user_id=uid, scope=sc, trigger=trigger)
++        if snapshot_claim is not None and deferred is None:
++            raise ValueError("missing downstream request buffer")
++        return await _generate_and_store_emotion_period_snapshots(
++            user_id=uid, scope=sc, trigger=trigger, snapshot_claim=snapshot_claim, deferred=deferred)
+ 
+     # Legacy emotion stats / recent view
+     emotion_meta = await fetch_emotion_meta_for_hash(uid)
