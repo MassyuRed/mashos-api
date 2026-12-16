@@ -5,6 +5,8 @@ name: Emlis isolated migration checks
     paths:
       - '.github/workflows/emlis-cloud-run-smoke.yml'
       - 'ops/cloud_run/tests/test_retention_race.py'
+      - 'ops/cloud_run/tests/test_schedule_race.py'
+      - 'ops/cloud_run/tests/schedule_once.sql'
       - 'ops/cloud_run/tests/test_pattern_privacy_postgres.py'
       - 'ops/cloud_run/tests/test_queue_pressure.py'
       - 'ops/cloud_run/tests/compile_concurrency.py'
@@ -54,7 +56,7 @@ jobs:
           python3 -m venv "$RUNNER_TEMP/compile"
           "$RUNNER_TEMP/compile/bin/python" -m pip install -q --only-binary=:all: pytest==8.4.1 fastapi==0.115.14 httpx==0.28.1
           "$RUNNER_TEMP/compile/bin/python" -B ops/cloud_run/tests/compile_concurrency.py "$RUNNER_TEMP/check-input"
-      - name: Exercise simultaneous changes and receipt expiry
+      - name: Exercise concurrent schedule claims, privacy changes and receipt expiry
         run: |
           set -euo pipefail
           docker build --quiet --iidfile "$RUNNER_TEMP/check-image" "$RUNNER_TEMP/check-input"
@@ -62,5 +64,5 @@ jobs:
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=384m,mode=1777 \
             --shm-size=192m "$(cat "$RUNNER_TEMP/check-image")" \
             python3 -B -m pytest --tb=short -p no:cacheprovider -q -rs --color=no \
-            test_pattern_privacy_postgres.py test_retention_race.py | tee "$RUNNER_TEMP/result"
-          grep -Eq '^2 passed(, [0-9]+ warnings?)? in ' "$RUNNER_TEMP/result"
+            test_pattern_privacy_postgres.py test_retention_race.py test_schedule_race.py | tee "$RUNNER_TEMP/result"
+          grep -Eq '^6 passed(, [0-9]+ warnings?)? in ' "$RUNNER_TEMP/result"
