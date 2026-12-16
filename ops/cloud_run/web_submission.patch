@@ -1,3 +1,26 @@
+--- a/app/app/client.ts
++++ b/app/app/client.ts
+@@ -1,2 +1,3 @@
++import { clearPendingRecord } from './record-session';
+ import { createClient } from "@supabase/supabase-js";
+
+@@ -23,6 +24,15 @@
+     return null;
+   }
+-  webAuthClient ??= createClient(authUrl, publicKey, {
++  if (webAuthClient) return webAuthClient;
++  webAuthClient = createClient(authUrl, publicKey, {
+     auth: { flowType: "pkce", detectSessionInUrl: false },
++  });
++  let previous: string | undefined;
++  webAuthClient.auth.onAuthStateChange((event, session) => {
++    const current = session?.user.id;
++    if (event === 'SIGNED_OUT' || (previous && current !== previous)) {
++      void clearPendingRecord().catch(() => undefined);
++    }
++    previous = current;
+   });
+   return webAuthClient;
 --- a/app/app/record-session.ts
 +++ b/app/app/record-session.ts
 @@ -1,6 +1,6 @@
@@ -9,7 +32,7 @@
 +let sessionDraft: { owner: string; savedAt: number; value: RecordDraft; pending: SubmitBody | null; attempt?: { key: string; time: string } } | undefined;
 
  export function clearRecordSession(resetDemo = false) {
-@@ -22,4 +22,18 @@
+@@ -22,4 +22,143 @@
    const hasContent = !value.notify || hasUserText(value.memo) || hasUserText(value.memoAction)
      || value.emotions.length > 0 || value.categories.length > 0;
 -  sessionDraft = pending || hasContent ? { owner, savedAt: Date.now(), value, pending } : undefined;
@@ -23,25 +46,181 @@
 +export function beginRecordSubmission(owner: string, value: RecordDraft) {
 +  const body = toSubmitBody(value);
 +  const saved = getDraft(owner);
++  const stamp = Date.parse(body.created_at).toString(16).padStart(12, '0');
 +  const attempt = saved?.value === value && saved.attempt
-+    ? saved.attempt : { key: crypto.randomUUID(), time: body.created_at };
++    ? saved.attempt : { key: stamp.slice(0, 8) + '-' + stamp.slice(8) + '-7' + crypto.randomUUID().slice(15), time: body.created_at };
 +  body.created_at = attempt.time;
 +  sessionDraft = { owner, savedAt: Date.now(), value, pending: body, attempt };
 +  return { body, key: attempt.key };
 +}
++
++// One encrypted, unconfirmed submission per browser origin. The stable slot
++// never contains a plaintext owner, record ID, timestamp, key, or draft.
++type Envelope = { secret: CryptoKey; iv: ArrayBuffer; ciphertext: ArrayBuffer };
++type PendingRecord = { value: RecordDraft; attempt: { key: string; time: string } };
++let generation = 0;
++
++async function storedRecord(change?: Envelope | null): Promise<Envelope | undefined> {
++  const db = await new Promise<IDBDatabase>((resolve, reject) => {
++    const handle = indexedDB.open('emlis-pending-input-v1', 1);
++    handle.onupgradeneeded = () => handle.result.createObjectStore('pending');
++    handle.onsuccess = () => resolve(handle.result);
++    handle.onerror = handle.onblocked = () => reject(new Error('storage_unavailable'));
++  });
++  try {
++    return await new Promise((resolve, reject) => {
++      const tx = db.transaction('pending', change === undefined ? 'readonly' : 'readwrite');
++      const store = tx.objectStore('pending');
++      const op = change === undefined ? store.get(1) : change === null ? store.delete(1) : store.put(change, 1);
++      tx.oncomplete = () => resolve(change === undefined ? op.result : undefined);
++      tx.onabort = () => reject(new Error('storage_unavailable'));
++    });
++  } finally {
++    db.close();
++  }
++}
++
++async function locked<T>(action: () => Promise<T>) {
++  return await navigator.locks.request('emlis-pending-input-v1', action);
++}
++
++function context(owner: string) {
++  if (!owner.startsWith('live:') || !owner.slice(5)) throw new Error('owner_missing');
++  return new TextEncoder().encode(JSON.stringify([owner, process.env.NEXT_PUBLIC_EMLIS_SUPABASE_URL]));
++}
++
++function currentAttempt(attempt: PendingRecord['attempt']) {
++  const start = Date.parse(attempt.time);
++  const age = Date.now() - start;
++  return /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(attempt.key)
++    && Number.parseInt(attempt.key.slice(0, 13).replace('-', ''), 16) === start
++    && age >= -300_000 && age < draftLifetime;
++}
++
++async function readPending(owner: string) {
++  const row = await storedRecord();
++  if (!row) return undefined;
++  const data = await crypto.subtle.decrypt({ name: 'AES-GCM', iv: row.iv, additionalData: context(owner) },
++    row.secret, row.ciphertext);
++  const pending: PendingRecord = JSON.parse(new TextDecoder().decode(data));
++  if (!currentAttempt(pending.attempt)) {
++    await storedRecord(null);
++    throw new Error('expired_submission');
++  }
++  return pending;
++}
++
++export function recoverRecordSubmission(owner: string) {
++  return locked(async () => {
++    const entry = await readPending(owner);
++    if (!entry) return undefined;
++    return { ...entry, owner, savedAt: Date.parse(entry.attempt.time),
++      pending: { ...toSubmitBody(entry.value), created_at: entry.attempt.time } };
++  });
++}
++
++export async function prepareRecordSubmission(owner: string, value: RecordDraft, retry: boolean) {
++  const started = generation;
++  const result = await locked(async () => {
++    const entry = await readPending(owner);
++    const attempt = getDraft(owner)?.attempt;
++    if (started !== generation || retry !== Boolean(entry) || (entry &&
++        (entry.attempt.key !== attempt?.key || JSON.stringify(entry.value) !== JSON.stringify(value)))) {
++      throw new Error('check_previous_submission');
++    }
++    const prepared = beginRecordSubmission(owner, value);
++    if (entry && prepared.key !== entry.attempt.key) throw new Error('check_previous_submission');
++    if (!entry) {
++      const secret = await crypto.subtle.generateKey({ name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt']);
++      const iv = crypto.getRandomValues(new Uint8Array(12));
++      const data = new TextEncoder().encode(JSON.stringify({
++        value, attempt: { key: prepared.key, time: prepared.body.created_at },
++      }));
++      const ciphertext = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: context(owner) }, secret, data);
++      await storedRecord({ secret, iv: iv.buffer, ciphertext });
++      const saved = await readPending(owner);
++      if (saved?.attempt.key !== prepared.key) throw new Error('storage_unavailable');
++    }
++    return prepared;
++  });
++  if (started !== generation || !currentAttempt({ key: result.key, time: result.body.created_at })) {
++    throw new Error('session_changed');
++  }
++  return result;
++}
++
++export function forgetRecordSubmission(owner: string, key: string) {
++  return locked(async () => {
++    if ((await readPending(owner))?.attempt.key === key) await storedRecord(null);
++  });
++}
++
++export async function clearPendingRecord() {
++  generation++;
++  clearRecordSession();
++  await locked(async () => { await storedRecord(null); });
++}
++
++export function adoptPendingRecord(entry: NonNullable<Awaited<ReturnType<typeof recoverRecordSubmission>>>) {
++  sessionDraft = entry;
++}
++
++// Web sends UTC milliseconds. PostgREST returns the same wall time without
++// a zone and can omit trailing zeros. Never round a different instant.
++export const historyMillis = (value: string) => {
++  const parts = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})?$/i.exec(value);
++  if (!parts) return NaN;
++  const [, date, time, fraction = '', zone = 'Z'] = parts;
++  if (/[1-9]/.test(fraction.slice(3))) return NaN;
++  const wall = `${date}T${time}.${fraction.padEnd(3, '0').slice(0, 3)}`;
++  const utc = new Date(wall + 'Z');
++  if (!Number.isFinite(utc.getTime()) || utc.toISOString() !== wall + 'Z') return NaN;
++  return Date.parse(wall + zone.toUpperCase());
++};
 --- a/app/app/records.tsx
 +++ b/app/app/records.tsx
 @@ -9,5 +9,5 @@
  import { invalidatePieceReads } from './piece-retained-reads';
  import { recentHistory } from './reading-session';
 -import { clearRecordSession, discardDraft, getDraft, rememberDraft } from './record-session';
-+import { beginRecordSubmission, clearRecordSession, discardDraft, getDraft, rememberDraft } from './record-session';
++import { historyMillis, clearPendingRecord, forgetRecordSubmission, recoverRecordSubmission, prepareRecordSubmission, adoptPendingRecord, clearRecordSession, discardDraft, getDraft, rememberDraft } from './record-session';
  import {
    categories, deleteDemoRecord, displayDate, emotionNames, getDemoThread, hasUserText, historyDate, homeDate,
-@@ -204,13 +204,17 @@
+@@ -108,5 +108,27 @@
+   const selfSelected = draft.emotions.some(({ type }) => type === selfInsight);
+   const hasMemo = hasUserText(draft.memo) || hasUserText(draft.memoAction);
+-  const inputLocked = busy || possibleSave !== null;
++  const [storage, setStorage] = useState<'checking' | 'ready' | 'failed'>(demo ? 'ready' : 'checking');
++  const [retryOnly, setRetryOnly] = useState(false);
++  const inputLocked = busy || possibleSave !== null || retryOnly || storage !== 'ready';
++  useEffect(() => {
++    if (demo) return;
++    let active = true;
++    void recoverRecordSubmission(owner).then(entry => {
++      if (!active) return;
++      if (entry) {
++        adoptPendingRecord(entry);
++        setParkedDraft(undefined);
++        setDraft(entry.value);
++        setPossibleSave(entry.pending);
++        setStatus('前回の保存結果を確認できていません。自動では再送しません。');
++      }
++      setStorage('ready');
++    }).catch(() => {
++      if (!active) return;
++      setStorage('failed');
++      setStatus('前回の送信を安全に確認できないため送信を止めました。入力履歴を確認してください。');
++    });
++    return () => { active = false; };
++  }, [demo, owner]);
+   const isValid = hasUserText(draft.memo) && draft.emotions.length > 0 && draft.categories.length > 0;
+
+@@ -203,23 +225,44 @@
+   async function submit(event: FormEvent<HTMLFormElement>) {
      event.preventDefault();
-     if (!isValid || request.current || possibleSave) return;
+-    if (!isValid || request.current || possibleSave) return;
 -    const body = toSubmitBody(draft);
++    if (!isValid || request.current || possibleSave || storage !== 'ready') return;
      if (demo) {
 +      const body = toSubmitBody(draft);
        confirmSaved({ id: saveDemoRecord(userId, tier ?? 'free', body) });
@@ -51,40 +230,73 @@
 +      setStatus('この接続では送信の確認ができません。安全な接続で開き直してください。');
 +      return;
 +    }
-+    const { body, key } = beginRecordSubmission(owner, draft);
      const controller = new AbortController();
      request.current = controller;
++    setBusy(true);
++    let prepared;
++    try {
++      prepared = await prepareRecordSubmission(owner, draft, retryOnly);
++    } catch {
++      if (request.current === controller && !controller.signal.aborted) {
++        request.current = null;
++        setBusy(false);
++        setStatus('この端末で送信情報を保護できないか、別の送信が確認待ちです。今回は送信していません。履歴とブラウザの保存設定をご確認ください。');
++      }
++      return;
++    }
++    if (request.current !== controller || controller.signal.aborted) return;
++    const { body, key } = prepared;
      recentHistory.clear();
 -    rememberDraft(owner, draft, body);
-     setBusy(true);
+-    setBusy(true);
      setStatus('');
-@@ -218,4 +222,5 @@
+     const timeout = window.setTimeout(() => controller.abort('timeout'), 30_000);
      try {
        const result = await api<SubmitResult>('/emotion/submit', {
 +        headers: { 'Idempotency-Key': key },
          method: 'POST', cache: 'no-store', signal: controller.signal, body: JSON.stringify(body),
        });
-@@ -256,8 +261,31 @@
+       if (request.current !== controller || controller.signal.aborted) return;
+       if (!result.id) throw new Error('unknown_record_save');
++      window.clearTimeout(timeout);
++      await forgetRecordSubmission(owner, key);
++      if (controller.signal.aborted) return;
++      setRetryOnly(false);
+       confirmSaved({ id: String(result.id), fallback: result.input_feedback?.comment_text,
+         waitForInitial: result.input_feedback?.emlis_ai?.rejection_reasons?.includes('thread_reply_pending'),
+@@ -228,8 +271,21 @@
+       if (request.current !== controller || (controller.signal.aborted && controller.signal.reason !== 'timeout')) return;
+       const code = responseStatus(error);
+-      if (code === 401 || code === 403) {
++      if (code === 409 || code === 401 || code === 403) {
++        await forgetRecordSubmission(owner, key).catch(() => setStorage('failed'));
++        if (controller.signal.aborted) return;
+         clearRecordSession();
++        setRetryOnly(false);
++        setDraft(newDraft());
++        setPossibleSave(null);
++        if (code === 409) {
++          setStatus('削除済み・期限切れ・送信内容の不一致などで保存できませんでした。再送を止めました。入力履歴をご確認ください。');
++          return;
++        }
+         setStatus('認証を確認できませんでした。ログインの状態をご確認ください。');
+       } else if (code === 400 || code === 422) {
++        await forgetRecordSubmission(owner, key).catch(() => setStorage('failed'));
++        if (controller.signal.aborted) return;
++        clearRecordSession();
++        setRetryOnly(false);
+         rememberDraft(owner, draft);
+         setStatus('記録を受け付けられませんでした。入力をご確認ください。');
+@@ -256,9 +312,25 @@
        const result = await searchRecords(api, userId, { query: '', filter: 'all', order: 'desc', offset: 0, signal: controller.signal });
        if (controller.signal.aborted) return;
 -      const matches = result.entries.filter(row => Date.parse(row.created_at) === Date.parse(possibleSave.created_at)
-+      // Web sends UTC milliseconds. PostgREST returns the same wall time without
-+      // a zone and can omit trailing zeros. Never round a different instant.
-+      const historyMillis = (value: string) => {
-+        const parts = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:\.(\d{1,6}))?(Z|[+-]\d{2}:\d{2})?$/i.exec(value);
-+        if (!parts) return NaN;
-+        const [, date, time, fraction = '', zone = 'Z'] = parts;
-+        if (/[1-9]/.test(fraction.slice(3))) return NaN;
-+        const wall = `${date}T${time}.${fraction.padEnd(3, '0').slice(0, 3)}`;
-+        const utc = new Date(wall + 'Z');
-+        if (!Number.isFinite(utc.getTime()) || utc.toISOString() !== wall + 'Z') return NaN;
-+        return Date.parse(wall + zone.toUpperCase());
-+      };
 +      const submitted = Date.parse(possibleSave.created_at);
 +      const matches = result.entries.filter(row => historyMillis(row.created_at) === submitted
          && row.memo === possibleSave.memo && row.memo_action === (possibleSave.memo_action ?? ''));
 -      if (matches.length === 1) confirmSaved({ id: matches[0].id, waitForInitial: true });
 -      else {
+-        setStatus('同じ記録を確認できませんでした。もう一度確認するか、入力に戻れます。');
 +      const match = matches.length === 1 ? matches[0] : undefined;
 +      // Rows are newest first. A tie at a page boundary may hide a second match.
 +      const last = result.entries[result.entries.length - 1];
@@ -95,7 +307,97 @@
 +        && match.emotions.length === possibleSave.emotions.length
 +        && match.emotions.every(({ type, strength }, i) =>
 +          type === possibleSave.emotions[i]?.type && strength === possibleSave.emotions[i]?.strength)) {
++        const key = getDraft(owner)?.attempt?.key;
++        if (!key) throw new Error('check_submission');
++        await forgetRecordSubmission(owner, key);
++        if (controller.signal.aborted) return;
++        setRetryOnly(false);
 +        confirmSaved({ id: match.id, waitForInitial: true });
 +      } else {
-         setStatus('同じ記録を確認できませんでした。もう一度確認するか、入力に戻れます。');
++        setStatus('直近の履歴では保存を確認できません。履歴を確認し、必要な場合だけ同じ番号で再送してください。');
          setCheckedSave(true);
+       }
+@@ -270,4 +342,27 @@
+         if (!controller.signal.aborted) setBusy(false);
+       }
++    }
++  }
++
++  async function abandonPending() {
++    if (busy || request.current || !window.confirm('この端末の確認待ちの内容を消します。未保存の内容は復元できません。保存済みの日記は削除されません。')) return;
++    setBusy(true);
++    try {
++      const key = getDraft(owner)?.attempt?.key;
++      if (key) await forgetRecordSubmission(owner, key);
++      else await clearPendingRecord();
++      clearRecordSession();
++      setDraft(newDraft());
++      setPossibleSave(null);
++      setParkedDraft(undefined);
++      setRetryOnly(false);
++      setCheckedSave(false);
++      setStatus('この端末の確認待ちの内容を消しました。');
++      setStorage('ready');
++    } catch {
++      setStorage('failed');
++      setStatus('確認待ちの内容を消去できませんでした。ブラウザの保存設定をご確認ください。');
++    } finally {
++      setBusy(false);
+     }
+   }
+@@ -285,5 +380,11 @@
+     </Link>}
+     {desktop && historyLink}
+-    {draftToRestore ? <section className="panel flow-stack" aria-labelledby="record-resume-heading">
++    {storage !== 'ready' ? <section className="panel flow-stack">
++      <p role="status">{storage === 'checking' ? '前回の送信を確認中…' : status}</p>
++      {storage === 'failed' && <div className="record-actions">
++        <button type="button" className="button" disabled={busy} onClick={() => window.location.reload()}>確認し直す</button>
++        <button type="button" className="button" disabled={busy} onClick={() => void abandonPending()}>端末の確認待ちを消去</button>
++      </div>}
++    </section> : draftToRestore ? <section className="panel flow-stack" aria-labelledby="record-resume-heading">
+       <h2 id="record-resume-heading">前回の続きから入力できます</h2>
+       <p className="muted">一時保存した入力 <time dateTime={new Date(draftToRestore.savedAt).toISOString()}>
+@@ -356,4 +457,5 @@
+             checked={!draft.notify} disabled={inputLocked} onChange={event => update({ notify: !event.target.checked })} />
+         </label>}
++        {!demo && !possibleSave && !retryOnly && <p className="muted">送信時に確認用の内容をこの端末に暗号化して一時保存します。保存確認後に消去し、48時間後は復元できません。共有端末ではログアウトしてください。</p>}
+         {status && <p className={possibleSave ? 'alert' : 'muted'} role="status">{status}</p>}
+         <div className="record-actions record-save-actions">
+@@ -361,5 +463,5 @@
+             {busy ? <LoadingIndicator>保存状態を確認中…</LoadingIndicator> : '保存状態を確認する'}
+           </button> : <button className="button primary" type="submit" disabled={!isValid || busy}>
+-            {busy ? <LoadingIndicator showLabel>記録を保存中…</LoadingIndicator> : 'この内容でOK'}
++            {busy ? <LoadingIndicator showLabel>記録を保存中…</LoadingIndicator> : retryOnly ? '同じ番号で再送する' : 'この内容でOK'}
+           </button>}
+           {possibleSave && checkedSave && <button className="button" type="button" disabled={busy} onClick={() => {
+@@ -367,7 +469,10 @@
+             setParkedDraft(undefined);
+             setPossibleSave(null);
+-            setStatus('');
++            setRetryOnly(true);
++            setStatus('送信内容を変更せず、前回の番号で再送できます。');
+             setCheckedSave(false);
+-          }}>入力に戻る</button>}
++          }}>再送前に内容を確認する</button>}
++          {(possibleSave || retryOnly) && <button className="button" type="button" disabled={busy}
++            onClick={() => void abandonPending()}>端末の確認待ちを消去</button>}
+         </div>
+       </div>
+@@ -500,4 +605,16 @@
+         });
+         if (!result.deleted || result.emotion_id !== row.id) throw new Error('record_delete_unavailable');
++        // A pending receipt has no server ID. Clear only a matching pending draft.
++        try {
++          const owner = 'live:' + userId;
++          const entry = await recoverRecordSubmission(owner);
++          if (entry && entry.pending.memo === row.memo && (entry.pending.memo_action ?? '') === row.memo_action
++              && Date.parse(entry.attempt.time) === historyMillis(row.created_at)) {
++            await forgetRecordSubmission(owner, entry.attempt.key);
++            if (getDraft(owner)?.attempt?.key === entry.attempt.key) clearRecordSession();
++          }
++        } catch {
++          setError('履歴から削除しましたが、端末の確認待ちを確認できませんでした。');
++        }
+       }
+       if (controller.signal.aborted) return;

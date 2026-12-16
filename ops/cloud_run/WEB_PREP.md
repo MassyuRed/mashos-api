@@ -1,0 +1,76 @@
+# Web の送信が途中で止まったときの確認と再開
+
+対象は [Emlis Web の検証版](https://github.com/MassyuRed/emlis-web/tree/3a10213d2a7879df3b51b836c687aac8537b7330) に [移行候補の差分](web_submission.patch) を適用した隔離コピー。Web 本体・配信先・本番 DB への反映は行っていない。
+
+## 利用者から見える動き
+
+| 状況 | 画面と保存の扱い |
+|---|---|
+| 送信前 | 通常の下書きはこれまでどおりメモリ内だけ。送信時の端末保存と期限を画面で案内する。送信番号・時刻・本文・感情・強さ・分類・今回の通知設定の暗号化と再読が済むまで、保存要求を出さない。 |
+| 送信の結果が不明 | 以前の画面に戻ったときも、再読込みやブラウザ再起動後も、自動で送らない。同じ人が同じブラウザで開くと確認待ちの内容を復元し「保存状態を確認する」を表示する。 |
+| 履歴で確認 | 本人の新しい順の50件を読み、UTC の時刻がミリ秒まで同じで、本文・行動欄が一致する1件に絞る。感情と強さ、分類、非公開設定も照合。1ミリ秒未満の差、重複、次のページに同時刻の行が残り得る場合は保存済みと決めない。 |
+| 履歴で確認できない | 履歴取得の失敗時はもう一度確認できる。該当行が見つからないだけでは保存失敗と決めない。「再送前に内容を確認する」の後に「同じ番号で再送する」を選んだときだけ、同じ内容を送る。送信番号を外した再送や編集中の内容への使い回しはしない。 |
+| 保存成功・削除 | 保存成功と履歴照合成功で端末の確認待ちを消す。本人が Web の履歴で該当記録を削除した場合も、時刻・本文・行動欄を照合して消す。確認待ちにサーバーの日記 ID はない。別端末での削除は即時検知できず、同じ番号での再登録は API 側で拒否する。 |
+| 競合・期限切れ・認証エラー | HTTP 409 は再送を止め、削除・期限切れ・番号の不一致の可能性を伝える。401・403 は認証の確認を促す。400・422 は確認待ちを消して入力を修正できる。旧版への切り戻し用 API の 503 は保存結果不明として扱う。 |
+| 自分で破棄 | 「端末の確認待ちを消去」は未保存の内容が消えることを確認してから実行する。サーバーの記録は消さない。新しい入力を始める前に、保存済みの記録がないか履歴を確認する。 |
+
+## 端末とサーバーの境界
+
+- 送信番号は UUIDv7。発行時刻を最初の送信時刻に合わせる。端末では48時間以上経過、または5分を超える未来の番号を使用しない。保存受付の最終判定は DB の時計に従う。端末側の期限判定と消去は次のアクセス時に行う。ブラウザが閉じている間の物理消去を保証しない。
+- 同一配信元につき確認待ちは1件。Web Locks で複数タブの操作を直列化する。IndexedDB に置くのは書き出し不可の AES-GCM 鍵、初期化ベクトル、暗号文。本人と認証先を追加認証データに使い、日記本文・利用者 ID・送信番号を平文で保存しない。ログアウトとアカウント切替で消去を試みる。端末保存が利用できない場合は送信を止める。
+- 暗号鍵も同じブラウザにあるため、同一配信元で動く不正なコードや、ログインしたまま第三者が使える端末には別途対策が必要。共有端末、ブラウザによるデータ削除、プライベートブラウズ、別端末・別の配信元への移動では復元を保証できない。設定が認証先を変える場合も自動復元しない。
+- 送信番号だけで保存を問い合わせる本人用 API は未導入。履歴には当時の通知設定や送信番号がないため、端末をまたいだ完全な同一性の判定はできない。新しい番号で同じ文章を入力し直せば別件になる。旧 API が番号を無視する構成には接続しない。
+
+## 隔離で実行した確認
+
+- [Web の送信と再開](tests/web_submission.mjs) は JS の実行環境を作り直し、手動再送の番号・本文・時刻の一致を検査。端末保存とロックを [試験用の代替処理](tests/web_storage.mjs) に置き換え、暗号は Web Crypto を使用。別人、内容変更、48時間経過、409、保存機能の欠落、別の記録と該当記録の削除を確認した。取得した2要求を [候補 API と隔離 DB](tests/test_atomic_save.py) に渡し、保存・初回応答は各1件。
+- [旧 API へ戻した場合](tests/web_rollback.mjs) は東京、ロサンゼルス、UTC で履歴日時を照合。503 の後、確認を挟むまで重ねて送信せず、番号を外す経路も使わなかった。
+- [ブラウザ再起動](tests/web_storage_browser.mjs) では外部通信を止め、実際の Chromium の IndexedDB・Web Locks・Web Crypto を使用。競合する2操作のうち1件だけを保存し、ブラウザプロセスを終了した後、同じ一時プロファイルで開き直した。元の内容・送信番号を復元し、異なる本人の復号拒否、確認後の消去、アカウント切替とログアウト時の消去を確認した。認証イベントは模擬。試験後にプロファイルを削除した。
+- [入力画面の操作](tests/web_submission_screen.mjs) では指定版の React コンポーネント `HomeRecords` と `MemoField` を Chromium で描画した。通知をオフにして送信、503、ページ再読込み、履歴確認、同じ番号での手動再送、別件の履歴一致による確認、409 後の再読込みを操作した。初回送信から再読込みまで送信は1回、履歴が一致したときも追加送信0回。認証、API 応答、画面間の移動先を模擬し、CSS と全体ナビゲーションは対象外。
+- 運用前には実際の HTTPS 配信元、ホーム画面への追加、対象のブラウザと OS、実際のログイン、送信番号を通すプロキシ、保存・履歴照合・削除の画面遷移を、専用の検証アカウントで確認する。実利用者の入力を試験に使わない。
+
+## 検証用 Web のビルドと接続先
+
+指定版のビルド対象132ファイルと試験用15ファイルを照合した。Node.js 24.24.0、Next.js 16.5.1 で依存を準備し、接続先には試験専用の架空ホストを指定した。送信・復元の差分だけを適用した場合は静的ページ32件、既存試験16件が通過。ただし、サーバー用 JavaScript 2ファイルとソースマップ2ファイルには、公開プロフィール取得時の旧 Render の既定値が残っていた。
+
+[公開プロフィールの接続先を統一する差分](web_profile_destination.patch) を併用した。本人の画面・公開プロフィール・共有画像が参照する API の配信元を `NEXT_PUBLIC_EMLIS_API_URL` に統一。接続を有効にするビルドで URL が未設定、または `MASHOS_PUBLIC_API_BASE_URL`・`MASHOS_API_BASE_URL` の設定と食い違う場合はビルドが止まる。両方を適用した結果、静的ページ32件の生成と試験18件が成功した。サーバー向け663ファイル、ブラウザ向け84ファイルを走査し、両方に試験ホストがあり、旧 Render は0件だった。外部サービスへの実ログインや利用者データの送受信は行っていない。
+
+### 再実行
+
+リポジトリ直下で、Web の指定版を取得済みのディレクトリに `EMLIS_WEB_CHECKOUT`、PGlite 0.5.8 に `Q2_PGLITE_MODULE` を設定する。Node.js 24 と、ブラウザ試験には Playwright のパッケージディレクトリ `EMLIS_PLAYWRIGHT` と Chromium の実行ファイル `EMLIS_CHROMIUM` を用意する。
+
+```sh
+set -eu
+python -B -m pytest -p no:cacheprovider -q \
+  ops/cloud_run/tests/test_atomic_save.py::test_web_resubmission \
+  ops/cloud_run/tests/test_key_rollback.py::test_web_rollback_503_keeps_key
+
+OPS="$PWD/ops/cloud_run"
+CHECK=$(mktemp -d)
+mkdir -p "$CHECK/app/app"
+for file in client.ts records-api.ts record-session.ts records.tsx
+do
+  cp "$EMLIS_WEB_CHECKOUT/app/app/$file" "$CHECK/app/app/$file"
+done
+(
+  cd "$CHECK"
+  patch -p1 --batch --forward --fuzz=0 -i "$OPS/web_submission.patch"
+  node --disable-warning=ExperimentalWarning "$OPS/tests/web_storage_browser.mjs"
+)
+```
+
+Web 全体のビルドは、上記の4ファイルの試験とは別に、指定版のクリーンな隔離コピーで行う。下記の `WEB_COPY` はその作業用ルート、`OPS` は API リポジトリの `ops/cloud_run` の絶対パス。依存パッケージとフォントの取得が必要な場合がある。本番用の設定・鍵は渡さない。
+
+```sh
+(
+  cd "$WEB_COPY"
+  patch -p1 --batch --forward --fuzz=0 -i "$OPS/web_submission.patch"
+  patch -p1 --batch --forward --fuzz=0 -i "$OPS/web_profile_destination.patch"
+  npm ci --ignore-scripts --no-audit --no-fund
+  export NEXT_PUBLIC_EMLIS_API_URL=https://emlis-api-test.invalid
+  npm run build
+  node --test tests/*.test.mjs
+  node "$OPS/tests/web_submission_screen.mjs"
+  python -B "$OPS/check_endpoints.py" --bundle .next/server --bundle .next/static --require-host emlis-api-test.invalid
+)
+```

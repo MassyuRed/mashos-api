@@ -1,0 +1,96 @@
+--- a/app/u/public-profile.ts
++++ b/app/u/public-profile.ts
+@@ -5,8 +5,7 @@
+   | { kind: "private" | "missing" | "unavailable" };
+
+-const base = process.env.MASHOS_PUBLIC_API_BASE_URL?.trim()
+-  || process.env.MASHOS_API_BASE_URL?.trim()
+-  || process.env.NEXT_PUBLIC_EMLIS_API_URL?.trim()
+-  || "https://mashos-api.onrender.com";
++// Use the same build-time destination as authenticated requests and preconnect.
++// Server environment switches must not silently send share codes elsewhere.
++const base = process.env.NEXT_PUBLIC_EMLIS_API_URL?.trim();
+
+ export async function readPublicProfile(value: string, expectedUser?: string): Promise<PublicProfile> {
+@@ -14,5 +13,12 @@
+   if (!/^[a-zA-Z0-9]{10}$/.test(value)) return { kind: "missing" };
+   try {
+-    const url = new URL("/public/profile/by-share-code", base);
++    if (!base) return { kind: "unavailable" };
++    const destination = new URL(base);
++    if ((destination.protocol !== "https:" && !(destination.protocol === "http:"
++        && ["127.0.0.1", "localhost", "[::1]"].includes(destination.hostname)))
++        || (destination.origin !== base && destination.origin + "/" !== base)) {
++      return { kind: "unavailable" };
++    }
++    const url = new URL("/public/profile/by-share-code", destination);
+     url.searchParams.set("code", code);
+     const response = await fetch(url, {
+--- a/next.config.ts
++++ b/next.config.ts
+@@ -1,3 +1,21 @@
+ import type { NextConfig } from "next";
++
++// Reject missing destinations on the pilot build, before distribution.
++// Offline demos need no API. Existing browser fixtures run on loopback.
++if (process.env.NEXT_PUBLIC_EMLIS_LIVE_ENABLED === "true") {
++  const raw = process.env.NEXT_PUBLIC_EMLIS_API_URL?.trim();
++  const target = raw && URL.canParse(raw) ? new URL(raw) : undefined;
++  if (!target || (target.origin !== raw && target.origin + "/" !== raw)
++      || (target.protocol !== "https:" && !(target.protocol === "http:"
++        && ["127.0.0.1", "localhost", "[::1]"].includes(target.hostname)))) {
++    throw new Error("Set NEXT_PUBLIC_EMLIS_API_URL to the intended API origin.");
++  }
++  for (const alias of [process.env.MASHOS_PUBLIC_API_BASE_URL, process.env.MASHOS_API_BASE_URL]) {
++    const origin = alias?.trim();
++    if (origin && origin !== target.origin && origin !== target.origin + "/") {
++      throw new Error("Check conflicting Emlis API destinations before building.");
++    }
++  }
++}
+
+ const nextConfig: NextConfig = {
+--- a/tests/public-profile.test.mjs
++++ b/tests/public-profile.test.mjs
+@@ -31,5 +31,7 @@
+ let reply, action;
+ const profile = await load("public-profile.ts", {}, {
++  process: { env: { NEXT_PUBLIC_EMLIS_API_URL: "https://validation.invalid" } },
+   fetch: async (url, init) => {
++    assert.equal(url.origin, "https://validation.invalid");
+     assert.equal(url.pathname, "/public/profile/by-share-code");
+     assert.equal(url.searchParams.get("code"), code);
+@@ -128,2 +130,33 @@
+   }
+ });
++
++test("missing and invalid destinations never receive a profile code", async () => {
++  for (const candidate of [undefined, "", "not-a-url", "http://remote.invalid",
++    "https://account@validation.invalid", "https://validation.invalid/path",
++    "https://validation.invalid/?token=private", "https://validation.invalid/#fragment"]) {
++    let calls = 0;
++    const invalid = await load("public-profile.ts", {}, {
++      process: { env: { NEXT_PUBLIC_EMLIS_API_URL: candidate,
++        MASHOS_PUBLIC_API_BASE_URL: "https://old.invalid", MASHOS_API_BASE_URL: "https://old.invalid" } },
++      fetch: async () => { calls += 1; return Response.json(published); },
++    });
++    assert.equal((await invalid.readPublicProfile(code)).kind, "unavailable");
++    assert.equal(calls, 0);
++  }
++});
++
++test("a live build requires a valid, unambiguous API destination", async () => {
++  const configure = (url, overrides = {}) => load("../../next.config.ts", {}, {
++    process: { env: { NEXT_PUBLIC_EMLIS_LIVE_ENABLED: "true", NEXT_PUBLIC_EMLIS_API_URL: url, ...overrides } },
++  });
++  await configure("https://validation.invalid/");
++  await configure("http://127.0.0.1:3000");
++  await configure(undefined, { NEXT_PUBLIC_EMLIS_LIVE_ENABLED: "false" });
++  for (const bad of [undefined, "http://remote.invalid", "https://validation.invalid/path"]) {
++    await assert.rejects(configure(bad), /intended API origin/);
++  }
++  for (const option of ["MASHOS_PUBLIC_API_BASE_URL", "MASHOS_API_BASE_URL"]) {
++    await assert.rejects(configure("https://validation.invalid", { [option]: "https://old.invalid" }),
++      /conflicting Emlis API destinations/);
++  }
++});

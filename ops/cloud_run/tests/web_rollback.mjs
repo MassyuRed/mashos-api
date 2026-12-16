@@ -1,5 +1,6 @@
 // Node 24. Pinned + patched Web inputs only. No browser or network.
 import assert from 'node:assert/strict';
+import { storageMock } from './web_storage.mjs';
 import { webcrypto } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { stripTypeScriptTypes } from 'node:module';
@@ -28,6 +29,8 @@ async function exercise(zone, sent, stored) {
   }
   const noop = () => {};
   const harness = {
+    ...storageMock(), storage:'ready', retryOnly:false,
+    setRetryOnly(value) { harness.retryOnly = value; },
     crypto: webcrypto, Date: Clock, URL, Headers, AbortController, clearTimeout, setTimeout,
     window: {clearTimeout, setTimeout},
     process: {env: {NEXT_PUBLIC_EMLIS_API_URL:'https://web-check.invalid'}},
@@ -65,6 +68,7 @@ async function exercise(zone, sent, stored) {
   await flow.reconcileSave();
   assert(!confirmed && checked && harness.possibleSave && calls.length === 1);
   flow.rememberDraft(harness.owner, flow.draft);
+  harness.retryOnly = true;
   harness.possibleSave = null;
   now += 65_000;
   await send(); // Explicit manual retry still sends the original key and time.
