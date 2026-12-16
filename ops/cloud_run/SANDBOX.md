@@ -11,9 +11,23 @@
 | 東京の Cloud Run | 実環境での起動、認証、ログ、設定、停止・復旧 | 費用と権限を確認後に別途実施。検証用の接続先だけを指定する |
 | 本番 | 日記取扱条件と外部接続、履歴、購入、通知、切り戻し | 通し試験と契約条件を確認して判断する。今は Render を維持 |
 
+## GitHub から検証先を読み取る手順
+
+[照会専用ジョブ](https://github.com/MassyuRed/mashos-api/blob/c918348dcce6678568baf3947fc6755801edd384/.github/workflows/emlis-validation-read.yml)を既存の起動試験から分離した。[初回](https://github.com/MassyuRed/mashos-api/actions/runs/49733144070/attempts/1)は GitHub の発行情報が想定と一致。Google への通信はない。GitHub の環境 `emlis-validation-read` は移行準備用の1ブランチに限定し、タグを許可していない。
+
+1. 管理者の Cloud Shell で [設定プログラム](https://github.com/MassyuRed/mashos-api/blob/2f5c97c9e2ea1e504acac832f4248f7870db101e/ops/cloud_run/github_read.py) の固定版を照合する。SHA-256 は `488c6663262313933306f192699d94a07a061337f1147a6f1287ef94256c35ab`。対象 ID と Google の応答が一致し、状態が ACTIVE の場合のみ処理する。
+2. 認証・照会用に IAM、Resource Manager、Service Account Credentials、Security Token Service を有効化する。外部の実行元を照合する専用プールとプロバイダーを作り、所有者・リポジトリ・実行者の数値 ID、ブランチ、push、環境、実行ファイルと版、GitHub 提供の実行機を制限する。対象はこの1つの版。長期鍵やサービスアカウントの代理実行は使わない。
+3. プロジェクトへの許可は `resourcemanager.projects.get` 1項目、設定時から24時間。再実行で期限を延ばさない。期限を過ぎても API の有効化、認証設定、権限の定義、期限切れの割り当ては残る。早期停止は Google 側でこの条件付きの割り当てを外す。発行済みの認証情報に対しても権限の反映には時間差がある。
+4. 結果のプロジェクト番号のみ、対象の GitHub 環境の Secret `EMLIS_VALIDATION_NUMBER` に登録。番号は行き先を指定するために使う。同じ版のジョブを再実行し、Google が認証を受け入れ、対象の番号・ID・表示名・ACTIVE が一致し、指定した10項目のうちプロジェクト情報の読取りだけが許可されたときに `EMLIS_READ_OK` となる。GitHub の初回確認だけでは接続完了と扱わない。
+5. 追加の権限はこの版から取得できない。Cloud Run の配備・復旧は別の版と権限で実証する。この設定では請求・料金・既存のサーバーや日記を扱えない。
+
+[設定の模擬試験](tests/test_github_read.py) は13件。別の対象、無効な状態、異なる発行元、許可先の追加、過大な権限、期限切れを拒否する。Google の実環境への接続結果と区別する。
+
+参考　[Google の GitHub 認証手順](https://docs.cloud.google.com/iam/docs/workload-identity-federation-with-deployment-pipelines) ・ [権限の期限](https://docs.cloud.google.com/iam/docs/configuring-temporary-access) ・ [GitHub の再実行](https://docs.github.com/en/actions/how-tos/manage-workflow-runs/re-run-workflows-and-jobs)
+
 ## 自動試験の記録
 
-[14時59分の再試験](https://github.com/MassyuRed/mashos-api/actions/runs/49730644311)では 11b120a4 の2ジョブが成功した。DB の同時取得、1・10・100件、4処理の起動、および別ジョブの分析と削除後の期限に関する2件を含む。Google の管理画面は作業用ブラウザで HTTP 403。Cloud Shell での本人による照会だけを行った。GitHub の試験には Google の操作権限がない。
+[14時59分の再試験](https://github.com/MassyuRed/mashos-api/actions/runs/49730644311)では 11b120a4 の2ジョブが成功した。DB の同時取得、1・10・100件、4処理の起動、および別ジョブの分析と削除後の期限に関する2件を含む。Google の管理画面は作業用ブラウザで HTTP 403。Cloud Shell での本人による照会だけを行った。この起動試験には Google の操作権限がない。
 
 12月16日14時20分（日本時間）に [GitHub Actions](../../.github/workflows/emlis-cloud-run-smoke.yml) で5件すべて通過した。検証対象の版は `1d950f0c`。移行準備ブランチの指定ファイルを更新した場合だけ実行する。リポジトリの読取りだけを許可し、Google の認証、環境変数の秘密値、コンテナの外部登録は使用しない。端末でのアップロードは不要。
 
