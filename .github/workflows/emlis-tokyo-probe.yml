@@ -1,0 +1,42 @@
+name: Emlis isolated Tokyo startup
+'on':
+  push:
+    branches: ['agent/emlis-cloud-run-prep-20261216']
+    paths: ['.github/workflows/emlis-tokyo-probe.yml']
+permissions: {}
+concurrency:
+  group: emlis-tokyo-startup
+  cancel-in-progress: false
+jobs:
+  probe:
+    if: >-
+      github.repository_id == '1110966051' && github.repository_owner_id == '175191163' &&
+      github.actor_id == '175191163' && github.event_name == 'push' &&
+      github.ref == 'refs/heads/agent/emlis-cloud-run-prep-20261216' &&
+      github.run_attempt <= 3
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    environment:
+      name: emlis-validation-tokyo
+      deployment: false
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Build and test offline before requesting Google credentials
+        shell: bash
+        run: |
+          set -euo pipefail
+          for rev in 840c25594baa0281d8619dcec27465ed8da77ebd 72f867ef110c7b33831cad55d68bc58db9182521 599b153762a0c4627f7393b31858b137b9cae798
+          do
+            git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
+          done
+          python3 -IB ops/cloud_run/tokyo_probe.py build
+      - name: Check identity, then perform the approved startup and cleanup on re-run only
+        env:
+          TARGET: ${{ secrets.EMLIS_TOKYO_TARGET }}
+        run: python3 -IB ops/cloud_run/tokyo_probe.py check
