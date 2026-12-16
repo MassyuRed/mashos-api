@@ -1,0 +1,399 @@
+"""Cloud Shell only. Prepare one Tokyo analysis result recovery trial in Emlis Validation.
+
+No jobs, databases, roles or APIs are created. Earlier grants stay unchanged. New
+bindings and the single-replica password expire together within two hours.
+The two private services use the original deployment and worker identities.
+No service invocation permission is added.
+"""
+import datetime as dt
+import hashlib
+import json
+import os
+import re
+import secrets
+import string
+import subprocess
+import sys
+import time
+
+HASH = 'd3119c0afbf2553bb12603a2bbc8bb65fe36488106747a280669ec645f271faf'
+PIN = '144293eedcb7d03b5ee253a5aba57db79b18917d'
+RUN_ID = '49736778342'
+REGION = 'asia-northeast1'
+POOL = 'emlis-gh-tokyo'
+PROVIDER = 'startup'
+ISSUER = 'https://token.actions.githubusercontent.com'
+REF = 'refs/heads/agent/emlis-cloud-run-prep-20261216'
+CLAIMS = {
+    'repository_id':'1110966051', 'repository_owner_id':'175191163', 'actor_id':'175191163',
+    'event_name':'push', 'environment':'emlis-validation-tokyo', 'ref':REF,
+    'runner_environment':'github-hosted', 'run_id':RUN_ID, 'workflow_sha':PIN, 'sha':PIN,
+    'workflow_ref':'MassyuRed/mashos-api/.github/workflows/emlis-tokyo-probe.yml@' + REF,
+}
+ATTRS = {'google.subject':'assertion.repository_id', 'attribute.run_attempt':'string(assertion.run_attempt)'}
+ATTRS.update({'attribute.' + key:'string(assertion.' + key + ')' for key in CLAIMS})
+RULE = ' && '.join(f"string(assertion.{key}) == '{v}'" for key,v in CLAIMS.items())
+RULE += " && string(assertion.run_attempt) in ['2','3']"
+PERMS = {
+    'EmlisTrialRun': ['resourcemanager.projects.get', 'run.services.create','run.services.get',
+                      'run.services.delete','run.jobs.create','run.jobs.get','run.jobs.delete',
+                      'run.jobs.run','run.executions.get','run.operations.get','run.revisions.get'],
+    'EmlisTrialPurge': ['artifactregistry.tags.delete','artifactregistry.versions.delete'],
+}
+REPO = 'emlis-check'
+PLACE = '--location=' + REGION
+RUNTIME = ['emlis-probe-' + r for r in ('api','worker','push','daily')]
+USERS = ['emlis-trial-publish', 'emlis-trial-deploy']
+MARK = 'Emlis Tokyo trial ' + RUN_ID
+
+
+def check(ok, reason):
+    if not ok:
+        sys.exit('Emlis-STOP ' + reason)
+
+
+def command(project, step, *args, read=False, optional=False, password=False):
+    env = dict(os.environ, CLOUDSDK_CORE_LOG_HTTP='false', CLOUDSDK_CORE_DISABLE_FILE_LOGGING='true',
+               CLOUDSDK_CORE_DISABLE_USAGE_REPORTING='true', CLOUDSDK_COMPONENT_MANAGER_DISABLE_UPDATE_CHECK='true')
+    if password:
+        check(args == ('secrets','versions','add',TARGET,'--data-file=-'), 'secret-step')
+        check('--data-file=-' in args and not read, 'secret-input')
+        # Never put the password in argv, a file, an environment variable or a log.
+        while True:
+            value = ''.join(secrets.choice(string.ascii_letters + string.digits) for _ in range(56))
+            if any(c.isupper() for c in value) and any(c.islower() for c in value) and any(c.isdigit() for c in value):
+                break
+        source = {'input':value}
+    else:
+        source = {'stdin':subprocess.DEVNULL}
+    for index in range(4):
+        r = subprocess.run(['gcloud', *args, '--project=' + project, '--quiet', '--format=json'],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, **source,
+                           timeout=300, env=env, encoding='utf-8')
+        msg = r.stderr.upper()
+        if r.returncode == 0:
+            if step == 'sql-inventory':
+                check(not any(word in msg for word in ('PARTIAL','UNREACHABLE','INCOMPLETE','FAILED TO RETRIEVE')),
+                      'sql-inventory')
+            return json.loads(r.stdout.strip() or '{}') if read else None
+        absent = any(x in msg for x in ('NOT_FOUND','NOT FOUND','DOES NOT EXIST','CANNOT FIND'))
+        if optional and absent and 'PERMISSION_DENIED' not in msg and 'PERMISSION DENIED' not in msg:
+            return None
+        # A retry must never create an extra password version. The next launch
+        # can inspect an interrupted create and resume at the missing step.
+        if not password and index < 3 and (absent or any(x in msg for x in (
+                'UNAVAILABLE','SERVICE_DISABLED','HAS NOT BEEN USED','PLEASE TRY AGAIN','ABORTED',
+                'CONCURRENT','SERVICE ACCOUNT DOES NOT EXIST','RESOURCE_EXHAUSTED'))):
+            time.sleep(6 * (index+1))
+            continue
+        code = next((x for x in ['PERMISSION_DENIED','NOT_FOUND','INVALID_ARGUMENT','ALREADY_EXISTS',
+            'FAILED_PRECONDITION','UNAUTHENTICATED','RESOURCE_EXHAUSTED','UNAVAILABLE',
+            'UNRECOGNIZED ARGUMENTS','SERVICE_DISABLED'] if x in msg), 'CHECK')
+        sys.exit('Emlis-STOP ' + step + ' ' + code)
+
+
+NEW_PIN = 'bf58b005ec2ff07a1f030e1c179abc178f525efe'
+NEW_RUN = '49742432106'
+UNTIL = '2027-01-15T06:45:44Z'
+NEXT_RULE = RULE.replace(PIN, NEW_PIN).replace(RUN_ID, NEW_RUN).replace("in ['2','3']", "== '2'")
+
+
+LINK_RUN = '49757948488'
+LINK_PIN = 'dc00a9113d93247f9325734cdaeae297d85fe226'
+LINK_RULE = NEXT_RULE.replace(NEW_PIN, LINK_PIN).replace(NEW_RUN, LINK_RUN)
+INVOKER = 'roles/run.servicesInvoker'
+DEADLINE = dt.datetime.fromisoformat(UNTIL.replace('Z', '+00:00'))
+
+
+def now():
+    return dt.datetime.now(dt.timezone.utc).replace(microsecond=0)
+
+
+LINK_UNTIL = '2026-12-16T09:57:20Z'
+REC_RUN = '49762511903'
+REC_PIN = 'c017bf94706dab290322f07cb2f889a70b2b00aa'
+REC_RULE = LINK_RULE.replace(LINK_PIN, REC_PIN).replace(LINK_RUN, REC_RUN)
+REC_TARGET = 'emlis-r-t'+REC_RUN+'-2'
+REC_TITLE = 'EmlisRecovery'+REC_RUN+'p'+REC_PIN[:10]
+REC_UNTIL = '2026-12-16T11:23:26Z'
+DUR_RUN = '49770416278'
+DUR_PIN = '14ce155a8168f6c198559dc3d8d272898002ddbd'
+DUR_RULE = REC_RULE.replace(REC_PIN, DUR_PIN).replace(REC_RUN, DUR_RUN)
+DUR_TARGET = 'emlis-r-t'+DUR_RUN+'-2'
+DUR_TITLE = 'EmlisDurable'+DUR_RUN+'p'+DUR_PIN[:10]
+DUR_UNTIL = '2026-12-16T12:06:53Z'
+FAIL_RUN = '49780309852'
+FAIL_PIN = 'b5fb2b567fbdd227b2c466189a240fd5cd5e9017'
+FAIL_RULE = DUR_RULE.replace(DUR_PIN, FAIL_PIN).replace(DUR_RUN, FAIL_RUN)
+FAIL_TARGET = 'emlis-r-t'+FAIL_RUN+'-2'
+FAIL_TITLE = 'EmlisFailover'+FAIL_RUN+'p'+FAIL_PIN[:10]
+FAIL_UNTIL = '2026-12-16T13:02:09Z'
+RES_RUN = '49787680516'
+RES_PIN = 'c4e3de71a32d4c7da511db6effeede1c4fec1824'
+RES_RULE = FAIL_RULE.replace(FAIL_PIN, RES_PIN).replace(FAIL_RUN, RES_RUN)
+RES_TARGET = 'emlis-r-t'+RES_RUN+'-2'
+RES_TITLE = 'EmlisResident'+RES_RUN+'p'+RES_PIN[:10]
+RES_UNTIL = '2026-12-16T13:42:22Z'
+REJOIN_RUN = '49793645266'
+REJOIN_PIN = 'e1a5007dcf0e97ff9ee2fd0a3fa811c29f729c92'
+REJOIN_RULE = RES_RULE.replace(RES_PIN, REJOIN_PIN).replace(RES_RUN, REJOIN_RUN)
+REJOIN_TARGET = 'emlis-r-t'+REJOIN_RUN+'-2'
+REJOIN_TITLE = 'EmlisRejoin'+REJOIN_RUN+'p'+REJOIN_PIN[:10]
+REJOIN_UNTIL = '2026-12-16T14:15:35Z'
+RESULT_RUN = '49803261147'
+RESULT_PIN = '88c4f26844fb9efc006aa9163677388811ab920b'
+RESULT_RULE = REJOIN_RULE.replace(REJOIN_PIN, RESULT_PIN).replace(REJOIN_RUN, RESULT_RUN)
+TARGET = 'emlis-r-t'+RESULT_RUN+'-2'
+TITLE = 'EmlisResult'+RESULT_RUN+'p'+RESULT_PIN[:10]
+LABELS = {'emlis':'recovery', 'trial':'t'+RESULT_RUN+'-2', 'commit':RESULT_PIN}
+APIS = {'sqladmin.googleapis.com','secretmanager.googleapis.com'}
+EXTRA = {
+    'EmlisRecoverySQL': ['cloudsql.instances.create', 'cloudsql.instances.get',
+                         'cloudsql.instances.restart', 'cloudsql.instances.delete'],
+    'EmlisRecoverySecret': ['secretmanager.secrets.get','secretmanager.secrets.delete'],
+}
+
+
+def setup(project):
+    check(hashlib.sha256(project.encode()).hexdigest() == HASH, 'target')
+    start = now()
+    limit = min(start + dt.timedelta(hours=2), DEADLINE)
+    check(start < limit, 'expired')
+    check(re.fullmatch('[1-9][0-9]{9,19}', RESULT_RUN) and RESULT_RUN not in (RUN_ID, NEW_RUN, LINK_RUN, REC_RUN, DUR_RUN, FAIL_RUN, RES_RUN, REJOIN_RUN)
+          and re.fullmatch('[0-9a-f]{40}', RESULT_PIN) and RESULT_PIN not in ('0' * 40, NEW_PIN, PIN, LINK_PIN, REC_PIN, DUR_PIN, FAIL_PIN, RES_PIN, REJOIN_PIN)
+          and RESULT_RULE.count(RESULT_PIN) == 2 and "string(assertion.run_id) == '"+RESULT_RUN+"'" in RESULT_RULE
+          and RESULT_RULE.endswith("string(assertion.run_attempt) == '2'"), 'pin')
+
+    def read(step,*args,optional=False):
+        return command(project,step,*args,read=True,optional=optional)
+    print('Emlis 1/6  Checking the existing Tokyo project', flush=True)
+    p = read('project','projects','describe',project)
+    number = str(p.get('projectNumber',''))
+    check(p['projectId']==project and p['name']=='Emlis Validation' and p['lifecycleState']=='ACTIVE'
+          and re.fullmatch('[1-9][0-9]{4,19}',number), 'identity')
+    services={s['config']['name'] for s in read('services','services','list','--enabled')}
+    check({'run.googleapis.com','artifactregistry.googleapis.com'} | APIS <= services
+          and 'containerscanning.googleapis.com' not in services, 'services')
+    repos=read('inventory','artifacts','repositories','list','--location=all')
+    check(len(repos)==1 and repos[0]['name'].endswith('/locations/'+REGION+'/repositories/'+REPO),
+          'inventory')
+    repo=read('registry','artifacts','repositories','describe',REPO,PLACE)
+    check(repo['name']==repos[0]['name'] and repo.get('description')==MARK
+          and repo['labels']['emlis']=='trial' and repo['format']=='DOCKER'
+          and repo['vulnerabilityScanningConfig']['enablementConfig']=='DISABLED'
+          and repo.get('cleanupPolicies') and not repo.get('cleanupPolicyDryRun'), 'registry')
+    pools=['iam','workload-identity-pools']
+    pool=read('pool',*pools,'describe',POOL,'--location=global')
+    parent='projects/'+number+'/locations/global/workloadIdentityPools/'+POOL
+    check(pool['name']==parent and pool.get('state')=='ACTIVE' and not pool.get('disabled')
+          and pool.get('description')==MARK+' until '+UNTIL, 'pool')
+    print('Emlis 2/6  Checking the original 30 day limit',flush=True)
+    def email(account):
+        return account+'@'+project+'.iam.gserviceaccount.com'
+    pub,deploy=['serviceAccount:'+email(account) for account in USERS]
+    principal='principal://iam.googleapis.com/'+parent+'/subject/'+CLAIMS['repository_id']
+    for name, allowed in {**PERMS, **EXTRA}.items():
+        role=read('roles','iam','roles','describe',name)
+        check(not role.get('deleted') and role['stage']=='GA' and set(role['includedPermissions'])==set(allowed)
+              and (name not in EXTRA or role.get('title')==name), 'role')
+    def check_grants(policy,expected):
+        actual=set()
+        for b in policy.get('bindings',[]):
+            condition=b.get('condition',{})
+            check(len(b['members'])==1 and condition.get('title')=='EmlisTokyo'+PIN[:10]
+                  and condition.get('expression')=="request.time < timestamp('"+UNTIL+"')", 'grant-condition')
+            actual.add((b['members'][0],b['role']))
+        check(actual==expected,'grant-set')
+    prefix='projects/'+project+'/roles/'
+    original = {(pub,'roles/artifactregistry.writer'), (pub,prefix+'EmlisTrialPurge'),
+                (deploy,'roles/artifactregistry.reader'), (deploy,prefix+'EmlisTrialRun')}
+    members = {'serviceAccount:'+email(a) for a in RUNTIME}
+    service = 'emlis-probe-api-t'+LINK_RUN+'-2'
+    label = service+'-'+number
+    check(len(service) < 50 and len(label) <= 63, 'service')
+    # Cloud Run supports IAM request.host. resource.name is not supported.
+    # Use the deterministic, untagged URL only. No suffix matches or alternate hosts.
+    host = label+'.'+REGION+'.run.app'
+    title = 'EmlisLink'+LINK_RUN+'p'+LINK_PIN[:10]
+    old_link = "request.host == '"+host+"' && request.time < timestamp('"+LINK_UNTIL+"')"
+
+    for name in USERS+RUNTIME:
+        account = read('identity','iam','service-accounts','describe',email(name))
+        check(account['email']==email(name) and account.get('displayName')==MARK
+              and not account.get('disabled'), 'account')
+        policy = read('account','iam','service-accounts','get-iam-policy',email(name))
+        check_grants(policy,{(principal,'roles/iam.workloadIdentityUser')} if name in USERS else
+                             {(deploy,'roles/iam.serviceAccountUser')})
+    providers=[*pools,'providers']
+    flags=['--location=global','--workload-identity-pool='+POOL]
+    target=parent+'/providers/'+PROVIDER
+    def current():
+        listed=read('providers',*providers,'list',*flags)
+        check([item['name'] for item in listed]==[target], 'shared-pool')
+        prov=read('provider',*providers,'describe',PROVIDER,*flags)
+        oidc=prov.get('oidc',{})
+        check(prov['name']==target and prov.get('state')=='ACTIVE' and not prov.get('disabled')
+              and prov.get('attributeMapping')==ATTRS and oidc.get('issuerUri')==ISSUER
+              and not oidc.get('allowedAudiences') and not oidc.get('jwksJson')
+              and (not oidc.get('discoveryUri') or oidc['discoveryUri']==ISSUER+'/.well-known/openid-configuration'),
+              'identity-source')
+        return prov.get('attributeCondition')
+
+    before = current()
+    check(before in (REJOIN_RULE, RESULT_RULE), 'unexpected-run')
+    fresh = before == REJOIN_RULE
+    worker = 'serviceAccount:'+email('emlis-probe-worker')
+    # Cloud SQL condition names contain a project ID. Secret Manager uses
+    # the project number and differentiates version 1 from the alias latest.
+    sql = 'projects/'+project+'/instances/'+TARGET
+    secret = 'projects/'+number+'/secrets/'+TARGET
+    version = secret+'/versions/1'
+    client = 'roles/cloudsql.client'
+    accessor = 'roles/secretmanager.secretAccessor'
+    resources = {
+        (deploy, prefix+'EmlisRecoverySQL'): ('sqladmin.googleapis.com/Instance', sql),
+        (worker, client): ('sqladmin.googleapis.com/Instance', sql),
+        (deploy, prefix+'EmlisRecoverySecret'): ('secretmanager.googleapis.com/Secret', secret),
+        (deploy, accessor): ('secretmanager.googleapis.com/SecretVersion', version),
+        (worker, accessor): ('secretmanager.googleapis.com/SecretVersion', version),
+    }
+
+    def expression(pair, expiry):
+        kind, resource = resources[pair]
+        return ("resource.type == '"+kind+"' && resource.name == '"+resource+
+                "' && request.time < timestamp('"+expiry+"')")
+
+    def deadline(value):
+        check(re.fullmatch(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z',value), 'expiry-format')
+        end = dt.datetime.fromisoformat(value.replace('Z','+00:00'))
+        check(now() < end <= limit, 'expiry')
+        return end
+
+    def grants():
+        old, link, found, expiry = [], set(), set(), None
+        prior_trials = {
+            REC_TITLE: (REC_TARGET, REC_UNTIL, set()),
+            DUR_TITLE: (DUR_TARGET, DUR_UNTIL, set()),
+            FAIL_TITLE: (FAIL_TARGET, FAIL_UNTIL, set()),
+            RES_TITLE: (RES_TARGET, RES_UNTIL, set()),
+            REJOIN_TITLE: (REJOIN_TARGET, REJOIN_UNTIL, set()),
+        }
+        for b in read('grants','projects','get-iam-policy',project)['bindings']:
+            who, role = set(b['members']), b['role']
+            check(who.isdisjoint({'allUsers','allAuthenticatedUsers'}), 'public-grant')
+            condition = b.get('condition',{})
+            key, value = condition.get('title',''), condition.get('expression','')
+            if key == title:
+                check(role == INVOKER and who and who <= members and who.isdisjoint(link)
+                      and value == old_link, 'link-grant')
+                link.update(who)
+            elif key in prior_trials:
+                # Verify even expired bindings against their original targets
+                # and end times. Never carry an old deadline to this trial.
+                previous, end, seen = prior_trials[key]
+                check(who, 'prior-members')
+                for member in who:
+                    pair = (member,role)
+                    check(pair in resources and pair not in seen and
+                          value == expression(pair,end).replace(TARGET,previous), 'prior-grant')
+                    seen.add(pair)
+            elif key == TITLE:
+                dates = re.findall(r'[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z',value)
+                check(who and len(dates) == 1 and expiry in (None,dates[0]), 'grant-window')
+                expiry = dates[0]
+                deadline(expiry)
+                for member in who:
+                    pair = (member,role)
+                    check(pair in resources and pair not in found and value == expression(pair,expiry),
+                          'grant-target')
+                    found.add(pair)
+            elif (who.intersection(members | {pub,deploy,principal}) or
+                  role in {prefix+r for r in EXTRA} or key.startswith(('EmlisRecovery','EmlisDurable','EmlisFailover','EmlisResident','EmlisRejoin','EmlisResult'))):
+                old.append(b)
+        check_grants({'bindings':old}, original)
+        check(link == members, 'link-members')
+        check(all(seen == set(resources) for _,_,seen in prior_trials.values()), 'prior-members')
+        return found, expiry
+
+    found, prior = grants()
+    check(fresh or found == set(resources), 'missing-grants')
+    print('Emlis 3/6  Checking Cloud SQL inventory before granting access',flush=True)
+    def empty():
+        # All regions, with no filter, limit or instance-name exception.
+        check(read('sql-inventory','sql','instances','list') == [], 'nonempty-sql')
+
+    empty()
+    for previous in (REC_TARGET, DUR_TARGET, FAIL_TARGET, RES_TARGET, REJOIN_TARGET):
+        check(read('previous-secret','secrets','describe',previous,optional=True) is None, 'previous-secret')
+    print('Emlis 4/6  Preparing one expiring Tokyo password',flush=True)
+    def inspect():
+        info = read('secret','secrets','describe',TARGET,optional=True)
+        if info is None:
+            return None
+        check(info['name'] == secret and info.get('labels') == LABELS
+              and info.get('replication') == {'userManaged':{'replicas':[{'location':REGION}]}}
+              and not any(info.get(k) for k in ('topics','rotation','versionAliases','versionDestroyTtl')),
+              'secret-mismatch')
+        deadline(info['expireTime'])
+        check(not read('secret-policy','secrets','get-iam-policy',TARGET).get('bindings'), 'secret-policy')
+        return info['expireTime']
+
+    expiry = inspect()
+    if expiry is None:
+        check(fresh and not found and now()+dt.timedelta(minutes=90) < limit, 'secret-missing')
+        expiry = limit.strftime('%Y-%m-%dT%H:%M:%SZ')
+        command(project,'create-secret','secrets','create',TARGET,
+                '--replication-policy=user-managed','--locations='+REGION,
+                '--expire-time='+expiry,'--labels='+','.join(k+'='+v for k,v in LABELS.items()))
+        check(inspect() == expiry, 'secret-creation')
+    check(prior in (None,expiry), 'grant-expiry')
+
+    def versions():
+        return read('versions','secrets','versions','list',TARGET)
+
+    def only_first(rows):
+        return len(rows)==1 and rows[0]['name']==version and rows[0]['state']=='ENABLED'
+
+    rows = versions()
+    if rows == []:
+        check(fresh and not found and read('first-check','secrets','versions','describe','1',
+              '--secret='+TARGET,optional=True) is None, 'empty-secret')
+        command(project,'first-version','secrets','versions','add',TARGET,'--data-file=-',password=True)
+        for n in range(4):
+            rows = versions()
+            if rows:
+                break
+            time.sleep(2)
+    check(only_first(rows), 'secret-version')
+
+    print('Emlis 5/6  Restricting temporary access to the named instance and secret',flush=True)
+    check(current()==before and grants()==(found,prior), 'grant-change')
+    for pair in resources:
+        if pair not in found:
+            empty()
+            deadline(expiry)
+            member, role = pair
+            command(project,'grant','projects','add-iam-policy-binding',project,'--member='+member,
+                    '--role='+role, '--condition=title='+TITLE+',expression='+expression(pair,expiry))
+    check(grants()==(set(resources),expiry) and inspect()==expiry and only_first(versions()), 'verify-grants')
+    print('Emlis 6/6  Selecting the verified analysis result recovery run',flush=True)
+    empty()
+    check(current()==before, 'provider-changed')
+    deadline(expiry)
+    if fresh:
+        command(project,'select',*providers,'update-oidc',PROVIDER,*flags,'--attribute-condition='+RESULT_RULE)
+    check(current()==RESULT_RULE and grants()==(set(resources),expiry), 'verify')
+    print('Emlis-RESULT-READY',RESULT_RUN,expiry)
+
+
+if __name__ == '__main__':
+    try:
+        check(len(sys.argv)==2, 'project-required')
+        setup(sys.argv[1])
+    except subprocess.TimeoutExpired:
+        sys.exit('Emlis-STOP timeout')
+    except Exception as exc:
+        tb = exc.__traceback__
+        while tb.tb_next:
+            tb = tb.tb_next
+        sys.exit('Emlis-STOP response ' + str(tb.tb_lineno))
