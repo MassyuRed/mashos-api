@@ -1,0 +1,122 @@
+name: Emlis validation project read
+'on':
+  push:
+    branches: ['agent/emlis-cloud-run-prep-20261216']
+    paths: ['.github/workflows/emlis-validation-read.yml']
+
+permissions: {}
+
+jobs:
+  project:
+    if: >-
+      github.repository_id == '1110966051' &&
+      github.repository_owner_id == '175191163' &&
+      github.actor_id == '175191163' &&
+      github.ref == 'refs/heads/agent/emlis-cloud-run-prep-20261216' &&
+      github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 4
+    environment:
+      name: emlis-validation-read
+      deployment: false
+    permissions:
+      id-token: write
+    steps:
+      - name: Check GitHub identity and read the dedicated Google project
+        env:
+          NUMBER: ${{ secrets.EMLIS_VALIDATION_NUMBER }}
+        shell: bash
+        run: |
+          python3 -I -B - <<'PY'
+          import base64, hashlib, json, os, re, sys, time
+          from urllib import request, parse, error
+
+          class NoRedirect(request.HTTPRedirectHandler):
+              def redirect_request(self, *args):
+                  return None
+
+          client = request.build_opener(NoRedirect())
+          def call(url, token=None, payload=None):
+              headers = {'Accept': 'application/json'}
+              if token:
+                  headers['Authorization'] = 'Bearer ' + token
+              data = None
+              if payload is not None:
+                  headers['Content-Type'] = 'application/json'
+                  data = json.dumps(payload).encode()
+              with client.open(request.Request(url, data, headers), timeout=15) as stream:
+                  return json.load(stream)
+
+          def check(condition, reason):
+              if not condition:
+                  sys.exit('STOP ' + reason)
+
+          stage = 'identity'
+          try:
+              number = os.environ['NUMBER'].strip()
+              check(number or os.environ['GITHUB_RUN_ATTEMPT'] == '1', 'number missing')
+              check(not number or re.fullmatch(r'[1-9][0-9]{4,19}', number), 'number format')
+              resource = 'projects/' + number
+              provider = '//iam.googleapis.com/' + resource + '/locations/global/workloadIdentityPools/emlis-gh-read/providers/validation'
+              audience = 'https:' + provider if number else 'urn:emlis:github-only'
+              url = os.environ['ACTIONS_ID_TOKEN_REQUEST_URL']
+              parsed = parse.urlsplit(url)
+              check(parsed.scheme == 'https' and parsed.hostname.endswith('.actions.githubusercontent.com'), 'issuer endpoint')
+              url += ('&' if parsed.query else '?') + parse.urlencode({'audience':audience})
+              jwt = call(url, os.environ['ACTIONS_ID_TOKEN_REQUEST_TOKEN'])['value']
+              # Local preflight only. Google verifies the signature, expiry, audience and mapped claims.
+              claims = json.loads(base64.urlsafe_b64decode(jwt.split('.')[1] + '==='))
+              ref = 'refs/heads/agent/emlis-cloud-run-prep-20261216'
+              expected = {
+                  'iss':'https://token.actions.githubusercontent.com', 'aud':audience,
+                  'repository_id':'1110966051', 'repository_owner_id':'175191163', 'actor_id':'175191163',
+                  'event_name':'push', 'ref':ref, 'environment':'emlis-validation-read',
+                  'workflow_ref':'MassyuRed/mashos-api/.github/workflows/emlis-validation-read.yml@' + ref,
+                  'workflow_sha':os.environ['GITHUB_SHA'], 'sha':os.environ['GITHUB_SHA'],
+                  'runner_environment':'github-hosted',
+              }
+              for field, value in expected.items():
+                  check(claims.get(field) == value, 'identity ' + field)
+              print('GITHUB_IDENTITY_OK', flush=True)
+              if not number:
+                  print('PREFLIGHT_ONLY: Google not contacted')
+                  sys.exit(0)
+
+              stage = 'federation'
+              request_data = {
+                  'grantType':'urn:ietf:params:oauth:grant-type:token-exchange',
+                  'audience':provider, 'requestedTokenType':'urn:ietf:params:oauth:token-type:access_token',
+                  'subjectTokenType':'urn:ietf:params:oauth:token-type:jwt', 'subjectToken':jwt,
+                  'scope':'https://www.googleapis.com/auth/cloudplatformprojects.readonly',
+              }
+              endpoint = 'https://cloudresourcemanager.googleapis.com/v3/' + resource
+              allowed = 'resourcemanager.projects.get'
+              tested = [allowed, 'resourcemanager.projects.setIamPolicy', 'resourcemanager.projects.update',
+                        'iam.roles.create', 'iam.serviceAccounts.actAs', 'serviceusage.services.enable',
+                        'run.services.create', 'run.jobs.run', 'secretmanager.versions.access',
+                        'artifactregistry.repositories.uploadArtifacts']
+              for attempt in range(5):
+                  try:
+                      stage = 'federation'
+                      access = call('https://sts.googleapis.com/v1/token', payload=request_data)['access_token']
+                      stage = 'project'
+                      project = call(endpoint + '?fields=name,projectId,displayName,state', access)
+                      check(project['name'] == resource and project['state'] == 'ACTIVE'
+                            and project['displayName'] == 'Emlis Validation'
+                            and hashlib.sha256(project['projectId'].encode()).hexdigest() ==
+                            'd3119c0afbf2553bb12603a2bbc8bb65fe36488106747a280669ec645f271faf', 'target')
+                      print('EMLIS_VALIDATION_MATCH_ACTIVE', flush=True)
+                      stage = 'permissions'
+                      result = call(endpoint + ':testIamPermissions', access, {'permissions':tested})
+                      check(result.get('permissions') == [allowed], 'permissions differ')
+                      print('EMLIS_READ_OK: project read granted, nine sampled permissions absent')
+                      break
+                  except error.HTTPError as exc:
+                      if attempt == 4 or exc.code not in (400, 403, 404, 429, 500, 502, 503):
+                          raise
+                      time.sleep(15)
+          except error.HTTPError as exc:
+              sys.exit('STOP ' + stage + ' HTTP ' + str(exc.code))
+          except Exception:
+              sys.exit('STOP ' + stage)
+          PY
