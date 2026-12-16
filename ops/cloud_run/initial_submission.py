@@ -28,7 +28,9 @@ def make_proof(payload, receipt):
         parsed = UUID(key)
     except (ValueError, TypeError, AttributeError):
         parsed = None
-    if not parsed or parsed.version != 4 or str(parsed) != key:
+    # Legacy v4 has no issuance time. For v7 the database owns the clock,
+    # including the stale-key denial after its receipt is removed.
+    if not parsed or parsed.version not in (4, 7) or str(parsed) != key:
         raise HTTPException(400, "Invalid submission key")
     # Include the user's requested time and notification preference. Exclude
     # the changing server timestamp. Never log the fingerprint or its source.

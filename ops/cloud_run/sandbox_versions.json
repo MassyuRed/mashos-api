@@ -72,7 +72,7 @@
       "websockets": "16.0",
       "yarl": "1.25.1"
     },
-    "original_manifest": "6798b9358214d0e0b8364fd2aac04364a3f6a5411b482227a8aaf721e514db6c"
+    "original_manifest": "ad75c3633793a4e2945f63476853c580f5e61cab3f5e2fea08e2fc560f91a739"
   },
   "daily": {
     "dependencies": {

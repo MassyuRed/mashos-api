@@ -9,7 +9,7 @@ from test_recovery_model import rows
 HERE = Path(__file__).resolve().parent
 MIGRATIONS = HERE.parents[2] / "supabase/migrations"
 LAYERS = ("recovery_model", "paid_model", "admitted_model", "dispatch", "initial_job_rpc",
-          "coexist", "safety_model", "atomic_save", "submission_key", "effects",
+          "coexist", "safety_model", "atomic_save", "submission_key", "submission_retention", "effects",
           "post_dispatch", "aggregate_jobs", "pattern_jobs", "notification_jobs")
 # pg_proc.prosrc comparisons from the 2026-12-16 read-only catalog query.
 # Detect drift in these bodies only. This is not a signature for a database.
