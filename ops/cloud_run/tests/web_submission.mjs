@@ -141,7 +141,7 @@ harness.navigator.locks = locks;
 
 // Exercise the real delete-success branch. Unrelated deletions preserve the pending draft.
 const before = await flow.prepareRecordSubmission(harness.owner, flow.draft, false);
-const row = { id:'saved', memo:before.body.memo, memo_action:before.body.memo_action,
+const row = { ...before.body, id:'saved', memo:before.body.memo, memo_action:before.body.memo_action,
   created_at:before.body.created_at.slice(0,-1) };
 Object.assign(harness, {
   userId:'synthetic', writeRequest:{current:null}, readRequest:{current:null}, selection:{},
@@ -154,6 +154,11 @@ Object.assign(harness, {
 });
 await flow.deleteRecord({...row, id:'unrelated', memo:'unrelated'});
 assert(harness.indexedDB.snapshot());
+for (const delta of [{is_secret:true}, {category:['生活']}, {emotions:[]},
+    {emotions:[{type:'喜び',strength:'medium'}]}, {emotions:[{type:'平穏',strength:'strong'}]}]) {
+  await flow.deleteRecord({...row, id:'different', ...delta});
+  assert(harness.indexedDB.snapshot(), 'Deleting a different diary must preserve pending input');
+}
 await flow.deleteRecord(row);
 assert(!harness.indexedDB.snapshot() && !flow.getDraft(harness.owner));
 process.stdout.write(JSON.stringify(requests));

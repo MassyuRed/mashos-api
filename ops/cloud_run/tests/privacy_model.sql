@@ -45,6 +45,8 @@ declare
   at_time timestamptz;
   stamp timestamptz;
   ambiguous boolean;
+  unresolved boolean;
+  wall_time timestamp;
   visibility_only boolean := false;
   review boolean := false;
   changed boolean;
@@ -102,17 +104,27 @@ begin
     for item in select value from jsonb_array_elements(part.value->'triggers') loop
       begin
         stamp := (item->>'ts')::timestamptz;
+        wall_time := (item->>'ts')::timestamp;
       exception when invalid_datetime_format or datetime_field_overflow or invalid_time_zone_displacement_value then
-        stamp := null;
+        stamp := null; wall_time := null;
       end;
       if at_time is null or stamp is null or stamp=at_time or
-         (src.input_id is null and (item->>'ts')::timestamp=old.created_at) then
+         (src.input_id is null and wall_time=old.created_at) then
         matches := matches+1;
         changed := true;
-        if ambiguous or stamp is null or matches>1 then review := true; end if;
+        -- Old rows can retain only the local wall time, while their excerpts
+        -- still have the original offset. Never use an instant alone to
+        -- authorize a less private setting for an unidentifiable excerpt.
+        unresolved := ambiguous or stamp is null or exists (
+          select from public.emotions e where e.user_id=old.user_id and e.id<>old.id
+            and e.created_at=wall_time and not exists (
+              select from recovery_model.effects j where j.input_id=e.id
+                and j.kind='ingest' and j.requested_at is not null)
+        );
+        if unresolved or matches>1 then review := true; end if;
         if not visibility_only then continue; end if;
         item := item || jsonb_build_object('is_secret',
-          new.is_secret or ambiguous or stamp is null);
+          new.is_secret or unresolved);
       end if;
       kept := kept || jsonb_build_array(item);
     end loop;

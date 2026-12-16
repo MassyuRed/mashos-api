@@ -167,9 +167,33 @@ def switch_sql(*, candidate, interrupt=False):
     mode = "enable" if candidate else "disable"
     toggle = "\n".join(f"alter table public.{table} {mode} trigger {trigger};"
                        for table, names in TRIGGERS.items() for trigger in names)
-    helpers = ("grant execute on all functions in schema recovery_model to service_role;"
-               if candidate else
-               "revoke execute on all functions in schema recovery_model from service_role;")
+    # Keep operator-only procedures inaccessible across rollback and resume.
+    # A new routine cannot inherit a paused routine's rights.
+    helpers = """
+      if to_regclass('recovery_model.paused_helpers') is null then
+        raise exception 'No paused helpers' using errcode='P9920';
+      end if;
+      for endpoint in select p.oid::regprocedure from pg_proc p
+        join recovery_model.paused_helpers h on h.helper=p.oid
+        where p.pronamespace='recovery_model'::regnamespace loop
+          execute format('grant execute on function %s to service_role',endpoint);
+      end loop;
+      drop table recovery_model.paused_helpers;
+    """ if candidate else """
+      if to_regclass('recovery_model.pattern_rebuild') is not null then
+        lock table recovery_model.pattern_rebuild in share row exclusive mode;
+        if exists (select from recovery_model.pattern_rebuild) then
+          raise exception 'Pending pattern review' using errcode='P9920';
+        end if;
+      end if;
+      create table recovery_model.paused_helpers(helper oid primary key);
+      alter table recovery_model.paused_helpers enable row level security;
+      revoke all on recovery_model.paused_helpers from public,anon,authenticated,service_role;
+      insert into recovery_model.paused_helpers select oid from pg_proc
+        where pronamespace='recovery_model'::regnamespace
+          and has_function_privilege('service_role',oid,'execute');
+      revoke execute on all functions in schema recovery_model from service_role;
+    """
     change = ("grant execute on function %s to service_role" if candidate else
               "revoke execute on function %s from service_role")
     return """

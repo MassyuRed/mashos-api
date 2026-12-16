@@ -193,3 +193,15 @@ def test_legacy_timestamp_without_a_claim_never_authorizes_publication(db):
     assert change(db, owner, key, False)
     assert branch(db, owner)["triggers"][0]["is_secret"]
     assert rows(db, "select from recovery_model.pattern_rebuild where owner_id=$1", owner)
+
+
+def test_unzoned_legacy_sibling_with_offset_cannot_be_published(db):
+    owner, original = save(db)
+    assert process(db)[0] == "processed"
+    rows(db, "delete from recovery_model.effects where input_id=$1", original)
+    _, sibling = save(db, owner, stamp="2026-12-15T14:59:59.123Z", empty=True)
+    process(db)
+    assert len(branch(db, owner)["triggers"]) == 1
+    assert change(db, owner, sibling, False)
+    assert branch(db, owner)["triggers"][0]["is_secret"]
+    assert rows(db, "select from recovery_model.pattern_rebuild where owner_id=$1", owner)

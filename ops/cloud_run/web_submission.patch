@@ -384,7 +384,7 @@
 +            onClick={() => void abandonPending()}>端末の確認待ちを消去</button>}
          </div>
        </div>
-@@ -500,4 +605,16 @@
+@@ -500,4 +605,22 @@
          });
          if (!result.deleted || result.emotion_id !== row.id) throw new Error('record_delete_unavailable');
 +        // A pending receipt has no server ID. Clear only a matching pending draft.
@@ -392,7 +392,13 @@
 +          const owner = 'live:' + userId;
 +          const entry = await recoverRecordSubmission(owner);
 +          if (entry && entry.pending.memo === row.memo && (entry.pending.memo_action ?? '') === row.memo_action
-+              && Date.parse(entry.attempt.time) === historyMillis(row.created_at)) {
++              && Date.parse(entry.attempt.time) === historyMillis(row.created_at)
++              && row.is_secret === entry.pending.is_secret
++              && row.category.length === entry.pending.category.length
++              && row.category.every((value, i) => value === entry.pending.category[i])
++              && row.emotions.length === entry.pending.emotions.length
++              && row.emotions.every(({ type, strength }, i) =>
++                type === entry.pending.emotions[i]?.type && strength === entry.pending.emotions[i]?.strength)) {
 +            await forgetRecordSubmission(owner, entry.attempt.key);
 +            if (getDraft(owner)?.attempt?.key === entry.attempt.key) clearRecordSession();
 +          }
