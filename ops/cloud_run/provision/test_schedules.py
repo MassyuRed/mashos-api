@@ -1,0 +1,207 @@
+"""Cutover tests use no credentials, no scheduler and no network."""
+from copy import deepcopy
+from datetime import datetime, timedelta
+import io
+import json
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+from contextlib import redirect_stdout
+
+M = runpy.run_path(str(Path(__file__).with_name("schedules.py")))
+P = M["P"]
+ID = "emlis-prod-" + "b" * 16
+NO = "1234567890"
+IMAGES = {role: "sha256:" + str(i) * 64 for i, role in enumerate(P["KINDS"], 1)}
+REFS = {"project": ID, "number": NO, "secrets": {r: {
+    k: {"secret": f"emlis-{r}-" + k.lower().replace("_", "-"), "version": "1"} for k in keys}
+    for r, keys in P["IMPORT"]["ALLOWED"].items()}}
+NOW = datetime.fromisoformat("2026-12-17T18:02:00+09:00")
+
+
+def approval(role):
+    source, _, period = M["JOBS"][role]
+    last = NOW.replace(hour=0 if role == "daily" else 18, minute=0)
+    return {"version": M["VERSION"], "role": role, "project": ID, "number": NO,
+            "images": IMAGES.copy(), "render_service": source, "render_state": "suspended",
+            "reconciled": True, "duplicate_handling_verified": True, "approved": True,
+            "approved_at": NOW.isoformat(), "last_render_slot": last.isoformat(),
+            "first_google_slot": (last + period).isoformat()}
+
+
+class Fake:
+    def __init__(self):
+        self.resources, self.policies, self.schedules, self.identities = {}, {}, {}, {}
+        self.writes = []
+        self.ambiguous = False
+        self.foreign = False
+        self.wide = False
+        for role, spec in P["plan"](REFS, IMAGES).items():
+            name = f'projects/{ID}/locations/asia-northeast1/{P["KINDS"][role]}/emlis-{role}'
+            doc = dict(spec, name=name, generation="1", observedGeneration="1",
+                       terminalCondition={"state": "CONDITION_SUCCEEDED"})
+            if role in ("worker", "api"):
+                container, = spec["template"]["containers"]
+                for item in container["env"]:
+                    if item["name"] == "COCOLON_EMLIS_THREAD_MODE":
+                        item["value"] = "active"
+                    if item["name"] == "COCOLON_EMLIS_THREAD_RELEASE_APPROVED":
+                        item["value"] = "true"
+                if role == "api":
+                    container["resources"]["cpuIdle"] = False
+            if role == "worker":
+                doc["scaling"]["manualInstanceCount"] = 1
+            url = P["RUN"] + name
+            self.resources[url] = doc
+            self.policies[url] = {"etag": "original", "bindings": [{"role": f"projects/{ID}/roles/EmlisReleaseJob",
+                "members": [f"serviceAccount:emlis-deployer@{ID}.iam.gserviceaccount.com"]}]}
+
+    def role(self, role):
+        return next(item for key, item in self.resources.items() if key.endswith("emlis-" + role))
+
+    def query(self, url, data=None, optional=False):
+        assert not url.endswith(":run")
+        assert "projects/" + ID + "/" in url or url.startswith(P["CRM"] + "projects/" + NO + ":")
+        if url.startswith(M["SCHED"]):
+            if "?pageSize=100" in url:
+                return {"locations": [{"locationId": "asia-northeast1"}, {"locationId": "us-east1"}]}
+            if "?pageSize=2" in url:
+                if "us-east1" in url:
+                    return {"jobs": [{"name": "unrelated"}] if self.foreign else []}
+                return {"jobs": list(self.schedules.values())}
+            if data:
+                self.writes.append(url)
+                role = data["name"].split("-")[-1]
+                assert role not in self.schedules
+                self.schedules[role] = dict(data, state="ENABLED", scheduleTime=approval(role)["first_google_slot"])
+                if self.ambiguous:
+                    raise TimeoutError
+                return self.schedules[role]
+            return self.schedules[url.split("-")[-1]]
+        if url.startswith(P["CRM"]):
+            agent = f"serviceAccount:service-{NO}@gcp-sa-cloudscheduler.iam.gserviceaccount.com"
+            b = [{"role": M["AGENT"], "members": [agent]}]
+            if self.wide:
+                b.append({"role": M["INVOKER"], "members": ["serviceAccount:" + M["account"](ID, "push")]})
+            return {"bindings": b}
+        if url.startswith(M["IAM"]):
+            if optional:
+                return self.identities.get(url)
+            if "/keys?" in url or url.endswith(":getIamPolicy"):
+                return {}
+            self.writes.append(url)
+            email = data["accountId"] + "@" + ID + ".iam.gserviceaccount.com"
+            self.identities[url + "/" + email] = dict(data["serviceAccount"], projectId=ID, email=email)
+            return self.identities[url + "/" + email]
+        if ":getIamPolicy" in url:
+            return self.policies[url.split(":getIamPolicy")[0]]
+        if url.endswith(":setIamPolicy"):
+            self.writes.append(url)
+            dest = url.split(":setIamPolicy")[0]
+            assert data["policy"]["etag"] == self.policies[dest]["etag"]
+            self.policies[dest] = data["policy"]
+            return data["policy"]
+        return self.resources[url]
+
+
+class Schedules(unittest.TestCase):
+    def setUp(self):
+        self.cloud = Fake()
+
+    def activate(self, role, **overrides):
+        return M["activate"](REFS, IMAGES, role, {**approval(role), **overrides}, self.cloud.query, lambda: NOW)
+
+    def test_offline_cli(self):
+        with tempfile.TemporaryDirectory() as d:
+            args = ["schedules.py"]
+            for key, data in (("refs", REFS), ("images", IMAGES), ("ack", approval("push"))):
+                item = Path(d) / key
+                item.write_text(json.dumps(data))
+                args.append(str(item))
+            out = io.StringIO()
+            with patch.object(sys, "argv", args), patch.dict(M["main"].__globals__, {"now": lambda: NOW}), \
+                    patch.dict(P, {"connect": lambda _: self.fail("network")}), redirect_stdout(out):
+                M["main"]()
+            self.assertIn("offline only", out.getvalue())
+
+    def test_independent_invokers_and_cadence(self):
+        for role, cron in (("push", "*/5 * * * *"), ("daily", "0 0 * * *")):
+            self.activate(role)
+            job = self.cloud.schedules[role]
+            self.assertEqual((job["timeZone"], job["schedule"]), ("Asia/Tokyo", cron))
+            self.assertEqual(job["retryConfig"], {"retryCount": 0, "maxRetryDuration": "0s"})
+            target = job["httpTarget"]
+            url = P["RUN"] + f"projects/{ID}/locations/asia-northeast1/jobs/emlis-{role}"
+            self.assertEqual((target["httpMethod"], target["uri"]), ("POST", url + ":run"))
+            member = "serviceAccount:" + target["oauthToken"]["serviceAccountEmail"]
+            self.assertEqual(self.cloud.policies[url]["bindings"][1],
+                             {"role": "roles/run.invoker", "members": [member]})
+            self.assertEqual(len(self.cloud.policies[url]["bindings"]), 2)
+        self.assertEqual(len(self.cloud.identities), 2)
+        self.assertEqual(len(self.cloud.writes), 6)
+
+    def test_reversed_order_and_duplicate_rejected(self):
+        self.activate("daily")
+        self.activate("push")
+        for role in ("daily", "push"):
+            with self.assertRaises(SystemExit):
+                self.activate(role)
+        self.assertEqual(len(self.cloud.writes), 6)
+
+    def test_stale_unconfirmed_and_mismatched_acknowledgements(self):
+        for values in ({"version": "v0"}, {"number": "1"}, {"approved": 1}, {"render_state": "running"},
+                       {"reconciled": False}, {"duplicate_handling_verified": False}, {"approved": False},
+                       {"images": dict(IMAGES, api="bad")}, {"arbitrary": True},
+                       {"last_render_slot": "2026-12-17T17:55:00+09:00"},
+                       {"first_google_slot": "2026-12-17T18:10:00+09:00"},
+                       {"approved_at": "2026-12-17T18:03:00+09:00"}):
+            with self.assertRaises(SystemExit):
+                self.activate("push", **values)
+        with self.assertRaises(SystemExit):
+            self.activate("daily", approved_at="2026-12-17T17:00:00+09:00")
+        self.assertFalse(self.cloud.writes)
+
+    def test_overlap_refused_at_final_check(self):
+        moments = iter([NOW, NOW, NOW + timedelta(minutes=3)])
+        with self.assertRaises(SystemExit):
+            M["activate"](REFS, IMAGES, "push", approval("push"), self.cloud.query, lambda: next(moments))
+        self.assertFalse(self.cloud.schedules)
+
+    def test_no_manual_retry_after_lost_response(self):
+        self.cloud.ambiguous = True
+        with self.assertRaises(TimeoutError):
+            self.activate("push")
+        with self.assertRaises(SystemExit):
+            self.activate("push")
+        self.assertEqual(len(self.cloud.writes), 3)
+
+    def test_fails_before_writes_for_unsafe_production_state(self):
+        for mutate in (lambda f: f.role("push").update(executionCount=1),
+                       lambda f: f.role("daily")["template"]["template"].update(maxRetries=1),
+                       lambda f: f.role("api")["template"].update(serviceAccount="unknown"),
+                       lambda f: f.role("worker")["template"]["containers"][0]["env"][-1].update(value="false"),
+                       lambda f: f.role("worker")["scaling"].update(manualInstanceCount=0),
+                       lambda f: setattr(f, "foreign", True), lambda f: setattr(f, "wide", True)):
+            self.cloud = Fake()
+            mutate(self.cloud)
+            with self.assertRaises(SystemExit):
+                self.activate("push")
+            self.assertFalse(self.cloud.writes)
+
+    def test_detects_incorrect_first_time_or_target(self):
+        self.activate("push")
+        for mutate in (lambda j: j.update(scheduleTime=NOW.isoformat()),
+                       lambda j: j["retryConfig"].update(retryCount=1),
+                       lambda j: j["httpTarget"].update(uri="https://example.org/"),
+                       lambda j: j.update(lastAttemptTime=NOW.isoformat())):
+            job = deepcopy(self.cloud.schedules["push"])
+            mutate(job)
+            with self.assertRaises(SystemExit):
+                M["check_schedule"](ID, "push", job, M["stamp"](approval("push")["first_google_slot"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
