@@ -43,12 +43,12 @@ async def check(role, root):
                "report_family":"reflection","created_at":"2026-12-17T01:00:00Z"}
         store = SimpleNamespace(list_pending_candidates=AsyncMock(return_value=[row]),
                                 mark_bundle_delivered=AsyncMock())
-        prefs = AsyncMock(return_value={})
+        prefs = AsyncMock(return_value={row["user_id"]: {"notification_enabled": True}})
         cron.ReportDistributionPushStore = lambda: store
         cron.ReportDistributionSettingsStore = lambda: SimpleNamespace(fetch_settings_map_for_users=prefs)
         cron.is_bundle_due_for_settings = lambda **kw: True
-        cron._send_report_distribution_bundle_push = work = AsyncMock(return_value={
-            "send_status":"sent", "bundle_families":["reflection"]})
+        cron._fetch_push_tokens_for_users = AsyncMock(return_value={row["user_id"]: "synthetic"})
+        cron._send_fcm_push = work = AsyncMock(return_value={"status": "sent"})
         async def invoke():
             return await app.run_report_distribution_push_once(
                 body=app.ReportDistributionPushBatchRequest(limit=300, dry_run=False))

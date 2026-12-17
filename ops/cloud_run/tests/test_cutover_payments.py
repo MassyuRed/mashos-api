@@ -27,7 +27,7 @@ from ops.cloud_run.release.build import SOURCE, build
 from ops.cloud_run.tests.test_claim_race import sessions  # noqa: F401
 
 
-RELEASE = "28c16d071aeeec65b0521611cb1a795e2d2520cc"
+RELEASE = "f88336d171bd1159212b7fc63e7c63c256d228b2"
 ORIGIN = "https://api.invalid"
 GOOGLE = "/subscription/webhooks/google"
 WEBHOOK = "/subscription/web/webhook"
