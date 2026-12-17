@@ -30,6 +30,30 @@ OUTCOME = {"map": "skipped", "ingest": "processed", "snapshot": "queued",
                "ranking": "queued", "account": "queued", "global": "queued"}
 
 
+class TakeInterrupted(Exception):
+    """The database may have granted the lease before the connection failed."""
+
+
+def transport_failure(code):
+    return code in ("57P01", "57P02") or (code or "").startswith("08")
+
+
+def check_unclaimed(db):
+    """The isolated trial has a single claimant. Never repeat an ambiguous take."""
+    with db.transaction():
+        # Wait out any old transaction that might still be committing the take.
+        db.execute("set local lock_timeout='5s'")
+        db.execute("lock table recovery_model.jobs,recovery_model.effects in share mode")
+        assert db.execute("""
+            select not exists (
+                select from recovery_model.jobs where state<>'done' and (state<>'queued' or attempts<>0)
+            ) and not exists (
+                select from recovery_model.effects
+                where state not in ('processed','skipped','queued') and (state<>'pending' or attempts<>0)
+            )
+        """).fetchone() == (True,)
+
+
 class Transport:
     """Keep per-claim checks separate from the cross-process SQL audit."""
     def __init__(self, db):
@@ -43,7 +67,15 @@ class Transport:
         assert set(payload) == set(fields)
         args = [json.dumps(payload[k]) if isinstance(payload[k], (dict, list)) else payload[k] for k in fields]
         slots = ",".join("$" + str(i + 1) for i in range(len(fields)))
-        result = self.adapter.query(f"select public.{name}({slots}) as value", args, "service_role")
+        taking = name in ("emlis_initial_take", "emlis_effect_take")
+        try:
+            result = self.adapter.query(f"select public.{name}({slots}) as value", args, "service_role")
+        except psycopg.OperationalError as exc:
+            if taking and (not exc.sqlstate or transport_failure(exc.sqlstate)):
+                raise TakeInterrupted from None
+            raise
+        if taking and transport_failure(result.get("code")):
+            raise TakeInterrupted
         assert "code" not in result
         return result["rows"][0]["value"]
 
@@ -123,7 +155,7 @@ def session_alive(db):
     try:
         assert db.autocommit and db.execute("select 1").fetchone() == (1,)
     except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
-        if db.broken or exc.sqlstate in ("57P01", "57P02") or (exc.sqlstate or "").startswith("08"):
+        if db.broken or transport_failure(exc.sqlstate):
             return False
         raise
     return True
@@ -137,6 +169,8 @@ async def poll_session(connect, stamp, local, deadline, process_id, reason):
         db.execute("set role service_role")
         db.execute("set statement_timeout='15s'")
         assert db.execute("select current_user").fetchone() == ("service_role",)
+        if reason == 'disconnected':
+            check_unclaimed(db)
         hooks.setenv("ASTOR_WORKER_QUEUE_ENABLED", "true")
         hooks.setenv("COCOLON_ANALYSIS_OBSERVED_MODE", "development")
         if local:
@@ -183,8 +217,12 @@ async def poll_session(connect, stamp, local, deadline, process_id, reason):
                 heartbeat(db, stamp, process_id, reason)
                 reason = None
                 next_beat = time.monotonic() + 3
-            initial = await adapter.process_initial(owner)
-            effect = await adapter.process_effect(stop)
+            try:
+                initial = await adapter.process_initial(owner)
+                effect = await adapter.process_effect(stop)
+            except TakeInterrupted:
+                assert adapter.initial is None and adapter.effect is None and not adapter.called
+                return 'disconnected'
             processed = drain(db)
             assert type(processed) is int and processed >= 0
             await asyncio.sleep(0 if initial or effect or processed else (0.1 if local else 0.9))

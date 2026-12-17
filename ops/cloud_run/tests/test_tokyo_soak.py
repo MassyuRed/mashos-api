@@ -184,3 +184,24 @@ def test_retains_identity_and_deadline_without_replaying_unknown_work(worker, mo
     assert len({x[:2] for x in seen}) == 1
     assert [x[2] for x in seen] == [None] + ["disconnected"]*min(disconnects,3) + (
         [] if disconnects > 3 else ["rotate"])
+
+
+@pytest.mark.parametrize("kind", ["emlis_initial_take", "emlis_effect_take", "emlis_effect_begin"])
+@pytest.mark.parametrize("error", ["disconnect","shutdown","reported","timeout","invalid"])
+def test_handle_transport_errors_only_while_polling(worker, kind, error):
+    pg = worker['psycopg']
+    transport = object.__new__(worker['Transport'])
+    transport.adapter = Mock()
+    query = transport.adapter.query
+    query.side_effect = {"disconnect":pg.OperationalError, "shutdown":pg.errors.AdminShutdown,
+                         "timeout":pg.errors.QueryCanceled}.get(error)
+    query.return_value = {"code": "08006" if error == "reported" else "22023"}
+    if kind.endswith("_take") and error in ("disconnect", "shutdown", "reported"):
+        expected = worker['TakeInterrupted']
+    elif query.side_effect:
+        expected = query.side_effect
+    else:
+        expected = AssertionError
+    with pytest.raises(expected):
+        transport.invoke(kind,dict.fromkeys(worker['FUNCTIONS'][kind]))
+    query.assert_called_once()
