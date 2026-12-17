@@ -1,0 +1,59 @@
+# 東京移行用のDB準備
+
+2026年12月17日。既存のSupabaseに、初回応答、入力後処理、集計、パターン取り込み、通知、定時処理の8つのSQLをまとめて適用するための手順。[release_db.py](release_db.py) は手元の8ファイルのSHA-256を確認し、SQLを標準出力に書き出す。接続・実行は行わない。従来の6本と定時処理2本を個別に確定する手順とは併用しない。
+
+## 適用の順序
+
+| 操作 | 適用直後の状態 |
+|---|---|
+| `rehearse`（既定） | 8本を同じ取引内で作り、権限・無効化・空表を確認して、成功時も内部で全撤回する。追加したスキーマ、公開関数、トリガーの不在を確認する |
+| `stage` | 非公開の6表は空。公開スキーマに追加した12関数は一般利用者とサーバーのどちらにも実行権限なし。新しい集計トリガーだけ無効。従来の受付とワーカーを継続できる |
+| `resume` | 旧経路の停止と照合後、12関数をサーバーだけが実行可能。新しい集計トリガーを有効化する |
+| `pause` | 新経路の停止と照合後、12関数を再び実行不可にし、新しい集計トリガーを無効化する。既存データ、送信番号、実行履歴は保持する |
+| `install` | 未適用のDBを止めて一括有効化する場合専用。段階的な移行には使わない |
+
+リポジトリ直下で次のように一つずつ生成する。どの出力も単一のDO文。実行する場合は対象プロジェクトと生成に使った版を確認し、文全体を独立した短い取引に含める。途中で分割しない。成功時に行データは返さない。
+
+```sh
+python -IB ops/cloud_run/live/release_db.py
+python -IB ops/cloud_run/live/release_db.py stage
+```
+
+- 既定とstageはDB定義と権限を確認する。業務データの抽出、過去分の取り込み、AI実行、外部通知は行わない。管理表は行単位のアクセス制御を有効化し、サーバー用に必要な表と列の操作だけを許可する。非公開スキーマの3補助関数もサーバー用に限る。一般向けの公開スキーマ設定に追加しない。
+- 既存の記録、ワーカーの待ち行列、利用者表を参照する外部キーが増える。対象表への書き込みと一時的に競合し得る。記録と待ち行列のロックは即時に取得できる場合だけ進め、ほかのロック待ちも1回100ミリ秒に制限する。実行時間の上限は接続側で設定する。競合、既存名、権限不一致、処理途中の失敗時は確定せず、原因と現状を確認する。通信断後の再送は避ける。
+- 既存の集計予約の期限を守るトリガーは有効化直後から旧ワーカーの更新にも影響する。旧経路の受付・ワーカー・定時処理の停止、既存の予約と送信結果の照合、DBの稼働中の処理と未確定の配信が残っていないことの確認後にresumeする。移行対象外の関数や権限は変えない。時刻をまたいだ重複処理や、外部サービスの受信結果は別途照合する。
+- pauseを使う前に新しい全経路を停止する。DB内の未完了の予約・処理・送信結果不明のままではpauseとresumeの両方を拒否する。処理を強制的に完了扱いしない。従来の [pause_initial.sql](pause_initial.sql) だけでは定時処理と集計トリガーは停止しない。旧版へ送信番号付きの新規入力を渡さない。
+- 実行権限はサーバー用の役割で確認する。管理者・オブジェクト所有者の権限は維持される。準備段階のサーバー用の役割には非公開の管理表への限定した直接権限がある。本番の鍵の引き継ぎ、アプリ側の公開・切替、旧担当の停止は独立して行う。
+
+### 準備後の確認
+
+次の確認は業務データを返さない。stage直後の期待値は公開関数12、一般への許可0、サーバーへの許可0、管理表6、行制御有効6、トリガーD。resume時のみサーバーへの許可が12、トリガーOとなる。実行時の完全な権限・依存検査は上の各操作の中でも行う。
+
+```sql
+with functions as (
+  select oid from pg_proc where pronamespace='public'::regnamespace
+    and starts_with(proname,'emlis_cloud_')
+), tables as (
+  select relrowsecurity from pg_class where relnamespace='emlis_delivery'::regnamespace
+    and relkind='r'
+)
+select count(*) as rpc,
+       count(*) filter(where has_function_privilege('anon',oid,'execute')
+                      or has_function_privilege('authenticated',oid,'execute')) as clients,
+       count(*) filter(where has_function_privilege('service_role',oid,'execute')) as server,
+       (select count(*) from tables) as ledgers,
+       (select count(*) from tables where relrowsecurity) as rls,
+       (select tgenabled from pg_trigger where tgrelid='public.astor_jobs'::regclass
+           and tgname='emlis_keep_aggregate_deadline') as trigger_state
+from functions;
+```
+
+## 隔離試験
+
+空のPostgreSQL 17.12に既存のマイグレーションと簡略化した関連表を適用して、架空の入力と予約を使う。外部DBに接続しない。試験用PostgreSQLのbinの絶対パスを環境変数 `EMLIS_TEST_PG_BIN` に指定し、Unixソケットを使えない環境では `EMLIS_RACE_LOOPBACK=1` を設定する。
+
+```sh
+python -B -m pytest -p no:cacheprovider -q ops/cloud_run/live/test_release_db.py
+```
+
+8件を確認。成功時の撤回、別接続からの不可視、既存の入力の保持、一般権限の拒否、想定外の既定権限・依存不足・同名関数・途中失敗・書込競合の拒否、配信結果が不明な場合の停止拒否、旧処理と並行した準備、二重準備の拒否、停止と再開を含む。既存DBの各関数本文、実際の権限設定、全ての分岐の初回実行、外部接続と実機配信はこの試験だけでは確認できない。
