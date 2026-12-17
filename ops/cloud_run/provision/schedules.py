@@ -1,6 +1,7 @@
 """One-time Tokyo cutover. Default: validate offline. Creates exactly one schedule per approval."""
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+from copy import deepcopy
 from datetime import datetime, timedelta, timezone
 import json
 from pathlib import Path
@@ -92,12 +93,46 @@ def inspect_schedules(query, project, role):
             require(region == REGION and rows[0]["name"] != definition(project, role)["name"],
                     "extra-or-existing-schedule")
             check_schedule(project, other, rows[0])
+            return other
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(inspect, regions))
+        return {r for r in pool.map(inspect, regions) if r}
 
 
-def validate_roles(query, config, specs, role):
+def verify_active_bindings(key, unit, target):
+    # The activation command only changes the two thread switches, scale,
+    # CPU allocation and (optionally) the worker's bounded concurrency.
+    actual, = unit["containers"]
+    desired, = deepcopy(target["containers"])
+    for item in desired["env"]:
+        if item["name"] in P["ACTIVE"]:
+            item["value"] = P["ACTIVE"][item["name"]]
+    if key == "worker":
+        for item in actual["env"]:
+            if item["name"] == "EMLIS_INITIAL_CONCURRENCY":
+                require(item.get("value") in {str(i) for i in range(2,9)}, "worker-bridge-limit")
+                desired["env"].append({"name": item["name"], "value": item["value"]})
+                break
+
+    def names(rows):
+        return sorted(rows, key=lambda entry: entry["name"])
+
+    def volumes(spec):
+        # The server may supply the default file permissions explicitly.
+        rows = deepcopy(spec.get("volumes", []))
+        for row in rows:
+            secret = row["secret"]
+            item, = secret["items"]
+            require(secret.pop("defaultMode", 0) in (0, 0o444)
+                    and item.pop("mode", 0) in (0, 0o444), key + "-file-mode")
+        return names(rows)
+
+    require(names(actual["env"]) == names(desired["env"])
+            and names(actual.get("volumeMounts", [])) == names(desired.get("volumeMounts", []))
+            and volumes(unit) == volumes(target), key + "-settings")
+
+
+def validate_roles(query, config, specs, role, scheduled, *, granted=False):
     project, number = config["project"], config["number"]
     prefix = P["RUN"] + f"projects/{project}/locations/{REGION}/"
     callers = {r: "serviceAccount:" + account(project, r) for r in JOBS}
@@ -128,20 +163,30 @@ def validate_roles(query, config, specs, role):
         if key == role:
             P["check_state"](key, specs[key], doc)
         elif key == "worker":
-            flags = {x["name"]: x.get("value") for x in container["env"]}
-            require(all(flags.get(k) == v for k, v in P["ACTIVE"].items()), "worker-not-enabled")
+            verify_active_bindings(key, unit, target)
             require(doc["scaling"]["manualInstanceCount"] == 1 and
                     doc["scaling"].get("scalingMode", "MANUAL") == "MANUAL", "worker-not-running")
         elif key == "api":
-            flags = {x["name"]: x.get("value") for x in container["env"]}
-            require(all(flags.get(k) == v for k, v in dict(P["CLOSED"], COCOLON_EMLIS_THREAD_MODE="active",
-                    COCOLON_EMLIS_THREAD_RELEASE_APPROVED="true").items())
-                    and not container["resources"].get("cpuIdle"), "api-not-ready")
+            verify_active_bindings(key, unit, target)
+            require(not container["resources"].get("cpuIdle"), "api-not-ready")
         else:
-            require(unit["maxRetries"] == 0, "sibling-retries")
+            # A previously scheduled job may already have run. Check the
+            # actual template against the first-deployment plan in either case.
+            sibling = deepcopy(doc)
+            if key in scheduled:
+                sibling.pop("executionCount", None)
+                sibling.pop("latestCreatedExecution", None)
+            P["check_state"](key, specs[key], sibling)
         policy = query(url + ":getIamPolicy?options.requestedPolicyVersion=3")
         if key in JOBS:
             P["private"](policy)
+            if key in scheduled or (key == role and granted):
+                trigger = {"role": INVOKER, "members": [callers[key]]}
+                deploy = {"role": f"projects/{project}/roles/EmlisReleaseJob",
+                          "members": [f"serviceAccount:emlis-deployer@{project}.iam.gserviceaccount.com"]}
+                bindings = policy.get("bindings", [])
+                require(len(bindings) == 2 and trigger in bindings and deploy in bindings,
+                        "existing-schedule-permissions")
         for binding in policy.get("bindings", []):
             for caller, member in callers.items():
                 if member in binding["members"]:
@@ -183,12 +228,12 @@ def activate(config, images, role, ack, query, clock=now):
     specs = P["plan"](config, images)
     project = config["project"]
     window(config, images, role, ack, clock())
-    inspect_schedules(query, project, role)
-    validate_roles(query, config, specs, role)
+    scheduled = inspect_schedules(query, project, role)
+    validate_roles(query, config, specs, role, scheduled)
     window(config, images, role, ack, clock())
     grant(query, project, role)
-    inspect_schedules(query, project, role)
-    validate_roles(query, config, specs, role)
+    require(inspect_schedules(query, project, role) == scheduled, "schedule-changed")
+    validate_roles(query, config, specs, role, scheduled, granted=True)
     first = window(config, images, role, ack, clock())
     # Never call :run, resume an existing job, or retry an ambiguous create.
     collection = SCHED + project + "/locations/" + REGION + "/jobs"

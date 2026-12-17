@@ -39,7 +39,7 @@ class Fake:
         self.ambiguous = False
         self.foreign = False
         self.wide = False
-        for role, spec in P["plan"](REFS, IMAGES).items():
+        for role, spec in P["plan"](deepcopy(REFS), IMAGES).items():
             name = f'projects/{ID}/locations/asia-northeast1/{P["KINDS"][role]}/emlis-{role}'
             doc = dict(spec, name=name, generation="1", observedGeneration="1",
                        terminalCondition={"state": "CONDITION_SUCCEEDED"})
@@ -190,6 +190,72 @@ class Schedules(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 self.activate("push")
             self.assertFalse(self.cloud.writes)
+
+    def test_revoked_during_handoff_never_schedules(self):
+        original = self.cloud.query
+        def revoke(url, *args, **kwargs):
+            if "/locations?pageSize=100" in url and self.cloud.writes:
+                for policy in self.cloud.policies.values():
+                    policy["bindings"] = policy["bindings"][:1]
+            return original(url, *args, **kwargs)
+        self.cloud.query = revoke
+        with self.assertRaisesRegex(SystemExit, "existing-schedule-permissions"):
+            self.activate("push")
+        self.assertFalse(self.cloud.schedules)
+
+    def test_incomplete_first_schedule_cannot_be_ignored(self):
+        for fault in ("grant", "identity", "version", "retry", "parallel"):
+            with self.subTest(fault=fault):
+                self.cloud = Fake()
+                self.activate("push")
+                doc = self.cloud.role("push")
+                url = P["RUN"] + doc["name"]
+                unit = doc["template"]["template"]
+                if fault == "grant":
+                    self.cloud.policies[url]["bindings"].pop()
+                elif fault == "identity":
+                    self.cloud.policies[url]["bindings"][-1]["members"].append("serviceAccount:unrelated")
+                elif fault == "version":
+                    first = next(x for x in unit["containers"][0]["env"] if "valueSource" in x)
+                    first["valueSource"]["secretKeyRef"]["version"] = "latest"
+                elif fault == "retry":
+                    unit["maxRetries"] = 1
+                else:
+                    doc["template"]["taskCount"] = 2
+                doc["executionCount"] = 1  # Previous scheduled executions are expected.
+                before = list(self.cloud.writes)
+                with self.assertRaises(SystemExit):
+                    self.activate("daily")
+                self.assertEqual(before, self.cloud.writes)
+
+    def test_unchanged_sibling_can_have_finished(self):
+        self.activate("daily")
+        self.cloud.role("daily").update(executionCount=1, latestCreatedExecution={"name":"prior"})
+        self.activate("push")
+        self.assertEqual(len(self.cloud.schedules),2)
+
+    def test_setting_or_capacity_drift_before_cutover(self):
+        for key in ("api", "worker", "daily"):
+            with self.subTest(key=key):
+                self.cloud = Fake()
+                unit = self.cloud.role(key)["template"]
+                if key == "daily":
+                    unit = unit["template"]
+                first = next(x for x in unit["containers"][0]["env"] if "valueSource" in x)
+                first["valueSource"]["secretKeyRef"]["version"] = "2"
+                with self.assertRaises(SystemExit):
+                    self.activate("push")
+                self.assertFalse(self.cloud.writes)
+        for value in ("8", "20", "0", "9", "one"):
+            self.cloud = Fake()
+            env = self.cloud.role("worker")["template"]["containers"][0]["env"]
+            env.append({"name": "EMLIS_INITIAL_CONCURRENCY", "value": value})
+            if value == "8":
+                self.activate("push")
+            else:
+                with self.assertRaises(SystemExit):
+                    self.activate("push")
+                self.assertFalse(self.cloud.writes)
 
     def test_detects_incorrect_first_time_or_target(self):
         self.activate("push")
