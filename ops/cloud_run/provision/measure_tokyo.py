@@ -135,6 +135,7 @@ def closed(q, config):
     project, number = config["project"], config["number"]
     pins = json.loads((HERE / "private_images.json").read_bytes(), object_pairs_hook=P["unique"])
     require(pins["api"] == I["API_DIGEST"], "api-version")
+    require(pins["worker"] == I["WORKER_DIGEST"], "worker-version")
     specs = G["FIRST"]["OFFLINE"]["plan"](project, number, pins)
     for role, expected in specs.items():
         P["check_state"](role, expected, q(A["endpoint"](config, role)))
@@ -268,6 +269,11 @@ def summary(report):
         fields = [seconds("visible", k) for k in ("min","p50","p95","max")]
         fields += [str(within), str(peak)] + [seconds(g, "p95") for g in ("save","queue","provider","reply")]
         parts.append(str(n) + "=" + "/".join(fields))
+    if any("eligible" in row for row in report["rows"]):
+        flags = [integer(row.get("eligible"), n) for n, row in zip(SIZES, report["rows"])]
+        require(flags[0] == 0 and min(flags[1:]) > 0, "worker-signals")
+        require(all(row["peak"] <= 8 for row in report["rows"]), "concurrency")
+        parts.append("flags=" + "/".join(map(str, flags)))
     return "Emlis-9B-READY " + " ".join(parts)
 
 
@@ -354,7 +360,7 @@ def perform(config, q, stamp, *, registered_only=False, fresh=None):
     try:
         closed(q, config)
         require(sys.stdin.isatty(), "private-terminal")
-        print("東京で架空の1・10・100人の保存とAIの返答を試します。最大8件が重なり利用料がかかり得ます。")
+        print("東京で現在の受付と更新後のワーカーを使い、架空の1・10・100人の保存と返答を試します。最大8件が重なり利用料がかかり得ます。")
         print("本番DB・通知・決済は使いません。試験ジョブと保管先は終了時に削除します。")
         if registered_only:
             print("東京の登録済み3設定だけを使います。Renderには接続しません。")

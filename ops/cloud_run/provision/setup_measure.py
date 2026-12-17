@@ -20,17 +20,18 @@ FILES = {
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/from_render.py": "3b73b98a2ec07b1eef199313958cf390920d68344be1042f85dbbc78e43db683",
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",
-    "provision/measure_tokyo.py": "f269f0ab84b39053caf7949f366aaa24cd6e9c1404a3c8ddca3dbb8ba6ebc43a",
+    "provision/measure_tokyo.py": "1de25027842862a16c1da1f559412b78a3ab5273e1ba826c6ead9d3a4a2e0d51",
     "provision/private_images.json": "7fea76d4ecb241b75ac3678f958bf999e36b7ac3972e40d5ecdb61df84bd09ee",
-    "live/measure/entry.py": "c6f6a3a56e671a6262580248b69bac57f4c1529ca2214225f06a8ccb98efde31",
-    "live/measure/trial.py": "a61ceebd5079f6036742374b45303f7648128abee01d549f233bb78a3e606fe3",
+    "live/measure/entry.py": "b7f9a67e0b126a44e97ea937451a0ee10ec5eb46479d0dadc49cbe20436dfcc3",
+    "live/measure/trial.py": "c7eff6dcd07d8a7aa2f17c10b1bbccb7a92098a354157609cb5f182f7509f18e",
     "live/measure/database.py": "bd8872a4225f905aae7ef99eae257d4453d282da6aa67eb975eb00c99fe4f64a",
-    "live/measure/images.py": "08091764c7c0245e15457e617f088cba13b8db380802d492f5a52c53b06dc028",
+    "live/measure/images.py": "e3b079d9426996ab15ed339ff582c7ff7d3e7800d1a8587e21b43ef97024f89f",
     "live/measure/schema.json": "9a2f35933aa1054b4adbb5d0716914230debe5ab556fc0d2a11a5e4b470c76d9",
-    "live/measure/Dockerfile": "8a1f21c353bc13eea2d4796a8cb6a15daebcc39a99bdd47f4aa43997a89ab718",
+    "live/measure/Dockerfile": "a5dbf2bee88c2432925b27ea5957d36b6b0532c6357701875a75ac3f966b7489",
     "provision/measure_login.py": "2b3959b218d4190679fd7b1c21e82d947e5cbfe41c11c0c0f397b008341bb9bf",
     "provision/finish_upload.py": "8cb5a8287fdfd153cc858e10120cc7ad8077cab2a47970c8df51ef41f64c5750",
-    "live/measure/monolithic.py": "16f032fa4d18639687667bf7b1388ac4d42383be30ea2342f50bfbcf27eaeb23"
+    "live/measure/monolithic.py": "16f032fa4d18639687667bf7b1388ac4d42383be30ea2342f50bfbcf27eaeb23",
+    "live/measure/split.py": "3a539fe04933d676c2a86bcf912d557b5f95e56265b35a9f2baf1ba7eb61be77"
 }
 
 def main():

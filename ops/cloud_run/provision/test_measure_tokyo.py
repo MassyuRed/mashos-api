@@ -37,6 +37,17 @@ class Trial(unittest.TestCase):
         self.response = report()
         self.drift = self.failure = self.lost = False
 
+    def test_updated_worker_has_bounded_flags_with_legacy_report_recovery(self):
+        self.assertNotIn("flags=", m["summary"](self.response))
+        for row in self.response["rows"]:
+            row["peak"] = min(row["users"], 8)
+            row["eligible"] = row["users"] - 1
+        self.assertTrue(m["summary"](self.response).endswith("flags=0/9/99"))
+        for index, key, value in ((0, "eligible", 1), (1, "eligible", 0), (2, "eligible", 101),
+                                  (2, "eligible", False), (1, "peak", 9)):
+            with patch.dict(self.response["rows"][index], {key:value}):
+                self.assertRaises(SystemExit, m["summary"], self.response)
+
     def cloud(self, url, body=None, method=None):
         if url == m["location"](C) + "?jobId=" + NAME:
             self.assertEqual(method, "POST")

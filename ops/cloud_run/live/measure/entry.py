@@ -46,6 +46,10 @@ def sanitize(rows, sizes):
         if not (1 <= row["peak"] <= LIMIT and all(row[f] == n for f in FIELDS[:5])):
             raise ValueError()
         data = {f:row[f] for f in FIELDS}
+        eligible = row.get("eligible")
+        if type(eligible) is not int or not ((n == 1 and eligible == 0) or (n > 1 and 0 < eligible <= n)):
+            raise ValueError()
+        data["eligible"] = eligible
         for group in DURATIONS:
             data[group] = {}
             for key in ("min","p50","p95","max"):
@@ -148,7 +152,7 @@ class Generate:
             self.abort("payload")
         self.calls += 1
         if not self.live:
-            await asyncio.sleep(.03)
+            await asyncio.sleep(.20)
             data = {"model":MODEL,"choices":[{"finish_reason":"stop",
                     "message":{"role":"assistant","content":FIXTURE}}]}
         else:
@@ -200,7 +204,8 @@ async def measure(live, package, settings):
         provider = Generate(live,client,settings)
         stage = "trial"
         try:
-            rows = await asyncio.wait_for(run(provider,package=package,sizes=sizes,limit=LIMIT,on_progress=record),
+            rows = await asyncio.wait_for(run(provider, package=package, worker_package=Path("/worker"),
+                                              sizes=sizes, limit=LIMIT, on_progress=record),
                                           timeout=TOTAL_SECONDS)
             stage = "counts"
             if (provider.calls != sum(sizes) or provider.received != provider.calls or provider.error

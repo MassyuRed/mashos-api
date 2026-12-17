@@ -1,6 +1,8 @@
-# Five-file context. CI uses the local candidate, Cloud Shell uses its registry digest.
+# CI builds both releases locally. Cloud Shell uses each role's pinned registry digest.
 ARG API_IMAGE
+ARG WORKER_IMAGE
 FROM ${API_IMAGE} AS api
+FROM ${WORKER_IMAGE} AS worker
 FROM postgres:17.12-bookworm
 ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PYTHON_DOTENV_DISABLED=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 EMLIS_TEST_PG_BIN=/usr/lib/postgresql/17/bin
@@ -16,13 +18,16 @@ RUN ldconfig && printf '%s\n' \
     && python -m pip install --no-cache-dir --only-binary=:all: --no-deps --require-hashes -r /tmp/measure.txt \
     && rm /tmp/measure.txt && python -m pip check
 COPY --from=api /app/ /app/
+COPY --from=worker /app/ /worker/
 WORKDIR /trial
-COPY trial.py database.py schema.json entry.py /trial/ops/cloud_run/live/measure/
+COPY trial.py split.py database.py schema.json entry.py /trial/ops/cloud_run/live/measure/
 RUN chmod -R a+rX,a-w /trial
 ENV HOME=/tmp
 USER postgres
+# Both processes share the API's Python installation. Reject worker pin drift.
 RUN test "$(id -u)" != 0 && test -x "$EMLIS_TEST_PG_BIN/initdb" \
-    && test -z "$(find /trial /app -writable -print -quit)" \
+    && test -z "$(find /trial /app /worker -writable -print -quit)" \
+    && python -B -c 'from pathlib import Path; pins = lambda root: set(Path(root, "constraints.txt").read_text().splitlines()); assert pins("/worker") <= pins("/app")' \
     && python -B -c 'import fastapi, httpx, psycopg, sqlite3; assert psycopg.pq.__impl__ == "binary"'
 ENTRYPOINT ["python", "-B", "-m", "ops.cloud_run.live.measure.entry"]
 CMD []

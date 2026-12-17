@@ -55,12 +55,14 @@ class ImageTests(unittest.TestCase):
             else:
                 self.assertEqual(json.loads((self.config / "config.json").read_text()),
                                  {"credHelpers": {images.HOST: "gcloud"}})
-            if cmd[1] == "build":
+            if cmd[1] in ("build", "buildx"):
                 context = Path(cmd[-1])
                 self.assertEqual({f.name for f in context.iterdir()}, set(images.FILES))
-                self.assertIn(f"API_IMAGE={images.HOST}/{PROJECT}/emlis-production/emlis-api@"
-                              + images.API_DIGEST, cmd)
-            elif cmd[1] == "run":
+                registry = f"{images.HOST}/{PROJECT}/emlis-production"
+                self.assertCountEqual([cmd[i+1] for i, arg in enumerate(cmd) if arg == "--build-arg"],
+                                      [f"API_IMAGE={registry}/emlis-api@{images.API_DIGEST}",
+                                       f"WORKER_IMAGE={registry}/emlis-worker@{images.WORKER_DIGEST}"])
+            if cmd[1] == "run":
                 self.assertIn("--network=none", cmd)
                 self.assertIn("--read-only", cmd)
                 self.assertNotIn("--live", cmd)
@@ -78,7 +80,7 @@ class ImageTests(unittest.TestCase):
                     return CompletedProcess(cmd,1,b"",b"403 denied sensitive text")
                 Path(cmd[cmd.index("--metadata-file")+1]).write_text(
                     json.dumps({"containerimage.digest":PIN.split("@")[1]}))
-            else:
+            elif cmd[1] != "build":
                 self.assertTrue(cmd[1] == "pull" or cmd[1:3] == ["image", "rm"])
             self.assertTrue(IMAGE+":once" in cmd or PIN in cmd)
             if cmd[1] == self.fail:
@@ -113,7 +115,14 @@ class ImageTests(unittest.TestCase):
 
     def test_source_digest(self):
         pin = Path(__file__).resolve().parents[2] / "provision/private_images.json"
-        self.assertEqual(images.API_DIGEST, json.loads(pin.read_text())["api"])
+        current = json.loads(pin.read_text())
+        self.assertEqual(images.API_DIGEST, current["api"])
+        self.assertEqual(images.WORKER_DIGEST, current["worker"])
+
+    def test_missing_split_module_stops_before_registry_access(self):
+        (self.root / "split.py").unlink()
+        self.assertRaisesRegex(RuntimeError, "measure-build-context", self.build)
+        self.run_mock.assert_not_called()
 
     def test_build_and_cleanup(self):
         self.assertEqual(self.build(), PIN)

@@ -181,15 +181,17 @@ class FailureReports(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertNotIn("private", str(report))
 
-    def test_success_format_unchanged(self):
+    def test_two_pinned_packages_and_eligibility_counts(self):
         async def succeed(provider, *, on_progress, sizes, limit, **kwargs):
             self.assertEqual(limit, 8)
+            self.assertEqual(kwargs["worker_package"], Path("/worker"))
             provider.calls = provider.received = sum(sizes)
             rows = []
             for n in sizes:
                 on_progress(progress(n))
                 row = {key: n for key in entry.FIELDS}
                 row["peak"] = min(n, limit)
+                row["eligible"] = n if n > 1 else 0
                 row.update({key: dict(min=0, p50=20, p95=21, max=25) for key in entry.DURATIONS})
                 rows.append(row)
             return rows
@@ -199,3 +201,7 @@ class FailureReports(unittest.TestCase):
             limits.assert_called_once_with(max_connections=8, max_keepalive_connections=8)
         self.assertEqual(set(result), {"ok", "rows"})
         self.assertTrue(result["ok"])
+        self.assertEqual([r["eligible"] for r in result["rows"]], [0,10,100])
+        for n, bad in ((1, 1), (10, False), (10, 0), (100, 101), (1, None)):
+            row = dict(result["rows"][entry.SIZES.index(n)], eligible=bad)
+            self.assertRaises(ValueError, entry.sanitize, [row], (n,))

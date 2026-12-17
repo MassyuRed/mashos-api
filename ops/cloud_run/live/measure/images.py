@@ -11,10 +11,11 @@ from tempfile import TemporaryDirectory
 
 
 HERE = Path(__file__).resolve().parent
-FILES = ("Dockerfile", "trial.py", "database.py", "entry.py", "schema.json")
+FILES = ("Dockerfile", "trial.py", "split.py", "database.py", "entry.py", "schema.json")
 REGION = "asia-northeast1"
 HOST = REGION + "-docker.pkg.dev"
 API_DIGEST = "sha256:8a1c80ef9bad00eb86fd7ab99808a648b945365afb9568a4f00bc361057c0f81"
+WORKER_DIGEST = "sha256:51f14430b6d46920af95d283e4fa18ccf83e5a4be5f10843861732639927d9a3"
 MARK = "Emlis disposable synthetic reply trial"
 
 
@@ -134,6 +135,15 @@ def _serial(project,image):
     return module["publish"](project,image,token)
 
 
+def _worker_base(project):
+    return f"{HOST}/{project}/emlis-production/emlis-worker@{WORKER_DIGEST}"
+
+
+def _build_args(project, base):
+    return ["--build-arg", "API_IMAGE=" + base,
+            "--build-arg", "WORKER_IMAGE=" + _worker_base(project)]
+
+
 def _upload(project, image, base, context, *, serial_first=False):
     # Never replace the operator's Docker config. Pass a short-lived token
     # through an anonymous subprocess pipe, then a private memory-backed file.
@@ -197,7 +207,7 @@ def _upload(project, image, base, context, *, serial_first=False):
         try:
             _run("publish",["docker","buildx","build","--push","--platform=linux/amd64",
                  "--sbom=false","--provenance=false","--metadata-file",str(meta),
-                 "--build-arg","API_IMAGE="+base,"-t",tag,str(context)],config,750)
+                 *_build_args(project, base),"-t",tag,str(context)],config,750)
         except RuntimeError as failure:
             raise RuntimeError("measure-"+primary+"-"+str(failure).removeprefix("measure-")) from None
         try:
@@ -235,7 +245,7 @@ def build(project, stamp, digest, *, before_upload, serial_first=False):
         (config / "config.json").write_text(json.dumps({"credHelpers": {HOST: "gcloud"}}))
         if _owned(project, stamp):
             raise RuntimeError("measure-repository-exists")
-        args = ["--build-arg","API_IMAGE=" + base, "-t", tag, str(context)]
+        args = [*_build_args(project, base), "-t", tag, str(context)]
         common = ["docker", "build", "--platform=linux/amd64"]
         try:
             _run("build", [*common, "--provenance=false", "--sbom=false", *args], config, 900)

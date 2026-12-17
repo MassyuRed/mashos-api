@@ -5,7 +5,7 @@ HTTP I/O. It must return OpenAI-compatible JSON, without retries or logging.
 Neither credentials nor client identities are passed to the generator.
 """
 import asyncio
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from hashlib import sha256
 import json
@@ -34,9 +34,9 @@ def require(ok, step):
         raise RuntimeError(step)
 
 
-def check_package(package):
+def check_package(package, *, role="api", revision=CANDIDATE):
     doc = json.loads((package / "manifest.json").read_text(encoding="utf-8"))
-    require(doc["commit"] == CANDIDATE and doc["role"] == "api" and not doc["candidate_patches"], "candidate")
+    require(doc["commit"] == revision and doc["role"] == role and not doc["candidate_patches"], "candidate")
     for filename, digest in doc["sha256"].items():
         require(sha256((package / filename).read_bytes()).hexdigest() == digest, "image-checksum")
 
@@ -261,7 +261,15 @@ async def _exercise(admin, client, worker, owner, identities, generate, n, limit
                 within_20s=sum(t - start <= 20 for t in visible.values()))
 
 
-async def run(generate, *, package, sizes=(1, 10, 100), limit=8, on_progress=None):
+@asynccontextmanager
+async def local_client(package, rpc):
+    with application(package, rpc) as (app, worker, owner, identities):
+        async with httpx.AsyncClient(base_url="https://api.invalid", trust_env=False,
+                                     transport=httpx.ASGITransport(app=app)) as client:
+            yield client, worker, owner, identities
+
+
+async def run(generate, *, package, worker_package=None, sizes=(1, 10, 100), limit=8, on_progress=None):
     from .database import database
 
     sizes = tuple(sizes)
@@ -279,11 +287,26 @@ async def run(generate, *, package, sizes=(1, 10, 100), limit=8, on_progress=Non
                EMLIS_OBSERVATION_MODEL=MODEL, EMLIS_OBSERVATION_MODEL_API_KEY="trial")
     with patch.dict(os.environ, env, clear=True):
         async with database(binaries, loopback, SCHEMA) as (admin, rpc):
-            with application(package, rpc) as (app, worker, owner, identities):
-                async with httpx.AsyncClient(base_url="https://api.invalid", trust_env=False,
-                                             transport=httpx.ASGITransport(app=app)) as client:
-                    result = []
-                    for n in sizes:
-                        result.append(await wave(admin, client, worker, owner, identities, generate, n, limit,
-                                                 on_progress=on_progress))
-                    return result
+            if worker_package is None:
+                endpoints = local_client(package, rpc)
+            else:
+                from .split import client_pair
+                endpoints = client_pair(package, Path(worker_package).resolve(strict=True), rpc)
+            async with endpoints as (client, worker, owner, identities):
+                result = []
+                for n in sizes:
+                    flagged = 0
+
+                    async def tracked(packet):
+                        nonlocal flagged
+                        if packet.get("emlis_batch_eligible") is True:
+                            flagged += 1
+                        return await generate(packet)
+
+                    row = await wave(admin, client, worker, owner, identities, tracked, n, limit,
+                                     on_progress=on_progress)
+                    if worker_package is not None:
+                        require((n == 1 and flagged == 0) or (n > 1 and 0 < flagged <= n), "worker-signals")
+                        row["eligible"] = flagged
+                    result.append(row)
+                return result
