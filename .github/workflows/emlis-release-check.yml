@@ -1,0 +1,37 @@
+name: Emlis four production entrypoints (offline)
+'on':
+  push:
+    branches: ['agent/emlis-cloud-run-prep-20261216']
+    paths: ['.github/workflows/emlis-release-check.yml', 'ops/cloud_run/release/**']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository_id == '1110966051' && github.actor_id == '175191163'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {role: api, rev: 840c25594baa0281d8619dcec27465ed8da77ebd}
+          - {role: worker, rev: 840c25594baa0281d8619dcec27465ed8da77ebd}
+          - {role: push, rev: 72f867ef110c7b33831cad55d68bc58db9182521}
+          - {role: daily, rev: 599b153762a0c4627f7393b31858b137b9cae798}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build real commands but verify only with no network or secrets
+        env:
+          ROLE: ${{ matrix.role }}
+          SOURCE: ${{ matrix.rev }}
+        run: |
+          set -euo pipefail
+          python3 -IB -m unittest discover -s ops/cloud_run/release -p 'test_*.py'
+          git fetch --no-tags --depth=1 origin "$SOURCE"
+          python3 -IB ops/cloud_run/release/build.py "$ROLE" "$SOURCE" "$RUNNER_TEMP/ctx"
+          docker build --quiet --tag emlis-offline "$RUNNER_TEMP/ctx"
+          docker run --rm --network=none --cap-drop=ALL --read-only --tmpfs /tmp --entrypoint python emlis-offline -B verify.py
+          docker run --rm --network=none --cap-drop=ALL --read-only --tmpfs /tmp emlis-offline && exit 1 || rc=$?
+          test "$rc" = 78
