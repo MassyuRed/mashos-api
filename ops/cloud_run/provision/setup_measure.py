@@ -16,7 +16,7 @@ FILES = {
     "provision/import_secrets.py": "baede12a9ac27d33b16bfe0205c82151b8ddbcfdf156b40b67f580980d4953c7",
     "deploy/rollout.py": "c709cbe067b33f8c68b2ed813b0babe9232a965dfdfc8f932804044d5453e742",
     "provision/schedules.py": "02903abf949a3c51be09f9829722520cdf4584cd99faa0ef8e9ad0ece1c0b6cd",
-    "provision/activate.py": "7bb307225c822ededfc692820f6b77f851de2dba77ed2a9be2893eb42792a508",
+    "provision/activate.py": "8715fadc8c516b3459dd6d389fe26b53a13807fb6a836c1dc0760c9c8d4a5150",
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/from_render.py": "3b73b98a2ec07b1eef199313958cf390920d68344be1042f85dbbc78e43db683",
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",

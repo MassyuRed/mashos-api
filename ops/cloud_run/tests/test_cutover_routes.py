@@ -55,3 +55,28 @@ def test_actual_web_origins(api):
 
 
 PREVIEW = os.environ.get("EMLIS_PREVIEW_TEST_ORIGIN","https://emlis-web-git-qa.vercel.app")
+
+
+def test_owner_probe_on_actual_tokyo_release(api):
+    """Exercise the precise checks used on first opening against the pinned FastAPI app."""
+    from pathlib import Path
+    import runpy
+    guard = runpy.run_path(str(Path(__file__).resolve().parents[1] / "provision/api_access.py"))
+
+    async def run():
+        async with api.client as client:
+            loop = asyncio.get_running_loop()
+            visited = []
+
+            def fetch(url, method, headers):
+                assert method in ("GET", "OPTIONS")
+                assert not any(k.lower() in ("authorization", "cookie") for k in headers)
+                coro = client.request(method, url, headers=headers, follow_redirects=False)
+                result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=10)
+                visited.append((method, result.status_code))
+                return result.status_code, result.headers, result.content
+
+            await asyncio.to_thread(guard["probe"], "https://api.invalid", ["https://web.invalid"], fetch)
+            assert visited == ([("GET", 200)] * 2 + [("GET", 401)] * 6 + [("GET", 410)] * 3
+                               + [("OPTIONS", 200), ("OPTIONS", 403)])
+    asyncio.run(run())

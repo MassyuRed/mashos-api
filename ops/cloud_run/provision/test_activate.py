@@ -23,6 +23,8 @@ class Cloud(T["Cloud"]):
         self.patches = []
         self.untrusted = False
         self.fail = False
+        self.executions = {}
+        self.trigger = False
         for role, doc in self.docs.items():
             doc.update(name=A["endpoint"](CONFIG, role).removeprefix(P["RUN"]), uid=role, etag="a",
                        terminalCondition={"state": "CONDITION_SUCCEEDED"}, generation="1",
@@ -37,8 +39,18 @@ class Cloud(T["Cloud"]):
         if not url.startswith(P["RUN"]):
             return super().query(url, body)
         role = url.rsplit("/emlis-", 1)[1].split("?")[0].split(":")[0]
+        if "/executions?" in url:
+            assert body is None and method is None and "fields=" in url and "template" not in url
+            role = role.split("/")[0]
+            rows = self.executions[role]
+            if "pageToken=" in url:
+                assert url.endswith("pageToken=opaque%2B%2F")
+                return {"executions": rows[1:]}
+            return {"executions": rows[:1], "nextPageToken": "opaque+/"} if len(rows)>1 else {"executions": rows}
         doc = self.docs[role]
         if ":getIamPolicy" in url:
+            if self.trigger and role == "daily":
+                return {"bindings": [{"role":"roles/run.invoker","members":["trigger"]}]}
             who = "allUsers" if self.untrusted else f"serviceAccount:emlis-deployer@{ID}.iam.gserviceaccount.com"
             return {"bindings": [{"role": f'projects/{ID}/roles/EmlisRelease{A["ROLES"][role]}',
                                   "members": [who]}]}
@@ -105,6 +117,78 @@ class Activation(unittest.TestCase):
         self.assertEqual(len(self.cloud.patches), 4)
         self.assertTrue(all(set(body) <= {"template", "name", "etag", "scaling"}
                             for _, body in self.cloud.patches))
+
+    def history(self, role):
+        doc = self.cloud.docs[role]
+        rows = []
+        for i in (1, 2):
+            rows.append(dict(name=doc["name"] + f"/executions/emlis-{role}-run{i}",
+                             createTime=f"2026-12-17T00:0{i}:00Z",
+                             completionTime=f"2026-12-17T00:0{i}:03.123456Z",
+                             taskCount=1, succeededCount=1,
+                             conditions=[{"type":"Completed","state":"CONDITION_SUCCEEDED"}]))
+        self.cloud.executions[role] = rows
+        ref = {key: rows[-1][key] for key in ("name", "createTime", "completionTime")}
+        ref.update(name=ref["name"].replace(ID, CONFIG["number"]), completionStatus="EXECUTION_SUCCEEDED")
+        doc.update(executionCount=len(rows), latestCreatedExecution=ref)
+        return doc, ref, rows
+
+    def test_close_only_after_successful_history(self):
+        for action in ("enable-worker", "enable-api"):
+            self.step(action, self.signed(action))
+        jobs = [self.history(role)[0] for role in ("push", "daily")]
+        ref = jobs[0]["latestCreatedExecution"]
+        ref["name"] = ref["name"].split("/")[-1]
+        before = deepcopy(jobs)
+        for action in ("close-api", "close-worker"):
+            self.step(action, self.signed(action))
+        self.assertEqual(jobs, before)
+        with self.assertRaisesRegex(SystemExit, "daily-disabled"):
+            self.step("enable-worker")
+        self.cloud = Cloud()
+        self.step("enable-worker", self.signed("enable-worker"))
+        self.history("push")
+        with self.assertRaisesRegex(SystemExit, "push-disabled"):
+            self.step("enable-api")
+
+    def test_close_rejects_unsettled_history_and_other_drift(self):
+        self.step("enable-worker", self.signed("enable-worker"))
+        doc, ref, rows = self.history("daily")
+        from unittest.mock import patch
+        for obj, edits in (
+                (ref, [{"completionStatus":status} for status in ("EXECUTION_RUNNING", "EXECUTION_PENDING",
+                       "EXECUTION_FAILED", "EXECUTION_CANCELLED", "COMPLETION_STATUS_UNSPECIFIED", "", "unknown")]
+                       + [{"name":ref["name"].replace("daily", "push")}, {"name":"other"},
+                          {"completionTime":""}, {"createTime":""}, {"deleteTime":"deleted"}]),
+                (doc, [{"executionCount":x} for x in (True, -1, 0, 1, 3)] +
+                      [{"latestCreatedExecution":None}, {"reconciling":True}]),
+                (rows[0], [{k:1} for k in ("runningCount","failedCount","cancelledCount","retriedCount")] +
+                 [{"name":rows[1]["name"]}, {"name":rows[0]["name"].replace(ID,"other")},
+                  {"conditions":[]}, {"conditions":[{"type":"Completed","state":"CONDITION_PENDING"}]},
+                  {"completionTime":""}, {"reconciling":True}, {"deleteTime":"deleted"}, {"succeededCount":0}]),
+                (doc["template"]["template"], [{"maxRetries":3}])):
+            for edit in edits:
+                with self.subTest(edit=edit), patch.dict(obj, edit):
+                    with self.assertRaises((SystemExit, A["R"]["Stop"])):
+                        self.step("close-worker")
+        self.cloud.jobs = [{"state": "PAUSED"}]
+        with self.assertRaisesRegex(SystemExit,"scheduler"):
+            self.step("close-worker")
+        self.cloud.jobs = []
+        self.cloud.trigger = True
+        with self.assertRaisesRegex(SystemExit,"daily-iam"):
+            self.step("close-worker")
+        self.assertEqual(len(self.cloud.patches), 1)
+
+    def test_new_execution_invalidates_approval_even_if_job_etag_is_unchanged(self):
+        self.step("enable-worker", self.signed("enable-worker"))
+        _, ref, rows = self.history("push")
+        approval = self.signed("close-worker")
+        rows[-1]["name"] += "x"
+        ref["name"] += "x"
+        with self.assertRaisesRegex(SystemExit,"cutover-approval"):
+            self.step("close-worker", approval)
+        self.assertEqual(len(self.cloud.patches), 1)
 
     def test_approval(self):
         action = "enable-worker"

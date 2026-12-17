@@ -2,7 +2,7 @@
 import argparse
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
-from datetime import timedelta
+from datetime import datetime, timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -10,6 +10,7 @@ import re
 import runpy
 import subprocess
 from urllib import request
+from urllib.parse import quote
 
 HERE = Path(__file__).resolve().parent
 S = runpy.run_path(str(HERE / "schedules.py"))
@@ -93,7 +94,69 @@ def verify(role, expected, actual, active, limit=1):
     P["check_state"](role, mode(role, expected, True, limit), view)
 
 
-def inspect(query, config, specs, active, limit=1):
+def settled_job(query, url, config, role, doc):
+    """Only rollback can tolerate a complete, successful execution history."""
+    count = doc.get("executionCount", 0)
+    require(type(count) is int and count >= 0, role + "-execution-count")
+    if not count:
+        require("latestCreatedExecution" not in doc, role + "-execution-count")
+        return doc
+    ref = doc.get("latestCreatedExecution")
+    reason = role + "-execution"
+    require(isinstance(ref, dict) and ref.get("completionStatus") == "EXECUTION_SUCCEEDED"
+            and not ref.get("deleteTime"), reason)
+    parent = url.removeprefix(P["RUN"])
+
+    def execution_id(row):
+        name = row.get("name", "")
+        require(isinstance(name, str), reason)
+        key, _, suffix = name.partition("/executions/")
+        require(key in (parent, parent.replace(config["project"], config["number"], 1))
+                and re.fullmatch("emlis-" + role + "-[a-z0-9-]+", suffix), reason)
+        return suffix
+
+    # The latest reference alone cannot exclude an overlapping earlier run.
+    # Request only execution status fields, never task environment or logs.
+    # A short reference is useful only if a full list row below independently
+    # identifies that exact execution on this project, region and job.
+    short = ref.get("name")
+    latest = short if (isinstance(short, str) and
+                       re.fullmatch("emlis-" + role + "-[a-z0-9-]+", short)) else execution_id(ref)
+    path = (url + "/executions?pageSize=100&fields=nextPageToken,executions("
+            "name,createTime,completionTime,deleteTime,reconciling,taskCount,runningCount,"
+            "succeededCount,failedCount,cancelledCount,retriedCount,conditions(type,state))")
+    seen, page = set(), ""
+    while True:
+        result = query(path + page)
+        rows = result.get("executions")
+        require(isinstance(rows, list) and rows and len(seen) + len(rows) <= count, reason)
+        for row in rows:
+            key = execution_id(row)
+            require(key not in seen and not row.get("deleteTime") and not row.get("reconciling")
+                    and all(type(row.get(k, 0)) is int and row.get(k, 0) == want for k, want in
+                            (("taskCount", 1), ("succeededCount", 1), ("runningCount", 0),
+                             ("failedCount", 0), ("cancelledCount", 0), ("retriedCount", 0)))
+                    and [c.get("state") for c in row.get("conditions", []) if c.get("type") == "Completed"]
+                    == ["CONDITION_SUCCEEDED"], reason)
+            try:
+                start, end = (datetime.fromisoformat(row[k].replace("Z", "+00:00"))
+                              for k in ("createTime", "completionTime"))
+                require(start.tzinfo and end.tzinfo and start <= end, reason)
+            except (AttributeError, KeyError, ValueError):
+                raise SystemExit("Emlis-STOP " + reason) from None
+            if key == latest:
+                require(all(row[k] == ref.get(k) for k in ("createTime", "completionTime")), reason)
+            seen.add(key)
+        token = result.get("nextPageToken")
+        if not token:
+            break
+        require(isinstance(token, str) and len(seen) < count, reason)
+        page = "&pageToken=" + quote(token, safe="")
+    require(len(seen) == count and latest in seen, reason)
+    return {k: v for k, v in doc.items() if k not in ("executionCount", "latestCreatedExecution")}
+
+
+def inspect(query, config, specs, active, limit=1, *, closing=False):
     project, number = config["project"], config["number"]
     root = P["CRM"] + "projects/" + number
     p = query(root)
@@ -109,7 +172,7 @@ def inspect(query, config, specs, active, limit=1):
                 (deployer not in binding["members"] or
                  (binding["role"] == f"projects/{project}/roles/EmlisReleaseOperation"
                   and not binding.get("condition"))), "project-permissions")
-    # This tool is exclusively for the window before scheduler cutover.
+    # Rollback also requires all schedules and trigger grants to be removed.
     locations = S["SCHED"] + project + "/locations"
     listing = query(locations + "?pageSize=100")
     regions = {item["locationId"] for item in listing["locations"]}
@@ -129,16 +192,20 @@ def inspect(query, config, specs, active, limit=1):
         path = url.removeprefix(P["RUN"])
         require(doc["name"] in {path, path.replace(project, number, 1)}
                 and doc.get("uid") and doc.get("etag"), role + "-identity")
-        verify(role, specs[role], doc, role in active, limit)
         acl = query(url + ":getIamPolicy?options.requestedPolicyVersion=3")
         require(acl.get("bindings") == [{"role": f"projects/{project}/roles/EmlisRelease{kind}",
                                        "members": [deployer]}], role + "-iam")
+        view = settled_job(query, url, config, role, doc) if closing and role in S["JOBS"] else doc
+        verify(role, specs[role], view, role in active, limit)
         docs[role] = doc
     return docs
 
 
 def approval(config, images, action, docs, limit=1):
     snapshot = {r: [d["uid"], d["etag"], d["generation"]] for r, d in docs.items()}
+    for role in S["JOBS"]:
+        if docs[role].get("executionCount"):
+            snapshot[role].extend((docs[role]["executionCount"], docs[role]["latestCreatedExecution"]))
     heartbeat = {"worker_heartbeat_verified": False} if action == "enable-api" else {}
     return {**heartbeat, "version": VERSION, "project": config["project"], "number": config["number"],
             "images": images, "action": action, "initial_concurrency": checked_limit(limit),
@@ -153,7 +220,8 @@ def transition(query, config, images, action, ack=None, *, limit=1):
     if action in {"enable-worker", "enable-api"}:
         require(limit <= OPEN_LIMIT,"initial-concurrency-bridge")
     specs = P["plan"](config, images)
-    docs = inspect(query, config, specs, BEFORE[action], limit)
+    closing = action in ("close-api", "close-worker")
+    docs = inspect(query, config, specs, BEFORE[action], limit, closing=closing)
     required = approval(config, images, action, docs, limit)
     if ack is None:
         return required
@@ -177,10 +245,13 @@ def transition(query, config, images, action, ack=None, *, limit=1):
     # One conditional mutation. Never retry or reverse an ambiguous response.
     op = query(endpoint(config, role) + "?updateMask=" + mask, body, "PATCH")
     P["wait"](query, op, config["project"], config["number"])
-    after = inspect(query, config, specs, BEFORE[action] ^ {role}, limit)
+    after = inspect(query, config, specs, BEFORE[action] ^ {role}, limit, closing=closing)
     for key, doc in docs.items():
         require(doc["uid"] == after[key]["uid"] and
                 (doc["etag"] != after[key]["etag"]) == (role == key), "concurrent-change")
+        if key in S["JOBS"]:
+            require(all(doc.get(k) == after[key].get(k) for k in ("executionCount", "latestCreatedExecution")),
+                    "concurrent-change")
     return {"verified": action}
 
 
