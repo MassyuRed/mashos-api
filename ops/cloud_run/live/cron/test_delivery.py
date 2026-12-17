@@ -76,6 +76,7 @@ def test_delivery(sessions, monkeypatch):
         monkeypatch.setattr(cron,"ReportDistributionPushStore",lambda: store)
         prefs = {uid: {"notification_enabled":True}}
         monkeypatch.setattr(cron,"ReportDistributionSettingsStore",lambda: SimpleNamespace(fetch_settings_map_for_users=AsyncMock(return_value=prefs)))
+        original_due = cron.is_bundle_due_for_settings
         monkeypatch.setattr(cron,"is_bundle_due_for_settings",lambda **kw: True)
         monkeypatch.setattr(cron,"_send_fcm_push",send)
         def invoke():
@@ -122,6 +123,32 @@ def test_delivery(sessions, monkeypatch):
         clock(db,"2026-12-17T00:20:00Z")
         send.side_effect=None
         assert invoke()=="error" and send.await_count==2 and permits()==2 and ack.await_count==1
+        # Last check at 09:00 JST. No scan at 09:05, 09:10 or 09:15 while
+        # moving the schedule. Use the shipped local-time predicate, not a stub.
+        monkeypatch.setattr(cron, "is_bundle_due_for_settings", original_due)
+        row.update(distribution_key="2026-12-19", created_at="2026-12-19T00:02:00Z")
+        prefs[uid].update(delivery_time_local="09:05", timezone_name="Asia/Tokyo")
+        def tick(stamp):
+            clock(db,stamp)
+            return asyncio.run(app.run_report_distribution_push_once(
+                body=app.ReportDistributionPushBatchRequest(limit=300, dry_run=False, now_iso=stamp)))
+        send.reset_mock()
+        ack.reset_mock()
+        result = tick("2026-12-19T00:20:00Z")
+        assert result.sent == 1 and not result.errors and send.await_count == ack.await_count == 1
+        assert send.await_args.kwargs["tokens"] == ["unique-device"]
+        # Even stale candidate reads cannot deliver the same bundle twice.
+        tick("2026-12-19T00:25:00Z")
+        assert send.await_count == ack.await_count == 1
+        # New candidate, delivery time still ahead, then the user opts out.
+        row.update(distribution_key="2026-12-20", created_at="2026-12-20T00:02:00Z")
+        prefs[uid]["delivery_time_local"] = "09:35"
+        result = tick("2026-12-20T00:20:00Z")
+        assert result.skipped == 1 and send.await_count == ack.await_count == 1
+        prefs[uid]["notification_enabled"] = False
+        result = tick("2026-12-20T00:35:00Z")
+        assert result.skipped == 1 and send.await_count == 1 and ack.await_count == 2
+        assert ack.await_args.kwargs["payload"]["send_status"] == "suppressed_disabled"
     else:
         admin.execute("update public.profiles set push_enabled=false where id=%s",[uid])
         assert invoke()=="skipped" and send.await_count==1

@@ -35,6 +35,7 @@ def approval(role):
 class Fake:
     def __init__(self):
         self.resources, self.policies, self.schedules, self.identities = {}, {}, {}, {}
+        self.executions = {}
         self.writes = []
         self.ambiguous = False
         self.foreign = False
@@ -44,6 +45,9 @@ class Fake:
             doc = dict(spec, name=name, generation="1", observedGeneration="1",
                        terminalCondition={"state": "CONDITION_SUCCEEDED"})
             if role in ("worker", "api"):
+                doc.update(latestReadyRevision="r1", latestCreatedRevision="r1")
+                doc["trafficStatuses" if role == "api" else "instanceSplitStatuses"] = [
+                    {"percent": 100, "revision": "r1"}]
                 container, = spec["template"]["containers"]
                 for item in container["env"]:
                     if item["name"] == "COCOLON_EMLIS_THREAD_MODE":
@@ -52,6 +56,7 @@ class Fake:
                         item["value"] = "true"
                 if role == "api":
                     container["resources"]["cpuIdle"] = False
+                    doc["template"]["scaling"]["minInstanceCount"] = 1
             if role == "worker":
                 doc["scaling"]["manualInstanceCount"] = 1
             url = P["RUN"] + name
@@ -61,6 +66,18 @@ class Fake:
 
     def role(self, role):
         return next(item for key, item in self.resources.items() if key.endswith("emlis-" + role))
+
+    def history(self, role):
+        doc = self.role(role)
+        rows = [dict(name=doc["name"] + f"/executions/emlis-{role}-run{i}",
+                     createTime=f"2026-12-1{i}T15:00:01Z", completionTime=f"2026-12-1{i}T15:00:04Z",
+                     taskCount=1, succeededCount=1,
+                     conditions=[{"type": "Completed", "state": "CONDITION_SUCCEEDED"}]) for i in (5, 6)]
+        ref = {k: rows[-1][k] for k in ("name", "createTime", "completionTime")}
+        ref["completionStatus"] = "EXECUTION_SUCCEEDED"
+        doc.update(executionCount=2, latestCreatedExecution=ref)
+        self.executions[role] = rows
+        return doc, ref, rows
 
     def query(self, url, data=None, optional=False):
         assert not url.endswith(":run")
@@ -104,6 +121,10 @@ class Fake:
             assert data["policy"]["etag"] == self.policies[dest]["etag"]
             self.policies[dest] = data["policy"]
             return data["policy"]
+        if "/executions?" in url:
+            assert data is None and "fields=" in url and "template" not in url
+            role = url.split("/executions?")[0].rsplit("/emlis-", 1)[1]
+            return {"executions": self.executions[role]}
         return self.resources[url]
 
 
@@ -222,7 +243,7 @@ class Schedules(unittest.TestCase):
                     unit["maxRetries"] = 1
                 else:
                     doc["template"]["taskCount"] = 2
-                doc["executionCount"] = 1  # Previous scheduled executions are expected.
+                self.cloud.history("push")
                 before = list(self.cloud.writes)
                 with self.assertRaises(SystemExit):
                     self.activate("daily")
@@ -230,9 +251,47 @@ class Schedules(unittest.TestCase):
 
     def test_unchanged_sibling_can_have_finished(self):
         self.activate("daily")
-        self.cloud.role("daily").update(executionCount=1, latestCreatedExecution={"name":"prior"})
+        self.cloud.history("daily")
         self.activate("push")
         self.assertEqual(len(self.cloud.schedules),2)
+
+    def test_unsettled_or_incomplete_sibling_blocks_new_trigger(self):
+        self.activate("push")
+        doc, ref, rows = self.cloud.history("push")
+        before = list(self.cloud.writes)
+        for target, edit in ((doc, {"executionCount": 3}), (doc, {"latestCreatedExecution": {"name": "prior"}}),
+                             (ref, {"completionStatus": "EXECUTION_FAILED"}),
+                             (ref, {"completionStatus": "EXECUTION_RUNNING"}),
+                             (ref, {"name": ref["name"].replace("push", "daily")}),
+                             (rows[0], {"failedCount": 1}), (rows[0], {"runningCount": 1}),
+                             (rows[0], {"cancelledCount": 1}), (rows[0], {"retriedCount": 1}),
+                             (rows[1], {"completionTime": "2026-12-16T15:00:09Z"})):
+            with self.subTest(edit=edit), patch.dict(target, edit):
+                with self.assertRaisesRegex(SystemExit, "push-execution"):
+                    self.activate("daily")
+                self.assertEqual(self.cloud.writes, before)
+                self.assertNotIn("daily", self.cloud.schedules)
+
+    def test_revision_and_runtime_must_be_active_before_writes(self):
+        for role, split, statuses in (("api", "traffic", "trafficStatuses"),
+                                      ("worker", "instanceSplits", "instanceSplitStatuses")):
+            for change in ({"latestCreatedRevision": "r2"}, {"latestReadyRevision": None},
+                           {split: [{"type": "PINNED", "percent": 100}]},
+                           {statuses: [{"revision": "r0", "percent": 100}]},
+                           {statuses: [{"revision": "r1", "percent": 99}]}, {statuses: []}):
+                with self.subTest(role=role, change=change), patch.dict(self.cloud.role(role), change):
+                    with self.assertRaisesRegex(SystemExit, role + "-revision"):
+                        self.activate("daily")
+                    self.assertFalse(self.cloud.writes)
+        api = self.cloud.role("api")
+        for target, change in ((api["template"]["scaling"], {"minInstanceCount": 0}),
+                               (api["template"]["scaling"], {"maxInstanceCount": 2}),
+                               (api["scaling"], {"scalingMode": "MANUAL"}),
+                               (api["template"]["containers"][0]["resources"], {"cpuIdle": True})):
+            with self.subTest(change=change), patch.dict(target, change):
+                with self.assertRaisesRegex(SystemExit, "api-not-ready"):
+                    self.activate("push")
+                self.assertFalse(self.cloud.writes)
 
     def test_setting_or_capacity_drift_before_cutover(self):
         for key in ("api", "worker", "daily"):

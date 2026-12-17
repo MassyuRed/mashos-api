@@ -73,6 +73,7 @@ class Access(unittest.TestCase):
         scope = dict(ID=CONFIG["project"], NO=CONFIG["number"], REFS=CONFIG, IMAGES=IMAGES)
         with patch.dict(fixture.__init__.__globals__, scope):
             scheduler = fixture()
+            scheduler.executions = self.cloud.executions
             for role, doc in self.cloud.docs.items():
                 url = A["endpoint"](CONFIG, role)
                 scheduler.resources[url] = doc

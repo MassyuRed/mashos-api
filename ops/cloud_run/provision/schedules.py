@@ -9,8 +9,10 @@ import re
 import runpy
 import subprocess
 import time
+from urllib.parse import quote
 
 P = runpy.run_path(str(Path(__file__).with_name("create.py")))
+R = runpy.run_path(str(Path(__file__).resolve().parent.parent / "deploy" / "rollout.py"))
 require, REGION = P["require"], P["REGION"]
 JST = timezone(timedelta(hours=9))
 JOBS = {"push": ("report-distribution-push", "*/5 * * * *", timedelta(minutes=5)),
@@ -28,7 +30,7 @@ def now():
 
 
 def stamp(value):
-    require(re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00", value), "jst-timestamp")
+    require(isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\+09:00", value), "jst-timestamp")
     return datetime.fromisoformat(value)
 
 
@@ -37,14 +39,38 @@ def window(config, images, role, ack, moment):
     required = {"version": VERSION, "project": config["project"], "number": config["number"],
                 "role": role, "images": images, "render_service": name, "render_state": "suspended",
                 "reconciled": True, "duplicate_handling_verified": True, "approved": True}
-    require(set(ack) == set(required) | {"approved_at", "last_render_slot", "first_google_slot"}
-            and all(type(ack[k]) is type(v) and ack[k] == v for k, v in required.items()), "approval")
+    fields = set(required) | {"approved_at", "last_render_slot", "first_google_slot"}
+    gap = role == "push" and "pause_review" in ack
+    if gap:
+        fields.add("pause_review")
+    require(set(ack) == fields and all(type(ack[k]) is type(v) and ack[k] == v
+                                       for k, v in required.items()), "approval")
     approved, last, first = (stamp(ack[k]) for k in ("approved_at", "last_render_slot", "first_google_slot"))
-    require(last.second == 0 and last.minute % 5 == 0
+    require(last.second == first.second == 0 and last.minute % 5 == first.minute % 5 == 0
             and (role == "push" or last.hour == last.minute == 0)
-            and first == last + period and last <= approved <= moment
-            and moment - approved <= timedelta(minutes=15)
-            and first - moment >= timedelta(seconds=60), "stale-or-overlapping-window")
+            and last <= approved <= moment and moment - approved <= timedelta(minutes=15)
+            and timedelta(seconds=60) <= first - moment <= period, "stale-or-overlapping-window")
+    if not gap:
+        require(first == last + period, "stale-or-overlapping-window")
+        return first
+
+    # Only the five-minute notification scan can defer work to the next slot.
+    # No invented Render completion, manual replay, or skipped daily rollover.
+    review = ack["pause_review"]
+    require(type(review) is dict and set(review) == {"missed_slots", "carry_bundles",
+            "render_unconfirmed", "snapshot"}, "push-review")
+    missed = review["missed_slots"]
+    require(type(missed) is int and missed > 0 and (first-last) == (missed+1)*period,
+            "push-slot-count")
+    snap = review["snapshot"]
+    counts = {"pending_bundles", "prior_delivery", "invalid_bundles", "tokyo_slots", "tokyo_permits"}
+    require(type(snap) is dict and set(snap) == counts | {"checked_at"}
+            and all(type(snap[k]) is int and snap[k] >= 0 for k in counts)
+            and all(snap[k] == 0 for k in counts - {"pending_bundles"})
+            and type(review["render_unconfirmed"]) is int and review["render_unconfirmed"] == 0
+            and type(review["carry_bundles"]) is int and review["carry_bundles"] == snap["pending_bundles"],
+            "push-unresolved")
+    require(first - period <= stamp(snap["checked_at"]) <= approved, "push-review-time")
     return first
 
 
@@ -132,6 +158,68 @@ def verify_active_bindings(key, unit, target):
             and volumes(unit) == volumes(target), key + "-settings")
 
 
+def settled_job(query, url, config, role, doc):
+    """Require every run to have completed once, for sibling handoff and for rollback."""
+    count = doc.get("executionCount", 0)
+    require(type(count) is int and count >= 0, role + "-execution-count")
+    if not count:
+        require("latestCreatedExecution" not in doc, role + "-execution-count")
+        return doc
+    ref = doc.get("latestCreatedExecution")
+    reason = role + "-execution"
+    require(isinstance(ref, dict) and ref.get("completionStatus") == "EXECUTION_SUCCEEDED"
+            and not ref.get("deleteTime"), reason)
+    parent = url.removeprefix(P["RUN"])
+
+    def execution_id(row):
+        name = row.get("name", "")
+        require(isinstance(name, str), reason)
+        key, _, suffix = name.partition("/executions/")
+        require(key in (parent, parent.replace(config["project"], config["number"], 1))
+                and re.fullmatch("emlis-" + role + "-[a-z0-9-]+", suffix), reason)
+        return suffix
+
+    # The latest reference alone cannot exclude an overlapping earlier run.
+    # Request only execution status fields, never task environment or logs.
+    # A short reference is useful only if a full list row below independently
+    # identifies that exact execution on this project, region and job.
+    short = ref.get("name")
+    latest = short if (isinstance(short, str) and
+                       re.fullmatch("emlis-" + role + "-[a-z0-9-]+", short)) else execution_id(ref)
+    path = (url + "/executions?pageSize=100&fields=nextPageToken,executions("
+            "name,createTime,completionTime,deleteTime,reconciling,taskCount,runningCount,"
+            "succeededCount,failedCount,cancelledCount,retriedCount,conditions(type,state))")
+    seen, page = set(), ""
+    while True:
+        result = query(path + page)
+        rows = result.get("executions")
+        require(isinstance(rows, list) and rows and len(seen) + len(rows) <= count, reason)
+        for row in rows:
+            key = execution_id(row)
+            require(key not in seen and not row.get("deleteTime") and not row.get("reconciling")
+                    and all(type(row.get(k, 0)) is int and row.get(k, 0) == want for k, want in
+                            (("taskCount", 1), ("succeededCount", 1), ("runningCount", 0),
+                             ("failedCount", 0), ("cancelledCount", 0), ("retriedCount", 0)))
+                    and [c.get("state") for c in row.get("conditions", []) if c.get("type") == "Completed"]
+                    == ["CONDITION_SUCCEEDED"], reason)
+            try:
+                start, end = (datetime.fromisoformat(row[k].replace("Z", "+00:00"))
+                              for k in ("createTime", "completionTime"))
+                require(start.tzinfo and end.tzinfo and start <= end, reason)
+            except (AttributeError, KeyError, ValueError):
+                raise SystemExit("Emlis-STOP " + reason) from None
+            if key == latest:
+                require(all(row[k] == ref.get(k) for k in ("createTime", "completionTime")), reason)
+            seen.add(key)
+        token = result.get("nextPageToken")
+        if not token:
+            break
+        require(isinstance(token, str) and len(seen) < count, reason)
+        page = "&pageToken=" + quote(token, safe="")
+    require(len(seen) == count and latest in seen, reason)
+    return {k: v for k, v in doc.items() if k not in ("executionCount", "latestCreatedExecution")}
+
+
 def validate_roles(query, config, specs, role, scheduled, *, granted=False):
     project, number = config["project"], config["number"]
     prefix = P["RUN"] + f"projects/{project}/locations/{REGION}/"
@@ -160,23 +248,29 @@ def validate_roles(query, config, specs, role, scheduled, *, granted=False):
                 and doc["terminalCondition"]["state"] == "CONDITION_SUCCEEDED"
                 and doc["generation"] == doc["observedGeneration"]
                 and not doc.get("deleteTime") and not doc.get("reconciling"), "unexpected-" + key)
-        if key == role:
-            P["check_state"](key, specs[key], doc)
-        elif key == "worker":
-            verify_active_bindings(key, unit, target)
-            require(doc["scaling"]["manualInstanceCount"] == 1 and
-                    doc["scaling"].get("scalingMode", "MANUAL") == "MANUAL", "worker-not-running")
-        elif key == "api":
-            verify_active_bindings(key, unit, target)
-            require(not container["resources"].get("cpuIdle"), "api-not-ready")
+        if key in JOBS:
+            # The first schedule can fire before the second is registered.
+            # Preserve the no-history guard for every job not yet scheduled.
+            view = settled_job(query, url, config, key, doc) if key in scheduled else doc
+            P["check_state"](key, specs[key], view)
         else:
-            # A previously scheduled job may already have run. Check the
-            # actual template against the first-deployment plan in either case.
-            sibling = deepcopy(doc)
-            if key in scheduled:
-                sibling.pop("executionCount", None)
-                sibling.pop("latestCreatedExecution", None)
-            P["check_state"](key, specs[key], sibling)
+            # The configured image alone does not establish traffic allocation.
+            try:
+                R["ready"](key, doc)
+            except R["Stop"]:
+                raise SystemExit("Emlis-STOP " + key + "-revision") from None
+            verify_active_bindings(key, unit, target)
+            scaling = doc.get("scaling", {})
+            if key == "worker":
+                require(scaling.get("manualInstanceCount") == 1 and
+                        scaling.get("scalingMode", "MANUAL") == "MANUAL", "worker-not-running")
+            else:
+                require(scaling.get("scalingMode", "AUTOMATIC") == "AUTOMATIC"
+                        and not scaling.get("manualInstanceCount") and not scaling.get("minInstanceCount")
+                        and scaling.get("maxInstanceCount") == 1
+                        and unit.get("scaling", {}).get("minInstanceCount") == 1
+                        and unit["scaling"].get("maxInstanceCount") == 1
+                        and not container["resources"].get("cpuIdle"), "api-not-ready")
         policy = query(url + ":getIamPolicy?options.requestedPolicyVersion=3")
         if key in JOBS:
             P["private"](policy)
