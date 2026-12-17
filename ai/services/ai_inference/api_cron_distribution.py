@@ -1316,7 +1316,7 @@ def _build_report_distribution_push_payload(bundle_rows: List[Dict[str, Any]], *
         if label not in unique_labels:
             unique_labels.append(label)
 
-    title = "Cocolon"
+    title = "Emlis"
     body = "新しいレポートが届きました"
     open_mode = "home"
     report_type = ""
@@ -1384,7 +1384,7 @@ async def _send_report_distribution_bundle_push(
             else:
                 send_result = await _send_fcm_push(
                     tokens=[token],
-                    title=str(payload.get("title") or "Cocolon"),
+                    title=str(payload.get("title") or "Emlis"),
                     body=str(payload.get("body") or "新しいレポートが届きました"),
                     data=data_payload,
                 )
@@ -1518,6 +1518,8 @@ async def run_report_distribution_push_once(
     if ReportDistributionPushStore is None:
         raise HTTPException(status_code=500, detail="report_distribution_push_store is not available")
 
+    from emlis_schedule import begin, bundle, complete
+    attempt = None if body.dry_run else await begin("push")
     store = ReportDistributionPushStore()
     candidate_limit = max(1, min(int(body.limit or 300) * 6, 2000))
     rows = await store.list_pending_candidates(limit=candidate_limit)
@@ -1534,12 +1536,12 @@ async def run_report_distribution_push_once(
 
     settings_store = ReportDistributionSettingsStore() if ReportDistributionSettingsStore is not None else None
     settings_map: Dict[str, Dict[str, Any]] = {}
-    if settings_store is not None and bundles:
-        try:
-            settings_map = await settings_store.fetch_settings_map_for_users(sorted({uid for (uid, _dist) in bundles.keys()}))
-        except Exception:
-            logger.exception("report_distribution_push: fetch settings map failed")
-            settings_map = {}
+    if bundles:
+        if settings_store is None:
+            raise RuntimeError("Delivery preferences unavailable")
+        settings_map = await settings_store.fetch_settings_map_for_users(sorted({uid for uid, _ in bundles}))
+        if not isinstance(settings_map, dict):
+            raise RuntimeError("Delivery preferences unavailable")
 
     processed = 0
     sent = 0
@@ -1622,6 +1624,8 @@ async def run_report_distribution_push_once(
                 skipped_users.append(uid)
                 continue
 
+            if attempt is not None:
+                await bundle(attempt, uid, dist_key, finish=False)
             send_res = await _send_report_distribution_bundle_push(
                 user_id=uid,
                 distribution_key=dist_key,
@@ -1644,6 +1648,7 @@ async def run_report_distribution_push_once(
                     bundle_families=families,
                     payload=payload_json,
                 )
+                await bundle(attempt, uid, dist_key, finish=True)
             if send_status == "sent":
                 sent += 1
                 sent_users.append(uid)
@@ -1661,6 +1666,8 @@ async def run_report_distribution_push_once(
                 exc,
             )
 
+    if attempt is not None and errors == 0:
+        await complete("push", attempt)
     return ReportDistributionPushBatchResponse(
         status="ok",
         now_iso=_iso_utc(now_utc),
