@@ -17,6 +17,7 @@ import os
 from pathlib import Path
 import re
 import stat
+import struct
 import zipfile
 import zlib
 
@@ -46,6 +47,7 @@ KNOWN = {
 }
 CHUNK = 256 * 1024
 ARCHIVE_LIMIT = 1024 ** 3
+HBC_MAGIC = bytes.fromhex("c61fbc03c103191f")
 
 
 def label(relative):
@@ -54,11 +56,58 @@ def label(relative):
     return "file-" + hashlib.sha256(os.fsencode(relative)).hexdigest()[:12]
 
 
+def hermes_origin(data, expected):
+    """Inspect exact HTTPS origins in RN 0.77's Hermes v96 string table.
+
+    Hermes shares substrings and concatenates unrelated strings without
+    delimiters. A raw word boundary can reject an exact host or match a
+    host assembled from adjacent strings that the application never uses.
+    """
+    if (len(data) < 148 or struct.unpack_from("<I", data, 8)[0] != 96
+            or struct.unpack_from("<I", data, 32)[0] != len(data)
+            or hashlib.sha1(memoryview(data)[:-20]).digest() != data[-20:]):
+        raise ValueError
+    funcs, kinds, ids, strings, oversized, size = struct.unpack_from("<6I", data, 40)
+    table = 128 + 16 * funcs + 4 * (kinds + ids)
+    overflow = table + 4 * strings
+    storage = overflow + 8 * oversized
+    if strings > 500000 or storage + size > len(data) - 20:
+        raise ValueError
+    found = False
+    for pos in range(table, overflow, 4):
+        entry, = struct.unpack_from("<I", data, pos)
+        offset, length = (entry >> 1) & 0x7fffff, entry >> 24
+        if length == 255:
+            if offset >= oversized:
+                raise ValueError
+            offset, length = struct.unpack_from("<II", data, overflow + 8 * offset)
+        end = offset + length * (1 + (entry & 1))
+        if end > size:
+            raise ValueError
+        if 8 < length <= 261:
+            value = data[storage + offset:storage + end]
+            if entry & 1:
+                if any(value[1::2]):
+                    continue
+                value = value[::2]
+            value = value.lower()
+            if value.startswith(b"https://") and expected.fullmatch(value, 8):
+                found = True
+    return found
+
+
 def inspect(stream, expected):
     names, legacy, target, tail = set(), False, False, b""
     nonempty, start = False, 0
+    hbc = None
     while True:
         block = stream.read(CHUNK)
+        if not nonempty and expected is not None and block.startswith(HBC_MAGIC):
+            hbc = bytearray()
+        if hbc is not None:
+            if len(hbc) + len(block) > 32 * 1024 ** 2:
+                raise ValueError
+            hbc.extend(block)
         nonempty |= bool(block)
         # Also catch literal domains in Hermes strings and UTF-16 assets.
         data = tail + block.replace(b"\x00", b"")
@@ -67,7 +116,7 @@ def inspect(stream, expected):
                      if not block or m.end() < len(data))
         lower = data.lower()
         legacy |= b"onrender.com" in lower
-        if expected is not None:
+        if expected is not None and hbc is None:
             match = expected.search(lower, start)
             target |= bool(match and (not block or match.end() < len(data)))
         if not block:
@@ -75,6 +124,8 @@ def inspect(stream, expected):
         if len(data) > 512:
             start = 1  # Keep a byte of context for the left host boundary.
         tail = data[-512:]
+    if hbc is not None:
+        target = hermes_origin(hbc, expected)
     return names, legacy, target, nonempty
 
 

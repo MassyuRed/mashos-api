@@ -289,6 +289,8 @@ def test_webhook_reconciliation_after_cutover(release, sessions, api, monkeypatc
         obj = {"id": "sub_fake"}
         if kind.startswith("invoice."):
             obj = {"parent": {"subscription_details": {"subscription": "sub_fake"}}}
+        if kind.startswith("checkout.session."):
+            obj = {"mode": "subscription", "subscription": "sub_fake"}
         if kind == "charge.refunded":
             obj = {"id": "ch_fake", "refunded": True, "amount_refunded": amount}
         body = json.dumps({"type": kind, "livemode": True, "id": "evt_" + key, "data": {"object": obj}},
@@ -311,6 +313,21 @@ def test_webhook_reconciliation_after_cutover(release, sessions, api, monkeypatc
             await notify("paid", "invoice.paid", status=503)
             assert state() == [(plan, plan, "active", True)]
             await notify("paid", "invoice.paid", "duplicate")
+            # Simulate every registered event arriving after an active
+            # subscription was confirmed. Even stale events must re-read
+            # the current state, and replay must not grant a second period.
+            expected_types = {
+                "customer.subscription.created", "customer.subscription.updated", "customer.subscription.deleted",
+                "customer.subscription.paused", "customer.subscription.resumed",
+                "invoice.paid", "invoice.payment_failed", "invoice.payment_action_required", "invoice.voided",
+                "checkout.session.completed", "checkout.session.async_payment_succeeded"
+            }
+            assert expected_types == (api.stripe.CHECKOUT_EVENTS|api.stripe.INVOICE_EVENTS|api.stripe.SUBSCRIPTION_EVENTS)
+            for index, kind in enumerate(sorted(expected_types)):
+                key = "trial" + str(index)
+                await notify(key, kind)
+                await notify(key, kind, "duplicate")
+                assert state() == [(plan, plan, "active", True)]
             await notify("late", "invoice.payment_failed")
             assert state() == [(plan, plan, "active", True)]
             # Existing policy gap: a standalone refund is acknowledged, not reconciled.
@@ -324,6 +341,8 @@ def test_webhook_reconciliation_after_cutover(release, sessions, api, monkeypatc
             await notify("oldpaid", "invoice.paid")
             assert state() == [("free", "free", "revoked", False)]
             ids = db.execute("select event_id from public.emlis_stripe_webhook_events order by 1").fetchall()
-            assert ids == [("evt_" + key,) for key in ("cancel", "ended", "late", "oldpaid", "paid", "unpaid")]
+            baseline = ["cancel", "ended", "late", "oldpaid", "paid", "unpaid"]
+            replayed = ["trial" + str(i) for i in range(len(expected_types))]
+            assert ids == [("evt_" + key,) for key in sorted(baseline + replayed)]
 
     asyncio.run(check())

@@ -1,6 +1,8 @@
 """Offline tests. All synthetic files are temporary and contain no credentials."""
+import hashlib
 import json
 from pathlib import Path
+import struct
 import subprocess
 import sys
 import tempfile
@@ -70,6 +72,37 @@ class EndpointChecks(unittest.TestCase):
         self.check(1, *args)
         artifact.write_bytes(data.encode())
         self.check(0, *args)
+
+    def test_hermes_host_uses_string_boundaries(self):
+        host = "api.example.test"
+        origin = ("https://" + host).encode()
+
+        def fixture(values, utf16=False):
+            # Only the header, compact strings and checksum are needed here.
+            entries, storage = bytearray(), bytearray()
+            for value in values:
+                entries.extend(struct.pack("<I", len(value) << 24 | len(storage) << 1 | int(utf16)))
+                storage.extend(value.decode().encode("utf-16le") if utf16 else value)
+            header = bytearray(128)
+            header[:8] = bytes.fromhex("c61fbc03c103191f")
+            size = 128 + len(entries) + len(storage) + 20
+            struct.pack_into("<I", header, 8, 96)
+            struct.pack_into("<I", header, 32, size)
+            struct.pack_into("<III", header, 52, len(values), 0, len(storage))
+            body = header + entries + storage
+            return body + hashlib.sha1(body).digest()
+
+        app = self.root / "mobile.aab"
+        for entries, status in (([origin, b"StateFocus"], 0), ([origin + b"StateFocus"], 1),
+                                ([origin + b".wrong"], 1), ([origin + b"@wrong"], 1),
+                                ([origin[:-2], origin[-2:]], 1), ([origin, b"onrender.com"], 1)):
+            for utf16 in (True, False):
+                with zipfile.ZipFile(app, "w", zipfile.ZIP_DEFLATED) as z:
+                    z.writestr("assets/index.android.bundle", fixture(entries, utf16))
+                self.check(status, "--bundle", app, "--require-host", host)
+        broken = self.root / "corrupt.hbc"
+        broken.write_bytes(fixture([origin])[:-1])
+        self.check(2, "--bundle", broken, "--require-host", host)
 
     def test_missing_unsupported_and_symlinks_fail_closed(self):
         self.check(2, "--bundle", self.root)

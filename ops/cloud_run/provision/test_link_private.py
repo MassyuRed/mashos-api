@@ -35,6 +35,8 @@ class Link(unittest.TestCase):
                             EMLIS_STRIPE_PORTAL_CONFIGURATION_ID="bpc_fake", EMLIS_STRIPE_PLUS_PRICE_ID="price_a",
                             EMLIS_STRIPE_PREMIUM_PRICE_ID="price_b", EMLIS_STRIPE_WEB_ORIGIN="https://example.invalid",
                             MYMODEL_CORS_ORIGINS="https://example.invalid",
+                            COCOLON_IAP_APPLE_APP_ID="12345",
+                            COCOLON_IAP_GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL="publisher@example.invalid",
                             COCOLON_IAP_PUBLIC_API_BASE_URL="https://api.emlis.app",
                             COCOLON_IAP_GOOGLE_PUBSUB_AUDIENCE="https://api.emlis.app/subscription/webhooks/google")
         self.settings = F["sample"]()
@@ -259,6 +261,23 @@ class Link(unittest.TestCase):
         for change in ({"urls":[]}, {"defaultUriDisabled":True}):
             with patch.dict(self.api, change), self.assertRaisesRegex(SystemExit, "tokyo-api"):
                 L["verify_route"](None, T["CONFIG"], url)
+
+    def test_invalid_billing_inputs_block_transfer_before_any_secret_access(self):
+        cases = [("EMLIS_STRIPE_PLUS_PRICE_ID", "price_"),
+                 ("EMLIS_STRIPE_PREMIUM_PRICE_ID", "price_premium "),
+                 ("EMLIS_STRIPE_PREMIUM_PRICE_ID", "price_" + "a" * 151),
+                 ("EMLIS_STRIPE_PORTAL_CONFIGURATION_ID", "bpc_invalid!"),
+                 ("EMLIS_STRIPE_SECRET_KEY", "rk_live_"),
+                 ("EMLIS_STRIPE_WEBHOOK_SECRET", "whsec_fake\n"),
+                 ("COCOLON_IAP_APPLE_APP_ID", "0"),
+                 ("COCOLON_IAP_APPLE_APP_ID", "invalid.bundle.id"),
+                 ("COCOLON_IAP_GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL", "not-an-email")]
+        for key, value in cases:
+            with self.subTest(setting=key), patch.dict(self.billing, {key: value}):
+                with self.assertRaisesRegex(SystemExit, "stripe-|apple-app-id|google-push-sender"):
+                    self.apply()
+                self.assertFalse(self.reads)
+                self.check_no_changes()
 
     def test_live_billing_must_survive_switch(self):
         for key, value in [("EMLIS_STRIPE_ENABLED","false"), ("EMLIS_STRIPE_MODE","test"),

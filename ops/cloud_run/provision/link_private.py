@@ -4,6 +4,7 @@ from hashlib import sha256
 import hmac
 import json
 from pathlib import Path
+import re
 import resource
 import runpy
 import sys
@@ -38,15 +39,26 @@ def verify_billing(settings):
     cfg = settings["api"]
     require(cfg["EMLIS_STRIPE_ENABLED"] == "true" and cfg["EMLIS_STRIPE_MODE"] == "live"
             and cfg["EMLIS_STRIPE_ACCOUNT_DELETE_GUARD"] == "true"
-            and cfg["EMLIS_STRIPE_SECRET_KEY"].startswith(("sk_live_", "rk_live_"))
-            and cfg["EMLIS_STRIPE_WEBHOOK_SECRET"].startswith("whsec_")
-            and cfg["EMLIS_STRIPE_PORTAL_CONFIGURATION_ID"].startswith("bpc_")
-            and all(cfg[key].startswith("price_") for key in
+            and re.fullmatch(r"(?:sk|rk)_live_[!-~]+", cfg["EMLIS_STRIPE_SECRET_KEY"])
+            and re.fullmatch(r"whsec_[!-~]+", cfg["EMLIS_STRIPE_WEBHOOK_SECRET"])
+            # Match api_stripe_web.stripe_id. A prefix alone can leave the
+            # live webhook unavailable or silently drop the Premium price.
+            and re.fullmatch(r"bpc_[A-Za-z0-9_]{1,150}", cfg["EMLIS_STRIPE_PORTAL_CONFIGURATION_ID"])
+            and all(re.fullmatch(r"price_[A-Za-z0-9_]{1,150}", cfg[key]) for key in
                     ("EMLIS_STRIPE_PLUS_PRICE_ID", "EMLIS_STRIPE_PREMIUM_PRICE_ID"))
             and cfg["EMLIS_STRIPE_PLUS_PRICE_ID"] != cfg["EMLIS_STRIPE_PREMIUM_PRICE_ID"],
             "stripe-live-notifications")
     require(cfg["EMLIS_STRIPE_WEB_ORIGIN"] in cfg["MYMODEL_CORS_ORIGINS"].split(","),
             "stripe-return-origin")
+    # Apple requires a positive numeric app ID to authenticate production
+    # notifications. Google compares the verified sender email literally.
+    try:
+        app_id = int(cfg["COCOLON_IAP_APPLE_APP_ID"])
+    except ValueError:
+        app_id = 0
+    require(app_id > 0, "apple-app-id")
+    require(re.fullmatch(r"[^@\s]+@[^@\s]+", cfg["COCOLON_IAP_GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL"].strip()),
+            "google-push-sender")
 
 
 def verify_shared(settings):
