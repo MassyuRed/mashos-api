@@ -92,3 +92,9 @@ export EMLIS_TEST_PG_BIN=/path/to/postgresql17/bin
 python -IB ops/cloud_run/tests/login_store_check.py
 PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -IB -m pytest -p no:cacheprovider -q ops/cloud_run/tests/test_login_expiry.py
 ```
+
+## 12月17日　東京の試験結果
+
+[東京での実行](https://github.com/MassyuRed/mashos-api/actions/runs/49955769669/job/153982352415)で、[ログイン試験用の構成](login_bundle.py)にSupabase AuthとPostgRESTを同梱し、試験専用のCloud SQLに別々の認証用・記録用DBを用意した。[受け付けた要求](login_entry.py)の結果を別の読み取り専用接続から照合し、30秒後にも同じ件数を確認した。架空6人、ログイン11回、保存要求4回、履歴取得10回、ログアウト1回。記録と受付が各3件、初回応答の予約3件、後続処理の予約18件。保存直後の最初の結果をエラーに置き換え、同じ記録を再読して復旧した。Webが同じ番号で再送した条件でも重複はなかった。
+
+[試験の終了処理](tokyo_login.py)は日本時間11時25分06秒までに完了。今回の試験専用設定は再使用しない。実際のWeb配信先、本番Supabase、本番への反映と長時間運転は別に確認する。
