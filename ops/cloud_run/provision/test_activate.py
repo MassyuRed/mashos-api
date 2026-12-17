@@ -155,3 +155,59 @@ class Activation(unittest.TestCase):
         with self.assertRaises(SystemExit):
             self.step("enable-worker", self.signed("enable-worker"))
         self.assertEqual(len(self.cloud.patches), 1)
+
+
+class WorkerLimit(unittest.TestCase):
+    def step(self, action, limit, **options):
+        return A["transition"](self.cloud.query, CONFIG, IMAGES, action, limit=limit, **options)
+
+    def approved(self, action, limit):
+        ack = self.step(action, limit)
+        self.assertEqual(ack["initial_concurrency"], limit)
+        ack.update({k: True for k, v in ack.items() if v is False})
+        ack["approved_at"] = S["now"]().isoformat(timespec="seconds")
+        return ack
+
+    def test_handoff_and_close(self):
+        for limit in (1,4,20):
+            self.cloud = Cloud()
+            def settings(role):
+                return A["R"]["container"](role,self.cloud.docs[role])["env"]
+            original = deepcopy(settings("worker"))
+            for action in ("enable-worker","enable-api","close-api","close-worker"):
+                self.step(action, limit, ack=self.approved(action, limit))
+                for role in ("api","push","daily"):
+                    self.assertFalse(any(v["name"] == A["LIMIT"] for v in settings(role)))
+                self.assertEqual([v for v in settings("worker") if v["name"] == A["LIMIT"]],
+                    [{"name": A["LIMIT"], "value":str(limit)}] if action != "close-worker" and limit > 1 else [])
+            self.assertEqual(settings("worker"),original)
+
+    def test_input_before_access(self):
+        self.cloud=Cloud()
+        for value in (0,21,-1,"4",True,4.0):
+            with self.assertRaisesRegex(SystemExit,"initial-concurrency"):
+                A["transition"](None, CONFIG, IMAGES, "enable-worker",limit=value)
+        ack=self.approved("enable-worker",4)
+        with self.assertRaisesRegex(SystemExit,"cutover-approval"):
+            self.step("enable-worker",20,ack=ack)
+        self.assertEqual(self.cloud.patches,[])
+
+    def test_drift_blocks_next_operation(self):
+        self.cloud=Cloud()
+        self.step("enable-worker",4,ack=self.approved("enable-worker",4))
+        with self.assertRaisesRegex(SystemExit,"worker-template"):
+            self.step("enable-api",1)
+        env=A["R"]["container"]("worker",self.cloud.docs["worker"])["env"]
+        env.append({"name":A["LIMIT"],"value":"4"})
+        with self.assertRaisesRegex(SystemExit,"worker-template"):
+            self.step("enable-api",4)
+        self.assertEqual(len(self.cloud.patches),1)
+
+    def test_routine_release_preserves_limit(self):
+        self.cloud=Cloud()
+        self.step("enable-worker",20,ack=self.approved("enable-worker",20))
+        worker=self.cloud.docs["worker"]
+        container=A["R"]["container"]
+        body,mask=A["R"]["patch"]("worker",worker,image="placeholder")
+        self.assertEqual(mask,"template.containers")
+        self.assertEqual(container("worker",body)["env"],container("worker",worker)["env"])
