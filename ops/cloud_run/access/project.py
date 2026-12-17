@@ -103,12 +103,12 @@ def billing(project):
 def check_new_project(source, project, number):
     # Project search can lag a successful create. Detect simultaneous installs
     # before linking either new project, not only after assigning access.
-    for wait in (1, 2, 4, 8, 15):
+    for wait in (0, 2, 4, 8, 15, 20, 30, 40):
+        time.sleep(wait)
         selected = discover()
         if selected == (source, project, number):
             return
         require(selected == (source, None, None), "selection-changed")
-        time.sleep(wait)
     raise SystemExit("Emlis-STOP project-visibility")
 
 
@@ -140,9 +140,19 @@ def confirm(resume, linked):
             in ("yes", "はい"), "cancelled")
 
 
-def install(policy_sha):
+def install(policy_sha, *, resume_only=False):
     boot.identity(policy_sha)
     source, project, number = discover()
+    if resume_only:
+        # The preceding invocation already confirmed creation by direct lookup.
+        # Never create an additional target just because search is still behind.
+        for delay in (3, 6, 12, 18, 25, 35):
+            if project:
+                break
+            print("本番用プロジェクトが一覧に表示されるのを待っています。", flush=True)
+            time.sleep(delay)
+            source, project, number = discover()
+        require(project is not None and number, "resume-not-visible")
     account = billing(source)
     require(account, "validation-billing")
     linked = billing(project) if project else None
@@ -182,7 +192,9 @@ def install(policy_sha):
 def main():
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--policy-sha", required=True)
-    install(parser.parse_args().policy_sha)
+    parser.add_argument("--resume-only", action="store_true")
+    args = parser.parse_args()
+    install(args.policy_sha, resume_only=args.resume_only)
 
 
 if __name__ == "__main__":

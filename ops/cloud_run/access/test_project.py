@@ -187,6 +187,25 @@ class InstallerTest(unittest.TestCase):
             install(PIN)
         self.assertFalse(self.writes)
 
+    def test_resume_never_creates_another_project(self):
+        with self.assertRaisesRegex(SystemExit, "resume-not-visible"):
+            install(PIN, resume_only=True)
+        self.assertFalse(self.writes)
+        self.answer.assert_not_called()
+
+    def test_resume_delayed_search(self):
+        original = install.__globals__["discover"]
+        with patch.dict(install.__globals__, {"discover": lambda: (SOURCE, None, None)}):
+            with self.assertRaisesRegex(SystemExit, "project-visibility"):
+                install(PIN)
+        self.assertEqual(self.writes, ["create"])
+        from unittest.mock import Mock
+        query = Mock(side_effect=[(SOURCE, None, None), original(), original(), original()])
+        with patch.dict(install.__globals__, {"discover": query}):
+            install(PIN, resume_only=True)
+        self.assertEqual(self.writes, ["create", "link"])
+        self.setup.return_value.run.assert_called_once()
+
     def test_invalid_policy(self):
         with self.assertRaisesRegex(SystemExit, "policy-sha"):
             install("0" * 40)
