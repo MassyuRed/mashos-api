@@ -28,6 +28,10 @@ _CURRENT_DIR = Path(__file__).resolve().parent
 if str(_CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(_CURRENT_DIR))
 
+if Path(sys.argv[0]).name == "start_api.py":
+    import emlis_cloud_events
+    emlis_cloud_events.install("api")
+
 
 def _install_optional_perf_runtime_stubs() -> None:
     """Keep startup alive even if additive perf helper modules are absent.

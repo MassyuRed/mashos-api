@@ -54,6 +54,10 @@ _CURRENT_DIR = Path(__file__).resolve().parent
 if str(_CURRENT_DIR) not in sys.path:
     sys.path.insert(0, str(_CURRENT_DIR))
 
+if __name__ == "__main__":
+    import emlis_cloud_events
+    emlis_cloud_events.install("worker")
+
 
 def _install_optional_perf_runtime_stubs() -> None:
     """Keep worker startup alive if additive perf helper modules are absent.

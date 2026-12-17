@@ -76,7 +76,12 @@ def start_worker(run):
         raise RuntimeError("Cloud worker missing active reply configuration")
     async def followups(stop_event):
         await poll_effects(owner.store, stop_event)
-    asyncio.run(run(initial_owner=owner, post_save_loop=followups))
+    from emlis_cloud_events import metric
+    metric("ready")
+    try:
+        asyncio.run(run(initial_owner=owner, post_save_loop=followups))
+    finally:
+        metric("stopping")
 
 
 async def process_effect(store, stop_event):
@@ -138,6 +143,9 @@ async def poll_effects(store, stop_event):
     while not stop_event.is_set():
         try:
             status = await process_effect(store, stop_event)
+            if status != "uncertain":
+                from emlis_cloud_events import pulse
+                pulse()
         except Exception:
             status = "uncertain"
         if status == "uncertain":

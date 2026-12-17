@@ -1,10 +1,13 @@
-"""Isolated worker candidate. Both services must be supplied by the test harness."""
+"""One DB claim stream with a bounded number of outstanding initial replies."""
+import os
+import time
+from emlis_cloud_events import metric
 import asyncio
 import logging
 from uuid import UUID
 
 
-async def process_one(owner, *, stop_event=None):
+async def _claim(owner, *, stop_event=None):
     """Run one claimed job. Never fall back to an unscoped write or blind retry."""
     from emlis_thread_config import application_mode
     from cocolon_meaning_experience_engine.natural_reply import PROFILE
@@ -34,6 +37,27 @@ async def process_one(owner, *, stop_event=None):
                 return "invalid"
         except ValueError:
             return "invalid"
+    return assignment
+
+
+async def process_one(owner, *, stop_event=None):
+    assignment = await _claim(owner, stop_event=stop_event)
+    return await _finish(owner, assignment) if isinstance(assignment, dict) else assignment
+
+
+async def _finish(owner, assignment):
+    started = time.perf_counter()
+    event = "deferred"
+    try:
+        outcome = await _run(owner, assignment)
+        if outcome in ("question", "complete", "no_call"):
+            event = outcome
+        return outcome
+    finally:
+        metric(event, elapsed_ms=(time.perf_counter() - started) * 1000)
+
+
+async def _run(owner, assignment):
     result = await owner.run_initial_job(**assignment)
     # No IDs, text, tokens or provider errors in worker output.
     if result.get("state") == "AWAITING_ANSWER":
@@ -59,34 +83,66 @@ async def wait_or_stop(stop_event, delay):
         pass
 
 
-async def poll_initial(owner, stop_event):
-    """One claim at a time. Recovery decisions always belong to the next DB take."""
+async def poll_initial(owner, stop_event, *, limit=1):
+    """One claim stream, no prefetch. Test the opt-in cap before enabling."""
+    if type(limit) is not int or not 1 <= limit <= 20:
+        raise ValueError("invalid initial concurrency")
+    active = set()
     backoff = 1
-    while not stop_event.is_set():
-        try:
-            outcome = await process_one(owner, stop_event=stop_event)
-        except Exception:
-            outcome = "unknown"
-        if stop_event.is_set():
-            return
-        if outcome in ("idle", "paused", "complete", "question", "no_call"):
-            backoff = 1
-            delay = {"idle": 1, "paused": 10}.get(outcome, 0)
-        else:
-            delay = backoff
-            backoff = min(30, 2 * backoff)
-            logging.getLogger("initial_worker").warning(
-                "Initial processing deferred. Next poll in %ds", delay)
-        await wait_or_stop(stop_event, delay)
+    try:
+        while not stop_event.is_set():
+            if len(active) == limit:
+                await asyncio.wait(active, return_when=asyncio.FIRST_COMPLETED)
+            failed = False
+            for task in tuple(active):
+                if task.done():
+                    active.remove(task)
+                    try:
+                        outcome = task.result()
+                    except Exception:
+                        outcome = "unknown"
+                    failed |= outcome not in ("complete", "question", "no_call")
+            if stop_event.is_set():
+                break
+            assignment = "unknown"
+            if not failed:
+                try:
+                    assignment = await _claim(owner, stop_event=stop_event)
+                except Exception:
+                    pass
+            if stop_event.is_set():
+                break
+            if isinstance(assignment, dict):
+                active.add(asyncio.create_task(_finish(owner, assignment)))
+                await asyncio.sleep(0)
+            elif assignment in ("idle", "paused"):
+                backoff = 1
+                await wait_or_stop(stop_event, 1 if assignment == "idle" else 10)
+            else:
+                logging.getLogger("initial_worker").warning(
+                    "Initial processing deferred. Next poll in %ds", backoff)
+                await wait_or_stop(stop_event, backoff)
+                backoff = min(30, backoff * 2)
+        if active:
+            await asyncio.gather(*active, return_exceptions=True)
+    finally:
+        for task in active:
+            task.cancel()
+        await asyncio.gather(*active, return_exceptions=True)
 
 
-async def supervise(owner, stop_event, aggregate_loop, *, post_save_loop=None, grace_seconds=7):
+async def supervise(owner, stop_event, aggregate_loop, *, post_save_loop=None, grace_seconds=7, limit=None):
     """Share SIGTERM across independent async loops and allow cooperative drain."""
+    if limit is None:
+        value = os.environ.get("EMLIS_INITIAL_CONCURRENCY", "1")
+        if value not in {str(i) for i in range(1, 21)}:
+            raise ValueError("Invalid concurrency setting")
+        limit = int(value)
     if owner is None:
         raise ValueError("Missing initial worker dependency")
     if stop_event.is_set():
         return
-    workers = (asyncio.create_task(poll_initial(owner, stop_event)),
+    workers = (asyncio.create_task(poll_initial(owner, stop_event, limit=limit)),
                asyncio.create_task(aggregate_loop(stop_event)))
     if post_save_loop is not None:
         workers += (asyncio.create_task(post_save_loop(stop_event)),)

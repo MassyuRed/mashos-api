@@ -7,6 +7,7 @@ from uuid import uuid4
 
 from fastapi import FastAPI, Request
 
+from emlis_cloud_events import request_metric
 from observability import log_event
 from request_metrics import begin_request_metrics, finish_request_metrics, snapshot_request_metrics
 
@@ -43,6 +44,7 @@ def install_request_perf_middleware(app: FastAPI) -> None:
             raise
         finally:
             wall_ms = (time.perf_counter() - started) * 1000.0
+            request_metric(raw_path, status_code, wall_ms)
             metrics = snapshot_request_metrics()
             finish_request_metrics(token)
             if piece_path:
