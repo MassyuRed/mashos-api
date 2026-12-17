@@ -1,4 +1,5 @@
 import contextlib
+from copy import deepcopy
 import hashlib
 import io
 import json
@@ -12,8 +13,10 @@ from unittest.mock import patch
 HERE = Path(__file__).resolve().parent
 L = runpy.run_path(str(HERE / "link_private.py"))
 T = runpy.run_path(str(HERE / "test_attach.py"))
+F = runpy.run_path(str(HERE / "test_import_secrets.py"))
 P, NUM, IMAGES = T["CONFIG"]["project"], T["CONFIG"]["number"], T["IMAGES"]
 HASH = hashlib.sha256((NUM + ":" + P).encode()).hexdigest()
+MEASURED = ["EMLIS_NATURAL_REPLY_" + suffix for suffix in ("ENDPOINT", "MODEL", "API_KEY")]
 
 
 class Link(unittest.TestCase):
@@ -31,7 +34,18 @@ class Link(unittest.TestCase):
                             EMLIS_STRIPE_PORTAL_CONFIGURATION_ID="bpc_fake", EMLIS_STRIPE_PLUS_PRICE_ID="price_a",
                             EMLIS_STRIPE_PREMIUM_PRICE_ID="price_b", EMLIS_STRIPE_WEB_ORIGIN="https://example.invalid",
                             MYMODEL_CORS_ORIGINS="https://example.invalid,https://web.invalid")
-        self.enterContext(patch.dict(L["BRIDGE"]["CONFIG"], normalize=lambda x: {"api": self.billing}))
+        self.settings = F["sample"]()
+        self.settings["api"].update(self.billing)
+        self.billing = self.settings["api"]
+        self.manager = F["Manager"]()
+        self.enterContext(patch.dict(F["Manager"].__call__.__globals__, NUMBER=NUM))
+        self.reads = []
+        def read(path, body=None, optional=False):
+            self.assertIsNone(body)
+            self.reads.append(path)
+            return self.manager(path, optional=optional)
+        self.enterContext(patch.dict(L["BRIDGE"]["CONFIG"],
+                                     admin_token=lambda *_: "fake", client=lambda *_: read))
         self.api = dict(ingress="INGRESS_TRAFFIC_INTERNAL_ONLY",
                         urls=[f"https://emlis-api-{NUM}.asia-northeast1.run.app"])
         self.state = "enabled"
@@ -42,12 +56,81 @@ class Link(unittest.TestCase):
             Path(args.out).write_text(json.dumps(T["CONFIG"]))
             Path(args.out).chmod(0o600)
         self.enterContext(patch.dict(L["BRIDGE"], render=lambda: None,
-                         collect=lambda *_: b"fictional", transfer=transfer))
+                         collect=lambda *_: json.dumps(self.settings).encode(), transfer=transfer))
         self.answer = self.enterContext(patch("builtins.input",return_value="yes"))
         self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
     def apply(self, allowed=HASH):
         L["run"](IMAGES,allowed,"https://example.invalid","endpoint","https://api.emlis.app")
+
+    def seed(self, keys):
+        normalized = F["normalize"](json.dumps(self.settings))
+        for role, key in keys:
+            F["provision"](self.manager, P, NUM, role, key, normalized[role][key])
+        self.manager.writes.clear()
+
+    def check_no_changes(self):
+        self.assertFalse(self.manager.writes or self.cloud.patches or self.times)
+        self.assertFalse((self.root / ".emlis-production" / "refs.json").exists())
+        self.assertNotIn(F["SENTINEL"], self.out.getvalue())
+
+    def test_measurement_matches_or_is_absent_before_full_transfer(self):
+        self.seed([("worker", key) for key in MEASURED])
+        self.apply()
+        self.assertEqual(self.times, 1)
+        self.assertFalse(self.manager.writes)
+        self.assertEqual(len([p for p in self.reads if p.endswith(":access")]), 3)
+        self.assertEqual(len([p for p in self.reads if p.count("/") == 1 and ":" not in p]), 91)
+
+    def test_each_changed_measurement_blocks_all_writes(self):
+        self.seed([("worker", key) for key in MEASURED])
+        for key in MEASURED:
+            with self.subTest(setting=key), patch.dict(self.settings["worker"], {key: "changed-worker"}):
+                with self.assertRaisesRegex(SystemExit, "value-mismatch"):
+                    self.apply()
+                self.check_no_changes()
+                self.assertNotIn("changed-worker", self.out.getvalue())
+
+    def test_all_normalized_existing_secrets_rechecked_before_transfer(self):
+        keys = [(role, key) for role, names in F["m"]["ALLOWED"].items() for key in names]
+        self.seed(keys)
+        self.assertEqual(len(self.manager.rows), 91)
+        self.apply()
+        self.assertEqual(self.times, 1)
+        self.assertCountEqual([p for p in self.reads if p.endswith(":access")],
+                              ["/" + sid + "/versions/1:access" for sid in self.manager.rows])
+        self.assertFalse(self.manager.writes)
+
+    def test_conflict_in_last_setting_blocks_every_new_setting(self):
+        role, key = max((r, k) for r, names in F["m"]["ALLOWED"].items() for k in names)
+        self.seed([(role, key)])
+        row, = self.manager.rows.values()
+        for changes in ({"meta": dict(row["meta"], labels={"role": "api"})},
+                        {"policy": {"bindings": [{"role": "unknown", "members": ["allUsers"]}]}},
+                        {"policy": {"bindings": [], "etag": "old"}},
+                        {"versions": []}, {"versions": row["versions"] * 2},
+                        {"versions": [dict(row["versions"][0], state="DISABLED")]},
+                        {"versions": [dict(row["versions"][0], name="unrelated")]},
+                        {"stored": {"payload": {"data": "Y2hhbmdlZA=="}}}):
+            with self.subTest(section=next(iter(changes))), patch.dict(row, deepcopy(changes)):
+                with self.assertRaises(SystemExit):
+                    self.apply()
+                self.check_no_changes()
+
+    def test_existing_inherited_worker_setting_cannot_drift(self):
+        self.seed([("worker", "COCOLON_EMLIS_CONTEXT_UPDATE")])
+        self.settings["api"]["COCOLON_EMLIS_CONTEXT_UPDATE"] = "false"
+        with self.assertRaisesRegex(SystemExit, "value-mismatch"):
+            self.apply()
+        self.check_no_changes()
+
+    def test_forbidden_secret_is_not_treated_as_absent(self):
+        def denied(*args, **kwargs):
+            raise SystemExit("Emlis-STOP secret-api-403")
+        self.manager = denied
+        with self.assertRaisesRegex(SystemExit, "secret-api-403"):
+            self.apply()
+        self.assertFalse(self.times or self.cloud.patches)
 
     def test_closed_then_resume(self):
         self.apply()

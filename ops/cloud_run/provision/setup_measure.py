@@ -20,16 +20,17 @@ FILES = {
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/from_render.py": "3b73b98a2ec07b1eef199313958cf390920d68344be1042f85dbbc78e43db683",
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",
-    "provision/measure_tokyo.py": "18f16d4626cd061be4992aa2d6659636a0d9d562c2bf475585c90811121fa584",
+    "provision/measure_tokyo.py": "aed902a9ced53167e056f58b3d2f4dde247d80825e45b8a71f2ab9160b2c1e1b",
     "provision/private_images.json": "c0068ba43876d0f02298a512fa3a3215c3a3305f7287df7f4f984a2db4ed33bb",
     "live/measure/entry.py": "a7438ae18667188289f5c363bf2638a9815ca846d74d625895e6b372605d24c7",
     "live/measure/trial.py": "ff7b88c316c30f777a719fcce467b579c87c2906124c06bdd33f1a7e474e6bd6",
     "live/measure/database.py": "bd8872a4225f905aae7ef99eae257d4453d282da6aa67eb975eb00c99fe4f64a",
-    "live/measure/images.py": "e57fdc9a3f333ae4c04be8ce5db01d77692d06835593ad5fe6b48dac882b6107",
+    "live/measure/images.py": "7937e78ad97230b3de85f506836644a171303c7b53cff6c94f204b8d08a552ee",
     "live/measure/schema.json": "9a2f35933aa1054b4adbb5d0716914230debe5ab556fc0d2a11a5e4b470c76d9",
     "live/measure/Dockerfile": "8a1f21c353bc13eea2d4796a8cb6a15daebcc39a99bdd47f4aa43997a89ab718",
-    "provision/measure_login.py": "9e86b124dcf7a310cec88157ae519ff5cdc95e88d60bdfee86679642d181cad0",
-    "provision/finish_upload.py": "8cb5a8287fdfd153cc858e10120cc7ad8077cab2a47970c8df51ef41f64c5750"
+    "provision/measure_login.py": "2b3959b218d4190679fd7b1c21e82d947e5cbfe41c11c0c0f397b008341bb9bf",
+    "provision/finish_upload.py": "8cb5a8287fdfd153cc858e10120cc7ad8077cab2a47970c8df51ef41f64c5750",
+    "live/measure/monolithic.py": "7ab6ea055e30baacd85571c970abe1c1cba0b469b9f0feefd17f64ce11e83d3f"
 }
 
 def main():
@@ -45,7 +46,7 @@ def main():
                             "-o", str(output), root + name], check=True)
             if hashlib.sha256(output.read_bytes()).hexdigest() != expected:
                 raise SystemExit("Emlis-STOP source")
-        raise SystemExit(subprocess.call([sys.executable, "-IB", str(Path(workspace) / "provision/measure_tokyo.py"), "--apply"]))
+        raise SystemExit(subprocess.call([sys.executable, "-IB", str(Path(workspace) / "provision/measure_tokyo.py"), "--apply", "--registered-only"]))
 
 
 if __name__ == "__main__":

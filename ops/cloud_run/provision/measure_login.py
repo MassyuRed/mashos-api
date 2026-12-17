@@ -122,8 +122,12 @@ def logout(binary,env):
     raise SystemExit("Emlis-STOP check-cli-revocation") from None
 
 
-@contextmanager
 def source():
+    return owner_session(only_worker)
+
+
+@contextmanager
+def owner_session(restrict):
     require(sys.stdin.isatty() and sys.stdout.isatty(),"private-terminal")
     with tempfile.TemporaryDirectory(dir="/dev/shm") as private, tempfile.TemporaryDirectory() as tmp:
         env = environment(Path(private))
@@ -133,7 +137,7 @@ def source():
         try:
             login(binary,env)
             signed_in = True
-            yield only_worker(B["service_reader"](session_key(config)))
+            yield restrict(B["service_reader"](session_key(config)))
         finally:
             # An interrupted login can still have written a session. Logout
             # before doing any Google write, including if a source read failed.

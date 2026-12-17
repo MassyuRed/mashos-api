@@ -183,7 +183,26 @@ def result(q, config, name, success):
     raise SystemExit("Emlis-STOP " + ("result-timeout" if success else "execution-failed"))
 
 
-def perform(config, q, stamp):
+def registered(q,config):
+    # No Render session and no secret value read in the operator terminal.
+    number,project = config["number"],config["project"]
+    for ref in NAMES.values():
+        path = f"projects/{number}/secrets/" + ref["secret"]
+        meta = q(P["SM"]+path)
+        require(meta.get("name")==path and meta.get("replication")==P["IMPORT"]["REPLICA"]
+                and meta.get("labels")=={"emlis":"production","role":"worker"},"ai-location")
+        url = P["SM"]+path
+        policy = q(url+":getIamPolicy?options.requestedPolicyVersion=3")
+        member = f"serviceAccount:emlis-worker@{project}.iam.gserviceaccount.com"
+        require(policy.get("bindings")==[{"role":P["IMPORT"]["ACCESSOR"],"members":[member]}],"ai-policy")
+        data = q(url+"/versions?pageSize=2")
+        version, = data.get("versions",[])
+        require(not data.get("nextPageToken") and version.get("state")=="ENABLED"
+                and version.get("name")==path+"/versions/1","ai-version")
+    return NAMES
+
+
+def perform(config, q, stamp, *, registered_only=False):
     project = config["project"]
     name = I["_repo"](project, stamp)
     url = location(config) + "/" + name
@@ -193,14 +212,18 @@ def perform(config, q, stamp):
         require(sys.stdin.isatty(), "private-terminal")
         print("東京で架空の1・10・100人の保存とAIの返答を試します。最大20件が重なり利用料がかかり得ます。")
         print("本番DB・通知・決済は使いません。試験ジョブと保管先は終了時に削除します。")
-        print("東京に残すのはワーカーのAI接続先・鍵・モデル名です。登録済みなら再利用します。")
-        print("必要な場合だけRenderに一時ログインします。更新もできる権限ですが、3設定の読取と照合にだけ使い、すぐ解除します。")
+        if registered_only:
+            print("東京の登録済み3設定だけを使います。Renderには接続しません。")
+        else:
+            print("東京に残すのはワーカーのAI接続先・鍵・モデル名です。登録済みなら再利用します。")
+            print("必要な場合だけRenderに一時ログインします。更新もできる権限ですが、3設定の読取と照合にだけ使い、すぐ解除します。")
         require(input("進める場合は yes を入力してください。\n").strip() in {"yes","はい"}, "cancelled")
         stage = "settings"
         print("接続設定を確認しています。キーの入力は不要です。",flush=True)
-        refs = S["prepare"](project,config["number"],apply=True,source=L["source"])
+        refs = registered(q,config) if registered_only else S["prepare"](
+            project,config["number"],apply=True,source=L["source"])
         require(refs == NAMES, "setting-references")
-        ready_at = time.monotonic()+120
+        ready_at = time.monotonic()+(0 if registered_only else 120)
         print("3件を照合しました。自動で試験と後片付けを進めます。画面は開いたままでお待ちください。",flush=True)
         upload_started = False
 
@@ -272,11 +295,13 @@ def perform(config, q, stamp):
 def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--apply", action="store_true")
-    if not parser.parse_args().apply:
+    parser.add_argument("--registered-only",action="store_true")
+    args=parser.parse_args()
+    if not args.apply:
         print("Emlis-OFFLINE no cloud access")
         return
     config = G["target"]()
-    outcome = perform(config, A["connect"](config), "m" + secrets.token_hex(7))
+    outcome = perform(config, A["connect"](config), "m" + secrets.token_hex(7),registered_only=args.registered_only)
     if outcome.startswith("Emlis-STOP"):
         raise SystemExit(outcome)
     print(outcome)

@@ -5,6 +5,7 @@ import time
 import os
 from pathlib import Path
 import re
+import runpy
 import subprocess
 from tempfile import TemporaryDirectory
 
@@ -124,6 +125,15 @@ def _confirm(project, image, digest):
     raise RuntimeError("measure-digest-missing")
 
 
+def _serial(project,image):
+    token = _run("credential", ["gcloud","auth","print-access-token",
+                  "--project="+project,"--quiet"]).strip()
+    if not re.fullmatch(r"[!-~]{20,8192}",token):
+        raise RuntimeError("measure-credential")
+    module = runpy.run_path(str(HERE / "monolithic.py"))
+    return module["publish"](project,image,token)
+
+
 def _upload(project, image, base, context):
     # Never replace the operator's Docker config. Pass a short-lived token
     # through an anonymous subprocess pipe, then a private memory-backed file.
@@ -153,6 +163,17 @@ def _upload(project, image, base, context):
             if match:
                 return _confirm(project,image,match[1])
             primary = "push-report"
+        if primary in ("push-transport","push-timeout","push-service"):
+            print("通信を再確認し、足りない部分だけを順に送信します。",flush=True)
+            try:
+                digest = _serial(project,image)
+            except RuntimeError as exc:
+                reason = str(exc).removeprefix("measure-")
+                if not re.fullmatch(r"[a-z-]{1,36}",reason):
+                    reason = "serial"
+                primary = reason
+            else:
+                return _confirm(project,image,digest)
         # BuildKit uploads via its own registry exporter. No new job, secret
         # or inference in this path. Always self-test the final digest again.
         print("一時保管先へ別の送信方法で再試行します。",flush=True)

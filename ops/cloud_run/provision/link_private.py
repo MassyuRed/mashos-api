@@ -45,11 +45,44 @@ def verify_billing(settings):
             "stripe-return-origin")
 
 
+def preflight_secrets(project, number, settings):
+    """Compare every existing secret before allowing the first new write."""
+    config = BRIDGE["CONFIG"]
+    require({role: set(values) for role, values in settings.items()} == config["ALLOWED"],
+            "secret-setting-set")
+    client = config["client"](config["admin_token"](project, number), number)
+
+    class Absent(Exception):
+        pass
+
+    def read_only(path, body=None, optional=False):
+        # Only a missing secret is new. Never repair an existing, incomplete
+        # import or grant access during this check.
+        require(body is None, "secret-incomplete")
+        result = client(path, optional=optional)
+        if optional and result is None:
+            raise Absent
+        if ":getIamPolicy" in path:
+            require(result.get("bindings"), "unexpected-access")
+        return result
+
+    # Check the three worker settings used in Tokyo first, then all remaining
+    # normalized settings, including worker values inherited from the API.
+    measured = [("worker", "EMLIS_NATURAL_REPLY_" + suffix)
+                for suffix in ("ENDPOINT", "MODEL", "API_KEY")]
+    all_keys = {(role, key) for role, values in settings.items() for key in values}
+    for role, key in measured + sorted(all_keys.difference(measured)):
+        try:
+            config["provision"](read_only, project, number, role, key, settings[role][key])
+        except Absent:
+            continue
+
+
 def load(path):
     return json.loads(path.read_bytes(), object_pairs_hook=LINK["P"]["unique"])
 
 
-def run(images, allowed, origins, audience, api):
+def run(images, allowed, origins, audience, api, *, owner_login=False):
     require(sys.stdin.isatty(), "private-terminal")
     source, project, number = PROJECT["discover"]()
     require(project and sha256((number + ":" + project).encode()).hexdigest() == allowed,
@@ -87,18 +120,27 @@ def run(images, allowed, origins, audience, api):
         print("Emlis Production の4件が非公開で実設定のない状態です。")
         print("Render の接続鍵・署名ファイル・テスト利用者の設定を東京の Secret Manager に保管します。")
         print("利用料が発生します。受付は実際の接続先で起動確認します。公開・配信・購入開始は行いません。")
+        if owner_login:
+            print("一時ログインは更新権限を伴います。4件の登録対象だけを読み、保管前にログアウトします。")
         print("データの取扱い、接続元、通知先の確認後に限り yes を入力してください。")
         require(input().strip() == "yes", "cancelled")
         resource.setrlimit(resource.RLIMIT_CORE, (0,0))
-        payload = BRIDGE["collect"](BRIDGE["render"](), overrides)
-        verify_billing(BRIDGE["CONFIG"]["normalize"](payload))
+        if owner_login:
+            payload = runpy.run_path(str(HERE / "link_login.py"))["collect"](overrides)
+        else:
+            payload = BRIDGE["collect"](BRIDGE["render"](), overrides)
+        settings = BRIDGE["CONFIG"]["normalize"](payload)
+        verify_billing(settings)
+        preflight_secrets(project, number, settings)
+        del settings
         BRIDGE["transfer"](args, payload)
         del payload
         refs = load(filename)
         require(refs["project"] == project and refs["number"] == number, "ref-target")
         LINK["attach"](ADMIN["connect"](refs), refs, images, apply=True)
         print("Emlis-CONFIG-PRIVATE")
-        print("Renderの一時キーを失効させてください。")
+        if not owner_login:
+            print("Renderの一時キーを失効させてください。")
 
 
 def main():
@@ -107,6 +149,7 @@ def main():
     cli.add_argument("--cors-origins")
     cli.add_argument("--google-audience", choices=("endpoint","origin","keep"))
     cli.add_argument("--apply", action="store_true")
+    cli.add_argument("--owner-login", action="store_true")
     args = cli.parse_args()
     images = load(HERE / "private_images.json")
     require(set(images) == set(LINK["P"]["KINDS"]), "image-set")
@@ -114,7 +157,8 @@ def main():
         print("Emlis-OFFLINE no cloud access")
         return
     require(args.api_origin and args.cors_origins and args.google_audience, "endpoints")
-    run(images, load(HERE / "first.json")["target_hash"], args.cors_origins, args.google_audience, args.api_origin)
+    run(images, load(HERE / "first.json")["target_hash"], args.cors_origins, args.google_audience, args.api_origin,
+        owner_login=args.owner_login)
 
 
 if __name__ == "__main__":

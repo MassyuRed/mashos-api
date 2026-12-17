@@ -84,10 +84,10 @@ jobs:
           for row in report["rows"]:
               assert all(row[key] == row["users"] for key in ("saved", "calls", "completed", "reread"))
           PY
-      - name: Test both upload paths against a disposable loopback registry
+      - name: Test all three upload paths including serial recovery on a loopback registry
         run: |
           set -euo pipefail
-          docker run -d --name measure-registry -p 127.0.0.1:5050:5000 registry:2
+          docker run -d --name measure-registry -e REGISTRY_HTTP_RELATIVEURLS=true -p 127.0.0.1:5050:5000 registry:2
           trap 'docker rm -fv measure-registry >/dev/null' EXIT
           curl --fail --silent --retry 5 --retry-connrefused http://127.0.0.1:5050/v2/
           python3 -IB - "$RUNNER_TEMP/trial" <<'PY'
@@ -121,4 +121,20 @@ jobs:
               m["_run"]("local-reference-cleanup",["docker","image","rm",ref])
               m["_run"]("local-image-cleanup",["docker","image","rm",tag])
               print("OFFLINE_REGISTRY_OK",int(retry))
+          import http.client
+          serial=runpy.run_path("ops/cloud_run/live/measure/monolithic.py")["publish"]
+          project="emlis-prod-"+"a"*16
+          image=host+"/"+project+"/emlis-measure-m"+"a"*14+"/trial"
+          tag=image+":once"
+          subprocess.run(["docker","tag","emlis-measure-local:trial",tag],check=True)
+          with patch.dict(serial.__globals__,HOST=host,
+                          _connection=lambda:http.client.HTTPConnection("127.0.0.1",5050,timeout=120),
+                          _token=lambda token,repo:"fixture"):
+              digest=serial(project,image,"a"*32)
+              assert digest==remote(project,tag)
+              assert serial(project,image,"a"*32)==digest
+          ref=image+"@"+digest
+          m["_run"]("pull",["docker","pull",ref])
+          m["_self_test"](ref,None)
+          print("OFFLINE_SERIAL_REGISTRY_OK")
           PY

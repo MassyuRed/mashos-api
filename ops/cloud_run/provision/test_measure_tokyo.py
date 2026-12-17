@@ -73,7 +73,7 @@ class Trial(unittest.TestCase):
         self.doc=None
         return {"done":True}
 
-    def invoke(self):
+    def invoke(self, registered_only=False):
         def make(*_, before_upload):
             self.events.append("build")
             before_upload()
@@ -90,9 +90,34 @@ class Trial(unittest.TestCase):
             return "Emlis-CLEAN storage=0 job=0 settings=3/3"
         with patch.dict(m["I"], build=make), patch.dict(m["F"],session=lambda p: None,finish_current=finish), \
              patch.dict(m["S"], prepare=prepare), patch("builtins.input",return_value="yes"), \
-             patch.dict(m["perform"].__globals__, closed=lambda *_: None), \
+             patch.dict(m["perform"].__globals__, closed=lambda *_: None,registered=lambda *_:m["NAMES"]), \
              patch("sys.stdin.isatty",return_value=True), redirect_stdout(io.StringIO()):
-            return m["perform"](C,self.cloud,STAMP)
+            return m["perform"](C,self.cloud,STAMP,registered_only=registered_only)
+
+    def test_no_render_reauthentication(self):
+        self.cancel_key=True
+        self.assertTrue(self.invoke(True).startswith("Emlis-9B-READY"))
+        self.assertEqual(self.events,["build","create","run","report","delete","cleanup"])
+
+    def test_registered_metadata_only(self):
+        allowed = m["P"]["SM"]+"projects/"+C["number"]+"/secrets/"
+        paths = []
+        def query(url):
+            self.assertTrue(url.startswith(allowed))
+            self.assertNotIn(":access",url)
+            paths.append(url)
+            if ":getIamPolicy" in url:
+                return dict(bindings=[dict(role=m["P"]["IMPORT"]["ACCESSOR"],
+                    members=["serviceAccount:emlis-worker@"+C["project"]+".iam.gserviceaccount.com"])])
+            if "/versions?" in url:
+                return dict(versions=[dict(name=url.split("?")[0].removeprefix(m["P"]["SM"])+"/1",state=state)])
+            return dict(name=url.removeprefix(m["P"]["SM"]),replication=m["P"]["IMPORT"]["REPLICA"],
+                        labels=dict(emlis="production",role="worker"))
+        state="ENABLED"
+        self.assertEqual(m["registered"](query,C),m["NAMES"])
+        self.assertEqual(len(set(paths)),9)
+        state="DISABLED"
+        self.assertRaisesRegex(SystemExit,"ai-version",m["registered"],query,C)
 
     def test_no_resources_while_waiting_for_input(self):
         self.cancel_key=True

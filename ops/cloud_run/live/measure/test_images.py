@@ -34,6 +34,7 @@ class ImageTests(unittest.TestCase):
         self.fail = ""
         self.refs = [PIN]
         self.enterContext(patch("time.sleep"))
+        self.transport = False
         self.pushfail = False
 
     def command(self, cmd, *, stdin, capture_output, env, timeout):
@@ -66,6 +67,8 @@ class ImageTests(unittest.TestCase):
                 out = b'EMLIS_MEASURE_OFFLINE {"ok":true,"rows":[]}\n'
             elif cmd[1] == "push":
                 out=("once: digest: "+PIN.split("@")[1]+" size: 2026").encode()
+                if self.transport:
+                    return CompletedProcess(cmd,1,b"",b"connection reset by peer")
                 if self.pushfail:
                     return CompletedProcess(cmd,1,b"",b"401 Unauthorized sensitive text")
             elif cmd[1] == "buildx":
@@ -153,6 +156,26 @@ class ImageTests(unittest.TestCase):
         self.assertRaises(KeyboardInterrupt,images.build,PROJECT,STAMP,images.API_DIGEST,before_upload=pause)
         self.assertFalse(any("create" in cmd or "push" in cmd or "delete" in cmd for cmd in self.commands))
         self.assertFalse(self.config.exists())
+
+    def test_transport_serial(self):
+        self.transport=True
+        with patch.object(images,"_serial",return_value=PIN.split("@")[1]) as serial:
+            self.assertEqual(self.build(),PIN)
+        serial.assert_called_once_with(PROJECT,IMAGE)
+        self.assertFalse(any(cmd[1]=="buildx" for cmd in self.commands))
+        self.assertEqual(sum(cmd[1]=="run" for cmd in self.commands),2)
+
+    def test_ambiguous_serial_digest(self):
+        self.transport=True
+        with patch.object(images,"_serial",return_value="sha256:"+"a"*64):
+            self.assertRaisesRegex(RuntimeError,"digest-conflict",self.build)
+        self.assertFalse(any(cmd[1]=="buildx" for cmd in self.commands))
+
+    def test_transport_alternate(self):
+        self.transport=True
+        with patch.object(images,"_serial",side_effect=RuntimeError("measure-serial-transport")):
+            self.assertEqual(self.build(),PIN)
+        self.assertTrue(any(cmd[1]=="buildx" for cmd in self.commands))
 
     def test_partial_push_can_be_cleaned(self):
         self.fail = "push"
