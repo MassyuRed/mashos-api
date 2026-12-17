@@ -1,0 +1,163 @@
+"""One bounded, synthetic initial-response trial. Never log a request, reply, or secret."""
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import os
+from pathlib import Path
+import re
+import resource
+import sys
+from urllib.parse import urlsplit
+
+import httpx
+
+
+MODEL = "cocolon-qwen3.5-9b-natural"
+HOST = "10d813b07342c17c00a6fa090779d70c4f5801e7a098dc93e971120a55f85c32"
+PFX = "EMLIS_NATURAL_REPLY_"
+CREDENTIALS = [PFX + x for x in ("ENDPOINT", "API_KEY", "MODEL")]
+SIZES = (1, 10, 100)
+FIXTURE = "資料を読み直して、会議が終わって少し安心できたのですね。"
+FIELDS = ["users","saved","calls","completed","reread","peak","within_20s"]
+DURATIONS = ["save_ms","queue_ms","provider_ms","reply_ms","visible_ms"]
+FAILURES = ("setup","storage","configuration","trial","timeout","connection","provider","payload","response","counts")
+
+
+def valid_endpoint(url):
+    parsed = urlsplit(url)
+    return (parsed.scheme == "https" and parsed.hostname == parsed.netloc
+            and hashlib.sha256(parsed.netloc.encode()).hexdigest() == HOST
+            and re.fullmatch(r"(?:/[a-zA-Z0-9-]+)*/v1/chat/completions",parsed.path)
+            and url == "https://" + parsed.netloc + parsed.path)
+
+
+def sanitize(rows, sizes):
+    if not isinstance(rows, list) or len(rows) != len(sizes):
+        raise ValueError()
+    result = []
+    for row, n in zip(rows, sizes, strict=True):
+        if any(type(row[f]) is not int or not 0 <= row[f] <= n for f in FIELDS):
+            raise ValueError()
+        if not (1 <= row["peak"] <= 20 and all(row[f] == n for f in FIELDS[:5])):
+            raise ValueError()
+        data = {f:row[f] for f in FIELDS}
+        for group in DURATIONS:
+            data[group] = {}
+            for key in ("min","p50","p95","max"):
+                val = row[group][key]
+                if type(val) not in (int,float) or not math.isfinite(val) or not 0 <= val <= 540000:
+                    raise ValueError()
+                data[group][key] = round(val,1)
+        result.append(data)
+    return result
+
+
+class Generate:
+    def __init__(self, live, client, settings):
+        self.client = client
+        self.live = live
+        self.calls = 0
+        self.received = 0
+        self.error = None
+        self.code = 0
+        if live:
+            self.url, self.key, model = settings
+            if not valid_endpoint(self.url) or model != MODEL or not re.fullmatch(r"[!-~]{24,}",self.key):
+                raise ValueError()
+        elif any(settings):
+            raise ValueError()
+
+    def abort(self, stage):
+        if self.error is None:
+            self.error = stage
+        raise ValueError(stage) from None
+
+    async def __call__(self, packet):
+        if self.error or self.calls >= sum(SIZES):
+            self.abort("counts")
+        if not (packet.get("model") == MODEL and packet.get("temperature") == 0
+                and packet.get("stream") is False and packet.get("max_tokens") == 2048
+                and packet.get("chat_template_kwargs") == {"enable_thinking": False}
+                and packet.get("messages") and len(json.dumps(packet).encode()) < 262144):
+            self.abort("payload")
+        self.calls += 1
+        if not self.live:
+            await asyncio.sleep(.03)
+            data = {"model":MODEL,"choices":[{"finish_reason":"stop",
+                    "message":{"role":"assistant","content":FIXTURE}}]}
+        else:
+            try:
+                async with self.client.stream("POST",self.url,headers={"Authorization":"Bearer "+self.key},
+                                              json=packet) as result:
+                    if result.status_code != 200:
+                        self.code = result.status_code
+                        self.abort("provider")
+                    raw = bytearray()
+                    async for part in result.aiter_bytes():
+                        if len(raw)+len(part)>262144:
+                            self.abort("response")
+                        raw.extend(part)
+                    data = json.loads(raw)
+            except httpx.TimeoutException:
+                self.abort("timeout")
+            except httpx.HTTPError:
+                self.abort("connection")
+            except (ValueError,TypeError):
+                self.abort("response")
+        if not isinstance(data,dict) or data.get("model") != MODEL:
+            self.abort("response")
+        self.received += 1
+        return data
+
+
+async def measure(live, package, settings):
+    from .trial import run
+    sizes = SIZES if live else (1,10)
+    async with httpx.AsyncClient(timeout=httpx.Timeout(240.0,connect=5.0),
+                                trust_env=False,follow_redirects=False,
+                                limits=httpx.Limits(max_connections=20,max_keepalive_connections=20)) as client:
+        provider = Generate(live,client,settings)
+        stage = "trial"
+        try:
+            rows = await asyncio.wait_for(run(provider,package=package,sizes=sizes,limit=20),timeout=420)
+            stage = "counts"
+            if provider.calls != sum(sizes) or provider.received != provider.calls or provider.error:
+                raise ValueError()
+            return dict(ok=True, rows=sanitize(rows,sizes))
+        except (Exception,SystemExit) as e:
+            label = provider.error or ("timeout" if isinstance(e,TimeoutError) else stage)
+            return dict(ok=False,stage=label if label in FAILURES else "trial",
+                        calls=provider.calls,received=provider.received,code=provider.code)
+
+
+def main():
+    fd = os.dup(1)
+    with open(os.devnull,"w") as silent:
+        os.dup2(silent.fileno(),1)
+        os.dup2(silent.fileno(),2)
+    logging.disable(logging.CRITICAL)
+    resource.setrlimit(resource.RLIMIT_CORE,(0,0))
+    os.umask(0o077)
+    live = sys.argv[1:]==["--live"]
+    report = dict(ok=False,stage="setup")
+    try:
+        if sys.argv[1:] not in ([],["--live"]) or not __debug__ or os.geteuid()==0:
+            raise ValueError()
+        credentials = tuple(os.environ.pop(k,"") for k in CREDENTIALS)
+        if any(k.startswith(("SUPABASE_","PGHOST","PGUSER","EMLIS_STRIPE_","FCM_","DATABASE_URL")) for k in os.environ):
+            raise ValueError()
+        # Credentials never enter the app's configuration or an initdb child.
+        report = dict(ok=False,stage="configuration")
+        report = asyncio.run(measure(live,Path("/app"),credentials))
+    except (Exception,SystemExit):
+        pass
+    line = ("EMLIS_MEASURE_9B " if live else "EMLIS_MEASURE_OFFLINE ")+json.dumps(report,separators=(",",":"))
+    os.write(fd,(line+"\n").encode())
+    os.close(fd)
+    return 0 if report["ok"] else 1
+
+
+if __name__=="__main__":
+    sys.exit(main())

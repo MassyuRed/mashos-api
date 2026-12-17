@@ -1,0 +1,60 @@
+name: Emlis synthetic first replies (offline)
+'on':
+  push:
+    branches: ['agent/emlis-cloud-run-prep-20261216']
+    paths: ['.github/workflows/emlis-measure.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.repository_id == '1110966051' && github.actor_id == '175191163'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 1
+      - name: Check the pinned API and build its local image
+        env:
+          SOURCE: f88336d171bd1159212b7fc63e7c63c256d228b2
+        run: |
+          set -euo pipefail
+          git fetch --no-tags --depth=1 origin "$SOURCE"
+          test "$(git rev-parse --verify 'FETCH_HEAD^{commit}')" = "$SOURCE"
+          python3 -IB ops/cloud_run/release/build.py api "$SOURCE" "$RUNNER_TEMP/api"
+          docker build --quiet --platform=linux/amd64 -t emlis-api-local:trial "$RUNNER_TEMP/api"
+      - name: Compile an isolated five-file context and build PostgreSQL 17 with the candidate
+        run: |
+          set -euo pipefail
+          python3 -IB -m unittest discover -s ops/cloud_run/live/measure -p test_images.py
+          mkdir "$RUNNER_TEMP/trial"
+          cp ops/cloud_run/live/measure/{Dockerfile,trial.py,database.py,entry.py} "$RUNNER_TEMP/trial/"
+          python3 -IB - "$RUNNER_TEMP/trial/schema.json" <<'PY'
+          from pathlib import Path
+          import sys
+          sys.path.insert(0, str(Path.cwd()))
+          from ops.cloud_run.live.measure.prepare import write_schema
+          write_schema(Path(sys.argv[1]))
+          PY
+          cmp "$RUNNER_TEMP/trial/schema.json" ops/cloud_run/live/measure/schema.json
+          docker build --platform=linux/amd64 --build-arg API_IMAGE=emlis-api-local:trial \
+            -t emlis-measure-local:trial "$RUNNER_TEMP/trial"
+      - name: Check 1 and 10 synthetic saves without network access
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=384m \
+            emlis-measure-local:trial | tee "$RUNNER_TEMP/check"
+          python3 -IB - "$RUNNER_TEMP/check" <<'PY'
+          import json
+          from pathlib import Path
+          import sys
+          marker, payload = Path(sys.argv[1]).read_text().strip().split(" ", 1)
+          assert marker == "EMLIS_MEASURE_OFFLINE"
+          report = json.loads(payload)
+          assert report["ok"] is True
+          assert [row["users"] for row in report["rows"]] == [1, 10]
+          for row in report["rows"]:
+              assert all(row[key] == row["users"] for key in ("saved", "calls", "completed", "reread"))
+          PY
