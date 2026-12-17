@@ -5,7 +5,9 @@ selects another provider, trains a model, or treats its reply as user evidence.
 """
 from __future__ import annotations
 
+from contextvars import ContextVar
 from dataclasses import dataclass, replace
+import hashlib
 import json
 import logging
 import re
@@ -10722,6 +10724,43 @@ source_updatesのtarget_textは訂正・撤回された対象で、現在の事�
         raise NaturalReplyError("natural_reply_correction_context_invalid") from None
 
 
+# Bound to one reviewed, unaddressed, current-only Free writer. This hint
+# never changes the writer mode, history projection, receipt or reply checks.
+_initial_load = ContextVar("emlis_initial_load", default=None)
+_FREE_INITIAL_SHA256 = "7b9fabf24f15fd4cf0dc9b90d94645eb9a493c9ee650c9c2d1d24b7d4eaaa728"
+
+
+def _free_initial_source_only(messages):
+    if (type(messages) is not list or len(messages) != 2
+            or any(type(m) is not dict or set(m) != {"role", "content"}
+                   or type(m["content"]) is not str for m in messages)
+            or messages[0]["role"] != "system" or messages[1]["role"] != "user"
+            or hashlib.sha256(messages[0]["content"].encode()).hexdigest() != _FREE_INITIAL_SHA256):
+        return False
+    try:
+        material = json.loads(messages[1]["content"])
+    except (ValueError, RecursionError):
+        return False
+    if (type(material) is not dict or set(material) != {"schema_version", "records", "user_frame_feedback"}
+            or material["schema_version"] != ACTIVE_MEANING_PROFILE or material["user_frame_feedback"] != []
+            or type(material["records"]) is not list or len(material["records"]) != 1):
+        return False
+    record = material["records"][0]
+    if (type(record) is not dict or set(record) != {"scope", "metadata", "meaning_state", "active_state",
+            "active_fields", "source_duties", "unknowns", "conflicts", "annotations", "source_updates"}
+            or record["scope"] != "CURRENT_INPUT" or record["meaning_state"] != "NOT_GENERATED"
+            or record["active_state"] != "RESOLVED" or type(record["metadata"]) is not dict
+            or any(record[key] != [] for key in ("source_updates", "annotations", "conflicts", "unknowns"))):
+        return False
+    emotions = record["metadata"].get("emotions")
+    fields = record["active_fields"]
+    return (type(emotions) is list and len(emotions) == 1 and type(emotions[0]) is str
+            and emotions[0] == "平穏" and type(fields) is list and len(fields) == 1
+            and type(fields[0]) is dict and fields[0].get("source_role") == "ORIGINAL_INPUT"
+            and fields[0].get("field_path") == "memo" and type(fields[0].get("text")) is str
+            and 0 < len(fields[0]["text"].strip()) <= 178)
+
+
 class SelfHostedNaturalReplySource:
     """A single authenticated OpenAI-compatible HTTP call, with no retry."""
     def __init__(self, *, endpoint, model, api_key, transport=None, correction_target_context=False):
@@ -10736,7 +10775,7 @@ class SelfHostedNaturalReplySource:
         self._transport = transport
         self._correction_target_context = correction_target_context
 
-    async def __call__(self, request):
+    async def __call__(self, request, *, _free_initial=False):
         stage, status = 'transport', None
         try:
             async with httpx.AsyncClient(transport=self._transport, follow_redirects=False,
@@ -10748,10 +10787,15 @@ class SelfHostedNaturalReplySource:
                 ) else {}
                 if self.model == QWEN_9B_NATURAL_ALIAS and request.plus_initial_pair:
                     batch_option = {"emlis_plus_initial_pair": True}
+                messages = build_natural_reply_messages(
+                    request, correction_target_context=self._correction_target_context)
+                if _free_initial and not batch_option and self.model == QWEN_9B_NATURAL_ALIAS:
+                    load = _initial_load.get()
+                    if load is not None and load.running >= 2 and _free_initial_source_only(messages):
+                        batch_option = {"emlis_batch_eligible": True}
                 response = await client.post(self.endpoint,
                     headers={"Authorization": "Bearer " + self._api_key},
-                    json={"model": self.model, "messages": build_natural_reply_messages(
-                        request, correction_target_context=self._correction_target_context),
+                    json={"model": self.model, "messages": messages,
                         "temperature": 0, "max_tokens": 2048, "stream": False,
                         "chat_template_kwargs": {"enable_thinking": False}, **batch_option})
             stage, status = 'http_status', response.status_code

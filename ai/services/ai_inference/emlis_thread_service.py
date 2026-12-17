@@ -1818,6 +1818,7 @@ class EmlisThreadService:
     async def _process_natural(self, user_id, snapshot):
         from cocolon_meaning_experience_engine.natural_reply import (
             ARTIFACT_SCHEMA, NaturalReply, NaturalReplyError, prepare_natural_reply, validate_reply,
+            SelfHostedNaturalReplySource,
             preserve_bound_answer_attendance, preserve_bound_answer_concern, preserve_bound_answer_frequency,
             preserve_bound_invitation_sadness_answer,
             preserve_bound_answer_obstruction,
@@ -2270,7 +2271,16 @@ class EmlisThreadService:
             try:
                 initial_final = (response_stage == 'FINAL' and not t['issued_count']
                                  and not t['data'].get('natural_question_stop'))
-                candidate = validate_reply(await asyncio.wait_for(self.natural_reply_source(material),
+                source = self.natural_reply_source
+                if (type(source) is SelfHostedNaturalReplySource and self.enforce_application_policy
+                        and initial_final and prior is None and t['state'] == 'INITIALIZING'
+                        and scope.tier == 'free' and free_reception and not current_only
+                        and not correcting and not has_reply_history and not history_line
+                        and voice_version == CURRENT_RECEPTION_VOICE_VERSION):
+                    operation = source(material, _free_initial=True)
+                else:
+                    operation = source(material)
+                candidate = validate_reply(await asyncio.wait_for(operation,
                     timeout=min(240.0, remaining)), material, check_initial_availability=initial_final)
                 if t.get("latest_answer_event_id") and material.analysis_material_json:
                     answer_review = compare_reply_meaning(material.material_json, candidate.text,

@@ -1378,6 +1378,8 @@ async def _send_fcm_push_v1(
     if not uniq:
         return {"status": "skipped_no_token", "success": 0, "failure": 0, "provider": "fcm_v1"}
 
+    from astor_job_queue import post_native
+
     # FCM data payload は string:string が必要
     data_str: Dict[str, str] = {}
     if data:
@@ -1429,7 +1431,7 @@ async def _send_fcm_push_v1(
         payload: Dict[str, Any] = {"message": message}
 
         async with httpx.AsyncClient(timeout=FCM_TIMEOUT_SEC) as client:
-            resp = await client.post(url, headers=headers, json=payload)
+            resp = await post_native(client, url, headers=headers, json=payload)
 
         if resp.status_code == 200:
             return True, resp.status_code, ""
@@ -1447,7 +1449,7 @@ async def _send_fcm_push_v1(
                 return False, resp.status_code, f"retry token refresh failed: {exc}"
 
             async with httpx.AsyncClient(timeout=FCM_TIMEOUT_SEC) as client:
-                resp2 = await client.post(url, headers=headers, json=payload)
+                resp2 = await post_native(client, url, headers=headers, json=payload)
 
             if resp2.status_code == 200:
                 return True, resp2.status_code, ""
@@ -1533,7 +1535,8 @@ async def _send_fcm_push_legacy(
             if data:
                 payload["data"] = data
 
-            resp = await client.post(FCM_API_URL, headers=headers, json=payload)
+            from astor_job_queue import post_native
+            resp = await post_native(client, FCM_API_URL, headers=headers, json=payload)
             if resp.status_code != 200:
                 total_failure += len(batch)
                 if private_notice:
@@ -1563,7 +1566,7 @@ async def _send_fcm_push_legacy(
                         if errs:
                             errors.extend(str(e) for e in errs[:5])
                             logger.warning("FCM delivery failure")
-            elif (data or {}).get("type") == "emotion_log":
+            elif (data or {}).get("type") in ("emotion_log", "follow_request", "watashi_map_updated"):
                 total_failure += len(batch)
             else:
                 total_success += len(batch)

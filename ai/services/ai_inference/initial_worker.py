@@ -83,11 +83,32 @@ async def wait_or_stop(stop_event, delay):
         pass
 
 
+class _InitialLoad:
+    """Only one integer, local to a single poller and its event loop."""
+    __slots__ = ("running",)
+
+    def __init__(self):
+        self.running = 0
+
+
+async def _counted_finish(owner, assignment, load):
+    from cocolon_meaning_experience_engine.natural_reply import _initial_load
+
+    token = _initial_load.set(load)
+    load.running += 1
+    try:
+        return await _finish(owner, assignment)
+    finally:
+        load.running -= 1
+        _initial_load.reset(token)
+
+
 async def poll_initial(owner, stop_event, *, limit=1):
     """One claim stream, no prefetch. Test the opt-in cap before enabling."""
     if type(limit) is not int or not 1 <= limit <= 20:
         raise ValueError("invalid initial concurrency")
     active = set()
+    load = (_InitialLoad() if limit > 1 and os.getenv("EMLIS_FREE_INITIAL_PAIR_OPT_IN") == "true" else None)
     backoff = 1
     try:
         while not stop_event.is_set():
@@ -113,7 +134,9 @@ async def poll_initial(owner, stop_event, *, limit=1):
             if stop_event.is_set():
                 break
             if isinstance(assignment, dict):
-                active.add(asyncio.create_task(_finish(owner, assignment)))
+                job = (_counted_finish(owner, assignment, load) if load is not None
+                       else _finish(owner, assignment))
+                active.add(asyncio.create_task(job))
                 await asyncio.sleep(0)
             elif assignment in ("idle", "paused"):
                 backoff = 1

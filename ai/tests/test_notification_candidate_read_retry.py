@@ -119,7 +119,7 @@ def test_push_settlement_never_reopens_delivery_or_overwrites_replacement(monkey
     monkeypatch.setattr(worker, "_run_worker_maintenance", AsyncMock())
     monkeypatch.setattr(worker, "_handle_send_fcm_push_v1", send)
     with pytest.raises(asyncio.CancelledError):
-        asyncio.run(worker._worker_loop())
+        asyncio.run(worker._aggregate_loop(asyncio.Event()))
     assert delivery_count == 1
     assert provider_calls == (2 if failure == "provider_failed" else 1)
     assert row["status"] == ("running" if failure == "replacement_claim" else "done")

@@ -57,6 +57,12 @@ if str(_CURRENT_DIR) not in sys.path:
 if __name__ == "__main__":
     import emlis_cloud_events
     emlis_cloud_events.install("worker")
+    # Cloud Run saves and reserves emotion notifications in SQL. Keep the
+    # transport queued before importing the module that snapshots these flags.
+    # This never turns on FCM itself or changes anyone's notification settings.
+    os.environ.setdefault("FCM_PUSH_QUEUE_ENABLED", "true")
+    if os.getenv("EMLIS_INITIAL_CONCURRENCY") in {str(n) for n in range(2, 9)}:
+        os.environ.setdefault("EMLIS_FREE_INITIAL_PAIR_OPT_IN", "true")
 
 
 def _install_optional_perf_runtime_stubs() -> None:
@@ -134,7 +140,7 @@ from astor_job_types import (
 )
 from astor_job_queue import (
     AstorQueueTemporarilyUnavailable, JOBS_TABLE, MAP_JOB_TYPES, check_map_job_owner, renew_map_job_progress,
-    MAP_MODEL_PROVIDER_BUSY,
+    MAP_MODEL_PROVIDER_BUSY, NATIVE_UNCONFIRMED, native_dispatch_for,
     map_history_checkpoint, prune_map_history_checkpoints,
     fetch_next_queued_job,
     claim_job,
@@ -3752,6 +3758,7 @@ async def _aggregate_loop(stop_event) -> None:
         # Only a MAP claimant may settle its running generation.
         map_claim = claimed if claimed.job_type in MAP_JOB_TYPES else None
         settlement_claim = claimed if map_claim is not None or claimed.job_type in PUSH_JOB_TYPES else None
+        dispatch = native_dispatch_for(claimed)
         # Process claimed job
         try:
             if claimed.job_type == "myprofile_latest_refresh_v1":
@@ -4485,10 +4492,13 @@ async def _aggregate_loop(stop_event) -> None:
                     await settle_once(claimed, worker_id, _handle_send_fcm_push_v1,
                                       mark_done_if_unchanged, mark_failed)
                     continue
-                push_res = await _handle_send_fcm_push_v1(
-                    user_id=claimed.user_id,
-                    payload=(claimed.payload or {}),
-                )
+                if dispatch is not None:
+                    push_res = await dispatch.deliver(_handle_send_fcm_push_v1)
+                else:
+                    push_res = await _handle_send_fcm_push_v1(
+                        user_id=claimed.user_id,
+                        payload=(claimed.payload or {}),
+                    )
                 if push_res["status"] == "deferred_deep_insight_theme_notification":
                     # A plan downgrade delayed eligibility. Keep this same
                     # durable job and leave the send retry budget untouched.
@@ -4510,6 +4520,8 @@ async def _aggregate_loop(stop_event) -> None:
                     expected_updated_at=claimed.updated_at,
                     claim=claimed,
                 )
+                if not done and dispatch is not None and dispatch.may_have_sent:
+                    raise MapJobClaimUnavailable(NATIVE_UNCONFIRMED)
                 if not done:
                     await requeue(
                         job_key=claimed.job_key,
@@ -4548,6 +4560,18 @@ async def _aggregate_loop(stop_event) -> None:
             else:
                 logger.info('MAP analysis unavailable. key=%s type=%s', claimed.job_key, claimed.job_type)
         except Exception as exc:
+            if dispatch is not None and dispatch.reserving:
+                # The stale scanner can retry a claim without a marker. It
+                # quarantines a marker whose acknowledgement was lost.
+                logger.warning("Native dispatch reservation not confirmed")
+                continue
+            if dispatch is not None and dispatch.may_have_sent:
+                try:
+                    await mark_failed(job_key=claimed.job_key, worker_id=worker_id,
+                                      error=NATIVE_UNCONFIRMED, claim=claimed)
+                except Exception:
+                    logger.warning("Native notification settlement unconfirmed")
+                continue
             # Retry with backoff, then fail
             try:
                 attempts = int(claimed.attempts or 0)
@@ -4561,6 +4585,8 @@ async def _aggregate_loop(stop_event) -> None:
                     logger.info('MAP waiting for provider capacity. type=%s', claimed.job_type)
                     continue
                 last_error = exc.detail if model_limited else str(exc)
+                if dispatch is not None:
+                    last_error = "native_notification_not_sent"
                 if attempts >= max_attempts and not model_limited:
                     try:
                         if claimed.job_type == "inspect_reflection_v1":

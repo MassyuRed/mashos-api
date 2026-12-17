@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
 from typing import Any, Dict, List, Optional
@@ -501,6 +502,79 @@ def _settlement_claim_params(job: AstorJob) -> Dict[str, str]:
     }
 
 
+# Only the two single-recipient notifications whose enqueue is insert-only.
+# No body, token, endpoint or provider response is written to this marker.
+NATIVE_UNCONFIRMED = "native_dispatch_unconfirmed"
+_NATIVE_KEYS = ("fcm_push:follow_request:", "fcm_push:watashi_map_updated:")
+_NATIVE_NOT_STARTED = f"(last_error.is.null,last_error.neq.{NATIVE_UNCONFIRMED})"
+_native_scope = ContextVar("native_dispatch", default=None)
+
+
+def native_dispatch_for(job: AstorJob):
+    if job.job_type == "send_fcm_push_v1" and job.job_key.startswith(_NATIVE_KEYS):
+        return NativeDispatch(job)
+    return None
+
+
+class NativeDispatch:
+    def __init__(self, job: AstorJob):
+        self.job = job
+        self.reserving = False
+        self.reserved = False
+        self.may_have_sent = False
+
+    async def deliver(self, handler):
+        scope = _native_scope.set(self)
+        try:
+            return await handler(user_id=self.job.user_id, payload=self.job.payload)
+        finally:
+            _native_scope.reset(scope)
+
+    async def reserve(self):
+        # A lost acknowledgement is not a permit. Do not clear a marker that
+        # could belong to another invocation of the same running claim.
+        self.reserving = True
+        job = self.job
+        if (self.may_have_sent or job.job_type != "send_fcm_push_v1"
+                or not job.job_key.startswith(_NATIVE_KEYS)
+                or job.payload.get("event_type") != job.job_key.split(":")[1]
+                or type(job.payload.get("recipient_user_ids")) is not list
+                or len(job.payload["recipient_user_ids"]) != 1):
+            raise RuntimeError("Invalid single-recipient dispatch")
+        params = {**_settlement_claim_params(job), "updated_at": "eq." + job.updated_at,
+                  "select": "job_key,updated_at,last_error"}
+        if self.reserved:  # credential refresh after a confirmed 401
+            params["last_error"] = "eq." + NATIVE_UNCONFIRMED
+        else:
+            params["or"] = _NATIVE_NOT_STARTED
+        result = await sb_patch(f"/rest/v1/{JOBS_TABLE}", params=params,
+            json={"last_error": NATIVE_UNCONFIRMED}, prefer="return=representation", timeout=5.0)
+        rows = result.json() if result.status_code == 200 else None
+        if (type(rows) is not list or len(rows) != 1 or type(rows[0]) is not dict
+                or rows[0].get("job_key") != job.job_key or rows[0].get("last_error") != NATIVE_UNCONFIRMED
+                or _parse_iso_z(rows[0].get("updated_at")) is None):
+            raise RuntimeError("Dispatch permit unavailable")
+        job.updated_at = rows[0]["updated_at"]
+        self.reserved = True
+        self.reserving = False
+
+
+async def post_native(client, url, **kwargs):
+    dispatch = _native_scope.get()
+    if dispatch is None:
+        return await client.post(url, **kwargs)
+    await dispatch.reserve()
+    dispatch.may_have_sent = True
+    try:
+        response = await client.post(url, **kwargs)
+    except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
+        dispatch.may_have_sent = False
+        raise
+    if response.status_code in (400, 401, 403, 404, 413, 429):
+        dispatch.may_have_sent = False
+    return response
+
+
 async def renew_map_job_progress(job: AstorJob) -> None:
     # run_after schedules queued rows only. While running it holds the last
     # accepted phase; started_at continues to report the original claim time.
@@ -641,6 +715,8 @@ async def _settle_claim_retry(job: AstorJob, patch: Dict[str, Any], *, now: str)
     rows = response.json()
     if not isinstance(rows, list) or len(rows) > 1:
         raise MapJobClaimUnavailable('map_retry_unavailable')
+    if not rows and job.job_key.startswith(_NATIVE_KEYS):
+        raise MapJobClaimUnavailable("native_notification_settlement_unconfirmed")
     if not rows and job.job_key.startswith("fcm_push:emotion_log_once:"):
         raise MapJobClaimUnavailable("emotion_notification_settlement_unconfirmed")
     if not rows:
@@ -897,6 +973,17 @@ async def requeue_stale_running_jobs(
             "updated_at": now_iso,
         }
         filters = {"job_key": f"eq.{jk}", "status": "eq.running"}
+        if row.get("job_type") == "send_fcm_push_v1" and jk.startswith(_NATIVE_KEYS):
+            # A pre-dispatch scan must not requeue a later dispatch, even
+            # when the marker write did not change updated_at.
+            for field in ("job_type", "worker_id", "started_at", "updated_at", "attempts", "max_attempts"):
+                value = row.get(field)
+                filters[field] = "is.null" if value is None else f"eq.{value}"
+            if row.get("last_error") == NATIVE_UNCONFIRMED:
+                filters["last_error"] = "eq." + NATIVE_UNCONFIRMED
+                patch.update(status="failed", finished_at=now_iso, last_error=NATIVE_UNCONFIRMED)
+            else:
+                filters["or"] = _NATIVE_NOT_STARTED
         if row.get('job_type') in MAP_JOB_TYPES:
             # A phase heartbeat, a new enqueue, or another claim after this
             # scan must win. A dead final attempt must not be launched again.
@@ -922,11 +1009,13 @@ async def requeue_stale_running_jobs(
             if r.status_code == 200:
                 changed = r.json()
                 if isinstance(changed, list) and changed:
-                    if patch['status'] == 'failed':
+                    if patch["last_error"] == NATIVE_UNCONFIRMED:
+                        logger.warning("Native notification requires reconciliation")
+                    elif patch['status'] == 'failed':
                         logger.warning('Stalled MAP generation exhausted its attempts')
                     else:
                         requeued += 1
-            elif r.status_code == 204 and row.get('job_type') not in MAP_JOB_TYPES:
+            elif r.status_code == 204 and patch['status'] == 'queued' and row.get('job_type') not in MAP_JOB_TYPES:
                 requeued += 1
         except Exception as exc:
             logger.error("requeue stale running job failed. key=%s err=%s", jk, exc)
