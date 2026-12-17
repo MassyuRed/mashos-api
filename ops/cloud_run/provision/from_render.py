@@ -149,7 +149,11 @@ def transfer(args, payload):
                "--number", args.number, "--out", args.out]
     if args.apply:
         command.append("--apply")
-    proc = subprocess.run(command, input=payload, capture_output=True, close_fds=True)
+    lock = getattr(args, "link_lock", None)
+    if lock is not None:
+        command.append("--private-link")
+    proc = subprocess.run(command, input=payload, capture_output=True, close_fds=True,
+                          pass_fds=() if lock is None else (lock,))
     marker = "Emlis-SECRETS-READY" if args.apply else "Emlis-SECRET-INPUT-CHECKED"
     require(proc.returncode == 0 and proc.stdout.strip() == marker.encode(),
             "secret-import-review" if args.apply else "secret-input")

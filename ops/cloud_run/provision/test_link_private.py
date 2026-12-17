@@ -220,6 +220,94 @@ class Link(unittest.TestCase):
             self.apply()
         self.assertFalse(self.times or self.cloud.patches)
 
+    def install_with_drop(self, suffix, after=35):
+        self.seed([("worker", key) for key in MEASURED])
+        self.pending = self.root / ".emlis-production" / "pending-import"
+        def send(path, body=None, optional=False):
+            result = self.manager(path, body, optional)
+            if body and suffix in path and len(self.manager.rows) == after:
+                raise ConnectionError("received remotely but lost reply")
+            return result
+
+        def transfer(args, payload):
+            self.assertGreaterEqual(args.link_lock, 0)
+            importer = L["BRIDGE"]["CONFIG"]
+            refs = importer["import_all"](send, P, NUM, importer["normalize"](payload),
+                                          importer["Pending"](self.pending.parent))
+            data = json.dumps(dict(project=P, number=NUM, secrets=refs)).encode()
+            importer["write_private"](args.out, data)
+
+        self.enterContext(patch.dict(L["BRIDGE"], transfer=transfer))
+        with self.assertRaises(ConnectionError):
+            self.apply()
+        self.assertFalse(self.cloud.patches)
+        self.assertEqual(self.pending.stat().st_mode & 0o777, 0o600)
+        self.assertNotIn(F["SENTINEL"], self.pending.read_text())
+        self.item = self.pending.read_text().split()[0]
+        self.row = self.manager.rows[self.item]
+        self.assertEqual(self.row["meta"]["annotations"]["emlis-import"], self.pending.read_text().split()[1])
+        # Disarm the simulated connection failure on resume.
+        after = -1
+
+    def check_recovered(self):
+        self.apply()
+        self.assertFalse(self.pending.exists())
+        self.assertEqual(len(self.manager.rows), 91)
+        for op in ("?secretId=", ":addVersion", ":setIamPolicy"):
+            self.assertEqual(sum(op in path for path in self.manager.writes), 88)
+        self.assertTrue(all(len(row["versions"]) == 1 for row in self.manager.rows.values()))
+        self.assertEqual(len(self.cloud.patches), 4)
+        self.assertNotIn(F["SENTINEL"], self.out.getvalue())
+        self.manager.writes.clear()
+        self.apply()
+        self.assertFalse(self.manager.writes)
+        self.assertEqual(len(self.cloud.patches), 4)
+
+    def test_disconnect_after_create(self):
+        self.install_with_drop("?secretId=", 4)
+        self.check_recovered()
+
+    def test_disconnect_after_version(self):
+        self.install_with_drop(":addVersion")
+        self.check_recovered()
+
+    def test_disconnect_after_last_grant(self):
+        self.install_with_drop(":setIamPolicy", 91)
+        self.check_recovered()
+
+    def test_pending_rejects_unrelated_objects_or_unlisted_version(self):
+        self.install_with_drop(":addVersion")
+        self.manager.writes.clear()
+        for changes, error in [
+            (dict(meta=dict(self.row["meta"], annotations={})), "pending-identity"),
+            (dict(stored=dict(self.row["stored"], payload={"data":"YQ=="})), "value-mismatch"),
+            (dict(policy={"bindings":[{"members":["allUsers"]}]}), "unexpected-access"),
+        ]:
+            with patch.dict(self.row, changes), self.assertRaisesRegex(SystemExit, error):
+                self.apply()
+        original = self.manager
+        def delayed(path, *args, **kwargs):
+            if path.startswith("/" + self.item + "/versions?"):
+                return {}
+            return original(path, *args, **kwargs)
+        with patch.object(self, "manager", delayed), self.assertRaisesRegex(SystemExit, "version-not-listed"):
+            self.apply()
+        self.assertFalse(original.writes or self.cloud.patches)
+        self.pending.unlink()
+        with self.assertRaisesRegex(SystemExit, "secret-incomplete"):
+            self.apply()
+        self.assertFalse(original.writes or self.cloud.patches)
+
+    def test_parallel_install_does_not_start_a_second_transfer(self):
+        original = L["BRIDGE"]["collect"]
+        def parallel(*args):
+            with self.assertRaisesRegex(SystemExit, "link-running"):
+                self.apply()
+            return original(*args)
+        with patch.dict(L["BRIDGE"], collect=parallel):
+            self.apply()
+        self.assertEqual(self.times, 1)
+
     def test_destination_drift_rejected_even_when_complete(self):
         self.apply()
         self.reads.clear()

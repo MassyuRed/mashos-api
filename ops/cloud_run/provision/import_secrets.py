@@ -10,10 +10,13 @@ import base64
 import hmac
 import json
 import os
+from pathlib import Path
 import re
+import secrets
 import stat
 import subprocess
 import sys
+import tempfile
 from urllib import error, request
 from urllib.parse import urlsplit
 
@@ -245,16 +248,70 @@ def client(token, number):
     return call
 
 
-def provision(call, project, number, role, key, value):
-    identifier = "emlis-" + role + "-" + key.lower().replace("_", "-")
+def write_private(path, data):
+    """Publish a complete owner-only file, without replacing an existing file."""
+    path = Path(path)
+    fd, tmp = tempfile.mkstemp(dir=path.parent)
+    try:
+        with os.fdopen(fd, "wb") as out:
+            out.write(data)
+            out.flush()
+            os.fsync(out.fileno())
+        os.link(tmp, path)
+    finally:
+        os.unlink(tmp)
+
+
+def secret_id(role, key):
+    return "emlis-" + role + "-" + key.lower().replace("_", "-")
+
+
+class Pending:
+    """One in-flight create, bound to a random annotation. Never store the value."""
+    def __init__(self, folder):
+        self.path = Path(folder) / "pending-import"
+        self.identifier = self.mark = None
+        if os.path.lexists(self.path):
+            st = self.path.lstat()
+            require(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1
+                    and st.st_mode & 0o077 == 0 and st.st_size < 512, "pending-file")
+            item = self.path.read_text().split()
+            require(len(item) == 2 and re.fullmatch("[0-9a-f]{32}", item[1])
+                    and item[0] in {secret_id(r, k) for r, keys in ALLOWED.items() for k in keys},
+                    "pending-file")
+            self.identifier, self.mark = item
+
+    def start(self, identifier):
+        require(self.identifier is None or self.identifier == identifier, "pending-order")
+        if self.identifier is None:
+            self.mark = secrets.token_hex(16)
+            write_private(self.path, f"{identifier} {self.mark}".encode("ascii"))
+            self.identifier = identifier
+        return {"emlis-import": self.mark}
+
+    def finish(self, identifier):
+        if self.identifier == identifier:
+            self.path.unlink()
+            self.identifier = self.mark = None
+
+
+def provision(call, project, number, role, key, value, *, pending=None, check=False):
+    identifier = secret_id(role, key)
     path = "/" + identifier
     name = "projects/" + number + "/secrets" + path
     meta = {"replication": REPLICA, "labels": {"emlis": "production", "role": role}}
     info = call(path, optional=True)
     if info is None:
+        if check:
+            return
+        if pending is not None:
+            meta["annotations"] = pending.start(identifier)
         info = call("?secretId=" + identifier, meta)
     require(info.get("name") == name and all(info.get(k) == v for k, v in meta.items()),
             "secret-identity")
+    tracked = pending is not None and pending.identifier == identifier
+    if tracked:
+        require(info.get("annotations") == {"emlis-import": pending.mark}, "pending-identity")
     policy_url = path + ":getIamPolicy?options.requestedPolicyVersion=3"
     policy = call(policy_url)
     expected = [{"role": ACCESSOR, "members": [
@@ -263,21 +320,46 @@ def provision(call, project, number, role, key, value):
     versions = call(path + "/versions?pageSize=2")
     rows = versions.get("versions", [])
     require(not versions.get("nextPageToken") and len(rows) <= 1, "multiple-versions")
+    if (check or pending is not None) and (not rows or not policy.get("bindings")):
+        # An unbound value can only be resumed before its first grant, on this
+        # exact import. Do not restore access to an unrelated or completed item.
+        require(tracked and not policy.get("bindings") and policy.get("etag"), "secret-incomplete")
     if not rows:
+        if tracked:
+            # A list alone may lag a successful addVersion after a disconnect.
+            require(call(path + "/versions/1", optional=True) is None, "version-not-listed")
+        if check:
+            return
         body = {"payload": {"data": base64.b64encode(value.encode()).decode("ascii")}}
         rows = [call(path + ":addVersion", body)]
     require(rows[0].get("name") == name + "/versions/1" and rows[0].get("state") == "ENABLED",
             "unexpected-version")
     # Check only the supplied version of this managed secret, in memory. A rerun
     # with changed values fails and never rotates any live reference.
-    payload = call(path + "/versions/1:access")["payload"]["data"]
+    response = call(path + "/versions/1:access")
+    require(response.get("name") == name + "/versions/1", "unexpected-version")
+    payload = response["payload"]["data"]
     require(hmac.compare_digest(base64.b64decode(payload, validate=True), value.encode()),
             "value-mismatch")
+    if check:
+        return
     if not policy.get("bindings"):
         require(policy.get("etag"), "policy-etag")
         call(path + ":setIamPolicy", {"policy": {**policy, "bindings": expected}})
         require(call(policy_url).get("bindings") == expected, "access-check")
+    if tracked:
+        pending.finish(identifier)
     return {"secret": identifier, "version": "1"}
+
+
+def import_all(api, project, number, settings, pending=None):
+    order = [(role, k) for role, values in settings.items() for k in sorted(values)]
+    if pending is not None and pending.identifier:
+        order.sort(key=lambda pair: secret_id(*pair) != pending.identifier)
+    refs = {role: {} for role in settings}
+    for role, key in order:
+        refs[role][key] = provision(api, project, number, role, key, settings[role][key], pending=pending)
+    return refs
 
 
 def main():
@@ -286,6 +368,7 @@ def main():
     parser.add_argument("--number", required=True)
     parser.add_argument("--out", required=True)
     parser.add_argument("--apply", action="store_true")
+    parser.add_argument("--private-link", action="store_true")
     args = parser.parse_args()
     require(stat.S_ISFIFO(os.fstat(sys.stdin.fileno()).st_mode), "private-pipe-required")
     raw = sys.stdin.buffer.read(4 * 1024 * 1024 + 1)
@@ -296,11 +379,10 @@ def main():
         return
     require(not os.path.lexists(args.out), "output-exists")
     api = client(admin_token(args.project, args.number), args.number)
-    refs = {role: {k: provision(api, args.project, args.number, role, k, v)
-                   for k, v in sorted(values.items())} for role, values in settings.items()}
-    fd = os.open(args.out, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-    with os.fdopen(fd, "w") as out:
-        json.dump({"project": args.project, "number": args.number, "secrets": refs}, out)
+    pending = Pending(Path(args.out).parent) if args.private_link else None
+    refs = import_all(api, args.project, args.number, settings, pending)
+    write_private(args.out, json.dumps({"project": args.project, "number": args.number,
+                                        "secrets": refs}).encode())
     print("Emlis-SECRETS-READY")
 
 

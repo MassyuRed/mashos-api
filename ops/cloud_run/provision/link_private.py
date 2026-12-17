@@ -1,5 +1,6 @@
 """One-time transition from the empty private install. No outside access by default."""
 import argparse
+import fcntl
 from hashlib import sha256
 import hmac
 import json
@@ -115,29 +116,16 @@ def verify_destinations(settings, overrides):
             require("onrender.com" not in value, "legacy-destination")
 
 
-def preflight_secrets(project, number, settings):
+def preflight_secrets(project, number, settings, pending=None):
     """Compare every existing secret before allowing the first new write."""
     config = BRIDGE["CONFIG"]
     require({role: set(values) for role, values in settings.items()} == config["ALLOWED"],
             "secret-setting-set")
     client = config["client"](config["admin_token"](project, number), number)
 
-    class Absent(Exception):
-        pass
-
     def read_only(path, body=None, optional=False):
-        # Only a missing secret is new. Never repair an existing, incomplete
-        # import or grant access during this check.
         require(body is None, "secret-incomplete")
-        result = client(path, optional=optional)
-        if optional and result is None:
-            raise Absent
-        if ":getIamPolicy" in path:
-            require(result.get("bindings"), "unexpected-access")
-        if path.endswith(":access"):
-            expected = "projects/" + number + "/secrets" + path.removesuffix(":access")
-            require(result.get("name") == expected, "unexpected-version")
-        return result
+        return client(path, optional=optional)
 
     # Check the three worker settings used in Tokyo first, then all remaining
     # normalized settings, including worker values inherited from the API.
@@ -145,10 +133,8 @@ def preflight_secrets(project, number, settings):
                 for suffix in ("ENDPOINT", "MODEL", "API_KEY")]
     all_keys = {(role, key) for role, values in settings.items() for key in values}
     for role, key in measured + sorted(all_keys.difference(measured)):
-        try:
-            config["provision"](read_only, project, number, role, key, settings[role][key])
-        except Absent:
-            continue
+        config["provision"](read_only, project, number, role, key, settings[role][key],
+                            pending=pending, check=True)
 
 
 def load(path):
@@ -176,6 +162,18 @@ def run(images, allowed, origins, audience, api, *, owner_login=False):
     private.mkdir(mode=0o700, exist_ok=True)
     require(private.resolve() == private and private.stat().st_uid == os.getuid()
             and private.stat().st_mode & 0o077 == 0, "private-directory")
+    lock = os.open(private, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Emlis-STOP link-running") from None
+        connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login)
+    finally:
+        os.close(lock)
+
+
+def connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login):
     filename = private / "refs.json"
     resume = os.path.lexists(filename)
     require(audience in ("origin", "endpoint", "keep"), "google-audience")
@@ -193,6 +191,9 @@ def run(images, allowed, origins, audience, api, *, owner_login=False):
         private_file(pin, "destination-binding")
         with pin.open("rb") as stream:
             require(hmac.compare_digest(stream.read(65), binding), "destination-mismatch")
+    importer = BRIDGE["CONFIG"]
+    pending = importer["Pending"](private)
+    require(not pending.identifier or (pinned and not resume), "pending-state")
     if resume:
         private_file(filename, "private-refs")
         refs = load(filename)
@@ -225,17 +226,14 @@ def run(images, allowed, origins, audience, api, *, owner_login=False):
         settings = BRIDGE["CONFIG"]["normalize"](payload)
         verify_destinations(settings, overrides)
         verify_billing(settings)
-        preflight_secrets(project, number, settings)
+        preflight_secrets(project, number, settings, pending)
         verify_shared(settings)
         del settings
         # Persist before transfer: an interruption after refs.json is written
         # must not allow a different set of destinations to be attached.
         if not pinned:
-            fd = os.open(pin, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-            with os.fdopen(fd, "wb") as stream:
-                stream.write(binding)
-                stream.flush()
-                os.fsync(stream.fileno())
+            importer["write_private"](pin, binding)
+        args.link_lock = lock
         BRIDGE["transfer"](args, payload)
         del payload
         refs = load(filename)

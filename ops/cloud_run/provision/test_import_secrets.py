@@ -51,6 +51,8 @@ class Manager:
             self.rows[identifier] = {"meta": info, "policy": {"etag": "initial"}, "versions": []}
             return info
         identifier = path[1:].split("/")[0].split(":")[0]
+        if path.endswith("/versions/1") and optional:
+            return next(iter(self.rows[identifier]["versions"]), None)
         if optional:
             return self.rows.get(identifier, {}).get("meta")
         row = self.rows[identifier]
@@ -139,6 +141,40 @@ class ImportTest(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "unexpected-access"):
             run(SENTINEL)
         self.assertEqual(manager.writes, [])
+
+    def test_resume_after_every_new_remote_write_preserves_three_existing_settings(self):
+        settings = normalize(json.dumps(sample()))
+        with tempfile.TemporaryDirectory() as folder:
+            for interrupted in range(1, 3 * 88 + 1):
+                with self.subTest(write=interrupted):
+                    manager = Manager()
+                    for suffix in ("ENDPOINT", "MODEL", "API_KEY"):
+                        key = "EMLIS_NATURAL_REPLY_" + suffix
+                        provision(manager, PROJECT, NUMBER, "worker", key, settings["worker"][key])
+                    existing = set(manager.rows)
+                    manager.writes.clear()
+
+                    def disconnect(path, body=None, optional=False):
+                        result = manager(path, body, optional)
+                        if body and len(manager.writes) == interrupted:
+                            raise ConnectionError
+                        return result
+
+                    with self.assertRaises(ConnectionError):
+                        m["import_all"](disconnect, PROJECT, NUMBER, settings, m["Pending"](folder))
+                    pending = m["Pending"](folder)
+                    for role, values in settings.items():
+                        for key, value in values.items():
+                            provision(manager, PROJECT, NUMBER, role, key, value, pending=pending, check=True)
+                    self.assertEqual(len(manager.writes), interrupted)
+                    m["import_all"](manager, PROJECT, NUMBER, settings, pending)
+                    self.assertIsNone(pending.identifier)
+                    self.assertEqual(len(manager.writes), 264)
+                    self.assertFalse(any(key in p for p in manager.writes for key in existing))
+                    self.assertEqual(len(manager.rows), 91)
+                    for item in manager.rows.values():
+                        self.assertEqual(len(item["versions"]), 1)
+                        self.assertEqual(len(item["policy"]["bindings"]), 1)
 
     def test_output_no_payloads_and_private(self):
         manager = Manager()
