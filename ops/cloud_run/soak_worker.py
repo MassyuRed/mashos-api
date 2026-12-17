@@ -5,6 +5,7 @@ import time
 from uuid import uuid4
 
 import httpx
+import psycopg
 import pytest
 
 from recover_db import Db
@@ -117,11 +118,19 @@ class Transport:
         return True
 
 
-async def run(connect, stamp, local):
-    """Poll until the driver removes the service. The audit detects restart or stall."""
-    assert __debug__ and type(local) is bool
-    deadline = time.monotonic() + 75 * 60
-    process_id = str(uuid4())
+def session_alive(db):
+    """Check a known-idle connection before any operation that could take work."""
+    try:
+        assert db.autocommit and db.execute("select 1").fetchone() == (1,)
+    except (psycopg.OperationalError, psycopg.InterfaceError) as exc:
+        if db.broken or exc.sqlstate in ("57P01", "57P02") or (exc.sqlstate or "").startswith("08"):
+            return False
+        raise
+    return True
+
+
+async def poll_session(connect, stamp, local, deadline, process_id, reason):
+    """Only rotate at the boundary between polls. Never retry an uncertain claim."""
     with connect(CONTROL) as db, pytest.MonkeyPatch.context() as hooks:
         assert db.info.dbname == CONTROL and db.autocommit and db.info.server_version // 10000 == 17
         db.execute("set time zone 'UTC'")
@@ -163,9 +172,16 @@ async def run(connect, stamp, local):
         owner = _active_application_owner(hooks, adapter.reply, "paid")
         stop = asyncio.Event()
         next_beat = 0
+        renew = time.monotonic() + 15 * 60
         while time.monotonic() < deadline:
+            assert adapter.initial is None and adapter.effect is None and not adapter.called
+            if time.monotonic() >= renew:
+                return 'rotate'
+            if not session_alive(db):
+                return 'disconnected'
             if time.monotonic() >= next_beat:
-                heartbeat(db, stamp, process_id)
+                heartbeat(db, stamp, process_id, reason)
+                reason = None
                 next_beat = time.monotonic() + 3
             initial = await adapter.process_initial(owner)
             effect = await adapter.process_effect(stop)
@@ -173,3 +189,20 @@ async def run(connect, stamp, local):
             assert type(processed) is int and processed >= 0
             await asyncio.sleep(0 if initial or effect or processed else (0.1 if local else 0.9))
         raise TimeoutError("worker trial expired")
+
+
+async def run(connect, stamp, local):
+    """Keep one worker identity, deadline and heartbeat across connection changes."""
+    assert __debug__ and type(local) is bool
+    deadline = time.monotonic() + 75 * 60
+    process_id = str(uuid4())
+    drops = 0
+    reason = None
+    while time.monotonic() < deadline:
+        reason = await poll_session(connect, stamp, local, deadline, process_id, reason)
+        assert reason in ('rotate', 'disconnected')
+        if reason == 'disconnected':
+            drops += 1
+            assert drops <= 3
+            await asyncio.sleep(0.2)
+    raise TimeoutError("worker trial expired")

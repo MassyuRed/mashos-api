@@ -17,12 +17,13 @@ D = runpy.run_path(str(HERE / 'tokyo_delivery.py'))
 T, guard, emit, docker = (D[name] for name in ('T', 'guard', 'emit', 'docker'))
 PHASES = ('prepare', 'standby', 'primary')
 CMD = ['python', '-IB', 'ops/cloud_run/soak_entry.py']
-PIN = '6076f34e5006e6955c63fb14972ecd5d65f33b863f3b35e3b565ab13887d8689'
+PIN = 'a857c4ab4b144c38489d46b3adc4cf1354094690a115a84d0c6279765f929874'
 SIZES = (1, 3, 6) * 10 + (1,)
 READY = '/soak/ready'
 FIELDS = {'wave', 'total', 'jobs', 'replies', 'effects', 'queued', 'processed', 'skipped', 'backlog',
           'oldest_ms', 'max_ms', 'p95_ms', 'elapsed_ms', 'heartbeat_ms', 'aggregate_done',
-          'aggregate_pending', 'aggregate_covered', 'aggregate_lag_ms', 'aggregate_wait_ms'}
+          'aggregate_pending', 'aggregate_covered', 'aggregate_lag_ms', 'aggregate_wait_ms',
+          'rotations', 'reconnects'}
 STABLE = ('wave', 'total', 'jobs', 'replies', 'effects', 'max_ms', 'p95_ms', 'aggregate_done',
           'aggregate_pending', 'aggregate_covered')
 
@@ -36,15 +37,27 @@ def validate(data, wave, previous=None):
           and data['queued'] == total * 4 and data['backlog'] == data['oldest_ms'] == 0,
           'accounting mismatch')
     guard(data['p95_ms'] <= data['max_ms'] <= 90_000 and data['heartbeat_ms'] <= 30_000
+          and data['reconnects'] <= 3 and data['rotations'] <= 5
           and data['aggregate_lag_ms'] <= 30_000 and data['aggregate_wait_ms'] <= 330_000,
           'delay limit')
     guard(data['aggregate_done'] <= data['aggregate_covered'] <= total * 4
           and (data['aggregate_pending'] == 0) == (data['aggregate_covered'] == total * 4),
           'aggregate accounting')
     if previous:
-        guard(all(data[k] >= previous[k] for k in ('elapsed_ms','max_ms','aggregate_done','aggregate_covered')),
+        guard(all(data[k] >= previous[k] for k in ('elapsed_ms','max_ms','aggregate_done','aggregate_covered',
+                                                   'reconnects','rotations')),
               'metrics regressed')
     return data
+
+
+def diagnose(code, raw):
+    # Never print a response or exception message. No failed write may be replayed.
+    if code == 412:
+        name = 'unknown'
+        if isinstance(raw, bytes) and re.fullmatch(
+                rb'worker_(?:gap|replaced)|(?:api|audit|queue|submit|store|connect)_[1-9][0-9]{0,3}', raw):
+            name = raw.decode('ascii')
+        raise T['Stop']('trial check 412 ' + name)
 
 
 def read(call, path, deadline, *, startup=False):
@@ -52,6 +65,7 @@ def read(call, path, deadline, *, startup=False):
     while time.monotonic() < deadline:
         try:
             code, raw = call('GET', path, True)
+            diagnose(code, raw)
             if code == 200:
                 return json.loads(raw)
             guard(code in (409, 429, 500, 502, 503, 504) or (startup and code in (401,403,404)),
@@ -81,6 +95,7 @@ def exercise(call, *, cloud):
             guard(time.monotonic() <= target + 20, 'missed window')
         begin = time.monotonic()
         code, raw = call('POST', '/soak/wave/' + str(wave), True)
+        diagnose(code, raw)
         if not wave:
             start = time.monotonic()  # first response to final submission spans at least one hour
         guard(code == 200 and json.loads(raw) == dict(wave=wave, total=sum(SIZES[:wave + 1])),
@@ -108,6 +123,8 @@ def exercise(call, *, cloud):
     final = validate(read(call, path, time.monotonic() + 35), wave, current)
     guard(all(final[k] == current[k] for k in STABLE) and final['aggregate_done'] > 0
           and final['aggregate_covered'] == 4 * final['total'], 'late changes')
+    if cloud:
+        guard(final['rotations'] + final['reconnects'] >= 4, 'session renewal')
     report(label + '_SOAK_VERIFIED', final)
     if cloud:
         guard(call('GET', READY, False)[0] in (401,403), 'anonymous invocation')
@@ -276,5 +293,10 @@ if __name__ == '__main__':
         else:
             raise T['Stop']('mode')
     except Exception as exc:
-        T['report'](trial.stage if trial else 'local', exc)
+        # Recovery.start already reported the original failure. Its last
+        # operation can be a successful deletion even when the trial failed.
+        if trial and isinstance(exc, T['Stop']) and str(exc) == 'incomplete':
+            emit('TOKYO_SOAK_FAILED_AFTER_CLEANUP')
+        else:
+            T['report'](trial.stage if trial else 'local', exc)
         sys.exit(1)

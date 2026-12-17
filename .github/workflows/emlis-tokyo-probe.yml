@@ -1,4 +1,4 @@
-name: Emlis Tokyo one-hour API and worker soak
+name: Emlis Tokyo one-hour API and worker soak with DB session renewal
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']

@@ -27,7 +27,8 @@ def prepare(db, stamp):
                 checked int not null default -1, started timestamptz);
             create table recovery_model.soak_worker (
                 stamp text primary key, process uuid, beat timestamptz, gap_ms bigint not null default 0,
-                replaced boolean not null default false);
+                replaced boolean not null default false, rotations integer not null default 0,
+                reconnects integer not null default 0);
             create table recovery_model.soak_records (
                 wave int not null, owner_id uuid not null, submission_id uuid unique not null,
                 input_id uuid unique not null, primary key(wave, owner_id));
@@ -61,16 +62,18 @@ def prepare(db, stamp):
         soak_queue.prepare(db)
 
 
-def heartbeat(db, stamp, process_id):
+def heartbeat(db, stamp, process_id, reason=None):
     # Keep the evidence of a second worker even if it stops immediately.
     assert db.autocommit
+    assert reason in (None, 'rotate', 'disconnected')
     row = db.execute("""
         update recovery_model.soak_worker
         set gap_ms=greatest(gap_ms, ceil(extract(epoch from statement_timestamp()-beat)*1000)::bigint),
+            rotations=rotations+%s, reconnects=reconnects+%s,
             replaced=replaced or (process is not null and process<>%s),
             process=coalesce(process,%s), beat=statement_timestamp()
         where stamp=%s returning replaced,gap_ms
-    """, (process_id, process_id, stamp)).fetchone()
+    """, (int(reason == 'rotate'), int(reason == 'disconnected'), process_id, process_id, stamp)).fetchone()
     assert row is not None and not row[0] and row[1] <= HEARTBEAT_MS
 
 
@@ -80,7 +83,9 @@ def _gap(db, stamp):
                greatest(gap_ms,ceil(extract(epoch from statement_timestamp()-beat)*1000)::bigint)
         from recovery_model.soak_worker where stamp=%s
     """, (stamp,)).fetchone()
-    assert row is not None and not row[0] and row[2] <= HEARTBEAT_MS
+    assert row is not None
+    assert not row[0], "worker_replaced"
+    assert row[2] <= HEARTBEAT_MS, "worker_gap"
     return row[2] if row[1] else None
 
 
@@ -159,6 +164,9 @@ def status(db, stamp, process_id, wave):
         started, checked = row
         gap = _gap(db, stamp)
         assert gap is not None
+        rotations, reconnects = db.execute("""
+            select rotations,reconnects from recovery_model.soak_worker where stamp=%s
+        """, (stamp,)).fetchone()
         # These joins match the exact owner, key and diary returned to the API.
         records = db.execute("""
             select s.wave,s.input_id,s.owner_id,j.ready_at,j.state,j.attempts
@@ -246,4 +254,5 @@ def status(db, stamp, process_id, wave):
                     queued=outcomes['queued'], processed=outcomes['processed'], skipped=outcomes['skipped'],
                     backlog=len(ages), oldest_ms=max(ages, default=0), max_ms=max(completed, default=0),
                     p95_ms=completed[ceil(.95 * len(completed)) - 1] if completed else 0,
-                    elapsed_ms=_ms(now - started), heartbeat_ms=gap, **aggregates)
+                    elapsed_ms=_ms(now - started), heartbeat_ms=gap, rotations=rotations,
+                    reconnects=reconnects, **aggregates)

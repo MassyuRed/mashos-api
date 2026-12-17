@@ -20,6 +20,20 @@ SIZES = (1, 3, 6) * 10 + (1,)
 WRITERS = 6
 
 
+def diagnosis(exc):
+    """Expose only a closed set of fault locations to the authenticated driver."""
+    if type(exc) is AssertionError and exc.args in (("worker_replaced",), ("worker_gap",)):
+        return exc.args[0]
+    codes = {"soak_api.py": "api", "soak_audit.py": "audit", "soak_queue.py": "queue",
+             "rollback_entry.py": "submit", "login_store.py": "store", "rejoin_entry.py": "connect"}
+    label = "other"
+    for frame in traceback.extract_tb(exc.__traceback__):
+        code = codes.get(Path(frame.filename).name)
+        if code and 0 < frame.lineno < 10000:
+            label = f"{code}_{frame.lineno}"
+    return label
+
+
 def prepare(db, stamp):
     import tokyo_login_rest
     tokyo_login_rest.prepare(db, stamp)
@@ -143,7 +157,7 @@ def application(connect, source, stamp, local):
             if name in ("soak_api.py", "soak_audit.py", "rollback_entry.py", "login_store.py"):
                 print("SOAK_TRACE", name, line.lineno, flush=True)
         print("SOAK_STOP", type(exc).__name__, flush=True)
-        return Response(status_code=412, headers=cache)
+        return Response(diagnosis(exc), status_code=412, headers=cache)
 
     @app.get("/soak/ready")
     async def ready(request: Request):

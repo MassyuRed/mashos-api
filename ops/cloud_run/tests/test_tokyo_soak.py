@@ -1,5 +1,7 @@
 """Virtual clock for the runner only. No credentials, Google calls or real waits."""
+import asyncio
 from pathlib import Path
+from unittest.mock import Mock
 import json
 import runpy
 import pytest
@@ -8,13 +10,35 @@ S = runpy.run_path(str(Path(__file__).resolve().parents[1] / 'tokyo_soak.py'))
 Stop = S['T']['Stop']
 
 
+@pytest.mark.parametrize('reason,expected', [
+    (b'worker_gap', 'worker_gap'), (b'worker_replaced', 'worker_replaced'),
+    (b'api_200', 'api_200'), (b'submit_29', 'submit_29'),
+    (b'worker_gap\n', 'unknown'), (b'api_0', 'unknown'),
+    (b'api_221 sensitive', 'unknown'), (b'\xff', 'unknown'), (b'private', 'unknown')
+])
+def test_bounded_diagnostics(reason, expected):
+    for operation in ('GET', 'POST'):
+        requests = []
+
+        def call(method, path, authenticated):
+            requests.append(method)
+            if method == operation:
+                return 412, reason
+            return 200, b'{"ready":true}'
+
+        with pytest.raises(Stop) as error:
+            S['exercise'](call, cloud=False)
+        assert str(error.value) == 'trial check 412 ' + expected
+        assert requests.count(operation) == 1
+
+
 def metrics(n, elapsed, busy):
     k = sum(S['SIZES'][:n + 1])
     return dict(wave=n, total=k, jobs=k, replies=k, effects=k*6, queued=k*4, processed=k,
                 skipped=k, backlog=0, oldest_ms=0, max_ms=550, p95_ms=500,
                 elapsed_ms=int(elapsed*1000), heartbeat_ms=3010, aggregate_pending=int(busy),
                 aggregate_covered=k*4-int(busy), aggregate_done=k, aggregate_lag_ms=1000,
-                aggregate_wait_ms=300900)
+                aggregate_wait_ms=300900, rotations=int(elapsed//900), reconnects=0)
 
 
 @pytest.mark.parametrize('key, value', [
@@ -22,7 +46,8 @@ def metrics(n, elapsed, busy):
     ('processed', 102), ('skipped', 100), ('backlog', 1), ('oldest_ms', 1900), ('max_ms', 90001),
     ('p95_ms', 700), ('heartbeat_ms', 30001), ('aggregate_pending', 1), ('aggregate_done', 500),
     ('aggregate_covered', 403), ('aggregate_wait_ms', 330001), ('aggregate_lag_ms', 30001),
-    ('elapsed_ms', False), ('raw', 'private'), ('replies', 101.0), ('jobs', -1)
+    ('elapsed_ms', False), ('raw', 'private'), ('replies', 101.0), ('jobs', -1),
+    ('reconnects', 4), ('rotations', 6)
 ])
 def test_drift(key, value):
     report = metrics(30, 3600, False)
@@ -32,7 +57,8 @@ def test_drift(key, value):
         S['validate'](report, 30)
 
 
-@pytest.mark.parametrize('mode', ['normal','stuck','late','restart','short','public','lost','compressed'])
+@pytest.mark.parametrize('mode', ['normal','stuck','late','restart','short','public','lost','compressed',
+                                  'stale_session','renewed','lost_counter'])
 def test_schedule(monkeypatch, mode):
     class Clock:
         now = 0
@@ -67,6 +93,13 @@ def test_schedule(monkeypatch, mode):
             return 409, b''
         busy = clock.now - sent[-1] < (300 if cloud else 4) or mode == 'stuck'
         report = metrics(n, clock.now, busy)
+        if mode == 'stale_session':
+            report['rotations'] = 0
+        if mode == 'lost_counter' and n == 20:
+            report['rotations'] = 0
+        if mode == 'renewed' and report['rotations']:
+            report['rotations'] -= 1
+            report['reconnects'] = 1
         if mode == 'late' and not busy:
             report['aggregate_done'] = 0
         if mode == 'restart' and n == 12:
@@ -75,7 +108,7 @@ def test_schedule(monkeypatch, mode):
             report['elapsed_ms'] = 130
         return 200, json.dumps(report)
 
-    if mode in ('normal', 'compressed'):
+    if mode in ('normal', 'compressed', 'renewed'):
         final = S['exercise'](call, cloud=cloud)
         assert final['aggregate_covered'] == (404 if cloud else 44)
         assert len(sent) == (31 if cloud else 4)
@@ -104,3 +137,50 @@ def test_service_boundaries():
         c, = data['template']['containers']
         assert next(e['value'] for e in c['env'] if e['name']=='REC_PHASE') == name
         assert c['resources']['cpuIdle'] is False
+
+
+@pytest.fixture
+def worker(monkeypatch):
+    path = Path(__file__).resolve().parents[1]
+    monkeypatch.syspath_prepend(str(path))
+    return runpy.run_path(str(path / "soak_worker.py"))
+
+
+@pytest.mark.parametrize("state", ["alive","disconnect","shutdown","error","busy","wrong"])
+def test_probe_only_replaces_broken_idle_connection(worker, state):
+    pg = worker["psycopg"]
+    db = Mock(autocommit=True, broken=state=="disconnect")
+    db.execute.return_value.fetchone.return_value = (9 if state=="wrong" else 1,)
+    db.execute.side_effect = {"disconnect": pg.OperationalError, "shutdown": pg.errors.AdminShutdown,
+                              "error": pg.OperationalError, "busy": pg.errors.QueryCanceled}.get(state)
+    if state in ("error", "busy", "wrong"):
+        with pytest.raises(AssertionError if state=="wrong" else pg.OperationalError):
+            worker["session_alive"](db)
+    else:
+        assert worker["session_alive"](db) is (state == "alive")
+    db.execute.assert_called_once_with("select 1")
+
+
+@pytest.mark.parametrize("disconnects", [0,1,3,4])
+def test_retains_identity_and_deadline_without_replaying_unknown_work(worker, monkeypatch, disconnects):
+    seen = []
+
+    async def pretend(connect, stamp, local, deadline, process, reason):
+        seen.append((deadline, process, reason))
+        if len(seen) <= disconnects:
+            return "disconnected"
+        if len(seen) == disconnects + 1:
+            return "rotate"
+        raise ConnectionResetError("uncertain claim")
+
+    async def wait(delay):
+        assert delay == 0.2
+
+    run = worker["run"]
+    monkeypatch.setitem(run.__globals__, "poll_session", pretend)
+    monkeypatch.setattr(asyncio, "sleep", wait)
+    with pytest.raises(AssertionError if disconnects > 3 else ConnectionResetError):
+        asyncio.run(run(None, "synthetic", True))
+    assert len({x[:2] for x in seen}) == 1
+    assert [x[2] for x in seen] == [None] + ["disconnected"]*min(disconnects,3) + (
+        [] if disconnects > 3 else ["rotate"])
