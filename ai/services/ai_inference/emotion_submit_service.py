@@ -1228,6 +1228,7 @@ async def persist_emotion_submission(
     is_secret: bool = False,
     notify_friends: bool = True,
     receive_emlis_questions: bool = True,
+    submission_key: Optional[str] = None,
 ) -> Dict[str, Any]:
     """Persist one emotion submission and trigger the existing post-submit flow."""
     if type(receive_emlis_questions) is not bool:
@@ -1241,7 +1242,15 @@ async def persist_emotion_submission(
     )
 
     effective_created_at = str(created_at or "").strip() or datetime.now(timezone.utc).isoformat()
+    from initial_submission import reserve_initial
+    receipt = {"notify": bool(notify_friends)} if reserve_initial() else None
+    if submission_key is not None:
+        if receipt is None:
+            raise HTTPException(503, "Submission replay unavailable")
+        receipt.update(key=submission_key, requested_at=str(created_at or "").strip(),
+                       notify=bool(notify_friends))
     inserted = await _insert_emotion_row(
+        **({"initial_receipt": receipt} if receipt is not None else {}),
         user_id=str(user_id or "").strip(),
         emotions=normalized["emotions_tags"],
         emotion_details=normalized["emotion_details"],
@@ -1272,15 +1281,16 @@ async def persist_emotion_submission(
     except Exception:
         pass
 
-    _start_post_submit_background_tasks(
-        user_id=str(user_id or "").strip(),
-        emotion_details=normalized["emotion_details"],
-        created_at=effective_created_at,
-        avg_strength=normalized["emotion_strength_avg"],
-        memo=memo,
-        is_secret=bool(is_secret),
-        notify_friends=bool(notify_friends),
-    )
+    if receipt is None:
+        _start_post_submit_background_tasks(
+            user_id=str(user_id or "").strip(),
+            emotion_details=normalized["emotion_details"],
+            created_at=effective_created_at,
+            avg_strength=normalized["emotion_strength_avg"],
+            memo=memo,
+            is_secret=bool(is_secret),
+            notify_friends=bool(notify_friends),
+        )
 
     input_feedback_seed = (
         f"{inserted.get('id') or ''}|{inserted.get('created_at', effective_created_at) or effective_created_at}"
@@ -1324,6 +1334,7 @@ async def persist_emotion_submission(
     try:
         reply = await asyncio.wait_for(
             render_emlis_ai_reply(
+                **({"initial_queued": receipt.get("queued", False)} if receipt is not None else {}),
                 user_id=str(user_id or "").strip(),
                 subscription_tier=subscription_tier,
                 current_input=current_input,

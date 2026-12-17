@@ -5,6 +5,9 @@ No exception includes PostgREST response text or a source-bearing payload.
 """
 from __future__ import annotations
 
+import copy
+from uuid import UUID
+
 import httpx
 from supabase_client import sb_post_rpc
 
@@ -19,6 +22,20 @@ class ThreadStoreError(Exception):
 
 
 class EmlisThreadStore:
+    _initial_lease_token = None
+
+    def for_initial_job(self, token):
+        """Bind every write by this worker to its lease, without mutating the shared reader."""
+        try:
+            lease = UUID(token) if isinstance(token, str) else None
+        except ValueError:
+            lease = None
+        if not lease or not lease.int:
+            raise ThreadStoreError("invalid_initial_lease", 409)
+        scoped = copy.copy(self)
+        scoped._initial_lease_token = str(lease)
+        return scoped
+
     async def _rpc(self, name, payload, *, allow_missing=False, timeout=8.0):
         try:
             response = await sb_post_rpc(name, payload, timeout=timeout)
@@ -86,11 +103,16 @@ class EmlisThreadStore:
 
     async def commit(self, user_id, snapshot, next_state, events, *, finishing_attempt=None):
         old = snapshot.get("thread") or {}
-        result = await self._rpc("emlis_thread_commit", {
+        payload = {
             "p_user_id": user_id, "p_input_id": snapshot["original"]["id"],
             "p_thread_id": next_state["id"], "p_expected_revision": old.get("revision", 0),
             "p_source_snapshot": snapshot["original"], "p_access_tier": snapshot["tier"],
-            "p_next": next_state, "p_events": events, "p_finishing_attempt": finishing_attempt})
+            "p_next": next_state, "p_events": events, "p_finishing_attempt": finishing_attempt}
+        rpc = "emlis_thread_commit"
+        if self._initial_lease_token is not None:
+            rpc = "emlis_cloud_commit"
+            payload["p_lease_token"] = self._initial_lease_token
+        result = await self._rpc(rpc, payload)
         if not isinstance(result, dict) or not result.get("thread"):
             raise ThreadStoreError("save_result_unknown")
         return result

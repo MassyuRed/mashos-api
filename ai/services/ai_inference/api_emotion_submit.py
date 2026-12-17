@@ -210,7 +210,7 @@ def _ensure_fcm_service_account_file() -> str:
         try:
             raw_json = base64.b64decode(FCM_SERVICE_ACCOUNT_JSON_BASE64).decode("utf-8")
         except Exception as exc:
-            logger.error("Failed to decode FCM_SERVICE_ACCOUNT_JSON_BASE64: %s", exc)
+            logger.error("Failed to decode FCM_SERVICE_ACCOUNT_JSON_BASE64")
             raw_json = None
     elif FCM_SERVICE_ACCOUNT_JSON:
         raw_json = FCM_SERVICE_ACCOUNT_JSON
@@ -221,7 +221,7 @@ def _ensure_fcm_service_account_file() -> str:
     try:
         info = json.loads(raw_json)
     except Exception as exc:
-        logger.error("Invalid FCM service account JSON: %s", exc)
+        logger.error("Invalid FCM service account JSON")
         return ""
 
     # NOTE: firebase_admin.credentials.Certificate() はファイルパスを最も確実に扱えるため、
@@ -239,7 +239,7 @@ def _ensure_fcm_service_account_file() -> str:
         _FCM_SERVICE_ACCOUNT_TMPFILE = path
         return path
     except Exception as exc:
-        logger.error("Failed to write service account JSON to tmp file: %s", exc)
+        logger.error("Failed to write service account JSON to tmp file")
         return ""
 
 
@@ -264,7 +264,7 @@ def _ensure_firebase_admin_initialized() -> bool:
             import firebase_admin
             from firebase_admin import credentials
         except Exception as exc:
-            logger.error("firebase-admin is not available: %s", exc)
+            logger.error("firebase-admin is not available")
             return False
 
         # 既に named app があればそれを使う
@@ -299,7 +299,7 @@ def _ensure_firebase_admin_initialized() -> bool:
             )
             return True
         except Exception as exc:
-            logger.error("Failed to initialize Firebase Admin SDK: %s", exc)
+            logger.error("Failed to initialize Firebase Admin SDK")
             _FCM_V1_APP = None
             return False
 
@@ -364,11 +364,7 @@ async def _resolve_user_id_from_token(access_token: str) -> str:
     )
 
     if resp.status_code != 200:
-        logger.warning(
-            "Supabase /auth/v1/user failed: status=%s body=%s",
-            resp.status_code,
-            resp.text[:2000],
-        )
+        logger.warning("Supabase /auth/v1/user failed: status=%s", resp.status_code)
         raise HTTPException(status_code=401, detail="Invalid or expired access token")
 
     data = resp.json()
@@ -490,6 +486,7 @@ async def _insert_emotion_row(
     created_at: str,
     is_secret: bool,
     receive_emlis_questions: bool = True,
+    initial_receipt: Optional[dict] = None,
 ) -> Dict[str, Any]:
     """
     Supabase の emotions テーブルに1件INSERTする。
@@ -514,6 +511,12 @@ async def _insert_emotion_row(
     if emotion_strength_avg is not None:
         payload["emotion_strength_avg"] = emotion_strength_avg
 
+    if initial_receipt is not None:
+        from initial_submission import save_with_initial
+        saved, queued = await save_with_initial(payload, initial_receipt)
+        initial_receipt["queued"] = queued
+        return saved
+
     resp = await _sb_post_shared(
         "/rest/v1/emotions",
         json=payload,
@@ -522,11 +525,7 @@ async def _insert_emotion_row(
     )
 
     if resp.status_code not in (200, 201):
-        logger.error(
-            "Supabase insert into emotions failed: status=%s body=%s",
-            resp.status_code,
-            resp.text[:2000],
-        )
+        logger.error("Supabase insert into emotions failed: status=%s", resp.status_code)
         raise HTTPException(status_code=502, detail="Failed to save emotion log")
 
     try:
@@ -641,11 +640,7 @@ async def _fetch_myprofile_latest_generated_at(user_id: str) -> Optional[str]:
 
     # 200: OK, 206: Partial Content（range）
     if resp.status_code not in (200, 206):
-        logger.warning(
-            "Supabase fetch myprofile_reports(latest) failed: status=%s body=%s",
-            resp.status_code,
-            resp.text[:800],
-        )
+        logger.warning("Supabase fetch myprofile_reports(latest) failed: status=%s", resp.status_code)
         return None
 
     try:
@@ -677,7 +672,7 @@ async def _upsert_myprofile_latest_report_row(payload: Dict[str, Any]) -> None:
 
     if resp.status_code not in (200, 201, 204):
         raise RuntimeError(
-            f"Supabase upsert myprofile_reports(latest) failed: HTTP {resp.status_code} {resp.text[:800]}"
+            f"Supabase upsert myprofile_reports(latest) failed: HTTP {resp.status_code}"
         )
 
 async def _auto_refresh_myprofile_latest_report(user_id: str) -> None:
@@ -941,7 +936,7 @@ class EmotionSubmitResponse(BaseModel):
     )
 
 
-async def _fetch_follow_viewer_ids(user_id: str) -> List[str]:
+async def _fetch_follow_viewer_ids(user_id: str, *, strict=False) -> List[str]:
     """myprofile_links テーブルから、指定ユーザーをフォローしている viewer を取得する。
 
     前提:
@@ -963,21 +958,25 @@ async def _fetch_follow_viewer_ids(user_id: str) -> List[str]:
             },
             timeout=5.0,
         )
+        if strict and resp.status_code != 200:
+            raise ValueError
         if resp.status_code < 300:
             rows = resp.json()
+            if strict and (type(rows) is not list or any(
+                    not isinstance(row, dict) or not _is_uuid_like(row.get("viewer_user_id"))
+                    for row in rows)):
+                raise ValueError
             if isinstance(rows, list):
                 for row in rows:
                     viewer_id = row.get("viewer_user_id")
                     if isinstance(viewer_id, str) and viewer_id and viewer_id != user_id:
                         viewer_ids_set.add(viewer_id)
         else:
-            logger.error(
-                "Supabase select from myprofile_links failed: status=%s body=%s",
-                resp.status_code,
-                resp.text[:2000],
-            )
+            logger.error("Supabase select from myprofile_links failed: status=%s", resp.status_code)
     except Exception as exc:
-        logger.error("Failed to fetch myprofile_links for user %s: %s", user_id, exc)
+        if strict:
+            raise RuntimeError("Follow lookup unavailable") from None
+        logger.error("Failed to fetch myprofile_links")
 
     return list(viewer_ids_set)
 
@@ -1108,17 +1107,12 @@ async def _filter_viewer_ids_by_emotion_notification_settings(
         if resp.status_code >= 300:
             if require_read:
                 raise RuntimeError("Emotion notification preferences unavailable")
-            logger.warning(
-                "Supabase select %s failed (skip emotion filtering): status=%s body=%s",
-                EMOTION_NOTIFICATION_SETTINGS_READ_TABLE,
-                resp.status_code,
-                resp.text[:500],
-            )
+            logger.warning("Supabase select %s failed (skip emotion filtering): status=%s", EMOTION_NOTIFICATION_SETTINGS_READ_TABLE, resp.status_code)
             return ids
 
         rows = resp.json()
-        if require_read and (type(rows) is not list or any(
-            not isinstance(row, dict) or not _is_uuid_like(row.get("viewer_user_id"))
+        if require_read and (resp.status_code != 200 or type(rows) is not list or any(
+            not isinstance(row, dict) or row.get("viewer_user_id") not in queryable_viewer_ids
             for row in rows
         )):
             raise RuntimeError("Emotion notification preferences unavailable")
@@ -1136,7 +1130,7 @@ async def _filter_viewer_ids_by_emotion_notification_settings(
     except Exception as exc:
         if require_read:
             raise RuntimeError("Emotion notification preferences unavailable") from None
-        logger.warning("Failed to apply %s (skip emotion filtering): %s", EMOTION_NOTIFICATION_SETTINGS_READ_TABLE, exc)
+        logger.warning("Failed to apply %s (skip emotion filtering)", EMOTION_NOTIFICATION_SETTINGS_READ_TABLE)
         return ids
 
 
@@ -1154,7 +1148,7 @@ async def _filter_current_emotion_recipients(*, owner_user_id: str, viewer_user_
     return recipients
 
 
-async def _fetch_profile_display_name(user_id: str) -> str:
+async def _fetch_profile_display_name(user_id: str, *, strict=False) -> str:
     """profiles テーブルから display_name を取得する。レコードが無い場合は「ユーザー」を返す。"""
     _ensure_supabase_config()
     if not user_id:
@@ -1172,12 +1166,10 @@ async def _fetch_profile_display_name(user_id: str) -> str:
             params=params,
             timeout=5.0,
         )
+        if strict and resp.status_code != 200:
+            raise ValueError
         if resp.status_code >= 300:
-            logger.error(
-                "Supabase select from profiles failed: status=%s body=%s",
-                resp.status_code,
-                resp.text[:2000],
-            )
+            logger.error("Supabase select from profiles failed: status=%s", resp.status_code)
             return "ユーザー"
 
         rows = resp.json()
@@ -1186,7 +1178,9 @@ async def _fetch_profile_display_name(user_id: str) -> str:
             if isinstance(display_name, str) and display_name.strip():
                 return display_name.strip()
     except Exception as exc:
-        logger.error("Failed to fetch profile for user %s: %s", user_id, exc)
+        if strict:
+            raise RuntimeError("Profile lookup unavailable") from None
+        logger.error("Failed to fetch profile")
 
     return "ユーザー"
 
@@ -1237,10 +1231,7 @@ def _global_summary_activity_date_from_created_at(created_at: Optional[str]) -> 
             dt = dt.replace(tzinfo=timezone.utc)
         return dt.astimezone(JST).date().isoformat()
     except Exception:
-        logger.warning(
-            "Failed to derive global summary activity_date from created_at=%s; fallback to JST today",
-            created_at,
-        )
+        logger.warning("Invalid activity date, using today in JST")
         return datetime.now(JST).date().isoformat()
 
 
@@ -1272,11 +1263,7 @@ async def _fetch_push_tokens_for_users(user_ids: List[str]) -> Dict[str, str]:
         use_push_enabled = resp.status_code < 300
         if resp.status_code >= 300:
             # push_enabled 列が無い等でもここに来るので、後方互換で push_token のみにフォールバック
-            logger.warning(
-                "Supabase select id,push_token,push_enabled from profiles failed (fallback to push_token only): status=%s body=%s",
-                resp.status_code,
-                resp.text[:2000],
-            )
+            logger.warning("Supabase select id,push_token,push_enabled from profiles failed (fallback to push_token only): status=%s", resp.status_code)
             params = {
                 "select": "id,push_token",
                 "id": f"in.({quoted})",
@@ -1289,11 +1276,7 @@ async def _fetch_push_tokens_for_users(user_ids: List[str]) -> Dict[str, str]:
 
         if resp.status_code >= 300:
             # push_token 列が無い等でもここに来るので、warn に留める
-            logger.warning(
-                "Supabase select push_token from profiles failed: status=%s body=%s",
-                resp.status_code,
-                resp.text[:2000],
-            )
+            logger.warning("Supabase select push_token from profiles failed: status=%s", resp.status_code)
             return {}
 
         rows = resp.json()
@@ -1314,7 +1297,7 @@ async def _fetch_push_tokens_for_users(user_ids: List[str]) -> Dict[str, str]:
                     out[uid] = token.strip()
         return out
     except Exception as exc:
-        logger.error("Failed to fetch push tokens: %s", exc)
+        logger.error("Failed to fetch push tokens")
         return {}
 
 
@@ -1411,19 +1394,13 @@ def _get_fcm_oauth_access_token() -> Tuple[str, datetime, str, str]:
         _FCM_OAUTH_PROJECT_ID = project_id
         _FCM_OAUTH_CLIENT_EMAIL = client_email
 
-        logger.info(
-            "FCM v1 OAuth token refreshed [patch_v5]: project_id=%s token_len=%s exp=%s sa=%s",
-            project_id,
-            len(_FCM_OAUTH_TOKEN),
-            _FCM_OAUTH_EXPIRY.isoformat(),
-            (client_email or ""),
-        )
+        logger.info("FCM OAuth token refreshed")
 
         return _FCM_OAUTH_TOKEN, _FCM_OAUTH_EXPIRY, project_id, client_email
 
 
 def _is_private_deep_insight_push(data: Optional[Dict[str, Any]]) -> bool:
-    return (data or {}).get("type") in ("deep_insight_theme_ready", "deep_insight_record_ready")
+    return (data or {}).get("type") in ("deep_insight_theme_ready", "deep_insight_record_ready", "emotion_log")
 
 
 async def _send_fcm_push_v1(
@@ -1476,7 +1453,7 @@ async def _send_fcm_push_v1(
         if private_notice:
             logger.error("DeepInsight FCM v1 OAuth token unavailable")
             return {"status": "oauth_error", "success": 0, "failure": len(uniq), "provider": "fcm_v1"}
-        logger.error("FCM v1 OAuth token error [patch_v5]: %s", exc)
+        logger.error("FCM v1 OAuth token error [patch_v5]")
         return {"status": "oauth_error", "success": 0, "failure": len(uniq), "provider": "fcm_v1", "error": str(exc)[:300]}
 
     if not project_id:
@@ -1556,7 +1533,7 @@ async def _send_fcm_push_v1(
 
     logger.info("FCM v1 push sent [patch_v5]: success=%s failure=%s", success, failure)
     if failure and errs and not private_notice:
-        logger.warning("FCM v1 push failures (sample) [patch_v5 told=%s sa=%s]: %s", project_id, (client_email or ""), errs[:3])
+        logger.warning("FCM delivery failure")
     return {
         "status": "sent" if success > 0 else "failed",
         "success": success,
@@ -1624,11 +1601,7 @@ async def _send_fcm_push_legacy(
                     continue
                 err = f"status={resp.status_code} body={resp.text[:300]}"
                 errors.append(err)
-                logger.error(
-                    "FCM legacy push send failed: status=%s body=%s",
-                    resp.status_code,
-                    resp.text[:2000],
-                )
+                logger.error("FCM legacy push send failed: status=%s", resp.status_code)
                 continue
 
             try:
@@ -1649,7 +1622,9 @@ async def _send_fcm_push_legacy(
                         errs = [r.get("error") for r in results if isinstance(r, dict) and r.get("error")]
                         if errs:
                             errors.extend(str(e) for e in errs[:5])
-                            logger.warning("FCM legacy push failures (sample): %s", errs[:5])
+                            logger.warning("FCM delivery failure")
+            elif (data or {}).get("type") == "emotion_log":
+                total_failure += len(batch)
             else:
                 total_success += len(batch)
 
@@ -1771,15 +1746,10 @@ async def _push_notify_followers_about_emotion(
                 job_key_prefix=f"emotion_log:{owner_user_id}:{created_at}",
                 priority=5,
             )
-            logger.info(
-                "Emotion notification FCM queued: owner_user_id=%s recipients=%s jobs=%s",
-                owner_user_id,
-                len(viewer_ids),
-                queued,
-            )
+            logger.info("FCM notification recipients=%s jobs=%s", len(viewer_ids), queued)
             return
         except Exception as exc:
-            logger.error("Failed to enqueue emotion FCM push notification: %s", exc)
+            logger.error("Failed to enqueue emotion FCM push notification")
             if not FCM_PUSH_QUEUE_FALLBACK_DIRECT:
                 return
 
@@ -1833,15 +1803,11 @@ async def _insert_emotion_log_feed_rows(
             timeout=5.0,
         )
         if resp.status_code not in (200, 201, 204):
-            logger.error(
-                "Supabase insert into friend_emotion_feed failed (emotion log rows): status=%s body=%s",
-                resp.status_code,
-                resp.text[:2000],
-            )
+            logger.error("Supabase insert into friend_emotion_feed failed (emotion log rows): status=%s", resp.status_code)
             return False
         return True
     except Exception as exc:
-        logger.error("Failed to insert friend_emotion_feed rows (emotion log): %s", exc)
+        logger.error("Failed to insert friend_emotion_feed rows (emotion log)")
         return False
 
 
@@ -1861,7 +1827,7 @@ async def _invalidate_emotion_log_receiver_caches(viewer_user_ids: List[str]) ->
             try:
                 await invalidate_prefix(prefix)
             except Exception:
-                logger.debug("EmotionLog receiver cache invalidation skipped: prefix=%s", prefix, exc_info=True)
+                logger.debug("Receiver cache invalidation skipped")
 
 
 async def _notify_follow_viewers_about_emotion(
@@ -1925,7 +1891,7 @@ async def _notify_follow_viewers_about_emotion(
                 debounce_seconds=10,
             )
         except Exception as exc:
-            logger.error("Emotion log feed enqueue failed (bg): %s", exc)
+            logger.error("Emotion log feed enqueue failed (bg)")
 
     # Push notification (FCM). 失敗しても感情ログ本体は成功させたいので best-effort。
     try:
@@ -1937,7 +1903,7 @@ async def _notify_follow_viewers_about_emotion(
             created_at=created_at,
         )
     except Exception as exc:
-        logger.error("Failed to send FCM push notification: %s", exc)
+        logger.error("Failed to send FCM push notification")
 
 
 # Backward-compatible aliases for legacy private helper names.
@@ -1998,7 +1964,7 @@ async def _post_submit_background_async(
                 created_at=created_at,
             )
         except Exception as exc:
-            logger.error("Failed to notify follow viewers about emotion (bg): %s", exc)
+            logger.error("Failed to notify follow viewers about emotion (bg)")
 
     # 2) ASTOR への感情インジェスト（失敗しても致命的ではない）
     try:
@@ -2020,7 +1986,7 @@ async def _post_submit_background_async(
             # block unrelated requests while the ingest side-effect completes.
             await asyncio.to_thread(astor_engine.handle, astor_req)
         except Exception as exc:
-            logger.error("ASTOR EmotionIngest failed (bg): %s", exc)
+            logger.error("ASTOR EmotionIngest failed (bg)")
 
         # 3) MyProfile 最新レポート（プレビュー）は重いので「別ワーカー」に委譲（Phase 6）
         #    - Supabase のジョブキュー( astor_jobs )へ enqueue
@@ -2061,7 +2027,7 @@ async def _post_submit_background_async(
                             run_after_iso=run_after_iso,
                         )
                 except Exception as exc:
-                    logger.error("Snapshot enqueue failed (bg): %s", exc)
+                    logger.error("Snapshot enqueue failed (bg)")
 
                 try:
                     await enqueue_ranking_board_refresh(
@@ -2072,7 +2038,7 @@ async def _post_submit_background_async(
                         debounce=True,
                     )
                 except Exception as exc:
-                    logger.error("Emotion aggregate enqueue failed (bg): %s", exc)
+                    logger.error("Emotion aggregate enqueue failed (bg)")
 
                 try:
                     await enqueue_account_status_refresh(
@@ -2082,7 +2048,7 @@ async def _post_submit_background_async(
                         debounce=True,
                     )
                 except Exception as exc:
-                    logger.error("Account status enqueue failed (bg): %s", exc)
+                    logger.error("Account status enqueue failed (bg)")
 
                 try:
                     await enqueue_global_summary_refresh(
@@ -2092,21 +2058,21 @@ async def _post_submit_background_async(
                         debounce=True,
                     )
                 except Exception as exc:
-                    logger.error("Global summary enqueue failed (bg): %s", exc)
+                    logger.error("Global summary enqueue failed (bg)")
 
             else:
                 # Fallback: 旧方式（同一プロセス内）で実行
                 await _auto_refresh_myprofile_latest_report(user_id)
         except Exception as exc:
-            logger.error("MyProfile latest refresh failed/enqueue failed (bg): %s", exc)
+            logger.error("MyProfile latest refresh failed/enqueue failed (bg)")
             # enqueue に失敗しても、環境次第では旧方式で回収できるようにする
             if ASTOR_WORKER_QUEUE_FALLBACK_LOCAL:
                 try:
                     await _auto_refresh_myprofile_latest_report(user_id)
                 except Exception as _exc2:
-                    logger.error("MyProfile latest auto-refresh fallback failed (bg): %s", _exc2)
+                    logger.error("MyProfile latest auto-refresh fallback failed (bg)")
     except Exception as exc:
-        logger.error("ASTOR background pipeline failed (bg): %s", exc)
+        logger.error("ASTOR background pipeline failed (bg)")
 
 
 def _post_submit_background_thread_entry(
@@ -2132,7 +2098,7 @@ def _post_submit_background_thread_entry(
             )
         )
     except Exception as exc:
-        logger.error("post-submit background thread failed: %s", exc)
+        logger.error("post-submit background thread failed")
 
 
 def _post_submit_bg_semaphore_for_current_loop() -> asyncio.Semaphore:
@@ -2193,12 +2159,7 @@ def _start_post_submit_background_tasks(
     try:
         global _POST_SUBMIT_BG_PENDING
         if _POST_SUBMIT_BG_PENDING >= POST_SUBMIT_BG_MAX_PENDING:
-            logger.warning(
-                "post-submit background queue is saturated; skip best-effort side effects. user_id=%s pending=%s limit=%s",
-                user_id,
-                _POST_SUBMIT_BG_PENDING,
-                POST_SUBMIT_BG_MAX_PENDING,
-            )
+            logger.warning("Post-submit queue full pending=%s limit=%s", _POST_SUBMIT_BG_PENDING, POST_SUBMIT_BG_MAX_PENDING)
             return
 
         _POST_SUBMIT_BG_PENDING += 1
@@ -2221,7 +2182,7 @@ def _start_post_submit_background_tasks(
             try:
                 exc = t.exception()
                 if exc:
-                    logger.error("post-submit background task failed: %s", exc)
+                    logger.error("post-submit background task failed")
             except Exception:
                 # cancelled / already logged / etc.
                 pass
@@ -2229,9 +2190,9 @@ def _start_post_submit_background_tasks(
         task.add_done_callback(_done)
     except RuntimeError as exc:
         # No running loop (should not happen under FastAPI request handling)
-        logger.error("Failed to start post-submit background tasks (no running event loop): %s", exc)
+        logger.error("Failed to start post-submit background tasks (no running event loop)")
     except Exception as exc:
-        logger.error("Failed to start post-submit background tasks: %s", exc)
+        logger.error("Failed to start post-submit background tasks")
 
 
 # ---------- Route registration ----------
@@ -2262,13 +2223,7 @@ def register_emotion_submit_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=410, detail="シークレット設定の入力は終了しました。記録は保存されていません。")
         has_memo_input = bool(str(payload.memo or "").strip() or str(payload.memo_action or "").strip())
         if has_memo_input and not payload.category:
-            logger.info(
-                "emotion_submit accepted without category for compatibility: user_id=%s version=%s build=%s platform=%s",
-                user_id,
-                client_meta.get("app_version"),
-                client_meta.get("app_build"),
-                client_meta.get("platform"),
-            )
+            logger.info("Submission accepted without category")
 
         notify_friends = True if payload.notify_friends is None else bool(payload.notify_friends)
         execution = await execute_home_command(
@@ -2282,6 +2237,7 @@ def register_emotion_submit_routes(app: FastAPI) -> None:
                 "is_secret": bool(payload.is_secret),
                 "notify_friends": notify_friends,
                 "receive_emlis_questions": payload.receive_emlis_questions,
+                "submission_key": request.headers.get("Idempotency-Key"),
             },
             user_id=user_id,
             requested_at=payload.created_at,

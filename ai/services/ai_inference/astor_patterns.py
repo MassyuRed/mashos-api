@@ -8,39 +8,29 @@ ASTOR 用の「構造語パターン集約ストア」。
 - EmotionIngest で正規化 & 構造マッチ済みの emotion_record を受け取り、
   user_id × structure_key ごとの「パターン状態」に集約していく。
 
-ストレージ:
-- 既定: Supabase テーブル (mymodel_structure_patterns) に永続化（複数インスタンスでも共有）
-- フォールバック: JSON ファイル（mashos-api/ai/data/state/astor_structure_patterns.json）
-
-※ Supabase 側のテーブルが未作成の場合でもサービスが落ちないよう、
-  テーブル検出に失敗した場合は自動的にファイルストアにフォールバックします。
+Cloud Run 候補版では Supabase のみを使用する。
+取得失敗時に空の集計を上書きせず、ファイルに切り替えない。
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass, asdict
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 import datetime as _dt
-import json
 import logging
 import os
 
 import httpx
 
 
-logger = logging.getLogger(__name__)
-
-# Supabase (Service Role) による永続化
+# The HTTP client's informational log includes the user filter in its URL.
+logging.getLogger("httpx").setLevel(logging.WARNING)
 SUPABASE_URL = str(os.getenv("SUPABASE_URL") or "").strip()
 SUPABASE_SERVICE_ROLE_KEY = str(os.getenv("SUPABASE_SERVICE_ROLE_KEY") or "").strip()
 
 # テーブル名は変更可能（必要なら env で差し替え）
 PATTERNS_TABLE = str(os.getenv("ASTOR_STRUCTURE_PATTERNS_TABLE") or "mymodel_structure_patterns").strip()
 
-# 明示指定:
-# - "supabase" を指定すると Supabase 優先（ただし接続不可/テーブル無しならフォールバック）
-# - "file" を指定すると常にファイル
 BACKEND_PREF = str(os.getenv("ASTOR_STRUCTURE_PATTERNS_BACKEND") or "").strip().lower()
 
 
@@ -82,25 +72,11 @@ class StructurePatternsStore:
         }
     """
 
-    _SB_CHECKED: bool = False
-    _SB_AVAILABLE: bool = False
-    _SB_CHECK_ERROR: str = ""
-
-    def __init__(self, path: Optional[Path] = None) -> None:
-        if path is None:
-            # 既定は mashos-api/ai/data/state/astor_structure_patterns.json を想定。
-            # ただしテスト/単体実行などでフォルダ深度が足りない場合に IndexError で落ちないよう、
-            # 安全にフォールバックする。
-            here = Path(__file__).resolve()
-            parents = list(here.parents)
-            base = parents[3] if len(parents) > 3 else here.parent
-            path = base / "ai" / "data" / "state" / "astor_structure_patterns.json"
-        self.path = path
-
-        self._use_supabase = self._detect_supabase_available()
-
-        # file backend のみ全量ロード（supabase は user 単位で取得するためロード不要）
-        self._state: Dict[str, Any] = {} if self._use_supabase else self._load()
+    @staticmethod
+    def _require_store():
+        if (BACKEND_PREF not in {"", "supabase"} or not SUPABASE_URL
+                or not SUPABASE_SERVICE_ROLE_KEY or not PATTERNS_TABLE):
+            raise RuntimeError("astor_store_unconfigured")
 
     # ---------- パブリック API ----------
 
@@ -127,16 +103,7 @@ class StructurePatternsStore:
         memo = record.get("memo") or ""
         is_secret = bool(record.get("is_secret", False))
 
-        if self._use_supabase:
-            user_entry = self.get_user_patterns(uid)  # DBから読む
-            struct_map: Dict[str, Any] = user_entry.get("structures") or {}
-            if not isinstance(struct_map, dict):
-                struct_map = {}
-                user_entry["structures"] = struct_map
-        else:
-            users = self._state.setdefault("users", {})
-            user_entry = users.setdefault(uid, {"structures": {}})
-            struct_map: Dict[str, Any] = user_entry.setdefault("structures", {})
+        struct_map = self.get_user_patterns(uid)["structures"]
 
         for s in structures:
             key = str(s.get("key") or "").strip()
@@ -206,15 +173,7 @@ class StructurePatternsStore:
             struct_entry["stats"] = stats
             struct_entry["last_updated"] = ts
 
-        # 変更を保存
-        if self._use_supabase:
-            try:
-                self._sb_upsert_user_patterns(uid, user_entry.get("structures") or {})
-            except Exception as exc:
-                # 失敗しても emotion ingest 自体は落とさない（best effort）
-                logger.warning("ASTOR patterns save to Supabase failed: %s", exc)
-        else:
-            self._save()
+        self._write(uid, struct_map)
 
     def update_triggers_secret_by_ts(self, user_id: str, ts: str, is_secret: bool) -> int:
         """指定ユーザーの trigger 群のうち、ts が一致するものの is_secret を更新する。
@@ -236,37 +195,9 @@ class StructurePatternsStore:
 
         target = bool(is_secret)
 
-        if self._use_supabase:
-            user_entry = self.get_user_patterns(uid)
-            struct_map: Dict[str, Any] = user_entry.get("structures") or {}
-            if not isinstance(struct_map, dict) or not struct_map:
-                return 0
-
-            updated = 0
-            for entry in struct_map.values():
-                triggers = entry.get("triggers") or []
-                for t in triggers:
-                    if not isinstance(t, dict):
-                        continue
-                    if str(t.get("ts") or "") != ts_s:
-                        continue
-                    if bool(t.get("is_secret", False)) == target:
-                        continue
-                    t["is_secret"] = target
-                    updated += 1
-
-            if updated > 0:
-                try:
-                    self._sb_upsert_user_patterns(uid, struct_map)
-                except Exception as exc:
-                    logger.warning("ASTOR patterns secret update failed: %s", exc)
-            return updated
-
-        # --- file backend ---
-        users = self._state.get("users") or {}
-        user_entry = users.get(uid) or {}
+        user_entry = self.get_user_patterns(uid)
         struct_map: Dict[str, Any] = user_entry.get("structures") or {}
-        if not struct_map:
+        if not isinstance(struct_map, dict) or not struct_map:
             return 0
 
         updated = 0
@@ -283,73 +214,25 @@ class StructurePatternsStore:
                 updated += 1
 
         if updated > 0:
-            self._save()
+            self._write(uid, struct_map)
         return updated
 
     def get_user_patterns(self, user_id: str) -> Dict[str, Any]:
-        """
-        特定ユーザーの構造語パターン状態を返す。
-        - MyModelReply / MyProfile / MyWebInsight からの参照用。
-        """
         uid = str(user_id or "").strip()
         if not uid:
             return {"structures": {}}
-
-        if self._use_supabase:
-            try:
-                structures = self._sb_get_user_structures(uid)
-                if not isinstance(structures, dict):
-                    structures = {}
-                return {"structures": structures}
-            except Exception as exc:
-                logger.warning("ASTOR patterns load from Supabase failed: %s", exc)
-                return {"structures": {}}
-
-        users = self._state.get("users") or {}
-        return users.get(uid, {"structures": {}})
-
-    # ---------- 内部実装（Supabase）----------
-
-    @classmethod
-    def _detect_supabase_available(cls) -> bool:
-        if cls._SB_CHECKED:
-            return cls._SB_AVAILABLE
-
-        cls._SB_CHECKED = True
-
-        if BACKEND_PREF == "file":
-            cls._SB_AVAILABLE = False
-            return False
-
-        if not SUPABASE_URL or not SUPABASE_SERVICE_ROLE_KEY or not PATTERNS_TABLE:
-            cls._SB_AVAILABLE = False
-            cls._SB_CHECK_ERROR = "missing_supabase_env"
-            return False
-
-        # テーブルの存在を軽くプローブ（空でも 200 + [] になる）
+        self._require_store()
         try:
-            url = f"{SUPABASE_URL}/rest/v1/{PATTERNS_TABLE}?select=user_id&limit=1"
-            headers = cls._sb_headers()
-            with httpx.Client(timeout=5.0) as client:
-                resp = client.get(url, headers=headers)
+            return {"structures": self._sb_get_user_structures(uid)}
+        except Exception:
+            raise RuntimeError("astor_store_read_failed") from None
 
-            if resp.status_code == 200:
-                cls._SB_AVAILABLE = True
-                cls._SB_CHECK_ERROR = ""
-                return True
-
-            if resp.status_code == 404:
-                cls._SB_AVAILABLE = False
-                cls._SB_CHECK_ERROR = f"table_not_found:{PATTERNS_TABLE}"
-                return False
-
-            cls._SB_AVAILABLE = False
-            cls._SB_CHECK_ERROR = f"http_{resp.status_code}:{resp.text[:200]}"
-            return False
-        except Exception as exc:
-            cls._SB_AVAILABLE = False
-            cls._SB_CHECK_ERROR = str(exc)
-            return False
+    def _write(self, uid: str, structures: Dict[str, Any]) -> None:
+        self._require_store()
+        try:
+            self._sb_upsert_user_patterns(uid, structures)
+        except Exception:
+            raise RuntimeError("astor_store_write_failed") from None
 
     @staticmethod
     def _sb_headers(prefer: Optional[str] = None) -> Dict[str, str]:
@@ -372,18 +255,18 @@ class StructurePatternsStore:
             resp = client.get(url, headers=self._sb_headers())
 
         if resp.status_code != 200:
-            raise RuntimeError(f"Supabase GET failed: {resp.status_code} {resp.text[:200]}")
-
+            raise RuntimeError("astor_store_http_error")
         data = resp.json()
-        if isinstance(data, list) and data:
-            row = data[0] if isinstance(data[0], dict) else {}
-            structures = row.get("structures")
-            return structures if isinstance(structures, dict) else {}
-        return {}
+        if data == []:
+            return {}
+        if (not isinstance(data, list) or len(data) != 1 or not isinstance(data[0], dict)
+                or not isinstance(data[0].get("structures"), dict)):
+            raise RuntimeError("astor_store_invalid_row")
+        return data[0]["structures"]
 
     def _sb_upsert_user_patterns(self, user_id: str, structures: Dict[str, Any]) -> None:
         """Supabase に user_id の patterns（structures）を upsert する。"""
-        now = _dt.datetime.utcnow().replace(microsecond=0).isoformat() + "Z"
+        now = _dt.datetime.now(_dt.timezone.utc).replace(microsecond=0).isoformat()
 
         payload = {
             "user_id": user_id,
@@ -398,26 +281,4 @@ class StructurePatternsStore:
 
         # PostgREST: 201 created / 204 no content / 200 ok が想定
         if resp.status_code not in (200, 201, 204):
-            raise RuntimeError(f"Supabase UPSERT failed: {resp.status_code} {resp.text[:200]}")
-
-    # ---------- 内部実装（File）----------
-
-    def _load(self) -> Dict[str, Any]:
-        path = self.path
-        if not path.exists():
-            path.parent.mkdir(parents=True, exist_ok=True)
-            return {}
-        try:
-            raw = json.loads(path.read_text(encoding="utf-8"))
-        except Exception:
-            return {}
-        if not isinstance(raw, dict):
-            return {}
-        return raw
-
-    def _save(self) -> None:
-        path = self.path
-        path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = path.with_suffix(".tmp")
-        tmp.write_text(json.dumps(self._state, ensure_ascii=False, indent=2), encoding="utf-8")
-        tmp.replace(path)
+            raise RuntimeError("astor_store_http_error")

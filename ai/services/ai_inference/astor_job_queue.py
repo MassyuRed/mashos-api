@@ -433,6 +433,17 @@ async def claim_job(
     }
 
     params = {"job_key": f"eq.{jk}", "status": "eq.queued"}
+    if jk.startswith("fcm_push:emotion_log_once:"):
+        # An earlier poll may predate a claim and a subsequent stale requeue.
+        # Only the original queued revision is allowed to enter delivery.
+        if (candidate is None or candidate.job_key != jk or candidate.job_type != "send_fcm_push_v1"
+                or candidate.attempts != attempts or not candidate.updated_at):
+            return None
+        params.update(job_type="eq.send_fcm_push_v1", attempts=f"eq.{attempts}",
+                      max_attempts=f"eq.{candidate.max_attempts}", updated_at="eq." + candidate.updated_at)
+        if attempts != 0 or candidate.max_attempts != 1:
+            patch = dict(status="failed", last_error="emotion_delivery_unconfirmed",
+                         finished_at=now_iso, updated_at=now_iso)
     if candidate is not None and candidate.job_type in MAP_JOB_TYPES:
         if candidate.job_key != jk or candidate.attempts != attempts:
             return None
@@ -630,6 +641,8 @@ async def _settle_claim_retry(job: AstorJob, patch: Dict[str, Any], *, now: str)
     rows = response.json()
     if not isinstance(rows, list) or len(rows) > 1:
         raise MapJobClaimUnavailable('map_retry_unavailable')
+    if not rows and job.job_key.startswith("fcm_push:emotion_log_once:"):
+        raise MapJobClaimUnavailable("emotion_notification_settlement_unconfirmed")
     if not rows:
         run_after = now
         retry_error = None

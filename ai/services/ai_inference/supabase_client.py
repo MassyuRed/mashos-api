@@ -239,15 +239,7 @@ async def sb_request(
             if (not _is_retryable_method(method_upper)) or attempt >= retry_count:
                 raise
             delay = _retry_delay_seconds(attempt)
-            logger.warning(
-                "Supabase request retrying after transport error. method=%s path=%s attempt=%s/%s delay=%.2fs err=%r",
-                method_upper,
-                p,
-                attempt + 1,
-                retry_count + 1,
-                delay,
-                exc,
-            )
+            logger.warning("Supabase transport retry attempt=%s/%s delay=%.2fs", attempt + 1, retry_count + 1, delay)
             await asyncio.sleep(delay)
 
     raise RuntimeError("Supabase request retry loop exited unexpectedly")
@@ -396,7 +388,7 @@ async def sb_count(
     )
 
     if resp.status_code >= 300:
-        logger.error("Supabase count failed: %s %s", resp.status_code, resp.text[:800])
+        logger.error("Supabase count failed status=%s", resp.status_code)
         return 0
 
     cr = resp.headers.get("content-range") or resp.headers.get("Content-Range") or ""

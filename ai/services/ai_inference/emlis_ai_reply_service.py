@@ -149,6 +149,7 @@ async def render_emlis_ai_reply(
     display_name: Optional[str] = None,
     timezone_name: Optional[str] = None,
     composer_client: Any = None,
+    initial_queued: Optional[bool] = None,
 ) -> ReplyEnvelope:
     """Render one immediate observation through the I5 canonical path.
 
@@ -165,7 +166,10 @@ async def render_emlis_ai_reply(
         owner = application_thread_service()
         if owner.response_profile:
             pending = writes_enabled() and callable(owner.natural_reply_source)
-            if pending:
+            if mode == "active":
+                # Never race a durable reservation with a second API task.
+                pending = initial_queued is True
+            elif pending:
                 schedule_initial_reply(owner, user_id, str(current_input["id"]))
             return ReplyEnvelope(comment_text="", meta={
                 "observation_status": "unavailable", "used_sources": ["current_input"],

@@ -15,10 +15,9 @@ v0.1 の目的:
 from __future__ import annotations
 
 from enum import Enum
-from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-import json
+import logging
 from pydantic import BaseModel, Field
 
 from astor_structure_matcher import StructureMatcher
@@ -153,10 +152,7 @@ class AstorEngine:
         """
         感情入力を ASTOR 側でも観測する。
 
-        v0.1 方針:
-        - ai/data/raw/astor_emotions.jsonl に 1行JSONとして追記し、
-          「ASTOR が独自に参照できる感情履歴」を残す。
-        - astor_structure_patterns.json にユーザーごとの構造パターンを集約する。
+        集約先は Supabase のみ。生の記録をコンテナに複製しない。
         """
         payload = req.emotion
         if payload is None:
@@ -175,26 +171,17 @@ class AstorEngine:
                 }
                 for h in hits
             ]
-        except Exception as exc:
-            # マッチャの不具合で EmotionIngest 全体が落ちないようにする
+        except Exception:
             record["structures"] = []
-            record["structure_match_error"] = str(exc)
+            logging.getLogger(__name__).warning("astor_structure_match_failed")
 
-        # 構造パターン集約（ユーザーごとの状態に反映）
         try:
             self._patterns.update_with_emotion_record(record)
-        except Exception as exc:
-            record["patterns_update_error"] = str(exc)
-
-        # jsonl として追記保存
-        try:
-            path = self._astor_emotion_log_path()
-            path.parent.mkdir(parents=True, exist_ok=True)
-            with path.open("a", encoding="utf-8") as f:
-                f.write(json.dumps(record, ensure_ascii=False) + "\n")
-            status = "logged"
-        except Exception as exc:  # ログ失敗は致命的ではない
-            status = f"log_error:{exc}"
+            status = "processed"
+        except Exception:
+            # Never log payloads, exception text, user IDs or full request URLs.
+            logging.getLogger(__name__).warning("astor_patterns_unavailable")
+            status = "patterns_unavailable"
 
         return AstorResponse(
             text=None,
@@ -260,18 +247,6 @@ class AstorEngine:
             "is_secret": payload.is_secret,
         }
         return record
-
-    def _astor_emotion_log_path(self) -> Path:
-        """
-        ASTOR専用の感情ログ保存先を返す。
-        - 既存の ai/data/raw/logs.jsonl とは分けておく。
-        """
-        # このファイル: mashos-api/ai/services/ai_inference/astor_core.py 想定。
-        # テスト/単体実行などでフォルダ深度が足りない場合でも IndexError で落ちないようにする。
-        here = Path(__file__).resolve()
-        parents = list(here.parents)
-        base = parents[3] if len(parents) > 3 else here.parent
-        return base / "ai" / "data" / "raw" / "astor_emotions.jsonl"
 
     # ------ MyModelReply: 既存人格応答をラップするモード（v0.1では未接続） ------
 

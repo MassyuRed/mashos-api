@@ -178,14 +178,8 @@ async def enqueue_emotion_log_feed_refresh(
             run_after_iso=run_after_iso,
         )
         return True
-    except Exception as exc:
-        logger.error(
-            "emotion log feed enqueue failed (viewer_user_id=%s trigger=%s owner_user_id=%s): %s",
-            viewer_uid,
-            trig,
-            owner_uid or "",
-            exc,
-        )
+    except Exception:
+        logger.error("Emotion log feed enqueue failed")
         return False
 
 

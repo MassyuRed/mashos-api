@@ -3172,26 +3172,14 @@ async def _sleep_after_worker_poll_error(
     poll_interval: float,
     consecutive_errors: int,
     exc: Exception,
+    stop_event,
 ) -> None:
+    from initial_worker import wait_or_stop
+
     delay = _worker_poll_backoff_seconds(poll_interval, consecutive_errors)
-    if isinstance(exc, (httpx.HTTPError, asyncio.TimeoutError, AstorQueueTemporarilyUnavailable)):
-        logger.warning(
-            "worker %s failed. worker_id=%s consecutive_errors=%s retry_in=%.2fs err=%r",
-            stage,
-            worker_id,
-            consecutive_errors,
-            delay,
-            exc,
-        )
-    else:
-        logger.exception(
-            "worker %s failed unexpectedly. worker_id=%s consecutive_errors=%s retry_in=%.2fs",
-            stage,
-            worker_id,
-            consecutive_errors,
-            delay,
-        )
-    await asyncio.sleep(delay)
+    # Never log exception strings, tracebacks or job identifiers on polling errors.
+    logger.warning("Aggregate poll deferred. retry_in=%.2fs", delay)
+    await wait_or_stop(stop_event, delay)
 
 
 async def _handle_analyze_emotion_structure_standard_v1(*, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
@@ -3643,7 +3631,34 @@ async def _run_map_job(claimed, handler, **kwargs):
         raise
 
 
-async def _worker_loop() -> None:
+async def _worker_loop(*, initial_owner, post_save_loop=None) -> None:
+    from initial_worker import supervise
+
+    stop_event = asyncio.Event()
+
+    def _request_stop(*_args):  # type: ignore
+        try:
+            stop_event.set()
+        except Exception:
+            pass
+
+    try:
+        loop = asyncio.get_running_loop()
+        for sig in (signal.SIGINT, signal.SIGTERM):
+            try:
+                loop.add_signal_handler(sig, _request_stop)
+            except NotImplementedError:
+                # Some environments may not support add_signal_handler (e.g., Windows)
+                signal.signal(sig, lambda *_: _request_stop())
+    except Exception:
+        pass
+
+    await supervise(initial_owner, stop_event, _aggregate_loop, post_save_loop=post_save_loop)
+
+
+async def _aggregate_loop(stop_event) -> None:
+    from initial_worker import wait_or_stop
+
     hostname = ""
     try:
         hostname = socket.gethostname()
@@ -3669,25 +3684,6 @@ async def _worker_loop() -> None:
         stale_running_seconds,
     )
 
-    stop_event = asyncio.Event()
-
-    def _request_stop(*_args):  # type: ignore
-        try:
-            stop_event.set()
-        except Exception:
-            pass
-
-    try:
-        loop = asyncio.get_running_loop()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            try:
-                loop.add_signal_handler(sig, _request_stop)
-            except NotImplementedError:
-                # Some environments may not support add_signal_handler (e.g., Windows)
-                signal.signal(sig, lambda *_: _request_stop())
-    except Exception:
-        pass
-
     consecutive_poll_errors = 0
     last_maintenance_at = 0.0
 
@@ -3704,11 +3700,14 @@ async def _worker_loop() -> None:
                 stats_enabled=queue_stats_enabled,
             )
 
+        if stop_event.is_set():
+            break
         try:
             job = await fetch_next_queued_job(job_types=job_types)
         except Exception as exc:
             consecutive_poll_errors += 1
             await _sleep_after_worker_poll_error(
+                stop_event=stop_event,
                 logger=logger,
                 stage="fetch_next_queued_job",
                 worker_id=worker_id,
@@ -3720,15 +3719,18 @@ async def _worker_loop() -> None:
 
         if not job:
             consecutive_poll_errors = 0
-            await asyncio.sleep(max(0.1, poll_interval))
+            await wait_or_stop(stop_event, max(0.1, poll_interval))
             continue
 
+        if stop_event.is_set():
+            break
         try:
             claimed = await claim_job(job_key=job.job_key, worker_id=worker_id, attempts=job.attempts, candidate=job)
             consecutive_poll_errors = 0
         except Exception as exc:
             consecutive_poll_errors += 1
             await _sleep_after_worker_poll_error(
+                stop_event=stop_event,
                 logger=logger,
                 stage="claim_job",
                 worker_id=worker_id,
@@ -4474,6 +4476,11 @@ async def _worker_loop() -> None:
                 logger.info("Web Push job settled. result=%s", result)
 
             elif claimed.job_type == "send_fcm_push_v1":
+                if claimed.job_key.startswith("fcm_push:emotion_log_once:"):
+                    from emotion_notification import settle_once
+                    await settle_once(claimed, worker_id, _handle_send_fcm_push_v1,
+                                      mark_done_if_unchanged, mark_failed)
+                    continue
                 push_res = await _handle_send_fcm_push_v1(
                     user_id=claimed.user_id,
                     payload=(claimed.payload or {}),
@@ -4620,9 +4627,8 @@ async def _worker_loop() -> None:
 
 
 def main() -> None:
-    log_level = (os.getenv("ASTOR_WORKER_LOG_LEVEL") or "INFO").upper()
-    logging.basicConfig(level=getattr(logging, log_level, logging.INFO))
-    asyncio.run(_worker_loop())
+    from emlis_cloud_transport import start_worker
+    start_worker(_worker_loop)
 
 
 if __name__ == "__main__":
