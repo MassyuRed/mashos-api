@@ -1236,69 +1236,9 @@ def _global_summary_activity_date_from_created_at(created_at: Optional[str]) -> 
 
 
 async def _fetch_push_tokens_for_users(user_ids: List[str]) -> Dict[str, str]:
-    """profiles から push_token を取得する（service_roleでRLSをバイパス）。
-
-    - push_enabled=false のユーザーは除外する（列が無い場合は全員ON扱いで後方互換）。
-    """
-    _ensure_supabase_config()
-    ids = [uid for uid in (user_ids or []) if isinstance(uid, str) and uid.strip()]
-    if not ids:
-        return {}
-
-    # PostgREST: id=in.("uuid1","uuid2",...)
-    quoted = ",".join([f"\"{uid}\"" for uid in ids])
-
-    try:
-        # まずは push_enabled も含めて取得（通知OFFを除外するため）
-        params = {
-            "select": "id,push_token,push_enabled",
-            "id": f"in.({quoted})",
-        }
-        resp = await _sb_get_shared(
-            "/rest/v1/profiles",
-            params=params,
-            timeout=5.0,
-        )
-
-        use_push_enabled = resp.status_code < 300
-        if resp.status_code >= 300:
-            # push_enabled 列が無い等でもここに来るので、後方互換で push_token のみにフォールバック
-            logger.warning("Supabase select id,push_token,push_enabled from profiles failed (fallback to push_token only): status=%s", resp.status_code)
-            params = {
-                "select": "id,push_token",
-                "id": f"in.({quoted})",
-            }
-            resp = await _sb_get_shared(
-                "/rest/v1/profiles",
-                params=params,
-                timeout=5.0,
-            )
-
-        if resp.status_code >= 300:
-            # push_token 列が無い等でもここに来るので、warn に留める
-            logger.warning("Supabase select push_token from profiles failed: status=%s", resp.status_code)
-            return {}
-
-        rows = resp.json()
-        out: Dict[str, str] = {}
-        if isinstance(rows, list):
-            for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                uid = row.get("id")
-                token = row.get("push_token")
-
-                if use_push_enabled:
-                    enabled = row.get("push_enabled")
-                    if enabled is False:
-                        continue
-
-                if isinstance(uid, str) and isinstance(token, str) and token.strip():
-                    out[uid] = token.strip()
-        return out
-    except Exception as exc:
-        logger.error("Failed to fetch push tokens")
-        return {}
+    """Reuse the current permission and sole token ownership check for all user-ID jobs."""
+    targets = await _resolve_emotion_log_push_targets(user_ids)
+    return {uid: token for token, uid in targets.items()}
 
 
 def _chunk_list(xs: List[str], size: int) -> List[List[str]]:
@@ -1663,6 +1603,7 @@ async def _resolve_emotion_log_push_targets(recipients: Sequence[str]) -> Dict[s
     from follow_content_visibility import canonical_user_id
 
     targets: Dict[str, str] = {}
+    seen = set()
     try:
         ids = list(dict.fromkeys(canonical_user_id(uid) for uid in recipients))
         for batch in _chunk_list(ids, 200):
@@ -1673,10 +1614,12 @@ async def _resolve_emotion_log_push_targets(recipients: Sequence[str]) -> Dict[s
             for row in rows:
                 uid = row["user_id"]
                 token = row["token"]
-                if uid not in batch or not isinstance(token, str) or not token.strip() or token in targets:
+                if (uid not in batch or uid in seen or not isinstance(token, str)
+                        or not token or token != token.strip() or token in targets):
                     raise ValueError
                 targets[token] = uid
-    except (httpx.HTTPError, RuntimeError, ValueError, KeyError, TypeError):
+                seen.add(uid)
+    except (httpx.HTTPError, RuntimeError, TimeoutError, ValueError, KeyError, TypeError):
         raise RuntimeError("Emotion notification token ownership unavailable") from None
     return targets
 
