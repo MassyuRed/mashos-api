@@ -223,8 +223,8 @@ PREVIOUS_TITLE = 'EmlisSoak'+PREVIOUS_API_RUN+'p'+PREVIOUS_API_PIN[:10]
 # token targets the old service host only. Verify the old resources are gone.
 AFTER_CLEANUP = '2026-12-17T06:17:01Z'
 
-API_RUN = '49990350395'
-API_PIN = 'fd56e26f4eee794a9bdd1b925169b8b1652cf111'
+API_RUN = '49990917121'
+API_PIN = '6670ccc5d926423a19dc214745428b3b428a21fa'
 UPDATE_ROLE = 'EmlisTrialRevision'
 WEB_REPO_ID = '1158105946'
 TOKEN_ROLE = 'roles/iam.serviceAccountOpenIdTokenCreator'
@@ -576,45 +576,10 @@ def setup(project):
     print('Emlis-SOAK-READY',API_RUN,expiry)
 
 
-def prior_trace(project):
-    """Optional read only. Return fixed labels and source locations from the first trial."""
-    check(hashlib.sha256(project.encode()).hexdigest() == HASH, 'target')
-    standby = PREVIOUS_SERVICE.replace('-primary-', '-standby-')
-    query = ('resource.type="cloud_run_revision" AND resource.labels.location="asia-northeast1" '
-             'AND (resource.labels.service_name="' + PREVIOUS_SERVICE + '" OR '
-             'resource.labels.service_name="' + standby + '") '
-             'AND timestamp>="2026-12-17T06:02:00Z" AND timestamp<"2026-12-17T06:05:00Z" '
-             'AND textPayload=~"^SOAK_(TRACE|STOP) "')
-    try:
-        output = subprocess.run(['gcloud','logging','read',query,'--project='+project,'--limit=50',
-                                 '--order=asc','--quiet','--format=json(resource.labels.service_name,textPayload)'],
-                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                timeout=40, env=cloud_env(), encoding='utf-8')
-        if output.returncode != 0:
-            return 'unavailable'
-        codes = []
-        for item in json.loads(output.stdout):
-            role = {PREVIOUS_SERVICE:'api', standby:'worker'}.get(item['resource']['labels']['service_name'])
-            message = item.get('textPayload', '').strip()
-            if not role:
-                continue
-            line = re.fullmatch(r'SOAK_TRACE ((?:soak|rollback|login|rejoin|recover|initial|post|pattern)_[a-z_]{1,30})\.py ([1-9][0-9]{0,3})', message)
-            stop = re.fullmatch(r'SOAK_STOP (AssertionError|OperationalError|InterfaceError|AdminShutdown|TimeoutError|ConnectionError|ValueError|RuntimeError|TypeError|KeyError|PermissionError)', message)
-            if line:
-                codes.append(role+'-'+line[1]+'-'+line[2])
-            elif stop:
-                codes.append(role+'-'+stop[1])
-        return ','.join(dict.fromkeys(codes))[:500] or 'no-match'
-    except Exception:
-        return 'unavailable'
-
-
 if __name__ == '__main__':
     try:
         check(len(sys.argv)==1, 'unexpected-arguments')
-        project = validation_project()
-        print('Emlis-PREVIOUS', prior_trace(project), flush=True)
-        setup(project)
+        setup(validation_project())
     except subprocess.TimeoutExpired:
         sys.exit('Emlis-STOP timeout')
     except Exception as exc:

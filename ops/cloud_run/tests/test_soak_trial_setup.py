@@ -611,35 +611,3 @@ def test_cleanup_delay_covers_issued_deployment_token(monkeypatch):
     monkeypatch.setitem(c['Trial'].credential.__globals__,'http',mock_request)
     for identity in ('deploy','publish'):
         assert client.credential(identity)=='fixture'
-
-
-@pytest.mark.parametrize("mode", ["ordinary", "empty", "error", "invalid", "timeout", "wrong-project"])
-def test_limited_previous_log_read(monkeypatch, mode):
-    s = runpy.run_path(str(SCRIPT))
-    trace = s["prior_trace"]
-    monkeypatch.setitem(trace.__globals__, "HASH", hashlib.sha256(PROJECT.encode()).hexdigest())
-    service = s["PREVIOUS_SERVICE"]
-    worker = service.replace("-primary-", "-standby-")
-
-    def read(args, **kwargs):
-        assert args[:3] == ["gcloud","logging","read"]
-        assert mode != "wrong-project"
-        assert service in args[3] and worker in args[3] and '06:02:00Z' in args[3] and '06:05:00Z' in args[3]
-        assert "--project="+PROJECT in args and "--limit=50" in args
-        assert not any("permissions" in arg or "billing" in arg or "add-iam" in arg for arg in args)
-        if mode == "timeout":
-            raise subprocess.TimeoutExpired(args,40)
-        rows = [{"resource":{"labels":{"service_name":role}}, "textPayload":msg} for role,msg in (
-            (service, "SOAK_TRACE soak_audit.py 83"), (service,"SOAK_STOP AssertionError"),
-            (worker,"SOAK_STOP OperationalError"), (worker, "SOAK_STOP arbitrary"),
-            ("other","SOAK_STOP KeyError"), (service, "SOAK_TRACE soak_api.py 12 private"),
-            (service, "arbitrary"), (worker, "SOAK_STOP OperationalError"))]
-        data = "{" if mode == "invalid" else s["json"].dumps([] if mode == "empty" else rows)
-        return subprocess.CompletedProcess(args, int(mode=="error"), data, "sensitive")
-    monkeypatch.setattr(subprocess, "run", read)
-    if mode == "wrong-project":
-        with pytest.raises(SystemExit):
-            trace("unexpected")
-    else:
-        expected = {"ordinary":"api-soak_audit-83,api-AssertionError,worker-OperationalError","empty":"no-match"}
-        assert trace(PROJECT) == expected.get(mode,"unavailable")
