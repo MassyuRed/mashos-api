@@ -74,18 +74,26 @@ class Trial(unittest.TestCase):
         return {"done":True}
 
     def invoke(self):
-        def make(*_):
+        def make(*_, before_upload):
             self.events.append("build")
+            before_upload()
             return IMAGE
         def prepare(*_, **kwargs):
             self.assertEqual(kwargs,dict(apply=True))
             self.events.append("settings")
+            if getattr(self,"cancel_key",False):
+                raise SystemExit("Emlis-STOP interrupted")
             return m["NAMES"]
         with patch.dict(m["I"], build=make, cleanup=lambda *_: self.events.append("cleanup")), \
              patch.dict(m["S"], prepare=prepare), patch("builtins.input",return_value="yes"), \
              patch.dict(m["perform"].__globals__, closed=lambda *_: None), \
              patch("sys.stdin.isatty",return_value=True), redirect_stdout(io.StringIO()):
             return m["perform"](C,self.cloud,STAMP)
+
+    def test_no_resources_while_waiting_for_input(self):
+        self.cancel_key=True
+        self.assertRaisesRegex(SystemExit,"interrupted",self.invoke)
+        self.assertEqual(self.events,["build","settings"])
 
     def test_parallel_preflight(self):
         self.assertRaisesRegex(SystemExit,"inspect-existing-jobs",m["check_jobs"],self.cloud,C)

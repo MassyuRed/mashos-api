@@ -178,7 +178,7 @@ def _self_test(tag,config):
         raise RuntimeError("measure-self-test-report")
 
 
-def build(project, stamp, digest):
+def build(project, stamp, digest, *, before_upload):
     """The caller owns cleanup(project, stamp) in a finally block."""
     name = _repo(project, stamp)
     if digest != API_DIGEST:
@@ -209,6 +209,8 @@ def build(project, stamp, digest):
             _run("build", [*common,*args],config,900)
         try:
             _self_test(tag,config)
+            # No cloud repository exists during an operator wait or cancellation.
+            before_upload()
             _registry(project, "repositories", "create", name, "--repository-format=docker",
                       "--description=" + MARK, "--labels=emlis-measure=" + stamp)
             if not _owned(project, stamp):

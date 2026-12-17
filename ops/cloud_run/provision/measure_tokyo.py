@@ -184,17 +184,34 @@ def perform(config, q, stamp):
         print("本番DB・通知・決済は使いません。試験用ジョブと保管先は最後に削除します。")
         require(input("開始する場合は yes を入力してください。\n").strip() in {"yes","はい"}, "cancelled")
         print("通信を止めた状態で事前試験をしています。数分かかります。", flush=True)
-        stage = "image"
-        try:
-            image = I["build"](project, stamp, I["API_DIGEST"])
+        refs = None
+        upload_started = False
+        ready_at = 0
+
+        def before_upload():
+            nonlocal stage, refs, upload_started, ready_at
             stage = "settings"
             closed(q, config)
-            print("Renderの読取専用キーを次の非表示欄に入力してください。", flush=True)
+            print("試験用の保管先はまだ作っていません。次の行が出ている間だけ、", flush=True)
+            print("Renderの読取キーを貼り付け、表示が変わらなくてもEnterを1回押してください。", flush=True)
+            print("最後が $ に戻った場合は貼り付けず、今回のキーを取り消してください。", flush=True)
             refs = S["prepare"](project, config["number"], apply=True)
-            print("3件を照合しました。今、Renderで今回の読取用キーを取り消せます。", flush=True)
+            require(refs == NAMES, "setting-references")
+            ready_at = time.monotonic() + 120
+            print("3件を照合しました。Renderで今回の読取用キーを取り消してください。", flush=True)
+            closed(q, config)
+            stage = "upload"
+            upload_started = True
+
+        stage = "image"
+        try:
+            image = I["build"](project, stamp, I["API_DIGEST"], before_upload=before_upload)
+            require(upload_started and refs == NAMES, "pre-upload")
             stage = "pre-run"
-            print("Google側に読取権限が反映されるまで2分待ちます。", flush=True)
-            time.sleep(120)
+            remaining = ready_at - time.monotonic()
+            if remaining > 0:
+                print("Google側に読取権限が反映されるまで待ちます。", flush=True)
+                time.sleep(remaining)
             closed(q, config)
             spec = job(config, stamp, image, refs)
             uid = None
@@ -227,8 +244,9 @@ def perform(config, q, stamp):
                     raise SystemExit("Emlis-STOP check-job " + stamp) from None
         finally:
             try:
-                I["cleanup"](project, stamp)
-                print("一時保管先の終了を確認しました。", flush=True)
+                if upload_started:
+                    I["cleanup"](project, stamp)
+                    print("一時保管先の終了を確認しました。", flush=True)
             except (Exception, SystemExit, KeyboardInterrupt):
                 raise SystemExit("Emlis-STOP check-cleanup " + stamp) from None
     except HTTPError as exc:

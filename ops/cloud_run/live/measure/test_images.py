@@ -106,7 +106,7 @@ class ImageTests(unittest.TestCase):
         return CompletedProcess(cmd, 0, out, b"")
 
     def build(self):
-        return images.build(PROJECT, STAMP, images.API_DIGEST)
+        return images.build(PROJECT, STAMP, images.API_DIGEST, before_upload=lambda:None)
 
     def test_source_digest(self):
         pin = Path(__file__).resolve().parents[2] / "provision/private_images.json"
@@ -124,7 +124,7 @@ class ImageTests(unittest.TestCase):
     def test_fail_before_commands(self):
         for project, stamp in (("other", STAMP), (PROJECT, "../production"), (PROJECT, "x" * 40)):
             self.assertRaises(RuntimeError, images.cleanup, project, stamp)
-        self.assertRaises(RuntimeError, images.build, PROJECT, STAMP, "sha256:" + 64 * "0")
+        self.assertRaises(RuntimeError, images.build, PROJECT, STAMP, "sha256:" + 64 * "0", before_upload=lambda:None)
         (self.root / "entry.py").unlink()
         (self.root / "entry.py").symlink_to(self.root / "secrets.txt")
         self.assertRaises(RuntimeError, self.build)
@@ -143,6 +143,15 @@ class ImageTests(unittest.TestCase):
         self.fail = "run"
         self.assertRaisesRegex(RuntimeError, "^measure-self-test$", self.build)
         self.assertFalse(any("push" in cmd or "create" in cmd for cmd in self.commands))
+        self.assertFalse(self.config.exists())
+
+    def test_cancel_while_waiting_for_credentials(self):
+        def pause():
+            self.assertFalse(self.repo)
+            self.assertTrue(any(cmd[1]=="run" for cmd in self.commands))
+            raise KeyboardInterrupt
+        self.assertRaises(KeyboardInterrupt,images.build,PROJECT,STAMP,images.API_DIGEST,before_upload=pause)
+        self.assertFalse(any("create" in cmd or "push" in cmd or "delete" in cmd for cmd in self.commands))
         self.assertFalse(self.config.exists())
 
     def test_partial_push_can_be_cleaned(self):
