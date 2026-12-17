@@ -1,0 +1,60 @@
+name: Emlis local Supabase Auth and saved records
+'on':
+  push:
+    branches: ['agent/emlis-cloud-run-prep-20261216']
+    paths: ['.github/workflows/emlis-login-local.yml']
+permissions:
+  contents: read
+jobs:
+  local:
+    if: >-
+      github.repository_id == '1110966051' && github.repository_owner_id == '175191163' &&
+      github.actor_id == '175191163' && github.event.repository.private == false &&
+      github.ref == 'refs/heads/agent/emlis-cloud-run-prep-20261216'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Extract the pinned API and migration fixtures only
+        run: |
+          set -euo pipefail
+          rev=840c25594baa0281d8619dcec27465ed8da77ebd
+          git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
+          dir="$RUNNER_TEMP/login"
+          python3 -IB ops/cloud_run/stage.py api "$dir" --candidate
+          python3 -IB -c 'from pathlib import Path; import runpy,sys; runpy.run_path("ops/cloud_run/retire_input_secret.py")["retire"](Path(sys.argv[1]))' "$dir"
+          mkdir -p "$dir/ops/cloud_run/tests" "$dir/ai/tests" "$dir/supabase/migrations"
+          cp ops/cloud_run/{initial_worker,aggregate_effects}.py "$dir/ops/cloud_run/"
+          cp ops/cloud_run/tests/*.{py,sql} "$dir/ops/cloud_run/tests/"
+          cp ai/tests/test_emlis_{q2,q3,natural_reply}_application.py "$dir/ai/tests/"
+          cp supabase/migrations/*.sql "$dir/supabase/migrations/"
+          chmod -R a+rX "$dir"
+      - name: Prepare disposable Auth and PostgreSQL tools without repository data
+        run: |
+          set -euo pipefail
+          docker build --quiet --iidfile "$RUNNER_TEMP/login-image" - <<'DOCKER'
+          FROM supabase/gotrue:v2.199.0 AS gotrue
+          FROM postgres:17.12-trixie
+          COPY --from=gotrue /usr/local/bin/auth /usr/local/bin/auth
+          COPY --from=gotrue /usr/local/etc/auth/migrations /usr/local/etc/auth/migrations
+          RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
+              && python3 -m venv /venv \
+              && /venv/bin/python -m pip install -q --only-binary=:all: \
+                 fastapi==0.141.1 pydantic==2.13.4 starlette==1.6.0 httpx==0.28.1 \
+                 pytest==8.4.1 'psycopg[binary]==3.3.6'
+          ENV HOME=/tmp EMLIS_TEST_PG_BIN=/usr/lib/postgresql/17/bin PYTHON_DOTENV_DISABLED=1
+          USER postgres
+          WORKDIR /test
+          ENTRYPOINT ["/venv/bin/python","-IB","ops/cloud_run/tests/login_gotrue.py"]
+          DOCKER
+      - name: Verify two synthetic users and committed records with all external networking disabled
+        run: |
+          set -euo pipefail
+          docker run --rm --pull=never --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=768m,mode=1777 \
+            --shm-size=192m --mount "type=bind,src=$RUNNER_TEMP/login,dst=/test,readonly" \
+            "$(cat "$RUNNER_TEMP/login-image")" | tee "$RUNNER_TEMP/login-result"
+          grep -Fxq 'Emlis local Auth, save, retry, isolation and logout passed' "$RUNNER_TEMP/login-result"
