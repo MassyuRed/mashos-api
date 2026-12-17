@@ -1,3 +1,4 @@
+import base64
 import contextlib
 from copy import deepcopy
 import hashlib
@@ -15,9 +16,15 @@ L = runpy.run_path(str(HERE / "link_private.py"))
 T = runpy.run_path(str(HERE / "test_attach.py"))
 F = runpy.run_path(str(HERE / "test_import_secrets.py"))
 P, NUM, IMAGES = T["CONFIG"]["project"], T["CONFIG"]["number"], T["IMAGES"]
+TOKYO = L["PLAY"]["tokyo"](T["CONFIG"])
+PROJECT = "fixture-play"
 HASH = hashlib.sha256((NUM + ":" + P).encode()).hexdigest()
 MEASURED = ["EMLIS_NATURAL_REPLY_" + suffix for suffix in ("ENDPOINT", "MODEL", "API_KEY")]
 PILOT = ["00000000-0000-4000-8000-00000000000" + str(i) for i in range(1, 4)]
+
+
+def vapid_key(scalar):
+    return base64.urlsafe_b64encode(scalar.to_bytes(32, "big")).rstrip(b"=").decode("ascii")
 
 
 class Link(unittest.TestCase):
@@ -35,16 +42,25 @@ class Link(unittest.TestCase):
                             EMLIS_STRIPE_PORTAL_CONFIGURATION_ID="bpc_fake", EMLIS_STRIPE_PLUS_PRICE_ID="price_a",
                             EMLIS_STRIPE_PREMIUM_PRICE_ID="price_b", EMLIS_STRIPE_WEB_ORIGIN="https://example.invalid",
                             MYMODEL_CORS_ORIGINS="https://example.invalid",
-                            COCOLON_IAP_APPLE_APP_ID="12345",
+                            COCOLON_IAP_APPLE_APP_ID="12345", COCOLON_IAP_APPLE_TRY_SANDBOX="true",
                             COCOLON_IAP_GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL="publisher@example.invalid",
-                            COCOLON_IAP_PUBLIC_API_BASE_URL="https://api.emlis.app",
-                            COCOLON_IAP_GOOGLE_PUBSUB_AUDIENCE="https://api.emlis.app/subscription/webhooks/google")
+                            COCOLON_IAP_PUBLIC_API_BASE_URL=TOKYO,
+                            COCOLON_IAP_GOOGLE_PUBSUB_AUDIENCE=TOKYO + L["PLAY"]["PATH"])
+        old = L["PLAY"]["RENDER"] + L["PLAY"]["PATH"]
+        self.source = dict(pushConfig=dict(pushEndpoint=old, oidcToken=dict(
+            serviceAccountEmail="publisher@example.invalid", audience=old)))
+        self.play = unittest.mock.Mock(return_value=self.source)
+        self.stripe = unittest.mock.Mock()
+        self.enterContext(patch.dict(L["PLAY"], subscription=self.play))
+        self.enterContext(patch.dict(L["BILLING"], verify=self.stripe))
         self.settings = F["sample"]()
         self.settings["api"].update(self.billing)
         for role in ("api", "worker", "push"):
             self.settings[role]["FCM_PUSH_ENABLED"] = "true"
             if role != "push":
                 self.settings[role].update(EMLIS_WEB_PUSH_ENABLED="true",
+                    EMLIS_WEB_PUSH_VAPID_PRIVATE_KEY=vapid_key(1),
+                    EMLIS_WEB_PUSH_VAPID_SUBJECT="mailto:alerts@example.invalid",
                     EMLIS_WEB_PUSH_ALLOWED_USER_IDS=",".join(PILOT[:2]))
         self.billing = self.settings["api"]
         self.manager = F["Manager"]()
@@ -74,7 +90,7 @@ class Link(unittest.TestCase):
         self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
     def apply(self, allowed=HASH):
-        L["run"](IMAGES,allowed,"https://example.invalid","endpoint","https://api.emlis.app")
+        L["run"](IMAGES, allowed, "https://example.invalid", "endpoint", TOKYO, play_project=PROJECT)
 
     def seed(self, keys):
         normalized = F["normalize"](json.dumps(self.settings))
@@ -157,6 +173,41 @@ class Link(unittest.TestCase):
                 self.check_no_changes()
                 self.assertNotIn(value, str(caught.exception) + self.out.getvalue())
 
+    def test_identical_unusable_vapid_keys_never_reach_import(self):
+        # A noncanonical last character can decode to the same 32 bytes.
+        for value in ("short", "+" * 43, vapid_key(1) + "=", vapid_key(1)[:-1] + "F",
+                      vapid_key(0), vapid_key(L["P256_ORDER"]), vapid_key(2**256 - 1)):
+            with (patch.dict(self.settings["api"], EMLIS_WEB_PUSH_VAPID_PRIVATE_KEY=value),
+                  patch.dict(self.settings["worker"], EMLIS_WEB_PUSH_VAPID_PRIVATE_KEY=value)):
+                with self.assertRaisesRegex(SystemExit, "web-push-key") as stopped:
+                    self.apply()
+                self.check_no_changes()
+                self.assertNotIn(value, str(stopped.exception) + self.out.getvalue())
+
+    def test_vapid_contact_must_work_for_each_enabled_role(self):
+        for role in ("api", "worker"):
+            for value in ("user@example.invalid", "https://example.invalid/path", "mailto:bad@localhost"):
+                with self.subTest(role=role), patch.dict(self.settings[role], EMLIS_WEB_PUSH_VAPID_SUBJECT=value):
+                    with self.assertRaisesRegex(SystemExit, "web-push-subject") as stopped:
+                        self.apply()
+                    self.check_no_changes()
+                    self.assertNotIn(value, str(stopped.exception) + self.out.getvalue())
+
+    def test_vapid_boundary_and_role_specific_contacts(self):
+        for role in ("api", "worker"):
+            self.settings[role]["EMLIS_WEB_PUSH_VAPID_PRIVATE_KEY"] = vapid_key(L["P256_ORDER"] - 1)
+        self.settings["worker"]["EMLIS_WEB_PUSH_VAPID_SUBJECT"] = "https://example.invalid"
+        self.apply()
+        self.assertEqual(self.times, 1)
+
+    def test_disabled_web_push_stays_disabled_without_usable_keys(self):
+        for role in ("api", "worker"):
+            self.settings[role].update(EMLIS_WEB_PUSH_ENABLED="false",
+                                       EMLIS_WEB_PUSH_VAPID_PRIVATE_KEY="disabled",
+                                       EMLIS_WEB_PUSH_VAPID_SUBJECT="disabled")
+        self.apply()
+        self.assertEqual(self.times, 1)
+
     def test_preserved_audience_and_source_urls_cannot_retain_render(self):
         for role, key, url in (
                 ("api", L["BRIDGE"]["AUDIENCE"], "https://old.onrender%2Ecom/notify"),
@@ -166,7 +217,7 @@ class Link(unittest.TestCase):
                 ("daily", "SUPABASE_URL", "https://old.onrender.com")):
             with self.subTest(key=key), patch.dict(self.settings[role], {key: url}):
                 with self.assertRaises(SystemExit) as caught:
-                    L["run"](IMAGES, HASH, "https://example.invalid", "keep", "https://api.emlis.app")
+                    L["run"](IMAGES, HASH, "https://example.invalid", "keep", TOKYO, play_project=PROJECT)
                 self.check_no_changes()
                 self.assertNotIn(url, str(caught.exception) + self.out.getvalue())
 
@@ -312,25 +363,25 @@ class Link(unittest.TestCase):
         self.apply()
         self.reads.clear()
         self.answer.reset_mock()
-        origin, api = "https://example.invalid", "https://api.emlis.app"
+        origin, api = "https://example.invalid", TOKYO
         with patch.dict(L["LINK"], attach=unittest.mock.Mock(wraps=L["LINK"]["attach"])):
             for cors, mode, destination in (
                     (origin + ",https://other.invalid", "endpoint", api),
                     (origin, "origin", api), (origin, "keep", api),
-                    (origin, "endpoint", self.api["urls"][0])):
+                    (origin, "endpoint", "https://api.emlis.app")):
                 with self.subTest(cors=cors, mode=mode, api=destination):
                     with self.assertRaisesRegex(SystemExit, "destination-mismatch"):
-                        L["run"](IMAGES, HASH, cors, mode, destination)
+                        L["run"](IMAGES, HASH, cors, mode, destination, play_project=PROJECT)
             L["LINK"]["attach"].assert_not_called()
         self.assertEqual(self.times, 1)
         self.assertFalse(self.reads or self.answer.called)
 
     def test_partial_attachment_resumes_only_the_original_keep_request(self):
-        self.billing[L["BRIDGE"]["AUDIENCE"]] = "private-pilot-id"
-        args = IMAGES, HASH, "https://example.invalid", "keep", "https://api.emlis.app"
+        self.billing["EMLIS_STRIPE_WEBHOOK_SECRET"] = "whsec_private-pilot-id"
+        args = IMAGES, HASH, "https://example.invalid", "keep", TOKYO
         self.cloud.reject_patch = "worker"
         with self.assertRaises(SystemExit):
-            L["run"](*args)
+            L["run"](*args, play_project=PROJECT)
         self.assertEqual(self.cloud.patches, ["push", "daily", "worker"])
         self.cloud.patches.clear()
         self.reads.clear()
@@ -339,9 +390,9 @@ class Link(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "destination-mismatch"):
                 self.apply()
             self.assertFalse(self.cloud.patches)
-            L["run"](*args)
+            L["run"](*args, play_project=PROJECT)
             self.assertEqual(self.cloud.patches, ["worker", "api"])
-            L["run"](*args)
+            L["run"](*args, play_project=PROJECT)
         self.assertEqual(self.times, 1)
         self.assertFalse(self.reads)
         self.assertNotIn("private-pilot-id", self.out.getvalue())
@@ -380,11 +431,40 @@ class Link(unittest.TestCase):
         self.assertFalse(self.reads)
         self.assertEqual(self.times, 1)
 
+    def test_wrong_sender_never_creates_version_one(self):
+        for email in ("changed@example.invalid", "publisher@example.invalid "):
+            with patch.dict(self.billing, {L["PLAY"]["SENDER"]: email}):
+                with self.assertRaisesRegex(SystemExit, "play-source-sender"):
+                    self.apply()
+            self.check_no_changes()
+        self.stripe.assert_not_called()
+
+    def test_wrong_play_destination_blocks_login(self):
+        self.play.return_value = L["PLAY"]["routed"](self.source, TOKYO)
+        with self.assertRaisesRegex(SystemExit, "play-source"):
+            self.apply()
+        self.answer.assert_not_called()
+        self.check_no_changes()
+
+    def test_drift_during_copy_or_incorrect_signature_blocks_import(self):
+        self.play.side_effect = [self.source, dict(self.source, topic="changed")]
+        with self.assertRaisesRegex(SystemExit, "play-source-changed"):
+            self.apply()
+        self.check_no_changes()
+        self.play.side_effect = None
+        self.stripe.side_effect = SystemExit("Emlis-STOP billing-response")
+        with self.assertRaisesRegex(SystemExit, "billing-response"):
+            self.apply()
+        self.check_no_changes()
+        self.assertFalse((self.root / ".emlis-production/destinations.sha256").exists())
+
     def test_closed_then_resume(self):
         self.apply()
         self.apply()
         self.assertEqual(self.times, 1)
         self.assertEqual(len(self.cloud.patches), 4)
+        self.assertEqual(self.play.call_count, 2)
+        self.stripe.assert_called_once_with(L["BILLING"]["RENDER"], "whsec_fake")
         self.assertNotIn("fictional", self.out.getvalue())
         self.assertNotIn(P, self.out.getvalue())
 
@@ -438,6 +518,18 @@ class Link(unittest.TestCase):
                     self.apply()
                 self.assertFalse(self.reads)
                 self.check_no_changes()
+
+    def test_apple_sandbox_preserves_review_checkout_and_signed_notifications(self):
+        for value in ("false", "0", "no", "off", "y", "invalid"):
+            with self.subTest(value=value), patch.dict(self.billing, COCOLON_IAP_APPLE_TRY_SANDBOX=value):
+                with self.assertRaisesRegex(SystemExit, "apple-sandbox"):
+                    self.apply()
+                self.assertFalse(self.reads)
+                self.check_no_changes()
+        for value in ("true", "1", " YES ", "on"):
+            with self.subTest(value=value), patch.dict(self.billing, COCOLON_IAP_APPLE_TRY_SANDBOX=value):
+                L["verify_billing"](self.settings)
+                self.assertEqual(self.billing["COCOLON_IAP_APPLE_TRY_SANDBOX"], value)
 
     def test_live_billing_must_survive_switch(self):
         for key, value in [("EMLIS_STRIPE_ENABLED","false"), ("EMLIS_STRIPE_MODE","test"),

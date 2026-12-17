@@ -324,6 +324,9 @@ def test_webhook_reconciliation_after_cutover(release, sessions, api, monkeypatc
                 "invoice.paid", "invoice.payment_failed", "invoice.payment_action_required", "invoice.voided",
                 "checkout.session.completed", "checkout.session.async_payment_succeeded"
             }
+            # Live Workbench destination checked 2026-12-18 (JST). This is a
+            # snapshot, not a query against live Stripe during the test.
+            assert api.stripe.STRIPE_VERSION == "2026-11-18.endive"
             assert expected_types == (api.stripe.CHECKOUT_EVENTS|api.stripe.INVOICE_EVENTS|api.stripe.SUBSCRIPTION_EVENTS)
             for index, kind in enumerate(sorted(expected_types)):
                 key = "trial" + str(index)

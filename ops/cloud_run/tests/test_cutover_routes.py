@@ -2,9 +2,9 @@
 import asyncio
 import os
 import re
-from unittest.mock import patch
+from unittest.mock import AsyncMock, patch
 
-from ops.cloud_run.tests.test_cutover_payments import api, release  # noqa: F401
+from ops.cloud_run.tests.test_cutover_payments import GOOGLE, WEBHOOK, api, release  # noqa: F401
 from ops.cloud_run.tests.test_cors_candidate import KEYED, PIECE, MAP
 
 PUBLIC = ("/healthz", "/app/bootstrap")
@@ -79,4 +79,45 @@ def test_owner_probe_on_actual_tokyo_release(api):
             await asyncio.to_thread(guard["probe"], "https://api.invalid", ["https://web.invalid"], fetch)
             assert visited == ([("GET", 200)] * 2 + [("GET", 401)] * 6 + [("GET", 410)] * 3
                                + [("OPTIONS", 200), ("OPTIONS", 403)])
+    asyncio.run(run())
+
+
+def test_billing_probe_on_actual_tokyo_release(api, monkeypatch):
+    """Check that the live probe stops at authentication or event validation, before any writes."""
+    from pathlib import Path
+    import runpy
+
+    verify = runpy.run_path(str(Path(__file__).resolve().parents[1] / "provision/billing_probe.py"))["verify"]
+    base = "https://emlis-api-123456789012.asia-northeast1.run.app"
+    secret = os.environ["EMLIS_STRIPE_WEBHOOK_SECRET"]
+    stores = ("/subscription/webhooks/apple", "/subscription/webhooks/apple/sandbox", GOOGLE)
+    blocked = AsyncMock(side_effect=AssertionError("Unexpected billing side effect"))
+    monkeypatch.setattr(api.stores, "log_store_notification", blocked)
+    monkeypatch.setattr(api.stripe, "reconcile_event", blocked)
+
+    async def run():
+        async with api.client as client:
+            loop = asyncio.get_running_loop()
+            visited = {path: [] for path in (*stores, WEBHOOK)}
+
+            def fetch(url, body, headers):
+                path = url.removeprefix(base)
+                assert url == base + path and path in visited
+                assert body == b"{}"
+                assert headers["Content-Type"] == "application/json"
+                assert set(headers) <= ({"Content-Type", "Stripe-Signature"} if path == WEBHOOK else {"Content-Type"})
+                coro = client.post(url, content=body, headers=headers, follow_redirects=False)
+                result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=10)
+                visited[path].append((result.status_code, result.json()["detail"]))
+                return result.status_code, result.headers, result.content
+
+            await asyncio.to_thread(verify, base, secret, fetch)
+            for path in stores:
+                assert visited[path] == [(401, "Unauthorized webhook")]
+            assert visited[WEBHOOK] == [
+                (400, {"code": "billing_signature_invalid"}),
+                (400, {"code": "billing_event_invalid"}),
+            ]
+            blocked.assert_not_awaited()
+
     asyncio.run(run())

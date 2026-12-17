@@ -1,5 +1,6 @@
 """One-time transition from the empty private install. No outside access by default."""
 import argparse
+import base64
 import fcntl
 from hashlib import sha256
 import hmac
@@ -22,6 +23,11 @@ LINK = runpy.run_path(str(HERE / "attach.py"))
 OFFLINE, PROJECT, require = FIRST["OFFLINE"], FIRST["PROJECT"], FIRST["require"]
 ADMIN = LINK["A"]
 LOGGING = runpy.run_path(str(HERE / "logging_guard.py"))
+PLAY = runpy.run_path(str(HERE / "play_notifications.py"))
+BILLING = runpy.run_path(str(HERE / "billing_probe.py"))
+# NIST SP 800-186, P-256 subgroup order. The Cloud Shell bundle uses only
+# the standard library and never signs a message to check a VAPID key.
+P256_ORDER = 0xFFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551
 
 
 def verify_route(query, config, api):
@@ -59,6 +65,10 @@ def verify_billing(settings):
     except ValueError:
         app_id = 0
     require(app_id > 0, "apple-app-id")
+    # The current review and test accounts and signed Sandbox notifications
+    # rely on subscription_config.get_apple_try_sandbox. Never enable it here.
+    require(cfg["COCOLON_IAP_APPLE_TRY_SANDBOX"].strip().lower() in {"1", "true", "yes", "on"},
+            "apple-sandbox")
     require(re.fullmatch(r"[^@\s]+@[^@\s]+", cfg["COCOLON_IAP_GOOGLE_PUBSUB_SERVICE_ACCOUNT_EMAIL"].strip()),
             "google-push-sender")
 
@@ -91,6 +101,16 @@ def verify_shared(settings):
     if enabled[0]:
         key = "EMLIS_WEB_PUSH_VAPID_PRIVATE_KEY"
         require(hmac.compare_digest(api[key].encode(), worker[key].encode()), "web-push-key")
+        # Mirror web_push.web_push_config before pinning version 1. Matching
+        # malformed keys disable delivery even when the pilot IDs agree.
+        encoded = api[key]
+        require(re.fullmatch(r"[A-Za-z0-9_-]{43}", encoded), "web-push-key")
+        raw = base64.urlsafe_b64decode(encoded + "=")
+        require(base64.urlsafe_b64encode(raw).rstrip(b"=") == encoded.encode()
+                and 0 < int.from_bytes(raw, "big") < P256_ORDER, "web-push-key")
+        for cfg in (api, worker):
+            require(re.fullmatch(r"(?:mailto:[A-Za-z0-9._+%-]+@|https://)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}",
+                                 cfg["EMLIS_WEB_PUSH_VAPID_SUBJECT"]), "web-push-subject")
 
         def pilot(cfg):
             ids = {v.strip() for v in cfg["EMLIS_WEB_PUSH_ALLOWED_USER_IDS"].split(",")}
@@ -148,7 +168,25 @@ def private_file(path, reason):
             and info.st_nlink == 1 and info.st_mode & 0o077 == 0, reason)
 
 
-def run(images, allowed, origins, audience, api, *, owner_login=False):
+def source_subscription(config, project, audience):
+    # The existing subscription explicitly authenticates the full endpoint.
+    # Check access before opening the temporary Render session.
+    require(project and audience in ("endpoint", "keep"), "play-endpoint")
+    row = PLAY["subscription"](ADMIN["connect"](config), project)
+    require(row == PLAY["routed"](row, PLAY["RENDER"]), "play-source")
+    return row
+
+
+def verify_source(config, project, before, settings):
+    api = settings["api"]
+    require(api[PLAY["SENDER"]] == before["pushConfig"]["oidcToken"]["serviceAccountEmail"],
+            "play-source-sender")
+    require(api[PLAY["AUDIENCE"]] == PLAY["tokyo"](config) + PLAY["PATH"], "play-endpoint")
+    BILLING["verify"](BILLING["RENDER"], api[BILLING["KEY"]])
+    require(PLAY["subscription"](ADMIN["connect"](config), project) == before, "play-source-changed")
+
+
+def run(images, allowed, origins, audience, api, *, play_project, owner_login=False):
     require(sys.stdin.isatty(), "private-terminal")
     source, project, number = PROJECT["discover"]()
     require(project and sha256((number + ":" + project).encode()).hexdigest() == allowed,
@@ -168,12 +206,12 @@ def run(images, allowed, origins, audience, api, *, owner_login=False):
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("Emlis-STOP link-running") from None
-        connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login)
+        connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login, play_project)
     finally:
         os.close(lock)
 
 
-def connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login):
+def connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login, play_project):
     filename = private / "refs.json"
     resume = os.path.lexists(filename)
     require(audience in ("origin", "endpoint", "keep"), "google-audience")
@@ -211,11 +249,14 @@ def connect_private(private, lock, project, number, config, initial, images, ori
         # A fresh installation must be wholly closed and contain no credentials.
         # Resumption above reuses only the pinned, credential-free reference map.
         ADMIN["inspect"](ADMIN["connect"](config), config, initial, set())
+        require(api == PLAY["tokyo"](config), "play-endpoint")
+        source = source_subscription(config, play_project, audience)
         print("Emlis Production の4件が非公開で実設定のない状態です。")
         print("Render の接続鍵・署名ファイル・テスト利用者の設定を東京の Secret Manager に保管します。")
         print("利用料が発生します。受付は実際の接続先で起動確認します。公開・配信・購入開始は行いません。")
         if owner_login:
             print("一時ログインは更新権限を伴います。4件の登録対象だけを読み、保管前にログアウトします。")
+        print("Playの送信者を照合し、Renderの決済受付へ購入情報のない空の署名試験を行います。")
         print("データの取扱い、接続元、通知先の確認後に限り yes を入力してください。")
         require(input().strip() == "yes", "cancelled")
         resource.setrlimit(resource.RLIMIT_CORE, (0,0))
@@ -228,6 +269,7 @@ def connect_private(private, lock, project, number, config, initial, images, ori
         verify_billing(settings)
         preflight_secrets(project, number, settings, pending)
         verify_shared(settings)
+        verify_source(config, play_project, source, settings)
         del settings
         # Persist before transfer: an interruption after refs.json is written
         # must not allow a different set of destinations to be attached.
@@ -249,6 +291,7 @@ def main():
     cli.add_argument("--api-origin")
     cli.add_argument("--cors-origins")
     cli.add_argument("--google-audience", choices=("endpoint","origin","keep"))
+    cli.add_argument("--play-project")
     cli.add_argument("--apply", action="store_true")
     cli.add_argument("--owner-login", action="store_true")
     args = cli.parse_args()
@@ -259,7 +302,7 @@ def main():
         return
     require(args.api_origin and args.cors_origins and args.google_audience, "endpoints")
     run(images, load(HERE / "first.json")["target_hash"], args.cors_origins, args.google_audience, args.api_origin,
-        owner_login=args.owner_login)
+        play_project=args.play_project, owner_login=args.owner_login)
 
 
 if __name__ == "__main__":

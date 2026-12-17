@@ -1,5 +1,6 @@
 """Verify the isolated owner bundle using local files and no credentials."""
 from contextlib import redirect_stdout
+import hashlib
 import io
 from pathlib import Path
 import runpy
@@ -11,7 +12,8 @@ HERE = Path(__file__).resolve().parent
 M = runpy.run_path(str(HERE / "setup_link.py"))
 REV = "a" * 40
 BASE = "https://raw.githubusercontent.com/MassyuRed/mashos-api/" + REV + "/ops/cloud_run/"
-ARGS = [REV, "--apply", "https://api.emlis.app", "https://emlis.app", "endpoint"]
+PROJECT = "fixture-play"
+ARGS = [REV, "--apply", "https://emlis-api-1234567890.asia-northeast1.run.app", "https://emlis.app", "endpoint", PROJECT]
 
 
 class Wrapper(unittest.TestCase):
@@ -38,7 +40,7 @@ class Wrapper(unittest.TestCase):
     def test_closed(self):
         M["main"]([])
         for argv in ([REV], ["main", "--verify"], ARGS[:-1], ARGS + ["--other"],
-                     ARGS[:-1] + ["override"], ["abc", "--apply"]):
+                     ARGS[:-2] + ["origin", PROJECT], ["abc", "--apply"]):
             self.assertRaises(SystemExit, M["main"], argv)
         with patch.object(sys.stdin, "isatty", return_value=False):
             self.assertRaisesRegex(SystemExit, "private-terminal", M["main"], ARGS)
@@ -55,7 +57,39 @@ class Wrapper(unittest.TestCase):
         self.assertFalse(self.files)
         with patch.object(sys.stdin, "isatty", return_value=False):
             self.assertRaisesRegex(SystemExit, "play-terminal", M["main"], [REV, "--play", "any", "inspect"])
-        self.assertEqual(self.files, list(M["FILES"]) + list(M["PLAY"]))
+        self.assertEqual(self.files, list(M["FILES"]))
+        self.assertFalse(self.folder.exists())
+
+    def test_unknown_play_project_before_any_login(self):
+        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True):
+            self.assertRaisesRegex(SystemExit, "play-project", M["main"], ARGS)
+        self.assertFalse(self.folder.exists())
+
+    def test_no_external_open_shortcut_or_unattended_handoff(self):
+        for flags in (["--access", "open"], ["--access", "close", "yes"],
+                      ["--handoff"], ["--handoff", ARGS[3], "enable-worker"]):
+            self.assertRaisesRegex(SystemExit, "handoff-options", M["main"], [REV] + flags)
+        with patch.object(sys.stdin, "isatty", return_value=False):
+            self.assertRaisesRegex(SystemExit, "private-terminal", M["main"], [REV, "--handoff", ARGS[3]])
+        self.assertFalse(self.files)
+
+    def test_handoff_in_isolated_verified_bundle(self):
+        real = runpy.run_path
+        operator = Mock()
+        def load(path):
+            result = real(path)
+            if Path(path).name == "handoff.py":
+                result["run"] = operator
+            return result
+        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True), \
+                patch("runpy.run_path", side_effect=load):
+            M["main"]([REV, "--handoff", ARGS[3]])
+        self.assertEqual(self.files, list(M["FILES"]))
+        operator.assert_called_once()
+        access, images, sites = operator.call_args.args
+        self.assertEqual(sites, ARGS[3])
+        self.assertTrue(callable(access["main"]))
+        self.assertEqual(set(images), {"worker", "api", "daily", "push"})
         self.assertFalse(self.folder.exists())
 
     def test_mismatch_before_loading_or_login(self):
@@ -68,6 +102,7 @@ class Wrapper(unittest.TestCase):
         callback = Mock()
         def prepare(root, rev):
             link, images, target = M["prepare"](root, rev)
+            link["PLAY"]["PROJECT_HASH"] = hashlib.sha256(PROJECT.encode()).hexdigest()
             link["run"] = callback
             return link, images, target
         with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True), \
@@ -77,7 +112,7 @@ class Wrapper(unittest.TestCase):
         self.assertEqual(set(images), {"api", "daily", "push", "worker"})
         self.assertEqual(len(target), 64)
         self.assertEqual((cors, mode, api), (ARGS[3], ARGS[4], ARGS[2]))
-        callback.assert_called_once_with(images, target, cors, mode, api, owner_login=True)
+        callback.assert_called_once_with(images, target, cors, mode, api, play_project=PROJECT, owner_login=True)
         self.assertFalse(self.folder.exists())
 
 

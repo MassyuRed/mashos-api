@@ -4,6 +4,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import resource
 import runpy
 import sys
 import time
@@ -125,6 +126,8 @@ def expose(query, config, images, limit, origins, confirm, check=probe):
     confirm()
     again, before = ready(query, config, images, limit)
     require(again == snapshot, "api-changed")
+    resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+    secret = L["BILLING"]["signing_secret"](query, config, before, P)
     # If the result of the mutation is ambiguous do not issue another write blindly.
     try:
         after = apply(query, config, before, True)
@@ -135,6 +138,8 @@ def expose(query, config, images, limit, origins, confirm, check=probe):
                 and after["template"] == before["template"], "api-revision")
         A["R"]["ready"]("api", after)
         check(origin(config), origins)
+        L["BILLING"]["verify"](origin(config), secret)
+        del secret
         state, _, (api, *_) = G["inspect"](query, config)
         require(state == "enabled" and (api["uid"], api["etag"]) == (after["uid"], after["etag"]),
                 "api-changed")
@@ -149,6 +154,7 @@ def expose(query, config, images, limit, origins, confirm, check=probe):
 def confirm(action):
     if action == "open":
         print("東京の受付をインターネットから接続可能にします。URLを知る人は誰でも接続できます。")
+        print("購入情報を含まない空の通知で、Apple・Google Playの拒否とStripeの署名照合を確認します。")
         print("本人認証はアプリで行い、販売、他の3処理、配布先は変更しません。")
         print("取扱条件、切替の承認、旧担当停止、DB、復旧先を確認し、ほかの更新を停止してください。")
     else:
@@ -156,13 +162,31 @@ def confirm(action):
     require(input("適用する場合は " + action + " を入力してください。\n").strip() == action, "cancelled")
 
 
-def main():
+def checked_refs(config, args):
+    require(args.initial_concurrency and args.cors_origins and args.google_audience, "destinations")
+    private = Path.home() / ".emlis-production"
+    require(private.resolve() == private and private.stat().st_uid == os.getuid()
+            and private.stat().st_mode & 0o077 == 0, "private-directory")
+    for filename in ("refs.json", "destinations.sha256"):
+        L["private_file"](private / filename, "private-file")
+    refs = L["load"](private / "refs.json")
+    require(all(refs[k] == config[k] for k in ("project", "number")), "ref-target")
+    args.api_origin, args.project, args.number, args.apply = origin(config), config["project"], config["number"], False
+    overrides = L["BRIDGE"]["inputs"](args)
+    binding = sha256(json.dumps([args.project, args.number, args.google_audience, overrides],
+                                sort_keys=True).encode()).hexdigest()
+    require((private / "destinations.sha256").read_bytes() == binding.encode(), "destination-mismatch")
+    print("東京の受付", args.api_origin, "Web", args.cors_origins)
+    return refs
+
+
+def main(argv=None):
     cli = argparse.ArgumentParser(allow_abbrev=False)
     cli.add_argument("action", nargs="?", choices=("inspect", "close", "open"))
     cli.add_argument("--initial-concurrency", type=int)
     cli.add_argument("--cors-origins")
     cli.add_argument("--google-audience", choices=("endpoint", "origin", "keep"))
-    args = cli.parse_args()
+    args = cli.parse_args(argv)
     if not args.action:
         print("Emlis-OFFLINE no cloud access")
         return
@@ -178,20 +202,7 @@ def main():
         close(query, config, doc)
         print("Emlis-API-INTERNAL")
         return
-    require(args.initial_concurrency and args.cors_origins and args.google_audience, "destinations")
-    private = Path.home() / ".emlis-production"
-    require(private.resolve() == private and private.stat().st_uid == os.getuid()
-            and private.stat().st_mode & 0o077 == 0, "private-directory")
-    for filename in ("refs.json", "destinations.sha256"):
-        L["private_file"](private / filename, "private-file")
-    refs = L["load"](private / "refs.json")
-    require(all(refs[k] == config[k] for k in ("project", "number")), "ref-target")
-    args.api_origin, args.project, args.number, args.apply = origin(config), config["project"], config["number"], False
-    overrides = L["BRIDGE"]["inputs"](args)
-    binding = sha256(json.dumps([args.project, args.number, args.google_audience, overrides],
-                                sort_keys=True).encode()).hexdigest()
-    require((private / "destinations.sha256").read_bytes() == binding.encode(), "destination-mismatch")
-    print("東京の受付", args.api_origin, "Web", args.cors_origins)
+    refs = checked_refs(config, args)
     expose(query, refs, L["load"](HERE / "private_images.json"), args.initial_concurrency,
            args.cors_origins.split(","), lambda: confirm("open"))
     print("Emlis-API-PROBE-OK")

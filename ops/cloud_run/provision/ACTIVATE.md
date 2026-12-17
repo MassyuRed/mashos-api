@@ -9,6 +9,18 @@
 | `close-api` | 両方active | APIを読み取り専用、リクエスト時CPU、最小0台 |
 | `close-worker` | APIが読み取り専用、workerのみactive | workerを読み取り専用、手動0台 |
 
+## 初回だけ使う管理者用の画面
+
+[初回接続](CREATE.md)と同じ管理者のCloud Shellで、確認済みの[一括準備](setup_link.py)に同じコミット番号、`--handoff`、初回と同じWeb配信元一覧を渡す。通常反映には使わない。[対話手順](handoff.py)では確認書をメモリー内で作り、ファイル編集や承認日時の転記を省く。初回応答の上限は東京で試した8件。初回設定、販売、DB変更、Renderの停止、定時予約、ストア側の変更はこの画面で行わない。
+
+1. 取扱条件、戻し先、反映の停止、Render側の書込みとワーカーの停止、未処理の解消、DBの適用、東京側の書込み停止を担当者が実際に確認する。画面が表示されたことだけで承認しない。
+2. `1` はワーカーの起動。全項目を確認した場合だけ `enable-worker` と入力する。`Emlis-PRIVATE-STEP enable-worker` の後、東京のワーカーの稼働記録を別途確認する。未確認なら次に進まない。
+3. `2` は受付の常駐。ワーカーの稼働を含めた全項目を確認し `enable-api` を入力する。ここまで受付は非公開。各操作は確認開始から15分以内に限り、変更前後で4件を照合する。空欄でメニューを終了し、同じ指定で再開できる。既に完了した操作を繰り返さない。
+4. `3` は外部接続の確認に進む。下記の公開条件をすべて確認し、別途 `open` と入力したときだけ開く。閉鎖・状態確認は初回の参照ファイルがなくても同じ版の一括準備から `--access close`、`--access inspect` で実施できる。閉鎖時も確認が必要。
+5. 切戻しでは先に外部接続を閉じ、定時起動や権限、未処理の有無を末尾の手順で確認する。`4` と `close-api` で常駐解除、次に `5` と `close-worker` でワーカーを停止する。結果不明の場合は自動で再実行しない。
+
+## 確認書を個別に扱う場合
+
 リポジトリ直下から対象を1件ずつ指定します。例の1行目はローカルのみ、2行目はGoogle Cloudの読み取りと未承認の確認書の保存です。
 
 ```sh
@@ -47,7 +59,7 @@ python3 -IB ops/cloud_run/provision/activate.py refs.json images.json enable-wor
 外部利用への切替は個人情報の取扱条件、旧担当停止、対象DBと復旧手段、切替の明示承認を確認してからに限る。インターネットからURLを知る第三者も接続できる。利用者を限定する機能はない。ログイン必須の経路はアプリの認証で守る。一般販売と案内の開始は別の判断。
 
 1. 実設定を付け、非公開でワーカーと受付を有効化してから、予約の開始前に実施する。東京の標準URLで接続設定した初回に限定する。`open` に `--initial-concurrency`、`--cors-origins`、`--google-audience` を同じ設定で指定し、画面の宛先と注意事項を確認する。ログ除外、4役の稼働状態・版・権限、接続先の照合に通り、管理者が画面で `open` と入力した場合だけ変更する。
-2. 受付の[外部接続設定](https://docs.cloud.google.com/run/docs/authenticating/public)だけを[条件付きで変更](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.services/patch)。Googleの認証情報や利用者のデータを付けず、公開2経路、未認証6経路、廃止3経路、Webの送信元の許可と拒否を確認する。購入、投稿、配信、個人の記録取得は行わない。
+2. 受付の[外部接続設定](https://docs.cloud.google.com/run/docs/authenticating/public)だけを[条件付きで変更](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.services/patch)。Googleの認証情報や利用者のデータを付けず、公開2経路、未認証6経路、廃止3経路、Webの送信元の許可と拒否を確認する。さらに、公開前に受付で参照するStripeの通知署名鍵1件だけを版指定で読み、公開直後に[空の本文で5通り](billing_probe.py)を試す。Appleの本番とSandbox、Google Playの未認証拒否3件と、Stripeの署名不正・署名確認後のイベント不正2件を区別する。Googleの管理用トークンや署名鍵そのものを受付へ送らない。購入、投稿、外部事業者からの配信、個人の記録取得は行わない。
 3. 変更が確定した後に試験が失敗し、変更した版のままなら直ちに閉鎖する。`api-probe-closed` は閉鎖済み。`inspect-api-access` は結果不明。自動再送せず `inspect` で状態を照合し、必要なら `close` を使う。成功後は端末、保存・再読、外部からの署名付き通知を別途確認する。
 
 ## 定時処理が動いた後の切戻し

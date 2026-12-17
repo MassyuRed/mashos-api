@@ -1,4 +1,5 @@
 """Exercise the operator route without external access or real credentials."""
+import base64
 from copy import deepcopy
 from pathlib import Path
 import runpy
@@ -29,11 +30,21 @@ class Access(unittest.TestCase):
             step(ack)
         self.logging = "enabled"
         self.enterContext(patch.dict(G, inspect=lambda q, cfg: (self.logging, [], (deepcopy(self.api),))))
+        self.enterContext(patch("resource.setrlimit"))
+        self.bill = Mock()
+        self.enterContext(patch.dict(M["L"]["BILLING"], verify=self.bill))
+        self.secret = "projects/" + CONFIG["number"] + "/secrets/emlis-api-emlis-stripe-webhook-secret/versions/1"
+        self.secret_data = {"name": self.secret, "payload": {"data": base64.b64encode(b"whsec_fixture").decode()}}
         self.confirm = Mock()
         self.changes = []
         self.lost = False
 
     def query(self, url, body=None, method=None):
+        if url == M["P"]["SM"] + self.secret + ":access":
+            self.assertIsNone(body)
+            self.assertIsNone(method)
+            self.assertTrue(M["closed"](self.api))
+            return self.secret_data
         if method != "PATCH":
             return self.cloud.query(url, body, method)
         self.assertEqual(url, API + "?updateMask=ingress,invokerIamDisabled")
@@ -115,6 +126,20 @@ class Access(unittest.TestCase):
         self.confirm.side_effect = lambda: self.cloud.docs["push"].update(etag="changed")
         self.assertRaisesRegex(SystemExit, "api-changed", self.expose)
         self.assertFalse(self.changes)
+
+    def test_wrong_webhook_version_or_missing_key_prevents_opening(self):
+        for change in (dict(name=self.secret + "0"), {"payload": {"data": "ZmFrZQ=="}}):
+            with patch.dict(self.secret_data, change), self.assertRaisesRegex(SystemExit, "billing-"):
+                self.expose()
+        self.assertFalse(self.changes)
+        self.bill.assert_not_called()
+
+    def test_webhook_verification_failed_closes_same_revision(self):
+        self.bill.side_effect = SystemExit("Emlis-STOP billing-response")
+        self.assertRaisesRegex(SystemExit, "api-probe-closed", self.expose)
+        self.bill.assert_called_once_with(M["origin"](CONFIG), "whsec_fixture")
+        self.assertEqual(self.changes, [M["EXTERNAL"], M["INTERNAL"]])
+        self.assertTrue(M["closed"](self.api))
 
     def test_failed_probe_immediately_recloses_same_version(self):
         self.assertRaisesRegex(SystemExit, "api-probe-closed", self.expose, Mock(side_effect=ValueError))

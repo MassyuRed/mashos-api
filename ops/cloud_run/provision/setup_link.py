@@ -25,17 +25,18 @@ FILES = {
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",
     "provision/measure_login.py": "2b3959b218d4190679fd7b1c21e82d947e5cbfe41c11c0c0f397b008341bb9bf",
     "provision/link_login.py": "5d3a8f9935eaffe506e3ff39100adfb688b1b0a68f9613151cfedcc4b7b5faa5",
-    "provision/link_private.py": "941bbc62bdd54426e15f0a8f48f192be32880b40e8983101aae562ca6ae23201",
-    "provision/private_images.json": "7fea76d4ecb241b75ac3678f958bf999e36b7ac3972e40d5ecdb61df84bd09ee"
+    "provision/link_private.py": "f4270194166710ba30c01fd91af4c49fdd348ce37733f4b49e604fba4ee01045",
+    "provision/private_images.json": "7fea76d4ecb241b75ac3678f958bf999e36b7ac3972e40d5ecdb61df84bd09ee",
+    "provision/play_notifications.py": "4177fde3fe26b9ac3cfbf628dbb29c24fd7dec862712d8de0d63ae71aa13e28a",
+    "provision/api_access.py": "9e70bb0c82106ad96b54327559a75984c92ba67f1a20092548b4f419296fb214",
+    "provision/handoff.py": "d4665af06ad5effd2ffa7ec7a6e29973f47c134ad0eac6478bcb7822705c1df2",
+    "provision/billing_probe.py": "7ce94a04a8dd64a347e206ed887f739fb56acf4f1775aab4b4036fa8d29c8a2e"
 }
 
 
-PLAY = {"provision/play_notifications.py": "4177fde3fe26b9ac3cfbf628dbb29c24fd7dec862712d8de0d63ae71aa13e28a"}
-
-
-def prepare(root, revision, play=False):
+def prepare(root, revision):
     base = "https://raw.githubusercontent.com/MassyuRed/mashos-api/" + revision + "/ops/cloud_run/"
-    for name, digest in ({**FILES, **PLAY} if play else FILES).items():
+    for name, digest in FILES.items():
         path = root / name
         path.parent.mkdir(exist_ok=True, parents=True)
         subprocess.run(["curl", "-q", "-fsS", "--proto", "=https", "--retry", "2", "--max-time", "60",
@@ -56,17 +57,31 @@ def main(argv):
     revision, *options = argv
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise SystemExit("Emlis-STOP revision")
+    if options[:1] in (["--handoff"], ["--access"]):
+        if len(options) != 2 or (options[0] == "--access" and options[1] not in ("inspect", "close")):
+            raise SystemExit("Emlis-STOP handoff-options")
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise SystemExit("Emlis-STOP private-terminal")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _, images, _ = prepare(root, revision)
+            access = runpy.run_path(str(root / "provision/api_access.py"))
+            if options[0] == "--access":
+                access["main"](options[1:])
+            else:
+                runpy.run_path(str(root / "provision/handoff.py"))["run"](access, images, options[1])
+        return
     if options[:1] == ["--play"]:
         if len(options) != 3 or options[2] not in ("inspect", "tokyo", "render"):
             raise SystemExit("Emlis-STOP play-options")
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)
-            link, _, _ = prepare(root, revision, play=True)
-            runpy.run_path(str(root / "provision/play_notifications.py"))["run"](link, *options[1:])
+            link, _, _ = prepare(root, revision)
+            link["PLAY"]["run"](link, *options[1:])
         return
     verify = options == ["--verify"]
     if not verify:
-        if len(options) != 4 or options[0] != "--apply" or options[3] not in ("endpoint", "origin", "keep"):
+        if len(options) != 5 or options[0] != "--apply" or options[3] != "endpoint":
             raise SystemExit("Emlis-STOP link-options")
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise SystemExit("Emlis-STOP private-terminal")
@@ -75,7 +90,9 @@ def main(argv):
         if verify:
             print("Emlis-LINK-VERIFIED")
             return
-        _, api, origins, audience = options
+        _, api, origins, audience, project = options
+        if hashlib.sha256(project.encode()).hexdigest() != link["PLAY"]["PROJECT_HASH"]:
+            raise SystemExit("Emlis-STOP play-project")
         config = link["BRIDGE"]["CONFIG"]
         # Show only canonical, non-secret addresses. link_private rechecks the
         # selected production project, logging, internal ingress and image pins.
@@ -84,10 +101,8 @@ def main(argv):
             raise SystemExit("Emlis-STOP link-origin")
         print("東京の受付", api)
         print("接続を許可するWebサイト", origins)
-        print("Google Playの通知で照合する宛先",
-              {"endpoint": api + "/subscription/webhooks/google", "origin": api,
-               "keep": "現在の照合値を維持"}[audience])
-        link["run"](images, target, origins, audience, api, owner_login=True)
+        print("Google Playの通知で照合する宛先", api + link["PLAY"]["PATH"])
+        link["run"](images, target, origins, audience, api, play_project=project, owner_login=True)
 
 
 if __name__ == "__main__":

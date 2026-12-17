@@ -15,7 +15,7 @@
 
 4件の作成と版更新は完了。[private_images.json](private_images.json) を現在のGoogle上の版と再照合して使う。初期作成用の `first.json` の版は古い。作成と権限登録をやり直さない。
 
-[link_private.py](link_private.py) は初回登録と再開の前に、[東京の受付](LOGGING.md)の非公開、URL、個別リクエストの標準保存除外を照合する。初回移送の前に、本番Stripeの通知・退会保護・2つの価格・戻り先の設定を確認する。キーの実際の有効性、アカウントと商品の照合、署名の検証は別途必要。一般購入は停止する。実際の秘密情報を送る前に、個人情報の取扱条件、Webの許可元、Google Play通知の送信先と認証先を確定する。管理者用の配布物には同一版の `logging_guard.py` も含める。
+[link_private.py](link_private.py) は初回登録と再開の前に、[東京の受付](LOGGING.md)の非公開、URL、個別リクエストの標準保存除外を照合する。初回移送の前に、本番Stripeの通知・退会保護・2つの価格・戻り先の設定を確認する。既存受付と通知署名鍵の一致は空の本文で照合する。StripeのAPI鍵・契約先と商品・外部からの実配信は別途確認する。一般購入は停止する。実際の秘密情報を送る前に、個人情報の取扱条件、Webの許可元、Google Play通知の送信先と認証先を確定する。管理者用の配布物には同一版の `logging_guard.py` も含める。
 
 ## 設定を取り込むとき
 
@@ -50,7 +50,7 @@ python3 -B create.py refs.json images.json --apply
 
 初回作成と更新権限の付与を完了した。[ワーカーを単独更新した後の4件の照合](https://github.com/MassyuRed/mashos-api/actions/runs/50060096031)は [private_images.json](private_images.json) と一致。first.json は初回作成時点の版なので、現在の4件に対して初回作成手順を繰り返さない。以後さらに更新した場合には inspect の4件を取り直す。
 
-実データと設定の取扱い、Web の許可元、API 公開先、Google Play の通知で照合する値を確認してから、管理者の Cloud Shell でレビュー済みの同じコミットの `ops/cloud_run` を使用する。`python3 -IB ops/cloud_run/provision/link_private.py` の既定動作はファイルの読取りだけ。実際の接続は `--api-origin`、`--cors-origins`、`--google-audience`、`--apply` と対話確認が必要。最初は手元のプロジェクト名と番号、4件の版・停止状態・非公開設定、定時起動がないことを確認する。`--owner-login` を選ぶと、今回の専用領域から Render に一時ログインし、画面のリンクで「Authorize CLI」を押す。更新権限を伴う。4サービスの所属と識別子を照合し、移送対象の設定と参照されたファイルだけを読んで、Googleへの書込み前にログアウトの成功を確認する。初回AI試験で許可した3件の範囲はこの本番操作には引き継がない。秘密の値は出力せず、接続元のサービスから東京に移す。従来の読取専用キーを選んだ場合は、操作中に失敗した場合もその一時キーを失効させる。CLIの失効を確認できない場合には今回の認証だけを[Renderで確認する](https://dashboard.render.com/settings#cli-tokens)。
+実データと設定の取扱い、Web の許可元、API 公開先、Google Play の通知で照合する値を確認してから、管理者の Cloud Shell でレビュー済みの同じコミットの `ops/cloud_run` を使用する。`python3 -IB ops/cloud_run/provision/link_private.py` の既定動作はファイルの読取りだけ。実際の接続は `--api-origin`、`--cors-origins`、`--google-audience endpoint`、`--play-project`、`--apply` と対話確認が必要。最初は手元のプロジェクト名と番号、4件の版・停止状態・非公開設定、定時起動がないことを確認する。`--owner-login` を選ぶと、今回の専用領域から Render に一時ログインし、画面のリンクで「Authorize CLI」を押す。更新権限を伴う。4サービスの所属と識別子を照合し、移送対象の設定と参照されたファイルだけを読んで、Googleへの書込み前にログアウトの成功を確認する。初回AI試験で許可した3件の範囲はこの本番操作には引き継がない。秘密の値は出力せず、接続元のサービスから東京に移す。従来の読取専用キーを選んだ場合は、操作中に失敗した場合もその一時キーを失効させる。CLIの失効を確認できない場合には今回の認証だけを[Renderで確認する](https://dashboard.render.com/settings#cli-tokens)。
 
 本番用の4件に渡す設定は受付61件、ワーカー24件、通知4件、日次2件。書込前に東京の3設定を先に照合し、残りも既存の設定ごとに配置、権限、版、値の一致を照合する。一致する設定は再利用する。食い違いや登録途中の状態があれば中断する。Google側の変更開始後の通信障害で全件が取り消される仕組みではないため、再開時にも照合する。
 
@@ -60,9 +60,14 @@ python3 -B create.py refs.json images.json --apply
 
 ### 初回接続を再開する場合
 
-[管理者用の一括準備](setup_link.py)は通常の反映や9Bの試験では使わない。引数なしなら通信しない。検査ではレビューした同じ40桁のコミット番号と `--verify` を指定する。18ファイルを一時領域に取得し、全ての照合値が一致してから依存関係を読み込む。Google、Render、本番DBには接続しない。
+[管理者用の一括準備](setup_link.py)は通常の反映や9Bの試験では使わない。引数なしなら通信しない。検査ではレビューした同じ40桁のコミット番号と `--verify` を指定する。22ファイルを一時領域に取得し、全ての照合値が一致してから依存関係を読み込む。Google、Render、本番DBには接続しない。
 
-取扱条件と接続先を確認して管理者が実行するときだけ、同じ版に `--apply`、東京の受付URL、許可するWeb配信元のカンマ区切り、Google Playの照合方式の順で渡す。照合方式は配信先のパスまで含める `endpoint`、受付の配信元だけを使う `origin`、既存の照合値を使う `keep` のいずれか。実際の通知設定と照合して決める。ここではGoogle Play側の宛先は変更しない。画面の宛先を確認した後、初回は一時ログインによる取込へ進む。鍵をチャットや引数に書かない。処理は4件を非公開で接続するところまで。ワーカーの起動・公開・通知・販売開始は含まない。
+管理者が取扱条件と接続先を確認した後、同じ版に `--apply`、東京の受付の標準URL、許可するWeb配信元のカンマ区切り、`endpoint`、既存のGoogle Play通知専用プロジェクトIDの順で渡す。以前の短いコマンドは使わない。最初の照会は東京とPlayの各プロジェクトで行う。Playの既存購読が1件で送信先と認証先が現在のRenderの同じURLであることを確認してから、一時ログインを開始する。鍵をチャットや引数に書かない。再開時に参照先一覧がある場合は取込済みの設定を照合する。
+
+- 初回は、東京の新しい設定を書き込む前に既存購読の送信者と移送予定の設定の一致、購読が変わっていないことを確認する。送信者の空白差も版1の固定前に検出する。購読の変更は行わない。
+- Appleの試験通知を有効にした設定と、Web通知が有効な場合の署名鍵・連絡先を確認する。鍵は両役で同じであっても、長さ・符号化・P-256の範囲を満たさない場合は止まる。自動で有効化したり鍵を作り直したりしない。
+- [署名の確認](billing_probe.py)は現在のRender受付に空のオブジェクトだけを送る。誤った署名と有効な署名の両方で400を確認し、エラー理由が署名不正からイベント不正に変わった場合だけ進む。通知の識別子、購入情報、鍵本体は送らない。転送先を追わず、一時的なタイムアウト等ではこの空リクエストだけを最大2回再試行する。
+- ここでは4件を非公開で接続する。ワーカー起動と受付の外部接続は[担当切替](ACTIVATE.md)、定時起動は[別の操作](SCHEDULES.md)。購入受付と実通知の送信先は変更しない。
 
 `~/.emlis-production/` の `destinations.sha256` は初回に確認したプロジェクト、受付、許可元、照合方式の組合せを照合する。設定値を格納する前に記録する。設定の参照先一覧 `refs.json` とともに管理者だけが読める状態を保つ。両方が揃えば、同じ指定で設定値の再取得やRenderの再認証をせずに残る接続を確認できる。中断後に照合値しかない場合は、同じ指定で取込前の照合からやり直す。指定が違う、参照先一覧だけがある、参照先の名前や版が違う場合は、接続済みでも停止する。両ファイルを削除してやり直さず直前の適用状況を確認する。
 
@@ -80,9 +85,16 @@ python3 -B create.py refs.json images.json --apply
 
 12月17日、通知専用プロジェクトに購読は1件。現行受付の `/subscription/webhooks/google` に送り、OIDC の認証先にもパス付きの同じ URL を指定していることを管理者が読取りで確認した。初回の非公開接続には `endpoint` を使う。この確認だけでは送信者のメールアドレスの一致や配信成功は分からない。
 
-[管理者用の手順](setup_link.py)に同一版のコミット番号、`--play`、既存の通知専用プロジェクトID、`inspect`、`tokyo`、`render` のうち1つを渡す。初回の非公開接続・通常反映からは呼ばない。本人の記録・購入内容・トークンは確認しない。購読を新設せず、既存1件の [modifyPushConfig](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/modifyPushConfig) で送信先と [OIDC の認証先](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions) を一緒に変更する。
+[管理者用の手順](setup_link.py)に同一版のコミット番号、`--play`、既存の通知専用プロジェクトID、`inspect`、`tokyo`、`render` のうち1つを渡す。初回の非公開接続は既存購読の読取りだけを行う。通常反映では照会も変更も行わない。本人の記録・購入内容・トークンは確認しない。購読を新設せず、既存1件の [modifyPushConfig](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/modifyPushConfig) で送信先と [OIDC の認証先](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions) を一緒に変更する。
 
 1. `inspect` で現在の接続先を確認する。通知の設定変更は他の担当と同時に行わない。変更直前に再確認するが、Google の変更APIには版を指定する引数がない。
 2. 取扱条件が整い、東京の受付を公開し、元の受付に戻せることを確認してから `tokyo` を使う。東京側のリクエストログ除外・配備の状態、通知送信者と認証先の設定2件を版番号指定で照合する。値は出力しない。管理者の確認後、変更先の受付が認証なしの空リクエストを拒否することと、切替前の状態に変化がないことを確認する。切戻し用の照合値だけを所有者専用の `~/.emlis-production/play.sha256` に記録する。
 3. 変更後は送信先と認証先、トピック、送信者とオプションを再取得して照合する。返信が不明なら読取りだけを行い、`play-inspect` の場合は `inspect` で状況を確認する。戻す場合は元の受付が使用可能であることを確認して `render` を使う。東京の受付が故障していても、元と同じ購読・送信者等の照合と戻し先の未認証拒否を確認して戻せる。
 4. `Emlis-PLAY-ROUTE` は設定先の表示。配送は別途 Play Console のテスト通知で受信と処理済みを確認し、再送で権利の二重反映がないことと未処理の有無を確認する。テスト通知は実購入・復元・失効の証明にはならない。Apple の本番と Sandbox、Stripe の登録先はこの操作で変わらない。
+
+
+### Stripe と Apple の通知先の引継ぎ
+
+1. 12月18日 JST にStripe本番で確認した送信先は既存1件、Renderの `/subscription/web/webhook`。通知のAPI版は `2026-11-18.endive` で、[東京の受付と照合した11種類](../tests/test_cutover_payments.py)を購読。切替時に再度この3点と有効状態、未配信・失敗、直近の反映を確認する。
+2. 東京の受付を開き、[空の通知5件](billing_probe.py)と戻し先を確認してから、Stripeの既存送信先の[URLだけを変更](https://docs.stripe.com/api/webhook_endpoints/update)する。パス、署名鍵、通知対象、API版、販売停止設定を維持する。新規作成や権限追加は行わない。返信が不明なら設定を読み直す。切替後はStripe側の配送結果とEmlis側の反映を突き合わせる。障害時は旧受付が利用可能なことを確認し、同じ送信先のURLを元に戻して未反映分だけ照合する。
+3. Appleは[App情報](https://developer.apple.com/help/app-store-connect/configure-in-app-purchase-settings/enter-server-urls-for-app-store-server-notifications/)で本番とSandboxの登録値とバージョンを個別に確認し、元の値を控える。本番は `/subscription/webhooks/apple`、試験は `/subscription/webhooks/apple/sandbox`。署名付きのV2を使う。両方を別々に確認し、障害時は該当先のみ復旧する。空データの拒否だけでは現在の登録先・署名付き実通知の受信を証明できない。
