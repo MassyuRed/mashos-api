@@ -8,7 +8,7 @@ import sys
 import time
 from urllib import request,error
 
-PIN="46cff8653b1d71a305a95868ed6a96dea52103f2bcb2c024caef90f4867c16bb430"
+PIN="46cff8653b1d71a305a95868ed6a96dea52103f2bcb2c1fe696b86a3e1e2b355"
 TRIAL="5ede74505be10c304aa14d1a91b3db33bbcb116b9e692679ad04b2da161b78bb"
 AR="https://artifactregistry.googleapis.com/v1/"
 RUN="https://run.googleapis.com/v2/"
@@ -39,9 +39,9 @@ class LocalOnly(request.HTTPRedirectHandler):
 
 
 def target():
-    rows=json.loads(gcloud("projects","list","--format=json(projectId,projectNumber,lifecycleState,labels)"))
+    rows=json.loads(gcloud("projects","list","--format=json(projectId,projectNumber,name,lifecycleState,labels)"))
     matching=[(p["projectId"],str(p["projectNumber"])) for p in rows
-              if p.get("lifecycleState")=="ACTIVE" and p.get("labels",{}).get("emlis-managed")=="production-v1"
+              if p.get("lifecycleState")=="ACTIVE" and (p.get("labels") or {}).get("emlis-managed")=="production-v1"
               and sha(str(p["projectNumber"])+":"+p["projectId"])==PIN]
     demand(len(matching)==1,"target")
     return matching[0]
