@@ -130,5 +130,8 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (Exception, SystemExit, KeyboardInterrupt):
+    except (Exception, SystemExit, KeyboardInterrupt) as exc:
+        import traceback
+        frames=traceback.extract_tb(exc.__traceback__)
+        print("OFFLINE_LOGIN_FAILED",type(exc).__name__,[f.lineno for f in frames])
         raise SystemExit(1) from None
