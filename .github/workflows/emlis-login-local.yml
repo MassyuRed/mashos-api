@@ -1,4 +1,4 @@
-name: Emlis local Supabase Auth and saved records on PostgreSQL 17
+name: Emlis local Supabase Auth, PostgREST and saved records on PostgreSQL 17
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']
@@ -37,7 +37,9 @@ jobs:
           set -euo pipefail
           docker build --quiet --iidfile "$RUNNER_TEMP/login-image" - <<'DOCKER'
           FROM supabase/gotrue:v2.199.0 AS gotrue
+          FROM postgrest/postgrest:v14.18 AS rest
           FROM postgres:17.12-trixie
+          COPY --from=rest /bin/postgrest /usr/local/bin/postgrest
           COPY --from=gotrue /usr/local/bin/auth /usr/local/bin/auth
           COPY --from=gotrue /usr/local/etc/auth/migrations /usr/local/etc/auth/migrations
           RUN apt-get update && apt-get install -y --no-install-recommends python3-venv \
@@ -57,4 +59,4 @@ jobs:
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=768m,mode=1777 \
             --shm-size=192m --mount "type=bind,src=$RUNNER_TEMP/login,dst=/test,readonly" \
             "$(cat "$RUNNER_TEMP/login-image")" | tee "$RUNNER_TEMP/login-result"
-          grep -Fxq 'Emlis local Auth, save, retry, isolation and logout passed' "$RUNNER_TEMP/login-result"
+          grep -Fxq 'Emlis Auth, PostgREST, receipt recovery, retry, isolation and logout passed' "$RUNNER_TEMP/login-result"

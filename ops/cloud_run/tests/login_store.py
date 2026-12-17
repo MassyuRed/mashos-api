@@ -8,16 +8,18 @@ from datetime import datetime, timedelta, timezone
 import os
 from pathlib import Path
 import runpy
+import secrets
 import tempfile
 from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 from fastapi import FastAPI, HTTPException
 import httpx
+from psycopg import sql
 from psycopg.types.json import Jsonb
 import pytest
 
-from web_graph_data import isolated_pg
+from web_graph_data import DB, isolated_pg
 
 TESTS = Path(__file__).resolve().parent
 OPS = TESTS.parent
@@ -25,7 +27,25 @@ ROOT = OPS.parents[1]
 FIELDS = "id,created_at,emotions,emotion_details,emotion_strength_avg,memo,memo_action,category,is_secret"
 
 
-def _install(writer, reader, users):
+def _rest_uri(writer):
+    """Only the signed service_role can access diary data through PostgREST."""
+    assert writer.info.dbname == DB and writer.info.hostaddr == "127.0.0.1"
+    password = secrets.token_hex(32)
+    writer.execute("set password_encryption='scram-sha-256'")
+    writer.execute(sql.SQL("create role authenticator login noinherit password {}")
+                   .format(sql.Literal(password)))
+    writer.execute("grant service_role to authenticator with inherit false")
+    assert writer.execute("""
+        select pg_has_role('authenticator', 'service_role', 'SET'),
+               pg_has_role('authenticator', 'service_role', 'USAGE'),
+               has_table_privilege('authenticator', 'public.emotions', 'select'),
+               has_function_privilege('authenticator',
+                   'public.emlis_submit_once(uuid,uuid,jsonb,uuid,text)', 'execute')
+    """).fetchone() == (True, False, False, False)
+    return f"postgres://authenticator:{password}@127.0.0.1:{writer.info.port}/{DB}?sslmode=disable"
+
+
+def _install(writer, reader, users, *, rest):
     from cutover_fixture import MIGRATIONS, existing_sql, install_sql
     from test_cutover_postgres import BOOT, SOURCES
     from tier_fixture import tier_sql
@@ -41,16 +61,19 @@ def _install(writer, reader, users):
         assert str(UUID(user)) == user and tier in ("free", "plus", "premium")
         writer.execute("insert into auth.users values (%s)", (user,))
         writer.execute("insert into public.profiles(id,subscription_tier) values (%s,%s)", (user, tier))
+    uri = _rest_uri(writer) if rest else None
     for conn in (writer, reader):
         conn.execute("set time zone 'UTC'")
         conn.execute("set role service_role")
     assert reader.execute("show transaction_read_only").fetchone() == ("on",)
+    return uri
 
 
 class LoginStore:
-    def __init__(self, writer, reader, users):
+    def __init__(self, writer, reader, users, rest_uri):
         self._writer, self._reader = writer, reader
         self.owner_id, self.other_id = users
+        self.rest_uri = rest_uri
         self.restart()
 
     def restart(self):
@@ -129,7 +152,7 @@ class LoginStore:
 
 
 @contextmanager
-def open_store(resolve=None, users=None, *, source=None):
+def open_store(resolve=None, users=None, *, source=None, rest=False, rest_key=None):
     """Pass resolve=None to retain the API's own bearer extraction/verification."""
     if not __debug__ or os.geteuid() == 0 or "K_SERVICE" in os.environ:
         raise RuntimeError("local rehearsal only")
@@ -142,10 +165,16 @@ def open_store(resolve=None, users=None, *, source=None):
             if key.startswith(("PG", "EMLIS_", "COCOLON_", "RUNPOD_", "STRIPE_")):
                 patch.delenv(key)
         patch.setenv("PYTHON_DOTENV_DISABLED", "1")
-        auth = os.getenv("SUPABASE_URL", "https://127.0.0.1:3180")
-        assert auth in ("https://127.0.0.1:3180", "http://127.0.0.1:3181")
+        if rest:
+            assert isinstance(rest_key, str) and rest_key.strip()
+            auth = "http://127.0.0.1:3181"
+            patch.setenv("NO_PROXY", "127.0.0.1")
+            patch.setenv("no_proxy", "127.0.0.1")
+        else:
+            auth = os.getenv("SUPABASE_URL", "https://127.0.0.1:3180")
+            assert auth in ("https://127.0.0.1:3180", "http://127.0.0.1:3181")
         patch.setenv("SUPABASE_URL", auth)
-        patch.setenv("SUPABASE_SERVICE_ROLE_KEY", "fictional-key")
+        patch.setenv("SUPABASE_SERVICE_ROLE_KEY", rest_key if rest else "fictional-key")
         patch.setenv("SUPABASE_ANON_KEY", "fictional-key")
         if source is None:
             stage = runpy.run_path(str(OPS / "stage.py"))
@@ -188,12 +217,13 @@ def open_store(resolve=None, users=None, *, source=None):
         patch.setattr(service, "invalidate_prefix", AsyncMock())
         patch.setattr(command_gateway, "execute_cache_invalidation", AsyncMock())
         with isolated_pg(binaries) as (writer, reader):
-            _install(writer, reader, users)
-            store = LoginStore(writer, reader, users)
-            patch.setattr(supabase_client, "sb_post_rpc", store._rpc)
-            patch.setattr(history, "_sb_get_emotions", store._history)
-            for route in (service, history):
-                patch.setattr(route, "get_subscription_tier_for_user", store._tier)
+            uri = _install(writer, reader, users, rest=rest)
+            store = LoginStore(writer, reader, users, uri)
+            if not rest:
+                patch.setattr(supabase_client, "sb_post_rpc", store._rpc)
+                patch.setattr(history, "_sb_get_emotions", store._history)
+                for route in (service, history):
+                    patch.setattr(route, "get_subscription_tier_for_user", store._tier)
             assert store.counts() == dict.fromkeys(users, 0)
             yield store
             provider.assert_not_called()
