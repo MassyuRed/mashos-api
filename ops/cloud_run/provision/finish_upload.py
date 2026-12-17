@@ -1,4 +1,4 @@
-"""Reconcile one interrupted Cloud Shell upload. No Render access or job execution."""
+"""Reconcile a trial upload. CLI access stays bound to one interrupted upload."""
 import hashlib
 import json
 import os
@@ -66,15 +66,36 @@ def session(project):
 
 def finish(q,project,number,stamp):
     demand(re.fullmatch(r"m[a-f0-9]{14}",stamp) and sha(stamp)==TRIAL,"trial")
+    return _finish(q,project,number,stamp,current=False)
+
+
+def finish_current(q,project,number,stamp):
+    """Only called from the trial's finally block after its own job cleanup."""
+    demand(sha(number+":"+project)==PIN,"target")
+    demand(re.fullmatch(r"m[a-f0-9]{14}",stamp) and sha(stamp)!=TRIAL,"trial")
+    return _finish(q,project,number,stamp,current=True)
+
+
+def _finish(q,project,number,stamp,*,current):
     name="emlis-measure-"+stamp
     root=f"projects/{project}/locations/{REGION}/"
     path=root+"repositories/"+name
     acceptable={path,path.replace(project,number,1)}
+    job=root+"jobs/"+name
+    job_names={job,job.replace(project,number,1)}
+    def deleted(row):
+        labels=row.get("labels") or {}
+        return (current and row.get("deleteTime") and row.get("name") in job_names
+                and labels.get("emlis-stamp")==stamp and labels.get("emlis")=="measure")
+    def check_jobs():
+        row=q(RUN+job,optional=True)
+        demand(row is None or deleted(row),"job-present")
+        fields="name,deleteTime,labels" if current else "name"
+        listing=q(RUN+root+f"jobs?pageSize=100&fields=jobs({fields}),nextPageToken")
+        names=[x["name"].split("/")[-1] for x in listing.get("jobs",[]) if not deleted(x)]
+        demand(not listing.get("nextPageToken") and sorted(names)==["emlis-daily","emlis-push"],"jobs")
     def check():
-        demand(q(RUN+root+"jobs/"+name,optional=True) is None,"job-present")
-        listing=q(RUN+root+"jobs?pageSize=100&fields=jobs(name),nextPageToken")
-        demand(not listing.get("nextPageToken") and
-               {x["name"].split("/")[-1] for x in listing.get("jobs",[])}=={"emlis-daily","emlis-push"},"jobs")
+        check_jobs()
         repo=q(AR+path,optional=True)
         if repo is None:
             return None
@@ -102,6 +123,8 @@ def finish(q,project,number,stamp):
             if q(AR+path,optional=True) is None:
                 break
     demand(q(AR+path,optional=True) is None,"storage-remains")
+    if current:
+        check_jobs()
     # Only count enabled versions by their metadata. No secret value request.
     active=0
     for suffix in ("endpoint","api-key","model"):

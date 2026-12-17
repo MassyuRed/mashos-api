@@ -79,12 +79,16 @@ class Trial(unittest.TestCase):
             before_upload()
             return IMAGE
         def prepare(*_, **kwargs):
-            self.assertEqual(kwargs,dict(apply=True))
+            self.assertEqual(kwargs,dict(apply=True,source=m["L"]["source"]))
             self.events.append("settings")
             if getattr(self,"cancel_key",False):
                 raise SystemExit("Emlis-STOP interrupted")
             return m["NAMES"]
-        with patch.dict(m["I"], build=make, cleanup=lambda *_: self.events.append("cleanup")), \
+        def finish(_,project,number,stamp):
+            self.assertEqual((project,number,stamp),(C["project"],C["number"],STAMP))
+            self.events.append("cleanup")
+            return "Emlis-CLEAN storage=0 job=0 settings=3/3"
+        with patch.dict(m["I"], build=make), patch.dict(m["F"],session=lambda p: None,finish_current=finish), \
              patch.dict(m["S"], prepare=prepare), patch("builtins.input",return_value="yes"), \
              patch.dict(m["perform"].__globals__, closed=lambda *_: None), \
              patch("sys.stdin.isatty",return_value=True), redirect_stdout(io.StringIO()):
@@ -93,19 +97,19 @@ class Trial(unittest.TestCase):
     def test_no_resources_while_waiting_for_input(self):
         self.cancel_key=True
         self.assertRaisesRegex(SystemExit,"interrupted",self.invoke)
-        self.assertEqual(self.events,["build","settings"])
+        self.assertEqual(self.events,["settings"])
 
     def test_parallel_preflight(self):
         self.assertRaisesRegex(SystemExit,"inspect-existing-jobs",m["check_jobs"],self.cloud,C)
 
     def test_one_execution(self):
         self.assertTrue(self.invoke().startswith("Emlis-9B-READY 1=0.101/"))
-        self.assertEqual(self.events,["build","settings","create","run","report","delete","cleanup"])
+        self.assertEqual(self.events,["settings","build","create","run","report","delete","cleanup"])
 
     def test_template(self):
         unit=SPEC["template"]["template"]
         self.assertEqual(unit["maxRetries"],0)
-        self.assertEqual(unit["timeout"],"480s")
+        self.assertEqual(unit["timeout"],"610s")
         self.assertEqual(len(unit["containers"]),1)
         env=unit["containers"][0]["env"]
         self.assertEqual({x["name"]:x["valueSource"]["secretKeyRef"] for x in env},m["NAMES"])
@@ -122,7 +126,7 @@ class Trial(unittest.TestCase):
     def test_unconfirmed_create(self):
         self.lost=True
         self.assertRaisesRegex(SystemExit,"STOP create",self.invoke)
-        self.assertEqual(self.events,["build","settings","create","delete","cleanup"])
+        self.assertEqual(self.events,["settings","build","create","delete","cleanup"])
 
     def test_failed_execution(self):
         self.failure=True
@@ -130,6 +134,15 @@ class Trial(unittest.TestCase):
         self.assertEqual(self.invoke(),"Emlis-STOP trial-provider calls=3 received=1 code=524")
         self.assertEqual(self.events.count("run"),1)
         self.assertEqual(self.events[-2:],["delete","cleanup"])
+
+    def test_partial_progress(self):
+        self.failure=True
+        self.response=dict(ok=False,stage="timeout",code=0,calls=4,received=2,progress=[
+            dict(users=1,status="ok",calls=1,completed=1,reread=1,elapsed_ms=3001),
+            dict(users=10,status="timeout",calls=3,completed=1,reread=1,elapsed_ms=240001,value="private")])
+        self.assertEqual(self.invoke(),"Emlis-STOP trial-timeout calls=4 received=2 code=0 1=ok/1/1/1/3001 10=timeout/3/1/1/240001")
+        self.response["progress"][-1]["reread"]=2
+        self.assertRaises(SystemExit,m["summary"],self.response)
 
     def test_no_false_green(self):
         self.failure=True

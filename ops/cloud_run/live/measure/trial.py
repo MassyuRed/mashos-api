@@ -20,8 +20,6 @@ from uuid import uuid4
 
 import httpx
 
-from .database import database
-
 CANDIDATE = "f88336d171bd1159212b7fc63e7c63c256d228b2"
 MODEL = "cocolon-qwen3.5-9b-natural"
 ENDPOINT = "https://model.invalid/v1/chat/completions"
@@ -117,7 +115,31 @@ def timings(values):
                 p95=round(ms[ceil(.95 * len(ms)) - 1], 1), max=round(ms[-1], 1))
 
 
-async def wave(admin, client, worker, owner, identities, generate, n, limit):
+async def wave(admin, client, worker, owner, identities, generate, n, limit, *, on_progress=None):
+    """Report a single aggregate per attempted wave, including aborted waves.
+
+    The synchronous callback receives a new, closed set of counters. It must
+    never receive exceptions, request/response bodies, headers or identifiers.
+    A caller's outer time limit cancels the coroutine before becoming a TimeoutError.
+    """
+    start = perf_counter()
+    counts = dict(calls=0, completed=0, reread=0)
+    status = "error"
+    try:
+        async with asyncio.timeout(420 if n == 100 else 240):
+            row = await _exercise(admin, client, worker, owner, identities, generate, n, limit, counts)
+        status = "ok"
+        return row
+    except (TimeoutError, asyncio.CancelledError):
+        status = "timeout"
+        raise
+    finally:
+        if on_progress is not None:
+            on_progress(dict(users=n, status=status, calls=counts["calls"], completed=counts["completed"],
+                             reread=counts["reread"], elapsed_ms=round((perf_counter() - start) * 1000)))
+
+
+async def _exercise(admin, client, worker, owner, identities, generate, n, limit, counts):
     identities.clear()
     identities.update((str(uuid4()), str(uuid4())) for _ in range(n))
     with admin.transaction():
@@ -133,6 +155,23 @@ async def wave(admin, client, worker, owner, identities, generate, n, limit):
     original = type(owner).run_initial_job
     errors = []
 
+    def abort(exc):
+        # poll_initial owns its in-flight tasks and normally drains them on
+        # stop. This trial has no live writes. Cancel the poller and its
+        # outstanding calls immediately on the first error, without retries.
+        if not errors:
+            errors.append(exc)
+            stop.set()
+            poller.cancel()
+
+    async def checked(operation, *args):
+        # Stop new dispatch in the same loop turn as a failed save or read.
+        try:
+            await operation(*args)
+        except Exception:
+            stop.set()
+            raise
+
     async def submit(uid):
         response = await client.post("/emotion/submit", headers={**headers[uid], "idempotency-key": str(uuid4())},
                                      json={"emotions": [{"type": "平穏", "strength": "medium"}],
@@ -143,6 +182,7 @@ async def wave(admin, client, worker, owner, identities, generate, n, limit):
 
     async def adapter(req):
         nonlocal active, peak
+        require(not stop.is_set(), "stopped")
         uid = current.get()
         require(uid not in calls and req.method == "POST" and str(req.url) == ENDPOINT, "model-call")
         packet = json.loads(req.content)
@@ -154,8 +194,12 @@ async def wave(admin, client, worker, owner, identities, generate, n, limit):
         token = _IN_GENERATOR.set(True)
         before = perf_counter()
         try:
+            counts["calls"] += 1
             result = await generate(packet)
             return httpx.Response(200, json=result)
+        except Exception as exc:
+            abort(exc)
+            raise
         finally:
             calls[uid] = perf_counter() - before
             _IN_GENERATOR.reset(token)
@@ -171,6 +215,7 @@ async def wave(admin, client, worker, owner, identities, generate, n, limit):
                     and body["current_observation"] == observation and observation["text"].strip(), "read-content")
             if attempt == 0:
                 visible[uid] = perf_counter()
+        counts["reread"] += 1
 
     async def timed(service, **assignment):
         uid = assignment["user_id"]
@@ -179,13 +224,13 @@ async def wave(admin, client, worker, owner, identities, generate, n, limit):
             require(uid in headers and uid not in claimed, "claim")
             claimed[uid] = perf_counter()
             result = await original(service, **assignment)
-            replies[uid] = perf_counter()
             require(result["state"] == "COMPLETED" and result.get("current_observation"), "reply")
-            tasks.create_task(read(uid, assignment["input_id"], result["current_observation"]))
+            replies[uid] = perf_counter()
+            counts["completed"] += 1
+            tasks.create_task(checked(read, uid, assignment["input_id"], result["current_observation"]))
             return result
         except Exception as exc:
-            errors.append(exc)
-            stop.set()
+            abort(exc)
             raise
         finally:
             if len(replies) == n:
@@ -196,8 +241,8 @@ async def wave(admin, client, worker, owner, identities, generate, n, limit):
         start = perf_counter()
         async with asyncio.TaskGroup() as tasks:
             for uid in headers:
-                tasks.create_task(submit(uid))
-            tasks.create_task(worker.poll_initial(owner, stop, limit=limit))
+                tasks.create_task(checked(submit, uid))
+            poller = tasks.create_task(worker.poll_initial(owner, stop, limit=limit))
     if errors:
         raise errors[0]
     require(set(headers) == saved.keys() == claimed.keys() == replies.keys() == visible.keys() == calls.keys(),
@@ -207,7 +252,7 @@ async def wave(admin, client, worker, owner, identities, generate, n, limit):
         where owner_id=any(%s::uuid[]) and state='done' and claims=1 and token is null
     """, [list(headers)]).fetchall()
     require(len(rows) == n and dict(rows) == records and len(set(records.values())) == n, "database")
-    require(1 <= peak <= limit and active == 0, "concurrency")
+    require(1 <= peak <= limit and active == 0 and all(v == n for v in counts.values()), "concurrency")
     return dict(users=n, saved=len(saved), calls=len(calls), completed=len(replies), reread=len(visible), peak=peak,
                 save_ms=timings(t - start for t in saved.values()),
                 queue_ms=timings(max(0, claimed[k] - saved[k]) for k in saved),
@@ -216,10 +261,13 @@ async def wave(admin, client, worker, owner, identities, generate, n, limit):
                 within_20s=sum(t - start <= 20 for t in visible.values()))
 
 
-async def run(generate, *, package, sizes=(1, 10, 100), limit=20):
+async def run(generate, *, package, sizes=(1, 10, 100), limit=20, on_progress=None):
+    from .database import database
+
     sizes = tuple(sizes)
     require(all(type(n) is int for n in sizes) and sizes in ((1,), (1, 10), (1, 10, 100), (10,), (100,)), "sizes")
     require(type(limit) is int and 1 <= limit <= 20, "limit")
+    require(on_progress is None or callable(on_progress), "on-progress")
     package = Path(package).resolve(strict=True)
     check_package(package)
     binaries = Path(os.environ.get("EMLIS_TEST_PG_BIN", "/usr/lib/postgresql/17/bin")).resolve(strict=True)
@@ -236,6 +284,6 @@ async def run(generate, *, package, sizes=(1, 10, 100), limit=20):
                                              transport=httpx.ASGITransport(app=app)) as client:
                     result = []
                     for n in sizes:
-                        async with asyncio.timeout(240):
-                            result.append(await wave(admin, client, worker, owner, identities, generate, n, limit))
+                        result.append(await wave(admin, client, worker, owner, identities, generate, n, limit,
+                                                 on_progress=on_progress))
                     return result

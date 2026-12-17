@@ -23,6 +23,8 @@ FIXTURE = "資料を読み直して、会議が終わって少し安心できた
 FIELDS = ["users","saved","calls","completed","reread","peak","within_20s"]
 DURATIONS = ["save_ms","queue_ms","provider_ms","reply_ms","visible_ms"]
 FAILURES = ("setup","storage","configuration","trial","timeout","connection","provider","payload","response","counts")
+PROGRESS_FIELDS = ("users", "status", "calls", "completed", "reread", "elapsed_ms")
+TOTAL_SECONDS = 540
 
 
 def valid_endpoint(url):
@@ -52,6 +54,23 @@ def sanitize(rows, sizes):
                 data[group][key] = round(val,1)
         result.append(data)
     return result
+
+
+def append_progress(progress, item, sizes):
+    """Allow one immutable snapshot per attempted size, without free-form data."""
+    i = len(progress)
+    if (i >= len(sizes) or i >= len(SIZES) or (i and progress[-1]["status"] != "ok")
+            or type(item) is not dict or len(item) != len(PROGRESS_FIELDS)
+            or any(type(k) is not str or k not in PROGRESS_FIELDS for k in item)):
+        raise ValueError()
+    if (type(item["status"]) is not str or item["status"] not in ("ok", "timeout", "error")
+            or any(type(item[k]) is not int for k in PROGRESS_FIELDS if k != "status")
+            or item["users"] != sizes[i] or item["users"] != SIZES[i]
+            or not 0 <= item["reread"] <= item["completed"] <= item["calls"] <= sizes[i]
+            or not 0 <= item["elapsed_ms"] <= TOTAL_SECONDS * 1000
+            or (item["status"] == "ok" and item["reread"] != sizes[i])):
+        raise ValueError()
+    progress.append({key: item[key] for key in PROGRESS_FIELDS})
 
 
 class Generate:
@@ -115,21 +134,28 @@ class Generate:
 async def measure(live, package, settings):
     from .trial import run
     sizes = SIZES if live else (1,10)
+    progress = []
+
+    def record(item):
+        append_progress(progress, item, sizes)
+
     async with httpx.AsyncClient(timeout=httpx.Timeout(240.0,connect=5.0),
                                 trust_env=False,follow_redirects=False,
                                 limits=httpx.Limits(max_connections=20,max_keepalive_connections=20)) as client:
         provider = Generate(live,client,settings)
         stage = "trial"
         try:
-            rows = await asyncio.wait_for(run(provider,package=package,sizes=sizes,limit=20),timeout=420)
+            rows = await asyncio.wait_for(run(provider,package=package,sizes=sizes,limit=20,on_progress=record),
+                                          timeout=TOTAL_SECONDS)
             stage = "counts"
-            if provider.calls != sum(sizes) or provider.received != provider.calls or provider.error:
+            if (provider.calls != sum(sizes) or provider.received != provider.calls or provider.error
+                    or len(progress) != len(sizes) or progress[-1]["status"] != "ok"):
                 raise ValueError()
             return dict(ok=True, rows=sanitize(rows,sizes))
         except (Exception,SystemExit) as e:
             label = provider.error or ("timeout" if isinstance(e,TimeoutError) else stage)
             return dict(ok=False,stage=label if label in FAILURES else "trial",
-                        calls=provider.calls,received=provider.received,code=provider.code)
+                        calls=provider.calls,received=provider.received,code=provider.code,progress=progress)
 
 
 def main():

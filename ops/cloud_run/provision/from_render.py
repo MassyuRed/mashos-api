@@ -67,6 +67,10 @@ def render():
         key = getpass.getpass("Render API key (hidden): ")
     require(key.isascii() and key.isprintable() and key and not any(c.isspace() for c in key),
             "render-key")
+    return service_reader(key)
+
+
+def service_reader(key):
     opener = request.build_opener(CONFIG["NoRedirect"]())
 
     def get(path):

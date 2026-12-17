@@ -14,6 +14,8 @@ from urllib.parse import urlencode
 HERE = Path(__file__).resolve().parent
 G = runpy.run_path(str(HERE / "logging_guard.py"))
 S = runpy.run_path(str(HERE / "measure_settings.py"))
+L = runpy.run_path(str(HERE / "measure_login.py"))
+F = runpy.run_path(str(HERE / "finish_upload.py"))
 I = runpy.run_path(str(HERE.parent / "live/measure/images.py"))
 A, P, require = G["ADMIN"], G["P"], G["require"]
 REGION, RUN = P["REGION"], P["RUN"]
@@ -63,7 +65,7 @@ def job(config, stamp, image, refs):
     unit, = task["containers"]
     unit["env"] = [v for v in unit["env"] if v["name"] in NAMES]
     unit.update(args=["--live"], image=image)
-    task.update(maxRetries=0, timeout="480s")
+    task.update(maxRetries=0, timeout="610s")
     return {"labels": {"emlis": "measure", "emlis-stamp": stamp},
             "template": {"taskCount": 1, "parallelism": 1, "template": task}}
 
@@ -96,7 +98,7 @@ def ready(doc, spec):
             and not doc.get("reconciling") and not doc.get("deleteTime")
             and doc["terminalCondition"]["state"] == "CONDITION_SUCCEEDED"
             and task["taskCount"] == task["parallelism"] == 1
-            and unit.get("maxRetries") == 0 and unit["timeout"] == "480s"
+            and unit.get("maxRetries") == 0 and unit["timeout"] == "610s"
             and unit["serviceAccount"] == desired["serviceAccount"]
             and not unit.get("volumes") and not unit.get("vpcAccess")
             and not any(container.get(k) for k in ("command", "volumeMounts", "workingDir"))
@@ -134,8 +136,19 @@ def summary(report):
         label = report["stage"]
         require(label in ("setup","storage","configuration","trial","timeout","connection",
                           "provider","payload","response","counts"), "stage")
+        counts = report.get("progress",[])
+        require(type(counts) is list and len(counts)<=3, "progress")
+        extra = []
+        for n, row in zip(SIZES,counts):
+            calls = integer(row["calls"],n)
+            done = integer(row["completed"],calls)
+            reread = integer(row["reread"],done)
+            require(integer(row["users"])==n and row["status"] in {"ok","error","timeout"}
+                    and (row["status"]!="ok" or reread==n),"progress")
+            extra.append(f' {n}={row["status"]}/{calls}/{done}/{reread}/{integer(row["elapsed_ms"],540000)}')
         return (f'Emlis-STOP trial-{label} calls={integer(report.get("calls",0))} '
-                f'received={integer(report.get("received",0))} code={integer(report.get("code",0),599)}')
+                f'received={integer(report.get("received",0))} code={integer(report.get("code",0),599)}'
+                + "".join(extra))
     require(report.get("ok") is True and len(report["rows"]) == 3, "results")
     parts = []
     for n, row in zip(SIZES, report["rows"]):
@@ -178,27 +191,22 @@ def perform(config, q, stamp):
     try:
         closed(q, config)
         require(sys.stdin.isatty(), "private-terminal")
-        print("東京で既存のAIを使い、架空の1・10・100人の保存と返答を各1回確認します。")
-        print("一時的に最大20件の処理が重なります。利用料が発生し得ます。")
-        print("RenderのワーカーのAI接続先・鍵・モデル名だけを東京の本番用に保管します。")
-        print("本番DB・通知・決済は使いません。試験用ジョブと保管先は最後に削除します。")
-        require(input("開始する場合は yes を入力してください。\n").strip() in {"yes","はい"}, "cancelled")
-        print("通信を止めた状態で事前試験をしています。数分かかります。", flush=True)
-        refs = None
+        print("東京で架空の1・10・100人の保存とAIの返答を試します。最大20件が重なり利用料がかかり得ます。")
+        print("本番DB・通知・決済は使いません。試験ジョブと保管先は終了時に削除します。")
+        print("東京に残すのはワーカーのAI接続先・鍵・モデル名です。登録済みなら再利用します。")
+        print("必要な場合だけRenderに一時ログインします。更新もできる権限ですが、3設定の読取と照合にだけ使い、すぐ解除します。")
+        require(input("進める場合は yes を入力してください。\n").strip() in {"yes","はい"}, "cancelled")
+        stage = "settings"
+        print("接続設定を確認しています。キーの入力は不要です。",flush=True)
+        refs = S["prepare"](project,config["number"],apply=True,source=L["source"])
+        require(refs == NAMES, "setting-references")
+        ready_at = time.monotonic()+120
+        print("3件を照合しました。自動で試験と後片付けを進めます。画面は開いたままでお待ちください。",flush=True)
         upload_started = False
-        ready_at = 0
 
         def before_upload():
-            nonlocal stage, refs, upload_started, ready_at
-            stage = "settings"
-            closed(q, config)
-            print("試験用の保管先はまだ作っていません。次の行が出ている間だけ、", flush=True)
-            print("Renderの読取キーを貼り付け、表示が変わらなくてもEnterを1回押してください。", flush=True)
-            print("最後が $ に戻った場合は貼り付けず、今回のキーを取り消してください。", flush=True)
-            refs = S["prepare"](project, config["number"], apply=True)
-            require(refs == NAMES, "setting-references")
-            ready_at = time.monotonic() + 120
-            print("3件を照合しました。Renderで今回の読取用キーを取り消してください。", flush=True)
+            nonlocal stage, upload_started
+            stage = "pre-upload"
             closed(q, config)
             stage = "upload"
             upload_started = True
@@ -234,7 +242,7 @@ def perform(config, q, stamp):
                 check_jobs(q, config, name)
                 stage = "run"
                 print("架空入力の試験中です。終了まで画面を閉じないでください。", flush=True)
-                ok = wait(q, config, q(url + ":run", {"etag": doc["etag"]}, "POST"), seconds=650)
+                ok = wait(q, config, q(url + ":run", {"etag": doc["etag"]}, "POST"), seconds=810)
                 stage = "output"
                 return result(q, config, name, ok)
             finally:
@@ -245,10 +253,11 @@ def perform(config, q, stamp):
         finally:
             try:
                 if upload_started:
-                    I["cleanup"](project, stamp)
-                    print("一時保管先の終了を確認しました。", flush=True)
+                    line = F["finish_current"](F["session"](project),project,config["number"],stamp)
+                    print(line,flush=True)
+                    require(line=="Emlis-CLEAN storage=0 job=0 settings=3/3","incomplete-cleanup")
             except (Exception, SystemExit, KeyboardInterrupt):
-                raise SystemExit("Emlis-STOP check-cleanup " + stamp) from None
+                raise SystemExit("Emlis-STOP check-cleanup " + stamp + " stage=" + stage) from None
     except HTTPError as exc:
         raise SystemExit(f"Emlis-STOP {stage} HTTP-{exc.code}") from None
     except RuntimeError as exc:

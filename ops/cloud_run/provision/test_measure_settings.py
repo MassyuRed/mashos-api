@@ -1,5 +1,6 @@
 """Fictional workers and an in-memory Secret Manager. No network or credentials."""
-from contextlib import redirect_stderr, redirect_stdout
+import base64
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import hashlib
 import io
 from pathlib import Path
@@ -30,6 +31,17 @@ class TestMeasureSettings(unittest.TestCase):
         self.client = Mock(return_value=self.manager)
         self.render = Mock(return_value=self.source)
         self.prepare = m["prepare"]
+        self.session = []
+
+        @contextmanager
+        def source():
+            self.session.append("open")
+            try:
+                yield self.source
+            finally:
+                self.session.append("closed")
+
+        self.temporary = Mock(side_effect=source)
         for context in (
             patch.dict(m["BRIDGE"], render=self.render),
             patch.dict(m["CONFIG"], admin_token=self.token, client=self.client),
@@ -48,6 +60,87 @@ class TestMeasureSettings(unittest.TestCase):
         self.assertCountEqual(calls[4:], ["/srv-worker/env-vars/" + name for name in VALUES])
         self.token.assert_not_called()
         self.client.assert_not_called()
+
+    def test_temporary_source_opens_only_once_and_closes_before_writes(self):
+        def manager(path, body=None, optional=False):
+            if body is not None:
+                self.assertEqual(self.session, ["open", "closed"])
+            return self.manager(path, body, optional)
+        self.client.return_value = manager
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            self.assertEqual(self.prepare(PROJECT, NUMBER, apply=True, source=self.temporary), REFS)
+            self.assertEqual(len(self.manager.writes), 9)
+            self.manager.writes.clear()
+            self.source.calls.clear()
+            for apply in (True, False):
+                self.assertEqual(self.prepare(PROJECT, NUMBER, apply=apply, source=self.temporary), REFS)
+        self.assertFalse(output.getvalue())
+        self.assertFalse(self.source.calls)
+        self.assertFalse(self.manager.writes)
+        self.render.assert_not_called()
+        self.temporary.assert_called_once_with()
+        self.assertEqual(self.session, ["open", "closed"])
+
+    def test_source_preview_and_failed_read_never_write_or_leave_session_open(self):
+        self.assertEqual(self.prepare(PROJECT, NUMBER, source=self.temporary), REFS)
+        self.source.settings["worker"][KEY] = "short"
+        with self.assertRaisesRegex(SystemExit, "measure-key"):
+            self.prepare(PROJECT, NUMBER, apply=True, source=self.temporary)
+        self.assertFalse(self.manager.writes)
+        self.assertEqual(self.session, ["open", "closed"] * 2)
+
+    def test_partial_import_verifies_prior_values_and_fills_only_missing(self):
+        self.prepare(PROJECT, NUMBER, apply=True)
+        self.manager.writes.clear()
+        del self.manager.rows[REFS[ENDPOINT]["secret"]]
+        with patch.dict(self.source.settings["worker"], {KEY: VALUES[KEY] + "-changed"}):
+            with self.assertRaisesRegex(SystemExit, "value-mismatch"):
+                self.prepare(PROJECT, NUMBER, apply=True, source=self.temporary)
+        self.assertFalse(self.manager.writes)
+        self.assertEqual(self.prepare(PROJECT, NUMBER, apply=True, source=self.temporary), REFS)
+        self.assertEqual(len(self.manager.writes), 3)
+        self.assertEqual(self.session, ["open", "closed"] * 2)
+
+    def test_existing_invalid_setting_stops_even_if_another_secret_is_absent(self):
+        self.prepare(PROJECT, NUMBER, apply=True)
+        self.manager.writes.clear()
+        rows = self.manager.rows
+        for name, value in ((ENDPOINT, "https://other.invalid" + SUFFIX),
+                            (MODEL, "other"), (KEY, "short")):
+            payload = rows[REFS[name]["secret"]]["stored"]["payload"]
+            with patch.dict(payload, data=base64.b64encode(value.encode()).decode()):
+                with self.assertRaisesRegex(SystemExit, "measure-(model|key|endpoint)"):
+                    self.prepare(PROJECT, NUMBER, apply=True, source=self.temporary)
+        del rows[REFS[ENDPOINT]["secret"]]
+        row = rows[REFS[KEY]["secret"]]
+        for obj, fields in ((row["policy"], {"bindings": []}),
+                            (row["policy"], {"bindings": [{"members": ["allUsers"]}]}),
+                            (row["meta"], {"labels": {"role": "api"}}),
+                            (row["meta"], {"name": "other"}),
+                            (row["meta"], {"replication": {"automatic": {}}}),
+                            (row, {"versions": []}), (row, {"versions": row["versions"] * 2}),
+                            (row["versions"][0], {"state": "DISABLED"}),
+                            (row["versions"][0], {"name": "other"}),
+                            (row["stored"], {"name": "other"}),
+                            (row["stored"]["payload"], {"data": None}),
+                            (row["stored"]["payload"], {"data": "not base64!"}),
+                            (row["stored"]["payload"], {"data": "/w=="}),
+                            (row["stored"]["payload"], {"data": "YQ=="})):
+            with patch.dict(obj, fields), self.assertRaises(SystemExit):
+                self.prepare(PROJECT, NUMBER, apply=True, source=self.temporary)
+        self.temporary.assert_not_called()
+        self.assertFalse(self.manager.writes)
+
+    def test_google_error_never_falls_back_or_exposes_values(self):
+        self.client.return_value = Mock(side_effect=RuntimeError(VALUES[KEY]))
+        output = io.StringIO()
+        with redirect_stdout(output), redirect_stderr(output):
+            with self.assertRaisesRegex(SystemExit, "^Emlis-STOP measure-settings$"):
+                self.prepare(PROJECT, NUMBER, apply=True, source=self.temporary)
+        self.assertEqual(output.getvalue(), "")
+        self.temporary.assert_not_called()
+        self.render.assert_not_called()
 
     def test_apply_and_replay_check_data_and_reuse_exact_importer_references(self):
         output = io.StringIO()
