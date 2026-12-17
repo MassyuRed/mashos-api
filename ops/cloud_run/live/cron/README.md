@@ -1,6 +1,6 @@
 # 定時処理の重複防止
 
-[5分ごとの通知](https://github.com/MassyuRed/mashos-api/commit/41d69500555e15c8e60107c61e9e5a760e6b41da) と [日本時間0時の日次処理](https://github.com/MassyuRed/mashos-api/commit/202e20809edcf539ae2c43ecdf9b05bbfc85bd32) は、各々の Render 稼働版を基にした独立した版。初回作成・版更新ではジョブを起動しない。
+[5分ごとの通知](https://github.com/MassyuRed/mashos-api/commit/eaa940875052f26ed39409ef3c3b23414e7e1c95) と [日本時間0時の日次処理](https://github.com/MassyuRed/mashos-api/commit/202e20809edcf539ae2c43ecdf9b05bbfc85bd32) は、各々の Render 稼働版を基にした独立した版。初回作成・版更新ではジョブを起動しない。
 
 **切替条件**　両SQLは12月17日に[一括準備](../RELEASE_DB.md)済み。再適用しない。実行権は切替時に resume で有効化する。既存のプッシュ通知の履歴、処理中の件数、端末での到達と同意、旧版停止の結果を照合した後に[定時起動](../../provision/SCHEDULES.md)を登録する。新しい表には過去の Render の処理履歴が入っていない。
 
@@ -14,4 +14,20 @@
 ```bash
 python3 -B -P ops/cloud_run/live/cron/check_jobs.py push /path/to/push
 python3 -B -P ops/cloud_run/live/cron/check_jobs.py daily /path/to/daily
+```
+
+## 通知を受け取る人の照合
+
+[ワーカー](https://github.com/MassyuRed/mashos-api/commit/f88336d171bd1159212b7fc63e7c63c256d228b2) と5分通知は、現在のアプリ通知の設定と同じ端末を他の利用者も登録していないかを、既存の emotion_notification_unique_tokens で同時に確認する。明示OFFを除外。未設定の扱いは既存の関数どおり。設定の照会失敗時に端末番号だけで送り直す経路を廃止。5分通知の時刻と許可は最大64人ずつ件数まで確認し、未登録の人だけに既定値を使う。
+
+5分通知で端末を確認できなければ、その利用者の配信日ごとの許可を取らず、配信済みにしない。再確認時に1回だけ送れる。送信後の応答が失われた場合には許可が残り、未確定の結果を要照合として扱う。汎用アプリ通知の送信結果喪失後の再試行とは別の動作。実機での受信確認は別途行う。
+
+切り離した版を2つ用意し、テスト専用の PostgreSQL 17 と Python 環境を使う。環境変数 EMLIS_TEST_PG_BIN は [一括準備の試験](../RELEASE_DB.md) と同じ。各検査は新しいプロセスで実行する。
+
+```sh
+python3 -IB ops/cloud_run/live/cron/check_settings.py /path/to/push
+python3 -IB ops/cloud_run/live/cron/check_push_ownership.py push /path/to/push
+python3 -IB ops/cloud_run/live/cron/check_push_ownership.py worker /path/to/worker
+EMLIS_TEST_ROLE=worker EMLIS_TEST_CANDIDATE=/path/to/worker python3 -B -m pytest -q ops/cloud_run/live/cron/test_delivery.py
+EMLIS_TEST_ROLE=push EMLIS_TEST_CANDIDATE=/path/to/push python3 -B -m pytest -q ops/cloud_run/live/cron/test_delivery.py
 ```
