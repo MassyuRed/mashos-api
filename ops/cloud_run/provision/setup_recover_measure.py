@@ -20,7 +20,7 @@ FILES = {
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/from_render.py": "3b73b98a2ec07b1eef199313958cf390920d68344be1042f85dbbc78e43db683",
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",
-    "provision/measure_tokyo.py": "ffa7e11f0a2327237257adfc547643c2e7b630574d75aedb8709432fd1195721",
+    "provision/measure_tokyo.py": "f269f0ab84b39053caf7949f366aaa24cd6e9c1404a3c8ddca3dbb8ba6ebc43a",
     "provision/private_images.json": "c0068ba43876d0f02298a512fa3a3215c3a3305f7287df7f4f984a2db4ed33bb",
     "live/measure/images.py": "08091764c7c0245e15457e617f088cba13b8db380802d492f5a52c53b06dc028",
     "provision/recover_measure.py": "4e3df0c6cdd53a2d5be9222fd90b725f32271b1d29fede95a2a39b13e8cfcc99",

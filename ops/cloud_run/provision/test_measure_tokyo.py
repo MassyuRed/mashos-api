@@ -47,8 +47,12 @@ class Trial(unittest.TestCase):
             if self.drift:
                 self.doc["template"]["template"]["maxRetries"] = 1
             if self.lost:
+                if self.lost == "absent":
+                    self.doc = None
                 raise TimeoutError()
             return {"done":True}
+        if url == URL + "/executions?pageSize=1&showDeleted=true":
+            return getattr(self,"executions",{})
         if "?pageSize=" in url:
             return dict(jobs=[{"name":n} for n in ["emlis-daily","emlis-push",NAME]])
         if url == URL:
@@ -150,9 +154,14 @@ class Trial(unittest.TestCase):
         self.assertEqual(self.events[-2:],["delete","cleanup"])
 
     def test_unconfirmed_create(self):
+        self.lost="absent"
+        self.assertRaisesRegex(SystemExit,"STOP create-unconfirmed",self.invoke)
+        self.assertEqual(self.events,["settings","build","create","cleanup"])
+
+    def test_accepted_but_no_create_response(self):
         self.lost=True
-        self.assertRaisesRegex(SystemExit,"STOP create",self.invoke)
-        self.assertEqual(self.events,["settings","build","create","delete","cleanup"])
+        self.assertTrue(self.invoke(True).startswith("Emlis-9B-READY"))
+        self.assertEqual(self.events,["build","create","run","report","delete","cleanup"])
 
     def test_failed_execution(self):
         self.failure=True
@@ -200,3 +209,106 @@ class Trial(unittest.TestCase):
 
     def test_foreign_operation(self):
         self.assertRaises(SystemExit,m["wait"],self.cloud,C,dict(name="https://invalid/operation"))
+
+
+class InterruptedCreate(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("time.sleep"))
+        self.assertEqual(m["F"]["PIN"],json.loads((Path(__file__).parent/"first.json").read_text())["target_hash"])
+        self.enterContext(patch.dict(m["F"],PIN=m["F"]["sha"](C["number"]+":"+C["project"])))
+        self.enterContext(patch.dict(m["retire_unstarted"].__globals__,UNSTARTED_PIN=m["F"]["sha"](STAMP)))
+        self.doc = dict(deepcopy(SPEC),uid="uid",name=URL.removeprefix(m["RUN"]),etag="A+",
+                        terminalCondition={"state":"CONDITION_FAILED"})
+        self.actions = []
+        self.runs = {}
+        self.change = False
+        self.enterContext(patch.dict(m["F"],session=lambda project:None,finish_current=self.finish))
+
+    def finish(self, _, project, number, stamp):
+        self.assertEqual((project,number,stamp),(C["project"],C["number"],STAMP))
+        self.actions.append("storage")
+        return m["CLEAN"]
+
+    def cloud(self, url, body=None, method=None):
+        if method=="DELETE":
+            self.assertEqual(url,URL+"?etag=A%2B")
+            self.actions.append("delete")
+            self.doc["deleteTime"]="time"
+            return {"done":True}
+        self.assertIsNone(method)
+        if url==URL:
+            if self.doc is None:
+                raise HTTPError(URL,404,"missing",{},None)
+            return deepcopy(self.doc)
+        if url==URL+"/executions?pageSize=1&showDeleted=true":
+            if self.change:
+                self.doc["etag"]="B"
+            return self.runs
+        self.assertTrue(url.startswith(m["location"](C)+"?pageSize=100"))
+        return dict(jobs=[{"name":n} for n in ["emlis-daily","emlis-push",NAME]])
+
+    def invoke(self):
+        return m["retire_unstarted"](C,self.cloud,STAMP)
+
+    def test_failed_create_never_ran(self):
+        self.assertRaisesRegex(SystemExit,"job-drift",m["ready"],self.doc,SPEC)
+        self.assertEqual(self.invoke(),m["CLEAN"])
+        self.assertEqual(self.actions,["delete","storage"])
+
+    def test_ready_but_never_ran(self):
+        self.doc["terminalCondition"]["state"]="CONDITION_SUCCEEDED"
+        self.assertEqual(self.invoke(),m["CLEAN"])
+        self.assertEqual(self.actions,["delete","storage"])
+
+    def test_no_job_or_already_deleted(self):
+        self.doc["deleteTime"]="then"
+        self.assertEqual(self.invoke(),m["CLEAN"])
+        self.doc=None
+        self.assertEqual(self.invoke(),m["CLEAN"])
+        self.assertEqual(self.actions,["storage","storage"])
+
+    def test_refuse_other(self):
+        self.assertRaisesRegex(SystemExit,"interruption",m["retire_unstarted"],C,self.cloud,"m"+"d"*14)
+        self.assertRaisesRegex(SystemExit,"interruption",m["retire_unstarted"],dict(C,number="123"),self.cloud,STAMP)
+        self.assertFalse(self.actions)
+
+    def test_refuse_started_pending_or_foreign(self):
+        for changes in (dict(reconciling=True),dict(executionCount=1),dict(latestCreatedExecution={"name":"any"}),
+                        dict(labels={}),dict(name="different"),dict(terminalCondition={"state":"unknown"})):
+            with patch.dict(self.doc,changes):
+                self.assertRaises(SystemExit,self.invoke)
+        self.doc["template"]["template"]["containers"][0]["image"]="foreign"
+        self.assertRaisesRegex(SystemExit,"job-source",self.invoke)
+        self.assertFalse(self.actions)
+
+    def test_refuse_late_conflict(self):
+        for self.runs in (dict(executions=[{}]),dict(nextPageToken="more")):
+            self.assertRaisesRegex(SystemExit,"execution-found",self.invoke)
+        self.runs={}
+        self.change=True
+        self.assertRaisesRegex(SystemExit,"job-changed",self.invoke)
+        self.assertFalse(self.actions)
+
+    def test_retry_listing_not_unexpected_package(self):
+        with patch.dict(m["F"],finish_current=unittest.mock.Mock(side_effect=[
+                SystemExit("Emlis-STOP jobs"),SystemExit("Emlis-STOP job-present"),m["CLEAN"]])):
+            self.doc=None
+            self.assertEqual(self.invoke(),m["CLEAN"])
+        with patch.dict(m["F"],finish_current=unittest.mock.Mock(side_effect=[
+                SystemExit("Emlis-STOP other-package"),m["CLEAN"]])):
+            self.assertRaisesRegex(SystemExit,"other-package",self.invoke)
+
+    def test_retry_reads_never_writes(self):
+        mock=unittest.mock.Mock(side_effect=[TimeoutError(),{},TimeoutError(),TimeoutError()])
+        with patch.dict(m["A"],connect=lambda _:mock):
+            q=m["connection"](C)
+            self.assertEqual(q(URL),{})
+            self.assertRaises(TimeoutError,q,URL+":run",{},"POST")
+            self.assertRaises(TimeoutError,q,URL,None,"DELETE")
+        self.assertEqual(mock.call_count,4)
+        self.assertEqual(m["category"](RuntimeError("do not echo")),"review")
+        self.assertEqual(m["category"](HTTPError(URL,403,"sensitive",{},None)),"HTTP-403")
+
+    def test_early_delete_accepts_soft_deleted_row(self):
+        m["cleanup"](self.cloud,C,SPEC,URL,None,before_run=True)
+        self.assertEqual(self.actions,["delete"])

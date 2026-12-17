@@ -20,7 +20,7 @@ FILES = {
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/from_render.py": "3b73b98a2ec07b1eef199313958cf390920d68344be1042f85dbbc78e43db683",
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",
-    "provision/measure_tokyo.py": "ffa7e11f0a2327237257adfc547643c2e7b630574d75aedb8709432fd1195721",
+    "provision/measure_tokyo.py": "f269f0ab84b39053caf7949f366aaa24cd6e9c1404a3c8ddca3dbb8ba6ebc43a",
     "provision/private_images.json": "c0068ba43876d0f02298a512fa3a3215c3a3305f7287df7f4f984a2db4ed33bb",
     "live/measure/entry.py": "c6f6a3a56e671a6262580248b69bac57f4c1529ca2214225f06a8ccb98efde31",
     "live/measure/trial.py": "a61ceebd5079f6036742374b45303f7648128abee01d549f233bb78a3e606fe3",
@@ -34,7 +34,11 @@ FILES = {
 }
 
 def main():
-    revision, = sys.argv[1:]
+    revision, *extra = sys.argv[1:]
+    if extra and (len(extra) != 1 or not re.fullmatch("m[a-f0-9]{14}",extra[0]) or
+                  hashlib.sha256(extra[0].encode()).hexdigest() !=
+                  "a15433e0d4d73829a83935780b310c525566f7d3748aaafe493af22ad1b35308"):
+        raise SystemExit("Emlis-STOP interruption")
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise SystemExit("Emlis-STOP revision")
     root = "https://raw.githubusercontent.com/MassyuRed/mashos-api/" + revision + "/ops/cloud_run/"
@@ -46,7 +50,11 @@ def main():
                             "-o", str(output), root + name], check=True)
             if hashlib.sha256(output.read_bytes()).hexdigest() != expected:
                 raise SystemExit("Emlis-STOP source")
-        raise SystemExit(subprocess.call([sys.executable, "-IB", str(Path(workspace) / "provision/measure_tokyo.py"), "--apply", "--registered-only"]))
+        command = [sys.executable, "-IB", str(Path(workspace) / "provision/measure_tokyo.py"),
+                   "--apply", "--registered-only"]
+        if extra:
+            command.extend(["--after-create",extra[0]])
+        raise SystemExit(subprocess.call(command))
 
 
 if __name__ == "__main__":

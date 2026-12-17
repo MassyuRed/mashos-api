@@ -10,6 +10,7 @@ import sys
 import time
 from urllib.error import HTTPError
 from urllib.parse import urlencode
+from http.client import HTTPException
 
 HERE = Path(__file__).resolve().parent
 G = runpy.run_path(str(HERE / "logging_guard.py"))
@@ -23,6 +24,98 @@ LOGS = "https://logging.googleapis.com/v2/entries:list"
 MARKER = "EMLIS_MEASURE_9B "
 NAMES = {k: {"secret": "emlis-worker-" + k.lower().replace("_", "-"), "version": "1"} for k in S["NAMES"]}
 SIZES = (1, 10, 100)
+UNSTARTED_PIN = "a15433e0d4d73829a83935780b310c525566f7d3748aaafe493af22ad1b35308"
+CLEAN = "Emlis-CLEAN storage=0 job=0 settings=3/3"
+
+
+def connection(config):
+    """Refresh credentials and retry reads only. A lost write is never replayed."""
+    client = A["connect"](config)
+    def read(url, body=None, method=None):
+        nonlocal client
+        if method not in (None, "GET") or body is not None:
+            return client(url, body, method)
+        for pause in (0, 2, 5, 12):
+            time.sleep(pause)
+            try:
+                return client(url)
+            except HTTPError as exc:
+                if exc.code not in (401, 408, 429, 500, 502, 503, 504) or pause == 12:
+                    raise
+                if exc.code == 401:
+                    client = A["connect"](config)
+            except (OSError, HTTPException):
+                if pause == 12:
+                    raise
+    return read
+
+
+def category(exc):
+    if isinstance(exc,HTTPError):
+        return "HTTP-" + str(exc.code)
+    if isinstance(exc,(OSError,HTTPException)):
+        return "connection"
+    if isinstance(exc,KeyboardInterrupt):
+        return "interrupted"
+    if isinstance(exc,SystemExit) and re.fullmatch(r"Emlis-STOP (?:[a-z0-9-]{1,45}|(?:job|settings|storage)-(?:GET|DELETE)-[0-9]{3})",str(exc)):
+        return str(exc).split()[-1]
+    return "review"
+
+
+def finish_storage(config, stamp):
+    project = config["project"]
+    # The disposable repository may be disappearing after a lost delete response.
+    # A new pass revalidates ownership, packages and the absence of the job.
+    for pause in (0, 5, 15, 30):
+        time.sleep(pause)
+        try:
+            line = F["finish_current"](F["session"](project),project,config["number"],stamp)
+            require(line == CLEAN, "incomplete-cleanup")
+            return line
+        except (Exception, SystemExit) as exc:
+            retry = category(exc) in {
+                "connection","google-login","job-present","jobs","storage-remains",
+                "operation-review","storage-DELETE-409","storage-DELETE-404",
+            } or re.fullmatch("(storage|job|settings)-GET-(401|408|429|50[0234])",category(exc))
+            if pause == 30 or not retry:
+                raise
+
+
+def retire_unstarted(config, q, stamp):
+    """Only the known stage=create interruption. No secret values or AI calls."""
+    project, number = config["project"], config["number"]
+    require(F["sha"](number+":"+project)==F["PIN"] and re.fullmatch("m[a-f0-9]{14}",stamp)
+            and F["sha"](stamp)==UNSTARTED_PIN, "interruption")
+    name = I["_repo"](project, stamp)
+    url = location(config) + "/" + name
+    uid = None
+    for pause in (0, 3, 8, 15, 30, 45):
+        time.sleep(pause)
+        try:
+            doc = q(url)
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise
+            break
+        labels = {"emlis":"measure", "emlis-stamp":stamp}
+        uid = owned(doc, {"labels":labels}, url, number, uid)
+        require(not doc.get("executionCount") and not doc.get("latestCreatedExecution"), "execution-found")
+        if doc.get("deleteTime"):
+            break
+        if doc.get("reconciling"):
+            continue
+        state = doc.get("terminalCondition",{}).get("state")
+        if state not in {"CONDITION_FAILED", "CONDITION_SUCCEEDED"}:
+            continue
+        unit, = doc["template"]["template"]["containers"]
+        spec = job(config, stamp, unit["image"], NAMES)
+        ready(doc, spec, allow_failed=True)
+        check_jobs(q, config, name)
+        cleanup(q, config, spec, url, uid, expected_etag=doc["etag"])
+        break
+    else:
+        raise SystemExit("Emlis-STOP create-pending")
+    return finish_storage(config, stamp)
 
 
 def check_jobs(q, config, active=None):
@@ -88,7 +181,7 @@ def owned(doc, spec, url, number, uid):
     return doc["uid"]
 
 
-def ready(doc, spec):
+def ready(doc, spec, *, allow_failed=False):
     task = doc["template"]
     unit = task["template"]
     container, = unit["containers"]
@@ -96,7 +189,8 @@ def ready(doc, spec):
     source = desired["containers"][0]
     require(not doc.get("executionCount") and not doc.get("latestCreatedExecution")
             and not doc.get("reconciling") and not doc.get("deleteTime")
-            and doc["terminalCondition"]["state"] == "CONDITION_SUCCEEDED"
+            and (doc["terminalCondition"]["state"] == "CONDITION_SUCCEEDED" or
+                 (allow_failed and doc["terminalCondition"]["state"] == "CONDITION_FAILED"))
             and task["taskCount"] == task["parallelism"] == 1
             and unit.get("maxRetries") == 0 and unit["timeout"] == "610s"
             and unit["serviceAccount"] == desired["serviceAccount"]
@@ -106,14 +200,23 @@ def ready(doc, spec):
             and sorted(container["env"], key=lambda x: x["name"]) == source["env"], "job-drift")
 
 
-def cleanup(q, config, spec, url, uid):
+def cleanup(q, config, spec, url, uid, *, expected_etag=None, before_run=False):
     try:
         doc = q(url)
     except HTTPError as exc:
         if exc.code == 404 and not uid:
             return
         raise
-    owned(doc, spec, url, config["number"], uid)
+    uid = owned(doc, spec, url, config["number"], uid)
+    if expected_etag is not None or before_run:
+        require((not expected_etag or expected_etag == doc["etag"]) and not doc.get("executionCount")
+                and not doc.get("latestCreatedExecution") and not doc.get("reconciling"), "job-changed")
+        runs = q(url + "/executions?pageSize=1&showDeleted=true")
+        require(not runs.get("nextPageToken") and not runs.get("executions"), "execution-found")
+        latest = q(url)
+        owned(latest, spec, url, config["number"], uid)
+        require(latest["etag"] == doc["etag"] and not latest.get("executionCount")
+                and not latest.get("latestCreatedExecution") and not latest.get("reconciling"), "job-changed")
     require(wait(q, config, q(url + "?" + urlencode({"etag": doc["etag"]}), None, "DELETE")), "job-delete")
     for delay in (0, 2, 4, 8):
         time.sleep(delay)
@@ -204,7 +307,46 @@ def registered(q,config):
     return NAMES
 
 
-def perform(config, q, stamp, *, registered_only=False):
+def create_trial(q, config, name, spec):
+    # A network error can arrive after Google accepted the create. Poll only the
+    # exact unstarted job. Never use this approach for a lost execution request.
+    url = location(config) + "/" + name
+    try:
+        for delay in (0, 30, 60, 90, 120):
+            time.sleep(delay)
+            try:
+                op = q(location(config) + "?jobId=" + name, spec, "POST")
+                break
+            except HTTPError as exc:
+                if exc.code != 403 or delay == 120:
+                    raise
+        require(wait(q, config, op), "create-failed")
+        return
+    except HTTPError as exc:
+        if exc.code not in (408,500,502,503,504):
+            raise
+    except (OSError, HTTPException):
+        pass
+    uid = None
+    for delay in (2, 4, 10, 20, 30, 45):
+        time.sleep(delay)
+        try:
+            doc = q(url)
+        except HTTPError as exc:
+            if exc.code != 404:
+                raise
+            continue
+        uid = owned(doc, spec, url, config["number"], uid)
+        if doc.get("reconciling"):
+            continue
+        ready(doc, spec)
+        executions = q(url + "/executions?pageSize=1&showDeleted=true")
+        require(not executions.get("nextPageToken") and not executions.get("executions"), "execution-found")
+        return uid
+    raise SystemExit("Emlis-STOP create-unconfirmed")
+
+
+def perform(config, q, stamp, *, registered_only=False, fresh=None):
     project = config["project"]
     name = I["_repo"](project, stamp)
     url = location(config) + "/" + name
@@ -241,6 +383,8 @@ def perform(config, q, stamp, *, registered_only=False):
             image = I["build"](project, stamp, I["API_DIGEST"], before_upload=before_upload,serial_first=registered_only)
             require(upload_started and refs == NAMES, "pre-upload")
             stage = "pre-run"
+            if fresh:
+                q = fresh(config)
             remaining = ready_at - time.monotonic()
             if remaining > 0:
                 print("Google側に読取権限が反映されるまで待ちます。", flush=True)
@@ -250,19 +394,17 @@ def perform(config, q, stamp, *, registered_only=False):
             uid = None
             stage = "create"
             try:
-                for delay in (0, 30, 60, 90, 120):
+                pending_uid = create_trial(q, config, name, spec)
+                stage = "identity"
+                for delay in (0,2,5,10,15):
                     time.sleep(delay)
                     try:
-                        op = q(location(config) + "?jobId=" + name, spec, "POST")
+                        doc = q(url)
                         break
                     except HTTPError as exc:
-                        # Retry only a refused create. Never retry an accepted operation or :run.
-                        if exc.code != 403 or delay == 120:
+                        if exc.code != 404 or delay == 15:
                             raise
-                require(wait(q, config, op), "create-failed")
-                stage = "identity"
-                doc = q(url)
-                uid = owned(doc, spec, url, config["number"], None)
+                uid = owned(doc, spec, url, config["number"], pending_uid)
                 ready(doc, spec)
                 check_jobs(q, config, name)
                 stage = "run"
@@ -271,18 +413,24 @@ def perform(config, q, stamp, *, registered_only=False):
                 stage = "output"
                 return result(q, config, name, ok)
             finally:
+                original = sys.exc_info()[1]
+                if original:
+                    print("Emlis-DETAIL",stage,category(original),flush=True)
                 try:
-                    cleanup(q, config, spec, url, uid)
-                except (Exception, SystemExit, KeyboardInterrupt):
-                    raise SystemExit("Emlis-STOP check-job " + stamp) from None
+                    cleanup(q, config, spec, url, uid, before_run=stage in {"identity","create"})
+                except (Exception, SystemExit, KeyboardInterrupt) as exc:
+                    print("Emlis-DETAIL job",category(exc),flush=True)
+                    raise SystemExit("Emlis-STOP check-job " + stamp + " stage=" + stage) from None
         finally:
             try:
                 if upload_started:
-                    line = F["finish_current"](F["session"](project),project,config["number"],stamp)
-                    print(line,flush=True)
-                    require(line=="Emlis-CLEAN storage=0 job=0 settings=3/3","incomplete-cleanup")
-            except (Exception, SystemExit, KeyboardInterrupt):
-                raise SystemExit("Emlis-STOP check-cleanup " + stamp + " stage=" + stage) from None
+                    print(finish_storage(config, stamp),flush=True)
+            except (Exception, SystemExit, KeyboardInterrupt) as exc:
+                prior = exc.__context__
+                reason = category(exc)
+                if prior:
+                    reason += " prior=" + category(prior.__context__ or prior)
+                raise SystemExit("Emlis-STOP check-cleanup " + stamp + " stage=" + stage + " reason=" + reason) from None
     except HTTPError as exc:
         raise SystemExit(f"Emlis-STOP {stage} HTTP-{exc.code}") from None
     except RuntimeError as exc:
@@ -298,12 +446,21 @@ def main():
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--registered-only",action="store_true")
+    parser.add_argument("--after-create")
     args=parser.parse_args()
     if not args.apply:
         print("Emlis-OFFLINE no cloud access")
         return
     config = G["target"]()
-    outcome = perform(config, A["connect"](config), "m" + secrets.token_hex(7),registered_only=args.registered_only)
+    if args.after_create is not None:
+        require(args.registered_only,"registered-only")
+        try:
+            print("前回の未実行分だけを確認し、残っていれば片付けます。",flush=True)
+            print(retire_unstarted(config, connection(config), args.after_create),flush=True)
+        except (Exception, SystemExit, KeyboardInterrupt) as exc:
+            raise SystemExit("Emlis-STOP previous-create " + category(exc)) from None
+    outcome = perform(config, connection(config), "m" + secrets.token_hex(7),
+                      registered_only=args.registered_only, fresh=connection)
     if outcome.startswith("Emlis-STOP"):
         raise SystemExit(outcome)
     print(outcome)
