@@ -16,3 +16,6 @@ jobs:
       contents: read
       id-token: write
     uses: MassyuRed/mashos-api/.github/workflows/emlis-publish.yml@36818cb4815e1288269ea73badbdc3c4178aa590
+    # The fixed workflow declares no workflow_call inputs. The environment
+    # identifier is otherwise empty. Keep credentials out of repository scope.
+    secrets: inherit
