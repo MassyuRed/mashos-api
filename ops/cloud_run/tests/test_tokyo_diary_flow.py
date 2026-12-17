@@ -7,6 +7,7 @@ import asyncio
 import os
 from pathlib import Path
 import runpy
+import sys
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -219,7 +220,18 @@ def ordinary_runtime(runtime):
     retire = runpy.run_path(str(OPS / "retire_input_secret.py"))["retire"]
     for folder in (api, background):
         retire(folder.parents[2])
-    return db, api, background
+    # A prior trial can have loaded the same route against another copy of
+    # the store. Keep the real handler and its exception type in one module set.
+    previous = sys.modules.pop("api_emlis_thread", None)
+    try:
+        import api_emlis_thread
+        import emlis_thread_store
+        assert api_emlis_thread.ThreadStoreError is emlis_thread_store.ThreadStoreError
+        yield db, api, background
+    finally:
+        sys.modules.pop("api_emlis_thread", None)
+        if previous is not None:
+            sys.modules["api_emlis_thread"] = previous
 
 
 @pytest.mark.parametrize("notify", [False, True])

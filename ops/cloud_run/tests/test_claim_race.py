@@ -1,22 +1,37 @@
-"""Opt-in test on a new private Unix-socket-only PostgreSQL cluster.
+"""Opt-in test on a new private PostgreSQL cluster.
 
 EMLIS_TEST_PG_BIN=/absolute/path/to/postgresql/17/bin \
     python -B -m pytest -p no:cacheprovider -q ops/cloud_run/tests/test_claim_race.py
 
-Requires a non-root user, PostgreSQL server tools and psycopg 3. Uses the
-exact offline recovery model and minimal synthetic tables, not the app schema.
+The default transport is a private Unix socket. Where Unix sockets are blocked,
+set EMLIS_RACE_LOOPBACK=1 to require SCRAM over IPv4 loopback with libpq 16+.
+Requires a non-root user, PostgreSQL server tools and psycopg 3.
 """
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import ExitStack
 import os
 from pathlib import Path
+import secrets
 import signal
+import socket
 import subprocess
 import tempfile
 import time
 from uuid import uuid4
 
 import pytest
+
+
+class _Sessions:
+    """Keep two workers available and allow extra clients only on the same fixture."""
+
+    def __init__(self, admin, connect):
+        self.admin = admin
+        self.connect = connect
+        self.workers = (connect(), connect())
+
+    def __iter__(self):
+        return iter((self.admin, self.workers))
 
 
 @pytest.fixture
@@ -33,18 +48,44 @@ def sessions(monkeypatch):
         monkeypatch.setenv("HOME", root)
         data = Path(root) / "data"
         env = {"HOME": root, "PATH": os.defpath, "LC_ALL": "C"}
-        subprocess.run([binaries / "initdb", "-D", data, "-U", "fixture", "-A", "trust",
-                        "--no-locale", "-E", "UTF8", "--no-sync"],
-                       cwd=root, env=env, check=True, timeout=30, stdout=subprocess.DEVNULL)
-        server = subprocess.Popen([binaries / "postgres", "-D", data, "-k", root, "-p", "5432",
-                                   "-c", "listen_addresses=", "-c", "unix_socket_permissions=0700",
+        init = [binaries / "initdb", "-D", data, "-U", "fixture", "--no-locale", "-E", "UTF8", "--no-sync"]
+        loopback = os.getenv("EMLIS_RACE_LOOPBACK") == "1"
+        if loopback:
+            listen, sockets = "127.0.0.1", ""
+            password = secrets.token_hex(32)
+            with tempfile.NamedTemporaryFile(dir=root) as key:
+                key.write((password + "\n").encode("ascii"))
+                key.flush()
+                subprocess.run([*init, "--auth-local=reject", "--auth-host=scram-sha-256",
+                                "--pwfile=" + key.name], cwd=root, env=env, check=True,
+                               timeout=30, stdout=subprocess.DEVNULL)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                probe.bind((listen, 0))
+                port = probe.getsockname()[1]
+            endpoint = dict(hostaddr=listen, port=port, password=password, require_auth="scram-sha-256",
+                            sslmode="disable", gssencmode="disable")
+        else:
+            listen, sockets, port = "", root, 5432
+            subprocess.run([*init, "-A", "trust"], cwd=root, env=env, check=True,
+                           timeout=30, stdout=subprocess.DEVNULL)
+            endpoint = dict(host=root, port=port)
+        server = subprocess.Popen([binaries / "postgres", "-D", data, "-k", sockets, "-p", str(port),
+                                   "-c", "listen_addresses=" + listen, "-c", "unix_socket_permissions=0700",
                                    "-c", "jit=off"], cwd=root, env=env)
         try:
             with ExitStack() as clients:
-                def connect():
-                    return clients.enter_context(psycopg.connect(
-                        host=root, port=5432, user="fixture", dbname="postgres", autocommit=True,
+                def connect(dbname="postgres"):
+                    conn = clients.enter_context(psycopg.connect(
+                        **endpoint, user="fixture", dbname=dbname, autocommit=True,
                         options="-c statement_timeout=15000", connect_timeout=2))
+                    assert conn.execute("show data_directory").fetchone() == (str(data),)
+                    assert conn.execute("show listen_addresses").fetchone() == (listen,)
+                    assert conn.execute("show unix_socket_directories").fetchone() == (sockets,)
+                    if loopback:
+                        assert conn.info.hostaddr == "127.0.0.1"
+                    else:
+                        assert conn.info.host == root and root.startswith("/tmp/emlis-pg-")
+                    return conn
 
                 deadline = time.monotonic() + 15
                 while True:
@@ -55,8 +96,12 @@ def sessions(monkeypatch):
                         if server.poll() is not None or time.monotonic() >= deadline:
                             raise
                         time.sleep(0.05)
-                assert admin.execute("show data_directory").fetchone() == (str(data),)
-                assert admin.execute("show listen_addresses").fetchone() == ("",)
+                if loopback:
+                    assert admin.execute("""
+                        select bool_and(error is null and case when type='local'
+                            then auth_method='reject' else auth_method='scram-sha-256' end)
+                        from pg_hba_file_rules
+                    """).fetchone() == (True,)
                 admin.execute("""
                     create role service_role;
                     create temporary table offline_recovery_fixture(dummy int);
@@ -67,7 +112,7 @@ def sessions(monkeypatch):
                         kind text, payload jsonb);
                 """)
                 admin.execute(Path(__file__).with_name("recovery_model.sql").read_text(encoding="utf-8"))
-                yield admin, (connect(), connect())
+                yield _Sessions(admin, connect)
         finally:
             if server.poll() is None:
                 server.send_signal(signal.SIGINT)  # fast shutdown after all clients close

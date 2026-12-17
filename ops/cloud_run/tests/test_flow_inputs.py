@@ -1,7 +1,8 @@
 """Local-only contract checks for the pinned Web editor and isolated submission RPC.
 
-Set EMLIS_INPUT_WEB to the matching Web checkout. The API's is_secret option is
-separate from the editor, which always submits false. No Web source is copied.
+Set EMLIS_INPUT_WEB to the five-patch candidate. The client always submits
+false. Legacy data compatibility below the route is tested separately from
+the HTTP 410 rejection for any new attempt. No Web source is copied.
 """
 import asyncio
 from hashlib import sha256
@@ -66,8 +67,8 @@ def packets(model):
         pytest.skip("EMLIS_INPUT_WEB must point to the pinned Web source")
     sources = []
     for name, pin in (
-        ("records.tsx", "e998bc0b691ce79d755dc39084900f1a9d1c1c6d2297af864e277a0efe145648"),
-        ("records-api.ts", "366d455d9b76422462061c8cae01c91048615e04290adb14c037fa294a399d4b"),
+        ("records.tsx", "170939679ea6a4c654d094b3585875382224ee6ded8428e8caf32d008ad5a7a8"),
+        ("records-api.ts", "aa6cc35f61ef99b48e489c4d0e2d0a8230dfdcc68d1c4bf072a75197f5217bbd"),
         ("record-session.ts", "d391737a34c60c16fd213ed7a742d63d7231fe5f50b748dd4547bed66239ea49"),
     ):
         data = (Path(WEB) / "app/app" / name).read_bytes()
@@ -79,6 +80,7 @@ def packets(model):
         ["node", "--disable-warning=ExperimentalWarning", "--input-type=module", "-e", DRIVER],
         input=json.dumps(sources).encode(), env={"PATH": os.environ["PATH"]}, timeout=10))
     assert len(pairs) == 4 and all(a == b and a["body"]["is_secret"] is False for a,b in pairs)
+    assert [a["body"]["send_friend_notification"] for a,_ in pairs] == [True, False, True, False]
     sql = "\n".join(Path(__file__).with_name(f).read_text() for f in (
         "atomic_save.sql", "submission_key.sql", "submission_retention.sql", "effects.sql"))
     model.proc.stdin.write(json.dumps({"sql": sql, "script": True}) + "\n")
@@ -87,7 +89,7 @@ def packets(model):
     return pairs
 
 
-@pytest.mark.parametrize("index", range(5), ids=["multi-a", "multi-b-muted", "multi-c", "insight", "api-private"])
+@pytest.mark.parametrize("index", range(5), ids=["multi-a", "multi-b-muted", "multi-c", "insight", "legacy-db-only"])
 def test_input_contract(model, packets, monkeypatch, index):
     import api_emotion_submit as api
     import emotion_submit_service as service
@@ -107,7 +109,7 @@ def test_input_contract(model, packets, monkeypatch, index):
     def send(request):
         body = dict(request["body"])
         if index == 4:
-            body["is_secret"] = True  # The Web form has no such toggle.
+            body["is_secret"] = True  # SQL compatibility only. The HTTP route rejects this.
         item = api.EmotionSubmitRequest(**body)
         normalized = service.normalize_submission_payload(emotions=item.emotions, memo=item.memo,
             memo_action=item.memo_action, category=item.category)
@@ -140,3 +142,45 @@ def test_input_contract(model, packets, monkeypatch, index):
     effects = rows(model, "select kind from recovery_model.effects where input_id=$1 and state='pending'", key)
     expected = worker.AGGREGATES | {"ingest"} | ({"notify"} if index in (0,2) else set())
     assert sorted(e["kind"] for e in effects) == sorted(expected)
+
+
+@pytest.mark.parametrize("index", [0, 1, 3], ids=["notify", "muted", "insight"])
+def test_retired_flag_and_retry_never_reach_storage(model, packets, monkeypatch, index):
+    """Current HTTP handler, including the retry key, before all persistence."""
+    from unittest.mock import AsyncMock
+    from fastapi import FastAPI
+    import api_emotion_submit as api
+    import supabase_client
+
+    user, _ = seed(model, "free", only_user=True)
+    app = FastAPI()
+    api.register_emotion_submit_routes(app)
+    resolve = AsyncMock(return_value=user)
+    dispatch = AsyncMock(side_effect=AssertionError("legacy input reached dispatcher"))
+    rpc = AsyncMock(side_effect=AssertionError("legacy input reached RPC"))
+    monkeypatch.setattr(api, "_resolve_user_id_from_token", resolve)
+    monkeypatch.setattr(api, "execute_home_command", dispatch)
+    monkeypatch.setattr(supabase_client, "sb_post_rpc", rpc)
+
+    def counts():
+        return rows(model, """select
+          (select count(*) from public.emotions) records,
+          (select count(*) from recovery_model.receipts) receipts,
+          (select count(*) from recovery_model.jobs) jobs,
+          (select count(*) from recovery_model.effects) effects""")
+
+    async def exercise():
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://fixture") as client:
+            for req in packets[index]:
+                response = await client.post("/emotion/submit", json={**req["body"], "is_secret": True},
+                    headers={"Authorization":"Bearer synthetic", "X-Platform":"web", "Idempotency-Key":req["key"]})
+                assert response.status_code == 410
+                assert "保存されていません" in response.json()["detail"]
+
+    initial = counts()
+    asyncio.run(exercise())
+    assert resolve.await_count == 2
+    dispatch.assert_not_called()
+    rpc.assert_not_called()
+    assert counts() == initial

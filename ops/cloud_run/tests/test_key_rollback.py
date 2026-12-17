@@ -47,12 +47,14 @@ def test_old_api_after_keyed_submit(queue, monkeypatch, tmp_path, guarded):
     import emotion_submit_service as submit
     from home_gateway import command_gateway
 
-    if guarded:
-        profile = tmp_path / "rollback-api"
-        runpy.run_path(str(OPS / "stage.py"))["stage"](OPS.parents[1], "api", profile, rollback=True)
-        target = profile / ROUTE
-    else:
-        target = stage_file(tmp_path, OPS.parents[1], ROUTE, "65ac4dde7c085d1ac4c6ee9378d1b6ab24a66e89")
+    # Compare the unmodified deployment with the guarded rollback built
+    # from the same pinned Render commit, never with the editing worktree.
+    profile = tmp_path / ("rollback-api" if guarded else "deployed-api")
+    runpy.run_path(str(OPS / "stage.py"))["stage"](OPS.parents[1], "api", profile, rollback=guarded)
+    target = profile / ROUTE
+    if not guarded:
+        raw = target.read_bytes()
+        assert sha1(f"blob {len(raw)}\0".encode() + raw).hexdigest() == "65ac4dde7c085d1ac4c6ee9378d1b6ab24a66e89"
     spec = importlib.util.spec_from_file_location("rollback_submit_route", target)
     route = importlib.util.module_from_spec(spec)
     monkeypatch.setitem(sys.modules, spec.name, route)

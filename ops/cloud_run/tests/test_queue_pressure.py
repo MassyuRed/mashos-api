@@ -29,14 +29,9 @@ def _admit(conn, key, token):
     return thread
 
 
-def _interrupt_before_dispatch(admin, key):
-    import psycopg
-
-    # Use only the fresh private socket created and verified by the fixture.
-    assert admin.info.host.startswith("/tmp/emlis-pg-")
-    lost = psycopg.connect(host=admin.info.host, port=admin.info.port, dbname=admin.info.dbname,
-                           user=admin.info.user, autocommit=True, connect_timeout=2,
-                           options="-c statement_timeout=15000")
+def _interrupt_before_dispatch(sessions, key):
+    admin = sessions.admin
+    lost = sessions.connect()
     try:
         stale = _claim(lost, key)
         assert stale is not None
@@ -64,7 +59,7 @@ def test_two_workers_recover_and_finish_each_input_once(sessions, count, capsys)
     keys = [uuid4() for _ in range(count)]
     admin.execute("insert into public.emotions(id) select unnest(%s::uuid[])", (keys,))
     assert admin.execute("select count(*) from recovery_model.jobs where state='queued'").fetchone() == (count,)
-    stale = _interrupt_before_dispatch(admin, keys[0])
+    stale = _interrupt_before_dispatch(sessions, keys[0])
 
     # Both sessions try every key. No application-level lock serializes claims.
     started = []

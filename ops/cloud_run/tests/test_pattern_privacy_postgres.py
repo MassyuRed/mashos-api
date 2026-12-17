@@ -1,6 +1,5 @@
-"""Native concurrent privacy/analysis writes. New temporary Unix-socket-only cluster."""
+"""Native concurrent privacy/analysis writes on a fresh private cluster."""
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import ExitStack
 from pathlib import Path
 import time
 from uuid import uuid4
@@ -24,20 +23,11 @@ def compile_privacy():
 
 
 def test_native_source_and_pattern_order(sessions):
-    import psycopg
     from psycopg.types.json import Jsonb
 
-    # sessions creates and destroys a private, socket-only, isolated cluster.
-    admin, _ = sessions
-    assert admin.info.host.startswith("/tmp/emlis-pg-")
-    assert admin.execute("show listen_addresses").fetchone() == ("",)
-    admin.execute("create database isolated_patterns")
-    with ExitStack() as clients, ThreadPoolExecutor(max_workers=1) as pool:
-        def local():
-            return clients.enter_context(psycopg.connect(
-                host=admin.info.host, port=admin.info.port, user="fixture", dbname="isolated_patterns",
-                autocommit=True, options="-c statement_timeout=15000", connect_timeout=2))
-        db, editor, worker = local(), local(), local()
+    sessions.admin.execute("create database isolated_patterns")
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        db, editor, worker = (sessions.connect("isolated_patterns") for _ in range(3))
         assert editor.info.backend_pid != worker.info.backend_pid
         compiled = Path(__file__).with_name("compiled_privacy.sql")
         db.execute(compiled.read_text(encoding="utf-8") if compiled.is_file() else compile_privacy())
