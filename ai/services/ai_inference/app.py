@@ -1251,6 +1251,16 @@ def healthz() -> Dict[str, Any]:
 
 
 async def _run_rollover_once() -> Dict[str, Any]:
+    from emlis_schedule import begin, complete
+    attempt = await begin("daily")
+    result = await _rollover_reserved()
+    if (result["status"] == "ok" and not result["errors"]
+            and result["self_structure_monthly"]["status"] in ("ok", "not_due")):
+        await complete("daily", attempt)
+    return result
+
+
+async def _rollover_reserved() -> Dict[str, Any]:
     """Execute one rollover cycle and return a structured summary.
 
     This helper is shared by:
