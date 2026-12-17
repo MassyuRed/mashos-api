@@ -18,6 +18,10 @@ R = runpy.run_path(str(HERE.parent / "deploy" / "rollout.py"))
 require = P["require"]
 VERSION = "emlis-private-cutover-v2"
 LIMIT = "EMLIS_INITIAL_CONCURRENCY"
+# The current A5000 bridge shares ten upstream slots and times out after
+# three seconds in queue. Leave room for other calls. Keep rollback of an
+# older, wider configuration possible without starting another worker.
+OPEN_LIMIT = 8
 
 
 def checked_limit(value):
@@ -146,6 +150,8 @@ def approval(config, images, action, docs, limit=1):
 
 def transition(query, config, images, action, ack=None, *, limit=1):
     checked_limit(limit)
+    if action in {"enable-worker", "enable-api"}:
+        require(limit <= OPEN_LIMIT,"initial-concurrency-bridge")
     specs = P["plan"](config, images)
     docs = inspect(query, config, specs, BEFORE[action], limit)
     required = approval(config, images, action, docs, limit)

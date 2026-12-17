@@ -87,7 +87,7 @@ class RealRoute(unittest.TestCase):
         rows = self.exercise(generate)
         for n, row, report in zip((1, 10, 100), rows, self.reports, strict=True):
             validate(self, report, n, "ok", n, n, n)
-            self.assertLessEqual(row["peak"], 20)
+            self.assertLessEqual(row["peak"], 8)
             self.assertEqual(row["saved"], n)
 
     def test_error_stops_admission(self):

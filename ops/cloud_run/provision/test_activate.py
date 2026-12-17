@@ -169,7 +169,7 @@ class WorkerLimit(unittest.TestCase):
         return ack
 
     def test_handoff_and_close(self):
-        for limit in (1,4,20):
+        for limit in (1,4,8):
             self.cloud = Cloud()
             def settings(role):
                 return A["R"]["container"](role,self.cloud.docs[role])["env"]
@@ -189,8 +189,21 @@ class WorkerLimit(unittest.TestCase):
                 A["transition"](None, CONFIG, IMAGES, "enable-worker",limit=value)
         ack=self.approved("enable-worker",4)
         with self.assertRaisesRegex(SystemExit,"cutover-approval"):
-            self.step("enable-worker",20,ack=ack)
+            self.step("enable-worker",8,ack=ack)
         self.assertEqual(self.cloud.patches,[])
+
+    def test_bridge_cap_on_activation_only(self):
+        for action in ("enable-worker","enable-api"):
+            for limit in range(9,21):
+                self.assertRaisesRegex(SystemExit,"initial-concurrency-bridge",A["transition"],
+                                       None,CONFIG,IMAGES,action,limit=limit)
+        self.cloud=Cloud()
+        # Simulate a previous worker by constructing its exact legacy state.
+        self.step("enable-worker",8,ack=self.approved("enable-worker",8))
+        env=A["R"]["container"]("worker",self.cloud.docs["worker"])["env"]
+        next(v for v in env if v["name"]==A["LIMIT"])["value"]="20"
+        self.step("close-worker",20,ack=self.approved("close-worker",20))
+        self.assertEqual(self.cloud.docs["worker"]["scaling"]["manualInstanceCount"],0)
 
     def test_drift_blocks_next_operation(self):
         self.cloud=Cloud()
@@ -205,7 +218,7 @@ class WorkerLimit(unittest.TestCase):
 
     def test_routine_release_preserves_limit(self):
         self.cloud=Cloud()
-        self.step("enable-worker",20,ack=self.approved("enable-worker",20))
+        self.step("enable-worker",8,ack=self.approved("enable-worker",8))
         worker=self.cloud.docs["worker"]
         container=A["R"]["container"]
         body,mask=A["R"]["patch"]("worker",worker,image="placeholder")

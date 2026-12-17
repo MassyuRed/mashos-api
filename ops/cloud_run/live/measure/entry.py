@@ -19,6 +19,7 @@ HOST = "10d813b07342c17c00a6fa090779d70c4f5801e7a098dc93e971120a55f85c32"
 PFX = "EMLIS_NATURAL_REPLY_"
 CREDENTIALS = [PFX + x for x in ("ENDPOINT", "API_KEY", "MODEL")]
 SIZES = (1, 10, 100)
+LIMIT = 8
 FIXTURE = "資料を読み直して、会議が終わって少し安心できたのですね。"
 FIELDS = ["users","saved","calls","completed","reread","peak","within_20s"]
 DURATIONS = ["save_ms","queue_ms","provider_ms","reply_ms","visible_ms"]
@@ -42,7 +43,7 @@ def sanitize(rows, sizes):
     for row, n in zip(rows, sizes, strict=True):
         if any(type(row[f]) is not int or not 0 <= row[f] <= n for f in FIELDS):
             raise ValueError()
-        if not (1 <= row["peak"] <= 20 and all(row[f] == n for f in FIELDS[:5])):
+        if not (1 <= row["peak"] <= LIMIT and all(row[f] == n for f in FIELDS[:5])):
             raise ValueError()
         data = {f:row[f] for f in FIELDS}
         for group in DURATIONS:
@@ -73,6 +74,49 @@ def append_progress(progress, item, sizes):
     progress.append({key: item[key] for key in PROGRESS_FIELDS})
 
 
+def classify_503(raw, *, heartbeat=False):
+    """Only match fixed error objects. A flushed heartbeat preserves HTTP 200."""
+    def unique(pairs):
+        data = dict(pairs)
+        if len(pairs) != len(data):
+            raise ValueError()
+        return data
+
+    try:
+        if len(raw) > 1024:
+            return "unknown"
+        data = json.loads(raw, object_pairs_hook=unique)
+        if type(data) is not dict or set(data) - {"error", "status"}:
+            return "unknown"
+        if "status" in data and (type(data["status"]) is not int or data["status"] != 503):
+            return "unknown"
+        if heartbeat and ("status" not in data or data.get("error") != "analysis_bridge_unavailable"):
+            return "unknown"
+        if data.get("error") == "analysis_bridge_unavailable":
+            return "bridge"
+        if data.get("error") == "generation_unavailable":
+            return "generation"
+    except (ValueError, TypeError, RecursionError):
+        pass
+    return "unknown"
+
+
+async def origin_503(response):
+    """Read only a small diagnostic envelope. Never retain response text or headers."""
+    raw = bytearray()
+    try:
+        async with asyncio.timeout(1):
+            async for part in response.aiter_bytes():
+                if len(raw) + len(part) > 1024:
+                    return "unknown"
+                raw.extend(part)
+        return classify_503(raw)
+    except (TimeoutError, httpx.HTTPError):
+        return "unknown"
+    finally:
+        raw.clear()
+
+
 class Generate:
     def __init__(self, live, client, settings):
         self.client = client
@@ -81,6 +125,7 @@ class Generate:
         self.received = 0
         self.error = None
         self.code = 0
+        self.origin = "unknown"
         if live:
             self.url, self.key, model = settings
             if not valid_endpoint(self.url) or model != MODEL or not re.fullmatch(r"[!-~]{24,}",self.key):
@@ -111,13 +156,23 @@ class Generate:
                 async with self.client.stream("POST",self.url,headers={"Authorization":"Bearer "+self.key},
                                               json=packet) as result:
                     if result.status_code != 200:
-                        self.code = result.status_code
+                        if self.error is None:
+                            self.error = "provider"
+                            self.code = result.status_code
+                            if self.code == 503:
+                                self.origin = await origin_503(result)
                         self.abort("provider")
                     raw = bytearray()
                     async for part in result.aiter_bytes():
                         if len(raw)+len(part)>262144:
                             self.abort("response")
                         raw.extend(part)
+                    if classify_503(raw, heartbeat=True) == "bridge":
+                        raw.clear()
+                        if self.error is None:
+                            self.code = 200
+                            self.origin = "bridge"
+                        self.abort("provider")
                     data = json.loads(raw)
             except httpx.TimeoutException:
                 self.abort("timeout")
@@ -141,11 +196,11 @@ async def measure(live, package, settings):
 
     async with httpx.AsyncClient(timeout=httpx.Timeout(240.0,connect=5.0),
                                 trust_env=False,follow_redirects=False,
-                                limits=httpx.Limits(max_connections=20,max_keepalive_connections=20)) as client:
+                                limits=httpx.Limits(max_connections=LIMIT,max_keepalive_connections=LIMIT)) as client:
         provider = Generate(live,client,settings)
         stage = "trial"
         try:
-            rows = await asyncio.wait_for(run(provider,package=package,sizes=sizes,limit=20,on_progress=record),
+            rows = await asyncio.wait_for(run(provider,package=package,sizes=sizes,limit=LIMIT,on_progress=record),
                                           timeout=TOTAL_SECONDS)
             stage = "counts"
             if (provider.calls != sum(sizes) or provider.received != provider.calls or provider.error
@@ -154,8 +209,13 @@ async def measure(live, package, settings):
             return dict(ok=True, rows=sanitize(rows,sizes))
         except (Exception,SystemExit) as e:
             label = provider.error or ("timeout" if isinstance(e,TimeoutError) else stage)
+            origin = "unknown"
+            if label == "provider" and provider.code in (200, 503) and provider.origin == "bridge":
+                origin = "bridge"
+            elif label == "provider" and provider.code == 503 and provider.origin == "generation":
+                origin = "generation"
             return dict(ok=False,stage=label if label in FAILURES else "trial",
-                        calls=provider.calls,received=provider.received,code=provider.code,progress=progress)
+                        calls=provider.calls,received=provider.received,code=provider.code,progress=progress,origin=origin)
 
 
 def main():
@@ -167,7 +227,7 @@ def main():
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     os.umask(0o077)
     live = sys.argv[1:]==["--live"]
-    report = dict(ok=False,stage="setup")
+    report = dict(ok=False,stage="setup",origin="unknown")
     try:
         if sys.argv[1:] not in ([],["--live"]) or not __debug__ or os.geteuid()==0:
             raise ValueError()
@@ -175,7 +235,7 @@ def main():
         if any(k.startswith(("SUPABASE_","PGHOST","PGUSER","EMLIS_STRIPE_","FCM_","DATABASE_URL")) for k in os.environ):
             raise ValueError()
         # Credentials never enter the app's configuration or an initdb child.
-        report = dict(ok=False,stage="configuration")
+        report = dict(ok=False,stage="configuration",origin="unknown")
         report = asyncio.run(measure(live,Path("/app"),credentials))
     except (Exception,SystemExit):
         pass

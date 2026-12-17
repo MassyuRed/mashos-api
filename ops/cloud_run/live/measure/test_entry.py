@@ -90,7 +90,7 @@ class FailureReports(unittest.TestCase):
 
         result = self.exercise(pending, shorten=True)
         self.assertEqual(result, dict(ok=False, stage="timeout", code=0, calls=65, received=54,
-                                     progress=[progress(1), progress(10), partial]))
+                                     origin="unknown", progress=[progress(1), progress(10), partial]))
 
     def test_provider_error_does_not_include_body_or_mutable_data(self):
         async def fail(provider, *, on_progress, **kwargs):
@@ -103,9 +103,55 @@ class FailureReports(unittest.TestCase):
             raise ValueError("private")
 
         result = self.exercise(fail)
-        self.assertEqual(result, dict(ok=False, stage="provider", code=503, calls=2, received=1,
+        self.assertEqual(result, dict(ok=False, stage="provider", code=503, calls=2, received=1, origin="unknown",
                                      progress=[progress(1), progress(10, status="error", calls=1,
                                                                     completed=0, reread=0)]))
+
+    def test_503_and_heartbeat_only_return_fixed_labels(self):
+        bridge = b'{"error":"analysis_bridge_unavailable","status":503}'
+        generation = b'{"error":"generation_unavailable"}'
+        cases = (
+            (503, bridge, "provider", "bridge"),
+            (503, generation, "provider", "generation"),
+            (503, b'{"error":"analysis_bridge_unavailable"}', "provider", "bridge"),
+            (503, b'{"error":"generation_unavailable: private"}', "provider", "unknown"),
+            (503, b'{"error":"generation_unavailable","error":"analysis_bridge_unavailable"}', "provider", "unknown"),
+            (503, b'{"error":{"detail":"generation_unavailable"}}', "provider", "unknown"),
+            (503, b'{"error":"analysis_bridge_unavailable","secret":"private"}', "provider", "unknown"),
+            (503, b" " * 1024 + bridge, "provider", "unknown"),
+            (503, b"private html", "provider", "unknown"),
+            (502, bridge, "provider", "unknown"),
+            (200, b"   " + bridge, "provider", "bridge"),
+            (200, b'{"error":"analysis_bridge_unavailable","status":"503"}', "response", "unknown"),
+            (200, b'{"error":"analysis_bridge_unavailable","status":503.0}', "response", "unknown"),
+            (200, b'{"error":"analysis_bridge_unavailable"}', "response", "unknown"),
+            (200, generation, "response", "unknown"),
+        )
+
+        for code, raw, stage, origin in cases:
+            with self.subTest(code=code, stage=stage, origin=origin):
+                def fake(request):
+                    return httpx.Response(code, content=raw,
+                                          headers={"X-Private": "private", "Retry-After": "private"})
+
+                async def run(provider, *, on_progress, **kwargs):
+                    async with httpx.AsyncClient(transport=httpx.MockTransport(fake)) as client:
+                        provider.client = client
+                        try:
+                            await provider(packet)
+                        finally:
+                            on_progress(progress(1, status="error", completed=0, reread=0))
+
+                report = self.exercise(run)
+                expected = [progress(1, status="error", completed=0, reread=0)]
+                self.assertEqual(report, dict(ok=False, stage=stage, code=code if stage == "provider" else 0,
+                                              calls=1, received=0, origin=origin, progress=expected))
+
+    def test_rejects_peaks_over_eight(self):
+        row = {key: 10 for key in entry.FIELDS}
+        row["peak"] = 9
+        with self.assertRaises(ValueError):
+            entry.sanitize([row], (10,))
 
     def test_rejects_invalid_fields_types_and_ranges(self):
         good = progress(1)
@@ -137,7 +183,7 @@ class FailureReports(unittest.TestCase):
 
     def test_success_format_unchanged(self):
         async def succeed(provider, *, on_progress, sizes, limit, **kwargs):
-            self.assertEqual(limit, 20)
+            self.assertEqual(limit, 8)
             provider.calls = provider.received = sum(sizes)
             rows = []
             for n in sizes:
@@ -148,6 +194,8 @@ class FailureReports(unittest.TestCase):
                 rows.append(row)
             return rows
 
-        result = self.exercise(succeed)
+        with patch.object(httpx, "Limits", wraps=httpx.Limits) as limits:
+            result = self.exercise(succeed)
+            limits.assert_called_once_with(max_connections=8, max_keepalive_connections=8)
         self.assertEqual(set(result), {"ok", "rows"})
         self.assertTrue(result["ok"])

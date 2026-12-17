@@ -170,6 +170,12 @@ class Trial(unittest.TestCase):
         self.response["progress"][-1]["reread"]=2
         self.assertRaises(SystemExit,m["summary"],self.response)
 
+    def test_failure_origin_is_restricted(self):
+        info=dict(ok=False,stage="provider",calls=12,received=11,code=503,origin="bridge")
+        self.assertTrue(m["summary"](info).endswith("origin=bridge"))
+        info.update(origin="other text")
+        self.assertRaisesRegex(SystemExit,"provider-class",m["summary"],info)
+
     def test_no_false_green(self):
         self.failure=True
         self.assertRaisesRegex(SystemExit,"execution-status",self.invoke)

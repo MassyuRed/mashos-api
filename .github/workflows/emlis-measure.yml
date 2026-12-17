@@ -82,6 +82,7 @@ jobs:
           report = json.loads(payload)
           assert report["ok"] is True
           assert [row["users"] for row in report["rows"]] == [1, 10]
+          assert all(1 <= row["peak"] <= 8 for row in report["rows"])
           for row in report["rows"]:
               assert all(row[key] == row["users"] for key in ("saved", "calls", "completed", "reread"))
           PY

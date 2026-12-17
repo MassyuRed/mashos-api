@@ -261,7 +261,7 @@ async def _exercise(admin, client, worker, owner, identities, generate, n, limit
                 within_20s=sum(t - start <= 20 for t in visible.values()))
 
 
-async def run(generate, *, package, sizes=(1, 10, 100), limit=20, on_progress=None):
+async def run(generate, *, package, sizes=(1, 10, 100), limit=8, on_progress=None):
     from .database import database
 
     sizes = tuple(sizes)

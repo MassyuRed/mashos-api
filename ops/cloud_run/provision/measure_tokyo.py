@@ -136,6 +136,8 @@ def summary(report):
         label = report["stage"]
         require(label in ("setup","storage","configuration","trial","timeout","connection",
                           "provider","payload","response","counts"), "stage")
+        origin = report.get("origin","unknown")
+        require(origin in ("unknown","bridge","generation"), "provider-class")
         counts = report.get("progress",[])
         require(type(counts) is list and len(counts)<=3, "progress")
         extra = []
@@ -148,7 +150,7 @@ def summary(report):
             extra.append(f' {n}={row["status"]}/{calls}/{done}/{reread}/{integer(row["elapsed_ms"],540000)}')
         return (f'Emlis-STOP trial-{label} calls={integer(report.get("calls",0))} '
                 f'received={integer(report.get("received",0))} code={integer(report.get("code",0),599)}'
-                + "".join(extra))
+                + (" origin="+origin if origin!="unknown" else "")+"".join(extra))
     require(report.get("ok") is True and len(report["rows"]) == 3, "results")
     parts = []
     for n, row in zip(SIZES, report["rows"]):
@@ -210,7 +212,7 @@ def perform(config, q, stamp, *, registered_only=False):
     try:
         closed(q, config)
         require(sys.stdin.isatty(), "private-terminal")
-        print("東京で架空の1・10・100人の保存とAIの返答を試します。最大20件が重なり利用料がかかり得ます。")
+        print("東京で架空の1・10・100人の保存とAIの返答を試します。最大8件が重なり利用料がかかり得ます。")
         print("本番DB・通知・決済は使いません。試験ジョブと保管先は終了時に削除します。")
         if registered_only:
             print("東京の登録済み3設定だけを使います。Renderには接続しません。")
