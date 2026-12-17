@@ -24,8 +24,7 @@ jobs:
           rev=840c25594baa0281d8619dcec27465ed8da77ebd
           git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
           dir="$RUNNER_TEMP/login"
-          python3 -IB ops/cloud_run/stage.py api "$dir" --candidate
-          python3 -IB -c 'from pathlib import Path; import runpy,sys; runpy.run_path("ops/cloud_run/retire_input_secret.py")["retire"](Path(sys.argv[1]))' "$dir"
+          python3 -IB ops/cloud_run/stage_login.py "$dir"
           mkdir -p "$dir/ops/cloud_run/tests" "$dir/ai/tests" "$dir/supabase/migrations"
           cp ops/cloud_run/{initial_worker,aggregate_effects}.py "$dir/ops/cloud_run/"
           cp ops/cloud_run/tests/*.{py,sql} "$dir/ops/cloud_run/tests/"
@@ -59,4 +58,4 @@ jobs:
             --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=768m,mode=1777 \
             --shm-size=192m --mount "type=bind,src=$RUNNER_TEMP/login,dst=/test,readonly" \
             "$(cat "$RUNNER_TEMP/login-image")" | tee "$RUNNER_TEMP/login-result"
-          grep -Fxq 'Emlis Auth, PostgREST, receipt recovery, retry, isolation and logout passed' "$RUNNER_TEMP/login-result"
+          grep -Fxq 'Emlis Auth, PostgREST, receipt recovery, retry, isolation, logout and expiry passed' "$RUNNER_TEMP/login-result"

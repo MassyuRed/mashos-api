@@ -1,0 +1,41 @@
+--- a/ai/services/ai_inference/supabase_auth_token_cache.py
++++ b/ai/services/ai_inference/supabase_auth_token_cache.py
+@@ -30,5 +30,7 @@
+ from __future__ import annotations
+ 
++import base64
+ import hashlib
++import json
+ import logging
+ import os
+@@ -165,4 +167,20 @@
+ 
+ 
++def _verified_cache_deadline(token: str, now: float) -> float:
++    """Only after Auth succeeds. Expiry can shorten reuse, never grant access."""
++    if len(token) > 16384:
++        return now
++    try:
++        _, payload, _ = token.split(".")
++        raw = base64.b64decode(payload + "=" * (-len(payload) % 4), altchars=b"-_", validate=True)
++        claims = json.loads(raw.decode("utf-8"))
++    except (ValueError, RecursionError):
++        return now
++    exp = claims.get("exp") if isinstance(claims, dict) else None
++    if type(exp) is not int or exp <= now:
++        return now
++    return min(now + _CACHE_TTL, exp)
++
++
+ async def resolve_user_id_verified_cached(access_token: str) -> Optional[str]:
+     """Resolve user_id from a Supabase access token (verified + cached).
+@@ -189,6 +207,6 @@
+     uid = await _verify_with_supabase(tok)
+ 
+-    ttl = _CACHE_TTL if uid else _NEG_TTL
+-    expires_at = now_ts + float(ttl)
+-    _cache_set(key, uid, expires_at)
++    expires_at = _verified_cache_deadline(tok, now_ts) if uid else now_ts + _NEG_TTL
++    if expires_at > time.time():
++        _cache_set(key, uid, expires_at)
+     return uid

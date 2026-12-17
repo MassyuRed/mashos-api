@@ -58,7 +58,7 @@ def auth_server():
             "GOTRUE_DB_MIGRATIONS_PATH": "/usr/local/etc/auth/migrations",
             "GOTRUE_SITE_URL": GATEWAY, "GOTRUE_EXTERNAL_EMAIL_ENABLED": "true",
             "GOTRUE_MAILER_AUTOCONFIRM": "true", "GOTRUE_JWT_AUD": "authenticated",
-            "GOTRUE_JWT_SECRET": secrets.token_hex(32), "GOTRUE_JWT_EXP": "3600",
+            "GOTRUE_JWT_SECRET": secrets.token_hex(32), "GOTRUE_JWT_EXP": "16",
         }
         with tempfile.TemporaryFile() as diagnostic, subprocess.Popen(
                 ["/usr/local/bin/auth"], cwd="/tmp", env=env, stdin=subprocess.DEVNULL,
@@ -241,6 +241,18 @@ async def exercise(auth):
             revoked = auth.post("/token?grant_type=refresh_token",
                                 json={"refresh_token": current["refresh_token"]})
             assert revoked.status_code in (400, 401) and "access_token" not in revoked.json()
+
+            # Independent, still signed-in account. Let the real issuer expire
+            # its access while Auth's previous successful check is still recent.
+            expires = second["expires_at"]
+            assert 0 < expires - time.time() <= 17
+            await asyncio.sleep(max(0, expires + 1 - time.time()))
+            expired = auth.get("/user", headers={"Authorization": "Bearer " + second["access_token"]})
+            assert expired.status_code in (401, 403)
+            before = calls.copy()
+            await post("history/search", second, query, 401)
+            await post("submit", second, body, 401)
+            assert calls == before and store.counts() == {owner: 1, other: 0}
         finally:
             await supabase_client.aclose_async_client()
 
@@ -267,4 +279,4 @@ if __name__ == "__main__":
                 print("Local Auth stopped", file, tb.tb_lineno)
             tb = tb.tb_next
         sys.exit(type(error).__name__)
-    print("Emlis Auth, PostgREST, receipt recovery, retry, isolation and logout passed")
+    print("Emlis Auth, PostgREST, receipt recovery, retry, isolation, logout and expiry passed")

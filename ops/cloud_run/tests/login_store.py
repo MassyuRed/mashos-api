@@ -177,12 +177,7 @@ def open_store(resolve=None, users=None, *, source=None, rest=False, rest_key=No
         patch.setenv("SUPABASE_SERVICE_ROLE_KEY", rest_key if rest else "fictional-key")
         patch.setenv("SUPABASE_ANON_KEY", "fictional-key")
         if source is None:
-            stage = runpy.run_path(str(OPS / "stage.py"))
-            dest = Path(folder) / "api"
-            stage["stage"](ROOT, "api", dest, candidate=True)
-            # The HTTPS delivery candidate also includes the reviewed retirement.
-            runpy.run_path(str(OPS / "retire_input_secret.py"))["retire"](dest)
-            source = dest / stage["INFERENCE"]
+            source = runpy.run_path(str(OPS / "stage_login.py"))["stage"](Path(folder) / "api")
         source = Path(source).resolve(strict=True)
         assert not (source / "api_emotion_secret.py").exists()
         patch.syspath_prepend(str(ROOT / "ai/tests"))
