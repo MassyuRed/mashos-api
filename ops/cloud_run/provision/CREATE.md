@@ -50,6 +50,8 @@ python3 -B create.py refs.json images.json --apply
 
 初回作成と更新権限の付与を完了した。[12月17日の4件の最終照合](https://github.com/MassyuRed/mashos-api/actions/runs/50027118199)は [private_images.json](private_images.json) と一致。first.json は初回作成時点の版なので、現在の4件に対して初回作成手順を繰り返さない。以後さらに更新した場合には inspect の4件を取り直す。
 
-実データと設定の取扱い、Web の許可元、API 公開先、Google Play の通知で照合する値を確認してから、管理者の Cloud Shell でレビュー済みの同じコミットの `ops/cloud_run` を使用する。`python3 -IB ops/cloud_run/provision/link_private.py` の既定動作はファイルの読取りだけ。実際の接続は `--api-origin`、`--cors-origins`、`--google-audience`、`--apply` と対話確認が必要。最初は手元のプロジェクト名と番号、4件の版・停止状態・非公開設定、定時起動がないことを確認する。Render 側の一時キーは本人が非表示欄に入力する。秘密の値は出力せず、接続元のサービスから東京に移す。操作中に失敗した場合もその一時キーを失効させる。
+実データと設定の取扱い、Web の許可元、API 公開先、Google Play の通知で照合する値を確認してから、管理者の Cloud Shell でレビュー済みの同じコミットの `ops/cloud_run` を使用する。`python3 -IB ops/cloud_run/provision/link_private.py` の既定動作はファイルの読取りだけ。実際の接続は `--api-origin`、`--cors-origins`、`--google-audience`、`--apply` と対話確認が必要。最初は手元のプロジェクト名と番号、4件の版・停止状態・非公開設定、定時起動がないことを確認する。`--owner-login` を選ぶと、今回の専用領域から Render に一時ログインし、画面のリンクで「Authorize CLI」を押す。更新権限を伴う。4サービスの所属と識別子を照合し、移送対象の設定と参照されたファイルだけを読んで、Googleへの書込み前にログアウトの成功を確認する。初回AI試験で許可した3件の範囲はこの本番操作には引き継がない。秘密の値は出力せず、接続元のサービスから東京に移す。従来の読取専用キーを選んだ場合は、操作中に失敗した場合もその一時キーを失効させる。CLIの失効を確認できない場合には今回の認証だけを[Renderで確認する](https://dashboard.render.com/settings#cli-tokens)。
+
+本番用の4件に渡す設定は受付61件、ワーカー24件、通知4件、日次2件。書込前に東京の3設定を先に照合し、残りも既存の設定ごとに配置、権限、版、値の一致を照合する。一致する設定は再利用する。食い違いや登録途中の状態があれば中断する。Google側の変更開始後の通信障害で全件が取り消される仕組みではないため、再開時にも照合する。
 
 設定参照ファイルは実行者のホームにある `.emlis-production/refs.json` に所有者専用で置く。再実行時はこの参照ファイルがあれば Render を再照会せず、秘密情報の版と非公開状態を照合して未適用の役割だけを再開する。設定値を変えたい場合は初期取込をやり直さず、別の版として点検する。この作業で一般公開、一般販売、定時実行、ワーカーの稼働、Render の停止は行わない。
