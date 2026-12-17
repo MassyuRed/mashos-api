@@ -39,3 +39,11 @@ python3 -B create.py refs.json images.json --apply
 初回作成後に管理者設定の `--apply --bind` で4件だけの更新権限を付けます。別途、実際の保存先、未処理件数、外部の通知先と復旧版を照合します。旧処理からの引継ぎ、APIの常時 CPU 割当、ワーカー1台への切替、公開経路の設定、定時起動はこの作成処理には含みません。一般公開・販売開始は独立した判断です。
 
 設定の検査と作成順のテストは `python3 -B -m unittest discover -s ops/cloud_run/provision` で実行できます。外部の操作は模擬応答を使います。
+
+## 12月17日の非公開4件から引き継ぐ場合
+
+初回作成と更新権限の付与を完了した。[12月17日の4件の最終照合](https://github.com/MassyuRed/mashos-api/actions/runs/50027118199)は [private_images.json](private_images.json) と一致。first.json は初回作成時点の版なので、現在の4件に対して初回作成手順を繰り返さない。以後さらに更新した場合には inspect の4件を取り直す。
+
+実データと設定の取扱い、Web の許可元、API 公開先、Google Play の通知で照合する値を確認してから、管理者の Cloud Shell でレビュー済みの同じコミットの `ops/cloud_run` を使用する。`python3 -IB ops/cloud_run/provision/link_private.py` の既定動作はファイルの読取りだけ。実際の接続は `--api-origin`、`--cors-origins`、`--google-audience`、`--apply` と対話確認が必要。最初は手元のプロジェクト名と番号、4件の版・停止状態・非公開設定、定時起動がないことを確認する。Render 側の一時キーは本人が非表示欄に入力する。秘密の値は出力せず、接続元のサービスから東京に移す。操作中に失敗した場合もその一時キーを失効させる。
+
+設定参照ファイルは実行者のホームにある `.emlis-production/refs.json` に所有者専用で置く。再実行時はこの参照ファイルがあれば Render を再照会せず、秘密情報の版と非公開状態を照合して未適用の役割だけを再開する。設定値を変えたい場合は初期取込をやり直さず、別の版として点検する。この作業で一般公開、一般販売、定時実行、ワーカーの稼働、Render の停止は行わない。
