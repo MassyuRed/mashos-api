@@ -2232,9 +2232,17 @@ def test_unknown_initial_admission_ack_requires_saved_attempt(natural_case, monk
     owner = _active_application_owner(monkeypatch, service.natural_reply_source, None)
     monkeypatch.setattr(emlis_thread_factory, "application_thread_service", lambda: owner)
     initial_writes = 0
+    lease = str(uuid4())
 
     async def rpc(name, payload, **kwargs):
         nonlocal initial_writes
+        # This fixture predates the cloud queue. Assert the worker owns
+        # every write before forwarding to its underlying thread function.
+        assert name != "emlis_thread_commit"
+        if name == "emlis_cloud_commit":
+            payload = dict(payload)
+            assert payload.pop("p_lease_token") == lease
+            name = "emlis_thread_commit"
         if name == "emlis_thread_commit" and payload["p_expected_revision"] == 0:
             initial_writes += 1
             if committed:
@@ -2245,12 +2253,19 @@ def test_unknown_initial_admission_ack_requires_saved_attempt(natural_case, monk
     monkeypatch.setattr(emlis_thread_store, "sb_post_rpc", rpc)
 
     async def submit_and_read():
-        pending = await render_emlis_ai_reply(user_id=user, subscription_tier="free", current_input={"id": parent})
-        assert pending.meta["rejection_reasons"] == ["thread_reply_pending"]
-        task = emlis_thread_factory._initial_tasks[(user, parent)]
-        # The background callback consumes exceptions. Observe the next owner
-        # read just as the submitting client does.
-        await asyncio.gather(task, return_exceptions=True)
+        for queued in (None, False, True):
+            pending = await render_emlis_ai_reply(user_id=user, subscription_tier="free",
+                                                   current_input={"id": parent}, initial_queued=queued)
+            expected = "thread_reply_pending" if queued else "thread_body_unavailable"
+            assert pending.meta["rejection_reasons"] == [expected]
+            assert (user, parent) not in emlis_thread_factory._initial_tasks
+            assert initial_writes == 0 and not calls
+        if committed:
+            await owner.run_initial_job(user, parent, lease_token=lease)
+        else:
+            with pytest.raises(ThreadStoreError) as exc:
+                await owner.run_initial_job(user, parent, lease_token=lease)
+            assert exc.value.code == "save_result_unknown"
         return await owner.get(user, parent)
 
     dto = run(submit_and_read())

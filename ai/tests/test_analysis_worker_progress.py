@@ -212,7 +212,7 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(worker, 'mark_done_if_unchanged', AsyncMock()) as mark_done:
             self.job.user_id = '00000000-0000-4000-8000-000000000001'
             with self.assertRaises(asyncio.CancelledError):
-                await worker._worker_loop()
+                await worker._aggregate_loop(asyncio.Event())
         ensure_map.assert_awaited_once()
         mark_done.assert_not_awaited()
         requeue.assert_not_awaited()
@@ -276,7 +276,7 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
                             (422, 'analysis_saved_source_unavailable'))
                         snapshot_read.reset_mock()
                     with self.assertRaises(asyncio.CancelledError):
-                        await worker._worker_loop()
+                        await worker._aggregate_loop(asyncio.Event())
                     snapshot_read.assert_awaited_once_with('analysis_cumulative_source_snapshot', {'p_user_id': OWNER})
                     if overflow:
                         self.assertEqual((self.row['status'], self.row['last_error']),
@@ -316,7 +316,7 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(worker, 'claim_job', AsyncMock(return_value=self.job)), \
                 patch.object(worker, 'requeue', AsyncMock()) as requeue:
             with self.assertRaises(asyncio.CancelledError):
-                await worker._worker_loop()
+                await worker._aggregate_loop(asyncio.Event())
         self.assertEqual(requeue.await_args.kwargs['delay_seconds'], 180)
         self.assertEqual(requeue.await_args.kwargs['error'], 'analysis_model_rate_limited')
 
@@ -331,7 +331,7 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
                 patch.object(worker, 'randrange', return_value=2) as jitter, \
                 patch.object(worker, 'requeue', AsyncMock()) as requeue:
             with self.assertRaises(asyncio.CancelledError):
-                await worker._worker_loop()
+                await worker._aggregate_loop(asyncio.Event())
         jitter.assert_called_once_with(4)
         self.assertEqual(requeue.await_args.kwargs['delay_seconds'], 14)
         self.assertEqual(requeue.await_args.kwargs['error'], queue.MAP_MODEL_PROVIDER_BUSY)
@@ -387,7 +387,7 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
                             side_effect=[claimed, asyncio.CancelledError()])), \
                         patch.object(worker, 'claim_job', AsyncMock(return_value=claimed)):
                     with self.assertRaises(asyncio.CancelledError):
-                        await worker._worker_loop()
+                        await worker._aggregate_loop(asyncio.Event())
 
                 self.assertEqual((self.row['status'], self.row['attempts']), ('queued', 0))
                 self.assertEqual(self.row['payload'], {'trigger': 'deep_insight_answer'})
@@ -421,7 +421,7 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(worker, 'mark_done_if_unchanged', AsyncMock(return_value=True)), \
                         patch.object(worker, 'enqueue_job', AsyncMock()) as enqueue:
                     with self.assertRaises(asyncio.CancelledError):
-                        await worker._worker_loop()
+                        await worker._aggregate_loop(asyncio.Event())
                 job_types = [call.kwargs['job_type'] for call in enqueue.await_args_list]
                 self.assertEqual('analyze_self_structure_standard_v1' in job_types, expected)
                 self.assertEqual(job_types.count('snapshot_generate_v1'), 2)
@@ -448,6 +448,7 @@ class WorkerPostgrestPollTests(unittest.IsolatedAsyncioTestCase):
     async def test_worker_caps_backoff_and_resumes_ordinary_poll_after_recovery(self):
         import astor_worker as worker
 
+        stop_event = asyncio.Event()
         job = SimpleNamespace(job_key='job', attempts=0)
         fetch_failed = queue.AstorQueueTemporarilyUnavailable('PGRST002')
         claim_failed = queue.AstorQueueTemporarilyUnavailable('PGRST003')
@@ -457,11 +458,11 @@ class WorkerPostgrestPollTests(unittest.IsolatedAsyncioTestCase):
                     fetch_failed, job, job, fetch_failed, fetch_failed, fetch_failed, fetch_failed,
                     None, fetch_failed, asyncio.CancelledError(),
                 ])), patch.object(worker, 'claim_job', AsyncMock(side_effect=[claim_failed, claim_failed])), \
-                patch.object(worker.asyncio, 'sleep', AsyncMock()) as sleep:
+                patch('initial_worker.wait_or_stop', AsyncMock()) as wait:
             with self.assertRaises(asyncio.CancelledError):
-                await worker._worker_loop()
-        self.assertEqual([call.args for call in sleep.await_args_list],
-                         [(1.0,), (2.0,), (4.0,), (8.0,), (16.0,), (30.0,), (30.0,), (1.0,), (1.0,)])
+                await worker._aggregate_loop(stop_event)
+        self.assertEqual([call.args for call in wait.await_args_list],
+                         [(stop_event, delay) for delay in (1.0, 2.0, 4.0, 8.0, 16.0, 30.0, 30.0, 1.0, 1.0)])
 
 
 if __name__ == '__main__':
