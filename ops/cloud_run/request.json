@@ -1,8 +1,4 @@
 {
-  "serial": 2,
-  "action": "rehearse",
-  "sources": {
-    "api": "65a1ec36cf3535ed58a0098370167a2a7eb667df",
-    "worker": "65a1ec36cf3535ed58a0098370167a2a7eb667df"
-  }
+  "serial": 3,
+  "action": "connect"
 }
