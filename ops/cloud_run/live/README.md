@@ -28,3 +28,15 @@
 リポジトリ直下で `EMLIS_TEST_PG_BIN` に PostgreSQL 17 の bin ディレクトリを指定し、`python -B -m pytest -p no:cacheprovider -q ops/cloud_run/live` を実行する。Unix ソケットが使えない環境では `EMLIS_RACE_LOOPBACK=1` でループバック専用の試験を行う。PostgreSQL、psycopg 3、pytest と API のテスト依存を要する。実データ、外部通知、実際の推論は使用しない。
 
 隔離DBの認証・利用権と関連テーブルには簡略化した部分があり、APIとワーカーの通信はローカルのSQLに接続している。実際のSupabase、9Bによる生成、通知事業者と端末、定時処理、負荷と日をまたぐ運転は未確認。送信番号の保管期間と整理、要照合分の復旧運用、取り込み済みの過去の抜粋を編集・削除後に再計算する処理は別途確認する。一般公開・本番切替は未実施。
+
+## 初回応答の処理枠の比較
+
+[比較元](https://github.com/MassyuRed/mashos-api/commit/65a1ec36cf3535ed58a0098370167a2a7eb667df) と [匿名の所要時間・処理枠を加えた版](https://github.com/MassyuRed/mashos-api/commit/28c16d071aeeec65b0521611cb1a795e2d2520cc) の2つのコミットを手元に用意してから次を実行する。試験中に Git の取得、実データの読出し、外部推論は行わない。
+
+```sh
+EMLIS_BENCH_INITIAL=1 python -B -m pytest -p no:cacheprovider -s -q ops/cloud_run/live/test_concurrency.py
+```
+
+PostgreSQL 17、模擬のFree入力、生成待機70ミリ秒。受付済みの1件・10件・100件を取り出し、毎回最初の応答だけを切断する。21件で上限20のときの未取得、停止時の完了、強制終了後の要照合も調べる。処理枠は待ち行列から同時に引き受ける上限で、GPU が一度に生成する数とは別である。初期値は1。試験は1・4・20を比較する。100件全員の完了が早くなっても最初の人が遅くなる場合がある。実際の推論、端末、プラン差を確認する前に採用値としない。
+
+実行時のアプリ出力は役割と固定イベント、所要時間、状態コード、重要度に絞る。HTTP のリクエスト先、識別子や例外本文は出力しない。クラウド側の自動リクエストログと監査履歴には別の管理が必要である。
