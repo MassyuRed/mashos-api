@@ -1,4 +1,4 @@
-name: Emlis local Supabase Auth and saved records
+name: Emlis local Supabase Auth and saved records on PostgreSQL 17
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']

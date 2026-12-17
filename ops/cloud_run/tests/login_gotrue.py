@@ -13,6 +13,7 @@ import secrets
 import socket
 import subprocess
 import sys
+import tempfile
 import threading
 import time
 
@@ -33,6 +34,9 @@ GATEWAY = "http://127.0.0.1:3181"
 def auth_server():
     """Create the Auth schema and role in a cluster separate from the record fixture."""
     with isolated_pg(Path(os.environ["EMLIS_TEST_PG_BIN"])) as (db, _):
+        # Auth grants SELECT to the postgres role. This cluster's bootstrap
+        # user is fixture, so create the non-login grant target explicitly.
+        db.execute("create role postgres nologin")
         password = secrets.token_hex(32)
         role = "supabase_auth_admin"
         db.execute(sql.SQL("create role supabase_auth_admin login noinherit createrole password {}")
@@ -52,14 +56,25 @@ def auth_server():
             "GOTRUE_MAILER_AUTOCONFIRM": "true", "GOTRUE_JWT_AUD": "authenticated",
             "GOTRUE_JWT_SECRET": secrets.token_hex(32), "GOTRUE_JWT_EXP": "3600",
         }
-        with subprocess.Popen(["/usr/local/bin/auth"], cwd="/tmp", env=env,
-                              stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                              stderr=subprocess.DEVNULL) as process:
+        with tempfile.TemporaryFile() as diagnostic, subprocess.Popen(
+                ["/usr/local/bin/auth"], cwd="/tmp", env=env, stdin=subprocess.DEVNULL,
+                stdout=diagnostic, stderr=subprocess.STDOUT) as process:
             try:
                 deadline = time.monotonic() + 45
                 with httpx.Client(base_url=AUTH, trust_env=False, timeout=2) as client:
                     while True:
-                        assert process.poll() is None and time.monotonic() < deadline
+                        if process.poll() is not None or time.monotonic() >= deadline:
+                            # Never copy logs: only fixed categories before the first signup.
+                            diagnostic.seek(0)
+                            output = diagnostic.read(2**20).decode(errors="replace").lower()
+                            categories = ("migrat", "permission denied", "role", "does not exist",
+                                          "connection refused", "authentication failed", "schema",
+                                          "not found", "configuration", "invalid", "required",
+                                          "unrecognized", "panic", "read-only", "database",
+                                          "extension", "timeout", "already exists", "environment")
+                            print("Local Auth startup", [c for c in categories if c in output],
+                                  file=sys.__stderr__)
+                            raise RuntimeError("Auth startup")
                         try:
                             if client.get("/health").status_code == 200:
                                 break
