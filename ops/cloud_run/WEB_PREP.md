@@ -74,3 +74,21 @@ Web 全体のビルドは、上記の4ファイルの試験とは別に、指定
   python -B "$OPS/check_endpoints.py" --bundle .next/server --bundle .next/static --require-host emlis-api-test.invalid
 )
 ```
+
+<a id="login-rehearsal"></a>
+## 12月17日　認証、保存の確認と再読
+
+[移行候補の組み立て](stage_login.py)は、従来のAPI候補と復旧用APIに対し、旧入力を停止する差分と[確認済みのセッションを再利用する期間の修正](login_expiry.patch)を適用する。既存の東京試験のアーカイブには含めていない。次のWeb接続試験では両方の差分を引き継ぐ。
+
+- [試験用DBとAPI](tests/login_store_check.py)では、架空の2人で保存と履歴取得を17回確認した。本人が同じ番号で再送すると同じ記録IDを返し、内容の不一致・期限外の送信番号・終了した旧入力は拒否した。別の人が同じ送信番号を使ってもその人の記録として独立して保存した。ここでは認証結果とDBへの通信を試験用に置き換えた。
+- [Supabase AuthとPostgRESTを使った試験](https://github.com/MassyuRed/mashos-api/actions/runs/49953900868/job/153972242106)では、外部と通信できないコンテナでSupabase Auth、PostgREST、認証用と記録用のPostgreSQL 17、2経路のFastAPIを起動した。実行中に発行した試験専用の鍵だけを使用した。保存処理が成功した直後に中継でエラーを返すと、APIは送信番号の記録を1回読み直して復旧した。認証情報の更新とAPIの作り直しを挟んで再送しても、記録・初回応答の予約は各1件、後続処理の予約は6種類各1件。Freeの本人には保存した1件、Plusの別人には0件が返った。本人のログアウト後、同じ認証情報での更新は拒否された。
+- [有効期限の試験](tests/test_login_expiry.py)では、本人確認が済んだ場合だけ、確認結果の再利用期間を認証側の期限までに制限した。期限が読めない場合は再利用しない。認証の可否と本人IDは認証サーバーの応答に従う。移行用・復旧用の2通りで確認した。上記の実認証ソフトでは別人のログインを維持したまま16秒の期限が切れるのを待ち、保存と履歴がともに401、DBへの追加要求が0件であることを確認した。
+- ログアウト直後に発行済みの全アクセス権が失効するという判定はしていない。実際のWeb画面は別の試験で検査した。ホスト型Supabase、東京のCloud Run、実端末を一緒に使った確認、外部への通知・推論・決済、本番切替は含まない。
+
+[隔離実行の定義](../../.github/workflows/emlis-login-local.yml)は移行準備ブランチで自身のファイルを変更したときに限り動く。Google Cloudの権限は付けない。DB接続先、実ユーザー、鍵を指定しない。手元のAPI試験は上記の依存とPostgreSQL 17、psycopgを用意し、一般ユーザーで次のように実行する。
+
+```sh
+export EMLIS_TEST_PG_BIN=/path/to/postgresql17/bin
+python -IB ops/cloud_run/tests/login_store_check.py
+PYTHON_DOTENV_DISABLED=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -IB -m pytest -p no:cacheprovider -q ops/cloud_run/tests/test_login_expiry.py
+```
