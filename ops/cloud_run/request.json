@@ -1,10 +1,8 @@
 {
-  "serial": 1,
+  "serial": 2,
   "action": "rehearse",
   "sources": {
-    "api": "840c25594baa0281d8619dcec27465ed8da77ebd",
-    "worker": "840c25594baa0281d8619dcec27465ed8da77ebd",
-    "push": "72f867ef110c7b33831cad55d68bc58db9182521",
-    "daily": "599b153762a0c4627f7393b31858b137b9cae798"
+    "api": "65a1ec36cf3535ed58a0098370167a2a7eb667df",
+    "worker": "65a1ec36cf3535ed58a0098370167a2a7eb667df"
   }
 }
