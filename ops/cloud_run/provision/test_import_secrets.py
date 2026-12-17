@@ -51,8 +51,8 @@ class Manager:
             self.rows[identifier] = {"meta": info, "policy": {"etag": "initial"}, "versions": []}
             return info
         identifier = path[1:].split("/")[0].split(":")[0]
-        if path.endswith("/versions/1") and optional:
-            return next(iter(self.rows[identifier]["versions"]), None)
+        if path.endswith("/versions/1:access") and optional:
+            return self.rows[identifier].get("stored")
         if optional:
             return self.rows.get(identifier, {}).get("meta")
         row = self.rows[identifier]
@@ -175,6 +175,22 @@ class ImportTest(unittest.TestCase):
                     for item in manager.rows.values():
                         self.assertEqual(len(item["versions"]), 1)
                         self.assertEqual(len(item["policy"]["bindings"]), 1)
+
+    def test_iam_propagation_only_retries_get(self):
+        manager = Manager()
+        reads = []
+        def delayed(path, body=None, optional=False):
+            result = manager(path, body, optional)
+            if ":getIamPolicy" in path and "bindings" in result:
+                reads.append(path)
+                if len(reads) < 3:
+                    return {"etag": "stale"}
+            return result
+
+        with patch("time.sleep") as wait:
+            provision(delayed, PROJECT, NUMBER, "api", "SUPABASE_URL", SENTINEL)
+        self.assertEqual(wait.call_count, 2)
+        self.assertEqual(len(manager.writes), 3)
 
     def test_output_no_payloads_and_private(self):
         manager = Manager()

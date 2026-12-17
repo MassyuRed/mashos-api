@@ -50,6 +50,14 @@ class Wrapper(unittest.TestCase):
         self.assertEqual(self.output.getvalue(), "Emlis-LINK-VERIFIED\n")
         self.assertFalse(self.folder.exists())
 
+    def test_play_bundle_separate_from_import(self):
+        self.assertRaisesRegex(SystemExit, "play-options", M["main"], [REV, "--play", "any", "other"])
+        self.assertFalse(self.files)
+        with patch.object(sys.stdin, "isatty", return_value=False):
+            self.assertRaisesRegex(SystemExit, "play-terminal", M["main"], [REV, "--play", "any", "inspect"])
+        self.assertEqual(self.files, list(M["FILES"]) + list(M["PLAY"]))
+        self.assertFalse(self.folder.exists())
+
     def test_mismatch_before_loading_or_login(self):
         self.damaged = "provision/private_images.json"
         with patch("runpy.run_path", side_effect=AssertionError):

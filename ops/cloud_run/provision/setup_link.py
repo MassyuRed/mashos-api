@@ -15,7 +15,7 @@ FILES = {
     "provision/first.json": "ee7ea648e347aadf8392ccb1dcb7146b138a73bc54a519f9d7412d7c391248a3",
     "provision/offline.py": "f8909c944e91407b69b80a615881edfad1065c9088aa1352cbc290a534754803",
     "provision/create.py": "7fe1576cced7069db5899a7ecad7aec627011b42567b0617818140c1fba048bd",
-    "provision/import_secrets.py": "16363373772bacfa511b35957706b59199072d3397ff2760bc19d59c20e6f43d",
+    "provision/import_secrets.py": "38e0ea2d0fbaf950abe9fccf959889d620bf8968f6daa0012d64d1f92e2f841e",
     "deploy/rollout.py": "c709cbe067b33f8c68b2ed813b0babe9232a965dfdfc8f932804044d5453e742",
     "provision/schedules.py": "02903abf949a3c51be09f9829722520cdf4584cd99faa0ef8e9ad0ece1c0b6cd",
     "provision/activate.py": "8715fadc8c516b3459dd6d389fe26b53a13807fb6a836c1dc0760c9c8d4a5150",
@@ -30,9 +30,12 @@ FILES = {
 }
 
 
-def prepare(root, revision):
+PLAY = {"provision/play_notifications.py": "4177fde3fe26b9ac3cfbf628dbb29c24fd7dec862712d8de0d63ae71aa13e28a"}
+
+
+def prepare(root, revision, play=False):
     base = "https://raw.githubusercontent.com/MassyuRed/mashos-api/" + revision + "/ops/cloud_run/"
-    for name, digest in FILES.items():
+    for name, digest in ({**FILES, **PLAY} if play else FILES).items():
         path = root / name
         path.parent.mkdir(exist_ok=True, parents=True)
         subprocess.run(["curl", "-q", "-fsS", "--proto", "=https", "--retry", "2", "--max-time", "60",
@@ -53,6 +56,14 @@ def main(argv):
     revision, *options = argv
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise SystemExit("Emlis-STOP revision")
+    if options[:1] == ["--play"]:
+        if len(options) != 3 or options[2] not in ("inspect", "tokyo", "render"):
+            raise SystemExit("Emlis-STOP play-options")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            link, _, _ = prepare(root, revision, play=True)
+            runpy.run_path(str(root / "provision/play_notifications.py"))["run"](link, *options[1:])
+        return
     verify = options == ["--verify"]
     if not verify:
         if len(options) != 4 or options[0] != "--apply" or options[3] not in ("endpoint", "origin", "keep"):

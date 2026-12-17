@@ -132,7 +132,9 @@ def test_closed_sales_and_invalid_notifications(api, monkeypatch):
                 assert response.status_code == 400 and "billing_signature_invalid" in response.text
             sandbox = data.replace(b"true", b"false")
             assert (await client.post(WEBHOOK, content=sandbox, headers=signed(sandbox))).status_code == 400
-            assert (await client.post(GOOGLE, json={})).status_code == 401
+            unauthenticated = await client.post(GOOGLE, json={})
+            assert unauthenticated.status_code == 401
+            assert unauthenticated.json().get("detail") == "Unauthorized webhook"
             for suffix, env in (("apple", "Production"), ("apple/sandbox", "Sandbox")):
                 envelope = jwt.encode({"data": {"environment": env}}, unrelated_key, algorithm="ES256")
                 for payload in ("not.a.signature", envelope):

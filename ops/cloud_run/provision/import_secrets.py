@@ -17,6 +17,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from urllib import error, request
 from urllib.parse import urlsplit
 
@@ -301,7 +302,8 @@ def provision(call, project, number, role, key, value, *, pending=None, check=Fa
     name = "projects/" + number + "/secrets" + path
     meta = {"replication": REPLICA, "labels": {"emlis": "production", "role": role}}
     info = call(path, optional=True)
-    if info is None:
+    new_object = info is None
+    if new_object:
         if check:
             return
         if pending is not None:
@@ -325,9 +327,10 @@ def provision(call, project, number, role, key, value, *, pending=None, check=Fa
         # exact import. Do not restore access to an unrelated or completed item.
         require(tracked and not policy.get("bindings") and policy.get("etag"), "secret-incomplete")
     if not rows:
-        if tracked:
-            # A list alone may lag a successful addVersion after a disconnect.
-            require(call(path + "/versions/1", optional=True) is None, "version-not-listed")
+        if tracked and not new_object:
+            # Only access by explicit number is strongly consistent. Both list
+            # and get metadata may still be stale after a successful addVersion.
+            require(call(path + "/versions/1:access", optional=True) is None, "version-not-listed")
         if check:
             return
         body = {"payload": {"data": base64.b64encode(value.encode()).decode("ascii")}}
@@ -346,7 +349,15 @@ def provision(call, project, number, role, key, value, *, pending=None, check=Fa
     if not policy.get("bindings"):
         require(policy.get("etag"), "policy-etag")
         call(path + ":setIamPolicy", {"policy": {**policy, "bindings": expected}})
-        require(call(policy_url).get("bindings") == expected, "access-check")
+        for delay in (0, 1, 2, 4, 8):
+            if delay:
+                time.sleep(delay)
+            bindings = call(policy_url).get("bindings", [])
+            if bindings == expected:
+                break
+            require(not bindings, "unexpected-access")
+        else:
+            raise SystemExit("Emlis-STOP access-check")
     if tracked:
         pending.finish(identifier)
     return {"secret": identifier, "version": "1"}
