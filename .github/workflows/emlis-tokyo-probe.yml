@@ -1,4 +1,4 @@
-name: Emlis Tokyo API revision rollback and interrupted work recovery
+name: Emlis Tokyo one-hour API and worker soak
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']
@@ -15,7 +15,7 @@ jobs:
       github.ref == 'refs/heads/agent/emlis-cloud-run-prep-20261216' &&
       github.run_attempt <= 2
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    timeout-minutes: 108
     environment:
       name: emlis-validation-tokyo
       deployment: false
@@ -27,7 +27,7 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Rehearse API changes, rollback and recovery in an isolated Docker network
+      - name: Rehearse repeated saves, delayed work and final reconciliation in an isolated Docker network
         shell: bash
         run: |
           set -euo pipefail
@@ -36,12 +36,12 @@ jobs:
           do
             git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
           done
-          python3 -IB ops/cloud_run/tokyo_rollback.py build
+          python3 -IB ops/cloud_run/tokyo_soak.py build
       - name: Check only the GitHub identity on the first attempt
         if: github.run_attempt == '1'
-        run: python3 -IB ops/cloud_run/tokyo_rollback.py check
-      - name: Update one Tokyo API, reverse traffic, recover work and remove trial
+        run: python3 -IB ops/cloud_run/tokyo_soak.py check
+      - name: Observe 31 waves over one hour in Tokyo, drain deferred work and remove trial
         if: github.run_attempt == '2'
         env:
           TARGET: ${{ secrets.EMLIS_TOKYO_TARGET }}
-        run: python3 -IB ops/cloud_run/tokyo_rollback.py check
+        run: python3 -IB ops/cloud_run/tokyo_soak.py check
