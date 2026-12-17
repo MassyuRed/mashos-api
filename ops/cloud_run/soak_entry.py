@@ -12,7 +12,7 @@ ROOT = HERE.parents[1]
 SOURCE = ROOT / 'stages/api/ai/services/ai_inference'
 
 
-async def serve_worker(connect, stamp, local):
+async def serve_worker(connect, stamp, local, claims):
     import soak_worker
 
     async def close_probe(reader, writer):
@@ -22,11 +22,12 @@ async def serve_worker(connect, stamp, local):
     # The non-HTTP worker has no application routes. The API separately
     # requires a DB heartbeat before accepting the first synthetic input.
     async with await asyncio.start_server(close_probe, '0.0.0.0', 8080):
-        await asyncio.wait_for(soak_worker.run(connect, stamp, local), 75 * 60)
+        await asyncio.wait_for(soak_worker.run(connect, stamp, local, claims=claims), 75 * 60)
 
 
 def main():
-    assert __debug__ and os.geteuid() != 0 and len(sys.argv) == 1
+    assert __debug__ and os.geteuid() != 0 and sys.argv[1:] in ([], ['claim'])
+    claims = sys.argv[1:] == ['claim']
     logging.disable(logging.CRITICAL)
     env = dict(os.environ)
     os.environ.clear()
@@ -50,16 +51,19 @@ def main():
             admin.execute('create database ' + base.CONTROL)
         with connect(base.CONTROL) as db:
             soak_api.prepare(db, stamp)
+            if claims:
+                import claim_session
+                claim_session.prepare(db)
         print('SOAK_PREPARED', flush=True)
         return
 
     assert env['PORT'] == '8080' and (SOURCE / 'initial_submission.py').is_file()
     if phase == 'standby':
-        asyncio.run(serve_worker(connect, stamp, local))
+        asyncio.run(serve_worker(connect, stamp, local, claims))
     else:
         import soak_api
         import uvicorn
-        app = soak_api.application(connect, SOURCE, stamp, local)
+        app = soak_api.application(connect, SOURCE, stamp, local, claims=claims)
         uvicorn.run(app, host='0.0.0.0', port=8080, log_level='critical', access_log=False,
                     proxy_headers=False, ws='none', lifespan='off', timeout_graceful_shutdown=4)
 
@@ -70,7 +74,7 @@ if __name__ == '__main__':
     except Exception as exc:
         for frame in traceback.extract_tb(exc.__traceback__):
             name = Path(frame.filename).name
-            if re.fullmatch(r'(?:soak|rollback|login|rejoin|recover|initial|post|pattern)_[a-z_]+[.]py', name):
+            if re.fullmatch(r'(?:claim|soak|rollback|login|rejoin|recover|initial|post|pattern)_[a-z_]+[.]py', name):
                 print('SOAK_TRACE', name, frame.lineno, flush=True)
         print('SOAK_STOP', type(exc).__name__, flush=True)
         sys.exit(1)

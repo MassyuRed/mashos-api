@@ -1,4 +1,4 @@
-"""Observe a fixed hour of traffic and let the last deferred work drain in Tokyo."""
+"""Run the one-hour soak or four waves of post-commit disconnections in Tokyo."""
 import base64
 from contextlib import ExitStack
 from datetime import datetime, timezone
@@ -17,7 +17,9 @@ D = runpy.run_path(str(HERE / 'tokyo_delivery.py'))
 T, guard, emit, docker = (D[name] for name in ('T', 'guard', 'emit', 'docker'))
 PHASES = ('prepare', 'standby', 'primary')
 CMD = ['python', '-IB', 'ops/cloud_run/soak_entry.py']
-PIN = '64e622a0fe7d3612532c8ade3e00fd41d0e626ceb65c0410e154312c1e553c0a'
+PIN = 'c883efa4bff3ba377dff9007cd93cc53c3660e8981af2805f8857fae4d4bc7f8'
+CLAIM_PIN = '23281a7da6129263c074f52b9965c2a56d74f9e304c4fde06be4e2259b7f24f2'
+CLAIM_FIELDS = {'claims', 'cuts', 'recovered', 'resume_ms'}
 SIZES = (1, 3, 6) * 10 + (1,)
 READY = '/soak/ready'
 FIELDS = {'wave', 'total', 'jobs', 'replies', 'effects', 'queued', 'processed', 'skipped', 'backlog',
@@ -28,9 +30,10 @@ STABLE = ('wave', 'total', 'jobs', 'replies', 'effects', 'max_ms', 'p95_ms', 'ag
           'aggregate_pending', 'aggregate_covered')
 
 
-def validate(data, wave, previous=None):
+def validate(data, wave, previous=None, *, claims=False):
     total = sum(SIZES[:wave + 1])
-    guard(type(data) is dict and set(data) == FIELDS
+    keys = FIELDS | CLAIM_FIELDS if claims else FIELDS
+    guard(type(data) is dict and set(data) == keys
           and all(type(v) is int and 0 <= v <= 8_000_000 for v in data.values()), 'metrics format')
     guard(data['wave'] == wave and data['total'] == data['jobs'] == data['replies'] == total
           and data['effects'] == total * 6 and data['processed'] == data['skipped'] == total
@@ -43,6 +46,12 @@ def validate(data, wave, previous=None):
     guard(data['aggregate_done'] <= data['aggregate_covered'] <= total * 4
           and (data['aggregate_pending'] == 0) == (data['aggregate_covered'] == total * 4),
           'aggregate accounting')
+    if claims:
+        guard(0 <= wave < 4 and data['claims'] == 7 * total and data['recovered'] == 7 * min(total, 4)
+              and data['cuts'] == data['recovered'] + 7 and 0 < data['resume_ms'] <= 30000,
+              'lost claim reconciliation')
+        if previous:
+            guard(all(data[k] >= previous[k] for k in CLAIM_FIELDS), 'claim metrics regressed')
     if previous:
         guard(all(data[k] >= previous[k] for k in ('elapsed_ms','max_ms','aggregate_done','aggregate_covered',
                                                    'reconnects','rotations')),
@@ -55,7 +64,7 @@ def diagnose(code, raw):
     if code == 412:
         name = 'unknown'
         if isinstance(raw, bytes) and re.fullmatch(
-                rb'worker_(?:gap|replaced)|(?:api|audit|queue|submit|store|connect)_[1-9][0-9]{0,3}', raw):
+                rb'worker_(?:gap|replaced)|(?:api|audit|queue|claim|submit|store|connect)_[1-9][0-9]{0,3}', raw):
             name = raw.decode('ascii')
         raise T['Stop']('trial check 412 ' + name)
 
@@ -77,19 +86,21 @@ def read(call, path, deadline, *, startup=False):
 
 
 def report(label, metrics):
-    emit(label, *(k + '=' + str(metrics[k]) for k in sorted(FIELDS)))
+    emit(label, *(k + '=' + str(metrics[k]) for k in sorted(metrics)))
 
 
-def exercise(call, *, cloud):
+def exercise(call, *, cloud, claims=False):
     label = 'TOKYO' if cloud else 'OFFLINE'
+    if claims:
+        label += '_CLAIM'
     guard(read(call, READY, time.monotonic() + 80, startup=True) == {'ready': True}, 'readiness')
     if cloud:
         guard(call('GET', READY, False)[0] in (401,403), 'anonymous invocation')
     previous = None
     start = None
-    limit = len(SIZES) if cloud else 4
+    limit = len(SIZES) if cloud and not claims else 4
     for wave in range(limit):
-        if cloud and wave:
+        if cloud and wave and not claims:
             target = start + 120 * wave
             time.sleep(max(0, target - time.monotonic()))
             guard(time.monotonic() <= target + 20, 'missed window')
@@ -101,7 +112,7 @@ def exercise(call, *, cloud):
         guard(code == 200 and json.loads(raw) == dict(wave=wave, total=sum(SIZES[:wave + 1])),
               'submission ' + str(wave) + ' http ' + str(int(code)))
         path = '/soak/check/' + str(wave)
-        current = validate(read(call, path, begin + 95), wave, previous)
+        current = validate(read(call, path, begin + 95), wave, previous, claims=claims)
         elapsed = int((time.monotonic() - begin) * 1000)
         guard(elapsed <= 100_000, 'late wave')
         emit(label + '_SOAK_WAVE', wave, 'records', current['total'], 'replies', current['replies'],
@@ -110,7 +121,7 @@ def exercise(call, *, cloud):
         if wave % 5 == 0 or wave == limit - 1:
             report(label + '_SOAK_SAMPLE', current)
         previous = current
-    if cloud:
+    if cloud and not claims:
         guard(current['elapsed_ms'] >= 3_600_000 and time.monotonic() - start >= 3600, 'short run')
     # Reservations have their own 20 or 300 second schedule. A reservation
     # alone is not proof that its downstream work was delivered.
@@ -118,12 +129,14 @@ def exercise(call, *, cloud):
     while current['aggregate_pending']:
         guard(time.monotonic() < deadline, 'aggregate timeout')
         time.sleep(12 if cloud else 1)
-        current = validate(read(call, path, deadline), wave, current)
+        current = validate(read(call, path, deadline), wave, current, claims=claims)
     time.sleep(12 if cloud else 2)
-    final = validate(read(call, path, time.monotonic() + 35), wave, current)
+    final = validate(read(call, path, time.monotonic() + 35), wave, current, claims=claims)
     guard(all(final[k] == current[k] for k in STABLE) and final['aggregate_done'] > 0
           and final['aggregate_covered'] == 4 * final['total'], 'late changes')
-    if cloud:
+    if claims:
+        guard(all(final[k] == current[k] for k in CLAIM_FIELDS), 'late claim change')
+    elif cloud:
         guard(final['rotations'] + final['reconnects'] >= 4, 'session renewal')
     report(label + '_SOAK_VERIFIED', final)
     if cloud:
@@ -147,7 +160,7 @@ finally:
 """
 
 
-def offline(iid, phases, restart_after):
+def offline(iid, phases, restart_after, *, claims=False):
     guard(phases == PHASES and restart_after is None, 'plan')
     net = 'pg-' + secrets.token_hex(6)
     docker('pull', 'postgres:17-bookworm')
@@ -200,7 +213,7 @@ else:
         try:
             for phase in phases:
                 launch(phase, '-e', 'REC_PHASE=' + phase)
-            exercise(call, cloud=False)
+            exercise(call, cloud=False, claims=claims)
             for cid in launched[1:]:
                 guard(docker('inspect', '--format', '{{.State.Running}}', cid) == 'true', 'service exited')
         except Exception:
@@ -213,6 +226,7 @@ else:
 
 
 class Soak(D['Delivery']):
+    claims = False
     phases = PHASES
 
     def spec(self, role):
@@ -237,17 +251,19 @@ class Soak(D['Delivery']):
     def exercise_jobs(self):
         self.run_job('prepare')
         versions = {role:self.service(role) for role in ('standby', 'primary')}
-        self.window(82)
+        self.window(40 if self.claims else 82)
         host = 'emlis-resident-primary-' + self.stamp + '-' + self.number + '.' + T['REGION'] + '.run.app'
         guard(len(host.split('.')[0]) <= 63 and set(self.created) == set(versions), 'endpoint')
         token, refresh = None, 0
 
+        count = 4 if self.claims else len(SIZES)
+
         def call(method, path, authenticated):
             nonlocal token, refresh
             guard((method == 'GET' and (path == READY or (authenticated and
-                  path in {'/soak/check/' + str(n) for n in range(len(SIZES))}))) or
+                  path in {'/soak/check/' + str(n) for n in range(count)}))) or
                   (method == 'POST' and authenticated and
-                  path in {'/soak/wave/' + str(n) for n in range(len(SIZES))}), 'scope')
+                  path in {'/soak/wave/' + str(n) for n in range(count)}), 'scope')
             self.stage = 'soak ' + path
             headers = {'Content-Type':'application/json'}
             if authenticated:
@@ -266,7 +282,7 @@ class Soak(D['Delivery']):
             finally:
                 conn.close()
 
-        exercise(call, cloud=True)
+        exercise(call, cloud=True, claims=self.claims)
         for role, revision in versions.items():
             guard(self.inspect_service(role) == revision, 'revision changed')
         emit('TOKYO_SOAK_SAME_REVISIONS')
@@ -279,15 +295,20 @@ if __name__ == '__main__':
     try:
         guard(__debug__, 'checks disabled')
         work = Path(os.environ['RUNNER_TEMP']) / 'emlis-soak-images.json'
-        if sys.argv[1:] == ['build']:
-            D['REC']['build'](work, bundle='soak_bundle.py', pin=PIN, cmd=CMD, phases=PHASES,
-                              restart_after=None, rehearsal=offline)
-        elif sys.argv[1:] == ['check']:
+        claims = sys.argv[2:] == ['claim']
+        guard(claims or not sys.argv[2:], 'trial mode')
+        if sys.argv[1:2] == ['build']:
+            D['REC']['build'](work, bundle='claim_bundle.py' if claims else 'soak_bundle.py',
+                              pin=CLAIM_PIN if claims else PIN, cmd=CMD + (['claim'] if claims else []),
+                              phases=PHASES, restart_after=None,
+                              rehearsal=lambda *args: offline(*args, claims=claims))
+        elif sys.argv[1:2] == ['check']:
             if os.environ['GITHUB_RUN_ATTEMPT'] == '1':
                 T['identity']('urn:emlis:tokyo-offline')
                 emit('GITHUB_ONLY_OK: no Google requests')
             else:
                 trial = Soak(os.environ['TARGET'].strip())
+                trial.claims = claims
                 trial.start(json.loads(work.read_text()))
                 emit('TOKYO_SOAK_CLEAN')
         else:

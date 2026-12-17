@@ -150,7 +150,7 @@ def _ms(delta):
     return ceil(delta / timedelta(milliseconds=1))
 
 
-def status(db, stamp, process_id, wave):
+def status(db, stamp, process_id, wave, *, claims=False):
     """Use one consistent snapshot and check every ID, not just total row counts."""
     assert db.autocommit and 0 <= wave < len(SIZES)
     total = sum(SIZES[:wave + 1])
@@ -246,6 +246,9 @@ def status(db, stamp, process_id, wave):
             assert aggregates["aggregate_covered"] <= total * 4
             if not aggregates["aggregate_pending"]:
                 assert aggregates["aggregate_covered"] == total * 4
+            if claims:
+                import claim_session
+                aggregates.update(claim_session.stats(db, total))
             if checked < wave:
                 assert db.execute("""
                     update recovery_model.soak_api set checked=wave where stamp=%s and wave=%s

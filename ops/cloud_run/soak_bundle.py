@@ -26,7 +26,7 @@ def cap_wait(data):
     return data.replace(old, new)
 
 
-def bundle():
+def bundle(*, claims=False):
     prior = BASE['bundle']()
     with tempfile.TemporaryFile() as stream:
         PKG['write_tar'](prior, stream)
@@ -40,10 +40,20 @@ def bundle():
         if not src.is_file() or src.resolve() != src or PREFIX + name in files:
             raise ValueError('unexpected worker input')
         files[PREFIX + name] = src.read_bytes()
+    if claims:
+        for name in ('claim_session.py','tests/claim_recovery.sql'):
+            src = HERE / name
+            if not src.is_file() or src.resolve() != src or PREFIX + name in files:
+                raise ValueError('unexpected claim source')
+            files[PREFIX + name] = src.read_bytes()
     sql = PREFIX + 'tests/aggregate_jobs.sql'
     files[sql] = cap_wait(files[sql])
     assert b'rollback_entry.py' in files['Dockerfile']
     files['Dockerfile'] = files['Dockerfile'].replace(b'rollback_entry.py', b'soak_entry.py')
+    if claims:
+        original = b'"ops/cloud_run/soak_entry.py"]'
+        assert files['Dockerfile'].count(original) == 1
+        files['Dockerfile'] = files['Dockerfile'].replace(original, b'"ops/cloud_run/soak_entry.py","claim"]')
     if any(PKG['SECRET'].search(data) or b'\0' in data for data in files.values()):
         raise ValueError('unexpected trial data')
     return files

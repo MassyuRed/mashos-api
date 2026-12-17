@@ -24,7 +24,7 @@ def diagnosis(exc):
     """Expose only a closed set of fault locations to the authenticated driver."""
     if type(exc) is AssertionError and exc.args in (("worker_replaced",), ("worker_gap",)):
         return exc.args[0]
-    codes = {"soak_api.py": "api", "soak_audit.py": "audit", "soak_queue.py": "queue",
+    codes = {"soak_api.py": "api", "soak_audit.py": "audit", "soak_queue.py": "queue", "claim_session.py": "claim",
              "rollback_entry.py": "submit", "login_store.py": "store", "rejoin_entry.py": "connect"}
     label = "other"
     for frame in traceback.extract_tb(exc.__traceback__):
@@ -143,12 +143,12 @@ async def read_back(db, reader, wave, source):
                             datetime.fromisoformat(body["created_at"])
 
 
-def application(connect, source, stamp, local):
+def application(connect, source, stamp, local, *, claims=False):
     assert __debug__ and (source / "initial_submission.py").is_file()
     app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
     cache = {"Cache-Control": "private, no-store"}
     process_id = str(uuid4())
-    known = {str(i): i for i in range(4 if local else len(SIZES))}
+    known = {str(i): i for i in range(4 if local or claims else len(SIZES))}
     lock = asyncio.Lock()
 
     def stop(exc):
@@ -201,7 +201,7 @@ def application(connect, source, stamp, local):
         async with lock:
             try:
                 with connection(connect) as db:
-                    status = soak_audit.status(db, stamp, process_id, known[n])
+                    status = soak_audit.status(db, stamp, process_id, known[n], claims=claims)
                     if status["backlog"]:
                         return Response(status_code=409, headers=cache)
                     assert status["wave"] == known[n] and status["total"] == sum(SIZES[:known[n] + 1])

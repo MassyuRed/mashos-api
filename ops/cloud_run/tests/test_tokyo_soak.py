@@ -12,7 +12,7 @@ Stop = S['T']['Stop']
 
 @pytest.mark.parametrize('reason,expected', [
     (b'worker_gap', 'worker_gap'), (b'worker_replaced', 'worker_replaced'),
-    (b'api_200', 'api_200'), (b'submit_29', 'submit_29'),
+    (b'api_200', 'api_200'), (b'submit_29', 'submit_29'), (b'claim_51', 'claim_51'),
     (b'worker_gap\n', 'unknown'), (b'api_0', 'unknown'),
     (b'api_221 sensitive', 'unknown'), (b'\xff', 'unknown'), (b'private', 'unknown')
 ])
@@ -123,6 +123,66 @@ def test_schedule(monkeypatch, mode):
             assert len(sent) == int(mode == 'lost')
 
 
+def claims_report(n, t, busy):
+    m = metrics(n, t, busy)
+    recovered = 7 * min(m['total'], 4)
+    return dict(m, claims=7*m['total'], cuts=recovered+7, recovered=recovered, resume_ms=440)
+
+
+@pytest.mark.parametrize('key, value', [
+    ('claims', 76), ('cuts', 34), ('recovered', 27), ('resume_ms', 0),
+    ('resume_ms', 30001), ('resume_ms', 439), ('cuts', None), ('backlog', 1)
+])
+def test_claim_accounting(key, value):
+    report = claims_report(3, 310, False)
+    prev = claims_report(2, 8, True)
+    S['validate'](report, 3, prev, claims=True)
+    with pytest.raises(Stop):
+        S['validate'](report, 3)
+    if value is None:
+        del report[key]
+    else:
+        report[key] = value
+    with pytest.raises(Stop):
+        S['validate'](report, 3, prev, claims=True)
+
+
+@pytest.mark.parametrize('late_change', [False, True])
+def test_claim_trial_waits_for_actual_drain_and_checks_again(monkeypatch, late_change):
+    clock = Mock(now=0)
+    clock.monotonic.side_effect = lambda: clock.now
+    clock.sleep.side_effect = lambda seconds: setattr(clock, 'now', clock.now + seconds)
+    monkeypatch.setitem(S['exercise'].__globals__, 'time', clock)
+    posted, anonymous, drained = [], [], []
+
+    def call(method, path, authenticated):
+        if path == '/soak/ready':
+            if not authenticated:
+                anonymous.append(clock.now)
+                return 403, b''
+            return 200, b'{"ready":true}'
+        n = int(path.split('/')[-1])
+        assert authenticated
+        if method == 'POST':
+            posted.append(n)
+            return 200, json.dumps(dict(wave=n, total=sum(S['SIZES'][:n+1])))
+        report = claims_report(n, clock.now, clock.now < 300)
+        if not report['aggregate_pending']:
+            drained.append(clock.now)
+            if late_change and len(drained) > 1:
+                report['resume_ms'] += 1
+        return 200, json.dumps(report)
+
+    if late_change:
+        with pytest.raises(Stop, match='late claim change'):
+            S['exercise'](call, cloud=True, claims=True)
+    else:
+        final = S['exercise'](call, cloud=True, claims=True)
+        assert anonymous == [0, 312] and final['claims'] == 77
+        assert final['aggregate_covered'] == 44
+    assert posted == [0, 1, 2, 3] and drained == [300, 312]
+
+
 def test_service_boundaries():
     trial = object.__new__(S['Soak'])
     trial.stamp = 't1234567890-2'
@@ -190,7 +250,9 @@ def test_retains_identity_and_deadline_without_replaying_unknown_work(worker, mo
 @pytest.mark.parametrize("error", ["disconnect","shutdown","reported","timeout","invalid"])
 def test_handle_transport_errors_only_while_polling(worker, kind, error):
     pg = worker['psycopg']
-    transport = object.__new__(worker['Transport'])
+    connection = Mock(autocommit=True)
+    connection.info.server_version = 170012
+    transport = worker['Transport'](connection)
     transport.adapter = Mock()
     query = transport.adapter.query
     query.side_effect = {"disconnect":pg.OperationalError, "shutdown":pg.errors.AdminShutdown,

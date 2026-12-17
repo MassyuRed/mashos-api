@@ -56,7 +56,8 @@ def check_unclaimed(db):
 
 class Transport:
     """Keep per-claim checks separate from the cross-process SQL audit."""
-    def __init__(self, db):
+    def __init__(self, db, claims=None):
+        self.claims = claims
         self.db = db
         self.adapter = Db(db)
         self.initial = self.effect = None
@@ -68,6 +69,8 @@ class Transport:
         args = [json.dumps(payload[k]) if isinstance(payload[k], (dict, list)) else payload[k] for k in fields]
         slots = ",".join("$" + str(i + 1) for i in range(len(fields)))
         taking = name in ("emlis_initial_take", "emlis_effect_take")
+        if taking and self.claims is not None:
+            return self.claims.take(self.db, name)
         try:
             result = self.adapter.query(f"select public.{name}({slots}) as value", args, "service_role")
         except psycopg.OperationalError as exc:
@@ -161,7 +164,7 @@ def session_alive(db):
     return True
 
 
-async def poll_session(connect, stamp, local, deadline, process_id, reason):
+async def poll_session(connect, stamp, local, deadline, process_id, reason, claims=None):
     """Only rotate at the boundary between polls. Never retry an uncertain claim."""
     with connect(CONTROL) as db, pytest.MonkeyPatch.context() as hooks:
         assert db.info.dbname == CONTROL and db.autocommit and db.info.server_version // 10000 == 17
@@ -199,7 +202,7 @@ async def poll_session(connect, stamp, local, deadline, process_id, reason):
                               (uid,)).fetchall() == [("free",)]
             return {"subscription_tier": "free", "items": []}
 
-        adapter = Transport(db)
+        adapter = Transport(db, claims)
         hooks.setattr(maps, "read_maps", current)
         hooks.setattr(supabase_client, "sb_post_rpc", adapter.aggregate_rpc)
         hooks.setattr(emlis_thread_store, "sb_post_rpc", adapter.thread_rpc)
@@ -229,15 +232,19 @@ async def poll_session(connect, stamp, local, deadline, process_id, reason):
         raise TimeoutError("worker trial expired")
 
 
-async def run(connect, stamp, local):
+async def run(connect, stamp, local, *, claims=False):
     """Keep one worker identity, deadline and heartbeat across connection changes."""
     assert __debug__ and type(local) is bool
     deadline = time.monotonic() + 75 * 60
     process_id = str(uuid4())
+    if claims:
+        from claim_session import ClaimPoll
+        receipts = ClaimPoll(connect, process_id)
     drops = 0
     reason = None
     while time.monotonic() < deadline:
-        reason = await poll_session(connect, stamp, local, deadline, process_id, reason)
+        args = (connect, stamp, local, deadline, process_id, reason)
+        reason = await poll_session(*args, receipts) if claims else await poll_session(*args)
         assert reason in ('rotate', 'disconnected')
         if reason == 'disconnected':
             drops += 1
