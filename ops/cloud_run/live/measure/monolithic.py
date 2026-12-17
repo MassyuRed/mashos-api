@@ -10,7 +10,7 @@ import subprocess
 import tarfile
 import tempfile
 import time
-from urllib.parse import parse_qsl, unquote, urlencode, urlsplit
+from urllib.parse import parse_qsl, unquote, urlencode, urljoin, urlsplit
 
 
 HOST = "asia-northeast1-docker.pkg.dev"
@@ -86,15 +86,26 @@ def _token(token, repo):
 
 def _upload_path(location, prefix, digest):
     # Keep the server's opaque query string byte-for-byte. Never follow a redirect.
-    _require(location and re.fullmatch(r"[!-~]+", location) and "#" not in location, "location")
-    parts = urlsplit(location)
-    _require((parts.scheme == "https" and parts.netloc == HOST) or
-             (not parts.scheme and not parts.netloc and location.startswith(prefix)), "location")
-    path = unquote(parts.path)
-    _require(parts.path.startswith(prefix) and "\\" not in path and ".." not in path.split("/")
-             and not any(key.lower() == "digest" for key, _ in parse_qsl(parts.query, keep_blank_values=True)),
-             "location")
-    return parts.path + "?" + (parts.query + "&" if parts.query else "") + urlencode({"digest": digest})
+    _require(location and re.fullmatch(r"[!-~]{1,16384}", location) and "#" not in location
+             and not location.startswith("//") and "\\" not in location, "location")
+    original = urlsplit(location)
+    _require(not original.scheme or original.scheme=="https" and original.netloc, "location")
+    # A session URL is not necessarily under /v2/.../blobs/uploads/. In
+    # particular GAR can return an opaque /artifacts-uploads/ session.
+    for part in (original.path, unquote(original.path), unquote(unquote(original.path))):
+        _require(not {".",".."}.intersection(part.split("/")) and "\\" not in part
+                 and not re.search(r"[\x00-\x1f\x7f]",part), "location")
+    parts = urlsplit(urljoin("https://"+HOST+prefix,location))
+    _require(parts.scheme=="https" and parts.netloc in (HOST,HOST+":443"),"location")
+    path = parts.path
+    _require(path.startswith(prefix) or path==prefix.rstrip("/") or path.startswith("/artifacts-uploads/")
+             or path=="/artifacts-uploads" and parts.query,"location")
+    values = [value for key,value in parse_qsl(parts.query,keep_blank_values=True)
+              if key.lower()=="digest"]
+    _require(not values or values==[digest],"location")
+    if values:
+        return path+"?"+parts.query
+    return path+"?"+(parts.query+"&" if parts.query else "")+urlencode({"digest":digest})
 
 
 def _blob(root, auth, stream, media):
@@ -106,7 +117,7 @@ def _blob(root, auth, stream, media):
         status, found, _, _ = _http("HEAD", root + "/blobs/" + digest, auth, "probe", (200, 404))
         if status == 404:
             return False
-        _require(found == digest, "blob-conflict")
+        _require(found in (None,digest), "blob-conflict")
         return True
 
     def send():

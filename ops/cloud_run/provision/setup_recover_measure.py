@@ -20,9 +20,9 @@ FILES = {
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/from_render.py": "3b73b98a2ec07b1eef199313958cf390920d68344be1042f85dbbc78e43db683",
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",
-    "provision/measure_tokyo.py": "aed902a9ced53167e056f58b3d2f4dde247d80825e45b8a71f2ab9160b2c1e1b",
+    "provision/measure_tokyo.py": "bdd870320e7cc1b18bea79a70b13a5bd5842d3f58d6c84a59ea1cd99f0f0930b",
     "provision/private_images.json": "c0068ba43876d0f02298a512fa3a3215c3a3305f7287df7f4f984a2db4ed33bb",
-    "live/measure/images.py": "7937e78ad97230b3de85f506836644a171303c7b53cff6c94f204b8d08a552ee",
+    "live/measure/images.py": "08091764c7c0245e15457e617f088cba13b8db380802d492f5a52c53b06dc028",
     "provision/recover_measure.py": "4e3df0c6cdd53a2d5be9222fd90b725f32271b1d29fede95a2a39b13e8cfcc99",
     "provision/measure_login.py": "2b3959b218d4190679fd7b1c21e82d947e5cbfe41c11c0c0f397b008341bb9bf",
     "provision/finish_upload.py": "8cb5a8287fdfd153cc858e10120cc7ad8077cab2a47970c8df51ef41f64c5750"

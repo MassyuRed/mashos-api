@@ -96,7 +96,7 @@ class Serial(unittest.TestCase):
                 return Response(307, Location="https://example.invalid/" + TOKEN)
             return Response(200, json.dumps({"token":BEARER}).encode())
         self.assertEqual(headers["Authorization"], "Bearer " + BEARER)
-        self.assertTrue(path.startswith(ROOT + "/"))
+        self.assertTrue(path.startswith(ROOT + "/") or method=="PUT" and path.startswith("/artifacts-uploads/"))
         if path == ROOT + "/manifests/once":
             if method == "GET":
                 if self.manifest is None:
@@ -152,8 +152,26 @@ class Serial(unittest.TestCase):
                 self.assertEqual(self.publish(), digest(self.manifest))
                 self.assertEqual(sum(method == "PUT" for method, _ in self.calls), 4)
 
+    def test_gar_upload_sessions(self):
+        for path in ("/artifacts-uploads/opaque", "/artifacts-uploads/v2/namespace/key/abc",
+                     "https://"+m["HOST"]+":443/artifacts-uploads/session",
+                     "https://"+m["HOST"]+"/artifacts-uploads/session","session","?"):
+            with self.subTest(path=path):
+                self.blobs,self.manifest={},None
+                self.location=path.rstrip("?")+"?_state=a%2Fb%3D"
+                self.assertEqual(self.publish(),digest(self.manifest))
+                self.assertEqual(len(self.blobs),3)
+
+    def test_existing_digest(self):
+        url="/artifacts-uploads/id?opaque=xxx&digest=sha256%3A123"
+        self.assertEqual(m["_upload_path"](url,ROOT+"/blobs/uploads/","sha256:123"),url)
+
     def test_location_scope(self):
         for location in ("https://example.invalid/upload", "//example.invalid/upload",
+                         "https://other.invalid/artifacts-uploads/test",
+                         "/artifacts-uploads/%252e%252e/v2/foreign","/artifacts-uploads/../v2/foreign",
+                         "/artifacts-downloads/path","/v2/token","/artifacts-uploads/x%0a",
+                         "https://"+m["HOST"]+":123/artifacts-uploads/path",
                          "http://" + m["HOST"] + self.location,
                          "https://" + m["HOST"] + "@example.invalid" + self.location,
                          ROOT + "/blobs/uploads/%2e%2e/foreign",

@@ -74,7 +74,8 @@ class Trial(unittest.TestCase):
         return {"done":True}
 
     def invoke(self, registered_only=False):
-        def make(*_, before_upload):
+        def make(*_, before_upload,serial_first):
+            self.assertEqual(serial_first,registered_only)
             self.events.append("build")
             before_upload()
             return IMAGE

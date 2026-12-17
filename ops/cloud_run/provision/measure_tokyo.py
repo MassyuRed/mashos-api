@@ -236,7 +236,7 @@ def perform(config, q, stamp, *, registered_only=False):
 
         stage = "image"
         try:
-            image = I["build"](project, stamp, I["API_DIGEST"], before_upload=before_upload)
+            image = I["build"](project, stamp, I["API_DIGEST"], before_upload=before_upload,serial_first=registered_only)
             require(upload_started and refs == NAMES, "pre-upload")
             stage = "pre-run"
             remaining = ready_at - time.monotonic()

@@ -134,7 +134,7 @@ def _serial(project,image):
     return module["publish"](project,image,token)
 
 
-def _upload(project, image, base, context):
+def _upload(project, image, base, context, *, serial_first=False):
     # Never replace the operator's Docker config. Pass a short-lived token
     # through an anonymous subprocess pipe, then a private memory-backed file.
     tag = image + ":once"
@@ -154,6 +154,19 @@ def _upload(project, image, base, context):
         # The build was validated before creating this temporary registry.
         # Use one platform, without a manifest list of missing attestations.
         time.sleep(6)
+        attempted = ""
+        if serial_first:
+            print("東京へ順に送信しています。",flush=True)
+            try:
+                digest = _serial(project,image)
+            except RuntimeError as exc:
+                attempted = str(exc).removeprefix("measure-")
+                if attempted.endswith(("-conflict","-digest")):
+                    raise
+                if not re.fullmatch(r"[a-z-]{1,36}",attempted):
+                    attempted = "serial"
+            else:
+                return _confirm(project,image,digest)
         try:
             out = _run("push",["docker","push",tag],config,600)
         except RuntimeError as failure:
@@ -163,7 +176,9 @@ def _upload(project, image, base, context):
             if match:
                 return _confirm(project,image,match[1])
             primary = "push-report"
-        if primary in ("push-transport","push-timeout","push-service"):
+        if attempted:
+            primary=attempted
+        elif primary in ("push-transport","push-timeout","push-service"):
             print("通信を再確認し、足りない部分だけを順に送信します。",flush=True)
             try:
                 digest = _serial(project,image)
@@ -199,7 +214,7 @@ def _self_test(tag,config):
         raise RuntimeError("measure-self-test-report")
 
 
-def build(project, stamp, digest, *, before_upload):
+def build(project, stamp, digest, *, before_upload, serial_first=False):
     """The caller owns cleanup(project, stamp) in a finally block."""
     name = _repo(project, stamp)
     if digest != API_DIGEST:
@@ -236,8 +251,15 @@ def build(project, stamp, digest, *, before_upload):
                       "--description=" + MARK, "--labels=emlis-measure=" + stamp)
             if not _owned(project, stamp):
                 raise RuntimeError("measure-repository-missing")
-            ref = _upload(project,image,base,context)
-            _run("pull", ["docker","pull",ref],config,600)
+            ref = _upload(project,image,base,context,serial_first=serial_first)
+            for delay in (0,4,12):
+                time.sleep(delay)
+                try:
+                    _run("pull", ["docker","pull",ref],config,600)
+                    break
+                except RuntimeError as exc:
+                    if delay==12 or str(exc) not in {"measure-pull-transport","measure-pull-service"}:
+                        raise
             try:
                 _self_test(ref,config)
             finally:

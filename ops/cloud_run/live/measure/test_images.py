@@ -157,6 +157,20 @@ class ImageTests(unittest.TestCase):
         self.assertFalse(any("create" in cmd or "push" in cmd or "delete" in cmd for cmd in self.commands))
         self.assertFalse(self.config.exists())
 
+    def test_direct_is_first_for_registered(self):
+        with patch.object(images,"_serial",return_value=PIN.split("@")[1]) as direct:
+            ref=images.build(PROJECT,STAMP,images.API_DIGEST,before_upload=lambda:None,serial_first=True)
+        self.assertEqual(ref,PIN)
+        direct.assert_called_once_with(PROJECT,IMAGE)
+        self.assertFalse(any(cmd[1] in {"push","buildx"} for cmd in self.commands))
+        self.assertTrue(any(cmd[1]=="pull" and cmd[2]==PIN for cmd in self.commands))
+
+    def test_serial_conflict_does_not_overwrite(self):
+        with patch.object(images,"_serial",side_effect=RuntimeError("measure-direct-tag-conflict")):
+            with self.assertRaisesRegex(RuntimeError,"tag-conflict"):
+                images.build(PROJECT,STAMP,images.API_DIGEST,before_upload=lambda:None,serial_first=True)
+        self.assertFalse(any(cmd[1] in {"push","buildx"} for cmd in self.commands))
+
     def test_transport_serial(self):
         self.transport=True
         with patch.object(images,"_serial",return_value=PIN.split("@")[1]) as serial:

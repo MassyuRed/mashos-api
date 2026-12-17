@@ -54,6 +54,7 @@ jobs:
         run: |
           set -euo pipefail
           python3 -IB -m unittest discover -s ops/cloud_run/live/measure -p test_images.py
+          python3 -IB -m unittest discover -s ops/cloud_run/live/measure -p test_monolithic.py
           mkdir "$RUNNER_TEMP/trial"
           cp ops/cloud_run/live/measure/{Dockerfile,trial.py,database.py,entry.py} "$RUNNER_TEMP/trial/"
           python3 -IB - "$RUNNER_TEMP/trial/schema.json" <<'PY'
@@ -127,11 +128,27 @@ jobs:
           image=host+"/"+project+"/emlis-measure-m"+"a"*14+"/trial"
           tag=image+":once"
           subprocess.run(["docker","tag","emlis-measure-local:trial",tag],check=True)
-          with patch.dict(serial.__globals__,HOST=host,
+          # Exercise a registry which returns opaque upload paths, with the real
+          # request bytes stored in the loopback registry. No outside traffic.
+          original_http = serial.__globals__["_http"]
+          opaque = "/artifacts-uploads/"
+          def simulate_gar(method,path,auth,stage,*args,**kwargs):
+              if stage=="blob":
+                  assert path.startswith(opaque)
+                  path=path[len(opaque):]
+              status,found,where,data=original_http(method,path,auth,stage,*args,**kwargs)
+              if stage=="start":
+                  assert where.startswith("/v2/")
+                  where=opaque+where
+              return status,found,where,data
+          with patch.dict(serial.__globals__,HOST=host,_http=simulate_gar,
                           _connection=lambda:http.client.HTTPConnection("127.0.0.1",5050,timeout=120),
                           _token=lambda token,repo:"fixture"):
-              digest=serial(project,image,"a"*32)
-              assert digest==remote(project,tag)
+              with patch.dict(m["_upload"].__globals__, HOST=host,_run=run,_remote=remote,
+                              _serial=lambda p,i:serial(p,i,"a"*32)),patch("time.sleep"):
+                  direct=m["_upload"](project,image,base,context,serial_first=True)
+              digest=remote(project,tag)
+              assert direct==image+"@"+digest
               assert serial(project,image,"a"*32)==digest
           ref=image+"@"+digest
           m["_run"]("pull",["docker","pull",ref])
