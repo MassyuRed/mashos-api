@@ -44,3 +44,16 @@ def test_uncertain(old):
     admin.execute("update emlis_delivery.schedule set finished_at=now()")
     again=snapshot(admin)
     assert again == {**result,"slots_unconfirmed":0}
+
+
+def test_uncertain_native_unbounded_by_failure_window(old):
+    admin, worker, client, uid = old
+    admin.execute(sql("stage"))
+    admin.execute("""insert into public.astor_jobs(job_key,job_type,user_id,status,last_error,updated_at)
+                  values('one','send_fcm_push_v1',%s,'failed','native_dispatch_unconfirmed',now()-interval '2 days'),
+                        ('two','send_fcm_push_v1',%s,'running','native_dispatch_unconfirmed',now()),
+                        ('other','send_fcm_push_v1',%s,'failed','other',now())""", [uid]*3)
+    result = snapshot(admin)
+    assert result["native_unconfirmed"] == 2 and result["failed_24h"] == 1
+    admin.execute("update public.astor_jobs set last_error=null, status='done' where job_key='two'")
+    assert snapshot(admin)["native_unconfirmed"] == 1

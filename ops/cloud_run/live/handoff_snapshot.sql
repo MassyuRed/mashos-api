@@ -9,6 +9,7 @@ with routines as (
            count(*) filter (where status='queued' and run_after<=statement_timestamp()) as due,
            count(*) filter (where status='queued' and run_after>statement_timestamp()) as deferred,
            count(*) filter (where status='failed' and updated_at>=statement_timestamp()-interval '24 hours') as failed_24h,
+           count(*) filter (where last_error='native_dispatch_unconfirmed') as native_unconfirmed,
            count(*) filter (where status is null or status not in ('running','queued','done','failed','cancelled','canceled')
                            or (status='queued' and run_after is null)) as review_status
       from public.astor_jobs

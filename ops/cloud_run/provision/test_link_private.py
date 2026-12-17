@@ -17,6 +17,7 @@ F = runpy.run_path(str(HERE / "test_import_secrets.py"))
 P, NUM, IMAGES = T["CONFIG"]["project"], T["CONFIG"]["number"], T["IMAGES"]
 HASH = hashlib.sha256((NUM + ":" + P).encode()).hexdigest()
 MEASURED = ["EMLIS_NATURAL_REPLY_" + suffix for suffix in ("ENDPOINT", "MODEL", "API_KEY")]
+PILOT = ["00000000-0000-4000-8000-00000000000" + str(i) for i in range(1, 4)]
 
 
 class Link(unittest.TestCase):
@@ -33,9 +34,16 @@ class Link(unittest.TestCase):
                             EMLIS_STRIPE_SECRET_KEY="rk_live_fictional", EMLIS_STRIPE_WEBHOOK_SECRET="whsec_fake",
                             EMLIS_STRIPE_PORTAL_CONFIGURATION_ID="bpc_fake", EMLIS_STRIPE_PLUS_PRICE_ID="price_a",
                             EMLIS_STRIPE_PREMIUM_PRICE_ID="price_b", EMLIS_STRIPE_WEB_ORIGIN="https://example.invalid",
-                            MYMODEL_CORS_ORIGINS="https://example.invalid,https://web.invalid")
+                            MYMODEL_CORS_ORIGINS="https://example.invalid",
+                            COCOLON_IAP_PUBLIC_API_BASE_URL="https://api.emlis.app",
+                            COCOLON_IAP_GOOGLE_PUBSUB_AUDIENCE="https://api.emlis.app/subscription/webhooks/google")
         self.settings = F["sample"]()
         self.settings["api"].update(self.billing)
+        for role in ("api", "worker", "push"):
+            self.settings[role]["FCM_PUSH_ENABLED"] = "true"
+            if role != "push":
+                self.settings[role].update(EMLIS_WEB_PUSH_ENABLED="true",
+                    EMLIS_WEB_PUSH_ALLOWED_USER_IDS=",".join(PILOT[:2]))
         self.billing = self.settings["api"]
         self.manager = F["Manager"]()
         self.enterContext(patch.dict(F["Manager"].__call__.__globals__, NUMBER=NUM))
@@ -55,8 +63,11 @@ class Link(unittest.TestCase):
             self.times += 1
             Path(args.out).write_text(json.dumps(T["CONFIG"]))
             Path(args.out).chmod(0o600)
-        self.enterContext(patch.dict(L["BRIDGE"], render=lambda: None,
-                         collect=lambda *_: json.dumps(self.settings).encode(), transfer=transfer))
+        def collect(_, overrides):
+            data = deepcopy(self.settings)
+            data["api"].update(overrides)
+            return json.dumps(data).encode()
+        self.enterContext(patch.dict(L["BRIDGE"], render=lambda: None, collect=collect, transfer=transfer))
         self.answer = self.enterContext(patch("builtins.input",return_value="yes"))
         self.out = self.enterContext(contextlib.redirect_stdout(io.StringIO()))
 
@@ -91,6 +102,81 @@ class Link(unittest.TestCase):
                 self.check_no_changes()
                 self.assertNotIn("changed-worker", self.out.getvalue())
 
+    def test_measured_bytes_are_not_enough_if_version_identity_is_wrong(self):
+        self.seed([("worker", MEASURED[0])])
+        row, = self.manager.rows.values()
+        row["stored"]["name"] = row["meta"]["name"] + "/versions/2"
+        with self.assertRaisesRegex(SystemExit, "unexpected-version"):
+            self.apply()
+        self.check_no_changes()
+
+    def test_absent_version_identity_blocks_all_writes(self):
+        self.seed([("worker", MEASURED[0])])
+        row, = self.manager.rows.values()
+        del row["stored"]["name"]
+        with self.assertRaisesRegex(SystemExit, "unexpected-version"):
+            self.apply()
+        self.check_no_changes()
+
+    def test_api_route_drift_despite_unchanged_measured_worker(self):
+        self.seed([("worker", key) for key in MEASURED])
+        for key in (*MEASURED[:2], "COCOLON_ANALYSIS_MODEL_SOURCE",
+                    "COCOLON_ANALYSIS_MODEL", "COCOLON_ANALYSIS_MODEL_ENDPOINT"):
+            with self.subTest(key=key), patch.dict(self.billing, {key: "changed-api"}):
+                with self.assertRaisesRegex(SystemExit, "model-route"):
+                    self.apply()
+                self.check_no_changes()
+
+    def test_per_role_credentials_and_reordered_pilot_remain_distinct(self):
+        self.seed([("worker", key) for key in MEASURED])
+        self.billing.update(EMLIS_NATURAL_REPLY_API_KEY="api-only-key",
+                            COCOLON_ANALYSIS_MODEL_API_KEY="api-analysis-key",
+                            EMLIS_WEB_PUSH_ALLOWED_USER_IDS=PILOT[1] + ", " + PILOT[0])
+        self.settings["push"]["FCM_SERVICE_ACCOUNT_FILE"] = dict(
+            F["ACCOUNT"], client_email="other@example.iam.gserviceaccount.com")
+        self.apply()
+        self.assertEqual(self.times, 1)
+        self.assertNotIn("api-only-key", self.out.getvalue())
+
+    def test_different_delivery_destination_or_pilot_stops_all_writes(self):
+        for role in ("worker", "push", "api"):
+            account = dict(F["ACCOUNT"], project_id="unrelated")
+            with self.subTest(role=role), patch.dict(self.settings[role], FCM_SERVICE_ACCOUNT_FILE=account):
+                with self.assertRaisesRegex(SystemExit, "fcm-project"):
+                    self.apply()
+                self.check_no_changes()
+        for key, value in (("EMLIS_WEB_PUSH_ENABLED", "false"),
+                           ("EMLIS_WEB_PUSH_VAPID_PRIVATE_KEY", "different"),
+                           ("EMLIS_WEB_PUSH_ALLOWED_USER_IDS", ",".join(PILOT)),
+                           ("EMLIS_WEB_PUSH_ALLOWED_USER_IDS", "invalid-user")):
+            with self.subTest(key=key), patch.dict(self.settings["worker"], {key: value}):
+                with self.assertRaisesRegex(SystemExit, "web-push-") as caught:
+                    self.apply()
+                self.check_no_changes()
+                self.assertNotIn(value, str(caught.exception) + self.out.getvalue())
+
+    def test_preserved_audience_and_source_urls_cannot_retain_render(self):
+        for role, key, url in (
+                ("api", L["BRIDGE"]["AUDIENCE"], "https://old.onrender%2Ecom/notify"),
+                ("worker", "EMLIS_WEB_PUSH_VAPID_SUBJECT", "https://old.onrender。com"),
+                ("api", "COCOLON_ANALYSIS_MODEL_ENDPOINT", "https://old.OnRender.Com"),
+                ("api", "EMLIS_STRIPE_WEB_ORIGIN", "https://old.onrender.com"),
+                ("daily", "SUPABASE_URL", "https://old.onrender.com")):
+            with self.subTest(key=key), patch.dict(self.settings[role], {key: url}):
+                with self.assertRaises(SystemExit) as caught:
+                    L["run"](IMAGES, HASH, "https://example.invalid", "keep", "https://api.emlis.app")
+                self.check_no_changes()
+                self.assertNotIn(url, str(caught.exception) + self.out.getvalue())
+
+    def test_mismatched_override_stops_before_any_secret_read(self):
+        for key in ("API", "CORS", "AUDIENCE"):
+            with self.subTest(key=key), patch.dict(self.billing, {L["BRIDGE"][key]: "https://stale.invalid"}):
+                with patch.dict(L["BRIDGE"], collect=lambda *_: json.dumps(self.settings).encode()):
+                    with self.assertRaisesRegex(SystemExit, "destination-mismatch"):
+                        self.apply()
+                self.assertFalse(self.reads)
+                self.check_no_changes()
+
     def test_all_normalized_existing_secrets_rechecked_before_transfer(self):
         keys = [(role, key) for role, names in F["m"]["ALLOWED"].items() for key in names]
         self.seed(keys)
@@ -111,7 +197,7 @@ class Link(unittest.TestCase):
                         {"versions": []}, {"versions": row["versions"] * 2},
                         {"versions": [dict(row["versions"][0], state="DISABLED")]},
                         {"versions": [dict(row["versions"][0], name="unrelated")]},
-                        {"stored": {"payload": {"data": "Y2hhbmdlZA=="}}}):
+                        {"stored": dict(row["stored"], payload={"data": "Y2hhbmdlZA=="})}):
             with self.subTest(section=next(iter(changes))), patch.dict(row, deepcopy(changes)):
                 with self.assertRaises(SystemExit):
                     self.apply()

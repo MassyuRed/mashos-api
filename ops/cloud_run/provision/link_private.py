@@ -1,12 +1,16 @@
 """One-time transition from the empty private install. No outside access by default."""
 import argparse
 from hashlib import sha256
+import hmac
 import json
 from pathlib import Path
 import resource
 import runpy
 import sys
 import os
+from unicodedata import normalize
+from urllib.parse import unquote
+from uuid import UUID
 
 HERE = Path(__file__).resolve().parent
 FIRST = runpy.run_path(str(HERE / "first.py"))
@@ -45,6 +49,59 @@ def verify_billing(settings):
             "stripe-return-origin")
 
 
+def verify_shared(settings):
+    """Compare the destinations of shared work, without copying one role's credentials."""
+    api, worker = settings["api"], settings["worker"]
+    # The worker handles the initial reply. Analysis history is bound to the
+    # selector, endpoint and model across processes, not to the transport key.
+    for key in ("EMLIS_NATURAL_REPLY_ENDPOINT", "EMLIS_NATURAL_REPLY_MODEL",
+                "COCOLON_ANALYSIS_MODEL_ENDPOINT", "COCOLON_ANALYSIS_MODEL"):
+        require(api[key] == worker[key], "model-route")
+    require(api["COCOLON_ANALYSIS_MODEL_SOURCE"].strip()
+            == worker["COCOLON_ANALYSIS_MODEL_SOURCE"].strip(), "model-route")
+
+    # Each FCM sender builds the destination URL with the project's ID from
+    # its own file. Different service accounts can target the same project.
+    projects = set()
+    for role in ("api", "worker", "push"):
+        cfg = settings[role]
+        if cfg["FCM_PUSH_ENABLED"].strip().lower() in {"1", "true", "yes", "y", "on"}:
+            project = json.loads(cfg["FCM_SERVICE_ACCOUNT_FILE"])["project_id"]
+            require(isinstance(project, str) and project.strip(), "fcm-project")
+            projects.add(project)
+    require(len(projects) <= 1, "fcm-project")
+
+    # Registration and delivery must use the same VAPID identity and pilot.
+    enabled = [cfg["EMLIS_WEB_PUSH_ENABLED"] == "true" for cfg in (api, worker)]
+    require(enabled[0] == enabled[1], "web-push-mode")
+    if enabled[0]:
+        key = "EMLIS_WEB_PUSH_VAPID_PRIVATE_KEY"
+        require(hmac.compare_digest(api[key].encode(), worker[key].encode()), "web-push-key")
+
+        def pilot(cfg):
+            ids = {v.strip() for v in cfg["EMLIS_WEB_PUSH_ALLOWED_USER_IDS"].split(",")}
+            try:
+                require(all(UUID(v).int and str(UUID(v)) == v for v in ids), "web-push-pilot")
+            except ValueError:
+                raise SystemExit("Emlis-STOP web-push-pilot") from None
+            return ids
+
+        require(pilot(api) == pilot(worker), "web-push-pilot")
+
+
+def verify_destinations(settings, overrides):
+    require(all(settings["api"][key] == value for key, value in overrides.items()),
+            "destination-mismatch")
+    # Plain legacy names and noncanonical origins were rejected by the
+    # importer. Also catch URL/IDNA encodings in the less constrained fields.
+    for role in ("api", "worker"):
+        for key in ("EMLIS_NATURAL_REPLY_ENDPOINT", "COCOLON_ANALYSIS_MODEL_ENDPOINT",
+                    "EMLIS_WEB_PUSH_VAPID_SUBJECT", BRIDGE["AUDIENCE"]):
+            value = normalize("NFKC", unquote(settings[role].get(key, ""))).casefold()
+            value = value.replace("。", ".").replace("\t", "").replace("\r", "").replace("\n", "")
+            require("onrender.com" not in value, "legacy-destination")
+
+
 def preflight_secrets(project, number, settings):
     """Compare every existing secret before allowing the first new write."""
     config = BRIDGE["CONFIG"]
@@ -64,6 +121,9 @@ def preflight_secrets(project, number, settings):
             raise Absent
         if ":getIamPolicy" in path:
             require(result.get("bindings"), "unexpected-access")
+        if path.endswith(":access"):
+            expected = "projects/" + number + "/secrets" + path.removesuffix(":access")
+            require(result.get("name") == expected, "unexpected-version")
         return result
 
     # Check the three worker settings used in Tokyo first, then all remaining
@@ -130,8 +190,10 @@ def run(images, allowed, origins, audience, api, *, owner_login=False):
         else:
             payload = BRIDGE["collect"](BRIDGE["render"](), overrides)
         settings = BRIDGE["CONFIG"]["normalize"](payload)
+        verify_destinations(settings, overrides)
         verify_billing(settings)
         preflight_secrets(project, number, settings)
+        verify_shared(settings)
         del settings
         BRIDGE["transfer"](args, payload)
         del payload

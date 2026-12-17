@@ -61,7 +61,7 @@ class Manager:
             return row["policy"]
         if ":addVersion" in path:
             row["versions"].append({"state": "ENABLED", "name": row["meta"]["name"] + "/versions/1"})
-            row["stored"] = body
+            row["stored"] = dict(body, name=row["versions"][0]["name"])
             return row["versions"][0]
         if ":access" in path:
             return row["stored"]
@@ -164,7 +164,10 @@ class ImportTest(unittest.TestCase):
                 self.assertNotEqual(worker_ref["secret"], api_ref["secret"])
                 self.assertEqual(worker_ref["version"], "1")
                 worker = manager.rows[worker_ref["secret"]]
-                self.assertEqual(worker["stored"], manager.rows[api_ref["secret"]]["stored"])
+                api = manager.rows[api_ref["secret"]]
+                self.assertEqual(worker["stored"]["payload"], api["stored"]["payload"])
+                for row in (api, worker):
+                    self.assertEqual(row["stored"]["name"], row["meta"]["name"] + "/versions/1")
                 self.assertEqual(worker["policy"]["bindings"][0]["members"], [
                     f"serviceAccount:emlis-worker@{PROJECT}.iam.gserviceaccount.com"])
             self.assertNotIn(SENTINEL, output.getvalue() + outfile.read_text())
