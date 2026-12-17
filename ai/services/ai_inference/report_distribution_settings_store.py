@@ -214,19 +214,39 @@ class ReportDistributionSettingsStore:
         ids = [str(x or "").strip() for x in (user_ids or []) if str(x or "").strip()]
         if not ids:
             return {}
-        rows = await self._select_rows(
-            params={
-                "select": "*",
-                "user_id": _in_filter(ids),
-                "limit": str(len(ids)),
-            },
-        )
+        ensure_supabase_config()
         out: Dict[str, Dict[str, Any]] = {}
-        for row in rows:
-            uid = str((row or {}).get("user_id") or "").strip()
-            if not uid:
-                continue
-            out[uid] = _settings_public(row)
+        # Bound the encoded URL size. Only a complete result distinguishes
+        # an absent preference from a row omitted by a response limit.
+        for offset in range(0, len(ids), 64):
+            chunk = ids[offset:offset + 64]
+            resp = await sb_get(
+                f"/rest/v1/{REPORT_DISTRIBUTION_SETTINGS_TABLE}",
+                params={
+                    "select": "user_id,notification_enabled,delivery_time_local,timezone_name",
+                    "user_id": _in_filter(chunk),
+                    "limit": str(len(chunk)),
+                },
+                prefer="count=exact",
+                timeout=10.0,
+            )
+            if resp.status_code != 200:
+                raise ValueError("Settings query failed")
+            rows = resp.json()
+            if not isinstance(rows, list):
+                raise ValueError("Invalid settings response")
+            expected = f"0-{len(rows) - 1}/{len(rows)}" if rows else "*/0"
+            if resp.headers.get("content-range") != expected:
+                raise ValueError("Incomplete settings response")
+            for row in rows:
+                uid = row["user_id"]
+                if (uid not in chunk or uid in out
+                        or type(row.get("notification_enabled")) is not bool):
+                    raise ValueError("Invalid settings row")
+                out[uid] = _settings_public(row)
+            for uid in chunk:
+                if uid not in out:
+                    out[uid] = report_distribution_default_settings_public()
         return out
 
 

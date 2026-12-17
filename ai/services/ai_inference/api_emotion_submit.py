@@ -1211,77 +1211,30 @@ def _global_summary_activity_date_from_created_at(created_at: Optional[str]) -> 
 
 
 async def _fetch_push_tokens_for_users(user_ids: List[str]) -> Dict[str, str]:
-    """profiles から push_token を取得する（service_roleでRLSをバイパス）。
+    """The existing RPC checks both current permission and sole token ownership."""
+    from supabase_client import sb_post_rpc
 
-    - push_enabled=false のユーザーは除外する（列が無い場合は全員ON扱いで後方互換）。
-    """
-    _ensure_supabase_config()
-    ids = [uid for uid in (user_ids or []) if isinstance(uid, str) and uid.strip()]
-    if not ids:
-        return {}
-
-    # PostgREST: id=in.("uuid1","uuid2",...)
-    quoted = ",".join([f"\"{uid}\"" for uid in ids])
-
+    ids = list(dict.fromkeys(user_ids))
+    tokens: Dict[str, str] = {}
+    seen = set()
     try:
-        # まずは push_enabled も含めて取得（通知OFFを除外するため）
-        params = {
-            "select": "id,push_token,push_enabled",
-            "id": f"in.({quoted})",
-        }
-        resp = await _sb_get_shared(
-            "/rest/v1/profiles",
-            params=params,
-            timeout=5.0,
-        )
-
-        use_push_enabled = resp.status_code < 300
-        if resp.status_code >= 300:
-            # push_enabled 列が無い等でもここに来るので、後方互換で push_token のみにフォールバック
-            logger.warning(
-                "Supabase select id,push_token,push_enabled from profiles failed (fallback to push_token only): status=%s body=%s",
-                resp.status_code,
-                resp.text[:2000],
-            )
-            params = {
-                "select": "id,push_token",
-                "id": f"in.({quoted})",
-            }
-            resp = await _sb_get_shared(
-                "/rest/v1/profiles",
-                params=params,
-                timeout=5.0,
-            )
-
-        if resp.status_code >= 300:
-            # push_token 列が無い等でもここに来るので、warn に留める
-            logger.warning(
-                "Supabase select push_token from profiles failed: status=%s body=%s",
-                resp.status_code,
-                resp.text[:2000],
-            )
-            return {}
-
-        rows = resp.json()
-        out: Dict[str, str] = {}
-        if isinstance(rows, list):
+        for batch in _chunk_list(ids, 200):
+            response = await sb_post_rpc("emotion_notification_unique_tokens", {"p_recipient_ids": batch}, timeout=5.0)
+            if response.status_code != 200:
+                raise ValueError
+            rows = response.json()
+            if type(rows) is not list:
+                raise ValueError
             for row in rows:
-                if not isinstance(row, dict):
-                    continue
-                uid = row.get("id")
-                token = row.get("push_token")
-
-                if use_push_enabled:
-                    enabled = row.get("push_enabled")
-                    if enabled is False:
-                        continue
-
-                if isinstance(uid, str) and isinstance(token, str) and token.strip():
-                    out[uid] = token.strip()
-        return out
-    except Exception as exc:
-        logger.error("Failed to fetch push tokens: %s", exc)
-        return {}
+                uid, token = row["user_id"], row["token"]
+                if (uid not in batch or uid in tokens or not isinstance(token, str)
+                        or not token or token != token.strip() or token in seen):
+                    raise ValueError
+                tokens[uid] = token
+                seen.add(token)
+    except (httpx.HTTPError, RuntimeError, TimeoutError, ValueError, KeyError, TypeError):
+        raise RuntimeError("Notification recipients unavailable") from None
+    return tokens
 
 
 def _chunk_list(xs: List[str], size: int) -> List[List[str]]:

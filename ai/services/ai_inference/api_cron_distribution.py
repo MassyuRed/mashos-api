@@ -1365,6 +1365,7 @@ async def _send_report_distribution_bundle_push(
     distribution_key: str,
     bundle_rows: List[Dict[str, Any]],
     dry_run: bool,
+    attempt: Optional[str],
 ) -> Dict[str, Any]:
     payload = _build_report_distribution_push_payload(bundle_rows, distribution_key=distribution_key)
     families = list(payload.get("families") or [])
@@ -1377,8 +1378,15 @@ async def _send_report_distribution_bundle_push(
         pass
     elif uid:
         try:
+            from emlis_schedule import bundle
+
+            if not attempt:
+                raise RuntimeError("Missing schedule attempt")
+            # A failed eligibility lookup is retryable before sending. Never
+            # consume this recipient's one permit on an uncertain read.
             token_map = await _fetch_push_tokens_for_users([uid])
-            token = str((token_map or {}).get(uid) or "").strip()
+            token = token_map.get(uid)
+            await bundle(attempt, uid, distribution_key, finish=False)
             if not token:
                 send_status = "skipped_no_recipient"
             else:
@@ -1390,17 +1398,9 @@ async def _send_report_distribution_bundle_push(
                 )
                 send_status = str((send_result or {}).get("status") or "failed")
                 if send_status != "sent":
-                    raise RuntimeError(
-                        f"report_distribution push send failed: status={send_status} result={send_result}"
-                    )
-        except Exception as exc:
-            logger.warning(
-                "report_distribution_push FCM send failed. user=%s distribution_key=%s err=%s",
-                uid,
-                distribution_key,
-                exc,
-            )
-            raise
+                    raise RuntimeError("Report dispatch unconfirmed")
+        except Exception:
+            raise RuntimeError("Report dispatch unavailable") from None
     else:
         send_status = "skipped_no_user"
 
@@ -1534,13 +1534,15 @@ async def run_report_distribution_push_once(
             continue
         bundles.setdefault((uid, dist_key), []).append(row)
 
-    settings_store = ReportDistributionSettingsStore() if ReportDistributionSettingsStore is not None else None
     settings_map: Dict[str, Dict[str, Any]] = {}
     if bundles:
-        if settings_store is None:
+        if ReportDistributionSettingsStore is None:
             raise RuntimeError("Delivery preferences unavailable")
-        settings_map = await settings_store.fetch_settings_map_for_users(sorted({uid for uid, _ in bundles}))
-        if not isinstance(settings_map, dict):
+        ids = sorted({uid for uid, _ in bundles})
+        settings_map = await ReportDistributionSettingsStore().fetch_settings_map_for_users(ids)
+        if (type(settings_map) is not dict or set(settings_map) != set(ids)
+                or any(type(row) is not dict or type(row.get("notification_enabled")) is not bool
+                       for row in settings_map.values())):
             raise RuntimeError("Delivery preferences unavailable")
 
     processed = 0
@@ -1554,11 +1556,7 @@ async def run_report_distribution_push_once(
     for (uid, dist_key), bundle_rows in sorted(bundles.items(), key=lambda item: (item[0][1], item[0][0]))[: max(1, int(body.limit or 300))]:
         processed += 1
         try:
-            settings = dict((settings_map or {}).get(uid) or {
-                "notification_enabled": REPORT_DISTRIBUTION_DEFAULT_NOTIFICATION_ENABLED,
-                "delivery_time_local": REPORT_DISTRIBUTION_DEFAULT_DELIVERY_TIME,
-                "timezone_name": REPORT_DISTRIBUTION_DEFAULT_TIMEZONE,
-            })
+            settings = settings_map[uid]
             enabled_bundle_rows = [
                 row
                 for row in (bundle_rows or [])
@@ -1596,7 +1594,7 @@ async def run_report_distribution_push_once(
             ]
             candidate_created_at = max(created_values) if created_values else None
 
-            if settings_store is not None and not bool(settings.get("notification_enabled", True)):
+            if not settings["notification_enabled"]:
                 skipped += 1
                 skipped_users.append(uid)
                 if not body.dry_run:
@@ -1615,7 +1613,7 @@ async def run_report_distribution_push_once(
                     )
                 continue
 
-            if settings_store is not None and not is_bundle_due_for_settings(
+            if not is_bundle_due_for_settings(
                 candidate_created_at=candidate_created_at,
                 settings=settings,
                 now_utc=now_utc,
@@ -1624,9 +1622,8 @@ async def run_report_distribution_push_once(
                 skipped_users.append(uid)
                 continue
 
-            if attempt is not None:
-                await bundle(attempt, uid, dist_key, finish=False)
             send_res = await _send_report_distribution_bundle_push(
+                attempt=attempt,
                 user_id=uid,
                 distribution_key=dist_key,
                 bundle_rows=enabled_bundle_rows,
@@ -1655,16 +1652,11 @@ async def run_report_distribution_push_once(
             else:
                 skipped += 1
                 skipped_users.append(uid)
-        except Exception as exc:
+        except Exception:
             errors += 1
             if len(error_samples) < 10:
-                error_samples.append(f"{uid}:{dist_key}:{exc}")
-            logger.warning(
-                "report_distribution_push failed. user=%s distribution_key=%s err=%s",
-                uid,
-                dist_key,
-                exc,
-            )
+                error_samples.append("report_distribution_push_unconfirmed")
+            logger.warning("Report notification unconfirmed")
 
     if attempt is not None and errors == 0:
         await complete("push", attempt)

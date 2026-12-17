@@ -364,12 +364,12 @@ class CompletionPushDeliveryTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_current_push_preference_off_is_respected_at_send_time(self):
         import httpx
-        # Exercise the real resolver used by the worker, not a hard-coded empty
-        # token result: a registered token with push_enabled=False must not send.
+        # The RPC returns no rows for disabled or shared devices. The isolated
+        # database test exercises both predicates against its original SQL.
+        rpc = AsyncMock(return_value=httpx.Response(200, json=[]))
         with patch.object(worker, '_fetch_push_tokens_for_users', submit._fetch_push_tokens_for_users), \
-                patch.object(submit, '_ensure_supabase_config'), \
-                patch.object(submit, '_sb_get_shared', AsyncMock(return_value=httpx.Response(200,
-                    json=[dict(id=OWNER, push_token='synthetic-device-token', push_enabled=False)]))):
+                patch('supabase_client.sb_post_rpc', rpc):
             result = await worker._handle_send_fcm_push_v1(user_id=OWNER, payload=self.payload)
+        rpc.assert_awaited_once_with("emotion_notification_unique_tokens", {"p_recipient_ids": [OWNER]}, timeout=5.0)
         self.assertEqual(result['status'], 'skipped_no_token')
         self.sender.assert_not_awaited()
