@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import resource
 import runpy
+import stat
 import sys
 import os
 from unicodedata import normalize
@@ -154,6 +155,13 @@ def load(path):
     return json.loads(path.read_bytes(), object_pairs_hook=LINK["P"]["unique"])
 
 
+def private_file(path, reason):
+    require(os.path.lexists(path), reason)
+    info = path.lstat()
+    require(stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid()
+            and info.st_nlink == 1 and info.st_mode & 0o077 == 0, reason)
+
+
 def run(images, allowed, origins, audience, api, *, owner_login=False):
     require(sys.stdin.isatty(), "private-terminal")
     source, project, number = PROJECT["discover"]()
@@ -169,11 +177,27 @@ def run(images, allowed, origins, audience, api, *, owner_login=False):
     require(private.resolve() == private and private.stat().st_uid == os.getuid()
             and private.stat().st_mode & 0o077 == 0, "private-directory")
     filename = private / "refs.json"
-    if filename.exists():
-        require(not filename.is_symlink() and filename.stat().st_uid == os.getuid()
-                and filename.stat().st_mode & 0o077 == 0, "private-refs")
+    resume = os.path.lexists(filename)
+    require(audience in ("origin", "endpoint", "keep"), "google-audience")
+    args = argparse.Namespace(number=number, project=project, out=str(filename), apply=not resume,
+                              api_origin=api, cors_origins=origins, google_audience=audience)
+    overrides = BRIDGE["inputs"](args)
+    # The importer only creates version 1 or verifies byte-for-byte equality.
+    # Remember the exact approved request, including the keep/override choice,
+    # without storing or retrieving any additional secret values.
+    pin = private / "destinations.sha256"
+    binding = sha256(json.dumps([project, number, audience, overrides],
+                                sort_keys=True).encode()).hexdigest().encode("ascii")
+    pinned = os.path.lexists(pin)
+    if resume or pinned:
+        private_file(pin, "destination-binding")
+        with pin.open("rb") as stream:
+            require(hmac.compare_digest(stream.read(65), binding), "destination-mismatch")
+    if resume:
+        private_file(filename, "private-refs")
         refs = load(filename)
         require(refs["project"] == project and refs["number"] == number, "ref-target")
+        LINK["P"]["plan"](refs, images)  # Fixed role, name and version for every reference.
         query = ADMIN["connect"](refs)
         pending = LINK["attach"](query, refs, images)
         if pending:
@@ -183,9 +207,6 @@ def run(images, allowed, origins, audience, api, *, owner_login=False):
         print("Emlis-CONFIG-PRIVATE")
         return
     else:
-        args = argparse.Namespace(number=number, project=project, out=str(filename), apply=True,
-                                  api_origin=api, cors_origins=origins, google_audience=audience)
-        overrides = BRIDGE["inputs"](args)
         # A fresh installation must be wholly closed and contain no credentials.
         # Resumption above reuses only the pinned, credential-free reference map.
         ADMIN["inspect"](ADMIN["connect"](config), config, initial, set())
@@ -207,6 +228,14 @@ def run(images, allowed, origins, audience, api, *, owner_login=False):
         preflight_secrets(project, number, settings)
         verify_shared(settings)
         del settings
+        # Persist before transfer: an interruption after refs.json is written
+        # must not allow a different set of destinations to be attached.
+        if not pinned:
+            fd = os.open(pin, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(binding)
+                stream.flush()
+                os.fsync(stream.fileno())
         BRIDGE["transfer"](args, payload)
         del payload
         refs = load(filename)

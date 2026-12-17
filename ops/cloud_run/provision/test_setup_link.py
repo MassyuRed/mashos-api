@@ -1,0 +1,77 @@
+"""Verify the isolated owner bundle using local files and no credentials."""
+from contextlib import redirect_stdout
+import io
+from pathlib import Path
+import runpy
+import sys
+import unittest
+from unittest.mock import patch, Mock
+
+HERE = Path(__file__).resolve().parent
+M = runpy.run_path(str(HERE / "setup_link.py"))
+REV = "a" * 40
+BASE = "https://raw.githubusercontent.com/MassyuRed/mashos-api/" + REV + "/ops/cloud_run/"
+ARGS = [REV, "--apply", "https://api.emlis.app", "https://emlis.app", "endpoint"]
+
+
+class Wrapper(unittest.TestCase):
+    def setUp(self):
+        self.files = []
+        self.damaged = ""
+        def download(cmd, check=False):
+            self.assertTrue(check)
+            self.assertEqual(cmd[:3], ["curl", "-q", "-fsS"])
+            self.assertEqual(cmd[cmd.index("--proto") + 1], "=https")
+            self.assertTrue(cmd[-1].startswith(BASE))
+            path = cmd[-1][len(BASE):]
+            out = Path(cmd[-2])
+            self.assertNotIn(path, self.files)
+            self.files.append(path)
+            content = (HERE.parent / path).read_bytes()
+            out.write_bytes(content + (b"\n" if path == self.damaged else b""))
+            self.folder = out.parents[1]
+        self.enterContext(patch("subprocess.run", side_effect=download))
+        self.enterContext(patch("subprocess.Popen", side_effect=AssertionError))
+        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError))
+        self.output = self.enterContext(redirect_stdout(io.StringIO()))
+
+    def test_closed(self):
+        M["main"]([])
+        for argv in ([REV], ["main", "--verify"], ARGS[:-1], ARGS + ["--other"],
+                     ARGS[:-1] + ["override"], ["abc", "--apply"]):
+            self.assertRaises(SystemExit, M["main"], argv)
+        with patch.object(sys.stdin, "isatty", return_value=False):
+            self.assertRaisesRegex(SystemExit, "private-terminal", M["main"], ARGS)
+        self.assertFalse(self.files)
+
+    def test_isolated_bundle(self):
+        M["main"]([REV, "--verify"])
+        self.assertEqual(self.files, list(M["FILES"]))
+        self.assertEqual(self.output.getvalue(), "Emlis-LINK-VERIFIED\n")
+        self.assertFalse(self.folder.exists())
+
+    def test_mismatch_before_loading_or_login(self):
+        self.damaged = "provision/private_images.json"
+        with patch("runpy.run_path", side_effect=AssertionError):
+            self.assertRaisesRegex(SystemExit, "link-source", M["main"], [REV, "--verify"])
+        self.assertFalse(self.folder.exists())
+
+    def test_apply_has_no_key_entry_or_activation_mode(self):
+        callback = Mock()
+        def prepare(root, rev):
+            link, images, target = M["prepare"](root, rev)
+            link["run"] = callback
+            return link, images, target
+        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True), \
+                patch.dict(M["main"].__globals__, prepare=prepare):
+            M["main"](ARGS)
+        images, target, cors, mode, api = callback.call_args.args
+        self.assertEqual(set(images), {"api", "daily", "push", "worker"})
+        self.assertEqual(len(target), 64)
+        self.assertEqual((cors, mode, api), (ARGS[3], ARGS[4], ARGS[2]))
+        callback.assert_called_once_with(images, target, cors, mode, api, owner_login=True)
+        self.assertFalse(self.folder.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

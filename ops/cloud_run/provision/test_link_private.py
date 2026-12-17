@@ -220,6 +220,78 @@ class Link(unittest.TestCase):
             self.apply()
         self.assertFalse(self.times or self.cloud.patches)
 
+    def test_destination_drift_rejected_even_when_complete(self):
+        self.apply()
+        self.reads.clear()
+        self.answer.reset_mock()
+        origin, api = "https://example.invalid", "https://api.emlis.app"
+        with patch.dict(L["LINK"], attach=unittest.mock.Mock(wraps=L["LINK"]["attach"])):
+            for cors, mode, destination in (
+                    (origin + ",https://other.invalid", "endpoint", api),
+                    (origin, "origin", api), (origin, "keep", api),
+                    (origin, "endpoint", self.api["urls"][0])):
+                with self.subTest(cors=cors, mode=mode, api=destination):
+                    with self.assertRaisesRegex(SystemExit, "destination-mismatch"):
+                        L["run"](IMAGES, HASH, cors, mode, destination)
+            L["LINK"]["attach"].assert_not_called()
+        self.assertEqual(self.times, 1)
+        self.assertFalse(self.reads or self.answer.called)
+
+    def test_partial_attachment_resumes_only_the_original_keep_request(self):
+        self.billing[L["BRIDGE"]["AUDIENCE"]] = "private-pilot-id"
+        args = IMAGES, HASH, "https://example.invalid", "keep", "https://api.emlis.app"
+        self.cloud.reject_patch = "worker"
+        with self.assertRaises(SystemExit):
+            L["run"](*args)
+        self.assertEqual(self.cloud.patches, ["push", "daily", "worker"])
+        self.cloud.patches.clear()
+        self.reads.clear()
+        self.cloud.reject_patch = None
+        with patch.dict(L["BRIDGE"], render=lambda: self.fail("unexpected login")):
+            with self.assertRaisesRegex(SystemExit, "destination-mismatch"):
+                self.apply()
+            self.assertFalse(self.cloud.patches)
+            L["run"](*args)
+            self.assertEqual(self.cloud.patches, ["worker", "api"])
+            L["run"](*args)
+        self.assertEqual(self.times, 1)
+        self.assertFalse(self.reads)
+        self.assertNotIn("private-pilot-id", self.out.getvalue())
+        for file in (self.root / ".emlis-production").iterdir():
+            self.assertNotIn("private-pilot-id", file.read_text())
+
+    def test_private_binding_and_version_one_references_required(self):
+        self.apply()
+        self.reads.clear()
+        folder = self.root / ".emlis-production"
+        pin, refs = folder / "destinations.sha256", folder / "refs.json"
+        self.assertEqual(pin.stat().st_mode & 0o777, 0o600)
+        self.assertRegex(pin.read_text(), "^[a-f0-9]{64}$")
+        with patch.dict(L["LINK"], attach=lambda *a, **k: self.fail("unexpected attach")):
+            original = refs.read_bytes()
+            for field, value in (("secret", "other-setting"), ("version", "latest")):
+                data = json.loads(original)
+                data["secrets"]["api"][L["BRIDGE"]["API"]][field] = value
+                refs.write_text(json.dumps(data))
+                with self.assertRaisesRegex(SystemExit, "api-secret-reference"):
+                    self.apply()
+            refs.write_bytes(original)
+            pin.chmod(0o644)
+            with self.assertRaisesRegex(SystemExit, "destination-binding"):
+                self.apply()
+            pin.chmod(0o600)
+            pin.write_text("missing")
+            with self.assertRaisesRegex(SystemExit, "destination-mismatch"):
+                self.apply()
+            pin.unlink()
+            with self.assertRaisesRegex(SystemExit, "destination-binding"):
+                self.apply()
+            pin.symlink_to(refs)
+            with self.assertRaisesRegex(SystemExit, "destination-binding"):
+                self.apply()
+        self.assertFalse(self.reads)
+        self.assertEqual(self.times, 1)
+
     def test_closed_then_resume(self):
         self.apply()
         self.apply()
