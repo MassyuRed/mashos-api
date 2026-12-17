@@ -164,6 +164,26 @@ class Provision(unittest.TestCase):
             self.assertFalse(set(job) & {"startExecutionToken", "runExecutionToken"})
             self.assertEqual(job["template"]["template"]["maxRetries"], 0)
 
+    def test_volatile_validation_has_no_get_but_real_write_must_be_polled(self):
+        path = f"projects/{ID}/locations/asia-northeast1/operations/"
+        checked = []
+        def query(url, body=None, optional=False):
+            if "/operations/" in url:
+                self.assertEqual(url, P["RUN"] + path + "real")
+                checked.append(url)
+                return {"done": True}
+            result = self.cloud.query(url, body, optional)
+            if body is not None and url.startswith(P["RUN"]):
+                return {"name": path + ("temporary" if "validateOnly" in url else "real")}
+            return result
+        from unittest.mock import patch
+        with patch("time.sleep"), redirect_stdout(io.StringIO()):
+            self.assertEqual(P["provision"](TEST, self.spec, query), 4)
+        self.assertEqual(len(checked), 4)
+        for bad in ({}, {"name": "wrong"}, {"name": path+"temporary", "error":{"code":9}}):
+            with self.assertRaises(SystemExit):
+                P["validated"](bad, ID, NUM)
+
     def test_no_creates_when_preflight_fails(self):
         for key, value in (("jobs", ["existing"]), ("public", True), ("bad_acl", True),
                            ("account_mismatch", True), ("reject", "emlis-api")):

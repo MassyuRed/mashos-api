@@ -86,7 +86,8 @@ def attach(query, config, images, apply=False):
         P["wait"](query, op, config["project"], config["number"])
 
     for url, body in changes.values():
-        send(url + ("&" if "?" in url else "?") + "validateOnly=true", body)
+        op = query(url + ("&" if "?" in url else "?") + "validateOnly=true", body, "PATCH")
+        P["validated"](op, config["project"], config["number"])
     # Apply once per role. Stop on an ambiguous response and inspect before resuming.
     for role, (url, body) in changes.items():
         before = docs[role]

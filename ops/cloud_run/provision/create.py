@@ -171,6 +171,15 @@ def private(policy):
                     for binding in policy.get("bindings", [])), "public-binding")
 
 
+def validated(op, project, number):
+    # A validateOnly response is not a durable operation. Never GET its name.
+    # Real writes still require completion AND verification of the live object.
+    require(not op.get("error"), "operation-failed")
+    if op.get("done") is not True:
+        require(re.fullmatch(rf"projects/({project}|{number})/locations/{REGION}/operations/[a-zA-Z0-9_.:-]+",
+                             op.get("name", "")), "validation-response")
+
+
 def wait(query, op, project, number):
     limit = time.monotonic() + 360
     while not op.get("done"):
@@ -236,7 +245,7 @@ def provision(config, specs, query):
         else:
             pending[role] = (root + "?" + kind[:-1] + "Id=" + name, endpoint)
     for role, (url, _) in pending.items():
-        wait(query, query(url + "&validateOnly=true", specs[role]), project, number)
+        validated(query(url + "&validateOnly=true", specs[role]), project, number)
     for role, (url, endpoint) in pending.items():
         print("Creating", role, flush=True)
         wait(query, query(url, specs[role]), project, number)
