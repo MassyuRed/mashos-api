@@ -33,6 +33,8 @@ class ImageTests(unittest.TestCase):
         self.commands = []
         self.fail = ""
         self.refs = [PIN]
+        self.enterContext(patch("time.sleep"))
+        self.pushfail = False
 
     def command(self, cmd, *, stdin, capture_output, env, timeout):
         self.assertTrue(capture_output and timeout > 0)
@@ -40,8 +42,18 @@ class ImageTests(unittest.TestCase):
         out = b""
         if cmd[0] == "docker":
             self.config = Path(env["DOCKER_CONFIG"])
-            self.assertEqual(json.loads((self.config / "config.json").read_text()),
-                             {"credHelpers": {images.HOST: "gcloud"}})
+            if cmd[1] in ("push","buildx"):
+                self.pushconfig=self.config
+                self.assertEqual(self.config.parent,Path("/dev/shm"))
+                cfg=self.config / "config.json"
+                self.assertEqual(cfg.stat().st_mode & 0o777,0o600)
+                obj = json.loads(cfg.read_text())
+                self.assertNotIn("credHelpers",obj)
+                self.assertEqual(set(obj["auths"]),{images.HOST})
+                self.assertNotIn("fixture-not-a-credential",str(cmd))
+            else:
+                self.assertEqual(json.loads((self.config / "config.json").read_text()),
+                                 {"credHelpers": {images.HOST: "gcloud"}})
             if cmd[1] == "build":
                 context = Path(cmd[-1])
                 self.assertEqual({f.name for f in context.iterdir()}, set(images.FILES))
@@ -52,13 +64,28 @@ class ImageTests(unittest.TestCase):
                 self.assertIn("--read-only", cmd)
                 self.assertNotIn("--live", cmd)
                 out = b'EMLIS_MEASURE_OFFLINE {"ok":true,"rows":[]}\n'
-            elif cmd[1:3] == ["image", "inspect"]:
-                out = json.dumps(self.refs).encode()
+            elif cmd[1] == "push":
+                out=("once: digest: "+PIN.split("@")[1]+" size: 2026").encode()
+                if self.pushfail:
+                    return CompletedProcess(cmd,1,b"",b"401 Unauthorized sensitive text")
+            elif cmd[1] == "buildx":
+                self.assertIn("--push",cmd)
+                self.assertIn("--provenance=false",cmd)
+                if self.fail=="push":
+                    return CompletedProcess(cmd,1,b"",b"403 denied sensitive text")
+                Path(cmd[cmd.index("--metadata-file")+1]).write_text(
+                    json.dumps({"containerimage.digest":PIN.split("@")[1]}))
             else:
-                self.assertTrue(cmd[1] == "push" or cmd[1:3] == ["image", "rm"])
-            self.assertIn(IMAGE + ":once", cmd)
+                self.assertTrue(cmd[1] == "pull" or cmd[1:3] == ["image", "rm"])
+            self.assertTrue(IMAGE+":once" in cmd or PIN in cmd)
             if cmd[1] == self.fail:
                 return CompletedProcess(cmd, 1, b"private", b"private")
+        elif cmd[1]=="auth":
+            self.assertEqual(cmd[2],"print-access-token")
+            out=b"fixture-not-a-credential"
+        elif cmd[2:5]==["docker","images","describe"]:
+            self.assertEqual(cmd[5],IMAGE+":once")
+            out=self.refs[0].split("@")[1].encode()
         else:
             self.assertEqual(cmd[:2], ["gcloud", "artifacts"])
             self.assertIn("--project=" + PROJECT, cmd)
@@ -120,12 +147,20 @@ class ImageTests(unittest.TestCase):
 
     def test_partial_push_can_be_cleaned(self):
         self.fail = "push"
-        self.assertRaisesRegex(RuntimeError, "^measure-push$", self.build)
+        self.assertRaisesRegex(RuntimeError, "^measure-push-publish-denied$", self.build)
         images.cleanup(PROJECT, STAMP)
         self.assertFalse(self.repo)
 
+    def test_fallback_pulls_by_digest_and_rechecks(self):
+        self.pushfail=True
+        self.assertEqual(self.build(), PIN)
+        self.assertFalse(self.pushconfig.exists())
+        self.assertEqual(sum(cmd[1]=="run" for cmd in self.commands),2)
+        self.assertTrue(any(cmd[1]=="buildx" for cmd in self.commands))
+        self.assertTrue(any(cmd[1]=="pull" and cmd[2]==PIN for cmd in self.commands))
+
     def test_wrong_output_digest(self):
-        self.refs = [PIN.replace("/trial@", "/other@")]
+        self.refs = [PIN[:-1]+"2"]
         self.assertRaisesRegex(RuntimeError, "measure-digest", self.build)
 
 

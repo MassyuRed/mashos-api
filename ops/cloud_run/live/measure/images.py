@@ -1,5 +1,7 @@
 """Cloud Shell only. Build offline-tested code in a single-use Tokyo repository."""
+import base64
 import json
+import time
 import os
 from pathlib import Path
 import re
@@ -30,10 +32,28 @@ def _run(stage, command, config=None, timeout=180):
     try:
         proc = subprocess.run(command, stdin=subprocess.DEVNULL, capture_output=True,
                               env=env, timeout=timeout)
-    except (OSError, subprocess.TimeoutExpired):
-        raise RuntimeError("measure-" + stage) from None
+    except subprocess.TimeoutExpired:
+        raise RuntimeError("measure-" + stage + "-timeout") from None
+    except OSError:
+        raise RuntimeError("measure-" + stage + "-client") from None
     if proc.returncode:
-        # Do not print raw tool output, including any auth helper responses.
+        # Never return a URL, digest, token or raw diagnostic as an error.
+        if stage.startswith("local-") and b"no such image" in proc.stderr.lower():
+            return ""
+        if stage in ("push","publish","remote","build","credential","pull"):
+            combined = (proc.stdout + proc.stderr).lower()
+            for reason, pattern in (
+                ("auth", rb"unauthorized|unauthenticated|credentials|401 |authentication required"),
+                ("denied", rb"permission|denied|forbidden|403 "),
+                ("missing", rb"not found|does not exist|name unknown|404 "),
+                ("quota", rb"quota|too many requests|429 "),
+                ("space", rb"no space left|disk full"),
+                ("transport", rb"reset by peer|broken pipe|timeout|timed out|unexpected eof|connection refused"),
+                ("format", rb"manifest|unsupported|invalid media|unknown flag|attestation"),
+                ("service", rb"bad gateway|unavailable|internal server error|502 |503 |504 "),
+            ):
+                if re.search(pattern, combined):
+                    raise RuntimeError("measure-" + stage + "-" + reason)
         raise RuntimeError("measure-" + stage)
     return proc.stdout.decode("utf-8", errors="replace")
 
@@ -80,6 +100,84 @@ def cleanup(project, stamp):
             raise RuntimeError("measure-repository-remains")
 
 
+
+def _remote(project, tag):
+    return _run("remote", ["gcloud","artifacts","docker","images","describe",tag,
+                "--project="+project,"--quiet","--format=value(image_summary.digest)"]).strip()
+
+
+def _confirm(project, image, digest):
+    if not re.fullmatch("sha256:[0-9a-f]{64}",digest):
+        raise RuntimeError("measure-digest")
+    for delay in (0, 3, 8, 20):
+        time.sleep(delay)
+        try:
+            found = _remote(project, image+":once")
+        except RuntimeError:
+            if delay == 20:
+                raise
+            continue
+        if found and found != digest:
+            raise RuntimeError("measure-digest-conflict")
+        if found == digest:
+            return image+"@"+digest
+    raise RuntimeError("measure-digest-missing")
+
+
+def _upload(project, image, base, context):
+    # Never replace the operator's Docker config. Pass a short-lived token
+    # through an anonymous subprocess pipe, then a private memory-backed file.
+    tag = image + ":once"
+    if not Path("/dev/shm").is_dir():
+        raise RuntimeError("measure-private-memory")
+    with TemporaryDirectory(prefix="emlis-push-",dir="/dev/shm") as directory:
+        config = Path(directory)
+        token = _run("credential", ["gcloud","auth","print-access-token",
+                     "--project="+project,"--quiet"]).strip()
+        if not re.fullmatch(r"[!-~]{20,8192}",token):
+            raise RuntimeError("measure-credential")
+        encoded = base64.b64encode(("oauth2accesstoken:"+token).encode()).decode("ascii")
+        auth = config/"config.json"
+        auth.touch(mode=0o600,exist_ok=False)
+        auth.write_text(json.dumps({"auths":{HOST:{"auth":encoded}}}))
+        del token, encoded
+        # The build was validated before creating this temporary registry.
+        # Use one platform, without a manifest list of missing attestations.
+        time.sleep(6)
+        try:
+            out = _run("push",["docker","push",tag],config,600)
+        except RuntimeError as failure:
+            primary = str(failure).removeprefix("measure-")
+        else:
+            match = re.search(r"\bdigest:\s*(sha256:[0-9a-f]{64})\b",out)
+            if match:
+                return _confirm(project,image,match[1])
+            primary = "push-report"
+        # BuildKit uploads via its own registry exporter. No new job, secret
+        # or inference in this path. Always self-test the final digest again.
+        print("一時保管先へ別の送信方法で再試行します。",flush=True)
+        meta = config/"result.json"
+        time.sleep(12)
+        try:
+            _run("publish",["docker","buildx","build","--push","--platform=linux/amd64",
+                 "--sbom=false","--provenance=false","--metadata-file",str(meta),
+                 "--build-arg","API_IMAGE="+base,"-t",tag,str(context)],config,750)
+        except RuntimeError as failure:
+            raise RuntimeError("measure-"+primary+"-"+str(failure).removeprefix("measure-")) from None
+        try:
+            digest = json.loads(meta.read_bytes())["containerimage.digest"]
+        except (OSError,ValueError,TypeError,KeyError):
+            raise RuntimeError("measure-publish-report") from None
+        return _confirm(project,image,digest)
+
+
+def _self_test(tag,config):
+    report = _run("self-test", ["docker", "run", "--rm", "--network=none", "--read-only",
+                  "--tmpfs", "/tmp:rw,nosuid,nodev,size=384m", tag], config, 480)
+    if not report.startswith('EMLIS_MEASURE_OFFLINE {"ok":true,'):
+        raise RuntimeError("measure-self-test-report")
+
+
 def build(project, stamp, digest):
     """The caller owns cleanup(project, stamp) in a finally block."""
     name = _repo(project, stamp)
@@ -101,27 +199,26 @@ def build(project, stamp, digest):
         (config / "config.json").write_text(json.dumps({"credHelpers": {HOST: "gcloud"}}))
         if _owned(project, stamp):
             raise RuntimeError("measure-repository-exists")
-        _run("build", ["docker", "build", "--platform=linux/amd64", "--build-arg",
-                       "API_IMAGE=" + base, "-t", tag, str(context)], config, 900)
+        args = ["--build-arg","API_IMAGE=" + base, "-t", tag, str(context)]
+        common = ["docker", "build", "--platform=linux/amd64"]
         try:
-            report = _run("self-test", ["docker", "run", "--rm", "--network=none", "--read-only",
-                                       "--tmpfs", "/tmp:rw,nosuid,nodev,size=384m", tag], config, 480)
-            if not report.startswith('EMLIS_MEASURE_OFFLINE {"ok":true,'):
-                raise RuntimeError("measure-self-test-report")
+            _run("build", [*common, "--provenance=false", "--sbom=false", *args], config, 900)
+        except RuntimeError as exc:
+            if str(exc)!="measure-build-format":
+                raise
+            _run("build", [*common,*args],config,900)
+        try:
+            _self_test(tag,config)
             _registry(project, "repositories", "create", name, "--repository-format=docker",
                       "--description=" + MARK, "--labels=emlis-measure=" + stamp)
             if not _owned(project, stamp):
                 raise RuntimeError("measure-repository-missing")
-            _run("push", ["docker", "push", tag], config, 900)
-            result = _run("digest", ["docker", "image", "inspect", "--format",
-                                     "{{json .RepoDigests}}", tag], config)
+            ref = _upload(project,image,base,context)
+            _run("pull", ["docker","pull",ref],config,600)
             try:
-                references = json.loads(result)
-            except ValueError:
-                raise RuntimeError("measure-digest") from None
-            if not (isinstance(references, list) and len(references) == 1
-                    and re.fullmatch(re.escape(image) + r"@sha256:[a-f0-9]{64}", references[0])):
-                raise RuntimeError("measure-digest")
-            return references[0]
+                _self_test(ref,config)
+            finally:
+                _run("local-reference-cleanup",["docker","image","rm",ref],config)
+            return ref
         finally:
             _run("local-image-cleanup", ["docker", "image", "rm", tag], config)

@@ -58,3 +58,41 @@ jobs:
           for row in report["rows"]:
               assert all(row[key] == row["users"] for key in ("saved", "calls", "completed", "reread"))
           PY
+      - name: Test both upload paths against a disposable loopback registry
+        run: |
+          set -euo pipefail
+          docker run -d --name measure-registry -p 127.0.0.1:5050:5000 registry:2
+          trap 'docker rm -fv measure-registry >/dev/null' EXIT
+          curl --fail --silent --retry 5 --retry-connrefused http://127.0.0.1:5050/v2/
+          python3 -IB - "$RUNNER_TEMP/trial" <<'PY'
+          import os, runpy, sys, subprocess, time, urllib.request
+          from pathlib import Path
+          from unittest.mock import patch
+          m=runpy.run_path("ops/cloud_run/live/measure/images.py")
+          host="127.0.0.1:5050"
+          context=Path(sys.argv[1])
+          base="emlis-api-local:trial"
+          def remote(project,tag):
+              path="http://"+host+"/v2/"+tag[len(host)+1:].replace(":once","/manifests/once")
+              req=urllib.request.Request(path,headers={"Accept":"application/vnd.docker.distribution.manifest.v2+json, application/vnd.oci.image.manifest.v1+json"},method="HEAD")
+              with urllib.request.urlopen(req,timeout=10) as res:
+                  return res.headers["Docker-Content-Digest"]
+          def run(stage,args,*rest):
+              if stage=="credential":
+                  return "synthetic-local-identity"
+              if stage=="push" and retry:
+                  raise RuntimeError("measure-push-auth")
+              return m["_run"](stage,args,*rest)
+          for retry in (False,True):
+              image=host+"/trial"+str(int(retry))
+              tag=image+":once"
+              subprocess.run(["docker","tag","emlis-measure-local:trial",tag],check=True)
+              with patch.dict(m["_upload"].__globals__,HOST=host,_run=run,_remote=remote), patch("time.sleep"):
+                  ref=m["_upload"]("fixture",image,base,context)
+              assert ref==image+"@"+remote("fixture",tag)
+              m["_run"]("pull",["docker","pull",ref])
+              m["_self_test"](ref,None)
+              m["_run"]("local-reference-cleanup",["docker","image","rm",ref])
+              m["_run"]("local-image-cleanup",["docker","image","rm",tag])
+              print("OFFLINE_REGISTRY_OK",int(retry))
+          PY

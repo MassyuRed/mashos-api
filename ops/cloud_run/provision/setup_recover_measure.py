@@ -22,7 +22,7 @@ FILES = {
     "provision/measure_settings.py": "aa13ef544a41a58d3e8923fdf7cd654c59505b295ee274fc2593fdc27e4900a6",
     "provision/measure_tokyo.py": "4d272e5d37ce857bc0b4339ed73b19c6015caaef663bf245f24be1bdf6183ff0",
     "provision/private_images.json": "c0068ba43876d0f02298a512fa3a3215c3a3305f7287df7f4f984a2db4ed33bb",
-    "live/measure/images.py": "1bc1f152920993579cd2f3fe53bf43914def868de5b305470c6ba0e14fbf0a9c",
+    "live/measure/images.py": "f69e4c9abea3ee39a8275776fdf1647986b434dc2aa54b86525c3759ac752a7f",
     "provision/recover_measure.py": "4e3df0c6cdd53a2d5be9222fd90b725f32271b1d29fede95a2a39b13e8cfcc99"
 }
 
