@@ -1,6 +1,6 @@
 # Emlis の Cloud Run 移行準備
 
-**12月17日**　[本人の記録・通知オンとオフ・旧シークレット設定の整理とHTTPS照合](DELIVERY.md)。配備前の手元の確認。旧設定を使った過去の試験と、現在の画面からの入力を区別する。
+**12月17日**　[本人の記録・通知オンとオフ・旧シークレット設定の整理とHTTPS照合](DELIVERY.md)。[東京の確認](DELIVERY.md#web-tokyo)には架空入力だけを使用。現行の通知設定と、既存記録に残る旧設定を分けて検査した。
 
 **12月16日16時30分、[東京の検証用ジョブ](https://github.com/MassyuRed/mashos-api/actions/runs/49742432106/job/153236807988)が正常終了し、ジョブと保管したイメージを削除した。** [日記の受付・再送・停止後の復旧、通知と集計の試験記録](FLOW.md)に26件の内訳を残した。Free・Plus・Premium で日記と模擬の返事を各1件だけ保存し、本人の再読と他人の拒否を確認。定時処理の重複を再現し、試験用の重複防止策を検証した。運用中のコードや DB は変更していない。
 
@@ -79,11 +79,17 @@ done
 - [通知設定の差分](push_settings.patch) は配信対象の全設定を確認してから送信する。取得失敗・欠落疑い・設定の型異常なら配信を保留。正常に取得でき設定行が存在しないと確認した場合のみ既定値を使う。実際の権限で行が見えること、件数ヘッダーとタイムゾーンは要確認。
 - [定時処理の出力制限](cron_entry.py) は架空の処理専用で、単独起動は拒否する。件数の整合、部分失敗、結果不明を区別し、元の出力、例外、識別子を標準出力や標準エラーに出さない。部分失敗と結果不明は送信状況を照合するまで再実行しない。[模擬の接続先で実関数を呼ぶ試験](cron_candidate.py) は両版の全実行対象ファイルのハッシュを検査する。実サービスを起動する設定は持たない。
 
+### 12月17日　移行試験をまとめて実行する場合
+
+- [切り戻しの比較元](tests/test_key_rollback.py)は配備中の版のソースを取り出し、ファイルのGit識別子を照合する。作業中のファイルでは旧APIの二重登録を正しく再現できない。防止策を適用した復旧用の版は同じ入力の再送を拒否する。
+- [本人と他人の読出し](tests/test_tokyo_diary_flow.py)で、直前の試験が読み込んだ別のストアの例外型が残ると、他人の要求を404に変換できず試験が停止した。HTTP経路を対象のストアと一緒に読み直し、終了時に元の状態へ戻した。実際の404応答、本文が含まれないこと、本人が読み取り専用でも同じ結果を読めることを検査する。
+- [Web入力](FLOW.md)は送信と再送を作る3ファイルの版を確認する。保存処理だけで扱う旧データ検証と、旧設定を指定した新しい要求の拒否を分けた。
+
 ## 2. 試験の再実行
 
 Python 3.12、pytest、Git、GNU patch、API の通常依存、Node.js 24.24.0、PGlite 0.5.8 を用意。PGlite は作業端末内で動く PostgreSQL 互換の試験用データベース。`Q2_PGLITE_MODULE` はインストール先の絶対パスに置き換える。直前の4件の抽出で作った `OUT` を使う。日次・配信の比較用ファイルは Git の対象版から取り出す。外部から受け取った不明なソースは実行しない。
 
-Web の試験には [Web 検証版](https://github.com/MassyuRed/emlis-web/tree/3a10213d2a7879df3b51b836c687aac8537b7330) の作業ディレクトリを `EMLIS_WEB_CHECKOUT` で指定する。4ファイルの Git 識別子を照合して一時フォルダにコピーし、[変更候補](web_submission.patch) をコピーにだけ適用する。未指定では Web の再送・再読・切り戻し試験を省く。
+Web の試験には [Web 検証版](https://github.com/MassyuRed/emlis-web/tree/3a10213d2a7879df3b51b836c687aac8537b7330) の作業ディレクトリを `EMLIS_WEB_CHECKOUT` で指定する。4ファイルの Git 識別子を照合して一時フォルダにコピーし、[変更候補](web_submission.patch) をコピーにだけ適用する。未指定では Web の再送・再読・切り戻し試験を省く。別の `EMLIS_INPUT_WEB` は同じ版に12月17日のWeb移行差分を適用したコピーを指す。両者の混用はファイル照合で拒否する。
 
 ```bash
 D="$(mktemp -d)"
@@ -100,6 +106,7 @@ done
 for file in api_cron_distribution.py report_distribution_settings_store.py; do
   git show "72f867ef110c7b33831cad55d68bc58db9182521:ai/services/ai_inference/$file" > "$D/push/$file" || exit 1
 done
+EMLIS_INPUT_WEB=/path/to/patched-web EMLIS_TEST_PG_BIN=/path/to/postgresql/17/bin \
 EMLIS_WEB_CHECKOUT=/path/to/pinned-emlis-web EMLIS_CRON_CONTEXTS="$OUT" EMLIS_CRON_SOURCES="$D" EMLIS_STANDALONE_PG_BIN=/path/to/postgresql/17/bin \
   Q2_PGLITE_MODULE=/path/to/node_modules/@electric-sql/pglite \
   PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -B -m pytest -p no:cacheprovider -q -rs ops/cloud_run/tests
@@ -134,7 +141,7 @@ EMLIS_WEB_CHECKOUT=/path/to/pinned-emlis-web EMLIS_CRON_CONTEXTS="$OUT" EMLIS_CR
 | [既存の会話](tests/test_coexist.py)・[通常の AI に送らない場合](tests/test_safety_model.py) | 既存の会話を新規予約から除外し、再読・回答・簡単な訂正を確認。通常の生成を経ない完了は、本人向けの文を残す場合と本文を表示しない場合の両方で再送なし |
 | [利用期限](tests/test_tier_dispatch.py) | [テスト用の読込み](tests/tier_fixture.py) で配備版の実効プラン判定と関連する7関数の更新を使用。架空の有効期限と状態を変えて確認 |
 | [未確定の取引](tests/test_claim_prepared.py) | PostgreSQL 17 を単独モードで起動し、初回取得・期限切れ後の再取得・AI 呼出し開始時に未確定取引のロックを保持。次のプロセスで競合、別入力の進行、確定・取消時の違いを検証。新規の一時 DB のみ使用 |
-| [同時取得](tests/test_claim_race.py) | 非 root、psycopg 3 と PostgreSQL 17 の実行ファイルがある場合に `EMLIS_TEST_PG_BIN` を設定すると実行。専用の空 DB を作り、Unix ソケットだけで2接続を競合させる。この端末ではソケット作成が拒否されたため GitHub で実行し通過。単独セッションの結果とは分けて扱う |
+| [同時取得](tests/test_claim_race.py) | 非 root、psycopg 3 と PostgreSQL 17 の実行ファイルがある場合に `EMLIS_TEST_PG_BIN` を設定すると実行。専用の空DBで2接続を競合させる。既定のUnixソケットはこの端末で作成できない。`EMLIS_RACE_LOOPBACK=1` を指定した場合だけ、ローカルの127.0.0.1と1回限りのパスワード、SCRAM認証で実行する。libpq 16以降を使用。接続先と認証設定の検査後に各試験を開始し、終了時に削除する。単独セッションの結果とは分けて扱う |
 | [配信・日次の全モジュール試験](tests/test_cron_candidate.py) | 実際の処理の外部境界を置換。配信結果と日次集計の件数・異常終了・個人識別情報の非出力を確認 |
 | [定時処理](tests/test_cron_contract.py) | ファイルの識別子を照合して該当関数だけを実行。配信処理・期間の計算元・月次処理は模擬。実際の通知は発生しない |
 | [梱包](tests/test_stage.py) と [接続先](tests/test_endpoints.py) | 版別の依存、混入防止、既存ディレクトリの保護、旧接続先、検査結果からの本文除外、圧縮された架空の配布物 |
