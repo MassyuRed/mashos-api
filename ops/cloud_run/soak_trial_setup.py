@@ -1,6 +1,6 @@
 """Cloud Shell only. Authorize one synthetic, bounded Tokyo endurance run.
 
-Only the previous public API trial may hand over to this pinned public run.
+Only the completed first endurance trial may hand over to this pinned run.
 The deployment identity can invoke the exact primary host. The worker has
 no invocation grant. Prior service update authority must have expired.
 Do not grant that authority again, change shared roles or extend deadlines.
@@ -205,15 +205,26 @@ LOGIN_TARGET = 'emlis-r-t'+LOGIN_API_RUN+'-2'
 LOGIN_SERVICE = 'emlis-resident-primary-t'+LOGIN_API_RUN+'-2'
 LOGIN_TITLE = ('EmlisLogin'+LOGIN_API_RUN+'w'+LOGIN_WEB_RUN+'p'
                   +LOGIN_API_PIN[:10]+LOGIN_WEB_PIN[:10])
-PREVIOUS_API_RUN = '49960583138'
-PREVIOUS_API_PIN = 'e42154e6129680f6db5d4254c4d7e74342104a01'
-PREVIOUS_UNTIL = '2026-12-17T04:38:49Z'
+ROLLBACK_API_RUN = '49960583138'
+ROLLBACK_API_PIN = 'e42154e6129680f6db5d4254c4d7e74342104a01'
+ROLLBACK_UNTIL = '2026-12-17T04:38:49Z'
+ROLLBACK_TARGET = 'emlis-r-t'+ROLLBACK_API_RUN+'-2'
+ROLLBACK_SERVICE = 'emlis-resident-primary-t'+ROLLBACK_API_RUN+'-2'
+ROLLBACK_TITLE = 'EmlisRollback'+ROLLBACK_API_RUN+'p'+ROLLBACK_API_PIN[:10]
+
+PREVIOUS_API_RUN = '49979151537'
+PREVIOUS_API_PIN = 'c09bf9d761c21fef62b3e196edc6c997be0b6d9f'
+PREVIOUS_UNTIL = '2026-12-17T06:55:30Z'
 PREVIOUS_TARGET = 'emlis-r-t'+PREVIOUS_API_RUN+'-2'
 PREVIOUS_SERVICE = 'emlis-resident-primary-t'+PREVIOUS_API_RUN+'-2'
-PREVIOUS_TITLE = 'EmlisRollback'+PREVIOUS_API_RUN+'p'+PREVIOUS_API_PIN[:10]
+PREVIOUS_TITLE = 'EmlisSoak'+PREVIOUS_API_RUN+'p'+PREVIOUS_API_PIN[:10]
+# Attempt 2 ended at 06:07:00Z. Keep the exact old grants and their end time.
+# The deployment client requested 600-second access tokens. The old ID
+# token targets the old service host only. Verify the old resources are gone.
+AFTER_CLEANUP = '2026-12-17T06:17:01Z'
 
-API_RUN = '49979151537'
-API_PIN = 'c09bf9d761c21fef62b3e196edc6c997be0b6d9f'
+API_RUN = '49990350395'
+API_PIN = 'fd56e26f4eee794a9bdd1b925169b8b1652cf111'
 UPDATE_ROLE = 'EmlisTrialRevision'
 WEB_REPO_ID = '1158105946'
 TOKEN_ROLE = 'roles/iam.serviceAccountOpenIdTokenCreator'
@@ -250,13 +261,14 @@ def setup(project):
     start = now()
     limit = min(start + dt.timedelta(hours=2), DEADLINE)
     check(start < limit, 'expired')
-    check(start >= dt.datetime.fromisoformat(PREVIOUS_UNTIL.replace('Z','+00:00')), 'prior-window')
+    check(start >= dt.datetime.fromisoformat(ROLLBACK_UNTIL.replace('Z','+00:00')), 'prior-window')
+    check(start >= dt.datetime.fromisoformat(AFTER_CLEANUP.replace('Z','+00:00')), 'prior-window')
     previous_runs = {RUN_ID, NEW_RUN, LINK_RUN, REC_RUN, DUR_RUN, FAIL_RUN, RES_RUN, REJOIN_RUN,
                      RESULT_RUN, REGEN_RUN, REFRESH_RUN, DELIVERY_RUN, WEB_TRIAL_API_RUN, WEB_TRIAL_WEB_RUN,
-                     LOGIN_API_RUN, LOGIN_WEB_RUN, PREVIOUS_API_RUN}
+                     LOGIN_API_RUN, LOGIN_WEB_RUN, ROLLBACK_API_RUN, PREVIOUS_API_RUN}
     previous_pins = {PIN, NEW_PIN, LINK_PIN, REC_PIN, DUR_PIN, FAIL_PIN, RES_PIN, REJOIN_PIN,
                      RESULT_PIN, REGEN_PIN, REFRESH_PIN, DELIVERY_PIN, WEB_TRIAL_API_PIN, WEB_TRIAL_WEB_PIN,
-                     LOGIN_API_PIN, LOGIN_WEB_PIN, PREVIOUS_API_PIN, '0'*40}
+                     LOGIN_API_PIN, LOGIN_WEB_PIN, ROLLBACK_API_PIN, PREVIOUS_API_PIN, '0'*40}
     check(re.fullmatch('[1-9][0-9]{9,19}', API_RUN) and API_RUN not in previous_runs
           and re.fullmatch('[0-9a-f]{40}', API_PIN) and API_PIN not in previous_pins, 'pin')
     check(len(TRIAL_RULE)<=4096 and len(TRIAL_ATTRS)-1<=50 and
@@ -371,7 +383,7 @@ def setup(project):
 
     def expression(pair, expiry):
         if pair == updater:
-            check(expiry == PREVIOUS_UNTIL, 'prior-update-only')
+            check(expiry == ROLLBACK_UNTIL, 'prior-update-only')
             return "request.time < timestamp('"+expiry+"')"
         if pair in callers:
             return "request.host == '"+delivery_host+"' && request.time < timestamp('"+expiry+"')"
@@ -416,12 +428,14 @@ def setup(project):
             DELIVERY_TITLE: (DELIVERY_TARGET, DELIVERY_UNTIL, set()),
             WEB_TRIAL_TITLE: (WEB_TRIAL_TARGET, WEB_TRIAL_UNTIL, set()),
             LOGIN_TITLE: (LOGIN_TARGET, LOGIN_UNTIL, set()),
+            ROLLBACK_TITLE: (ROLLBACK_TARGET, ROLLBACK_UNTIL, set()),
             PREVIOUS_TITLE: (PREVIOUS_TARGET, PREVIOUS_UNTIL, set()),
         }
         prior_extra = {DELIVERY_TITLE: {caller}, WEB_TRIAL_TITLE: set(callers),
-                         LOGIN_TITLE: set(callers), PREVIOUS_TITLE: {caller, updater}}
+                         LOGIN_TITLE: set(callers), ROLLBACK_TITLE: {caller, updater}, PREVIOUS_TITLE: {caller}}
         prior_services = {DELIVERY_TITLE: DELIVERY_SERVICE, WEB_TRIAL_TITLE: WEB_TRIAL_SERVICE,
-                          LOGIN_TITLE: LOGIN_SERVICE, PREVIOUS_TITLE: PREVIOUS_SERVICE}
+                          LOGIN_TITLE: LOGIN_SERVICE, ROLLBACK_TITLE: ROLLBACK_SERVICE,
+                          PREVIOUS_TITLE: PREVIOUS_SERVICE}
         for b in read('grants','projects','get-iam-policy',project)['bindings']:
             who, role = set(b['members']), b['role']
             check(who.isdisjoint({'allUsers','allAuthenticatedUsers'}), 'public-grant')
@@ -486,7 +500,8 @@ def setup(project):
     empty()
     no_services()
     for previous in (REC_TARGET, DUR_TARGET, FAIL_TARGET, RES_TARGET, REJOIN_TARGET, RESULT_TARGET,
-                     REGEN_TARGET, REFRESH_TARGET, DELIVERY_TARGET, WEB_TRIAL_TARGET, LOGIN_TARGET, PREVIOUS_TARGET):
+                     REGEN_TARGET, REFRESH_TARGET, DELIVERY_TARGET, WEB_TRIAL_TARGET, LOGIN_TARGET,
+                     ROLLBACK_TARGET, PREVIOUS_TARGET):
         check(read('previous-secret','secrets','describe',previous,optional=True) is None, 'previous-secret')
     check_old_role()
     print('Emlis 4/6  Preparing one expiring Tokyo password',flush=True)
@@ -546,7 +561,7 @@ def setup(project):
             command(project,'grant','projects','add-iam-policy-binding',project,'--member='+member,
                     '--role='+role, '--condition=title='+TITLE+',expression='+expression(pair,expiry))
     check(grants()==(required,expiry) and inspect()==expiry and only_first(versions()), 'verify-grants')
-    print('Emlis 6/6  Verifying the single Tokyo endurance run',flush=True)
+    print('Emlis 6/6  Verifying the replacement Tokyo endurance run',flush=True)
     check_browser()
     empty()
     no_services()
@@ -561,10 +576,45 @@ def setup(project):
     print('Emlis-SOAK-READY',API_RUN,expiry)
 
 
+def prior_trace(project):
+    """Optional read only. Return fixed labels and source locations from the first trial."""
+    check(hashlib.sha256(project.encode()).hexdigest() == HASH, 'target')
+    standby = PREVIOUS_SERVICE.replace('-primary-', '-standby-')
+    query = ('resource.type="cloud_run_revision" AND resource.labels.location="asia-northeast1" '
+             'AND (resource.labels.service_name="' + PREVIOUS_SERVICE + '" OR '
+             'resource.labels.service_name="' + standby + '") '
+             'AND timestamp>="2026-12-17T06:02:00Z" AND timestamp<"2026-12-17T06:05:00Z" '
+             'AND textPayload=~"^SOAK_(TRACE|STOP) "')
+    try:
+        output = subprocess.run(['gcloud','logging','read',query,'--project='+project,'--limit=50',
+                                 '--order=asc','--quiet','--format=json(resource.labels.service_name,textPayload)'],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                timeout=40, env=cloud_env(), encoding='utf-8')
+        if output.returncode != 0:
+            return 'unavailable'
+        codes = []
+        for item in json.loads(output.stdout):
+            role = {PREVIOUS_SERVICE:'api', standby:'worker'}.get(item['resource']['labels']['service_name'])
+            message = item.get('textPayload', '').strip()
+            if not role:
+                continue
+            line = re.fullmatch(r'SOAK_TRACE ((?:soak|rollback|login|rejoin|recover|initial|post|pattern)_[a-z_]{1,30})\.py ([1-9][0-9]{0,3})', message)
+            stop = re.fullmatch(r'SOAK_STOP (AssertionError|OperationalError|InterfaceError|AdminShutdown|TimeoutError|ConnectionError|ValueError|RuntimeError|TypeError|KeyError|PermissionError)', message)
+            if line:
+                codes.append(role+'-'+line[1]+'-'+line[2])
+            elif stop:
+                codes.append(role+'-'+stop[1])
+        return ','.join(dict.fromkeys(codes))[:500] or 'no-match'
+    except Exception:
+        return 'unavailable'
+
+
 if __name__ == '__main__':
     try:
         check(len(sys.argv)==1, 'unexpected-arguments')
-        setup(validation_project())
+        project = validation_project()
+        print('Emlis-PREVIOUS', prior_trace(project), flush=True)
+        setup(project)
     except subprocess.TimeoutExpired:
         sys.exit('Emlis-STOP timeout')
     except Exception as exc:

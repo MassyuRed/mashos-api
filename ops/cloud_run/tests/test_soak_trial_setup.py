@@ -14,7 +14,7 @@ PROJECT = 'synthetic-project'
 NUMBER = '123456789011'
 
 
-def scenario(case):
+def scenario(case, start=None):
     old = runpy.run_path(str(PRIOR))
     src = SCRIPT.read_text()
     for key, pin in [('API_RUN','50000000001'), ('API_PIN','a'*40)]:
@@ -22,11 +22,21 @@ def scenario(case):
     s = {'__name__':'fixture'}
     exec(compile(src, str(SCRIPT), 'exec'), s)
     s['HASH'] = hashlib.sha256(PROJECT.encode()).hexdigest()
-    s['now'] = lambda: dt.datetime(2026,12,17,5,tzinfo=dt.timezone.utc)
-    assert s['PREVIOUS_RULE']==old['TRIAL_RULE'] and s['TRIAL_ATTRS']==old['TRIAL_ATTRS']
-    assert s['PREVIOUS_UNTIL']=='2026-12-17T04:38:49Z'
+    start=start or dt.datetime(2026,12,17,6,30,tzinfo=dt.timezone.utc)
+    s['now'] = lambda: start
+    assert s['TRIAL_ATTRS']==old['TRIAL_ATTRS']
+    assert s['PREVIOUS_API_RUN']=='49979151537'
+    assert s['PREVIOUS_API_PIN']=='c09bf9d761c21fef62b3e196edc6c997be0b6d9f'
+    assert s['PREVIOUS_UNTIL']=='2026-12-17T06:55:30Z'
+    first_rule=old['TRIAL_RULE'].replace(old['API_RUN'],s['PREVIOUS_API_RUN']).replace(
+        old['API_PIN'],s['PREVIOUS_API_PIN'])
+    assert s['PREVIOUS_RULE']==first_rule
+    assert s['PREVIOUS_TITLE']=='EmlisSoak49979151537pc09bf9d761'
+    assert s['PREVIOUS_SERVICE']=='emlis-resident-primary-t49979151537-2'
+    assert s['PREVIOUS_TARGET']=='emlis-r-t49979151537-2'
+    assert s['ROLLBACK_UNTIL']=='2026-12-17T04:38:49Z'
     for name in ('API_RUN','API_PIN','TITLE','TARGET','SERVICE'):
-        assert s['PREVIOUS_'+name]==old[name]
+        assert s['ROLLBACK_'+name]==old[name]
     for name in ('TITLE','TARGET','SERVICE','UNTIL'):
         assert s['LOGIN_'+name]==old['PREVIOUS_'+name]
         assert s['WEB_TRIAL_'+name]==old['WEB_TRIAL_'+name]
@@ -57,7 +67,7 @@ def scenario(case):
     link_host='emlis-probe-api-t'+s['LINK_RUN']+'-2-'+NUMBER+'.asia-northeast1.run.app'
     bindings.append(binding(runtime, s['INVOKER'], 'EmlisLink'+s['LINK_RUN']+'p'+s['LINK_PIN'][:10],
                      "request.host == '"+link_host+"' && "+time(s['LINK_UNTIL'])))
-    for prior in ('REC','DUR','FAIL','RES','REJOIN','RESULT','REGEN','REFRESH','DELIVERY','WEB_TRIAL','LOGIN','PREVIOUS'):
+    for prior in ('REC','DUR','FAIL','RES','REJOIN','RESULT','REGEN','REFRESH','DELIVERY','WEB_TRIAL','LOGIN','ROLLBACK','PREVIOUS'):
         target, expiry, title = [s[prior+'_'+x] for x in ('TARGET','UNTIL','TITLE')]
         if prior=='REFRESH' and case=='prior-expiry':
             expiry = '2026-12-16T16:25:48Z'
@@ -94,7 +104,7 @@ def scenario(case):
         bindings[-1]['members'].append(worker)
     if case=='prior-missing':
         bindings[-1]['members'].pop()
-    expiry = '2026-12-17T07:00:00Z'
+    expiry = (start+dt.timedelta(hours=2)).strftime('%Y-%m-%dT%H:%M:%SZ')
     prior_token = binding(browser,old['TOKEN_ROLE'],s['LOGIN_TITLE'],time(s['LOGIN_UNTIL']))
     web_token = binding(browser,old['TOKEN_ROLE'],s['WEB_TRIAL_TITLE'],time(s['WEB_TRIAL_UNTIL']))
     token_bindings = [web_token,prior_token]
@@ -132,14 +142,14 @@ def scenario(case):
     existing_role = role_config.copy()
     previous_host = old['SERVICE']+'-'+NUMBER+'.asia-northeast1.run.app'
     prior_call = binding(dep,s['INVOKER'],old['TITLE'],
-                         "request.host == '"+previous_host+"' && "+time(s['PREVIOUS_UNTIL']))
+                         "request.host == '"+previous_host+"' && "+time(s['ROLLBACK_UNTIL']))
     if case=='rollback-host':
         prior_call['condition']['expression']=predicate
     if case=='rollback-extra':
         prior_call['members'].append(worker)
     if case!='rollback-missing':
         bindings.append(prior_call)
-    previous_update = binding(dep,update_name,old['TITLE'],time(s['PREVIOUS_UNTIL']))
+    previous_update = binding(dep,update_name,old['TITLE'],time(s['ROLLBACK_UNTIL']))
     if case=='rollback-extended':
         previous_update['condition']['expression']=time(expiry)
     if case=='rollback-wrong-member':
@@ -152,6 +162,22 @@ def scenario(case):
         previous_update['role']='roles/run.admin'
     if case!='rollback-no-update':
         bindings.append(previous_update)
+    first_host = s['PREVIOUS_SERVICE']+'-'+NUMBER+'.asia-northeast1.run.app'
+    first_call = binding(dep,s['INVOKER'],s['PREVIOUS_TITLE'],
+                         "request.host == '"+first_host+"' && "+time(s['PREVIOUS_UNTIL']))
+    if case=='first-scope':
+        first_call['condition']['expression']=first_call['condition']['expression'].replace(first_host,host)
+    if case=='first-extended':
+        first_call['condition']['expression']=first_call['condition']['expression'].replace(s['PREVIOUS_UNTIL'],expiry)
+    if case=='first-web':
+        first_call['members'].append(api)
+    if case=='first-update':
+        bindings.append(binding(dep,update_name,s['PREVIOUS_TITLE'],time(s['PREVIOUS_UNTIL'])))
+    if case!='first-missing':
+        bindings.append(first_call)
+    if case=='first-relabeled':
+        prior=next(b for b in bindings if b['condition']['title']==s['PREVIOUS_TITLE'] and b['role']=='roles/cloudsql.client')
+        prior['condition']['expression']=prior['condition']['expression'].replace(s['PREVIOUS_TARGET'],s['TARGET'])
     if case=='new-update':
         bindings.append(binding(dep,update_name,s['TITLE'],time(expiry)))
     if case=='update-other-trial':
@@ -175,7 +201,8 @@ def scenario(case):
     if case=='missing':
         bindings.remove(next(b for b in bindings if b['condition']['title']==s['REC_TITLE']))
     rule = {'other':'true','incomplete':s['TRIAL_RULE'],'login-provider':old['PREVIOUS_RULE'],
-            'outdated':s['DELIVERY_RULE']}.get(case,old['TRIAL_RULE'])
+            'outdated':s['DELIVERY_RULE'],'rollback-provider':old['TRIAL_RULE'],
+            'two-runs':first_rule+' || '+s['TRIAL_RULE']}.get(case,first_rule)
     attrs = s['ATTRS'] if case=='mapping' else old['TRIAL_ATTRS']
     info = None
     versions = []
@@ -263,7 +290,8 @@ def scenario(case):
                 existing_role['stage']='DISABLED'
             return existing_role
         if step=='previous-secret':
-            return {'name':'existing'} if case=='old-secret' and args[2]==old['TARGET'] else None
+            name={'old-secret':old['TARGET'],'first-secret':s['PREVIOUS_TARGET']}.get(case)
+            return {'name':'existing'} if args[2]==name else None
         if step=='secret':
             return info
         if step=='first-check':
@@ -286,14 +314,14 @@ def test_one_host_and_repeat(capsys,case):
     update = [b for b in bindings if b['role'].endswith('/'+s['UPDATE_ROLE'])]
     assert len(update)==1 and update[0]['members']==['serviceAccount:emlis-trial-deploy@'+PROJECT+'.iam.gserviceaccount.com']
     assert update[0]['condition']['expression']=="request.time < timestamp('2026-12-17T04:38:49Z')"
-    assert update[0]['condition']['title']==s['PREVIOUS_TITLE']
+    assert update[0]['condition']['title']==s['ROLLBACK_TITLE']
 
     assert sum(b['condition']['title']==s['TITLE'] and b['role']==s['INVOKER'] for b in bindings)==1
     changes.clear()
     s['setup'](PROJECT)
     assert changes==[]
     out=capsys.readouterr().out
-    assert out.count('Emlis-SOAK-READY '+s['API_RUN']+' 2026-12-17T07:00:00Z')==2
+    assert out.count('Emlis-SOAK-READY '+s['API_RUN']+' 2026-12-17T08:30:00Z')==2
     assert PROJECT not in out and NUMBER not in out
 
 
@@ -307,7 +335,9 @@ def test_one_host_and_repeat(capsys,case):
                                   'rollback-extended','rollback-host','rollback-extra','rollback-missing',
                                   'rollback-wrong-member','rollback-unconditional','rollback-duplicate',
                                   'rollback-drift','rollback-no-update','new-update','update-other-trial',
-                                  'missing-role','standby','login-provider'))
+                                  'missing-role','standby','login-provider','rollback-provider','two-runs',
+                                  'first-scope','first-extended','first-web','first-update','first-missing',
+                                  'first-relabeled','first-secret'))
 def test_reject(case):
     s,changes,bindings=scenario(case)
     with pytest.raises(SystemExit,match='Emlis-STOP'):
@@ -338,6 +368,7 @@ def test_restricted_workflows():
     assert len(attrs)-1<=50 and max(map(len,attrs.values()))<=2048
     rule=s['TRIAL_RULE']
     assert len(rule)<=4096 and s['DELIVERY_RUN'] not in rule and s['DELIVERY_PIN'] not in rule
+    assert all(s['ROLLBACK_'+key] not in rule for key in ('API_RUN','API_PIN'))
     assert all(s['PREVIOUS_'+key] not in rule for key in ('API_RUN','API_PIN'))
     assert all(s['LOGIN_'+key] not in rule for key in ('API_RUN','API_PIN','WEB_RUN','WEB_PIN'))
     assert ' || ' not in rule and s['WEB_REPO_ID'] not in rule
@@ -347,8 +378,8 @@ def test_restricted_workflows():
 
 
 @pytest.mark.parametrize('key,value', [('API_RUN','123'), ('API_RUN','49928720946'), ('API_PIN','0'*40),
-                                       ('API_RUN','PREVIOUS_API_RUN'), ('API_RUN','LOGIN_WEB_RUN'), ('API_RUN','LOGIN_API_RUN'),
-                                       ('API_PIN','PREVIOUS_API_PIN'), ('API_PIN','LOGIN_WEB_PIN'), ('API_PIN','LOGIN_API_PIN'),
+                                       ('API_RUN','PREVIOUS_API_RUN'), ('API_RUN','ROLLBACK_API_RUN'), ('API_RUN','LOGIN_WEB_RUN'), ('API_RUN','LOGIN_API_RUN'),
+                                       ('API_PIN','PREVIOUS_API_PIN'), ('API_PIN','ROLLBACK_API_PIN'), ('API_PIN','LOGIN_WEB_PIN'), ('API_PIN','LOGIN_API_PIN'),
                                        ('API_PIN','bad')])
 def test_invalid_pins(key,value):
     s,changes,_=scenario('normal')
@@ -395,6 +426,7 @@ def test_resume_before_provider_update():
 
 @pytest.mark.parametrize('when,code', [
     ('2026-12-17T04:38:48+00:00','prior-window'),
+    ('2026-12-17T06:17:00+00:00','prior-window'),
     ('2027-01-15T06:45:44+00:00','expired'),
 ])
 def test_window_boundaries(when,code):
@@ -409,7 +441,7 @@ def test_expiry_never_extended():
     s,changes,_=scenario('normal')
     s['setup'](PROJECT)
     changes.clear()
-    s['now']=lambda: dt.datetime(2026,12,17,7,tzinfo=dt.timezone.utc)
+    s['now']=lambda: dt.datetime(2026,12,17,8,30,tzinfo=dt.timezone.utc)
     with pytest.raises(SystemExit,match='^Emlis-STOP expiry$'):
         s['setup'](PROJECT)
     assert not changes
@@ -487,10 +519,127 @@ def test_late_provider_reply_does_not_print_ready(capsys):
     def delayed(project,operation,*args,**kw):
         result=original(project,operation,*args,**kw)
         if operation=='select':
-            s['now']=lambda: dt.datetime(2026,12,17,5,15,tzinfo=dt.timezone.utc)
+            s['now']=lambda: dt.datetime(2026,12,17,6,45,tzinfo=dt.timezone.utc)
         return result
     s['command']=delayed
     with pytest.raises(SystemExit,match='^Emlis-STOP short-window$'):
         s['setup'](PROJECT)
     assert changes[-1]=='select'
     assert 'Emlis-SOAK-READY' not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize('minute,second', [(17,1), (55,29), (55,30), (59,59)])
+def test_first_grants_untouched_during_handover(minute,second):
+    from copy import deepcopy
+    start=dt.datetime(2026,12,17,6,minute,second,tzinfo=dt.timezone.utc)
+    s,changes,bindings=scenario('normal',start)
+    previous=deepcopy(bindings)
+    first=[b for b in bindings if b['condition']['title']==s['PREVIOUS_TITLE']]
+    assert sum(len(b['members']) for b in first)==6
+    s['setup'](PROJECT)
+    assert bindings[:len(previous)]==previous
+    for b in bindings[len(previous):]:
+        condition=b['condition']
+        assert condition['title']==s['TITLE']
+        assert s['PREVIOUS_API_RUN'] not in condition['expression']
+        assert s['PREVIOUS_UNTIL'] not in condition['expression']
+        assert not b['role'].endswith('/'+s['UPDATE_ROLE'])
+
+
+def _fake_token(claims):
+    import base64
+    import json
+    encoded = base64.urlsafe_b64encode(json.dumps(claims).encode()).decode().rstrip('=')
+    return 'fixture.' + encoded + '.fixture'
+
+
+@pytest.mark.parametrize('stale', ('run_id','sha','workflow_sha','run_attempt'))
+def test_runner_rejects_first_credentials(monkeypatch,stale):
+    # Feed fake claims through the same pre-exchange checks as the Tokyo client.
+    s,_,_=scenario('normal')
+    c=runpy.run_path(str(OPS/'tokyo_probe.py'))
+    audience='urn:emlis:offline'
+    claims={**s['CLAIMS'],'iss':s['ISSUER'],'aud':audience,'run_id':s['API_RUN'],
+            'sha':s['API_PIN'],'workflow_sha':s['API_PIN'],'run_attempt':'2'}
+    for k,v in [('GITHUB_RUN_ID',s['API_RUN']),('GITHUB_SHA',s['API_PIN']),('GITHUB_RUN_ATTEMPT','2'),
+                ('ACTIONS_ID_TOKEN_REQUEST_URL','https://offline.actions.githubusercontent.com/'),
+                ('ACTIONS_ID_TOKEN_REQUEST_TOKEN','fixture')]:
+        monkeypatch.setenv(k,v)
+    read=c['identity']
+    monkeypatch.setitem(read.__globals__,'http',lambda *_: {'value':_fake_token(claims)})
+    assert read(audience)==_fake_token(claims)
+    claims[stale]={'run_id':s['PREVIOUS_API_RUN'],'run_attempt':'3'}.get(stale,s['PREVIOUS_API_PIN'])
+    with pytest.raises(c['Stop'],match='^identity '+stale+'$'):
+        read(audience)
+
+
+def test_old_id_token_cannot_target_new_host(monkeypatch):
+    s,_,_=scenario('normal')
+    c=runpy.run_path(str(OPS/'tokyo_delivery.py'))
+    client=c['Delivery'].__new__(c['Delivery'])
+    client.project,client.provider=PROJECT,'//offline'
+    old='https://'+s['PREVIOUS_SERVICE']+'-'+NUMBER+'.asia-northeast1.run.app'
+    current='https://'+s['SERVICE']+'-'+NUMBER+'.asia-northeast1.run.app'
+    assert old!=current
+    token=_fake_token(dict(aud=old,email='emlis-trial-deploy@'+PROJECT+'.iam.gserviceaccount.com',exp=9999999999))
+    def mock_request(url,*args,**kwargs):
+        if url.endswith(':generateIdToken'):
+            assert args[1]['audience']==current
+            return dict(token=token)
+        assert url.endswith('/v1/token')
+        return dict(access_token='fixture')
+    monkeypatch.setitem(c['T'],'identity',lambda _: 'fixture')
+    monkeypatch.setitem(c['T'],'http',mock_request)
+    with pytest.raises(c['T']['Stop'],match='^token claims$'):
+        client.token(current)
+
+
+def test_cleanup_delay_covers_issued_deployment_token(monkeypatch):
+    c=runpy.run_path(str(OPS/'tokyo_probe.py'))
+    client=c['Trial'].__new__(c['Trial'])
+    client.project,client.provider,client.cache=PROJECT,'//offline',{}
+    end=dt.datetime.fromisoformat('2026-12-17T06:07:00+00:00')
+    s,_,_=scenario('normal')
+    earliest=dt.datetime.fromisoformat(s['AFTER_CLEANUP'].replace('Z','+00:00'))
+    def mock_request(url,*args,**kwargs):
+        if url.endswith(':generateAccessToken'):
+            assert args[1]['lifetime']=='600s' and earliest>end+dt.timedelta(seconds=600)
+        else:
+            assert url.endswith('/v1/token')
+        return dict(accessToken='fixture',access_token='fixture')
+    monkeypatch.setitem(c['Trial'].credential.__globals__,'identity',lambda _: 'fixture')
+    monkeypatch.setitem(c['Trial'].credential.__globals__,'http',mock_request)
+    for identity in ('deploy','publish'):
+        assert client.credential(identity)=='fixture'
+
+
+@pytest.mark.parametrize("mode", ["ordinary", "empty", "error", "invalid", "timeout", "wrong-project"])
+def test_limited_previous_log_read(monkeypatch, mode):
+    s = runpy.run_path(str(SCRIPT))
+    trace = s["prior_trace"]
+    monkeypatch.setitem(trace.__globals__, "HASH", hashlib.sha256(PROJECT.encode()).hexdigest())
+    service = s["PREVIOUS_SERVICE"]
+    worker = service.replace("-primary-", "-standby-")
+
+    def read(args, **kwargs):
+        assert args[:3] == ["gcloud","logging","read"]
+        assert mode != "wrong-project"
+        assert service in args[3] and worker in args[3] and '06:02:00Z' in args[3] and '06:05:00Z' in args[3]
+        assert "--project="+PROJECT in args and "--limit=50" in args
+        assert not any("permissions" in arg or "billing" in arg or "add-iam" in arg for arg in args)
+        if mode == "timeout":
+            raise subprocess.TimeoutExpired(args,40)
+        rows = [{"resource":{"labels":{"service_name":role}}, "textPayload":msg} for role,msg in (
+            (service, "SOAK_TRACE soak_audit.py 83"), (service,"SOAK_STOP AssertionError"),
+            (worker,"SOAK_STOP OperationalError"), (worker, "SOAK_STOP arbitrary"),
+            ("other","SOAK_STOP KeyError"), (service, "SOAK_TRACE soak_api.py 12 private"),
+            (service, "arbitrary"), (worker, "SOAK_STOP OperationalError"))]
+        data = "{" if mode == "invalid" else s["json"].dumps([] if mode == "empty" else rows)
+        return subprocess.CompletedProcess(args, int(mode=="error"), data, "sensitive")
+    monkeypatch.setattr(subprocess, "run", read)
+    if mode == "wrong-project":
+        with pytest.raises(SystemExit):
+            trace("unexpected")
+    else:
+        expected = {"ordinary":"api-soak_audit-83,api-AssertionError,worker-OperationalError","empty":"no-match"}
+        assert trace(PROJECT) == expected.get(mode,"unavailable")
