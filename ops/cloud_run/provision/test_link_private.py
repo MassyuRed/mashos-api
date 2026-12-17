@@ -25,7 +25,17 @@ class Link(unittest.TestCase):
         self.enterContext(patch.dict(L["PROJECT"], discover=lambda: ("source",P,NUM), billing=lambda p: "same"))
         self.cloud = T["Cloud"]()
         self.enterContext(patch.dict(L["ADMIN"], connect=lambda _: self.cloud.query))
-        self.enterContext(patch.dict(L["BRIDGE"]["CONFIG"], normalize=lambda x: None))
+        self.billing = dict(EMLIS_STRIPE_ENABLED="true", EMLIS_STRIPE_MODE="live",
+                            EMLIS_STRIPE_ACCOUNT_DELETE_GUARD="true",
+                            EMLIS_STRIPE_SECRET_KEY="rk_live_fictional", EMLIS_STRIPE_WEBHOOK_SECRET="whsec_fake",
+                            EMLIS_STRIPE_PORTAL_CONFIGURATION_ID="bpc_fake", EMLIS_STRIPE_PLUS_PRICE_ID="price_a",
+                            EMLIS_STRIPE_PREMIUM_PRICE_ID="price_b", EMLIS_STRIPE_WEB_ORIGIN="https://example.invalid",
+                            MYMODEL_CORS_ORIGINS="https://example.invalid,https://web.invalid")
+        self.enterContext(patch.dict(L["BRIDGE"]["CONFIG"], normalize=lambda x: {"api": self.billing}))
+        self.api = dict(ingress="INGRESS_TRAFFIC_INTERNAL_ONLY",
+                        urls=[f"https://emlis-api-{NUM}.asia-northeast1.run.app"])
+        self.state = "enabled"
+        self.enterContext(patch.dict(L["LOGGING"], inspect=lambda *_: (self.state, [], (self.api,))))
         self.times = 0
         def transfer(args, _):
             self.times += 1
@@ -61,3 +71,32 @@ class Link(unittest.TestCase):
             L["main"]()
         self.assertFalse(self.cloud.patches)
         self.assertEqual(self.times, 0)
+
+    def test_stop_before_copy_and_resume(self):
+        self.state = "disabled"
+        with self.assertRaisesRegex(SystemExit, "request-log-storage"):
+            self.apply()
+        self.assertEqual(self.times, 0)
+        self.state = "enabled"
+        self.apply()
+        self.api["invokerIamDisabled"] = True
+        with self.assertRaisesRegex(SystemExit, "private-api"):
+            self.apply()
+        self.assertEqual(self.times, 1)
+
+    def test_listed_service_required(self):
+        url = self.api["urls"][0]
+        L["verify_route"](None, T["CONFIG"], url)
+        for change in ({"urls":[]}, {"defaultUriDisabled":True}):
+            with patch.dict(self.api, change), self.assertRaisesRegex(SystemExit, "tokyo-api"):
+                L["verify_route"](None, T["CONFIG"], url)
+
+    def test_live_billing_must_survive_switch(self):
+        for key, value in [("EMLIS_STRIPE_ENABLED","false"), ("EMLIS_STRIPE_MODE","test"),
+                           ("EMLIS_STRIPE_ACCOUNT_DELETE_GUARD","false"), ("EMLIS_STRIPE_SECRET_KEY","sk_test_fake"),
+                           ("EMLIS_STRIPE_PREMIUM_PRICE_ID","price_a"), ("EMLIS_STRIPE_WEBHOOK_SECRET","wrong"),
+                           ("EMLIS_STRIPE_WEB_ORIGIN","https://retired.invalid")]:
+            with patch.dict(self.billing, {key:value}), self.assertRaisesRegex(SystemExit, "stripe-"):
+                self.apply()
+        self.assertEqual(self.times, 0)
+        self.assertFalse(self.cloud.patches)

@@ -14,6 +14,35 @@ BRIDGE = runpy.run_path(str(HERE / "from_render.py"))
 LINK = runpy.run_path(str(HERE / "attach.py"))
 OFFLINE, PROJECT, require = FIRST["OFFLINE"], FIRST["PROJECT"], FIRST["require"]
 ADMIN = LINK["A"]
+LOGGING = runpy.run_path(str(HERE / "logging_guard.py"))
+
+
+def verify_route(query, config, api):
+    state, _, (service, *_) = LOGGING["inspect"](query, config)
+    require(state == "enabled", "request-log-storage")
+    require(service.get("ingress") == "INGRESS_TRAFFIC_INTERNAL_ONLY"
+            and not service.get("invokerIamDisabled"), "private-api")
+    if api != "https://api.emlis.app":
+        expected = f"https://emlis-api-{config['number']}.asia-northeast1.run.app"
+        require(api == expected and not service.get("defaultUriDisabled")
+                and expected in [service.get("uri"), *service.get("urls", [])], "tokyo-api")
+
+
+def verify_billing(settings):
+    # The live webhook must still be able to reconcile a paid subscription
+    # while the two independent checkout flags stay off in create.CLOSED.
+    cfg = settings["api"]
+    require(cfg["EMLIS_STRIPE_ENABLED"] == "true" and cfg["EMLIS_STRIPE_MODE"] == "live"
+            and cfg["EMLIS_STRIPE_ACCOUNT_DELETE_GUARD"] == "true"
+            and cfg["EMLIS_STRIPE_SECRET_KEY"].startswith(("sk_live_", "rk_live_"))
+            and cfg["EMLIS_STRIPE_WEBHOOK_SECRET"].startswith("whsec_")
+            and cfg["EMLIS_STRIPE_PORTAL_CONFIGURATION_ID"].startswith("bpc_")
+            and all(cfg[key].startswith("price_") for key in
+                    ("EMLIS_STRIPE_PLUS_PRICE_ID", "EMLIS_STRIPE_PREMIUM_PRICE_ID"))
+            and cfg["EMLIS_STRIPE_PLUS_PRICE_ID"] != cfg["EMLIS_STRIPE_PREMIUM_PRICE_ID"],
+            "stripe-live-notifications")
+    require(cfg["EMLIS_STRIPE_WEB_ORIGIN"] in cfg["MYMODEL_CORS_ORIGINS"].split(","),
+            "stripe-return-origin")
 
 
 def load(path):
@@ -29,6 +58,7 @@ def run(images, allowed, origins, audience, api):
             "billing")
     config = OFFLINE["config"](project, number)
     initial = OFFLINE["plan"](project, number, images)
+    verify_route(ADMIN["connect"](config), config, api)
     private = Path.home() / ".emlis-production"
     private.mkdir(mode=0o700, exist_ok=True)
     require(private.resolve() == private and private.stat().st_uid == os.getuid()
@@ -61,7 +91,7 @@ def run(images, allowed, origins, audience, api):
         require(input().strip() == "yes", "cancelled")
         resource.setrlimit(resource.RLIMIT_CORE, (0,0))
         payload = BRIDGE["collect"](BRIDGE["render"](), overrides)
-        BRIDGE["CONFIG"]["normalize"](payload)
+        verify_billing(BRIDGE["CONFIG"]["normalize"](payload))
         BRIDGE["transfer"](args, payload)
         del payload
         refs = load(filename)
