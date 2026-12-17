@@ -1,4 +1,4 @@
-name: Emlis Tokyo API window for the private Web acceptance test
+name: Emlis Tokyo login and record recovery for the private Web client
 'on':
   push:
     branches: ['agent/emlis-cloud-run-prep-20261216']
@@ -27,17 +27,21 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 0
-      - name: Rehearse 35 reads and isolated cross-origin Chrome requests
+      - name: Rehearse login, interrupted saves and rereads in an isolated Docker network
         shell: bash
         run: |
           set -euo pipefail
+          unset ACTIONS_ID_TOKEN_REQUEST_TOKEN ACTIONS_ID_TOKEN_REQUEST_URL
           for rev in 840c25594baa0281d8619dcec27465ed8da77ebd 72f867ef110c7b33831cad55d68bc58db9182521 599b153762a0c4627f7393b31858b137b9cae798
           do
             git cat-file -e "$rev^{commit}" 2>/dev/null || git fetch --no-tags --depth=1 origin "$rev"
           done
-          google-chrome --version
-          python3 -IB ops/cloud_run/tokyo_web_acceptance.py build
-      - name: Only attempt 2 serves synthetic records for the private Web check and removes the trial
+          python3 -IB ops/cloud_run/tokyo_login.py build
+      - name: Check only the GitHub identity on the first attempt
+        if: github.run_attempt == '1'
+        run: python3 -IB ops/cloud_run/tokyo_login.py check
+      - name: Start one Tokyo trial for the private browser, confirm records and remove it
+        if: github.run_attempt == '2'
         env:
           TARGET: ${{ secrets.EMLIS_TOKYO_TARGET }}
-        run: python3 -IB ops/cloud_run/tokyo_web_acceptance.py check
+        run: python3 -IB ops/cloud_run/tokyo_login.py check
