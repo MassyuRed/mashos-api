@@ -23,18 +23,15 @@ def scheduler(project, role):
     return S["SCHED"] + S["definition"](project, role)["name"].removeprefix("projects/")
 
 
-def inventory(query, project):
+def inventory(query, project, number=None):
     base = S["SCHED"] + project + "/locations"
-    page = query(base + "?pageSize=100")
-    regions = {x["locationId"] for x in page["locations"]}
-    require(not page.get("nextPageToken") and P["REGION"] in regions and
-            all(re.fullmatch(r"[a-z][a-z0-9-]*[0-9]", x) for x in regions), "timer-locations")
+    regions = S["regions_for"](query, project, number)
     names = {S["definition"](project, r)["name"]: r for r in JOBS}
 
     def scan(region):
         page = query(base + "/" + region + "/jobs?pageSize=3")
         rows = page.get("jobs", [])
-        require(not page.get("nextPageToken") and isinstance(rows, list)
+        require(not page.get("nextPageToken") and not page.get("unreachable") and isinstance(rows, list)
                 and (not rows or region == P["REGION"]), "timer-inventory")
         found = {}
         for row in rows:
@@ -69,7 +66,7 @@ def permissions(query, cfg, role):
 
 
 def snapshot(query, cfg, *, report=False):
-    jobs = inventory(query, cfg["project"])
+    jobs = inventory(query, cfg["project"], cfg["number"])
     result = {}
     for role in JOBS:
         job = jobs.get(role)

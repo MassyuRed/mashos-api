@@ -132,19 +132,50 @@ def check_attempt(role, job, doc):
         raise SystemExit("Emlis-STOP " + reason) from None
 
 
-def inspect_schedules(query, project, role):
+def regions_for(query, project, number=None):
+    # Only use the region suffix, never a returned name as the request URL.
+    # Disagreement, incomplete pages or a missing Tokyo region must fail closed.
+    url = SCHED + project + "/locations?pageSize=100"
+    regions, tokens, suffix = set(), set(), ""
+    reason = "scheduler-locations"
+    while True:
+        page = query(url + suffix)
+        rows = page.get("locations")
+        require(isinstance(rows, list) and rows and not page.get("unreachable"), reason)
+        for row in rows:
+            require(isinstance(row, dict), reason)
+            region = row.get("locationId")
+            if "name" in row:
+                name = row["name"]
+                require(isinstance(name, str), reason)
+                path = name.split("/")
+                require(len(path) == 4 and path[0] == "projects" and path[1] in (project, number)
+                        and path[2] == "locations" and ("locationId" not in row or path[3] == region), reason)
+                region = path[3]
+            require(isinstance(region, str) and re.fullmatch("[a-z][a-z0-9-]*[0-9]", region)
+                    and region not in regions, reason)
+            regions.add(region)
+        token = page.get("nextPageToken", "")
+        require(isinstance(token, str), reason)
+        if not token:
+            break
+        require(token not in tokens and len(tokens) < 100, reason)
+        tokens.add(token)
+        suffix = "&pageToken=" + quote(token, safe="")
+    require(REGION in regions, reason)
+    return regions
+
+
+def inspect_schedules(query, project, role, number=None):
     # A scheduler in a different region can target the same Tokyo job.
     base = SCHED + project + "/locations"
-    data = query(base + "?pageSize=100")
-    regions = {item["locationId"] for item in data["locations"]}
-    require(not data.get("nextPageToken") and REGION in regions
-            and all(re.fullmatch("[a-z][a-z0-9-]*[0-9]", x) for x in regions), "scheduler-locations")
+    regions = regions_for(query, project, number)
     other = "daily" if role == "push" else "push"
 
     def inspect(region):
         result = query(base + "/" + region + "/jobs?pageSize=2")
         rows = result.get("jobs", [])
-        require(not result.get("nextPageToken") and len(rows) <= 1, "unexpected-schedules")
+        require(not result.get("nextPageToken") and not result.get("unreachable") and len(rows) <= 1, "unexpected-schedules")
         if rows:
             require(region == REGION and rows[0]["name"] != definition(project, role)["name"],
                     "extra-or-existing-schedule")
@@ -380,11 +411,11 @@ def activate(config, images, role, ack, query, clock=now):
     specs = P["plan"](config, images)
     project = config["project"]
     window(config, images, role, ack, clock())
-    scheduled = inspect_schedules(query, project, role)
+    scheduled = inspect_schedules(query, project, role, config["number"])
     validate_roles(query, config, specs, role, scheduled)
     window(config, images, role, ack, clock())
     grant(query, project, role)
-    require(inspect_schedules(query, project, role) == scheduled, "schedule-changed")
+    require(inspect_schedules(query, project, role, config["number"]) == scheduled, "schedule-changed")
     validate_roles(query, config, specs, role, scheduled, granted=True)
     first = window(config, images, role, ack, clock())
     # Never call :run, resume an existing job, or retry an ambiguous create.

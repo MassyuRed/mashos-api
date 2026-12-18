@@ -6,6 +6,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+from urllib.error import HTTPError, URLError
 
 
 FILES = {
@@ -17,8 +18,8 @@ FILES = {
     "provision/create.py": "7fe1576cced7069db5899a7ecad7aec627011b42567b0617818140c1fba048bd",
     "provision/import_secrets.py": "b90c58036ffd224c55f87cdad3d696f51cdec6d1a06dbab6b46207da024250eb",
     "deploy/rollout.py": "c709cbe067b33f8c68b2ed813b0babe9232a965dfdfc8f932804044d5453e742",
-    "provision/schedules.py": "f54f619a1883a887d5eb83d18a464c594a227a302e156718660f6f4ab8700759",
-    "provision/activate.py": "212ca97685b47a3467193740332ffef69ff193731534647d6abb8c8531889da7",
+    "provision/schedules.py": "207f963db8d9d2d4b195249712d01de9136b7b67f8cbdb45840c7b1d31b47af7",
+    "provision/activate.py": "5b7310556bb4a5309d34ee2a7e7653f42702758ba6365f10d4dd73e5f86552c9",
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/attach.py": "2432867c2ebc2b8c1cc7559f1e4d8228099547232d97f5f90baa5e8ceebf3147",
     "provision/from_render.py": "dfcd78bfbbd6b17958e3fd5f400b51481c6682238f855fc2b83bb224f2539acb",
@@ -29,7 +30,7 @@ FILES = {
     "provision/private_images.json": "7fea76d4ecb241b75ac3678f958bf999e36b7ac3972e40d5ecdb61df84bd09ee",
     "provision/play_notifications.py": "4177fde3fe26b9ac3cfbf628dbb29c24fd7dec862712d8de0d63ae71aa13e28a",
     "provision/api_access.py": "9e70bb0c82106ad96b54327559a75984c92ba67f1a20092548b4f419296fb214",
-    "provision/timers.py": "5414aee7abbabc6ab927f02de38b73a045feb2d82e368fb691226aa50c3c35b6",
+    "provision/timers.py": "dc601de55891b390ffa440609a3836fa31a7baac1f6d0a9f988689c4a9a46333",
     "provision/handoff.py": "d4665af06ad5effd2ffa7ec7a6e29973f47c134ad0eac6478bcb7822705c1df2",
     "provision/billing_probe.py": "7ce94a04a8dd64a347e206ed887f739fb56acf4f1775aab4b4036fa8d29c8a2e"
 }
@@ -117,8 +118,39 @@ def main(argv):
         link["run"](images, target, origins, audience, api, play_project=project, owner_login=True)
 
 
+def explain(exc):
+    # Do not expose exception text, locals, response bodies, resource IDs,
+    # URLs or filenames supplied by an operator or remote server.
+    stage = "link"
+    approved = {Path(k).name for k in FILES if k.endswith(".py")}
+    trace = exc.__traceback__
+    while trace:
+        module = Path(trace.tb_frame.f_code.co_filename).name
+        if module in approved:
+            stage = Path(module).stem + "-" + str(trace.tb_lineno)
+        trace = trace.tb_next
+    if isinstance(exc, HTTPError):
+        prefixes = {"cloudscheduler": "scheduler", "cloudresourcemanager": "project",
+                    "monitoring": "monitor", "pubsub": "play", "logging": "logs",
+                    "run": "run", "iam": "iam", "secretmanager": "store"}
+        for service, label in prefixes.items():
+            if str(exc.url).startswith("https://" + service + ".googleapis.com/"):
+                stage += "-" + label
+                break
+        reason = "HTTP-" + str(int(exc.code))
+    else:
+        reason = next((label for cls, label in (
+            (KeyError, "field"), (IndexError, "list"), (TypeError, "type"),
+            (PermissionError, "permission"), (TimeoutError, "timeout"), (URLError, "transport"),
+            (ValueError, "format"), (OSError, "io"), (subprocess.SubprocessError, "process"),
+            (RuntimeError, "runtime"), (AttributeError, "shape")) if isinstance(exc, cls)), "check")
+    return "Emlis-STOP " + stage + "-" + reason
+
+
 if __name__ == "__main__":
     try:
         main(sys.argv[1:])
-    except (KeyboardInterrupt, Exception):
-        raise SystemExit("Emlis-STOP link-setup") from None
+    except KeyboardInterrupt:
+        raise SystemExit("Emlis-STOP interrupted") from None
+    except Exception as exc:
+        raise SystemExit(explain(exc)) from None

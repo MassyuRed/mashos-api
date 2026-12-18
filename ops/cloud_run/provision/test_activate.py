@@ -1,5 +1,8 @@
 """Simulated Cloud Run resources. No live credentials or network required."""
 from copy import deepcopy
+import io
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from datetime import timedelta
 import json
 from pathlib import Path
@@ -92,6 +95,55 @@ class Activation(unittest.TestCase):
             result = subprocess.check_output([sys.executable, "-IB", HERE / "activate.py",
                                               refs, images, "enable-worker"])
             self.assertIn(b"OFFLINE", result)
+
+    def test_location_name_and_multiple_pages_are_checked(self):
+        base = S["SCHED"] + ID + "/locations?pageSize=100"
+        tokyo = "projects/" + CONFIG["number"] + "/locations/" + P["REGION"]
+        query = Mock(side_effect=[{"locations": [{"name": tokyo}], "nextPageToken": "opaque+/?"},
+                                  {"locations": [{"name": "projects/" + ID + "/locations/us-central1",
+                                                  "locationId": "us-central1"}]}])
+        self.assertEqual(S["regions_for"](query, ID, CONFIG["number"]), {P["REGION"], "us-central1"})
+        self.assertEqual([c.args[0] for c in query.call_args_list],
+                         [base, base + "&pageToken=opaque%2B%2F%3F"])
+
+    def test_location_drift_or_partial_view_is_rejected(self):
+        tokyo = {"locationId": P["REGION"]}
+        for extra in ({}, {"name": "projects/other/locations/us-central1"}, tokyo,
+                      {"name": "projects/" + ID + "/locations/europe-west1", "locationId": "us-central1"},
+                      {"locationId": "../jobs"}):
+            self.assertRaisesRegex(SystemExit, "scheduler-locations", S["regions_for"],
+                                   lambda url: {"locations": [tokyo, extra]}, ID)
+        for bad in ({"unreachable":["other"]}, {"nextPageToken":"repeated"}):
+            self.assertRaisesRegex(SystemExit, "scheduler-locations", S["regions_for"],
+                                   lambda url: {"locations": [tokyo], **bad}, ID)
+
+    def test_remote_reads_recover_without_replaying_writes(self):
+        opener = Mock()
+        with patch.dict(P["IMPORT"], admin_token=lambda *_: "dummy"), \
+                patch("urllib.request.build_opener", return_value=opener), patch("time.sleep"):
+            read = A["connect"](CONFIG)
+            url = "https://cloudscheduler.googleapis.com/v1/projects/fake/locations"
+            opener.open.side_effect = [HTTPError(url, 503, "temporary", {}, None), TimeoutError(),
+                                       io.BytesIO(b'{"locations":[]}')]
+            self.assertEqual(read(url), {"locations":[]})
+            self.assertEqual(opener.open.call_count, 3)
+            for suffix, body, method in ((":pause", None, "POST"), (":setIamPolicy", {}, None),
+                                         ("", {}, "PATCH"), (":run", {}, "POST")):
+                opener.open.reset_mock()
+                opener.open.side_effect = TimeoutError
+                self.assertRaises(TimeoutError, read, url+suffix, body, method)
+                opener.open.assert_called_once()
+            opener.open.reset_mock()
+            opener.open.side_effect = HTTPError(url, 403, "denied", {}, None)
+            self.assertRaises(HTTPError, read, url)
+            opener.open.assert_called_once()
+
+    def test_rejected_rollout_state_has_safe_role(self):
+        actual = {"generation": "1", "observedGeneration": "1",
+                  "terminalCondition": {"state": "CONDITION_SUCCEEDED"},
+                  "latestReadyRevision": "v1", "latestCreatedRevision": "v2"}
+        self.assertRaisesRegex(SystemExit, "Emlis-STOP worker-revision", A["verify"],
+                               "worker", {}, actual, False)
 
     def test_step_order_and_rollback(self):
         with self.assertRaises(SystemExit):

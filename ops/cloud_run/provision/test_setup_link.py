@@ -1,6 +1,7 @@
 """Verify the isolated owner bundle using local files and no credentials."""
 from contextlib import redirect_stdout
 import hashlib
+from urllib.error import HTTPError
 import io
 from pathlib import Path
 import runpy
@@ -118,6 +119,15 @@ class Wrapper(unittest.TestCase):
         with patch("runpy.run_path", side_effect=AssertionError):
             self.assertRaisesRegex(SystemExit, "link-source", M["main"], [REV, "--verify"])
         self.assertFalse(self.folder.exists())
+
+    def test_safe_stage_diagnostics(self):
+        for kind, hint in ((HTTPError("https://pubsub.googleapis.com/v1/private", 403,
+                                     "private-secret", {}, None), "play-HTTP-403"),
+                           (KeyError("sensitive"), "field"), (RuntimeError("hidden"), "runtime")):
+            try:
+                exec(compile("raise problem", "provision/activate.py", "exec"), {"problem": kind})
+            except Exception as exc:
+                self.assertEqual(M["explain"](exc), "Emlis-STOP activate-1-" + hint)
 
     def test_stage_is_not_full_link_and_requires_terminal(self):
         args = [REV, "--stage", *ARGS[2:]]

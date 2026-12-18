@@ -6,10 +6,11 @@ from datetime import timedelta
 from hashlib import sha256
 import json
 from pathlib import Path
-import re
 import runpy
 import subprocess
-from urllib import request
+from urllib import request, error
+import time
+from http.client import HTTPException
 
 HERE = Path(__file__).resolve().parent
 S = runpy.run_path(str(HERE / "schedules.py"))
@@ -42,8 +43,24 @@ def connect(config):
 
     def query(url, body=None, method=None):
         data = None if body is None else json.dumps(body).encode()
-        with opener.open(request.Request(url, data, headers, method=method), timeout=45) as response:
-            return json.load(response)
+        # Cloud Scheduler needs an independent read for every region.
+        # A transient failure in any one must not replay a mutation.
+        readonly = (method in (None, "GET") and body is None) or (
+            method in (None, "POST") and url.endswith(":getIamPolicy"))
+        delays = (0, 1, 3, 8) if readonly else (0,)
+        for i, delay in enumerate(delays):
+            if delay:
+                time.sleep(delay)
+            try:
+                with opener.open(request.Request(url, data, headers, method=method), timeout=45) as response:
+                    return json.load(response)
+            except error.HTTPError as exc:
+                if i == len(delays)-1 or exc.code not in (408, 429, 500, 502, 503, 504):
+                    raise
+                exc.close()
+            except (OSError, ValueError, HTTPException):
+                if i == len(delays)-1:
+                    raise
     return query
 
 
@@ -74,7 +91,13 @@ def mode(role, spec, active, limit=1):
 
 
 def verify(role, expected, actual, active, limit=1):
-    R["ready"](role, actual)
+    try:
+        R["ready"](role, actual)
+    except R["Stop"] as exc:
+        reasons = {"not ready": "ready", "job retries or parallelism": "tasks",
+                   "pinned or split revisions": "traffic", "allocation": "allocation",
+                   "revision": "revision"}
+        raise SystemExit("Emlis-STOP " + role + "-" + reasons.get(str(exc), "state")) from None
     if not active:
         P["check_state"](role, expected, actual)
         return
@@ -114,15 +137,13 @@ def inspect(query, config, specs, active, limit=1, *, closing=False):
     # Only on rollback, retain the two exact paused schedules. Every trigger
     # must still have lost its grant and all Cloud Run work must be settled.
     locations = S["SCHED"] + project + "/locations"
-    listing = query(locations + "?pageSize=100")
-    regions = {item["locationId"] for item in listing["locations"]}
-    require(not listing.get("nextPageToken") and P["REGION"] in regions
-            and all(re.fullmatch("[a-z][a-z0-9-]*[0-9]", x) for x in regions), "regions")
+    regions = S["regions_for"](query, project, number)
 
     def inactive(region):
         schedules = query(locations + "/" + region + "/jobs?pageSize=3")
         rows = schedules.get("jobs", [])
-        require(not schedules.get("nextPageToken") and isinstance(rows, list) and
+        require(not schedules.get("nextPageToken") and not schedules.get("unreachable")
+                and isinstance(rows, list) and
                 (not rows or (closing and region == P["REGION"] and len(rows) <= len(S["JOBS"]))),
                 "scheduler")
         expected = {S["definition"](project, r)["name"]: r for r in S["JOBS"]}
