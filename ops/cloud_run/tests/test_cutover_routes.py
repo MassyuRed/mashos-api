@@ -63,8 +63,17 @@ def test_owner_probe_on_actual_tokyo_release(api):
     import runpy
     guard = runpy.run_path(str(Path(__file__).resolve().parents[1] / "provision/api_access.py"))
 
+    import httpx
+    from start_api import build_app
+    origins = ("https://emlis.app", PREVIEW)
+    assert guard["PREFLIGHT"] == ROUTES
+    assert guard["ROUTES"] == {200: PUBLIC, 401: MEMBER + ("/emotion/piece/history",), 410: RETIRED}
+
     async def run():
-        async with api.client as client:
+        with patch.dict(os.environ, MYMODEL_CORS_ORIGINS=",".join(origins)):
+            app = build_app()
+        async with api.client, httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
+                                                base_url="https://api.invalid", trust_env=False) as client:
             loop = asyncio.get_running_loop()
             visited = []
 
@@ -73,12 +82,15 @@ def test_owner_probe_on_actual_tokyo_release(api):
                 assert not any(k.lower() in ("authorization", "cookie") for k in headers)
                 coro = client.request(method, url, headers=headers, follow_redirects=False)
                 result = asyncio.run_coroutine_threadsafe(coro, loop).result(timeout=10)
-                visited.append((method, result.status_code))
+                visited.append((method, result.status_code, headers.get("Origin")))
                 return result.status_code, result.headers, result.content
 
-            await asyncio.to_thread(guard["probe"], "https://api.invalid", ["https://web.invalid"], fetch)
-            assert visited == ([("GET", 200)] * 2 + [("GET", 401)] * 6 + [("GET", 410)] * 3
-                               + [("OPTIONS", 200), ("OPTIONS", 403)])
+            await asyncio.to_thread(guard["probe"], "https://api.invalid", origins, fetch)
+            expected = [("GET", code, None) for code, paths in guard["ROUTES"].items() for path in paths]
+            for site in (*origins, "https://outside.invalid"):
+                expected += [("OPTIONS", 200 if site in origins else 403, site)] * 6
+                expected += [("GET", 401 if site in origins else 403, site)]
+            assert visited == expected
     asyncio.run(run())
 
 

@@ -160,6 +160,104 @@ class Access(unittest.TestCase):
         M["close"](self.query, CONFIG)
         self.assertTrue(M["closed"](self.api))
 
+    def disconnect_after_open(self, *, operation=False, change=None):
+        name = "projects/" + CONFIG["project"] + "/locations/asia-northeast1/operations/op-1"
+        href = M["P"]["RUN"] + name
+        receipt = {}
+        lost = False
+
+        def query(url, body=None, method=None):
+            nonlocal lost
+            if receipt and not lost and url == (href if operation else API):
+                lost = True
+                if change:
+                    change(self.api, receipt)
+                raise TimeoutError
+            if url == href:
+                return receipt
+            response = self.query(url, body, method)
+            if method == "PATCH" and body["ingress"] == M["EXTERNAL"]:
+                receipt.update(name=name, done=True, response=deepcopy(self.api))
+                return {"name": name} if operation else receipt
+            return response
+
+        with patch("time.sleep"):
+            M["expose"](query, CONFIG, IMAGES, 8, ["https://web.invalid"], self.confirm,
+                        Mock(side_effect=AssertionError("No probes after interrupted update")))
+
+    def test_disconnect_after_confirmed_open_recloses_exact_version(self):
+        self.assertRaisesRegex(SystemExit, "api-open-interrupted-closed", self.disconnect_after_open)
+        self.assertEqual(self.changes, [M["EXTERNAL"], M["INTERNAL"]])
+        self.assertTrue(M["closed"](self.api))
+        self.bill.assert_not_called()
+
+    def test_disconnect_during_wait_reads_same_operation_without_reopening(self):
+        with self.assertRaisesRegex(SystemExit, "api-open-interrupted-closed"):
+            self.disconnect_after_open(operation=True)
+        self.assertEqual(self.changes, [M["EXTERNAL"], M["INTERNAL"]])
+        self.assertTrue(M["closed"](self.api))
+
+    def test_no_compensating_write_with_newer_etag_or_different_operation(self):
+        original = deepcopy(self.api)
+        for change in (lambda doc, op: doc.update(etag="other-change"),
+                       lambda doc, op: op.update(name="projects/other/locations/x/operations/op-1"),
+                       lambda doc, op: op.update(done=False),
+                       lambda doc, op: op.update(error={"code": 409}),
+                       lambda doc, op: op.pop("response"),
+                       lambda doc, op: op["response"].update(uid="other-service"),
+                       lambda doc, op: op["response"].update(latestReadyRevision="different")):
+            self.api.clear()
+            self.api.update(deepcopy(original))
+            self.changes.clear()
+            with self.assertRaisesRegex(SystemExit, "inspect-api-access"):
+                self.disconnect_after_open(operation=True, change=change)
+            self.assertEqual(self.changes, [M["EXTERNAL"]])
+        self.bill.assert_not_called()
+
+    def test_requested_closure_is_not_confirmed_while_reconciling(self):
+        for drift in (dict(reconciling=True), dict(observedGeneration="0"), dict(generation=None)):
+            with patch.dict(self.api, drift):
+                self.assertFalse(M["closed"](self.api))
+                self.assertRaisesRegex(SystemExit, "inspect-api-access", M["close"], self.query, CONFIG)
+        self.assertEqual(self.changes, [])
+
+    def test_site_preflight_or_final_read_failure_recloses(self):
+        original = deepcopy(self.api)
+        site = "https://example.invalid"
+
+        def probe_failure(issue):
+            def fetch(url, method, headers):
+                self.assertIn(method, ("OPTIONS", "GET"))
+                self.assertFalse({"authorization", "cookie"}.intersection(k.lower() for k in headers))
+                allowed = headers["Origin"] == site
+                if not allowed:
+                    return (403, {} if issue != "foreign" else {"access-control-allow-origin":"*"}, b"")
+                response = {"access-control-allow-origin": site,
+                            "access-control-allow-credentials": "true", "vary": "Accept-Encoding, Origin"}
+                if method == "GET":
+                    if issue == "read":
+                        response.pop("access-control-allow-origin")
+                    return (200 if issue == "auth" else 401), response, b""
+                verb = headers["Access-Control-Request-Method"]
+                response["access-control-allow-methods"] = "GET,DELETE,POST" if issue == "edit" else verb
+                keys = headers["Access-Control-Request-Headers"]
+                response["access-control-allow-headers"] = keys.replace(issue, "removed")
+                if issue == "vary":
+                    response.pop("vary")
+                return 200, response, b""
+            return lambda base, origins: M["web_access"](base, origins, fetch)
+
+        for fault in ("x-piece-image-policy", "x-watashi-map-renderer", "edit", "read",
+                      "foreign", "auth", "vary", "idempotency-key"):
+            with self.subTest(fault=fault):
+                self.api.clear()
+                self.api.update(deepcopy(original))
+                self.changes.clear()
+                self.assertRaisesRegex(SystemExit, "api-probe-closed", self.expose, probe_failure(fault))
+                self.assertEqual(self.changes, [M["EXTERNAL"], M["INTERNAL"]])
+                self.assertTrue(M["closed"](self.api))
+        self.bill.assert_not_called()
+
     def test_probe_does_not_accept_wrong_status_redirect_or_old_host(self):
         for answer in [(200, {}, b'{"status":"no"}'), (302, {}, b'{}'),
                        (200, {"location":"other"}, b'{"status":"ok"}'),

@@ -56,19 +56,62 @@ def probe(base, origins, fetch=anonymous):
                 require(payload.get("status") == "ok", "external-health")
             if path == "/app/bootstrap":
                 require(isinstance(payload.get("feature_flags"), dict), "external-bootstrap")
-    keys = {"authorization", "content-type", "x-platform", "idempotency-key"}
-    for site in [*origins, "https://outside.invalid"]:
-        hdr = {"Origin": site, "Access-Control-Request-Method": "POST",
-               "Access-Control-Request-Headers": ", ".join(sorted(keys))}
-        code, headers, _ = fetch(base + "/emotion/submit", "OPTIONS", hdr)
-        allowed = headers.get("access-control-allow-origin")
-        require("location" not in headers, "external-redirect")
-        if site in origins:
-            require(code == 200 and allowed == site and
-                    keys <= {k.strip().lower() for k in headers["access-control-allow-headers"].split(",")}
-                    and "POST" in headers["access-control-allow-methods"].split(", "), "external-web")
-        else:
-            require(code == 403 and allowed is None, "external-origin")
+    web_access(base, origins, fetch)
+
+
+# Only perform OPTIONS and a read without credentials. No actual save, edit,
+# publication or deletion. Use the same header sets as the two Web applications.
+COMMON = {"authorization", "content-type", "x-platform"}
+KEYED = COMMON | {"idempotency-key"}
+PIECE = KEYED | {"x-piece-" + name for name in (
+    "image-policy", "image-quota", "publication", "palette", "decoration-palette",
+    "color-palette", "layout-edit", "plus-editor")}
+MAP = COMMON | {"x-watashi-map-" + name for name in (
+    "renderer", "continuation", "continuation-items", "continuation-status", "retained-read")}
+PREFLIGHT = (
+    ("/emotion/submit", "POST", KEYED),
+    ("/emotion/piece/preview", "POST", PIECE),
+    ("/emotion/piece/save", "POST", PIECE),
+    ("/emotion/piece/id/visibility", "PATCH", PIECE),
+    ("/emotion/piece/id", "DELETE", KEYED),
+    ("/self-structure/latest?ensure=false&background=true", "GET", MAP),
+)
+
+
+def tokens(headers, key):
+    return {s.strip().lower() for s in headers.get(key, "").split(",") if s.strip()}
+
+
+def check_origin(headers, site, accepted):
+    require("location" not in headers, "external-redirect")
+    allowed = headers.get("access-control-allow-origin")
+    if accepted:
+        require(allowed == site and headers.get("access-control-allow-credentials") == "true"
+                and "origin" in tokens(headers, "vary"), "external-web")
+    else:
+        require(allowed is None, "external-origin")
+
+
+def web_access(base, origins, fetch):
+    outside = "https://outside.invalid"
+    require(origins and outside not in origins, "external-origins")
+    for site in [*origins, outside]:
+        accepted = site in origins
+        for path, verb, requested in PREFLIGHT:
+            hdr = {"Origin": site, "Access-Control-Request-Method": verb,
+                   "Access-Control-Request-Headers": ", ".join(sorted(requested))}
+            code, headers, _ = fetch(base + path, "OPTIONS", hdr)
+            check_origin(headers, site, accepted)
+            if accepted:
+                require(code == 200 and requested <= tokens(headers, "access-control-allow-headers")
+                        and verb.lower() in tokens(headers, "access-control-allow-methods"), "external-web")
+            else:
+                require(code == 403, "external-origin")
+        # A successful preflight does not imply a Web client can read the
+        # actual response. Confirm the authentication boundary on both sides.
+        code, headers, _ = fetch(base + "/piece/library", "GET", {"Origin": site})
+        check_origin(headers, site, accepted)
+        require(code == (401 if accepted else 403), "external-auth")
 
 
 def identity(config, doc):
@@ -80,22 +123,49 @@ def identity(config, doc):
     return doc
 
 
-def closed(doc):
+def internal_requested(doc):
     return doc["ingress"] == INTERNAL and doc.get("invokerIamDisabled", False) is False
 
 
-def apply(query, config, before, opening):
+def settled(doc):
+    return (not doc.get("reconciling") and bool(doc.get("generation"))
+            and doc["generation"] == doc.get("observedGeneration"))
+
+
+def closed(doc):
+    return internal_requested(doc) and settled(doc)
+
+
+def request_change(query, config, before, opening):
     url = A["endpoint"](config, "api")
     body = {"name": before["name"], "etag": before["etag"], "invokerIamDisabled": opening,
             "ingress": EXTERNAL if opening else INTERNAL}
-    op = query(url + MASK, body, "PATCH")
-    P["wait"](query, op, config["project"], config["number"])
-    after = identity(config, query(url))
+    return query(url + MASK, body, "PATCH")
+
+
+def verify_change(config, before, after, opening):
+    identity(config, after)
     require(after["uid"] == before["uid"] and after["etag"] != before["etag"]
-            and not after.get("reconciling") and after["generation"] == after["observedGeneration"]
-            and after["ingress"] == body["ingress"]
+            and settled(after) and after["ingress"] == (EXTERNAL if opening else INTERNAL)
             and after.get("invokerIamDisabled", False) is opening, "api-change-unknown")
     return after
+
+
+def completed_open(query, config, before, operation):
+    # A lost reply to PATCH itself has no receipt. Never infer ownership just
+    # from seeing a public service. For a known operation use only its result.
+    require(operation, "api-operation-missing")
+    if operation.get("done") is not True:
+        P["validated"](operation, config["project"], config["number"])
+        name = operation["name"]
+        operation = query(P["RUN"] + name)
+        require(operation.get("name") == name, "api-operation-identity")
+    require(operation.get("done") is True and not operation.get("error")
+            and isinstance(operation.get("response"), dict), "api-operation-unknown")
+    receipt = verify_change(config, before, operation["response"], True)
+    require(receipt["latestReadyRevision"] == before["latestReadyRevision"]
+            and receipt["template"] == before["template"], "api-operation-revision")
+    return receipt
 
 
 def close(query, config, expected=None):
@@ -105,8 +175,12 @@ def close(query, config, expected=None):
     if expected:
         require(current["uid"] == expected["uid"] and current["etag"] == expected["etag"],
                 "api-changed")
-    if not closed(current):
-        apply(query, config, current, False)
+    if internal_requested(current):
+        require(settled(current), "inspect-api-access")
+        return
+    op = request_change(query, config, current, False)
+    P["wait"](query, op, config["project"], config["number"])
+    verify_change(config, current, query(A["endpoint"](config, "api")), False)
 
 
 def ready(query, config, images, limit):
@@ -128,11 +202,21 @@ def expose(query, config, images, limit, origins, confirm, check=probe):
     require(again == snapshot, "api-changed")
     resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
     secret = L["BILLING"]["signing_secret"](query, config, before, P)
-    # If the result of the mutation is ambiguous do not issue another write blindly.
+    operation = None
     try:
-        after = apply(query, config, before, True)
+        operation = request_change(query, config, before, True)
+        P["wait"](query, operation, config["project"], config["number"])
+        after = verify_change(config, before, query(A["endpoint"](config, "api")), True)
     except (Exception, SystemExit, KeyboardInterrupt):
-        raise SystemExit("Emlis-STOP inspect-api-access") from None
+        # A successful switch can outlive the connection that was checking it.
+        # Do not retry opening. Close only when the exact operation completed
+        # and a fresh service read still has its UID and etag.
+        try:
+            receipt = completed_open(query, config, before, operation)
+            close(query, config, receipt)
+        except (Exception, SystemExit, KeyboardInterrupt):
+            raise SystemExit("Emlis-STOP inspect-api-access") from None
+        raise SystemExit("Emlis-STOP api-open-interrupted-closed") from None
     try:
         require(after["latestReadyRevision"] == before["latestReadyRevision"]
                 and after["template"] == before["template"], "api-revision")
@@ -195,6 +279,8 @@ def main(argv=None):
     query = A["connect"](config)
     if args.action != "open":
         doc = identity(config, query(A["endpoint"](config, "api")))
+        if internal_requested(doc):
+            require(settled(doc), "inspect-api-access")
         if args.action == "inspect" or closed(doc):
             print("Emlis-API-INTERNAL" if closed(doc) else "Emlis-API-NOT-INTERNAL")
             return
