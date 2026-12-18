@@ -109,6 +109,30 @@ class Stage(unittest.TestCase):
         self.assertTrue(all(len(v["versions"]) == 1 for v in self.manager.rows.values()))
         self.assertRaisesRegex(SystemExit, "stage-options", self.stage)
 
+    def test_daily_update_between_staging_and_first_connection(self):
+        # A maintenance deployment changes only the image, not the sealed
+        # settings. A stale manifest must still fail BEFORE collecting values.
+        self.stage()
+        self.assert_sealed()
+        self.manager.writes.clear()
+        self.src.calls.clear()
+        doc = self.cloud.docs["daily"]
+        image = doc["template"]["template"]["containers"][0]
+        current = dict(IMAGES, daily="sha256:" + hashlib.sha256(b"next-daily").hexdigest())
+        image["image"] = image["image"].split("@")[0] + "@" + current["daily"]
+        doc.update(etag="after-update", generation="2", observedGeneration="2")
+        with self.assertRaises(SystemExit):
+            self.apply()
+        self.assertFalse(self.manager.writes or self.src.calls or self.cloud.patches or self.times)
+        self.assert_sealed()
+        L["run"](current, T["HASH"], "https://example.invalid", "endpoint", T["TOKYO"],
+                 play_project=T["PROJECT"], owner_login=True)
+        self.assertEqual(sum(":addVersion" in p for p in self.manager.writes), 6)
+        self.assertEqual(len(self.manager.rows), 91)
+        self.assertTrue(all(len(row["versions"]) == 1 for row in self.manager.rows.values()))
+        self.assertEqual(set(self.cloud.patches), set(current))
+        self.assertTrue(doc["template"]["template"]["containers"][0]["image"].endswith("@" + current["daily"]))
+
     def test_seal_never_imports_development_exceptions(self):
         self.src.settings["api"][L["BRIDGE"]["BYPASS"]] = "true"
         self.src.settings["api"][L["BRIDGE"]["BYPASS_USERS"]] = F["SENTINEL"]
