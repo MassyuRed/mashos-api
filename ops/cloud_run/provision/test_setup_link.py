@@ -119,6 +119,26 @@ class Wrapper(unittest.TestCase):
             self.assertRaisesRegex(SystemExit, "link-source", M["main"], [REV, "--verify"])
         self.assertFalse(self.folder.exists())
 
+    def test_stage_is_not_full_link_and_requires_terminal(self):
+        args = [REV, "--stage", *ARGS[2:]]
+        with patch.object(sys.stdin, "isatty", return_value=False):
+            self.assertRaisesRegex(SystemExit, "private-terminal", M["main"], args)
+        self.assertFalse(self.files)
+        callback = Mock()
+        def prepare(root, rev):
+            link, images, target = M["prepare"](root, rev)
+            link["PLAY"]["PROJECT_HASH"] = hashlib.sha256(PROJECT.encode()).hexdigest()
+            link["run"] = callback
+            return link, images, target
+        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True), \
+                patch.dict(M["main"].__globals__, prepare=prepare):
+            M["main"](args)
+        self.assertEqual(self.files, list(M["FILES"]))
+        self.assertEqual(callback.call_count, 1)
+        self.assertEqual(callback.call_args.kwargs,
+                         dict(play_project=PROJECT, owner_login=True, stage=True))
+        self.assertFalse(self.folder.exists())
+
     def test_apply_has_no_key_entry_or_activation_mode(self):
         callback = Mock()
         def prepare(root, rev):

@@ -19,12 +19,13 @@ PINS = {
 }
 
 
-def service_reader(read, overrides):
+def service_reader(read, overrides, *, stage=False):
     """Accept only the direct, single-use reads used by from_render.collect."""
     require(set(overrides) in ({B["API"],B["CORS"]},{B["API"],B["CORS"],B["AUDIENCE"]}),
             "source-overrides")
     queries = {"?"+urlencode({"name":n,"type":t,"includePreviews":"false","limit":"2"}):role
                for role,(n,t) in B["SERVICES"].items()}
+    allowed = B["CONFIG"]["selected"](source=True) if stage else B["CONFIG"]["SOURCE_ALLOWED"]
     keys, files = {}, set()
 
     def get(path):
@@ -36,7 +37,7 @@ def service_reader(read, overrides):
             sid = service["id"]
             identity = service["ownerId"]+":"+sid
             require(hashlib.sha256(identity.encode()).hexdigest()==PINS[role],"source-identity-"+role)
-            for key in B["CONFIG"]["SOURCE_ALLOWED"][role]:
+            for key in allowed[role]:
                 if role!="api" or key not in overrides:
                     keys[f"/{sid}/env-vars/{key}"] = (sid,key)
             return rows
@@ -56,7 +57,7 @@ def service_reader(read, overrides):
     return get
 
 
-def collect(overrides):
+def collect(overrides, *, stage=False):
     # The context manager checks server-side revocation before returning.
-    with CLI["owner_session"](lambda read:service_reader(read,overrides)) as get:
-        return B["collect"](get,overrides)
+    with CLI["owner_session"](lambda read:service_reader(read,overrides,stage=stage)) as get:
+        return B["collect"](get,overrides,stage=stage)

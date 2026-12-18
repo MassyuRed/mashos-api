@@ -15,17 +15,17 @@ FILES = {
     "provision/first.json": "ee7ea648e347aadf8392ccb1dcb7146b138a73bc54a519f9d7412d7c391248a3",
     "provision/offline.py": "f8909c944e91407b69b80a615881edfad1065c9088aa1352cbc290a534754803",
     "provision/create.py": "7fe1576cced7069db5899a7ecad7aec627011b42567b0617818140c1fba048bd",
-    "provision/import_secrets.py": "38e0ea2d0fbaf950abe9fccf959889d620bf8968f6daa0012d64d1f92e2f841e",
+    "provision/import_secrets.py": "b90c58036ffd224c55f87cdad3d696f51cdec6d1a06dbab6b46207da024250eb",
     "deploy/rollout.py": "c709cbe067b33f8c68b2ed813b0babe9232a965dfdfc8f932804044d5453e742",
     "provision/schedules.py": "f54f619a1883a887d5eb83d18a464c594a227a302e156718660f6f4ab8700759",
     "provision/activate.py": "212ca97685b47a3467193740332ffef69ff193731534647d6abb8c8531889da7",
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/attach.py": "2432867c2ebc2b8c1cc7559f1e4d8228099547232d97f5f90baa5e8ceebf3147",
-    "provision/from_render.py": "b6947b8d27927beeb8ef2ed70b41540e16f55eacdd79e1ba9260cd8e7f86404c",
+    "provision/from_render.py": "dfcd78bfbbd6b17958e3fd5f400b51481c6682238f855fc2b83bb224f2539acb",
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",
     "provision/measure_login.py": "2b3959b218d4190679fd7b1c21e82d947e5cbfe41c11c0c0f397b008341bb9bf",
-    "provision/link_login.py": "5d3a8f9935eaffe506e3ff39100adfb688b1b0a68f9613151cfedcc4b7b5faa5",
-    "provision/link_private.py": "f4270194166710ba30c01fd91af4c49fdd348ce37733f4b49e604fba4ee01045",
+    "provision/link_login.py": "22a6a61ab96d28ac5124ae9f9d6c3d0130cdfa18435ca4366a689d9dcf5aabbd",
+    "provision/link_private.py": "79201493adf1a07351d76a1612901b3973243357afc51b70997cac33abbbc7ba",
     "provision/private_images.json": "7fea76d4ecb241b75ac3678f958bf999e36b7ac3972e40d5ecdb61df84bd09ee",
     "provision/play_notifications.py": "4177fde3fe26b9ac3cfbf628dbb29c24fd7dec862712d8de0d63ae71aa13e28a",
     "provision/api_access.py": "9e70bb0c82106ad96b54327559a75984c92ba67f1a20092548b4f419296fb214",
@@ -90,7 +90,7 @@ def main(argv):
         return
     verify = options == ["--verify"]
     if not verify:
-        if len(options) != 5 or options[0] != "--apply" or options[3] != "endpoint":
+        if len(options) != 5 or options[0] not in ("--apply", "--stage") or options[3] != "endpoint":
             raise SystemExit("Emlis-STOP link-options")
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise SystemExit("Emlis-STOP private-terminal")
@@ -111,6 +111,9 @@ def main(argv):
         print("東京の受付", api)
         print("接続を許可するWebサイト", origins)
         print("Google Playの通知で照合する宛先", api + link["PLAY"]["PATH"])
+        if options[0] == "--stage":
+            link["run"](images, target, origins, audience, api, play_project=project, owner_login=True, stage=True)
+            return
         link["run"](images, target, origins, audience, api, play_project=project, owner_login=True)
 
 

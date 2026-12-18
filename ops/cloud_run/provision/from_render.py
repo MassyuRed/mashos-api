@@ -115,14 +115,15 @@ def discover(get):
     return ids
 
 
-def collect(get, overrides):
+def collect(get, overrides, *, stage=False):
     # https://api-docs.render.com/reference/retrieve-env-var
     # https://api-docs.render.com/reference/retrieve-secret-file
+    allowed = CONFIG["selected"](source=True) if stage else CONFIG["SOURCE_ALLOWED"]
     ids = discover(get)
     result = {}
     for role, sid in ids.items():
         values = dict(overrides) if role == "api" else {}
-        for name in sorted(CONFIG["SOURCE_ALLOWED"][role] - values.keys()):
+        for name in sorted(allowed[role] - values.keys()):
             var = get(f"/{sid}/env-vars/{name}")
             require(var.get("key") == name and isinstance(var.get("value"), str),
                     "render-env-" + role + "-" + name)

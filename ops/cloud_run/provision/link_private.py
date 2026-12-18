@@ -73,7 +73,7 @@ def verify_billing(settings):
             "google-push-sender")
 
 
-def verify_shared(settings):
+def verify_shared(settings, *, stage=False):
     """Compare the destinations of shared work, without copying one role's credentials."""
     api, worker = settings["api"], settings["worker"]
     # The worker handles the initial reply. Analysis history is bound to the
@@ -108,6 +108,8 @@ def verify_shared(settings):
         raw = base64.urlsafe_b64decode(encoded + "=")
         require(base64.urlsafe_b64encode(raw).rstrip(b"=") == encoded.encode()
                 and 0 < int.from_bytes(raw, "big") < P256_ORDER, "web-push-key")
+        if stage:
+            return  # No contact address or pilot values in this phase.
         for cfg in (api, worker):
             require(re.fullmatch(r"(?:mailto:[A-Za-z0-9._+%-]+@|https://)(?:[A-Za-z0-9-]+\.)+[A-Za-z]{2,63}",
                                  cfg["EMLIS_WEB_PUSH_VAPID_SUBJECT"]), "web-push-subject")
@@ -136,10 +138,11 @@ def verify_destinations(settings, overrides):
             require("onrender.com" not in value, "legacy-destination")
 
 
-def preflight_secrets(project, number, settings, pending=None):
+def preflight_secrets(project, number, settings, pending=None, *, stage=False):
     """Compare every existing secret before allowing the first new write."""
     config = BRIDGE["CONFIG"]
-    require({role: set(values) for role, values in settings.items()} == config["ALLOWED"],
+    expected = config["selected"]() if stage else config["ALLOWED"]
+    require({role: set(values) for role, values in settings.items()} == expected,
             "secret-setting-set")
     client = config["client"](config["admin_token"](project, number), number)
 
@@ -153,8 +156,10 @@ def preflight_secrets(project, number, settings, pending=None):
                 for suffix in ("ENDPOINT", "MODEL", "API_KEY")]
     all_keys = {(role, key) for role, values in settings.items() for key in values}
     for role, key in measured + sorted(all_keys.difference(measured)):
+        if stage and (role, key) in measured:
+            require(read_only("/" + config["secret_id"](role, key), optional=True) is not None, "measured-missing")
         config["provision"](read_only, project, number, role, key, settings[role][key],
-                            pending=pending, check=True)
+                            pending=pending, check=True, seal=stage and (role, key) not in measured)
 
 
 def load(path):
@@ -177,16 +182,17 @@ def source_subscription(config, project, audience):
     return row
 
 
-def verify_source(config, project, before, settings):
+def verify_source(config, project, before, settings, *, stage=False):
     api = settings["api"]
     require(api[PLAY["SENDER"]] == before["pushConfig"]["oidcToken"]["serviceAccountEmail"],
             "play-source-sender")
     require(api[PLAY["AUDIENCE"]] == PLAY["tokyo"](config) + PLAY["PATH"], "play-endpoint")
-    BILLING["verify"](BILLING["RENDER"], api[BILLING["KEY"]])
+    if not stage:
+        BILLING["verify"](BILLING["RENDER"], api[BILLING["KEY"]])
     require(PLAY["subscription"](ADMIN["connect"](config), project) == before, "play-source-changed")
 
 
-def run(images, allowed, origins, audience, api, *, play_project, owner_login=False):
+def run(images, allowed, origins, audience, api, *, play_project, owner_login=False, stage=False):
     require(sys.stdin.isatty(), "private-terminal")
     source, project, number = PROJECT["discover"]()
     require(project and sha256((number + ":" + project).encode()).hexdigest() == allowed,
@@ -206,14 +212,17 @@ def run(images, allowed, origins, audience, api, *, play_project, owner_login=Fa
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             raise SystemExit("Emlis-STOP link-running") from None
-        connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login, play_project)
+        connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login, play_project, stage)
     finally:
         os.close(lock)
 
 
-def connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login, play_project):
+def connect_private(private, lock, project, number, config, initial, images, origins, audience, api, owner_login, play_project, stage):
     filename = private / "refs.json"
     resume = os.path.lexists(filename)
+    if stage:
+        require(not resume and owner_login and audience == "endpoint" and sys.stdout.isatty(),
+                "stage-options")
     require(audience in ("origin", "endpoint", "keep"), "google-audience")
     args = argparse.Namespace(number=number, project=project, out=str(filename), apply=not resume,
                               api_origin=api, cors_origins=origins, google_audience=audience)
@@ -252,6 +261,9 @@ def connect_private(private, lock, project, number, config, initial, images, ori
         require(api == PLAY["tokyo"](config), "play-endpoint")
         source = source_subscription(config, play_project, audience)
         print("Emlis Production の4件が非公開で実設定のない状態です。")
+        if stage:
+            seal_technical(config, initial, play_project, source, overrides, pin, binding, pending, pinned)
+            return
         print("Render の接続鍵・署名ファイル・テスト利用者の設定を東京の Secret Manager に保管します。")
         print("利用料が発生します。受付は実際の接続先で起動確認します。公開・配信・購入開始は行いません。")
         if owner_login:
@@ -284,6 +296,53 @@ def connect_private(private, lock, project, number, config, initial, images, ori
         print("Emlis-CONFIG-PRIVATE")
         if not owner_login:
             print("Renderの一時キーを失効させてください。")
+
+
+def seal_technical(config, initial, play_project, source, overrides, pin, binding, pending, pinned):
+    """Keep v1 in Tokyo without granting access, attaching resources or activating the app."""
+    project, number = config["project"], config["number"]
+    importer = BRIDGE["CONFIG"]
+    pairs = {(role, key) for role, keys in importer["selected"]().items() for key in keys}
+    targets = pairs - importer["MEASURED"]
+    active = pending.identifier
+    require(len(pairs) == 85 and len(targets) == 82 and (not active or active in
+            {importer["secret_id"](r, k) for r, k in targets}), "technical-scope")
+    print("東京に技術設定82件（DB・決済・通知・AIの本番用の鍵を含む）を保管します。保管料が発生し得ます。")
+    print("利用者IDと通知用連絡先の設定6件は取得しません。新たな権限付与、接続、公開、配信はしません。")
+    print("Renderの一時ログインには更新権限があります。読取りだけに使い、保管前に解除します。")
+    require(input("保管のみ実行する場合は yes を入力してください。\n").strip() == "yes", "cancelled")
+    resource.setrlimit(resource.RLIMIT_CORE, (0,0))
+    payload = runpy.run_path(str(HERE / "link_login.py"))["collect"](overrides, stage=True)
+    settings = importer["normalize"](payload, stage=True)
+    del payload
+    verify_destinations(settings, overrides)
+    verify_billing(settings)
+    verify_shared(settings, stage=True)
+    verify_source(config, play_project, source, settings, stage=True)
+    preflight_secrets(project, number, settings, pending, stage=True)
+    query = ADMIN["connect"](config)
+    verify_route(query, config, PLAY["tokyo"](config))
+    ADMIN["inspect"](query, config, initial, set())
+    if not pinned:
+        importer["write_private"](pin, binding)
+    client = importer["client"](importer["admin_token"](project, number), number)
+
+    def storage(path, body=None, optional=False):
+        require(body is None or path.startswith("?secretId=") or path.endswith(":addVersion"),
+                "stage-write")
+        return client(path, body, optional=optional)
+
+    order = sorted(targets, key=lambda p: (importer["secret_id"](*p) != active, p))
+    for i, (role, key) in enumerate(order, start=1):
+        importer["provision"](storage, project, number, role, key,
+                              settings[role][key], pending=pending, seal=True)
+        if i % 10 == 0:
+            print("保管確認", i, "/ 82", flush=True)
+    require(not pending.identifier, "sealed-pending")
+    preflight_secrets(project, number, settings, pending, stage=True)
+    del settings
+    ADMIN["inspect"](ADMIN["connect"](config), config, initial, set())
+    print("Emlis-STAGED 85/91 sealed=82 deferred=6")
 
 
 def main():

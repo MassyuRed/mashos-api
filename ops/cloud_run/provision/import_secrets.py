@@ -7,10 +7,12 @@ Output contains version references only; there is no source export or rotation.
 """
 import argparse
 import base64
+import hashlib
 import hmac
 import json
 import os
 from pathlib import Path
+from http.client import HTTPException
 import re
 import secrets
 import stat
@@ -168,9 +170,25 @@ def origin(value):
                 and parsed.path in ("", "/") and not parsed.query and not parsed.fragment)
 
 
-def normalize(raw):
+# Only the six per-role pilot, purchaser and notification contact values
+# are deferred. Pin the exact technical set so a new setting cannot be
+# transferred by default, even if it is added to SOURCE_ALLOWED later.
+DEFERRED = {"EMLIS_WEB_PUSH_ALLOWED_USER_IDS", "EMLIS_WEB_PUSH_VAPID_SUBJECT",
+            "COCOLON_IAP_IOS_REVIEW_CHECKOUT_USER_ID", "COCOLON_IAP_TEST_CHECKOUT_USER_ID"}
+MEASURED = {("worker", "EMLIS_NATURAL_REPLY_" + suffix) for suffix in ("ENDPOINT", "MODEL", "API_KEY")}
+
+
+def selected(*, source=False):
+    pairs = sorted((r, k) for r, keys in ALLOWED.items() for k in keys - DEFERRED)
+    require(hashlib.sha256(json.dumps(pairs).encode()).hexdigest() ==
+            "2f76286eac34b06fdd3711f585a31deaa005870eac3eb4b6b80a3f025653796e", "technical-scope")
+    return {r: keys - DEFERRED for r, keys in (SOURCE_ALLOWED if source else ALLOWED).items()}
+
+
+def normalize(raw, *, stage=False):
     data = json.loads(raw, object_pairs_hook=unique)
     require(isinstance(data, dict) and set(data) == set(SOURCE_ALLOWED), "roles")
+    allowed = selected(source=True) if stage else SOURCE_ALLOWED
     for role, values in data.items():
         require(isinstance(values, dict), "settings")
         if role == "api":
@@ -184,7 +202,7 @@ def normalize(raw):
             if source.endswith("_BASE64"):
                 value = base64.b64decode(value, validate=True).decode("utf-8")
             values[FCM] = service_key(value)
-        require(set(values) == SOURCE_ALLOWED[role], "settings-" + role)
+        require(set(values) == allowed[role], "settings-" + role)
         if role == "api":
             values[GOOGLE_KEY] = service_key(values[GOOGLE_KEY])
             require(values[APPLE_KEY].startswith("-----BEGIN PRIVATE KEY-----")
@@ -239,13 +257,24 @@ def client(token, number):
         payload = None if body is None else json.dumps(body).encode()
         req = request.Request(base + path, payload, {"Authorization": "Bearer " + token,
                                                      "Content-Type": "application/json"})
-        try:
-            with opener.open(req, timeout=35) as result:
-                return json.load(result)
-        except error.HTTPError as exc:
-            if optional and exc.code == 404:
-                return None
-            raise SystemExit("Emlis-STOP secret-api-" + str(exc.code)) from None
+        # Retry only idempotent reads. A timed-out create or addVersion
+        # must be reconciled using the durable pending identifier instead.
+        for delay in (0, 1, 3, 8):
+            if delay:
+                time.sleep(delay)
+            try:
+                with opener.open(req, timeout=35) as result:
+                    return json.load(result)
+            except error.HTTPError as exc:
+                exc.close()
+                if optional and exc.code == 404:
+                    return None
+                if body is not None or exc.code not in (408, 429, 500, 502, 503, 504):
+                    raise SystemExit("Emlis-STOP secret-api-" + str(exc.code)) from None
+            except (OSError, HTTPException, ValueError):
+                if body is not None:
+                    raise SystemExit("Emlis-STOP secret-write-review") from None
+        raise SystemExit("Emlis-STOP secret-read")
     return call
 
 
@@ -282,6 +311,25 @@ class Pending:
                     "pending-file")
             self.identifier, self.mark = item
 
+    def receipt(self, identifier):
+        # Same filesystem and owner as pending-import. No value, value hash
+        # or credential is ever placed on disk. Bind to the original ACL too.
+        path = self.path.parent / ("sealed-" + identifier)
+        if not os.path.lexists(path):
+            return None
+        st = path.lstat()
+        require(stat.S_ISREG(st.st_mode) and st.st_uid == os.getuid() and st.st_nlink == 1
+                and st.st_mode & 0o077 == 0 and st.st_size < 1024, "sealed-file")
+        obj = json.loads(path.read_bytes(), object_pairs_hook=unique)
+        require(set(obj) == {"mark", "etag"} and re.fullmatch("[0-9a-f]{32}", obj["mark"])
+                and isinstance(obj["etag"], str) and obj["etag"], "sealed-file")
+        return obj
+
+    def seal(self, identifier, tag):
+        require(self.identifier == identifier and self.mark and tag, "sealed-order")
+        path = self.path.parent / ("sealed-" + identifier)
+        write_private(path, json.dumps({"mark": self.mark, "etag": tag}).encode("ascii"))
+
     def start(self, identifier):
         require(self.identifier is None or self.identifier == identifier, "pending-order")
         if self.identifier is None:
@@ -296,14 +344,19 @@ class Pending:
             self.identifier = self.mark = None
 
 
-def provision(call, project, number, role, key, value, *, pending=None, check=False):
+def provision(call, project, number, role, key, value, *, pending=None, check=False, seal=False):
     identifier = secret_id(role, key)
+    if seal:
+        require(pending is not None and key in selected()[role] and (role, key) not in MEASURED,
+                "technical-scope")
+    receipt = pending.receipt(identifier) if pending is not None else None
     path = "/" + identifier
     name = "projects/" + number + "/secrets" + path
     meta = {"replication": REPLICA, "labels": {"emlis": "production", "role": role}}
     info = call(path, optional=True)
     new_object = info is None
     if new_object:
+        require(receipt is None, "sealed-missing")
         if check:
             return
         if pending is not None:
@@ -314,6 +367,8 @@ def provision(call, project, number, role, key, value, *, pending=None, check=Fa
     tracked = pending is not None and pending.identifier == identifier
     if tracked:
         require(info.get("annotations") == {"emlis-import": pending.mark}, "pending-identity")
+    if receipt is not None:
+        require(info.get("annotations") == {"emlis-import": receipt["mark"]}, "sealed-identity")
     policy_url = path + ":getIamPolicy?options.requestedPolicyVersion=3"
     policy = call(policy_url)
     expected = [{"role": ACCESSOR, "members": [
@@ -322,7 +377,11 @@ def provision(call, project, number, role, key, value, *, pending=None, check=Fa
     versions = call(path + "/versions?pageSize=2")
     rows = versions.get("versions", [])
     require(not versions.get("nextPageToken") and len(rows) <= 1, "multiple-versions")
-    if (check or pending is not None) and (not rows or not policy.get("bindings")):
+    if seal:
+        require(not policy.get("bindings"), "sealed-access")
+    if receipt is not None and not policy.get("bindings"):
+        require(policy.get("etag") == receipt["etag"] and rows, "sealed-changed")
+    elif (check or pending is not None) and (not rows or not policy.get("bindings")):
         # An unbound value can only be resumed before its first grant, on this
         # exact import. Do not restore access to an unrelated or completed item.
         require(tracked and not policy.get("bindings") and policy.get("etag"), "secret-incomplete")
@@ -346,6 +405,12 @@ def provision(call, project, number, role, key, value, *, pending=None, check=Fa
             "value-mismatch")
     if check:
         return
+    if seal:
+        if receipt is None:
+            pending.seal(identifier, policy["etag"])
+        if tracked:
+            pending.finish(identifier)
+        return
     if not policy.get("bindings"):
         require(policy.get("etag"), "policy-etag")
         call(path + ":setIamPolicy", {"policy": {**policy, "bindings": expected}})
@@ -360,6 +425,9 @@ def provision(call, project, number, role, key, value, *, pending=None, check=Fa
             raise SystemExit("Emlis-STOP access-check")
     if tracked:
         pending.finish(identifier)
+    if receipt is not None:
+        # The next full preflight must never repair revoked access.
+        (pending.path.parent / ("sealed-" + identifier)).unlink()
     return {"secret": identifier, "version": "1"}
 
 
