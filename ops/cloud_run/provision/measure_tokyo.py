@@ -1,7 +1,11 @@
 """One-shot synthetic first reply measurement. No routing changes or live database."""
 import argparse
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+import fcntl
 import json
 import math
+import os
 from pathlib import Path
 import re
 import runpy
@@ -128,6 +132,81 @@ def check_jobs(q, config, active=None):
             and set(names) == expected, "inspect-existing-jobs")
 
 
+@contextmanager
+def sealed_guard():
+    """Use the same owner-directory lock as link_private, including cleanup."""
+    root = Path.home() / ".emlis-production"
+    root.mkdir(mode=0o700, exist_ok=True)
+    require(root.resolve() == root, "private-directory")
+    fd = os.open(root, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        info = os.fstat(fd)
+        require(info.st_uid == os.getuid() and not info.st_mode & 0o077, "private-directory")
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise SystemExit("Emlis-STOP link-running") from None
+        yield
+    finally:
+        os.close(fd)
+
+
+def check_storage(q, config):
+    """Only inspect metadata and access policies. No versions:access requests."""
+    project, number = config["project"], config["number"]
+    source = P["IMPORT"]
+    root = Path.home() / ".emlis-production"
+    require(not os.path.lexists(root / "refs.json") and not os.path.lexists(root / "pending-import"),
+            "link-incomplete")
+    receipts = {p.name.removeprefix("sealed-") for p in root.glob("sealed-*")}
+    base = f"projects/{number}/secrets"
+    listing = q(P["SM"] + base + "?pageSize=100&fields=secrets(name,labels,annotations,replication),nextPageToken")
+    rows = listing.get("secrets", [])
+    by_name = {item["name"]: item for item in rows}
+    require(not listing.get("nextPageToken") and len(rows) == len(by_name), "other-settings")
+    ai = {base + "/" + ref["secret"] for ref in NAMES.values()}
+    if not receipts and by_name.keys() <= ai:
+        return  # The original pre-import path; registered() checks all three before use.
+
+    # The exact scope of the initial technical import, excluding all six
+    # deferred user/contact settings. Do not infer the scope from the server.
+    sealed = {source["secret_id"](role, key): role
+              for role, keys in source["selected"]().items() for key in keys
+              if (role, key) not in source["MEASURED"]}
+    require(len(sealed) == 82 and set(by_name) == ai | {base + "/" + k for k in sealed},
+            "other-settings")
+    require(receipts == set(sealed), "sealed-receipts")
+    pending = source["Pending"](root)
+    tags = {}
+    for key, role in sealed.items():
+        receipt = pending.receipt(key)
+        name = base + "/" + key
+        meta = by_name[name]
+        require(receipt and meta.get("annotations") == {"emlis-import": receipt["mark"]}
+                and meta.get("replication") == source["REPLICA"]
+                and meta.get("labels") == {"emlis": "production", "role": role}, "sealed-identity")
+        tags[name] = receipt["etag"]
+
+    # Reject inherited runtime grants even if each individual policy is empty.
+    policy = q(P["CRM"] + "projects/" + number + ":getIamPolicy",
+               {"options": {"requestedPolicyVersion": 3}})
+    P["private"](policy)
+    runtime = {f"serviceAccount:emlis-{r}@{project}.iam.gserviceaccount.com" for r in P["KINDS"]}
+    runtime.add(f"principalSet://cloudresourcemanager.googleapis.com/projects/{number}/type/ServiceAccount")
+    require(not any(runtime.intersection(row["members"]) for row in policy.get("bindings", [])),
+            "project-wide-runtime-role")
+
+    def verify(name):
+        acl = q(P["SM"] + name + ":getIamPolicy?options.requestedPolicyVersion=3")
+        require(acl.get("bindings", []) == [] and acl.get("etag") == tags[name], "sealed-access")
+
+    # One metadata listing and one read per sealed policy. The trial never
+    # resolves a sealed version; only the three AI references may reach its job.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(verify, tags))
+    registered(q, config)
+
+
 def closed(q, config):
     check_jobs(q, config)
     state, _, _ = G["inspect"](q, config)
@@ -139,11 +218,7 @@ def closed(q, config):
     specs = G["FIRST"]["OFFLINE"]["plan"](project, number, pins)
     for role, expected in specs.items():
         P["check_state"](role, expected, q(A["endpoint"](config, role)))
-    # The worker identity must still be free of production database and delivery secrets.
-    inventory = q(P["SM"] + f"projects/{number}/secrets?pageSize=100&fields=secrets(name),nextPageToken")
-    allowed = {f"projects/{number}/secrets/" + value["secret"] for value in NAMES.values()}
-    require(not inventory.get("nextPageToken")
-            and {item["name"] for item in inventory.get("secrets", [])} <= allowed, "other-settings")
+    check_storage(q, config)
 
 
 def location(config):
@@ -236,6 +311,21 @@ def summary(report):
     def integer(v, maximum=111):
         require(type(v) is int and 0 <= v <= maximum, "count")
         return v
+    if "cmee_ms" in report:
+        times = report["cmee_ms"]
+        require(report.get("ok") is True and set(report) == {"ok", "cmee_ms"}
+                and type(times) is list and len(times) == 5, "cmee-result")
+        return "Emlis-CMEE-READY 5/5 ms=" + "/".join(str(integer(n, 540000)) for n in times)
+    if "cmee_done" in report:
+        stage = report["stage"]
+        require(report.get("ok") is False and stage in ("start", "save", "worker", "model",
+                "response", "question", "answer", "reread", "owner", "storage", "provider", "timeout",
+                "connection", "payload", "counts"), "cmee-stage")
+        done = integer(report["cmee_done"], 5)
+        calls = integer(report["calls"], 5)
+        received = integer(report["received"], calls)
+        code = integer(report["code"], 599)
+        return f"Emlis-STOP cmee-{stage} done={done} calls={calls} received={received} code={code}"
     if report.get("ok") is False:
         label = report["stage"]
         require(label in ("setup","storage","configuration","trial","timeout","connection",
@@ -352,7 +442,7 @@ def create_trial(q, config, name, spec):
     raise SystemExit("Emlis-STOP create-unconfirmed")
 
 
-def perform(config, q, stamp, *, registered_only=False, fresh=None):
+def perform(config, q, stamp, *, registered_only=False, fresh=None, cmee=False):
     project = config["project"]
     name = I["_repo"](project, stamp)
     url = location(config) + "/" + name
@@ -360,7 +450,12 @@ def perform(config, q, stamp, *, registered_only=False, fresh=None):
     try:
         closed(q, config)
         require(sys.stdin.isatty(), "private-terminal")
-        print("東京で現在の受付と更新後のワーカーを使い、架空の1・10・100人の保存と返答を試します。最大8件が重なり利用料がかかり得ます。")
+        if cmee:
+            require(registered_only, "cmee-registered")
+            print("東京で架空の感情入力5件を1件ずつ確認します。Free・Plus・Premiumの初回と有料2プランの問い・回答を含みます。")
+            print("既存9Bの呼出しは最大5回です。試験の利用料がかかり得ます。")
+        else:
+            print("東京で現在の受付と更新後のワーカーを使い、架空の1・10・100人の保存と返答を試します。最大8件が重なり利用料がかかり得ます。")
         print("本番DB・通知・決済は使いません。試験ジョブと保管先は終了時に削除します。")
         if registered_only:
             print("東京の登録済み3設定だけを使います。Renderには接続しません。")
@@ -386,7 +481,8 @@ def perform(config, q, stamp, *, registered_only=False, fresh=None):
 
         stage = "image"
         try:
-            image = I["build"](project, stamp, I["API_DIGEST"], before_upload=before_upload,serial_first=registered_only)
+            image = I["build"](project, stamp, I["API_DIGEST"], before_upload=before_upload,serial_first=registered_only,
+                               **({"cmee": True} if cmee else {}))
             require(upload_started and refs == NAMES, "pre-upload")
             stage = "pre-run"
             if fresh:
@@ -397,6 +493,8 @@ def perform(config, q, stamp, *, registered_only=False, fresh=None):
                 time.sleep(remaining)
             closed(q, config)
             spec = job(config, stamp, image, refs)
+            if cmee:
+                spec["template"]["template"]["containers"][0]["args"] = ["--live", "--cmee"]
             uid = None
             stage = "create"
             try:
@@ -417,7 +515,10 @@ def perform(config, q, stamp, *, registered_only=False, fresh=None):
                 print("架空入力の試験中です。終了まで画面を閉じないでください。", flush=True)
                 ok = wait(q, config, q(url + ":run", {"etag": doc["etag"]}, "POST"), seconds=810)
                 stage = "output"
-                return result(q, config, name, ok)
+                line = result(q, config, name, ok)
+                if cmee:
+                    require(line.startswith(("Emlis-CMEE-READY ", "Emlis-STOP ")), "wrong-trial")
+                return line
             finally:
                 original = sys.exc_info()[1]
                 if original:
@@ -453,6 +554,7 @@ def main():
     parser.add_argument("--apply", action="store_true")
     parser.add_argument("--registered-only",action="store_true")
     parser.add_argument("--after-create")
+    parser.add_argument("--cmee", action="store_true")
     args=parser.parse_args()
     if not args.apply:
         print("Emlis-OFFLINE no cloud access")
@@ -465,8 +567,9 @@ def main():
             print(retire_unstarted(config, connection(config), args.after_create),flush=True)
         except (Exception, SystemExit, KeyboardInterrupt) as exc:
             raise SystemExit("Emlis-STOP previous-create " + category(exc)) from None
-    outcome = perform(config, connection(config), "m" + secrets.token_hex(7),
-                      registered_only=args.registered_only, fresh=connection)
+    with sealed_guard():
+        outcome = perform(config, connection(config), "m" + secrets.token_hex(7),
+                          registered_only=args.registered_only, fresh=connection, cmee=args.cmee)
     if outcome.startswith("Emlis-STOP"):
         raise SystemExit(outcome)
     print(outcome)

@@ -132,6 +132,39 @@ def check_attempt(role, job, doc):
         raise SystemExit("Emlis-STOP " + reason) from None
 
 
+def check_sibling_slots(role, job, timeline, moment):
+    """Only for a still-enabled sibling during initial handoff, never for pause."""
+    period = JOBS[role][2]
+    reason = role + "-schedule-time"
+
+    def instant(key):
+        try:
+            value = datetime.fromisoformat(job[key].replace("Z", "+00:00"))
+            require(value.tzinfo, reason + "-" + key)
+            return value
+        except (KeyError, AttributeError, TypeError, ValueError):
+            raise SystemExit("Emlis-STOP " + reason + "-" + key) from None
+
+    local = moment.astimezone(JST)
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    due = midnight + ((local - midnight) // period) * period
+    require(instant("scheduleTime") == due + period, reason)
+    if not timeline:
+        # No attempt is expected only when this schedule is newer than the
+        # most recent boundary. Never infer that from a future schedule alone.
+        require(due < instant("userUpdateTime") <= moment, role + "-first-dispatch")
+        return
+
+    # The DB accepts claims only during the first 180s / hour. Require one
+    # completed creation per visible slot, regardless of list pagination/order.
+    span = timedelta(seconds=180 if role == "push" else 3600)
+    require(due <= instant("lastAttemptTime") < due + span, role + "-last-slot")
+    for index, (start, end, latest) in enumerate(sorted(timeline, reverse=True)):
+        slot = due - index * period
+        require(latest == (index == 0) and slot <= start < slot + span and end <= moment,
+                role + "-slot-history")
+
+
 def regions_for(query, project, number=None):
     # Only use the region suffix, never a returned name as the request URL.
     # Disagreement, incomplete pages or a missing Tokyo region must fail closed.
@@ -219,7 +252,7 @@ def verify_active_bindings(key, unit, target):
             and volumes(unit) == volumes(target), key + "-settings")
 
 
-def settled_job(query, url, config, role, doc):
+def settled_job(query, url, config, role, doc, *, timeline=None):
     """Require every run to have completed once, for sibling handoff and for rollback."""
     count = doc.get("executionCount", 0)
     require(type(count) is int and count >= 0, role + "-execution-count")
@@ -271,6 +304,8 @@ def settled_job(query, url, config, role, doc):
                 raise SystemExit("Emlis-STOP " + reason) from None
             if key == latest:
                 require(all(row[k] == ref.get(k) for k in ("createTime", "completionTime")), reason)
+            if timeline is not None:
+                timeline.append((start, end, key == latest))
             seen.add(key)
         token = result.get("nextPageToken")
         if not token:
@@ -283,6 +318,7 @@ def settled_job(query, url, config, role, doc):
 
 def validate_roles(query, config, specs, role, scheduled, *, granted=False):
     project, number = config["project"], config["number"]
+    siblings = {}
     prefix = P["RUN"] + f"projects/{project}/locations/{REGION}/"
     callers = {r: "serviceAccount:" + account(project, r) for r in JOBS}
     project_policy = query(P["CRM"] + "projects/" + number + ":getIamPolicy",
@@ -314,12 +350,14 @@ def validate_roles(query, config, specs, role, scheduled, *, granted=False):
         if key in JOBS:
             # The first schedule can fire before the second is registered.
             # Preserve the no-history guard for every job not yet scheduled.
-            view = settled_job(query, url, config, key, doc) if key in scheduled else doc
+            timeline = []
+            view = settled_job(query, url, config, key, doc, timeline=timeline) if key in scheduled else doc
             P["check_state"](key, specs[key], view)
             if key in scheduled:
                 job = query(SCHED + definition(project, key)["name"].removeprefix("projects/"))
                 check_schedule(project, key, job)
                 check_attempt(key, job, doc)
+                siblings[key] = (job, timeline)
         else:
             # The configured image alone does not establish traffic allocation.
             try:
@@ -352,6 +390,7 @@ def validate_roles(query, config, specs, role, scheduled, *, granted=False):
                     "existing-schedule-permissions")
         else:
             require(bindings == [deploy], key + "-iam")
+    return siblings
 
 
 def check_account(query, project, role):
@@ -412,12 +451,19 @@ def activate(config, images, role, ack, query, clock=now):
     project = config["project"]
     window(config, images, role, ack, clock())
     scheduled = inspect_schedules(query, project, role, config["number"])
-    validate_roles(query, config, specs, role, scheduled)
-    window(config, images, role, ack, clock())
+    def recheck(*, granted=False):
+        siblings = validate_roles(query, config, specs, role, scheduled, granted=granted)
+        # Take one new time after the potentially slow inventory and IAM reads.
+        moment = clock()
+        first = window(config, images, role, ack, moment)
+        for key, (job, timeline) in siblings.items():
+            check_sibling_slots(key, job, timeline, moment)
+        return first
+
+    recheck()
     grant(query, project, role)
     require(inspect_schedules(query, project, role, config["number"]) == scheduled, "schedule-changed")
-    validate_roles(query, config, specs, role, scheduled, granted=True)
-    first = window(config, images, role, ack, clock())
+    first = recheck(granted=True)
     # Never call :run, resume an existing job, or retry an ambiguous create.
     collection = SCHED + project + "/locations/" + REGION + "/jobs"
     uncertain = {"Emlis-STOP HTTP-" + str(code) for code in (408, 500, 502, 503, 504)}

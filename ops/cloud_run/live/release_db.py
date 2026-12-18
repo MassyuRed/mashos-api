@@ -170,6 +170,10 @@ DRAIN = """
     if exists(select from public.emlis_input_threads where active_attempt_id is not null)
        or exists(select from public.astor_jobs where status='running')
     then raise exception 'Drain existing processing before release'; end if;
+    -- A single-recipient push can already be marked failed while its delivery
+    -- is still unknown. Recheck the exact snapshot marker under the writer lock.
+    if exists(select from public.astor_jobs where last_error='native_dispatch_unconfirmed')
+    then raise exception 'Unconfirmed native delivery'; end if;
 """
 PAUSE_GUARD = """
     lock table emlis_delivery.initial,emlis_delivery.submissions,emlis_delivery.effects,
@@ -177,8 +181,8 @@ PAUSE_GUARD = """
     in share row exclusive mode nowait;
     if exists(select from emlis_delivery.initial where state<>'done')
        or exists(select from emlis_delivery.effects where state<>'done')
-       or exists(select from emlis_delivery.native n join public.astor_jobs a using(job_key)
-                 where a.status<>'done')
+       or exists(select from emlis_delivery.native n left join public.astor_jobs a using(job_key)
+                 where a.status is distinct from 'done')
        or exists(select from emlis_delivery.schedule where finished_at is null)
        or exists(select from emlis_delivery.push_bundle where finished_at is null)
     then raise exception 'Unfinished or uncertain delivery'; end if;

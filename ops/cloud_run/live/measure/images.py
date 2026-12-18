@@ -11,7 +11,7 @@ from tempfile import TemporaryDirectory
 
 
 HERE = Path(__file__).resolve().parent
-FILES = ("Dockerfile", "trial.py", "split.py", "database.py", "entry.py", "schema.json")
+FILES = ("Dockerfile", "trial.py", "split.py", "database.py", "entry.py", "cmee.py", "schema.json")
 REGION = "asia-northeast1"
 HOST = REGION + "-docker.pkg.dev"
 API_DIGEST = "sha256:8a1c80ef9bad00eb86fd7ab99808a648b945365afb9568a4f00bc361057c0f81"
@@ -217,14 +217,16 @@ def _upload(project, image, base, context, *, serial_first=False):
         return _confirm(project,image,digest)
 
 
-def _self_test(tag,config):
+def _self_test(tag, config, *, cmee=False):
     report = _run("self-test", ["docker", "run", "--rm", "--network=none", "--read-only",
-                  "--tmpfs", "/tmp:rw,nosuid,nodev,size=384m", tag], config, 480)
+                  "--tmpfs", "/tmp:rw,nosuid,nodev,size=384m", tag, *(["--cmee"] if cmee else [])], config, 480)
+    if cmee and not report.startswith('EMLIS_MEASURE_OFFLINE {"ok":true,"cmee_ms":['):
+        raise RuntimeError("measure-cmee-offline")
     if not report.startswith('EMLIS_MEASURE_OFFLINE {"ok":true,'):
         raise RuntimeError("measure-self-test-report")
 
 
-def build(project, stamp, digest, *, before_upload, serial_first=False):
+def build(project, stamp, digest, *, before_upload, serial_first=False, cmee=False):
     """The caller owns cleanup(project, stamp) in a finally block."""
     name = _repo(project, stamp)
     if digest != API_DIGEST:
@@ -254,7 +256,7 @@ def build(project, stamp, digest, *, before_upload, serial_first=False):
                 raise
             _run("build", [*common,*args],config,900)
         try:
-            _self_test(tag,config)
+            _self_test(tag,config,cmee=cmee)
             # No cloud repository exists during an operator wait or cancellation.
             before_upload()
             _registry(project, "repositories", "create", name, "--repository-format=docker",
@@ -271,7 +273,7 @@ def build(project, stamp, digest, *, before_upload, serial_first=False):
                     if delay==12 or str(exc) not in {"measure-pull-transport","measure-pull-service"}:
                         raise
             try:
-                _self_test(ref,config)
+                _self_test(ref,config,cmee=cmee)
             finally:
                 _run("local-reference-cleanup",["docker","image","rm",ref],config)
             return ref

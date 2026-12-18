@@ -60,8 +60,9 @@ def application(package, rpc):
     async def profile(*args, **kwargs):
         return httpx.Response(200, json=[{"display_name": None}])
 
-    async def tier(*args, **kwargs):
-        return service.SubscriptionTier.FREE
+    async def tier(uid, **kwargs):
+        result = await rpc("subscription_effective_tier", {"p_user_id": uid})
+        return service.SubscriptionTier(result.json())
 
     runtime = package / "ai/services/ai_inference"
     with ExitStack() as stack:
@@ -269,7 +270,7 @@ async def local_client(package, rpc):
             yield client, worker, owner, identities
 
 
-async def run(generate, *, package, worker_package=None, sizes=(1, 10, 100), limit=8, on_progress=None):
+async def run(generate, *, package, worker_package=None, sizes=(1, 10, 100), limit=8, on_progress=None, exercise=None):
     from .database import database
 
     sizes = tuple(sizes)
@@ -291,8 +292,12 @@ async def run(generate, *, package, worker_package=None, sizes=(1, 10, 100), lim
                 endpoints = local_client(package, rpc)
             else:
                 from .split import client_pair
-                endpoints = client_pair(package, Path(worker_package).resolve(strict=True), rpc)
+                endpoints = client_pair(package, Path(worker_package).resolve(strict=True), rpc,
+                                        exercise=exercise)
             async with endpoints as (client, worker, owner, identities):
+                if exercise is not None:
+                    require(worker_package is not None, "separate-releases")
+                    return await exercise(admin, client, worker, owner, identities, generate)
                 result = []
                 for n in sizes:
                     flagged = 0

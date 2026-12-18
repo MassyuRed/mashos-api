@@ -11,6 +11,7 @@ import logging
 import os
 from pathlib import Path
 import socket
+import re
 import sys
 from unittest.mock import patch
 
@@ -23,7 +24,7 @@ from ops.cloud_run.live.measure import trial
 
 WORKER = "65fabdb5f90f3bb492d6d73fedfd12816874bdf6"
 ALLOWED = ("emlis_cloud_save", "emlis_thread_read", "emlis_thread_context",
-           "emlis_thread_history_read", "emlis_thread_related_context")
+           "emlis_thread_history_read", "emlis_thread_related_context", "subscription_effective_tier", "emlis_thread_commit")
 MAX = 1024 * 1024
 
 
@@ -80,7 +81,7 @@ async def channel(sock, handle, *, closed=None):
         await writer.wait_closed()
 
 
-async def api_process(folder, fd):
+async def api_process(folder, fd, interactive=False):
     trial.check_package(folder)
     done = asyncio.Event()
 
@@ -91,13 +92,47 @@ async def api_process(folder, fd):
         return httpx.Response(200, content=json.dumps(result), headers={"content-type": "application/json"})
 
     async def serve(method, path, headers, uid, body):
-        trial.require((method == "POST" and path == "/emotion/submit") or
+        trial.require((method == "POST" and interactive and re.fullmatch(
+                      r"/(?:emlis/threads/[a-f0-9-]{36}/(?:answers|actions)|emotion/history/search)", path)) or
+                      (method == "POST" and path == "/emotion/submit") or
                       (method == "GET" and path.startswith("/emlis/threads/by-input/")), "path")
         identities[headers["authorization"].removeprefix("Bearer ")] = uid
         response = await client.request(method, path, headers=headers, content=body.encode())
         return response.status_code, response.headers.get("cache-control", ""), response.json()
 
+    async def reply(request):
+        trial.require(interactive and request.method == "POST" and str(request.url) == trial.ENDPOINT,
+                      "answer-transport")
+        return httpx.Response(200, json=await ask("answer_model", json.loads(request.content)))
+
     with trial.application(folder, rpc) as (app, _, _, identities):
+        if interactive:
+            import api_emotion_history_search as history
+            import emotion_submit_service as submit_service
+
+            async def search(*, params):
+                return httpx.Response(200, json=await ask("history_list", params))
+
+            history._sb_get_emotions = search
+            async def submit_user(t):
+                return identities[t]
+            history._resolve_user_id_from_token = submit_user
+            history.get_subscription_tier_for_user = submit_service.get_subscription_tier_for_user
+            import emlis_thread_factory as factory
+            import api_emlis_thread as threads
+            create = factory.application_thread_service
+
+            def app_owner():
+                service = create()
+                service.natural_reply_source._transport = httpx.MockTransport(reply)
+                return service
+
+            async def skip_refresh(*args, **kwargs):
+                # The paid answer is persisted. No map generation in this initial-reply trial.
+                return None
+
+            factory.application_thread_service = app_owner
+            threads._refresh_map_after_answer = skip_refresh
         async with httpx.AsyncClient(base_url="https://api.invalid", trust_env=False,
                                      transport=httpx.ASGITransport(app=app)) as client:
             async with channel(socket.socket(fileno=fd), serve, closed=done) as ask:
@@ -106,7 +141,7 @@ async def api_process(folder, fd):
 
 
 @asynccontextmanager
-async def client_pair(api, release, rpc):
+async def client_pair(api, release, rpc, *, exercise=None):
     trial.check_package(release, role="worker", revision=WORKER)
     trial.require(release != api, "separate-releases")
     ready = asyncio.Event()
@@ -115,6 +150,10 @@ async def client_pair(api, release, rpc):
         if name == "ready":
             ready.set()
             return None
+        if name == "history_list" and exercise is not None:
+            return (await rpc(name, payload)).json()
+        if name == "answer_model" and exercise is not None:
+            return await exercise.answer(payload)
         trial.require(name in ALLOWED, "api-rpc")
         return (await rpc(name, payload)).json()
 
@@ -128,7 +167,7 @@ async def client_pair(api, release, rpc):
     parent, child = socket.socketpair()
     with parent, child:
         proc = await asyncio.create_subprocess_exec(
-            sys.executable, "-IB", str(Path(__file__).resolve()), "--api", str(api), str(child.fileno()),
+            sys.executable, "-IB", str(Path(__file__).resolve()), "--interactive" if exercise is not None else "--api", str(api), str(child.fileno()),
             pass_fds=(child.fileno(),), env=dict(os.environ), stdin=asyncio.subprocess.DEVNULL,
             stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL)
         child.close()
@@ -154,6 +193,6 @@ async def client_pair(api, release, rpc):
                 await proc.wait()
 
 
-if __name__ == "__main__" and len(sys.argv) == 4 and sys.argv[1] == "--api":
+if __name__ == "__main__" and len(sys.argv) == 4 and sys.argv[1] in {"--api", "--interactive"}:
     logging.disable(logging.CRITICAL)
-    asyncio.run(api_process(Path(sys.argv[2]), int(sys.argv[3])))
+    asyncio.run(api_process(Path(sys.argv[2]), int(sys.argv[3]), sys.argv[1] == "--interactive"))

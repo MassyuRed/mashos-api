@@ -15,27 +15,31 @@ FILES = {
     "provision/create.py": "7fe1576cced7069db5899a7ecad7aec627011b42567b0617818140c1fba048bd",
     "provision/import_secrets.py": "b90c58036ffd224c55f87cdad3d696f51cdec6d1a06dbab6b46207da024250eb",
     "deploy/rollout.py": "c709cbe067b33f8c68b2ed813b0babe9232a965dfdfc8f932804044d5453e742",
-    "provision/schedules.py": "207f963db8d9d2d4b195249712d01de9136b7b67f8cbdb45840c7b1d31b47af7",
+    "provision/schedules.py": "cf468e68e1ab91293b7631146db404785aa94e1c0c8682845a1d258c161f4972",
     "provision/activate.py": "5b7310556bb4a5309d34ee2a7e7653f42702758ba6365f10d4dd73e5f86552c9",
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/from_render.py": "8f0345cc5e514ab30c9a7c55267e7a8fb771d40997a90b6a85c05127dd9115bf",
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",
-    "provision/measure_tokyo.py": "1de25027842862a16c1da1f559412b78a3ab5273e1ba826c6ead9d3a4a2e0d51",
+    "provision/measure_tokyo.py": "f4cf30f1b7c33fb386a06bf2fd333d32179f77d8e82dcfdf48ef8e6272c7198b",
     "provision/private_images.json": "775d032c498aa1475ca0f6051d457cabc97d071105ac8ef28ac2ddee21dc50ec",
-    "live/measure/entry.py": "b7f9a67e0b126a44e97ea937451a0ee10ec5eb46479d0dadc49cbe20436dfcc3",
-    "live/measure/trial.py": "c7eff6dcd07d8a7aa2f17c10b1bbccb7a92098a354157609cb5f182f7509f18e",
-    "live/measure/database.py": "bd8872a4225f905aae7ef99eae257d4453d282da6aa67eb975eb00c99fe4f64a",
-    "live/measure/images.py": "e3b079d9426996ab15ed339ff582c7ff7d3e7800d1a8587e21b43ef97024f89f",
-    "live/measure/schema.json": "9a2f35933aa1054b4adbb5d0716914230debe5ab556fc0d2a11a5e4b470c76d9",
-    "live/measure/Dockerfile": "a5dbf2bee88c2432925b27ea5957d36b6b0532c6357701875a75ac3f966b7489",
+    "live/measure/entry.py": "270620af1b7315193413a66240cb28e449bcc7e2fbd648559600ff2a08c0f5cf",
+    "live/measure/trial.py": "db201666062462cfd9096d900df1a45c2b9249742a60eb38372888483734d9d3",
+    "live/measure/database.py": "226ac42e1ebf7f55ed0568ef53607d5ffa3701d80d1ecf401146ab2d2d704b4b",
+    "live/measure/images.py": "c1aa9c9f57d08685f7ae6e84924b474bdf79cddff34791b2f9080353f07763d6",
+    "live/measure/schema.json": "f8c26cc75d021bdd4c1726a30e1f26d07d586dd7a94c23907028f9548d10393c",
+    "live/measure/Dockerfile": "6e21e81322b0e489b1c16db869df854aaecff90729ed933856f7f94bb688f18e",
     "provision/measure_login.py": "2b3959b218d4190679fd7b1c21e82d947e5cbfe41c11c0c0f397b008341bb9bf",
     "provision/finish_upload.py": "8cb5a8287fdfd153cc858e10120cc7ad8077cab2a47970c8df51ef41f64c5750",
     "live/measure/monolithic.py": "16f032fa4d18639687667bf7b1388ac4d42383be30ea2342f50bfbcf27eaeb23",
-    "live/measure/split.py": "3a539fe04933d676c2a86bcf912d557b5f95e56265b35a9f2baf1ba7eb61be77"
+    "live/measure/cmee.py": "99092fa2b1e1dc2af209fcb8cc043bd708226baa366a626d17016cab8c476732",
+    "live/measure/split.py": "fffc590f3b9f081e2448d1bf0851e18f723ad8502fe7c8b2caf43a7e2eb8916b"
 }
 
 def main():
     revision, *extra = sys.argv[1:]
+    cmee = extra == ["--cmee"]
+    if cmee:
+        extra = []
     if extra and (len(extra) != 1 or not re.fullmatch("m[a-f0-9]{14}",extra[0]) or
                   hashlib.sha256(extra[0].encode()).hexdigest() !=
                   "a15433e0d4d73829a83935780b310c525566f7d3748aaafe493af22ad1b35308"):
@@ -53,6 +57,8 @@ def main():
                 raise SystemExit("Emlis-STOP source")
         command = [sys.executable, "-IB", str(Path(workspace) / "provision/measure_tokyo.py"),
                    "--apply", "--registered-only"]
+        if cmee:
+            command.append("--cmee")
         if extra:
             command.extend(["--after-create",extra[0]])
         raise SystemExit(subprocess.call(command))

@@ -96,6 +96,8 @@ def approved_target(q,config,stamp,now):
     unit=doc["template"]["template"]
     source,=unit["containers"]
     spec=M["job"](config,stamp,source["image"],M["NAMES"])
+    if source.get("args") == ["--live", "--cmee"]:
+        spec["template"]["template"]["containers"][0]["args"] = ["--live", "--cmee"]
     M["owned"](doc,spec,url,config["number"],None)
     M["ready"]({**doc,"executionCount":0,"latestCreatedExecution":None},spec)
     return repo,doc,spec

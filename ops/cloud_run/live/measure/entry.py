@@ -223,6 +223,27 @@ async def measure(live, package, settings):
                         calls=provider.calls,received=provider.received,code=provider.code,progress=progress,origin=origin)
 
 
+async def check_cmee(live, package, settings, worker=Path("/worker")):
+    from .cmee import Exercise, CASES
+    from .trial import run
+    check = Exercise()
+    async with httpx.AsyncClient(timeout=httpx.Timeout(155.0, connect=5.0), trust_env=False,
+                                 follow_redirects=False, limits=httpx.Limits(max_connections=1)) as client:
+        provider = Generate(live, client, settings)
+        try:
+            cases = await asyncio.wait_for(run(provider, package=package, worker_package=worker,
+                                               exercise=check, limit=1), timeout=TOTAL_SECONDS)
+            if (len(cases) != len(CASES) or provider.calls != len(CASES)
+                    or provider.received != provider.calls or provider.error
+                    or any(type(n) is not int or not 0 <= n <= TOTAL_SECONDS * 1000 for n in cases)):
+                raise ValueError()
+            return dict(ok=True, cmee_ms=cases)
+        except (Exception, SystemExit) as exc:
+            stage = provider.error or ("timeout" if isinstance(exc, TimeoutError) else check.stage)
+            return dict(ok=False, cmee_done=len(check.checked), stage=stage,
+                        calls=provider.calls, received=provider.received, code=provider.code)
+
+
 def main():
     fd = os.dup(1)
     with open(os.devnull,"w") as silent:
@@ -231,17 +252,18 @@ def main():
     logging.disable(logging.CRITICAL)
     resource.setrlimit(resource.RLIMIT_CORE,(0,0))
     os.umask(0o077)
-    live = sys.argv[1:]==["--live"]
+    live = "--live" in sys.argv[1:]
+    cmee = "--cmee" in sys.argv[1:]
     report = dict(ok=False,stage="setup",origin="unknown")
     try:
-        if sys.argv[1:] not in ([],["--live"]) or not __debug__ or os.geteuid()==0:
+        if sys.argv[1:] not in ([],["--live"],["--cmee"],["--live","--cmee"]) or not __debug__ or os.geteuid()==0:
             raise ValueError()
         credentials = tuple(os.environ.pop(k,"") for k in CREDENTIALS)
         if any(k.startswith(("SUPABASE_","PGHOST","PGUSER","EMLIS_STRIPE_","FCM_","DATABASE_URL")) for k in os.environ):
             raise ValueError()
         # Credentials never enter the app's configuration or an initdb child.
         report = dict(ok=False,stage="configuration",origin="unknown")
-        report = asyncio.run(measure(live,Path("/app"),credentials))
+        report = asyncio.run((check_cmee if cmee else measure)(live,Path("/app"),credentials))
     except (Exception,SystemExit):
         pass
     line = ("EMLIS_MEASURE_9B " if live else "EMLIS_MEASURE_OFFLINE ")+json.dumps(report,separators=(",",":"))

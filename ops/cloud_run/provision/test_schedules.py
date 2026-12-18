@@ -70,16 +70,21 @@ class Fake:
 
     def history(self, role):
         doc = self.role(role)
+        due = M["stamp"](approval(role)["last_render_slot"])
+        period = M["JOBS"][role][2]
         rows = [dict(name=doc["name"] + f"/executions/emlis-{role}-run{i}",
-                     createTime=f"2026-12-1{i}T15:00:01Z", completionTime=f"2026-12-1{i}T15:00:04Z",
+                     createTime=(slot+timedelta(seconds=1)).isoformat(),
+                     completionTime=(slot+timedelta(seconds=4)).isoformat(),
                      taskCount=1, succeededCount=1,
-                     conditions=[{"type": "Completed", "state": "CONDITION_SUCCEEDED"}]) for i in (5, 6)]
+                     conditions=[{"type": "Completed", "state": "CONDITION_SUCCEEDED"}])
+                for i, slot in enumerate((due-period, due))]
         ref = {k: rows[-1][k] for k in ("name", "createTime", "completionTime")}
         ref["completionStatus"] = "EXECUTION_SUCCEEDED"
         doc.update(executionCount=2, latestCreatedExecution=ref)
         self.executions[role] = rows
         if role in self.schedules:
-            self.schedules[role].update(lastAttemptTime="2026-12-16T15:00:00Z", status={})
+            self.schedules[role].update(lastAttemptTime=due.isoformat(), status={},
+                                        userUpdateTime=(due-period-timedelta(minutes=2)).isoformat())
         return doc, ref, rows
 
     def query(self, url, data=None, optional=False):
@@ -96,7 +101,8 @@ class Fake:
                 self.writes.append(url)
                 role = data["name"].split("-")[-1]
                 assert role not in self.schedules
-                self.schedules[role] = dict(data, state="ENABLED", scheduleTime=approval(role)["first_google_slot"])
+                self.schedules[role] = dict(data, state="ENABLED", userUpdateTime=NOW.isoformat(),
+                                            scheduleTime=approval(role)["first_google_slot"])
                 if self.ambiguous:
                     raise TimeoutError
                 return self.schedules[role]
@@ -255,12 +261,83 @@ class Schedules(unittest.TestCase):
                 self.activate("daily")
         self.cloud.history("push")
         for edit in ({"status": {"code": 7}}, {"status": {"code": False}},
-                     {"lastAttemptTime": None}, {"lastAttemptTime": "2026-12-16T15:00:02Z"},
-                     {"lastAttemptTime": "2026-12-16T14:55:00Z"}):
+                     {"lastAttemptTime": None}, {"lastAttemptTime": "2026-12-17T09:00:02Z"},
+                     {"lastAttemptTime": "2026-12-17T08:55:00Z"}):
             with self.subTest(edit=edit), patch.dict(sibling, edit):
                 with self.assertRaisesRegex(SystemExit, "push-dispatch"):
                     self.activate("daily")
                 self.assertEqual(self.cloud.writes, before)
+
+    def test_first_sibling_attempt_not_yet_due_requires_fresh_evidence(self):
+        self.activate("push")
+        sibling = self.cloud.schedules["push"]
+        before = list(self.cloud.writes)
+        later = NOW + timedelta(minutes=11)
+        ack = dict(approval("daily"), approved_at=later.isoformat())
+        for edit, reason in (
+                ({}, "push-schedule-time"),
+                ({"scheduleTime": "2026-12-17T09:14:00Z"}, "push-schedule-time"),
+                ({"scheduleTime": "2026-12-17T09:20:00Z"}, "push-schedule-time"),
+                ({"scheduleTime": "2026-12-17T09:15:00Z"}, "push-first-dispatch"),
+                ({"scheduleTime": "2026-12-17T09:15:00Z",
+                  "userUpdateTime": "2026-12-17T09:14:00Z"}, "push-first-dispatch")):
+            with self.subTest(edit=edit), patch.dict(sibling, edit), self.assertRaisesRegex(SystemExit, reason):
+                M["activate"](REFS, IMAGES, "daily", ack, self.cloud.query, lambda: later)
+            self.assertEqual(self.cloud.writes, before)
+        for key in ("userUpdateTime", "scheduleTime"):
+            for value in (None, "2026-12-17T18:02:00", "unknown", 0):
+                with patch.dict(sibling, {key: value}), self.assertRaisesRegex(SystemExit, "schedule-time-" + key):
+                    self.activate("daily")
+            with patch.dict(sibling), self.assertRaisesRegex(SystemExit, "schedule-time-" + key):
+                sibling.pop(key)
+                self.activate("daily")
+        self.assertEqual(self.cloud.writes, before)
+        sibling.update(userUpdateTime="2026-12-17T09:01:30.001234Z", scheduleTime="2026-12-17T09:05:00Z")
+        self.activate("daily")
+
+    def test_sibling_timeline_must_reach_latest_slot_without_gaps_or_duplicates(self):
+        self.activate("push")
+        doc, ref, rows = self.cloud.history("push")
+        sibling = self.cloud.schedules["push"]
+        before = list(self.cloud.writes)
+        for start, end in (("08:50:01", "08:50:04"), ("09:00:01", "09:00:02"),
+                           ("08:58:00", "08:58:02"), ("09:00:21", "09:00:22"),
+                           ("08:55:01", "09:02:30")):
+            with self.subTest(start=start), patch.dict(rows[0], createTime=f"2026-12-17T{start}Z",
+                                                       completionTime=f"2026-12-17T{end}Z"), \
+                    self.assertRaisesRegex(SystemExit, "push-slot-history"):
+                self.activate("daily")
+        later = NOW + timedelta(minutes=5)
+        with patch.dict(sibling, scheduleTime="2026-12-17T09:10:00Z"), \
+                self.assertRaisesRegex(SystemExit, "push-last-slot"):
+            M["activate"](REFS, IMAGES, "daily", dict(approval("daily"), approved_at=later.isoformat()),
+                          self.cloud.query, lambda: later)
+        self.assertEqual(self.cloud.writes, before)
+        rows.reverse()
+        self.activate("daily")
+
+    def test_sibling_boundary_passed_during_grant_prevents_new_schedule(self):
+        self.activate("push")
+        moments = iter((NOW, NOW, NOW + timedelta(minutes=3)))
+        with self.assertRaisesRegex(SystemExit, "push-schedule-time"):
+            M["activate"](REFS, IMAGES, "daily", approval("daily"), self.cloud.query, lambda: next(moments))
+        self.assertEqual(list(self.cloud.schedules), ["push"])
+        self.assertEqual(len(self.cloud.writes), 5)
+
+    def test_daily_sibling_uses_tokyo_midnight_not_utc(self):
+        self.activate("daily")
+        _, _, rows = self.cloud.history("daily")
+        sibling = self.cloud.schedules["daily"]
+        before = list(self.cloud.writes)
+        with patch.dict(sibling, scheduleTime="2026-12-18T00:00:00Z"), \
+                self.assertRaisesRegex(SystemExit, "daily-schedule-time"):
+            self.activate("push")
+        with patch.dict(rows[0], createTime="2026-12-15T16:00:00Z", completionTime="2026-12-15T16:00:01Z"), \
+                self.assertRaisesRegex(SystemExit, "daily-slot-history"):
+            self.activate("push")
+        self.assertEqual(self.cloud.writes, before)
+        sibling.update(scheduleTime="2026-12-17T15:00:00Z", lastAttemptTime="2026-12-16T15:00:00Z")
+        self.activate("push")
 
     def test_scheduler_defaults_and_paused_inspection(self):
         self.activate("push")
@@ -385,7 +462,7 @@ class Schedules(unittest.TestCase):
                              (ref, {"name": ref["name"].replace("push", "daily")}),
                              (rows[0], {"failedCount": 1}), (rows[0], {"runningCount": 1}),
                              (rows[0], {"cancelledCount": 1}), (rows[0], {"retriedCount": 1}),
-                             (rows[1], {"completionTime": "2026-12-16T15:00:09Z"})):
+                             (rows[1], {"completionTime": "2026-12-17T09:00:09Z"})):
             with self.subTest(edit=edit), patch.dict(target, edit):
                 with self.assertRaisesRegex(SystemExit, "push-execution"):
                     self.activate("daily")

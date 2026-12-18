@@ -61,7 +61,7 @@ jobs:
           python3 -IB -m unittest discover -s ops/cloud_run/live/measure -p test_images.py
           python3 -IB -m unittest discover -s ops/cloud_run/live/measure -p test_monolithic.py
           mkdir "$RUNNER_TEMP/trial"
-          cp ops/cloud_run/live/measure/{Dockerfile,trial.py,split.py,database.py,entry.py} "$RUNNER_TEMP/trial/"
+          cp ops/cloud_run/live/measure/{Dockerfile,trial.py,split.py,database.py,entry.py,cmee.py} "$RUNNER_TEMP/trial/"
           python3 -IB - "$RUNNER_TEMP/trial/schema.json" <<'PY'
           from pathlib import Path
           import sys
@@ -92,6 +92,20 @@ jobs:
           assert 0 < report["rows"][1]["eligible"] <= 10
           for row in report["rows"]:
               assert all(row[key] == row["users"] for key in ("saved", "calls", "completed", "reread"))
+          PY
+      - name: Verify Free, Plus and Premium with the real question and answer routes offline
+        run: |
+          set -euo pipefail
+          docker run --rm --network=none --read-only --cap-drop=ALL \
+            --security-opt=no-new-privileges --tmpfs /tmp:rw,nosuid,nodev,size=384m \
+            emlis-measure-local:trial --cmee | tee "$RUNNER_TEMP/cmee"
+          python3 -IB - "$RUNNER_TEMP/cmee" <<'PY'
+          import json, sys
+          from pathlib import Path
+          marker, payload = Path(sys.argv[1]).read_text().strip().split(" ", 1)
+          report = json.loads(payload)
+          assert marker == "EMLIS_MEASURE_OFFLINE" and report["ok"] is True
+          assert len(report["cmee_ms"]) == 5 and all(type(t) is int and 0 <= t <= 540000 for t in report["cmee_ms"])
           PY
       - name: Test all three upload paths including serial recovery on a loopback registry
         run: |

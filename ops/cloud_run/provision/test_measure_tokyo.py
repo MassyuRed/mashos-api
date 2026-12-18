@@ -51,7 +51,10 @@ class Trial(unittest.TestCase):
     def cloud(self, url, body=None, method=None):
         if url == m["location"](C) + "?jobId=" + NAME:
             self.assertEqual(method, "POST")
-            self.assertEqual(body, SPEC)
+            expected = deepcopy(SPEC)
+            if self.cmee:
+                expected["template"]["template"]["containers"][0]["args"] = ["--live", "--cmee"]
+            self.assertEqual(body, expected)
             self.events.append("create")
             self.doc = dict(deepcopy(body),uid="fake",name=URL.removeprefix(m["RUN"]),etag="a/b+",
                             terminalCondition=dict(state="CONDITION_SUCCEEDED"))
@@ -88,8 +91,10 @@ class Trial(unittest.TestCase):
         self.doc=None
         return {"done":True}
 
-    def invoke(self, registered_only=False):
-        def make(*_, before_upload,serial_first):
+    def invoke(self, registered_only=False, *, cmee=False):
+        self.cmee = cmee
+        def make(*_, before_upload,serial_first, **options):
+            self.assertEqual(options, {"cmee": True} if cmee else {})
             self.assertEqual(serial_first,registered_only)
             self.events.append("build")
             before_upload()
@@ -108,7 +113,22 @@ class Trial(unittest.TestCase):
              patch.dict(m["S"], prepare=prepare), patch("builtins.input",return_value="yes"), \
              patch.dict(m["perform"].__globals__, closed=lambda *_: None,registered=lambda *_:m["NAMES"]), \
              patch("sys.stdin.isatty",return_value=True), redirect_stdout(io.StringIO()):
-            return m["perform"](C,self.cloud,STAMP,registered_only=registered_only)
+            return m["perform"](C,self.cloud,STAMP,registered_only=registered_only,cmee=cmee)
+
+    def test_cmee_five_only(self):
+        self.cancel_key = True
+        self.response = dict(ok=True, cmee_ms=[1,2,3,4,5])
+        self.assertEqual(self.invoke(True, cmee=True), "Emlis-CMEE-READY 5/5 ms=1/2/3/4/5")
+        self.assertEqual(self.events,["build","create","run","report","delete","cleanup"])
+        for data in (dict(ok=True, cmee_ms=[0]*4), dict(self.response, unknown="not-a-duration"),
+                     dict(ok=True, cmee_ms=[True]*5), dict(ok=True, cmee_ms=[540001]*5)):
+            self.assertRaises(SystemExit,m["summary"],data)
+
+    def test_cmee_failed_generation_has_no_replay(self):
+        self.failure = True
+        self.response = dict(ok=False, stage="provider", cmee_done=1, calls=2, received=1, code=503)
+        self.assertEqual(self.invoke(True, cmee=True), "Emlis-STOP cmee-provider done=1 calls=2 received=1 code=503")
+        self.assertEqual(self.events,["build","create","run","report","delete","cleanup"])
 
     def test_no_render_reauthentication(self):
         self.cancel_key=True

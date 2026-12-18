@@ -79,7 +79,7 @@ def _cluster(binaries: Path, loopback: bool):
 
 _ALLOWED = frozenset({
     "emlis_cloud_save", "emlis_cloud_take", "emlis_cloud_commit", "emlis_thread_read",
-    "emlis_thread_context", "emlis_thread_related_context", "emlis_thread_history_read",
+    "emlis_thread_context", "emlis_thread_related_context", "subscription_effective_tier", "emlis_thread_commit", "emlis_thread_history_read",
 })
 
 
@@ -98,6 +98,35 @@ async def database(binaries: Path, loopback: bool, schema: Path):
                 pool.put_nowait(conn)
 
             async def rpc(name, payload, **kwargs):
+                if name == "history_list":
+                    # Only the normal first page. Never interpret user-controlled SQL.
+                    filters = {k: v for k, v in payload if k != "created_at"}
+                    identity = filters.pop("user_id")
+                    fields = "id,created_at,emotions,emotion_details,emotion_strength_avg,memo,memo_action,category,is_secret"
+                    if (filters.get("select") != fields or filters.get("offset") != "0"
+                            or filters.get("order") != "created_at.desc,id.desc"
+                            or filters.get("is_secret", "eq.false") != "eq.false"
+                            or set(filters) - {"select", "order", "offset", "limit", "is_secret"}
+                            or not re.fullmatch(r"eq[.][a-f0-9-]{36}", identity)
+                            or not 1 <= int(filters["limit"]) <= 201):
+                        raise ValueError("history-scope")
+                    bounds = {v[:3]: v[4:] for k,v in payload if k=="created_at" and v.startswith("gte.")}
+                    until = next((v[3:] for k,v in payload if k=="created_at" and v.startswith("lt.")), None)
+                    conn = await pool.get()
+                    try:
+                        async with psycopg.AsyncClientCursor(conn) as cursor:
+                            await cursor.execute("""select row_to_json(t) from (
+                                select id, created_at, emotions, emotion_details, emotion_strength_avg,
+                                       memo, memo_action, category, is_secret from public.emotions
+                                where user_id=%s and not is_secret
+                                  and created_at>=coalesce(%s::timestamptz,'-infinity')
+                                  and created_at<coalesce(%s::timestamptz,'infinity')
+                                order by created_at desc,id desc limit %s) t""",
+                                [identity[3:], bounds.get("gte"), until, int(filters["limit"])])
+                            return httpx.Response(200, json=[row[0] for row in await cursor.fetchall()])
+                    finally:
+                        pool.put_nowait(conn)
+
                 if name not in _ALLOWED or not all(re.fullmatch(r"p_[a-z0-9_]+", k) for k in payload):
                     raise RuntimeError("unexpected-rpc")
                 args = ",".join(f"{key} => %s" for key in payload)

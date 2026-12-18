@@ -20,7 +20,7 @@ RUN ldconfig && printf '%s\n' \
 COPY --from=api /app/ /app/
 COPY --from=worker /app/ /worker/
 WORKDIR /trial
-COPY trial.py split.py database.py schema.json entry.py /trial/ops/cloud_run/live/measure/
+COPY trial.py split.py database.py schema.json entry.py cmee.py /trial/ops/cloud_run/live/measure/
 RUN chmod -R a+rX,a-w /trial
 ENV HOME=/tmp
 USER postgres
