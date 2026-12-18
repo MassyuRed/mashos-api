@@ -69,5 +69,9 @@ class Browser:
 if __name__ == "__main__":
     logging.disable(logging.CRITICAL)
     fixture = entry.Generate(False, None, ("", "", ""))
-    asyncio.run(trial.run(fixture, package=Path(os.environ["EMLIS_TEST_API"]),
-                          worker_package=Path(os.environ["EMLIS_TEST_WORKER"]), exercise=Browser()))
+    try:
+        asyncio.run(trial.run(fixture, package=Path(os.environ["EMLIS_TEST_API"]),
+                              worker_package=Path(os.environ["EMLIS_TEST_WORKER"]), exercise=Browser()))
+    except KeyboardInterrupt:
+        # Uvicorn re-raises the stop signal after draining its loopback socket.
+        pass

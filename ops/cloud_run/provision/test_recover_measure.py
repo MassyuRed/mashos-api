@@ -59,6 +59,16 @@ class Recovery(unittest.TestCase):
         self.remove()
         self.assertEqual(self.deleted,["job","repository"])
 
+    def test_stopped_five_case_job_is_also_recoverable(self):
+        unit = self.doc["template"]["template"]["containers"][0]
+        unit["args"] = ["--live", "--cmee", "--extra"]
+        self.assertRaises(SystemExit, self.remove)
+        self.assertFalse(self.deleted)
+        self.answer.assert_not_called()
+        unit["args"] = ["--live", "--cmee"]
+        self.remove()
+        self.assertEqual(self.deleted, ["job", "repository"])
+
     def test_storage_only(self):
         self.doc=None
         self.remove()
