@@ -1,7 +1,7 @@
 {
-  "serial": 30,
-  "action": "publish",
-  "sources": {
-    "daily": "604ab0228891f793b1a1c2559fde7ce90684a000"
-  }
+  "serial": 31,
+  "action": "replace",
+  "role": "daily",
+  "before": "sha256:62858d20fd160ef5c91647e724b51e2041378fca1476f1ac622dc37184100f36",
+  "after": "sha256:97ca783fffa8d6383e26eec98517ae423fb8669f10f434ee78179f63ddd19f5a"
 }
