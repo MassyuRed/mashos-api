@@ -351,3 +351,77 @@ def test_webhook_reconciliation_after_cutover(release, sessions, api, monkeypatc
             assert ids == [("evt_" + key,) for key in sorted(baseline + replayed)]
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize("env,path", [
+    ("Production", "/subscription/webhooks/apple"),
+    ("Sandbox", "/subscription/webhooks/apple/sandbox"),
+])
+def test_apple_renewal_change_transient_retry_after_switch(api, monkeypatch, env, path):
+    # Simulate only provider verification and persistence. Check the release's
+    # HTTP response, failure marker, retry of the same event and duplicate guard.
+    stores = api.stores
+    seen, changes = {}, []
+    receipt = SimpleNamespace(transaction_id="tx", original_transaction_id="original",
+                              app_user_id_hint=None, is_test_purchase=env == "Sandbox")
+    async def log(*, store, event_id, **kwargs):
+        assert (store, event_id) == ("ios", "event")
+        return {"id": "event", "processed": seen.get(event_id, False)}
+
+    async def mark(key, *, processed, error_message=None):
+        changes.append((processed, error_message))
+        seen[key] = processed
+
+    payload = ("event", "DID_CHANGE_RENEWAL_STATUS.AUTO_RENEW_DISABLED",
+               {"data": {"environment": env}, "version": "2.0"},
+               {"originalTransactionId": "original", "productId": "plus"}, {})
+    monkeypatch.setattr(stores, "decode_verified_apple_notification", lambda _: payload)
+    monkeypatch.setattr(stores, "log_store_notification", log)
+    monkeypatch.setattr(stores, "mark_store_notification_processed", mark)
+    monkeypatch.setattr(stores, "is_ios_verification_configured", lambda: True)
+    verify = AsyncMock(side_effect=[TimeoutError(), receipt])
+    monkeypatch.setattr(stores, "verify_ios_subscription", verify)
+    monkeypatch.setattr(stores, "resolve_user_id_for_purchase", AsyncMock(return_value=str(uuid4())))
+    persist = AsyncMock()
+    monkeypatch.setattr(stores, "persist_verified_purchase", persist)
+
+    async def check():
+        async with api.client as client:
+            body = {"signedPayload": "synthetic"}
+            assert (await client.post(path, json=body)).status_code == 503
+            assert changes == [(False, "processing_failed")]
+            persist.assert_not_awaited()
+            for outcome in ("processed", "duplicate"):
+                result = await client.post(path, json=body)
+                assert result.status_code == 200 and result.json() == {"ok": True, outcome: True}
+            assert changes == [(False, "processing_failed"), (True, None)]
+            assert verify.await_count == 2
+            persist.assert_awaited_once()
+    asyncio.run(check())
+
+
+def test_apple_delivery_counts_do_not_clear_old_failures(sessions):
+    db = sessions.admin
+    db.execute("create table public.store_notification_log (store text, processed boolean, payload jsonb)")
+    query = (Path(__file__).resolve().parents[1] / "live/apple_delivery.sql").read_text()
+    assert db.execute(query).fetchall() == [(env, 0, 0, 0, 0) for env in ("Production", "Sandbox", "Unclassified")]
+
+    def add(env, done, kind, tick, series="same", store="ios"):
+        data = {"outer": {"data": {"environment": env}, "version": "2.0",
+                          "notificationType": kind, "signedDate": tick},
+                "transaction_info": {"originalTransactionId": series}}
+        db.execute("insert into public.store_notification_log values (%s,%s,%s::jsonb)",
+                   (store, done, json.dumps(data)))
+
+    add("Sandbox", False, "DID_CHANGE_RENEWAL_STATUS", 3)
+    add("Production", True, "EXPIRED", 4)
+    add("Sandbox", True, "EXPIRED", 4, "other")
+    add("Sandbox", True, "EXPIRED", 2)
+    add("Sandbox", True, "EXPIRED", 4, store="android")
+    add("Sandbox", False, "EXPIRED", 4)
+    add(None, None, "TEST", "invalid")
+    assert db.execute(query).fetchall() == [
+        ("Production", 1, 1, 0, 0), ("Sandbox", 4, 4, 2, 0), ("Unclassified", 1, 1, 1, 0)]
+    add("Sandbox", True, "EXPIRED", 5)
+    add("Sandbox", True, "EXPIRED", 6)
+    assert db.execute(query).fetchall()[1] == ("Sandbox", 6, 6, 2, 1)

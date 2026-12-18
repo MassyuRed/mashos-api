@@ -98,3 +98,11 @@ python3 -B create.py refs.json images.json --apply
 1. 12月18日 JST にStripe本番で確認した送信先は既存1件、Renderの `/subscription/web/webhook`。通知のAPI版は `2026-11-18.endive` で、[東京の受付と照合した11種類](../tests/test_cutover_payments.py)を購読。切替時に再度この3点と有効状態、未配信・失敗、直近の反映を確認する。
 2. 東京の受付を開き、[空の通知5件](billing_probe.py)と戻し先を確認してから、Stripeの既存送信先の[URLだけを変更](https://docs.stripe.com/api/webhook_endpoints/update)する。パス、署名鍵、通知対象、API版、販売停止設定を維持する。新規作成や権限追加は行わない。返信が不明なら設定を読み直す。切替後はStripe側の配送結果とEmlis側の反映を突き合わせる。障害時は旧受付が利用可能なことを確認し、同じ送信先のURLを元に戻して未反映分だけ照合する。
 3. Appleは[App情報](https://developer.apple.com/help/app-store-connect/configure-in-app-purchase-settings/enter-server-urls-for-app-store-server-notifications/)で本番とSandboxの登録値とバージョンを個別に確認し、元の値を控える。本番は `/subscription/webhooks/apple`、試験は `/subscription/webhooks/apple/sandbox`。署名付きのV2を使う。両方を別々に確認し、障害時は該当先のみ復旧する。空データの拒否だけでは現在の登録先・署名付き実通知の受信を証明できない。
+
+#### Apple の登録先と受信結果の区別（12月18日午前 JST）
+
+[App Store Connect の App Information](https://appstoreconnect.apple.com/apps/6757227422/distribution/info) で Emlis を選び、App Store Server Notifications の本番用と試験用を個別に照合した。どちらも既存の Render の受付で、上記のパスと一致した。変更は保存していない。確認時の編集画面には URL だけが表示され、選択中のバージョンは分からなかった。
+
+- 切替前後に [apple_delivery.sql](../live/apple_delivery.sql) を読み取りで実行する。Apple の署名を確認して保存したログを、本番・試験・不明ごとに集計する。通知本文、契約番号、利用者の識別子は返さない。試験用の通知が届いても、本番用の登録や実配信は証明できない。
+- 既存の記録は本番0件、試験16件（すべてV2）、不明0件。12月5日に処理が失敗した試験用の自動更新状態の変更が1件残る。同じ試験契約でその後の期限切れが処理された。最終列は未完了のうち後続の期限切れを確認できた件数。失敗の解消、現在の利用権、取りこぼしなしの証明には使わない。未完了件数から差し引かず、完了扱いや古い通知の手動再送もしない。
+- 初回移行では、東京で署名付きの通知を受け取ったこと、処理結果、同じ通知の再送時に権利が重複しないことを照合する。事前に同じ受付版で行った [一時失敗と再送の試験](../tests/test_cutover_payments.py) は、Appleの署名確認と購入照会・永続化を模擬したもの。Appleからの実配信は別途確認する。
