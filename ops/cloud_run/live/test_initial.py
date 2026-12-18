@@ -220,6 +220,76 @@ def test_submit_and_worker(app, staged, monkeypatch, tier, cut):
         provider.assert_awaited_once()
         assert other.execute("select state from emlis_delivery.initial").fetchone() == ("done",)
     assert not claim(first, uuid4(), uuid4())
+    _web_cutover_checks(db.conn, uid, saved["id"], completed=cut != "dispatched")
+
+
+def _snapshot(conn, *, restricted=False):
+    with conn.transaction():
+        conn.execute("set transaction read only")
+        if restricted:
+            conn.execute("set local role authenticated")
+        cursor = conn.execute((HERE / "web_cutover_check.sql").read_text())
+        row, = cursor.fetchall()
+        assert all(type(value) in (bool, int) for value in row)
+        return dict(zip((field.name for field in cursor.description), row, strict=True))
+
+
+def _piece_table(conn):
+    # The Q3 fixture has no Piece tables. Use the catalog types for just this projection.
+    conn.execute("""create table public.piece_records(
+        owner_user_id uuid,source_input_id text,lifecycle_status text,visibility_scope text,
+        expires_at timestamptz,saved_at timestamptz,piece_text text)""")
+    conn.execute("alter table public.piece_records enable row level security")
+
+
+def _web_cutover_checks(conn, uid, source, *, completed):
+    _piece_table(conn)
+    assert _snapshot(conn)["verified"] is False
+    conn.execute("""insert into public.piece_records
+        values (%s,%s,'preview_draft','private',now()+interval '1 hour',null,'架空の下書き')""",
+        [uid, source])
+    if not completed:
+        assert _snapshot(conn)["verified"] is False
+        return
+    assert _snapshot(conn) == dict(initial_rows=1, submissions=1, rls_filtered=False, processed=1,
+                                   graph_inputs=1, completed_replies=1, linked_pieces=1,
+                                   private_pieces=1, verified=True)
+    conn.execute("update public.piece_records set expires_at=now()-interval '1 second'")
+    assert _snapshot(conn)["verified"] is False
+    conn.execute("update public.piece_records set lifecycle_status='saved',saved_at=now(),expires_at=null")
+    assert _snapshot(conn)["verified"] is True
+    conn.execute("update public.piece_records set owner_user_id=gen_random_uuid()")
+    assert _snapshot(conn)["verified"] is False
+    conn.execute("update public.piece_records set owner_user_id=%s", [uid])
+    conn.execute("update public.emotions set is_secret=true")
+    assert _snapshot(conn)["verified"] is False
+    conn.execute("update public.emotions set is_secret=false, emotions=array['喜び','平穏']")
+    valid = [{"type":"平穏","strength":"weak"},{"type":"喜び","strength":"strong"}]
+    for details in ({}, None, valid[:1], valid[:1]*2,
+                    [valid[0],dict(valid[1],strength="unknown")],
+                    [valid[0],dict(valid[1],type="不安")], valid):
+        conn.execute("update public.emotions set emotion_details=%s", [json.dumps(details)])
+        assert _snapshot(conn)["verified"] is (details == valid)
+    conn.execute("insert into public.piece_records select * from public.piece_records")
+    assert _snapshot(conn)["verified"] is False
+
+
+def test_web_cutover_empty_multiple_and_rls(app):
+    db, first, _ = app
+    conn = db.conn
+    _piece_table(conn)
+    empty = _snapshot(conn)
+    assert empty["initial_rows"] == empty["submissions"] == 0 and empty["verified"] is False
+    for _ in range(2):
+        save(first, person(db), uuid4())
+    multiple = _snapshot(conn)
+    assert multiple["initial_rows"] == multiple["submissions"] == 2 and multiple["verified"] is False
+    conn.execute("grant usage on schema emlis_delivery to authenticated")
+    conn.execute("""grant select on emlis_delivery.initial, emlis_delivery.submissions,
+        public.emotions, public.emlis_input_threads, public.emlis_thread_events,
+        public.piece_records to authenticated""")
+    hidden = _snapshot(conn, restricted=True)
+    assert hidden["rls_filtered"] is True and hidden["verified"] is False
 
 
 def test_pause_and_resume(app):
