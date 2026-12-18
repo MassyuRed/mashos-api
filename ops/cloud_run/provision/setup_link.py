@@ -17,8 +17,8 @@ FILES = {
     "provision/create.py": "7fe1576cced7069db5899a7ecad7aec627011b42567b0617818140c1fba048bd",
     "provision/import_secrets.py": "38e0ea2d0fbaf950abe9fccf959889d620bf8968f6daa0012d64d1f92e2f841e",
     "deploy/rollout.py": "c709cbe067b33f8c68b2ed813b0babe9232a965dfdfc8f932804044d5453e742",
-    "provision/schedules.py": "536d230791f84d2a13b9e8ac97472f7aaea1179d341fe6ac3169d6c4e6d62ed8",
-    "provision/activate.py": "aeb3c28ff0ebc014ba568a765c8a09502716f3fc0fe900b29289405ada825f27",
+    "provision/schedules.py": "f54f619a1883a887d5eb83d18a464c594a227a302e156718660f6f4ab8700759",
+    "provision/activate.py": "212ca97685b47a3467193740332ffef69ff193731534647d6abb8c8531889da7",
     "provision/logging_guard.py": "2c4ffd42f775dee79047aa1b58926bb1c719b0816a3910261f05e984c03343cf",
     "provision/attach.py": "2432867c2ebc2b8c1cc7559f1e4d8228099547232d97f5f90baa5e8ceebf3147",
     "provision/from_render.py": "b6947b8d27927beeb8ef2ed70b41540e16f55eacdd79e1ba9260cd8e7f86404c",
@@ -29,6 +29,7 @@ FILES = {
     "provision/private_images.json": "7fea76d4ecb241b75ac3678f958bf999e36b7ac3972e40d5ecdb61df84bd09ee",
     "provision/play_notifications.py": "4177fde3fe26b9ac3cfbf628dbb29c24fd7dec862712d8de0d63ae71aa13e28a",
     "provision/api_access.py": "9e70bb0c82106ad96b54327559a75984c92ba67f1a20092548b4f419296fb214",
+    "provision/timers.py": "5414aee7abbabc6ab927f02de38b73a045feb2d82e368fb691226aa50c3c35b6",
     "provision/handoff.py": "d4665af06ad5effd2ffa7ec7a6e29973f47c134ad0eac6478bcb7822705c1df2",
     "provision/billing_probe.py": "7ce94a04a8dd64a347e206ed887f739fb56acf4f1775aab4b4036fa8d29c8a2e"
 }
@@ -57,6 +58,14 @@ def main(argv):
     revision, *options = argv
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise SystemExit("Emlis-STOP revision")
+    if options[:1] == ["--timers"]:
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise SystemExit("Emlis-STOP private-terminal")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            _, images, _ = prepare(root, revision)
+            runpy.run_path(str(root / "provision/timers.py"))["run"](images, options[1:])
+        return
     if options[:1] in (["--handoff"], ["--access"]):
         if len(options) != 2 or (options[0] == "--access" and options[1] not in ("inspect", "close")):
             raise SystemExit("Emlis-STOP handoff-options")

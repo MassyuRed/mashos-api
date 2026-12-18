@@ -64,6 +64,6 @@ python3 -IB ops/cloud_run/provision/activate.py refs.json images.json enable-wor
 
 ## 定時処理が動いた後の切戻し
 
-1. 受付を内部限定に戻し、定時処理を止める。最終対象枠、配信状況、処理中の有無を確認する。切替担当が予約と起動用の権限を取り除く。予約を一時停止しただけでは次の手順に進めない。
+1. 受付を内部限定に戻し、定時処理を止める。最終対象枠、配信状況、処理中の有無を確認する。[定時処理の停止手順](SCHEDULES.md#pause)で予約を一時停止し、起動権限だけを外す。既存の予約・履歴は残す。実行中の処理がある場合は終了を待つ。
 2. `close-api`、`close-worker` の順で、それぞれ確認書を取り直す。履歴のあるときだけ [Cloud Run の最終結果](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.jobs#ExecutionReference)と[実行一覧](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.jobs.executions)の対象・件数・完了時刻・成功を突き合わせる。環境変数や実行ログは読まない。履歴欠落、実行中、失敗、再試行や中止があれば確認のため止まる。履歴は消さない。
 3. ここで停止するのは東京の常駐処理。履歴を持ったままの再開、新たな予約、Renderの再開には別途対象日・配信枠や未処理の確認が必要。初回有効化の手順を履歴のある環境に流用しない。

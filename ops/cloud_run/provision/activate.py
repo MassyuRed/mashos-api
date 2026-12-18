@@ -104,24 +104,38 @@ def inspect(query, config, specs, active, limit=1, *, closing=False):
     P["private"](policy)
     deployer = f"serviceAccount:emlis-deployer@{project}.iam.gserviceaccount.com"
     runtime = {f"serviceAccount:emlis-{r}@{project}.iam.gserviceaccount.com" for r in ROLES}
+    if closing:
+        runtime.update("serviceAccount:" + S["account"](project, role) for role in S["JOBS"])
     for binding in policy.get("bindings", []):
         require(not runtime.intersection(binding["members"]) and
                 (deployer not in binding["members"] or
                  (binding["role"] == f"projects/{project}/roles/EmlisReleaseOperation"
                   and not binding.get("condition"))), "project-permissions")
-    # Rollback also requires all schedules and trigger grants to be removed.
+    # Only on rollback, retain the two exact paused schedules. Every trigger
+    # must still have lost its grant and all Cloud Run work must be settled.
     locations = S["SCHED"] + project + "/locations"
     listing = query(locations + "?pageSize=100")
     regions = {item["locationId"] for item in listing["locations"]}
     require(not listing.get("nextPageToken") and P["REGION"] in regions
             and all(re.fullmatch("[a-z][a-z0-9-]*[0-9]", x) for x in regions), "regions")
 
-    def empty(region):
-        schedules = query(locations + "/" + region + "/jobs?pageSize=1")
-        require(not schedules.get("jobs") and not schedules.get("nextPageToken"), "scheduler")
+    def inactive(region):
+        schedules = query(locations + "/" + region + "/jobs?pageSize=3")
+        rows = schedules.get("jobs", [])
+        require(not schedules.get("nextPageToken") and isinstance(rows, list) and
+                (not rows or (closing and region == P["REGION"] and len(rows) <= len(S["JOBS"]))),
+                "scheduler")
+        expected = {S["definition"](project, r)["name"]: r for r in S["JOBS"]}
+        paused = {}
+        for job in rows:
+            key = expected.get(job.get("name"))
+            require(key and key not in paused and job.get("state") == "PAUSED", "scheduler")
+            S["check_schedule"](project, key, job, state="PAUSED")
+            paused[key] = job
+        return paused
 
     with ThreadPoolExecutor(max_workers=4) as pool:
-        list(pool.map(empty, regions))
+        paused = {r: job for result in pool.map(inactive, regions) for r, job in result.items()}
     docs = {}
     for role, kind in ROLES.items():
         url = endpoint(config, role)
@@ -133,6 +147,10 @@ def inspect(query, config, specs, active, limit=1, *, closing=False):
         require(acl.get("bindings") == [{"role": f"projects/{project}/roles/EmlisRelease{kind}",
                                        "members": [deployer]}], role + "-iam")
         view = S["settled_job"](query, url, config, role, doc) if closing and role in S["JOBS"] else doc
+        if role in paused:
+            current = query(S["SCHED"] + paused[role]["name"].removeprefix("projects/"))
+            S["check_schedule"](project, role, current, state="PAUSED")
+            S["check_attempt"](role, current, doc)
         verify(role, specs[role], view, role in active, limit)
         docs[role] = doc
     return docs

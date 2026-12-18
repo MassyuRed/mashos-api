@@ -93,7 +93,7 @@ class Access(unittest.TestCase):
             for role in ("push", "daily"):
                 data["M"]["activate"](CONFIG, IMAGES, role, data["approval"](role),
                                       scheduler.query, lambda: data["NOW"])
-                T["Activation"].history(self, role)
+                scheduler.history(role)
             self.cloud.jobs = list(scheduler.schedules.values())
             self.assertEqual(len(self.cloud.jobs), 2)
             M["close"](self.query, CONFIG)

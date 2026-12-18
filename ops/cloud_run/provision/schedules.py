@@ -3,6 +3,7 @@ import argparse
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from datetime import datetime, timedelta, timezone
+from http.client import HTTPException
 import json
 from pathlib import Path
 import re
@@ -88,18 +89,47 @@ def definition(project, role):
                            "oauthToken": {"serviceAccountEmail": account(project, role), "scope": SCOPE}}}
 
 
-def check_schedule(project, role, job, first=None):
+def check_schedule(project, role, job, first=None, *, state="ENABLED"):
     expected = definition(project, role)
     target, retry = job["httpTarget"], job.get("retryConfig", {})
-    require(job.get("state") == "ENABLED"
+    # Scheduler inserts its own headers. HTTP header names ignore case. An
+    # omitted OAuth scope has the documented cloud-platform default.
+    content = [v for k, v in target.get("headers", {}).items() if k.lower() == "content-type"]
+    auth = dict(target.get("oauthToken", {}))
+    auth.setdefault("scope", SCOPE)
+    require(state in ("ENABLED", "PAUSED") and job.get("state") == state
+            and content == ["application/json"] and auth == expected["httpTarget"]["oauthToken"]
             and all(job.get(k) == expected[k] for k in ("name", "description", "schedule", "timeZone", "attemptDeadline"))
-            and all(target.get(k) == expected["httpTarget"][k] for k in ("uri", "httpMethod", "body", "oauthToken"))
+            and all(target.get(k) == expected["httpTarget"][k] for k in ("uri", "httpMethod", "body"))
             and not target.get("oidcToken") and not job.get("pubsubTarget") and not job.get("appEngineHttpTarget")
             and retry.get("retryCount", 0) == 0 and retry.get("maxRetryDuration", "0s") == "0s", "schedule-drift")
     if first:
-        require(not job.get("lastAttemptTime")
+        require(state == "ENABLED" and not job.get("lastAttemptTime")
+                and job.get("status", {}) in ({}, {"code": 0})
                 and datetime.fromisoformat(job["scheduleTime"].replace("Z", "+00:00")) == first,
                 "inspect-first-dispatch")
+
+
+def check_attempt(role, job, doc):
+    """Check the last dispatch against the already validated Cloud Run execution."""
+    reason = role + "-dispatch"
+    # google.rpc.Status.code is omitted on success in protobuf JSON. The
+    # execution itself still needs positive evidence, not just an empty status.
+    status = job.get("status", {})
+    require(type(status) is dict and type(status.get("code", 0)) is int
+            and status.get("code", 0) == 0, reason)
+    if not doc.get("executionCount"):
+        require(not job.get("lastAttemptTime") and not doc.get("latestCreatedExecution"), reason)
+        return
+    try:
+        attempted = datetime.fromisoformat(job["lastAttemptTime"].replace("Z", "+00:00"))
+        created = datetime.fromisoformat(doc["latestCreatedExecution"]["createTime"].replace("Z", "+00:00"))
+        # The target is jobs:run, with a 60s attempt deadline. Completion of
+        # the task can take longer than the HTTP request that created it.
+        require(attempted.tzinfo and created.tzinfo
+                and timedelta(0) <= created - attempted <= timedelta(seconds=60), reason)
+    except (AttributeError, KeyError, TypeError, ValueError):
+        raise SystemExit("Emlis-STOP " + reason) from None
 
 
 def inspect_schedules(query, project, role):
@@ -232,6 +262,8 @@ def validate_roles(query, config, specs, role, scheduled, *, granted=False):
                 for b in project_policy.get("bindings", [])), "scheduler-service-agent")
     require(not any(set(callers.values()).intersection(b["members"])
                     for b in project_policy.get("bindings", [])), "project-wide-invoker")
+    for trigger in set(scheduled) | ({role} if granted else set()):
+        check_account(query, project, trigger)
     for key, kind in P["KINDS"].items():
         url = prefix + kind + "/emlis-" + key
         doc = query(url)
@@ -253,6 +285,10 @@ def validate_roles(query, config, specs, role, scheduled, *, granted=False):
             # Preserve the no-history guard for every job not yet scheduled.
             view = settled_job(query, url, config, key, doc) if key in scheduled else doc
             P["check_state"](key, specs[key], view)
+            if key in scheduled:
+                job = query(SCHED + definition(project, key)["name"].removeprefix("projects/"))
+                check_schedule(project, key, job)
+                check_attempt(key, job, doc)
         else:
             # The configured image alone does not establish traffic allocation.
             try:
@@ -272,20 +308,33 @@ def validate_roles(query, config, specs, role, scheduled, *, granted=False):
                         and unit["scaling"].get("maxInstanceCount") == 1
                         and not container["resources"].get("cpuIdle"), "api-not-ready")
         policy = query(url + ":getIamPolicy?options.requestedPolicyVersion=3")
-        if key in JOBS:
-            P["private"](policy)
-            if key in scheduled or (key == role and granted):
-                trigger = {"role": INVOKER, "members": [callers[key]]}
-                deploy = {"role": f"projects/{project}/roles/EmlisReleaseJob",
-                          "members": [f"serviceAccount:emlis-deployer@{project}.iam.gserviceaccount.com"]}
-                bindings = policy.get("bindings", [])
-                require(len(bindings) == 2 and trigger in bindings and deploy in bindings,
-                        "existing-schedule-permissions")
-        for binding in policy.get("bindings", []):
-            for caller, member in callers.items():
-                if member in binding["members"]:
-                    require(key == caller and binding["role"] == INVOKER and not binding.get("condition"),
-                            "trigger-access")
+        P["private"](policy)
+        suffix = {"api": "Service", "worker": "Worker"}.get(key, "Job")
+        deploy = {"role": f"projects/{project}/roles/EmlisRelease{suffix}",
+                  "members": [f"serviceAccount:emlis-deployer@{project}.iam.gserviceaccount.com"]}
+        bindings = policy.get("bindings", [])
+        # A previous attempt may have granted access for this exact job but
+        # stopped before the schedule was created. No other principals.
+        if key in scheduled or (key == role and (granted or len(bindings) == 2)):
+            trigger = {"role": INVOKER, "members": [callers[key]]}
+            require(len(bindings) == 2 and trigger in bindings and deploy in bindings,
+                    "existing-schedule-permissions")
+        else:
+            require(bindings == [deploy], key + "-iam")
+
+
+def check_account(query, project, role):
+    """Inspect an existing scheduler identity. Missing accounts are never created here."""
+    addr = account(project, role)
+    path = IAM + project + "/serviceAccounts/" + addr
+    obj = query(path)
+    require(obj["projectId"] == project and obj["email"] == addr
+            and obj["displayName"] == "Emlis Production " + addr.split("@")[0]
+            and not obj.get("disabled"), "trigger-identity")
+    require(not query(path + "/keys?keyTypes=USER_MANAGED").get("keys")
+            and not query(path + ":getIamPolicy", {"options": {"requestedPolicyVersion": 3}}).get("bindings"),
+            "trigger-credential")
+    return obj
 
 
 def grant(query, project, role):
@@ -294,14 +343,17 @@ def grant(query, project, role):
     title = "Emlis Production " + service_id
     collection = IAM + project + "/serviceAccounts"
     path = collection + "/" + addr
-    obj = query(path, optional=True)
-    if obj is None:
-        obj = query(collection, {"accountId": service_id, "serviceAccount": {"displayName": title}})
-    require(obj["projectId"] == project and obj["email"] == addr and obj["displayName"] == title
-            and not obj.get("disabled"), "trigger-identity")
-    require(not query(path + "/keys?keyTypes=USER_MANAGED").get("keys")
-            and not query(path + ":getIamPolicy", {"options": {"requestedPolicyVersion": 3}}).get("bindings"),
-            "trigger-credential")
+    if query(path, optional=True) is None:
+        query(collection, {"accountId": service_id, "serviceAccount": {"displayName": title}})
+        # IAM documents eventual visibility of new accounts. Retry only reads.
+        for delay in (0, 1, 2, 4, 8, 16, 32):
+            if delay:
+                time.sleep(delay)
+            if query(path, optional=True) is not None:
+                break
+        else:
+            raise SystemExit("Emlis-STOP trigger-visibility")
+    check_account(query, project, role)
     endpoint = P["RUN"] + f"projects/{project}/locations/{REGION}/jobs/emlis-{role}"
     read = endpoint + ":getIamPolicy?options.requestedPolicyVersion=3"
     policy = query(read)
@@ -309,13 +361,19 @@ def grant(query, project, role):
     deploy = {"role": f"projects/{project}/roles/EmlisReleaseJob",
               "members": [f"serviceAccount:emlis-deployer@{project}.iam.gserviceaccount.com"]}
     bindings = policy.get("bindings", [])
-    require(policy.get("etag") and deploy in bindings and all(b in (role_binding, deploy) for b in bindings),
-            "job-access")
+    require(policy.get("etag") and (bindings == [deploy] or
+            (len(bindings) == 2 and role_binding in bindings and deploy in bindings)), "job-access")
     if role_binding not in bindings:
         query(endpoint + ":setIamPolicy", {"policy": dict(policy, bindings=bindings + [role_binding]),
                                           "updateMask": "bindings,etag"})
-        confirmed = query(read).get("bindings", [])
-        require(len(confirmed) == 2 and all(b in confirmed for b in (role_binding, deploy)), "invoker-verify")
+        for delay in (0, 1, 2, 4, 8):
+            if delay:
+                time.sleep(delay)
+            confirmed = query(read).get("bindings", [])
+            if len(confirmed) == 2 and all(b in confirmed for b in (role_binding, deploy)):
+                return
+            require(confirmed == [deploy], "invoker-verify")
+        raise SystemExit("Emlis-STOP invoker-verify")
 
 
 def activate(config, images, role, ack, query, clock=now):
@@ -331,8 +389,32 @@ def activate(config, images, role, ack, query, clock=now):
     first = window(config, images, role, ack, clock())
     # Never call :run, resume an existing job, or retry an ambiguous create.
     collection = SCHED + project + "/locations/" + REGION + "/jobs"
-    query(collection, definition(project, role))
-    check_schedule(project, role, query(collection + "/emlis-" + role), first)
+    uncertain = {"Emlis-STOP HTTP-" + str(code) for code in (408, 500, 502, 503, 504)}
+    try:
+        query(collection, definition(project, role))
+    except SystemExit as exc:
+        if str(exc) not in uncertain:
+            raise
+    except (OSError, HTTPException, ValueError, KeyboardInterrupt):
+        pass
+    # A response may be lost after creation. Never replay the POST. A
+    # conflicting, started or missing schedule requires operator inspection.
+    for delay in (0, 1, 2, 4):
+        if delay:
+            time.sleep(delay)
+        try:
+            current = query(collection + "/emlis-" + role, optional=True)
+        except SystemExit as exc:
+            if str(exc) not in uncertain:
+                raise
+            continue
+        except (OSError, HTTPException, ValueError):
+            continue
+        if current is not None:
+            check_schedule(project, role, current, first)
+            break
+    else:
+        raise SystemExit("Emlis-STOP inspect-schedule")
     return first
 
 

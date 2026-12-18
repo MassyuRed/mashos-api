@@ -61,7 +61,8 @@ class Fake:
                 doc["scaling"]["manualInstanceCount"] = 1
             url = P["RUN"] + name
             self.resources[url] = doc
-            self.policies[url] = {"etag": "original", "bindings": [{"role": f"projects/{ID}/roles/EmlisReleaseJob",
+            kind = {"api": "Service", "worker": "Worker"}.get(role, "Job")
+            self.policies[url] = {"etag": "original", "bindings": [{"role": f"projects/{ID}/roles/EmlisRelease{kind}",
                 "members": [f"serviceAccount:emlis-deployer@{ID}.iam.gserviceaccount.com"]}]}
 
     def role(self, role):
@@ -77,6 +78,8 @@ class Fake:
         ref["completionStatus"] = "EXECUTION_SUCCEEDED"
         doc.update(executionCount=2, latestCreatedExecution=ref)
         self.executions[role] = rows
+        if role in self.schedules:
+            self.schedules[role].update(lastAttemptTime="2026-12-16T15:00:00Z", status={})
         return doc, ref, rows
 
     def query(self, url, data=None, optional=False):
@@ -97,7 +100,8 @@ class Fake:
                 if self.ambiguous:
                     raise TimeoutError
                 return self.schedules[role]
-            return self.schedules[url.split("-")[-1]]
+            key = url.split("-")[-1]
+            return self.schedules.get(key) if optional else self.schedules[key]
         if url.startswith(P["CRM"]):
             agent = f"serviceAccount:service-{NO}@gcp-sa-cloudscheduler.iam.gserviceaccount.com"
             b = [{"role": M["AGENT"], "members": [agent]}]
@@ -109,6 +113,8 @@ class Fake:
                 return self.identities.get(url)
             if "/keys?" in url or url.endswith(":getIamPolicy"):
                 return {}
+            if data is None:
+                return self.identities[url]
             self.writes.append(url)
             email = data["accountId"] + "@" + ID + ".iam.gserviceaccount.com"
             self.identities[url + "/" + email] = dict(data["serviceAccount"], projectId=ID, email=email)
@@ -193,11 +199,125 @@ class Schedules(unittest.TestCase):
 
     def test_no_manual_retry_after_lost_response(self):
         self.cloud.ambiguous = True
-        with self.assertRaises(TimeoutError):
-            self.activate("push")
+        self.assertEqual(self.activate("push"), M["stamp"](approval("push")["first_google_slot"]))
         with self.assertRaises(SystemExit):
             self.activate("push")
         self.assertEqual(len(self.cloud.writes), 3)
+
+    def test_transient_create_and_read_failures_only_retry_the_read(self):
+        original = self.cloud.query
+        tries = []
+        def lose(url, *args, **kwargs):
+            result = original(url, *args, **kwargs)
+            if url.startswith(M["SCHED"]):
+                if url.endswith("/jobs"):
+                    raise SystemExit("Emlis-STOP HTTP-504")
+                if url.endswith("/jobs/emlis-push"):
+                    tries.append(url)
+                    if len(tries) == 1:
+                        raise SystemExit("Emlis-STOP HTTP-503")
+            return result
+        self.cloud.query = lose
+        with patch("time.sleep"):
+            self.activate("push")
+        self.assertEqual(len(self.cloud.writes), 3)
+        self.assertEqual(len(tries), 2)
+
+    def test_unknown_create_is_not_replayed_or_treated_as_success(self):
+        for failure in ("missing", "changed", "started", "collision"):
+            with self.subTest(failure=failure):
+                self.cloud = Fake()
+                original = self.cloud.query
+                def fail(url, *args, **kwargs):
+                    result = original(url, *args, **kwargs)
+                    if url.startswith(M["SCHED"]) and url.endswith("/jobs"):
+                        if failure == "missing":
+                            self.cloud.schedules.clear()
+                        elif failure == "changed":
+                            result.update(timeZone="UTC")
+                        elif failure == "collision":
+                            raise SystemExit("Emlis-STOP HTTP-409")
+                        else:
+                            result.update(lastAttemptTime=NOW.isoformat())
+                        raise TimeoutError
+                    return result
+                self.cloud.query = fail
+                with patch("time.sleep"), self.assertRaises(SystemExit):
+                    self.activate("push")
+                self.assertEqual(len(self.cloud.writes), 3)
+
+    def test_scheduler_dispatch_failure_or_missing_execution_after_sibling_start(self):
+        self.activate("push")
+        sibling = self.cloud.schedules["push"]
+        before = list(self.cloud.writes)
+        with patch.dict(sibling, lastAttemptTime="2026-12-16T15:00:00Z", status={}):
+            with self.assertRaisesRegex(SystemExit, "push-dispatch"):
+                self.activate("daily")
+        self.cloud.history("push")
+        for edit in ({"status": {"code": 7}}, {"status": {"code": False}},
+                     {"lastAttemptTime": None}, {"lastAttemptTime": "2026-12-16T15:00:02Z"},
+                     {"lastAttemptTime": "2026-12-16T14:55:00Z"}):
+            with self.subTest(edit=edit), patch.dict(sibling, edit):
+                with self.assertRaisesRegex(SystemExit, "push-dispatch"):
+                    self.activate("daily")
+                self.assertEqual(self.cloud.writes, before)
+
+    def test_scheduler_defaults_and_paused_inspection(self):
+        self.activate("push")
+        doc, _, _ = self.cloud.history("push")
+        sibling = self.cloud.schedules["push"]
+        sibling.update(state="PAUSED", status={"code": 0})
+        target = sibling["httpTarget"]
+        target["headers"] = {"Content-type": "application/json", "User-Agent": "Google-Cloud-Scheduler"}
+        target["oauthToken"].pop("scope")
+        M["check_schedule"](ID, "push", sibling, state="PAUSED")
+        M["check_attempt"]("push", sibling, doc)
+        self.assertRaises(SystemExit, M["check_schedule"], ID, "push", sibling)
+        sibling["state"] = "ENABLED"
+        self.activate("daily")
+
+    def test_service_account_visibility_and_policy_reads_do_not_repeat_writes(self):
+        original = self.cloud.query
+        returns = []
+        def delayed(url, data=None, optional=False):
+            result = original(url, data, optional)
+            if optional and url.startswith(M["IAM"]) and result and not returns:
+                returns.append("identity")
+                return None
+            if url.startswith(P["RUN"]) and ":getIamPolicy" in url and len(result["bindings"]) == 2 \
+                    and returns == ["identity"]:
+                returns.append("grant")
+                return dict(result, bindings=result["bindings"][:1])
+            return result
+        self.cloud.query = delayed
+        with patch("time.sleep"):
+            self.activate("push")
+        self.assertEqual(returns, ["identity", "grant"])
+        self.assertEqual(len(self.cloud.writes), 3)
+
+    def test_schedule_sender_policy_or_config_change_prevents_next_write(self):
+        self.activate("push")
+        self.cloud.history("push")
+        account = next(iter(self.cloud.identities.values()))
+        target = self.cloud.schedules["push"]["httpTarget"]
+        before = list(self.cloud.writes)
+        for at, edit in ((account, {"disabled": True}), (account, {"displayName": "different"}),
+                         (target, {"headers": {"Content-Type": "text/plain"}}),
+                         (target["oauthToken"], {"scope": "nonstandard"}),
+                         (self.cloud.policies[P["RUN"] + self.cloud.role("api")["name"]], {"bindings": []}),
+                         (self.cloud.policies[P["RUN"] + self.cloud.role("worker")["name"]], {"bindings": []})):
+            with self.subTest(edit=edit), patch.dict(at, edit), self.assertRaises(SystemExit):
+                self.activate("daily")
+            self.assertEqual(before, self.cloud.writes)
+        original = self.cloud.query
+        for suffix, value in (("/keys?keyTypes=USER_MANAGED", {"keys": [{}]}),
+                              (":getIamPolicy", {"bindings": [{}]})):
+            def changed(url, *args, **kwargs):
+                return value if url.startswith(M["IAM"]) and url.endswith(suffix) else original(url, *args, **kwargs)
+            self.cloud.query = changed
+            with self.assertRaisesRegex(SystemExit, "trigger-credential"):
+                self.activate("daily")
+            self.assertEqual(before, self.cloud.writes)
 
     def test_fails_before_writes_for_unsafe_production_state(self):
         for mutate in (lambda f: f.role("push").update(executionCount=1),

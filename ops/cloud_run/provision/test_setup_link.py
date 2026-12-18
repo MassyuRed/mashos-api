@@ -92,6 +92,27 @@ class Wrapper(unittest.TestCase):
         self.assertEqual(set(images), {"worker", "api", "daily", "push"})
         self.assertFalse(self.folder.exists())
 
+    def test_timers_in_isolated_verified_bundle(self):
+        args = [REV, "--timers", "inspect"]
+        with patch.object(sys.stdin, "isatty", return_value=False):
+            self.assertRaisesRegex(SystemExit, "private-terminal", M["main"], args)
+        self.assertFalse(self.files)
+        real, operator = runpy.run_path, Mock()
+        def load(path):
+            result = real(path)
+            if Path(path).name == "timers.py":
+                result["run"] = operator
+            return result
+        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True), \
+                patch("runpy.run_path", side_effect=load):
+            M["main"](args)
+        self.assertEqual(self.files, list(M["FILES"]))
+        operator.assert_called_once()
+        images, options = operator.call_args.args
+        self.assertEqual(options, ["inspect"])
+        self.assertEqual(set(images), {"worker", "api", "daily", "push"})
+        self.assertFalse(self.folder.exists())
+
     def test_mismatch_before_loading_or_login(self):
         self.damaged = "provision/private_images.json"
         with patch("runpy.run_path", side_effect=AssertionError):
