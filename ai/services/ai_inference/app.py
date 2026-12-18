@@ -467,12 +467,13 @@ async def _sb_get(
     *,
     params: Optional[Dict[str, str]] = None,
     timeout_seconds: float = 8.0,
+    prefer: Optional[str] = None,
 ) -> httpx.Response:
     return await _shared_sb_get(
         path,
         params=params,
         timeout=max(1.0, float(timeout_seconds or 8.0)),
-        headers=_sb_headers_json(),
+        headers=_sb_headers_json(prefer=prefer),
     )
 
 
@@ -579,12 +580,45 @@ def _require_internal_rollover_auth(request: Request) -> None:
 
 
 async def _fetch_active_user_ids(*, limit: int = ROLLOVER_ACTIVE_USERS_LIMIT) -> List[str]:
+    """Read all owners before enqueuing any scope. A partial page is not success."""
+    from uuid import UUID
+
+    ceiling = max(1, int(limit or 1))
+    params = {"select": "user_id", "order": "user_id.asc", "limit": str(min(1000, ceiling))}
+    owners: List[str] = []
+    total = None
+    while True:
+        resp = await _rollover_active_page(params)
+        try:
+            rows = resp.json()
+            if not isinstance(rows, list) or len(rows) > int(params["limit"]):
+                raise ValueError
+            # PostgREST counts rows matching this page's cursor, before LIMIT.
+            span, count = resp.headers.get("content-range", "").split("/")
+            if not re.fullmatch(r"0|[1-9][0-9]*", count):
+                raise ValueError
+            remaining = int(count)
+            if span != (f"0-{len(rows)-1}" if rows else "*") or len(rows) > remaining:
+                raise ValueError
+            if total is None:
+                total = remaining
+            if total > ceiling or len(owners) + remaining != total or (remaining and not rows):
+                raise ValueError
+            for row in rows:
+                uid = row.get("user_id") if isinstance(row, dict) else None
+                if not isinstance(uid, str) or str(UUID(uid)) != uid or (owners and uid <= owners[-1]):
+                    raise ValueError
+                owners.append(uid)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=502, detail="Incomplete active users") from None
+        if len(owners) == total:
+            return owners
+        params = {**params, "user_id": "gt." + owners[-1]}
+
+
+async def _rollover_active_page(params: Dict[str, str]) -> httpx.Response:
     import asyncio
 
-    params = {
-        "select": "user_id",
-        "limit": str(max(1, int(limit or 1))),
-    }
     attempts = 3
     timeout_seconds = 25.0
     retryable_statuses = {408, 425, 429, 500, 502, 503, 504}
@@ -595,6 +629,7 @@ async def _fetch_active_user_ids(*, limit: int = ROLLOVER_ACTIVE_USERS_LIMIT) ->
             resp = await _sb_get(
                 f"/rest/v1/{ACTIVE_USERS_TABLE}",
                 params=params,
+                prefer="count=exact",
                 timeout_seconds=timeout_seconds,
             )
         except (httpx.TimeoutException, httpx.TransportError) as exc:
@@ -611,20 +646,8 @@ async def _fetch_active_user_ids(*, limit: int = ROLLOVER_ACTIVE_USERS_LIMIT) ->
             logger.error("Supabase active_users select failed after retries: %s", exc)
             raise HTTPException(status_code=502, detail="Failed to fetch active users") from exc
 
-        if resp.status_code < 300:
-            rows = resp.json()
-            out: List[str] = []
-            seen = set()
-            if isinstance(rows, list):
-                for row in rows:
-                    if not isinstance(row, dict):
-                        continue
-                    uid = str(row.get("user_id") or "").strip()
-                    if not uid or uid in seen:
-                        continue
-                    seen.add(uid)
-                    out.append(uid)
-            return out
+        if resp.status_code in (200, 206):
+            return resp
 
         response_text = (resp.text or "")[:1500]
         if resp.status_code in retryable_statuses and attempt < attempts:
