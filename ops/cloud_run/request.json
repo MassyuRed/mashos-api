@@ -1,4 +1,7 @@
 {
-  "serial": 29,
-  "action": "inspect"
+  "serial": 30,
+  "action": "publish",
+  "sources": {
+    "daily": "604ab0228891f793b1a1c2559fde7ce90684a000"
+  }
 }
