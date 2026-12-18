@@ -51,8 +51,11 @@ def environment(home):
 
 
 def login(binary, env):
-    with subprocess.Popen([binary,"login","-o","text"],env=env,cwd=env["HOME"],
-                          stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
+    # stderr may contain untrusted response data. Only inspect fixed error
+    # markers in an unlinked file in the same private RAM directory as config.
+    with tempfile.TemporaryFile(dir=env["HOME"]) as errors, \
+            subprocess.Popen([binary,"login","-o","text"],env=env,cwd=env["HOME"],
+                             stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=errors) as proc:
         try:
             shown = False
             data = bytearray()
@@ -60,7 +63,8 @@ def login(binary, env):
             with selectors.DefaultSelector() as sel:
                 sel.register(proc.stdout,selectors.EVENT_READ)
                 while True:
-                    require(sel.select(max(0,until-time.monotonic())),"cli-timeout")
+                    require(sel.select(max(0,until-time.monotonic())),
+                            "cli-wait-timeout" if shown else "cli-timeout")
                     chunk = os.read(proc.stdout.fileno(),4096)
                     if not chunk:
                         break
@@ -68,10 +72,23 @@ def login(binary, env):
                     require(len(data)<=16384,"cli-output")
                     for line in data.splitlines(keepends=True):
                         if not shown and line.endswith(b"\n") and LINK.fullmatch(line.strip()):
-                            print("下のリンクを開いて「Authorize CLI」を押してください。",flush=True)
+                            print("今すぐ下のリンクを開き、Renderで「Authorize CLI」を押してください。",flush=True)
                             print(line.strip().decode("ascii"),flush=True)
+                            print("承認待ちです。押したらこの画面に戻ってください。STOP が出たらリンクは使えません。",flush=True)
                             shown = True
-            require(proc.wait(timeout=10)==0 and shown and LOGIN_OK in data,"cli-login")
+            rc = proc.wait(timeout=10)
+            require(shown, "cli-link" if b"Complete login" in data or LOGIN_OK in data else "cli-start")
+            if rc or LOGIN_OK not in data.splitlines():
+                errors.seek(0)
+                reason = errors.read(8192).lower()
+                print("承認の受付は終了しました。上のリンクは使わないでください。",flush=True)
+                if not rc:
+                    require(False, "cli-confirm")
+                if b"timed out" in reason or b"expired_token" in reason:
+                    require(False, "cli-wait-expired")
+                if b"access_denied" in reason:
+                    require(False, "cli-wait-denied")
+                require(False, "cli-wait-ended")
         finally:
             if proc.poll() is None:
                 proc.kill()

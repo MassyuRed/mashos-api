@@ -24,7 +24,7 @@ FILES = {
     "provision/attach.py": "2432867c2ebc2b8c1cc7559f1e4d8228099547232d97f5f90baa5e8ceebf3147",
     "provision/from_render.py": "8f0345cc5e514ab30c9a7c55267e7a8fb771d40997a90b6a85c05127dd9115bf",
     "provision/measure_settings.py": "8889d5bb7ef15fbfb8f380d91af6827794c438f6346f682c9dcfc31e013dccfe",
-    "provision/measure_login.py": "2b3959b218d4190679fd7b1c21e82d947e5cbfe41c11c0c0f397b008341bb9bf",
+    "provision/measure_login.py": "dbee903e781ed10ccc416ba7b234dbae708d8b6c86bf252b4a400408081d04c3",
     "provision/link_login.py": "89bd83e14a2f0d94291ba723194dd17246fbd4a77e88bfdf5262cab97f51e560",
     "provision/link_private.py": "30711226f553959cec8e5e5c2824da9351827e3744590833857902b75a138188",
     "provision/private_images.json": "775d032c498aa1475ca0f6051d457cabc97d071105ac8ef28ac2ddee21dc50ec",

@@ -24,7 +24,7 @@ FILES = {
     "provision/private_images.json": "775d032c498aa1475ca0f6051d457cabc97d071105ac8ef28ac2ddee21dc50ec",
     "live/measure/images.py": "c1aa9c9f57d08685f7ae6e84924b474bdf79cddff34791b2f9080353f07763d6",
     "provision/recover_measure.py": "19df846e2b745debaa409996d16a183a99237c7331f0efc1670190d4f2dfa969",
-    "provision/measure_login.py": "2b3959b218d4190679fd7b1c21e82d947e5cbfe41c11c0c0f397b008341bb9bf",
+    "provision/measure_login.py": "dbee903e781ed10ccc416ba7b234dbae708d8b6c86bf252b4a400408081d04c3",
     "provision/finish_upload.py": "8cb5a8287fdfd153cc858e10120cc7ad8077cab2a47970c8df51ef41f64c5750"
 }
 

@@ -230,17 +230,21 @@ class TestMeasureLogin(unittest.TestCase):
                 self.assertEqual(binary.read_bytes(), payload)
                 self.assertEqual(binary.stat().st_mode & 0o777, 0o700)
 
-    def login_output(self, chunks, timeout=False):
-        self.popen.side_effect = None
+    def login_output(self, chunks, timeout=False, rc=0, error=b""):
+        def start(*args, **kwargs):
+            self.assertIs(kwargs["stdin"], subprocess.DEVNULL)
+            kwargs["stderr"].write(error)
+            return self.popen.return_value
+        self.popen.side_effect = start
         proc = self.popen.return_value.__enter__.return_value
         proc.poll.return_value = None if timeout else 0
-        proc.wait.return_value = 0
+        proc.wait.return_value = rc
         selector = MagicMock()
         selector.__enter__.return_value.select.return_value = [] if timeout else [True]
         with patch("selectors.DefaultSelector", return_value=selector), patch("os.read", side_effect=chunks):
             g["login"]("/nonexistent/render", g["environment"](self.old_home))
         self.assertIs(self.popen.call_args.kwargs["stdin"], subprocess.DEVNULL)
-        self.assertIs(self.popen.call_args.kwargs["stderr"], subprocess.DEVNULL)
+        self.assertTrue(self.popen.call_args.kwargs["stderr"].closed)
 
     def test_link_only_once_no_untrusted_output(self):
         self.login_output([b"other " + TOKEN.encode() + b"\nhttps://example.invalid/\n" + LINK[:28],
@@ -250,9 +254,39 @@ class TestMeasureLogin(unittest.TestCase):
         self.assertNotIn("example.invalid", text)
 
     def test_refuse_success_without_pinned_link(self):
-        with self.assertRaisesRegex(SystemExit, "cli-login"):
+        with self.assertRaisesRegex(SystemExit, "cli-link"):
             self.login_output([b"https://example.invalid/\n" + g["LOGIN_OK"] + b"\n", b""])
         self.assertFalse(self.console.getvalue())
+
+    def test_failure_before_link(self):
+        with self.assertRaisesRegex(SystemExit, "cli-start"):
+            self.login_output([b""], rc=1, error=TOKEN.encode())
+        self.assertFalse(self.console.getvalue())
+
+    def test_wait_errors_do_not_leak_response_or_start_a_second_login(self):
+        for message, reason in [(b"Error: timed out", "expired"), (b"expired_token", "expired"),
+                                (b"access_denied", "denied"), (b"connection closed", "ended")]:
+            self.popen.reset_mock()
+            with self.assertRaisesRegex(SystemExit, "cli-wait-"+reason):
+                self.login_output([LINK+b"\n", b""], rc=1, error=message+b" "+TOKEN.encode())
+            self.popen.assert_called_once()
+            self.assertTrue(self.popen.call_args.kwargs["stderr"].closed)
+        self.assertEqual(self.console.getvalue().count("承認の受付は終了しました"), 4)
+
+    def test_require_complete_success_line(self):
+        with self.assertRaisesRegex(SystemExit, "cli-confirm"):
+            self.login_output([LINK+b"\n" + b"not " + g["LOGIN_OK"]+b"\n", b""])
+
+    def test_timeout_after_showing_link(self):
+        selector = MagicMock()
+        selector.__enter__.return_value.select.side_effect = [[True], []]
+        self.popen.side_effect = None
+        proc = self.popen.return_value.__enter__.return_value
+        proc.poll.return_value = None
+        with patch("selectors.DefaultSelector", return_value=selector), patch("os.read", return_value=LINK+b"\n"), \
+                self.assertRaisesRegex(SystemExit, "cli-wait-timeout"):
+            g["login"]("/nonexistent/render", g["environment"](self.old_home))
+        proc.kill.assert_called_once_with()
 
     def test_timeout_kills_login_process(self):
         with self.assertRaisesRegex(SystemExit, "cli-timeout"):

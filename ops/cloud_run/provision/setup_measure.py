@@ -28,7 +28,7 @@ FILES = {
     "live/measure/images.py": "c1aa9c9f57d08685f7ae6e84924b474bdf79cddff34791b2f9080353f07763d6",
     "live/measure/schema.json": "f8c26cc75d021bdd4c1726a30e1f26d07d586dd7a94c23907028f9548d10393c",
     "live/measure/Dockerfile": "6e21e81322b0e489b1c16db869df854aaecff90729ed933856f7f94bb688f18e",
-    "provision/measure_login.py": "2b3959b218d4190679fd7b1c21e82d947e5cbfe41c11c0c0f397b008341bb9bf",
+    "provision/measure_login.py": "dbee903e781ed10ccc416ba7b234dbae708d8b6c86bf252b4a400408081d04c3",
     "provision/finish_upload.py": "8cb5a8287fdfd153cc858e10120cc7ad8077cab2a47970c8df51ef41f64c5750",
     "live/measure/monolithic.py": "16f032fa4d18639687667bf7b1388ac4d42383be30ea2342f50bfbcf27eaeb23",
     "live/measure/cmee.py": "99092fa2b1e1dc2af209fcb8cc043bd708226baa366a626d17016cab8c476732",
