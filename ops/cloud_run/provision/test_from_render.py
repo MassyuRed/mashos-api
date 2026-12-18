@@ -71,7 +71,7 @@ class TestFromRender(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             options = args(out=str(Path(d) / "refs.json"))
             raw = m["collect"](source, m["inputs"](options))
-            self.assertEqual(len(source.calls), 4 + 85 + 5)
+            self.assertEqual(len(source.calls), 4 + 84 + 5)
             self.assertEqual(len(set(source.calls)), len(source.calls))
             data = CONFIG["normalize"](raw)
             self.assertEqual(sum(map(len, json.loads(raw).values())), 88)
@@ -83,7 +83,7 @@ class TestFromRender(unittest.TestCase):
             self.assertEqual(data["api"][m["AUDIENCE"]], ORIGIN + "/subscription/webhooks/google")
             self.assertNotIn(FAKE.encode(), raw)
             for role, service in source.services.items():
-                expected = CONFIG["SOURCE_ALLOWED"][role] - {m["API"], m["CORS"], m["AUDIENCE"]}
+                expected = CONFIG["SOURCE_ALLOWED"][role] - {m["API"], m["CORS"], m["AUDIENCE"], m["BYPASS"]}
                 self.assertEqual({p.split("/")[-1] for p in source.calls
                                   if p.startswith("/" + service["id"] + "/env-vars/")}, expected)
             with redirect_stdout(io.StringIO()) as captured:
@@ -104,6 +104,31 @@ class TestFromRender(unittest.TestCase):
         source.settings["api"][m["AUDIENCE"]] = "existing-id"
         self.assertEqual(json.loads(m["collect"](source, keep))["api"][m["AUDIENCE"]], "existing-id")
         self.assertEqual(m["inputs"](args(google_audience="origin"))[m["AUDIENCE"]], ORIGIN)
+
+    def test_only_verified_purchases_regardless_of_development_flags(self):
+        flag, users = m["BYPASS"], m["BYPASS_USERS"]
+        for stage in (False, True):
+            for raw in ("true", "1", "no ", "unexpected", None):
+                source = Source()
+                if raw is None:
+                    source.settings["api"].pop(flag)
+                else:
+                    source.settings["api"][flag] = raw
+                source.settings["api"][users] = FAKE
+                payload = m["collect"](source, m["inputs"](args()), stage=stage)
+                self.assertFalse(any(flag in path for path in source.calls))
+                values = CONFIG["normalize"](payload, stage=stage)
+                self.assertEqual(values["api"][flag], "false")
+                self.assertTrue(all(users not in row for row in values.values()))
+                changed = json.loads(payload)
+                changed["api"][flag] = "true"
+                self.assertRaisesRegex(SystemExit, "unverified-purchases", CONFIG["normalize"],
+                                       json.dumps(changed), stage=stage)
+            for key in (flag, users):
+                source = Source()
+                self.assertRaisesRegex(SystemExit, "purchase-policy", m["collect"], source,
+                                       {key: "true"}, stage=stage)
+                self.assertFalse(source.calls)
 
     def test_reject_other_services_before_reading_any_settings(self):
         for change in ({"id": "srv-injected/path"}, {"type": "cron_job"}, {"ownerId": "different"},

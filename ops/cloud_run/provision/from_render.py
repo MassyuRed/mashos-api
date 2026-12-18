@@ -35,6 +35,10 @@ SERVICES = {
     "push": ("report-distribution-push", "cron_job"),
     "daily": ("daily-rollover", "cron_job"),
 }
+# This is a destination policy, never a portable development setting.
+# A verified Sandbox purchase is independent of either verification bypass.
+BYPASS = "COCOLON_IAP_ALLOW_UNVERIFIED"
+BYPASS_USERS = BYPASS + "_USER_IDS"
 API = "COCOLON_IAP_PUBLIC_API_BASE_URL"
 CORS = "MYMODEL_CORS_ORIGINS"
 AUDIENCE = "COCOLON_IAP_GOOGLE_PUBSUB_AUDIENCE"
@@ -119,10 +123,12 @@ def collect(get, overrides, *, stage=False):
     # https://api-docs.render.com/reference/retrieve-env-var
     # https://api-docs.render.com/reference/retrieve-secret-file
     allowed = CONFIG["selected"](source=True) if stage else CONFIG["SOURCE_ALLOWED"]
+    require(BYPASS in allowed["api"] and not any(BYPASS_USERS in keys for keys in allowed.values())
+            and not {BYPASS, BYPASS_USERS}.intersection(overrides), "purchase-policy")
     ids = discover(get)
     result = {}
     for role, sid in ids.items():
-        values = dict(overrides) if role == "api" else {}
+        values = {**overrides, BYPASS: "false"} if role == "api" else {}
         for name in sorted(allowed[role] - values.keys()):
             var = get(f"/{sid}/env-vars/{name}")
             require(var.get("key") == name and isinstance(var.get("value"), str),

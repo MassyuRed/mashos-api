@@ -38,7 +38,7 @@ def service_reader(read, overrides, *, stage=False):
             identity = service["ownerId"]+":"+sid
             require(hashlib.sha256(identity.encode()).hexdigest()==PINS[role],"source-identity-"+role)
             for key in allowed[role]:
-                if role!="api" or key not in overrides:
+                if key not in (B["BYPASS"], B["BYPASS_USERS"]) and (role != "api" or key not in overrides):
                     keys[f"/{sid}/env-vars/{key}"] = (sid,key)
             return rows
         require(not queries,"source-discovery")

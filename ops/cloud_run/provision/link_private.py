@@ -45,6 +45,8 @@ def verify_billing(settings):
     # The live webhook must still be able to reconcile a paid subscription
     # while the two independent checkout flags stay off in create.CLOSED.
     cfg = settings["api"]
+    require(cfg.get(BRIDGE["BYPASS"]) == "false" and BRIDGE["BYPASS_USERS"] not in cfg,
+            "purchase-policy")
     require(cfg["EMLIS_STRIPE_ENABLED"] == "true" and cfg["EMLIS_STRIPE_MODE"] == "live"
             and cfg["EMLIS_STRIPE_ACCOUNT_DELETE_GUARD"] == "true"
             and re.fullmatch(r"(?:sk|rk)_live_[!-~]+", cfg["EMLIS_STRIPE_SECRET_KEY"])
@@ -265,6 +267,7 @@ def connect_private(private, lock, project, number, config, initial, images, ori
             seal_technical(config, initial, play_project, source, overrides, pin, binding, pending, pinned)
             return
         print("Render の接続鍵・署名ファイル・テスト利用者の設定を東京の Secret Manager に保管します。")
+        print("東京ではストア購入の確認を必須に固定します。開発用の確認省略設定は引き継ぎません。")
         print("利用料が発生します。受付は実際の接続先で起動確認します。公開・配信・購入開始は行いません。")
         if owner_login:
             print("一時ログインは更新権限を伴います。4件の登録対象だけを読み、保管前にログアウトします。")
@@ -308,6 +311,7 @@ def seal_technical(config, initial, play_project, source, overrides, pin, bindin
     require(len(pairs) == 85 and len(targets) == 82 and (not active or active in
             {importer["secret_id"](r, k) for r, k in targets}), "technical-scope")
     print("東京に技術設定82件（DB・決済・通知・AIの本番用の鍵を含む）を保管します。保管料が発生し得ます。")
+    print("東京ではストア購入の確認を必須に固定します。開発用の確認省略設定は引き継ぎません。")
     print("利用者IDと通知用連絡先の設定6件は取得しません。新たな権限付与、接続、公開、配信はしません。")
     print("Renderの一時ログインには更新権限があります。読取りだけに使い、保管前に解除します。")
     require(input("保管のみ実行する場合は yes を入力してください。\n").strip() == "yes", "cancelled")

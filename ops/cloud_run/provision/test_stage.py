@@ -109,13 +109,26 @@ class Stage(unittest.TestCase):
         self.assertTrue(all(len(v["versions"]) == 1 for v in self.manager.rows.values()))
         self.assertRaisesRegex(SystemExit, "stage-options", self.stage)
 
+    def test_seal_never_imports_development_exceptions(self):
+        self.src.settings["api"][L["BRIDGE"]["BYPASS"]] = "true"
+        self.src.settings["api"][L["BRIDGE"]["BYPASS_USERS"]] = F["SENTINEL"]
+        self.stage()
+        self.assert_sealed()
+        self.assertFalse(any("ALLOW_UNVERIFIED" in path for path in self.src.calls))
+        key = C["secret_id"]("api", "COCOLON_IAP_ALLOW_UNVERIFIED")
+        self.assertEqual(self.manager.rows[key]["stored"]["payload"]["data"], "ZmFsc2U=")
+        for value in ("true", "0", "off", "false "):
+            settings = deepcopy(self.settings)
+            settings["api"]["COCOLON_IAP_ALLOW_UNVERIFIED"] = value
+            self.assertRaisesRegex(SystemExit, "purchase-policy", L["verify_billing"], settings)
+
     def test_source_scope_rejects_deferred_keys_even_if_requested(self):
         b = self.login["B"]
         overrides = b["inputs"](R["args"]())
         get = self.login["service_reader"](self.src, overrides, stage=True)
         ids = b["discover"](get)
         for role, sid in ids.items():
-            for key in C["DEFERRED"]:
+            for key in C["DEFERRED"] | {b["BYPASS"], b["BYPASS_USERS"]}:
                 self.assertRaisesRegex(SystemExit, "source-scope", get, f"/{sid}/env-vars/{key}")
         self.assertTrue(all(p.startswith("?") for p in self.src.calls))
         self.assertRaisesRegex(SystemExit, "settings-", C["normalize"], json.dumps(self.settings), stage=True)
