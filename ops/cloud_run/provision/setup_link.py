@@ -1,4 +1,5 @@
 """Pinned, owner-only first connection in Cloud Shell. Offline unless explicitly requested."""
+from datetime import datetime
 import hashlib
 from pathlib import Path
 import re
@@ -53,6 +54,45 @@ def prepare(root, revision):
     return link, link["load"](here / "private_images.json"), link["load"](here / "first.json")["target_hash"]
 
 
+def handoff_status(link, timers, day):
+    """Read the actual subscription and next dispatch. No secret values or test deliveries."""
+    cfg = link["LOGGING"]["target"]()
+    remote = link["ADMIN"]["connect"](cfg)
+    def get(url):
+        return remote(url)
+    play, daily = "unknown", "unknown"
+    try:
+        p = link["PLAY"]
+        project, = [x["projectId"] for x in link["FIRST"]["PROJECT"]["inventory"]()
+                    if x["lifecycleState"] == "ACTIVE"
+                    and hashlib.sha256(x["projectId"].encode()).hexdigest() == p["PROJECT_HASH"]]
+        row = p["subscription"](get, project)
+        if row == p["routed"](row, p["tokyo"](cfg)):
+            play = "tokyo"
+        elif row == p["routed"](row, p["RENDER"]):
+            play = "render"
+    except (Exception, SystemExit):
+        pass
+    try:
+        project, s = cfg["project"], timers["S"]
+        job = get(timers["scheduler"](project, "daily"))
+        s["check_schedule"](project, "daily", job)
+        first = s["stamp"](day + "T00:00:00+09:00")
+        when = datetime.fromisoformat(job["scheduleTime"].replace("Z", "+00:00"))
+        if when.tzinfo is not None:
+            slot = "scheduled" if s["scheduled_minute"](when, first) else "different"
+            daily = slot + " next=" + when.astimezone(s["JST"]).isoformat()
+            code = (job.get("status") or {}).get("code")
+            daily += " code=" + (str(code) if type(code) is int else "unset")
+            daily += " attempted=" + str(int(bool(job.get("lastAttemptTime"))))
+            doc, _, _, grant = timers["permissions"](get, cfg, "daily")
+            daily += f" grant={int(grant)} runs={int(doc.get('executionCount', 0))}"
+            daily += " latest=" + str(int(bool(doc.get("latestCreatedExecution"))))
+    except (Exception, SystemExit):
+        daily += " review"
+    print("Emlis-CHECK play=" + play + " daily=" + daily)
+
+
 def main(argv):
     if not argv:
         print("Emlis-OFFLINE no cloud access")
@@ -60,6 +100,16 @@ def main(argv):
     revision, *options = argv
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise SystemExit("Emlis-STOP revision")
+    if options[:1] == ["--handoff-status"]:
+        if len(options) != 2 or not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", options[1]):
+            raise SystemExit("Emlis-STOP status-day")
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise SystemExit("Emlis-STOP private-terminal")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            link, _, _ = prepare(root, revision)
+            handoff_status(link, runpy.run_path(str(root / "provision/timers.py")), options[1])
+        return
     if options[:1] == ["--release-policy"]:
         if len(options) != 2 or options[1] not in ("inspect", "apply"):
             raise SystemExit("Emlis-STOP policy-options")

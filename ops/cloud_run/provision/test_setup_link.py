@@ -47,6 +47,50 @@ class Wrapper(unittest.TestCase):
             self.assertRaisesRegex(SystemExit, "private-terminal", M["main"], ARGS)
         self.assertFalse(self.files)
 
+    def test_handoff_status_reads_only_route_slot_and_job_metadata(self):
+        t = runpy.run_path(str(HERE / "timers.py"))
+        l = runpy.run_path(str(HERE / "link_private.py"))
+        p, s = l["PLAY"], t["S"]
+        cfg = dict(project="emlis-prod-" + "a" * 16, number="1234567890")
+        pin = hashlib.sha256(PROJECT.encode()).hexdigest()
+        self.enterContext(patch.dict(l["LOGGING"], target=lambda: cfg))
+        self.enterContext(patch.dict(l["FIRST"]["PROJECT"], inventory=lambda: [
+            dict(projectId=PROJECT, lifecycleState="ACTIVE")]))
+        self.enterContext(patch.dict(p, PROJECT_HASH=pin))
+        self.enterContext(patch.dict(p["subscription"].__globals__, PROJECT_HASH=pin))
+        root = "projects/" + PROJECT + "/"
+        row = dict(name=root + "subscriptions/one", topic=root + "topics/play", state="ACTIVE",
+                   pushConfig=dict(oidcToken=dict(serviceAccountEmail="test@" + PROJECT + ".iam.gserviceaccount.com")))
+        job = dict(s["definition"](cfg["project"], "daily"), state="ENABLED",
+                   scheduleTime="2026-12-20T15:00:02.001Z", status={"code": -1, "message": "private"})
+        api = t["A"]["endpoint"](cfg, "daily")
+        routes = {p["PUBSUB"] + root + "subscriptions?pageSize=2": {"subscriptions":[row]},
+                  t["scheduler"](cfg["project"], "daily"): job,
+                  api: dict(name=api.removeprefix(t["P"]["RUN"]), uid="1",
+                            labels={"emlis":"production","emlis-role":"daily"}),
+                  api + t["ACL"]: dict(etag="1", bindings=[
+                      dict(role=f"projects/{cfg['project']}/roles/EmlisReleaseJob",
+                           members=[f"serviceAccount:emlis-deployer@{cfg['project']}.iam.gserviceaccount.com"]),
+                      dict(role=s["INVOKER"], members=["serviceAccount:" + s["account"](cfg["project"], "daily")])])}
+        get = Mock(side_effect=routes.__getitem__)
+        self.enterContext(patch.dict(l["ADMIN"], connect=lambda _: get))
+        row.update(p["routed"](row, p["tokyo"](cfg)))
+        M["handoff_status"](l, t, "2026-12-21")
+        self.assertEqual(self.output.getvalue(), "Emlis-CHECK play=tokyo daily=scheduled "
+                         "next=2026-12-21T00:00:02.001000+09:00 code=-1 attempted=0 grant=1 runs=0 latest=0\n")
+        self.assertEqual([c.args for c in get.call_args_list], [(url,) for url in routes])
+        row.update(p["routed"](row, p["RENDER"]))
+        M["handoff_status"](l, t, "2026-12-22")
+        self.assertIn("play=render daily=different", self.output.getvalue())
+        row["pushConfig"]["oidcToken"]["audience"] = "other"
+        M["handoff_status"](l, t, "2026-12-21")
+        self.assertIn("play=unknown daily=scheduled", self.output.getvalue())
+        job["state"] = "PAUSED"
+        M["handoff_status"](l, t, "2026-12-21")
+        self.assertIn("daily=unknown review", self.output.getvalue())
+        for private in (PROJECT, cfg["project"], cfg["number"], "private"):
+            self.assertNotIn(private, self.output.getvalue())
+
     def test_isolated_bundle(self):
         M["main"]([REV, "--verify"])
         self.assertEqual(self.files, list(M["FILES"]))
