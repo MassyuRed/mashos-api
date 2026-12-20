@@ -63,6 +63,10 @@ WRITTEN_TOGETHER = (
 OTHER_WRITER_QUOTE = '友人の日記を読みました。『\n' + SECOND_WRITTEN_CHOICE + '\n』'
 WESTERN_TITLE = '図書館で “川沿いの地図” を見かけました。'
 WESTERN_WRITER_QUOTE = '友人の日記を読みました。"\n' + SECOND_WRITTEN_CHOICE + '\n"'
+DAY_AT_HOME = '今日一番心に残ったのは、息子が自分でお弁当を作ったことです。'
+DAY_WITH_FAMILY = '私が今日一番嬉しかったのは、兄と一緒にパンを焼けたことです。'
+DAY_IN_GARDEN = '今日いちばん印象に残ったのは、祖母と畑でトマトを収穫したことだった。'
+DAY_OUT = '今日はたくさん歩いた。今日一番心に残ったのは、友人が駅まで迎えに来てくれたことです。'
 BACKGROUND = '展示の写真を机に置きました。\n' * 45
 ACTION = '会で頼まれた資料を机に置きました。\n' * 39
 PROFILE = MODEL_MEMO_SELECTION_PROFILE
@@ -81,6 +85,10 @@ def saved_request(*, focus=FOCUS, tier='free'):
 
 @pytest.mark.parametrize('tier', ['free', 'plus'])
 @pytest.mark.parametrize(('written', 'selected', 'tampered', 'sentence_count'), [
+    (DAY_AT_HOME, DAY_AT_HOME, DAY_AT_HOME.replace('息子が', '私が'), 1),
+    (DAY_IN_GARDEN, DAY_IN_GARDEN, DAY_IN_GARDEN.replace('収穫した', '収穫しなかった'), 1),
+    (DAY_OUT, DAY_OUT, DAY_OUT.split('。')[1] + '。', 2),
+    (DAY_WITH_FAMILY, DAY_WITH_FAMILY, DAY_WITH_FAMILY.replace('今日', '昨日'), 1),
     (FOCUS, FOCUS, FOCUS.replace('実際に返ってきました', '実際には返ってきませんでした'), 3),
     ('\n'.join((OTHER_THOUGHTS[0], WRITTEN_CHOICE, OTHER_THOUGHTS[1])), WRITTEN_CHOICE,
      WRITTEN_CHOICE.replace('本を貸した', '本を貸さなかった'), 2),
@@ -191,6 +199,10 @@ def saved_piece_visual_db(saved_piece_db):
 
 
 @pytest.mark.parametrize('tier,focus,outside,fixed_image_format', [
+    pytest.param('free', DAY_AT_HOME, '早朝に近所を散歩した。', True, id='free-lunch-highlight'),
+    pytest.param('plus', DAY_IN_GARDEN, '夕方は台所で食器を洗った。', True, id='plus-garden-highlight'),
+    pytest.param('premium', DAY_OUT, '朝は天気がよかった。', True, id='premium-station-highlight'),
+    pytest.param('plus', WRITTEN_CHOICE, DAY_AT_HOME, True, id='explicit-request-still-wins'),
     pytest.param('free', WRITTEN_WISH, FOCUS, False, id='free-wish'),
     pytest.param('plus', WRITTEN_OPEN_CHOICE, FOCUS, False, id='plus-open-choice'),
     pytest.param('plus', WRITTEN_OPEN_CHOICE, WESTERN_WRITER_QUOTE, True, id='plus-outside-western-quote'),
@@ -321,3 +333,28 @@ def test_another_paragraph_cannot_replace_an_unresolved_explicit_choice(other, o
     focus = other + '\n' + '僕が今回の記録に残したいの' + opening + subject
     with pytest.raises(ValueError, match='piece_model_block_partition'):
         prepare_piece_model_request(saved_request(focus=focus), realization_profile=PROFILE)
+
+
+@pytest.mark.parametrize('ambiguous', [
+    DAY_AT_HOME + '\n' + DAY_WITH_FAMILY,
+    DAY_AT_HOME + DAY_AT_HOME,
+    '今日一番心に残ったのは、それを選んだことです。',
+    '今日一番嬉しかったのは、これまでのことです。',
+    '今日一番楽しかったのは、あのことだった。',
+    '今日一番心に残ったのは、まだ分からない。\n' + DAY_OUT,
+    '友人の言葉です。「\n' + DAY_IN_GARDEN + '\n」',
+    '母が' + DAY_AT_HOME,
+    '私の話ではない。\n' + DAY_AT_HOME,
+    '妹の日記を読んだ。\n' + DAY_IN_GARDEN,
+    DAY_AT_HOME + '\n前の話は取り消します。',
+    DAY_AT_HOME + '\n実際には一緒に作っていました。',
+    DAY_AT_HOME + '\n今のは友人の話です。',
+    'もしもの話。\n' + DAY_AT_HOME,
+    DAY_OUT + '\n次の日に気付いたが、これは夢の話だった。',
+    '今日一番心に残ったのは、先輩と演奏できたことですか？',
+    '私が記録に残したいのは、それです。\n' + DAY_WITH_FAMILY,
+])
+def test_highlight_never_substitutes_for_an_unresolved_or_reported_choice(ambiguous):
+    from cocolon_meaning_experience_engine.piece_source import long_piece_memo_span
+
+    assert long_piece_memo_span(BACKGROUND + ambiguous + '\n帰宅後に食事をした。') is None

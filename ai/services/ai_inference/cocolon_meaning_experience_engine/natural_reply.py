@@ -4296,7 +4296,8 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
         if isinstance(detail, dict) and detail.get('daily'):
             if detail.get('preparation'):
                 received = f"{detail['preparation']}ことも、{received}"
-            return f'{event}のですね。{received}も、Emlisに伝わりました。'
+            before, after = _routine_setup_text(detail)
+            return f'{before}{event}のですね。{after}{received}も、Emlisに伝わりました。'
         if detail['task']:
             when = detail['request_date'] + '、' if detail['request_date'] else ''
             who = when + (detail['person'] + 'から' if detail['person'] else '')
@@ -9297,8 +9298,19 @@ def _routine_alternative(detail, words):
     if detail['routine'] in _SCHEDULE_TOPICS and (when := re.fullmatch(rf'({_STUDY_TIME})(?:です|にします)?', words)):
         if detail['routine'] == 'reading':
             return f"{when[1]}に{detail['material']}を{detail['read_verb']}"
+        if skill := detail.get('skill'):
+            return f'{when[1]}に{skill}を練習する'
         return when[1] + ('に練習する' if detail['routine'] == 'practice' else 'に勉強する')
     return _routine_action_plain(words)
+
+
+def _routine_setup_text(detail):
+    """Keep separately reported preparations in order without implying a motive."""
+    before = detail.get('before_choice') or []
+    after = detail.get('after_choice') or []
+    lead = 'ことと、'.join(before) + 'ことを伺いました。' if before else ''
+    tail = 'ことと、'.join(after) + 'ことも、' if after else ''
+    return lead, tail
 
 
 def _routine_reply(event, answers, original):
@@ -9322,6 +9334,9 @@ def _routine_reply(event, answers, original):
     refused = re.fullmatch(r'(?:今は)?(?:答え|話し|言い)たく(?:ない|ありません)(?:です)?', words)
     feeling = _decision_feeling(original)
     follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
+    lead, tail = _routine_setup_text(detail)
+    if tail:
+        follow = tail + (follow or 'Emlisに伝わりました。')
     if preparation := detail.get('preparation'):
         follow = f'{preparation}ことも、' + (follow or 'Emlisに伝わりました。')
     if first:
@@ -9331,6 +9346,7 @@ def _routine_reply(event, answers, original):
             text = f'{event[0]}のは、{first}からなのですね。'
         else:
             text = _receive_daily_reason(event[0], first)
+        text = lead + text
     if len(answers) == 1:
         if first:
             if first_choice:
@@ -9338,10 +9354,12 @@ def _routine_reply(event, answers, original):
                 text += f"{first_choice['condition']}、{alt}というお考えも伺いました。"
             return text + follow
         if unknown:
-            return f'{event[0]}理由は、今はまだはっきりしないのですね。' + follow
-        if authored_decision_reason(words):
+            return lead + f'{event[0]}理由は、今はまだはっきりしないのですね。' + follow
+        if reason := authored_decision_reason(words):
+            if lead or tail:
+                return lead + _receive_daily_reason(event[0], reason) + follow
             return None  # The usual single-answer path still receives this reason.
-        text = f'{event[0]}のですね。'
+        text = lead + f'{event[0]}のですね。'
     elif first:
         second = answers[1].strip().rstrip('。．.')
         extra = words if len(answers) == 3 else ''

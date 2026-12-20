@@ -1044,6 +1044,7 @@ THEME_VERIFIED_BODIES = {
         "どんなことを手がかりに決めますか？",
     ),
     ("人間関係", "asking_help", "cue"): (
+        "誰に頼むか決める前に、相手の状況について何を確かめたいですか？",
         "頼む相手を決める前に、候補の人について何を確かめておきますか？",
     ),
     ("自分の価値観", "risk", "boundary"): (
@@ -1130,7 +1131,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "commute", "boundary"): "寄り道をするなら、使える時間は長くて何分くらいですか？",
     ("日々の過ごし方", "waiting", "priority"): "並ぶかどうかの決め手は何ですか？",
     ("日々の過ごし方", "waiting", "boundary"): "何分くらいまでなら待てそうですか？",
-    ("日々の過ごし方", "library", "first_action"): "まずどんな方法で探し始めますか？",
+    ("日々の過ごし方", "library", "first_action"): "読みたい本を見つけるために、最初に何をしますか？",
     ("これからのこと", "change_habits", "first_action"): "新しい生活でも続けたい習慣のために、まず何を準備しますか？",
     ("人間関係", "thanks", "change"): "どんな事情があれば、いつもと違う言葉でお礼を言いますか？",
     ("自分の価値観", "luck", "outcome"): "次に似た場面で何ができれば、今回の努力が生きたと感じますか？",
@@ -1327,7 +1328,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "week", "boundary"): "一日に入れる用事は、いくつまでなら無理なくこなせそうですか？",
     ("日々の過ごし方", "between_tasks", "outcome"): "次の用事をどんな状態で始められたら、空いた時間をうまく使えたと思いますか？",
     ("これからのこと", "time_budget", "cue"): "時間を見積もる前に、今後のどんな予定を確かめておきますか？",
-    ("これからのこと", "change_place", "priority"): "候補がいくつかあるとしたら、場所を選ぶうえで何を重視しますか？",
+    ("これからのこと", "change_place", "priority"): "いくつか候補があれば、どんな点を重視して選びますか？",
     ("人間関係", "reconnect", "boundary"): "返事がなく、もう一度連絡するなら、最初の連絡からどれくらい待ちますか？",
     ("人間関係", "borrow", "boundary"): "貸すとしたら、いつまでに返してもらえれば困らずにすみますか？",
     ("自分の価値観", "giving_credit", "cue"): "一人ひとりが担当したことについて、何を確かめてから伝えますか？",
@@ -1441,6 +1442,7 @@ THEME_CLARIFIED_FORMS = {
 # condition or ask how, whether or what someone should do instead.
 THEME_EDITING_FORMS = {
     **THEME_CLARIFIED_FORMS,
+    ("人間関係", "asking_help", "cue"): THEME_VERIFIED_BODIES["人間関係", "asking_help", "cue"][0],
     ("日々の過ごし方", "library", "priority"): "気になる本が何冊かあれば、一冊を選ぶ決め手は何ですか？",
     ("仕事・学び", "interrupt", "cue"): "どれくらい急いでいるのかを知るために、相手に何を聞きますか？",
     ("人間関係", "introduce", "change"): "どんな様子が見えたら、あとは二人に話を任せますか？",
@@ -1498,10 +1500,10 @@ THEME_EDITING_FORMS = {
     ("人間関係", "invitation", "boundary"): "食事に行くとしたら、どれくらいの時間なら無理なく過ごせますか？",
     ("人間関係", "praise", "cue"): "自分のどんなところを見て褒めてくれたのか、相手に何を聞いてみたいですか？",
     ("人間関係", "advice", "boundary"): "相談に乗るとしたら、どこまでなら自分で手伝えそうですか？",
-    ("自分の価値観", "keepsake", "boundary"): "思い出の品をしまうために、どれくらいの場所なら空けておけますか？",
+    ("自分の価値観", "keepsake", "boundary"): "残すとしたら、保管するためにどれくらいのスペースを空けられますか？",
     ("自分の価値観", "shared_cost", "cue"): "一人分の金額を決める前に、何を確かめておきたいですか？",
     ("自分の価値観", "recognition", "cue"): "自分の取り組みがどう見えたか、周りの人に何を聞いてみたいですか？",
-    ("仕事・学び", "handover", "boundary"): "引き継ぎを終えたあと、相手の作業をどこまで手伝えそうですか？",
+    ("仕事・学び", "handover", "boundary"): "引き継ぎのあとも手伝うとしたら、どこまでなら無理なく対応できますか？",
     ("仕事・学び", "mentor", "boundary"): "後輩の作業のうち、どこまでなら自分で引き受けますか？",
     ("仕事・学び", "meeting", "cue"): "自分の案が成り立つかどうか、話す前に何を確かめますか？",
     ("日々の過ごし方", "messages", "boundary"): "返信にはどれくらいの時間を使えそうですか？",
@@ -1584,6 +1586,11 @@ THEME_REDUNDANT_BODIES = {
 # These question bodies repeated part of the scene or asked the same
 # question in a more complicated way. Recognise only the exact versions previously shown.
 _PREVIOUS_CONDITIONAL_BODIES = {
+    ("人間関係", "asking_help", "cue"): THEME_VERIFIED_BODIES["人間関係", "asking_help", "cue"][1],
+    ("自分の価値観", "keepsake", "boundary"): "思い出の品をしまうために、どれくらいの場所なら空けておけますか？",
+    ("仕事・学び", "handover", "boundary"): "引き継ぎを終えたあと、相手の作業をどこまで手伝えそうですか？",
+    ("日々の過ごし方", "library", "first_action"): "まずどんな方法で探し始めますか？",
+    ("これからのこと", "change_place", "priority"): "候補がいくつかあるとしたら、場所を選ぶうえで何を重視しますか？",
     ("人間関係", "feedback", "priority"): "直してほしい点がいくつかあれば、どれを伝えるかは何を基準に決めますか？",
     ("自分の価値観", "change_mind", "first_action"): "まず、どの部分を考え直しますか？",
     ("仕事・学び", "routine", "boundary"): "ひと区切りつけるまでに、作業をどこまで進めたいですか？",

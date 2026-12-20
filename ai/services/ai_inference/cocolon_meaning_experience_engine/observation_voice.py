@@ -532,6 +532,35 @@ _VISIT_AND_LEAVING = re.compile(
     r'(?P<later>(?:(?:駅|空港|バス停|改札|玄関)で)?(?:別れた|見送った|電話を切った|通話を終えた)'
     r'(?:後|あと|とき|時)|帰り道|帰りの(?:電車|バス|車)|帰り際|一人になった(?:とき|時))'
     rf'(?:は|に)?[、，,]?(?P<sad>{_VISIT_DEGREE})?(?P<feeling>寂し|さびし|さみし|悲し)かった(?:です)?。?')
+# A visit can be over while the speaker still feels lonely. Keep the
+# activity and its location together when looking up an earlier plan.
+_VISIT_VERBS = {
+    '会え': '会う', '話せ': '話す', 'おしゃべりでき': 'おしゃべりする', '食べられ': '食べる',
+    '散歩でき': '散歩する', '買い物に行け': '買い物に行く', '過ごせ': '過ごす',
+}
+_VISIT_JOY = (
+    r'(?:(?P<day>今日|昨日|一昨日)(?:は)?[、，,]?)?(?P<interval>久しぶりに|久々に|やっと)?'
+    r'(?P<person>[^。、，,「」『』\s]{1,8}?)(?P<activity>(?P<prefix>[にと](?:一緒に)?'
+    r'(?:(?:喫茶店|カフェ|公園|図書館|家|実家|駅|レストラン|電話)で)?'
+    r'(?:(?:朝食|朝ご飯|昼食|昼ご飯|お昼|夕食|夕飯|晩ご飯|ご飯)を)?)'
+    rf'(?P<verb>{"|".join(_VISIT_VERBS)}))(?:て|たの[がは])[、，,]?'
+    rf'(?P<joy>{_VISIT_DEGREE})?(?:嬉し|うれし)かった(?:です)?')
+_VISIT_CONTRAST = r'(?:。\s*(?:でも|ただ|けれど)?|けど|けれども?|が)[、，,]?\s*'
+_LONELY_NOW = (
+    r'(?P<later>(?:(?:(?:駅|空港|バス停|改札|玄関)で)?(?:別れた|見送った)|'
+    r'(?P<departed>[^。、，,「」『』\s]{1,8})が帰った|一人になった|(?:家|自宅)に帰った|帰宅した|電話を切った|通話を終えた)?今[はも])'
+    rf'[、，,]?(?P<sad>{_VISIT_DEGREE})?(?P<feeling>寂し|さびし|さみし|悲し)い(?:です)?')
+_VISIT_NOW = re.compile(_VISIT_JOY + _VISIT_CONTRAST + _LONELY_NOW + r'。?')
+_VISIT_NOW_FIRST = re.compile(_LONELY_NOW + _VISIT_CONTRAST + _VISIT_JOY + r'。?')
+_VISIT_ESCORT = re.compile(
+    r'(?P<person>[^。、，,「」『』\s]{1,8}?)を(?P<where>駅|空港|バス停|改札|玄関|家)まで送(?:った|りました)')
+_VISIT_NEXT = re.compile(
+    r'(?P<wish>また(?:会い|話し|一緒に(?:食べ|過ごし))たい)(?:けど|けれども?|ですが)[、，,]?'
+    r'(?P<plan>次の約束はまだして|(?:次に会う日|次の予定|日程)はまだ決まって)(?:いない(?:です)?|いません)')
+_VISIT_INVITATION = re.compile(
+    r'(?P<person>[^。、，,「」『』\s]{1,8}?)(?P<direction>から|に)'
+    r'「(?P<words>また(?:今度)?(?:一緒に)?(?:会おう|話そう|食べよう|お茶しよう|遊ぼう|会いたい|話したい)(?:ね|よ)?)」(?:と|って|という)'
+    r'(?P<kind>連絡|メール|メッセージ)(?P<delivery>が(?:来た|届いた|来ました|届きました)|を送(?:った|りました))')
 _VISIT_ADDITIONS = re.compile(
     r'裏側|からこそ|証拠|その証|絆|愛情|前向き|てみてください|大切な存在|かけがえのない|'
     r'また会いた|もっと一緒|心の支え|胸がいっぱい|涙が|名残惜し|切なさ|幸せ|'
@@ -554,7 +583,7 @@ def _independent_action(fields):
                        and _bounded_structural_action_endpoint(act) and source_context_allows_finite_hints(act))
 
 
-def _earlier_anticipation(current, records, expected, feeling):
+def _earlier_anticipation(current, records, expected, feeling, *, visit_day=None):
     """Match a single earlier anticipation of this activity, never a reason for the later reaction."""
     from publish_governance import parse_iso_utc
     from .natural_reply import _selected_emotion_degree
@@ -571,7 +600,14 @@ def _earlier_anticipation(current, records, expected, feeling):
         if not earlier:
             continue
         before = parse_iso_utc(past.get('created_at'))
-        if (match or row.get('answers') or row.get('interpretation_corrections')
+        if before and visit_day:
+            from publish_governance import JST
+            from .natural_reply_cognition import _DAY_OFFSET
+
+            elapsed = (now.astimezone(JST).date() - before.astimezone(JST).date()).days
+            if elapsed + _DAY_OFFSET[visit_day] != _DAY_OFFSET[earlier['day']]:
+                continue
+        if (match or row.get('answers') or row.get('interpretation_corrections') or row.get('user_frame_feedback')
                 or not before or before >= now or not _independent_action(past)):
             return None
         match = row, earlier['degree'] or _selected_emotion_degree(past, feeling), earlier
@@ -590,16 +626,101 @@ def _dated_anticipation(earlier, comparison, levels, feeling, text, received):
     return period + received.removeprefix('前の記録')
 
 
+def _visit_contact(action, person, name):
+    """Return only an attributed message, an explicit wish, or a completed send-off."""
+    if not action:
+        return '', ''
+    if escort := _VISIT_ESCORT.fullmatch(action):
+        if escort['person'] == person:
+            return f'{name}を{escort["where"]}まで送ったのですね。', ''
+    elif message := _VISIT_INVITATION.fullmatch(action):
+        if message['person'] != person:
+            return None
+        quote = f'「{message["words"]}」'
+        if message['direction'] == 'から' and message['delivery'].startswith('が'):
+            return f'{name}から{quote}という{message["kind"]}が届いたと伺いました。', ''
+        if message['direction'] == 'に' and message['delivery'].startswith('を'):
+            return f'{name}に{quote}と{message["kind"]}を送ったのですね。', ''
+    elif wish := _VISIT_NEXT.fullmatch(action):
+        statement = f'{wish["wish"]}けれど、{wish["plan"]}いないと伺いました。'
+        future = {'また会いたい': 'また会える', 'また話したい': 'また話せる',
+                  'また一緒に食べたい': 'また一緒に食べられる', 'また一緒に過ごしたい': 'また一緒に過ごせる'}
+        return statement, f'{name}と{future[wish["wish"]]}日が来るよう、Emlisも願っています。'
+    return None
+
+
+def _visit_now(current, text, records, visit, name, levels, comparison):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    contact = _visit_contact((current.get('memo_action') or '').strip().removesuffix('。'), visit['person'], name)
+    if not contact or not (_top_level_text(text) or '').strip():
+        return None
+    action, wish = contact
+    verb, prefix = visit['verb'], visit['prefix']
+    if ((visit['departed'] and visit['departed'] != visit['person'])
+            or (prefix.startswith('に') and (prefix != 'に' or verb != '会え'))
+            or (prefix.endswith('を') != (verb == '食べられ'))):
+        return None
+    earlier = None
+    if visit['day'] and records:
+        expected = re.compile(
+            r'(?P<day>今日|明日|明後日)(?:は|に)?[、，,]?(?:久しぶりに|久々に)?'
+            + re.escape(visit['person'] + prefix)
+            + rf'(?P<verb>{verb}る|{_VISIT_VERBS[verb]})(?:の|こと)が'
+            + rf'(?P<degree>{_VISIT_DEGREE})?楽しみ(?:だ|です)?。?')
+        earlier = _earlier_anticipation(current, records, expected, '喜び', visit_day=visit['day'])
+    degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
+    joy = visit['joy'] or degree[levels['喜び']]
+    sadness = visit['sad'] or degree[levels['悲しみ']]
+    later = visit['later'].replace(visit['person'] + 'が', name + 'が')
+    now = f'{later}、{sadness}{visit["feeling"]}い'
+    opening = ''
+    meeting = name + visit['activity']
+    if earlier:
+        _, before, prior = earlier
+        opening = f'前の記録では、{name}{prefix}{prior["verb"]}のを{before}楽しみにしていらっしゃいましたね。'
+        # The meal/place has already been named, and is an exact match.
+        # Keep who shared the activity explicit without repeating the whole plan.
+        meeting = prefix[1:] + verb
+        if prefix.startswith('と一緒に') and prefix.endswith('を'):
+            meeting = '一緒に' + verb
+        elif prefix.endswith('で') and not prefix.endswith('電話で'):
+            meeting = 'そこで' + verb
+    day = visit['day'] + 'は' if visit['day'] else ''
+    joy_then = f'{day}{visit["interval"] or ""}{meeting}て、{joy}うれしかった'
+    if not wish and joy in ('とても', 'すごく', 'かなり') and sadness not in ('とても', 'すごく', 'かなり'):
+        received = (opening + f'{joy_then}と伺い、Emlisも一緒に喜んでいます。'
+                    + action + f'{now}というお気持ちも伝わりました。')
+    else:
+        follow = wish or f'その{visit["feeling"]}さが少しでも和らぐよう、Emlisも願っています。'
+        received = opening + f'{joy_then}一方で、{now}のですね。' + action + follow
+    if comparison is not None:
+        if not earlier:
+            return None
+        from .natural_reply_cognition import _DAY_OFFSET
+
+        elapsed = _DAY_OFFSET[earlier[2]['day']] - _DAY_OFFSET[visit['day']]
+        if elapsed != (0 if comparison.get('same_day') else 1):
+            return None
+        return _dated_anticipation(earlier, comparison, levels, '喜び', text, received)
+    return received if text != received else None
+
+
 def receive_visit(current, text, records, *, comparison=None):
     """One person can be glad to meet and later feel lonely. Neither statement explains a separate deed."""
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .emlis_question import _RECIPIENT
     from .natural_reply import _paired_strengths
 
-    if set(current.get('emotions') or ()) != {'喜び', '悲しみ'}:
+    if (current.get('emotions') not in (['喜び', '悲しみ'], ['悲しみ', '喜び'])
+            or not all(isinstance(item, dict) for item in current.get('emotion_details') or ())):
         return None
-    visit = _VISIT_AND_LEAVING.fullmatch((current.get('memo') or '').strip())
+    memo = (current.get('memo') or '').strip()
     levels = _paired_strengths(current, '悲しみ')
+    present = _VISIT_NOW.fullmatch(memo) or _VISIT_NOW_FIRST.fullmatch(memo)
+    if levels and present and present['person'] in _RECIPIENT:
+        return _visit_now(current, text, records, present, _RECIPIENT[present['person']], levels, comparison)
+    visit = _VISIT_AND_LEAVING.fullmatch(memo)
     if not visit or not levels or visit['person'] not in _RECIPIENT or not _independent_action(current):
         return None
     name = _RECIPIENT[visit['person']]

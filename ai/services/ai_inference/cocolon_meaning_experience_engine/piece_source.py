@@ -206,6 +206,13 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
     # Competing explicit choices cannot fall back to a different paragraph.
     # An already eligible focus still owns the text of an existing draft.
     choices = written_choices or focal_paragraphs or implicit_choices
+    if not choices and not quotes:
+        # Leave earlier selections (including ambiguous choices) untouched.
+        # A single personal highlight can identify a complete paragraph.
+        # Always keep its surrounding sentences, including qualifications.
+        highlight = _diary_highlight(memo, paragraphs)
+        if highlight is not None:
+            choices = [highlight]
     if len(choices) != 1 or choices[0] is None:
         return None
     focus = choices[0]
@@ -216,6 +223,33 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
     except PieceContractError:
         return None
     return focus.span()
+
+
+_HIGHLIGHT_START = re.compile(
+    r'(?:(?:私|わたし|僕|ぼく)が)?(?:今日|今回|昨日|今週)(?:の(?:私|わたし|僕|ぼく)にとって)?'
+    r'[、，,]?(?:一番|いちばん|最も)(?:心に残った|印象に残った|うれしかった|嬉しかった|'
+    r'楽しかった|悔しかった|寂しかった|悲しかった|大切だった)のは[、，,]?')
+_HIGHLIGHT_EVENT = re.compile(
+    r'(?!これ|それ|あれ|この|その|あの|さっき|例の)'
+    r'[^。、，,！？!?「」『』\s]{2,100}(?:た|んだ|いだ)こと(?:だ|です|だった|でした)[。！!]')
+
+
+def _diary_highlight(memo, paragraphs):
+    """Never choose between competing or subsequently corrected highlights."""
+    if re.search(r'記録に残し|取り消|撤回|訂正|書き直|本当は|実際には|実際は|やっぱり|'
+                 r'という話|の話(?:だ|です|では|[。！])|夢の|もしも|仮の話|例文|'
+                 r'と(?:書いて|言って|話して|聞いた)|発言[:：]|日記[:：]|'
+                 r'の(?:日記|文章|記録|発言|手紙)(?:を|に|です|だ)', memo):
+        return None
+    found = None
+    for paragraph in paragraphs:
+        text = paragraph.group().strip()
+        for match in _HIGHLIGHT_START.finditer(text):
+            if (found is not None or (match.start() and text[match.start() - 1] not in '。！!')
+                    or not _HIGHLIGHT_EVENT.match(text, match.end())):
+                return None
+            found = paragraph
+    return found
 
 
 _WRITTEN_DECISION_REASON = re.compile(
