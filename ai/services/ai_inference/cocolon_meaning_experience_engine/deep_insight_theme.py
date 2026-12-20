@@ -1169,7 +1169,7 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "uncertainty", "priority"): "どの準備を先に進めるか、何を目安に決めますか？",
     ("これからのこと", "new_role", "first_action"): "気になる役割を具体的に思い描くために、まず何をしてみますか？",
     ("人間関係", "new_people", "priority"): "最初の話題を選ぶ手がかりは何ですか？",
-    ("人間関係", "group", "cue"): "参加する人たちの都合について、先に何を聞いておきたいですか？",
+    ("人間関係", "group", "cue"): "案を絞る前に、一人ひとりの都合について何を聞いておきたいですか？",
     ("人間関係", "new_people", "boundary"): "自分について、どんなことなら話してもいいと思いますか？",
     ("人間関係", "introduce", "boundary"): "それぞれのことを、どこまで詳しく紹介しますか？",
     ("人間関係", "contact_channel", "cue"): "相手に落ち着いて読んだり聞いたりしてもらうために、何を確かめたいですか？",
@@ -1393,7 +1393,7 @@ THEME_CLARIFIED_FORMS = {
     ("人間関係", "distance", "priority"): "無理なく会い続けるには、何を目安に会う間隔を決めますか？",
     ("人間関係", "farewell", "priority"): "引っ越し前に一緒に過ごせるなら、どんな時間を大切にしたいですか？",
     ("人間関係", "farewell", "cue"): "引っ越し後の連絡の取り方について、相手に何を聞きたいですか？",
-    ("自分の価値観", "change_mind", "change"): "何が分かれば、考えを変えようと思いますか？",
+    ("自分の価値観", "change_mind", "change"): "どんなことが分かれば、その意見を変えようと思いますか？",
     ("自分の価値観", "outside_expectations", "priority"): "周りの期待と自分の希望のどちらを優先するか、何が決め手になりますか？",
     ("自分の価値観", "useful_gift", "cue"): "相手がふだん必要としているものについて、事前に何を確かめますか？",
     ("仕事・学び", "teach", "boundary"): "最初にどこまで説明するか、何を目安にしますか？",
@@ -1524,6 +1524,14 @@ THEME_EDITING_FORMS = {
 # A changed condition or answer target must still go to the reader as written.
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
+    ("人間関係", "group", "cue"): (
+        THEME_TARGET_FORMS["人間関係", "group", "cue"],
+        "参加する人たちの都合について、先に何を聞いておきたいですか？",
+    ),
+    ("自分の価値観", "change_mind", "change"): (
+        THEME_TARGET_FORMS["自分の価値観", "change_mind", "change"],
+        "何が分かれば、考えを変えようと思いますか？",
+    ),
     ("人間関係", "advice", "cue"): (
         THEME_TARGET_FORMS["人間関係", "advice", "cue"],
         "相手の希望を知るために、どんなことを聞いてみたいですか？",

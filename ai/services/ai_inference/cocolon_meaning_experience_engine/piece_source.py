@@ -206,15 +206,18 @@ def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, in
     # Competing explicit choices cannot fall back to a different paragraph.
     # An already eligible focus still owns the text of an existing draft.
     choices = written_choices or focal_paragraphs or implicit_choices
-    if not choices and not quotes:
+    if not choices:
         # Leave earlier selections (including ambiguous choices) untouched.
         # A single personal highlight can identify a complete paragraph.
         # Always keep its surrounding sentences, including qualifications.
-        span = _diary_highlight(memo, paragraphs, action)
+        span = None if quotes else _diary_highlight(memo, paragraphs, action)
     elif len(choices) == 1 and choices[0] is not None:
         span = choices[0].span()
     else:
         return None
+    if span is None and not choices and ('相談' in memo or '「' in memo):
+        from .piece_consultation_episode import consultation_span
+        span = consultation_span(memo, paragraphs, action)
     if span is None:
         return None
     literal = memo[slice(*span)]

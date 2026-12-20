@@ -24,7 +24,8 @@ from test_deep_insight_question_generation import ask, material, run, select_the
 
 
 def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_lane,
-                       record_target='最終的に断る決め手'):
+                       record_target='最終的に断る決め手', record_text=None,
+                       theme_name='人間関係', theme_angle='priority'):
     for migration in ('20261121185000_deep_insight_theme_cooldown.sql',
                       '20261121190000_deep_insight_theme_candidate_context.sql'):
         sql_script(db, migration)
@@ -32,7 +33,7 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
     assert 'code' not in db.query("insert into public.profiles values ($1,'premium')", [OWNER])
     assert 'code' not in db.query("""insert into public.emotions values
         ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,'',array['生活'],array['平穏'],'[]')""",
-        [str(UUID(int=899)), OWNER, quote + '。'])
+        [str(UUID(int=899)), OWNER, record_text if record_text is not None else quote + '。'])
 
     def call(name, **payload):
         return asyncio.run(maps._rpc(name, dict(p_user_id=OWNER, **payload)))
@@ -41,11 +42,11 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
     answers = {}
     for lane, answer in answers_by_lane:
         if lane == 'theme':
-            theme = '人間関係'
+            theme = theme_name
             context = call('deep_insight_theme_candidate_context', p_theme=theme)
             result, _ = theme_run(theme, theme_body,
                                   questions=context['material']['questions'],
-                                  choose_theme=select_theme_angle(scene, 'priority'))
+                                  choose_theme=select_theme_angle(scene, theme_angle))
         else:
             theme = None
             context = call('deep_insight_candidate_context')
@@ -66,7 +67,7 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
         body = json.loads(request.content)
         _, phase, packet = bind_reply(body['messages'])
         if phase == 'PLAN':
-            # With three sentences the model sees individual source choices.
+            # With several sentences the model sees individual source choices.
             # Select them in order, retaining one field and one answer unit.
             _, choices, _ = restore_view(json.loads(body['messages'][1]['content']))
             for node in packet['nodes']:
@@ -74,7 +75,7 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
                 root, = unit['evidence']
                 field = root['field']
                 parts = {part: key for (owner, key), part in choices.items() if owner == field}
-                if len(parts) == 3 and ''.join(parts) == root['quote']:
+                if len(parts) >= 3 and ''.join(parts) == root['quote']:
                     unit['evidence'] = [dict(field=field, quote=key) for key in parts.values()]
         if phase == 'RELATIONS':
             packet['primary_structures'] = []

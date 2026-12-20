@@ -15,8 +15,8 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_choice_commitments import (changes_someones_choice, choice_condition, conversation_turn, decides_for_someone,
-                                    declined_registration, express_limits,
+from .if_choice_commitments import (changes_someones_choice, choice_condition, conversation_turn, corrected_replies,
+                                    decides_for_someone, declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     outing_invitee, publishing_limits, registration_group, registration_step, shared_windows,
                                     speaking_step, supports_action_reflection, unclear_conversation, ungrounded_report)
@@ -790,7 +790,7 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, _LISTENING_TURN, _SPEAKING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
+    for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
                     _CONSULTED, _FIRST_EXHIBIT, *_READINGS):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
@@ -2463,6 +2463,8 @@ _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
 _LISTENING_TURN = 'listening-in-conversation-v1'
+_LISTENING_OPENING = 'listening-in-conversation-v2'
+_LISTENING_VIEWS = (_LISTENING_TURN, _LISTENING_OPENING)
 _SPEAKING_TURN = 'asking-to-be-heard-v1'
 _FIRST_EXHIBIT = 'first-exhibit-v1'
 _FIRST_READING = 'first-reading-v1'
@@ -2797,8 +2799,9 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             return None
         views = [sharing.view(row['nodes'][-2]['text']) for row in rows]
     else:
-        peer = listening_peer(limits, None) if reading in (True, _LISTENING_TURN) else None
-        views = [listening_step(peer, row['nodes'][-2]['text'], conversation=reading == _LISTENING_TURN)
+        peer = listening_peer(limits, None) if reading in (True, *_LISTENING_VIEWS) else None
+        views = [listening_step(peer, row['nodes'][-2]['text'], conversation=reading in _LISTENING_VIEWS,
+                                opening=reading == _LISTENING_OPENING)
                  for row in rows] if peer else []
     if views and all(views) and len({view[0] for view in views}) == len(rows):
         for row, (title, idea, point, effort, factor) in zip(rows, views, strict=True):
@@ -3471,7 +3474,7 @@ def _realize_model_set(prepared, response, packet):
     commitments = tuple(shared_windows(limits))
     occupied = None
     explicit = tuple(express_limits(limits))
-    privacy_rules = tuple(publishing_limits(limits))
+    proposal_rules = (*publishing_limits(limits), *corrected_replies(request.branch_intent.text))
     decisions = tuple(kept_decisions(limits))
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
     turn = conversation_turn(request.branch_intent.text, limits)
@@ -3515,6 +3518,11 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
+    if reading == _LISTENING_TURN and combined is not None:
+        # Keep the original set identity unless the opening changes what is shown.
+        opening = _multiple_limits_view(packet, _LISTENING_OPENING, intent=request.branch_intent.text)
+        if opening is not None and opening != combined:
+            reading, combined = _LISTENING_OPENING, opening
     if reading in (_REGISTRATION, _SPEAKING_TURN) and combined is None:
         # Keep the existing display and storage identity for other actions.
         reading = False
@@ -3618,7 +3626,8 @@ def _realize_model_set(prepared, response, packet):
                             invalid_ai_choice = True
                         help_methods.add(method[0])
                 method = (sharing.view(raw_text) if sharing else
-                          listening_step(listener, raw_text, conversation=reading == _LISTENING_TURN) if listener else
+                          listening_step(listener, raw_text, conversation=reading in _LISTENING_VIEWS,
+                                         opening=reading == _LISTENING_OPENING) if listener else
                           invitation_step(invitee, raw_text, request.branch_intent.text) if invitee else None)
                 if method:
                     if method[0] in help_methods:
@@ -3797,13 +3806,13 @@ def _realize_model_set(prepared, response, packet):
                     invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
-        if (privacy_rules or reading_event or decisions or turn) and authored_choice is None:
+        if (proposal_rules or reading_event or decisions or turn) and authored_choice is None:
             # Check both sides of a display rewrite. Neither the saved
             # anchor nor an alternative written by the person is an AI proposal.
             proposals = [label, raw_proposal['label']]
             proposals.extend(n['text'] for row in (raw_proposal, proposal)
                              for n in row['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
-            if privacy_rules or decisions or turn:
+            if proposal_rules or decisions or turn:
                 proposals.extend(raw_proposal['frictions'])
             if any(rule.search(part) for _, rule in decisions for part in proposals):
                 conflict = 'ご自身で判断する前に、何を確かめておきたいですか？'
@@ -3815,7 +3824,7 @@ def _realize_model_set(prepared, response, packet):
                     conflict = turn.question
                 if reading_event and any(reading_event.conflicts(part) for part in parts):
                     invalid_ai_choice = True
-            for rule, question in privacy_rules:
+            for rule, question in proposal_rules:
                 if any(rule.search(part) for part in proposals):
                     conflict = question
         if (separate or absences or fixed_plans or prohibited or reserved) and authored_choice is None:

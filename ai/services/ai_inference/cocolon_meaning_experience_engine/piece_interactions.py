@@ -360,7 +360,7 @@ def interaction_span(memo, paragraphs, action):
 
 _COUNT_MARKER = re.compile(
     rf'(?<![0-9０-９一二三四五六七八九十 ]) ?(?P<number>{_NUMBER}) ?(?P<unit>回|度|通)'
-    r'(?=目|電話|メール|メッセージ|LINE|送|かけ|確認|見直|見返|読み返|点検|は|も|だけ|、|。)')
+    r'(?=目|相談|電話|メール|メッセージ|LINE|送|かけ|確認|見直|見返|読み返|点検|は|も|だけ|、|。)')
 
 
 def _count_spelling(text, literal):
@@ -413,7 +413,12 @@ def received_interaction_fields(material, slots, fields):
             and memo[slots['memo_0']['scalar_end']:slots['memo_1']['scalar_start']] in ('\n', '\r\n')):
         cut = len(literal['memo_0'])
         return {'memo_0': fields['memo_0'][:cut], 'memo_1': fields['memo_0'][cut:]}
-    if not re.search(r'電話|メール|メッセージ|LINE|見直し|読み返し|確認し|見返し|点検し', ''.join(literal.values())):
-        return fields
+    account = ''.join(literal.values())
+    if not re.search(r'電話|メール|メッセージ|LINE|見直し|読み返し|確認し|見返し|点検し', account):
+        from .piece_consultation_episode import _revision
+        sentences = re.findall(r'[^。]+。', account)
+        if (not control.get('long_memo_selection') or '回相談' not in account
+                or ''.join(sentences) != account or not _revision(sentences)):
+            return fields
     aligned = {key: _count_spelling(text, literal[key]) for key, text in fields.items()}
     return aligned if aligned == literal else fields

@@ -594,6 +594,18 @@ def _answer_meaning_material(prepared, admitted, *, include_active_relations=Fal
                 # A connective such as ただ belongs to its adjoining text.
                 # The original still contains it, but it is not a claim.
                 continue
+            if (nucleus.source_fields in (('memo',), ('memo_action',))
+                    and nucleus.grounding_kind == 'explicit' and len(nucleus.source_span_ids) == 1
+                    and resolver.resolve(nucleus.source_span_ids[0]).raw_text == '」'):
+                # A sentence ending in 。」 can leave the closing bracket in
+                # its own span. It is not a claim. Keep the intact quotation
+                # in the record and every labelled utterance in the evidence.
+                from .emlis_question import _quoted_consultation
+                fields = admitted.original.normalized_current_input
+                source = '。'.join(value.strip().rstrip('。．.') for name in ('memo', 'memo_action')
+                                  if (value := fields.get(name)) and value.strip())
+                if _quoted_consultation(source):
+                    continue
             raise NaturalReplyError('natural_reply_answer_meaning_anchor_missing')
         row = {"kind": nucleus.kind, "claim_anchor": anchor,
             "source_fragments": fragments(nucleus.source_span_ids),
@@ -4285,8 +4297,10 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
     feeling = emotions[0]
     reply = completed_reply(memo, action)
     if not reply and '相談' in (memo + action):
-        from .emlis_question import consultation_turns
+        from .emlis_question import consultation_turns, _revised_consultation
         source = '。'.join(s.strip().rstrip('。．.') for s in (memo, action) if s.strip())
+        if revised := _revised_consultation(source):
+            return _revised_choice_text(revised[2], original, ())
         if turns := consultation_turns(source):
             return _consultation_text(turns) + f'{received}も、Emlisに伝わりました。'
     if reply:
@@ -8924,7 +8938,11 @@ def _shared_consultation_text(turns, focus, listened):
             or turns[0].subject != turns[1].subject or turns[0].person == turns[1].person):
         return None
     people = [_RECIPIENT.get(t.person, t.person) for t in turns]
-    parts = [f'{people[0]}と{people[1]}から、それぞれ{turns[0].subject}について相談を受けたのですね。']
+    if turns[0].statements:
+        quotes = [f'{_RECIPIENT.get(who, who)}は「{words}」' for who, words in turns[0].statements]
+        parts = [f'{turns[0].subject}について相談を受けたとき、' + '、'.join(quotes) + 'と話していたのですね。']
+    else:
+        parts = [f'{people[0]}と{people[1]}から、それぞれ{turns[0].subject}について相談を受けたのですね。']
     for n, (turn, person) in enumerate(zip(turns, people)):
         prefix = f'{person}から{turn.topic}相談を受けて、'
         if not turn.scene.startswith(prefix):
@@ -9098,7 +9116,32 @@ def _listening_text(event, answers):
 
 
 def _personal_reply(detail):
-    return isinstance(detail, dict) and any(detail.get(k) for k in ('hesitation', 'reschedule', 'help_request'))
+    return isinstance(detail, dict) and any(detail.get(k) for k in ('hesitation', 'reschedule', 'help_request', 'revised_choice'))
+
+
+def _revised_choice_text(detail, original, answers):
+    from .emlis_question import authored_decision_reason
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR
+
+    number = detail['revision_number']
+    act = detail['response']
+    words = answers[0].strip().rstrip('。．.') if answers else ''
+    reason = detail['reason'] or (authored_decision_reason(words) if words else None)
+    text = f'{detail["subject"]}について{detail["recipient"]}に{number}回相談し、判断を見直した'
+    if reason and not _OTHER_ACTOR.search(reason):
+        text += f'と伺いました。{act}のは、{reason}からなのですね。'
+    elif re.fullmatch(r'(?:今は|まだ)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
+        text += f'と伺いました。{act}理由は、今は分からないのですね。'
+    elif words:
+        if not re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', words):
+            return None
+        text += f'と伺いました。「{words}」と聞かせてくださったのですね。'
+    else:
+        text += f'のですね。{act}と伺いました。'
+    if number < detail['count']:
+        text += 'その後も同じ件で相談し、判断は変えなかったのですね。'
+    feeling = _decision_feeling(original)
+    return text + (f'{feeling}も、Emlisに伝わりました。' if feeling else '')
 
 
 def _personal_reply_reception(event, fields, answers=()):
@@ -9107,6 +9150,8 @@ def _personal_reply_reception(event, fields, answers=()):
 
     name = event[2]['recipient']
     proposed = event[2].get('reschedule')
+    if event[2].get('revised_choice'):
+        return _revised_choice_text(event[2], fields, answers)
     if event[2].get('help_request'):
         from .emlis_question import help_detail
         read = help_detail

@@ -250,15 +250,17 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
     if has_quotes and not written_labels:
         from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
         spans, balanced = _body_primary_quote_spans(text)
-        if (not balanced or len(spans) != 1
-                or text.count('「') != 1 or text.count('」') != 1
+        if (not balanced or not spans
+                or (len(spans) != 1 and not (saved_paragraphs and allow_written_labels and 2 <= len(spans) <= 4))
+                or text.count('「') != len(spans) or text.count('」') != len(spans)
                 or any(c in text for c in '『』"“”')):
             raise unavailable('quoted_discourse_not_yet_supported')
-        quoted = text[slice(*spans[0])]
-        quote_tail = paragraph_break.split(text[spans[0][1] + 1:], maxsplit=1)[0].rstrip()
-        if (not quoted.strip() or paragraph_break.search(quoted)
-                or not quote_tail or quote_tail[-1] not in '。！？!?'):
-            raise unavailable('quoted_discourse_not_yet_supported')
+        for start, end in spans:
+            quoted = text[start:end]
+            quote_tail = paragraph_break.split(text[end + 1:], maxsplit=1)[0].rstrip()
+            if (not quoted.strip() or paragraph_break.search(quoted)
+                    or not quote_tail or quote_tail[-1] not in '。！？!?'):
+                raise unavailable('quoted_discourse_not_yet_supported')
         quote_spans = spans
     lines = paragraph_break.split(text)
     nonempty = [line.strip() for line in lines if line.strip()]
@@ -305,6 +307,10 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
     pieces = [piece.lstrip(' \t\u3000') for piece in pieces]
     if any(len(piece) == 1 for piece in pieces):
         raise unavailable('complete_sentence_required')
+    if len(quote_spans) > 1:
+        from cocolon_meaning_experience_engine.piece_consultation_episode import _dialogue
+        if not _dialogue(pieces):
+            raise unavailable('quoted_discourse_not_yet_supported')
     return pieces
 
 
