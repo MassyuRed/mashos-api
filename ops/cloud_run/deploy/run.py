@@ -186,7 +186,9 @@ class Cloud:
         # Never send a cloud token to an application endpoint.
         origin = f"https://emlis-api-{self.number}.{LOCATION}.run.app"
         check(origin in [doc.get("uri"), *doc.get("urls", [])], "canonical endpoint")
-        check(http(origin + "/healthz")["status"] == "ok", "health")
+        # Cloud Run reserves some public paths ending in z. Keep /healthz inside the container.
+        bootstrap = http(origin + "/app/bootstrap")
+        check(isinstance(bootstrap, dict) and isinstance(bootstrap.get("feature_flags"), dict), "bootstrap")
         try:
             http(origin + "/emotion/piece/history")
         except transport["error"].HTTPError as e:

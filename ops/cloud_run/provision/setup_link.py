@@ -11,6 +11,7 @@ from urllib.error import HTTPError, URLError
 
 FILES = {
     "access/bootstrap.py": "f02980b6d673d42d6213c41aee03c72f78cf896a416e0ecd6969631312750620",
+    "access/repin.py": "94c5aae425e33fd917cdc2c273245a04f5f2903199c2dbf5084734527ea4ad6d",
     "access/project.py": "669c7bb5fcb53fecc21903f113ac0eb833a128331f8692eae68efe6ece783ec8",
     "provision/first.py": "d65048e26d73c9fcf9e8c45da308b5d88ebd7e7a940feb13a9f45fee1072af38",
     "provision/first.json": "ee7ea648e347aadf8392ccb1dcb7146b138a73bc54a519f9d7412d7c391248a3",
@@ -59,6 +60,16 @@ def main(argv):
     revision, *options = argv
     if not re.fullmatch("[a-f0-9]{40}", revision):
         raise SystemExit("Emlis-STOP revision")
+    if options[:1] == ["--release-policy"]:
+        if len(options) != 2 or options[1] not in ("inspect", "apply"):
+            raise SystemExit("Emlis-STOP policy-options")
+        if not sys.stdin.isatty() or not sys.stdout.isatty():
+            raise SystemExit("Emlis-STOP private-terminal")
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            link, _, _ = prepare(root, revision)
+            runpy.run_path(str(root / "access/repin.py"))["run"](link, options[1])
+        return
     if options[:1] == ["--timers"]:
         if not sys.stdin.isatty() or not sys.stdout.isatty():
             raise SystemExit("Emlis-STOP private-terminal")

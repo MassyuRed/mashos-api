@@ -93,6 +93,28 @@ class Wrapper(unittest.TestCase):
         self.assertEqual(set(images), {"worker", "api", "daily", "push"})
         self.assertFalse(self.folder.exists())
 
+    def test_release_policy_is_pinned_and_requires_an_interactive_owner(self):
+        for args in ([], ["apply", REV], ["replace"], [REV]):
+            self.assertRaisesRegex(SystemExit, "policy-options", M["main"], [REV, "--release-policy", *args])
+        with patch.object(sys.stdin, "isatty", return_value=False):
+            self.assertRaisesRegex(SystemExit, "private-terminal", M["main"], [REV, "--release-policy", "apply"])
+        self.assertFalse(self.files)
+        real, operator = runpy.run_path, Mock()
+        def load(path):
+            result = real(path)
+            if Path(path).name == "repin.py":
+                result["run"] = operator
+            return result
+        with patch.object(sys.stdin, "isatty", return_value=True), patch.object(sys.stdout, "isatty", return_value=True), \
+                patch("runpy.run_path", side_effect=load):
+            M["main"]([REV, "--release-policy", "inspect"])
+        self.assertIn("access/repin.py", self.files)
+        operator.assert_called_once()
+        link, action = operator.call_args.args
+        self.assertTrue(callable(link["LOGGING"]["target"]))
+        self.assertEqual(action, "inspect")
+        self.assertFalse(self.folder.exists())
+
     def test_timers_in_isolated_verified_bundle(self):
         args = [REV, "--timers", "inspect"]
         with patch.object(sys.stdin, "isatty", return_value=False):
