@@ -9292,9 +9292,13 @@ def _routine_action_plain(act):
 
 
 def _routine_alternative(detail, words):
-    from .emlis_question import _STUDY_TIME
+    from .emlis_question import _STUDY_TIME, _SCHEDULE_TOPICS
 
-    if detail['routine'] in ('study', 'practice') and (when := re.fullmatch(rf'({_STUDY_TIME})(?:です|にします)?', words)):
+    if detail['routine'] == 'reading' and words.endswith(('読み返します', '読み直します')):
+        return words.removesuffix('します') + 'す'
+    if detail['routine'] in _SCHEDULE_TOPICS and (when := re.fullmatch(rf'({_STUDY_TIME})(?:です|にします)?', words)):
+        if detail['routine'] == 'reading':
+            return f"{when[1]}に{detail['material']}を{detail['read_verb']}"
         return when[1] + ('に練習する' if detail['routine'] == 'practice' else 'に勉強する')
     return _routine_action_plain(words)
 
