@@ -2,10 +2,14 @@
 
 対象は `emlis-api`（受付）、`emlis-worker`（初回の返事と集計等）、`emlis-push`（5分間隔の通知）、`emlis-daily`（日本時間0時）の4件。変更したものだけを個別に更新する。停止中の問い配信は含めない。Web、アプリの署名・ストア、Supabase の定義変更、Runpod、外部通知先、一般販売も別管理。
 
+## 12月20日の切替結果
+
+[通常反映の照合45回目](https://github.com/MassyuRed/mashos-api/actions/runs/50568626123)で4処理の版が一致。東京の外部受付は `GET /app/bootstrap` の起動情報と `GET /emotion/piece/history` の未認証拒否を確認する。内部起動用の `/healthz` は維持している。旧手順で発生した外部確認の404を理由に再配備しない。Google側で許可した手順とGitHub側の呼出し元を下記の版に揃えた。照合とコンテナの更新は別操作。
+
 ## 反映を始める前に
 
 - 本番用の対象指定は GitHub の `emlis-production` に登録した `EMLIS_PRODUCTION_TARGET`。プロジェクト番号と識別子のみ。Google の秘密鍵やアプリの鍵は置かない。リポジトリ全体のシークレットは空の状態を確認済み。呼び出し側は `secrets: inherit` を使い、固定された呼び出し先だけがこの環境の識別子を参照する。新たな共通シークレットの追加時は範囲を再点検する。
-- 反映元は `MassyuRed/mashos-api` の `agent/emlis-cloud-run-prep-20261216`。実行する手順は [36818cb4](https://github.com/MassyuRed/mashos-api/blob/36818cb4815e1288269ea73badbdc3c4178aa590/.github/workflows/emlis-publish.yml) に固定。手順自体を更新するときは Google 側の許可条件の更新が必要。通常のアプリ変更は反映元の完全なコミット番号を変えるだけでよい。
+- 反映元は `MassyuRed/mashos-api` の `agent/emlis-cloud-run-prep-20261216`。実行する手順は [636ae43c](https://github.com/MassyuRed/mashos-api/blob/636ae43cb3aa063845a3fbc6c76ec18bbd82a320/.github/workflows/emlis-publish.yml) に固定。手順自体を更新するときは Google 側の許可条件の更新が必要。通常のアプリ変更は反映元の完全なコミット番号を変えるだけでよい。
 - [初回の接続](https://github.com/MassyuRed/mashos-api/actions/runs/50022721699)と[4件の保管](https://github.com/MassyuRed/mashos-api/actions/runs/50022834999)は成功。保管と4件の初回作成、初回の更新権限付与、実際の利用開始は別の段階。初回は [接続情報を持たない非公開版](../provision/first.py) で更新経路を試す。個別に更新した場合、以降の照合に使う images.json は現在の4件に合わせる。
 - 次の要求は前の実行が完了してから出す。GitHub で対象ブランチの先頭と `ops/cloud_run/request.json` を確認する。このファイルだけを変更した1コミットを作り、元の先頭からの早送りで反映。要求ごとに serial を1増やす。強制更新、再実行、複数コミットのまとめ送りは不可。機密値、プロジェクト番号、利用者情報は要求に書かない。
 
