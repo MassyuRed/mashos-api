@@ -19,7 +19,7 @@ from .if_choice_commitments import (changes_someones_choice, choice_condition, c
                                     declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     outing_invitee, publishing_limits, registration_group, registration_step, shared_windows,
-                                    supports_action_reflection, ungrounded_report)
+                                    speaking_step, supports_action_reflection, ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
 from .if_shared_work import household_share
@@ -790,7 +790,7 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, _LISTENING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
+    for reading in (False, True, _LISTENING_TURN, _SPEAKING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
                     _CONSULTED, _FIRST_EXHIBIT, *_READINGS):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
@@ -1016,6 +1016,13 @@ _IF_CONSULTED_DECISION = """
 一案目：「一人で考える時間を取れるかは分かりません。」「やってみたいことを書き出すこと」「返事までに使える時間」
 二案目：「予定が重なる日があるかは分かりません。」「必要な時間と自分の予定を見比べること」「活動に必要な時間」
 三案目：「相手と話す時間を取れるかは分かりません。」「聞きたいことを整理すること」「相手と話せる時間」"""
+_IF_ASK_TO_LISTEN = """
+最後の希望では、本人が話す側です。相手に自分の話を聞いてほしいと頼む場面です。途中で相手が相談した話題や、そのとき相手が求めた意見は、今回の三案のどの欄にも入れません。本人は助言を求めず、自分の答えは自分で決めます。過去の回答を今回の相談内容にしません。
+三案で、本人が話し始めるときの工夫を変えます。choiceの一文目には、話を聞いてほしい相手の呼び方と、本人が今回相談したいことを入れます。二文目は、次に話すときも大事にすることです。
+一案目は「希望を先に伝える自分」。自分の話を最後まで聞いてほしいという希望を、話し始める前に伝えます。
+二案目は「気持ちを書き出す自分」。自分の気持ちを短く書き出して、何から話したいか考えます。
+三案目は「都合を確かめる自分」。落ち着いて話せる時間があるか、相手の都合を先に尋ねます。
+各choiceは本人の行動だけを丁寧な「〜ます。〜ます。」の二文で。かぎ括弧や台詞を使いません。unknownとunmodelled_factorsは各案で必要な時間だけ、frictionsは本人が準備することだけです。相手がどう感じるか、聞いてくれるかは書きません。"""
 _IF_CURRENT_LISTENER = """
 最後に本人が望んだのは、相手の話を聞くことです。先ほどの相談と今の相談を混ぜません。本人が意見を求めたり、自分の相談を後回しにしたり、相手に助言をしたりする案にしません。"""
 _IF_LISTENING = """
@@ -1589,6 +1596,12 @@ def prepare_if_model_request(request, *, response=None):
                         variants.insert(0, (guidance, selected))  # earlier reservation
                     guidance += _IF_CURRENT_LISTENER
                 variants.insert(0, (guidance + (_IF_LISTENING if peer else ''), selected))
+            turn = conversation_turn(intent['text'], limits)
+            if turn and turn.no_advice and not any(_restricts_contact(field, turn.peer) for field in limits):
+                guidance = variants[0][0]
+                if not guidance.endswith(_IF_MULTIPLE_LIMITS):
+                    guidance += _IF_MULTIPLE_LIMITS
+                variants.insert(0, (guidance + _IF_ASK_TO_LISTEN, selected))
             for adviser, _ in kept_decisions(limits):
                 if (not any(_restricts_contact(field, adviser) for field in limits)
                         and re.search(rf'(?:^|。)(?:私は、?|わたしは、?)?[^。がは「」]{{0,80}}{adviser}に相談し(?:た|ました)。'
@@ -2448,6 +2461,7 @@ _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
 _LISTENING_TURN = 'listening-in-conversation-v1'
+_SPEAKING_TURN = 'asking-to-be-heard-v1'
 _FIRST_EXHIBIT = 'first-exhibit-v1'
 _FIRST_READING = 'first-reading-v1'
 _READING_AFTER_VISIT = 'first-reading-after-visit-v1'
@@ -2761,6 +2775,10 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             if not event or event.visited != visited:
                 return None
         views = [reading_step(row['nodes'][-2]['text'], limits, visited=visited) for row in rows]
+    elif reading == _SPEAKING_TURN:
+        views = [speaking_step(limits, row) for row in rows]
+        if not all(views) or len({view[0] for view in views}) != len(rows):
+            return None
     elif reading == _REGISTRATION:
         people = registration_group(limits, intent)
         if not people:
@@ -3414,7 +3432,7 @@ def _realize_model_set(prepared, response, packet):
     # The added instruction constrains generation only. Keep using the
     # same three-way reading and receipt validation as the original prompt.
     instruction = (prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '')
-                   .removesuffix(_IF_CONSULTED_DECISION)
+                   .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
     multiple = instruction.endswith(_IF_MULTIPLE_LIMITS)
@@ -3454,7 +3472,7 @@ def _realize_model_set(prepared, response, packet):
     privacy_rules = tuple(publishing_limits(limits))
     decisions = tuple(kept_decisions(limits))
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
-    turn = conversation_turn(request.branch_intent.text)
+    turn = conversation_turn(request.branch_intent.text, limits)
     listener = (listening_peer(limits, request.branch_intent.text)
                 if multiple and prepared.messages()[0]['content'].endswith(_IF_LISTENING) else None)
     invitee = outing_invitee(limits, request.branch_intent.text) if multiple else None
@@ -3482,7 +3500,9 @@ def _realize_model_set(prepared, response, packet):
     reading = _SHARING_CHORES if sharing else _INVITATION_AND_COST if invitee else bool(listener)
     reading_event = first_reading(request.branch_intent.text)
     first_show = _FIRST_SHOW.fullmatch(request.branch_intent.text)
-    if listener and turn:
+    if turn and turn.no_advice and prepared.messages()[0]['content'].endswith(_IF_ASK_TO_LISTEN):
+        reading = _SPEAKING_TURN
+    elif listener and turn:
         reading = _LISTENING_TURN
     elif multiple and prepared.messages()[0]['content'].endswith(_IF_CONSULTED_DECISION):
         reading = _CONSULTED
@@ -3493,7 +3513,7 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
-    if reading == _REGISTRATION and combined is None:
+    if reading in (_REGISTRATION, _SPEAKING_TURN) and combined is None:
         # Keep the existing display and storage identity for other actions.
         reading = False
         combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text)

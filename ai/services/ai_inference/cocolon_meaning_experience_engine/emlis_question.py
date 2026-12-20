@@ -1832,7 +1832,8 @@ _CONSULT_SUBJECT = (rf'(?:{_CONSULT_TOPIC}|(?:職場|学校|部活)の人間関�
                     r'(?:上司|同僚|友人|家族)との関係)')
 # The longer form insists on an explicit について or のことで. Retain
 # kinship inside a subject (父の介護) without mistaking it for a speaker.
-_SUBJECT_NOUN = rf'(?!何|誰|仮定|伝聞)(?:{_ACTIVITY_NOUN}|[一-鿿々]{{2,8}}え)'
+_SUBJECT_NOUN = (rf'(?!何|誰|仮定|伝聞)(?:{_ACTIVITY_NOUN}|[一-鿿々]{{2,8}}え|'
+                 r'[一-鿿々]{1,4}[ちきり][一-鿿々]{1,4}げ)')
 _NAMED_SUBJECT = rf'(?:{_CONSULT_SUBJECT}|(?:{_SUBJECT_NOUN}の){{0,2}}{_SUBJECT_NOUN})'
 _ADVICE = r'(?:具体的な)?(?:助言|アドバイス|提案)'
 _LISTEN_DECISION = (
@@ -2571,7 +2572,133 @@ _TURN_BREAK = re.compile(r'(?:。\s*|(?<=た)(?:後|あと)[、，,]?|(?<=相談
                          r'(?P<switch>(?:今度は|次は|逆に|反対に)[、，,]?)?')
 
 
+_INLINE_TURN = re.compile(
+    r'(?:(?<=た)(?:後|あと)で?[、，,]?|(?<=相談し)[、，,](?=その後|今度は|次に|次は|続いて|最後))(?=[^。]*相談)')
+_TURN_MARKER = re.compile(
+    r'(?:(?:(?:最初|初め|はじめ)[はに]|先に|まずは?|その後|そのあと|(?:その)?次に|続いて|それから|最後に|最後は)[、，,]?)?'
+    r'(?:(?:今度は|次は|逆に|反対に|再び|また|もう一度)[、，,]?)?')
+_LISTENING_REASON = (
+    r'(?:(?:自分の)?(?:考え|意見)を押し(?:付け|つけ)たくなかった|'
+    r'(?:(?:本人|相手)に)?(?:自分で)?(?:考え|決め)て(?:ほ|欲)しかった|'
+    r'(?:相手|本人)の(?:気持ち|考え|意見)を大切にしたかった|'
+    r'(?:相手|本人)が自分で(?:考える|決める)余地を残したかった|'
+    r'(?:ただ)?話を聞いて(?:ほ|欲)しいと(?:言われた|頼まれた))')
+_REASON_BEFORE_LISTENING = re.compile(
+    rf'(?P<scene>.+(?:。|て[、，,]){_DECISION_SELF})(?P<reason>{_LISTENING_REASON})(?:ので|から)[、，,]?(?P<action>[^。]+)')
+_REASON_AFTER_LISTENING = re.compile(
+    rf'(?P<scene>.+た)(?:のは[、，,]?|。)(?P<reason>{_LISTENING_REASON})から(?:です|だ)?')
+
+
+def _listening_turn(text):
+    # Only a reason inside this same turn can close its decision. Do not
+    # move a reason across a change of speaker, even for identical actions.
+    before = _REASON_BEFORE_LISTENING.fullmatch(text)
+    after = _REASON_AFTER_LISTENING.fullmatch(text)
+    if before:
+        text = before['scene'] + before['action']
+    elif after:
+        text = after['scene']
+    text = re.sub(rf'^({_CONSULT_PARTICIPANT})が(?:私|わたし|僕|ぼく)に[、，,]?', r'\1が', text)
+    event = _focused_listener(text, '')
+    if not event:
+        return None
+    scene, prompt, detail = event
+    topic = detail.get('about') or detail.get('topic')
+    if not topic or not topic.endswith(('について', 'の')):
+        return None
+    reason = (before or after)['reason'] if before or after else None
+    prompt = prompt.replace('とき、', 'とき、ご自身が', 1).replace('ご自身が自分の意見', 'ご自身が意見')
+    return scene, topic, detail['consultation'], reason, None if reason else (scene, prompt, detail)
+
+
+def _writer_consultation(asked, *, contrast=True):
+    person = _RECIPIENT.get(asked['person'], asked['person'])
+    heard = (asked['reply'] or '').replace('しました', 'した').replace('きました', 'いた').replace('くれました', 'くれた')
+    topic = asked['before'] or asked['topic']
+    own = f'{topic}について{person}に相談した'
+    if heard:
+        own += ('ときは、' if contrast else 'とき、') + f'{person}が{heard}'
+    elif contrast:
+        own = f'{topic}については、{person}に相談した'
+    return own, topic
+
+
+class _ConsultationTurn(NamedTuple):
+    marker: str
+    scene: str
+    writer_asked: bool
+    topic: str
+    position: int
+    reason: str | None
+    open_choice: tuple | None
+
+
+def consultation_turns(source):
+    # Keep the original sentence offsets for evidence binding. No unparsed
+    # sentence, unexplained actor change or third party is silently skipped.
+    if source.count('相談') < 3 or len(source) > 320:
+        return None
+    # Adjacent turns may share one source span, e.g. 相談したあと、…相談された.
+    # Keep that span's original index for both parts, never invent evidence.
+    lines = []
+    for position, sentence in enumerate(re.split(r'。\s*', source)):
+        offset = 0
+        for boundary in _INLINE_TURN.finditer(sentence):
+            part = sentence[offset:boundary.start()]
+            lines.append((position, part + 'た' if part.endswith('相談し') else part))
+            offset = boundary.end()
+        lines.append((position, sentence[offset:]))
+    starts = [i for i, (_, line) in enumerate(lines) if '相談' in line]
+    if not starts or starts[0] or len(starts) != source.count('相談'):
+        return None
+    turns = []
+    partner = None
+    for start, end in zip(starts, [*starts[1:], len(lines)]):
+        text = '。'.join(line for _, line in lines[start:end])
+        marker = _TURN_MARKER.match(text).group()
+        text = text[len(marker):]
+        if not marker and start and lines[start][0] == lines[start - 1][0]:
+            marker = 'その後、'
+        asked = _OWN_CONSULTATION.fullmatch(text)
+        if asked:
+            scene, topic = _writer_consultation(asked, contrast=False)
+            person, reason, choice = asked['person'], None, None
+        elif listened := _listening_turn(text):
+            scene, topic, person, reason, choice = listened
+        else:
+            return None
+        if turns and (person != partner or bool(asked) == turns[-1].writer_asked):
+            return None
+        partner = person
+        turns.append(_ConsultationTurn(marker, scene, bool(asked), topic, lines[end - 1][0], reason, choice))
+    return turns
+
+
+def _repeated_exchange(source):
+    turns = consultation_turns(source)
+    if not turns:
+        return None
+    # Focus on the most recent open listening choice. Name the occurrence
+    # when even person, topic and direction repeat in the same conversation.
+    for index in reversed(range(len(turns))):
+        turn = turns[index]
+        if not turn.open_choice:
+            continue
+        scene, prompt, detail = turn.open_choice
+        # 「価格の相談」and「価格について相談」refer to the same subject.
+        subject = turn.topic.removesuffix('について') if turn.topic.endswith('について') else turn.topic[:-1]
+        similar = [i for i, row in enumerate(turns) if not row.writer_asked
+                   and row.topic in (subject + 'の', subject + 'について')]
+        occurrence = ''
+        if len(similar) > 1:
+            occurrence = '最初に' if index == similar[0] else f'{similar.index(index) + 1}回目に'
+        context = dict(turns=turns, focus=index, topic=turn.topic, occurrence=occurrence)
+        return scene, occurrence + prompt, dict(detail, exchange=context, choice_index=turn.position)
+
+
 def _consultation_exchange(source):
+    if source.count('相談') >= 3:
+        return _repeated_exchange(source)
     if source.count('相談') != 2 or len(source) > 160:
         return None
     source = re.sub(r'。\s*', '。', source)
@@ -2588,28 +2715,19 @@ def _consultation_exchange(source):
             asked = _OWN_CONSULTATION.fullmatch(right)
         if not asked:
             continue
-        listening = right if first else left
-        # Only the writer can fill the explicit addressee slot here.
-        listening = re.sub(rf'^({_CONSULT_PARTICIPANT})が(?:私|わたし|僕|ぼく)に[、，,]?', r'\1が', listening)
-        listener = _focused_listener(listening, '')
-        if not listener or asked['person'] != listener[2]['consultation']:
+        listened = _listening_turn(right if first else left)
+        if not listened:
             continue
-        scene, prompt, detail = listener
-        topic = detail.get('about') or detail.get('topic')
-        if not topic or not topic.endswith(('について', 'の')):
+        scene, topic, person, _, choice = listened
+        if not choice or asked['person'] != person:
             continue
-        person = _RECIPIENT.get(asked['person'], asked['person'])
-        heard = (asked['reply'] or '').replace('しました', 'した').replace('きました', 'いた').replace('くれました', 'くれた')
-        own_topic = asked['before'] or asked['topic']
-        own = f'{own_topic}については、{person}に相談した'
-        if heard:
-            own = f'{own_topic}について{person}に相談したときは、{person}が{heard}'
+        _, prompt, detail = choice
+        own, own_topic = _writer_consultation(asked)
         # Preserve the position even if the listener then asked for help.
         # The switch can also occur inside a single evidence span.
         target = (source if first else left).count('。')
         link = 'その後、' if split['link'] or not split[0].startswith('。') else '今度は' if split['switch'] else ''
         context = dict(own=own, own_topic=own_topic, first=first, link=link, topic=topic)
-        prompt = prompt.replace('とき、', 'とき、ご自身が', 1).replace('ご自身が自分の意見', 'ご自身が意見')
         return scene, prompt, dict(detail, exchange=context, choice_index=target)
 
 
@@ -2937,7 +3055,8 @@ def decision_step(event, answers, work, *, issued_prompt=None, previous_step=Non
         exchange = event[2].get('exchange')
         named = about or event[2].get('contrast') or exchange
         person = _RECIPIENT.get(who, who) if named else '相手'
-        occasion = f'{exchange["topic"]}相談を受けたとき、' if exchange else ''
+        occurrence = exchange.get('occurrence', '') if exchange else ''
+        occasion = f'{occurrence}{exchange["topic"]}相談を受けたとき、' if exchange else ''
         perspective = listening_perspective(event, answers)
         if first and len(answers) == 1:
             verb = '感じた' if first['thought'].startswith('感じ') else '思った'
@@ -2949,6 +3068,8 @@ def decision_step(event, answers, work, *, issued_prompt=None, previous_step=Non
         if perspective:
             step = _perspective_step(event, perspective) if len(answers) < 3 and previous_step != 'reading' else None
             if exchange and step and step[0] == 'wish_owner':
+                if exchange.get('turns'):
+                    return step[0], f'{occasion}「{perspective.wish}」というのは、ご自身と{person}のどちらの気持ちですか？'
                 return step[0], (f'「{perspective.wish}」というのは、{exchange["own_topic"]}について相談したご自身と、'
                                  f'{exchange["topic"]}相談をした{person}のどちらの気持ちですか？')
             return (step[0], occasion + step[1]) if step else None
@@ -2962,7 +3083,7 @@ def decision_step(event, answers, work, *, issued_prompt=None, previous_step=Non
             subject = event[2].get('topic') or ''
             topic = subject if subject.endswith('の') else ''
             when = f'{about or topic}相談を受けたとき' if named else 'そのとき'
-            return 'cue', f'{when}、{person}が何を求めているかを考えたのは、どうしてですか？'
+            return 'cue', f'{occurrence}{when}、{person}が何を求めているかを考えたのは、どうしてですか？'
         return None
     task = None if isinstance(event[2], dict) else event[2]['task'] or event[2].groupdict().get('object')
     step = _decision_next(event[0], answers, work, task=task)
@@ -3576,7 +3697,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         # Validate both fields in source order. Keep their original references
         # while selecting only the writer's listening decision as the target.
         memo, action = combined, ''
-    if not memo or len(memo) > 160:
+    multi = exchange and exchange[2]['exchange'].get('turns')
+    if not memo or len(memo) > (320 if multi else 160):
         return None
     resolver = thread.resolver()
     sources = ('memo', 'memo_action') if exchange else ('memo',)
@@ -3591,7 +3713,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 + r'[、，,]?\s*' + re.escape(spans[2].raw_text) + r'[。．.！!]?', memo):
             return None
         spans = [spans[0], spans[2]]
-    elif (not 1 <= len(spans) <= (4 if exchange else 3) or re.sub(r'[。．.]\s*', '。', memo.rstrip('。．.！!'))
+    elif ((len(spans) != multi[-1].position + 1 if multi else not 1 <= len(spans) <= (4 if exchange else 3))
+          or re.sub(r'[。．.]\s*', '。', memo.rstrip('。．.！!'))
           != '。'.join(span.raw_text for span in spans)):
         return None
     # A single event can be recorded in the action field and explicitly

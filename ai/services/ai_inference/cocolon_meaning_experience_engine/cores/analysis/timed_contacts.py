@@ -1,5 +1,5 @@
 """Keep the stated time, person and reason together across repeated contacts."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 from unicodedata import normalize
 
@@ -21,11 +21,13 @@ _TIME = re.compile(
     rf'|(?P<single>{_ORDINAL})')
 _NUMBERED = re.compile(rf'(?P<to>[^、。]{{1,16}}に)(?P<order>{_ORDINAL})の(?P<action>電話.+|(?:メール|メッセージ|LINE|手紙)を送.+)')
 _SEPARATOR = re.compile(r'(?:には|にも|は|に|も)?[、，, ]*')
-_TWICE = re.compile(
-    rf'(?P<clock>{_CLOCK}){_SEPARATOR.pattern}(?P<to>[^、。]{{1,16}}に)[二２2](?P<unit>回|度|通)'
+_QUANTITY = r'(?:[一二三四五六七八九十]|[1-9１-９][0-9０-９]?)'
+_COUNTED = re.compile(
+    rf'(?P<clock>{_CLOCK}){_SEPARATOR.pattern}(?P<to>[^、。]{{1,16}}に)(?P<count>{_QUANTITY})(?P<unit>回|度|通)'
     r'(?P<verb>電話(?:をかけ|を?し)(?:た|ました)|(?:メール|メッセージ|LINE|手紙)を(?:送った|送りました))。')
 _NUMBERED_REASON = re.compile(
-    r'(?P<order>[一二１２12](?:度目|回目|通目))は[、，, ]*(?P<reason>[^、，,。！？!?\n]{2,48})(?:から|ため)(?:だ|です)。')
+    rf'(?P<order>(?P<index>{_QUANTITY})(?:度目|回目|通目))は[、，, ]*'
+    r'(?P<reason>[^、，,。！？!?\n]{2,48})(?:から|ため)(?:だ|です)。')
 # Alternate spellings must not create a second event.
 _NUMBERS = str.maketrans('一二三四五六七八九', '123456789')
 _FOCUS = re.compile(r'([^、。]{1,20})を(?:聞き|確認し|決め|知らせ|伝え|残し|見せ|添え|届け|相談し|尋ね)たかった')
@@ -47,6 +49,7 @@ class _Contact:
     method: str
     reason: str = ''
     item: str = ''
+    series: str = ''
 
     @property
     def focus(self):
@@ -63,6 +66,8 @@ class _Contact:
         return f'{self.when}、{self.plain}' if self.when else self.plain
 
     def sentence(self, *, linked=False):
+        if not self.reason:
+            return self.label + '。'
         if linked:
             return f'{self.when}、{self.reason}ので、{self.plain}。'
         return f'{self.label}のは、{self.reason}からだ。'
@@ -71,7 +76,7 @@ class _Contact:
 def candidate(text):
     return bool(_OTHER_CONTACT.search(text) and (
         _CONTACT.search(text) or _RELATIVE_CONTACT.search(text)
-        or _DELIVERY.search(text) or _NUMBERED.search(text) or _TWICE.match(text)))
+        or _DELIVERY.search(text) or _NUMBERED.search(text) or _COUNTED.match(text)))
 
 
 def _contact(when, text, reason=''):
@@ -126,25 +131,59 @@ def _parse(sentence):
     return 'action', _contact(when, body)
 
 
+def _number(text):
+    return 10 if text == '十' else int(normalize('NFKC', text).translate(_NUMBERS))
+
+
 def _counted(sentences):
-    # Resolve abbreviated 一度目 / 二度目 only for a complete account:
-    # one actor, exactly two explicitly recorded contacts and exactly
-    # one numbered explanation per contact. No nearest-event inference.
-    if len(sentences) != 3 or not (header := _TWICE.fullmatch(sentences[0])):
+    # Bind abbreviated explanations to their explicit numbers, irrespective
+    # of the order in which they appear. Never fill in a missing reason.
+    if len(sentences) < 2 or not (header := _COUNTED.fullmatch(sentences[0])):
         return
-    action = header['to'] + header['verb']
+    count = _number(header['count'])
+    if count < 2 or count == 2 and len(sentences) != 3:
+        return
+    if header['unit'] == '通' and header['verb'].startswith('電話'):
+        return
     steps = {}
     for sentence in sentences[1:]:
         reason = _NUMBERED_REASON.fullmatch(sentence)
-        if not reason or header['unit'] == '通' and header['verb'].startswith('電話'):
+        if not reason:
             return
+        index = _number(reason['index'])
         when = header['clock'] + 'の' + reason['order']
-        step = _contact(when, action, reason['reason'])
-        if not step:
+        step = _contact(when, header['to'] + header['verb'], reason['reason'])
+        if index > count or index in steps or not step:
             return
-        steps[normalize('NFKC', reason['order'][0]).translate(_NUMBERS)] = step
-    if set(steps) == {'1', '2'}:
-        return [steps['1'], steps['2']]
+        steps[index] = replace(step, series=sentences[0]) if count >= 3 else step
+    return [steps[i] for i in sorted(steps)]
+
+
+def review_numbered_contacts(fields, nodes):
+    """Preview only. The final comparison still requires resolved evidence."""
+    if not any(_COUNTED.match(f['text']) for f in fields):
+        return nodes
+    reviewable = set()
+    for field in fields:
+        text = field['text']
+        if (field['source_role'] != 'ORIGINAL_INPUT' or field['field_path'] != 'memo'
+                or not text.endswith('。') or not field.get('fragment_is_complete_field', True)):
+            continue
+        sentences = [s + '。' for s in text[:-1].split('。')]
+        counted = _counted(sentences)
+        if not (counted and counted[0].series):
+            if len(sentences) != 2 or not all(_parse(s) for s in sentences):
+                continue
+            (kind, act), (other, why) = map(_parse, sentences)
+            if not (kind == 'action' and other == 'reason' and act and why and act.key == why.key):
+                continue
+        reviewable.update((field['field'], q) for q in (*sentences, ''.join(sentences[:2]), text))
+    def preview(unit):
+        if unit['source_mode'] == 'RECORDED' and unit['unknowns'] and all(
+                (u['source_field'], u['source_quote']) in reviewable for u in unit['unknowns']):
+            return dict(unit, unknowns=[])
+        return unit
+    return [dict(n, units=[preview(u) for u in n['units']]) if n['perspective'] == 'SELF' else n for n in nodes]
 
 
 def _event_key(step, kind):
@@ -163,6 +202,22 @@ def _distinct(keys):
             return False
         group.append((item, focus))
     return True
+
+
+def _series_kind(group):
+    if group[0].series:
+        return 'counted'
+    if len(group) < 3 or len({(s.person, s.method) for s in group}) != 1:
+        return
+    if all(s.item for s in group) and len({s.when for s in group}) == 1:
+        return 'items'
+    if any(s.item or 'の' not in s.when for s in group):
+        return
+    clocks = {s.when.partition('の')[0] for s in group}
+    orders = [s.when.partition('の')[2] for s in group]
+    if (len(clocks) == 1 and all(s != '最初' for s in orders)
+            and {_number(s[:-2]) for s in orders} == set(range(1, len(group) + 1))):
+        return 'ordered'
 
 
 def _read_events(fields, events, thoughts, origins):
@@ -184,9 +239,15 @@ def _read_events(fields, events, thoughts, origins):
             if (set(fields) != {'memo'} or not set(sentences) <= spans
                     or not _covers(text, number, sentences[0], citations)):
                 return
+            # PLAN sometimes selects just the count and the first explanation.
+            # A fully recorded prefix may extend only to the exact, directly
+            # numbered remainder of the same complete first-person input.
+            closed = (counted[0].series and field['source_role'] == 'ORIGINAL_INPUT'
+                      and ''.join(sentences) == text and _covers(text, number, sentences[1], citations)
+                      and all(mode == 'RECORDED' for mode, _ in origins.get(number, ())))
             for sentence in sentences[1:]:
                 passages = thoughts if _desire(_NUMBERED_REASON.fullmatch(sentence)['reason']) else events
-                if not _covers(text, number, sentence, passages):
+                if not _covers(text, number, sentence, passages) and not closed:
                     return
             return counted, tuple(dict(field=number, quote=s) for s in sentences)
         for sentence in sentences:
@@ -245,9 +306,13 @@ def _read_events(fields, events, thoughts, origins):
                     or not cause.startswith((root['quote'][:-1] + 'のは', root['quote'][:-1] + '理由は'))
                     or not _covers(text, number, cause, events)):
                 return
+    keep_actions = _series_kind([item[2] for item in actions.values()])
     steps, roots = [], []
     for key, (name, act, action) in actions.items():
         if key not in reasons:
+            if keep_actions:
+                steps.append(action)
+                roots.append(act)
             continue
         source, cause, step = reasons[key]
         if name == source:
@@ -272,14 +337,27 @@ def timed_choice(record, fields, events, thoughts, origins):
     if not parsed:
         return
     steps, roots = parsed
-    return WrittenChoice(record, roots, steps[0].reason, roots[0]['quote'].removesuffix('。'),
+    return WrittenChoice(record, roots, next(s.reason for s in steps if s.reason), roots[0]['quote'].removesuffix('。'),
                          tuple(dict.fromkeys(s.method for s in steps)), 'timed_contacts', paired_topic=steps[0].person)
 
 
 def passage(roots):
     steps = _counted([r['quote'] for r in roots])
+    if steps and steps[0].series:
+        return steps[0].series + ''.join(f'{s.when.split("の")[-1]}は、{s.reason}からだ。' for s in steps)
     if not steps:
-        steps = [s for r in roots if (s := _parse(r['quote'])[1]).reason]
+        parsed = [_parse(r['quote']) for r in roots]
+        explained = {(s.key, s.item) for kind, s in parsed if kind == 'reason'}
+        steps = [s for kind, s in parsed if kind != 'action' or (s.key, s.item) not in explained]
+    if _series_kind(steps) == 'ordered' and not all(s.reason for s in steps):
+        # All positions from 1 to n are individually recorded. A missing
+        # reason is never counted as an omitted event or assigned by order.
+        first = steps[0]
+        clock = first.when.partition('の')[0]
+        unit = '回' if first.method == '電話' else '通'
+        verb = first.plain.removeprefix(first.person + 'に')
+        header = f'{clock}、{first.person}に{len(steps)}{unit}{verb}。'
+        return header + ''.join(f'{s.when.split("の")[-1]}は、{s.reason}からだ。' for s in steps if s.reason)
     slots = [s.key for s in steps]
     return ''.join(s.sentence(linked=not s.item and slots.count(s.key) > 1) for s in steps)
 
@@ -287,10 +365,13 @@ def passage(roots):
 def _saved(text):
     if not text.endswith('。'):
         return
+    counted = _counted([sentence + '。' for sentence in text[:-1].split('。')])
+    if counted and counted[0].series:
+        return counted
     steps, keys = [], set()
     for sentence in text[:-1].split('。'):
         parsed = _parse(sentence + '。')
-        if not parsed or parsed[0] not in ('reason', 'linked') or not parsed[1]:
+        if not parsed or parsed[0] not in ('reason', 'linked', 'action') or not parsed[1]:
             return
         kind, step = parsed
         key = _event_key(step, kind)
@@ -298,8 +379,54 @@ def _saved(text):
             return
         keys.add(key)
         steps.append(step)
+    if not all(s.reason for s in steps) and not (_series_kind(steps) == 'items' and any(s.reason for s in steps)):
+        return
     if _distinct(keys):
         return steps
+
+
+def _series_view(group):
+    first = group[0]
+    if not first.series:
+        items = '、'.join(s.item for s in group)
+        caption = f'{first.when}、{first.person}に{first.method}で送った{items}'
+        lead = f'{first.when}、{first.person}に{first.method}で{items}を送りました。'
+        reasons = [f'{s.item}を送ったのは、{s.reason}から' for s in group if s.reason]
+        unknown = 'と'.join(s.item for s in group if not s.reason) + 'を送った理由は書かれていません'
+        body = ''.join(r + 'です。' for r in reasons)
+        return caption, ['選んだ理由', '。'.join([*reasons, unknown])], lead, body, body, unknown + '。'
+    header = _COUNTED.fullmatch(first.series)
+    count = _number(header['count'])
+    unit = header['unit']
+    clock = header['clock']
+    method = first.method
+    amount = header['count'] + unit
+    base = f'{clock}、{first.person}に{amount}'
+    if method == '電話':
+        action = base + '電話した'
+        lead = base + '電話しました。'
+    else:
+        action = base + method + 'を送った'
+        lead = base + method + 'を送りました。'
+    orders = [s.when.split('の')[-1] for s in group]
+    reasons = [f'{order}は{s.reason}' for order, s in zip(orders, group, strict=True)]
+    body = ''.join(f'{reason}からです。' for reason in reasons)
+    performed = 'に電話した' if method == '電話' else 'を送った'
+    detail = ''.join(f'{order}{performed}のは、{s.reason}からです。' for order, s in zip(orders, group, strict=True))
+    note = ''
+    if len(group) < count:
+        missing = set(range(1, count + 1)) - {_number(order[:-2]) for order in orders}
+        if len(missing) == 1:
+            index, = missing
+            digits = '一二三四五六七八九十' if header['count'] in '一二三四五六七八九十' else ''
+            other = (digits[index - 1] if digits else str(index)) + unit + '目'
+        else:
+            other = 'ほかの' + method
+        unknown = f'{other}の理由は書かれていません'
+        note = unknown + '。'
+        reasons.append(unknown)
+    return (action + '（' + '・'.join(orders) + 'の理由）', ['選んだ理由', '。'.join(reasons)],
+            lead, body, detail, note)
 
 
 def comparison(explanations):
@@ -309,7 +436,7 @@ def comparison(explanations):
         return
     steps = [step for group in groups for step in group]
     people = {s.person for s in steps}
-    if len(people) != 1 or len({s.reason for s in steps}) < 2:
+    if len(people) != 1 or len({s.reason for s in steps if s.reason}) < 2:
         return
     # Two untimed single actions already have a dedicated reading.
     if len(steps) == 2 and not all(s.when for s in steps):
@@ -317,7 +444,23 @@ def comparison(explanations):
     person = steps[0].person
     title = person + ('に電話した理由' if all(s.method == '電話' for s in steps) else 'に連絡した理由')
     labels, contexts, brief, details = [], [], [], []
-    for group in groups:
+    combined = [bool(g[0].series or not all(s.reason for s in g)) for g in groups]
+    views = [_series_view(g) if aggregate else None for g, aggregate in zip(groups, combined, strict=True)]
+    # Keep each node self-contained, but mention an identical gap only once in the text.
+    shared = views[0][-1] if all(views) and views[0][-1] == views[1][-1] else ''
+    for group, view in zip(groups, views, strict=True):
+        if view:
+            caption, context, lead, body, detail, note = view
+            if not shared:
+                body += note
+                detail += note
+            if brief:
+                lead = '別の記録では、' + lead.replace('、', 'に', 1).replace(person + 'に', person + 'へ', 1)
+            labels.append(caption)
+            contexts.append(context)
+            brief.extend((lead, body))
+            details.extend((lead, detail))
+            continue
         slots = [s.key for s in group]
         captions = []
         same_time = len(group) != len({s.when for s in group})
@@ -345,6 +488,9 @@ def comparison(explanations):
             details.append(f'{s.label}のは、{s.reason}からです。')
         labels.append('／'.join(captions))
         contexts.append(['選んだ理由', '。'.join(reasons)])
+    if shared:
+        brief.append('どちらの記録にも、' + shared)
+        details.append('どちらの記録にも、' + shared)
     same_label = labels[0] == labels[1]
     if same_label:
         # These are two source records, not necessarily two different
@@ -354,10 +500,10 @@ def comparison(explanations):
             labels = [f'{label}（{topic}）' for label, topic in zip(labels, topics, strict=True)]
         else:
             labels = ['一方の記録／' + labels[0], 'もう一方の記録／' + labels[1]]
-    if len(steps) > 2 or same_label:
+    if not combined[1] and (combined[0] or len(steps) > 2 or same_label):
         # The record boundary matters, especially when each record
         # mentions a different time. Do not imply one chronological day.
-        boundary = len(groups[0])
+        boundary = 2 if combined[0] else len(groups[0])
         second = groups[1][0]
         act = second.polite
         if second.when:
@@ -379,4 +525,4 @@ def comparison(explanations):
             or max(len(''.join(brief)), len(''.join(details))) > 360):
         return
     return dict(title=title, criterion=brief[0], description=''.join(brief), detail=''.join(details),
-                labels=labels, contexts=contexts)
+                labels=labels, contexts=contexts, summarize_reasons=any(combined))
