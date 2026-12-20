@@ -1294,6 +1294,101 @@ def _dialogue_lines(text):
             yield None, line
 
 
+# Holding a reply, making a decision, and carrying it out are distinct.
+# Limit this reading to one request, an explicit current aim, and the
+# writer's own decision about that request.
+_NAMED_WORK_REQUEST = re.compile(
+    r'^(?:私[はが]、?)?(?:上司|同僚|先輩|後輩|部長|店長|担当者|取引先|職場)(?:から|に)、?'
+    r'(?P<task>[一-龥々ァ-ヴー]{1,20}(?:の[一-龥々ァ-ヴー]{1,20}){0,2})を'
+    r'(?:頼まれ|依頼され)(?:た|ました)[。\n]')
+_WAITING = re.compile(
+    r'(?:^|[、。\n])(?:私は、?)?(?:その場では?)?(?:いったん|一度)?(?:返事|回答|返答)を'
+    r'(?:保留し(?:た|ました)|待ってもら(?:った|いました))(?=[。\n])')
+
+
+def work_reply_stage(intent):
+    match = _NAMED_WORK_REQUEST.match(intent)
+    if not match:
+        return None
+    rest = intent[match.end():].strip()
+    if re.search(r'訂正|取り消|撤回|やめ[たま]|頼まれ|依頼され|[「」『』]|発言者|の話です', rest):
+        return None
+    # A comma after another person's name does not return the turn to the writer.
+    if re.search(r'(?:上司|同僚|先輩|後輩|部長|店長|担当者|[^。 、]{1,8}さん)[がは]、', rest):
+        return None
+    task = match['task']
+    obj = rf"(?:{re.escape(task)}|{re.escape(task.split('の')[-1])}|その依頼|依頼|この仕事)"
+    own = rf'(?:^|[、。\n])(?:私は、?)?(?:{obj}[をは])?'
+    accepted = re.search(own + r'引き受け(?:た|ました|ることにし(?:た|ました))(?=[。\n])', rest)
+    decline = re.search(own + r'(?:断る|辞退する)(?:と決め|ことにし)(?:た|ました)(?=[。\n])', rest)
+    held = _WAITING.search(rest)
+    goal = re.split(r'[。\n]', rest.rstrip('。'))[-1]
+    if accepted and not decline and (not held or held.start() < accepted.start()):
+        if re.search(r'どう(?:進め|準備|取り組)|進め方|準備の仕方|どんな準備|どうやって準備', goal):
+            return 'prepare'
+    elif decline and not accepted and (not held or held.start() < decline.start()):
+        if (re.search(r'どう(?:断|辞退|伝え)|断り方|どんな(?:ふうに|言葉で)断', goal)
+                and not re.search(r'(?:もう|すでに)(?:返事|連絡)|断った|断りました', rest)):
+            return 'decline'
+    elif held and not accepted and not decline:
+        pending = rest[held.end():]
+        if (re.search(r'まだ(?:引き受けるか(?:どうか)?は?|返事[をは]|答え[をは])?決めてい(?:ない|ません)', pending)
+                and re.search(r'確かめ|確認|決め手|判断|選ぶ|基準', goal)):
+            return 'decide'
+    return None
+
+
+_REPLY_BY = re.compile(
+    r'(今日|明日|翌日)(中に|までに)(?:自分|私|こちら)から(?:返事|回答|返信|連絡)を?(?:する|します|したい(?:です)?)。?')
+_ACCEPTING = re.compile(
+    r'(?:引き受け(?:る|ます)|承諾(?:する|します)|担当(?:する|します))'
+    r'(?=[。、」]|$|自分|ことにし|と(?:決め|返事|伝え|答え))')
+_REFUSING = re.compile(
+    r'(?:断る|断ります|辞退します|辞退する|引き受けない|引き受けません|引き受けられない|引き受けられません)'
+    r'(?=[。、」]|$|自分|ことにし|と(?:決め|返事|伝え|答え))')
+_REOPEN = re.compile(
+    r'(?:引き受ける|断る)か(?:どうか)?を?(?:考え|検討|決め|判断|迷)|'
+    r'(?:返事|回答|判断)を(?:いったん|もう一度|再び)?保留(?:する|します)')
+
+
+def reply_deadline(limits):
+    for field in limits:
+        for part in _clauses(field):
+            if by := _REPLY_BY.fullmatch(part):
+                return by[1] + by[2]
+    return None
+
+
+def reply_conflict(stage, limits, text):
+    """Check a proposal, not the person's account of why they previously waited."""
+    if stage == 'prepare' and (_REFUSING.search(text) or _REOPEN.search(text) or re.search(
+            r'引き受け(?:る|ます)と(?:返事|答え|伝え)', text)):
+        return 'すでに引き受けた仕事を進めるうえで、まず何を確かめたいですか？'
+    if stage == 'decline' and (_ACCEPTING.search(text) or _REOPEN.search(text) or re.search(
+            r'(?:同僚|相手|上司|先輩|後輩)(?:が(?:納得|受け入れ|喜ぶ)|から感謝の言葉|の(?:直感的な)?反応)|'
+            r'次の協力を約束|会話の終焉', text)):
+        return '今回の依頼を断るとき、相手にどんなことを伝えておきたいですか？'
+    if stage == 'decide' and (_ACCEPTING.search(text) or _REFUSING.search(text)):
+        return '引き受けるかどうかを決める前に、何を確かめたいですか？'
+    for field in limits:
+        for limit in _clauses(field):
+            if (peer := re.fullmatch(r'(?:準備[をは](後輩|同僚)に|(後輩|同僚)に準備[をは])任せ(?:ない|ません)', limit)):
+                who = peer[1] or peer[2]
+                if re.search(
+                        rf'{who}に(?:準備を|作業を)?(?:任せ|頼み|依頼し|手伝ってもらい)ます|'
+                        rf'{who}と(?:一緒に)?(?:準備|作業|役割|仕事)を分担(?:し|する)', text):
+                    return f'{who}に準備を任せずに進めるなら、何から始めたいですか？'
+            if re.fullmatch(r'(先約|予定)の(?:内容|詳細|中身)[はを]?(?:伝えない|話さない|伝えません|話しません)', limit):
+                if re.search(r'(先約|予定)の(?:内容|詳細|中身)を(?:詳しく)?(?:伝え|話し|説明し)ます', text):
+                    return '予定の中身には触れず、どこまで相手に伝えたいですか？'
+            if by := _REPLY_BY.fullmatch(limit):
+                late = r'(?:後日|明後日|あさって|翌々日|来週|数日後|週明け)'
+                if by[1] == '今日':
+                    late = rf'(?:{late}|明日|翌日)'
+                if re.search(late + r'[^。！？]{0,20}(?:返事|回答|連絡|返信|断り|伝え|答え)', text):
+                    return f'{by[1]}{by[2]}自分から返事をするために、何を確かめておきたいですか？'
+
+
 _UNDO_CORRECTION = re.compile(
     r'(?:(?:私|わたし)は、?)?(?:(?:今|直前|さっき|先ほど)の|この|その)?(?:再)?訂正[をは]'
     r'(?:取(?:り)?消(?:す|し(?:た|ます|ました)?)|撤回(?:する|した|します|しました)?)')

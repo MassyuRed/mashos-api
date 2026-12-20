@@ -1883,6 +1883,12 @@ def _answered_acceptance(plan, prepared):
 
 def _stated_reason(anchor):
     text = anchor.source.text
+    if anchor.source.field in {"thought", "action"}:
+        for reply in decisions.delayed_replies(text):
+            if reply.quote == anchor.quote:
+                # A conjunction can leave the other event's reason in
+                # this sentence. Only the selected reply's cause applies.
+                return bool(reply.reason)
     prefix = re.split(r"[。！？!?\n\r]", text[:anchor.start])[-1]
     suffix = re.split(r"[。！？!?\n\r]", text[anchor.end:])[0]
     if _STATED_REASON.search(prefix + anchor.quote) or _REASON_FINISH.search(suffix.strip()):
@@ -2163,6 +2169,14 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                 and selected.text.count(quote) == 1):
             quote = quote[turn.start("marked"):]
         effective = decision_occurrences.for_question(selected.text) if selected.field in {"thought", "action"} else None
+        if (focus == "REASON" and selected.field in {"thought", "action"}
+                and (replies := decisions.delayed_replies(selected.text))):
+            # Recover a clipped final reply only from its own sentence.
+            # An explanation for the hold does not answer a later decision.
+            stage = next((item for item in replies if item.matches(quote)), None)
+            if stage is None or (condition and condition != stage.when):
+                return "quote_unbound"
+            effective, quote, condition = stage, stage.quote, ""
         if (isinstance(effective, decision_occurrences.Occurrence) and selected.text.count(quote) > 1
                 and ask != effective.target):
             return "quote_unbound"
@@ -2188,6 +2202,10 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                             and (reason := effective.sibling_status(sibling.text))):
                         return reason
                 quote = anchor.quote
+                if isinstance(effective, decisions.DelayedReply):
+                    # The complete three-part account has already fixed the
+                    # subject, time and polarity of each individual reply.
+                    return _Plan(focus, source, quote, condition, ask, anchor)
         if focus == "PREFERENCE" and not condition and _contact_comparison(anchor, ask):
             focus = "REASON"
         # A planner can end its citation at the verb, leaving out e.g.
@@ -2630,6 +2648,9 @@ def _feeling_reason_question(anchor, *, draft=None):
 
 def _effective_decision(anchor):
     if anchor.source.field in {"thought", "action"}:
+        for reply in decisions.delayed_replies(anchor.source.text):
+            if reply.quote == anchor.quote:
+                return reply
         choice = decision_occurrences.for_question(anchor.source.text)
         if choice and choice.quote == anchor.quote:
             return choice
@@ -3191,12 +3212,18 @@ def theme_question_aliases(question: str) -> tuple[str, tuple[str, ...]] | None:
 
 def _candidate(question, *, plan, lane, material, question_key=None):
     anchor = plan.anchor
+    stage = _effective_decision(anchor) if plan.is_record_reason and "保留" in anchor.source.text else None
     condition_key = identity("deep-insight-condition", _normal(plan.condition)).rsplit("-", 1)[1] if plan.condition else None
     if anchor:
         # Bind the occurrence to its original clause, not the model's choice
         # of a shorter citation or surface wording.
         scope = (anchor.source.source_id, anchor.source.field,
                  anchor.source.source_start + anchor.span_start, anchor.source.source_start + anchor.span_end)
+        if isinstance(stage, decisions.DelayedReply):
+            # A single ledger span can contain both the hold and the
+            # response. Canonicalize all clips to their own whole clause.
+            scope = (anchor.source.source_id, anchor.source.field,
+                     anchor.source.source_start + anchor.start, anchor.source.source_start + anchor.end)
         question_key = identity("deep-insight-target", lane, scope, plan.focus, condition_key)
     normalized = _normal(question)
     text_key = _text_key(normalized)
@@ -3233,6 +3260,9 @@ def _candidate(question, *, plan, lane, material, question_key=None):
                 prompts = [row.get("emlis_open_question"), row.get("emlis_skipped_question")]
                 prompts.extend(answer.get("previous_question") or answer.get("question") for answer in answers)
                 if any(prompt and _normal(prompt) in (normalized, body) for prompt in prompts):
+                    return None
+                if isinstance(stage, decisions.DelayedReply) and any(
+                        prompt and stage.same_prompt(prompt) for prompt in prompts):
                     return None
     receipt = {
         "policy_version": _POLICY_VERSION, "lane": lane, "focus": plan.focus,
@@ -3598,7 +3628,19 @@ async def generate_question(prepared, sources, *, material, generate):
                           "既出、回答済み、対象を区別できない場合はskipにします。")
     if len(sources) == 1:
         key, row = next(iter(sources.items()))
-        if (row.field in {"thought", "action"} and (choice := decision_occurrences.for_question(row.text))
+        replies = decisions.delayed_replies(row.text) if row.field in {"thought", "action"} else ()
+        open_replies = [stage for stage in replies if not stage.reason]
+        if len(open_replies) == 1 and _bind_anchor(row, open_replies[0].quote):
+            stage, = open_replies
+            planning = {**prepared, "reply_pair": stage.review(),
+                        "decision_candidate": {"decision": "ask", "focus": "REASON", "source": key,
+                                               "quote": stage.quote, "condition": "", "ask": "引用した内容の理由"}}
+            plan_guidance += ("\n返事を保留したときと、その後の返事の二つを分けて原文と照合します。"
+                              "保留した理由は、後の返事の理由とは限りません。逆も同じです。"
+                              "reply_pairの『今回尋ねる場面』の理由だけを確認してください。"
+                              "その理由がまだ書かれておらず、既出・見送りでなければ、"
+                              "decision_candidateの六項目をそのまま返してください。それ以外はskipです。")
+        elif (row.field in {"thought", "action"} and (choice := decision_occurrences.for_question(row.text))
                 and not choice.reason and _bind_anchor(row, choice.quote, choice=choice)):
             planning = {**prepared, "personal_decision": choice.review(),
                         "decision_candidate": {"decision": "ask", "focus": "REASON",
@@ -3736,15 +3778,29 @@ async def generate_question(prepared, sources, *, material, generate):
             and question == choice.question):
         reading = {**reading, "cited_source": plan.source, "citation": plan.quote,
                    "personal_decision": choice.review(), "body": question}
-        source_guidance += ("\n今回は引用の原文をcitation、完成文をquestionに分けています。"
-                            "personal_decisionで分けた記述と本人の判断を、materialの全文で照合します。"
-                            "書いたことが誤りだった場合、取り消した文は本人の判断でもその理由でもありません。"
-                            "引用中で別の人が言う『私』はその話者です。別の人の判断は本人の判断にしません。"
-                            "質問は本人が決めた理由を尋ねています。行動を実行したとは限りません。"
-                            "相談相手、話題、最初からか後からかは判断を特定する表現で、条件ではありません。"
-                            "主体や判断が違う、訂正前を事実にする、判断が曖昧な場合はrejectです。"
-                            "記録・回答・訂正のどこかに本人がそう決めた理由があればalready_answeredです。"
-                            "本人の有効な判断と一致し、理由が未確認で既出でも見送りでもなければ新しい問いです。")
+        if isinstance(choice, decisions.DelayedReply):
+            source_guidance += ("\n今回は原文を引用する代わりに、質問を一文で表示します。questionが実際の表示です。"
+                                "引用箇所はcitationです。短い引用だけでは依頼の内容まで分からないため、"
+                                "まずmaterial.sourcesのcited_sourceの全文を読み、personal_decisionと一文ずつ照合します。"
+                                "①依頼で本人が何を頼まれたか、②保留したときに本人が返事を保留したか、"
+                                "③後の返事で本人がいつ何と返事したかを確認します。"
+                                "依頼が一件なら、その後の保留と返事の対象は、その依頼です。"
+                                "時点と依頼内容は場面を示す語で、条件ではありません。"
+                                "質問の事実がこの三つの原文にすべてある場合、前提は一致します。"
+                                "保留した理由と後の返事の理由は別々に確認します。"
+                                "本人の発言でない、依頼や返事が違う、質問の場面の理由が別の記録や回答にもある、"
+                                "既出、見送り済みならrejectです。判断は明記され、その判断をした理由だけが未確認なら"
+                                "REASONで新たな情報を尋ねています。")
+        else:
+            source_guidance += ("\n今回は引用の原文をcitation、完成文をquestionに分けています。"
+                                "personal_decisionで分けた記述と本人の判断を、materialの全文で照合します。"
+                                "書いたことが誤りだった場合、取り消した文は本人の判断でもその理由でもありません。"
+                                "引用中で別の人が言う『私』はその話者です。別の人の判断は本人の判断にしません。"
+                                "質問は本人が決めた理由を尋ねています。行動を実行したとは限りません。"
+                                "相談相手、話題、最初からか後からかは判断を特定する表現で、条件ではありません。"
+                                "主体や判断が違う、訂正前を事実にする、判断が曖昧な場合はrejectです。"
+                                "記録・回答・訂正のどこかに本人がそう決めた理由があればalready_answeredです。"
+                                "本人の有効な判断と一致し、理由が未確認で既出でも見送りでもなければ新しい問いです。")
         # A self-contained correction can be independently checked by
         # extracting both the effective decision and any explanation.
         # Retain the full history reader whenever there is more context.

@@ -9189,7 +9189,7 @@ def _listening_text(event, answers):
 
 def _personal_reply(detail):
     return isinstance(detail, dict) and any(detail.get(k) for k in (
-        'hesitation', 'reschedule', 'help_request', 'revised_choice', 'discussion'))
+        'hesitation', 'reschedule', 'help_request', 'revised_choice', 'discussion', 'delayed_work'))
 
 
 def _revised_choice_text(detail, original, answers):
@@ -9258,6 +9258,8 @@ def _personal_reply_reception(event, fields, answers=()):
     """Only the answered prefix explains the author's words, wishes or proposal."""
     from .emlis_question import hesitation_detail, reschedule_detail
 
+    if event[2].get('delayed_work'):
+        return _delayed_work_response(event, fields, answers)
     if event[2].get('revised_choice') or event[2].get('discussion'):
         return _revised_choice_text(event[2], fields, answers)
     name = event[2]['recipient']
@@ -9715,16 +9717,53 @@ def _routine_reply(event, answers, original):
     return text + follow
 
 
+def _delayed_work_response(event, fields, answers):
+    from .emlis_question import _ANSWER_EASE, delayed_work_reason, other_work_reason
+    from .observation_action_context import delayed_reply_body, delayed_reply_text
+
+    pair = event[2]['delayed_work']
+    about_hold = bool(pair.choice_reason)
+    if not answers:
+        return delayed_reply_text(pair, fields)
+    first = answers[0].strip().rstrip('。．.')
+    other = other_work_reason(pair, first)
+    if other and other[0] and other[0] == other[1]:
+        return delayed_reply_text(pair, fields)
+    reason = delayed_work_reason(event, first)
+    if reason:
+        if about_hold:
+            pair = pair._replace(hold_reason=reason)
+        else:
+            pair = pair._replace(choice_reason=reason)
+    text = delayed_reply_body(pair)
+    # The clarification of the pause belongs before the next day's
+    # decision. Otherwise そう考えた could refer to the wrong reason.
+    later = ''
+    if about_hold:
+        first_sentence, stop, later = text.partition('。')
+        text = first_sentence + stop
+    if not reason:
+        if re.fullmatch(r'(?:今は|まだ)?(?:分|わ)か(?:りません|らない)(?:です)?', first):
+            text += 'そうした理由は、今はまだ分からないのですね。'
+        elif re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', first):
+            text += f'「{first}」とも聞かせてくださったのですね。'
+        else:
+            return None
+    return _work_response_details(text, event, fields, answers, _ANSWER_EASE.fullmatch(reason or ''), later=later)
+
+
 def _work_response(event, fields, answers):
     """Keep the actual reply, the writer's expectation and any hypothetical reply separate."""
-    from .emlis_question import (_ANSWER_EASE, _DECISION_VALUE, _ROLE_BELIEF, _plain_invitation_reply,
-                                 authored_decision_reason, decision_boundary, work_reply_reason)
+    from .emlis_question import (_ANSWER_EASE, _ROLE_BELIEF, _plain_invitation_reply,
+                                 authored_decision_reason, work_reply_reason)
 
     detail = event[2]
+    if isinstance(detail, dict):
+        return None
     reason = work_reply_reason(event, answers[0])
     # A hold alone does not identify which request was left open. Keep
     # the requester and task even when the first answer ends the exchange.
-    if not reason and len(answers) == 1 and not isinstance(detail, dict) and detail['writer']:
+    if not reason and len(answers) == 1 and detail['writer']:
         reason = authored_decision_reason(answers[0])
     if not reason:
         return None
@@ -9741,14 +9780,23 @@ def _work_response(event, fields, answers):
         text = f'{scene}{reason}ので、{action}のですね。'
     else:
         text = f'{scene}{action}のは、{reason}からなのですね。'
+    return _work_response_details(text, event, fields, answers, effect)
+
+
+def _work_response_details(text, event, fields, answers, effect, *, later=''):
+    from .emlis_question import _DECISION_VALUE, authored_decision_reason, decision_boundary
+
     if len(answers) >= 2:
         second = answers[1]
         if effect and (clue := authored_decision_reason(second)):
-            text = (f'{scene}{action}のですね。{clue}ことから、'
-                    f'「{effect["person"]}が{effect["effect"]}」と考えたのが、その理由だったのですね。')
+            text += f'そう考えたきっかけは、{clue}ことだったのですね。'
         elif not effect and (limit := decision_boundary(event[0], second, True)) and limit['act'].startswith(('断', '返事を保留')):
             verb = limit['act'].replace('断ります', '断る').replace('します', 'する')
-            text += f'一方で、{limit["condition"]}{verb}と伺いました。'
+            choice = limit['condition'] + verb
+            if isinstance(event[2], dict):
+                text += f'一方で、{choice}というお考えもあるのですね。'
+            else:
+                text += f'一方で、{choice}と伺いました。'
         elif re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', second):
             text += f'「{second}」とも聞かせてくださったのですね。'
         else:
@@ -9765,7 +9813,7 @@ def _work_response(event, fields, answers):
         else:
             return None
     feeling = _decision_feeling(fields)
-    return text + (f'{feeling}も、Emlisに伝わりました。' if feeling else '')
+    return text + later + (f'{feeling}も、Emlisに伝わりました。' if feeling else '')
 
 
 def premium_decision_text(request, prepared):

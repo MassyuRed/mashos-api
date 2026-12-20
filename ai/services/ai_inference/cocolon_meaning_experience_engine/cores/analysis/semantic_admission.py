@@ -6813,7 +6813,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     raw_edges = packet['edges']
     if material.get('primary_structure_reading') == 'karen.v3' and source_cued:
         _v3_grounded_answer_wishes(material, nodes)
-        if ordinary_reading in ('written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons'):
+        if ordinary_reading in ('written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies'):
             _ground_written_answer_choices(material, nodes)
         raw_edges = _v3_decision_edges(raw_edges, material, nodes)
     edges = [{k: v for k, v in edge.items() if k not in {'from_source', 'to_source'}}
@@ -6980,7 +6980,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
                                 consumed=occupied, **_ordinary_reading_options(ordinary_reading))
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
-                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons')
+                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies')
                         and ordinary and not axes and not leaf_distinction):
                     from .ordinary_structure_evidence import bind_distinct_scene_titles
                     bind_distinct_scene_titles(nodes, ordinary)
@@ -8058,10 +8058,12 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
                 and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
                 and material.get('primary_structure_reading') == 'karen.v3'
                 and not material.get('history_stage') and not material.get('map_corrections')
-                and any('訂正' in f['text'] for f in material['fields'])):
+                and any('訂正' in f['text'] or phase == 'PLAN' and '人' in f['text'] and 'さん' in f['text']
+                        for f in material['fields'])):
             if phase == 'PLAN':
                 from .scoped_corrections import plan_guidance
-                guidance = plan_guidance(material)
+                from .quoted_speakers import group_plan_guidance
+                guidance = plan_guidance(material) or group_plan_guidance(material)
             else:
                 from .quoted_speakers import node_guidance
                 guidance = node_guidance(material)
@@ -8191,7 +8193,7 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
                              'field_time', 'shared_actor', 'wish_action', 'wish_contrast', 'feeling_contrast',
                              'mixed_feelings', 'role_in_setting', 'setting_decision', 'paired_context',
-                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons')
+                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies')
 
 
 def _ordinary_reading_options(reading):
@@ -8490,6 +8492,13 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         expanded = candidates('revised_consultations')
         if any(item['connection'] and item['connection'][1] == REVISION_EDGE for item in expanded):
             revised_consultations = expanded
+    deferred_replies = []
+    from .deferred_replies import DEFERRED_EDGE
+    if len({f['record'] for f in material['fields'] if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
+            and '保留' in f['text']}) >= 2:
+        expanded = candidates('deferred_replies')
+        if any(item['connection'] and item['connection'][1] == DEFERRED_EDGE for item in expanded):
+            deferred_replies = expanded
     acceptance_reasons = []
     from .acceptance_reasons import ACCEPTANCE_EDGE
     if len({f['record'] for f in material['fields'] if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
@@ -8622,7 +8631,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
             pending_appraisals=invitation_reviews, **_ordinary_reading_options('reply_explanation'))
         if any(item.get('paired_summary') for item in expanded):
             explained = expanded
-    if not (acceptance_reasons or quoted_speakers or revised_consultations or scoped_corrections or repeated_corrections or topic_consultations or repeated_reviews or recurring_consultations or consultations or timed_contacts or contacts or restated or adjacent or diaries or options or sequences or differences or purposes or explained or chains or reconsidered or supports or invitations or requests or deliberations or scenes or situated or related or connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
+    if not (deferred_replies or acceptance_reasons or quoted_speakers or revised_consultations or scoped_corrections or repeated_corrections or topic_consultations or repeated_reviews or recurring_consultations or consultations or timed_contacts or contacts or restated or adjacent or diaries or options or sequences or differences or purposes or explained or chains or reconsidered or supports or invitations or requests or deliberations or scenes or situated or related or connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
             or contrast or feelings or mixed or contextual or decisions or paired or actions or responses or memo_readings or split or complete or linked or answered or replies or daily or repeated):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
@@ -8703,6 +8712,9 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         ('revised_consultations', revised_consultations,
          '同じ相手に同じ用件で再び相談したとき、実際に決め直したことと、記録の書き間違いを区別します。'
          '相手の発言や取り消した記述を本人の決定にせず、判断とその理由が原文で確認できる範囲に限ります。'),
+        ('deferred_replies', deferred_replies,
+         'いったん返事を保留したときの理由と、翌日に引き受けたり断ったりした理由は別々に確かめます。'
+         '予定を確認したい、誰かに相談したいという思いだけでは、実際にそうしたとは言えません。'),
         ('acceptance_reasons', acceptance_reasons,
          '同じ仕事を引き受けていても、理由は各記録から確かめます。本人がその役割でどうすべきと考えたかと、'
          '何をやってみたかったかを混同せず、理由をその場面の返事だけに結びます。'),
