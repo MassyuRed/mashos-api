@@ -105,6 +105,8 @@ python3 -B create.py refs.json images.json --apply
 
 [管理者用の手順](setup_link.py)に同一版のコミット番号、`--play`、既存の通知専用プロジェクトID、`inspect`、`tokyo`、`render` のうち1つを渡す。初回の非公開接続は既存購読の読取りだけを行う。通常反映では照会も変更も行わない。本人の記録・購入内容・トークンは確認しない。購読を新設せず、既存1件の [modifyPushConfig](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions/modifyPushConfig) で送信先と [OIDC の認証先](https://docs.cloud.google.com/pubsub/docs/reference/rest/v1/projects.subscriptions) を一緒に変更する。
 
+91件の接続後は `--play registered inspect` と `--play registered tokyo` を使える。東京の受付で参照している通知送信者の第1版から通知専用プロジェクトを取得する。初回の固定値と一致する場合だけ既存の購読を照会し、送信者全体と送信先・認証先を照合する。プロジェクトID、送信者、URLの実値を表示しない。切戻しは東京の設定が読めない場合にも使える従来の `--play <通知専用プロジェクトID> render` を使う。
+
 1. `inspect` で現在の接続先を確認する。通知の設定変更は他の担当と同時に行わない。変更直前に再確認するが、Google の変更APIには版を指定する引数がない。
 2. 東京の受付への外部接続を開始し、元の受付に戻せることを確認してから `tokyo` を使う。東京側のリクエストログ除外・配備の状態、通知送信者と認証先の設定2件を版番号指定で照合する。値は出力しない。管理者の確認後、変更先の受付が認証なしの空リクエストを拒否することと、切替前の状態に変化がないことを確認する。切戻し用の照合値だけを所有者専用の `~/.emlis-production/play.sha256` に記録する。
 3. 変更後は送信先と認証先、トピック、送信者とオプションを再取得して照合する。返信が不明なら読取りだけを行い、`play-inspect` の場合は `inspect` で状況を確認する。戻す場合は元の受付が使用可能であることを確認して `render` を使う。東京の受付が故障していても、元と同じ購読・送信者等の照合と戻し先の未認証拒否を確認して戻せる。

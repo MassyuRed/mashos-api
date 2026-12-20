@@ -1,7 +1,9 @@
 """No credentials, network, subscription writes or delivery to real users."""
 import base64
+from contextlib import redirect_stdout
 from copy import deepcopy
 from hashlib import sha256
+import io
 from pathlib import Path
 import runpy
 from tempfile import TemporaryDirectory
@@ -60,6 +62,52 @@ class Play(unittest.TestCase):
 
     def change(self, action="tokyo"):
         return M["change"](L, self.query, PROJECT, CFG, action, self.folder, self.confirm, self.probe)
+
+    def test_registered_inspect_and_confirmed_change_do_not_print_identifiers(self):
+        (self.folder / ".emlis-production").mkdir(mode=0o700)
+        output = self.enterContext(redirect_stdout(io.StringIO()))
+        self.enterContext(patch("sys.stdin.isatty", return_value=True))
+        self.enterContext(patch("sys.stdout.isatty", return_value=True))
+        self.enterContext(patch.object(Path, "home", return_value=self.folder))
+        self.enterContext(patch.dict(L["LOGGING"], target=lambda: CFG))
+        self.enterContext(patch.dict(L["ADMIN"], connect=lambda _: self.query))
+        change = M["change"]
+        self.enterContext(patch.dict(M["run"].__globals__, change=lambda *a: change(*a, probe=self.probe)))
+        with patch("builtins.input", side_effect=["", "yes"]) as answer:
+            M["run"](L, "registered", "inspect")
+            self.assertEqual(output.getvalue(), "Emlis-PLAY-ROUTE render\n")
+            answer.assert_not_called()
+            with self.assertRaisesRegex(SystemExit, "cancelled"):
+                M["run"](L, "registered", "tokyo")
+            self.assertFalse(self.probe.called or self.writes)
+            M["run"](L, "registered", "tokyo")
+            self.assertEqual(answer.call_count, 2)
+        self.assertEqual(len(self.writes), 1)
+        self.probe.assert_called_once_with(M["tokyo"](CFG))
+        push = self.row["pushConfig"]
+        self.assertEqual(push["pushEndpoint"], TOKYO)
+        self.assertEqual(push["oidcToken"]["audience"], TOKYO)
+        self.assertIn("Emlis-PLAY-ROUTE tokyo", output.getvalue())
+        for value in (CFG["number"], PROJECT, EMAIL, OLD, TOKYO, self.row["name"]):
+            self.assertNotIn(value, output.getvalue())
+
+    def test_registered_wrong_sender_version_or_project_never_changes_the_route(self):
+        def attempt(action, query):
+            M["change"](L, query, "registered", CFG, action, self.folder, self.confirm, self.probe)
+        ref, = [x["valueSource"]["secretKeyRef"] for x in self.api["template"]["containers"][0]["env"]
+                if x["name"] == M["SENDER"]]
+        for action in ("inspect", "tokyo"):
+            with patch.dict(ref, version="2"), self.assertRaisesRegex(SystemExit, "reference"):
+                attempt(action, self.query)
+            with patch.dict(self.values, {M["SENDER"]: "other@" + PROJECT + ".iam.gserviceaccount.com"}), \
+                    self.assertRaisesRegex(SystemExit, "binding"):
+                attempt(action, self.query)
+            for email, reason in ((EMAIL + "/extra", "sender"), (EMAIL.replace(PROJECT, "other"), "project")):
+                query = Mock(side_effect=self.query)
+                with patch.dict(self.values, {M["SENDER"]: email}), self.assertRaisesRegex(SystemExit, reason):
+                    attempt(action, query)
+                self.assertFalse(any(c.args[0].startswith(M["PUBSUB"]) for c in query.call_args_list))
+        self.assertFalse(self.confirm.called or self.probe.called or self.writes)
 
     def test_single_subscription_and_rollback_after_tokyo_failure(self):
         original = deepcopy(self.row)

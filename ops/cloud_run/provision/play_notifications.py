@@ -56,6 +56,19 @@ def tokyo(config):
     return "https://emlis-api-" + config["number"] + ".asia-northeast1.run.app"
 
 
+def setting(admin, query, config, api, key):
+    require(key in (AUDIENCE, SENDER), "reference")
+    unit, = api["template"]["containers"]
+    sid = "emlis-api-" + key.lower().replace("_", "-")
+    ref = {"secret": sid, "version": "1"}
+    require([x for x in unit["env"] if x["name"] == key] ==
+            [{"name": key, "valueSource": {"secretKeyRef": ref}}], "reference")
+    name = f'projects/{config["number"]}/secrets/{sid}/versions/1'
+    value = query(admin["P"]["SM"] + name + ":access")
+    require(value["name"] == name, "binding")
+    return base64.b64decode(value["payload"]["data"], validate=True)
+
+
 def verify_tokyo(link, query, config, sender):
     admin = link["ADMIN"]
     state, _, (public, *_) = link["LOGGING"]["inspect"](query, config)
@@ -65,16 +78,8 @@ def verify_tokyo(link, query, config, sender):
             and api.get("ingress") == "INGRESS_TRAFFIC_ALL" and api.get("invokerIamDisabled") is True
             and not api.get("defaultUriDisabled") and not api.get("iapEnabled")
             and tokyo(config) in [api.get("uri"), *(api.get("urls") or [])], "api")
-    unit, = api["template"]["containers"]
     for key, expected in ((AUDIENCE, tokyo(config) + PATH), (SENDER, sender)):
-        sid = "emlis-api-" + key.lower().replace("_", "-")
-        ref = {"secret": sid, "version": "1"}
-        require([x for x in unit["env"] if x["name"] == key] ==
-                [{"name": key, "valueSource": {"secretKeyRef": ref}}], "reference")
-        name = f'projects/{config["number"]}/secrets/{sid}/versions/1'
-        value = query(admin["P"]["SM"] + name + ":access")
-        require(value["name"] == name and
-                base64.b64decode(value["payload"]["data"], validate=True) == expected.encode(), "binding")
+        require(setting(admin, query, config, api, key) == expected.encode(), "binding")
     return api["uid"], api["etag"]
 
 
@@ -97,7 +102,19 @@ def reachable(base):
 
 
 def change(link, query, project, config, action, folder, confirm, probe=reachable):
+    registered = project == "registered"
+    if registered:
+        require(action in ("inspect", "tokyo"), "action")
+        admin = link["ADMIN"]
+        api = query(admin["endpoint"](config, "api"))
+        sender = setting(admin, query, config, api, SENDER)
+        match = re.fullmatch(rb"[a-z0-9.-]+@([a-z0-9-]+)\.iam\.gserviceaccount\.com", sender)
+        require(match, "sender")
+        project = match[1].decode("ascii")
+    # subscription checks the original fixed project hash before contacting Pub/Sub.
     before = subscription(query, project)
+    if registered:
+        require(before["pushConfig"]["oidcToken"]["serviceAccountEmail"].encode() == sender, "binding")
     origin = tokyo(config)
     old, new = routed(before, RENDER), routed(before, origin)
     require(before in (old, new), "destination")
