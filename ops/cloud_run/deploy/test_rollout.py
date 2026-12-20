@@ -3,6 +3,8 @@ import json
 from pathlib import Path
 import runpy
 import unittest
+from unittest.mock import Mock, call, patch
+from urllib.error import HTTPError
 
 R = runpy.run_path(str(Path(__file__).with_name("run.py")))
 from rollout import current, switch, Stop, ready, ROLES, image_base
@@ -164,6 +166,35 @@ class Tests(unittest.TestCase):
         doc["invokerIamDisabled"] = True
         with self.assertRaises(Stop):
             cloud.health(doc)
+
+    def test_public_api_checks_bootstrap_and_protected_history_without_credentials(self):
+        cloud = R["Cloud"]("123456:" + PROJECT)
+        origin = "https://emlis-api-123456.asia-northeast1.run.app"
+        doc = dict(FakeCloud("api").doc, ingress="INGRESS_TRAFFIC_ALL", uri=origin)
+        history = origin + "/emotion/piece/history"
+        flags = {"feature_flags": {"piece": False}}
+        for status in (401, 403, 200):
+            with self.subTest(status=status):
+                reply = {} if status == 200 else HTTPError(history, status, "fixture", {}, None)
+                fetch = Mock(side_effect=[flags, reply])
+                with patch.dict(cloud.health.__globals__, http=fetch):
+                    if status == 401:
+                        cloud.health(doc)
+                    else:
+                        with self.assertRaises(Stop):
+                            cloud.health(doc)
+                self.assertEqual(fetch.call_args_list, [call(origin + "/app/bootstrap"), call(history)])
+
+    def test_public_api_rejects_non_bootstrap_reply_before_history(self):
+        cloud = R["Cloud"]("123456:" + PROJECT)
+        origin = "https://emlis-api-123456.asia-northeast1.run.app"
+        doc = dict(FakeCloud("api").doc, ingress="INGRESS_TRAFFIC_ALL", uri=origin)
+        for response in ({"status": "ok"}, None, [], {"feature_flags": []}, {"feature_flags": None}):
+            with self.subTest(response=response):
+                fetch = Mock(return_value=response)
+                with patch.dict(cloud.health.__globals__, http=fetch), self.assertRaises(Stop):
+                    cloud.health(doc)
+                fetch.assert_called_once_with(origin + "/app/bootstrap")
 
     def test_no_validation_or_unrelated_target(self):
         for value in ("", "123456:emlis-validation", "123456:emlis-production", "5678:else"):
