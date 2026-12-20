@@ -9310,6 +9310,12 @@ def _routine_setup_text(detail):
     """Keep separately reported preparations in order without implying a motive."""
     before = detail.get('before_choice') or []
     after = detail.get('after_choice') or []
+    if separate := detail.get('separate_choice'):
+        def render(fact):
+            if fact == separate:
+                return f"{fact}のは、{detail['separate_reason']}なのですね。"
+            return f'{fact}ことも伺いました。'
+        return ''.join(map(render, before)), ''.join(map(render, after))
     lead = 'ことと、'.join(before) + 'ことを伺いました。' if before else ''
     tail = 'ことと、'.join(after) + 'ことも、' if after else ''
     return lead, tail
@@ -9344,6 +9350,8 @@ def _routine_reply(event, answers, original):
     if first:
         if first.endswith('のため'):
             text = f'{first}に、{event[0]}のですね。'
+        elif detail.get('separate_choice') and first.endswith(('たい', 'たかった')):
+            text = f'{first}ので、{event[0]}のですね。'
         elif 'から' in event[0] or first.endswith('だ'):
             text = f'{event[0]}のは、{first}からなのですね。'
         else:
@@ -9357,7 +9365,9 @@ def _routine_reply(event, answers, original):
             return text + follow
         if unknown:
             return lead + f'{event[0]}理由は、今はまだはっきりしないのですね。' + follow
-        if reason := authored_decision_reason(words):
+        # With two decisions, an unmatched answer may refer back to the
+        # other one. Receive the words without assigning a second motive.
+        if not detail.get('separate_choice') and (reason := authored_decision_reason(words)):
             if lead or tail:
                 return lead + _receive_daily_reason(event[0], reason) + follow
             return None  # The usual single-answer path still receives this reason.

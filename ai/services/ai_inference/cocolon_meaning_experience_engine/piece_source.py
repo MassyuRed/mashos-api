@@ -234,15 +234,16 @@ _HIGHLIGHT_EVENT = re.compile(
     r'[^。、，,！？!?「」『』\s]{2,100}(?:た|んだ|いだ)こと(?:だ|です|だった|でした)[。！!]')
 
 
-# A unique first-person decision with a written motive can stand alone.
-# Keep the whole paragraph, including a qualification after the choice.
+# An authored paragraph can hold several choices. Keep all motives,
+# decisions and caveats together, without picking a preferred sentence.
+_MOTIVE = r'(?P<motive>[^、，,。！？!?\s]{2,96}?た(?:かった|くなかった))'
+_DECISION = (r'(?P<choice>[^、，,。！？!?\s]{2,100}(?:[うくぐすつぬぶむる]|ない))'
+             r'ことに(?:した|しました|決めた|決めました)。')
 _MOTIVE_AND_DECISION = re.compile(
-    r'(?P<self>私|わたし|僕|ぼく|俺|おれ)?(?(self)は[、，,]?)'
-    r'(?P<motive>[^、，,。！？!?\s]{2,96}?た(?:かった|くなかった))'
+    rf'(?P<self>私|わたし|僕|ぼく|俺|おれ)?(?(self)は[、，,]?){_MOTIVE}'
     r'(?:(?:ので|から)[、，,]?|。だから[、，,]?|。そこで[、，,])'
-    r'(?(self)|(?:私|わたし|僕|ぼく|俺|おれ)は[、，,]?)'
-    r'(?P<choice>[^、，,。！？!?\s]{2,100}(?:[うくぐすつぬぶむる]|ない))'
-    r'ことに(?:した|しました|決めた|決めました)。')
+    rf'(?(self)|(?P<later_self>私|わたし|僕|ぼく|俺|おれ)は[、，,]?){_DECISION}')
+_CONTINUED_DECISION = re.compile(rf'{_MOTIVE}(?:ので|から)[、，,]?{_DECISION}')
 _OTHER_DECISION = re.compile(
     r'ことに(?:し[たま]|決め|な[っり])|決め(?:た|ました)|見送|撤回|中止|やめた|取りやめ|'
     r'キャンセル|やめました|変更|取り消|まだ迷|迷って|未定|たくなった|気が変わ|考え直|白紙|断念|結局|やっぱり|思い直|つもり|見合わ|保留')
@@ -252,8 +253,92 @@ _QUALIFIED_CONTEXT = re.compile(
     r'前言|ではなく|じゃなく|というのは|というのも|［|【|[（）()]')
 
 
-def _reasoned_decision(memo, paragraphs, action):
+# A later explanation must explicitly name the very same decision.
+# Never infer a cause from proximity, or omit the intervening event.
+_RETURN_TO_DECISION = re.compile(
+    r'(?P<self>私|わたし|僕|ぼく|俺|おれ)は[、，,]?'
+    r'(?:(?:今日|明日|毎日|朝|昼|夜|夕方|週末|来週|今週|帰り|帰宅後|仕事帰り)に[、，,]?)?'
+    r'(?P<choice>[^、，,。！？!?\s]{2,96}?(?:(?P<plan>[うくぐすつぬぶむる]|ない)|た|[いん]だ))'
+    r'(?(plan)ことに(?:した|しました))。'
+    r'(?P<event>[^。！？!?\s]{2,84}(?:た|いだ|んだ))。'
+    r'(?P=choice)(?(plan)ことにした)のは[、，,]?'
+    r'(?P<motive>[^、，,。！？!?\s]{2,96}?た(?:かった|くなかった))から(?:だ|です)。')
+
+
+_ACCOUNT_RETRACTION = re.compile(
+    r'作り話|創作|小説の中|仮定|気のせい|勘違い|思い違い|取(?:り)?(?:止め|やめ|消[しす])|'
+    r'とり(?:やめ|けし)|やめ[るよまてと]|なかったことに|(?:なし|無し)にし|取り下げ|撤回|'
+    r'話は(?:なし|無し)|という例|の発言|の台詞|のせりふ|誰かの話|たとえ話|'
+    r'誤記|誤植|正しくは|うそ|ウソ|事実(?:と|とは)違|(?:本当(?:のこと)?|事実|私)(?:では|じゃ)な|'
+    r'決(?:断|定)を覆|日を改め|中断|延期')
+
+# A correction or attribution in a different field must not be detached
+# from the excerpt. This guard does not suppress a writer's negative
+# intention or caveat kept inside the chosen paragraph.
+_ACCOUNT_OUTSIDE = re.compile(
+    r'(?:ない|ません)(?:ことにする|予定|つもり)?(?:です)?(?:[。！？!?]|$)|'
+    r'(?:の|から(?:届いた|来た)?)(?:手紙|文章|文面|メモ|体験|日記|手記|メール|メッセージ|記録)'
+    r'(?:談|の一部)?(?:です|だ|を(?:写|転記|引用|転載|そのまま)|[。！？!?]|$)|'
+    r'(?:が|の人は)(?:書い|書き|言っ|語っ|話し)|に代わって書|'
+    r'(?:文章|記録|段落|文面)は[^。！？!?]{1,18}のもの|書いたわけでは')
+
+
+def _unresolved_speaker(words):
+    from piece_v2_generation import _DIARY_OTHER_VOICE
+
+    return (_DIARY_OTHER_VOICE.search(words)
+            or re.search(r'だって|の代わりに|に代わって|同じ(?:お?店|場所|所)|'
+                         r'(?:父|母|兄|姉|弟|妹|娘|息子|夫|妻|子ども|子供|友人|同僚|先生|先輩|後輩|'
+                         r'他の人|別の人|他の客|さん)(?:も|が|は|まで|さえ|すら)', words))
+
+
+def _decision_pair_ok(decision):
     from piece_v2_expression import _DEPENDENT_START, _REFERENCE
+
+    motive, choice = decision['motive'], decision['choice']
+    if (_REFERENCE.search(motive) or _REFERENCE.search(choice)
+            or _DEPENDENT_START.match(motive) or _DEPENDENT_START.match(choice)
+            or re.search(r'と言|と話|と書|って(?:言|話|聞)|なら|ほしい|ほしかった|かもしれ|聞いた話', motive + choice)
+            or re.search(r'(?<![曜夜朝昼方週月年日回度])は|が', choice)
+            or re.search(r'が(?:行|帰|読|買|書|見|選|作|食|受|始|決)|は|ので|から[、，,]', motive)):
+        return False
+    if decision.re is _CONTINUED_DECISION and (
+            re.search(r'は|が|も[一-龥]', motive) or _unresolved_speaker(motive + choice)):
+        return False
+    if decision.re is _RETURN_TO_DECISION:
+        event = decision['event']
+        # An inflected repetition can introduce a different actor. The
+        # event must not compete with the earlier act for the reason.
+        targets = re.findall(r'[一-龥々ァ-ヴー]+(?=に|へ|を|で|まで|から|と)', choice)
+        if (_DEPENDENT_START.match(event) or _REFERENCE.search(event)
+                or _unresolved_speaker(event) or any(target in event for target in targets)
+                or _OTHER_DECISION.search(event) or _OTHER_DECISION.search(choice) or choice in event
+                or re.search(r'訂正|なかった|はず|と言|と書|と話|かもしれ|ではない|ていない|理由|からだ', event)):
+            return False
+    return True
+
+
+def _decision_account(text):
+    # Keep a sequence only when all of its decisions are independently
+    # grounded in this same paragraph. No ranking or concatenation.
+    first = _MOTIVE_AND_DECISION.match(text) or _RETURN_TO_DECISION.match(text)
+    if not first or not _decision_pair_ok(first):
+        return False
+    speaker = first['self'] or first['later_self']
+    end = first.end()
+    while _OTHER_DECISION.search(text, end):
+        later = (_MOTIVE_AND_DECISION.match(text, end) or _RETURN_TO_DECISION.match(text, end)
+                 or _CONTINUED_DECISION.match(text, end))
+        if not later or not _decision_pair_ok(later):
+            return False
+        if later.re is not _CONTINUED_DECISION and (later['self'] or later['later_self']) != speaker:
+            return False
+        end = later.end()
+    return True
+
+
+def _reasoned_decision(memo, paragraphs, action):
+    from piece_v2_expression import _DEPENDENT_START
 
     if (not isinstance(action, str) or _HIGHLIGHT_START.search(memo)
             or _QUALIFIED_CONTEXT.search(memo + '\n' + action)):
@@ -262,25 +347,35 @@ def _reasoned_decision(memo, paragraphs, action):
             or re.search(r'訂正|実際には|実際は|本当は|やっぱり|と書い|と話し|の話|夢の|仮の|事実では|なかった|ていない|ていません', action)):
         return None
     chosen = None
+    accounts = []
     for paragraph in paragraphs:
         text = paragraph.group().strip()
-        decision = _MOTIVE_AND_DECISION.match(text)
-        if not decision:
-            if (_OTHER_DECISION.search(text) or _DEPENDENT_START.match(text)
-                    or re.search(r'なかった|わけでは|ないことに|行けず|取りやめ|ていない|ていません', text)):
+        if _decision_account(text):
+            if not _OTHER_DECISION.search(text):
+                # A recalled action is subordinate to an existing decision.
+                # It cannot change the source of an already eligible draft.
+                accounts.append(paragraph)
+                continue
+            if chosen is not None:
                 return None
-            continue
-        if chosen is not None:
+            chosen = paragraph
+        elif (_OTHER_DECISION.search(text) or _DEPENDENT_START.match(text)
+                or re.search(r'なかった|わけでは|ないことに|行けず|取りやめ|ていない|ていません', text)):
             return None
-        motive, choice = decision['motive'], decision['choice']
-        if (_REFERENCE.search(motive) or _REFERENCE.search(choice)
-                or _DEPENDENT_START.match(motive) or _DEPENDENT_START.match(choice)
-                or re.search(r'と言|と話|と書|って(?:言|話|聞)|なら|ほしい|ほしかった|かもしれ|聞いた話', motive + choice)
-                or re.search(r'(?<![曜夜朝昼方週月年日回度])は|が', choice)
-                or re.search(r'が(?:行|帰|読|買|書|見|選|作|食|受|始|決)|は|ので|から[、，,]', motive)
-                or _OTHER_DECISION.search(text[decision.end():])):
+    if chosen is None:
+        if len(accounts) != 1:
             return None
-        chosen = paragraph
+        chosen = accounts[0]
+    # Only the newly supported sequences must pass the additional
+    # cross-paragraph check. Keep a previous single-choice draft stable.
+    text = chosen.group().strip()
+    prior = _MOTIVE_AND_DECISION.match(text)
+    if not prior or _OTHER_DECISION.search(text, prior.end()):
+        if _ACCOUNT_RETRACTION.search(memo) or _ACCOUNT_RETRACTION.search(action):
+            return None
+        if (_ACCOUNT_OUTSIDE.search(action.strip()) or any(
+                _ACCOUNT_OUTSIDE.search(p.group().strip()) for p in paragraphs if p is not chosen)):
+            return None
     return chosen
 
 

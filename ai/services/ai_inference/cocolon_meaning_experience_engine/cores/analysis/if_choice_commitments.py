@@ -619,6 +619,46 @@ def _accepts_for(peer):
         r'断られても(?:何度も|繰り返し|しつこく)誘います[。！]')
 
 
+# These restrictions concern the person's own name and the medium they
+# actually specified. A private recording need not entail publishing it.
+_OWN_NAME = re.compile(
+    r'(?:(?:私|僕|自分)の)?(?:本名|実名)(?:は|を|だけは)'
+    r'(?:(?:出さ|明かさ|使わ|書か|公表し)ない(?:です)?|'
+    r'(?:出し|明かし|使い|書き|公表し)(?:ません|たくない(?:です)?|たくありません))')
+_ANNOUNCES_NAME = re.compile(
+    r'(?<!他人の)(?<!相手の)(?:本名|実名)(?:(?:は|を|も)(?:(?:受付|主催者|司会者|会場|みんな|全員)(?:に|で))?'
+    r'(?:出す|使う|明かす|伝える|公表する|書く|名乗る|載せる|'
+    r'(?:出し|使い|明かし|伝え|公表し|書き|名乗り|載せ)(?:ます|(?=、))|(?:伝え|明かし|出し|書い|使っ)て(?:から)?)|'
+    r'で(?:申し込む|名乗る|(?:参加|登録|出演|応募|自己紹介)する|'
+    r'(?:申し込み|名乗り|参加し|登録し|出演し|応募し|自己紹介し)(?:ます|(?=、))))'
+    r'(?=。|、|$|自分|ことにし)')
+_MEDIA = r'(?:音声|動画|映像|録音|録画)'
+_ONLINE = r'(?:ネット(?:上)?|インターネット(?:上)?|SNS|ＳＮＳ|動画サイト|配信サイト|YouTube|Instagram)'
+_WITHHELD_MEDIA = re.compile(
+    rf'(?:(?:朗読|発表|演奏|自分)の)?(?P<media>{_MEDIA}(?:[やと・]{_MEDIA})*)(?:は|を)'
+    rf'(?:{_ONLINE}(?:に|で))?(?:公開|投稿|配信|アップロード)(?:しない(?:です)?|しません|したくない(?:です)?)')
+
+
+def publishing_limits(limits):
+    """Bind the prohibition before inspecting headings and original AI steps."""
+    for limit in limits:
+        for part in _clauses(limit):
+            if _OWN_NAME.fullmatch(part):
+                yield _ANNOUNCES_NAME, '本名を出さずに、どんな方法で進めたいですか？'
+            if match := _WITHHELD_MEDIA.fullmatch(part):
+                media = set(re.split('[やと・]', match['media']))
+                if media.intersection(('音声', '録音')):
+                    media.update(('音声', '録音', '音源'))
+                if media.intersection(('動画', '録画', '映像')):
+                    media.update(('動画', '録画', '映像'))
+                covered = '(?:' + '|'.join(sorted(media)) + ')'
+                yield re.compile(
+                    rf'{covered}(?:データ|ファイル)?(?:を|も|は)(?:{_ONLINE}(?:に|で))?'
+                    r'(?:一般公開|公開|投稿|配信|アップロード)(?:する|します|し(?=、)|して)'
+                    r'(?=。|、|$|自分|ことにし|から|おきます)'
+                ), f'{match["media"]}を公開せずに、どんな方法を試してみたいですか？'
+
+
 def _clauses(limit):
     # A short list may share one field. Avoid mistaking a comma after a
     # qualifier (e.g. "去年は、") for the start of an unconditional limit.
@@ -628,7 +668,8 @@ def _clauses(limit):
             part = sentence[start:comma.start()].strip()
             normalized = unicodedata.normalize('NFKC', part)
             if any(check.fullmatch(normalized) for check in (
-                    _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST, _LET_FINISH)):
+                    _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST, _LET_FINISH,
+                    _OWN_NAME, _WITHHELD_MEDIA)):
                 yield part
                 start = comma.end()
         rest = sentence[start:].strip()

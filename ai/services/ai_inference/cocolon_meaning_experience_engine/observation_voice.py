@@ -700,6 +700,85 @@ def recover_missed_outing(current, opening, trailing):
     return receive_visit(current, opening, ())
 
 
+# Having lunch, deciding to have lunch and declining an invitation to
+# dinner describe distinct events. Do not transfer a reason or a reaction
+# across them, even if both invitations came from the same person.
+_MEAL = r'(?:朝食|昼食|夕食|朝ご飯|昼ご飯|晩ご飯|夕飯)'
+_MEAL_POSITIVE = (
+    rf'(?:(?P<topic>{_MEAL})は[、，,]?)?(?P<person>[^。、，,「」『』\s]{{1,8}}?)と'
+    rf'(?(topic)(?:一緒に)?|(?:一緒に)?(?P<meal>{_MEAL})を(?:一緒に)?)'
+    r'(?P<activity>食べられ|食べることにし|食べると決め)て[、，,]?'
+    rf'(?P<joy>{_VISIT_DEGREE})?(?:嬉し|うれし)かった(?:です)?')
+_MEAL_DECLINED = (
+    rf'(?:(?P<sender>[^。、，,「」『』\s]{{1,8}}?)からの)?(?P<declined>{_MEAL})のお?誘い[はを]断って[、，,]?'
+    rf'(?P<sad>{_VISIT_DEGREE})?(?P<loss>残念(?:だった|でした)|(?:悲し|寂し)かった(?:です)?)')
+_TWO_MEALS = tuple(re.compile(r'(?P<day>今日|昨日|一昨日)(?:は)?[、，,]?' + first + _VISIT_CONTRAST + second + r'(?=。|$)')
+                   for first, second in ((_MEAL_POSITIVE, _MEAL_DECLINED), (_MEAL_DECLINED, _MEAL_POSITIVE)))
+_ERRAND = re.compile(r'(?:帰りに|帰り道に)?(?:本屋|書店|図書館|スーパー|コンビニ|郵便局)に(?:寄った|寄りました)')
+_DECLINE_REASON = re.compile(
+    rf'(?P<meal>{_MEAL})(?:のお?誘い)?を断ったのは[、，,]?'
+    r'(?P<reason>(?:明日|翌日)の朝が早い|(?:朝|昼|夜|午前中|午後|夕方|お昼|その時間)に'
+    r'(?:会議|仕事|用事|授業|予定|先約)が(?:ある|あった|入っている|入っていた))から(?:です|だ)?')
+
+
+def _two_meals(current, text, records, pair, names, levels, comparison):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    meal = pair['topic'] or pair['meal']
+    declined, sender = pair['declined'], pair['sender']
+    if (pair['person'] not in names or (sender and sender not in names)
+            or meal[0] == declined[0] or {meal[0], declined[0]} == {'夕', '晩'}
+            or not (_top_level_text(text) or '').strip()):
+        return None
+    # Both fields may contain the author's explanation. An intervening
+    # errand cannot supply a motive, change the time or decide the meal.
+    tail = pair.string[pair.end():].removeprefix('。').strip()
+    because, errand = '', False
+    for field in (tail, (current.get('memo_action') or '').strip()):
+        if not field:
+            continue
+        for sentence in field.removesuffix('。').split('。'):
+            if not errand and _ERRAND.fullmatch(sentence.strip()):
+                errand = True
+                continue
+            reason = _DECLINE_REASON.fullmatch(sentence.strip())
+            if because or not reason or reason['meal'] != declined:
+                return None
+            because = reason['reason'] + 'ので、'
+
+    # A companion at the other meal is not automatically the sender.
+    earlier, opening = None, ''
+    invitation = (names[sender] + 'からの' if sender else '') + declined + 'のお誘い'
+    if sender and records:
+        expected = re.compile(
+            r'(?P<day>今日|明日|明後日)(?:は|に)?[、，,]?' + re.escape(sender) + r'と(?:一緒に)?'
+            + re.escape(declined) + r'を(?:一緒に)?食べる(?:の|こと)が'
+            + rf'(?P<degree>{_VISIT_DEGREE})?楽しみ(?:だ|です)?。?')
+        earlier = _earlier_anticipation(current, records, expected, '喜び', visit_day=pair['day'])
+        if earlier:
+            opening = f'前の記録では、{names[sender]}との{declined}を{earlier[1]}楽しみにしていらっしゃいましたね。'
+            invitation = declined + 'のお誘い'
+
+    degrees = {'strong': 'とても', 'medium': '', 'weak': '少し'}
+    joy = pair['joy'] or degrees[levels['喜び']]
+    sad = pair['sad'] or degrees[levels['悲しみ']]
+    feeling = pair['loss'].removesuffix('です').replace('でした', 'だった')
+    refusal = f'{because}{invitation}を断って{sad}{feeling}'
+    company = names[pair['person']]
+    day = pair['day']
+    joy_first = not earlier and pair.start('activity') < pair.start('loss')
+    together = f'{company}と{meal}を' if joy_first else f'{meal}は{company}と'
+    welcome = f'{together}一緒に{pair["activity"]}て、{joy}うれしかった'
+    if sad in ('とても', 'すごく', 'かなり') or joy in ('少し', 'ちょっと'):
+        first, second = (welcome, refusal) if joy_first else (refusal, welcome)
+        received = opening + f'{day}は{first}のですね。{second}というお気持ちも、Emlisに伝わりました。'
+    else:
+        welcome += 'と伺い、Emlisも喜んでいます。'
+        refusal += 'のですね。'
+        received = opening + day + 'は' + (welcome + refusal if joy_first else refusal + welcome)
+    return _visit_reply(pair, text, received, earlier, levels, comparison)
+
+
 def _missed_outing(current, text, records, outing, names, levels, comparison):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -813,6 +892,10 @@ def receive_visit(current, text, records, *, comparison=None):
         return None
     memo = (current.get('memo') or '').strip()
     levels = _paired_strengths(current, '悲しみ')
+    if levels and '誘い' in memo and '断って' in memo:
+        for pattern in _TWO_MEALS:
+            if pair := pattern.match(memo):
+                return _two_meals(current, text, records, pair, _RECIPIENT, levels, comparison)
     outing = _MISSED_OUTING.fullmatch(memo) or _CONTACT_BEFORE_OUTING.fullmatch(memo)
     if levels and outing:
         return _missed_outing(current, text, records, outing, _RECIPIENT, levels, comparison)

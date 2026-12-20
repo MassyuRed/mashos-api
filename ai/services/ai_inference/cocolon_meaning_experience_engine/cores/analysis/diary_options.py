@@ -2,7 +2,8 @@
 import re
 
 from ...natural_reply_cognition import source_context_allows_finite_hints
-from .activity_options import _ISSUE, _read, adjacent_option, method_candidate, option_candidate
+from .activity_options import (_ISSUE, _read, adjacent_option, method_candidate, option_candidate,
+                               restated_candidate, restated_option, restated_predicate)
 from .ordinary_choice_evidence import _OTHER_ACTOR, _START_OF_SCENE, _STOPS, WrittenChoice
 
 
@@ -32,11 +33,14 @@ def _qualifies(option, other):
     return '相談' in other if option.scene else option.topic in other
 
 
-def _surroundings(originals, number, quote):
+def _surroundings(originals, number, *quotes):
     # The evidence menu omits repeated sentences. A repeated aside must
     # neither veto a unique choice nor hide a correction outside that choice.
     for key, original in originals.items():
-        parts = original.split(quote) if key == number else (original,)
+        parts = (original,)
+        if key == number:
+            for quote in quotes:
+                parts = [fragment for part in parts for fragment in part.split(quote)]
         for part in parts:
             for sentence in re.split(r'(?<=[。！？!?\r\n])', part):
                 if sentence.strip():
@@ -80,20 +84,21 @@ def duplicate_wish_pair(node, unit, field):
     return False
 
 
-def _adjacent_choices(record, originals, number, original, spans, events, thoughts):
-    def covered(sentence, passages):
-        # A shorter citation can also occur inside a different sentence.
-        # Check its position in the original before associating it here.
-        text = sentence.strip(_STOPS)
-        begin = original.index(sentence) + sentence.index(text)
-        for n, quote in passages:
-            if n != number or text not in quote or original.count(quote) != 1:
-                continue
-            offset = original.index(quote)
-            if offset <= begin and begin + len(text) <= offset + len(quote):
-                return True
-        return False
+def _covers(original, number, sentence, passages):
+    # A shorter citation can also occur inside a different sentence.
+    # Check its position in the original before associating it here.
+    text = sentence.strip(_STOPS)
+    begin = original.index(sentence) + sentence.index(text)
+    for n, quote in passages:
+        if n != number or text not in quote or original.count(quote) != 1:
+            continue
+        offset = original.index(quote)
+        if offset <= begin and begin + len(text) <= offset + len(quote):
+            return True
+    return False
 
+
+def _adjacent_choices(record, originals, number, original, spans, events, thoughts):
     for i, (first, second) in enumerate(zip(spans, spans[1:])):
         # The menu can skip a duplicated or oversized sentence. Never
         # bridge that gap or pair text from separate source fields.
@@ -115,7 +120,7 @@ def _adjacent_choices(record, originals, number, original, spans, events, though
         # A desire may explain a decision, but only recorded evidence
         # of the completed act can establish that it actually happened.
         reasons = thoughts if _desire(option.reason) else events
-        if not covered(action, events) or not covered(reason, reasons):
+        if not _covers(original, number, action, events) or not _covers(original, number, reason, reasons):
             continue
         if any(_qualifies(option, other) or _ADJACENT_LINK.search(other)
                for other in _surroundings(originals, number, quote)):
@@ -125,7 +130,87 @@ def _adjacent_choices(record, originals, number, original, spans, events, though
                             'activity_options', paired_topic=option.topic)
 
 
-def diary_choices(record, fields, memo_events, *, adjacent=False, thoughts=()):
+_RESTATED_EXCLUSION = re.compile(
+    r'取りやめ|中止|キャンセル|(?:し|やっ)て(?:い?な|い?ませ)|しなかっ|やらなかっ|やめ(?:た|ました)|'
+    r'例え話|作り話|仮の話|フィクション|創作(?:だ|で)|まちがい|ウソ|誤記|引用|試しに書い|'
+    r'事実と(?:は)?(?:違|ちが|異な)|(?:そう|そうしようと)(?:思った|考えた)だけ|のはやめま(?:す|した)|'
+    r'本人では|私では|私じゃ|自分じゃ|他の人|別の人|人から聞|(?:[叔伯][父母]|祖父母?|祖母|甥|姪)[はがも]|'
+    r'[〈〉《》［］｛｝‘’\[\]{}`]')
+_TRIP_CHANGE = re.compile(r'帰っ|帰りま|行っ|行きま|向かっ|向かいま|行けな|向かえな|帰れな|乗っ|乗りま|歩い|歩きま')
+
+
+def _explicit_repetition(original, action, reason, predicate, origins):
+    # Both complete sentences must be independently locatable in the same
+    # original, including the recipient, route or subject.
+    if (original.count(action) != 1 or original.count(reason) != 1
+            or not reason.startswith((action[:-1] + 'のは', action[:-1] + '理由は'))):
+        return False
+    start, end = original.index(action), original.index(reason)
+    confirmed = False
+    before = after = whole_reason = False
+    for mode, quote in origins:
+        if mode is None or original.count(quote) != 1:
+            return False
+        left = original.index(quote)
+        right = left + len(quote)
+        if mode == 'RECORDED':
+            before |= right == start and quote.endswith('。')
+            after |= left == start + len(action) and left < end and '。' in quote
+            whole_reason |= left <= end and end + len(reason) <= right
+        if left < start + len(action) - 1 and start < right:
+            if mode != 'RECORDED':
+                return False
+            confirmed |= left <= start and start + len(action) - 1 <= right
+        if left < end + len(reason.rstrip('。')) and end < right:
+            # No partial predicate, plan, guess or competing reading of
+            # these words may be replaced by an automatic interpretation.
+            if (mode != 'RECORDED' or not (left <= end and right >= end + len(reason.rstrip('。'))
+                    or quote.strip(_STOPS) == reason.removesuffix('。').removesuffix(predicate).rstrip(_STOPS))):
+                return False
+    # If PLAN skipped the act, recover only one complete sentence bounded
+    # on both sides by recorded first-person passages. The explanation
+    # must itself be quoted in full. A reason alone never establishes an act.
+    return confirmed or (before and after and whole_reason)
+
+
+def _restated_choices(record, originals, number, original, spans, events, thoughts, origins):
+    if any(_RESTATED_EXCLUSION.search(text) for text in originals.values()):
+        return
+    explanations = [s for s in spans if restated_predicate(s)]
+    if len(explanations) != 1:
+        return
+    reason, = explanations
+    predicate = restated_predicate(reason)
+    prior = spans[:spans.index(reason)]
+    for first in prior:
+        if not first.endswith('。') or len(first) + len(reason) > 120:
+            continue
+        option = restated_option(first, reason)
+        # A complete action can occur again as the opening clause of its
+        # own explanation. Its original full stop separates the two roots.
+        if not option:
+            continue
+        recorded = (number, first.strip(_STOPS)) in events or _covers(original, number, first, events)
+        reasons = thoughts if _desire(option.reason) else events
+        # PLAN may cite the complete causal predicate after the comma.
+        # Its target still has to match in the same original sentence.
+        explained = _covers(original, number, reason, reasons) or (
+            original.count(predicate) == 1 and _covers(original, number, predicate, reasons))
+        if not (recorded and explained) and not _explicit_repetition(original, first, reason, predicate, origins):
+            continue
+        # Inspect everything outside the two exact citations, including
+        # repeated sentences omitted from the model's menu and the action field.
+        if any(_qualifies(option, sentence) or option.reason + 'のは' in sentence or _ADJACENT_LINK.search(sentence)
+               or (option.title and not option.title.endswith('連絡方法') and _TRIP_CHANGE.search(sentence))
+               or (not option.title and (option_candidate(sentence) or option.alternative + 'で' in sentence))
+               for sentence in _surroundings(originals, number, first, reason)):
+            continue
+        roots = (dict(field=number, quote=first), dict(field=number, quote=reason))
+        yield WrittenChoice(record, roots, option.context, option.action, (option.plain, option.polite),
+                            'activity_options', paired_topic=option.topic)
+
+
+def diary_choices(record, fields, memo_events, *, adjacent=False, thoughts=(), restated=False, origins=None):
     from .semantic_admission import _semantic_qualification_spans
 
     if any(not field.get('fragment_is_complete_field', True) or field['text'].strip() != original.strip()
@@ -134,6 +219,9 @@ def diary_choices(record, fields, memo_events, *, adjacent=False, thoughts=()):
     originals = {field['field']: original for field, original in fields.values()}
     for number, original in originals.items():
         spans = _semantic_qualification_spans(original)
+        if restated and restated_candidate(original):
+            yield from _restated_choices(record, originals, number, original, spans, memo_events, thoughts,
+                                         (origins or {}).get(number, ()))
         if adjacent and adjacent_candidate(original):
             yield from _adjacent_choices(record, originals, number, original, spans, memo_events, thoughts)
         for i, sentence in enumerate(spans):
