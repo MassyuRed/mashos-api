@@ -904,6 +904,19 @@ _TWO_CONTACTS = re.compile(
     rf"(?P<actual>{_RECIPIENT}に[はも]?(?P<second>{_CONTACT_ACT}))")
 _NAMED_CONTACT = re.compile(rf"(?P<actual>(?P<person>{_RECIPIENT})に[はも]?(?P<second>{_CONTACT_ACT}))")
 _CONTACT_CHANNEL = re.compile(rf"電話|{_MESSAGE}")
+_CONTACT_WHEN = (
+    r"(?:早朝|今朝|昨夜|今夜|朝|昼休み|昼過ぎ|昼|夕方|夜|"
+    r"(?:午前|午後)?(?:[0-9０-９]{1,2}|[一二三四五六七八九十]{1,3})時(?:半|ごろ|頃)?|午前中?|午後|"
+    r"最初|もう一度|再度|[一二三四五六七八九十1-9１-９](?:回|度)目)")
+_WHEN_LINK = r"(?:に[はも]?|は|も)?[、，, ]*"
+_TIMED_CONTACT = re.compile(
+    rf"(?P<when>{_CONTACT_WHEN})(?P<particle>に[はも]?|は|も)?[、，, ]*{_NAMED_CONTACT.pattern}")
+_TIMED_CONTACT_PAIR = re.compile(
+    rf"(?P<earlier>{_CONTACT_WHEN}){_WHEN_LINK}{_RECIPIENT}には?"
+    rf"(?:電話(?:を?し|をかけ)|{_MESSAGE}を送り|手紙を(?:出し|書き)|{_CONTACT_ACT})[、，,] *"
+    rf"(?P<later>{_TIMED_CONTACT.pattern})")
+_TIMED_CONTACT_OTHER = re.compile(
+    rf"{_CONTACT_WHEN}{_WHEN_LINK}(?:{_RECIPIENT}|彼女?|相手)[がはも][、，, ]*{_NAMED_CONTACT.pattern}")
 
 
 def _contact_comparison(anchor, ask):
@@ -940,6 +953,15 @@ def _contact_switch_question(switch):
     if recipient.endswith("には"):
         actual = recipient[:-1] + switch["second"]
     return f"{_contact_past(actual)}のは、どんな理由からですか？"
+
+
+def _timed_contact_key(contact):
+    return contact["when"], contact["person"], _contact_past(contact["second"])
+
+
+def _timed_contact_question(contact):
+    lead = contact["when"] + ("も" if "も" in (contact["particle"] or "") else "、")
+    return lead + _contact_switch_question(contact)
 
 
 def _contact_question(contacts):
@@ -1329,7 +1351,10 @@ def _recorded_choice_question(anchor):
         return _contact_question(contacts) if source_context_allows_finite_hints(anchor.quote) else None
     if switch := _CONTACT_SWITCH.fullmatch(anchor.quote) or _TWO_CONTACTS.fullmatch(anchor.quote):
         return _contact_switch_question(switch)
-    contact = _NAMED_CONTACT.fullmatch(_AUTHORED_REASON_SUBJECT.sub("", anchor.quote, count=1))
+    selected = _AUTHORED_REASON_SUBJECT.sub("", anchor.quote, count=1)
+    if timed := _TIMED_CONTACT.fullmatch(selected) or _TIMED_CONTACT_PAIR.fullmatch(selected):
+        return _timed_contact_question(timed)
+    contact = _NAMED_CONTACT.fullmatch(selected)
     if contact and contact["second"].startswith(("LINE", "手紙")):
         return _contact_switch_question(contact)
     if event := _RECORD_EVENT_END.search(anchor.quote):
@@ -1413,7 +1438,11 @@ def _named_contact_reason(anchor, sibling=None):
         return False
     pair = _TWO_CONTACTS.fullmatch(anchor.quote)
     selected = pair["actual"] if pair else _AUTHORED_REASON_SUBJECT.sub("", anchor.quote, count=1)
-    contact = _NAMED_CONTACT.fullmatch(selected)
+    # A second call to the same person needs its own stated occasion.
+    # An unmarked reason cannot be assigned to the morning or evening.
+    timed = _TIMED_CONTACT.fullmatch(selected) or _TIMED_CONTACT_PAIR.fullmatch(selected)
+    pattern = _TIMED_CONTACT if timed else _NAMED_CONTACT
+    contact = timed or _NAMED_CONTACT.fullmatch(selected)
     if not contact:
         return False
     fields = [anchor.source.text]
@@ -1421,11 +1450,16 @@ def _named_contact_reason(anchor, sibling=None):
         fields.append(sibling.text)
     if not source_context_allows_finite_hints(*fields):
         return False
-    person, action = contact["person"], _contact_past(contact["second"])
+
+    def same_event(named):
+        if timed:
+            return _timed_contact_key(named) == _timed_contact_key(contact)
+        return (named["person"] == contact["person"]
+                and _contact_past(named["second"]) == _contact_past(contact["second"]))
+
     # One action and one explanation. Do not pick among repeated events
     # for the same recipient or accept a correction as another reason.
-    if sum(m["person"] == person and _contact_past(m["second"]) == action
-           for text in fields for m in _NAMED_CONTACT.finditer(text)) != 2:
+    if sum(same_event(m) for text in fields for m in pattern.finditer(text)) != 2:
         return False
     found = False
     for text in fields:
@@ -1433,8 +1467,8 @@ def _named_contact_reason(anchor, sibling=None):
             sentence = _AUTHORED_REASON_SUBJECT.sub("", sentence.strip(), count=1)
             if _LATER_REASON_QUALIFICATION.search(sentence):
                 return False
-            named = _NAMED_CONTACT.match(sentence)
-            if named and named["person"] == person and _contact_past(named["second"]) == action:
+            named = pattern.match(sentence)
+            if named and same_event(named):
                 if reason := _NAMED_CAUSE.fullmatch(sentence[named.end():]):
                     found = _unqualified_reason(reason)
     return found
@@ -1635,8 +1669,11 @@ def _foreign_reason_anchor(anchor):
     # A final choice may only be reported or denied. The planner's
     # selection can omit both the initial plan and this qualification.
     prefix = re.split(r"[。！？!?\n\r]", anchor.source.text[:anchor.start])[-1].lstrip()
-    if switch := (_CONTACT_SWITCH.match(prefix + anchor.quote + rest)
-                  or _TWO_CONTACTS.match(prefix + anchor.quote + rest)):
+    sentence = prefix + anchor.quote + rest
+    if _TIMED_CONTACT_OTHER.match(sentence):
+        return True
+    if switch := (_CONTACT_SWITCH.match(sentence) or _TWO_CONTACTS.match(sentence)
+                  or _TIMED_CONTACT_PAIR.match(sentence) or _TIMED_CONTACT.match(sentence)):
         if re.match(r"わけ|訳|の(?:では|じゃ)|と(?!き|ころ)|って|かも|らしい|そう", switch.string[switch.end():]):
             return True
     if _personal_impression(anchor.quote) or _REPLY_AFTER_OTHER.fullmatch(anchor.quote):
@@ -1752,6 +1789,31 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
             # The scene or person can be just before a clipped non-action.
             # Restore only a complete sentence whose predicate the quote touches.
             prefix = re.split(r"[。！？!?\n\r]", selected.text[:anchor.start])[-1].lstrip()
+            if pair := _TIMED_CONTACT_PAIR.fullmatch(prefix + quote + tail):
+                # A citation of just the first act must never be redirected
+                # to the last. The planner must single out one occasion.
+                if (tail or pair["earlier"] == pair["when"]
+                        or not (quote == pair["later"] or (not prefix and pair["when"] in ask
+                                                           and pair["earlier"] not in ask))):
+                    return "quote_unbound"
+                anchor = _bind_anchor(selected, pair.group())
+                if anchor is None:
+                    return "quote_unbound"
+                quote, prefix = anchor.quote, ""
+            if contact := _TIMED_CONTACT.fullmatch(prefix + quote + tail):
+                # Particles or a polite ending alone cannot distinguish two
+                # contacts at the same time with the same person and method.
+                key = _timed_contact_key(contact)
+                if tail or sum(_timed_contact_key(m) == key for row in _RECORD_SENTENCE.findall(selected.text)
+                               if (m := _TIMED_CONTACT.fullmatch(row.strip()))) != 1:
+                    return "quote_unbound"
+                if prefix:
+                    anchor = _bind_anchor(selected, contact.group())
+                    if anchor is None:
+                        return "quote_unbound"
+                    quote, prefix = anchor.quote, ""
+            elif _TIMED_CONTACT.fullmatch(quote) and (tail or prefix):
+                return "quote_unbound"
             # A clipped 参加した can be the start of 参加したくなった.
             # Keep the speaker, any negation and the evaluation together.
             if prefix or tail:
@@ -1909,6 +1971,45 @@ def _indistinguishable_standalone_correction(plan, sources):
         and values[0].source_id != selected.source_id and values[0].text == selected.text
         for other_record, values in records.items()
     )
+
+
+def _other_contact_plan(plan, sources, prepared):
+    # If the selector quoted the start of an explanation instead of
+    # the still unexplained contact, require a unique, explicit contrast.
+    # Do not infer a reason, change recipients or revisit a prior question.
+    if (plan.condition or len(sources) != 1 or not plan.quote.endswith(("のは", "理由は"))
+            or any(prepared.get(k) for k in ("previous_questions", "open_emlis_questions",
+                                             "answered_emlis_questions", "skipped_emlis_questions"))):
+        return None
+    source = plan.anchor.source
+    if not source_context_allows_finite_hints(source.text):
+        return None
+    contacts = {}
+    explained = None
+    for part in _RECORD_SENTENCE.finditer(source.text):
+        match = _TIMED_CONTACT.match(part[0])
+        if not match:
+            return None
+        if match.end() == len(part[0]):
+            if match["when"] in contacts:
+                return None
+            contacts[match["when"]] = match
+        else:
+            reason = _NAMED_CAUSE.fullmatch(part[0][match.end():])
+            if not reason or not _unqualified_reason(reason) or part.start() != plan.anchor.start:
+                return None
+            explained = match
+    if len(contacts) != 2 or not explained or explained["when"] not in contacts:
+        return None
+    if any(m["person"] != explained["person"] or _contact_past(m["second"]) != _contact_past(explained["second"])
+           for m in contacts.values()):
+        return None
+    contacts.pop(explained["when"])
+    other, = contacts.values()
+    anchor = _bind_anchor(source, other[0])
+    if anchor and not _foreign_reason_anchor(anchor) and not _stated_reason(anchor):
+        return _Plan("REASON", plan.source, anchor.quote, "", "引用した内容の理由", anchor)
+    return None
 
 
 def _record_alternative(plan):
@@ -2161,7 +2262,8 @@ def _accept_surface(raw, *, plan, theme):
         if state_question:
             # The same two actions may be echoed with a plain attributive
             # ending (送りました → 送ったのは). Keep the original citation.
-            if _TWO_CONTACTS.fullmatch(plan.quote):
+            if (_TWO_CONTACTS.fullmatch(plan.quote) or _TIMED_CONTACT.fullmatch(plan.quote)
+                    or _TIMED_CONTACT_PAIR.fullmatch(plan.quote)):
                 body = body.removeprefix(_contact_past(plan.quote) + "のは、")
             if _practice_or_difficulty(plan.quote):
                 echo = re.sub(r"にしています\Z", "にしている", plan.quote)
@@ -2235,6 +2337,11 @@ def _accept_surface(raw, *, plan, theme):
     question = f"「{plan.quote}{_CITATION_JOIN}{body}" if plan.anchor else body
     if plan.anchor and not _display_citation_matches(question, plan.anchor):
         return None
+    # The checked reason clause already names the occasion, recipient
+    # and action. Keep the exact citation in the receipt and reader input.
+    if (plan.is_record_reason and not plan.condition
+            and (_TIMED_CONTACT.fullmatch(plan.quote) or _TIMED_CONTACT_PAIR.fullmatch(plan.quote))):
+        return body if body == _recorded_choice_question(plan.anchor) else None
     return question if len(question) <= 280 else None
 
 
@@ -2612,7 +2719,7 @@ def _candidate(question, *, plan, lane, material, question_key=None):
             # The same generic question can refer to different occurrences.
             # Compare its literal wording only within the anchored record.
             source_id = anchor.source.source_id
-            body = _normal(question.partition(_CITATION_JOIN)[2])
+            body = _normal(question.partition(_CITATION_JOIN)[2] or question)
             for row in material["records"]:
                 answers = row.get("emlis_answered_questions", [])
                 if (row["id"] != source_id
@@ -2871,7 +2978,7 @@ def _without_repeated_introduction(body, scene, repeated_introductions):
 def _record_question_rewrite_reason(question, plan):
     if question is None or plan.anchor is None:
         return None
-    body = question.partition(_CITATION_JOIN)[2]
+    body = question.partition(_CITATION_JOIN)[2] or question
     if _requests_separate_answers(body):
         return "答えることが複数あります。askに沿って、確かめる点を一つに絞ってください。"
     if _UNBOUND_QUESTION.fullmatch(_normal(body)):
@@ -2892,6 +2999,12 @@ async def generate_question(prepared, sources, *, material, generate):
     if has_correction:
         source_guidance += _EMLIS_CORRECTION_GUIDANCE
     plan_guidance = _EMLIS_CORRECTION_PLAN_GUIDANCE if has_correction else ""
+    if any(row.field in {"thought", "action"} and len(_TIMED_CONTACT.findall(row.text)) >= 2
+           for row in sources.values()):
+        plan_guidance += ("\n同じ相手への連絡が複数あるときは、時点や何回目かで区別します。"
+                          "理由をまだ書いていない連絡だけを選び、いつ、誰に、どう連絡したかを一続きに引用します。"
+                          "時点はquoteに含め、conditionは空文字、focusはREASON、askは「引用した内容の理由」です。"
+                          "どの連絡か区別できない場合や理由が分かっている場合は聞き直しません。")
     if any(row.field in {"thought", "action"} and _SUPPORT_IMPRESSION.search(row.text)
            for row in sources.values()):
         plan_guidance += ("\n相手が助言を望んでいるかどうかについて、本人がどう受け取ったかと相手の実際の希望を分けます。"
@@ -2965,6 +3078,8 @@ async def generate_question(prepared, sources, *, material, generate):
     known_reason = plan.focus == "REASON" and (
         _stated_reason(plan.anchor) or _reason_in_matching_record_field(plan.anchor, sources)
     )
+    if known_reason and plan.is_record_reason and (other := _other_contact_plan(plan, sources, prepared)):
+        plan, known_reason = other, False
     alternative = None
     if known_reason or (plan.focus == "REASON" and _foreign_reason_anchor(plan.anchor)):
         alternative = _record_alternative(plan) if plan.is_record_reason else None
@@ -3047,6 +3162,13 @@ async def generate_question(prepared, sources, *, material, generate):
         citation, _, body = question.partition(_CITATION_JOIN)
         reading = {"citation": citation[1:], "body": body, "material": prepared}
     if (plan.is_record_reason and not plan.condition
+            and (_TIMED_CONTACT.fullmatch(plan.quote) or _TIMED_CONTACT_PAIR.fullmatch(plan.quote))
+            and question == _recorded_choice_question(plan.anchor)):
+        reading = {"cited_source": plan.source, "citation": plan.quote, "body": question, **reading}
+        source_guidance += ("\n時点、相手、連絡の方法が本人の記録と一致するかを照合してください。"
+                            "同じ相手でも別の時点に連絡した理由を、そのまま今回の理由にしません。"
+                            "どの連絡か区別できない場合、他人の行動の場合、すでにその理由が分かる場合はrejectです。")
+    elif (plan.is_record_reason and not plan.condition
             and question.endswith(("どんな理由で迷っていますか？", "そのとき、どんな理由で迷いましたか？",
                                    _OPTIONS_NOW, _OPTIONS_THEN))
             and _display_citation_matches(question, plan.anchor)):

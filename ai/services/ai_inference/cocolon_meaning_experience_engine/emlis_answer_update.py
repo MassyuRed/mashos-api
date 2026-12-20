@@ -255,6 +255,13 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
         kind = 'reaction'
         frame = replace(frame, actor='current_user', predicate_kind='feeling', modality='feeling',
                         polarity='neutral', attribute_codes=('thread_subject:role_image',))
+    elif decision_detail == 'consultation_reference':
+        # The answer is the writer's account. Its embedded wish is not
+        # evidence that either participant actually felt or said this.
+        kind = 'conclusion'
+        frame = replace(frame, actor='current_user', predicate_kind='conclusion',
+                        modality='uncertain', polarity='neutral',
+                        attribute_codes=('thread_subject:decision_detail',))
     elif decision_detail:
         kind = 'conclusion'
         frame = replace(frame, actor='current_user', predicate_kind='conclusion',
@@ -319,7 +326,8 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
                 and previous.groupdict() == revised.groupdict()):
             return None
     if (not bounded or (not circumstance_event and not witnessed_concern_role and kind in {"event", "other_explicit"})
-            or (_FOREIGN_HOST.search(bounded) and not (received_absence and _ABSENCE_REASON.fullmatch(bounded)))):
+            or (_FOREIGN_HOST.search(bounded) and decision_detail != 'consultation_reference'
+                and not (received_absence and _ABSENCE_REASON.fullmatch(bounded)))):
         return None
     time_scope = "present" if about_time in {"ANSWER_TIME","PRIOR_ANSWER_TIME"} else "past"
     codes = tuple(c for c in frame.attribute_codes if not c.startswith(("time_scope:", "operator:change", "operator:positive_change")))
@@ -1840,6 +1848,13 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             or thread.control.prepared_meaning_checkpoint_ref is None or not thread.answers):
             raise
         pending = thread.control.question_control_context.pending_question
+        if pending and pending.decision.target_kind == PERSONAL_EXPERIENCE_REASON:
+            try:
+                return _prepare_emlis_meaning_from_plan_version(request, thread, original,
+                    allow_consultation_perspective=False, **legacy_options)
+            except ValueError as prior_exc:
+                if str(prior_exc) != 'emlis_checkpoint_source_prefix_mismatch':
+                    raise
         if pending and pending.decision.target_kind == PERSONAL_SELF_UNDERSTANDING_FOCUS:
             try:
                 return _prepare_emlis_meaning_from_plan_version(request, thread, original,
@@ -1869,7 +1884,7 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             legacy_unknown_replacement_time=True, **legacy_options)
 
 
-def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True, allow_witnessed_concern=True, allow_conditional_wish=True):
+def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True, allow_witnessed_concern=True, allow_conditional_wish=True, allow_consultation_perspective=True):
     if thread.control.capability_snapshot == "Q3_PREMIUM" and thread.control.admitted_history and not thread.answers:
         from .emlis_thread_history import frame_supported_focus
         focus = frame_supported_focus(thread, original)
@@ -1906,7 +1921,8 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
                 legacy_relief_cognition_update_retention=legacy_relief_cognition_update_retention,
                 legacy_unknown_replacement_time=legacy_unknown_replacement_time,
                 allow_colloquial_feeling=allow_colloquial_feeling,
-                allow_witnessed_concern=allow_witnessed_concern, allow_conditional_wish=allow_conditional_wish)
+                allow_witnessed_concern=allow_witnessed_concern, allow_conditional_wish=allow_conditional_wish,
+                allow_consultation_perspective=allow_consultation_perspective)
             cp = prepared.checkpoint
             accepted = tuple(dict.fromkeys((*accepted, *cp.accepted_update_refs)))
             inactive = tuple(dict.fromkeys((*inactive, *cp.inactive_claim_refs)))
@@ -1928,7 +1944,7 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
         legacy_unknown_replacement_time=legacy_unknown_replacement_time)
 
 
-def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False, allow_witnessed_concern=False, allow_conditional_wish=False):
+def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False, allow_witnessed_concern=False, allow_conditional_wish=False, allow_consultation_perspective=False):
     base = _base_ref(thread, original)
     if not thread.answers:
         checkpoint = EmlisMeaningCheckpointV1(
@@ -1954,15 +1970,26 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                   if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id)
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
     received_reason = _received_reason_target(thread, question, index, spans)
-    explicit_experience_reason = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
-        and len(spans) == 1 and len(focus) == 1 and not thread.control.interpretation_corrections)
+    experience_focus = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
+        and len(focus) == 1 and not thread.control.interpretation_corrections)
     from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
                                  next_day_outing_reason, routine_reason, routine_condition,
                                  routine_action, routine_boundary,
-                                 listening_detail, hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
+                                 listening_detail, listening_perspective, split_listening_adverb,
+                                 hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
                                  _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
     completed = decision_detail = None
     hesitation = reschedule = help_request = False
+    adverb = None
+    if experience_focus and allow_consultation_perspective and len(thread.answers) == 1 and len(spans) == 2:
+        fields = thread.original.normalized_current_input
+        event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
+        if (event and same_question_prompt(event[1], question.prompt_private)
+                and split_listening_adverb(event, answer.source.answer_text_private, spans)):
+            # The adverb has no independent claim. It is still evidence for
+            # the predicate's update and for any subsequent clarification.
+            adverb, spans = spans[0], spans[1:]
+    explicit_experience_reason = experience_focus and len(spans) == 1
     if explicit_experience_reason:
         fields = thread.original.normalized_current_input
         event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
@@ -2000,7 +2027,12 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                         or (next_step[0] in ('criterion', 'prior_commitment') and _DECISION_VALUE.fullmatch(plain))):
                     decision_detail = next_step[0]
         count = len(thread.answers)
-        if completed and 1 <= count <= 3 and listening_detail(event, answer.source.answer_text_private, count):
+        listening = completed and listening_detail(event, answer.source.answer_text_private, count)
+        if (completed and allow_consultation_perspective
+                and (listening_perspective(event, [a.source.answer_text_private for a in thread.answers])
+                     or listening and _FOREIGN_HOST.search(answer.source.answer_text_private.strip()))):
+            decision_detail = 'consultation_reference'
+        elif listening:
             decision_detail = ('reading', 'cue', 'listening_priority')[count - 1]
         elif completed and hesitation and hesitation_detail(event, answer.source.answer_text_private, count):
             decision_detail = ('hesitation_concern', 'hesitation_cue', 'hesitation_wish')[count - 1]
@@ -2069,6 +2101,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     for span in spans:
         text = span.raw_text
         ev = (resolver.qualified_ref(span.span_id).evidence.evidence_id,)
+        if adverb:
+            ev = (resolver.qualified_ref(adverb.span_id).evidence.evidence_id, *ev)
         # The legacy ledger can split a reported quotation at punctuation.
         # Its interior remains unresolved, not a self answer or correction.
         if span.span_id in quoted_span_ids:
@@ -2197,7 +2231,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 operation = "WITHDRAW"
         elif decision_detail:
             about = 'ORIGINAL_OCCASION' if decision_detail in (
-                'setting', 'role_image', 'reading', 'cue', 'listening_priority',
+                'setting', 'role_image', 'reading', 'cue', 'listening_priority', 'consultation_reference',
                 'hesitation_concern', 'hesitation_cue', 'hesitation_wish',
                 'prior_plan', 'meeting_wish', 'shared_time', 'help_reason', 'helper') else 'ANSWER_TIME'
             if about == 'ANSWER_TIME':

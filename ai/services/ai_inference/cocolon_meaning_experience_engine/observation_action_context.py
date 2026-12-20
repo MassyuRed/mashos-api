@@ -937,6 +937,131 @@ def _receive_reflection(memo, text):
     return opening + f'「{words}」という言葉も、Emlisの心に残りました。'
 
 
+_WRITER = r'(?:私|わたし|僕|ぼく)(?:自身)?は[、，,]?'
+_MY_WISH = re.compile(
+    _WRITER + r'(?:(?P<offer>(?:自分の)?(?:考え|意見)を(?:伝え|言い)|(?:助言|アドバイス)を?し)たかった|'
+    r'(?P<hear>(?:ただ|まずは?)?(?:話|気持ち)(?:だけ)?を(?:聞|聴)いて(?:ほ|欲)しかった))(?:です)?')
+_THEIR_WORDS = re.compile(
+    r'(?:は|が)[、，,]?「(?P<words>(?:(?:アドバイス|助言|解決策)はいらない[。、])?'
+    r'(?:ただ|まずは?)?(?:話|気持ち)(?:だけ)?を(?:聞|聴)いて(?:ほ|欲)しい|'
+    r'(?:一緒に)?(?:解決策|解決方法|方法)を考えたい|(?:意見|考え)を聞かせてほしい|'
+    r'(?:少し|とても)?(?:心配|不安)(?:だ|です)?)」(?:と|って)(?:言った|話した|言いました|話しました)')
+
+
+def _consultation_words(memo, person):
+    # Either order is possible. Never split the inside of the other person's quote.
+    first, _, rest = memo.partition('。')
+    start, _, last = memo.rpartition('。')
+    wish = _MY_WISH.fullmatch(first)
+    if wish:
+        memo = rest.strip()
+    elif wish := _MY_WISH.fullmatch(last):
+        memo = start.strip()
+    said = _THEIR_WORDS.fullmatch(memo, len(person)) if memo.startswith(person) else None
+    return wish, said, memo
+
+
+def _listening_account(memo, person):
+    from .emlis_question import _LISTENER_IMPRESSION
+
+    wish, said, thought = _consultation_words(memo, person)
+    if wish and not wish['offer']:
+        return None
+    if said:
+        return wish, f'、「{said["words"]}」と言われたのですね。'
+    writer = re.match(_WRITER, thought)
+    if not writer or not thought.startswith(person + 'が', writer.end()):
+        return None
+    impression = _LISTENER_IMPRESSION.fullmatch(thought, writer.end())
+    if not impression or impression.end('thought') != len(thought):
+        return None
+    reading = impression['reading'] + (impression['opinion'] or '')
+    verb = '思った' if impression['thought'].startswith('思') else '感じた'
+    return wish, f'たとき、「{reading}」と{verb}のですね。'
+
+
+def _earlier_listening(current, records, event):
+    from .emlis_question import _focused_listener
+
+    prior = _prior_context(current, records)
+    if not prior:
+        return ''
+    older = _focused_listener((prior[0].get('memo_action') or '').strip().removesuffix('。'), '')
+    if not older or not _listening_account((prior[0].get('memo') or '').strip().removesuffix('。'),
+                                           older[2]['consultation']):
+        return ''
+    before, now = older[2], event[2]
+    topic = now['about'] or now['topic']
+    if (not topic or before['consultation'] != now['consultation']
+            or (before['about'] or before['topic']) != topic or before['response'] == now['response']
+            or re.search(r'今日|今回|その(?:とき|時)', before['response'] + now['response'])):
+        return ''
+    # A prior plan and today's action are separate occasions, not proof
+    # of fulfilment. Never carry the earlier entry's "today" into this one.
+    earlier = before['response']
+    for end, link in [('聞いた', '聞き'), ('聴いた', '聴き'), ('控えた', '控え'), ('した', 'し')]:
+        if earlier.endswith(end):
+            return f'以前は{earlier.removesuffix(end)}{link}、今回は'
+    return ''
+
+
+def _receive_consultation(current, memo, action, records):
+    """Keep the writer's wish, their reading of a wish and a reported wish distinct."""
+    from .emlis_question import (
+        _CONSULT_PARTICIPANT, _NAMED_SUBJECT, _RECIPIENT, _focused_listener,
+    )
+    from .natural_reply import _decision_feeling, _decision_follow
+
+    labels = current.get('emotions') or []
+    if len(labels) == 1 and _degree(current, labels[0]) is not None:
+        follow = _decision_follow(current, '', different_choices=True)
+    elif len(labels) == 2 and len(set(labels)) == 2 and (feeling := _decision_feeling(current)):
+        follow = f'ご自身の{feeling}も、Emlisに伝わりました。'
+    else:
+        return None
+    if not follow:
+        return None
+
+    # When the writer sought advice, the other person's response must have
+    # an explicit subject. A proposal doesn't prove the writer wanted one.
+    asked = re.fullmatch(
+        _WRITER + rf'(?P<person>{_CONSULT_PARTICIPANT})に(?P<topic>{_NAMED_SUBJECT})(?:について|のことで)'
+        r'相談(?:した|しました)。\s*(?P=person)(?:は|が)[、，,]?'
+        r'(?P<reply>(?:具体的な)?(?:提案|アドバイス|助言)を(?:した|しました)|'
+        r'(?:黙って|最後まで|じっくり)?話を(?:聞|聴)(?:いた|きました))', action)
+    if asked:
+        person = asked['person']
+        who = _RECIPIENT.get(person, person)
+        wish, said, _ = _consultation_words(memo, person)
+        if not wish or not wish['hear'] or not said:
+            return None
+        reply = asked['reply'].replace('しました', 'した').replace('きました', 'いた')
+        feeling = _decision_feeling(current)
+        return (f'{asked["topic"]}について相談すると、{who}は「{said["words"]}」と話し、{reply}のですね。'
+                f'{wish["hear"]}というご自身の思いも、今の{feeling}も、Emlisに伝わりました。')
+
+    event = _focused_listener(action, '')
+    if not event:
+        return None
+    details = event[2]
+    person, response = details['consultation'], details['response']
+    account = _listening_account(memo, person)
+    if not account:
+        return None
+    wish, detail = account
+    opening = event[0].removesuffix('て、' + response) + detail
+    earlier = _earlier_listening(current, records, event)
+    intent = ''
+    if wish:
+        offer = wish['offer'].removeprefix('自分の')
+        intent = ('ご自身の' if offer.startswith(('意見', '考え')) else 'ご自身は') + offer + 'たい気持ちもありながら、'
+    if labels == ['不安'] and _degree(current, '不安') != '少し' and not response.endswith('ことにした'):
+        state = '強い不安' if _degree(current, '不安') else '不安'
+        return (opening + earlier + intent + response + 'ことが、Emlisの心に残りました。'
+                f'今の{state}が少しでも和らぎますように。')
+    return opening + earlier + intent + response + 'のですね。' + follow.replace('今回の', '今の')
+
+
 def receive_action_context(current, text, records):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -949,6 +1074,8 @@ def receive_action_context(current, text, records):
     visible = _top_level_text(text)
     if not visible or not visible.strip():
         return None
+    if '相談' in action and (reply := _receive_consultation(current, memo, action, records)):
+        return reply if reply != text else None
     levels = _two_levels(current)
     if levels:
         if not records and (news := _news_and_exam(memo, action, levels)):

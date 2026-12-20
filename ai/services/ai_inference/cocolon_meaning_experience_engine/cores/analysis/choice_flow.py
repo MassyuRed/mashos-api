@@ -7,6 +7,7 @@ from collections import Counter
 import re
 
 from .activity_options import OPTION_EDGE, comparison as option_comparison
+from .timed_contacts import CONTACT_EDGE, comparison as contact_comparison
 from .reply_sequence import SEQUENCE_EDGE, comparison as sequence_comparison
 from .reply_purpose import PURPOSE_EDGE, DIFFERENCE_EDGE, comparison as purpose_comparison, difference
 from .ordinary_choice_evidence import (
@@ -358,7 +359,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
         if (len(links) != 1 or {links[0]['from_ref'], links[0]['to_ref']} != set(refs)
                 or (links[0]['explanation'] != axis['criterion']
                     and not (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
-                             and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE)
+                             and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE)
                              and links[0]['explanation'] == axis['description'] and len(axis['description']) <= 160))):
             continue
         pair = [by_ref[r] for r in refs]
@@ -366,10 +367,11 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                or n['context'] or n['unknowns'] or not n.get('evidence_badge_count') for n in pair):
             continue
         if (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
-                and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE)):
-            if links[0]['label'] in (PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE):
+                and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE)):
+            if links[0]['label'] in (PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE):
                 compare = {PURPOSE_EDGE: purpose_comparison, DIFFERENCE_EDGE: difference,
-                           SEQUENCE_EDGE: sequence_comparison, OPTION_EDGE: option_comparison}[links[0]['label']]
+                           SEQUENCE_EDGE: sequence_comparison, OPTION_EDGE: option_comparison,
+                           CONTACT_EDGE: contact_comparison}[links[0]['label']]
                 branches = compare([node['explanation'] for node in pair])
             else:
                 from .ordinary_structure_evidence import _request_comparison, _support_comparison
