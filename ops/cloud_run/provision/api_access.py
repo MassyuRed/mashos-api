@@ -5,6 +5,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import resource
 import runpy
 import sys
@@ -19,7 +20,8 @@ INTERNAL = "INGRESS_TRAFFIC_INTERNAL_ONLY"
 EXTERNAL = "INGRESS_TRAFFIC_ALL"
 MASK = "?updateMask=ingress,invokerIamDisabled"
 ROUTES = {
-    200: ("/healthz", "/app/bootstrap"),
+    # Keep /healthz for the container startup probe only. Cloud Run reserves some paths ending in z.
+    200: ("/app/bootstrap",),
     401: ("/ranking/emotions", "/ranking/emotions/self", "/nexus/emotion-ranking",
           "/piece/library", "/account/web-push/config", "/emotion/piece/history"),
     410: ("/ranking/input_count", "/profile-create/questions", "/mymodel/qna/discoveries/history"),
@@ -43,18 +45,19 @@ def anonymous(url, method, headers):
 
 def probe(base, origins, fetch=anonymous):
     for status, paths in ROUTES.items():
-        for path in paths:
-            for count in range(6):
+        for index, path in enumerate(paths, 1):
+            label = f"get-{status}-{index}"
+            for count in range(16):
                 code, headers, data = fetch(base + path, "GET", {})
-                if path != "/healthz" or code not in (403, 404, 503) or count == 5:
+                if path != "/app/bootstrap" or code not in (403, 404, 503) or count == 15:
                     break
                 time.sleep(2)
-            require(code == status and len(data) <= 65536 and "location" not in headers
-                    and b"onrender.com" not in data.lower(), "external-response")
+            require(code == status, label + "-http-" + str(code))
+            require(len(data) <= 65536, label + "-size")
+            require("location" not in headers, label + "-redirect")
+            require(b"onrender.com" not in data.lower(), label + "-old-host")
             payload = json.loads(data)
             require(isinstance(payload, dict) and payload, "external-json")
-            if path == "/healthz":
-                require(payload.get("status") == "ok", "external-health")
             if path == "/app/bootstrap":
                 require(isinstance(payload.get("feature_flags"), dict), "external-bootstrap")
     web_access(base, origins, fetch)
@@ -80,39 +83,48 @@ PREFLIGHT = (
 
 
 def tokens(headers, key):
-    return {s.strip().lower() for s in headers.get(key, "").split(",") if s.strip()}
+    # A proxy may send a separate Vary field for its own Accept-Encoding.
+    # Only combine list-valued fields. Access-Control-Allow-Origin is a singleton.
+    values = headers.get_all(key, []) if hasattr(headers, "get_all") else [headers.get(key, "")]
+    return {s.strip().lower() for value in values for s in value.split(",") if s.strip()}
 
 
-def check_origin(headers, site, accepted):
-    require("location" not in headers, "external-redirect")
+def check_origin(headers, site, accepted, label="external"):
+    require("location" not in headers, label + "-redirect")
     allowed = headers.get("access-control-allow-origin")
     if accepted:
-        require(allowed == site and headers.get("access-control-allow-credentials") == "true"
-                and "origin" in tokens(headers, "vary"), "external-web")
+        for key, value, reason in (("access-control-allow-origin", site, "origin"),
+                                   ("access-control-allow-credentials", "true", "credentials")):
+            values = headers.get_all(key, []) if hasattr(headers, "get_all") else [headers.get(key)]
+            require(values == [value], label + "-" + reason)
+        require("origin" in tokens(headers, "vary"), label + "-vary")
     else:
-        require(allowed is None, "external-origin")
+        require(allowed is None, label + "-foreign")
 
 
 def web_access(base, origins, fetch):
     outside = "https://outside.invalid"
     require(origins and outside not in origins, "external-origins")
-    for site in [*origins, outside]:
+    for number, site in enumerate([*origins, outside], 1):
         accepted = site in origins
-        for path, verb, requested in PREFLIGHT:
+        for index, (path, verb, requested) in enumerate(PREFLIGHT, 1):
             hdr = {"Origin": site, "Access-Control-Request-Method": verb,
                    "Access-Control-Request-Headers": ", ".join(sorted(requested))}
             code, headers, _ = fetch(base + path, "OPTIONS", hdr)
-            check_origin(headers, site, accepted)
+            label = f"web-{number}-{index}-http-{code}"
+            check_origin(headers, site, accepted, label)
             if accepted:
-                require(code == 200 and requested <= tokens(headers, "access-control-allow-headers")
-                        and verb.lower() in tokens(headers, "access-control-allow-methods"), "external-web")
+                require(code == 200, label)
+                require(requested <= tokens(headers, "access-control-allow-headers"), label + "-headers")
+                require(verb.lower() in tokens(headers, "access-control-allow-methods"), label + "-methods")
             else:
-                require(code == 403, "external-origin")
+                require(code == 403, label)
         # A successful preflight does not imply a Web client can read the
         # actual response. Confirm the authentication boundary on both sides.
         code, headers, _ = fetch(base + "/piece/library", "GET", {"Origin": site})
-        check_origin(headers, site, accepted)
-        require(code == (401 if accepted else 403), "external-auth")
+        label = f"web-{number}-read-http-{code}"
+        check_origin(headers, site, accepted, label)
+        require(code == (401 if accepted else 403), label)
 
 
 def identity(config, doc):
@@ -196,6 +208,23 @@ def ready(query, config, images, limit):
     return [(r, d["uid"], d["etag"]) for r, d in sorted(docs.items())], doc
 
 
+def probe_reason(phase, exc):
+    # No server-provided text, origins, paths, signatures or request headers.
+    if isinstance(exc, SystemExit) and type(exc.code) is str:
+        reason = exc.code.removeprefix("Emlis-STOP ")
+        if re.fullmatch(r"get-(?:200|401|410)-[1-6]-(?:http-[1-5][0-9]{2}|size|redirect|old-host)"
+                        r"|web-[0-9]{1,2}-(?:[1-6]|read)-http-[1-5][0-9]{2}"
+                        r"(?:-(?:redirect|origin|credentials|vary|foreign|headers|methods))?"
+                        r"|external-(?:json|health|bootstrap|origins)|api-(?:revision|changed)"
+                        r"|billing-(?:response-[1-5]-http-[1-5][0-9]{2}|probe|target|secret)", reason):
+            return reason
+    for kind, tag in ((TimeoutError, "timeout"), (error.URLError, "connection"),
+                      (ValueError, "format"), (KeyboardInterrupt, "interrupted")):
+        if isinstance(exc, kind):
+            return phase + "-" + tag
+    return phase + "-check"
+
+
 def expose(query, config, images, limit, origins, confirm, check=probe):
     snapshot, _ = ready(query, config, images, limit)
     confirm()
@@ -218,22 +247,26 @@ def expose(query, config, images, limit, origins, confirm, check=probe):
         except (Exception, SystemExit, KeyboardInterrupt):
             raise SystemExit("Emlis-STOP inspect-api-access") from None
         raise SystemExit("Emlis-STOP api-open-interrupted-closed") from None
+    phase = "revision"
     try:
         require(after["latestReadyRevision"] == before["latestReadyRevision"]
                 and after["template"] == before["template"], "api-revision")
         A["R"]["ready"]("api", after)
+        phase = "routes"
         check(origin(config), origins)
+        phase = "billing"
         L["BILLING"]["verify"](origin(config), secret)
         del secret
+        phase = "logging"
         state, _, (api, *_) = G["inspect"](query, config)
         require(state == "enabled" and (api["uid"], api["etag"]) == (after["uid"], after["etag"]),
                 "api-changed")
-    except (Exception, SystemExit, KeyboardInterrupt):
+    except (Exception, SystemExit, KeyboardInterrupt) as exc:
         try:
             close(query, config, after)
         except (Exception, SystemExit, KeyboardInterrupt):
             raise SystemExit("Emlis-STOP inspect-api-access") from None
-        raise SystemExit("Emlis-STOP api-probe-closed") from None
+        raise SystemExit("Emlis-STOP api-probe-closed " + probe_reason(phase, exc)) from None
 
 
 def confirm(action):

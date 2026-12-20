@@ -1,6 +1,7 @@
 """Exercise the operator route without external access or real credentials."""
 import base64
 from copy import deepcopy
+from email.message import Message
 from pathlib import Path
 import runpy
 import unittest
@@ -146,6 +147,32 @@ class Access(unittest.TestCase):
         self.assertTrue(M["closed"](self.api))
         self.assertEqual(len(self.changes), 2)
 
+    def test_closed_diagnostics_are_bounded(self):
+        with self.assertRaisesRegex(SystemExit, "api-probe-closed get-200-1-http-403$"):
+            self.expose(Mock(side_effect=SystemExit("Emlis-STOP get-200-1-http-403")))
+        self.assertTrue(M["closed"](self.api))
+        for failure in (SystemExit("Emlis-STOP secret"), SystemExit("Emlis-STOP web-1-1-http-403-secret"),
+                        ValueError("secret"), RuntimeError("secret")):
+            self.assertNotIn("secret", M["probe_reason"]("routes", failure))
+
+    def test_distinct_proxy_vary_fields_and_duplicate_credential_rejection(self):
+        h = Message()
+        h["Vary"] = "Accept-Encoding"
+        h["Vary"] = "Origin"
+        h["Access-Control-Allow-Origin"] = "https://example.invalid"
+        h["Access-Control-Allow-Credentials"] = "true"
+        M["check_origin"](h, "https://example.invalid", True)
+        h["Access-Control-Allow-Credentials"] = "true"
+        self.assertRaises(SystemExit, M["check_origin"], h, "https://example.invalid", True)
+
+    def test_initial_propagation_delay_never_retries_private_routes(self):
+        fetch = Mock(side_effect=[(404, {}, b"")] * 7 + [
+            (200, {}, b'{"feature_flags":{}}'), (403, {}, b"")])
+        with patch("time.sleep"), self.assertRaisesRegex(SystemExit, "get-401-1-http-403"):
+            M["probe"](M["origin"](CONFIG), [], fetch)
+        self.assertEqual(fetch.call_count, 9)
+        self.assertTrue(all("/healthz" not in c.args[0] for c in fetch.call_args_list))
+
     def test_no_blind_mutation_after_conflict(self):
         def change(*args):
             self.api.update(etag="someone-else")
@@ -261,10 +288,10 @@ class Access(unittest.TestCase):
     def test_probe_does_not_accept_wrong_status_redirect_or_old_host(self):
         for answer in [(200, {}, b'{"status":"no"}'), (302, {}, b'{}'),
                        (200, {"location":"other"}, b'{"status":"ok"}'),
-                       (200, {}, b'{"status":"ok","url":"a.onrender.com"}')]:
+                       (200, {}, b'{"feature_flags":{},"url":"a.onrender.com"}')]:
             fetch = Mock(return_value=answer)
             self.assertRaises(SystemExit, M["probe"], M["origin"](CONFIG), [], fetch)
-            fetch.assert_called_once_with(M["origin"](CONFIG) + "/healthz", "GET", {})
+            fetch.assert_called_once_with(M["origin"](CONFIG) + "/app/bootstrap", "GET", {})
 
 
 if __name__ == "__main__":

@@ -61,7 +61,9 @@ python3 -IB ops/cloud_run/provision/activate.py refs.json images.json enable-wor
 端末やWebから接続する前に、旧担当停止、対象DBと復旧手段、切替の明示承認を確認する。インターネットからURLを知る第三者も接続できる。利用者を限定する機能はない。ログイン必須の経路はアプリの認証で守る。一般販売と案内の開始は別の判断。
 
 1. 実設定を付け、非公開でワーカーと受付を有効化してから、予約の開始前に実施する。東京の標準URLで接続設定した初回に限定する。`open` に `--initial-concurrency`、`--cors-origins`、`--google-audience` を同じ設定で指定し、画面の宛先と注意事項を確認する。ログ除外、4役の稼働状態・版・権限、接続先の照合に通り、管理者が画面で `open` と入力した場合だけ変更する。
-2. 受付の[外部接続設定](https://docs.cloud.google.com/run/docs/authenticating/public)だけを[条件付きで変更](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.services/patch)。Googleの認証情報や利用者のデータを付けず、公開2経路、未認証6経路、廃止3経路、公式サイト・検証版・許可外の送信元を確認する。送信元ごとに入力、ピースの下見・保存・公開範囲変更・削除、わたしマップの6経路でWebが送る事前照会を行う。実際の入力や変更は送らない。さらにピース一覧を未認証で読み、許可したWebに認証エラーが伝わること、許可外の送信元が拒否されることも調べる。さらに、公開前に受付で参照するStripeの通知署名鍵1件だけを版指定で読み、公開直後に[空の本文で5通り](billing_probe.py)を試す。Appleの本番とSandbox、Google Playの未認証拒否3件と、Stripeの署名不正・署名確認後のイベント不正2件を区別する。Googleの管理用トークンや署名鍵そのものを受付へ送らない。購入、投稿、外部事業者からの配信、個人の記録取得は行わない。
+2. 受付の[外部接続設定](https://docs.cloud.google.com/run/docs/authenticating/public)だけを[条件付きで変更](https://docs.cloud.google.com/run/docs/reference/rest/v2/projects.locations.services/patch)。Googleの認証情報や利用者のデータを付けず、公開の起動情報1経路、未認証6経路、廃止3経路、公式サイト・検証版・許可外の送信元を確認する。送信元ごとに入力、ピースの下見・保存・公開範囲変更・削除、わたしマップの6経路でWebが送る事前照会を行う。実際の入力や変更は送らない。さらにピース一覧を未認証で読み、許可したWebに認証エラーが伝わること、許可外の送信元が拒否されることも調べる。さらに、公開前に受付で参照するStripeの通知署名鍵1件だけを版指定で読み、公開直後に[空の本文で5通り](billing_probe.py)を試す。Appleの本番とSandbox、Google Playの未認証拒否3件と、Stripeの署名不正・署名確認後のイベント不正2件を区別する。Googleの管理用トークンや署名鍵そのものを受付へ送らない。購入、投稿、外部事業者からの配信、個人の記録取得は行わない。
+[Cloud Runの予約パス](https://docs.cloud.google.com/run/docs/known-issues)との衝突を避けるため、コンテナの起動確認にのみ `/healthz` を使う。外部の初回照会は `/app/bootstrap` を使用し、200、起動設定の構造、転送なし、旧ホストなしを照合する。
+
 3. 変更が確定した後に試験が失敗し、変更した版のままなら直ちに閉鎖する。`api-probe-closed` は閉鎖済み。公開の結果を確認中に通信が切れた場合は、Googleが受け付けた同じ操作の完了結果と、再取得したサービスの識別子・版が一致した場合だけ内部限定に戻す。`api-open-interrupted-closed` はその閉鎖を確認済み。別の操作や新しい版は上書きしない。指定が内部限定でも変更が進行中、または反映済みの世代が異なる間は閉鎖完了と扱わない。`inspect-api-access` は結果不明。自動再送せず `inspect` で状態を照合し、必要なら `close` を使う。成功後は端末、保存・再読、外部からの署名付き通知を別途確認する。
 
 ## 定時処理が動いた後の切戻し
