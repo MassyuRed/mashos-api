@@ -17,9 +17,10 @@ import re
 from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (changes_someones_choice, choice_condition, decides_for_someone, express_limits,
                                     invitation_step, listening_peer, listening_step, meeting_notice_peer,
-                                    outing_invitee, shared_windows,
+                                    outing_invitee, publishing_limits, shared_windows,
                                     supports_action_reflection, ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
+from .if_first_reading import first_reading, reading_step
 from .if_shared_work import household_share
 from .if_study_help import study_help
 from .if_route_contracts import (
@@ -788,7 +789,7 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, _INVITATION_AND_COST, _SHARING_CHORES, _FIRST_EXHIBIT):
+    for reading in (False, True, _INVITATION_AND_COST, _SHARING_CHORES, _FIRST_EXHIBIT, *_READINGS):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
             intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
@@ -2415,6 +2416,9 @@ def _setting_suffix(request_ref, raw_sha256):
 _INVITATION_AND_COST = 'invitation-and-cost-v1'
 _SHARING_CHORES = 'sharing-chores-v1'
 _FIRST_EXHIBIT = 'first-exhibit-v1'
+_FIRST_READING = 'first-reading-v1'
+_READING_AFTER_VISIT = 'first-reading-after-visit-v1'
+_READINGS = (_FIRST_READING, _READING_AFTER_VISIT)
 _FIRST_SHOW = re.compile(
     r'初めて((?:地域の|地元の|学校の)?(?:写真展|作品展|公募展|展示会))に'
     r'(?:自分の)?(?:写真|作品|絵)を(?:出し|展示し|出展し|出品し)(?:てみ)?たい(?:です)?。?')
@@ -2704,6 +2708,13 @@ def _multiple_limits_view(packet, reading, *, intent=None):
                                       and (not wish or m[1] != wish[1]) for row in rows):
             return None
         views = [_exhibit_step(row) for row in rows] if any('予算' in s for s in limits) else []
+    elif reading in _READINGS:
+        visited = reading == _READING_AFTER_VISIT
+        if intent is not None:
+            event = first_reading(intent)
+            if not event or event.visited != visited:
+                return None
+        views = [reading_step(row['nodes'][-2]['text'], limits, visited=visited) for row in rows]
     elif reading == _INVITATION_AND_COST:
         peer = outing_invitee(limits, intent)
         views = [invitation_step(peer, row['nodes'][-2]['text'], intent) for row in rows] if peer else []
@@ -3382,6 +3393,7 @@ def _realize_model_set(prepared, response, packet):
     commitments = tuple(shared_windows(limits))
     occupied = None
     explicit = tuple(express_limits(limits))
+    privacy_rules = tuple(publishing_limits(limits))
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
     listener = listening_peer(limits, request.branch_intent.text) if multiple else None
     invitee = outing_invitee(limits, request.branch_intent.text) if multiple else None
@@ -3407,9 +3419,12 @@ def _realize_model_set(prepared, response, packet):
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
     reading = _SHARING_CHORES if sharing else _INVITATION_AND_COST if invitee else bool(listener)
+    reading_event = first_reading(request.branch_intent.text)
     first_show = _FIRST_SHOW.fullmatch(request.branch_intent.text)
     if first_show and multiple:
         reading = _FIRST_EXHIBIT
+    elif reading_event and multiple:
+        reading = _READING_AFTER_VISIT if reading_event.visited else _FIRST_READING
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
     in_context = imagine = weighing = setting = None
     specific = _specific_considerations(packet) if settled else None
@@ -3490,6 +3505,11 @@ def _realize_model_set(prepared, response, packet):
         for raw_step in raw_proposal['nodes']:
             if raw_step['origin'] == 'SIMULATED_EXTENSION':
                 raw_text = _model_surface(raw_step['text'])
+                if (reading_event and multiple
+                        and (view := reading_step(raw_text, limits, visited=reading_event.visited))):
+                    if view[0] in help_methods:
+                        invalid_ai_choice = True
+                    help_methods.add(view[0])
                 if first_show and _PAST_SHOW.search(raw_text):
                     invalid_ai_choice = True
                 if _action_identity(raw_text) in prior_statements:
@@ -3684,6 +3704,20 @@ def _realize_model_set(prepared, response, packet):
                     invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
+        if (privacy_rules or reading_event) and authored_choice is None:
+            # Check both sides of a display rewrite. Neither the saved
+            # anchor nor an alternative written by the person is an AI proposal.
+            proposals = [label, raw_proposal['label']]
+            proposals.extend(n['text'] for row in (raw_proposal, proposal)
+                             for n in row['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
+            if reading_event:
+                details = [n['text'] for row in (raw_proposal, proposal)
+                           for n in row['nodes'] if n['origin'] == 'UNKNOWN']
+                if any(reading_event.conflicts(part) for part in (*proposals, *details, *factors, *frictions)):
+                    invalid_ai_choice = True
+            for rule, question in privacy_rules:
+                if any(rule.search(part) for part in proposals):
+                    conflict = question
         if (separate or absences or fixed_plans or prohibited or reserved) and authored_choice is None:
             plans = [label] + [node['visible_label'] for node in visible_nodes
                                if node['origin'] == 'SIMULATED_EXTENSION']

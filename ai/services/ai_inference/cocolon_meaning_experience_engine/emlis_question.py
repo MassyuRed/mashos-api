@@ -1305,7 +1305,7 @@ def _timed_action(noun, verb):
 _PATH = (r'(?:(?:一|二|1|2|１|２)駅(?:分|手前で降りて)|(?:近所|家の周り|会社の周り|職場の周り|'
          r'公園|川沿い|遊歩道|いつもの道)を|(?:自宅|家|駅|会社|学校|職場)まで)')
 _WALK = _timed_action(_PATH, r'(?:少し|ゆっくり)?(?:歩く|走る|散歩を?する|ジョギングを?する)')
-_MOVEMENT = _timed_action(r'(?:少し|軽く)?(?:運動|(?:ラジオ)?体操|ストレッチ|散歩|ジョギング|ランニング)を?', 'する')
+_MOVEMENT = _timed_action(r'(?:少し|軽く)?(?:運動|(?:ラジオ)?体操|ストレッチ|ヨガ|散歩|ジョギング|ランニング)を?', 'する')
 _EXERCISE = rf'(?:{_WALK}|(?:(?:家|自宅|部屋|公園|外|近所|ジム)で)?{_MOVEMENT})'
 _EVENING = (r'(?:(?:(?:スマホ|スマートフォン|携帯|携帯電話)を(?:見|触ら|使わ)|'
             r'(?:テレビ|動画|メール|仕事のメール|SNS)を見|(?:パソコン|メール|仕事のメール|SNS)を開か)'
@@ -1359,7 +1359,7 @@ _PRACTICE_OBJECT = (rf'(?:{_HAND_PART}|声を出す(?=練習)|(?:{_SKILL_CONTEXT
                     rf'(?:{_PRACTICE_NOUN}の){{0,2}}{_PRACTICE_NOUN})')
 _PRACTICE = _timed_action(_PRACTICE_OBJECT + 'を', '練習する') + '|' + _timed_action(_PRACTICE_OBJECT + 'の?練習を?', 'する')
 _MATERIAL_SUBJECT = (rf'(?:{_STUDY_SUBJECT}|日本史|世界史|地理|公民|政治経済|現代文|古文|漢文|国語|理科|'
-                     r'社会|生物|地学|情報|経済学|心理学|統計学|資格試験|研修|セミナー|講座)')
+                     r'社会|生物|地学|情報|経済学|心理学|統計学|法律|法学|資格試験|研修|セミナー|講座)')
 _MATERIAL = (rf'(?:{_MATERIAL_SUBJECT}(?:の(?:授業|講義|講座))?の)?'
              r'(?:教材|教科書|参考書|テキスト|資料|プリント|単語帳|問題集)')
 # A named place and its proximity are part of the decision, not a reason
@@ -1554,15 +1554,84 @@ def _schedule_fact(routine, sentence):
     return None
 
 
+def _names_routine(routine, phrase):
+    """Only drop a schedule or place, never the object or method of a decision."""
+    activity = routine[_routine_details(routine)['routine']]
+    names = {routine['choice'], activity}
+    if routine['exercise'] and 'で' in activity:
+        movement = activity.split('で', 1)[1]
+        if re.fullmatch(_MOVEMENT, movement):
+            names.add(movement)
+    if routine['ending'].endswith('決め') and re.fullmatch(r'[一-鿿]{2,8}する', activity):
+        if phrase == activity[:-2] + 'を決めた':
+            return True
+    return any(phrase in (name, name + routine['ending'] + 'た') for name in names)
+
+
+def _separate_routine(parts):
+    """One explained decision and one open decision. Never assign a bare reason by proximity."""
+    decisions = [(i, m) for i, part in enumerate(parts) if (m := _ROUTINE.fullmatch(part))]
+    remaining = [(i, part) for i, part in enumerate(parts) if i not in {n for n, _ in decisions}]
+    if len(decisions) == 2 and len(remaining) == 1:
+        # A later sentence can point back across another choice. Require the
+        # stated activity again, not merely それは, a date or a matching topic.
+        at, explanation = remaining.pop()
+        pointer = re.fullmatch(_DECISION_SELF + r'(.{1,80})(?:のは|理由は)[、，,]?(.{1,40}(?:から|ため))(?:だ|です)?',
+                               explanation)
+        if not pointer:
+            return None
+        matches = [n for n, (i, m) in enumerate(decisions) if i < at and _names_routine(m, pointer[1])]
+        if len(matches) != 1:
+            return None
+        known_index, known = decisions.pop(matches[0])
+        reason = pointer[2]
+    elif len(decisions) == 1:
+        explained = []
+        for i, part in remaining:
+            clause = re.fullmatch(_DECISION_SELF + r'([^、，,]{1,40}?)(ので|から|たくて|ために)[、，,]?(.+)', part)
+            if clause and (known := _ROUTINE.fullmatch(clause[3])):
+                ending = {'ために': 'ため', 'たくて': 'たいから'}.get(clause[2], 'から')
+                explained.append((i, known, clause[1] + ending))
+        if len(explained) != 1:
+            return None
+        known_index, known, reason = explained[0]
+        remaining = [(i, text) for i, text in remaining if i != known_index]
+    else:
+        return None
+    index, selected = decisions[0]
+    event, prompt, detail = _routine_question(selected)
+    context, _, closed = _routine_question(known)
+    # Test the subject against the same finite vocabulary as an answer,
+    # retaining the original するため wording in the observation.
+    check = re.sub('するため$', 'したいから', reason)
+    if (closed['routine'] == detail['routine']
+            or {closed['routine'], detail['routine']} == {'reading', 'study'}
+            or not routine_reason(closed, check) or routine_reason(detail, check)):
+        return None
+    # Every remaining sentence must be a reported, unambiguous preparation.
+    # Do not silently discard a correction, a second purpose or another actor.
+    facts = {known_index: context}
+    for other, text in remaining:
+        possible = [fact for m in (known, selected) if (fact := _schedule_fact(m, text))]
+        if len(possible) != 1:
+            return None
+        facts[other] = possible[0]
+    detail.update(choice_index=index, separate_choice=context, separate_reason=reason,
+                  before_choice=[facts[i] for i in sorted(facts) if i < index],
+                  after_choice=[facts[i] for i in sorted(facts) if i > index])
+    return event, prompt, detail
+
+
 def _schedule_with_context(memo, action):
     # A choice can occur before, after or between preparations. Account
-    # for every sentence. A reason, cancellation or second choice closes
-    # this path instead of being discarded to extract a question.
+    # for every sentence. A second choice requires its own explicit reason.
     parts = re.split(r'[。．.]\s*', memo)
     if action:
         parts.append(action)
     if not 2 <= len(parts) <= 3:
         return None
+    if sum(bool(re.search(r'ことに(?:し|決め)|(?:と|って)決め', part)) for part in parts) >= 2:
+        return _separate_routine(parts)
     for index, part in enumerate(parts):
         match = _ROUTINE.fullmatch(part)
         if not match or not any(match[key] for key in _SCHEDULE_TOPICS):

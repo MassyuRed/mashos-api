@@ -871,7 +871,7 @@ _COMMUNICATION = r"返信|連絡|電話|返事|相談|質問|報告"
 _RECIPIENT = (
     r"(?:(?:職場|会社|学校|大学|高校|地元)の)?"
     r"(?:友人|友達|友だち|親友|同僚|先輩|後輩|上司|部長|課長|店長|担当者|先生|担任|同級生|"
-    r"父|母|兄|姉|弟|妹|親|両親|家族|夫|妻|パートナー|専門家)")
+    r"父|母|兄|姉|弟|妹|親|両親|家族|夫|妻|パートナー|専門家|祖父|祖母|叔父|叔母|伯父|伯母|いとこ|息子|娘)")
 _CONTACT_SEQUENCE = re.compile(
     r"(?:(?:私|わたし|僕|ぼく)[はが][、，, ]*)?"
     r"(?:(?:[一-鿿々ァ-ヺー]{1,14}の)?[一-鿿々ァ-ヺー]{1,14}(?:について|のことで|の件で)[、，, ]*)?"
@@ -883,20 +883,36 @@ _CONTACT_SEQUENCE = re.compile(
 # An intended contact is not evidence of an attempted call, a delivery
 # or a reply. Only carry the recipient into the body if repeated there.
 _MESSAGE = r"(?:メール|メッセージ|手紙|LINE)"
+_CONTACT_ACT = (rf"{_MESSAGE}を送(?:った|りました)|電話(?:を?し|をかけ)(?:た|ました)|"
+                r"手紙を(?:出し(?:た|ました)|書(?:いた|きました))|直接(?:会って)?話し(?:た|ました)")
 _CONTACT_SWITCH = re.compile(
     r"(?:(?:私|わたし|僕|ぼく)[はが][、，, ]*)?(?:(?:最初は|初めは)[、，, ]*)?"
     rf"(?:{_RECIPIENT}[にと]は?)?"
     rf"(?:(?:電話(?:を?する|をかける)|{_MESSAGE}を送る|手紙を出す|直接話す)(?:つもり|予定)(?:だった|でした)"
     rf"|(?:電話(?:を?しよう|をかけよう)|{_MESSAGE}を送ろう|手紙を出そう|直接話そう)と(?:思った|思いました|した|しました))"
     r"(?:けれども?|けど|が|ものの)[、，, ]*(?:(?:結局|最後は|最終的には?)[、，, ]*)?"
-    rf"(?P<actual>(?:{_RECIPIENT}に[はも]?)?(?P<second>{_MESSAGE}を送(?:った|りました)"
-    rf"|電話(?:を?し|をかけ)(?:た|ました)|(?:電話|{_MESSAGE})にし(?:た|ました)"
-    r"|手紙を出し(?:た|ました)|直接話し(?:た|ました)))")
+    rf"(?P<actual>(?:{_RECIPIENT}に[はも]?)?(?P<second>{_CONTACT_ACT}|(?:電話|{_MESSAGE})にし(?:た|ました)))")
+
+# Both contacts were completed. Only the final recipient and method
+# are the target; do not treat the first contact as a cancelled plan.
+_TWO_CONTACTS = re.compile(
+    r"(?:(?:私|わたし|僕|ぼく)[はが][、，, ]*)?(?:まず[、，, ]*)?"
+    rf"{_RECIPIENT}には?(?:(?:{_CONTACT_ACT})(?:後で?|あとで?|が|けれども?|けど|ものの)|"
+    rf"(?:電話(?:を?し|をかけ)|{_MESSAGE}を送っ|手紙を(?:出し|書い))てから)[、，, ]*"
+    r"(?:(?:次に|その後|それから)[、，, ]*)?"
+    rf"(?P<actual>{_RECIPIENT}に[はも]?(?P<second>{_CONTACT_ACT}))")
 
 
 def _contact_switch_question(switch):
+    # には marks the contrast in the citation; avoid には…のは in
+    # the question. Keep も when the author explicitly says "also".
     actual = switch["actual"]
-    if actual.endswith("送りました"):
+    recipient = actual.removesuffix(switch["second"])
+    if recipient.endswith("には"):
+        actual = recipient[:-1] + switch["second"]
+    if actual.endswith("書きました"):
+        actual = actual.removesuffix("書きました") + "書いた"
+    elif actual.endswith("送りました"):
         actual = actual.removesuffix("送りました") + "送った"
     elif actual.endswith("ました"):
         actual = actual.removesuffix("ました") + "た"
@@ -1288,7 +1304,7 @@ def _recorded_choice_question(anchor):
         return _reply_turn_question(turn)
     if contacts := _CONTACT_SEQUENCE.fullmatch(anchor.quote):
         return _contact_question(contacts) if source_context_allows_finite_hints(anchor.quote) else None
-    if switch := _CONTACT_SWITCH.fullmatch(anchor.quote):
+    if switch := _CONTACT_SWITCH.fullmatch(anchor.quote) or _TWO_CONTACTS.fullmatch(anchor.quote):
         return _contact_switch_question(switch)
     if event := _RECORD_EVENT_END.search(anchor.quote):
         context = _event_context(anchor.quote, event)
@@ -1346,6 +1362,52 @@ _REPLY_GROUND = re.compile(
     r"都合が(?:合わず|つかず)|急用ができて|体調を崩して|体調不良で)[、，, ]*\Z")
 
 
+# Across another event, a bare 〜からだ or その理由は does not identify
+# its target. Require a repeated predicate, used only once as an act and
+# once to name the reason; never transfer a reason between recipients.
+_NAMED_ACT = re.compile(
+    rf"(?P<act>{_CONTACT_ACT}|(?:相談|報告|質問|連絡)した|"
+    r"(?:バスで|タクシーで|電車で|自転車で|歩いて)(?:帰った|行った)|"
+    r"(?P<place>(?:図書館|自宅|家|自習室|教室|喫茶店|カフェ)で)(?:[一-鿿々ァ-ヺー]{1,12}を)?勉強した)\Z")
+_NAMED_CAUSE = re.compile(
+    r"(?:のは|理由は)[、,， ]*(?P<cause>[^。！？!?、，,\r\n]{2,100}[たいだる])"
+    r"(?:から|ため)(?:だ|です|だった|でした)?")
+
+
+def _reason_repeating_action(anchor):
+    act = _NAMED_ACT.search(anchor.quote)
+    if not act or not _whole_record_sentence(anchor) or _foreign_reason_anchor(anchor):
+        return False
+    target = act["act"]
+    text = anchor.source.text
+    # A third occurrence, including a second possible antecedent before
+    # the citation, makes the short reference ambiguous.
+    if act["place"]:
+        # 自習室で数学を勉強した → 自習室で勉強したのは… may omit
+        # the subject studied. Keep the place and exclude other study events.
+        if text.count("勉強した") != 2:
+            return False
+        if text.count(target) == 1:
+            target = act["place"] + "勉強した"
+    elif text.count(target) != 2:
+        return False
+    rest = text[anchor.end:]
+    sentences = [item.strip() for item in _RECORD_SENTENCE.findall(rest)]
+    for i, sentence in enumerate(sentences):
+        if not sentence.startswith(target):
+            continue
+        reason = _NAMED_CAUSE.fullmatch(sentence[len(target):])
+        if not reason:
+            return False
+        cause = reason["cause"]
+        if (_FOREIGN_ACTOR.match(cause) or _OTHER_PERSON_STATEMENT.match(cause) or _CHOICE_ACTOR.match(cause)
+                or re.search(r"たぶん|多分|おそらく|恐らく|かもしれ", cause)):
+            return False
+        return (source_context_allows_finite_hints(anchor.quote, *sentences)
+                and not any(_LATER_REASON_QUALIFICATION.search(part) for part in sentences[i + 1:]))
+    return False
+
+
 def _stated_reason(anchor):
     text = anchor.source.text
     prefix = re.split(r"[。！？!?\n\r]", text[:anchor.start])[-1]
@@ -1384,6 +1446,8 @@ def _stated_reason(anchor):
                 return True
     if anchor.source.field in {"thought", "action"} and not suffix.strip():
         sentence = prefix + anchor.quote
+        if _reason_repeating_action(anchor):
+            return True
         subject = _AUTHORED_REASON_SUBJECT.match(sentence)
         remainder = text[anchor.end:]
         following = _NEXT_STATED_REASON.match(remainder)
@@ -1395,7 +1459,7 @@ def _stated_reason(anchor):
         turn = (_REPLY_TURN.fullmatch(sentence) or _REPLY_AFTER_OTHER.fullmatch(sentence)) if whole_state else None
         event = _RECORD_EVENT_END.search(sentence) if whole_state else None
         impression = whole_state and _personal_impression(sentence)
-        switch = _CONTACT_SWITCH.fullmatch(sentence) if whole_state else None
+        switch = (_CONTACT_SWITCH.fullmatch(sentence) or _TWO_CONTACTS.fullmatch(sentence)) if whole_state else None
         reply = (turn or impression or switch or _FINAL_REPLY.search(sentence) or _CONTACT_SEQUENCE.fullmatch(sentence)
                  or (event and (event["listened"] or event["refrained"] or event["advice"]
                                 or event["delay"] or event["asked_wait"])))
@@ -1505,7 +1569,8 @@ def _foreign_reason_anchor(anchor):
     # A final choice may only be reported or denied. The planner's
     # selection can omit both the initial plan and this qualification.
     prefix = re.split(r"[。！？!?\n\r]", anchor.source.text[:anchor.start])[-1].lstrip()
-    if switch := _CONTACT_SWITCH.match(prefix + anchor.quote + rest):
+    if switch := (_CONTACT_SWITCH.match(prefix + anchor.quote + rest)
+                  or _TWO_CONTACTS.match(prefix + anchor.quote + rest)):
         if re.match(r"わけ|訳|の(?:では|じゃ)|と(?!き|ころ)|って|かも|らしい|そう", switch.string[switch.end():]):
             return True
     if _personal_impression(anchor.quote) or _REPLY_AFTER_OTHER.fullmatch(anchor.quote):
@@ -1526,7 +1591,8 @@ def _foreign_reason_anchor(anchor):
     # subject of a prediction such as 後輩が断りづらくなると思った.
     final_reply = _FINAL_REPLY.search(anchor.quote)
     event = _RECORD_EVENT_END.search(anchor.quote)
-    choice = (final_reply or _CHOICE_END.search(anchor.quote) or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
+    choice = (final_reply or _NAMED_ACT.search(anchor.quote) or _CHOICE_END.search(anchor.quote)
+              or _NOT_DONE_END.search(anchor.quote) or _PURCHASE_STATE.search(anchor.quote)
               or _PENDING_REPLY.search(anchor.quote) or event or _options_question(anchor.quote)
               or _DIFFICULTY_END.search(anchor.quote)
               or _REFLECTION_END.search(anchor.quote)
@@ -1660,7 +1726,8 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                         return "quote_unbound"
                     quote, prefix = anchor.quote, ""
             if (prefix or tail) and (contacts := _CONTACT_SEQUENCE.fullmatch(prefix + quote + tail)
-                                     or _CONTACT_SWITCH.fullmatch(prefix + quote + tail)):
+                                     or _CONTACT_SWITCH.fullmatch(prefix + quote + tail)
+                                     or _TWO_CONTACTS.fullmatch(prefix + quote + tail)):
                 # Keep the earlier contact as context. A citation of that
                 # first contact alone cannot be reassigned to the second.
                 if tail or len(prefix) > contacts.start("second"):
