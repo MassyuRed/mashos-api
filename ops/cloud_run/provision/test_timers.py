@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import runpy
 import unittest
+from urllib.error import HTTPError, URLError
 from unittest.mock import Mock, patch
 
 HERE = Path(__file__).resolve().parent
@@ -194,7 +195,7 @@ class Timers(unittest.TestCase):
         old = dict(checked_at=NOW.isoformat(), pending_bundles=0, prior_delivery=0,
                    invalid_bundles=0, tokyo_slots=0, tokyo_permits=0)
         decide, connect = Mock(), Mock(side_effect=AssertionError)
-        with patch.dict(S, now=lambda: NOW), patch.dict(M["P"], connect=connect):
+        with patch.dict(S, now=lambda: NOW), patch.dict(A, connect=connect):
             for data in (old, dict(old, rls_filtered=True), dict(old, rls_filtered=0),
                          dict(old, rls_filtered="false"), dict(old, rls_filtered=None),
                          {"rls_filtered": False}):
@@ -206,7 +207,7 @@ class Timers(unittest.TestCase):
     def test_first_slot_cannot_move_during_consent(self):
         last = U["approval"]("push")["last_render_slot"]
         with patch.dict(S, now=Mock(side_effect=[NOW, NOW+timedelta(minutes=4)])), \
-                patch.dict(M["P"], connect=Mock(side_effect=AssertionError)):
+                patch.dict(A, connect=Mock(side_effect=AssertionError)):
             with self.assertRaisesRegex(SystemExit, "stale-or-overlapping"):
                 M["start"](CFG, IMAGES, "push", last, None, decide=Mock())
 
@@ -220,9 +221,17 @@ class Timers(unittest.TestCase):
     def test_daily_cannot_use_stale_confirmation(self):
         last = U["approval"]("daily")["last_render_slot"]
         with patch.dict(S, now=Mock(side_effect=[NOW, NOW+timedelta(minutes=16)])), \
-                patch.dict(M["P"], connect=Mock(side_effect=AssertionError)):
+                patch.dict(A, connect=lambda _: self.remote_query):
             self.assertRaisesRegex(SystemExit, "timer-expired", M["start"],
                                    CFG, IMAGES, "daily", last, None, decide=Mock())
+
+    def remote_query(self, url, body=None):
+        try:
+            return self.other.query(url, body)
+        except KeyError:
+            if body is None and (url.startswith(S["IAM"]) or url.startswith(S["SCHED"])):
+                raise HTTPError(url, 404, "", {}, None)
+            raise
 
     def test_start_rechecks_public_api_and_privacy_before_grant(self):
         api = self.cloud.docs["api"]
@@ -233,7 +242,7 @@ class Timers(unittest.TestCase):
         def start():
             M["start"](CFG, IMAGES, "push", last, None, decide=decide)
         with patch.dict(S, now=lambda: NOW, activate=lambda *a: activation(*a, clock=lambda: NOW)), \
-                patch.dict(M["P"], connect=lambda _: self.other.query), patch.dict(X["G"], inspect=inspect):
+                patch.dict(A, connect=lambda _: self.remote_query), patch.dict(X["G"], inspect=inspect):
             inspect.return_value = ("enabled", [], (api,))
             self.assertRaisesRegex(SystemExit, "timer-api", start)
             api.update(ingress=X["EXTERNAL"], invokerIamDisabled=True)
@@ -246,6 +255,58 @@ class Timers(unittest.TestCase):
             start()
             self.assertEqual(set(self.other.schedules), {"push"})
             self.assertIn("Emlis-SCHEDULE-READY push", self.out.getvalue())
+
+    def test_existing_daily_checked_readonly_even_after_uncertain_reply(self):
+        self.seed("push")
+        ack = U["approval"]("daily")
+        S["activate"](CFG, IMAGES, "daily", ack, self.other.query, lambda: NOW)
+        writes = list(self.other.writes)
+        def query(url, body=None):
+            if url.startswith(S["IAM"]):
+                return self.other.query(url, body)
+            return self.query(url, body)
+        with patch.dict(S, now=lambda: NOW), patch.dict(A, connect=lambda _: query):
+            def check():
+                M["start"](CFG, IMAGES, "daily", ack["last_render_slot"], None, decide=self.confirm)
+            check()
+            self.assertIn("Emlis-SCHEDULE-READY daily " + ack["first_google_slot"] + " existing", self.out.getvalue())
+            for change in ({"state": "PAUSED"}, {"scheduleTime": NOW.isoformat()}, {"lastAttemptTime": NOW.isoformat()}):
+                with patch.dict(self.other.schedules["daily"], change), self.assertRaises(SystemExit):
+                    check()
+            with patch.dict(self.cloud.docs["daily"], executionCount=1), self.assertRaises(SystemExit):
+                check()
+            policy = self.other.policies[A["endpoint"](CFG,"daily")]
+            with patch.dict(policy, bindings=policy["bindings"][:1]), self.assertRaisesRegex(SystemExit, "daily-grant"):
+                check()
+        self.confirm.assert_not_called()
+        self.assertEqual(self.other.writes, writes)
+
+    def test_daily_missing_is_only_404_and_activates_once(self):
+        self.seed("push")
+        api = self.cloud.docs["api"]
+        api.update(ingress=X["EXTERNAL"], invokerIamDisabled=True)
+        ack = U["approval"]("daily")
+        activation = S["activate"]
+        with patch.dict(S, now=lambda: NOW, activate=lambda *a: activation(*a, clock=lambda: NOW)), \
+                patch.dict(A, connect=lambda _: self.remote_query), patch.dict(X["G"], inspect=lambda *_: ("enabled", [], (api,))):
+            M["start"](CFG, IMAGES, "daily", ack["last_render_slot"], None, decide=self.confirm)
+        self.confirm.assert_called_once_with("daily")
+        self.assertEqual(set(self.other.schedules), {"push","daily"})
+        self.assertIn("Emlis-SCHEDULE-READY daily", self.out.getvalue())
+
+    def test_only_optional_get_can_be_absent(self):
+        for failure in (URLError("offline"), HTTPError("test", 403, "", {}, None), HTTPError("test", 404, "", {}, None)):
+            remote = Mock(side_effect=failure)
+            with patch.dict(A, connect=lambda _: remote):
+                query = M["connect_timer"](CFG)
+                with self.assertRaises((SystemExit, URLError)):
+                    query("test", {"op":"write"}, optional=True)
+                remote.assert_called_once()
+                if getattr(failure, "code", None) == 404:
+                    self.assertIsNone(query("test", optional=True))
+                else:
+                    with self.assertRaises((SystemExit, URLError)):
+                        query("test", optional=True)
 
     def test_inspection_and_invalid_arguments_do_not_write(self):
         self.seed("daily", "push")

@@ -11,6 +11,7 @@ import runpy
 import sys
 import time
 from types import SimpleNamespace
+from urllib.error import HTTPError
 
 X = runpy.run_path(str(Path(__file__).with_name("api_access.py")))
 A, P, require = X["A"], X["P"], X["require"]
@@ -191,9 +192,49 @@ def approve_pause():
     decide("pause")
 
 
+def connect_timer(cfg):
+    # Same retry policy as private handoff. GET and getIamPolicy only.
+    # Preserve the optional GET and error contract expected by schedules.
+    remote = A["connect"](cfg)
+
+    def query(url, body=None, optional=False):
+        try:
+            return remote(url, body)
+        except HTTPError as exc:
+            exc.close()
+            if optional and body is None and exc.code == 404:
+                return None
+            raise SystemExit("Emlis-STOP HTTP-" + str(exc.code)) from None
+    return query
+
+
+def existing_daily(query, cfg, images, first):
+    project = cfg["project"]
+    job = query(scheduler(project, "daily"), optional=True)
+    if job is None:
+        # activate() still requires two independent all-region inventories.
+        return False
+    S["check_schedule"](project, "daily", job, first)
+    jobs = inventory(query, project, cfg["number"])
+    require(set(jobs) == {"push", "daily"} and jobs["push"]["state"] == "ENABLED", "timer-inventory")
+    S["check_schedule"](project, "daily", jobs["daily"], first)
+    doc, _, _, granted = permissions(query, cfg, "daily")
+    require(granted, "daily-grant")
+    S["check_account"](query, project, "daily")
+    P["check_state"]("daily", P["plan"](cfg, images)["daily"], doc)
+    S["check_attempt"]("daily", job, doc)
+    return True
+
+
 def start(cfg, images, role, last, raw, *, decide=decide):
     begun = S["now"]()
     draft = proposal(cfg, images, role, last, raw, begun)
+    if role == "daily":
+        first = S["stamp"](draft["first_google_slot"])
+        if existing_daily(connect_timer(cfg), cfg, images, first):
+            print("Emlis-SCHEDULE-READY daily", first.isoformat(), "existing")
+            return
+        print("Emlis-TIMER daily ABSENT")
     gap = draft.get("pause_review")
     print("東京で開始する処理", "5分ごとの通知" if role == "push" else "毎日0時の集計")
     print("Render最終枠", last, "東京初回", draft["first_google_slot"])
@@ -207,7 +248,15 @@ def start(cfg, images, role, last, raw, *, decide=decide):
     require(timedelta(0) <= moment - begun <= timedelta(minutes=15), "timer-expired")
     draft["approved_at"] = moment.isoformat(timespec="seconds")
     S["window"](cfg, images, role, draft, moment)
-    query = P["connect"](cfg)
+    if role == "daily":
+        # Avoid racing the first seconds of the five-minute sibling.
+        offset = moment.minute % 5 * 60 + moment.second
+        if offset < 65 or offset >= 225:
+            delay = (65 - offset) % 300
+            print("通知処理との重なりを避けるため、次の確認まで", delay, "秒待ちます。")
+            time.sleep(delay)
+            S["window"](cfg, images, role, draft, S["now"]())
+    query = connect_timer(cfg)
     state, _, (api, *_) = X["G"]["inspect"](query, cfg)
     require(state == "enabled" and api["ingress"] == X["EXTERNAL"]
             and api.get("invokerIamDisabled") is True and not api.get("defaultUriDisabled"), "timer-api")
