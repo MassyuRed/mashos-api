@@ -309,6 +309,7 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
                         groups[-1].append([start, end])
                     partition.extend(dict(source_id=item['source_id'], field_path=field,
                                           scalar_ranges=group) for group in groups)
+    include_action = deep_insight
     if long_memo_span is not None:
         if refined:
             raise ValueError('piece_long_memo_scope')
@@ -316,6 +317,9 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
         # Each selected line owns one slot just like a short saved memo.
         # Keep offsets relative to the original, including CRLF and Unicode breaks.
         memo = sources[0]['text_fields']['memo']
+        if not deep_insight:
+            from .piece_consultation_episode import paired_action
+            include_action = paired_action(memo[start:end], sources[0]['text_fields'].get('memo_action'))
         for part in re.finditer(r'[^\r\n\u2028\u2029]+', memo[start:end]):
             if part.group().strip():
                 partition.append(dict(source_id=original.saved_input_id, field_path='memo',
@@ -325,7 +329,7 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
             if not isinstance(text, str) or (original_memo_only and field == 'memo_action'):
                 continue
             if long_memo_span is not None and item['role'] == 'ORIGINAL_INPUT':
-                if not deep_insight or field == 'memo':
+                if not include_action or field == 'memo':
                     continue
             line_endings = (SAVED_PIECE_PARAGRAPH_SEPARATORS
                             if item['role'] in {'ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER', DEEP_INSIGHT_ANSWER_ROLE}

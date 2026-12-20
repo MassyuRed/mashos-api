@@ -2318,6 +2318,9 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
             raise unavailable('piece_long_memo_scope')
         reading_start, reading_end = long_memo_span
         reading_text = text[reading_start:reading_end]
+        if not keep_long_memo_action and secondary:
+            from .piece_consultation_episode import paired_action
+            keep_long_memo_action = paired_action(reading_text, secondary)
         original_memo_only = len(fields) == 2 and not keep_long_memo_action
     marker = None
     if len(fields) == 2 and not select_long_memo:

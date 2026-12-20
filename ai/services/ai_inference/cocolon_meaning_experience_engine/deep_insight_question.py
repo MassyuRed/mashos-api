@@ -1884,7 +1884,7 @@ def _answered_acceptance(plan, prepared):
 def _stated_reason(anchor):
     text = anchor.source.text
     if anchor.source.field in {"thought", "action"}:
-        for reply in decisions.delayed_replies(text):
+        for reply in decisions.separate_replies(text):
             if reply.quote == anchor.quote:
                 # A conjunction can leave the other event's reason in
                 # this sentence. Only the selected reply's cause applies.
@@ -2170,10 +2170,11 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
             quote = quote[turn.start("marked"):]
         effective = decision_occurrences.for_question(selected.text) if selected.field in {"thought", "action"} else None
         if (focus == "REASON" and selected.field in {"thought", "action"}
-                and (replies := decisions.delayed_replies(selected.text))):
-            # Recover a clipped final reply only from its own sentence.
-            # An explanation for the hold does not answer a later decision.
-            stage = next((item for item in replies if item.matches(quote)), None)
+                and (replies := decisions.separate_replies(selected.text))):
+            # Recover a clip from one reply only. Repeated predicates do
+            # not distinguish two tasks, even when one has a reason.
+            matches = [item for item in replies if item.matches(quote)]
+            stage = matches[0] if len(matches) == 1 else None
             if stage is None or (condition and condition != stage.when):
                 return "quote_unbound"
             effective, quote, condition = stage, stage.quote, ""
@@ -2202,8 +2203,8 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                             and (reason := effective.sibling_status(sibling.text))):
                         return reason
                 quote = anchor.quote
-                if isinstance(effective, decisions.DelayedReply):
-                    # The complete three-part account has already fixed the
+                if isinstance(effective, (decisions.DelayedReply, decisions.TaskReply)):
+                    # The complete account has already fixed the
                     # subject, time and polarity of each individual reply.
                     return _Plan(focus, source, quote, condition, ask, anchor)
         if focus == "PREFERENCE" and not condition and _contact_comparison(anchor, ask):
@@ -2648,7 +2649,7 @@ def _feeling_reason_question(anchor, *, draft=None):
 
 def _effective_decision(anchor):
     if anchor.source.field in {"thought", "action"}:
-        for reply in decisions.delayed_replies(anchor.source.text):
+        for reply in decisions.separate_replies(anchor.source.text):
             if reply.quote == anchor.quote:
                 return reply
         choice = decision_occurrences.for_question(anchor.source.text)
@@ -2744,6 +2745,11 @@ def _accept_surface(raw, *, plan, theme):
                 if isinstance(choice, decision_occurrences.Occurrence):
                     # Only an exact echo of the verified utterance can be removed.
                     body = body.removeprefix(f"「{plan.quote}」としたのは、")
+                if isinstance(choice, decisions.TaskReply):
+                    # In an echoed reason question 発表は断った becomes
+                    # 発表を断ったのは. Only this specific task may be echoed.
+                    verb = "断った" if choice.act.startswith("断") else "引き受けた"
+                    body = body.removeprefix(f"{choice.task}を{verb}のは、")
                 body = body.removeprefix(choice.act + "のは、")
             if (task := _ACCEPTED_TASK.fullmatch(plan.quote)) and task["request"]:
                 # The writer can omit the day and 私は when echoing the
@@ -3212,7 +3218,7 @@ def theme_question_aliases(question: str) -> tuple[str, tuple[str, ...]] | None:
 
 def _candidate(question, *, plan, lane, material, question_key=None):
     anchor = plan.anchor
-    stage = _effective_decision(anchor) if plan.is_record_reason and "保留" in anchor.source.text else None
+    stage = _effective_decision(anchor) if plan.is_record_reason else None
     condition_key = identity("deep-insight-condition", _normal(plan.condition)).rsplit("-", 1)[1] if plan.condition else None
     if anchor:
         # Bind the occurrence to its original clause, not the model's choice
@@ -3261,7 +3267,7 @@ def _candidate(question, *, plan, lane, material, question_key=None):
                 prompts.extend(answer.get("previous_question") or answer.get("question") for answer in answers)
                 if any(prompt and _normal(prompt) in (normalized, body) for prompt in prompts):
                     return None
-                if isinstance(stage, decisions.DelayedReply) and any(
+                if isinstance(stage, (decisions.DelayedReply, decisions.TaskReply)) and any(
                         prompt and stage.same_prompt(prompt) for prompt in prompts):
                     return None
     receipt = {
@@ -3628,18 +3634,31 @@ async def generate_question(prepared, sources, *, material, generate):
                           "既出、回答済み、対象を区別できない場合はskipにします。")
     if len(sources) == 1:
         key, row = next(iter(sources.items()))
-        replies = decisions.delayed_replies(row.text) if row.field in {"thought", "action"} else ()
+        replies = decisions.separate_replies(row.text) if row.field in {"thought", "action"} else ()
         open_replies = [stage for stage in replies if not stage.reason]
+        if open_replies and isinstance(open_replies[0], decisions.TaskReply):
+            # Prefer the last unanswered choice without displacing a useful
+            # earlier choice just because the later one was already asked.
+            asked = [item["question"] for group in ("open_emlis_questions", "skipped_emlis_questions",
+                                                     "answered_emlis_questions")
+                     for item in prepared.get(group, ()) if key in item["sources"]]
+            open_replies = [stage for stage in open_replies if not any(stage.same_prompt(q) for q in asked)][-1:]
         if len(open_replies) == 1 and _bind_anchor(row, open_replies[0].quote):
             stage, = open_replies
             planning = {**prepared, "reply_pair": stage.review(),
                         "decision_candidate": {"decision": "ask", "focus": "REASON", "source": key,
                                                "quote": stage.quote, "condition": "", "ask": "引用した内容の理由"}}
-            plan_guidance += ("\n返事を保留したときと、その後の返事の二つを分けて原文と照合します。"
-                              "保留した理由は、後の返事の理由とは限りません。逆も同じです。"
-                              "reply_pairの『今回尋ねる場面』の理由だけを確認してください。"
-                              "その理由がまだ書かれておらず、既出・見送りでなければ、"
-                              "decision_candidateの六項目をそのまま返してください。それ以外はskipです。")
+            if isinstance(stage, decisions.TaskReply):
+                plan_guidance += ("\n依頼された二つの作業を区別し、reply_pairの『今回尋ねる作業』についての本人の判断を原文と照合します。"
+                                  "もう一方の作業の返事や理由を当てはめません。本人が返事を変えた場合は最後の判断が対象です。"
+                                  "その判断が明記され、その理由が未確認で既出・見送りでなければdecision_candidateの六項目を"
+                                  "そのまま返します。それ以外はskipです。")
+            else:
+                plan_guidance += ("\n返事を保留したときと、その後の返事の二つを分けて原文と照合します。"
+                                  "保留した理由は、後の返事の理由とは限りません。逆も同じです。"
+                                  "reply_pairの『今回尋ねる場面』の理由だけを確認してください。"
+                                  "その理由がまだ書かれておらず、既出・見送りでなければ、"
+                                  "decision_candidateの六項目をそのまま返してください。それ以外はskipです。")
         elif (row.field in {"thought", "action"} and (choice := decision_occurrences.for_question(row.text))
                 and not choice.reason and _bind_anchor(row, choice.quote, choice=choice)):
             planning = {**prepared, "personal_decision": choice.review(),
@@ -3778,7 +3797,14 @@ async def generate_question(prepared, sources, *, material, generate):
             and question == choice.question):
         reading = {**reading, "cited_source": plan.source, "citation": plan.quote,
                    "personal_decision": choice.review(), "body": question}
-        if isinstance(choice, decisions.DelayedReply):
+        if isinstance(choice, decisions.TaskReply):
+            source_guidance += ("\nquestionが実際の表示、citationは原文で返事を書いた部分です。"
+                                "material.sourcesにあるcited_sourceの全文で、依頼された二つの作業とそれぞれの返事を照合します。"
+                                "問いにある依頼内容は場面の説明です。判断を変えた場合は変えた作業と時点を照合します。"
+                                "本人が『今回尋ねる作業』にどう返事をしたかは明記され、その判断の理由だけが分からないとき、"
+                                "REASONで新たな情報を尋ねています。別の作業の理由を当てはめません。"
+                                "返事や作業の取り違え、本人以外の判断、理由の記載がある場合や既出・見送りはrejectです。")
+        elif isinstance(choice, decisions.DelayedReply):
             source_guidance += ("\n今回は原文を引用する代わりに、質問を一文で表示します。questionが実際の表示です。"
                                 "引用箇所はcitationです。短い引用だけでは依頼の内容まで分からないため、"
                                 "まずmaterial.sourcesのcited_sourceの全文を読み、personal_decisionと一文ずつ照合します。"

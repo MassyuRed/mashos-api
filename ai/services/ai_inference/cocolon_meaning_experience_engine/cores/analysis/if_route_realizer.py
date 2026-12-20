@@ -19,7 +19,7 @@ from .if_choice_commitments import (changes_someones_choice, choice_condition, c
                                     decides_for_someone, declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     outing_invitee, publishing_limits, quoted_tasks, registration_group, registration_step,
-                                    reply_conflict, reply_deadline, revised_decisions,
+                                    paired_job, reply_conflict, reply_deadline, revised_decisions,
                                     shared_windows, speaking_step, supports_action_reflection, unclear_conversation,
                                     ungrounded_report, work_reply_stage)
 from .if_choice_setting import outside_home, situated_choices
@@ -1050,6 +1050,32 @@ def _work_reply_instructions(intent, limits):
         yield _IF_WORK_REPLY
 
 
+_IF_TWO_JOBS = """
+今回は二つの依頼のうち、最後の一文で本人が考えたいと書いた役目だけを扱います。全案でその役目の名前をchoiceの本文に必ず入れ、別の役目の名前はどの欄にも書きません。どちらの返事も変更しません。"""
+
+
+def _job_focus(job):
+    if job is None:
+        return ''
+    if job.stage == 'decide':
+        return (_IF_TWO_JOBS + f'今回の対象は「{job.role}」、依頼した人は「{job.person}」です。'
+                'labelは見出し。SIMULATED_EXTENSIONのtextには必ず見出しと違う行動の一文を書きます。'
+                f'① {job.role}に必要な準備を{job.person}に尋ね、期限までに自分から返事をします。'
+                f'② 予定表を開いて{job.role}に使える時間を確かめ、期限までに自分から返事をします。'
+                f'③ {job.role}の仕事でやってみたいことを考え、期限までに自分から返事をします。'
+                '「期限までに」は指定の日に書き換えます。期限が指定されていなければ省きます。')
+    if job.stage == 'decline':
+        return (_IF_TWO_JOBS + '三案で次の行動の違いを描きます。SIMULATED_EXTENSIONのtextは必ず敬語の一文。'
+                f'① {job.person}に今回は{job.role}を引き受けられないと簡潔に伝えます。'
+                f'② {job.person}に声をかけてもらったお礼を伝えてから、{job.role}を断ります。'
+                f'③ {job.person}に{job.role}を断ったうえで、準備で手伝えることがあるか尋ねます。'
+                '返事に期限があるときは必ずその日までに自分から連絡します。役目の名前だけを書きません。')
+    detail = f'三案とも「{job.role}の」で行動を具体的に書き始めます。'
+    return (_IF_TWO_JOBS + f'今回の対象は「{job.role}」、依頼した人は「{job.person}」です。'
+            + detail + '各案のSIMULATED_EXTENSIONのtextは具体的な行動を一文だけです。'
+            '敬語で終えます。台詞やかぎかっこ、見出しの繰り返しは不要です。')
+
+
 # Each saved direction reuses the reading chosen when the model was called.
 _AFTER_REPLY = {
     'prepare': """
@@ -1697,7 +1723,8 @@ def prepare_if_model_request(request, *, response=None):
             guidance = _IF_SELF_OVER_TIME + (_IF_REFLECTION_CONTEXT if reflection else '')
             variants[:0] = [(guidance + _IF_MULTIPLE_LIMITS + reply, selected) for reply in instructions_for_work]
             if stage := work_reply_stage(intent['text']):
-                variants.insert(0, (guidance + _IF_MULTIPLE_LIMITS + _AFTER_REPLY[stage], selected))
+                focus = _job_focus(paired_job(intent['text']))
+                variants.insert(0, (guidance + _IF_MULTIPLE_LIMITS + focus + _AFTER_REPLY[stage], selected))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
             variants.extend([(message.removesuffix(_IF_OWN_ACTIONS), branch)
@@ -2955,11 +2982,66 @@ def _reply_unknown(row):
     return None if '／' in text else text
 
 
-def _after_reply_view(rows, stage):
+# The model sometimes puts the job in the choice, the way of deciding
+# in the heading and the concrete action in the effort. Neither a noun
+# by itself nor the position of the card tells us what action to show.
+def _job_action(stage, role, row, unknown):
+    if len(row['frictions']) != 1 or len(row['unmodelled_factors']) != 1:
+        return None
+    label = row['label']
+    effort, factor = row['frictions'][0], row['unmodelled_factors'][0]
+    if stage == 'decide' and unknown == '返事までに準備の内容を聞けるかは分かりません。':
+        if (label == '仕事の内容を確かめる自分' and effort == '確認したいことをまとめる時間' and factor == '事前に必要な作業'):
+            return f'{role}をするにはどんな準備が必要か、頼んだ人に尋ねます。', unknown
+        if (label == '自分の予定を大切にする自分' and effort == '予定表を見直すこと' and factor == '使える時間'):
+            return f'予定表を開いて、{role}に使える時間を確かめます。', 'どれだけ時間を取れるかは分かりません。'
+        if (label == '自分の希望を確かめる自分' and effort == '自分の考えを整理する時間' and factor == '自由に決められる範囲'):
+            return f'{role}の仕事のうち、自分がやってみたいことを考えます。', 'どこまで自分で進め方を選べるかは分かりません。'
+    if stage == 'decline' and unknown == 'いつ連絡が取れるかは分かりません。':
+        if (label == '率直に伝える自分' and effort == '短い返事を考えること'
+                and factor in ('連絡できる時間', '話せる時間')):
+            return f'今回は{role}を引き受けられないと簡潔に伝えます。', unknown
+        if label == '感謝も伝える自分' and effort == 'お礼と返事を言葉にすること' and factor == '話せる時間':
+            return f'声をかけてもらったお礼を伝えてから、{role}を断ります。', '直接話す時間が取れるかは分かりません。'
+        if label == '別の形で協力を申し出る自分' and effort == '準備の内容を尋ねること' and factor == '準備に必要な作業':
+            return f'{role}を断ったうえで、準備で手伝えることがあるか尋ねます。', '手伝える準備があるかは分かりません。'
+    return None
+
+
+def _job_preparation(text, point, details):
+    # A heading about preparing to prepare is not a first action. Keep
+    # the task, addressee and verb, and drop only copied field values.
+    role = r'([一-龥々ァ-ヴー]{1,20})'
+    if m := re.fullmatch(role + r'の担当する範囲を([一-龥々ァ-ヴー]{1,20})に確かめる準備をする。?', text):
+        text = f'{m[1]}としてどこまで担当するのかを{m[2]}に確かめます。'
+    elif m := re.fullmatch(role + r'の準備に必要な作業ごとの時間を見積もる準備をする。?', text):
+        text = f'{m[1]}の準備を作業ごとに分け、それぞれにかかる時間を見積もります。'
+    elif m := re.fullmatch(role + r'の当日の流れを想像して通して練習する準備をする。?', text):
+        text = f'当日の流れを思い浮かべながら、{m[1]}の練習を最初から最後まで通してみます。'
+    else:
+        return text, point
+    main, _, tail = point.partition('。')
+    if main.endswith('分かりません') and tail in details:
+        point = main + '。'
+    return text, point
+
+
+def _after_reply_view(rows, stage, *, job=None, saved=False):
     questions = set()
     for row in rows:
         step, unknown = row['nodes'][-2:]
         text = _prepare_wording(step['text']) if stage == 'prepare' else step['text']
+        point = _reply_unknown(row)
+        if not point:
+            return None
+        if stage == 'prepare' and (saved or job):
+            details = {item for record in rows for item in record['frictions'] + record['unmodelled_factors']}
+            text, point = _job_preparation(text, point, details)
+        if re.fullmatch(r'[一-龥々ァ-ヴー]{1,20}', text) and (saved or job and text in (job.role, job.role + '役')):
+            result = _job_action(stage, text, row, point)
+            if not result:
+                return None
+            text, point = result
         if not re.fullmatch(r'(?:[^。！？]{3,240}。){1,3}', text):
             return None
         deadline = reply_deadline([c['text'] for c in row['required_conditions']])
@@ -2971,9 +3053,6 @@ def _after_reply_view(rows, stage):
         if question in questions:
             return None
         questions.add(question)
-        point = _reply_unknown(row)
-        if not point:
-            return None
         row['nodes'] = [*row['nodes'][:-2], dict(step, text=text + question), dict(unknown, text=point)]
     return rows
 
@@ -3020,7 +3099,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     if stage:
         if intent is not None and work_reply_stage(intent) != stage:
             return None
-        views = _after_reply_view(rows, stage)
+        views = _after_reply_view(rows, stage, job=paired_job(intent) if intent else None, saved=intent is None)
         return dict(packet, scenarios=views) if views else None
     limits = [c['text'] for c in rows[0]['required_conditions']]
     if reading == _FIRST_EXHIBIT:
@@ -3704,6 +3783,7 @@ def _realize_model_set(prepared, response, packet):
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
     work_reply = any(prompt in instruction for prompt in (_IF_WORK_REPLY, _IF_KEEP_REPLY, _IF_DECLINED_REPLY))
     stage = next((key for key, prompt in _AFTER_REPLY.items() if instruction.endswith(prompt)), None)
+    current_job = paired_job(request.branch_intent.text) if stage else None
     current_stage = work_reply_stage(request.branch_intent.text)
     if work_reply or stage:
         instruction = instruction.split(_IF_MULTIPLE_LIMITS, 1)[0]
@@ -3791,6 +3871,8 @@ def _realize_model_set(prepared, response, packet):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
     if (work_reply or stage) and combined is None:
+        if current_job:
+            return _pending(request, 'analysis_if_choices_required', current_job.question())
         return _pending(request, 'analysis_if_choices_required',
                         '今回の依頼に返事をするとき、何を確かめてから決めたいですか？')
     if reading == _LISTENING_TURN and combined is not None:
@@ -4163,8 +4245,10 @@ def _realize_model_set(prepared, response, packet):
                                           if n['origin'] == 'SIMULATED_EXTENSION')
                 if current_stage:
                     material = '。'.join([*proposed_words, *frictions, *factors])
-                    if issue := reply_conflict(current_stage, limits, material):
-                        conflict = issue
+                    if current_job and not current_job.matches(raw_proposal['nodes'][-2]['text'], material):
+                        conflict = current_job.question()
+                    elif issue := reply_conflict(current_stage, limits, material):
+                        conflict = current_job.question() if current_job else issue
                 for pattern, prompt in explicit:
                     if any(pattern.search(word) for word in proposed_words):
                         conflict = prompt
@@ -4208,6 +4292,10 @@ def _realize_model_set(prepared, response, packet):
         route_key = _action_route_key(raw_proposal if combined is not None or in_context is not None or same_action is not None
                                       or weighing is not None or (setting is not None and not from_notice_details)
                                       else proposal)
+        # For a compact choice the raw step contains only the name of
+        # the job. Compare the action backed by its heading and effort.
+        if current_job and raw_proposal['nodes'][-2]['text'] in (current_job.role, current_job.role + '役'):
+            route_key = _action_route_key(proposal)
         if route_key is not None:
             route_keys.append(route_key)
     _require(not remaining_alternatives, 'analysis_if_model_choice_unbound')

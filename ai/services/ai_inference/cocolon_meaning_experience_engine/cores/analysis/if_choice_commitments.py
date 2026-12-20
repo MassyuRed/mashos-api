@@ -1306,7 +1306,99 @@ _WAITING = re.compile(
     r'(?:保留し(?:た|ました)|待ってもら(?:った|いました))(?=[。\n])')
 
 
+# Resolve the decisions by job name, not by order of mention. A role
+# left out of the final question must not become the object of an IF.
+_REQUESTER = r'上司|同僚|先輩|後輩|部長|店長|担当者|取引先|職場'
+_PAIRED_JOB = re.compile(
+    rf'(?:私は、?)?(?P<person>{_REQUESTER})(?:から|に)、?'
+    r'(?:[一-龥々ァ-ヴー]{1,20}の)?(?P<role>[一-龥々ァ-ヴー]{1,20})'
+    r'(?:と(?P<second>[一-龥々ァ-ヴー]{1,20}))?を(?:頼まれ|依頼され)(?:た|ました)')
+_PAIRED_ANSWER = re.compile(
+    rf'(?:(?P<edit>{_CORRECTION})|(?P<later>翌日|後日|次の日)、?)?(?:私は、?)?'
+    r'(?P<role>[一-龥々ァ-ヴー]{1,20})'
+    r'(?:[をは](?:(?P<prepare>引き受け(?:た|ました))|(?P<decline>(?:断る|辞退する)(?:と決め|ことにし)(?:た|ました))'
+    r'|(?P<closed>断った|断りました|辞退した|辞退しました))'
+    r'|(?P<decide>(?:の(?:返事|回答|返答))?[をは]、?(?:いったん|一度)?保留し(?:た|ました)))')
+_JOB_GOALS = {
+    'prepare': re.compile(r'(?:の準備)?[をは]どう(?:進める|準備する)か考えたい(?:です)?'),
+    'decide': re.compile(r'(?:を引き受けるか決める前|の返事をする前)に何を(?:確かめる|確認する|確かめたい|確認したい|確かめておく)か考えたい(?:です)?'),
+    'decline': re.compile(r'をどう断るか考えたい(?:です)?'),
+}
+
+
+@dataclass(frozen=True)
+class JobFocus:
+    stage: str
+    role: str
+    other: str
+    person: str
+
+    def question(self):
+        if self.stage == 'prepare':
+            return f'引き受けた{self.role}について、まずどんな準備をしたいですか？'
+        if self.stage == 'decline':
+            return f'{self.role}を断るとき、{self.person}にどんなことを伝えたいですか？'
+        return f'{self.role}を引き受けるかどうか決める前に、何を確かめたいですか？'
+
+    def matches(self, action, material):
+        if self.role not in action or self.other in material or re.search(r'両方|両業務|どちらも|二つとも', material):
+            return False
+        # A requester in the other decision does not become the addressee.
+        if any(peer != self.person for peer in re.findall(rf'({_REQUESTER})(?=[にへ])', material)):
+            return False
+        return not (self.stage == 'prepare' and _ACCEPTING.search(action))
+
+
+def paired_job(intent):
+    parts = [s.strip() for s in re.split(r'[。\n]', intent) if s.strip()]
+    if len(parts) < 3 or not (jobs := _PAIRED_JOB.fullmatch(parts[0])):
+        return None
+    first, second = jobs['role'], jobs['second']
+    if second:
+        peers = {first: jobs['person'], second: jobs['person']}
+        lines = parts[1:-1]
+    else:
+        extra = _PAIRED_JOB.fullmatch(parts[1])
+        if not extra or extra['second']:
+            return None
+        second = extra['role']
+        peers = {first: jobs['person'], second: extra['person']}
+        lines = parts[2:-1]
+    if first in second or second in first:
+        return None
+    answers = {}
+    unanswered = None
+    if lines and (pending := re.fullmatch(r'まだ([一-龥々ァ-ヴー]{1,20})の返事はしてい(?:ない|ません)', lines[-1])):
+        unanswered = pending[1]
+        lines.pop()
+    for line in lines:
+        # Only split a continuing first-person answer at its predicate.
+        clauses = re.sub(r'(引き受け|保留し)、', r'\1た。', line).replace('断り、', '断った。')
+        for clause in clauses.split('。'):
+            reply = _PAIRED_ANSWER.fullmatch(clause)
+            if not reply or reply['role'] not in peers:
+                return None
+            job = reply['role']
+            following = reply['later'] and answers.get(job) == 'decide'
+            if bool(reply['edit'] or following) != (job in answers):
+                return None
+            answers[job] = reply.lastgroup
+    if len(answers) != 2:
+        return None
+    goal = parts[-1]
+    for role, other in ((first, second), (second, first)):
+        if not goal.startswith(role) or other in goal or unanswered not in (None, role):
+            continue
+        stage = answers[role]
+        if stage == 'prepare' and unanswered:
+            return None
+        if stage in _JOB_GOALS and _JOB_GOALS[stage].fullmatch(goal[len(role):]):
+            return JobFocus(stage, role, other, peers[role])
+
+
 def work_reply_stage(intent):
+    if focus := paired_job(intent):
+        return focus.stage
     match = _NAMED_WORK_REQUEST.match(intent)
     if not match:
         return None

@@ -9187,7 +9187,7 @@ def _listening_text(event, answers):
 
 def _personal_reply(detail):
     return isinstance(detail, dict) and any(detail.get(k) for k in (
-        'hesitation', 'reschedule', 'help_request', 'revised_choice', 'discussion', 'delayed_work'))
+        'hesitation', 'reschedule', 'help_request', 'revised_choice', 'discussion', 'delayed_work', 'paired_work'))
 
 
 def _revised_choice_text(detail, original, answers):
@@ -9256,6 +9256,8 @@ def _personal_reply_reception(event, fields, answers=()):
     """Only the answered prefix explains the author's words, wishes or proposal."""
     from .emlis_question import hesitation_detail, reschedule_detail
 
+    if event[2].get('paired_work'):
+        return _paired_work_response(event, fields, answers)
     if event[2].get('delayed_work'):
         return _delayed_work_response(event, fields, answers)
     if event[2].get('revised_choice') or event[2].get('discussion'):
@@ -9715,6 +9717,31 @@ def _routine_reply(event, answers, original):
     return text + follow
 
 
+def _paired_work_response(event, fields, answers):
+    from .emlis_question import paired_work_answer
+    from .observation_action_context import paired_work_body, paired_work_text
+
+    pair = event[2]['paired_work']
+    if not answers:
+        return paired_work_text(pair, fields)
+    first = answers[0].strip().rstrip('。．.')
+    reason, repeated = paired_work_answer(event, first)
+    if repeated:
+        return paired_work_text(pair, fields)
+    if reason:
+        pair = (pair._replace(accept_reason=reason) if event[2]['task'] == pair.accepted
+                else pair._replace(decline_reason=reason))
+    text = paired_work_body(pair)
+    if not reason:
+        if re.fullmatch(r'(?:今は|まだ)?(?:分|わ)か(?:りません|らない)(?:です)?', first):
+            text += f'{event[2]["task"]}を{event[0]}理由は、今は分からないのですね。'
+        elif re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', first):
+            text += f'「{first}」とも伺いました。'
+        else:
+            return None
+    return _work_response_details(text, event, fields, answers, None)
+
+
 def _delayed_work_response(event, fields, answers):
     from .emlis_question import _ANSWER_EASE, delayed_work_reason, other_work_reason
     from .observation_action_context import delayed_reply_body, delayed_reply_text
@@ -9784,14 +9811,20 @@ def _work_response(event, fields, answers):
 def _work_response_details(text, event, fields, answers, effect, *, later=''):
     from .emlis_question import _DECISION_VALUE, authored_decision_reason, decision_boundary
 
+    pair = event[2].get('paired_work') if isinstance(event[2], dict) else None
     if len(answers) >= 2:
         second = answers[1]
         if effect and (clue := authored_decision_reason(second)):
             text += f'そう考えたきっかけは、{clue}ことだったのですね。'
-        elif not effect and (limit := decision_boundary(event[0], second, True)) and limit['act'].startswith(('断', '返事を保留')):
+        elif (not effect and (limit := decision_boundary(event[0], second, True))
+              and (limit['act'].startswith(('断', '返事を保留')) or
+                   pair and limit['act'].startswith('引き受け'))):
             verb = limit['act'].replace('断ります', '断る').replace('します', 'する')
             choice = limit['condition'] + verb
-            if isinstance(event[2], dict):
+            if pair:
+                verb = verb.replace('引き受けます', '引き受ける')
+                text += f'次に{event[2]["task"]}を頼まれたら、{limit["condition"]}{verb}というお考えなのですね。'
+            elif isinstance(event[2], dict):
                 text += f'一方で、{choice}というお考えもあるのですね。'
             else:
                 text += f'一方で、{choice}と伺いました。'
@@ -9805,6 +9838,11 @@ def _work_response_details(text, event, fields, answers, effect, *, later=''):
             text += f'{effect["person"]}の答えやすさを気にかけたのは、{priority}からなのですね。'
         elif not effect and _DECISION_VALUE.fullmatch(third):
             value = third.replace('しています', 'している').replace('してる', 'している').removesuffix('です')
+            if pair and (feeling := _decision_feeling(fields)):
+                if value.startswith('家族と'):
+                    value = 'ご' + value
+                point = value + ('という思い' if value.endswith('たい') else 'こと')
+                return text + f'{point}も、{feeling}も、Emlisに伝わりました。'
             text += f'返事を決めるときは、{value}のですね。'
         elif re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', third):
             text += f'「{third}」というお話も伺いました。'
