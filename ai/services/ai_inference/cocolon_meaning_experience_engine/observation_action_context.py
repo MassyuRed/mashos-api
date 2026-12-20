@@ -1227,18 +1227,108 @@ def _receive_work_acceptance(current, records):
     return past + received + follow
 
 
+def _delayed_pair(record):
+    from .emlis_question import delayed_work_reply
+
+    source = '。'.join(s.strip().rstrip('。．.') for s in
+                      (record.get('memo') or '', record.get('memo_action') or '') if s.strip())
+    return delayed_work_reply(source)
+
+
+def _earlier_pause(pair, current, records):
+    """Compare a shared reason for waiting, without turning it into a reason for the final reply."""
+    if not pair.hold_reason or not pair.choice_reason or not (earlier := _prior_context(current, records)):
+        return None
+    prior = _delayed_pair(earlier[0])
+    if (not prior or prior.hold_reason != pair.hold_reason or not prior.choice_reason
+            or prior.choice_reason == pair.choice_reason or {prior.choice, pair.choice} != {'断った', '引き受けた'}
+            or any(prior.request[k] != pair.request[k] for k in
+                   ('person', 'task', 'occasion', 'before_person', 'before_task'))):
+        return None
+    # A day relative to the previous entry cannot be read as today's date.
+    if (prior.when in ('今日', '今朝') or pair.request['request_date']
+            or re.search(r'今日|明日|昨日|今朝|昨夜|今週|来週|先週|今月|来月|先月|今回|前回',
+                         prior.hold_reason + prior.choice_reason + pair.request['task'] + (pair.request['occasion'] or ''))):
+        return None
+    return prior
+
+
+def _reason_text(reason):
+    if reason.startswith('家族と'):
+        return 'ご' + reason
+    if motive := _ACCEPTANCE_MOTIVE.fullmatch(reason):
+        if motive['view']:
+            return f'「{motive["view"]}」と考えた'
+        return 'ご自身が' + motive['wish']
+    return reason
+
+
+def _because(reason):
+    why = _reason_text(reason)
+    if why.endswith('たかった'):
+        return why.removesuffix('かった') + 'くて'
+    if why.endswith('があった'):
+        return why.removesuffix('た') + 'て'
+    return why + ('から' if why.endswith('だ') else 'ので')
+
+
+def _later(when):
+    return when + ('に' if when in ('翌日', '次の日', '翌週', 'その日の夜') else '、')
+
+
+def delayed_reply_body(pair, earlier=None):
+    """Keep the writer's reason beside the particular choice it explains."""
+    from .emlis_question import _RECIPIENT
+
+    request = pair.request
+    date = request['request_date'] + '、' if request['request_date'] else ''
+    sudden = request['before_person'] or request['before_task'] or ''
+    who = _RECIPIENT.get(request['person'], request['person'])
+    task = (request['occasion'] or '') + request['task']
+    scene = f'{date}{who}から{sudden}{task}を頼まれ'
+    when = _later(pair.when)
+    if earlier:
+        prior_choice = '断り' if earlier.choice == '断った' else '引き受け'
+        return (f'{scene}て、{pair.hold}のは、以前も今回も{_reason_text(pair.hold_reason)}からなのですね。'
+                f'以前は{_because(earlier.choice_reason)}{_later(earlier.when)}{prior_choice}、'
+                f'今回は{_because(pair.choice_reason)}{when}{pair.choice}と伺いました。')
+    why = _because(pair.hold_reason) + '、' if pair.hold_reason else ''
+    if not pair.choice_reason:
+        return f'{scene}て、{why}{pair.hold}あと、{when}{pair.choice}のですね。'
+    return (f'{scene}たとき、{why}{pair.hold}のですね。'
+            f'{when}{pair.choice}のは、{_reason_text(pair.choice_reason)}からだと伺いました。')
+
+
+def delayed_reply_text(pair, current, records=()):
+    if not (follow := _conversation_follow(current)):
+        return None
+    if _degree(current, '悲しみ') == '少し':
+        follow = '少し悲しい今のお気持ちも、Emlisに伝わりました。'
+    if _degree(current, '怒り') == 'とても':
+        follow = '今の強い怒りも、Emlisは大切に受け止めています。'
+    if _degree(current, '不安') == 'とても' and pair.choice_reason and _ACCEPTANCE_MOTIVE.fullmatch(pair.choice_reason):
+        follow = 'その思いも、今の強い不安も、Emlisは大切に受け止めています。'
+    return delayed_reply_body(pair, _earlier_pause(pair, current, records)) + follow
+
+
 def receive_action_context(current, text, records):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
     memo, action = ((current.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
-    if not memo or not isinstance(text, str) or not text.strip():
+    if not isinstance(text, str) or not text.strip():
+        return None
+    pair = _delayed_pair(current) if '保留' in memo + action else None
+    if not memo and not pair:
         return None
     moved = _schedule_change(memo)
-    if not action and not moved:
+    if not action and not moved and not pair:
         return _receive_reflection(memo, text) if not records else None
     visible = _top_level_text(text)
     if not visible or not visible.strip():
         return None
+    if pair:
+        received = delayed_reply_text(pair, current, records)
+        return received if received != text else None
     if '引き受け' in memo and (accepted := _receive_work_acceptance(current, records)):
         return accepted if accepted != text else None
     if re.search(r'[度回通]', action) and (contacts := _receive_numbered_contacts(current, memo, action)):

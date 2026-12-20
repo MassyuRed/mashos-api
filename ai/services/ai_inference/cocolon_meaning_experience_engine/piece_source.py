@@ -153,14 +153,19 @@ def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, in
     account fits, in its original order, inside the existing text limits.
     """
     from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
-    from piece_v2_content_policy import ENVELOPES
+    from piece_v2_content_policy import ENVELOPES, _count_essay_stops
     from piece_v2_generation import _contains_only_written_label_quotes, _sentences
 
-    if not memo:
+    if not memo or not isinstance(action, str):
         return None
     paragraphs = tuple(re.finditer(r'[^\r\n\u2028\u2029]+', memo))
-    if (len(re.sub(r'\s', '', memo)) <= ENVELOPES['short_essay'][1]
-            and sum(bool(paragraph.group().strip()) for paragraph in paragraphs) <= 3):
+    # A short entry can still exceed the essay's sentence limit. Use the
+    # same quote/訂正。 counting rule as the final Piece. Do not split a
+    # single intact paragraph just to make something fit.
+    _, characters, stops = ENVELOPES['short_essay']
+    within_size = (len(re.sub(r'\s', '', memo)) <= characters
+                   and sum(bool(paragraph.group().strip()) for paragraph in paragraphs) <= 3)
+    if within_size and (len(paragraphs) < 2 or _count_essay_stops(memo) <= stops):
         return None
     # Use the saved text's quote boundaries, including across pasted lines.
     quotes, balanced = _body_primary_quote_spans(memo,
@@ -212,6 +217,15 @@ def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, in
         # Always keep its surrounding sentences, including qualifications.
         span = None if quotes else _diary_highlight(memo, paragraphs, action)
     elif len(choices) == 1 and choices[0] is not None:
+        # This shorter entry previously stayed whole. Never separate a
+        # qualification in another paragraph or in the saved action.
+        from .piece_consultation_episode import _OTHER_ACCOUNT
+        if within_size and any(
+                _ACCOUNT_RETRACTION.search(text) or _ACCOUNT_OUTSIDE.search(text) or _OTHER_ACCOUNT.search(text)
+                or _QUALIFIED_CONTEXT.search(text) or _OTHER_DECISION.search(text)
+                or re.search('訂正|実際|本当|夢だった|なかった|ていない|「|」', text)
+                for text in [action] + [p[0] for p in paragraphs if p != choices[0]]):
+            return None
         span = choices[0].span()
     else:
         return None
@@ -1275,7 +1289,7 @@ def _digest(text: str) -> str:
 
 
 def piece_paired_public_slots(slots):
-    """Present two explicitly named peers by their order in this one scene.
+    """Present explicitly named peers by their order in this one scene.
 
     Keep the frozen source, field coordinates and model receipt intact. Only
     the transported literal and its reversible character encoding use roles.
@@ -1284,11 +1298,15 @@ def piece_paired_public_slots(slots):
         return slots
     source = slots['memo_0']['literal']
     from .piece_consultation_episode import paired_speakers
-    if not paired_speakers(source):
+    if not (scene := paired_speakers(source)):
+        # No fallback to sending the private literal when a group is
+        # recognized but the speaker sequence or a bare name is ambiguous.
+        if '「' in source and source.count('さん') >= 2:
+            _role_bindings(source)
         return slots
     bindings = _role_bindings(source)
     aliases = piece_public_role_aliases(bindings, reading=source)
-    if len(aliases) != 2:
+    if len(aliases) != len(scene[1]):
         raise unavailable('public_role_binding_ambiguous')
     public = source
     for b in bindings:
@@ -1365,14 +1383,14 @@ def piece_public_role_aliases(bindings: tuple[PieceRoleBinding, ...], *, reading
         for name in resolved:
             del pending[name]
     if len(set(by_name.values())) != len(by_name):
-        # Source order, never spelling, distinguishes the two people. Do not
+        # Source order, never spelling, distinguishes the speakers. Do not
         # generalize this to an arbitrary pair of duplicate roles.
         from .piece_consultation_episode import paired_speakers
         scene = paired_speakers(reading)
-        if (scene and len(bindings) == 2 and tuple(by_name) == scene[1]
+        if (scene and len(bindings) == len(scene[1]) and tuple(by_name) == scene[1]
                 and all(b.role == scene[0] for b in bindings)):
             return {name: order + 'の' + scene[0]
-                    for name, order in zip(scene[1], ('一人目', '二人目'))}
+                    for name, order in zip(scene[1], ('一人目', '二人目', '三人目'))}
         raise unavailable('public_role_binding_ambiguous')
     return by_name
 

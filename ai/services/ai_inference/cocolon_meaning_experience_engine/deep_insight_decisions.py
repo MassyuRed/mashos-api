@@ -3,6 +3,7 @@ from dataclasses import dataclass
 import re
 
 from .deep_insight_consultations import _PERSON, _SELF, _TOPIC, _WHY
+from .natural_reply_cognition import source_context_allows_finite_hints
 
 
 _AGAIN = r"(?:もう一度|もう一回|再び|改めて)"
@@ -57,6 +58,94 @@ class Decision:
         else:
             fields = {"判断前の経緯": list(self.context)}
         return {**fields, "本人の判断": self.quote, "判断の理由": [self.reason] if self.reason else []}
+
+
+# Only a complete request, hold and later reply can supply a shared
+# object. Do not infer an answer from a plan or a reply by someone else.
+_REQUEST = re.compile(
+    rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
+    r"(?:頼まれ|依頼され)(?:た|ました)")
+_REPLY_PREFIX = rf"(?:(?:{_SELF})?(?P<why>{_WHY}))?(?:{_SELF})?"
+_HOLD = re.compile(_REPLY_PREFIX + r"(?P<act>(?:いったん|一旦)?返事を(?:いったん|一旦)?保留に?し(?:た|ました))")
+_LATER = re.compile(r"(?P<when>翌日|翌朝|次の日|後日)(?:には?|は)?、?" + _REPLY_PREFIX +
+                    r"(?P<act>断(?:った|りました)|引き受け(?:た|ました))")
+
+
+@dataclass(frozen=True)
+class DelayedReply(Decision):
+    task: str
+    when: str
+
+    def review(self):
+        request, hold, answer = self.context
+        return {"依頼": request, "保留したとき": hold, "後の返事": answer,
+                "今回尋ねる場面": self.kind, "本人の判断": self.quote,
+                "判断の理由": [self.reason] if self.reason else []}
+
+    def matches(self, quote):
+        if not self.quote.endswith(quote):
+            return False
+        if quote.endswith(self.act):
+            return True
+        return self.act.endswith(quote) and quote.startswith("返事を保留")
+
+    def same_prompt(self, prompt):
+        # The home question can name both steps, even though only one
+        # is being asked about. Match the requested reply at the end.
+        if self.task not in prompt or "頼まれ" not in prompt:
+            return False
+        if not self.when:
+            target = r"返事を(?:一度|いったん|一旦)?保留に?した"
+        else:
+            verb = "断った" if self.act.startswith("断") else "引き受けた"
+            target = rf"{self.when}に?、?(?:{self.task}を)?{verb}"
+        return bool(re.search(target + r"のは(?:なぜ|どうして)ですか[？?]$", prompt))
+
+    def sibling_status(self, text):
+        if not source_context_allows_finite_hints(text):
+            return "quote_unbound"
+        for other in delayed_replies(text):
+            if other.context[0] == self.context[0] and other.kind == self.kind and self.when == other.when:
+                if other.act != self.act:
+                    return "quote_unbound"
+                if other.reason:
+                    return "known_reason"
+        for line in text.strip().strip("。").split("。"):
+            if self.when:
+                line = re.sub(rf"^{self.when}(?:には?|は)?、?", "", line)
+            target = re.escape(self.act)
+            if self.kind == "保留したとき":
+                target = r"(?:いったん|一旦)?返事を(?:いったん|一旦)?保留に?した"
+            elif self.act.startswith("断"):
+                target = "断った"
+            elif self.act.startswith("引き受け"):
+                target = "引き受けた"
+            if re.fullmatch(rf"(?:{_SELF})?(?:{self.task}を)?{target}(?:のは|理由は)、?[^。]{{2,40}}から(?:だ|です)?", line):
+                return "known_reason"
+        return super().sibling_status(text)
+
+
+def delayed_replies(text):
+    if "保留" not in text or not source_context_allows_finite_hints(text):
+        return ()
+    # A contrast may connect the two statements in one sentence.
+    # Each quoted clause must still be a literal substring of the record.
+    lines = tuple(s.strip() for s in re.split(
+        r"。|(?<=た)(?:が|けど|けれども?)、(?=翌日|翌朝|次の日|後日)", text.strip().removesuffix("。")))
+    if len(lines) != 3 or not (request := _REQUEST.fullmatch(lines[0])):
+        return ()
+    hold, later = _HOLD.fullmatch(lines[1]), _LATER.fullmatch(lines[2])
+    if not hold or not later:
+        return ()
+    task, who, when = request["task"], request["who"], later["when"]
+    verb = "引き受ける" if later["act"].startswith("引き受け") else "断る"
+    mark = "後日" if when == "後日" else f"返事を保留した{when}"
+    first = f"{who}から{task}を頼まれたとき、返事を保留したのはなぜですか？"
+    last = f"{mark}、{task}を{verb}決め手になったのは何でしたか？"
+    return (
+        DelayedReply(lines[1], hold["act"], first, "保留したとき", lines, hold["why"] or "", task, ""),
+        DelayedReply(lines[2], later["act"], last, "後の返事", lines, later["why"] or "", task, when),
+    )
 
 
 def _repeated(rows):

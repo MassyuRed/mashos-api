@@ -529,21 +529,28 @@ def build_piece_model_messages(prepared, *, include_authoring_constraints=False,
                                            if item['field_path'] != 'memo_action']
             instruction += ('\nこの作品には本人の思考欄だけを使います。'
                             '選んだ本文の欄とliteralを使い、独立した行動やその理由を補わないでください。')
-        if control.get('long_memo_selection') is True:
+        # One complete conversation can also fit the regular memo. Use
+        # the same speaker numbering and omit the duplicate private text
+        # in either transport. The signed-off preparation stays untouched.
+        shared_roles = False
+        if len(sources) == 1 and set(control['field_slots']) == {'memo_0'}:
+            from cocolon_meaning_experience_engine.piece_source import piece_paired_public_slots
+            public_slots = piece_paired_public_slots(control['field_slots'])
+            if public_slots is not control['field_slots']:
+                shared_roles = True
+                control['field_slots'] = public_slots
+                if 'authoring_constraints' in control:
+                    control['authoring_constraints']['field_slots']['memo_0']['named_people'] = []
+        if control.get('long_memo_selection') is True or shared_roles:
             original_source = sources[0]
             original_source['original'].pop('memo')
-            original_source['original'].pop('memo_action')
+            original_source['original'].pop('memo_action', None)
             original_source.pop('text_fields')
             original_source.pop('evidence')
-            if len(sources) == 1:
-                from cocolon_meaning_experience_engine.piece_source import piece_paired_public_slots
-                public_slots = piece_paired_public_slots(control['field_slots'])
-                if public_slots is not control['field_slots']:
-                    control['field_slots'] = public_slots
-                    # Remove the redundant private name table as well. The
-                    # unchanged source is still used to check the result.
-                    if 'authoring_constraints' in control:
-                        control['authoring_constraints']['field_slots']['memo_0']['named_people'] = []
+        if shared_roles and not control.get('long_memo_selection'):
+            instruction += ('\n同じ関係の人を紹介順に区別しています。発言順に番号を振り直さず、'
+                            'field_slotsのliteralを句読点も含めてそのまま使ってください。')
+        if control.get('long_memo_selection') is True:
             focus = ('ひと続きの段落' if 'memo_1' in control['field_slots'] else '一つの段落')
             instruction += (f'\n長い記録から、本人が書いた考えを伝える{focus}を渡しています。'
                 'field_slotsのliteralだけを使用し、本人の判断、条件、留保、出来事の範囲と順序を保ってください。'

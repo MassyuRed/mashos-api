@@ -3202,7 +3202,110 @@ def _discussion_choice(source):
         choice_index=source.count('。'), exchange=dict(span_count=source.count('。') + 1))
 
 
+class DelayedWorkReply(NamedTuple):
+    request: re.Match
+    hold: str
+    hold_reason: str | None
+    when: str
+    choice: str
+    choice_reason: str | None
+    hold_index: int
+    choice_index: int
+
+
+_BEFORE_HOLD = re.compile(_DECISION_SELF + _REQUEST_WITH_DATE + r'(?:て[、，,]?|[、，,]|(?:た|ました)。\s*)')
+_STATED_REASON = r'(?:(?P<reason>[^、，,。「」『』！？!?\r\n]{1,56}(?:た|ない))(?:ので|から)[、，,]?)?'
+_OTHER_REPLY = re.compile(
+    rf'(?:{_REQUEST_PERSON})[はがも]|保留|引き受け|断った|断る|訂正|撤回|取り消|取消|見送|承諾|頼まれ|依頼され|お願いされ')
+_HOLD_THEN = re.compile(
+    _DECISION_SELF + _STATED_REASON +
+    r'(?P<hold>(?:(?:その場|その日)では[、，,]?)?(?:(?:一度|いったん|一旦)[、，,]?)?'
+    r'(?:返事|返答|回答)(?:を|は)(?:一度|いったん|一旦)?保留し)'
+    r'(?:(?:た|ました)。\s*|て(?:から)?[、，,]?|[、，,])')
+_LATER_REPLY = re.compile(
+    r'(?P<when>翌日|次の日|翌朝|後日|翌週|その後|その日の夜|今日|今朝)(?:に|は)?[、，,]?'
+    + _DECISION_SELF + _STATED_REASON + _REPLY_DECISION)
+
+
+def delayed_work_reply(source):
+    """One identified request, a pause and a later choice. Reasons stay on their own action."""
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR
+
+    if '保留' not in source or len(source) > 260:
+        return None
+    request = _BEFORE_HOLD.match(source)
+    if (not request or not request['person'] or re.search(r'何|誰|仮定|伝聞', request['task'])
+            or not (pause := _HOLD_THEN.match(source, request.end()))
+            or not (later := _LATER_REPLY.fullmatch(source, pause.end()))):
+        return None
+    if later['object'] and later['object'] != request['task']:
+        return None
+    if later['when'] in ('今日', '今朝') and request['request_date'] not in ('昨日', '一昨日', '先日', '先週', '昨夜'):
+        return None
+    for reason in (pause['reason'], later['reason']):
+        if reason and not _ANSWER_EASE.fullmatch(reason) and (
+                _OTHER_ACTOR.search(reason) or _OTHER_REPLY.search(reason)
+                or authored_decision_reason(reason + 'から') != reason):
+            return None
+    return DelayedWorkReply(request, _plain_invitation_reply(pause['hold'] + 'た'), pause['reason'],
+                            later['when'], _plain_invitation_reply(later['act']), later['reason'],
+                            source.count('。', 0, pause.start()), source.count('。', 0, later.start()))
+
+
+def _delayed_work_question(source):
+    pair = delayed_work_reply(source)
+    if not pair or (pair.hold_reason and pair.choice_reason):
+        return None
+    # Ask about the final decision first. Only go back to the pause when
+    # the writer has already explained why they chose their later reply.
+    ask_hold = bool(pair.choice_reason)
+    request = pair.request
+    subject = (request['occasion'] or '') + request['task']
+    who = _RECIPIENT.get(request['person'], request['person'])
+    focus = pair.hold if ask_hold else pair.choice
+    when = pair.when + ('に' if pair.when in ('翌日', '次の日', '翌週', 'その日の夜') else '、')
+    date = request['request_date'] + '、' if request['request_date'] else ''
+    scene = f'{date}{who}から{subject}を頼まれ'
+    prompt = (f'{scene}たとき、{focus}のはどうしてですか？' if ask_hold else
+              f'{scene}て返事を保留したあと、{when}{focus}のはどうしてですか？')
+    return focus, prompt, dict(task=request['task'], weighed=None, delayed_work=pair,
+                               choice_index=pair.hold_index if ask_hold else pair.choice_index,
+                               exchange=dict(span_count=source.count('。') + 1))
+
+
+def other_work_reason(pair, answer):
+    """Return the explicitly named other decision's reason and its known value, if any."""
+    # Accept only qualifiers belonging to that same reply. A different
+    # day, person or task cannot establish that a reason was repeated.
+    prefix = (rf'(?:{re.escape(pair.when)}(?:に|は)?[、，,]?)?' if pair.choice_reason
+              else r'(?:(?:いったん|一旦|一度)[、，,]?)?')
+    named = re.fullmatch(
+        _DECISION_SELF + prefix + _DECISION_SELF +
+        r'(?P<action>[^。「」『』！？!?、，,\r\n]{2,45})(?:のは|理由は)[、，,]?(?P<because>.+)',
+        answer.strip().rstrip('。．.'))
+    if not named:
+        return None
+    other = pair.choice if pair.choice_reason else pair.hold
+    if not other.endswith(named['action']) or not re.search(r'保留|引き受け|断っ|断る|承諾', named['action']):
+        return None
+    return authored_decision_reason(named['because']), pair.choice_reason or pair.hold_reason
+
+
+def delayed_work_reason(event, answer):
+    """Do not move an answer about the other day onto the issued question."""
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR
+
+    answer = answer.strip().rstrip('。．.')
+    if reason := work_reply_reason(event, answer):
+        return reason
+    if _OTHER_ACTOR.search(answer) or _OTHER_REPLY.search(answer):
+        return None
+    return authored_decision_reason(answer)
+
+
 def _consultation_exchange(source):
+    if delayed := _delayed_work_question(source):
+        return delayed
     if discussion := _discussion_choice(source):
         return discussion
     if revised := _revised_consultation(source):
@@ -3388,13 +3491,16 @@ _ANSWER_EASE = re.compile(
 def work_reply_reason(event, answer):
     """A direct answer to a particular work request, including a short answer without から."""
     detail = event[2]
+    delayed = detail.get('delayed_work') if isinstance(detail, dict) else None
+    if delayed:
+        detail = delayed.request
     if (isinstance(detail, dict) or not detail['task']
             or (detail['person'] and not re.fullmatch(rf'(?:会社の|職場の)?{_WORK_PERSON}', detail['person']))):
         return None
     raw = answer.strip().rstrip('。．.')
     reason = authored_decision_reason(raw) or re.sub(r'(?:から|ので)(?:です)?$', '', raw)
     reason = reason.replace('思いました', '思った').replace('考えました', '考えた').replace('でした', 'だった')
-    if detail.re is _REPLIED and re.search(r'引き受け(?:た|ました|る)', detail['act']):
+    if (delayed or detail.re is _REPLIED) and re.search(r'引き受け(?:た|ました|る)', event[0] if delayed else detail['act']):
         if _ROLE_BELIEF.fullmatch(reason) or _WANTED_WORK.fullmatch(reason):
             return reason
     if _ANSWER_EASE.fullmatch(reason):
@@ -3563,6 +3669,9 @@ _PRIOR_COMMITMENT = re.compile(
 
 
 def decision_step(event, answers, work, *, issued_prompt=None, previous_step=None):
+    if isinstance(event[2], dict) and event[2].get('delayed_work'):
+        reason = work_reply_reason(event, answers[0]) if work and answers else None
+        return _work_reply_step(event, reason, answers) if reason else None
     if isinstance(event[2], dict) and (event[2].get('revised_choice') or event[2].get('discussion')):
         return None
     if isinstance(event[2], dict) and event[2].get('routine'):

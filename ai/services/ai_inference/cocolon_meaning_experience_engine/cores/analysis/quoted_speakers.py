@@ -10,8 +10,14 @@ from .ordinary_choice_evidence import _NAMED_CONTEXT, WrittenChoice, source_cont
 
 SPEAKER_EDGE = '会話での発言と自分の判断'
 _SELF = r'(?:私|わたし|僕|ぼく|俺|自分)'
-_QUALIFIED = rf'(?:{_ROLE}|伯母|叔母|叔父|伯父)の{_NAME}'
-_ROLE_NAME = rf'(?:{_QUALIFIED}|{_ROLE}|{_NAME}|伯母|叔母|叔父|伯父|{_SELF})'
+_RELATION = rf'(?:{_ROLE}|伯母|叔母|叔父|伯父)'
+_QUALIFIED = rf'{_RELATION}の{_NAME}'
+_COUNTS = {digit: count for count, digits in enumerate(('三3３', '四4４', '五5５'), 3) for digit in digits}
+_ROSTER = re.compile(
+    rf'(?P<role>{_RELATION})の(?P<names>{_NAME}(?:[、・と]{_NAME}){{2,4}})の'
+    r'(?P<count>[三四五345３４５])人(?:が話した|で話した|で相談した)。')
+_GROUP_END = re.compile(r'と(?P<count>[三四五345３４５])人が話した。')
+_ROLE_NAME = rf'(?:{_QUALIFIED}|{_RELATION}|{_NAME}|{_SELF})'
 _HEAD = re.compile(rf'(?P<topic>{_NAMED_CONTEXT}|待ち合わせ場所|飾り(?:付け)?)(?:の相談(?:では?|。)|の話し合いでは?|の話では?|について)、?')
 # An omitted label is an unknown speaker. It never inherits either neighbour.
 _COLON = re.compile(rf'(?:(?P<person>{_ROLE_NAME})?[：:])? *(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？\n]|$)')
@@ -110,6 +116,43 @@ def candidate_records(fields):
         if field['field_path'] in ('memo', 'memo_action') and ('選んだ' in text or '決めた' in text):
             decisions.add(field['record'])
     return quoted & decisions
+
+
+def group_plan_guidance(material):
+    """Keep the conversation between the list of names and the decision."""
+    import json
+    from analysis_plan_source_choices import prepare
+    from .semantic_admission import _semantic_qualification_spans
+
+    fields = material['fields']
+    if len(fields) != 2 or len(material['records']) != 2:
+        return ''
+    sentences = {}
+    for f, record in zip(fields, material['records'], strict=True):
+        if (f['record'] != record['record'] or f['source_role'] != 'ORIGINAL_INPUT'
+                or f['field_path'] != 'memo' or not f.get('fragment_is_complete_field', True)):
+            return ''
+        text = f['text']
+        head = _HEAD.match(text)
+        if not head or not _ROSTER.match(text, head.end()) or not _read(text):
+            return ''
+        spans = _semantic_qualification_spans(text)
+        if len(spans) != 3 or ''.join(spans) != text:
+            return ''
+        sentences[f['field']] = spans
+    _, choices, _ = prepare(material)
+    cues = {}
+    for (field, cue), quote in choices.items():
+        cues.setdefault((field, quote), cue)
+    nodes = []
+    for index, (field, spans) in enumerate(sentences.items(), 1):
+        if any((field, sentence) not in cues for sentence in spans):
+            return ''
+        evidence = [dict(quote=cues[field, sentence], field=field) for sentence in spans]
+        nodes.append(dict(node_id=f'n{index}', units=[dict(evidence=evidence)]))
+    return (' 各記録の参加者、実際の発言、本人の選択と理由の三文を順に残します。紹介順を発言順に使いません。'
+            '各文に対応する原文の候補を一度ずつ選ぶと、nodesは次の通りです。'
+            + json.dumps(nodes, ensure_ascii=False, separators=(',', ':')))
 
 
 def node_guidance(material):
@@ -273,7 +316,7 @@ def _dialogue(text):
         tail = text[1:] if closing else text
     if not 2 <= len(turns) <= 5:
         return
-    ending = re.match(r'(?:(?:と(?:二人が話した|話していた|メモした|記録した))?。|、)', tail)
+    ending = _GROUP_END.match(tail) or re.match(r'(?:(?:と(?:二人が話した|話していた|メモした|記録した))?。|、)', tail)
     if tail and not ending:
         return
     return _attributions(turns, tail[ending.end():] if ending else '')
@@ -333,6 +376,9 @@ def _read(text):
         return
     head = _HEAD.match(text)
     passage = text[head.end():] if head else text
+    roster = _ROSTER.match(passage)
+    if roster:
+        passage = passage[roster.end():]
     reworded = _reworded(passage)
     parsed = reworded or _dialogue(passage)
     if not parsed:
@@ -343,6 +389,16 @@ def _read(text):
     turns, tail, corrected, withdrawn = resolved
     if _EXCLUDE.search(tail) or reworded and corrected:
         return
+    if roster:
+        # A list identifies the group. Only the labels attached to each
+        # remark, or an explicit attribution, identify its speaker.
+        names = re.split('[、・と]', roster['names'])
+        count = _COUNTS[roster['count']]
+        prefix = roster['role'] + 'の'
+        if (len(names) != count or len(set(names)) != count
+                or {p.removeprefix(prefix) for p, _ in turns} != set(names)):
+            return
+        turns = tuple((prefix + p.removeprefix(prefix), words) for p, words in turns)
     # Never count a bare role or a bare name as a separate person from
     # someone introduced with that role and name in this conversation.
     people = {person for person, _ in turns if person}
@@ -354,6 +410,10 @@ def _read(text):
                 return
             named.add(name)
     # The head count must hold *after* assigning and correcting labels.
+    if ending := _GROUP_END.search(passage):
+        count = _COUNTS[ending['count']]
+        if len(people) != count or any(not p for p, _ in turns):
+            return
     if 'と二人が話した。' in passage:
         named = {p for p, _ in turns if p}
         if len(named) > 2 or len(named) + sum(not p for p, _ in turns) < 2:
@@ -614,6 +674,59 @@ def _transcript(scene, *, detailed=False, previous=False):
     return ''.join(lines) if scene.anonymous else '、'.join(lines) + 'と話しました。'
 
 
+def _group_remarks(scene, *, together=False):
+    # In the short comparison keep the order of the remarks. When
+    # explaining the choice, collect identical remarks by speaker.
+    role, names = scene.shared_role
+    by_words = {}
+    lines = []
+    for name, (_, words) in zip(names, scene.remarks, strict=True):
+        particle = 'も' if lines and words == scene.remarks[len(lines) - 1][1] else 'は'
+        lines.append(f'{name}{particle}「{words}」')
+        by_words.setdefault(words, []).append(name)
+    if len(by_words) == 1:
+        count = '一二三四五'[len(names) - 1]
+        return role + 'の' + '、'.join(names) + f'は、{count}人とも「{scene.remarks[0][1]}」と話しました。'
+    if together:
+        lines = ['、'.join(people[:-1]) + ('と' if len(people) > 1 else '') + people[-1] + f'が「{words}」'
+                 for words, people in by_words.items()]
+    return role + 'の' + '、'.join(lines) + 'と話しました。'
+
+
+def _group_comparison(scenes, title, criterion):
+    if not all(s.shared_role and len(s.remarks) == len(s.people) >= 3 and s.why
+               and not s.corrected and not s.inline and not s.reworded for s in scenes):
+        return
+    brief, details, labels, captions, contexts, headings = [criterion], [], [], [], [], []
+    for index, scene in enumerate(scenes):
+        role, names = scene.shared_role
+        short = _group_remarks(scene)
+        together = _group_remarks(scene, together=True)
+        polite = scene.action[:-2] + ('びました' if scene.form == 'を選んだ' else 'めました')
+        choice = f'自分が{scene.action}のは、{scene.why}からです。'
+        label = role + 'の' + '・'.join(names) + 'との会話／自分は' + scene.action
+        labels.append(label)
+        headings.append(f'{scene.why}ので、{scene.action}')
+        captions.append(short + f'{scene.why}ので、自分は{polite}。')
+        brief.append(('別の記録では、' if index else '') + captions[-1])
+        contexts.append(['自分の選択と周りの発言', choice + together[:-1]])
+        if index and scene.action == scenes[0].action:
+            details.append(f'もう一方でも自分は{polite}が、理由は{scene.why}からです。' + together)
+        else:
+            lead = 'もう一方で' if index else ''
+            details.append(lead + choice + together)
+    if headings[0] == headings[1]:
+        headings = ['一方の記録／' + headings[0], 'もう一方の記録／' + headings[1]]
+    if labels[0] == labels[1]:
+        labels = ['一方の記録／' + labels[0], 'もう一方の記録／' + labels[1]]
+    if (max(map(len, labels + headings)) > 52 or max(len(c[1]) for c in contexts) > 160
+            or max(len(''.join(brief)), len(''.join(details))) > 360):
+        return
+    return dict(title=title, criterion=criterion, description=''.join(brief), detail=''.join(details),
+                labels=labels, contexts=contexts, choice_titles=headings, choice_summaries=captions,
+                flow_titles=headings, summarize_reasons=True)
+
+
 def comparison(explanations, *, original_wording=False, previous=False):
     scenes = [_read(text) for text in explanations]
     if len(scenes) != 2 or not all(scenes) or scenes[0].key != scenes[1].key:
@@ -633,6 +746,8 @@ def comparison(explanations, *, original_wording=False, previous=False):
         criterion = f'どちらの記録でも、自分が{action}のは{a.item}です。'
     else:
         criterion = f'自分が{action}のは、一方では{a.item}、もう一方では{b.item}でした。'
+    if not previous and not original_wording and (group := _group_comparison(scenes, title, criterion)):
+        return group
     labels, contexts = [], []
     brief, details = [criterion], []
     # When the first line is identical but spoken by a different person,

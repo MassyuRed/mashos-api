@@ -18,9 +18,10 @@ from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (changes_someones_choice, choice_condition, conversation_turn, corrected_replies,
                                     decides_for_someone, declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
-                                    outing_invitee, publishing_limits, quoted_tasks, registration_group, registration_step, revised_decisions,
+                                    outing_invitee, publishing_limits, quoted_tasks, registration_group, registration_step,
+                                    reply_conflict, reply_deadline, revised_decisions,
                                     shared_windows, speaking_step, supports_action_reflection, unclear_conversation,
-                                    ungrounded_report)
+                                    ungrounded_report, work_reply_stage)
 from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
 from .if_shared_work import household_share
@@ -792,7 +793,7 @@ def _validate_receipt_binding(payload):
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
     for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
-                    _CONSULTED, _WORK_REPLY, _FIRST_EXHIBIT, *_READINGS):
+                    _CONSULTED, _WORK_REPLY, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values()):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
             intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
@@ -1047,6 +1048,31 @@ def _work_reply_instructions(intent, limits):
         yield _IF_KEEP_REPLY + '今回の返事は「' + '」「'.join(roles) + '」です。'
     else:
         yield _IF_WORK_REPLY
+
+
+# Each saved direction reuses the reading chosen when the model was called.
+_AFTER_REPLY = {
+    'prepare': """
+今回はすでに本人が引き受けた仕事の進め方です。断ったり、もう一度引き受けるか考えたり、返事を待ってもらったりしません。以前保留した理由と、後で引き受けた理由を取り違えません。
+三案のchoiceは自分がする準備を一文だけ。仕事の名称を本人の入力に合わせて、次の三つの行動の違いを表します。
+① 担当する範囲を確かめる自分。役目に含まれる仕事はどこまでかを、依頼した人に確かめます。
+② 自分の予定と両立させる自分。必要な準備を一つずつ書き出し、予定を動かさずに取り組める時間を探します。
+③ 事前に試してみる自分。当日の流れを想像し、一度自分で通して練習します。
+unknown、frictions、unmodelled_factorsは順に「どこまでが担当かは分かりません。／担当の範囲を尋ねること／担当する範囲」「準備にかかる時間は分かりません。／作業ごとの時間を見積もること／準備に必要な時間」「通して練習できる時間があるかは分かりません。／一度練習する時間／練習に使える時間」。""",
+    'decline': """
+今回の依頼は断ると決めています。まだ伝えていません。三案とも本人が自分から断る場面を一文ずつ描きます。入力にある役目と相手と返事の期限をそのまま入れます。ほかの予定についての説明は一切不要です。仕事の引き受けも、相手の気持ちや事情の推測もしません。
+① 結論を率直に伝える自分。司会など本人が頼まれた役目は引き受けられないことだけを簡潔に伝えます。
+② 感謝も伝える自分。声をかけてもらったことにお礼を伝えてから、依頼を断ります。
+③ 別の形で協力を申し出る自分。今回の依頼は断り、事前の準備で手伝えることがあるかを尋ねます。
+unknown、frictions、unmodelled_factorsは順に「いつ連絡が取れるかは分かりません。／短い返事を考えること／連絡できる時間」「直接話す時間が取れるかは分かりません。／お礼と返事を言葉にすること／話せる時間」「手伝える準備があるかは分かりません。／準備の内容を尋ねること／準備に必要な作業」。""",
+    'decide': """
+一度返事を保留して、今も引き受けるかは未定です。引き受けるとも断るとも決めません。三案とも判断の材料を得てから、指定された期限までに本人から返事をするところまでを簡潔な一文にします。依頼の名称は入力に合わせます。本人が何を望むかは決めつけません。
+① 仕事の内容を確かめる自分。どんな準備が必要か依頼した人に尋ね、分かった範囲をもとに返事をします。
+② 自分の予定を大切にする自分。予定表を開いて自分が使える時間を確かめ、返事をします。
+③ 自分の希望を確かめる自分。頼まれた役目のどんなところに興味を持てそうかを考えてから、返事をします。
+unknown、frictions、unmodelled_factorsは順に「返事までに準備の内容を聞けるかは分かりません。／確認したいことをまとめる時間／事前に必要な作業」「仕事に使える時間は分かりません。／予定表を見直すこと／使える時間」「どこまで自分で進め方を選べるかは分かりません。／自分の考えを整理する時間／自由に決められる範囲」。""",
+}
+_REPLY_READINGS = {stage: f'work-after-hold-{stage}-v1' for stage in _AFTER_REPLY}
 
 
 _IF_CONSULTED_DECISION = """
@@ -1670,6 +1696,8 @@ def prepare_if_model_request(request, *, response=None):
             instructions_for_work = _work_reply_instructions(intent['text'], [s['text'] for s in constraints])
             guidance = _IF_SELF_OVER_TIME + (_IF_REFLECTION_CONTEXT if reflection else '')
             variants[:0] = [(guidance + _IF_MULTIPLE_LIMITS + reply, selected) for reply in instructions_for_work]
+            if stage := work_reply_stage(intent['text']):
+                variants.insert(0, (guidance + _IF_MULTIPLE_LIMITS + _AFTER_REPLY[stage], selected))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
             variants.extend([(message.removesuffix(_IF_OWN_ACTIONS), branch)
@@ -2833,6 +2861,123 @@ def _reflect_on_reply(row, text):
     return text + question
 
 
+def _after_reply_question(stage, text):
+    """Use the proposed action, not the position of the card, as the basis for reflection."""
+    if stage == 'prepare':
+        if re.search(r'練習|試し|リハーサル|通して|声に出', text):
+            return '仕事を任されたら、まず一度試してみる自分をどう思いますか？'
+        if re.search(r'予定|時間を探|時間を見積|予定表|日程|時間を確保', text):
+            return '引き受けた仕事も自分の予定も大切にして、時間の使い方を考える自分をどう感じますか？'
+        if re.search(r'範囲|担当|どこまで|何をする|内容', text) and re.search(r'確かめ|確認|尋ね|聞き', text):
+            return '仕事を始める前に、自分がどこまで担うかを確かめる。そんな自分をどう思いますか？'
+    elif stage == 'decline':
+        if re.search(r'準備|別の形|別の仕事', text) and re.search(r'手伝|協力|助け', text):
+            return '頼まれたことを断った後も、別の形で力になれないか考える自分をどう感じますか？'
+        if re.search(r'感謝|お礼|ありがとう|礼を', text):
+            return '断るときも、声をかけてもらったことへのお礼を伝える自分をどう思いますか？'
+        if re.search(r'断り|断る|辞退|引き受けられ|難しい|できない|できません', text):
+            return '引き受けられないときは、結論から率直に伝える。そんな自分をどう感じますか？'
+    elif stage == 'decide':
+        if re.search(r'興味|希望|やってみたい|やりたい|関心', text):
+            return '頼まれたときに、自分もやってみたいかどうかを考えて答える。そんな自分をどう思いますか？'
+        if re.search(r'予定|手帳|カレンダー|自分が使える時間', text):
+            return '仕事の依頼に答えるとき、自分の予定も一つの約束として扱う自分をどう感じますか？'
+        if re.search(r'準備|内容|作業|必要な時間|どこまで|目的|人数|資料', text) and re.search(r'聞き|確認|確かめ|尋ね|問', text):
+            return '頼まれた仕事に何が必要かを聞いたうえで返事をする。そんな自分をどう思いますか？'
+    return _OPEN_REFLECTION
+
+
+def _decline_wording(row, text, deadline):
+    """Distinguish a short answer from a thank-you before the answer.
+    Do not disclose the contents of a prior appointment in either reply.
+    """
+    short = re.fullmatch(
+        r'([一-龥々ァ-ヴー]{1,18})を頼まれたことへの感謝を伝えつつ、'
+        r'日程が先約と重なるため引き受けられないことを簡潔に伝えます。', text)
+    thanks = re.fullmatch(
+        r'声をかけてもらったことにお礼を伝え、その上で日程の都合により([一-龥々ァ-ヴー]{1,18})を断ります。', text)
+    if short and re.search(r'率直|簡潔|結論', row['label']):
+        text = f'「今回は{short[1]}をお引き受けできません」と伝えます。'
+    elif thanks:
+        text = f'「声をかけてくれてありがとう」とお礼を伝えてから、今回は{thanks[1]}を引き受けられないと伝えます。'
+    text = re.sub(r'^今回の([一-龥々ァ-ヴー]{1,18})依頼は断り、', r'今回は\1を断り、', text)
+    if deadline and not re.search(r'今日|本日|明日|翌日|今夜|今朝', text):
+        text = f'{deadline}自分から' + ('' if text.startswith('「') else '連絡し、') + text
+    return text
+
+
+def _before_reply_wording(text, deadline):
+    """Asking about the job is not a commitment to take it on."""
+    text = text.replace('想定人数', '参加人数').replace('必要な資料の有無', 'どんな資料が必要か')
+    available = re.fullmatch(
+        r'予定表を開いて(今夜|今日|明日|[月火水木金土日]曜日?)の(?:固定)?スケジュールを確認し、'
+        r'(?:今日|明日|翌日)の返事期限までに確保できる時間を割り当てる。', text)
+    if available:
+        text = f'{available[1]}の予定はそのままにして、準備に使える時間を予定表で確かめます。'
+    elif re.fullmatch(r'頼まれた(?:役目|仕事)の内容について自分の関心や得意分野がどこに重なるかを考え、'
+                      r'その範囲で進められるかを確認する。', text):
+        text = '頼まれた仕事の中に、興味のあることや得意なことがあるか考えます。'
+    else:
+        text = re.sub(r'確認する。$', '確認します。', text)
+    if deadline and deadline not in text:
+        if re.search(r'(?:返事|回答|返信)を?します。$', text):
+            text = re.sub(r'(?:自分から)?((?:返事|回答|返信)を?します。)$', rf'{deadline}自分から\1', text)
+        else:
+            text += f'{deadline}自分から返事をします。'
+    return text
+
+
+def _prepare_wording(text):
+    """Make the first step explicit in a proposal to prepare for a task."""
+    task = re.fullmatch(
+        r'(上司|同僚|先輩|担当者)に([^。、「」]{1,24})の(?:具体的な)?担当範囲を聞きに行く準備をする。?', text)
+    if task:
+        return f'{task[2]}の仕事で確認したいことを整理し、どこまでが自分の担当かを{task[1]}に尋ねます。'
+    if re.fullmatch(r'[^。、「」]{1,24}を見積もり、[^。、「」]{1,32}時間を探す準備をする。?', text):
+        return re.sub(r'探す準備をする。?$', '探します。', text)
+    if re.fullmatch(r'一度練習する時間を確保し、(?:当日|本番)の流れを自分で通してみる準備をする。?', text):
+        return re.sub(r'一度練習する時間を確保し、(.+)通してみる準備をする。?$', r'練習の時間を取り、\1一度通してみます。', text)
+    return text
+
+
+def _reply_unknown(row):
+    """Trim only an exact copy of the effort and uncertainty fields."""
+    text = row['nodes'][-1]['text']
+    effort = row['frictions']
+    if effort:
+        for fields in ([*effort, *row['unmodelled_factors']], effort):
+            for sep in ('／', '。'):
+                suffix = sep + sep.join(fields)
+                if text.endswith(suffix):
+                    point = text[:-len(suffix)] + ('。' if sep == '。' else '')
+                    if point.endswith('。') and len(point) > 1 and '／' not in point:
+                        return point
+    return None if '／' in text else text
+
+
+def _after_reply_view(rows, stage):
+    questions = set()
+    for row in rows:
+        step, unknown = row['nodes'][-2:]
+        text = _prepare_wording(step['text']) if stage == 'prepare' else step['text']
+        if not re.fullmatch(r'(?:[^。！？]{3,240}。){1,3}', text):
+            return None
+        deadline = reply_deadline([c['text'] for c in row['required_conditions']])
+        if stage == 'decline':
+            text = _decline_wording(row, text, deadline)
+        elif stage == 'decide':
+            text = _before_reply_wording(text, deadline)
+        question = _after_reply_question(stage, text)
+        if question in questions:
+            return None
+        questions.add(question)
+        point = _reply_unknown(row)
+        if not point:
+            return None
+        row['nodes'] = [*row['nodes'][:-2], dict(step, text=text + question), dict(unknown, text=point)]
+    return rows
+
+
 def _multiple_limits_view(packet, reading, *, intent=None):
     """Conditions govern the choice, never its unknown consequence.
 
@@ -2840,10 +2985,11 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     only when each condition has its own source. The caller still checks
     the original source text and IDs against the person's actual fields.
     """
+    stage = next((name for name, key in _REPLY_READINGS.items() if reading == key), None)
     rows = []
     for row in packet['scenarios']:
         conditions = row['required_conditions']
-        if (type(conditions) is not list or not conditions
+        if (type(conditions) is not list or (not conditions and not stage)
                 or sorted(c['source_refs'] for c in conditions) != [[i + 2] for i in range(len(conditions))]
                 or type(row['nodes']) is not list or type(row['edges']) is not list
                 or type(row['frictions']) is not list or len(row['frictions']) > 12
@@ -2871,6 +3017,11 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             _model_surface(part)
         rows.append(dict(row, edges=links))
 
+    if stage:
+        if intent is not None and work_reply_stage(intent) != stage:
+            return None
+        views = _after_reply_view(rows, stage)
+        return dict(packet, scenarios=views) if views else None
     limits = [c['text'] for c in rows[0]['required_conditions']]
     if reading == _FIRST_EXHIBIT:
         # A saved direction does not retain the wish. Validate the event
@@ -3552,9 +3703,11 @@ def _realize_model_set(prepared, response, packet):
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
     work_reply = any(prompt in instruction for prompt in (_IF_WORK_REPLY, _IF_KEEP_REPLY, _IF_DECLINED_REPLY))
-    if work_reply:
+    stage = next((key for key, prompt in _AFTER_REPLY.items() if instruction.endswith(prompt)), None)
+    current_stage = work_reply_stage(request.branch_intent.text)
+    if work_reply or stage:
         instruction = instruction.split(_IF_MULTIPLE_LIMITS, 1)[0]
-    multiple = work_reply or instruction.endswith(_IF_MULTIPLE_LIMITS)
+    multiple = work_reply or stage is not None or instruction.endswith(_IF_MULTIPLE_LIMITS)
     instruction = instruction.removesuffix(_IF_MULTIPLE_LIMITS)
     grounded_title = instruction.endswith(_IF_OWN_ACTIONS)
     instruction = instruction.removesuffix(_IF_OWN_ACTIONS)
@@ -3624,6 +3777,8 @@ def _realize_model_set(prepared, response, packet):
         reading = _SPEAKING_TURN
     elif listener and turn:
         reading = _LISTENING_TURN
+    elif stage:
+        reading = _REPLY_READINGS[stage]
     elif work_reply:
         reading = _WORK_REPLY
     elif multiple and prepared.messages()[0]['content'].endswith(_IF_CONSULTED_DECISION):
@@ -3635,7 +3790,7 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
-    if work_reply and combined is None:
+    if (work_reply or stage) and combined is None:
         return _pending(request, 'analysis_if_choices_required',
                         '今回の依頼に返事をするとき、何を確かめてから決めたいですか？')
     if reading == _LISTENING_TURN and combined is not None:
@@ -4006,6 +4161,10 @@ def _realize_model_set(prepared, response, packet):
                 if grounded_title and setting is not None:
                     proposed_words.extend(n['text'] for n in raw_proposal['nodes']
                                           if n['origin'] == 'SIMULATED_EXTENSION')
+                if current_stage:
+                    material = '。'.join([*proposed_words, *frictions, *factors])
+                    if issue := reply_conflict(current_stage, limits, material):
+                        conflict = issue
                 for pattern, prompt in explicit:
                     if any(pattern.search(word) for word in proposed_words):
                         conflict = prompt

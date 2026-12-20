@@ -1974,6 +1974,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         and len(focus) == 1 and not thread.control.interpretation_corrections)
     from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
                                  next_day_outing_reason, routine_reason, routine_condition, work_reply_reason,
+                                 delayed_work_reason, other_work_reason,
                                  routine_action, routine_boundary,
                                  listening_detail, listening_perspective, split_listening_adverb,
                                  hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
@@ -2276,6 +2277,15 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                           and (not _UNCONFIRMED_CIRCUMSTANCE.search(text) or
                                (completed and any(pattern.fullmatch(authored_decision_reason(text[offset:]) or '')
                                                   for pattern in (_EXPECTED_EFFECT, _REQUEST_RULE)))))
+            if (completed and len(thread.answers) == 1 and isinstance(event[2], dict)
+                    and event[2].get('delayed_work')):
+                if other := other_work_reason(event[2]['delayed_work'], text):
+                    if other[0] and other[0] == other[1]:
+                        known_unchanged = True
+                    else:
+                        unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_target_time_unresolved'))
+                    continue
+                reason = bool(delayed_work_reason(event, text))
             about = "ANSWER_TIME" if now else "ORIGINAL_OCCASION" if then or reason or _PAST.search(text) else "UNRESOLVED"
             if about == "UNRESOLVED":
                 unresolved.append(EmlisUnresolvedPartV1(ev, "answer_target_time_unresolved"))

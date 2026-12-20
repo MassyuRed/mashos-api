@@ -100,7 +100,13 @@ def _piece_model_uses_memo_only(source, profile):
             isinstance(record.get(field), str) and record[field].strip() for field in ('memo', 'memo_action')):
         return False
     memo, action = record['memo'], record['memo_action']
-    if saved_action_link_marker(memo, action) is None and not _saved_partial_acceptance_link(memo, action):
+    from .piece_consultation_episode import revised_in_action, saved_request_and_reply
+    reply = saved_request_and_reply(memo, action)
+    if not reply and revised_in_action(memo, action):
+        raise PieceSemanticUnsupported('piece_model_unresolved_revision')
+    if (saved_action_link_marker(memo, action) is None
+            and not _saved_partial_acceptance_link(memo, action)
+            and not reply):
         from piece_v2_linked_diary import linked_diary_fields, needs_literal_continuation
         pair = linked_diary_fields(source)
         if pair is None:
@@ -112,8 +118,13 @@ def _piece_model_uses_memo_only(source, profile):
     try:
         meaning = build_piece_source_meaning(source, expected_owner_id=source.owner_id,
             expected_saved_input_id=source.saved_input_id, expected_source_version=source.source_version)
-        return len(compile_piece_artifact_plan(meaning).block_node_ids) != 2
+        only = len(compile_piece_artifact_plan(meaning).block_node_ids) != 2
+        if only and reply:
+            raise PieceSemanticUnsupported('piece_model_incomplete_reply')
+        return only
     except PieceContractError:
+        if reply:
+            raise PieceSemanticUnsupported('piece_model_incomplete_reply') from None
         # An action the existing reader cannot verify does not stop the
         # ordinary Piece from using the independently eligible thought.
         return True
