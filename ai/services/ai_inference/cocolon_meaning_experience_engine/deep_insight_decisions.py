@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import re
 
+from .cores.analysis.paired_requests import read_request_pair, request_pair
 from .deep_insight_consultations import _PERSON, _SELF, _TOPIC, _WHY
 from .natural_reply_cognition import source_context_allows_finite_hints
 
@@ -148,6 +149,84 @@ def delayed_replies(text):
     )
 
 
+@dataclass(frozen=True)
+class TaskReply(Decision):
+    """One named task in an explicit pair, with its own reply and reason."""
+    task: str
+    when: str
+    other_task: str
+
+    def review(self):
+        fields = {"依頼": self.context[0], "一つ目の返事": self.context[1], "二つ目の返事": self.context[2]}
+        if len(self.context) == 4:
+            fields["最後の記述"] = self.context[-1]
+        return {**fields, "今回尋ねる作業": self.task, "本人の判断": self.quote,
+                "判断の理由": [self.reason] if self.reason else []}
+
+    def matches(self, quote):
+        # A bare verb repeated in both clauses cannot identify just one.
+        return (self.quote.endswith(quote) and quote.endswith(self.act)
+                and sum(line.endswith(quote) for line in self.context[1:]) == 1)
+
+    def same_prompt(self, prompt):
+        verb = "断" if self.act.startswith("断") else "引き受け"
+        return bool(re.search(rf"{re.escape(self.task)}(?:を|は|だけは?)、?{verb}", prompt))
+
+    def sibling_status(self, text):
+        if not source_context_allows_finite_hints(text):
+            return "quote_unbound"
+        for clause in text.strip().removesuffix("。").split("。"):
+            if self.task in clause:
+                verb = "断った" if self.act.startswith("断") else "引き受けた"
+                if re.fullmatch(rf"(?:{_SELF})?{self.task}(?:を|は|だけは?){verb}(?:のは|理由は)、?.+から(?:だ|です)?", clause):
+                    return "known_reason"
+                return "quote_unbound"
+            if re.search(r"理由|から(?:だ|です)?$|断っ|断り|引き受け|やめた|仮の話|なくなった", clause):
+                # Do not transfer an unlabelled explanation to one of two tasks.
+                if not re.fullmatch(rf"(?:{_SELF})?{self.other_task}(?:を|は)(?:断った|引き受けた)"
+                                    r"(?:のは|理由は)、?.+から(?:だ|です)?", clause):
+                    return "quote_unbound"
+        return None
+
+
+def task_replies(text):
+    if "と" not in text or not ("頼まれ" in text or "依頼され" in text):
+        return ()
+    # Share the actor, task, timing and reason checks used by the map.
+    # Only use a correction the parser can bind to a named task. A correction
+    # is not evidence that the writer changed their mind at a later date.
+    account = read_request_pair(text)
+    if not account or not source_context_allows_finite_hints(text.replace("。訂正、", "。", 1)):
+        return ()
+    lines = tuple(text.removesuffix("。").split("。"))
+    request = request_pair(account.event)
+    a, b = request["first"], request["second"]
+    replies = []
+    # A joint answer followed by one reversal has one eligible last clause.
+    choices = account.decisions[-1:] if account.when else account.decisions
+    for line, decision in zip(lines[-len(choices):], choices):
+        task = decision.task
+        act = re.search(r"引き受け(?:た|ました)$|断(?:った|りました)$", line)
+        if not act or task not in line:
+            return ()
+        verb = "断る" if decision.answer == "断った" else "引き受ける"
+        if account.changed:
+            if len(lines) == 3 and "だけ" in line:
+                question = (f"{a}と{b}をいったん{account.prior}あと、"
+                            f"{account.when}に{task}だけ{decision.answer}のはなぜですか？")
+            else:
+                question = f"{task}をいったん{account.prior}あと、{account.when}に{verb}決め手になったのは何でしたか？"
+        else:
+            question = f"{account.who}から{a}と{b}を頼まれたとき、{task}を{verb}決め手になったのは何でしたか？"
+        replies.append(TaskReply(line, act.group(), question, "作業ごとの返事", lines, decision.reason,
+                                 task, account.when, b if task == a else a))
+    return tuple(replies)
+
+
+def separate_replies(text):
+    return delayed_replies(text) or task_replies(text)
+
+
 def _repeated(rows):
     if len(rows) not in (4, 5) or not (first := _ASK.fullmatch(rows[0])):
         return None
@@ -236,6 +315,11 @@ def protected(text, quote):
         if dialogue and (any(quote in group[1] for group in re.finditer(r"[「『]([^「」『』]*)[」』]", text))
                          or ("相談" in text and re.search(r"決め|選んだ", quote))):
             return True
+    if ("と" in text and ("頼まれ" in text or "依頼され" in text) and request_pair(text)
+            and re.search(r"断っ|断り|引き受け", quote) and (
+                not source_context_allows_finite_hints(text)
+                or re.search(r"仮の話|やめた|なくなった|本当は|実際は|訂正|だけ断", text))):
+        return True
     if _REVOKED.search(text):
         return True
     if text.count("相談") >= 2 and re.search(r"決め|ことにした|選んだ", text):

@@ -3252,6 +3252,66 @@ def delayed_work_reply(source):
                             source.count('。', 0, pause.start()), source.count('。', 0, later.start()))
 
 
+def _paired_work_question(memo, action):
+    # Two jobs from the same person can have opposite answers. Ask about
+    # exactly one decision and keep the other as context, never as its cause.
+    from .observation_action_context import paired_work_replies
+
+    pair = paired_work_replies(memo, action)
+    if not pair:
+        return None
+    accept = pair.corrected == pair.accepted if pair.corrected else not pair.accept_reason
+    if (pair.accept_reason if accept else pair.decline_reason):
+        return None
+    task = pair.accepted if accept else pair.declined
+    choice = '引き受けた' if accept else '断った'
+    prompt = f'{pair.origin}からの二つの依頼のうち、{task}を{choice}のはどうしてですか？'
+    return choice, prompt, dict(task=task, paired_work=pair, weighed=None,
+                                choice_index=pair.accept_index if accept else pair.decline_index,
+                                exchange=dict(span_count=memo.count('。') + action.count('。') + 1 + bool(action)))
+
+
+def paired_work_answer(event, answer):
+    """Return (reason for the asked decision, repetition of the other known reason)."""
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR
+
+    pair = event[2]['paired_work']
+    words = answer.strip().rstrip('。．.')
+    if _OTHER_ACTOR.search(words):
+        return None, False
+    for task, act, known in ((pair.accepted, '引き受けた', pair.accept_reason),
+                             (pair.declined, '断った', pair.decline_reason)):
+        named = re.fullmatch(_DECISION_SELF + rf'(?:{re.escape(task)}[をは])?{act}(?:のは|理由は)[、，,]?(.+)', words)
+        if named:
+            words = named[1]
+            if task != event[2]['task']:
+                return None, bool(known and known == authored_decision_reason(words))
+            break
+    other = pair.declined if event[2]['task'] == pair.accepted else pair.accepted
+    if (other in words or re.search(r'実際は|本当は|仮に|もしも|と聞いた|という話|作り話|架空', words)):
+        return None, False
+    reason = authored_decision_reason(words)
+    if event[0] == '引き受けた' and (_WANTED_WORK.fullmatch(words) or _ROLE_BELIEF.fullmatch(words)):
+        reason = words
+    elif _OTHER_REPLY.search(words):
+        return None, False
+    return reason, False
+
+
+def _paired_work_step(event, answers):
+    if not answers or not paired_work_answer(event, answers[0])[0]:
+        return None
+    task = event[2]['task']
+    if len(answers) == 1:
+        return 'boundary', f'もう一度{task}を頼まれたら、どんなときに返事が変わりそうですか？'
+    if len(answers) == 2:
+        words = answers[1].strip().rstrip('。．.')
+        limit = decision_boundary(event[0], words, True)
+        if limit and limit['act'].startswith(('断', '引き受け', '返事を保留')):
+            return 'criterion', f'「{words}」とのことですが、{task}を頼まれたとき、何を大切にして返事を決めますか？'
+    return None
+
+
 def _delayed_work_question(source):
     pair = delayed_work_reply(source)
     if not pair or (pair.hold_reason and pair.choice_reason):
@@ -3379,6 +3439,8 @@ def completed_reply(memo, action):
             task=None, weighed=None, consultation=listener['person'], topic=listener['topic'], response=response)
     if focused := _focused_listener(source, action):
         return focused
+    if pair := _paired_work_question(memo, action):
+        return pair
     if exchange := _consultation_exchange(source if memo else action):
         return exchange
     if delayed := _deferred_reply(source, action):
@@ -3669,6 +3731,8 @@ _PRIOR_COMMITMENT = re.compile(
 
 
 def decision_step(event, answers, work, *, issued_prompt=None, previous_step=None):
+    if isinstance(event[2], dict) and event[2].get('paired_work'):
+        return _paired_work_step(event, answers) if work else None
     if isinstance(event[2], dict) and event[2].get('delayed_work'):
         reason = work_reply_reason(event, answers[0]) if work and answers else None
         return _work_reply_step(event, reason, answers) if reason else None
@@ -4362,7 +4426,9 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     memo = (fields.get('memo') or '').strip()
     action = (fields.get('memo_action') or '').strip().rstrip('。．.')
     combined = '。'.join(t for t in (memo.rstrip('。．.！!'), action) if t)
-    exchange = _consultation_exchange(combined) if respect_control or replay_experience_reason else None
+    exchange = None
+    if respect_control or replay_experience_reason:
+        exchange = (_paired_work_question(memo.rstrip('。．.！!'), action) or _consultation_exchange(combined))
     if exchange:
         # Validate both fields in source order. Keep their original references
         # while selecting only the writer's current decision as the target.

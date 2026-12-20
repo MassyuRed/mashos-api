@@ -1974,7 +1974,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         and len(focus) == 1 and not thread.control.interpretation_corrections)
     from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
                                  next_day_outing_reason, routine_reason, routine_condition, work_reply_reason,
-                                 delayed_work_reason, other_work_reason,
+                                 delayed_work_reason, other_work_reason, paired_work_answer,
                                  routine_action, routine_boundary,
                                  listening_detail, listening_perspective, split_listening_adverb,
                                  hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
@@ -2286,6 +2286,20 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                         unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_target_time_unresolved'))
                     continue
                 reason = bool(delayed_work_reason(event, text))
+            if completed and isinstance(event[2], dict) and event[2].get('paired_work'):
+                # The later questions concern a hypothetical reply and a priority.
+                # Only a recognized decision_detail above can describe those.
+                if len(thread.answers) > 1:
+                    unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_syntax_unsupported'))
+                    continue
+                stated, repeated = paired_work_answer(event, text)
+                if not stated:
+                    if repeated:
+                        known_unchanged = True
+                    else:
+                        unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_target_time_unresolved'))
+                    continue
+                reason = True
             about = "ANSWER_TIME" if now else "ORIGINAL_OCCASION" if then or reason or _PAST.search(text) else "UNRESOLVED"
             if about == "UNRESOLVED":
                 unresolved.append(EmlisUnresolvedPartV1(ev, "answer_target_time_unresolved"))

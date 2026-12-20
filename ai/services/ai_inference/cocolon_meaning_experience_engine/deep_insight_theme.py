@@ -1397,7 +1397,7 @@ THEME_CLARIFIED_FORMS = {
     ("自分の価値観", "outside_expectations", "priority"): "周りの期待と自分の希望のどちらを優先するか、何が決め手になりますか？",
     ("自分の価値観", "useful_gift", "cue"): "相手がふだん必要としているものについて、事前に何を確かめますか？",
     ("仕事・学び", "teach", "boundary"): "最初にどこまで説明するか、何を目安にしますか？",
-    ("仕事・学び", "collaboration", "priority"): "誰が何を担当するか、何を基準に決めますか？",
+    ("仕事・学び", "collaboration", "priority"): "それぞれの担当を決めるうえで、何を一番大切にしますか？",
     ("仕事・学び", "collaboration", "boundary"): "どの作業なら、自分で無理なく担当できそうですか？",
     ("日々の過ごし方", "free_morning", "change"): "何をきっかけに、途中で別のことをしたくなりますか？",
     ("日々の過ごし方", "short_day", "boundary"): "ゆとりを残すために、予定は一日にいくつまでにしますか？",
@@ -1414,7 +1414,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "sources", "first_action"): "手順を比べるために、まず何をしますか？",
     ("仕事・学び", "review", "priority"): "特に時間をかけて復習するところは、何を目安に選びますか？",
     ("仕事・学び", "deadlines", "priority"): "何を目安に、最初に取りかかる作業を選びますか？",
-    ("仕事・学び", "collaboration", "change"): "作業を始めた後、どんなことがあれば担当を見直しますか？",
+    ("仕事・学び", "collaboration", "change"): "作業を始めたあと、どんな事情があれば、誰が何を担当するかを見直しますか？",
     ("日々の過ごし方", "tired_evening", "priority"): "今の自分に合う休み方を、何を手がかりに選びますか？",
     ("日々の過ごし方", "housework", "change"): "何をきっかけに、作業の途中で別の用事を優先しますか？",
     ("日々の過ごし方", "between_tasks", "first_action"): "空いた時間に、まず何をしますか？",
@@ -1625,6 +1625,8 @@ THEME_REDUNDANT_BODIES = {
 # These question bodies repeated part of the scene or asked the same
 # question in a more complicated way. Recognise only the exact versions previously shown.
 _PREVIOUS_CONDITIONAL_BODIES = {
+    ("仕事・学び", "collaboration", "change"): "作業を始めた後、どんなことがあれば担当を見直しますか？",
+    ("仕事・学び", "collaboration", "priority"): "誰が何を担当するか、何を基準に決めますか？",
     ("仕事・学び", "shift", "change"): "すぐに返事をせず、考える時間をもらうのはどんな場合ですか？",
     ("仕事・学び", "shift", "cue"): "返事をする前に、何を確かめておきたいですか？",
     ("人間関係", "invitation", "change"): "別の日を提案するのは、どんな事情がある場合ですか？",

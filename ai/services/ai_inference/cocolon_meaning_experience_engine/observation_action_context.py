@@ -1227,6 +1227,126 @@ def _receive_work_acceptance(current, records):
     return past + received + follow
 
 
+class WorkPair(NamedTuple):
+    origin: str
+    accepted: str
+    declined: str
+    accept_reason: str
+    decline_reason: str
+    corrected: str
+    accept_index: int
+    decline_index: int
+
+
+def paired_work_replies(memo: str | None, action: str | None) -> WorkPair | None:
+    """Two jobs, one requester. A correction replaces only its named reply and its reason."""
+    from .emlis_question import (_DECISION_SELF, _OTHER_REPLY, _REQUEST_NOUN, _STATED_REASON,
+                                 _WORK_PERSON, authored_decision_reason)
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR
+
+    source = '。'.join(s.strip().removesuffix('。') for s in (memo, action) if s and s.strip())
+    if len(source) > 320 or '引き受け' not in source or '断' not in source:
+        return None
+    lines = [line.strip() for line in source.split('。')]
+    if len(lines) not in (2, 3, 4):
+        return None
+    request = re.fullmatch(
+        _DECISION_SELF + rf'(?P<who>{_WORK_PERSON})(?:に|から)[、，,]?'
+        rf'(?P<a>{_REQUEST_NOUN})と(?P<b>{_REQUEST_NOUN})を(?:頼まれ|依頼され|お願いされ)(?:た|ました)',
+        lines[0])
+    if not request or request['a'] == request['b'] or re.search('何|誰|仮定|伝聞', lines[0]):
+        return None
+    named = rf"(?P<task>{re.escape(request['a'])}|{re.escape(request['b'])})(?P<particle>[をはも])[、，,]?"
+    decision = r'(?P<act>引き受けた|引き受けました|断った|断りました)'
+    # A comma can join two choices inside one source sentence. Both
+    # still point to that same sentence when a question is issued.
+    clauses = list(enumerate(lines[1:], 1))
+    both = re.fullmatch(_DECISION_SELF + r'(?:どちらも|どちらとも|両方(?:とも|を)?|二つとも)' + decision, lines[1])
+    joined = re.fullmatch(
+        r'(.+?)(引き受けて?|断り|断って|引き受けたが|断ったが|引き受けましたが|断りましたが)[、，,]\s*(.+)', lines[1])
+    if both:
+        # Only the explicitly quantified reply covers both objects. A
+        # following correction still has to name exactly one of them.
+        clauses[:1] = [(1, request[key] + 'を' + both['act']) for key in ('a', 'b')]
+    elif joined:
+        finite = '断った' if joined[2].startswith('断') else '引き受けた'
+        clauses[:1] = [(1, joined[1] + finite), (1, joined[3])]
+    if len(clauses) not in (2, 3):
+        return None
+    replies = {}
+    correction = ''
+    for order, (index, line) in enumerate(clauses, 1):
+        if order == 3:
+            revision = re.match(r'訂正(?:します|です)?[、，,：:]\s*', line)
+            if not revision:
+                return None
+            line = line[revision.end():]
+        for words in (_STATED_REASON + named, named + _STATED_REASON):
+            if match := re.fullmatch(_DECISION_SELF + words + decision, line):
+                break
+        if not match:
+            return None
+        task, reason, accepted = match['task'], match['reason'] or '', match['act'].startswith('引き受け')
+        if reason and (_OTHER_ACTOR.search(reason) or _OTHER_REPLY.search(reason)
+                       or re.search('私以外|実際は|本当は|仮に|もしも|代わりに|と聞いた|という話|作り話|架空', reason)
+                       or authored_decision_reason(reason + 'から') != reason):
+            return None
+        if match['particle'] == 'も' and (order != 2 or next(iter(replies.values()))[0] != accepted):
+            return None
+        if order == 3:
+            if task not in replies or replies[task][0] == accepted:
+                return None
+            correction = task
+        elif task in replies:
+            return None
+        replies[task] = accepted, reason, index
+    if len({value[0] for value in replies.values()}) != 2:
+        return None
+    yes, no = sorted(replies, key=lambda task: not replies[task][0])
+    return WorkPair(request['who'], yes, no, replies[yes][1], replies[no][1], correction,
+                    replies[yes][2], replies[no][2])
+
+
+def paired_work_body(pair: WorkPair, earlier=None):
+    """Do not turn an edit into a second action or carry an old reason into it."""
+    scene = f'{pair.origin}から頼まれた'
+    decline = _reason_text(pair.decline_reason)
+    if decline:
+        decline += 'から' if decline.endswith('だ') else 'ので'
+    if earlier and (earlier.origin, earlier.accepted, earlier.declined) == (
+            pair.origin, pair.declined, pair.accepted):
+        accept = _because(pair.accept_reason) if pair.accept_reason else ''
+        return (f'以前、{scene}ときは、{earlier.accepted}を引き受け、{earlier.declined}を断ったのですね。'
+                f'今回は{accept}{pair.accepted}を引き受け、{pair.declined}は{decline}断ったと伺いました。')
+    if not pair.accept_reason and not pair.decline_reason:
+        return f'{pair.origin}からの二つの依頼のうち、{pair.accepted}は引き受け、{pair.declined}は断ったのですね。'
+    if pair.accept_reason:
+        why = _reason_text(pair.accept_reason)
+        first = f'{scene}{pair.accepted}を引き受けたのは、{why}からなのですね。'
+    else:
+        first = f'{scene}{pair.accepted}は引き受けたのですね。'
+    if pair.decline_reason:
+        last = f'{pair.declined}は、{decline}断ったと伺いました。'
+    else:
+        last = f'{pair.declined}は断ったと伺いました。'
+    return first + last
+
+
+def paired_work_text(pair: WorkPair, current, records=()):
+    if not (follow := _conversation_follow(current)):
+        return None
+    earlier = _prior_context(current, records)
+    prior = None
+    if earlier and not re.search('昨日|今日|明日|今週|来週|前回|今回', pair.accepted + pair.declined):
+        past = earlier[0]
+        prior = paired_work_replies(past.get('memo'), past.get('memo_action'))
+    if _degree(current, '悲しみ') == '少し':
+        follow = '少し悲しい今のお気持ちも、Emlisに伝わりました。'
+    if _degree(current, '怒り') == 'とても':
+        follow = '今の強い怒りも、Emlisは大切に受け止めています。'
+    return paired_work_body(pair, prior) + follow
+
+
 def _delayed_pair(record):
     from .emlis_question import delayed_work_reply
 
@@ -1320,6 +1440,11 @@ def receive_action_context(current, text, records):
     pair = _delayed_pair(current) if '保留' in memo + action else None
     if not memo and not pair:
         return None
+    if '仕事' in (current.get('category') or ()) and (jobs := paired_work_replies(memo, action)):
+        if not (_top_level_text(text) or '').strip():
+            return None
+        received = paired_work_text(jobs, current, records)
+        return received if received != text else None
     moved = _schedule_change(memo)
     if not action and not moved and not pair:
         return _receive_reflection(memo, text) if not records else None

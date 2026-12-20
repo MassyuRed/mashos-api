@@ -2013,7 +2013,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_timed_contacts=False, allow_consultation_turns=False, allow_recurring_consultations=False,
                      allow_repeated_review=False, allow_topic_consultations=False, allow_revised_consultations=False,
                      allow_quoted_speakers=False, allow_repeated_corrections=False,
-                     allow_scoped_corrections=False, allow_acceptance_reasons=False, allow_deferred_replies=False, diary_origins=None):
+                     allow_scoped_corrections=False, allow_acceptance_reasons=False, allow_deferred_replies=False,
+                     allow_paired_requests=False, diary_origins=None):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -2068,6 +2069,11 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 continue
         if any(_CORRECTION.search(original) for _, original in fields.values()):
             continue
+        if allow_paired_requests:
+            from .paired_requests import paired_choice
+            if paired := paired_choice(record, fields, diary_origins or {}):
+                choices.append(paired)
+                continue
         if allow_deferred_replies:
             from .deferred_replies import deferred_choice
             if delayed := deferred_choice(record, fields, diary_origins or {}):
