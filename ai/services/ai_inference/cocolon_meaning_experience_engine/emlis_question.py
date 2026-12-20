@@ -1380,7 +1380,7 @@ _ROUTINE = re.compile(
     rf'(?:(?P<exercise>{_EXERCISE})|(?P<evening>{_FOR_HOW_LONG}{_EVENING})|'
     rf'(?P<commute>{_COMMUTE})|(?P<meal>{_MEAL})|'
     rf'(?P<study>(?:(?:学校に行く前|仕事に行く前|授業の前|授業の後|始業前|寝る前|放課後)(?:に|は)?[、，,]?)?{_STUDY})|'
-    rf'(?:{_PRACTICE_PLACE})?(?P<practice>{_PRACTICE})|(?:(?<=前)の(?={_DURATION}))?(?P<reading>{_READING})))'
+    rf'(?:{_PRACTICE_PLACE})?(?P<practice>{_PRACTICE})|(?:(?:(?<=[前後])|(?<=あと))の(?={_DURATION}))?(?P<reading>{_READING})))'
     r'(?P<ending>ことに(?:し|決め)|(?:と|って)決め)(?:た(?:よ|んだ|んです)?|ました)')
 _MOVEMENT_REASON = re.compile(
     r'(?:(?:少し|もっと|毎日|また)?(?:体|身体)を動かし|運動不足を解消し|気分転換し|'
