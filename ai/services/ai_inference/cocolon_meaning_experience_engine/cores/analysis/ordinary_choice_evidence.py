@@ -2011,7 +2011,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_reply_difference=False, allow_reply_sequence=False, allow_activity_options=False,
                      allow_diary_options=False, allow_adjacent_reasons=False, allow_restated_reasons=False, allow_named_contacts=False,
                      allow_timed_contacts=False, allow_consultation_turns=False, allow_recurring_consultations=False,
-                     allow_repeated_review=False, allow_topic_consultations=False, diary_origins=None):
+                     allow_repeated_review=False, allow_topic_consultations=False, allow_revised_consultations=False,
+                     allow_quoted_speakers=False, diary_origins=None):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -2049,8 +2050,18 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
 
     choices = []
     for record, fields in records.items():
+        if allow_revised_consultations:
+            from .revised_consultations import revised_choice
+            if revision := revised_choice(record, fields, diary_origins or {}):
+                choices.append(revision)
+                continue
         if any(_CORRECTION.search(original) for _, original in fields.values()):
             continue
+        if allow_quoted_speakers:
+            from .quoted_speakers import speaker_choice
+            if quoted := speaker_choice(record, fields, diary_origins or {}):
+                choices.append(quoted)
+                continue
         if (allow_linked_reply and any(_FORECAST.search(original) for _, original in fields.values())
                 and (linked := _linked_reply(record, fields, self_passages, decision_passages))):
             choices.append(linked)

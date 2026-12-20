@@ -309,3 +309,107 @@ def test_two_people_consulting_together_remain_one_event():
         (HANDOVER_NOTES.replace('先輩は', '同僚は'), action),
     ]:
         assert receive_action_context(_record(note, record), DRAFT, []) is None
+
+
+MEETING = ('私は友人に朗読会について相談した。友人は話を聞いた。'
+           'その後、私は友人に同じ件で相談した。友人は意見を伝えた。')
+CHANGED = '一度目は参加すると決めた。二度目はその判断を訂正して、参加を見送ることにした。'
+TRAINING = ('私が上司に新人研修について相談した。上司は助言をした。その後、私は上司に新人研修について相談した。'
+            '上司は話を聞いた。最後に、私は上司に同じ件で相談した。')
+REVISED = '最初は断るつもりだった。二回目に「断る」から「引き受ける」に判断を訂正した。'
+STORAGE = '兄と姉から倉庫の整理について相談された。私は姉の話を最後まで聞いた。私は兄に提案をした。'
+TOGETHER = '「姉：まず私の話を聞いてほしい。兄：一緒に方法を考えてほしい。」'
+SOCIAL = ('先輩から懇親会について相談された。私は黙って話を聞いた。'
+          'その後、後輩から同じ用件で相談された。私は考えを伝えた。')
+THREE_LINES = '「後輩：具体的な提案をしてほしい。先輩：助言はいらない。ただ話を聞いてほしい。後輩：少し不安です。」'
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_revision_and_quoted_dialogue_survive_reloading(tier, natural_questions, qdb, monkeypatch):
+    for memo, action, category, emotion, degree, ordered in [
+        (CHANGED, MEETING, '生活', '不安', 'strong',
+         ['朗読会について、ご友人に二度相談', 'ご友人は一度目に話を聞き、二度目に意見を伝えた',
+          'ご自身は一度目に参加すると決め、二度目にその判断を訂正し、参加を見送ることにした', '強い不安']),
+        (TOGETHER, STORAGE, '人間関係', '喜び', 'medium',
+         ['お兄さんとお姉さんから倉庫の整理について相談された', 'お姉さんは「まず私の話を聞いてほしい」',
+          'お兄さんは「一緒に方法を考えてほしい」', 'ご自身はお姉さんの話を最後まで聞き、お兄さんに提案をした', '喜び']),
+        (THREE_LINES, SOCIAL, '仕事', '悲しみ', 'weak',
+         ['先輩から懇親会について相談され、黙って話を聞いた', '後輩から懇親会について相談され、考えを伝えた',
+          '後輩は「具体的な提案をしてほしい」', '先輩は「助言はいらない。ただ話を聞いてほしい」',
+          '後輩からは「少し不安です」', '少し悲しいというご自身のお気持ち']),
+        (REVISED, TRAINING, '仕事', '不安', 'medium',
+         ['新人研修について、上司に三回相談', '上司は一回目に助言をし、二回目に話を聞いた',
+          'ご自身は最初、断るつもりで、二回目にその判断を訂正し、引き受けることにした', '不安']),
+    ]:
+        user, key = _input(natural_questions, qdb, tier, memo, action, [category], emotion, degree)
+        calls = []
+        draft = '相談相手の意見のおかげで参加できたのですね。三回目に話を聞いてもらい、安心されたことが伝わってきます。'
+        owner = _replay(monkeypatch, draft, calls)
+        result = run(owner.start(user, key))
+        assert result['state'] == 'COMPLETED'
+        text = result['current_observation']['text']
+        positions = [text.find(item) for item in ordered]
+        assert min(positions) >= 0 and positions == sorted(positions), text
+        assert 'Emlis' in text and all(s not in text for s in ('おかげ', '参加できた', '三回目', '安心された', '引き受けた'))
+        assert run(owner.get(user, key)) == result and len(calls) == 1
+        original = run(owner.store.read(user, input_id=key))['original']
+        assert (original['memo'], original['memo_action']) == (memo, action)
+
+
+def test_only_explicit_revisions_of_the_same_earlier_judgment_are_used():
+    action = '僕は先輩に発表会について３回相談した。'
+    memo = '２回目は、僕はその判断を訂正して、応募しないことにした。一回目は僕は応募することにした。'
+    text = receive_action_context(_record(memo, action), DRAFT, [])
+    assert '発表会について、先輩に三回相談' in text and '一回目に応募すると決め、２回目にその判断を訂正し、応募しないことにした' in text
+    assert all(word not in text for word in ('答えた', '助言', '話を聞いた', '三回目', '応募した'))
+    for words, event in [
+        (CHANGED, MEETING.replace('その後、', '')),
+        (CHANGED, MEETING.replace('同じ件で', '演奏会について')),
+        (CHANGED, MEETING.replace('その後、私は友人に', 'その後、私は兄に').replace('友人は意見', '兄は意見')),
+        (CHANGED, MEETING.replace('友人は意見', '私は意見')),
+        (CHANGED.replace('参加を見送る', '参加する'), MEETING),
+        (CHANGED.replace('二度目は', '二度目は友人が'), MEETING),
+        (CHANGED.replace('を訂正して', 'を訂正せず'), MEETING),
+        (REVISED.replace('二回目', '一回目'), TRAINING),
+        (REVISED.replace('二回目', '四回目'), TRAINING),
+        (REVISED.replace('二回目に', ''), TRAINING),
+        (REVISED.replace('「断る」', '「見送る」'), TRAINING),
+        (REVISED.replace('訂正した', '訂正したい'), TRAINING),
+        (REVISED + 'これは取り消した。', TRAINING),
+        (memo, action.replace('僕は', '姉は')),
+        (memo, action.replace('相談した', '相談する予定だった')),
+    ]:
+        assert receive_action_context(_record(words, event), DRAFT, []) is None, (words, event)
+
+
+def test_unlabelled_speech_is_not_inherited_and_quoted_first_person_stays_in_the_quote():
+    for label in ('', '話者不明：', '？：'):
+        memo = f'『兄: 私は少し不安です。{label}意見を聞かせてほしい。姉：私は話を聞いてほしい』'
+        text = receive_action_context(_record(memo, STORAGE), DRAFT, [])
+        assert 'お兄さんは「私は少し不安です」と話したのですね。「意見を聞かせてほしい」という言葉' in text
+        assert 'お姉さんは「私は話を聞いてほしい」' in text
+        assert 'ご自身は「' not in text and 'さんからは「意見' not in text
+    memo = '「姉：私は判断を訂正した。\n兄：私はまだ決めていない。」'
+    text = receive_action_context(_record(memo, STORAGE), DRAFT, [])
+    assert 'お姉さんは「私は判断を訂正した」、お兄さんは「私はまだ決めていない」' in text
+    assert 'その判断を訂正し' not in text
+    for words, event in [
+        (TOGETHER.replace('兄：', '弟：'), STORAGE), (TOGETHER.replace('兄：', '姉：'), STORAGE),
+        (TOGETHER + 'とは言っていない。', STORAGE), (TOGETHER.rstrip('」'), STORAGE),
+        (TOGETHER.replace('兄：', '兄：姉：'), STORAGE), (TOGETHER, STORAGE.replace('姉の話', '母の話')),
+        (THREE_LINES, SOCIAL.replace('同じ用件で', '納期について')),
+        (THREE_LINES.replace('先輩：', '先生：'), SOCIAL),
+    ]:
+        assert receive_action_context(_record(words, event), DRAFT, []) is None, (words, event)
+
+
+def test_marked_turns_and_speaker_changes_use_their_own_boundaries():
+    explicit = '一度目は' + MEETING.replace('その後、', '二度目には')
+    text = receive_action_context(_record(CHANGED, explicit), DRAFT, [])
+    assert '二度目にその判断を訂正し、参加を見送ることにした' in text
+    for conflict in ('一度目には', '三度目には'):
+        assert receive_action_context(_record(CHANGED, explicit.replace('二度目には', conflict)), DRAFT, []) is None
+    expected = receive_action_context(_record(TOGETHER, STORAGE), DRAFT, [])
+    for sep in ('、', '　', ' / ', '\n', '；'):
+        memo = TOGETHER.replace('。兄：', sep + '兄: ')
+        assert receive_action_context(_record(memo, STORAGE), DRAFT, []) == expected

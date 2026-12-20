@@ -83,6 +83,9 @@ def run(original, plan, question=BODY, *, reading=None, extraction=None, premise
             response = alternative
         elif system in (WRITE_SYSTEM_MESSAGE, _RECORD_ALTERNATIVE_WRITE_MESSAGE):
             response = {"question": rewrite if "rewrite" in payload and rewrite is not None else question}
+        elif system == deep_insight_question._CORRECTION_READ_MESSAGE:
+            response = reading if reading is not None else {
+                "本人の判断": payload["citation"], "動機": "", "判定": "出題"}
         elif system.startswith(_PRIOR_ANSWER_EVIDENCE_MESSAGE):
             response = extraction
         elif system.startswith(_PRIOR_ANSWER_PREMISE_MESSAGE):

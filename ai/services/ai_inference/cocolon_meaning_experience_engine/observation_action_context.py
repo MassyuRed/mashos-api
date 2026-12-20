@@ -1086,6 +1086,12 @@ def _receive_consultation(current, memo, action, records):
     if not follow:
         return None
 
+    if '訂正' in memo:
+        from .observation_consultation_turns import receive_revision
+
+        if revised := receive_revision(memo, action, follow):
+            return revised
+
     if 'と' in action and 'から' in action:
         from .observation_consultation_turns import receive_joint
 
