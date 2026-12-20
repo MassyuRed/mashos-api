@@ -2689,6 +2689,7 @@ class _ConsultationTurn(NamedTuple):
     reason: str | None
     open_choice: tuple | None
     statements: tuple[tuple[str, str], ...] = ()
+    reworded: bool = False
 
     @property
     def subject(self):
@@ -2734,29 +2735,53 @@ _SPEAKER_LINE = re.compile(rf'(?P<who>{_CONSULT_PARTICIPANT})[：:] *(?P<words>[
 _DIRECT_REQUEST = re.compile(r'(?:ほ|欲)し(?:い|かった)|ください|頼む|お願い|(?:い|要)らな(?:い|かった)|求めて|聞いて$|して$')
 
 
-_REPEATED_WORDS = re.compile(
-    rf'(?P<who>{_CONSULT_PARTICIPANT})[はが][、，,]?「(?P<words>[^「」『』：:。！？!?\r\n]{{1,42}})」'
-    r'と(?:言った|話した|言いました|話しました)')
+_SAID = r'(?:言った|話した|言いました|話しました|言い換えた|言い直した|繰り返した)'
+_SPOKEN = r'「(?P<words>[^「」『』：:。！？!?\r\n]{1,42})」'
+_ATTRIBUTION = rf'(?P<who>{_CONSULT_PARTICIPANT})'
+_SPEECH_SEQUENCE = r'(?:(?:最初に|次に|続いて|最後に|もう一度|再び|また)[、，,]?)'
+_SPEAKER_FIRST = re.compile(rf'{_ATTRIBUTION}[はが][、，,]?{_SPEECH_SEQUENCE}?{_SPOKEN}と{_SAID}')
+_SPEAKER_LAST = re.compile(rf'{_SPOKEN}と{_ATTRIBUTION}が{_SAID}')
+_EXPLAINED_SPEAKER = re.compile(
+    rf'{_SPOKEN}(?:と|。そう)(?:言った|話した)のは{_ATTRIBUTION}(?:だった|でした)')
 
 
-def _repeated_words_turn(source):
-    # Only count complete, attributed sentences. Repetition is not proof
-    # that the writer inferred a particular wish, or why they listened.
-    lines = source.split('。')
-    if not 4 <= len(lines) <= 10 or not (first := _REPEATED_WORDS.fullmatch(lines[1])):
+def _spoken_consultation(source):
+    # Bind only an identified speaker to each whole utterance. Never
+    # infer the next speaker from an earlier attribution or turn order.
+    lines = re.split(r'。\s*', source)
+    shared = _SHARED_CONSULTATION.fullmatch(lines[0])
+    end = len(lines) - (2 if shared else 1)
+    if not 2 <= end <= 17:
         return None
-    for line in lines[2:-1]:
-        repeated = _REPEATED_WORDS.fullmatch(line)
-        if not repeated or repeated.groups() != first.groups():
+    statements = []
+    reworded = False
+    index = 1
+    while index < end:
+        line = re.sub(_SPEECH_SEQUENCE, '', lines[index], count=1)
+        index += 1
+        match = (_SPEAKER_FIRST.fullmatch(line) or _SPEAKER_LAST.fullmatch(line)
+                 or _EXPLAINED_SPEAKER.fullmatch(line))
+        if not match and index < end:
+            match = _EXPLAINED_SPEAKER.fullmatch(line + '。' + lines[index])
+            index += 1
+        if not match:
             return None
+        if len(statements) == 1 and line.endswith(('言い換えた', '言い直した')):
+            reworded = True
+        statements.append((match['who'], match['words']))
+    if shared:
+        return _shared_statements(lines[0], lines[end:], len(lines) - 1, statements)
     heard = _listening_turn(lines[0] + '。' + lines[-1])
-    if not heard or heard[2] != first['who']:
+    if not heard or any(person != heard[2] for person, _ in statements):
+        return None
+    # Recognise a repeated wording and an explicit return to it. An
+    # intervening request still closes the choice, even if later omitted.
+    if len(statements) > 1 and statements[0] != statements[-1]:
         return None
     scene, topic, who, reason, choice = heard
-    statements = (first.groups(),) * (len(lines) - 2)
-    if _DIRECT_REQUEST.search(first['words']):
+    if any(_DIRECT_REQUEST.search(words) for _, words in statements):
         choice = None
-    return [_ConsultationTurn('', scene, False, who, topic, len(lines) - 1, reason, choice, statements)]
+    return [_ConsultationTurn('', scene, False, who, topic, end, reason, choice, tuple(statements), reworded)]
 
 
 def _quoted_consultation(source):
@@ -2764,8 +2789,8 @@ def _quoted_consultation(source):
     # Keep every original position, and require a separate unquoted action.
     if len(source) > 320 or '「' not in source or '」' not in source:
         return None
-    if repeated := _repeated_words_turn(source):
-        return repeated
+    if spoken := _spoken_consultation(source):
+        return spoken
     before, _, rest = source.partition('「')
     block, _, after = rest.rpartition('」')
     statements = []
@@ -2782,7 +2807,10 @@ def _quoted_consultation(source):
         return None
     # The closing quote may share an evidence span with the first action.
     # Do not shift its index or turn any quoted line into the user's choice.
-    end = source.count('。')
+    return _shared_statements(intro, fields, source.count('。'), statements)
+
+
+def _shared_statements(intro, fields, end, statements):
     turns = _shared_consultation([(0, intro), (end - 1, fields[0]), (end, fields[1])])
     if not turns or {who for who, _ in statements} != {t.person for t in turns}:
         return None
@@ -2895,6 +2923,78 @@ _REVISED_DECISION = re.compile(
 _KEPT_DECISION = re.compile(_DECISION_SELF + r'(?:その)?判断(?:は|を)変え(?:なかった|ませんでした)')
 
 
+_NAMED_CHOICE = re.compile(
+    r'(?:私|わたし|僕|ぼく)[はが][、，,]?(?:(?P<reason>[^。「」『』、，,]{1,42}(?:た|ない))(?:ので|から)[、，,]?)?'
+    rf'(?P<subject>{_NAMED_SUBJECT})(?P<link>を|に|への)(?P<choice>.+)')
+_NAMED_REVISION = re.compile(
+    rf'{_DECISION_SELF}(?P<subject>{_NAMED_SUBJECT})の判断を(?P<again>もう一度|再度|再)?訂正し(?:て)?[、，,]?(?P<choice>.+)')
+
+
+def _decision_particle(choice):
+    if abs(_DECISION_DIRECTION[choice]) == 1:
+        return 'を'
+    return 'への' if choice == '参加を見送る' else 'に'
+
+
+def _selective_revision(lines, trailing):
+    # Two decisions, only one explicitly named in every correction.
+    # Keep original positions: even identical final verbs can describe
+    # different choices. A bare 「訂正」 cannot disambiguate the target.
+    from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR
+
+    consultation = _OWN_CONSULTATION.fullmatch(lines[0])
+    offset = int(bool(consultation))
+    decisions = {}
+    focus = None
+    revisions = 0
+    reasons = {}
+    for index, line in enumerate(lines[offset:], offset):
+        correction = _NAMED_REVISION.fullmatch(line)
+        named = correction or _NAMED_CHOICE.fullmatch(line)
+        if not named or not (choice := _REVISED_DECISION.fullmatch(named['choice'])):
+            return None
+        if choice['corrected'] or choice['revision'] or (not correction and choice['reason']):
+            return None
+        subject = named['subject']
+        direction = _DECISION_DIRECTION[choice['choice']]
+        if correction:
+            if (subject not in decisions or focus not in (None, subject)
+                    or (correction['again'] and not revisions)
+                    or direction != -decisions[subject][0]):
+                return None
+            focus = subject
+            revisions += 1
+        else:
+            link = _decision_particle(choice['choice'])
+            if subject in decisions or len(decisions) == 2 or named['link'] != link:
+                return None
+            if named['reason']:
+                if (_OTHER_ACTOR.search(named['reason'])
+                        or authored_decision_reason(named['reason'] + 'から') != named['reason']):
+                    return None
+                reasons[subject] = named['reason']
+        decisions[subject] = direction, choice, index
+    if len(decisions) != 2 or revisions < 2:
+        return None
+    _, latest, position = decisions.pop(focus)
+    if trailing and (latest['reason'] or position != len(lines) - 1):
+        return None
+    other, (_, unchanged, _) = decisions.popitem()
+    link = _decision_particle(unchanged['choice'])
+    preserved = f'{other}{link}{unchanged["choice"]}ことにした'
+    action = latest['choice'] + 'ことにした'
+    event = f'{focus}について、最終的に{action}'
+    context = ''
+    if consultation:
+        context, _ = _writer_consultation(consultation, contrast=False)
+        event = f'{context}あと、最終的に{focus}{_decision_particle(latest["choice"])}{action}'
+    return event, f'{event}のはどうしてですか？', dict(
+        revised_choice=True, subject=focus, response=action, preserved=preserved, revisions=revisions,
+        consultation_context=context,
+        preserved_reason=reasons.get(other), reason=latest['reason'] or trailing, choice_index=position,
+        exchange=dict(span_count=len(lines)))
+
+
 def _revised_consultation(source):
     # Track each consultation and its decision independently. A later
     # confirmation keeps the correction at the original action's position.
@@ -2906,6 +3006,8 @@ def _revised_consultation(source):
     trailing = authored_decision_reason(lines[-1])
     if trailing:
         lines.pop()
+    if 'の判断を' in source and (revised := _selective_revision(lines, trailing)):
+        return revised
     who = topic = previous = current = None
     count = revisions = index = 0
     while index < len(lines):
@@ -4261,6 +4363,13 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 exchange and row.retention == 'should' and row.allowed_claim_scope == 'explicit_current_input') or (
                 (trailing or action_reaction) and span is spans[-1] and row.retention == 'optional'
                 and row.allowed_claim_scope == 'explicit_current_input')
+        if exchange and multi and multi[0].statements:
+            # E.g. 「兄：夏でもいい」 can be a relation. Only retain the
+            # exact labelled words, never use this relation as a decision.
+            label = _SPEAKER_LINE.fullmatch(span.raw_text.removeprefix('「').removesuffix('」'))
+            if label and (label['who'], label['words']) in multi[0].statements:
+                return (row.retention == 'required' and row.grounding_kind == 'user_stated_relation'
+                        and row.allowed_claim_scope == 'source_bounded_relation')
         # The author can contrast a literal quotation with their reaction
         # in one span. The question only asks about that quoted wording.
         return ((linked_contrast or (related_act and span is spans[-1])) and row.retention == 'required'

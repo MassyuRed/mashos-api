@@ -67,19 +67,21 @@ def _split_letters(slots):
     return _SPLIT_KANJI.intersection(''.join(slot['literal'] for slot in slots.values()))
 
 
-def _single_occurrence(slots, split):
-    # Repeated mentions of one difficult character in a returning topic
-    # need the same protection as a series of distinct characters.
+def _use_json_escape(slots, split):
+    # Revisions can cause a single escaped glyph in an unrelated decision
+    # to be substituted (e.g. a product name). Use the same exact, reversible
+    # spelling as for multiple glyphs. The original must never be patched.
     if len(split) != 1:
         return False
     char, = split
-    return sum(slot['literal'].count(char) for slot in slots.values()) == 1
+    text = ''.join(slot['literal'] for slot in slots.values())
+    return text.count(char) == 1 and text.count('訂正') + text.count('決め直した') < 2
 
 
 def _spelling(slots, split):
     # Reserve the prefix only inside this request. Never interpret a marker
     # originally written by the user, including one next to a split glyph.
-    if not split or _single_occurrence(slots, split) or any('【U' in slot['literal'] for slot in slots.values()):
+    if not split or _use_json_escape(slots, split) or any('【U' in slot['literal'] for slot in slots.values()):
         return None
     return {ord(ch): f'【U{ord(ch):04X}】' for ch in split}
 
@@ -88,7 +90,7 @@ def encode_selected_memo(instruction, wire, slots):
     split = _split_letters(slots)
     if not split:
         return instruction, wire
-    if _single_occurrence(slots, split):
+    if _use_json_escape(slots, split):
         char, = split
         escape = json.dumps(char, ensure_ascii=True)[1:-1]
         hint = (f'出力するJSON文字列で、原文のUnicodeエスケープ {escape} はそのまま {escape} と記載してください。'

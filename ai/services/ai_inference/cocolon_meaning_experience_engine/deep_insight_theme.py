@@ -1237,7 +1237,7 @@ THEME_CLARIFIED_FORMS = {
     ("人間関係", "cancel", "outcome"): "予定を調整したあと、どんなやり取りがあれば、変更の伝え方に納得できますか？",
     ("自分の価値観", "competing_commitments", "outcome"): "一つを選んだあと、どんなことがあれば、その予定を優先してよかったと思いますか？",
     ("自分の価値観", "risk", "cue"): "試すなら、失敗してもやり直せる条件について何を確かめたいですか？",
-    ("自分の価値観", "change_mind", "cue"): "前の意見の根拠と新しい情報を比べるなら、どんな事実を確かめますか？",
+    ("自分の価値観", "change_mind", "cue"): "前にそう考えた理由と新しく知ったことを比べるために、どんな事実を確かめますか？",
     ("自分の価値観", "measure", "cue"): "その評価の根拠について、何を確かめたいですか？",
     ("自分の価値観", "anonymous", "change"): "発表する場所によって、本名と別の名前をどう使い分けたいですか？",
     ("自分の価値観", "spare_time", "boundary"): "休む時間も残すなら、人のためにどのくらい時間を使えそうですか？",
@@ -1265,7 +1265,7 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "leave_space", "first_action"): "予定を詰め込みすぎないように、まず何をしますか？",
     ("人間関係", "asking_help", "boundary"): "手伝ってもらうなら、作業のどの部分をお願いしたいですか？",
     ("人間関係", "group", "first_action"): "みんなが意見を出しやすいように、あなたはまず何をしますか？",
-    ("人間関係", "conflict_repair", "cue"): "言い直す前に、相手がどう受け取ったかを知るために何を聞きたいですか？",
+    ("人間関係", "conflict_repair", "cue"): "言い直す前に、あなたの言葉がどう伝わったかを確かめるために、相手に何を聞きますか？",
     ("人間関係", "listening", "first_action"): "その人が話しやすいように、あなたはまず何をしますか？",
     ("人間関係", "listening", "outcome"): "話を聞いたあと、相手のどんな様子から、少しでも力になれたと感じますか？",
     ("人間関係", "favors", "priority"): "引き受けるかどうか、何を一番重視して決めますか？",
@@ -1524,6 +1524,14 @@ THEME_EDITING_FORMS = {
 # A changed condition or answer target must still go to the reader as written.
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
+    ("人間関係", "conflict_repair", "cue"): (
+        THEME_TARGET_FORMS["人間関係", "conflict_repair", "cue"],
+        "言い直す前に、相手がどう受け取ったかを知るために何を聞きたいですか？",
+    ),
+    ("自分の価値観", "change_mind", "cue"): (
+        THEME_TARGET_FORMS["自分の価値観", "change_mind", "cue"],
+        "前の意見の根拠と新しい情報を比べるなら、どんな事実を確かめますか？",
+    ),
     ("人間関係", "group", "first_action"): (
         THEME_TARGET_FORMS["人間関係", "group", "first_action"],
         "みんなが意見を出しやすいように、まず何をしますか？",

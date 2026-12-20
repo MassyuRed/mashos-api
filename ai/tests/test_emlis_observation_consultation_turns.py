@@ -508,3 +508,101 @@ def test_recorrection_keeps_the_correct_round_and_source():
         (NO_LABEL.replace('私は白がいい', 'それは撤回した'), ROOF), (NO_LABEL + 'というのは間違い。', ROOF),
     ]:
         assert receive_action_context(_record(memo, action), DRAFT, []) is None, (memo, action)
+
+
+MAP_WORDS = '姉は「紙の地図がいい」と言った。姉は「手に持てる地図がいい」と言い換えた。姉は「紙の地図がいい」と言った。'
+EXCURSION = '姉から遠足の準備について相談された。私は最後まで話を聞いた。'
+TWO_JUDGMENTS = ('私は受付を引き受けると決めた。機材がないので、私は撮影を断ると決めた。'
+                 '受付の判断を「引き受ける」から「断る」に訂正した。受付の判断を「断る」から「保留にする」に再訂正した。')
+CONCERT = '私は同僚に音楽会について相談した。'
+POSTPOSED = '「私は夜の便がいい」と言ったのは弟だった。「朝の便がいい」と話したのは妹だった。'
+FLIGHTS = '妹と弟から帰省の便について相談された。私は弟に意見を伝えた。私は妹に提案をした。'
+AFTERWARDS = '「人前で話すのが不安」「一人で練習したい」「人前で話すのが不安」。最初と最後は後輩の発言で、二つ目は先輩の発言だった。'
+RESEARCH = '先輩と後輩から研究発表について相談された。私は後輩に提案をした。私は先輩に考えを伝えた。'
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_later_attribution_and_named_decisions_survive_reloading(tier, natural_questions, qdb, monkeypatch):
+    for memo, action, category, emotion, degree, ordered in [
+        (MAP_WORDS, EXCURSION, '人間関係', '喜び', 'medium',
+         ['お姉さんから遠足の準備について相談を受けて、最後まで話を聞いた', 'お姉さんは「紙の地図がいい」',
+          '「手に持てる地図がいい」と言い換え', 'もう一度「紙の地図がいい」', '喜び']),
+        (TWO_JUDGMENTS, CONCERT, '仕事', '不安', 'strong',
+         ['音楽会について、同僚に相談', '受付は初めに引き受けると決め', '撮影は機材がないので断ると決め',
+          '受付については、「断る」と訂正したあと、「保留にする」と改めた', '強い不安']),
+        (POSTPOSED, FLIGHTS, '生活', '不安', 'medium',
+         ['妹さんと弟さんから帰省の便について相談', '弟さんは「私は夜の便がいい」', '妹さんは「朝の便がいい」',
+          'ご自身は弟さんに意見を伝え、妹さんに提案をした', '不安']),
+        (AFTERWARDS, RESEARCH, '仕事', '悲しみ', 'weak',
+         ['先輩と後輩から研究発表について相談', '後輩は「人前で話すのが不安」', '先輩は「一人で練習したい」',
+          '後輩はもう一度「人前で話すのが不安」', 'ご自身は後輩に提案をし、先輩に考えを伝えた', '少し悲しいというご自身の']),
+    ]:
+        user, key = _input(natural_questions, qdb, tier, memo, action, [category], emotion, degree)
+        calls = []
+        owner = _replay(monkeypatch, '夜の便を予約し、機材がないので受付を断ったのですね。ご自身は一人で練習したかったのですね。', calls)
+        result = run(owner.start(user, key))
+        assert result['state'] == 'COMPLETED'
+        text = result['current_observation']['text']
+        positions = [text.find(item) for item in ordered]
+        assert min(positions) >= 0 and positions == sorted(positions), text
+        assert 'Emlis' in text and all(s not in text for s in ('予約し', '機材がないので受付', 'ご自身は一人で', '受付を断った'))
+        assert run(owner.get(user, key)) == result and len(calls) == 1
+        original = run(owner.store.read(user, input_id=key))['original']
+        assert (original['memo'], original['memo_action']) == (memo, action)
+
+
+def test_different_words_are_not_automatically_a_paraphrase():
+    reported = MAP_WORDS.replace('言い換えた', '話した')
+    text = receive_action_context(_record(reported, EXCURSION), DRAFT, [])
+    assert text.count('紙の地図がいい') == 2 and '手に持てる地図がいい' in text and '言い換え' not in text
+    again = MAP_WORDS.removesuffix('と言った。') + 'と繰り返した。'
+    assert receive_action_context(_record(again, EXCURSION), DRAFT, []) == receive_action_context(_record(MAP_WORDS, EXCURSION), DRAFT, [])
+    for words in [
+        MAP_WORDS.replace('と言った', 'と言い換えた', 1), MAP_WORDS.replace('姉は「手', '兄は「手'),
+        MAP_WORDS.replace('言い換えた', '言い換えなかった'), again.replace('紙の地図がいい', '時計がいい', 1),
+    ]:
+        assert receive_action_context(_record(words, EXCURSION), DRAFT, []) is None
+
+
+def test_positions_after_a_quote_do_not_fill_or_override_unrelated_speakers():
+    equivalent = '「私は夜の便がいい」と弟が言った。「朝の便がいい」は妹の言葉だった。'
+    assert receive_action_context(_record(equivalent, FLIGHTS), DRAFT, []) == receive_action_context(_record(POSTPOSED, FLIGHTS), DRAFT, [])
+    later = POSTPOSED.replace('と言ったのは', '。そう言ったのは').replace('と話したのは', '。そう話したのは')
+    assert receive_action_context(_record(later, FLIGHTS), DRAFT, []) == receive_action_context(_record(POSTPOSED, FLIGHTS), DRAFT, [])
+    single = receive_action_context(_record('「朝の便がいい」と妹が話した。', FLIGHTS), DRAFT, [])
+    assert '妹さんは「朝の便がいい」' in single and '弟さんは「' not in single
+    quotes = '「青がいい」「赤がいい」「青がいい」。'
+    mixed = receive_action_context(_record(quotes + '３番目は妹で、最初は弟だった。', FLIGHTS), DRAFT, [])
+    assert '弟さんは「青がいい」と話したのですね。「赤がいい」という言葉もあり、妹さんは「青がいい」' in mixed
+    assert 'もう一度' not in mixed
+    for words in [
+        quotes + '最初と一つ目は妹で、最後は弟だった。', quotes + '最初と四つ目は弟で、二番目は妹だった。',
+        quotes + '最初は兄だった。', quotes + '最初は妹で、最後は弟ではなかった。',
+        quotes.replace('「赤がいい」', '「弟：赤がいい」') + '二つ目は妹だった。',
+        POSTPOSED.replace('と言ったのは弟だった', 'と妹が言ったのは弟だった'),
+        POSTPOSED.replace('弟だった', '父だった'), POSTPOSED.replace('妹だった', '妹かもしれない'),
+    ]:
+        assert receive_action_context(_record(words, FLIGHTS), DRAFT, []) is None, words
+
+
+def test_only_the_named_choice_changes_and_only_with_a_matching_prior():
+    three = ('私は進行を断ると決めた。私は会計を引き受けることにした。私は演出を断ると決めた。'
+             '会計の判断を訂正して、保留にすることにした。会計の判断を再訂正し、引き受けると決めた。')
+    text = receive_action_context(_record(three, CONCERT), DRAFT, [])
+    assert '進行は断ると決め、会計は初めに引き受けると決め、演出は断ると決め' in text
+    assert '会計については、「保留にする」と訂正したあと、「引き受ける」と改めた' in text
+    with_reasons = three.replace('私は演出', '私は時間がないので、演出').replace('再訂正し、引き', '再訂正し、予定が空いたので、引き')
+    text = receive_action_context(_record(with_reasons, CONCERT), DRAFT, [])
+    assert '演出は時間がないので断ると決め' in text
+    assert '会計については、「保留にする」と訂正したあと、予定が空いたので「引き受ける」と改めた' in text
+    for memo, action in [
+        (TWO_JUDGMENTS.replace('受付の判断を「断る」', '撮影の判断を「断る」'), CONCERT),
+        (TWO_JUDGMENTS.replace('受付の判断', 'その判断'), CONCERT),
+        (TWO_JUDGMENTS.replace('撮影を', '受付を'), CONCERT),
+        (TWO_JUDGMENTS.replace('「断る」から', '「見送る」から'), CONCERT),
+        (TWO_JUDGMENTS.replace('に再訂正した', 'に再訂正したかった'), CONCERT),
+        (TWO_JUDGMENTS.replace('私は撮影', '同僚は撮影'), CONCERT),
+        (TWO_JUDGMENTS, CONCERT.replace('私', '姉')),
+        (TWO_JUDGMENTS + '撮影の判断を訂正して、引き受けることにした。', CONCERT),
+    ]:
+        assert receive_action_context(_record(memo, action), DRAFT, []) is None, (memo, action)

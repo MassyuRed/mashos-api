@@ -215,7 +215,7 @@ def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, in
         span = choices[0].span()
     else:
         return None
-    if span is None and not choices and ('相談' in memo or '「' in memo):
+    if span is None and not choices and ('相談' in memo or '「' in memo or '訂正' in memo or '決め直した' in memo):
         from .piece_consultation_episode import consultation_span
         span = consultation_span(memo, paragraphs, action)
     if span is None:

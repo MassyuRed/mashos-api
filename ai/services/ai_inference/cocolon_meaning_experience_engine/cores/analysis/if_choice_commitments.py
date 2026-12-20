@@ -1246,6 +1246,10 @@ def _earlier_contacts(history):
     # Only speaker labels in a transcript establish participants. A name or
     # a first-person statement in someone else's speech does not.
     contacts = set()
+    for quote in _QUOTED.finditer(history):
+        author = _DESCRIBED_SPEAKER.match(history[quote.end():])
+        if author and not re.fullmatch(_WRITER, author[1]):
+            contacts.add(author[1])
     outside = _QUOTED.sub('', history)
     for exchange in (outside, *(_QUOTED.sub('', q[0][1:-1]) for q in _QUOTED.finditer(history))):
         labels = _SPEAKER_LABEL.findall(exchange)
@@ -1262,7 +1266,7 @@ _REPLY = re.compile(
     rf'(?P<change>(?:(?:前|最初|先ほど|さっき)の)?(?:返事|判断|答え|決定)を{_AGAIN}(?:訂正|変更)し(?:て)?[、 ]*)?'
     rf'{_TURN_TIME}(?P<topic>[一-龥々ァ-ヴーぁ-ん]{{1,32}})'
     r'(?P<answer>を(?:引き受ける|引き受けない|断る|辞退する)|に(?:参加|出席|応募)(?:する|しない))'
-    r'(?:ことにし(?:た|ました)|と決め(?:た|ました)|と答え直し(?:た|ました))?')
+    r'(?P<settled>ことにし(?:た|ました)|と決め(?:た|ました)|と答え直し(?:た|ました))?')
 
 
 def _dialogue_lines(text):
@@ -1282,6 +1286,7 @@ def _dialogue_lines(text):
 def corrected_replies(intent):
     """Only the writer can replace an answer, and only for the same subject."""
     decisions = {}
+    corrected = False
     for speaker, sentence in _dialogue_lines(_QUOTED.sub('', intent)):
         reply = _REPLY.fullmatch(sentence) if speaker is None else None
         if not reply:
@@ -1291,8 +1296,12 @@ def corrected_replies(intent):
         # attending are independent decisions even at the same event.
         subject = answer.removesuffix('しない').removesuffix('する') if answer.startswith('に') else '役割'
         key = (reply['topic'], subject)
-        if reply['label'] or reply['change'] or key in decisions:
+        changed = bool(reply['label'] or reply['change'])
+        corrected |= changed
+        if changed or reply['settled'] or key in decisions:
             decisions[key] = answer
+    if not corrected:
+        return
     for (topic, _), answer in decisions.items():
         if answer.startswith('に'):
             opposite = (answer.removesuffix('する') + r'(?:しない|しません)' if answer.endswith('する')
@@ -1311,13 +1320,17 @@ _MISSING_SPEAKER = re.compile(
 _WRITER = r'(?:私|わたし|僕|ぼく|自分)'
 _ATTRIBUTION = re.compile(rf'({_CONTACT}|{_WRITER})(?:[はがも]|[:：])?{_AGAIN}[、 ]*$')
 _AFTER_SPEECH = re.compile(rf'と[、 ]*({_CONTACT}|{_WRITER})[がはも](?:言|伝え|答え|話し)')
+_DESCRIBED_SPEAKER = re.compile(
+    rf'(?:と|って|[。、]\s*そう)(?:言った|答えた|伝えた|話した|書いた|言い換えた|繰り返した|元の(?:言い方|表現)に戻った)の[はもが][、 ]*'
+    rf'(?:(?:{_CONTACT}|{_WRITER})(?:では|じゃ)なく[、 ]*)?({_CONTACT}|{_WRITER})(?:だった|でした|です|だ)?(?=[。、！？\n]|$)')
 _TASK_FORMS = {form: pair for pair in (
     ('作る', '作ります'), ('運ぶ', '運びます'), ('書く', '書きます'), ('送る', '送ります'),
-    ('撮る', '撮ります'), ('選ぶ', '選びます'), ('買う', '買います'),
+    ('撮る', '撮ります'), ('選ぶ', '選びます'), ('買う', '買います'), ('貼る', '貼ります'),
     ('持つ', '持ちます'), ('渡す', '渡します'), ('届ける', '届けます'), ('引き受ける', '引き受けます'),
 ) for form in pair}
+_TASK_OBJECT = r'[一-龥々ァ-ヴー]+(?:[のへにで][一-龥々ァ-ヴー]+)*'
 _TASK = re.compile(
-    rf'(?:{_WRITER}[はがもで][、 ]*)?([一-龥々ァ-ヴー]+(?:[のへにで][一-龥々ァ-ヴー]+)*[をにへ])'
+    rf'(?:{_WRITER}[はがもで][、 ]*)?({_TASK_OBJECT}[をにへ])'
     rf'({"|".join(_TASK_FORMS)}|[一-龥々ァ-ヴー]{{1,12}}(?:する|します))(?:ことにした|と決めた)?')
 
 
@@ -1330,14 +1343,17 @@ def quoted_tasks(intent):
     offered, owned = set(), set()
 
     def remember(line, owner):
-        if task := _TASK.fullmatch(line.strip()):
+        line = re.sub(rf'^({_TASK_OBJECT})[はを]{_WRITER}が', r'\1を', line.strip())
+        if task := _TASK.fullmatch(line):
             item, verb = task.groups()
             stem = verb.removesuffix('する').removesuffix('します')
             forms = _TASK_FORMS.get(verb, (stem + 'する', stem + 'します'))
             (owned if owner else offered).add((item, forms))
 
     for quote in _QUOTED.finditer(intent):
-        author = _ATTRIBUTION.search(intent[:quote.start()]) or _AFTER_SPEECH.match(intent[quote.end():])
+        suffix = intent[quote.end():]
+        author = (_DESCRIBED_SPEAKER.match(suffix) or _AFTER_SPEECH.match(suffix)
+                  or _ATTRIBUTION.search(intent[:quote.start()]))
         speech = quote[0][1:-1]
         labelled = _SPEAKER_LABEL.search(speech)
         if not (author or shared or labelled):
@@ -1445,7 +1461,9 @@ def speaking_step(limits, row):
     # listener. Require both, not just a heading or the order of the cards.
     writing = (re.search(r'(?:私|自分)の気持ちを整理して話したい$', action) and '話せる時間' not in action
                and any(re.match(r'自分の気持ちを(?:短く)?書き出す', part) for part in row['frictions']))
-    if writing or ('何から話' in action and (
+    written_plan = (re.fullmatch(r'(?:私|自分)の気持ちを(?:短く)?書き出して、?何から話(?:す|したい)か(?:を)?考えます', action)
+                    and any(re.search(r'(?:紙|ペン|ノート|メモ)を用意', part) for part in row['frictions']))
+    if writing or written_plan or ('何から話' in action and (
             (re.search(r'気持ちを(?:短く)?書き出', action) and re.search(r'書き出し|箇条書き', text[quoted.end():]))
             or (re.search(r'理由を(?:短く)?書き出', action)
                 and any(re.search(r'自分の気持ちを(?:整理して)?書き出', part) for part in row['frictions'])))):
@@ -1489,7 +1507,7 @@ def listening_peer(limits, intent):
         return peers[0]
 
 
-def listening_step(peer, text, *, conversation=False, opening=False):
+def listening_step(peer, text, *, conversation=False, opening=False, pause=False):
     """Identify a proposed first step, independent of card number or title."""
     # A full stop inside a proposed invitation is not the end of the
     # action. Distinguish leaving, staying and making room to talk.
@@ -1558,13 +1576,19 @@ def listening_step(peer, text, *, conversation=False, opening=False):
                 '気になることがあるとき、まず相手のために時間を空けておく自分をどう思いますか？',
                 '今、二人で落ち着いて話せる時間があるかは分かりません。',
                 'お互いの予定に余裕があるときを探すこと', '二人とも手が空く時間帯')
-    if re.search(r'沈黙|話が途切れ|言葉に詰ま|言葉が出|間が空', step) and re.search(
-            r'待ち|待つ|見守|急かさず|せかさず|黙って|うなず|頷|受け入れ|急がず|間を取|静かに', step):
+    # An invitation to talk later and leaving a pause during the conversation
+    # can both begin with "いつでも聞きます". Use the action after the invitation.
+    staying_quiet = pause and re.search(
+        r'(?:話題?|言葉)が途切れたら[、 ]*(?:その)?(?:空気|沈黙|間)を(?:そのまま)?保(?:ち続ける|つ|ちます)$', step)
+    if staying_quiet or (re.search(r'沈黙|話が途切れ|言葉に詰ま|言葉が出|間が空', step) and re.search(
+            r'待ち|待つ|見守|急かさず|せかさず|黙って|うなず|頷|受け入れ|急がず|間を取|静かに', step)):
         return ('話が途切れても続きを待つ自分',
                 f'{peer}の話が途中で途切れたら、こちらから質問を重ねずに待ちます。'
                 '自分の考えを伝えたくなったときも、まず相手の言葉に耳を傾ける自分をどう感じますか？',
                 '途中で切り上げずに話を聞けるかは分かりません。',
                 '話を聞く時間を空けておくこと', '次の予定までの時間')
+    if pause:
+        step = re.sub(r'お?話し?できますか(?=[？?]」と(?:尋ね|聞き|確認し))', '話せるか', step)
     return _listen_at_their_pace(peer, step)
 
 

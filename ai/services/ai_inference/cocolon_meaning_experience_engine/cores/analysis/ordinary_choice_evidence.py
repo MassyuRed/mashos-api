@@ -2012,7 +2012,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_diary_options=False, allow_adjacent_reasons=False, allow_restated_reasons=False, allow_named_contacts=False,
                      allow_timed_contacts=False, allow_consultation_turns=False, allow_recurring_consultations=False,
                      allow_repeated_review=False, allow_topic_consultations=False, allow_revised_consultations=False,
-                     allow_quoted_speakers=False, allow_repeated_corrections=False, diary_origins=None):
+                     allow_quoted_speakers=False, allow_repeated_corrections=False,
+                     allow_scoped_corrections=False, diary_origins=None):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -2050,6 +2051,11 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
 
     choices = []
     for record, fields in records.items():
+        if allow_scoped_corrections:
+            from .scoped_corrections import scoped_choice
+            if scoped := scoped_choice(record, fields, diary_origins or {}):
+                choices.append(scoped)
+                continue
         if allow_repeated_corrections:
             from .repeated_corrections import corrected_choice
             if corrected := corrected_choice(record, fields, diary_origins or {}):

@@ -102,8 +102,100 @@ _CHANGE = re.compile(
 _FIX = re.compile(r'(?P<next>再|もう一度)?訂正(?:[：:]|して、|。)')
 
 
+# Keep the whole account. A new sentence need not concern the most
+# recently named decision. Bind each change to its own written subject.
+_FIELD = (r'集合時刻|集合時間|集合場所|開始時刻|開始時間|移動手段|交通手段|行き先|'
+          r'出発時刻|出発時間|出発日|持ち物|品物|会場|場所|日時|日程|曜日|時間|'
+          r'時刻|手段|曲目|演目|担当|予算|色|献立|料理|主食|飲み物|宿泊先')
+_FIELD_CHOICE = re.compile(
+    rf'(?:(?P<reason>[^。、「」！？!?\s]{{2,36}}ので)、)?'
+    rf'(?:(?P<writer>{_SELF})は、?)?(?:(?P<event>[^。、「」！？!?\s]{{1,24}}?)の)?'
+    rf'(?P<field>{_FIELD})[をは](?P<value>[^。、「」！？!?\s]{{1,24}}?)に'
+    r'(?P<verb>決めた|決め直した)。')
+_MIXED_MARKER = re.compile(r'(?P<again>再|もう一度)?訂正(?:して、|[：:]|(?=。))')
+_FIELD_MARKER = re.compile(rf'(?P<field>{_FIELD})を(?P<again>再|もう一度)?訂正[、：:]'
+                           r'(?:(?P<reason>[^。、「」！？!?\s]{2,36}ので)、)?'
+                           r'(?P<value>[^。、「」！？!?\s]{1,24}?)に決めた。')
+# Do not assume that two spellings of the same dimension are independent.
+_OVERLAP = (frozenset(('集合時刻','集合時間','開始時刻','開始時間','出発時刻','出発時間','時刻','時間','日時')),
+            frozenset(('会場','集合場所','場所')), frozenset(('交通手段','移動手段','手段')),
+            frozenset(('日程','日時','曜日','出発日')))
+
+
+def _parallel_choices(sentences):
+    if not 4 <= len(sentences) <= 8 or len(''.join(sentences)) > 420:
+        return False
+    first = _START.fullmatch(sentences[0])
+    if first and (first['count'] or _UNRESOLVED.search(first['topic'])):
+        return False
+    writer = first['writer'] if first else None
+    event = first['topic'] if first else None
+    # Only one of the distinct commitments may be revised.
+    choices = {}
+    pending = None
+    for line in sentences[int(bool(first)):]:
+        marker = _MIXED_MARKER.match(line)
+        if marker:
+            if pending or not choices:
+                return False
+            pending = marker
+            line = line[marker.end():]
+            if line == '。':
+                continue
+        own = None
+        if first:
+            item = _CHANGE.fullmatch(line)
+            if not item or not (item['duty'] or item['participation']) or item['mode'] == 'と書いた':
+                return False
+            field = item['duty'] or '参加'
+            value = item['answer'] or (item['participation'] == '参加する')
+            if _UNRESOLVED.search(field) or re.search(r'相談|訂正|[はが].*と(?:言|書)', item['why'] or ''):
+                return False
+            changed = bool(pending)
+            own = item['writer']
+        elif item := _FIELD_MARKER.fullmatch(line):
+            if pending or not choices:
+                return False
+            field, value = item['field'], item['value']
+            pending, changed = item, True
+        else:
+            item = _FIELD_CHOICE.fullmatch(line)
+            if not item or (not choices and not (item['writer'] and item['event'])):
+                return False
+            if not choices:
+                writer, event = item['writer'], item['event']
+            field, value = item['field'], item['value']
+            own = item['writer']
+            if (item['event'] and item['event'] != event) or _UNRESOLVED.search(event):
+                return False
+            changed = bool(pending) or item['verb'] == '決め直した'
+        if not first and (_UNRESOLVED.search(value) or re.search(
+                r'相談|訂正|[はが].*と(?:言|書)', item['reason'] or '')):
+            return False
+        if own and own != writer:
+            return False
+        # With no explicit subject for the new decision, a reported
+        # statement from another speaker can break narrator continuity.
+        if not first and not own and re.search(
+                rf'{_PEER}[はが](?:言った|話した|書いた|決めた)', item['reason'] or ''):
+            return False
+        if field not in choices and not first and any(
+                field in group and not group.isdisjoint(choices) for group in _OVERLAP):
+            return False
+        earlier = choices.setdefault(field, [])
+        if (changed != bool(earlier) or (pending and pending['again'] and len(earlier) < 2)
+                or earlier and earlier[-1] == value):
+            return False
+        earlier.append(value)
+        pending = None
+    counts = sorted(map(len, choices.values()))
+    return pending is None and counts in ([1, 3], [1, 4], [1, 1, 3], [1, 1, 4])
+
+
 def corrected_sequence(sentences):
     """A written correction must not be shortened to the first or last verdict."""
+    if _parallel_choices(sentences):
+        return True
     if not 4 <= len(sentences) <= 8:
         return False
     first = _START.fullmatch(sentences[0])
@@ -181,8 +273,120 @@ def _repeated_speech(sentences):
     return len(set(words)) < len(words) and not _UNRESOLVED.search(turns[0]['topic'])
 
 
+_WORDS = r'「([^「」『』：:。\s]{1,60})」'
+_POSTPOSED = re.compile(rf'{_WORDS}と(?:(?:言った|話した|答えた)のは({_PEER})(?:だ|だった)|'
+                        rf'({_PEER})が(?:言った|話した|答えた))。')
+_QUOTED_LIST = re.compile(rf'(?:{_WORDS}){{2,4}}。')
+_NAMED_ORDER = re.compile(rf'発言者は順に(?P<names>{_PEER}(?:、{_PEER}){{1,3}})だった。')
+_THREE = (
+    re.compile(rf'最初と最後の発言は({_PEER})、二つ目は({_PEER})だった。'),
+    re.compile(rf'最初と最後は({_PEER})の発言で、二つ目は({_PEER})の発言だった。'),
+)
+_ORDER = (
+    rf'最初の発言は({_PEER})、二つ目の発言は({_PEER})だった。',
+    rf'最初の発言は({_PEER})で、次の発言は({_PEER})だった。',
+    rf'一つ目は({_PEER})の発言で、二つ目は({_PEER})の発言だった。',
+    rf'前者は({_PEER})、後者は({_PEER})の(?:言葉|発言)だった。',
+    rf'最初に言ったのは({_PEER})で、次に言ったのは({_PEER})だった。',
+)
+_ORDER = tuple(re.compile(pattern) for pattern in _ORDER)
+_TOPIC_LEAD = re.compile(rf'(?P<topic>{_TOPIC})の相談で、?')
+_CHOICE_END = re.compile(rf'(?:[^。、「」！？!?\s]{{2,38}}ので、)?({_SELF})は')
+_RETURN = re.compile(
+    rf'(?:(?P<before>{_PEER})は{_WORDS}と|{_WORDS}と(?P<after>{_PEER})が)言い、'
+    rf'{_WORDS}と言い(?:換え|直し)(?:た後)?、(?:また|最後に|再び|もう一度)?{_WORDS}と言った。')
+_TURN = re.compile(
+    rf'(?:次に|最後に|その後|また)?(?:({_PEER})は)?(?:また|もう一度|再び)?'
+    rf'{_WORDS}と(言った|言い換えた|言い直した)。')
+
+
+def _group_speakers(quotation, credit):
+    """Require complete positional attribution in the following sentence."""
+    if not _QUOTED_LIST.fullmatch(quotation):
+        return
+    count = quotation.count('「')
+    if listing := _NAMED_ORDER.fullmatch(credit):
+        names = listing['names'].split('、')
+        if len(names) == count:
+            return set(names)
+    elif count in (2, 3):
+        for pattern in (_ORDER if count == 2 else _THREE):
+            if order := pattern.fullmatch(credit):
+                return set(order.groups())
+
+
+def _attributed_dialogue(sentences, scene):
+    # An attribution is usable only together with the actual quoted clause
+    # and the separate outcome. Never swap names to match the introduction.
+    if not 2 <= len(sentences) <= 6:
+        return False
+    end = _CHOICE_END.match(sentences[-1])
+    if end and re.search(r'相談|訂正|[はが].*と(?:言|書)', end[0]):
+        return False
+    if not end or scene and (end[1] != scene['writer'] or _UNRESOLVED.search(scene['topic'] or '')):
+        return False
+    outcome = sentences[-1][end.end():]
+    if not (_OUTCOME.fullmatch(outcome) or re.fullmatch(r'[^。、「」\s]{1,32}を植えた。', outcome)):
+        return False
+    if _UNRESOLVED.search(outcome):
+        return False
+    lines = sentences[int(bool(scene)):-1]
+    if not lines:
+        return False
+    if not scene and (lead := _TOPIC_LEAD.match(lines[0])):
+        if _UNRESOLVED.search(lead['topic']):
+            return False
+        lines[0] = lines[0][lead.end():]
+    if scene:
+        expected = {s for s in (scene['one'], scene['two'], scene['solo']) if s}
+        if not expected:
+            return False
+    else:
+        expected = None
+    if len(lines) == 1 and (utterance := _RETURN.fullmatch(lines[0])):
+        before, leading, trailing, after, middle, last = utterance.groups()
+        who, first = before or after, leading or trailing
+        return first == last != middle and (not expected or expected == {who})
+    if len(lines) == 2 and (names := _group_speakers(*lines)):
+        return len(names) >= 2 and (not expected or expected == names)
+    if not 2 <= len(lines) <= 4:
+        return False
+    attributed = [_POSTPOSED.fullmatch(line) for line in lines]
+    if all(attributed):
+        names = {m[2] or m[3] for m in attributed}
+        return len(names) >= 2 and (not expected or expected == names)
+    # Only the sole named speaker can be omitted in a follow-up line.
+    # Retain the literal middle statement, even if it sounds synonymous.
+    if len(lines) < 3:
+        return False
+    by_speaker = {}
+    for line in lines:
+        turn = _TURN.fullmatch(line)
+        if not turn:
+            return False
+        who, words, verb = turn.groups()
+        if not who:
+            if not expected or len(expected) != 1 or not by_speaker:
+                return False
+            who, = expected
+        by_speaker.setdefault(who, []).append((words, verb))
+    if expected and expected != set(by_speaker):
+        return False
+    for remarks in by_speaker.values():
+        if len(remarks) == 1:
+            if remarks[0][1] != '言った':
+                return False
+            continue
+        return (len(remarks) == 3 and remarks[0] == remarks[-1]
+                and remarks[0][1] == '言った' and remarks[0][0] != remarks[1][0]
+                and remarks[1][1] in ('言い換えた', '言い直した'))
+    return False
+
+
 def _dialogue(sentences):
     scene = _SCENE.fullmatch(sentences[0])
+    if _attributed_dialogue(sentences, scene):
+        return True
     if not scene:
         return _repeated_speech(sentences)
     if _UNRESOLVED.search(scene['topic'] or ''):
@@ -243,9 +447,7 @@ def consultation_span(memo, paragraphs, action):
         return
     lines = [p for p in paragraphs if p[0].strip()]
     for start, line in enumerate(lines):
-        if not re.match(rf'{_SELF}は', line[0].strip()) and 'の相談で' not in line[0]:
-            continue
-        if '相談' not in line[0] and '話' not in line[0]:
+        if not re.search('相談|話|「|決めた', line[0]):
             continue
         for stop in range(min(start + 3, len(lines)), start, -1):
             excerpt = memo[line.start():lines[stop - 1].end()]
@@ -256,7 +458,7 @@ def consultation_span(memo, paragraphs, action):
             except PieceContractError:
                 continue
             if len(sentences) == 2:
-                if not _stated_decision(sentences):
+                if not (_stated_decision(sentences) or _attributed_dialogue(sentences, None)):
                     continue
             elif not (corrected_sequence(sentences)
                       or 3 <= len(sentences) <= 6 and (_revision(sentences) or _dialogue(sentences))):
@@ -267,6 +469,11 @@ def consultation_span(memo, paragraphs, action):
             if (len(sentences) >= 4 and excerpt.count('のをやめて、') == 1
                     and (final := _REVISED.fullmatch(sentences[3])) and final['old']):
                 content = excerpt.replace('のをやめて、', '', 1)
+            # An exact order line is part of the observed conversation,
+            # not a disclaimer such as 小説の中の発言. Exempt only that line.
+            if len(sentences) >= 3 and _group_speakers(
+                    _TOPIC_LEAD.sub('', sentences[-3]), sentences[-2]):
+                content = ''.join(sentences[:-2]) + sentences[-1]
             if _ACCOUNT_RETRACTION.search(content):
                 continue
             outside = [p[0].strip() for p in lines[:start] + lines[stop:]] + [action.strip()]
