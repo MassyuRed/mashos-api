@@ -86,7 +86,7 @@ def token(values):
     return (msg + b"." + encode(b"".join(n.to_bytes(32, "big") for n in signature))).decode("ascii")
 
 
-def test_route(root, env, bearer, fetch=query, pause=time.sleep):
+def probe_route(root, env, bearer, fetch=query, pause=time.sleep):
     base = "https://" + HOSTS[env] + PATH
     # Reserve before POST. Do not replay if the reply or the status read is lost.
     marker = root / ("apple-check-20261220-" + env)
@@ -95,7 +95,10 @@ def test_route(root, env, bearer, fetch=query, pause=time.sleep):
     except FileExistsError:
         return "inspect-existing"
     os.close(fd)
-    result = fetch("POST", base, bearer)
+    try:
+        result = fetch("POST", base, bearer)
+    except error.HTTPError as exc:
+        return "request-http-" + str(exc.code)
     ref = result.get("testNotificationToken")
     if not isinstance(ref, str) or not re.fullmatch(r"[a-zA-Z0-9_+=/-]{1,1024}", ref):
         return "inspect-receipt"
@@ -123,9 +126,9 @@ def main():
         raise SystemExit("Emlis-STOP apple-setup") from None
     for env in HOSTS:
         try:
-            status = test_route(ROOT, env, bearer)
+            status = probe_route(ROOT, env, bearer)
         except error.HTTPError as ex:
-            status = "inspect-http-" + str(ex.code)
+            status = "status-http-" + str(ex.code)
         except Exception:
             status = "inspect-transport"
         print("Emlis-APPLE", env, status, flush=True)

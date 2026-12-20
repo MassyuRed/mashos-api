@@ -19,7 +19,7 @@ class AppleReceipt(unittest.TestCase):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
         self.root = Path(temp.name)
-        self.call = A["test_route"]
+        self.call = A["probe_route"]
 
     def test_targets_and_replay(self):
         for env, host in (("sandbox","api.storekit-sandbox.apple.com"), ("production","api.storekit.apple.com")):
@@ -39,6 +39,13 @@ class AppleReceipt(unittest.TestCase):
         self.assertEqual(self.call(self.root, "production", "fake", fetch), "inspect-existing")
         self.assertEqual(fetch.call_count, 1)
         self.assertIsNone(A["LocalOnly"]().redirect_request(None,None,None,None,None,"https://invalid/"))
+
+    def test_auth_error_at_request_is_not_delivery_failure(self):
+        from urllib.error import HTTPError
+        fetch = Mock(side_effect=HTTPError("https://example.invalid",401,"private",None,None))
+        self.assertEqual(self.call(self.root,"production","fake",fetch), "request-http-401")
+        self.assertEqual(self.call(self.root,"production","fake",fetch), "inspect-existing")
+        fetch.assert_called_once()
 
     def test_no_echo(self):
         fetch = Mock(side_effect=[{"testNotificationToken":"../bad"}, {"testNotificationToken":"ref"},
