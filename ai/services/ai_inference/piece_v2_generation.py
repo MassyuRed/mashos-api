@@ -2493,6 +2493,16 @@ _DIARY_OUTLOOK_NOW = re.compile(
     rf'(?:うまく|上手く|素直に|心から|ぐっすり)?(?P<verb>でき|{_DIARY_NAMED_CAPACITY})){_DIARY_PROSPECT_END}')
 _DIARY_CURRENT_REACTION = re.compile(
     rf'{_SHORT_MEMO_DEGREE}(?:(?:緊張|{_DIARY_REACTION_BASE})してい?[るた]|楽しみにしてい?[るた])')
+# A continuing state can accompany activities without being another
+# completed event. Keep time, aspect, register and negation verbatim.
+_DIARY_STATE_ASPECT = r'て(?:い?[るた]|い?な(?:い|かった)(?:です)?|います|いました|いません(?:でした)?)'
+_DIARY_RETAINED_STATE = re.compile(
+    rf'(?:(?:今|今日|昨日|今朝|今夜|最近)(?:は|も)?、?)?{_SHORT_MEMO_DEGREE}'
+    rf'(?:(?:疲れ|落ち着い|(?:緊張|心配|{_DIARY_REACTION_BASE})し){_DIARY_STATE_ASPECT}'
+    rf'|(?:疲れ|疲労|緊張|不安|眠気)[がは]{_SHORT_MEMO_DEGREE}'
+    rf'残(?:っ{_DIARY_STATE_ASPECT}|る|った|らな(?:い|かった)|りま(?:す|した|せん(?:でした)?))'
+    rf'|(?:疲れ|疲労)[がは]{_SHORT_MEMO_DEGREE}取れ(?:{_DIARY_STATE_ASPECT}|た|な(?:い|かった)))'
+    + _DIARY_STATE_END)
 _DIARY_LATER_STATE = re.compile(
     rf'(?:また)?(?:明日|明後日|来週|来月)が(?:{_SHORT_MEMO_STATE_PREDICATE}|待ち遠しい)')
 _DIARY_NEXT_STEP = re.compile(
@@ -2678,6 +2688,7 @@ def _mixed_diary_sequence(lines, *, beside_schedule=False):
             reflection = True
             continue
         if (_DIARY_OWN_STATE.fullmatch(clause) or _DIARY_TIME_STATE.fullmatch(clause)
+                or _DIARY_RETAINED_STATE.fullmatch(clause)
                 or _DIARY_UPCOMING_STATE.fullmatch(clause) or _recurring_diary_thought(clause)
                 or _diary_after_recollection(clause)
                 or (beside_schedule and _diary_wish_in_sequence(clause))):

@@ -10,6 +10,8 @@ _TAIL = "少し疲れた。まだ眠い。でも、楽しかった。今日は�
 _PEOPLE = "姉は日記を書いた。私は絵を描いた。私は本を読んだ。"
 _DEFER = "朝は食材を買いました。昼は掃除を見送りました。夜は料理をしました。"
 _NEGATIVE = "午前は公園を歩いた。午後は洗濯しなかった。夕方にお茶を飲んだ。"
+_TWO_ACTORS = "父は公園を歩いた。私は駅まで走った。"
+_TWO_ACTORS_JOINED = "父は公園を歩き、私は駅まで走った。"
 
 
 @pytest.mark.parametrize("tier,memo,blocks", [
@@ -29,6 +31,15 @@ _NEGATIVE = "午前は公園を歩いた。午後は洗濯しなかった。夕�
      ["今日は疲れた。洗濯だけした。夕方は運動しなかった。"]),
     ("free", "朝は散歩をした。昼は買い物。夕方は仕事をした。夜は運動を見送った。",
      ["朝は散歩をした。昼は買い物。夕方は仕事をした。夜は運動を見送った。"]),
+    ("free", _TWO_ACTORS + _TAIL + "まだ疲れている。", [_TWO_ACTORS_JOINED + _TAIL + "まだ疲れている。"]),
+    ("plus", _TWO_ACTORS + "今はもう疲れていない。\n" + _TAIL,
+     [_TWO_ACTORS_JOINED + "今はもう疲れていない。", _TAIL]),
+    ("premium", "朝に掃除をしました。夕方に運動を見送りました。\n今朝は疲れていました。" + _TAIL,
+     ["朝に掃除をし、夕方に運動を見送りました。", "今朝は疲れていました。" + _TAIL]),
+    ("plus", _TWO_ACTORS + _TAIL + "まだ疲れが残っている。",
+     [_TWO_ACTORS_JOINED + _TAIL + "まだ疲れが残っている。"]),
+    ("premium", _TWO_ACTORS + _TAIL + "今も少し疲れが残る。",
+     [_TWO_ACTORS_JOINED + _TAIL + "今も少し疲れが残る。"]),
 ])
 def test_actors_and_each_outcome_survive_save(saved_piece_db, monkeypatch, tier, memo, blocks):
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, "", memo.splitlines())
@@ -57,6 +68,10 @@ def test_multi_line_actions_and_time_labels_need_no_model(saved_piece_db, monkey
     (_DEFER, _DEFER.replace("見送りました", "しました")),
     (_NEGATIVE, _NEGATIVE.replace("しなかった", "できなかった")),
     (_NEGATIVE, _NEGATIVE.replace("午後は洗濯しなかった。", "")),
+    (_TWO_ACTORS + "まだ疲れている。", _TWO_ACTORS + "まだ疲れていた。"),
+    (_TWO_ACTORS + "今は疲れていない。", _TWO_ACTORS + "今は疲れている。"),
+    (_TWO_ACTORS + "昨日は疲れていた。", _TWO_ACTORS + "昨日は父が疲れていた。"),
+    (_TWO_ACTORS + "今も疲れが残っている。", _TWO_ACTORS + "今は疲れが残っていない。"),
 ])
 def test_model_cannot_reassign_omit_or_change_outcomes(saved_piece_db, monkeypatch, memo, altered):
     _, state = _prepare(saved_piece_db, monkeypatch, "plus", memo + _TAIL, "", [altered + _TAIL])
@@ -88,3 +103,21 @@ def test_unperformed_action_closes_the_list(outcome):
     diary = "日記を書いた。" + outcome + "。お茶を飲んだ。" + _TAIL
     assert _parallel_diary_blocks([diary], [], include_actions=True) == (
         "日記を書き、" + outcome + "。お茶を飲んだ。" + _TAIL,)
+
+
+@pytest.mark.parametrize("state", [
+    "まだ少し疲れてる", "最近は緊張していた", "今も心配しています", "昨日は全然疲れてなかった",
+    "今朝は疲れていませんでした", "今は落ち着いている", "もう安心してる",
+    "疲れがまだ残っている", "もう緊張は残っていない", "不安が少し残ります", "疲れが取れていない",
+])
+def test_continuing_condition_keeps_its_written_time_and_polarity(state):
+    diary = _TWO_ACTORS + _TAIL + state + "。"
+    assert _parallel_diary_blocks([diary], [], include_actions=True) == (_TWO_ACTORS_JOINED + _TAIL + state + "。",)
+
+
+@pytest.mark.parametrize("clause", [
+    "母は疲れている", "父が疲れていないと聞いた", "それで疲れている", "まだ疲れていて", "疲れていないなら",
+    "姉の疲れが残っている", "疲れが残っているそうだ",
+])
+def test_incomplete_or_someone_elses_condition_is_not_the_writers_state(clause):
+    assert _parallel_diary_blocks([_TWO_ACTORS + _TAIL + clause + "。"], [], include_actions=True) is None
