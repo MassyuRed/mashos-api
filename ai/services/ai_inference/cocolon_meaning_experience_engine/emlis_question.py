@@ -1024,7 +1024,10 @@ _REQUEST_WITH_DATE = (
 # A contrast connects the incoming request to the writer's actual reply.
 # It does not say why they replied that way. Both sides must match in full.
 _CONTRAST_LINK = r'(?P<contrast>けれども?|けど|が)[、，,]?[ 　]*'
-_REPLY_OPENING = (_DECISION_SELF + rf'(?:{_REQUEST_WITH_DATE}(?:て[、，,]?|[、，,]|(?:た|ました)(?:[、，,]|[。．.]\s*|{_CONTRAST_LINK})))?'
+# A separate response can name the writer again. Keep it inside the
+# request branch so an unbound or second person's action cannot match.
+_REPLY_OPENING = (_DECISION_SELF + rf'(?:{_REQUEST_WITH_DATE}(?:て[、，,]?|[、，,]|(?:た|ました)(?:[、，,]|[。．.]\s*|{_CONTRAST_LINK}))'
+                      rf'(?P<writer>{_DECISION_SELF}))?'
                       r'(?:(?P<weighed>迷った|悩んだ)(?:末に?|けれど|けど)[、，,]?)?')
 _REPLIED = re.compile(_REPLY_OPENING + _REPLY_DECISION)
 _HELD_ACTION = (r'(?:(?:いったん|一旦|一度)[、，,]?)?(?:返事|回答|返答)(?:を|は)(?:いったん|一旦|一度)?保留(?:した|しました)'
@@ -2564,12 +2567,12 @@ def _paired_reply(memo, action):
 
 def _request_context_question(reply, choice):
     sudden = reply['before_person'] or reply['before_task']
-    if not sudden and not reply['contrast']:
+    if not sudden and not reply['contrast'] and not reply['writer']:
         return None
     when = reply['request_date'] + '、' if reply['request_date'] else ''
     who = reply['person'] + 'から' if reply['person'] else ''
     scene = f"{when}{who}{sudden or ''}{reply['occasion'] or ''}{reply['task']}を頼まれたとき"
-    if reply['contrast'] and reply['weighed']:
+    if (reply['contrast'] or reply['writer']) and reply['weighed']:
         choice = reply['weighed'] + '末に' + choice
     return f'{scene}、{choice}のはどうしてですか？'
 
@@ -3340,7 +3343,7 @@ def completed_reply(memo, action):
     held = _HELD_REPLY.fullmatch(source)
     if held:
         event = _plain_invitation_reply(held['act'])
-        if (held['before_person'] or held['before_task'] or held['short_hold'] or held['contrast']) and held['task'] and re.search(
+        if (held['before_person'] or held['before_task'] or held['short_hold'] or held['contrast'] or held['writer']) and held['task'] and re.search(
                 r'何|誰|仮定|伝聞', (held['occasion'] or '') + held['task']):
             return None
         if prompt := _request_context_question(held, event):
@@ -3373,6 +3376,51 @@ def completed_reply(memo, action):
     if re.fullmatch(_CHOICE_PAST, done['act']) and not re.match(_REPLY_TIMING, done['act']):
         return event, f'{event}ときの決め手は何でしたか？', done
     return event, f'{event}とき、何が決め手になりましたか？', done
+
+
+_ROLE_BELIEF = re.compile(
+    r'(?P<belief>(?:部下|新人|後輩)なら(?:すぐに?|その場で)?(?:応じる|引き受ける)(?:もの|べき)(?:だ)?)と(?:思った|考えた)')
+_WANTED_WORK = re.compile(r'(?:(?:前|以前)から)?(?:一度)?(?:やって|経験して)みたかった(?:仕事|業務|作業)だった')
+_ANSWER_EASE = re.compile(
+    r'(?P<person>後輩|部下|同僚)が(?P<effect>答え(?:やすく|づらく|にくく)なる(?:かもしれない|かも)?)と(?:思った|考えた)')
+
+
+def work_reply_reason(event, answer):
+    """A direct answer to a particular work request, including a short answer without から."""
+    detail = event[2]
+    if (isinstance(detail, dict) or not detail['task']
+            or (detail['person'] and not re.fullmatch(rf'(?:会社の|職場の)?{_WORK_PERSON}', detail['person']))):
+        return None
+    raw = answer.strip().rstrip('。．.')
+    reason = authored_decision_reason(raw) or re.sub(r'(?:から|ので)(?:です)?$', '', raw)
+    reason = reason.replace('思いました', '思った').replace('考えました', '考えた').replace('でした', 'だった')
+    if detail.re is _REPLIED and re.search(r'引き受け(?:た|ました|る)', detail['act']):
+        if _ROLE_BELIEF.fullmatch(reason) or _WANTED_WORK.fullmatch(reason):
+            return reason
+    if _ANSWER_EASE.fullmatch(reason):
+        return reason
+    return None
+
+
+def _work_reply_step(event, reason, answers):
+    if effect := _ANSWER_EASE.fullmatch(reason):
+        who = effect['person']
+        if len(answers) == 1:
+            return 'expectation', f'「{who}が{effect["effect"]}」と思ったのは、どんなことからですか？'
+        if len(answers) == 2 and (cue := authored_decision_reason(answers[1])) and re.fullmatch(
+                rf'{who}が(?:何度も|何回も|ずっと)?(?:こちらを見ていた|黙っていた|言いよどんでいた|返事に迷っていた)', cue):
+            return 'cue', f'{event[2]["task"]}を頼まれたとき、{who}の答えやすさを気にかけたのはどうしてですか？'
+        return None
+    if len(answers) == 1:
+        if belief := _ROLE_BELIEF.fullmatch(reason):
+            return 'boundary', f'「{belief["belief"]}」と考えていても、どんなときなら返事が変わりそうですか？'
+        return 'boundary', 'やってみたかった仕事でも、どんなときなら返事が変わりそうですか？'
+    if len(answers) == 2:
+        last = answers[1].strip().rstrip('。．.')
+        limit = decision_boundary(event[0], last, True)
+        if limit and limit['act'].startswith(('断', '返事を保留')):
+            return 'criterion', f'「{last}」とのことですが、そう決めるときに何を大切にしていますか？'
+    return None
 
 
 def _work_boundary(task):
@@ -3597,6 +3645,8 @@ def decision_step(event, answers, work, *, issued_prompt=None, previous_step=Non
             return 'cue', f'{occasion}{person}が何を求めているかを考えたのは、どうしてですか？'
         return None
     task = None if isinstance(event[2], dict) else event[2]['task'] or event[2].groupdict().get('object')
+    if work and answers and (reason := work_reply_reason(event, answers[0])):
+        return _work_reply_step(event, reason, answers)
     step = _decision_next(event[0], answers, work, task=task)
     if issued_prompt and len(answers) == 1 and step and step[0] == 'boundary':
         outing = _INVITATION_DECISION.fullmatch(event[0])

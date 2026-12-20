@@ -10,7 +10,8 @@ from .ordinary_choice_evidence import _NAMED_CONTEXT, WrittenChoice, source_cont
 
 SPEAKER_EDGE = '会話での発言と自分の判断'
 _SELF = r'(?:私|わたし|僕|ぼく|俺|自分)'
-_ROLE_NAME = rf'(?:{_ROLE}|{_NAME}|伯母|叔母|叔父|伯父|{_SELF})'
+_QUALIFIED = rf'(?:{_ROLE}|伯母|叔母|叔父|伯父)の{_NAME}'
+_ROLE_NAME = rf'(?:{_QUALIFIED}|{_ROLE}|{_NAME}|伯母|叔母|叔父|伯父|{_SELF})'
 _HEAD = re.compile(rf'(?P<topic>{_NAMED_CONTEXT}|待ち合わせ場所|飾り(?:付け)?)(?:の相談(?:では?|。)|の話し合いでは?|の話では?|について)、?')
 # An omitted label is an unknown speaker. It never inherits either neighbour.
 _COLON = re.compile(rf'(?:(?P<person>{_ROLE_NAME})?[：:])? *(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？\n]|$)')
@@ -31,6 +32,9 @@ _SPEAKER_CHANGE = re.compile(
     rf'(?P<marker>再?訂正[。、：])?(?:(?P<position>{_INDEX})(?:の(?:発言者?|言葉)|に(?:話した|言った)の)?'
     rf'|「(?P<words>[^「」。]{{1,54}})」(?:と(?:話した|言った)の)?)は'
     rf'(?:(?P<old>{_ROLE_NAME})(?:では|じゃ)なく、?)?(?P<new>{_ROLE_NAME})(?:の発言)?(?:だった|だ|でした|です)?(?P<stop>[。、])')
+_WITHDRAW = re.compile(
+    rf'(?P<undo>(?P<which>{_INDEX})の発言者?の|この|その|直前の|先ほどの|さっきの|今の)?訂正を'
+    r'(?:取り消(?:す|した|します|しました)|撤回(?:する|した|します|しました))。')
 _INTERJECTION = re.compile(rf'(?:そこで|途中で)?(?P<actor>{_ROLE_NAME})[がもは]、?')
 _RETURN = re.compile(
     rf'と(?:(?:話した|言った)(?:(?:後|あと)、?|。)|(?:言い|話し)、)(?:最後に)?(?P<actor>{_ROLE_NAME})[がは]、?(?:もう一度|再び|最後に)?')
@@ -63,6 +67,7 @@ class _Conversation:
     inline: bool
     reworded: bool
     corrected: tuple[int, ...]
+    withdrawn: tuple[int, ...]
 
     @property
     def action(self):
@@ -71,6 +76,13 @@ class _Conversation:
     @property
     def people(self):
         return tuple(dict.fromkeys(person for person, _ in self.remarks if person and not re.fullmatch(_SELF, person)))
+
+    @property
+    def shared_role(self):
+        if len(self.people) > 1 and all(re.fullmatch(_QUALIFIED, p) for p in self.people):
+            roles, names = zip(*(p.split('の') for p in self.people))
+            if len(set(roles)) == 1:
+                return roles[0], names
 
     @property
     def anonymous(self):
@@ -109,12 +121,16 @@ def node_guidance(material):
         return ''
     scenes = [_read(f['text']) for f in fields]
     if (not all(s and not s.inline and s.corrected and s.why and s.form == 'を選んだ' for s in scenes)
-            or not any(len(s.corrected) > 1 for s in scenes)):
+            or not any(len(s.corrected) > 1 or s.withdrawn for s in scenes)):
         return ''
     citations = [(e['field'], e['quote']) for node in material['plan']['nodes']
                  for unit in node['units'] for e in unit['evidence']]
     if not all(_complete_coverage(f['text'], f['field'], citations, s) for f, s in zip(fields, scenes)):
         return ''
+    if any(s.withdrawn for s in scenes):
+        return (' この会話で取り消したのは発言者についての訂正です。訂正を取り消した箇所は、訂正前の人の発言として読みます。'
+                '本人の選択を取り消したことにはなりません。発言の記録と訂正の取り消し、本人が選んだことはRECORDEDです。'
+                '最終的に誰が何を言ったか確認できるときはunknownsを空にします。本人が選んだ理由は本人の言葉で確かめます。')
     return (' 今回の会話では、かぎ括弧の「私」はその発言をした人です。発言と話者の訂正は記録された出来事です。'
             '引用の外に「〜たかったので、私は〜を選んだ」とあれば、本人が実際に行った選択とその理由が書かれています。'
             'この場合は発言も選択もRECORDEDです。訂正で明らかになった箇所はunknownsに残しません。'
@@ -126,6 +142,15 @@ def _words(match):
     if speech and match['end'] in ('？', '！'):
         speech += match['end']
     return speech
+
+
+def _resumes(first, other, returned):
+    # A named return can omit the role only when that name identifies
+    # the original speaker uniquely among the two speakers.
+    if returned == first:
+        return True
+    return bool(re.fullmatch(_QUALIFIED, first) and first.split('の')[1] == returned
+                and other.split('の')[-1] != returned)
 
 
 def _reworded(text):
@@ -155,7 +180,7 @@ def _reworded(text):
             if (other['actor'] == owner['actor'] or re.fullmatch(_SELF, other['actor'])
                     or not line or line['person'] or _BRACKETS[line['open']] != line['close']
                     or not (said := _words(line)) or not (resume := _RETURN.match(text, line.end()))
-                    or resume['actor'] != owner['actor']):
+                    or not _resumes(owner['actor'], other['actor'], resume['actor'])):
                 return
             turns.append((other['actor'], said))
             text = text[resume.end():]
@@ -257,7 +282,7 @@ def _dialogue(text):
 def _correct_speakers(turns, tail):
     # Resolve each correction against the speaker at that point in
     # time. Keep the writer's own decision as one uninterrupted sentence.
-    changed = []
+    changed, withdrawn = [], []
     cursor, decision = 0, ''
     for change in _SPEAKER_CHANGE.finditer(tail):
         if change.start() != cursor:
@@ -277,19 +302,30 @@ def _correct_speakers(turns, tail):
                 return
             index, = matches
         actor, words = turns[index]
-        if (not actor or actor == new or (old and actor != old)
+        if (index in withdrawn or not actor or actor == new or (old and actor != old)
                 or (index in changed and not old)
                 or (index not in changed and (change['marker'] or '').startswith('再'))
                 or re.fullmatch(_SELF, actor) or re.fullmatch(_SELF, new)):
             return
-        turns = turns[:index] + ((new, words),) + turns[index + 1:]
-        changed.append(index)
         cursor = change.end()
         if change['stop'] == '、' and not _SPEAKER_CHANGE.match(tail, cursor):
             return
+        # Undo only the immediately preceding speaker change. An unqualified
+        # withdrawal cannot choose between several corrections.
+        if undo := _WITHDRAW.match(tail, cursor):
+            if undo['which']:
+                if index in changed or _position(undo['which'], len(turns)) != index:
+                    return
+            elif changed and undo['undo'] != '直前の':
+                return
+            withdrawn.append(index)
+            cursor = undo.end()
+        else:
+            turns = turns[:index] + ((new, words),) + turns[index + 1:]
+        changed.append(index)
     if decision and cursor != len(tail):
         return
-    return turns, decision or tail[cursor:], tuple(changed)
+    return turns, decision or tail[cursor:], tuple(changed), tuple(withdrawn)
 
 
 def _read(text):
@@ -304,9 +340,19 @@ def _read(text):
     turns, tail = parsed
     if _EXCLUDE.search(text.removesuffix(tail)) or not (resolved := _correct_speakers(turns, tail)):
         return
-    turns, tail, corrected = resolved
+    turns, tail, corrected, withdrawn = resolved
     if _EXCLUDE.search(tail) or reworded and corrected:
         return
+    # Never count a bare role or a bare name as a separate person from
+    # someone introduced with that role and name in this conversation.
+    people = {person for person, _ in turns if person}
+    named = set()
+    for person in people:
+        if re.fullmatch(_QUALIFIED, person):
+            role, name = person.split('の')
+            if role in people or name in people or name in named:
+                return
+            named.add(name)
     # The head count must hold *after* assigning and correcting labels.
     if 'と二人が話した。' in passage:
         named = {p for p, _ in turns if p}
@@ -342,7 +388,7 @@ def _read(text):
         return
     if action['sign'] and topic not in ('入口', '会場', '会場の入口', '店頭', '受付', '展示', '装飾', '幕', '看板', '掲示', '案内板'):
         return
-    return _Conversation(topic, turns, action['item'], action['form'], why, bool(own), bool(reworded), corrected)
+    return _Conversation(topic, turns, action['item'], action['form'], why, bool(own), bool(reworded), corrected, withdrawn)
 
 
 def preview(fields, nodes):
@@ -425,7 +471,9 @@ def speaker_choice(record, fields, origins):
         # The complete choice must stand on its own, in the writer's
         # voice. Never finish a sentence or open quotation across fields.
         action, decision = fields['memo_action']
-        if (not parts[0][1].endswith('。') or decision.count('。') != 1 or not decision.endswith('。')
+        undo = _WITHDRAW.match(decision)
+        choice = decision[undo.end():] if undo else decision
+        if (not parts[0][1].endswith('。') or choice.count('。') != 1 or not choice.endswith('。')
                 or '「' in decision or '『' in decision
                 or any(field['source_role'] != 'ORIGINAL_INPUT' or field.get('record') != record
                        for field in (parts[0][0], action))):
@@ -458,7 +506,7 @@ def prefer_explained_choice(cases):
     for case in cases:
         scene = _read(''.join(root['quote'] for root in case.roots))
         turns = tuple((p, scene.action if scene.inline and re.fullmatch(_SELF, p) else s) for p, s in scene.remarks)
-        ordered.append((case, (scene.topic, scene.action, turns, scene.corrected), scene.why))
+        ordered.append((case, (scene.topic, scene.action, turns, scene.corrected, scene.withdrawn), scene.why))
     explained = {key for _, key, reason in ordered if reason}
     return [c for c, key, reason in ordered if reason or key not in explained]
 
@@ -493,7 +541,7 @@ def _transcript(scene, *, detailed=False, previous=False):
     turns = scene.remarks
     if scene.corrected:
         # Render only the final speakers and keep the original entry as evidence.
-        if len(turns) == 2 and len(set(scene.corrected)) == 2:
+        if len(turns) == 2 and len(set(scene.corrected)) == 2 and not scene.withdrawn:
             (first, a), (last, b) = turns
             if a == b:
                 return f'訂正後の記録では、「{a}」と話したのは一度目が{first}、二度目が{last}です。'
@@ -503,7 +551,9 @@ def _transcript(scene, *, detailed=False, previous=False):
             who = '自分' if re.fullmatch(_SELF, person) else person
             if i in scene.corrected:
                 position = '一二三四五'[i] + 'つ目'
-                if scene.corrected.count(i) > 1:
+                if i in scene.withdrawn:
+                    lines.append(f'{position}の発言「{words}」は、訂正が取り消され、{who}の言葉として残っています。')
+                elif scene.corrected.count(i) > 1:
                     count = scene.corrected.count(i)
                     times = '二度' if count == 2 else f'{count}回'
                     lines.append(f'{position}の発言「{words}」は、{times}の訂正を経て、{who}のものと記されています。')
@@ -514,6 +564,9 @@ def _transcript(scene, *, detailed=False, previous=False):
             else:
                 lines.append(f'誰が「{words}」と話したかは書かれていません。')
         return ''.join(lines)
+    if len(turns) == 2 and turns[0][1] == turns[1][1] and (shared := scene.shared_role):
+        role, (first, second) = shared
+        return f'{role}の{first}も{second}も「{turns[0][1]}」と話しました。'
     if not previous and (sequence := _interrupted(scene, detailed)):
         return sequence
     if (not previous and len(turns) == 3 and turns[0] == turns[2]
@@ -601,6 +654,9 @@ def comparison(explanations, *, original_wording=False, previous=False):
         if lead and transcript.startswith('訂正後の記録では、'):
             lead = '一方、'
         people = '・'.join(scene.people)
+        if same_role := scene.shared_role:
+            role, names = same_role
+            people = role + 'の' + '・'.join(names)
         name = people + 'との会話' if people else '会話の記録'
         labels.append(name + '／自分は' + scene.action)
         if scene.inline:
@@ -615,7 +671,8 @@ def comparison(explanations, *, original_wording=False, previous=False):
             if shared:
                 p, s = scene.remarks[1]
                 position = '一つ目' if len(labels) == 1 else '二つ目'
-                details.append(f'{position}の記録では、{p}は「{s}」と話しました。' + decision)
+                particle = 'が' if re.fullmatch(_QUALIFIED, p) else 'は'
+                details.append(f'{position}の記録では、{p}{particle}「{s}」と話しました。' + decision)
             else:
                 details.append(lead + full + decision)
             context = full + decision[:-1]

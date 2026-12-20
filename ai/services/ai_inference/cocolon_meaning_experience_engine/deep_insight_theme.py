@@ -1220,7 +1220,7 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "six_months", "first_action"): "そのために、今からどんなことを始めたいですか？",
     ("これからのこと", "six_months", "priority"): "進めたいことがいくつかあれば、優先するものは何を基準に選びますか？",
     ("これからのこと", "milestone", "priority"): "区切りになりそうなところがいくつかあれば、何を目安に一つ選びますか？",
-    ("これからのこと", "new_role", "priority"): "候補がいくつかあれば、何を一番大切にして選びますか？",
+    ("これからのこと", "new_role", "priority"): "やってみたい役割がいくつかあれば、何を決め手に一つ選びますか？",
     ("これからのこと", "leave_space", "boundary"): "一日のうち、用事に使うのは何時間くらいまでにしたいですか？",
     ("これからのこと", "support", "outcome"): "もし協力を頼んだら、取り組み方がどう変わると頼んでよかったと思えますか？",
     ("人間関係", "asking_help", "priority"): "誰かに頼ろうと思う決め手は何ですか？",
@@ -1268,7 +1268,7 @@ THEME_CLARIFIED_FORMS = {
     ("人間関係", "conflict_repair", "cue"): "言い直す前に、あなたの言葉がどう伝わったかを確かめるために、相手に何を聞きますか？",
     ("人間関係", "listening", "first_action"): "その人が話しやすいように、あなたはまず何をしますか？",
     ("人間関係", "listening", "outcome"): "話を聞いたあと、相手のどんな様子から、少しでも力になれたと感じますか？",
-    ("人間関係", "favors", "priority"): "引き受けるかどうか、何を一番重視して決めますか？",
+    ("人間関係", "favors", "priority"): "引き受けるかどうかの決め手は何ですか？",
     ("自分の価値観", "money", "boundary"): "一つのことに使う金額の上限は、何を目安に決めますか？",
     ("自分の価値観", "fairness", "outcome"): "どんな結果を見て、公平な対応ができたと感じますか？",
     ("自分の価値観", "spare_time", "change"): "どんな事情があれば、いったん決めた時間の使い方を変えますか？",
@@ -1287,7 +1287,7 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "six_months", "boundary"): "無理をせずに、半年でどの段階まで進められそうですか？",
     ("これからのこと", "six_months", "cue"): "目標を決める前に、今の自分の状況について何を確かめますか？",
     ("これからのこと", "uncertainty", "change"): "新たに何が分かったら、準備の順番を見直しますか？",
-    ("これからのこと", "new_role", "boundary"): "その役割のどこまでなら自分で責任を持てそうですか？",
+    ("これからのこと", "new_role", "boundary"): "どんな仕事までなら、自分で責任を持って引き受けられそうですか？",
     ("これからのこと", "break", "boundary"): "一週間の休みのうち、何日分まで予定を入れたいですか？",
     ("人間関係", "silence", "change"): "何をきっかけに、自分から話し始めたくなりますか？",
     ("人間関係", "invitation", "change"): "別の日を提案するのは、どんな事情がある場合ですか？",
@@ -1528,9 +1528,15 @@ _EARLIER_GROUP_AND_SPEECH = {
     ("人間関係", "conflict_repair", "outcome"): "言い直したあと、どんなやり取りがあれば、今度は伝わったと思えますか？",
     ("人間関係", "group", "outcome"): "みんなのどんな様子から、この決め方でよかったと感じますか？",
 }
+_EARLIER_RESPONSIBILITIES = {
+    ("これからのこと", "new_role", "priority"): "候補がいくつかあれば、何を一番大切にして選びますか？",
+    ("人間関係", "favors", "priority"): "引き受けるかどうか、何を一番重視して決めますか？",
+    ("これからのこと", "new_role", "boundary"): "その役割のどこまでなら自分で責任を持てそうですか？",
+}
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
-    **{position: (THEME_TARGET_FORMS[position], body) for position, body in _EARLIER_GROUP_AND_SPEECH.items()},
+    **{position: (THEME_TARGET_FORMS[position], body) for version in (_EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES)
+       for position, body in version.items()},
     ("人間関係", "group", "first_action"): (
         THEME_TARGET_FORMS["人間関係", "group", "first_action"],
         "みんなが意見を出しやすいように、まず何をしますか？",
@@ -1895,7 +1901,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{body}"):
             f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{THEME_EDITING_FORMS[key]}"
-        for version in (_PREVIOUS_CONDITIONAL_BODIES, _EARLIER_GROUP_AND_SPEECH)
+        for version in (_PREVIOUS_CONDITIONAL_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES)
         for key, body in version.items()
     },
     **{

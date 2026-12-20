@@ -185,6 +185,11 @@ _ANSWER = (r'(?:引き受け|承諾し|断り|決め|即答し|参加し|出席�
            rf'|(?:「{_REPLY_WORDS}」|{_REPLY_WORDS})と(?:返事を?し|伝え|答え)(?:ます|て)'
            r'|(?:行く|参加する|即答する|引き受ける|断る|返事を?する|決める)(?=自分|。|$)')
 _OFFER = r'(?:[一-龥々ァ-ヴー]{1,14}(?:の[一-龥々ァ-ヴー]{1,14})?を)?引き受け'
+_DELAY_ACCEPTANCE = re.compile(
+    r'(?:(?:私|わたし)は、?)?(?:その場で|すぐに?|今すぐ|即座に)(?:は、?)?'
+    r'(?:引き受け|承諾し)(?:たくない(?:です)?|たくありません|ません|ない)。?')
+_ACCEPT_NOW = re.compile(
+    rf'{_EARLY}(?:{_OFFER}|承諾し)(?:ます|ると(?:答え|伝え|返事を?し)ます|る)(?=。|、|$|自分)')
 _NOW = re.compile(
     rf'{_EARLY}(?:{_ANSWER})(?=。|、|$|自分|伝え|から|予定|しま)|'
     rf'(?:^|[。、 ]|私は|私が){_EARLY}{_OFFER}(?:ます|ると(?:答え|伝え|返事を?し)ます|る)(?=。|、|$|自分)')
@@ -880,6 +885,8 @@ def express_limits(limits, *, listen_to=None):
             if consent := _CONSENT.fullmatch(part):
                 peer, topic = consent.groups()
                 yield _BeforeConsent(peer, topic), f'{peer}の許可を得るまで、{topic}を話さずにどんなことを相談できそうですか？'
+            if _DELAY_ACCEPTANCE.fullmatch(part):
+                yield _ACCEPT_NOW, '引き受けるかどうかを決める前に、何を確かめておきたいですか？'
             if _LATER.fullmatch(part):
                 yield _NOW, 'その場で決めずに、いつ、どんなふうに返事をしたいですか？'
             named = _NAME_LIMIT.fullmatch(part)
@@ -1269,7 +1276,7 @@ _REPLY = re.compile(
     rf'(?P<label>{_CORRECTION})?(?P<writer>(?:私|わたし|自分)[はが][、 ]*)?'
     rf'(?P<change>(?:(?:前|最初|先ほど|さっき)の)?(?:返事|判断|答え|決定)を{_AGAIN}(?:訂正|変更)し(?:て)?[、 ]*)?'
     rf'{_TURN_TIME}(?P<topic>[一-龥々ァ-ヴーぁ-ん]{{1,32}})'
-    r'(?P<answer>を(?:引き受ける|引き受けない|断る|辞退する)|に(?:参加|出席|応募)(?:する|しない))'
+    r'(?P<answer>[をは](?:引き受ける|引き受けない|断る|辞退する)|に(?:参加|出席|応募)(?:する|しない))'
     r'(?P<settled>ことにし(?:た|ました)|と決め(?:た|ました)|と答え直し(?:た|ました))?')
 
 
@@ -1287,43 +1294,84 @@ def _dialogue_lines(text):
             yield None, line
 
 
-def corrected_replies(intent):
-    """Only the writer can replace an answer, and only for the same subject."""
+_UNDO_CORRECTION = re.compile(
+    r'(?:(?:私|わたし)は、?)?(?:(?:今|直前|さっき|先ほど)の|この|その)?(?:再)?訂正[をは]'
+    r'(?:取(?:り)?消(?:す|し(?:た|ます|ました)?)|撤回(?:する|した|します|しました)?)')
+
+
+def _reply_decisions(text, *, constraint=False):
+    """Only a correction by the writer can replace an answer on the same topic."""
     decisions = {}
     active = set()
+    undo = None
     corrected = False
-    for speaker, sentence in _dialogue_lines(_QUOTED.sub('…', intent)):
+    for speaker, sentence in _dialogue_lines(_QUOTED.sub('…', text)):
+        if not sentence and speaker is None:
+            continue
+        if speaker is None and undo and _UNDO_CORRECTION.fullmatch(sentence):
+            # Undo precisely the preceding revision, not the whole history
+            # or another role that happened to be changed in this session.
+            key, previous = undo
+            if previous is None:
+                decisions.pop(key, None)
+            else:
+                decisions[key] = previous
+            undo = None
+            continue
+        undo = None
         reply = _REPLY.fullmatch(sentence) if speaker is None else None
         # A dropped subject is local to an uninterrupted series of decisions
         # by the writer. A quoted intervening turn must remain a boundary.
-        if not reply or not (reply['writer'] or reply['label']):
+        bare = constraint and reply and not re.search(r'[がはもを]', reply['topic'])
+        if not reply or not (reply['writer'] or reply['label'] or bare):
             active.clear()
             continue
         answer = reply['answer']
+        if answer.startswith('は'):
+            answer = 'を' + answer[1:]
         # Accepting and declining a role are alternatives. Applying and
         # attending are independent decisions even at the same event.
         subject = answer.removesuffix('しない').removesuffix('する') if answer.startswith('に') else '役割'
         key = (reply['topic'], subject)
-        if not reply['writer'] and key not in active:
+        if not reply['writer'] and key not in active and (not bare or reply['label']):
             active.clear()
             continue
         active.add(key)
         changed = bool(reply['label'] or reply['change'])
         corrected |= changed
-        if changed or reply['settled'] or key in decisions:
+        if changed:
+            undo = key, decisions.get(key)
+        if changed or bare or reply['settled'] or key in decisions:
             decisions[key] = answer
-    if not corrected:
-        return
-    for (topic, _), answer in decisions.items():
+    return decisions if corrected else {}
+
+
+def revised_decisions(intent, limits):
+    decisions = _reply_decisions(intent)
+    for limit in limits:
+        if '訂正' in limit:
+            decisions.update(_reply_decisions(limit, constraint=True))
+    return decisions
+
+
+def corrected_replies(intent, limits=()):
+    for (topic, _), answer in revised_decisions(intent, limits).items():
         if answer.startswith('に'):
             opposite = (answer.removesuffix('する') + r'(?:しない|しません)' if answer.endswith('する')
                         else answer.removesuffix('しない') + r'(?:する|します)')
         else:
-            opposite = (r'を(?:断る|断ります|辞退する|辞退します|引き受けない|引き受けません)'
-                        if answer == 'を引き受ける' else r'を(?:引き受ける|引き受けます|承諾する|承諾します)')
+            opposite = (r'[をは](?:断る|断ります|辞退する|辞退します|引き受けない|引き受けません)'
+                        if answer == 'を引き受ける' else r'[をは](?:引き受ける|引き受けます|承諾する|承諾します)')
         rule = re.compile(rf'(?:^|[。、 ]|私[がは]|今回は){re.escape(topic)}{opposite}'
                           r'(?=。|、|$|自分|ことにします|と(?:伝え|答え|返事を?し)ます)')
-        yield rule, f'{topic}{answer}と決めたうえで、どんな関わり方を試してみたいですか？'
+        question = f'{topic}{answer}と決めたうえで、どんな関わり方を試してみたいですか？'
+        yield rule, question
+        # A declined task cannot be restored by describing participation
+        # instead of acceptance. Keep preparatory work and other tasks separate.
+        if answer in ('を断る', 'を辞退する', 'を引き受けない'):
+            yield re.compile(
+                rf'(?:^|[。、 ]|私[がは]|今回は){re.escape(topic)}(?:に参加|を担当)'
+                r'(?:する|します|して|しつつ|しながら)(?=。|、|$|自分|ことにします|と伝えます)'), question
 
 
 _MISSING_SPEAKER = re.compile(
