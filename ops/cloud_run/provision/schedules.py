@@ -90,6 +90,14 @@ def definition(project, role):
                            "oauthToken": {"serviceAccountEmail": account(project, role), "scope": SCOPE}}}
 
 
+def scheduled_minute(actual, expected):
+    # The cron slot is minute-based. Cloud Scheduler can return a projected
+    # dispatch a few seconds into it. Never accept an early or adjacent minute.
+    return (isinstance(actual, datetime) and actual.tzinfo is not None
+            and expected.tzinfo is not None and not expected.second and not expected.microsecond
+            and expected <= actual < expected + timedelta(minutes=1))
+
+
 def check_schedule(project, role, job, first=None, *, state="ENABLED"):
     expected = definition(project, role)
     target, retry = job["httpTarget"], job.get("retryConfig", {})
@@ -107,7 +115,7 @@ def check_schedule(project, role, job, first=None, *, state="ENABLED"):
     if first:
         require(state == "ENABLED" and not job.get("lastAttemptTime")
                 and job.get("status", {}) in ({}, {"code": 0})
-                and datetime.fromisoformat(job["scheduleTime"].replace("Z", "+00:00")) == first,
+                and scheduled_minute(datetime.fromisoformat(job["scheduleTime"].replace("Z", "+00:00")), first),
                 "inspect-first-dispatch")
 
 
@@ -149,7 +157,7 @@ def check_sibling_slots(role, job, timeline, moment):
     local = moment.astimezone(JST)
     midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
     due = midnight + ((local - midnight) // period) * period
-    require(instant("scheduleTime") == due + period, reason)
+    require(scheduled_minute(instant("scheduleTime"), due + period), reason)
     if not timeline:
         # No attempt is expected only when this schedule is newer than the
         # most recent boundary. Never infer that from a future schedule alone.

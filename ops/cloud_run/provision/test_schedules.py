@@ -513,6 +513,27 @@ class Schedules(unittest.TestCase):
                     self.activate("push")
                 self.assertFalse(self.cloud.writes)
 
+    def test_tokyo_dispatch_seconds_within_cron_minute_only(self):
+        moment = datetime.fromisoformat("2026-12-20T11:08:00+09:00")
+        push = {"scheduleTime": "2026-12-20T02:10:02.002938Z",
+                "lastAttemptTime": "2026-12-20T02:05:00.839464Z"}
+        timeline = [(moment.replace(minute=5, second=1), moment.replace(minute=5, second=20), True)]
+        M["check_sibling_slots"]("push", push, timeline, moment)
+        for t in ("02:09:59.999999", "02:11:00", "02:15:00"):
+            with patch.dict(push, scheduleTime="2026-12-20T" + t + "Z"), self.assertRaisesRegex(
+                    SystemExit, "push-schedule-time"):
+                M["check_sibling_slots"]("push", push, timeline, moment)
+        for role in ("daily", "push"):
+            slot = M["stamp"](approval(role)["first_google_slot"])
+            job = dict(M["definition"](ID, role), state="ENABLED")
+            for delta in (0, 2.002938, 59.999999):
+                job["scheduleTime"] = (slot + timedelta(seconds=delta)).isoformat()
+                M["check_schedule"](ID, role, job, slot)
+            for delta in (-.000001, 60, 300):
+                job["scheduleTime"] = (slot + timedelta(seconds=delta)).isoformat()
+                with self.assertRaisesRegex(SystemExit, "inspect-first-dispatch"):
+                    M["check_schedule"](ID, role, job, slot)
+
     def test_detects_incorrect_first_time_or_target(self):
         self.activate("push")
         for mutate in (lambda j: j.update(scheduleTime=NOW.isoformat()),
