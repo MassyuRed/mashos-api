@@ -1215,16 +1215,47 @@ def _same_listener(intent, peer):
     return bool(wish and _SAME.get(wish['peer'], wish['peer']) == _SAME.get(peer, peer))
 
 
-_TURN_TIME = r'(?:(?:今度|今|次|今回|これから|ここから|最後|最終的に)は[、 ]*)?'
+_TURN_TIME = r'(?:(?:(?:今度|今|次|今回|これから|ここから|最後|最終的に)は|最後に)[、 ]*)?'
 _DECLINE_ADVICE = re.compile(
     rf'(?P<peer>{_SPEAKER})には?(?:助言|アドバイス|意見)を'
     r'(?:求め(?:ない|ません|たくない|たくありません)|頼まない|お願いし(?:ない|ません))(?:です)?')
 _LISTEN_TO = r'(?:話|悩み|相談)を(?:じっくり|ゆっくり|ただ)?(?:聞|聴)'
+_CONTACT = rf'(?:{_SPEAKER}|[一-龥々ァ-ヴーA-ZＡ-Ｚ]{{1,10}}さん)'
+_UNSPECIFIED = {'相手', 'その人', '本人'}
+_TURN_BREAK = r'[。！？\n]|に戻(?:って|り)[、，]'
 _TURN = re.compile(
-    rf'(?:^|[。！？\n])\s*{_TURN_TIME}(?:私|わたし|自分)[がは][、 ]*{_TURN_TIME}'
-    rf'(?P<peer>{_SPEAKER})(?:(?P<listening>の{_LISTEN_TO}きたい)|'
+    rf'(?:^|{_TURN_BREAK})\s*{_TURN_TIME}(?:私|わたし|自分)[がは][、 ]*{_TURN_TIME}'
+    rf'(?P<peer>{_CONTACT})(?:(?P<listening>の{_LISTEN_TO}きたい)|に相談したい|'
     r'には?(?:ただ)?(?:(?:私|自分)の)?(?:話|悩み|相談)(?:を|だけを?)(?:じっくり|ゆっくり|ただ)?'
     r'(?:聞|聴)いて(?:ほしい|欲しい))(?:です)?。?$')
+_EXCHANGE = re.compile(
+    rf'(?P<peer>{_CONTACT})(?:の(?:都合|予定|{_LISTEN_TO}(?:く|きます)|相談に乗(?:る|ります))|'
+    r'の(?:意見|考え)を[聞聴](?:く|きます)|から(?:助言|アドバイス)をもら(?:う|います)|'
+    r'と(?:の相談|話(?:す|せる|します|し合う|し合います))|が話し(?:ている|ます)|'
+    rf'(?:には?|へ)[、 ]*(?:「[^「」]{{1,80}}」と伝えます|(?:(?!{_CONTACT}[にへ])[^。、「」]){{0,36}}?'
+    r'(?:相談し(?:ます|たい)|相談する|伝え(?:ます|る)|尋ね(?:ます|る)|求め(?:ます|る)|頼(?:みます|む)|'
+    r'話し(?:ます|たい)|話す|(?:聞|聴)いてもら(?:う|います)|(?:聞|聴)いてほしい)))'
+    r'(?!のでは|ことは(?:ない|ありません)|つもりは(?:ない|ありません))')
+
+
+def _earlier_contacts(history):
+    # Count speakers in the writer's account, not people mentioned inside a quotation.
+    history = re.sub(r'「[^「」]*」|『[^『』]*』', '', history)
+    return frozenset(_SAME.get(name, name)
+                     for line in re.split(r'[。！？\n]', history) if re.search(r'相談|話(?:を|だけを?)[聞聴]', line)
+                     for name in re.findall(rf'({_CONTACT})(?=が|は|も|に|と|から|の(?:相談|話))', line)
+                     if name not in _UNSPECIFIED)
+
+
+def unclear_conversation(intent):
+    # A limit on one person (e.g. no advice) does not establish who should speak next.
+    if not re.search(rf'(?:相談したい|{_LISTEN_TO}きたい|[聞聴]いて(?:ほしい|欲しい))(?:です)?。?$', intent):
+        return False
+    *history, last = re.split(_TURN_BREAK, intent.rstrip('。'))
+    if len(_earlier_contacts('。'.join(history))) < 2:
+        return False
+    direct = re.search(rf'(?:私|わたし|自分)[がは][、 ]*{_TURN_TIME}({_CONTACT})(?:に|の|へ)', last)
+    return not direct or direct[1] in _UNSPECIFIED
 
 
 @dataclass(frozen=True)
@@ -1232,8 +1263,12 @@ class ConversationTurn:
     peer: str
     listening: bool
     no_advice: bool = False
+    other_contacts: frozenset[str] = frozenset()
 
     def reversed_by(self, text):
+        if self.other_contacts and any(_SAME.get(m['peer'], m['peer']) in self.other_contacts
+                                       for m in _EXCHANGE.finditer(text)):
+            return True
         person = _participant(self.peer)
         end = r'(?=。|、|$|自分)'
         if self.listening:
@@ -1266,7 +1301,8 @@ def conversation_turn(intent, limits=()):
             (match := _DECLINE_ADVICE.fullmatch(part))
             and _SAME.get(peer, peer) == _SAME.get(match['peer'], match['peer'])
             for limit in limits for part in _clauses(limit))
-        return ConversationTurn(peer, bool(turn['listening']), declined)
+        others = _earlier_contacts(intent[:turn.start()]) - {_SAME.get(peer, peer)}
+        return ConversationTurn(peer, bool(turn['listening']), declined, others)
 
 
 def speaking_step(limits, row):
@@ -1278,18 +1314,20 @@ def speaking_step(limits, row):
         return None
     peer, = peers
     text = row['nodes'][-2]['text']
-    quoted = re.match(rf'{peer}に「([^。「」！？]{{5,80}})」と伝えます。', text)
+    quoted = re.match(rf'{peer}に「([^。「」！？]{{5,80}})。?」と伝えます。', text)
     if not quoted or re.search(r'断|ません|先延ばし|ない|頼む|代わりに', text):
         return None
     action = quoted[1]
-    if re.fullmatch(r'(?:自分|私)の話を最後まで(?:聞|聴)いてほしい', action):
+    if re.fullmatch(r'(?:自分|私)の話(?:を|だけを?)最後まで(?:聞|聴)いてほしい', action):
         return ('希望を先に伝える自分',
                 f'{peer}に、今は自分の話を最後まで聞いてほしいと伝えます。'
                 '次に誰かに相談するときも、どんなふうに聞いてほしいかを先に伝えたいですか？',
                 '最後まで話すのにどれくらい時間がかかるかは分かりません。',
                 '聞いてほしいことを言葉にすること', '話し終えるまでに必要な時間')
-    if (re.search(r'気持ちを(?:短く)?書き出', action) and '何から話' in action
-            and re.search(r'書き出し|箇条書き', text[quoted.end():])):
+    if ('何から話' in action and (
+            (re.search(r'気持ちを(?:短く)?書き出', action) and re.search(r'書き出し|箇条書き', text[quoted.end():]))
+            or (re.search(r'理由を(?:短く)?書き出', action)
+                and any(re.search(r'自分の気持ちを(?:整理して)?書き出', part) for part in row['frictions'])))):
         return ('気持ちを書き出す自分',
                 f'自分の気持ちを短く書き出し、{peer}に何から話すかを考えます。'
                 '人に相談する前に、まず書きながら気持ちを整理する自分をどう感じますか？',

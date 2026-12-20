@@ -4286,7 +4286,7 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
     emotions = original['emotions']
     feeling = emotions[0]
     reply = completed_reply(memo, action)
-    if not reply and (memo + action).count('相談') >= 3:
+    if not reply and '相談' in (memo + action):
         from .emlis_question import consultation_turns
         source = '。'.join(s.strip().rstrip('。．.') for s in (memo, action) if s.strip())
         if turns := consultation_turns(source):
@@ -8917,14 +8917,56 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
     return opening + f'{degree}{feeling}気持ちも、Emlisは受け止めています。'
 
 
+def _shared_consultation_text(turns, focus, listened):
+    from .emlis_question import _RECIPIENT
+
+    # State the shared subject once. Keep the two reactions and their
+    # reasons separate, including when the user's answer explains the first.
+    if (len(turns) != 2 or any(t.writer_asked or not t.person for t in turns)
+            or turns[0].subject != turns[1].subject or turns[0].person == turns[1].person):
+        return None
+    people = [_RECIPIENT.get(t.person, t.person) for t in turns]
+    parts = [f'{people[0]}と{people[1]}から、それぞれ{turns[0].subject}について相談を受けたのですね。']
+    for n, (turn, person) in enumerate(zip(turns, people)):
+        prefix = f'{person}から{turn.topic}相談を受けて、'
+        if not turn.scene.startswith(prefix):
+            return None  # e.g. a separate date, which must be retained
+        action = turn.scene.removeprefix(prefix)
+        if n == focus:
+            occasion = f'{turn.topic}相談を受けたとき、'
+            if listened.startswith(prefix):
+                link = 'のときに' if listened.startswith(turn.scene + 'のは、') else 'のときは、'
+                text = person + link + listened.removeprefix(prefix)
+            elif listened.startswith(occasion + person + 'が'):
+                text = listened.removeprefix(occasion)
+            else:
+                return None
+        elif turn.reason:
+            text = f'{person}のときは、{turn.reason}ので、{action}と伺いました。'
+        elif n == 0 and not turns[1].reason:
+            text = f'{person}のときは、{action}と伺いました。'
+        else:
+            text = f'{person}のときは、{action}のですね。'
+        if turn.marker.rstrip('、，,').endswith('は') and text.startswith(person + 'のときは、'):
+            text = person + 'の相談で、' + text.removeprefix(person + 'のときは、')
+        parts.append(turn.marker + text)
+    return ''.join(parts)
+
+
 def _consultation_text(turns, focus=None, listened=None):
     # Keep both the chronology and the reason with the turn they describe.
+    if shared := _shared_consultation_text(turns, focus, listened):
+        return shared
     sentences = []
     for n, turn in enumerate(turns):
         if n == focus:
             text = listened
         elif turn.reason:
-            text = f'{turn.scene}のは、{turn.reason}からなのですね。'
+            subject, sep, action = turn.scene.partition('相談を受けて、')
+            if n and turns[n - 1].reason and sep:
+                text = f'{subject}相談を受けたときは、{turn.reason}ので、{action}と伺いました。'
+            else:
+                text = f'{turn.scene}のは、{turn.reason}からなのですね。'
         elif turn.writer_asked:
             text = f'{turn.scene}と伺いました。'
         else:
@@ -8952,7 +8994,8 @@ def _receive_consultation_exchange(event, answers, original):
             # With an explicit cue, the single-scene reception starts from
             # the speaker's behaviour. Identify which consultation it was.
             if scene not in received:
-                received = f'{exchange["topic"]}相談を受けたとき、' + received
+                occasion = exchange.get('returning') or f'{exchange["topic"]}相談を受けたとき、'
+                received = occasion + received
             listened = received
         elif len(answers) == 1 and (value := listening_detail(event, answers[0], 3)):
             listened = f'{scene}のは、{value["value"]}からなのですね。'

@@ -1266,6 +1266,7 @@ THEME_CLARIFIED_FORMS = {
     ("人間関係", "asking_help", "boundary"): "手伝ってもらうなら、作業のどの部分をお願いしたいですか？",
     ("人間関係", "group", "first_action"): "みんなが意見を出しやすいように、まず何をしますか？",
     ("人間関係", "conflict_repair", "cue"): "言い直す前に、相手がどう受け取ったかを知るために何を聞きたいですか？",
+    ("人間関係", "listening", "first_action"): "その人が話しやすいように、あなたはまず何をしますか？",
     ("人間関係", "listening", "outcome"): "話を聞いたあと、相手のどんな様子から、少しでも力になれたと感じますか？",
     ("人間関係", "favors", "priority"): "引き受けるかどうか、何を一番重視して決めますか？",
     ("自分の価値観", "money", "boundary"): "一つのことに使う金額の上限は、何を目安に決めますか？",
@@ -1324,7 +1325,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "food", "priority"): "初めての料理を注文するかどうか、何が決め手になりますか？",
     ("これからのこと", "several_goals", "priority"): "最初に取りかかるものを選ぶ決め手は何ですか？",
     ("これからのこと", "trial", "priority"): "その環境のどんなところを一番重視しますか？",
-    ("人間関係", "advice", "cue"): "相手の希望を知るために、どんなことを聞いてみたいですか？",
+    ("人間関係", "advice", "cue"): "あなたに何をしてほしいかを知るために、相手にどんなことを尋ねますか？",
     ("人間関係", "disagreement", "first_action"): "相手に返事をする前に、まず何をしますか？",
     ("自分の価値観", "credit_error", "first_action"): "その手違いに対して、まず何をしますか？",
     ("自分の価値観", "ownership", "outcome"): "相手の反応にかかわらず、どんな返事なら自分で納得できますか？",
@@ -1523,6 +1524,10 @@ THEME_EDITING_FORMS = {
 # A changed condition or answer target must still go to the reader as written.
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
+    ("人間関係", "advice", "cue"): (
+        THEME_TARGET_FORMS["人間関係", "advice", "cue"],
+        "相手の希望を知るために、どんなことを聞いてみたいですか？",
+    ),
     ("日々の過ごし方", "transition", "priority"): (
         THEME_TARGET_FORMS["日々の過ごし方", "transition", "priority"],
         "休むこととやりたいことが重なったとき、先にすることを選ぶ決め手はなんでしょうか？",
@@ -1722,6 +1727,7 @@ for _position, _body in _PREVIOUS_CONDITIONAL_BODIES.items():
 # Only these edits keep the original scene, condition and requested answer.
 # A scene ID alone cannot identify the wording that the person answered.
 _SAME_TARGET_DISPLAY_EDITS = (
+    ("人間関係", "listening", "first_action"),
     ("人間関係", "shared_news", "boundary"),
     ("自分の価値観", "anonymous", "priority"),
     ("日々の過ごし方", "waiting", "change"),

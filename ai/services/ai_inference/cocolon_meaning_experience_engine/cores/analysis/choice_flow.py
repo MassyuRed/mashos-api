@@ -7,7 +7,8 @@ from collections import Counter
 import re
 
 from .activity_options import OPTION_EDGE, comparison as option_comparison
-from .repeated_review import REVIEW_EDGE, comparison as review_comparison
+from .consultation_topics import TOPIC_EDGE, comparison as topic_comparison
+from .repeated_review import REVIEW_EDGES, comparison as review_comparison
 from .consultation_turns import CONSULT_EDGE, comparison as consultation_comparison
 from .timed_contacts import CONTACT_EDGE, comparison as contact_comparison
 from .reply_sequence import SEQUENCE_EDGE, comparison as sequence_comparison
@@ -361,7 +362,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
         if (len(links) != 1 or {links[0]['from_ref'], links[0]['to_ref']} != set(refs)
                 or (links[0]['explanation'] != axis['criterion']
                     and not (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
-                             and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, REVIEW_EDGE)
+                             and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, *REVIEW_EDGES, TOPIC_EDGE)
                              and links[0]['explanation'] == axis['description'] and len(axis['description']) <= 160))):
             continue
         pair = [by_ref[r] for r in refs]
@@ -369,12 +370,12 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                or n['context'] or n['unknowns'] or not n.get('evidence_badge_count') for n in pair):
             continue
         if (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
-                and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, REVIEW_EDGE)):
-            if links[0]['label'] in (PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, REVIEW_EDGE):
+                and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, *REVIEW_EDGES, TOPIC_EDGE)):
+            if links[0]['label'] in (PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, *REVIEW_EDGES, TOPIC_EDGE):
                 compare = {PURPOSE_EDGE: purpose_comparison, DIFFERENCE_EDGE: difference,
                            SEQUENCE_EDGE: sequence_comparison, OPTION_EDGE: option_comparison,
                            CONTACT_EDGE: contact_comparison, CONSULT_EDGE: consultation_comparison,
-                           REVIEW_EDGE: review_comparison}[links[0]['label']]
+                           **dict.fromkeys(REVIEW_EDGES, review_comparison), TOPIC_EDGE: topic_comparison}[links[0]['label']]
                 branches = compare([node['explanation'] for node in pair])
             else:
                 from .ordinary_structure_evidence import _request_comparison, _support_comparison
@@ -403,7 +404,8 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                     # Preserve the exact wording check for older saved pairs.
                     branches = _request_comparison(actions, thoughts, invitation=invitation, explained=explained,
                                                    saved_pair_lead=axis['criterion'].startswith('どちらも、'))
-            if (not branches or branches['labels'] != [n['title'] for n in pair]
+            if (not branches or ('edge' in branches and branches['edge'] != links[0]['label'])
+                    or branches['labels'] != [n['title'] for n in pair]
                     or any(branches[k] != axis[k] for k in ('title', 'criterion', 'description'))):
                 continue
             if len(branches['description']) <= 160:

@@ -4,10 +4,13 @@ import re
 from unicodedata import normalize
 
 from .diary_options import _covers
+from .returned_topic import covers_return, returned_clause
 from .ordinary_choice_evidence import _NAMED_CONTEXT, WrittenChoice, source_context_allows_finite_hints
 
 
 REVIEW_EDGE = '回ごとに書かれた理由'
+UNNUMBERED_EDGE = '記録にある理由'
+REVIEW_EDGES = (REVIEW_EDGE, UNNUMBERED_EDGE)
 _ACTOR = r'(?:私|わたし|僕|ぼく|俺|自分)[はが]、?'
 _TIME = r'(?:朝|昼|夜|今朝|昨夜|午前中|午前|午後|夕方|昼休み|早朝|[0-9０-９]{1,2}時)'
 _DIGIT = r'(?:[一二三四五六七八九十]|[1-9１-９][0-9０-９]?)'
@@ -15,9 +18,10 @@ _HEADER = re.compile(
     rf'(?P<before>{_ACTOR})?(?P<time>{_TIME})(?:は|に|には)?、?(?(before)|{_ACTOR})'
     rf'(?P<object>{_NAMED_CONTEXT})を(?P<count>{_DIGIT})(?P<unit>回|度)'
     r'(?P<verb>読み返|見直|見返|書き直)(?:した|しました)。')
-_PURPOSE = re.compile(
-    rf'(?P<index>{_DIGIT})(?P<unit>回|度)目は、?(?P<reason>(?:{_NAMED_CONTEXT}|読み方|間違い|誤り|言い回し)を'
+_GOAL = (
+    rf'(?P<reason>(?:{_NAMED_CONTEXT}|読み方|間違い|誤り|言い回し)を'
     r'(?:確かめ|確認し|見つけ|調べ|直し|覚え|練習し|整理し|調整し|減らし)たかった)(?:から|ため)(?:だ|です)。')
+_PURPOSE = re.compile(rf'(?P<index>{_DIGIT})(?P<unit>回|度)目は、?{_GOAL}')
 _NUMBERS = str.maketrans('一二三四五六七八九', '123456789')
 
 
@@ -57,8 +61,18 @@ def _read(text):
     # The contained の報告 is not an attribution to another speaker.
     context = header['object'].removesuffix('の報告書')
     reasons = {}
-    for sentence in text[header.end():-1].split('。'):
-        purpose = _PURPOSE.fullmatch(sentence + '。')
+    sentences = [part + '。' for part in text[header.end():-1].split('。')]
+    if len(sentences) == 2:
+        name = header['object']
+        clause = returned_clause(*sentences, {name, name.split('の')[-1]})
+        if clause:
+            returned = re.fullmatch(rf"(?:{header['verb']}した(?:のは|理由は)|理由は)?、?{_GOAL}", clause)
+            if returned and source_context_allows_finite_hints(context, returned['reason']):
+                return _Review(header['time'], name, header['count'] + header['unit'],
+                               header['verb'], (('', returned['reason']),), False)
+            sentences = [clause]
+    for sentence in sentences:
+        purpose = _PURPOSE.fullmatch(sentence)
         if not purpose or not source_context_allows_finite_hints(context, purpose['reason']):
             return
         index = _number(purpose['index'])
@@ -86,7 +100,8 @@ def review_choice(record, fields, origins):
         return
     sentences = _semantic_qualification_spans(text)
     citations = [(number, quote) for _, quote in origins.get(number, ())]
-    if ''.join(sentences) != text or not all(_covers(text, number, s, citations) for s in sentences):
+    if (not covers_return(text, number, sentences, origins)
+            and (''.join(sentences) != text or not all(_covers(text, number, s, citations) for s in sentences))):
         return
     roots = tuple(dict(field=number, quote=s) for s in sentences)
     return WrittenChoice(record, roots, review.reasons[0][1], sentences[0], (review.topic,),
@@ -106,6 +121,17 @@ def comparison(explanations):
         start = f'{lead}{when}{record.subject}を{record.count}{record.verb}しました。'
         brief.append(start)
         details.append(start)
+        if not record.reasons[0][0]:
+            reason = record.reasons[0][1]
+            note = '何回目のことかは書かれていません'
+            labels.append(record.label + '（何回目の理由かは不明）')
+            contexts.append(['記録にある理由', reason + '。' + note])
+            brief.append(f'理由は「{reason}」です。')
+            details.append(f'{record.verb}した理由として「{reason}」と書いています。')
+            if any(r.reasons[0][0] for r in records):
+                brief.append(note + '。')
+                details.append(note + '。')
+            continue
         labels.append(record.label + '（' + '・'.join(n for n, _ in record.reasons) + 'の理由）')
         why = []
         for order, reason in record.reasons:
@@ -118,6 +144,10 @@ def comparison(explanations):
                 brief.append(why[-1] + '。')
                 details.append(why[-1] + '。')
         contexts.append(['選んだ理由', '。'.join(why)])
+    if not any(r.reasons[0][0] for r in records):
+        note = 'どちらも、何回目のことかは書かれていません。'
+        brief.append(note)
+        details.append(note)
     if all(r.incomplete for r in records):
         other = 'どちらの記録にも、ほかの回の理由は書かれていません。'
         brief.append(other)
@@ -127,5 +157,6 @@ def comparison(explanations):
     if (max(map(len, labels)) > 52 or max(len(c[1]) for c in contexts) > 160
             or max(len(''.join(brief)), len(''.join(details))) > 360):
         return
-    return dict(title=records[0].topic + '理由', criterion=brief[0], description=''.join(brief),
+    edge = REVIEW_EDGE if all(r.reasons[0][0] for r in records) else UNNUMBERED_EDGE
+    return dict(edge=edge, title=records[0].topic + '理由', criterion=brief[0], description=''.join(brief),
                 detail=''.join(details), labels=labels, contexts=contexts, summarize_reasons=True)

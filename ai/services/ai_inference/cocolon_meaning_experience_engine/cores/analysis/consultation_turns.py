@@ -7,7 +7,8 @@ from .ordinary_choice_evidence import WrittenChoice, source_context_allows_finit
 
 
 CONSULT_EDGE = '相談を聞いた理由と相談した理由'
-_PERSON = r'(?P<person>友人|友達|友だち|親友|同僚|先輩|後輩|上司|先生|同級生|パートナー|祖父|祖母|父|母|兄|姉|弟|妹)'
+_ROLE = r'友人|友達|友だち|親友|同僚|先輩|後輩|上司|先生|同級生|パートナー|祖父|祖母|父|母|兄|姉|弟|妹'
+_PERSON = rf'(?P<person>{_ROLE})'
 _TOPIC = r'(?P<topic>[一-龥々ァ-ヴー]{1,8}(?:の[一-龥々ァ-ヴー]{1,6})?)(?:について|の)'
 _SELF = r'(?:私|わたし|僕|ぼく|俺)[はが]、?'
 _REASON = (r'(?P<reason>(?:もっと|よく|詳しく|ちゃんと)?(?:[一-龥々ァ-ヴー]{1,8}の)?'
@@ -18,9 +19,16 @@ _REASON = (r'(?P<reason>(?:もっと|よく|詳しく|ちゃんと)?(?:[一-龥�
 # Accept the subject on either side of the reason. No omitted or third-person actor.
 _CAUSE = rf'(?:(?P<before>{_SELF}))?{_REASON}(?(before)|{_SELF})'
 _ACTION_START = rf'(?:{_CAUSE}|{_SELF})'
-_RECEIVED = re.compile(_PERSON + r'から' + _TOPIC + r'相談(?:された。|を受けた。|され、|を受け、)'
-                       + _ACTION_START + r'(?P<listening>(?:最後まで|黙って|じっくり|ゆっくり|静かに)?話を聞)いた。')
-_ASKED = re.compile(_ACTION_START + _PERSON + r'に' + _TOPIC + r'(?P<verb>相談を?した)。')
+
+
+def _consultation_patterns(person, topic=_TOPIC):
+    received = re.compile(person + r'から' + topic + r'相談(?:された。|を受けた。|され、|を受け、)'
+                          + _ACTION_START + r'(?P<listening>(?:最後まで|黙って|じっくり|ゆっくり|静かに)?話を聞)いた。')
+    asked = re.compile(_ACTION_START + person + r'に' + topic + r'(?P<verb>相談を?した)。')
+    return received, asked
+
+
+_RECEIVED, _ASKED = _consultation_patterns(_PERSON)
 _CHANGE = re.compile(r'(?:その後|そのあと|次に|今度は|続いて|それから|その次に)、?')
 
 
