@@ -15,9 +15,10 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_choice_commitments import (changes_someones_choice, choice_condition, decides_for_someone, express_limits,
+from .if_choice_commitments import (changes_someones_choice, choice_condition, decides_for_someone,
+                                    declined_registration, express_limits,
                                     invitation_step, listening_peer, listening_step, meeting_notice_peer,
-                                    outing_invitee, publishing_limits, shared_windows,
+                                    outing_invitee, publishing_limits, registration_group, registration_step, shared_windows,
                                     supports_action_reflection, ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
@@ -789,7 +790,7 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, _INVITATION_AND_COST, _SHARING_CHORES, _FIRST_EXHIBIT, *_READINGS):
+    for reading in (False, True, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION, _FIRST_EXHIBIT, *_READINGS):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
             intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
@@ -1566,8 +1567,9 @@ def prepare_if_model_request(request, *, response=None):
         if (request.requested_candidate_count == 3 and not choices
                 and variants[0][0] in (_IF_SELF_OVER_TIME + _IF_DISTINCT_REASONS,
                                        _IF_SELF_OVER_TIME + _IF_REFLECTION_CONTEXT)):
-            peer = listening_peer([s['text'] for s in constraints], intent['text'])
-            if len(constraints) > 1 or peer:
+            limits = [s['text'] for s in constraints]
+            peer = listening_peer(limits, intent['text'])
+            if len(limits) > 1 or peer or registration_group(limits, intent['text']):
                 suffix = _IF_MULTIPLE_LIMITS + (_IF_LISTENING if peer else '')
                 variants.insert(0, (variants[0][0] + suffix, selected))
         if response is not None:
@@ -2415,6 +2417,7 @@ def _setting_suffix(request_ref, raw_sha256):
 
 _INVITATION_AND_COST = 'invitation-and-cost-v1'
 _SHARING_CHORES = 'sharing-chores-v1'
+_REGISTRATION = 'registration-preparation-v1'
 _FIRST_EXHIBIT = 'first-exhibit-v1'
 _FIRST_READING = 'first-reading-v1'
 _READING_AFTER_VISIT = 'first-reading-after-visit-v1'
@@ -2715,6 +2718,13 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             if not event or event.visited != visited:
                 return None
         views = [reading_step(row['nodes'][-2]['text'], limits, visited=visited) for row in rows]
+    elif reading == _REGISTRATION:
+        people = registration_group(limits, intent)
+        if not people:
+            return None
+        views = [registration_step(row, people) for row in rows]
+        if not all(views) or len({view[0] for view in views}) != len(rows):
+            return None
     elif reading == _INVITATION_AND_COST:
         peer = outing_invitee(limits, intent)
         views = [invitation_step(peer, row['nodes'][-2]['text'], intent) for row in rows] if peer else []
@@ -3388,7 +3398,8 @@ def _realize_model_set(prepared, response, packet):
     limits = [s['text'] for s in sources if _source_ref(s) in constraint_refs]
     settled = _settled_action(request.branch_intent.text) if instruction.endswith(_IF_SAME_ACTION) else None
     reply_limit = settled == '保留' and any(_REPLY_LIMIT.fullmatch(limit) for limit in limits)
-    prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits), *_unwanted_actions(limits))
+    prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits), *_unwanted_actions(limits),
+                  *declined_registration(written))
     optional_voice = _leaves_speaking_optional(limits)
     commitments = tuple(shared_windows(limits))
     occupied = None
@@ -3425,7 +3436,13 @@ def _realize_model_set(prepared, response, packet):
         reading = _FIRST_EXHIBIT
     elif reading_event and multiple:
         reading = _READING_AFTER_VISIT if reading_event.visited else _FIRST_READING
+    elif multiple and registration_group(limits, request.branch_intent.text):
+        reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
+    if reading == _REGISTRATION and combined is None:
+        # Keep the existing display and storage identity for other actions.
+        reading = False
+        combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text)
     in_context = imagine = weighing = setting = None
     specific = _specific_considerations(packet) if settled else None
     same_action = specific or (_same_action_view(packet) if settled else None)
@@ -3710,6 +3727,8 @@ def _realize_model_set(prepared, response, packet):
             proposals = [label, raw_proposal['label']]
             proposals.extend(n['text'] for row in (raw_proposal, proposal)
                              for n in row['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
+            if privacy_rules:
+                proposals.extend(raw_proposal['frictions'])
             if reading_event:
                 details = [n['text'] for row in (raw_proposal, proposal)
                            for n in row['nodes'] if n['origin'] == 'UNKNOWN']

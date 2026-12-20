@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import asdict
 import hashlib
 import json
+import re
 
 
 def _tier(tier: str) -> str:
@@ -312,8 +313,13 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
         if refined:
             raise ValueError('piece_long_memo_scope')
         start, end = long_memo_span
-        partition.append(dict(source_id=original.saved_input_id, field_path='memo',
-                              scalar_start=start, scalar_end=end))
+        # Each selected line owns one slot just like a short saved memo.
+        # Keep offsets relative to the original, including CRLF and Unicode breaks.
+        memo = sources[0]['text_fields']['memo']
+        for part in re.finditer(r'[^\r\n\u2028\u2029]+', memo[start:end]):
+            if part.group().strip():
+                partition.append(dict(source_id=original.saved_input_id, field_path='memo',
+                                      scalar_start=start + part.start(), scalar_end=start + part.end()))
     for item in (() if active_update else sources):
         for field, text in item['text_fields'].items():
             if not isinstance(text, str) or (original_memo_only and field == 'memo_action'):

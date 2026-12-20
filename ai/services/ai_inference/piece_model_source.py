@@ -535,7 +535,8 @@ def build_piece_model_messages(prepared, *, include_authoring_constraints=False,
             original_source['original'].pop('memo_action')
             original_source.pop('text_fields')
             original_source.pop('evidence')
-            instruction += ('\n長い記録から、本人が書いた考えを伝える一つの段落を渡しています。'
+            focus = ('ひと続きの段落' if 'memo_1' in control['field_slots'] else '一つの段落')
+            instruction += (f'\n長い記録から、本人が書いた考えを伝える{focus}を渡しています。'
                 'field_slotsのliteralだけを使用し、本人の判断、条件、留保、出来事の範囲と順序を保ってください。'
                 '記録の前後や行動欄を推測で補わないでください。')
             if any(slot['field_path'] == 'memo_action' for slot in control['field_slots'].values()):
@@ -577,8 +578,13 @@ def build_piece_model_messages(prepared, *, include_authoring_constraints=False,
                     '本文欄のない訂正sourceは撤回の来歴だけで、旧引用を本文へ戻さないでください。')
         # payload() is detached. Private sources/private_json/request_id are
         # unchanged; every transmitted slice still uses its raw coordinates.
-        return [dict(role='system', content=instruction),
-                dict(role='user', content=_json(material))]
+        wire = _json(material)
+        if control.get('long_memo_selection') and len(sources) == 1:
+            from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+            if control.get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE:
+                from piece_9b_json import encode_selected_memo
+                instruction, wire = encode_selected_memo(instruction, wire, control['field_slots'])
+        return [dict(role='system', content=instruction), dict(role='user', content=wire)]
     except (ValueError, TypeError, KeyError, AttributeError, UnicodeError, RecursionError):
         raise ValueError('piece_model_prepared_invalid') from None
 

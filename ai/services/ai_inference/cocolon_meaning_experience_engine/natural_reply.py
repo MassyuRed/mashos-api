@@ -10851,6 +10851,21 @@ class SelfHostedNaturalReplySource:
             except _NaturalReplyValidationError as exc:
                 if exc.reason in {'question_marker', 'question_ending'}:
                     if (exc.reason == 'question_ending' and self.model == QWEN_9B_NATURAL_ALIAS
+                            and request.recipient_voice_version == RECIPIENT_VOICE_VERSION
+                            and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
+                            and not writer.get('response_purpose') and 'ではないでしょうか。' in text):
+                        from .observation_voice import recover_speculative_joy
+
+                        material = json.loads(request.material_json)
+                        opening = _recover_reply_before_question(text, None, allow_embedded=True)
+                        if opening and not any(material.get(key) for key in (
+                                'current_answers', 'interpretation_corrections', 'user_frame_feedback')):
+                            received = recover_speculative_joy(material['current'], opening, text[len(opening):].strip(),
+                                                               material.get('past_user_records'))
+                            if received:
+                                validate_reply(replace(reply, text=opening), request, check_pre_question=True)
+                                return validate_reply(replace(reply, text=received), request, check_pre_question=True)
+                    if (exc.reason == 'question_ending' and self.model == QWEN_9B_NATURAL_ALIAS
                             and not writer.get('source_context_version') and not writer.get('response_purpose')
                             and len(writer.get('records', ())) == 1 and 'から「' in text
                             and request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION):

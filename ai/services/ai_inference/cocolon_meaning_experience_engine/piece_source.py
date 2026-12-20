@@ -148,9 +148,9 @@ SAVED_PIECE_PARAGRAPH_BREAK = re.compile(f'[{SAVED_PIECE_PARAGRAPH_SEPARATORS}]'
 def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, int] | None:
     """Read a distinct author-written focus from an oversized thought field.
 
-    A complete paragraph keeps the writer's account, condition and caveats
-    together. Select one paragraph with an authored focus when it fits the
-    existing Piece text envelope.
+    Keep the writer's complete paragraphs and qualifications together.
+    A later explanation can cross line breaks only when the whole linked
+    account fits, in its original order, inside the existing text limits.
     """
     from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
     from piece_v2_content_policy import ENVELOPES
@@ -210,19 +210,21 @@ def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, in
         # Leave earlier selections (including ambiguous choices) untouched.
         # A single personal highlight can identify a complete paragraph.
         # Always keep its surrounding sentences, including qualifications.
-        highlight = _diary_highlight(memo, paragraphs, action)
-        if highlight is not None:
-            choices = [highlight]
-    if len(choices) != 1 or choices[0] is None:
+        span = _diary_highlight(memo, paragraphs, action)
+    elif len(choices) == 1 and choices[0] is not None:
+        span = choices[0].span()
+    else:
         return None
-    focus = choices[0]
-    literal = focus.group()
+    if span is None:
+        return None
+    literal = memo[slice(*span)]
+    blocks = [line for line in SAVED_PIECE_PARAGRAPH_BREAK.split(literal) if line.strip()]
     try:
-        _validate_text_envelope(literal, [literal], 'short_essay')
+        _validate_text_envelope(literal, blocks, 'short_essay')
         _sentences(literal, saved_paragraphs=True, allow_written_labels=True)
     except PieceContractError:
         return None
-    return focus.span()
+    return span
 
 
 _HIGHLIGHT_START = re.compile(
@@ -260,7 +262,7 @@ _RETURN_TO_DECISION = re.compile(
     r'(?:(?:今日|明日|毎日|朝|昼|夜|夕方|週末|来週|今週|帰り|帰宅後|仕事帰り)に[、，,]?)?'
     r'(?P<choice>[^、，,。！？!?\s]{2,96}?(?:(?P<plan>[うくぐすつぬぶむる]|ない)|た|[いん]だ))'
     r'(?(plan)ことに(?:した|しました))。'
-    r'(?P<event>[^。！？!?\s]{2,84}(?:た|いだ|んだ))。'
+    r'(?P<events>(?:[^。！？!?\s]{2,84}(?:た|いだ|んだ)。){1,4})'
     r'(?P=choice)(?(plan)ことにした)のは[、，,]?'
     r'(?P<motive>[^、，,。！？!?\s]{2,96}?た(?:かった|くなかった))から(?:だ|です)。')
 
@@ -306,30 +308,37 @@ def _decision_pair_ok(decision):
             re.search(r'は|が|も[一-龥]', motive) or _unresolved_speaker(motive + choice)):
         return False
     if decision.re is _RETURN_TO_DECISION:
-        event = decision['event']
         # An inflected repetition can introduce a different actor. The
         # event must not compete with the earlier act for the reason.
         targets = re.findall(r'[一-龥々ァ-ヴー]+(?=に|へ|を|で|まで|から|と)', choice)
-        if (_DEPENDENT_START.match(event) or _REFERENCE.search(event)
-                or _unresolved_speaker(event) or any(target in event for target in targets)
-                or _OTHER_DECISION.search(event) or _OTHER_DECISION.search(choice) or choice in event
-                or re.search(r'訂正|なかった|はず|と言|と書|と話|かもしれ|ではない|ていない|理由|からだ', event)):
-            return False
+        for event in decision['events'][:-1].split('。'):
+            if (_DEPENDENT_START.match(event) or _REFERENCE.search(event)
+                    or _unresolved_speaker(event) or any(target in event for target in targets)
+                    or _OTHER_DECISION.search(event) or _OTHER_DECISION.search(choice) or choice in event
+                    or re.search(r'訂正|なかった|はず|と言|と書|と話|かもしれ|ではない|ていない|理由|からだ', event)):
+                return False
     return True
+
+
+def _single_event_pair(pair):
+    return (pair is not None and (pair.re is not _RETURN_TO_DECISION or pair['events'].count('。') == 1)
+            and _decision_pair_ok(pair))
 
 
 def _decision_account(text):
     # Keep a sequence only when all of its decisions are independently
     # grounded in this same paragraph. No ranking or concatenation.
     first = _MOTIVE_AND_DECISION.match(text) or _RETURN_TO_DECISION.match(text)
-    if not first or not _decision_pair_ok(first):
+    # New multi-event readings are considered only after old selections
+    # have been resolved, so they cannot displace an existing Piece.
+    if not _single_event_pair(first):
         return False
     speaker = first['self'] or first['later_self']
     end = first.end()
     while _OTHER_DECISION.search(text, end):
         later = (_MOTIVE_AND_DECISION.match(text, end) or _RETURN_TO_DECISION.match(text, end)
                  or _CONTINUED_DECISION.match(text, end))
-        if not later or not _decision_pair_ok(later):
+        if not _single_event_pair(later):
             return False
         if later.re is not _CONTINUED_DECISION and (later['self'] or later['later_self']) != speaker:
             return False
@@ -337,14 +346,73 @@ def _decision_account(text):
     return True
 
 
-def _reasoned_decision(memo, paragraphs, action):
+def _decision_context_ok(memo, action):
     from piece_v2_expression import _DEPENDENT_START
 
     if (not isinstance(action, str) or _HIGHLIGHT_START.search(memo)
             or _QUALIFIED_CONTEXT.search(memo + '\n' + action)):
-        return None
+        return False
     if (_OTHER_DECISION.search(action) or _DEPENDENT_START.match(action.lstrip())
             or re.search(r'訂正|実際には|実際は|本当は|やっぱり|と書い|と話し|の話|夢の|仮の|事実では|なかった|ていない|ていません', action)):
+        return False
+    return True
+
+
+def _decision_objects(decision):
+    return set(re.findall(r'[一-龥々ァ-ヴー]{2,}(?=を)', decision['choice']))
+
+
+def _linked_decision_span(memo, paragraphs, action):
+    """Keep a contiguous explanation, never rank unrelated diary entries."""
+    from piece_v2_expression import _DEPENDENT_START
+
+    if (not _decision_context_ok(memo, action) or _ACCOUNT_RETRACTION.search(memo)
+            or _ACCOUNT_RETRACTION.search(action) or _ACCOUNT_OUTSIDE.search(action.strip())):
+        return None
+    lines = [p for p in paragraphs if p.group().strip()]
+    texts = [p.group().strip() for p in lines]
+    candidates = []
+    for start, first in enumerate(texts):
+        if not re.match(r'(?:私|わたし|僕|ぼく|俺|おれ)は', first) or not first.endswith('。'):
+            continue
+        for end in range(start, min(start + 3, len(lines))):
+            group = texts[start:end + 1]
+            if not group[-1].endswith('。'):
+                break
+            whole = ''.join(group)
+            # Match across sentence boundaries only. Keep the original
+            # line and scalar positions for both the model and the saved Piece.
+            recalled = _RETURN_TO_DECISION.fullmatch(whole)
+            if (recalled and (end != start or recalled['events'].count('。') > 1)
+                    and _decision_pair_ok(recalled)
+                    and not re.search(r'つくり話|空想|夢だった|という話|と言った|と話した', recalled['events'])
+                    and not re.search(r'(?:私|僕|わたし|ぼく|俺|おれ|友人|同僚|[父母兄姉弟妹]|家族|さん)(?:は|が|も)',
+                                      recalled['choice'] + recalled['motive'])):
+                candidates.append((start, end))
+            elif end == start + 1:
+                # Two decisions are one focus only with an explicitly
+                # repeated object and the same first-person writer.
+                a, b = (_MOTIVE_AND_DECISION.fullmatch(line) for line in group)
+                if (a and b and a['self'] == b['self'] and _decision_pair_ok(a)
+                        and _decision_pair_ok(b) and not _unresolved_speaker(whole)):
+                    objects = _decision_objects(a) & _decision_objects(b)
+                    if objects and a['choice'] != b['choice']:
+                        candidates.append((start, end))
+    if len(candidates) != 1:
+        return None
+    start, end = candidates[0]
+    for text in texts[:start] + texts[end + 1:]:
+        if (_OTHER_DECISION.search(text) or _DEPENDENT_START.match(text)
+                or _ACCOUNT_OUTSIDE.search(text) or _decision_account(text)
+                or re.search(r'なかった|わけでは|行けず|ていない|ていません|のは[、，,]?[^。]+から', text)):
+            return None
+    return lines[start].start(), lines[end].end()
+
+
+def _reasoned_decision(memo, paragraphs, action):
+    from piece_v2_expression import _DEPENDENT_START
+
+    if not _decision_context_ok(memo, action):
         return None
     chosen = None
     accounts = []
@@ -394,7 +462,12 @@ def _diary_highlight(memo, paragraphs, action):
                     or not _HIGHLIGHT_EVENT.match(text, match.end())):
                 return None
             found = paragraph
-    return found or _reasoned_decision(memo, paragraphs, action)
+    if found is not None:
+        return found.span()
+    chosen = _reasoned_decision(memo, paragraphs, action)
+    if chosen is not None:
+        return chosen.span()
+    return _linked_decision_span(memo, paragraphs, action)
 
 
 _WRITTEN_DECISION_REASON = re.compile(
