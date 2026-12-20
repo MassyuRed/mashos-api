@@ -236,7 +236,9 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
         require(type(value) is dict and set(value) == {'field_blocks'}
                 and type(value['field_blocks']) is dict
                 and set(value['field_blocks']) == set(slots), 'piece_model_field_slots_shape')
+        from .piece_interactions import received_interaction_fields
         fields = _two_line_memo_fields(material, slots, value['field_blocks'])
+        fields = received_interaction_fields(material, slots, fields)
         if material['control'].get('long_memo_selection') and len(material['sources']) == 1:
             from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
             if material['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE:

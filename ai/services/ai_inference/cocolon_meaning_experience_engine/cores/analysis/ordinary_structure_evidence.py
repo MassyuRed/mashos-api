@@ -32,7 +32,7 @@ def _action_text(choice):
 def _reading(choice):
     action = _action_text(choice)
     context = choice.condition.rstrip('。')
-    if choice.kind == 'consultation_turns':
+    if choice.kind in ('consultation_turns', 'repeated_review'):
         return ''.join(root['quote'] for root in choice.roots)
     if choice.kind == 'timed_contacts':
         from .timed_contacts import passage
@@ -944,8 +944,10 @@ def _paired_context(mode, topic, choices, records, scenes):
     from .semantic_admission import _named_choice_object
 
     left, right = choices
-    if mode in ('activity_options', 'reply_sequence', 'timed_contacts', 'consultation_turns'):
-        if mode == 'consultation_turns':
+    if mode in ('activity_options', 'reply_sequence', 'timed_contacts', 'consultation_turns', 'repeated_review'):
+        if mode == 'repeated_review':
+            from .repeated_review import REVIEW_EDGE as edge, comparison
+        elif mode == 'consultation_turns':
             from .consultation_turns import CONSULT_EDGE as edge, comparison
         elif mode == 'timed_contacts':
             from .timed_contacts import CONTACT_EDGE as edge, comparison
@@ -1211,7 +1213,7 @@ def _structure(comparison, choices, records=None):
                                       'common_reason', 'event_selection')
                              or mode in ('action_appraisal', 'scene_reason', 'scene_thought', 'request_context', 'request_aim',
                                          'invitation_context', 'support_context', 'reply_purpose', 'reply_difference',
-                                         'reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns') and choices[0].forms != choices[1].forms)
+                                         'reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns', 'repeated_review') and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
         mode, topic = comparison
@@ -1359,7 +1361,7 @@ def _structure(comparison, choices, records=None):
         result['different_strengths'] = True
     if comparison and (mode in ('shared_action', 'repeated_context', 'repeated_reason')
                        or mode in ('scene_reason', 'scene_thought', 'request_context', 'request_aim',
-                                   'invitation_context', 'reply_sequence', 'timed_contacts', 'consultation_turns') and not different_actions):
+                                   'invitation_context', 'reply_sequence', 'timed_contacts', 'consultation_turns', 'repeated_review') and not different_actions):
         result['shared_action'] = True
     if comparison and mode == 'wish_action' and all(c.roots[0]['field'] == c.roots[1]['field'] for c in choices):
         result['memo_wish_outcomes'] = True
@@ -1486,7 +1488,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_reply_difference=False, allow_reply_sequence=False, allow_activity_options=False,
                                   allow_diary_options=False, allow_adjacent_reasons=False, allow_restated_reasons=False,
                                   allow_named_contacts=False, allow_timed_contacts=False, allow_consultation_turns=False,
-                                  pending_appraisals=()):
+                                  allow_recurring_consultations=False, allow_repeated_review=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -1604,7 +1606,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_diary_options=allow_diary_options, allow_adjacent_reasons=allow_adjacent_reasons,
                                    allow_restated_reasons=allow_restated_reasons, allow_named_contacts=allow_named_contacts,
                                    allow_timed_contacts=allow_timed_contacts, allow_consultation_turns=allow_consultation_turns,
-                                   diary_origins=diary_origins):
+                                   allow_recurring_consultations=allow_recurring_consultations,
+                                   allow_repeated_review=allow_repeated_review, diary_origins=diary_origins):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
@@ -1731,7 +1734,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     joint = {key: cases for key, cases in joint.items() if key in multiple}
     # A generic action comparison can lose earlier decisions or the
     # explicit place/recipient distinguishing two otherwise similar actions.
-    specific = {key: topics.pop(key) for key in tuple(topics) if key[0] in ('reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns')}
+    specific = {key: topics.pop(key) for key in tuple(topics) if key[0] in ('reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns', 'repeated_review')}
     for comparison, cases in (*specific.items(), *topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
                               *contexts.items(), *parallel.items(), *repeated.items(), *related.items(), *schedules.items(),
                               *joint.items(), *requests.items()):
@@ -1751,7 +1754,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                 continue
             if (entry := _structure(comparison, (left, right), records)) is None:
                 continue
-            if allow_reply_explanation and mode in ('request_context', 'request_aim', 'invitation_context', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns'):
+            if allow_reply_explanation and mode in ('request_context', 'request_aim', 'invitation_context', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns', 'repeated_review'):
                 entry['paired_summary'] = True
             candidates.append(entry)
             used.update((left.record, right.record))

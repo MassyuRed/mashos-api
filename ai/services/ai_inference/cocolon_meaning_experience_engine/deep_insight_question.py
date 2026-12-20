@@ -907,24 +907,31 @@ _CONTACT_CHANNEL = re.compile(rf"電話|{_MESSAGE}")
 _CONTACT_PERIOD = (
     r"(?:早朝|今朝|昨夜|今夜|朝|昼休み|昼過ぎ|昼|夕方|夜|"
     r"(?:午前|午後)?(?:[0-9０-９]{1,2}|[一二三四五六七八九十]{1,3})時(?:半|ごろ|頃)?|午前中?|午後)")
-_CONTACT_REPEAT = r"(?:最初|もう一度|再度|[一二三四五六七八九十1-9１-９](?:回|度)目)"
+_CONTACT_NUMBER = r"[一二三四五六七八九十1-9１-９]"
+_MAIL_ORDER = rf"{_CONTACT_NUMBER}通目"
+_CONTACT_REPEAT = rf"(?:最初|もう一度|再度|{_CONTACT_NUMBER}(?:回|度|通)目)"
 _REPEAT_LINK = r"(?:の|[には]?[、，, ]+|に)"
 _CONTACT_PERIOD_REPEAT = re.compile(
     rf"(?P<period>{_CONTACT_PERIOD}){_REPEAT_LINK}(?P<repeat>{_CONTACT_REPEAT})")
 _CONTACT_WHEN = rf"(?:{_CONTACT_PERIOD}(?:{_REPEAT_LINK}{_CONTACT_REPEAT})?|{_CONTACT_REPEAT})"
-_MAIL_ORDER = r"[一二１２12]通目"
-_SHORT_CONTACT_REASON = re.compile(rf"(?P<when>{_CONTACT_REPEAT}|{_MAIL_ORDER})(?:の理由)?は")
+_SHORT_CONTACT_REASON = re.compile(rf"(?P<when>{_CONTACT_REPEAT})(?:の理由)?は")
 _WHEN_LINK = r"(?:に[はも]?|は|も)?[、，, ]*"
-_TWO_OCCURRENCES = r"[二２2](?:回|度)"
-_TWO_MESSAGES = r"[二２2](?:回|度|通)"
+_CONTACT_COUNT = r"[二三四五六七八九十2-9２-９]"
+_CONTACT_TIMES = rf"{_CONTACT_COUNT}(?:回|度)"
+_MESSAGE_COUNT = rf"{_CONTACT_COUNT}(?:回|度|通)"
 _COUNTED_CONTACT = re.compile(
     rf"(?P<period>{_CONTACT_PERIOD}){_WHEN_LINK}(?P<person>{_RECIPIENT})に"
-    rf"(?P<action>{_TWO_OCCURRENCES}電話(?:を?し|をかけ)(?:た|ました)|電話を{_TWO_OCCURRENCES}かけ(?:た|ました)"
-    rf"|(?:{_TWO_MESSAGES}{_MESSAGE}を|{_MESSAGE}を{_TWO_MESSAGES})送(?:った|りました))")
+    rf"(?P<action>{_CONTACT_TIMES}電話(?:を?し|をかけ)(?:た|ました)|電話を{_CONTACT_TIMES}かけ(?:た|ました)"
+    rf"|(?:{_MESSAGE_COUNT}{_MESSAGE}を|{_MESSAGE}を{_MESSAGE_COUNT})送(?:った|りました))")
+_CONTACT_NOUN = r"(?:[一-鿿々ァ-ヺー]{1,14}|[一-鿿々]{1,6}[ぁ-ゖ]{1,4}[一-鿿々]{1,6})"
+_CONTACT_FILE = rf"{_CONTACT_NOUN}(?:の{_CONTACT_NOUN})?"
+_FILE_DELIVERY = re.compile(
+    rf"(?:(?P<item_first>{_CONTACT_FILE})を(?P<via>メール|LINE)で"
+    rf"|(?P<channel>メール|LINE)で(?P<item_last>{_CONTACT_FILE})を)送(?:った|りました)")
 _NUMBERED_ACTION = (
     rf"(?P<actual>(?P<person>{_RECIPIENT})に[はも]?"
     rf"(?:(?P<item>[一二三四五六七八九十1-9１-９](?:回|度)目|{_MAIL_ORDER}(?=の{_MESSAGE}))の)?"
-    rf"(?P<second>{_CONTACT_ACT}))")
+    rf"(?P<second>{_CONTACT_ACT}|{_FILE_DELIVERY.pattern}))")
 _TIMED_CONTACT = re.compile(
     rf"(?P<when>{_CONTACT_WHEN})(?P<particle>に[はも]?|は|も)?[、，, ]*{_NUMBERED_ACTION}")
 _TIMED_CONTACT_PAIR = re.compile(
@@ -988,11 +995,10 @@ def _occasion_key(when):
     pair = _CONTACT_PERIOD_REPEAT.fullmatch(when)
     period, repeat = (pair["period"], pair["repeat"]) if pair else ("", when)
     repeat = unicodedata.normalize("NFKC", repeat)
-    if repeat.endswith(("回目", "度目")):
+    if repeat.endswith(("回目", "度目", "通目")):
         number = repeat[:-2]
-        repeat = int(number) if number.isdigit() else "〇一二三四五六七八九十".index(number)
-    elif repeat.endswith("通目"):
-        repeat = repeat.replace("一", "1").replace("二", "2")
+        value = int(number) if number.isdigit() else "〇一二三四五六七八九十".index(number)
+        repeat = f"{value}通目" if repeat.endswith("通目") else value
     elif repeat == "最初":
         repeat = 1
     return unicodedata.normalize("NFKC", period), repeat
@@ -1001,12 +1007,19 @@ def _occasion_key(when):
 def _timed_contact_key(contact):
     # 「電話した」と「電話をかけました」are the same method.
     action = "電話" if contact["second"].startswith("電話") else _contact_past(contact["second"])
+    if channel := contact["via"] or contact["channel"]:
+        action = (channel, contact["item_first"] or contact["item_last"])
     key = _occasion_key(contact["when"])
     if item := contact["item"]:
         # 夜、父に２回目の電話 and 夜の二度目は父に電話 refer
         # to the same occurrence. Keep a count of messages distinct.
         key = (key[1], _occasion_key(item)[1])
     return key, contact["person"], action
+
+
+def _contact_occurrence(contact):
+    key, person, action = _timed_contact_key(contact)
+    return key, person, action[0] if isinstance(action, tuple) else action
 
 
 def _numbered_question(period, number, person, action):
@@ -1021,6 +1034,13 @@ def _timed_contact_question(contact):
     also = "も" in (contact["particle"] or "")
     if pair := _CONTACT_PERIOD_REPEAT.fullmatch(contact["when"]):
         repeat = pair["repeat"]
+        if contact["via"] or contact["channel"]:
+            # Keep the author's order and the entire delivery together.
+            when = contact["when"]
+            particle = "も" if also else "は"
+            return f'{when}{particle}、どうして{_contact_past(contact["actual"])}のですか？'
+        if repeat.endswith("通目"):
+            return f'{pair["period"]}、{contact["person"]}に{repeat}の{_contact_past(contact["second"])}のは、どんな理由からですか？'
         if (not also and repeat.endswith("目") and contact["actual"] == contact["person"] + "に" + contact["second"]
                 and contact["second"].startswith(("電話", "メール", "LINE", "メッセージ"))):
             return _numbered_question(pair["period"], repeat[:-2], contact["person"], _contact_past(contact["second"]))
@@ -1032,30 +1052,49 @@ def _timed_contact_question(contact):
 
 
 def _remaining_contact_question(anchor, contact):
-    # Exactly two contacts and one explicitly numbered explanation.
-    # Do not infer order from two identical sentences or an unmarked reason.
+    # Every reason must name a distinct occurrence within the stated
+    # total. Ask about one missing number, never transfer another reason.
     text = anchor.source.text
     parts = _RECORD_SENTENCE.findall(text)
-    if (len(parts) != 2 or parts[0] != anchor.quote or not _whole_record_sentence(anchor)
+    if (len(parts) < 2 or parts[0] != anchor.quote or not _whole_record_sentence(anchor)
             or not _contact_context_allows_hints(text) or _LATER_REASON_QUALIFICATION.search(text)):
         return None
-    short = _SHORT_CONTACT_REASON.match(parts[1])
-    if not short:
+    count = re.search(_MESSAGE_COUNT, contact["action"])[0]
+    by_message = count.endswith("通")
+    _, total = _occasion_key(count[0] + "回目")
+    remaining = set(range(1, total + 1))
+    action = _contact_past(contact["action"].replace(count, "", 1))
+    topics = {}
+    for part in parts[1:]:
+        short = _SHORT_CONTACT_REASON.match(part)
+        if not short or by_message != short["when"].endswith("通目"):
+            return None
+        _, known = _occasion_key(short["when"].replace("通目", "回目"))
+        if known not in remaining or known in topics:
+            return None
+        clause = part[short.end():].lstrip("、，, ")
+        reason = _NAMED_CAUSE.fullmatch("のは" + clause)
+        if reason and _unqualified_reason(reason) and not re.search(_CONTACT_REPEAT, reason["cause"]):
+            remaining.remove(known)
+        elif action.startswith("電話") and (topic := re.fullmatch(
+                rf"({_CONTACT_FILE})について話し(?:た|ました)", clause)):
+            topics[known] = topic[1] + "について話した"
+        elif by_message and action.startswith("メール") and (item := re.fullmatch(
+                rf"({_CONTACT_FILE})を送(?:った|りました)", clause)):
+            topics[known] = item[1] + "を送った"
+        else:
+            return None
+    if not remaining or len(remaining) == total:
         return None
-    # One contact can include multiple messages. Never change units.
-    by_message = "通" in contact["action"]
-    if by_message != short["when"].endswith("通目"):
-        return None
-    _, known = _occasion_key(short["when"].replace("通目", "回目"))
-    reason = _NAMED_CAUSE.fullmatch("のは" + parts[1][short.end():])
-    if (known not in (1, 2) or not reason or not _unqualified_reason(reason)
-            or re.search(_CONTACT_REPEAT, reason["cause"])):
-        return None
-    action = _contact_past(re.sub(_TWO_MESSAGES, "", contact["action"]))
-    remaining = 2 if known == 1 else 1
+    index = min(topics or remaining)
+    if index in topics:
+        kind = "通目のメール" if by_message else "回目の電話"
+        partner = contact["person"] + ("に" if by_message else "と")
+        return f'{contact["period"]}、{partner}{index}{kind}で{topics[index]}のは、どんな理由からですか？'
+
     if by_message:
-        return f'{contact["period"]}、{contact["person"]}に{remaining}通目の{action}のは、どんな理由からですか？'
-    return _numbered_question(contact["period"], remaining, contact["person"], action)
+        return f'{contact["period"]}、{contact["person"]}に{index}通目の{action}のは、どんな理由からですか？'
+    return _numbered_question(contact["period"], index, contact["person"], action)
 
 
 def _contact_question(contacts):
@@ -1530,13 +1569,80 @@ def _unqualified_reason(reason):
 def _numbered_contact_citations(text):
     # Preserve original clauses for independent review. Do not label
     # any occurrence as known or unknown or supply a predicted reason.
-    groups = {}
+    groups, numbers, short_reasons = {}, {}, []
+    series = set()
     for clause in _RECORD_SENTENCE.findall(text):
-        event = _TIMED_CONTACT.match(clause)
-        if not event or not _CONTACT_PERIOD_REPEAT.fullmatch(event["when"]):
+        if event := _TIMED_CONTACT.match(clause):
+            if not _CONTACT_PERIOD_REPEAT.fullmatch(event["when"]):
+                return None
+            (period, number), person, method = _contact_occurrence(event)
+            series.add((period, person, method))
+            numbers.setdefault(number, set()).add(event["when"])
+            groups.setdefault(event["when"], []).append(clause)
+        elif short := _SHORT_CONTACT_REASON.match(clause):
+            short_reasons.append((_occasion_key(short["when"])[1], clause))
+        else:
             return None
-        groups.setdefault(event["when"], []).append(clause)
+    if short_reasons and len(series) != 1:
+        return None
+    for index, clause in short_reasons:
+        if len(numbers.get(index, ())) != 1:
+            return None
+        groups[next(iter(numbers[index]))].append(clause)
     return groups if len(groups) >= 2 else None
+
+
+def _contact_review_occurrences(groups):
+    # A record may identify what was sent on each occasion while
+    # explaining only some of those actions. Keep the full text as well.
+    if not groups or len(groups) < 3:
+        return None
+    rows = {}
+    for label, clauses in groups.items():
+        actions, reasons = [], []
+        for clause in clauses:
+            event = _TIMED_CONTACT.match(clause)
+            if event and event.end() == len(clause):
+                actions.append(clause)
+                continue
+            if event:
+                reason = _NAMED_CAUSE.fullmatch(clause[event.end():])
+            elif short := _SHORT_CONTACT_REASON.match(clause):
+                reason = _NAMED_CAUSE.fullmatch("のは" + clause[short.end():])
+            else:
+                return None
+            if not reason or not _unqualified_reason(reason):
+                return None
+            reasons.append(clause)
+        if len(actions) != 1 or len(reasons) > 1:
+            return None
+        rows[label] = {"actions": actions, "reasons": reasons}
+    return rows
+
+
+def _single_unexplained_contact(sources):
+    # This only suggests a source span. The selector and independent
+    # reviewer still see all material and can choose to skip.
+    if len(sources) != 1:
+        return None
+    key, source = next(iter(sources.items()))
+    if source.field not in {"thought", "action"} or not _contact_context_allows_hints(source.text):
+        return None
+    groups = _numbered_contact_citations(source.text)
+    if not groups or len(groups) < 3:
+        return None
+    missing = []
+    for clauses in groups.values():
+        acts = [m for clause in clauses if (m := _TIMED_CONTACT.fullmatch(clause))]
+        if len(acts) != 1:
+            return None
+        if len(clauses) == 1:
+            missing.append(acts[0][0])
+        elif len(clauses) != 2 or not _numbered_contact_reason(acts[0], [source.text]):
+            return None
+    if len(missing) == 1 and _bind_anchor(source, missing[0]):
+        return {"source": key, "quote": missing[0]}
+    return None
 
 
 def _numbered_contact_reason(contact, fields):
@@ -1545,7 +1651,8 @@ def _numbered_contact_reason(contact, fields):
     (period, number), person, action = _timed_contact_key(contact)
     if not period or not (isinstance(number, int) or str(number).endswith("通目")):
         return False
-    acts, reasons = set(), set()
+    acts, reasons = {}, {}
+    method = action[0] if isinstance(action, tuple) else action
     for text in fields:
         for sentence in _RECORD_SENTENCE.findall(text):
             sentence = _AUTHORED_REASON_SUBJECT.sub("", sentence.strip(), count=1)
@@ -1553,23 +1660,26 @@ def _numbered_contact_reason(contact, fields):
                 return False
             if event := _TIMED_CONTACT.match(sentence):
                 (when, index), who, what = _timed_contact_key(event)
-                if (who, what) != (person, action) or (when and when != period):
+                channel = what[0] if isinstance(what, tuple) else what
+                if (who, channel) != (person, method) or (when and when != period):
                     return False
                 if event.end() == len(sentence):
                     if not when or not (isinstance(index, int) or str(index).endswith("通目")) or index in acts:
                         return False
-                    acts.add(index)
+                    acts[index] = what
                     continue
                 reason = _NAMED_CAUSE.fullmatch(sentence[event.end():])
             elif short := _SHORT_CONTACT_REASON.match(sentence):
+                what = None
                 _, index = _occasion_key(short["when"])
                 reason = _NAMED_CAUSE.fullmatch("のは" + sentence[short.end():])
             else:
                 return False
             if not reason or index in reasons or not _unqualified_reason(reason):
                 return False
-            reasons.add(index)
-    return len(acts) >= 2 and number in reasons and reasons <= acts
+            reasons[index] = what
+    return (len(acts) >= 2 and number in reasons and reasons.keys() <= acts.keys()
+            and all(item is None or item == acts[n] for n, item in reasons.items()))
 
 
 def _named_contact_reason(anchor, sibling=None):
@@ -1953,10 +2063,13 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
             if contact := _TIMED_CONTACT.fullmatch(prefix + quote + tail):
                 # Particles or a polite ending alone cannot distinguish two
                 # contacts at the same time with the same person and method.
+                if (contact["when"].endswith("通目") and not (contact["via"] or contact["channel"]
+                        or re.match(_MESSAGE, contact["second"]))):
+                    return "quote_unbound"
                 if contact["item"] and not re.fullmatch(_CONTACT_PERIOD, contact["when"]):
                     return "quote_unbound"
-                key = _timed_contact_key(contact)
-                if tail or sum(_timed_contact_key(m) == key for row in _RECORD_SENTENCE.findall(selected.text)
+                key = _contact_occurrence(contact)
+                if tail or sum(_contact_occurrence(m) == key for row in _RECORD_SENTENCE.findall(selected.text)
                                if (m := _TIMED_CONTACT.fullmatch(row.strip()))) != 1:
                     return "quote_unbound"
                 if prefix:
@@ -2423,6 +2536,17 @@ def _accept_surface(raw, *, plan, theme):
             # ending (送りました → 送ったのは). Keep the original citation.
             if _TWO_CONTACTS.fullmatch(plan.quote) or _explicit_contact(plan.quote):
                 body = body.removeprefix(_contact_past(plan.quote) + "のは、")
+            # The writer can insert spaces around a numeral and switch
+            # は to に. Match only a complete ordinal and the exact delivery.
+            if ((delivery := _TIMED_CONTACT.fullmatch(plan.quote)) and delivery["particle"] == "は"
+                    and (delivery["via"] or delivery["channel"])
+                    and (pair := _CONTACT_PERIOD_REPEAT.fullmatch(delivery["when"]))
+                    and pair["repeat"].endswith("目")):
+                marker = pair["repeat"]
+                lead = re.escape(delivery["when"].removesuffix(marker))
+                ordinal = re.escape(marker[:-2]) + r"[ 　]*" + re.escape(marker[-2:])
+                act = re.escape(_contact_past(delivery["actual"]))
+                body = re.sub(rf"^{lead}[ 　]*{ordinal}[はに]{act}のは、", "", body, count=1)
             if _practice_or_difficulty(plan.quote):
                 echo = re.sub(r"にしています\Z", "にしている", plan.quote)
                 echo = re.sub(r"にしていました\Z", "にしていた", echo)
@@ -2537,6 +2661,12 @@ def _confirm_reading(raw, plan, *, citation_verified=False):
         # changes the speaker or negates the reply or wish. Do not issue that fragment.
         tail = re.split(r"[。！？!?\n\r]", anchor.source.text[anchor.end:], maxsplit=1)[0].strip()
         quote = anchor.quote
+        # An acceptance cannot override the author's numbered explanation.
+        # Recheck the original source, independently of the reader payload.
+        if _TIMED_CONTACT.fullmatch(quote):
+            rows = _contact_review_occurrences(_numbered_contact_citations(anchor.source.text))
+            if rows and not any(row["actions"] == [quote] and not row["reasons"] for row in rows.values()):
+                return False
         if _FINAL_REPLY.search(quote) and re.match(r"わけ|訳|の(?:では|じゃ|かも)|と(?!き|ころ)|って|かも|らしい|そう", tail):
             return False
         if tail and (_FEELING_END.search(quote) or any(
@@ -3159,8 +3289,14 @@ async def generate_question(prepared, sources, *, material, generate):
     plan_guidance = _EMLIS_CORRECTION_PLAN_GUIDANCE if has_correction else ""
     if any(row.field in {"thought", "action"} and _COUNTED_CONTACT.match(row.text)
            for row in sources.values()):
-        plan_guidance += ("\n同じ時間帯に二回連絡した記録で、片方の理由だけが本人の言葉にある場合は、"
-                          "もう片方の理由を確かめます。二回連絡した一文を引用し、conditionは空文字にします。")
+        plan_guidance += ("\n同じ時間帯に複数回連絡した記録で、一部の理由だけが本人の言葉にある場合は、"
+                          "理由が書かれていない最初の一件を確かめます。連絡の総数を書いた一文を引用し、conditionは空文字にします。")
+    if any(row.field in {"thought", "action"} and len(_TIMED_CONTACT.findall(row.text)) >= 3
+           for row in sources.values()):
+        plan_guidance += ("\n何回目・何通目かを一つずつ、後から書かれた理由と照合してください。"
+                          "理由のない一件だけを対象にします。送ったものが書かれている場合も、"
+                          "順番、相手、送ったものと方法を含む行動の一文を、句点を除いてそのままquoteに入れます。"
+                          "選んだ一件の理由が分かっている場合は選び直してください。")
     if any(row.field in {"thought", "action"} and len(_TIMED_CONTACT.findall(row.text)) >= 2
            for row in sources.values()):
         plan_guidance += ("\n同じ相手への連絡が複数あるときは、時点や何回目かで区別します。"
@@ -3230,7 +3366,14 @@ async def generate_question(prepared, sources, *, material, generate):
                           "自分からしないと決めたことにしません。理由が書かれていなければ、"
                           "本人の方針やそのときの難しさの理由を尋ねられます。"
                           "条件と文末を含む原文を一続きに引用し、focusはREASON、askは「引用した内容の理由」です。")
-    decision = _json_object(await generate(PLAN_SYSTEM_MESSAGE + source_guidance + plan_guidance, prepared))
+    planning = prepared
+    if contact := _single_unexplained_contact(sources):
+        planning = {**prepared, "unexplained_contact": contact}
+        plan_guidance += ("\nunexplained_contactには、回数を照合して理由の記載が見つからなかった行動の原文があります。"
+                          "資料全体で理由が未確認か確認してください。尋ねる場合は、そのsourceとquoteを空白を加えず"
+                          "そのまま写し、focusはREASON、conditionは空文字、askは「引用した内容の理由」にします。"
+                          "既出、回答済み、対象を区別できない場合はskipにします。")
+    decision = _json_object(await generate(PLAN_SYSTEM_MESSAGE + source_guidance + plan_guidance, planning))
     if decision == {"decision": "skip"}:
         return QuestionRun(None, "no_merit")
     plan = _read_plan(decision, lane=lane, sources=sources)
@@ -3328,11 +3471,36 @@ async def generate_question(prepared, sources, *, material, generate):
             and _explicit_contact(plan.quote)
             and question == _recorded_choice_question(plan.anchor)):
         reading = {"cited_source": plan.source, "citation": plan.quote, "body": question, **reading}
-        source_guidance += ("\n時点、相手、連絡の方法が本人の記録と一致するかを照合してください。"
-                            "同じ時間帯に同じ相手に連絡しても、一回目の理由は二回目の理由とは限りません。"
-                            "同じ相手でも別の時点に連絡した理由を、そのまま今回の理由にしません。"
-                            "どの連絡か区別できない場合、他人の行動の場合、すでにその理由が分かる場合はrejectです。")
-        if occurrences := _numbered_contact_citations(plan.anchor.source.text):
+        occurrences = _numbered_contact_citations(plan.anchor.source.text)
+        series = _contact_review_occurrences(occurrences)
+        if series:
+            reading["by_occurrence"] = series
+            source_guidance += ("\nby_occurrenceは、本人の原文を何回目・何通目かで分けています。"
+                                "actionsは『何をしたか』、reasonsは『なぜそうしたか』です。"
+                                "questionと同じ時点・番号の行だけを選び、まずactionsで行動を照合します。"
+                                "相手や送ったものが分かることは、送った理由が分かることとは別です。"
+                                "次に、その行のreasonsと、material全体の記録・本人の回答・訂正を確認します。"
+                                "他の番号の理由は、その回の答えにはなりません。番号は行動の一部で条件ではありません。"
+                                "その回の理由が確認済みならalready_answeredです。その行のreasonsが空で他の資料にも"
+                                "その理由がなく、行動と前提が一致し既出や見送りもなければ、新たな理由を尋ねる問いです。")
+        else:
+            source_guidance += ("\n時点、相手、連絡の方法が本人の記録と一致するかを照合してください。"
+                                "同じ時間帯に同じ相手に連絡しても、一回目の理由は二回目の理由とは限りません。"
+                                "同じ相手でも別の時点に連絡した理由を、そのまま今回の理由にしません。"
+                                "どの連絡か区別できない場合、他人の行動の場合、すでにその理由が分かる場合はrejectです。")
+        if ((delivery := _TIMED_CONTACT.fullmatch(plan.quote)) and (delivery["via"] or delivery["channel"])
+                and (pair := _CONTACT_PERIOD_REPEAT.fullmatch(delivery["when"]))):
+            reading["delivery"] = {
+                "時点": pair["period"], "順番": pair["repeat"], "相手": delivery["person"],
+                "送ったもの": delivery["item_first"] or delivery["item_last"],
+                "方法": delivery["via"] or delivery["channel"],
+            }
+            source_guidance += ("\ndeliveryは引用から抜き出した語です。原文とquestionをそれぞれ読み、"
+                                "いつ、何通目か、誰に、何を、どう送ったかの五点を同じ一件で照合してください。"
+                                "語順が違っても同じ行動なら、行動の前提は一致します。"
+                                "時点や順番、相手、送ったもの、方法のどれかが違う場合や、"
+                                "本人が送ったと確認できない場合はrejectです。")
+        if occurrences and not series:
             reading["by_occurrence"] = occurrences
             source_guidance += ("\nby_occurrenceは本人が書いた時点・回数ごとに並べた原文です。"
                                 "まずquestionが何度目のことを尋ねているかを確認し、その回の記述と照合します。"

@@ -4284,6 +4284,11 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
     emotions = original['emotions']
     feeling = emotions[0]
     reply = completed_reply(memo, action)
+    if not reply and (memo + action).count('相談') >= 3:
+        from .emlis_question import consultation_turns
+        source = '。'.join(s.strip().rstrip('。．.') for s in (memo, action) if s.strip())
+        if turns := consultation_turns(source):
+            return _consultation_text(turns) + f'{received}も、Emlisに伝わりました。'
     if reply:
         event, _, detail = reply
         if _personal_reply(detail):
@@ -8910,6 +8915,22 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
     return opening + f'{degree}{feeling}気持ちも、Emlisは受け止めています。'
 
 
+def _consultation_text(turns, focus=None, listened=None):
+    # Keep both the chronology and the reason with the turn they describe.
+    sentences = []
+    for n, turn in enumerate(turns):
+        if n == focus:
+            text = listened
+        elif turn.reason:
+            text = f'{turn.scene}のは、{turn.reason}からなのですね。'
+        elif turn.writer_asked:
+            text = f'{turn.scene}と伺いました。'
+        else:
+            text = f'{turn.scene}のですね。'
+        sentences.append(turn.marker + text)
+    return ''.join(sentences)
+
+
 def _receive_consultation_exchange(event, answers, original):
     from .emlis_question import listening_detail
 
@@ -8917,7 +8938,6 @@ def _receive_consultation_exchange(event, answers, original):
     exchange = detail['exchange']
     # Reflect both directions once, in the recorded order. Keep the answer
     # with the listener's decision even when the writer asked for help last.
-    own = exchange['own'] + 'のですね。'
     listened = f'{scene}のですね。'
     guess = listening_detail(event, answers[0], 1) if len(answers) == 1 else None
     if guess and guess['opinion']:
@@ -8938,9 +8958,12 @@ def _receive_consultation_exchange(event, answers, original):
             last = answers[-1].strip().rstrip('。．.')
             if re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', last):
                 listened += f'「{last}」とも伺いました。'
-    first, second = (own, listened) if exchange['first'] else (listened, own)
     feeling = _decision_feeling(original)
     follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
+    if exchange.get('turns'):
+        return _consultation_text(exchange['turns'], exchange['focus'], listened) + follow
+    own = exchange['own'] + 'のですね。'
+    first, second = (own, listened) if exchange['first'] else (listened, own)
     return first + exchange['link'] + second + follow
 
 

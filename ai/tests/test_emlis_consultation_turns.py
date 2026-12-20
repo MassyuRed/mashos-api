@@ -27,7 +27,27 @@ SCENES = [
 ]
 
 
-@pytest.mark.parametrize('memo,action,topic,own,number', SCENES)
+SWITCHES = [
+    ('最初は私が友人に休憩場所について相談した。友人は具体的な提案をした。次に友人から出店料について相談された。', '私は助言を控えた。最後は私が友人に片付けの時間について相談した。', '出店料', '休憩場所', 4),
+    ('同僚から新人の配置について相談された。私は意見を押しつけたくなかったので、提案を控えた。次に私が同僚に昼食会について相談した。', 'その後、同僚から残業時間について相談された。私は黙って話を聞いた。', '残業時間', '新人の配置', 5),
+    ('姉から食費について相談を受けた。私は口を挟まずに話を聞いた。今度は私が姉に家具の処分について相談した。', 'そのあと、姉から光熱費について相談された。私は本人に決めてほしかったので、助言を控えた。', '食費', '光熱費', 2),
+    ('私が後輩に宿泊費について相談した。続いて後輩から集合時間について相談された。私は最後まで話を聴いた。', '最後に私が後輩に参加人数について相談した。後輩は具体的な助言をした。', '集合時間', '宿泊費', 3),
+    ('私が妹に野菜の保存について相談した。今度は妹から食器の収納について相談された。私は聞き役に徹した。その後、私が妹に献立について相談した。', '', '食器の収納', '野菜の保存', 3),
+    ('私が先輩に募集人数について相談した。次に先輩から印刷費について相談された。私は意見を押しつけたくなかったから、助言を控えた。', 'その後、私は先輩に会費について相談した。最後に先輩から広告費について相談された。私は助言を控えた。', '広告費', '印刷費', 6),
+    ('母から花壇について相談された。私は自分で考えてほしかったので、提案を控えた。今度は私が母に朝食について相談した。', '再び母から野菜の栽培について相談された。私は提案を控えた。', '野菜の栽培', '花壇', 5),
+    ('僕が兄に電車の運賃について相談した。次は兄から自転車の修理について相談を受けて、最後まで話を聞いた。', '最後は僕が兄に駐輪場について相談した。', '自転車の修理', '電車の運賃', 2),
+    ('私は同級生に受付時間について相談した。今度は同級生が私に来場者の人数について相談してきた。私は提案を控えた。', 'それから、私が同級生に打ち上げについて相談した。', '来場者の人数', '打ち上げ', 3),
+    ('弟から住宅費について相談された。私は話を最後まで聞いた。次に私が弟に家の売却について相談した。弟は提案をした。', '最後に弟から家具の修理について相談された。私は助言を控えたのは、自分で決めてほしかったからです。', '住宅費', '家具の修理', 2),
+    ('同僚から共同作業について相談された。私は助言を控えた。次に私は同僚に試用期間について相談した。', '続いて同僚から共同作業について相談された。私は自分で決めてほしかったので、助言を控えた。', '共同作業', '試用期間', 2),
+    ('私が親友に原稿料について相談した。親友は話を聞いてくれた。', '次に親友から挿絵について相談された。私は意見を言わずに話を聞いた。その後、私は親友に書名について相談した。', '挿絵', '書名', 4),
+    ('初めに友人から出張について相談された。私は助言を控えた。今度は私が友人に介護について相談した。', '再び友人から出張について相談を受けた。私は最後まで話を聞いた。', '出張', '介護', 5),
+    ('私が同僚に帰省について相談したあと、同僚から繁忙期について相談された。', '私は話を最後まで聞いた。最後は私が同僚に展示について相談した。', '繁忙期', '帰省', 2),
+    ('初めは先輩に遠征について相談し、今度は先輩から合宿について相談された。', '私は提案を控えた後、私が先輩に入会費について相談した。', '合宿', '入会費', 2),
+    ('友人から価格について相談された。私は本人に決めてほしかったので、助言を控えた。次に私が友人に送料について相談した。再び友人から価格について相談された。', '私は助言を控えた。続いて私が友人に納期について相談した。最後に友人から価格について相談された。私は意見を押しつけたくなかったので、助言を控えた。', '価格', '送料', 5),
+]
+
+
+@pytest.mark.parametrize('memo,action,topic,own,number', SCENES + SWITCHES)
 def test_bind_the_listening_choice_even_if_it_came_first(memo, action, topic, own, number):
     for tier in ('Q3_PLUS', 'Q3_PREMIUM'):
         thread, plan, question = choose(memo, action, tier=tier, categories=('人間関係',))
@@ -55,6 +75,20 @@ def test_bind_the_listening_choice_even_if_it_came_first(memo, action, topic, ow
     ('後輩から勉強について相談された。助言を控えた。先輩から研修について相談され、話を最後まで聞いた。', '私から先輩に試験について相談した。'),
     ('友人に作品の値段について相談した。次に会場の予約について相談された。', '私は提案を控えた。'),
     ('姉から試験について相談された。私も姉に試験について相談した。', '話を最後まで聞いた。'),
+    ('最初は私が友人に休憩場所について相談した。次に友人から出店料について相談された。', '私は相手に自分で決めてほしかったので、助言を控えた。最後は私が友人に片付けの時間について相談した。'),
+    ('最初は私が友人に休憩場所について相談した。次に友人から出店料について相談された。', '友人は提案を控えた。最後は私が友人に片付けの時間について相談した。'),
+    ('最初は私が友人に休憩場所について相談した。次に妹から出店料について相談された。', '私は提案を控えた。最後は私が友人に片付けの時間について相談した。'),
+    ('最初は私が友人に休憩場所について相談した。次に友人から出店料について相談された。', '私は提案を控えるつもりだ。最後は私が友人に片付けの時間について相談した。'),
+    ('最初は私が友人に休憩場所について相談した。次に出店料について相談された。', '私は助言を控えた。最後は私が友人に片付けの時間について相談した。'),
+    ('父から家賃について相談された。私が父に転職について相談した。父から節約について相談された。', '私は自分で決めてほしかったので、提案を控えた。'),
+    ('先輩から休暇について相談された。私は提案を控えた。次に私が後輩に仕事の進捗について相談した。', '同僚から習い事について相談された。私は助言を控えた。'),
+    ('私は弟に資格について相談した。次に弟から転職について相談された。私は話を聞いた。', '私は弟に交通費について相談した。'),
+    ('妹から進学について相談された。私が妹に保険について相談した。再び妹から転職について相談された。', '私は話を聞いてほしいと頼まれたので、提案を控えた。'),
+    ('私が先輩に会場について相談した。次に先輩から予算について相談された。', '私は助言しなかった。先輩から飲み物について相談された。'),
+    ('私が先輩に会場について相談した。次に先輩から予算について相談された。', '私は助言しなかった。最後は私が先輩に仕入れについて相談した。どの話か覚えていない。'),
+    ('私は友人に休憩時間について相談した。友人が同僚に食費について相談してきた。', '私は提案を控えた。最後は私が友人に交通費について相談した。'),
+    ('初めは姉に寝具について相談したあと、姉から食費について相談された。', '私は助言を控えた後、今度は私が弟に旅費について相談した。'),
+    ('私が先輩に練習場所について相談したあと、先輩から展示会について相談された。', '私は提案を控えたらよかった。最後は私が先輩に送迎について相談した。'),
 ])
 def test_no_transfer_of_another_choice_or_already_explained_reason(memo, action):
     assert not completed_reply(memo, action)
@@ -171,3 +205,77 @@ def test_distinguish_which_person_wanted_to_be_heard(natural_questions, qdb, mon
         rounds.append((ASKED_FIRST[1][0].replace('ほしい', 'ほしかった'), answer3))
     text = play(natural_questions, qdb, monkeypatch, 'premium', SCENES[0], rounds, 'answer')
     assert expected in text and '提案を控えた' in text
+
+
+@pytest.mark.parametrize('tier,count,finish', [
+    ('free', 0, 'complete'), ('plus', 1, 'answer'), ('premium', 2, 'stop'),
+    ('premium', 3, 'skip'), ('premium', 3, 'answer'),
+])
+def test_twice_switched_roles_keep_the_middle_topic(natural_questions, qdb, monkeypatch, tier, count, finish):
+    rounds = [(prompt.replace('会場の予約', '出店料').replace('提案を控えた', '助言を控えた'), words)
+              for prompt, words in ASKED_FIRST]
+    text = play(natural_questions, qdb, monkeypatch, tier, SWITCHES[0], rounds[:count], finish)
+    assert (text.index('休憩場所') < text.index('ご友人が具体的な提案をした')
+            < text.index('出店料') < text.index('助言を控えた') < text.index('片付けの時間'))
+    assert ('話を聞いてほしい' in text) == (count > 0)
+    assert ('解決策を一度も尋ねてこなかった' in text) == (count == 3 and finish == 'answer')
+    if count > 1:
+        assert text.index('助言を控えた') < text.index('受け取った') < text.index('片付けの時間')
+
+
+def test_last_listener_choice_keeps_earlier_reason(natural_questions, qdb, monkeypatch):
+    rounds = [(prompt.replace('後任の研修', '残業時間').replace('口を挟まずに', '黙って'), words)
+              for prompt, words in RECEIVED_FIRST]
+    text = play(natural_questions, qdb, monkeypatch, 'premium', SWITCHES[1], rounds, 'answer')
+    assert (text.index('新人の配置') < text.index('意見を押しつけたくなかった')
+            < text.index('昼食会') < text.index('残業時間') < text.index('何度も同じことを話していた')
+            < text.index('自分で決める余地を残したかった'))
+
+
+def test_first_listener_choice_keeps_later_reason(natural_questions, qdb, monkeypatch):
+    rounds = [('お姉さんから食費について相談を受けたとき、ご自身が口を挟まずに話を聞いたのはどうしてですか？',
+               '自分の意見を押しつけたくなかったからです。')]
+    text = play(natural_questions, qdb, monkeypatch, 'plus', SWITCHES[2], rounds, 'answer')
+    assert (text.index('食費') < text.index('自分の意見を押しつけたくなかった')
+            < text.index('家具の処分') < text.index('光熱費') < text.index('本人に決めてほしかった'))
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_no_open_listening_choice_still_reflects_all_turns(natural_questions, qdb, monkeypatch, tier):
+    scene = ('最初は私が友人に休憩場所について相談した。次に友人から出店料について相談された。',
+             '私は相手に自分で決めてほしかったので、助言を控えた。最後は私が友人に片付けの時間について相談した。',
+             '休憩場所', '片付けの時間')
+    text = play(natural_questions, qdb, monkeypatch, tier, scene, (), 'complete')
+    assert (text.index('休憩場所') < text.index('出店料') < text.index('助言を控えた')
+            < text.index('相手に自分で決めてほしかった') < text.index('片付けの時間'))
+
+
+def test_identical_listening_choices_ask_only_about_unexplained_occurrence(natural_questions, qdb, monkeypatch):
+    rounds = [
+        ('2回目にご友人から価格について相談を受けたとき、ご自身が助言を控えたのはどうしてですか？',
+         '話を聞いてほしかったからです。'),
+        ('2回目に価格について相談を受けたとき、「話を聞いてほしかった」というのは、ご自身とご友人のどちらの気持ちですか？',
+         '友人です。'),
+        ('2回目に価格について相談を受けたとき、「話を聞いてほしかった」とご友人が話したのですか、それともご自身がそう受け取ったのですか？',
+         '私がそう受け取りました。'),
+    ]
+    text = play(natural_questions, qdb, monkeypatch, 'premium', SWITCHES[-1], rounds, 'answer')
+    assert text.count('助言を控えた') == 3
+    assert (text.index('本人に決めてほしかった') < text.index('送料') < text.index('「話を聞いてほしかった」と受け取った')
+            < text.index('納期') < text.index('意見を押しつけたくなかった'))
+
+
+def test_same_subject_with_different_wording_and_inline_reason():
+    memo = '友人から仕事の相談を受けて、私は本人に決めてほしかったので、提案を控えた。次に私が友人に旅行について相談した。'
+    action = '最後に友人から仕事について相談された。私は提案を控えた。'
+    thread, plan, question = choose(memo, action, tier='Q3_PREMIUM')
+    bind(thread, plan, question)
+    assert question.prompt_private == '2回目にご友人から仕事について相談を受けたとき、ご自身が提案を控えたのはどうしてですか？'
+
+
+def test_two_switches_inside_sentences_preserve_original_spans_and_answers(natural_questions, qdb, monkeypatch):
+    rounds = [('先輩から合宿について相談を受けたとき、ご自身が提案を控えたのはどうしてですか？',
+               '自分の意見を押しつけたくなかったからです。')]
+    text = play(natural_questions, qdb, monkeypatch, 'plus', SWITCHES[-2], rounds, 'answer')
+    assert (text.index('遠征') < text.index('合宿') < text.index('自分の意見を押しつけたくなかった')
+            < text.index('入会費'))

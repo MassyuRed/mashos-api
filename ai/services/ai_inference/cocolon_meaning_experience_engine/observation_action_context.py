@@ -1005,24 +1005,88 @@ def _earlier_listening(current, records, event):
     return ''
 
 
+def _conversation_follow(current):
+    from .natural_reply import _decision_feeling, _decision_follow
+
+    labels = current.get('emotions') or []
+    if len(labels) == 1 and _degree(current, labels[0]) is not None:
+        return _decision_follow(current, '', different_choices=True)
+    if len(labels) == 2 and len(set(labels)) == 2 and (feeling := _decision_feeling(current)):
+        return f'ご自身の{feeling}も、Emlisに伝わりました。'
+
+
+def _receive_numbered_contacts(current, memo, action):
+    """An ordinal identifies only one call or message. Never fill gaps by proximity."""
+    from .emlis_question import _CONSULT_PARTICIPANT, _NAMED_SUBJECT, _RECIPIENT
+
+    digits = '一二三四五六七八九'
+    number = rf'(?:[1-9１-９][0-9０-９]{{0,2}}|[{digits}]?十[{digits}]?|[{digits}])'
+
+    def value(raw):
+        if raw.isdecimal():
+            return int(raw)
+        tens, ten, ones = raw.partition('十')
+        if not ten:
+            return digits.index(raw) + 1
+        return (digits.index(tens) + 1 if tens else 1) * 10 + (digits.index(ones) + 1 if ones else 0)
+
+    contact = re.fullmatch(
+        rf'(?:{_WRITER})?(?P<when>今朝|昨夜|朝|昼休み|昼|夕方|夜|午前中?|午後)(?:に|は)?[、，,]?'
+        rf'(?P<person>{_CONSULT_PARTICIPANT})に(?P<before>電話を|(?:メール|メッセージ|LINE)を)?'
+        rf'(?P<n>{number})(?P<unit>度|回|通)'
+        r'(?P<end>(?:電話)?(?:し|かけ)(?:た|ました)|(?:(?:メール|メッセージ|LINE)を)?送(?:った|りました))', action)
+    if not contact:
+        return None
+    before, end, unit = contact['before'] or '', contact['end'], contact['unit']
+    if (bool(before) == end.startswith(('電話', 'メール', 'メッセージ', 'LINE'))
+            or ('送' in end) == ('電話' in before + end)
+            or ('電話' in before + end and unit == '通')):
+        return None
+    count = value(contact['n'])
+    if count < 3:
+        return None
+    purpose = re.compile(
+        rf'(?P<label>最初|最後|(?P<n>{number})(?P<unit>回|度|通)目)(?:の理由)?(?:に)?は[、，,]?'
+        rf'(?P<wish>{_NAMED_SUBJECT}を(?:伝え|聞き|知らせ|確かめ|確認し|相談し|報告し|送り)たかった)'
+        r'(?:から(?:だ|です)?|です)?')
+    known = {}
+    for part in memo.split('。'):
+        note = purpose.fullmatch(part.strip())
+        if not note:
+            return None
+        if note['n']:
+            if (note['unit'] == '通') != (unit == '通'):
+                return None
+            index = value(note['n'])
+        else:
+            index = 1 if note['label'] == '最初' else count
+        if index > count or index in known:
+            return None
+        known[index] = note['label'] + 'は' + note['wish']
+    follow = _conversation_follow(current)
+    if not follow:
+        return None
+    person = contact['person']
+    who = person + 'さん' if person in ('伯父', '伯母', '叔父', '叔母') else _RECIPIENT.get(person, person)
+    act = (before + contact['n'] + unit + end).replace('送りました', '送った').replace('ました', 'た')
+    ordered = [known[k] for k in sorted(known)]
+    detail = ''.join(s.removesuffix('たかった') + 'たくて、' for s in ordered[:-1]) + ordered[-1]
+    return f'{contact["when"]}、{who}に{act}のですね。{detail}と伺いました。' + follow
+
+
 def _receive_consultation(current, memo, action, records):
     """Keep the writer's wish, their reading of a wish and a reported wish distinct."""
     from .emlis_question import (
         _CONSULT_PARTICIPANT, _NAMED_SUBJECT, _RECIPIENT, _focused_listener,
     )
-    from .natural_reply import _decision_feeling, _decision_follow
+    from .natural_reply import _decision_feeling
 
     labels = current.get('emotions') or []
-    if len(labels) == 1 and _degree(current, labels[0]) is not None:
-        follow = _decision_follow(current, '', different_choices=True)
-    elif len(labels) == 2 and len(set(labels)) == 2 and (feeling := _decision_feeling(current)):
-        follow = f'ご自身の{feeling}も、Emlisに伝わりました。'
-    else:
-        return None
+    follow = _conversation_follow(current)
     if not follow:
         return None
 
-    if action.count('相談') + memo.count('相談') == 2:
+    if action.count('相談') >= 3 or action.count('相談') + memo.count('相談') == 2:
         from .observation_consultation_turns import receive_exchange
 
         earlier = _prior_context(current, records)
@@ -1080,6 +1144,8 @@ def receive_action_context(current, text, records):
     visible = _top_level_text(text)
     if not visible or not visible.strip():
         return None
+    if re.search(r'[度回通]', action) and (contacts := _receive_numbered_contacts(current, memo, action)):
+        return contacts if contacts != text else None
     if '相談' in action and (reply := _receive_consultation(current, memo, action, records)):
         return reply if reply != text else None
     levels = _two_levels(current)

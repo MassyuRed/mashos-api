@@ -22,6 +22,7 @@ ADVICE = ('私は同僚に講座の選び方について相談した。同僚は
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
 @pytest.mark.parametrize('focus', [
+    CALLS.replace('二度電話', '三度電話'),  # third purpose deliberately unwritten
     CALLS, MAIL, REPEAT, CHANGE, REVERSE, ADVICE, REPEAT.replace('もう一度', ''),
     CHANGE.replace('された。私', 'された。\n私'),
     CHANGE.replace('友人から', '友人が私に').replace('相談された', '相談した'),
@@ -35,7 +36,7 @@ def test_both_events_reach_the_piece_in_original_order(tier, focus):
 
 
 @pytest.mark.parametrize('ambiguous', [
-    CALLS.replace('二度目', '一度目'), CALLS.replace('二度電話', '三度電話'),
+    CALLS.replace('二度目', '一度目'), CALLS.replace('二度電話', '一度電話'),
     CALLS.replace('二度目', '二通目'), CALLS.replace('一度目は', '一度目は母が'),
     MAIL.replace('二通送った', '二度送った'),
     MAIL.replace('通目', '回目'),

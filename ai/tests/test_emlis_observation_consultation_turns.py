@@ -122,3 +122,94 @@ def test_one_turn_per_field_needs_both_the_switch_and_the_right_speaker():
     wrong = first.replace('友人は「ただ話を聞いてほしい」と言った', '私は一緒に解決策を考えてほしかった')
     also_wrong = second.replace('私は一緒に解決策を考えてほしかった', '友人は「ただ話を聞いてほしい」と言った')
     assert receive_action_context(_record(wrong, also_wrong), DRAFT, []) is None
+
+
+THREE = ('弟から進学について相談された。私は黙って話を聞いた。その後、私が弟に部屋探しについて相談した。'
+         '弟は助言をした。最後に、弟からアルバイトについて相談された。私は考えを伝えた。')
+THREE_NOTES = ('進学の相談で、弟は「話を聞いてほしい」と言った。部屋探しの相談で、私は助言をしてほしかった。'
+               'アルバイトの相談で、弟は「意見を聞かせてほしい」と言った。')
+FOUR = ('友人から通学について相談された。私はまず話を聞くことにした。次に、私が友人に試験について相談した。'
+        '友人は意見を伝えた。その後、友人から通学について相談された。私はアドバイスをした。'
+        '最後に、私が友人に試験について相談した。友人は最後まで話を聞いた。')
+FOUR_NOTES = ('一度目は、私は友人が話を聞いてほしいのかなと思った。二度目は、私は一緒に解決策を考えてほしかった。'
+              '三度目は、友人は「アドバイスがほしい」と言った。四度目は、私は「話を聞いてほしい」と伝えた。')
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_more_than_one_switch_and_partial_contact_reasons(tier, natural_questions, qdb, monkeypatch):
+    for memo, action, category, emotion, degree, expected in [
+        (THREE_NOTES, THREE, '人間関係', '不安', 'strong',
+         ['弟さんから進学について「話を聞いてほしい」', '黙って話を聞いた', 'ご自身が弟さんに部屋探しについて',
+          '助言をしてほしいという思い', '弟さんが助言をした', '弟さんからアルバイトについて「意見を聞かせてほしい」',
+          '考えを伝えた', '強い不安']),
+        ('当直の相談で、私はただ話を聞いてほしかった。講習の相談で、私は「意見を聞かせてほしい」と伝えた。'
+         '担当の相談で、先輩は「助言はいらない。ただ話を聞いてほしい」と言った。',
+         '私は先輩に講習について相談した。先輩は助言をした。次に、先輩から担当について相談された。'
+         '私は話を最後まで聞いた。最後に、私が先輩に当直について相談した。先輩は具体的な提案をした。',
+         '仕事', '悲しみ', 'weak',
+         ['ご自身が講習について「意見を聞かせてほしい」', '先輩が助言をした', '先輩から担当について',
+          '「助言はいらない。ただ話を聞いてほしい」', '話を最後まで聞いた', 'ご自身が先輩に当直について',
+          'ただ話を聞いてほしいという思い', '先輩が具体的な提案をした', '少し悲しい']),
+        (FOUR_NOTES, FOUR, '生活', '喜び', 'medium',
+         ['ご友人から通学について', '「話を聞いてほしいのかな」と思い', 'まず話を聞くことにした',
+          'ご自身がご友人に試験について', '一緒に解決策を考えてほしいという思い', 'ご友人が意見を伝えた',
+          'ご友人から通学について「アドバイスがほしい」', 'アドバイスをした', 'ご自身が試験について「話を聞いてほしい」',
+          'ご友人が最後まで話を聞いた', '喜び']),
+        ('三度目は集合場所を伝えたかった。最初は電車の時間を確認したかった。', '夕方、叔母に三度電話した。',
+         '生活', '不安', 'medium', ['夕方、叔母さんに三度電話した', '最初は電車の時間を確認したくて', '三度目は集合場所を伝えたかった', '不安']),
+    ]:
+        user, key = _input(natural_questions, qdb, tier, memo, action, [category], emotion, degree)
+        calls = []
+        draft = '二度目にも連絡して、相手の願いをかなえた優しい方ですね。何度も連絡することへの不安も和らいだのですね。'
+        owner = _replay(monkeypatch, draft, calls)
+        dto = run(owner.start(user, key))
+        assert dto['state'] == 'COMPLETED'
+        text = dto['current_observation']['text']
+        offsets = [text.find(part) for part in expected]
+        assert min(offsets) >= 0 and offsets == sorted(offsets), text
+        assert 'Emlis' in text and all(s not in text for s in ('優しい', '願いをかなえ', '何度も連絡', '和らいだ'))
+        if '電話' in action:
+            assert '二度目' not in text and '伝えました' not in text
+        assert run(owner.get(user, key)) == dto and len(calls) == 1
+        original = run(owner.store.read(user, input_id=key))['original']
+        assert (original['memo'], original['memo_action']) == (memo, action)
+
+
+def test_ambiguous_roles_do_not_acquire_a_position_by_elimination():
+    # Two mentions of the identical topic and speaker require a real index.
+    for memo, action in [
+        (FOUR_NOTES.replace('三度目は、', '通学の相談で、'), FOUR),
+        (FOUR_NOTES.replace('三度目は、', ''), FOUR),
+        (FOUR_NOTES.replace('三度目', '一度目'), FOUR),
+        (FOUR_NOTES.replace('三度目', '五度目'), FOUR),
+        (FOUR_NOTES.replace('四度目', '三度目'), FOUR),
+        (FOUR_NOTES, FOUR.replace('次に、', '')),
+        (FOUR_NOTES, FOUR.replace('次に、', '最後に、')),
+        (THREE_NOTES, THREE.replace('弟は助言', '私は助言')),
+        (THREE_NOTES, THREE.replace('弟からアルバイト', '兄からアルバイト')),
+        (THREE_NOTES.replace('弟は「意見', '兄は「意見'), THREE),
+        (THREE_NOTES.replace('部屋探し', '住居'), THREE),
+        (THREE_NOTES, THREE.replace('助言をした', '助言をしたかった')),
+        (THREE_NOTES + 'というのは勘違い。', THREE),
+    ]:
+        assert receive_action_context(_record(memo, action), DRAFT, []) is None
+    only_one = receive_action_context(_record('最後は、私は「話を聞いてほしい」と言った。', FOUR), DRAFT, [])
+    assert only_one.count('「話を聞いてほしい」') == 1 and '最後に、ご自身が試験について「話を聞いてほしい」' in only_one
+
+
+def test_only_explicit_positions_and_correct_units_supply_purposes():
+    action = '私は朝、同僚にメールを４通送りました。'
+    memo = '４通目は地図を送りたかったからです。２通目は場所を確かめたかったからです。'
+    text = receive_action_context(_record(memo, action), DRAFT, [])
+    assert '朝、同僚にメールを４通送った' in text and '２通目は場所を確かめたくて、４通目は地図を送りたかった' in text
+    assert '１通目' not in text and '３通目' not in text
+    later = _record('十回目は集合時間を知らせたかった。', '午後、友達に電話を１２回かけました。')
+    assert '十回目は集合時間を知らせたかった' in receive_action_context(later, DRAFT, [])
+    for note, event in [
+        (memo.replace('２通目', '４通目'), action), (memo.replace('２通目', '５通目'), action),
+        (memo.replace('４通目', '４回目'), action), (memo.replace('２通目', '友人'), action),
+        (memo, action.replace('私は', '弟は')), (memo, action.replace('４通', '２通')),
+        (memo, action.replace('送りました', '送りませんでした')), (memo, '朝、同僚に４通電話しました。'),
+        (memo, '朝、同僚に４通メールを送ることにした。'), (memo + '次の予定は未定。', action),
+    ]:
+        assert receive_action_context(_record(note, event), DRAFT, []) is None

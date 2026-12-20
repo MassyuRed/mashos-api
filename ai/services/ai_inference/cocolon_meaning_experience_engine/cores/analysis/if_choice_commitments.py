@@ -737,7 +737,7 @@ def _clauses(limit):
             normalized = unicodedata.normalize('NFKC', part)
             if any(check.fullmatch(normalized) for check in (
                     _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST, _LET_FINISH,
-                    _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT, _KEEP_DECISION, _LATER)):
+                    _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT, _KEEP_DECISION, _DECLINE_ADVICE, _LATER)):
                 yield part
                 start = comma.end()
         rest = sentence[start:].strip()
@@ -1215,18 +1215,23 @@ def _same_listener(intent, peer):
     return bool(wish and _SAME.get(wish['peer'], wish['peer']) == _SAME.get(peer, peer))
 
 
-_TURN_TIME = r'(?:(?:今度|今|次|今回|これから|ここから)は[、 ]*)?'
+_TURN_TIME = r'(?:(?:今度|今|次|今回|これから|ここから|最後|最終的に)は[、 ]*)?'
+_DECLINE_ADVICE = re.compile(
+    rf'(?P<peer>{_SPEAKER})には?(?:助言|アドバイス|意見)を'
+    r'(?:求め(?:ない|ません|たくない|たくありません)|頼まない|お願いし(?:ない|ません))(?:です)?')
 _LISTEN_TO = r'(?:話|悩み|相談)を(?:じっくり|ゆっくり|ただ)?(?:聞|聴)'
 _TURN = re.compile(
     rf'(?:^|[。！？\n])\s*{_TURN_TIME}(?:私|わたし|自分)[がは][、 ]*{_TURN_TIME}'
     rf'(?P<peer>{_SPEAKER})(?:(?P<listening>の{_LISTEN_TO}きたい)|'
-    rf'には?(?:(?:私|自分)の)?{_LISTEN_TO}いて(?:ほしい|欲しい))(?:です)?。?$')
+    r'には?(?:ただ)?(?:(?:私|自分)の)?(?:話|悩み|相談)(?:を|だけを?)(?:じっくり|ゆっくり|ただ)?'
+    r'(?:聞|聴)いて(?:ほしい|欲しい))(?:です)?。?$')
 
 
 @dataclass(frozen=True)
 class ConversationTurn:
     peer: str
     listening: bool
+    no_advice: bool = False
 
     def reversed_by(self, text):
         person = _participant(self.peer)
@@ -1237,7 +1242,14 @@ class ConversationTurn:
                 rf'{person}に(?:話を(?:聞|聴)いてもら(?:う|います)|相談(?:する|します)|'
                 rf'(?:助言|アドバイス|意見)を(?:求める|求めます|お願いする|お願いします))|'
                 rf'{person}[がは](?:(?:私|自分)の話を(?:聞|聴)きます|(?:意見|助言|アドバイス)を求めています)){end}', text)
-        return re.search(rf'{person}の{_LISTEN_TO}(?:く|きます){end}', text)
+        if self.no_advice and re.search(
+                rf'{person}(?:に(?:助言|アドバイス|意見)を(?:求めます|求める|お願いします|お願いする)|'
+                rf'の意見を(?:聞く|聞きます)|から(?:助言|アドバイス)をもら(?:う|います)|'
+                rf'[がは](?:(?:私|自分)の)?意見を(?:聞きたい|知りたい)と(?:言った|話した)(?:時|とき)|'
+                rf'に(?:解決策を教えてもら(?:う|います)|どうしたらいいかを?(?:尋ねます|尋ねる|聞きます|聞く))){end}', text):
+            return True
+        return re.search(rf'{person}の(?:(?:話|悩み|相談)を(?:遮らずに?|じっくり|ゆっくり|ただ|最後まで|静かに)*'
+                         rf'(?:聞|聴)(?:く|きます)|相談に乗(?:る|ります)){end}', text)
 
     @property
     def question(self):
@@ -1246,10 +1258,49 @@ class ConversationTurn:
         return f'{self.peer}に話を聞いてほしいとき、どう伝えたいですか？'
 
 
-def conversation_turn(intent):
+def conversation_turn(intent, limits=()):
     # Only the writer's own present wish, never a quote or an earlier turn.
     if turn := _TURN.search(intent):
-        return ConversationTurn(turn['peer'], bool(turn['listening']))
+        peer = turn['peer']
+        declined = not turn['listening'] and any(
+            (match := _DECLINE_ADVICE.fullmatch(part))
+            and _SAME.get(peer, peer) == _SAME.get(match['peer'], match['peer'])
+            for limit in limits for part in _clauses(limit))
+        return ConversationTurn(peer, bool(turn['listening']), declined)
+
+
+def speaking_step(limits, row):
+    # A saved direction has no branch text. Use the explicit condition and
+    # the proposed action together, never the card number or an earlier answer.
+    peers = {match['peer'] for limit in limits for part in _clauses(limit)
+             if (match := _DECLINE_ADVICE.fullmatch(part))}
+    if len(peers) != 1:
+        return None
+    peer, = peers
+    text = row['nodes'][-2]['text']
+    quoted = re.match(rf'{peer}に「([^。「」！？]{{5,80}})」と伝えます。', text)
+    if not quoted or re.search(r'断|ません|先延ばし|ない|頼む|代わりに', text):
+        return None
+    action = quoted[1]
+    if re.fullmatch(r'(?:自分|私)の話を最後まで(?:聞|聴)いてほしい', action):
+        return ('希望を先に伝える自分',
+                f'{peer}に、今は自分の話を最後まで聞いてほしいと伝えます。'
+                '次に誰かに相談するときも、どんなふうに聞いてほしいかを先に伝えたいですか？',
+                '最後まで話すのにどれくらい時間がかかるかは分かりません。',
+                '聞いてほしいことを言葉にすること', '話し終えるまでに必要な時間')
+    if (re.search(r'気持ちを(?:短く)?書き出', action) and '何から話' in action
+            and re.search(r'書き出し|箇条書き', text[quoted.end():])):
+        return ('気持ちを書き出す自分',
+                f'自分の気持ちを短く書き出し、{peer}に何から話すかを考えます。'
+                '人に相談する前に、まず書きながら気持ちを整理する自分をどう感じますか？',
+                '落ち着いて書く時間が取れるかは分かりません。',
+                '話したいことを書き出すこと', '書くために使える時間')
+    if re.search(r'話せる時間', action) and re.search(r'都合を(?:先に)?(?:尋ね|確かめ|確認し)', action):
+        return ('都合を確かめる自分',
+                f'今、落ち着いて話を聞いてもらえる時間があるか、{peer}に尋ねます。'
+                '自分のことを話したいときも、まず相手の都合を確かめる自分でいたいですか？',
+                '二人の都合が合う時間はまだ分かりません。',
+                '話せる時間を相談すること', '二人の予定が空いている時間')
 
 
 def listening_peer(limits, intent):

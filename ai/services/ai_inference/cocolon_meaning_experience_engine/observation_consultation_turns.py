@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import re
+from collections import deque
 from typing import NamedTuple
 
 from emlis_ai_grounded_observation_plan import _top_level_text
@@ -21,7 +22,7 @@ _TURN = re.compile(
     rf'(?P<topic>{_NAMED_SUBJECT})(?:についての?|のことで|の)[、，,]?相談'
     r'(?(source)(?:を?され(?:た|ました)|を受け(?:た|ました))|を?し(?:た|ました))')
 _FIRST = re.compile(r'(?:(?:まずは?|最初は|最初に|はじめは)[、，,]?)?')
-_NEXT = re.compile(r'(?:(?:その後|そのあと|続いて|それから|次に|次は|途中から)[、，,]?)?'
+_NEXT = re.compile(r'(?:(?:その後|そのあと|続いて|それから|次に|次は|途中から|最後に|最後は|また|再び)[、，,]?)?'
                    r'(?:(?:今度は|こんどは|逆に)[、，,]?)?')
 _RESPONSE = re.compile(
     rf'(?P<actor>{_LISTENER_SELF}|{_CONSULT_PARTICIPANT})[はが][、，,]?'
@@ -54,14 +55,11 @@ def _turns(action):
     # Only join explicit subjects. "相談し、姉が助言した" supplies a
     # different actor. "相談し、助言した" alone does not.
     action = re.sub(r'(相談(?:を?され|を受け|を?し))て?[、，,]', r'\1た。', action)
-    parts = re.split(r'。\s*', action)
-    if not 2 <= len(parts) <= 4:
-        return None
+    parts = deque(re.split(r'。\s*', action))
     turns = []
-    for marker in (_FIRST, _NEXT):
-        if not parts:
-            return None
-        scene = parts.pop(0)
+    while parts:
+        marker = _NEXT if turns else _FIRST
+        scene = parts.popleft()
         prefix = marker.match(scene).group()
         turn = _TURN.fullmatch(scene, len(prefix))
         if not turn:
@@ -74,15 +72,32 @@ def _turns(action):
                     return None
             elif not re.fullmatch(_LISTENER_SELF, answer['actor']):
                 return None
-            parts.pop(0)
+            parts.popleft()
             reply = (answer['reply'].replace('きました', 'いた').replace('しました', 'した')
                      .replace('伝えました', '伝えた').replace('しませんでした', 'しなかった'))
+        if turns and (turns[-1].person != person or turns[-1].writer_asked == bool(turn['to'])):
+            return None
+        if prefix.startswith('最後') and parts:
+            return None
         turns.append(_Turn(person, bool(turn['to']), turn['topic'], reply, prefix))
-    if parts:
-        return None
-    first, second = turns
-    if first.person == second.person and first.writer_asked != second.writer_asked:
-        return turns
+    return turns if len(turns) >= 2 else None
+
+
+def _account(part, person):
+    """The writer can quote a request, state a private wish or infer the other person's wish."""
+    if writer := re.match(_SELF, part):
+        if spoken := _QUOTE.fullmatch(part, writer.end()):
+            return 'own', spoken['words']
+        if wanted := _WISH.fullmatch(part, writer.end()):
+            return 'wish', wanted['wish'].replace('自分の', 'ご自身の')
+        if (part.startswith(person + 'が', writer.end())
+                and (view := _LISTENER_IMPRESSION.fullmatch(part, writer.end()))
+                and view.end('thought') == len(part)):
+            verb = '思い' if view['thought'].startswith('思') else '感じ'
+            return 'guess', f'「{view["reading"]}{view["opinion"] or ""}」と{verb}'
+    elif speaker := re.match(re.escape(person) + r'[はが][、，,]?', part):
+        if spoken := _QUOTE.fullmatch(part, speaker.end()):
+            return 'said', spoken['words']
 
 
 def _accounts(memo, person, *, first_writer=None):
@@ -91,25 +106,98 @@ def _accounts(memo, person, *, first_writer=None):
     if not visible or visible.count('。') != 1:
         return None
     split = visible.index('。')
-    own = said = guess = wish = None
+    notes = {}
     for i, part in enumerate((memo[:split].strip(), memo[split + 1:].strip())):
-        if writer := re.match(_SELF, part):
-            if spoken := _QUOTE.fullmatch(part, writer.end()):
-                own = spoken['words']
-            elif wanted := _WISH.fullmatch(part, writer.end()):
-                wish = wanted['wish'].replace('自分の', 'ご自身の')
-            elif (part.startswith(person + 'が', writer.end())
-                  and (view := _LISTENER_IMPRESSION.fullmatch(part, writer.end()))
-                  and view.end('thought') == len(part)):
-                verb = '思い' if view['thought'].startswith('思') else '感じ'
-                guess = f'「{view["reading"]}{view["opinion"] or ""}」と{verb}'
-        elif speaker := re.match(re.escape(person) + r'[はが][、，,]?', part):
-            if spoken := _QUOTE.fullmatch(part, speaker.end()):
-                said = spoken['words']
-        if i == 0 and first_writer is not None and bool(own or wish) != first_writer:
+        note = _account(part, person)
+        if not note:
             return None
-    if (own or wish) and (said or guess):
-        return own, wish, said, guess
+        kind, words = note
+        notes[kind] = words
+        if i == 0 and first_writer is not None and (kind in ('own', 'wish')) != first_writer:
+            return None
+    if ('own' in notes or 'wish' in notes) and ('said' in notes or 'guess' in notes):
+        return tuple(notes.get(k) for k in ('own', 'wish', 'said', 'guess'))
+
+
+_NUMBER = '一二三四五六七八九'
+_ORDINAL = re.compile(rf'(?P<index>最初|最後|[1-9１-９{_NUMBER}](?:度|回)目)(?:の相談)?(?:には?|では?|は)[、，,]?')
+_SUBJECT = re.compile(rf'(?P<topic>{_NAMED_SUBJECT})(?:の相談では?|の相談は|については?|のことで)[、，,]?')
+
+
+def _notes_by_turn(memo, turns):
+    """A repeated speaker alone cannot identify which consultation a wish belongs to."""
+    visible = _top_level_text(memo)
+    if not visible or visible.count('。') >= len(turns):
+        return None
+    notes = {}
+    start = 0
+    for end in (m.start() for m in re.finditer(r'。|$', visible)):
+        part = memo[start:end].strip()
+        start = end + 1
+        order = _ORDINAL.match(part)
+        subject = _SUBJECT.match(part) if not order else None
+        index = None
+        if order:
+            value = order['index']
+            if value in ('最初', '最後'):
+                index = 0 if value == '最初' else len(turns) - 1
+            else:
+                index = _NUMBER.index(value[0]) if value[0] in _NUMBER else int(value[0]) - 1
+            if index >= len(turns) or any(not t.marker for t in turns[1:]):
+                return None
+        prefix = order or subject
+        note = _account(part[prefix.end():] if prefix else part, turns[0].person)
+        if not note:
+            return None
+        mine = note[0] in ('own', 'wish')
+        # Never infer an index by eliminating turns with an earlier binding.
+        matches = [i for i, turn in enumerate(turns)
+                   if mine == turn.writer_asked and (index is None or index == i)
+                   and (not subject or subject['topic'] == turn.topic)]
+        if len(matches) != 1 or matches[0] in notes:
+            return None
+        notes[matches[0]] = note
+    return notes
+
+
+def _receive_multiple(memo, action, follow):
+    turns = _turns(action)
+    if not turns or len(turns) < 3:
+        return None
+    notes = _notes_by_turn(memo, turns)
+    if not notes:
+        return None
+    who = _RECIPIENT.get(turns[0].person, turns[0].person)
+    parts = []
+    for i, turn in enumerate(turns):
+        kind, words = notes.get(i, ('', ''))
+        link = turn.marker.rstrip('、，,')
+        prefix = link + '、' if link else ''
+        ending = 'と伺いました。' if i % 2 else 'のですね。'
+        if turn.writer_asked:
+            if kind == 'wish':
+                scene = f'ご自身が{who}に{turn.topic}について相談したときは、{words}'
+                if turn.response:
+                    scene = scene.removesuffix('かった') + f'いという思いがあり、{who}が{turn.response}'
+            else:
+                recipient = '' if turn.response else who + 'に'
+                request = f'「{words}」と' if kind == 'own' else ''
+                scene = f'ご自身が{recipient}{turn.topic}について{request}相談した'
+                if turn.response:
+                    scene += f'とき、{who}が{turn.response}'
+        else:
+            request = f'「{words}」と' if kind == 'said' else ''
+            scene = f'{who}から{turn.topic}について{request}相談され'
+            if kind == 'guess':
+                scene += '、' + words
+            if turn.response:
+                scene += '、' + turn.response
+            else:
+                scene = scene[:-1] + 'った' if scene.endswith('思い') else scene + 'た'
+        parts.append(prefix + scene + ending)
+    if follow.startswith('今の少し'):
+        follow = follow.removeprefix('今の')
+    return ''.join(parts) + follow
 
 
 def _exchange(memo, action):
@@ -128,7 +216,7 @@ def _exchange(memo, action):
             actions.append(field[:start] + field[stop:])
         memo, action = '。'.join(notes), '。'.join(actions)
     turns = _turns(action)
-    if not turns or (paired and not turns[1].marker):
+    if not turns or len(turns) != 2 or (paired and not turns[1].marker):
         return None
     accounts = _accounts(memo, turns[0].person, first_writer=turns[0].writer_asked if paired else None)
     if accounts:
@@ -154,6 +242,8 @@ def _past_response(prior, current):
 def receive_exchange(current, memo, action, prior, follow):
     from .natural_reply import _decision_feeling
 
+    if action.count('相談') >= 3:
+        return _receive_multiple(memo, action, follow)
     exchange = _exchange(memo, action)
     if not exchange:
         return None
