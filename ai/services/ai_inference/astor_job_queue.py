@@ -43,7 +43,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from astor_job_types import PUSH_JOB_TYPES
+from astor_job_types import PUSH_JOB_TYPES, WEB_PUSH_JOB_TYPE
 from analysis_job_progress import MapJobClaimChanged, MapJobClaimUnavailable
 from supabase_client import ensure_supabase_config, sb_get, sb_post, sb_patch, sb_post_rpc
 
@@ -505,6 +505,7 @@ def _settlement_claim_params(job: AstorJob) -> Dict[str, str]:
 # Only the two single-recipient notifications whose enqueue is insert-only.
 # No body, token, endpoint or provider response is written to this marker.
 NATIVE_UNCONFIRMED = "native_dispatch_unconfirmed"
+WEB_UNCONFIRMED = "web_push_finish_unconfirmed"
 _NATIVE_KEYS = ("fcm_push:follow_request:", "fcm_push:watashi_map_updated:")
 _NATIVE_NOT_STARTED = f"(last_error.is.null,last_error.neq.{NATIVE_UNCONFIRMED})"
 _native_scope = ContextVar("native_dispatch", default=None)
@@ -715,6 +716,9 @@ async def _settle_claim_retry(job: AstorJob, patch: Dict[str, Any], *, now: str)
     rows = response.json()
     if not isinstance(rows, list) or len(rows) > 1:
         raise MapJobClaimUnavailable('map_retry_unavailable')
+    if not rows and job.job_type == WEB_PUSH_JOB_TYPE and patch["last_error"] == WEB_UNCONFIRMED:
+        # A revision change must not clear an unresolved device result.
+        raise MapJobClaimUnavailable(WEB_UNCONFIRMED)
     if not rows and job.job_key.startswith(_NATIVE_KEYS):
         raise MapJobClaimUnavailable("native_notification_settlement_unconfirmed")
     if not rows and job.job_key.startswith("fcm_push:emotion_log_once:"):
@@ -973,6 +977,19 @@ async def requeue_stale_running_jobs(
             "updated_at": now_iso,
         }
         filters = {"job_key": f"eq.{jk}", "status": "eq.running"}
+        if row.get("job_type") == WEB_PUSH_JOB_TYPE:
+            # Stale scans cannot erase a later failed receipt, or allow a
+            # completed sibling to clear it on the next worker pass.
+            for field in ("job_type", "worker_id", "started_at", "updated_at", "attempts", "max_attempts"):
+                value = row.get(field)
+                filters[field] = "is.null" if value is None else f"eq.{value}"
+            if row.get("last_error") == WEB_UNCONFIRMED:
+                filters["last_error"] = "eq." + WEB_UNCONFIRMED
+                patch["last_error"] = WEB_UNCONFIRMED
+                if int(row.get("attempts") or 0) >= int(row.get("max_attempts") or 5):
+                    patch.update(status="failed", finished_at=now_iso)
+            else:
+                filters["or"] = f"(last_error.is.null,last_error.neq.{WEB_UNCONFIRMED})"
         if row.get("job_type") == "send_fcm_push_v1" and jk.startswith(_NATIVE_KEYS):
             # A pre-dispatch scan must not requeue a later dispatch, even
             # when the marker write did not change updated_at.
@@ -1011,6 +1028,8 @@ async def requeue_stale_running_jobs(
                 if isinstance(changed, list) and changed:
                     if patch["last_error"] == NATIVE_UNCONFIRMED:
                         logger.warning("Native notification requires reconciliation")
+                    elif patch["status"] == "failed" and patch["last_error"] == WEB_UNCONFIRMED:
+                        logger.warning("Web notification requires reconciliation")
                     elif patch['status'] == 'failed':
                         logger.warning('Stalled MAP generation exhausted its attempts')
                     else:

@@ -268,25 +268,41 @@ async def deliver_web_push_job(owner_id: str, payload: dict) -> dict:
     retry = False
     async with httpx.AsyncHTTPTransport(trust_env=False, retries=0) as transport:
         for subscription_id in subscriptions:
-            subscription_id = valid_uuid(subscription_id)
-            event = await eligible_notice(owner_id, event_id)
-            if event is None:
+            try:
+                subscription_id = valid_uuid(subscription_id)
+                event = await eligible_notice(owner_id, event_id)
+                if event is None:
+                    break
+                subscription = await web_push_rpc("web_push_claim_delivery", {
+                    **arguments, "p_subscription": subscription_id,
+                })
+                if subscription is None:
+                    continue
+                if type(subscription) is not dict:
+                    raise RuntimeError("Invalid Web Push claim")
+                claim_id = valid_uuid(subscription["claim_id"])
+                status = await send_web_push(transport, config, subscription, event["type"], event_id)
+            except Exception:
+                if "unconfirmed" not in counts:
+                    raise
+                # Preserve the earlier uncertainty when a later device needs
+                # another pass. Only unclaimed and retryable devices can run.
+                retry = True
                 break
-            subscription = await web_push_rpc("web_push_claim_delivery", {
-                **arguments, "p_subscription": subscription_id,
-            })
-            if subscription is None:
-                continue
-            if type(subscription) is not dict:
-                raise RuntimeError("Invalid Web Push claim")
-
-            claim_id = valid_uuid(subscription["claim_id"])
-            status = await send_web_push(transport, config, subscription, event["type"], event_id)
-            await web_push_rpc("web_push_finish_delivery", {
-                "p_event": event_id, "p_subscription": subscription_id, "p_claim": claim_id, "p_state": status,
-            })
+            try:
+                recorded = await web_push_rpc("web_push_finish_delivery", {
+                    "p_event": event_id, "p_subscription": subscription_id, "p_claim": claim_id, "p_state": status,
+                })
+            except (RuntimeError, OSError, httpx.HTTPError):
+                recorded = None
+            # A provider result and its durable recording are separate. Never
+            # reopen the claim or count a rejected or missing acknowledgement.
+            if recorded is not True:
+                status = "unconfirmed"
             counts[status] = counts.get(status, 0) + 1
             retry |= status == "retry"
+    if "unconfirmed" in counts:
+        return {"status": "unconfirmed", "counts": counts, "retry": retry}
     if retry:
         raise RuntimeError("Web Push provider temporarily unavailable")
     return {"status": "settled", "counts": counts}

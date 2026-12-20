@@ -77,8 +77,9 @@ class Fixture:
         for field, condition in params.items():
             if field=="select":continue
             if field=="or":
-                assert condition==f"(last_error.is.null,last_error.neq.{MARK})"
-                if self.row.get("last_error")==MARK:
+                marker = queue.WEB_UNCONFIRMED if self.row["job_type"] == "send_web_push_v1" else MARK
+                assert condition==f"(last_error.is.null,last_error.neq.{marker})"
+                if self.row.get("last_error")==marker:
                     return httpx.Response(200,json=[])
                 continue
             assert condition.startswith("eq.") or condition=="is.null"
@@ -246,3 +247,63 @@ def test_two_web_subscriptions_for_one_owner_remain_independent(monkeypatch):
     result=asyncio.run(web.deliver_web_push_job(OWNER,{"event_id":RID}))
     assert result["counts"]=={"unknown":1,"accepted":1}
     assert finished==[(devices[0],"unknown"),(devices[1],"accepted")]
+
+
+def web_fixture(monkeypatch):
+    f = Fixture(monkeypatch)
+    f.row.update(job_type="send_web_push_v1", job_key="web_push:" + RID,
+                 user_id=OWNER, payload={"event_id": RID})
+    monkeypatch.setenv("ASTOR_WORKER_JOB_TYPES", f.row["job_type"])
+    return f
+
+
+@pytest.mark.parametrize("ack", [False, None, 1, "true", {}, RuntimeError("storage unavailable"),
+                                 httpx.ReadTimeout("no acknowledgement"), True])
+def test_web_worker_requires_positive_finish_for_each_device(monkeypatch, ack):
+    import web_push as web
+    from types import SimpleNamespace
+
+    f = web_fixture(monkeypatch)
+    devices = [str(UUID(int=n)) for n in (6, 7)]
+    rpc = AsyncMock(side_effect=[devices, {"claim_id": devices[0]}, ack, {"claim_id": devices[1]}, True])
+    send = AsyncMock(return_value="accepted")
+    monkeypatch.setattr(web, "web_push_config", lambda: SimpleNamespace(key_id="fixture"))
+    monkeypatch.setattr(web, "web_push_user_allowed", lambda uid: uid == OWNER)
+    monkeypatch.setattr(web, "web_push_rpc", rpc)
+    monkeypatch.setattr(web, "eligible_notice", AsyncMock(return_value={"type":"follow_request"}))
+    monkeypatch.setattr(web, "send_web_push", send)
+    f.once()
+    assert [call.args[2]["claim_id"] for call in send.await_args_list] == devices
+    assert (f.row["status"], f.row["last_error"]) == (
+        ("done", None) if ack is True else ("failed", "web_push_finish_unconfirmed"))
+    assert f.stale() == 0
+
+
+@pytest.mark.parametrize("next_result", [{"status":"settled"}, RuntimeError("temporary failure")])
+def test_web_worker_does_not_erase_unconfirmed_result_on_sibling_retry(monkeypatch, next_result):
+    f = web_fixture(monkeypatch)
+    marker = "web_push_finish_unconfirmed"
+    deliver = AsyncMock(side_effect=[{"status":"unconfirmed", "retry":True}, next_result,
+                                     {"status":"settled"}])
+    monkeypatch.setattr(worker, "deliver_web_push_job", deliver)
+    f.once()
+    assert (f.row["status"], f.row["last_error"]) == ("queued", marker)
+    f.row.update(status="running", attempts=2)
+    f.once()
+    if isinstance(next_result, Exception):
+        assert (f.row["status"], f.row["last_error"]) == ("queued", marker)
+        f.row.update(status="running", attempts=3)
+        f.once()
+    assert (f.row["status"], f.row["last_error"]) == ("failed", marker)
+
+
+def test_web_worker_stale_scan_preserves_unconfirmed_result(monkeypatch):
+    f = web_fixture(monkeypatch)
+    initial = deepcopy(f.row)
+    f.row.update(last_error="web_push_finish_unconfirmed")
+    assert f.stale(initial) == 0 and f.row["status"] == "running"
+    assert f.stale() == 1 and f.row["status"] == "queued"
+    assert f.row["last_error"] == "web_push_finish_unconfirmed"
+    f.row.update(attempts=3, status="running")
+    assert f.stale() == 0 and f.row["status"] == "failed"
+    assert f.row["last_error"] == "web_push_finish_unconfirmed"

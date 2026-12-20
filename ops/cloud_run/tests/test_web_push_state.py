@@ -241,3 +241,29 @@ def test_pruning_is_not_evidence_of_acceptance(db, monkeypatch):
     rows(db, "select public.web_push_prune()")
     missing = report(db)
     assert missing["blocked"] and missing["mismatched_jobs"] == 1 and not missing["accepted"]
+
+
+@pytest.mark.parametrize("first", ["accepted", "retry", "unknown", "expired", "failed"])
+def test_lost_finish_cannot_count_as_ack_or_replay_device(db, monkeypatch, first):
+    owner, payload = issue(db, devices=3)
+    calls = []
+
+    async def send(transport, config, subscription, *_):
+        calls.append(subscription["endpoint"])
+        if len(calls) == 1:
+            # SQL returns false when a different claim owns the row at finish.
+            rows(db, "update public.web_push_deliveries set claim_id=gen_random_uuid()")
+            return first
+        return "retry" if len(calls) == 2 else "accepted"
+
+    assert deliver(db, monkeypatch, owner, payload, send) == {
+        "status": "unconfirmed", "retry": True,
+        "counts": {"unconfirmed": 1, "retry": 1, "accepted": 1},
+    }
+    audit = report(db)
+    assert audit["blocked"] and audit["claimed"] == audit["retry"] == audit["accepted"] == 1
+    assert deliver(db, monkeypatch, owner, payload, send)["counts"] == {"accepted": 1}
+    assert len(calls) == 4 and len(set(calls[:3])) == 3 and calls[3] == calls[1]
+    assert deliver(db, monkeypatch, owner, payload, [])["counts"] == {}
+    audit = report(db)
+    assert audit["blocked"] and audit["claimed"] == 1 and audit["accepted"] == 2

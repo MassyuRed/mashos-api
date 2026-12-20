@@ -71,7 +71,6 @@ def test_web_delivery_keeps_the_original_claim_on_success_or_failure(monkeypatch
     monkeypatch.setenv("ASTOR_WORKER_ID", job.worker_id)
     monkeypatch.setenv("ASTOR_WORKER_JOB_TYPES", WEB_PUSH_JOB_TYPE)
     monkeypatch.setattr(worker, "_run_worker_maintenance", AsyncMock())
-    monkeypatch.setattr(worker, "claim_job", AsyncMock(return_value=job))
     monkeypatch.setattr(queue, "ensure_supabase_config", lambda: None)
     deliver = AsyncMock(return_value={"status": "settled"})
     if outcome in ("retry", "exhausted"):
@@ -87,17 +86,20 @@ def test_web_delivery_keeps_the_original_claim_on_success_or_failure(monkeypatch
     monkeypatch.setattr(queue, "sb_patch", patch)
 
     async def drive():
-        stop = None
-        def remember_signal(sig, callback):
-            nonlocal stop
-            stop = callback
-        monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", remember_signal)
+        stop = asyncio.Event()
+
+        async def claim(**kwargs):
+            stop.set()
+            return job
+
         async def fetch(*, job_types):
             assert WEB_PUSH_JOB_TYPE in job_types
-            stop()
             return job
+
         monkeypatch.setattr(worker, "fetch_next_queued_job", fetch)
-        await worker._worker_loop()
+        monkeypatch.setattr(worker, "claim_job", claim)
+        await worker._aggregate_loop(stop)
+
     asyncio.run(drive())
     deliver.assert_awaited_once_with(OWNER, job.payload)
     for params, _ in writes:

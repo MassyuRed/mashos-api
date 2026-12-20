@@ -140,7 +140,7 @@ from astor_job_types import (
 )
 from astor_job_queue import (
     AstorQueueTemporarilyUnavailable, JOBS_TABLE, MAP_JOB_TYPES, check_map_job_owner, renew_map_job_progress,
-    MAP_MODEL_PROVIDER_BUSY, NATIVE_UNCONFIRMED, native_dispatch_for,
+    MAP_MODEL_PROVIDER_BUSY, NATIVE_UNCONFIRMED, WEB_UNCONFIRMED, native_dispatch_for,
     map_history_checkpoint, prune_map_history_checkpoints,
     fetch_next_queued_job,
     claim_job,
@@ -4470,6 +4470,20 @@ async def _aggregate_loop(stop_event) -> None:
 
             elif claimed.job_type == WEB_PUSH_JOB_TYPE:
                 result = await deliver_web_push_job(claimed.user_id, claimed.payload or {})
+                if result.get("status") == "unconfirmed" or claimed.last_error == WEB_UNCONFIRMED:
+                    # A retry for a different device must not turn the whole
+                    # event into a success. Never replay an unconfirmed claim.
+                    try:
+                        if result.get("retry") and claimed.attempts < claimed.max_attempts:
+                            delay = min(120, 5 * (2 ** max(0, claimed.attempts - 1)))
+                            await requeue(job_key=claimed.job_key, worker_id=worker_id, claim=claimed,
+                                          error=WEB_UNCONFIRMED, delay_seconds=delay)
+                        else:
+                            await mark_failed(job_key=claimed.job_key, worker_id=worker_id,
+                                              error=WEB_UNCONFIRMED, claim=claimed)
+                    except Exception:
+                        logger.warning("Web notification settlement unconfirmed")
+                    continue
                 done = await mark_done_if_unchanged(
                     job_key=claimed.job_key,
                     worker_id=worker_id,
@@ -4587,6 +4601,8 @@ async def _aggregate_loop(stop_event) -> None:
                 last_error = exc.detail if model_limited else str(exc)
                 if dispatch is not None:
                     last_error = "native_notification_not_sent"
+                elif claimed.job_type == WEB_PUSH_JOB_TYPE and claimed.last_error == WEB_UNCONFIRMED:
+                    last_error = WEB_UNCONFIRMED
                 if attempts >= max_attempts and not model_limited:
                     try:
                         if claimed.job_type == "inspect_reflection_v1":
