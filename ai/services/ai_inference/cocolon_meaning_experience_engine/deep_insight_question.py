@@ -218,7 +218,8 @@ _NEXT_STATED_REASON = re.compile(
 # A following explanation may omit 理由は. Require a predicate so that
 # 「開店は十時からです」 does not become the reason for the choice.
 _DIRECT_REASON = re.compile(
-    r"\s*。\s*(?P<cause>[^。！？!?、，,\r\n]{2,100}[たいだる])(?:から|ため)(?:です|でした)[ \t　]*。?\s*\Z")
+    r"\s*。\s*(?P<cause>[^。！？!?、，,\r\n]{2,100}[たいだる])(?:から|ため)(?:です|でした)"
+    r"[ \t　]*(?:。|(?=[\r\n]|\Z))")
 _LATER_REASON_QUALIFICATION = re.compile(
     r"^(?:実は|実際(?:には|は)|本当(?:は|の理由は)|(?:と|って)(?:書|考|伝|知|教))"
     r"|(?:理由|説明)(?:は|が|を).{0,24}(?:違|改め|変え|直し)"
@@ -764,7 +765,10 @@ _REPLY_STAGE = (
     r"断(?:った|りました)|引き受け(?:た|ました)|返事を保留に?し(?:た|ました)|"
     rf"誘いに応じ(?:た|ました)|{_SPOKEN_REPLY}"
 )
-_REPLY_OUTCOME = rf"{_REPLY_STAGE}|(?:考え|気持ち|気)が変わ(?:った|りました)"
+_REPLY_DECISION = (
+    r"(?P<decision>断る|断らない|引き受ける|引き受けない|行く|行かない|参加する|参加しない|返事を保留する)"
+    r"(?:ことにし|と決め)(?:た|ました)")
+_REPLY_OUTCOME = rf"{_REPLY_STAGE}|{_REPLY_DECISION}|(?:考え|気持ち|気)が変わ(?:った|りました)"
 _REPLY_LINK = r"(?:けれども?|けど|が|ものの|後で?|あとで?)[、，, ]*"
 _LAST_MARK = r"(?:最後は|最終的には?|結局)"
 _REPLY_HISTORY = (
@@ -773,9 +777,9 @@ _REPLY_HISTORY = (
     r"(?:(?:[一-鿿々ァ-ヺー]{1,12}(?:から)?の){0,2}(?:依頼|誘い|頼み|当番|受付|仕事|休日出勤|手伝い)を)?"
     r"(?:(?:上司|友人|同僚|先輩|後輩)には?[、，, ]*)?"
     r"(?:(?:最初は|初めは|はじめは|一度は?|いったん|一旦)[、，, ]*)?"
-    rf"(?:{_REPLY_STAGE}|(?:断る|引き受ける|行く|行かない|参加する|参加しない)つもり(?:だった|でした)|"
+    rf"(?:(?:{_REPLY_STAGE}|(?:断る|引き受ける|行く|行かない|参加する|参加しない)つもり(?:だった|でした)|"
     r"(?:断ろう|引き受けよう|行こう|参加しよう)か?と(?:思った|思いました|考えた|考えました))"
-    rf"{_REPLY_LINK}"
+    rf"{_REPLY_LINK}|(?:断っ|引き受け|返事を保留に?し)てから[、，, ]*)"
     # A second change must include a literal intermediate reply. Do not
     # absorb a reason or a change of speaker into the connective.
     r"(?:(?:(?:いったん|一旦|一度は?|その後|あとで|後で|後から|あとから|考え直して|やっぱり|やはり)[、，, ]*)?"
@@ -801,7 +805,7 @@ _REPLY_AFTER_OTHER = re.compile(
 )
 _FINAL_REPLY = re.compile(rf"(?:{_REPLY_OUTCOME})\Z")
 _DENIED_REPLY = re.compile(
-    rf"(?:{_REPLY_STAGE})(?:わけ|訳|の)(?:では|じゃ)(?:な(?:い|かった)(?:です)?|ありません(?:でした)?)\Z")
+    rf"(?:{_REPLY_STAGE}|{_REPLY_DECISION})(?:わけ|訳|の)(?:では|じゃ)(?:な(?:い|かった)(?:です)?|ありません(?:でした)?)\Z")
 _REPORTED_REPLY = re.compile(
     rf"(?:{_REPLY_OUTCOME})(?:と(?:聞い|知っ|言われ|書かれ)(?:た|ました)|らしい|そうだ|そうです|かもしれ(?:ない|ません))\Z")
 
@@ -825,6 +829,10 @@ def _reply_after_other_question(turn):
 
 
 def _reply_turn_question(turn):
+    if turn["decision"]:
+        # The user decided what to do. Neither telling the other person
+        # about that decision nor carrying it out is part of the evidence.
+        return f"{turn['decision']}と決めたのは、どんな理由からですか？"
     reply = turn["final"].removeprefix("誘いを")
     if "が変わ" in reply:
         return f"{reply.partition('が')[0]}が変わったきっかけは何でしたか？"
@@ -1279,8 +1287,10 @@ def _recorded_choice_question(anchor):
 
 # Only a complete reply can bind a short separate explanation
 # ending in たから。 Distinguish this from a starting point such as 明日から。
+# Leave any following sentences for the retraction checks in _stated_reason.
 _REPLY_EXPLANATION = re.compile(
-    r"\s*。\s*(?:(?:その)?理由は[、，, ]*)?(?P<cause>[^。！？!?、，,\r\n]{2,100}た)から(?:だ|だった)?[ \t　]*。?\s*\Z")
+    r"\s*。\s*(?:(?:その)?理由は[、，, ]*)?(?P<cause>[^。！？!?、，,\r\n]{2,100}た)"
+    r"(?:から(?:だ|だった)?|ため(?:だ|だった))[ \t　]*(?:。|(?=[\r\n]|\Z))")
 _REPLY_GROUND = re.compile(
     r"(?:たから|たので|なくて|たくて|時間ができて|予定が空いて|予定が空いたし|仕事が入って|"
     r"都合が(?:合わず|つかず)|急用ができて|体調を崩して|体調不良で)[、，, ]*\Z")
@@ -1346,7 +1356,7 @@ def _stated_reason(anchor):
             # A different person's circumstances are not necessarily the
             # author's reason. Preserve the exception for a literal reply,
             # and the author's explicit interpretation of a conversation.
-            if (not other_actor or turn or (event and event["spoken_reply"])
+            if (not other_actor or (turn and other_actor.group().endswith("が")) or (event and event["spoken_reply"])
                     or (reply and (_personal_impression(cause) or _REPLY_PURPOSE.fullmatch(cause)))) and not re.search(
                     r"たぶん|多分|おそらく|恐らく|かもしれ", cause):
                 following = reason
@@ -2680,6 +2690,7 @@ async def generate_question(prepared, sources, *, material, generate):
            any(_REPLY_TURN.fullmatch(sentence.strip()) for sentence in _RECORD_SENTENCE.findall(row.text))
            for row in sources.values()):
         plan_guidance += ("\n初めの考えと実際の返事を分けてください。考えが変わっても、返事を変えたとは限りません。"
+                          "最後に何かを決めた場合、その決断を伝えたことや実行したことは前提にしません。"
                           "返事が何度か変わったときは、次の文も確認し、途中の返事を結論にしないでください。"
                           "最後の返事や気持ちの変化を尋ねるときは、初めの考えや返事から一続きに引用してください。"
                           "返事どおりに行動したかどうかは推測しません。")
@@ -2863,7 +2874,8 @@ async def generate_question(prepared, sources, *, material, generate):
           and _display_citation_matches(question, plan.anchor)):
         reading = {"cited_source": plan.source, "citation": plan.quote,
                    "body": question.partition(_CITATION_JOIN)[2], **reading}
-        source_guidance += ("\n決め手を尋ねる問いはREASONです。引用した選択を本人がしたか、"
+        source_guidance += ("\n決め手を尋ねる問いはREASONです。引用した選択を本人がしたか確認してください。"
+                            "返事のあとに決めたことと、それを伝えたり実行したりしたことを区別してください。"
                             "同じ場面の理由が本人の記録や回答で既に分かっていないかを確かめてください。"
                             "他人の選択、仮定や予定を実行済みとする問い、答えが既にある問いはrejectです。")
     elif (plan.is_record_reason and not plan.condition and _DECISION_END.search(plan.quote)

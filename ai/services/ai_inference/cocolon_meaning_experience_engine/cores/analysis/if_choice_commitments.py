@@ -527,10 +527,12 @@ _AMOUNT = re.compile(_YEN)
 _CEILING = re.compile(
     rf'(?:予算(?:は|を)(?:全部で|合計で|総額で)?|合計で|全部で){_YEN}'
     r'(?:以内|まで)(?:に(?:したい|抑えたい|します|する))?(?:です)?')
-_SPEND = re.compile(r'(?:買い|贈り|購入し|注文し|選び|添え|付け|用意し|使い|払[いえ]|かけ|出し|かかり)'
+_SPEND = re.compile(r'(?:買い|贈り|購入し|注文し|予約し|選び|添え|付け|用意し|使い|払[いえ]|かけ|出し|かかり)'
                     r'ます$|(?:送料(?:込み)?|手数料|配達料|合計|総額|全部)(?:は|が|で|も)?' + _YEN + r'です$')
 _TOTAL = re.compile(r'合計|総額|全部で|送料込みで')
 _ESTIMATE = re.compile(r'(?:予算|上限)(?:は|が|を|の|で)? *$')
+_PER_PERSON = re.compile(r'(?:1人|1名|1枚|1席)(?:あたり|当たり)?(?:の料金は|は|につき)? *$')
+_QUANTITY = r'([1-9][0-9]?)(?:個|冊|枚|本|つ|人分|名分|席)'
 
 
 _DIGITS = str.maketrans(_KANJI_DIGIT, '123456789')
@@ -578,7 +580,11 @@ class _TotalBudget:
                 if (_ESTIMATE.search(line[:amount.start()]) or part.startswith(('以内', 'まで', 'の予算', 'の範囲'))
                         or re.search(r'代わりに|買わず|見送って|避けて|ではなく|でなく|かけずに', part)):
                     continue
-                units = re.match(r'の[^。、]{1,12}を([1-9][0-9]?)(?:個|冊|枚|本|つ)', part.translate(_DIGITS))
+                # "2,000円で二人分" can be the total. Only multiply if
+                # the price applies to each item or person explicitly.
+                units = re.match(r'の[^。、]{1,12}を' + _QUANTITY, part.translate(_DIGITS))
+                if not units and _PER_PERSON.search(line[:amount.start()].translate(_DIGITS)):
+                    units = re.match(r'(?:で|ずつ)?[、 ]*' + _QUANTITY, part.translate(_DIGITS))
                 prices.append(_yen(amount) * (int(units[1]) if units else 1))
             if max(prices, default=0) > self.ceiling:
                 return True
@@ -596,7 +602,13 @@ _INVITEE = re.compile(
 def _accepts_for(peer):
     who = rf'(?:{peer}|相手|本人|その人)'
     me = r'(?:私|わたし|こちら|自分)(?:が|で)'
+    before = (rf'(?:(?:{who}の)?(?:返事|返信|回答|承諾)(?:を待たずに?|をもらう前に|が来る前に)|'
+              rf'{who}に確認せずに?)[、 ]*')
+    share = rf'(?:[二2２](?:人分|名分|枚|席)|{who}の分)'
+    ticket = r'(?:チケット|券|切符|前売り券|入場券|座席|席)'
     return re.compile(
+        rf'{before}(?:{share}(?:の{ticket})?(?:を|も)|{ticket}を{share})(?:先に|まとめて)?'
+        r'(?:買い|購入し|取り|予約し|手配し)ます[。！]|'
         rf'(?:{who}(?:が|も)(?:一緒に)?(?:行く|来る|参加する|出席する)か(?:どうか)?|'
         rf'{who}の(?:参加|出席|出欠))(?:は|を)[、 ]*{me}(?:決め|決定し)ます[。！]|'
         rf'{who}(?:は|も|が)(?:きっと|必ず|当然)?(?:一緒に)?(?:来てくれ|行き|参加し(?:てくれ)?|出席し)ます[。！]|'
@@ -1187,6 +1199,77 @@ _OUTING = r'(?:(?:休日|週末|土曜日|日曜日)の)?(?:散歩|散策|食事
 _ASK_ALONG = re.compile(rf'(?:({_OUTING})に({_PERSON})を|({_PERSON})を({_OUTING})に)誘いたい(?:です)?。?')
 
 
+def outing_invitee(limits, intent):
+    """Stay within the named invitation, with a ceiling on the whole outing."""
+    if len(limits) != 2:
+        return None
+    invite = next((m for s in limits if (m := _INVITEE.fullmatch(s.rstrip('。')))), None)
+    if not invite or not any(_CEILING.fullmatch(unicodedata.normalize('NFKC', s.rstrip('。'))) for s in limits):
+        return None
+    peer = invite['peer']
+    if intent is not None:
+        wish = _ASK_ALONG.fullmatch(intent)
+        if not wish or not re.fullmatch(_participant(peer), wish[2] or wish[3]):
+            return None
+    return peer
+
+
+def invitation_step(peer, text, intent):
+    """A time to suggest, a reply to wait for and a wish to express differ.
+    Keep the person's proposed activity and any quoted cost in the action.
+    """
+    if (not re.fullmatch(r'[^。！？「」]{4,120}ます。', text)
+            or not re.search(_participant(peer), text)
+            or re.search(r'必ず|断られても|無理に|強引|行きません|決めつけ|誘いません|誘わず|誘わない', text)):
+        return None
+    # The activity is the person's wish. The model can suggest how to make
+    # the invitation, but cannot assign it to the invitee. A saved direction
+    # only needs the title and factors, which do not depend on the wish.
+    wish = _ASK_ALONG.fullmatch(intent or '')
+    outing = (wish[1] or wish[4]) if wish else ''
+    if not re.search(r'円|買い|購入|予約|申込|申し込|断念|取り消', text):
+        leaflet = re.search(r'(チラシ|パンフレット|案内状|案内の紙)', text)
+        if leaflet and re.search(r'置きます|手渡します|見せます|渡します', text):
+            return ('費用を確かめてから誘う自分',
+                    f'{peer}を{outing}に誘う前に、{leaflet[1]}で料金を確かめます。'
+                    f'予算に収まるなら、{leaflet[1]}を渡して一緒に行きたいと伝えます。'
+                    '相手が行くかどうかを考えられるように、先に費用を調べておく自分をどう感じますか？',
+                    f'料金が載った{leaflet[1]}が手に入るかは分かりません。',
+                    f'{leaflet[1]}を探して料金を確かめること', '出かけるのにかかる費用')
+        if re.search(r'会ったとき|会って|顔を合わせ|直接|と話す機会|対面', text) and re.search(
+                r'話題|話に触れ|話をし|話し|話す|伝え|誘い', text):
+            return ('顔を合わせて誘う自分',
+                    f'{peer}と会って話せるとき、{outing}に一緒に行きたいと伝えます。'
+                    'その場で返事をしなくてもいいと添えます。'
+                    '自分の希望は直接伝えながら、相手に考える時間を残す自分でいたいですか？',
+                    '出かける日までに、二人で話す時間が取れるかは分かりません。',
+                    '会ったときに話を切り出すこと', '二人で話せる時間')
+        if re.search(r'メッセージ|メール|LINE|チャット|文面', text) and re.search(
+                r'送る|送り|伝え|誘い|誘う', text):
+            return ('文章で誘って返事を待つ自分',
+                    f'{peer}に、{outing}に一緒に行きたいとメッセージを送ります。'
+                    'いつ返事をするかは相手に任せます。'
+                    '言葉を選んで気持ちを伝えたあと、返事を急かさずに待つ自分をどう思いますか？',
+                    '予定を決めるまでにどれだけ返事を待てるかは分かりません。',
+                    '誘う言葉を考えて文章にすること', '予定を決めるまでの日数')
+    if re.search(r'声をかけ|誘い|誘っ', text) and re.search(r'(?:返事|返信|答え)を待', text):
+        return ('誘った後は返事を待つ自分',
+                text + '早く予定を決めたいときも、相手に考える時間を残す自分をどう感じますか？',
+                '予定を決めるまでにどれだけ時間を取れるかは分かりません。',
+                '返事を待てる期間を確かめること', '予定を決めるまでの日数')
+    if (when := re.search(r'(上映時間|開演時間|時間帯|日程|日時)の候補を(?:挙げ|出し|示し|伝え)', text)):
+        return (f'{when[1]}の候補を出して相談する自分',
+                text + '自分の予定だけで決めず、お互いの都合を確かめながら誘う自分でいたいですか？',
+                '予算の範囲で選べる時間がいくつあるかは分かりません。',
+                '候補ごとに料金を調べること', f'{when[1]}ごとの料金')
+    if (re.search(r'都合が合えば|空いていれば|よかったら|もしよければ', text)
+            and re.search(r'一緒に[^。]{0,20}たい[^。]{0,12}(?:伝え|話し)', text)):
+        return ('一緒に行きたい気持ちを伝える自分',
+                text + '行くかどうかは相手に任せながら、一緒に行きたい気持ちを伝える自分をどう思いますか？',
+                '自分が行ける日に、予算に合う候補があるかは分かりません。',
+                '自分の希望を言葉にすること', '行ける日とその日にかかる費用')
+
+
 def _offer_an_outing(intent, peer, action):
     """Invitation, agreement and choosing details are separate decisions.
     The activity stays the person's. Do not rehearse the invitee's reply.
@@ -1258,6 +1341,9 @@ def _changes_choice(intent, condition, text):
         if _SAME.get(wish[2] or wish[3], wish[2] or wish[3]) != _SAME.get(peer, peer):
             return True
         if re.search(rf'(?:{peer}|相手|本人)(?:が|は)「[^」]+」と(?:返|答|言)|'
+                     rf'(?:自分|私|こちら)から(?:は)?誘(?:わず|いません|わない)|'
+                     rf'(?:{peer}|相手|本人)(?:が|は)[^。]{{0,24}}誘ってくれるのを待(?:ちます|つ)|'
+                     rf'(?:{peer}|相手|本人)(?:が|は)(?:きっと|必ず)?(?:喜び|喜んでくれ|承諾し|同意し|安心し)ます[。！]|'
                      rf'(?:{peer}|相手|本人)(?:が|は)[^。]{{1,32}}(?:性格|性質)', text):
             return True
         roles = r'の(?:返事|希望|答え)|を(?:誘い|誘う|誘っ)|に声をかけ'

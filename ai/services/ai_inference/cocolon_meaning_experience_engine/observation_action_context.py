@@ -462,8 +462,10 @@ def _news_and_exam(memo, action, levels):
 
 # A concern about making a mistake is not a correction to a previous
 # record. Only an entire explicitly prospective clause can have this sense.
+_MISTAKE = r'(?:(?:途中|本番|人前|演奏中)で|(?:途中|演奏中)に)?間違えないか'
+_SPEECH_TOPIC = re.compile(r'(?:人前で|質問に)?うまく(?:話せる|答えられる|伝えられる)か')
 _PREPARATION_CONCERN = re.compile(
-    r'(?P<topic>(?:(?:途中|本番|人前|演奏中)で|(?:途中|演奏中)に)?間違えないか|'
+    rf'(?P<topic>{_MISTAKE}|'
     r'(?:(?:飛行機|電車|新幹線|バス|列車|船)に)?乗り遅れないか|'
     r'(?:(?:時間|場所|行き先|乗り場|道|順番|手順|ルール)を)間違えないか)'
     r'(?P<degree>少し|ちょっと|とても|すごく|かなり)?(?P<feeling>心配|不安)(?:です|だ)?')
@@ -482,25 +484,124 @@ _RULES_PREPARATION = re.compile(
 _SPEECH_PREPARATION = re.compile(
     r'(?:資料|原稿|台本|スライド|話す内容)を(?:(?:声に出して)?(?:読んだ|読み直した|読み返した)|'
     r'確認した|見直した|書き直した|まとめた)')
+_SPEECH_EVENTS = ('説明会', '発表', '報告会', '講演', 'プレゼン', 'スピーチ')
+_MUSIC_EVENTS = ('演奏会', '発表会', '本番')
+_SPORT_EVENTS = ('試合', '大会')
 
 
 def _preparation_group(event, action):
-    if event in ('演奏会', '発表会', '本番') and _MUSIC_PREPARATION.fullmatch(action):
+    if event in _MUSIC_EVENTS and _MUSIC_PREPARATION.fullmatch(action):
         return 'music'
     if event.endswith('旅行') and _TRIP_PREPARATION.fullmatch(action):
         return 'travel'
     # Compare distinct materials only within a single occasion. A document
     # for another meeting or a rule from another contest is not a match.
     material = action.removeprefix(event + 'の')
-    if event in ('試合', '大会'):
+    if event in _SPORT_EVENTS:
         # Only a matching event prefix qualifies 流れ or 手順 as preparation.
         if material == action and material.startswith(('流れを', '手順を')):
             return None
         if _RULES_PREPARATION.fullmatch(material):
             return 'rules'
-    if event in ('説明会', '発表', '報告会', '講演', 'プレゼン', 'スピーチ') and _SPEECH_PREPARATION.fullmatch(material):
+    if event in _SPEECH_EVENTS and _SPEECH_PREPARATION.fullmatch(material):
         return 'speech'
     return None
+
+
+# The action field may report a change to a practice session. Its dates
+# never identify the occasion to which the two feelings belong.
+_REHEARSAL_DATE = rf'(?:{_DAY_TEXT})(?:の?(?:{_SLOT_TEXT}))?'
+_DATE_SLOT = re.compile(_BEFORE_MOVE)
+_REHEARSAL = re.compile(
+    rf'(?P<notice>(?:(?P<when>{_REHEARSAL_DATE})の)?(?:(?P<partner>{_SENDER})との)?'
+    r'(?P<object>(?:(?:原稿|台本)の)?読み合わせ|発表練習|チーム練習|合同練習|'
+    r'合奏練習|音合わせ|リハーサル|練習)[はが][、，]?'
+    rf'(?:(?:(?P<old>{_REHEARSAL_DATE})から)?(?P<new>{_REHEARSAL_DATE})(?:に|へ))?'
+    r'(?P<change>(?:変更|延期|前倒し|中止)(?:にな(?:った|りました)|され(?:た|ました))|'
+    r'(?:変わ|早ま)(?:った|りました)|延び(?:た|ました)))'
+    r'(?:。\s*(?P<hope>(?:(?:家|自宅|学校|部屋)で)?'
+    r'(?P<goal>[^「」『』はがも。！？、，\s]{1,30}を(?:練習|確認)したい)(?:です)?))?')
+
+
+def _rehearsal_group(event, topic, change):
+    """Require a consistent schedule, a matching kind of event, and an explicit wish if present."""
+    if change['when'] and change['old']:
+        return None
+    before, after = change['old'] or change['when'], change['new']
+    verb = change['change']
+    if (after and verb.startswith('中止')) or (not after and verb.startswith(('変わ', '変更'))):
+        return None
+    dates = []
+    for when in (before, after):
+        if when:
+            # Use the same day and clock interpretation as the main event.
+            value = _DATE_SLOT.fullmatch(when)
+            if not value:
+                return None
+            slot = _event_slot(value['slot'])
+            if slot is None:
+                return None
+            dates.append((_DAY_OFFSET[value['day']], slot))
+    if len(dates) == 2:
+        (first, start), (second, end) = dates
+        if first == second and not (isinstance(start, tuple) and isinstance(end, tuple)):
+            return None
+        if (dates[0] == dates[1] or (dates[0] < dates[1] and verb.startswith(('前倒し', '早ま')))
+                or (dates[0] > dates[1] and verb.startswith(('延期', '延び')))):
+            return None
+    label = change['object']
+    if (event in _SPEECH_EVENTS and label in ('読み合わせ', '原稿の読み合わせ', '台本の読み合わせ',
+                                              '発表練習', '練習', 'リハーサル')
+            and _SPEECH_TOPIC.fullmatch(topic)):
+        group = 'speech'
+    elif (event in _MUSIC_EVENTS and label in ('合奏練習', '音合わせ', '合同練習', '練習', 'リハーサル')
+          and re.fullmatch(_MISTAKE, topic)):
+        group = 'music'
+    elif (event in _SPORT_EVENTS and label in ('チーム練習', '合同練習', '練習')
+          and topic in ('ルールを間違えないか', '手順を間違えないか', '順番を間違えないか')):
+        group = 'rules'
+    else:
+        return None
+    # Reuse only the object/verb compatibility check. Keep the original
+    # desired action, including its modality, for the reply.
+    if change['goal'] and _preparation_group(event, change['goal'].removesuffix('い')) != group:
+        return None
+    return group
+
+
+def _rehearsal_change(action):
+    message = _CONTACT.fullmatch(action)
+    return _REHEARSAL.fullmatch(message['words'] if message else action)
+
+
+def _rehearsal_message(message):
+    sender = message['sender']
+    who = sender if sender in ('先輩', '後輩', '上司') else _RELATIVE_ADDRESS[sender]
+    return f'{who}から「{message["words"]}」という{message["kind"]}が届いた'
+
+
+def _rehearsal_report(change, action):
+    message = _CONTACT.fullmatch(action)
+    if message:
+        return _rehearsal_message(message) + 'のですね。'
+    notice = change['notice']
+    partner = change['partner']
+    if partner and partner not in ('先輩', '後輩', '上司'):
+        notice = notice.replace(partner + 'との', _RELATIVE_ADDRESS[partner] + 'との', 1)
+    for polite, plain in (('りました', 'った'), ('されました', 'された'), ('延びました', '延びた')):
+        if notice.endswith(polite):
+            notice = notice.removesuffix(polite) + plain
+            break
+    return notice + 'と伺いました。'
+
+
+def separate_rehearsal_notice(occasion, topic, action):
+    """With two explicit speakers, keep the notice separate and do not assign an unstated wish."""
+    scene = _EVENT_PREFIX.fullmatch(occasion)
+    change = _rehearsal_change(action)
+    if (scene and scene['day'] and _event_slot(scene['slot']) is not None and change and not change['hope']
+            and _rehearsal_group(scene['event'], topic, change)):
+        return _rehearsal_report(change, action)
 
 
 # Use the corresponding activity only to check the event and material.
@@ -578,9 +679,15 @@ def _mixed_practice(record, *, moved=None):
         # Actions are optional. Only an explicit concern attached to the
         # named activity can stand alone, without guessing any preparation.
         if (scene['event'] in ('発表', 'プレゼン', 'スピーチ', '報告会', '面接', '説明会', '講演')
-                and re.fullmatch(r'(?:人前で|質問に)?うまく(?:話せる|答えられる|伝えられる)か', concern['topic'])):
+                and _SPEECH_TOPIC.fullmatch(concern['topic'])):
             return occasion, concern['topic'], concern['feeling'], None, levels, None
         return None
+    rehearsal = _rehearsal_change(action)
+    if rehearsal:
+        group = _rehearsal_group(scene['event'], concern['topic'], rehearsal)
+        if not group or moved or not scene['day']:
+            return None
+        return occasion, concern['topic'], concern['feeling'], rehearsal, levels, group
     action = _preparation_status(action)
     missed = _MISSED_PREPARATION.fullmatch(action)
     material = action
@@ -622,7 +729,7 @@ def _earlier_preparation(record):
         return (moved.updated_occasion, *previous[1:])
 
 
-def _different_time_only(current, occasion, records, *, explicit_move=False):
+def _different_time_only(current, occasion, records, *, compare_dates=False):
     """Keep the current entry alone if every retrieved event has another time."""
     dated = _EVENT_DAY.fullmatch(occasion)
     if not dated:
@@ -634,7 +741,7 @@ def _different_time_only(current, occasion, records, *, explicit_move=False):
         past, before, after = context
         previous = _earlier_preparation(past)
         earlier = _EVENT_DAY.fullmatch(previous[0]) if previous else None
-        if (not earlier or not (explicit_move or dated['slot'] or earlier['slot'])
+        if (not earlier or not (compare_dates or dated['slot'] or earlier['slot'])
                 or dated['event'] != earlier['event']
                 or _same_occasion(occasion, previous[0], after, before)):
             return False
@@ -657,6 +764,8 @@ def _preparation_progress(current, moved):
     if not prior or not prior[5]:
         return None
     deed = prior[3]
+    if deed.re is _REHEARSAL:
+        return None
     if first.startswith('昨日は') and second.startswith('今日は') and deed.re is _MISSED_PREPARATION:
         # An omitted object is recoverable only for the exact same operation.
         if not deed['attempt'] or deed['aloud']:
@@ -694,12 +803,18 @@ def _receive_mixed_practice(current, records, text, visible, moved):
     if levels['不安'] != 'weak' and levels['喜び'] == 'weak':
         opening = f'{event_name}が{joy}で、{topic}、{worry}な気持ちもあるのですね。'
     missed = deed is not None and deed.re is _MISSED_PREPARATION
+    rehearsal = deed is not None and deed.re is _REHEARSAL
+    if rehearsal:
+        progress = _rehearsal_report(deed, _preparation_fields(current)[1])
+        if levels['不安'] == 'weak' and levels['喜び'] == 'strong':
+            opening = f'{event_name}が{joy}で、{topic}、{worry}なお気持ちもあるのですね。'
     today = '今日は' if (current.get('memo_action') or '').strip().startswith('今日は') else ''
     actions = progress
     if deed and not progress:
         actions = f'{today}{deed[0].removesuffix("です")}と伺いました。'
     contrast = ''
-    distinct_time = bool(records) and _different_time_only(current, occasion, records, explicit_move=bool(moved))
+    distinct_time = bool(records) and _different_time_only(
+        current, occasion, records, compare_dates=bool(moved or rehearsal))
     if distinct_time:
         records = ()
     if records and group and (prior := _plain_prior(current, records)):
@@ -716,7 +831,7 @@ def _receive_mixed_practice(current, records, text, visible, moved):
         if (not last or not _same_occasion(occasion, last[0], after, before)
                 or last[1:3] != (topic, mood)):
             return None
-        separate = (bool(moved or progress) or missed or last[3].re is _MISSED_PREPARATION
+        separate = (bool(moved or progress) or missed or last[3].re in (_MISSED_PREPARATION, _REHEARSAL)
                     or bool(today) or earlier['memo_action'].strip().startswith('今日は'))
         if separate:
             if (not _EVENT_DAY.fullmatch(occasion) or '昨日' in last[3][0]
@@ -746,7 +861,9 @@ def _receive_mixed_practice(current, records, text, visible, moved):
         # the two latest hits are about the same event.
         reference, prior_time, same_time = '前の記録', '前のとき', '前'
         if separate:
-            reference = prior_time = same_time = f'以前「{previous}」と書かれたとき'
+            message = _CONTACT.fullmatch(previous) if last[3].re is _REHEARSAL else None
+            prior_words = '、' + _rehearsal_message(message) if message else f'「{previous}」'
+            reference = prior_time = same_time = f'以前{prior_words}と書かれたとき'
         elif len(records) > 1:
             previous = last[3][0]
             reference = prior_time = same_time = f'{previous}とき'
@@ -761,7 +878,9 @@ def _receive_mixed_practice(current, records, text, visible, moved):
             contrast = f'{same}は{same_time}と同じくらいで、{other}は前よりも{direction}なっていますね。'
         else:
             contrast = f'{reference}と比べると、楽しみな気持ちは{positive}、{mood}は{negative}なっていますね。'
-    if group == 'travel' and topic.endswith('乗り遅れないか'):
+    if rehearsal and deed['hope']:
+        wish = f'「{deed["hope"]}」というお気持ちも伝わりました。その時間が取れるよう、Emlisも願っています。'
+    elif group == 'travel' and topic.endswith('乗り遅れないか'):
         wish = '安心して旅に出られるよう、Emlisも願っています。'
     elif group == 'rules' and topic.endswith('間違えないか'):
         event = '試合' if '試合' in occasion else '大会'

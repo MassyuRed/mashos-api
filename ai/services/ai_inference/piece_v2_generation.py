@@ -2687,7 +2687,13 @@ def _mixed_diary_sequence(lines, *, beside_schedule=False):
                 return False
             reflection = True
             continue
+        # Moving a plan (or wondering about moving it) is a complete
+        # thought, never proof the writer carried out that activity.
+        if _DIARY_RESCHEDULE.fullmatch(clause):
+            personal = True
+            continue
         if (_DIARY_OWN_STATE.fullmatch(clause) or _DIARY_TIME_STATE.fullmatch(clause)
+                or (beside_schedule and _SHORT_MEMO_SENSATION.fullmatch(clause))
                 or _DIARY_RETAINED_STATE.fullmatch(clause)
                 or _DIARY_UPCOMING_STATE.fullmatch(clause) or _recurring_diary_thought(clause)
                 or _diary_after_recollection(clause)
@@ -2730,30 +2736,56 @@ _DIARY_SCHEDULE_ITEM = re.compile(
     r'散歩|掃除|洗濯|料理|読書|運動|買い物|買い出し|片[付づ]け|昼寝|休憩)')
 
 
+_DIARY_CHORE = r'(?:掃除|洗濯|散歩|仕事|料理|運動|読書|勉強|練習|買い物|昼寝|休憩)'
+_DIARY_DAYPART = r'(?:早朝|朝|午前中?|昼|午後|夕方|夜|深夜)'
+_DIARY_DATE = r'(?:今日|明日|明後日|今週|来週|今月|来月|(?:今|来)?週末|(?:今週の|来週の)?[月火水木金土日]曜(?:日)?)'
+_DIARY_SLOT = rf'(?:{_DIARY_DATE}(?:の{_DIARY_DAYPART})?|今夜|{_DIARY_DAYPART})'
+# Both the activity and its new slot must be explicit. Never join its
+# predicate to a preceding event, even when the past register matches.
+_DIARY_RESCHEDULE = re.compile(
+    rf'(?:{_DIARY_SLOT}の)?(?:{_DIARY_CHORE}|{_DIARY_ACTIVITY_TOPIC}|映画|外出|買い出し|食事|片[付づ]け|ランニング|ジョギング)'
+    rf'(?:の予定)?(?:[はを]、?(?:やっぱり|やはり|結局)?{_DIARY_SLOT}に'
+    r'(?:(?:変更|延期)?し(?:た|ました|なかった|ませんでした|よう(?:かな)?)|'
+    r'(?:変更|延期)?することにし(?:た|ました)|'
+    r'(?:回|移|延ば|ずら)(?:し(?:た|ました|ておいた|ておきました|ませんでした)|さなかった)|'
+    r'変え(?:た|ました|なかった|ませんでした))|'
+    rf'[がは]、?{_DIARY_SLOT}に(?:変更|延期)(?:にな(?:った|りました|らなかった|りませんでした)|され(?:た|ました)))')
+
 # A different person may only enter a list with a complete, explicitly
 # attributed action. Keep the subject and particle exactly where written.
-_DIARY_ACTOR = rf'(?:{_DIARY_SELF}|母|父|姉|妹|兄|弟|祖母|祖父|両親|友達|友だち|{_ROLE})'
-_DIARY_CHORE = r'(?:掃除|洗濯|散歩|仕事|料理|運動|読書|勉強|練習|買い物|昼寝|休憩)'
+_DIARY_ACTOR = rf'(?:{_DIARY_SELF}|母|父|姉|妹|兄|弟|祖母|祖父|両親|夫|妻|息子|娘|子ども|子供|友達|友だち|{_ROLE})'
+_DIARY_DESTINATION = r'(?:公園|学校|会社|駅|本屋|書店|図書館|美術館|博物館|映画館|スーパー|商店街|カフェ|喫茶店|海|山)'
+_DIARY_ACTION_PLACE = rf'(?:{_DIARY_DESTINATION}|庭|ベランダ|屋上|家|自宅|部屋|台所|キッチン|教室|練習室|スタジオ|畑|川沿い|海辺)'
 _DIARY_PAST_ACTION = re.compile(
     rf'(?:(?P<actor>{_DIARY_ACTOR})[はが]、?)?'
-    r'(?:(?P<time>早朝|朝|午前中?|昼|午後|夕方|夜|深夜)(?:は|に|から)、?'
+    rf'(?:(?P<time>{_DIARY_DAYPART})(?:は|に|から)、?'
     rf'(?:(?P<after>{_DIARY_ACTOR})[はが]、?)?)?'
-    r'(?:ゆっくり|少し|一人で|ひとりで|しばらく)?'
+    rf'(?:(?P<place>{_DIARY_ACTION_PLACE})で、?)?(?:ゆっくり|少し|一人で|ひとりで|しばらく)?'
     rf'(?:(?:{_DIARY_CHORE}(?:を|は|だけ)?し|'
-    r'(?:部屋|家|机|台所|洗濯物|荷物)を(?:片[付づ]け|掃除し|整理し)|'
+    r'(?:部屋|家|机|台所|玄関|庭|洗濯物|荷物)を(?:片[付づ]け|掃除し|整理し)|'
+    rf'{_DIARY_DESTINATION}[にへ](?:行|出かけ)|'
+    r'(?:花|野菜|苗|植物|ハーブ)を(?:育て|植え)|(?:花|野菜|苗|植物)に水を(?:や|あげ)|'
+    r'(?:食器|お?皿|洗濯物|野菜|靴)を洗|(?:洗濯物|布団|タオル)を(?:干|畳|たた)|'
+    r'(?:パン|食パン|トースト|お菓子|クッキー|ケーキ|魚|肉|野菜)を焼|'
+    r'(?:(?:朝|昼|晩|夕)?(?:ご飯|ごはん)|(?:朝|昼|夕|晩)[飯食]|お?弁当|お菓子|スープ|カレー|パン|サンドイッチ|おにぎり|曲)を作|'
+    r'(?:ギター|ピアノ|バイオリン|ベース)を弾|(?:歌|曲)を歌|(?:写真|動画)を撮|'
+    r'(?:映画|動画|ドラマ|テレビ)を[見観]|(?:本|小説|絵本|漫画)を(?:借り|返)|'
     r'(?:(?:公園|外|近所|川沿い|海辺|街|道)を|(?:駅|学校|家|会社)まで)(?:歩|走|散歩し)|'
-    r'(?:本|小説|絵本|漫画)を読|(?:日記|手紙)を書|絵を描|'
-    r'(?:本|小説|絵本|漫画|パン|お弁当|お菓子|食材|野菜|牛乳|飲み物|コーヒー)を買|'
+    r'(?:本|小説|絵本|漫画)を読|(?:日記|手紙|小説|詩)を書|(?:絵|漫画|イラスト)を描|'
+    r'(?:本|小説|絵本|漫画|花|苗|パン|お弁当|お菓子|食材|野菜|牛乳|飲み物|コーヒー)を買|'
     r'(?:コーヒー|お茶|水|牛乳)を飲|(?:朝|昼|晩)?(?:ご飯|ごはん)を食べ)'
-    r'(?P<ending>た|いた|った|んだ|[きみりい]?ました|(?:られ|[かけられわえまめ])?なかった|(?:られ|[きけみめりれいえ])?ませんでした)'
+    # Accept only the exact ending listed for this stem below.
+    r'(?P<ending>[ぁ-ん]{1,8})'
     rf'|{_DIARY_CHORE}[をは](?P<deferred>見送った|見送りました|控えた|控えました|やめた|やめました)'
     rf'|{_DIARY_CHORE}[がは]?(?P<unable>できなかった|できませんでした))')
 # Plain past, connective/polite stem, negative past and potential negative.
 _DIARY_ACTION_ENDINGS = {
-    'し': ('た', '', '', None), 'け': ('た', '', '', 'られ'), 'べ': ('た', '', '', 'られ'),
-    '歩': ('いた', 'き', 'か', 'け'), '書': ('いた', 'き', 'か', 'け'),
-    '描': ('いた', 'き', 'か', 'け'), '走': ('った', 'り', 'ら', 'れ'),
-    '買': ('った', 'い', 'わ', 'え'), '読': ('んだ', 'み', 'ま', 'め'), '飲': ('んだ', 'み', 'ま', 'め'),
+    stem: endings for stems, endings in (
+        ('し', ('た', '', '', None)), ('けべ見観りてえげ', ('た', '', '', 'られ')),
+        ('歩書描焼弾', ('いた', 'き', 'か', 'け')), ('行', ('った', 'き', 'か', 'け')),
+        ('走作撮や', ('った', 'り', 'ら', 'れ')), ('買洗歌', ('った', 'い', 'わ', 'え')),
+        ('読飲畳た', ('んだ', 'み', 'ま', 'め')), ('干返', ('した', 'し', 'さ', 'せ')),
+    ) for stem in stems
 }
 
 
@@ -2764,6 +2796,7 @@ class _DiaryAction:
     connective: str | None
     actor: str | None
     performed: bool
+    place: str | None
 
 
 def _diary_list_action(unit):
@@ -2774,19 +2807,21 @@ def _diary_list_action(unit):
     time = _DIARY_TIMES[match['time']][1] if match['time'] else None
     polite = unit.endswith(('ました', 'ませんでした'))
     if match['unable']:
-        return _DiaryAction(time, polite, None, actor, False)
+        return _DiaryAction(time, polite, None, actor, False, match['place'])
     if match['deferred']:
         root = unit[:match.start('deferred')]
         verb = '見送り' if match['deferred'].startswith('見送') else match['deferred'][:2]
-        return _DiaryAction(time, polite, root + verb, actor, False)
+        return _DiaryAction(time, polite, root + verb, actor, False, match['place'])
     stem = unit[:match.start('ending')]
     plain, suffix, negative, potential = _DIARY_ACTION_ENDINGS[stem[-1]]
     if match['ending'] in (plain, suffix + 'ました'):
-        return _DiaryAction(time, polite, stem + suffix, actor, True)
+        # The one-mora 見 / 観 needs て to read naturally before a pause.
+        connective = stem + ('て' if stem.endswith(('見', '観')) else suffix)
+        return _DiaryAction(time, polite, connective, actor, True, match['place'])
     if (match['ending'] in (negative + 'なかった', suffix + 'ませんでした')
             or potential and match['ending'] in (potential + 'なかった', potential + 'ませんでした')):
         # Never turn a negative or inability into an affirmative connective.
-        return _DiaryAction(time, polite, None, actor, False)
+        return _DiaryAction(time, polite, None, actor, False, match['place'])
     return None
 
 
@@ -2794,7 +2829,7 @@ def _completed_diary_action(unit):
     # Only the writer's original completed actions can be used as context
     # for a wish in one field and its outcome in the other.
     action = _diary_list_action(unit)
-    if action and not action.actor and action.performed:
+    if action and not action.actor and not action.place and action.performed:
         return action.time, action.polite, action.connective
     return None
 
@@ -2868,6 +2903,15 @@ def _parallel_diary_blocks(lines, breaks, *, include_actions=False):
             unit = written.removesuffix('。')
             label = _DIARY_SCHEDULE_ITEM.fullmatch(unit)
             action = next(actions) if include_actions else None
+            # Only an explicit trip can anchor "on the way back". Keep
+            # that phrase intact, and end the group at the return event.
+            if not action and previous_action and (back := re.match(r'帰り(?:道)?に、?', unit)):
+                trip = previous_action[0]
+                stop = _diary_list_action(unit[back.end():])
+                if (trip.performed and trip.connective and trip.connective.endswith(('行き', '出かけ'))
+                        and not trip.actor and not trip.place and trip.time is None
+                        and stop and not stop.actor and not stop.place and stop.time is None):
+                    action = _DiaryAction(None, stop.polite, None, None, stop.performed, None)
             if label or action:
                 if surrounding and not _mixed_diary_sequence(surrounding, beside_schedule=True):
                     return None
@@ -2887,6 +2931,7 @@ def _parallel_diary_blocks(lines, breaks, *, include_actions=False):
                 connect = (consecutive < 3 and prior.connective is not None and prior.polite == action.polite
                            and (prior.time is None) == (action.time is None) and prior_unit != unit
                            and (prior.actor is None) == (action.actor is None)
+                           and (prior.place is None) == (action.place is None)
                            and (consecutive == 1 or not prior.actor or prior.actor != action.actor))
             if connect:
                 visible[-1] = visible[-1].removesuffix('。')[:-len(prior_unit)] + prior.connective + '、' + written

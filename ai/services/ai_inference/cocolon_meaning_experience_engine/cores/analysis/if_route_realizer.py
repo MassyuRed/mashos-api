@@ -16,7 +16,8 @@ import re
 
 from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (changes_someones_choice, choice_condition, decides_for_someone, express_limits,
-                                    listening_peer, listening_step, meeting_notice_peer, shared_windows,
+                                    invitation_step, listening_peer, listening_step, meeting_notice_peer,
+                                    outing_invitee, shared_windows,
                                     supports_action_reflection, ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
 from .if_study_help import study_help
@@ -786,10 +787,11 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for listening in (False, True):
+    for reading in (False, True, _INVITATION_AND_COST):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
-                receipt['request_ref'], receipt['raw_sha256'], listening):
-            packet = _multiple_limits_view(packet, listening)
+                receipt['request_ref'], receipt['raw_sha256'], reading):
+            intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
+            packet = _multiple_limits_view(packet, reading, intent=intention)
             _require(packet is not None)
     if primary['candidate_set_id'] == 'scenario-set:' + _weighing_choice_suffix(
             receipt['request_ref'], receipt['raw_sha256']):
@@ -2398,10 +2400,13 @@ def _setting_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'keep-persons-choice-setting-v1'])[7:]
 
 
-def _multiple_limits_suffix(request_ref, raw_sha256, listening):
+_INVITATION_AND_COST = 'invitation-and-cost-v1'
+
+
+def _multiple_limits_suffix(request_ref, raw_sha256, reading):
     # A saved direction does not carry the original wish. Bind the selected
     # reading so that constraints alone never trigger a different one on reload.
-    return commitment([request_ref, raw_sha256, 'simultaneous-conditions-v1', listening])[7:]
+    return commitment([request_ref, raw_sha256, 'simultaneous-conditions-v1', reading])[7:]
 
 
 def _weighing_choice_suffix(request_ref, raw_sha256):
@@ -2598,7 +2603,7 @@ def _action_reflection(label, text, *, allow_open=False):
     return f'こんなふうに{label}を想像すると、どう感じますか？'
 
 
-def _multiple_limits_view(packet, listening):
+def _multiple_limits_view(packet, reading, *, intent=None):
     """Conditions govern the choice, never its unknown consequence.
 
     Only normalize the fixed anchor(s) -> AI choice -> unknown layout and
@@ -2636,8 +2641,13 @@ def _multiple_limits_view(packet, listening):
             _model_surface(part)
         rows.append(dict(row, edges=links))
 
-    peer = listening_peer([c['text'] for c in rows[0]['required_conditions']], None) if listening else None
-    views = [listening_step(peer, row['nodes'][-2]['text']) for row in rows] if peer else []
+    limits = [c['text'] for c in rows[0]['required_conditions']]
+    if reading == _INVITATION_AND_COST:
+        peer = outing_invitee(limits, intent)
+        views = [invitation_step(peer, row['nodes'][-2]['text'], intent) for row in rows] if peer else []
+    else:
+        peer = listening_peer(limits, None) if reading else None
+        views = [listening_step(peer, row['nodes'][-2]['text']) for row in rows] if peer else []
     if views and all(views) and len({view[0] for view in views}) == len(rows):
         for row, (title, idea, point, effort, factor) in zip(rows, views, strict=True):
             *anchors, step, unknown = row['nodes']
@@ -3306,6 +3316,7 @@ def _realize_model_set(prepared, response, packet):
     explicit = tuple(express_limits(limits))
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
     listener = listening_peer(limits, request.branch_intent.text) if multiple else None
+    invitee = outing_invitee(limits, request.branch_intent.text) if multiple else None
     help_methods = set()
     conflict = None
     reserved = tuple(_reserved_time(limits))
@@ -3326,7 +3337,8 @@ def _realize_model_set(prepared, response, packet):
     trim_opener = not settled and (two_sentences or instruction.startswith(_IF_HABIT)) and _repeated_choice_opener(packet)
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
-    combined = _multiple_limits_view(packet, bool(listener)) if multiple else None
+    reading = _INVITATION_AND_COST if invitee else bool(listener)
+    combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
     in_context = imagine = weighing = setting = None
     specific = _specific_considerations(packet) if settled else None
     same_action = specific or (_same_action_view(packet) if settled else None)
@@ -3382,7 +3394,7 @@ def _realize_model_set(prepared, response, packet):
             imagine = _imagine_choice_view(packet, intent=request.branch_intent.text)
         packet = setting or in_context or imagine or packet
     suffix = (_same_action_suffix(prepared.request_ref, response.raw_sha256) if same_action is not None
-              else _multiple_limits_suffix(prepared.request_ref, response.raw_sha256, bool(listener)) if combined is not None
+              else _multiple_limits_suffix(prepared.request_ref, response.raw_sha256, reading) if combined is not None
               else _setting_suffix(prepared.request_ref, response.raw_sha256) if setting is not None
               else _weighing_choice_suffix(prepared.request_ref, response.raw_sha256) if weighing is not None
               else _context_choice_suffix(prepared.request_ref, response.raw_sha256) if in_context is not None
@@ -3416,7 +3428,9 @@ def _realize_model_set(prepared, response, packet):
                         if method[0] in help_methods:
                             invalid_ai_choice = True
                         help_methods.add(method[0])
-                if listener and (method := listening_step(listener, raw_text)):
+                method = (listening_step(listener, raw_text) if listener else
+                          invitation_step(invitee, raw_text, request.branch_intent.text) if invitee else None)
+                if method:
                     if method[0] in help_methods:
                         invalid_ai_choice = True
                     help_methods.add(method[0])

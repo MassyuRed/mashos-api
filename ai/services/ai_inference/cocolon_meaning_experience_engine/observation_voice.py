@@ -330,14 +330,24 @@ def separate_concern(current, text, *, comparison=None):
     if len(parts) == 1 and action:
         parts.append(action)
         action = ''
-    if len(parts) != 2 or (action and (not _bounded_structural_action_endpoint(action)
-            or re.search(r'ので|ため|から|ように|たい|たく|不安|心配|楽しみ|は|も|が', action))):
+    if len(parts) != 2:
         return None
     author, other = _PERSONAL_CONCERN.fullmatch(parts[0]), _OTHER_EXPECTATION.fullmatch(parts[1])
     if not author or not other:
         author, other = _PERSONAL_CONCERN.fullmatch(parts[1]), _OTHER_EXPECTATION.fullmatch(parts[0])
-    if not author or not other or not source_context_allows_finite_hints(author['topic'], other['topic'], action):
+    if not author or not other:
         return None
+    notice = None
+    if action and comparison is None:
+        from .observation_action_context import separate_rehearsal_notice
+
+        notice = separate_rehearsal_notice(other['topic'], author['topic'], action)
+    if not notice:
+        if action and (not _bounded_structural_action_endpoint(action)
+                or re.search(r'ので|ため|から|ように|たい|たく|不安|心配|楽しみ|は|も|が', action)):
+            return None
+        if not source_context_allows_finite_hints(author['topic'], other['topic'], action):
+            return None
     if re.search(r'自分|私|わたし|僕|俺|うちの|不安|心配|楽しみ|ため|ので', author['topic'] + other['topic']):
         return None
     person = _RELATIVE_ADDRESS.get(other['person'], other['person'])
@@ -350,6 +360,9 @@ def separate_concern(current, text, *, comparison=None):
     opening = (f'{person}は{other["topic"]}{expectation}、'
                f'ご自身は{concern}{degree}{author["feeling"]}なのですね。')
     follow = f'その{author["feeling"]}が少しでも和らぐよう、Emlisも願っています。'
+    if notice:
+        received = opening + notice + follow
+        return received if received != text else None
     if comparison is not None:
         if author['degree']:
             return None

@@ -178,8 +178,8 @@ def prepare_piece_model_request(request, *, realization_profile=None):
 PIECE_FIELD_SLOTS_FORMAT = 'piece.field_slots.v1'
 
 
-def _exact_two_line_echo(material, slots, fields):
-    """Recognize both original lines in the first slot and line two in the second."""
+def _two_line_memo_fields(material, slots, fields):
+    """Unpack a proven line boundary in the parsed candidate, never in the raw receipt."""
     from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     control = material['control']
@@ -187,22 +187,42 @@ def _exact_two_line_echo(material, slots, fields):
             or control.get('requested_format') not in (None, 'short_essay')
             or 'layout_fit_max_characters' in control or control.get('original_memo_only')
             or len(material['sources']) != 1 or tuple(slots) != ('memo_0', 'memo_1')):
-        return False
-    original = material['sources'][0].get('original')
+        return fields
+    source = material['sources'][0]
+    original = source.get('original')
     first, second = (slot.get('literal') for slot in slots.values())
     if (type(original) is not dict or original.get('memo_action', False) not in ('', None)
             or type(first) is not str or type(second) is not str or first == second
             or original.get('memo') not in (first + '\n' + second, first + '\r\n' + second)):
-        return False
+        return fields
+    merged = fields['memo_0']
+    if fields['memo_1'] == ',':
+        # The model sometimes puts both complete paragraphs into slot 0
+        # and emits just a separator in slot 1. Only split the actual
+        # candidate bytes at the one boundary proven by the saved memo.
+        # Do not supply a missing word, a missing stop, or another field.
+        boundary = len(first)
+        if (merged == first + second
+                and control.get('source_stage') == 'normal_observation'
+                and source.get('role') == 'ORIGINAL_INPUT' and source.get('source_id') == original.get('id')
+                and source.get('text_fields') == {key: original[key] for key in ('memo', 'memo_action')}
+                and slots['memo_0']['scalar_start'] == 0 and slots['memo_1']['scalar_end'] == len(original['memo'])
+                and all(part == part.strip() and re.fullmatch(r'(?:[^。！？!?{}:\r\n]+。)+', part)
+                        for part in (first, second))
+                and merged.find(first, 1) == -1 and merged.find(second) == boundary):
+            return {'memo_0': merged[:boundary], 'memo_1': merged[boundary:]}
+        return fields
     if fields['memo_0'] == original['memo']:
-        return fields['memo_1'] == second
+        return dict(fields, memo_0=first) if fields['memo_1'] == second else fields
     # A collapsed newline is unambiguous only when the author already
     # closed both sentences. Keep the second slot for normal review.
     # No inferred stop inside a clause, no reordered or invented words.
     if not all(re.fullmatch(r'[^。！？!?{}:]+。', part) for part in (first, second)):
-        return False
+        return fields
     endings = (second, second[:-1])
-    return fields['memo_1'] in endings and fields['memo_0'] in (first + second, first + second[:-1])
+    if fields['memo_1'] in endings and merged in (first + second, first + second[:-1]):
+        return dict(fields, memo_0=first)
+    return fields
 
 
 def _piece_model_body(raw, *, prepared=None, candidate_format=None):
@@ -216,16 +236,12 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
         require(type(value) is dict and set(value) == {'field_blocks'}
                 and type(value['field_blocks']) is dict
                 and set(value['field_blocks']) == set(slots), 'piece_model_field_slots_shape')
+        fields = _two_line_memo_fields(material, slots, value['field_blocks'])
         blocks = []
         for key, slot in slots.items():
-            block = value['field_blocks'][key]
+            block = fields[key]
             require(type(block) is str and block.strip(), 'piece_model_field_slots_shape')
-            if key == 'memo_0' and _exact_two_line_echo(
-                    material, slots, value['field_blocks']):
-                # Only the parsed representation is split. Keep the original
-                # bytes in the receipt for independent validation on replay.
-                block = slot['literal']
-            elif '\n' in block or '\r' in block:
+            if '\n' in block or '\r' in block:
                 require(key == 'memo_0' and slot['source_role'] == 'ORIGINAL_INPUT'
                         and material['control'].get('grouped_answered_thought') is True
                         and block == slot.get('literal'), 'piece_model_field_slots_shape')

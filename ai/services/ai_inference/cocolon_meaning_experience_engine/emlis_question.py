@@ -1331,26 +1331,44 @@ _STUDY = (rf'(?:{_DURATION}[、，,]?)?(?:'
 # explicit decision, keeping the whole choice for the first question.
 _CLOCK = (r'(?<![0-9０-９])(?:(?:朝|昼|夜|夕方|午前|午後)の?)?'
           r'(?:[01０１]?[0-9０-９]|[2２][0-3０-３]|十[一二]?|[一二三四五六七八九])時(?!間)'
-          r'(?:半|[0-5０-５]?[0-9０-９]分)?')
-_ROUTINE_DAY = rf'(?:{_DAILY_DATE}|毎週[月火水木金土日]曜日?|(?:平日|休みの日|休日|週末)(?:の(?:朝|昼|夕方|夜))?)'
+          r'(?:半|[0-5０-５]?[0-9０-９]分)?(?:ごろ|頃)?')
+_ROUTINE_DAY = (rf'(?:{_DAILY_DATE}|午前中|(?:(?:毎週)?[月火水木金土日]曜日?|平日|休みの日|休日|週末)'
+                r'(?:の(?:朝|昼|夕方|夜|晩|午前中?|午後|昼休み))?)')
 # An exact time and a point in a daily routine can describe the same
 # choice. Allow at most one of each and retain the writer's order.
 _CLOCK_PHRASE = rf'{_CLOCK}(?:から|には?|は)?[、，,]?'
-_RELATIVE_TIME = (r'(?:帰宅してから|(?:帰宅後|仕事のあと|会社帰り|通勤(?:のとき|の時|中|前)|'
-                  r'登校前|出勤前|寝る前|就寝前|(?:仕事|授業|部活)が終わった(?:後|あと)|'
-                  r'(?:学校|仕事)から帰った(?:後|あと)|お?風呂に入る前|お?風呂に入った(?:後|あと)|'
-                  r'(?:朝ごはん|晩ごはん|朝食|昼食|夕食|食事|お?風呂|入浴)の?(?:前|後|あと))(?:には?|は)?)[、，,]?')
-_ROUTINE_TIME = rf'(?:{_CLOCK_PHRASE}(?:{_RELATIVE_TIME})?|{_RELATIVE_TIME}(?:{_CLOCK_PHRASE})?)?'
+_DAILY_ANCHOR = (r'(?:帰宅後|仕事のあと|会社帰り|通勤(?:のとき|の時|中|前)|'
+                 r'登校前|出勤前|寝る前|就寝前|始業前|放課後|(?:仕事|授業|部活)が終わった(?:後|あと)|'
+                 r'(?:学校|仕事)から帰った(?:後|あと)|お?風呂に入る前|お?風呂に入った(?:後|あと)|'
+                 r'(?:朝ごはん|晩ごはん|朝食|昼食|夕食|食事|お?風呂|入浴|授業|講義|試験)の?(?:前|後|あと))')
+_RELATIVE_TIME = rf'(?:帰宅してから|{_DAILY_ANCHOR}(?:には?|は)?)[、，,]?'
+_ROUTINE_TIME = (rf'(?:{_CLOCK_PHRASE}(?:{_RELATIVE_TIME})?|{_RELATIVE_TIME}(?:{_CLOCK_PHRASE})?|'
+                 rf'(?:{_DAILY_ANCHOR}|(?:毎週)?[月火水木金土日]曜日?)の{_CLOCK_PHRASE})?')
 _PRACTICE_MODIFIER = r'(?:新しい|難しい|短い|長い|好きな|得意な|苦手な|お気に入りの|いつもの|次の|前回の|今度の)'
-_PRACTICE_OBJECT = rf'{_PRACTICE_MODIFIER}?(?!何|誰|仮定|伝聞){_ACTIVITY_NOUN}'
+# Keep the full object, including the skill being practised. Only noun
+# phrases join with の here. Do not consume an actor, reason or quotation.
+_PRACTICE_NOUN = (rf'(?!何|誰|仮定|伝聞)(?:{_ACTIVITY_NOUN}|[一-鿿々]{{1,10}}[きぎちじびえげれめせ]|'
+                  r'[一-鿿々]{1,6}[ぁ-ん]{1,2}方|'
+                  r'[一-鿿々]{1,5}[けせりみしきちげれ][一-鿿々]{1,5}[えけめりいみし])')
+_PRACTICE_OBJECT = rf'{_PRACTICE_MODIFIER}?(?:{_PRACTICE_NOUN}の){{0,2}}{_PRACTICE_NOUN}'
 _PRACTICE = _timed_action(_PRACTICE_OBJECT + 'を', '練習する') + '|' + _timed_action(_PRACTICE_OBJECT + 'の?練習を?', 'する')
+_MATERIAL = (rf'(?:(?:{_STUDY_SUBJECT}|資格試験|研修|セミナー|講座)の)?'
+             r'(?:教材|教科書|参考書|テキスト|資料|プリント|単語帳|問題集)')
+# A named place and its proximity are part of the decision, not a reason
+# or a time of day. Keep both without accepting an arbitrary preceding clause.
+_PLACE_MODIFIER = (r'(?:(?:(?:家|自宅|駅|学校|大学|職場|会社)の)?(?:近く|近所|そば)(?:の|にある)|'
+                   r'(?:地元|最寄り|駅前|学校|大学|いつも|お気に入り)の)')
+_READING_PLACE = (rf'(?:(?:電車|バス|地下鉄|新幹線)(?:の中|の車内)|車内|家|自宅|'
+                  rf'{_PLACE_MODIFIER}?(?:(?:市立|県立|区立)?図書館|図書室|自習室|教室|カフェ|喫茶店))で[、，,]?')
+_READING = (rf'(?:{_READING_PLACE})?(?P<reading_duration>{_DURATION}[、，,]?)?(?P<material>{_MATERIAL})を'
+            rf'(?(reading_duration)|{_FOR_HOW_LONG})(?P<read_verb>読む|読み返す|読み直す)')
 _ROUTINE = re.compile(
     _DECISION_SELF + r'(?P<choice>'
-    rf'(?:{_ROUTINE_DAY}(?:から|には?|は)?[、，,]?){{0,2}}{_ROUTINE_TIME}'
+    rf'(?:{_ROUTINE_DAY}(?:から|には?|は|の(?={_DAILY_ANCHOR}))?[、，,]?){{0,2}}{_ROUTINE_TIME}'
     rf'(?:(?P<exercise>{_EXERCISE})|(?P<evening>{_FOR_HOW_LONG}{_EVENING})|'
     rf'(?P<commute>{_COMMUTE})|(?P<meal>{_MEAL})|'
     rf'(?P<study>(?:(?:学校に行く前|仕事に行く前|授業の前|授業の後|始業前|寝る前|放課後)(?:に|は)?[、，,]?)?{_STUDY})|'
-    rf'(?P<practice>{_PRACTICE})))'
+    rf'(?P<practice>{_PRACTICE})|(?P<reading>{_READING})))'
     r'(?P<ending>ことに(?:し|決め)|(?:と|って)決め)(?:た(?:よ|んだ|んです)?|ました)')
 _MOVEMENT_REASON = re.compile(
     r'(?:(?:少し|もっと|毎日|また)?(?:体|身体)を動かし|運動不足を解消し|気分転換し|'
@@ -1377,7 +1395,12 @@ _PRACTICE_REASON = re.compile(
     r'(?:(?:もっと)?(?:上達し|上手になり|練習の時間を(?:確保し|作り)|練習を習慣にし|'
     r'(?:毎日)?(?:少しずつ)?続け|(?:発表会|試合|大会|本番)に備え)|'
     r'(?:上手に|もっと上手に)?(?:弾ける|吹ける|歌える|話せる|できる)ようになり)た(?:い|かった)')
-_STUDY_TIME = rf'(?:{_CLOCK}|朝|昼|夜|夕方|翌朝|次の日の朝|昼休み|放課後|帰宅後|出勤前|寝る前|朝食後|夕食後|週末|休日|通勤中)'
+_READING_REASON = re.compile(
+    rf'(?:{_STUDY_REASON.pattern}|(?:予習し|復習し|授業についていき|勉強に集中し|'
+    r'(?:集中して|落ち着いて|静かな場所で)(?:読み|勉強し)|'
+    r'(?:授業|講義|研修|教材)の内容を(?:理解し|復習し|忘れないようにし))た(?:い|かった))')
+_STUDY_TIME = (rf'(?:{_CLOCK}|朝|昼|夜|夕方|翌朝|次の日の朝|お?昼休み|放課後|帰宅後|出勤前|寝る前|'
+               r'(?:朝食|昼食|夕食|夕飯|仕事)の?(?:後|あと)|週末|休日|通勤中)')
 
 
 class _RoutineTopic(NamedTuple):
@@ -1393,9 +1416,15 @@ _WEATHER = r'(?:雨|雪|晴れ|大雨|台風)の(?:日|とき)|(?:雨|雪)が(?:
 _BUSY = r'(?:朝に?|朝の)?(?:時間がない|時間がなかった|疲れている|忙しい|寝坊した)(?:日|とき)'
 _DAY = r'休日|休みの日|平日|週末'
 _SCHEDULE_CONDITION = (rf'{_BUSY}|{_DAY}|(?:残業|部活|予定|用事)がある(?:日|とき)|(?:仕事|学校|部活)が忙しい(?:日|とき)|'
-                       r'(?:朝|夜|昼休み)に?時間が(?:ない|取れない)(?:日|とき)')
+                       r'(?:朝|夜|昼休み)に?時間が(?:ない|取れない)(?:日|とき)|'
+                       r'(?:(?:帰宅|帰り)が(?:遅い|遅くなる|遅くなった)|(?:仕事|授業|部活)が長引いた|残業になった)(?:日|とき)')
 _SCHEDULE_ANSWER = rf'{_STUDY_TIME}(?:です|にします)?|(?:その日は)?(?:休む|休みます)'
+_SCHEDULE_TOPICS = ('study', 'practice', 'reading')
 _ROUTINE_TOPICS = {
+    'reading': _RoutineTopic(
+        _READING_REASON, '試験|試験対策|資格取得|受験|テスト|予習|復習', _SCHEDULE_CONDITION,
+        rf'(?:{_STUDY_TIME}に?)?(?:{{material}}を)?(?:読む|読みます|読み(?:返|直)(?:す|します))|{_SCHEDULE_ANSWER}',
+        '読む時間帯', 'いつ{read_plan}と考えていますか？'),
     'study': _RoutineTopic(
         _STUDY_REASON, '試験|資格取得|受験|テスト|試験対策', _SCHEDULE_CONDITION,
         rf'(?:{_STUDY_TIME}に?|朝早く)?(?:勉強|学習|復習|予習|練習)を?(?:する|します)|'
@@ -1434,7 +1463,9 @@ _ROUTINE_TOPICS = {
 
 def _routine_details(match):
     topic = next(key for key in _ROUTINE_TOPICS if match[key])
-    detail = dict(routine=topic, activity=match['choice'] if topic in ('study', 'practice') else match[topic])
+    detail = dict(routine=topic, activity=match['choice'] if topic in _SCHEDULE_TOPICS else match[topic])
+    if topic == 'reading':
+        detail.update(material=match['material'], read_verb=match['read_verb'])
     if topic == 'practice':
         obj = re.match(rf'{_FOR_HOW_LONG}({_PRACTICE_OBJECT})(?=を|の?練習)', match[topic])
         if obj:
@@ -1467,7 +1498,7 @@ def _routine_preparation(routine, action):
 def _routine_question(routine, preparation=None):
     event = routine['choice'] + routine['ending'].replace('って決め', 'と決め') + 'た'
     prompt = f"{event}のは、どんな理由からですか？"
-    if (routine['study'] or routine['practice']) and 'は' in routine['choice']:
+    if any(routine[key] for key in _SCHEDULE_TOPICS) and 'は' in routine['choice']:
         prompt = f"「{routine['choice']}」と決めたのは、どんな理由からですか？"
     details = dict(task=None, weighed=None, daily=True, **_routine_details(routine))
     if preparation:
@@ -1488,7 +1519,7 @@ def routine_reason(detail, answer):
             # different activity or person cannot open a follow-up.
             purpose = re.sub(rf'^{re.escape(obj)}[がを]', '', purpose)
         if topic.reason.fullmatch(purpose):
-            if detail['routine'] == 'study':
+            if detail['routine'] in ('study', 'reading'):
                 language = re.match(_LANGUAGE + r'(?=を)', reason[1])
                 if language and language[0] not in detail['activity'] and not (
                         language[0] == '英語' and re.search('英会話|英単語', detail['activity'])):
@@ -1497,11 +1528,19 @@ def routine_reason(detail, answer):
     return None
 
 
+def _routine_action_pattern(detail):
+    pattern = _ROUTINE_TOPICS[detail['routine']].action
+    if detail['routine'] == 'reading':
+        # Explicitly switching to a different book is not a change of time.
+        return pattern.replace('{material}', re.escape(detail['material']))
+    return pattern
+
+
 def routine_boundary(detail, words):
     # A complete alternative already answers the question about the action.
     topic = _ROUTINE_TOPICS[detail['routine']]
     words = re.sub(r'(?<![0-9０-９一二三四五六七八九十])時(?=は|なら)', 'とき', words)
-    return re.fullmatch(rf'(?P<condition>(?:{topic.condition})(?:(?<=たら)|は|なら))[、，,]?(?P<act>{topic.action})', words)
+    return re.fullmatch(rf'(?P<condition>(?:{topic.condition})(?:(?<=たら)|は|なら))[、，,]?(?P<act>{_routine_action_pattern(detail)})', words)
 
 
 def routine_condition(detail, words):
@@ -1518,32 +1557,36 @@ def routine_condition(detail, words):
 
 
 def routine_action(detail, words):
-    return re.fullmatch(_ROUTINE_TOPICS[detail['routine']].action, words)
+    return re.fullmatch(_routine_action_pattern(detail), words)
 
 
 def _routine_step(detail, answers):
     if not 1 <= len(answers) <= 2 or not routine_reason(detail, answers[0]):
         return None
     topic = _ROUTINE_TOPICS[detail['routine']]
+    # A duration or a weekday alone does not establish a time of day.
+    if detail['routine'] in _SCHEDULE_TOPICS and not re.search(
+            rf'{_CLOCK}|毎朝|毎晩|(?:朝|昼|夜|晩)(?![一-鿿々])|朝食|昼食|昼休み|夕食|夕方|午前|午後|'
+            r'帰宅|出勤|登校|学校帰り|仕事帰り|仕事の|寝る前|就寝前|入浴|風呂|食後|食の|食前|通勤|放課後|行く前|'
+            r'始業前|(?:授業|講義)の(?:前|後)|終わった(?:後|あと)|帰った(?:後|あと)',
+            detail['activity']):
+        return None
     if len(answers) == 1:
-        if detail['routine'] in ('study', 'practice') and not re.search(
-                rf'{_CLOCK}|毎朝|毎晩|(?:朝|昼|夜)(?![一-鿿々])|朝食|昼食|昼休み|夕食|夕方|午前|午後|'
-                r'帰宅|出勤|登校|学校帰り|仕事帰り|仕事の|寝る前|就寝前|入浴|風呂|食後|食の|食前|通勤|放課後|行く前|'
-                r'始業前|授業の(?:前|後)|終わった(?:後|あと)|帰った(?:後|あと)',
-                detail['activity']):
-            # A duration alone does not establish a time of day.
-            return None
-        return 'boundary', f"「{detail['activity']}」とのことですが、{topic.focus}を変えるとしたら、どんなときですか？"
+        focus = detail['read_verb'] + '時間帯' if detail['routine'] == 'reading' else topic.focus
+        return 'boundary', f"「{detail['activity']}」とのことですが、{focus}を変えるとしたら、どんなときですか？"
     words = answers[1].strip().rstrip('。．.')
     if routine_boundary(detail, words):
         # This question only asked for the schedule. Once both the
         # condition and the new time are known, nothing is outstanding.
-        if detail['routine'] in ('study', 'practice'):
+        if detail['routine'] in _SCHEDULE_TOPICS:
             return None
         focus = '体の動かし方を選ぶ' if detail['routine'] == 'exercise' else topic.focus + 'を決める'
         return 'criterion', f'「{words}」とのことですが、{focus}ときに何を大切にしていますか？'
     if when := routine_condition(detail, words):
         prefix = when if when.endswith('たら') else when + 'は'
+        if detail['routine'] == 'reading':
+            plan = {'読む': '読もう', '読み返す': '読み返そう', '読み直す': '読み直そう'}[detail['read_verb']]
+            return 'alternative', prefix + '、' + topic.third.format(read_plan=detail['material'] + 'を' + plan)
         return 'alternative', prefix + '、' + topic.third.format(activity=detail['activity'])
     return None
 
@@ -2291,7 +2334,7 @@ def completed_reply(memo, action):
         detail = dict(task=None, weighed=None, daily=True)
         # Keep the original first question when narrowing an already
         # recognised choice to its commute or learning context.
-        if (routine := _ROUTINE.fullmatch(source)) and (routine['commute'] or routine['study'] or routine['practice']):
+        if (routine := _ROUTINE.fullmatch(source)) and (routine['commute'] or any(routine[key] for key in _SCHEDULE_TOPICS)):
             detail.update(**_routine_details(routine), daily_prompt=True)
         return event, f'「{daily["choice"]}」と決めたのは、どんな理由からですか？', detail
     if not action and (routine := _ROUTINE.fullmatch(source)):

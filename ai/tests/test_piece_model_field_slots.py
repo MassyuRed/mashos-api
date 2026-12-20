@@ -235,3 +235,47 @@ def test_folded_line_echo_preserves_wire_bytes_and_only_supplies_a_proven_bounda
     assert receipt.status == 'CANDIDATE_UNREVIEWED'
     # If either sentence changed, leave the draft intact for semantic rejection.
     assert json.loads(receipt.candidate_json) == {'body_blocks': [first if split else draft, echo]}
+
+
+@pytest.mark.parametrize('newline', ['\n', '\r\n'])
+def test_two_complete_paragraphs_in_one_slot_preserve_the_original_wire(newline):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE as profile
+
+    first = '姉はお皿を洗った。私は夕食を作った。夕方の外出は明日に延期した。'
+    second = '今も少し疲れている。でも、楽しかった。早く寝たい。'
+    req = request(source(first + newline + second, field='memo', other=''))
+    prepared = prepare_piece_model_request(req, realization_profile=profile)
+    raw = wire({'memo_1': ',', 'memo_0': first + second})
+    receipt = receive_piece_model_candidate(prepared, raw_output=raw, finish_reason='stop',
+        candidate_format=PIECE_FIELD_SLOTS_FORMAT, realization_profile=profile)
+    assert receipt.raw_output == raw and receipt.adoption_state == 'NOT_ADOPTED'
+    assert receipt.status == 'CANDIDATE_UNREVIEWED'
+    assert json.loads(receipt.candidate_json) == {'body_blocks': [first, second]}
+
+
+@pytest.mark.parametrize('first,second,merged,marker', [
+    ('朝は雨。', 'まだ眠い。', '朝は雨。まだ眠い。', '、'),
+    ('朝は雨。', 'まだ眠い。', '朝は雨。まだ眠い。', ', '),
+    ('朝は雨。', 'まだ眠い。', '朝は雨。まだ眠い。', ',まだ眠い。'),
+    ('朝は雨。', 'まだ眠い。', '朝は雨。まだ眠い', ','),
+    ('朝は雨。', 'まだ眠い。', '朝は雨。もう眠くない。', ','),
+    ('朝は雨。', 'まだ眠い。', 'まだ眠い。朝は雨。', ','),
+    ('朝は雨。', 'まだ眠い。', '朝は雨。まだ眠い。まだ眠い。', ','),
+    ('朝は雨。', 'まだ眠い。', '朝は雨。', ','),
+    ('朝は雨。', 'まだ眠い。', '朝は雨。 まだ眠い。', ','),
+    ('朝は雨。', 'まだ眠い', '朝は雨。まだ眠い', ','),
+    ('朝は雨、', 'まだ眠い。', '朝は雨、まだ眠い。', ','),
+    ('朝は雨。', '朝は雨。', '朝は雨。朝は雨。', ','),
+    ('朝は雨。', '朝は雨。まだ眠い。', '朝は雨。朝は雨。まだ眠い。', ','),
+    ('朝は雨。まだ眠い。', 'まだ眠い。', '朝は雨。まだ眠い。まだ眠い。', ','),
+])
+def test_unproven_separator_never_reconstructs_a_line(first, second, merged, marker):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE as profile
+
+    req = request(source(first + '\n' + second, field='memo', other=''))
+    prepared = prepare_piece_model_request(req, realization_profile=profile)
+    raw = wire({'memo_0': merged, 'memo_1': marker})
+    receipt = receive_piece_model_candidate(prepared, raw_output=raw, finish_reason='stop',
+        candidate_format=PIECE_FIELD_SLOTS_FORMAT, realization_profile=profile)
+    assert receipt.raw_output == raw
+    assert json.loads(receipt.candidate_json) == {'body_blocks': [merged, marker]}
