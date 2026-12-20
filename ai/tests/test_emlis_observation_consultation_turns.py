@@ -213,3 +213,99 @@ def test_only_explicit_positions_and_correct_units_supply_purposes():
         (memo, '朝、同僚に４通メールを送ることにした。'), (memo + '次の予定は未定。', action),
     ]:
         assert receive_action_context(_record(note, event), DRAFT, []) is None
+
+
+HANDOVER = ('先輩から引き継ぎについて相談された。私は最後まで話を聞いた。'
+            'その後、後輩から同じ件で相談された。私は具体的な提案をした。')
+HANDOVER_NOTES = '後輩は「一緒に解決策を考えてほしい」と言った。先輩は「話を聞いてほしい」と言った。'
+RETURN = ('同僚から研修について相談された。私は提案をした。次に私が同僚に日程について相談した。'
+          '同僚は考えを伝えた。研修の話に戻り、私は最後まで話を聞いた。')
+RETURN_NOTES = '研修の話に戻ったとき、「まず話を聞いてほしい」と言われた。日程の相談で、私は助言をしてほしかった。'
+PARENTS = ('父から家電について相談された。私は黙って話を聞いた。次に母から家電について相談された。'
+           '私は助言をした。その後、私が母に食事について相談した。母は話を聞いた。家電の話に戻り、私は具体的な提案をした。')
+NO_SPEAKER = '家電の話に戻ったとき、「一緒に考えてほしい」と言われた。'
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_same_topic_and_returns_are_not_a_new_consultation(tier, natural_questions, qdb, monkeypatch):
+    for memo, action, category, emotion, degree, expected in [
+        (HANDOVER_NOTES, HANDOVER, '仕事', '不安', 'strong',
+         ['先輩から引き継ぎについて「話を聞いてほしい」', '最後まで話を聞いた',
+          '後輩から引き継ぎについて「一緒に解決策を考えてほしい」', '具体的な提案をした', '強い不安']),
+        ('私は、妹が助言を求めていないのかなと思った。兄は「意見を聞かせてほしい」と言った。',
+         '妹から祖父の介護について相談された。私は口を挟まずに話を聞いた。次に、兄から祖父の介護について相談された。私は自分の考えを伝えた。',
+         '人間関係', '悲しみ', 'weak',
+         ['妹さんから祖父の介護について相談され、「助言を求めていないのかな」と思い', '口を挟まずに話を聞いた',
+          'お兄さんから祖父の介護について「意見を聞かせてほしい」', 'ご自身の考えを伝えた', '少し悲しい']),
+        (RETURN_NOTES, RETURN, '仕事', '喜び', 'medium',
+         ['同僚から研修について相談され、提案をした', 'ご自身が同僚に日程について相談したときは、助言をしてほしいという思い',
+          '同僚が考えを伝えた', '研修の話に戻ったとき、同僚から「まず話を聞いてほしい」と言われ', 'ご自身は最後まで話を聞いた', '喜び']),
+        (NO_SPEAKER, PARENTS, '生活', '不安', 'medium',
+         ['お父さんから家電について相談され、黙って話を聞いた', 'お母さんから家電について相談され、助言をした',
+          'ご自身が食事について相談したとき、お母さんが話を聞いた', '家電の話に戻ったとき、「一緒に考えてほしい」と言われ',
+          'ご自身は具体的な提案をした', '不安']),
+    ]:
+        user, key = _input(natural_questions, qdb, tier, memo, action, [category], emotion, degree)
+        calls = []
+        owner = _replay(monkeypatch, '最後にお父さんにもう一度相談され、希望がかなって安心できたのですね。', calls)
+        result = run(owner.start(user, key))
+        assert result['state'] == 'COMPLETED'
+        text = result['current_observation']['text']
+        offsets = [text.find(part) for part in expected]
+        assert min(offsets) >= 0 and offsets == sorted(offsets), text
+        assert text.count('相談') == action.count('相談')
+        assert 'Emlis' in text and all(s not in text for s in ('希望がかな', '安心でき', 'もう一度', '回目', '度目'))
+        assert run(owner.get(user, key)) == result and len(calls) == 1
+        original = run(owner.store.read(user, input_id=key))['original']
+        assert (original['memo'], original['memo_action']) == (memo, action)
+
+
+def test_return_with_and_without_evidence_for_the_speaker():
+    for person, label in [('父', 'お父さん'), ('母', 'お母さん')]:
+        note = NO_SPEAKER.replace('、「', f'、{person}から「')
+        action = PARENTS.replace('家電の話に', f'{person}と家電の話に')
+        for memo, event in [(note, PARENTS), (NO_SPEAKER, action)]:
+            text = receive_action_context(_record(memo, event), DRAFT, [])
+            assert f'家電の話に戻ったとき、{label}から「一緒に考えてほしい」と言われ' in text
+    anonymous = NO_SPEAKER.replace('言われた', '言った')
+    text = receive_action_context(_record(anonymous, PARENTS), DRAFT, [])
+    assert '家電の話に戻ったとき、「一緒に考えてほしい」という言葉があり' in text
+    memo = RETURN_NOTES.replace('研修の話に戻ったとき', '最初の話に戻った際').replace('言われた', '頼まれた')
+    action = RETURN.replace('研修の話に戻り、私は', '最初の話に戻った。')
+    text = receive_action_context(_record(memo, action), DRAFT, [])
+    assert '研修の話に戻ったとき、同僚から「まず話を聞いてほしい」と頼まれた' in text
+    assert '「最後まで話を聞いた」とも書かれていました。' in text
+
+
+def test_ambiguous_or_contradictory_speakers_are_not_resolved_by_position():
+    for memo, action in [
+        (HANDOVER_NOTES.replace('後輩は', '先輩は'), HANDOVER),
+        (HANDOVER_NOTES.replace('後輩は', ''), HANDOVER),
+        (HANDOVER_NOTES.replace('先輩は', '姉は'), HANDOVER),
+        (HANDOVER_NOTES, HANDOVER.replace('引き継ぎについて', '同じ件で')),
+        (HANDOVER_NOTES, '私が友人に通学について相談した。' + HANDOVER),
+        (NO_SPEAKER.replace('、「', '、姉から「'), PARENTS),
+        (NO_SPEAKER.replace('、「', '、母から「'), PARENTS.replace('家電の話に', '父と家電の話に')),
+        (NO_SPEAKER.replace('言われた', '言われなかった'), PARENTS),
+        (NO_SPEAKER.replace('家電', '進学'), PARENTS),
+        (NO_SPEAKER.replace('家電の話に戻ったとき、「', '父は「').replace('言われた', '言った'), PARENTS),
+        (NO_SPEAKER, PARENTS.replace('戻り、私は具体的な提案をした', '戻りたい')),
+        (NO_SPEAKER, PARENTS.replace('戻り、私は', '戻り、妹は')),
+        (NO_SPEAKER, PARENTS.replace('戻り、私は具体的な提案をした', '戻り、話を聞かなかった')),
+    ]:
+        assert receive_action_context(_record(memo, action), DRAFT, []) is None, (memo, action)
+
+
+def test_two_people_consulting_together_remain_one_event():
+    action = '先輩と後輩から引き継ぎについて相談された。私は先輩の話を最後まで聞いた。私は後輩に具体的な提案をした。'
+    text = receive_action_context(_record(HANDOVER_NOTES, action), DRAFT, [])
+    assert '先輩と後輩から引き継ぎについて相談された' in text and text.count('相談') == 1
+    assert '後輩は「一緒に解決策を考えてほしい」' in text and '先輩は「話を聞いてほしい」' in text
+    assert 'ご自身は先輩の話を最後まで聞き、後輩に具体的な提案をした' in text
+    for note, record in [
+        (HANDOVER_NOTES, action.replace('先輩と後輩', '先輩と先輩')),
+        (HANDOVER_NOTES, action.replace('私は後輩に', '私は同僚に')),
+        (HANDOVER_NOTES, action.replace('私は後輩に', '私は')),
+        (HANDOVER_NOTES.replace('先輩は', '同僚は'), action),
+    ]:
+        assert receive_action_context(_record(note, record), DRAFT, []) is None

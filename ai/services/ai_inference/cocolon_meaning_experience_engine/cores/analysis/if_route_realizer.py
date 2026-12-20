@@ -19,7 +19,7 @@ from .if_choice_commitments import (changes_someones_choice, choice_condition, c
                                     declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     outing_invitee, publishing_limits, registration_group, registration_step, shared_windows,
-                                    speaking_step, supports_action_reflection, ungrounded_report)
+                                    speaking_step, supports_action_reflection, unclear_conversation, ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
 from .if_shared_work import household_share
@@ -1486,6 +1486,8 @@ def prepare_if_model_request(request, *, response=None):
         from emlis_ai_safety_triage import classify_emlis_safety_triage_text
         if any(not classify_emlis_safety_triage_text(source['text']).normal_observation_allowed for source in sources):
             return AnalysisIfRouteOutcome(EngineStatus.SEPARATE_SAFETY, ('analysis_if_separate_safety_required',))
+        if response is None and not choices and unclear_conversation(intent['text']):
+            return _pending(request, 'analysis_if_intent_required', '今回は、誰が話す側で、誰が聞く側ですか？')
         fields = [dict(field=i, source_role=source['source_role'], text=source['text'],
                        purpose=('BRANCH_INTENT' if source == intent else
                                 'CONSTRAINT' if source in constraints else 'PERSON_ALTERNATIVE'))
@@ -3809,7 +3811,7 @@ def _realize_model_set(prepared, response, packet):
                 details = [n['text'] for row in (raw_proposal, proposal)
                            for n in row['nodes'] if n['origin'] == 'UNKNOWN']
                 parts = (*proposals, *details, *factors, *frictions)
-                if turn and any(turn.reversed_by(part) for part in parts):
+                if turn and any(turn.reversed_by(part) for part in (*parts, *raw_proposal['unmodelled_factors'])):
                     conflict = turn.question
                 if reading_event and any(reading_event.conflicts(part) for part in parts):
                     invalid_ai_choice = True

@@ -24,8 +24,8 @@ RECORDS = (
      'その後、同僚から転職について相談された。気持ちを理解したかったので、私は黙って話を聞いた。', ''))
 
 
-def _save(records, *, cited=None):
-    reading = 'recurring_consultations' if cited else 'consultation_turns'
+def _save(records, *, cited=None, reading=None):
+    reading = reading or ('recurring_consultations' if cited else 'consultation_turns')
     prepared = _prepare(records)
     phases, plan, nodes = [], None, None
     for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES:

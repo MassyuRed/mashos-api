@@ -1086,7 +1086,13 @@ def _receive_consultation(current, memo, action, records):
     if not follow:
         return None
 
-    if action.count('相談') >= 3 or action.count('相談') + memo.count('相談') == 2:
+    if 'と' in action and 'から' in action:
+        from .observation_consultation_turns import receive_joint
+
+        if joint := receive_joint(memo, action, follow):
+            return joint
+
+    if action.count('相談') >= 2 or '相談' in memo or '戻' in action:
         from .observation_consultation_turns import receive_exchange
 
         earlier = _prior_context(current, records)

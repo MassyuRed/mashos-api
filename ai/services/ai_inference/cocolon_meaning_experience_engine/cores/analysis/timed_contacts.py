@@ -3,6 +3,7 @@ from dataclasses import dataclass, replace
 import re
 from unicodedata import normalize
 
+from .returned_topic import covers_return, returned_clause
 from .activity_options import _CONTACT, _DIARY_LINK, _RELATIVE_CONTACT, _RESTATED, _UNSURE, _method_option, _option
 from .diary_options import (
     _ADJACENT_LINK, _CONTACT_REATTRIBUTION, _OTHER_CONTACT, _QUALIFICATION,
@@ -23,7 +24,7 @@ _NUMBERED = re.compile(rf'(?P<to>[^、。]{{1,16}}に)(?P<order>{_ORDINAL})の(?
 _SEPARATOR = re.compile(r'(?:には|にも|は|に|も)?[、，, ]*')
 _QUANTITY = r'(?:[一二三四五六七八九十]|[1-9１-９][0-9０-９]?)'
 _COUNTED = re.compile(
-    rf'(?P<clock>{_CLOCK}){_SEPARATOR.pattern}(?P<to>[^、。]{{1,16}}に)(?P<count>{_QUANTITY})(?P<unit>回|度|通)'
+    rf'(?:(?:私|わたし|僕|ぼく|俺|自分)[はが]、?)?(?P<clock>{_CLOCK}){_SEPARATOR.pattern}(?P<to>[^、。]{{1,16}}に)(?P<count>{_QUANTITY})(?P<unit>回|度|通)'
     r'(?P<verb>電話(?:をかけ|を?し)(?:た|ました)|(?:メール|メッセージ|LINE|手紙)を(?:送った|送りました))。')
 _NUMBERED_REASON = re.compile(
     rf'(?P<order>(?P<index>{_QUANTITY})(?:度目|回目|通目))は[、，, ]*'
@@ -50,6 +51,7 @@ class _Contact:
     reason: str = ''
     item: str = ''
     series: str = ''
+    again: str = ''
 
     @property
     def focus(self):
@@ -133,6 +135,51 @@ def _parse(sentence):
 
 def _number(text):
     return 10 if text == '十' else int(normalize('NFKC', text).translate(_NUMBERS))
+
+
+def _resumed(sentences):
+    if len(sentences) != 3 or not (header := _COUNTED.fullmatch(sentences[0])):
+        return
+    if _number(header['count']) < 2 or _RESTATED_EXCLUSION.search(''.join(sentences)):
+        return
+    action = header['to'] + header['verb']
+    first = _contact(header['clock'], action)
+    if not first or first.method == '電話' and header['unit'] == '通':
+        return
+    topics = {first.method, first.person + 'への' + first.method}
+    clause = returned_clause(*sentences[1:], topics)
+    if not clause:
+        return
+    # A new mention of 「また電話した」 gives no reliable total or
+    # ordinal. Keep the literal phrase separate from the earlier count.
+    repeat = _DIARY_LINK.fullmatch(clause[:-1])
+    if repeat and repeat['action'].startswith(('また', 'もう一度', '再び')):
+        named = first.person + 'への' + first.method
+        actor = r'(?:私|わたし|僕|ぼく|俺|自分)[はが]'
+        if (not (re.match(actor, sentences[0]) or re.match(actor, header['to']))
+                or not returned_clause(*sentences[1:], {named})):
+            return
+        performed = r'電話した|電話をかけた' if first.method == '電話' else first.method + 'を送った'
+        if not re.fullmatch(rf'(?:また|もう一度|再び)(?:{performed})', repeat['action']):
+            return
+        reason = repeat['reason'] + ('たかった' if repeat['link'] == 'たくて' else '')
+        if step := _contact(first.when, action, reason):
+            return replace(step, series=sentences[0], again=repeat['action'])
+        return
+    if numbered := _NUMBERED_REASON.fullmatch(clause):
+        if _number(numbered['index']) > _number(header['count']):
+            return
+        when = first.when + 'の' + numbered['order']
+        reason = numbered['reason']
+    else:
+        verb = r'電話した|電話をかけた|かけた' if first.method == '電話' else rf'{first.method}を送った|送った'
+        why = re.fullmatch(rf'(?:(?:{first.person}に)?(?:{verb})(?:のは|理由は)|理由は)?、?'
+                           rf'([^、。]{{2,48}})(?:から|ため)(?:だ|です)。', clause)
+        if not why:
+            return
+        when, reason = first.when, why[1]
+    if step := _contact(when, action, reason):
+        return replace(step, series=sentences[0])
 
 
 def _counted(sentences):
@@ -235,6 +282,11 @@ def _read_events(fields, events, thoughts, origins):
         sentences = [s.strip() for s in re.split(r'(?<=[。！？!?\r\n])', text) if s.strip()]
         citations = [(number, quote) for mode, quote in origins.get(number, ())
                      if mode == 'RECORDED' and (number, quote.strip(_STOPS)) in events]
+        if resumed := _resumed(sentences):
+            if (set(fields) != {'memo'} or not set(sentences) <= spans
+                    or not covers_return(text, number, sentences, origins)):
+                return
+            return [resumed], tuple(dict(field=number, quote=s) for s in sentences)
         if counted := _counted(sentences):
             if (set(fields) != {'memo'} or not set(sentences) <= spans
                     or not _covers(text, number, sentences[0], citations)):
@@ -342,7 +394,10 @@ def timed_choice(record, fields, events, thoughts, origins):
 
 
 def passage(roots):
-    steps = _counted([r['quote'] for r in roots])
+    sentences = [r['quote'] for r in roots]
+    if _resumed(sentences):
+        return ''.join(sentences)
+    steps = _counted(sentences)
     if steps and steps[0].series:
         return steps[0].series + ''.join(f'{s.when.split("の")[-1]}は、{s.reason}からだ。' for s in steps)
     if not steps:
@@ -365,7 +420,10 @@ def passage(roots):
 def _saved(text):
     if not text.endswith('。'):
         return
-    counted = _counted([sentence + '。' for sentence in text[:-1].split('。')])
+    sentences = [sentence + '。' for sentence in text[:-1].split('。')]
+    if resumed := _resumed(sentences):
+        return [resumed]
+    counted = _counted(sentences)
     if counted and counted[0].series:
         return counted
     steps, keys = [], set()
@@ -408,6 +466,20 @@ def _series_view(group):
     else:
         action = base + method + 'を送った'
         lead = base + method + 'を送りました。'
+    if first.when == clock:
+        which = '何回目の電話' if method == '電話' else 'どの' + method
+        note = f'{which}のことかは書かれていません。'
+        if first.again:
+            title = action + f'／{first.again}理由'
+            body = f'{first.again}理由は「{first.reason}」です。'
+            detail = f'{first.again}のは、{first.reason}からです。'
+            why = f'{first.again}のは、{first.reason}から。'
+            return title, ['記録にある理由', why + note[:-1]], lead, body, detail, note
+        body = f'理由は「{first.reason}」です。'
+        detail = f'{first.person}への{method}について、「{first.reason}」と書いています。'
+        context = ['記録にある理由', f'{first.reason}。' + note[:-1]]
+        counter = '何通目' if unit == '通' else '何回目'
+        return action + f'（{counter}の理由かは不明）', context, lead, body, detail, note
     orders = [s.when.split('の')[-1] for s in group]
     reasons = [f'{order}は{s.reason}' for order, s in zip(orders, group, strict=True)]
     body = ''.join(f'{reason}からです。' for reason in reasons)

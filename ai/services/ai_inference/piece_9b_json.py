@@ -67,10 +67,19 @@ def _split_letters(slots):
     return _SPLIT_KANJI.intersection(''.join(slot['literal'] for slot in slots.values()))
 
 
+def _single_occurrence(slots, split):
+    # Repeated mentions of one difficult character in a returning topic
+    # need the same protection as a series of distinct characters.
+    if len(split) != 1:
+        return False
+    char, = split
+    return sum(slot['literal'].count(char) for slot in slots.values()) == 1
+
+
 def _spelling(slots, split):
     # Reserve the prefix only inside this request. Never interpret a marker
     # originally written by the user, including one next to a split glyph.
-    if len(split) < 2 or any('【U' in slot['literal'] for slot in slots.values()):
+    if not split or _single_occurrence(slots, split) or any('【U' in slot['literal'] for slot in slots.values()):
         return None
     return {ord(ch): f'【U{ord(ch):04X}】' for ch in split}
 
@@ -79,7 +88,7 @@ def encode_selected_memo(instruction, wire, slots):
     split = _split_letters(slots)
     if not split:
         return instruction, wire
-    if len(split) == 1:
+    if _single_occurrence(slots, split):
         char, = split
         escape = json.dumps(char, ensure_ascii=True)[1:-1]
         hint = (f'出力するJSON文字列で、原文のUnicodeエスケープ {escape} はそのまま {escape} と記載してください。'

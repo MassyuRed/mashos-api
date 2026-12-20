@@ -362,9 +362,9 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
             admitted.append((semantic.source_start + emphasis[0], semantic.source_start + emphasis[1]))
         temporal = _calendar_time_adverb_span(sentence)
         if index and sentence.startswith(('その後、', 'そのあと、')) and type(meaning) is PieceSourceMeaning:
-            from .piece_interactions import exchange_starts
+            from .piece_interactions import interaction_starts
             if (meaning.saved_snapshot is not None and all(e.field_path == 'memo' for e in meaning.evidence)
-                    and index in exchange_starts([n.value for n in text_nodes])):
+                    and index in interaction_starts([n.value for n in text_nodes])):
                 temporal = (0, sentence.index('、'))
         written_time = supplemental_feeling_time_span(meaning, node) or bound_future_concern_topic_span(meaning, sentence)
         time_scope = scopes.get(node.node_id)

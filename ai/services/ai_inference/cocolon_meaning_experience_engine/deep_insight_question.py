@@ -16,6 +16,7 @@ from emlis_ai_evidence_ledger_service import (
 )
 from emlis_ai_safety_triage import build_emlis_safety_triage_decision
 
+from . import deep_insight_consultations as consultations
 from .deep_insight_theme import (
     THEME_ANGLES, THEME_CHOICE_PREMISES, THEME_DECISION_IN_SCENE, THEME_DECISION_TARGETS,
     THEME_DISTINCT_POSITIONS, THEME_EDITING_FORMS, THEME_EQUIVALENT_POSITIONS, THEME_QUESTION_FORMS,
@@ -1472,6 +1473,8 @@ def _recorded_choice_question(anchor):
     # A shorter clip may omit the chooser, modality, or a negation.
     if not _whole_record_sentence(anchor):
         return None
+    if turn := consultations.consultation_for(anchor.source.text, anchor.quote):
+        return turn.question()
     if _SUPPORT_IMPRESSION.fullmatch(anchor.quote):
         return "そのとき、何を手がかりにそう思いましたか？"
     if _REPLY_IMPRESSION.fullmatch(anchor.quote):
@@ -1858,6 +1861,9 @@ def _reason_in_matching_record_field(anchor, sources):
         return False
     siblings = [s for s in sources.values() if s.field == sibling_field and s.source_id == anchor.source.source_id
                 and s.source_version == anchor.source.source_version]
+    if len(siblings) <= 1 and (turn := consultations.consultation_for(
+            anchor.source.text, anchor.quote, siblings[0].text if siblings else "")) and turn.reason:
+        return True
     if len(siblings) <= 1 and _named_contact_reason(anchor, siblings[0] if siblings else None):
         return True
     sentence = _RECORD_SENTENCE.match(anchor.source.text)
@@ -2042,6 +2048,19 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
             # The scene or person can be just before a clipped non-action.
             # Restore only a complete sentence whose predicate the quote touches.
             prefix = re.split(r"[。！？!?\n\r]", selected.text[:anchor.start])[-1].lstrip()
+            sentence = prefix + quote + tail
+            if consultations.ambiguous_consultation(selected.text, sentence):
+                return "quote_unbound"
+            if turn := consultations.consultation_for(selected.text, sentence):
+                # In the anchored return construction の話に戻り marks
+                # the topic of an explicit self action, not reported speech.
+                context = turn.scene.replace("の話", "", 1) if turn.returned else turn.scene
+                if tail or not source_context_allows_finite_hints(context):
+                    return "quote_unbound"
+                anchor = _bind_anchor(selected, sentence)
+                if anchor is None:
+                    return "quote_unbound"
+                quote, prefix = anchor.quote, ""
             if counted := _COUNTED_CONTACT.fullmatch(prefix + quote + tail):
                 if tail or len(sources) != 1:
                     return "quote_unbound"
@@ -2534,6 +2553,8 @@ def _accept_surface(raw, *, plan, theme):
         if state_question:
             # The same two actions may be echoed with a plain attributive
             # ending (送りました → 送ったのは). Keep the original citation.
+            if turn := consultations.consultation_for(plan.anchor.source.text, plan.quote):
+                body = body.removeprefix(turn.act + "のは、")
             if _TWO_CONTACTS.fullmatch(plan.quote) or _explicit_contact(plan.quote):
                 body = body.removeprefix(_contact_past(plan.quote) + "のは、")
             # The writer can insert spaces around a numeral and switch
@@ -2622,7 +2643,7 @@ def _accept_surface(raw, *, plan, theme):
     # The checked reason clause already names the occasion, recipient
     # and action. Keep the exact citation in the receipt and reader input.
     if (plan.is_record_reason and not plan.condition
-            and _explicit_contact(plan.quote)):
+            and (_explicit_contact(plan.quote) or consultations.consultation_for(plan.anchor.source.text, plan.quote))):
         return body if body == _recorded_choice_question(plan.anchor) else None
     return question if len(question) <= 280 else None
 
@@ -2661,8 +2682,12 @@ def _confirm_reading(raw, plan, *, citation_verified=False):
         # changes the speaker or negates the reply or wish. Do not issue that fragment.
         tail = re.split(r"[。！？!?\n\r]", anchor.source.text[anchor.end:], maxsplit=1)[0].strip()
         quote = anchor.quote
-        # An acceptance cannot override the author's numbered explanation.
+        # An acceptance cannot override the author's own explanation.
         # Recheck the original source, independently of the reader payload.
+        if consultations.ambiguous_consultation(anchor.source.text, quote):
+            return False
+        if (turn := consultations.consultation_for(anchor.source.text, quote)) and turn.reason:
+            return False
         if _TIMED_CONTACT.fullmatch(quote):
             rows = _contact_review_occurrences(_numbered_contact_citations(anchor.source.text))
             if rows and not any(row["actions"] == [quote] and not row["reasons"] for row in rows.values()):
@@ -3373,6 +3398,16 @@ async def generate_question(prepared, sources, *, material, generate):
                           "資料全体で理由が未確認か確認してください。尋ねる場合は、そのsourceとquoteを空白を加えず"
                           "そのまま写し、focusはREASON、conditionは空文字、askは「引用した内容の理由」にします。"
                           "既出、回答済み、対象を区別できない場合はskipにします。")
+    if len(sources) == 1:
+        key, row = next(iter(sources.items()))
+        if (row.field in {"thought", "action"} and (turn := consultations.sole_unexplained(row.text))
+                and _bind_anchor(row, turn.quote)):
+            planning = {**prepared, "consultation": {"source": key, "quote": turn.quote, "scene": turn.scene}}
+            plan_guidance += ("\n同じ話題でも、相談をした相手と相談を受けた相手を区別します。"
+                              "consultationには本人の行動の原文とその場面があります。"
+                              "本人の行動の理由が他の記録・回答・訂正でもまだ分からなければ、そのsourceとquoteを"
+                              "そのまま使い、focusはREASON、conditionは空文字、askは「引用した内容の理由」です。"
+                              "他人の動機や、相手や話し手が分からない行動は聞かず、確認済みの場合もskipにします。")
     decision = _json_object(await generate(PLAN_SYSTEM_MESSAGE + source_guidance + plan_guidance, planning))
     if decision == {"decision": "skip"}:
         return QuestionRun(None, "no_merit")
@@ -3468,6 +3503,22 @@ async def generate_question(prepared, sources, *, material, generate):
         citation, _, body = question.partition(_CITATION_JOIN)
         reading = {"citation": citation[1:], "body": body, "material": prepared}
     if (plan.is_record_reason and not plan.condition
+            and (turn := consultations.consultation_for(plan.anchor.source.text, plan.quote))
+            and question == turn.question()):
+        reading = {**reading, "cited_source": plan.source, "citation": plan.quote,
+                   "other_consultations": [t.review() for t in consultations.turns(plan.anchor.source.text)
+                                           if t.quote != plan.quote],
+                   "consultation": turn.review(), "body": question}
+        source_guidance += ("\n今回は引用をcitation、完成文をquestionに分けています。"
+                            "consultationは引用を含む一場面、other_consultationsは別の場面です。"
+                            "まずquestionとconsultationのactionsを照合し、誰が誰に何の相談をして、"
+                            "本人が何をしたのか確かめます。相手・話題・時点は行動の一部で条件ではありません。"
+                            "理由はconsultationのreasonsとmaterial全体の本人の記録・回答・訂正で確かめます。"
+                            "同じ話題でも、別の相手の話を聞いた理由はこの相手の話を聞いた理由にはなりません。"
+                            "同じ場面の理由が確認済みならalready_answered、相手や役割が曖昧ならunclearです。"
+                            "本人の行動が一致し、reasonsが空で、他の資料にもその理由がなく、既出や見送りも"
+                            "なければ、未確認の理由を尋ねています。")
+    elif (plan.is_record_reason and not plan.condition
             and _explicit_contact(plan.quote)
             and question == _recorded_choice_question(plan.anchor)):
         reading = {"cited_source": plan.source, "citation": plan.quote, "body": question, **reading}

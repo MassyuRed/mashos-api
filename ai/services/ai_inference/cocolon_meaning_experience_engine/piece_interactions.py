@@ -3,7 +3,7 @@ import re
 
 
 _SELF = r'(?:私|わたし|僕|ぼく|俺|おれ)'
-_PEER = (r'(?:親友|友達|友だち|友人|同僚|上司|先輩|後輩|部下|先生|同級生|同期|'
+_PEER = (r'(?:親友|友達|友だち|友人|同僚|上司|部長|課長|店長|先輩|後輩|部下|先生|同級生|同期|'
          r'父|母|祖父|祖母|兄|姉|弟|妹|息子|娘|夫|妻|叔父|叔母|伯父|伯母|いとこ)')
 _TIME = (r'(?:今朝|今夜|昨夜|朝|午前中|午前|午後|昼休み|昼|夕方|夜|仕事帰り|帰り|'
          r'(?:午前|午後)?[0-9０-９一二三四五六七八九十]{1,3}時(?:半|ごろ|頃)?)')
@@ -95,15 +95,17 @@ def _repeated(lines):
 
 
 _TOPIC = r'[^「」。、！？!?\s]{1,36}?(?:について|のことで|の件で|を)'
+_SAME_TOPIC = re.compile(r'同じ(?:(?:件|用件|こと|話題|内容)(?:で|について|の|を))?')
+_NOMINAL = r'(?:[^「」。、！？!?\s]{1,36}の|同じ)(?=相談を受け)'
 _ASK = re.compile(
     rf'(?:(?P<writer>{_SELF})[はもが]、?)?(?P<peer>{_PEER})(?P<direction>に|から)も?、?'
-    rf'(?P<topic>{_TOPIC})相談(?P<verb>した|しました|された|されました)。')
+    rf'(?P<topic>{_TOPIC}|同じ(?:件|用件|こと|話題|内容)で|{_NOMINAL})相談(?P<verb>した|しました|された|されました|を受けた|を受けました)。')
 _ASKED_BY_PEER = re.compile(
     rf'(?P<peer>{_PEER})[がはも]、?(?P<writer>{_SELF})に、?'
-    rf'(?P<topic>{_TOPIC})相談(?:した|しました)。')
-_PIVOT = re.compile(r'(?:その後|そのあと|今度は|次は|続いて|途中から|逆に|反対に|最後に|最後は|もう一度)、?')
+    rf'(?P<topic>{_TOPIC}|同じ(?:件|用件|こと|話題|内容)で)相談(?:した|しました)。')
+_PIVOT = re.compile(r'(?:その後|そのあと|今度は|次は|次に|それから|続いて|途中から|逆に|反対に|最後に|最後は|もう一度)、?')
 _LISTEN = re.compile(r'(?:最後まで|じっくり|黙って|口を挟まずに|意見を言わずに)?'
-                     r'(?:話|相談|悩み)を(?:聞|聴)(?:いた|きました)。')
+                     r'(?:話|相談|悩み)を(?:最後まで|じっくり|黙って)?(?:聞|聴)(?:いた|きました)。')
 _RESPONSE = re.compile(r'(?:最後まで|じっくり|黙って)?(?:話|相談|悩み)を(?:聞|聴)いてくれ(?:た|ました)。'
                        r'|(?:具体的な)?(?:意見|案|提案|アドバイス)を(?:(?:出し|話し|し)て)?くれ(?:た|ました)。')
 
@@ -111,7 +113,7 @@ _RESPONSE = re.compile(r'(?:最後まで|じっくり|黙って)?(?:話|相談|�
 def _turn(text):
     ask = _ASK.fullmatch(text)
     if ask:
-        if ask['verb'].startswith('され') != (ask['direction'] == 'から'):
+        if ask['verb'].startswith(('され', 'を受け')) != (ask['direction'] == 'から'):
             return None
         turn = ask.groupdict()
     elif ask := _ASKED_BY_PEER.fullmatch(text):
@@ -123,37 +125,189 @@ def _turn(text):
     return turn
 
 
+_TOPIC_RETURN = re.compile(
+    rf'(?P<topic>[^、。「」！？!?\s]{{1,36}})の話に戻(?:って|ると|り)、?'
+    rf'(?:(?P<writer>{_SELF})[はが]、?)?(?:(?P<peer>{_PEER})(?P<direction>に|から))?'
+    r'(?:また|もう一度|再び)?相談(?P<verb>した|しました|された|されました|を受けた|を受けました)。')
+_ADVICE = re.compile(r'(?:具体的な)?(?:(?:意見|考え|案)を伝え|提案をし|案を出し)(?:た|ました)。')
+
+
+def _topic_key(turn):
+    return re.sub(r'(?:について|のことで|の件で|を|の)$', '', turn['topic'])
+
+
+def _resumed_turn(text, history, writer):
+    # A repeated topic alone cannot select a person from several
+    # conversations. Never create a new peer, subject or turn number.
+    m = _TOPIC_RETURN.fullmatch(text)
+    if not m or m['writer'] not in (writer, None):
+        return None
+    direction = 'から' if m['verb'].startswith(('され', 'を受け')) else 'に'
+    if m['direction'] not in (direction, None):
+        return None
+    options = [turn for turn in history[:-1] if _topic_key(turn) == m['topic']
+               and turn['direction'] == direction and m['peer'] in (turn['peer'], None)]
+    if len(options) == 1 and _topic_key(history[-1]) != m['topic']:
+        return options[0]
+
+
+def _response(text, turn, writer):
+    peer = turn['peer']
+    if turn['direction'] == 'に':
+        return re.fullmatch(rf'{peer}[はが]、?(?:まず)?(?:{writer}の)?(?:{_RESPONSE.pattern})', text)
+    subject = re.escape(_topic_key(turn).rsplit('の', 1)[-1])
+    return (
+        re.fullmatch(rf'(?:{writer}[はが]、?)?(?:まず)?(?:{peer}の)?{_LISTEN.pattern}', text) or
+        re.fullmatch(rf'{writer}[はが]、?(?:{peer}には?)?(?:{_ADVICE.pattern})', text)
+        or re.fullmatch(rf'{writer}[はが]、?{subject}の案を出した。', text))
+
+
+_JOINT = re.compile(rf'(?P<writer>{_SELF})は、?(?P<one>{_PEER})と(?P<two>{_PEER})(?P<request>(?:に|から).+)')
+
+
+def _joint_replies(first, lines):
+    # The order in which two people answer need not be the order of
+    # their names. Require one explicitly named response for each.
+    if len(lines) != 3 or first['one'] == first['two']:
+        return ()
+    writer = first['writer']
+    turn = _turn(first['two'] + first['request'])
+    if not turn or _SAME_TOPIC.fullmatch(turn['topic']):
+        return ()
+    remaining = {first['one'], first['two']}
+    for reply in lines[1:]:
+        named = [peer for peer in remaining if (
+            re.match(rf'{peer}[はが]', reply) if turn['direction'] == 'に'
+            else re.match(rf'{writer}[はが]、?{peer}[のに]', reply))]
+        if len(named) != 1 or not _response(reply, dict(turn, peer=named[0]), writer):
+            return ()
+        remaining.remove(named[0])
+    return (1, 2)
+
+
 def exchange_starts(lines):
-    """Validate the whole exchange before resolving any transition."""
+    """Validate replies against the current peer, not the first one."""
     if not lines:
         return ()
+    if joint := _JOINT.fullmatch(lines[0]):
+        return _joint_replies(joint, lines)
     first = _turn(lines[0])
-    if not first or not first['writer']:
+    if not first or _SAME_TOPIC.fullmatch(first['topic']):
         return ()
-    writer, peer = first['writer'], first['peer']
+    writer = first['writer']
+    if not writer:
+        # A subjectless passive start needs the author's own explicit
+        # reply before switching contacts.
+        reply = re.match(rf'({_SELF})[はが]', lines[1]) if len(lines) > 1 else None
+        if first['direction'] != 'から' or not reply or not _response(lines[1], first, reply[1]):
+            return ()
+        writer = reply[1]
 
-    def response(text, turn):
-        if turn['direction'] == 'に':
-            who, other, predicate = peer, writer, _RESPONSE
-        else:
-            who, other, predicate = writer, peer, _LISTEN
-        return re.fullmatch(rf'{who}[はが]、?(?:まず)?(?:{other}の)?(?:{predicate.pattern})', text)
-
-    turn, i, starts = first, 1, []
+    history, i, starts = [first], 1, []
     while i < len(lines):
-        if response(lines[i], turn):
+        previous = history[-1]
+        if _response(lines[i], previous, writer):
             i += 1
             if i == len(lines):
                 break
         pivot = _PIVOT.match(lines[i])
-        following = _turn(lines[i][pivot.end():] if pivot else lines[i])
-        if (not following or following['writer'] not in (writer, None) or following['peer'] != peer
-                or turn['direction'] == following['direction'] or (not following['writer'] and not pivot)):
-            return ()
+        text = lines[i][pivot.end():] if pivot else lines[i]
+        following = _turn(text)
+        if not following:
+            following = _resumed_turn(text, history, writer)
+            if not following:
+                return ()
+        else:
+            if following['writer'] not in (writer, None):
+                return ()
+            same_peer = following['peer'] == previous['peer']
+            if _SAME_TOPIC.fullmatch(following['topic']):
+                if same_peer or any(_topic_key(t) != _topic_key(first) for t in history):
+                    return ()
+                following['topic'] = first['topic']
+            if same_peer:
+                if (previous['direction'] == following['direction']
+                        or (not following['writer'] and not pivot)):
+                    return ()
+            elif (_topic_key(following) != _topic_key(previous)
+                    or (not following['writer'] and not pivot
+                        and not text.startswith(following['peer'] + following['direction'] + 'も'))):
+                return ()
         starts.append(i)
-        turn = following
+        history.append(following)
         i += 1
     return tuple(starts)
+
+
+_CHECK = r'(?:見直し|読み返し|確認し|見返し|点検し)(?:た|ました)'
+_CHECK_ONCE = re.compile(rf'{_SETTING}(?P<item>[^、。「」！？!?\s]{{1,30}})を(?P<act>{_CHECK})。')
+# A single unrelated event can interrupt an account. It stays in
+# the excerpt; it cannot introduce another possible writer or contact.
+_INTERRUPTION = re.compile(
+    r'(?:途中で|その後、|そのあと、|それから、?|いったん|一度)?'
+    r'[^「」。、！？!?\s]{1,48}(?:鳴った|届いた|止んだ|降った|沸いた|着いた|'
+    r'片付けた|片づけた|洗った|干した|飲んだ|食べた|閉めた|開けた|休んだ|出た)。')
+_OTHER_ACTOR = re.compile(rf'{_SELF}|{_PEER}|さん|[「」]|誰|だれ|別の人|代わりに|と言|相談|連絡|話し|'
+                          r'電話|メール|LINE|メッセージ|見直し|読み返し|確認し|見返し|点検し|たかった')
+
+
+def _resumed_action(lines):
+    """Keep the entire interruption and return. Never synthesize an ordinal."""
+    if len(lines) not in (4, 5):
+        return ()
+    contact = _ACTION.fullmatch(lines[0])
+    head = contact or _CHECK_ONCE.fullmatch(lines[0])
+    if not head or (contact and contact['again']):
+        return ()
+    gap = 2 if _purpose(lines[1]) else 1
+    if len(lines) != gap + 3 or not _purpose(lines[-1]):
+        return ()
+    event = lines[gap]
+    if contact:
+        target = re.escape(head['peer']) + 'に'
+        if '電話' in head['act']:
+            event = event.removeprefix(head['peer'] + 'との電話を切って')
+        is_message = '電話' not in head['act']
+    else:
+        if re.search(r'[はがを]|と(?:言|聞)|その|あの', head['item']):
+            return ()
+        target = re.escape(head['item']) + 'を'
+        is_message = False
+    if (not _INTERRUPTION.fullmatch(event) or _OTHER_ACTOR.search(event)
+            or re.search(r'は|が(?!鳴った|届いた|止んだ|降った|沸いた)', event)):
+        return ()
+    marker = r'(?:また|もう一度|もう一回|再び' + ('|もう一通' if is_message else '') + ')'
+    if not re.fullmatch(
+            rf"(?:その後、|そのあと、|それから、?)?(?:{head['writer']}は、?)?"
+            rf"(?:{marker}(?:{target})?|{target}{marker}){head['act']}。", lines[gap + 1]):
+        return ()
+    return gap, gap + 1
+
+
+def _returned_contact(lines):
+    """An explicit return to a series can leave the occurrence unstated."""
+    if len(lines) != 3:
+        return False
+    head = _COUNTED.fullmatch(lines[0])
+    other = re.fullmatch(rf'別(?:件|の用件)で(?P<peer>{_PEER})に{_SINGLE}。', lines[1])
+    if not head or not other or head['peer'] == other['peer']:
+        return False
+    count = re.search(rf'({_NUMBER})(?:回|度|通)', lines[0][head.end('peer'):])
+    if not count or _number(count[1]) < 2:
+        return False
+    medium = re.search('電話|メール|メッセージ|LINE', lines[0])[0]
+    prefix = f"{head['peer']}への{medium}の話に戻"
+    resume = re.fullmatch(re.escape(prefix) + r'(?:ると|って|り)、(.+)', lines[2])
+    if not resume or re.search(rf'{_NUMBER}(?:回|度|通)目|最初|最後|初めて|何度目|何回目', resume[1]):
+        return False
+    action = '電話した' if medium == '電話' else medium + 'を送った'
+    if resume[1].startswith(action + 'のは'):
+        return _purpose(resume[1][len(action + 'のは'):].removeprefix('、'))
+    return resume[1].endswith('た。') and _purpose(resume[1][:-1] + 'からだ。')
+
+
+def interaction_starts(lines):
+    return exchange_starts(lines) or _resumed_action(lines)
 
 
 def interaction_span(memo, paragraphs, action):
@@ -170,7 +324,7 @@ def interaction_span(memo, paragraphs, action):
     texts = [p[0].strip() for p in lines]
     matches = []
     for start, line in enumerate(texts):
-        if not re.match(rf'(?:{_SELF}|{_PEER})[はが]', line):
+        if not re.match(rf'(?:{_SELF}[はが]|{_PEER}(?:[はが]|から))', line):
             continue
         for end in range(start, min(start + 3, len(lines))):
             if not texts[end].endswith('。'):
@@ -179,7 +333,8 @@ def interaction_span(memo, paragraphs, action):
             if len(part) > 420:
                 break
             sentences = re.findall(r'[^。]+。', part)
-            if ''.join(sentences) == part and (_repeated(sentences) or exchange_starts(sentences)):
+            if ''.join(sentences) == part and (
+                    _repeated(sentences) or _returned_contact(sentences) or interaction_starts(sentences)):
                 # A reply or a further change of speaker can complete a
                 # shorter exchange. Never discard a separate conversation.
                 if not matches or matches[-1][1] < end:
@@ -190,12 +345,12 @@ def interaction_span(memo, paragraphs, action):
     if len(matches) != 1:
         return None
     start, end = matches[0]
-    review = _REVIEWED.match(texts[start])
+    review = _REVIEWED.match(texts[start]) or _CHECK_ONCE.match(texts[start])
     for text in [*texts[:start], *texts[end + 1:], action.strip()]:
         if ((review and re.search(r'見直し|読み返し|確認し|見返し|点検し', text))
                 or _DEPENDENT_START.match(text) or _OTHER_DECISION.search(text)
                 or _ACCOUNT_OUTSIDE.search(text) or _QUALIFIED_CONTEXT.search(text)
-                or re.search(r'相談|電話|メール|LINE|メッセージ|時点|(?:話|悩み)を[聴聞]|から(?:だ|です)。|'
+                or re.search(r'話に戻|相談|電話|メール|LINE|メッセージ|時点|(?:話|悩み)を[聴聞]|から(?:だ|です)。|'
                              r'助言|アドバイス|提案|(?:意見|案)を|返事|返答|取り違え|架空|空想|(?:台本|練習|例)だ|ただし|'
                              r'訂正|実際[には]|本当は|ていな|なかった|ていません|日記の|の話|の理由|'
                              r'[一二三四五六七八九十0-9０-９](?:通|回|度)目|(?:書い|話し|聞い)たのは', text)):
