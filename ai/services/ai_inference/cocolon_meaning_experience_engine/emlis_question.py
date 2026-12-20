@@ -1333,15 +1333,20 @@ _CLOCK = (r'(?<![0-9０-９])(?:(?:朝|昼|夜|夕方|午前|午後)の?)?'
           r'(?:[01０１]?[0-9０-９]|[2２][0-3０-３]|十[一二]?|[一二三四五六七八九])時(?!間)'
           r'(?:半|[0-5０-５]?[0-9０-９]分)?')
 _ROUTINE_DAY = rf'(?:{_DAILY_DATE}|毎週[月火水木金土日]曜日?|(?:平日|休みの日|休日|週末)(?:の(?:朝|昼|夕方|夜))?)'
-_ROUTINE_TIME = (rf'(?:(?:{_CLOCK}(?:から|に|は)?|帰宅してから|'
-                 r'(?:帰宅後|仕事のあと|会社帰り|通勤(?:のとき|の時|中|前)|登校前|出勤前|寝る前|就寝前|'
-                 r'(?:仕事|授業|部活)が終わった(?:後|あと)|(?:学校|仕事)から帰った(?:後|あと)|'
-                 r'(?:朝ごはん|晩ごはん|朝食|昼食|夕食|食事)の?(?:前|後|あと))(?:に|は)?)[、，,]?)?')
-_PRACTICE_OBJECT = rf'(?!何|誰|仮定|伝聞){_ACTIVITY_NOUN}'
+# An exact time and a point in a daily routine can describe the same
+# choice. Allow at most one of each and retain the writer's order.
+_CLOCK_PHRASE = rf'{_CLOCK}(?:から|には?|は)?[、，,]?'
+_RELATIVE_TIME = (r'(?:帰宅してから|(?:帰宅後|仕事のあと|会社帰り|通勤(?:のとき|の時|中|前)|'
+                  r'登校前|出勤前|寝る前|就寝前|(?:仕事|授業|部活)が終わった(?:後|あと)|'
+                  r'(?:学校|仕事)から帰った(?:後|あと)|お?風呂に入る前|お?風呂に入った(?:後|あと)|'
+                  r'(?:朝ごはん|晩ごはん|朝食|昼食|夕食|食事|お?風呂|入浴)の?(?:前|後|あと))(?:には?|は)?)[、，,]?')
+_ROUTINE_TIME = rf'(?:{_CLOCK_PHRASE}(?:{_RELATIVE_TIME})?|{_RELATIVE_TIME}(?:{_CLOCK_PHRASE})?)?'
+_PRACTICE_MODIFIER = r'(?:新しい|難しい|短い|長い|好きな|得意な|苦手な|お気に入りの|いつもの|次の|前回の|今度の)'
+_PRACTICE_OBJECT = rf'{_PRACTICE_MODIFIER}?(?!何|誰|仮定|伝聞){_ACTIVITY_NOUN}'
 _PRACTICE = _timed_action(_PRACTICE_OBJECT + 'を', '練習する') + '|' + _timed_action(_PRACTICE_OBJECT + 'の?練習を?', 'する')
 _ROUTINE = re.compile(
     _DECISION_SELF + r'(?P<choice>'
-    rf'(?:{_ROUTINE_DAY}(?:から|に|は)?[、，,]?){{0,2}}{_ROUTINE_TIME}'
+    rf'(?:{_ROUTINE_DAY}(?:から|には?|は)?[、，,]?){{0,2}}{_ROUTINE_TIME}'
     rf'(?:(?P<exercise>{_EXERCISE})|(?P<evening>{_FOR_HOW_LONG}{_EVENING})|'
     rf'(?P<commute>{_COMMUTE})|(?P<meal>{_MEAL})|'
     rf'(?P<study>(?:(?:学校に行く前|仕事に行く前|授業の前|授業の後|始業前|寝る前|放課後)(?:に|は)?[、，,]?)?{_STUDY})|'
@@ -1523,7 +1528,7 @@ def _routine_step(detail, answers):
     if len(answers) == 1:
         if detail['routine'] in ('study', 'practice') and not re.search(
                 rf'{_CLOCK}|毎朝|毎晩|(?:朝|昼|夜)(?![一-鿿々])|朝食|昼食|昼休み|夕食|夕方|午前|午後|'
-                r'帰宅|出勤|登校|学校帰り|仕事帰り|仕事の|寝る前|就寝前|食後|食の|食前|通勤|放課後|行く前|'
+                r'帰宅|出勤|登校|学校帰り|仕事帰り|仕事の|寝る前|就寝前|入浴|風呂|食後|食の|食前|通勤|放課後|行く前|'
                 r'始業前|授業の(?:前|後)|終わった(?:後|あと)|帰った(?:後|あと)',
                 detail['activity']):
             # A duration alone does not establish a time of day.

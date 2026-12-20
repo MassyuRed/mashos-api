@@ -110,8 +110,8 @@ def recorded_sequence(record, roots, events, memo_events):
     if not parsed:
         return None
     event, steps = parsed
-    # A shorter plan can divide the original memo into sentences. Each
-    # must still have an undisputed, first-person recorded witness.
+    # A shorter plan may select just the responses. Preserve the complete
+    # original field as evidence and require every answer and reason.
     for i, root in enumerate(roots):
         selected = events if i else memo_events
         number, text = root['field'], root['quote']
@@ -123,6 +123,11 @@ def recorded_sequence(record, roots, events, memo_events):
             # as one quote. Only a lossless cover at sentence boundaries
             # counts. No skipped, repeated or clipped words.
             covered = {0}
+            # The only recoverable omission is the independent opening
+            # sentence naming this request. It must be present verbatim
+            # in this very memo, never inferred from another record.
+            if i == 0 and len(spans) > 1 and spans[0] == event[0] + '。':
+                covered.add(1)
             for end in range(1, len(spans) + 1):
                 if any((number, ''.join(spans[start:end]).strip(_STOPS)) in selected for start in covered):
                     covered.add(end)
@@ -149,6 +154,8 @@ def comparison(explanations):
         return None
     subject = a['target'] + ('の誘い' if a.re is _INVITATION_EVENT else 'の依頼')
     title = subject + 'にどう答えたか'
+    if a.re is _REQUEST_EVENT and 'の' in a['target']:
+        title = a['target'] + 'を頼まれたときの返事'
     if first[-1].decision == second[-1].decision:
         criterion = (f'どちらの場面でも、最後は{first[-1].polite}。'
                      if first[-1].plain == second[-1].plain else 'どちらの場面でも、最後の返事は同じでした。')

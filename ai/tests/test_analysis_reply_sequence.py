@@ -199,3 +199,70 @@ def test_last_reply_may_be_reviewed_but_only_a_resolved_whole_clause_can_support
         core._apply_semantic_qualification_review(prepared, nodes, {key: decision})
         assert has_sequence() == (review == 'STATED')
     assert pending == [dict(source_field=1, source_quote=quote)]
+
+
+SHIFT = '店長からシフトの交代を頼まれた。'
+SHIFT_NOTES = (SHIFT + '最初は引き受けたけど、予定が入ったので断った。その後、予定が空いたので引き受けた。',
+               SHIFT + '時間がなかったので断った。')
+
+
+@pytest.mark.parametrize('selection', ['answers', 'other_task', 'missing_first', 'missing_last', 'partial',
+                                       'wish', 'judgment', 'foreign', 'unknown'])
+def test_only_the_original_opening_request_may_be_omitted_from_the_selected_quotes(selection):
+    snapshot = source_snapshot(2, tier='plus')
+    for row, text in zip(snapshot['members'], SHIFT_NOTES, strict=True):
+        row['original'].update(memo=text, memo_action='', category=['仕事'])
+    if selection == 'other_task':
+        snapshot['members'][1]['original']['memo'] = SHIFT_NOTES[1].replace('シフトの交代', '棚卸し')
+    prepared = maps.prepare_semantic_map(OWNER, snapshot,
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for f in material['fields']:
+        event, *replies = core._semantic_qualification_spans(f['text'])
+        text = ''.join(replies)
+        if f['field'] == 1:
+            if selection == 'missing_first':
+                text = replies[-1]
+            if selection == 'missing_last':
+                text = replies[0]
+            if selection == 'partial':
+                text = text.removeprefix('最初は引き受けたけど、')
+        unit = dict(source_mode='RECORDED', unknowns=[], evidence=[dict(field=f['field'], quote=text)])
+        nodes.append(dict(node_id=f"n{f['field']}", perspective='SELF', units=[unit]))
+    if selection in ('wish', 'judgment', 'foreign', 'unknown'):
+        review = dict(source_mode={'wish': 'PERSON_WISH', 'judgment': 'PERSON_JUDGMENT'}.get(selection, 'RECORDED'),
+                      unknowns=[], evidence=[dict(field=1, quote=SHIFT)])
+        if selection == 'unknown':
+            review['unknowns'] = [dict(source_field=1, source_quote=SHIFT)]
+        nodes.append(dict(node_id='n3', perspective='OBSERVED_INTERACTION' if selection == 'foreign' else 'SELF',
+                          units=[review]))
+    found = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('reply_sequence'))
+    pairs = [c for c in found if c['connection'] and c['connection'][1] == SEQUENCE_EDGE]
+    if selection != 'answers':
+        assert not pairs
+        return
+    pair, = pairs
+    assert [scene[2] for scene in pair['scenes']] == list(SHIFT_NOTES)
+    assert [scene[0][0]['quote'] for scene in pair['scenes']] == list(SHIFT_NOTES)
+    assert pair['visible']['title'] == 'シフトの交代を頼まれたときの返事'
+
+
+def test_history_merge_recovers_the_request_in_each_original_note_without_swapping_the_reasons(monkeypatch):
+    import test_analysis_merge_scoped_commitments as history
+
+    packet = history.packet
+
+    def select_only_replies(stage, nodes):
+        return packet(stage, [[[(field, span) for field, text in unit
+                                for span in core._semantic_qualification_spans(text)[1:]]
+                               for unit in units] for units in nodes])
+
+    monkeypatch.setattr(history, 'packet', select_only_replies)
+    saved = _choices_for_view('reply_sequence', SHIFT_NOTES)
+    plus, brief = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert '最初は引き受けました。その後、予定が入ったので、断りました。最後は予定が空いたので、引き受けました。' in brief
+    assert 'その後、断ったのは、予定が入ったからです。最後に引き受けたのは、予定が空いたからです。' in detail
+    assert [n['explanation'] for n in plus['nodes']] == list(SHIFT_NOTES)
+    assert [n['context'] for n in premium['nodes']] == [['選んだ理由', '予定が空いた'], ['選んだ理由', '時間がなかった']]

@@ -1492,8 +1492,10 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     blocked = defaultdict(list)
     self_passages, decision_passages = set(), set()
     wish_passages, disputed = set(), set()
-    whole_answer_wishes = set()
+    whole_answer_wishes, non_recorded = set(), set()
     for node, unit, field, quote in _primary_structure_origins(material, nodes).values():
+        if allow_reply_sequence and unit['source_mode'] != 'RECORDED':
+            non_recorded.add(field['field'])
         if (allow_shared_action and field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'
                 and quote == field['text'] and node['perspective'] == 'SELF' and not unit['unknowns']
                 and unit['source_mode'] == 'PERSON_WISH' and len(node['units']) == len(unit['evidence']) == 1):
@@ -1580,7 +1582,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         # dispute check. A past form such as 提出した also occurs inside the
         # thought 提出したくない and is not the event in that field.
         resolved = False
-        if choice.kind == 'reply_sequence' and any(blocked[root['field']] for root in choice.roots):
+        if choice.kind == 'reply_sequence' and any(
+                root['field'] in non_recorded or blocked[root['field']] for root in choice.roots):
             continue
         if choice.kind == 'shared_action' and len(choice.roots) == 1:
             root, = choice.roots
