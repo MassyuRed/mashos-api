@@ -1089,7 +1089,7 @@ def _receive_consultation(current, memo, action, records):
     if '訂正' in memo:
         from .observation_consultation_turns import receive_revision
 
-        if revised := receive_revision(memo, action, follow):
+        if revised := receive_revision(memo, action, follow, anxiety=_degree(current, '不安')):
             return revised
 
     if 'と' in action and 'から' in action:

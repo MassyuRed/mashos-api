@@ -40,7 +40,11 @@ def test_exact_source_blocks_and_rejection_of_altered_reasons(tier, focus):
     wire = build_piece_model_messages(prepared, include_authoring_constraints=True, source_request=request)
     slots = json.loads(wire[1]['content'])['control']['field_slots']
     fields = {k: slot['literal'] for k, slot in slots.items()}
-    assert list(fields.values()) == focus.splitlines()
+    from cocolon_meaning_experience_engine.preparation_sources import piece_model_field_slots
+    from piece_9b_json import decode_selected_memo
+    source_slots = piece_model_field_slots(prepared.payload())
+    assert [slot['literal'] for slot in source_slots.values()] == focus.splitlines()
+    assert list(decode_selected_memo(fields, source_slots).values()) == focus.splitlines()
     assert '展示の写真' not in wire[1]['content'] and '会で頼まれた資料' not in wire[1]['content']
 
     def admit(candidate):

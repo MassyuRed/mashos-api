@@ -32,11 +32,12 @@ def _save(records, *, cited=None, reading=None):
         messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
         if phase == 'PLAN':
             fields = json.loads(prepared.material_json)['fields']
-            selections = []
+            selections = [[] for _ in records]
             for f in fields:
                 sentences = core._semantic_qualification_spans(f['text'])
                 indexes = cited[f['record'] - 1] if cited else range(len(sentences))
-                selections.append([[(f['field'], sentences[i]) for i in indexes]])
+                citations = [(f['field'], sentences[i]) for i in indexes]
+                selections[f['record'] - 1].extend(citations[i:i + 4] for i in range(0, len(citations), 4))
             raw = packet(prepared, selections)
             plan = core.admit_semantic_node_local_v4_plan_response(prepared, raw)
         elif phase == 'NODES':

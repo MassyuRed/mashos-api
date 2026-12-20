@@ -297,7 +297,7 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
             raise unavailable('complete_sentence_required')
         pieces.extend(complete)
     # This is the source limit. The generated Piece still has its own cap.
-    if not pieces or len(pieces) > 8:
+    if not pieces or len(pieces) > 10 or (len(pieces) > 8 and (written_labels or '訂正。' not in text)):
         raise unavailable('complete_sentence_required')
     if len(pieces) > 6 and not written_labels:
         from cocolon_meaning_experience_engine.piece_consultation_episode import corrected_sequence

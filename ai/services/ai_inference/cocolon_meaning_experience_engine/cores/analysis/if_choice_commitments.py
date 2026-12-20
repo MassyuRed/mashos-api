@@ -386,14 +386,19 @@ def _participant(peer):
 
 def _interrupts(peer):
     person = _participant(peer)
-    during = (rf'(?:{person}が(?:話し終(?:わる|える)前に|話している(?:途中|間)(?:に|でも|で)?)|'
+    # Even when the first timing is fine, an alternative during the same
+    # person's turn still conflicts with a request not to interrupt.
+    before = r'(?:(?:何かを)?話(?:し始める|そうとする|す)前[、 ]*(?:あるいは|または|もしくは))?'
+    during = (rf'(?:{person}が(?:話し終(?:わる|える)前に|{before}話している(?:途中|間|最中)(?:に|でも|でさえ|で)?)|'
               rf'{person}の(?:話|説明|発言)の途中で)')
     interruption = r'(?:口を挟(?:みます|む|み、|んで)|割り込(?:みます|む|み、|んで))'
+    spoken = (r'(?:(?:まずは?|手を止めずに)[、 ]*)?(?:「[^「」\n]{1,80}」と[、 ]*)?'
+              r'(?:穏やかに|静かに|丁寧に|そっと|優しく)?(?:伝え|尋ね|声をかけ|話しかけ)(?:ます|る|、|て)')
     return re.compile(
         r'(?:^|[。、 ]|まず|私は|自分から)'
         rf'(?:(?:{person}の)?(?:話|発言|説明)を(?:途中で)?(?:遮|さえぎ)(?:ります|る|り、|って)|'
         rf'(?:{person}の)?(?:話|発言|説明|会話)に割り込(?:みます|む|み、|んで)|'
-        rf'途中で{interruption}|{during}[、 ]*(?:{interruption}|'
+        rf'途中で{interruption}|{during}[、 ]*(?:{interruption}|{spoken}|'
         r'発言(?:します|する|し、|して)|(?:自分の|私の)?(?:意見|考え)を(?:伝え|述べ)(?:ます|る|、|て)))'
         r'(?:(?<=[てで、])(?!は|いな|いま|しまわ|も)|(?=。|、|$|自分|ことにし))')
 
@@ -826,7 +831,7 @@ _SHOWS_FACE = re.compile(
     r'(?=。|、|$|自分|ことにし)')
 
 
-def express_limits(limits):
+def express_limits(limits, *, listen_to=None):
     """Return a check and a specific clarification for each explicit condition."""
     for limit in limits:
         for part in _clauses(limit):
@@ -856,7 +861,10 @@ def express_limits(limits):
                 yield _UnaskedAdvice(peer), f'{peer}から助言を求められるまで、どんなふうに関わっていたいですか？'
             if turn := _LET_FINISH.fullmatch(part):
                 peer = turn['speaker'] or turn['owner']
-                yield _interrupts(peer), f'{peer}が話し終わるまで待つとしたら、その後、どんなふうに話したいですか？'
+                if listen_to and _SAME.get(listen_to, listen_to) == _SAME.get(peer, peer):
+                    yield _interrupts(peer), f'{peer}が話し終わるまで、どんなふうに耳を傾けたいですか？'
+                else:
+                    yield _interrupts(peer), f'{peer}が話し終わるまで待つとしたら、その後、どんなふうに話したいですか？'
             if appointment := _CHECK_AVAILABILITY.fullmatch(part):
                 peer = appointment['peer']
                 yield _DateBeforeChecking(peer), f'{peer}の都合を聞いてから日を決めるために、まず何を伝えたいですか？'
@@ -1243,13 +1251,9 @@ _EXCHANGE = re.compile(
 
 
 def _earlier_contacts(history):
-    # Only speaker labels in a transcript establish participants. A name or
-    # a first-person statement in someone else's speech does not.
-    contacts = set()
-    for quote in _QUOTED.finditer(history):
-        author = _DESCRIBED_SPEAKER.match(history[quote.end():])
-        if author and not re.fullmatch(_WRITER, author[1]):
-            contacts.add(author[1])
+    # Only the speaker counts, not a name inside someone else's words.
+    contacts = {author for _, author in _attributed_quotes(history)
+                if author and not re.fullmatch(_WRITER, author)}
     outside = _QUOTED.sub('', history)
     for exchange in (outside, *(_QUOTED.sub('', q[0][1:-1]) for q in _QUOTED.finditer(history))):
         labels = _SPEAKER_LABEL.findall(exchange)
@@ -1262,7 +1266,7 @@ def _earlier_contacts(history):
 
 
 _REPLY = re.compile(
-    rf'(?P<label>{_CORRECTION})?(?:私|わたし|自分)[はが][、 ]*'
+    rf'(?P<label>{_CORRECTION})?(?P<writer>(?:私|わたし|自分)[はが][、 ]*)?'
     rf'(?P<change>(?:(?:前|最初|先ほど|さっき)の)?(?:返事|判断|答え|決定)を{_AGAIN}(?:訂正|変更)し(?:て)?[、 ]*)?'
     rf'{_TURN_TIME}(?P<topic>[一-龥々ァ-ヴーぁ-ん]{{1,32}})'
     r'(?P<answer>を(?:引き受ける|引き受けない|断る|辞退する)|に(?:参加|出席|応募)(?:する|しない))'
@@ -1286,16 +1290,24 @@ def _dialogue_lines(text):
 def corrected_replies(intent):
     """Only the writer can replace an answer, and only for the same subject."""
     decisions = {}
+    active = set()
     corrected = False
-    for speaker, sentence in _dialogue_lines(_QUOTED.sub('', intent)):
+    for speaker, sentence in _dialogue_lines(_QUOTED.sub('…', intent)):
         reply = _REPLY.fullmatch(sentence) if speaker is None else None
-        if not reply:
+        # A dropped subject is local to an uninterrupted series of decisions
+        # by the writer. A quoted intervening turn must remain a boundary.
+        if not reply or not (reply['writer'] or reply['label']):
+            active.clear()
             continue
         answer = reply['answer']
         # Accepting and declining a role are alternatives. Applying and
         # attending are independent decisions even at the same event.
         subject = answer.removesuffix('しない').removesuffix('する') if answer.startswith('に') else '役割'
         key = (reply['topic'], subject)
+        if not reply['writer'] and key not in active:
+            active.clear()
+            continue
+        active.add(key)
         changed = bool(reply['label'] or reply['change'])
         corrected |= changed
         if changed or reply['settled'] or key in decisions:
@@ -1319,12 +1331,62 @@ _MISSING_SPEAKER = re.compile(
     r'(?:^|[「『。／/\n])\s*[:：]|[」』]\s*[「『]')
 _WRITER = r'(?:私|わたし|僕|ぼく|自分)'
 _ATTRIBUTION = re.compile(rf'({_CONTACT}|{_WRITER})(?:[はがも]|[:：])?{_AGAIN}[、 ]*$')
-_AFTER_SPEECH = re.compile(rf'と[、 ]*({_CONTACT}|{_WRITER})[がはも](?:言|伝え|答え|話し)')
+_AFTER_SPEECH = re.compile(rf'と[、 ]*({_CONTACT}|{_WRITER})[がはも](?:言|伝え|答え|話し|繰り返し)')
+_WHO = (rf'(?:(?P<old>{_CONTACT}|{_WRITER})(?:では|じゃ)なく(?:て)?[、 ]*)?'
+        rf'(?P<author>{_CONTACT}|{_WRITER})(?:だった|でした|です|だ)?(?=[。、！？\n]|$)')
 _DESCRIBED_SPEAKER = re.compile(
-    rf'(?:と|って|[。、]\s*そう)(?:言った|答えた|伝えた|話した|書いた|言い換えた|繰り返した|元の(?:言い方|表現)に戻った)の[はもが][、 ]*'
-    rf'(?:(?:{_CONTACT}|{_WRITER})(?:では|じゃ)なく[、 ]*)?({_CONTACT}|{_WRITER})(?:だった|でした|です|だ)?(?=[。、！？\n]|$)')
+    rf'(?:と|って|[。、]\s*そう)(?:言った|答えた|伝えた|話した|書いた|言い換えた|繰り返した|元の(?:言い方|表現)に戻った)の[はもが][、 ]*{_WHO}')
+_REASSIGNED = re.compile(
+    rf'[。！？\n]\s*{_CORRECTION}(?:今の|直前の|先ほどの|さっきの)?(?:発言者|話者|発言をしたの)[はが][、 ]*{_WHO}')
+
+
+def _speaker_key(name):
+    return '私' if re.fullmatch(_WRITER, name or '') else _SAME.get(name, name)
+
+
+def _attributed_quotes(text):
+    """Resolve a speaker correction by occurrence, without changing the transcript."""
+    turns = []
+    for quote in _QUOTED.finditer(text):
+        speech = quote[0][1:-1]
+        prefix, suffix = text[:quote.start()], text[quote.end():]
+        described = _DESCRIBED_SPEAKER.match(suffix)
+        named = _AFTER_SPEECH.match(suffix) or _ATTRIBUTION.search(prefix)
+        author = described['author'] if described else named[1] if named else None
+        # A following "直前の発言者は…" can refer to a correction itself.
+        # Resolve that chain against the newly named person, then update
+        # only the original turn. An inconsistent speaker stays unknown.
+        if author:
+            end = described.end() if described else re.match(r'[^。！？\n「『]*', suffix).end()
+            while correction := _REASSIGNED.match(suffix, end):
+                if correction['old'] and _speaker_key(correction['old']) != _speaker_key(author):
+                    author = ''
+                    break
+                author = correction['author']
+                end = correction.end()
+        # A correction that repeats the words is not another offer. If two
+        # people said the same thing, require a unique original speaker.
+        if described and re.search(rf'(?:^|[。！？\n])\s*{_CORRECTION}$', prefix):
+            old = _speaker_key(described['old'])
+            targets = [i for i, (line, person) in enumerate(turns)
+                       if line == speech and (not old or _speaker_key(person) == old)]
+            if len(targets) == 1:
+                turns[targets[0]] = (speech, author)
+            elif len(targets) > 1:
+                # A correction with no unique target cannot confirm a task
+                # for the writer, even if one of the original speakers was "私".
+                for index in targets:
+                    turns[index] = (speech, '')
+            elif not any(line == speech for line, _ in turns):
+                turns.append((speech, author))
+            continue
+        turns.append((speech, author))
+    return turns
+
+
 _TASK_FORMS = {form: pair for pair in (
     ('作る', '作ります'), ('運ぶ', '運びます'), ('書く', '書きます'), ('送る', '送ります'),
+    ('描く', '描きます'),
     ('撮る', '撮ります'), ('選ぶ', '選びます'), ('買う', '買います'), ('貼る', '貼ります'),
     ('持つ', '持ちます'), ('渡す', '渡します'), ('届ける', '届けます'), ('引き受ける', '引き受けます'),
 ) for form in pair}
@@ -1350,22 +1412,18 @@ def quoted_tasks(intent):
             forms = _TASK_FORMS.get(verb, (stem + 'する', stem + 'します'))
             (owned if owner else offered).add((item, forms))
 
-    for quote in _QUOTED.finditer(intent):
-        suffix = intent[quote.end():]
-        author = (_DESCRIBED_SPEAKER.match(suffix) or _AFTER_SPEECH.match(suffix)
-                  or _ATTRIBUTION.search(intent[:quote.start()]))
-        speech = quote[0][1:-1]
+    for speech, author in _attributed_quotes(intent):
         labelled = _SPEAKER_LABEL.search(speech)
-        if not (author or shared or labelled):
+        if author is None and not (shared or labelled):
             continue
         for speaker, line in _dialogue_lines(speech):
             if author and not labelled and speaker is None:
-                speaker = author[1]
+                speaker = author
             remember(line, re.fullmatch(_WRITER, speaker or ''))
     for speaker, line in _dialogue_lines(outside):
         if speaker is not None:
             remember(line, re.fullmatch(_WRITER, speaker))
-        elif reply := _REPLY.fullmatch(line):
+        elif (reply := _REPLY.fullmatch(line)) and reply['writer']:
             remember(reply['topic'] + reply['answer'], True)
         elif re.match(rf'{_WRITER}[がはも]', line):
             remember(line, True)
@@ -1373,7 +1431,7 @@ def quoted_tasks(intent):
     for item, forms in sorted(offered - owned):
         rule = re.compile(rf'(?:^|[。、 ]|{_WRITER}[はがもで]){re.escape(item)}(?:{"|".join(forms)})'
                           rf'(?:{_ACTION_END}|(?=」と(?:伝え|答え|約束し)ます))')
-        yield rule, 'この場面で、ご自身はどんなふうに関わりたいですか？'
+        yield rule, f'「{item}{forms[0]}」ことを、ご自身の選択肢にも入れたいですか？'
 
 
 def unclear_conversation(intent):
@@ -1385,7 +1443,8 @@ def unclear_conversation(intent):
     if not re.search(rf'(?:相談したい|{_LISTEN_TO}きたい|[聞聴]いて(?:ほしい|欲しい))(?:です)?。?$', intent):
         return False
     *history, last = re.split(_TURN_BREAK, intent.rstrip('。'))
-    if not missing and len(_earlier_contacts('。'.join(history))) < 2:
+    past = '。'.join(history)
+    if not missing and len(_earlier_contacts(past)) < 2 and not any(who == '' for _, who in _attributed_quotes(past)):
         return False
     direct = re.search(rf'(?:私|わたし|自分)[がは][、 ]*{_TURN_TIME}({_CONTACT})(?:に|の|へ)', last)
     return not direct or direct[1] in _UNSPECIFIED
@@ -1448,9 +1507,24 @@ def speaking_step(limits, row):
     peer, = peers
     text = row['nodes'][-2]['text']
     quoted = re.match(rf'{peer}に「([^。「」！？]{{5,80}})。?」と伝えます。', text)
-    if not quoted or re.search(r'断|ません|先延ばし|ない|頼む|代わりに', text):
+    just_listen = r'(?:私|自分)の話だけを?[聞聴]いてほしい'
+    asked_first = re.match(rf'{peer}に「(?:落ち着いて)?話せる時間があるか」と(?:尋ね|聞き)、?(?:その後)?'
+                           rf'「{just_listen}」と伝えます。', text)
+    if not (quoted or asked_first):
         return None
-    action = quoted[1]
+    action = quoted[1] if quoted else ''
+    request_only = re.fullmatch(just_listen, action)
+    # An assertion about resisting influence does not negate the request.
+    # Do not carry that assertion into the person's imagined experience.
+    check = text.replace('意見に左右されないまま', '') if request_only else text
+    if re.search(r'断|ません|先延ばし|ない|頼む|代わりに', check):
+        return None
+    if request_only:
+        return ('希望を先に伝える自分',
+                f'{peer}に、今は助言よりも自分の話を聞いてほしいと伝えます。'
+                '人に相談するとき、どんなふうに聞いてほしいかを先に伝える自分をどう感じますか？',
+                f'{peer}が今、話を聞く時間を取れるかは分かりません。',
+                '聞いてほしいことを言葉にすること', '二人が話せる時間')
     if re.fullmatch(r'(?:自分|私)の話(?:を|だけを?)最後まで(?:聞|聴)いてほしい', action):
         return ('希望を先に伝える自分',
                 f'{peer}に、今は自分の話を最後まで聞いてほしいと伝えます。'
@@ -1463,7 +1537,8 @@ def speaking_step(limits, row):
                and any(re.match(r'自分の気持ちを(?:短く)?書き出す', part) for part in row['frictions']))
     written_plan = (re.fullmatch(r'(?:私|自分)の気持ちを(?:短く)?書き出して、?何から話(?:す|したい)か(?:を)?考えます', action)
                     and any(re.search(r'(?:紙|ペン|ノート|メモ)を用意', part) for part in row['frictions']))
-    if writing or written_plan or ('何から話' in action and (
+    written_request = re.fullmatch(r'(?:自分|私)の気持ちを(?:短く)?書き出して、?それを[聞聴]いてほしい', action)
+    if writing or written_plan or written_request or ('何から話' in action and (
             (re.search(r'気持ちを(?:短く)?書き出', action) and re.search(r'書き出し|箇条書き', text[quoted.end():]))
             or (re.search(r'理由を(?:短く)?書き出', action)
                 and any(re.search(r'自分の気持ちを(?:整理して)?書き出', part) for part in row['frictions'])))):
@@ -1475,7 +1550,7 @@ def speaking_step(limits, row):
     checking = (re.search(r'話せる時間があるか、?(?:確認し|確かめ)てから(?:私|自分)の話を', action)
                 and re.search(r'自分の話を(?:進め|し)', text[quoted.end():])
                 and any(re.match(rf'{peer}の都合を(?:確認|確かめ)', part) for part in row['frictions']))
-    if checking or (re.search(r'話せる時間', action) and re.search(r'都合を(?:先に)?(?:尋ね|確かめ|確認し)', action)):
+    if asked_first or checking or (re.search(r'話せる時間', action) and re.search(r'都合を(?:先に)?(?:尋ね|確かめ|確認し)', action)):
         return ('都合を確かめる自分',
                 f'今、落ち着いて話を聞いてもらえる時間があるか、{peer}に尋ねます。'
                 '自分のことを話したいときも、まず相手の都合を確かめる自分でいたいですか？',
@@ -1507,7 +1582,7 @@ def listening_peer(limits, intent):
         return peers[0]
 
 
-def listening_step(peer, text, *, conversation=False, opening=False, pause=False):
+def listening_step(peer, text, *, conversation=False, opening=False, pause=False, continuation=False):
     """Identify a proposed first step, independent of card number or title."""
     # A full stop inside a proposed invitation is not the end of the
     # action. Distinguish leaving, staying and making room to talk.
@@ -1517,6 +1592,22 @@ def listening_step(peer, text, *, conversation=False, opening=False, pause=False
             or re.search(r'必ず|強制|無理やり|話しません|聞きません|断ります|やめます|尋ねません', step)):
         return None
     if conversation:
+        if continuation and re.search(
+                r'今[、 ]*(?:少し)?(?:お?話し?できる|話せる)[？?]」と(?:尋ね|聞き)[、 ]*(?:その後)?'
+                r'「(?:後|あと)でも話せる」と伝え(?:る|ます)$', step):
+            return ('今でも後でも聞けると伝える自分',
+                    f'{peer}に今、話せるかを尋ね、後でも話を聞けると伝えます。'
+                    'すぐに話を聞きたいときも、いつ話すかを相手に選んでもらう自分をどう思いますか？',
+                    '後で二人の都合が合うかは分かりません。',
+                    '後でも話せるように時間を空けておくこと', '二人が次に話せる時間')
+        if continuation and re.search(
+                r'(?:話|言葉)が途切れた(?:ときは|ら)[、 ]*(?:相手が)?(?:話したいこと|続き)を'
+                r'促すように聞(?:き|く|きます)(?:、助言はし(?:ない|ません))?$', step):
+            return ('話が途切れたら続きを聞いてもいいか尋ねる自分',
+                    f'{peer}の話が途切れたら、まだ話したいことがあるかを尋ねます。'
+                    '話の続きを急かさず、相手が話し続けたいかを言葉で確かめる自分でいたいですか？',
+                    f'{peer}がそのとき、話を続けたいかどうかは分かりません。',
+                    '声をかけるタイミングを考えること', '相手が話したいことがまだあるかどうか')
         # A quiet place, a pause in speech and putting a device away are
         # different choices. None establishes how the speaker will respond.
         invitation = opening and re.search(r'話しましょう|話しませんか|話してみませんか', step)
@@ -1578,6 +1669,17 @@ def listening_step(peer, text, *, conversation=False, opening=False, pause=False
                 'お互いの予定に余裕があるときを探すこと', '二人とも手が空く時間帯')
     # An invitation to talk later and leaving a pause during the conversation
     # can both begin with "いつでも聞きます". Use the action after the invitation.
+    if continuation:
+        # The model sometimes proposes a colloquial question inside the
+        # choice. Keep the action, without reproducing a made-up dialogue.
+        step = re.sub(r'時間ある(?=[？?]」と(?:尋ね|聞き|確認し))', '時間がある', step)
+        if re.search(r'(?:後日|別の日)[、 ]*(?:ゆっくり)?話を[聞聴](?:かせて(?:ください|ほしい)|け(?:る|ます))」と(?:伝え|話し)', step):
+            return ('別の日にも話を聞けると伝える自分',
+                    f'{peer}に、別の日にも話を聞けると伝えます。'
+                    'その日に話し切らなくても、また話せる機会を残しておく自分でいたいですか？',
+                    '次に二人の都合が合うのがいつかは分かりません。',
+                    '後日、話を聞ける時間を考えておくこと', '二人の予定が合う日')
+        step = re.sub(r'(?:話|言葉)(?:を途切れさせ|が(?:途中で)?途切れ)た(?=瞬間|とき|時|ら)', '話が途切れた', step)
     staying_quiet = pause and re.search(
         r'(?:話題?|言葉)が途切れたら[、 ]*(?:その)?(?:空気|沈黙|間)を(?:そのまま)?保(?:ち続ける|つ|ちます)$', step)
     if staying_quiet or (re.search(r'沈黙|話が途切れ|言葉に詰ま|言葉が出|間が空', step) and re.search(

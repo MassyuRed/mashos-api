@@ -1024,8 +1024,14 @@ _IF_ASK_TO_LISTEN = """
 二案目は「気持ちを書き出す自分」。自分の気持ちを短く書き出して、何から話したいか考えます。
 三案目は「都合を確かめる自分」。落ち着いて話せる時間があるか、相手の都合を先に尋ねます。
 各choiceは本人の行動だけを丁寧な「〜ます。〜ます。」の二文で。かぎ括弧や台詞を使いません。unknownとunmodelled_factorsは各案で必要な時間だけ、frictionsは本人が準備することだけです。相手がどう感じるか、聞いてくれるかは書きません。"""
-_IF_CURRENT_LISTENER = """
+_IF_CURRENT_LISTENER_V1 = """
 最後に本人が望んだのは、相手の話を聞くことです。先ほどの相談と今の相談を混ぜません。本人が意見を求めたり、自分の相談を後回しにしたり、相手に助言をしたりする案にしません。"""
+_IF_CURRENT_LISTENER = _IF_CURRENT_LISTENER_V1 + """
+話している間は口を挟みません。三案のchoiceの一文目は次のとおりです。「相手」を、今回話を聞きたい人の呼び方に置き換えます。各案に書く場面は一つだけです。
+① 会話を始める前に、相手に今話せるかどうかを尋ねます。
+② 相手の言葉が途切れたら、静かに続きを待ちます。
+③ 相手が話し終わってから、後日でも話を聞けると伝えます。
+二文目は、こうした選択を重ねた自分が何を大切にするかを、案ごとに変えて描きます。時間の都合、待てる長さ、後日の予定をそれぞれの案で確かめる条件にします。"""
 _IF_LISTENING = """
 話を聞く側にできる三つの異なる行動を描きます。今話せるか尋ねること、話が途切れたときの聞き方、後でも話せるように伝えることを区別してください。助言や事情の聞き出しに進みません。台詞、相手の気持ちや返事は補いません。unknownとunmodelled_factorsには、時間や場所など、話す前に確かめられる条件を一つだけ書きます。"""
 _IF_SAME_ACTION = """
@@ -1595,6 +1601,8 @@ def prepare_if_model_request(request, *, response=None):
             if len(limits) > 1 or peer or registration_group(limits, intent['text']):
                 guidance = variants[0][0] + _IF_MULTIPLE_LIMITS
                 if peer and conversation_turn(intent['text']):
+                    if response is not None:
+                        variants.insert(0, (guidance + _IF_CURRENT_LISTENER_V1 + _IF_LISTENING, selected))
                     if response is not None and len(limits) > 1:
                         variants.insert(0, (guidance, selected))  # earlier reservation
                     guidance += _IF_CURRENT_LISTENER
@@ -2466,7 +2474,8 @@ _CONSULTED = 'personal-decision-after-consultation-v1'
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
 _LISTENING_PAUSE = 'listening-in-conversation-v3'
-_LISTENING_VIEWS = (_LISTENING_TURN, _LISTENING_OPENING, _LISTENING_PAUSE)
+_LISTENING_CONTINUATION = 'listening-in-conversation-v4'
+_LISTENING_VIEWS = (_LISTENING_TURN, _LISTENING_OPENING, _LISTENING_PAUSE, _LISTENING_CONTINUATION)
 _SPEAKING_TURN = 'asking-to-be-heard-v1'
 _FIRST_EXHIBIT = 'first-exhibit-v1'
 _FIRST_READING = 'first-reading-v1'
@@ -2479,6 +2488,13 @@ _SHOW_DETAIL = re.compile(r'((?:地域の|地元の|学校の)?写真展)(?:へ)
 _PAST_SHOW = re.compile(
     r'(?:前回|以前|去年|昨年)の(?:写真展|作品展|公募展|展示会|出展|出品)(?:で|時に)'
     r'(?:自分が|私が)?(?:好評だった|評価された|展示した|出した|使った|出品した|出展した)')
+
+
+def _listening_view(peer, step, reading):
+    # Reconstruct the reading saved with each set, including pre-v4 choices.
+    return listening_step(peer, step, conversation=reading in _LISTENING_VIEWS,
+                          opening=reading in _LISTENING_VIEWS[1:], pause=reading in _LISTENING_VIEWS[2:],
+                          continuation=reading == _LISTENING_CONTINUATION)
 
 
 def _multiple_limits_suffix(request_ref, raw_sha256, reading):
@@ -2802,10 +2818,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         views = [sharing.view(row['nodes'][-2]['text']) for row in rows]
     else:
         peer = listening_peer(limits, None) if reading in (True, *_LISTENING_VIEWS) else None
-        views = [listening_step(peer, row['nodes'][-2]['text'], conversation=reading in _LISTENING_VIEWS,
-                                opening=reading in (_LISTENING_OPENING, _LISTENING_PAUSE),
-                                pause=reading == _LISTENING_PAUSE)
-                 for row in rows] if peer else []
+        views = [_listening_view(peer, row['nodes'][-2]['text'], reading) for row in rows] if peer else []
     if views and all(views) and len({view[0] for view in views}) == len(rows):
         for row, (title, idea, point, effort, factor) in zip(rows, views, strict=True):
             *anchors, step, unknown = row['nodes']
@@ -3441,7 +3454,7 @@ def _realize_model_set(prepared, response, packet):
     # same three-way reading and receipt validation as the original prompt.
     instruction = (prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '')
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
-                   .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER)
+                   .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
     multiple = instruction.endswith(_IF_MULTIPLE_LIMITS)
     instruction = instruction.removesuffix(_IF_MULTIPLE_LIMITS)
@@ -3476,12 +3489,12 @@ def _realize_model_set(prepared, response, packet):
     optional_voice = _leaves_speaking_optional(limits)
     commitments = tuple(shared_windows(limits))
     occupied = None
-    explicit = tuple(express_limits(limits))
+    turn = conversation_turn(request.branch_intent.text, limits)
+    explicit = tuple(express_limits(limits, listen_to=turn.peer if turn and turn.listening else None))
     proposal_rules = (*publishing_limits(limits), *quoted_tasks(request.branch_intent.text),
                       *corrected_replies(request.branch_intent.text))
     decisions = tuple(kept_decisions(limits))
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
-    turn = conversation_turn(request.branch_intent.text, limits)
     listener = (listening_peer(limits, request.branch_intent.text)
                 if multiple and prepared.messages()[0]['content'].endswith(_IF_LISTENING) else None)
     invitee = outing_invitee(limits, request.branch_intent.text) if multiple else None
@@ -3631,9 +3644,7 @@ def _realize_model_set(prepared, response, packet):
                             invalid_ai_choice = True
                         help_methods.add(method[0])
                 method = (sharing.view(raw_text) if sharing else
-                          listening_step(listener, raw_text, conversation=reading in _LISTENING_VIEWS,
-                                         opening=reading in (_LISTENING_OPENING, _LISTENING_PAUSE),
-                                         pause=reading == _LISTENING_PAUSE) if listener else
+                          _listening_view(listener, raw_text, reading) if listener else
                           invitation_step(invitee, raw_text, request.branch_intent.text) if invitee else None)
                 if method:
                     if method[0] in help_methods:

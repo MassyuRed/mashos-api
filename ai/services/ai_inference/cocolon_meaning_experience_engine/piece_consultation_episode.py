@@ -111,11 +111,11 @@ _FIELD_CHOICE = re.compile(
     rf'(?:(?P<reason>[^。、「」！？!?\s]{{2,36}}ので)、)?'
     rf'(?:(?P<writer>{_SELF})は、?)?(?:(?P<event>[^。、「」！？!?\s]{{1,24}}?)の)?'
     rf'(?P<field>{_FIELD})[をは](?P<value>[^。、「」！？!?\s]{{1,24}}?)に'
-    r'(?P<verb>決めた|決め直した)。')
+    r'(?P<verb>決めた|決め直した|した)。')
 _MIXED_MARKER = re.compile(r'(?P<again>再|もう一度)?訂正(?:して、|[：:]|(?=。))')
 _FIELD_MARKER = re.compile(rf'(?P<field>{_FIELD})を(?P<again>再|もう一度)?訂正[、：:]'
                            r'(?:(?P<reason>[^。、「」！？!?\s]{2,36}ので)、)?'
-                           r'(?P<value>[^。、「」！？!?\s]{1,24}?)に決めた。')
+                           r'(?P<value>[^。、「」！？!?\s]{1,24}?)に(?:決めた|した)。')
 # Do not assume that two spellings of the same dimension are independent.
 _OVERLAP = (frozenset(('集合時刻','集合時間','開始時刻','開始時間','出発時刻','出発時間','時刻','時間','日時')),
             frozenset(('会場','集合場所','場所')), frozenset(('交通手段','移動手段','手段')),
@@ -123,14 +123,14 @@ _OVERLAP = (frozenset(('集合時刻','集合時間','開始時刻','開始時�
 
 
 def _parallel_choices(sentences):
-    if not 4 <= len(sentences) <= 8 or len(''.join(sentences)) > 420:
+    if not 4 <= len(sentences) <= 10 or len(''.join(sentences)) > 420:
         return False
     first = _START.fullmatch(sentences[0])
     if first and (first['count'] or _UNRESOLVED.search(first['topic'])):
         return False
     writer = first['writer'] if first else None
     event = first['topic'] if first else None
-    # Only one of the distinct commitments may be revised.
+    # Count updates separately. A switch of field does not close its history.
     choices = {}
     pending = None
     for line in sentences[int(bool(first)):]:
@@ -189,7 +189,7 @@ def _parallel_choices(sentences):
         earlier.append(value)
         pending = None
     counts = sorted(map(len, choices.values()))
-    return pending is None and counts in ([1, 3], [1, 4], [1, 1, 3], [1, 1, 4])
+    return pending is None and counts in ([1, 3], [1, 4], [1, 1, 3], [1, 1, 4], [2, 3], [3, 3])
 
 
 def corrected_sequence(sentences):
@@ -284,6 +284,7 @@ _THREE = (
 )
 _ORDER = (
     rf'最初の発言は({_PEER})、二つ目の発言は({_PEER})だった。',
+    rf'最初の発言は({_PEER})、二つ目は({_PEER})だった。',
     rf'最初の発言は({_PEER})で、次の発言は({_PEER})だった。',
     rf'一つ目は({_PEER})の発言で、二つ目は({_PEER})の発言だった。',
     rf'前者は({_PEER})、後者は({_PEER})の(?:言葉|発言)だった。',
@@ -295,24 +296,105 @@ _CHOICE_END = re.compile(rf'(?:[^。、「」！？!?\s]{{2,38}}ので、)?({_SE
 _RETURN = re.compile(
     rf'(?:(?P<before>{_PEER})は{_WORDS}と|{_WORDS}と(?P<after>{_PEER})が)言い、'
     rf'{_WORDS}と言い(?:換え|直し)(?:た後)?、(?:また|最後に|再び|もう一度)?{_WORDS}と言った。')
+_INTERRUPTED = re.compile(
+    rf'(?P<owner>{_PEER})[はが]{_WORDS}と言い、{_WORDS}と言い(?:換え|直し)、'
+    rf'({_PEER})[はも]{_WORDS}と言った(?:後|あと)、(?P=owner)[はが](?:また|もう一度|再び)?{_WORDS}と言った。')
+_RESTATEMENT = re.compile(
+    rf'({_PEER})[はが]{_WORDS}と言い、{_WORDS}と言い(?:換え|直し)た。')
 _TURN = re.compile(
-    rf'(?:次に|最後に|その後|また)?(?:({_PEER})は)?(?:また|もう一度|再び)?'
+    rf'(?:次に|最後に|その後|また)?(?:({_PEER})[はも])?(?:また|もう一度|再び)?'
     rf'{_WORDS}と(言った|言い換えた|言い直した)。')
 
 
-def _group_speakers(quotation, credit):
-    """Require complete positional attribution in the following sentence."""
-    if not _QUOTED_LIST.fullmatch(quotation):
-        return
-    count = quotation.count('「')
+def _speaker_order(count, credit):
+    """Keep positions even when two people say the same words or swap places."""
     if listing := _NAMED_ORDER.fullmatch(credit):
-        names = listing['names'].split('、')
+        names = tuple(listing['names'].split('、'))
         if len(names) == count:
-            return set(names)
+            return names
     elif count in (2, 3):
         for pattern in (_ORDER if count == 2 else _THREE):
             if order := pattern.fullmatch(credit):
-                return set(order.groups())
+                a, b = order.groups()
+                return (a, b) if count == 2 else (a, b, a)
+
+
+def _group_speakers(quotation, credit):
+    if _QUOTED_LIST.fullmatch(quotation):
+        return set(_speaker_order(quotation.count('「'), credit) or ())
+
+
+_CREDIT_FIX = re.compile(r'(?P<again>再)?訂正[。、：:]')
+_POSITION = re.compile(rf'(最初|一つ目|二つ目|三つ目|四つ目)の発言は'
+                       rf'(?:({_PEER})(?:では|じゃ)なく、?)?({_PEER})だった。')
+_INDEX = {'最初': 0, '一つ目': 0, '二つ目': 1, '三つ目': 2, '四つ目': 3}
+
+
+def _changed_speakers(lines, expected):
+    """Validate a credit amendment, never silently reassign a neighbouring line."""
+    if len(lines) < 2:
+        return False
+    cut = next((i for i, line in enumerate(lines) if _CREDIT_FIX.match(line)), None)
+    if not cut:
+        return False
+    prior = lines[:cut]
+    single = None
+    if len(prior) == 2 and _QUOTED_LIST.fullmatch(prior[0]):
+        old = _speaker_order(prior[0].count('「'), prior[1])
+        if not old:
+            return False
+    else:
+        turns = [_POSTPOSED.fullmatch(line) for line in prior]
+        if not turns or not all(turns):
+            return False
+        if len(turns) == 1:
+            single = turns[0][1]
+        old = tuple(t[2] or t[3] for t in turns)
+    if expected and not set(old) <= expected:
+        return False
+    # Evaluate each amendment against the most recent explicit credit.
+    # A position is required when the same quote occurs more than once.
+    changed = set()
+    while cut < len(lines):
+        marker = _CREDIT_FIX.match(lines[cut])
+        if not marker or (not changed and marker['again']):
+            return False
+        update = lines[cut][marker.end():]
+        cut += 1
+        if not update and marker[0].endswith('。') and cut < len(lines):
+            update = lines[cut]
+            cut += 1
+        if revised := _POSTPOSED.fullmatch(update):
+            if revised[1] != single:
+                return False
+            new = (revised[2] or revised[3],)
+        elif position := _POSITION.fullmatch(update):
+            index = _INDEX[position[1]]
+            if (index >= len(old) or (position[2] and old[index] != position[2])
+                    or (marker['again'] and index not in changed)):
+                return False
+            new = old[:index] + (position[3],) + old[index + 1:]
+        else:
+            new = _speaker_order(len(old), update)
+        if not new or old == new or (expected and not set(new) <= expected):
+            return False
+        changed.update(i for i, pair in enumerate(zip(old, new)) if pair[0] != pair[1])
+        old = new
+    return bool(changed)
+
+
+def _dialogue_parts(sentences, scene):
+    # The writer may have added the correction after recording a choice.
+    # Locate the outcome for validation only. Never reorder the source.
+    outcomes = [i for i in range(int(bool(scene)), len(sentences))
+                if _CHOICE_END.match(sentences[i])]
+    if len(outcomes) != 1:
+        return [], '', False
+    index, = outcomes
+    if index + 1 < len(sentences) and not _CREDIT_FIX.match(sentences[index + 1]):
+        return [], '', False
+    return (sentences[int(bool(scene)):index] + sentences[index + 1:],
+            sentences[index], index != len(sentences) - 1)
 
 
 def _attributed_dialogue(sentences, scene):
@@ -320,17 +402,17 @@ def _attributed_dialogue(sentences, scene):
     # and the separate outcome. Never swap names to match the introduction.
     if not 2 <= len(sentences) <= 6:
         return False
-    end = _CHOICE_END.match(sentences[-1])
+    lines, decision, trailing = _dialogue_parts(sentences, scene)
+    end = _CHOICE_END.match(decision)
     if end and re.search(r'相談|訂正|[はが].*と(?:言|書)', end[0]):
         return False
     if not end or scene and (end[1] != scene['writer'] or _UNRESOLVED.search(scene['topic'] or '')):
         return False
-    outcome = sentences[-1][end.end():]
+    outcome = decision[end.end():]
     if not (_OUTCOME.fullmatch(outcome) or re.fullmatch(r'[^。、「」\s]{1,32}を植えた。', outcome)):
         return False
     if _UNRESOLVED.search(outcome):
         return False
-    lines = sentences[int(bool(scene)):-1]
     if not lines:
         return False
     if not scene and (lead := _TOPIC_LEAD.match(lines[0])):
@@ -339,14 +421,22 @@ def _attributed_dialogue(sentences, scene):
         lines[0] = lines[0][lead.end():]
     if scene:
         expected = {s for s in (scene['one'], scene['two'], scene['solo']) if s}
+        if not expected and '両親' in scene[0]:
+            expected = {'父', '母'}
         if not expected:
             return False
     else:
         expected = None
+    if trailing or any(_CREDIT_FIX.match(line) for line in lines):
+        return _changed_speakers(lines, expected)
     if len(lines) == 1 and (utterance := _RETURN.fullmatch(lines[0])):
         before, leading, trailing, after, middle, last = utterance.groups()
         who, first = before or after, leading or trailing
         return first == last != middle and (not expected or expected == {who})
+    if len(lines) == 1 and (interrupted := _INTERRUPTED.fullmatch(lines[0])):
+        owner, first, second, other, echoed, last = interrupted.groups()
+        return (owner != other and first == last != second and echoed in (first, second)
+                and (not expected or expected == {owner, other}))
     if len(lines) == 2 and (names := _group_speakers(*lines)):
         return len(names) >= 2 and (not expected or expected == names)
     if not 2 <= len(lines) <= 4:
@@ -361,26 +451,45 @@ def _attributed_dialogue(sentences, scene):
         return False
     by_speaker = {}
     for line in lines:
-        turn = _TURN.fullmatch(line)
-        if not turn:
-            return False
-        who, words, verb = turn.groups()
-        if not who:
-            if not expected or len(expected) != 1 or not by_speaker:
+        if not by_speaker and (pair := _RESTATEMENT.fullmatch(line)):
+            who, initial, revised = pair.groups()
+            by_speaker[who] = [(initial, '言った'), (revised, '言い換えた')]
+            continue
+        if turn := _TURN.fullmatch(line):
+            who, words, verb = turn.groups()
+            if not who:
+                if not expected or len(expected) != 1 or not by_speaker:
+                    return False
+                who, = expected
+            prefix = line[:line.index('「')]
+            if re.search('また|もう一度|再び', prefix) and who not in by_speaker:
                 return False
-            who, = expected
+            if 'も' in prefix.replace('もう一度', '') and not by_speaker:
+                return False
+        elif post := _POSTPOSED.fullmatch(line):
+            who, words, verb = post[2] or post[3], post[1], '言った'
+        else:
+            return False
         by_speaker.setdefault(who, []).append((words, verb))
     if expected and expected != set(by_speaker):
         return False
-    for remarks in by_speaker.values():
-        if len(remarks) == 1:
-            if remarks[0][1] != '言った':
-                return False
-            continue
-        return (len(remarks) == 3 and remarks[0] == remarks[-1]
-                and remarks[0][1] == '言った' and remarks[0][0] != remarks[1][0]
-                and remarks[1][1] in ('言い換えた', '言い直した'))
-    return False
+    # Validate *all* speakers, including anybody interrupting a restatement.
+    # A second person's identical words are never part of the first chain.
+    primary = [turns for turns in by_speaker.values() if len(turns) > 1]
+    if len(primary) != 1:
+        return False
+    remarks, = primary
+    if remarks[0][1] != '言った' or remarks[1][1] == '言った':
+        return False
+    if any(a[0] == b[0] for a, b in zip(remarks, remarks[1:])):
+        return False
+    others = [turns[0] for turns in by_speaker.values() if turns is not remarks]
+    if any(verb != '言った' for _, verb in others):
+        return False
+    if len(remarks) == 3 and remarks[0] == remarks[-1]:
+        return True
+    return (len(others) == 1 and all(verb != '言った' for _, verb in remarks[1:])
+            and any(others[0][0] == words for words, _ in remarks))
 
 
 def _dialogue(sentences):
@@ -474,6 +583,15 @@ def consultation_span(memo, paragraphs, action):
             if len(sentences) >= 3 and _group_speakers(
                     _TOPIC_LEAD.sub('', sentences[-3]), sentences[-2]):
                 content = ''.join(sentences[:-2]) + sentences[-1]
+            elif '訂正' in excerpt and 'の発言' in excerpt:
+                # Exempt only the validated names. The quotation, topic and
+                # writer's own words remain subject to all retraction checks.
+                scene = _SCENE.fullmatch(sentences[0])
+                lines_in_scene, decision, _ = _dialogue_parts(sentences, scene)
+                if lines_in_scene:
+                    lines_in_scene[0] = _TOPIC_LEAD.sub('', lines_in_scene[0])
+                if _changed_speakers(lines_in_scene, None):
+                    content = ''.join(line for line in sentences if '「' in line) + sentences[0] + decision
             if _ACCOUNT_RETRACTION.search(content):
                 continue
             outside = [p[0].strip() for p in lines[:start] + lines[stop:]] + [action.strip()]

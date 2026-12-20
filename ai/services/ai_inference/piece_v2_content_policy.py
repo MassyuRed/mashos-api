@@ -46,7 +46,7 @@ def _count_essay_stops(text):
     stops = re.finditer(r'[。！？!?]', text)
     if '「' not in text:
         count = sum(1 for _ in stops)
-        if 6 < count <= 8 and '訂正。' in text:
+        if 6 < count <= 10 and '訂正。' in text:
             # In an intact sequence of explicit revisions, 訂正。 is a
             # label for the following decision, not a separate assertion.
             from cocolon_meaning_experience_engine.piece_consultation_episode import corrected_sequence

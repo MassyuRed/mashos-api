@@ -11,7 +11,7 @@ from .ordinary_choice_evidence import _NAMED_CONTEXT, WrittenChoice, source_cont
 SPEAKER_EDGE = '会話での発言と自分の判断'
 _SELF = r'(?:私|わたし|僕|ぼく|俺|自分)'
 _ROLE_NAME = rf'(?:{_ROLE}|{_NAME}|伯母|叔母|叔父|伯父|{_SELF})'
-_HEAD = re.compile(rf'(?P<topic>{_NAMED_CONTEXT}|待ち合わせ場所)(?:の相談(?:では?|。)|の話し合いでは?|の話では?|について)、?')
+_HEAD = re.compile(rf'(?P<topic>{_NAMED_CONTEXT}|待ち合わせ場所|飾り(?:付け)?)(?:の相談(?:では?|。)|の話し合いでは?|の話では?|について)、?')
 # An omitted label is an unknown speaker. It never inherits either neighbour.
 _COLON = re.compile(rf'(?:(?P<person>{_ROLE_NAME})?[：:])? *(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？\n]|$)')
 _QUOTES = re.compile(rf'(?P<person>{_ROLE_NAME})?(?P<open>「|『)(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？]?)(?P<close>」|』)')
@@ -27,16 +27,28 @@ _REMARK_NUMBER = re.compile(
 _IN_ORDER = re.compile(
     rf'(?:発言したのは順に|話したのは順に|発言者は順に|順に|それぞれ)、?'
     rf'(?P<people>{_ROLE_NAME}(?:[、と]{_ROLE_NAME}){{1,4}})(?:の発言)?(?:だった|だ)?。')
+_SPEAKER_CHANGE = re.compile(
+    rf'(?P<marker>再?訂正[。、：])?(?:(?P<position>{_INDEX})(?:の(?:発言者?|言葉)|に(?:話した|言った)の)?'
+    rf'|「(?P<words>[^「」。]{{1,54}})」(?:と(?:話した|言った)の)?)は'
+    rf'(?:(?P<old>{_ROLE_NAME})(?:では|じゃ)なく、?)?(?P<new>{_ROLE_NAME})(?:の発言)?(?:だった|だ|でした|です)?(?P<stop>[。、])')
+_INTERJECTION = re.compile(rf'(?:そこで|途中で)?(?P<actor>{_ROLE_NAME})[がもは]、?')
+_RETURN = re.compile(
+    rf'と(?:(?:話した|言った)(?:(?:後|あと)、?|。)|(?:言い|話し)、)(?:最後に)?(?P<actor>{_ROLE_NAME})[がは]、?(?:もう一度|再び|最後に)?')
 _ONE_SUBJECT = re.compile(rf'(?P<actor>{_ROLE_NAME})[はが]、?')
 _AFTER_FIRST = re.compile(rf'と(?P<actor>{_ROLE_NAME})[がは](?:言い|話し)、?(?:次に|途中で)?')
 _REWORD = (re.compile(r'と(?:言い|話し)、?(?:次に|途中で)?'),
-           re.compile(r'と(?:言い換え|言い直し)(?:た(?:後|あと)|て)?、?(?:最後に|もう一度|再び)?'),
+           re.compile(r'と(?:言い換え|言い直し)(?:た(?:後|あと|ところ)|て)?、?(?:最後に|もう一度|再び)?'),
            re.compile(r'(?:と(?:言った|話した|言い直した)|に戻った)。'))
 _PURPOSE = re.compile(
-    rf'(?P<why>(?:{_NAMED_CONTEXT}|気持ち|混み合う時間|待ち時間|広さ|明るさ|近さ|静かさ)を'
+    rf'(?P<why>(?:{_NAMED_CONTEXT}|気持ち|混み合う時間|待ち時間|広さ|明るさ|近さ|静かさ|香り)を'
     r'(?:避け|減らし|短くし|確保し|節約し|温め|休め|守り|優先し|確かめ|確認し|使い|伝え|楽しみ|試し|食べ)た)'
     r'(?:かった(?:ので|から)|くて)、?')
-_DECIDED = re.compile(rf'(?P<item>{_NAMED_CONTEXT})(?P<form>を選んだ|に決めた|を使うと決めた|にすると決めた)')
+# Mixed-script nouns stay bound to their stated topic. A free-text slot
+# before the choice verb would also absorb clauses and changes of subject.
+_DECIDED = re.compile(
+    rf'(?P<item>{_NAMED_CONTEXT}|(?P<dish>おにぎり|お弁当|焼き魚|うどん|そば|ご飯|ごはん)'
+    r'|(?P<sign>垂れ幕|懸け幕|のぼり旗|のぼり|立て看板|吊り看板|のれん))'
+    r'(?P<form>を選んだ|に決めた|を使うと決めた|にすると決めた)')
 _OWNER = re.compile(rf'{_SELF}[はが]、?')
 _EXCLUDE = re.compile(r'訂正|書き間違|撤回|仮定|作り話|架空|嘘|誰か|誰が|かもしれ|たぶん|おそらく|多分|らしい')
 
@@ -50,6 +62,7 @@ class _Conversation:
     why: str
     inline: bool
     reworded: bool
+    corrected: tuple[int, ...]
 
     @property
     def action(self):
@@ -72,6 +85,42 @@ def candidate(text):
     return ('「' in text or '『' in text) and ('選んだ' in text or '決めた' in text)
 
 
+def candidate_records(fields):
+    # A conversation can be written in the thought field and the writer's
+    # choice in the action field. Never link fields from different records.
+    quoted, decisions = set(), set()
+    for field in fields:
+        if field['source_role'] not in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER'):
+            continue
+        text = field['text']
+        if field['field_path'] == 'memo' and ('「' in text or '『' in text):
+            quoted.add(field['record'])
+        if field['field_path'] in ('memo', 'memo_action') and ('選んだ' in text or '決めた' in text):
+            decisions.add(field['record'])
+    return quoted & decisions
+
+
+def node_guidance(material):
+    """Disambiguate a quoted wish from a recorded choice on a complete plan."""
+    fields = material.get('fields', ())
+    if (len(fields) != 2 or len({f['record'] for f in fields}) != 2
+            or any(f['source_role'] != 'ORIGINAL_INPUT' or f['field_path'] != 'memo'
+                   or not f.get('fragment_is_complete_field', True) for f in fields)):
+        return ''
+    scenes = [_read(f['text']) for f in fields]
+    if (not all(s and not s.inline and s.corrected and s.why and s.form == 'を選んだ' for s in scenes)
+            or not any(len(s.corrected) > 1 for s in scenes)):
+        return ''
+    citations = [(e['field'], e['quote']) for node in material['plan']['nodes']
+                 for unit in node['units'] for e in unit['evidence']]
+    if not all(_complete_coverage(f['text'], f['field'], citations, s) for f, s in zip(fields, scenes)):
+        return ''
+    return (' 今回の会話では、かぎ括弧の「私」はその発言をした人です。発言と話者の訂正は記録された出来事です。'
+            '引用の外に「〜たかったので、私は〜を選んだ」とあれば、本人が実際に行った選択とその理由が書かれています。'
+            'この場合は発言も選択もRECORDEDです。訂正で明らかになった箇所はunknownsに残しません。'
+            '話者の訂正を選択の原因にせず、本人が書いた理由をそのまま読みます。')
+
+
 def _words(match):
     speech = match['speech'].strip()
     if speech and match['end'] in ('？', '！'):
@@ -80,8 +129,8 @@ def _words(match):
 
 
 def _reworded(text):
-    # A single grammatical subject, three exact quoted turns, no change
-    # of speaker, and an explicit return to the first wording.
+    # The same person must explicitly resume after an interruption.
+    # Never identify a speaker by the wording of a repeated line.
     owner = _ONE_SUBJECT.match(text)
     if owner:
         text = text[owner.end():]
@@ -99,8 +148,29 @@ def _reworded(text):
             return
         turns.append((owner['actor'], words))
         text = text[link.end():]
-    if turns[0] == turns[2] and turns[0] != turns[1]:
+        if i == 1 and text.startswith('た。') and _INTERJECTION.match(text, 2):
+            text = text[2:]
+        if i < 2 and len(turns) == i + 1 and (other := _INTERJECTION.match(text)):
+            line = _QUOTES.match(text, other.end())
+            if (other['actor'] == owner['actor'] or re.fullmatch(_SELF, other['actor'])
+                    or not line or line['person'] or _BRACKETS[line['open']] != line['close']
+                    or not (said := _words(line)) or not (resume := _RETURN.match(text, line.end()))
+                    or resume['actor'] != owner['actor']):
+                return
+            turns.append((other['actor'], said))
+            text = text[resume.end():]
+    if turns[0] == turns[-1] and any(p == turns[0][0] and s != turns[0][1] for p, s in turns):
         return tuple(turns), text
+
+
+def _position(position, count, previous=-1):
+    if position == '次':
+        return previous + 1 if previous >= 0 else None
+    if position in ('前者', '後者'):
+        return ('前者', '後者').index(position) if count == 2 else None
+    if position in ('最初', '最後'):
+        return 0 if position == '最初' else count - 1
+    return '一二三四五12345１２３４５'.index(position[0]) % 5
 
 
 def _attributions(turns, text):
@@ -115,18 +185,9 @@ def _attributions(turns, text):
     previous = -1
     while mark := _REMARK_NUMBER.match(text):
         for position in mark['indexes'].split('と'):
-            if position == '次':
-                if previous < 0:
-                    return
-                index = previous + 1
-            elif position in ('前者', '後者'):
-                if len(turns) != 2:
-                    return
-                index = 0 if position == '前者' else 1
-            elif position in ('最初', '最後'):
-                index = 0 if position == '最初' else len(turns) - 1
-            else:
-                index = '一二三四五12345１２３４５'.index(position[0]) % 5
+            index = _position(position, len(turns), previous)
+            if index is None:
+                return
             if index in assigned or index >= len(turns):
                 return
             person, words = turns[index]
@@ -187,18 +248,52 @@ def _dialogue(text):
         tail = text[1:] if closing else text
     if not 2 <= len(turns) <= 5:
         return
-    if tail.startswith('と二人が話した。'):
-        named = {p for p, _ in turns if p}
-        if len(named) > 2 or len(named) + sum(not p for p, _ in turns) < 2:
-            return
     ending = re.match(r'(?:(?:と(?:二人が話した|話していた|メモした|記録した))?。|、)', tail)
     if tail and not ending:
         return
     return _attributions(turns, tail[ending.end():] if ending else '')
 
 
+def _correct_speakers(turns, tail):
+    # Resolve each correction against the speaker at that point in
+    # time. Keep the writer's own decision as one uninterrupted sentence.
+    changed = []
+    cursor, decision = 0, ''
+    for change in _SPEAKER_CHANGE.finditer(tail):
+        if change.start() != cursor:
+            if decision or tail[change.start() - 1] != '。':
+                return
+            decision = tail[cursor:change.start()]
+        old, new = change['old'], change['new']
+        if not (change['marker'] or old):
+            return
+        if change['position']:
+            index = _position(change['position'], len(turns))
+            if index is None or index >= len(turns):
+                return
+        else:
+            matches = [i for i, (_, words) in enumerate(turns) if words == change['words']]
+            if len(matches) != 1:
+                return
+            index, = matches
+        actor, words = turns[index]
+        if (not actor or actor == new or (old and actor != old)
+                or (index in changed and not old)
+                or (index not in changed and (change['marker'] or '').startswith('再'))
+                or re.fullmatch(_SELF, actor) or re.fullmatch(_SELF, new)):
+            return
+        turns = turns[:index] + ((new, words),) + turns[index + 1:]
+        changed.append(index)
+        cursor = change.end()
+        if change['stop'] == '、' and not _SPEAKER_CHANGE.match(tail, cursor):
+            return
+    if decision and cursor != len(tail):
+        return
+    return turns, decision or tail[cursor:], tuple(changed)
+
+
 def _read(text):
-    if not candidate(text) or len(text) > 240 or _EXCLUDE.search(text):
+    if not candidate(text) or len(text) > 240:
         return
     head = _HEAD.match(text)
     passage = text[head.end():] if head else text
@@ -207,6 +302,16 @@ def _read(text):
     if not parsed:
         return
     turns, tail = parsed
+    if _EXCLUDE.search(text.removesuffix(tail)) or not (resolved := _correct_speakers(turns, tail)):
+        return
+    turns, tail, corrected = resolved
+    if _EXCLUDE.search(tail) or reworded and corrected:
+        return
+    # The head count must hold *after* assigning and correcting labels.
+    if 'と二人が話した。' in passage:
+        named = {p for p, _ in turns if p}
+        if len(named) > 2 or len(named) + sum(not p for p, _ in turns) < 2:
+            return
     speakers = {p for p, _ in turns if p and not re.fullmatch(_SELF, p)}
     # When the writer rephrased a preference, the completed choice must
     # be stated separately in their own voice, after the conversation.
@@ -232,7 +337,12 @@ def _read(text):
     topic = head['topic'] if head else ''
     if not action or not source_context_allows_finite_hints(*speakers, topic, why, decision):
         return
-    return _Conversation(topic, turns, action['item'], action['form'], why, bool(own), bool(reworded))
+    if action['dish'] and (topic not in ('食事', '朝食', '昼食', '夕食', '昼飯', '夕飯', 'ランチ', 'ディナー', '献立')
+                           or action['form'] == 'を使うと決めた'):
+        return
+    if action['sign'] and topic not in ('入口', '会場', '会場の入口', '店頭', '受付', '展示', '装飾', '幕', '看板', '掲示', '案内板'):
+        return
+    return _Conversation(topic, turns, action['item'], action['form'], why, bool(own), bool(reworded), corrected)
 
 
 def preview(fields, nodes):
@@ -308,20 +418,35 @@ def _complete_coverage(text, number, citations, scene):
 
 
 def speaker_choice(record, fields, origins):
-    if set(fields) != {'memo'}:
+    if set(fields) not in ({'memo'}, {'memo', 'memo_action'}):
         return
-    field, text = fields['memo']
-    number = field['field']
-    readings = origins.get(number, ())
-    if (field['source_role'] not in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
-            or not field.get('fragment_is_complete_field', True) or field['text'] != text
-            or not readings or any(mode != 'RECORDED' for mode, _ in readings)
-            or not (scene := _read(text))):
+    parts = [fields['memo']]
+    if 'memo_action' in fields:
+        # The complete choice must stand on its own, in the writer's
+        # voice. Never finish a sentence or open quotation across fields.
+        action, decision = fields['memo_action']
+        if (not parts[0][1].endswith('。') or decision.count('。') != 1 or not decision.endswith('。')
+                or '「' in decision or '『' in decision
+                or any(field['source_role'] != 'ORIGINAL_INPUT' or field.get('record') != record
+                       for field in (parts[0][0], action))):
+            return
+        parts.append((action, decision))
+    scene = _read(''.join(text for _, text in parts))
+    if not scene or len(parts) == 2 and not decision.endswith(scene.action + '。'):
         return
-    citations = [(number, quote) for _, quote in readings]
-    if not _complete_coverage(text, number, citations, scene):
-        return
-    return WrittenChoice(record, (dict(field=number, quote=text),), scene.why or scene.key, scene.action,
+    roots = []
+    for field, text in parts:
+        number = field['field']
+        readings = origins.get(number, ())
+        if (field['source_role'] not in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
+                or not field.get('fragment_is_complete_field', True) or field['text'] != text
+                or not readings or any(mode != 'RECORDED' for mode, _ in readings)):
+            return
+        citations = [(number, quote) for _, quote in readings]
+        if not _complete_coverage(text, number, citations, scene):
+            return
+        roots.append(dict(field=number, quote=text))
+    return WrittenChoice(record, tuple(roots), scene.why or scene.key, scene.action,
                          (scene.action,), 'quoted_speakers', paired_topic=scene.key)
 
 
@@ -331,15 +456,66 @@ def prefer_explained_choice(cases):
     # sources. A changed speaker, line, order or choice is not a duplicate.
     ordered = []
     for case in cases:
-        scene = _read(case.roots[0]['quote'])
+        scene = _read(''.join(root['quote'] for root in case.roots))
         turns = tuple((p, scene.action if scene.inline and re.fullmatch(_SELF, p) else s) for p, s in scene.remarks)
-        ordered.append((case, (scene.topic, scene.action, turns), scene.why))
+        ordered.append((case, (scene.topic, scene.action, turns, scene.corrected), scene.why))
     explained = {key for _, key, reason in ordered if reason}
     return [c for c, key, reason in ordered if reason or key not in explained]
 
 
+def _interrupted(scene, detailed):
+    turns = scene.remarks
+    if len(turns) != 4 or turns[0] != turns[-1] or scene.anonymous or scene.inline:
+        return
+    person, first = turns[0]
+    if sum(p == person for p, _ in turns) != 3 or not any(p == person and s != first for p, s in turns):
+        return
+    consecutive = turns[1][0] == person
+    if re.fullmatch(_SELF, person):
+        person = '自分'
+    lines = []
+    for i, (speaker, words) in enumerate(turns[1:3], 1):
+        who = '自分' if re.fullmatch(_SELF, speaker) else speaker
+        particle = 'も' if any(s == words for _, s in turns[:i]) else 'が'
+        verb = '言い換えました' if scene.reworded and who == person else '話しました'
+        lines.append(f'{who}{particle}「{words}」と{verb}。')
+    if detailed:
+        return f'{person}が最初と最後に言ったのは「{first}」です。その間に' + '続いて、'.join(lines)
+    if consecutive:
+        verb = '言い換えました' if scene.reworded else '話しました'
+        lines[0] = f'{person}は「{first}」と言い、次に「{turns[1][1]}」と{verb}。'
+    else:
+        lines.insert(0, f'{person}が「{first}」と話しました。')
+    return ''.join(lines) + f'最後に{person}がもう一度「{first}」と言いました。'
+
+
 def _transcript(scene, *, detailed=False, previous=False):
     turns = scene.remarks
+    if scene.corrected:
+        # Render only the final speakers and keep the original entry as evidence.
+        if len(turns) == 2 and len(set(scene.corrected)) == 2:
+            (first, a), (last, b) = turns
+            if a == b:
+                return f'訂正後の記録では、「{a}」と話したのは一度目が{first}、二度目が{last}です。'
+            return f'訂正後の記録では、「{a}」と話したのは{first}、「{b}」と話したのは{last}です。'
+        lines = []
+        for i, (person, words) in enumerate(turns):
+            who = '自分' if re.fullmatch(_SELF, person) else person
+            if i in scene.corrected:
+                position = '一二三四五'[i] + 'つ目'
+                if scene.corrected.count(i) > 1:
+                    count = scene.corrected.count(i)
+                    times = '二度' if count == 2 else f'{count}回'
+                    lines.append(f'{position}の発言「{words}」は、{times}の訂正を経て、{who}のものと記されています。')
+                else:
+                    lines.append(f'{position}の発言「{words}」は、{who}のものと訂正されています。')
+            elif who:
+                lines.append(f'{who}は「{words}」と話しました。')
+            else:
+                lines.append(f'誰が「{words}」と話したかは書かれていません。')
+        return ''.join(lines)
+    if not previous and (sequence := _interrupted(scene, detailed)):
+        return sequence
     if (not previous and len(turns) == 3 and turns[0] == turns[2]
             and turns[0] != turns[1] and turns[0][0] == turns[1][0]):
         person, first = turns[0]
@@ -390,6 +566,8 @@ def comparison(explanations, *, original_wording=False, previous=False):
     if len(scenes) != 2 or not all(scenes) or scenes[0].key != scenes[1].key:
         return
     a, b = scenes
+    if (previous or original_wording) and any(s.corrected or s.reworded and len(s.remarks) > 3 for s in scenes):
+        return
     if original_wording and any(s.anonymous or len(s.people) + s.inline < 2 for s in scenes):
         return
     if a.topic != b.topic or a.form != b.form or a.action == b.action and a.why == b.why:
@@ -408,7 +586,7 @@ def comparison(explanations, *, original_wording=False, previous=False):
     # name both speakers once in the text. Each node still stands alone.
     first, speech = a.remarks[0]
     second, other = b.remarks[0]
-    shared = (not a.inline and not b.inline and len(a.remarks) == len(b.remarks) == 2
+    shared = (not a.corrected and not b.corrected and not a.inline and not b.inline and len(a.remarks) == len(b.remarks) == 2
               and not a.anonymous and not b.anonymous and first != second and speech == other and all(r.remarks[1][1] != speech for r in scenes))
     if shared:
         details.append(f'「{speech}」と話したのは、一つ目の記録では{first}、二つ目では{second}です。')
@@ -420,6 +598,8 @@ def comparison(explanations, *, original_wording=False, previous=False):
             transcript = _transcript(scene, previous=previous)
             full = _transcript(scene, detailed=True, previous=previous)
         lead = '別の記録では、' if labels else ''
+        if lead and transcript.startswith('訂正後の記録では、'):
+            lead = '一方、'
         people = '・'.join(scene.people)
         name = people + 'との会話' if people else '会話の記録'
         labels.append(name + '／自分は' + scene.action)
@@ -445,6 +625,23 @@ def comparison(explanations, *, original_wording=False, previous=False):
             if a.why or b.why:
                 details.append(note + '。')
         contexts.append(['発言と自分の判断', context])
+    if (a.why and b.why and a.topic and not a.inline and not b.inline
+            and (len(a.corrected) > 1 or len(b.corrected) > 1
+                 or a.reworded and b.reworded and len(a.remarks) + len(b.remarks) > 6)):
+        # Contrast only what the writer names. A shared phrase by itself
+        # does not show that the writer adopted another person's preference.
+        summary = ''
+        if a.why == b.why and a.item != b.item:
+            summary = f'どちらも{a.why}という理由で、違う選択をしています。'
+        elif a.item == b.item and a.why != b.why:
+            summary = f'どちらも{a.action}記録ですが、理由はそれぞれ違います。'
+        elif (a.why != b.why and a.item != b.item and len(a.remarks) == len(b.remarks) == 2
+              and not a.anonymous and not b.anonymous
+              and {s for _, s in a.remarks} == {s for _, s in b.remarks}
+              and all(re.fullmatch(rf'(?:{_SELF}は)?{_NAMED_CONTEXT}がいい', s) for _, s in a.remarks)):
+            summary = '相談で出た希望は同じでも、自分が選んだものとその理由は違いました。'
+        if summary and len(summary) + sum(map(len, details)) <= 360:
+            details.insert(0, summary)
     if not a.why and not b.why:
         details.append(f'どちらの記録にも、自分が{action}理由は書かれていません。')
     if labels[0] == labels[1]:
