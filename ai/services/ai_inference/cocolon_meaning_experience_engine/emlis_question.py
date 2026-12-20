@@ -1339,7 +1339,8 @@ _ROUTINE_DAY = (rf'(?:{_DAILY_DATE}|午前中|(?:{_ROUTINE_WEEKDAYS}|平日|休�
 # choice. Allow at most one of each and retain the writer's order.
 _CLOCK_PHRASE = rf'{_CLOCK}(?:から|には?|は)?[、，,]?'
 _DAILY_ANCHOR = (r'(?:帰宅後|仕事のあと|会社帰り|通勤(?:のとき|の時|中|前)|'
-                 r'登校前|出勤前|寝る前|就寝前|始業前|放課後|(?:仕事|授業|部活)が終わった(?:後|あと)|'
+                 r'登校前|出勤前|寝る前|就寝前|始業前|放課後|(?:歌を)?歌う前|(?:合唱|歌唱|演奏)の前|'
+                 r'(?:仕事|授業|部活)が終わった(?:後|あと)|'
                  r'(?:学校|仕事)から帰った(?:後|あと)|お?風呂に入る前|お?風呂に入った(?:後|あと)|'
                  r'(?:朝ごはん|晩ごはん|朝食|昼食|夕食|食事|お?風呂|入浴|授業|講義|試験)の?(?:前|後|あと))')
 _RELATIVE_TIME = rf'(?:帰宅してから|{_DAILY_ANCHOR}(?:には?|は)?)[、，,]?'
@@ -1353,7 +1354,9 @@ _PRACTICE_NOUN = (rf'(?!何|誰|仮定|伝聞)(?:{_ACTIVITY_NOUN}|[一-鿿々]{{
                   r'[一-鿿々]{1,5}[けせりみしきちげれ][一-鿿々]{1,5}[えけめりいみし])')
 _SKILL_CONTEXT = (rf'{_PRACTICE_NOUN}(?:を(?:吹く|弾く|演奏する|歌う|踊る|読む|話す|書く|描く|投げる|打つ|振る|蹴る)|'
                   r'で(?:泳ぐ|走る|歌う|踊る|話す))(?:とき|時)の')
-_PRACTICE_OBJECT = rf'(?:{_SKILL_CONTEXT})?{_PRACTICE_MODIFIER}?(?:{_PRACTICE_NOUN}の){{0,2}}{_PRACTICE_NOUN}'
+_HAND_PART = r'(?:(?:電子ピアノ|ピアノ|キーボード|ギター|バイオリン|エレクトーン)[での])?([左右]手)(?:の(?:パート|動き|部分))?(?:だけ|のみ)'
+_PRACTICE_OBJECT = (rf'(?:{_HAND_PART}|声を出す(?=練習)|(?:{_SKILL_CONTEXT})?{_PRACTICE_MODIFIER}?'
+                    rf'(?:{_PRACTICE_NOUN}の){{0,2}}{_PRACTICE_NOUN})')
 _PRACTICE = _timed_action(_PRACTICE_OBJECT + 'を', '練習する') + '|' + _timed_action(_PRACTICE_OBJECT + 'の?練習を?', 'する')
 _MATERIAL_SUBJECT = (rf'(?:{_STUDY_SUBJECT}|日本史|世界史|地理|公民|政治経済|現代文|古文|漢文|国語|理科|'
                      r'社会|生物|地学|情報|経済学|心理学|統計学|資格試験|研修|セミナー|講座)')
@@ -1368,15 +1371,16 @@ _READING_PLACE = (rf'(?:(?:電車|バス|地下鉄|新幹線)(?:の中|の車内
                   r'ロビー|ラウンジ|待合室|食堂|休憩室))で[、，,]?')
 _PRACTICE_PLACE = rf'{_PLACE_MODIFIER}?(?:公園|体育館|グラウンド|校庭|練習場|練習室|スタジオ|自宅|家)で[、，,]?'
 _READ_AGAIN = r'(?:もう(?:一|1|１)(?:度|回)|再度)'
-_READING = (rf'(?:{_READING_PLACE})?(?P<reading_duration>{_DURATION}[、，,]?)?(?P<material>{_MATERIAL})を'
-            rf'(?(reading_duration)|{_FOR_HOW_LONG})(?P<read_verb>{_READ_AGAIN}?読む|読み返す|読み直す)')
+_READ_ALOUD = r'(?:声[にを]出して)'
+_READING = (rf'(?:{_READING_PLACE})?(?P<reading_duration>{_DURATION}(?:に|は)?[、，,]?)?(?P<material>{_MATERIAL})を'
+            rf'(?(reading_duration)|{_FOR_HOW_LONG})(?P<read_verb>{_READ_AGAIN}?{_READ_ALOUD}?読む|音読する|読み返す|読み直す)')
 _ROUTINE = re.compile(
     _DECISION_SELF + r'(?P<choice>'
     rf'(?:{_ROUTINE_DAY}(?:から|には?|は|の(?={_DAILY_ANCHOR}))?[、，,]?){{0,2}}{_ROUTINE_TIME}'
     rf'(?:(?P<exercise>{_EXERCISE})|(?P<evening>{_FOR_HOW_LONG}{_EVENING})|'
     rf'(?P<commute>{_COMMUTE})|(?P<meal>{_MEAL})|'
     rf'(?P<study>(?:(?:学校に行く前|仕事に行く前|授業の前|授業の後|始業前|寝る前|放課後)(?:に|は)?[、，,]?)?{_STUDY})|'
-    rf'(?:{_PRACTICE_PLACE})?(?P<practice>{_PRACTICE})|(?P<reading>{_READING})))'
+    rf'(?:{_PRACTICE_PLACE})?(?P<practice>{_PRACTICE})|(?:(?<=前)の(?={_DURATION}))?(?P<reading>{_READING})))'
     r'(?P<ending>ことに(?:し|決め)|(?:と|って)決め)(?:た(?:よ|んだ|んです)?|ました)')
 _MOVEMENT_REASON = re.compile(
     r'(?:(?:少し|もっと|毎日|また)?(?:体|身体)を動かし|運動不足を解消し|気分転換し|'
@@ -1431,7 +1435,8 @@ _SCHEDULE_TOPICS = ('study', 'practice', 'reading')
 _ROUTINE_TOPICS = {
     'reading': _RoutineTopic(
         _READING_REASON, '試験|試験対策|資格取得|受験|テスト|予習|復習', _SCHEDULE_CONDITION,
-        rf'(?:{_STUDY_TIME}に?)?(?:{{material}}を)?(?:{_READ_AGAIN}?(?:読む|読みます)|読み(?:返|直)(?:す|します))|{_SCHEDULE_ANSWER}',
+        rf'(?:{_STUDY_TIME}に?)?(?:{{material}}を)?(?:{_READ_AGAIN}?{_READ_ALOUD}?(?:読む|読みます)|'
+        rf'音読(?:する|します)|読み(?:返|直)(?:す|します))|{_SCHEDULE_ANSWER}',
         '読む時間帯', 'いつ{read_plan}と考えていますか？'),
     'study': _RoutineTopic(
         _STUDY_REASON, '試験|資格取得|受験|テスト|試験対策', _SCHEDULE_CONDITION,
@@ -1480,6 +1485,10 @@ def _routine_details(match):
             detail['practice_object'] = obj[1]
             if context := re.match(_SKILL_CONTEXT, obj[1]):
                 detail['skill'] = obj[1][context.end():]
+            elif hand := re.fullmatch(_HAND_PART, obj[1]):
+                detail.update(skill=obj[1], hand=hand[1])
+            elif obj[1] in ('声を出す', '発声', '発声練習', '発声の練習'):
+                detail['vocal'] = '声を出す練習' if obj[1] == '声を出す' else '発声練習'
     return detail
 
 
@@ -1539,8 +1548,8 @@ def _schedule_fact(routine, sentence):
     if routine['practice']:
         if re.fullmatch(r'(?:練習室|スタジオ)を予約した|練習の予定を(?:カレンダー|手帳)に(?:書いた|書き込んだ|入れた)', phrase):
             return lead + phrase
-        if (re.search(r'弾く|吹く|演奏|歌|合唱|曲|楽器|ピアノ|ギター|サックス|バイオリン|フルート', routine['practice'])
-                and re.fullmatch(r'楽譜を(?:用意した|準備した|買った|コピーした|印刷した|プリントアウトした|かばんに入れた)', phrase)):
+        if (re.search(r'弾く|吹く|演奏|歌|合唱|曲|楽器|発声|声を出す|ピアノ|ギター|サックス|バイオリン|フルート', routine['practice'])
+                and re.fullmatch(r'楽譜を(?:用意した|準備した|買った|購入した|コピーした|印刷した|プリントアウトした|かばんに入れた)', phrase)):
             return lead + phrase
     return None
 
@@ -1575,6 +1584,15 @@ def routine_reason(detail, answer):
         return named[1]
     if reason := re.fullmatch(r'(.{1,40})(?:から(?:です)?|ので)', words):
         purpose = reason[1]
+        if detail.get('hand') and re.fullmatch(
+                rf"{detail['hand']}を(?:もっと)?(?:スムーズに|自由に|上手に)?(?:動かせるようになり|動かし)た(?:い|かった)", purpose):
+            return purpose
+        if detail.get('vocal') and re.fullmatch(r'(?:声を出しやすくし|喉を慣らし|声を出す準備をし)た(?:い|かった)', purpose):
+            return purpose
+        if detail.get('read_verb', '').endswith(('出して読む', '音読する')):
+            sound = re.fullmatch(rf'(?:({_LANGUAGE})の)?発音(?:に慣れ|を(?:良く|よく)し|を練習し)た(?:い|かった)', purpose)
+            if sound and (not sound[1] or sound[1] in detail['material']):
+                return purpose
         if obj := detail.get('practice_object'):
             # Keep a repeated subject in the reply. An answer naming a
             # different activity or person cannot open a follow-up.
@@ -1593,6 +1611,8 @@ def routine_reason(detail, answer):
 
 def _routine_action_pattern(detail):
     pattern = _ROUTINE_TOPICS[detail['routine']].action
+    if vocal := detail.get('vocal'):
+        return rf'{pattern}|(?:{_STUDY_TIME}に?)?{vocal}を?(?:する|します)'
     if skill := detail.get('skill'):
         # The writer can repeat the named skill when giving the new time.
         return rf'{pattern}|(?:{_STUDY_TIME}に?)?{re.escape(skill)}(?:を|の)練習を?(?:する|します)'
@@ -1638,9 +1658,11 @@ def _routine_step(detail, answers):
             detail['activity']):
         return None
     if len(answers) == 1:
+        if vocal := detail.get('vocal'):
+            return 'boundary', f'予定と違う時間に{vocal}をするとしたら、どんなときですか？'
         if detail.get('skill'):
             return 'boundary', f"予定と違う時間に{detail['skill']}を練習するとしたら、どんなときですか？"
-        if detail.get('material') and 'choice_index' in detail:
+        if detail.get('material') and ('choice_index' in detail or detail['read_verb'].endswith(('出して読む', '音読する'))):
             return 'boundary', f"予定と違う時間に{detail['material']}を{detail['read_verb']}としたら、どんなときですか？"
         focus = detail['read_verb'] + '時間帯' if detail['routine'] == 'reading' else topic.focus
         return 'boundary', f"「{detail['activity']}」とのことですが、{focus}を変えるとしたら、どんなときですか？"
@@ -1654,11 +1676,13 @@ def _routine_step(detail, answers):
         return 'criterion', f'「{words}」とのことですが、{focus}ときに何を大切にしていますか？'
     if when := routine_condition(detail, words):
         prefix = when if when.endswith('たら') else when + 'は'
+        if vocal := detail.get('vocal'):
+            return 'alternative', f'{prefix}、いつ{vocal}をしようと考えていますか？'
         if skill := detail.get('skill'):
             return 'alternative', f'{prefix}、いつ{skill}を練習しようと考えていますか？'
         if detail['routine'] == 'reading':
             verb = detail['read_verb']
-            plan = verb[:-1] + ('もう' if verb.endswith('読む') else 'そう')
+            plan = '音読しよう' if verb == '音読する' else verb[:-1] + ('もう' if verb.endswith('読む') else 'そう')
             return 'alternative', prefix + '、' + topic.third.format(read_plan=detail['material'] + 'を' + plan)
         return 'alternative', prefix + '、' + topic.third.format(activity=detail['activity'])
     return None

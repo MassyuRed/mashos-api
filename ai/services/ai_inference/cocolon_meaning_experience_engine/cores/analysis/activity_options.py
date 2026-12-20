@@ -100,6 +100,28 @@ def _method_option(reason, link, action, actual):
         return _Option(title, '', key, reason, link, action, plain, polite, title)
 
 
+# Require a causal connector in the original. Mere adjacency gives no
+# reason for making a choice. Both sentences are retained on the chart.
+_EXPLANATION = re.compile(
+    r'(?P<action>[^。！？!?\r\n]{2,52})。[ \t]*(?:(?:なぜなら|なぜかというと|理由は)[、，, ]*)?'
+    r'(?P<reason>[^、，,。！？!?\r\n]{2,48})(?:から|ため)(?:だ|です)')
+_CONSEQUENCE = re.compile(
+    r'(?P<reason>[^、，,。！？!?\r\n]{2,48})。[ \t]*'
+    r'(?:だから|そのため|なので)[、，, ]*(?P<action>[^。！？!?\r\n]{2,52})')
+
+
+def adjacent_option(text):
+    issue = _ISSUE.match(text)
+    pair = text.removeprefix(issue[0] if issue else '').rstrip('。．.')
+    match = _EXPLANATION.fullmatch(pair) or _CONSEQUENCE.fullmatch(pair)
+    if not match or re.search(r'きっと|もしかして|推測|だろう|気がする|気がした|かもしれ|たしか|確かでは', match['reason']):
+        return None
+    # The source keeps its punctuation and register. Only the embedded
+    # clause loses its sentence-final です before ので / からです.
+    reason = match['reason'].removesuffix('です')
+    return _option(issue, reason, 'ので', match['action'], diary=True)
+
+
 def _read(text, *, diary=False):
     issue = _ISSUE.match(text)
     scene = issue[0] if issue else ''
@@ -107,7 +129,11 @@ def _read(text, *, diary=False):
     clause = pattern.fullmatch(text.removeprefix(scene).rstrip('。．.'))
     if not clause:
         return None
-    reason, link, action = clause.groups()
+    return _option(issue, *clause.groups(), diary=diary)
+
+
+def _option(issue, reason, link, action, *, diary):
+    scene = issue[0] if issue else ''
     if diary:
         reason = _SELF.sub('', reason, count=1)
     # In a complete sensory observation, の話し声 is a sound, not
@@ -188,7 +214,7 @@ def _alternative_key(name):
 
 def comparison(explanations):
     """Reconstruct both plans from the two saved passages, not the model's interpretation."""
-    first, second = (_read(text) or _read(text, diary=True) for text in explanations)
+    first, second = (_read(text) or _read(text, diary=True) or adjacent_option(text) for text in explanations)
     if (not first or not second or first.topic != second.topic or bool(first.scene) != bool(second.scene)
             or first.ground == second.ground or _alternative_key(first.alternative) == _alternative_key(second.alternative)):
         return None

@@ -2,7 +2,7 @@
 import re
 
 from ...natural_reply_cognition import source_context_allows_finite_hints
-from .activity_options import _ISSUE, _read, method_candidate, option_candidate
+from .activity_options import _ISSUE, _read, adjacent_option, method_candidate, option_candidate
 from .ordinary_choice_evidence import _OTHER_ACTOR, _START_OF_SCENE, _STOPS, WrittenChoice
 
 
@@ -43,7 +43,89 @@ def _surroundings(originals, number, quote):
                     yield sentence.strip()
 
 
-def diary_choices(record, fields, memo_events):
+_ADJACENT_LINK = re.compile(r'(?:から|ため)(?:だ|です)(?:。|$)|(?:だから|そのため|なので)')
+
+
+def adjacent_candidate(text):
+    return '。' in text and bool(_ADJACENT_LINK.search(text))
+
+
+def _desire(reason):
+    return reason.endswith(('たかった', 'ほしかった', '欲しかった', 'たい', 'ほしい', '欲しい'))
+
+
+def duplicate_wish_pair(node, unit, field):
+    """A separate wish reading can repeat an already recorded choice and its reason."""
+    from .semantic_admission import _semantic_qualification_spans
+
+    roots = unit['evidence']
+    if (node['perspective'] != 'SELF' or unit['source_mode'] != 'PERSON_WISH' or unit['unknowns']
+            or len(roots) != 2 or field['field_path'] != 'memo' or field['source_role'] != 'ORIGINAL_INPUT'
+            or not field.get('fragment_is_complete_field', True) or any(r['field'] != field['field'] for r in roots)):
+        return False
+    # Both identical citations must also occur together in the recorded
+    # unit of this very node. No other node or partial quote can supply it.
+    if not any(other['source_mode'] == 'RECORDED' and not other['unknowns']
+               and any(pair == tuple(roots) for pair in zip(other['evidence'], other['evidence'][1:]))
+               for other in node['units']):
+        return False
+    original = field['text']
+    spans = _semantic_qualification_spans(original)
+    for first, second in zip(spans, spans[1:]):
+        if (len(first) + len(second) > 120 or first + second not in original
+                or [s.strip(_STOPS) for s in (first, second)] != [r['quote'].strip(_STOPS) for r in roots]):
+            continue
+        option = adjacent_option(first + second)
+        return bool(option and _desire(option.reason))
+    return False
+
+
+def _adjacent_choices(record, originals, number, original, spans, events, thoughts):
+    def covered(sentence, passages):
+        # A shorter citation can also occur inside a different sentence.
+        # Check its position in the original before associating it here.
+        text = sentence.strip(_STOPS)
+        begin = original.index(sentence) + sentence.index(text)
+        for n, quote in passages:
+            if n != number or text not in quote or original.count(quote) != 1:
+                continue
+            offset = original.index(quote)
+            if offset <= begin and begin + len(text) <= offset + len(quote):
+                return True
+        return False
+
+    for i, (first, second) in enumerate(zip(spans, spans[1:])):
+        # The menu can skip a duplicated or oversized sentence. Never
+        # bridge that gap or pair text from separate source fields.
+        if not first.endswith('。') or len(first) + len(second) > 120 or not _ADJACENT_LINK.search(second):
+            continue
+        start = original.index(first)
+        stop = original.index(second) + len(second)
+        if original[start + len(first):stop - len(second)].strip():
+            continue
+        if i and '相談' in first + second and _ISSUE.fullmatch(spans[i - 1]) and original[:start].endswith(spans[i - 1]):
+            start -= len(spans[i - 1])
+        quote = original[start:stop]
+        if len(quote) > 120 or original.count(quote) != 1:
+            continue
+        option = adjacent_option(quote)
+        if not option:
+            continue
+        action, reason = (second, first) if second.startswith(('だから', 'そのため', 'なので')) else (first, second)
+        # A desire may explain a decision, but only recorded evidence
+        # of the completed act can establish that it actually happened.
+        reasons = thoughts if _desire(option.reason) else events
+        if not covered(action, events) or not covered(reason, reasons):
+            continue
+        if any(_qualifies(option, other) or _ADJACENT_LINK.search(other)
+               for other in _surroundings(originals, number, quote)):
+            continue
+        root = dict(field=number, quote=quote)
+        yield WrittenChoice(record, (root,), option.context, option.action, (option.plain, option.polite),
+                            'activity_options', paired_topic=option.topic)
+
+
+def diary_choices(record, fields, memo_events, *, adjacent=False, thoughts=()):
     from .semantic_admission import _semantic_qualification_spans
 
     if any(not field.get('fragment_is_complete_field', True) or field['text'].strip() != original.strip()
@@ -52,6 +134,8 @@ def diary_choices(record, fields, memo_events):
     originals = {field['field']: original for field, original in fields.values()}
     for number, original in originals.items():
         spans = _semantic_qualification_spans(original)
+        if adjacent and adjacent_candidate(original):
+            yield from _adjacent_choices(record, originals, number, original, spans, memo_events, thoughts)
         for i, sentence in enumerate(spans):
             if len(sentence) > 120 or not diary_candidate(sentence):
                 continue

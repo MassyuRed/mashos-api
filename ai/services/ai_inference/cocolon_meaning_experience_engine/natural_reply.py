@@ -9300,6 +9300,8 @@ def _routine_alternative(detail, words):
     if detail['routine'] in _SCHEDULE_TOPICS and (when := re.fullmatch(rf'({_STUDY_TIME})(?:です|にします)?', words)):
         if detail['routine'] == 'reading':
             return f"{when[1]}に{detail['material']}を{detail['read_verb']}"
+        if vocal := detail.get('vocal'):
+            return f'{when[1]}に{vocal}をする'
         if skill := detail.get('skill'):
             return f'{when[1]}に{skill}を練習する'
         return when[1] + ('に練習する' if detail['routine'] == 'practice' else 'に勉強する')
@@ -10882,6 +10884,20 @@ class SelfHostedNaturalReplySource:
                 return valid
             except _NaturalReplyValidationError as exc:
                 if exc.reason in {'question_marker', 'question_ending'}:
+                    if (exc.reason == 'question_ending' and self.model == QWEN_9B_NATURAL_ALIAS
+                            and not writer.get('source_context_version') and not writer.get('response_purpose')
+                            and len(writer.get('records', ())) == 1 and 'から「' in text
+                            and request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION):
+                        from .observation_voice import recover_missed_outing
+
+                        material = json.loads(request.material_json)
+                        opening = _recover_reply_before_question(text, None)
+                        if opening and not any(material.get(key) for key in (
+                                'current_answers', 'past_user_records', 'interpretation_corrections', 'user_frame_feedback')):
+                            received = recover_missed_outing(material['current'], opening, text[len(opening):].strip())
+                            if received:
+                                validate_reply(replace(reply, text=opening), request, check_pre_question=True)
+                                return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (self.model == QWEN_9B_NATURAL_ALIAS and not writer.get('source_context_version')
                             and request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION
                             and '予定' in text and re.search('返事|返信', text)):

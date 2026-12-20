@@ -559,8 +559,29 @@ _VISIT_NEXT = re.compile(
     r'(?P<plan>次の約束はまだして|(?:次に会う日|次の予定|日程)はまだ決まって)(?:いない(?:です)?|いません)')
 _VISIT_INVITATION = re.compile(
     r'(?P<person>[^。、，,「」『』\s]{1,8}?)(?P<direction>から|に)'
-    r'「(?P<words>また(?:今度)?(?:一緒に)?(?:会おう|話そう|食べよう|お茶しよう|遊ぼう|会いたい|話したい)(?:ね|よ)?)」(?:と|って|という)'
+    r'「(?P<words>(?:また(?:今度)?|今度)(?:一緒に)?'
+    r'(?:会おう|話そう|食べよう|お茶しよう|遊ぼう|会いたい|話したい|行こう|出かけよう)(?:ね|よ)?)」(?:と|って|という)'
     r'(?P<kind>連絡|メール|メッセージ)(?P<delivery>が(?:来た|届いた|来ました|届きました)|を送(?:った|りました))')
+
+# Going somewhere and being able to talk or meet elsewhere are distinct
+# predicates. Neither a second contact nor an invitation confirms the outing.
+_OUTING_MISSED = (
+    r'(?P<day>今日|昨日|一昨日)(?:は)?[、，,]?(?P<person>[^。、，,「」『』\s]{1,8}?)'
+    r'(?P<path>と(?:一緒に)?(?P<place>映画館|水族館|動物園|植物園|遊園地|美術館|博物館|図書館|公園|'
+    r'展覧会|温泉|旅行|買い物|食事|映画|海|山|カフェ|喫茶店|コンサート|お祭り|花火大会)に)'
+    r'(?P<change>行けなくて|行けなかったのが|行くのを(?:見送って|やめて)|'
+    r'行く予定が(?:延期|中止|キャンセル)になって)[、，,]?'
+    rf'(?P<sad>{_VISIT_DEGREE})?(?P<loss>残念(?:だった|でした)|(?:悲し|寂し)かった(?:です)?)')
+_OUTING_CONTACT = (
+    r'(?P<other>[^。、，,「」『』\s]{1,8}?)(?P<contact>と(?:ビデオ通話|電話|おしゃべり)ができ|'
+    r'と(?:電話|ビデオ通話|駅|改札|家|学校|公園|カフェ|喫茶店)で話せ|'
+    r'と(?:駅|改札|家|学校|公園|カフェ|喫茶店)で会え|[にと]会え|と話せ)て[、，,]?'
+    rf'(?P<joy>{_VISIT_DEGREE})?(?:嬉し|うれし)かった(?:です)?')
+_MISSED_OUTING = re.compile(_OUTING_MISSED + _VISIT_CONTRAST + _OUTING_CONTACT + r'。?')
+_CONTACT_BEFORE_OUTING = re.compile(_OUTING_CONTACT + _VISIT_CONTRAST + _OUTING_MISSED + r'。?')
+_PENDING_OUTING = re.compile(
+    r'(?:(?P<wish>(?:また|今度は|いつか)(?:一緒に)?行きたい)(?:けど|けれども?|ですが)[、，,]?)?'
+    r'(?P<open>次の約束はまだして|(?:次に行く日|次の予定|日程|行く日)はまだ決まって)(?:いない(?:です)?|いません)')
 _VISIT_ADDITIONS = re.compile(
     r'裏側|からこそ|証拠|その証|絆|愛情|前向き|てみてください|大切な存在|かけがえのない|'
     r'また会いた|もっと一緒|心の支え|胸がいっぱい|涙が|名残惜し|切なさ|幸せ|'
@@ -649,6 +670,90 @@ def _visit_contact(action, person, name):
     return None
 
 
+def _visit_reply(visit, text, received, earlier, levels, comparison):
+    if comparison is not None:
+        if not earlier:
+            return None
+        from .natural_reply_cognition import _DAY_OFFSET
+
+        elapsed = _DAY_OFFSET[earlier[2]['day']] - _DAY_OFFSET[visit['day']]
+        if elapsed != (0 if comparison.get('same_day') else 1):
+            return None
+        return _dated_anticipation(earlier, comparison, levels, '喜び', text, received)
+    return received if text != received else None
+
+
+def recover_missed_outing(current, opening, trailing):
+    """Discard an inferred feeling about a quoted invitation, never a genuine follow-up."""
+    if not re.fullmatch(r'その(?:言葉|ひと言|一言|連絡|メッセージ)[^「」『』。！？?\n]{0,80}'
+                        r'(?:温かくなった|暖かくなった|嬉しかった|うれしかった|安心した|ほっとした)のではないでしょうか。?', trailing):
+        return None
+    memo = (current.get('memo') or '').strip()
+    outing = _MISSED_OUTING.fullmatch(memo) or _CONTACT_BEFORE_OUTING.fullmatch(memo)
+    message = _VISIT_INVITATION.fullmatch((current.get('memo_action') or '').strip().removesuffix('。'))
+    if (not outing or not message or message['direction'] != 'から'
+            or not message['person'] == outing['person'] == outing['other']
+            or not all(part in opening for part in (
+                outing['place'] + 'に' + outing['change'], outing['contact'][1:] + 'て',
+                message['person'] + 'から「' + message['words'] + '」'))):
+        return None
+    return receive_visit(current, opening, ())
+
+
+def _missed_outing(current, text, records, outing, names, levels, comparison):
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    person, other = outing['person'], outing['other']
+    if person not in names or other not in names or not (_top_level_text(text) or '').strip():
+        return None
+    name, path = names[person], outing['path']
+    action = (current.get('memo_action') or '').strip().removesuffix('。')
+    details = follow = ''
+    if pending := _PENDING_OUTING.fullmatch(action):
+        if person != other:
+            return None  # An omitted partner would be ambiguous.
+        intention = pending['wish'] + 'けれど、' if pending['wish'] else ''
+        details = f'{intention}{pending["open"]}いないと伺いました。'
+        if intention or '延期' in outing['change']:
+            follow = f'{name}と{outing["place"]}に行ける日が来るよう、Emlisも願っています。'
+    elif action:
+        if not _VISIT_INVITATION.fullmatch(action):
+            return None
+        message = _visit_contact(action, person, name)
+        if not message:
+            return None
+        details = message[0].replace('届いたと伺いました。', '届いたのですね。')
+    expected = re.compile(
+        r'(?P<day>今日|明日|明後日)(?:は|に)?[、，,]?' + re.escape(person + path)
+        + rf'(?P<verb>行く|行ける)(?:の|こと)が(?P<degree>{_VISIT_DEGREE})?楽しみ(?:だ|です)?。?')
+    earlier = _earlier_anticipation(current, records, expected, '喜び', visit_day=outing['day'])
+    opening = ''
+    event = name + path + outing['change']
+    if earlier:
+        _, before, prior = earlier
+        opening = f'前の記録では、{name}{path}{prior["verb"]}のを{before}楽しみにしていらっしゃいましたね。'
+        event = ('その' + outing['change'].removeprefix('行く') if outing['change'].startswith('行く予定')
+                 else outing['place'] + 'に' + outing['change'])
+    degree = {'strong': 'とても', 'medium': '', 'weak': '少し'}
+    loss = outing['sad'] or degree[levels['悲しみ']]
+    joy = outing['joy'] or degree[levels['喜び']]
+    feeling = outing['loss'].removesuffix('です').replace('でした', 'だった')
+    missed = f'{outing["day"]}は{event}、{loss}{feeling}'
+    together = names[other] + outing['contact']
+    if person == other and (earlier or details):
+        # The companion is already named. A different person, however,
+        # must be stated explicitly even if both clauses use the same verb.
+        together = outing['contact'][1:]
+    met = f'{together}て、{joy}うれしかった'
+    if follow:
+        received = opening + f'{missed}一方で、{met}のですね。' + details + follow
+    elif loss in ('とても', 'すごく', 'かなり'):
+        received = opening + f'{missed}のですね。{met}というお気持ちも、Emlisに伝わりました。' + details
+    else:
+        received = opening + f'{missed}のですね。{met}と伺い、Emlisも一緒に喜んでいます。' + details
+    return _visit_reply(outing, text, received, earlier, levels, comparison)
+
+
 def _visit_now(current, text, records, visit, name, levels, comparison):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -694,20 +799,11 @@ def _visit_now(current, text, records, visit, name, levels, comparison):
     else:
         follow = wish or f'その{visit["feeling"]}さが少しでも和らぐよう、Emlisも願っています。'
         received = opening + f'{joy_then}一方で、{now}のですね。' + action + follow
-    if comparison is not None:
-        if not earlier:
-            return None
-        from .natural_reply_cognition import _DAY_OFFSET
-
-        elapsed = _DAY_OFFSET[earlier[2]['day']] - _DAY_OFFSET[visit['day']]
-        if elapsed != (0 if comparison.get('same_day') else 1):
-            return None
-        return _dated_anticipation(earlier, comparison, levels, '喜び', text, received)
-    return received if text != received else None
+    return _visit_reply(visit, text, received, earlier, levels, comparison)
 
 
 def receive_visit(current, text, records, *, comparison=None):
-    """One person can be glad to meet and later feel lonely. Neither statement explains a separate deed."""
+    """Keep the subject and timing of the two feelings separate, even with a shared plan."""
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .emlis_question import _RECIPIENT
     from .natural_reply import _paired_strengths
@@ -717,6 +813,9 @@ def receive_visit(current, text, records, *, comparison=None):
         return None
     memo = (current.get('memo') or '').strip()
     levels = _paired_strengths(current, '悲しみ')
+    outing = _MISSED_OUTING.fullmatch(memo) or _CONTACT_BEFORE_OUTING.fullmatch(memo)
+    if levels and outing:
+        return _missed_outing(current, text, records, outing, _RECIPIENT, levels, comparison)
     present = _VISIT_NOW.fullmatch(memo) or _VISIT_NOW_FIRST.fullmatch(memo)
     if levels and present and present['person'] in _RECIPIENT:
         return _visit_now(current, text, records, present, _RECIPIENT[present['person']], levels, comparison)

@@ -636,10 +636,20 @@ def _clauses(limit):
             yield rest
 
 
+_VISIBLE_FACE = r'(?:人の|人物の)?顔が(?:はっきり)?(?:写った|写っている|写る)写真'
+_NO_FACES = re.compile(_VISIBLE_FACE + r'(?:は|を)(?:使わない|使いません|使いたくない|出さない|展示しない)(?:です)?')
+_SHOWS_FACE = re.compile(
+    _VISIBLE_FACE + r'(?:を|も|は)(?:そのまま|あえて)?'
+    r'(?:使う|使います|選ぶ|選びます|出す|出します|(?:展示|出展|出品|使用)(?:する|します))'
+    r'(?=。|、|$|自分|ことにし)')
+
+
 def express_limits(limits):
     """Return a check and a specific clarification for each explicit condition."""
     for limit in limits:
         for part in _clauses(limit):
+            if _NO_FACES.fullmatch(part):
+                yield _SHOWS_FACE, '人の顔が写っていない写真の中で、どんな一枚を選びたいですか？'
             if total := _CEILING.fullmatch(unicodedata.normalize('NFKC', part)):
                 ceiling = _yen(total)
                 yield _TotalBudget(ceiling), f'合計で{ceiling:,}円以内にするとしたら、どんな方法がありそうですか？'
