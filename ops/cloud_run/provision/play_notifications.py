@@ -148,7 +148,7 @@ def change(link, query, project, config, action, folder, confirm, probe=reachabl
 def confirm(action):
     print("Google Playの購入通知の送信先と認証先を" +
           ("東京の受付" if action == "tokyo" else "Renderの受付") + "に変更します。")
-    print("個人情報の取扱条件・受信準備と復旧先を確認した場合のみ yes を入力してください。")
+    print("受信準備と復旧先を確認した場合のみ yes を入力してください。一般販売は開始しません。")
     require(input().strip() == "yes", "cancelled")
 
 

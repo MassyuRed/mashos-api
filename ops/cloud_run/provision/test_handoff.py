@@ -1,4 +1,5 @@
 """Exercise the owner terminal and typed decision boundaries using simulated resources."""
+import base64
 from contextlib import redirect_stdout
 from datetime import timedelta
 from hashlib import sha256
@@ -53,9 +54,34 @@ class Handoff(unittest.TestCase):
         self.assertEqual(self.output.getvalue().count("Emlis-PRIVATE-STEP"), 4)
         self.assertIn("稼働記録", self.output.getvalue())
         self.assertNotIn("secretKeyRef", self.output.getvalue())
+        self.assertNotIn("取扱条件", self.output.getvalue())
         self.assertEqual(self.cloud.docs["worker"]["scaling"]["manualInstanceCount"], 0)
         self.assertEqual(self.cloud.docs["api"]["template"]["scaling"]["minInstanceCount"], 0)
         self.open.assert_not_called()
+
+    def test_registered_origin_reuses_only_the_pinned_web_destination(self):
+        name = f'projects/{REFS["number"]}/secrets/emlis-api-mymodel-cors-origins/versions/1'
+        def lookup(url, *args, **kwargs):
+            if url.startswith(X["P"]["SM"]):
+                self.assertEqual(url, X["P"]["SM"] + name + ":access")
+                self.assertFalse(args or kwargs)
+                return reply
+            return self.cloud.query(url, *args, **kwargs)
+
+        reply = dict(name=name, payload=dict(data=base64.b64encode(WEB.encode()).decode()))
+        with patch.dict(X["A"], connect=lambda _: lookup):
+            with patch.dict(reply, name=name + "0"), self.assertRaisesRegex(SystemExit, "origin-version"):
+                self.session("1", "enable-worker", web="registered")
+            other = "https://other.invalid"
+            with patch.dict(reply, payload=dict(data=base64.b64encode(other.encode()).decode())), \
+                    self.assertRaisesRegex(SystemExit, "destination-mismatch"):
+                self.session("1", "enable-worker", web="registered")
+            self.assertFalse(self.cloud.patches)
+            self.assertNotIn(other, self.output.getvalue())
+            self.session("1", "enable-worker", "2", "enable-api", "3", web="registered")
+        self.assertEqual(len(self.cloud.patches), 2)
+        self.open.assert_called_once_with(["open", "--initial-concurrency", "8",
+                                           "--cors-origins", WEB, "--google-audience", "endpoint"])
 
     def test_stop_then_resume_before_opening(self):
         self.session("1", "enable-worker", "")

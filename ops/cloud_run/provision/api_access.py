@@ -1,5 +1,6 @@
 """One interactive, owner-only change to the Tokyo API network boundary."""
 import argparse
+import base64
 from hashlib import sha256
 import json
 import os
@@ -240,7 +241,7 @@ def confirm(action):
         print("東京の受付をインターネットから接続可能にします。URLを知る人は誰でも接続できます。")
         print("購入情報を含まない空の通知で、Apple・Google Playの拒否とStripeの署名照合を確認します。")
         print("本人認証はアプリで行い、販売、他の3処理、配布先は変更しません。")
-        print("取扱条件、切替の承認、旧担当停止、DB、復旧先を確認し、ほかの更新を停止してください。")
+        print("切替の承認、旧担当停止、DB、復旧先を確認し、ほかの更新を停止してください。")
     else:
         print("東京の受付を内部限定に戻します。端末と決済通知からの新規接続が止まります。")
     require(input("適用する場合は " + action + " を入力してください。\n").strip() == action, "cancelled")
@@ -255,6 +256,15 @@ def checked_refs(config, args):
         L["private_file"](private / filename, "private-file")
     refs = L["load"](private / "refs.json")
     require(all(refs[k] == config[k] for k in ("project", "number")), "ref-target")
+    if args.cors_origins == "registered":
+        # Reuse only the Web origins from setup. Never use a name or version supplied by the file.
+        key = L["BRIDGE"]["CORS"]
+        sid = P["IMPORT"]["secret_id"]("api", key)
+        require(refs["secrets"]["api"][key] == {"secret": sid, "version": "1"}, "origin-reference")
+        name = f'projects/{config["number"]}/secrets/{sid}/versions/1'
+        value = A["connect"](config)(P["SM"] + name + ":access")
+        require(value["name"] == name, "origin-version")
+        args.cors_origins = base64.b64decode(value["payload"]["data"], validate=True).decode("ascii")
     args.api_origin, args.project, args.number, args.apply = origin(config), config["project"], config["number"], False
     overrides = L["BRIDGE"]["inputs"](args)
     binding = sha256(json.dumps([args.project, args.number, args.google_audience, overrides],

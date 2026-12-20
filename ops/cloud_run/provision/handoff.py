@@ -15,7 +15,7 @@ STEPS = {
 EVIDENCE = {
     "render_worker_stopped": "Renderのワーカーが停止している",
     "render_writes_stopped": "Renderでの新規書込みが停止している",
-    "queue_drained": "待機中と処理中の仕事が残っていない",
+    "queue_drained": "実行時刻に達した待機と処理中の仕事が残っていない",
     "database_applied": "本番データベースを今回の手順どおりに設定した",
     "google_writes_quiesced": "東京でも処理中の書込みがない",
     "release_lock_held": "ほかの更新を停止している",
@@ -33,7 +33,7 @@ def step(admin, query, refs, images, action):
     require(ack["action"] == action and ack["initial_concurrency"] == LIMIT and
             conditions == needed | {"approved"} and not ack["approved_at"], "handoff-review")
     print(STEPS[action])
-    print("個人情報の取扱条件と復旧先を含め、次の全項目の確認が必要です。")
+    print("復旧先と、次の全項目を確認してください。外部接続と一般販売は開始しません。")
     for key, text in EVIDENCE.items():
         if key in needed:
             print("・" + text)
@@ -73,7 +73,7 @@ def run(access, images, origins):
             if choice == "3":
                 # Independent fresh project, binding, revision and logging checks. Explicit open required.
                 access["main"](["open", "--initial-concurrency", str(LIMIT),
-                                "--cors-origins", origins, "--google-audience", "endpoint"])
+                                "--cors-origins", args.cors_origins, "--google-audience", "endpoint"])
                 return
             action = {"1": "enable-worker", "2": "enable-api", "4": "close-api", "5": "close-worker"}.get(choice)
             require(action, "handoff-action")
