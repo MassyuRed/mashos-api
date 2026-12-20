@@ -70,7 +70,7 @@ python -B -m pytest -p no:cacheprovider -q ops/cloud_run/live/test_handoff_snaps
 
 [handoff_snapshot.sql](handoff_snapshot.sql) を管理用の読み取りで使う。関数本文、利用者ID、端末情報、仕事の内容は返さない。初回の停止前・停止後、稼働確認、退避時に各1回、時刻と役割の実行状態を別に記録する。監視目的で常時繰り返さない。
 
-- PostgreSQL 17.12 で8本の定義から作成した12関数と集計トリガー関数1本の定義を名前順に連結した SHA-256 は `0d946f7ca2de2a295f6ba4e5d27af12a64eeb2fb2c024caef90f4867c16bb430`。12月17日19時57分（日本時間）の本番と一致した。所有者、実行権、表や既存関数の定義はこの値の対象外。版が変われば差を調べる。
+- PostgreSQL 17.12 で8本の定義から作成した12関数と集計トリガー関数1本の定義を名前順に連結した SHA-256 は `9b0e6080174e5966667790a19d7441b1f3898a934b7917c2b759ef971f30be36`。12月20日11時28分（日本時間）に端末時刻がDB受領時刻を超えた場合の補正を保存関数に反映し、[初回の復旧](initial_clock_recovery.sql)後に本番と隔離DBの一致を確認した。12月17日19時57分の切替準備時の値は `0d946f7ca2de2a295f6ba4e5d27af12a64eeb2fb2c024caef90f4867c16bb430`。所有者、実行権、表や既存関数の定義はこの値の対象外。版が変われば差を調べる。
 - 初期状態は routines 13、client_access 0、server_access 0、aggregate_trigger D。resume 後の想定は server_access 12、aggregate_trigger O。一般権限は停止中も稼働後も0件。
 - running、active_attempts、expired_attempts、due、review_status と未完了の件数が残っていれば、旧担当の取得と結果の確定を調べる。deferred は将来の実行予約として引継ぎ先が処理できるか確認する。failed_24h は過去24時間だけの失敗件数。native_unconfirmed は24時間を過ぎたものも含め、送信予約後に結果が確定していない件数。送信中のものもあるため、旧担当を停止してから再照合する。1件でも残れば再送・再開を保留し、端末向け通知の受付記録と処理状態を照合する。結果不明のまま再送したり、完了とみなしたりしない。
 - 読取後に仕事が増える場合がある。旧APIの書込み・旧担当の停止と、切替手順のロック下での再検査が必要。ジョブの停止完了、外部事業者の受理、端末への到着はこの照会だけでは判定できない。

@@ -19,7 +19,7 @@ def test_switch(old):
     admin,worker,client,uid = old
     admin.execute(sql("stage"))
     result = snapshot(admin)
-    assert result["source_sha256"] == "0d946f7ca2de2a295f6ba4e5d27af12a64eeb2fb2c024caef90f4867c16bb430"
+    assert result["source_sha256"] == "9b0e6080174e5966667790a19d7441b1f3898a934b7917c2b759ef971f30be36"
     assert result["routines"] == 13 and result["aggregate_trigger"] == "D"
     for key,val in result.items():
         if key not in ("routines","aggregate_trigger","source_sha256"):
