@@ -1476,6 +1476,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_reply_chain=False, allow_reply_explanation=False, allow_reply_purpose=False,
                                   allow_reply_difference=False, allow_reply_sequence=False, allow_activity_options=False,
                                   allow_diary_options=False, allow_adjacent_reasons=False, allow_restated_reasons=False,
+                                  allow_named_contacts=False,
                                   pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
@@ -1504,8 +1505,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     diary_origins = defaultdict(list)
     for node, unit, field, quote in _primary_structure_origins(material, nodes).values():
         if (allow_restated_reasons and field['source_role'] == 'ORIGINAL_INPUT'
-                and field['field_path'] == 'memo' and field.get('fragment_is_complete_field', True)
-                and field['text'] == field_text.get(field['field'])):
+                and (field['field_path'] == 'memo' or allow_named_contacts and field['field_path'] == 'memo_action')
+                and field.get('fragment_is_complete_field', True) and field['text'] == field_text.get(field['field'])):
             mode = unit['source_mode'] if node['perspective'] == 'SELF' and not unit['unknowns'] else None
             diary_origins[field['field']].append((mode, quote))
         if allow_reply_sequence and unit['source_mode'] != 'RECORDED':
@@ -1591,7 +1592,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_reply_difference=allow_reply_difference,
                                    allow_reply_sequence=allow_reply_sequence, allow_activity_options=allow_activity_options,
                                    allow_diary_options=allow_diary_options, allow_adjacent_reasons=allow_adjacent_reasons,
-                                   allow_restated_reasons=allow_restated_reasons, diary_origins=diary_origins):
+                                   allow_restated_reasons=allow_restated_reasons, allow_named_contacts=allow_named_contacts,
+                                   diary_origins=diary_origins):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.

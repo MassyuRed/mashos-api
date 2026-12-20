@@ -1823,51 +1823,78 @@ _LISTENER = re.compile(
 # writer never mentioned advice. A bare 話を聞いた does not establish that
 # distinction. Keep decisions (ことにした) separate from performed actions.
 _LISTEN_HOW = r'ただ|黙って|最後まで|じっくり|ゆっくり|静かに|遮らずに|さえぎらずに'
-_LISTEN_OBJECT = r'(?:(?:相手|その人)の)?話(?:だけ)?を'
+_LISTEN_OBJECT = r'(?:(?:相手|その人|本人)の)?話(?:だけ)?を'
+# A topic may precede the speaker or follow them. Keep the person who
+# sought help separate from an explicit 私は in the listener's own reply.
+_CONSULT_PARTICIPANT = (rf'{_REQUEST_PERSON}|叔父|叔母|伯父|伯母|いとこ|従兄弟|従姉妹|'
+                        r'夫|妻|恋人|彼氏|彼女|パートナー|娘|息子|子ども|子供')
+_CONSULT_SUBJECT = (rf'(?:{_CONSULT_TOPIC}|(?:職場|学校|部活)の人間関係|'
+                    r'(?:上司|同僚|友人|家族)との関係)')
+# The longer form insists on an explicit について or のことで. Retain
+# kinship inside a subject (父の介護) without mistaking it for a speaker.
+_SUBJECT_NOUN = rf'(?!何|誰|仮定|伝聞)(?:{_ACTIVITY_NOUN}|[一-鿿々]{{2,8}}え)'
+_NAMED_SUBJECT = rf'(?:{_CONSULT_SUBJECT}|(?:{_SUBJECT_NOUN}の){{0,2}}{_SUBJECT_NOUN})'
+_ADVICE = r'(?:具体的な)?(?:助言|アドバイス|提案)'
+_LISTEN_DECISION = (
+    rf'(?:{_ADVICE}(?:[をは]控える|[をは]?しない)ことに(?:した|しました)|'
+    rf'{_ADVICE}[をは]?し(?:なかった|ませんでした)|'
+    r'(?:話の途中で)?口を(?:挟|はさ)まないように(?:した|しました)|'
+    r'聞き役に徹(?:した|しました)|'
+    r'話を最後まで(?:聞|聴)いてから[、，,]?(?:自分の)?意見を(?:言う|伝える)ことに(?:した|しました))')
 _FOCUSED_LISTENER = re.compile(
     _DECISION_SELF + _REQUEST_DATE +
-    rf'(?:(?P<subject>{_CONSULT_TOPIC})のことで[、，,]?|'
+    rf'(?:(?P<subject>{_NAMED_SUBJECT})(?P<link>のことで|(?:のこと)?について)[、，,]?|'
     rf'(?P<reported>(?:{_CONSULT_TOPIC})(?:で|に)(?:迷っている|悩んでいる))と[、，,]?)?'
-    rf'(?P<person>{_CONSULTEE})'
-    rf'(?:(?P<initiated>が)|から|に)(?P<topic>(?:{_CONSULT_TOPIC})の)?相談'
+    rf'(?P<person>{_CONSULT_PARTICIPANT})(?:(?P<initiated>が)|から|に)[、，,]?'
+    rf'(?:(?:(?P<topic>{_CONSULT_SUBJECT})の|(?P<about>{_NAMED_SUBJECT})(?:のことで|(?:のこと)?についての?))[、，,]?)?相談'
     r'(?(initiated)を?してき(?:た|て|ました)|(?:を?され(?:た|て|ました)|を受け(?:た|て|ました)))'
     rf'(?:[。、，,]? *|(?<!て){_CONTRAST_LINK})'
-    r'(?P<reply>(?P<held>(?:助言|アドバイス|提案|(?:自分の)?意見を言うの)[をは]控え(?:た|ました))|'
-    r'(?P<without>(?:(?:アドバイス|助言|提案)(?:を|は)?(?:せずに?|しないで|控えて)'
-    r'|解決策を提案せずに?|(?:自分の)?意見を言わずに?)[、，,]? *)?'
+    r'(?P<reply>(?:(?:私|わたし|僕|ぼく)(?:は|が)[、，,]?)?(?P<response>(?:(?:その(?:とき|時)|今日|今回)は[、，,]?)?(?:'
+    rf'(?P<held>(?:{_ADVICE}(?:を?するの)?|(?:自分の)?意見を言うの)[をは]控え(?:た|ました)|{_LISTEN_DECISION})|'
+    rf'(?P<without>(?:(?:{_ADVICE}|質問)(?:を|は)?(?:せずに?|しないで|控えて)'
+    r'|解決策を提案せずに?|(?:自分の)?意見(?:[をは]言わずに?|を言うの[をは]やめて)|口を(?:挟|はさ)まずに?|'
+    r'(?:相づち|相槌|あいづち)を打ちながら)[、，,]? *)?'
     r'(?P<first>まずは?|ひとまず|とりあえず)?[、，,]? *'
     rf'(?P<before>{_LISTEN_HOW})?(?P<object>{_LISTEN_OBJECT})?(?P<after>{_LISTEN_HOW})?(?:聞|聴)'
-    r'(?:(?P<choice>く(?:ことに(?:徹)?|だけに)(?:した|しました))|いた|きました))')
+    r'(?:(?P<choice>く(?:ことに(?:徹)?|だけに)(?:した|しました))|いた|きました))))')
 
 
 def _focused_listener(source, action):
     heard = _FOCUSED_LISTENER.fullmatch(source)
     if (not heard or (action and action != heard['reply'])
             or (not action and '。' in source and not source.endswith('。' + heard['reply']))
-            or (heard['before'] and heard['after']) or ((heard['subject'] or heard['reported']) and heard['topic'])
+            or (heard['request_date'] and heard['response'].startswith('今日は'))
+            or (heard['before'] and heard['after'])
+            or ((heard['subject'] or heard['reported']) and (heard['topic'] or heard['about']))
             or (not heard['held'] and not heard['object'] and not (heard['reported'] and heard['choice']))
             or not any(heard[key] for key in ('held', 'without', 'first', 'before', 'after', 'choice'))):
         return None
     who = _RECIPIENT.get(heard['person'], heard['person'])
-    topic = heard['topic'] or (heard['subject'] + 'の' if heard['subject'] else '')
+    subject = heard['topic'] or heard['about'] or heard['subject']
+    topic = subject + 'の' if subject else ''
+    about = subject + 'について' if heard['about'] or (heard['link'] or '').endswith('について') else None
     when = heard['request_date'] + '、' if heard['request_date'] else ''
     report = '、' + heard['reported'] + 'という' if heard['reported'] else ''
-    scene = f'{when}{who}から{report}{topic}相談を受け'
-    response = heard['reply'].replace('きました', 'いた').replace('しました', 'した').replace('控えました', '控えた')
+    scene = f'{when}{who}から{report}{about or topic}相談を受け'
+    response = (heard['response'].replace('きました', 'いた').replace('しました', 'した')
+                .replace('控えました', '控えた').replace('しませんでした', 'しなかった'))
     if heard['held']:
-        response = response.replace('は控えた', 'を控えた')
-    prompt = f'{scene}たとき、{response}のはどうしてですか？'
+        response = response.replace('は控えた', 'を控えた').replace('をするのを控えた', 'を控えた')
+        response = re.sub(rf'((?:今日|今回)は[、，,]?{_ADVICE})はしなかった$', r'\1をしなかった', response)
+    focus = re.sub(r'^その(?:とき|時)は[、，,]?', '', response)
+    link = 'て' if focus.startswith(('今日は', '今回は')) else 'たとき'
+    prompt = f'{scene}{link}、{focus}のはどうしてですか？'
     return f'{scene}て、{response}', prompt, dict(
         task=None, weighed=None, consultation=heard['person'], topic=heard['reported'] or topic or None,
-        contrast=heard['contrast'], response=response)
+        contrast=heard['contrast'], about=about, response=response)
 
 
-_SPEAKER = rf'(?:(?P<who>相手|その人|{_CONSULTEE})(?:は|が)[、，,]?)?'
+_SPEAKER = rf'(?:(?P<who>相手|その人|{_CONSULT_PARTICIPANT})(?:は|が)[、，,]?)?'
 _LISTENER_REASON_END = r'(?:から(?:です)?|ので|んです)?'
 _LISTENER_IMPRESSION = re.compile(
     _SPEAKER + r'(?P<reading>(?:(?:助言|アドバイス|答え|解決策|解決方法)(?:を|は)?(?:求めてい?ない|望んでい?ない)'
-    r'|(?:まずは?|ただ)?(?:話|気持ち)を(?:聞|聴)いて(?:ほ|欲)しい(?:だけ(?:だ)?)?))'
-    r'(?P<opinion>のかな|のだ|んだ|んじゃないか|のではないか|のかも(?:しれない)?|[のん]だろう)?と'
+    r'|(?:まずは?|ただ)?(?:話|気持ち)(?:だけ)?を(?:聞|聴)いて(?:ほ|欲)し(?:い|かった)(?:だけ(?:だ)?)?))'
+    r'(?P<opinion>のかな|のだ|んだ|んじゃないかな?|のではないかな?|のかも(?:しれない)?|[のん]だろう)?と'
     r'(?P<thought>思った|感じた|思いました|感じました)' + _LISTENER_REASON_END)
 _LISTENER_CUE = re.compile(
     _SPEAKER + r'(?P<cue>(?:(?:解決策|解決方法|対処法|アドバイス|助言|意見)(?:を|は|も)?(?:一度も|特に)?'
@@ -1877,12 +1904,14 @@ _LISTENER_CUE = re.compile(
     r'|(?:何度も|何回も)?同じ話を(?:何度も|何回も|ずっと)?してい?た'
     r'|(?:何度も|何回も)?(?:同じ話|同じこと|そのときの気持ち|自分の気持ち)(?:を|ばかり|だけを)(?:何度も|何回も|ずっと)?'
     r'(?:話していた|話してた|話していました|繰り返していた)'
-    r'|(?:解決策|解決方法|対処法|意見|アドバイス|助言)(?:を|は|も)?(?:一度も|特に)?(?:聞いてこなかった|尋ねなかった|求めなかった))'
+    r'|(?:一度も|特に)?(?:解決策|解決方法|対処法|意見|アドバイス|助言)(?:を|は|も)?(?:一度も|特に)?'
+    r'(?:聞いてこなかった|尋ねなかった|求めなかった|尋ねてこなかった|求めてこなかった))'
     + _LISTENER_REASON_END)
 _LISTENER_PRIORITY = re.compile(
     r'(?P<value>(?:相談してくれた(?:のだから|から|ので)[、，,]?)?'
     r'(?:(?:(?:相手|その人)の(?:求めること|望み|気持ち|期待)(?:に応え|に寄り添い|を大切にし)'
     r'|(?:相手|その人)が(?:求めていること|望んでいること)に応え|力になり)たかった'
+    r'|(?:本人|相手|その人)が自分で(?:決める|考える|答えを出す)余地を残したかった'
     r'|(?:自分の)?(?:意見|考え)を押し(?:付け|つけ)たくなかった))' + _LISTENER_REASON_END)
 
 
@@ -2439,9 +2468,11 @@ def completed_reply(memo, action):
             how = listener['how'] or ''
             verb = '聴いた' if '聴' in listener['listen'] else '聞いた'
             response = f"{advice}は{listener['only']}{how}話{'だけ' if 'だけ' in listener['listen'] else ''}を{verb}"
-        scene = (f"{listener['person']}の{listener['topic'] or ''}相談を聞いて" if listener['heard']
-                 else f"{listener['person']}から{listener['topic'] or ''}相談を受けて")
-        return f'{scene}、{response}', f'そのとき、{response}のはどうしてですか？', dict(
+        name = _RECIPIENT.get(listener['person'], listener['person'])
+        topic = listener['topic'] or ''
+        event = f'の{topic}相談を聞い' if listener['heard'] else f'から{topic}相談を受け'
+        scene = f"{listener['person']}{event}て、{response}"
+        return scene, f'{name}{event}た際、{response}のはどうしてですか？', dict(
             task=None, weighed=None, consultation=listener['person'], topic=listener['topic'], response=response)
     if focused := _focused_listener(source, action):
         return focused
@@ -2729,7 +2760,9 @@ def decision_step(event, answers, work, *, issued_prompt=None):
     if isinstance(event[2], dict) and event[2].get('consultation'):
         first = listening_detail(event, answers[0], 1) if answers else None
         who = event[2]['consultation']
-        person = _RECIPIENT.get(who, who) if event[2].get('contrast') else '相手'
+        about = event[2].get('about')
+        named = about or event[2].get('contrast')
+        person = _RECIPIENT.get(who, who) if named else '相手'
         if first and len(answers) == 1:
             verb = '感じた' if first['thought'].startswith('感じ') else '思った'
             guess = first['reading'] + (first['opinion'] or '')
@@ -2737,7 +2770,7 @@ def decision_step(event, answers, work, *, issued_prompt=None):
         if first and len(answers) == 2 and listening_detail(event, answers[1], 2):
             subject = event[2].get('topic') or ''
             topic = subject if subject.endswith('の') else ''
-            when = f'{topic}相談を受けたとき' if event[2].get('contrast') else 'そのとき'
+            when = f'{about or topic}相談を受けたとき' if named else 'そのとき'
             return 'cue', f'{when}、{person}が何を求めているかを考えたのは、どうしてですか？'
         return None
     task = None if isinstance(event[2], dict) else event[2]['task'] or event[2].groupdict().get('object')

@@ -1113,6 +1113,11 @@ THEME_VERIFIED_BODIES = {
 # These examples replace older wording at the same scene and answer
 # target. Keep those exact drafts available for correction before review.
 THEME_CLARIFIED_FORMS = {
+    ("人間関係", "shared_news", "boundary"): "その知らせについて、どこまで詳しく伝えたいですか？",
+    ("自分の価値観", "anonymous", "priority"): "作品に添える名前を選ぶうえで、何を大切にしますか？",
+    ("仕事・学び", "routine", "change"): "作業を続けるか、いったん区切るかを決める目安は何ですか？",
+    ("日々の過ごし方", "waiting", "change"): "もし並んだとしたら、どんなときに途中で列を離れますか？",
+    ("これからのこと", "exhibit", "cue"): "発表の場に申し込むとしたら、どんな条件を先に確かめたいですか？",
     ("日々の過ごし方", "weather", "first_action"): "出かけるかどうか決めるために、まず何をしますか？",
     ("日々の過ごし方", "weather", "cue"): "出かけるか決める前に、天気のどんな情報を確認しますか？",
     ("これからのこと", "change_place", "boundary"): "環境に合わせて、今の暮らし方をどこまで変えられそうですか？",
@@ -1586,6 +1591,7 @@ THEME_REDUNDANT_BODIES = {
 # These question bodies repeated part of the scene or asked the same
 # question in a more complicated way. Recognise only the exact versions previously shown.
 _PREVIOUS_CONDITIONAL_BODIES = {
+    ("仕事・学び", "routine", "change"): THEME_TARGET_FORMS["仕事・学び", "routine", "change"],
     ("人間関係", "cancel", "change"): "変更を知らせる連絡手段は、どんな場合に変えますか？",
     ("自分の価値観", "shortcut", "priority"): "速さと仕上がりのどちらを優先するか、何が決め手になりますか？",
     ("仕事・学び", "deadlines", "first_action"): "まず何を整理しますか？",
@@ -1716,6 +1722,10 @@ for _position, _body in _PREVIOUS_CONDITIONAL_BODIES.items():
 # Only these edits keep the original scene, condition and requested answer.
 # A scene ID alone cannot identify the wording that the person answered.
 _SAME_TARGET_DISPLAY_EDITS = (
+    ("人間関係", "shared_news", "boundary"),
+    ("自分の価値観", "anonymous", "priority"),
+    ("日々の過ごし方", "waiting", "change"),
+    ("これからのこと", "exhibit", "cue"),
     ("日々の過ごし方", "weather", "first_action"),
     ("日々の過ごし方", "weather", "cue"),
     ("これからのこと", "change_place", "boundary"),

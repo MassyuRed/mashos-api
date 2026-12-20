@@ -123,6 +123,8 @@ def legacy_question_prompt(prompt: str) -> str:
     """Compare an already bound question with the exact previous version."""
     # Keep task, speaker and reply separate. These are only the previous
     # wordings of the same target, never a match between two new tasks.
+    if match := re.fullmatch(r'[^、。！？]+相談を(?:受け|聞い)た際、((?:助言|アドバイス|提案)[^。！？]+)のはどうしてですか？', prompt):
+        return f'そのとき、{match[1]}のはどうしてですか？'
     if match := re.fullmatch(r'[^「」。！？\n]+を((?:引き受ける|引き受けない|断る)[^。！？\n]+)ときの決め手は何でしたか？', prompt):
         return f'{match[1]}決め手は何でしたか？'
     if match := re.fullmatch(r'[^「」。！？\n]+を頼まれたとき、(.+)のはどうしてですか？', prompt):

@@ -211,7 +211,7 @@ _PENDING_ACTION = re.compile(
     r"(?:作業|対応|準備|用事|仕事|勉強)[^、,]*(?:が残って|は残って)"
 )
 _REASON_FINISH = re.compile(r"(?:から|ため|ので)(?:です|だ|でした)?[。！？!?]?\Z")
-_AUTHORED_REASON_SUBJECT = re.compile(r"\s*(?:私|わたし|僕|ぼく)[はが][、,，\s]*")
+_AUTHORED_REASON_SUBJECT = re.compile(r"^\s*(?:私|わたし|僕|ぼく)[はが][、,，\s]*")
 _NEXT_STATED_REASON = re.compile(
     r"\s*。\s*(?:(?:その)?理由は|なぜなら)[、,，\s]*(?P<cause>[^。！？!?\r\n]{2,140})(?:から|ため)(?:です|でした)"
     r"[ \t　]*(?:。|(?=[\r\n]|\Z))")
@@ -893,14 +893,43 @@ _CONTACT_SWITCH = re.compile(
     r"(?:けれども?|けど|が|ものの)[、，, ]*(?:(?:結局|最後は|最終的には?)[、，, ]*)?"
     rf"(?P<actual>(?:{_RECIPIENT}に[はも]?)?(?P<second>{_CONTACT_ACT}|(?:電話|{_MESSAGE})にし(?:た|ました)))")
 
-# Both contacts were completed. Only the final recipient and method
-# are the target; do not treat the first contact as a cancelled plan.
+# Both contacts were completed. Keep the final recipient and method
+# unless the selected question explicitly compares both channels.
 _TWO_CONTACTS = re.compile(
     r"(?:(?:私|わたし|僕|ぼく)[はが][、，, ]*)?(?:まず[、，, ]*)?"
-    rf"{_RECIPIENT}には?(?:(?:{_CONTACT_ACT})(?:後で?|あとで?|が|けれども?|けど|ものの)|"
-    rf"(?:電話(?:を?し|をかけ)|{_MESSAGE}を送っ|手紙を(?:出し|書い))てから)[、，, ]*"
+    rf"{_RECIPIENT}には?(?P<first>(?:{_CONTACT_ACT})(?:後で?|あとで?|が|けれども?|けど|ものの)|"
+    rf"(?:電話(?:を?し|をかけ)|{_MESSAGE}を送っ|手紙を(?:出し|書い))てから|"
+    rf"(?:電話(?:を?し|をかけ)|{_MESSAGE}を送り|手紙を(?:出し|書き))(?=[、，,]))[、，, ]*"
     r"(?:(?:次に|その後|それから)[、，, ]*)?"
     rf"(?P<actual>{_RECIPIENT}に[はも]?(?P<second>{_CONTACT_ACT}))")
+_NAMED_CONTACT = re.compile(rf"(?P<actual>(?P<person>{_RECIPIENT})に[はも]?(?P<second>{_CONTACT_ACT}))")
+_CONTACT_CHANNEL = re.compile(rf"電話|{_MESSAGE}")
+
+
+def _contact_comparison(anchor, ask):
+    # The planner can label a question about these two completed contacts
+    # as a general preference. Keep both methods in the question only
+    # when it explicitly asks why the two were used differently.
+    pair = _TWO_CONTACTS.fullmatch(anchor.quote)
+    if not pair or not _whole_record_sentence(anchor):
+        return None
+    first, second = (_CONTACT_CHANNEL.match(pair[key]) for key in ("first", "second"))
+    if not first or not second or first[0] == second[0]:
+        return None
+    methods = f"{first[0]}と{second[0]}"
+    if ask == methods + "を使い分けた理由":
+        return methods + "を使い分けたのは、どんな理由からですか？"
+    return None
+
+
+def _contact_past(action):
+    if action.endswith("書きました"):
+        return action.removesuffix("書きました") + "書いた"
+    if action.endswith("送りました"):
+        return action.removesuffix("送りました") + "送った"
+    if action.endswith("ました"):
+        return action.removesuffix("ました") + "た"
+    return action
 
 
 def _contact_switch_question(switch):
@@ -910,13 +939,7 @@ def _contact_switch_question(switch):
     recipient = actual.removesuffix(switch["second"])
     if recipient.endswith("には"):
         actual = recipient[:-1] + switch["second"]
-    if actual.endswith("書きました"):
-        actual = actual.removesuffix("書きました") + "書いた"
-    elif actual.endswith("送りました"):
-        actual = actual.removesuffix("送りました") + "送った"
-    elif actual.endswith("ました"):
-        actual = actual.removesuffix("ました") + "た"
-    return f"{actual}のは、どんな理由からですか？"
+    return f"{_contact_past(actual)}のは、どんな理由からですか？"
 
 
 def _contact_question(contacts):
@@ -1306,6 +1329,9 @@ def _recorded_choice_question(anchor):
         return _contact_question(contacts) if source_context_allows_finite_hints(anchor.quote) else None
     if switch := _CONTACT_SWITCH.fullmatch(anchor.quote) or _TWO_CONTACTS.fullmatch(anchor.quote):
         return _contact_switch_question(switch)
+    contact = _NAMED_CONTACT.fullmatch(_AUTHORED_REASON_SUBJECT.sub("", anchor.quote, count=1))
+    if contact and contact["second"].startswith(("LINE", "手紙")):
+        return _contact_switch_question(contact)
     if event := _RECORD_EVENT_END.search(anchor.quote):
         context = _event_context(anchor.quote, event)
         return _event_question(event) if source_context_allows_finite_hints(context) else None
@@ -1374,6 +1400,46 @@ _NAMED_CAUSE = re.compile(
     r"(?:から|ため)(?:だ|です|だった|でした)?")
 
 
+def _unqualified_reason(reason):
+    cause = reason["cause"]
+    return not (_FOREIGN_ACTOR.match(cause) or _OTHER_PERSON_STATEMENT.match(cause)
+                or _CHOICE_ACTOR.match(cause) or re.search(r"たぶん|多分|おそらく|恐らく|かもしれ", cause))
+
+
+def _named_contact_reason(anchor, sibling=None):
+    # Thought can explain the action in a different field. Require both
+    # recipient and method, even if the record mentions just one contact.
+    if not _whole_record_sentence(anchor):
+        return False
+    pair = _TWO_CONTACTS.fullmatch(anchor.quote)
+    selected = pair["actual"] if pair else _AUTHORED_REASON_SUBJECT.sub("", anchor.quote, count=1)
+    contact = _NAMED_CONTACT.fullmatch(selected)
+    if not contact:
+        return False
+    fields = [anchor.source.text]
+    if sibling:
+        fields.append(sibling.text)
+    if not source_context_allows_finite_hints(*fields):
+        return False
+    person, action = contact["person"], _contact_past(contact["second"])
+    # One action and one explanation. Do not pick among repeated events
+    # for the same recipient or accept a correction as another reason.
+    if sum(m["person"] == person and _contact_past(m["second"]) == action
+           for text in fields for m in _NAMED_CONTACT.finditer(text)) != 2:
+        return False
+    found = False
+    for text in fields:
+        for sentence in _RECORD_SENTENCE.findall(text):
+            sentence = _AUTHORED_REASON_SUBJECT.sub("", sentence.strip(), count=1)
+            if _LATER_REASON_QUALIFICATION.search(sentence):
+                return False
+            named = _NAMED_CONTACT.match(sentence)
+            if named and named["person"] == person and _contact_past(named["second"]) == action:
+                if reason := _NAMED_CAUSE.fullmatch(sentence[named.end():]):
+                    found = _unqualified_reason(reason)
+    return found
+
+
 def _reason_repeating_action(anchor):
     act = _NAMED_ACT.search(anchor.quote)
     if not act or not _whole_record_sentence(anchor) or _foreign_reason_anchor(anchor):
@@ -1399,9 +1465,7 @@ def _reason_repeating_action(anchor):
         reason = _NAMED_CAUSE.fullmatch(sentence[len(target):])
         if not reason:
             return False
-        cause = reason["cause"]
-        if (_FOREIGN_ACTOR.match(cause) or _OTHER_PERSON_STATEMENT.match(cause) or _CHOICE_ACTOR.match(cause)
-                or re.search(r"たぶん|多分|おそらく|恐らく|かもしれ", cause)):
+        if not _unqualified_reason(reason):
             return False
         return (source_context_allows_finite_hints(anchor.quote, *sentences)
                 and not any(_LATER_REASON_QUALIFICATION.search(part) for part in sentences[i + 1:]))
@@ -1505,6 +1569,10 @@ def _reason_in_matching_record_field(anchor, sources):
     sibling_field = {"thought": "action", "action": "thought"}.get(anchor.source.field)
     if sibling_field is None:
         return False
+    siblings = [s for s in sources.values() if s.field == sibling_field and s.source_id == anchor.source.source_id
+                and s.source_version == anchor.source.source_version]
+    if len(siblings) <= 1 and _named_contact_reason(anchor, siblings[0] if siblings else None):
+        return True
     sentence = _RECORD_SENTENCE.match(anchor.source.text)
     if sentence is None or sentence.end() != anchor.end:
         return False
@@ -1516,10 +1584,8 @@ def _reason_in_matching_record_field(anchor, sources):
     # Match the complete first-person statement in the other field of this record.
     # A partial quotation, a differently framed occurrence, or another author's
     # explanation does not establish a reason for the selected occurrence.
-    for source in sources.values():
-        if (source.field != sibling_field or source.source_id != anchor.source.source_id
-                or source.source_version != anchor.source.source_version
-                or not source.text.startswith(sentence.group() + "。")):
+    for source in siblings:
+        if not source.text.startswith(sentence.group() + "。"):
             continue
         sibling = _bind_anchor(source, anchor.quote)
         if sibling is not None and sibling.start == anchor.start and sibling.end == anchor.end:
@@ -1676,6 +1742,8 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
         anchor = _bind_anchor(selected, quote)
         if anchor is None:
             return "quote_unbound"
+        if focus == "PREFERENCE" and not condition and _contact_comparison(anchor, ask):
+            focus = "REASON"
         # A planner can end its citation at the verb, leaving out e.g.
         # かどうか迷っています. Bind the literal ending too, so that a
         # possibility never becomes a completed action on display.
@@ -2081,7 +2149,9 @@ def _accept_surface(raw, *, plan, theme):
             body = body.removesuffix("。") + "？"
     if not 7 <= len(body) <= 280 or body[-1:] not in "？?" or not _safe_text(body):
         return None
-    state_question = _state_reason_question(plan.anchor) if plan.is_record_reason and not plan.condition else None
+    state_question = None
+    if plan.is_record_reason and not plan.condition:
+        state_question = _contact_comparison(plan.anchor, plan.ask) or _state_reason_question(plan.anchor)
     if plan.is_record_reason:
         # The server already displays this exact, ledger-bound citation. Also
         # allow the writer to repeat it once in the ordinary Japanese のは form.
@@ -2089,6 +2159,10 @@ def _accept_surface(raw, *, plan, theme):
         # An explicitly stated wish may be echoed as a thought. A different
         # action, a paraphrase or an extra premise is still not admissible.
         if state_question:
+            # The same two actions may be echoed with a plain attributive
+            # ending (送りました → 送ったのは). Keep the original citation.
+            if _TWO_CONTACTS.fullmatch(plan.quote):
+                body = body.removeprefix(_contact_past(plan.quote) + "のは、")
             if _practice_or_difficulty(plan.quote):
                 echo = re.sub(r"にしています\Z", "にしている", plan.quote)
                 echo = re.sub(r"にしていました\Z", "にしていた", echo)

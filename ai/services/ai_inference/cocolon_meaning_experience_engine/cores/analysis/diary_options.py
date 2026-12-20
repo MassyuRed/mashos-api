@@ -2,9 +2,11 @@
 import re
 
 from ...natural_reply_cognition import source_context_allows_finite_hints
-from .activity_options import (_ISSUE, _read, adjacent_option, method_candidate, option_candidate,
-                               restated_candidate, restated_option, restated_predicate)
-from .ordinary_choice_evidence import _OTHER_ACTOR, _START_OF_SCENE, _STOPS, WrittenChoice
+from .activity_options import (
+    _CONTACT, _ISSUE, _RELATIVE_CONTACT, _RESTATED, _UNSURE, _read, adjacent_option, method_candidate,
+    option_candidate, restated_candidate, restated_option, restated_predicate,
+)
+from .ordinary_choice_evidence import _OTHER_ACTOR, _SELF, _START_OF_SCENE, _STOPS, WrittenChoice
 
 
 def diary_candidate(text):
@@ -245,3 +247,100 @@ def diary_choices(record, fields, memo_events, *, adjacent=False, thoughts=(), r
             root = dict(field=number, quote=quote)
             yield WrittenChoice(record, (root,), option.context, option.action, (option.plain, option.polite),
                                 'activity_options', paired_topic=option.topic)
+
+
+# Only roles identifying distinct relatives can separate two calls.
+# For instance, 友人 and 同僚 might refer to the same person.
+_DISTINCT_RELATIVES = frozenset(('父', '母', '兄', '姉', '弟', '妹', '祖父', '祖母', '叔父', '叔母', '伯父', '伯母', '夫', '妻'))
+
+
+# An account may still change the subject of an apparently explicit
+# reason (「返事がほしかったのは姉だ」) or attribute the whole diary to someone else.
+_CONTACT_REATTRIBUTION = re.compile(r'のは|理由は|の日記|の手記|の作文|書き写|なりきって|転載|代筆')
+
+
+def named_contact_candidate(text):
+    return bool(_RELATIVE_CONTACT.search(text) or ('のは' in text or '理由は' in text) and _CONTACT.search(text))
+
+
+def _relative(text):
+    action = _SELF.sub('', text.removesuffix('。'), count=1)
+    match = _CONTACT.fullmatch(action) or _RELATIVE_CONTACT.fullmatch(action)
+    if match and match['person'] in _DISTINCT_RELATIVES:
+        return match['person']
+
+
+def named_contact_choices(record, fields, events, thoughts, origins):
+    """Match each complete contact to its named explanation, even across the two input fields."""
+    from .semantic_admission import _semantic_qualification_spans
+
+    if not any(named_contact_candidate(text) for _, text in fields.values()):
+        return
+    # A single, directly linked sentence can also be a person's answer
+    # to either DeepInsight question. Never use the question as evidence.
+    if set(fields) == {'memo'}:
+        field, text = fields['memo']
+        if (field['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
+                and field.get('fragment_is_complete_field', True) and field['text'] == text
+                and len(text) <= 120 and _RELATIVE_CONTACT.search(text) and not _UNSURE.search(text)
+                and not _CONTACT_REATTRIBUTION.search(text)
+                and (field['field'], text.strip(_STOPS)) in events and not _RESTATED_EXCLUSION.search(text)):
+            option = _read(text, diary=True, relatives=True)
+            if option and _RELATIVE_CONTACT.fullmatch(option.plain):
+                root = dict(field=field['field'], quote=text)
+                yield WrittenChoice(record, (root,), option.context, option.action, (option.plain, option.polite),
+                                    'activity_options', paired_topic=option.topic)
+                return
+    actions, explanations = {}, {}
+    for name, (field, text) in fields.items():
+        if (field['source_role'] != 'ORIGINAL_INPUT' or not field.get('fragment_is_complete_field', True)
+                or field['text'] != text or _RESTATED_EXCLUSION.search(text)):
+            return
+        number = field['field']
+        spans = set(_semantic_qualification_spans(text))
+        for sentence in (s.strip() for s in re.split(r'(?<=[。！？!?\r\n])', text)):
+            if not sentence:
+                continue
+            target = _RESTATED.fullmatch(sentence)
+            relative = _relative(target['target'] if target else sentence)
+            if not relative:
+                # Also inspect duplicates and text omitted from the evidence menu.
+                if (not source_context_allows_finite_hints(sentence) or _QUALIFICATION.search(sentence)
+                        or _OTHER_ACTOR.search(_START_OF_SCENE.sub('', sentence))
+                        or _OTHER_CONTACT.search(sentence) or _ADJACENT_LINK.search(sentence)
+                        or _CONTACT_REATTRIBUTION.search(sentence)):
+                    return
+                continue
+            group = explanations if target else actions
+            if relative in group or sentence not in spans:
+                return
+            group[relative] = (name, number, sentence)
+    if not explanations or not explanations.keys() <= actions.keys():
+        return
+    matches = []
+    for person, (name, number, action) in actions.items():
+        original = fields[name][1]
+        # Keep the punctuation here. A bare verb may occur both in the
+        # explanation and in the independent sentence proving it happened.
+        citations = ((number, quote) for mode, quote in origins.get(number, ())
+                     if mode == 'RECORDED' and (number, quote.strip(_STOPS)) in events)
+        if not _covers(original, number, action, citations):
+            return
+        if person not in explanations:
+            continue
+        source, other, reason = explanations[person]
+        if name == source:
+            if original.index(action) >= original.index(reason) or len(actions) == 1:
+                return  # Single-contact diaries use the original restated reading.
+        elif (name, source) != ('memo_action', 'memo'):
+            return
+        option = restated_option(action, reason)
+        if not option or len(action) + len(reason) > 120:
+            return
+        passages = thoughts if _desire(option.reason) else events
+        if not _covers(fields[source][1], other, reason, passages):
+            return
+        roots = (dict(field=number, quote=action), dict(field=other, quote=reason))
+        matches.append(WrittenChoice(record, roots, option.context, option.action, (option.plain, option.polite),
+                                     'activity_options', paired_topic=option.topic))
+    yield from matches

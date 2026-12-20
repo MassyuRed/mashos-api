@@ -43,7 +43,7 @@ _CONTACT_VERB = (
     r'(?P<verb>電話(?:をかけ|を?し)(?:た|ました)|(?:メッセージ|メール|手紙|LINE)を(?:送った|送りました)|'
     r'(?:メール|LINE)を?し(?:た|ました))')
 _CONTACT = re.compile(rf'(?P<person>{_INVITER}|店長|部長|課長|担任|担当者)に' + _CONTACT_VERB)
-_RELATIVE_CONTACT = re.compile(r'(?P<person>叔父|伯父|叔母|伯母)に' + _CONTACT_VERB)
+_RELATIVE_CONTACT = re.compile(r'(?P<person>叔父|伯父|叔母|伯母|祖父|祖母)に' + _CONTACT_VERB)
 _REPLY_WISH = re.compile(r'(?:早く|すぐに?|今日中に)?(?:返事|返信|回答)が(?:ほし|欲し)かった')
 # With no comma after ので or から, do not take a later 駅から as the causal link.
 _DIARY_LINK = re.compile(r'(?P<reason>[^、，,。！？!?\n]{2,48}?)(?P<link>ので|から|たくて)[、，, ]*(?P<action>[^。！？!?\n]{2,52})')
@@ -78,7 +78,7 @@ def method_candidate(text):
     return bool(_TRAVEL.search(text) or _CONTACT.search(text))
 
 
-def _method_option(reason, link, action, actual, *, restated=False):
+def _method_option(reason, link, action, actual, *, relatives=False):
     travel = _TRAVEL.fullmatch(actual)
     if travel:
         path, mode, verb = travel.groups()
@@ -89,7 +89,7 @@ def _method_option(reason, link, action, actual, *, restated=False):
         key = '徒歩で' if mode == '歩いて' else mode
         return _Option(title, '', key, reason, link, action, prefix + plain, prefix + polite, title)
     contact = _CONTACT.fullmatch(actual)
-    if not contact and restated:
+    if not contact and relatives:
         contact = _RELATIVE_CONTACT.fullmatch(actual)
     if contact:
         title = contact['person'] + 'への連絡方法'
@@ -128,17 +128,17 @@ def adjacent_option(text):
     return _option(issue, reason, 'ので', match['action'], diary=True)
 
 
-def _read(text, *, diary=False):
+def _read(text, *, diary=False, relatives=False):
     issue = _ISSUE.match(text)
     scene = issue[0] if issue else ''
     pattern = _DIARY_LINK if diary else _LINKED
     clause = pattern.fullmatch(text.removeprefix(scene).rstrip('。．.'))
     if not clause:
         return None
-    return _option(issue, *clause.groups(), diary=diary)
+    return _option(issue, *clause.groups(), diary=diary, relatives=relatives)
 
 
-def _option(issue, reason, link, action, *, diary, restated=False):
+def _option(issue, reason, link, action, *, diary, relatives=False):
     scene = issue[0] if issue else ''
     if diary:
         reason = _SELF.sub('', reason, count=1)
@@ -167,7 +167,7 @@ def _option(issue, reason, link, action, *, diary, restated=False):
             return None
         stem = re.sub('(?:ました|た)$', '', actual)
         return _Option(issue['topic'], scene, recipient['person'], reason, link, action, stem + 'た', stem + 'ました')
-    if diary and (method := _method_option(reason, link, action, actual, restated=restated)):
+    if diary and (method := _method_option(reason, link, action, actual, relatives=relatives)):
         return method
     task = _ACTIVITY.fullmatch(actual)
     if not task:
@@ -203,7 +203,7 @@ def restated_option(action, explanation):
     stated = _RESTATED.fullmatch(explanation)
     if not stated or _UNSURE.search(stated['reason']) or re.search(r'たぶん|多分|おそらく', stated['reason']):
         return None
-    option = _option(None, stated['reason'], 'ので', action.rstrip('。'), diary=True, restated=True)
+    option = _option(None, stated['reason'], 'ので', action.rstrip('。'), diary=True, relatives=True)
     if not option:
         return None
     target = _SELF.sub('', stated['target'], count=1)
@@ -231,7 +231,8 @@ def _restated_display(text):
 def passage(roots):
     if len(roots) == 1:
         return roots[0]['quote'].rstrip('。．.') + '。'
-    if roots[0]['quote'].endswith('。') and (option := restated_option(roots[0]['quote'], roots[1]['quote'])):
+    if ((roots[0]['quote'].endswith('。') or roots[0]['field'] != roots[1]['field'])
+            and (option := restated_option(roots[0]['quote'], roots[1]['quote']))):
         # Store both exact citations privately. Expand the abbreviated
         # subject once in the figure, leaving the unrelated event out.
         return option.plain + 'のは、' + option.reason + _RESTATED.fullmatch(roots[1]['quote'])['end'] + '。'
@@ -268,7 +269,7 @@ def _alternative_key(name):
 
 def comparison(explanations):
     """Reconstruct both plans from the two saved passages, not the model's interpretation."""
-    first, second = (_read(text) or _read(text, diary=True)
+    first, second = (_read(text) or _read(text, diary=True, relatives=True)
                      or adjacent_option(text) or _restated_display(text) for text in explanations)
     if (not first or not second or first.topic != second.topic or bool(first.scene) != bool(second.scene)
             or first.ground == second.ground or _alternative_key(first.alternative) == _alternative_key(second.alternative)):

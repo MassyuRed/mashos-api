@@ -58,7 +58,7 @@ def polite_text(text: str) -> str | None:
             continue
         end = part.start() + len(line)
         # A past verb such as 読んだね is not the explanatory ～んだね.
-        past = re.search(r'[読選遊飛呼学頼悩]んだ(よね|ね|な|よ|ろうな)?$', line)
+        past = re.search(r'[読選遊飛呼学頼悩休喜並運飲込止住積組進励沈噛掴編望結包挟畳盗済歩挑縮含囲]んだ(よね|ね|な|よ|ろうな)?$', line)
         if past:
             changes.append((end - len(past[1] or ''), end, 'のでしょうね' if past[1] == 'ろうな' else 'のですね'))
             continue
@@ -384,9 +384,12 @@ def separate_concern(current, text, *, comparison=None):
 
 _JOYOUS_EVENT = re.compile(
     r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
-    r'(?P<event>(?:(?P<when>今日|今朝|きょう|昨日|今回)(?:の|は|[、，,])?)?'
-    r'(?:[^はがも。！？、，,「」『』\s]{1,18}で[、，,])?[^はがも。！？、，,「」『』\s]{1,56}?'
-    r'(?P<stem>でき|歩け|走れ|泳げ|行け|帰れ|会え|話せ|言え|伝えられ|買え|取れ|書け|読め|'
+    r'(?P<event>(?P<lead>(?P<when>今日|今朝|きょう|昨日|一昨日|今回)(?:の|は|[、，,])?)?'
+    r'(?:いつもよりも?)?(?:[^はがも。！？、，,「」『』\s]{1,18}で[、，,])?[^はがも。！？、，,「」『』\s]{1,56}?'
+    # In 準備ができた the task is the subject. Keep it in the outcome
+    # and don't open this が to a different speaker (妹ができた, etc.).
+    r'(?P<stem>(?:準備|手続き|登録|予約|支払い|買い物|練習|演奏|発表|片付け|料理|洗濯|掃除|運転|乗り換え)ができ|'
+    r'でき|歩け|走れ|泳げ|行け|帰れ|会え|話せ|言え|伝えられ|買え|取れ|書け|読め|'
     r'歌え|弾け|作れ|描け|乗れ|見られ|食べられ|届けられ|終えられ|間に合っ|'
     r'(?<=を)[一-鿿々][一-鿿々ぁ-ん]{0,9}[えけげせぜてでねへべめれ]られ))'
     r'(?:て|た(?:の|こと)が)[、，,]?(?P<degree>とても|少し|すごく|ちょっと|本当に)?'
@@ -398,7 +401,7 @@ _UNWRITTEN_PROGRESS = re.compile(
     r'受け入れられ|認められ|評価され|伝わった|受け取ってくれ|分かってもら|採用され|'
     r'喜びを[^。]{0,12}(?:味わ|噛みしめ|かみしめ|感じながら)|一日にな|一日を過ご')
 _JOY_AS_CAUSE = re.compile(
-    r'(?:喜び|うれしさ|嬉しさ|その気持ち)(?:から|で[、，,]?[^すし]|に(?:背中を押され|後押しされ)|'
+    r'(?:喜び|うれしさ|嬉しさ|(?:うれしい|嬉しい)気持ち|その気持ち)(?:の延長|から|で[、，,]?[^すし]|に(?:背中を押され|後押しされ)|'
     r'を[^。！？\n]{0,14}(?:ため|形に|残|表現|込め|込ん|込も))|(?:うれし|嬉し)かったので(?!す|し)')
 
 
@@ -439,20 +442,39 @@ def _anticipated_joy(current, records, joy):
         return None
     stem = joy['stem']
     subject = joy['event'].removesuffix(stem + 'た')
-    if joy['when']:
-        subject = subject[len(joy['when']):].lstrip('のは、，,')
+    subject = subject.removeprefix(joy['lead'] or '')
     ability = '間に合う' if stem == '間に合っ' else stem + 'る'
     subject = re.sub(r'[、，,]', '', subject)
     topic = subject + ability
     expected = re.compile(
-        r'(?:(?:明日|あした|次回|今度|来週|次)(?:の|は|に)?[、，,]?)?'
+        r'(?:(?:(?P<day>明日|あした|明後日|今日|きょう)|次回|今度|来週|次)(?:の|は|に)?[、，,]?)?'
         + re.escape(subject).replace('で', 'で[、，,]?') + re.escape(ability)
         + r'か(?:どうか)?[、，,]?(?P<degree>とても|少し|すごく|ちょっと|かなり)?'
         + r'(?P<state>不安|心配)(?:だ|です)?。?')
-    earlier = _earlier_anticipation(current, records, expected, '不安')
+    day = None if joy['when'] == '今回' else joy['when']
+    earlier = _earlier_anticipation(current, records, expected, '不安', visit_day=day)
     if earlier:
         _, degree, worry = earlier
         return earlier, f'前の記録では、{topic}か、{degree}{worry["state"]}だと伺いました。'
+
+
+def recover_speculative_joy(current, opening, trailing, records):
+    """Only rebuild a named achievement before a conjecture about earlier worry."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    joy = _joy_event(current)
+    if not joy or not records or not joy['when']:
+        return None
+    event = joy['event'].removeprefix(joy['lead'])
+    visible = _top_level_text(opening) or ''
+    if (not event or event not in visible or not re.search(r'喜び|嬉し|うれし', visible)
+            or not re.fullmatch(r'[^。！？?「」『』\n]{0,44}喜び[^。！？?「」『』\n]{0,28}(?:心配|不安)'
+                                r'[^。！？?「」『』\n]{1,48}(?:から|の)ではないでしょうか。'
+                                r'(?:\s*[^。！？?「」『』\n]{0,28}Emlis[^。！？?「」『』\n]{1,88}。)?', trailing)):
+        return None
+    # No part of the draft is returned. Rebuild from the original and the
+    # same permitted history used for an ordinary first response.
+    return receive_joy(current, opening + trailing, records)
 
 
 def receive_joy(current, text, records, *, comparison=None):
@@ -487,6 +509,10 @@ def _receive_joy_event(current, records, text, *, comparison=None):
         when = joy['when'] or '今回'
         received = (f'{opening}{when}は{joy["stem"]}て、{degree}{reaction}のですね。'
                     'Emlisも一緒に喜んでいます。')
+        if joy['stem'].endswith('ができ'):
+            manner = re.match(r'一人で|ひとりで|自分で', joy['event'].removeprefix(joy['lead'] or ''))
+            received = (f'{opening}{when}は{manner[0] if manner else ""}{joy["stem"]}たのですね。'
+                        f'{degree}{reaction}と聞いて、Emlisも一緒に喜んでいます。')
         if comparison is not None:
             levels = {'喜び': details[0]['strength']}
             return _dated_anticipation(earlier, comparison, levels, '不安', text, received)
@@ -520,7 +546,12 @@ def _receive_joy_event(current, records, text, *, comparison=None):
         re.escape(joy['event'][:-1]) + r'て[、，,]?(?:とても|少し|すごく|ちょっと|本当に)?(?:うれし|嬉し)', writer)
     if not (unsupported or crossed or wrong_degree or not faithful_event):
         return None
-    return f'{joy["event"]}ことが、{degree}{reaction}のですね。Emlisも一緒に喜んでいます。'
+    if joy['stem'].endswith('ができ'):
+        received = (f'{joy["event"][:-1]}て、{degree}{reaction}のですね。'
+                    f'そのお話を聞けて、Emlisもうれしいです。')
+    else:
+        received = f'{joy["event"]}ことが、{degree}{reaction}のですね。Emlisも一緒に喜んでいます。'
+    return received if received != text else None
 
 
 _VISIT_DEGREE = r'(?:少し|ちょっと|とても|すごく|かなり)'
@@ -621,12 +652,15 @@ def _earlier_anticipation(current, records, expected, feeling, *, visit_day=None
         if not earlier:
             continue
         before = parse_iso_utc(past.get('created_at'))
-        if before and visit_day:
+        if before and visit_day and earlier['day']:
             from publish_governance import JST
             from .natural_reply_cognition import _DAY_OFFSET
 
             elapsed = (now.astimezone(JST).date() - before.astimezone(JST).date()).days
-            if elapsed + _DAY_OFFSET[visit_day] != _DAY_OFFSET[earlier['day']]:
+            aliases = {'あした': '明日', 'きょう': '今日', '今朝': '今日'}
+            event_day = aliases.get(visit_day, visit_day)
+            previous_day = aliases.get(earlier['day'], earlier['day'])
+            if elapsed + _DAY_OFFSET[event_day] != _DAY_OFFSET[previous_day]:
                 continue
         if (match or row.get('answers') or row.get('interpretation_corrections') or row.get('user_frame_feedback')
                 or not before or before >= now or not _independent_action(past)):

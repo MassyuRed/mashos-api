@@ -638,11 +638,47 @@ _WITHHELD_MEDIA = re.compile(
     rf'(?:(?:朗読|発表|演奏|自分)の)?(?P<media>{_MEDIA}(?:[やと・]{_MEDIA})*)(?:は|を)'
     rf'(?:{_ONLINE}(?:に|で))?(?:公開|投稿|配信|アップロード)(?:しない(?:です)?|しません|したくない(?:です)?)')
 
+# Not publishing an image, not taking it and not collecting a name
+# describe different limits. Do not turn one of them into the others.
+_ATTENDEE = r'(?:参加者|来場者|入場者|出席者|来訪者|応募者|利用者)'
+_NO_NAME_RECORD = re.compile(
+    rf'(?P<people>{_ATTENDEE})の(?:お?名前|氏名)(?:を|は)'
+    r'(?:(?:記録し|記入し|書き留め|書か)ない(?:です)?|'
+    r'(?:記録し|記入し|書き留め|書き)(?:ません|たくない(?:です)?|たくありません))')
+_NO_PORTRAIT = re.compile(
+    rf'(?:(?P<people>{_ATTENDEE})の)?(?:顔写真|顔の写真)(?:は|を)'
+    r'(?:(?:撮ら|撮影し)ない(?:です)?|(?:撮り|撮影し)(?:ません|たくない(?:です)?|たくありません))')
+_BARE_OBJECT = r'(?:^|[。、 ]|受付で|まず|先に|その場で|念のため|用紙に|名簿に|端末に|スマホで)'
+_ACTION_END = r'(?=。|、|$|自分|ことにし)'
+
+
+def _name_record(people):
+    return re.compile(
+        rf'(?:{people}の|{_BARE_OBJECT})(?:お?名前|氏名)(?:を|は|も)'
+        r'(?:(?:参加者)?(?:名簿|用紙|受付票|ノート|一覧表|リスト|端末|紙|メモ|フォーム|スマホ)に)?'
+        rf'(?:(?:記録する|記入する|入力する|書く|書き留める|メモする|控える){_ACTION_END}|'
+        r'(?:記録し|記入し|入力し|書き|書き留め|メモし|控え)(?:ます|、)|'
+        r'(?:記録し|記入し|入力し|書い|書き留め|メモし|控え)て(?!は|も|いな|いま|しまわ))')
+
+
+def _portrait(people):
+    target = rf'(?:{people}の|{_BARE_OBJECT})' if people else ''
+    return re.compile(
+        target + r'(?:顔写真|顔の写真|顔)(?:を|も|は)(?:(?:カメラ|スマホ)で)?'
+        rf'(?:(?:撮る|撮影する){_ACTION_END}|(?:撮り|撮影し)(?:ます|、)|'
+        r'(?:撮っ|撮影し)て(?!は|も|いな|いま|しまわ))')
+
 
 def publishing_limits(limits):
     """Bind the prohibition before inspecting headings and original AI steps."""
     for limit in limits:
         for part in _clauses(limit):
+            if record := _NO_NAME_RECORD.fullmatch(part):
+                people = record['people']
+                yield _name_record(people), f'{people}の名前を記録せずに進めるなら、どんな方法を試してみたいですか？'
+            if portrait := _NO_PORTRAIT.fullmatch(part):
+                who = portrait['people'] + 'の' if portrait['people'] else ''
+                yield _portrait(portrait['people']), f'{who}顔写真を撮らずに、どんな方法で進めたいですか？'
             if _OWN_NAME.fullmatch(part):
                 yield _ANNOUNCES_NAME, '本名を出さずに、どんな方法で進めたいですか？'
             if match := _WITHHELD_MEDIA.fullmatch(part):
@@ -669,12 +705,85 @@ def _clauses(limit):
             normalized = unicodedata.normalize('NFKC', part)
             if any(check.fullmatch(normalized) for check in (
                     _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST, _LET_FINISH,
-                    _OWN_NAME, _WITHHELD_MEDIA)):
+                    _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT)):
                 yield part
                 start = comma.end()
         rest = sentence[start:].strip()
         if rest:
             yield rest
+
+
+_DESK = r'受付(?:係|の仕事|の?業務)?'
+_DECLINE_DESK = re.compile(
+    rf'(?:(?:[^。！？、]{{1,40}}で|私は|今回は)、?)?{_DESK}(?:を|は)'
+    r'(?:(?:手伝い|担当し|引き受け|やり)(?:たくない(?:です)?|たくありません|ません)|'
+    r'(?:手伝わ|担当し|引き受け|やら)ない(?:です)?)。?')
+_TAKES_DESK = re.compile(
+    rf'{_DESK}(?:を|は)(?:(?:手伝う|担当する|引き受ける|やる|行う|完了させる){_ACTION_END}|'
+    r'(?:手伝い|担当し|引き受け|やり|行い|完了させ)(?:ます|、))')
+
+
+def declined_registration(fields):
+    # Being present at a desk is not the same as volunteering to staff it.
+    if any(_DECLINE_DESK.fullmatch(text) for text in fields):
+        yield _TAKES_DESK
+
+
+def registration_group(limits, intent):
+    """Only a wish to help at reception under both collection limits.
+
+    A saved intention retains the original conditions, not the wish.
+    """
+    if intent is not None and not re.fullmatch(
+            rf'(?:[^。！？、]{{1,40}}で、?)?(?:初めて)?{_DESK}を'
+            r'(?:手伝い|手伝ってみ|担当し|担当してみ|やってみ)たい(?:です)?。?', intent):
+        return None
+    clauses = [part for limit in limits for part in _clauses(limit)]
+    if len(clauses) != 2:
+        return None
+    name = next(filter(None, map(_NO_NAME_RECORD.fullmatch, clauses)), None)
+    photo = next(filter(None, map(_NO_PORTRAIT.fullmatch, clauses)), None)
+    if name and photo and photo['people'] in (None, name['people']):
+        return name['people']
+
+
+def registration_step(row, people):
+    """When the action only restates a rule or predicts an effect, the
+    proposed preparation can be the part a volunteer can actually choose.
+    Never infer a person's role from the order of the three suggestions.
+    """
+    if len(row['frictions']) != 1:
+        return None
+    effort = row['frictions'][0]
+    action = row['nodes'][-2]['text']
+    if ('受付' not in action or not re.search(r'(?:名前|氏名|顔写真)', action)
+            or re.search(r'代わり|辞退|任せ|やめ|手伝わない|断り|断る|中止', action)
+            or any(word in action and word != people for word in re.findall(_ATTENDEE, action))):
+        return None
+    if (re.search(r'(?:名前|氏名)(?:と顔)?(?:は|を)(?:記録せず|記載せず|書かず|記入せず)', action)
+            and re.fullmatch(r'(?:受付の準備物として、|事前に)?(?:名前|氏名)(?:を(?:書かない|記入しない)|欄のない)'
+                             r'(?:受付)?用紙を(?:用意|準備)(?:する|します|すること)。?', effort)):
+        return ('受付用紙を工夫する自分',
+                '名前を書く欄のない用紙を受付で使えるか、主催者に尋ねます。'
+                '誰かを手伝うときに、使う道具から工夫する自分をどう思いますか？',
+                '受付用紙の様式が決まっているかは分かりません。',
+                '受付用紙の見本を確かめること', '使用できる用紙の種類')
+    if (re.search(r'(?:名前|氏名)を(?:聞かず|尋ねず)', action)
+            and re.fullmatch(rf'(?:{people}に)?(?:名前|氏名)を(?:聞かず|尋ねず)に済むよう[、 ]*'
+                             r'(?:事前に)?(?:確認|チェック)リストを(?:作成する|作る|作ります|作成します)。?', effort)):
+        return ('尋ねることを絞る自分',
+                f'受付で{people}に尋ねる必要があることを事前に書き出し、名前を聞かずに済む方法を考えます。'
+                '誰かに質問する前に、本当に必要なことだけに絞る自分でいたいですか？',
+                'どの項目を確認する必要があるかは、主催者に聞くまで分かりません。',
+                '確認する項目を書き出すこと', '受付で確認が必要な項目')
+    if (re.search(r'(?:名前|氏名)の記録と顔写真(?:の)?撮影を(?:一切)?(?:行わず|せず|しない)', action)
+            and re.fullmatch(r'受付の(?:チェック|確認)リストに(?:「個人情報非記録」|(?:名前|氏名|個人情報)を記録しないこと)'
+                             r'を(?:明記する|書き添える|書く|明記します)。?', effort)):
+        return ('受付の手順を相談する自分',
+                '名前を記録せず、顔写真も撮らないことを、受付のチェックリストに書き添えてよいか相談します。'
+                '一緒に作業する人に、守りたいことを先に伝える。そういう自分を想像すると、どう感じますか？',
+                'チェックリストに書き添えられるかは分かりません。',
+                '書き添える文を考えて相談すること', '受付の手順を変更できる範囲')
 
 
 _VISIBLE_FACE = r'(?:人の|人物の)?顔が(?:はっきり)?(?:写った|写っている|写る)写真'
