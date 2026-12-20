@@ -2465,7 +2465,8 @@ _REGISTRATION = 'registration-preparation-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
-_LISTENING_VIEWS = (_LISTENING_TURN, _LISTENING_OPENING)
+_LISTENING_PAUSE = 'listening-in-conversation-v3'
+_LISTENING_VIEWS = (_LISTENING_TURN, _LISTENING_OPENING, _LISTENING_PAUSE)
 _SPEAKING_TURN = 'asking-to-be-heard-v1'
 _FIRST_EXHIBIT = 'first-exhibit-v1'
 _FIRST_READING = 'first-reading-v1'
@@ -2802,7 +2803,8 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     else:
         peer = listening_peer(limits, None) if reading in (True, *_LISTENING_VIEWS) else None
         views = [listening_step(peer, row['nodes'][-2]['text'], conversation=reading in _LISTENING_VIEWS,
-                                opening=reading == _LISTENING_OPENING)
+                                opening=reading in (_LISTENING_OPENING, _LISTENING_PAUSE),
+                                pause=reading == _LISTENING_PAUSE)
                  for row in rows] if peer else []
     if views and all(views) and len({view[0] for view in views}) == len(rows):
         for row, (title, idea, point, effort, factor) in zip(rows, views, strict=True):
@@ -3521,10 +3523,11 @@ def _realize_model_set(prepared, response, packet):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
     if reading == _LISTENING_TURN and combined is not None:
-        # Keep the original set identity unless the opening changes what is shown.
-        opening = _multiple_limits_view(packet, _LISTENING_OPENING, intent=request.branch_intent.text)
-        if opening is not None and opening != combined:
-            reading, combined = _LISTENING_OPENING, opening
+        # Keep the earliest set identity that produces the same display.
+        for variant in _LISTENING_VIEWS[1:]:
+            revised = _multiple_limits_view(packet, variant, intent=request.branch_intent.text)
+            if revised is not None and revised != combined:
+                reading, combined = variant, revised
     if reading in (_REGISTRATION, _SPEAKING_TURN) and combined is None:
         # Keep the existing display and storage identity for other actions.
         reading = False
@@ -3629,7 +3632,8 @@ def _realize_model_set(prepared, response, packet):
                         help_methods.add(method[0])
                 method = (sharing.view(raw_text) if sharing else
                           listening_step(listener, raw_text, conversation=reading in _LISTENING_VIEWS,
-                                         opening=reading == _LISTENING_OPENING) if listener else
+                                         opening=reading in (_LISTENING_OPENING, _LISTENING_PAUSE),
+                                         pause=reading == _LISTENING_PAUSE) if listener else
                           invitation_step(invitee, raw_text, request.branch_intent.text) if invitee else None)
                 if method:
                     if method[0] in help_methods:

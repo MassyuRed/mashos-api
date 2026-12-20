@@ -3489,6 +3489,9 @@ async def generate_question(prepared, sources, *, material, generate):
                                   "訂正が複数あるときは最後の訂正以降に書かれた本人の判断だけを扱います。"
                                   "話者の記載がない発言は本人や直前の人の言葉とは限りません。"
                                   "候補の判断の理由が未確認ならaskも候補と同じ値を一字ずつ転記します。")
+                if "訂正の対象" in planning["personal_decision"]:
+                    plan_guidance += ("訂正の対象と明記された項目だけを順に追い、その最後の判断を照合します。"
+                                      "訂正していない別の判断は取り消さず、その理由を今回の判断に移しません。")
         elif (row.field in {"thought", "action"} and (turn := consultations.sole_unexplained(row.text))
                 and _bind_anchor(row, turn.quote)):
             planning = {**prepared, "consultation": {"source": key, "quote": turn.quote, "scene": turn.scene}}

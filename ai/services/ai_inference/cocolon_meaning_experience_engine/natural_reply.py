@@ -4298,7 +4298,7 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
     emotions = original['emotions']
     feeling = emotions[0]
     reply = completed_reply(memo, action)
-    if not reply and '相談' in (memo + action):
+    if not reply and ('相談' in (memo + action) or 'の判断を' in (memo + action)):
         from .emlis_question import consultation_turns, _revised_consultation
         source = '。'.join(s.strip().rstrip('。．.') for s in (memo, action) if s.strip())
         if revised := _revised_consultation(source):
@@ -8931,6 +8931,41 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
     return opening + f'{degree}{feeling}気持ちも、Emlisは受け止めています。'
 
 
+def _speaker_sequence(statements, *, reworded=False):
+    from collections import Counter
+    from .emlis_question import _RECIPIENT
+
+    # A speaker who changes the wording and returns to it is different
+    # from a plain repetition. Preserve that order even across speakers.
+    seen = set()
+    previous = {}
+    returning = set()
+    for i, (who, words) in enumerate(statements):
+        if (who, words) in seen and previous[who] != words:
+            returning.add(i)
+        previous[who] = words
+        seen.add((who, words))
+    if returning and len(statements) == 3 and len(previous) == 1:
+        who, first = statements[0]
+        middle = statements[1][1]
+        verb = '言い換えた' if reworded else '話した'
+        return (f'{_RECIPIENT.get(who, who)}は「{first}」と言い、「{middle}」と{verb}あと、'
+                f'もう一度「{first}」と話していたのですね。')
+    if returning:
+        quotes = []
+        for i, (who, words) in enumerate(statements):
+            speaker = _RECIPIENT.get(who, who) + 'は' if not i or who != statements[i - 1][0] else ''
+            again = 'もう一度' if i in returning else ''
+            quotes.append(f'{speaker}{again}「{words}」')
+        return '、'.join(quotes) + 'と話していたのですね。'
+    quotes = []
+    counts = Counter(statements)
+    for n, ((who, words), count) in enumerate(counts.items(), 1):
+        suffix = f'と{count}回' if count > 1 else ('と' if n == len(counts) else '')
+        quotes.append(f'{_RECIPIENT.get(who, who)}は「{words}」{suffix}')
+    return '、'.join(quotes) + '話していたのですね。'
+
+
 def _shared_consultation_text(turns, focus, listened):
     from .emlis_question import _RECIPIENT
 
@@ -8941,15 +8976,7 @@ def _shared_consultation_text(turns, focus, listened):
         return None
     people = [_RECIPIENT.get(t.person, t.person) for t in turns]
     if turns[0].statements:
-        # Count identical words per speaker, never across speakers. Keep
-        # distinct utterances in the order in which they first appear.
-        from collections import Counter
-        quotes = []
-        counts = Counter(turns[0].statements)
-        for n, ((who, words), count) in enumerate(counts.items(), 1):
-            suffix = f'と{count}回' if count > 1 else ('と' if n == len(counts) else '')
-            quotes.append(f'{_RECIPIENT.get(who, who)}は「{words}」{suffix}')
-        parts = [f'{turns[0].subject}について相談を受けたとき、' + '、'.join(quotes) + '話していたのですね。']
+        parts = [f'{turns[0].subject}について相談を受けたとき、' + _speaker_sequence(turns[0].statements)]
     else:
         parts = [f'{people[0]}と{people[1]}から、それぞれ{turns[0].subject}について相談を受けたのですね。']
     for n, (turn, person) in enumerate(zip(turns, people)):
@@ -8984,10 +9011,15 @@ def _consultation_text(turns, focus=None, listened=None):
         return shared
     sentences = []
     if len(turns) == 1 and turns[0].statements:
-        from .emlis_question import _RECIPIENT
-        who, words = turns[0].statements[0]
-        count = len(turns[0].statements)
-        sentences.append(f'{_RECIPIENT.get(who, who)}は「{words}」と{count}回話していたのですね。')
+        from .emlis_question import _REQUEST_DATE
+
+        turn = turns[0]
+        quotation = _speaker_sequence(turn.statements, reworded=turn.reworded)
+        # The action below omits the repeated consultation context.
+        # Keep its original date once, with the quoted conversation.
+        date = re.match(_REQUEST_DATE, turn.scene)['request_date']
+        when = date + '、' if date else ''
+        sentences.append(f'{when}{turn.topic}相談を受けたとき、' + quotation)
     for n, turn in enumerate(turns):
         if n == focus:
             text = listened
@@ -9001,12 +9033,20 @@ def _consultation_text(turns, focus=None, listened=None):
             text = f'{turn.scene}と伺いました。'
         else:
             text = f'{turn.scene}のですね。'
+        if len(turns) == 1 and turn.statements:
+            # Do not repeat a context already supplied by the quotation.
+            context, sep, act = turn.scene.partition('相談を受けて、')
+            if sep and text == turn.scene + 'のですね。':
+                text = f'そのときは、{act}と伺いました。'
+            elif sep:
+                text = text.removeprefix(context + sep)
+            text = text.removeprefix(f'{turn.topic}相談を受けたとき、')
         sentences.append(turn.marker + text)
     return ''.join(sentences)
 
 
 def _receive_consultation_exchange(event, answers, original):
-    from .emlis_question import listening_detail
+    from .emlis_question import _LISTENING_REASON, authored_decision_reason, listening_detail
 
     scene, prompt, detail = event
     exchange = detail['exchange']
@@ -9029,6 +9069,9 @@ def _receive_consultation_exchange(event, answers, original):
             listened = received
         elif len(answers) == 1 and (value := listening_detail(event, answers[0], 3)):
             listened = f'{scene}のは、{value["value"]}からなのですね。'
+        elif (len(answers) == 1 and exchange.get('turns') and exchange['turns'][0].statements
+              and (reason := authored_decision_reason(answers[0])) and re.fullmatch(_LISTENING_REASON, reason)):
+            listened = f'{scene}のは、{reason}からなのですね。'
         else:
             last = answers[-1].strip().rstrip('。．.')
             if re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', last):
@@ -9142,7 +9185,16 @@ def _revised_choice_text(detail, original, answers):
     act = detail['response']
     words = answers[0].strip().rstrip('。．.') if answers else ''
     reason = detail.get('reason') or (authored_decision_reason(words) if words else None)
-    if detail.get('discussion'):
+    if detail.get('preserved'):
+        other = detail['preserved']
+        if cause := detail['preserved_reason']:
+            other = f'{other}のは、{cause}からなのですね。'
+        else:
+            other += 'のですね。'
+        context = detail['consultation_context']
+        opening = context + 'と伺いました。' if context else ''
+        text = opening + other + f'{detail["subject"]}については、判断を{detail["revisions"]}回見直した'
+    elif detail.get('discussion'):
         text = f'{detail["subject"]}について、{detail["recipient"]}を交えて{detail["discussion"]}'
     else:
         count = f'{number}回' if number > 1 else ''
@@ -9156,6 +9208,8 @@ def _revised_choice_text(detail, original, answers):
         if not re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', words):
             return None
         text += f'と伺いました。「{words}」と聞かせてくださったのですね。'
+    elif detail.get('preserved'):
+        text = text.removesuffix('見直した') + f'見直し、{act}と伺いました。'
     else:
         text += f'のですね。{act}と伺いました。'
     if number and number < detail['count']:
@@ -9168,10 +9222,10 @@ def _personal_reply_reception(event, fields, answers=()):
     """Only the answered prefix explains the author's words, wishes or proposal."""
     from .emlis_question import hesitation_detail, reschedule_detail
 
-    name = event[2]['recipient']
-    proposed = event[2].get('reschedule')
     if event[2].get('revised_choice') or event[2].get('discussion'):
         return _revised_choice_text(event[2], fields, answers)
+    name = event[2]['recipient']
+    proposed = event[2].get('reschedule')
     if event[2].get('help_request'):
         from .emlis_question import help_detail
         read = help_detail
