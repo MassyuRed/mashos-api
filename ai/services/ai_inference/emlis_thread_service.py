@@ -274,43 +274,6 @@ def _generation_current(snapshot):
             and t["data"].get("evaluated_tier", snapshot["tier"]) == snapshot["tier"])
 
 
-def _initial_clock_recovery(snapshot):
-    """Recognize only the admin-authorized, pre-dispatch Free clock correction."""
-    t, events = snapshot.get("thread"), snapshot["events"]
-    if not t or t["revision"] != 3 or snapshot["tier"] != "free" or len(events) != 3:
-        return False
-    first, failed, resumed = events
-    data = t["data"]
-    if (any(e["kind"] != "OPERATION" or e["seq"] != i or e["thread_id"] != t["id"]
-            or e["round_index"] != 0 or e.get("question_id") is not None
-            for i, e in enumerate(events, 1))
-            or first.get("idempotency_key") != "initial"
-            or first["payload"] != {"status": "RUNNING", "stage": "INITIAL"}
-            or failed.get("idempotency_key") is not None
-            or failed["payload"] != {"status": "RESPONSE_FAILED", "failure_code": "meaning_or_body_unavailable"}
-            or resumed.get("idempotency_key") != "initial-clock-recovery-v1"
-            or data.get("natural_meaning_profile") != ACTIVE_MEANING_PROFILE
-            or data.get("natural_question_policy") != NATURAL_QUESTION_POLICY
-            or data.get("natural_questions_enabled") is not True
-            or data.get("execution_mode") != APPLICATION_EXECUTION_MODE
-            or data.get("body_state") != "UNAVAILABLE" or data.get("failure_code") is not None
-            or data.get("analysis_state") != "NOT_GENERATED" or "analysis_material" in data
-            or data.get("answer_assessment") != "NOT_APPLICABLE" or t.get("evaluated_prefix_ref")
-            or any(data.get(key) != [] for key in ("context_guards","context_feedback","frame_target_dependencies"))
-            or any(not first[key] or first[key] != failed[key] or first[key] == resumed[key]
-                   or resumed[key] != t["active_" + key] or resumed[key] != data.get(key)
-                   for key in ("attempt_id", "operation_id"))):
-        return False
-    payload = resumed["payload"]
-    if payload != {"stage": "INITIAL_CLOCK_RECOVERY", "status": "RUNNING",
-                   "previous_as_of": payload.get("previous_as_of"), "as_of": data.get("natural_meaning_as_of")}:
-        return False
-    previous, current = (parse_iso_utc(payload[k]) for k in ("previous_as_of", "as_of"))
-    original = parse_iso_utc(snapshot["original"]["created_at"])
-    return bool(previous and current and original and previous < original < current <= _now(snapshot)
-                and parse_iso_utc(t["processing_deadline_at"]) == current + timedelta(seconds=270))
-
-
 def _retryable_received_scene_answer(snapshot):
     """Recognize an old first-answer binding failure before any reply acquisition."""
     from cocolon_meaning_experience_engine.emlis_question import original_meaning_plan, question_candidate
@@ -1212,8 +1175,8 @@ class EmlisThreadService:
     async def run_initial_job(self, user_id, input_id, *, lease_token, expected_attempt_id=None):
         """Internal worker only. The DB must check the lease on every commit.
 
-        A reclaim retains its original deadline. The sole exception to first
-        admission is an explicitly authorized new operation before dispatch.
+        No implicit restart on an existing thread. Only an explicitly reclaimed
+        attempt before a question or dispatch and before its original deadline can resume.
         """
         self._require_write()
         if (not self.enforce_application_policy or not self.paid_question_policy
@@ -1230,13 +1193,8 @@ class EmlisThreadService:
         paid = snapshot["tier"] in {"plus", "premium"}
         events = snapshot["events"]
         event = events[0] if len(events) == 1 else {}
-        initial = (t and t["revision"] == 1 and event.get("kind") == "OPERATION"
-                   and event.get("idempotency_key") == "initial"
-                   and event.get("payload") == {"status": "RUNNING", "stage": "INITIAL"}
-                   and event.get("attempt_id") == expected_attempt_id
-                   and event.get("operation_id") == t["active_operation_id"])
         if (not t or not expected_attempt_id or t["active_attempt_id"] != expected_attempt_id
-                or not t["active_operation_id"] or t["state"] != "INITIALIZING"
+                or not t["active_operation_id"] or t["revision"] != 1 or t["state"] != "INITIALIZING"
                 or t["issued_count"] or t.get("last_observation_event_id") or t.get("latest_answer_event_id")
                 or t.get("current_meaning_event_id") or (not paid and snapshot["tier"] != "free")
                 or t["data"].get("started_tier") != snapshot["tier"]
@@ -1245,7 +1203,10 @@ class EmlisThreadService:
                     or t["data"].get("natural_question_policy") != NATURAL_QUESTION_POLICY))
                 or t["data"].get("runtime_profile") != Q3_PROFILE
                 or t["data"].get("response_profile") != NATURAL_REPLY_PROFILE
-                or not (initial or _initial_clock_recovery(snapshot))
+                or event.get("kind") != "OPERATION" or event.get("idempotency_key") != "initial"
+                or event.get("payload") != {"status": "RUNNING", "stage": "INITIAL"}
+                or event.get("attempt_id") != expected_attempt_id
+                or event.get("operation_id") != t["active_operation_id"]
                 or parse_iso_utc(t["processing_deadline_at"]) <= _now(snapshot) + timedelta(seconds=3)):
             raise ThreadStoreError("initial_resume_unavailable", 409)
         # _hydrate(fresh=True) works on a copy. Compare to the original
