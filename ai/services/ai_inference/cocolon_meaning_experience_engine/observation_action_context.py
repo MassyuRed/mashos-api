@@ -1125,6 +1125,11 @@ def _receive_consultation(current, memo, action, records):
     event = _focused_listener(action, '')
     if not event:
         return None
+    if '「' in memo or '『' in memo:
+        from .observation_consultation_turns import receive_single_dialogue
+
+        if heard := receive_single_dialogue(memo, event, follow):
+            return heard
     details = event[2]
     person, response = details['consultation'], details['response']
     account = _listening_account(memo, person)

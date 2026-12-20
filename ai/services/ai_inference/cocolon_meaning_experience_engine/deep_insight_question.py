@@ -18,6 +18,7 @@ from emlis_ai_safety_triage import build_emlis_safety_triage_decision
 
 from . import deep_insight_consultations as consultations
 from . import deep_insight_decisions as decisions
+from . import deep_insight_occurrences as decision_occurrences
 from .deep_insight_theme import (
     THEME_ANGLES, THEME_CHOICE_PREMISES, THEME_DECISION_IN_SCENE, THEME_DECISION_TARGETS,
     THEME_DISTINCT_POSITIONS, THEME_EDITING_FORMS, THEME_EQUIVALENT_POSITIONS, THEME_QUESTION_FORMS,
@@ -738,13 +739,21 @@ def _json_object(raw):
     return value if isinstance(value, dict) else None
 
 
-def _bind_anchor(source, quote):
+def _bind_anchor(source, quote, *, choice=None):
     if (source is None or not 6 <= len(quote) <= 70 or quote != quote.strip()
             or any(char in quote for char in "\n\r「」")):
         return None
     start = source.text.find(quote)
-    if start < 0 or source.text.find(quote, start + 1) >= 0:
+    if start < 0:
         return None
+    if source.text.find(quote, start + 1) >= 0:
+        # The position comes from a complete parse of the source, never
+        # from model offsets or the first matching fragment.
+        if not isinstance(choice, decision_occurrences.Occurrence) or choice.quote != quote:
+            return None
+        start = choice.start
+        if not source.text.startswith(quote, start):
+            return None
     end = start + len(quote)
     # The existing Emlis ledger normalizes enclosing whitespace. Return
     # positions in the original field, including that initial whitespace.
@@ -2045,17 +2054,21 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                 and (turn := _REPLY_TURN.fullmatch(quote)) and turn["contrast"]
                 and selected.text.count(quote) == 1):
             quote = quote[turn.start("marked"):]
-        anchor = _bind_anchor(selected, quote)
+        effective = decision_occurrences.for_question(selected.text) if selected.field in {"thought", "action"} else None
+        if (isinstance(effective, decision_occurrences.Occurrence) and selected.text.count(quote) > 1
+                and ask != effective.target):
+            return "quote_unbound"
+        anchor = _bind_anchor(selected, quote, choice=effective)
         if anchor is None:
             return "quote_unbound"
         if selected.field in {"thought", "action"}:
-            effective = decisions.decision(selected.text)
-            if effective or decisions.protected(selected.text, quote):
+            if (effective or decisions.protected(selected.text, quote)
+                    or decision_occurrences.unresolved(selected.text, quote)):
                 # Do not move a plan for a revoked choice or someone else's
                 # speech to the author's final decision.
                 if not effective or focus != "REASON" or condition or not effective.quote.endswith(quote):
                     return "quote_unbound"
-                anchor = _bind_anchor(selected, effective.quote)
+                anchor = _bind_anchor(selected, effective.quote, choice=effective)
                 if anchor is None:
                     return "quote_unbound"
                 if effective.reason:
@@ -2503,7 +2516,7 @@ def _feeling_reason_question(anchor, *, draft=None):
 
 def _effective_decision(anchor):
     if anchor.source.field in {"thought", "action"}:
-        choice = decisions.decision(anchor.source.text)
+        choice = decision_occurrences.for_question(anchor.source.text)
         if choice and choice.quote == anchor.quote:
             return choice
     return None
@@ -2593,6 +2606,9 @@ def _accept_surface(raw, *, plan, theme):
             # The same two actions may be echoed with a plain attributive
             # ending (送りました → 送ったのは). Keep the original citation.
             if choice := _effective_decision(plan.anchor):
+                if isinstance(choice, decision_occurrences.Occurrence):
+                    # Only an exact echo of the verified utterance can be removed.
+                    body = body.removeprefix(f"「{plan.quote}」としたのは、")
                 body = body.removeprefix(choice.act + "のは、")
             if turn := consultations.consultation_for(plan.anchor.source.text, plan.quote):
                 body = body.removeprefix(turn.act + "のは、")
@@ -2707,7 +2723,7 @@ def _record_reason_body(body, condition):
 def _display_citation_matches(question, anchor):
     citation, separator, body = question.partition(_CITATION_JOIN)
     return (bool(separator and body) and citation.startswith("「")
-            and _bind_anchor(anchor.source, citation[1:]) == anchor)
+            and _bind_anchor(anchor.source, citation[1:], choice=_effective_decision(anchor)) == anchor)
 
 
 def _unique_correction_reason_citation(question, plan, sources):
@@ -2761,7 +2777,7 @@ def _confirm_reading(raw, plan, *, citation_verified=False, correction_review=Fa
         # Even an explicit recommendation to ask cannot override a stated
         # reason or a change of subject, polarity or timing in the reread.
         if (plan.is_record_reason and plan.focus == "REASON" and not plan.condition
-                and (choice := _effective_decision(anchor)) and choice.kind == "記録の書き間違い"):
+                and (choice := _effective_decision(anchor)) and choice.kind in {"記録の書き間違い", "複数回の訂正"}):
             return value == {"本人の判断": anchor.quote, "動機": "", "判定": "出題"}
         return False
     return value == expected and value["premise_supported"] is True and value["new_information"] is True
@@ -3452,11 +3468,12 @@ async def generate_question(prepared, sources, *, material, generate):
                           "既出、回答済み、対象を区別できない場合はskipにします。")
     if len(sources) == 1:
         key, row = next(iter(sources.items()))
-        if (row.field in {"thought", "action"} and (choice := decisions.decision(row.text))
-                and not choice.reason and _bind_anchor(row, choice.quote)):
+        if (row.field in {"thought", "action"} and (choice := decision_occurrences.for_question(row.text))
+                and not choice.reason and _bind_anchor(row, choice.quote, choice=choice)):
             planning = {**prepared, "personal_decision": choice.review(),
                         "decision_candidate": {"decision": "ask", "focus": "REASON",
-                        "source": key, "quote": choice.quote, "condition": "", "ask": "引用した内容の理由"}}
+                        "source": key, "quote": choice.quote, "condition": "",
+                        "ask": choice.target if isinstance(choice, decision_occurrences.Occurrence) else "引用した内容の理由"}}
             plan_guidance += ("\n今回はdecision_candidateにある本人の判断を聞けるかだけを判定します。"
                               "personal_decisionで分けた各記述と、記録・回答・訂正の全文を照合します。"
                               "『本人の判断』は何を決めたかです。『判断の理由』はなぜそう決めたかです。"
@@ -3467,6 +3484,11 @@ async def generate_question(prepared, sources, *, material, generate):
                               "本人がその判断をした理由が未確認で、新しい問いとして役立つときだけ、"
                               "decision_candidateの六つの値を一字も変えずそのまま返してください。"
                               "重複・見送り・回答済み・主体不明など、それ以外はskipです。")
+            if isinstance(choice, decision_occurrences.Occurrence):
+                plan_guidance += ("\n同じ記述が複数回ある場合、候補は本人の発言と訂正の順番で原文位置を照合します。"
+                                  "訂正が複数あるときは最後の訂正以降に書かれた本人の判断だけを扱います。"
+                                  "話者の記載がない発言は本人や直前の人の言葉とは限りません。"
+                                  "候補の判断の理由が未確認ならaskも候補と同じ値を一字ずつ転記します。")
         elif (row.field in {"thought", "action"} and (turn := consultations.sole_unexplained(row.text))
                 and _bind_anchor(row, turn.quote)):
             planning = {**prepared, "consultation": {"source": key, "quote": turn.quote, "scene": turn.scene}}
@@ -3585,7 +3607,7 @@ async def generate_question(prepared, sources, *, material, generate):
         # A self-contained correction can be independently checked by
         # extracting both the effective decision and any explanation.
         # Retain the full history reader whenever there is more context.
-        if (choice.kind == "記録の書き間違い" and len(prepared["sources"]) == 1
+        if (choice.kind in {"記録の書き間違い", "複数回の訂正"} and len(prepared["sources"]) == 1
                 and not any(prepared.get(k) for k in ("previous_questions", "open_emlis_questions",
                                                       "answered_emlis_questions", "skipped_emlis_questions",
                                                       "map_reference"))):

@@ -10,7 +10,7 @@ from test_deep_insight_question_generation import ask, material, run, select_the
 
 @pytest.mark.parametrize('theme,scene,angle,body', [
     ('人間関係', 'feedback', 'priority', '気になる点がいくつかあれば、何を基準に一つ選びますか？'),
-    ('自分の価値観', 'change_mind', 'first_action', 'まず、自分の考えのどんな点を確かめ直しますか？'),
+    ('自分の価値観', 'change_mind', 'first_action', 'その意見のどんな点を、最初に確かめ直しますか？'),
     ('仕事・学び', 'routine', 'boundary', '最初はどこまで進めたら、ひと区切りにしますか？'),
     ('日々の過ごし方', 'messages', 'cue', 'どんなことを確かめてから返事をしますか？'),
     ('これからのこと', 'uncertainty', 'boundary', '今の段階で、どこまで済ませておきたいですか？'),

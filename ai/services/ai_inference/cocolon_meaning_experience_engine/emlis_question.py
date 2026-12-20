@@ -2734,15 +2734,42 @@ _SPEAKER_LINE = re.compile(rf'(?P<who>{_CONSULT_PARTICIPANT})[：:] *(?P<words>[
 _DIRECT_REQUEST = re.compile(r'(?:ほ|欲)し(?:い|かった)|ください|頼む|お願い|(?:い|要)らな(?:い|かった)|求めて|聞いて$|して$')
 
 
-def _quoted_consultation(source):
-    # A single pair of quotation marks can contain several voices. Keep
-    # their order and require a separate, unquoted choice by the writer.
-    if len(source) > 320 or source.count('「') != 1 or source.count('」') != 1:
+_REPEATED_WORDS = re.compile(
+    rf'(?P<who>{_CONSULT_PARTICIPANT})[はが][、，,]?「(?P<words>[^「」『』：:。！？!?\r\n]{{1,42}})」'
+    r'と(?:言った|話した|言いました|話しました)')
+
+
+def _repeated_words_turn(source):
+    # Only count complete, attributed sentences. Repetition is not proof
+    # that the writer inferred a particular wish, or why they listened.
+    lines = source.split('。')
+    if not 4 <= len(lines) <= 10 or not (first := _REPEATED_WORDS.fullmatch(lines[1])):
         return None
+    for line in lines[2:-1]:
+        repeated = _REPEATED_WORDS.fullmatch(line)
+        if not repeated or repeated.groups() != first.groups():
+            return None
+    heard = _listening_turn(lines[0] + '。' + lines[-1])
+    if not heard or heard[2] != first['who']:
+        return None
+    scene, topic, who, reason, choice = heard
+    statements = (first.groups(),) * (len(lines) - 2)
+    if _DIRECT_REQUEST.search(first['words']):
+        choice = None
+    return [_ConsultationTurn('', scene, False, who, topic, len(lines) - 1, reason, choice, statements)]
+
+
+def _quoted_consultation(source):
+    # Consecutive labelled quotations may also share one pair of brackets.
+    # Keep every original position, and require a separate unquoted action.
+    if len(source) > 320 or '「' not in source or '」' not in source:
+        return None
+    if repeated := _repeated_words_turn(source):
+        return repeated
     before, _, rest = source.partition('「')
-    block, _, after = rest.partition('」')
+    block, _, after = rest.rpartition('」')
     statements = []
-    for line in block.removesuffix('。').split('。'):
+    for line in re.split(r'」。?「|。', block.removesuffix('。')):
         match = _SPEAKER_LINE.fullmatch(line.strip())
         if not match:
             return None
@@ -2860,7 +2887,8 @@ _DECISION_DIRECTION = {
     '参加する': 2, '出席する': 2, '参加しない': -2, '参加を見送る': -2, '欠席する': -2,
 }
 _REVISED_DECISION = re.compile(
-    _DECISION_SELF + r'(?P<revision>(?:(?:(?:先ほど|前|先|直前|当初)の)?判断を)?訂正し(?:て)?|考え直して)?[、，,]?'
+    _DECISION_SELF + r'(?P<revision>(?:(?:もう一度|再び|改めて|さらに|再度)[、，,]?)?'
+    r'(?:(?:(?:(?:先ほど|前|先|直前|当初)の)?判断を)?再?訂正し(?:て)?|考え直して))?[、，,]?'
     r'(?:(?P<reason>[^。「」『』、，,]{1,42}(?:た|ない))(?:ので|から)[、，,]?)?'
     r'(?:今回は)?(?P<choice>' + '|'.join(_DECISION_DIRECTION) + r')'
     r'(?:(?:ことに(?:し|決め)|と決め)|(?P<corrected>(?:ことに|と)訂正し))(?:た|ました)')
@@ -2873,47 +2901,61 @@ def _revised_consultation(source):
     if len(source) > 320 or not re.search(r'訂正|考え直して', source):
         return None
     lines = re.split(r'。\s*', source)
-    trailing = None
-    if len(lines) in (5, 7, 9):
-        trailing = authored_decision_reason(lines[-1])
-        if not trailing:
-            return None
-        lines.pop()
-    if len(lines) not in (4, 6, 8):
+    if not 4 <= len(lines) <= 12:
         return None
+    trailing = authored_decision_reason(lines[-1])
+    if trailing:
+        lines.pop()
     who = topic = previous = current = None
-    for index in range(0, len(lines), 2):
-        request = lines[index]
-        count = index // 2 + 1
-        if marker := _CONSULTATION_ORDINAL.match(request):
-            if not marker['ordinal'] and marker[0].startswith('最初に') != (index == 0):
+    count = revisions = index = 0
+    while index < len(lines):
+        # A second correction need not imply a second conversation.
+        # Always bind the answer to the exact final decision span.
+        decision = _REVISED_DECISION.fullmatch(lines[index])
+        standalone = bool(decision)
+        if not standalone:
+            request = lines[index]
+            count += 1
+            if count > 4 or index + 1 >= len(lines):
                 return None
-            if marker['ordinal'] and marker['ordinal'] not in (str(count), '一二三四'[count - 1]):
+            if marker := _CONSULTATION_ORDINAL.match(request):
+                if not marker['ordinal'] and marker[0].startswith('最初に') != (index == 0):
+                    return None
+                if marker['ordinal'] and marker['ordinal'] not in (str(count), '一二三四'[count - 1]):
+                    return None
+                request = request[marker.end():]
+            asked = _OWN_CONSULTATION.fullmatch(request)
+            if asked:
+                subject = asked['before'] or asked['topic']
+            elif index and (asked := _SAME_REQUEST.fullmatch(request)):
+                subject = topic
+            else:
                 return None
-            request = request[marker.end():]
-        asked = _OWN_CONSULTATION.fullmatch(request)
-        if asked:
-            subject = asked['before'] or asked['topic']
-        elif index and (asked := _SAME_REQUEST.fullmatch(request)):
-            subject = topic
-        else:
-            return None
-        if index and (who, topic) != (asked['person'], subject):
-            return None
-        who, topic = asked['person'], subject
-        if current and _KEPT_DECISION.fullmatch(lines[index + 1]):
-            continue
-        decision = _REVISED_DECISION.fullmatch(lines[index + 1])
+            if index and (who, topic) != (asked['person'], subject):
+                return None
+            who, topic = asked['person'], subject
+            index += 1
+            if current and _KEPT_DECISION.fullmatch(lines[index]):
+                index += 1
+                continue
+            decision = _REVISED_DECISION.fullmatch(lines[index])
         if not decision:
             return None
         direction = _DECISION_DIRECTION[decision['choice']]
         if decision['revision'] or decision['corrected']:
-            if previous != -direction:
+            # An explicit reference to an older choice cannot supersede
+            # the latest one. A re-correction requires a prior correction.
+            if (previous != -direction or (revisions and '当初の' in decision[0])
+                    or (not revisions and '再訂正' in decision[0])):
                 return None
-            current = index + 1, count, decision
+            current = index, count, decision
+            revisions += 1
+        elif standalone:
+            return None
         else:
             current = None
         previous = direction
+        index += 1
     if not current:
         return None
     position, number, decision = current
@@ -2921,17 +2963,60 @@ def _revised_consultation(source):
         return None
     person = _RECIPIENT.get(who, who)
     act = decision['choice'] + 'ことにした'
-    event = f'{person}に{topic}について{number}回目の相談をしたあと、{act}'
+    when = f'{number}回目の相談をしたあと' if number > 1 else '相談したあと'
+    # Keep the wording of already issued one-decision-per-call questions.
+    final = '最終的に' if revisions > 1 and position + 1 > 2 * number else ''
+    event = f'{person}に{topic}について{when}、{final}{act}'
     return event, f'{event}のはどうしてですか？', dict(
         revised_choice=True, recipient=person, subject=topic, response=act, count=count,
-        revision_number=number, reason=decision['reason'] or trailing, choice_index=position,
+        revision_number=number, revisions=revisions, reason=decision['reason'] or trailing, choice_index=position,
         exchange=dict(span_count=len(lines)))
 
 
+_DISCUSSION = re.compile(
+    rf'{_DECISION_SELF}(?P<one>{_CONSULT_PARTICIPANT})と(?P<two>{_CONSULT_PARTICIPANT})と[、，,]?'
+    rf'(?P<subject>{_NAMED_SUBJECT}|[一-鿿々]{{1,5}}(?:つき|づくり|え|い|め|み|き)[一-鿿々]{{1,5}})について(?P<verb>話し合った|話した|相談した)')
+_DISCUSSION_WORDS = re.compile(
+    rf'(?:(?P<who>{_CONSULT_PARTICIPANT})[：:] *)?(?P<words>[^「」『』：:。！？!?\r\n]{{1,42}})')
+
+
+def _discussion_choice(source):
+    """Do not infer the owner of '私' inside unlabelled dialogue."""
+    if len(source) > 320 or '「' not in source:
+        return None
+    intro, _, rest = source.partition('。')
+    meeting = _DISCUSSION.fullmatch(intro)
+    if not meeting or meeting['one'] == meeting['two']:
+        return None
+    quotes, _, action = rest.rpartition('。')
+    if not quotes.startswith('「') or not quotes.endswith('」') or not re.match(r'(?:私|わたし|僕|ぼく)[はが]', action):
+        return None
+    decision = _REVISED_DECISION.fullmatch(action)
+    if not decision or any(decision[k] for k in ('revision', 'corrected', 'reason')):
+        return None
+    utterances = re.split(r'」。?「|。', quotes[1:-1].removesuffix('。'))
+    if not 2 <= len(utterances) <= 8:
+        return None
+    for line in utterances:
+        match = _DISCUSSION_WORDS.fullmatch(line.strip())
+        if (not match or match['who'] not in (None, meeting['one'], meeting['two'])
+                or _DIRECT_REQUEST.search(match['words'])):
+            return None
+    people = 'と'.join(_RECIPIENT.get(meeting[k], meeting[k]) for k in ('one', 'two'))
+    subject = meeting['subject']
+    act = decision['choice'] + 'ことにした'
+    event = f'{subject}について、ご自身が{act}'
+    return event, f'{event}のはどうしてですか？', dict(
+        discussion=meeting['verb'], recipient=people, subject=subject, response=act,
+        choice_index=source.count('。'), exchange=dict(span_count=source.count('。') + 1))
+
+
 def _consultation_exchange(source):
+    if discussion := _discussion_choice(source):
+        return discussion
     if revised := _revised_consultation(source):
         return None if revised[2]['reason'] else revised
-    if source.count('相談') >= 2 or ('と' in source and 'から' in source):
+    if source.count('相談') >= 2 or ('と' in source and 'から' in source) or '「' in source:
         if repeated := _repeated_exchange(source):
             return repeated
     if source.count('相談') != 2 or len(source) > 160:
@@ -3242,7 +3327,7 @@ _PRIOR_COMMITMENT = re.compile(
 
 
 def decision_step(event, answers, work, *, issued_prompt=None, previous_step=None):
-    if isinstance(event[2], dict) and event[2].get('revised_choice'):
+    if isinstance(event[2], dict) and (event[2].get('revised_choice') or event[2].get('discussion')):
         return None
     if isinstance(event[2], dict) and event[2].get('routine'):
         if not answers or not event[2].get('daily_prompt'):
@@ -4287,7 +4372,9 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
         if not received_event.search(anchor) or _NONFACT.search(anchor):
             continue
         source = original.normalized_current_input[nucleus.source_fields[0]]
-        if paid_received and respect_control and len(nucleus.source_span_ids) == 1:
+        if q3 and respect_control and len(nucleus.source_span_ids) == 1:
+            # The standalone Q3 reader can still enable Free questions.
+            # Apply the same speaker boundary even under that older policy.
             # The reception anchor can omit quotation marks. A feeling inside
             # someone else's words is not the author's reaction to them.
             span = resolver.resolve(nucleus.source_span_ids[0])
@@ -4301,7 +4388,7 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
                     for left, right in (('「', '」'), ('『', '』')))
                     or len(_SPEAKER_LABEL.findall(raw)) > 1):
                 continue
-            utterance = _CONVERSATION_EVENT.match(raw)
+            utterance = _CONVERSATION_EVENT.match(raw) if paid_received else None
             if utterance and utterance['quote']:
                 # For a reaction to quoted words, keep the exact utterance
                 # instead of the reception anchor stripped of its quotes.

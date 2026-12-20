@@ -18,8 +18,9 @@ from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (changes_someones_choice, choice_condition, conversation_turn, corrected_replies,
                                     decides_for_someone, declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
-                                    outing_invitee, publishing_limits, registration_group, registration_step, shared_windows,
-                                    speaking_step, supports_action_reflection, unclear_conversation, ungrounded_report)
+                                    outing_invitee, publishing_limits, quoted_tasks, registration_group, registration_step,
+                                    shared_windows, speaking_step, supports_action_reflection, unclear_conversation,
+                                    ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
 from .if_shared_work import household_share
@@ -3474,7 +3475,8 @@ def _realize_model_set(prepared, response, packet):
     commitments = tuple(shared_windows(limits))
     occupied = None
     explicit = tuple(express_limits(limits))
-    proposal_rules = (*publishing_limits(limits), *corrected_replies(request.branch_intent.text))
+    proposal_rules = (*publishing_limits(limits), *quoted_tasks(request.branch_intent.text),
+                      *corrected_replies(request.branch_intent.text))
     decisions = tuple(kept_decisions(limits))
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
     turn = conversation_turn(request.branch_intent.text, limits)
@@ -3821,6 +3823,10 @@ def _realize_model_set(prepared, response, packet):
                            for n in row['nodes'] if n['origin'] == 'UNKNOWN']
                 parts = (*proposals, *details, *factors, *frictions)
                 if turn and any(turn.reversed_by(part) for part in (*parts, *raw_proposal['unmodelled_factors'])):
+                    conflict = turn.question
+                if turn and not turn.listening and any(
+                        re.search(r'の話を[聞聴]かせて(?:ほしい|欲しい)', node['text'])
+                        for node in proposal['nodes'] if node['origin'] == 'SIMULATED_EXTENSION'):
                     conflict = turn.question
                 if reading_event and any(reading_event.conflicts(part) for part in parts):
                     invalid_ai_choice = True

@@ -413,3 +413,98 @@ def test_marked_turns_and_speaker_changes_use_their_own_boundaries():
     for sep in ('、', '　', ' / ', '\n', '；'):
         memo = TOGETHER.replace('。兄：', sep + '兄: ')
         assert receive_action_context(_record(memo, STORAGE), DRAFT, []) == expected
+
+
+REPEATED_LINES = '妹は「少し心配です」と言った。弟は「一緒に考えてほしい」と言った。妹は「少し心配です」と言った。'
+TANK = '弟と妹から水槽の掃除について相談された。私は妹の話を最後まで聞いた。私は弟に意見を伝えた。'
+REVISIONS = ('最初は引き受けるつもりだった。二度目に「引き受ける」から「断る」に判断を訂正した。'
+             '三度目に「断る」から「引き受ける」に再訂正した。')
+PROOFREADING = '私は先輩に校正の担当について三度相談した。'
+NO_LABEL = '「父：屋根の色は青がいい。私は白がいい。母：雨どいも直したい。」'
+ROOF = '父と母から屋根の修理について相談された。私は父に考えを伝えた。私は母の話を聞いた。'
+WRITTEN = '私は町内会の役員を引き受けると書いた。訂正して、断ると書いた。再訂正。最初から保留にすると決めていた。'
+ASSOCIATION = '私は父に町内会の役員について相談した。'
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_repeated_words_and_revisions_survive_reloading(tier, natural_questions, qdb, monkeypatch):
+    for memo, action, category, emotion, degree, ordered in [
+        (REPEATED_LINES, TANK, '人間関係', '悲しみ', 'weak',
+         ['弟さんと妹さんから水槽の掃除について相談', '妹さんは「少し心配です」', '弟さんは「一緒に考えてほしい」',
+          '妹さんはもう一度「少し心配です」', 'ご自身は妹さんの話を最後まで聞き、弟さんに意見を伝えた', '少し悲しい']),
+        (REVISIONS, PROOFREADING, '仕事', '不安', 'strong',
+         ['校正の担当について、先輩に三度相談', 'ご自身は最初、引き受けるつもりで',
+          '二度目には「断る」と訂正', '三度目には「引き受ける」と再訂正', '強い不安']),
+        (NO_LABEL, ROOF, '生活', '喜び', 'medium',
+         ['お父さんとお母さんから屋根の修理について相談', 'お父さんは「屋根の色は青がいい」',
+          '。「私は白がいい」という言葉', 'お母さんは「雨どいも直したい」',
+          'ご自身はお父さんに考えを伝え、お母さんの話を聞いた', '喜び']),
+        (WRITTEN, ASSOCIATION, '生活', '不安', 'medium',
+         ['町内会の役員について、お父さんに相談', '書き直してくださった', 'ご自身は最初から保留にすると決めていた', '不安']),
+    ]:
+        user, key = _input(natural_questions, qdb, tier, memo, action, [category], emotion, degree)
+        calls = []
+        owner = _replay(monkeypatch, '葛藤しながら白を選び、役員を辞退したのですね。穏やかな気持ちが伝わりました。', calls)
+        result = run(owner.start(user, key))
+        assert result['state'] == 'COMPLETED'
+        text = result['current_observation']['text']
+        positions = [text.find(item) for item in ordered]
+        assert min(positions) >= 0 and positions == sorted(positions), text
+        assert 'Emlis' in text and all(s not in text for s in ('葛藤', '白を選', '辞退した', '穏やか', '引き受けた'))
+        if memo == WRITTEN:
+            assert '引き受け' not in text and '断る' not in text
+        if memo == REPEATED_LINES:
+            assert text.count('少し心配です') == 2 and text.count('相談') == 1
+        assert run(owner.get(user, key)) == result and len(calls) == 1
+        original = run(owner.store.read(user, input_id=key))['original']
+        assert (original['memo'], original['memo_action']) == (memo, action)
+
+
+def test_same_words_refer_to_the_marked_speaker_only():
+    single = '妹から水槽の掃除について相談された。私は最後まで話を聞いた。'
+    for memo, action in [('妹は「少し心配です」と言った。' * 3, single),
+                         ('「妹：少し心配です。妹：少し心配です。妹：少し心配です。」', TANK)]:
+        text = receive_action_context(_record(memo, action), DRAFT, [])
+        assert '妹さんは「少し心配です」と三度話した' in text and text.count('相談') == 1
+    shared = '「父：私は白がいい。母：私は白がいい。父：私は白がいい。」'
+    text = receive_action_context(_record(shared, ROOF), DRAFT, [])
+    assert 'お父さんは「私は白がいい」、お母さんは「私は白がいい」と話し、お父さんはもう一度「私は白がいい」' in text
+    unnamed = receive_action_context(_record(shared.replace('母：', ''), ROOF), DRAFT, [])
+    assert unnamed.count('「私は白がいい」') == 3 and 'お母さんは「' not in unnamed
+    grouped = receive_action_context(_record(NO_LABEL, ROOF), DRAFT, [])
+    separate = '「父：屋根の色は青がいい」 「私は白がいい」 『母：雨どいも直したい』'
+    assert receive_action_context(_record(separate, ROOF), DRAFT, []) == grouped
+    assert receive_action_context(_record('母は「父：白がいい」と言った。「青がいい」', ROOF), DRAFT, []) is None
+    for note in ['「まだ決められない」「私は今のままがいい」「明日でもいい」',
+                 '「まだ決められない。私は今のままがいい。明日でもいい。」']:
+        text = receive_action_context(_record(note, ROOF), DRAFT, [])
+        assert '「まだ決められない」、「私は今のままがいい」、「明日でもいい」という言葉' in text
+        assert not any(s in text for s in ('お母さんは「', 'お父さんは「', 'ご自身は「', 'もう一度'))
+
+
+def test_recorrection_keeps_the_correct_round_and_source():
+    text = receive_action_context(_record(REVISIONS, PROOFREADING), DRAFT, [])
+    reverse = '。'.join(reversed(REVISIONS.rstrip('。').split('。')))
+    assert receive_action_context(_record(reverse, PROOFREADING), DRAFT, []) == text
+    same = REVISIONS.replace('三度目に', '二度目に私は')
+    one_round = receive_action_context(_record(same, PROOFREADING), DRAFT, [])
+    assert '二度目には「断る」と訂正し、さらにその回の判断を「引き受ける」と再訂正した' in one_round
+    assert '三度目' not in one_round
+    four = '一回目は参加すると決めた。二回目はその判断を訂正して、欠席することにした。三回目はさらに判断を訂正して、登壇することにした。最後に判断を再訂正して、辞退することにした。'
+    text = receive_action_context(_record(four, '私は同僚に学会について四回相談した。'), DRAFT, [])
+    assert '二回目には「欠席する」と訂正し、三回目には「登壇する」と再訂正し、最後には「辞退する」と再訂正した' in text
+    for memo, action in [
+        (same.replace('再訂正', '訂正'), PROOFREADING),
+        (REVISIONS.replace('三度目', '四度目'), PROOFREADING),
+        (REVISIONS.replace('三度目に「断る」', '三度目に「見送る」'), PROOFREADING),
+        (REVISIONS.replace('三度目に', '三度目に先輩は'), PROOFREADING),
+        (REVISIONS.replace('再訂正した', '再訂正しなかった'), PROOFREADING),
+        (REVISIONS + '最後の判断を撤回した。', PROOFREADING),
+        (WRITTEN.replace('最初から', '最後に'), ASSOCIATION),
+        (WRITTEN.replace('断ると', '留学を断ると'), ASSOCIATION),
+        (WRITTEN.replace('最初から', '最初から父が'), ASSOCIATION),
+        (WRITTEN, ASSOCIATION.replace('町内会の役員', '集金')),
+        (REPEATED_LINES.replace('妹は', '父は', 1), TANK), (REPEATED_LINES + 'とは言っていない。', TANK),
+        (NO_LABEL.replace('私は白がいい', 'それは撤回した'), ROOF), (NO_LABEL + 'というのは間違い。', ROOF),
+    ]:
+        assert receive_action_context(_record(memo, action), DRAFT, []) is None, (memo, action)
