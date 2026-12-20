@@ -1,4 +1,4 @@
-"""Build one SQL statement. No connection, DML, inline secrets or external input.
+"""Build one SQL statement. No connection, DML or inline secrets.
 
 The default checks the pinned DDL inside a forced-rollback subtransaction even
 when the caller runs the resulting statement under autocommit. See RELEASE_DB.md.
@@ -7,6 +7,7 @@ import argparse
 from hashlib import sha256
 from pathlib import Path
 import re
+import sys
 
 HERE = Path(__file__).resolve().parent
 PINS = {
@@ -189,6 +190,82 @@ PAUSE_GUARD = """
 """
 
 
+# Use the same read-only reports before stopping the old worker and under the
+# cutover locks. No per-event or per-person identifiers leave PostgreSQL.
+def web_review(reviewed=None):
+    if reviewed is not None and not re.fullmatch("[0-9a-f]{64}", reviewed):
+        raise ValueError("Expected a reviewed Web Push set digest")
+    expected = "null::text" if reviewed is None else f"'{reviewed}'"
+
+    def report(path, pin):
+        data = path.read_bytes()
+        if sha256(data).hexdigest() != pin:
+            raise ValueError("Review changed Web Push report: " + path.name)
+        return data.decode("utf-8")
+
+    state = report(HERE.parent / "tests/web_push_state.sql",
+                   "49bd703b1334ae8e8c831c8b4b16880c63b40d15ae4f667a9fbe166cbc3fb956")
+    history = report(HERE / "web_push_history.sql",
+                     "1e0037a4ab8cfd8d79f4d3a4dd7848745d31a81db112942b812bd7051f42db38")
+    # Bind the five historical jobs as a set, including owner, random event
+    # key, attempts and times. Compare across sessions in different time zones.
+    return f"""
+    with audit as (
+        select * from ({state}) as strict_report cross join ({history}) as missing_report
+    ), prior as (
+        select encode(sha256(convert_to(string_agg(jsonb_build_array(
+            j.job_key, j.user_id, j.attempts, extract(epoch from j.created_at),
+            extract(epoch from j.started_at), extract(epoch from j.finished_at),
+            extract(epoch from j.updated_at))::text, ',' order by j.job_key collate "C"),
+            'UTF8')), 'hex') as fingerprint,
+            bool_and(j.created_at >= timestamptz '2026-12-10 00:00:00+09'
+                 and j.updated_at < timestamptz '2026-12-14 00:00:00+09') as in_window
+        from public.astor_jobs j
+        where (j.job_type='send_web_push_v1' or starts_with(j.job_key,'web_push:'))
+          and not exists (select from public.web_push_events e where 'web_push:'||e.id::text=j.job_key)
+    ), checked as (
+        select audit.*,
+            (not filtered and not history_filtered and other_missing=0 and open_missing=0
+             and mismatched_jobs=missing_events and missing_events=old_done_without_receipt
+             and not exists (select from public.astor_jobs where last_error='web_push_finish_unconfirmed')
+             and settled_jobs=(select count(*) from public.web_push_events)
+             and open_jobs+failed_jobs+no_target_evidence+mismatched_targets+pending+expired_pending
+                 +claimed+unknown_results+retry+retry_exhausted+failed=0
+             and accepted=(select count(*) from public.web_push_deliveries)) is true as consistent
+        from audit
+    ), summary as (
+        select checked.*, case when consistent and missing_events=5 and old_multiple_attempts=1
+            and in_window then fingerprint end as review_digest
+        from checked cross join prior
+    )
+    select summary.*,
+        (consistent and case when {expected} is null then not blocked
+            else review_digest={expected} end) is true as web_handoff_ok
+    from summary
+    """
+
+
+def web_drain(reviewed):
+    return f"""
+    if current_setting('transaction_isolation') <> 'read committed'
+    then raise exception 'Require fresh cutover snapshot'; end if;
+    lock table public.web_push_events,public.web_push_subscriptions,public.web_push_deliveries
+        in share row exclusive mode nowait;
+    if (select web_handoff_ok from ({web_review(reviewed)}) as web_guard) is not true
+    then raise exception 'Web Push handoff requires review'; end if;
+    """
+
+
+# Evaluate the clock after taking locks, not at the operator's earlier snapshot.
+QUEUE_DRAIN = """
+    if exists(select from public.astor_jobs where status is null
+              or status not in ('queued','done','failed','cancelled','canceled')
+              or (status='queued' and (run_after is null or not isfinite(run_after)
+                                      or run_after <= clock_timestamp())))
+    then raise exception 'Drain due or unrecognized jobs before release'; end if;
+"""
+
+
 # Same lock mode as the FK/trigger DDL on these two tables. Fail immediately on
 # a concurrent writer. REFERENCES on auth.users need not include explicit LOCK.
 STAGE = """
@@ -214,20 +291,22 @@ def switch(active):
                 expected := {str(active).lower()};"""
 
 
-def sql(mode="rehearse"):
+def sql(mode="rehearse", *, reviewed=None):
+    if reviewed is not None and mode not in ("pause", "resume"):
+        raise ValueError("Only a staged handoff can use a reviewed Web Push set")
     if mode not in MODES:
         raise ValueError("Unsupported operation")
     if mode in ("pause", "resume"):
         active = mode == "resume"
-        parts = [HEADER, DRAIN, PAUSE_GUARD, "expected := %s;" % str(not active).lower(), VERIFY,
-                 switch(active), VERIFY]
+        parts = [HEADER, DRAIN, PAUSE_GUARD, web_drain(reviewed),
+                 "expected := %s;" % str(not active).lower(), VERIFY, QUEUE_DRAIN, switch(active), VERIFY]
         if active:
             parts.append(COMPATIBLE)
     else:
         ddl = "\n".join(source(name) for name in PINS)
         parts = [HEADER, ABSENT, COMPATIBLE, "expected := true;"]
         if mode == "install":
-            parts.extend([DRAIN, ddl, VERIFY, EMPTY])
+            parts.extend([DRAIN, web_drain(None), QUEUE_DRAIN, ddl, VERIFY, EMPTY])
         else:
             # The rehearsal exercises exactly the same sequence as the stage.
             if mode == "rehearse":
@@ -248,5 +327,12 @@ def sql(mode="rehearse"):
 
 if __name__ == "__main__":
     args = argparse.ArgumentParser(description=__doc__)
-    args.add_argument("mode", nargs="?", default="rehearse", choices=MODES)
-    print(sql(args.parse_args().mode), end="")
+    args.add_argument("mode", nargs="?", default="rehearse", choices=(*MODES, "web-review"))
+    args.add_argument("--reviewed-web-history", action="store_true",
+                      help="Read the previously reviewed set digest from stdin (pause/resume only)")
+    options = args.parse_args()
+    reviewed = sys.stdin.readline(66).removesuffix("\n") if options.reviewed_web_history else None
+    if options.mode == "web-review":
+        print(web_review(reviewed) + ";")
+    else:
+        print(sql(options.mode, reviewed=reviewed), end="")

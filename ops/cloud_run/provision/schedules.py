@@ -65,7 +65,8 @@ def window(config, images, role, ack, moment):
             "push-slot-count")
     snap = review["snapshot"]
     counts = {"pending_bundles", "prior_delivery", "invalid_bundles", "tokyo_slots", "tokyo_permits"}
-    require(type(snap) is dict and set(snap) == counts | {"checked_at"}
+    require(type(snap) is dict and snap.get("rls_filtered") is False, "push-visibility")
+    require(set(snap) == counts | {"checked_at", "rls_filtered"}
             and all(type(snap[k]) is int and snap[k] >= 0 for k in counts)
             and all(snap[k] == 0 for k in counts - {"pending_bundles"})
             and type(review["render_unconfirmed"]) is int and review["render_unconfirmed"] == 0

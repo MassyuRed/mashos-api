@@ -1,6 +1,6 @@
 # 東京から既存9Bへの感情入力・問い・返答試験
 
-[東京の受付](https://github.com/MassyuRed/mashos-api/commit/f88336d171bd1159212b7fc63e7c63c256d228b2)、[更新後のワーカー](https://github.com/MassyuRed/mashos-api/commit/65fabdb5f90f3bb492d6d73fedfd12816874bdf6) と [通信を遮断した事前検査](https://github.com/MassyuRed/mashos-api/actions/runs/50062901269) を使用する。管理者は [確認用プログラム](../../provision/setup_measure.py) の特定版を本人の Cloud Shell で実行する。常駐版の更新とは別。12月17日に3設定の登録を確認したため、現行の配布手順は `--registered-only` 固定。登録先、権限、バージョンの情報が欠けたら終了し、Renderの認証・取得・登録を行わない。[公式CLIを使った隔離試験](https://github.com/MassyuRed/mashos-api/actions/runs/50044874446)で認証・失効の処理を確認した。実際のRenderへの接続成否は本人環境で判断する。
+[東京の受付](https://github.com/MassyuRed/mashos-api/commit/f88336d171bd1159212b7fc63e7c63c256d228b2)、[更新後のワーカー](https://github.com/MassyuRed/mashos-api/commit/4712affeb71278ff07618b1e14034db41ea3e06a) を使用する。12月20日版は[東京への保管時の起動検査](https://github.com/MassyuRed/mashos-api/actions/runs/50564541187)と、手元の隔離DB・模擬AIで試した。12月18日の東京から実AIを使った結果は当時のワーカー `65fabdb5` での記録。管理者は [確認用プログラム](../../provision/setup_measure.py) の特定版を本人の Cloud Shell で実行する。常駐版の更新とは別。12月17日に3設定の登録を確認したため、現行の配布手順は `--registered-only` 固定。登録先、権限、バージョンの情報が欠けたら終了し、Renderの認証・取得・登録を行わない。[公式CLIを使った隔離試験](https://github.com/MassyuRed/mashos-api/actions/runs/50044874446)で認証・失効の処理を確認した。実際のRenderへの接続成否は本人環境で判断する。
 
 ## 3プランを通す専用の試験
 
@@ -51,7 +51,7 @@
 
 12月17日夜にワーカーを単独更新。従来の試験は受付の中で旧版の初回処理も起動していた。更新後の試験では東京の2つの保管物の版と内容を照合し、[プロセスを分けて実行](split.py)する。受付の起動を待ってから時間を測る。受付には架空の認証情報だけを渡し、外部のAIに接続する鍵は渡さない。DBへのアクセスは共通の隔離DBに限定する。
 
-[別々の版の試験](test_split_versions.py)は、`release/build.py` で取り出した受付 `f88336d1` とワーカー `65fabdb5` の配備物を別プロセスで読み込む。準備済みの試験環境で `EMLIS_TEST_API`、`EMLIS_TEST_WORKER` に各展開先、`EMLIS_TEST_PG_BIN` に手元のPostgreSQL 17のbinを指定して `python3 -IB -m unittest discover -s ops/cloud_run/live/measure -p test_split_versions.py` を実行する。実際のAIや通知には接続しない。架空の100件で応答順を入れ替え、本人の2回の取得、他人からの取得拒否、存在しない記録と同じ応答、重複取得なし、同時処理の合図を検査する。同時の入力を直列にしないよう、接続先を公開しないプロセス間通信で各要求と応答を対応させる。
+[別々の版の試験](test_split_versions.py)は、`release/build.py` で取り出した受付 `f88336d1` とワーカー `4712affe` の配備物を別プロセスで読み込む。準備済みの試験環境で `EMLIS_TEST_API`、`EMLIS_TEST_WORKER` に各展開先、`EMLIS_TEST_PG_BIN` に手元のPostgreSQL 17のbinを指定して `python3 -IB -m unittest discover -s ops/cloud_run/live/measure -p test_split_versions.py` を実行する。実際のAIや通知には接続しない。架空の100件で応答順を入れ替え、本人の2回の取得、他人からの取得拒否、存在しない記録と同じ応答、重複取得なし、同時処理の合図を検査する。同時の入力を直列にしないよう、接続先を公開しないプロセス間通信で各要求と応答を対応させる。
 
 ## 12月18日　実際の送信処理と履歴範囲の確認
 

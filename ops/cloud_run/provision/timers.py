@@ -173,7 +173,7 @@ def proposal(cfg, images, role, last_text, raw, moment):
         snap = json.loads(raw, object_pairs_hook=P["unique"])
         require(isinstance(snap, dict), "timer-snapshot")
         ack["pause_review"] = dict(missed_slots=(first-last)//period - 1,
-            carry_bundles=snap["pending_bundles"], render_unconfirmed=0, snapshot=snap)
+            carry_bundles=snap.get("pending_bundles"), render_unconfirmed=0, snapshot=snap)
     else:
         require(not raw, "timer-unexpected-snapshot")
     S["window"](cfg, images, role, ack, moment)

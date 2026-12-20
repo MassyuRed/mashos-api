@@ -177,7 +177,7 @@ class Timers(unittest.TestCase):
             expected = U["approval"](role)
             self.assertEqual(M["proposal"](CFG, IMAGES, role, expected["last_render_slot"], None, NOW), expected)
         snap = dict(checked_at=NOW.isoformat(), pending_bundles=2, prior_delivery=0,
-                    invalid_bundles=0, tokyo_slots=0, tokyo_permits=0)
+                    invalid_bundles=0, tokyo_slots=0, tokyo_permits=0, rls_filtered=False)
         last = NOW.replace(hour=17, minute=45).isoformat()
         ack = M["proposal"](CFG, IMAGES, "push", last, json.dumps(snap), NOW)
         self.assertEqual(ack["pause_review"]["missed_slots"], 3)
@@ -188,6 +188,20 @@ class Timers(unittest.TestCase):
                 M["proposal"](CFG, IMAGES, "push", last, json.dumps(wrong) if wrong else None, NOW)
         with self.assertRaises(SystemExit):
             M["proposal"](CFG, IMAGES, "daily", (NOW-timedelta(days=1)).replace(hour=0, minute=0).isoformat(), None, NOW)
+
+    def test_gap_requires_unfiltered_source_before_confirmation_or_cloud_access(self):
+        last = NOW.replace(hour=17, minute=45).isoformat()
+        old = dict(checked_at=NOW.isoformat(), pending_bundles=0, prior_delivery=0,
+                   invalid_bundles=0, tokyo_slots=0, tokyo_permits=0)
+        decide, connect = Mock(), Mock(side_effect=AssertionError)
+        with patch.dict(S, now=lambda: NOW), patch.dict(M["P"], connect=connect):
+            for data in (old, dict(old, rls_filtered=True), dict(old, rls_filtered=0),
+                         dict(old, rls_filtered="false"), dict(old, rls_filtered=None),
+                         {"rls_filtered": False}):
+                with self.subTest(data=data), self.assertRaises(SystemExit):
+                    M["start"](CFG, IMAGES, "push", last, json.dumps(data), decide=decide)
+        decide.assert_not_called()
+        connect.assert_not_called()
 
     def test_first_slot_cannot_move_during_consent(self):
         last = U["approval"]("push")["last_render_slot"]

@@ -22,7 +22,7 @@ if __name__ == "__main__":
 
 from ops.cloud_run.live.measure import trial
 
-WORKER = "65fabdb5f90f3bb492d6d73fedfd12816874bdf6"
+WORKER = "4712affeb71278ff07618b1e14034db41ea3e06a"
 ALLOWED = ("emlis_cloud_save", "emlis_thread_read", "emlis_thread_context",
            "emlis_thread_history_read", "emlis_thread_related_context", "subscription_effective_tier", "emlis_thread_commit")
 MAX = 1024 * 1024

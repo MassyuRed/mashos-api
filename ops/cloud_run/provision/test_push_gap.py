@@ -12,7 +12,7 @@ def review():
     return {"missed_slots": 3, "render_unconfirmed": 0, "carry_bundles": 2,
             "snapshot": {"checked_at": (NOW-timedelta(minutes=1)).isoformat(),
                          "pending_bundles": 2, "prior_delivery": 0, "invalid_bundles": 0,
-                         "tokyo_slots": 0, "tokyo_permits": 0}}
+                         "tokyo_slots": 0, "tokyo_permits": 0, "rls_filtered": False}}
 
 
 class Gap(unittest.TestCase):
@@ -49,6 +49,17 @@ class Gap(unittest.TestCase):
             self.ack["pause_review"] = {**review(), **changes}
             with self.subTest(changes=changes), self.assertRaises(SystemExit):
                 self.run_at()
+        self.assertFalse(self.cloud.writes)
+
+    def test_direct_approval_rejects_hidden_rows_and_old_format_before_writes(self):
+        snap = self.ack["pause_review"]["snapshot"]
+        for value in (True, None, 0, "false"):
+            snap["rls_filtered"] = value
+            with self.subTest(value=value), self.assertRaisesRegex(SystemExit, "push-visibility"):
+                self.run_at()
+        del snap["rls_filtered"]
+        with self.assertRaisesRegex(SystemExit, "push-visibility"):
+            self.run_at()
         self.assertFalse(self.cloud.writes)
 
     def test_cannot_schedule_for_later_or_skip_daily(self):

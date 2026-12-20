@@ -47,9 +47,13 @@ python3 -B create.py refs.json images.json --apply
 
 設定の検査と作成順のテストは `python3 -B -m unittest discover -s ops/cloud_run/provision` で実行できます。外部の操作は模擬応答を使います。
 
+## 12月20日の非公開4件から引き継ぐ場合
+
+[Web通知の保存確認を修正したワーカー](https://github.com/MassyuRed/mashos-api/commit/4712affeb71278ff07618b1e14034db41ea3e06a)のみを[保管](https://github.com/MassyuRed/mashos-api/actions/runs/50564541187)して[停止中に更新](https://github.com/MassyuRed/mashos-api/actions/runs/50564713963)した。[更新後の4件](https://github.com/MassyuRed/mashos-api/actions/runs/50564790791)は [private_images.json](private_images.json) と一致。91件は接続済み。初回登録、取込、接続は繰り返さない。切替時は[DBの引継ぎ条件](../live/RELEASE_DB.md)、[起動と閉鎖](ACTIVATE.md)、[定時処理](SCHEDULES.md)をこの版の参照先で照合する。
+
 ## 12月17日の非公開4件から引き継ぐ場合
 
-初回作成と更新権限の付与を完了した。12月18日に[日次集計だけを保管](https://github.com/MassyuRed/mashos-api/actions/runs/50207605169)して[停止したまま更新](https://github.com/MassyuRed/mashos-api/actions/runs/50207848915)した。[更新後の4件の照合](https://github.com/MassyuRed/mashos-api/actions/runs/50207958856)は [private_images.json](private_images.json) と一致。first.json は初回作成時点の版なので、現在の4件に対して初回作成手順を繰り返さない。以後さらに更新した場合には inspect の4件を取り直す。
+初回作成と更新権限の付与を完了した。12月18日に[日次集計だけを保管](https://github.com/MassyuRed/mashos-api/actions/runs/50207605169)して[停止したまま更新](https://github.com/MassyuRed/mashos-api/actions/runs/50207848915)した。[更新後の4件の照合](https://github.com/MassyuRed/mashos-api/actions/runs/50207958856)は当時の4件と一致。first.json は初回作成時点の版なので、現在の4件に対して初回作成手順を繰り返さない。以後さらに更新した場合には inspect の4件を取り直す。
 
 実データと設定の取扱い、Web の許可元、API 公開先、Google Play の通知で照合する値を確認してから、管理者の Cloud Shell でレビュー済みの同じコミットの `ops/cloud_run` を使用する。`python3 -IB ops/cloud_run/provision/link_private.py` の既定動作はファイルの読取りだけ。実際の接続は `--api-origin`、`--cors-origins`、`--google-audience endpoint`、`--play-project`、`--apply` と対話確認が必要。最初は手元のプロジェクト名と番号、4件の版・停止状態・非公開設定、定時起動がないことを確認する。`--owner-login` を選ぶと、今回の専用領域から Render に一時ログインし、画面のリンクで「Authorize CLI」を押す。更新権限を伴う。4サービスの所属と識別子を照合し、移送対象の設定と参照されたファイルだけを読んで、Googleへの書込み前にログアウトの成功を確認する。初回AI試験で許可した3件の範囲はこの本番操作には引き継がない。秘密の値は出力せず、接続元のサービスから東京に移す。従来の読取専用キーを選んだ場合は、操作中に失敗した場合もその一時キーを失効させる。CLIの失効を確認できない場合には今回の認証だけを[Renderで確認する](https://dashboard.render.com/settings#cli-tokens)。
 

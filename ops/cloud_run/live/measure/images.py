@@ -15,7 +15,7 @@ FILES = ("Dockerfile", "trial.py", "split.py", "database.py", "entry.py", "cmee.
 REGION = "asia-northeast1"
 HOST = REGION + "-docker.pkg.dev"
 API_DIGEST = "sha256:8a1c80ef9bad00eb86fd7ab99808a648b945365afb9568a4f00bc361057c0f81"
-WORKER_DIGEST = "sha256:51f14430b6d46920af95d283e4fa18ccf83e5a4be5f10843861732639927d9a3"
+WORKER_DIGEST = "sha256:8508db77b026b45432cd89688a37fbf362b5b9e17bc0b35d2592e98178231457"
 MARK = "Emlis disposable synthetic reply trial"
 
 

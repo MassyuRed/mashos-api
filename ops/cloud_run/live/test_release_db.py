@@ -61,7 +61,7 @@ def test_server_only_pause_resume_and_prior_trigger(old):
     admin, worker, client, uid = old
     old_job = """insert into public.astor_jobs(job_key,job_type,user_id,payload,run_after) values
         ('snapshot:'||%s::text||':global:internal','snapshot_generate_v1',%s,
-         '{"trigger":"emotion_submit","debounce_seconds":20}', now()) returning run_after"""
+         '{"trigger":"emotion_submit","debounce_seconds":20}', now()+interval '1 hour') returning run_after"""
     old_update = """update public.astor_jobs set payload=payload,
                  run_after=run_after+interval '1 hour' returning run_after"""
     before = worker.execute(old_job, (uid, uid)).fetchone()[0]
