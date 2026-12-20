@@ -866,6 +866,30 @@ _PENDING_REPLY = re.compile(
 # Distinguish decisions, arrangements and outcomes. A past grammatical
 # ending alone does not say that the writer chose to cause the event.
 _COMMUNICATION = r"返信|連絡|電話|返事|相談|質問|報告"
+# Bind two recipients only for the same action in one explicit sequence
+# or contrast. No change of speaker or intervening motive is allowed.
+_RECIPIENT = (
+    r"(?:(?:職場|会社|学校|大学|高校|地元)の)?"
+    r"(?:友人|友達|友だち|親友|同僚|先輩|後輩|上司|部長|課長|店長|担当者|先生|担任|同級生|"
+    r"父|母|兄|姉|弟|妹|親|両親|家族|夫|妻|パートナー|専門家)")
+_CONTACT_SEQUENCE = re.compile(
+    r"(?:(?:私|わたし|僕|ぼく)[はが][、，, ]*)?"
+    r"(?:(?:[一-鿿々ァ-ヺー]{1,14}の)?[一-鿿々ァ-ヺー]{1,14}(?:について|のことで|の件で)[、，, ]*)?"
+    rf"(?:まず[、，, ]*)?{_RECIPIENT}に(?P<action>相談|質問|連絡|報告|電話)を?し"
+    r"(?:てから|た(?:後|あと)で?|て(?=[、，, ]*(?:次に|その後|それから))|た(?:けれども?|けど|が|ものの))[、，, ]*"
+    rf"(?:(?:次に|その後|それから)[、，, ]*)?(?P<second>{_RECIPIENT}に[もは]?)(?P=action)を?"
+    r"(?P<ending>した|しました|しなかった|しませんでした|できた|できました)")
+
+
+def _contact_question(contacts):
+    action = contacts["second"] + contacts["action"]
+    if contacts["ending"].startswith("でき"):
+        return f"{action}できたきっかけは何でしたか？"
+    if contacts["ending"] in ("しなかった", "しませんでした"):
+        return f"{action}しなかったのは、どんな事情からですか？"
+    return f"{action}したのは、どんな理由からですか？"
+
+
 # A thought about what someone wanted is evidence of the author's
 # interpretation, not the other person's actual state of mind.
 _SUPPORT_IMPRESSION = re.compile(
@@ -1240,6 +1264,8 @@ def _recorded_choice_question(anchor):
         return _reply_after_other_question(order)
     if turn := _REPLY_TURN.fullmatch(anchor.quote):
         return _reply_turn_question(turn)
+    if contacts := _CONTACT_SEQUENCE.fullmatch(anchor.quote):
+        return _contact_question(contacts) if source_context_allows_finite_hints(anchor.quote) else None
     if event := _RECORD_EVENT_END.search(anchor.quote):
         context = _event_context(anchor.quote, event)
         return _event_question(event) if source_context_allows_finite_hints(context) else None
@@ -1345,7 +1371,7 @@ def _stated_reason(anchor):
         turn = (_REPLY_TURN.fullmatch(sentence) or _REPLY_AFTER_OTHER.fullmatch(sentence)) if whole_state else None
         event = _RECORD_EVENT_END.search(sentence) if whole_state else None
         impression = whole_state and _personal_impression(sentence)
-        reply = (turn or impression or _FINAL_REPLY.search(sentence)
+        reply = (turn or impression or _FINAL_REPLY.search(sentence) or _CONTACT_SEQUENCE.fullmatch(sentence)
                  or (event and (event["listened"] or event["refrained"] or event["advice"]
                                 or event["delay"] or event["asked_wait"])))
         if not following and whole_state and (reason := _DIRECT_REASON.match(remainder)
@@ -1600,6 +1626,15 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                     if anchor is None:
                         return "quote_unbound"
                     quote, prefix = anchor.quote, ""
+            if (prefix or tail) and (contacts := _CONTACT_SEQUENCE.fullmatch(prefix + quote + tail)):
+                # Keep the earlier contact as context. A citation of that
+                # first contact alone cannot be reassigned to the second.
+                if tail or len(prefix) > contacts.start("second"):
+                    return "quote_unbound"
+                anchor = _bind_anchor(selected, contacts.group())
+                if anchor is None or _recorded_choice_question(anchor) is None:
+                    return "quote_unbound"
+                quote, prefix = anchor.quote, ""
             # Bind 申し込んだ / 参加した only after checking whether the
             # same sentence ends in a wish, an arrangement or reported speech.
             if prefix or tail:

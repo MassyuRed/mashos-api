@@ -1,4 +1,4 @@
-"""Compare where the writer did the same task, or whom they consulted on the same issue."""
+"""Compare two recorded ways of doing the same thing, each with its own stated reason."""
 from dataclasses import dataclass
 import re
 
@@ -33,6 +33,19 @@ _ENVIRONMENT = re.compile(
     r'(?:落ち着かなかった|落ち着けなかった|落ち着けた)|'
     r'(?:席|机|電源|資料|本|道具|設備|時間)が(?:空いていた|あった|なかった|必要だった))')
 _LINKED = re.compile(r'(?P<reason>[^、，,。！？!?\n]{2,48})(?P<link>ので|から|たくて)[、，, ]*(?P<action>[^。！？!?\n]{2,52})')
+_TRAVEL = re.compile(
+    rf'(?P<path>(?:{_NAMED_CONTEXT}から)?{_NAMED_CONTEXT}(?:まで|へ|に))'
+    r'(?P<mode>(?:バス|地下鉄|電車|タクシー|自転車|車|新幹線|徒歩)で|歩いて)'
+    r'(?P<verb>帰った|帰りました|行った|行きました|向かった|向かいました)')
+_TRAVEL_FORMS = (('帰った', '帰りました', '帰り方'), ('行った', '行きました', '行き方'),
+                 ('向かった', '向かいました', '向かい方'))
+_CONTACT = re.compile(
+    rf'(?P<person>{_INVITER}|店長|部長|課長|担任|担当者)に'
+    r'(?P<verb>電話(?:をかけ|を?し)(?:た|ました)|(?:メッセージ|メール|手紙|LINE)を(?:送った|送りました)|'
+    r'(?:メール|LINE)を?し(?:た|ました))')
+_REPLY_WISH = re.compile(r'(?:早く|すぐに?|今日中に)?(?:返事|返信|回答)が(?:ほし|欲し)かった')
+# With no comma after ので or から, do not take a later 駅から as the causal link.
+_DIARY_LINK = re.compile(r'(?P<reason>[^、，,。！？!?\n]{2,48}?)(?P<link>ので|から|たくて)[、，, ]*(?P<action>[^。！？!?\n]{2,52})')
 
 
 @dataclass(frozen=True)
@@ -45,6 +58,7 @@ class _Option:
     action: str
     plain: str
     polite: str
+    title: str = ''
 
     @property
     def ground(self):
@@ -59,13 +73,43 @@ def option_candidate(text):
     return len(text) <= 120 and bool(_ACTIVITY.search(text) or _CONSULT.search(text))
 
 
-def _read(text):
+def method_candidate(text):
+    return bool(_TRAVEL.search(text) or _CONTACT.search(text))
+
+
+def _method_option(reason, link, action, actual):
+    travel = _TRAVEL.fullmatch(actual)
+    if travel:
+        path, mode, verb = travel.groups()
+        plain, polite, noun = next(forms for forms in _TRAVEL_FORMS if verb in forms[:2])
+        route = path.removesuffix('に') + 'へ' if path.endswith('に') else path
+        title = route + 'の' + noun
+        prefix = path + mode
+        key = '徒歩で' if mode == '歩いて' else mode
+        return _Option(title, '', key, reason, link, action, prefix + plain, prefix + polite, title)
+    contact = _CONTACT.fullmatch(actual)
+    if contact:
+        title = contact['person'] + 'への連絡方法'
+        key = re.split('を|し', contact['verb'])[0]
+        if '送' in contact['verb']:
+            stem = actual.rsplit('送', 1)[0]
+            plain, polite = stem + '送った', stem + '送りました'
+        else:
+            stem = re.sub('(?:ました|た)$', '', actual)
+            plain, polite = stem + 'た', stem + 'ました'
+        return _Option(title, '', key, reason, link, action, plain, polite, title)
+
+
+def _read(text, *, diary=False):
     issue = _ISSUE.match(text)
     scene = issue[0] if issue else ''
-    clause = _LINKED.fullmatch(text.removeprefix(scene).rstrip('。．.'))
+    pattern = _DIARY_LINK if diary else _LINKED
+    clause = pattern.fullmatch(text.removeprefix(scene).rstrip('。．.'))
     if not clause:
         return None
     reason, link, action = clause.groups()
+    if diary:
+        reason = _SELF.sub('', reason, count=1)
     # In a complete sensory observation, の話し声 is a sound, not
     # reported speech (の話). Retain the source wording for both views.
     environment = _ENVIRONMENT.fullmatch(reason)
@@ -79,7 +123,7 @@ def _read(text):
     if link == 'たくて':
         if _saved_context_parts(reason + link) != ('', reason + link, True):
             return None
-    elif not (environment or _SUPPORT_CIRCUMSTANCE.fullmatch(reason)
+    elif not (environment or _SUPPORT_CIRCUMSTANCE.fullmatch(reason) or diary and _REPLY_WISH.fullmatch(reason)
               or _saved_context_parts(reason + link) == ('', reason, True)):
         return None
     actual = _SELF.sub('', action, count=1)
@@ -91,6 +135,8 @@ def _read(text):
             return None
         stem = re.sub('(?:ました|た)$', '', actual)
         return _Option(issue['topic'], scene, recipient['person'], reason, link, action, stem + 'た', stem + 'ました')
+    if diary and (method := _method_option(reason, link, action, actual)):
+        return method
     task = _ACTIVITY.fullmatch(actual)
     if not task:
         return None
@@ -142,11 +188,11 @@ def _alternative_key(name):
 
 def comparison(explanations):
     """Reconstruct both plans from the two saved passages, not the model's interpretation."""
-    first, second = map(_read, explanations)
+    first, second = (_read(text) or _read(text, diary=True) for text in explanations)
     if (not first or not second or first.topic != second.topic or bool(first.scene) != bool(second.scene)
             or first.ground == second.ground or _alternative_key(first.alternative) == _alternative_key(second.alternative)):
         return None
-    title = first.topic + ('について相談した相手' if first.scene else '場所とその理由')
+    title = first.title or first.topic + ('について相談した相手' if first.scene else '場所とその理由')
     pair = (first, second)
     summaries, details = [], []
     for i, option in enumerate(pair):

@@ -20,6 +20,7 @@ from .if_choice_commitments import (changes_someones_choice, choice_condition, d
                                     outing_invitee, shared_windows,
                                     supports_action_reflection, ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
+from .if_shared_work import household_share
 from .if_study_help import study_help
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
@@ -787,7 +788,7 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, _INVITATION_AND_COST):
+    for reading in (False, True, _INVITATION_AND_COST, _SHARING_CHORES):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
             intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
@@ -1638,6 +1639,17 @@ def _action_identity(text):
     return re.sub(r'(?<!\d)、[ \u3000]*', '', text).rstrip('。．.')
 
 
+def _reflection_statements(prepared):
+    """Use only the context actually admitted to this branch. A quoted past
+    answer alone supplies neither a new action nor a new session condition.
+    """
+    if not prepared.request.reflection_answers_json:
+        return set()
+    context = _load(prepared.messages()[1]['content']).get('reflection_answers', [])
+    return {_action_identity(statement.strip()) for row in context
+            for statement in (row['text'], *re.split(r'[。\n]', row['text'])) if statement.strip()}
+
+
 _PREDICTED_CHOICE = re.compile(r'(.+[うくぐすつぬぶむる])(?:人|自分)に(?:なる|なります)')
 
 
@@ -2401,6 +2413,7 @@ def _setting_suffix(request_ref, raw_sha256):
 
 
 _INVITATION_AND_COST = 'invitation-and-cost-v1'
+_SHARING_CHORES = 'sharing-chores-v1'
 
 
 def _multiple_limits_suffix(request_ref, raw_sha256, reading):
@@ -2645,6 +2658,11 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     if reading == _INVITATION_AND_COST:
         peer = outing_invitee(limits, intent)
         views = [invitation_step(peer, row['nodes'][-2]['text'], intent) for row in rows] if peer else []
+    elif reading == _SHARING_CHORES:
+        sharing = household_share(limits, intent)
+        if not sharing:
+            return None
+        views = [sharing.view(row['nodes'][-2]['text']) for row in rows]
     else:
         peer = listening_peer(limits, None) if reading else None
         views = [listening_step(peer, row['nodes'][-2]['text']) for row in rows] if peer else []
@@ -3263,6 +3281,7 @@ def _realize_model_set(prepared, response, packet):
             deadlines.append(deadline)
     alternatives = set(source_refs.values()) - constraint_refs - {intent_ref}
     remaining_alternatives = alternatives.copy()
+    prior_statements = _reflection_statements(prepared)
     non_choice_texts = {
         _action_identity(source['text']) for index, source in enumerate(sources, 1)
         if source_refs[index] in constraint_refs | {intent_ref}
@@ -3317,6 +3336,7 @@ def _realize_model_set(prepared, response, packet):
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
     listener = listening_peer(limits, request.branch_intent.text) if multiple else None
     invitee = outing_invitee(limits, request.branch_intent.text) if multiple else None
+    sharing = household_share(limits, request.branch_intent.text) if multiple else None
     help_methods = set()
     conflict = None
     reserved = tuple(_reserved_time(limits))
@@ -3337,7 +3357,7 @@ def _realize_model_set(prepared, response, packet):
     trim_opener = not settled and (two_sentences or instruction.startswith(_IF_HABIT)) and _repeated_choice_opener(packet)
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
-    reading = _INVITATION_AND_COST if invitee else bool(listener)
+    reading = _SHARING_CHORES if sharing else _INVITATION_AND_COST if invitee else bool(listener)
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
     in_context = imagine = weighing = setting = None
     specific = _specific_considerations(packet) if settled else None
@@ -3418,6 +3438,8 @@ def _realize_model_set(prepared, response, packet):
         for raw_step in raw_proposal['nodes']:
             if raw_step['origin'] == 'SIMULATED_EXTENSION':
                 raw_text = _model_surface(raw_step['text'])
+                if _action_identity(raw_text) in prior_statements:
+                    conflict = '以前の回答を踏まえて、今度はどんなことを試してみたいですか？'
                 # A second heading for the same way of helping is not a
                 # new option, even when one unfamiliar action prevents the
                 # complete set from being displayed in context.
@@ -3428,7 +3450,8 @@ def _realize_model_set(prepared, response, packet):
                         if method[0] in help_methods:
                             invalid_ai_choice = True
                         help_methods.add(method[0])
-                method = (listening_step(listener, raw_text) if listener else
+                method = (sharing.view(raw_text) if sharing else
+                          listening_step(listener, raw_text) if listener else
                           invitation_step(invitee, raw_text, request.branch_intent.text) if invitee else None)
                 if method:
                     if method[0] in help_methods:
@@ -3472,6 +3495,8 @@ def _realize_model_set(prepared, response, packet):
                 bound_constraints.add(refs[0])
             else:
                 text = _model_surface(text)
+                if _action_identity(text) in prior_statements:
+                    conflict = '以前の回答のうち、今回も大切にしたい条件はありますか？'
             conditions.append(text)
         _require(bound_constraints == constraint_refs, 'analysis_if_model_constraint_unbound')
         nodes, visible_nodes, node_ids, origins = [], [], set(), set()
@@ -3625,10 +3650,14 @@ def _realize_model_set(prepared, response, packet):
                               if node['origin'] in {'SIMULATED_EXTENSION', 'UNKNOWN'}]
             if authored_choice is None:
                 proposed_words.append(label)
+                if sharing and any(sharing.assumes_effect(word) for word in (*proposed_words, *frictions, *factors)):
+                    invalid_ai_choice = True
                 if combined is not None:
                     # Also check the unedited suggestion. A shorter title or
                     # a question must never disguise a violation of a limit.
                     proposed_words.extend([raw_proposal['label'], raw_proposal['nodes'][-2]['text']])
+                if sharing and conflict is None and any(sharing.conflict(word) for word in proposed_words):
+                    conflict = f'{sharing.peer}と{sharing.task}を分担するなら、ご自身はどこまで引き受けたいですか？'
                 if grounded_title and outside_home(request.branch_intent.text, proposed_words):
                     invalid_ai_choice = True
                 if (instruction.endswith(_IF_DISTINCT_REASONS_V1)

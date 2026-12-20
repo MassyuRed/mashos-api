@@ -23,7 +23,8 @@ from test_analysis_v24_direct_capacity_recovery import bind_reply
 from test_deep_insight_question_generation import ask, material, run, select_theme_angle, source, theme_run
 
 
-def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_lane):
+def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_lane,
+                       record_target='最終的に断る決め手'):
     for migration in ('20261121185000_deep_insight_theme_cooldown.sql',
                       '20261121190000_deep_insight_theme_candidate_context.sql'):
         sql_script(db, migration)
@@ -49,7 +50,7 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
             theme = None
             context = call('deep_insight_candidate_context')
             result, _ = run(context['material'], ask(quote=quote), 'そうしたのはなぜですか？')
-            assert '最終的に断る決め手' in result.candidate.text
+            assert record_target in result.candidate.text
         candidate = result.candidate
         issued = call('deep_insight_issue_grounded', p_day=day, p_lane=lane, p_theme=theme,
                       p_question_text=candidate.text, p_question_key=candidate.question_key,
