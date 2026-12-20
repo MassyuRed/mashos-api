@@ -15,7 +15,7 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_choice_commitments import (changes_someones_choice, choice_condition, decides_for_someone,
+from .if_choice_commitments import (changes_someones_choice, choice_condition, conversation_turn, decides_for_someone,
                                     declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     outing_invitee, publishing_limits, registration_group, registration_step, shared_windows,
@@ -790,7 +790,8 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION, _CONSULTED, _FIRST_EXHIBIT, *_READINGS):
+    for reading in (False, True, _LISTENING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
+                    _CONSULTED, _FIRST_EXHIBIT, *_READINGS):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
             intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
@@ -1015,6 +1016,8 @@ _IF_CONSULTED_DECISION = """
 一案目：「一人で考える時間を取れるかは分かりません。」「やってみたいことを書き出すこと」「返事までに使える時間」
 二案目：「予定が重なる日があるかは分かりません。」「必要な時間と自分の予定を見比べること」「活動に必要な時間」
 三案目：「相手と話す時間を取れるかは分かりません。」「聞きたいことを整理すること」「相手と話せる時間」"""
+_IF_CURRENT_LISTENER = """
+最後に本人が望んだのは、相手の話を聞くことです。先ほどの相談と今の相談を混ぜません。本人が意見を求めたり、自分の相談を後回しにしたり、相手に助言をしたりする案にしません。"""
 _IF_LISTENING = """
 話を聞く側にできる三つの異なる行動を描きます。今話せるか尋ねること、話が途切れたときの聞き方、後でも話せるように伝えることを区別してください。助言や事情の聞き出しに進みません。台詞、相手の気持ちや返事は補いません。unknownとunmodelled_factorsには、時間や場所など、話す前に確かめられる条件を一つだけ書きます。"""
 _IF_SAME_ACTION = """
@@ -1580,8 +1583,12 @@ def prepare_if_model_request(request, *, response=None):
             limits = [s['text'] for s in constraints]
             peer = listening_peer(limits, intent['text'])
             if len(limits) > 1 or peer or registration_group(limits, intent['text']):
-                suffix = _IF_MULTIPLE_LIMITS + (_IF_LISTENING if peer else '')
-                variants.insert(0, (variants[0][0] + suffix, selected))
+                guidance = variants[0][0] + _IF_MULTIPLE_LIMITS
+                if peer and conversation_turn(intent['text']):
+                    if response is not None and len(limits) > 1:
+                        variants.insert(0, (guidance, selected))  # earlier reservation
+                    guidance += _IF_CURRENT_LISTENER
+                variants.insert(0, (guidance + (_IF_LISTENING if peer else ''), selected))
             for adviser, _ in kept_decisions(limits):
                 if (not any(_restricts_contact(field, adviser) for field in limits)
                         and re.search(rf'(?:^|。)(?:私は、?|わたしは、?)?[^。がは「」]{{0,80}}{adviser}に相談し(?:た|ました)。'
@@ -2440,6 +2447,7 @@ _INVITATION_AND_COST = 'invitation-and-cost-v1'
 _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
+_LISTENING_TURN = 'listening-in-conversation-v1'
 _FIRST_EXHIBIT = 'first-exhibit-v1'
 _FIRST_READING = 'first-reading-v1'
 _READING_AFTER_VISIT = 'first-reading-after-visit-v1'
@@ -2769,8 +2777,9 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             return None
         views = [sharing.view(row['nodes'][-2]['text']) for row in rows]
     else:
-        peer = listening_peer(limits, None) if reading is True else None
-        views = [listening_step(peer, row['nodes'][-2]['text']) for row in rows] if peer else []
+        peer = listening_peer(limits, None) if reading in (True, _LISTENING_TURN) else None
+        views = [listening_step(peer, row['nodes'][-2]['text'], conversation=reading == _LISTENING_TURN)
+                 for row in rows] if peer else []
     if views and all(views) and len({view[0] for view in views}) == len(rows):
         for row, (title, idea, point, effort, factor) in zip(rows, views, strict=True):
             *anchors, step, unknown = row['nodes']
@@ -3406,7 +3415,7 @@ def _realize_model_set(prepared, response, packet):
     # same three-way reading and receipt validation as the original prompt.
     instruction = (prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '')
                    .removesuffix(_IF_CONSULTED_DECISION)
-                   .removesuffix(_IF_LISTENING)
+                   .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
     multiple = instruction.endswith(_IF_MULTIPLE_LIMITS)
     instruction = instruction.removesuffix(_IF_MULTIPLE_LIMITS)
@@ -3445,7 +3454,9 @@ def _realize_model_set(prepared, response, packet):
     privacy_rules = tuple(publishing_limits(limits))
     decisions = tuple(kept_decisions(limits))
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
-    listener = listening_peer(limits, request.branch_intent.text) if multiple else None
+    turn = conversation_turn(request.branch_intent.text)
+    listener = (listening_peer(limits, request.branch_intent.text)
+                if multiple and prepared.messages()[0]['content'].endswith(_IF_LISTENING) else None)
     invitee = outing_invitee(limits, request.branch_intent.text) if multiple else None
     sharing = household_share(limits, request.branch_intent.text) if multiple else None
     help_methods = set()
@@ -3471,7 +3482,9 @@ def _realize_model_set(prepared, response, packet):
     reading = _SHARING_CHORES if sharing else _INVITATION_AND_COST if invitee else bool(listener)
     reading_event = first_reading(request.branch_intent.text)
     first_show = _FIRST_SHOW.fullmatch(request.branch_intent.text)
-    if multiple and prepared.messages()[0]['content'].endswith(_IF_CONSULTED_DECISION):
+    if listener and turn:
+        reading = _LISTENING_TURN
+    elif multiple and prepared.messages()[0]['content'].endswith(_IF_CONSULTED_DECISION):
         reading = _CONSULTED
     elif first_show and multiple:
         reading = _FIRST_EXHIBIT
@@ -3583,7 +3596,7 @@ def _realize_model_set(prepared, response, packet):
                             invalid_ai_choice = True
                         help_methods.add(method[0])
                 method = (sharing.view(raw_text) if sharing else
-                          listening_step(listener, raw_text) if listener else
+                          listening_step(listener, raw_text, conversation=reading == _LISTENING_TURN) if listener else
                           invitation_step(invitee, raw_text, request.branch_intent.text) if invitee else None)
                 if method:
                     if method[0] in help_methods:
@@ -3762,20 +3775,23 @@ def _realize_model_set(prepared, response, packet):
                     invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
-        if (privacy_rules or reading_event or decisions) and authored_choice is None:
+        if (privacy_rules or reading_event or decisions or turn) and authored_choice is None:
             # Check both sides of a display rewrite. Neither the saved
             # anchor nor an alternative written by the person is an AI proposal.
             proposals = [label, raw_proposal['label']]
             proposals.extend(n['text'] for row in (raw_proposal, proposal)
                              for n in row['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
-            if privacy_rules or decisions:
+            if privacy_rules or decisions or turn:
                 proposals.extend(raw_proposal['frictions'])
             if any(rule.search(part) for _, rule in decisions for part in proposals):
                 conflict = 'ご自身で判断する前に、何を確かめておきたいですか？'
-            if reading_event:
+            if reading_event or turn:
                 details = [n['text'] for row in (raw_proposal, proposal)
                            for n in row['nodes'] if n['origin'] == 'UNKNOWN']
-                if any(reading_event.conflicts(part) for part in (*proposals, *details, *factors, *frictions)):
+                parts = (*proposals, *details, *factors, *frictions)
+                if turn and any(turn.reversed_by(part) for part in parts):
+                    conflict = turn.question
+                if reading_event and any(reading_event.conflicts(part) for part in parts):
                     invalid_ai_choice = True
             for rule, question in privacy_rules:
                 if any(rule.search(part) for part in proposals):

@@ -1022,6 +1022,12 @@ def _receive_consultation(current, memo, action, records):
     if not follow:
         return None
 
+    if action.count('相談') + memo.count('相談') == 2:
+        from .observation_consultation_turns import receive_exchange
+
+        earlier = _prior_context(current, records)
+        return receive_exchange(current, memo, action, earlier[0] if earlier else None, follow)
+
     # When the writer sought advice, the other person's response must have
     # an explicit subject. A proposal doesn't prove the writer wanted one.
     asked = re.fullmatch(

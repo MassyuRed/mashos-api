@@ -1,0 +1,129 @@
+"""Keep the reasons for listening and asking with their respective topics."""
+import json
+
+import pytest
+
+import analysis_semantic_map as maps
+from analysis_cumulative_service import map_projection_for_plan
+from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
+from cocolon_meaning_experience_engine.cores.analysis.consultation_turns import CONSULT_EDGE
+from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+from test_analysis_cumulative import OWNER
+from test_analysis_merge_scoped_commitments import receipt
+from test_analysis_node_local_v4_phases import response
+from test_analysis_occurrence_v17_record_owners import packet
+from test_analysis_named_contacts import _prepare
+from test_analysis_ordinary_structures import _recorded_pairs
+from test_analysis_v24_direct_capacity_recovery import bind_reply
+
+
+RECORDS = (
+    ('同僚から異動について相談された。事情を知りたかったので、私は最後まで話を聞いた。'
+     'その後、経験者の意見を聞きたかったので、私は同僚に資格について相談した。', ''),
+    ('勉強の進め方を決めたかったので、私は同僚に研修について相談した。'
+     'その後、同僚から転職について相談された。気持ちを理解したかったので、私は黙って話を聞いた。', ''))
+
+
+def _save(records):
+    prepared = _prepare(records)
+    phases, plan, nodes = [], None, None
+    for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES:
+        messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
+        if phase == 'PLAN':
+            fields = json.loads(prepared.material_json)['fields']
+            raw = packet(prepared, [[[(f['field'], s) for s in core._semantic_qualification_spans(f['text'])]
+                                     for f in fields if f['record'] == record]
+                                    for record in range(1, len(records) + 1)])
+            plan = core.admit_semantic_node_local_v4_plan_response(prepared, raw)
+        elif phase == 'NODES':
+            _, _, raw = bind_reply(messages)
+            nodes = core.admit_semantic_node_local_v4_nodes_response(prepared, plan, raw)
+        else:
+            variants = dict(core.semantic_node_local_v4_ordinary_structure_variants(prepared, plan, nodes, messages))
+            assert next(iter(variants)) == 'consultation_turns'
+            messages = variants['consultation_turns']
+            _, _, raw = bind_reply(messages)
+            raw['primary_structures'] = []
+        phases.append(receipt(phase, messages, raw))
+    data = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=phases)
+    result, _ = maps.build_semantic_map(prepared, response(prepared, data))
+    return result.safe_projection(authenticated_owner_scope=OWNER)
+
+
+def test_changing_roles_in_both_directions_survives_saved_plan_projections():
+    assert not _recorded_pairs(RECORDS, 'timed_contacts')
+    saved = _save(RECORDS)
+    free, opening = map_projection_for_plan(saved, 'free')
+    plus, brief = map_projection_for_plan(saved, 'plus')
+    premium, detail = map_projection_for_plan(saved, 'premium')
+    assert all(body.startswith('同僚の相談を聞いたときと、自分から相談したとき') for body in (opening, brief, detail))
+    assert [n['title'] for n in plus['nodes']] == [n['title'] for n in premium['nodes']] == [
+        '異動について同僚の話を聞いた／同僚に資格の相談をした',
+        '同僚に研修の相談をした／転職について同僚の話を聞いた']
+    assert [n['explanation'] for n in premium['nodes']] == [memo for memo, _ in RECORDS]
+    assert [n['context'] for n in premium['nodes']] == [
+        ['選んだ理由', '異動の話を聞いたのは、事情を知りたかったから。資格の相談をしたのは、経験者の意見を聞きたかったから'],
+        ['選んだ理由', '研修の相談をしたのは、勉強の進め方を決めたかったから。転職の話を聞いたのは、気持ちを理解したかったから']]
+    assert '事情を知りたかったので、最後まで話を聞きました。' in brief
+    assert '経験者の意見を聞きたかったので、同僚に資格について相談しました。' in brief
+    assert '勉強の進め方を決めたかったので、同僚に研修について相談しました。' in brief
+    assert '気持ちを理解したかったので、黙って話を聞きました。' in brief
+    assert '先に自分の相談をしたときもあります。' in detail
+    assert '経験者の意見を聞きたくて、同僚に資格について相談しました。' in detail
+    assert '黙って話を聞いたのは、気持ちを理解したかったからです。' in detail
+    assert plus['edges'] == premium['edges'] and plus['edges'][0]['label'] == CONSULT_EDGE
+    caption = plus['edges'][0]['explanation']
+    assert '相談する側と話を聞く側が途中で入れ替わっています。' in caption and caption in brief
+    assert all(not n['context'] for n in plus['nodes'] + free['nodes'])
+    assert '気持ちを理解したかった' not in opening
+    assert map_projection_for_plan(json.loads(json.dumps(saved)), 'plus') == (plus, brief)
+    saved['nodes'][0]['explanation'] = RECORDS[1][0]
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+def test_same_turn_order_is_not_used_as_evidence_of_a_reversal_between_records():
+    records = (
+        ('友人から仕事の相談を受け、僕は少しでも力になりたくてじっくり話を聞いた。'
+         '今度は僕は意見がほしかったから、友人に進路の相談をした。', ''),
+        ('友人から家族の相談を受けた。話の続きを聞きたくて、僕は話を聞いた。'
+         'それから、予定を確認したかったので、僕は友人に旅行について相談した。', ''))
+    graph, detail = map_projection_for_plan(_save(records), 'premium')
+    assert '先に自分の相談をした' not in detail
+    assert '進路の相談をしたのは、意見がほしかったから' in graph['nodes'][0]['context'][1]
+    assert '家族の話を聞いたのは、話の続きを聞きたかったから' in graph['nodes'][1]['context'][1]
+
+
+@pytest.mark.parametrize('before,after', [
+    ('私は黙って', '同僚は黙って'), ('私は同僚に', '姉が同僚に'),
+    ('私は同僚に', '私は上司に'), ('私は黙って', '黙って'),
+    ('同僚から', '先輩から'), ('勉強の', 'もし勉強の'),
+    ('相談した。', '相談したかった。'), ('話を聞いた。', '話を聞いたつもりだった。'),
+    ('気持ちを理解したかったので、', ''), ('その後、', ''),
+    ('研修', '仮定'), ('聞いた。', '聞いた。後で訂正した。'),
+])
+def test_reject_unclear_or_unconfirmed_consultations(before, after):
+    second = RECORDS[1][0].replace(before, after)
+    assert not _recorded_pairs((RECORDS[0], (second, '')), 'consultation_turns')
+
+
+@pytest.mark.parametrize('mode', ['RECORDED', 'PERSON_WISH', 'DECIDED_PLAN', 'partial', 'observed', 'unknown'])
+def test_require_all_recorded_sentences_even_when_citations_are_grouped_out_of_order(mode):
+    prepared = _prepare(RECORDS)
+    material = json.loads(prepared.material_json)
+    nodes = []
+    for f in material['fields']:
+        passages = core._semantic_qualification_spans(f['text'])
+        citations = [dict(field=f['field'], quote=passages[i]) for i in (2, 1, 0)]
+        unit = dict(source_mode='RECORDED', unknowns=[], evidence=citations)
+        nodes.append(dict(node_id=f"n{f['field']}", perspective='SELF', units=[unit]))
+    unit = nodes[0]['units'][0]
+    if mode == 'partial':
+        unit['evidence'].pop(1)
+    elif mode == 'observed':
+        nodes[0]['perspective'] = 'OBSERVED_INTERACTION'
+    elif mode == 'unknown':
+        unit['unknowns'] = [dict(source_field=1, source_quote='異動')]
+    else:
+        unit['source_mode'] = mode
+    entries = ordinary_structure_candidates(prepared, material, nodes, **core._ordinary_reading_options('consultation_turns'))
+    assert any(e['connection'] and e['connection'][1] == CONSULT_EDGE for e in entries) == (mode == 'RECORDED')

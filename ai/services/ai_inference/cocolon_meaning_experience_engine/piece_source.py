@@ -485,7 +485,11 @@ def _diary_highlight(memo, paragraphs, action):
     chosen = _reasoned_decision(memo, paragraphs, action)
     if chosen is not None:
         return chosen.span()
-    return _linked_decision_span(memo, paragraphs, action)
+    linked = _linked_decision_span(memo, paragraphs, action)
+    if linked is not None:
+        return linked
+    from .piece_interactions import interaction_span
+    return interaction_span(memo, paragraphs, action)
 
 
 _WRITTEN_DECISION_REASON = re.compile(

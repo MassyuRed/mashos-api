@@ -4288,6 +4288,8 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
         event, _, detail = reply
         if _personal_reply(detail):
             return _personal_reply_reception(reply, original)
+        if isinstance(detail, dict) and detail.get('exchange'):
+            return _receive_consultation_exchange(reply, (), original)
         if isinstance(detail, dict) and detail.get('consultation'):
             if len(emotions) == 1 and emotions[0] in ('不安', '喜び', '悲しみ'):
                 state = {'不安': '不安だった', '喜び': 'うれしかった', '悲しみ': '悲しかった'}[feeling]
@@ -8908,9 +8910,45 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
     return opening + f'{degree}{feeling}気持ちも、Emlisは受け止めています。'
 
 
+def _receive_consultation_exchange(event, answers, original):
+    from .emlis_question import listening_detail
+
+    scene, prompt, detail = event
+    exchange = detail['exchange']
+    # Reflect both directions once, in the recorded order. Keep the answer
+    # with the listener's decision even when the writer asked for help last.
+    own = exchange['own'] + 'のですね。'
+    listened = f'{scene}のですね。'
+    guess = listening_detail(event, answers[0], 1) if len(answers) == 1 else None
+    if guess and guess['opinion']:
+        thought = '感じた' if guess['thought'].startswith('感じ') else '思った'
+        listened = f'{scene}のは、ご自身が「{guess["reading"]}{guess["opinion"]}」と{thought}からなのですね。'
+    elif answers:
+        single = scene, prompt, {k: v for k, v in detail.items() if k != 'exchange'}
+        received = _receive_listening(single, answers, dict(original, emotions=[]))
+        if received:
+            # With an explicit cue, the single-scene reception starts from
+            # the speaker's behaviour. Identify which consultation it was.
+            if scene not in received:
+                received = f'{exchange["topic"]}相談を受けたとき、' + received
+            listened = received
+        elif len(answers) == 1 and (value := listening_detail(event, answers[0], 3)):
+            listened = f'{scene}のは、{value["value"]}からなのですね。'
+        else:
+            last = answers[-1].strip().rstrip('。．.')
+            if re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', last):
+                listened += f'「{last}」とも伺いました。'
+    first, second = (own, listened) if exchange['first'] else (listened, own)
+    feeling = _decision_feeling(original)
+    follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
+    return first + exchange['link'] + second + follow
+
+
 def _receive_listening(event, answers, original):
     from .emlis_question import _RECIPIENT, listening_detail, listening_perspective
 
+    if event[2].get('exchange'):
+        return _receive_consultation_exchange(event, answers, original)
     view = listening_perspective(event, answers)
     if not view and len(answers) > 1 and listening_perspective(event, answers[:-1]):
         # A later non-answer must not turn the earlier ambiguity into an

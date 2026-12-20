@@ -2556,6 +2556,63 @@ def _request_context_question(reply, choice):
     return f'{scene}、{choice}のはどうしてですか？'
 
 
+# Keep the writer's request and the consultation they received distinct.
+# Only the latter contains the writer's choice of how to listen.
+_OWN_CONSULTATION = re.compile(
+    rf'(?:(?:私|わたし|自分|僕|ぼく)(?:が|は|から)[、，,]?)?'
+    rf'(?:(?P<before>{_NAMED_SUBJECT})(?:について|のことで)[、，,]?)?'
+    rf'(?P<person>{_CONSULT_PARTICIPANT})に[、，,]?'
+    rf'(?(before)|(?P<topic>{_NAMED_SUBJECT})(?:について|のことで|の))相談を?(?:した|しました)'
+    rf'(?:。(?:同じ)?(?P=person)[はが][、，,]?(?P<reply>'
+    rf'{_ADVICE}を?(?:した|しました|してくれた|してくれました)|'
+    rf'(?:{_LISTEN_HOW})?話を(?:{_LISTEN_HOW})?(?:聞|聴)(?:いた|きました|いてくれた|いてくれました)))?')
+_TURN_BREAK = re.compile(r'(?:。\s*|(?<=た)(?:後|あと)[、，,]?|(?<=相談し)[、，,](?=その後|今度は|次に|次は))'
+                         r'(?P<link>(?:その後|そのあと|次に|続いて)[、，,]?)?'
+                         r'(?P<switch>(?:今度は|次は|逆に|反対に)[、，,]?)?')
+
+
+def _consultation_exchange(source):
+    if source.count('相談') != 2 or len(source) > 160:
+        return None
+    source = re.sub(r'。\s*', '。', source)
+    source = re.sub(r'^(?:最初は|最初に|先に|まずは?|はじめに)[、，,]?', '', source)
+    for split in _TURN_BREAK.finditer(source):
+        left, right = source[:split.start()], source[split.end():]
+        if left.count('相談') != 1:
+            continue
+        if left.endswith('相談し') and split[0][0] in '、，,':
+            left += 'た'
+        asked = _OWN_CONSULTATION.fullmatch(left)
+        first = bool(asked)
+        if not asked:
+            asked = _OWN_CONSULTATION.fullmatch(right)
+        if not asked:
+            continue
+        listening = right if first else left
+        # Only the writer can fill the explicit addressee slot here.
+        listening = re.sub(rf'^({_CONSULT_PARTICIPANT})が(?:私|わたし|僕|ぼく)に[、，,]?', r'\1が', listening)
+        listener = _focused_listener(listening, '')
+        if not listener or asked['person'] != listener[2]['consultation']:
+            continue
+        scene, prompt, detail = listener
+        topic = detail.get('about') or detail.get('topic')
+        if not topic or not topic.endswith(('について', 'の')):
+            continue
+        person = _RECIPIENT.get(asked['person'], asked['person'])
+        heard = (asked['reply'] or '').replace('しました', 'した').replace('きました', 'いた').replace('くれました', 'くれた')
+        own_topic = asked['before'] or asked['topic']
+        own = f'{own_topic}については、{person}に相談した'
+        if heard:
+            own = f'{own_topic}について{person}に相談したときは、{person}が{heard}'
+        # Preserve the position even if the listener then asked for help.
+        # The switch can also occur inside a single evidence span.
+        target = (source if first else left).count('。')
+        link = 'その後、' if split['link'] or not split[0].startswith('。') else '今度は' if split['switch'] else ''
+        context = dict(own=own, own_topic=own_topic, first=first, link=link, topic=topic)
+        prompt = prompt.replace('とき、', 'とき、ご自身が', 1).replace('ご自身が自分の意見', 'ご自身が意見')
+        return scene, prompt, dict(detail, exchange=context, choice_index=target)
+
+
 def completed_reply(memo, action):
     """A stated decision with an open reason. Never promote a request into acceptance."""
     memo = memo.strip().rstrip('。．.！!')
@@ -2590,6 +2647,8 @@ def completed_reply(memo, action):
             task=None, weighed=None, consultation=listener['person'], topic=listener['topic'], response=response)
     if focused := _focused_listener(source, action):
         return focused
+    if exchange := _consultation_exchange(source if memo else action):
+        return exchange
     if delayed := _deferred_reply(source, action):
         return delayed
     invite = _INVITATION_DECISION.fullmatch(source)
@@ -2875,18 +2934,24 @@ def decision_step(event, answers, work, *, issued_prompt=None, previous_step=Non
         first = listening_detail(event, answers[0], 1) if answers else None
         who = event[2]['consultation']
         about = event[2].get('about')
-        named = about or event[2].get('contrast')
+        exchange = event[2].get('exchange')
+        named = about or event[2].get('contrast') or exchange
         person = _RECIPIENT.get(who, who) if named else '相手'
+        occasion = f'{exchange["topic"]}相談を受けたとき、' if exchange else ''
         perspective = listening_perspective(event, answers)
         if first and len(answers) == 1:
             verb = '感じた' if first['thought'].startswith('感じ') else '思った'
             guess = first['reading'] + (first['opinion'] or '')
-            prompt = f'「{guess}」と{verb}のは、{person}のどんな言葉や様子からですか？'
+            prompt = f'{occasion}「{guess}」と{verb}のは、{person}のどんな言葉や様子からですか？'
             # Previously issued clue questions must still accept their answer.
             if not perspective or issued_prompt == prompt:
                 return 'reading', prompt
         if perspective:
-            return _perspective_step(event, perspective) if len(answers) < 3 and previous_step != 'reading' else None
+            step = _perspective_step(event, perspective) if len(answers) < 3 and previous_step != 'reading' else None
+            if exchange and step and step[0] == 'wish_owner':
+                return step[0], (f'「{perspective.wish}」というのは、{exchange["own_topic"]}について相談したご自身と、'
+                                 f'{exchange["topic"]}相談をした{person}のどちらの気持ちですか？')
+            return (step[0], occasion + step[1]) if step else None
         if first and len(answers) == 2 and listening_detail(event, answers[1], 2):
             # A description of the speaker is not an answer to "whose
             # wish?" or "did they say that?". Only an actual clue question
@@ -3504,10 +3569,18 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         return None
     fields = thread.original.normalized_current_input
     memo = (fields.get('memo') or '').strip()
+    action = (fields.get('memo_action') or '').strip().rstrip('。．.')
+    combined = '。'.join(t for t in (memo.rstrip('。．.！!'), action) if t)
+    exchange = _consultation_exchange(combined) if respect_control or replay_experience_reason else None
+    if exchange:
+        # Validate both fields in source order. Keep their original references
+        # while selecting only the writer's listening decision as the target.
+        memo, action = combined, ''
     if not memo or len(memo) > 160:
         return None
     resolver = thread.resolver()
-    spans = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo']
+    sources = ('memo', 'memo_action') if exchange else ('memo',)
+    spans = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field in sources]
     # Explicitly approving the choice and regretting the timing are compatible.
     # Keep both original source spans; never ask why the writer accepted the job.
     approved = None
@@ -3518,13 +3591,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 + r'[、，,]?\s*' + re.escape(spans[2].raw_text) + r'[。．.！!]?', memo):
             return None
         spans = [spans[0], spans[2]]
-    elif (not 1 <= len(spans) <= 3 or re.sub(r'[。．.]\s*', '。', memo.rstrip('。．.！!'))
+    elif (not 1 <= len(spans) <= (4 if exchange else 3) or re.sub(r'[。．.]\s*', '。', memo.rstrip('。．.！!'))
           != '。'.join(span.raw_text for span in spans)):
         return None
-    action = (fields.get('memo_action') or '').strip().rstrip('。．.')
     # A single event can be recorded in the action field and explicitly
     # referred to in the thought. Keep both original spans for answer replay.
-    reply = completed_reply(memo, action) if respect_control or replay_experience_reason else None
+    reply = exchange or (completed_reply(memo, action) if respect_control or replay_experience_reason else None)
     choice_index = reply[2].get('choice_index') if reply and isinstance(reply[2], dict) else None
     if len(spans) == 3 and choice_index is None:
         return None
@@ -3737,6 +3809,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     def supports_span(row, span):
         if row.grounding_kind == 'explicit':
             return row.retention == 'required' or (
+                exchange and row.retention == 'should' and row.allowed_claim_scope == 'explicit_current_input') or (
                 (trailing or action_reaction) and span is spans[-1] and row.retention == 'optional'
                 and row.allowed_claim_scope == 'explicit_current_input')
         # The author can contrast a literal quotation with their reaction
