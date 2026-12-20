@@ -112,7 +112,7 @@ _FIELD_CHOICE = re.compile(
     rf'(?:(?P<writer>{_SELF})は、?)?(?:(?P<event>[^。、「」！？!?\s]{{1,24}}?)の)?'
     rf'(?P<field>{_FIELD})[をは](?P<value>[^。、「」！？!?\s]{{1,24}}?)に'
     r'(?P<verb>決めた|決め直した|した)。')
-_MIXED_MARKER = re.compile(r'(?P<again>再|もう一度)?訂正(?:して、|[：:]|(?=。))')
+_MIXED_MARKER = re.compile(r'(?P<again>再|もう一度)?訂正(?:して、|[、：:]|(?=。))')
 _FIELD_MARKER = re.compile(rf'(?P<field>{_FIELD})を(?P<again>再|もう一度)?訂正[、：:]'
                            r'(?:(?P<reason>[^。、「」！？!?\s]{2,36}ので)、)?'
                            r'(?P<value>[^。、「」！？!?\s]{1,24}?)に(?:決めた|した)。')
@@ -120,6 +120,13 @@ _FIELD_MARKER = re.compile(rf'(?P<field>{_FIELD})を(?P<again>再|もう一度)?
 _OVERLAP = (frozenset(('集合時刻','集合時間','開始時刻','開始時間','出発時刻','出発時間','時刻','時間','日時')),
             frozenset(('会場','集合場所','場所')), frozenset(('交通手段','移動手段','手段')),
             frozenset(('日程','日時','曜日','出発日')))
+
+
+# An author can undo a correction without revoking the underlying event.
+# Ignore no other retraction. The complete line is always kept in the Piece.
+_UNDO = re.compile(
+    rf'(?:(?P<field>{_FIELD})の|(?P<last>この|今の|直前の|最後の|さっきの))?'
+    r'訂正を(?:取り消した|取り消しました|取り消す|撤回した|撤回する|撤回します|撤回しました)。')
 
 
 def _parallel_choices(sentences):
@@ -132,8 +139,23 @@ def _parallel_choices(sentences):
     event = first['topic'] if first else None
     # Count updates separately. A switch of field does not close its history.
     choices = {}
+    amendments = []
+    undone = False
     pending = None
     for line in sentences[int(bool(first)):]:
+        if undo := _UNDO.fullmatch(line):
+            if first or pending or not amendments or undone:
+                return False
+            target = undo['field']
+            if target is None:
+                if not undo['last'] and len(amendments) != 1:
+                    return False
+                target = amendments[-1]
+            if target not in amendments or len(choices[target]) < 2:
+                return False
+            choices[target].pop()
+            undone = True
+            continue
         marker = _MIXED_MARKER.match(line)
         if marker:
             if pending or not choices:
@@ -186,10 +208,18 @@ def _parallel_choices(sentences):
         if (changed != bool(earlier) or (pending and pending['again'] and len(earlier) < 2)
                 or earlier and earlier[-1] == value):
             return False
+        if changed:
+            amendments.append(field)
         earlier.append(value)
         pending = None
     counts = sorted(map(len, choices.values()))
-    return pending is None and counts in ([1, 3], [1, 4], [1, 1, 3], [1, 1, 4], [2, 3], [3, 3])
+    if pending is not None:
+        return False
+    if not first and 2 <= len(counts) <= 3 and amendments:
+        # All initial values and every change must have an explicit key.
+        # The narrative limit still applies to the complete sequence.
+        return True
+    return counts in ([1, 3], [1, 4], [1, 1, 3], [1, 1, 4], [2, 3], [3, 3])
 
 
 def corrected_sequence(sentences):
@@ -339,7 +369,12 @@ def _changed_speakers(lines, expected):
         return False
     prior = lines[:cut]
     single = None
-    if len(prior) == 2 and _QUOTED_LIST.fullmatch(prior[0]):
+    if len(prior) == 1 and (quoted := re.fullmatch(r'「([^「」]+)」。', prior[0])):
+        turns = [_UTTERANCE.fullmatch(line) for line in quoted[1].split('。')]
+        if not 2 <= len(turns) <= 4 or not all(turns):
+            return False
+        old = tuple(turn['speaker'] for turn in turns)
+    elif len(prior) == 2 and _QUOTED_LIST.fullmatch(prior[0]):
         old = _speaker_order(prior[0].count('「'), prior[1])
         if not old:
             return False
@@ -355,7 +390,13 @@ def _changed_speakers(lines, expected):
     # Evaluate each amendment against the most recent explicit credit.
     # A position is required when the same quote occurs more than once.
     changed = set()
+    changes = 0
     while cut < len(lines):
+        if undo := _UNDO.fullmatch(lines[cut]):
+            # There is no later statement to reconcile. This is a literal
+            # withdrawal of a credit correction, never of the quotation.
+            return (cut == len(lines) - 1 and not undo['field'] and changes > 0
+                    and (changes == 1 or bool(undo['last'])))
         marker = _CREDIT_FIX.match(lines[cut])
         if not marker or (not changed and marker['again']):
             return False
@@ -380,6 +421,7 @@ def _changed_speakers(lines, expected):
             return False
         changed.update(i for i, pair in enumerate(zip(old, new)) if pair[0] != pair[1])
         old = new
+        changes += 1
     return bool(changed)
 
 
@@ -391,7 +433,8 @@ def _dialogue_parts(sentences, scene):
     if len(outcomes) != 1:
         return [], '', False
     index, = outcomes
-    if index + 1 < len(sentences) and not _CREDIT_FIX.match(sentences[index + 1]):
+    if (index + 1 < len(sentences) and not _CREDIT_FIX.match(sentences[index + 1])
+            and not _UNDO.fullmatch(sentences[index + 1])):
         return [], '', False
     return (sentences[int(bool(scene)):index] + sentences[index + 1:],
             sentences[index], index != len(sentences) - 1)
@@ -492,7 +535,65 @@ def _attributed_dialogue(sentences, scene):
             and any(others[0][0] == words for words, _ in remarks))
 
 
+# Use only the two labels the writer explicitly introduced. A role shared
+# by two people cannot resolve an unlabeled turn. The labels are not names
+# to substitute into the output. Keep the exact, complete original.
+_ALIAS = r'[A-Za-zＡ-Ｚａ-ｚ一-龥々ァ-ヺー]{1,12}さん'
+_LABEL_ROLE = r'(?:友人|同僚|上司|部下|先輩|後輩|先生)'
+_LABELED_SCENE = re.compile(
+    rf'(?P<writer>{_SELF})は、?(?P<role>{_LABEL_ROLE})の(?P<a>{_ALIAS})と'
+    rf'(?P=role)の(?P<b>{_ALIAS})[にと](?P<topic>{_TOPIC})について(?:話した|相談した)。')
+_LABELED_TURN = re.compile(
+    rf'(?:(?P<role>{_PEER})の)?(?P<who>{_ALIAS})[はも]{_WORDS}と(?:言った|話した)。')
+
+
+_PARALLEL_QUOTES = re.compile(
+    rf'(?P<topic>{_TOPIC})の相談で、?(?P<role>{_LABEL_ROLE})の(?P<a>{_ALIAS})'
+    rf'{_WORDS}(?P=role)の(?P<b>{_ALIAS}){_WORDS}。')
+
+
+def paired_speakers(text):
+    """Allow two distinguishable people of the same role in a complete scene only."""
+    import unicodedata
+    if 'さん' not in text or '\n' in text or '\r' in text or not text.endswith('。'):
+        return None
+    sentences = [s + '。' for s in text[:-1].split('。')]
+    if len(sentences) == 2:
+        scene = _PARALLEL_QUOTES.fullmatch(sentences[0])
+    elif 4 <= len(sentences) <= 6:
+        scene = _LABELED_SCENE.fullmatch(sentences[0])
+    else:
+        return None
+    if not scene or _UNRESOLVED.search(scene['topic']):
+        return None
+    names = (scene['a'], scene['b'])
+    stems = {unicodedata.normalize('NFKC', name[:-2]).casefold() for name in names}
+    if len(stems) != 2 or text.count('さん') != len(sentences):
+        return None
+    # The name may reappear without さん, including in a quotation or
+    # outcome. Do not guess whether a bare word refers to the same person.
+    labels = '|'.join(re.escape(n) for n in sorted(names, key=len, reverse=True))
+    remainder = unicodedata.normalize('NFKC', re.sub(labels, ' ', text)).casefold()
+    if any(stem in remainder for stem in stems):
+        return None
+    spoken = set()
+    for line in sentences[1:-1]:
+        turn = _LABELED_TURN.fullmatch(line)
+        if not turn or turn['role'] is not None:
+            return None
+        spoken.add(turn['who'])
+    end = _CHOICE_END.match(sentences[-1])
+    if not end or (len(sentences) > 2 and (spoken != set(names) or end[1] != scene['writer'])):
+        return None
+    action = sentences[-1][end.end():]
+    if not _OUTCOME.fullmatch(action) or _UNRESOLVED.search(action):
+        return None
+    return scene['role'], names
+
+
 def _dialogue(sentences):
+    if paired_speakers(''.join(sentences)):
+        return True
     scene = _SCENE.fullmatch(sentences[0])
     if _attributed_dialogue(sentences, scene):
         return True
@@ -545,6 +646,75 @@ def _dialogue(sentences):
 _INSCRIPTION = re.compile(r'(?:名前|地名|文字|時刻|日付|番号|案内|住所|値段|店名)が書いて(?:あった|ありました|ある)(?=。|$)')
 
 
+# A later clarification of the actor, cancellation or imagined scene
+# cannot be dropped. 頼まれた資料 by itself does not revise a decision.
+_REQUEST_OUTSIDE = re.compile(
+    r'頼まれ(?:た(?:[。、！？]|の|から|が|けど|$)|まし|て)|引(?:き)?受|承諾|辞退|断っ|断り|返事を|ことにした|'
+    r'(?:依頼|頼み|仕事|話)(?:自体)?(?:は|が|を)(?:なくな|無くな|流れ|なくし|取り下げ|中止|消え|白紙|キャンセル)|'
+    r'夢(?:だ|で|を見|の中)|想像(?:だ|で|の話)|実話では')
+_REQUESTED = re.compile(
+    rf'(?:(?P<self>{_SELF})は、?)?(?P<peer>{_PEER})(?:から|に)'
+    r'(?P<task>[^。、「」！？!?\s]{1,40})を頼まれ(?:た|ました)。')
+_REQUEST_ACTION = (r'(?:その場で|すぐに|今回は|いったん|一旦)?'
+                   r'(?:引き受け(?:た|ました)|断(?:った|りました)|'
+                   r'(?:返事|回答|判断)を(?:いったん|一旦)?保留(?:した|しました))')
+_REASON = r'[^。、「」！？!?\s]{2,60}?'
+_REQUEST_RESPONSE = re.compile(
+    rf'(?:(?P<before>{_SELF})は、?)?'
+    rf'(?:(?P<why>{_REASON})(?:ので|から|と思って)、?(?:(?P<after>{_SELF})は、?)?)?'
+    rf'(?P<action>{_REQUEST_ACTION})。')
+_REQUEST_BECAUSE = re.compile(
+    rf'(?P<action>{_REQUEST_ACTION})のは、?(?P<why>{_REASON})から(?:だ|です)。')
+_CHECKED_SCHEDULE = re.compile(
+    rf'(?:(?P<self>{_SELF})は、?)?(?:手帳|予定表|カレンダー|自分の予定|予定)を'
+    r'(?:見た|確認した|見ました|確認しました)。')
+
+
+def _request_decision(sentences):
+    """A direct request and the writer's own reasoned response form one scene."""
+    if not 2 <= len(sentences) <= 4 or not (start := _REQUESTED.fullmatch(sentences[0])):
+        return False
+    from .piece_source import _OTHER_DECISION, _QUALIFIED_CONTEXT
+    if (_UNRESOLVED.search(start['task']) or _QUALIFIED_CONTEXT.search(''.join(sentences))
+            or re.search(r'頼まれ|引き受け|断った', start['task'])):
+        return False
+    check = _CHECKED_SCHEDULE.fullmatch(sentences[1])
+    remaining = sentences[2 if check else 1:]
+    if not remaining or not (response := _REQUEST_RESPONSE.fullmatch(remaining[0])):
+        return False
+    writers = {start['self'], response['before'], response['after']}
+    if check:
+        writers.add(check['self'])
+    if (len(writers - {None}) != 1 or (response['before'] and response['after'])
+            or not (start['self'] or response['before'] or response['after'])):
+        return False
+    why = response['why']
+    if not why:
+        if len(remaining) != 2 or not (because := _REQUEST_BECAUSE.fullmatch(remaining[1])):
+            return False
+        if because['action'] != response['action']:
+            return False
+        why = because['why']
+    elif len(remaining) != 1:
+        return False
+    return not (_OTHER_DECISION.search(why) or re.search(
+        rf'訂正|仮に|と思い込|頼まれ|(?:{_PEER}|誰か|相手)(?:が|は)(?:代わりに)?'
+        rf'(?:引き受け|断|返事|頼)|(?:と(?:言|話|書|聞)|らしい|そうだ|かもしれ)', why))
+
+
+def has_local_reference(lines, index):
+    """An immediate response or the withdrawal of a verified correction."""
+    if index == 0 or not lines:
+        return False
+    if lines[index].startswith('この訂正を'):
+        return bool(_UNDO.fullmatch(lines[index]) and
+                    (_parallel_choices(lines) or _attributed_dialogue(lines, _SCENE.fullmatch(lines[0]))))
+    if 'その場で' in lines[index] and _request_decision(lines):
+        response = _REQUEST_RESPONSE.fullmatch(lines[index])
+        return bool(response and response['action'].startswith('その場で'))
+    return False
+
+
 def consultation_span(memo, paragraphs, action):
     from .piece_source import (_ACCOUNT_OUTSIDE, _ACCOUNT_RETRACTION, _HIGHLIGHT_START,
                                _OTHER_DECISION, _QUALIFIED_CONTEXT)
@@ -556,7 +726,7 @@ def consultation_span(memo, paragraphs, action):
         return
     lines = [p for p in paragraphs if p[0].strip()]
     for start, line in enumerate(lines):
-        if not re.search('相談|話|「|決めた', line[0]):
+        if not re.search('相談|話|「|決めた|頼まれ|にした', line[0]):
             continue
         for stop in range(min(start + 3, len(lines)), start, -1):
             excerpt = memo[line.start():lines[stop - 1].end()]
@@ -566,8 +736,14 @@ def consultation_span(memo, paragraphs, action):
                 sentences = _sentences(excerpt, saved_paragraphs=True, allow_written_labels=True)
             except PieceContractError:
                 continue
-            if len(sentences) == 2:
-                if not (_stated_decision(sentences) or _attributed_dialogue(sentences, None)):
+            request = _request_decision(sentences)
+            if request:
+                if _REQUEST_OUTSIDE.search(action) or any(
+                        _REQUEST_OUTSIDE.search(p[0]) for p in lines[:start] + lines[stop:]):
+                    continue
+            elif len(sentences) == 2:
+                if not (_stated_decision(sentences) or _attributed_dialogue(sentences, None)
+                        or paired_speakers(excerpt)):
                     continue
             elif not (corrected_sequence(sentences)
                       or 3 <= len(sentences) <= 6 and (_revision(sentences) or _dialogue(sentences))):
@@ -592,6 +768,9 @@ def consultation_span(memo, paragraphs, action):
                     lines_in_scene[0] = _TOPIC_LEAD.sub('', lines_in_scene[0])
                 if _changed_speakers(lines_in_scene, None):
                     content = ''.join(line for line in sentences if '「' in line) + sentences[0] + decision
+            if '訂正を' in content and (_parallel_choices(sentences)
+                    or any(_CREDIT_FIX.match(line) for line in sentences) and _dialogue(sentences)):
+                content = ''.join(line for line in sentences if not _UNDO.fullmatch(line))
             if _ACCOUNT_RETRACTION.search(content):
                 continue
             outside = [p[0].strip() for p in lines[:start] + lines[stop:]] + [action.strip()]

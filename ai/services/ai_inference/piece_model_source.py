@@ -278,7 +278,7 @@ def _authoring_constraints(prepared, source_request, slots, *, include_editorial
         prepare_piece_model_request, piece_model_source_plan)
     from cocolon_meaning_experience_engine.piece_refined import PieceRefinedMeaning, refined_meaning_parts
     from cocolon_meaning_experience_engine.piece_source import (
-        piece_public_role_aliases, piece_source_text, _scoped_finite_self_person_action)
+        piece_display_roles, piece_source_text, _scoped_finite_self_person_action)
     from piece_v2_contract import PieceContractError
     from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
 
@@ -303,7 +303,7 @@ def _authoring_constraints(prepared, source_request, slots, *, include_editorial
         text = piece_source_text(part)
         if part.envelope.source_record_id != source['source_id']:
             raise ValueError('piece_model_authoring_source_mismatch')
-        aliases = piece_public_role_aliases(part.role_bindings)
+        aliases = piece_display_roles(part)
         sentences = {item.node_id: item for item in part.sentences}
         evidence = {item.source_span_id: item for item in part.evidence}
         keep_nodes = {duty.node_id for duty in part_plan.duties
@@ -535,6 +535,15 @@ def build_piece_model_messages(prepared, *, include_authoring_constraints=False,
             original_source['original'].pop('memo_action')
             original_source.pop('text_fields')
             original_source.pop('evidence')
+            if len(sources) == 1:
+                from cocolon_meaning_experience_engine.piece_source import piece_paired_public_slots
+                public_slots = piece_paired_public_slots(control['field_slots'])
+                if public_slots is not control['field_slots']:
+                    control['field_slots'] = public_slots
+                    # Remove the redundant private name table as well. The
+                    # unchanged source is still used to check the result.
+                    if 'authoring_constraints' in control:
+                        control['authoring_constraints']['field_slots']['memo_0']['named_people'] = []
             focus = ('ひと続きの段落' if 'memo_1' in control['field_slots'] else '一つの段落')
             instruction += (f'\n長い記録から、本人が書いた考えを伝える{focus}を渡しています。'
                 'field_slotsのliteralだけを使用し、本人の判断、条件、留保、出来事の範囲と順序を保ってください。'

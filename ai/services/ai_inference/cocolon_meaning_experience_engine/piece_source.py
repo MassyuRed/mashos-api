@@ -215,7 +215,8 @@ def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, in
         span = choices[0].span()
     else:
         return None
-    if span is None and not choices and ('相談' in memo or '「' in memo or '訂正' in memo or '決め直した' in memo):
+    if span is None and not choices and any(
+            token in memo for token in ('相談', '「', '訂正', '決め直した', '頼まれ')):
         from .piece_consultation_episode import consultation_span
         span = consultation_span(memo, paragraphs, action)
     if span is None:
@@ -1273,7 +1274,44 @@ def _digest(text: str) -> str:
     return hashlib.sha256(text.encode('utf-8')).hexdigest()
 
 
-def piece_public_role_aliases(bindings: tuple[PieceRoleBinding, ...]) -> dict[str, str]:
+def piece_paired_public_slots(slots):
+    """Present two explicitly named peers by their order in this one scene.
+
+    Keep the frozen source, field coordinates and model receipt intact. Only
+    the transported literal and its reversible character encoding use roles.
+    """
+    if set(slots) != {'memo_0'}:
+        return slots
+    source = slots['memo_0']['literal']
+    from .piece_consultation_episode import paired_speakers
+    if not paired_speakers(source):
+        return slots
+    bindings = _role_bindings(source)
+    aliases = piece_public_role_aliases(bindings, reading=source)
+    if len(aliases) != 2:
+        raise unavailable('public_role_binding_ambiguous')
+    public = source
+    for b in bindings:
+        public = public.replace(b.role + 'の' + b.name, aliases[b.name])
+    # Only complete tokens can be bare names, never a shorter suffix.
+    public = re.sub(_PERSON_NAME_LEFT_BOUNDARY + '(?:' + '|'.join(
+        re.escape(n) for n in sorted(aliases, key=len, reverse=True)) + ')',
+        lambda match: aliases[match.group()], public)
+    if 'さん' in public:
+        raise unavailable('public_role_binding_missing')
+    return {'memo_0': dict(slots['memo_0'], literal=public)}
+
+
+def piece_display_roles(meaning):
+    source = ''
+    if meaning.role_bindings:
+        source = piece_source_text(meaning)
+        if meaning.long_memo_span:
+            source = source[slice(*meaning.long_memo_span)]
+    return piece_public_role_aliases(meaning.role_bindings, reading=source)
+
+
+def piece_public_role_aliases(bindings: tuple[PieceRoleBinding, ...], *, reading='') -> dict[str, str]:
     """Resolve written name/role links without dropping an intermediate owner.
 
     Raw bindings retain their original spans. A named possessor contributes
@@ -1327,6 +1365,14 @@ def piece_public_role_aliases(bindings: tuple[PieceRoleBinding, ...]) -> dict[st
         for name in resolved:
             del pending[name]
     if len(set(by_name.values())) != len(by_name):
+        # Source order, never spelling, distinguishes the two people. Do not
+        # generalize this to an arbitrary pair of duplicate roles.
+        from .piece_consultation_episode import paired_speakers
+        scene = paired_speakers(reading)
+        if (scene and len(bindings) == 2 and tuple(by_name) == scene[1]
+                and all(b.role == scene[0] for b in bindings)):
+            return {name: order + 'の' + scene[0]
+                    for name, order in zip(scene[1], ('一人目', '二人目'))}
         raise unavailable('public_role_binding_ambiguous')
     return by_name
 
@@ -1367,7 +1413,7 @@ def _role_bindings(text: str) -> tuple[PieceRoleBinding, ...]:
         collected.append(binding)
         by_end[binding.source_end] = binding
     bindings = tuple(collected)
-    by_name = piece_public_role_aliases(bindings)
+    by_name = piece_public_role_aliases(bindings, reading=text)
     bound_ends = {binding.source_end for binding in bindings}
     for match in names:
         if (text[:match.start()].rstrip().endswith('の')

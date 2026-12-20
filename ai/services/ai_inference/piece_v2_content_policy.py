@@ -893,7 +893,7 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
     from piece_v2_expression import _SELF_TOPIC, _WISH_END
     from cocolon_meaning_experience_engine.piece_source import (
         PieceSourceMeaning, _direct_transitive_expression, _PERSON_NAME_LEFT_BOUNDARY,
-        piece_public_role_aliases, validate_piece_saved_fields,
+        piece_display_roles, validate_piece_saved_fields,
         validate_piece_nominal_references, validate_piece_personal_evaluations,
         validate_piece_expression_scopes,
         piece_text_nodes, piece_source_text, saved_action_link_marker, _scoped_self_topic,
@@ -957,7 +957,7 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
 
     # Match source nouns to their already-proved public role, never infer a
     # relationship or replace a detected unsafe token with a generic phrase.
-    aliases = piece_public_role_aliases(meaning.role_bindings)
+    aliases = piece_display_roles(meaning)
     phrases = {}
     for binding in meaning.role_bindings:
         phrase = binding.role + 'の' + binding.name

@@ -19,6 +19,7 @@ from emlis_ai_safety_triage import build_emlis_safety_triage_decision
 from . import deep_insight_consultations as consultations
 from . import deep_insight_decisions as decisions
 from . import deep_insight_occurrences as decision_occurrences
+from .cores.analysis.acceptance_reasons import is_acceptance_motive
 from .deep_insight_theme import (
     THEME_ANGLES, THEME_CHOICE_PREMISES, THEME_DECISION_IN_SCENE, THEME_DECISION_TARGETS,
     THEME_DISTINCT_POSITIONS, THEME_EDITING_FORMS, THEME_EQUIVALENT_POSITIONS, THEME_QUESTION_FORMS,
@@ -892,6 +893,16 @@ _CHOICE_END = re.compile(
     r"(?P<act>引き受け(?:た|ました)|断(?:った|りました)|選(?:んだ|びました)|"
     r"買(?:った|いました)|(?:購入|辞退|保留)し(?:た|ました))|(?:参加|応募|申請|購入|出席|出場|契約|受講|受験|注文|登壇|予約|申し込み)"
     r"[をはも](?P<defer>見送(?:った|りました)))\Z")
+# A request is evidence of who asked, not of why the writer agreed.
+# Restore the whole clause only when it names one acceptance and no
+# intermediate reply, other actor, condition, negation or quoted speech.
+_ACCEPTANCE_DAY = r"[月火水木金土日]曜日?|今日|昨日|先日"
+_ACCEPTED_TASK = re.compile(
+    rf"(?:(?P<day>{_ACCEPTANCE_DAY})(?:には?|は|も)?[、，, ]*)?"
+    r"(?:(?P<request>[一-鿿々ァ-ヺー]{1,12}(?:に|から)(?:頼まれ|依頼され)て?)[、，, ]*)?"
+    r"(?:(?:私|わたし|僕|ぼく|自分)[はが][、，, ]*)?"
+    r"(?P<task>(?:[一-鿿々ァ-ヺー]{1,14}の){0,2}(?:[一-鿿々ァ-ヺー]{1,14}|手伝い|片付け|付き添い))を"
+    r"(?P<reply>引き受け(?:た|ました))")
 _FIGURATIVE_BUY = re.compile(
     r"(?:反感|怒り|恨み|不評|ひんしゅく|顰蹙|けんか|ケンカ|喧嘩|不興|歓心|失笑|不信|好感|信頼|苦労)[をはも]買")
 _PURCHASE_STATE = re.compile(r"[をはも](?P<verb>買って|購入して)い(?:ない|ません)\Z")
@@ -1564,6 +1575,8 @@ def _recorded_choice_question(anchor):
         past = "引き受けた" if act.startswith("引き受け") else "断った" if act.startswith("断") else "保留した"
         return f"{timing}{past}とき、何が決め手になりましたか？"
     if act.startswith("引き受け"):
+        if (task := _ACCEPTED_TASK.fullmatch(anchor.quote)) and (task["day"] or task["request"]):
+            return "そのとき、引き受けると決めたのはなぜですか？"
         return "引き受ける決め手になったのは何でしたか？"
     if act.startswith("断"):
         return "断る決め手になったのは何でしたか？"
@@ -1798,6 +1811,76 @@ def _reason_repeating_action(anchor):
     return False
 
 
+def _acceptance_reason(anchor, siblings):
+    # Never turn an expectation into an attribution. These checks only
+    # suppress a repeated question; they do not add evidence to the map.
+    if not anchor.quote.endswith(("引き受けた", "引き受けました")):
+        return False
+    text = anchor.source.text
+    clause = re.split(r"[。！？!?\n\r]", text[:anchor.start])[-1].lstrip() + anchor.quote
+    if text[anchor.end:].lstrip()[:1] not in ("", "。"):
+        return False
+    if thought := re.fullmatch(r"(.{2,50}と(?:思っ|考え))て[、，, ]*(.+)", clause):
+        if _ACCEPTED_TASK.fullmatch(thought[2]) and is_acceptance_motive(thought[1] + "た"):
+            return True
+    task = _ACCEPTED_TASK.fullmatch(clause)
+    if not task:
+        return False
+    # A role expectation or a wish immediately after this reply can
+    # make another generic motive question redundant. A different field
+    # must explicitly identify which reply it explains.
+    following = [s.strip() for s in _RECORD_SENTENCE.findall(text[anchor.end:])]
+    remarks = following + [s.strip() for item in siblings for s in _RECORD_SENTENCE.findall(item.text)]
+    if any(_LATER_REASON_QUALIFICATION.search(s) or "訂正" in s for s in remarks):
+        return False
+    if following and is_acceptance_motive(following[0]):
+        return True
+    # A repeated task needs an explicit date. A repeated date alone
+    # cannot tell two different assignments apart.
+    fields = [text, *(s.text for s in siblings)]
+    names = ("引き受けた", task["task"] + "を引き受けた")
+    for head in names:
+        if sum(t.replace("引き受けました", "引き受けた").count(head) for t in fields) != 2:
+            continue
+        for sentence in remarks:
+            if sentence.startswith(head) and (reason := _NAMED_CAUSE.fullmatch(sentence[len(head):])):
+                if _unqualified_reason(reason):
+                    return True
+    if task["day"]:
+        dated = re.compile(re.escape(task["day"]) + "[はに]" + re.escape(names[1]))
+        for sentence in remarks:
+            if match := dated.match(sentence):
+                reason = _NAMED_CAUSE.fullmatch(sentence[match.end():])
+                if reason and _unqualified_reason(reason) and sum(t.count(task["day"]) for t in fields) == 2:
+                    return True
+    return False
+
+
+def _answered_acceptance(plan, prepared):
+    # A short answer to an Emlis question belongs to the matching record
+    # only. With another event present, require an explicit occasion.
+    if not plan.is_record_reason or plan.condition or not (task := _ACCEPTED_TASK.fullmatch(plan.quote)):
+        return False
+    for pair in prepared["answered_emlis_questions"]:
+        if plan.source not in pair["sources"]:
+            continue
+        asked = pair["question"]
+        if (task["task"] + "を引き受け" not in asked
+                or not re.search(r"理由|決め手|なぜ|どうして", asked)):
+            continue
+        days = re.findall(_ACCEPTANCE_DAY, asked)
+        if days and days != [task["day"]]:
+            continue
+        fields = [prepared["sources"][key]["text"] for key in pair["sources"]]
+        if sum(field.count("引き受け") for field in fields) > 1:
+            if not days or sum(field.count(task["day"]) for field in fields) != 1:
+                continue
+        answer = re.sub(r"(?:から(?:です|だ)?)?[。！!]?$", "", pair["answer"].strip())
+        if is_acceptance_motive(answer):
+            return True
+    return False
+
+
 def _stated_reason(anchor):
     text = anchor.source.text
     prefix = re.split(r"[。！？!?\n\r]", text[:anchor.start])[-1]
@@ -1897,6 +1980,8 @@ def _reason_in_matching_record_field(anchor, sources):
         return False
     siblings = [s for s in sources.values() if s.field == sibling_field and s.source_id == anchor.source.source_id
                 and s.source_version == anchor.source.source_version]
+    if _acceptance_reason(anchor, siblings):
+        return True
     if len(siblings) <= 1 and (turn := consultations.consultation_for(
             anchor.source.text, anchor.quote, siblings[0].text if siblings else "")) and turn.reason:
         return True
@@ -1974,6 +2059,9 @@ def _foreign_reason_anchor(anchor):
     if _personal_impression(anchor.quote) or _REPLY_AFTER_OTHER.fullmatch(anchor.quote):
         return not _whole_record_sentence(anchor)
     if _REPLY_IMPRESSION.search(anchor.quote + rest):
+        return True
+    if _FINAL_REPLY.search(anchor.quote) and re.search(
+            r"(?:他の人|ほかの人|別の人|誰か|ほかの誰か|代理の人|担当者|館長|部長|課長)[がはも]", sentence):
         return True
     if (_DENIED_REPLY.search(anchor.quote) or _EXTERNAL_OUTCOME.search(anchor.quote + rest)
             or _REPORTED_REPLY.search(anchor.quote + rest)):
@@ -2059,6 +2147,9 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                 and selected.text.count(quote) == 1):
             for sentence in _RECORD_SENTENCE.findall(selected.text):
                 turn = _REPLY_TURN.fullmatch(sentence.strip()) or _REPLY_AFTER_OTHER.fullmatch(sentence.strip())
+                if (task := _ACCEPTED_TASK.fullmatch(sentence.strip())) and task["reply"] == quote:
+                    quote = task.group()
+                    break
                 timed = _RECORD_EVENT_END.search(sentence.strip())
                 if timed and timed["reply_time"] and timed["timed_reply"] == quote:
                     quote = sentence.strip()
@@ -2222,6 +2313,12 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                       and not (_WISH_END.search(quote + tail) or _UNWILLING_END.search(quote + tail)
                                or _REGRET_END.search(quote + tail))):
                     return "quote_unbound"
+            if (prefix and not tail and (task := _ACCEPTED_TASK.fullmatch(prefix + quote))
+                    and (task["day"] or task["request"] or task["task"] not in quote)):
+                anchor = _bind_anchor(selected, prefix + quote)
+                if anchor is None:
+                    return "quote_unbound"
+                quote, prefix = anchor.quote, ""
             # A choice can be attributed to someone else beyond a short clip.
             if (_PURCHASE_STATE.search(prefix + quote) or _PENDING_REPLY.search(prefix + quote) or
                     ((choice := _CHOICE_END.search(prefix + quote)) and
@@ -2627,6 +2724,11 @@ def _accept_surface(raw, *, plan, theme):
                     # Only an exact echo of the verified utterance can be removed.
                     body = body.removeprefix(f"「{plan.quote}」としたのは、")
                 body = body.removeprefix(choice.act + "のは、")
+            if (task := _ACCEPTED_TASK.fullmatch(plan.quote)) and task["request"]:
+                # The writer can omit the day and 私は when echoing the
+                # request. Keep both in the displayed and reviewed citation.
+                echo = task["request"] + task["task"] + "を引き受けた"
+                body = body.removeprefix(echo + "のは、")
             if turn := consultations.consultation_for(plan.anchor.source.text, plan.quote):
                 body = body.removeprefix(turn.act + "のは、")
             if _TWO_CONTACTS.fullmatch(plan.quote) or _explicit_contact(plan.quote):
@@ -3444,6 +3546,13 @@ async def generate_question(prepared, sources, *, material, generate):
         plan_guidance += ("\n返事をした時点も判断の一部です。その場で引き受けたことと、"
                           "その場では返事をしなかったことを分け、いつどうしたかが分かる一文を引用します。"
                           "理由や目的が続く文に書かれていたら聞き直しません。")
+    if any(row.field in {"thought", "action"} and
+           any(_ACCEPTED_TASK.fullmatch(sentence.strip()) for sentence in _RECORD_SENTENCE.findall(row.text))
+           for row in sources.values()):
+        plan_guidance += ("\n頼まれたことと、本人が引き受けた理由を分けます。同じ仕事でも、別の日の理由を当てはめません。"
+                          "そのとき本人が何を考えて引き受けたか、記録や回答に書かれていれば聞き直しません。"
+                          "未確認なら、時点や依頼を含む行動の一文を句点を除いて引用し、focusはREASON、"
+                          "conditionは空文字、askは「引用した内容の理由」です。")
     if any(row.field in {"thought", "action"} and _PENDING_REPLY.search(row.text.rstrip("。！!"))
            for row in sources.values()):
         plan_guidance += ("\n保留中、まだ返事をしていない、返事ができていないという本人の言葉を区別します。"
@@ -3538,6 +3647,7 @@ async def generate_question(prepared, sources, *, material, generate):
         return _reject_plan("ambiguous_correction_quote")
     known_reason = plan.focus == "REASON" and (
         _stated_reason(plan.anchor) or _reason_in_matching_record_field(plan.anchor, sources)
+        or _answered_acceptance(plan, prepared)
     )
     if known_reason and plan.is_record_reason and (other := _other_contact_plan(plan, sources, prepared)):
         plan, known_reason = other, False
@@ -3747,6 +3857,9 @@ async def generate_question(prepared, sources, *, material, generate):
                             "返事のあとに決めたことと、それを伝えたり実行したりしたことを区別してください。"
                             "同じ場面の理由が本人の記録や回答で既に分かっていないかを確かめてください。"
                             "他人の選択、仮定や予定を実行済みとする問い、答えが既にある問いはrejectです。")
+        if _ACCEPTED_TASK.fullmatch(plan.quote):
+            source_guidance += ("\n誰に頼まれたかと、本人が引き受けた理由は別です。時点や引き受けた内容も照合し、"
+                                "本人がそのとき引き受けた理由を説明していればrejectです。")
     elif (plan.is_record_reason and not plan.condition and _DECISION_END.search(plan.quote)
           and _state_reason_question(plan.anchor)):
         if question.endswith("そう決めたのは、どんな理由からですか？") and _display_citation_matches(question, plan.anchor):

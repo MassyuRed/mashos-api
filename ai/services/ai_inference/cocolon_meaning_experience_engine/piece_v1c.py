@@ -28,7 +28,7 @@ from .piece_source import (
     _written_feeling_expression, _SCOPE_RELATIONS,
     _scoped_self_topic, _qualified_self_topic, _scoped_expression_match, _same_self_scope_author,
     _FINITE_RESERVATION_QUESTION,
-    piece_public_role_aliases, validate_piece_nominal_references, validate_piece_saved_fields,
+    piece_display_roles, validate_piece_nominal_references, validate_piece_saved_fields,
     validate_piece_personal_evaluations, validate_piece_expression_scopes,
     piece_text_nodes, piece_source_text, saved_action_link_marker, SAVED_PIECE_PARAGRAPH_BREAK,
 )
@@ -358,6 +358,15 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         sentence = node.value
         admitted = [r.reference_scalar_span for r in meaning.nominal_references
                     if r.reference_node_id == node.node_id]
+        if (index and ('その場で' in sentence or sentence.startswith('この訂正を'))
+                and type(meaning) is PieceSourceMeaning and meaning.saved_snapshot is not None
+                and all(e.field_path == 'memo' for e in meaning.evidence)):
+            from .piece_consultation_episode import has_local_reference
+            if has_local_reference([n.value for n in text_nodes], index):
+                # Admit just the reference in the confirmed action, never
+                # one in the person's explanation or in another sentence.
+                position = 0 if sentence.startswith('この訂正を') else sentence.rindex('その場で')
+                admitted.append((semantic.source_start + position, semantic.source_start + position + 2))
         if emphasis := supplemental_task_emphasis_span(meaning, node):
             admitted.append((semantic.source_start + emphasis[0], semantic.source_start + emphasis[1]))
         temporal = _calendar_time_adverb_span(sentence)
@@ -628,7 +637,7 @@ def _publicize_source_sentence(sentence: str, meaning: PieceSourceMeaning) -> st
     for binding in meaning.role_bindings:
         if source_text[binding.source_start:binding.source_end] != binding.role + 'の' + binding.name:
             raise unavailable('public_role_source_binding')
-    aliases = piece_public_role_aliases(meaning.role_bindings)
+    aliases = piece_display_roles(meaning)
     if not aliases:
         return sentence
     phrases = {b.role + 'の' + b.name: aliases[b.name] for b in meaning.role_bindings}

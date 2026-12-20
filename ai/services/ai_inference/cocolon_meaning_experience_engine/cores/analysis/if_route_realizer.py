@@ -18,7 +18,7 @@ from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (changes_someones_choice, choice_condition, conversation_turn, corrected_replies,
                                     decides_for_someone, declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
-                                    outing_invitee, publishing_limits, quoted_tasks, registration_group, registration_step,
+                                    outing_invitee, publishing_limits, quoted_tasks, registration_group, registration_step, revised_decisions,
                                     shared_windows, speaking_step, supports_action_reflection, unclear_conversation,
                                     ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
@@ -792,7 +792,7 @@ def _validate_receipt_binding(payload):
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
     for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
-                    _CONSULTED, _FIRST_EXHIBIT, *_READINGS):
+                    _CONSULTED, _WORK_REPLY, _FIRST_EXHIBIT, *_READINGS):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
             intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
@@ -1007,6 +1007,48 @@ _IF_DISTINCT_REASONS = _IF_DISTINCT_REASONS_V1 + _IF_OWN_ACTIONS
 _IF_MULTIPLE_LIMITS = """
 条件は案ごとに振り分けず、すべてを同時に守ってください。各案の全anchorからchoiceへの線に全条件のcondition_idを一度ずつ付け、choiceからunknownへの線のcondition_refsは空にします。
 条件を守ること自体は三案の違いに数えません。今日の具体的な行動と、次も同じように迷ったら何を大切にして選ぶ自分かを一文ずつ書きます。どの案も本人の行動だけで始められるものにします。"""
+_IF_WORK_REPLY = """
+今回は仕事の依頼にどう返事をするかがテーマです。本人が役割上どう考えたかと、自分自身がやってみたいことは別です。どちらが本当の理由かは決めません。本人の予定も動かしません。
+三案のchoiceは、次の異なる考え方を今回の仕事に合わせて具体化します。各案一文だけ、本人がどう返事をするかを丁寧な日本語で書き、末尾を「ます。」にします。別の人の行動や気持ち、未確認の予定、結果を作りません。
+① 自分の時間も大切にする自分。依頼に必要な時間を聞き、先に入っていた予定と重なる場合は断ると伝えます。
+② 役割を分けて協力する自分。一人で全部を受け持たず、作業を分担できるか相談します。
+③ やってみたい気持ちを確かめる自分。自分が何をやってみたいかを考える時間をもらい、予定と両立できる範囲で希望を伝えます。
+unknownは順に、作業にかかる時間、分担できるかどうか、担当する仕事の具体的な内容だけ。frictionsは自分の手間、unmodelled_factorsはunknownに対応する短い名詞。ほかの候補者、上司の評価、責任感や罪悪感を補いません。"""
+_IF_KEEP_REPLY = """
+すでに決めた返事を三案すべてで守ります。訂正を取り消したら直前の訂正前の判断に戻ります。required_conditionsでは訂正を含む入力全文を保持します。
+① 自分の予定を大切にする自分。相手に返事と自分が使える時間を伝えます。
+② 役割を確かめる自分。依頼への返事は変えず、準備など別の作業を分担できるか相談します。
+③ やってみたい気持ちを伝える自分。今回の返事とは別に、今後どんな仕事をやってみたいか伝えます。"""
+
+
+_IF_DECLINED_REPLY = """
+三つの案で変えてよいのは断り方と別の協力の申し出です。訂正は取り消されたため、依頼はすべての案で断ります。元の全文はrequired_conditionsだけに置きます。choiceに入力欄の文をコピーしません。
+全案がSIMULATED_EXTENSIONです。三案のlabel、choiceのtext、unknownのtext、frictions、unmodelled_factorsには順に下記の日本語を使い、依頼の作業名と相手を入力に合わせます。ほかの理由や気持ちは一切補いません。
+① 先に決めた予定を守る自分／今回の依頼は断ると相手に伝え、自分の予定をそのままにします。／いつまでに返事が必要かは分かりません。／返事をする時間／返事の期限
+② 別の形で協力を申し出る自分／今回の依頼は断ったうえで、事前の準備に手伝えることがあるかを尋ねます。／手伝える準備があるかは分かりません。／準備の内容を確かめること／準備に必要な作業
+③ 次にやってみたいことを伝える自分／今回は断りますが、次に機会があればやってみたいと伝えます。／同じ仕事の機会がまたあるかは分かりません。／関わってみたいことを言葉にすること／次の機会の有無
+この三つの案で本人が今回の依頼を引き受けることはありません。"""
+
+
+def _work_reply_instructions(intent, limits):
+    if not (limits and re.search(r'頼まれ|依頼され', intent)
+            and re.search(r'上司|同僚|先輩|後輩|担当者|業務|職場', intent)
+            and re.search(r'予定|自分の時間|先約', intent)
+            and re.search(r'やってみたい|取り組んでみたい|自分でも[^。]{1,12}したい', intent)
+            and not re.search(r'(?:やって|取り組んで)みたい(?:と|とは)思(?:わない|いません)', intent)
+            and re.search(r'引き受け|返事', intent)):
+        return
+    roles = [topic + answer for (topic, subject), answer in revised_decisions(intent, limits).items()
+             if subject == '役割' and topic in intent]
+    if roles:
+        if (len(roles) == 1 and roles[0].endswith(('を断る', 'を引き受けない', 'を辞退する'))
+                and re.search(r'訂正[をは](?:取り?消|撤回)', '。'.join([intent, *limits]))):
+            yield _IF_DECLINED_REPLY
+        yield _IF_KEEP_REPLY + '今回の返事は「' + '」「'.join(roles) + '」です。'
+    else:
+        yield _IF_WORK_REPLY
+
+
 _IF_CONSULTED_DECISION = """
 相談相手と本人の希望は、同じとも違うとも決めつけません。相談を終えた本人が何を手がかりにするかを、次の三通りで描きます。結論や相手の反応は決めません。
 一案目は、自分がやってみたいことを書き出す自分。周りの期待をいったん脇に置き、自分自身は何をしてみたいかを考えます。
@@ -1624,6 +1666,10 @@ def prepare_if_model_request(request, *, response=None):
                         guidance += _IF_MULTIPLE_LIMITS
                     variants.insert(0, (guidance + _IF_CONSULTED_DECISION, selected))
                     break
+        if request.requested_candidate_count == 3 and not choices:
+            instructions_for_work = _work_reply_instructions(intent['text'], [s['text'] for s in constraints])
+            guidance = _IF_SELF_OVER_TIME + (_IF_REFLECTION_CONTEXT if reflection else '')
+            variants[:0] = [(guidance + _IF_MULTIPLE_LIMITS + reply, selected) for reply in instructions_for_work]
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
             variants.extend([(message.removesuffix(_IF_OWN_ACTIONS), branch)
@@ -2471,6 +2517,7 @@ _INVITATION_AND_COST = 'invitation-and-cost-v1'
 _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
+_WORK_REPLY = 'reply-to-a-work-request-v1'
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
 _LISTENING_PAUSE = 'listening-in-conversation-v3'
@@ -2743,6 +2790,49 @@ def _consulted_step(label, text):
         return text + '次に迷ったときも、相手が勧める理由を聞いてから自分で決めたいですか？'
 
 
+def _reflect_on_reply(row, text):
+    """Ask about choosing this way again, without assigning the person a motive."""
+    label = row['label']
+    if not re.fullmatch(r'[^。！？「」『』]{2,48}自分', label) or not re.fullmatch(
+            r'(?:[^。！？]{3,240}。){1,3}', text):
+        return None
+    # Keep the uncertainty attached to the action that raises it. In a
+    # complete set a model may shift these short labels to the next card.
+    unknown = row['nodes'][-1]['text']
+    if re.search(r'いつまでに返事|返事の期限', unknown):
+        row['unmodelled_factors'] = ['返事の期限']
+    elif '準備' in unknown and '手伝' in unknown and '準備' in text:
+        row['unmodelled_factors'] = ['準備に必要な作業']
+    elif '機会' in unknown and '機会' in text:
+        row['unmodelled_factors'] = ['次の機会の有無']
+    effort = None
+    if re.search(r'分担|分け', text) and re.search(r'相談|提案|尋ね|聞き', text):
+        # A role can describe the writer. A proposal to share work does
+        # not establish that a colleague with that title is available.
+        text = re.sub(r'(?<=分担できるか)(?:先輩|後輩|担当者)(?:と|に)(?=相談)', '', text)
+        effort = 'どの作業を分けられそうか整理すること'
+        question = '仕事を頼まれたとき、誰とどう分けられるかを考える自分をどう思いますか？'
+    elif re.search(r'断っ|断り|断る', text) and re.search(r'準備|別の作業', text) and re.search(r'手伝|協力', text):
+        text = text.replace('準備に手伝えるか', '準備で手伝えることがあるか')
+        effort = '手伝えることを確かめる時間'
+        question = '依頼を断った後も、別の形で協力できないか考える自分をどう思いますか？'
+    elif re.search(r'次に機会があれば|次の機会に', text) and 'やってみたい' in text and '伝え' in text:
+        row['label'] = '次にやってみたいことを伝える自分'
+        effort = '今後の希望を言葉にすること'
+        question = '今回の返事とは別に、これからどうしたいかも言葉にする自分をどう感じますか？'
+    elif re.search(r'やってみたい|やりたい|関心|興味|希望', text):
+        effort = 'やってみたいことを言葉にすること'
+        question = '次に仕事を頼まれたときも、自分が何をしたいかに目を向ける。そんな自分をどう感じますか？'
+    elif re.search(r'予定|先約|使える時間|自分の時間', text):
+        effort = '仕事に必要な時間と自分の予定を照らし合わせること'
+        question = '仕事の依頼に答える前に、自分の時間をどう使うかも考える。そんな自分をどう思いますか？'
+    else:
+        question = _OPEN_REFLECTION
+    if row['frictions'] in (['自分の手間'], ['本人の手間'], ['次の機会の有無']):
+        row['frictions'] = [effort] if effort else []
+    return text + question
+
+
 def _multiple_limits_view(packet, reading, *, intent=None):
     """Conditions govern the choice, never its unknown consequence.
 
@@ -2830,8 +2920,13 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         for row in rows:
             step = row['nodes'][-2]
             text = _if_display_text(step, False, trim_opener=trim)
-            question = _action_reflection(row['label'], text, plain=reading == _FIRST_EXHIBIT)
-            idea = text + question if question else _imagine_choice(text) if habits else text
+            if reading == _WORK_REPLY:
+                idea = _reflect_on_reply(row, text)
+                if not idea:
+                    return None
+            else:
+                question = _action_reflection(row['label'], text, plain=reading == _FIRST_EXHIBIT)
+                idea = text + question if question else _imagine_choice(text) if habits else text
             if reading == _CONSULTED:
                 idea = _consulted_step(row['label'], text) or idea
             row['nodes'] = [dict(n, text=idea) if n is step else n for n in row['nodes']]
@@ -3456,7 +3551,10 @@ def _realize_model_set(prepared, response, packet):
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
-    multiple = instruction.endswith(_IF_MULTIPLE_LIMITS)
+    work_reply = any(prompt in instruction for prompt in (_IF_WORK_REPLY, _IF_KEEP_REPLY, _IF_DECLINED_REPLY))
+    if work_reply:
+        instruction = instruction.split(_IF_MULTIPLE_LIMITS, 1)[0]
+    multiple = work_reply or instruction.endswith(_IF_MULTIPLE_LIMITS)
     instruction = instruction.removesuffix(_IF_MULTIPLE_LIMITS)
     grounded_title = instruction.endswith(_IF_OWN_ACTIONS)
     instruction = instruction.removesuffix(_IF_OWN_ACTIONS)
@@ -3492,7 +3590,7 @@ def _realize_model_set(prepared, response, packet):
     turn = conversation_turn(request.branch_intent.text, limits)
     explicit = tuple(express_limits(limits, listen_to=turn.peer if turn and turn.listening else None))
     proposal_rules = (*publishing_limits(limits), *quoted_tasks(request.branch_intent.text),
-                      *corrected_replies(request.branch_intent.text))
+                      *corrected_replies(request.branch_intent.text, limits))
     decisions = tuple(kept_decisions(limits))
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
     listener = (listening_peer(limits, request.branch_intent.text)
@@ -3526,6 +3624,8 @@ def _realize_model_set(prepared, response, packet):
         reading = _SPEAKING_TURN
     elif listener and turn:
         reading = _LISTENING_TURN
+    elif work_reply:
+        reading = _WORK_REPLY
     elif multiple and prepared.messages()[0]['content'].endswith(_IF_CONSULTED_DECISION):
         reading = _CONSULTED
     elif first_show and multiple:
@@ -3535,6 +3635,9 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
+    if work_reply and combined is None:
+        return _pending(request, 'analysis_if_choices_required',
+                        '今回の依頼に返事をするとき、何を確かめてから決めたいですか？')
     if reading == _LISTENING_TURN and combined is not None:
         # Keep the earliest set identity that produces the same display.
         for variant in _LISTENING_VIEWS[1:]:

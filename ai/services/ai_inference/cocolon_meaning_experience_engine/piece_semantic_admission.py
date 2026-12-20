@@ -243,7 +243,8 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
             from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
             if material['control'].get('realization_profile') == MODEL_MEMO_SELECTION_PROFILE:
                 from piece_9b_json import decode_selected_memo
-                fields = decode_selected_memo(fields, slots)
+                from .piece_source import piece_paired_public_slots
+                fields = decode_selected_memo(fields, piece_paired_public_slots(slots))
         blocks = []
         for key, slot in slots.items():
             block = fields[key]

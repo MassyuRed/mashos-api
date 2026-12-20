@@ -1149,6 +1149,84 @@ def _receive_consultation(current, memo, action, records):
     return opening + earlier + intent + response + 'のですね。' + follow.replace('今回の', '今の')
 
 
+# A view of one's role and an interest in doing the work are distinct reasons.
+# Require a causal link to the acceptance itself, never just a nearby feeling.
+_ROLE_VIEW = (r'(?P<view>(?:部下|先輩|後輩|上司|同僚|社員|担当者)なら[、，,]?'
+              r'(?:すぐに?|その場で|まずは?)?(?:応じる|対応する|返事をする|引き受ける)'
+              r'(?:ものだ|べきだ|のが当然だ|のが当たり前だ))')
+_WORK_WISH = (r'(?P<wish>(?:前から|以前から|ずっと|いつか)?(?:一度|一回)?'
+              r'(?:自分で)?(?:やってみ|担当してみ|挑戦してみ)たかった)(?:お?仕事|業務)')
+_ACCEPTANCE_MOTIVE = re.compile(
+    rf'(?:{_ROLE_VIEW}と(?:思った|考えた)|{_WORK_WISH}だった)')
+_ACCEPTANCE_LINK = re.compile(
+    rf'(?:{_ROLE_VIEW}と(?:思い|考え|思って|考えて|(?:思った|考えた)(?:ので|から))|'
+    rf'{_WORK_WISH}(?:なので|だから|だったので|だったから))[、，,]?引き受け(?:た|ました)')
+
+
+class _Acceptance(NamedTuple):
+    requester: str
+    task: str
+    when: str
+    timing: str
+    view: str
+    wish: str
+
+
+def _work_acceptance(record):
+    from .emlis_question import _DECISION_SELF, _REQUEST_DATE, _REQUEST_NOUN, _WORK_PERSON
+
+    memo, action = ((record.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
+    if '仕事' not in (record.get('category') or ()) or '引き受け' not in memo or '引き受け' not in action:
+        return None
+    statement = memo[re.match(_DECISION_SELF, memo).end():]
+    reason = re.fullmatch(r'引き受けた(?:のは|理由は)[、，,]?(.+)から(?:だ|です)?', statement)
+    motive = _ACCEPTANCE_MOTIVE.fullmatch(reason[1]) if reason else _ACCEPTANCE_LINK.fullmatch(statement)
+    if not motive:
+        return None
+    accepted = re.fullmatch(
+        _DECISION_SELF + _REQUEST_DATE + rf'(?P<who>{_WORK_PERSON})(?:から|に)[、，,]?'
+        rf'(?P<task>{_REQUEST_NOUN})を(?:頼まれ|依頼され|お願いされ)'
+        rf'(?:て[、，,]?|[、，,]|(?:た|ました)。\s*{_DECISION_SELF})'
+        r'(?P<timing>その場で|すぐに?)?引き受け(?:た|ました)', action)
+    if not accepted:
+        return None
+    return _Acceptance(accepted['who'], accepted['task'], accepted['request_date'] or '',
+                       accepted['timing'] or '', motive['view'] or '', motive['wish'] or '')
+
+
+def _receive_work_acceptance(current, records):
+    now = _work_acceptance(current)
+    if not now or not (follow := _conversation_follow(current)):
+        return None
+    earlier = _prior_context(current, records)
+    prior = _work_acceptance(earlier[0]) if earlier else None
+    # Compare only the same requester and task. The earlier date in the
+    # writer's words was relative to that entry, not today's entry.
+    past = ''
+    if (prior and (prior.requester, prior.task) == (now.requester, now.task)
+            and bool(prior.view) != bool(now.view)):
+        basis = f'「{prior.view}」と考えて' if prior.view else prior.wish.removesuffix('かった') + 'くて'
+        past = (f'以前、{prior.requester}から{prior.task}を頼まれたときは、'
+                f'{basis}{prior.timing}引き受けたと伺いました。')
+    date = now.when + '、' if now.when else ''
+    if past:
+        request = (now.when or '今回') + 'の依頼'
+    else:
+        request = f'{date}{now.requester}から頼まれた{now.task}'
+    if now.view:
+        scene = request + 'は' if past else f'{date}{now.requester}から{now.task}を頼まれたとき'
+        timing = '、' + now.timing if now.timing else ''
+        received = f'{scene}、「{now.view}」と考えて{timing}引き受けたのですね。'
+    else:
+        received = f'{request}を{now.timing}引き受けたのは、ご自身が{now.wish}からなのですね。'
+    # The reason for accepting is not necessarily the reason for the emotion.
+    if _degree(current, '不安') == 'とても' and now.wish:
+        follow = 'その思いと、今の強い不安を、Emlisはどちらも大切に受け止めています。'
+    if _degree(current, '悲しみ') == '少し':
+        follow = '少し悲しい今のお気持ちも、Emlisに伝わりました。'
+    return past + received + follow
+
+
 def receive_action_context(current, text, records):
     from emlis_ai_grounded_observation_plan import _top_level_text
 
@@ -1161,6 +1239,8 @@ def receive_action_context(current, text, records):
     visible = _top_level_text(text)
     if not visible or not visible.strip():
         return None
+    if '引き受け' in memo and (accepted := _receive_work_acceptance(current, records)):
+        return accepted if accepted != text else None
     if re.search(r'[度回通]', action) and (contacts := _receive_numbered_contacts(current, memo, action)):
         return contacts if contacts != text else None
     if '相談' in action and (reply := _receive_consultation(current, memo, action, records)):

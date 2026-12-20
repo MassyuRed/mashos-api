@@ -1973,7 +1973,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     experience_focus = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(focus) == 1 and not thread.control.interpretation_corrections)
     from .emlis_question import (authored_decision_reason, completed_reply, decision_step, decision_boundary,
-                                 next_day_outing_reason, routine_reason, routine_condition,
+                                 next_day_outing_reason, routine_reason, routine_condition, work_reply_reason,
                                  routine_action, routine_boundary,
                                  listening_detail, listening_perspective, split_listening_adverb,
                                  hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
@@ -2268,7 +2268,9 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             offset = (then.end() if then else now.end() if now else 0)
             routine = (completed and len(thread.answers) == 1 and isinstance(event[2], dict)
                        and event[2].get('routine') and routine_reason(event[2], text))
-            reason = received_reason is not None or bool(routine) or bool(explicit_experience_reason and not now and not hesitation and not reschedule and not help_request
+            work_reason = (completed and len(thread.answers) == 1 and '仕事' in thread.original.categories
+                           and work_reply_reason(event, text))
+            reason = received_reason is not None or bool(routine or work_reason) or bool(explicit_experience_reason and not now and not hesitation and not reschedule and not help_request
                           and (authored_decision_reason(text[offset:]) if completed
                                else _EXPERIENCE_REASON_ANSWER.fullmatch(text[offset:]))
                           and (not _UNCONFIRMED_CIRCUMSTANCE.search(text) or
