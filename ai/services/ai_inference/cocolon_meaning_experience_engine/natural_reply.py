@@ -8931,7 +8931,7 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
     return opening + f'{degree}{feeling}気持ちも、Emlisは受け止めています。'
 
 
-def _speaker_sequence(statements, *, reworded=False):
+def _speaker_sequence(statements, *, reworded=()):
     from collections import Counter
     from .emlis_question import _RECIPIENT
 
@@ -8945,18 +8945,32 @@ def _speaker_sequence(statements, *, reworded=False):
             returning.add(i)
         previous[who] = words
         seen.add((who, words))
+    if len(statements) == 2 and len(previous) == 1 and reworded == (1,) and len(seen) == 2:
+        who, first = statements[0]
+        return (f'{_RECIPIENT.get(who, who)}は「{first}」と言ったあと、'
+                f'「{statements[1][1]}」と言い換えたのですね。')
     if returning and len(statements) == 3 and len(previous) == 1:
         who, first = statements[0]
         middle = statements[1][1]
-        verb = '言い換えた' if reworded else '話した'
+        verb = '言い換えた' if 1 in reworded else '話した'
         return (f'{_RECIPIENT.get(who, who)}は「{first}」と言い、「{middle}」と{verb}あと、'
                 f'もう一度「{first}」と話していたのですね。')
-    if returning:
+    # An intervening speaker can use either of the same phrases. Keep
+    # the original order whenever a speaker also changes their words.
+    crossing = (len(seen) > len(previous) and len({words for _, words in seen}) < len(seen))
+    if returning or crossing:
         quotes = []
         for i, (who, words) in enumerate(statements):
-            speaker = _RECIPIENT.get(who, who) + 'は' if not i or who != statements[i - 1][0] else ''
+            speaker = ''
+            if not i or who != statements[i - 1][0]:
+                echoed = crossing and i and statements[i - 1][1] == words and i not in returning
+                particle = 'も' if echoed else 'は'
+                speaker = _RECIPIENT.get(who, who) + particle
             again = 'もう一度' if i in returning else ''
-            quotes.append(f'{speaker}{again}「{words}」')
+            verb = ''
+            if crossing and i < len(statements) - 1:
+                verb = 'と言い換え' if i in reworded else 'と言い'
+            quotes.append(f'{speaker}{again}「{words}」{verb}')
         return '、'.join(quotes) + 'と話していたのですね。'
     quotes = []
     counts = Counter(statements)
@@ -8976,7 +8990,8 @@ def _shared_consultation_text(turns, focus, listened):
         return None
     people = [_RECIPIENT.get(t.person, t.person) for t in turns]
     if turns[0].statements:
-        parts = [f'{turns[0].subject}について相談を受けたとき、' + _speaker_sequence(turns[0].statements)]
+        quotations = _speaker_sequence(turns[0].statements, reworded=turns[0].reworded)
+        parts = [f'{turns[0].subject}について相談を受けたとき、' + quotations]
     else:
         parts = [f'{people[0]}と{people[1]}から、それぞれ{turns[0].subject}について相談を受けたのですね。']
     for n, (turn, person) in enumerate(zip(turns, people)):
@@ -9187,27 +9202,48 @@ def _revised_choice_text(detail, original, answers):
     reason = detail.get('reason') or (authored_decision_reason(words) if words else None)
     if detail.get('preserved'):
         other = detail['preserved']
-        if cause := detail['preserved_reason']:
-            other = f'{other}のは、{cause}からなのですね。'
-        else:
-            other += 'のですね。'
+        cause = detail['preserved_reason']
         context = detail['consultation_context']
         opening = context + 'と伺いました。' if context else ''
-        text = opening + other + f'{detail["subject"]}については、判断を{detail["revisions"]}回見直した'
+        if other_count := detail.get('other_revisions'):
+            own = detail['subject']
+            alternate = detail['other_subject']
+            if detail['revisions'] == other_count:
+                times = f'{other_count}回' if other_count > 1 else ''
+                counts = f'{alternate}と{own}の判断をそれぞれ{times}'
+            else:
+                counts = f'{alternate}の判断は{other_count}回、{own}の判断は{detail["revisions"]}回'
+            text = opening + counts + '見直したのですね。'
+            because = f'{cause}ので、' if cause else ''
+            text += f'{because}{other}と伺いました。'
+            act = detail['named_response']
+            # An answer naming the other decision must not silently
+            # explain the one we asked about. Keep it as a quotation.
+            if words and alternate in words and own not in words:
+                reason = None
+        else:
+            other += f'のは、{cause}からなのですね。' if cause else 'のですね。'
+            text = opening + other + f'{detail["subject"]}については、判断を{detail["revisions"]}回見直した'
     elif detail.get('discussion'):
         text = f'{detail["subject"]}について、{detail["recipient"]}を交えて{detail["discussion"]}'
     else:
         count = f'{number}回' if number > 1 else ''
         revisions = f'{detail["revisions"]}回' if detail['revisions'] > 1 else ''
         text = f'{detail["subject"]}について{detail["recipient"]}に{count}相談し、判断を{revisions}見直した'
+    both = detail.get('other_revisions')
+    link = '' if both else 'と伺いました。'
     if reason and not _OTHER_ACTOR.search(reason):
-        text += f'と伺いました。{act}のは、{reason}からなのですね。'
+        text += f'{link}{act}のは、{reason}からなのですね。'
     elif re.fullmatch(r'(?:今は|まだ)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
-        text += f'と伺いました。{act}理由は、今は分からないのですね。'
+        text += f'{link}{act}理由は、今は分からないのですね。'
     elif words:
         if not re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', words):
             return None
-        text += f'と伺いました。「{words}」と聞かせてくださったのですね。'
+        if both:
+            text += f'{act}のですね。'
+        text += f'{link}「{words}」と聞かせてくださったのですね。'
+    elif both:
+        text += f'{act}のですね。'
     elif detail.get('preserved'):
         text = text.removesuffix('見直した') + f'見直し、{act}と伺いました。'
     else:

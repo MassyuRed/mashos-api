@@ -76,13 +76,18 @@ def run(original, plan, question=BODY, *, reading=None, extraction=None, premise
 
     async def generate(system, payload):
         calls.append((system, payload))
-        if system.startswith(PLAN_SYSTEM_MESSAGE):
+        if system.startswith((PLAN_SYSTEM_MESSAGE, deep_insight_question._SPEAKER_PLAN_MESSAGE)):
             response = plan
         elif system.startswith(_RECORD_ALTERNATIVE_PLAN_MESSAGE):
             assert alternative is not None
             response = alternative
         elif system in (WRITE_SYSTEM_MESSAGE, _RECORD_ALTERNATIVE_WRITE_MESSAGE):
             response = {"question": rewrite if "rewrite" in payload and rewrite is not None else question}
+        elif system == deep_insight_question._ALTERNATING_READ_MESSAGE:
+            other = payload["personal_decision"]["別の項目"]["原文の順序"][-1]
+            reason, _, action = other.rpartition("、")
+            response = reading if reading is not None else {
+                "別の判断": action, "別の動機": reason, "本人の判断": payload["citation"], "動機": "", "判定": "出題"}
         elif system == deep_insight_question._CORRECTION_READ_MESSAGE:
             response = reading if reading is not None else {
                 "本人の判断": payload["citation"], "動機": "", "判定": "出題"}

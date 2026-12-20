@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from collections import deque
+from itertools import groupby
 from typing import NamedTuple
 
 from emlis_ai_grounded_observation_plan import _top_level_text
@@ -283,24 +284,25 @@ _NAMED_CHANGE = re.compile(
     rf'再?訂正して?[、，,]?(?:(?P<reason>{_REASON})[、，,]?)?(?P<new>{_CHOICE})(?:と決めた|ことにした))')
 
 
-def _named_decisions(lines, action, follow):
-    """Multiple choices with successive corrections to exactly one named item."""
+def _named_decisions(lines, action, follow, anxiety):
+    """Validate a correction against its own item, then report in source order."""
     event = _TURN.fullmatch(action)
     if not event or not event['to'] or not event['topic']:
         return None
-    choices, changes = {}, []
-    target = None
+    choices, revisions, sequence = {}, {}, []
     for line in lines:
         if initial := _NAMED_DECISION.fullmatch(line):
             item = initial['item']
             if item in choices or 'を' in initial['choice']:
                 return None
-            choices[item] = (initial['choice'], initial['lead'] or initial['reason'])
+            choices[item] = (initial['choice'], initial['lead'] or initial['reason'] or '')
+            sequence.append((0, item, *choices[item]))
             continue
         change = _NAMED_CHANGE.fullmatch(line)
-        if not change or change['item'] not in choices or (target and change['item'] != target):
+        if not change or change['item'] not in choices:
             return None
         target = change['item']
+        changes = revisions.setdefault(target, [])
         last = changes[-1][0] if changes else choices[target][0]
         if (change['before'] and change['before'] != last) or (not changes and '再訂正' in line):
             return None
@@ -308,10 +310,33 @@ def _named_decisions(lines, action, follow):
         if 'を' in updated or updated == last:
             return None
         changes.append((updated, change['reason'] or ''))
-    if len(choices) < 2 or len(changes) < 2:
+        sequence.append((len(changes), target, *changes[-1]))
+    if len(choices) < 2 or not revisions or any(len(edits) < 2 for edits in revisions.values()):
         return None
     who = _RECIPIENT.get(event['to'], event['to'])
     parts = [f'{event["topic"]}について、{who}に相談したのですね。']
+    if len(revisions) > 1:
+        # Join consecutive decisions at the same stage without regrouping by item.
+        offset = 0
+        for stage, group in groupby(sequence, key=lambda entry: entry[0]):
+            statements = [f'{item}は{why}「{choice}」' for _, item, choice, why in group]
+            offset += len(statements)
+            choices_text = '、'.join(statements)
+            if not stage:
+                parts.append(choices_text + 'と決めたと伺いました。')
+            elif stage == 1:
+                parts.append('その後、' + choices_text + 'と訂正したのですね。')
+            elif offset == len(sequence) and anxiety is not None:
+                # The writer's feeling and their last choices are both explicit.
+                # The record need not say that one led to the other.
+                feeling = {'少し': '少し不安な気持ち', '': '不安', 'とても': '強い不安'}[anxiety]
+                parts.append(f'最後に、{choices_text}と改めたことも、今の{feeling}も、Emlisに伝わりました。'
+                             'その不安が少しでも和らぎますように。')
+                return ''.join(parts)
+            else:
+                parts.append('さらに、' + choices_text + 'と改めたと伺いました。')
+        return ''.join(parts) + follow
+    target, changes = next(iter(revisions.items()))
     decisions = []
     for item, (choice, reason) in choices.items():
         when = '初めに' if item == target else ''
@@ -325,10 +350,10 @@ def _named_decisions(lines, action, follow):
     return ''.join(parts) + follow
 
 
-def receive_revision(memo, action, follow):
+def receive_revision(memo, action, follow, *, anxiety=None):
     """Bind each change to its consultation without implying the decision was acted on."""
     lines = re.split(r'。\s*', memo)
-    if len(lines) >= 4 and (named := _named_decisions(lines, action, follow)):
+    if len(lines) >= 4 and (named := _named_decisions(lines, action, follow, anxiety)):
         return named
     if len(lines) >= 2 and lines[-2] == '再訂正':
         return _corrected_record(lines, action, follow)
@@ -448,9 +473,9 @@ _QUOTED_LINE = re.compile(
 
 _SAY = r'(?:言った|話した|伝えた|言い換えた|繰り返した|言いました|話しました|伝えました|言い換えました|繰り返しました)'
 _SEPARATE_LINE = re.compile(
-    rf'(?:(?P<label>{_SPEAKER})(?P<link>[はが])?[、，,：:]?\s*)?'
+    rf'(?:(?P<label>{_SPEAKER})(?P<link>[はがも])?[、，,：:]?\s*)?'
     r'(?P<quote>「[^「」『』]{1,80}」|『[^「」『』]{1,80}』)'
-    rf'(?:(?:(?:と|って)(?:(?P<actor>{_SPEAKER})[はが])?|。\s*そう)(?P<said>{_SAY})'
+    rf'(?:(?:(?:と|って)(?:(?P<actor>{_SPEAKER})(?P<actor_link>[はがも]))?|。\s*そう)(?P<said>{_SAY})'
     rf'(?:のは(?P<source>{_SPEAKER})(?:だった|でした))?|'
     rf'は(?P<owner>{_SPEAKER})の(?:発言|言葉)(?:だった|でした))?'
     r'(?:[。\n\r]\s*|\s*(?=[「『])|$)')
@@ -458,6 +483,83 @@ _POSITION = rf'(?:最初|最後|[1-9１-９{_NUMBER}](?:つ|番|回)目)'
 _CREDIT = re.compile(
     rf'(?P<places>{_POSITION}(?:と{_POSITION})*)(?:の(?:発言|言葉))?(?:は|に話したのは|に言ったのは)'
     rf'(?P<person>{_SPEAKER})(?:の(?:発言|言葉))?(?:だった|でした|で)')
+
+
+_CREDIT_EDIT = re.compile(
+    rf'(?:(?P<single>発言者は|そう(?:言った|話した)のは)|(?P<position>{_POSITION}|直前)(?:の(?:発言者?|言葉))?(?:は|に話したのは|に言ったのは)|'
+    r'「(?P<words>[^「」]+)」(?:と言ったのは|と話したのは|の発言者は|は))'
+    rf'(?:(?P<old>{_SPEAKER})(?:の(?:発言|言葉))?(?:ではなく|じゃなく)[、，,]?)?'
+    rf'(?P<new>{_SPEAKER})(?:の(?:発言|言葉))?(?:だった|でした)')
+_CREDIT_MOVE = re.compile(
+    rf'(?:(?P<single>発言者)|(?P<position>{_POSITION}|直前)の発言者|「(?P<words>[^「」]+)」の発言者)を'
+    rf'(?P<old>{_SPEAKER})から(?P<new>{_SPEAKER})に(?P<again>再)?訂正(?:した|しました)')
+_CREDIT_MARKER = re.compile(r'(再)?訂正(?:して|します)?[。:：、，,]\s*')
+
+
+def _trailing_edits(memo):
+    """Only explicit speaker replacements outside the quoted speech update an attribution."""
+    if not re.search('訂正|ではなく|じゃなく', memo):
+        return memo, []
+    visible = _top_level_text(memo)
+    if visible is None:
+        return memo, []
+    boundaries = [i for i, char in enumerate(visible) if char == '。']
+    end, edits = len(memo), []
+    while boundaries:
+        start = boundaries.pop()
+        # 「訂正。…」 can span two sentences. A bare contrast must name both
+        # parties and explicitly identify an utterance, not merely a position.
+        if boundaries and _CREDIT_MARKER.fullmatch(memo[boundaries[-1] + 1:start + 1].lstrip()):
+            start = boundaries.pop()
+        clause = memo[start + 1:end].strip()
+        marker = _CREDIT_MARKER.match(clause)
+        if marker:
+            clause = clause[marker.end():]
+        if edit := _CREDIT_MOVE.fullmatch(clause):
+            again = edit['again']
+        elif edit := _CREDIT_EDIT.fullmatch(clause):
+            if not marker and (not edit['old'] or not re.search('発言|言葉|言った|話した', visible[start + 1:end])):
+                break
+            again = None
+        else:
+            break
+        edits.append((bool(again or (marker and marker[1])), edit))
+        end = start
+    edits.reverse()
+    return memo[:end], edits
+
+
+def _position(label, count):
+    return 0 if label == '最初' else count - 1 if label in ('最後', '直前') else _number(label[0]) - 1
+
+
+def _edit_credits(raw, edits, people):
+    # Never replace all identical quotations or use the other participant by elimination.
+    changed = set()
+    for again, edit in edits:
+        if not (edit['new'] in people or re.fullmatch(_LISTENER_SELF, edit['new'])):
+            return False
+        if edit['single']:
+            if len(raw) != 1:
+                return False
+            index = 0
+        elif edit['position']:
+            index = _position(edit['position'], len(raw))
+        else:
+            matches = [i for i, (_, words, _) in enumerate(raw) if words == edit['words']]
+            if len(matches) != 1:
+                return False
+            index = matches[0]
+        if index >= len(raw) or (again and index not in changed):
+            return False
+        previous, words, verb = raw[index]
+        if not previous or re.fullmatch(_UNNAMED, previous) or (edit['old'] and edit['old'] != previous):
+            return False
+        if previous == edit['new'] or (re.fullmatch(_LISTENER_SELF, previous) and re.fullmatch(_LISTENER_SELF, edit['new'])):
+            return False
+        raw[index] = edit['new'], words, verb
+        changed.add(index)
+    return True
 
 
 def _credits(tail, count):
@@ -470,7 +572,7 @@ def _credits(tail, count):
         if not credit:
             return None
         for label in credit['places'].split('と'):
-            index = 0 if label == '最初' else count - 1 if label == '最後' else _number(label[0]) - 1
+            index = _position(label, count)
             if index >= count or index in assigned:
                 return None
             assigned[index] = credit['person']
@@ -479,6 +581,7 @@ def _credits(tail, count):
 
 def _dialogue_lines(memo, people):
     """Keep each occurrence in source order, even where two words are identical."""
+    memo, edits = _trailing_edits(memo)
     end = max(memo.rfind('」'), memo.rfind('』')) + 1
     tail = memo[end:].lstrip('。 \n\r')
     if end and re.match(_POSITION, tail):
@@ -492,7 +595,8 @@ def _dialogue_lines(memo, people):
         body, pattern = memo[1:-1].strip(), _QUOTED_LINE
     else:
         return None
-    offset, raw, attributed = 0, [], bool(tail)
+    offset, raw, attributed = 0, [], bool(tail or edits)
+    also = set()
     while offset < len(body):
         line = pattern.match(body, offset)
         if not line:
@@ -500,6 +604,8 @@ def _dialogue_lines(memo, people):
         speaker = line['label']
         verb = line['said'] if separate else ''
         if separate:
+            if 'も' in (line['link'], line['actor_link']):
+                also.add(len(raw))
             labels = [line[k] for k in ('label', 'actor', 'source', 'owner') if line[k]]
             if len(labels) > 1 or (verb and not labels) or (line['link'] and not verb):
                 return None
@@ -520,12 +626,14 @@ def _dialogue_lines(memo, people):
     assigned = _credits(tail, len(raw)) if tail else {}
     if assigned is None:
         return None
+    for index, speaker in assigned.items():
+        if raw[index][0]:
+            return None
+        raw[index] = speaker, *raw[index][1:]
+    if edits and not _edit_credits(raw, edits, people):
+        return None
     lines, previous, restatements = [], {}, set()
     for i, (speaker, words, verb) in enumerate(raw):
-        if i in assigned:
-            if speaker:
-                return None
-            speaker = assigned[i]
         if speaker in people:
             name = _RECIPIENT.get(speaker, speaker)
         elif speaker and re.fullmatch(_LISTENER_SELF, speaker):
@@ -537,6 +645,8 @@ def _dialogue_lines(memo, people):
                 return None
             # An unlabelled 私 inside a quote is not the author of the record.
             name = ''
+        if i in also and not (name and any(n and n != name and w == words for n, w in lines)):
+            return None
         if verb.startswith('言い換'):
             if not name or name not in previous or previous[name] == words:
                 return None
@@ -552,14 +662,14 @@ def _dialogue_lines(memo, people):
             return None
     elif not named and len(people) < 2:
         return None
-    return lines, restatements
+    return lines, restatements, bool(edits)
 
 
 def _dialogue(memo, people):
     parsed = _dialogue_lines(memo, people)
     if not parsed:
         return None
-    lines, restated = parsed
+    lines, restated, corrected = parsed
     if len(lines) == 1:
         name, words = lines[0]
         return f'{name}は「{words}」と話したと伺いました。' if name else None
@@ -575,6 +685,20 @@ def _dialogue(memo, people):
         name, words = lines[0]
         count = _NUMBER[len(lines) - 1] if len(lines) <= len(_NUMBER) else str(len(lines))
         return f'{name}は「{words}」と{count}度話したと伺いました。'
+    if (corrected and not restated and len(set(lines)) == len(lines)
+            and lines[0][0] == lines[1][0] and all(name for name, _ in lines)):
+        # Consecutive remarks by the same speaker can share one attribution.
+        parts = []
+        offset = 0
+        for name, group in groupby(lines, key=lambda line: line[0]):
+            phrases = [f'「{words}」' for _, words in group]
+            offset += len(phrases)
+            if len(phrases) > 1:
+                parts.append(name + 'は' + '、'.join(phrases[:-1]) + 'と話し、' + phrases[-1] + 'とも話したと伺いました。')
+            else:
+                when = '最後に' if offset == len(lines) else '続いて'
+                parts.append(f'{when}{phrases[0]}と話したのは{name}だったのですね。')
+        return ''.join(parts)
     parts = []
     pending, seen = [], set()
     occurrences = set()
@@ -582,16 +706,25 @@ def _dialogue(memo, people):
         if name and name not in seen:
             seen.add(name)
             occurrences.add((name, words))
-            pending.append(f'{name}は「{words}」')
+            particle = 'も' if restated and any(n and w == words for n, w in lines[:i]) else 'は'
+            pending.append(f'{name}{particle}「{words}」')
             continue
         repeated = name and (name, words) in occurrences
+        if i in restated and len(pending) == 1 and lines[i - 1][0] == name:
+            parts.append(f'{pending.pop()}と話し、「{words}」と言い換えたのですね。')
+            occurrences.add((name, words))
+            continue
         if pending:
-            parts.append('、'.join(pending) + ('と話し、' if repeated else 'と話したのですね。'))
+            ending = 'と話したと伺いました。' if corrected else 'と話したのですね。'
+            parts.append('、'.join(pending) + ('と話し、' if repeated else ending))
             pending.clear()
         if i in restated:
             parts.append(f'{name}は「{words}」と言い換えたのですね。')
         elif repeated:
             parts.append(f'{name}はもう一度「{words}」と話したと伺いました。')
+        elif corrected and name:
+            when = '最後に' if i + 1 == len(lines) else ''
+            parts.append(f'{when}「{words}」と話したのは{name}だったのですね。')
         elif not name and i and i + 1 < len(lines) and lines[i + 1][0]:
             parts.append(f'「{words}」という言葉もあり、')
         else:

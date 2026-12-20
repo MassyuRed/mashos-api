@@ -887,7 +887,7 @@ def test_attributed_speech_or_revised_subject_binds_the_right_choice(memo, actio
     (REWORDING_AND_REVISION[0][0], '私は会報の編集の判断を再訂正して、引き受けることにした。時間が取れたからです。'),
     (REWORDING_AND_REVISION[0][0], '私は判断を再訂正して、引き受けることにした。'),
     (REWORDING_AND_REVISION[0][0], '私は司会の判断を再訂正して、引き受けることにした。'),
-    (REWORDING_AND_REVISION[0][0], '私は会計の判断を訂正して、引き受けることにした。'),
+    (REWORDING_AND_REVISION[0][0], '私は会計の判断を再訂正して、引き受けることにした。'),
     (REWORDING_AND_REVISION[0][0], '私は会報の編集の判断を再訂正して、参加することにした。'),
     (REWORDING_AND_REVISION[0][0], '私は会報の編集の判断を再訂正して、断ることにした。'),
     (REWORDING_AND_REVISION[0][0], '先輩は会報の編集の判断を再訂正して、引き受けることにした。'),
@@ -1036,3 +1036,354 @@ def test_dated_quotation_preserves_time_once(index, date):
     for text in (_consultation_text(turns), _consultation_text(turns, 0, event + 'のは、理由があったからなのですね。')):
         assert text.startswith(f'{date}、{subject}について相談を受けたとき、{person}は「')
         assert text.count(date) == 1 and text.count(subject) == 1
+
+
+INTERLEAVED = [
+    ('私は受付を引き受けることにした。私は照明を断ることにした。受付の判断を訂正して、断ることにした。照明の判断を訂正して、引き受けることにした。',
+     '受付の判断を再訂正して、午前中は動けたので、引き受けることにした。照明の判断を再訂正して、断ることにした。', '照明', '断ることにした', 6),
+    ('先輩と後輩から鉢植えの配送について相談された。後輩は「重い」と言った。先輩も「重い」と言った。後輩は「持ち運びが大変」と言い換えた。後輩はもう一度「重い」と言った。',
+     '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは黙って話を聞いた。', '鉢植えの配送', '後輩', 7),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。「鍵が固い」と言ったのは姉だった。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。', '玄関の修理', 'お姉さん', 6),
+    ('友人から楽器の練習について相談された。「指が痛い」と言ったのは同僚だった。訂正。「指が痛い」と言ったのは同僚ではなく友人だった。',
+     '私は提案を控えた。', '楽器の練習', 'ご友人', 5),
+    ('私は受付を引き受けることにした。私は照明を断ることにした。受付の判断を訂正して、断ることにした。照明の判断を訂正して、引き受けることにした。',
+     '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。', '照明', '断ることにした', 6),
+    ('私は受付を引き受けることにした。私は照明を断ることにした。受付の判断を訂正して、断ることにした。照明の判断を訂正して、引き受けることにした。',
+     '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、準備が間に合わなかったので、断ることにした。', '受付', '引き受けることにした', 5),
+    ('私は受付を引き受けることにした。私は照明を断ることにした。受付の判断を訂正して、断ることにした。照明の判断を訂正して、引き受けることにした。',
+     '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。体調が悪かったからです。', '受付', '引き受けることにした', 5),
+    ('私は受付を引き受けることにした。私は照明を断ることにした。受付の判断を訂正して、断ることにした。照明の判断を訂正して、引き受けることにした。',
+     '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。受付の判断をもう一度訂正して、断ることにした。', '受付', '断ることにした', 7),
+    ('私は配信の担当を引き受けることにした。私は会場の設営を断ることにした。配信の担当の判断を訂正して、断ることにした。会場の設営の判断を訂正して、引き受けることにした。',
+     '配信の担当の判断を再訂正して、引き受けることにした。会場の設営の判断を再訂正して、断ることにした。', '会場の設営', '断ることにした', 6),
+    ('僕は研究会に参加すると決めた。僕は交流会に欠席することにした。研究会の判断を訂正し、参加しないことにした。交流会の判断を訂正して、出席することにした。',
+     '研究会の判断を再訂正し、参加することにした。交流会の判断を再訂正して、欠席することにした。', '交流会', '欠席することにした', 6),
+    ('私は添削を引き受けることにした。私は読書会に参加すると決めた。読書会の判断を訂正して、欠席することにした。添削の判断を訂正して、断ることにした。',
+     '読書会の判断を再訂正して、出席することにした。添削の判断を再訂正して、引き受けることにした。', '添削', '引き受けることにした', 6),
+    ('私は上司に展示会について相談した。私は受付を引き受けることにした。私は照明を断ることにした。受付の判断を訂正して、断ることにした。照明の判断を訂正して、引き受けることにした。',
+     '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。', '展示会', '照明', 7),
+    ('先輩と後輩から鉢植えの配送について相談された。後輩は「重い」と言った。「重い」と先輩も話した。後輩は「持ち運びが大変」と言い換えた。後輩はもう一度「重い」と言った。',
+     '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは黙って話を聞いた。', '鉢植えの配送', '後輩', 7),
+    ('先輩と後輩から鉢植えの配送について相談された。後輩は「重い」と言った。後輩は「持ち運びが大変」と言い換えた。先輩も「持ち運びが大変」と言った。後輩はもう一度「重い」と言った。',
+     '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは黙って話を聞いた。', '鉢植えの配送', '後輩', 7),
+    ('弟と妹から模様替えについて相談された。「狭い」と妹が話した。「狭い」と弟も言った。妹は「通りにくい」と言い直した。妹は「狭い」と言った。',
+     '弟には助言を控えた。妹には提案を控えた。', '模様替え', '妹さん', 7),
+    ('父と母から駐車場について相談された。父は「遠い」と言った。父は「歩くと時間がかかる」と言い換えた。母も「遠い」と言った。父は「遠い」と言った。',
+     '父のときは黙って話を聞いた。母のときは本人に決めてほしかったので、提案を控えた。', '駐車場', 'お父さん', 6),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正：「鍵が固い」と話したのは姉でした。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。', '玄関の修理', 'お姉さん', 5),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。最初の発言は兄ではなく姉だった。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。', '玄関の修理', 'お姉さん', 6),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。「鍵が固い」と言ったのは兄ではなく姉だった。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。', '玄関の修理', 'お姉さん', 5),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。一つ目の発言は姉だった。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。', '玄関の修理', 'お姉さん', 6),
+    ('友人から楽器の練習について相談された。「指が痛い」と言ったのは同僚だった。訂正。最初の発言は友人だった。',
+     '私は提案を控えた。', '楽器の練習', 'ご友人', 5),
+    ('叔母から裁縫について相談された。「糸が短い」と叔父が話した。訂正して、「糸が短い」と話したのは叔母だった。',
+     '私は助言を控えた。', '裁縫', '叔母', 4),
+    ('姉と兄から収納の方法について相談された。「箱が重い」と言ったのは姉だった。「棚が足りない」と言ったのは姉だった。訂正。二つ目の発言は姉ではなく兄だった。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。', '収納の方法', 'お姉さん', 6),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「鍵が固い」と兄が話した。訂正。最初の発言は兄ではなく姉だった。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。', '玄関の修理', 'お姉さん', 6),
+    ('先輩と後輩から面接の準備について相談された。「先輩：緊張する。後輩：緊張する。先輩：落ち着かない。後輩：緊張する。」',
+     '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは黙って話を聞いた。', '面接の準備', '後輩', 8),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。訂正。「鍵が固い」と言ったのは姉だった。', '玄関の修理', 'お姉さん', 4),
+    ('友人から楽器の練習について相談された。「指が痛い」と言ったのは同僚だった。',
+     '私は提案を控えた。訂正。発言者は同僚ではなく友人でした。', '楽器の練習', 'ご友人', 3),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。「鍵が固い」の発言者は兄ではなく姉だった。', '玄関の修理', 'お姉さん', 4),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。最初の発言は兄ではなく妹だった。',
+     '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。再訂正。最初の発言は妹ではなく姉だった。', '玄関の修理', 'お姉さん', 6),
+]
+
+
+@pytest.mark.parametrize('memo,action,subject,target,position', INTERLEAVED)
+def test_interleaved_choice_binds_correct_evidence(memo, action, subject, target, position):
+    for tier in ('Q3_PLUS', 'Q3_PREMIUM'):
+        thread, plan, question = choose(memo, action, tier=tier, categories=('人間関係',))
+        bind(thread, plan, question)
+        assert subject in question.prompt_private and target in question.prompt_private
+        assert question.prompt_private.count('？') == 1 and '：' not in question.prompt_private
+        selected, = [n for n in plan.nuclei if n.nucleus_id in question.decision.affected_meaning_refs]
+        assert selected.source_span_ids == (f's{position}',)
+        resolver = thread.resolver()
+        assert question.decision.supporting_evidence_refs == tuple(
+            resolver.qualified_ref(sid).evidence.evidence_id for sid in resolver.span_ids
+            if resolver.resolve(sid).source_field in ('memo', 'memo_action'))
+        with pytest.raises(ValueError, match='emlis_question_noncanonical'):
+            bind(thread, plan, replace(question, prompt_private=question.prompt_private.replace(subject, '別の件')))
+
+
+@pytest.mark.parametrize('memo,action', [
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、予定が空いたので引き受けることにした。照明の判断を再訂正して、時間が足りなかったので断ることにした。'),
+    (INTERLEAVED[0][0], '判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。音響の判断を再訂正して、断ることにした。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。先輩は照明の判断を再訂正して、断ることにした。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、欠席することにした。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、引き受けることにした。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、引き受けるか迷った。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにしたらしい。'),
+    ('私は受付を引き受けることにした。私は照明を断ることにした。受付の判断を訂正して、断ることにした。照明の判断を再訂正して、引き受けることにした。', '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。もう一度判断を訂正した。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。受付の判断を訂正して、日時を変えた。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、機材が使えたので引き受けることにした。照明の判断を再訂正して、断ることにした。席が足りなかったからです。'),
+    ('先輩と後輩から鉢植えの配送について相談された。後輩は「重い」と言った。妹も「重い」と言った。後輩は「持ち運びが大変」と言い換えた。後輩はもう一度「重い」と言った。', '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは黙って話を聞いた。'),
+    ('先輩と後輩から鉢植えの配送について相談された。後輩は「重い」と言った。「重い」と言った。後輩は「持ち運びが大変」と言い換えた。後輩はもう一度「重い」と言った。', '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは黙って話を聞いた。'),
+    ('先輩と後輩から鉢植えの配送について相談された。後輩は「重い」と言った。先輩も「違うよ」と言った。後輩は「持ち運びが大変」と言い換えた。後輩はもう一度「重い」と言った。', '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは黙って話を聞いた。'),
+    ('先輩と後輩から鉢植えの配送について相談された。後輩も「重い」と言った。先輩も「重い」と言った。後輩は「持ち運びが大変」と言い換えた。後輩はもう一度「重い」と言った。', '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは黙って話を聞いた。'),
+    ('先輩と後輩から鉢植えの配送について相談された。後輩は「重い」と言った。先輩も「重い」と言った。後輩は「ただ話を聞いてほしい」と言い換えた。後輩はもう一度「重い」と言った。', '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは黙って話を聞いた。'),
+    (INTERLEAVED[1][0], '先輩のときは本人に決めてほしかったので、提案を控えた。後輩のときは意見を押しつけたくなかったので、黙って話を聞いた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。「取っ手が固い」と言ったのは姉だった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。「鍵が固い」と言ったのは妹だった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。「鍵が固い」と言ったのは姉かもしれない。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。「鍵が固い」と言ったのは姉ではなかった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。「鍵が固い」と言ったのは私だった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。「鍵が固い」と言ったのは母ではなく姉だった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。三つ目の発言は姉だった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。最初の発言は妹ではなく姉だった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。発言者は姉だった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「鍵が固い」と言ったのは兄だった。「鍵が固い」と兄が話した。訂正。「鍵が固い」と言ったのは姉だった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('姉と兄から玄関の修理について相談された。「聞いてほしい」と言ったのは兄だった。「出入りが大変」と兄が話した。訂正。「聞いてほしい」と言ったのは姉だった。', '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    (INTERLEAVED[2][0], '姉のときは本人に決めてほしかったので、助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。'),
+    ('友人から楽器の練習について相談された。「指が痛い」と言ったのは同僚だった。訂正。「指が痛い」と話したのは姉だった。', '私は提案を控えた。'),
+    ('友人から楽器の練習について相談された。「指が痛い」と言ったのは同僚だった。訂正。「指が痛い」と話したのは友人だったと思う。', '私は提案を控えた。'),
+    ('友人から楽器の練習について相談された。「指が痛い」と言ったのは同僚だった。訂正。「指が痛い」と話したのは友人だった。', '同僚は提案を控えた。'),
+    ('友人から楽器の練習について相談された。「指が痛い」と言ったのは同僚だった。訂正。「指が痛い」と話したのは友人だった。', '私は本人の考えを大切にしたかったので、提案を控えた。'),
+    (INTERLEAVED[25][0], '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。訂正。発言者は姉だった。'),
+    (INTERLEAVED[25][0], '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。訂正。最初の発言は姉だった気がする。'),
+    (INTERLEAVED[25][0], '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。訂正。最初の発言は母ではなく姉だった。'),
+    (INTERLEAVED[25][0], '姉のときは助言を控えた。兄のときは本人に決めてほしかったので、提案を控えた。訂正。最初の発言は姉だった。再訂正。最初の発言は兄ではなく姉だった。'),
+    (INTERLEAVED[26][0], '私は提案を控えた。訂正。発言者は友人かもしれない。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。受付の準備が間に合ったからです。'),
+    (INTERLEAVED[0][0], '受付の判断を再訂正して、引き受けることにした。照明の判断を再訂正して、断ることにした。姉が助けてくれたからです。'),
+])
+def test_interleaved_ambiguous_or_explained(memo, action):
+    assert not completed_reply(memo, action)
+    for tier in ('Q3_PLUS', 'Q3_PREMIUM'):
+        assert not choose(memo, action, tier=tier, categories=('人間関係',))[2]
+
+
+PLANT_DELIVERY = (
+    ('後輩から鉢植えの配送について相談を受けたとき、ご自身が黙って話を聞いたのはどうしてですか？',
+     '後輩は話を聞いてほしいのかなと思ったからです。'),
+    ('鉢植えの配送について相談を受けたとき、「話を聞いてほしいのかな」と思ったのは、後輩のどんな言葉や様子からですか？',
+     '解決策を一度も尋ねてこなかったからです。'),
+    ('鉢植えの配送について相談を受けたとき、後輩が何を求めているかを考えたのは、どうしてですか？',
+     '本人が自分で決める余地を残したかったからです。'),
+)
+ENTRANCE_REPAIR = (
+    ('お姉さんから玄関の修理について相談を受けたとき、ご自身が助言を控えたのはどうしてですか？',
+     '姉は話を聞いてほしいと思ったからです。'),
+    ('玄関の修理について相談を受けたとき、「話を聞いてほしい」とお姉さんが話したのですか、それともご自身がそう受け取ったのですか？',
+     '私がそう受け取りました。'),
+    ('玄関の修理について相談を受けたとき、お姉さんのどんな言葉や様子から、「話を聞いてほしい」と受け取ったのですか？',
+     '姉が解決策を一度も尋ねてこなかったからです。'),
+)
+
+
+@pytest.mark.parametrize('tier,count,finish', [
+    ('free', 0, 'complete'), ('plus', 1, 'skip'), ('plus', 1, 'answer'),
+    ('premium', 1, 'stop'), ('premium', 2, 'skip'), ('premium', 2, 'stop'),
+    ('premium', 3, 'skip'), ('premium', 3, 'answer'),
+])
+@pytest.mark.parametrize('index,rounds', [(1, PLANT_DELIVERY), (2, ENTRANCE_REPAIR), (25, ENTRANCE_REPAIR)])
+def test_interleaved_speakers_survive_readback(natural_questions, qdb, monkeypatch, tier,
+                                              count, finish, index, rounds):
+    scene = INTERLEAVED[index]
+    text = play(natural_questions, qdb, monkeypatch, tier, scene, rounds[:count], finish)
+    answered = count - int(finish == 'skip')
+    assert ('話を聞いてほしい' in text) == (answered >= 1)
+    if index == 1:
+        assert '後輩は「重い」と言い、先輩も「重い」と言い、後輩は「持ち運びが大変」と言い換え、もう一度「重い」' in text
+        assert ('後輩が解決策を一度も尋ねてこなかった' in text) == (answered >= 2)
+        assert ('本人が自分で決める余地を残したかった' in text) == (answered == 3)
+    else:
+        assert 'お姉さんは「鍵が固い」、お兄さんは「出入りが大変」' in text
+        assert 'お兄さんのときは、本人に決めてほしかったので、提案を控えた' in text
+        assert ('受け取った' in text) == (answered >= 2)
+        assert ('お姉さんが解決策を一度も尋ねてこなかった' in text) == (answered == 3)
+
+
+@pytest.mark.parametrize('tier,count,finish', [
+    ('free', 0, 'complete'), ('plus', 1, 'skip'), ('plus', 1, 'answer'), ('premium', 1, 'answer'),
+])
+@pytest.mark.parametrize('index,prompt,reason,expected', [
+    (0, '照明について、最終的に断ることにしたのはどうしてですか？',
+     '夜の調整に立ち会えなかった', '午前中は動けたので、受付を引き受けることにした'),
+    (3, 'ご友人から楽器の練習について相談を受けたとき、ご自身が提案を控えたのはどうしてですか？',
+     '意見を押しつけたくなかった', 'ご友人は「指が痛い」'),
+    (5, '受付について、最終的に引き受けることにしたのはどうしてですか？',
+     '午前中なら動けた', '準備が間に合わなかったので、照明を断ることにした'),
+    (6, '受付について、最終的に引き受けることにしたのはどうしてですか？',
+     '午前中なら動けた', '体調が悪かったので、照明を断ることにした'),
+])
+def test_interleaved_choice_and_speaker_replay(natural_questions, qdb, monkeypatch, tier, count,
+                                              finish, index, prompt, reason, expected):
+    scene = INTERLEAVED[index]
+    rounds = [(prompt, reason + 'からです。')]
+    text = play(natural_questions, qdb, monkeypatch, tier, scene, rounds[:count], finish)
+    assert expected in text
+    assert (reason in text) == (finish == 'answer')
+    if finish == 'answer':
+        verb = '提案を控えた' if index == 3 else scene[3]
+        assert f'{verb}のは、{reason}から' in text
+
+
+@pytest.mark.parametrize('index,sequence', [
+    (13, '後輩は「重い」と言い、「持ち運びが大変」と言い換え、先輩も「持ち運びが大変」と言い、後輩はもう一度「重い」'),
+    (24, '先輩は「緊張する」と言い、後輩も「緊張する」と言い、先輩は「落ち着かない」と言い、後輩は「緊張する」'),
+])
+def test_interleaved_speaker_order(natural_questions, qdb, monkeypatch, index, sequence):
+    text = play(natural_questions, qdb, monkeypatch, 'free', INTERLEAVED[index], (), 'complete')
+    assert sequence in text
+
+
+def test_interleaved_reasons_do_not_follow_a_retracted_choice():
+    from cocolon_meaning_experience_engine.natural_reply import _revised_choice_text
+
+    memo, action = INTERLEAVED[4][:2]
+    memo = memo.replace('私は受付', '私は予定が空いたので、受付').replace(
+        '照明の判断を訂正して、', '照明の判断を訂正して、人手が足りなかったので、')
+    _, prompt, detail = completed_reply(memo, action)
+    assert prompt == '照明について、最終的に断ることにしたのはどうしてですか？'
+    answer = '受付は午前中なら動けたからです。'
+    text = _revised_choice_text(detail, {'memo': memo, 'memo_action': action}, (answer,))
+    assert '予定が空いた' not in text and '人手が足りなかった' not in text
+    assert '照明を断ることにしたのですね。「受付は午前中なら動けたからです」' in text
+
+
+def test_interleaved_unequal_revision_counts():
+    from cocolon_meaning_experience_engine.natural_reply import _revised_choice_text
+
+    memo, action = INTERLEAVED[7][:2]
+    _, prompt, detail = completed_reply(memo, action)
+    assert prompt.startswith('受付について、')
+    text = _revised_choice_text(detail, {'memo': memo, 'memo_action': action}, ('まだ分かりません。',))
+    assert text.startswith('照明の判断は2回、受付の判断は3回見直したのですね。')
+    assert '受付を断ることにした理由は、今は分からないのですね。' in text
+
+
+STATION = ('父と母から駅の工事について相談された。「また工事が始まる」と言ったのは父だった。父は「通れない」と言った。',
+           '母には助言を控えた。父には自分で決めてほしかったので、提案を控えた。')
+CREDIT = '訂正。「また工事が始まる」と言ったのは父ではなく母だった。'
+MEETING = ('弟と妹から集合場所について相談された。弟は「また公園がいい」と言った。妹も「また公園がいい」と言った。'
+           '弟は「池のそばがいい」と言い換えた。弟は再び「また公園がいい」と言った。',
+           '妹には本人に決めてほしかったので、提案を控えた。弟には黙って話を聞いた。')
+SLIPS = ('同僚から伝票の整理について相談された。同僚は「また遅れそう」と言った。同僚は「間に合わないかも」と言い直した。',
+         '私は最後まで話を聞いた。')
+CEREMONY = ('私は式典の司会を引き受けることにした。私は会場の案内を断ることにした。',
+            '式典の司会の判断を訂正して、断ることにした。会場の案内の判断を訂正して、引き受けることにした。')
+
+
+@pytest.mark.parametrize('memo,action,speaker,quoted,position', [
+    (*MEETING, '弟さん', 'また公園がいい', 7),
+    (STATION[0] + CREDIT, STATION[1], 'お母さん', 'また工事が始まる', 6),
+    (STATION[0], STATION[1] + CREDIT, 'お母さん', 'また工事が始まる', 4),
+    ('友人から卒業旅行について相談された。「もう一度行きたい」と言ったのは姉だった。訂正。「もう一度行きたい」と言ったのは友人だった。',
+     '私は助言を控えた。', 'ご友人', 'もう一度行きたい', 5),
+    ('先輩から浴衣の着付けについて相談された。「最後に帯を結ぶ」と先輩が言った。', '私は黙って話を聞いた。', '先輩', '最後に帯を結ぶ', 3),
+    ('姉から披露宴について相談された。「再び会いたい」と姉が言った。「来年も会いたい」と姉が言い換えた。',
+     '私は黙って話を聞いた。', 'お姉さん', '再び会いたい', 4),
+    (*SLIPS, '同僚', 'また遅れそう', 4),
+    (SLIPS[0].replace('言い直した', '言い換えました'), SLIPS[1], '同僚', 'また遅れそう', 4),
+])
+def test_sequence_words_in_quotes_survive_speaker_updates(memo, action, speaker, quoted, position):
+    from cocolon_meaning_experience_engine.natural_reply import _consultation_text
+
+    _, prompt, detail = completed_reply(memo, action)
+    assert prompt.startswith(speaker + 'から')
+    text = _consultation_text(detail['exchange']['turns'])
+    assert f'{speaker}は「{quoted}」' in text
+    assert text.count(f'「{quoted}」') == (3 if quoted == 'また公園がいい' else 1)
+    for tier in ('Q3_PLUS', 'Q3_PREMIUM'):
+        thread, plan, question = choose(memo, action, tier=tier, categories=('人間関係',))
+        bind(thread, plan, question)
+        assert question.prompt_private == prompt
+        selected, = [n for n in plan.nuclei if n.nucleus_id in question.decision.affected_meaning_refs]
+        assert selected.source_span_ids == (f's{position}',)
+
+
+@pytest.mark.parametrize('memo,action', [
+    (STATION[0] + CREDIT.replace('また工事', '工事'), STATION[1]),
+    (MEETING[0].replace('妹も「また公園がいい」', '妹も「公園がいい」'), MEETING[1]),
+    (SLIPS[0].replace('同僚は「間に', '「間に'), SLIPS[1]),
+    (SLIPS[0].replace('同僚は「間に', '上司は「間に'), SLIPS[1]),
+    (SLIPS[0].replace('間に合わないかも', 'もう一度話を聞いてほしい'), SLIPS[1]),
+    (SLIPS[0], '私は相手の考えを大切にしたかったので、最後まで話を聞いた。'),
+    (CEREMONY[0], CEREMONY[1].replace('断る', '時間が足りなかったので、断る') + '手が空いたからです。'),
+    (CEREMONY[0], CEREMONY[1] + '式典の司会は難しかったからです。'),
+])
+def test_no_new_questions_from_partial_quote_matches_or_explained_choices(memo, action):
+    assert not completed_reply(memo, action)
+    for tier in ('Q3_PLUS', 'Q3_PREMIUM'):
+        assert not choose(memo, action, tier=tier, categories=('人間関係',))[2]
+
+
+@pytest.mark.parametrize('tier,count,finish', [
+    ('free', 0, 'complete'), ('plus', 1, 'answer'), ('premium', 1, 'stop'),
+    ('premium', 2, 'skip'), ('premium', 2, 'stop'), ('premium', 3, 'skip'), ('premium', 3, 'answer'),
+])
+def test_last_correction_bound_before_first_question(natural_questions, qdb, monkeypatch, tier, count, finish):
+    scene = (STATION[0], STATION[1] + CREDIT, '駅の工事', 'お母さん')
+    rounds = [('お母さんから駅の工事について相談を受けたとき、ご自身が助言を控えたのはどうしてですか？',
+               '母は話を聞いてほしいと思ったからです。'),
+              ('駅の工事について相談を受けたとき、「話を聞いてほしい」とお母さんが話したのですか、それともご自身がそう受け取ったのですか？',
+               '私がそう受け取りました。'),
+              ('駅の工事について相談を受けたとき、お母さんのどんな言葉や様子から、「話を聞いてほしい」と受け取ったのですか？',
+               '母が解決策を一度も尋ねてこなかったからです。')]
+    text = play(natural_questions, qdb, monkeypatch, tier, scene, rounds[:count], finish)
+    assert 'お母さんは「また工事が始まる」、お父さんは「通れない」' in text
+    assert ('お母さんが解決策を一度も尋ねてこなかった' in text) == (count == 3 and finish == 'answer')
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_two_decisions_once_each_with_one_open_reason(natural_questions, qdb, monkeypatch, tier):
+    scene = (CEREMONY[0], CEREMONY[1] + '手が空いたからです。', '式典の司会', '会場の案内')
+    rounds = [('式典の司会について、最終的に断ることにしたのはどうしてですか？', '練習の時間がなかったからです。')]
+    text = play(natural_questions, qdb, monkeypatch, tier, scene, [] if tier == 'free' else rounds,
+                'complete' if tier == 'free' else 'answer')
+    assert '手が空いたので、会場の案内を引き受けることにした' in text
+    assert ('式典の司会を断ることにしたのは、練習の時間がなかったから' in text) == (tier != 'free')
+
+
+@pytest.mark.parametrize('memo,action,expected', [
+    (REWORDING_AND_REVISION[0][0], '私は会計の判断を訂正して、引き受けることにした。',
+     '会計について、最終的に引き受けることにしたのはどうしてですか？'),
+    (*CEREMONY, '会場の案内について、最終的に引き受けることにしたのはどうしてですか？'),
+])
+def test_each_named_choice_can_be_corrected_once(memo, action, expected):
+    # Formerly rejected as a change of topic. The second correction names
+    # its own target. Only a second correction *of that target* needs 再.
+    for tier in ('Q3_PLUS', 'Q3_PREMIUM'):
+        thread, plan, question = choose(memo, action, tier=tier, categories=('人間関係',))
+        bind(thread, plan, question)
+        assert question.prompt_private == expected
+        selected, = [n for n in plan.nuclei if n.nucleus_id in question.decision.affected_meaning_refs]
+        assert selected.source_span_ids == ('s4',)
+        assert len(question.decision.supporting_evidence_refs) == 4
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_two_revisions_keep_the_answer_on_accounting(natural_questions, qdb, monkeypatch, tier):
+    scene = (REWORDING_AND_REVISION[0][0], '私は会計の判断を訂正して、引き受けることにした。', '会報の編集', '会計')
+    rounds = [('会計について、最終的に引き受けることにしたのはどうしてですか？', '帳簿のつけ方を教えてもらえたからです。')]
+    text = play(natural_questions, qdb, monkeypatch, tier, scene, [] if tier == 'free' else rounds,
+                'complete' if tier == 'free' else 'answer')
+    assert '会報の編集を断ることにしたと伺いました。' in text
+    assert ('会計を引き受けることにしたのは、帳簿のつけ方を教えてもらえたから' in text) == (tier != 'free')
+    assert '会報の編集を引き受ける' not in text and '会計を断る' not in text
+
+
+@pytest.mark.parametrize('particle', ['を', 'に'])
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_absence_wording_and_reason(natural_questions, qdb, monkeypatch, tier, particle):
+    memo, action = INTERLEAVED[9][:2]
+    scene = (memo.replace('に欠席', particle + '欠席'), action, '研究会', '交流会')
+    rounds = [('交流会について、最終的に欠席することにしたのはどうしてですか？', '帰りの電車に間に合わなかったからです。')]
+    text = play(natural_questions, qdb, monkeypatch, tier, scene, [] if tier == 'free' else rounds,
+                'complete' if tier == 'free' else 'answer')
+    assert '研究会に参加することにした' in text and '交流会を欠席することにした' in text
+    assert ('交流会を欠席することにしたのは、帰りの電車に間に合わなかったから' in text) == (tier != 'free')

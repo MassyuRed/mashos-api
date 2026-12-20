@@ -8036,7 +8036,7 @@ def _semantic_occurrence_v6_messages(prepared, material, phase, bodies=None, *, 
 
 
 def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=None, ordered_titles=False,
-        merge_source_reading=False, direct_structure_reading=True):
+        merge_source_reading=False, direct_structure_reading=True, correction_plan=True):
     _semantic_map_require(prepared.prompt_version in SEMANTIC_MAP_NODE_LOCAL_V4_PROFILES
         and phase in SEMANTIC_MAP_NODE_LOCAL_V4_PHASES, 'analysis_semantic_node_local_v4_phase_invalid')
     material = json.loads(prepared.material_json)
@@ -8053,8 +8053,25 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
         semantic_node_local_v4_nodes(prepared, plan, nodes, ordered_titles=ordered_titles)
         material['candidate_nodes'] = _semantic_v4_join(plan, nodes)
     if prepared.prompt_version in SEMANTIC_MAP_FACT_ENDPOINT_PROFILES:
-        return _semantic_occurrence_v6_messages(prepared, material, phase, nodes,
+        guidance = ''
+        if (phase in ('PLAN', 'NODES') and direct_structure_reading and correction_plan
+                and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+                and material.get('primary_structure_reading') == 'karen.v3'
+                and not material.get('history_stage') and not material.get('map_corrections')
+                and any('訂正' in f['text'] for f in material['fields'])):
+            if phase == 'PLAN':
+                from .scoped_corrections import plan_guidance
+                guidance = plan_guidance(material)
+            else:
+                from .quoted_speakers import node_guidance
+                guidance = node_guidance(material)
+        messages = _semantic_occurrence_v6_messages(prepared, material, phase, nodes,
             merge_source_reading=merge_source_reading, direct_structure_reading=direct_structure_reading)
+        if guidance:
+            expanded = [dict(messages[0], content=messages[0]['content'] + guidance), messages[1]]
+            if len(semantic_map_canonical(expanded).encode()) <= SEMANTIC_MAP_MAX_PROMPT_BYTES:
+                return expanded
+        return messages
     stage = material.get('history_stage', {}).get('kind')
     refs_first = prepared.prompt_version in {SEMANTIC_MAP_NODE_LOCAL_V4_BOUND_V2_PROFILE, *SEMANTIC_MAP_OCCURRENCE_PROFILES}
     instruction = _semantic_v4_instruction(phase, bound=bound, refs_first=refs_first,
@@ -8460,9 +8477,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
                for item in expanded):
             contacts = expanded
     quoted_speakers = []
-    from .quoted_speakers import SPEAKER_EDGE, candidate as speaker_candidate, preview as speaker_preview
-    if len({f['record'] for f in material['fields'] if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
-            and speaker_candidate(f['text'])}) >= 2:
+    from .quoted_speakers import SPEAKER_EDGE, candidate_records as speaker_records, preview as speaker_preview
+    if len(speaker_records(material['fields'])) >= 2:
         expanded = ordinary_structure_candidates(prepared, material, speaker_preview(material['fields'], nodes),
                                                   **_ordinary_reading_options('quoted_speakers'))
         if any(item['connection'] and item['connection'][1] == SPEAKER_EDGE for item in expanded):
@@ -8475,11 +8491,11 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         if any(item['connection'] and item['connection'][1] == REVISION_EDGE for item in expanded):
             revised_consultations = expanded
     scoped_corrections = []
-    from .scoped_corrections import SCOPED_EDGE, candidate as scoped_candidate
+    from .scoped_corrections import SCOPED_EDGES, candidate as scoped_candidate
     if len({f['record'] for f in material['fields'] if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
             and scoped_candidate(f['text'])}) >= 2:
         expanded = candidates('scoped_corrections')
-        if any(item['connection'] and item['connection'][1] == SCOPED_EDGE for item in expanded):
+        if any(item['connection'] and item['connection'][1] in SCOPED_EDGES for item in expanded):
             scoped_corrections = expanded
     repeated_corrections = []
     from .repeated_corrections import CORRECTION_EDGE, candidate as correction_candidate
@@ -8928,6 +8944,10 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
                 wire_options['merge_choice_groups'] = False
                 messages = make_messages(prepared, phase, plan=plan, nodes=nodes, **wire_options)
         if phase == 'PLAN' and direct_structure_reading and row['messages_sha256'] != semantic_map_hash(messages):
+            # Earlier direct plans used the same evidence menu without the
+            # correction-specific reading instruction. Match their exact hash.
+            messages = make_messages(prepared, phase, correction_plan=False)
+        if phase == 'PLAN' and direct_structure_reading and row['messages_sha256'] != semantic_map_hash(messages):
             # The PLAN binding fixes which guidance authored the direct artifact.
             wire_options['direct_structure_reading'] = False
             messages = make_messages(prepared, phase, **wire_options)
@@ -8936,6 +8956,14 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
         if repaired_nodes:
             messages = semantic_node_local_v4_nodes_retry_messages(messages,
                 wire_version=wire_options.get('wire_version'))
+            if (direct_structure_reading and wire_options.get('direct_structure_reading', True)
+                    and row['messages_sha256'] != semantic_map_hash(messages)):
+                # A direct NODES receipt may predate the distinction between
+                # another person's quoted wish and the writer's actual choice.
+                messages = make_messages(prepared, phase, plan=plan, correction_plan=False)
+                repaired_nodes = row['messages_sha256'] != semantic_map_hash(messages)
+                if repaired_nodes:
+                    messages = semantic_node_local_v4_nodes_retry_messages(messages)
         if compact:
             r(row['logical_messages_sha256'] == semantic_map_hash(legacy_messages(messages)), reason)
         r(row['messages_sha256'] == semantic_map_hash(messages), reason)

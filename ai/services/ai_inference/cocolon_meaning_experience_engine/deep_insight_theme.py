@@ -1232,7 +1232,7 @@ THEME_CLARIFIED_FORMS = {
     ("人間関係", "group_entry", "cue"): "声をかける前に、今の話題について何を確かめたいですか？",
     ("人間関係", "thanks", "priority"): "お礼の言葉に添えるエピソードは、何を基準に選びますか？",
     ("人間関係", "favors", "cue"): "返事をする前に、頼まれたことについて相手に何を確かめたいですか？",
-    ("人間関係", "conflict_repair", "outcome"): "言い直したあと、どんなやり取りがあれば、今度は伝わったと思えますか？",
+    ("人間関係", "conflict_repair", "outcome"): "言い直したあと、相手とどんなやり取りができたら、誤解が解けたと思えますか？",
     ("人間関係", "photo", "boundary"): "写っている友達の同意があれば、誰までなら見せられそうですか？",
     ("人間関係", "cancel", "outcome"): "予定を調整したあと、どんなやり取りがあれば、変更の伝え方に納得できますか？",
     ("自分の価値観", "competing_commitments", "outcome"): "一つを選んだあと、どんなことがあれば、その予定を優先してよかったと思いますか？",
@@ -1459,7 +1459,7 @@ THEME_EDITING_FORMS = {
     ("自分の価値観", "keepsake", "priority"): "残す決め手になるのは、どんなことですか？",
     ("人間関係", "personal_topic", "outcome"): "相手のどんな反応なら、打ち明けてよかったと思えますか？",
     ("人間関係", "disagreement", "priority"): "意見をすり合わせるとしたら、何を大切にしますか？",
-    ("人間関係", "group", "outcome"): "みんなのどんな様子から、この決め方でよかったと感じますか？",
+    ("人間関係", "group", "outcome"): "みんなのどんな反応を見ると、案の決め方がよかったと思えますか？",
     ("人間関係", "cancel", "change"): "いつもと違う方法で相手に知らせるとしたら、どんなときですか？",
     ("人間関係", "listening", "change"): "相手のどんな反応をきっかけに、自分の考えも伝えようと思いますか？",
     ("人間関係", "distance", "outcome"): "どんな様子から、決めた間隔で会うのが自分たちに合っていると感じますか？",
@@ -1522,16 +1522,15 @@ THEME_EDITING_FORMS = {
 
 # Full bodies reviewed against the scene and the editing form above.
 # A changed condition or answer target must still go to the reader as written.
+_EARLIER_GROUP_AND_SPEECH = {
+    ("人間関係", "conflict_repair", "cue"): "言い直す前に、相手がどう受け取ったかを知るために何を聞きたいですか？",
+    ("自分の価値観", "change_mind", "cue"): "前の意見の根拠と新しい情報を比べるなら、どんな事実を確かめますか？",
+    ("人間関係", "conflict_repair", "outcome"): "言い直したあと、どんなやり取りがあれば、今度は伝わったと思えますか？",
+    ("人間関係", "group", "outcome"): "みんなのどんな様子から、この決め方でよかったと感じますか？",
+}
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
-    ("人間関係", "conflict_repair", "cue"): (
-        THEME_TARGET_FORMS["人間関係", "conflict_repair", "cue"],
-        "言い直す前に、相手がどう受け取ったかを知るために何を聞きたいですか？",
-    ),
-    ("自分の価値観", "change_mind", "cue"): (
-        THEME_TARGET_FORMS["自分の価値観", "change_mind", "cue"],
-        "前の意見の根拠と新しい情報を比べるなら、どんな事実を確かめますか？",
-    ),
+    **{position: (THEME_TARGET_FORMS[position], body) for position, body in _EARLIER_GROUP_AND_SPEECH.items()},
     ("人間関係", "group", "first_action"): (
         THEME_TARGET_FORMS["人間関係", "group", "first_action"],
         "みんなが意見を出しやすいように、まず何をしますか？",
@@ -1896,7 +1895,8 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{body}"):
             f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{THEME_EDITING_FORMS[key]}"
-        for key, body in _PREVIOUS_CONDITIONAL_BODIES.items()
+        for version in (_PREVIOUS_CONDITIONAL_BODIES, _EARLIER_GROUP_AND_SPEECH)
+        for key, body in version.items()
     },
     **{
         (key[0], f"{THEME_SCENES[key[0]][key[1]]}、{THEME_TARGET_FORMS[key]}"):

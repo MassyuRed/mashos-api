@@ -606,3 +606,160 @@ def test_only_the_named_choice_changes_and_only_with_a_matching_prior():
         (TWO_JUDGMENTS + '撮影の判断を訂正して、引き受けることにした。', CONCERT),
     ]:
         assert receive_action_context(_record(memo, action), DRAFT, []) is None, (memo, action)
+
+
+COLORS = ('兄は「暖色がいい」と言った。兄は「オレンジ色がいい」と言い換えた。'
+          '姉は「暖色がいい」と言った。兄は「暖色がいい」と繰り返した。')
+LIGHTS = '姉と兄から照明の交換について相談された。私は兄に考えを伝えた。私は姉に提案をした。'
+ASSIGNMENTS = ('私は配達を引き受けると決めた。私は検品を断ると決めた。'
+               '配達の判断を「引き受ける」から「断る」に訂正した。検品の判断を「断る」から「引き受ける」に訂正した。'
+               '配達の判断を再訂正し、車を借りられたので引き受けることにした。検品の判断を再訂正し、時間がないので保留にすることにした。')
+SHIPPING = '私は上司に発送作業について相談した。'
+SIZE = ('「私は小さい方がいい」と言ったのは母だった。「置き場所が心配」と話したのは父だった。'
+        '訂正。最初に話したのは母ではなく父だった。')
+FRIDGE = '母と父から冷蔵庫の購入について相談された。私は母に提案をした。私は父に意見を伝えた。'
+VOLUME = ('「音が大きい」「耳に響く」「音が大きい」。最初と最後は先輩の発言で、二つ目は後輩の発言だった。'
+          '訂正。最後は後輩の発言だった。')
+AUDIO = '先輩と後輩から会場の音響について相談された。私は後輩に提案をした。私は先輩に考えを伝えた。'
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_interleaved_decisions_and_revised_speakers_survive_reloading(tier, natural_questions, qdb, monkeypatch):
+    for memo, action, category, emotion, degree, ordered in [
+        (COLORS, LIGHTS, '生活', '喜び', 'medium',
+         ['照明の交換', 'お兄さんは「暖色がいい」と話し、「オレンジ色がいい」と言い換え',
+          'お姉さんも「暖色がいい」', 'お兄さんはもう一度「暖色がいい」', 'お兄さんに考えを伝え、お姉さんに提案をした', '喜び']),
+        (ASSIGNMENTS, SHIPPING, '仕事', '不安', 'strong',
+         ['発送作業について、上司に相談', '配達は「引き受ける」、検品は「断る」と決めた',
+          '配達は「断る」、検品は「引き受ける」と訂正', '配達は車を借りられたので「引き受ける」',
+          '検品は時間がないので「保留にする」と改めた', '強い不安']),
+        (SIZE, FRIDGE, '生活', '悲しみ', 'weak',
+         ['冷蔵庫の購入', 'お父さんは「私は小さい方がいい」と話し、「置き場所が心配」とも話した',
+          'ご自身はお母さんに提案をし、お父さんに意見を伝えた', '少し悲しいというご自身の']),
+        (VOLUME, AUDIO, '仕事', '不安', 'medium',
+         ['会場の音響', '先輩は「音が大きい」、後輩は「耳に響く」', '最後に「音が大きい」と話したのは後輩',
+          '後輩に提案をし、先輩に考えを伝えた', '不安']),
+    ]:
+        user, key = _input(natural_questions, qdb, tier, memo, action, [category], emotion, degree)
+        calls = []
+        owner = _replay(monkeypatch, 'ご自身は小さい方を選び、時間がないため配達を断りましたね。検品を終えて安心されたのですね。', calls)
+        result = run(owner.start(user, key))
+        assert result['state'] == 'COMPLETED'
+        text = result['current_observation']['text']
+        positions = [text.find(item) for item in ordered]
+        assert min(positions) >= 0 and positions == sorted(positions), text
+        for phrase in ('選び', '時間がないため配達', '検品を終え', '安心', 'お母さんは「', '先輩はもう一度'):
+            assert phrase not in text
+        assert run(owner.get(user, key)) == result and len(calls) == 1
+        original = run(owner.store.read(user, input_id=key))['original']
+        assert (original['memo'], original['memo_action']) == (memo, action)
+
+
+def test_revised_speaker_must_refer_to_one_previously_named_utterance():
+    by_quote = SIZE.replace('最初に話したのは', '「私は小さい方がいい」と言ったのは')
+    assert receive_action_context(_record(by_quote, FRIDGE), DRAFT, []) == receive_action_context(_record(SIZE, FRIDGE), DRAFT, [])
+    revised = by_quote + '再訂正。最初の発言者は父ではなく母だった。'
+    text = receive_action_context(_record(revised, FRIDGE), DRAFT, [])
+    assert 'お母さんは「私は小さい方がいい」、お父さんは「置き場所が心配」' in text
+    for memo, action in [
+        (SIZE.replace('母ではなく父', '兄ではなく父'), FRIDGE),
+        (SIZE.replace('母ではなく父', '母ではなく友人'), FRIDGE),
+        (SIZE.replace('父だった。訂正', '母だった。再訂正'), FRIDGE),
+        (SIZE.replace('母ではなく父だった', '父かもしれない'), FRIDGE),
+        (SIZE.replace('最初に話したのは', '「大きい方」と言ったのは'), FRIDGE),
+        (VOLUME.replace('最後は後輩', '「音が大きい」と話したのは後輩'), AUDIO),
+        (VOLUME.replace('最後は後輩', '四番目は後輩'), AUDIO),
+        (VOLUME.replace('最初と最後は', '最初は'), AUDIO),
+        (VOLUME + '再訂正。二つ目は先輩だった。', AUDIO),
+        (COLORS.replace('姉は「暖色がいい」と言った', '姉は「暖色がいい」と繰り返した'), LIGHTS),
+        (COLORS.replace('兄は「オレンジ', '姉は「オレンジ'), LIGHTS),
+    ]:
+        assert receive_action_context(_record(memo, action), DRAFT, []) is None, memo
+
+
+def test_revisions_compare_each_item_to_its_own_current_decision():
+    replaced = ASSIGNMENTS.replace('再訂正し、車を借りられたので引き受けることにした', '「断る」から「引き受ける」に再訂正した')
+    text = receive_action_context(_record(replaced, SHIPPING), DRAFT, [])
+    assert '配達は「引き受ける」、検品は時間がないので「保留にする」' in text
+    for memo in [
+        replaced.replace('「断る」から「引き受ける」に再訂正', '「引き受ける」から「断る」に再訂正'),
+        ASSIGNMENTS.replace('検品の判断を再訂正', '検品の判断を再訂正したかった'),
+        ASSIGNMENTS.replace('検品の判断を再訂正', 'その判断を再訂正'),
+        ASSIGNMENTS.replace('検品の判断を再訂正', '上司が検品の判断を再訂正'),
+        ASSIGNMENTS.replace('検品の判断を再訂正', '配達の判断を再訂正'),
+    ]:
+        assert receive_action_context(_record(memo, SHIPPING), DRAFT, []) is None, memo
+
+
+def test_matching_words_use_the_corrected_speaker_not_the_earlier_label():
+    expected = receive_action_context(_record(COLORS, LIGHTS), DRAFT, [])
+    for phrasing in ('姉も「暖色がいい」と言った', '「暖色がいい」と姉も言った'):
+        revised = COLORS.replace('姉は「暖色がいい」と言った', phrasing)
+        assert receive_action_context(_record(revised, LIGHTS), DRAFT, []) == expected
+        assert receive_action_context(_record(revised + '訂正。三番目の発言者は兄だった。', LIGHTS), DRAFT, []) is None
+    single = '「明るい方がいい」と言ったのは兄だった。訂正。そう言ったのは兄ではなく私だった。'
+    text = receive_action_context(_record(single, LIGHTS), DRAFT, [])
+    assert 'ご自身は「明るい方がいい」' in text and 'お兄さんは「' not in text
+    assert receive_action_context(_record(SIZE.replace('最初に話したのは', '発言者は'), FRIDGE), DRAFT, []) is None
+    unattributed = COLORS.replace('姉は「暖色がいい」と言った', '「昼白色がいい」。姉は「昼白色がいい」と言った')
+    text = receive_action_context(_record(unattributed, LIGHTS), DRAFT, [])
+    assert 'お姉さんは「昼白色がいい」' in text and 'お姉さんも' not in text
+
+
+TASTING = ('「塩を減らしたい」「先に味見したい」「塩を減らしたい」。'
+           '最初と最後は姉の発言で、二つ目は弟の発言だった。最初の発言者を姉から弟に訂正した。')
+DINNER = '姉と弟から夕食の味付けについて相談された。私は姉に提案をした。私は弟に考えを伝えた。'
+WALK = ('「片道だけ歩きたい」と言ったのは妹だった。「帰りはバスがいい」と言ったのは姉だった。'
+        '最初に言ったのは妹ではなく姉だった。')
+SCHOOL = '妹と姉から通学について相談された。私は妹に意見を伝えた。私は姉の話を聞いた。'
+
+
+def test_explicit_speaker_replacements_do_not_require_a_separate_marker():
+    revised = receive_action_context(_record(TASTING, DINNER), DRAFT, [])
+    assert '弟さんは「塩を減らしたい」と話し、「先に味見したい」とも話した' in revised
+    assert '最後に「塩を減らしたい」と話したのはお姉さん' in revised
+    assert 'ご自身はお姉さんに提案をし、弟さんに考えを伝えた' in revised
+    corrected = receive_action_context(_record(WALK, SCHOOL), DRAFT, [])
+    assert 'お姉さんは「片道だけ歩きたい」と話し、「帰りはバスがいい」とも話した' in corrected
+    assert '妹さんは「' not in corrected
+    by_quote = WALK.replace('最初に言ったのは妹ではなく姉だった', '「片道だけ歩きたい」の発言者を妹から姉に訂正しました')
+    assert receive_action_context(_record(by_quote, SCHOOL), DRAFT, []) == corrected
+    restored = by_quote + '最初の発言者を姉から妹に再訂正した。'
+    assert '妹さんは「片道だけ歩きたい」、お姉さんは「帰りはバスがいい」' in receive_action_context(
+        _record(restored, SCHOOL), DRAFT, [])
+
+
+def test_explicit_replacement_needs_a_unique_utterance_and_matching_prior_speaker():
+    for memo, action in [
+        (TASTING.replace('最初の発言者', '「塩を減らしたい」の発言者'), DINNER),
+        (TASTING.replace('最初の発言者', '二つ目の発言者'), DINNER),
+        (TASTING.replace('訂正した', '訂正しなかった'), DINNER),
+        (TASTING.replace('訂正した', '再訂正した'), DINNER),
+        (TASTING.replace('姉から弟', '姉から父'), DINNER),
+        (WALK.replace('妹ではなく姉だった', '友人ではなく姉だった'), SCHOOL),
+        (WALK.replace('妹ではなく姉だった', '妹ではなく姉かもしれない'), SCHOOL),
+        (WALK.replace('最初に言ったのは', '最初は'), SCHOOL),
+        (WALK.replace('最初に言ったのは', 'そう言ったのは'), SCHOOL),
+    ]:
+        assert receive_action_context(_record(memo, action), DRAFT, []) is None, memo
+    quoted = '妹は「最初に言ったのは妹ではなく姉だった」と言った。妹は「最初に言ったのは妹ではなく姉だった」と繰り返した。'
+    assert '妹さんは「最初に言ったのは妹ではなく姉だった」と二度' in receive_action_context(
+        _record(quoted, SCHOOL), DRAFT, [])
+
+
+def test_feeling_and_consecutive_decisions_do_not_explain_one_another():
+    memo = ('私は案内を引き受けると決めた。私は設営を断ると決めた。'
+            '案内の判断を「引き受ける」から「断る」に訂正した。'
+            '設営の判断を訂正して、午後が空いたので、引き受けることにした。'
+            '案内の判断を「断る」から「保留にする」に再訂正した。'
+            '設営の判断を「引き受ける」から「断る」に再訂正した。')
+    record = _record(memo, '私は同僚に見本市について相談した。')
+    for strength, phrase in [('weak', '少し不安な気持ち'), ('medium', '不安'), ('strong', '強い不安')]:
+        record['emotion_details'] = [dict(type='不安', strength=strength)]
+        text = receive_action_context(record, DRAFT, [])
+        assert '案内は「断る」、設営は午後が空いたので「引き受ける」' in text
+        assert f'最後に、案内は「保留にする」、設営は「断る」と改めたことも、今の{phrase}も、Emlisに伝わりました。' in text
+        assert text.count('と伺いました') == 1 and text.count('午後が空いた') == 1
+    record.update(emotions=['喜び'], emotion_details=[dict(type='喜び', strength='medium')])
+    text = receive_action_context(record, DRAFT, [])
+    assert '喜び' in text and '不安' not in text
