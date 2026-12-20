@@ -32,6 +32,9 @@ def _action_text(choice):
 def _reading(choice):
     action = _action_text(choice)
     context = choice.condition.rstrip('。')
+    if choice.kind == 'reply_sequence':
+        from .reply_sequence import passage
+        return passage(choice.roots)
     if choice.kind == 'reply_purpose':
         from .reply_purpose import passage
         return passage(choice.roots)
@@ -933,6 +936,13 @@ def _paired_context(mode, topic, choices, records, scenes):
     from .semantic_admission import _named_choice_object
 
     left, right = choices
+    if mode == 'reply_sequence':
+        from .reply_sequence import SEQUENCE_EDGE, comparison
+        branches = comparison([s[2] for s in scenes])
+        if not branches:
+            return None
+        scenes = [(s[0], label, s[2]) for s, label in zip(scenes, branches['labels'], strict=True)]
+        return branches['title'], branches['criterion'], branches['description'], SEQUENCE_EDGE, scenes
     if mode in ('reply_purpose', 'reply_difference'):
         from .reply_purpose import PURPOSE_EDGE, DIFFERENCE_EDGE, comparison, difference
         compare, label = (comparison, PURPOSE_EDGE) if mode == 'reply_purpose' else (difference, DIFFERENCE_EDGE)
@@ -1185,7 +1195,8 @@ def _structure(comparison, choices, records=None):
         different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'recorded_context',
                                       'common_reason', 'event_selection')
                              or mode in ('action_appraisal', 'scene_reason', 'scene_thought', 'request_context', 'request_aim',
-                                         'invitation_context', 'support_context', 'reply_purpose', 'reply_difference') and choices[0].forms != choices[1].forms)
+                                         'invitation_context', 'support_context', 'reply_purpose', 'reply_difference',
+                                         'reply_sequence') and choices[0].forms != choices[1].forms)
         scope = 'across_records'
     elif comparison:
         mode, topic = comparison
@@ -1333,7 +1344,7 @@ def _structure(comparison, choices, records=None):
         result['different_strengths'] = True
     if comparison and (mode in ('shared_action', 'repeated_context', 'repeated_reason')
                        or mode in ('scene_reason', 'scene_thought', 'request_context', 'request_aim',
-                                   'invitation_context') and not different_actions):
+                                   'invitation_context', 'reply_sequence') and not different_actions):
         result['shared_action'] = True
     if comparison and mode == 'wish_action' and all(c.roots[0]['field'] == c.roots[1]['field'] for c in choices):
         result['memo_wish_outcomes'] = True
@@ -1457,7 +1468,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
                                   allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
                                   allow_reply_chain=False, allow_reply_explanation=False, allow_reply_purpose=False,
-                                  allow_reply_difference=False, pending_appraisals=()):
+                                  allow_reply_difference=False, allow_reply_sequence=False, pending_appraisals=()):
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -1557,7 +1568,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_invitation_context=allow_invitation_context, allow_support_context=allow_support_context,
                                    allow_request_deliberation=allow_request_deliberation, allow_reply_chain=allow_reply_chain,
                                    allow_reply_explanation=allow_reply_explanation, allow_reply_purpose=allow_reply_purpose,
-                                   allow_reply_difference=allow_reply_difference):
+                                   allow_reply_difference=allow_reply_difference,
+                                   allow_reply_sequence=allow_reply_sequence):
         # A directly qualified source may be independently readable even if
         # no earlier AI phase selected it. An explicit competing reading of
         # the performed action keeps the automatic comparison out.
@@ -1568,6 +1580,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         # dispute check. A past form such as 提出した also occurs inside the
         # thought 提出したくない and is not the event in that field.
         resolved = False
+        if choice.kind == 'reply_sequence' and any(blocked[root['field']] for root in choice.roots):
+            continue
         if choice.kind == 'shared_action' and len(choice.roots) == 1:
             root, = choice.roots
             number, quote = root['field'], root['quote']
@@ -1679,7 +1693,9 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     # Prefer the original single-reason readings, then compare a
     # matching part of a multiple-reason record without splitting a node.
     joint = {key: cases for key, cases in joint.items() if key in multiple}
-    for comparison, cases in (*topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
+    # A generic comparison of final actions loses the earlier decisions.
+    sequences = {key: topics.pop(key) for key in tuple(topics) if key[0] == 'reply_sequence'}
+    for comparison, cases in (*sequences.items(), *topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
                               *contexts.items(), *parallel.items(), *repeated.items(), *related.items(), *schedules.items(),
                               *joint.items(), *requests.items()):
         mode, _ = comparison
@@ -1698,7 +1714,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                 continue
             if (entry := _structure(comparison, (left, right), records)) is None:
                 continue
-            if allow_reply_explanation and mode in ('request_context', 'request_aim', 'invitation_context', 'reply_purpose', 'reply_difference'):
+            if allow_reply_explanation and mode in ('request_context', 'request_aim', 'invitation_context', 'reply_purpose', 'reply_difference', 'reply_sequence'):
                 entry['paired_summary'] = True
             candidates.append(entry)
             used.update((left.record, right.record))

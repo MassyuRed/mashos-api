@@ -9292,8 +9292,8 @@ def _routine_action_plain(act):
 def _routine_alternative(detail, words):
     from .emlis_question import _STUDY_TIME
 
-    if detail['routine'] == 'study' and (when := re.fullmatch(rf'({_STUDY_TIME})(?:です|にします)?', words)):
-        return when[1] + 'に勉強する'
+    if detail['routine'] in ('study', 'practice') and (when := re.fullmatch(rf'({_STUDY_TIME})(?:です|にします)?', words)):
+        return when[1] + ('に練習する' if detail['routine'] == 'practice' else 'に勉強する')
     return _routine_action_plain(words)
 
 
@@ -9308,8 +9308,12 @@ def _routine_reply(event, answers, original):
     # A single answer can state both the condition and the alternative,
     # or even the criterion. Read them together without fabricating a turn.
     pair = re.fullmatch(r'([^。．.]{1,80})[。．.]\s*([^。．.]{1,80})', words)
-    if len(answers) == 1 and pair and routine_boundary(detail, pair[2]):
-        first = routine_reason(detail, pair[1])
+    first_choice = None
+    if len(answers) == 1 and pair:
+        for reason, alternative in (pair.groups(), pair.groups()[::-1]):
+            if (given := routine_reason(detail, reason)) and (choice := routine_boundary(detail, alternative)):
+                first, first_choice = given, choice
+                break
     unknown = re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words)
     refused = re.fullmatch(r'(?:今は)?(?:答え|話し|言い)たく(?:ない|ありません)(?:です)?', words)
     feeling = _decision_feeling(original)
@@ -9325,9 +9329,9 @@ def _routine_reply(event, answers, original):
             text = _receive_daily_reason(event[0], first)
     if len(answers) == 1:
         if first:
-            if pair and (choice := routine_boundary(detail, pair[2])):
-                alt = _routine_alternative(detail, choice['act'])
-                text += f"{choice['condition']}、{alt}というお考えも伺いました。"
+            if first_choice:
+                alt = _routine_alternative(detail, first_choice['act'])
+                text += f"{first_choice['condition']}、{alt}というお考えも伺いました。"
             return text + follow
         if unknown:
             return f'{event[0]}理由は、今はまだはっきりしないのですね。' + follow
@@ -9337,10 +9341,16 @@ def _routine_reply(event, answers, original):
     elif first:
         second = answers[1].strip().rstrip('。．.')
         extra = words if len(answers) == 3 else ''
-        if len(answers) == 2 and pair and (
-                (routine_boundary(detail, pair[1]) and _DECISION_VALUE.fullmatch(pair[2]))
-                or (routine_condition(detail, pair[1]) and routine_action(detail, pair[2]))):
-            second, extra = pair[1], pair[2]
+        if len(answers) == 2:
+            if pair and ((routine_boundary(detail, pair[1]) and _DECISION_VALUE.fullmatch(pair[2]))
+                         or (routine_condition(detail, pair[1]) and routine_action(detail, pair[2]))):
+                second, extra = pair[1], pair[2]
+            elif pair and routine_action(detail, pair[1]) and routine_condition(detail, pair[2]):
+                # An alternative and its condition can be given in either order.
+                second, extra = pair[2], pair[1]
+            elif reverse := re.fullmatch(r'(.+[るくむう])のは[、，,]?(.+)', words):
+                if routine_action(detail, reverse[1]) and routine_condition(detail, reverse[2]):
+                    second, extra = reverse[2], reverse[1]
         choice = routine_boundary(detail, second) or decision_boundary(event[0], second, False)
         condition = routine_condition(detail, second)
         if condition:

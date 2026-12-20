@@ -765,7 +765,9 @@ _REPLY_STAGE = (
     rf"誘いに応じ(?:た|ました)|{_SPOKEN_REPLY}"
 )
 _REPLY_OUTCOME = rf"{_REPLY_STAGE}|(?:考え|気持ち|気)が変わ(?:った|りました)"
-_REPLY_TURN = re.compile(
+_REPLY_LINK = r"(?:けれども?|けど|が|ものの|後で?|あとで?)[、，, ]*"
+_LAST_MARK = r"(?:最後は|最終的には?|結局)"
+_REPLY_HISTORY = (
     r"(?:(?:昨日|今日|先日|この前|今回)(?:は)?[、，, ]*)?"
     r"(?:(?:私|わたし|僕|ぼく)[はが][、，, ]*)?"
     r"(?:(?:[一-鿿々ァ-ヺー]{1,12}(?:から)?の){0,2}(?:依頼|誘い|頼み|当番|受付|仕事|休日出勤|手伝い)を)?"
@@ -773,10 +775,21 @@ _REPLY_TURN = re.compile(
     r"(?:(?:最初は|初めは|はじめは|一度は?|いったん|一旦)[、，, ]*)?"
     rf"(?:{_REPLY_STAGE}|(?:断る|引き受ける|行く|行かない|参加する|参加しない)つもり(?:だった|でした)|"
     r"(?:断ろう|引き受けよう|行こう|参加しよう)か?と(?:思った|思いました|考えた|考えました))"
-    r"(?:けれども?|けど|が|ものの)[、，, ]*"
-    r"(?:(?:最後は|最終的には?|結局|実際は|その後|あとで|後で|後から|あとから|考え直して|やっぱり|やはり)[、，, ]*){0,2}"
+    rf"{_REPLY_LINK}"
+    # A second change must include a literal intermediate reply. Do not
+    # absorb a reason or a change of speaker into the connective.
+    r"(?:(?:(?:いったん|一旦|一度は?|その後|あとで|後で|後から|あとから|考え直して|やっぱり|やはり)[、，, ]*)?"
+    rf"(?:{_REPLY_STAGE}){_REPLY_LINK})?"
+    rf"(?:(?:{_LAST_MARK}|実際は|その後|あとで|後で|後から|あとから|考え直して|やっぱり|やはり|再び|もう一度)[、，, ]*){{0,2}}"
+)
+_REPLY_CONTRAST = r"(?:でも|しかし|だけど|ところが)[、，, ]*"
+_REPLY_TURN = re.compile(
+    rf"(?:{_REPLY_HISTORY}|(?P<contrast>{_REPLY_CONTRAST})?(?P<marked>{_LAST_MARK})[、，, ]*)"
     rf"(?P<final>{_REPLY_OUTCOME}|誘いを断(?:った|りました))"
 )
+_NEXT_REPLY = re.compile(
+    rf"\s*。\s*(?:{_REPLY_CONTRAST}|その後|{_LAST_MARK})[^。！？!?\r\n]{{0,70}}"
+    rf"(?:{_REPLY_OUTCOME}|誘いを断(?:った|りました))\s*(?=[。！!]|\Z)")
 # Temporal order alone does not establish why either person replied.
 # Admit only a complete sentence with two explicit speakers.
 _REPLY_AFTER_OTHER = re.compile(
@@ -815,14 +828,15 @@ def _reply_turn_question(turn):
     reply = turn["final"].removeprefix("誘いを")
     if "が変わ" in reply:
         return f"{reply.partition('が')[0]}が変わったきっかけは何でしたか？"
+    final = "" if turn["marked"] else "最終的に"
     if reply.startswith("断"):
-        return "最終的に断る決め手になったのは何でしたか？"
+        return final + "断る決め手になったのは何でしたか？"
     if reply.startswith("引き受け"):
-        return "最終的に引き受ける決め手になったのは何でしたか？"
+        return final + "引き受ける決め手になったのは何でしたか？"
     if reply.startswith("返事を保留"):
         return "そのあと、返事を保留したのはどんな理由からですか？"
     if reply.startswith("誘いに応じ"):
-        return "最終的に誘いに応じる決め手は何でしたか？"
+        return final + "誘いに応じる決め手は何でしたか？"
     return "そのあと、" + _spoken_reply_reason(reply)
 
 
@@ -869,11 +883,19 @@ def _personal_impression(text):
     return _SUPPORT_IMPRESSION.fullmatch(text) or _REPLY_IMPRESSION.fullmatch(text)
 
 
+def _reply_lead(prefix, quote):
+    # The ledger can place でも in its own span. Only an explicit
+    # final marker can stand alone after this exact connective.
+    return bool(re.fullmatch(_REPLY_CONTRAST, prefix.strip()) and re.match(_LAST_MARK, quote)
+                and _REPLY_TURN.fullmatch(quote))
+
+
 def _whole_record_sentence(anchor):
     if anchor.source.field not in {"thought", "action"}:
         return False
     text = anchor.source.text
-    return (not re.split(r"[。！？!?\n\r]", text[:anchor.start])[-1].strip()
+    prefix = re.split(r"[。！？!?\n\r]", text[:anchor.start])[-1]
+    return ((not prefix.strip() or _reply_lead(prefix, anchor.quote))
             and text[anchor.end:].lstrip()[:1] in ("", "。", "！", "!"))
 
 
@@ -1308,7 +1330,7 @@ def _stated_reason(anchor):
         # Japanese records often omit 私は. A full sentence about a state
         # can still have an explicit 理由は immediately following it. Never
         # bind across a partial citation or a different speaker.
-        whole_state = (not prefix.strip() and not _foreign_reason_anchor(anchor)
+        whole_state = ((not prefix.strip() or _reply_lead(prefix, anchor.quote)) and not _foreign_reason_anchor(anchor)
                        and (_state_reason_question(anchor) is not None or _feeling_reason_question(anchor) is not None))
         turn = (_REPLY_TURN.fullmatch(sentence) or _REPLY_AFTER_OTHER.fullmatch(sentence)) if whole_state else None
         event = _RECORD_EVENT_END.search(sentence) if whole_state else None
@@ -1500,16 +1522,22 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
         # When that short predicate occurs only once, restore the exact
         # first and final reply before the ordinary citation checks.
         if (focus == "REASON" and selected.field in {"thought", "action"} and not condition
-                and len(quote) < 6 and _FINAL_REPLY.fullmatch(quote) and selected.text.count(quote) == 1):
+                and len(quote) < 6 and _FINAL_REPLY.fullmatch(quote.removeprefix("結局"))
+                and selected.text.count(quote) == 1):
             for sentence in _RECORD_SENTENCE.findall(selected.text):
                 turn = _REPLY_TURN.fullmatch(sentence.strip()) or _REPLY_AFTER_OTHER.fullmatch(sentence.strip())
                 timed = _RECORD_EVENT_END.search(sentence.strip())
                 if timed and timed["reply_time"] and timed["timed_reply"] == quote:
                     quote = sentence.strip()
                     break
-                if turn and turn["final"].endswith(quote):
+                if (turn and turn.group().endswith(quote)
+                        and turn["final"].endswith(quote.removeprefix("結局"))):
                     quote = turn.group()
                     break
+        if (focus == "REASON" and selected.field in {"thought", "action"} and not condition
+                and (turn := _REPLY_TURN.fullmatch(quote)) and turn["contrast"]
+                and selected.text.count(quote) == 1):
+            quote = quote[turn.start("marked"):]
         anchor = _bind_anchor(selected, quote)
         if anchor is None:
             return "quote_unbound"
@@ -1547,8 +1575,17 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                 if anchor is None:
                     return "quote_unbound"
                 quote, prefix = anchor.quote, ""
-            if prefix and not tail and (turn := _REPLY_TURN.fullmatch(prefix + quote)):
-                if len(prefix) <= turn.start("final"):
+            if turn := _REPLY_TURN.fullmatch(prefix + quote + tail):
+                # A clipped first or interim reply is not the decision at
+                # the end. Do not move the citation to a different reply.
+                if tail or _NEXT_REPLY.match(selected.text[anchor.end:]):
+                    return "quote_unbound"
+                if turn["marked"]:
+                    before = selected.text[:anchor.start - len(prefix)]
+                    prior = _RECORD_SENTENCE.findall(before)
+                    if prior and not _REPLY_TURN.fullmatch(prior[-1].strip()):
+                        return "quote_unbound"
+                if prefix and len(prefix) <= turn.start("final") and not _reply_lead(prefix, quote):
                     anchor = _bind_anchor(selected, prefix + quote)
                     if anchor is None:
                         return "quote_unbound"
@@ -2643,6 +2680,7 @@ async def generate_question(prepared, sources, *, material, generate):
            any(_REPLY_TURN.fullmatch(sentence.strip()) for sentence in _RECORD_SENTENCE.findall(row.text))
            for row in sources.values()):
         plan_guidance += ("\n初めの考えと実際の返事を分けてください。考えが変わっても、返事を変えたとは限りません。"
+                          "返事が何度か変わったときは、次の文も確認し、途中の返事を結論にしないでください。"
                           "最後の返事や気持ちの変化を尋ねるときは、初めの考えや返事から一続きに引用してください。"
                           "返事どおりに行動したかどうかは推測しません。")
     if any(row.field in {"thought", "action"} and

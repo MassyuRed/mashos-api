@@ -2719,43 +2719,122 @@ _DIARY_SCHEDULE_ITEM = re.compile(
     r'散歩|掃除|洗濯|料理|読書|運動|買い物|買い出し|片[付づ]け|昼寝|休憩)')
 
 
-# Only the non-final verbs of a list take the connective stem. The
-# final verb must already express the same past tense and register.
-# A whole object + predicate match keeps a recipient, quotation,
-# future plan or failed attempt out of the list.
+# A different person may only enter a list with a complete, explicitly
+# attributed action. Keep the subject and particle exactly where written.
+_DIARY_ACTOR = rf'(?:{_DIARY_SELF}|母|父|姉|妹|兄|弟|祖母|祖父|両親|友達|友だち|{_ROLE})'
+_DIARY_CHORE = r'(?:掃除|洗濯|散歩|仕事|料理|運動|読書|勉強|練習|買い物|昼寝|休憩)'
 _DIARY_PAST_ACTION = re.compile(
-    r'(?:(?P<time>早朝|朝|午前中?|昼|午後|夕方|夜|深夜)(?:は|に|から)、?)?'
+    rf'(?:(?P<actor>{_DIARY_ACTOR})[はが]、?)?'
+    r'(?:(?P<time>早朝|朝|午前中?|昼|午後|夕方|夜|深夜)(?:は|に|から)、?'
+    rf'(?:(?P<after>{_DIARY_ACTOR})[はが]、?)?)?'
     r'(?:ゆっくり|少し|一人で|ひとりで|しばらく)?'
-    r'(?:(?:掃除|洗濯|散歩|仕事|料理|運動|読書|勉強|練習|買い物|昼寝|休憩)を?し|'
+    rf'(?:(?:{_DIARY_CHORE}(?:を|は|だけ)?し|'
     r'(?:部屋|家|机|台所|洗濯物|荷物)を(?:片[付づ]け|掃除し|整理し)|'
     r'(?:(?:公園|外|近所|川沿い|海辺|街|道)を|(?:駅|学校|家|会社)まで)(?:歩|走|散歩し)|'
     r'(?:本|小説|絵本|漫画)を読|(?:日記|手紙)を書|絵を描|'
     r'(?:本|小説|絵本|漫画|パン|お弁当|お菓子|食材|野菜|牛乳|飲み物|コーヒー)を買|'
     r'(?:コーヒー|お茶|水|牛乳)を飲|(?:朝|昼|晩)?(?:ご飯|ごはん)を食べ)'
-    r'(?P<ending>た|いた|った|んだ|[きみりい]?ました)')
+    r'(?P<ending>た|いた|った|んだ|[きみりい]?ました|(?:られ|[かけられわえまめ])?なかった|(?:られ|[きけみめりれいえ])?ませんでした)'
+    rf'|{_DIARY_CHORE}[をは](?P<deferred>見送った|見送りました|控えた|控えました|やめた|やめました)'
+    rf'|{_DIARY_CHORE}[がは]?(?P<unable>できなかった|できませんでした))')
+# Plain past, connective/polite stem, negative past and potential negative.
 _DIARY_ACTION_ENDINGS = {
-    'し': ('た', ''), 'け': ('た', ''), 'べ': ('た', ''),
-    '歩': ('いた', 'き'), '書': ('いた', 'き'), '描': ('いた', 'き'),
-    '走': ('った', 'り'), '買': ('った', 'い'), '読': ('んだ', 'み'), '飲': ('んだ', 'み'),
+    'し': ('た', '', '', None), 'け': ('た', '', '', 'られ'), 'べ': ('た', '', '', 'られ'),
+    '歩': ('いた', 'き', 'か', 'け'), '書': ('いた', 'き', 'か', 'け'),
+    '描': ('いた', 'き', 'か', 'け'), '走': ('った', 'り', 'ら', 'れ'),
+    '買': ('った', 'い', 'わ', 'え'), '読': ('んだ', 'み', 'ま', 'め'), '飲': ('んだ', 'み', 'ま', 'め'),
 }
 
 
-def _completed_diary_action(unit):
+@dataclass(frozen=True)
+class _DiaryAction:
+    time: int | None
+    polite: bool
+    connective: str | None
+    actor: str | None
+    performed: bool
+
+
+def _diary_list_action(unit):
     match = _DIARY_PAST_ACTION.fullmatch(unit)
-    if not match:
+    if not match or (match['actor'] and match['after']):
         return None
-    stem = unit[:match.start('ending')]
-    plain, suffix = _DIARY_ACTION_ENDINGS[stem[-1]]
-    if match['ending'] not in (plain, suffix + 'ました'):
-        return None
+    actor = match['actor'] or match['after']
     time = _DIARY_TIMES[match['time']][1] if match['time'] else None
-    return time, match['ending'].endswith('ました'), stem + suffix
+    polite = unit.endswith(('ました', 'ませんでした'))
+    if match['unable']:
+        return _DiaryAction(time, polite, None, actor, False)
+    if match['deferred']:
+        root = unit[:match.start('deferred')]
+        verb = '見送り' if match['deferred'].startswith('見送') else match['deferred'][:2]
+        return _DiaryAction(time, polite, root + verb, actor, False)
+    stem = unit[:match.start('ending')]
+    plain, suffix, negative, potential = _DIARY_ACTION_ENDINGS[stem[-1]]
+    if match['ending'] in (plain, suffix + 'ました'):
+        return _DiaryAction(time, polite, stem + suffix, actor, True)
+    if (match['ending'] in (negative + 'なかった', suffix + 'ませんでした')
+            or potential and match['ending'] in (potential + 'なかった', potential + 'ませんでした')):
+        # Never turn a negative or inability into an affirmative connective.
+        return _DiaryAction(time, polite, None, actor, False)
+    return None
+
+
+def _completed_diary_action(unit):
+    # Only the writer's original completed actions can be used as context
+    # for a wish in one field and its outcome in the other.
+    action = _diary_list_action(unit)
+    if action and not action.actor and action.performed:
+        return action.time, action.polite, action.connective
+    return None
+
+
+def _diary_list_actions(units):
+    actions = [_diary_list_action(unit) for unit in units]
+    # Do not silently return to the writer after a different actor. A new
+    # explicit subject is required before an unmarked action or feeling.
+    other = False
+    writer = None
+    for action in actions:
+        if not action or not action.actor:
+            if other:
+                return None
+            continue
+        other = not re.fullmatch(_DIARY_SELF, action.actor)
+        if not other:
+            if writer and writer != action.actor:
+                return None
+            writer = action.actor
+    if other and not writer:
+        return None
+    return actions
+
+
+def _verbatim_activity_diary(lines):
+    # Shorter accounts do not need compression. Admit only whole, unchanged
+    # actions plus the existing verified diary context around them.
+    actions = _diary_list_actions(lines)
+    if (not actions or sum(a is not None for a in actions) < 2
+            or not any(a and (a.actor or not a.performed) for a in actions)):
+        return False
+    start = 0
+    for index, action in enumerate(actions):
+        if action or _DIARY_SCHEDULE_ITEM.fullmatch(lines[index]):
+            if start < index and not _mixed_diary_sequence(lines[start:index], beside_schedule=True):
+                return False
+            start = index + 1
+    return start == len(lines) or _mixed_diary_sequence(lines[start:], beside_schedule=True)
 
 
 def _parallel_diary_blocks(lines, breaks, *, include_actions=False):
-    """Join adjacent time labels or a sequence of completed activities."""
+    """Join adjacent time labels or fully specified past activities."""
     from piece_v2_content_policy import ENVELOPES
 
+    units = [re.split(r'(?<=。)(?!$)', line) for line in lines]
+    if include_actions:
+        activities = _diary_list_actions(unit.removesuffix('。') for row in units for unit in row)
+        if activities is None:
+            return None
+        actions = iter(activities)
     visible = []
     boundaries = []
     previous = None
@@ -2764,7 +2843,7 @@ def _parallel_diary_blocks(lines, breaks, *, include_actions=False):
     surrounding = []
     joined = False
     sentence_count = 0
-    for index, line in enumerate(lines):
+    for index, row in enumerate(units):
         # Keep the author's paragraph breaks. For longer line-by-line
         # diaries an empty line still marks a hard boundary between lists.
         if index in breaks:
@@ -2774,10 +2853,10 @@ def _parallel_diary_blocks(lines, breaks, *, include_actions=False):
             previous_action = None
         # A final line without a stop is still a sentence. Count every
         # written unit before rendering, including unpunctuated lines.
-        for written in re.split(r'(?<=。)(?!$)', line):
+        for written in row:
             unit = written.removesuffix('。')
             label = _DIARY_SCHEDULE_ITEM.fullmatch(unit)
-            action = _completed_diary_action(unit) if include_actions else None
+            action = next(actions) if include_actions else None
             if label or action:
                 if surrounding and not _mixed_diary_sequence(surrounding, beside_schedule=True):
                     return None
@@ -2788,16 +2867,18 @@ def _parallel_diary_blocks(lines, breaks, *, include_actions=False):
                 current = None
             connect = False
             if previous_action and action:
-                before, polite, stem, prior_unit = previous_action
-                when, register, _ = action
-                if before is not None and when is not None and before >= when:
+                prior, prior_unit = previous_action
+                if prior.time is not None and action.time is not None and prior.time >= action.time:
                     return None
                 # Limit each group to three. Do not extend a time marker
                 # over an undated event, or give an earlier verb a new date.
-                connect = (consecutive < 3 and polite == register
-                           and (before is None) == (when is None) and prior_unit != unit)
+                # Split repeated explicit subjects after an initial pair.
+                connect = (consecutive < 3 and prior.connective is not None and prior.polite == action.polite
+                           and (prior.time is None) == (action.time is None) and prior_unit != unit
+                           and (prior.actor is None) == (action.actor is None)
+                           and (consecutive == 1 or not prior.actor or prior.actor != action.actor))
             if connect:
-                visible[-1] = visible[-1].removesuffix('。')[:-len(prior_unit)] + stem + '、' + written
+                visible[-1] = visible[-1].removesuffix('。')[:-len(prior_unit)] + prior.connective + '、' + written
                 joined = True
             elif previous and current and previous[0] == current[0]:
                 if previous[1] >= current[1]:
@@ -2813,7 +2894,7 @@ def _parallel_diary_blocks(lines, breaks, *, include_actions=False):
                 else:
                     visible.append(written)
             previous = current
-            previous_action = (*action, unit) if action else None
+            previous_action = (action, unit) if action else None
             consecutive = consecutive + 1 if connect else 1
     if not joined or (surrounding and not _mixed_diary_sequence(surrounding, beside_schedule=True)):
         return None
@@ -2880,7 +2961,7 @@ def _verbatim_diary_lines(units, *, separate_action=False):
     if len(lines) == 1:
         return bool(_past_personal_difficulty(lines[0])
                     or (_DIARY_PACE_RESOLUTION.fullmatch(lines[0]) and '、' in lines[0]))
-    if _diary_thoughts_together(lines):
+    if _diary_thoughts_together(lines) or _verbatim_activity_diary(lines):
         return True
     if not 2 <= len(lines) <= 3:
         return False

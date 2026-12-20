@@ -304,7 +304,8 @@ _ADVICE_ON_REQUEST = re.compile(
     r'(?:したくない|したくありません|しません|しない)(?:です)?')
 _GIVES_ADVICE = re.compile(
     r'(?:(?:アドバイス|助言)(?:を)?(?:し(?:ます|て|、)|する)|'
-    rf'(?:解決策|解決方法|対処法)を(?:(?:{_PERSON}|本人|相手)に)?(?:提案し(?:ます|て|、)|提案する|伝え(?:ます|て|る)))'
+    rf'(?:アドバイス|助言|解決策|解決方法|対処法)を(?:(?:{_PERSON}|本人|相手)に)?'
+    r'(?:一つ|ひとつ|一言|先に|具体的に)?(?:提案し(?:ます|て|、)|提案する|伝え(?:ます|て|る)|教え(?:ます|て|る)))'
     r'(?=。|、|$|自分|から|その後)')
 
 
@@ -610,13 +611,17 @@ def _clauses(limit):
     # A short list may share one field. Avoid mistaking a comma after a
     # qualifier (e.g. "去年は、") for the start of an unconditional limit.
     for sentence in re.split(r'[。\n]', limit):
-        left, comma, right = sentence.strip().partition('、')
-        if comma and any(check.fullmatch(unicodedata.normalize('NFKC', left.strip()))
-                         for check in (_CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST, _LET_FINISH)):
-            yield left.strip()
-            yield right.strip()
-        elif sentence.strip():
-            yield sentence.strip()
+        start = 0
+        for comma in re.finditer('、', sentence):
+            part = sentence[start:comma.start()].strip()
+            normalized = unicodedata.normalize('NFKC', part)
+            if any(check.fullmatch(normalized) for check in (
+                    _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST, _LET_FINISH)):
+                yield part
+                start = comma.end()
+        rest = sentence[start:].strip()
+        if rest:
+            yield rest
 
 
 def express_limits(limits):
@@ -1004,6 +1009,76 @@ _LISTEN = re.compile(
 def _same_listener(intent, peer):
     wish = _LISTEN.fullmatch(intent)
     return bool(wish and _SAME.get(wish['peer'], wish['peer']) == _SAME.get(peer, peer))
+
+
+def listening_peer(limits, intent):
+    """Only combine independent boundaries for the very same speaker.
+
+    A saved intention has the original conditions but no free-text wish.
+    The speaker must therefore be identifiable from the conditions alone.
+    """
+    kinds, peers = set(), []
+    for limit in limits:
+        for part in _clauses(limit):
+            match = (_RESPECT_SILENCE.fullmatch(part) or _ADVICE_ON_REQUEST.fullmatch(part)
+                     or _LET_FINISH.fullmatch(part))
+            if not match:
+                return None
+            kinds.add(match.re)
+            peers.append(next(p for p in match.groups() if p))
+    if len(kinds) < 2 or len({_SAME.get(p, p) for p in peers}) != 1:
+        return None
+    if intent is None or _same_listener(intent, peers[0]):
+        return peers[0]
+
+
+def listening_step(peer, text):
+    """Identify a proposed first step, independent of card number or title."""
+    # A full stop inside a proposed invitation is not the end of the
+    # action. Distinguish leaving, staying and making room to talk.
+    step = re.sub(r'「[^「」]*」', lambda m: m[0].replace('。', ''), text).partition('。')[0]
+    if (any(_SAME.get(p, p) != _SAME.get(peer, peer)
+            for p in re.findall(rf'({_PERSON}|部下)(?=の|に|と|が|から)', step))
+            or re.search(r'必ず|強制|無理やり|話しません|聞きません|断ります|やめます|尋ねません', step)):
+        return None
+    if (re.search(r'今[^。]{0,12}(?:話せ|時間|都合)', step)
+            and re.search(r'声をかけ|聞き|尋ね|確認し|確かめ', step)
+            and re.search(r'(?:座る|話せる|話す)?(?:席|場所|スペース)を(?:確保|用意|探|空け)', step)):
+        return ('今話せるか聞いてから場所を用意する自分',
+                f'{peer}に、今、少し時間があるか尋ねます。話したいことがあれば、二人で話せる場所を探します。'
+                '話を聞きたいとき、まず相手の都合を確かめてから準備する自分をどう思いますか？',
+                '今、落ち着いて話せる場所が空いているかは分かりません。',
+                '二人で話せる場所を探すこと', 'その場で使える場所')
+    invitation = re.search(r'話したい|話したくな|いつでも|話せる|話していい|相談したくな', step)
+    if invitation and re.search(r'伝え|声をかけ|知らせ|言い', step):
+        if re.search(r'(?:その場|席|そば)を(?:いったん|一度)?離れ|一人で過ごせるように', step):
+            return ('いつでも聞くと伝えていったん離れる自分',
+                    f'{peer}に、話したくなったら声をかけてほしいと伝え、その場を離れます。'
+                    'すぐに話を聞きたいときも、いつ話すかを相手に任せる自分でいたいですか？',
+                    '後で二人の都合が合うかは分かりません。',
+                    '後でも話を聞けると伝えること', 'この後、二人とも手が空く時間')
+        if re.search(r'(?:静かに|黙って|そばで|隣で|その場で)(?:待つ|待ち|見守)', step):
+            return ('声をかけた後もそばで待つ自分',
+                    f'{peer}に、話したいことがあれば聞くと伝え、そばで静かに待ちます。'
+                    '話し始めたら、途中で口を挟まずに聞きます。'
+                    '返事を急かさず、一緒に過ごす時間を大切にする自分をどう感じますか？',
+                    '今、そばで待つ時間を取れるかは分かりません。',
+                    '次の予定までの時間を確かめること', '一緒にいられる時間')
+    if re.search(r'話(?:せる|したい|し始める|を始める)(?:時間|頃合い|機会|タイミング|時)[をがに]?[、 ]*'
+                 r'(?:探し|待ち|見計らい|見つけ|選び|うかがい|伺い)', step):
+        return ('二人で話せる時間を先に探す自分',
+                f'{peer}とゆっくり話せる時間を探します。実際に話すかどうかは本人に任せます。'
+                '気になることがあるとき、まず相手のために時間を空けておく自分をどう思いますか？',
+                '今、二人で落ち着いて話せる時間があるかは分かりません。',
+                'お互いの予定に余裕があるときを探すこと', '二人とも手が空く時間帯')
+    if re.search(r'沈黙|話が途切れ|言葉に詰ま|言葉が出|間が空', step) and re.search(
+            r'待ち|待つ|見守|急かさず|せかさず|黙って|うなず|頷|受け入れ|急がず|間を取|静かに', step):
+        return ('話が途切れても続きを待つ自分',
+                f'{peer}の話が途中で途切れたら、こちらから質問を重ねずに待ちます。'
+                '自分の考えを伝えたくなったときも、まず相手の言葉に耳を傾ける自分をどう感じますか？',
+                '途中で切り上げずに話を聞けるかは分かりません。',
+                '話を聞く時間を空けておくこと', '次の予定までの時間')
+    return _listen_at_their_pace(peer, step)
 
 
 def _listen_at_their_pace(peer, action):
