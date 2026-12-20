@@ -310,3 +310,51 @@ def test_pause_and_resume(app):
     db.script((HERE / "resume_initial.sql").read_text())
     assert not claim(other, uuid4(), uuid4())
     assert save(other, uid, key) == {**out, "first_request": False}
+
+
+def test_upgrade_clock_is_narrow_and_idempotent(app):
+    from ops.cloud_run.live.release_db import sql, upgrade_receipt_time
+    db, first, _ = app
+    uid = person(db)
+    old = save(first, uid)
+    old_rows = db.conn.execute("select to_jsonb(e) from public.emotions e").fetchall()
+    definition = sql("install").split("create function public.emlis_cloud_save(", 1)[1].split("end $$;", 1)[0]
+    previous = definition.replace("    received timestamptz;\n", "")
+    previous = previous[:previous.index("        row_data.created_at :=")] + previous[previous.index("        insert into public.emotions"):]
+    def install(body):
+        db.conn.execute("create or replace function public.emlis_cloud_save(" + body + "end $$;")
+    import psycopg
+    install(previous + "\n")
+    with pytest.raises(psycopg.errors.RaiseException, match="Unexpected save definition"):
+        db.conn.execute(upgrade_receipt_time())
+    install(previous)
+    db.conn.execute(upgrade_receipt_time())
+    db.conn.execute(upgrade_receipt_time())
+    assert db.conn.execute("select to_jsonb(e) from public.emotions e").fetchall() == old_rows
+    assert old["queued"]
+    assert db.conn.execute("select prosrc from pg_proc where proname='emlis_cloud_save'").fetchone()[0] == definition.split("as $$")[1] + "end "
+
+
+@pytest.mark.parametrize("tier", ["free","plus","premium"])
+def test_future_time_clamped_without_duplicate_or_history_change(app, tier):
+    from datetime import timedelta
+    db, first, other = app
+    uid = person(db, tier)
+    for offset in (3, -120):
+        key, eid = uuid4(), uuid4()
+        before = db.conn.execute("select clock_timestamp()").fetchone()[0]
+        authored = before + timedelta(seconds=offset)
+        stamp = authored.astimezone(timezone(timedelta(hours=9))).isoformat()
+        item = dict(draft(), created_at=stamp)
+        result = first.execute("select public.emlis_cloud_save(%s,%s,%s,%s,%s,false)",
+                               (uid, eid, json.dumps(item),key,"a"*64)).fetchone()[0]
+        assert result["queued"]
+        assert save(other, uid, key, eid, read=True) == result
+        assert save(other, uid, key) == {**result,"first_request":False}
+        assert save(other, uid, key, digest="b") == {"conflict":True}
+        stored, queued = db.conn.execute("""select created_at at time zone 'UTC', queued_at
+            from public.emotions e join emlis_delivery.initial i on e.id=i.input_id where e.id=%s""",(eid,)).fetchone()
+        assert (before <= stored <= queued < authored) if offset > 0 else (stored == authored)
+        assert db.conn.execute("""select count(*),bool_and(requested_at=%s and original_time::timestamptz=%s)
+            from emlis_delivery.effects where input_id=%s""",(stored,stored,eid)).fetchone()==(6,True)
+        assert claim(first,uuid4(),uuid4())["input_id"]==str(eid)

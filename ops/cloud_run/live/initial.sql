@@ -80,6 +80,7 @@ declare
     target uuid := p_input_id;
     fresh boolean := false;
     issued timestamptz;
+    received timestamptz;
     plan text;
     conflict constant jsonb := '{"conflict":true}'::jsonb;
 begin
@@ -124,6 +125,15 @@ begin
         row_data := jsonb_populate_record(null::public.emotions,p_record);
         if row_data.created_at is null or coalesce(cardinality(row_data.emotions),0)=0 then
             raise exception 'Missing diary fields' using errcode='22023';
+        end if;
+        -- The browser's clock may be ahead. Only a fresh, future timestamp
+        -- is bounded by DB receipt. Preserve earlier dates and the proof of
+        -- the original request so recovery by submission ID remains exact.
+        row_data.created_at := (p_record->>'created_at')::timestamptz at time zone 'UTC';
+        received := clock_timestamp();
+        if row_data.created_at > (received at time zone 'UTC') then
+            row_data.created_at := received at time zone 'UTC';
+            p_record := jsonb_set(p_record, '{created_at}', to_jsonb(received));
         end if;
         insert into public.emotions(id,user_id,emotions,memo,memo_action,category,emotion_details,
                                    created_at,emotion_strength_avg,is_secret,receive_emlis_questions)

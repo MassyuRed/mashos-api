@@ -11,7 +11,7 @@ import sys
 
 HERE = Path(__file__).resolve().parent
 PINS = {
-    "initial.sql": "3eb5d8a6e2ae1956bd1d1550344d76310344ca0e0e5db3a9cb7ad1668bcd0db9",
+    "initial.sql": "34f305d3299bc6ab156289180d8842fce3ff5d2308702921497e0053f4c00051",
     "effects.sql": "e10995dffa56f59d7326bedaa34c169ee988f5e08d2ecc710ff948329d3cb0ed",
     "aggregate/install.sql": "ebf183e5390cce7849cdcdd3e0290004a167fa23a46b4e40488118d5f123d65b",
     "aggregate/queue.sql": "7a571a3507d00068fd834610696ef2e445c23ad228f3c6fce9a76beac07568ca",
@@ -323,6 +323,41 @@ def sql(mode="rehearse", *, reviewed=None):
         parts.append("notify pgrst,'reload schema';")
     statement = "\n".join([*parts, "end $emlis_db$;\n"])
     return re.sub(r"(?m)^[ \t]*--[^\n]*\n", "", statement)
+
+
+def upgrade_receipt_time():
+    """Replace only the old save routine. Never touch an existing diary or its outbox."""
+    previous = "b65aa572acce8a06abc4e1b97a9e8300f05bfd91589f9d4499a1169cfaf0a84b"
+    definition = sql("install").split("create function public.emlis_cloud_save(", 1)[1].split("end $$;", 1)[0]
+    body = definition.split("as $$", 1)[1] + "end "
+    current = sha256(body.encode()).hexdigest()
+    return f"""do $clock$
+declare
+    routine constant oid := 'public.emlis_cloud_save(uuid,uuid,jsonb,uuid,text,boolean)'::regprocedure;
+    old_acl aclitem[];
+    old_owner oid;
+    source_hash text;
+begin
+    set local search_path = pg_catalog;
+    set local lock_timeout = '1s';
+    if not pg_try_advisory_xact_lock(1162693715, 9) then
+        raise exception 'Concurrent deployment';
+    end if;
+    select proacl, proowner, encode(sha256(convert_to(prosrc,'UTF8')),'hex')
+      into strict old_acl, old_owner, source_hash from pg_proc where oid=routine
+       and not prosecdef and not has_function_privilege('anon',oid,'execute')
+       and not has_function_privilege('authenticated',oid,'execute')
+       and has_function_privilege('service_role',oid,'execute')
+       and proconfig=array['search_path=""','TimeZone=UTC'];
+    if source_hash='{current}' then return; end if;
+    if source_hash is distinct from '{previous}' then raise exception 'Unexpected save definition'; end if;
+    create or replace function public.emlis_cloud_save({definition}end $$;
+    if not exists (select from pg_proc where oid=routine and not prosecdef and proowner=old_owner
+            and proacl is not distinct from old_acl and proconfig=array['search_path=""','TimeZone=UTC']
+            and encode(sha256(convert_to(prosrc,'UTF8')),'hex')='{current}') then
+        raise exception 'Unexpected result';
+    end if;
+end $clock$;"""
 
 
 if __name__ == "__main__":
