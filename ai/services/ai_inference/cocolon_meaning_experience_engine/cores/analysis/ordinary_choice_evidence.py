@@ -1171,7 +1171,7 @@ def _linked_reply_grounds(reason, *, changed):
     return tuple(grounds), extended or not (changed or has_schedule)
 
 
-def _request_reply(context, action, *, invitation=False):
+def _request_reply(context, action, *, invitation=False, allow_assent=False):
     request = (_INVITATION_EVENT if invitation else _REQUEST_EVENT).match(context)
     if not request or not source_context_allows_finite_hints(request[0]):
         return None
@@ -1251,6 +1251,8 @@ def _request_reply(context, action, *, invitation=False):
     if reply != text and reply.startswith('予定'):
         return None
     forms = next((f for f in _RESPONSE_FORMS if reply in f), None)
+    if not forms and allow_assent and re.fullmatch(r'(?:了承|承諾)し(?:た|ました)', reply):
+        forms = (reply[:2] + 'した', reply[:2] + 'しました')
     if not forms:
         held = re.sub(rf'^{re.escape(target)}(?:については?|への|の)', '', text)
         if not _HELD_RESPONSE.fullmatch(held):
@@ -1479,7 +1481,7 @@ def _context_choice(record, roots, thoughts, events, memo_events, *, invitation=
 def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_context=False, related_context=False,
                       situated_context=False, scene_reason=False, deliberation=False, request_context=False,
                       invitation_context=False, support_context=False, request_deliberation=False, reply_chain=False,
-                      reply_explanation=False, reply_purpose=False, reply_difference=False):
+                      reply_explanation=False, reply_purpose=False, reply_difference=False, sequence_only=False):
     """Only complete first-person source fields. No inference from the question or category."""
     if 'memo' not in fields:
         return None
@@ -1494,6 +1496,9 @@ def _recorded_context(record, fields, thoughts, events, memo_events, *, linked_c
                 or field['text'].strip() != text or not 1 <= len(text) <= 120):
             return None
         roots.append(dict(field=field['field'], quote=text))
+    if sequence_only:
+        from .reply_sequence import recorded_sequence
+        return recorded_sequence(record, roots, events, memo_events)
     if reply_purpose and _REQUEST_EVENT.match(roots[0]['quote']):
         from .reply_purpose import recorded_purpose
         if choice := recorded_purpose(record, roots, thoughts, events, memo_events, contrast=reply_difference):
@@ -2000,7 +2005,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
                      allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
                      allow_reply_chain=False, allow_reply_explanation=False, allow_reply_purpose=False,
-                     allow_reply_difference=False):
+                     allow_reply_difference=False, allow_reply_sequence=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -2050,6 +2055,11 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
             same = _daily_choice(record, fields, self_passages, decision_passages, wish_passages, shared=True)
             if same:
                 choices.append(same)
+        if allow_reply_sequence:
+            sequence = _recorded_context(record, fields, wish_passages, decision_passages, memo_events,
+                                         sequence_only=True)
+            if sequence:
+                choices.append(sequence)
         if allow_recorded_context:
             context = _recorded_context(record, fields, wish_passages, decision_passages, memo_events,
                                         linked_context=allow_linked_context, related_context=allow_related_context,

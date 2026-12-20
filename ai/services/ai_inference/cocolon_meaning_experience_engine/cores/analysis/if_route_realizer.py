@@ -16,8 +16,8 @@ import re
 
 from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (changes_someones_choice, choice_condition, decides_for_someone, express_limits,
-                                    meeting_notice_peer, shared_windows, supports_action_reflection,
-                                    ungrounded_report)
+                                    listening_peer, listening_step, meeting_notice_peer, shared_windows,
+                                    supports_action_reflection, ungrounded_report)
 from .if_choice_setting import outside_home, situated_choices
 from .if_study_help import study_help
 from .if_route_contracts import (
@@ -786,6 +786,11 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
+    for listening in (False, True):
+        if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
+                receipt['request_ref'], receipt['raw_sha256'], listening):
+            packet = _multiple_limits_view(packet, listening)
+            _require(packet is not None)
     if primary['candidate_set_id'] == 'scenario-set:' + _weighing_choice_suffix(
             receipt['request_ref'], receipt['raw_sha256']):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
@@ -992,6 +997,11 @@ _IF_OWN_ACTIONS = """
 きっかけが同じでも「今できる小さな行動から始める」「同じことを別の見方で捉える」「その選択ができる場や仕組みを整える」など、次も迷ったときに大事にすることを変えます。この例をそのまま写さず、希望に具体的に結びつけます。
 各案のchoiceは「〜します。〜します。」の形で二文。二文目に、似た場面で何を目安にどう動く自分かを書きます。台詞や引用符は使いません。frictionsは本人に必要な作業を一つ。unknownとunmodelled_factorsは実行の前に確かめられる同じ一つの条件です。"""
 _IF_DISTINCT_REASONS = _IF_DISTINCT_REASONS_V1 + _IF_OWN_ACTIONS
+_IF_MULTIPLE_LIMITS = """
+条件は案ごとに振り分けず、すべてを同時に守ってください。各案の全anchorからchoiceへの線に全条件のcondition_idを一度ずつ付け、choiceからunknownへの線のcondition_refsは空にします。
+条件を守ること自体は三案の違いに数えません。今日の具体的な行動と、次も同じように迷ったら何を大切にして選ぶ自分かを一文ずつ書きます。どの案も本人の行動だけで始められるものにします。"""
+_IF_LISTENING = """
+話を聞く側にできる三つの異なる行動を描きます。今話せるか尋ねること、話が途切れたときの聞き方、後でも話せるように伝えることを区別してください。助言や事情の聞き出しに進みません。台詞、相手の気持ちや返事は補いません。unknownとunmodelled_factorsには、時間や場所など、話す前に確かめられる条件を一つだけ書きます。"""
 _IF_SAME_ACTION = """
 本人は今回の行動を決めています。同じことをするにも、何を大事にするかを三通り考えたい場面です。三案とも本人が望む行動を変えません。どの案でも期限と条件を守ります。
 SIMULATED_EXTENSIONのtextは句点で区切る二文です。最初の文で今回の行動と条件を具体的に示します。次の文では、同じ選択を重ねる自分を描きます。一案は自分の望み、別の案は人との関わり、もう一案は自分の生活の中で大切にしたいことなど、本人の希望に合う別々の判断材料を使います。単なる時間帯や手段の違いにしません。
@@ -1549,6 +1559,13 @@ def prepare_if_model_request(request, *, response=None):
         if (request.requested_candidate_count == 3 and not choices and len(constraints) == 1
                 and study_help(constraints[0]['text'], intent['text'])):
             variants.insert(0, (variants[0][0] + _IF_STUDY_HELP, selected))
+        if (request.requested_candidate_count == 3 and not choices
+                and variants[0][0] in (_IF_SELF_OVER_TIME + _IF_DISTINCT_REASONS,
+                                       _IF_SELF_OVER_TIME + _IF_REFLECTION_CONTEXT)):
+            peer = listening_peer([s['text'] for s in constraints], intent['text'])
+            if len(constraints) > 1 or peer:
+                suffix = _IF_MULTIPLE_LIMITS + (_IF_LISTENING if peer else '')
+                variants.insert(0, (variants[0][0] + suffix, selected))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
             variants.extend([(message.removesuffix(_IF_OWN_ACTIONS), branch)
@@ -2381,6 +2398,12 @@ def _setting_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'keep-persons-choice-setting-v1'])[7:]
 
 
+def _multiple_limits_suffix(request_ref, raw_sha256, listening):
+    # A saved direction does not carry the original wish. Bind the selected
+    # reading so that constraints alone never trigger a different one on reload.
+    return commitment([request_ref, raw_sha256, 'simultaneous-conditions-v1', listening])[7:]
+
+
 def _weighing_choice_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'weighing-a-choice-v1'])[7:]
 
@@ -2573,6 +2596,63 @@ def _action_reflection(label, text, *, allow_open=False):
     if re.search(r'話す|相談する|伝える|一緒に|知らせる|声をかける', label):
         return f'これからも、{label}でいたいですか？'
     return f'こんなふうに{label}を想像すると、どう感じますか？'
+
+
+def _multiple_limits_view(packet, listening):
+    """Conditions govern the choice, never its unknown consequence.
+
+    Only normalize the fixed anchor(s) -> AI choice -> unknown layout and
+    only when each condition has its own source. The caller still checks
+    the original source text and IDs against the person's actual fields.
+    """
+    rows = []
+    for row in packet['scenarios']:
+        conditions = row['required_conditions']
+        if (type(conditions) is not list or not conditions
+                or sorted(c['source_refs'] for c in conditions) != [[i + 2] for i in range(len(conditions))]
+                or type(row['nodes']) is not list or type(row['edges']) is not list
+                or type(row['frictions']) is not list or len(row['frictions']) > 12
+                or type(row['unmodelled_factors']) is not list or not 1 <= len(row['unmodelled_factors']) <= 12):
+            return None
+        anchors = row['nodes'][:-2]
+        if not anchors or any(n['origin'] != 'OBSERVED_ANCHOR' for n in anchors):
+            return None
+        step, unknown = row['nodes'][-2:]
+        if step['origin'] != 'SIMULATED_EXTENSION' or unknown['origin'] != 'UNKNOWN':
+            return None
+        ids = [c['condition_id'] for c in conditions]
+        links = []
+        for edge in row['edges']:
+            refs = edge['condition_refs']
+            if type(refs) is not list or len(set(refs)) != len(refs) or any(ref not in ids for ref in refs):
+                return None
+            if edge['from'] in {n['node_id'] for n in anchors} and edge['to'] == step['node_id']:
+                links.append(dict(edge, condition_refs=ids))
+            elif edge['from'] == step['node_id'] and edge['to'] == unknown['node_id']:
+                links.append(dict(edge, condition_refs=[]))
+            else:
+                return None
+        for part in (row['label'], step['text'], unknown['text'], *row['frictions'], *row['unmodelled_factors']):
+            _model_surface(part)
+        rows.append(dict(row, edges=links))
+
+    peer = listening_peer([c['text'] for c in rows[0]['required_conditions']], None) if listening else None
+    views = [listening_step(peer, row['nodes'][-2]['text']) for row in rows] if peer else []
+    if views and all(views) and len({view[0] for view in views}) == len(rows):
+        for row, (title, idea, point, effort, factor) in zip(rows, views, strict=True):
+            *anchors, step, unknown = row['nodes']
+            row.update(label=title, nodes=[*anchors, dict(step, text=idea), dict(unknown, text=point)],
+                       frictions=[effort], unmodelled_factors=[factor])
+    else:
+        habits = _three_habits(packet)
+        trim = _repeated_choice_opener(packet)
+        for row in rows:
+            step = row['nodes'][-2]
+            text = _if_display_text(step, False, trim_opener=trim)
+            question = _action_reflection(row['label'], text)
+            idea = text + question if question else _imagine_choice(text) if habits else text
+            row['nodes'] = [dict(n, text=idea) if n is step else n for n in row['nodes']]
+    return dict(packet, scenarios=rows)
 
 
 def _weighing_choice_view(packet, intent, *, grounded_title=False):
@@ -3189,7 +3269,10 @@ def _realize_model_set(prepared, response, packet):
     # The added instruction constrains generation only. Keep using the
     # same three-way reading and receipt validation as the original prompt.
     instruction = (prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '')
+                   .removesuffix(_IF_LISTENING)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
+    multiple = instruction.endswith(_IF_MULTIPLE_LIMITS)
+    instruction = instruction.removesuffix(_IF_MULTIPLE_LIMITS)
     grounded_title = instruction.endswith(_IF_OWN_ACTIONS)
     instruction = instruction.removesuffix(_IF_OWN_ACTIONS)
     shared = _shared_time_hypotheses(packet) if _IF_SHARED_TIME in instruction else None
@@ -3222,6 +3305,7 @@ def _realize_model_set(prepared, response, packet):
     occupied = None
     explicit = tuple(express_limits(limits))
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
+    listener = listening_peer(limits, request.branch_intent.text) if multiple else None
     help_methods = set()
     conflict = None
     reserved = tuple(_reserved_time(limits))
@@ -3242,10 +3326,14 @@ def _realize_model_set(prepared, response, packet):
     trim_opener = not settled and (two_sentences or instruction.startswith(_IF_HABIT)) and _repeated_choice_opener(packet)
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
+    combined = _multiple_limits_view(packet, bool(listener)) if multiple else None
     in_context = imagine = weighing = setting = None
     specific = _specific_considerations(packet) if settled else None
     same_action = specific or (_same_action_view(packet) if settled else None)
-    if same_action is not None:
+    if combined is not None:
+        packet = combined
+        trim_opener = False
+    elif same_action is not None:
         if specific is not None:
             intent = request.branch_intent.text
             if reply_limit:
@@ -3294,6 +3382,7 @@ def _realize_model_set(prepared, response, packet):
             imagine = _imagine_choice_view(packet, intent=request.branch_intent.text)
         packet = setting or in_context or imagine or packet
     suffix = (_same_action_suffix(prepared.request_ref, response.raw_sha256) if same_action is not None
+              else _multiple_limits_suffix(prepared.request_ref, response.raw_sha256, bool(listener)) if combined is not None
               else _setting_suffix(prepared.request_ref, response.raw_sha256) if setting is not None
               else _weighing_choice_suffix(prepared.request_ref, response.raw_sha256) if weighing is not None
               else _context_choice_suffix(prepared.request_ref, response.raw_sha256) if in_context is not None
@@ -3327,6 +3416,10 @@ def _realize_model_set(prepared, response, packet):
                         if method[0] in help_methods:
                             invalid_ai_choice = True
                         help_methods.add(method[0])
+                if listener and (method := listening_step(listener, raw_text)):
+                    if method[0] in help_methods:
+                        invalid_ai_choice = True
+                    help_methods.add(method[0])
                 if ((two_sentences and _predicts_choice_result(raw_text))
                         or (optional_voice and _requires_everyone_to_speak(raw_text))
                         or (settled and _contradicts_action(raw_text, settled, reply_limit))
@@ -3518,6 +3611,10 @@ def _realize_model_set(prepared, response, packet):
                               if node['origin'] in {'SIMULATED_EXTENSION', 'UNKNOWN'}]
             if authored_choice is None:
                 proposed_words.append(label)
+                if combined is not None:
+                    # Also check the unedited suggestion. A shorter title or
+                    # a question must never disguise a violation of a limit.
+                    proposed_words.extend([raw_proposal['label'], raw_proposal['nodes'][-2]['text']])
                 if grounded_title and outside_home(request.branch_intent.text, proposed_words):
                     invalid_ai_choice = True
                 if (instruction.endswith(_IF_DISTINCT_REASONS_V1)
@@ -3581,7 +3678,7 @@ def _realize_model_set(prepared, response, packet):
         shown.append(dict(scenario_ref=scenario_ref, branch_point_ref=request.branch_point_id, visible_label=label,
             nodes=visible_nodes, edges=visible_edges, required_conditions=conditions, frictions=frictions,
             unmodelled_factors=factors))
-        route_key = _action_route_key(raw_proposal if in_context is not None or same_action is not None
+        route_key = _action_route_key(raw_proposal if combined is not None or in_context is not None or same_action is not None
                                       or weighing is not None or (setting is not None and not from_notice_details)
                                       else proposal)
         if route_key is not None:

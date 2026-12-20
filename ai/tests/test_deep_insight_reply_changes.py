@@ -9,6 +9,7 @@ import pytest
 
 import analysis_cumulative_service as maps
 import analysis_model_source as model
+from analysis_plan_source_choices import restore_view
 from api_deep_insight import HistoryQuestion
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission
 from cocolon_meaning_experience_engine.deep_insight_theme import (
@@ -22,14 +23,12 @@ from test_analysis_v24_direct_capacity_recovery import bind_reply
 from test_deep_insight_question_generation import ask, material, run, select_theme_angle, source, theme_run
 
 
-def test_two_saved_answers_keep_the_first_and_last_reply_in_the_map(choice_sql_source, monkeypatch):
-    db = choice_sql_source
+def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_lane):
     for migration in ('20261121185000_deep_insight_theme_cooldown.sql',
                       '20261121190000_deep_insight_theme_candidate_context.sql'):
         sql_script(db, migration)
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1,'premium')", [OWNER])
-    quote = '行くと返事したが、結局断った'
     assert 'code' not in db.query("""insert into public.emotions values
         ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,'',array['生活'],array['平穏'],'[]')""",
         [str(UUID(int=899)), OWNER, quote + '。'])
@@ -39,16 +38,13 @@ def test_two_saved_answers_keep_the_first_and_last_reply_in_the_map(choice_sql_s
 
     day = call('deep_insight_state')['day']
     answers = {}
-    for lane, answer in [
-        ('theme', '友人から映画に誘われた。いったん断ったけど、予定が空いたし、久しぶりに会いたかったので、行くと答えた。'),
-        ('records', '友人から映画に誘われた。行くと返事したが、仕事が入ったし、翌朝も早かったので、断った。'),
-    ]:
+    for lane, answer in answers_by_lane:
         if lane == 'theme':
             theme = '人間関係'
             context = call('deep_insight_theme_candidate_context', p_theme=theme)
-            result, _ = theme_run(theme, '行くかどうかの決め手になるのは、どんなことですか？',
+            result, _ = theme_run(theme, theme_body,
                                   questions=context['material']['questions'],
-                                  choose_theme=select_theme_angle('invitation', 'priority'))
+                                  choose_theme=select_theme_angle(scene, 'priority'))
         else:
             theme = None
             context = call('deep_insight_candidate_context')
@@ -68,6 +64,17 @@ def test_two_saved_answers_keep_the_first_and_last_reply_in_the_map(choice_sql_s
     def author(request):
         body = json.loads(request.content)
         _, phase, packet = bind_reply(body['messages'])
+        if phase == 'PLAN':
+            # With three sentences the model sees individual source choices.
+            # Select them in order, retaining one field and one answer unit.
+            _, choices, _ = restore_view(json.loads(body['messages'][1]['content']))
+            for node in packet['nodes']:
+                unit, = node['units']
+                root, = unit['evidence']
+                field = root['field']
+                parts = {part: key for (owner, key), part in choices.items() if owner == field}
+                if len(parts) == 3 and ''.join(parts) == root['quote']:
+                    unit['evidence'] = [dict(field=field, quote=key) for key in parts.values()]
         if phase == 'RELATIONS':
             packet['primary_structures'] = []
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
@@ -84,6 +91,17 @@ def test_two_saved_answers_keep_the_first_and_last_reply_in_the_map(choice_sql_s
     current = maps.map_response_for_renderer(asyncio.run(maps.ensure_map(OWNER, ensure=False)), 'semantic.v3')
     assert current['report_id'] == generated['report_id'] and current['report_id']
     assert current['content_text'] == generated['content_text'] and current['meta'] == generated['meta']
+    return current, call, answers
+
+
+def test_two_saved_answers_keep_the_first_and_last_reply_in_the_map(choice_sql_source, monkeypatch):
+    current, call, answers = _save_deep_answers(
+        choice_sql_source, monkeypatch, quote='行くと返事したが、結局断った',
+        scene='invitation', theme_body='行くかどうかの決め手になるのは、どんなことですか？',
+        answers_by_lane=[
+            ('theme', '友人から映画に誘われた。いったん断ったけど、予定が空いたし、久しぶりに会いたかったので、行くと答えた。'),
+            ('records', '友人から映画に誘われた。行くと返事したが、仕事が入ったし、翌朝も早かったので、断った。'),
+        ])
     axis, = current['meta']['overview']['primary_structures']
     assert len(current['meta']['edges']) == 1
     assert 'いったん断りました' in axis['description'] and '行くと答えた理由' in axis['description']
@@ -103,6 +121,16 @@ def test_two_saved_answers_keep_the_first_and_last_reply_in_the_map(choice_sql_s
 
 
 @pytest.mark.parametrize('position', [
+    ("人間関係", "favors", "cue"),
+    ("人間関係", "asking_help", "boundary"),
+    ("自分の価値観", "giving_credit", "priority"),
+    ("自分の価値観", "anonymous", "cue"),
+    ("仕事・学び", "transfer", "priority"),
+    ("仕事・学び", "audience", "outcome"),
+    ("日々の過ごし方", "short_day", "cue"),
+    ("日々の過ごし方", "space", "boundary"),
+    ("これからのこと", "together", "boundary"),
+    ("これからのこと", "trial", "priority"),
     ("人間関係", "favors", "outcome"),
     ("人間関係", "advice", "cue"),
     ("自分の価値観", "ownership", "cue"),
@@ -182,3 +210,82 @@ def test_a_clipped_final_choice_restores_the_full_quote_before_independent_readi
     rejected, _ = run(material(source(text + '。')), ask(quote=text), 'そうしたのはなぜですか？',
                       reading={'verdict': 'reject', 'reason': 'already_answered'})
     assert rejected.candidate is None
+
+
+def test_two_answered_questions_preserve_a_second_change_of_reply_across_plans(choice_sql_source, monkeypatch):
+    db = choice_sql_source
+    premium, call, answers = _save_deep_answers(
+        db, monkeypatch, quote='いったん断ったけど、引き受けたものの、最後は断った',
+        scene='favors', theme_body='引き受けるかどうか、何を一番重視して決めますか？',
+        answers_by_lane=[
+            ('theme', '同僚から受付を頼まれた。時間があったので、引き受けた。'),
+            ('records', '同僚から受付を頼まれた。いったん断ったけど、予定が空いたので引き受けた。でも、急用が入ったので断った。'),
+        ])
+    assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
+    plus = maps.map_response_for_renderer(asyncio.run(maps.ensure_map(OWNER, ensure=False)), 'semantic.v3')
+    assert plus['report_id'] == premium['report_id']
+    for tier, current in [('plus', plus), ('premium', premium)]:
+        assert current['map_subscription_tier'] == tier
+        axis, = current['meta']['overview']['primary_structures']
+        edge, = current['meta']['edges']
+        assert edge['relation_kind'] == 'CONTEXT_CONTRAST'
+        for text in (axis['description'], current['content_text'], edge['explanation']):
+            assert text.index('時間があった') < text.index('予定が空いた') < text.index('急用が入った')
+        nodes = {n['node_ref']: n for n in current['meta']['nodes']}
+        assert len(nodes) == len(answers) == 2 and set(axis['node_refs']) == set(nodes)
+        remaining = answers.copy()
+        for ref, node in nodes.items():
+            raw = call('analysis_cumulative_evidence', p_id=current['report_id'], p_node=ref)
+            item, = maps._project_evidence(OWNER, raw)
+            question, answer = remaining.pop(item['id'])
+            assert item['deep_insight'] == dict(question_text=question, answer_text=answer)
+            assert node['explanation'] == answer and question not in current['content_text']
+            if '急用' in answer:
+                assert node['title'] == '断ったあと、引き受けたが、最後は断った'
+                reason = '急用が入った'
+            else:
+                assert node['title'] == '引き受けた'
+                reason = '時間があった'
+            assert node['context'] == (['選んだ理由', reason] if tier == 'premium' else [])
+        assert not remaining
+
+
+@pytest.mark.parametrize('record,clip,verb', [
+    ('一度引き受けたが、返事を保留したけど、結局断った', '結局断った', '断る'),
+    ('最初は断ったが、引き受けた後で、最終的に断った', '最終的に断った', '断る'),
+    ('返事を保留したが、いったん断ったものの、最後は引き受けた', '引き受けた', '引き受ける'),
+])
+def test_only_the_final_choice_is_queried_after_a_second_change_of_reply(record, clip, verb):
+    rows = material(source(record + '。'))
+    result, calls = run(rows, ask(quote=clip), 'そうしたのはなぜですか？')
+    assert calls[1][1]['quote'] == calls[-1][1]['citation'] == record
+    assert result.candidate.text == f'「{record}」と書いていましたが、最終的に{verb}決め手になったのは何でしたか？'
+    rejected, _ = run(rows, ask(quote=clip), 'そうしたのはなぜですか？',
+                      reading={'verdict': 'reject', 'reason': 'already_answered'})
+    assert not rejected.candidate
+
+
+@pytest.mark.parametrize('clip', ['でも、最終的に断った', '最終的に断った'])
+def test_an_explicit_later_reply_uses_only_its_own_ledger_span(clip):
+    rows = material(source('いったん断ったが、引き受けた。でも、最終的に断った。'))
+    result, calls = run(rows, ask(quote=clip), 'そうしたのはなぜですか？')
+    assert calls[1][1]['quote'] == calls[-1][1]['citation'] == '最終的に断った'
+    assert result.candidate.text == '「最終的に断った」と書いていましたが、断る決め手になったのは何でしたか？'
+
+
+@pytest.mark.parametrize('record,clip', [
+    ('いったん断ったが、引き受けたものの、最後は断った。', 'いったん断った'),
+    ('いったん断ったが、引き受けたものの、最後は断った。', 'いったん断ったが、引き受けた'),
+    ('いったん断ったが、引き受けたものの、最後は断った。', '断った'),
+    ('いったん断ったが、引き受けた。でも、最終的に断った。', '引き受けた'),
+    ('いったん断ったが、引き受けた。でも、急用が入ったので断った。', 'いったん断ったが、引き受けた'),
+    ('いったん断ったが、引き受けた。でも、最終的に断った。仕事が入ったからです。', '最終的に断った'),
+    ('一度引き受けたが、返事を保留したけど、結局断った。予定が入ったからです。', '結局断った'),
+    ('先輩はいったん断ったが、引き受けた。でも、最終的に断った。', '最終的に断った'),
+    ('先輩はいったん断ったが、引き受けたものの、最後は断った。', '最後は断った'),
+    ('いったん断ったが、引き受けたものの、最後は断ったと聞いた。', '最後は断った'),
+    ('いったん断ったが、引き受けたものの、最後は断ったわけではない。', '最後は断った'),
+])
+def test_do_not_ask_about_a_superseded_ambiguous_or_explained_answer(record, clip):
+    result, _ = run(material(source(record)), ask(quote=clip), 'そうしたのはなぜですか？')
+    assert not result.candidate
