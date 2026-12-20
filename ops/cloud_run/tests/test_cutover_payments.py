@@ -425,3 +425,29 @@ def test_apple_delivery_counts_do_not_clear_old_failures(sessions):
     add("Sandbox", True, "EXPIRED", 5)
     add("Sandbox", True, "EXPIRED", 6)
     assert db.execute(query).fetchall()[1] == ("Sandbox", 6, 6, 2, 1)
+
+
+def test_cutover_receipts_separate_old_tests_and_live(sessions):
+    db = sessions.admin
+    db.execute("create table public.store_notification_log (store text, processed boolean, "
+               "payload jsonb, received_at timestamptz default '2026-12-20 01:46:00Z')")
+    db.execute("create table public.emlis_stripe_webhook_events (livemode boolean, processed_at timestamptz)")
+    query = (Path(__file__).resolve().parents[1] / "live/cutover_receipts.sql").read_text()
+    assert len(db.execute(query).fetchall()) == 5
+    db.execute("""insert into public.store_notification_log (store, processed, payload) values
+        ('ios',true,'{"outer":{"data":{"environment":"Sandbox"},"version":"2.0","notificationType":"TEST"}}'),
+        ('ios',false,'{"outer":{"summary":{"environment":"Production"},"version":"2.0"}}'),
+        ('ios',null,'{}'), ('android',true,'{"testNotification":{}}'), ('android',true,'{}');
+        insert into public.store_notification_log values ('ios',false,'{}','2026-12-20 10:45:59+09');
+        insert into public.emlis_stripe_webhook_events values
+          (true,'2026-12-20 10:45:59+09'), (false,'2026-12-20 10:47:00+09'),
+          (true,'2026-12-20 10:47:00+09')""")
+    assert db.execute(query).fetchall() == [
+        ("Apple Production", 1, 0, 1, 0, 1), ("Apple Sandbox", 1, 1, 0, 1, 1),
+        ("Apple Unclassified", 1, 0, 1, 0, 0), ("Google Play", 2, 2, 0, 1, 0),
+        ("Stripe Live", 1, 1, 0, 0, 0)]
+    db.execute("create role authenticated; alter table public.store_notification_log enable row level security; "
+               "grant select on public.store_notification_log,public.emlis_stripe_webhook_events to authenticated")
+    with db.transaction():
+        db.execute("set local role authenticated")
+        assert db.execute(query).fetchall() == []

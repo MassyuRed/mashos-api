@@ -115,6 +115,12 @@ python3 -B create.py refs.json images.json --apply
 
 ### Stripe と Apple の通知先の引継ぎ
 
+**12月20日の切替後。** Google Playの送信先・認証先、Stripe本番の既存の送信先、Apple本番・Sandboxの2件を東京に変更して確認した。Stripeは有効、イベント11種類とAPI版を維持。Appleの編集画面には今回もURLだけが表示された。設定済みの宛先の新規登録や、購入のないイベントの再送は行わない。
+
+[東京への切替後の受信照合](../live/cutover_receipts.sql)は旧API停止後の12月20日10時46分（日本時間）以降の件数だけを返す。管理者の読み取りで5行あることを確認する。行単位の制限がかかっている場合は0行を返す。Appleは本番・Sandbox・環境不明を分けてV2の記録数も確認する。端末や売上への反映を表す数字ではない。Stripeは処理済みの本番記録だけなので、未達や失敗は管理画面の配信履歴と突き合わせる。実績0件のときに実配信の成功としない。
+
+#### 切替時の手順
+
 1. 12月18日 JST にStripe本番で確認した送信先は既存1件、Renderの `/subscription/web/webhook`。通知のAPI版は `2026-11-18.endive` で、[東京の受付と照合した11種類](../tests/test_cutover_payments.py)を購読。切替時に再度この3点と有効状態、未配信・失敗、直近の反映を確認する。
 2. 東京の受付を開き、[空の通知5件](billing_probe.py)と戻し先を確認してから、Stripeの既存送信先の[URLだけを変更](https://docs.stripe.com/api/webhook_endpoints/update)する。パス、署名鍵、通知対象、API版、販売停止設定を維持する。新規作成や権限追加は行わない。返信が不明なら設定を読み直す。切替後はStripe側の配送結果とEmlis側の反映を突き合わせる。障害時は旧受付が利用可能なことを確認し、同じ送信先のURLを元に戻して未反映分だけ照合する。
 3. Appleは[App情報](https://developer.apple.com/help/app-store-connect/configure-in-app-purchase-settings/enter-server-urls-for-app-store-server-notifications/)で本番とSandboxの登録値とバージョンを個別に確認し、元の値を控える。本番は `/subscription/webhooks/apple`、試験は `/subscription/webhooks/apple/sandbox`。署名付きのV2を使う。両方を別々に確認し、障害時は該当先のみ復旧する。空データの拒否だけでは現在の登録先・署名付き実通知の受信を証明できない。
