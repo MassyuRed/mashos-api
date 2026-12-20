@@ -1215,6 +1215,43 @@ def _same_listener(intent, peer):
     return bool(wish and _SAME.get(wish['peer'], wish['peer']) == _SAME.get(peer, peer))
 
 
+_TURN_TIME = r'(?:(?:今度|今|次|今回|これから|ここから)は[、 ]*)?'
+_LISTEN_TO = r'(?:話|悩み|相談)を(?:じっくり|ゆっくり|ただ)?(?:聞|聴)'
+_TURN = re.compile(
+    rf'(?:^|[。！？\n])\s*{_TURN_TIME}(?:私|わたし|自分)[がは][、 ]*{_TURN_TIME}'
+    rf'(?P<peer>{_SPEAKER})(?:(?P<listening>の{_LISTEN_TO}きたい)|'
+    rf'には?(?:(?:私|自分)の)?{_LISTEN_TO}いて(?:ほしい|欲しい))(?:です)?。?$')
+
+
+@dataclass(frozen=True)
+class ConversationTurn:
+    peer: str
+    listening: bool
+
+    def reversed_by(self, text):
+        person = _participant(self.peer)
+        end = r'(?=。|、|$|自分)'
+        if self.listening:
+            return re.search(
+                rf'(?:(?:私|自分)の話を(?:聞|聴)いてもら(?:う|います)|'
+                rf'{person}に(?:話を(?:聞|聴)いてもら(?:う|います)|相談(?:する|します)|'
+                rf'(?:助言|アドバイス|意見)を(?:求める|求めます|お願いする|お願いします))|'
+                rf'{person}[がは](?:(?:私|自分)の話を(?:聞|聴)きます|(?:意見|助言|アドバイス)を求めています)){end}', text)
+        return re.search(rf'{person}の{_LISTEN_TO}(?:く|きます){end}', text)
+
+    @property
+    def question(self):
+        if self.listening:
+            return f'{self.peer}の話を聞くとき、どんなことを大切にしたいですか？'
+        return f'{self.peer}に話を聞いてほしいとき、どう伝えたいですか？'
+
+
+def conversation_turn(intent):
+    # Only the writer's own present wish, never a quote or an earlier turn.
+    if turn := _TURN.search(intent):
+        return ConversationTurn(turn['peer'], bool(turn['listening']))
+
+
 def listening_peer(limits, intent):
     """Only combine independent boundaries for the very same speaker.
 
@@ -1234,9 +1271,12 @@ def listening_peer(limits, intent):
         return None
     if intent is None or _same_listener(intent, peers[0]):
         return peers[0]
+    turn = conversation_turn(intent)
+    if turn and turn.listening and _SAME.get(turn.peer, turn.peer) == _SAME.get(peers[0], peers[0]):
+        return peers[0]
 
 
-def listening_step(peer, text):
+def listening_step(peer, text, *, conversation=False):
     """Identify a proposed first step, independent of card number or title."""
     # A full stop inside a proposed invitation is not the end of the
     # action. Distinguish leaving, staying and making room to talk.
@@ -1245,6 +1285,29 @@ def listening_step(peer, text):
             for p in re.findall(rf'({_PERSON}|部下)(?=の|に|と|が|から)', step))
             or re.search(r'必ず|強制|無理やり|話しません|聞きません|断ります|やめます|尋ねません', step)):
         return None
+    if conversation:
+        # A quiet place, a pause in speech and putting a device away are
+        # different choices. None establishes how the speaker will respond.
+        if (phone := re.search(r'(スマホ|スマートフォン|携帯電話)を(?:置き|置いて|しまい|しまって)', step)) and re.search(
+                r'耳を傾け|話を(?:聞|聴)', step):
+            return (f'{phone[1]}を置いて話を聞く自分',
+                    f'{peer}が話している間、{phone[1]}を置いて耳を傾けます。'
+                    'ほかに気になることがあっても、目の前の人の話に集中する自分をどう思いますか？',
+                    f'{phone[1]}を見ずに過ごせる時間がどれくらいあるかは分かりません。',
+                    f'{phone[1]}からいったん手を離すこと', '話に集中できる時間')
+        if (re.search(r'(?:言葉|話)が途切れ|沈黙', step) and re.search(r'少し待|間を(?:置|お)|沈黙を保', step)
+                and re.search(r'続き.{0,12}(?:尋ね|聞き|確かめ)ます$', step)):
+            return ('少し待ってから続きを尋ねる自分',
+                    f'{peer}の言葉が途切れたら、少し待ってから、まだ話したいことがあるかを尋ねます。'
+                    '沈黙をすぐに埋めず、相手が話を続けたいか確かめる自分をどう感じますか？',
+                    '話の続きをゆっくり聞く時間があるかは分かりません。',
+                    '声をかけるタイミングを考えること', '次の予定までの時間')
+        if re.search(r'(?:場|部屋|周り|周囲)を静かに(?:保ち|し)ます$', step):
+            return ('静かに話せる場を整える自分',
+                    f'{peer}が話したいときに、周りの音を抑えて、落ち着いて話せるようにします。'
+                    '人の話を聞くとき、話しやすい環境にも気を配る自分でいたいですか？',
+                    'その場所で周りの音を抑えられるかは分かりません。',
+                    '話す場所を整えること', '周りの音の大きさ')
     if (re.search(r'今[^。]{0,12}(?:話せ|時間|都合)', step)
             and re.search(r'声をかけ|聞き|尋ね|確認し|確かめ', step)
             and re.search(r'(?:座る|話せる|話す)?(?:席|場所|スペース)を(?:確保|用意|探|空け)', step)):
