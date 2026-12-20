@@ -145,7 +145,7 @@ SAVED_PIECE_PARAGRAPH_SEPARATORS = '\r\n\u2028\u2029'
 SAVED_PIECE_PARAGRAPH_BREAK = re.compile(f'[{SAVED_PIECE_PARAGRAPH_SEPARATORS}]')
 
 
-def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
+def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, int] | None:
     """Read a distinct author-written focus from an oversized thought field.
 
     A complete paragraph keeps the writer's account, condition and caveats
@@ -210,7 +210,7 @@ def long_piece_memo_span(memo: str | None) -> tuple[int, int] | None:
         # Leave earlier selections (including ambiguous choices) untouched.
         # A single personal highlight can identify a complete paragraph.
         # Always keep its surrounding sentences, including qualifications.
-        highlight = _diary_highlight(memo, paragraphs)
+        highlight = _diary_highlight(memo, paragraphs, action)
         if highlight is not None:
             choices = [highlight]
     if len(choices) != 1 or choices[0] is None:
@@ -234,7 +234,57 @@ _HIGHLIGHT_EVENT = re.compile(
     r'[^。、，,！？!?「」『』\s]{2,100}(?:た|んだ|いだ)こと(?:だ|です|だった|でした)[。！!]')
 
 
-def _diary_highlight(memo, paragraphs):
+# A unique first-person decision with a written motive can stand alone.
+# Keep the whole paragraph, including a qualification after the choice.
+_MOTIVE_AND_DECISION = re.compile(
+    r'(?P<self>私|わたし|僕|ぼく|俺|おれ)?(?(self)は[、，,]?)'
+    r'(?P<motive>[^、，,。！？!?\s]{2,96}?た(?:かった|くなかった))'
+    r'(?:(?:ので|から)[、，,]?|。だから[、，,]?|。そこで[、，,])'
+    r'(?(self)|(?:私|わたし|僕|ぼく|俺|おれ)は[、，,]?)'
+    r'(?P<choice>[^、，,。！？!?\s]{2,100}(?:[うくぐすつぬぶむる]|ない))'
+    r'ことに(?:した|しました|決めた|決めました)。')
+_OTHER_DECISION = re.compile(
+    r'ことに(?:し[たま]|決め|な[っり])|決め(?:た|ました)|見送|撤回|中止|やめた|取りやめ|'
+    r'キャンセル|やめました|変更|取り消|まだ迷|迷って|未定|たくなった|気が変わ|考え直|白紙|断念|結局|やっぱり|思い直|つもり|見合わ|保留')
+_QUALIFIED_CONTEXT = re.compile(
+    r'伝聞|の言葉|のセリフ|の台詞|話を聞|と聞|架空|仮に|例えば|たとえば|想像|フィクション|'
+    r'例として|小説の一節|によると|によれば|誤り|間違い|嘘|事実では|冗談|という設定|'
+    r'前言|ではなく|じゃなく|というのは|というのも|［|【|[（）()]')
+
+
+def _reasoned_decision(memo, paragraphs, action):
+    from piece_v2_expression import _DEPENDENT_START, _REFERENCE
+
+    if (not isinstance(action, str) or _HIGHLIGHT_START.search(memo)
+            or _QUALIFIED_CONTEXT.search(memo + '\n' + action)):
+        return None
+    if (_OTHER_DECISION.search(action) or _DEPENDENT_START.match(action.lstrip())
+            or re.search(r'訂正|実際には|実際は|本当は|やっぱり|と書い|と話し|の話|夢の|仮の|事実では|なかった|ていない|ていません', action)):
+        return None
+    chosen = None
+    for paragraph in paragraphs:
+        text = paragraph.group().strip()
+        decision = _MOTIVE_AND_DECISION.match(text)
+        if not decision:
+            if (_OTHER_DECISION.search(text) or _DEPENDENT_START.match(text)
+                    or re.search(r'なかった|わけでは|ないことに|行けず|取りやめ|ていない|ていません', text)):
+                return None
+            continue
+        if chosen is not None:
+            return None
+        motive, choice = decision['motive'], decision['choice']
+        if (_REFERENCE.search(motive) or _REFERENCE.search(choice)
+                or _DEPENDENT_START.match(motive) or _DEPENDENT_START.match(choice)
+                or re.search(r'と言|と話|と書|って(?:言|話|聞)|なら|ほしい|ほしかった|かもしれ|聞いた話', motive + choice)
+                or re.search(r'(?<![曜夜朝昼方週月年日回度])は|が', choice)
+                or re.search(r'が(?:行|帰|読|買|書|見|選|作|食|受|始|決)|は|ので|から[、，,]', motive)
+                or _OTHER_DECISION.search(text[decision.end():])):
+            return None
+        chosen = paragraph
+    return chosen
+
+
+def _diary_highlight(memo, paragraphs, action):
     """Never choose between competing or subsequently corrected highlights."""
     if re.search(r'記録に残し|取り消|撤回|訂正|書き直|本当は|実際には|実際は|やっぱり|'
                  r'という話|の話(?:だ|です|では|[。！])|夢の|もしも|仮の話|例文|'
@@ -249,7 +299,7 @@ def _diary_highlight(memo, paragraphs):
                     or not _HIGHLIGHT_EVENT.match(text, match.end())):
                 return None
             found = paragraph
-    return found
+    return found or _reasoned_decision(memo, paragraphs, action)
 
 
 _WRITTEN_DECISION_REASON = re.compile(
@@ -2005,7 +2055,8 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     reading_start, reading_text = 0, text
     if select_long_memo:
         memo = next((text[start:end] for key, start, end in fields if key == 'memo'), None)
-        long_memo_span = long_piece_memo_span(memo)
+        secondary = next((text[start:end] for key, start, end in fields if key == 'memo_action'), '')
+        long_memo_span = long_piece_memo_span(memo, action=secondary)
         if long_memo_span is None:
             raise unavailable('piece_long_memo_scope')
         reading_start, reading_end = long_memo_span

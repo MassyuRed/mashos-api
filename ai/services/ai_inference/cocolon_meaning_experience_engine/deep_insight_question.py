@@ -880,6 +880,28 @@ _CONTACT_SEQUENCE = re.compile(
     rf"(?:(?:次に|その後|それから)[、，, ]*)?(?P<second>{_RECIPIENT}に[もは]?)(?P=action)を?"
     r"(?P<ending>した|しました|しなかった|しませんでした|できた|できました)")
 
+# An intended contact is not evidence of an attempted call, a delivery
+# or a reply. Only carry the recipient into the body if repeated there.
+_MESSAGE = r"(?:メール|メッセージ|手紙|LINE)"
+_CONTACT_SWITCH = re.compile(
+    r"(?:(?:私|わたし|僕|ぼく)[はが][、，, ]*)?(?:(?:最初は|初めは)[、，, ]*)?"
+    rf"(?:{_RECIPIENT}[にと]は?)?"
+    rf"(?:(?:電話(?:を?する|をかける)|{_MESSAGE}を送る|手紙を出す|直接話す)(?:つもり|予定)(?:だった|でした)"
+    rf"|(?:電話(?:を?しよう|をかけよう)|{_MESSAGE}を送ろう|手紙を出そう|直接話そう)と(?:思った|思いました|した|しました))"
+    r"(?:けれども?|けど|が|ものの)[、，, ]*(?:(?:結局|最後は|最終的には?)[、，, ]*)?"
+    rf"(?P<actual>(?:{_RECIPIENT}に[はも]?)?(?P<second>{_MESSAGE}を送(?:った|りました)"
+    rf"|電話(?:を?し|をかけ)(?:た|ました)|(?:電話|{_MESSAGE})にし(?:た|ました)"
+    r"|手紙を出し(?:た|ました)|直接話し(?:た|ました)))")
+
+
+def _contact_switch_question(switch):
+    actual = switch["actual"]
+    if actual.endswith("送りました"):
+        actual = actual.removesuffix("送りました") + "送った"
+    elif actual.endswith("ました"):
+        actual = actual.removesuffix("ました") + "た"
+    return f"{actual}のは、どんな理由からですか？"
+
 
 def _contact_question(contacts):
     action = contacts["second"] + contacts["action"]
@@ -1266,6 +1288,8 @@ def _recorded_choice_question(anchor):
         return _reply_turn_question(turn)
     if contacts := _CONTACT_SEQUENCE.fullmatch(anchor.quote):
         return _contact_question(contacts) if source_context_allows_finite_hints(anchor.quote) else None
+    if switch := _CONTACT_SWITCH.fullmatch(anchor.quote):
+        return _contact_switch_question(switch)
     if event := _RECORD_EVENT_END.search(anchor.quote):
         context = _event_context(anchor.quote, event)
         return _event_question(event) if source_context_allows_finite_hints(context) else None
@@ -1371,7 +1395,8 @@ def _stated_reason(anchor):
         turn = (_REPLY_TURN.fullmatch(sentence) or _REPLY_AFTER_OTHER.fullmatch(sentence)) if whole_state else None
         event = _RECORD_EVENT_END.search(sentence) if whole_state else None
         impression = whole_state and _personal_impression(sentence)
-        reply = (turn or impression or _FINAL_REPLY.search(sentence) or _CONTACT_SEQUENCE.fullmatch(sentence)
+        switch = _CONTACT_SWITCH.fullmatch(sentence) if whole_state else None
+        reply = (turn or impression or switch or _FINAL_REPLY.search(sentence) or _CONTACT_SEQUENCE.fullmatch(sentence)
                  or (event and (event["listened"] or event["refrained"] or event["advice"]
                                 or event["delay"] or event["asked_wait"])))
         if not following and whole_state and (reason := _DIRECT_REASON.match(remainder)
@@ -1395,6 +1420,8 @@ def _stated_reason(anchor):
             context = _event_context(sentence, event) if event else sentence
             if turn or impression:
                 context = ""
+            elif switch:
+                context = switch["actual"]
             cause = following["cause"]
             # The author's interpretation can explain a response without
             # establishing that the other person really wanted advice.
@@ -1475,6 +1502,12 @@ _EXTERNAL_OUTCOME = re.compile(
 
 def _foreign_reason_anchor(anchor):
     rest = re.split(r"[。！？!?\n\r]", anchor.source.text[anchor.end:], maxsplit=1)[0]
+    # A final choice may only be reported or denied. The planner's
+    # selection can omit both the initial plan and this qualification.
+    prefix = re.split(r"[。！？!?\n\r]", anchor.source.text[:anchor.start])[-1].lstrip()
+    if switch := _CONTACT_SWITCH.match(prefix + anchor.quote + rest):
+        if re.match(r"わけ|訳|の(?:では|じゃ)|と(?!き|ころ)|って|かも|らしい|そう", switch.string[switch.end():]):
+            return True
     if _personal_impression(anchor.quote) or _REPLY_AFTER_OTHER.fullmatch(anchor.quote):
         return not _whole_record_sentence(anchor)
     if _REPLY_IMPRESSION.search(anchor.quote + rest):
@@ -1626,7 +1659,8 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
                     if anchor is None:
                         return "quote_unbound"
                     quote, prefix = anchor.quote, ""
-            if (prefix or tail) and (contacts := _CONTACT_SEQUENCE.fullmatch(prefix + quote + tail)):
+            if (prefix or tail) and (contacts := _CONTACT_SEQUENCE.fullmatch(prefix + quote + tail)
+                                     or _CONTACT_SWITCH.fullmatch(prefix + quote + tail)):
                 # Keep the earlier contact as context. A citation of that
                 # first contact alone cannot be reassigned to the second.
                 if tail or len(prefix) > contacts.start("second"):

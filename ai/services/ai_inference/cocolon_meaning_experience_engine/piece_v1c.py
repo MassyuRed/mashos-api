@@ -21,7 +21,7 @@ from piece_v2_expression import (
 )
 from .contracts import EngineStatus, ExecutionMode
 from .piece_source import (
-    _SIMPLE_NOUN, _calendar_time_adverb_span, _direct_transitive_expression, _PERSON_NAME_LEFT_BOUNDARY,
+    _MOTIVE_AND_DECISION, _SIMPLE_NOUN, _calendar_time_adverb_span, _direct_transitive_expression, _PERSON_NAME_LEFT_BOUNDARY,
     _validated_self_insight_mode, PiecePersonalEvaluation, PieceSourceMeaning, build_piece_source_meaning,
     _literal_self_account, _written_past_self_account_narrator, _finite_self_person_action_account,
     _scoped_finite_self_person_action,
@@ -87,6 +87,11 @@ def _saved_memo_concessions(meaning: PieceSourceMeaning) -> dict[str, int]:
     result = {}
     for (previous, prior_span, prior_evidence), (node, span, evidence) in zip(parts, parts[1:]):
         marker = _SAVED_MEMO_CONCESSIVE_START.match(node.value)
+        # In a selected first-person reason/decision pair, そこで、 can
+        # join the thought to its consequence. Never bind a bare place
+        # reference or license an edit to either of the two clauses.
+        if marker is None and meaning.long_memo_span and _MOTIVE_AND_DECISION.fullmatch(previous.value + node.value):
+            marker = re.match(r'そこで[、，,]', node.value)
         if (marker and prior_evidence.field_path == evidence.field_path == 'memo'
                 and _WRITTEN_ACCOUNT_END.search(previous.value)
                 and not SAVED_PIECE_PARAGRAPH_BREAK.search(original[prior_span.source_end:span.source_start])):

@@ -2766,6 +2766,9 @@ def _diary_activity_context(clause):
     """Retain a separate scene or state without assigning its actor or joining it."""
     if _DIARY_DAY_STATUS.fullmatch(clause) or _DIARY_MEAL_DESCRIPTION.fullmatch(clause):
         return True
+    # Keep a closing wish distinct from both a plan and a past action.
+    if re.fullmatch(rf'(?:{_DIARY_PLAN_TIME})?(?:よく眠り|{_DIARY_PACE}過ごし)(?:たい|たくない)(?:です)?', clause):
+        return True
     if degree := re.match(r'(?:少し|ちょっと)だけ', clause):
         return bool(_DIARY_OWN_STATE.fullmatch(clause[degree.end():]))
     if back := _DIARY_RETURN.match(clause):
@@ -2778,7 +2781,7 @@ def _diary_activity_context(clause):
 # predicate to a preceding event, even when the past register matches.
 _DIARY_RESCHEDULE = re.compile(
     rf'(?:{_DIARY_SLOT}の)?(?:{_DIARY_CHORE}|{_DIARY_ACTIVITY_TOPIC}|{_DIARY_APPOINTMENT}|'
-    r'映画|外出|買い出し|食事|片[付づ]け|ランニング|ジョギング)'
+    r'映画|外出|買い出し|食事|通院|受診|検診|片[付づ]け|ランニング|ジョギング)'
     rf'(?:の予定)?(?:[はを]、?(?:やっぱり|やはり|結局)?{_DIARY_SLOT}に'
     r'(?:(?:変更|延期)?し(?:た|ました|なかった|ませんでした|よう(?:かな)?)|'
     r'(?:変更|延期)?することにし(?:た|ました)|'
@@ -2789,14 +2792,22 @@ _DIARY_RESCHEDULE = re.compile(
 # A different person may only enter a list with a complete, explicitly
 # attributed action. Keep the subject and particle exactly where written.
 _DIARY_ACTOR = rf'(?:{_DIARY_SELF}|母|父|姉|妹|兄|弟|祖母|祖父|両親|夫|妻|息子|娘|子ども|子供|友達|友だち|{_ROLE})'
-_DIARY_DESTINATION = (r'(?:(?:近く|近所|駅前|地元|いつも)の)?(?:公園|学校|会社|職場|駅|本屋|書店|図書館|美術館|博物館|映画館|スーパー|商店街|'
-                      r'カフェ|喫茶店|海|山|パン屋|花屋|薬局|銀行|郵便局|コンビニ|市場|体育館|ジム)')
-_DIARY_ACTION_PLACE = rf'(?:{_DIARY_DESTINATION}|庭|ベランダ|屋上|家|自宅|部屋|台所|キッチン|教室|練習室|スタジオ|畑|川沿い|海辺)'
-_DIARY_TRANSPORT = r'(?:バス|電車|地下鉄|車|自転車|徒歩|タクシー)'
+_DIARY_DESTINATION = (r'(?:(?:近く|近所|駅前|駅|町|地元|いつも)の)?(?:公園|学校|会社|職場|駅|本屋|書店|図書館|美術館|博物館|映画館|スーパー|商店街|'
+                      r'カフェ|喫茶店|海|山|パン屋|花屋|薬局|銀行|郵便局|コンビニ|市場|体育館|ジム|'
+                      r'売店|商店|八百屋|クリーニング店|病院|動物病院|歯医者|クリニック|バス停)')
+_DIARY_ACTION_PLACE = rf'(?:{_DIARY_DESTINATION}|庭|ベランダ|屋上|家|自宅|部屋|玄関|居間|洗面所|浴室|台所|キッチン|教室|練習室|スタジオ|畑|川沿い|海辺)'
+_DIARY_VEHICLE = r'(?:バス|電車|列車|地下鉄|新幹線|タクシー|飛行機|船)'
+_DIARY_TRANSPORT = rf'(?:{_DIARY_VEHICLE}|車|自転車|徒歩)'
 _DIARY_WORK_ITEM = r'(?:資料|書類|会議の資料|議事録|報告書|見積書|請求書|企画書|原稿|メモ|予定表)'
 _DIARY_MEAL_TIME = r'(?:(?:朝|昼|晩|夕)?(?:ご飯|ごはん)|(?:朝|昼|夕|晩)[飯食])'
-_DIARY_FOOD = r'(?:お?弁当|スープ|カレー|パン|食パン|トースト|サンドイッチ|おにぎり|パスタ|うどん|そば|ラーメン)'
+_DIARY_FOOD = (r'(?:お?弁当|スープ|カレー|パン|食パン|トースト|サンドイッチ|おにぎり|パスタ|うどん|そば|ラーメン|'
+               r'卵焼き|玉子焼き|目玉焼き|お?味噌汁|お?みそ汁|サラダ|炒飯|チャーハン|煮物|おかず)')
 _DIARY_MEAL = rf'(?:{_DIARY_MEAL_TIME}|{_DIARY_FOOD})'
+_DIARY_DRINK = r'(?:(?:熱い|温かい|あたたかい|冷たい|ぬるい|濃い|薄い)?(?:コーヒー|お茶|紅茶|緑茶|麦茶))'
+_DIARY_BOOK = r'(?:本|小説|絵本|漫画|雑誌|文庫本|図鑑)'
+_DIARY_BOOK_COUNT = r'(?:(?:[1-9１-９][0-9０-９]?|[一二三四五六七八九]|[二三四五六七八九]?十[一二三四五六七八九]?)冊)?'
+_DIARY_PET = r'(?:犬|猫|いぬ|ねこ|イヌ|ネコ|ペット)'
+_DIARY_DELIVERY = r'(?:荷物|小包|郵便物|手紙|封筒|はがき|葉書|書類)'
 _DIARY_MEAL_DESCRIPTION = re.compile(
     rf'(?:{_DIARY_DATE}の)?{_DIARY_MEAL_TIME}[はも]、?{_DIARY_FOOD}(?:だ|です|だった|でした)')
 _DIARY_PAST_ACTION = re.compile(
@@ -2806,24 +2817,31 @@ _DIARY_PAST_ACTION = re.compile(
     rf'(?:(?P<place>{_DIARY_ACTION_PLACE}|(?P<transport>{_DIARY_TRANSPORT}))で、?)?'
     r'(?:ゆっくり|少し|一人で|ひとりで|しばらく)?'
     rf'(?:(?:(?:{_DIARY_CHORE}|犬の散歩|宿題|復習|予習|残業)(?:を|は|だけ)?し|'
-    r'(?:部屋|家|机|台所|玄関|庭|洗濯物|荷物|洗面所|お?風呂|浴室|トイレ|キッチン|リビング)を(?:片[付づ]け|掃除し|整理し)|'
+    rf'(?:部屋|家|机|台所|玄関|庭|洗濯物|荷物|洗面所|お?風呂|浴室|(?:{_DIARY_PET}の)?トイレ|キッチン|リビング)を(?:片[付づ]け|掃除し|整理し)|'
     r'(?:床|机|窓|テーブル|鏡|食器)を拭|(?:ゴミ|ごみ|資源ごみ)を出|'
     rf'(?P<trip>{_DIARY_DESTINATION}[にへ](?:行|出かけ|向か|寄)|(?:家|自宅)[にへ](?:帰|戻)|'
     rf'(?:{_DIARY_DESTINATION}|家|自宅)まで(?:行|歩|走|散歩し))|'
     rf'(?P<attend>{_DIARY_APPOINTMENT}に出)|'
+    rf'(?:(?:次|始発|最終)の)?{_DIARY_VEHICLE}(?:に乗|を待)|'
+    rf'{_DIARY_DELIVERY}を送|(?:{_DIARY_DELIVERY}|コート|上着|スーツ|シャツ|制服|洋服)を受け取|'
+    r'(?:病院|動物病院|歯医者|クリニック|学校|会社|職場)に電話し|'
     rf'{_DIARY_WORK_ITEM}を(?:作|まとめ|確認し|整理し|作成し|印刷し|提出し|送|見直|仕上げ)|'
     r'(?:天気予報|天気|予定|時刻表|スケジュール)を確認し|'
     r'(?:メール|連絡|メッセージ)を(?:確認し|送|返)|(?:メール|メッセージ)に(?:返信し|返事をし)|'
     r'(?:花|野菜|苗|植物|ハーブ)を(?:育て|植え)|(?:花|野菜|苗|植物)に水を(?:や|あげ)|'
-    r'(?:食器|お?皿|洗濯物|野菜|靴)を洗|(?:洗濯物|布団|タオル)を(?:干|畳|たた|取り込)|'
+    rf'{_DIARY_PET}に(?:ご飯|ごはん|餌|えさ|エサ|おやつ|水)を(?:や|あげ)|'
+    r'(?:(?:庭|畑|花壇)の)?(?:雑草|草)を抜|(?:靴|革靴|歯|鏡|窓)を磨|'
+    r'(?:お?風呂|湯船|温泉)に入|シャワーを浴び|'
+    r'(?:食器|お?皿|洗濯物|野菜|靴|炊飯器|水筒|鍋|フライパン|コップ|茶碗|お弁当箱)を洗|(?:洗濯物|布団|タオル)を(?:干|畳|たた|取り込)|'
+    r'(?:(?:炊飯器|土鍋|鍋)で)?(?:ご飯|ごはん|お?米|玄米|白米)を炊|'
     r'(?:パン|食パン|トースト|お菓子|クッキー|ケーキ|魚|肉|野菜)を焼|'
     rf'(?:{_DIARY_MEAL}|お菓子|曲)を作|(?:音楽|曲|ラジオ)を(?:聴|聞)|'
     r'(?:ギター|ピアノ|バイオリン|ベース)を弾|(?:歌|曲)を歌|(?:写真|動画)を撮|'
-    r'(?:映画|動画|ドラマ|テレビ)を[見観]|(?:本|小説|絵本|漫画)を(?:借り|返)|'
+    rf'(?:映画|動画|ドラマ|テレビ)を[見観]|{_DIARY_BOOK}を{_DIARY_BOOK_COUNT}(?:借り|返|読|買)|'
     r'(?:公園|外|近所|川沿い|海辺|街|道)を(?:歩|走|散歩し)|'
-    r'(?:本|小説|絵本|漫画)を読|(?:日記|手紙|小説|詩)を書|(?:絵|漫画|イラスト)を描|'
-    rf'(?:{_DIARY_FOOD}|本|小説|絵本|漫画|花|苗|お菓子|食材|野菜|牛乳|飲み物|お茶|水|コーヒー|マスク|日用品)を買|'
-    rf'(?:コーヒー|お茶|水|牛乳)を飲|{_DIARY_MEAL}を食べ)'
+    r'新聞を読|(?:日記|手紙|小説|詩|原稿|物語|記事)(?:の続き)?を書|(?:絵|漫画|イラスト)(?:の続き)?を描|'
+    rf'(?:{_DIARY_FOOD}|{_DIARY_DRINK}|新聞|花|苗|お菓子|食材|野菜|果物|りんご|リンゴ|みかん|バナナ|牛乳|飲み物|水|マスク|日用品)を買|'
+    rf'{_DIARY_DRINK}を(?:いれ|淹れ|入れ)|(?:{_DIARY_DRINK}|水|牛乳)を飲|{_DIARY_MEAL}を食べ)'
     # Accept only the exact ending listed for this stem below.
     r'(?P<ending>[ぁ-ん]{1,8})'
     rf'|{_DIARY_CHORE}[をは](?P<deferred>見送った|見送りました|控えた|控えました|やめた|やめました)'
@@ -2831,9 +2849,10 @@ _DIARY_PAST_ACTION = re.compile(
 # Plain past, connective/polite stem, negative past and potential negative.
 _DIARY_ACTION_ENDINGS = {
     stem: endings for stems, endings in (
-        ('し', ('た', '', '', None)), ('けべ見観りてえげめ', ('た', '', '', 'られ')),
-        ('歩書描焼弾拭聴聞', ('いた', 'き', 'か', 'け')), ('行', ('った', 'き', 'か', 'け')),
-        ('走作撮や寄送帰戻', ('った', 'り', 'ら', 'れ')), ('買洗歌か', ('った', 'い', 'わ', 'え')),
+        ('し', ('た', '', '', None)), ('けべ見観りてえげめれび', ('た', '', '', 'られ')),
+        ('歩書描焼弾拭聴聞磨抜炊', ('いた', 'き', 'か', 'け')), ('行', ('った', 'き', 'か', 'け')),
+        ('走作撮や寄送帰戻乗取入', ('った', 'り', 'ら', 'れ')), ('買洗歌か', ('った', 'い', 'わ', 'え')),
+        ('待', ('った', 'ち', 'た', 'て')),
         ('読飲畳た込', ('んだ', 'み', 'ま', 'め')), ('干返出直', ('した', 'し', 'さ', 'せ')),
     ) for stem in stems
 }
@@ -3005,6 +3024,15 @@ def _parallel_diary_blocks(lines, breaks, *, include_actions=False):
                            and ((prior.place is None) == (action.place is None)
                                 or action.time == '帰宅後' or (prior.trip and action.trip and action.time is not None))
                            and (consecutive == 1 or not prior.actor or prior.actor != action.actor))
+                # A first-person topic can lead into the next timed activity.
+                # Keep the time on the second clause. Never extend a setting,
+                # an earlier subject or an unfulfilled action across the pause.
+                if (not connect and consecutive == 1 and prior.actor and not action.actor
+                        and prior_unit.startswith(prior.actor + 'は') and prior.actor != '自分'
+                        and re.fullmatch(_DIARY_SELF, prior.actor)
+                        and not prior.time and not prior.place and action.time
+                        and prior.performed and action.performed and prior.polite == action.polite):
+                    connect = True
             if connect:
                 visible[-1] = visible[-1].removesuffix('。')[:-len(prior_unit)] + prior.connective + '、' + written
                 joined = True

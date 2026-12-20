@@ -137,7 +137,7 @@ def deep_insight_memo_span(source: PieceDeepInsightSourceSnapshot) -> tuple[int,
         raise unavailable('saved_original_projection_invalid') from None
     if not isinstance(record, dict) or not isinstance(record.get('memo'), str):
         return None
-    return long_piece_memo_span(record['memo'])
+    return long_piece_memo_span(record['memo'], action=record.get('memo_action') or '')
 
 
 def build_deep_insight_piece_meaning(request):

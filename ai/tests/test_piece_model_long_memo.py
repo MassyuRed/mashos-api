@@ -69,6 +69,12 @@ DAY_IN_GARDEN = '今日いちばん印象に残ったのは、祖母と畑でト
 DAY_OUT = '今日はたくさん歩いた。今日一番心に残ったのは、友人が駅まで迎えに来てくれたことです。'
 BACKGROUND = '展示の写真を机に置きました。\n' * 45
 ACTION = '会で頼まれた資料を机に置きました。\n' * 39
+LESSON = '私は自分のペースで練習したかったので、来月から個人レッスンを受けることにした。'
+FABRIC = 'わたしは材料を無駄にしたくなかったから、余った布で巾着を作ることにした。'
+EXHIBIT = '細かい模様をじっくり見たかったので、私はもう一度染め物の展示を見に行くことにしました。'
+FAMILY = '僕は弟と過ごす時間を増やしたかった。だから、日曜は弟と公園でキャッチボールをすることにした。'
+PHONE = '私は孫の声が聞きたかった。そこで、今夜は孫に電話することにしました。'
+WALK = '私は午前中に仕事を終わらせたかったので、朝の散歩を短くすることに決めた。まだ試してはいない。'
 PROFILE = MODEL_MEMO_SELECTION_PROFILE
 
 
@@ -199,6 +205,9 @@ def saved_piece_visual_db(saved_piece_db):
 
 
 @pytest.mark.parametrize('tier,focus,outside,fixed_image_format', [
+    pytest.param('free', LESSON, '今日は音楽教室に行った。', True, id='self-motivated-lesson'),
+    pytest.param('plus', PHONE, '昼は家で本を読んだ。', True, id='self-motivated-call'),
+    pytest.param('premium', FAMILY, '朝は電車で出かけた。', True, id='self-motivated-family'),
     pytest.param('free', DAY_AT_HOME, '早朝に近所を散歩した。', True, id='free-lunch-highlight'),
     pytest.param('plus', DAY_IN_GARDEN, '夕方は台所で食器を洗った。', True, id='plus-garden-highlight'),
     pytest.param('premium', DAY_OUT, '朝は天気がよかった。', True, id='premium-station-highlight'),
@@ -358,3 +367,52 @@ def test_highlight_never_substitutes_for_an_unresolved_or_reported_choice(ambigu
     from cocolon_meaning_experience_engine.piece_source import long_piece_memo_span
 
     assert long_piece_memo_span(BACKGROUND + ambiguous + '\n帰宅後に食事をした。') is None
+
+
+@pytest.mark.parametrize('original,alternate', [
+    (LESSON, LESSON.replace('来月', '今月')),
+    (EXHIBIT, EXHIBIT.replace('もう一度', '初めて')),
+    (FABRIC, FABRIC.replace('したくなかった', 'したかった')),
+    (FAMILY, FAMILY.replace('弟と公園', '兄と公園')),
+    (PHONE, PHONE.replace('電話することにしました', '電話しました')),
+    (WALK, WALK.split('。')[0] + '。'),
+])
+def test_decision_keeps_its_reason_and_limits(original, alternate):
+    test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
+        'premium', original, original, alternate, original.count('。'))
+
+
+@pytest.mark.parametrize('written,action', [
+    (LESSON + '\n' + EXHIBIT, ''),
+    (LESSON + '\n前の決定は白紙に戻した。', ''),
+    (LESSON + '\n行くのをやめました。', ''),
+    (LESSON, '予定を変更した。'),
+    (LESSON, '結局レッスンを受けなかった。'),
+    (LESSON, '取り消しました。'),
+    (LESSON, 'それでも、一度だけ見学に行った。'),
+    (LESSON, '姉の話を書いた。'),
+    ('先輩の発言です。\n' + LESSON, ''),
+    ('例えば次のように書く。\n' + FAMILY, ''),
+    ('母が言った。「' + FAMILY + '」', ''),
+    ('仮の話。\n' + EXHIBIT, ''),
+    ('私が記録に残したいのは、それです。\n' + LESSON, ''),
+    (LESSON.replace('私は', '妹は'), ''),
+    (LESSON.replace('来月から', '母は来月から'), ''),
+    (LESSON.replace('来月から個人レッスン', 'それ'), ''),
+    (PHONE.replace('。そこで、', '。\nそこで、'), ''),
+    (PHONE.replace('そこで、今夜は', 'そこで今夜は'), ''),
+    (FAMILY.replace('だから、', ''), ''),
+    (FAMILY.replace('だから、', 'たぶん、'), ''),
+])
+def test_decision_does_not_absorb_a_report_correction_or_other_choice(written, action):
+    from cocolon_meaning_experience_engine.piece_source import long_piece_memo_span
+
+    assert long_piece_memo_span(BACKGROUND + written, action=action) is None
+
+
+def test_existing_authored_focus_precedes_a_separate_decision():
+    from cocolon_meaning_experience_engine.piece_source import long_piece_memo_span
+
+    for focus in (DAY_AT_HOME, WRITTEN_CHOICE, FOCUS):
+        memo = BACKGROUND + LESSON + '\r\n' + focus
+        assert long_piece_memo_span(memo) == (memo.index(focus), len(memo))

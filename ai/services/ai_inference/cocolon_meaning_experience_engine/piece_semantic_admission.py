@@ -128,7 +128,7 @@ def _piece_model_long_memo_span(source, profile):
             and source.saved_original_json is not None):
         record = json.loads(source.saved_original_json)
         if type(record) is dict and type(record.get('memo')) is str:
-            return long_piece_memo_span(record['memo'])
+            return long_piece_memo_span(record['memo'], action=record.get('memo_action') or '')
     return None
 
 

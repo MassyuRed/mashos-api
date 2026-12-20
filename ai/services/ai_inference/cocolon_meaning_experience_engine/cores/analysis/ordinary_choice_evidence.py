@@ -2009,7 +2009,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
                      allow_reply_chain=False, allow_reply_explanation=False, allow_reply_purpose=False,
                      allow_reply_difference=False, allow_reply_sequence=False, allow_activity_options=False,
-                     allow_diary_options=False):
+                     allow_diary_options=False, allow_adjacent_reasons=False):
     """Read source passages offered to this stage, with exact evidence roots."""
     from .semantic_admission import (
         _semantic_map_evidence, _semantic_qualification_spans, _semantic_v4_view,
@@ -2061,7 +2061,8 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 choices.append(same)
         if allow_diary_options:
             from .diary_options import diary_choices
-            choices.extend(diary_choices(record, fields, memo_events))
+            choices.extend(diary_choices(record, fields, memo_events, adjacent=allow_adjacent_reasons,
+                                          thoughts=wish_passages))
         if allow_activity_options:
             option = _recorded_context(record, fields, wish_passages, decision_passages, memo_events, option_only=True)
             if option:

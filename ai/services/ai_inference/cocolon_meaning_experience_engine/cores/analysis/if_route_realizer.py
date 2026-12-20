@@ -788,7 +788,7 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, _INVITATION_AND_COST, _SHARING_CHORES):
+    for reading in (False, True, _INVITATION_AND_COST, _SHARING_CHORES, _FIRST_EXHIBIT):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
             intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
@@ -2414,6 +2414,14 @@ def _setting_suffix(request_ref, raw_sha256):
 
 _INVITATION_AND_COST = 'invitation-and-cost-v1'
 _SHARING_CHORES = 'sharing-chores-v1'
+_FIRST_EXHIBIT = 'first-exhibit-v1'
+_FIRST_SHOW = re.compile(
+    r'初めて((?:地域の|地元の|学校の)?(?:写真展|作品展|公募展|展示会))に'
+    r'(?:自分の)?(?:写真|作品|絵)を(?:出し|展示し|出展し|出品し)(?:てみ)?たい(?:です)?。?')
+_SHOW_DETAIL = re.compile(r'((?:地域の|地元の|学校の)?写真展)(?:へ)?の(?:応募|出品|開催|展示)(?:要項|期限|日程|規定)')
+_PAST_SHOW = re.compile(
+    r'(?:前回|以前|去年|昨年)の(?:写真展|作品展|公募展|展示会|出展|出品)(?:で|時に)'
+    r'(?:自分が|私が)?(?:好評だった|評価された|展示した|出した|使った|出品した|出展した)')
 
 
 def _multiple_limits_suffix(request_ref, raw_sha256, reading):
@@ -2593,14 +2601,15 @@ def _parallel_priorities(packet, intent):
 _OPEN_REFLECTION = '同じ場面でこの選び方を続ける自分を、どう思いますか？'
 
 
-def _action_reflection(label, text, *, allow_open=False):
+def _action_reflection(label, text, *, allow_open=False, plain=False):
     """Ask about repeating a proposed action, never assert that it is a habit.
 
     Keep the proposed wording as-is. A heading with no support in the
     action, or an ambiguous, quoted or negated step, cannot add a trait.
     """
     if (not re.fullmatch(r'[^。！？「」『』]{3,32}[うくぐすつぬぶむる]自分', label)
-            or not re.fullmatch(r'(?:[^。！？「」『』]{3,240}ます。){1,2}', text)
+            or not (re.fullmatch(r'(?:[^。！？「」『』]{3,240}ます。){1,2}', text)
+                    or (plain and re.fullmatch(r'[^。！？「」『』]{3,240}(?:する|選ぶ|確かめる|作る|決める|探す|比べる)。', text)))
             or re.search(r'ない|ません|なかった|ずに|やめ|必ず|絶対|はず|たく|嫌[いな]|断念|正しい|優秀|人になります|自分になります', label + text)):
         return None
     # Match content words on either side, excluding generic references to
@@ -2609,11 +2618,43 @@ def _action_reflection(label, text, *, allow_open=False):
     if not any(term in text for term in terms if term not in (
             '相手', '自分', '私', '何', '時間', '時', '日', '人', '方', '一', '二', '今', '先', '前', '後')):
         return _OPEN_REFLECTION if allow_open else None
-    if re.search(r'準備|用意|支度|整え|先に|備え', label):
+    if re.search(r'準備|用意|支度|整え|先に|備え', label) or (plain and '前に' in label):
         return f'似た場面でも、{label}でいたいですか？'
-    if re.search(r'話す|相談する|伝える|一緒に|知らせる|声をかける', label):
+    if re.search(r'話す|相談する|伝える|一緒に|知らせる|声をかける', label) or (plain and '言葉にする' in label):
         return f'これからも、{label}でいたいですか？'
     return f'こんなふうに{label}を想像すると、どう感じますか？'
+
+
+def _exhibit_step(row):
+    """A framed sample, a trial display or a digital file may help prepare
+    an entry. A public posting is not submission to the named exhibition.
+    Keep the link to the event only when the proposal itself supplies it.
+    """
+    event = _SHOW_DETAIL.fullmatch(row['unmodelled_factors'][0])
+    if not event:
+        return None
+    show = event[1]
+    text = row['nodes'][-2]['text']
+    if re.search(r'やめ|代わりに|諦め|断念|ません|しない|使わない|公開せず', text):
+        return None
+    if re.search(r'(?:見本|サンプル)を(?:見比べ|比較し)', text) and re.search(r'額装|額縁|フレーム', text):
+        return ('見本を比べて額を選ぶ自分',
+                f'{show}に向けて額の見本を比べ、写真に合うものを選びます。額装と出品にかかる費用の合計が予算に収まるかを確かめます。'
+                '仕上がりと費用の両方を見て決める自分をどう感じますか？',
+                '予算の範囲で選べる額がどれくらいあるかは分かりません。',
+                '額の見本と料金を見比べること', '額装を含めた出品費用')
+    if re.search(r'自宅|家で', text) and re.search(r'窓際|自然光|明るさ', text) and re.search(r'飾る|飾り', text):
+        return ('家で飾り方を試す自分',
+                f'{show}に出す前に、家で写真を飾ってみます。光の当たり方を変えて、写真がどう見えるかを確かめます。'
+                '人に見せる前に、まず手元で試してみる自分でいたいですか？',
+                '展示会場で光がどのように当たるかは分かりません。',
+                '家で飾る場所を変えて見比べること', '展示会場の明るさ')
+    if re.search(r'画像共有|写真共有|オンライン|SNS', text) and re.search(r'アップロード|投稿|公開する|公開します', text):
+        return ('公開される範囲を確かめる自分',
+                f'{show}の応募要項で、写真をデータで送れるか調べます。送れる場合は、写真が誰に公開されるのかを確かめてから応募するか決めます。'
+                '誰にどこまで見せるかを考えてから作品を出す自分をどう思いますか？',
+                '写真をデータで受け付けているかは分かりません。',
+                '応募方法と公開範囲を調べること', '写真展の応募方法と公開範囲')
 
 
 def _multiple_limits_view(packet, reading, *, intent=None):
@@ -2655,7 +2696,15 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         rows.append(dict(row, edges=links))
 
     limits = [c['text'] for c in rows[0]['required_conditions']]
-    if reading == _INVITATION_AND_COST:
+    if reading == _FIRST_EXHIBIT:
+        # A saved direction does not retain the wish. Validate the event
+        # at creation and reconstruct only from the original receipt.
+        wish = _FIRST_SHOW.fullmatch(intent or '')
+        if intent is not None and any((m := _SHOW_DETAIL.fullmatch(row['unmodelled_factors'][0]))
+                                      and (not wish or m[1] != wish[1]) for row in rows):
+            return None
+        views = [_exhibit_step(row) for row in rows] if any('予算' in s for s in limits) else []
+    elif reading == _INVITATION_AND_COST:
         peer = outing_invitee(limits, intent)
         views = [invitation_step(peer, row['nodes'][-2]['text'], intent) for row in rows] if peer else []
     elif reading == _SHARING_CHORES:
@@ -2664,7 +2713,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             return None
         views = [sharing.view(row['nodes'][-2]['text']) for row in rows]
     else:
-        peer = listening_peer(limits, None) if reading else None
+        peer = listening_peer(limits, None) if reading is True else None
         views = [listening_step(peer, row['nodes'][-2]['text']) for row in rows] if peer else []
     if views and all(views) and len({view[0] for view in views}) == len(rows):
         for row, (title, idea, point, effort, factor) in zip(rows, views, strict=True):
@@ -2677,7 +2726,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         for row in rows:
             step = row['nodes'][-2]
             text = _if_display_text(step, False, trim_opener=trim)
-            question = _action_reflection(row['label'], text)
+            question = _action_reflection(row['label'], text, plain=reading == _FIRST_EXHIBIT)
             idea = text + question if question else _imagine_choice(text) if habits else text
             row['nodes'] = [dict(n, text=idea) if n is step else n for n in row['nodes']]
     return dict(packet, scenarios=rows)
@@ -3358,6 +3407,9 @@ def _realize_model_set(prepared, response, packet):
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
     reading = _SHARING_CHORES if sharing else _INVITATION_AND_COST if invitee else bool(listener)
+    first_show = _FIRST_SHOW.fullmatch(request.branch_intent.text)
+    if first_show and multiple:
+        reading = _FIRST_EXHIBIT
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
     in_context = imagine = weighing = setting = None
     specific = _specific_considerations(packet) if settled else None
@@ -3438,6 +3490,8 @@ def _realize_model_set(prepared, response, packet):
         for raw_step in raw_proposal['nodes']:
             if raw_step['origin'] == 'SIMULATED_EXTENSION':
                 raw_text = _model_surface(raw_step['text'])
+                if first_show and _PAST_SHOW.search(raw_text):
+                    invalid_ai_choice = True
                 if _action_identity(raw_text) in prior_statements:
                     conflict = '以前の回答を踏まえて、今度はどんなことを試してみたいですか？'
                 # A second heading for the same way of helping is not a
@@ -3650,6 +3704,10 @@ def _realize_model_set(prepared, response, packet):
                               if node['origin'] in {'SIMULATED_EXTENSION', 'UNKNOWN'}]
             if authored_choice is None:
                 proposed_words.append(label)
+                if first_show and any(re.search(r'画像共有|写真共有|SNS|ハッシュタグ', word)
+                                      and re.search(r'公開(?:する|します)|アップロード(?:する|し)|投稿(?:する|します)', word)
+                                      for word in proposed_words):
+                    invalid_ai_choice = True
                 if sharing and any(sharing.assumes_effect(word) for word in (*proposed_words, *frictions, *factors)):
                     invalid_ai_choice = True
                 if combined is not None:
