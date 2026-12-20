@@ -184,7 +184,39 @@ _REPLY_WORDS = r'(?:行く|行ける|行きます|行けます|参加する|参�
 _ANSWER = (r'(?:引き受け|承諾し|断り|決め|即答し|参加し|出席し|返事を?し)(?:ます|て(?:から)?|、)'
            rf'|(?:「{_REPLY_WORDS}」|{_REPLY_WORDS})と(?:返事を?し|伝え|答え)(?:ます|て)'
            r'|(?:行く|参加する|即答する|引き受ける|断る|返事を?する|決める)(?=自分|。|$)')
-_NOW = re.compile(_EARLY + r'(?:' + _ANSWER + r')(?=。|、|$|自分|伝え|から|予定|しま)')
+_OFFER = r'(?:[一-龥々ァ-ヴー]{1,14}(?:の[一-龥々ァ-ヴー]{1,14})?を)?引き受け'
+_NOW = re.compile(
+    rf'{_EARLY}(?:{_ANSWER})(?=。|、|$|自分|伝え|から|予定|しま)|'
+    rf'(?:^|[。、 ]|私は|私が){_EARLY}{_OFFER}(?:ます|ると(?:答え|伝え|返事を?し)ます|る)(?=。|、|$|自分)')
+_DECISION = rf'(?:(?:最終|最後の|最終的な)?(?:判断|決定|結論)|(?:{_OFFER}る|参加する|応募する)か(?:どうか)?)'
+_ADVISER = rf'(?:{_PERSON}|上司|部下|先生|相談相手)'
+_KEEP_DECISION = re.compile(
+    rf'(?:私は、?)?(?:({_ADVISER})には?{_DECISION}を|{_DECISION}(?:は|を)({_ADVISER})に)'
+    r'(?:(?:任せ|委ね|決めてもらわ)ない(?:です)?|'
+    r'(?:任せ|委ね|決めてもらい)(?:ません|たくない(?:です)?|たくありません))')
+
+
+def kept_decisions(limits):
+    for limit in limits:
+        for part in _clauses(limit):
+            if decision := _KEEP_DECISION.fullmatch(part):
+                peer = decision[1] or decision[2]
+                yield peer, _delegates_decision(peer)
+
+
+def _delegates_decision(peer):
+    # Distinguish deciding for the writer from offering advice or deciding
+    # a separate matter such as when to meet.
+    names = {peer, _SAME.get(peer, peer)}
+    names.update(name for name, canonical in _SAME.items() if canonical in names)
+    person = rf'(?:{"|".join(sorted(names))}|相談相手|相手)に'
+    handoff = r'(?:任せ|委ね)(?:る|ます|て(?:から)?)|決めてもら(?:う|います|って(?:から)?)'
+    return re.compile(
+        rf'(?:{person}{_DECISION}を|{_DECISION}(?:は|を)[、 ]*{person})(?:{handoff})'
+        r'(?=。|、|$|自分|ことにし)|'
+        rf'(?:^|[。、 ]|最後は|最終的には?){person}(?:私の代わりに)?決めてもら(?:う|います)(?=。|、|$|自分)')
+
+
 _NAME_LIMIT = re.compile(
     rf'(?:私は、?)?(?P<peer>{_PERSON}|相手|その人|知人|部下|上司|同級生)の(?:名前|実名|氏名)(?:を|は|だけは)'
     r'(?:(?:出し|明かし|言い|伝え|挙げ|公表し|書き)(?:たくない(?:です)?|たくありません|ません)|'
@@ -705,7 +737,7 @@ def _clauses(limit):
             normalized = unicodedata.normalize('NFKC', part)
             if any(check.fullmatch(normalized) for check in (
                     _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST, _LET_FINISH,
-                    _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT)):
+                    _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT, _KEEP_DECISION, _LATER)):
                 yield part
                 start = comma.end()
         rest = sentence[start:].strip()

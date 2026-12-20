@@ -359,7 +359,21 @@ def _decision_context_ok(memo, action):
 
 
 def _decision_objects(decision):
-    return set(re.findall(r'[一-龥々ァ-ヴー]{2,}(?=を)', decision['choice']))
+    choice = decision['choice']
+    objects = set(re.findall(r'[一-龥々ァ-ヴー]{2,}(?=を)', choice))
+    # The record being made can be the result in one choice and the
+    # direct object in the next. A place or time alone is not a link.
+    captured = re.search(r'を(写真|動画|映像|音声|文章|日記|メモ|記録)に(?:残す|収める|まとめる)$', choice)
+    if captured:
+        objects.add(captured[1])
+    return objects
+
+
+# Only consider additional time phrases after prior selections have failed.
+# Strip just the time for comparison. The original text and offsets survive.
+_LATER_ACCOUNT_TIME = re.compile(
+    r'^((?:私|わたし|僕|ぼく|俺|おれ)は[、，,]?)(?:朝一番|午前中|昼休み|仕事の後|夕食の後|'
+    r'放課後|午後|今朝|昨夜|昨晩|[月火水木金土日]曜日)に[、，,]?')
 
 
 def _linked_decision_span(memo, paragraphs, action):
@@ -383,7 +397,11 @@ def _linked_decision_span(memo, paragraphs, action):
             # Match across sentence boundaries only. Keep the original
             # line and scalar positions for both the model and the saved Piece.
             recalled = _RETURN_TO_DECISION.fullmatch(whole)
-            if (recalled and (end != start or recalled['events'].count('。') > 1)
+            timed = False
+            if recalled is None and (time := _LATER_ACCOUNT_TIME.match(whole)):
+                recalled = _RETURN_TO_DECISION.fullmatch(time[1] + whole[time.end():])
+                timed = True
+            if (recalled and (timed or end != start or recalled['events'].count('。') > 1)
                     and _decision_pair_ok(recalled)
                     and not re.search(r'つくり話|空想|夢だった|という話|と言った|と話した', recalled['events'])
                     and not re.search(r'(?:私|僕|わたし|ぼく|俺|おれ|友人|同僚|[父母兄姉弟妹]|家族|さん)(?:は|が|も)',

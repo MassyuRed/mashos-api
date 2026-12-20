@@ -1,4 +1,4 @@
-"""Lossless JSON wire spelling for a split character in a long Piece.
+"""Lossless JSON wire spelling for split characters in a long Piece.
 
 The 9B JSON decoder can stop between tokens of one kanji. The list is
 derived from Qwen3.5-9B tokenizer c202236235762e1c871ad0ccb60c8ee5ba337b9a.
@@ -8,6 +8,7 @@ len(tokenizer.encode(chr(n), add_special_tokens=False).ids) > 1.
 Do not infer split tokens just from a character's JIS level.
 """
 import json
+import re
 
 
 _SPLIT_KANJI = frozenset(
@@ -60,16 +61,61 @@ _SPLIT_KANJI = frozenset(
 )
 
 
-def encode_selected_memo(instruction, wire, slots):
-    # Only an exact spelling hint, derived from the visible memo. Do not
-    # disclose omitted material or repair an incomplete response.
+def _split_letters(slots):
     if any(slot['field_path'] != 'memo' for slot in slots.values()):
+        return frozenset()
+    return _SPLIT_KANJI.intersection(''.join(slot['literal'] for slot in slots.values()))
+
+
+def _spelling(slots, split):
+    # Reserve the prefix only inside this request. Never interpret a marker
+    # originally written by the user, including one next to a split glyph.
+    if len(split) < 2 or any('【U' in slot['literal'] for slot in slots.values()):
+        return None
+    return {ord(ch): f'【U{ord(ch):04X}】' for ch in split}
+
+
+def encode_selected_memo(instruction, wire, slots):
+    split = _split_letters(slots)
+    if not split:
         return instruction, wire
-    split = _SPLIT_KANJI.intersection(''.join(s['literal'] for s in slots.values()))
-    if len(split) != 1:
+    if len(split) == 1:
+        char, = split
+        escape = json.dumps(char, ensure_ascii=True)[1:-1]
+        hint = (f'出力するJSON文字列で、原文のUnicodeエスケープ {escape} はそのまま {escape} と記載してください。'
+                '推測で別の文字に置き換えないでください。')
+        return instruction + hint, wire.replace(char, escape)
+
+    # A series of JSON escapes may be read as different kanji. Use an
+    # unambiguous code point per character only in the transmitted literals.
+    table = _spelling(slots, split)
+    if not table:
         return instruction, wire
-    char, = split
-    escape = json.dumps(char, ensure_ascii=True)[1:-1]
-    hint = (f'出力するJSON文字列で、原文のUnicodeエスケープ {escape} はそのまま {escape} と記載してください。'
-            '推測で別の文字に置き換えないでください。')
-    return instruction + hint, wire.replace(char, escape)
+    material = json.loads(wire)
+    for slot in material['control']['field_slots'].values():
+        slot['literal'] = slot['literal'].translate(table)
+    hint = ('\n原文中の【Uで始まる記号は一文字の表記です。記号内の英数字をそのまま写してください。'
+            '記号を漢字に直したり、前後に空白を足したりしないでください。')
+    return instruction + hint, json.dumps(material, ensure_ascii=False, sort_keys=True,
+                                          separators=(',', ':'), allow_nan=False)
+
+
+def decode_selected_memo(fields, slots):
+    """Decode only complete, exact fields. Never repair a partial model answer."""
+    if not any(isinstance(v, str) and '【U' in v for v in fields.values()):
+        return fields
+    table = _spelling(slots, _split_letters(slots))
+    if not table:
+        return fields
+    # Each code point must match the original at the same place in the
+    # same slot. Do not substitute a source block for the model output.
+    reverse = {code: chr(n) for n, code in table.items()}
+    result = {}
+    for key, value in fields.items():
+        if type(value) is not str or value != slots[key]['literal'].translate(table):
+            raise ValueError('piece_model_character_spelling')
+        result[key] = _LETTER.sub(lambda m: reverse[m[0]], value)
+    return result
+
+
+_LETTER = re.compile(r'【U[0-9A-F]{4}】')

@@ -8909,7 +8909,44 @@ def _receive_authored_reaction(original, draft, *, prompt=None, answer=None):
 
 
 def _receive_listening(event, answers, original):
-    from .emlis_question import listening_detail
+    from .emlis_question import _RECIPIENT, listening_detail, listening_perspective
+
+    view = listening_perspective(event, answers)
+    if not view and len(answers) > 1 and listening_perspective(event, answers[:-1]):
+        # A later non-answer must not turn the earlier ambiguity into an
+        # inference. In particular, "I don't know" concerns the open question.
+        prior = _receive_listening(event, answers[:-1], original)
+        last = answers[-1].strip().rstrip('。．.')
+        if re.fullmatch(r'(?:今は|まだ)?(?:答え|話し|言い)たく(?:ありません|ない(?:です)?)', last):
+            return prior + 'このことについては、ここで伺うのを終わりにします。'
+        if re.fullmatch(r'(?:今は|まだ)?(?:よく|自分でも)?(?:分|わ)か(?:りません|らない)(?:です)?', last):
+            return prior + '今はまだ分からないのですね。'
+        if re.fullmatch(r'[^「」『』。．.！？!?\r\n]{1,92}', last):
+            if re.search(r'違いま|訂正|間違|取り消|やっぱり|ではなく', last):
+                return f'{event[0]}のですね。先ほどのお話について、「{last}」と伝えてくださったのですね。'
+            return prior + f'「{last}」とも伺いました。'
+        return prior
+    if view:
+        who = event[2]['consultation']
+        person = _RECIPIENT.get(who, who)
+        wish = f'「{view.wish}」'
+        text = f'{event[0]}のですね。'
+        if view.advice and view.role != 'reported':
+            text += f'{view.advice}というお気持ちもあったのですね。'
+        if view.role == 'own':
+            text += f'{wish}というのは、ご自身のお気持ちだったのですね。'
+        elif view.role == 'reported':
+            contrast = f'ご自身は{view.advice}けれど、' if view.advice else ''
+            text += f'{contrast}{person}からは{wish}という言葉があったのですね。'
+        elif view.role in ('inferred', 'observed'):
+            cue = f'{person}が{view.cue}ことから、' if view.cue else ''
+            text += f'{cue}{wish}と受け取ったのですね。'
+        elif view.role == 'speaker' and len(answers) > 1:
+            text += f'{wish}というのは、{person}のことだったのですね。'
+        else:
+            text += f'{wish}というお話も聞かせてくださって、ありがとうございます。'
+        feeling = _decision_feeling(original)
+        return text + (f'{feeling}も、Emlisに伝わりました。' if feeling else '')
 
     text = _listening_text(event, answers)
     # Keep the writer's uncertainty about what the other person wanted

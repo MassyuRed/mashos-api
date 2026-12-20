@@ -1891,10 +1891,12 @@ def _focused_listener(source, action):
 
 _SPEAKER = rf'(?:(?P<who>相手|その人|{_CONSULT_PARTICIPANT})(?:は|が)[、，,]?)?'
 _LISTENER_REASON_END = r'(?:から(?:です)?|ので|んです)?'
+_LISTEN_WISH = r'(?:まずは?|ただ)?(?:話|気持ち)(?:だけ)?を(?:聞|聴)いて(?:ほ|欲)し(?:い|かった)(?:だけ(?:だ)?)?'
+_LISTEN_OPINION = r'のかな|のだ|んだ|んじゃないかな?|のではないかな?|のかも(?:しれない)?|[のん]だろう'
 _LISTENER_IMPRESSION = re.compile(
     _SPEAKER + r'(?P<reading>(?:(?:助言|アドバイス|答え|解決策|解決方法)(?:を|は)?(?:求めてい?ない|望んでい?ない)'
-    r'|(?:まずは?|ただ)?(?:話|気持ち)(?:だけ)?を(?:聞|聴)いて(?:ほ|欲)し(?:い|かった)(?:だけ(?:だ)?)?))'
-    r'(?P<opinion>のかな|のだ|んだ|んじゃないかな?|のではないかな?|のかも(?:しれない)?|[のん]だろう)?と'
+    rf'|{_LISTEN_WISH}))'
+    rf'(?P<opinion>{_LISTEN_OPINION})?と'
     r'(?P<thought>思った|感じた|思いました|感じました)' + _LISTENER_REASON_END)
 _LISTENER_CUE = re.compile(
     _SPEAKER + r'(?P<cue>(?:(?:解決策|解決方法|対処法|アドバイス|助言|意見)(?:を|は|も)?(?:一度も|特に)?'
@@ -1923,6 +1925,118 @@ def listening_detail(event, words, number):
     found = pattern.fullmatch(words.strip().rstrip('。．.'))
     if found and found.groupdict().get('who') in (None, '相手', 'その人', event[2]['consultation']):
         return found
+
+
+# An unqualified 聞いてほしいと思った can describe the listener's own
+# wish, the speaker's words or an inference. Keep the two wishes separate
+# even when the listener first describes wanting to give advice.
+_LISTENER_SELF = r'(?:私|わたし|僕|ぼく|自分)(?:自身)?'
+_ADVICE_WISH = (
+    rf'(?:(?:{_LISTENER_SELF}は[、，,]?)?(?P<advice>{_ADVICE}を?したかった|'
+    r'(?:自分の)?意見を(?:言い|伝え)たかった)(?:けど|けれども?|のですが|が)[、，,]? *)?')
+_WISH_WORDS = (
+    rf'(?P<quote>「)?(?P<wish>{_LISTEN_WISH}|'
+    rf'(?:(?:まずは?|ただ)(?:聞|聴)いて|{_ADVICE}が|{_ADVICE}を?して)(?:ほ|欲)し(?:い|かった)(?:だけ(?:だ)?)?'
+    r'|(?:ただ)?話を(?:聞|聴)いてもらいた(?:い|かった))(?(quote)」)')
+_WISH_STATEMENT = re.compile(
+    _ADVICE_WISH + rf'(?P<self>{_LISTENER_SELF}[はが][、，,]?)?' + _SPEAKER + _WISH_WORDS
+    + rf'(?:(?P<opinion>{_LISTEN_OPINION})?(?:と|って)(?P<after>{_LISTENER_SELF}[はが])?'
+    r'(?P<thought>思った|感じた|思いました|感じました))?' + _LISTENER_REASON_END)
+_SPEAKER_WORDS = re.compile(
+    _ADVICE_WISH + rf'(?P<who>相手|その人|本人|{_CONSULT_PARTICIPANT})(?:(?P<passive>に|から)|は|が)[、，,]?'
+    + _WISH_WORDS + r'(?:と|って)(?(passive)(?:言われ|頼まれ)(?:た|ました)|(?:言った|言いました|話した|話しました))'
+    + _LISTENER_REASON_END)
+_OWN_READING = re.compile(
+    rf'(?:{_LISTENER_SELF}[がは][、，,]?)?そう(?:思った|感じた|受け取った|思いました|感じました|受け取りました)'
+    rf'(?:だけ)?(?:です|んです)?|{_LISTENER_SELF}の(?:推測|受け取り方|解釈)(?:です|でした)?')
+_STATED_BY_SPEAKER = re.compile(
+    rf'(?P<who>相手|その人|本人|{_CONSULT_PARTICIPANT})(?:[がは](?:直接)?そう(?:言った|言いました|話した|話しました)'
+    r'|(?:に|から)(?:直接)?そう(?:言われた|言われました|頼まれた|頼まれました)|の言葉(?:です|でした)?)')
+
+
+class ListeningPerspective(NamedTuple):
+    wish: str
+    advice: str | None
+    role: str
+    cue: str | None = None
+
+
+def listening_perspective(event, answers):
+    if not event or not answers or not isinstance(event[2], dict) or not event[2].get('consultation'):
+        return None
+    speaker = event[2]['consultation']
+    people = (speaker, '相手', 'その人', '本人')
+    first, *rest = [a.strip().rstrip('。．.') for a in answers]
+    reported = _SPEAKER_WORDS.fullmatch(first)
+    if reported:
+        if not rest and reported['who'] in people:
+            return ListeningPerspective(reported['wish'], reported['advice'], 'reported')
+        return None
+    match = _WISH_STATEMENT.fullmatch(first)
+    if not match or (match['who'] and match['who'] not in people):
+        return None
+    if match['self'] and match['after']:
+        return None
+    # A hedge already attributes the guess to the writer. Leave the
+    # existing unambiguous reading -> clue -> priority sequence intact.
+    if match['opinion'] and listening_detail(event, first, 1):
+        return None
+    if match['who'] and (match['self'] or match['after'] or match['opinion']):
+        if not match['thought']:
+            return None
+        role = 'inferred'
+    elif match['self'] and not match['thought']:
+        role = 'own'
+    else:
+        role = 'speaker' if match['who'] else 'unspecified'
+    cue = None
+    for reply in rest:
+        if role == 'inferred':
+            clue = listening_detail(event, reply, 2)
+            if not clue:
+                return None
+            cue = clue['cue'].replace('話していました', '話していた')
+            role = 'observed'
+            continue
+        if role not in ('speaker', 'unspecified'):
+            return None
+        said = _STATED_BY_SPEAKER.fullmatch(reply)
+        repeated = _SPEAKER_WORDS.fullmatch(reply)
+        if ((said and said['who'] in people) or (repeated and not repeated['advice']
+                and repeated['who'] in people and repeated['wish'] == match['wish'])):
+            role = 'reported'
+        elif role == 'speaker' and _OWN_READING.fullmatch(reply):
+            role = 'inferred'
+        elif role == 'unspecified' and (re.fullmatch(rf'{_LISTENER_SELF}(?:の(?:希望|気持ち))?(?:です|でした)?', reply)
+                or re.fullmatch(rf'{_LISTENER_SELF}が{re.escape(match["wish"])}(?:ん)?(?:です|でした)?', reply)):
+            role = 'own'
+        elif role == 'unspecified' and re.sub(r'(?:の(?:気持ち|希望))?(?:です|でした)?$', '', reply) in people:
+            role = 'speaker'
+        else:
+            return None
+    return ListeningPerspective(match['wish'] + (match['opinion'] or ''), match['advice'], role, cue)
+
+
+def split_listening_adverb(event, words, spans):
+    # The ledger also uses ただ as a contrast marker. Keep both original
+    # references only when the adverb and its predicate are contiguous and
+    # the full answer belongs to this consultation. Never join ただ、… .
+    return bool(len(spans) == 2 and spans[0].raw_text == 'ただ'
+            and spans[0].end_index == spans[1].start_index
+            and words.strip().rstrip('。．.') == 'ただ' + spans[1].raw_text
+            and (listening_detail(event, words, 1) or listening_perspective(event, [words])))
+
+
+def _perspective_step(event, perspective):
+    who = event[2]['consultation']
+    person = _RECIPIENT.get(who, who)
+    wish = perspective.wish
+    if perspective.role == 'unspecified':
+        return 'wish_owner', f'「{wish}」というのは、どなたの気持ちですか？'
+    if perspective.role == 'speaker':
+        return 'wish_source', f'「{wish}」と{person}が話したのですか、それともご自身がそう受け取ったのですか？'
+    if perspective.role == 'inferred':
+        return 'wish_cue', f'{person}のどんな言葉や様子から、「{wish}」と受け取ったのですか？'
 
 
 # An intention and what happened next are distinct. In particular, do
@@ -2715,7 +2829,7 @@ _PRIOR_COMMITMENT = re.compile(
     r'(?P<tentative>(?<!ます)と思(?:う|います))?')
 
 
-def decision_step(event, answers, work, *, issued_prompt=None):
+def decision_step(event, answers, work, *, issued_prompt=None, previous_step=None):
     if isinstance(event[2], dict) and event[2].get('routine'):
         if not answers or not event[2].get('daily_prompt'):
             return _routine_step(event[2], answers)
@@ -2763,11 +2877,23 @@ def decision_step(event, answers, work, *, issued_prompt=None):
         about = event[2].get('about')
         named = about or event[2].get('contrast')
         person = _RECIPIENT.get(who, who) if named else '相手'
+        perspective = listening_perspective(event, answers)
         if first and len(answers) == 1:
             verb = '感じた' if first['thought'].startswith('感じ') else '思った'
             guess = first['reading'] + (first['opinion'] or '')
-            return 'reading', f'「{guess}」と{verb}のは、{person}のどんな言葉や様子からですか？'
+            prompt = f'「{guess}」と{verb}のは、{person}のどんな言葉や様子からですか？'
+            # Previously issued clue questions must still accept their answer.
+            if not perspective or issued_prompt == prompt:
+                return 'reading', prompt
+        if perspective:
+            return _perspective_step(event, perspective) if len(answers) < 3 and previous_step != 'reading' else None
         if first and len(answers) == 2 and listening_detail(event, answers[1], 2):
+            # A description of the speaker is not an answer to "whose
+            # wish?" or "did they say that?". Only an actual clue question
+            # can introduce the earlier third-round priority question.
+            if (listening_perspective(event, answers[:1]) and previous_step != 'reading'
+                    and (previous_step or not issued_prompt)):
+                return None
             subject = event[2].get('topic') or ''
             topic = subject if subject.endswith('の') else ''
             when = f'{about or topic}相談を受けたとき' if named else 'そのとき'
@@ -2828,7 +2954,8 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
             previous = decision_step(event, answers[:1], work, issued_prompt=issued[1].prompt_private)
             if not previous or not same_question_prompt(previous[1], issued[1].prompt_private):
                 return None
-        next_step = decision_step(event, answers, work, issued_prompt=replay_prompt if replay else None)
+        next_step = decision_step(event, answers, work, issued_prompt=replay_prompt if replay else None,
+                                  previous_step=previous[0] if count == 2 else None)
     else:
         scene = open_experience(fields.get('memo') or '', fields.get('memo_action') or '')
         if scene and scene.pending and issued and issued[0].prompt_private == scene.prompt:
@@ -2846,9 +2973,10 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
     resolver = thread.resolver()
     spans = [sid for sid in resolver.span_ids
              if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id]
-    if len(spans) != 1:
+    if len(spans) != 1 and not (count == 1 and isinstance(event, tuple)
+            and split_listening_adverb(event, answers[0], resolver.resolve_many(tuple(spans)))):
         return None
-    focus = [n for n in plan.nuclei if n.source_span_ids == tuple(spans)
+    focus = [n for n in plan.nuclei if n.source_span_ids == (spans[-1],)
              and n.source_fields == ('answer_text_private',) and n.semantic_frame.actor == 'current_user']
     if len(focus) != 1:
         return None
@@ -2861,7 +2989,8 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
     target = identity('emlis-target', answer.envelope.envelope_id, row.nucleus_id, purpose)
     if target in control.asked_target_refs:
         return None
-    evidence = (*issued[-1].decision.supporting_evidence_refs, resolver.qualified_ref(spans[0]).evidence.evidence_id)
+    evidence = (*issued[-1].decision.supporting_evidence_refs,
+                *(resolver.qualified_ref(sid).evidence.evidence_id for sid in spans))
     bound = (row.nucleus_id,)
     decision = EmlisQuestionDecisionV1('ASK', target, issued[0].decision.target_kind, evidence,
         'personal_experience_reason' if event else 'personal_received_meaning', bound, bound, control.asked_target_refs,
