@@ -188,36 +188,95 @@ _COUNTED = re.compile(_SELF + rf'(?P<person>{_CONSULT_PARTICIPANT})に(?P<topic>
                       rf'(?:について|のことで)[、，,]?(?P<count>[2-9２-９{_NUMBER[1:]}])(?P<unit>回|度)'
                       r'相談(?:した|しました)')
 _CHOICE = (rf'(?:(?:{_NAMED_SUBJECT})を)?(?:引き受ける|引き受けない|受ける|受けない|断る|断らない|見送る|'
-           r'やめる|続ける|休む|行く|行かない|[一-鿿々ァ-ヺー]{2,10}(?:する|しない))')
+           r'やめる|続ける|休む|行く|行かない|保留にする|[一-鿿々ァ-ヺー]{2,10}(?:する|しない))')
 _BEFORE = re.compile(rf'(?:{_SELF})?(?P<old>{_CHOICE})(?P<ending>つもりだった|と決めた|ことにした)')
 _REVISE = re.compile(
-    rf'(?:{_SELF})?(?:(?:その|前の|先ほどの)判断を訂正して?[、，,]?(?P<new>{_CHOICE})(?:と決めた|ことにした)|'
-    rf'「(?P<before>{_CHOICE})」から「(?P<after>{_CHOICE})」に(?:判断を)?訂正した)')
+    rf'(?:{_SELF})?(?:(?:(?:もう一度|さらに|改めて)[、，,]?)?(?:その|前の|先ほどの)?判断を再?訂正して?[、，,]?'
+    rf'(?P<new>{_CHOICE})(?:と決めた|ことにした)|'
+    rf'「(?P<before>{_CHOICE})」から「(?P<after>{_CHOICE})」に(?:判断を)?再?訂正した)')
+_WRITTEN = re.compile(_SELF + rf'(?P<topic>{_NAMED_SUBJECT})を(?P<original>{_CHOICE})と書いた')
+_REWRITTEN = re.compile(rf'再?訂正して?[、，,]?(?P<edit>{_CHOICE})と書いた')
+_CLARIFIED = re.compile(rf'(?:最初から|初めから)(?P<actual>{_CHOICE})(?P<ending>と決めていた|つもりだった)')
 
 
 def _number(index):
     return _NUMBER.index(index) + 1 if index in _NUMBER else int(index)
 
 
+def _corrected_record(lines, action, follow):
+    """Correcting the account of a decision is not changing the decision."""
+    event = _TURN.fullmatch(action)
+    if len(lines) < 4 or not event or not event['to'] or lines[-2] != '再訂正':
+        return None
+    first, final = _WRITTEN.fullmatch(lines[0]), _CLARIFIED.fullmatch(lines[-1])
+    if not first or not final or first['topic'] != event['topic']:
+        return None
+    edits = [_REWRITTEN.fullmatch(line) for line in lines[1:-2]]
+    if not all(edits):
+        return None
+    for choice in [first['original'], *(edit['edit'] for edit in edits), final['actual']]:
+        if 'を' in choice and choice.partition('を')[0] != event['topic']:
+            return None
+    name = _RECIPIENT.get(event['to'], event['to'])
+    return (f'{event["topic"]}について、{name}に相談したと伺いました。'
+            f'書き直してくださったとおり、ご自身は{lines[-1]}のですね。' + follow)
+
+
+def _revisions(lines, total):
+    # Order the account by the stated position, not the order of the
+    # sentences. Each quoted prior decision must match the latest one.
+    ordered = {}
+    for line in lines:
+        mark = _ORDINAL.match(line)
+        if not mark:
+            return None
+        label = mark['index']
+        position = 1 if label == '最初' else total if label == '最後' else _number(label[0])
+        detail = line[mark.end():]
+        if position > total:
+            return None
+        # Two statements about one round require an explicit second
+        # correction and its exact prior value. They are not two visits.
+        if position in ordered and (position == 1 or '再訂正' not in detail):
+            return None
+        ordered.setdefault(position, []).append((label, detail))
+    if 1 not in ordered or len(ordered) < 2:
+        return None
+    before, original = ordered.pop(1)[0]
+    first = _BEFORE.fullmatch(original)
+    if not first:
+        return None
+    current = first['old']
+    when = '最初、' if before == '最初' else before + 'に'
+    past = 'つもりで' if first['ending'] == 'つもりだった' else 'と決め'
+    parts = [f'ご自身は{when}{current}{past}']
+    changes = [(label, line, i > 0) for pos in sorted(ordered)
+               for i, (label, line) in enumerate(ordered[pos])]
+    for i, (label, line, again) in enumerate(changes):
+        changed = _REVISE.fullmatch(line)
+        if not changed or (again and not changed['before']):
+            return None
+        if changed['before'] and changed['before'] != current:
+            return None
+        new = changed['new'] or changed['after']
+        if new == current:
+            return None
+        if len(changes) == 1:
+            parts.append(f'{label}にその判断を訂正し、{new}ことにした')
+        else:
+            verb = '訂正' if i == 0 else '再訂正'
+            ending = 'した' if i + 1 == len(changes) else 'し'
+            scope = 'さらにその回の判断を' if again else f'{label}には'
+            parts.append(f'{scope}「{new}」と{verb}{ending}')
+        current = new
+    return '、'.join(parts) + 'のですね。'
+
+
 def receive_revision(memo, action, follow):
-    """The ordinal belongs to the named interaction, never the last one by default."""
-    first, sep, later = memo.partition('。')
-    before, after = _ORDINAL.match(first), _ORDINAL.match(later.strip())
-    if not sep or not before or not after:
-        return None
-    early, late = first[before.end():], later.strip()[after.end():]
-    if _REVISE.fullmatch(early):
-        before, after = after, before
-        early, late = late, early
-    initial, changed = _BEFORE.fullmatch(early), _REVISE.fullmatch(late)
-    if not initial or not changed or after['index'] == '最初' or before['index'] == '最後':
-        return None
-    if before['index'] != '最初' and _number(before['index'][0]) != 1:
-        return None
-    old = initial['old']
-    new = changed['new'] or changed['after']
-    if old == new or (changed['before'] and changed['before'] != old):
-        return None
+    """Bind each change to its consultation without implying the decision was acted on."""
+    lines = re.split(r'。\s*', memo)
+    if len(lines) >= 2 and lines[-2] == '再訂正':
+        return _corrected_record(lines, action, follow)
     turns = []
     if counted := _COUNTED.fullmatch(action):
         who, topic = counted['person'], counted['topic']
@@ -229,17 +288,13 @@ def receive_revision(memo, action, follow):
         who, topic = turns[0].person, turns[0].topic
         if any(not t.marker or (t.person, t.topic) != (who, topic) for t in turns[1:]):
             return None
-        n, unit = len(turns), '度' if '度' in after['index'] else '回'
-    position = after['index']
-    if n > len(_NUMBER) or (position != '最後' and not 1 < _number(position[0]) <= n):
+        n, unit = len(turns), '度' if '度目' in memo else '回'
+    if n > len(_NUMBER) or not (decision := _revisions(lines, n)):
         return None
     name = _RECIPIENT.get(who, who)
-    opening = f'{topic}について、{name}に{_NUMBER[n-1]}{unit}相談したのですね。'
+    opening = f'{topic}について、{name}に{_NUMBER[n - 1]}{unit}相談したのですね。'
     replies = [f'{_NUMBER[i]}{unit}目に{t.response}' for i, t in enumerate(turns) if t.response]
     heard = f'{name}は' + _join_actions(replies) + 'と伺いました。' if replies else ''
-    when = '最初、' if before['index'] == '最初' else before['index'] + 'に'
-    past = 'つもりで' if initial['ending'] == 'つもりだった' else 'と決め'
-    decision = f'ご自身は{when}{old}{past}、{position}にその判断を訂正し、{new}ことにしたのですね。'
     return opening + heard + decision + follow
 
 
@@ -336,49 +391,102 @@ _QUOTED_LINE = re.compile(
     rf'(?:[。；;／/\n\r]\s*|[、，,　 \t]\s*(?={_SPEAKER}\s*[:：])|$)')
 
 
-def _dialogue(memo, people):
-    if (memo[:1], memo[-1:]) not in (('「', '」'), ('『', '』')):
+_SEPARATE_LINE = re.compile(
+    rf'(?:(?P<label>{_SPEAKER})(?P<link>[はが])?[、，,：:]?\s*)?'
+    r'(?P<quote>「[^「」『』]{1,80}」|『[^「」『』]{1,80}』)'
+    r'(?P<said>(?:と|って)(?:言った|話した|伝えた|言いました|話しました|伝えました))?'
+    r'(?:[。\n\r]\s*|\s*(?=[「『])|$)')
+
+
+def _dialogue_lines(memo, people):
+    """Keep each occurrence in source order, even where two words are identical."""
+    separate = memo.count('「') + memo.count('『') > 1
+    if separate:
+        body, pattern = memo, _SEPARATE_LINE
+    elif (memo[:1], memo[-1:]) in (('「', '」'), ('『', '』')):
+        body, pattern = memo[1:-1].strip(), _QUOTED_LINE
+    else:
         return None
-    body = memo[1:-1].strip()
-    offset = 0
-    lines = []
-    speakers = set()
+    offset, lines = 0, []
     while offset < len(body):
-        line = _QUOTED_LINE.match(body, offset)
-        if not line or not (words := line['words'].strip()):
+        line = pattern.match(body, offset)
+        if not line:
             return None
         speaker = line['label']
+        if separate and ((line['said'] and not speaker) or (line['link'] and not line['said'])):
+            return None
+        words = (line['quote'][1:-1] if separate else line['words']).strip()
+        if separate and re.search('[:：]', words):
+            inner = _QUOTED_LINE.fullmatch(words)
+            if speaker or not inner or not inner['label']:
+                return None
+            speaker, words = inner['label'], inner['words'].strip()
+        if not words:
+            return None
         if speaker in people:
-            speakers.add(speaker)
             name = _RECIPIENT.get(speaker, speaker)
         elif speaker and re.fullmatch(_LISTENER_SELF, speaker):
-            speakers.add('self')
             name = 'ご自身'
         else:
             if speaker and not re.fullmatch(_UNNAMED, speaker):
                 return None
-            if not speaker and not re.fullmatch(_WORDS, f'「{words}」'):
+            if not speaker and re.search('訂正|撤回|取り消|勘違い|言っていない', words):
                 return None
+            # An unlabelled 私 inside a quote is not the author of the record.
             name = ''
         lines.append((name, words))
         offset = line.end()
-    if len(lines) < 2 or not speakers or (len(speakers) == 1 and all(n for n, _ in lines)):
+    if len(lines) < 2:
         return None
+    named = [name for name, _ in lines if name]
+    if len(named) == len(lines):
+        # Ordinary one-to-one notes already have their own speaker/turn binding.
+        if (separate or len(set(named)) == 1) and len(set(lines)) == len(lines):
+            return None
+    elif not named and len(people) < 2:
+        return None
+    return lines
+
+
+def _dialogue(memo, people):
+    lines = _dialogue_lines(memo, people)
+    if not lines:
+        return None
+    if not any(name for name, _ in lines):
+        return '、'.join(f'「{words}」' for _, words in lines) + 'という言葉があったのですね。'
+    if len(set(lines)) == 1:
+        name, words = lines[0]
+        count = _NUMBER[len(lines) - 1] if len(lines) <= len(_NUMBER) else str(len(lines))
+        return f'{name}は「{words}」と{count}度話したと伺いました。'
     parts = []
     pending, seen = [], set()
-    for name, words in lines:
+    occurrences = set()
+    for i, (name, words) in enumerate(lines):
         if name and name not in seen:
             seen.add(name)
+            occurrences.add((name, words))
             pending.append(f'{name}は「{words}」')
             continue
+        repeated = name and (name, words) in occurrences
         if pending:
-            parts.append('、'.join(pending) + 'と話したのですね。')
+            parts.append('、'.join(pending) + ('と話し、' if repeated else 'と話したのですね。'))
             pending.clear()
-        source = f'{name}からは' if name else ''
-        parts.append(f'{source}「{words}」という言葉もありましたね。')
+        if repeated:
+            parts.append(f'{name}はもう一度「{words}」と話したと伺いました。')
+        elif not name and i and i + 1 < len(lines) and lines[i + 1][0]:
+            parts.append(f'「{words}」という言葉もあり、')
+        else:
+            source = f'{name}からは' if name else ''
+            parts.append(f'{source}「{words}」という言葉もありましたね。')
+        occurrences.add((name, words))
     if pending:
         parts.append('、'.join(pending) + 'と話したと伺いました。')
     return ''.join(parts)
+
+
+def receive_single_dialogue(memo, event, follow):
+    if dialogue := _dialogue(memo, (event[2]['consultation'],)):
+        return event[0] + 'のですね。' + dialogue + _speaker_follow(follow)
 
 
 def _join_actions(actions):

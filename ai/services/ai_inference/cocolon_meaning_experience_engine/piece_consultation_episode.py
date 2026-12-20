@@ -92,21 +92,100 @@ def _revision(sentences):
     return before != after and not any(_UNRESOLVED.search(v) for v in (before, after))
 
 
+_CHANGE = re.compile(
+    rf'(?:(?P<why>[^。「」！？!?\s、]{{2,38}}(?:たかった|なった|いた)ので)、)?'
+    rf'(?P<writer>{_SELF})は、?(?:(?P<participation>参加(?:する|しない|を見送る))'
+    r'(?P<mode>と決めた|ことにした|と書いた)|(?P<original>最初から|初めから)'
+    r'(?P<actual>参加(?:する|しない|を見送る))と決めていた|'
+    r'(?P<duty>[^。、「」!！?？\s]{1,16})を(?P<answer>引き受ける|断る)(?:と決めた|ことにした)|'
+    r'(?P<option>[^。、「」!！?？\s]{1,16})を選んだ)。')
+_FIX = re.compile(r'(?P<next>再|もう一度)?訂正(?:[：:]|して、|。)')
+
+
+def corrected_sequence(sentences):
+    """A written correction must not be shortened to the first or last verdict."""
+    if not 4 <= len(sentences) <= 8:
+        return False
+    first = _START.fullmatch(sentences[0])
+    if not first or first['count'] or _UNRESOLVED.search(first['topic']):
+        return False
+    rest = ''.join(sentences[1:])
+    if len(rest) > 420:
+        return False
+    pattern = re.compile(
+        rf"(?:{re.escape(first['writer'])}は)?{re.escape(first['peer'])}に"
+        rf"{re.escape(first['topic'])}(?:について|の件で|のことで){_AGAIN}相談(?:した|しました)。")
+    history = []
+    while rest:
+        if history:
+            if len(history) == 1 and (repeat := pattern.match(rest)):
+                rest = rest[repeat.end():]
+            fix = _FIX.match(rest)
+            if not fix or (len(history) == 1 and fix['next']):
+                return False
+            rest = rest[fix.end():]
+        change = _CHANGE.match(rest)
+        if (not change or change['writer'] != first['writer']
+                or _UNRESOLVED.search(change['option'] or change['duty'] or '')
+                or re.search(r'訂正|相談|間違|撤回|他人|[はが].*と(?:言|書)', change['why'] or '')):
+            return False
+        if history and (bool(change['option']) != bool(history[0]['option'])
+                        or change['duty'] != history[0]['duty']):
+            return False
+        history.append(change)
+        rest = rest[change.end():]
+    if not 3 <= len(history) <= 4:
+        return False
+    if any(x['mode'] == 'と書いた' or x['original'] for x in history):
+        if not history[-1]['original'] or not all(x['mode'] == 'と書いた' for x in history[:-1]):
+            return False
+    choices = [x['option'] or x['answer'] or (x['participation'] or x['actual']) == '参加する'
+               for x in history]
+    return all(a != b for a, b in zip(choices, choices[1:]))
+
+
 _PAIR = rf'(?P<one>{_PEER})と(?P<two>{_PEER})'
 _SCENE = re.compile(
-    rf'(?P<writer>{_SELF})は、?(?:両親|家族|{_PAIR})'
+    rf'(?P<writer>{_SELF})は、?(?:両親|家族|{_PAIR}|(?P<solo>{_PEER}))'
     rf'(?:(?:に|と)(?P<topic>{_TOPIC})について(?:相談した|話した)|の話を聞いた)。')
 _RECORD = re.compile(
-    rf'(?:(?:二人の返事は|やり取りを)|{_PAIR}のやり取りは)?「(?P<body>[^「」『』\n]+)」'
+    rf'(?:(?:二人の返事は|やり取りを)|{_PAIR}のやり取りは)?「(?P<body>[^「」『』\n]+(?:」「[^「」『』\n]+){{0,3}})」'
     r'(?:と言われた|だった|と話した|と記録した|というやり取りがあった)。')
 _UTTERANCE = re.compile(rf'(?P<speaker>{_PEER}|{_SELF})[：:][ 　]?(?P<words>[^：「」:。!?！？\s]{{1,60}})')
 _SPEECH = re.compile(rf'(?P<speaker>{_PEER})は「[^：「」:。!?！？\s]{{1,60}}」と言った。')
-_OUTCOME = re.compile(r'[^「」。、！？!?\s]{1,48}(?:した|決めた|したい|聞いた|いた|った|んだ|受けた|ました)。')
+_OUTCOME = re.compile(r'[^「」。、！？!?\s]{1,48}(?:した|決めた|したい|聞いた|いた|った|んだ|借りた|受けた|ました)。')
+
+
+_SEPARATE = re.compile(rf'(?:(?P<topic>{_TOPIC})の相談で、)?(?P<speaker>{_PEER})「[^「」：:。!?！？\s]{{1,60}}」。')
+_FAMILY = re.compile('父|母|兄|姉|弟|妹|祖父|祖母|息子|娘|夫|妻')
+_UNNAMED = re.compile(r'[^：「」:。!?！？\s]{1,60}')
+
+
+def _repeated_speech(sentences):
+    # No inference from the alternation of speakers. Require the literal
+    # repetitions and an independent, explicitly first-person outcome.
+    if not 3 <= len(sentences) <= 5:
+        return False
+    writer = re.match(rf'{_SELF}は', sentences[-1])
+    if not writer or not _OUTCOME.fullmatch(sentences[-1][writer.end():]):
+        return False
+    if _UNRESOLVED.search(sentences[-1][writer.end():]):
+        return False
+    speech = sentences[:-1]
+    if _SPEECH.fullmatch(speech[0]):
+        return len(set(speech)) == 1
+    turns = [_SEPARATE.fullmatch(line) for line in speech]
+    if not (all(turns) and turns[0]['topic']) or any(t['topic'] for t in turns[1:]):
+        return False
+    words = [t[0][t.start('speaker'):] for t in turns]
+    return len(set(words)) < len(words) and not _UNRESOLVED.search(turns[0]['topic'])
 
 
 def _dialogue(sentences):
     scene = _SCENE.fullmatch(sentences[0])
-    if not scene or _UNRESOLVED.search(scene['topic'] or ''):
+    if not scene:
+        return _repeated_speech(sentences)
+    if _UNRESOLVED.search(scene['topic'] or ''):
         return False
     writer = scene['writer']
     if not sentences[-1].startswith(writer + 'は'):
@@ -120,17 +199,37 @@ def _dialogue(sentences):
     if len(sentences) == 3 and (record := _RECORD.fullmatch(sentences[1])):
         if record['one'] and {record['one'], record['two']} != named:
             return False
-        lines = re.split('[。！？!?]', record['body'].rstrip('。！？!?'))
+        lines = re.split('[。！？!?](?:」「)?|」「', record['body'].rstrip('。！？!?'))
         matches = [_UTTERANCE.fullmatch(line.strip()) for line in lines]
+        if not 2 <= len(lines) <= 6:
+            return False
+        if not all(matches):
+            # A missing name never inherits an adjacent label. Retain the
+            # intact quotation and the separate writer's outcome together.
+            if (scene['solo'] or any(not m and not _UNNAMED.fullmatch(line.strip())
+                                     for line, m in zip(lines, matches))):
+                return False
+            known = {m['speaker'] for m in matches if m}
+            if not known:
+                return len(named) == 2 and record[0].startswith('二人の返事は')
+            if not named:
+                return all(_FAMILY.fullmatch(p) for p in known)
+            return len(named) == 2 and known <= named
     else:
         matches = [_SPEECH.fullmatch(s) for s in sentences[1:-1]]
     if not (2 <= len(matches) <= 6 and all(matches)):
         return False
     speakers = {m['speaker'] for m in matches} - {writer}
+    if scene['solo']:
+        said = [m[0] for m in matches if m['speaker'] == scene['solo']]
+        return speakers == {scene['solo']} and len(set(said)) < len(said)
     if len(speakers) < 2 or any(re.fullmatch(_SELF, p) for p in speakers):
         return False
     return (speakers == named if named else
-            all(re.fullmatch('父|母|兄|姉|弟|妹|祖父|祖母|息子|娘|夫|妻', p) for p in speakers))
+            all(_FAMILY.fullmatch(p) for p in speakers))
+
+
+_INSCRIPTION = re.compile(r'(?:名前|地名|文字|時刻|日付|番号|案内|住所|値段|店名)が書いて(?:あった|ありました|ある)(?=。|$)')
 
 
 def consultation_span(memo, paragraphs, action):
@@ -144,7 +243,7 @@ def consultation_span(memo, paragraphs, action):
         return
     lines = [p for p in paragraphs if p[0].strip()]
     for start, line in enumerate(lines):
-        if not re.match(rf'{_SELF}は', line[0].strip()) and 'の相談で「' not in line[0]:
+        if not re.match(rf'{_SELF}は', line[0].strip()) and 'の相談で' not in line[0]:
             continue
         if '相談' not in line[0] and '話' not in line[0]:
             continue
@@ -159,7 +258,8 @@ def consultation_span(memo, paragraphs, action):
             if len(sentences) == 2:
                 if not _stated_decision(sentences):
                     continue
-            elif not 3 <= len(sentences) <= 6 or not (_revision(sentences) or _dialogue(sentences)):
+            elif not (corrected_sequence(sentences)
+                      or 3 <= len(sentences) <= 6 and (_revision(sentences) or _dialogue(sentences))):
                 continue
             # Only the explicitly matched reversal of the same initial
             # choice may contain this marker. Other retractions still veto.
@@ -170,7 +270,9 @@ def consultation_span(memo, paragraphs, action):
             if _ACCOUNT_RETRACTION.search(content):
                 continue
             outside = [p[0].strip() for p in lines[:start] + lines[stop:]] + [action.strip()]
-            if any(_ACCOUNT_RETRACTION.search(s) or _ACCOUNT_OUTSIDE.search(s)
+            # An inscription is not an attribution. Check every other word
+            # for reports, other decisions and qualifications as before.
+            if any(_ACCOUNT_RETRACTION.search(s) or _ACCOUNT_OUTSIDE.search(_INSCRIPTION.sub('', s))
                    or _OTHER_DECISION.search(s) or _QUALIFIED_CONTEXT.search(s)
                    or _DEPENDENT_START.match(s) or re.search(
                        r'訂正|相談|書き直|実際|本当|判断|撤回|見直し|決め直|約束|言った|話した|発言|'

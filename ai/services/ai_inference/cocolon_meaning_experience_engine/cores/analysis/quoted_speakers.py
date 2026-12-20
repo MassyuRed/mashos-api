@@ -11,10 +11,10 @@ from .ordinary_choice_evidence import _NAMED_CONTEXT, WrittenChoice, source_cont
 SPEAKER_EDGE = '会話での発言と自分の判断'
 _SELF = r'(?:私|わたし|僕|ぼく|俺|自分)'
 _ROLE_NAME = rf'(?:{_ROLE}|{_NAME}|伯母|叔母|叔父|伯父|{_SELF})'
-_HEAD = re.compile(rf'(?P<topic>{_NAMED_CONTEXT})(?:の相談(?:では?|。)|の話し合いでは?|の話では?|について)、?')
-# Each switch requires a label. No alternating-by-position or implicit turn.
-_COLON = re.compile(rf'(?P<person>{_ROLE_NAME})[：:] *(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？\n]|$)')
-_QUOTES = re.compile(rf'(?P<person>{_ROLE_NAME})(?P<open>「|『)(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？]?)(?P<close>」|』)')
+_HEAD = re.compile(rf'(?P<topic>{_NAMED_CONTEXT}|待ち合わせ場所)(?:の相談(?:では?|。)|の話し合いでは?|の話では?|について)、?')
+# An omitted label is an unknown speaker. It never inherits either neighbour.
+_COLON = re.compile(rf'(?:(?P<person>{_ROLE_NAME})?[：:])? *(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？\n]|$)')
+_QUOTES = re.compile(rf'(?P<person>{_ROLE_NAME})?(?P<open>「|『)(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？]?)(?P<close>」|』)')
 _BRACKETS = {'「': '」', '『': '』'}
 _PURPOSE = re.compile(
     rf'(?P<why>(?:{_NAMED_CONTEXT}|気持ち|混み合う時間|待ち時間|広さ|明るさ|近さ|静かさ)を'
@@ -40,7 +40,11 @@ class _Conversation:
 
     @property
     def people(self):
-        return tuple(dict.fromkeys(person for person, _ in self.remarks if not re.fullmatch(_SELF, person)))
+        return tuple(dict.fromkeys(person for person, _ in self.remarks if person and not re.fullmatch(_SELF, person)))
+
+    @property
+    def anonymous(self):
+        return any(not p for p, _ in self.remarks)
 
     @property
     def key(self):
@@ -55,14 +59,17 @@ def _dialogue(text):
     # Two forms: 「母：…。父：…」 and 姉「…」兄「…」, optionally
     # enclosed together in another matching pair of quotation marks.
     closing = _BRACKETS.get(text[:1])
-    if closing:
-        text = text[1:]
     turns = []
-    pattern = _COLON if _COLON.match(text) else _QUOTES
-    if pattern == _COLON:
-        if not closing or closing not in text:
+    pattern = _QUOTES
+    if closing and _QUOTES.match(text[1:]):
+        text = text[1:]
+    elif closing and not _QUOTES.match(text):
+        pattern = _COLON
+        text, end, tail = text[1:].partition(closing)
+        if not end:
             return
-        text, _, tail = text.partition(closing)
+    else:
+        closing = None
     while match := pattern.match(text):
         if pattern == _QUOTES and _BRACKETS[match['open']] != match['close']:
             return
@@ -72,7 +79,9 @@ def _dialogue(text):
         # A question mark belongs to the speaker's words, not the separator.
         if match['end'] in ('？', '！'):
             speech += match['end']
-        turns.append((match['person'], speech))
+        if not match['person'] and re.search(r'(?:言った|話した|伝えた|聞いた|書いた|答えた)$', speech):
+            return
+        turns.append((match['person'] or '', speech))
         text = text[match.end():].lstrip(' 　')
         if pattern == _QUOTES and text.startswith(('、', '。')) and _QUOTES.match(text[1:]):
             text = text[1:]
@@ -85,8 +94,10 @@ def _dialogue(text):
         tail = text[1:] if closing else text
     if not 2 <= len(turns) <= 5:
         return
-    if tail.startswith('と二人が話した。') and len({p for p, _ in turns}) != 2:
-        return
+    if tail.startswith('と二人が話した。'):
+        named = {p for p, _ in turns if p}
+        if len(named) > 2 or len(named) + sum(not p for p, _ in turns) < 2:
+            return
     ending = re.match(r'(?:(?:と(?:二人が話した|話していた|メモした|記録した))?。|、)', tail)
     if tail and not ending:
         return
@@ -101,11 +112,13 @@ def _read(text):
     if not parsed:
         return
     turns, tail = parsed
-    speakers = {p for p, _ in turns if not re.fullmatch(_SELF, p)}
-    own = [s for p, s in turns if re.fullmatch(_SELF, p)]
-    if len(speakers) + bool(own) < 2 or len(own) + bool(tail) != 1 or tail and not tail.endswith('。'):
+    speakers = {p for p, _ in turns if p and not re.fullmatch(_SELF, p)}
+    own = {(p, s) for p, s in turns if re.fullmatch(_SELF, p)}
+    if len(own) + bool(tail) != 1 or tail and not tail.endswith('。'):
         return
-    decision = own[0] if own else tail[:-1]
+    if (not speakers and not head) or all(re.fullmatch(_SELF, p) for p, _ in turns):
+        return
+    decision = next(iter(own))[1] if own else tail[:-1]
     before = _OWNER.match(decision)
     if before:
         decision = decision[before.end():]
@@ -139,9 +152,57 @@ def preview(fields, nodes):
     return [dict(n, units=[pending(u) for u in n['units']]) if n['perspective'] == 'SELF' else n for n in nodes]
 
 
-def speaker_choice(record, fields, origins):
+def repeated_choice_wish(node, unit, field):
+    # A second unit can cite exactly the same completed choice as a wish.
+    # Rely only on an independent recorded citation in the same self node.
+    if (unit['source_mode'] != 'PERSON_WISH' or field['field_path'] != 'memo' or field['source_role'] != 'ORIGINAL_INPUT'
+            or node['perspective'] != 'SELF' or unit['unknowns'] or len(unit['evidence']) != 1
+            or not field.get('fragment_is_complete_field', True)):
+        return False
+    root, = unit['evidence']
+    text = field['text']
+    scene = _read(text)
+    return bool(scene and scene.why and not scene.inline and scene.action in root['quote']
+                and text.endswith(root['quote']) and text.count(root['quote']) == 1
+                and any(u['source_mode'] == 'RECORDED' and not u['unknowns'] and root in u['evidence']
+                        for u in node['units']))
+
+
+def _complete_coverage(text, number, citations, scene):
     from .semantic_admission import _semantic_qualification_spans
 
+    unique = _semantic_qualification_spans(text)
+    if ''.join(unique) == text:
+        return all(_covers(text, number, sentence, citations) for sentence in unique)
+    # The PLAN menu omits identical standalone sentences. Verify every
+    # occurrence against the uninterrupted original. Only complete quoted
+    # remarks without a self label may repeat outside the menu. A decision, a reason
+    # or a different line must still have its own literal citation.
+    from analysis_plan_source_choices import _outer_sentences
+    sentences = _outer_sentences(text)
+    if ''.join(sentences) != text:
+        return False
+    repeated = False
+    for sentence in sentences:
+        if sentence in unique:
+            if scene.topic and sentence == scene.topic + 'の相談。':
+                continue
+            if not _covers(text, number, sentence, citations):
+                return False
+            continue
+        line = _QUOTES.fullmatch(sentence.removesuffix('。'))
+        if not line or re.fullmatch(_SELF, line['person'] or ''):
+            return False
+        # The first occurrence may have a topic prefix. A longer name
+        # containing this speaker's name is not another occurrence.
+        speech = line['speech'].strip() + (line['end'] if line['end'] in ('？', '！') else '')
+        if scene.remarks.count((line['person'] or '', speech)) < 2:
+            return False
+        repeated = True
+    return repeated and any(scene.action in q for _, q in citations)
+
+
+def speaker_choice(record, fields, origins):
     if set(fields) != {'memo'}:
         return
     field, text = fields['memo']
@@ -152,9 +213,8 @@ def speaker_choice(record, fields, origins):
             or not readings or any(mode != 'RECORDED' for mode, _ in readings)
             or not (scene := _read(text))):
         return
-    sentences = _semantic_qualification_spans(text)
     citations = [(number, quote) for _, quote in readings]
-    if ''.join(sentences) != text or not all(_covers(text, number, s, citations) for s in sentences):
+    if not _complete_coverage(text, number, citations, scene):
         return
     return WrittenChoice(record, (dict(field=number, quote=text),), scene.why or scene.key, scene.action,
                          (scene.action,), 'quoted_speakers', paired_topic=scene.key)
@@ -173,14 +233,48 @@ def prefer_explained_choice(cases):
     return [c for c, key, reason in ordered if reason or key not in explained]
 
 
-def comparison(explanations):
+def _transcript(scene, *, detailed=False):
+    turns = scene.remarks
+    if all(not person for person, _ in turns):
+        words = '、'.join(f'「{speech}」' for _, speech in turns)
+        return f'{words}という発言がありました。誰の発言かは書かれていません。'
+    if len(set(turns)) == 1:
+        person, speech = turns[0]
+        times = '一二三四五'[len(turns) - 1]
+        return f'{person}は「{speech}」と{times}度続けて話しました。'
+    if detailed and len(turns) == 3 and turns[0] == turns[2] and not scene.anonymous:
+        person, speech = turns[0]
+        other, phrase = turns[1]
+        if person != other and not scene.inline:
+            return (f'{person}は「{speech}」と二度話しました。'
+                    f'その間に{other}が「{phrase}」と話しました。')
+    lines = []
+    for i, (p, speech) in enumerate(turns):
+        if not p:
+            positions = [j for j, (_, words) in enumerate(turns) if words == speech]
+            if len(positions) > 1:
+                order = '一二三四五'[positions.index(i)]
+                lines.append(f'{order}度目の「{speech}」は、誰の発言か書かれていません。')
+            else:
+                lines.append(f'誰が「{speech}」と話したかは書かれていません。')
+        else:
+            who = '自分' if re.fullmatch(_SELF, p) else p
+            again = 'もう一度' if (p, speech) in turns[:i] else ''
+            line = f'{who}は{again}「{speech}」'
+            lines.append(line + ('と話しました。' if scene.anonymous else ''))
+    return ''.join(lines) if scene.anonymous else '、'.join(lines) + 'と話しました。'
+
+
+def comparison(explanations, *, original_wording=False):
     scenes = [_read(text) for text in explanations]
     if len(scenes) != 2 or not all(scenes) or scenes[0].key != scenes[1].key:
         return
     a, b = scenes
+    if original_wording and any(s.anonymous or len(s.people) + s.inline < 2 for s in scenes):
+        return
     if a.topic != b.topic or a.form != b.form or a.action == b.action and a.why == b.why:
         return
-    if not a.topic and not set(a.remarks) & set(b.remarks):
+    if not a.topic and not any(p and (p, s) in b.remarks for p, s in a.remarks):
         return
     title = ((a.topic + 'についての発言') if a.topic else 'と'.join(a.people) + 'との会話') + 'と自分の判断'
     action = '選んだ' if a.form == 'を選んだ' else '決めた'
@@ -195,14 +289,20 @@ def comparison(explanations):
     first, speech = a.remarks[0]
     second, other = b.remarks[0]
     shared = (not a.inline and not b.inline and len(a.remarks) == len(b.remarks) == 2
-              and first != second and speech == other and all(r.remarks[1][1] != speech for r in scenes))
+              and not a.anonymous and not b.anonymous and first != second and speech == other and all(r.remarks[1][1] != speech for r in scenes))
     if shared:
         details.append(f'「{speech}」と話したのは、一つ目の記録では{first}、二つ目では{second}です。')
     for scene in scenes:
-        voices = '、'.join(('自分' if re.fullmatch(_SELF, p) else p) + f'は「{s}」' for p, s in scene.remarks)
-        transcript = voices + 'と話しました。'
+        if original_wording:
+            voices = '、'.join(('自分' if re.fullmatch(_SELF, p) else p) + f'は「{s}」' for p, s in scene.remarks)
+            transcript = full = voices + 'と話しました。'
+        else:
+            transcript = _transcript(scene)
+            full = _transcript(scene, detailed=True)
         lead = '別の記録では、' if labels else ''
-        labels.append('・'.join(dict.fromkeys(scene.people)) + 'との会話／自分は' + scene.action)
+        people = '・'.join(scene.people)
+        name = people + 'との会話' if people else '会話の記録'
+        labels.append(name + '／自分は' + scene.action)
         if scene.inline:
             brief.append(lead + transcript)
             details.append(lead + transcript)
@@ -217,8 +317,8 @@ def comparison(explanations):
                 position = '一つ目' if len(labels) == 1 else '二つ目'
                 details.append(f'{position}の記録では、{p}は「{s}」と話しました。' + decision)
             else:
-                details.append(lead + transcript + decision)
-            context = transcript + decision[:-1]
+                details.append(lead + full + decision)
+            context = full + decision[:-1]
         if not scene.why:
             note = f'自分が{action}理由は書かれていません'
             context += '。' + note

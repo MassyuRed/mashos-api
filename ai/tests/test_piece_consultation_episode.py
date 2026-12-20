@@ -61,12 +61,12 @@ def test_preserve_complete_episode(tier, focus):
     SHOW.replace('二回目', '四回目'), SHOW.replace('三回目', '一回目'),
     SHOW.replace('先生の話', '父の話'), MEETING.replace('2回目', '1回目'),
     SCHOOL.replace('姉に同じ', '妹に同じ'), SCHOOL.replace('進学先', '進学時期', 1),
-    TRIP.replace('母：', '兄：'), TRIP.replace('母：', '父：'), TRIP.replace('母：', ''),
+    TRIP.replace('母：', '兄：'), TRIP.replace('母：', '父：'),
     TRIP.replace('昼に出発することにした。', '同じ考えだと思った。').replace('私は同じ', '妹は同じ'),
     ROOM.replace('弟：', '妹：'), SPEAK.replace('私：', '僕：'), TRAIN.replace('兄と姉の話', '兄と弟の話'),
-    FOOD.replace('「母：', '「'), PLACE.replace('北口なら', '「北口なら」'),
+    PLACE.replace('北口なら', '「北口なら」'),
     LUNCH.replace('妹は「', '祖母は「'), LUNCH.replace('妹は「', '「'),
-    YARD.replace('先輩：私はどちら', '私はどちら'), STORE.replace('僕：', '母：'),
+    STORE.replace('僕：', '母：'),
     TIME.replace('叔母：何時', '叔父：何時').replace('叔母：昼', '叔父：昼'),
     TRIP.replace('」', ''), TRIP + '\n訂正。母は何も言っていない。',
     '小説の中の話だ。\n' + FOOD, '架空の会話を書いた。\n' + TRAIN,
@@ -103,3 +103,14 @@ def test_consultation_count_spacing_is_lossless_only_with_unchanged_turns():
                   spaced.replace('決め直した', '決めた')):
         with pytest.raises(PieceContractError):
             _candidate(MEETING, wrong.splitlines())
+
+
+@pytest.mark.parametrize('original,unlabelled', [
+    (TRIP, TRIP.replace('母：', '')),
+    (FOOD, FOOD.replace('「母：', '「')),
+    (YARD, YARD.replace('先輩：私はどちら', '私はどちら')),
+])
+def test_missing_name_allows_the_whole_quote_but_never_a_guessed_speaker(original, unlabelled):
+    assert _candidate(unlabelled, unlabelled.splitlines()) == '\n\n'.join(unlabelled.splitlines())
+    with pytest.raises(PieceContractError):
+        _candidate(unlabelled, original.splitlines())

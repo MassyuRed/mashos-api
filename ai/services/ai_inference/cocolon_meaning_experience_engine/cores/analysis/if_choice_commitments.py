@@ -1223,7 +1223,8 @@ _LISTEN_TO = r'(?:話|悩み|相談)を(?:じっくり|ゆっくり|ただ)?(?:�
 _CONTACT = rf'(?:{_SPEAKER}|[一-龥々ァ-ヴーA-ZＡ-Ｚ]{{1,10}}さん)'
 _UNSPECIFIED = {'相手', 'その人', '本人'}
 _TURN_BREAK = r'[。！？\n]|に戻(?:って|り)[、，]'
-_CORRECTION = r'(?:訂正[:：、]|言い直すと[、，])\s*'
+_AGAIN = r'(?:再[再々]*度?|もう一度|[一二三四五六七八九十0-9０-９]+(?:回|度)目の)?'
+_CORRECTION = rf'(?:{_AGAIN}訂正[:：、]|言い直すと[、，])\s*'
 _QUOTED = re.compile(r'「[^「」]*」|『[^『』]*』|“[^“”]*”|"[^"]*"')
 _SPEAKER_LABEL = re.compile(rf'(?:^|[。！？、/／;；|\s])\s*({_CONTACT}|私|わたし|自分)\s*[:：]\s*(?=\S)')
 _TURN = re.compile(
@@ -1245,11 +1246,12 @@ def _earlier_contacts(history):
     # Only speaker labels in a transcript establish participants. A name or
     # a first-person statement in someone else's speech does not.
     contacts = set()
-    for quote in _QUOTED.finditer(history):
-        labels = _SPEAKER_LABEL.findall(_QUOTED.sub('', quote[0][1:-1]))
+    outside = _QUOTED.sub('', history)
+    for exchange in (outside, *(_QUOTED.sub('', q[0][1:-1]) for q in _QUOTED.finditer(history))):
+        labels = _SPEAKER_LABEL.findall(exchange)
         if len(labels) >= 2:
             contacts.update(name for name in labels if name not in ('私', 'わたし', '自分'))
-    for line in re.split(r'[。！？\n]', _QUOTED.sub('', history)):
+    for line in re.split(r'[。！？\n]', outside):
         if re.search(r'相談|話(?:を|だけを?)[聞聴]', line):
             contacts.update(re.findall(rf'({_CONTACT})(?=が|は|も|に|と|から|の(?:相談|話))', line))
     return frozenset(_SAME.get(name, name) for name in contacts if name not in _UNSPECIFIED)
@@ -1257,20 +1259,41 @@ def _earlier_contacts(history):
 
 _REPLY = re.compile(
     rf'(?P<label>{_CORRECTION})?(?:私|わたし|自分)[はが][、 ]*'
-    r'(?P<change>(?:(?:前|最初|先ほど|さっき)の)?(?:返事|判断|答え|決定)を(?:訂正|変更)し(?:て)?[、 ]*)?'
+    rf'(?P<change>(?:(?:前|最初|先ほど|さっき)の)?(?:返事|判断|答え|決定)を{_AGAIN}(?:訂正|変更)し(?:て)?[、 ]*)?'
     rf'{_TURN_TIME}(?P<topic>[一-龥々ァ-ヴーぁ-ん]{{1,32}})'
     r'(?P<answer>を(?:引き受ける|引き受けない|断る|辞退する)|に(?:参加|出席|応募)(?:する|しない))'
     r'(?:ことにし(?:た|ました)|と決め(?:た|ました)|と答え直し(?:た|ました))?')
 
 
+def _dialogue_lines(text):
+    """A blank speaker in a transcript is distinct from narration outside it."""
+    lines = [s.strip() for s in re.split(r'[。！？／/；;\n]', text)]
+    labels = {i: m for i, s in enumerate(lines) if (m := _SPEAKER_LABEL.match(s))}
+    first, last = min(labels, default=-1), max(labels, default=-1)
+    for index, line in enumerate(lines):
+        if label := labels.get(index):
+            yield label[1], line[label.end():]
+        elif first < index < last or line.startswith(('：', ':')):
+            yield '', line.lstrip('：:')
+        else:
+            yield None, line
+
+
 def corrected_replies(intent):
     """Only the writer can replace an answer, and only for the same subject."""
     decisions = {}
-    for sentence in re.split(r'[。！？\n]', _QUOTED.sub('', intent)):
-        reply = _REPLY.fullmatch(sentence.strip())
-        if reply and (reply['label'] or reply['change'] or reply['topic'] in decisions):
-            decisions[reply['topic']] = reply['answer']
-    for topic, answer in decisions.items():
+    for speaker, sentence in _dialogue_lines(_QUOTED.sub('', intent)):
+        reply = _REPLY.fullmatch(sentence) if speaker is None else None
+        if not reply:
+            continue
+        answer = reply['answer']
+        # Accepting and declining a role are alternatives. Applying and
+        # attending are independent decisions even at the same event.
+        subject = answer.removesuffix('しない').removesuffix('する') if answer.startswith('に') else '役割'
+        key = (reply['topic'], subject)
+        if reply['label'] or reply['change'] or key in decisions:
+            decisions[key] = answer
+    for (topic, _), answer in decisions.items():
         if answer.startswith('に'):
             opposite = (answer.removesuffix('する') + r'(?:しない|しません)' if answer.endswith('する')
                         else answer.removesuffix('しない') + r'(?:する|します)')
@@ -1282,14 +1305,71 @@ def corrected_replies(intent):
         yield rule, f'{topic}{answer}と決めたうえで、どんな関わり方を試してみたいですか？'
 
 
+_MISSING_SPEAKER = re.compile(
+    r'(?:[三四五六七八九十3-9３-９]|複数)(?:人|名)(?:で|の)|誰の声|誰が言ったか|話者不明|'
+    r'(?:^|[「『。／/\n])\s*[:：]|[」』]\s*[「『]')
+_WRITER = r'(?:私|わたし|僕|ぼく|自分)'
+_ATTRIBUTION = re.compile(rf'({_CONTACT}|{_WRITER})(?:[はがも]|[:：])?{_AGAIN}[、 ]*$')
+_AFTER_SPEECH = re.compile(rf'と[、 ]*({_CONTACT}|{_WRITER})[がはも](?:言|伝え|答え|話し)')
+_TASK_FORMS = {form: pair for pair in (
+    ('作る', '作ります'), ('運ぶ', '運びます'), ('書く', '書きます'), ('送る', '送ります'),
+    ('撮る', '撮ります'), ('選ぶ', '選びます'), ('買う', '買います'),
+    ('持つ', '持ちます'), ('渡す', '渡します'), ('届ける', '届けます'), ('引き受ける', '引き受けます'),
+) for form in pair}
+_TASK = re.compile(
+    rf'(?:{_WRITER}[はがもで][、 ]*)?([一-龥々ァ-ヴー]+(?:[のへにで][一-龥々ァ-ヴー]+)*[をにへ])'
+    rf'({"|".join(_TASK_FORMS)}|[一-龥々ァ-ヴー]{{1,12}}(?:する|します))(?:ことにした|と決めた)?')
+
+
+def quoted_tasks(intent):
+    """Check an affirmative assignment, not a report, a refusal or a different object."""
+    if not (_QUOTED.search(intent) or _SPEAKER_LABEL.search(intent)):
+        return
+    outside = _QUOTED.sub('', intent)
+    shared = _MISSING_SPEAKER.search(intent) or len(_earlier_contacts(intent)) > 1
+    offered, owned = set(), set()
+
+    def remember(line, owner):
+        if task := _TASK.fullmatch(line.strip()):
+            item, verb = task.groups()
+            stem = verb.removesuffix('する').removesuffix('します')
+            forms = _TASK_FORMS.get(verb, (stem + 'する', stem + 'します'))
+            (owned if owner else offered).add((item, forms))
+
+    for quote in _QUOTED.finditer(intent):
+        author = _ATTRIBUTION.search(intent[:quote.start()]) or _AFTER_SPEECH.match(intent[quote.end():])
+        speech = quote[0][1:-1]
+        labelled = _SPEAKER_LABEL.search(speech)
+        if not (author or shared or labelled):
+            continue
+        for speaker, line in _dialogue_lines(speech):
+            if author and not labelled and speaker is None:
+                speaker = author[1]
+            remember(line, re.fullmatch(_WRITER, speaker or ''))
+    for speaker, line in _dialogue_lines(outside):
+        if speaker is not None:
+            remember(line, re.fullmatch(_WRITER, speaker))
+        elif reply := _REPLY.fullmatch(line):
+            remember(reply['topic'] + reply['answer'], True)
+        elif re.match(rf'{_WRITER}[がはも]', line):
+            remember(line, True)
+    # Repetition is not corroboration that the writer took over a task.
+    for item, forms in sorted(offered - owned):
+        rule = re.compile(rf'(?:^|[。、 ]|{_WRITER}[はがもで]){re.escape(item)}(?:{"|".join(forms)})'
+                          rf'(?:{_ACTION_END}|(?=」と(?:伝え|答え|約束し)ます))')
+        yield rule, 'この場面で、ご自身はどんなふうに関わりたいですか？'
+
+
 def unclear_conversation(intent):
     # A limit on one person (e.g. no advice) does not establish who should speak next.
-    if _QUOTED.fullmatch(intent.rstrip('。')) and re.search(r'相談|話(?:を|だけを?)[聞聴]', intent):
-        return len(_earlier_contacts(intent)) > 1
+    missing = _MISSING_SPEAKER.search(intent)
+    if intent.rstrip('。').endswith(('」', '』', '”', '"')) and re.search(r'相談|話(?:を|だけを?)[聞聴]', intent):
+        if missing or _QUOTED.fullmatch(intent.rstrip('。')):
+            return bool(missing or len(_earlier_contacts(intent)) > 1)
     if not re.search(rf'(?:相談したい|{_LISTEN_TO}きたい|[聞聴]いて(?:ほしい|欲しい))(?:です)?。?$', intent):
         return False
     *history, last = re.split(_TURN_BREAK, intent.rstrip('。'))
-    if len(_earlier_contacts('。'.join(history))) < 2:
+    if not missing and len(_earlier_contacts('。'.join(history))) < 2:
         return False
     direct = re.search(rf'(?:私|わたし|自分)[がは][、 ]*{_TURN_TIME}({_CONTACT})(?:に|の|へ)', last)
     return not direct or direct[1] in _UNSPECIFIED
@@ -1361,7 +1441,11 @@ def speaking_step(limits, row):
                 '次に誰かに相談するときも、どんなふうに聞いてほしいかを先に伝えたいですか？',
                 '最後まで話すのにどれくらい時間がかかるかは分かりません。',
                 '聞いてほしいことを言葉にすること', '話し終えるまでに必要な時間')
-    if ('何から話' in action and (
+    # Preparation may be stated separately from the line addressed to the
+    # listener. Require both, not just a heading or the order of the cards.
+    writing = (re.search(r'(?:私|自分)の気持ちを整理して話したい$', action) and '話せる時間' not in action
+               and any(re.match(r'自分の気持ちを(?:短く)?書き出す', part) for part in row['frictions']))
+    if writing or ('何から話' in action and (
             (re.search(r'気持ちを(?:短く)?書き出', action) and re.search(r'書き出し|箇条書き', text[quoted.end():]))
             or (re.search(r'理由を(?:短く)?書き出', action)
                 and any(re.search(r'自分の気持ちを(?:整理して)?書き出', part) for part in row['frictions'])))):
@@ -1370,7 +1454,10 @@ def speaking_step(limits, row):
                 '人に相談する前に、まず書きながら気持ちを整理する自分をどう感じますか？',
                 '落ち着いて書く時間が取れるかは分かりません。',
                 '話したいことを書き出すこと', '書くために使える時間')
-    if re.search(r'話せる時間', action) and re.search(r'都合を(?:先に)?(?:尋ね|確かめ|確認し)', action):
+    checking = (re.search(r'話せる時間があるか、?(?:確認し|確かめ)てから(?:私|自分)の話を', action)
+                and re.search(r'自分の話を(?:進め|し)', text[quoted.end():])
+                and any(re.match(rf'{peer}の都合を(?:確認|確かめ)', part) for part in row['frictions']))
+    if checking or (re.search(r'話せる時間', action) and re.search(r'都合を(?:先に)?(?:尋ね|確かめ|確認し)', action)):
         return ('都合を確かめる自分',
                 f'今、落ち着いて話を聞いてもらえる時間があるか、{peer}に尋ねます。'
                 '自分のことを話したいときも、まず相手の都合を確かめる自分でいたいですか？',

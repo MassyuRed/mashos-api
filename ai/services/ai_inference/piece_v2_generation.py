@@ -297,8 +297,12 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
             raise unavailable('complete_sentence_required')
         pieces.extend(complete)
     # This is the source limit. The generated Piece still has its own cap.
-    if not pieces or len(pieces) > (8 if written_labels else 6):
+    if not pieces or len(pieces) > 8:
         raise unavailable('complete_sentence_required')
+    if len(pieces) > 6 and not written_labels:
+        from cocolon_meaning_experience_engine.piece_consultation_episode import corrected_sequence
+        if not (saved_paragraphs and allow_written_labels and corrected_sequence(pieces)):
+            raise unavailable('complete_sentence_required')
     # Horizontal separators belong to the gap between sentences, not to the
     # next sentence's speaker or reference. Keep sentence-internal whitespace
     # and punctuation verbatim; never normalize the original source. CMEE

@@ -45,7 +45,15 @@ def validate_candidate_text(payload: Mapping) -> str:
 def _count_essay_stops(text):
     stops = re.finditer(r'[。！？!?]', text)
     if '「' not in text:
-        return sum(1 for _ in stops)
+        count = sum(1 for _ in stops)
+        if 6 < count <= 8 and '訂正。' in text:
+            # In an intact sequence of explicit revisions, 訂正。 is a
+            # label for the following decision, not a separate assertion.
+            from cocolon_meaning_experience_engine.piece_consultation_episode import corrected_sequence
+            lines = [s.lstrip() for s in re.findall(r'[^。]+。', text)]
+            if ''.join(lines) == re.sub(r'(?<=。)\s+', '', text.strip()) and corrected_sequence(lines):
+                return count - sum(line in ('訂正。', '再訂正。', 'もう一度訂正。') for line in lines)
+        return count
     from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
 
     quotes, balanced = _body_primary_quote_spans(text)

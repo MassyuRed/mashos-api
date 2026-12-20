@@ -25,7 +25,7 @@ from test_deep_insight_question_generation import ask, material, run, select_the
 
 def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_lane,
                        record_target='最終的に断る決め手', record_text=None,
-                       theme_name='人間関係', theme_angle='priority'):
+                       theme_name='人間関係', theme_angle='priority', record_ask='引用した内容の理由'):
     for migration in ('20261121185000_deep_insight_theme_cooldown.sql',
                       '20261121190000_deep_insight_theme_candidate_context.sql'):
         sql_script(db, migration)
@@ -50,7 +50,7 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
         else:
             theme = None
             context = call('deep_insight_candidate_context')
-            result, _ = run(context['material'], ask(quote=quote), 'そうしたのはなぜですか？')
+            result, _ = run(context['material'], ask(quote=quote, ask=record_ask), 'そうしたのはなぜですか？')
             assert record_target in result.candidate.text
         candidate = result.candidate
         issued = call('deep_insight_issue_grounded', p_day=day, p_lane=lane, p_theme=theme,
@@ -68,15 +68,16 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
         _, phase, packet = bind_reply(body['messages'])
         if phase == 'PLAN':
             # With several sentences the model sees individual source choices.
-            # Select them in order, retaining one field and one answer unit.
+            # Retain source order, one field and at most four references per unit.
             _, choices, _ = restore_view(json.loads(body['messages'][1]['content']))
             for node in packet['nodes']:
                 unit, = node['units']
                 root, = unit['evidence']
                 field = root['field']
                 parts = {part: key for (owner, key), part in choices.items() if owner == field}
-                if len(parts) >= 3 and ''.join(parts) == root['quote']:
-                    unit['evidence'] = [dict(field=field, quote=key) for key in parts.values()]
+                if len(parts) >= 3 and (''.join(parts) == root['quote'] or root['quote'].count('訂正') >= 2):
+                    refs = [dict(field=field, quote=key) for key in parts.values()]
+                    node['units'] = [dict(evidence=refs[i:i+4]) for i in range(0, len(refs), 4)]
         if phase == 'RELATIONS':
             packet['primary_structures'] = []
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),

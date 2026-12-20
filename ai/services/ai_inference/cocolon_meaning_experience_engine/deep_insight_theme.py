@@ -1264,7 +1264,7 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "several_goals", "outcome"): "一つ始めたあと、どんな変化があれば、最初にそれを選んでよかったと思いますか？",
     ("これからのこと", "leave_space", "first_action"): "予定を詰め込みすぎないように、まず何をしますか？",
     ("人間関係", "asking_help", "boundary"): "手伝ってもらうなら、作業のどの部分をお願いしたいですか？",
-    ("人間関係", "group", "first_action"): "みんなが意見を出しやすいように、まず何をしますか？",
+    ("人間関係", "group", "first_action"): "みんなが意見を出しやすいように、あなたはまず何をしますか？",
     ("人間関係", "conflict_repair", "cue"): "言い直す前に、相手がどう受け取ったかを知るために何を聞きたいですか？",
     ("人間関係", "listening", "first_action"): "その人が話しやすいように、あなたはまず何をしますか？",
     ("人間関係", "listening", "outcome"): "話を聞いたあと、相手のどんな様子から、少しでも力になれたと感じますか？",
@@ -1426,7 +1426,7 @@ THEME_CLARIFIED_FORMS = {
     ("人間関係", "farewell", "outcome"): "その後どんなやり取りがあれば、離れても親しいままだと感じますか？",
     ("自分の価値観", "outside_expectations", "first_action"): "自分の希望を伝えるなら、まず何をしますか？",
     ("自分の価値観", "promise", "cue"): "約束を変えるかどうか決める前に、相手の都合について何を確かめたいですか？",
-    ("自分の価値観", "change_mind", "first_action"): "まず、自分の考えのどんな点を確かめ直しますか？",
+    ("自分の価値観", "change_mind", "first_action"): "その意見のどんな点を、最初に確かめ直しますか？",
     ("自分の価値観", "credit_error", "outcome"): "あとで何が分かれば、自分の対応に納得できますか？",
     ("仕事・学び", "deadlines", "first_action"): "作業の順番を決めるために、最初に何を整理しますか？",
     ("仕事・学び", "review", "outcome"): "何ができれば、身についたと判断しますか？",
@@ -1524,6 +1524,14 @@ THEME_EDITING_FORMS = {
 # A changed condition or answer target must still go to the reader as written.
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
+    ("人間関係", "group", "first_action"): (
+        THEME_TARGET_FORMS["人間関係", "group", "first_action"],
+        "みんなが意見を出しやすいように、まず何をしますか？",
+    ),
+    ("自分の価値観", "change_mind", "first_action"): (
+        THEME_TARGET_FORMS["自分の価値観", "change_mind", "first_action"],
+        "まず、自分の考えのどんな点を確かめ直しますか？",
+    ),
     ("人間関係", "group", "cue"): (
         THEME_TARGET_FORMS["人間関係", "group", "cue"],
         "参加する人たちの都合について、先に何を聞いておきたいですか？",
