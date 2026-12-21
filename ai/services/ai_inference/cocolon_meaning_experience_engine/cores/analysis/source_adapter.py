@@ -130,6 +130,7 @@ class AnalysisSource:
     received_meaning_ranges: tuple[tuple[int, int], tuple[int, int]] | None = None
     bound_setting_concern: bool = False
     reply_reasons: tuple[str, ...] = ()
+    pending_daily_choice: bool = False
     # The saved reply excerpt locates an update. It is control, not evidence.
     direct_feeling_target: str | None = field(default=None, repr=False)
     # Parser view for a whole answer named by an explicit saved correction.
@@ -637,7 +638,7 @@ def freeze_analysis_sources(request: AnalysisObservedMapRequest) -> AnalysisSour
                     child = replace(child, **_checked_feeling_circumstance(
                         supplement, original, member.interpretation_corrections))
                 if reply:
-                    child = replace(child, reply_reasons=reply[0])
+                    child = replace(child, reply_reasons=reply[0], pending_daily_choice=not reply[0])
                     if bounds := reply[1][index]:
                         child = scoped_source_view(child, *bounds)
                 elif supplement.received_answer_control is not None:

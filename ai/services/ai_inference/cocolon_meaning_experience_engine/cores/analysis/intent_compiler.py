@@ -3257,7 +3257,7 @@ def _active_sources(source_set, *, correction_scope='current'):
         if answer.envelope.source_role not in {'SUPPLEMENTAL_ANSWER', 'USER_INTERPRETATION_CORRECTION'}:
             views.append(answer)
             continue
-        if answer.reply_reasons:
+        if answer.reply_reasons or answer.pending_daily_choice:
             views.append(answer)
             continue
         if answer.feeling_circumstance_no_update:
@@ -4820,16 +4820,24 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             continue
         scene_graph = _witnessed_scene_graph(graph, prepared, joined, candidate['scenes'], source_roots=True)
         scenes = json.loads(scene_graph.nodes_json)
+        if candidate.get('pending_choice'):
+            scenes[0]['node_kind'] = 'STATE_CONTEXT'
         if candidate.get('answer_context'):
             scenes[0]['node_kind'] = 'STATE_CONTEXT' if candidate['connection'] else 'SELF_POSITION'
         if len(nodes) + len(scenes) > 24 or (candidate['connection'] and len(edges) >= 48):
             continue
         proofs_by_scene = [dict(records=node['record_refs'],
                                roots=[root['evidence_id'] for root in node['evidence_refs']]) for node in scenes]
-        # The two originals identify the occasions. A bound reply also needs
-        # the answer and the surviving revision in its continuity evidence.
-        per_scene = 4 if candidate.get('answered_reply') else 2
-        chosen_roots = sorted({root for scene in proofs_by_scene for root in scene['roots'][:per_scene]})
+        # Keep all three answers within the four continuity anchors. When
+        # both originals exist, use the pending choice or the actual reply
+        # as its anchor. The node keeps the full evidence for both fields.
+        if candidate.get('answered_reply'):
+            roots = proofs_by_scene[0]['roots']
+            if len(roots) == 5:
+                roots = [roots[0 if candidate.get('pending_choice') else 1], *roots[2:]]
+            chosen_roots = sorted(set(roots))
+        else:
+            chosen_roots = sorted({root for scene in proofs_by_scene for root in scene['roots'][:2]})
         records = sorted({record for scene in proofs_by_scene for record in scene['records']})
         contrasts = []
         connection = candidate['connection']

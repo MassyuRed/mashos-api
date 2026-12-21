@@ -1560,6 +1560,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_quoted_speakers=False, allow_repeated_corrections=False,
                                   allow_scoped_corrections=False, allow_acceptance_reasons=False, allow_deferred_replies=False,
                                   allow_paired_requests=False, allow_short_answers=False, pending_appraisals=()):
+    from .acceptance_reasons import has_reason_revision
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
         _primary_structure_text_key, _semantic_display_sentences, _semantic_v14_visible_text, _semantic_v4_view)
@@ -1703,8 +1704,9 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         # Do not reintroduce a superseded reason by selecting a shorter
         # statement from the same field. Require a complete account that
         # matched the correction to the original decision and reason.
-        if any(re.search(r'(?:断った|引き受けた|断りました|引き受けました)理由(?:だけ)?(?:を「[^。]+」から「[^。]+」[にへ](?:訂正|変え)|は[^。]*ではなく)',
-                         source_fields[root['field']]['text'])
+        if any((re.search(r'(?:断った|引き受けた|断りました|引き受けました)理由(?:だけ)?(?:を「[^。]+」から「[^。]+」[にへ](?:訂正|変え)|は[^。]*ではなく)',
+                          source_fields[root['field']]['text'])
+                or has_reason_revision(source_fields[root['field']]['text']))
                and (choice.kind not in ('reply_sequence', 'paired_requests', 'acceptance_reasons')
                     or root['quote'] != source_fields[root['field']]['text'])
                for root in choice.roots):

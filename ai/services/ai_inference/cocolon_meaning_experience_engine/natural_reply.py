@@ -9446,39 +9446,79 @@ def _answered_weighing_response(material):
     return _weighing_response(scene, answers, current)
 
 
+def _choice_feeling(original, feeling):
+    """Respond to today's emotion without assigning it to an earlier event."""
+    if not feeling:
+        return ''
+    emotions = original.get('emotions')
+    if emotions == ['喜び']:
+        return f'今の{feeling}が、Emlisにも伝わってきました。'
+    if emotions == ['悲しみ']:
+        return f'今は{feeling}でいらっしゃるのですね。ここでお話しくださってありがとうございます。'
+    if emotions == ['平穏']:
+        return f'{feeling}でいらっしゃる今のご様子も伝わってきました。'
+    if emotions == ['不安'] and feeling.startswith('とても'):
+        return f'今は{feeling}なのですね。少しでもほっとできる時間がありますように。'
+    return f'今の{feeling}も、聞かせてくださってありがとうございます。'
+
+
 def _everyday_choice_response(scene, rows, original):
-    feeling = _decision_feeling(original or {})
-    follow = f'{feeling}も、Emlisは心に留めています。' if feeling else ''
+    original = original or {}
+    feeling = _decision_feeling(original)
+    choice = scene.subject
+    # The preparation is a fact. Its purpose, order relative to the
+    # hesitation, and what the writer will ultimately do remain open.
+    preparation = scene.observation.removeprefix(f'{choice}で{scene.feeling}のですね。')
+    text = scene.observation
+    anxious = feeling and original.get('emotions') == ['不安']
     if not rows:
-        return scene.observation + follow
-    first = rows[0]
-    topic = first['topic']
-    mood = first['mood']
+        if anxious:
+            if scene.daily_choice == 'meal':
+                return text + f'{feeling}もある中で、食事の時間にほっとひと息つけますように。'
+            if scene.daily_choice == 'travel':
+                return text + f'今は{feeling}なのですね。どちらを選んでも、安心して移動できますように。'
+            if scene.daily_choice == 'purchase':
+                return text + f'{feeling}もあるのですね。ご自身のペースで、納得のいく選択ができますように。'
+        return text + _choice_feeling(original, feeling)
+
+    topic, mood = rows[0]['topic'], rows[0]['mood']
+    concern = f'{topic}が{mood}' if mood else f'{topic}が気になっている'
     if len(rows) == 1:
-        concern = f'{topic}が{mood}なのですね。' if mood else f'気にかかっているのは、{topic}なのですね。'
-        opening = scene.observation
-        if opening.endswith('のですね。'):
-            opening = opening.removesuffix('のですね。') + 'と伺いました。'
-        return opening + concern + follow
-    lead = f'{topic}が{mood}な' if mood else f'{topic}が気になる'
+        text = preparation + f'{choice}を考えるとき、{concern}{"な" if mood else ""}のですね。'
+        if anxious and scene.daily_choice == 'travel' and topic in ('雨', '天気', '足元'):
+            return text + f'今の{feeling}が伝わってきました。安心して移動できますように。'
+        if anxious and scene.daily_choice == 'meal' and topic in ('帰宅時間', '帰りの時間'):
+            return text + f'{feeling}の中でも、帰ってからひと息つけますように。'
+        if anxious and scene.daily_choice == 'purchase':
+            return text + f'{feeling}もある今、気になる点をじっくり確かめる時間がとれますように。'
+        return text + _choice_feeling(original, feeling)
+
     wish = rows[1]['wish']
-    text = scene.observation + f'{lead}中で、{wish}というお気持ちも伝わってきました。'
-    if len(rows) == 3:
-        value = rows[2]['value'].replace('自分の', 'ご自身の')
-        if value.endswith('ない'):
-            value += 'こと'
-        if value.endswith('たい'):
-            text += f'決めるときは、{value}のですね。'
-        else:
-            text += f'大切にしたいのは、{value}なのですね。'
-    return text + follow
+    lead = f'{topic}が{mood}な' if mood else f'{topic}が気になる'
+    if feeling:
+        state = scene.feeling.removesuffix('いる') + 'いて'
+        text = preparation + f'{choice}で{state}、今は{feeling}もあるのですね。'
+    if len(rows) == 2:
+        return text + f'{lead}中で、{wish}というご希望も伝わってきました。'
+    value = rows[2]['value'].replace('自分の', 'ご自身の')
+    if value.endswith('ない'):
+        value += 'こと'
+    if value.endswith('たい'):
+        return text + f'{lead}中でも、{wish}という思いが伝わってきました。選ぶときには、{value}のですね。'
+    if scene.daily_choice == 'travel' and value == '無理をしないこと':
+        return text + f'{lead}中でも、{wish}というご希望があるのですね。{value}を大切にしたいという思いも伝わってきました。'
+    if scene.daily_choice == 'travel' and value == '時間に間に合うこと' and '余裕を持って' in wish:
+        return text + f'{lead}中で、{wish}という思いが伝わってきました。どちらを選んでも、{value}が大切なのですね。'
+    if scene.daily_choice == 'purchase':
+        return text + f'{lead}一方で、{wish}というご希望も伝わってきました。選ぶときに大切なのは、{value}なのですね。'
+    return text + f'{lead}中で、{wish}と伺いました。どちらを選ぶか考えるうえで、{value}が大切なのですね。'
 
 
 def _compared_choice_response(scene, rows, original):
     """Keep the current answer local to this occasion. Only a response to
     the shared-priority question can be applied to both occasions."""
     feeling = _decision_feeling(original or {})
-    follow = f'{feeling}も、Emlisは心に留めています。' if feeling else ''
+    follow = _choice_feeling(original or {}, feeling)
     text = scene.observation
     if not rows:
         return text + follow
@@ -9490,7 +9530,7 @@ def _compared_choice_response(scene, rows, original):
         text = text.removesuffix(f'{scene.feeling}と伺いました。') + f'{reason}ので{scene.feeling}と伺いました。'
         if len(rows) > 1:
             intent = rows[1]['intent'].replace('自分の', 'ご自身の')
-            text += f'そのときは、{intent}のですね。'
+            text += f'そのときは、{intent}という思いもあったのですね。'
     else:
         detail = rows[0]['detail']
         # Retain the writer's precise activity. A later feeling does not
@@ -9507,7 +9547,8 @@ def _compared_choice_response(scene, rows, original):
             text += f'その後は{mood}のですね。'
     if len(rows) == 3:
         value = rows[2]['shared'].replace('自分の', 'ご自身の')
-        text += f'どちらのときにも、{value}を大切にしていたことが伝わってきました。'
+        contrast = 'お返事は違っても、' if scene.comparison == 'reply' else '目的は違っても、'
+        text += f'{contrast}どちらのときにも{value}を大切にしていたことが、印象に残りました。'
     return text + follow
 
 
@@ -9542,7 +9583,7 @@ def _weighing_response(scene, answers, original):
                 return f'{context}のですね。{feeling}も、ここで聞かせてくださってありがとうございます。'
             return f'{context}のですね。今の{feeling}に、Emlisは寄り添いたいです。'
         if feeling.startswith('少し'):
-            return f'{context}のですね。今、{feeling}でいることも、Emlisは心に留めています。'
+            return f'{context}のですね。{feeling}もある中で、ご自身のペースでお返事を考えられますように。'
         return None
 
     rows = weighing_steps(scene, answers)
@@ -9564,7 +9605,7 @@ def _weighing_response(scene, answers, original):
                     return (f'{context}のですね。{rest}と伺いました。'
                             f'{anxiety}を感じている今、ご自身の希望も大切にできますように。')
                 return (f'{context}と伺いました。{rest}のですね。'
-                        f'今の{feeling}も、その日のご希望も、Emlisは心に留めています。')
+                        f'{feeling}もある中で、お返事を考えるときはご自身の希望も大切にできますように。')
             return f'{context}のですね。{rest}という思いも、Emlisに伝わってきました。' + (
                 f'今の{feeling}も、お話しくださってありがとうございます。' if feeling else '')
         if weighing['possible'] and anxiety:
@@ -9576,7 +9617,7 @@ def _weighing_response(scene, answers, original):
         if invitation:
             follow = f'今の{feeling}を聞かせてくださってありがとうございます。' if feeling else ''
             return f'{context}と伺いました。{worry}のですね。' + follow
-        follow = f'そのことも、今の{feeling}も、Emlisは心に留めています。' if feeling else ''
+        follow = _choice_feeling(original or {}, feeling)
         return f'{context}のですね。{worry}のだと伺いました。' + follow
 
     wish = rows[1]['wish']
@@ -9586,10 +9627,10 @@ def _weighing_response(scene, answers, original):
     together = f'{rest or worry}一方で、{wish}気持ちもあるのですね。'
     opening = f'{context}と伺いました。'
     if len(rows) == 2:
-        return opening + together + (f'今の{feeling}も、Emlisは心に留めています。' if feeling else '')
+        return opening + together + _choice_feeling(original or {}, feeling)
     value = rows[2]['value'].replace('自分の', 'ご自身の')
     if weighing['possible'] and feeling:
-        opening = f'{context}のですね。今の{feeling}も、Emlisは心に留めています。'
+        opening = f'{context}のですね。今の{feeling}も伝わってきました。'
     elif anxiety:
         opening = f'{occasion[:-1]}て、{anxiety}を感じながら、{scene.feeling}と伺いました。'
     elif feeling:

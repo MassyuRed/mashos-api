@@ -8360,7 +8360,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
             pending_appraisals=appraisals | experiences | forecasts | written, **_ordinary_reading_options('linked_reply'))
     answered = linked
     if (any(field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER' for field in material['fields'])
-            or any(s.reply_reasons for s in _semantic_v4_view(prepared).frozen.sources)):
+            or any(s.reply_reasons or s.pending_daily_choice for s in _semantic_v4_view(prepared).frozen.sources)):
         answered = ordinary_structure_candidates(prepared, material, nodes,
             pending_appraisals=appraisals | experiences | forecasts | written, **_ordinary_reading_options('answer_reason'))
     replies = answered
@@ -8562,13 +8562,13 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         if any(item['connection'] and item['connection'][1] == DEFERRED_EDGE for item in expanded):
             deferred_replies = expanded
     acceptance_reasons = []
-    from .acceptance_reasons import ACCEPTANCE_EDGE, single_acceptance
+    from .acceptance_reasons import REPLY_EDGES, single_acceptance
     single_accepted = (len(material['fields']) == len(material['records']) == 1
                        and single_acceptance(material['fields'][0]['text']))
     if single_accepted or len({f['record'] for f in material['fields']
-            if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER') and '引き受け' in f['text']}) >= 2:
+            if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER') and re.search(r'引き受け|断った|断りました', f['text'])}) >= 2:
         expanded = candidates('acceptance_reasons')
-        if any((item['connection'] and item['connection'][1] == ACCEPTANCE_EDGE)
+        if any((item['connection'] and item['connection'][1] in REPLY_EDGES)
                or (single_accepted and item['visible']['description'] == single_accepted['description'])
                for item in expanded):
             acceptance_reasons = expanded
@@ -8802,6 +8802,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
          'いったん返事を保留したときの理由と、翌日に引き受けたり断ったりした理由は別々に確かめます。'
          '予定を確認したい、誰かに相談したいという思いだけでは、実際にそうしたとは言えません。'),
         ('acceptance_reasons', acceptance_reasons,
+         '断った理由を記録ごとに確認します。本人が言い直した理由だけを該当する記録で更新し、変更しなかった理由も残します。'
+         if any('断った' in item['visible']['title'] for item in acceptance_reasons) else
          '一つの返事について、本人が訂正した理由だけを差し替え、もう一つの理由はそのまま残します。'
          if single_accepted else
          '同じ仕事を引き受けていても、理由は各記録から確かめます。本人がその役割でどうすべきと考えたかと、'
@@ -8892,6 +8894,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
          '同じ対象を引き受けたときと断ったときに、本人がそれぞれ書いた理由を比べます。'
          '一方の理由がもう一方では当てはまらなかったと推測しません。'),
         ('answer_reason', answered and answered != linked,
+         '準備のために確かめたこと、気がかり、希望、大切にしたいことを区別します。迷っている選択を決定に変えません。'
+         if any(item.get('pending_choice') for item in answered) else
          '本人が今回の返事について書いた理由を前回の返事に当てはめず、どちらの理由にも優先順位を補いません。'
          if any(item.get('answered_reply') for item in answered) else
          '本人が回答に書いた理由と実際にしたことを元の記録と比べます。問いの前提や仮の場面を実績にせず、'
