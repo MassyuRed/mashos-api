@@ -202,13 +202,82 @@ def _diary_after_activities(paragraphs, action, obj, activity):
     return (*paragraphs, action.rstrip('\r\n'))
 
 
-# The time, schedule or unanswered message is named across both fields.
-# Keep two separate statements, without inferring causality or treating
-# the event as a past fulfilment of the wish.
+# A complete thought can be superseded in the action field. Use only
+# explicit personal decisions, without attributing a reason for the change.
+_REPLY_THOUGHT = re.compile(
+    r'(?:(?:私|わたし|僕)は、?)?(?:(?:最初|初め|はじめ|一度|いったん|一旦)(?:は|に)?、?)?'
+    r'(?:断る|引き受ける|返事を保留にする)(?:(?:って|と)決め(?:てい?)?た|'
+    r'ことにし(?:てい?)?た|つもりだった|(?:と|って)思ってい?た)(?:のに|けど|けれども?)?。?')
+_REPLY_CHANGE = re.compile(
+    r'(?:(?:でも|だけど|けれども?|その後|ところが|それでも|しかし)、?)?'
+    r'(?:(?:やっぱり|やはり|結局|最後は|最後に|最終的に(?:は)?|考え直して|気が変わって|予定が空いたので)、?)?'
+    r'(?:(?:私|わたし|僕)は、?)?'
+    r'(?:(?:断る|引き受ける|返事を保留にする)(?:ことにした|(?:って|と)決めた|と返事した)'
+    r'|断った|引き受けた|返事を保留にした)')
+_REPLY_HOLD = re.compile(r'(?:もう少し|もうちょっと|少し|しばらく)?考えたい'
+                         r'|(?:やっぱり|やはり)?(?:今は|まだ)?(?:決められない|決めきれない|迷っている)')
+_HOLD_ACTION = re.compile(r'(?:その場では|いったん|一旦|ひとまず|少し)?、?'
+                          r'(?:返事|返答|返信)(?:を|は)(?:待ってもらった|保留にした|保留した|明日にした)')
+_INTERVENING_EVENT = re.compile(
+    r'(?:(?:その間に|途中で|その後|昼休みに|帰りに)、?)?'
+    r'(?:(?:郵便局|本屋|図書館|コンビニ)に(?:寄った|行った)|'
+    r'(?:お茶|水|コーヒー)を飲んだ|(?:昼食|お昼|夕食)を食べた|洗濯物を取り込んだ)')
+
+
+def _reply_continuation(memo, action):
+    """A later reply or a deferral is material even across a full stop."""
+    lines = action.removesuffix('。').split('。')
+    if _REPLY_HOLD.fullmatch(memo.removesuffix('。')) and len(lines) == 1:
+        return bool(_HOLD_ACTION.fullmatch(lines[0]))
+    if not _REPLY_THOUGHT.fullmatch(memo) or not 1 <= len(lines) <= 5:
+        return False
+    # The complete sequence is kept, including the intervening event.
+    # The final sentence must resolve the reply, never end on the aside.
+    return bool(_REPLY_CHANGE.fullmatch(lines[-1]) and all(
+        _REPLY_CHANGE.fullmatch(line) or _INTERVENING_EVENT.fullmatch(line) for line in lines[:-1]))
+
+
+def unresolved_reply(memo, action):
+    # If the complete change cannot be kept, never advertise a superseded
+    # decision by taking the first field alone.
+    return bool(_REPLY_THOUGHT.fullmatch(memo.strip()) and re.search(
+        r'断[るらっりれ]|引き受け|保留|撤回|取り消|やめ|考え直|決め直|選び直|返事|訂正|やっぱり|結局|(?:判断|気持ち|考え)を変え',
+        action))
+
+
+_QUIET_THOUGHT = re.compile(
+    r'(?:(?:今日|昨日|今朝)(?:は|も)?)?(?:何も|なにも)しない'
+    r'(?:(?:って|と)決めてい?たのに|時間(?:は|も)(?:いい|大事だ|大切だ)な[あぁ]?)。?')
+
+
 _REFLECTION_EVENT = (
     # In these pairs the second field supplies the setting, the reply,
     # or the outcome of a limited intention. Keep both fields as separate
     # statements. In particular, never complete a trailing のに alone.
+    (r'(?:久しぶりに|ひさしぶりに|昨夜は|昨日は|今日は)?(?:ぐっすり|よく|しっかり)眠れた',
+     r'(?:目覚まし|アラーム)を(?:かけずに|セットせずに)寝た'),
+    (r'(?:久しぶりに|ひさしぶりに|今日は)?(?:声を出して|思い切り|思いっきり)笑った',
+     r'(?:お笑い|漫才|コント|喜劇)(?:の動画|番組)?を(?:観た|見た)'),
+    (r'(?:朝|午前中|昼)から(?:いい|良い)気分',
+     r'(?:お気に入りの|好きな)(?:音楽|曲|歌)を(?:聴いた|聞いた)'),
+    (r'(?:(?:今日|昨日|今朝)(?:は|も)?)?(?:何も|なにも)しない時間(?:は|も)(?:いい|大事だ|大切だ)な[あぁ]?',
+     r'(?:ソファ|ベッド|家|部屋)で(?:ぼーっと|ごろごろ|のんびり)してい?た'),
+    (r'(?:眠い|ねむい|疲れた)(?:けど|けれども?)、?(?:あと|もう)少しだけ',
+     r'(?:小説|本|漫画)を(?:もう)?(?:一章|一話|一ページ|少しだけ)読んだ'),
+    (r'(?:今日|明日|今夜)(?:は|も)?(?:ゆっくり|少し|のんびり)?(?:休めそう|眠れそう|休めるかも)',
+     r'(?:早めに|早く|少し早く)?(?:仕事|勉強|作業)を(?:終えた|切り上げた)'),
+    (r'(?:もう|気づけば|気がつけば)こんな時間(?:か|だ|だった)?', r'(?:腕|壁の)?時計を見た'),
+    (r'(?:ちゃんと|きちんと|思い切って)?断れて(?:よ|良)かった',
+     r'(?:お?誘い|頼み事|依頼|お願い)を(?:断った|お断りした)'),
+    (r'(?:ずっと|しばらく|最後まで)?迷ってい?た(?:けど|けれども?|が)、?(?:やっぱり|やはり|結局)?やめた',
+     r'(?:申込(?:み)?|申し込み|予約)を(?:キャンセルした|取り消した|やめた)'),
+    (r'(?:今日|明日|今週|今回)(?:は|も)?無理(?:を)?しないでおこう',
+     r'(?:予定|約束)を(?:ひとつ|一つ|一件)?(?:減らした|見直した|延期した)'),
+    (r'(?:今日|昨日|今朝)(?:は|も)?(?:何も|なにも)しない(?:って|と)決めてい?たのに',
+     r'(?:部屋|家|机|台所)の(?:掃除|片付け|片づけ)をした'),
+    (r'帰るつもりだった(?:のに|けど|けれども?)', r'(?:もう少し|少し|しばらく)?残(?:った|ることにした)'),
+    (r'買おう(?:って|と)思ってい?た(?:けど|けれども?)、?(?:やっぱり|やはり|結局)?やめた',
+     r'(?:商品|品物|本|服)を(?:棚|元の場所|売り場)に戻した'),
     (r'(?:(?:今日|昨日|今朝|最近|ここのところ)[はも]?、?)?(?:ちょっと|少し|かなり|まだ)?'
      r'(?:寝不足|睡眠不足|眠い|ねむい)(?:気味|だ|だった|です|でした)?(?:な[あぁ]?)?',
      rf'{_CONTEXT}(?:二度寝した|昼寝した|横になった|寝た|眠った|仮眠を(?:とった|取った)|休んだ)'),
@@ -256,8 +325,11 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
 
     # A paragraph boundary can separate the two clauses of a comparison.
     # Only the literal reader can group several lines into one visible block.
-    if (not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97
-            or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+。?(?:\r?\n)*', action)):
+    if not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97:
+        return None
+    if _reply_continuation(memo, action):
+        return memo, action
+    if not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+。?(?:\r?\n)*', action):
         return None
     if _reflection_and_event(memo, action):
         return memo, action
@@ -316,7 +388,13 @@ def linked_diary_fields(source, *, grouped=False):
         if len(fields) != 2:
             return None
         memo, action = parts
-        if _ACTOR_OR_CONTROL.search(source.original_text) or re.search(_ROLE, source.original_text):
+        # 何もしない is a closed negative, not an unknown subject. Require
+        # an independently supported full pair, never waive the action check.
+        if (_ACTOR_OR_CONTROL.search(source.original_text) and not (
+                _QUIET_THOUGHT.fullmatch(memo) and not _ACTOR_OR_CONTROL.search(action)
+                and _reflection_and_event(memo, action))):
+            return None
+        if re.search(_ROLE, source.original_text):
             return None
         if not (_diary_outcome_blocks(memo, action, grouped=grouped) or (
                 re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]{1,160}', memo)

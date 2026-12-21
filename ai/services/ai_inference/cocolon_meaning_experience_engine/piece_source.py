@@ -229,10 +229,10 @@ def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, in
         span = choices[0].span()
     else:
         return None
-    if span is None and not choices and any(
-            token in memo for token in ('相談', '「', '訂正', '決め直した', '頼まれ')):
-        from .piece_consultation_episode import consultation_span
-        span = consultation_span(memo, paragraphs, action)
+    if span is None and not choices:
+        from .piece_consultation_episode import consultation_span, has_choice_update
+        if any(token in memo for token in ('相談', '「', '訂正', '決め直した', '頼まれ')) or has_choice_update(memo):
+            span = consultation_span(memo, paragraphs, action)
     if span is None:
         return None
     literal = memo[slice(*span)]

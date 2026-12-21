@@ -120,10 +120,10 @@ def _piece_model_uses_memo_only(source, profile):
     if (saved_action_link_marker(memo, action) is None
             and not _saved_partial_acceptance_link(memo, action)
             and not reply):
-        from piece_v2_linked_diary import linked_diary_fields, needs_literal_continuation
+        from piece_v2_linked_diary import linked_diary_fields, needs_literal_continuation, unresolved_reply
         pair = linked_diary_fields(source)
         if pair is None:
-            if _FOLLOWING_QUALIFICATION.match(action.lstrip()):
+            if _FOLLOWING_QUALIFICATION.match(action.lstrip()) or unresolved_reply(memo, action):
                 raise PieceSemanticUnsupported('piece_model_unresolved_revision')
             return True
         if needs_literal_continuation(pair):
@@ -251,6 +251,42 @@ def _two_line_memo_fields(material, slots, fields):
     return fields
 
 
+def _repeated_diary_action(material, slots, fields):
+    """The author sometimes repeats the exact action before a reflection.
+
+    Unpack only complete, separately saved fields with a proven boundary.
+    Leave the original response intact and run the normal content checks.
+    """
+    from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from piece_v2_linked_diary import _reflection_and_event
+
+    control = material['control']
+    if (tuple(slots) != ('memo_0', 'memo_action_1') or len(material['sources']) != 1
+            or control.get('realization_profile') != MODEL_MEMO_SELECTION_PROFILE
+            or control.get('source_stage') != 'normal_observation'
+            or control.get('requested_format') not in (None, 'short_essay')
+            or 'layout_fit_max_characters' in control or control.get('original_memo_only')):
+        return fields
+    source = material['sources'][0]
+    original = source.get('original')
+    if (type(original) is not dict or source.get('role') != 'ORIGINAL_INPUT'
+            or source.get('source_id') != original.get('id')):
+        return fields
+    for slot, name in zip(slots.values(), ('memo', 'memo_action'), strict=True):
+        text = original.get(name)
+        if (type(text) is not str or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}', text)
+                or slot.get('source_role') != 'ORIGINAL_INPUT' or slot.get('source_id') != source['source_id']
+                or slot.get('field_path') != name or slot.get('literal') != text
+                or (slot.get('scalar_start'), slot.get('scalar_end')) != (0, len(text))):
+            return fields
+    memo, action = original['memo'], original['memo_action']
+    if (fields['memo_action_1'] == action + '。' and fields['memo_0'] == action + '。' + memo + '。'
+            and action not in memo and memo not in action and not memo.endswith(('のに', 'けど'))
+            and _reflection_and_event(memo, action)):
+        return dict(memo_0=fields['memo_0'][len(action) + 1:-1], memo_action_1=fields['memo_action_1'][:-1])
+    return fields
+
+
 def _piece_model_body(raw, *, prepared=None, candidate_format=None):
     def invalid(_):
         raise ValueError('piece_model_nonfinite_json')
@@ -264,6 +300,7 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
                 and set(value['field_blocks']) == set(slots), 'piece_model_field_slots_shape')
         from .piece_interactions import received_interaction_fields
         fields = _two_line_memo_fields(material, slots, value['field_blocks'])
+        fields = _repeated_diary_action(material, slots, fields)
         fields = received_interaction_fields(material, slots, fields)
         if material['control'].get('long_memo_selection') and len(material['sources']) == 1:
             from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE

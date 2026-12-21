@@ -1847,13 +1847,10 @@ def _action_identity(text):
     return re.sub(r'(?<!\d)、[ \u3000]*', '', text).rstrip('。．.')
 
 
-def _reflection_statements(prepared):
+def _reflection_statements(context):
     """Use only the context actually admitted to this branch. A quoted past
     answer alone supplies neither a new action nor a new session condition.
     """
-    if not prepared.request.reflection_answers_json:
-        return set()
-    context = _load(prepared.messages()[1]['content']).get('reflection_answers', [])
     return {_action_identity(statement.strip()) for row in context
             for statement in (row['text'], *re.split(r'[。\n]', row['text'])) if statement.strip()}
 
@@ -1865,23 +1862,31 @@ def _past_reason(text):
     return _reason(text)
 
 
-def _unstated_reasons(prepared, written):
+def _unstated_reasons(context, limits):
     """A lack of time in a previous record does not establish one now.
 
     Only check assertions. Asking whether time is available, or imagining
     what to do if it is not, stays open.
     """
-    if not prepared.request.reflection_answers_json:
-        return
-    for row in _load(prepared.messages()[1]['content']).get('reflection_answers', []):
+    current = [re.sub(r'^(?:(?:今回|今日|今)(?:は|も)?、?)?(?:(?:私|自分)(?:には|は|に)、?)?', '', line)
+               for line in limits]
+    for row in context:
         past = _past_reason(row['text'])
         if not past:
             continue
-        for ending, now in (('なかった', 'ない'), ('あった', 'ある'), ('合った', '合う'), ('取れた', '取れる')):
+        for ending, now in (('足りなかった', r'足り(?:ない|ません)'),
+                            ('合わなかった', r'合(?:わない|いません)'),
+                            ('取れなかった', r'取れ(?:ない|ません)'),
+                            ('なかった', r'(?:ない|ありません|無い)'),
+                            ('あった', r'あ(?:る|ります)'),
+                            ('合った', r'合(?:う|います)'), ('取れた', r'取れ(?:る|ます)')):
             if past.endswith(ending):
-                condition = past.removesuffix(ending) + now
-                if not any(condition in line for line in written):
-                    yield re.compile(re.escape(condition) + r'(?=ので|ため|から[、。 ]|という前提|[。]|です。|$)')
+                # "時間がないか調べる" and a guest's quote are not an
+                # assertion by the writer, even if the literal stem matches.
+                condition = re.compile(re.escape(past.removesuffix(ending)) + now
+                                       + r'(?=ので|ため|から[、。 ]|という前提|です(?:ので|から|。)|。|$)')
+                if not any(condition.match(line) for line in current):
+                    yield condition
                 break
 
 
@@ -3080,7 +3085,7 @@ def _job_action(stage, role, row, unknown):
                 and effort == '自分の考えを整理する時間' and factor == '自由に決められる範囲'):
             return f'{role}の仕事のうち、自分がやってみたいことを考えます。', 'どこまで自分で進め方を選べるかは分かりません。'
     if stage == 'decline' and unknown == 'いつ連絡が取れるかは分かりません。':
-        if (label == '率直に伝える自分' and effort == '短い返事を考えること'
+        if (label in ('率直に伝える自分', '結論を率直に伝える自分') and effort == '短い返事を考えること'
                 and factor in ('連絡できる時間', '話せる時間')):
             return f'今回は{role}を引き受けられないと簡潔に伝えます。', unknown
         if label == '感謝も伝える自分' and effort == 'お礼と返事を言葉にすること' and factor == '話せる時間':
@@ -3129,8 +3134,8 @@ def _named_job_wording(row, stage, text):
                     row['frictions'] = effort
                     return f'{m[1]}の準備にかかる時間を見積もり、自分の予定と照らし合わせます。'
             if (m := re.fullmatch(role + r'の事前に試してみる', text)):
-                if (row['label'] == '事前に試してみる自分' and effort == ['練習に使える時間']
-                        and row['frictions'] == effort and '通して練習' in point['text']):
+                if (row['label'] == '事前に試してみる自分' and effort in (['練習に使える時間'], ['一度練習する時間'])
+                        and row['frictions'] == ['練習に使える時間'] and '通して練習' in point['text']):
                     row['frictions'] = ['一度通して練習すること']
                     return f'本番の前に、{m[1]}の流れを一度通して練習します。'
         if m := re.fullmatch(role + r'の担当する範囲を([一-龥々ァ-ヴー]{1,20}(?:さん)?)に確認する準備をする。', text):
@@ -3912,7 +3917,9 @@ def _realize_model_set(prepared, response, packet):
             deadlines.append(deadline)
     alternatives = set(source_refs.values()) - constraint_refs - {intent_ref}
     remaining_alternatives = alternatives.copy()
-    prior_statements = _reflection_statements(prepared)
+    reflections = (_load(prepared.messages()[1]['content']).get('reflection_answers', [])
+                   if request.reflection_answers_json else [])
+    prior_statements = _reflection_statements(reflections)
     non_choice_texts = {
         _action_identity(source['text']) for index, source in enumerate(sources, 1)
         if source_refs[index] in constraint_refs | {intent_ref}
@@ -3963,8 +3970,8 @@ def _realize_model_set(prepared, response, packet):
     # A choice proposed by the person is one branch, never a new condition
     # on the other branches (for example, going home immediately in one).
     written = [source['text'] for source in sources if _source_ref(source) not in alternatives]
-    prior_only = tuple(_unstated_reasons(prepared, written)) if current_job else ()
     limits = [s['text'] for s in sources if _source_ref(s) in constraint_refs]
+    prior_only = tuple(_unstated_reasons(reflections, limits)) if current_job and reflections else ()
     settled = _settled_action(request.branch_intent.text) if instruction.endswith(_IF_SAME_ACTION) else None
     reply_limit = settled == '保留' and any(_REPLY_LIMIT.fullmatch(limit) for limit in limits)
     prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits), *_unwanted_actions(limits),

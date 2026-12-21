@@ -612,6 +612,10 @@ _TRIO = re.compile(
 _SAID = r'(言った|話した|答えた|聞いた|言い直した|言い換えた)'
 _BEFORE_WORDS = re.compile(rf'({_PEER})[はが]{_WORDS}と{_SAID}。')
 _AFTER_WORDS = re.compile(rf'{_WORDS}と({_PEER})が{_SAID}。')
+# A quote between named turns may have no credit at all. Its wording
+# stays in place, but it must never enter another speaker's history.
+_UNCREDITED = re.compile(
+    rf'{_WORDS}(?:と(?:いう声[もが]あった|声がした|返事があった|聞こえた|言った|答えた))?。')
 _RESCHEDULE = re.compile(
     rf'(?P<writer>{_SELF})は、?(?P<field>{_FIELD})を'
     r'(?:(?P<old>[^。、「」！？!?\s]{1,24}?)から)?(?P<value>[^。、「」！？!?\s]{1,24}?)に'
@@ -648,6 +652,39 @@ def _writer_update(line, writer, choices):
     return True
 
 
+def _interrupted_choices(sentences):
+    """Retain intervening events as events, never as reasons for a change."""
+    if not 4 <= len(sentences) <= 6:
+        return False
+    from .piece_interactions import _INTERRUPTION, _OTHER_ACTOR
+    from .piece_source import _OTHER_DECISION, _QUALIFIED_CONTEXT
+    choices = {}
+    if scene := _START.fullmatch(sentences[0]):
+        if scene['count'] or _UNRESOLVED.search(scene['topic']):
+            return False
+        writer = scene['writer']
+    else:
+        first = _FIELD_CHOICE.fullmatch(sentences[0])
+        if (not first or not first['writer'] or not first['event'] or first['reason']
+                or first['verb'] == '決め直した' or _UNRESOLVED.search(first['event'])
+                or _UNRESOLVED.search(first['value']) or 'から' in first['value']):
+            return False
+        choices[('field', first['field'])] = [first['value']]
+        writer = first['writer']
+    gaps = 0
+    for index, line in enumerate(sentences[1:], 1):
+        if _writer_update(line, writer, choices):
+            continue
+        if (not choices or index == len(sentences) - 1 or not _INTERRUPTION.fullmatch(line)
+                or _OTHER_ACTOR.search(line) or _OTHER_DECISION.search(line)
+                or _DIALOGUE_UPDATE.search(line) or _QUALIFIED_CONTEXT.search(line)
+                or re.search(r'は|が(?!鳴った|届いた|止んだ|降った|沸いた)|ので|から|ため|代わり|訂正', line)):
+            return False
+        gaps += 1
+    return (1 <= gaps <= 2 and sum(map(len, choices.values())) >= 3
+            and any(len(history) >= 2 for history in choices.values()))
+
+
 def _alternating_dialogue(sentences, scene):
     """Keep all named turns and the writer's decisions, in their actual order."""
     if not 4 <= len(sentences) <= 6:
@@ -670,28 +707,38 @@ def _alternating_dialogue(sentences, scene):
         return False
 
     speakers, changes, choices = {}, set(), {}
-    for line in lines[:-1]:
+    uncredited = None
+    last_credit = -1
+    for index, line in enumerate(lines[:-1]):
         if turn := _BEFORE_WORDS.fullmatch(line):
             who, words, verb = turn.groups()
         elif turn := _AFTER_WORDS.fullmatch(line):
             words, who, verb = turn.groups()
+        elif peers and speakers and uncredited is None and _UNCREDITED.fullmatch(line):
+            # Require a later, independently named speaker as well. A
+            # missing name cannot discharge a named participant's turn.
+            uncredited = index
+            continue
         elif speakers and _writer_update(line, writer, choices):
             continue
         else:
             return False
         # A change belongs to the previous words of this speaker alone.
         if verb in ('言い換えた', '言い直した'):
-            if who not in speakers or speakers[who] == words:
+            if uncredited is not None or who not in speakers or speakers[who] == words:
                 return False
             changes.add(who)
         speakers[who] = words
+        last_credit = index
     if not 2 <= len(speakers) <= 3 or peers and set(peers) != set(speakers):
+        return False
+    if uncredited is not None and last_credit < uncredited:
         return False
     if choices:
         return (_writer_update(lines[-1], writer, choices)
                 and any(len(history) > 1 for history in choices.values()))
     # Single-speaker returns and echoes have their own stricter checks.
-    if len(speakers) != 3 and len(changes) != 2:
+    if uncredited is None and len(speakers) != 3 and len(changes) != 2:
         return False
     prefix = writer + 'は'
     outcome = lines[-1].removeprefix(prefix)
@@ -1070,15 +1117,24 @@ _REPLY_IN_ACTION = re.compile(
 
 
 _DIALOGUE_UPDATE = re.compile(
-    rf'「|」|言い(?:直|換)|選び直|決め直|決めていな|選んでいな|選んだ|'
-    rf'参加(?:した|しな|する|を見送)|引き?受け|断[っりる]|'
-    rf'(?:{_FIELD})[をは][^。！？!?\n]{{1,50}}に(?:変え|戻し|した)|'
+    r'「|」|言い(?:直|換)|選び直|決め直|決めていな|選んでいな|選んだ|'
+    r'参加(?:した|しな|する|を見送)|引き?受け|断[っりる]|'
+    r'声の主|(?:声|発言|言葉|返事)(?:は|を出したのは|をしたのは)|'
+    r'(?:理由|きっかけ|決め手)(?:は|が|だった|だ|です|にな)|から(?:だ|です)。|'
+    r'(?:最終的に|最後[には]|最終的な)[^。！？!?\n]{1,36}にした|'
+    r'(?:^|[。！？!?\n])[^。！？!?\nを]{1,36}に(?:変え|戻し)|'
+    rf'(?:{_FIELD})[をは](?:変え|戻し|[^。！？!?\n]{{1,50}}に(?:変え|戻し|した))|'
     r'(?:方針|意見|予定|気持ち|答え|判断)(?:は|を|が)(?:変わ|変え|逆)')
+
+
+def has_choice_update(memo):
+    return (bool(re.search(rf'(?:{_FIELD})を[^。！？!?\n]{{1,50}}に(?:変えた|変更した|戻した|決め直した)', memo))
+            or '相談' in memo and memo.count('ことにした') + memo.count('と決めた') >= 2)
 
 
 def revised_in_action(memo, action):
     """A separate correction must not silently turn the first version into a Piece."""
-    conversation = memo.count('「') >= 2
+    conversation = memo.count('「') >= 2 or has_choice_update(memo)
     if not (conversation or '頼まれ' in memo or '訂正' in memo or ('「' in memo and 'さん' in memo)):
         return False
     from .piece_source import _ACCOUNT_RETRACTION, _OTHER_DECISION, _QUALIFIED_CONTEXT
@@ -1184,7 +1240,7 @@ def consultation_span(memo, paragraphs, action):
                 if not (_stated_decision(sentences) or _attributed_dialogue(sentences, None)
                         or paired_speakers(excerpt)):
                     continue
-            elif not (corrected_sequence(sentences)
+            elif not (corrected_sequence(sentences) or _interrupted_choices(sentences)
                       or 3 <= len(sentences) <= 6 and (_revision(sentences) or _dialogue(sentences))):
                 continue
             # Only the explicitly matched reversal of the same initial
@@ -1213,7 +1269,8 @@ def consultation_span(memo, paragraphs, action):
             if _ACCOUNT_RETRACTION.search(content):
                 continue
             outside = [p[0].strip() for p in lines[:start] + lines[stop:]] + ([] if linked else [action.strip()])
-            if excerpt.count('「') >= 2 and any(_DIALOGUE_UPDATE.search(s) for s in outside):
+            if (excerpt.count('「') >= 2 or has_choice_update(excerpt)) and any(
+                    _DIALOGUE_UPDATE.search(s) for s in outside):
                 continue
             # An inscription is not an attribution. Check every other word
             # for reports, other decisions and qualifications as before.

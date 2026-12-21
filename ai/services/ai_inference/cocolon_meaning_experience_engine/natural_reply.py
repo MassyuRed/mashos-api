@@ -9644,7 +9644,28 @@ def _routine_follow(detail, original, feeling, reason='', alternative='', priori
         return None
     label = labels[0]
     activity = detail['activity']
-    if topic == 'exercise':
+    if topic == 'commute':
+        from .emlis_question import _TRANSPORT
+
+        def transport(words):
+            method = re.search(_TRANSPORT, words)
+            return method[0] if method else '徒歩' if '歩いて' in words else ''
+
+        method, other = transport(activity), transport(alternative)
+        if (method and other and method != other
+                and re.fullmatch(r'安全(?:に通えること|第一)?を(?:大切に|優先)している', priority)):
+            # They named safety, not a danger or the outcome of either trip.
+            return (f'今は{feeling}でいるのですね。'
+                    f'{method}の日も、{other}の日も、安全に通えることをEmlisも願っています。')
+        if label == '喜び':
+            degree = _selected_emotion_degree(original, label)
+            joy = {'少し': '少しうれしいというお気持ち', '': '喜び', 'とても': '大きな喜び'}[degree]
+            if reason:
+                return f'通い方を選んだ理由も、今の{joy}も聞かせていただけて、Emlisもうれしいです。'
+            way = method + 'での' if method else ''
+            return f'{way}通勤のお話と一緒に、今の{joy}をEmlisも分かち合えてうれしいです。'
+        moment = '通勤の時間'
+    elif topic == 'exercise':
         moment = activity + 'とき'
         if alternative and alternative != activity:
             if (re.fullmatch(r'(?:無理なく|無理をせずに?|自分のペースで)続けることを(?:大切に|優先)している', priority)
@@ -9659,19 +9680,25 @@ def _routine_follow(detail, original, feeling, reason='', alternative='', priori
             moment = '体を動かすひととき'
     elif topic == 'evening':
         rest = re.fullmatch(r'((?:ゆっくり|ぐっすり|よく|早く|早めに)?)(眠り|寝|休み)た(?:い|かった)', reason)
+        if (re.fullmatch('自分の時間を(?:大切に|優先)している', priority) and alternative
+                and '寝る前' in (original.get('memo') or '')):
+            return (f'今、{feeling}でいることも、Emlisは心に留めています。'
+                    f'寝る前のひとときも、{alternative}ときも、ご自身の時間を心地よく過ごせるといいですね。')
         if rest:
             verb = {'眠り': '眠れ', '寝': '寝られ', '休み': '休め'}[rest[2]]
             if label == '平穏':
                 return f'今のように{feeling}で、{rest[1]}{verb}ますように。'
-            return f'今、{feeling}でいることも心に留めています。{rest[1]}{verb}ますように。'
-        if activity.endswith('ない'):
+            return f'今、{feeling}でいると伺いました。{rest[1]}{verb}ることを、Emlisも願っています。'
+        if activity.endswith(('ない', 'のをやめる', 'のを控える')):
             if '寝る前' not in (original.get('memo') or ''):
                 return None
+            if label in ('不安', '悲しみ', '怒り'):
+                return f'今、{feeling}でいることも、Emlisは気にかけています。寝る前に、少しでもほっとできるといいですね。'
             moment = '寝る前のひととき'
         else:
             moment = activity + 'とき'
     else:
-        moment = {'commute': '通勤の時間', 'meal': '食事の時間', 'study': '勉強するとき',
+        moment = {'meal': '食事の時間', 'study': '勉強するとき',
                   'practice': '練習するとき', 'reading': f"{detail.get('material')}を読むとき"}.get(topic)
         if not moment:
             return None
@@ -9732,7 +9759,7 @@ def _routine_reply(event, answers, original):
                 text += f"{first_choice['condition']}、{alt}というお考えも伺いました。"
                 return text + received(alt)
             if (not lead and not tail and not detail.get('preparation') and not detail.get('separate_choice')
-                    and detail['routine'] != 'evening' and first.endswith(('たい', 'たかった'))
+                    and detail['routine'] not in ('evening', 'commute') and first.endswith(('たい', 'たかった'))
                     and original.get('emotions') in (['平穏'], ['喜び'])):
                 return (f'{event[0]}のですね。{first}という思いも、今は{feeling}でいることも、'
                         'Emlisに聞かせてくださってありがとうございます。')
@@ -11367,6 +11394,20 @@ class SelfHostedNaturalReplySource:
                 return valid
             except _NaturalReplyValidationError as exc:
                 if exc.reason in {'question_marker', 'question_ending'}:
+                    if (self.model == QWEN_9B_NATURAL_ALIAS and not writer.get('response_purpose')
+                            and writer.get('source_context_version') in (None, SOURCE_CONTEXT_VERSION)
+                            and len(writer.get('records', ())) == 1
+                            and request.recipient_voice_version in RECIPIENT_VOICE_VERSIONS):
+                        # A speculative question in a draft is not an
+                        # observation. Rebuild from the attributed source
+                        # dialogue alone and check the entire new reply.
+                        from .observation_action_context import receive_joint_consultation
+
+                        material = json.loads(request.material_json)
+                        if not any(material.get(key) for key in ('current_answers', 'past_user_records',
+                                                                'interpretation_corrections', 'user_frame_feedback')):
+                            if received := receive_joint_consultation(material['current']):
+                                return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (exc.reason == 'question_ending' and self.model == QWEN_9B_NATURAL_ALIAS
                             and request.recipient_voice_version == RECIPIENT_VOICE_VERSION
                             and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION

@@ -1005,7 +1005,7 @@ def _earlier_listening(current, records, event):
     return ''
 
 
-def _conversation_follow(current, *, dialogue=False):
+def _conversation_follow(current, *, dialogue=''):
     from .natural_reply import _decision_feeling, _decision_follow
 
     labels = current.get('emotions') or []
@@ -1015,7 +1015,7 @@ def _conversation_follow(current, *, dialogue=False):
         if dialogue:
             if labels[0] == '喜び':
                 joy = {'少し': '少しうれしいというお気持ち', '': '喜び', 'とても': '大きな喜び'}[degree]
-                return f'お二人の言葉と一緒に、ご自身の{joy}も聞かせていただけて、Emlisもうれしいです。'
+                return f'{dialogue}と一緒に、ご自身の{joy}も聞かせていただけて、Emlisもうれしいです。'
             if labels[0] in ('不安', '悲しみ', '怒り'):
                 if degree == '少し':
                     state = {'不安': '不安だ', '悲しみ': '悲しい', '怒り': '腹立たしい'}[labels[0]]
@@ -1023,9 +1023,9 @@ def _conversation_follow(current, *, dialogue=False):
                 else:
                     strong = {'不安': '強い', '悲しみ': '深い', '怒り': '強い'}[labels[0]] if degree else ''
                     feeling = 'ご自身の' + strong + labels[0]
-                return f'お二人の言葉とともに伝えてくださった、{feeling}も、Emlisは気にかけています。'
+                return f'{dialogue}とともに伝えてくださった、{feeling}も、Emlisは気にかけています。'
             if labels[0] == '平穏':
-                return f'お二人の言葉とともに、ご自身が今{degree}穏やかな気持ちでいることも聞けて、Emlisはうれしいです。'
+                return f'{dialogue}とともに、ご自身が今{degree}穏やかな気持ちでいることも聞けて、Emlisはうれしいです。'
         return _decision_follow(current, '', different_choices=True)
     if len(labels) == 2 and len(set(labels)) == 2 and (feeling := _decision_feeling(current)):
         return f'ご自身の{feeling}も、Emlisに伝わりました。'
@@ -1090,6 +1090,14 @@ def _receive_numbered_contacts(current, memo, action):
     return f'{contact["when"]}、{who}に{act}のですね。{detail}と伺いました。' + follow
 
 
+def receive_joint_consultation(current):
+    from .observation_consultation_turns import receive_joint
+
+    memo, action = ((current.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
+    if 'と' in action and 'から' in action and '相談' in action and (follow := _conversation_follow(current)):
+        return receive_joint(memo, action, follow, dialogue_follow=lambda scene: _conversation_follow(current, dialogue=scene))
+
+
 def _receive_consultation(current, memo, action, records):
     """Keep the writer's wish, their reading of a wish and a reported wish distinct."""
     from .emlis_question import (
@@ -1108,11 +1116,8 @@ def _receive_consultation(current, memo, action, records):
         if revised := receive_revision(memo, action, follow, anxiety=_degree(current, '不安')):
             return revised
 
-    if 'と' in action and 'から' in action:
-        from .observation_consultation_turns import receive_joint
-
-        if joint := receive_joint(memo, action, follow, dialogue_follow=_conversation_follow(current, dialogue=True)):
-            return joint
+    if joint := receive_joint_consultation(current):
+        return joint
 
     if action.count('相談') >= 2 or '相談' in memo or '戻' in action:
         from .observation_consultation_turns import receive_exchange

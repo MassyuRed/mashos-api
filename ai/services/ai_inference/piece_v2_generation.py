@@ -3191,7 +3191,14 @@ _DIARY_COLLOQUIAL = re.compile(
     r'|(?:布団|ふとん|家|部屋|ベッド|こたつ)から出たくな(?:い|かった)'
     r'|(?:おいし|美味し|楽し|嬉し|うれし|寂し|悔し|悲し|涼し|心地よ|気持ちよ)かった'
     r'|(?:ぼーっと|ぼうっと|ぼんやり|のんびり|ゆっくり|ごろごろ|ゴロゴロ)(?:したかった|できた)'
-    r'|(?:言え|伝えられ|話せ|笑え|答えられ|断れ|決められ)なかった)'
+    r'|(?:言え|伝えられ|話せ|笑え|答えられ|断れ|決められ)なかった'
+    r'|(?:落ち着|落ちつ)かな(?:い|かった)|(?:間に合わない|遅れる|遅刻する)かと思った'
+    r'|(?:ぐっすり|よく|しっかり)眠れた|(?:よく|我ながら)(?:頑張|がんば)った'
+    r'|(?:声を出して|思い切り|思いっきり)笑った|(?:いい|良い)気分'
+    r'|(?:疲れ|つかれ|寝過ごし|寝すぎ|泣い)ちゃった'
+    r'|(?:言わ|聞か|行か|食べ|買わ)なきゃ(?:よ|良)かった'
+    r'|(?:なんとか|どうにか)(?:一日|今日|今週)(?:を)?乗り切った'
+    r'|(?:もう|あと)(?:少し|ちょっと)(?:だけ)?(?:頑張|がんば)ろう)'
     r'(?:かも(?:しれない)?|か?な[あぁ]?|です)?'
     r'|(?:気付けば|気づけば|気がつけば|気が付けば)(?:もう)?こんな時間'
     r'|(?:そんな|こういう|こんな)日もある(?:よね|ね|よな|さ|ものだ|もんだ|よねえ)?)'
@@ -3207,6 +3214,11 @@ def _spoken_entry(memo, action):
         return False
     words = memo[:-1] if memo.endswith(('。', '！', '!')) else memo
     if _SPOKEN_ENTRY.fullmatch(words) or _DIARY_COLLOQUIAL.fullmatch(words):
+        return True
+    # A question about the writer's own earlier reaction is complete.
+    # Keep it as a question. Never use the later action to answer it.
+    if (_written_self_question(words) and (why := _DIARY_WHY.fullmatch(words))
+            and re.fullmatch(r'(?:(?:焦っ|慌て|緊張し|迷っ)て|(?:落ち込ん|悩ん)で)い?た', why['predicate'])):
         return True
     # The adjacent clause may name the recipient of a remark. An outside
     # speaker, quoted words or a new explanation must not be dropped.
