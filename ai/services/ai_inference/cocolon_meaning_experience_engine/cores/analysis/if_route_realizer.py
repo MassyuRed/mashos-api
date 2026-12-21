@@ -15,7 +15,7 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_choice_commitments import (changes_someones_choice, choice_condition, compact_pair_views,
+from .if_choice_commitments import (attendance_choices, changes_someones_choice, choice_condition, compact_pair_views,
                                     conversation_turn, corrected_replies,
                                     decides_for_someone, declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
@@ -4096,7 +4096,7 @@ def _realize_model_set(prepared, response, packet):
     occupied = None
     turn = conversation_turn(request.branch_intent.text, limits)
     explicit = tuple(express_limits(limits, listen_to=turn.peer if turn and turn.listening else None))
-    proposal_rules = (*publishing_limits(limits), *quoted_tasks(request.branch_intent.text),
+    proposal_rules = (*attendance_choices(limits), *publishing_limits(limits), *quoted_tasks(request.branch_intent.text),
                       *corrected_replies(request.branch_intent.text, limits))
     # Short and mixed sets may skip the three-choice display. Both outing
     # conditions still apply to AI proposals, never to the person's own words.

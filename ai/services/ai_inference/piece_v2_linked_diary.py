@@ -395,6 +395,67 @@ def standalone_daily_state(text):
                 or any(state.fullmatch(text) for state, _ in _STATE_AND_EVENT))
 
 
+# The action field can contain a whole experience, including the writer's
+# response to the activity. Read both clauses before selecting the fields.
+_MOOD_LEAD = (rf'{_DAILY_LEAD}(?:(?:朝|昼|夕方|昨日|今朝)から|仕事で|学校で)?'
+              r'(?:ずっと|少し|ちょっと|かなり)?')
+_MOOD = re.compile(
+    _MOOD_LEAD + r'(?:(?:落ち着か|集中でき|眠れ|緊張が抜け)な(?:い|かった)|'
+    r'(?:緊張|もやもや|モヤモヤ|いらいら|イライラ|そわそわ|ソワソワ|頭の中がごちゃごちゃ)してい?[たる]|'
+    r'(?:気分|気持ち)が沈んでい?[たる]|(?:へとへと|くたくた|元気|寝不足)(?:だ|だった|です|でした)?)')
+_MOOD_LINK = re.compile(
+    _MOOD_LEAD + r'(?:(?:落ち着か|集中でき|眠れ|緊張が抜け)なくて|'
+    r'(?:眠|ねむ|しんど|つら|寂し|悲し|嬉し)くて|(?:疲れ|緊張し)て(?:いて)?|'
+    r'(?:不安|心配|寝不足|へとへと|くたくた)で)、?')
+_ACTIVITY_LINK = re.compile(
+    r'(?<=[ただ])ら|けど|けれども?|のに|。|(?P<te>[てで])(?:も|い?たら|みたら|から|(?=、))')
+_REACTION_LEAD = re.compile(r'、?(?:(?:思ったよりも?|意外と|やっぱり|だんだん|少しずつ|どっと|結局)、?)?')
+_CHANGE_DEGREE = r'(?:少し|ちょっと|かなり|全然|あまり)?'
+_MOOD_CHANGE = re.compile(
+    rf'{_CHANGE_DEGREE}(?:(?:眠気|疲れ|緊張|不安)[がはも]{_CHANGE_DEGREE}(?:抜け|取れ|消え)(?:た|なかった)|'
+    rf'(?:(?:気分|気持ち|心|気|体|身体|頭)[がはも]{_CHANGE_DEGREE})?'
+    r'(?:(?:(?:軽く|重く|楽に|元気に|良く|よく|悪く|眠く|寂しく|悲しく|嬉しく)な|変わ)'
+    r'(?:った|らなかった|ってきた|りました|りませんでした)|'
+    r'(?:晴れ|紛れ|すっきりし|整理でき|集中でき)(?:た|なかった|ました|ませんでした)|'
+    r'落ち着(?:いた|かなかった|いてきた|きました|きませんでした)))')
+
+
+def _activity_and_reaction(memo, action):
+    from piece_v2_generation import (
+        _DIARY_PAST_RESULT, _DIARY_RETAINED_STATE, _SHORT_INTRANSITIVE,
+        _SHORT_MEMO_STATE_PREDICATE, _diary_list_action,
+    )
+
+    account = re.sub(r'[。！!]\Z', '', action)
+    link = _ACTIVITY_LINK.search(account)
+    if not link:
+        return None
+    join = _MOOD_LINK.fullmatch(memo)
+    if not join:
+        join = _BOUNDARY.search(memo)
+        state = memo[:join.start()] if join else re.sub(r'[。！!]\Z', '', memo)
+        if not (_MOOD.fullmatch(state) or _DIARY_RETAINED_STATE.fullmatch(state)
+                or re.fullmatch(_MOOD_LEAD + _SHORT_MEMO_STATE_PREDICATE, state)):
+            return None
+    # Test the inflected verb against the existing activity vocabulary.
+    # This past form is for recognition only. Keep ても, ていたら and
+    # てみたら in the text, including any lack of change that follows.
+    event = action[:link.start()]
+    if link['te']:
+        event += 'た' if link['te'] == 'て' else 'だ'
+    event = re.sub(r'^(?:帰り(?:道)?に|久しぶりに|寝る前に|仕事の後に)、?', '', event, count=1)
+    activity = _diary_list_action(event)
+    if not (activity and not activity.actor and activity.performed
+            or _SHORT_INTRANSITIVE.fullmatch(re.sub(r'^(?:公園|家|自宅|部屋|外)で、?', '', event, count=1))
+            or re.fullmatch(r'机の上を片[付づ]けた|(?:写真|日記)を見返した|買い物に行った', event)):
+        return None
+    reaction = _REACTION_LEAD.sub('', account[link.end():], count=1)
+    if not (_MOOD_CHANGE.fullmatch(reaction) or _DIARY_PAST_RESULT.fullmatch(reaction)
+            or re.fullmatch(_SHORT_MEMO_STATE_PREDICATE, reaction)):
+        return None
+    return (memo + action,) if join else (memo, action)
+
+
 _REFLECTION_EVENT = (
     (r'(?:(?:今日|今夜)は)?(?:もう)?限界(?:かも(?:しれない)?)?', r'(?:早めに|早く)(?:帰った|切り上げた|家に帰った|休んだ)'),
     (r'(?:家に)?帰ったら(?:すぐ|早く)?(?:寝たい|休みたい)', r'(?:寄り道せずに|まっすぐ|真っ直ぐ)(?:家に)?帰った'),
@@ -698,6 +759,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return memo, action
     if _daily_pair(memo, action):
         return memo, action
+    if experience := _activity_and_reaction(memo, action):
+        return experience
     if not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+。?(?:\r?\n)*', action):
         return None
     if _reflection_and_event(memo, action):
@@ -769,7 +832,8 @@ def linked_diary_fields(source, *, grouped=False):
         rewrite_count = (re.search(r'何(?:度|回)も', action) and _message_progress(memo, action)
                          and not _ACTOR_OR_CONTROL.search(memo + re.sub(r'何(?:度|回)も', '', action, count=1)))
         if (not family_check and not rewrite_count and _ACTOR_OR_CONTROL.search(source.original_text) and not (
-                (_daily_pair(memo, action) or _daily_choice(memo, action))
+                (_daily_pair(memo, action) or _daily_choice(memo, action)
+                 or (re.search(r'何となく|何だか', memo) and _activity_and_reaction(memo, action)))
                 and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え|何もしたくなかった', '', source.original_text))) and not (
                 _QUIET_THOUGHT.fullmatch(memo) and not _ACTOR_OR_CONTROL.search(action)
                 and _reflection_and_event(memo, action))):

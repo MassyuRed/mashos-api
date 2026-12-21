@@ -67,9 +67,10 @@ _REQUEST = re.compile(
     rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
     r"(?:頼まれ|依頼され)(?:た|ました)")
 _REPLY_PREFIX = rf"(?:(?:{_SELF})?(?P<why>{_WHY}))?(?:{_SELF})?"
-_PAUSE = r"(?:いったん|一旦|一度)?返事を(?:いったん|一旦|一度)?保留に?し"
+_PAUSE = r"(?:いったん|一旦|一度)?(?:返事|返答)[をは](?:いったん|一旦|一度)?保留に?し"
 _HOLD = re.compile(_REPLY_PREFIX + rf"(?P<act>{_PAUSE}(?:た|ました))")
-_REPLY_TIME = r"翌日|翌朝|次の日|後日|翌週|その日の夜"
+_NEXT_MORNING = r"(?:翌朝|翌日の朝|次の日の朝)"
+_REPLY_TIME = rf"{_NEXT_MORNING}|翌日|次の日|後日|翌週|その日の夜"
 _LATER = re.compile(rf"(?P<when>{_REPLY_TIME})(?:には?|は)?、?" + _REPLY_PREFIX +
                     r"(?P<act>断(?:った|りました)|引き受け(?:た|ました))")
 
@@ -79,6 +80,12 @@ class DelayedReply(Decision):
     task: str
     when: str
     requester: str
+
+    @property
+    def time_pattern(self):
+        # Keep the exact expression in the citation, but do not ask about
+        # the same morning twice merely because another spelling was used.
+        return _NEXT_MORNING if re.fullmatch(_NEXT_MORNING, self.when) else self.when
 
     def matches_later_question(self, question):
         if not self.when:
@@ -101,7 +108,7 @@ class DelayedReply(Decision):
             return False
         if quote.endswith(self.act):
             return True
-        return self.act.endswith(quote) and quote.startswith("返事を保留")
+        return self.act.endswith(quote) and _HOLD.fullmatch(quote) is not None
 
     def same_prompt(self, prompt):
         # The home question can name both steps, even though only one
@@ -112,21 +119,22 @@ class DelayedReply(Decision):
             target = _PAUSE + "た"
         else:
             verb = "断った" if self.act.startswith("断") else "引き受けた"
-            target = rf"{self.when}に?、?(?:{self.task}を)?{verb}"
+            target = rf"{self.time_pattern}に?、?(?:{self.task}を)?{verb}"
         return bool(re.search(target + r"のは(?:なぜ|どうして)ですか[？?]$", prompt))
 
     def sibling_status(self, text):
         if not source_context_allows_finite_hints(text):
             return "quote_unbound"
         for other in delayed_replies(text):
-            if other.context[0] == self.context[0] and other.kind == self.kind and self.when == other.when:
+            if (other.context[0] == self.context[0] and other.kind == self.kind
+                    and self.time_pattern == other.time_pattern):
                 if other.act != self.act:
                     return "quote_unbound"
                 if other.reason:
                     return "known_reason"
         for line in text.strip().strip("。").split("。"):
             if self.when:
-                line = re.sub(rf"^{self.when}(?:には?|は)?、?", "", line)
+                line = re.sub(rf"^{self.time_pattern}(?:には?|は)?、?", "", line)
             target = re.escape(self.act)
             if self.kind == "保留したとき":
                 target = _PAUSE + "た"
@@ -145,7 +153,7 @@ def _later_question(task, when, verb):
 
 
 def timed_reply(when, reply):
-    return when + ("に" if when in ("翌日", "次の日", "翌週", "その日の夜") else "") + reply
+    return when + ("に" if when in ("翌日", "次の日", "翌週", "その日の夜", "翌日の朝", "次の日の朝") else "") + reply
 
 
 def delayed_replies(text):

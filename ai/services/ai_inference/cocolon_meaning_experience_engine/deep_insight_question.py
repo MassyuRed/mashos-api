@@ -768,7 +768,10 @@ def _json_object(raw):
 
 
 def _bind_anchor(source, quote, *, choice=None):
-    if (source is None or not 6 <= len(quote) <= 70 or quote != quote.strip()
+    # A complete timed reply (翌朝断った) is five characters without a
+    # comma. Only a verified request, pause and later reply supply its scope.
+    complete_reply = isinstance(choice, decisions.DelayedReply) and choice.when and choice.quote == quote
+    if (source is None or not (5 if complete_reply else 6) <= len(quote) <= 70 or quote != quote.strip()
             or any(char in quote for char in "\n\r「」")):
         return None
     start = source.text.find(quote)
@@ -3664,7 +3667,7 @@ async def generate_question(prepared, sources, *, material, generate):
                                                      "answered_emlis_questions")
                      for item in prepared.get(group, ()) if key in item["sources"]]
             open_replies = [stage for stage in open_replies if not any(stage.same_prompt(q) for q in asked)][-1:]
-        if len(open_replies) == 1 and _bind_anchor(row, open_replies[0].quote):
+        if len(open_replies) == 1 and _bind_anchor(row, open_replies[0].quote, choice=open_replies[0]):
             stage, = open_replies
             planning = {**prepared, "reply_pair": stage.review(),
                         "decision_candidate": {"decision": "ask", "focus": "REASON", "source": key,
@@ -3680,6 +3683,8 @@ async def generate_question(prepared, sources, *, material, generate):
                                   "reply_pairの『今回尋ねる場面』の理由だけを確認してください。"
                                   "その理由がまだ書かれておらず、既出・見送りでなければ、"
                                   "decision_candidateの六項目をそのまま返してください。それ以外はskipです。")
+                if len(stage.quote) == 5:
+                    plan_guidance += "時点と返事を含むこの候補の引用だけは、5文字のまま使います。"
         elif (row.field in {"thought", "action"} and (choice := decision_occurrences.for_question(row.text))
                 and not choice.reason and _bind_anchor(row, choice.quote, choice=choice)):
             planning = {**prepared, "personal_decision": choice.review(),
