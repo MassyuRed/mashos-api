@@ -1576,7 +1576,7 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         assert phases == ['PLAN', 'NODES', 'RELATIONS']
         if variant not in ('authored', 'fallback', 'past_reason', 'wrong_object', 'different_condition_polite',
                            'arrival_opposite', 'arrival_timing', 'pickup_opposite', 'pickup_different_status',
-                           'availability_opposite', 'availability_timing', 'deadline_opposite',
+                           'availability_opposite', 'availability_timing', 'availability_counterexample', 'deadline_opposite',
                            'remaining_opposite', 'remaining_amount', 'voucher_opposite', 'voucher_partial',
                            'reason_after_choice', 'future_purpose'):
             assert fresh['reason'] == service.NO_ACCEPTED_MAP_STRUCTURE, fresh.get('content_text')
@@ -1593,6 +1593,18 @@ def test_plus_map_preserves_conditions_explicitly_written_with_the_action(choice
         assert fresh['meta'] == latest['meta'] == monthly['meta'] == detail['content_json']['watashiMap']
         assert notify.await_count == 1 and phases == ['PLAN', 'NODES', 'RELATIONS']
         (axis,) = fresh['meta']['overview']['primary_structures']
+        if variant == 'availability_counterexample':
+            # An open venue doesn't predict a purchase. The two completed
+            # non-purchases can still be compared on their stated grounds.
+            edge, = fresh['meta']['edges']
+            assert axis['title'] == '入場券を買わなかった二つの場面'
+            assert '買ったとき' not in fresh['content_text'] and 'によって' not in fresh['content_text']
+            assert edge['label'] == '同じ選択に至った二つの理由'
+            assert edge['explanation'] == '「入場券を買わなかった」という点は、二つの記録に共通しています。'
+            assert {n['explanation'] for n in fresh['meta']['nodes']} == {
+                '会場が空きませんでしたので、入場券を買わなかった。',
+                '会場が空きましたので、入場券を買わなかった。'}
+            return
         if variant == 'future_purpose':
             # A written purpose and the completed purchase are evidence.
             # Whether the parts were available in that scene is still open.
