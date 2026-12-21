@@ -234,9 +234,11 @@ def _same_work_replies(text):
             return ()
         who = decision.task.removesuffix("からの依頼")
         verb = "断る" if decision.answer == "断った" else "引き受ける"
-        question = f"{who}から{account.work}を頼まれたとき、{verb}決め手になったのは何でしたか？"
+        context = f"{who}から{account.work}を頼まれたとき、"
+        previous = f"{context}{verb}決め手になったのは何でしたか？"
+        question = f"{context}{decision.answer}のはなぜですか？"
         replies.append(TaskReply(line, act.group(), question, "依頼者ごとの返事", lines, decision.reason,
-                                 account.work, "", (), who))
+                                 account.work, "", (), who, previous_question=previous))
     return tuple(replies)
 
 

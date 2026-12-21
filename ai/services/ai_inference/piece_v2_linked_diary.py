@@ -432,10 +432,31 @@ _REPLY = r'(?:返信|返事|返答)(?:を)?'
 _SHOP = rf'(?:{_DAILY_GOODS}を)?(?:買う|買おう)'
 _TRIP = r'(?:出かける|出かけよう|外に出る|外出する|散歩に行く|寄り道する)(?:か(?:家で)?休む)?'
 _PREPARE = rf'(?:自炊(?:する|しよう)|{_MEALS}を(?:作る|作ろう))'
+_TRAVEL = (r'(?:(?:一本|一つ|いつもより)(?:早い|遅い)|次の|別の)?(?:電車|バス|地下鉄)に乗った|'
+           r'(?:別の路線|違う路線|バス|電車|タクシー|地下鉄|徒歩|自転車)で(?:家に)?帰った|'
+           r'(?:駅|ホーム|バス停|近くの店)で(?:(?:電車|バス|雨がやむの)を待った|雨宿り(?:を)?した)')
+_WALK = (r'(?:(?:川沿い|海沿い|河川敷|遊歩道|公園の中|いつもの道)を|(?:駅|家)まで)'
+         r'(?:少し|ゆっくり)?(?:歩いた|散歩した|走った)')
+_NOTE = (r'(?:(?:紙|ノート|手帳|日記|メモ帳)に(?:書いた|書き出した|書き留めた|残した|メモした)|'
+         r'(?:スマホに)?メモを残した|(?:日記|メモ)を書いた)')
 _DAILY_CHOICES = (
     # The subject and denials must stay in the original pair. These are
     # topic groups, not predictions of which choice the person made.
-    (_EFFORT, rf'{_STAY}|{_OUT}|{_EAT}'),
+    (_EFFORT, rf'{_STAY}|{_OUT}|{_EAT}|{_WALK}|(?:自宅|家|部屋)で横になった'),
+    (r'(?:洗い物|買い物|家事|料理の手間)を(?:減らし|省き)たかった|'
+     r'(?:料理|調理|自炊)(?:を)?する時間が(?:なかった|足りなかった)|'
+     r'(?:食費|調理時間|時間)を節約したかった', _EAT),
+    (r'(?:雨|風|雪)が強かった|(?:雨|雪)が降ってい?た|'
+     r'(?:(?:帰り|行き|通勤)の)?(?:電車|バス|地下鉄)が(?:遅れてい?た|止まってい?た)|'
+     r'(?:混雑|人混み|ラッシュ|渋滞)を避けたかった|(?:席に)?座りたかった|'
+     r'(?:移動時間|乗り換え)を減らしたかった|遅刻したくなかった', _TRAVEL),
+    (r'(?:翌朝|明日の朝|明日の出発)が早かった|翌朝に備えたかった|朝に余裕を持ちたかった',
+     rf'{_STAY}|(?:いつもより)?早(?:く|めに)寝た|'
+     r'(?:夜|前日|今日)のうちに(?:荷物をまとめた|準備した|支度を済ませた|お弁当を作った)'),
+    (r'(?:(?:外|朝)の空気を吸い|気分転換(?:を)?し|体を動かし|少し運動し|'
+     r'(?:交通費|電車代|バス代)を節約し|一人で考え)たかった', rf'{_OUT}|{_WALK}'),
+    (r'(?:今の気持ち|今日のこと|考えたこと|大事なこと|予定)を(?:忘れたくなかった|覚えておきたかった)|'
+     r'(?:気持ち|考え|頭の中|思考|予定)を整理したかった|あとで振り返りたかった', _NOTE),
     (r'(?:雨|雪)が降ってい?た|天気が(?:よかった|良かった|悪かった)', rf'{_OUT}|{_STAY}'),
     (r'(?:予算|お金)(?:に余裕)?が(?:あった|なかった|残ってい?た)', rf'{_BUY}|{_EAT}'),
     (r'お(?:腹|なか)が(?:空いて|すいて)い?た', _EAT),
@@ -465,6 +486,39 @@ def _daily_choice(memo, action):
                for thought, result in _DAILY_CHOICE_PATTERNS)
 
 
+_CHOICE_TIME = re.compile(r'^(?:一昨日|昨日|今日|今朝|昨夜|今夜|前回|今回|先週|今週|先日|その日|翌日|別の日|次の日)(?:は|も|に)?、?')
+_REASON_BREAK = re.compile(r'(?:ので|から)、?')
+_PURPOSE_ACTION = re.compile(
+    r'(?P<why>気分転換|体力づくり|体力作り|健康|運動|ストレス解消|息抜き|勉強|仕事|趣味|試験対策|リフレッシュ|節約)のために、?'
+    r'(?P<what>(?:近所を|公園を|河川敷を)?(?:散歩した|走った|歩いた)|'
+    r'(?:本|小説|新聞|雑誌)を読んだ|音楽を聴いた|自転車に乗った|(?:昼食|夕食|お弁当)を作った)')
+
+
+def _completed_choice(sentence):
+    # Compare only the two original clauses. The time word remains visible.
+    body = _CHOICE_TIME.sub('', sentence, count=1).removesuffix('。')
+    if purpose := _PURPOSE_ACTION.fullmatch(body):
+        return purpose['why'], purpose['what']
+    parts = _REASON_BREAK.split(body)
+    if len(parts) == 2 and _daily_choice(*parts):
+        return tuple(parts)
+
+
+def _parallel_choices(memo, action):
+    # A repeated condition can lead to two outcomes, and the same outcome
+    # can have two reasons. Keep each association and the original boundary.
+    if memo.count('。') != 1:
+        return
+    first, tail = memo.split('。')
+    separate = not tail
+    if not separate and not re.search(r'(?:ので|から|のために)、?$', tail):
+        return
+    left = _completed_choice(first)
+    right = _completed_choice(tail + action)
+    if left and right and (left[0] == right[0]) != (left[1] == right[1]):
+        return (memo, action) if separate else (memo + action,)
+
+
 def _diary_outcome_blocks(memo, action, *, grouped=False):
     """Match a separately recorded event without deciding whether the writer succeeded."""
     from piece_v2_generation import _DIARY_TASKS, _diary_outlook_comparison
@@ -475,6 +529,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return None
     if _daily_choice(memo, action):
         return (memo + action,) if _BOUNDARY.search(memo) else (memo, action)
+    if comparison := _parallel_choices(memo, action):
+        return comparison
     if _reply_continuation(memo, action):
         return memo, action
     if _daily_pair(memo, action):

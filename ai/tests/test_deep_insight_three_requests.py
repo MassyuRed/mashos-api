@@ -116,13 +116,13 @@ def test_both_answer_sources_name_the_decision_in_the_saved_map(choice_sql_sourc
 _SAME_JOB = "先輩から会場の設営を頼まれた。私は会場の設営を引き受けた。同僚からも会場の設営を頼まれた。会場の設営は断った。"
 
 
-@pytest.mark.parametrize("clip,who,verb", [
-    ("引き受けた", "先輩", "引き受ける"),
-    ("断った", "同僚", "断る"),
+@pytest.mark.parametrize("clip,who", [
+    ("引き受けた", "先輩"),
+    ("断った", "同僚"),
 ])
-def test_reflection_names_which_person_requested_the_work(clip, who, verb):
+def test_reflection_names_which_person_requested_the_work(clip, who):
     result, calls = run(material(source(_SAME_JOB)), ask(quote=clip))
-    assert result.candidate.text == f"{who}から会場の設営を頼まれたとき、{verb}決め手になったのは何でしたか？"
+    assert result.candidate.text == f"{who}から会場の設営を頼まれたとき、{clip}のはなぜですか？"
     assert calls[-1][1]["personal_decision"]["今回尋ねる作業"] == f"{who}から頼まれた会場の設営"
     receipt = result.candidate.receipt
     assert _SAME_JOB[receipt["start"]:receipt["end"]] == calls[-1][1]["citation"]

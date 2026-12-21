@@ -162,7 +162,8 @@ def map_response_for_renderer(payload, renderer, structure_relations=None, conti
         legacy_summary = premium_rollout and renderer in ('semantic.v1', 'semantic.v2')
         if (graph and relations and payload.get('map_subscription_tier') == 'premium'
                 and (premium_rollout or research_mode) and (structured_relations or legacy_summary)):
-            visible['content_text'] += '\n\n' + '\n'.join(relation['description'] for relation in relations)
+            from cocolon_meaning_experience_engine.cores.analysis.structure_relations import structure_relation_text
+            visible['content_text'] += '\n\n' + structure_relation_text(graph['overview']['primary_structures'], relations)
             if structured_relations:
                 graph['overview'].update(summary=visible['content_text'], structure_relations=relations)
         if graph and graph['nodes'] and not research_mode:
@@ -458,6 +459,15 @@ def map_projection_for_plan(projection, tier, *, branch_edges=()):
         if is_free:
             refs = refs & figure if index == chosen else set()
         connected = set()
+        if not is_free and axis['scope'] == 'in_this_record' and len(refs) == 1:
+            from cocolon_meaning_experience_engine.cores.analysis.daily_alternatives import (
+                SAME_GROUND_EDGE, verified_separate_scene,
+            )
+            # Keep an independently recorded exception beside the comparison.
+            # Do not invent a third link or treat this as a decisive condition.
+            if (any(e['label'] == SAME_GROUND_EDGE for e in projection['edges'])
+                    and any(n['node_ref'] in refs and verified_separate_scene(axis, n) for n in projection['nodes'])):
+                connected.update(refs)
         if (not is_free and axis['scope'] == 'self_report' and len(refs) == 1
                 and any(n['node_ref'] in refs and n['node_kind'] == 'SELF_POSITION'
                         and axis['description'] == n['title'] + 'です。' for n in projection['nodes'])):

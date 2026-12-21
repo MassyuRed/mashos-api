@@ -1293,9 +1293,25 @@ def kept_unstopped_request(meaning, nodes):
             and [e.field_path for e in meaning.evidence] == ['memo', 'memo_action'])
 
 
+_TWICE = re.compile(
+    r'(?:私は|僕は)?前回も今回も、?(?:同僚|先輩|上司|後輩|友人|友達|先生)(?:から|に)'
+    r'(?:(?P<task>会議の進行|シフトの交代|残業|休日出勤|資料の作成|当番|手伝い|司会)を頼まれ|'
+    r'(?:食事|飲み会|旅行|映画|ランチ|夕食|買い物)に誘われ)(?:た|ました)。')
+
+
+def repeated_replies(memo, action):
+    '''Two occasions are not a correction to the same request.'''
+    if not (occasion := _TWICE.fullmatch(memo)):
+        return False
+    yes = r'引き受け(?:た|ました)' if occasion['task'] else r'(?:参加し(?:た|ました)|行った|行きました)'
+    no = r'断(?:った|りました)'
+    return any(re.fullmatch(rf'前回は{before}。今回は{now}。', action)
+               for before, now in ((yes, no), (no, yes)))
+
+
 def saved_request_and_reply(memo, action):
     """Do not drop the reply when the author used the separate action field."""
-    if unstopped_request(memo, action):
+    if repeated_replies(memo, action) or unstopped_request(memo, action):
         return True
     if ('頼まれ' not in memo or len(memo) + len(action) > 420 or
             not all(line.endswith('。') and not re.search(r'[\r\n\u2028\u2029]', line)

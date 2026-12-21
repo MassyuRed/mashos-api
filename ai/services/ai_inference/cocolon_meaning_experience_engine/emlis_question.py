@@ -4296,6 +4296,7 @@ class OpenExperience(NamedTuple):
     hindsight: bool = False
     circumstances: bool = False
     daily_choice: str = ""
+    comparison: str = ""
 
 
 # The calendar constraint is explicit. Whether it can move and what
@@ -4311,7 +4312,7 @@ _SCHEDULE_ANSWERS = (
 
 
 def schedule_steps(scene, answers):
-    if not scene or scene.daily_choice or not scene.pending or not 1 <= len(answers) <= 3:
+    if not scene or scene.daily_choice or scene.comparison or not scene.pending or not 1 <= len(answers) <= 3:
         return None
     rows = [pattern.fullmatch(words.strip().rstrip('。．.')) for pattern, words in zip(_SCHEDULE_ANSWERS, answers)]
     return rows if all(rows) else None
@@ -4453,6 +4454,99 @@ class WeighingAnswer(NamedTuple):
     replaces: int | None = None
 
 
+# Two occasions reported in this record. The repeated request does not
+# imply identical circumstances. A repeated action does not imply one aim.
+_REPEAT_OCCASION = re.compile(
+    _DECISION_SELF + r'前回も今回も[、，,]?(?P<who>同僚|先輩|上司|後輩|友人|友達|先生)(?:から|に)'
+    r'(?:(?P<task>会議の進行|シフトの交代|残業|休日出勤|資料の作成|当番|手伝い|司会)を頼まれ|'
+    r'(?P<outing>食事|飲み会|旅行|映画|ランチ|夕食|買い物)に誘われ)(?:た|ました)')
+_TWO_REPLIES = re.compile(
+    r'前回は(?P<then>引き受けた|断った|参加した|行った)[。．.]\s*今回は(?P<now>引き受けた|断った|参加した|行った)')
+_AIM_AND_ACTIVITY = re.compile(
+    r'(?P<aim>気分転換|体力づくり|体力作り|健康維持|健康|運動不足解消|勉強|仕事|ストレス解消|息抜き|試験対策)のために'
+    r'(?P<act>散歩した|走った|本を読んだ|歩いた)')
+_WALKED = (r'歩く時間を(?:長く|短く)(?:した|しました)|(?:公園|川沿い|近所)を歩(?:いた|きました)')
+_ACTIVITY_DETAILS = {
+    '散歩した': ('散歩の後', 'どんなふうに歩きましたか', _WALKED),
+    '歩いた': ('歩いた後', 'どんなふうに歩きましたか', _WALKED),
+    '走った': ('走った後', 'どんなペースで走りましたか',
+            r'(?:(?:いつもより)?(?:ゆっくり|速く|早く)|自分のペースで)走(?:った|りました)'),
+    '本を読んだ': ('読んだ後', 'どんな本を選びましたか',
+            r'(?:好きな|新しい|短い)?(?:小説|本|参考書|エッセイ|専門書)を(?:選んだ|選びました|読んだ|読みました)'),
+}
+
+
+def _compared_choices(memo, action):
+    if not action:
+        return None
+    if (occasion := _REPEAT_OCCASION.fullmatch(memo)) and (pair := _TWO_REPLIES.fullmatch(action)):
+        before, now = pair['then'], pair['now']
+        allowed = {'引き受けた', '断った'} if occasion['task'] else {'参加した', '行った', '断った'}
+        if before not in allowed or now not in allowed or (before == '断った') == (now == '断った'):
+            return None
+        item = occasion['task'] or occasion['outing'] + 'のお誘い'
+        topic = (f"{occasion['who']}に頼まれた{item}" if occasion['task'] else f"{occasion['who']}からの{item}")
+        if now in ('参加した', '行った'):
+            choice = f"{occasion['who']}に誘われて、{occasion['outing']}に{now}"
+        else:
+            choice = f'{topic}を{now}'
+        prompt = f'今回、{choice}のは、どんな理由からですか？'
+        event = re.sub('ました$', 'た', re.sub('^' + _DECISION_SELF, '', memo))
+        observation = f'{event}のですね。前回は{before}一方で、今回は{now}と伺いました。'
+        return OpenExperience(prompt, observation, before, now, pending=True, comparison='reply')
+    if not memo.startswith('前回は') or not action.startswith('今回は'):
+        return None
+    first = _AIM_AND_ACTIVITY.fullmatch(memo[3:])
+    last = _AIM_AND_ACTIVITY.fullmatch(action[3:])
+    if (not first or not last or first['act'] != last['act']
+            or first['aim'].replace('作り', 'づくり') == last['aim'].replace('作り', 'づくり')):
+        return None
+    act = last['act']
+    _, ask, _ = _ACTIVITY_DETAILS[act]
+    prompt = f"今回は{last['aim']}のために{act}のですね。{ask}？"
+    observation = f"前回は{first['aim']}のために、今回は{last['aim']}のために{act}のですね。"
+    return OpenExperience(prompt, observation, act, last['aim'], pending=True, comparison='activity')
+
+
+_COMPARISON_REASON = re.compile(_DECISION_SELF +
+    r'(?P<reason>締め切りが近かった|時間に余裕が(?:あった|なかった)|予定が(?:あった|なかった)|'
+    r'先約があった|疲れていた|体調が悪かった|仕事が忙しかった|予定が空いていた)(?:から(?:です)?|ので)?')
+_COMPARISON_INTENT = re.compile(_DECISION_SELF +
+    r'(?P<intent>(?:自分の仕事|自分の予定|先約|体調)を優先したかった|'
+    r'(?:同僚|先輩|後輩|友人|友達)の力になりたかった|(?:ゆっくり)?休みたかった|'
+    r'(?:体調|自分の時間|友人との時間)を大切にしたかった)(?:です)?')
+_COMPARISON_MOOD = re.compile(_DECISION_SELF +
+    r'(?P<mood>(?:少し|とても)?(?:楽しかった|うれしかった|疲れた|疲れました|気持ちが軽くなった|気持ちが軽くなりました|'
+    r'すっきりした|すっきりしました|落ち着いた|落ち着きました))(?:です)?')
+_SHARED_PRIORITY = re.compile(_DECISION_SELF +
+    r'(?P<shared>無理をしないこと|自分の(?:予定|仕事|体調|ペース|時間|気持ち)|一人の時間|体調|'
+    r'健康|相手の都合|約束|時間に余裕を持つこと|楽しむこと)(?:です|でした)?')
+
+
+def _comparison_answers(scene, answers):
+    if scene.comparison == 'reply':
+        patterns = (_COMPARISON_REASON, _COMPARISON_INTENT, _SHARED_PRIORITY)
+    else:
+        detail = _ACTIVITY_DETAILS[scene.subject][2]
+        patterns = (re.compile(_DECISION_SELF + rf'(?P<detail>{detail})'), _COMPARISON_MOOD, _SHARED_PRIORITY)
+    rows = [pattern.fullmatch(raw.strip().rstrip('。．.')) for pattern, raw in zip(patterns, answers)]
+    return [WeighingAnswer(i, row) for i, row in enumerate(rows)] if all(rows) else None
+
+
+def _comparison_followup(scene, rows):
+    if len(rows) == 1:
+        if scene.comparison == 'reply':
+            return 'choice_intent', f"{rows[0]['reason']}のですね。そのとき、ご自身はどうしたいと思っていましたか？"
+        after = _ACTIVITY_DETAILS[scene.subject][0]
+        return 'choice_result', f'今回、{after}はどんな気持ちでしたか？'
+    if len(rows) == 2:
+        if scene.comparison == 'reply':
+            lead = f'前回は{scene.subject}一方で、今回は{scene.feeling}のですね。'
+        else:
+            lead = '前回と今回で目的は違っていたのですね。'
+        return 'shared_priority', lead + 'どちらのときにも大切にしていたことはありますか？'
+
+
 def weighing_answers(scene, answers, *, allow_revisions=True):
     """Active concern, wish and criterion, each tied to its actual answer.
 
@@ -4460,6 +4554,8 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
     The old words must name exactly one active answer or be a contrast within
     the answer being given now. Do not resolve ambiguous references.
     """
+    if scene and scene.comparison and 1 <= len(answers) <= 3:
+        return _comparison_answers(scene, answers)
     if scene and scene.daily_choice and 1 <= len(answers) <= 3:
         rows = [pattern.fullmatch(raw.strip().rstrip('。．.'))
                 for pattern, raw in zip(_DAILY_ANSWERS[scene.daily_choice], answers)]
@@ -4518,6 +4614,8 @@ def schedule_prompt(scene, answers):
     if len(answers) >= 3:
         return None
     concerns = weighing_steps(scene, answers)
+    if scene and scene.comparison:
+        return _comparison_followup(scene, concerns) if concerns else None
     if scene and scene.daily_choice:
         return _everyday_followup(scene, concerns) if concerns else None
     if concerns and len(concerns) == 1:
@@ -4558,6 +4656,8 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
     """Return a bounded question and a noncausal observation of the same evidence."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
+    if comparison := _compared_choices(memo, action):
+        return comparison if issued_prompt in (None, comparison.prompt) else None
     if everyday := _everyday_choice(memo, action):
         return everyday if issued_prompt in (None, everyday.prompt) else None
     rephrase = False
@@ -4837,6 +4937,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 and events[0].raw_text in ('でも', 'けれど')
                 and action == events[0].raw_text + '、' + events[1].raw_text):
             # The connector supplies no additional action.
+            events = events[1:]
+        elif (experience and experience.comparison == 'reply' and len(events) == 2
+                and action == '。'.join(e.raw_text for e in events)):
+            spans.append(events[0])
             events = events[1:]
         elif len(events) != 1 or events[0].raw_text != action:
             return None

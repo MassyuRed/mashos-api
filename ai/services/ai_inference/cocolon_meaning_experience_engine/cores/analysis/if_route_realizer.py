@@ -15,10 +15,12 @@ import json
 import re
 
 from ...contracts import EngineStatus, SourceEnvelope
-from .if_choice_commitments import (changes_someones_choice, choice_condition, conversation_turn, corrected_replies,
+from .if_choice_commitments import (changes_someones_choice, choice_condition, compact_pair_views,
+                                    conversation_turn, corrected_replies,
                                     decides_for_someone, declined_registration, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
-                                    outing_invitee, publishing_limits, quoted_tasks, registration_group, registration_step,
+                                    outing_invitee, pair_outing, publishing_limits, quoted_tasks,
+                                    registration_group, registration_step,
                                     paired_job, reply_conflict, reply_deadline, revised_decisions,
                                     shared_windows, speaking_step, supports_action_reflection, unclear_conversation, unclear_job,
                                     ungrounded_report, work_reply_stage)
@@ -829,7 +831,8 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
+    for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
+                    _SHARING_CHORES, _REGISTRATION,
                     _CONSULTED, _WORK_REPLY, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
@@ -1037,6 +1040,13 @@ unknownは「〜できるかは分かりません。」と、実行の条件を�
 # grounding and packet contract, without the generic two-sentence task.
 _IF_INVITATION_BASE = "\n".join(line for line in _IF_SELF_OVER_TIME.splitlines()
                                 if not line.startswith(('AI案のlabel', 'unknownは')))
+_IF_ASK_ALONG = """
+今回は自分から相手を誘います。以前の返事や当時の事情は今回の事実にしません。行くかどうかは誘う相手が決めます。二人分の予算は訂正後の金額を守り、料金や予約、相手の反応を補いません。
+全案で条件をすべて原文どおりに残し、全anchorからchoiceへの線に全条件のcondition_idを一度ずつ付け、choiceからunknownへの線のcondition_refsは空にします。
+次の三つの選び方を一つずつ書きます。choiceのtextは次の一文だけを使い、相手と行き先を今回の希望にある言葉に置き換えます。unknownは実行前に確かめる必要のある点だけ。frictionsは自分の手間を一つ。unmodelled_factorsは確かめる事柄を一つ。
+① 先に費用を調べる自分。相手を行き先に誘う前に、二人分の費用を調べます。
+② 一緒に行きたい気持ちを伝える自分。相手に、都合が合えば一緒に行き先に行きたいと伝えます。
+③ 日程の候補を出して相談する自分。行き先に行ける日程の候補を挙げ、相手の都合を聞きます。"""
 _IF_DISTINCT_REASONS_V1 = """
 本人が大事にしたいことが二つあれば、どの案でも両方を守ります。本人が挙げたものを勝手にあきらめたり、関係のない人や出来事を加えたりしません。
 先に三つのlabelを考えます。labelだけで「この人は何を大事にして決めるのか」が伝わる具体的な動詞で「〜する自分」と書きます。三案で、何に目を向けて選ぶ人かが違うようにします。時刻・回数・道具の違いだけにはしません。
@@ -1793,6 +1803,11 @@ def prepare_if_model_request(request, *, response=None):
                 variants.insert(0, (default + _IF_MULTIPLE_LIMITS + INVITATION_REPLY_V1, selected))
             introduction = _IF_INVITATION_BASE + (_IF_REFLECTION_CONTEXT if reflection else '')
             variants.insert(0, (introduction + INVITATION_REPLY, selected))
+        if (request.requested_candidate_count == 3 and not choices
+                and variants[0][0] in (default, default + _IF_MULTIPLE_LIMITS)
+                and pair_outing([s['text'] for s in constraints], intent['text'])):
+            introduction = _IF_INVITATION_BASE + (_IF_REFLECTION_CONTEXT if reflection else '')
+            variants.insert(0, (introduction + _IF_ASK_ALONG, selected))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
             variants.extend([(message.removesuffix(_IF_OWN_ACTIONS), branch)
@@ -2672,6 +2687,7 @@ def _setting_suffix(request_ref, raw_sha256):
 
 
 _INVITATION_AND_COST = 'invitation-and-cost-v1'
+_INVITATION_TOTAL = 'invitation-and-cost-v2'
 _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
@@ -3349,9 +3365,13 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         views = [registration_step(row, people) for row in rows]
         if not all(views) or len({view[0] for view in views}) != len(rows):
             return None
-    elif reading == _INVITATION_AND_COST:
+    elif reading in (_INVITATION_AND_COST, _INVITATION_TOTAL):
         peer = outing_invitee(limits, intent)
-        views = [invitation_step(peer, row['nodes'][-2]['text'], intent) for row in rows] if peer else []
+        budget = limits if reading == _INVITATION_TOTAL else ()
+        views = compact_pair_views(rows, peer, intent, limits) if budget else None
+        if not views:
+            views = [invitation_step(peer, row['nodes'][-2]['text'], intent, limits=budget)
+                     for row in rows] if peer else []
     elif reading == _SHARING_CHORES:
         sharing = household_share(limits, intent)
         if not sharing:
@@ -4004,7 +4024,7 @@ def _realize_model_set(prepared, response, packet):
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
-    if instruction.endswith(INVITATION_REPLY):
+    if instruction.endswith((INVITATION_REPLY, _IF_ASK_ALONG)):
         context = _IF_REFLECTION_CONTEXT if _IF_REFLECTION_CONTEXT in instruction else _IF_DISTINCT_REASONS
         instruction = _IF_SELF_OVER_TIME + context + _IF_MULTIPLE_LIMITS
     work_reply = any(prompt in instruction for prompt in (_IF_WORK_REPLY, _IF_KEEP_REPLY, _IF_DECLINED_REPLY))
@@ -4079,6 +4099,8 @@ def _realize_model_set(prepared, response, packet):
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
     reading = _SHARING_CHORES if sharing else _INVITATION_AND_COST if invitee else bool(listener)
+    if invitee and prepared.messages()[0]['content'].endswith(_IF_ASK_ALONG):
+        reading = _INVITATION_TOTAL
     reading_event = first_reading(request.branch_intent.text)
     first_show = _FIRST_SHOW.fullmatch(request.branch_intent.text)
     if turn and turn.no_advice and prepared.messages()[0]['content'].endswith(_IF_ASK_TO_LISTEN):
@@ -4098,6 +4120,8 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
+    compact_outing = (reading == _INVITATION_TOTAL and combined is not None
+                      and compact_pair_views(original['scenarios'], invitee, request.branch_intent.text, limits) is not None)
     if invitation and prepared.messages()[0]['content'].endswith((INVITATION_REPLY, INVITATION_REPLY_V1)):
         for variant in _INVITATION_READINGS:
             revised = _multiple_limits_view(packet, variant, intent=request.branch_intent.text)
@@ -4228,7 +4252,8 @@ def _realize_model_set(prepared, response, packet):
                         help_methods.add(method[0])
                 method = (sharing.view(raw_text) if sharing else
                           _listening_view(listener, raw_text, reading) if listener else
-                          invitation_step(invitee, raw_text, request.branch_intent.text) if invitee else None)
+                          invitation_step(invitee, raw_text, request.branch_intent.text,
+                                          limits=limits if reading == _INVITATION_TOTAL else ()) if invitee else None)
                 if method:
                     if method[0] in help_methods:
                         invalid_ai_choice = True
@@ -4542,9 +4567,10 @@ def _realize_model_set(prepared, response, packet):
         route_key = _action_route_key(raw_proposal if combined is not None or in_context is not None or same_action is not None
                                       or weighing is not None or (setting is not None and not from_notice_details)
                                       else proposal)
-        # For a compact choice the raw step contains only the name of
-        # the job. Compare the action backed by its heading and effort.
-        if current_job and raw_proposal['nodes'][-2]['text'] in (current_job.role, current_job.role + '役'):
+        # Some proposals name only a job or outing. Compare the action
+        # only after confirming it in independent fields of each choice.
+        if compact_outing or (current_job and raw_proposal['nodes'][-2]['text'] in (
+                current_job.role, current_job.role + '役')):
             route_key = _action_route_key(proposal)
         if route_key is not None:
             route_keys.append(route_key)

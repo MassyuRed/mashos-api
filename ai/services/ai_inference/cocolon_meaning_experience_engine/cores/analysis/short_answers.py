@@ -4,8 +4,8 @@ import hashlib
 import re
 
 from .deferred_replies import _FINAL
-from .ordinary_choice_evidence import _PLAN_CHANGE, _SELF_REFERENCE
-from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group
+from .ordinary_choice_evidence import _PLAN_CHANGE, _REPLY_STATE, _SELF_REFERENCE
+from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group, read_requesters
 
 _PERSONAL_REPLY = re.compile(rf'{_SELF_REFERENCE}は、?(?P<task>{_TASK})(?:を|は)(?P<reply>{_REPLY})')
 _UNBOUND_TASK = re.compile(r'(?:仮定|仮想|架空|訂正|例文|前者|後者|両方|片方)')
@@ -94,11 +94,37 @@ def _single_reason(text):
                 return candidate
 
 
+def _answer_reasons(text):
+    # A single decision can have two explicitly coordinated reasons. Keep
+    # them on the same answer. A correction must replace the whole pair.
+    return _last_answer(text, _joined_reasons)
+
+
+def _joined_reasons(text):
+    if reason := _single_reason(text):
+        return (reason,)
+    pair = re.fullmatch(r'([^。、，,]{1,42}た)し[、，,]?([^。、，,]{1,42})(?:から|ので|ため)(?:です|だ)?。?', text)
+    if not pair:
+        return
+    reasons = []
+    for i, clause in enumerate(pair.groups()):
+        if i and 'が' not in clause:
+            clause = clause.replace('も', 'が', 1)
+        reason = _single_reason(clause)
+        # Both parts must be independent past facts about distinct
+        # circumstances. Do not resolve conflicting reports of the same one.
+        if not reason or not any(p.fullmatch(reason) for p in (_FINAL, _REASON, _PLAN_CHANGE, _REPLY_STATE)):
+            return
+        reasons.append(reason)
+    if reasons[0].partition('が')[0] != reasons[1].partition('が')[0]:
+        return tuple(reasons)
+
+
 def reason_question_ids(owner, snapshot):
     # Theme answers are self-reports and do not reference another record.
     return [row['original']['id'] for row in snapshot['members']
             if (q := row.get('deep_insight')) and q.get('user_id') == owner
-            and q.get('lane') == 'records' and _reason(row['original']['memo'])]
+            and q.get('lane') == 'records' and _answer_reasons(row['original']['memo'])]
 
 
 def verified_targets(owner, snapshot, material):
@@ -115,7 +141,7 @@ def verified_targets(owner, snapshot, material):
     for q in material.get('prior', ()):
         receipt = q.get('grounding_receipt')
         answer = answers.get(q.get('id'))
-        if not answer or not isinstance(receipt, dict) or not _reason(answer['original']['memo']):
+        if not answer or not isinstance(receipt, dict) or not _answer_reasons(answer['original']['memo']):
             continue
         issued = answer['deep_insight']
         if (issued.get('user_id') != owner or issued.get('lane') != 'records'
@@ -258,7 +284,10 @@ def _single_theme(theme, question, text):
     if matches('competing_commitments', 'priority'):
         if re.fullmatch(r'(?:(?:先|最初)に(?:約束した|決めた|入れた)|日程を変えにくい|変更できない)(?:予定|方|ほう)', value):
             return '大切な予定が重なったとき', '優先したい予定', value
-        if re.fullmatch(r'約束した順番|先約|緊急度|重要度|相手の都合|日程を変更できるかどうか', value):
+        criteria = value.split('と')
+        if (1 <= len(criteria) <= 2 and len(set(criteria)) == len(criteria)
+                and all(re.fullmatch(r'約束した順番|先約|緊急度|重要度|相手の都合|日程を変更できるかどうか', c)
+                        for c in criteria)):
             return '大切な予定が重なったとき', '優先する予定を選ぶ決め手', value
     if matches('collaboration', 'priority') and re.fullmatch(
             r'(?:(?:それぞれ|一人ひとり|本人|各自|みんな)の)?(?:希望|得意なこと|得意分野|経験|負担の偏り|都合|空き時間)|公平さ', value):
@@ -285,7 +314,7 @@ def add_answer_context(records, ordinals, questions, targets, fields):
         row = records[ordinal - 1]
         if question.lane == 'theme' and _theme(question.theme, question.question_text, answer['text']):
             row['answer_theme'] = question.theme
-        elif question.lane == 'records' and (link := targets.get(ref)) and _reason(answer['text']):
+        elif question.lane == 'records' and (link := targets.get(ref)) and _answer_reasons(answer['text']):
             source = ordinals.get(link['source'])
             found = [f for f in fields if f['record'] == source and f['source_role'] == 'ORIGINAL_INPUT'
                      and f['field_path'] == link['path'] and f.get('fragment_is_complete_field', True)]
@@ -326,7 +355,7 @@ def _same_wording(material):
     for row in material['records']:
         link = row.get('decision_source')
         answer = answers.get(row['record'])
-        if not link or not answer or not (reason := _reason(answer['text'])):
+        if not link or not answer or not (reason := _answer_reasons(answer['text'])):
             continue
         source = fields.get(link['field'])
         if not source or source['source_role'] != 'ORIGINAL_INPUT' or not dates.get(source['record']):
@@ -370,8 +399,12 @@ def _covered_answer(text, quotes, allowed):
     # A PLAN can split explicit corrections into separate sentences. Keep
     # the entire trail in order, including the correction markers.
     complete = (text, text.removesuffix('。'))
-    return (all(quote in complete for _, quote in quotes)
-            or bool(_CORRECTION.search(text)) and ''.join(q for _, q in quotes) in complete)
+    if all(quote in complete for _, quote in quotes):
+        return True
+    # For a jointly given reason, neither half can stand for the answer.
+    if _CORRECTION.search(text) or len(_joined_reasons(text) or ()) == 2:
+        return ''.join(q for _, q in quotes) in complete
+    return False
 
 
 def structures(material, origins, occupied):
@@ -414,13 +447,13 @@ def structures(material, origins, occupied):
         # A PLAN may omit only the sentence-ending punctuation. Keep the
         # full saved original in the evidence, including its final stop.
         link = row.get('decision_source')
-        reason = _reason(answer['text']) if link else None
+        reasons = _answer_reasons(answer['text']) if link else None
         allowed = ('RECORDED', 'PERSON_JUDGMENT')
         if 'answer_theme' in row:
             # A desired limit can clarify a preference, never a past action.
             allowed += ('PERSON_WISH',)
-        elif reason and quotes and len(quotes) == 1 and any(
-                pattern.fullmatch(reason) for pattern in (_FINAL, _PLAN_CHANGE, _REASON)):
+        elif reasons and len(reasons) == 1 and quotes and len(quotes) == 1 and any(
+                pattern.fullmatch(reasons[0]) for pattern in (_FINAL, _PLAN_CHANGE, _REASON)):
             # The model can label even a complete past scheduling fact as
             # a wish. Only the separately witnessed reply supplies the action.
             allowed += ('PERSON_WISH',)
@@ -428,19 +461,21 @@ def structures(material, origins, occupied):
             continue
         question = row['deep_insight_question']
         if link:
-            if not reason or row['record'] not in decisions:
+            if not reasons or row['record'] not in decisions:
                 continue
+            reason = reasons[0]
             source = fields[link['field']]
             who, task, action, when = decisions[row['record']]
             decision = f'{task}を{action}'
             title = f'{who}から頼まれた{task}' if who else f'{task}についての返事'
             verb = action.removesuffix('断った') + '断りました' if action.endswith('断った') else action[:-1] + 'ました'
             criterion, detail = f'{task}を{verb}。', f'決め手になったのは、{reason}ことです。'
+            group = read_request_group(source['text'])
             if when:
                 title = f'{who}から頼まれた{task}を{action}とき'
                 decision = f'{task}の返事を保留し、{action}'
                 criterion = f'いったん返事を保留し、{when}、{task}を{verb.removeprefix(when)}。'
-            elif (group := read_request_group(source['text'])) and group.changed:
+            elif group and group.changed:
                 # The question targets only the revised reply. Keep both
                 # decisions visible and attach the answer to the change.
                 last = group.decisions[-1]
@@ -448,8 +483,11 @@ def structures(material, origins, occupied):
                 decision = f'{task}をいったん{group.prior}が、{action}'
                 criterion = f'{task}はいったん{prior}が、{group.when}{last.polite}。'
                 detail = f'返事を変えたのは、{reason}からです。'
+            elif who and read_requesters(source['text']):
+                # The action by itself names neither of the two requesters.
+                decision = f'{title}を{action}'
+                criterion = f'{title}を{verb}。'
             elif repeated[who, task] > 1:
-                group = read_request_group(source['text'])
                 if group and not group.when:
                     rest = [item for item in group.decisions if item.task != task]
                     other = 'と'.join(item.task for item in rest)
@@ -464,6 +502,9 @@ def structures(material, origins, occupied):
             if marker := markers.get(source['field']):
                 title += marker
                 decision += marker
+            if len(reasons) == 2:
+                reason = f'{reasons[0]}ことと、{reasons[1]}こと'
+                detail = ('返事を変えた理由は、' if group and group.changed else '理由は、') + reason + 'です。'
             scenes = [scene(answer, reason), scene(source, decision)]
             connection = ('CRITERION_EXPRESSION', '返事の決め手')
             scope = 'in_this_record'

@@ -258,7 +258,7 @@ def _aligned_diary_fields(material, slots, fields):
     Leave the original response intact and run the normal content checks.
     """
     from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
-    from piece_v2_linked_diary import _daily_choice, _reflection_and_event
+    from piece_v2_linked_diary import _daily_choice, _parallel_choices, _reflection_and_event
 
     control = material['control']
     if (tuple(slots) != ('memo_0', 'memo_action_1') or len(material['sources']) != 1
@@ -274,12 +274,21 @@ def _aligned_diary_fields(material, slots, fields):
         return fields
     for slot, name in zip(slots.values(), ('memo', 'memo_action'), strict=True):
         text = original.get(name)
-        if (type(text) is not str or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]{1,96}', text)
+        if (type(text) is not str or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]{1,96}', text)
                 or slot.get('source_role') != 'ORIGINAL_INPUT' or slot.get('source_id') != source['source_id']
                 or slot.get('field_path') != name or slot.get('literal') != text
                 or (slot.get('scalar_start'), slot.get('scalar_end')) != (0, len(text))):
             return fields
     memo, action = original['memo'], original['memo_action']
+    if '。' in memo or '。' in action:
+        # The first account may lose a comma after its connective. Only
+        # restore a single omitted comma from the fully witnessed pair.
+        first, stop, rest = memo.partition('。')
+        if (stop and fields['memo_action_1'] == action and _parallel_choices(memo, action)
+                and re.search(r'(?:ので|から|のために)、', first)
+                and fields['memo_0'] == re.sub(r'(ので|から|のために)、', r'\1', first, count=1) + stop + rest):
+            return dict(memo_0=memo, memo_action_1=action)
+        return fields
     # The model may add sentence stops to two intact, independent entries.
     # Strip only those extra stops, never a character the writer supplied.
     if (fields['memo_0'] in (memo, memo + '。')
