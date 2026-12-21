@@ -463,12 +463,13 @@ def map_projection_for_plan(projection, tier, *, branch_edges=()):
             from cocolon_meaning_experience_engine.cores.analysis.daily_alternatives import (
                 SAME_GROUND_EDGE, verified_separate_scene,
             )
+            from cocolon_meaning_experience_engine.cores.analysis.contact_reasons import verified_contact
             from cocolon_meaning_experience_engine.cores.analysis.travel_changes import verified_change
             from cocolon_meaning_experience_engine.cores.analysis.activity_places import verified_place
             from cocolon_meaning_experience_engine.cores.analysis.acceptance_reasons import verified_acceptance
             from cocolon_meaning_experience_engine.cores.analysis.answered_replies import verified_reply
             if any(n['node_ref'] in refs and (verified_acceptance(axis, n) or verified_reply(axis, n)
-                    or verified_place(axis, n) or verified_change(axis, n))
+                    or verified_place(axis, n) or verified_change(axis, n) or verified_contact(axis, n))
                    for n in projection['nodes']):
                 connected.update(refs)
             # Keep an independently recorded exception beside the comparison.

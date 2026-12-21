@@ -107,7 +107,9 @@ def _daily(memo, action, answers):
     concern = rows[0].words
     topic, mood = concern['topic'], concern['mood']
     degree = concern['degree'] or ''
-    criterion = f'{topic}が{degree}{mood}です。' if mood else f'{topic}が{degree}気になっています。'
+    particle = '' if topic.endswith('か') and mood else 'が'
+    concern_text = mood + 'です' if mood else '気になっています'
+    criterion = f'{topic}{particle}{degree}{concern_text}。'
     context = [criterion[:-1]]
     title = scene.daily_status + 'とき'
     label = scene.daily_preparation
@@ -115,6 +117,8 @@ def _daily(memo, action, answers):
     if label:
         if label.endswith('ました'):
             past = label
+        elif label.endswith('作った'):
+            past = label[:-2] + 'りました'
         elif label.endswith('んだ'):
             past = label[:-2] + 'みました'
         else:
@@ -122,9 +126,10 @@ def _daily(memo, action, answers):
         description += past + '。'
     if len(rows) > 1:
         wish = rows[1].words['wish']
-        # The prompt asks what the writer would like *if* they went.
+        # Some prompts ask for a wish under a stated condition.
         # Preserve that condition in both the paragraph and the diagram.
-        condition = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む'}.get(scene.daily_choice)
+        condition = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む',
+                     'decline': '断る', 'ask_help': '話を切り出す', 'offer_help': '声をかける'}.get(scene.daily_choice)
         if condition:
             description += f'もし{condition}としたら、「{wish}」と思っています。'
             context.append(f'{condition}場合の希望は「{wish}」')
@@ -135,7 +140,7 @@ def _daily(memo, action, answers):
         description += '今のところ、特に希望はありません。'
         context.append('今のところ、希望は特になし')
     decision = scene.daily_decision or scene.task_timing or ('買うかどうか' if scene.daily_choice == 'purchase' else 'どちらにするか')
-    if not label and len(rows) == 1:
+    if not scene.held_link and not label and len(rows) == 1:
         # One answered question can name a concern before any action.
         # Keep this tied to the original alternatives, not a general rule.
         description += f'{decision}はまだ決まっていません。'
@@ -143,12 +148,21 @@ def _daily(memo, action, answers):
         return dict(title=title, criterion=criterion, description=description, detail=description,
                     context=context, label=f'{label}。{decision}は未定')
     detail = description
+    moment = '声をかけるとき' if scene.daily_choice == 'offer_help' else '伝えるとき'
     if len(answers) == 3 and len(rows) == 2:
-        detail += '今回の選択で、特に優先したいことはありません。'
+        occasion = moment + 'に' if scene.held_link else '今回の選択で'
+        detail += occasion + '、特に優先したいことはありません。'
         context.append('今回は特に優先したいことはなし')
     elif len(rows) == 3:
         value = rows[2].words['value']
-        if value.endswith('たい'):
+        if scene.held_link:
+            if value.endswith('たい'):
+                detail += f'{moment}は「{value}」と考えています。'
+                context.append(f'{moment}は「{value}」')
+            else:
+                detail += f'{moment}に大切にしたいのは「{value}」です。'
+                context.append(f'大切にしたいのは「{value}」')
+        elif value.endswith('たい'):
             detail += f'{decision}を決めるときは、「{value}」と考えています。'
             context.append(f'選ぶときは「{value}」')
         else:
@@ -158,7 +172,7 @@ def _daily(memo, action, answers):
             detail += f'{when}に大切にしたいのは「{value}」です。'
             context.append(f'大切にしたいのは「{value}」')
     return dict(title=title, criterion=criterion, description=description, detail=detail, context=context,
-                label=(label or criterion[:-1]) + f'。{decision}は未定')
+                label=(label or criterion[:-1]) + '。' + (scene.feeling if scene.held_link else f'{decision}は未定'))
 
 
 def _complete_daily_field(text, matches):
@@ -168,7 +182,7 @@ def _complete_daily_field(text, matches):
     quotes = {q.strip().rstrip('。．.') for _, _, q in matches}
     if literal in quotes:
         return True
-    parts = literal.split('。')
+    parts = questions.daily_clauses(literal)
     return len(parts) == 2 and all(part.strip() in quotes for part in parts)
 
 
@@ -178,7 +192,7 @@ def _pending_qualifications(memo, action, originals, supplements, *, preview):
     number = originals[0]['field']
     allowed = {(number, memo)}
     if not action:
-        for clause in memo.rstrip('。').split('。'):
+        for clause in questions.daily_clauses(memo.rstrip('。')):
             if (scene := questions.pending_experience(clause, '')) and scene.daily_choice:
                 allowed.update(((number, clause), (number, clause + '。')))
     if preview:
@@ -187,6 +201,32 @@ def _pending_qualifications(memo, action, originals, supplements, *, preview):
         first = supplements[0]
         allowed.add((first['field'], first['text']))
     return allowed
+
+
+def held_answer_guidance(material):
+    """Account for each verified reply, including replies after the action field.
+
+    Only advise the PLAN author. The model still has to select the original
+    quotes and the regular evidence and qualification checks still apply.
+    """
+    fields = material['fields']
+    if (len(material['records']) != 1 or not 2 <= len(fields) <= 5
+            or any(f.get('fragment_is_complete_field') is False for f in fields)):
+        return ''
+    originals = [f for f in fields if f['source_role'] == 'ORIGINAL_INPUT']
+    answers = [f for f in fields if f['source_role'] == 'SUPPLEMENTAL_ANSWER']
+    if (fields != originals + answers or not 1 <= len(answers) <= 3
+            or [f['field_path'] for f in originals] not in (['memo'], ['memo', 'memo_action'])):
+        return ''
+    memo = originals[0]['text']
+    action = originals[1]['text'] if len(originals) == 2 else ''
+    scene = questions.pending_experience(memo, action)
+    if not scene or not scene.held_link or not _daily_rows(scene, [a['text'] for a in answers]):
+        return ''
+    slots = '、'.join(f"n{i}のu1はfield {f['field']}" for i, f in enumerate(fields, 1))
+    return (' 今回、本人はまだ伝えていません。伝えたいこととためらい、準備、本人の回答を区別します。'
+            '気がかり・もし伝える場合の希望・大切にしたいことは、回答のある範囲で各欄を一つずつ引用します。'
+            f'{slots}。全部で{len(fields)}項目です。一つの欄に二文ある場合は両方を引用します。')
 
 
 def answered_structures(source, material, nodes, occupied, *, preview=False):
@@ -235,7 +275,8 @@ def answered_structures(source, material, nodes, occupied, *, preview=False):
                    or any((item['source_field'], item['source_quote']) not in allowed for item in u['unknowns'])
                    for n, u, _ in matches):
                 break
-            if not current and not action and (len(answers) == 1 or '。' in memo.strip().rstrip('。．.')):
+            if not current and not action and (len(answers) == 1 or
+                                               len(questions.daily_clauses(memo.strip().rstrip('。．.'))) > 1):
                 if not _complete_daily_field(field['text'], matches):
                     break
             if field['source_role'] == 'SUPPLEMENTAL_ANSWER':
@@ -255,7 +296,10 @@ def answered_structures(source, material, nodes, occupied, *, preview=False):
             roots = tuple(dict(field=f['field'], quote=f['text']) for f in fields)
             visible = dict(scope='in_this_record', node_refs=[],
                            **{k: reading[k] for k in ('title', 'criterion', 'description')})
-            literals = [memo, action]
+            # Rebuild the compact explanation with sentence boundaries.
+            # The roots above retain the original punctuation and line breaks.
+            literals = ([memo, action] if current or action
+                        else list(questions.daily_clauses(memo.strip().rstrip('。．.'))))
             if current:
                 literals.append(reading['reason'] + 'からです')
             literals.extend(further)

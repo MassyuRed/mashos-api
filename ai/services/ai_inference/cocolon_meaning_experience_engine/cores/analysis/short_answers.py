@@ -29,8 +29,11 @@ _BUDGET_TOPICS = {
 }
 _BEDTIME = re.compile(
     r'(?:(?:[01]?[0-9]|2[0-3])|(?:午前|午後)(?:[1-9]|1[0-2]))時(?:半|[0-5]?[0-9]分)?(?:ごろ|頃|まで)?')
-_DURATION = rf'{_AMOUNT}(?:時間半?|分)'
-_TIME_LIMIT = re.compile(rf'(?:{_DURATION}|{_AMOUNT}時間{_AMOUNT}分)(?:くらい|ぐらい)?(?:まで)?')
+_APPROX = r'(?:くらい|ぐらい|ほど|程度)?(?:まで)?'
+_RANGE = rf'(?:(?P<low>{_AMOUNT})[〜～~、])?(?P<high>{_AMOUNT})'
+_TIME_LIMIT = re.compile(_RANGE + rf'(?:分|(?P<hours>時間)(?:(?P<half>半)|(?P<minutes>{_AMOUNT})分)?)' + _APPROX)
+_FREQUENCY = re.compile(
+    rf'(?P<period>月に?|ひと月に|[1１一][かヶカ]月に|週に|{_AMOUNT}週間に)?' + _RANGE + r'(?:回|度)' + _APPROX)
 # The exact question supplies the context. Never turn a personal estimate
 # into a statement about the time actually spent on a task.
 _TIME_TOPICS = {
@@ -45,7 +48,7 @@ _TIME_TOPICS = {
     'leave_space': ('予定を入れない時間も残したいとき', '一日のうち用事に使いたい時間の目安'),
     'spare_time': ('空き時間に休む時間も残したいとき', '人のために使えそうな時間の目安'),
 }
-_LIMIT = re.compile(rf'(?:{_DURATION}(?:くらい|ぐらい)?(?:まで)?|(?:受付|発表|準備|後片付け|資料作り|資料の作成|会場の設営|設営|連絡|案内)(?:だけ|まで))')
+_TASK_LIMIT = re.compile(r'(?:受付|発表|準備|後片付け|資料作り|資料の作成|会場の設営|設営|連絡|案内)(?:だけ|まで)')
 _CRITERION = re.compile(r'(?:自分の)?(?:時間|予定|体力)に余裕がある(?:かどうか|こと)|'
                         r'(?:予定|都合|日程)が合う(?:かどうか|こと)|(?:自分の)?(?:予定|仕事|体調|空き時間|余裕)')
 
@@ -322,20 +325,25 @@ def _priority_criteria(value, options):
     return len(terms) <= 2 and len(set(terms)) == len(terms) and all(term in options for term in terms)
 
 
+def _count(part):
+    digits = part.translate(str.maketrans('一二三四五六七八九', '123456789'))
+    tens, marker, ones = digits.partition('十')
+    return int(tens or 1) * 10 + int(ones or 0) if marker else int(digits)
+
+
+def _ordered(match):
+    return not match['low'] or _count(match['low']) <= _count(match['high'])
+
+
 def _trip_length(value):
     # An overnight stay needs its day count too. Do not turn a number
     # of nights, a departure date, or a completed trip into available days.
     if re.fullmatch(_AMOUNT, value):
         return value + '日'
 
-    def count(part):
-        digits = part.translate(str.maketrans('一二三四五六七八九', '123456789'))
-        tens, marker, ones = digits.partition('十')
-        return int(tens or 1) * 10 + int(ones or 0) if marker else int(digits)
-
     stay = re.fullmatch(rf'(?:日帰り|(?:({_AMOUNT})泊)?({_AMOUNT})日間?)(?:くらい|ぐらい)?(?:まで)?', value)
     # Travel days can include overnight transit, e.g. 二泊四日.
-    if stay and (not stay[1] or count(stay[1]) < count(stay[2])):
+    if stay and (not stay[1] or _count(stay[1]) < _count(stay[2])):
         return value
 
 
@@ -392,15 +400,22 @@ def _single_theme(theme, question, text):
             return
     if matches('sleep') and '寝たい' in issued and _BEDTIME.fullmatch(value.translate(_NUMBER_WIDTH)):
         return '翌朝に予定があるとき', '寝たい時刻の目安', value
-    if _TIME_LIMIT.fullmatch(value):
+    estimate = value.removesuffix('なら大丈夫')
+    if duration := _TIME_LIMIT.fullmatch(estimate):
+        minutes = _count(duration['minutes']) if duration['minutes'] else 30 if duration['half'] else 0
+        if not _ordered(duration) or minutes >= 60:
+            return
         for scene, (title, criterion) in _TIME_TOPICS.items():
             if matches(scene):
-                return title, criterion, value
-    if _LIMIT.fullmatch(value):
+                if (scene in ('shift', 'leave_space') and duration['hours']
+                        and 60 * _count(duration['high']) + minutes > 24 * 60):
+                    return
+                return title, criterion, estimate
+    if duration or _TASK_LIMIT.fullmatch(value):
         if matches('collaboration'):
-            return '共同作業の分担', '無理なく引き受けられそうな範囲', value
+            return '共同作業の分担', '無理なく引き受けられそうな範囲', estimate
         if matches('favors'):
-            return '人からの頼み事', '自分で無理なくできそうな範囲', value
+            return '人からの頼み事', '自分で無理なくできそうな範囲', estimate
     if matches('changed_plans', 'priority'):
         if re.fullmatch(r'(?:(?:締め切り|締切|期限)が近い|動かせない|変更できない)(?:もの|用事|予定)', value):
             return 'その日の予定が急に変わったとき', '優先したい用事', value
@@ -427,9 +442,13 @@ def _single_theme(theme, question, text):
         return '自由な時間が少ない日', '一日に入れる予定の目安', value
     if matches('week') and re.fullmatch(rf'{_AMOUNT}(?:つ|件)(?:まで)?', value):
         return '一週間の予定を立てるとき', '一日に無理なくこなせそうな用事の目安', value
-    if matches('community') and re.fullmatch(rf'(?:月に)?{_AMOUNT}回(?:くらい)?(?:まで)?', value):
-        monthly = value if value.startswith('月に') else '月に' + value
-        return '新しい集まりへの参加', '無理なく参加できそうな頻度', monthly
+    if matches('community') and '月に何回' in issued:
+        # An explicit interval belongs to the writer. Do not turn every
+        # other week into a fixed number of visits per calendar month.
+        frequency = _FREQUENCY.fullmatch(estimate)
+        if frequency and _ordered(frequency):
+            label = estimate if frequency['period'] else '月に' + estimate
+            return '新しい集まりへの参加', '無理なく参加できそうな頻度', label
 
 
 def add_answer_context(records, ordinals, questions, targets, fields):
@@ -539,7 +558,7 @@ def _covered_answer(text, quotes, allowed):
 
 
 def structures(material, origins, occupied):
-    from ...deep_insight_decisions import timed_reply
+    from ...deep_insight_decisions import task_replies, timed_reply
     from .semantic_admission import _primary_structure_text_key
 
     fields = {f['field']: f for f in material['fields'] if f.get('fragment_is_complete_field', True)}
@@ -605,7 +624,12 @@ def structures(material, origins, occupied):
             verb = action.removesuffix('断った') + '断りました' if action.endswith('断った') else action[:-1] + 'ました'
             criterion, detail = f'{task}を{verb}。', f'決め手になったのは、{reason}ことです。'
             group = read_request_group(source['text'])
-            if action == _HOLD:
+            checked = next((r.checked for r in task_replies(source['text'])
+                            if r.checked and r.matches_question(question)), '')
+            if checked:
+                decision = f'{checked}あと、{decision}'
+                criterion = f'{checked}あと、{criterion}'
+            elif action == _HOLD:
                 decision = f'{task}について返事を保留した'
                 criterion = f'{who}から{task}を頼まれ、いったん返事を保留しました。'
                 detail = f'{reason}からです。'
@@ -652,7 +676,7 @@ def structures(material, origins, occupied):
             if not report:
                 continue
             title, criterion, value = report
-            if criterion.endswith('な範囲') and re.match(_DURATION, value):
+            if criterion.endswith('な範囲') and _TIME_LIMIT.fullmatch(value):
                 criterion = criterion.removesuffix('な範囲') + f'なのは、{value}'
                 label, detail = criterion, 'です。'
             else:
