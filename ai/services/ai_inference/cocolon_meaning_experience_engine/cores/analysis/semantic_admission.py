@@ -530,7 +530,7 @@ class AnalysisModelFieldsInput:
 
 
 def _model_fields_source(request, *, allow_supplements=False, allow_source_updates=False,
-                         allow_empty=False):
+                         allow_empty=False, original_targets_only=False):
     from emlis_ai_grounded_observation_plan import build_final_stage1_grounded_observation_plan
     from .intent_compiler import _active_sources
     frozen = freeze_analysis_sources(request)
@@ -539,7 +539,7 @@ def _model_fields_source(request, *, allow_supplements=False, allow_source_updat
             or not frozen.members or any(m.inclusion_status != 'INCLUDED' for m in frozen.members)):
         raise AnalysisSemanticUnsupported('analysis_model_fields_scope_unsupported')
     # Preserve the normal active-source and COMPLETE-source Safety boundary.
-    active, excluded, updates, replacements = _active_sources(frozen)
+    active, excluded, updates, replacements = _active_sources(frozen, original_targets_only=original_targets_only)
     if not allow_source_updates:
         require(not excluded and not updates and not replacements)
     fields = []
@@ -611,7 +611,7 @@ EMLIS_ANALYSIS_MATERIAL_SCHEMA = 'cocolon.cmee.emlis_analysis_material.v1'
 
 
 def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as_of,
-                                    include_corrected_circumstance=False):
+                                    include_corrected_circumstance=False, original_targets_only=False):
     """Reuse the saved Analysis owners for one private, source-bound material.
 
     Active text and finite interpretation are independent results. An unread
@@ -662,8 +662,8 @@ def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as
     reason_codes, active_fields, graph, duties = [], [], None, None
     try:
         _, fields = _model_fields_source(projected, allow_supplements=True,
-            allow_source_updates=True, allow_empty=True)
-        graph = compile_observed_graph(frozen)
+            allow_source_updates=True, allow_empty=True, original_targets_only=original_targets_only)
+        graph = compile_observed_graph(frozen, original_targets_only=original_targets_only)
         stored_fields = []
         for number, field in enumerate(fields, 1):
             source, evidence = field['source'], field['evidence']
@@ -676,7 +676,8 @@ def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as
                 scalar_start=evidence.scalar_start, scalar_end=evidence.scalar_end,
                 evidence=asdict(evidence)))
             stored_fields.append((number, field['text'], source.record_ref, evidence))
-        duties = analysis_semantic_source_duties(frozen, tuple(stored_fields))
+        duties = analysis_semantic_source_duties(frozen, tuple(stored_fields),
+            original_targets_only=original_targets_only)
     except AnalysisSourceError as exc:
         if str(exc) not in pending_reasons:
             raise
@@ -728,7 +729,7 @@ def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as
                 for update in graph.source_updates
             ):
                 return prepare_emlis_analysis_material(request, owner_scope=owner_scope,
-                    original_record=original_record, as_of=as_of)
+                    original_record=original_record, as_of=as_of, original_targets_only=original_targets_only)
             # Old rows rederive from their original scope. Only new material
             # whose exact feeling premise was updated records this choice.
             payload['corrected_circumstance'] = True
@@ -737,6 +738,24 @@ def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as
     payload = json.loads(canonical(payload))
     payload['material_ref'] = 'emlis-analysis-material:' + digest(payload)
     return payload
+
+
+def rederive_saved_emlis_analysis_material(request, *, saved, discard_verified_legacy=False, **options):
+    """Check historical derivatives without changing a saved thread or its sources."""
+    current = prepare_emlis_analysis_material(request, **options)
+    if current == saved:
+        return current
+    thread = request.emlis_thread
+    if thread and thread.answers and thread.interpretation_corrections:
+        # An older writer only searched the original. Its stored result
+        # (including the pending case) must still be reproduced in full.
+        legacy = prepare_emlis_analysis_material(request, original_targets_only=True, **options)
+        if discard_verified_legacy and legacy == saved:
+            # The current map must resolve the original sources anew. The
+            # legacy derivative is used only to verify an earlier receipt.
+            return None
+        return legacy
+    return current
 
 
 def admit_saved_emlis_analysis_material(raw, *, owner_scope, tier, as_of):
@@ -785,9 +804,10 @@ def admit_saved_emlis_analysis_material(raw, *, owner_scope, tier, as_of):
         raise AnalysisSourceError('analysis_emlis_material_binding_invalid')
     options = dict(owner_scope=owner_scope, original_record=raw['original'], as_of=saved['as_of'],
         include_corrected_circumstance=saved.get('corrected_circumstance', False))
-    expected = prepare_emlis_analysis_material(_request(snapshot), **options)
-    if expected == saved:
-        return saved
+    expected = rederive_saved_emlis_analysis_material(_request(snapshot), saved=saved,
+        discard_verified_legacy=True, **options)
+    if expected is None or expected == saved:
+        return expected
     # Old initial replies did not retain the tier that bound their source
     # prefix. If the entire saved derivative belongs to another tier, leave
     # it out and let the ordinary Analysis path use the person's sources.
@@ -797,8 +817,8 @@ def admit_saved_emlis_analysis_material(raw, *, owner_scope, tier, as_of):
             and not any(data.get(key) for key in ('context_guards', 'context_feedback', 'frame_target_dependencies'))
             and not any(context.get(key) for key in ('history', 'feedback', 'frame_target_dependencies'))):
         for prior_tier in ('free', 'plus', 'premium'):
-            if prior_tier != tier and prepare_emlis_analysis_material(
-                    _request(dict(snapshot, tier=prior_tier)), **options) == saved:
+            if prior_tier != tier and rederive_saved_emlis_analysis_material(
+                    _request(dict(snapshot, tier=prior_tier)), saved=saved, **options) == saved:
                 return None
     raise AnalysisSourceError('analysis_emlis_material_binding_invalid')
 

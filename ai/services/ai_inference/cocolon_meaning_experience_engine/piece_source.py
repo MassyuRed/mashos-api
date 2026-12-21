@@ -2086,7 +2086,8 @@ def _saved_field_projection(source, *, bound_complete_clause=False, bound_contac
                    bound_complete_clause=request_pair or (bound_complete_clause and key == 'memo'),
                    linked_action_marker=(marker or '') if key == 'memo_action' else '',
                    saved_paragraphs=True, allow_written_labels=True,
-                   unpunctuated_open_focus=open_focus if key == 'memo' else None)
+                   unpunctuated_open_focus=open_focus if key == 'memo' else None,
+                   request_memo=record['memo'] if key == 'memo_action' and len(spans) == 2 else '')
     return spans, open_focus
 
 
@@ -2348,7 +2349,7 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
     if select_long_memo and keep_long_memo_action and len(fields) == 2:
         _, action_start, action_end = fields[1]
         action_text = text[action_start:action_end]
-        action_sentences = _sentences(action_text, allow_unpunctuated_account=True,
+        action_sentences = _sentences(action_text, allow_unpunctuated_account=True, request_memo=reading_text,
                                      saved_paragraphs=True, allow_written_labels=True)
         from piece_v2_expression import _DEPENDENT_START
         if _DEPENDENT_START.match(action_sentences[0]) or saved_action_link_marker(reading_text, action_text):

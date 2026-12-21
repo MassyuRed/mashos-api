@@ -1849,6 +1849,17 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             raise
         pending = thread.control.question_control_context.pending_question
         if pending and pending.decision.target_kind == PERSONAL_EXPERIENCE_REASON:
+            # Previously, a revision could be left unresolved after an
+            # accepted first answer. Keep that exact, mixed prefix on reread.
+            if any('ではなく' in a.source.answer_text_private or 'じゃなく' in a.source.answer_text_private
+                   or re.match(r'\s*(?:私|わたし|僕|ぼく|自分)[はが]', a.source.answer_text_private)
+                   for a in thread.answers):
+                try:
+                    return _prepare_emlis_meaning_from_plan_version(request, thread, original,
+                        allow_weighing_revisions=False, **legacy_options)
+                except ValueError as prior_exc:
+                    if str(prior_exc) != 'emlis_checkpoint_source_prefix_mismatch':
+                        raise
             # Existing checkpoints predate the optional wish/priority follow-up.
             try:
                 return _prepare_emlis_meaning_from_plan_version(request, thread, original,
@@ -1891,7 +1902,7 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             legacy_unknown_replacement_time=True, **legacy_options)
 
 
-def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True, allow_witnessed_concern=True, allow_conditional_wish=True, allow_consultation_perspective=True, allow_weighing=True):
+def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True, allow_witnessed_concern=True, allow_conditional_wish=True, allow_consultation_perspective=True, allow_weighing=True, allow_weighing_revisions=True):
     if thread.control.capability_snapshot == "Q3_PREMIUM" and thread.control.admitted_history and not thread.answers:
         from .emlis_thread_history import frame_supported_focus
         focus = frame_supported_focus(thread, original)
@@ -1929,7 +1940,8 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
                 legacy_unknown_replacement_time=legacy_unknown_replacement_time,
                 allow_colloquial_feeling=allow_colloquial_feeling,
                 allow_witnessed_concern=allow_witnessed_concern, allow_conditional_wish=allow_conditional_wish,
-                allow_consultation_perspective=allow_consultation_perspective, allow_weighing=allow_weighing)
+                allow_consultation_perspective=allow_consultation_perspective, allow_weighing=allow_weighing,
+                allow_weighing_revisions=allow_weighing_revisions)
             cp = prepared.checkpoint
             accepted = tuple(dict.fromkeys((*accepted, *cp.accepted_update_refs)))
             inactive = tuple(dict.fromkeys((*inactive, *cp.inactive_claim_refs)))
@@ -1951,7 +1963,7 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
         legacy_unknown_replacement_time=legacy_unknown_replacement_time)
 
 
-def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False, allow_witnessed_concern=False, allow_conditional_wish=False, allow_consultation_perspective=False, allow_weighing=False):
+def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False, allow_witnessed_concern=False, allow_conditional_wish=False, allow_consultation_perspective=False, allow_weighing=False, allow_weighing_revisions=False):
     base = _base_ref(thread, original)
     if not thread.answers:
         checkpoint = EmlisMeaningCheckpointV1(
@@ -1986,7 +1998,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                                  listening_detail, listening_perspective, split_listening_adverb,
                                  hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
                                  _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
-    completed = decision_detail = None
+    completed = decision_detail = weighing_revision = None
     hesitation = reschedule = help_request = False
     adverb = None
     if experience_focus and allow_consultation_perspective and len(thread.answers) == 1 and len(spans) == 2:
@@ -2014,13 +2026,17 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                             for n in range(1, len(words)))):
                 decision_detail = 'pending_reply'
             elif allow_weighing and len(issued) == len(words):
-                from .emlis_question import pending_experience, weighing_steps
+                from .emlis_question import pending_experience, weighing_answers
                 pending = pending_experience(fields.get('memo') or '', fields.get('memo_action') or '',
                                              issued_prompt=prompt)
-                if (weighing_steps(pending, words) and issued[0].prompt_private == pending.prompt
+                active = weighing_answers(pending, words, allow_revisions=allow_weighing_revisions)
+                if (active and issued[0].prompt_private == pending.prompt
                         and all(issued[n].prompt_private == schedule_prompt(pending, words[:n])[1]
                                 for n in range(1, len(words)))):
                     decision_detail = 'pending_reply'
+                    latest = next(row for row in active if row.position == len(words) - 1)
+                    if latest.words.start():
+                        weighing_revision = latest
 
         hesitation = event and isinstance(event[2], dict) and event[2].get('hesitation')
         reschedule = event and isinstance(event[2], dict) and event[2].get('reschedule')
@@ -2142,7 +2158,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         operation, binding = "ADD", "QUESTION_FOCUS"
         temporal_anchor = thread.original.envelope.envelope_id
         prior_answer_time = False
-        if withdrawal or replacement:
+        if withdrawal or (replacement and not weighing_revision):
             correction = withdrawal or replacement
             quoted = correction.group("old").rstrip("。．.")
             targets = tuple(row.nucleus_id for row in original.nuclei
@@ -2253,11 +2269,36 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 'prior_plan', 'meeting_wish', 'shared_time', 'help_reason', 'helper') else 'ANSWER_TIME'
             if about == 'ANSWER_TIME':
                 temporal_anchor = answer.envelope.envelope_id
-            nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private, about_time=about, decision_detail=decision_detail)
+            targets = focus
+            start, end = 0, None
+            if weighing_revision:
+                start, end = weighing_revision.words.span()
+                if text != weighing_revision.words.string:
+                    unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_syntax_unsupported'))
+                    continue
+                if weighing_revision.replaces is not None:
+                    temporal_anchor = thread.answers[weighing_revision.replaces].envelope.envelope_id
+                    targets = tuple(row.nucleus_id for row in original.nuclei
+                        if row.source_fields == (ANSWER_FIELD,) and len(row.source_span_ids) == 1
+                        and resolver.qualified_ref(row.source_span_ids[0]).source_envelope_id == temporal_anchor
+                        and 'thread_subject:decision_detail' in row.semantic_frame.attribute_codes)
+                    if len(targets) != 1:
+                        unresolved.append(EmlisUnresolvedPartV1(ev, 'correction_target_unresolved'))
+                        continue
+                    # A correction of a correction replaces the latest wording,
+                    # but still describes the occasion of the original answer.
+                    temporal_anchor = next((code.split(':', 1)[1]
+                        for code in index[targets[0]].semantic_frame.attribute_codes
+                        if code.startswith('thread_time_anchor:')), temporal_anchor)
+                    operation, binding, prior_answer_time = 'REVISE', 'EXPLICIT_CORRECTION', True
+            nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private, source_start=start, source_end=end,
+                about_time='PRIOR_ANSWER_TIME' if prior_answer_time else about, decision_detail=decision_detail)
             if not nucleus:
                 unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_syntax_unsupported'))
                 continue
-            targets = focus
+            if prior_answer_time:
+                nucleus = replace(nucleus, semantic_frame=replace(nucleus.semantic_frame, attribute_codes=(
+                    *nucleus.semantic_frame.attribute_codes, 'thread_time_anchor:' + temporal_anchor)))
         elif span.span_id in wish_roles:
             role = wish_roles[span.span_id]
             about, temporal_anchor = 'ANSWER_TIME', answer.envelope.envelope_id

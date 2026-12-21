@@ -344,7 +344,21 @@ def _corrected_projection(original, correction, *, as_of, prior_corrections=(), 
     original_source = next(s for s in frozen.sources if s.envelope.source_role == 'ORIGINAL_INPUT')
     removed = [e for e in original_source.evidence
         if e.source_span_id in excluded.get(original_source.envelope.envelope_id, set())]
-    _require(len(removed) == len(updates), 'piece_correction_active_range_binding')
+    # A correction can replace a whole, uniquely identified answer. Its
+    # offsets are relative to that answer, never to the original memo.
+    removed_answers = {}
+    for view in update_view.sources:
+        env = view.envelope
+        if env.source_role != 'SUPPLEMENTAL_ANSWER' or not excluded.get(env.envelope_id):
+            continue
+        withdrawn = [e for e in view.evidence if e.source_span_id in excluded[env.envelope_id]]
+        literal = source_field_text(view, 'memo')
+        _require(env.source_record_id in ordinary_answer_ids and len(withdrawn) == 1
+            and withdrawn[0].field_path == 'memo' and not literal[:withdrawn[0].scalar_start].strip()
+            and literal[withdrawn[0].scalar_end:].strip() in ('', '。', '．', '.'),
+            'piece_correction_active_range_binding')
+        removed_answers[env.envelope_id] = view
+    _require(len(removed) + len(removed_answers) == len(updates), 'piece_correction_active_range_binding')
     full = build_piece_source_meaning(original, expected_owner_id=original.owner_id,
         expected_saved_input_id=original.saved_input_id, expected_source_version=original.source_version,
         bound_complete_clause=bound_feeling is not None or bool(direct_feeling_correction_ids))
@@ -370,11 +384,18 @@ def _corrected_projection(original, correction, *, as_of, prior_corrections=(), 
         # the same thing. AI target excerpts are not person-source selectors.
         for update in updates:
             ref = update.target_evidence
-            literal = raw_original[ref.field_path][ref.scalar_start:ref.scalar_end].strip().rstrip('。．.')
+            target = removed_answers.get(ref.source_envelope_id)
+            field = source_field_text(target, 'memo') if target else raw_original[ref.field_path]
+            literal = field[ref.scalar_start:ref.scalar_end].strip().rstrip('。．.')
+            if target:
+                _require(not any(literal in (raw_original.get(name) or '') for name in ('memo', 'memo_action')),
+                    'piece_correction_ambiguous_person_source')
             _require(all(literal not in a.answer_text_private for a in answer_sources
-                if a.answer_id in ordinary_answer_ids), 'piece_correction_ambiguous_person_source')
+                if a.answer_id in ordinary_answer_ids and (not target or a.answer_id != target.envelope.source_record_id)),
+                'piece_correction_ambiguous_person_source')
             for view in active:
-                if view.envelope.source_role != 'SUPPLEMENTAL_ANSWER':
+                if (view.envelope.source_role != 'SUPPLEMENTAL_ANSWER'
+                        or view.envelope.envelope_id == ref.source_envelope_id):
                     continue
                 text = source_field_text(view, 'memo')
                 if view.scoped_memo_range is not None:
@@ -389,7 +410,12 @@ def _corrected_projection(original, correction, *, as_of, prior_corrections=(), 
             'piece_correction_update_not_supported')
         views = [v for v in active if v.envelope.envelope_id == fs.envelope.envelope_id]
         operation = changes[0].operation if changes else 'ADD'
-        if not correction_role and proper.answer_id in opaque_ids:
+        if not correction_role and fs.envelope.envelope_id in removed_answers:
+            # Exclude the obsolete answer from both the model selection and
+            # the artifact. The new words come from the correction itself.
+            _require(not changes, 'piece_correction_active_range_binding')
+            operation, active_range = 'WITHDRAW', None
+        elif not correction_role and proper.answer_id in opaque_ids:
             _require(not changes and not views, 'piece_correction_active_range_binding'); active_range = None
         elif operation == 'WITHDRAW':
             _require(not views, 'piece_correction_active_range_binding'); active_range = None
@@ -464,13 +490,19 @@ def _correction_meaning(source):
     raw, owner = source.correction.explanation, source.original.owner_id
     literal = raw[start:end]
     from .piece_source import _qualified_self_topic, _literal_self_account
-    from .cores.analysis.intent_compiler import _finite_feeling_proposition
+    from .cores.analysis.intent_compiler import _finite_feeling_proposition, _REPLACEMENT
     statement = literal if literal.endswith(tuple('。！？!?')) else literal + '。'
-    # A replacement for the proved original feeling can retain its own
-    # complete written feeling. Its source words do not inherit the old Q&A relation.
+    # Resolving the exact whole-answer target above also permits a new
+    # self-authored feeling. The old question is not a premise for that feeling.
+    edit = _REPLACEMENT.fullmatch(raw.strip().rstrip('。．.'))
+    replaces_answer = edit is not None and any(
+        a.answer_text_private.strip().rstrip('。．.') == edit['old'].rstrip('。．.')
+        for a in source.answer_sources)
     feeling = (_finite_feeling_proposition(statement[:-1])
-        if source.circumstance_control is not None or source.direct_feeling_correction_ids else None)
-    bound_feeling = feeling is not None and feeling.actor == 'SELF'
+        if source.circumstance_control is not None or source.direct_feeling_correction_ids or replaces_answer
+        else None)
+    bound_feeling = ((feeling is not None and feeling.actor == 'SELF')
+                     or (replaces_answer and _supplemental_feeling_prefix_end(statement) == 0))
     _require(_qualified_self_topic(statement) is not None
         and (bound_feeling or (not source.direct_feeling_correction_ids and _literal_self_account(statement))),
         'piece_correction_replacement_not_self_contained')

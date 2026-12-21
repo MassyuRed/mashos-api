@@ -980,16 +980,50 @@ def _target_prefixes(line, keys):
             if line.startswith(label + suffix)]
 
 
+_RESTATED_REASON = re.compile(
+    rf'(?:再)?訂正[、：:](?P<task>{_TOPIC})を(?P<action>断った|引き受けた)のは、?'
+    rf'(?P<new>{_REASON})から(?:だ|です)。')
+
+
+def _changed_request_reason(line, keys, answers, reasons):
+    """Recognize an edit only when the task, action and previous reason agree."""
+    from .request_reason_revision import read_reason_revision
+    revision = read_reason_revision(line) or _RESTATED_REASON.fullmatch(line)
+    if not revision:
+        return None
+    targets = [key for key in keys if revision['task'] in _request_labels(key)]
+    if len(targets) != 1:
+        return False
+    key, = targets
+    old = reasons.get(key)
+    new = revision['new']
+    state = 'no' if revision['action'].startswith('断') else 'yes'
+    if (not old or old != revision.groupdict().get('old', old) or old == new
+            or answers.get(key) != state or not re.fullmatch(_REASON, new)
+            or not _request_reason(new) or _REQUEST_OUTSIDE.search(new)
+            or re.search(r'ではなく|じゃなく|撤回|取り消', new)):
+        return False
+    reasons[key] = new
+    return True
+
+
 def _request_series(lines):
     if not 2 <= len(lines) <= 6 or not _REQUESTED.fullmatch(lines[0]):
         return False
     from .piece_source import _QUALIFIED_CONTEXT
-    if _QUALIFIED_CONTEXT.search(''.join(lines)):
-        return False
+    reasons = {}
     keys, owners, answers, retired = [], set(), {}, set()
     # A bare answer is local only directly after an unambiguous request.
     pending = None
     for sentence in lines:
+        if reasons and (changed := _changed_request_reason(sentence, keys, answers, reasons)) is not None:
+            # Only the exact contrast between the checked old and new grounds
+            # is a permitted qualification. Other uncertainty stays unresolved.
+            if (not changed or _QUALIFIED_CONTEXT.search(sentence.replace('からではなく', '', 1))):
+                return False
+            continue
+        if _QUALIFIED_CONTEXT.search(sentence):
+            return False
         # A change to the work itself does not carry an earlier yes or no
         # to the new task. Require its own reply, even after a prior answer.
         time = _LATER_REPLY.match(sentence)
@@ -1008,6 +1042,7 @@ def _request_series(lines):
             retired.add(old)
             keys[keys.index(old)] = key
             answers.pop(old, None)
+            reasons.pop(old, None)
             pending = key if len(keys) == 1 else None
             continue
         if request := _REQUESTED.fullmatch(sentence):
@@ -1076,6 +1111,7 @@ def _request_series(lines):
             if not cause and (after := _PAIR_CAUSE.match(line)):
                 if not _request_reason(after['reason']):
                     return False
+                cause = after
                 line = line[after.end():]
             if not (match := _PAIR_ANSWER.fullmatch(line)):
                 return False
@@ -1093,6 +1129,7 @@ def _request_series(lines):
                 if particle == 'も' and not any(k != target and v == state for k, v in answers.items()):
                     return False
                 answers[target] = state
+                reasons[target] = cause['reason'] if cause else None
             pending = None
     return len(owners) == 1 and len(answers) == len(keys)
 

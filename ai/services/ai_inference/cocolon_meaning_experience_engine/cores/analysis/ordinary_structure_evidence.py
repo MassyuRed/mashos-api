@@ -1678,10 +1678,12 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         if not action or not any(action in root['quote'] for root in choice.roots):
             continue
         # Do not reintroduce a superseded reason by selecting a shorter
-        # statement from the same field. Only a complete reversal can bind it.
-        if any(re.search(r'(?:断った|引き受けた)理由(?:だけ)?(?:を「[^。]+」から「[^。]+」[にへ](?:訂正|変え)|は[^。]*ではなく)',
+        # statement from the same field. Require a complete account that
+        # matched the correction to the original decision and reason.
+        if any(re.search(r'(?:断った|引き受けた|断りました|引き受けました)理由(?:だけ)?(?:を「[^。]+」から「[^。]+」[にへ](?:訂正|変え)|は[^。]*ではなく)',
                          source_fields[root['field']]['text'])
-               and (choice.kind != 'reply_sequence' or root['quote'] != source_fields[root['field']]['text'])
+               and (choice.kind not in ('reply_sequence', 'paired_requests')
+                    or root['quote'] != source_fields[root['field']]['text'])
                for root in choice.roots):
             continue
         # Exact, separately confirmed action fields have already passed the

@@ -161,3 +161,26 @@ def test_three_writers_recheck_every_question_and_correction(question_db, monkey
                     assert before == _piece_state(db)
             finally:
                 assert 'code' not in db.query('ROLLBACK')
+
+
+@pytest.mark.parametrize('tier,rounds,operation,old,new', [
+    ('plus', 1, 'REVISE', '私は嬉しかった', '私は家族を守りたい'),
+    ('premium', 2, 'REVISE', '私は嬉しかった', '私は寂しかった'),
+    ('premium', 3, 'REVISE', '私は嬉しかった', '私は不安だった'),
+    ('plus', 1, 'WITHDRAW', '私は嬉しかった', ''),
+    ('premium', 3, 'WITHDRAW', '私は嬉しかった', ''),
+])
+def test_change_the_answer_itself_after_the_observation(
+        question_db, monkeypatch, tier, rounds, operation, old, new):
+    import test_b05_answer_correction_application as flow
+    change = f'「{old}」ではなく「{new}」です。' if new else f'「{old}」は取り消します。'
+    monkeypatch.setattr(flow, 'LATEST_ADD', old + '。')
+    monkeypatch.setitem(flow.EXPLANATIONS, operation, change)
+    case = flow.answer_correction_case(question_db, monkeypatch, tier=tier, rounds=rounds,
+        operation=operation, question_first=True)
+    text = case['issued']['piece_text']
+    assert old not in text and '取り消します' not in text and 'ではなく' not in text
+    assert flow.ACTION in text and '褒められたのに、嬉しくなかった。' in text
+    if new:
+        assert text.count(new) == 1
+    flow._finish_saved_case(case, question_db, tier)

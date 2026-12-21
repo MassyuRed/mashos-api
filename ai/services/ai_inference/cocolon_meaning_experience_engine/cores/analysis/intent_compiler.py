@@ -3177,7 +3177,31 @@ def _direct_feeling_target_matches(original, plan, target, selected, quoted):
             and field[target.scalar_start:target.scalar_end].rstrip('。．.') == selected)
 
 
-def _active_sources(source_set):
+def _answer_correction_target(original, views, old):
+    """Resolve a quoted whole answer once, within this occasion only.
+
+    A later explanation may refer to the original, or to one of up to
+    three saved answers. Neither the observation nor the AI question can
+    disambiguate a phrase the person wrote more than once.
+    """
+    candidates = [v for v in views if v.record_ref == original.record_ref
+                  and v.envelope.source_role == 'SUPPLEMENTAL_ANSWER'
+                  and old in source_field_text(v, 'memo')]
+    if not candidates:
+        return original
+    if len(candidates) == 1:
+        candidate = candidates[0]
+        if (candidate.scoped_memo_range is None
+                and candidate.feeling_circumstance_ranges is None
+                and candidate.received_meaning_ranges is None
+                and source_field_text(candidate, 'memo').strip().rstrip('。．.') == old
+                and not any(old in source_field_text(original, path)
+                            for path in {ref.field_path for ref in original.evidence})):
+            return candidate
+    raise AnalysisSourceError('analysis_correction_target_unresolved')
+
+
+def _active_sources(source_set, *, original_targets_only=False):
     """Apply whole-clause corrections to occurrences before period grouping."""
     originals = {s.record_ref: s for s in source_set.sources
                  if s.envelope.source_role == 'ORIGINAL_INPUT'}
@@ -3211,6 +3235,8 @@ def _active_sources(source_set):
             views.append(answer)
             continue
         old = match['old'].rstrip('。．.')
+        if not original_targets_only and answer.envelope.source_role == 'USER_INTERPRETATION_CORRECTION':
+            original = _answer_correction_target(original, views, old)
         targets = []
         for ref in original.evidence:
             field = source_field_text(original, ref.field_path)
@@ -3301,8 +3327,9 @@ def _observed_claim_signature(kind, proposition, label, polarity, modality, time
     return (kind, meaning, polarity, modality, time, occurrence_scope, day_scope, occasion_scope, categories)
 
 
-def compile_observed_graph(source_set: AnalysisSourceSet) -> ObservedGraph:
-    active_sources, excluded, updates, replacement_updates = _active_sources(source_set)
+def compile_observed_graph(source_set: AnalysisSourceSet, *, original_targets_only=False) -> ObservedGraph:
+    active_sources, excluded, updates, replacement_updates = _active_sources(
+        source_set, original_targets_only=original_targets_only)
     nodes, edges, gaps = [], [], []
     conflict_evidence = {}
     annotation_claims = {}
@@ -3723,7 +3750,7 @@ class AnalysisSemanticMapGraph:
     grouped_choice_candidates_json: str = '[]'
 
 
-def analysis_semantic_source_duties(frozen, fields):
+def analysis_semantic_source_duties(frozen, fields, *, original_targets_only=False):
     """Move the existing source/unknown/relation responsibilities to map input.
 
     The general map remains the model's interpretation. These are only the
@@ -3741,7 +3768,7 @@ def analysis_semantic_source_duties(frozen, fields):
         local = replace(frozen, members=(member,), sources=sources,
             category_records=tuple(r for r in frozen.category_records
                 if r.saved_record_ref == member.saved_record_ref))
-        graph = compile_observed_graph(local)
+        graph = compile_observed_graph(local, original_targets_only=original_targets_only)
         occurrence_refs = {}
         for node in graph.nodes:
             if node.proposition is None:

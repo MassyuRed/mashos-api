@@ -1630,6 +1630,44 @@ def reply_deadline(limits):
     return None
 
 
+_INVITATION_BY = re.compile(
+    rf'(?P<edit>{_CORRECTION})?(?:(?:私|わたし|自分)は、?)?'
+    r'(?P<by>(?:今日|明日|翌日)(?:中に|までに))(?:(?:自分|私|こちら)から)?'
+    r'(?:返事|回答|返信|連絡)を?(?:する|します|したい(?:です)?)')
+
+
+def invitation_deadlines(limits):
+    """Only a direct revision replaces the preceding deadline. Keep the source text for display."""
+    deadlines = []
+    previous = None
+    for field in limits:
+        for clause in _clauses(_QUOTED.sub('…', field)):
+            if previous and _UNDO_CORRECTION.fullmatch(clause):
+                deadlines[-1] = previous
+                previous = None
+                continue
+            previous = None
+            if by := _INVITATION_BY.fullmatch(clause):
+                if by['edit'] and len(deadlines) == 1:
+                    previous, deadlines[-1] = deadlines[-1], by['by']
+                else:
+                    deadlines.append(by['by'])
+    return deadlines
+
+
+def _late_invitation_reply(late, text):
+    # Bind the day to the reply, in either order. "明日の朝のお花見" names
+    # the outing, while "明日の朝に返信" schedules the reply itself.
+    time = rf'{late}(?:の?(?:午前中?|午後|朝|昼|夕方|夜))?'
+    when = rf'{time}(?:まで(?:に)?|中に|になってから|になったら|に(?:でも)?|以降に?)?、?'
+    parties = r'(?:(?:自分|私|こちら)から)?(?:(?:相手|友人|友達|友だち|同僚|仲間|家族)に)?'
+    reply = r'(?:返事|回答|返信|連絡)'
+    return re.search(
+        rf'{when}{parties}(?:{reply}|断り|伝え|答え)(?![をは]?(?:延ばしません|延ばさず|しません|せず))|'
+        rf'{reply}[はを]、?{when}{parties}(?:する|します|しよう|待ってもら|延ばし|延ばす|延期し|回し|回す)'
+        r'(?!ません|ない|ず)', text)
+
+
 def reply_conflict(stage, limits, text):
     """Check a proposal, not the person's account of why they previously waited."""
     if stage == 'prepare' and (_REFUSING.search(text) or _REOPEN.search(text) or re.search(
@@ -1641,6 +1679,12 @@ def reply_conflict(stage, limits, text):
         return '今回の依頼を断るとき、相手にどんなことを伝えておきたいですか？'
     if stage == 'decide' and (_ACCEPTING.search(text) or _REFUSING.search(text)):
         return '引き受けるかどうかを決める前に、何を確かめたいですか？'
+    late = r'(?:後日|明後日|あさって|翌々日|来週|数日後|週明け)'
+    if stage == 'invitation':
+        for deadline in invitation_deadlines(limits):
+            days = rf'(?:{late}|明日|翌日)' if deadline.startswith('今日') else late
+            if _late_invitation_reply(days, text):
+                return f'{deadline}自分から返事をするために、何を確かめておきたいですか？'
     for field in limits:
         for limit in _clauses(field):
             if (peer := re.fullmatch(r'(?:準備[をは](後輩|同僚)に|(後輩|同僚)に準備[をは])任せ(?:ない|ません)', limit)):
@@ -1652,19 +1696,9 @@ def reply_conflict(stage, limits, text):
             if re.fullmatch(r'(先約|予定)の(?:内容|詳細|中身)[はを]?(?:伝えない|話さない|伝えません|話しません)', limit):
                 if re.search(r'(先約|予定)の(?:内容|詳細|中身)を(?:詳しく)?(?:伝え|話し|説明し)ます', text):
                     return '予定の中身には触れず、どこまで相手に伝えたいですか？'
-            by = _REPLY_BY.fullmatch(limit)
-            if not by and stage == 'invitation':
-                by = re.fullmatch(r'(今日|明日|翌日)(中に|までに)(?:返事|回答|返信|連絡)を?(?:する|します|したい(?:です)?)', limit)
-            if by:
-                late = r'(?:後日|明後日|あさって|翌々日|来週|数日後|週明け)'
-                if by[1] == '今日':
-                    late = rf'(?:{late}|明日|翌日)'
-                # "明日の予定を確かめて返事をする" refers to tomorrow's
-                # schedule. Only a late reply itself breaks an invitation deadline.
-                gap = (r'(?:まで(?:に)?|中に|になってから|になったら|に(?:でも)?|以降に?)?、?'
-                       r'(?:(?:自分|私|こちら)から)?(?:(?:相手|友人|友達|友だち|同僚|仲間|家族)に)?'
-                       if stage == 'invitation' else r'[^。！？]{0,20}')
-                if re.search(late + gap + r'(?:返事|回答|連絡|返信|断り|伝え|答え)', text):
+            if stage != 'invitation' and (by := _REPLY_BY.fullmatch(limit)):
+                days = rf'(?:{late}|明日|翌日)' if by[1] == '今日' else late
+                if re.search(days + r'[^。！？]{0,20}(?:返事|回答|連絡|返信|断り|伝え|答え)', text):
                     return f'{by[1]}{by[2]}自分から返事をするために、何を確かめておきたいですか？'
 
 

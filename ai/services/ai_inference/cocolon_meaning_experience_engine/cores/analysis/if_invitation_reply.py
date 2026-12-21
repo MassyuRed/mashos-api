@@ -1,7 +1,7 @@
 """A previous reply to an invitation is a starting point, not today's decision."""
 import re
 
-from .if_choice_commitments import reply_conflict
+from .if_choice_commitments import invitation_deadlines, reply_conflict
 
 
 INVITATION_REPLY_V1 = """
@@ -41,6 +41,7 @@ unmodelled_factors=["都合が合う日"]"""
 
 _INVITED = re.compile(
     r'^(?:(?:私|僕|わたし|自分)は、?)?(?:(?:また|再び|今度は|今回は)、?)?(?P<peer>友人|友達|友だち|同僚|仲間|家族)(?:から|に)'
+    r'(?:(?P<day>明日|明後日|あさって|来週|今週末|来週末|(?:今週の|来週の)?[月火水木金土日]曜日)の)?'
     r'(?P<activity>食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
 _REPLY = re.compile(r'(?:返事|返信|答え方|返し方)[^。「」]{0,28}(?:考え|し|決め)たい(?:です)?。?$')
 
@@ -164,6 +165,20 @@ def _priority_questions(intent, limits):
     if re.fullmatch(
             r'(?:先約がなくなって|予定が(?:空いて|なくなって|変わって))、?行けるようにな(?:った|りました)。'
             r'(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish):
+        if day := opening['day']:
+            deadlines = invitation_deadlines(limits)
+            by = deadlines[0] if len(deadlines) == 1 else ''
+            return {
+                '休む時間を残す自分':
+                    f'{day}の{event}に行くなら、帰宅後に休む時間も取れそうか予定表で確かめ、{by}返事をします。'
+                    '予定が空いたとき、休む時間も予定に入れる自分をどう感じますか？',
+                '自分の希望を確かめる自分':
+                    f'{day}に{peer}と{event}に行きたいか、自分の気持ちを確かめて{by}返事をします。'
+                    '行けることと行きたい気持ちを分けて、返事を決める自分でいたいですか？',
+                '別の日を提案する自分':
+                    f'{event}には行きたくても、{day}は別のことに時間を使いたいなら、{by}{peer}に別の日を提案します。'
+                    '都合がつく日でも、いつ会いたいかを自分から伝える自分をどう思いますか？',
+            }
         return {
             '休む時間を残す自分':
                 f'{event}に出かけるなら、帰ったあとにどれだけ休めるかを確かめます。'

@@ -9681,14 +9681,14 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
         if len(answers) > 1 and len(answers) == len(questions):
             prefix = _pending_reply_response(scene, questions[:-1], answers[:-1])
             if prefix:
-                wish = len(answers) == 2 and step[0] == 'pending_wish'
+                wish = step[0] == 'pending_wish'
                 if re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
                     target = ('ご自身がどうしたいか' if wish else '返事の前に何を確かめたいか'
                               if len(answers) == 2 else '返事を決めるときに何を大事にしたいか')
                     return prefix + f'{target}は、今はまだ、はっきりしないのですね。' + follow
                 if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
                     return prefix + 'このことについては、ここで伺うのを終わりにします。'
-                if len(answers) == 2 and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
+                if (wish or len(answers) == 2) and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
                     if wish:
                         return prefix + '今のところ、ほかにご希望はないのですね。' + follow
                     return prefix + '返事の前に確かめたいことは特にないのですね。' + follow

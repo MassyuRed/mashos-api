@@ -749,7 +749,7 @@ def _natural_analysis_material_matches(saved, snapshot, body, request):
     generated text or from a later answer in the thread.
     """
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
-        prepare_emlis_analysis_material,
+        rederive_saved_emlis_analysis_material,
     )
     artifact = body.get('payload', {}).get('artifact')
     if type(artifact) is not dict:
@@ -770,7 +770,7 @@ def _natural_analysis_material_matches(saved, snapshot, body, request):
         now = parse_iso_utc(snapshot.get('now'))
         if instant is None or recorded is None or now is None or not instant <= recorded <= now:
             return False
-        expected = prepare_emlis_analysis_material(request,
+        expected = rederive_saved_emlis_analysis_material(request, saved=material,
             owner_scope=saved.authenticated_owner_id,
             original_record=saved.original_payload(), as_of=material['as_of'],
             include_corrected_circumstance=material.get('corrected_circumstance', False))
