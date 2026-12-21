@@ -67,8 +67,10 @@ _REQUEST = re.compile(
     rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
     r"(?:頼まれ|依頼され)(?:た|ました)")
 _REPLY_PREFIX = rf"(?:(?:{_SELF})?(?P<why>{_WHY}))?(?:{_SELF})?"
-_HOLD = re.compile(_REPLY_PREFIX + r"(?P<act>(?:いったん|一旦)?返事を(?:いったん|一旦)?保留に?し(?:た|ました))")
-_LATER = re.compile(r"(?P<when>翌日|翌朝|次の日|後日)(?:には?|は)?、?" + _REPLY_PREFIX +
+_PAUSE = r"(?:いったん|一旦|一度)?返事を(?:いったん|一旦|一度)?保留に?し"
+_HOLD = re.compile(_REPLY_PREFIX + rf"(?P<act>{_PAUSE}(?:た|ました))")
+_REPLY_TIME = r"翌日|翌朝|次の日|後日|翌週|その日の夜"
+_LATER = re.compile(rf"(?P<when>{_REPLY_TIME})(?:には?|は)?、?" + _REPLY_PREFIX +
                     r"(?P<act>断(?:った|りました)|引き受け(?:た|ました))")
 
 
@@ -84,7 +86,9 @@ class DelayedReply(Decision):
         # The old question omitted the requester. Accept its exact wording
         # only after the map has verified the issued source, span and ID.
         verb = "引き受ける" if self.act.startswith("引き受け") else "断る"
-        return question in (self.question, _later_question(self.task, self.when, verb))
+        return question == self.question or (
+            self.when in ("翌日", "翌朝", "次の日", "後日")
+            and question == _later_question(self.task, self.when, verb))
 
     def review(self):
         request, hold, answer = self.context
@@ -105,7 +109,7 @@ class DelayedReply(Decision):
         if self.task not in prompt or "頼まれ" not in prompt:
             return False
         if not self.when:
-            target = r"返事を(?:一度|いったん|一旦)?保留に?した"
+            target = _PAUSE + "た"
         else:
             verb = "断った" if self.act.startswith("断") else "引き受けた"
             target = rf"{self.when}に?、?(?:{self.task}を)?{verb}"
@@ -125,7 +129,7 @@ class DelayedReply(Decision):
                 line = re.sub(rf"^{self.when}(?:には?|は)?、?", "", line)
             target = re.escape(self.act)
             if self.kind == "保留したとき":
-                target = r"(?:いったん|一旦)?返事を(?:いったん|一旦)?保留に?した"
+                target = _PAUSE + "た"
             elif self.act.startswith("断"):
                 target = "断った"
             elif self.act.startswith("引き受け"):
@@ -140,13 +144,17 @@ def _later_question(task, when, verb):
     return f"{mark}、{task}を{verb}決め手になったのは何でしたか？"
 
 
+def timed_reply(when, reply):
+    return when + ("に" if when in ("翌日", "次の日", "翌週", "その日の夜") else "") + reply
+
+
 def delayed_replies(text):
     if "保留" not in text or not source_context_allows_finite_hints(text):
         return ()
     # A contrast may connect the two statements in one sentence.
     # Each quoted clause must still be a literal substring of the record.
     lines = tuple(s.strip() for s in re.split(
-        r"。|(?<=た)(?:が|けど|けれども?)、(?=翌日|翌朝|次の日|後日)", text.strip().removesuffix("。")))
+        rf"。|(?<=た)(?:が|けど|けれども?)、(?={_REPLY_TIME})", text.strip().removesuffix("。")))
     if len(lines) != 3 or not (request := _REQUEST.fullmatch(lines[0])):
         return ()
     hold, later = _HOLD.fullmatch(lines[1]), _LATER.fullmatch(lines[2])
@@ -155,8 +163,7 @@ def delayed_replies(text):
     task, who, when = request["task"], request["who"], later["when"]
     first = f"{who}から{task}を頼まれたとき、返事を保留したのはなぜですか？"
     reply = "引き受けた" if later["act"].startswith("引き受け") else "断った"
-    time = when + "に" if when in ("翌日", "次の日") else when
-    last = f"{who}から{task}を頼まれて返事を保留したあと、{time}{reply}のはなぜですか？"
+    last = f"{who}から{task}を頼まれて返事を保留したあと、{timed_reply(when, reply)}のはなぜですか？"
     return (
         DelayedReply(lines[1], hold["act"], first, "保留したとき", lines, hold["why"] or "", task, "", who),
         DelayedReply(lines[2], later["act"], last, "後の返事", lines, later["why"] or "", task, when, who),

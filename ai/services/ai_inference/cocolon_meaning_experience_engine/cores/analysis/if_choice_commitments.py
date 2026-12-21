@@ -590,6 +590,10 @@ _TOTAL = re.compile(r'合計|総額|全部で|送料込みで')
 _ESTIMATE = re.compile(r'(?:予算|上限)(?:は|が|を|の|で)? *$')
 _PER_PERSON = re.compile(r'(?:1人|1名|1枚|1席)(?:あたり|当たり)?(?:の料金は|は|につき)? *$')
 _QUANTITY = r'([1-9][0-9]?)(?:個|冊|枚|本|つ|人分|名分|席)'
+_ATTEND = r'(?:一緒に)?(?:行く|来る|参加する|出席する)'
+_IF_AGREED = re.compile(
+    rf'^(?:{_PERSON}|相手|本人|その人)(?:が|も)(?:{_ATTEND}なら|(?:{_ATTEND}|「{_ATTEND}」)と'
+    r'(?:答え|決め|言っ|返事し)たら|(?:同意|了承|承諾)したら)[、 ]*')
 
 
 _DIGITS = str.maketrans(_KANJI_DIGIT, '123456789')
@@ -630,6 +634,9 @@ class _TotalBudget:
         for line in re.split(r'[。！？\n]', unicodedata.normalize('NFKC', text)):
             if re.search(r'予算を(?:超え|越え)(?:ても|てでも)(?:買い|用意し|贈り|注文し|購入し)ます$', line):
                 return True
+            # Consent determines whether to book, not how much the tickets cost.
+            # Keep the exclusions for quotes, discounts and conditional prices.
+            line = _IF_AGREED.sub('', line)
             travel_cost = self.travel is True and re.fullmatch(r'交通費(?:は|が|も)?' + _YEN + r'です', line)
             if not (_SPEND.search(line) or travel_cost) or re.search(r'「|」|なら|たら|定価|割引|値引き|値下げ|残り', line):
                 continue
@@ -674,8 +681,11 @@ def _accepts_for(peer):
               rf'{who}に確認せずに?)[、 ]*')
     share = rf'(?:[二2２](?:人分|名分|枚|席)|{who}の分)'
     ticket = r'(?:チケット|券|切符|前売り券|入場券|座席|席)'
+    # A unit price does not make a two-seat reservation a personal one.
+    price = (rf'(?:[一1１](?:人|名|枚|席)(?:あたり|当たり|につき)?)?'
+             rf'[0-9０-９{_KANJI_DIGIT}十百千万,，.． ]{{1,16}}円(?:の|で|ずつで)?')
     return re.compile(
-        rf'{before}(?:{share}(?:の{ticket})?(?:を|も)|{ticket}を{share})(?:先に|まとめて)?'
+        rf'{before}(?:{price})?(?:{share}(?:の{ticket})?(?:を|も)|{ticket}を{share})(?:先に|まとめて)?'
         r'(?:買い|購入し|取り|予約し|手配し)ます[。！]|'
         rf'(?:{who}(?:が|も)(?:一緒に)?(?:行く|来る|参加する|出席する)か(?:どうか)?|'
         rf'{who}の(?:参加|出席|出欠))(?:は|を)[、 ]*{me}(?:決め|決定し)ます[。！]|'

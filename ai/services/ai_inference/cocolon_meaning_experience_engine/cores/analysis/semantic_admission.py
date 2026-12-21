@@ -8562,9 +8562,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         if any(item['connection'] and item['connection'][1] == DEFERRED_EDGE for item in expanded):
             deferred_replies = expanded
     acceptance_reasons = []
-    from .acceptance_reasons import REPLY_EDGES, TIME_REPLY_EDGE, single_acceptance
-    single_accepted = (len(material['fields']) == len(material['records']) == 1
-                       and single_acceptance(material['fields'][0]['text']))
+    from .acceptance_reasons import REPLY_EDGES, REASON_REPLY_EDGE, TIME_REPLY_EDGE, single_record_reply
+    single_accepted = len(material['records']) == 1 and single_record_reply(material['fields'])
     if single_accepted or len({f['record'] for f in material['fields']
             if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER') and re.search(r'引き受け|断った|断りました', f['text'])}) >= 2:
         expanded = candidates('acceptance_reasons')
@@ -8802,6 +8801,10 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
          'いったん返事を保留したときの理由と、翌日に引き受けたり断ったりした理由は別々に確かめます。'
          '予定を確認したい、誰かに相談したいという思いだけでは、実際にそうしたとは言えません。'),
         ('acceptance_reasons', acceptance_reasons,
+         '本人が引き受けたこと、断ったことと、その理由を記録ごとに確認します。'
+         'やってみたかったことが返事の理由でも、実際にできたとは限りません。'
+         if (single_accepted and single_accepted.get('timed_reply') is False
+             or any(item['connection'] and item['connection'][1] == REASON_REPLY_EDGE for item in acceptance_reasons)) else
          '同じ用件を引き受けたときと断ったときに、本人が理由として挙げた事情をそれぞれの記録で確かめます。'
          '二つの場面の違いだけから今後の選択を予測しません。'
          if any(item['connection'] and item['connection'][1] == TIME_REPLY_EDGE for item in acceptance_reasons) else

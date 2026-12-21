@@ -4098,6 +4098,10 @@ def _realize_model_set(prepared, response, packet):
     explicit = tuple(express_limits(limits, listen_to=turn.peer if turn and turn.listening else None))
     proposal_rules = (*publishing_limits(limits), *quoted_tasks(request.branch_intent.text),
                       *corrected_replies(request.branch_intent.text, limits))
+    # Short and mixed sets may skip the three-choice display. Both outing
+    # conditions still apply to AI proposals, never to the person's own words.
+    if not daily and (pair_outing(limits, None) or outing_invitee(limits, None)):
+        proposal_rules += explicit
     decisions = tuple(kept_decisions(limits))
     session = timed_study(limits, request.branch_intent.text)
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None

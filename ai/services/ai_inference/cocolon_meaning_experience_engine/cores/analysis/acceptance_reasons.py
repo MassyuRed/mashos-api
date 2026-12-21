@@ -4,7 +4,7 @@ import re
 
 from ...request_reason_revision import read_reason_revision
 from .ordinary_choice_evidence import (
-    WrittenChoice, _REQUEST_EVENT, _REQUEST_TARGET, _SELF, _OTHER_ACTOR,
+    WrittenChoice, _REQUEST_EVENT, _REQUEST_TARGET, _SELF, _OTHER_ACTOR, _START_OF_SCENE,
     _UNCERTAIN_CONTEXT, _NONACTUAL_TIME, _NONACTUAL_ACTION, source_context_allows_finite_hints,
 )
 
@@ -12,7 +12,8 @@ from .ordinary_choice_evidence import (
 ACCEPTANCE_EDGE = '引き受けた理由の違い'
 REFUSAL_EDGE = '断った理由の違い'
 TIME_REPLY_EDGE = '時間の事情と返事の違い'
-REPLY_EDGES = (ACCEPTANCE_EDGE, REFUSAL_EDGE, TIME_REPLY_EDGE)
+REASON_REPLY_EDGE = '返事とその理由の違い'
+REPLY_EDGES = (ACCEPTANCE_EDGE, REFUSAL_EDGE, TIME_REPLY_EDGE, REASON_REPLY_EDGE)
 _REPLY = re.compile(rf'(?:(?P<target>{_REQUEST_TARGET}(?:の{_REQUEST_TARGET})?)を)?'
                     r'(?:引き受け(?:た|ました)|断った|断りました)')
 # In this closed construction なら is part of the writer's account of
@@ -82,15 +83,19 @@ _CIRCUMSTANCE = re.compile(
 _AVAILABILITY = re.compile(r'(?:時間|経験|余裕|予定|都合)(?:が|も)(?:あった|空いた|合った)')
 
 
-def _own_wish(reason):
+def _own_wish(reason, *, explicit_reply=False):
     # 望 in the noun 望遠鏡 is not a modal marker. Keep the original
     # phrase in the proof and only mask it for the qualification check.
     context = re.sub(r'望(?=遠鏡)', '', reason)
-    return bool(_WISH.fullmatch(reason)
+    # With a separately verified reply, やりたかった describes a reason,
+    # not an unfulfilled reply. Keep the speaker's negative wording too.
+    check = reason.removesuffix('やりたかった') if explicit_reply else reason
+    return bool((_WISH.fullmatch(reason) or explicit_reply and
+                 re.fullmatch(r'[一-鿿々ぁ-ゖァ-ヺー0-9０-９]{2,36}たくなかった', reason))
         and not (_OTHER_ACTOR.search(reason) or _UNCERTAIN_CONTEXT.search(reason)
-                 or _NONACTUAL_TIME.search(reason) or _NONACTUAL_ACTION.search(reason)
+                 or _NONACTUAL_TIME.search(reason) or _NONACTUAL_ACTION.search(check)
                  or re.search(r'は|が(?!あった$)|と聞|って言|だって|だから|ので|による|たがって', reason))
-        and source_context_allows_finite_hints(re.sub(r'と話し(?:てみ)?たかった$', '', context)))
+        and source_context_allows_finite_hints(re.sub(r'と話し(?:てみ)?(?:たかった|たくなかった)$', '', context)))
 
 
 def _own_reason(reason):
@@ -218,8 +223,11 @@ _HELP_REPLY = re.compile(
     rf'(?P<target>(?:{_REQUEST_TARGET}の){{0,3}}お?手伝い)を(?:引き受けた|引き受けました|断った|断りました)')
 
 
-def _timed_reply(text):
-    """A single authored reply with an explicit time reason, in either order."""
+_STATED_BEFORE = re.compile(r'(?P<why>[^。、「」]{2,46})(?:ので|から|ため)、?(?P<action>[^。]+)')
+
+
+def _explicit_reply(text):
+    """A single authored reply with an explicit reason, in either order."""
     body = text.removesuffix('。')
     # The writer can introduce the whole account (私は…ので、…) or
     # just the action (…ので、私は…). Don't infer an omitted owner.
@@ -228,20 +236,29 @@ def _timed_reply(text):
         rest = body[subject.end():]
         # In 「断った理由は先約があったからです」 the last から
         # closes the explanation; it does not introduce another action.
-        clause = (_AFTER if rest.endswith(('からだ', 'からです')) else _BEFORE).fullmatch(rest)
+        clause = (_AFTER if rest.endswith(('からだ', 'からです')) else _STATED_BEFORE).fullmatch(rest)
         if not clause:
             return
         action = clause['action']
     else:
-        clause = _BEFORE.fullmatch(body)
+        clause = _STATED_BEFORE.fullmatch(body)
         if not clause or not _SELF.match(clause['action']):
             return
         action = _SELF.sub('', clause['action'], count=1)
-    if not _TIME_REASON.fullmatch(clause['why']) or len(action) > 40:
+    why = clause['why']
+    if len(action) > 40 or len(why) + len(action) + 3 > 60:
         return
     reply = _HELP_REPLY.fullmatch(action) or _REPLY.fullmatch(action)
-    if reply and reply['target'] and source_context_allows_finite_hints(text):
-        return _Reply('', reply['target'], action, clause['why'], '')
+    # 明日の撮影 names the job. 明日撮影 can instead date the act of
+    # replying, so the apparent past-tense decision remains ambiguous.
+    if (not reply or not reply['target'] or re.match(r'(?:明日|明後日|来週|来月|来年)(?!の)', action)
+            or not source_context_allows_finite_hints(action)):
+        return
+    # An explicitly desired experience can explain a completed reply, but
+    # the writer need not have had that experience yet.
+    if (_TIME_REASON.fullmatch(why) or _CIRCUMSTANCE.fullmatch(why) and not why.endswith('でした')
+            or _own_wish(why, explicit_reply=True)):
+        return _Reply('', reply['target'], action, why, '')
 
 
 def _recorded_reply(text, sources):
@@ -253,7 +270,45 @@ def _recorded_reply(text, sources):
                 and ('RECORDED', action + stop) in sources and ('RECORDED', reason) in sources)
 
 
+def _joined_reply(record, thought, event):
+    # Only join one complete sentence from two fields of the same record.
+    # A new scene or speaker in the action field breaks that continuity.
+    if (thought['field'] == event['field']
+            or any(field['record'] != record or field['field_path'] != name
+                   or field['source_role'] != 'ORIGINAL_INPUT'
+                   or not field.get('fragment_is_complete_field', True)
+                   for field, name in ((thought, 'memo'), (event, 'memo_action')))
+            or not re.search(r'(?:ので|から|ため)、?$', thought['text'])
+            or not _SELF.match(event['text']) or _START_OF_SCENE.match(event['text']).end()):
+        return
+    return thought['text'] + event['text']
+
+
+def single_record_reply(fields):
+    if len(fields) == 1:
+        return single_acceptance(fields[0]['text'])
+    if len(fields) == 2:
+        by_path = {f['field_path']: f for f in fields}
+        if set(by_path) == {'memo', 'memo_action'}:
+            text = _joined_reply(fields[0]['record'], by_path['memo'], by_path['memo_action'])
+            if text:
+                return single_acceptance(text)
+
+
 def accepted_choice(record, fields, origins):
+    if set(fields) == {'memo', 'memo_action'}:
+        text = _joined_reply(record, fields['memo'][0], fields['memo_action'][0])
+        if not text or not (reply := _explicit_reply(text)):
+            return
+        roots = []
+        for name in ('memo', 'memo_action'):
+            field, original = fields[name]
+            if (field['text'] != original
+                    or tuple(origins.get(field['field'], ())) != (('RECORDED', original),)):
+                return
+            roots.append(dict(field=field['field'], quote=original))
+        return WrittenChoice(record, tuple(roots), reply.reason, reply.action,
+                             reply.forms, 'acceptance_reasons', paired_topic=reply.target)
     if set(fields) != {'memo'}:
         return
     field, text = fields['memo']
@@ -261,12 +316,13 @@ def accepted_choice(record, fields, origins):
             or field['text'] != text or not field.get('fragment_is_complete_field', True)):
         return
     number = field['field']
-    if reply := _timed_reply(text):
+    reply = _explicit_reply(text)
+    reading = _read(text)
+    if reply and (_TIME_REASON.fullmatch(reply.reason) or not reading):
         if field['source_role'] != 'ORIGINAL_INPUT' or not _recorded_reply(text, tuple(origins.get(number, ()))):
             return
         return WrittenChoice(record, (dict(field=number, quote=text),), reply.reason, reply.action,
                              reply.forms, 'acceptance_reasons', paired_topic=reply.target)
-    reading = _read(text)
     if not reading:
         return
     if (reading.reasons or reading.forms[0] == '断った') and field['source_role'] != 'ORIGINAL_INPUT':
@@ -285,30 +341,32 @@ def accepted_choice(record, fields, origins):
                          reading.forms, 'acceptance_reasons', paired_topic=reading.target)
 
 
-def _time_comparison(first, second):
-    """Two different replies are not evidence of a general rule about time."""
+def _reply_comparison(first, second):
+    """Two different replies are not evidence of a general rule."""
     if (first.target != second.target or first.target in ('手伝い', 'お手伝い')
-            or first.forms == second.forms or first.reason == second.reason):
+            or first.forms == second.forms or _reason_key(first.reason) == _reason_key(second.reason)):
         return
     accepted, declined = (first, second) if first.forms[0] == '引き受けた' else (second, first)
     task = accepted.target
     title = f'{task}を引き受けたときと断ったとき'
-    criterion = 'どちらの返事にも、時間の都合が関わっていました。'
+    timed = all(_TIME_REASON.fullmatch(r.reason) for r in (first, second))
+    criterion = ('どちらの返事にも、時間の都合が関わっていました。' if timed else
+                 '同じ用件でも、返事とその理由が異なりました。')
     brief = criterion + f'{accepted.reason}ので引き受け、{declined.reason}ので断りました。'
     detail = (criterion + f'{task}を引き受けたのは、{accepted.reason}からです。'
               f'もう一方では、{declined.reason}ので断りました。')
     labels = [f'{r.reason}ので、{r.target}を{r.forms[0]}' for r in (first, second)]
     return dict(title=title, criterion=criterion, description=brief, detail=detail,
-                labels=labels, edge=TIME_REPLY_EDGE,
+                labels=labels, edge=TIME_REPLY_EDGE if timed else REASON_REPLY_EDGE,
                 contexts=[['理由と返事', label] for label in labels],
                 flow_summaries=[f'{r.target}を{r.forms[0]}のは、{r.reason}からです。' for r in (first, second)])
 
 
 def comparison(explanations):
     if len(explanations) == 2:
-        first, second = map(_timed_reply, explanations)
-        if first and second:
-            return _time_comparison(first, second)
+        first, second = map(_explicit_reply, explanations)
+        if first and second and first.forms != second.forms:
+            return _reply_comparison(first, second)
     readings = [_read(text) for text in explanations]
     if len(readings) != 2 or not all(readings):
         return
@@ -402,16 +460,17 @@ def _revision_text(reading):
 
 
 def single_acceptance(text):
-    if timed := _timed_reply(text):
-        plain, polite = timed.forms
-        reply = f'{timed.target}を{plain}'
-        criterion = f'{timed.target}を{polite}。'
-        subject = '手伝い' if timed.target.endswith('手伝い') else timed.target
+    if written := _explicit_reply(text):
+        plain, polite = written.forms
+        reply = f'{written.target}を{plain}'
+        criterion = f'{written.target}を{polite}。'
+        subject = '手伝い' if written.target.endswith('手伝い') else written.target
+        timed = bool(_TIME_REASON.fullmatch(written.reason))
         return dict(title=f'{subject}を{plain}理由', criterion=criterion,
-                    description=criterion + f'理由として「{timed.reason}」と書いています。',
-                    label=f'{timed.reason}ので、{reply}', context='理由と返事',
-                    detail=f'{reply}のは、{timed.reason}からです。', timed_reply=True,
-                    timed_help=subject == '手伝い' and '。' not in text.removesuffix('。'))
+                    description=criterion + f'理由として「{written.reason}」と書いています。',
+                    label=f'{written.reason}ので、{reply}', context='理由と返事',
+                    detail=f'{reply}のは、{written.reason}からです。', timed_reply=timed,
+                    timed_help=timed and subject == '手伝い' and '。' not in text.removesuffix('。'))
     reading = _read(text)
     if not reading or not reading.corrected:
         return

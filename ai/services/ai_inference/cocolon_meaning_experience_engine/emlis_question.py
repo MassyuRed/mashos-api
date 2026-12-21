@@ -4303,6 +4303,11 @@ class OpenExperience(NamedTuple):
     circumstances: bool = False
     daily_choice: str = ""
     comparison: str = ""
+    daily_preparation: str = ""
+
+    @property
+    def daily_status(self):
+        return _daily_status(self.subject, self.feeling)
 
 
 # The calendar constraint is explicit. Whether it can move and what
@@ -4379,7 +4384,7 @@ _EVERYDAY_OPTIONS = re.compile(
     _DECISION_SELF +
     r'(?:(?P<day>(?:(?:今日|明日|土日|週末|休日|休みの日|次の休み)(?:は|に)?[、，,]?)?'
     rf'{_DAY_OPTIONS})|'
-    r'(?P<meal>(?:(?:今夜|今日|明日|お昼|昼食|夕食|晩ご飯|夕飯)(?:は|に)?[、，,]?)?'
+    r'(?P<meal>(?:(?:今夜|今日|明日|お?昼(?:ご飯|ごはん)?|[朝昼夕]食|[朝夕晩夜](?:ご飯|ごはん|飯))(?:は|に)?[、，,]?)?'
     rf'(?:{_MEAL_OPTIONS}|{_MEAL_NOUNS}))|'
     r'(?P<travel>(?:(?:帰り|行き)は[、，,]?|(?:駅|家|会社|学校|職場|目的地)まで)?'
     rf'(?:{_TRAVEL_OPTIONS}|{_TRAVEL_NOUNS}))|'
@@ -4387,7 +4392,10 @@ _EVERYDAY_OPTIONS = re.compile(
     r'財布|時計|本|自転車|スマホ|パソコン|イヤホン|カメラ|ゲーム|家具|机|椅子|ソファ))を(?:買うか(?:どうか|[、，,]?買わないか)?|買おうか))|'
     r'(?P<timing>(?:今|今すぐ|今日(?:のうちに|中に)?)(?P<message>返事|返信)(?:を)?するか[、，,]?'
     r'明日(?:に|の朝に)?(?:(?P=message)を?)?するか))'
-    r'で?[、，,]?(?P<degree>まだ|少し|ちょっと)?(?P<state>迷う|迷います|迷ってい?(?:る|ます)|悩む|悩みます|悩んでい?(?:る|ます))')
+    r'(?P<link>で|を|は)?[、，,]?(?P<degree>まだ|少し|ちょっと)?'
+    r'(?P<state>迷う|迷います|迷ってい?(?:る|ます)|悩む|悩みます|悩んでい?(?:る|ます)|'
+    r'考え中(?:だ|です)?|考えてい?(?:る|ます)|決めかねてい?(?:る|ます)|決められ(?:ない(?:です)?|ません)|'
+    r'決めて(?:い?ない(?:です)?|いません))')
 _EVERYDAY_ACTIONS = {
     'meal': re.compile(r'(?:冷蔵庫(?:の中)?|食材|献立|メニュー|近くの店|お店|予算)を(?:見|調べ|確認し)(?:た|ました)'),
     'travel': re.compile(r'(?:(?:バス|電車)の)?(?:時刻表|時間|運賃|ルート|地図|天気予報|天気)を(?:見|調べ|確認し)(?:た|ました)'),
@@ -4398,7 +4406,25 @@ _EVERYDAY_ACTIONS = {
 }
 
 
+def _daily_status(subject, state):
+    # Keep thinking about an option distinct from difficulty choosing it.
+    # This phrase also identifies the uncompleted decision in the saved map.
+    if state.endswith('考えている'):
+        return f'{subject}を{state}'
+    if state.endswith(('決めかねている', '決められない', '決めていない')):
+        return f'{subject}、{state}'
+    return f'{subject}で{state}'
+
+
 def _everyday_choice(memo, action):
+    # A single memo may contain the same two facts as a memo and an
+    # action. Admit one complete option pair and one matching preparation,
+    # in either order, never an additional clause or a second action.
+    if not action and memo.count('。') == 1:
+        first, second = (s.strip() for s in memo.split('。'))
+        if not first or not second:
+            return None
+        memo, action = (first, second) if _EVERYDAY_OPTIONS.fullmatch(first) else (second, first)
     if not (match := _EVERYDAY_OPTIONS.fullmatch(memo)):
         return None
     kind = next(key for key in _EVERYDAY_ACTIONS if match[key])
@@ -4418,16 +4444,32 @@ def _everyday_choice(memo, action):
     subject = re.sub(r'か(?=家で|自宅で|ゆっくり|休む|明日|外出|出かけ|出掛け|散歩|外に出る)', 'か、', subject)
     if kind in ('meal', 'travel'):
         subject = re.sub(r'か[，,]?(?=外|バス|電車|タクシー|徒歩|歩く|自炊|自分で|家で|お?弁当)', 'か、', subject)
-    state = (match['degree'] or '') + ('迷っている' if match['state'].startswith('迷') else '悩んでいる')
-    prompt = f'{subject}を考えるとき、何が気になっていますか？'
-    if kind in ('meal', 'travel'):
-        prompt = f'{subject}で{state}のですね。どんなことが気になっていますか？'
-    observed = f'{subject}で{state}のですね。'
+    wording = match['state']
+    if wording.startswith(('迷', '悩')):
+        if match['link'] in ('を', 'は'):
+            return None
+        state = '迷っている' if wording.startswith('迷') else '悩んでいる'
+    elif wording.startswith('考え'):
+        state = '考えている'
+    elif wording.startswith('決めかね'):
+        state = '決めかねている'
+    elif wording.startswith('決められ'):
+        state = '決められない'
+    else:
+        state = '決めていない'
+    state = (match['degree'] or '') + state
+    observed = _daily_status(subject, state) + 'のですね。'
+    if wording.startswith(('考え', '決め')):
+        prompt = observed + '今、気になっていることはありますか？'
+    elif kind in ('meal', 'travel'):
+        prompt = observed + 'どんなことが気になっていますか？'
+    else:
+        prompt = f'{subject}を考えるとき、何が気になっていますか？'
     if action:
-        action = re.sub('読みました$', '読んだ', action)
-        action = re.sub('ました$', 'た', action)
-        observed += action + 'と伺いました。'
-    return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind)
+        plain = re.sub('読みました$', '読んだ', action)
+        observed += re.sub('ました$', 'た', plain) + 'と伺いました。'
+    return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind,
+                          daily_preparation=action)
 
 
 _DAILY_TOPICS = {
@@ -5115,6 +5157,15 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 spans.insert(0, performed_span)
             else:
                 spans.append(performed_span)
+        elif experience.daily_preparation:
+            # Anchor the question to the choice even if it appears first.
+            # Keep both pieces of evidence, just as for separate fields.
+            if len(spans) != 2:
+                return None
+            if spans[1].raw_text == experience.daily_preparation:
+                spans.reverse()
+            if spans[0].raw_text != experience.daily_preparation:
+                return None
         prompt = experience.prompt
         kind, dimension = PERSONAL_EXPERIENCE_REASON, 'personal_experience_reason'
         purpose = 'open_experience'
