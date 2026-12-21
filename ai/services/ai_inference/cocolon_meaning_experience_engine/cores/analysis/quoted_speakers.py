@@ -146,7 +146,7 @@ def group_plan_guidance(material):
         return ''
     sentences = {}
     alternating, interruptions = [], {}
-    unnamed = False
+    unnamed = extended = False
     for f, record in zip(fields, material['records'], strict=True):
         if (f['record'] != record['record'] or f['source_role'] != 'ORIGINAL_INPUT'
                 or f['field_path'] != 'memo' or not f.get('fragment_is_complete_field', True)):
@@ -157,6 +157,7 @@ def group_plan_guidance(material):
         if not head or not scene or not (scene.decisions or _ROSTER.match(text, head.end())):
             return ''
         alternating.append(bool(scene.decisions))
+        extended |= len(scene.decisions) > 4
         spans = _semantic_qualification_spans(text)
         expected = 2 * len(scene.decisions) + len(scene.breaks) if scene.decisions else 3
         if scene.breaks:
@@ -182,22 +183,28 @@ def group_plan_guidance(material):
         # PLAN permits two units per node and four references per unit.
         # Keep the remark and its corresponding decision in one unit.
         size = 4 if len(evidence) > 4 else 2 if all(alternating) else 3
-        if interruptions:
+        if interruptions or extended:
             # Keep the unrelated event as an independent citation. Never
             # bridge it with a quote made by joining disjoint passages.
-            units = [[], []]
+            rows = []
             offset = 0
             gaps = interruptions.get(field, ())
             count = (len(spans) - len(gaps)) // 2
             for turn in range(count):
-                group = units[int(turn >= min(2, count - 1))]
                 passage = spans[offset] + spans[offset + 1]
-                group.append(dict(quote=cues.get((field, passage), passage), field=field))
+                rows.append(dict(quote=cues.get((field, passage), passage), field=field))
                 offset += 2
                 if turn in gaps:
-                    group.append(evidence[offset])
+                    rows.append(evidence[offset])
                     offset += 1
-            nodes.append(dict(node_id=f'n{index}', units=[dict(evidence=group) for group in units]))
+            # One citation per complete turn, plus one per intervening
+            # event. Split only at a citation boundary, never inside a turn.
+            if extended:
+                offset = (len(rows) + 1) // 2
+            else:
+                first = min(2, count - 1)
+                offset = first + sum(turn < first for turn in gaps)
+            nodes.append(dict(node_id=f'n{index}', units=[dict(evidence=rows[:offset]), dict(evidence=rows[offset:])]))
             continue
         if compact:
             turns = [''.join(spans[i:i + 2]) for i in range(0, len(spans), 2)]
@@ -213,12 +220,31 @@ def group_plan_guidance(material):
     if interruptions:
         lead += (' 途中の別の出来事は独立した引用として残します。前後の選択の理由にはしません。'
                  '発言とその直後の判断を一組ずつ引用し、各記録を二つのunitsに収めます。')
+    elif extended:
+        lead += (' 一つの発言とその直後の判断を合わせて一つの引用にします。'
+                 '各記録を一つのnodeにし、二つのunitsに分けて順番に残します。')
     elif compact:
         lead += (' 記録ごとに一つのnodeにまとめます。発言と本人の判断をつなげた原文を一組ずつ、'
                  '最初の二組は最初のunit、残りは二つ目のunitに置きます。')
     elif any(len(spans) > 4 for spans in sentences.values()):
         lead += (' 記録ごとに一つのnodeとし、二つのunitsに分けます。発言とその直後の判断を一組として、'
                  '最初の二組は最初のunit、残りは二つ目のunitに置きます。引用は短句をそのまま使い、最初の発言も最後の理由も省きません。')
+    if extended:
+        # Adjacent turns share a topic and often repeat the same nouns.
+        # Show the two exact unit lengths so a new unit continues at the
+        # next turn rather than starting over at the first quotation.
+        for node in nodes:
+            for order, unit in enumerate(node['units'], 1):
+                refs = unit['evidence']
+                starts = [r['quote'][:8] for r in refs]
+                lead += (f" {node['node_id']}の{order}番目のunitは{len(refs)}件。"
+                         "各引用の書き出しは順に" + json.dumps(starts, ensure_ascii=False) + "です。")
+        lead += (' 以下は今回の原文に対応する引用の全件です。次のunitで冒頭へ戻らず、'
+                 '最後に本人が選んだ理由と選択まで、記載順にそれぞれ一度だけ引用してください。')
+        # Mirror the spacing used by the constrained decoder without
+        # changing any characters inside an original quotation.
+        rows = json.dumps(nodes, ensure_ascii=False, indent=0).split('\n')
+        return lead + 'nodesは次の通りです。' + ' '.join(rows)
     return (lead + '各文に対応する原文の候補を一度ずつ選ぶと、nodesは次の通りです。'
             + json.dumps(nodes, ensure_ascii=False, separators=(',', ':')))
 
@@ -578,7 +604,8 @@ def _alternating_choices(topic, passage):
             gaps.append(len(lines) // 2 - 1)
         else:
             lines.append(line)
-    if len(lines) not in (4, 6, 8):
+    # The two PLAN units can hold at most eight complete quoted passages.
+    if len(lines) < 4 or len(lines) % 2 or len(lines) // 2 + len(gaps) > 8:
         return
     remarks, choices = [], []
     for i in range(0, len(lines), 2):
@@ -613,10 +640,11 @@ def _alternating_choices(topic, passage):
                 return
         choices.append((item, revision[0] if revision else form, why))
     people = {p for p, _ in remarks if p}
-    # A run of unlabelled remarks after the opening turn does not
-    # inherit its speaker. Nor does it identify additional people.
-    unnamed_tail = len(remarks) >= 3 and not any(p for p, _ in remarks[1:])
-    if (not remarks[0][0] or (len(people) < 2 and not unnamed_tail)
+    # The conversation can open with an uncredited remark. Only named
+    # participants establish distinct people; each choice still needs its
+    # own writer outside the quotation, including the first choice.
+    unnamed_tail = remarks[0][0] and len(remarks) >= 3 and not any(p for p, _ in remarks[1:])
+    if ((len(people) < 2 and not unnamed_tail)
             or any(re.fullmatch(_QUALIFIED, p) for p in people)):
         return
     item, form, why = choices[-1]
@@ -906,6 +934,32 @@ _POLITE = {'に決めた': 'に決めました', 'に決め直した': 'に決�
            'を使うと決めた': 'を使うと決めました', 'にすると決めた': 'にすると決めました'}
 
 
+def _long_sequence(scene, brief, full, shared_start):
+    """Keep every change, with names marking the order, never the motive."""
+    middle = scene.decisions[1:-1]
+    if any(why or form not in ('に決め直した', 'を選び直した') for _, form, why in middle):
+        return
+    items = '、'.join(item for item, _, _ in middle)
+    changes = f'{items}の順に選び直しました。' + brief[-1]
+    summary = brief[0] + changes
+    opening = scene.remarks[0][0]
+    start = f'{opening}が話したあと、' if opening else '冒頭の発言者は書かれていません。'
+    parts = []
+    for (speaker, _), (item, _, _) in zip(scene.remarks[1:-1], middle, strict=True):
+        when = f'{speaker}が話したあとに' if speaker else '次に'
+        parts.append(when + item)
+    speaker = scene.remarks[-1][0]
+    end = f'続いて{speaker}が話しました。' if speaker else 'その次の発言は、誰のものか書かれていません。'
+    path = '自分は' + brief[0] + '、'.join(parts) + 'と順に選び直しました。'
+    # Contrast the closing remark with the writer's own final decision.
+    detail = start + path + full[-2] + full[-1]
+    sequence = start + path + end + full[-1]
+    # The compact graph card can carry the intermediate choices and
+    # their order too. Keep the exact final reason beside the action.
+    flow = path + brief[-1]
+    return summary, changes if shared_start else summary, detail, sequence, flow if len(flow) <= 160 else summary
+
+
 def _alternating_comparison(scenes):
     a, b = scenes
     if not all(s.decisions for s in scenes) or a.topic != b.topic or a.item == b.item:
@@ -913,7 +967,7 @@ def _alternating_comparison(scenes):
     shared_start = a.decisions[0] == b.decisions[0] and not a.decisions[0][2]
     criterion = (f'どちらも最初に自分が選んだのは{a.decisions[0][0]}です。' if shared_start else
                  f'最後に自分が選んだのは、一方では{a.item}、もう一方では{b.item}でした。')
-    labels, summaries, details, comparisons, sequences = [], [], [], [], []
+    labels, summaries, details, comparisons, sequences, flows = [], [], [], [], [], []
     for scene in scenes:
         brief, full, changes, sequence = [], [], [], []
         for i, ((speaker, words), (item, form, reason)) in enumerate(zip(scene.remarks, scene.decisions, strict=True)):
@@ -941,7 +995,7 @@ def _alternating_comparison(scenes):
             # speaker and the decision in order. The complete remarks
             # stay in each node's explanation and its original evidence.
             if not speaker:
-                position = '最後の' if last else '次の'
+                position = '最初の' if not i else '最後の' if last else '次の'
                 sequence.append(f'{position}発言は、誰のものか書かれていません。' + full[-1])
             elif last:
                 again = 'もう一度' if any(p == speaker for p, _ in scene.remarks[:i]) else ''
@@ -951,10 +1005,19 @@ def _alternating_comparison(scenes):
                 decision = (f'自分が{item}{form}のは、{ground}からです。' if reason else
                             f'自分は{item}{_POLITE[form]}。')
                 sequence.append(lead + decision)
-        summaries.append(''.join(brief))
-        details.append(''.join(full))
-        sequences.append(''.join(sequence))
-        comparisons.append(''.join(changes).removeprefix('その後、'))
+        if len(scene.decisions) > 4 and (compact := _long_sequence(scene, brief, full, shared_start)):
+            summary, change, story, shorter, flow = compact
+            summaries.append(summary)
+            comparisons.append(change)
+            details.append(story)
+            sequences.append(shorter)
+            flows.append(flow)
+        else:
+            summaries.append(''.join(brief))
+            details.append(''.join(full))
+            sequences.append(''.join(sequence))
+            comparisons.append(''.join(changes).removeprefix('その後、'))
+            flows.append(summaries[-1])
         labels.append(scene.action)
     brief = criterion + '一方では、' + comparisons[0] + 'もう一方では、' + comparisons[1]
     detail = '一方の記録では、' + details[0] + 'もう一方では、' + details[1]
@@ -966,7 +1029,7 @@ def _alternating_comparison(scenes):
                 [['自分の判断', text] for text in summaries])
     return dict(title=f'{a.topic}を決めるまで', criterion=criterion, description=brief, detail=detail,
                 labels=labels, contexts=contexts, choice_titles=labels, choice_summaries=summaries,
-                flow_summaries=summaries)
+                flow_summaries=flows)
 
 
 def comparison(explanations, *, original_wording=False, previous=False):

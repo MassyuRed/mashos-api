@@ -251,7 +251,7 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
         from emlis_ai_grounded_sentence_surface import _body_primary_quote_spans
         spans, balanced = _body_primary_quote_spans(text)
         if (not balanced or not spans
-                or (len(spans) != 1 and not (saved_paragraphs and allow_written_labels and 2 <= len(spans) <= 4))
+                or (len(spans) != 1 and not (saved_paragraphs and allow_written_labels and 2 <= len(spans) <= 6))
                 or text.count('「') != len(spans) or text.count('」') != len(spans)
                 or any(c in text for c in '『』"“”')):
             raise unavailable('quoted_discourse_not_yet_supported')
@@ -1087,6 +1087,37 @@ def _complete_action_sentence(sentence):
         return bool(_OMITTED_ACCOUNT_OBJECT.search(obj) and not _unproved_explicit_account_object(obj)
                     and re.fullmatch(_SHORT_MEMO_PAST_VERB, predicate))
     return bool(re.search(r'[一-龥々ァ-ヴー]で(?:少し|ゆっくり)' + _SHORT_MEMO_PAST_VERB, line))
+
+
+def _retained_action_sentence(sentence):
+    """Read an entire saved action, never an excuse to omit a second field."""
+    line = sentence.removesuffix('。')
+    body = line[_ACTION_WHEN.match(line).end():]
+    # An unnamed friend may be the object of waiting, not the subject.
+    # No bare name, title or reported action licenses the next line.
+    if re.fullmatch(r'(?:友達|友だち)を待(?:った|ちました)', body):
+        return True
+    if (not _diary_voice_allowed(line) or _OMITTED_NEW_PREFIX_GUARD.search(line)
+            or re.search(r'何|なに|だれ|どこ|訂正|撤回|修正|個人情報|本名|住所|ちゃん|'
+                         r'[はが]|[とに]会|を待|に聞|に渡|に頼', body)
+            or not _short_memo_written_argument(line + '。')):
+        return False
+    if _complete_action_sentence(sentence):
+        return True
+    # A movement or rest can be complete without an object. A location
+    # before で does not supply the missing object of a transitive verb.
+    place = re.fullmatch(r'[一-龥々ァ-ヴーぁ-ん]{1,16}で([^でを]+)', body)
+    if _SHORT_INTRANSITIVE.fullmatch((place[1] if place else body).removeprefix('たっぷり')):
+        return True
+    obj, particle, verb = body.partition('を')
+    if not (particle and re.fullmatch(r'[一-龥々ァ-ヴーぁ-ん]{1,24}', obj)
+            and not _unproved_explicit_account_object(obj)):
+        return False
+    # A kana object has no preceding kanji boundary. Check its complete
+    # past predicate, including kana spellings, without changing spelling.
+    return bool(_ACTION_WITH_SURU.fullmatch(body) or _KANA_PAST_OBJECT.fullmatch(body)
+                or re.fullmatch(r'(?:[一-龥々]じ|いれ|あたため|かたづけ|あらっ|つくっ)た|'
+                                r'(?:たた|よ|の)んだ', verb))
 
 
 _FUTURE_TRAVEL = re.compile(
@@ -3213,6 +3244,21 @@ def _spoken_entry(memo, action):
                    or re.search(r'訂正|取り消|撤回|言われ|聞かされた|そうだ|らしい|他人|仮定', action)):
         return False
     words = memo[:-1] if memo.endswith(('。', '！', '!')) else memo
+    if not action:
+        from piece_v2_linked_diary import standalone_daily_state
+
+        if standalone_daily_state(memo):
+            return True
+        if re.fullmatch(r'(?:(?:今日|明日|今夜)は)?(?:何も|なにも)したくない(?:な[あぁ]?)?'
+                        r'|(?:気持ち(?:の)?いい|気持ちの良い|爽やかな|さわやかな)朝'
+                        r'|(?:明日(?:も|は)早いし、?)?(?:もう|早く|そろそろ)寝よう'
+                        r'|(?:また)?(?:明日|今度|来週|次の機会)にしよう', words):
+            return True
+        # The face is part of the original, not an emotion label or
+        # permission to add one. Require a complete personal utterance.
+        if (words.endswith(('😊', '😄', '😌', '😢', '😭', '😅', '😴', '😋', '😆', '🙂'))
+                and (_DIARY_COLLOQUIAL.fullmatch(words[:-1]) or standalone_daily_state(words[:-1]))):
+            return True
     if _SPOKEN_ENTRY.fullmatch(words) or _DIARY_COLLOQUIAL.fullmatch(words):
         return True
     # A question about the writer's own earlier reaction is complete.
@@ -3536,7 +3582,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
                 # complete diary. Check every event against the whole memo.
                 separate = True
                 single = units
-        if not action and not single and len(sentences) < 2:
+        if not action and not action_only and not single and len(sentences) < 2:
             return None
         # A stop ends a sentence, not the whole diary. In this fallback
         # require independent acceptance of every closed thought. Do not
@@ -3553,8 +3599,14 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
             if not closed or not all(closed):
                 return None
         if action_only:
-            if not all(_complete_action_sentence(sentence) for sentence in sentences):
-                return None
+            if len(sentences) == 1 or not all(_complete_action_sentence(s) for s in sentences):
+                # For a newly supported account recheck *every* line and
+                # paragraph, allowing only a model-added final full stop.
+                if (not verbatim_blocks or len(verbatim_blocks) != len(paragraphs)
+                        or any(draft not in (written, written + '。') for draft, written
+                               in zip(verbatim_blocks, paragraphs, strict=True))
+                        or not all(_retained_action_sentence(s) for s in sentences)):
+                    return None
         else:
             # Use one grammar for the selected thought. Prove separately
             # that every sentence in an unselected action can stay out.

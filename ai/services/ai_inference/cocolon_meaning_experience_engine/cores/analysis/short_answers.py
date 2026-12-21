@@ -7,13 +7,30 @@ from .ordinary_choice_evidence import _PLAN_CHANGE, _SELF_REFERENCE
 from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group
 
 _PERSONAL_REPLY = re.compile(rf'{_SELF_REFERENCE}は、?(?P<task>{_TASK})(?:を|は)(?P<reply>{_REPLY})')
+_UNBOUND_TASK = re.compile(r'(?:仮定|仮想|架空|訂正|例文|前者|後者|両方|片方)')
 _BACKGROUND = re.compile(
     r'(?:(?:今日|昨日|その日)は、?)?(?:少し|とても|ちょっと)?'
     r'(?:緊張した|迷った|不安だった|安心した|ほっとした|予定(?:表)?を確認した|日程を確認した)。?')
 
 
-_AMOUNT = r'(?:[1-9１-９][0-9０-９]?|[一二三四五六七八九十]{1,3})'
+_AMOUNT = r'(?:[1-9１-９][0-9０-９]?|[一二三四五六七八九]|[二三四五六七八九]?十[一二三四五六七八九]?)'
+_DAY_HOURS = re.compile(r'(?:[1-9１-９]|[1１][0-9０-９]|[2２][0-4０-４]|[一二三四五六七八九]|十[一二三四五六七八九]?|二十[一二三四]?)')
 _DURATION = rf'{_AMOUNT}(?:時間半?|分)'
+_TIME_LIMIT = re.compile(rf'(?:{_DURATION}|{_AMOUNT}時間{_AMOUNT}分)(?:くらい|ぐらい)?(?:まで)?')
+# The exact question supplies the context. Never turn a personal estimate
+# into a statement about the time actually spent on a task.
+_TIME_TOPICS = {
+    'meal': ('食事の用意に時間をかけられないとき', '食事の支度に使える時間の目安'),
+    'commute': ('いつもより早く家を出られたとき', '寄り道に使えそうな時間の目安'),
+    'waiting': ('行列に並ぶか迷ったとき', '待てそうな時間の目安'),
+    'move': ('体を動かす予定を立てるとき', 'ほかの用事に響かずに一度に体を動かせる時間の目安'),
+    'tools': ('仕事や勉強の道具を共有するとき', 'ほかの人が待っているときに一度に使う時間の目安'),
+    'quiet_time': ('家で一人で落ち着きたいとき', 'ほかの予定に響かずに確保できそうな時間の目安'),
+    'messages': ('くつろいでいるときにメッセージが届いたら', '返信に使えそうな時間の目安'),
+    'shift': ('いつもと違う日に出勤を頼まれたとき', '引き受ける場合に無理なく働けそうな時間の目安'),
+    'leave_space': ('予定を入れない時間も残したいとき', '一日のうち用事に使いたい時間の目安'),
+    'spare_time': ('空き時間に休む時間も残したいとき', '人のために使えそうな時間の目安'),
+}
 _LIMIT = re.compile(rf'(?:{_DURATION}(?:くらい|ぐらい)?(?:まで)?|(?:受付|発表|準備|後片付け|資料作り|資料の作成|会場の設営|設営|連絡|案内)(?:だけ|まで))')
 _CRITERION = re.compile(r'(?:自分の)?(?:時間|予定|体力)に余裕がある(?:かどうか|こと)|'
                         r'(?:予定|都合|日程)が合う(?:かどうか|こと)|(?:自分の)?(?:予定|仕事|体調|空き時間|余裕)')
@@ -118,20 +135,27 @@ def verified_targets(owner, snapshot, material):
 
 
 def _decision(text, question, start, end):
-    from ...deep_insight_decisions import task_replies
+    from ...deep_insight_decisions import delayed_replies, task_replies
 
     # Reuse the same speaker, timing, negation, correction and motive checks
     # as the question writer, and check the complete displayed wording.
     if len(text) > 240 or not 0 <= start < end <= len(text):
         return
     if (reply := _PERSONAL_REPLY.fullmatch(text.removesuffix('。'))) and reply[0] == text[start:end]:
-        if re.match(r'(?:仮定|仮想|架空|訂正|例文|前者|後者|両方|片方)', reply['task']):
+        if _UNBOUND_TASK.match(reply['task']):
             return
         declined = reply['reply'].startswith('断')
         verb = '断る' if declined else '引き受ける'
         if question == f'「{reply[0]}」と書いていましたが、{verb}決め手になったのは何でしたか？':
             return '', reply['task'], '断った' if declined else '引き受けた'
         return
+    if delayed := delayed_replies(text):
+        last = delayed[-1]
+        if (_UNBOUND_TASK.match(last.task) or last.reason or last.quote != text[start:end] or text.count(last.quote) != 1
+                or not last.matches_later_question(question)):
+            return
+        action = '断った' if last.act.startswith('断') else '引き受けた'
+        return last.requester, last.task, last.when + action
     matches = [r for r in task_replies(text) if not r.reason and r.question == question
                and r.quote == text[start:end] and text.count(r.quote) == 1]
     if len(matches) != 1:
@@ -144,7 +168,12 @@ def _decision(text, question, start, end):
 
 
 def _theme(theme, question, text):
-    from ...deep_insight_theme import THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING
+    from ...deep_insight_theme import (
+        THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING,
+    )
+
+    issued = question
+    question = THEME_DISPLAY_WORDING_CORRECTIONS.get((theme, question), question)
 
     def matches(scene, angle='boundary'):
         key = theme, scene, angle
@@ -152,6 +181,23 @@ def _theme(theme, question, text):
                 THEME_SCENE_WORDING.get(key, THEME_SCENES[theme][scene]) + '、' + THEME_EDITING_FORMS[key])
 
     value = text.removesuffix('。').removesuffix('です')
+    if re.fullmatch(_AMOUNT, value):
+        # A number by itself only takes a unit explicitly requested by
+        # the original question. A display edit cannot supply that unit.
+        if '何分' in issued:
+            value += '分'
+        elif '何時間' in issued and _DAY_HOURS.fullmatch(value):
+            value += '時間'
+        elif 'いくつ' in issued and (matches('week') or matches('short_day')):
+            value += '件'
+        elif '月に何回' in issued and matches('community'):
+            value += '回'
+        else:
+            return
+    if _TIME_LIMIT.fullmatch(value):
+        for scene, (title, criterion) in _TIME_TOPICS.items():
+            if matches(scene):
+                return title, criterion, value
     if _LIMIT.fullmatch(value):
         if matches('collaboration'):
             return '共同作業の分担', '無理なく引き受けられそうな範囲', value
@@ -161,6 +207,8 @@ def _theme(theme, question, text):
         return '頼み事への返事', '引き受けるかどうかの決め手', value
     if matches('short_day') and re.fullmatch(rf'{_AMOUNT}(?:つ|件)(?:まで)?', value):
         return '自由な時間が少ない日', '一日に入れる予定の目安', value
+    if matches('week') and re.fullmatch(rf'{_AMOUNT}(?:つ|件)(?:まで)?', value):
+        return '一週間の予定を立てるとき', '一日に無理なくこなせそうな用事の目安', value
     if matches('community') and re.fullmatch(rf'(?:月に)?{_AMOUNT}回(?:くらい)?(?:まで)?', value):
         monthly = value if value.startswith('月に') else '月に' + value
         return '新しい集まりへの参加', '無理なく参加できそうな頻度', monthly
@@ -183,6 +231,28 @@ def add_answer_context(records, ordinals, questions, targets, fields):
                      and f['field_path'] == link['path'] and f.get('fragment_is_complete_field', True)]
             if len(found) == 1 and _decision(found[0]['text'], question.question_text, link['start'], link['end']):
                 row['decision_source'] = dict(field=found[0]['field'], start=link['start'], end=link['end'])
+
+
+def _reply_evidence(text, question, link, proof):
+    from ...deep_insight_decisions import delayed_replies
+
+    if not proof or any(mode != 'RECORDED' or not quote or quote not in text for mode, quote in proof):
+        return
+    selected = _decision(text, question, link['start'], link['end'])
+    if not selected:
+        return
+    clauses = text.rstrip('。').split('。')
+    when = ''
+    if delayed := delayed_replies(text):
+        last = delayed[-1]
+        when = last.when
+        # The PLAN sometimes repeats the request and the hold and misses
+        # the last sentence. The separately verified issuing receipt above
+        # names exactly that sentence. Require both earlier steps as well.
+        if len(clauses) == 3 and clauses[-1] == last.quote:
+            clauses = clauses[:-1]
+    if all(any(clause in quote for _, quote in proof) for clause in clauses):
+        return (*selected, when)
 
 
 def structures(material, origins, occupied):
@@ -223,17 +293,18 @@ def structures(material, origins, occupied):
             source = fields.get(link['field'])
             if not reason or not source or source['record'] in occupied or source['source_role'] != 'ORIGINAL_INPUT':
                 continue
-            selected = _decision(source['text'], question, link['start'], link['end'])
-            proof = origins.get(source['field'])
-            if (not selected or not proof or any(mode != 'RECORDED' for mode, _ in proof)
-                    or any(not any(clause in quote for _, quote in proof)
-                           for clause in source['text'].rstrip('。').split('。'))):
+            selected = _reply_evidence(source['text'], question, link, origins.get(source['field']))
+            if not selected:
                 continue
-            who, task, action = selected
+            who, task, action, when = selected
             decision = f'{task}を{action}'
             title = f'{who}から頼まれた{task}' if who else f'{task}についての返事'
             verb = action.removesuffix('断った') + '断りました' if action.endswith('断った') else action[:-1] + 'ました'
             criterion, detail = f'{task}を{verb}。', f'決め手になったのは、{reason}ことです。'
+            if when:
+                title = f'{who}から頼まれた{task}を{action}とき'
+                decision = f'{task}の返事を保留し、{action}'
+                criterion = f'いったん返事を保留し、{when}、{task}を{verb.removeprefix(when)}。'
             scenes = [scene(answer, reason), scene(source, decision)]
             connection = ('CRITERION_EXPRESSION', '返事の決め手')
             scope = 'in_this_record'

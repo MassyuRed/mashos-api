@@ -358,15 +358,12 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         sentence = node.value
         admitted = [r.reference_scalar_span for r in meaning.nominal_references
                     if r.reference_node_id == node.node_id]
-        if (index and ('その場で' in sentence or sentence.startswith('この訂正を'))
+        if (index and ('その場で' in sentence or sentence.startswith(('この訂正を', '「それ')))
                 and type(meaning) is PieceSourceMeaning and meaning.saved_snapshot is not None
                 and all(e.field_path == 'memo' for e in meaning.evidence)):
-            from .piece_consultation_episode import has_local_reference
-            if has_local_reference([n.value for n in text_nodes], index):
-                # Admit just the reference in the confirmed action, never
-                # one in the person's explanation or in another sentence.
-                position = 0 if sentence.startswith('この訂正を') else sentence.rindex('その場で')
-                admitted.append((semantic.source_start + position, semantic.source_start + position + 2))
+            from .piece_consultation_episode import local_reference_span
+            if span := local_reference_span([n.value for n in text_nodes], index):
+                admitted.append((semantic.source_start + span[0], semantic.source_start + span[1]))
         if emphasis := supplemental_task_emphasis_span(meaning, node):
             admitted.append((semantic.source_start + emphasis[0], semantic.source_start + emphasis[1]))
         temporal = _calendar_time_adverb_span(sentence)

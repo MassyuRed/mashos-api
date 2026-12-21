@@ -215,9 +215,15 @@ _REPLY_CHANGE = re.compile(
     r'(?:(?:断る|引き受ける|返事を保留にする)(?:ことにした|(?:って|と)決めた|と返事した)'
     r'|断った|引き受けた|返事を保留にした)')
 _REPLY_HOLD = re.compile(r'(?:もう少し|もうちょっと|少し|しばらく)?考えたい'
-                         r'|(?:やっぱり|やはり)?(?:今は|まだ)?(?:決められない|決めきれない|迷っている)')
+                         r'|(?:やっぱり|やはり)?(?:今は|まだ)?(?:決められない|決めきれない|決めたくない|迷ってい?る)'
+                         r'|(?:行く|参加する|引き受ける)かどうか(?:今も|まだ)?迷ってい?る')
 _HOLD_ACTION = re.compile(r'(?:その場では|いったん|一旦|ひとまず|少し)?、?'
-                          r'(?:返事|返答|返信)(?:を|は)(?:待ってもらった|保留にした|保留した|明日にした)')
+                          r'(?:返事|返答|返信)(?:を|は)(?:(?:(?:明日|明後日|週末)まで)?待ってもらった|保留にした|保留した|明日にした)')
+_ATTEND_THOUGHT = re.compile(r'(?:参加する|行く|出席する)つもりだった(?:のに|けど)?')
+_LATER_OUTCOME = re.compile(
+    r'(?:(?:返事|返答)を保留(?:に)?した(?:けど|が|けれども?)、?)?'
+    r'(?:(?:その後|翌日|翌朝|翌晩|後日|今は|最後に|やっぱり|最終的に|結局)、?)?'
+    r'(?:参加した|参加しなかった|参加を見送った|出席した|欠席した|辞退した|断った|引き受けた|保留にした)')
 _INTERVENING_EVENT = re.compile(
     r'(?:(?:その間に|途中で|その後|昼休みに|帰りに)、?)?'
     r'(?:(?:郵便局|本屋|図書館|コンビニ)に(?:寄った|行った)|'
@@ -227,9 +233,18 @@ _INTERVENING_EVENT = re.compile(
 def _reply_continuation(memo, action):
     """A later reply or a deferral is material even across a full stop."""
     lines = action.removesuffix('。').split('。')
-    if _REPLY_HOLD.fullmatch(memo.removesuffix('。')) and len(lines) == 1:
-        return bool(_HOLD_ACTION.fullmatch(lines[0]))
-    if not _REPLY_THOUGHT.fullmatch(memo) or not 1 <= len(lines) <= 5:
+    if not 1 <= len(lines) <= 5:
+        return False
+    initial = memo.removesuffix('。')
+    if _REPLY_HOLD.fullmatch(initial) or _ATTEND_THOUGHT.fullmatch(initial):
+        # A tentative decision cannot stand in for the writer's later
+        # answer. Keep intervening errands, but never finish on one.
+        def outcome(line):
+            return _HOLD_ACTION.fullmatch(line) or _REPLY_CHANGE.fullmatch(line) or _LATER_OUTCOME.fullmatch(line)
+
+        return bool(outcome(lines[-1]) and all(
+            outcome(line) or _INTERVENING_EVENT.fullmatch(line) for line in lines[:-1]))
+    if not _REPLY_THOUGHT.fullmatch(memo):
         return False
     # The complete sequence is kept, including the intervening event.
     # The final sentence must resolve the reply, never end on the aside.
@@ -240,7 +255,13 @@ def _reply_continuation(memo, action):
 def unresolved_reply(memo, action):
     # If the complete change cannot be kept, never advertise a superseded
     # decision by taking the first field alone.
-    return bool(_REPLY_THOUGHT.fullmatch(memo.strip()) and re.search(
+    initial = memo.strip().removesuffix('。')
+    if _REPLY_HOLD.fullmatch(initial) or _ATTEND_THOUGHT.fullmatch(initial):
+        if re.search(r'出席|参加|欠席|辞退|返答|返信|行った|行かない|行かなかった', action):
+            return True
+    elif not _REPLY_THOUGHT.fullmatch(memo.strip()):
+        return False
+    return bool(re.search(
         r'断[るらっりれ]|引き受け|保留|撤回|取り消|やめ|考え直|決め直|選び直|返事|訂正|やっぱり|結局|(?:判断|気持ち|考え)を変え',
         action))
 
@@ -250,7 +271,40 @@ _QUIET_THOUGHT = re.compile(
     r'(?:(?:って|と)決めてい?たのに|時間(?:は|も)(?:いい|大事だ|大切だ)な[あぁ]?)。?')
 
 
+# These forms describe a complete state even without a final stop. Use
+# the same reading when the writer gives a concrete event in another
+# field. Match both whole fields; do not infer that one caused the other.
+_EVERYDAY_STATE = (
+    (r'(?:おなか|お腹)(?:が)?(?:空いた|すいた|いっぱい|一杯|ぺこぺこ|ペコペコ)',
+     r'(?:おにぎり|パン|ご飯|ごはん|お昼|朝ごはん|夕飯|お弁当|おやつ)を(?:食べた|買った)|(?:コンビニ|パン屋|食堂)に(?:寄った|行った)'),
+    (r'(?:眠い|ねむい|疲れた|つかれた|しんどい|くたくた|クタクタ)',
+     r'(?:二度寝した|昼寝した|横になった|寝た|仮眠をとった|湯船に(?:浸かった|つかった)|お風呂に入った)'),
+    (r'(?:寝|眠り|夜更かしし)すぎた', r'(?:昼|お昼|昼過ぎ|午後|夕方|お昼過ぎ)に(?:起きた|目が覚めた)'),
+    (r'(?:寒|暑|冷た|涼し)(?:い|かった|すぎる|すぎた)',
+     r'(?:マフラーを巻いた|上着を着た|窓を(?:開けた|閉めた)|エアコンをつけた|水を飲んだ)'),
+    (r'(?:家|うち|自分の部屋)が(?:一番|いちばん)', r'(?:家|うち|自分の部屋)に(?:帰った|帰ってきた|戻った)'),
+    (r'(?:一息|ひと息|休憩|ひと休み|一休み|気分転換)', r'(?:遠回りした|散歩した|外に出た|歩いた|(?:お茶|水|コーヒー)を飲んだ)'),
+    (r'(?:ほっとした|ホッとした|安心した|心配しすぎた)', r'(?:返事|返信|手紙|メール|メッセージ)を(?:読んだ|見た)|(?:もう一度|もう一回|念のため)確認した'),
+    (r'忘れた', r'(?:家|部屋|会社|学校)(?:まで|に)取りに戻った'),
+    (r'ここに(?:い|居)たい', r'(?:電車|バス)を(?:一本|ひとつ|一台)見送った'),
+)
+_DAILY_LEAD = (r'(?:(?:なんか|なんだか|しまった|やっぱり|やはり|ああ)、?)?'
+               r'(?:(?:今朝|今日|昨日|今夜|今)(?:も|は)?、?)?'
+               r'(?:(?:もう)?(?:少し|ちょっと)(?:だけ)?|すごく|かなり|だいぶ|また|とても|やっと)?')
+_DAILY_END = r'(?:かも(?:しれない)?|か?な[あぁ]?|です)?(?:…{1,2}|[〜～])?[。！!]?'
+_STATE_AND_EVENT = tuple(
+    (re.compile(_DAILY_LEAD + '(?:' + state + ')' + _DAILY_END),
+     re.compile(r'(?:(?:帰り道|帰り|途中|駅前)(?:に|で)、?)?(?:少し|ちょっと|早めに)?(?:' + event + r')。?'))
+    for state, event in _EVERYDAY_STATE)
+
+
+def standalone_daily_state(text):
+    return any(state.fullmatch(text) for state, _ in _STATE_AND_EVENT)
+
+
 _REFLECTION_EVENT = (
+    (r'(?:(?:今日|今夜)は)?(?:もう)?限界(?:かも(?:しれない)?)?', r'(?:早めに|早く)(?:帰った|切り上げた|家に帰った|休んだ)'),
+    (r'(?:家に)?帰ったら(?:すぐ|早く)?(?:寝たい|休みたい)', r'(?:寄り道せずに|まっすぐ|真っ直ぐ)(?:家に)?帰った'),
     # In these pairs the second field supplies the setting, the reply,
     # or the outcome of a limited intention. Keep both fields as separate
     # statements. In particular, never complete a trailing のに alone.
@@ -314,6 +368,8 @@ _REFLECTION_EVENT = (
 
 
 def _reflection_and_event(memo, action):
+    if any(state.fullmatch(memo) and event.fullmatch(action) for state, event in _STATE_AND_EVENT):
+        return True
     return any(re.fullmatch(thought, memo.removesuffix('。'))
                and re.fullmatch(event, action.removesuffix('。'))
                for thought, event in _REFLECTION_EVENT)

@@ -1309,6 +1309,7 @@ _WAITING = re.compile(
 # Track the requester with the job. The same role may have two different
 # answers, and replacing the role reopens only the affected decision.
 _REQUESTER = r'上司|同僚|先輩|後輩|部長|店長|担当者|取引先|職場|[一-龥々]{1,5}さん'
+_WRITER = r'(?:私|わたし|僕|ぼく|自分)'
 _JOB_NAME = r'(?:[一-龥々ァ-ヴー]{1,20}|資料作り|片付け|会場の片付け|会場の準備)'
 _JOB_GROUP = re.compile(
     rf'(?:私は、?)?(?P<person>{_REQUESTER})(?:から|に)も?、?'
@@ -1321,11 +1322,12 @@ _JOB_CHANGE = re.compile(
 _JOB_INTERLUDE = re.compile(
     r'(?:(?:その後|途中で|いったん)、?)?(?:私は、?)?(?:'
     r'(?:会議|打ち合わせ|休憩)が終わ(?:った|りました)|休憩に入(?:った|りました)|'
+    r'(?:(?:昼休み|帰り|帰り道)に、?)?(?:郵便局|本屋|書店|薬局|図書館|駅|銀行|コンビニ|スーパー)に寄(?:った|りました)|'
     r'(?:手帳|予定表)を開(?:いた|きました)|(?:予定表を確認|資料を印刷|休憩)し(?:た|ました))')
 _JOB_RETHINK = r'(?:もう一度|改めて)?考え直して、?'
 _JOB_ANSWER = re.compile(
     rf'(?:(?P<edit>{_CORRECTION})|(?P<later>翌日|後日|次の日|その後|最後に|最終的に)、?)?'
-    rf'(?P<before>{_JOB_RETHINK})?(?P<self>私は、?)?(?P<after>{_JOB_RETHINK})?'
+    rf'(?P<before>{_JOB_RETHINK})?(?P<self>{_WRITER}は、?)?(?P<after>{_JOB_RETHINK})?'
     rf'{_JOB_PARTY}(?P<role>{_JOB_NAME})'
     r'(?:[をは](?:(?P<prepare>引き受け(?:た|ました))|(?P<decline>(?:断る|辞退する)(?:と決め|ことにし)(?:た|ました))'
     r'|(?P<closed>断った|断りました|辞退した|辞退しました))'
@@ -1346,6 +1348,7 @@ class JobFocus:
     others: tuple[str, ...]
     person: str
     shared_role: bool
+    uncredited_speech: bool
 
     def question(self):
         if self.shared_role and self.stage == 'prepare':
@@ -1405,6 +1408,14 @@ def _job_dialogue(lines):
         before, after = line[:quote.start()], line[quote.end():]
         if not _JOB_ANSWER.fullmatch(quote[0][1:-1]):
             return None
+        if not before and re.fullmatch(r'(?:(?:という|との)声が(?:あった|した|ありました|しました)|と聞こえ(?:た|ました))?', after):
+            # An isolated quotation is not the writer's answer, even when
+            # the quotation itself begins with "I". A later first-person
+            # decision must settle the same request independently.
+            if i < len(lines) and _REASSIGNED.fullmatch('。' + lines[i]):
+                return []
+            turns.append((quote[0][1:-1], ''))
+            continue
         described = _DESCRIBED_SPEAKER.fullmatch(after)
         correction = described and re.fullmatch(_CORRECTION, before)
         named_after = not before and (described or re.fullmatch(
@@ -1421,6 +1432,8 @@ def _job_dialogue(lines):
             return []
         if correction:
             old = _speaker_key(described['old'])
+            if not old and (speech, '') in turns:
+                return []
             targets = [n for n, (words, who) in enumerate(turns)
                        if who and words == speech and (not old or old == who)]
             if len(targets) != 1:
@@ -1431,13 +1444,17 @@ def _job_dialogue(lines):
     resolved = []
     needs_speaker = False
     for line, speaker in turns:
+        if speaker == '':
+            resolved.append((line, None))
+            needs_speaker = True
+            continue
         if speaker not in (None, '私'):
             needs_speaker = True
             continue
         if _JOB_INTERLUDE.fullmatch(line):
             resolved.append((line, False))
             continue
-        if needs_speaker and not speaker and _JOB_ANSWER.fullmatch(line) and '私は' not in line:
+        if needs_speaker and not speaker and (answer := _JOB_ANSWER.fullmatch(line)) and not answer['self']:
             return []
         needs_speaker = False
         resolved.append((line, speaker == '私'))
@@ -1459,9 +1476,17 @@ def _job_focus_or_question(intent):
     else:
         lines = [(line, False) for line in parts[:-1]]
     jobs, retired = {}, set()
+    uncredited = set()
     outstanding = None
     interrupted = False
     for line, writer in lines:
+        if writer is None:
+            reply = _JOB_ANSWER.fullmatch(line)
+            key = _which_job(jobs, reply['person'], reply['role'])
+            if not key:
+                return f'{role}について、ご自身はどう返事をしましたか？'
+            uncredited.add(key)
+            continue
         if jobs and _JOB_INTERLUDE.fullmatch(line):
             # The event remains in the original record, but is neither
             # a decision nor an explanation of the next answer.
@@ -1504,6 +1529,8 @@ def _job_focus_or_question(intent):
                 if sum(name == reply['role'] for _, name in jobs) > 1:
                     return f'{reply["role"]}を頼んだのは誰で、その人にはどう返事をしましたか？'
                 return None
+            if writer or reply['self']:
+                uncredited.discard(key)
             reconsidered = reply['before'] or reply['after'] or reply['later'] in ('最後に', '最終的に')
             following = (reply['later'] and jobs[key] == 'decide') or (
                 reconsidered and (writer or reply['self']) and jobs[key] in ('prepare', 'decide', 'decline'))
@@ -1512,10 +1539,12 @@ def _job_focus_or_question(intent):
                     return f'{role}について、ご自身の今の考えを教えてもらえますか？'
                 return None
             jobs[key] = reply.lastgroup
+    selected = _which_job(jobs, person, role)
+    if selected in uncredited:
+        return f'{role}について、ご自身の今の考えを教えてもらえますか？'
     if len(jobs) < 2 and not retired:
         return None
     names = {name for _, name in jobs} | retired
-    selected = _which_job(jobs, person, role)
     if not selected:
         if sum(name == role for _, name in jobs) > 1:
             return f'今回は、誰から頼まれた{role}について考えたいですか？'
@@ -1532,7 +1561,8 @@ def _job_focus_or_question(intent):
     others = tuple(sorted(names - {role}))
     if any(role in other or other in role for other in others):
         return None
-    return JobFocus(stage, role, others, person, sum(name == role for _, name in jobs) > 1)
+    return JobFocus(stage, role, others, person, sum(name == role for _, name in jobs) > 1,
+                    any(writer is None for _, writer in lines))
 
 
 def paired_job(intent):
@@ -1713,7 +1743,6 @@ def corrected_replies(intent, limits=()):
 _MISSING_SPEAKER = re.compile(
     r'(?:[三四五六七八九十3-9３-９]|複数)(?:人|名)(?:で|の)|誰の声|誰が言ったか|話者不明|'
     r'(?:^|[「『。／/\n])\s*[:：]|[」』]\s*[「『]')
-_WRITER = r'(?:私|わたし|僕|ぼく|自分)'
 _ATTRIBUTION = re.compile(rf'({_CONTACT}|{_WRITER})(?:[はがも]|[:：])?{_AGAIN}[、 ]*$')
 _AFTER_SPEECH = re.compile(rf'と[、 ]*({_CONTACT}|{_WRITER})[がはも](?:言|伝え|答え|話し|繰り返し)')
 _WHO = (rf'(?:(?P<old>{_CONTACT}|{_WRITER})(?:では|じゃ)なく(?:て)?[、 ]*)?'

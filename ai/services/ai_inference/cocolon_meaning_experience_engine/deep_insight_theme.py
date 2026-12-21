@@ -1133,7 +1133,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "notes", "outcome"): "後で読み返して何が分かると、メモを取ってよかったと思いますか？",
     ("日々の過ごし方", "housework", "priority"): "最初に済ませる用事を選ぶ決め手は何ですか？",
     ("日々の過ごし方", "quiet_time", "first_action"): "ゆっくり過ごすために、まず何を整えますか？",
-    ("日々の過ごし方", "commute", "boundary"): "寄り道をするなら、使える時間は長くて何分くらいですか？",
+    ("日々の過ごし方", "commute", "boundary"): "寄り道をするとしたら、何分くらいまでなら時間を取れそうですか？",
     ("日々の過ごし方", "waiting", "priority"): "並ぶかどうかの決め手は何ですか？",
     ("日々の過ごし方", "waiting", "boundary"): "何分くらいまでなら待てそうですか？",
     ("日々の過ごし方", "library", "first_action"): "読みたい本を見つけるために、最初に何をしますか？",
@@ -1279,7 +1279,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "finish", "first_action"): "最初に何を書き留めますか？",
     ("仕事・学び", "meeting", "change"): "どんな事情があれば、その場では話さずに後で伝えますか？",
     ("仕事・学び", "audience", "outcome"): "それぞれがどんな反応をしたら、話が伝わったと感じますか？",
-    ("日々の過ごし方", "meal", "boundary"): "食事の支度にかける時間は、何分までなら余裕がありそうですか？",
+    ("日々の過ごし方", "meal", "boundary"): "食事の支度に使えるのは、長くて何分くらいですか？",
     ("日々の過ごし方", "quiet_time", "cue"): "一人で過ごせるかどうか、家の中のどんな状況を確かめますか？",
     ("日々の過ごし方", "move", "first_action"): "体を動かす時間をつくるために、まず何をしますか？",
     ("日々の過ごし方", "space", "boundary"): "一度にどこまでなら、疲れすぎずに片づけられそうですか？",
@@ -1384,7 +1384,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "scope", "change"): "どんな場合なら、もとの作業手順を組み直しますか？",
     ("仕事・学び", "sources", "outcome"): "どんな結果が出れば、選んだ手順が課題に合っていたと思えますか？",
     ("仕事・学び", "transfer", "outcome"): "どんな変化が作業に表れたら、学びが役立ったと感じますか？",
-    ("日々の過ごし方", "move", "boundary"): "ほかの用事に響かない範囲で、一度に何分までなら時間を取れそうですか？",
+    ("日々の過ごし方", "move", "boundary"): "ほかの用事に響かずに体を動かせるのは、一回につき何分くらいまでですか？",
     ("日々の過ごし方", "move", "change"): "暮らしにどんな変化があれば、運動する時間帯を変えますか？",
     ("日々の過ごし方", "sleep", "priority"): "夜の用事と休息のどちらを優先するか、何が決め手になりますか？",
     ("これからのこと", "change_place", "outcome"): "毎日にどんな変化があれば、新しい場所を選んでよかったと思えそうですか？",
@@ -1533,9 +1533,13 @@ _EARLIER_RESPONSIBILITIES = {
     ("人間関係", "favors", "priority"): "引き受けるかどうか、何を一番重視して決めますか？",
     ("これからのこと", "new_role", "boundary"): "その役割のどこまでなら自分で責任を持てそうですか？",
 }
+_EARLIER_MEAL_LIMIT = {
+    ("日々の過ごし方", "meal", "boundary"): "食事の支度に使えるのは、余裕を残したまま長くて何分くらいですか？",
+}
+_EARLIER_THEME_BODIES = (_EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
-    **{position: (THEME_TARGET_FORMS[position], body) for version in (_EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES)
+    **{position: (THEME_TARGET_FORMS[position], body) for version in _EARLIER_THEME_BODIES
        for position, body in version.items()},
     ("仕事・学び", "collaboration", "boundary"): (
         THEME_TARGET_FORMS["仕事・学び", "collaboration", "boundary"],
@@ -1633,6 +1637,9 @@ THEME_REDUNDANT_BODIES = {
 # These question bodies repeated part of the scene or asked the same
 # question in a more complicated way. Recognise only the exact versions previously shown.
 _PREVIOUS_CONDITIONAL_BODIES = {
+    ("日々の過ごし方", "commute", "boundary"): "寄り道をするなら、使える時間は長くて何分くらいですか？",
+    ("日々の過ごし方", "meal", "boundary"): "食事の支度にかける時間は、何分までなら余裕がありそうですか？",
+    ("日々の過ごし方", "move", "boundary"): "ほかの用事に響かない範囲で、一度に何分までなら時間を取れそうですか？",
     ("仕事・学び", "collaboration", "change"): "作業を始めた後、どんなことがあれば担当を見直しますか？",
     ("仕事・学び", "collaboration", "priority"): "誰が何を担当するか、何を基準に決めますか？",
     ("仕事・学び", "shift", "change"): "すぐに返事をせず、考える時間をもらうのはどんな場合ですか？",
@@ -1914,7 +1921,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{body}"):
             f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{THEME_EDITING_FORMS[key]}"
-        for version in (_PREVIOUS_CONDITIONAL_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES)
+        for version in (_PREVIOUS_CONDITIONAL_BODIES, *_EARLIER_THEME_BODIES)
         for key, body in version.items()
     },
     **{
