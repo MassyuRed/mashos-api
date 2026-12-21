@@ -98,3 +98,15 @@ def test_follow_changes_only_after_the_relevant_answers(tier, limit, memo, label
     assert not any(phrase in text for phrase in ('自転車で通った', 'よく眠れた', '？'))
     for i, phrase in enumerate(focus, 1):
         assert (phrase in text) == (i <= limit)
+
+
+@pytest.mark.parametrize('strength,words', [('weak', '少しうれしい'), ('medium', '今の喜び'), ('strong', '今の大きな喜び')])
+def test_free_commute_acknowledges_degree_without_repeating_transport(strength, words, natural_questions, qdb, monkeypatch):
+    user, key = _input(natural_questions, qdb, 'free', BIKE, '', ['生活'], '喜び', strength)
+    owner = _replay(monkeypatch, '自転車に乗って元気になれたのですね。', [])
+    dto = run(owner.start(user, key))
+    assert dto == run(owner.get(user, key)) and dto['state'] == 'COMPLETED'
+    text = dto['current_observation']['text']
+    assert words in text and 'Emlis' in text and text.count('自転車') == 1
+    assert '元気' not in text and '通勤のお話' not in text and text.count('。') == 2
+    assert ('大きな喜び' in text) == (strength == 'strong')

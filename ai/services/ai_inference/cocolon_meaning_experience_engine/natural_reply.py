@@ -9659,11 +9659,14 @@ def _routine_follow(detail, original, feeling, reason='', alternative='', priori
                     f'{method}の日も、{other}の日も、安全に通えることをEmlisも願っています。')
         if label == '喜び':
             degree = _selected_emotion_degree(original, label)
-            joy = {'少し': '少しうれしいというお気持ち', '': '喜び', 'とても': '大きな喜び'}[degree]
+            if degree == '少し':
+                if reason:
+                    return '通い方を選んだ理由も、今の少しうれしい気持ちも、Emlisに聞かせてくださってありがとうございます。'
+                return '今、少しうれしい気持ちでいることを、Emlisにも伝えてくださってありがとうございます。'
+            joy = '大きな喜び' if degree else '喜び'
             if reason:
                 return f'通い方を選んだ理由も、今の{joy}も聞かせていただけて、Emlisもうれしいです。'
-            way = method + 'での' if method else ''
-            return f'{way}通勤のお話と一緒に、今の{joy}をEmlisも分かち合えてうれしいです。'
+            return f'今の{joy}を分かち合えて、Emlisもうれしいです。'
         moment = '通勤の時間'
     elif topic == 'exercise':
         moment = activity + 'とき'
