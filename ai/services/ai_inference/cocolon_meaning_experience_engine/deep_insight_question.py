@@ -20,6 +20,7 @@ from . import deep_insight_consultations as consultations
 from . import deep_insight_decisions as decisions
 from . import deep_insight_occurrences as decision_occurrences
 from .cores.analysis.acceptance_reasons import is_acceptance_motive
+from .cores.analysis.short_answers import personal_reply_question
 from .deep_insight_theme import (
     THEME_ANGLES, THEME_CHOICE_PREMISES, THEME_DECISION_IN_SCENE, THEME_DECISION_TARGETS,
     THEME_DISTINCT_POSITIONS, THEME_EDITING_FORMS, THEME_EQUIVALENT_POSITIONS, THEME_QUESTION_FORMS,
@@ -1491,7 +1492,7 @@ def _event_question(event):
     if event["miss"]:
         return "どんな事情で間に合わなかったのですか？"
     if event["on_time"]:
-        return "間に合ったのは、何が大きかったですか？"
+        return "間に合った理由を振り返ると、何が思い浮かびますか？"
     if event["failure"]:
         return "そのとき、どんなことがうまくいかなかったのですか？"
     if event["apply"]:
@@ -1583,6 +1584,8 @@ def _recorded_choice_question(anchor):
     if (timing := choice["timing"]) and act.startswith(("引き受け", "断", "保留")):
         past = "引き受けた" if act.startswith("引き受け") else "断った" if act.startswith("断") else "保留した"
         return f"{timing}{past}とき、何が決め手になりましたか？"
+    if prompt := personal_reply_question(anchor.quote):
+        return prompt
     if act.startswith("引き受け"):
         if (task := _ACCEPTED_TASK.fullmatch(anchor.quote)) and (task["day"] or task["request"]):
             return "そのとき、引き受けると決めたのはなぜですか？"

@@ -5395,7 +5395,8 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
 
 def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained):
     """Use separate complete choice records when a model supplied no admissible structure."""
-    from .structure_relations import retrospective_answer_fields, settlement_sentences, written_structure_factors
+    from .structure_relations import (WITNESSED_REPLY_EDGE, retrospective_answer_fields,
+                                      settlement_sentences, written_structure_factors)
 
     if (material.get('history_stage') or prepared.map_correction_sources_json
             or len(material['records']) < 5 or len(edges) > 46):
@@ -5409,6 +5410,8 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
         return []
     sentences = _semantic_display_sentences(material)
     settlements, choices, witnessed_answers = [], [], set()
+    original_texts = tuple(f['text'] for f in fields.values() if f['source_role'] == 'ORIGINAL_INPUT'
+                           and f['field_path'] == 'memo' and f.get('fragment_is_complete_field', True))
     for index, node in enumerate(nodes):
         if node['perspective'] != 'SELF' or len(node['units']) != 1:
             continue
@@ -5428,7 +5431,7 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
         elif evidence[0]['quote'] != quote:
             continue
         if field['field_path'] in ('memo', 'memo_action') and (factors := written_structure_factors(
-                quote, retrospective_answer=field['field'] in answer_fields)):
+                quote, retrospective_answer=field['field'] in answer_fields, original_texts=original_texts)):
             if field['field'] in answer_fields:
                 if unit['source_mode'] != 'RECORDED':
                     return []
@@ -5491,7 +5494,7 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
         if node['node_id'] in comparison_refs:
             node['meaning'] = ''
     for _, _, refs, pair in groups:
-        if derived := _v3_choice_contrast_edge(refs, pair, edges):
+        if derived := _v3_choice_contrast_edge(refs, pair, edges, short_label=WITNESSED_REPLY_EDGE):
             edges.append(derived)
     if retained is not None:
         retained.extend((visible, dict(source, witnessed_choice_fallback=True)) for visible, source in bindings)
@@ -8702,6 +8705,12 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         '\n理由を述べる文型がなくても、本人がすでに取った行動とその後に記した出来事を、順序を保った場面として読みます。'
         '目的が書かれていればその言葉を残します。別々の記録に同じ話題の選択があれば、実際の行動と場面を比べ、'
         '根拠に明記されている範囲で説明します。共通する動機や原因を原文に足しません。')
+    from .daily_alternatives import ALTERNATIVE_EDGE
+    daily_guidance = ('同じ行動をしたときとしなかったとき、本人がそれぞれ挙げた理由を比べます。'
+                      '希望と実行を区別し、感情の強さから理由を推測しません。')
+    if any(item['connection'] and item['connection'][1] == ALTERNATIVE_EDGE for item in daily):
+        daily_guidance = ('本人が理由として書いた時間や体力などの余裕と行動を、その記録ごとに確かめます。'
+                          '同じ種類の行動を比べます。異なる場面の理由を混ぜず、いつもそうするとは決めません。')
     field_guidance = ('思考欄の末尾が「ときは」「時は」「前は」「後は」で、行動欄の冒頭に本人の行動が続く場合は、'
                       '両欄の言葉を同じ記録内で照合します。時点を理由に置き換えず、行動の肯定と否定を保ちます。')
     shared_guidance = ('行動欄で主語を繰り返していないときは、両欄で本人について述べていることと、'
@@ -8855,9 +8864,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         ('shared_action', repeated and repeated != daily,
          '同じ行動を二度記録していても、本人が書いた理由を場面ごとに区別します。'
          '本人の回答も、実際にしたことと理由が明記された範囲で比べます。問いの文面は根拠にしません。'),
-        ('daily_reasons', daily and daily != replies,
-         '同じ行動をしたときとしなかったとき、本人がそれぞれ挙げた理由を比べます。'
-         '希望と実行を区別し、感情の強さから理由を推測しません。'),
+        ('daily_reasons', daily and daily != replies, daily_guidance),
         ('reply_reasons', replies and replies != answered,
          '同じ対象を引き受けたときと断ったときに、本人がそれぞれ書いた理由を比べます。'
          '一方の理由がもう一方では当てはまらなかったと推測しません。'),

@@ -1215,7 +1215,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "changed_plans", "priority"): "用事を全部はこなせないとしたら、何を基準に優先する用事を決めますか？",
     ("日々の過ごし方", "changed_plans", "change"): "予定を組み直したあと、どんなことがあれば、もう一度順番を変えますか？",
     ("日々の過ごし方", "transition", "change"): "何があれば、予定より早く休憩を切り上げますか？",
-    ("日々の過ごし方", "screen", "outcome"): "時間を調整して、暮らしにどんな変化があれば、見直してよかったと思えますか？",
+    ("日々の過ごし方", "screen", "outcome"): "暮らしにどんな変化があれば、見直してよかったと思えますか？",
     ("日々の過ごし方", "free_morning", "priority"): "先に休むか、やりたいことから始めるかを決める目安は何ですか？",
     ("日々の過ごし方", "space", "cue"): "片づける順番を決める前に、ふだん使う物の置き方について何を確かめますか？",
     ("これからのこと", "six_months", "first_action"): "そのために、今からどんなことを始めたいですか？",
@@ -1250,13 +1250,13 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "sources", "priority"): "どちらの手順で進めるか、何を基準に選びますか？",
     ("仕事・学び", "routine", "boundary"): "最初はどこまで進めたら、ひと区切りにしますか？",
     ("仕事・学び", "deadlines", "change"): "どんなことが起きたら、作業に取りかかる順番を変えますか？",
-    ("日々の過ごし方", "screen", "priority"): "使う時間を減らすなら、優先する使い道を選ぶ決め手は何ですか？",
+    ("日々の過ごし方", "screen", "priority"): "何に時間を残すかは、どんな基準で決めますか？",
     ("日々の過ごし方", "transition", "boundary"): "やり残したことがあれば、どこまで済ませてから自分の時間にしますか？",
     ("日々の過ごし方", "quiet_time", "priority"): "時間帯を選ぶ決め手は何ですか？",
     ("日々の過ごし方", "meal", "outcome"): "食べ終えたあと、どんなことから準備がうまくいったと感じますか？",
     ("日々の過ごし方", "weather", "outcome"): "一日の終わりにどんなことが分かれば、出かけるかどうかの判断に納得できますか？",
     ("日々の過ごし方", "between_tasks", "boundary"): "次の用事に間に合う範囲で、どんなことなら済ませられそうですか？",
-    ("日々の過ごし方", "sleep", "boundary"): "遅くとも何時までに寝たいですか？",
+    ("日々の過ごし方", "sleep", "boundary"): "何時までに寝たいですか？",
     ("これからのこと", "together", "boundary"): "家の中で、どこを一緒に使いたいですか？",
     ("これからのこと", "milestone", "boundary"): "その区切りまで進むのに、どれくらいの時間をかけられそうですか？",
     ("これからのこと", "support", "first_action"): "協力を頼むとしたら、相手に声をかける前にまず何を準備しますか？",
@@ -1332,7 +1332,7 @@ THEME_CLARIFIED_FORMS = {
     ("自分の価値観", "ownership", "outcome"): "相手の反応にかかわらず、どんな返事なら自分で納得できますか？",
     ("仕事・学び", "stuck", "boundary"): "一人で調べる範囲は、何を目安に決めますか？",
     ("仕事・学び", "scope", "boundary"): "追加で必要になった作業のうち、どれなら今の課題と一緒に進められそうですか？",
-    ("日々の過ごし方", "week", "boundary"): "一日に入れる用事は、いくつまでなら無理なくこなせそうですか？",
+    ("日々の過ごし方", "week", "boundary"): "一日に無理なくこなせそうな用事は何件までですか？",
     ("日々の過ごし方", "between_tasks", "outcome"): "次の用事をどんな状態で始められたら、空いた時間をうまく使えたと思いますか？",
     ("これからのこと", "time_budget", "cue"): "時間を見積もる前に、今後のどんな予定を確かめておきますか？",
     ("これからのこと", "change_place", "priority"): "いくつか候補があれば、どんな点を重視して選びますか？",
@@ -1418,7 +1418,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "collaboration", "change"): "作業を始めたあと、どんな事情があれば、誰が何を担当するかを見直しますか？",
     ("日々の過ごし方", "tired_evening", "priority"): "今の自分に合う休み方を、何を手がかりに選びますか？",
     ("日々の過ごし方", "housework", "change"): "何をきっかけに、作業の途中で別の用事を優先しますか？",
-    ("日々の過ごし方", "between_tasks", "first_action"): "空いた時間に、まず何をしますか？",
+    ("日々の過ごし方", "between_tasks", "first_action"): "まず何をしますか？",
     ("これからのこと", "learning_goal", "boundary"): "一度にいくつまでなら、無理なく学び始められそうですか？",
     ("これからのこと", "uncertainty", "first_action"): "まず何を準備しますか？",
     ("これからのこと", "time_budget", "priority"): "取り組む時間帯は、何を目安に選びますか？",
@@ -1436,7 +1436,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "tired_evening", "first_action"): "ひと息つくために、まず何をしますか？",
     ("日々の過ごし方", "tired_evening", "change"): "体調や気分がどう変わったら、別の休み方を試そうと思いますか？",
     ("日々の過ごし方", "changed_plans", "outcome"): "一日の終わりに、どんなことができていたら予定を組み直してよかったと思いますか？",
-    ("日々の過ごし方", "housework", "boundary"): "今日の分はどこまで終えたら、ひと区切りにしますか？",
+    ("日々の過ごし方", "housework", "boundary"): "どこまで済ませたら、その日の家事を切り上げますか？",
     ("日々の過ごし方", "waiting", "cue"): "列の進み方について、何を確かめてから決めますか？",
     ("これからのこと", "postpone", "first_action"): "始める時期を決めるために、まず何を整理しますか？",
     ("これからのこと", "revisit", "first_action"): "挑戦するなら、まず何を準備しますか？",
@@ -1484,7 +1484,7 @@ THEME_EDITING_FORMS = {
     ("仕事・学び", "scope", "priority"): "元の作業と新しい対応のどちらを先にするか、何が決め手になりますか？",
     ("仕事・学び", "teach", "priority"): "伝えたいことがいくつかあれば、何を目安に最初の話題を選びますか？",
     ("日々の過ごし方", "rest_day", "cue"): "休む時間を決める前に、用事にかかる時間について何を確かめますか？",
-    ("日々の過ごし方", "between_tasks", "cue"): "次の用事の移動や準備にかかる時間について、何を確かめますか？",
+    ("日々の過ごし方", "between_tasks", "cue"): "移動や準備にかかる時間を見積もるために、何を確かめますか？",
     ("日々の過ごし方", "changed_plans", "cue"): "組み直す前に、時刻を動かせない用事について何を確かめますか？",
     ("日々の過ごし方", "housework", "cue"): "順番を決める前に、それぞれの用事の期限について何を確かめますか？",
     ("日々の過ごし方", "screen", "cue"): "一日のうち、使う時間が長くなりやすいのはどんな場面ですか？",
@@ -1537,7 +1537,16 @@ _EARLIER_RESPONSIBILITIES = {
 _EARLIER_MEAL_LIMIT = {
     ("日々の過ごし方", "meal", "boundary"): "食事の支度に使えるのは、余裕を残したまま長くて何分くらいですか？",
 }
-_EARLIER_THEME_BODIES = (_EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
+_EARLIER_DAILY_BODIES = {
+    ("日々の過ごし方", "sleep", "boundary"): "遅くとも何時までに寝たいですか？",
+    ("日々の過ごし方", "week", "boundary"): "一日に入れる用事は、いくつまでなら無理なくこなせそうですか？",
+    ("日々の過ごし方", "between_tasks", "first_action"): "空いた時間に、まず何をしますか？",
+    ("日々の過ごし方", "between_tasks", "cue"): "次の用事の移動や準備にかかる時間について、何を確かめますか？",
+    ("日々の過ごし方", "housework", "boundary"): "今日の分はどこまで終えたら、ひと区切りにしますか？",
+    ("日々の過ごし方", "screen", "priority"): "使う時間を減らすなら、優先する使い道を選ぶ決め手は何ですか？",
+    ("日々の過ごし方", "screen", "outcome"): "時間を調整して、暮らしにどんな変化があれば、見直してよかったと思えますか？",
+}
+_EARLIER_THEME_BODIES = (_EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     **{position: (THEME_TARGET_FORMS[position], body) for version in _EARLIER_THEME_BODIES

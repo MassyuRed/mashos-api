@@ -1636,7 +1636,7 @@ _INVITATION_BY = re.compile(
     r'(?:返事|回答|返信|連絡)を?(?:する|します|したい(?:です)?)')
 
 
-def invitation_deadlines(limits):
+def _invitation_limits(limits, pattern):
     """Only a direct revision replaces the preceding deadline. Keep the source text for display."""
     deadlines = []
     previous = None
@@ -1647,12 +1647,38 @@ def invitation_deadlines(limits):
                 previous = None
                 continue
             previous = None
-            if by := _INVITATION_BY.fullmatch(clause):
+            if by := pattern.fullmatch(clause):
                 if by['edit'] and len(deadlines) == 1:
                     previous, deadlines[-1] = deadlines[-1], by['by']
                 else:
                     deadlines.append(by['by'])
     return deadlines
+
+
+def invitation_deadlines(limits):
+    return _invitation_limits(limits, _INVITATION_BY)
+
+
+# Keep "leave by" separate from "be home by". Never infer travel time.
+_CLOCK = r'(?:(?:午後|夜)(?:0?[1-9]|1[01])|1[3-9]|2[0-3])時(?:半|[0-5]?[0-9]分)?'
+_HOME_BY = re.compile(
+    rf'(?P<edit>{_CORRECTION})?(?:(?:私|わたし|自分)は、?)?(?:必ず)?(?P<by>{_CLOCK})までには?'
+    r'(?:帰宅(?:する|します|したい(?:です)?)|家に(?:帰る|帰ります|帰りたい(?:です)?|着く|着きます))')
+_HOME_AT = re.compile(
+    rf'(?:^|[。、])(?:私は、?)?(?P<at>{_CLOCK})(?:に|ごろに?|頃に?)'
+    r'(?:帰宅(?:する|します)|家に(?:帰る|帰ります|着く|着きます))(?=。|、|$|ことにし)')
+
+
+def invitation_home_limits(limits):
+    return _invitation_limits([unicodedata.normalize('NFKC', field) for field in limits], _HOME_BY)
+
+
+def _minutes(clock):
+    hour, minute = clock.split('時')
+    hour = int(hour.removeprefix('午後').removeprefix('夜'))
+    if hour < 12:
+        hour += 12
+    return hour * 60 + (30 if minute == '半' else int(minute.rstrip('分') or '0'))
 
 
 def _late_invitation_reply(late, text):
@@ -1681,6 +1707,12 @@ def reply_conflict(stage, limits, text):
         return '引き受けるかどうかを決める前に、何を確かめたいですか？'
     late = r'(?:後日|明後日|あさって|翌々日|来週|数日後|週明け)'
     if stage == 'invitation':
+        home = invitation_home_limits(limits)
+        if len({_minutes(value) for value in home}) > 1:
+            return '今回のお出かけでは、何時までに家に着きたいですか？'
+        if home and any(_minutes(m['at']) > _minutes(home[0])
+                        for m in _HOME_AT.finditer(unicodedata.normalize('NFKC', text))):
+            return f'{home[0]}までに家に着くには、何時にその場を出られるとよさそうですか？'
         for deadline in invitation_deadlines(limits):
             days = rf'(?:{late}|明日|翌日)' if deadline.startswith('今日') else late
             if _late_invitation_reply(days, text):

@@ -520,7 +520,8 @@ def map_report_for_plan(row, tier):
     row = dict(row, content_text=text, content_json=dict(content, watashiMap=graph))
     if (tier == 'premium' and relations and (analysis_primary_structure_reading_mode() == 'karen.v3'
                                           or analysis_premium_structure_relations_enabled())):
-        from cocolon_meaning_experience_engine.cores.analysis.structure_relations import safe_structure_relations
+        from cocolon_meaning_experience_engine.cores.analysis.structure_relations import (
+            present_witnessed_reply_flows, safe_structure_relations)
         source_axes = content['watashiMap']['overview']['primary_structures']
         current_indexes = {index: new_index for new_index, index in enumerate(
             index for index, axis in enumerate(source_axes) if 'criterion' in axis and not _legacy_copied_self_report(axis))}
@@ -529,6 +530,7 @@ def map_report_for_plan(row, tier):
                 for relation in safe_structure_relations(relations, len(source_axes))
                 if relation['first_index'] in current_indexes and relation['second_index'] in current_indexes]
         if safe:
+            present_witnessed_reply_flows(graph, safe)
             row['_map_structure_relations'] = safe
     return row, True
 
