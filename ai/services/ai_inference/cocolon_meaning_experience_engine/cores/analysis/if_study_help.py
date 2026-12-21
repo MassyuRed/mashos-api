@@ -9,12 +9,13 @@ import unicodedata
 _CHILD = r'(?:子ども|子供|こども)'
 _LEARNER = rf'(?:{_CHILD}|息子|娘|妹|弟|生徒|後輩|友達|友人)'
 _ANSWER = r'(?:正しい)?(?:解答|答え|正解)'
+_TOPIC = r'(?:(?:算数|数学|国語|理科|社会|英語)の)?(?:宿題|課題)'
 _LIMIT = re.compile(
     rf'(?:私は、?)?(?:(?P<who>{_LEARNER})には?[、 ]*)?{_ANSWER}(?:を|は)'
     r'(?:教え|言い|伝え|見せ|渡し)(?:たくない(?:です)?|たくありません|ません|ない)')
 _GOAL = re.compile(
     rf'(?P<who>{_LEARNER})(?:が(?:自分|一人)で(?:考え(?:られ)?|解け)るように[、 ]*|の)'
-    r'(?:宿題|算数の宿題|数学の宿題|課題)を(?:手伝い|サポートし)たい(?:です)?。?')
+    rf'(?P<topic>{_TOPIC})を(?:手伝い|サポートし)たい(?:です)?。?')
 _ME = r'(?:私|わたし|こちら)(?:が|は|で)'
 _WHEN = r'(?:先に|最初に|まず|最後に|すぐに?|そのまま|直接|一つだけ|代わりに)'
 _END = r'(?:(?<=、)|(?=[。、！ ]|$|自分|から|ことにし|と(?:伝え|決め)))'
@@ -122,7 +123,7 @@ def study_help(limit, intent=None):
     return StudyHelp(learner or '相手')
 
 
-TIMED_HELP = """
+_TIMED_HELP = """
 本人は相手が自分で考えられるように、限られた時間で勉強を手伝います。答えや解き方を教えたり、代わりに解いたりしません。相手の性格、能力、気持ち、結果は推測しません。以前の回答は前の出来事に限ります。
 各案に今回の全条件を原文のまま残し、全anchorからchoiceへの線に全条件を結び、choiceからunknownへの線はcondition_refsを空にします。
 各欄には次の文をそのまま使います。choice.textは本人の行動を一文だけ書きます。
@@ -134,16 +135,28 @@ frictions=["途中までの考えを聞くこと"]
 unmodelled_factors=["すでに試した方法"]
 ② label="問題文を一緒に読む自分"
 choice.text="問題文を一緒に読みます。"
-unknown.text="問題文を一緒に読む時間が取れるかは分かりません。"
-unknown.unknown_reasons=["一緒に読める時間"]
+unknown.text="{read_point}"
+unknown.unknown_reasons=["{read_factor}"]
 frictions=["問題文に一緒に目を通すこと"]
-unmodelled_factors=["一緒に読める時間"]
+unmodelled_factors=["{read_factor}"]
 ③ label="自分で考える時間を見守る自分"
 choice.text="相手が考えている間はそばで見守ります。"
-unknown.text="そばで待てる時間がどれくらいあるかは分かりません。"
-unknown.unknown_reasons=["見守れる時間"]
+unknown.text="{wait_point}"
+unknown.unknown_reasons=["{wait_factor}"]
 frictions=["すぐに口を挟まず待つこと"]
-unmodelled_factors=["見守れる時間"]"""
+unmodelled_factors=["{wait_factor}"]"""
+
+# Keep the exact earlier instruction for in-flight requests. For new choices,
+# distinguish what remains to be learnt from the time already set aside.
+TIMED_HELP_V1 = _TIMED_HELP.format(
+    read_point='問題文を一緒に読む時間が取れるかは分かりません。', read_factor='一緒に読める時間',
+    wait_point='そばで待てる時間がどれくらいあるかは分かりません。', wait_factor='見守れる時間')
+_READ_POINT = '問題文の中に、一緒に読み直したいところがあるかはまだ分かりません。'
+_READ_FACTOR = '一緒に読み直したい箇所の有無'
+_WAIT_POINT = '待っている間に、手助けを求められるかどうかは分かりません。'
+_WAIT_FACTOR = '手助けを求められるかどうか'
+TIMED_HELP = _TIMED_HELP.format(read_point=_READ_POINT, read_factor=_READ_FACTOR,
+                                wait_point=_WAIT_POINT, wait_factor=_WAIT_FACTOR)
 
 _DIGITS = '一二三四五六七八九'
 _DURATION_NUMBER = re.compile(rf'(?<![0-9{_DIGITS}十百千万])([{_DIGITS}]?十[{_DIGITS}]?|[{_DIGITS}])(?=分|時間)')
@@ -158,9 +171,9 @@ def _duration_text(text):
     return _DURATION_NUMBER.sub(count, unicodedata.normalize('NFKC', text))
 
 
-_DURATION = re.compile(r'(?:一緒に(?:考えられる|勉強できる)|手伝える|手伝う)(?:時間)?(?:の)?は'
-                       r'([1-9][0-9]{0,2})分(?:まで|以内)(?:です)?')
-_CORRECTED_DURATION = re.compile(r'([1-9][0-9]{0,2})分(?:まで|以内)(?:です)?')
+_MINUTES = r'([1-9][0-9]{0,2})分(?:まで|以内|だけ)(?:です)?'
+_DURATION = re.compile(r'(?:一緒に(?:考えられる|勉強できる)|手伝える|手伝う)(?:時間)?(?:の)?は' + _MINUTES)
+_CORRECTED_DURATION = re.compile(_MINUTES)
 
 
 @dataclass(frozen=True)
@@ -170,6 +183,8 @@ class TimedStudy:
     topic: str
 
     def conflict(self, text):
+        if self.help.search(text):
+            return f'{self.help.learner}に答えを教えずに手伝うとしたら、どんなことができそうですか？'
         # Compare durations, not a time of day or a proposed start time.
         words = _duration_text(text)
         for span in re.finditer(r'(?<![0-9時])([1-9][0-9]{0,2})(?:分間?|(時間)(?:半|([0-9]{1,2})分)?)'
@@ -181,7 +196,7 @@ class TimedStudy:
             return f'{self.help.learner}が自分で考えられるように、どんな手助けをしたいですか？'
         return None
 
-    def view(self, action):
+    def view(self, action, *, legacy=False):
         peer = self.help.learner
         method = self.help.approach(action)
         if not method:
@@ -197,14 +212,14 @@ class TimedStudy:
                     f'{peer}と{self.topic}の問題文を読み、何を問われているかを一緒に確かめます。'
                     f'手伝いは{self.minutes}分以内で切り上げ、どう解くかは{peer}に任せます。'
                     '誰かに頼られたとき、最初の一歩だけ一緒に進む自分でいたいですか？',
-                    '問題文を一緒に読む時間が取れるかは分かりません。',
-                    '問題文に一緒に目を通すこと', '一緒に読める時間')
+                    '問題文を一緒に読む時間が取れるかは分かりません。' if legacy else _READ_POINT,
+                    '問題文に一緒に目を通すこと', '一緒に読める時間' if legacy else _READ_FACTOR)
         if method == 'wait':
             return ('声をかけられるまで見守る自分',
                     f'{self.topic}に取り組む{peer}のそばで、長くても{self.minutes}分、声をかけられるまで待ちます。'
                     '手を貸したいときも、相手が自分で試す時間を残す。そんな自分を想像すると、どう感じますか？',
-                    'そばで待てる時間がどれくらいあるかは分かりません。',
-                    'すぐに口を挟まず待つこと', '見守るために取れる時間')
+                    'そばで待てる時間がどれくらいあるかは分かりません。' if legacy else _WAIT_POINT,
+                    'すぐに口を挟まず待つこと', '見守るために取れる時間' if legacy else _WAIT_FACTOR)
         return ('どこで手が止まったかを一緒に探す自分',
                 f'{peer}と{self.topic}を見直し、どこから先で迷ったのかを確かめます。'
                 f'手伝うのは{self.minutes}分までにして、その先を試すのは{peer}に任せます。'
@@ -214,7 +229,19 @@ class TimedStudy:
 
 
 def timed_study(limits, intent=None):
-    """Only a clear limit on the helper's time, with a separate answer boundary."""
+    """Read both boundaries without changing the number or text of sources."""
+    if len(limits) == 1:
+        # Keep a correction attached to its duration, in either field order.
+        text = re.sub(r'(?:。|\n)\s*', '。', limits[0]).rstrip('。')
+        limits = re.split(r'。(?!訂正、|修正、)', text)
+        if len(limits) == 1:
+            # A comma may also follow a qualifier such as 前回は. Never
+            # discard it or convert a past restriction to a present one.
+            first, comma, second = text.partition('、')
+            if comma:
+                if first.endswith('ず'):
+                    first = first[:-1] + 'ない'
+                limits = first, second.lstrip()
     if len(limits) != 2:
         return None
     for boundary, duration in (limits, limits[::-1]):
@@ -229,5 +256,5 @@ def timed_study(limits, intent=None):
             limit = _DURATION.fullmatch(part) or _CORRECTED_DURATION.fullmatch(part)
             if not limit:
                 return None
-        topic = re.search(r'(?:算数の|数学の)?宿題|課題', intent or '')
-        return TimedStudy(help_with, int(limit[1]), topic[0] if topic else '')
+        goal = _GOAL.fullmatch(intent or '')
+        return TimedStudy(help_with, int(limit[1]), goal['topic'] if goal else '')

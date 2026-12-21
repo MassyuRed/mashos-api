@@ -8562,7 +8562,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         if any(item['connection'] and item['connection'][1] == DEFERRED_EDGE for item in expanded):
             deferred_replies = expanded
     acceptance_reasons = []
-    from .acceptance_reasons import REPLY_EDGES, single_acceptance
+    from .acceptance_reasons import REPLY_EDGES, TIME_REPLY_EDGE, single_acceptance
     single_accepted = (len(material['fields']) == len(material['records']) == 1
                        and single_acceptance(material['fields'][0]['text']))
     if single_accepted or len({f['record'] for f in material['fields']
@@ -8802,8 +8802,14 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
          'いったん返事を保留したときの理由と、翌日に引き受けたり断ったりした理由は別々に確かめます。'
          '予定を確認したい、誰かに相談したいという思いだけでは、実際にそうしたとは言えません。'),
         ('acceptance_reasons', acceptance_reasons,
+         '同じ用件を引き受けたときと断ったときに、本人が理由として挙げた事情をそれぞれの記録で確かめます。'
+         '二つの場面の違いだけから今後の選択を予測しません。'
+         if any(item['connection'] and item['connection'][1] == TIME_REPLY_EDGE for item in acceptance_reasons) else
          '本人が一文に書いた時間の事情と、何の手伝いを引き受けたか、または断ったかをこの場面に限って確認します。手伝いを実際に終えたとは推測しません。'
          if single_accepted and single_accepted.get('timed_help') else
+         '本人が何を引き受け、または断ったかと、本人がその理由として挙げた時間の事情をこの場面だけで確かめます。'
+         '返事と作業の完了は区別し、いつもの傾向には広げません。'
+         if single_accepted and single_accepted.get('timed_reply') else
          '断った理由を記録ごとに確認します。本人が言い直した理由だけを該当する記録で更新し、変更しなかった理由も残します。'
          if any('断った' in item['visible']['title'] for item in acceptance_reasons) else
          '一つの返事について、本人が訂正した理由だけを差し替え、もう一つの理由はそのまま残します。'

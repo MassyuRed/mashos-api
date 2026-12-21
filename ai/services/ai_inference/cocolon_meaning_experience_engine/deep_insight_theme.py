@@ -303,9 +303,11 @@ THEME_DECISION_TARGETS = {
 # question issued before this edit.
 _FEEDBACK_CHANGE = ("人間関係", "feedback", "change")
 _FEEDBACK_CHANGE_PREVIOUS_BODY = "口頭で伝える言葉を変えてもよいと考える具体的な状況はどのようなものですか？"
+_BREAK_LIMIT = ("これからのこと", "break", "boundary")
 
 # These pairs need a more precise answer target than the general angle.
 THEME_SCENE_WORDING = {
+    _BREAK_LIMIT: "一週間の休みが取れたら",
     ("自分の価値観", "measure", "outcome"): "周りからの評価が自分の手応えと違ったとき",
     ("これからのこと", "six_months", "first_action"): "半年後までに少しでも進めたいことがあるとき",
     ("これからのこと", "six_months", "priority"): "これから半年間の目標を考えるとき",
@@ -1261,7 +1263,7 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "milestone", "boundary"): "その区切りまで進むのに、どれくらいの時間をかけられそうですか？",
     ("これからのこと", "support", "first_action"): "協力を頼むとしたら、相手に声をかける前にまず何を準備しますか？",
     ("これからのこと", "uncertainty", "cue"): "何を準備するか決める前に、今後の予定について何を確かめたいですか？",
-    ("これからのこと", "several_goals", "boundary"): "いくつまでなら、同じ時期に無理なく始められそうですか？",
+    ("これからのこと", "several_goals", "boundary"): "同じ時期に無理なく取りかかれそうなのは、いくつまでですか？",
     ("これからのこと", "several_goals", "outcome"): "一つ始めたあと、どんな変化があれば、最初にそれを選んでよかったと思いますか？",
     ("これからのこと", "leave_space", "first_action"): "予定を詰め込みすぎないように、まず何をしますか？",
     ("人間関係", "asking_help", "boundary"): "手伝ってもらうなら、作業のどの部分をお願いしたいですか？",
@@ -1289,7 +1291,7 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "six_months", "cue"): "目標を決める前に、今の自分の状況について何を確かめますか？",
     ("これからのこと", "uncertainty", "change"): "新たに何が分かったら、準備の順番を見直しますか？",
     ("これからのこと", "new_role", "boundary"): "どんな仕事までなら、自分で責任を持って引き受けられそうですか？",
-    ("これからのこと", "break", "boundary"): "一週間の休みのうち、何日分まで予定を入れたいですか？",
+    _BREAK_LIMIT: "予定を入れたいのは多くて何日ですか？",
     ("人間関係", "silence", "change"): "何をきっかけに、自分から話し始めたくなりますか？",
     ("人間関係", "invitation", "change"): "どんな事情があれば、誘われた日とは別の日を提案しますか？",
     ("人間関係", "late", "change"): "どんな状況になったら、別の場所で待とうと思いますか？",
@@ -1419,7 +1421,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "tired_evening", "priority"): "今の自分に合う休み方を、何を手がかりに選びますか？",
     ("日々の過ごし方", "housework", "change"): "何をきっかけに、作業の途中で別の用事を優先しますか？",
     ("日々の過ごし方", "between_tasks", "first_action"): "まず何をしますか？",
-    ("これからのこと", "learning_goal", "boundary"): "一度にいくつまでなら、無理なく学び始められそうですか？",
+    ("これからのこと", "learning_goal", "boundary"): "一度に学び始める内容は、いくつまでなら無理がなさそうですか？",
     ("これからのこと", "uncertainty", "first_action"): "まず何を準備しますか？",
     ("これからのこと", "time_budget", "priority"): "取り組む時間帯は、何を目安に選びますか？",
     ("人間関係", "cancel", "cue"): "別の日を提案するなら、相手の予定について何を聞いておきたいですか？",
@@ -1553,7 +1555,13 @@ _EARLIER_PRIORITY = {
 _EARLIER_FAVOR_CUE = {
     ("人間関係", "favors", "cue"): "返事をする前に、頼まれたことについて相手に何を確かめたいですか？",
 }
-_EARLIER_THEME_BODIES = (_EARLIER_FAVOR_CUE, _EARLIER_PRIORITY, _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
+_EARLIER_FUTURE_LIMITS = {
+    ("これからのこと", "several_goals", "boundary"): "いくつまでなら、同じ時期に無理なく始められそうですか？",
+    _BREAK_LIMIT: "一週間の休みのうち、何日分まで予定を入れたいですか？",
+    ("これからのこと", "learning_goal", "boundary"): "一度にいくつまでなら、無理なく学び始められそうですか？",
+}
+_EARLIER_THEME_BODIES = (_EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY, _EARLIER_DAILY_BODIES,
+                         _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     **{position: (THEME_TARGET_FORMS[position], body) for version in _EARLIER_THEME_BODIES
@@ -1942,6 +1950,14 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
             f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{THEME_EDITING_FORMS[key]}"
         for version in (_PREVIOUS_CONDITIONAL_BODIES, *_EARLIER_THEME_BODIES)
         for key, body in version.items()
+        if key != _BREAK_LIMIT
+    },
+    # The week moved from the question body to the opening. Accept only
+    # the full former questions where this condition was already present.
+    **{
+        (_BREAK_LIMIT[0], f"{THEME_SCENES[_BREAK_LIMIT[0]]['break']}、{version[_BREAK_LIMIT]}"):
+            f"{THEME_SCENE_WORDING[_BREAK_LIMIT]}、{THEME_EDITING_FORMS[_BREAK_LIMIT]}"
+        for version in (_PREVIOUS_CONDITIONAL_BODIES, _EARLIER_FUTURE_LIMITS)
     },
     **{
         (key[0], f"{THEME_SCENES[key[0]][key[1]]}、{THEME_TARGET_FORMS[key]}"):

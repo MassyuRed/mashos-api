@@ -275,7 +275,7 @@ def _decision(text, question, start, end):
             return
         action = '断った' if last.act.startswith('断') else '引き受けた'
         return last.requester, last.task, last.when + action
-    matches = [r for r in task_replies(text) if question and not r.reason and question in (r.question, r.previous_question)
+    matches = [r for r in task_replies(text) if not r.reason and r.matches_question(question)
                and r.quote == text[start:end] and text.count(r.quote) == 1]
     if len(matches) != 1:
         return
@@ -323,6 +323,18 @@ def _single_theme(theme, question, text):
                 THEME_SCENE_WORDING.get(key, THEME_SCENES[theme][scene]) + '、' + THEME_EDITING_FORMS[key])
 
     value = text.removesuffix('。').removesuffix('です')
+    if theme == 'これからのこと':
+        if matches('break') and '一週間' in issued and '何日' in issued:
+            days = re.fullmatch(r'([0-7０-７零一二三四五六七])(?:日(?:間|分)?)?((?:くらい|ぐらい)?(?:まで)?)', value)
+            if days:
+                return '一週間休めるとしたら', '予定を入れたい日数の目安', days[1] + '日' + days[2]
+        if 'いくつ' in issued and re.fullmatch(rf'(?:{_AMOUNT}|[0０零])(?:つ|個)?(?:くらい|ぐらい)?(?:まで)?', value):
+            if matches('several_goals'):
+                return '始めたいことがいくつかあるとき', '同じ時期に無理なく始められそうなことの数', value
+            if matches('learning_goal'):
+                return '次に学ぶことを選ぶとき', '一度に無理なく学び始められそうなことの数', value
+            if matches('change_habits'):
+                return '暮らしが変わるとき', '新しい暮らしでも無理なく続けられそうな習慣の数', value
     if re.fullmatch(_AMOUNT, value):
         # A number by itself only takes a unit explicitly requested by
         # the original question. A display edit cannot supply that unit.

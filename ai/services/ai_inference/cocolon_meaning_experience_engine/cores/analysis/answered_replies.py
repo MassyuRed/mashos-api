@@ -98,8 +98,14 @@ def _daily(memo, action, answers):
         wish = rows[1].words['wish']
         description += f'「{wish}」と思っています。'
         context.append(f'希望は「{wish}」')
-    if description == criterion:
-        return
+    if not label and len(rows) == 1:
+        # One answered question can name a concern before any action.
+        # Keep this tied to the original alternatives, not a general rule.
+        decision = '買うかどうか' if scene.daily_choice == 'purchase' else 'どちらにするか'
+        description += f'{decision}はまだ決まっていません。'
+        label = criterion[:-1]
+        return dict(title=title, criterion=criterion, description=description, detail=description,
+                    context=context, label=f'{label}。{decision}は未定')
     detail = description
     if len(rows) == 3:
         value = rows[2].words['value']
@@ -157,6 +163,12 @@ def answered_structures(source, material, nodes, occupied):
             if any(n['perspective'] != 'SELF' or u['source_mode'] not in modes
                    or (u['unknowns'] and u['unknowns'] != undecided) for n, u, _ in matches):
                 break
+            if not current and not action and len(answers) == 1:
+                # With just two fields, both the question's scene and the
+                # complete reply must be present in the selected evidence.
+                if not any(field['text'].strip().rstrip('。．.') == quote.strip().rstrip('。．.')
+                           for _, _, quote in matches):
+                    break
             if field['source_role'] == 'SUPPLEMENTAL_ANSWER':
                 if field['text'] in further and not any(field['text'].strip().rstrip('。．.') in quote
                                                          for _, _, quote in matches):

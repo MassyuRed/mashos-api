@@ -37,7 +37,8 @@ def _model(prepared):
             if memo.startswith('駅まで'):
                 reply['nodes']['n1']['units']['u1']['unknowns'] = [dict(source_field=1, source_quote=memo)]
             # A wish remains a wish when read alongside a recorded action.
-            reply['nodes']['n4']['units']['u1']['source_mode'] = 'PERSON_WISH'
+            if 'n4' in reply['nodes']:
+                reply['nodes']['n4']['units']['u1']['source_mode'] = 'PERSON_WISH'
         else:
             candidates = json.loads(body['messages'][1]['content']).get('qualification_candidates', {})
             reply['qualification_review'] = {key: dict(status='OPEN', source_quote=part['source_quote'])
@@ -132,3 +133,46 @@ def test_saved_wishes_and_priorities_do_not_decide_the_occasion(choice_sql_sourc
             assert original['id'] == parent
             views.append((body, node))
         assert views[0] == views[-1]
+
+@pytest.mark.parametrize('memo,reply,subject,concern', [
+    ('今夜は外食するか自炊するか迷う。', '食費です。', '外食するか、自炊するか', '食費が気になっています'),
+    ('帰りはバスで帰るか歩くか悩んでる。', '雨が心配です。', 'バスで帰るか、歩くか', '雨が心配です'),
+    ('自転車を買おうか迷っている。', '予算です。', '自転車を買うかどうか', '予算が気になっています'),
+])
+def test_one_answer_can_explain_an_open_choice_without_an_action(
+        choice_sql_source, monkeypatch, memo, reply, subject, concern):
+    db = choice_sql_source
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
+    make = natural_questions.__wrapped__(db, monkeypatch)
+    user, parent = _input(make, db, 'plus', memo, '', ['生活'], '不安', 'medium')
+    owner = _replay(monkeypatch, 'すでに決めましたね。', [])
+    first = run(owner.start(user, parent))
+    assert subject in first['pending_question']['text']
+    result = run(answer(owner, user, first, reply, 'answer'))
+    assert result['state'] == 'COMPLETED' and result['issued_count'] == 1
+    prepared = maps.prepare_semantic_map(user, sql_snapshot(db, user),
+        prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+    material = json.loads(prepared.material_json)
+    assert [f['text'] for f in material['fields']] == [memo, reply]
+    nodes = [dict(node_id=f"n{f['field']}", perspective='SELF', units=[dict(source_mode='RECORDED',
+                  unknowns=[], evidence=[dict(field=f['field'], quote=f['text'])])]) for f in material['fields']]
+    assert len(list(answered_structures(prepared, material, nodes, set()))) == 1
+    for partial in (nodes[:1], nodes[1:]):
+        assert not list(answered_structures(prepared, material, partial, set()))
+    saved = run(service.ensure_map(user, model_source=_model(prepared), paid_only=True))
+    assert saved['report_id']
+    for tier in ('plus', 'premium', 'plus'):
+        db.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+        view = service.map_response_for_renderer(run(service.ensure_map(user, ensure=False)), 'semantic.v3')
+        assert view['report_id'] == saved['report_id']
+        node, = view['meta']['nodes']
+        assert node['node_kind'] == 'STATE_CONTEXT' and '未定' in node['title']
+        assert subject in view['content_text'] and concern in view['content_text']
+        assert concern in node['explanation'] and not view['meta']['edges']
+        assert '決めました' not in view['content_text']
+        evidence = run(service._rpc('analysis_cumulative_evidence',
+            dict(p_user_id=user, p_id=saved['report_id'], p_node=node['node_ref'])))
+        original, = service._project_evidence(user, evidence)
+        assert original['id'] == parent

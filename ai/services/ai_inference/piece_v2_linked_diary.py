@@ -156,6 +156,65 @@ _TASK_PAST = {
 }
 
 
+# An object can be omitted from the *second* field of a short diary.
+# Match the complete predicate in both fields, never the shared kanji
+# alone (e.g. 読めなかった and 読まなかった are different outcomes).
+# The forms below are only for recognition. Neither object nor punctuation
+# is supplied to the finished Piece.
+_INTENT_ACTIVITY = (
+    (r'本|小説|絵本|漫画', '読み', '読もう', '読む', _TASK_PAST['読む']),
+    (r'日記|手紙', '書き', '書こう', '書く', _TASK_PAST['書く']),
+    (r'絵', '描き', '描こう', '描く', _TASK_PAST['描く']),
+    (r'写真|動画', '撮り', '撮ろう', '撮る', r'撮(?:った|らなかった|れた|れなかった)'),
+    (r'ピアノ|ギター', '弾き', '弾こう', '弾く', r'弾(?:いた|かなかった|けた|けなかった)'),
+    (r'部屋|机の上|台所', '片付け', '片付けよう', '片付ける', r'片付け(?:た|なかった|られた|られなかった)'),
+    (r'日記', 'つけ', 'つけよう', 'つける', r'つけ(?:た|なかった|られた|られなかった)'),
+    (r'(?:新しい)?(?:本|靴|服|鞄|バッグ)', '買い', '買おう', '買う', r'買(?:った|わなかった|えた|えなかった)'),
+    ('', '帰り', '帰ろう', '帰る', r'帰(?:った|らなかった|れた|れなかった)'),
+    ('', '休み', '休もう', '休む', r'休(?:んだ|まなかった|めた|めなかった)'),
+    ('', '起き', '起きよう', '起きる', r'起き(?:た|なかった|られた|られなかった)'),
+    ('', '寝', '寝よう', '寝る', r'寝(?:た|なかった|られた|られなかった)'),
+    ('', '走り', '走ろう', '走る', r'走(?:った|らなかった|れた|れなかった)'),
+    ('', '泳ぎ', '泳ごう', '泳ぐ', r'泳(?:いだ|がなかった|げた|げなかった)'),
+    ('', '散歩を?し', '散歩を?しよう', '散歩を?する',
+     r'散歩(?:を?した|を?しなかった|が?できた|が?できなかった)|(?:散歩[はを])?やめた'),
+)
+_INTENT_PATTERNS = tuple(
+    (re.compile(_CONTEXT + (rf'(?P<target>(?:{obj})を)(?:{_PACE})?' if obj else '')
+                + rf'(?:{stem}(?:たい|たかった)(?:です)?|{volition}と思(?:った|ってい?た|っていました|いました)|'
+                  rf'{plain}(?:つもり|予定)(?:だった|でした))(?:(?P<link>けど|けれども?|のに)、?|。)?'),
+     re.compile(outcome))
+    for obj, stem, volition, plain, outcome in _INTENT_ACTIVITY)
+_OUTCOME_START = re.compile(
+    r'(?:(?:雨が降ってい?た|仕事が長引いた|時間がなかった|疲れてい?た)(?:ので|から)、?'
+    rf'|(?:仕事が長引いて|時間がなくて|疲れて)、?)?(?:結局、?|なかなか)?{_CONTEXT}')
+
+
+def _intent_and_outcome(memo, action):
+    """Keep the whole attempt, joining only a written connective."""
+    # An explicit next-day wish and today's non-completion are two
+    # separate observations. Never splice them or infer another attempt.
+    tomorrow = re.match(r'明日(?:こそ)?は、?', memo)
+    if tomorrow and not (action.startswith('今日は') and action.removesuffix('。').endswith('なかった')
+                         and memo.removesuffix('。').endswith(('たい', 'たいです'))):
+        return None
+    for intention, result in _INTENT_PATTERNS:
+        match = intention.fullmatch(memo, tomorrow.end() if tomorrow else 0)
+        if not match:
+            continue
+        event = action.removesuffix('。')
+        if not match['link']:
+            event = _RESULT.sub('', event, count=1)
+        if event.endswith(('なかった', 'ませんでした')):
+            event = event.removeprefix('少ししか')
+        event = _OUTCOME_START.sub('', event, count=1)
+        target = match.groupdict().get('target')
+        if target and event.startswith(target):
+            event = event[len(target):]
+        if result.fullmatch(event):
+            return (memo + action,) if match['link'] else (memo, action)
+
+
 def _diary_after_activities(paragraphs, action, obj, activity):
     """Keep a named wish and its actual outcome after unrelated chores."""
     from piece_v2_generation import (
@@ -584,6 +643,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
     # Only the literal reader can group several lines into one visible block.
     if not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97:
         return None
+    if attempt := _intent_and_outcome(memo, action):
+        return attempt
     if _considered_options(memo, action):
         return memo, action
     if _daily_choice(memo, action):

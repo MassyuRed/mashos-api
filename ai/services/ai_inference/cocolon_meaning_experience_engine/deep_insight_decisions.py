@@ -192,7 +192,16 @@ class TaskReply(Decision):
         return (self.quote.endswith(quote) and quote.endswith(self.act)
                 and sum(line.endswith(quote) for line in self.context[1:]) == 1)
 
+    def matches_question(self, prompt):
+        # Older questions about a changed reply had two variants, with
+        # and without the redundant その後に. Keep both exact readings.
+        return bool(prompt and (prompt in (self.question, self.previous_question)
+                                or (self.when == "その後" and prompt ==
+                                    self.previous_question.replace("あと、その後に", "あと、"))))
+
     def same_prompt(self, prompt):
+        if self.matches_question(prompt):
+            return True
         verb = "断" if self.act.startswith("断") else "引き受け"
         if self.requester:
             return (self.requester + "から" in prompt and
@@ -260,18 +269,21 @@ def task_replies(text):
         if not act or task not in line:
             return ()
         verb = "断る" if decision.answer == "断った" else "引き受ける"
+        previous = ""
         if account.changed:
             if len(lines) == 3 and "だけ" in line:
                 question = (f"{listed}をいったん{account.prior}あと、"
                             f"{account.when}に{task}だけ{decision.answer}のはなぜですか？")
+                if account.when == "その後":
+                    previous = question
+                    question = question.replace("あと、その後に", "あと、")
             else:
-                question = f"{task}をいったん{account.prior}あと、{account.when}に{verb}決め手になったのは何でしたか？"
+                first = f"{task}をいったん{account.prior}あと、"
+                previous = f"{first}{account.when}に{verb}決め手になったのは何でしたか？"
+                time = "翌日に" if account.when == "翌日" else ""
+                question = f"{account.who}から頼まれた{first}{time}{decision.answer}のはなぜですか？"
         else:
             question = f"{account.who}から{listed}を頼まれたとき、{task}を{verb}決め手になったのは何でしたか？"
-        previous = ""
-        if account.changed and account.when == "その後":
-            previous = question
-            question = question.replace("あと、その後に", "あと、")
         if (len(tasks) == 2 and len(lines) == 3 and not account.when
                 and len({choice.answer for choice in choices}) == 2
                 and all(row.startswith(choice.task + "は") for row, choice in zip(lines[1:], choices))):
