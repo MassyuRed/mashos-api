@@ -209,15 +209,41 @@ def _read(text):
     return _Reply(event[0] if event else '', target, action, reason, day[0].rstrip('、はに') if day else '')
 
 
+_TIME_REASON = re.compile(
+    r'(?:仕事|会議|用事|授業|部活|作業)が(?:(?:(?:予定|いつも)より)?(?:早く|早めに|遅く)?終わった|長引いた|終わらなかった)'
+    r'|時間(?:に余裕)?が(?:あった|なかった|できた|取れた|取れなかった|空いた)'
+    r'|(?:予定|先約|用事)が(?:あった|なかった|重なった|重なっていた|空いた)')
+_HELP_REPLY = re.compile(
+    rf'(?P<target>(?:{_REQUEST_TARGET}の){{0,3}}お?手伝い)を(?:引き受けた|引き受けました|断った|断りました)')
+
+
+def _timed_help(text):
+    """One completed reply in the same sentence as its stated time constraint."""
+    clause = _BEFORE.fullmatch(text.removesuffix('。'))
+    if not clause or not _SELF.match(clause['action']) or not _TIME_REASON.fullmatch(clause['why']):
+        return
+    action = _SELF.sub('', clause['action'], count=1)
+    help_reply = _HELP_REPLY.fullmatch(action)
+    if help_reply and len(action) <= 40 and source_context_allows_finite_hints(text):
+        return _Reply('', help_reply['target'], action, clause['why'], '')
+
+
 def accepted_choice(record, fields, origins):
     if set(fields) != {'memo'}:
         return
     field, text = fields['memo']
     if (field['source_role'] not in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
-            or field['text'] != text or not field.get('fragment_is_complete_field', True)
-            or not (reading := _read(text))):
+            or field['text'] != text or not field.get('fragment_is_complete_field', True)):
         return
     number = field['field']
+    if len(origins) == 1 and (reply := _timed_help(text)):
+        if field['source_role'] != 'ORIGINAL_INPUT' or tuple(origins.get(number, ())) != (('RECORDED', text),):
+            return
+        return WrittenChoice(record, (dict(field=number, quote=text),), reply.reason, reply.action,
+                             reply.forms, 'acceptance_reasons', paired_topic=reply.target)
+    reading = _read(text)
+    if not reading:
+        return
     if (reading.reasons or reading.forms[0] == '断った') and field['source_role'] != 'ORIGINAL_INPUT':
         return
     sources = origins.get(number, ())
@@ -328,6 +354,14 @@ def _revision_text(reading):
 
 
 def single_acceptance(text):
+    if timed := _timed_help(text):
+        plain, polite = timed.forms
+        reply = f'{timed.target}を{plain}'
+        criterion = f'{timed.target}を{polite}。'
+        return dict(title=f'手伝いを{plain}理由', criterion=criterion,
+                    description=criterion + f'理由として「{timed.reason}」と書いています。',
+                    label=f'{timed.reason}ので、{reply}', context='理由と返事',
+                    detail=f'{reply}のは、{timed.reason}からです。', timed_help=True)
     reading = _read(text)
     if not reading or not reading.corrected:
         return
