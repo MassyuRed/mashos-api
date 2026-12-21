@@ -4,6 +4,7 @@ import hashlib
 import re
 
 from .deferred_replies import _FINAL, _WAIT
+from .if_choice_commitments import _YEN
 from .ordinary_choice_evidence import _PLAN_CHANGE, _REPLY_STATE, _SELF_REFERENCE
 from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group, read_requesters
 
@@ -17,6 +18,15 @@ _BACKGROUND = re.compile(
 _AMOUNT = r'(?:[1-9１-９][0-9０-９]?|[一二三四五六七八九]|[二三四五六七八九]?十[一二三四五六七八九]?)'
 _DAY_HOURS = re.compile(r'(?:[1-9１-９]|[1１][0-9０-９]|[2２][0-4０-４]|[一二三四五六七八九]|十[一二三四五六七八九]?|二十[一二三四]?)')
 _NUMBER_WIDTH = str.maketrans('０１２３４５６７８９', '0123456789')
+# Retain the speaker's amount and qualifier verbatim. Neither the question
+# nor an unqualified number supplies the currency or an actual purchase.
+_YEN_LIMIT = re.compile(rf'(?:{_YEN}|零円)(?:くらい|ぐらい)?(?:まで|以内)?')
+_BUDGET_TOPICS = {
+    'repair': ('長く使った道具を直すか迷ったとき', '修理代として出せそうな金額の目安'),
+    'shopping': ('予定外の買い物を考えたとき', 'もともとの予算に上乗せできそうな金額の目安'),
+    'thanks': ('助けてもらった相手にお礼をしたいとき', 'お礼の品に無理なく使えそうな金額の目安'),
+    'shared_cost': ('何人かで費用を分けて払うとき', '自分が多めに払う場合に納得できる金額の上限'),
+}
 _BEDTIME = re.compile(
     r'(?:(?:[01]?[0-9]|2[0-3])|(?:午前|午後)(?:[1-9]|1[0-2]))時(?:半|[0-5]?[0-9]分)?(?:ごろ|頃|まで)?')
 _DURATION = rf'{_AMOUNT}(?:時間半?|分)'
@@ -174,6 +184,7 @@ def reason_question_ids(owner, snapshot):
 
 def verified_targets(owner, snapshot, material):
     """Join the two existing owner-scoped RPCs, rejecting stale IDs, versions and spans."""
+    from ...deep_insight_decisions import delayed_replies
     from ...deep_insight_question import (
         _bind_anchor, _effective_decision, _normal, _record_target_scope, _source, _text_key,
     )
@@ -221,7 +232,8 @@ def verified_targets(owner, snapshot, material):
             continue
         # Rebuild the same target as the question writer from the live row.
         reference = _source(source, field=field, text=text, recorded_at=source['created_at'])
-        anchor = reference and _bind_anchor(reference, text[start:end])
+        reply = next((item for item in delayed_replies(text) if item.quote == text[start:end]), None)
+        anchor = reference and _bind_anchor(reference, text[start:end], choice=reply)
         if not anchor or anchor.start != start or anchor.end != end:
             continue
         scope = _record_target_scope(anchor, _effective_decision(anchor))
@@ -312,7 +324,7 @@ def _priority_criteria(value, options):
 
 def _single_theme(theme, question, text):
     from ...deep_insight_theme import (
-        THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING,
+        THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING, THEME_TARGET_FORMS,
     )
 
     issued = question
@@ -324,6 +336,16 @@ def _single_theme(theme, question, text):
                 THEME_SCENE_WORDING.get(key, THEME_SCENES[theme][scene]) + '、' + THEME_EDITING_FORMS[key])
 
     value = text.removesuffix('。').removesuffix('です')
+    if isinstance(issued, str) and 'いくら' in issued and _YEN_LIMIT.fullmatch(value.translate(_NUMBER_WIDTH).replace('，', ',')):
+        for scene, (title, criterion) in _BUDGET_TOPICS.items():
+            if matches(scene):
+                return title, criterion, value
+        # Both reviewed gift questions can be issued without a display edit.
+        if theme == '自分の価値観':
+            lead = THEME_SCENES[theme]['useful_gift'] + '、'
+            if issued in (lead + THEME_TARGET_FORMS[theme, 'useful_gift', 'boundary'],
+                          lead + '無理なく贈り物に使える金額の上限はいくらですか？'):
+                return '贈り物を選ぶとき', '贈り物に無理なく使えそうな金額の目安', value
     if theme == 'これからのこと':
         if matches('break') and '一週間' in issued and '何日' in issued:
             days = re.fullmatch(r'([0-7０-７零一二三四五六七])(?:日(?:間|分)?)?((?:くらい|ぐらい)?(?:まで)?)', value)

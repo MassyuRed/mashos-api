@@ -9474,6 +9474,14 @@ def _everyday_choice_response(scene, rows, original):
     text = scene.observation
     anxious = feeling and original.get('emotions') == ['不安']
     if not rows:
+        if scene.daily_task and action and feeling:
+            if anxious and feeling.startswith('とても'):
+                return (f'{action}のですね。{status}と伺いました。'
+                        f'今、{feeling}でいらっしゃることも、Emlisは気にかけています。')
+            if original.get('emotions') == ['平穏']:
+                return f'{status}のですね。{action}ことと、今の{feeling}を聞かせてくださってありがとうございます。'
+            if scene.daily_choice == 'chore':
+                return f'{action}のですね。{status}ことも、今の{feeling}も伝わってきました。'
         if anxious:
             if scene.daily_choice == 'meal':
                 return text + f'{feeling}もある中で、食事の時間にほっとひと息つけますように。'
@@ -9494,12 +9502,18 @@ def _everyday_choice_response(scene, rows, original):
     topic, mood = rows[0]['topic'], rows[0]['mood']
     if len(rows) == 1:
         concern = f'{topic}が{mood}な' if mood else f'{topic}が気になっている'
-        if scene.feeling.endswith('考えている'):
+        if scene.daily_task and mood and feeling:
+            # Keep the selected intensity with the present feeling. It
+            # need not describe the concern named in the answer.
+            ongoing = status.removesuffix('いる') + 'いて' if status.endswith('いる') else status + '中で'
+            return (preparation + f'{ongoing}、{concern}のですね。'
+                    f'今の{feeling}も、Emlisに伝わってきました。')
+        if scene.feeling.endswith('考えている') or (scene.daily_task and status.endswith('いる')):
             if action.startswith(topic + 'を'):
                 text = f'{action}のですね。{status.removesuffix("いる")}いて、{concern.removesuffix("な")}と伺いました。'
             else:
                 text = preparation + f'{status.removesuffix("いる")}いて、{concern}のですね。'
-        elif scene.feeling.endswith(('決めかねている', '決めていない', '決められない')):
+        elif scene.feeling.endswith(('決めかねている', 'ない')):
             # The answer names a concern, not a cause or a decision.
             if feeling:
                 return text + f'{concern}ことも、今の{feeling}も、Emlisに伝わってきました。'
@@ -9537,6 +9551,14 @@ def _everyday_choice_response(scene, rows, original):
         value += 'こと'
     if value.endswith('たい'):
         return text + f'{lead}中でも、{wish}という思いが伝わってきました。選ぶときには、{value}のですね。'
+    if scene.daily_task:
+        if value == '無理をしないこと':
+            return text + f'{lead}中で、{wish}という思いが伝わってきました。どちらの時間を選んでも、{value}が大切なのですね。'
+        if scene.daily_choice == 'laundry':
+            return text + f'{lead}中で、{wish}というお気持ちが伝わってきました。洗濯の時間を決めるうえで、{value}を重視したいのですね。'
+        if scene.daily_choice == 'study':
+            return text + f'{lead}中で、{wish}という思いが伝わってきました。{scene.task_timing}を考えるときは、{value}も大切なのですね。'
+        return text + f'{lead}中で、{wish}という思いが伝わってきました。{scene.task_timing}を決めるときに大切なのは、{value}なのですね。'
     if scene.daily_choice == 'timing':
         return text + f'{lead}中で、{wish}という思いが伝わってきました。お返事で大切にしたいのは、{value}なのですね。'
     if value == '無理をしないこと':
@@ -9550,6 +9572,8 @@ def _everyday_choice_response(scene, rows, original):
             return text + f'{lead}中で、{wish}という思いが伝わってきました。どちらを選ぶにしても、{value}を大切にしたいのですね。'
         return text + f'{lead}中で、{wish}というお気持ちと、食事を選ぶときに{value}を大切にしたいという思いが伝わってきました。'
     if scene.daily_choice == 'travel':
+        if value in ('交通費', '費用'):
+            return text + f'{lead}中で、{wish}という思いが伝わってきました。移動手段を選ぶときは、{value}も大切な判断材料なのですね。'
         return text + f'{lead}中で、{wish}と考えていらっしゃるのですね。移動手段を選ぶときに{value}を大切にしたいという思いも伝わってきました。'
     return text + f'{lead}中で、{wish}という思いも伝わってきました。どちらを選ぶか考えるうえで、{value}が大切なのですね。'
 
@@ -9856,7 +9880,8 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
                                      else 'ほかには特にないのですね。') + follow
                 if (scene.daily_choice or wish or len(answers) == 2) and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
                     if scene.daily_choice and len(answers) == 3:
-                        return prefix + 'どちらを選ぶか決めるときに、特に優先したいことはないのですね。' + follow
+                        when = scene.task_timing or 'どちらを選ぶか'
+                        return prefix + f'{when}決めるときに、特に優先したいことはないのですね。' + follow
                     if wish:
                         return prefix + '今のところ、ほかにご希望はないのですね。' + follow
                     return prefix + '返事の前に確かめたいことは特にないのですね。' + follow

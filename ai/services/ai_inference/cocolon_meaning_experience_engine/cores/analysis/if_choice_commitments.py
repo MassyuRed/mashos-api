@@ -209,17 +209,23 @@ def kept_decisions(limits):
                 yield peer, _delegates_decision(peer)
 
 
+def _hands_off(topic, adviser):
+    handoff = r'(?:任せ|委ね)(?:る|ます|て(?:から)?|(?=、))|決めてもら(?:う|います|って(?:から)?)'
+    return (rf'(?:{adviser}に[、 ]*{topic}を|{topic}(?:は|を|も)[、 ]*{adviser}に)(?:{handoff})'
+            r'(?=。|、|$|自分|ことにし)')
+
+
 def _delegates_decision(peer):
     # Distinguish deciding for the writer from offering advice or deciding
     # a separate matter such as when to meet.
     names = {peer, _SAME.get(peer, peer)}
     names.update(name for name, canonical in _SAME.items() if canonical in names)
-    person = rf'(?:{"|".join(sorted(names))}|相談相手|相手)に'
-    handoff = r'(?:任せ|委ね)(?:る|ます|て(?:から)?)|決めてもら(?:う|います|って(?:から)?)'
+    person = rf'(?:{"|".join(sorted(names))}|相談相手|相手)'
+    # "姉が参加するかは姉に任せる" leaves the writer's decision intact.
+    topic = rf'(?:(?:私|わたし|自分)が|(?<!が)){_DECISION}'
     return re.compile(
-        rf'(?:{person}{_DECISION}を|{_DECISION}(?:は|を)[、 ]*{person})(?:{handoff})'
-        r'(?=。|、|$|自分|ことにし)|'
-        rf'(?:^|[。、 ]|最後は|最終的には?){person}(?:私の代わりに)?決めてもら(?:う|います)(?=。|、|$|自分)')
+        _hands_off(topic, person) +
+        rf'|(?:^|[。、 ]|最後は|最終的には?){person}に(?:私の代わりに)?決めてもら(?:う|います)(?=。|、|$|自分)')
 
 
 _NAME_LIMIT = re.compile(
@@ -674,9 +680,33 @@ _INVITEE = re.compile(
     r'(?:本人|自身)?に(?:任せたい|委ねたい|決めてほしい|選んでほしい)(?:です)?')
 
 
+_MY_ATTENDANCE = rf'(?:私|わたし|(?<![がは])自分)(?:が{_ATTEND}か(?:どうか)?|の(?:参加|出席|出欠))'
+_DECIDE_MINE = re.compile(
+    rf'{_MY_ATTENDANCE}(?:は|を)[、 ]*(?:自分で|私が|わたしが)(?:決め|選び)たい(?:です)?')
+_DECIDE_THEIRS = re.compile(rf'(?P<attendee>{_PERSON})が' + _INVITEE.pattern)
+_OTHER_DECIDER = rf'(?:{_ADVISER}|相手|その人)'
+_DELEGATES_MINE = re.compile(
+    _hands_off(_MY_ATTENDANCE, _OTHER_DECIDER) +
+    rf'|(?:{_MY_ATTENDANCE}(?:は|を|も)[、 ]*{_OTHER_DECIDER}が|{_OTHER_DECIDER}が{_MY_ATTENDANCE}を)'
+    r'(?:決め|決定し)ます[。！]')
+
+
+def attendance_choices(limits):
+    """Respect who decides for each person at a shared event."""
+    for limit in limits:
+        for part in _clauses(limit):
+            if _DECIDE_MINE.fullmatch(part):
+                yield _DELEGATES_MINE, 'ご自身が参加するかどうかを決める前に、何を確かめたいですか？'
+            if decision := _DECIDE_THEIRS.fullmatch(part):
+                peer = decision['attendee']
+                if re.fullmatch(_participant(peer), decision['peer']):
+                    yield _accepts_for(peer), f'参加するかどうかを{peer}に任せるなら、どんなふうに話したいですか？'
+
+
 def _accepts_for(peer):
-    who = rf'(?:{peer}|相手|本人|その人)'
+    who = _participant(peer)
     me = r'(?:私|わたし|こちら|自分)(?:が|で)'
+    attendance = rf'{who}(?:(?:が|も){_ATTEND}か(?:どうか)?|の(?:参加|出席|出欠))'
     before = (rf'(?:(?:{who}の)?(?:返事|返信|回答|承諾)(?:を待たずに?|をもらう前に|が来る前に)|'
               rf'{who}に確認せずに?)[、 ]*')
     share = rf'(?:[二2２](?:人分|名分|枚|席)|{who}の分)'
@@ -687,8 +717,7 @@ def _accepts_for(peer):
     return re.compile(
         rf'{before}(?:{price})?(?:{share}(?:の{ticket})?(?:を|も)|{ticket}を{share})(?:先に|まとめて)?'
         r'(?:買い|購入し|取り|予約し|手配し)ます[。！]|'
-        rf'(?:{who}(?:が|も)(?:一緒に)?(?:行く|来る|参加する|出席する)か(?:どうか)?|'
-        rf'{who}の(?:参加|出席|出欠))(?:は|を)[、 ]*{me}(?:決め|決定し)ます[。！]|'
+        rf'(?:{attendance}(?:は|を|も)[、 ]*{me}|{me}[、 ]*{attendance}を)(?:決め|決定し)ます[。！]|'
         rf'{who}(?:は|も|が)(?:きっと|必ず|当然)?(?:一緒に)?(?:来てくれ|行き|参加し(?:てくれ)?|出席し)ます[。！]|'
         rf'{who}を(?:無理に|強引に|必ず)(?:連れ出し|連れて行き|参加させ)ます[。！]|'
         rf'(?:^|。|(?:私が|私は|こちらで)[、 ]*)(?:{who}の分も(?:先に|勝手に|まとめて)?|'
@@ -782,8 +811,9 @@ def _clauses(limit):
             part = sentence[start:comma.start()].strip()
             normalized = unicodedata.normalize('NFKC', part)
             if any(check.fullmatch(normalized) for check in (
-                    _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME, _ADVICE_ON_REQUEST, _LET_FINISH,
-                    _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT, _KEEP_DECISION, _DECLINE_ADVICE, _LATER)):
+                    _DECIDE_MINE, _DECIDE_THEIRS, _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME,
+                    _ADVICE_ON_REQUEST, _LET_FINISH, _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT,
+                    _KEEP_DECISION, _DECLINE_ADVICE, _LATER)):
                 yield part
                 start = comma.end()
         rest = sentence[start:].strip()

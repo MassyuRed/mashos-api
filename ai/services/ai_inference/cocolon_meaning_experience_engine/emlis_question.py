@@ -4304,10 +4304,21 @@ class OpenExperience(NamedTuple):
     daily_choice: str = ""
     comparison: str = ""
     daily_preparation: str = ""
+    daily_task: str = ""
+    task_verb: str = ""
 
     @property
     def daily_status(self):
         return _daily_status(self.subject, self.feeling)
+
+    @property
+    def task_timing(self):
+        if not self.daily_task:
+            return ''
+        if self.daily_choice == 'study' and self.task_verb in ('する', 'やる'):
+            return f'{self.daily_task}にいつ取り組むか'
+        verb = 'する' if self.task_verb == 'やる' else self.task_verb
+        return f'{self.daily_task}をいつ{verb}か'
 
 
 # The calendar constraint is explicit. Whether it can move and what
@@ -4373,6 +4384,49 @@ def _daily_pair(first, second):
     return rf'(?:{first}か[、，,]?{second}か|{second}か[、，,]?{first}か)'
 
 
+class _TimedTask(NamedTuple):
+    objects: str
+    verbs: str
+    preparation: str
+    concern: str
+    wish: str
+    value: str
+    ask: str
+
+
+_TIMED_TASKS = {
+    'laundry': _TimedTask('洗濯', 'する|やる|済ませる', '天気予報|天気|洗濯物の量',
+                          '天気|雨|干す場所|乾くかどうか|洗濯物の量|音',
+                          '(?:外|部屋|室内)に干し|部屋干しし|早く乾かし',
+                          '乾きやすさ|干す場所|天気|静かさ', 'どんなふうに洗濯したいですか？'),
+    'writing': _TimedTask('レポート|報告書|原稿|企画書', '書く|仕上げる|まとめる', '締め?切り?|期限|資料|提出期限',
+                          '締め?切り?|期限|提出期限|内容|集中力|進み具合',
+                          '(?:落ち着いて|集中して|丁寧に|ゆっくり)?(?:書き|仕上げ|まとめ)',
+                          '正確さ|丁寧さ|集中できる時間|締め?切り?|期限', 'どんなふうに書きたいですか？'),
+    'study': _TimedTask('宿題|課題|予習|復習', 'する|やる|済ませる|終わらせる|進める', '残りのページ数|締め?切り?|提出期限|範囲',
+                        '締め?切り?|提出期限|残りの量|残りのページ数|集中力',
+                        '(?:落ち着いて|集中して|丁寧に|ゆっくり)?(?:取り組み|進め)',
+                        '集中できる時間|丁寧さ|提出期限|理解すること', 'どう進めたいですか？'),
+    'chore': _TimedTask('掃除|片付け|片づけ|洗い物', 'する|やる|済ませる|終わらせる', '掃除道具|洗剤の残り',
+                        '音|物音|騒音|残りの量|近所への迷惑',
+                        '(?:静かに|手早く|ゆっくり|少しずつ)(?:済ませ|片付け|進め)',
+                        '静かさ|近所への配慮|手軽さ', 'どんなふうに進めたいですか？'),
+}
+
+
+def _task_options(kind, task):
+    # A single task with two possible times. The second clause can omit
+    # the object, but cannot replace the task or introduce a second actor.
+    today = r'(?:今すぐ|今から|これから|今夜(?:のうちに)?|今日(?:のうちに|中に)?|今)'
+    # 今日レポートを書く and レポートを今日書く have the same object.
+    # Capture it once so an explicit second object must be identical.
+    first = (rf'(?:(?P<{kind}_early>{today})は?)?(?P<{kind}_object>{task.objects})'
+             rf'(?({kind}_early)を?|(?:は|を){today})')
+    return (rf'(?P<{kind}>{first}(?P<{kind}_verb>{task.verbs})か[、，,]?'
+            rf'明日(?:の朝|の午前中|の夜)?(?:に(?:する|回す)|に?(?:(?P={kind}_object)を?)?(?P={kind}_verb))か)')
+
+
+_TASK_OPTIONS = '|'.join(_task_options(kind, task) for kind, task in _TIMED_TASKS.items())
 _DAY_OPTIONS = _daily_pair(r'(?:外出する|出かける|出掛ける|散歩に行く|散歩する|外に出る)',
                            r'(?:家で|自宅で)?(?:ゆっくり)?休む')
 _MEAL_OPTIONS = _daily_pair(r'(?:自炊する|家で作る|自分で作る|家で食べる|お?弁当にする)',
@@ -4391,12 +4445,15 @@ _EVERYDAY_OPTIONS = re.compile(
     r'(?P<purchase>(?P<item>(?:新しい|欲しかった|気になっている|この|その)?(?:バッグ|かばん|鞄|靴|スニーカー|服|コート|'
     r'財布|時計|本|自転車|スマホ|パソコン|イヤホン|カメラ|ゲーム|家具|机|椅子|ソファ))を(?:買うか(?:どうか|[、，,]?買わないか)?|買おうか))|'
     r'(?P<timing>(?:今|今すぐ|今日(?:のうちに|中に)?)(?P<message>返事|返信)(?:を)?するか[、，,]?'
-    r'明日(?:に|の朝に)?(?:(?P=message)を?)?するか))'
+    r'明日(?:に|の朝に)?(?:(?P=message)を?)?するか)|'
+    rf'{_TASK_OPTIONS})'
     r'(?P<link>で|を|は)?[、，,]?(?P<degree>まだ|少し|ちょっと)?'
     r'(?P<state>迷う|迷います|迷ってい?(?:る|ます)|悩む|悩みます|悩んでい?(?:る|ます)|'
-    r'考え中(?:だ|です)?|考えてい?(?:る|ます)|決めかねてい?(?:る|ます)|決められ(?:ない(?:です)?|ません)|'
-    r'決めて(?:い?ない(?:です)?|いません))')
+    r'(?:考え|迷い|悩み)中(?:だ|です)?|考えてい?(?:る|ます)|決めかねてい?(?:る|ます)|'
+    r'決め(?:られ|きれ|切れ)(?:ない(?:です)?|ません)|(?:決めて|決まって)(?:い?ない(?:です)?|いません))')
 _EVERYDAY_ACTIONS = {
+    **{kind: re.compile(rf'(?:予定表|予定|カレンダー|明日の予定|時計|{task.preparation})を(?:見|調べ|確認し)(?:た|ました)')
+       for kind, task in _TIMED_TASKS.items()},
     'meal': re.compile(r'(?:冷蔵庫(?:の中)?|食材|献立|メニュー|近くの店|お店|予算)を(?:見|調べ|確認し)(?:た|ました)'),
     'travel': re.compile(r'(?:(?:バス|電車)の)?(?:時刻表|時間|運賃|ルート|地図|天気予報|天気)を(?:見|調べ|確認し)(?:た|ました)'),
     'day': re.compile(r'(?:天気予報|天気|予定|カレンダー|時刻表|地図)を(?:見|調べ|確認し)(?:た|ました)'),
@@ -4411,7 +4468,7 @@ def _daily_status(subject, state):
     # This phrase also identifies the uncompleted decision in the saved map.
     if state.endswith('考えている'):
         return f'{subject}を{state}'
-    if state.endswith(('決めかねている', '決められない', '決めていない')):
+    if state.endswith(('決めかねている', '決められない', '決めていない', '決めきれない', '決まっていない')):
         return f'{subject}、{state}'
     return f'{subject}で{state}'
 
@@ -4455,11 +4512,17 @@ def _everyday_choice(memo, action):
         state = '決めかねている'
     elif wording.startswith('決められ'):
         state = '決められない'
+    elif wording.startswith(('決めきれ', '決め切れ')):
+        state = '決めきれない'
+    elif wording.startswith('決まって'):
+        state = '決まっていない'
     else:
         state = '決めていない'
     state = (match['degree'] or '') + state
     observed = _daily_status(subject, state) + 'のですね。'
-    if wording.startswith(('考え', '決め')):
+    if kind in _TIMED_TASKS:
+        prompt = f'{subject}を考えるとき、何か気になることはありますか？'
+    elif wording.startswith(('考え', '決')):
         prompt = observed + '今、気になっていることはありますか？'
     elif kind in ('meal', 'travel'):
         prompt = observed + 'どんなことが気になっていますか？'
@@ -4468,11 +4531,15 @@ def _everyday_choice(memo, action):
     if action:
         plain = re.sub('読みました$', '読んだ', action)
         observed += re.sub('ました$', 'た', plain) + 'と伺いました。'
+    timed = kind in _TIMED_TASKS
     return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind,
-                          daily_preparation=action)
+                          daily_preparation=action, daily_task=match[kind + '_object'] if timed else '',
+                          task_verb=match[kind + '_verb'] if timed else '')
 
 
 _DAILY_TOPICS = {
+    **{kind: f'明日の予定|疲れ|体調|時間|睡眠時間|眠気|体力|{task.concern}'
+       for kind, task in _TIMED_TASKS.items()},
     'meal': '帰宅時間|帰りの時間|時間|疲れ|予算|食費|出費|栄養(?:バランス)?|食材|洗い物|後片付け|準備の時間',
     'travel': '雨|天気|暑さ|寒さ|疲れ|体力|時間|到着時間|混雑|運賃|交通費|遅刻|足元',
     'day': '天気|雨|暑さ|寒さ|疲れ|体調|体力|明日の予定|翌日の仕事|時間|交通費|混雑',
@@ -4480,6 +4547,8 @@ _DAILY_TOPICS = {
     'timing': '時間|時間帯|相手の都合|相手の反応|相手の気持ち|(?:返信|返事|メール)の内容|文面|言い方|伝え方',
 }
 _DAILY_WISHES = {
+    **{kind: rf'(?:早く終わらせ|早めに済ませ|ゆっくり休み|早く寝|少しずつ進め|{task.wish})たい'
+       for kind, task in _TIMED_TASKS.items()},
     'meal': r'(?:(?:家で|外で|自宅で)?(?:ゆっくり|早く|すぐに)?(?:温かいものを|おいしいものを|好きなものを)?食べ|'
             r'(?:早く|ゆっくり)?休み|食費を抑え|洗い物を減らし|手間を省き)たい',
     'travel': r'(?:(?:時間に余裕を持って|余裕を持って|早く|無事に|濡れずに)(?:着き|帰り|行き)|'
@@ -4489,6 +4558,8 @@ _DAILY_WISHES = {
     'timing': r'(?:今|今日中に|明日|早く|すぐに|落ち着いて|ゆっくり|きちんと|丁寧に)?(?:(?:返事|返信|連絡)(?:を)?し|返し|考え|伝え|内容を確認し)たい',
 }
 _DAILY_CRITERIA = {
+    **{kind: f'体調|睡眠時間|休む時間|体力|自分のペース|明日の予定|{task.value}'
+       for kind, task in _TIMED_TASKS.items()},
     'meal': '休む時間|食費|予算|時間|手軽さ|おいしさ|栄養(?:バランス)?|体調|食事の時間|ゆっくり食べられること',
     'travel': '安全(?:性)?|体調|体力|時間|交通費|費用|自分のペース|時間に間に合うこと|安全に着くこと|疲れを残さないこと',
     'day': '天気|体調|体力|健康|休む時間|自分の気持ち|自分のペース|気分転換',
@@ -4515,10 +4586,15 @@ def _purchase_use(subject):
 def _everyday_followup(scene, rows):
     if len(rows) == 1:
         topic = rows[0]['topic']
-        if scene.daily_choice in ('meal', 'travel'):
+        if scene.daily_task or scene.daily_choice in ('meal', 'travel'):
             mood = rows[0]['mood']
             heard = f'{topic}が{mood}なのですね。' if mood else f'{topic}が気になるのですね。'
-            if scene.daily_choice == 'meal':
+            if scene.daily_task:
+                task = _TIMED_TASKS[scene.daily_choice]
+                ask = task.ask if scene.daily_choice == 'laundry' else f'{scene.daily_task}は、{task.ask}'
+                if scene.daily_choice == 'writing' and scene.task_verb != '書く':
+                    ask = f'{scene.daily_task}は、どんなふうに{scene.task_verb[:-1]}たいですか？'
+            elif scene.daily_choice == 'meal':
                 ask = '食事について、ご自身はどうしたいと思っていますか？'
             elif scene.subject.startswith('帰りは') or '帰るか' in scene.subject:
                 ask = 'どんなふうに帰れたらいいと思いますか？'
@@ -4533,6 +4609,8 @@ def _everyday_followup(scene, rows):
         ask = 'どんなふうに過ごしたいですか？' if scene.daily_choice == 'day' else 'どんなふうに返事をしたいですか？'
         return 'pending_wish', f'{topic}が気になる中で、{ask}'
     if len(rows) == 2:
+        if scene.daily_task:
+            return 'pending_priority', f"{rows[1]['wish']}のですね。{scene.task_timing}を決めるとき、何を大切にしたいですか？"
         decide = {'day': '過ごし方', 'purchase': '買うかどうか', 'timing': '返事のタイミング',
                   'meal': 'どちらにするか', 'travel': '移動手段'}[scene.daily_choice]
         return 'pending_priority', f"{rows[1]['wish']}のですね。{decide}を決めるとき、何を大切にしたいですか？"

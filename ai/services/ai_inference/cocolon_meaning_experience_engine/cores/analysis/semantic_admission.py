@@ -6853,7 +6853,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
     raw_edges = packet['edges']
     if material.get('primary_structure_reading') == 'karen.v3' and source_cued:
         _v3_grounded_answer_wishes(material, nodes)
-        if ordinary_reading in ('written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests', 'short_answers'):
+        if ordinary_reading in ('written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests', 'short_answers', 'activity_places'):
             _ground_written_answer_choices(material, nodes)
         raw_edges = _v3_decision_edges(raw_edges, material, nodes)
     edges = [{k: v for k, v in edge.items() if k not in {'from_source', 'to_source'}}
@@ -7020,7 +7020,7 @@ def semantic_node_local_v4_relations(prepared, plan, bodies, packet, *, ordered_
                 ordinary = [entry for entry in ordinary_structure_candidates(prepared, material, nodes,
                                 consumed=occupied, **_ordinary_reading_options(ordinary_reading))
                             if entry['visible']['title'] not in known_titles][:3 - len(axes) - leaf_distinction]
-                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests', 'short_answers')
+                if (ordinary_reading in ('action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests', 'short_answers', 'activity_places')
                         and ordinary and not axes and not leaf_distinction):
                     from .ordinary_structure_evidence import bind_distinct_scene_titles
                     bind_distinct_scene_titles(nodes, ordinary)
@@ -8241,7 +8241,7 @@ def semantic_node_local_v4_commitment_distinction_messages(prepared, plan, bodie
 _ORDINARY_READING_OPTIONS = ('unpunctuated_reason', 'written_time', 'written_order', 'role_appraisal',
                              'field_time', 'shared_actor', 'wish_action', 'wish_contrast', 'feeling_contrast',
                              'mixed_feelings', 'role_in_setting', 'setting_decision', 'paired_context',
-                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests', 'short_answers')
+                             'action_appraisal', 'action_experience', 'memo_experience', 'split_decision', 'written_decision', 'linked_reply', 'answer_reason', 'reply_reasons', 'daily_reasons', 'shared_action', 'recorded_context', 'linked_context', 'related_context', 'situated_context', 'scene_reason', 'deliberation', 'request_context', 'invitation_context', 'support_context', 'request_deliberation', 'reply_chain', 'reply_explanation', 'reply_purpose', 'reply_difference', 'reply_sequence', 'activity_options', 'diary_options', 'adjacent_reasons', 'restated_reasons', 'named_contacts', 'timed_contacts', 'consultation_turns', 'recurring_consultations', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests', 'short_answers', 'activity_places')
 
 
 def _ordinary_reading_options(reading):
@@ -8701,7 +8701,13 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         expanded = candidates('short_answers')
         if any(item.get('answer_context') for item in expanded):
             short_answers = expanded
-    if not (short_answers or paired_requests or deferred_replies or acceptance_reasons or quoted_speakers or revised_consultations or scoped_corrections or repeated_corrections or topic_consultations or repeated_reviews or recurring_consultations or consultations or timed_contacts or contacts or restated or adjacent or diaries or options or sequences or differences or purposes or explained or chains or reconsidered or supports or invitations or requests or deliberations or scenes or situated or related or connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
+    from .activity_places import has_activity
+    activity_places = []
+    if has_activity(material):
+        expanded = candidates('activity_places')
+        if any(item.get('activity_places') for item in expanded):
+            activity_places = expanded
+    if not (activity_places or short_answers or paired_requests or deferred_replies or acceptance_reasons or quoted_speakers or revised_consultations or scoped_corrections or repeated_corrections or topic_consultations or repeated_reviews or recurring_consultations or consultations or timed_contacts or contacts or restated or adjacent or diaries or options or sequences or differences or purposes or explained or chains or reconsidered or supports or invitations or requests or deliberations or scenes or situated or related or connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
             or contrast or feelings or mixed or contextual or decisions or paired or actions or responses or memo_readings or split or complete or linked or answered or replies or daily or repeated):
         return
     unpunctuated_guidance = ('同じ記録で思考欄が「ので」で終わる場合は、読点がなくても、'
@@ -8785,6 +8791,9 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         'どんな状況で何を考え、どう行動したかを記録ごとに確かめます。'
         '相手への影響の予想を実際の反応にせず、返事の保留を承諾や断りに変えません。')
     for reading, admitted, guidance in (
+        ('activity_places', activity_places,
+         '本人が実際にどこで何をしたかと、その理由を記録ごとに確かめます。'
+         '希望を結果に置き換えず、理由の中の場所と実際に行動した場所を区別します。'),
         ('short_answers', short_answers,
          'decision_sourceは本人の返事を質問の発行時と照合した原記録の箇所です。'
          'その返事と、本人が回答した理由を別々の出典で確かめます。'
@@ -9417,9 +9426,12 @@ def prepare_analysis_semantic_map(request, snapshot, *,
             else:
                 local, member_fields = _model_fields_source(single,
                     allow_supplements=True, allow_source_updates=True)
-                if any(s.reply_reasons and s.scoped_memo_range for s in local.sources):
-                    # A pending observation still carries the full old answer.
-                    # Only the surviving answer ranges belong in this request.
+                # Pending handoffs contain all raw answers. Never reintroduce
+                # a superseded reason or a closed turn through this channel.
+                if handoff is not None and any(
+                        s.reply_reasons and s.scoped_memo_range or
+                        s.pending_daily_choice and not any(f['source'] is s for f in member_fields)
+                        for s in local.sources):
                     handoffs.pop(member.saved_record_ref, None)
                 if member.interpretation_corrections and any(s.circumstance_control for s in member.supplements):
                     # Validate the existing complete-replacement rule here so

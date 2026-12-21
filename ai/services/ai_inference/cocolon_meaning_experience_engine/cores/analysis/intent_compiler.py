@@ -3258,6 +3258,12 @@ def _active_sources(source_set, *, correction_scope='current'):
             views.append(answer)
             continue
         if answer.reply_reasons or answer.pending_daily_choice:
+            if answer.pending_daily_choice:
+                from .answered_replies import closed_without_detail
+                # The saved answer is still bound to its exact question. Do
+                # not present a refusal or uncertainty as evidence to the model.
+                if closed_without_detail(source_field_text(answer, 'memo')):
+                    continue
             views.append(answer)
             continue
         if answer.feeling_circumstance_no_update:

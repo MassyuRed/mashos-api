@@ -1,5 +1,15 @@
 """Keep a reply's authored reasons with the occasion the question names."""
+import re
+
 from ... import emlis_question as questions
+
+
+def closed_without_detail(text):
+    """An exact, standalone close supplies no wish or priority to the map."""
+    return re.fullmatch(
+        r'(?:今は)?(?:(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)|'
+        r'(?:答え|言い|話し)たく(?:ない|ありません))(?:です)?',
+        text.strip().rstrip('。．.')) is not None
 
 
 def _daily_rows(scene, answers):
@@ -36,7 +46,12 @@ def checked_reply(issued, answers, memo, action):
             return None
         words.append(answer.answer_text_private)
     if scene.daily_choice:
-        if not _daily_rows(scene, words):
+        # Verify the full sequence above, including the closing turn. Only
+        # earlier, positively identified concerns/wishes can prove a choice.
+        if len(words) > 1 and closed_without_detail(words[-1]):
+            if not questions.weighing_answers(scene, words[:-1]):
+                return None
+        elif not _daily_rows(scene, words):
             return None
         return (), [None] * len(words)
     reasons = questions.compared_reply_reasons(words)
@@ -111,7 +126,7 @@ def _daily(memo, action, answers):
     if len(answers) == 2 and len(rows) == 1:
         description += '今のところ、特に希望はありません。'
         context.append('今のところ、希望は特になし')
-    decision = '買うかどうか' if scene.daily_choice == 'purchase' else 'どちらにするか'
+    decision = scene.task_timing or ('買うかどうか' if scene.daily_choice == 'purchase' else 'どちらにするか')
     if not label and len(rows) == 1:
         # One answered question can name a concern before any action.
         # Keep this tied to the original alternatives, not a general rule.
@@ -129,7 +144,8 @@ def _daily(memo, action, answers):
             detail += f'{decision}を決めるときは、「{value}」と考えています。'
             context.append(f'選ぶときは「{value}」')
         else:
-            detail += f'選ぶときに大切にしたいのは「{value}」です。'
+            when = 'いつにするかを決めるとき' if scene.task_timing else '選ぶとき'
+            detail += f'{when}に大切にしたいのは「{value}」です。'
             context.append(f'大切にしたいのは「{value}」')
     return dict(title=title, criterion=criterion, description=description, detail=detail, context=context,
                 label=(label or criterion[:-1]) + f'。{decision}は未定')

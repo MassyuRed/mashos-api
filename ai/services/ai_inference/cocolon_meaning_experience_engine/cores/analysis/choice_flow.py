@@ -10,6 +10,7 @@ from .acceptance_reasons import REPLY_EDGES, comparison as acceptance_comparison
 from .daily_alternatives import DAILY_EDGES, comparison as alternative_comparison
 from .paired_requests import REQUESTS_EDGE, comparison as requests_comparison
 from .deferred_replies import DEFERRED_EDGE, comparison as deferred_comparison
+from .activity_places import PLACE_EDGE, comparison as place_comparison, verified_place
 from .activity_options import OPTION_EDGE, comparison as option_comparison
 from .quoted_speakers import SPEAKER_EDGE, comparison as speaker_comparison
 from .revised_consultations import REVISION_EDGE, comparison as revision_comparison
@@ -363,6 +364,11 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
         if axis['scope'] == 'in_this_record' and len(axis['node_refs']) == 1:
             from .acceptance_reasons import verified_acceptance
             node = by_ref.get(refs[0]) if refs else None
+            if node and (scene := verified_place(axis, node)):
+                if tier == 'premium':
+                    node['context'] = ['選んだ理由', scene.reason]
+                    section['description'] = node['summary'] = scene.detail
+                continue
             if node and (reading := verified_acceptance(axis, node)):
                 node['explanation'] = reading['description']
                 if tier == 'premium':
@@ -385,7 +391,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
         if (len(links) != 1 or {links[0]['from_ref'], links[0]['to_ref']} != set(refs)
                 or (links[0]['explanation'] != axis['criterion']
                     and not (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
-                             and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, *REVIEW_EDGES, TOPIC_EDGE, REVISION_EDGE, SPEAKER_EDGE, CORRECTION_EDGE, *SCOPED_EDGES, *REPLY_EDGES, DEFERRED_EDGE, REQUESTS_EDGE, *DAILY_EDGES)
+                             and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, *REVIEW_EDGES, TOPIC_EDGE, REVISION_EDGE, SPEAKER_EDGE, CORRECTION_EDGE, *SCOPED_EDGES, *REPLY_EDGES, DEFERRED_EDGE, REQUESTS_EDGE, PLACE_EDGE, *DAILY_EDGES)
                              and links[0]['explanation'] == axis['description'] and len(axis['description']) <= 160))):
             continue
         pair = [by_ref[r] for r in refs]
@@ -393,8 +399,8 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                or n['context'] or n['unknowns'] or not n.get('evidence_badge_count') for n in pair):
             continue
         if (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
-                and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, *REVIEW_EDGES, TOPIC_EDGE, REVISION_EDGE, SPEAKER_EDGE, CORRECTION_EDGE, *SCOPED_EDGES, *REPLY_EDGES, DEFERRED_EDGE, REQUESTS_EDGE, *DAILY_EDGES)):
-            if links[0]['label'] in (PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, *REVIEW_EDGES, TOPIC_EDGE, REVISION_EDGE, SPEAKER_EDGE, CORRECTION_EDGE, *SCOPED_EDGES, *REPLY_EDGES, DEFERRED_EDGE, REQUESTS_EDGE, *DAILY_EDGES):
+                and links[0]['label'] in (_REQUEST_EDGE, _INVITATION_EDGE, _SUPPORT_EDGE, PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, *REVIEW_EDGES, TOPIC_EDGE, REVISION_EDGE, SPEAKER_EDGE, CORRECTION_EDGE, *SCOPED_EDGES, *REPLY_EDGES, DEFERRED_EDGE, REQUESTS_EDGE, PLACE_EDGE, *DAILY_EDGES)):
+            if links[0]['label'] in (PURPOSE_EDGE, DIFFERENCE_EDGE, SEQUENCE_EDGE, OPTION_EDGE, CONTACT_EDGE, CONSULT_EDGE, *REVIEW_EDGES, TOPIC_EDGE, REVISION_EDGE, SPEAKER_EDGE, CORRECTION_EDGE, *SCOPED_EDGES, *REPLY_EDGES, DEFERRED_EDGE, REQUESTS_EDGE, PLACE_EDGE, *DAILY_EDGES):
                 compare = {PURPOSE_EDGE: purpose_comparison, DIFFERENCE_EDGE: difference,
                            SEQUENCE_EDGE: sequence_comparison, OPTION_EDGE: option_comparison,
                            CONTACT_EDGE: contact_comparison, CONSULT_EDGE: consultation_comparison,
@@ -402,7 +408,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                            REVISION_EDGE: revision_comparison, SPEAKER_EDGE: speaker_comparison,
                            CORRECTION_EDGE: correction_comparison, **dict.fromkeys(SCOPED_EDGES, scoped_comparison),
                            **dict.fromkeys(REPLY_EDGES, acceptance_comparison), DEFERRED_EDGE: deferred_comparison,
-                           REQUESTS_EDGE: requests_comparison, **dict.fromkeys(DAILY_EDGES, alternative_comparison)}[links[0]['label']]
+                           REQUESTS_EDGE: requests_comparison, PLACE_EDGE: place_comparison, **dict.fromkeys(DAILY_EDGES, alternative_comparison)}[links[0]['label']]
                 branches = compare([node['explanation'] for node in pair])
             else:
                 from .ordinary_structure_evidence import _request_comparison, _support_comparison
