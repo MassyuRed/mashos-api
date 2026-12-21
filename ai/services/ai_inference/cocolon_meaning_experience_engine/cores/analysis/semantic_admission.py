@@ -530,7 +530,7 @@ class AnalysisModelFieldsInput:
 
 
 def _model_fields_source(request, *, allow_supplements=False, allow_source_updates=False,
-                         allow_empty=False, original_targets_only=False):
+                         allow_empty=False, correction_scope='current'):
     from emlis_ai_grounded_observation_plan import build_final_stage1_grounded_observation_plan
     from .intent_compiler import _active_sources
     frozen = freeze_analysis_sources(request)
@@ -539,7 +539,7 @@ def _model_fields_source(request, *, allow_supplements=False, allow_source_updat
             or not frozen.members or any(m.inclusion_status != 'INCLUDED' for m in frozen.members)):
         raise AnalysisSemanticUnsupported('analysis_model_fields_scope_unsupported')
     # Preserve the normal active-source and COMPLETE-source Safety boundary.
-    active, excluded, updates, replacements = _active_sources(frozen, original_targets_only=original_targets_only)
+    active, excluded, updates, replacements = _active_sources(frozen, correction_scope=correction_scope)
     if not allow_source_updates:
         require(not excluded and not updates and not replacements)
     fields = []
@@ -611,7 +611,8 @@ EMLIS_ANALYSIS_MATERIAL_SCHEMA = 'cocolon.cmee.emlis_analysis_material.v1'
 
 
 def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as_of,
-                                    include_corrected_circumstance=False, original_targets_only=False):
+                                    include_corrected_circumstance=False, original_targets_only=False,
+                                    correction_scope='current'):
     """Reuse the saved Analysis owners for one private, source-bound material.
 
     Active text and finite interpretation are independent results. An unread
@@ -625,6 +626,8 @@ def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as
     from .intent_compiler import (compile_observed_graph,
         analysis_semantic_source_duties)
 
+    if original_targets_only:
+        correction_scope = 'original'
     admitted, projected = emlis_analysis_source_request(request,
         owner_scope=owner_scope, original_record=original_record, as_of=as_of,
         include_corrected_circumstance=include_corrected_circumstance)
@@ -662,8 +665,8 @@ def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as
     reason_codes, active_fields, graph, duties = [], [], None, None
     try:
         _, fields = _model_fields_source(projected, allow_supplements=True,
-            allow_source_updates=True, allow_empty=True, original_targets_only=original_targets_only)
-        graph = compile_observed_graph(frozen, original_targets_only=original_targets_only)
+            allow_source_updates=True, allow_empty=True, correction_scope=correction_scope)
+        graph = compile_observed_graph(frozen, correction_scope=correction_scope)
         stored_fields = []
         for number, field in enumerate(fields, 1):
             source, evidence = field['source'], field['evidence']
@@ -677,7 +680,7 @@ def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as
                 evidence=asdict(evidence)))
             stored_fields.append((number, field['text'], source.record_ref, evidence))
         duties = analysis_semantic_source_duties(frozen, tuple(stored_fields),
-            original_targets_only=original_targets_only)
+            correction_scope=correction_scope)
     except AnalysisSourceError as exc:
         if str(exc) not in pending_reasons:
             raise
@@ -729,7 +732,7 @@ def prepare_emlis_analysis_material(request, *, owner_scope, original_record, as
                 for update in graph.source_updates
             ):
                 return prepare_emlis_analysis_material(request, owner_scope=owner_scope,
-                    original_record=original_record, as_of=as_of, original_targets_only=original_targets_only)
+                    original_record=original_record, as_of=as_of, correction_scope=correction_scope)
             # Old rows rederive from their original scope. Only new material
             # whose exact feeling premise was updated records this choice.
             payload['corrected_circumstance'] = True
@@ -747,9 +750,12 @@ def rederive_saved_emlis_analysis_material(request, *, saved, discard_verified_l
         return current
     thread = request.emlis_thread
     if thread and thread.answers and thread.interpretation_corrections:
-        # An older writer only searched the original. Its stored result
-        # (including the pending case) must still be reproduced in full.
-        legacy = prepare_emlis_analysis_material(request, original_targets_only=True, **options)
+        # Replay the two earlier policies in reverse order. One accepted
+        # whole answers but lacked the corrected feeling grammar. The
+        # earlier one searched only the original. Always match in full.
+        legacy = prepare_emlis_analysis_material(request, correction_scope='answers', **options)
+        if legacy != saved:
+            legacy = prepare_emlis_analysis_material(request, original_targets_only=True, **options)
         if discard_verified_legacy and legacy == saved:
             # The current map must resolve the original sources anew. The
             # legacy derivative is used only to verify an earlier receipt.
