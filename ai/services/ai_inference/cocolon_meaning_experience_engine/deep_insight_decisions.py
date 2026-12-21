@@ -153,13 +153,10 @@ def delayed_replies(text):
     if not hold or not later:
         return ()
     task, who, when = request["task"], request["who"], later["when"]
-    verb = "引き受ける" if later["act"].startswith("引き受け") else "断る"
     first = f"{who}から{task}を頼まれたとき、返事を保留したのはなぜですか？"
-    if when in ("後日", "翌朝"):
-        reply = "引き受けた" if verb == "引き受ける" else "断った"
-        last = f"{who}から{task}を頼まれて返事を保留したあと、{when}{reply}のはなぜですか？"
-    else:
-        last = _later_question(task, when, verb)
+    reply = "引き受けた" if later["act"].startswith("引き受け") else "断った"
+    time = when + "に" if when in ("翌日", "次の日") else when
+    last = f"{who}から{task}を頼まれて返事を保留したあと、{time}{reply}のはなぜですか？"
     return (
         DelayedReply(lines[1], hold["act"], first, "保留したとき", lines, hold["why"] or "", task, "", who),
         DelayedReply(lines[2], later["act"], last, "後の返事", lines, later["why"] or "", task, when, who),

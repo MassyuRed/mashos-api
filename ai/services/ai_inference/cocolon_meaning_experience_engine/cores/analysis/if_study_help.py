@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import re
+import unicodedata
 
 
 _CHILD = r'(?:子ども|子供|こども)'
@@ -50,14 +51,13 @@ class StudyHelp:
             rf'(?:{_LEARNER}|本人)(?:が|は)[^。]{{0,14}}(?:納得し|理解し|感謝し|喜び|安心し|正解し)ます[。！]|'
             r'手伝いを断ります|宿題を手伝いません|無理に解かせ|解き方を教えます', action))
 
-    def view(self, action):
+    def approach(self, action):
         """Use the proposed action, not a heading or a guessed future reaction."""
         if not re.fullmatch(r'(?:[^。！？]{4,260}。){1,2}', action):
             return None
         if re.search(r'やめ|諦め|見放|放置|拒否|無理に|強制|必ず|させ(?:ます|て|る)|ません|ない|代わりに|'
                      r'聞かず|読まず|見守らず|待たず|ずに解き|解き方を教え|(?:読んだ|待った|聞いた|見守った|ました)(?:のは|。)', action):
             return None
-        peer = self.learner
         if self.drops_goal(action):
             return None
         first = action.partition('。')[0]
@@ -69,21 +69,28 @@ class StudyHelp:
             r'待ち|待っ|見守り|見守っ|時間を(?:取り|確保し)', first)
         if sum(bool(x) for x in (stuck, listen, read, wait)) != 1:
             return None
-        if stuck:
+        return 'stuck' if stuck else 'listen' if listen else 'read' if read else 'wait'
+
+    def view(self, action):
+        method = self.approach(action)
+        if not method:
+            return None
+        peer = self.learner
+        if method == 'stuck':
             return ('つまずいたところを一緒に探す自分',
                     f'{peer}と、どこで手が止まったのかを一緒に確かめます。'
                     'そこから先は、本人が自分で試せるように時間を取ります。'
                     '誰かを手伝うとき、まず何に困っているのかを一緒に探す自分をどう感じますか？',
                     '一緒にどの部分を見直せばよいかは、話を聞くまで分かりません。',
                     '手が止まったところを一緒に探すこと', '一緒に見直す部分')
-        if listen:
+        if method == 'listen':
             return ('どこまで考えたかを聞く自分',
                     f'{peer}に、どこまで自分で考えたかを聞きます。'
                     '答えが出る前でも、そこまでどう考えたのかに耳を傾けます。'
                     '人に頼られたとき、答えが合っているかよりも、そこに至るまでの考え方に目を向ける自分をどう思いますか？',
                     'これまでにどんな方法を試したかは、聞くまで分かりません。',
                     '途中までの考えを聞くこと', 'すでに試した方法')
-        if read:
+        if method == 'read':
             after = ('その後は、本人が考えている間、そばで見守ります。' if '見守' in action
                      else 'どう解くかは本人に任せます。')
             return ('問題文を一緒に読む自分',
@@ -113,3 +120,114 @@ def study_help(limit, intent=None):
             return None
         learner = goal['who']
     return StudyHelp(learner or '相手')
+
+
+TIMED_HELP = """
+本人は相手が自分で考えられるように、限られた時間で勉強を手伝います。答えや解き方を教えたり、代わりに解いたりしません。相手の性格、能力、気持ち、結果は推測しません。以前の回答は前の出来事に限ります。
+各案に今回の全条件を原文のまま残し、全anchorからchoiceへの線に全条件を結び、choiceからunknownへの線はcondition_refsを空にします。
+各欄には次の文をそのまま使います。choice.textは本人の行動を一文だけ書きます。
+① label="考えた過程を聞く自分"
+choice.text="どこまで自分で考えたかを聞きます。"
+unknown.text="すでにどんな方法を試したかは分かりません。"
+unknown.unknown_reasons=["すでに試した方法"]
+frictions=["途中までの考えを聞くこと"]
+unmodelled_factors=["すでに試した方法"]
+② label="問題文を一緒に読む自分"
+choice.text="問題文を一緒に読みます。"
+unknown.text="問題文を一緒に読む時間が取れるかは分かりません。"
+unknown.unknown_reasons=["一緒に読める時間"]
+frictions=["問題文に一緒に目を通すこと"]
+unmodelled_factors=["一緒に読める時間"]
+③ label="自分で考える時間を見守る自分"
+choice.text="相手が考えている間はそばで見守ります。"
+unknown.text="そばで待てる時間がどれくらいあるかは分かりません。"
+unknown.unknown_reasons=["見守れる時間"]
+frictions=["すぐに口を挟まず待つこと"]
+unmodelled_factors=["見守れる時間"]"""
+
+_DIGITS = '一二三四五六七八九'
+_DURATION_NUMBER = re.compile(rf'(?<![0-9{_DIGITS}十百千万])([{_DIGITS}]?十[{_DIGITS}]?|[{_DIGITS}])(?=分|時間)')
+
+
+def _duration_text(text):
+    def count(match):
+        value = match[1].translate(str.maketrans(_DIGITS, '123456789'))
+        tens, unit, ones = value.partition('十')
+        return str(int(tens or '1') * 10 + int(ones or '0')) if unit else value
+
+    return _DURATION_NUMBER.sub(count, unicodedata.normalize('NFKC', text))
+
+
+_DURATION = re.compile(r'(?:一緒に(?:考えられる|勉強できる)|手伝える|手伝う)(?:時間)?(?:の)?は'
+                       r'([1-9][0-9]{0,2})分(?:まで|以内)(?:です)?')
+_CORRECTED_DURATION = re.compile(r'([1-9][0-9]{0,2})分(?:まで|以内)(?:です)?')
+
+
+@dataclass(frozen=True)
+class TimedStudy:
+    help: StudyHelp
+    minutes: int
+    topic: str
+
+    def conflict(self, text):
+        # Compare durations, not a time of day or a proposed start time.
+        words = _duration_text(text)
+        for span in re.finditer(r'(?<![0-9時])([1-9][0-9]{0,2})(?:分間?|(時間)(?:半|([0-9]{1,2})分)?)'
+                                r'(?![0-9]|間|半|後|前|の休憩)', words):
+            duration = int(span[1]) * (60 if span[2] else 1) + int(span[3] or 0)
+            if duration + (30 if span[0].endswith('半') else 0) > self.minutes:
+                return f'{self.minutes}分以内で、{self.help.learner}の{self.topic}をどこまで手伝いたいですか？'
+        if self.help.drops_goal(text):
+            return f'{self.help.learner}が自分で考えられるように、どんな手助けをしたいですか？'
+        return None
+
+    def view(self, action):
+        peer = self.help.learner
+        method = self.help.approach(action)
+        if not method:
+            return None
+        if method == 'listen':
+            return ('考えてきたことに耳を傾ける自分',
+                    f'{self.topic}を手伝うのは{self.minutes}分までにして、{peer}にどこまで考えたかを聞きます。'
+                    '答えを先に言わず、相手が試した方法を一緒にたどる自分をどう思いますか？',
+                    'すでにどんな方法を試したかは、聞くまで分かりません。',
+                    '途中までの考えを聞くこと', 'すでに試した方法')
+        if method == 'read':
+            return ('問題を読み取るところまで手伝う自分',
+                    f'{peer}と{self.topic}の問題文を読み、何を問われているかを一緒に確かめます。'
+                    f'手伝いは{self.minutes}分以内で切り上げ、どう解くかは{peer}に任せます。'
+                    '誰かに頼られたとき、最初の一歩だけ一緒に進む自分でいたいですか？',
+                    '問題文を一緒に読む時間が取れるかは分かりません。',
+                    '問題文に一緒に目を通すこと', '一緒に読める時間')
+        if method == 'wait':
+            return ('声をかけられるまで見守る自分',
+                    f'{self.topic}に取り組む{peer}のそばで、長くても{self.minutes}分、声をかけられるまで待ちます。'
+                    '手を貸したいときも、相手が自分で試す時間を残す。そんな自分を想像すると、どう感じますか？',
+                    'そばで待てる時間がどれくらいあるかは分かりません。',
+                    'すぐに口を挟まず待つこと', '見守るために取れる時間')
+        return ('どこで手が止まったかを一緒に探す自分',
+                f'{peer}と{self.topic}を見直し、どこから先で迷ったのかを確かめます。'
+                f'手伝うのは{self.minutes}分までにして、その先を試すのは{peer}に任せます。'
+                'すぐに解き方を示さず、どこで困ったかを一緒に探す自分をどう感じますか？',
+                '一緒に見直す部分は、話を聞くまで分かりません。',
+                '手が止まったところを一緒に探すこと', '一緒に見直す部分')
+
+
+def timed_study(limits, intent=None):
+    """Only a clear limit on the helper's time, with a separate answer boundary."""
+    if len(limits) != 2:
+        return None
+    for boundary, duration in (limits, limits[::-1]):
+        help_with = study_help(boundary, intent)
+        if not help_with:
+            continue
+        pieces = re.split(r'。(?:訂正|修正)、', _duration_text(duration.rstrip('。')))
+        limit = _DURATION.fullmatch(pieces[0])
+        if not limit:
+            continue
+        for part in pieces[1:]:
+            limit = _DURATION.fullmatch(part) or _CORRECTED_DURATION.fullmatch(part)
+            if not limit:
+                return None
+        topic = re.search(r'(?:算数の|数学の)?宿題|課題', intent or '')
+        return TimedStudy(help_with, int(limit[1]), topic[0] if topic else '')

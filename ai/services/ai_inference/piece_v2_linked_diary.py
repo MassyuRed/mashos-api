@@ -462,6 +462,9 @@ _DAILY_CHOICES = (
     (r'お(?:腹|なか)が(?:空いて|すいて)い?た', _EAT),
     (_TRIP + _OPEN_CHOICE, rf'{_UNDECIDED}|{_OUT}|{_STAY}|天気予報を見た|予定を確認した'),
     (_SHOP + _OPEN_CHOICE, rf'{_UNDECIDED}|{_BUY}|(?:試着|試し履き|下見)(?:だけ|を)?した|(?:値段|価格)を調べた'),
+    (rf'(?:{_DAILY_GOODS}|(?:新しい)?(?:カメラ|パソコン|スマホ|自転車))を(?:買う|買おう)' + _OPEN_CHOICE,
+     r'(?:レビュー|口コミ|値段|価格|重さ)を(?:見た|見ました|確認した|確認しました|調べた|調べました|比べた|比べました)|'
+     r'(?:レビュー|口コミ)を(?:読んだ|読みました)'),
     (_PREPARE + _OPEN_CHOICE, rf'{_UNDECIDED}|{_EAT}'),
     (rf'(?:今(?:すぐ)?|今日)?{_REPLY}(?:する|しよう)(?:か明日にする)?' + _OPEN_CHOICE,
      rf'{_UNDECIDED}|(?:まだ)?{_REPLY}(?:してい?ない|しなかった|した|保留した)|'
@@ -475,6 +478,60 @@ _DAILY_CHOICE_PATTERNS = tuple(
      re.compile(_WHEN + '(?:結局、?)?(?:一日中)?(?:' + event + r')[。！!]?'))
     for state, event in _DAILY_CHOICES)
 _BOUNDARY = re.compile(r'(?:ので|から|けど|けれども?)、?$')
+
+
+# A check can be the only recorded action. Keep it even when the writer
+# has not decided. Never turn inspecting an option into choosing it.
+_CHECKED_OPTIONS = (
+    (rf'(?:(?:{_MEALS}|お昼)(?:は|を))?', r'(?:自炊する|自分で作る|家で作る|作る|お弁当にする)',
+     r'(?:外食する|外で食べる|買って帰る|(?:スーパーで)?買う)',
+     r'(?:(?:冷蔵庫(?:の中)?|食材|レシピ|献立|値段|価格|予算|メニュー)を(?:調べ|見|比べ|確認し)(?:た|ました)|'
+     r'冷蔵庫(?:の中)?を開けた|'
+     r'献立を考えた|スーパーに寄った|冷蔵庫(?:の中)?を(?:見て|確認して)|家族に聞いてから)',
+     rf'(?:{_EAT}|(?:家|外)で(?:作った|食べた|食べることにした)|買って帰った)'),
+    (r'(?:(?:家|駅|学校|職場)まで|帰りは)?', r'(?:歩く|歩いて行く|徒歩で行く)',
+     r'(?:(?:電車|バス|地下鉄)に乗る|(?:バス|電車|地下鉄|自転車)で(?:行く|帰る))',
+     r'(?:(?:(?:電車|バス|地下鉄)の)?(?:時刻表|運賃|時間)を(?:(?:見|調べ|確認し)(?:た|ました)|確認して)|'
+     r'天気予報を見た|雨が降ってきたので)',
+     rf'(?:{_TRAVEL}|{_WALK}|歩いた)'),
+    (r'', r'(?:電車|地下鉄)で行く', r'バスで行く',
+     r'(?:時刻表|運賃|所要時間)を(?:見た|調べた|比べた|確認した|確認して)',
+     r'(?:電車|地下鉄|バス)(?:に乗った|で行った)'),
+    (r'', r'(?:出かける|散歩する|散歩に行く)', r'(?:家で休む|家にいる|休む)',
+     r'天気(?:予報)?を(?:調べた|見た|調べてみた|確認した|確認して)',
+     rf'(?:{_OUT}|{_STAY})'),
+    (r'', r'(?:掃除する|片付ける)', r'(?:明日にする|明日に回す)',
+     r'予定を確認した', r'(?:(?:机の上|部屋|玄関)(?:だけ|を))?(?:片付けた|掃除した)|明日にした'),
+)
+_OPTION_END = rf'(?:{_OPEN_CHOICE}|かで(?:迷った|悩んだ)|か、?{_UNDECIDED})'
+_OPTION_TIME = rf'(?:{_TIME}|今晩|明日|週末)(?:は|も|に)?、?'
+_OPTION_PATTERNS = tuple(
+    (re.compile(rf'(?:{_OPTION_TIME})?{prefix}(?:{left}か、?{right}|{right}か、?{left}){_OPTION_END}。?'),
+     re.compile(rf'(?:{_OPTION_TIME})?(?P<check>{check})'
+                rf'(?:(?:。|けど、?|、)?(?:結局、?)?(?:{outcome}|{_UNDECIDED}))?。?'),
+     re.compile(rf'(?:{_OPTION_TIME})?(?:結局、?)?(?:{outcome}|{_UNDECIDED})。?'))
+    for prefix, left, right, check, outcome in _CHECKED_OPTIONS)
+
+
+def _considered_options(memo, action):
+    if len(memo) > 96 or len(action) > 96:
+        return False
+    for thought, check, outcome in _OPTION_PATTERNS:
+        if not thought.fullmatch(memo):
+            continue
+        if any(mode in action and mode not in memo for mode in ('電車', 'バス', '地下鉄')):
+            return False
+        if outcome.fullmatch(action):
+            return True
+        event = check.fullmatch(action)
+        if event:
+            remainder = action[event.end('check'):].removesuffix('。')
+            # A connective requires an actual continuation. Two complete
+            # sentences need a written boundary, even when the result is open.
+            if event['check'].endswith(('て', 'ので', 'から')):
+                return bool(remainder) and not remainder.startswith(('。', 'けど'))
+            return not remainder or remainder.startswith(('。', 'けど', '、'))
+    return False
 
 
 def _daily_choice(memo, action):
@@ -527,6 +584,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
     # Only the literal reader can group several lines into one visible block.
     if not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97:
         return None
+    if _considered_options(memo, action):
+        return memo, action
     if _daily_choice(memo, action):
         return (memo + action,) if _BOUNDARY.search(memo) else (memo, action)
     if comparison := _parallel_choices(memo, action):
@@ -598,7 +657,11 @@ def linked_diary_fields(source, *, grouped=False):
         # an independently supported full pair, never waive the action check.
         # Restrict the lexical exceptions to a closed state + event
         # pair. Elsewhere 何 can introduce a question and 様 a name.
-        if (_ACTOR_OR_CONTROL.search(source.original_text) and not (
+        # A family member may be the recipient of the writer's question,
+        # never the actor. Only this full meal decision has that reading.
+        family_check = (action.startswith('家族に聞いてから') and _considered_options(memo, action)
+                        and not _ACTOR_OR_CONTROL.search(memo + action.removeprefix('家族に聞いてから')))
+        if (not family_check and _ACTOR_OR_CONTROL.search(source.original_text) and not (
                 (_daily_pair(memo, action) or _daily_choice(memo, action))
                 and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え|何もしたくなかった', '', source.original_text))) and not (
                 _QUIET_THOUGHT.fullmatch(memo) and not _ACTOR_OR_CONTROL.search(action)

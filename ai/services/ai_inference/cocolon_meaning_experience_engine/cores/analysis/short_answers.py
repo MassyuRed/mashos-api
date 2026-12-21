@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 import hashlib
 import re
 
-from .deferred_replies import _FINAL
+from .deferred_replies import _FINAL, _WAIT
 from .ordinary_choice_evidence import _PLAN_CHANGE, _REPLY_STATE, _SELF_REFERENCE
 from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group, read_requesters
 
@@ -86,12 +86,16 @@ def _reason(text):
     return _last_answer(text, _single_reason)
 
 
+def _reason_clause(text):
+    return re.sub(r'(?:から(?:です|だ)?|ため(?:です)?|ので|ことです|んです|のです|です)$', '',
+                  text.removesuffix('。'))
+
+
 def _single_reason(text):
     # A bare fact is sufficient only in answer to a verified reason question.
     if len(text) > 48:
         return
-    text = re.sub(r'(?:から(?:です|だ)?|ため(?:です)?|ので|ことです|んです|のです|です)$', '',
-                  text.removesuffix('。'))
+    text = _reason_clause(text)
     if _known_reason(text):
         return text
     # Only the wording in the explanation changes. The quote, the saved
@@ -145,11 +149,27 @@ def _revise_reason(reasons, old, new):
     return _reason_pair(*revised)
 
 
+_HOLD = '返事を保留した'
+
+
+def _record_reasons(question, text):
+    # The question identifies which step is meant. _decision checks its
+    # complete wording, source, and exact span again before making a link.
+    if isinstance(question, str) and question.endswith('、返事を保留したのはなぜですか？'):
+        def waiting(part):
+            clause = _reason_clause(part)
+            if _WAIT.fullmatch(clause):
+                return (clause,)
+
+        return _last_answer(text, waiting)
+    return _answer_reasons(text)
+
+
 def reason_question_ids(owner, snapshot):
     # Theme answers are self-reports and do not reference another record.
     return [row['original']['id'] for row in snapshot['members']
             if (q := row.get('deep_insight')) and q.get('user_id') == owner
-            and q.get('lane') == 'records' and _answer_reasons(row['original']['memo'])]
+            and q.get('lane') == 'records' and _record_reasons(q.get('question_text'), row['original']['memo'])]
 
 
 def verified_targets(owner, snapshot, material):
@@ -166,7 +186,8 @@ def verified_targets(owner, snapshot, material):
     for q in material.get('prior', ()):
         receipt = q.get('grounding_receipt')
         answer = answers.get(q.get('id'))
-        if not answer or not isinstance(receipt, dict) or not _answer_reasons(answer['original']['memo']):
+        if (not answer or not isinstance(receipt, dict)
+                or not _record_reasons(q.get('question_text'), answer['original']['memo'])):
             continue
         issued = answer['deep_insight']
         if (issued.get('user_id') != owner or issued.get('lane') != 'records'
@@ -242,8 +263,14 @@ def _decision(text, question, start, end):
             return '', reply['task'], '断った' if declined else '引き受けた'
         return
     if delayed := delayed_replies(text):
-        last = delayed[-1]
-        if (_UNBOUND_TASK.match(last.task) or last.reason or last.quote != text[start:end] or text.count(last.quote) != 1
+        hold, last = delayed
+        if _UNBOUND_TASK.match(hold.task):
+            return
+        if question == hold.question:
+            if not hold.reason and hold.quote == text[start:end] and text.count(hold.quote) == 1:
+                return hold.requester, hold.task, _HOLD
+            return
+        if (last.reason or last.quote != text[start:end] or text.count(last.quote) != 1
                 or not last.matches_later_question(question)):
             return
         action = '断った' if last.act.startswith('断') else '引き受けた'
@@ -333,6 +360,13 @@ def _single_theme(theme, question, text):
     if matches('collaboration', 'priority') and re.fullmatch(
             r'(?:(?:それぞれ|一人ひとり|本人|各自|みんな)の)?(?:希望|得意なこと|得意分野|経験|負担の偏り|都合|空き時間)|公平さ', value):
         return '共同作業で担当を決めるとき', '大切にしたいこと', value
+    if matches('favors', 'cue'):
+        topic = re.fullmatch(
+            r'(?:相手に)?(?P<topic>締め切り|締切|期限|期日|作業内容|所要時間|必要な時間|待ち合わせの時間|'
+            r'いつまでに必要か|いつまでに終えればいいか|何時までに必要か|どれくらい時間がかかるか|'
+            r'どんな手伝いが必要か|急ぎかどうか)(?:を?(?:確認し|確かめ|聞き|確認しておき|確かめておき|聞いておき)たい)?', value)
+        if topic:
+            return '人から頼み事を受けたとき', '返事の前に相手に確認したいこと', topic['topic']
     if matches('favors', 'priority') and _CRITERION.fullmatch(value):
         return '頼み事への返事', '引き受けるかどうかの決め手', value
     if matches('short_day') and re.fullmatch(rf'{_AMOUNT}(?:つ|件)(?:まで)?', value):
@@ -355,7 +389,8 @@ def add_answer_context(records, ordinals, questions, targets, fields):
         row = records[ordinal - 1]
         if question.lane == 'theme' and _theme(question.theme, question.question_text, answer['text']):
             row['answer_theme'] = question.theme
-        elif question.lane == 'records' and (link := targets.get(ref)) and _answer_reasons(answer['text']):
+        elif (question.lane == 'records' and (link := targets.get(ref))
+              and _record_reasons(question.question_text, answer['text'])):
             source = ordinals.get(link['source'])
             found = [f for f in fields if f['record'] == source and f['source_role'] == 'ORIGINAL_INPUT'
                      and f['field_path'] == link['path'] and f.get('fragment_is_complete_field', True)]
@@ -375,10 +410,11 @@ def _reply_evidence(text, question, link, proof):
     when = ''
     if delayed := delayed_replies(text):
         last = delayed[-1]
-        when = last.when
-        # The PLAN sometimes repeats the request and the hold and misses
-        # the last sentence. The separately verified issuing receipt above
-        # names exactly that sentence. Require both earlier steps as well.
+        if selected[2] != _HOLD:
+            when = last.when
+        # A reason for waiting needs both the request and the hold. The
+        # later reply is not part of that claim. When it is the target,
+        # its exact span is also bound by the verified issuing receipt.
         if len(clauses) == 3 and clauses[-1] == last.quote:
             clauses = clauses[:-1]
     if all(any(clause in quote for _, quote in proof) for clause in clauses):
@@ -396,7 +432,7 @@ def _same_wording(material):
     for row in material['records']:
         link = row.get('decision_source')
         answer = answers.get(row['record'])
-        if not link or not answer or not (reason := _answer_reasons(answer['text'])):
+        if not link or not answer or not (reason := _record_reasons(row['deep_insight_question'], answer['text'])):
             continue
         source = fields.get(link['field'])
         if not source or source['source_role'] != 'ORIGINAL_INPUT' or not dates.get(source['record']):
@@ -488,10 +524,12 @@ def structures(material, origins, occupied):
         # A PLAN may omit only the sentence-ending punctuation. Keep the
         # full saved original in the evidence, including its final stop.
         link = row.get('decision_source')
-        reasons = _answer_reasons(answer['text']) if link else None
+        reasons = _record_reasons(row['deep_insight_question'], answer['text']) if link else None
         allowed = ('RECORDED', 'PERSON_JUDGMENT')
         if 'answer_theme' in row:
             # A desired limit can clarify a preference, never a past action.
+            allowed += ('PERSON_WISH',)
+        elif reasons and len(reasons) == 1 and _WAIT.fullmatch(reasons[0]) and reasons[0].endswith('たかった'):
             allowed += ('PERSON_WISH',)
         elif reasons and len(reasons) == 1 and quotes and len(quotes) == 1 and any(
                 pattern.fullmatch(reasons[0]) for pattern in (_FINAL, _PLAN_CHANGE, _REASON)):
@@ -512,7 +550,11 @@ def structures(material, origins, occupied):
             verb = action.removesuffix('断った') + '断りました' if action.endswith('断った') else action[:-1] + 'ました'
             criterion, detail = f'{task}を{verb}。', f'決め手になったのは、{reason}ことです。'
             group = read_request_group(source['text'])
-            if when:
+            if action == _HOLD:
+                decision = f'{task}について返事を保留した'
+                criterion = f'{who}から{task}を頼まれ、いったん返事を保留しました。'
+                detail = f'{reason}からです。'
+            elif when:
                 title = f'{who}から頼まれた{task}を{action}とき'
                 decision = f'{task}の返事を保留し、{action}'
                 criterion = f'いったん返事を保留し、{when}、{task}を{verb.removeprefix(when)}。'
@@ -547,7 +589,7 @@ def structures(material, origins, occupied):
                 reason = f'{reasons[0]}ことと、{reasons[1]}こと'
                 detail = ('返事を変えた理由は、' if group and group.changed else '理由は、') + reason + 'です。'
             scenes = [scene(answer, reason), scene(source, decision)]
-            connection = ('CRITERION_EXPRESSION', '返事の決め手')
+            connection = ('CRITERION_EXPRESSION', '返事を保留した理由' if action == _HOLD else '返事の決め手')
             scope = 'in_this_record'
         else:
             report = _theme(row['answer_theme'], question, answer['text'])

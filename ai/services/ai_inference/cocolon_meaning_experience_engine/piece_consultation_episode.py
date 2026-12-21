@@ -1014,33 +1014,46 @@ _COORDINATED_CAUSES = re.compile(
     rf'(?:(?P<middle>{_REASON}た)し、?)?(?P<last>{_REASON})'
     rf'(?:ので|から)、?(?:(?P<after>{_SELF})は、?)?'
     rf'(?:(?:(?P<task>{_TOPIC})を)?(?P<reply>引き受けた|断った|引き受けました|断りました)|'
-    r'(?P<event>(?:バス|電車|タクシー|徒歩|自転車)で帰った|(?:川沿い|公園|遊歩道)を歩いた|'
-    r'(?:お?弁当|お?惣菜|パン)を買って帰った|(?:家|自宅)で休んだ))。')
+    r'(?P<event>(?:バス|電車|タクシー|徒歩|自転車|地下鉄)で(?:帰った|通勤した|通学した)|'
+    r'(?:川沿い|海沿い|公園|遊歩道|河川敷)を(?:歩いた|走った|散歩した)|'
+    r'(?:お?弁当|お?惣菜|パン)を買って帰った|(?:家|自宅)で休んだ|(?:早めに|早く)?寝た|'
+    r'(?:朝食|昼食|夕食|夕飯|お?弁当|スープ|味噌汁)を作った|洗濯物を(?:乾燥機にかけた|部屋に干した)|'
+    r'(?:家|自宅|図書館|カフェ|喫茶店|自習室)で(?:勉強した|仕事をした|(?:本|小説|新聞)を読んだ)))。')
+_EDIT_LEAD = r'(?:(?:再|もう一度)?訂正[、：:]|(?:いや|正確には|正しくは|本当は|実際は)、?)?'
 _EDIT_REASON = re.compile(
-    rf'(?:再|もう一度)?訂正[、：:](?P<old>{_REASON})のではなく、?(?P<new>{_REASON})。')
+    rf'{_EDIT_LEAD}(?P<old>{_REASON})(?:(?P<because>から)|の|ん)'
+    rf'(?:では|じゃ)なくて?、?(?P<new>{_REASON})(?(because)から(?:です|だ)?)。')
 _EDIT_LITERAL = re.compile(
-    rf'(?:(?:再|もう一度)?訂正[、：:])?「(?P<old>{_REASON})」ではなく、?「(?P<new>{_REASON})」(?:です|だ)?。')
+    rf'{_EDIT_LEAD}「(?P<old>{_REASON})」ではなく、?「(?P<new>{_REASON})」(?:です|だ)?。')
+_REASON_CHANGE = re.compile(r'訂正|ではなく|じゃなく')
 _PAST_CAUSE = re.compile(
     r'(?:先約|予定|仕事|授業|通院の予定|時間|準備する時間|準備の時間|経験|余裕|体力|気力|'
     r'人手|予算)が(?:あった|なかった)|(?:予定|時間)が空いた|'
     r'(?:体調|具合|天気)が(?:悪かった|良かった)|(?:翌朝|次の日の朝|明日の朝)が早かった|'
-    r'荷物が重かった|(?:雨|風|雪)が強かった|車が使えなかった|'
+    r'荷物が重かった|(?:雨|風|雪)が強かった|(?:自転車|車)が(?:使えなかった|壊れていた)|'
+    r'(?:仕事|学校)が忙しかった|(?:頭|お腹|足|腰)が痛かった|お腹が空いていた|体が冷えていた|'
+    r'(?:冷蔵庫に)?(?:野菜|食材|材料)が(?:余っていた|残っていた)|(?:席|部屋)が空いていた|'
+    r'(?:本|資料|道具)が必要だった|(?:家|自宅|職場)では集中できなかった|'
     r'(?:準備する時間|準備の時間|時間|体力|気力|人手|予算)が(?:足りなかった|残っていなかった|残っていた)|'
     r'疲れていた|(?:腰|足|膝|腕)を痛めていた|(?:仕事|試験|授業|予定)と重なった|'
     r'(?:近所の人と知り合い|星を見|人前で話し|(?:地域の活動|仲間|家族)を支え|'
-    r'(?:友人|仲間|後輩)を応援し|体を動かし|気分転換を?し|交通費を節約し|'
+    r'(?:友人|仲間|後輩)を応援し|体を動かし|気分転換を?し|(?:食費|交通費|時間)を節約し|'
+    r'(?:静かな場所で)?集中し|(?:料理|読書|散歩)を楽しみ|(?:一人|ひとり)になり|海を見|'
+    r'(?:温かい|冷たい)ものを食べ|早く乾かし|'
     r'洗い物を減らし|外の空気を吸い|早く休み|挑戦し)たかった')
 
 
 def _cause_key(text):
-    # No other position in these controlled phrases admits が.
+    # Normalize the additive particle only, never the も in もの.
+    if _PAST_CAUSE.fullmatch(text):
+        return text
     key = text.replace('も', 'が', 1)
     return key if _PAST_CAUSE.fullmatch(key) else None
 
 
 def _amended_reasons(lines):
     from .request_reason_revision import read_reason_revision
-    if not 2 <= len(lines) <= 5 or not ('訂正' in lines[-1] or 'ではなく' in lines[-1]):
+    if not 2 <= len(lines) <= 5 or not _REASON_CHANGE.search(lines[-1]):
         return False
     lead = _REQUESTED.fullmatch(lines[0])
     index = int(bool(lead))
@@ -1322,6 +1335,10 @@ def _reassigned_duty(memo, other):
 
 def revised_in_action(memo, action):
     """A separate correction must not silently turn the first version into a Piece."""
+    # If an edit failed to bind to a current reason, the memo alone would
+    # still present the withdrawn explanation as the author's final account.
+    if _REASON_CHANGE.search(action) and re.search(r'たし、?[^。！？!?]{2,60}(?:ので|から)', memo):
+        return True
     conversation = memo.count('「') >= 2 or has_choice_update(memo)
     if not (conversation or '頼まれ' in memo or '訂正' in memo or ('「' in memo and 'さん' in memo)):
         return False
@@ -1392,7 +1409,10 @@ def saved_request_and_reply(memo, action):
     lines = [item + '。' for item in (memo + action)[:-1].split('。')]
     from .piece_source import _ACCOUNT_RETRACTION
     if _ACCOUNT_RETRACTION.search(memo + action):
-        return False
+        # 正しくは can qualify one named reason without retracting the event.
+        # Exempt only that lead-in after validating the entire edit sequence.
+        return ('正しくは' in memo + action and _amended_reasons(lines)
+                and not any(_ACCOUNT_RETRACTION.search(line.removeprefix('正しくは')) for line in lines))
     return _request_decision(lines) if '頼まれ' in memo else _amended_reasons(lines)
 
 

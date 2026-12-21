@@ -1232,7 +1232,7 @@ THEME_CLARIFIED_FORMS = {
     ("人間関係", "reconnect", "first_action"): "連絡するとしたら、最初にどんな言葉をかけますか？",
     ("人間関係", "group_entry", "cue"): "声をかける前に、今の話題について何を確かめたいですか？",
     ("人間関係", "thanks", "priority"): "お礼の言葉に添えるエピソードは、何を基準に選びますか？",
-    ("人間関係", "favors", "cue"): "返事をする前に、頼まれたことについて相手に何を確かめたいですか？",
+    ("人間関係", "favors", "cue"): "相手に何を確かめてから返事をしたいですか？",
     ("人間関係", "conflict_repair", "outcome"): "言い直したあと、相手とどんなやり取りができたら、誤解が解けたと思えますか？",
     ("人間関係", "photo", "boundary"): "写っている友達の同意があれば、誰までなら見せられそうですか？",
     ("人間関係", "cancel", "outcome"): "予定を調整したあと、どんなやり取りがあれば、変更の伝え方に納得できますか？",
@@ -1550,7 +1550,10 @@ _EARLIER_PRIORITY = {
     ("日々の過ごし方", "changed_plans", "priority"): "用事を全部はこなせないとしたら、何を基準に優先する用事を決めますか？",
     ("自分の価値観", "competing_commitments", "priority"): "どちらを優先するか、何を大切にして決めますか？",
 }
-_EARLIER_THEME_BODIES = (_EARLIER_PRIORITY, _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
+_EARLIER_FAVOR_CUE = {
+    ("人間関係", "favors", "cue"): "返事をする前に、頼まれたことについて相手に何を確かめたいですか？",
+}
+_EARLIER_THEME_BODIES = (_EARLIER_FAVOR_CUE, _EARLIER_PRIORITY, _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     **{position: (THEME_TARGET_FORMS[position], body) for version in _EARLIER_THEME_BODIES

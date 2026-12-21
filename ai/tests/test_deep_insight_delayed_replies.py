@@ -27,7 +27,7 @@ _OPEN = _REQUEST + _CHECK + "ので、" + _WAIT + "。" + _NEXT + "。"
 _KNOWN = _OPEN.replace(_NEXT, "翌日、先約があったので、断った")
 _OTHER = _REQUEST + _TALK + "ので、返事を保留した。翌日、" + _FREE + "ので、引き受けた。"
 _HOLD_Q = "上司から休日出勤を頼まれたとき、返事を保留したのはなぜですか？"
-_REPLY_Q = "返事を保留した翌日、休日出勤を断る決め手になったのは何でしたか？"
+_REPLY_Q = "上司から休日出勤を頼まれて返事を保留したあと、翌日に断ったのはなぜですか？"
 _SHIFT_Q = "いつもと違う日に出勤を頼まれたとき、どんな事情があれば、出勤するかどうかの返事を待ってもらいますか？"
 
 
@@ -50,7 +50,7 @@ def test_theme_names_the_reply_or_alternative_date_and_retains_the_answer_target
 @pytest.mark.parametrize("row,clip,citation,question", [
     (_OPEN, "断った", _NEXT, _REPLY_Q),
     (_OPEN, _NEXT, _NEXT, _REPLY_Q),
-    (_OPEN.replace("断った", "引き受けた"), "引き受けた", "翌日、引き受けた", _REPLY_Q.replace("断る", "引き受ける")),
+    (_OPEN.replace("断った", "引き受けた"), "引き受けた", "翌日、引き受けた", _REPLY_Q.replace("断った", "引き受けた")),
     (_OPEN.replace("翌日、断った", "次の日に、私は断りました"), "断りました", "次の日に、私は断りました",
      _REPLY_Q.replace("翌日", "次の日")),
     (_KNOWN.replace(_CHECK + "ので、", ""), _WAIT, _WAIT, _HOLD_Q),

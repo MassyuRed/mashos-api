@@ -1,7 +1,8 @@
-"""A stated reason for accepting a task belongs to that record only."""
+"""A stated reason for answering a request belongs to that record only."""
 from dataclasses import dataclass
 import re
 
+from ...request_reason_revision import read_reason_revision
 from .ordinary_choice_evidence import (
     WrittenChoice, _REQUEST_EVENT, _REQUEST_TARGET, _SELF, _OTHER_ACTOR,
     _UNCERTAIN_CONTEXT, _NONACTUAL_TIME, _NONACTUAL_ACTION, source_context_allows_finite_hints,
@@ -9,7 +10,10 @@ from .ordinary_choice_evidence import (
 
 
 ACCEPTANCE_EDGE = '引き受けた理由の違い'
-_ACCEPTED = re.compile(rf'(?:(?P<target>{_REQUEST_TARGET}(?:の{_REQUEST_TARGET})?)を)?引き受け(?:た|ました)')
+REFUSAL_EDGE = '断った理由の違い'
+REPLY_EDGES = (ACCEPTANCE_EDGE, REFUSAL_EDGE)
+_REPLY = re.compile(rf'(?:(?P<target>{_REQUEST_TARGET}(?:の{_REQUEST_TARGET})?)を)?'
+                    r'(?:引き受け(?:た|ました)|断った|断りました)')
 # In this closed construction なら is part of the writer's account of
 # their expectations. It is not a condition on the recorded acceptance.
 _ROLE = re.compile(
@@ -26,7 +30,7 @@ _AFTER = re.compile(r'(?P<action>[^。]+?)(?:のは、?|理由は、?|。)(?P<wh
 
 
 @dataclass(frozen=True)
-class _Acceptance:
+class _Reply:
     event: str
     target: str
     action: str
@@ -34,6 +38,12 @@ class _Acceptance:
     day: str
     reasons: tuple[str, ...] = ()
     corrected: tuple[int, ...] = ()
+
+    @property
+    def forms(self):
+        if self.action.endswith(('断った', '断りました')):
+            return ('断った', '断りました')
+        return ('引き受けた', '引き受けました')
 
     @property
     def focus(self):
@@ -51,12 +61,23 @@ def is_acceptance_motive(text):
 
 _TWO_REASONS = re.compile(
     r'(?P<first>[^。、]{2,36})し、(?P<second>[^。、]{2,36})(?:ので|から)、(?P<action>[^。、]{2,46})')
+_AFTER_TWO_REASONS = re.compile(
+    r'(?P<action>[^。、]{2,46}?)(?:。|のは、?)(?P<first>[^。、]{2,36})し、'
+    r'(?P<second>[^。、]{2,36})から(?:だ|です)')
+_EDIT_PREFIX = re.compile(r'(?P<marker>もう一つ訂正|もう一つの訂正|再訂正|訂正|言い直すと|正しくは)(?:します)?[、。]')
 _REASON_CHANGE = re.compile(
-    r'(?P<marker>再?訂正)(?:します)?[、。](?:(?P<old>[^。、「」]{2,36})のではなく、(?P<new>[^。、「」]{2,36})'
+    r'(?:(?P<old>[^。、「」]{2,36}?)(?:の|から)?ではなく、?(?P<new>[^。、「」]{2,36}?)(?:からだ|からです)?'
     r'|「(?P<before>[^。、「」]{2,36})」ではなく、?「(?P<after>[^。、「」]{2,36})」(?:です|でした)?)')
-_TARGETED_REASON_CHANGE = re.compile(
-    r'(?P<target>[^。、「」]{1,36})を引き受けた理由(?:だけ)?を「(?P<old>[^。、「」]{2,36})」から'
-    r'「(?P<new>[^。、「」]{2,36})」に(?:再)?訂正(?:した|しました)')
+_ORDERED_CHANGE = re.compile(
+    r'(?P<position>[一二１２12])つ目の理由は、?(?P<reason>[^。、「」]{2,36}?)(?:からです|からだ|ことです)?')
+_CIRCUMSTANCE = re.compile(
+    r'(?:先約|予定|時間|余裕|約束|用事|家族の送迎|子どもの送迎|通院の予定|家族の予定|仕事|留守番|送迎)(?:が|も)(?:あった|なかった)'
+    r'|(?:先約|予定|時間|日程|仕事|用事)(?:が|と|も)(?:合った|合わなかった|重なった|重なっていた)'
+    r'|(?:体調|具合)(?:が|も)悪かった|(?:足|腰|頭|膝|お腹)(?:が|も)痛かった'
+    r'|(?:朝|翌朝|翌日)(?:が|も)早かった|(?:雨|風|雪)(?:が|も)強かった'
+    r'|(?:車|自転車|電車|バス)(?:が|も)使えなかった|(?:寝不足|仕事|雨|雪|留守)(?:だった|でした)'
+    r'|疲れていた|(?:準備|練習|移動|勉強|作業)(?:を?する|に使える)?時間(?:が|も)(?:あった|なかった|取れた|取れなかった)'
+    r'|(?:時間|予定|体力)に余裕(?:が|も)(?:あった|なかった)')
 _AVAILABILITY = re.compile(r'(?:時間|経験|余裕|予定|都合)(?:が|も)(?:あった|空いた|合った)')
 
 
@@ -72,21 +93,39 @@ def _own_wish(reason):
 
 
 def _own_reason(reason):
-    return bool(_AVAILABILITY.fullmatch(reason) or _own_wish(reason))
+    return bool(_AVAILABILITY.fullmatch(reason) or _CIRCUMSTANCE.fullmatch(reason) or _own_wish(reason))
 
 
 def _reason_key(reason):
     # 時間もあった and 時間があった can name the same stated fact.
-    return reason.replace('も', 'が') if _AVAILABILITY.fullmatch(reason) else reason
+    if _AVAILABILITY.fullmatch(reason) or _CIRCUMSTANCE.fullmatch(reason):
+        # Only normalize the final particle, never the も of 子ども.
+        stem, marker, rest = reason.rpartition('も')
+        if marker and (_AVAILABILITY.fullmatch(stem + 'が' + rest) or _CIRCUMSTANCE.fullmatch(stem + 'が' + rest)):
+            return stem + 'が' + rest
+    return reason
+
+
+def has_reason_revision(text):
+    """A partial reading could reintroduce a reason the writer corrected."""
+    if 'し、' not in text or not re.search(r'(?:断った|断りました|引き受けた|引き受けました)(?:。|のは)', text):
+        return False
+    return any(_EDIT_PREFIX.match(edit) or 'ではなく' in edit for edit in text.split('。')[1:])
 
 
 def _two_reasons(event, body):
     base, *edits = re.split(r'(?<!訂正)(?<!訂正します)。', body)
     pair = _TWO_REASONS.fullmatch(base)
+    if not pair:
+        pair = _AFTER_TWO_REASONS.fullmatch(base)
+        if not pair and edits:
+            pair = _AFTER_TWO_REASONS.fullmatch(base + '。' + edits[0])
+            if pair:
+                edits = edits[1:]
     if not pair or len(edits) > 3:
         return
     action = _SELF.sub('', pair['action'], count=1)
-    accepted = _ACCEPTED.fullmatch(action)
+    accepted = _REPLY.fullmatch(action)
     if (not accepted or not (event or _SELF.match(pair['action']) or _SELF.match(pair['first']))
             or not source_context_allows_finite_hints(action, event[0] if event else '')):
         return
@@ -98,26 +137,37 @@ def _two_reasons(event, body):
         return
     changed = set()
     for index, edit in enumerate(edits):
-        if change := _REASON_CHANGE.fullmatch(edit):
-            if not index and change['marker'] == '再訂正':
+        prefix = _EDIT_PREFIX.match(edit)
+        marker = prefix['marker'] if prefix else ''
+        other_reason = marker.startswith('もう一つ')
+        if not index and (marker == '再訂正' or other_reason):
+            return
+        body = edit[prefix.end():] if prefix else edit
+        if change := read_reason_revision(body.replace('」に再訂正', '」に訂正')):
+            if change['task'] != target:
                 return
-            prior, replacement = change['old'] or change['before'], change['new'] or change['after']
-        elif change := _TARGETED_REASON_CHANGE.fullmatch(edit):
-            if change['target'] != target:
+            if change['action'].startswith('断') != action.endswith(('断った', '断りました')):
                 return
             prior, replacement = change['old'], change['new']
+        elif change := _REASON_CHANGE.fullmatch(body):
+            prior, replacement = change['old'] or change['before'], change['new'] or change['after']
+        elif prefix and (change := _ORDERED_CHANGE.fullmatch(body)):
+            prior = reasons[0 if change['position'] in '一1１' else 1]
+            replacement = change['reason']
         else:
             return
-        # Locate the explicitly withdrawn reason among the still-active two,
-        # not among all words that occurred in the source history.
+        # Locate only a still-active reason in this record. もう一つ
+        # explicitly changes the other one, not the previous replacement.
         current = list(map(_reason_key, reasons))
         key = _reason_key(prior)
         if current.count(key) != 1 or _reason_key(replacement) in current or not _own_reason(replacement):
             return
         position = current.index(key)
+        if other_reason and position in changed:
+            return
         changed.add(position)
         reasons[position] = replacement
-    return _Acceptance(event[0] if event else '', target, action, '／'.join(reasons), '', tuple(reasons), tuple(sorted(changed)))
+    return _Reply(event[0] if event else '', target, action, '／'.join(reasons), '', tuple(reasons), tuple(sorted(changed)))
 
 
 def _read(text):
@@ -127,15 +177,18 @@ def _read(text):
     else:
         event, body = None, text
     body = body.removesuffix('。')
-    if 'し、' in body and (_TWO_REASONS.fullmatch(body.partition('。')[0]) or '訂正' in body):
-        return _two_reasons(event, body)
+    if 'し、' in body:
+        if pair := _two_reasons(event, body):
+            return pair
+        if '訂正' in body or 'ではなく' in body:
+            return
     match = _AFTER.fullmatch(body) or _BEFORE.fullmatch(body)
     if not match:
         return
     day = _DAY.match(match['action'])
     answer = match['action'][day.end():] if day else match['action']
     action = _SELF.sub('', answer, count=1)
-    accepted = _ACCEPTED.fullmatch(action)
+    accepted = _REPLY.fullmatch(action)
     if not accepted or not source_context_allows_finite_hints(action, event[0] if event else ''):
         return
     target = accepted['target']
@@ -146,11 +199,14 @@ def _read(text):
     if not target or not (event or day or _SELF.match(answer) or _SELF.match(match['why'])):
         return
     reason = _SELF.sub('', match['why'], count=1)
-    if not is_acceptance_motive(reason):
+    if action.endswith(('断った', '断りました')):
+        if not _own_reason(reason):
+            return
+    elif not is_acceptance_motive(reason):
         # 話してみたかった names a wish to talk, not reported speech.
         if not _own_wish(reason):
             return
-    return _Acceptance(event[0] if event else '', target, action, reason, day[0].rstrip('、はに') if day else '')
+    return _Reply(event[0] if event else '', target, action, reason, day[0].rstrip('、はに') if day else '')
 
 
 def accepted_choice(record, fields, origins):
@@ -162,7 +218,7 @@ def accepted_choice(record, fields, origins):
             or not (reading := _read(text))):
         return
     number = field['field']
-    if reading.reasons and field['source_role'] != 'ORIGINAL_INPUT':
+    if (reading.reasons or reading.forms[0] == '断った') and field['source_role'] != 'ORIGINAL_INPUT':
         return
     sources = origins.get(number, ())
     # A wish stated afterwards can explain the reply, never supply it.
@@ -175,7 +231,7 @@ def accepted_choice(record, fields, origins):
                    for mode, q in sources):
             return
     return WrittenChoice(record, (dict(field=number, quote=text),), reading.reason, reading.action,
-                         ('引き受けた', '引き受けました'), 'acceptance_reasons', paired_topic=reading.target)
+                         reading.forms, 'acceptance_reasons', paired_topic=reading.target)
 
 
 def comparison(explanations):
@@ -183,11 +239,16 @@ def comparison(explanations):
     if len(readings) != 2 or not all(readings):
         return
     first, second = readings
-    if (first.target != second.target or first.reason == second.reason or first.event != second.event
+    if (first.target != second.target or first.forms != second.forms
+            or first.reason == second.reason or first.event != second.event
             or first.focus and first.focus == second.focus):
         return
     task = first.target
-    title = f'{task}を引き受けた二つの場面'
+    plain, polite = first.forms
+    declined = plain == '断った'
+    if declined and not any(r.corrected for r in readings):
+        return
+    title = f'{task}を{plain}二つの場面'
     criterion = (f'{first.event}二つの場面で、引き受けた理由は異なります。' if first.event
                  else f'どちらも{task}を引き受けていますが、その理由は異なります。')
     labels = [r.reason for r in readings]
@@ -196,22 +257,30 @@ def comparison(explanations):
         a, b = first.day + 'は', second.day + 'は'
     if first.reasons or second.reasons:
         groups = [r.reasons or (r.reason,) for r in readings]
-        if set(map(_reason_key, groups[0])) == set(map(_reason_key, groups[1])):
+        left, right = (set(map(_reason_key, group)) for group in groups)
+        if left == right:
             return
         reasons = ['と'.join(f'「{reason}」' for reason in group) for group in groups]
+        common = [why for why in groups[0] if _reason_key(why) in right]
+        same_reply = f'どちらの場面でも{task}を{polite}。'
+        # The saved acceptance criterion and description must still match
+        # exactly when rereading a pair that shares one reason.
+        if declined:
+            criterion = same_reply + ('理由の一つが共通しています。' if common else '断った理由は異なります。')
         brief = criterion + f'{a}{reasons[0]}、{b}{reasons[1]}と書いています。'
-        detail = criterion
+        detail = (same_reply + f'共通する理由は「{common[0]}」です。') if common else criterion
         explanations = []
         for lead, reading, why in zip((a, b), readings, reasons, strict=True):
             if reading.corrected:
                 detail += lead + '、' + _revision_text(reading)
             else:
-                detail += f'{lead}、{why}という理由で引き受けました。'
-            explanations.append(f'{task}を引き受けた理由は{why}です。')
+                detail += f'{lead}、{why}という理由で{polite}。'
+            explanations.append(f'{task}を{plain}理由は{why}です。')
         if len(brief) > 160 or len(detail) > 360:
             return
         return dict(title=title, criterion=criterion, description=brief, detail=detail, labels=labels,
-                    contexts=[['引き受けた理由', r.reason] for r in readings],
+                    edge=REFUSAL_EDGE if declined else ACCEPTANCE_EDGE,
+                    contexts=[[plain + '理由', r.reason] for r in readings],
                     current_explanations=explanations, flow_summaries=explanations)
     brief = criterion + f'{a}「{first.reason}」、{b}「{second.reason}」と書いています。'
     if first.focus and second.focus:
@@ -234,6 +303,13 @@ def comparison(explanations):
 def plan_guidance(material):
     """Keep the recorded choice and every revision together in the author's selection."""
     if any(field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo'
+           and field.get('fragment_is_complete_field', True) and 'し、' in field['text']
+           and re.search(r'断った。|断りました。', field['text'])
+           and ('訂正' in field['text'] or 'ではなく' in field['text']) for field in material['fields']):
+        return (' 一つの依頼を断った理由が二つあり、本人が一つずつ書き直した場合があります。'
+                'それぞれの記録で、実際に断ったことと、理由を訂正した各文を末尾まで一度ずつ選びます。'
+                '記載の訂正を返事の変更とは扱わず、別の日の理由を混ぜません。')
+    if any(field['source_role'] == 'ORIGINAL_INPUT' and field['field_path'] == 'memo'
            and field.get('fragment_is_complete_field', True) and '引き受け' in field['text']
            and 'し、' in field['text'] and '訂正' in field['text'] for field in material['fields']):
         return (' 同じ依頼を引き受けた理由が二つあるとき、片方だけを訂正していることがあります。'
@@ -248,18 +324,18 @@ def _revision_text(reading):
         return (f'「{reading.reasons[1 - changed]}」という理由はそのままに、'
                 f'もう一つの理由を「{reading.reasons[changed]}」と書き直しています。')
     first, second = reading.reasons
-    return f'訂正後の理由は「{first}」と「{second}」です。'
+    return f'二つの理由を書き直し、「{first}」と「{second}」を挙げています。'
 
 
 def single_acceptance(text):
     reading = _read(text)
     if not reading or not reading.corrected:
         return
-    title = f'{reading.target}を引き受けた理由'
-    criterion = f'{reading.target}を引き受けた理由を二つ挙げています。'
+    title = f'{reading.target}を{reading.forms[0]}理由'
+    criterion = f'{title}を二つ挙げています。'
     first, second = reading.reasons
     return dict(title=title, criterion=criterion, description=criterion + f'「{first}」と「{second}」です。',
-                label=reading.reason, detail=criterion + _revision_text(reading))
+                label=reading.reason, context=reading.forms[0] + '理由', detail=criterion + _revision_text(reading))
 
 
 def verified_acceptance(axis, node):
