@@ -1,7 +1,8 @@
 """Keep the answers to distinct requests and their stated reasons together."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
+from ...request_reason_revision import read_reason_revision
 from .acceptance_reasons import is_acceptance_motive
 from .deferred_replies import _FINAL
 from .ordinary_choice_evidence import (
@@ -200,12 +201,46 @@ def read_requesters(text):
 
 
 def _read(text):
-    return read_request_group(text, allow_collective=True) or read_requesters(text)
+    # Bind the correction only after reading every task and its owner.
+    # It changes the reason, not the order or timing of the replies.
+    before, _, last = text.removesuffix('。').rpartition('。')
+    revision = read_reason_revision(last)
+    source = before if revision else text
+    account = read_request_group(source, allow_collective=True) or read_requesters(source)
+    if not account or not revision:
+        return account
+    if not revision['task'] or revision['old'] == revision['new'] or not _known_reason(revision['new']):
+        return
+    for i, decision in enumerate(account.decisions):
+        if (decision.task == revision['task'] and decision.answer == _answer(revision['action'])
+                and decision.reason == revision['old']):
+            corrected = replace(decision, reason=revision['new'])
+            return replace(account, decisions=(*account.decisions[:i], corrected, *account.decisions[i + 1:]))
 
 
 def multiple_requests(text):
     if '頼まれ' in text or '依頼され' in text:
         return request_group(text) or _SINGLE.fullmatch(text.split('。', 1)[0])
+
+
+def _recorded_quotes(field, quotes):
+    recorded = [q for mode, q in quotes if mode == 'RECORDED']
+    if len(recorded) == len(quotes):
+        return recorded
+    # A second unit may repeat the corrected decision as a personal
+    # judgment. It can add no evidence: the recorded quotes alone must
+    # reproduce this entire original field, including the correction.
+    text = field['text']
+    if (field['source_role'] != 'ORIGINAL_INPUT' or ''.join(recorded) != text
+            or not read_reason_revision(text.removesuffix('。').rpartition('。')[2])):
+        return []
+    for mode, quote in quotes:
+        if mode == 'RECORDED':
+            continue
+        if (mode != 'PERSON_JUDGMENT' or not quote
+                or '。' + quote.rstrip('。') + '。' not in '。' + text.rstrip('。') + '。'):
+            return []
+    return recorded
 
 
 def paired_choice(record, fields, origins):
@@ -221,11 +256,11 @@ def paired_choice(record, fields, origins):
                 or not 1 <= len(text) <= 120):
             return
         number = field['field']
-        quotes = origins.get(number, ())
-        if not quotes or any(mode != 'RECORDED' for mode, _ in quotes):
+        quotes = _recorded_quotes(field, origins.get(number, ()))
+        if not quotes:
             return
         for clause in text.rstrip('。．.').split('。'):
-            if not clause or not any(clause in q for _, q in quotes):
+            if not clause or not any(clause in q for q in quotes):
                 return
         roots.append(dict(field=number, quote=text))
     if account := _read(passage(roots)):
@@ -332,18 +367,30 @@ def comparison(explanations):
     a, b = pair
     if a.topic != b.topic or a.who != b.who:
         return
-    second = {d.task: d.answer for d in b.decisions}
-    fixed = [d for d in a.decisions if second[d.task] == d.answer]
-    if len(fixed) == len(a.decisions):
-        return
+    second = {d.task: d for d in b.decisions}
+    fixed = [d for d in a.decisions if second[d.task].answer == d.answer]
     if len(a.decisions) == 3 or a.work:
-        return _group_comparison(pair, fixed)
+        if len(fixed) != len(a.decisions):
+            return _group_comparison(pair, fixed)
+        return
     title = re.sub(r'ました$', 'た', _SELF.sub('', a.event, count=1)) + 'ときの返事'
     both_changed = (a.changed and b.changed and a.when == b.when and a.prior == b.prior
                     and all(r.decisions[0].answer == r.prior and not r.decisions[0].reason for r in pair))
-    simple = bool(fixed) and not (a.when or b.when) and all(
+    simple = len(fixed) == 1 and not (a.when or b.when) and all(
         not d.reason for r in pair for d in r.decisions if d.task == fixed[0].task)
-    if fixed:
+    if len(fixed) == 2:
+        # Compare reasons only when both were written about the very same
+        # decision. An omitted reason or a change in order proves nothing.
+        if a.when or b.when or not any(d.reason and second[d.task].reason
+                                      and d.reason != second[d.task].reason for d in fixed):
+            return
+        first, last = fixed
+        if first.answer == last.answer:
+            criterion = f'どちらの記録でも、{first.task}と{last.task}を{first.polite}。'
+        else:
+            verb = '引き受け' if first.answer == '引き受けた' else '断り'
+            criterion = f'どちらの記録でも、{first.task}は{verb}、{last.task}は{last.polite}。'
+    elif fixed:
         other = next(d.task for d in a.decisions if d != fixed[0])
         criterion = f'{fixed[0].task}はどちらのときも{fixed[0].polite}。{other}については返事が分かれました。'
     elif both_changed:
@@ -357,6 +404,10 @@ def comparison(explanations):
     for i, account in enumerate(pair):
         left, right = account.decisions
         label = f'{left.task}は{left.answer}／{right.task}は{right.answer}'
+        if len(fixed) == 2:
+            # Free shows only the replies. Distinguish the two records
+            # without putting the detailed reasons into that figure.
+            label = ('一方の記録では、' if not i else 'もう一方の記録では、') + label
         sentence = f'{left.summary}。{right.summary}。'
         note = '訂正後の記録では、' if account.when == '訂正' else ''
         if account.changed:

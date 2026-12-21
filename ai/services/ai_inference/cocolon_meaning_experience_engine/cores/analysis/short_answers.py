@@ -47,9 +47,36 @@ _REASON_ENDINGS = (
 )
 
 
+_CORRECTION = re.compile(r'。\s*訂正(?:します)?[、。:：]\s*')
+_CONTRAST = re.compile(r'(?:では|じゃ)なく(?:て)?、?')
+
+
+def _last_answer(text, read):
+    """A correction in one reply supersedes only another answer to the same question."""
+    if not isinstance(text, str):
+        return
+    # Parse every part independently. Never discard an unrecognised subject,
+    # a qualification, or a withdrawal by taking the last sentence alone.
+    parts = _CORRECTION.split(text)
+    if len(parts) == 1:
+        # A direct contrast can replace a reason or a preference. Do not
+        # guess the scope of nested negations or mixed corrections.
+        parts = _CONTRAST.split(text, maxsplit=1)
+    result = None
+    for part in parts:
+        result = read(part)
+        if not result:
+            return
+    return result
+
+
 def _reason(text):
+    return _last_answer(text, _single_reason)
+
+
+def _single_reason(text):
     # A bare fact is sufficient only in answer to a verified reason question.
-    if not isinstance(text, str) or len(text) > 48:
+    if len(text) > 48:
         return
     text = re.sub(r'(?:から(?:です|だ)?|ため(?:です)?|ので|ことです|んです|のです|です)$', '',
                   text.removesuffix('。'))
@@ -170,6 +197,10 @@ def _decision(text, question, start, end):
 
 
 def _theme(theme, question, text):
+    return _last_answer(text, lambda part: _single_theme(theme, question, part))
+
+
+def _single_theme(theme, question, text):
     from ...deep_insight_theme import (
         THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING,
     )
@@ -319,6 +350,16 @@ def distinguish_answered_records(material, nodes):
                     node['title'] += marker
 
 
+def _covered_answer(text, quotes, allowed):
+    if not quotes or any(mode not in allowed or not quote for mode, quote in quotes):
+        return False
+    # A PLAN can split explicit corrections into separate sentences. Keep
+    # the entire trail in order, including the correction markers.
+    complete = (text, text.removesuffix('。'))
+    return (all(quote in complete for _, quote in quotes)
+            or bool(_CORRECTION.search(text)) and ''.join(q for _, q in quotes) in complete)
+
+
 def structures(material, origins, occupied):
     from .semantic_admission import _primary_structure_text_key
 
@@ -369,9 +410,7 @@ def structures(material, origins, occupied):
             # The model can label even a complete past scheduling fact as
             # a wish. Only the separately witnessed reply supplies the action.
             allowed += ('PERSON_WISH',)
-        if not quotes or any(mode not in allowed
-                             or quote not in (answer['text'], answer['text'].removesuffix('。'))
-                             for mode, quote in quotes):
+        if not _covered_answer(answer['text'], quotes, allowed):
             continue
         question = row['deep_insight_question']
         if link:

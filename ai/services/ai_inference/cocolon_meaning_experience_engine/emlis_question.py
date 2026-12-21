@@ -4352,18 +4352,90 @@ _WEIGHING_VALUE = re.compile(
     r'(?:です)?')
 
 
-def weighing_steps(scene, answers):
+_WEIGHING_BARE = (_WEIGHING_CONCERN, _WEIGHING_WISH, _WEIGHING_VALUE)
+_WEIGHING_WITH_SELF = tuple(re.compile(_DECISION_SELF + p.pattern) for p in _WEIGHING_BARE)
+_WEIGHING_QUOTED_REVISION = re.compile(
+    r'「(?P<old>[^「」]{1,64})」(?:の)?(?:ではなくて?|じゃなくて?)[、，,]? *'
+    r'「(?P<new>[^「」]{1,64})」(?:です)?')
+_WEIGHING_REVISION = re.compile(
+    r'(?:いえ[、，,]|いや[、，,]|訂正(?:します)?[、，,。])?'
+    r'(?P<old>[^「」『』。！？!?、，,\r\n]{1,64}?)(?:の)?(?:ではなくて?|じゃなくて?)[、，,]? *'
+    r'(?P<new>[^「」『』。！？!?、，,\r\n]{1,64})')
+
+
+class WeighingAnswer(NamedTuple):
+    position: int
+    words: re.Match
+    replaces: int | None = None
+
+
+def weighing_answers(scene, answers, *, allow_revisions=True):
+    """Active concern, wish and criterion, each tied to its actual answer.
+
+    Replacing a concern in the second answer is not an expression of a wish.
+    The old words must name exactly one active answer or be a contrast within
+    the answer being given now. Do not resolve ambiguous references.
+    """
     if (not scene or not scene.pending or not 1 <= len(answers) <= 3
             or not _WEIGHING_REPLY.fullmatch(scene.feeling)):
         return None
-    patterns = (_WEIGHING_CONCERN, _WEIGHING_WISH, _WEIGHING_VALUE)
-    rows = [pattern.fullmatch(words.strip().rstrip('。．.')) for pattern, words in zip(patterns, answers)]
-    return rows if all(rows) else None
+    patterns = _WEIGHING_WITH_SELF if allow_revisions else _WEIGHING_BARE
+    active = []
+    for position, raw in enumerate(answers):
+        text = raw.strip().rstrip('。．.')
+        if match := patterns[len(active)].fullmatch(text):
+            active.append(WeighingAnswer(position, match))
+            continue
+        quoted = allow_revisions and _WEIGHING_QUOTED_REVISION.fullmatch(text)
+        revision = quoted or (allow_revisions and _WEIGHING_REVISION.fullmatch(text))
+        if not revision:
+            return None
+        old, new_words = (re.sub('^' + _DECISION_SELF, '', word).removesuffix('です')
+                          for word in revision.groups())
+        if old == new_words:
+            return None
+        candidates = []
+        # A quoted correction must locate a prior answer. An unquoted
+        # contrast may also clarify the answer currently being given.
+        for slot, pattern in enumerate(patterns[:len(active) + (0 if quoted else 1)]):
+            if not pattern.fullmatch(revision['old']):
+                continue
+            new = pattern.fullmatch(text, *revision.span('new'))
+            if new and (slot == len(active) or
+                        re.sub('^' + _DECISION_SELF, '', active[slot].words[0]).removesuffix('です') == old):
+                candidates.append((slot, new))
+        if len(candidates) != 1:
+            return None
+        slot, new = candidates[0]
+        prior = active[slot].position if slot < len(active) else None
+        active[slot:slot + 1] = [WeighingAnswer(position, new, prior)]
+    return active
+
+
+def weighing_steps(scene, answers):
+    active = weighing_answers(scene, answers)
+    return [row.words for row in active] if active else None
 
 
 def schedule_prompt(scene, answers):
+    if len(answers) >= 3:
+        return None
     concerns = weighing_steps(scene, answers)
     if concerns and len(concerns) == 1:
+        if concerns[0].start():
+            issue = concerns[0]['topic']
+            if len(answers) == 2:
+                # The second answer corrected the concern, leaving the
+                # writer's wishes open. Never echo the rejected topic.
+                if issue:
+                    lead = f'{issue}が気になる中で、'
+                elif concerns[0]['worry']:
+                    lead = concerns[0]['worry'].replace('自分の', 'ご自身の') + 'な中で、'
+                else:
+                    lead = concerns[0]['rest'] + 'というお気持ちのほかに、'
+                return 'pending_wish', f'{lead}今回のお返事について、どんな希望がありますか？'
+            if issue and scene.subject.endswith('誘われた'):
+                return 'pending_wish', f'{issue}が気になる中で、もし行くならどんなふうに過ごしたいですか？'
         if concerns[0]['rest']:
             return 'pending_wish', 'その日をどう過ごすか考えたとき、ほかにどんな気持ちがありますか？'
         if scene.subject.endswith('誘われた'):

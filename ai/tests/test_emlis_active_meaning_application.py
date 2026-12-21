@@ -245,7 +245,7 @@ def test_corrected_circumstance_writer_retries_exact_prior_projection(natural_ca
     circumstance = '会議がうまくできませんでした'
     qdb.query("update public.emotions set memo=$2,memo_action='' where id=$1", [parent, feeling])
     initial = run(service.start(user, parent))
-    assert initial['pending_question']['text'] == 'なにがつらかったんですか？'
+    assert initial['pending_question']['text'] == 'どんなことがつらかったですか？'
     refined = run(answer(service, user, initial, circumstance))
     assert refined['body_state'] == 'REFINED' and refined['meaning_updated']
 

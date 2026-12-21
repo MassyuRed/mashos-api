@@ -2,6 +2,7 @@
 from dataclasses import dataclass, replace
 import re
 
+from ...request_reason_revision import read_reason_revision
 from .ordinary_choice_evidence import (
     _INVITATION_EVENT, _PLAN_CHANGE, _REQUEST_EVENT, _SELF, _STOPS,
     _invitation_choice, _request_reply, WrittenChoice,
@@ -28,12 +29,6 @@ _AVAILABILITY = re.compile(
     r'(?:時間|先約|予定|余裕|時間に余裕|仕事|用事|約束)が(?:あった|なかった)|'
     r'(?:先約|予定|仕事|用事)と(?:重なった|重なっていた)|'
     r'(?:午前中?|午後|前半|後半)だけでよくなった|(?:同僚|後輩|友人)と分担できることになった')
-_REASON_CORRECTION = re.compile(
-    r'。(?P<action>断った|引き受けた)理由(?:だけ)?を「(?P<old>[^「」。]+)」から'
-    r'「(?P<new>[^「」。]+)」[にへ]訂正(?:した|しました)?$')
-_REASON_REPLACEMENT = re.compile(
-    r'。(?P<action>断った|引き受けた)理由は、?(?P<old>[^「」。]+?)からではなく、?'
-    r'(?P<new>[^「」。]+?)から(?:だ|です)$')
 
 
 def _explained_switch(steps):
@@ -81,9 +76,12 @@ def _read(text):
         return None
     invitation = event.re is _INVITATION_EVENT
     tail = text[event.end() + 1:].rstrip('。．.')
-    correction = _REASON_CORRECTION.search(tail) or _REASON_REPLACEMENT.search(tail)
+    before, boundary, last = tail.rpartition('。')
+    correction = boundary and read_reason_revision(last)
     if correction:
-        tail = tail[:correction.start()]
+        if correction['task'] and correction['task'] != event['target']:
+            return None
+        tail = before
     parts = _NEXT.split(tail)
     if len(parts) > 1:
         parts[0] = _FIRST.sub('', _SELF.sub('', parts[0], count=1))
@@ -97,7 +95,7 @@ def _read(text):
         if not _explained_switch(steps) or correction['old'] == correction['new']:
             return None
         matches = [i for i, s in enumerate(steps)
-                   if s.plain == correction['action'] and s.reason == correction['old']]
+                   if correction['action'] in (s.plain, s.polite) and s.reason == correction['old']]
         if len(matches) != 1:
             return None
         index, = matches
