@@ -1380,14 +1380,74 @@ def _job_goal(text):
     return None
 
 
+def _job_dialogue(lines):
+    """Apply a correction of a speaker to its quote, not to an adjacent answer."""
+    turns = []
+    i = 0
+    while i < len(lines):
+        line = lines[i]
+        i += 1
+        # A transcript label applies to this reply only.
+        if (label := _SPEAKER_LABEL.match(line)) and _JOB_ANSWER.fullmatch(line[label.end():]):
+            line = f'{label[1]}「{line[label.end():]}」'
+        quote = _QUOTED.search(line)
+        if not quote:
+            turns.append((line, None))
+            continue
+        # Only a direct, complete reply is eligible. A possibility or a
+        # description of somebody else's answer remains outside this reading.
+        before, after = line[:quote.start()], line[quote.end():]
+        if not _JOB_ANSWER.fullmatch(quote[0][1:-1]):
+            return None
+        described = _DESCRIBED_SPEAKER.fullmatch(after)
+        correction = described and re.fullmatch(_CORRECTION, before)
+        named_after = not before and (described or re.fullmatch(
+            rf'と[、 ]*(?:{_CONTACT}|{_WRITER})[がはも](?:言った|言いました|答えた|答えました|話した|話しました)', after))
+        named_before = _ATTRIBUTION.fullmatch(before) and after in ('', 'と言った', 'と答えた', 'と話した')
+        if not (correction or named_before or named_after):
+            return None
+        while i < len(lines) and _REASSIGNED.fullmatch('。' + lines[i]):
+            line += '。' + lines[i]
+            i += 1
+        (speech, speaker), = _attributed_quotes(line)
+        if not speaker:
+            return []
+        if correction:
+            old = _speaker_key(described['old'])
+            targets = [n for n, (words, who) in enumerate(turns)
+                       if who and words == speech and (not old or old == who)]
+            if len(targets) != 1:
+                return []
+            turns[targets[0]] = (speech, _speaker_key(speaker))
+        else:
+            turns.append((speech, _speaker_key(speaker)))
+    resolved = []
+    for i, (line, speaker) in enumerate(turns):
+        if speaker not in (None, '私'):
+            continue
+        if (not speaker and i and turns[i - 1][1] not in (None, '私')
+                and _JOB_ANSWER.fullmatch(line) and '私は' not in line):
+            return []
+        resolved.append(line)
+    return resolved
+
+
 def _job_focus_or_question(intent):
     parts = [s.strip() for s in re.split(r'[。\n]', intent) if s.strip()]
     if len(parts) < 3 or not (goal := _job_goal(parts[-1])):
         return None
     stage, person, role = goal
+    lines = parts[:-1]
+    dialogue = _QUOTED.search(intent) or _SPEAKER_LABEL.search(intent)
+    if dialogue:
+        lines = _job_dialogue(lines)
+        if lines is None:
+            return None
+        if not lines:
+            return f'{role}について、ご自身はどう返事をしましたか？'
     jobs, retired = {}, set()
     outstanding = None
-    for line in parts[:-1]:
+    for line in lines:
         if group := _JOB_GROUP.fullmatch(line):
             for name in re.split(r'[、と]', group['roles']):
                 key = group['person'], name
@@ -1405,7 +1465,7 @@ def _job_focus_or_question(intent):
             jobs[old[0], change['new']] = None
             continue
         if pending := re.fullmatch(rf'まだ({_JOB_NAME})の返事はしてい(?:ない|ません)', line):
-            if line != parts[-2] or outstanding:
+            if line != lines[-1] or outstanding:
                 return None
             outstanding = pending[1]
             continue
@@ -1422,6 +1482,8 @@ def _job_focus_or_question(intent):
                 return None
             following = reply['later'] and jobs[key] == 'decide'
             if bool(reply['edit'] or following) != bool(jobs[key]):
+                if dialogue and key[1] == role:
+                    return f'{role}について、ご自身の今の考えを教えてもらえますか？'
                 return None
             jobs[key] = reply.lastgroup
     if len(jobs) < 2 and not retired:
@@ -1436,7 +1498,7 @@ def _job_focus_or_question(intent):
         return None
     person, role = selected
     if jobs[selected] != stage:
-        if retired or sum(name == role for _, name in jobs) > 1:
+        if dialogue or retired or sum(name == role for _, name in jobs) > 1:
             return f'{person}から頼まれた{role}は、引き受けるかどうか、もう決めましたか？'
         return None
     if not all(jobs.values()) or outstanding not in (None, role) or (stage == 'prepare' and outstanding):

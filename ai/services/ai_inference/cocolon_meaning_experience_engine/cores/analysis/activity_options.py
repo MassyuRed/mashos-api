@@ -17,6 +17,15 @@ _ACTIVITY = re.compile(
     r'(?:勉強|練習|作業|準備|復習|予習|読書|仕事|課題|宿題|学習|運動|筋トレ|調べ物)を?'
     rf'|{_NAMED_CONTEXT}を(?:勉強|練習|復習|予習|整理|確認|作成|読書|学習)?)'
     r'(?P<verb>した|しました|書いた|書きました|読んだ|読みました|進めた|進めました|まとめた|まとめました|仕上げた|仕上げました))')
+_DRYING_PLACE = r'部屋(?:の中)?|室内|屋内|浴室|風呂場|洗面所|家の中|ベランダ|庭|外|屋外|テラス|バルコニー'
+_LAUNDRY = re.compile(
+    rf'(?:洗濯物[をは](?P<place>{_DRYING_PLACE})(?:に|で)干し|'
+    rf'(?P<front>{_DRYING_PLACE})で洗濯物を干し|(?:洗濯物[をは])?(?P<mode>部屋|室内|外)干しにし)'
+    r'(?P<end>た|ました)')
+_WEATHER = re.compile(
+    r'(?:雨|雪)(?:だった|が降った|が降っていた|が降り始めた)|(?:よく|朝から)?晴れ(?:ていた|た)|'
+    r'(?:天気|日当たり|風通し)が(?:良|よ|悪)かった|(?:風|雨|日差し)が強かった|'
+    r'(?:花粉|黄砂)が(?:多かった|気になった)|(?:暑|寒)かった')
 _PAST = (('した', 'しました'), ('書いた', '書きました'), ('読んだ', '読みました'),
          ('進めた', '進めました'), ('まとめた', 'まとめました'), ('仕上げた', '仕上げました'))
 _ISSUE = re.compile(
@@ -71,7 +80,7 @@ class _Option:
 
 
 def option_candidate(text):
-    return len(text) <= 120 and bool(_ACTIVITY.search(text) or _CONSULT.search(text))
+    return len(text) <= 120 and bool(_ACTIVITY.search(text) or _CONSULT.search(text) or _LAUNDRY.search(text))
 
 
 def method_candidate(text):
@@ -155,7 +164,8 @@ def _option(issue, reason, link, action, *, diary, relatives=False):
     if link == 'たくて':
         if _saved_context_parts(reason + link) != ('', reason + link, True):
             return None
-    elif not (environment or _SUPPORT_CIRCUMSTANCE.fullmatch(reason) or diary and _REPLY_WISH.fullmatch(reason)
+    elif not (environment or _WEATHER.fullmatch(reason) or _SUPPORT_CIRCUMSTANCE.fullmatch(reason)
+              or diary and _REPLY_WISH.fullmatch(reason)
               or _saved_context_parts(reason + link) == ('', reason, True)):
         return None
     actual = _SELF.sub('', action, count=1)
@@ -169,6 +179,16 @@ def _option(issue, reason, link, action, *, diary, relatives=False):
         return _Option(issue['topic'], scene, recipient['person'], reason, link, action, stem + 'た', stem + 'ました')
     if diary and (method := _method_option(reason, link, action, actual, relatives=relatives)):
         return method
+    if laundry := _LAUNDRY.fullmatch(actual):
+        place = laundry['place'] or laundry['front'] or laundry['mode']
+        if place in ('部屋', '部屋の中', '室内', '屋内', '家の中'):
+            place = '室内'
+        elif place in ('外', '屋外'):
+            place = '屋外'
+        elif place == '風呂場':
+            place = '浴室'
+        stem = actual.removesuffix(laundry['end']).replace('洗濯物は', '洗濯物を')
+        return _Option('洗濯物を干した', '', place, reason, link, action, stem + 'た', stem + 'ました')
     task = _ACTIVITY.fullmatch(actual)
     if not task:
         return None
@@ -274,6 +294,14 @@ def comparison(explanations):
     if (not first or not second or first.topic != second.topic or bool(first.scene) != bool(second.scene)
             or first.ground == second.ground or _alternative_key(first.alternative) == _alternative_key(second.alternative)):
         return None
+    if first.topic == '洗濯物を干した':
+        # 「外」 could refer to the balcony, just as 「室内」 could mean the bathroom.
+        # A more precise description alone is not a change of place.
+        locations = {first.alternative, second.alternative}
+        if (('屋外' in locations and locations.intersection(('ベランダ', '庭', 'テラス', 'バルコニー')))
+                or ('室内' in locations and locations.intersection(('浴室', '洗面所')))
+                or locations == {'ベランダ', 'バルコニー'}):
+            return None
     title = first.title or first.topic + ('について相談した相手' if first.scene else '場所とその理由')
     pair = (first, second)
     summaries, details = [], []
@@ -283,5 +311,9 @@ def comparison(explanations):
             lead = option.scene.removesuffix('。') + 'とき、'
         summaries.append(f'{lead}{option.reason}{option.link}、{option.polite}。')
         details.append(f'{lead}{option.plain}のは、{option.ground}からです。')
-    return dict(title=title, criterion=summaries[0], description=''.join(summaries), detail=''.join(details),
-                labels=[r.plain for r in pair], contexts=[['選んだ理由', r.context] for r in pair])
+    labels = [r.plain for r in pair]
+    result = dict(title=title, criterion=summaries[0], description=''.join(summaries), detail=''.join(details),
+                  labels=labels, contexts=[['選んだ理由', r.context] for r in pair])
+    if first.topic == '洗濯物を干した':
+        result.update(choice_titles=labels, choice_summaries=summaries, flow_summaries=details)
+    return result

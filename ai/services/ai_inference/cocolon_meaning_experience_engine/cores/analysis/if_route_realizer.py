@@ -211,6 +211,33 @@ def _choice_anchors(projection, anchors):
             if anchor['node_ref'] in labels else anchor for anchor in anchors]
 
 
+def _decision_reason(edges, nodes, selected):
+    """Follow just the direct, complete answer to the chosen decision.
+
+    A comparison, a theme or another reply on the same map cannot supply
+    the reason. If an edge was selected both roots are already present.
+    """
+    decision = nodes[selected]
+    if decision['node_kind'] != 'CHOICE_OUTPUT' or len(decision['record_refs']) != 1:
+        return
+    links = [edge for edge in edges if edge['to_ref'] == selected
+             and edge['relation_kind'] == 'CRITERION_EXPRESSION']
+    if len(links) != 1 or links[0]['label'] != '返事の決め手':
+        return
+    link, = links
+    reason = nodes[link['from_ref']]
+    if (reason['node_kind'] != 'STATE_CONTEXT' or len(reason['record_refs']) != 1
+            or reason['record_refs'] == decision['record_refs']
+            or reason['perspective'] != 'SELF' or decision['perspective'] != 'SELF'
+            or reason['title'] not in link['explanation'] or _past_reason(reason['explanation']) != reason['title']
+            or len(reason['evidence_refs']) != 1):
+        return
+    ref, = reason['evidence_refs']
+    if (ref['scalar_start'] == 0 and ref['scalar_end'] == len(reason['explanation'])
+            and ref['literal_sha256'] == hashlib.sha256(reason['explanation'].encode()).hexdigest()):
+        return reason
+
+
 def _reflection_roots(private, anchors):
     """Find saved answer evidence belonging to the selected node or edge endpoints."""
     if private['schema_version'] != 'analysis.semantic-private-evidence.v1':
@@ -219,15 +246,23 @@ def _reflection_roots(private, anchors):
     members = {member['saved_record_ref']: member for member in private['source_members']
         if member.get('member_role') == DEEP_INSIGHT_ANSWER_ROLE and member.get('inclusion_status') == 'INCLUDED'}
     roots = {}
-    for anchor in anchors:
-        node = nodes[anchor['node_ref']]
+
+    def collect(node, anchor_ref, evidence):
         for record in node['record_refs']:
             member = members.get(record)
             if member is None:
                 continue
-            for ref in anchor['evidence_refs']:
+            for ref in evidence:
                 if ref.get('field_path') == 'memo' and ref.get('source_envelope_id') in member['child_source_envelope_refs']:
-                    roots.setdefault(record, []).append((node['node_ref'], ref))
+                    roots.setdefault(record, []).append((anchor_ref, ref))
+
+    for anchor in anchors:
+        selected = anchor['node_ref']
+        collect(nodes[selected], selected, anchor['evidence_refs'])
+    if members and not roots and len(anchors) == 1:
+        selected = anchors[0]['node_ref']
+        if reason := _decision_reason(private['graph']['edges'], nodes, selected):
+            collect(reason, selected, reason['evidence_refs'])
     return roots
 
 
@@ -1733,7 +1768,14 @@ def prepare_if_model_request(request, *, response=None):
             guidance = _IF_SELF_OVER_TIME + (_IF_REFLECTION_CONTEXT if reflection else '')
             variants[:0] = [(guidance + _IF_MULTIPLE_LIMITS + reply, selected) for reply in instructions_for_work]
             if stage := work_reply_stage(intent['text']):
-                focus = _job_focus(paired_job(intent['text']))
+                job = paired_job(intent['text'])
+                focus = _job_focus(job)
+                if job and reflection and all(_past_reason(row['text']) for row in reflection):
+                    if response is not None:
+                        variants.insert(0, (guidance + _IF_MULTIPLE_LIMITS + focus + _AFTER_REPLY[stage], selected))
+                    focus += ('過去の回答は以前のマップの場面に限った理由です。今も同じ事情だと決めつけず、'
+                              '別の役目や別の人の判断に移しません。発言者と返事はそれぞれ訂正後の内容を使います。'
+                              f'今回考える役目は「{job.role}」です。三案ともこの言葉と具体的な行動を一文で書きます。')
                 variants.insert(0, (guidance + _IF_MULTIPLE_LIMITS + focus + _AFTER_REPLY[stage], selected))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
@@ -1814,6 +1856,33 @@ def _reflection_statements(prepared):
     context = _load(prepared.messages()[1]['content']).get('reflection_answers', [])
     return {_action_identity(statement.strip()) for row in context
             for statement in (row['text'], *re.split(r'[。\n]', row['text'])) if statement.strip()}
+
+
+def _past_reason(text):
+    """Keep a reason given for a previous answer separate from today's conditions."""
+    from .short_answers import _reason
+
+    return _reason(text)
+
+
+def _unstated_reasons(prepared, written):
+    """A lack of time in a previous record does not establish one now.
+
+    Only check assertions. Asking whether time is available, or imagining
+    what to do if it is not, stays open.
+    """
+    if not prepared.request.reflection_answers_json:
+        return
+    for row in _load(prepared.messages()[1]['content']).get('reflection_answers', []):
+        past = _past_reason(row['text'])
+        if not past:
+            continue
+        for ending, now in (('なかった', 'ない'), ('あった', 'ある'), ('合った', '合う'), ('取れた', '取れる')):
+            if past.endswith(ending):
+                condition = past.removesuffix(ending) + now
+                if not any(condition in line for line in written):
+                    yield re.compile(re.escape(condition) + r'(?=ので|ため|から[、。 ]|という前提|[。]|です。|$)')
+                break
 
 
 _PREDICTED_CHOICE = re.compile(r'(.+[うくぐすつぬぶむる])(?:人|自分)に(?:なる|なります)')
@@ -3001,11 +3070,14 @@ def _job_action(stage, role, row, unknown):
     label = row['label']
     effort, factor = row['frictions'][0], row['unmodelled_factors'][0]
     if stage == 'decide' and unknown == '返事までに準備の内容を聞けるかは分かりません。':
-        if (label == '仕事の内容を確かめる自分' and effort == '確認したいことをまとめる時間' and factor == '事前に必要な作業'):
+        if (re.fullmatch(r'(?:仕事の内容|準備(?:の内容)?)を(?:確かめる|尋ねる)自分', label)
+                and effort == '確認したいことをまとめる時間' and factor == '事前に必要な作業'):
             return f'{role}をするにはどんな準備が必要か、頼んだ人に尋ねます。', unknown
-        if (label == '自分の予定を大切にする自分' and effort == '予定表を見直すこと' and factor == '使える時間'):
+        if (label in ('自分の予定を大切にする自分', '時間を確かめる自分')
+                and effort == '予定表を見直すこと' and factor == '使える時間'):
             return f'予定表を開いて、{role}に使える時間を確かめます。', 'どれだけ時間を取れるかは分かりません。'
-        if (label == '自分の希望を確かめる自分' and effort == '自分の考えを整理する時間' and factor == '自由に決められる範囲'):
+        if (label in ('自分の希望を確かめる自分', '希望を確かめる自分')
+                and effort == '自分の考えを整理する時間' and factor == '自由に決められる範囲'):
             return f'{role}の仕事のうち、自分がやってみたいことを考えます。', 'どこまで自分で進め方を選べるかは分かりません。'
     if stage == 'decline' and unknown == 'いつ連絡が取れるかは分かりません。':
         if (label == '率直に伝える自分' and effort == '短い返事を考えること'
@@ -3040,6 +3112,27 @@ def _named_job_wording(row, stage, text):
     """Keep the actual decision and addressee when a model repeats the task instructions."""
     if stage == 'prepare':
         role = r'([一-龥々ァ-ヴー]{1,20})'
+        # In a compressed response the step can be an incomplete phrase,
+        # with its effort in the last node and the same uncertainty twice.
+        # Require agreement across fields before using that verb.
+        if row['frictions'] == row['unmodelled_factors']:
+            point = row['nodes'][-1]
+            effort = point['unknown_reasons']
+            if (m := re.fullmatch(role + r'の担当する範囲を確かめる', text)):
+                if (row['label'] == '範囲を確かめる自分' and effort == ['担当の範囲を尋ねること']
+                        and row['frictions'] == ['担当する範囲'] and '担当' in point['text']):
+                    row['frictions'] = ['確認したいことを整理する時間']
+                    return f'{m[1]}でどこまで自分が担当するのか、頼んだ人に尋ねます。'
+            if (m := re.fullmatch(role + r'の自分の予定と両立させる', text)):
+                if (row['label'] == '予定を両立させる自分' and effort == ['作業ごとの時間を見積もること']
+                        and row['frictions'] == ['準備に必要な時間'] and '準備' in point['text']):
+                    row['frictions'] = effort
+                    return f'{m[1]}の準備にかかる時間を見積もり、自分の予定と照らし合わせます。'
+            if (m := re.fullmatch(role + r'の事前に試してみる', text)):
+                if (row['label'] == '事前に試してみる自分' and effort == ['練習に使える時間']
+                        and row['frictions'] == effort and '通して練習' in point['text']):
+                    row['frictions'] = ['一度通して練習すること']
+                    return f'本番の前に、{m[1]}の流れを一度通して練習します。'
         if m := re.fullmatch(role + r'の担当する範囲を([一-龥々ァ-ヴー]{1,20}(?:さん)?)に確認する準備をする。', text):
             return f'{m[1]}としてどこまで担当するかを{m[2]}に確認します。'
         if m := re.fullmatch(role + r'の準備に必要な作業ごとの時間を確認する。', text):
@@ -3870,6 +3963,7 @@ def _realize_model_set(prepared, response, packet):
     # A choice proposed by the person is one branch, never a new condition
     # on the other branches (for example, going home immediately in one).
     written = [source['text'] for source in sources if _source_ref(source) not in alternatives]
+    prior_only = tuple(_unstated_reasons(prepared, written)) if current_job else ()
     limits = [s['text'] for s in sources if _source_ref(s) in constraint_refs]
     settled = _settled_action(request.branch_intent.text) if instruction.endswith(_IF_SAME_ACTION) else None
     reply_limit = settled == '保留' and any(_REPLY_LIMIT.fullmatch(limit) for limit in limits)
@@ -4308,7 +4402,8 @@ def _realize_model_set(prepared, response, packet):
                 if current_stage:
                     material = '。'.join([*proposed_words, *frictions, *factors])
                     if current_job and (not current_job.matches(raw_proposal['nodes'][-2]['text'], material)
-                                        or not current_job.matches(proposal['nodes'][-2]['text'], material)):
+                                        or not current_job.matches(proposal['nodes'][-2]['text'], material)
+                                        or any(rule.search(material) for rule in prior_only)):
                         conflict = current_job.question()
                     elif issue := reply_conflict(current_stage, limits, material):
                         conflict = current_job.question() if current_job else issue

@@ -60,6 +60,8 @@ _DECIDED = re.compile(
     r'|(?P<sign>垂れ幕|懸け幕|のぼり旗|のぼり|立て看板|吊り看板|のれん))'
     r'(?P<form>を選んだ|に決めた|を使うと決めた|にすると決めた)')
 _OWNER = re.compile(rf'{_SELF}[はが]、?')
+_ORDER = re.compile(r'(?P<first>最初(?:は|に)|初めは|はじめは)|(?P<last>最後(?:は|に)|最終的に(?:は)?|結局)|(?:その後|次(?:は|に)|途中で)')
+_REVISED = re.compile(r'(?:に決め直した|を選び直した)$')
 _EXCLUDE = re.compile(r'訂正|書き間違|撤回|仮定|作り話|架空|嘘|誰か|誰が|かもしれ|たぶん|おそらく|多分|らしい')
 
 
@@ -74,6 +76,8 @@ class _Conversation:
     reworded: bool
     corrected: tuple[int, ...]
     withdrawn: tuple[int, ...]
+    # A labelled remark followed by the writer's decision, for each turn.
+    decisions: tuple[tuple[str, str, str], ...] = ()
 
     @property
     def action(self):
@@ -128,18 +132,24 @@ def group_plan_guidance(material):
     if len(fields) != 2 or len(material['records']) != 2:
         return ''
     sentences = {}
+    alternating = []
     for f, record in zip(fields, material['records'], strict=True):
         if (f['record'] != record['record'] or f['source_role'] != 'ORIGINAL_INPUT'
                 or f['field_path'] != 'memo' or not f.get('fragment_is_complete_field', True)):
             return ''
         text = f['text']
         head = _HEAD.match(text)
-        if not head or not _ROSTER.match(text, head.end()) or not _read(text):
+        scene = _read(text)
+        if not head or not scene or not (scene.decisions or _ROSTER.match(text, head.end())):
             return ''
+        alternating.append(bool(scene.decisions))
         spans = _semantic_qualification_spans(text)
-        if len(spans) != 3 or ''.join(spans) != text:
+        expected = 2 * len(scene.decisions) if scene.decisions else 3
+        if len(spans) != expected or ''.join(spans) != text:
             return ''
         sentences[f['field']] = spans
+    if len(set(alternating)) != 1:
+        return ''
     _, choices, _ = prepare(material)
     cues = {}
     for (field, cue), quote in choices.items():
@@ -149,9 +159,12 @@ def group_plan_guidance(material):
         if any((field, sentence) not in cues for sentence in spans):
             return ''
         evidence = [dict(quote=cues[field, sentence], field=field) for sentence in spans]
-        nodes.append(dict(node_id=f'n{index}', units=[dict(evidence=evidence)]))
-    return (' 各記録の参加者、実際の発言、本人の選択と理由の三文を順に残します。紹介順を発言順に使いません。'
-            '各文に対応する原文の候補を一度ずつ選ぶと、nodesは次の通りです。'
+        size = 2 if all(alternating) else 3
+        nodes.append(dict(node_id=f'n{index}', units=[dict(evidence=evidence[i:i + size])
+                                                     for i in range(0, len(evidence), size)]))
+    lead = (' 各記録で、相手の発言と本人の判断を二文ずつ順に残します。最後の選択とそれまでの判断を区別します。'
+            if all(alternating) else ' 各記録の参加者、実際の発言、本人の選択と理由の三文を順に残します。紹介順を発言順に使いません。')
+    return (lead + '各文に対応する原文の候補を一度ずつ選ぶと、nodesは次の通りです。'
             + json.dumps(nodes, ensure_ascii=False, separators=(',', ':')))
 
 
@@ -163,13 +176,18 @@ def node_guidance(material):
                    or not f.get('fragment_is_complete_field', True) for f in fields)):
         return ''
     scenes = [_read(f['text']) for f in fields]
-    if (not all(s and not s.inline and s.corrected and s.why and s.form == 'を選んだ' for s in scenes)
-            or not any(len(s.corrected) > 1 or s.withdrawn for s in scenes)):
+    alternating = all(s and s.decisions for s in scenes)
+    if not alternating and (not all(s and not s.inline and s.corrected and s.why and s.form == 'を選んだ' for s in scenes)
+                            or not any(len(s.corrected) > 1 or s.withdrawn for s in scenes)):
         return ''
     citations = [(e['field'], e['quote']) for node in material['plan']['nodes']
                  for unit in node['units'] for e in unit['evidence']]
     if not all(_complete_coverage(f['text'], f['field'], citations, s) for f, s in zip(fields, scenes)):
         return ''
+    if alternating:
+        return (' 括弧内の「私」はその発言をした人です。発言のあと、括弧の外で本人が決めたことが書かれています。'
+                '発言と、その時点での本人の選択はRECORDEDです。途中の判断と最後の判断は別々に読みます。'
+                '発言を本人の動機とはみなしません。本人が書いた理由だけを、その直後の選択に結びます。')
     if any(s.withdrawn for s in scenes):
         return (' この会話で取り消したのは発言者についての訂正です。訂正を取り消した箇所は、訂正前の人の発言として読みます。'
                 '本人の選択を取り消したことにはなりません。発言の記録と訂正の取り消し、本人が選んだことはRECORDEDです。'
@@ -376,6 +394,8 @@ def _read(text):
         return
     head = _HEAD.match(text)
     passage = text[head.end():] if head else text
+    if head and passage.count('。') >= 4 and (scene := _alternating_choices(head['topic'], passage)):
+        return scene
     roster = _ROSTER.match(passage)
     if roster:
         passage = passage[roster.end():]
@@ -426,7 +446,14 @@ def _read(text):
         return
     if (not speakers and not head) or (not reworded and all(re.fullmatch(_SELF, p) for p, _ in turns)):
         return
+    topic = head['topic'] if head else ''
     decision = next(iter(own))[1] if own else tail[:-1]
+    if choice := _choice(topic, decision, speakers, bool(tail)):
+        item, form, why = choice
+        return _Conversation(topic, turns, item, form, why, bool(own), bool(reworded), corrected, withdrawn)
+
+
+def _choice(topic, decision, speakers, require_owner):
     before = _OWNER.match(decision)
     if before:
         decision = decision[before.end():]
@@ -435,12 +462,11 @@ def _read(text):
         why = purpose['why'] + 'かった'
         decision = decision[purpose.end():]
     after = _OWNER.match(decision)
-    if (before and after) or (tail and not (before or after)):
+    if (before and after) or (require_owner and not (before or after)):
         return
     if after:
         decision = decision[after.end():]
     action = _DECIDED.fullmatch(decision)
-    topic = head['topic'] if head else ''
     if not action or not source_context_allows_finite_hints(*speakers, topic, why, decision):
         return
     if action['dish'] and (topic not in ('食事', '朝食', '昼食', '夕食', '昼飯', '夕飯', 'ランチ', 'ディナー', '献立')
@@ -448,7 +474,75 @@ def _read(text):
         return
     if action['sign'] and topic not in ('入口', '会場', '会場の入口', '店頭', '受付', '展示', '装飾', '幕', '看板', '掲示', '案内板'):
         return
-    return _Conversation(topic, turns, action['item'], action['form'], why, bool(own), bool(reworded), corrected, withdrawn)
+    return action['item'], action['form'], why
+
+
+def _attributed_line(line):
+    owner = _ONE_SUBJECT.match(line)
+    speech = _QUOTES.match(line, owner.end() if owner else 0)
+    if not speech or _BRACKETS[speech['open']] != speech['close'] or not (words := _words(speech)):
+        return
+    tail = line[speech.end():]
+    if owner and not speech['person'] and tail in ('と言った。', 'と話した。', 'と答えた。'):
+        person = owner['actor']
+    elif not owner and speech['person'] and tail == '。':
+        person = speech['person']
+    elif (not owner and not speech['person'] and (post := _AFTER.match(tail))
+          and tail[post.end():] == '。' and not post[0].endswith(('言い', '話し', '答え', 'で'))):
+        person = post['actor'] or post['subject'] or post['owner']
+    else:
+        return
+    if not re.fullmatch(_SELF, person):
+        return person, words
+
+
+def _alternating_choices(topic, passage):
+    """Track only complete alternating turns. Never inherit a missing speaker or motive."""
+    from analysis_plan_source_choices import _outer_sentences
+
+    if _EXCLUDE.search(topic + passage) or not passage.endswith('。'):
+        return
+    lines = _outer_sentences(passage)
+    if (len(lines) not in (4, 6, 8) or ''.join(lines) != passage
+            or not all(line.endswith('。') for line in lines)):
+        return
+    remarks, choices = [], []
+    for i in range(0, len(lines), 2):
+        if not (remark := _attributed_line(lines[i])):
+            return
+        remarks.append(remark)
+        decision = lines[i + 1][:-1]
+        last = i + 2 == len(lines)
+        owner = _OWNER.match(decision)
+        offset = owner.end() if owner else 0
+        order = _ORDER.match(decision, offset)
+        if order:
+            if (order['first'] and i) or (order['last'] and not last):
+                return
+            decision = decision[:offset] + decision[order.end():].removeprefix('、')
+        revision = _REVISED.search(decision)
+        if revision:
+            if not choices:
+                return
+            form = 'に決めた' if revision[0].startswith('に') else 'を選んだ'
+            decision = decision[:revision.start()] + form
+        if last and not (revision or order and order['last']):
+            return
+        choice = _choice(topic, decision, (remark[0],), True)
+        if not choice or choices and choices[-1][0] == choice[0]:
+            return
+        item, form, why = choice
+        # Keep the literal reason available to the flow diagram.
+        if why and why not in decision:
+            why = why.removesuffix('かった') + 'くて'
+            if why not in decision:
+                return
+        choices.append((item, revision[0] if revision else form, why))
+    people = {p for p, _ in remarks}
+    if len(people) < 2 or any(re.fullmatch(_QUALIFIED, p) for p in people):
+        return
+    item, form, why = choices[-1]
+    return _Conversation(topic, tuple(remarks), item, form, why, False, False, (), (), tuple(choices))
 
 
 def preview(fields, nodes):
@@ -727,11 +821,61 @@ def _group_comparison(scenes, title, criterion):
                 flow_titles=headings, summarize_reasons=True)
 
 
+_POLITE = {'に決めた': 'に決めました', 'に決め直した': 'に決め直しました',
+           'を選んだ': 'を選びました', 'を選び直した': 'を選び直しました',
+           'を使うと決めた': 'を使うと決めました', 'にすると決めた': 'にすると決めました'}
+
+
+def _alternating_comparison(scenes):
+    a, b = scenes
+    if not all(s.decisions for s in scenes) or a.topic != b.topic or a.item == b.item:
+        return
+    shared_start = a.decisions[0] == b.decisions[0] and not a.decisions[0][2]
+    criterion = (f'どちらも最初に自分が選んだのは{a.decisions[0][0]}です。' if shared_start else
+                 f'最後に自分が選んだのは、一方では{a.item}、もう一方では{b.item}でした。')
+    labels, summaries, details, comparisons = [], [], [], []
+    for scene in scenes:
+        brief, full, changes = [], [], []
+        for i, ((speaker, words), (item, form, reason)) in enumerate(zip(scene.remarks, scene.decisions, strict=True)):
+            last = i + 1 == len(scene.decisions)
+            when = '最初に' if not i else '最後に' if last else 'その後、'
+            ground = reason.removesuffix('くて') + 'かった' if reason.endswith('たくて') else reason
+            because = reason + ('、' if reason.endswith('たくて') else 'ので、') if reason else ''
+            brief.append(f'{because}{when}{item}{_POLITE[form]}。')
+            if i or not shared_start:
+                if not reason and i + 2 == len(scene.decisions):
+                    changes.append(f'{item}{form}あと、')
+                else:
+                    changes.append(brief[-1])
+            # A remark and a choice have an order, but the former does
+            # not establish the writer's reason for the latter.
+            full.append(f'{speaker}が「{words}」と話しました。')
+            if reason:
+                full.append(f'{when}自分が{item}{form}のは、{ground}からです。')
+            else:
+                full.append(f'自分は{when}{item}{_POLITE[form]}。')
+        summaries.append(''.join(brief))
+        details.append(''.join(full))
+        comparisons.append(''.join(changes).removeprefix('その後、'))
+        labels.append(scene.action)
+    brief = criterion + '一方では、' + comparisons[0] + 'もう一方では、' + comparisons[1]
+    detail = '一方の記録では、' + details[0] + 'もう一方では、' + details[1]
+    if max(map(len, summaries)) > 160 or max(len(brief), len(detail)) > 360:
+        return
+    contexts = ([['選んだ理由', scene.why] for scene in scenes] if a.why and b.why else
+                [['自分の判断', text] for text in summaries])
+    return dict(title=f'{a.topic}を決めるまで', criterion=criterion, description=brief, detail=detail,
+                labels=labels, contexts=contexts, choice_titles=labels, choice_summaries=summaries,
+                flow_summaries=summaries)
+
+
 def comparison(explanations, *, original_wording=False, previous=False):
     scenes = [_read(text) for text in explanations]
     if len(scenes) != 2 or not all(scenes) or scenes[0].key != scenes[1].key:
         return
     a, b = scenes
+    if a.decisions or b.decisions:
+        return _alternating_comparison(scenes)
     if (previous or original_wording) and any(s.corrected or s.reworded and len(s.remarks) > 3 for s in scenes):
         return
     if original_wording and any(s.anonymous or len(s.people) + s.inline < 2 for s in scenes):

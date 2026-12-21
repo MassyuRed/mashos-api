@@ -32,6 +32,8 @@ def _qualifies(option, other):
     if option.title:
         pattern = _OTHER_CONTACT if option.title.endswith('連絡方法') else _OTHER_TRIP
         return bool(pattern.search(other))
+    if option.topic == '洗濯物を干した':
+        return bool(re.search(r'洗濯|干[しさすせそ]|乾[かきくけこ]|取り込|しまい直', other))
     return '相談' in other if option.scene else option.topic in other
 
 

@@ -24,7 +24,7 @@ from test_deep_insight_question_generation import ask, material, run, select_the
 
 
 def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_lane,
-                       record_target='最終的に断る決め手', record_text=None,
+                       record_target='最終的に断る決め手', record_text=None, record_action='', record_field='thought',
                        theme_name='人間関係', theme_angle='priority', record_ask='引用した内容の理由'):
     for migration in ('20261121185000_deep_insight_theme_cooldown.sql',
                       '20261121190000_deep_insight_theme_candidate_context.sql'):
@@ -32,8 +32,8 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1,'premium')", [OWNER])
     assert 'code' not in db.query("""insert into public.emotions values
-        ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,'',array['生活'],array['平穏'],'[]')""",
-        [str(UUID(int=899)), OWNER, record_text if record_text is not None else quote + '。'])
+        ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,$4,array['生活'],array['平穏'],'[]')""",
+        [str(UUID(int=899)), OWNER, record_text if record_text is not None else quote + '。', record_action])
 
     def call(name, **payload):
         return asyncio.run(maps._rpc(name, dict(p_user_id=OWNER, **payload)))
@@ -50,7 +50,8 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
         else:
             theme = None
             context = call('deep_insight_candidate_context')
-            result, _ = run(context['material'], ask(quote=quote, ask=record_ask), 'そうしたのはなぜですか？')
+            result, _ = run(context['material'], ask(source='r1.' + record_field, quote=quote,
+                                                     ask=record_ask), 'そうしたのはなぜですか？')
             assert record_target in result.candidate.text
         candidate = result.candidate
         issued = call('deep_insight_issue_grounded', p_day=day, p_lane=lane, p_theme=theme,
@@ -78,6 +79,13 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
                 if len(parts) >= 3 and (''.join(parts) == root['quote'] or root['quote'].count('訂正') >= 2):
                     refs = [dict(field=field, quote=key) for key in parts.values()]
                     node['units'] = [dict(evidence=refs[i:i+4]) for i in range(0, len(refs), 4)]
+            if record_action:
+                # A record with both fields has one PLAN owner. Keep the
+                # second field as its own unit and both answers independent.
+                nodes = packet['nodes']
+                nodes[0]['units'].extend(nodes.pop(1)['units'])
+                for index, node in enumerate(nodes, 1):
+                    node['node_id'] = f'n{index}'
         if phase == 'RELATIONS':
             packet['primary_structures'] = []
         return httpx.Response(200, json=dict(model=body['model'], usage=dict(completion_tokens=100),
