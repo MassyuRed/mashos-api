@@ -1227,6 +1227,51 @@ def _receive_work_acceptance(current, records):
     return past + received + follow
 
 
+class WorkReply(NamedTuple):
+    origin: str
+    task: str
+    act: str
+    reason: str
+    index: int
+
+    @property
+    def key(self):
+        return self.origin, self.task
+
+
+class WorkGroup(NamedTuple):
+    choices: tuple[WorkReply, ...]
+    corrected: str = ''
+    replaced: str = ''
+    replacement: str = ''
+    changed: bool = False
+
+    @property
+    def separate(self):
+        return self.choices[0].origin != self.choices[1].origin
+
+    @property
+    def focus(self):
+        # Preserve the selected target for an already-issued two-task
+        # question. For several tasks, prefer an explicitly updated reply.
+        if self.corrected:
+            return next(r for r in self.choices if r.task == self.corrected)
+        if self.replacement:
+            changed = next(r for r in self.choices if r.task == self.replacement)
+            if not changed.reason:
+                return changed
+        if len(self.choices) == 3:
+            # A different reply in the same setting is a useful point of comparison.
+            for item in self.choices:
+                if not item.reason and sum(i.act == item.act for i in self.choices) == 1:
+                    return item
+        return next((r for r in self.choices if not r.reason), None)
+
+    def with_reason(self, choice, reason):
+        return self._replace(choices=tuple(
+            row._replace(reason=reason) if row.key == choice.key else row for row in self.choices))
+
+
 class WorkPair(NamedTuple):
     origin: str
     accepted: str
@@ -1237,46 +1282,142 @@ class WorkPair(NamedTuple):
     accept_index: int
     decline_index: int
 
+    def group(self):
+        return WorkGroup((WorkReply(self.origin, self.accepted, '引き受けた', self.accept_reason, self.accept_index),
+                          WorkReply(self.origin, self.declined, '断った', self.decline_reason, self.decline_index)),
+                         self.corrected)
 
-def paired_work_replies(memo: str | None, action: str | None) -> WorkPair | None:
-    """Two jobs, one requester. A correction replaces only its named reply and its reason."""
-    from .emlis_question import (_DECISION_SELF, _OTHER_REPLY, _REQUEST_NOUN, _STATED_REASON,
-                                 _WORK_PERSON, authored_decision_reason)
+
+def _work_reason_ok(reason):
+    from .emlis_question import _OTHER_REPLY, authored_decision_reason
     from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR
+
+    return not reason or not (
+        _OTHER_ACTOR.search(reason) or _OTHER_REPLY.search(reason)
+        or re.search('私以外|実際は|本当は|仮に|もしも|代わりに|と聞いた|という話|作り話|架空', reason)
+        or authored_decision_reason(reason + 'から') != reason)
+
+
+def _separate_work_replies(lines, decision):
+    """Only bind an unnamed response immediately following the matching request."""
+    from .emlis_question import _DECISION_SELF, _REQUEST_NOUN, _STATED_REASON, _WORK_PERSON
+
+    if len(lines) == 3:
+        group = re.fullmatch(
+            _DECISION_SELF + rf'(?P<a>{_WORK_PERSON})と(?P<b>{_WORK_PERSON})から(?:それぞれ)?'
+            rf'(?P<task>{_REQUEST_NOUN})を(?:頼まれ|依頼され|お願いされ)(?:た|ました)', lines[0])
+        if not group or group['a'] == group['b']:
+            return None
+        choices = []
+        for i, line in enumerate(lines[1:], 1):
+            target = rf"(?P<who>{group['a']}|{group['b']})(?:から)?の依頼[はを][、，,]?"
+            for pattern in (target + _STATED_REASON, _STATED_REASON + target):
+                if reply := re.fullmatch(_DECISION_SELF + pattern + decision, line):
+                    break
+            if not reply or not _work_reason_ok(reply['reason']):
+                return None
+            act = '引き受けた' if reply['act'].startswith('引き受け') else '断った'
+            choices.append(WorkReply(reply['who'], group['task'], act, reply['reason'] or '', i))
+        if choices[0].origin != choices[1].origin and choices[0].act != choices[1].act:
+            return WorkGroup(tuple(choices))
+        return None
+    if len(lines) != 4:
+        return None
+    choices = []
+    for i in (0, 2):
+        extra = 'も?' if i else ''
+        request = re.fullmatch(
+            _DECISION_SELF + rf'(?P<who>{_WORK_PERSON})(?:に|から){extra}[、，,]?'
+            rf'(?P<task>{_REQUEST_NOUN})を(?:頼まれ|依頼され|お願いされ)(?:た|ました)', lines[i])
+        if not request or re.search('何|誰|仮定|伝聞|作り話|架空', lines[i]):
+            return None
+        who, task = request['who'], request['task']
+        if choices and (choices[0].origin == who or choices[0].task != task):
+            return None
+        target = rf'(?:(?:{who}からの依頼|{who}の依頼|{re.escape(task)})[はを][、，,]?)?'
+        for pattern in (target + _STATED_REASON, _STATED_REASON + target):
+            if reply := re.fullmatch(_DECISION_SELF + pattern + decision, lines[i + 1]):
+                break
+        if not reply or not _work_reason_ok(reply['reason']):
+            return None
+        act = '引き受けた' if reply['act'].startswith('引き受け') else '断った'
+        choices.append(WorkReply(who, task, act, reply['reason'] or '', i + 1))
+    if choices[0].act != choices[1].act:
+        return WorkGroup(tuple(choices))
+
+
+def paired_work_replies(memo: str | None, action: str | None) -> WorkPair | WorkGroup | None:
+    """Keep the speaker, request and supporting sentence together across both fields."""
+    from .emlis_question import _DECISION_SELF, _REQUEST_NOUN, _STATED_REASON, _WORK_PERSON
+    from .cores.analysis.paired_requests import request_group
 
     source = '。'.join(s.strip().removesuffix('。') for s in (memo, action) if s and s.strip())
     if len(source) > 320 or '引き受け' not in source or '断' not in source:
         return None
     lines = [line.strip() for line in source.split('。')]
-    if len(lines) not in (2, 3, 4):
+    if not 2 <= len(lines) <= 5:
         return None
+    decision = r'(?P<act>引き受けた|引き受けました|断った|断りました)'
     request = re.fullmatch(
         _DECISION_SELF + rf'(?P<who>{_WORK_PERSON})(?:に|から)[、，,]?'
         rf'(?P<a>{_REQUEST_NOUN})と(?P<b>{_REQUEST_NOUN})を(?:頼まれ|依頼され|お願いされ)(?:た|ました)',
         lines[0])
-    if not request or request['a'] == request['b'] or re.search('何|誰|仮定|伝聞', lines[0]):
+    if re.search('何|誰|仮定|伝聞|作り話|架空', lines[0]):
         return None
-    named = rf"(?P<task>{re.escape(request['a'])}|{re.escape(request['b'])})(?P<particle>[をはも])[、，,]?"
-    decision = r'(?P<act>引き受けた|引き受けました|断った|断りました)'
+    replaced = replacement = ''
+    changed = False
+    start = 1
+    if request:
+        tasks = [request['a'], request['b']]
+        # The requested job changed, not the writer's answer. Do not
+        # transfer an answer for an earlier job to its replacement.
+        revision = re.fullmatch(
+            rf'(?:その後[、，,]?|途中で[、，,]?)?(?P<old>{_REQUEST_NOUN})'
+            rf'(?:は|が)(?P<new>{_REQUEST_NOUN})に(?:変わった|変更になった|変わりました|変更になりました)', lines[1])
+        changed = bool(revision)
+        if not revision:
+            revision = re.fullmatch(
+                rf'訂正(?:します)?[、，,：:](?P<old>{_REQUEST_NOUN})ではなく[、，,]?(?P<new>{_REQUEST_NOUN})'
+                r'を(?:頼まれ|依頼され|お願いされ)(?:た|ました)', lines[1])
+        if revision:
+            replaced, replacement = revision['old'], revision['new']
+            if (replaced not in tasks or replacement in tasks or len(set(tasks)) != 2
+                    or re.search('何|誰|仮定|伝聞|作り話|架空', replacement)):
+                return None
+            tasks[tasks.index(replaced)] = replacement
+            start = 2
+    elif (request := request_group(lines[0])) and request['third']:
+        tasks = [request[k] for k in ('first', 'second', 'third')]
+        if not re.fullmatch(_WORK_PERSON, request['who']) or not all(
+                re.fullmatch(_REQUEST_NOUN, task) for task in tasks):
+            return None
+    else:
+        return _separate_work_replies(lines, decision)
+    count = len(tasks)
+    if len(set(tasks)) != count or len(lines) <= start or any(
+            t in ('両方', '片方', '変更', '訂正', '前者', '後者') for t in tasks):
+        return None
+    named = rf"(?P<task>{'|'.join(map(re.escape, tasks))})(?P<particle>[をはも])[、，,]?"
     # A comma can join two choices inside one source sentence. Both
     # still point to that same sentence when a question is issued.
-    clauses = list(enumerate(lines[1:], 1))
-    both = re.fullmatch(_DECISION_SELF + r'(?:どちらも|どちらとも|両方(?:とも|を)?|二つとも)' + decision, lines[1])
+    clauses = list(enumerate(lines[start:], start))
+    all_tasks = r'(?:どちらも|どちらとも|両方(?:とも|を)?|二つとも)' if count == 2 else r'(?:三|3|３)つとも'
+    both = re.fullmatch(_DECISION_SELF + all_tasks + decision, lines[start])
     joined = re.fullmatch(
-        r'(.+?)(引き受けて?|断り|断って|引き受けたが|断ったが|引き受けましたが|断りましたが)[、，,]\s*(.+)', lines[1])
+        r'(.+?)(引き受けて?|断り|断って|引き受けたが|断ったが|引き受けましたが|断りましたが)[、，,]\s*(.+)', lines[start])
     if both:
         # Only the explicitly quantified reply covers both objects. A
         # following correction still has to name exactly one of them.
-        clauses[:1] = [(1, request[key] + 'を' + both['act']) for key in ('a', 'b')]
+        clauses[:1] = [(start, task + 'を' + both['act']) for task in tasks]
     elif joined:
         finite = '断った' if joined[2].startswith('断') else '引き受けた'
-        clauses[:1] = [(1, joined[1] + finite), (1, joined[3])]
-    if len(clauses) not in (2, 3):
+        clauses[:1] = [(start, joined[1] + finite), (start, joined[3])]
+    if len(clauses) not in (count, count + 1):
         return None
     replies = {}
     correction = ''
     for order, (index, line) in enumerate(clauses, 1):
-        if order == 3:
+        if order > count:
             revision = re.match(r'訂正(?:します|です)?[、，,：:]\s*', line)
             if not revision:
                 return None
@@ -1287,33 +1428,76 @@ def paired_work_replies(memo: str | None, action: str | None) -> WorkPair | None
         if not match:
             return None
         task, reason, accepted = match['task'], match['reason'] or '', match['act'].startswith('引き受け')
-        if reason and (_OTHER_ACTOR.search(reason) or _OTHER_REPLY.search(reason)
-                       or re.search('私以外|実際は|本当は|仮に|もしも|代わりに|と聞いた|という話|作り話|架空', reason)
-                       or authored_decision_reason(reason + 'から') != reason):
+        if not _work_reason_ok(reason):
             return None
-        if match['particle'] == 'も' and (order != 2 or next(iter(replies.values()))[0] != accepted):
+        if match['particle'] == 'も' and (order > count or not any(x[0] == accepted for x in replies.values())):
             return None
-        if order == 3:
+        if order > count:
             if task not in replies or replies[task][0] == accepted:
                 return None
             correction = task
         elif task in replies:
             return None
         replies[task] = accepted, reason, index
-    if len({value[0] for value in replies.values()}) != 2:
+    if len({value[0] for value in replies.values()}) != 2 and count == 2:
         return None
+    if count == 3 or replaced:
+        choices = tuple(WorkReply(request['who'], task, '引き受けた' if yes else '断った', reason, index)
+                        for task, (yes, reason, index) in replies.items())
+        return WorkGroup(choices, correction, replaced, replacement, changed)
     yes, no = sorted(replies, key=lambda task: not replies[task][0])
     return WorkPair(request['who'], yes, no, replies[yes][1], replies[no][1], correction,
                     replies[yes][2], replies[no][2])
 
 
-def paired_work_body(pair: WorkPair, earlier=None):
+def _group_body(group: WorkGroup, earlier):
+    first = group.choices[0]
+    prior = {r.key: r for r in earlier.choices} if isinstance(earlier, WorkGroup) else {}
+    if prior.keys() != {r.key for r in group.choices}:
+        prior = {}
+    changes = [r for r in group.choices if prior and prior[r.key].act != r.act]
+    lead = ''
+    if changes:
+        old = []
+        for r in changes:
+            item = r.origin + 'からの依頼' if group.separate else r.task
+            old.append(item + 'を' + prior[r.key].act)
+        lead = '以前は' + _join_work(old) + 'と伺いました。今回は、'
+    if group.separate:
+        second = group.choices[1]
+        lead += f'{first.origin}と{second.origin}から、それぞれ{first.task}を頼まれたのですね。'
+    elif group.replaced:
+        if group.changed:
+            lead += f'{first.origin}からの依頼が、{group.replaced}から{group.replacement}に変わったのですね。'
+        else:
+            lead += f'{first.origin}から頼まれたのは、{group.replaced}ではなく{group.replacement}だったのですね。'
+    else:
+        lead += f'{first.origin}からの三つの依頼のうち、'
+    parts = []
+    for r in group.choices:
+        label = r.origin + 'からの依頼' if group.separate else r.task
+        cause = _because(r.reason) if r.reason else ''
+        parts.append(label + 'は' + cause + r.act)
+    ending = 'と伺いました。' if group.separate or group.replaced else 'のですね。'
+    if len(parts) == 3 and any(r.reason for r in group.choices):
+        return lead + parts[0] + 'のですね。' + _join_work(parts[1:]) + 'と伺いました。'
+    return lead + _join_work(parts) + ending
+
+
+def _join_work(parts):
+    joined = [re.sub(r'断った$', '断り', s).removesuffix('た') for s in parts[:-1]]
+    return '、'.join([*joined, parts[-1]])
+
+
+def paired_work_body(pair: WorkPair | WorkGroup, earlier=None):
     """Do not turn an edit into a second action or carry an old reason into it."""
+    if isinstance(pair, WorkGroup):
+        return _group_body(pair, earlier)
     scene = f'{pair.origin}から頼まれた'
     decline = _reason_text(pair.decline_reason)
     if decline:
         decline += 'から' if decline.endswith('だ') else 'ので'
-    if earlier and (earlier.origin, earlier.accepted, earlier.declined) == (
+    if isinstance(earlier, WorkPair) and (earlier.origin, earlier.accepted, earlier.declined) == (
             pair.origin, pair.declined, pair.accepted):
         accept = _because(pair.accept_reason) if pair.accept_reason else ''
         return (f'以前、{scene}ときは、{earlier.accepted}を引き受け、{earlier.declined}を断ったのですね。'
@@ -1332,12 +1516,13 @@ def paired_work_body(pair: WorkPair, earlier=None):
     return first + last
 
 
-def paired_work_text(pair: WorkPair, current, records=()):
+def paired_work_text(pair: WorkPair | WorkGroup, current, records=()):
     if not (follow := _conversation_follow(current)):
         return None
     earlier = _prior_context(current, records)
     prior = None
-    if earlier and not re.search('昨日|今日|明日|今週|来週|前回|今回', pair.accepted + pair.declined):
+    topics = ''.join(r.task for r in pair.choices) if isinstance(pair, WorkGroup) else pair.accepted + pair.declined
+    if earlier and not re.search('昨日|今日|明日|今週|来週|前回|今回', topics):
         past = earlier[0]
         prior = paired_work_replies(past.get('memo'), past.get('memo_action'))
     if _degree(current, '悲しみ') == '少し':

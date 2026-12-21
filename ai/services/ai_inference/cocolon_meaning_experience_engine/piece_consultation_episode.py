@@ -665,11 +665,13 @@ _INSCRIPTION = re.compile(r'(?:名前|地名|文字|時刻|日付|番号|案内|
 # cannot be dropped. 頼まれた資料 by itself does not revise a decision.
 _REQUEST_OUTSIDE = re.compile(
     r'(?:も|を|は)受け(?:た|て|まし)|断ら|断る|断れ|頼まれ(?:た(?:[。、！？]|の|から|が|けど|$)|まし|て)|引(?:き)?受|承諾|辞退|断っ|断り|返事を|ことにした|'
+    r'(?:(?:依頼|頼み|担当|用件|内容)(?:自体)?(?:は|が|を)|の代わりに)[^。]{0,40}(?:変わ|替わ|変更|になっ)|'
     r'(?:依頼|頼み|仕事|話)(?:自体)?(?:は|が|を)(?:なくな|無くな|流れ|なくし|取り下げ|中止|消え|白紙|キャンセル)|'
     r'夢(?:だ|で|を見|の中)|想像(?:だ|で|の話)|実話では')
 _REQUESTED = re.compile(
-    rf'(?:(?P<self>{_SELF})は、?)?(?P<peer>{_PEER})(?:から|に)'
-    r'(?P<task>[^。、「」！？!?\s]{1,40})を頼まれ(?:た|ました)。')
+    rf'(?:(?P<self>{_SELF})は、?)?(?P<peer>{_PEER})(?:と(?P<other>{_PEER}))?'
+    r'(?:から|に)(?(other)それぞれ|(?P<also>も)?)'
+    r'(?P<task>[^。「」！？!?\s]{1,40})を頼まれ(?:た|ました)。')
 _REQUEST_ACTION = (r'(?:その場で|すぐに|今回は|いったん|一旦)?'
                    r'(?:(?:引き受ける|断る)ことに(?:した|決めた|しました|決めました)|'
                    r'引き受け(?:た|ました)|断(?:った|りました)|'
@@ -693,24 +695,54 @@ def _request_reason(why):
     from .piece_source import _OTHER_DECISION
     return not (_OTHER_DECISION.search(why) or re.search(
         rf'訂正|仮に|と思い込|頼まれ|(?:{_PEER}|誰か|相手|.+さん)(?:は|が(?:代わりに)?(?:引き受け|断|返事|頼))|'
+        rf'{_PEER}(?:から)?の(?:分|依頼|頼み)[はをも]|'
         rf'(?:と(?:言|話|書|聞)|らしい|そうだ|かもしれ)', why))
 
 
-# A joint request names two tasks. Keep the writer's entire account, even
-# when the replies are out of order or only one answer subsequently changes.
+# Bind each answer to a (requester, task) pair. These keys are used only
+# for recognition. The author always receives the original ordered clauses.
 _OWNER_PREFIX = re.compile(rf'(?P<self>{_SELF})は、?')
 _NEW_ANSWER = re.compile(
     r'(?:訂正|再訂正|やっぱり|考え直して|予定が変わって|結局|後日|その日の夜|翌日|翌朝|次の日|二日後)(?:に|は)?、?')
 _PAIR_CAUSE = re.compile(rf'(?P<reason>{_REASON})(?:ので|から)、?')
-_PAIR_ANSWER = re.compile(rf'(?P<answer>{_REQUEST_ACTION}|受けた|受けました|保留した|保留しました)。')
+_PAIR_ANSWER = re.compile(
+    r'(?:(?:迷ったけど|迷ったが|悩んだ末に|悩んだけど|引き受けたかったけど)、?)?'
+    rf'(?P<answer>{_REQUEST_ACTION}|受けた|受けました|保留した|保留しました|'
+    r'(?P<unanswered>(?:まだ返事[をは]|返事[をは](?:まだ)?)して(?:いない|いません)|'
+    r'返事を待ってもら(?:った|いました)))。')
 _BOTH = re.compile(r'(?:どちらも|両方とも|両方を|両方|二つとも|二つを)')
+_THREE_TASKS = re.compile(r'[三3３]つ(?:とも|を)')
+_REMAINING_TWO = re.compile(r'残りの?[二2２]つ(?:とも|を|は)')
 _PAIR_JUNCTION = re.compile(r'(引き受けたが|断ったが|引き受け|断り|引き受けて|断って)、')
 _PAIR_FORMS = {'引き受け': '引き受けた', '引き受けて': '引き受けた', '断り': '断った', '断って': '断った'}
+_REPLACEMENT = re.compile(
+    rf'(?P<old>{_TOPIC})(?:の依頼(?:が|は)|から)(?P<new>{_TOPIC})に'
+    r'(?:変わった|変わりました|変更になった|変更になりました)。')
+_SUBSTITUTE = re.compile(
+    rf'(?P<peer>{_PEER})(?:から|に)(?P<old>{_TOPIC})の代わりに(?P<new>{_TOPIC})を頼まれ(?:た|ました)。')
+
+
+def _outside_request(scene, text):
+    if _REQUEST_OUTSIDE.search(text):
+        return True
+    if not re.search('変わ|変更', text):
+        return False
+    # An omitted old task after 翌日 is unresolved. A change that names
+    # both sides (雨から雪に変わった) need not refer to this request.
+    for clause in re.split(r'[。\r\n\u2028\u2029]', text):
+        time = _LATER_REPLY.match(clause)
+        update = clause[time.end():] if time else clause
+        if change := _REPLACEMENT.fullmatch(update + '。'):
+            if change['old'] in scene:
+                return True
+        elif time and re.fullmatch(rf'{_TOPIC}に(?:変わった|変わりました|変更になった|変更になりました)', update):
+            return True
+    return False
 
 
 def _task_names(task):
-    names = task.split('と')
-    if len(names) not in (1, 2) or len(set(names)) != len(names):
+    names = re.split('[と、]', task)
+    if len(names) > 3 or len(set(names)) != len(names):
         return ()
     for name in names:
         if (not name or _UNRESOLVED.search(name) or re.search(
@@ -721,32 +753,85 @@ def _task_names(task):
 
 def _answer_lines(line):
     # Split for recognition only. No reconstructed sentence is published.
-    joint = _PAIR_JUNCTION.search(line)
-    if joint:
+    while joint := _PAIR_JUNCTION.search(line):
         form = joint[1]
         yield line[:joint.start()] + _PAIR_FORMS.get(form, form.removesuffix('が')) + '。'
         line = line[joint.end():]
     yield line
 
 
-def _paired_requests(lines):
+def _request_labels(key):
+    peer, task = key
+    yield task
+    if 'の' in task:
+        yield task.rsplit('の', 1)[-1]
+    for part in ('の分', 'の依頼', 'からの依頼', 'の頼み', 'の' + task, 'からの' + task):
+        yield peer + part
+
+
+def _target_prefixes(line, keys):
+    # A shortened noun (冊子の校正 → 校正) or a peer's name must
+    # identify just one request. Never guess between two kinds of 受付.
+    first, joint, rest = line.partition('と')
+    prefix = ''
+    targets = ()
+    if joint and len(keys) == 3:
+        targets = tuple(key for key in keys if first in _request_labels(key))
+        if len(targets) == 1:
+            prefix = first + joint
+            line = rest
+        else:
+            targets = ()
+    return [(targets + (key,), prefix + label, suffix)
+            for key in keys for label in _request_labels(key) if label
+            for suffix in ('だけは', 'だけを', 'だけ', 'を', 'は', 'も')
+            if line.startswith(label + suffix)]
+
+
+def _request_series(lines):
     if not 2 <= len(lines) <= 6 or not _REQUESTED.fullmatch(lines[0]):
         return False
     from .piece_source import _QUALIFIED_CONTEXT
     if _QUALIFIED_CONTEXT.search(''.join(lines)):
         return False
-    names, owners, answers = [], set(), {}
-    # A bare answer is local only in "request, reply, request, reply".
+    keys, owners, answers, retired = [], set(), {}, set()
+    # A bare answer is local only directly after an unambiguous request.
     pending = None
     for sentence in lines:
+        # A change to the work itself does not carry an earlier yes or no
+        # to the new task. Require its own reply, even after a prior answer.
+        time = _LATER_REPLY.match(sentence)
+        update = sentence[time.end():] if time else sentence
+        if replacement := _REPLACEMENT.fullmatch(update) or _SUBSTITUTE.fullmatch(update):
+            peer = replacement.groupdict().get('peer')
+            hits = [key for key in keys if (not peer or peer == key[0])
+                    and replacement['old'] in (key[1], key[1].rsplit('の', 1)[-1])]
+            new = replacement['new']
+            if len(hits) != 1 or _task_names(new) != (new,):
+                return False
+            old, = hits
+            key = (old[0], new)
+            if key in keys or key in retired:
+                return False
+            retired.add(old)
+            keys[keys.index(old)] = key
+            answers.pop(old, None)
+            pending = key if len(keys) == 1 else None
+            continue
         if request := _REQUESTED.fullmatch(sentence):
             tasks = _task_names(request['task'])
-            if not tasks or len(names) + len(tasks) > 2 or set(tasks).intersection(names):
+            additions = [(request['peer'], task) for task in tasks]
+            if other := request['other']:
+                if len(tasks) != 1 or other == request['peer']:
+                    return False
+                additions.append((other, tasks[0]))
+            if (not tasks or len(keys) + len(additions) > 3 or any(k in keys or k in retired for k in additions)
+                    or request['also'] and not all(any(t == task for _, t in keys) for task in tasks)):
                 return False
             if request['self']:
                 owners.add(request['self'])
-            names.extend(tasks)
-            pending = tasks[0] if len(tasks) == 1 and len(names) == len(answers) + 1 else None
+            keys.extend(additions)
+            pending = additions[0] if len(additions) == 1 and len(keys) == len(answers) + 1 else None
             continue
         for line in _answer_lines(sentence):
             change = _NEW_ANSWER.match(line)
@@ -761,31 +846,32 @@ def _paired_requests(lines):
                     line = line[prefix.end():]
             if len(owners) != 1:
                 return False
+            hits = _target_prefixes(line, keys)
             cause = _PAIR_CAUSE.match(line)
-            if cause and not any(line.startswith(t + particle) for t in names
-                                 for particle in ('は', 'も', 'を', 'だけ')):
-                if not _request_reason(cause['reason']):
+            if cause and not hits:
+                if _target_prefixes(line, retired) or not _request_reason(cause['reason']):
                     return False
                 line = line[cause.end():]
+                hits = _target_prefixes(line, keys)
             else:
                 cause = None
-            if both := _BOTH.match(line):
-                if len(names) != 2 or answers:
+            if group := _BOTH.match(line) or _THREE_TASKS.match(line):
+                if len(keys) != (2 if group.re is _BOTH else 3) or answers:
                     return False
-                targets, particle = names, ''
-                line = line[both.end():]
+                targets, particle = keys, ''
+                line = line[group.end():]
+            elif rest := _REMAINING_TWO.match(line):
+                if len(keys) != 3 or len(answers) != 1:
+                    return False
+                targets, particle = [key for key in keys if key not in answers], ''
+                line = line[rest.end():]
             else:
-                # A shortened noun (冊子の校正 → 校正) must identify just
-                # one task. Never guess between two kinds of 受付.
-                hits = [(name, label, suffix) for name in names
-                        for label in dict.fromkeys((name, name.rsplit('の', 1)[-1])) if label
-                        for suffix in ('だけは', 'だけを', 'だけ', 'を', 'は', 'も')
-                        if line.startswith(label + suffix)]
                 if not hits and pending:
                     targets, particle = [pending], ''
                 elif len({hit[0] for hit in hits}) == 1:
-                    name, label, particle = hits[0]
-                    targets = [name]
+                    targets, label, particle = hits[0]
+                    if len(set(targets)) != len(targets):
+                        return False
                     line = line[len(label + particle):].lstrip('、')
                 else:
                     return False
@@ -796,9 +882,12 @@ def _paired_requests(lines):
             if not (match := _PAIR_ANSWER.fullmatch(line)):
                 return False
             answer = match['answer']
-            state = 'hold' if '保留' in answer else 'no' if '断' in answer else 'yes'
+            state = ('pending' if match['unanswered'] else 'hold' if '保留' in answer
+                     else 'no' if '断' in answer else 'yes')
             for target in targets:
                 if target in answers:
+                    if state == 'pending' and not (change and '訂正' in change[0]):
+                        return False
                     if answers[target] == state or not (change or particle == 'も'):
                         return False
                 elif change and '訂正' in change[0]:
@@ -807,17 +896,18 @@ def _paired_requests(lines):
                     return False
                 answers[target] = state
             pending = None
-    return len(owners) == 1 and len(answers) == len(names) == 2
+    return len(owners) == 1 and len(answers) == len(keys)
 
 
 def _request_decision(sentences):
     """Keep the hold and the later answer with their respective reasons."""
-    if _paired_requests(sentences):
+    if _request_series(sentences):
         return True
     if not 2 <= len(sentences) <= 6 or not (start := _REQUESTED.fullmatch(sentences[0])):
         return False
     from .piece_source import _QUALIFIED_CONTEXT
-    if (_UNRESOLVED.search(start['task']) or _QUALIFIED_CONTEXT.search(''.join(sentences))
+    if (start['also'] or start['other'] or '、' in start['task'] or _UNRESOLVED.search(start['task'])
+            or _QUALIFIED_CONTEXT.search(''.join(sentences))
             or re.search(r'頼まれ|引き受け|断った', start['task'])):
         return False
     writers = {start['self']} - {None}
@@ -891,11 +981,43 @@ def revised_in_action(memo, action):
                 or _OTHER_ACCOUNT.search(action) or re.search(
                     r'訂正|書き直|見直し|決め直|選び直|実際は|本当は|選んでいない|断っていない|引き受けていない|'
                     r'やめた|取り消した|白紙に戻|キャンセルした|なかったことに|取り下げた', action)
-                or '頼まれ' in memo and (_REPLY_IN_ACTION.search(action) or _REQUEST_OUTSIDE.search(action)))
+                or '頼まれ' in memo and (_REPLY_IN_ACTION.search(action) or _outside_request(memo, action)))
+
+
+def unstopped_request(memo, action):
+    """One written request and one explicit reply, separated by the saved field boundary.
+
+    The added stops are for recognition only. A clause cut off mid-thought
+    or a question in either field cannot supply a missing answer.
+    """
+    if (not memo or not action or '頼まれ' not in memo or len(memo) + len(action) > 420
+            or memo.endswith('。') and action.endswith('。')):
+        return False
+    from .piece_source import _ACCOUNT_RETRACTION
+    from piece_v2_generation import _OMITTED_ACCOUNT_QUESTION
+    clauses = [part.removesuffix('。') for part in (memo, action)]
+    return (all(not re.search(r'[。！？!?\s「」『』]', part)
+                and not _OMITTED_ACCOUNT_QUESTION.search(part) for part in clauses)
+            and not _ACCOUNT_RETRACTION.search(memo + action)
+            and _request_series([part + '。' for part in clauses]))
+
+
+def kept_unstopped_request(meaning, nodes):
+    """Re-establish the original two whole fields before accepting missing stops."""
+    from .piece_source import PieceSourceMeaning
+    if (type(meaning) is not PieceSourceMeaning or meaning.saved_snapshot is None
+            or meaning.original_memo_only or len(nodes) != 2):
+        return False
+    memo, action = (node.value for node in nodes)
+    return (unstopped_request(memo, action)
+            and meaning.saved_snapshot.original_text == memo + '\n\n' + action
+            and [e.field_path for e in meaning.evidence] == ['memo', 'memo_action'])
 
 
 def saved_request_and_reply(memo, action):
     """Do not drop the reply when the author used the separate action field."""
+    if unstopped_request(memo, action):
+        return True
     if ('頼まれ' not in memo or len(memo) + len(action) > 420 or
             not all(line.endswith('。') and not re.search(r'[\r\n\u2028\u2029]', line)
                     for line in (memo, action))):
@@ -906,9 +1028,8 @@ def saved_request_and_reply(memo, action):
 
 
 def paired_action(excerpt, action):
-    if not action or not excerpt or not saved_request_and_reply(excerpt, action):
-        return False
-    return _paired_requests([part + '。' for part in (excerpt + action)[:-1].split('。')])
+    return bool(action and excerpt and action.endswith('。') and excerpt.endswith('。')
+                and saved_request_and_reply(excerpt, action))
 
 
 def has_local_reference(lines, index):
@@ -946,12 +1067,12 @@ def consultation_span(memo, paragraphs, action):
             except PieceContractError:
                 continue
             # The whole action travels with the excerpt if and only if the
-            # two fields together describe a single resolved pair of tasks.
+            # two fields together describe a single resolved episode.
             linked = paired_action(excerpt, action)
             request = linked or _request_decision(sentences)
             if request:
-                if (not linked and (_REQUEST_OUTSIDE.search(action) or _REPLY_IN_ACTION.search(action))) or any(
-                        _REQUEST_OUTSIDE.search(p[0]) for p in lines[:start] + lines[stop:]):
+                if (not linked and (_outside_request(excerpt, action) or _REPLY_IN_ACTION.search(action))) or any(
+                        _outside_request(excerpt, p[0]) for p in lines[:start] + lines[stop:]):
                     continue
             elif len(sentences) == 2:
                 if not (_stated_decision(sentences) or _attributed_dialogue(sentences, None)

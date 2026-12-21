@@ -202,6 +202,28 @@ def _diary_after_activities(paragraphs, action, obj, activity):
     return (*paragraphs, action.rstrip('\r\n'))
 
 
+# The time, schedule or unanswered message is named across both fields.
+# Keep two separate statements, without inferring causality or treating
+# the event as a past fulfilment of the wish.
+_REFLECTION_EVENT = (
+    (r'(?:やっぱり|やはり)?(?:一人|ひとり|自分)の時間[はもが](?:大事|大切|必要)'
+     r'(?:だ(?:な[あぁ]?)?|なんだ)(?:って|と)思った',
+     rf'{_CONTEXT}(?:一人|ひとり)で(?:(?:カフェ|喫茶店|本屋|映画館|図書館|公園|散歩|買い物|旅行|食事)(?:に|へ)行った|散歩した|過ごした)'),
+    (r'(?:予定|約束)を(?:入れ|詰め込み|詰め)すぎたかも(?:しれない)?。'
+     r'(?:少し|ちょっと|ゆっくり)?(?:休み|のんびりし|ゆっくりし)たい(?:な|です)?',
+     r'(?:(?:今日|明日|今週|来週|今月|来月)の)?(?:予定|約束)を(?:見直した|確認した|減らした|整理した)'),
+    (r'まだ(?:よく|はっきり)?(?:分からない|わからない|決められない|決まらない)',
+     r'(?:(?:少し|しばらく|いろいろ)?(?:考えた|迷った)(?:けど|が|けれども?)、?)?'
+     r'(?:まだ)?(?:返事|返信)(?:は|を)(?:しなかった|していない|保留した)'),
+)
+
+
+def _reflection_and_event(memo, action):
+    return any(re.fullmatch(thought, memo.removesuffix('。'))
+               and re.fullmatch(event, action.removesuffix('。'))
+               for thought, event in _REFLECTION_EVENT)
+
+
 def _diary_outcome_blocks(memo, action, *, grouped=False):
     """Match a separately recorded event without deciding whether the writer succeeded."""
     from piece_v2_generation import _DIARY_TASKS, _diary_outlook_comparison
@@ -211,6 +233,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
     if (not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97
             or not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+。?(?:\r?\n)*', action)):
         return None
+    if _reflection_and_event(memo, action):
+        return memo, action
     paragraphs = [s for s in re.split(r'\r?\n', memo) if s]
     if not paragraphs or (not grouped and len(paragraphs) > 2):
         return None

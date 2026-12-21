@@ -2050,6 +2050,7 @@ def _contact_reply(action):
 def _saved_field_projection(source, *, bound_complete_clause=False, bound_contact_reply=False,
                             original_memo_only=False,
                             select_long_memo=False) -> tuple[tuple[tuple[str, int, int], ...], str | None]:
+    from .piece_consultation_episode import unstopped_request
     from piece_v2_generation import _is_unpunctuated_open_focus, _sentences
 
     record, parts, spans = _saved_field_bounds(source)
@@ -2068,6 +2069,7 @@ def _saved_field_projection(source, *, bound_complete_clause=False, bound_contac
         if _is_unpunctuated_open_focus(tail):
             open_focus = tail
     marker = saved_action_link_marker(*parts) if len(spans) == 2 else None
+    request_pair = len(spans) == 2 and not bound_contact_reply and not bound_complete_clause and unstopped_request(*parts)
     if bound_contact_reply and (len(spans) != 2 or marker
             or not re.fullmatch(r'[^「」『』"“”\r\n。！？!?]+。', record['memo'] or '')):
         raise unavailable('piece_saved_field_binding')
@@ -2081,7 +2083,7 @@ def _saved_field_projection(source, *, bound_complete_clause=False, bound_contac
             continue
         _sentences(source.original_text[start:end],
                    allow_unpunctuated_account=index == len(spans) - 1 or marker is not None,
-                   bound_complete_clause=bound_complete_clause and key == 'memo',
+                   bound_complete_clause=request_pair or (bound_complete_clause and key == 'memo'),
                    linked_action_marker=(marker or '') if key == 'memo_action' else '',
                    saved_paragraphs=True, allow_written_labels=True,
                    unpunctuated_open_focus=open_focus if key == 'memo' else None)
@@ -2323,14 +2325,23 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
             keep_long_memo_action = paired_action(reading_text, secondary)
         original_memo_only = len(fields) == 2 and not keep_long_memo_action
     marker = None
+    request_pair = False
     if len(fields) == 2 and not select_long_memo:
+        from .piece_consultation_episode import unstopped_request
         (_, memo_start, memo_end), (_, action_start, action_end) = fields
         marker = saved_action_link_marker(text[memo_start:memo_end], text[action_start:action_end])
-    sentences = _sentences(text[memo_start:memo_end] if bound_contact_reply else reading_text,
-                           allow_unpunctuated_account=saved_source,
-                           bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
-                           saved_paragraphs=saved_source or supplemental_paragraphs,
-                           allow_written_labels=saved_source, unpunctuated_open_focus=open_focus)
+        request_pair = not bound_contact_reply and not bound_complete_clause and unstopped_request(
+            text[memo_start:memo_end], text[action_start:action_end])
+    if request_pair:
+        # Each field was independently checked as a single whole clause in
+        # _saved_field_projection. Never insert a stop into its source range.
+        sentences = [text[memo_start:memo_end], text[action_start:action_end]]
+    else:
+        sentences = _sentences(text[memo_start:memo_end] if bound_contact_reply else reading_text,
+                               allow_unpunctuated_account=saved_source,
+                               bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
+                               saved_paragraphs=saved_source or supplemental_paragraphs,
+                               allow_written_labels=saved_source, unpunctuated_open_focus=open_focus)
     if bound_contact_reply:
         sentences.extend(_contact_reply(text[action_start:action_end]))
     action_start = None

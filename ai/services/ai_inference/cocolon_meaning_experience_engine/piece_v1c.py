@@ -530,12 +530,14 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         # feeling without carrying the original's hidden selection. Keep its
         # source words through the existing duty/author; this grants neither
         # a selected state, a wish nor declaration eligibility.
+        from .piece_consultation_episode import kept_unstopped_request
         from .piece_refined import supplemental_feeling_account, supplemental_complete_self_account
         keep_confirmed_answer = (type(meaning) is PieceSupplementalMeaning and bool(confirmed_answer)
                                  and confirmed_answer == tuple(node.value for node in text_nodes))
         if not (keep_confirmed_answer or meaning.bound_complete_clause or keep_answered_self_understanding or feeling_account or written_state_account
                 or self_insight_account or literal_account
                 or scoped_action_account or past_self_account
+                or kept_unstopped_request(meaning, text_nodes)
                 or supplemental_feeling_account(meaning) or supplemental_complete_self_account(meaning)
                 or type(meaning) is PieceSupplementalMeaning and meaning.witnessed_concern):
             raise unavailable('expression_meaning_not_admitted')

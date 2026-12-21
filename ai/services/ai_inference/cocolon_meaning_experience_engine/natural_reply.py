@@ -9719,7 +9719,7 @@ def _routine_reply(event, answers, original):
 
 def _paired_work_response(event, fields, answers):
     from .emlis_question import paired_work_answer
-    from .observation_action_context import paired_work_body, paired_work_text
+    from .observation_action_context import WorkGroup, paired_work_body, paired_work_text
 
     pair = event[2]['paired_work']
     if not answers:
@@ -9728,7 +9728,9 @@ def _paired_work_response(event, fields, answers):
     reason, repeated = paired_work_answer(event, first)
     if repeated:
         return paired_work_text(pair, fields)
-    if reason:
+    if reason and isinstance(pair, WorkGroup):
+        pair = pair.with_reason(event[2]['selected'], reason)
+    elif reason:
         pair = (pair._replace(accept_reason=reason) if event[2]['task'] == pair.accepted
                 else pair._replace(decline_reason=reason))
     text = paired_work_body(pair)
@@ -9823,7 +9825,7 @@ def _work_response_details(text, event, fields, answers, effect, *, later=''):
             choice = limit['condition'] + verb
             if pair:
                 verb = verb.replace('引き受けます', '引き受ける')
-                text += f'次に{event[2]["task"]}を頼まれたら、{limit["condition"]}{verb}というお考えなのですね。'
+                text += f'次に{event[2]["next_request"]}を頼まれたら、{limit["condition"]}{verb}というお考えなのですね。'
             elif isinstance(event[2], dict):
                 text += f'一方で、{choice}というお考えもあるのですね。'
             else:

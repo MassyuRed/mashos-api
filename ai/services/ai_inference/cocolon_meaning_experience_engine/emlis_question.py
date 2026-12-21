@@ -3253,42 +3253,55 @@ def delayed_work_reply(source):
 
 
 def _paired_work_question(memo, action):
-    # Two jobs from the same person can have opposite answers. Ask about
-    # exactly one decision and keep the other as context, never as its cause.
-    from .observation_action_context import paired_work_replies
+    from .observation_action_context import WorkPair, paired_work_replies
 
     pair = paired_work_replies(memo, action)
     if not pair:
         return None
-    accept = pair.corrected == pair.accepted if pair.corrected else not pair.accept_reason
-    if (pair.accept_reason if accept else pair.decline_reason):
+    group = pair.group() if isinstance(pair, WorkPair) else pair
+    selected = group.focus
+    if not selected or selected.reason:
         return None
-    task = pair.accepted if accept else pair.declined
-    choice = '引き受けた' if accept else '断った'
-    prompt = f'{pair.origin}からの二つの依頼のうち、{task}を{choice}のはどうしてですか？'
-    return choice, prompt, dict(task=task, paired_work=pair, weighed=None,
-                                choice_index=pair.accept_index if accept else pair.decline_index,
-                                exchange=dict(span_count=memo.count('。') + action.count('。') + 1 + bool(action)))
+    task = selected.task
+    if group.separate:
+        prompt = f'{selected.origin}から頼まれた{task}を{selected.act}のはどうしてですか？'
+    elif group.replaced:
+        prompt = f'{selected.origin}からの依頼で、{task}を{selected.act}決め手は何でしたか？'
+    else:
+        count = '三つ' if len(group.choices) == 3 else '二つ'
+        prompt = f'{selected.origin}からの{count}の依頼のうち、{task}を{selected.act}のはどうしてですか？'
+    focus = selected.origin + 'から' + task if group.separate else task
+    return selected.act, prompt, dict(task=task, paired_work=pair, selected=selected, next_request=focus, weighed=None,
+                                      choice_index=selected.index,
+                                      exchange=dict(span_count=memo.count('。') + action.count('。') + 1 + bool(action)))
 
 
 def paired_work_answer(event, answer):
-    """Return (reason for the asked decision, repetition of the other known reason)."""
+    """Require the same requester and decision before attaching the answer."""
     from .cores.analysis.ordinary_choice_evidence import _OTHER_ACTOR
+    from .observation_action_context import WorkPair
 
     pair = event[2]['paired_work']
+    group = pair.group() if isinstance(pair, WorkPair) else pair
+    selected = event[2]['selected']
     words = answer.strip().rstrip('。．.')
     if _OTHER_ACTOR.search(words):
         return None, False
-    for task, act, known in ((pair.accepted, '引き受けた', pair.accept_reason),
-                             (pair.declined, '断った', pair.decline_reason)):
-        named = re.fullmatch(_DECISION_SELF + rf'(?:{re.escape(task)}[をは])?{act}(?:のは|理由は)[、，,]?(.+)', words)
+    for item in group.choices:
+        task = re.escape(item.task)
+        if group.separate:
+            task = rf'(?:{item.origin}からの依頼|{item.origin}から頼まれた{task}|{task})'
+        named = re.fullmatch(_DECISION_SELF + rf'(?P<subject>{task}[をは])?{item.act}(?:のは|理由は)[、，,]?(.+)', words)
         if named:
-            words = named[1]
-            if task != event[2]['task']:
-                return None, bool(known and known == authored_decision_reason(words))
+            if not named['subject'] and sum(r.act == item.act for r in group.choices) > 1:
+                return None, False
+            words = named[2]
+            if item.key != selected.key:
+                return None, bool(item.reason and item.reason == authored_decision_reason(words))
             break
-    other = pair.declined if event[2]['task'] == pair.accepted else pair.accepted
-    if (other in words or re.search(r'実際は|本当は|仮に|もしも|と聞いた|という話|作り話|架空', words)):
+    other = [r.origin if group.separate else r.task for r in group.choices if r.key != selected.key]
+    if (any(t in words for t in other) or group.replaced and group.replaced in words
+            or re.search(r'実際は|本当は|仮に|もしも|と聞いた|という話|作り話|架空', words)):
         return None, False
     reason = authored_decision_reason(words)
     if event[0] == '引き受けた' and (_WANTED_WORK.fullmatch(words) or _ROLE_BELIEF.fullmatch(words)):
@@ -3301,7 +3314,7 @@ def paired_work_answer(event, answer):
 def _paired_work_step(event, answers):
     if not answers or not paired_work_answer(event, answers[0])[0]:
         return None
-    task = event[2]['task']
+    task = event[2]['next_request']
     if len(answers) == 1:
         return 'boundary', f'もう一度{task}を頼まれたら、どんなときに返事が変わりそうですか？'
     if len(answers) == 2:
@@ -4131,8 +4144,17 @@ _JOINED_RESPONSE = re.compile(
 _LOW_CONFIDENCE = re.compile(r'自信が(?:ない(?:です)?|ありません)')
 
 
+# Being unable to decline is not an explicit acceptance. Preserve the
+# event (or its absence) and the writer's own indication of repetition.
+_COULD_NOT_DECLINE = re.compile(
+    _DECISION_SELF + r'(?P<again>また|今回も|今日も|その場では|そのときは)?[、，,]?'
+    r'(?P<object>(?:(?:仕事|依頼|頼まれごと|頼まれ事|残業|休日出勤|誘い|当番|手伝い)を)?)'
+    r'(?P<response>断れ(?:なかった|ませんでした)|断ることができ(?:なかった|ませんでした))')
+
+
 def _reply_state(text):
-    return _NO_REPLY_YET.fullmatch(text) or _WEIGHING_REPLY.fullmatch(text) or _UNABLE_TO_SPEAK.fullmatch(text)
+    return (_NO_REPLY_YET.fullmatch(text) or _WEIGHING_REPLY.fullmatch(text)
+            or _UNABLE_TO_SPEAK.fullmatch(text) or _COULD_NOT_DECLINE.fullmatch(text))
 
 
 def _reaction_in_thought(thought, event):
@@ -4184,6 +4206,7 @@ _ATTENDANCE_EVENT = (
 _MISSED_EVENT = _ATTENDANCE_EVENT + r'(?:を見に行け|に(?:行け|参加でき|出席でき))'
 _UNREALIZED = (
     rf'(?:(?:{_ADDRESSEE}の)?話を(?:最後まで|ちゃんと|十分に|もっと|ゆっくり)?聞け|'
+    rf'{_CONTACT_SETTING}言いた(?:い|かった)ことが言え|'
     rf'{_CONTACT_SETTING}(?:ゆっくり|もっと|ちゃんと|うまく)?{_CONTACT_TOPIC}'
     r'(?:話せ|言え|伝えられ|会え|謝れ|質問でき|相談でき|発言でき|連絡でき|'
     r'(?:話す|謝る|会う|伝える|お礼を言う|相談する|質問する)ことができ)|'
@@ -4273,6 +4296,17 @@ def open_experience(memo, action, *, anxiety_degree=''):
     if rephrase:
         # The writer's 私 should not become Emlis's own first person.
         memo = re.sub('^' + _DECISION_SELF, '', memo)
+    if unable := _COULD_NOT_DECLINE.fullmatch(action or memo):
+        event = ''
+        if action:
+            if (unable['object'] or not (_ASKED_TO_REPLY.fullmatch(memo) or _INVITED.fullmatch(memo))
+                    or re.search('何|誰|仮定|伝聞|架空', memo)):
+                return None
+            event = _incoming_event(re.sub('^' + _DECISION_SELF, '', memo), rephrase=True)[:-1] + 'て、'
+        response = (unable['again'] or '') + unable['object'] + unable['response'].replace('ませんでした', 'なかった')
+        subject = event + response
+        prompt = f'{subject}とのことですが、そのときはどんな状況でしたか？'
+        return OpenExperience(prompt, f'{subject}のですね。', subject, '', circumstances=True)
     if not action:
         if preferred := _PREFERRED_IN_HINDSIGHT.fullmatch(memo):
             focus = preferred['reflection']
@@ -4665,6 +4699,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     # Require the whole span to name a matched pair, not a guessed link.
     if experience and experience.circumstances and len(spans) == 1 and not action:
         related_act = _UNFINISHED_CONTACT.fullmatch(spans[0].raw_text)
+        if joined := _JOINED_RESPONSE.fullmatch(spans[0].raw_text):
+            related_act = _COULD_NOT_DECLINE.fullmatch(joined['response'])
     elif experience and len(spans) == 1 and not action and (joined := _JOINED_RESPONSE.fullmatch(first)):
         related_act = _reply_state(joined['response'])
 
@@ -4764,7 +4800,15 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
     # When the writer records a request and their actual answer, a generic
     # reception question about the request would ignore the second field.
     # Do not replace the target of a previously issued reception question.
-    if (q3 and not thread.answers and texts[1].strip()
+    # An original request can itself have been replaced. Never fall
+    # through to a reception question about the superseded job. A saved
+    # question still validates against the exact original target.
+    revised_request = (q3 and (respect_control or replay_experience_reason) and not thread.answers
+                       and re.match(_DECISION_SELF + rf'{_WORK_PERSON}(?:から|に)[^。]{{1,48}}と[^。]{{1,48}}'
+                                    r'を(?:頼まれ|依頼され|お願いされ)(?:た|ました)。', texts[0].strip() + '。')
+                       and re.search(r'(?:は|が)[^。、]{1,36}に(?:変更にな|変わ)|訂正(?:します)?[、，,：:][^。]*ではなく',
+                                     texts[0] + '。' + texts[1]))
+    if (q3 and not thread.answers and (texts[1].strip() or revised_request)
             and ((respect_control and thread.control.capability_snapshot in _PAID_Q3) or replay_experience_reason)
             and completed_reply(*texts)):
         decision = _open_conversation_or_choice(thread, plan, parent_request_id=parent_request_id,
@@ -4772,6 +4816,8 @@ def question_candidate(thread: AdmittedEmlisThread, plan, *, parent_request_id: 
             replay_experience_reason=replay_experience_reason)
         if decision is not None:
             return decision
+    if revised_request and respect_control:
+        return EmlisQuestionDecisionV1("END", decision_reason="no_bound_personal_meaning_target"), None
     index = {row.nucleus_id: row for row in plan.nuclei}
     reactions = tuple(row for row in plan.nuclei
                       if row.kind in {"reaction", "state", "constraint", "value", "self_evaluation"}

@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import re
 
-from .cores.analysis.paired_requests import read_request_pair, request_pair
+from .cores.analysis.paired_requests import multiple_requests, read_request_group, read_requesters, request_group
 from .deep_insight_consultations import _PERSON, _SELF, _TOPIC, _WHY
 from .natural_reply_cognition import source_context_allows_finite_hints
 
@@ -151,15 +151,24 @@ def delayed_replies(text):
 
 @dataclass(frozen=True)
 class TaskReply(Decision):
-    """One named task in an explicit pair, with its own reply and reason."""
+    """One named task in a list, with its own reply and reason."""
     task: str
     when: str
-    other_task: str
+    other_tasks: tuple[str, ...]
+    requester: str = ""
 
     def review(self):
-        fields = {"依頼": self.context[0], "一つ目の返事": self.context[1], "二つ目の返事": self.context[2]}
-        if len(self.context) == 4:
-            fields["最後の記述"] = self.context[-1]
+        if self.requester:
+            return {"一つ目の依頼と返事": list(self.context[:2]), "二つ目の依頼と返事": list(self.context[2:]),
+                    "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}", "本人の判断": self.quote,
+                    "判断の理由": [self.reason] if self.reason else []}
+        fields = {"依頼": self.context[0]}
+        replies = self.context[1:]
+        if self.when and len(replies) == len(self.other_tasks) + 2:
+            fields["最後の記述"] = replies[-1]
+            replies = replies[:-1]
+        for label, reply in zip(("一つ目の返事", "二つ目の返事", "三つ目の返事"), replies):
+            fields[label] = reply
         return {**fields, "今回尋ねる作業": self.task, "本人の判断": self.quote,
                 "判断の理由": [self.reason] if self.reason else []}
 
@@ -170,37 +179,61 @@ class TaskReply(Decision):
 
     def same_prompt(self, prompt):
         verb = "断" if self.act.startswith("断") else "引き受け"
+        if self.requester:
+            return (self.requester + "から" in prompt and
+                    (self.task in prompt or self.requester + "からの依頼" in prompt) and verb in prompt)
         return bool(re.search(rf"{re.escape(self.task)}(?:を|は|だけは?)、?{verb}", prompt))
 
     def sibling_status(self, text):
         if not source_context_allows_finite_hints(text):
             return "quote_unbound"
         for clause in text.strip().removesuffix("。").split("。"):
+            if self.requester and re.search(r"依頼|頼まれ|断っ|断り|引き受け|理由|から(?:だ|です)?$", clause):
+                # A second field naming only the shared task may concern either requester.
+                return "quote_unbound"
             if self.task in clause:
                 verb = "断った" if self.act.startswith("断") else "引き受けた"
                 if re.fullmatch(rf"(?:{_SELF})?{self.task}(?:を|は|だけは?){verb}(?:のは|理由は)、?.+から(?:だ|です)?", clause):
                     return "known_reason"
                 return "quote_unbound"
             if re.search(r"理由|から(?:だ|です)?$|断っ|断り|引き受け|やめた|仮の話|なくなった", clause):
-                # Do not transfer an unlabelled explanation to one of two tasks.
-                if not re.fullmatch(rf"(?:{_SELF})?{self.other_task}(?:を|は)(?:断った|引き受けた)"
-                                    r"(?:のは|理由は)、?.+から(?:だ|です)?", clause):
+                # An explanation naming another task says nothing about this one.
+                if not any(re.fullmatch(rf"(?:{_SELF})?{re.escape(task)}(?:を|は)(?:断った|引き受けた)"
+                                        r"(?:のは|理由は)、?.+から(?:だ|です)?", clause)
+                           for task in self.other_tasks):
                     return "quote_unbound"
         return None
 
 
-def task_replies(text):
-    if "と" not in text or not ("頼まれ" in text or "依頼され" in text):
+def _same_work_replies(text):
+    if not (account := read_requesters(text)) or not source_context_allows_finite_hints(text):
         return ()
+    lines = tuple(text.removesuffix("。").split("。"))
+    replies = []
+    for line, decision in zip(lines[1::2], account.decisions):
+        act = re.search(r"引き受け(?:た|ました)$|断(?:った|りました)$", line)
+        if not act:
+            return ()
+        who = decision.task.removesuffix("からの依頼")
+        verb = "断る" if decision.answer == "断った" else "引き受ける"
+        question = f"{who}から{account.work}を頼まれたとき、{verb}決め手になったのは何でしたか？"
+        replies.append(TaskReply(line, act.group(), question, "依頼者ごとの返事", lines, decision.reason,
+                                 account.work, "", (), who))
+    return tuple(replies)
+
+
+def task_replies(text):
+    if not (request := request_group(text)):
+        return _same_work_replies(text) if text.count("頼まれ") + text.count("依頼され") == 2 else ()
     # Share the actor, task, timing and reason checks used by the map.
     # Only use a correction the parser can bind to a named task. A correction
     # is not evidence that the writer changed their mind at a later date.
-    account = read_request_pair(text)
+    account = read_request_group(text)
     if not account or not source_context_allows_finite_hints(text.replace("。訂正、", "。", 1)):
         return ()
     lines = tuple(text.removesuffix("。").split("。"))
-    request = request_pair(account.event)
-    a, b = request["first"], request["second"]
+    tasks = tuple(item for item in request.group("first", "second", "third") if item)
+    listed = ("と" if len(tasks) == 2 else "、").join(tasks)
     replies = []
     # A joint answer followed by one reversal has one eligible last clause.
     choices = account.decisions[-1:] if account.when else account.decisions
@@ -212,14 +245,14 @@ def task_replies(text):
         verb = "断る" if decision.answer == "断った" else "引き受ける"
         if account.changed:
             if len(lines) == 3 and "だけ" in line:
-                question = (f"{a}と{b}をいったん{account.prior}あと、"
+                question = (f"{listed}をいったん{account.prior}あと、"
                             f"{account.when}に{task}だけ{decision.answer}のはなぜですか？")
             else:
                 question = f"{task}をいったん{account.prior}あと、{account.when}に{verb}決め手になったのは何でしたか？"
         else:
-            question = f"{account.who}から{a}と{b}を頼まれたとき、{task}を{verb}決め手になったのは何でしたか？"
+            question = f"{account.who}から{listed}を頼まれたとき、{task}を{verb}決め手になったのは何でしたか？"
         replies.append(TaskReply(line, act.group(), question, "作業ごとの返事", lines, decision.reason,
-                                 task, account.when, b if task == a else a))
+                                 task, account.when, tuple(t for t in tasks if t != task)))
     return tuple(replies)
 
 
@@ -315,11 +348,15 @@ def protected(text, quote):
         if dialogue and (any(quote in group[1] for group in re.finditer(r"[「『]([^「」『』]*)[」』]", text))
                          or ("相談" in text and re.search(r"決め|選んだ", quote))):
             return True
-    if ("と" in text and ("頼まれ" in text or "依頼され" in text) and request_pair(text)
-            and re.search(r"断っ|断り|引き受け", quote) and (
-                not source_context_allows_finite_hints(text)
-                or re.search(r"仮の話|やめた|なくなった|本当は|実際は|訂正|だけ断", text))):
-        return True
+    if re.search(r"断っ|断り|引き受け", quote) and (request := multiple_requests(text)):
+        # With repeated requests for the same work a bare reply cannot
+        # establish which request it answers, especially after a correction.
+        if task := request.groupdict().get("task"):
+            if len(re.findall(re.escape(task) + r"を(?:頼まれ|依頼され)", text)) > 1:
+                return True
+        elif (request["third"] or not source_context_allows_finite_hints(text)
+              or re.search(r"仮の話|やめた|なくなった|本当は|実際は|訂正|だけ断", text)):
+            return True
     if _REVOKED.search(text):
         return True
     if text.count("相談") >= 2 and re.search(r"決め|ことにした|選んだ", text):

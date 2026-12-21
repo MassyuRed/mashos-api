@@ -3163,6 +3163,37 @@ def _verbatim_diary_lines(units, *, separate_action=False):
                     _DIARY_OWN_STATE, _DIARY_DAY_END, _DIARY_DAILY_EFFORT, _DIARY_NEW_DAY)))
 
 
+# These are closed, first-person diary entries. A pause or a lengthened
+# vowel belongs to the writer, so this reader is for exact KEEP only.
+_SPOKEN_ENTRY = re.compile(
+    r'(?:(?:やっと|ようやく|ついに|無事に)、?(?:終わった|できた|出来た|間に合った|片付いた)'
+    r'|(?:また|つい|うっかり)、?(?:やっちゃった|やってしまった|忘れちゃった|忘れてしまった))'
+    r'(?:[〜～]|…{1,2})?'
+    r'|(?:(?:本当は|ただ)、?)?(?:誰かに|だれかに)?(?:話を|気持ちを)?(?:聞いて|聴いて|分かって|わかって)'
+    r'(?:ほしかった|欲しかった)だけ(?:なのかも(?:しれない)?|だった|なんだ)'
+    rf'|{_SHORT_MEMO_NEXT}(?:自分のペースで|少しずつ|もう少し|また)?(?:がんば|頑張)(?:る|ろう|ります)'
+    rf'|{_SHORT_MEMO_DEGREE}{_SHORT_MEMO_NOMINAL_STATE}(?:だけど|だが|だけれども?)[、，,]?'
+    rf'{_SHORT_MEMO_DEGREE}{_SHORT_MEMO_NOMINAL_STATE}でもあ(?:る|ります)')
+
+
+def _spoken_entry(memo, action):
+    # A new field is not necessarily a new sentence. In particular the
+    # speaker of a quotation can appear *after* the apparent diary entry.
+    if action and (re.match(r'(?:と|って|だと|そう|のは|のが|という|[、」』])', action)
+                   or _DIARY_OTHER_VOICE.search(action.removesuffix('。'))
+                   or re.search(r'訂正|取り消|撤回|言われ|聞かされた|そうだ|らしい|他人|仮定', action)):
+        return False
+    words = memo[:-1] if memo.endswith(('。', '！', '!')) else memo
+    if _SPOKEN_ENTRY.fullmatch(words):
+        return True
+    # The adjacent clause may name the recipient of a remark. An outside
+    # speaker, quoted words or a new explanation must not be dropped.
+    return bool(_written_self_question(words) and _DIARY_WHY.fullmatch(words)
+                and re.fullmatch(r'(?:友達|友だち|友人|家族|親|先輩|後輩|同僚)に'
+                                 r'(?:強く|きつく|冷たく|つい)?言(?:ってしまった|っちゃった)。?', action)
+                and re.search(r'言(?:ってしまった|っちゃった)', words))
+
+
 def _single_thought_arguments(line, *, action):
     argument = _complete_single_thought(line)
     if argument:
@@ -3412,6 +3443,9 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
         single = _single_thought_arguments(selected, action=action) if not action_only else None
         if not paragraphs:
             return None
+        if (not single and not action_only and selected == parts[0]
+                and verbatim_blocks == (selected,) and _spoken_entry(selected, action)):
+            single = (selected,)
         # A compound thought may be retained only as one unchanged memo.
         # No punctuation tolerance, omitted action, or inferred speaker.
         if (not single and not action_only and not action and selected == source.original_text

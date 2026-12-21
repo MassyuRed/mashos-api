@@ -1,4 +1,4 @@
-"""Compare both answers to the same two requests without sharing their reasons."""
+"""Keep the answers to distinct requests and their stated reasons together."""
 from dataclasses import dataclass
 import re
 
@@ -13,26 +13,40 @@ from .reply_sequence import passage
 REQUESTS_EDGE = '用件ごとの返事'
 _NOUN = rf'(?:{_REQUEST_TARGET}|[一-鿿々]{{1,8}}(?:作り|集め|出し|運び|並べ|配り))'
 _TASK = rf'{_NOUN}(?:の{_NOUN})?'
-_PAIR = re.compile(
-    rf'(?:(?P<actor>{_SELF_REFERENCE})は、?)?'
-    rf'(?P<who>(?:{_COMPANION}|店長|部長|課長|先生|担当者|顧客|お客さん))(?:から|に)'
-    rf'(?P<first>{_TASK})と(?P<second>{_TASK})を(?:頼まれ|依頼され)(?:た|ました)')
+_REQUESTER = rf'(?:{_COMPANION}|店長|部長|課長|先生|担当者|顧客|お客さん)'
+_REQUEST = r'を(?:頼まれ|依頼され)(?:た|ました)'
 _REPLY = r'(?:引き受け(?:た|ました)|断(?:った|りました))'
 _ME = rf'(?:(?P<actor>{_SELF_REFERENCE})は、?)?'
+_GROUP = re.compile(
+    _ME + rf'(?P<who>{_REQUESTER})(?:から|に)(?P<first>{_TASK})(?P<sep>と|、)'
+    rf'(?P<second>{_TASK})(?:(?:と|、)(?P<third>{_TASK}))?' + _REQUEST)
 _WHY = r'(?:(?P<reason>[^。、]{2,36})(?:ので|から)、?)?'
 _BOTH = re.compile(_ME + rf'(?:いったん|一度|最初は)?(?:両方(?:とも)?|二つとも|どちらも)(?:を)?(?P<reply>{_REPLY})')
+_ALL_THREE = re.compile(_ME + rf'(?:いったん|一度|最初は)?(?:三つ|3つ|３つ)ともを?(?P<reply>{_REPLY})')
 _ANSWER = re.compile(
     r'(?:(?P<when>翌日|次の日|その後|後で|あとで|訂正)(?:に|は)?、?)?'
     + _ME + _WHY + rf'(?P<task>{_TASK})(?P<only>だけ)?(?P<mark>を|は|も)?、?'
     + _WHY.replace('<reason>', '<after>') + rf'(?P<reply>{_REPLY})')
+_SINGLE = re.compile(
+    _ME + rf'(?P<who>{_REQUESTER})(?:から|に)(?P<also>も)?(?P<task>{_TASK})' + _REQUEST)
+_SINGLE_REPLY = re.compile(
+    _ME + _WHY + rf'(?:(?P<task>{_TASK})(?:を|は)、?)?(?P<reply>{_REPLY})')
 _REASON = re.compile(
     r'(?:準備|練習|移動|勉強|作業)(?:を?する|に使える)?時間が(?:あった|なかった|取れた|取れなかった)'
     r'|(?:時間|経験|人手|体力)が(?:あった|なかった|足りなかった)'
     r'|(?:時間|体力|予定)に余裕が(?:あった|なかった)|(?:時間|日程|予定|都合)が(?:合った|合わなかった)')
 
 
+def request_group(text):
+    if '頼まれ' in text or '依頼され' in text:
+        found = _GROUP.fullmatch(text.split('。', 1)[0])
+        if found and (found['third'] or found['sep'] == 'と'):
+            return found
+
+
 def request_pair(text):
-    return _PAIR.fullmatch(text.split('。', 1)[0]) if 'と' in text else None
+    event = request_group(text)
+    return event if event and not event['third'] else None
 
 
 @dataclass(frozen=True)
@@ -62,14 +76,16 @@ class _Account:
     when: str
     prior: str
     action: str
+    work: str = ''
 
     @property
     def topic(self):
-        return 'と'.join(sorted(d.task for d in self.decisions))
+        names = 'と'.join(sorted(d.task for d in self.decisions))
+        return f'{self.work}：{names}' if self.work else names
 
     @property
     def key(self):
-        return self.who, tuple(sorted((d.task, d.answer) for d in self.decisions)), self.when, self.prior
+        return self.who, self.work, tuple(sorted((d.task, d.answer) for d in self.decisions)), self.when, self.prior
 
     @property
     def count(self):
@@ -86,11 +102,24 @@ def _answer(word):
 
 def read_request_pair(text):
     """Read only a complete firsthand account naming both tasks and each decision."""
+    if request_pair(text):
+        return read_request_group(text)
+
+
+def _known_reason(reason):
+    return (_FINAL.fullmatch(reason) or _PLAN_CHANGE.fullmatch(reason)
+            or _REPLY_STATE.fullmatch(reason) or _REASON.fullmatch(reason)
+            or is_acceptance_motive(reason))
+
+
+def read_request_group(text, *, allow_collective=False):
+    """A list of tasks alone is insufficient: check the owner and all replies."""
     rows = text.removesuffix('。').split('。')
-    if not 3 <= len(rows) <= 4 or not (event := _PAIR.fullmatch(rows[0])):
+    if not 2 <= len(rows) <= 5 or not (event := request_group(rows[0])):
         return
-    tasks = event['first'], event['second']
-    if (tasks[0] == tasks[1] or any(
+    tasks = tuple(t for t in event.group('first', 'second', 'third') if t)
+    collective = _BOTH if len(tasks) == 2 else _ALL_THREE
+    if (len(set(tasks)) != len(tasks) or any(
             task in ('両方', '片方', '一方', '前者', '後者', '訂正', '変更', '一件', '二件')
             or re.match(r'^(?:仮定|架空|訂正|以下|例文)', task) for task in tasks)):
         return
@@ -99,7 +128,7 @@ def read_request_pair(text):
     when = prior = ''
     last = None
     for n, row in enumerate(rows[1:], 1):
-        if n == 1 and (both := _BOTH.fullmatch(row)):
+        if n == 1 and (both := collective.fullmatch(row)):
             if both['actor']:
                 actors.add(both['actor'])
             if not actors:
@@ -115,18 +144,16 @@ def read_request_pair(text):
                 or item['reason'] and item['after']):
             return
         reason = item['reason'] or item['after'] or ''
-        if reason and not (_FINAL.fullmatch(reason) or _PLAN_CHANGE.fullmatch(reason)
-                           or _REPLY_STATE.fullmatch(reason) or _REASON.fullmatch(reason)
-                           or is_acceptance_motive(reason)):
+        if reason and not _known_reason(reason):
             return
         answer = _answer(item['reply'])
-        if item['mark'] == 'も' and (len(decisions) != 1 or item['only']
-                                    or next(iter(decisions.values())).answer != answer):
+        if item['mark'] == 'も' and (not decisions or item['only'] or item['when']
+                                    or not any(d.answer == answer for d in decisions.values())):
             return
         if item['when']:
             # Only a later, named replacement can displace a recorded
             # answer. Do not discard a reason supplied for the first answer.
-            if (n != len(rows) - 1 or len(decisions) != 2 or decisions[name].reason
+            if (n != len(rows) - 1 or len(decisions) != len(tasks) or decisions[name].reason
                     or decisions[name].answer == answer):
                 return
             when = {'次の日': '翌日', '後で': 'その後', 'あとで': 'その後'}.get(item['when'], item['when'])
@@ -135,11 +162,50 @@ def read_request_pair(text):
             return
         decisions[name] = _Decision(name, reason, answer)
         last = item
-    if len(actors) != 1 or len(decisions) != 2 or last is None:
+    if len(actors) != 1 or len(decisions) != len(tasks):
+        return
+    if last is None:
+        # The map can compare a joint answer to three separate replies.
+        # There is no citation for a task-specific question in that line.
+        if allow_collective and len(rows) == 2:
+            return _Account(event['who'], rows[0], tuple(decisions.values()), '', '', both['reply'])
         return
     # Keep a revision last even if it addressed the first task mentioned.
     last_decision = decisions.pop(last['task'])
     return _Account(event['who'], rows[0], (*decisions.values(), last_decision), when, prior, last['reply'])
+
+
+def read_requesters(text):
+    """Each reply must immediately follow its own fully named request."""
+    rows = text.removesuffix('。').split('。')
+    if len(rows) != 4:
+        return
+    people, tasks, actors, decisions = set(), set(), set(), []
+    for event, answer in zip(rows[::2], rows[1::2]):
+        received, reply = _SINGLE.fullmatch(event), _SINGLE_REPLY.fullmatch(answer)
+        if not received or not reply or (not people and received['also']):
+            return
+        task, who = received['task'], received['who']
+        if (who in people or reply['task'] and task != reply['task']
+                or re.match(r'^(?:仮定|架空|訂正|以下|例文|前者|後者|両方|片方)', task)):
+            return
+        actors.update(a for a in (received['actor'], reply['actor']) if a)
+        people.add(who)
+        tasks.add(task)
+        reason = reply['reason'] or ''
+        if len(actors) != 1 or len(tasks) != 1 or reason and not _known_reason(reason):
+            return
+        decisions.append(_Decision(who + 'からの依頼', reason, _answer(reply['reply'])))
+    return _Account('', rows[0], tuple(decisions), '', '', reply['reply'], work=task)
+
+
+def _read(text):
+    return read_request_group(text, allow_collective=True) or read_requesters(text)
+
+
+def multiple_requests(text):
+    if '頼まれ' in text or '依頼され' in text:
+        return request_group(text) or _SINGLE.fullmatch(text.split('。', 1)[0])
 
 
 def paired_choice(record, fields, origins):
@@ -162,7 +228,7 @@ def paired_choice(record, fields, origins):
             if not clause or not any(clause in q for _, q in quotes):
                 return
         roots.append(dict(field=number, quote=text))
-    if account := read_request_pair(passage(roots)):
+    if account := _read(passage(roots)):
         answers = tuple(d.task + 'を' + d.answer for d in sorted(account.decisions, key=lambda d: d.task))
         return WrittenChoice(record, tuple(roots), account.event, account.action,
                              answers, 'paired_requests', paired_topic=account.topic)
@@ -171,15 +237,96 @@ def paired_choice(record, fields, origins):
 def prefer_stated_reasons(cases):
     # An answer may give the missing reason. Choose the complete account
     # as a whole, without inventing a connection to another day's diary.
-    pairs = [(case, read_request_pair(passage(case.roots))) for case in cases]
+    pairs = [(case, _read(passage(case.roots))) for case in cases]
     explained = {a.key for _, a in pairs if a and a.count}
     incomplete = {case.record for case, account in pairs
                   if account and not account.count and account.key in explained}
     return sorted(cases, key=lambda case: case.record in incomplete)
 
 
+def _branch_title(account, different):
+    # Titles are drawn on a narrow node. Name the decisions that actually
+    # differ; the other answers stay in the summary and the original text.
+    choices = [d for d in account.decisions if d.task in different]
+    if len(choices) == 1:
+        return choices[0].task + 'を' + choices[0].answer
+    phrases = []
+    for answer, verb in (('引き受けた', '引き受け'), ('断った', '断り')):
+        items = [d.task.replace('からの依頼', 'の依頼') for d in choices if d.answer == answer]
+        if items:
+            phrases.append('と'.join(items) + 'を' + (verb if len(items) < len(choices) and not phrases else answer))
+    return '、'.join(phrases)
+
+
+def _group_comparison(pair, fixed):
+    """Name the shared decisions once and explain the point of divergence."""
+    a, b = pair
+    title = f'{a.work}を頼まれたときの返事' if a.work else f'{a.who}からの三つの依頼'
+    shared = {d.task for d in fixed}
+    different = [d.task for d in a.decisions if d.task not in shared]
+    # A change in order is not a change of mind. Align on the named task
+    # or requester, regardless of which answer the writer mentioned first.
+    common = []
+    for answer in ('引き受けた', '断った'):
+        matches = [d for d in fixed if d.answer == answer]
+        if matches:
+            common.append('と'.join(d.task for d in matches) + 'はどちらのときも' + matches[0].polite + '。')
+    if a.work and not shared:
+        people = [task.removesuffix('からの依頼') for task in different]
+        criterion = f'{people[0]}からの依頼も{people[1]}からの依頼も、引き受けたときと断ったときがありました。'
+    else:
+        criterion = ''.join(common) + 'と'.join(different) + 'については返事が分かれました。'
+    brief = detail = criterion
+    labels, titles, summaries = [], [], []
+    for i, account in enumerate(pair):
+        summary, changes = [], []
+        for d in account.decisions:
+            last = d is account.decisions[-1] and account.when
+            if last and account.changed:
+                first = '引き受けました' if account.prior == '引き受けた' else '断りました'
+                sentence = f'{d.task}はいったん{first}。{account.when}、{d.because}{d.polite}。'
+            else:
+                sentence = ('訂正後の記録では、' if last else '') + d.summary + '。'
+            summary.append(sentence)
+            if d.task not in shared or d.reason or last:
+                changes.append(sentence)
+        labels.append('／'.join(d.task + 'は' + d.answer for d in account.decisions))
+        titles.append(_branch_title(account, different))
+        summaries.append(''.join(summary))
+        brief += ('一方の記録では、' if not i else 'もう一方では、') + ''.join(changes)
+    # Compare one decision at a time. Reasons for a shared reply can
+    # differ too, and must not be assigned to the varying reply.
+    contexts = [[REQUESTS_EDGE, s] for s in summaries]
+    if (a.when or b.when or not (a.count or b.count)
+            or any(d.reason for r in pair for d in r.decisions if d.task in shared)):
+        detail = brief
+    else:
+        other = {d.task: d for d in b.decisions}
+        for left in a.decisions:
+            if left.task in shared:
+                continue
+            right = other[left.task]
+            if left.reason and right.reason and len(different) == 1:
+                contexts = [['選んだ理由', d.reason] for d in (left, right)]
+            if left.reason and right.reason and len(different) > 1:
+                detail += (f'{left.task}は、{left.because}{left.answer}ときと、'
+                           f'{right.because}{right.answer}ときがありました。')
+            else:
+                for d in (left, right):
+                    if d.reason:
+                        detail += f'{d.task}を{d.answer}のは、{d.reason}からです。'
+                    else:
+                        detail += f'{d.task}を{d.answer}理由は、この記録には書かれていません。'
+    if (len(title) > 60 or max(map(len, labels + titles)) > 52 or max(map(len, summaries)) > 160
+            or max(len(brief), len(detail)) > 360):
+        return
+    return dict(title=title, criterion=criterion, description=brief, detail=detail, labels=labels,
+                choice_titles=titles, choice_summaries=summaries, flow_titles=titles, flow_summaries=summaries,
+                contexts=contexts)
+
+
 def comparison(explanations):
-    pair = [read_request_pair(s) for s in explanations]
+    pair = [_read(s) for s in explanations]
     if len(pair) != 2 or not all(pair):
         return
     a, b = pair
@@ -187,8 +334,10 @@ def comparison(explanations):
         return
     second = {d.task: d.answer for d in b.decisions}
     fixed = [d for d in a.decisions if second[d.task] == d.answer]
-    if len(fixed) == 2:
+    if len(fixed) == len(a.decisions):
         return
+    if len(a.decisions) == 3 or a.work:
+        return _group_comparison(pair, fixed)
     title = re.sub(r'ました$', 'た', _SELF.sub('', a.event, count=1)) + 'ときの返事'
     both_changed = (a.changed and b.changed and a.when == b.when and a.prior == b.prior
                     and all(r.decisions[0].answer == r.prior and not r.decisions[0].reason for r in pair))
@@ -256,7 +405,7 @@ def plan_guidance(material):
 
     if len(material['records']) != 2:
         return ''
-    passages = []
+    passages, accounts = [], []
     for row in material['records']:
         parts = []
         for field in material['fields']:
@@ -270,9 +419,16 @@ def plan_guidance(material):
             if ''.join(spans) != text:
                 return ''
             parts.extend((field['field'], span) for span in spans)
-        if not 3 <= len(parts) <= 4 or not read_request_pair(''.join(span for _, span in parts)):
+        if not 2 <= len(parts) <= 5 or not (account := _read(''.join(span for _, span in parts))):
             return ''
+        accounts.append(account)
         passages.append(parts)
+    opening = ' 二つの用件を同時に頼まれています。依頼と、それぞれの用件への本人の返事を末尾まで残します。'
+    if any(account.work or len(account.decisions) == 3 for account in accounts):
+        if accounts[0].topic != accounts[1].topic or accounts[0].who != accounts[1].who:
+            return ''
+        opening = (' 同じ作業を別々の人から頼まれています。頼んだ人と、その直後の本人の返事を照合します。'
+                   if accounts[0].work else ' 三つの用件を頼まれています。用件ごとに本人の返事を末尾まで残します。')
     _, choices, _ = prepare(material)
     cues = {}
     for (field, cue), sentence in choices.items():
@@ -282,7 +438,7 @@ def plan_guidance(material):
         if any(key not in cues for key in parts):
             return ''
         evidence = [dict(quote=cues[key], field=key[0]) for key in parts]
-        nodes.append(dict(node_id=f'n{index}', units=[dict(evidence=evidence)]))
-    return (' 二つの用件を同時に頼まれています。依頼と、それぞれの用件への本人の返事を末尾まで残します。'
-            '先の返事だけを繰り返さず、各文を一度ずつ順に選ぶと、nodesは次の通りです。'
+        units = [dict(evidence=evidence[i:i+4]) for i in range(0, len(evidence), 4)]
+        nodes.append(dict(node_id=f'n{index}', units=units))
+    return (opening + '先の返事だけを繰り返さず、各文を一度ずつ順に選ぶと、nodesは次の通りです。'
             + json.dumps(nodes, ensure_ascii=False, separators=(',', ':')))
