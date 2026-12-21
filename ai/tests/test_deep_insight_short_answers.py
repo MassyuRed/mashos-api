@@ -67,7 +67,7 @@ def test_source_with_a_thought_and_explicit_action_only_uses_the_answered_action
     view, call, _ = _save_deep_answers(
         choice_sql_source, monkeypatch, quote=decision, record_text='同僚から発表を頼まれた。',
         record_action=decision + '。', record_field='action',
-        record_target='断る決め手', theme_name='仕事・学び', scene='collaboration',
+        record_target='そのとき、何が決め手になりましたか？', theme_name='仕事・学び', scene='collaboration',
         theme_angle='boundary', theme_body=_BOUNDARY,
         answers_by_lane=[('records', '先約があったからです。'), ('theme', '相手によります。')])
     axis, = view['meta']['overview']['primary_structures']

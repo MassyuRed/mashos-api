@@ -117,6 +117,7 @@ class PieceSavedRefinedHandoff:
     relative_feeling_anchor: PieceRelativeFeelingAnchor | None = None
     answered_self_understanding: PieceAnsweredSelfUnderstanding | None = None
     received_reason_question_id: str | None = None
+    compared_reply_question_id: str | None = None
 
     def lineage_payload(self) -> dict:
         return json.loads(self._lineage_json)
@@ -1819,6 +1820,62 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     return PieceAnsweredSelfUnderstanding(question.question_id, written)
 
 
+def _saved_compared_reply_question(saved, rounds):
+    """The selected reason must answer the question about this occasion.
+
+    The caller already verified every question, answer and checkpoint.
+    The first answer may supply both reasons. A later explicit correction
+    selects only the replacement, never a previous unselected ADD.
+    """
+    from cocolon_meaning_experience_engine.emlis_question import (
+        pending_experience, compared_reply_reasons, schedule_prompt,
+    )
+    record = saved.original_payload()
+    scene = pending_experience(record.get('memo') or '', record.get('memo_action') or '')
+    if not scene or scene.comparison != 'reply':
+        return None
+    words = []
+    for prepared in rounds:
+        thread = prepared.thread
+        q = thread.control.question_control_context.pending_question
+        follow = schedule_prompt(scene, words) if words else ('', scene.prompt)
+        if (not q or not follow or q.prompt_private != follow[1]
+                or q.decision.target_kind != 'PERSONAL_EXPERIENCE_REASON'):
+            return None
+        words.append(thread.answers[-1].source.answer_text_private)
+    reasons = compared_reply_reasons(words)
+    updates = prepared.checkpoint.answer_update.updates
+    if len(words) == 1:
+        if (reasons and words[0].removesuffix('。').endswith('からです')
+                and all(item.operation == 'ADD' for item in updates)):
+            return q.question_id
+    elif len(reasons) == 2 and len(updates) == 1:
+        if (updates[0].operation == 'REVISE' or (len(words) == 3
+                and rounds[1].checkpoint.answer_update.updates[0].operation == 'REVISE'
+                and updates[0].operation == 'ADD')):
+            return q.question_id
+    return None
+
+
+def _compared_reply_dependencies(dependencies, target, rounds):
+    """Check only the edges from the named choice and to its one follow-up."""
+    first = rounds[0].checkpoint.answer_update.updates
+    if (len(first) != 1 or first[0].operation != 'ADD' or len(first[0].changed_claim_refs) != 2
+            or target not in first[0].changed_claim_refs or len(first[0].target_meaning_refs) != 1):
+        return False
+    expected = {(first[0].target_meaning_refs[0], target, (first[0].update_ref,))}
+    if len(rounds) == 3:
+        middle = rounds[1].checkpoint.answer_update.updates
+        if len(middle) != 1 or middle[0].operation != 'ADD' or len(middle[0].changed_claim_refs) != 1:
+            return False
+        if target in middle[0].target_meaning_refs:
+            expected.add((target, middle[0].changed_claim_refs[0], (middle[0].update_ref,)))
+    return (len(dependencies) == len(expected)
+        and all(r.grounding_kind == 'user_stated_relation' and r.type == 'evaluation_about_event'
+                and r.retention == 'required' for r in dependencies)
+        and {(r.from_nucleus_id, r.to_nucleus_id, r.source_relation_ids) for r in dependencies} == expected)
+
+
 def _saved_received_reason_question(prepared, frozen):
     """Require the actual answer update about the author's one explicit reaction."""
     from cocolon_meaning_experience_engine.emlis_answer_update import _received_reason_target
@@ -2333,9 +2390,11 @@ def _natural_later_add_handoff(saved, snapshot, answer_id, *, correction_prefix=
                for ref in item.target_meaning_refs))
     operation, original_ranges, answer_range = 'ADD', (), None
     prior_revisions, effective_checkpoints = (), None
+    compared_question = (_saved_compared_reply_question(saved, prepared_rounds)
+                         if question_first and not correction_prefix else None)
     if prior_update:
         operation, original_ranges, answer_range, prior_revisions = _natural_effective_round_ranges(
-            saved, prepared_rounds)
+            saved, prepared_rounds, compared_question=compared_question)
         effective_checkpoints = canonical_json_bytes([_json(p.checkpoint) for p in prepared_rounds])
     elif not all(type(x) is dict and x.get('operation') == 'ADD'
             and x.get('superseded_claim_refs') == [] and x.get('affected_dependency_refs') == []
@@ -2351,13 +2410,14 @@ def _natural_later_add_handoff(saved, snapshot, answer_id, *, correction_prefix=
         feeling_question_id=feeling_question_id,
         feeling_circumstance=bound_feeling_circumstance(prepared) if n == 1 else None,
         relative_feeling_anchor=_saved_relative_feeling_anchor(saved, prepared, feeling_question_id) if n == 1 else None,
+        compared_reply_question_id=compared_question,
         received_reason_question_id=_saved_received_reason_question(prepared, frozen)
             if question_first and n == 1 and operation == 'ADD' and not correction_prefix else None,
         answered_self_understanding=_saved_piece_self_understanding(saved, prepared, frozen)
             if n == 1 and operation == 'ADD' else None)
 
 
-def _natural_effective_round_ranges(saved, prepared_rounds):
+def _natural_effective_round_ranges(saved, prepared_rounds, *, compared_question=None):
     """Project genuine shared Emlis updates without requiring Analysis typing.
 
     Piece receives only surviving original clauses, still-active prior exact
@@ -2396,7 +2456,7 @@ def _natural_effective_round_ranges(saved, prepared_rounds):
         require(answer.source.answer_text_private[result[0]:result[1]] == match.group('new'))
         return accepted.nucleus_id, result
 
-    for prepared in prepared_rounds:
+    for index, prepared in enumerate(prepared_rounds):
         update = prepared.checkpoint.answer_update
         require(update.disposition == 'MATERIAL_UPDATE' and not update.unresolved_parts)
         for item in update.updates:
@@ -2419,8 +2479,12 @@ def _natural_effective_round_ranges(saved, prepared_rounds):
                 and len(target.source_span_ids) == len(target.source_fields) == 1)
             dependencies = [r for r in prepared.original_plan.relations
                             if r.relation_id in item.affected_dependency_refs]
-            require(len(dependencies) == len(item.affected_dependency_refs)
-                and all(r.grounding_kind == 'bounded_structural_inference' for r in dependencies))
+            require(len(dependencies) == len(item.affected_dependency_refs))
+            if compared_question is not None:
+                require(item.operation == 'REVISE' and item.temporal_binding.about_time == 'ORIGINAL_OCCASION'
+                    and _compared_reply_dependencies(dependencies, target.nucleus_id, prepared_rounds[:index+1]))
+            else:
+                require(all(r.grounding_kind == 'bounded_structural_inference' for r in dependencies))
             sid = target.source_span_ids[0]
             ref, span = resolver.qualified_ref(sid).evidence, resolver.resolve(sid)
             if ref.source_envelope_id == original_source:
@@ -2703,6 +2767,7 @@ def project_saved_refined_source(handoff: PieceSavedRefinedHandoff, *, opted_in:
         feeling_circumstance=handoff.feeling_circumstance,
         relative_feeling_anchor=handoff.relative_feeling_anchor,
         received_reason_question_id=handoff.received_reason_question_id,
+        compared_reply_question_id=handoff.compared_reply_question_id,
         answered_self_understanding=handoff.answered_self_understanding,
         question_need_decision_identity=observation['question_need_decision_identity'],
         refined_result_identity=observation['emlis_observation_result_identity'],

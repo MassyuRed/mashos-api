@@ -15,7 +15,7 @@ from test_deep_insight_reply_changes import _save_deep_answers, sql_script
 
 SOURCE = '私は友人から撮影と司会を頼まれた。両方断った。その後、司会だけ引き受けた。'
 QUESTION = '撮影と司会をいったん断ったあと、司会だけ引き受けたのはなぜですか？'
-BODY = '用事を全部はこなせないとしたら、何を基準に優先する用事を決めますか？'
+BODY = 'すべてを済ませる時間がなければ、どの用事を優先するかはどう決めますか？'
 THEME = 'その日の予定が急に変わったとき、' + BODY
 
 

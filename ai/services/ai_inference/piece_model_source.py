@@ -598,19 +598,23 @@ def build_piece_model_messages(prepared, *, include_authoring_constraints=False,
             # fields of the same original may share one. Keep independent
             # offsets and constraints, including those on the action.
             first, second = corrected_field_pair(control['field_slots'])
+            followup = 'answer_text_private_3' in control['field_slots']
+            last = ('answer_text_private_3', 'answer_text_private_2') if followup else ('memo_3', 'memo_2')
             for section in (control, control.get('content_selection'), control.get('authoring_constraints')):
                 if not section or 'field_slots' not in section:
                     continue
                 slots = section['field_slots']
                 if 'memo_action_1' in slots:
                     slots.setdefault('memo_0', {})['following_action'] = slots.pop('memo_action_1')
-                for old, new in (('answer_text_private_2', 'answer_text_private_1'), ('memo_3', 'memo_2')):
+                for old, new in (('answer_text_private_2', 'answer_text_private_1'), last):
                     if old in slots:
                         slots[new] = slots.pop(old)
             control['field_slots']['memo_0']['literal'] = first + second
             instruction += ('\n出力は3欄です。memo_0は考えたことと行動を原文の順につないだliteralを、'
-                '句読点も含めて一度だけそのまま書いてください。answer_text_private_1には残す回答だけを、'
-                'memo_2には訂正後の本人の言葉だけを、各欄のliteral_rangesどおり一度ずつ書いてください。')
+                '句読点も含めて一度だけそのまま書いてください。')
+            instruction += ('answer_text_private_1には訂正後の理由だけを、answer_text_private_2には最後の回答だけを、'
+                if followup else 'answer_text_private_1には残す回答だけを、memo_2には訂正後の本人の言葉だけを、')
+            instruction += '各欄のliteral_rangesどおり一度ずつ書いてください。'
         # payload() is detached. Private sources/private_json/request_id are
         # unchanged; every transmitted slice still uses its raw coordinates.
         wire = _json(material)

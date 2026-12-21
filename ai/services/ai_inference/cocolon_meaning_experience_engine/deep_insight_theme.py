@@ -1212,7 +1212,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "review", "first_action"): "最初にどんなことをしますか？",
     ("仕事・学び", "review", "cue"): "復習の順番を決める前に、自力で思い出せるか試したいのはどの部分ですか？",
     ("仕事・学び", "interrupt", "priority"): "すぐに作業を止めて答えるかどうか、何が決め手になりますか？",
-    ("日々の過ごし方", "changed_plans", "priority"): "用事を全部はこなせないとしたら、何を基準に優先する用事を決めますか？",
+    ("日々の過ごし方", "changed_plans", "priority"): "すべてを済ませる時間がなければ、どの用事を優先するかはどう決めますか？",
     ("日々の過ごし方", "changed_plans", "change"): "予定を組み直したあと、どんなことがあれば、もう一度順番を変えますか？",
     ("日々の過ごし方", "transition", "change"): "何があれば、予定より早く休憩を切り上げますか？",
     ("日々の過ごし方", "screen", "outcome"): "暮らしにどんな変化があれば、見直してよかったと思えますか？",
@@ -1547,6 +1547,7 @@ _EARLIER_DAILY_BODIES = {
     ("日々の過ごし方", "screen", "outcome"): "時間を調整して、暮らしにどんな変化があれば、見直してよかったと思えますか？",
 }
 _EARLIER_PRIORITY = {
+    ("日々の過ごし方", "changed_plans", "priority"): "用事を全部はこなせないとしたら、何を基準に優先する用事を決めますか？",
     ("自分の価値観", "competing_commitments", "priority"): "どちらを優先するか、何を大切にして決めますか？",
 }
 _EARLIER_THEME_BODIES = (_EARLIER_PRIORITY, _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)

@@ -1007,7 +1007,79 @@ def _changed_request_reason(line, keys, answers, reasons):
     return True
 
 
+# Match each correction against the reasons still active at that point.
+# Retain the original trail, including unchanged reasons and connectives.
+_COORDINATED_CAUSES = re.compile(
+    rf'(?:(?P<before>{_SELF})は、?)?(?P<first>{_REASON}た)し、?'
+    rf'(?:(?P<middle>{_REASON}た)し、?)?(?P<last>{_REASON})'
+    rf'(?:ので|から)、?(?:(?P<after>{_SELF})は、?)?'
+    rf'(?:(?:(?P<task>{_TOPIC})を)?(?P<reply>引き受けた|断った|引き受けました|断りました)|'
+    r'(?P<event>(?:バス|電車|タクシー|徒歩|自転車)で帰った|(?:川沿い|公園|遊歩道)を歩いた|'
+    r'(?:お?弁当|お?惣菜|パン)を買って帰った|(?:家|自宅)で休んだ))。')
+_EDIT_REASON = re.compile(
+    rf'(?:再|もう一度)?訂正[、：:](?P<old>{_REASON})のではなく、?(?P<new>{_REASON})。')
+_EDIT_LITERAL = re.compile(
+    rf'(?:(?:再|もう一度)?訂正[、：:])?「(?P<old>{_REASON})」ではなく、?「(?P<new>{_REASON})」(?:です|だ)?。')
+_PAST_CAUSE = re.compile(
+    r'(?:先約|予定|仕事|授業|通院の予定|時間|準備する時間|準備の時間|経験|余裕|体力|気力|'
+    r'人手|予算)が(?:あった|なかった)|(?:予定|時間)が空いた|'
+    r'(?:体調|具合|天気)が(?:悪かった|良かった)|(?:翌朝|次の日の朝|明日の朝)が早かった|'
+    r'荷物が重かった|(?:雨|風|雪)が強かった|車が使えなかった|'
+    r'(?:準備する時間|準備の時間|時間|体力|気力|人手|予算)が(?:足りなかった|残っていなかった|残っていた)|'
+    r'疲れていた|(?:腰|足|膝|腕)を痛めていた|(?:仕事|試験|授業|予定)と重なった|'
+    r'(?:近所の人と知り合い|星を見|人前で話し|(?:地域の活動|仲間|家族)を支え|'
+    r'(?:友人|仲間|後輩)を応援し|体を動かし|気分転換を?し|交通費を節約し|'
+    r'洗い物を減らし|外の空気を吸い|早く休み|挑戦し)たかった')
+
+
+def _cause_key(text):
+    # No other position in these controlled phrases admits が.
+    key = text.replace('も', 'が', 1)
+    return key if _PAST_CAUSE.fullmatch(key) else None
+
+
+def _amended_reasons(lines):
+    from .request_reason_revision import read_reason_revision
+    if not 2 <= len(lines) <= 5 or not ('訂正' in lines[-1] or 'ではなく' in lines[-1]):
+        return False
+    lead = _REQUESTED.fullmatch(lines[0])
+    index = int(bool(lead))
+    decision = _COORDINATED_CAUSES.fullmatch(lines[index])
+    if not decision or len(lines) <= index + 1 or decision['before'] and decision['after']:
+        return False
+    writer = decision['before'] or decision['after']
+    task = decision['task']
+    if lead:
+        if (not (writer or lead['self']) or lead['also'] or lead['other']
+                or decision['event'] or task and task != lead['task']
+                or writer and lead['self'] and writer != lead['self']):
+            return False
+        task = lead['task']
+    elif not writer or not (task or decision['event']):
+        return False
+    if task and (_task_names(task) != (task,) or re.search(
+            rf'は|が|と|から|(?:(?:{_PEER}|他人|誰か|相手)の)|訂正|仮定|取り消|撤回|指示|命令', task)):
+        return False
+    reasons = [_cause_key(decision[key]) for key in ('first', 'middle', 'last') if decision[key]]
+    if not all(reasons) or len(set(reasons)) != len(reasons):
+        return False
+    for sentence in lines[index + 1:]:
+        edit = _EDIT_REASON.fullmatch(sentence) or _EDIT_LITERAL.fullmatch(sentence)
+        if not edit:
+            edit = read_reason_revision(sentence)
+            if (not edit or not task or edit['task'] not in (None, task)
+                    or edit['action'] != decision['reply']):
+                return False
+        old, new = _cause_key(edit['old']), _cause_key(edit['new'])
+        if old not in reasons or not new or new in reasons:
+            return False
+        reasons[reasons.index(old)] = new
+    return True
+
+
 def _request_series(lines):
+    if _amended_reasons(lines):
+        return True
     if not 2 <= len(lines) <= 6 or not _REQUESTED.fullmatch(lines[0]):
         return False
     from .piece_source import _QUALIFIED_CONTEXT
@@ -1313,13 +1385,15 @@ def saved_request_and_reply(memo, action):
     """Do not drop the reply when the author used the separate action field."""
     if repeated_replies(memo, action) or unstopped_request(memo, action):
         return True
-    if ('頼まれ' not in memo or len(memo) + len(action) > 420 or
+    if (len(memo) + len(action) > 420 or
             not all(line.endswith('。') and not re.search(r'[\r\n\u2028\u2029]', line)
                     for line in (memo, action))):
         return False
     lines = [item + '。' for item in (memo + action)[:-1].split('。')]
     from .piece_source import _ACCOUNT_RETRACTION
-    return _request_decision(lines) and not _ACCOUNT_RETRACTION.search(memo + action)
+    if _ACCOUNT_RETRACTION.search(memo + action):
+        return False
+    return _request_decision(lines) if '頼まれ' in memo else _amended_reasons(lines)
 
 
 def paired_action(excerpt, action):

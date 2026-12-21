@@ -1369,7 +1369,14 @@ def _structure(comparison, choices, records=None):
         context = choices[0].condition.rstrip('。')
         lead = 'その後、' if choices[0].kind == 'observed_after' else 'そのとき、'
         description = criterion + f'{lead}{context}と記録しています。'
-        if choices[0].kind == 'daily_alternatives':
+        if choices[0].kind == 'acceptance_reasons':
+            from .acceptance_reasons import single_acceptance
+            reading = single_acceptance(scenes[0][2])
+            if not reading:
+                return None
+            title, criterion, description = (reading[k] for k in ('title', 'criterion', 'description'))
+            scenes[0] = scenes[0][0], reading['label'], scenes[0][2]
+        elif choices[0].kind == 'daily_alternatives':
             from .daily_alternatives import separate_scene
             title, criterion, description, caption = separate_scene(context, *choices[0].forms)
             scenes[0] = scenes[0][0], caption, scenes[0][2]
@@ -1698,7 +1705,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         # matched the correction to the original decision and reason.
         if any(re.search(r'(?:断った|引き受けた|断りました|引き受けました)理由(?:だけ)?(?:を「[^。]+」から「[^。]+」[にへ](?:訂正|変え)|は[^。]*ではなく)',
                          source_fields[root['field']]['text'])
-               and (choice.kind not in ('reply_sequence', 'paired_requests')
+               and (choice.kind not in ('reply_sequence', 'paired_requests', 'acceptance_reasons')
                     or root['quote'] != source_fields[root['field']]['text'])
                for root in choice.roots):
             continue
@@ -1740,6 +1747,9 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
 
     candidates, used = [], set()
     occupied = set(consumed)
+    if allow_answer_reason and any(f['source_role'] == 'SUPPLEMENTAL_ANSWER' for f in source_material['fields']):
+        from .answered_replies import answered_structures
+        candidates.extend(answered_structures(source, material, nodes, occupied))
     if allow_short_answers:
         from .short_answers import structures
         candidates.extend(structures(source_material, diary_origins, occupied))
@@ -1899,6 +1909,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         # Keep the other occasion independently, without a causal edge.
         standalone = (choice.kind == 'daily_alternatives' and mixed_daily
                       and choice.paired_topic in mixed_daily)
+        if choice.kind == 'acceptance_reasons' and len(source_material['records']) == 1:
+            standalone = True
         if (choice.role_appraisal is not None or choice.setting or (choice.paired_topic and not standalone) or choice.kind == 'wish_action'
                 or choice.record in used or choice.record in occupied
                 or (choice.record, choice.action, choice.condition) not in novel_paths):

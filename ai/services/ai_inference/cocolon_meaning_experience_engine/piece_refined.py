@@ -72,6 +72,7 @@ class PieceRefinedSourceSnapshot:
     relative_feeling_anchor: PieceRelativeFeelingAnchor | None = None
     answered_self_understanding: PieceAnsweredSelfUnderstanding | None = None
     received_reason_question_id: str | None = None
+    compared_reply_question_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -185,6 +186,8 @@ def _source_payload(source):
     # Existing ADD source identities and private saved bytes remain exact.
     if source.feeling_question_id is None:
         del result['feeling_question_id']
+    if source.compared_reply_question_id is None:
+        del result['compared_reply_question_id']
     if source.received_reason_question_id is None:
         del result['received_reason_question_id']
     if source.feeling_circumstance is None:
@@ -571,7 +574,12 @@ def _supplemental_meaning(answer, owner_id, active_range=None, *, feeling_questi
     # The stop below is grammar-only. It never enters the node/evidence/raw
     # source and does not supply an omitted predicate or narrator.
     grammar_stop = active_range is not None and literal[-1] not in '。！？!?'
-    if grammar_stop:
+    if grammar_stop and bound_complete_clause:
+        from .emlis_question import _REASON_PART, _WEIGHING_QUOTED_REVISION
+        change = _WEIGHING_QUOTED_REVISION.fullmatch(raw.removesuffix('。'))
+        _require(change and change.span('new') == active_range and _REASON_PART.fullmatch(literal)
+            and 'も' not in literal, 'piece_refined_replacement_not_self_contained')
+    elif grammar_stop:
         from .piece_source import _qualified_self_topic, _literal_self_account
         _require(_qualified_self_topic(literal + '。') is not None
                  and _literal_self_account(literal + '。'), 'piece_refined_replacement_not_self_contained')
@@ -1125,6 +1133,34 @@ def build_refined_meaning(request):
     complete_choice = (source.supplemental_update_operation == 'ADD' and not source.prior_revisions
         and _complete_role_or_decision_answer(record, answer.answer_text_private, answer.round_index))
     received_reason = source.received_reason_question_id is not None
+    replacement = None
+    compared_prior = False
+    if source.compared_reply_question_id is not None:
+        from .emlis_question import pending_experience, compared_reply_reasons, _WEIGHING_QUOTED_REVISION, _REASON_PART
+        scene = pending_experience(record.get('memo') or '', record.get('memo_action') or '')
+        _require(source.compared_reply_question_id == answer.question_id
+            and not received_reason and circumstance is None and self_understanding is None
+            and scene and scene.comparison == 'reply', 'piece_refined_question_binding')
+        if answer.round_index == 1:
+            _require(source.supplemental_update_operation == 'ADD' and not source.effective_round_sources
+                and answer.answer_text_private.removesuffix('。').endswith('からです')
+                and compared_reply_reasons([answer.answer_text_private]), 'piece_refined_question_binding')
+        elif source.prior_revisions:
+            from .emlis_question import _COMPARISON_INTENT
+            _require(answer.round_index == 3 and source.supplemental_update_operation == 'ADD'
+                and source.effective_round_sources and len(source.prior_revisions) == 1
+                and source.prior_revisions[0][0].round_index == 2
+                and _COMPARISON_INTENT.fullmatch(answer.answer_text_private.removesuffix('。')),
+                'piece_refined_question_binding')
+            compared_prior = True
+        else:
+            match = _WEIGHING_QUOTED_REVISION.fullmatch(answer.answer_text_private.removesuffix('。'))
+            _require(answer.round_index in (2, 3) and source.supplemental_update_operation == 'REVISE'
+                and source.effective_round_sources and match and _REASON_PART.fullmatch(match['new'])
+                and match.span('new') == source.supplemental_active_range
+                and 'も' not in match['new'], 'piece_refined_question_binding')
+            replacement = match['new']
+        complete_choice = True
     if received_reason:
         from .emlis_answer_update import _EXPERIENCE_REASON_ANSWER, _THEN
         from .piece_source import _contact_reply
@@ -1155,7 +1191,8 @@ def build_refined_meaning(request):
                 and previous.answer_id not in {original.saved_input_id, answer.answer_id},
                 'piece_refined_answer_binding')
             rounds.append(previous.round_index); ids.append(previous.answer_id)
-            prior.append(_supplemental_meaning(previous, original.owner_id, active_range))
+            prior.append(_supplemental_meaning(previous, original.owner_id, active_range,
+                                                bound_complete_clause=compared_prior))
         _require(rounds == sorted(set(rounds)) and len(ids) == len(set(ids)),
                  'piece_refined_answer_binding')
         prior_revisions = tuple(prior)
@@ -1204,7 +1241,7 @@ def build_refined_meaning(request):
             _require(source.supplemental_active_range is None, 'piece_refined_active_range_binding')
             supplemental = None
     if supplemental is not None and circumstance is None and self_understanding is None and not witnessed_concern and not setting_detail:
-        _require(((complete_choice or received_reason) and tuple(n.value for n in supplemental.graph.nodes) == (answer.answer_text_private,))
+        _require(((complete_choice or received_reason) and tuple(n.value for n in supplemental.graph.nodes) == (replacement or answer.answer_text_private,))
                  or all(re.match(r'^(?:(?:以前|当時|今|現在|これから)[はも][、，,]\s*)?'
                              r'(?:私|わたし|僕|ぼく|俺|おれ)(?:は|が|にとって)', n.value)
                      or supplemental_feeling_time_span(supplemental, n) is not None
@@ -1237,12 +1274,18 @@ def _plans(meaning):
 
 
 def _corrected_original_fields(meaning, plan):
-    if (type(meaning) is not PieceRefinedMeaning or type(meaning.source) is not PieceCorrectedSourceSnapshot
-            or meaning.source.correction_update_operation != 'REVISE' or meaning.source.prior_corrections
-            or len(meaning.source.answer_sources) < 2 or meaning.original is None
-            or len(meaning.prior_revisions) != 1 or meaning.supplemental is None
-            or meaning.prior_revisions[0].envelope.source_record_id != meaning.source.selected_answer_id
+    if (type(meaning) is not PieceRefinedMeaning or meaning.original is None or meaning.supplemental is None
+            or len(meaning.prior_revisions) != 1
             or tuple(len(p.block_node_ids) for _, p in refined_meaning_parts(meaning, plan)) != (2, 1, 1)):
+        return None
+    source = meaning.source
+    if type(source) is PieceCorrectedSourceSnapshot:
+        if (source.correction_update_operation != 'REVISE' or source.prior_corrections
+                or len(source.answer_sources) < 2
+                or meaning.prior_revisions[0].envelope.source_record_id != source.selected_answer_id):
+            return None
+    elif (type(source) is not PieceRefinedSourceSnapshot or source.compared_reply_question_id is None
+            or not source.prior_revisions):
         return None
     from piece_v2_content_policy import _piece_model_source_blocks
     original = json.loads(meaning.source.original.saved_original_json)

@@ -320,11 +320,13 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
             from .preparation_sources import corrected_field_pair
             received = value['field_blocks']
             thought, action = corrected_field_pair(slots)
-            require(set(received) == {'memo_0', 'answer_text_private_1', 'memo_2'}
+            last, public_last = (('answer_text_private_3', 'answer_text_private_2')
+                                 if 'answer_text_private_3' in slots else ('memo_3', 'memo_2'))
+            require(set(received) == {'memo_0', 'answer_text_private_1', public_last}
                     and received['memo_0'] == thought + action, 'piece_model_field_slots_shape')
             # Split only at the proven boundary of the unmodified candidate.
             value = dict(field_blocks=dict(memo_0=thought, memo_action_1=action,
-                answer_text_private_2=received['answer_text_private_1'], memo_3=received['memo_2']))
+                answer_text_private_2=received['answer_text_private_1'], **{last: received[public_last]}))
         require(set(value['field_blocks']) == set(slots), 'piece_model_field_slots_shape')
         from .piece_interactions import received_interaction_fields
         fields = _two_line_memo_fields(material, slots, value['field_blocks'])

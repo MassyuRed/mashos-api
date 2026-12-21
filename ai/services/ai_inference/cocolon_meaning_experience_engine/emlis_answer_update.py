@@ -1849,9 +1849,11 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             raise
         pending = thread.control.question_control_context.pending_question
         if pending and pending.decision.target_kind == PERSONAL_EXPERIENCE_REASON:
-            # Previously, a revision could be left unresolved after an
-            # accepted first answer. Keep that exact, mixed prefix on reread.
-            if any('ではなく' in a.source.answer_text_private or 'じゃなく' in a.source.answer_text_private
+            # Preserve the earlier whole-answer interpretation of paired
+            # reasons and the exact mixed prefix before a revision.
+            from .emlis_question import _REASON_PAIR
+            if any(_REASON_PAIR.fullmatch(a.source.answer_text_private.strip().rstrip('。．.'))
+                   or 'ではなく' in a.source.answer_text_private or 'じゃなく' in a.source.answer_text_private
                    or re.match(r'\s*(?:私|わたし|僕|ぼく|自分)[はが]', a.source.answer_text_private)
                    for a in thread.answers):
                 try:
@@ -1998,7 +2000,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                                  listening_detail, listening_perspective, split_listening_adverb,
                                  hesitation_detail, reschedule_detail, help_detail, _PRIOR_COMMITMENT,
                                  _EXPECTED_EFFECT, _REQUEST_RULE, _SETTING_YES, _SETTING_NO, _DECISION_VALUE)
-    completed = decision_detail = weighing_revision = None
+    completed = decision_detail = weighing_revision = paired_reasons = None
     hesitation = reschedule = help_request = False
     adverb = None
     if experience_focus and allow_consultation_perspective and len(thread.answers) == 1 and len(spans) == 2:
@@ -2035,7 +2037,9 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                                 for n in range(1, len(words)))):
                     decision_detail = 'recalled_choice' if pending.comparison else 'pending_reply'
                     latest = next(row for row in active if row.position == len(words) - 1)
-                    if latest.words.start():
+                    if pending.comparison == 'reply' and len(words) == 1 and len(active) == 2:
+                        paired_reasons = tuple(row.words for row in active)
+                    elif latest.words.start():
                         weighing_revision = latest
 
         hesitation = event and isinstance(event[2], dict) and event[2].get('hesitation')
@@ -2132,6 +2136,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     updates, unresolved, added, inactive = [], [], [], []
     known_unchanged = False
     for span in spans:
+        extra_reason = None
         text = span.raw_text
         ev = (resolver.qualified_ref(span.span_id).evidence.evidence_id,)
         if adverb:
@@ -2164,6 +2169,13 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             targets = tuple(row.nucleus_id for row in original.nuclei
                             if set(row.source_fields) & {"memo", "memo_action", ANSWER_FIELD}
                             and _text(row, index, resolver).rstrip("。．.") == quoted)
+            if replacement and any(row.nucleus_id.endswith(':second_reason') and
+                                   any(index[target].source_span_ids == row.source_span_ids for target in targets)
+                                   for row in original.nuclei):
+                # The two-clause grammar did not prove this replacement.
+                # The generic quotation path must not withdraw either half.
+                unresolved.append(EmlisUnresolvedPartV1(ev, 'correction_replacement_unsupported'))
+                continue
             # Only a uniquely located, complete appraisal source can withdraw
             # its owned pair (or proven reason + pair). Keep the full span
             # closure: unrelated/extra nuclei must not join the withdrawal.
@@ -2271,6 +2283,18 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 temporal_anchor = answer.envelope.envelope_id
             targets = focus
             start, end = 0, None
+            if paired_reasons:
+                if text != paired_reasons[0].string:
+                    unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_syntax_unsupported'))
+                    continue
+                start, end = paired_reasons[0].span()
+                extra_reason = _answer_nucleus(span, raw=answer.source.answer_text_private,
+                    source_start=paired_reasons[1].start(), source_end=paired_reasons[1].end(),
+                    about_time=about, decision_detail=decision_detail)
+                if extra_reason is None:
+                    unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_syntax_unsupported'))
+                    continue
+                extra_reason = replace(extra_reason, nucleus_id=extra_reason.nucleus_id + ':second_reason')
             if weighing_revision:
                 start, end = weighing_revision.words.span()
                 if text != weighing_revision.words.string:
@@ -2282,6 +2306,11 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                         if row.source_fields == (ANSWER_FIELD,) and len(row.source_span_ids) == 1
                         and resolver.qualified_ref(row.source_span_ids[0]).source_envelope_id == temporal_anchor
                         and 'thread_subject:decision_detail' in row.semantic_frame.attribute_codes)
+                    if decision_detail == 'recalled_choice':
+                        from .emlis_question import _WEIGHING_QUOTED_REVISION
+                        changed = _WEIGHING_QUOTED_REVISION.fullmatch(text)
+                        targets = tuple(t for t in targets if changed and
+                                        _text(index[t], index, resolver) == changed['old'])
                     if len(targets) != 1:
                         unresolved.append(EmlisUnresolvedPartV1(ev, 'correction_target_unresolved'))
                         continue
@@ -2291,6 +2320,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                         for code in index[targets[0]].semantic_frame.attribute_codes
                         if code.startswith('thread_time_anchor:')), temporal_anchor)
                     operation, binding, prior_answer_time = 'REVISE', 'EXPLICIT_CORRECTION', True
+                    if decision_detail == 'recalled_choice':
+                        temporal_anchor, prior_answer_time = thread.original.envelope.envelope_id, False
             nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private, source_start=start, source_end=end,
                 about_time='PRIOR_ANSWER_TIME' if prior_answer_time else about, decision_detail=decision_detail)
             if not nucleus:
@@ -2400,6 +2431,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         superseded = targets if operation in {"REVISE", "WITHDRAW"} else ()
         dependencies = _dependent_refs(original, superseded)
         changed = (nucleus.nucleus_id,) if nucleus else ()
+        if extra_reason:
+            changed += (extra_reason.nucleus_id,)
         item = EmlisAnswerUpdateItemV1(
             identity("emlis-update", answer.envelope.envelope_id, ev, operation, targets, changed, about),
             binding, targets, ev, temporal, operation, changed, superseded, dependencies)
@@ -2407,6 +2440,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         inactive.extend((*superseded, *dependencies))
         if nucleus:
             added.append(nucleus)
+        if extra_reason:
+            added.append(extra_reason)
     if not updates and not unresolved and not known_unchanged:
         unresolved.append(EmlisUnresolvedPartV1(tuple(row.evidence_id for row in answer.evidence_refs),
                                                "answer_syntax_unsupported"))

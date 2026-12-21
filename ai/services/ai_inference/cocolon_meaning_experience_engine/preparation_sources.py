@@ -115,9 +115,20 @@ def _four_corrected_fields(sources, partition, operation):
         (sources[-2]['source_id'], 'answer_text_private'), (sources[-1]['source_id'], 'memo')]
 
 
+def _four_reply_fields(sources, partition):
+    """Original + a single active replacement + the selected follow-up."""
+    if len(partition) != 4 or [s['role'] for s in sources] != [
+            'ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER', 'SUPPLEMENTAL_ANSWER']:
+        return False
+    return [(item['source_id'], item['field_path']) for item in partition] == [
+        (sources[0]['source_id'], 'memo'), (sources[0]['source_id'], 'memo_action'),
+        (sources[1]['source_id'], 'answer_text_private'), (sources[2]['source_id'], 'answer_text_private')]
+
+
 def corrected_field_pair(slots):
     """Return two exact source strings for one transport slot, or fail closed."""
-    if tuple(slots) != ('memo_0', 'memo_action_1', 'answer_text_private_2', 'memo_3'):
+    if tuple(slots) not in (('memo_0', 'memo_action_1', 'answer_text_private_2', 'memo_3'),
+                            ('memo_0', 'memo_action_1', 'answer_text_private_2', 'answer_text_private_3')):
         raise ValueError('piece_model_block_partition')
     pair = []
     for name in ('memo_0', 'memo_action_1'):
@@ -385,7 +396,12 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
             memo_count = fields.count(memo_slot)
             partition[0]['scalar_end'] = partition[memo_count - 1]['scalar_end']
             del partition[1:memo_count]
-    if not partition or len(partition) > 3:
+    compared_followup = (refined and active_update and source.effective_round_sources
+        and source.compared_reply_question_id == source.supplemental.question_id
+        and source.supplemental.round_index == 3 and source.supplemental_update_operation == 'ADD'
+        and len(source.prior_revisions) == 1 and source.prior_revisions[0][0].round_index == 2
+        and _four_reply_fields(sources, partition))
+    if not partition or (len(partition) > 3 and not compared_followup):
         raise ValueError('piece_model_block_partition')
     material.update(task='PIECE_MODEL_BODY', control={
         'source_stage': SOURCE_KIND if deep_insight else 'refined_observation' if refined else original.source_stage,
@@ -398,6 +414,8 @@ def piece_model_material(source, *, expected_owner_id: str, tier: str = 'free',
         material['control']['long_memo_selection'] = True
     elif original_memo_only:
         material['control']['original_memo_only'] = True
+    if compared_followup:
+        material['control']['compared_reply_followup'] = True
     if grouped_thought:
         material['control']['grouped_answered_thought'] = True
     if deep_insight and answer.bound_complete_clause:
@@ -445,8 +463,13 @@ def piece_model_field_slots(material):
                         and 2 <= len(sources) <= 4 and sources[0]['role'] == 'ORIGINAL_INPUT'
                         and all(s['role'] == 'SUPPLEMENTAL_ANSWER' for s in sources[1:])))
                 or type(partition) is not list or not partition
-                or (len(partition) > 3 and not (control.get('interpretation_correction') is True
-                    and _four_corrected_fields(sources, partition, control.get('active_source_update'))))):
+                or (len(partition) > 3 and not (
+                    (control.get('interpretation_correction') is True
+                        and _four_corrected_fields(sources, partition, control.get('active_source_update')))
+                    or (control.get('compared_reply_followup') is True
+                        and control.get('effective_round_sources') is True
+                        and control.get('active_source_update') == 'ADD'
+                        and _four_reply_fields(sources, partition))))):
             raise ValueError
         by_id = {s['source_id']: s for s in sources}
         if len(by_id) != len(sources):

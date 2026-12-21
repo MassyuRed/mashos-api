@@ -3257,6 +3257,9 @@ def _active_sources(source_set, *, correction_scope='current'):
         if answer.envelope.source_role not in {'SUPPLEMENTAL_ANSWER', 'USER_INTERPRETATION_CORRECTION'}:
             views.append(answer)
             continue
+        if answer.reply_reasons:
+            views.append(answer)
+            continue
         if answer.feeling_circumstance_no_update:
             continue
         raw = source_field_text(answer, 'memo')
@@ -4823,7 +4826,10 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             continue
         proofs_by_scene = [dict(records=node['record_refs'],
                                roots=[root['evidence_id'] for root in node['evidence_refs']]) for node in scenes]
-        chosen_roots = sorted({root for scene in proofs_by_scene for root in scene['roots'][:2]})
+        # The two originals identify the occasions. A bound reply also needs
+        # the answer and the surviving revision in its continuity evidence.
+        per_scene = 4 if candidate.get('answered_reply') else 2
+        chosen_roots = sorted({root for scene in proofs_by_scene for root in scene['roots'][:per_scene]})
         records = sorted({record for scene in proofs_by_scene for record in scene['records']})
         contrasts = []
         connection = candidate['connection']
