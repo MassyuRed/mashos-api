@@ -107,7 +107,8 @@ def test_exact_sources_and_answer_versions_must_still_match(choice_sql_source, m
         (answer['deep_insight'], dict(question_text='受付を断った理由は何でしたか？', lane='theme')),
         (answer['original'], dict(memo='先約があった。', created_at='2026-11-21T14:00:00Z')),
         (original, dict(memo=_RECORD.replace('断った', '引き受けた'), memo_action='発表を引き受けました。')),
-        (target, dict(source_version='a' * 64, emlis_corrections=[{}], emlis_answered_questions=[{}])),
+        (target, dict(source_version='a' * 64, emlis_corrections=[{}], emlis_answered_questions=[{}],
+                      action='私は発表を引き受けた。')),
         (receipt, dict(source_id=question['id'], source_version='b' * 64, start=0, end=1,
                        literal_sha256='c' * 64, field='action', focus='CONDITION', lane='theme')),
     ]:

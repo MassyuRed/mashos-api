@@ -1596,6 +1596,33 @@ def _adds_proven_map_comparison(current_projection, projection, ordinary_proofs)
                for witness in ordinary_proofs)
 
 
+async def _answer_decisions(owner, snapshot):
+    """Resolve only explicit short answers in this map, independently of the next-question window."""
+    from cocolon_meaning_experience_engine.cores.analysis.short_answers import (
+        reason_question_ids, verified_targets)
+
+    if not watashi_map_plan_allowed(snapshot['tier']):
+        return {}
+    ids = reason_question_ids(owner, snapshot)
+    if not ids:
+        return {}
+    prior, records = [], []
+    try:
+        # Bound the RPC, not the age or number of eligible questions. Index
+        # this snapshot once, even when it takes several batches to resolve.
+        for start in range(0, len(ids), 40):
+            batch = ids[start:start + 40]
+            material = await _rpc('analysis_deep_insight_answer_context',
+                                  {'p_user_id': owner, 'p_question_ids': batch})
+            prior.extend(q for q in material['prior'] if q['id'] in batch)
+            records.extend(material['records'])
+        return verified_targets(owner, snapshot, dict(prior=prior, records=records))
+    except (HTTPException, KeyError, ValueError, TypeError):
+        # Do not infer links from the question text alone on an older DB.
+        # Unrelated records and standalone answers remain usable.
+        return {}
+
+
 async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
                       paid_only=False, include_branches=False, include_overflow=False):
     """Save/read the normal map; explicit transport may opt into the v7 input.
@@ -1662,17 +1689,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             try:
                 if semantic_source:
                     from analysis_semantic_map import prepare_semantic_map, SemanticMapNoMaterial
-                    from cocolon_meaning_experience_engine.cores.analysis.short_answers import (
-                        needs_receipts, verified_targets)
-                    if needs_receipts(snapshot):
-                        try:
-                            context = await _rpc('deep_insight_candidate_context', {'p_user_id': owner})
-                            targets = verified_targets(owner, snapshot, context['material'])
-                        except (HTTPException, KeyError, ValueError, TypeError):
-                            # A missing or stale control cannot invalidate independent records.
-                            targets = {}
-                        if targets:
-                            snapshot = dict(snapshot, decision_targets=targets)
+                    if targets := await _answer_decisions(owner, snapshot):
+                        snapshot = dict(snapshot, decision_targets=targets)
                     fresh_snapshot = snapshot
                     snapshot = await resume_map_history_snapshot(model_source, snapshot)
                     try:
