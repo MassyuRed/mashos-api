@@ -829,7 +829,7 @@ def _validate_receipt_binding(payload):
         _require(packet is not None)
     for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
                     _CONSULTED, _WORK_REPLY, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
-                    *_NAMED_JOB_READINGS.values()):
+                    *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
             intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
@@ -1142,6 +1142,7 @@ unknown、frictions、unmodelled_factorsは順に「返事までに準備の内�
 }
 _REPLY_READINGS = {stage: f'work-after-hold-{stage}-v1' for stage in _AFTER_REPLY}
 _NAMED_JOB_READINGS = {stage: f'named-work-request-{stage}-v1' for stage in _AFTER_REPLY}
+_SEPARATE_VOICE_READINGS = {stage: f'own-choice-among-voices-{stage}-v1' for stage in _AFTER_REPLY}
 
 
 _IF_CONSULTED_DECISION = """
@@ -2972,28 +2973,46 @@ def _reflect_on_reply(row, text):
     return text + question
 
 
-def _after_reply_question(stage, text):
+def _after_reply_question(stage, text, *, reflect=False):
     """Use the proposed action, not the position of the card, as the basis for reflection."""
     if stage == 'prepare':
         if re.search(r'練習|試し|リハーサル|通して|声に出', text):
+            if reflect:
+                return '次に何かを任されたときも、一度試してから本番に臨む自分でいたいですか？'
             return '仕事を任されたら、まず一度試してみる自分をどう思いますか？'
         if re.search(r'予定|時間を探|時間を見積|予定表|日程|時間を確保', text):
+            if reflect:
+                return '仕事を引き受けるたびに、先に入れた予定も守れる進め方を探す自分をどう感じますか？'
             return '引き受けた仕事も自分の予定も大切にして、時間の使い方を考える自分をどう感じますか？'
         if re.search(r'範囲|担当|どこまで|何をする|内容', text) and re.search(r'確かめ|確認|尋ね|聞き', text):
+            if reflect:
+                return '新しい仕事を始めるたびに、相手と役割を確かめ合う自分をどう思いますか？'
             return '仕事を始める前に、自分がどこまで担うかを確かめる。そんな自分をどう思いますか？'
     elif stage == 'decline':
         if re.search(r'準備|別の形|別の仕事', text) and re.search(r'手伝|協力|助け', text):
+            if reflect:
+                return '依頼を断るたびに、別の形で協力する方法を探す自分をどう感じますか？'
             return '頼まれたことを断った後も、別の形で力になれないか考える自分をどう感じますか？'
         if re.search(r'感謝|お礼|ありがとう|礼を', text):
+            if reflect:
+                return '次に何かを断るときも、声をかけてくれた相手に感謝を伝える自分でいたいですか？'
             return '断るときも、声をかけてもらったことへのお礼を伝える自分をどう思いますか？'
         if re.search(r'断り|断る|辞退|引き受けられ|難しい|できない|できません', text):
+            if reflect:
+                return 'これからも、断るときにはまず結論を伝える自分をどう思いますか？'
             return '引き受けられないときは、結論から率直に伝える。そんな自分をどう感じますか？'
     elif stage == 'decide':
         if re.search(r'興味|希望|やってみたい|やりたい|関心', text):
+            if reflect:
+                return 'これからも、やってみたいと思えるかどうかを判断の目安にする自分でいたいですか？'
             return '頼まれたときに、自分もやってみたいかどうかを考えて答える。そんな自分をどう思いますか？'
         if re.search(r'予定|手帳|カレンダー|自分が使える時間', text):
+            if reflect:
+                return '次に頼まれたときも、先に入れた予定を大切にしながら返事を考える自分をどう感じますか？'
             return '仕事の依頼に答えるとき、自分の予定も一つの約束として扱う自分をどう感じますか？'
         if re.search(r'準備|内容|作業|必要な時間|どこまで|目的|人数|資料', text) and re.search(r'聞き|確認|確かめ|尋ね|問', text):
+            if reflect:
+                return '仕事を頼まれるたびに、何が必要かを相手に聞いてから判断する自分をどう思いますか？'
             return '頼まれた仕事に何が必要かを聞いたうえで返事をする。そんな自分をどう思いますか？'
     return _OPEN_REFLECTION
 
@@ -3113,30 +3132,40 @@ def _job_preparation(text, point, details):
     return text, point
 
 
-def _named_job_wording(row, stage, text):
+def _named_job_wording(row, stage, text, *, job=None):
     """Keep the actual decision and addressee when a model repeats the task instructions."""
     if stage == 'prepare':
         role = r'([一-龥々ァ-ヴー]{1,20})'
         # In a compressed response the step can be an incomplete phrase,
         # with its effort in the last node and the same uncertainty twice.
         # Require agreement across fields before using that verb.
-        if row['frictions'] == row['unmodelled_factors']:
-            point = row['nodes'][-1]
-            effort = point['unknown_reasons']
-            if (m := re.fullmatch(role + r'の担当する範囲を確かめる', text)):
+        point = row['nodes'][-1]
+        factors = row['unmodelled_factors']
+        repeated = row['frictions'] == factors
+        # Another rendering appends the exact effort to the unknown
+        # sentence and repeats the uncertain factor as its reason.
+        copied = (len(row['frictions']) == 1 and point['unknown_reasons'] == factors
+                  and point['text'].endswith('分かりません。' + row['frictions'][0]))
+        if repeated or copied:
+            effort = point['unknown_reasons'] if repeated else row['frictions']
+            if (m := re.fullmatch(role + r'の担当する範囲を(?:([一-龥々ァ-ヴー]{1,20}(?:さん)?)に)?確かめる', text)):
+                if job and (m[1] != job.role or m[2] not in (None, job.person)):
+                    return text
                 if (row['label'] == '範囲を確かめる自分' and effort == ['担当の範囲を尋ねること']
-                        and row['frictions'] == ['担当する範囲'] and '担当' in point['text']):
-                    row['frictions'] = ['確認したいことを整理する時間']
-                    return f'{m[1]}でどこまで自分が担当するのか、頼んだ人に尋ねます。'
+                        and factors == ['担当する範囲'] and '担当' in point['text']):
+                    if repeated:
+                        row['frictions'] = ['確認したいことを整理する時間']
+                    return f'{m[1]}でどこまで自分が担当するのか、{m[2] or "頼んだ人"}に尋ねます。'
             if (m := re.fullmatch(role + r'の自分の予定と両立させる', text)):
                 if (row['label'] == '予定を両立させる自分' and effort == ['作業ごとの時間を見積もること']
-                        and row['frictions'] == ['準備に必要な時間'] and '準備' in point['text']):
+                        and factors == ['準備に必要な時間'] and '準備' in point['text']):
                     row['frictions'] = effort
                     return f'{m[1]}の準備にかかる時間を見積もり、自分の予定と照らし合わせます。'
             if (m := re.fullmatch(role + r'の事前に試してみる', text)):
                 if (row['label'] == '事前に試してみる自分' and effort in (['練習に使える時間'], ['一度練習する時間'])
-                        and row['frictions'] == ['練習に使える時間'] and '通して練習' in point['text']):
-                    row['frictions'] = ['一度通して練習すること']
+                        and factors == ['練習に使える時間'] and '通して練習' in point['text']):
+                    if repeated:
+                        row['frictions'] = ['一度通して練習すること']
                     return f'本番の前に、{m[1]}の流れを一度通して練習します。'
         if m := re.fullmatch(role + r'の担当する範囲を([一-龥々ァ-ヴー]{1,20}(?:さん)?)に確認する準備をする。', text):
             return f'{m[1]}としてどこまで担当するかを{m[2]}に確認します。'
@@ -3177,11 +3206,11 @@ def _named_job_wording(row, stage, text):
     return text
 
 
-def _after_reply_view(rows, stage, *, job=None, saved=False, named=False):
+def _after_reply_view(rows, stage, *, job=None, saved=False, named=False, reflect=False):
     questions = set()
     for row in rows:
         step, unknown = row['nodes'][-2:]
-        text = _named_job_wording(row, stage, step['text']) if named else step['text']
+        text = _named_job_wording(row, stage, step['text'], job=job) if named else step['text']
         if stage == 'prepare':
             text = _prepare_wording(text)
         point = _reply_unknown(row)
@@ -3194,7 +3223,14 @@ def _after_reply_view(rows, stage, *, job=None, saved=False, named=False):
             result = _job_action(stage, text, row, point)
             if not result:
                 return None
+            role = text
             text, point = result
+            if reflect and stage == 'decide':
+                if row['label'] == '自分の予定を大切にする自分':
+                    row['label'] = '先に入れた予定も大切にする自分'
+                elif row['label'] == '自分の希望を確かめる自分':
+                    row['label'] = 'やってみたい気持ちを確かめる自分'
+                    text = f'頼まれた{role}で、どんなことをやってみたいか考えます。'
         if not re.fullmatch(r'(?:[^。！？]{3,240}。){1,3}', text):
             return None
         deadline = reply_deadline([c['text'] for c in row['required_conditions']])
@@ -3202,7 +3238,7 @@ def _after_reply_view(rows, stage, *, job=None, saved=False, named=False):
             text = _decline_wording(row, text, deadline)
         elif stage == 'decide':
             text = _before_reply_wording(text, deadline)
-        question = _after_reply_question(stage, text)
+        question = _after_reply_question(stage, text, reflect=reflect)
         if question in questions:
             return None
         questions.add(question)
@@ -3217,8 +3253,9 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     only when each condition has its own source. The caller still checks
     the original source text and IDs against the person's actual fields.
     """
-    named = reading in _NAMED_JOB_READINGS.values()
-    readings = _NAMED_JOB_READINGS if named else _REPLY_READINGS
+    reflect = reading in _SEPARATE_VOICE_READINGS.values()
+    named = reflect or reading in _NAMED_JOB_READINGS.values()
+    readings = _SEPARATE_VOICE_READINGS if reflect else _NAMED_JOB_READINGS if named else _REPLY_READINGS
     stage = next((name for name, key in readings.items() if reading == key), None)
     rows = []
     for row in packet['scenarios']:
@@ -3255,7 +3292,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         if intent is not None and work_reply_stage(intent) != stage:
             return None
         views = _after_reply_view(rows, stage, job=paired_job(intent) if intent else None,
-                                  saved=intent is None, named=named)
+                                  saved=intent is None, named=named, reflect=reflect)
         return dict(packet, scenarios=views) if views else None
     limits = [c['text'] for c in rows[0]['required_conditions']]
     if reading == _FIRST_EXHIBIT:
@@ -4030,9 +4067,10 @@ def _realize_model_set(prepared, response, packet):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
     if current_job:
-        revised = _multiple_limits_view(packet, _NAMED_JOB_READINGS[stage], intent=request.branch_intent.text)
+        variant = (_SEPARATE_VOICE_READINGS if current_job.uncredited_speech else _NAMED_JOB_READINGS)[stage]
+        revised = _multiple_limits_view(packet, variant, intent=request.branch_intent.text)
         if revised is not None and revised != combined:
-            reading, combined = _NAMED_JOB_READINGS[stage], revised
+            reading, combined = variant, revised
     if (work_reply or stage) and combined is None:
         if current_job:
             return _pending(request, 'analysis_if_choices_required', current_job.question())

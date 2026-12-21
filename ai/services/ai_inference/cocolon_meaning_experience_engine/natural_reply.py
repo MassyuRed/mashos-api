@@ -9608,8 +9608,18 @@ def _routine_action_plain(act):
 
 
 def _routine_alternative(detail, words):
-    from .emlis_question import _STUDY_TIME, _SCHEDULE_TOPICS
+    from .emlis_question import _CLOCK, _STUDY_TIME, _SCHEDULE_TOPICS
 
+    if detail['routine'] == 'wake':
+        if when := re.fullmatch(rf'({_CLOCK})(?:です|にします)?', words):
+            return when[1] + 'に起きる'
+        if words.endswith('起きます'):
+            return words.removesuffix('起きます') + '起きる'
+    if detail['routine'] == 'journal':
+        if words.endswith('書きません'):
+            return words.removesuffix('書きません') + '書かない'
+        if words.endswith('書きます'):
+            return words.removesuffix('書きます') + '書く'
     if detail['routine'] == 'reading' and words.endswith(('読み返します', '読み直します')):
         return words.removesuffix('します') + 'す'
     if detail['routine'] in _SCHEDULE_TOPICS and (when := re.fullmatch(rf'({_STUDY_TIME})(?:です|にします)?', words)):
@@ -9646,7 +9656,29 @@ def _routine_follow(detail, original, feeling, reason='', alternative='', priori
         return None
     label = labels[0]
     activity = detail['activity']
-    if topic == 'commute':
+    if topic == 'wake':
+        if reason and re.fullmatch(r'朝に(?:時間の)?余裕を持ちた(?:い|かった|くて)', reason):
+            heard = f'今、{feeling}でいることも、Emlisは心に留めています。'
+            return heard + ('起きる時刻を変える日も、' if alternative else '') + '一日の始まりをゆったりと迎えられるといいですね。'
+        if label in ('不安', '悲しみ', '怒り'):
+            return f'今、{feeling}でいることも、Emlisは気にかけています。'
+        moment = '目を覚ますとき'
+    elif topic == 'journal':
+        if label == '平穏':
+            if (alternative and re.fullmatch(r'(?:無理なく|自分のペースで)続けることを(?:大切に|優先)している', priority)):
+                return f'日記に向かう時間も、今のように{feeling}で過ごせることをEmlisも願っています。'
+            if reason and '振り返り' in reason:
+                return f'振り返る時間も、今のように{feeling}で過ごせることをEmlisも願っています。'
+            return f'今、{feeling}でいることをEmlisにも聞かせてくださってありがとうございます。'
+        moment = '日記に向かうとき'
+    elif topic == 'meal' and '弁当' in activity and label == '喜び':
+        heard = f'今、{feeling}でいることが、Emlisにも伝わってきました。'
+        if alternative:
+            return heard + 'どちらの日も、食事の時間を楽しめるといいですね。'
+        if reason:
+            return f'お弁当を選んだ理由も、今の{feeling}も、Emlisに聞かせてくださってありがとうございます。'
+        return heard
+    elif topic == 'commute':
         from .emlis_question import _TRANSPORT
 
         def transport(words):
@@ -9672,6 +9704,14 @@ def _routine_follow(detail, original, feeling, reason='', alternative='', priori
         moment = '通勤の時間'
     elif topic == 'exercise':
         moment = activity + 'とき'
+        if (alternative in ('休む', '少し休む', 'ゆっくり休む')
+                and re.fullmatch('体調を(?:優先|大切に)している', priority)):
+            return (f'今は{feeling}でいるのですね。'
+                    '体を動かす日も休む日も、ご自身の調子に合わせて過ごせるよう、Emlisも願っています。')
+        if re.fullmatch(r'(?:少し|もっと|毎日|また)?(?:体|身体)をほぐした(?:い|かった|くて)', reason) and label == '平穏':
+            return f'今のように{feeling}で、心地よく体をほぐせることをEmlisも願っています。'
+        if label == '平穏' and 'ストレッチ' in activity and not reason:
+            return f'今のように{feeling}で体を動かせるといいですね。'
         if alternative and alternative != activity:
             if (re.fullmatch(r'(?:無理なく|無理をせずに?|自分のペースで)続けることを(?:大切に|優先)している', priority)
                     and not alternative.endswith('休む')):
@@ -9750,6 +9790,8 @@ def _routine_reply(event, answers, original):
     if first:
         if first.endswith('のため'):
             text = f'{first}に、{event[0]}のですね。'
+        elif first.endswith('たくて'):
+            text = f'{first}、{event[0]}のですね。'
         elif detail.get('separate_choice') and first.endswith(('たい', 'たかった')):
             text = f'{first}ので、{event[0]}のですね。'
         elif 'から' in event[0] or first.endswith('だ'):
@@ -9764,7 +9806,8 @@ def _routine_reply(event, answers, original):
                 text += f"{first_choice['condition']}、{alt}というお考えも伺いました。"
                 return text + received(alt)
             if (not lead and not tail and not detail.get('preparation') and not detail.get('separate_choice')
-                    and detail['routine'] not in ('evening', 'commute') and first.endswith(('たい', 'たかった'))
+                    and detail['routine'] not in ('evening', 'commute', 'journal', 'wake', 'meal')
+                    and 'ほぐし' not in first and first.endswith(('たい', 'たかった'))
                     and original.get('emotions') in (['平穏'], ['喜び'])):
                 return (f'{event[0]}のですね。{first}という思いも、今は{feeling}でいることも、'
                         'Emlisに聞かせてくださってありがとうございます。')
@@ -9806,6 +9849,10 @@ def _routine_reply(event, answers, original):
             alternative = choice['condition'] + alt
             if extra and (value := _DECISION_VALUE.fullmatch(extra)):
                 priority = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
+                if detail['routine'] == 'journal':
+                    return text + f'「{alternative}」と伺いました。{priority}のですね。' + received(alt, priority)
+                if detail['routine'] == 'exercise' and alt.endswith('休む'):
+                    return text + f'{priority}ことと、「{alternative}」というお考えも伺いました。' + received(alt, priority)
                 return text + f'「{alternative}」と考えていて、{priority}と伺いました。' + received(alt, priority)
             text += f'{alternative}というお考えも伺いました。'
             if len(answers) == 2:

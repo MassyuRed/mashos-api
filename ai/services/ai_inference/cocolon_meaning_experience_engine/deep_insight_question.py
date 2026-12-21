@@ -3646,7 +3646,7 @@ async def generate_question(prepared, sources, *, material, generate):
         key, row = next(iter(sources.items()))
         replies = decisions.separate_replies(row.text) if row.field in {"thought", "action"} else ()
         open_replies = [stage for stage in replies if not stage.reason]
-        if open_replies and isinstance(open_replies[0], decisions.TaskReply):
+        if open_replies and isinstance(open_replies[0], (decisions.TaskReply, decisions.DelayedReply)):
             # Prefer the last unanswered choice without displacing a useful
             # earlier choice just because the later one was already asked.
             asked = [item["question"] for group in ("open_emlis_questions", "skipped_emlis_questions",
