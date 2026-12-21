@@ -1295,7 +1295,7 @@ THEME_CLARIFIED_FORMS = {
     ("自分の価値観", "keepsake", "change"): "どんな条件なら、品物を手放して写真だけ残してもいいと思えますか？",
     ("自分の価値観", "privacy", "change"): "人に見せず、自分だけの記録にしておこうと思うのはどんな場合ですか？",
     ("自分の価値観", "inherit", "change"): "今は渡さず、もう少し自分で持っていたいと思うのはどんな場合ですか？",
-    ("仕事・学び", "stuck", "change"): "自分で調べていて、どんなときに別の方法を試そうと思いますか？",
+    ("仕事・学び", "stuck", "change"): "何をきっかけに、自分で調べるのをいったんやめて別の方法を試しますか？",
     ("仕事・学び", "shift", "change"): "どんな事情があれば、出勤するかどうかの返事を待ってもらいますか？",
     ("仕事・学び", "notes", "change"): "どんな話になったら、書くのをいったんやめて聞くことに集中しますか？",
     ("日々の過ごし方", "food", "change"): "新しい料理より、食べ慣れた料理を選ぶのはどんな場合ですか？",
@@ -1398,7 +1398,7 @@ THEME_CLARIFIED_FORMS = {
     ("自分の価値観", "useful_gift", "cue"): "相手がふだん必要としているものについて、事前に何を確かめますか？",
     ("仕事・学び", "teach", "boundary"): "最初にどこまで説明するか、何を目安にしますか？",
     ("仕事・学び", "collaboration", "priority"): "それぞれの担当を決めるうえで、何を一番大切にしますか？",
-    ("仕事・学び", "collaboration", "boundary"): "どの作業なら、自分で無理なく担当できそうですか？",
+    ("仕事・学び", "collaboration", "boundary"): "作業全体のうち、どこまでなら自分で無理なく引き受けられそうですか？",
     ("日々の過ごし方", "free_morning", "change"): "何をきっかけに、途中で別のことをしたくなりますか？",
     ("日々の過ごし方", "short_day", "boundary"): "ゆとりを残すために、予定は一日にいくつまでにしますか？",
     ("これからのこと", "community", "boundary"): "無理なく参加できるのは、月に何回くらいまでですか？",
@@ -1537,6 +1537,14 @@ THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     **{position: (THEME_TARGET_FORMS[position], body) for version in (_EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES)
        for position, body in version.items()},
+    ("仕事・学び", "collaboration", "boundary"): (
+        THEME_TARGET_FORMS["仕事・学び", "collaboration", "boundary"],
+        "どの作業なら、自分で無理なく担当できそうですか？",
+    ),
+    ("仕事・学び", "stuck", "change"): (
+        THEME_TARGET_FORMS["仕事・学び", "stuck", "change"],
+        "自分で調べていて、どんなときに別の方法を試そうと思いますか？",
+    ),
     ("人間関係", "group", "first_action"): (
         THEME_TARGET_FORMS["人間関係", "group", "first_action"],
         "みんなが意見を出しやすいように、まず何をしますか？",

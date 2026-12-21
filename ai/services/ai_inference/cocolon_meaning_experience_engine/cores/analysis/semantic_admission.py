@@ -8059,8 +8059,8 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
                 and material.get('primary_structure_reading') == 'karen.v3'
                 and not material.get('history_stage') and not material.get('map_corrections')
                 and any('訂正' in f['text'] or phase == 'PLAN' and (
-                        '人' in f['text'] and 'さん' in f['text'] or 'と' in f['text']
-                        and ('頼まれ' in f['text'] or '依頼され' in f['text']))
+                        '人' in f['text'] and 'さん' in f['text']
+                        or '頼まれ' in f['text'] or '依頼され' in f['text'])
                         for f in material['fields'])):
             if phase == 'PLAN':
                 from .scoped_corrections import plan_guidance
@@ -8496,12 +8496,18 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         if any(item['connection'] and item['connection'][1] == REVISION_EDGE for item in expanded):
             revised_consultations = expanded
     paired_requests = []
-    from .paired_requests import REQUESTS_EDGE, request_pair
+    from .paired_requests import REQUESTS_EDGE, multiple_requests, request_pair
+    request_guidance = ('一緒に頼まれた二つの用件について、本人がどちらにどう返事したかを確認します。'
+                        '後から一方だけ返事を変えたときは、その理由をもう一方の理由にはしません。')
     if len({f['record'] for f in material['fields'] if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
-            and request_pair(f['text'])}) >= 2:
+            and multiple_requests(f['text'])}) >= 2:
         expanded = candidates('paired_requests')
         if any(item['connection'] and item['connection'][1] == REQUESTS_EDGE for item in expanded):
             paired_requests = expanded
+            if any(item['connection'] and item['connection'][1] == REQUESTS_EDGE
+                   and not request_pair(item['scenes'][0][2]) for item in expanded):
+                request_guidance = ('依頼した相手と用件を一つずつ照合し、同じ依頼に対する二つの返事を比べます。'
+                                    '理由は本人が書いた返事だけにつなげ、相手の違いだけで理由を決めません。')
     deferred_replies = []
     from .deferred_replies import DEFERRED_EDGE
     if len({f['record'] for f in material['fields'] if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
@@ -8722,9 +8728,7 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         ('revised_consultations', revised_consultations,
          '同じ相手に同じ用件で再び相談したとき、実際に決め直したことと、記録の書き間違いを区別します。'
          '相手の発言や取り消した記述を本人の決定にせず、判断とその理由が原文で確認できる範囲に限ります。'),
-        ('paired_requests', paired_requests,
-         '一緒に頼まれた二つの用件について、本人がどちらにどう返事したかを確認します。'
-         '後から一方だけ返事を変えたときは、その理由をもう一方の理由にはしません。'),
+        ('paired_requests', paired_requests, request_guidance),
         ('deferred_replies', deferred_replies,
          'いったん返事を保留したときの理由と、翌日に引き受けたり断ったりした理由は別々に確かめます。'
          '予定を確認したい、誰かに相談したいという思いだけでは、実際にそうしたとは言えません。'),
