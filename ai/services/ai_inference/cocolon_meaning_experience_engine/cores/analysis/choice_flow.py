@@ -361,6 +361,20 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
     for axis, section in zip(axes, sections, strict=True):
         refs = section['node_refs']
         if axis['scope'] == 'in_this_record' and len(axis['node_refs']) == 1:
+            from .acceptance_reasons import verified_acceptance
+            node = by_ref.get(refs[0]) if refs else None
+            if node and (reading := verified_acceptance(axis, node)):
+                node['explanation'] = reading['description']
+                if tier == 'premium':
+                    node['context'] = ['引き受けた理由', reading['label']]
+                    section['description'] = reading['detail']
+                continue
+            from .answered_replies import verified_reply
+            if node and (reading := verified_reply(axis, node)):
+                node['explanation'] = reading['description']
+                if tier == 'premium':
+                    node['context'] = [f"今回{reading['now']}理由", reading['reason']]
+                continue
             _single_reason(axis, section)
             continue
         if (axis['scope'] != 'across_records' or len(refs) != 2 or refs != axis['node_refs']
@@ -429,6 +443,10 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                 continue
             if len(branches['description']) <= 160:
                 links[0]['explanation'] = branches['description']
+            if 'current_explanations' in branches:
+                # Preserve revision history in the saved evidence only.
+                for node, current in zip(pair, branches['current_explanations'], strict=True):
+                    node['explanation'] = current
             if tier == 'plus' and 'choice_titles' in branches:
                 # Only the paid projection gets these headings. The saved
                 # titles, original evidence and the Free figure stay intact.

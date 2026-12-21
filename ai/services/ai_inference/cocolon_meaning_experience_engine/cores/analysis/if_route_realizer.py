@@ -832,7 +832,7 @@ def _validate_receipt_binding(payload):
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
     for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
-                    _SHARING_CHORES, _REGISTRATION,
+                    _INVITATION_TERMS, _SHARING_CHORES, _REGISTRATION,
                     _CONSULTED, _WORK_REPLY, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
@@ -2688,6 +2688,7 @@ def _setting_suffix(request_ref, raw_sha256):
 
 _INVITATION_AND_COST = 'invitation-and-cost-v1'
 _INVITATION_TOTAL = 'invitation-and-cost-v2'
+_INVITATION_TERMS = 'invitation-and-cost-v3'
 _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
@@ -3312,6 +3313,11 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         step, unknown = row['nodes'][-2:]
         if step['origin'] != 'SIMULATED_EXTENSION' or unknown['origin'] != 'UNKNOWN':
             return None
+        if reading == _INVITATION_TERMS:
+            # A correction must still follow the original amount in both
+            # the route and its diagram if the model swapped the fields.
+            conditions = sorted(conditions, key=lambda c: c['source_refs'])
+            row = dict(row, required_conditions=conditions)
         ids = [c['condition_id'] for c in conditions]
         links = []
         for edge in row['edges']:
@@ -3365,12 +3371,17 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         views = [registration_step(row, people) for row in rows]
         if not all(views) or len({view[0] for view in views}) != len(rows):
             return None
-    elif reading in (_INVITATION_AND_COST, _INVITATION_TOTAL):
-        peer = outing_invitee(limits, intent)
-        budget = limits if reading == _INVITATION_TOTAL else ()
-        views = compact_pair_views(rows, peer, intent, limits) if budget else None
+    elif reading in (_INVITATION_AND_COST, _INVITATION_TOTAL, _INVITATION_TERMS):
+        budget = None
+        if reading == _INVITATION_TERMS:
+            budget = pair_outing(limits, intent)
+        elif reading == _INVITATION_TOTAL:
+            budget = pair_outing(limits, intent, legacy=True)
+        peer = budget.peer if budget else outing_invitee(limits, intent)
+        views = (compact_pair_views(rows, peer, intent, budget, revised=reading == _INVITATION_TERMS)
+                 if budget else None)
         if not views:
-            views = [invitation_step(peer, row['nodes'][-2]['text'], intent, limits=budget)
+            views = [invitation_step(peer, row['nodes'][-2]['text'], intent, budget=budget)
                      for row in rows] if peer else []
     elif reading == _SHARING_CHORES:
         sharing = household_share(limits, intent)
@@ -4099,8 +4110,11 @@ def _realize_model_set(prepared, response, packet):
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
     reading = _SHARING_CHORES if sharing else _INVITATION_AND_COST if invitee else bool(listener)
-    if invitee and prepared.messages()[0]['content'].endswith(_IF_ASK_ALONG):
-        reading = _INVITATION_TOTAL
+    budget = None
+    if multiple and prepared.messages()[0]['content'].endswith(_IF_ASK_ALONG):
+        budget = pair_outing(limits, request.branch_intent.text)
+        if budget:
+            reading, invitee = _INVITATION_TERMS, budget.peer
     reading_event = first_reading(request.branch_intent.text)
     first_show = _FIRST_SHOW.fullmatch(request.branch_intent.text)
     if turn and turn.no_advice and prepared.messages()[0]['content'].endswith(_IF_ASK_TO_LISTEN):
@@ -4120,8 +4134,9 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
-    compact_outing = (reading == _INVITATION_TOTAL and combined is not None
-                      and compact_pair_views(original['scenarios'], invitee, request.branch_intent.text, limits) is not None)
+    compact_outing = (reading == _INVITATION_TERMS and combined is not None
+                      and compact_pair_views(original['scenarios'], invitee, request.branch_intent.text,
+                                             budget, revised=True) is not None)
     if invitation and prepared.messages()[0]['content'].endswith((INVITATION_REPLY, INVITATION_REPLY_V1)):
         for variant in _INVITATION_READINGS:
             revised = _multiple_limits_view(packet, variant, intent=request.branch_intent.text)
@@ -4252,8 +4267,7 @@ def _realize_model_set(prepared, response, packet):
                         help_methods.add(method[0])
                 method = (sharing.view(raw_text) if sharing else
                           _listening_view(listener, raw_text, reading) if listener else
-                          invitation_step(invitee, raw_text, request.branch_intent.text,
-                                          limits=limits if reading == _INVITATION_TOTAL else ()) if invitee else None)
+                          invitation_step(invitee, raw_text, request.branch_intent.text, budget=budget) if invitee else None)
                 if method:
                     if method[0] in help_methods:
                         invalid_ai_choice = True

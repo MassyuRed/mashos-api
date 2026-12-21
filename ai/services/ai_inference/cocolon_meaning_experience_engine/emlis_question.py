@@ -3953,6 +3953,12 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
         return None
     focus = [n for n in plan.nuclei if n.source_span_ids == (spans[-1],)
              and n.source_fields == ('answer_text_private',) and n.semantic_frame.actor == 'current_user']
+    if (count == 1 and isinstance(event, OpenExperience) and event.comparison == 'reply'
+            and len(focus) == 2 and _paired_reply_answers(answers)
+            and all('thread_subject:decision_detail' in n.semantic_frame.attribute_codes for n in focus)):
+        # Both reasons share the same evidence. The first claim represents
+        # that answer for the next question, which asks about intent.
+        focus = focus[:1]
     if len(focus) != 1:
         return None
     row = focus[0]
@@ -4523,6 +4529,56 @@ _SHARED_PRIORITY = re.compile(_DECISION_SELF +
     r'健康|相手の都合|約束|時間に余裕を持つこと|楽しむこと)(?:です|でした)?')
 
 
+# A quoted correction may replace one of these two complete clauses. Keep
+# both source ranges on the original answer, including the particle も.
+_REPLY_REASON = (r'締め切りが近かった|時間に余裕[がも](?:あった|なかった)|予定[がも](?:あった|なかった)|'
+                 r'先約[がも]あった|疲れていた|体調[がも]悪かった|仕事[がも]忙しかった|予定[がも]空いていた|'
+                 r'準備する時間[がも]なかった|準備[がも]間に合わなかった')
+_REASON_PART = re.compile(rf'(?P<reason>{_REPLY_REASON})')
+_REASON_PAIR = re.compile(_DECISION_SELF +
+    rf'(?P<first>{_REPLY_REASON})し[、，,]?(?P<second>{_REPLY_REASON})(?:から(?:です)?|ので)?')
+
+
+def _paired_reply_answers(answers):
+    if not 1 <= len(answers) <= 3:
+        return None
+    text = answers[0].strip().rstrip('。．.')
+    pair = _REASON_PAIR.fullmatch(text)
+    if not pair or not _distinct_reasons(pair['first'], pair['second']):
+        return None
+    rows = [WeighingAnswer(0, _REASON_PART.fullmatch(text, *pair.span(key))) for key in ('first', 'second')]
+    for position, raw in enumerate(answers[1:], 1):
+        words = raw.strip().rstrip('。．.')
+        if change := _WEIGHING_QUOTED_REVISION.fullmatch(words):
+            targets = [i for i, row in enumerate(rows[:2]) if row.words['reason'] == change['old']]
+            new = _REASON_PART.fullmatch(words, *change.span('new'))
+            if (not new or len(targets) != 1 or any(row.replaces is not None for row in rows)
+                    or change['old'].replace('も', 'が') == change['new'].replace('も', 'が')):
+                return None
+            rows[targets[0]] = WeighingAnswer(position, new, 0)
+        elif match := (_COMPARISON_INTENT if len(rows) == 2 else _SHARED_PRIORITY).fullmatch(words):
+            rows.append(WeighingAnswer(position, match))
+        else:
+            return None
+    return rows if _distinct_reasons(rows[0].words['reason'], rows[1].words['reason']) else None
+
+
+def _distinct_reasons(first, second):
+    # Do not collapse repeated reasons or conflicting accounts of a plan.
+    return re.split('[がも]', first, 1)[0] != re.split('[がも]', second, 1)[0]
+
+
+def compared_reply_reasons(answers):
+    """Current reasons only. The caller must check the original question and all follow-ups."""
+    if not 1 <= len(answers) <= 3:
+        return ()
+    if pair := _paired_reply_answers(answers):
+        return tuple(row.words['reason'] for row in pair[:2])
+    patterns = (_COMPARISON_REASON, _COMPARISON_INTENT, _SHARED_PRIORITY)
+    rows = [pattern.fullmatch(raw.strip().rstrip('。．.')) for pattern, raw in zip(patterns, answers)]
+    return (rows[0]['reason'],) if all(rows) else ()
+
+
 def _comparison_answers(scene, answers):
     if scene.comparison == 'reply':
         patterns = (_COMPARISON_REASON, _COMPARISON_INTENT, _SHARED_PRIORITY)
@@ -4534,6 +4590,13 @@ def _comparison_answers(scene, answers):
 
 
 def _comparison_followup(scene, rows):
+    if scene.comparison == 'reply' and len(rows) >= 2 and 'reason' in rows[1].groupdict():
+        if len(rows) == 2:
+            first, second = (row['reason'] for row in rows)
+            if any(row.start() > 0 and '「' in row.string for row in rows):
+                return 'choice_intent', f'今回は{first}し、{second}のですね。そのとき、どんな希望がありましたか？'
+            return 'choice_intent', f'{first}し、{second}のですね。そのときは、どうしたいと思っていましたか？'
+        rows = rows[1:]
     if len(rows) == 1:
         if scene.comparison == 'reply':
             return 'choice_intent', f"{rows[0]['reason']}のですね。そのとき、ご自身はどうしたいと思っていましたか？"
@@ -4555,6 +4618,8 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
     the answer being given now. Do not resolve ambiguous references.
     """
     if scene and scene.comparison and 1 <= len(answers) <= 3:
+        if allow_revisions and scene.comparison == 'reply' and (pair := _paired_reply_answers(answers)):
+            return pair
         return _comparison_answers(scene, answers)
     if scene and scene.daily_choice and 1 <= len(answers) <= 3:
         rows = [pattern.fullmatch(raw.strip().rstrip('。．.'))

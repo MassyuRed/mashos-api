@@ -54,7 +54,7 @@ def _older_answers(db, monkeypatch, tier, *, more_records=True, more_questions=T
         assert not short.verified_targets(OWNER, call('analysis_cumulative_source_snapshot'), material)
 
     return _save_deep_answers(
-        db, monkeypatch, quote=_RECORD, record_age_days=36, record_target='断る決め手',
+        db, monkeypatch, quote=_RECORD, record_age_days=36, record_target='そのとき、何が決め手になりましたか？',
         theme_name='日々の過ごし方', scene='short_day', theme_angle='boundary',
         theme_body='ゆとりを残すために、予定は一日にいくつまでにしますか？',
         answers_by_lane=[('records', _REASON), ('theme', _LIMIT)], before_map=advance_history)
@@ -173,7 +173,7 @@ def test_new_reader_can_use_an_older_database_without_guessing_a_reason(choice_s
         assert call('analysis_cumulative_source_snapshot')['guard'] == original['guard']
 
     view, _, _ = _save_deep_answers(
-        db, monkeypatch, quote=_RECORD, record_target='断る決め手',
+        db, monkeypatch, quote=_RECORD, record_target='そのとき、何が決め手になりましたか？',
         theme_name='日々の過ごし方', scene='short_day', theme_angle='boundary',
         theme_body='ゆとりを残すために、予定は一日にいくつまでにしますか？',
         answers_by_lane=[('records', _REASON), ('theme', _LIMIT)], before_map=remove_context)

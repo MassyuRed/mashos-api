@@ -51,6 +51,12 @@ class AnalysisReceivedAnswerControl:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class AnalysisReplyControl:
+    questions: tuple[EmlisClarificationV1, ...]
+    answers: tuple[SupplementalAnswerSource, ...]
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class AnalysisSupplement:
     source_id: str
     owner_scope: str
@@ -61,7 +67,7 @@ class AnalysisSupplement:
     # Only a saved, permitted supplemental answer, not question/control text.
     source_role: str = 'SUPPLEMENTAL_ANSWER'
     circumstance_control: AnalysisCircumstanceControl | None = None
-    received_answer_control: AnalysisReceivedAnswerControl | None = None
+    received_answer_control: AnalysisReceivedAnswerControl | AnalysisReplyControl | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -123,6 +129,7 @@ class AnalysisSource:
     feeling_circumstance_no_update: bool = False
     received_meaning_ranges: tuple[tuple[int, int], tuple[int, int]] | None = None
     bound_setting_concern: bool = False
+    reply_reasons: tuple[str, ...] = ()
     # The saved reply excerpt locates an update. It is control, not evidence.
     direct_feeling_target: str | None = field(default=None, repr=False)
     # Parser view for a whole answer named by an explicit saved correction.
@@ -219,10 +226,19 @@ def analysis_circumstance_control(admitted, *, include_corrected=False):
 
 
 def analysis_received_answer_control(admitted):
-    """Carry the one saved question and answer as control, never as evidence."""
+    """Carry saved question bindings as control, never as evidence."""
     control = admitted.control
     questions = control.question_control_context
     question = questions.pending_question
+    if (questions.issued_questions and not control.interpretation_corrections
+            and questions.issued_questions[0].decision.target_kind == 'PERSONAL_EXPERIENCE_REASON'):
+        from .answered_replies import checked_reply
+        original = admitted.original.normalized_current_input
+        answers = tuple(a.source for a in admitted.answers)
+        # A pending or skipped follow-up cannot displace a proved response.
+        issued = questions.issued_questions[:len(answers)]
+        if checked_reply(issued, answers, original['memo'], original.get('memo_action')):
+            return AnalysisReplyControl(issued, answers)
     if (question is None or questions.issued_questions != (question,) or len(admitted.answers) != 1
             or control.interpretation_corrections):
         return None
@@ -513,7 +529,27 @@ def freeze_analysis_sources(request: AnalysisObservedMapRequest) -> AnalysisSour
             identity = commitment([identity, controls])
         received = [s.received_answer_control for s in member.supplements
                     if s.received_answer_control is not None]
-        if received:
+        reply = None
+        if received and type(received[0]) is AnalysisReplyControl:
+            from .answered_replies import checked_reply
+            from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
+            from ...contracts import GenerationRequest
+            from ...source_kernel import freeze_text_source
+            control = received[0]
+            reply = checked_reply(control.questions, control.answers, original['memo'], original['memo_action'])
+            if (not reply or controls or member.interpretation_corrections
+                    or received != [control] * len(member.supplements)
+                    or [(a.answer_id, a.answer_text_private) for a in control.answers]
+                        != [(s.source_id, s.text) for s in member.supplements]):
+                raise AnalysisSourceError('analysis_supplement_binding_invalid')
+            question = control.questions[0]
+            adapted = dict(original, created_at=_time(original['created_at'], saved_utc=True).isoformat())
+            bound_request = GenerationRequest(question.parent_request_id, build_emlis_current_input_bundle(adapted),
+                original['id'], execution_mode='EMLIS_APPLICATION')
+            if question.original_source_ref != freeze_text_source(bound_request).envelope.envelope_id:
+                raise AnalysisSourceError('analysis_supplement_binding_invalid')
+            identity = commitment([identity, asdict(control)])
+        elif received:
             if (len(member.supplements) != 1 or controls or member.interpretation_corrections
                     or type(received[0]) is not AnalysisReceivedAnswerControl):
                 raise AnalysisSourceError('analysis_supplement_binding_invalid')
@@ -592,7 +628,7 @@ def freeze_analysis_sources(request: AnalysisObservedMapRequest) -> AnalysisSour
             child = _source(member, role, ref, version, original)
             sources.append(child)
             children.append(child.envelope.envelope_id)
-            for supplement in member.supplements:
+            for index, supplement in enumerate(member.supplements):
                 child = _source(member, 'SUPPLEMENTAL_ANSWER', supplement.source_id,
                     supplement.source_version, {'id': ref, 'memo': supplement.text})
                 if supplement.circumstance_control is not None:
@@ -600,7 +636,11 @@ def freeze_analysis_sources(request: AnalysisObservedMapRequest) -> AnalysisSour
                         raise AnalysisSourceError('analysis_supplement_binding_invalid')
                     child = replace(child, **_checked_feeling_circumstance(
                         supplement, original, member.interpretation_corrections))
-                if supplement.received_answer_control is not None:
+                if reply:
+                    child = replace(child, reply_reasons=reply[0])
+                    if bounds := reply[1][index]:
+                        child = scoped_source_view(child, *bounds)
+                elif supplement.received_answer_control is not None:
                     child = replace(child, **_checked_received_answer(
                         supplement, original))
                 sources.append(child)

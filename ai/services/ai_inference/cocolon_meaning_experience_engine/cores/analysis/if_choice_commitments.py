@@ -617,13 +617,21 @@ def _yen(match):
 @dataclass(frozen=True)
 class _TotalBudget:
     ceiling: int
+    travel: bool | None = None
 
     def search(self, text):
+        if self.travel is True and re.search(
+                r'交通費(?:は|を)(?:予算に|合計に)?(?:含めず|含めない|含めません|除いて|除きます|別にします)', text):
+            return True
+        if self.travel is False and re.search(
+                r'交通費(?:も|を)(?:予算に|合計に)?(?:含めて|含めます|含める)(?=、|。|$|合計|二人)', text):
+            return True
         committed = 0
         for line in re.split(r'[。！？\n]', unicodedata.normalize('NFKC', text)):
             if re.search(r'予算を(?:超え|越え)(?:ても|てでも)(?:買い|用意し|贈り|注文し|購入し)ます$', line):
                 return True
-            if not _SPEND.search(line) or re.search(r'「|」|なら|たら|定価|割引|値引き|値下げ|残り', line):
+            travel_cost = self.travel is True and re.fullmatch(r'交通費(?:は|が|も)?' + _YEN + r'です', line)
+            if not (_SPEND.search(line) or travel_cost) or re.search(r'「|」|なら|たら|定価|割引|値引き|値下げ|残り', line):
                 continue
             # Two alternatives are not two expenses. A stated total must
             # not be charged again on top of the individual line items.
@@ -634,6 +642,9 @@ class _TotalBudget:
             for i, amount in enumerate(amounts):
                 stop = amounts[i + 1].start() if i + 1 < len(amounts) else len(line)
                 part = line[amount.end():stop]
+                if self.travel is False and (re.search(r'交通費(?:は|に|が|を|も)? *$', line[:amount.start()])
+                                             or part.startswith('の交通費')):
+                    continue
                 if (_ESTIMATE.search(line[:amount.start()]) or part.startswith(('以内', 'まで', 'の予算', 'の範囲'))
                         or re.search(r'代わりに|買わず|見送って|避けて|ではなく|でなく|かけずに', part)):
                     continue
@@ -853,6 +864,13 @@ _SHOWS_FACE = re.compile(
 
 def express_limits(limits, *, listen_to=None):
     """Return a check and a specific clarification for each explicit condition."""
+    limits = tuple(limits)
+    if budget := pair_outing(limits, None):
+        fare = '交通費も含めて' if budget.travel is True else '交通費を除いて' if budget.travel is False else ''
+        yield _TotalBudget(budget.total, budget.travel), (
+            f'{fare}合計で{budget.total:,}円以内にするとしたら、どんな方法がありそうですか？')
+        yield _accepts_for(budget.peer), f'{budget.peer}が参加するかどうかを自分で選べるように、どんなふうに誘いたいですか？'
+        return
     for limit in limits:
         if current := _current_ceiling(limit):
             total = _yen(current)
@@ -2321,13 +2339,68 @@ def outing_invitee(limits, intent):
     return peer
 
 
-def pair_outing(limits, intent):
-    """Use a two-person invitation only for an explicitly stated pair."""
-    return (any(m and m.re is _PAIR_CEILING for m in map(_current_ceiling, limits))
-            and outing_invitee(limits, intent) is not None)
+_REVISED_AMOUNT = re.compile(_YEN + r'(?:以内|まで)(?:に(?:したい|抑えたい|します|する))?(?:です)?')
+_TRAVEL_TERM = re.compile(r'交通費(?:は|も|を)(?:予算に|合計に)?(含める|含めます|含めたい|含めない|含めません)(?:です)?')
 
 
-def compact_pair_views(rows, peer, intent, limits):
+@dataclass(frozen=True)
+class _PairBudget:
+    peer: str
+    total: int
+    travel: bool | None
+
+
+def pair_outing(limits, intent, *, legacy=False):
+    """Change only the named part of a two-person budget. The input order
+    matters when the person put a correction in another field. Ambiguous
+    totals or unrecognised conditions do not authorise a combined view.
+    """
+    if legacy:
+        peer = outing_invitee(limits, intent)
+        amount = next((m for m in map(_current_ceiling, limits) if m and m.re is _PAIR_CEILING), None)
+        return _PairBudget(peer, _yen(amount), True if '交通費' in amount[0] else None) if peer and amount else None
+    peer = total = travel = None
+    pair = False
+    for field in limits:
+        for part in re.split(r'[。\n]', unicodedata.normalize('NFKC', field)):
+            part = part.strip()
+            if not part:
+                continue
+            if invited := _INVITEE.fullmatch(part):
+                if peer is not None:
+                    return None
+                peer = invited['peer']
+                continue
+            correction = part.startswith(('訂正、', '修正、'))
+            if correction:
+                part = part[3:]
+            if fare := _TRAVEL_TERM.fullmatch(part):
+                include = fare[1] not in ('含めない', '含めません')
+                if travel is not None and include != travel and not correction:
+                    return None
+                travel = include
+                continue
+            amount = _PAIR_CEILING.fullmatch(part) or _CEILING.fullmatch(part)
+            if correction and total is not None:
+                amount = amount or _REVISED_AMOUNT.fullmatch(part)
+            if not amount or correction != (total is not None):
+                return None
+            pair |= amount.re is _PAIR_CEILING
+            total = _yen(amount)
+            if '交通費' in part:
+                if travel is False and not correction:
+                    return None
+                travel = True
+    if not pair or not peer:
+        return None
+    if intent is not None:
+        wish = _ASK_ALONG.fullmatch(intent)
+        if not wish or not re.fullmatch(_participant(peer), wish[2] or wish[3]):
+            return None
+    return _PairBudget(peer, total, travel)
+
+
+def compact_pair_views(rows, peer, intent, budget, *, revised=False):
     """The proposal can put the same outing in all three choice fields.
     Read the action only when the exact topic, heading and separate unknown
     agree. Never reinterpret a different action or the person's own choice.
@@ -2360,33 +2433,48 @@ def compact_pair_views(rows, peer, intent, limits):
     for row in rows:
         detail = row['nodes'][-1]['text']
         if not re.fullmatch(prompts[row['label']], detail):
-            return None
+            if not revised or not _pair_detail(row, peer, named_event, detail):
+                return None
         if any(m[0] not in outing for m in re.finditer(_OUTING, detail)):
             return None
-        views.append(_pair_view(peer, outing, row['label'], limits))
+        views.append(_pair_view(peer, outing, row['label'], budget))
     return views if all(views) else None
 
 
-def _inviting_with_budget(peer, outing, text, limits):
+def _pair_detail(row, peer, event, detail):
+    # An unanswered question about the other person identifies what is
+    # still open. It supplies neither their answer nor a stated preference.
+    who = re.escape(peer)
+    if row['label'] == '一緒に行きたい気持ちを伝える自分':
+        return re.fullmatch(rf'{who}が(?:一緒に)?(?:{event}に)?(?:来たい|行きたい|参加したい)かどうか', detail)
+    if row['label'] == '日程の候補を出して相談する自分':
+        if re.fullmatch(rf'{who}がどの日程(?:に合う|で{event}を(?:見|観)られる)か', detail):
+            return True
+        # Availability alone need not mean choosing from several dates.
+        return (re.fullmatch(rf'{who}の都合が合うか(?:どうか)?', detail)
+                and any(re.search(r'(?:複数の)?日程(?:の?候補)?を(?:提示|調整|整理)', effort)
+                        for effort in row['frictions']))
+    return False
+
+
+def _inviting_with_budget(peer, outing, text, budget):
     if re.search(r'円|予約|買い|購入|申込|申し込|断念|取り消', text):
         return None
     if re.search(r'誘う前に、?(?:二人分の|2人分の)?(?:費用|料金)を(?:調べ|確認し|確かめ)ます。$', text):
-        return _pair_view(peer, outing, '先に費用を調べる自分', limits)
+        return _pair_view(peer, outing, '先に費用を調べる自分', budget)
     if (re.search(r'都合が合えば|空いていれば|よかったら|もしよければ', text)
             and re.search(r'一緒に[^。]{0,20}たい[^。]{0,12}(?:伝え|話し)', text)):
-        return _pair_view(peer, outing, '一緒に行きたい気持ちを伝える自分', limits)
+        return _pair_view(peer, outing, '一緒に行きたい気持ちを伝える自分', budget)
     if re.search(r'日程の候補を(?:挙げ|出し|示し|伝え)', text) and re.search(r'都合を(?:聞き|尋ね|確かめ)', text):
-        return _pair_view(peer, outing, '日程の候補を出して相談する自分', limits)
+        return _pair_view(peer, outing, '日程の候補を出して相談する自分', budget)
 
 
-def _pair_view(peer, outing, method, limits):
+def _pair_view(peer, outing, method, budget):
     # Retain the amounts in the conditions. Only the current total belongs
     # in a new action. Never turn an estimate into a quote or a booking.
-    ceiling = next((m for m in map(_current_ceiling, limits) if m and m.re is _PAIR_CEILING), None)
-    if ceiling is None:
-        return None
-    costs = '交通費も含めた二人分の費用' if '交通費' in ceiling[0] else '二人分の費用'
-    bound = f'{costs}が{_yen(ceiling):,}円以内に収まるか'
+    costs = ('交通費も含めた二人分の費用' if budget.travel is True else
+             '交通費を除いた二人分の費用' if budget.travel is False else '二人分の費用')
+    bound = f'{costs}が{budget.total:,}円以内に収まるか'
     if method == '先に費用を調べる自分':
         return ('費用を確かめてから誘う自分',
                 f'{peer}を{outing}に誘う前に、{bound}を調べます。'
@@ -2409,7 +2497,7 @@ def _pair_view(peer, outing, method, limits):
                 '候補ごとに料金を調べること', 'お互いの都合が合う日時')
 
 
-def invitation_step(peer, text, intent, *, limits=()):
+def invitation_step(peer, text, intent, *, budget=None):
     """A time to suggest, a reply to wait for and a wish to express differ.
     Keep the person's proposed activity and any quoted cost in the action.
     """
@@ -2422,7 +2510,7 @@ def invitation_step(peer, text, intent, *, limits=()):
     # only needs the title and factors, which do not depend on the wish.
     wish = _ASK_ALONG.fullmatch(intent or '')
     outing = (wish[1] or wish[4]) if wish else ''
-    if limits and (view := _inviting_with_budget(peer, outing, text, limits)):
+    if budget and (view := _inviting_with_budget(peer, outing, text, budget)):
         return view
     if not re.search(r'円|買い|購入|予約|申込|申し込|断念|取り消', text):
         leaflet = re.search(r'(チラシ|パンフレット|案内状|案内の紙)', text)

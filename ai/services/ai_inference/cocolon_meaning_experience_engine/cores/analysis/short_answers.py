@@ -50,11 +50,13 @@ _REASON_ENDINGS = (
 )
 
 
-_CORRECTION = re.compile(r'。\s*訂正(?:します)?[、。:：]\s*')
+_CORRECTION = re.compile(r'。\s*(?:訂正(?:します)?[、。:：]\s*|(?=「))')
+_QUOTED_CHANGE = re.compile(
+    r'「([^「」。]{1,48})」(?:では|じゃ)なく(?:て)?、?「([^「」。]{1,48})」(?:です|でした)?。?')
 _CONTRAST = re.compile(r'(?:では|じゃ)なく(?:て)?、?')
 
 
-def _last_answer(text, read):
+def _last_answer(text, read, *, revise=None):
     """A correction in one reply supersedes only another answer to the same question."""
     if not isinstance(text, str):
         return
@@ -67,7 +69,14 @@ def _last_answer(text, read):
         parts = _CONTRAST.split(text, maxsplit=1)
     result = None
     for part in parts:
-        result = read(part)
+        if revise and (change := _QUOTED_CHANGE.fullmatch(part)):
+            # A quoted replacement has to name a currently active part of
+            # this answer. An earlier revision cannot be silently undone.
+            if not result:
+                return
+            result = revise(result, *change.groups())
+        else:
+            result = read(part)
         if not result:
             return
     return result
@@ -95,29 +104,45 @@ def _single_reason(text):
 
 
 def _answer_reasons(text):
-    # A single decision can have two explicitly coordinated reasons. Keep
-    # them on the same answer. A correction must replace the whole pair.
-    return _last_answer(text, _joined_reasons)
+    return _last_answer(text, _joined_reasons, revise=_revise_reason)
+
+
+def _paired_fact(clause, position):
+    if position == 1 and 'が' not in clause:
+        clause = clause.replace('も', 'が', 1)
+    reason = _single_reason(clause)
+    if reason and any(p.fullmatch(reason) for p in (_FINAL, _REASON, _PLAN_CHANGE, _REPLY_STATE)):
+        return reason
+
+
+def _reason_pair(first, second):
+    # Both parts must be independent facts. Never resolve conflicting
+    # reports of the same circumstance by assuming that one is newer.
+    if first and second and first.partition('が')[0] != second.partition('が')[0]:
+        return first, second
 
 
 def _joined_reasons(text):
     if reason := _single_reason(text):
         return (reason,)
     pair = re.fullmatch(r'([^。、，,]{1,42}た)し[、，,]?([^。、，,]{1,42})(?:から|ので|ため)(?:です|だ)?。?', text)
-    if not pair:
+    if pair:
+        return _reason_pair(_paired_fact(pair[1], 0), _paired_fact(pair[2], 1))
+
+
+def _revise_reason(reasons, old, new):
+    if len(reasons) != 2:
         return
-    reasons = []
-    for i, clause in enumerate(pair.groups()):
-        if i and 'が' not in clause:
-            clause = clause.replace('も', 'が', 1)
-        reason = _single_reason(clause)
-        # Both parts must be independent past facts about distinct
-        # circumstances. Do not resolve conflicting reports of the same one.
-        if not reason or not any(p.fullmatch(reason) for p in (_FINAL, _REASON, _PLAN_CHANGE, _REPLY_STATE)):
-            return
-        reasons.append(reason)
-    if reasons[0].partition('が')[0] != reasons[1].partition('が')[0]:
-        return tuple(reasons)
+    targets = [i for i, reason in enumerate(reasons) if _paired_fact(old, i) == reason]
+    if len(targets) != 1:
+        return
+    i, = targets
+    replacement = _paired_fact(new, i)
+    if not replacement or replacement in reasons:
+        return
+    revised = list(reasons)
+    revised[i] = replacement
+    return _reason_pair(*revised)
 
 
 def reason_question_ids(owner, snapshot):
@@ -195,7 +220,7 @@ def verified_targets(owner, snapshot, material):
 def personal_reply_question(quote):
     # The shorter wording is unambiguous only for a single first-person reply.
     reply = _PERSONAL_REPLY.fullmatch(quote)
-    if reply and reply['reply'].endswith('ました') and not _UNBOUND_TASK.match(reply['task']):
+    if reply and not _UNBOUND_TASK.match(reply['task']):
         return 'そのとき、何が決め手になりましたか？'
 
 
@@ -235,7 +260,26 @@ def _decision(text, question, start, end):
 
 
 def _theme(theme, question, text):
-    return _last_answer(text, lambda part: _single_theme(theme, question, part))
+    def read(part):
+        return _single_theme(theme, question, part)
+
+    def revise(previous, old, new):
+        # Revalidate both the named criterion and the complete new answer
+        # against the same issued priority question.
+        terms = previous[2].split('と')
+        if len(terms) != 2 or terms.count(old) != 1 or new in terms:
+            return
+        if read(old) != (*previous[:2], old) or read(new) != (*previous[:2], new):
+            return
+        terms[terms.index(old)] = new
+        return read('と'.join(terms))
+
+    return _last_answer(text, read, revise=revise)
+
+
+def _priority_criteria(value, options):
+    terms = value.split('と')
+    return len(terms) <= 2 and len(set(terms)) == len(terms) and all(term in options for term in terms)
 
 
 def _single_theme(theme, question, text):
@@ -279,15 +323,12 @@ def _single_theme(theme, question, text):
     if matches('changed_plans', 'priority'):
         if re.fullmatch(r'(?:(?:締め切り|締切|期限)が近い|動かせない|変更できない)(?:もの|用事|予定)', value):
             return 'その日の予定が急に変わったとき', '優先したい用事', value
-        if re.fullmatch(r'緊急度|重要度|締め切り|締切|期限|相手の都合', value):
+        if _priority_criteria(value, {'緊急度', '重要度', '締め切り', '締切', '期限', '相手の都合'}):
             return 'その日の予定が急に変わったとき', '優先する用事を選ぶ基準', value
     if matches('competing_commitments', 'priority'):
         if re.fullmatch(r'(?:(?:先|最初)に(?:約束した|決めた|入れた)|日程を変えにくい|変更できない)(?:予定|方|ほう)', value):
             return '大切な予定が重なったとき', '優先したい予定', value
-        criteria = value.split('と')
-        if (1 <= len(criteria) <= 2 and len(set(criteria)) == len(criteria)
-                and all(re.fullmatch(r'約束した順番|先約|緊急度|重要度|相手の都合|日程を変更できるかどうか', c)
-                        for c in criteria)):
+        if _priority_criteria(value, {'約束した順番', '先約', '緊急度', '重要度', '相手の都合', '日程を変更できるかどうか'}):
             return '大切な予定が重なったとき', '優先する予定を選ぶ決め手', value
     if matches('collaboration', 'priority') and re.fullmatch(
             r'(?:(?:それぞれ|一人ひとり|本人|各自|みんな)の)?(?:希望|得意なこと|得意分野|経験|負担の偏り|都合|空き時間)|公平さ', value):

@@ -9484,6 +9484,9 @@ def _compared_choice_response(scene, rows, original):
         return text + follow
     if scene.comparison == 'reply':
         reason = rows[0]['reason']
+        if len(rows) >= 2 and 'reason' in rows[1].groupdict():
+            reason += 'し、' + rows[1]['reason']
+            rows = rows[1:]
         text = text.removesuffix(f'{scene.feeling}と伺いました。') + f'{reason}ので{scene.feeling}と伺いました。'
         if len(rows) > 1:
             intent = rows[1]['intent'].replace('自分の', 'ご自身の')

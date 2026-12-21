@@ -8109,7 +8109,9 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
                 from .scoped_corrections import plan_guidance
                 from .quoted_speakers import group_plan_guidance
                 from .paired_requests import plan_guidance as paired_plan_guidance
-                guidance = plan_guidance(material) or group_plan_guidance(material) or paired_plan_guidance(material)
+                from .acceptance_reasons import plan_guidance as acceptance_plan_guidance
+                guidance = (plan_guidance(material) or group_plan_guidance(material) or paired_plan_guidance(material)
+                            or acceptance_plan_guidance(material))
             else:
                 from .quoted_speakers import node_guidance
                 guidance = node_guidance(material)
@@ -8357,7 +8359,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         linked = ordinary_structure_candidates(prepared, material, nodes,
             pending_appraisals=appraisals | experiences | forecasts | written, **_ordinary_reading_options('linked_reply'))
     answered = linked
-    if any(field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER' for field in material['fields']):
+    if (any(field['source_role'] == 'USER_DEEP_INSIGHT_ANSWER' for field in material['fields'])
+            or any(s.reply_reasons for s in _semantic_v4_view(prepared).frozen.sources)):
         answered = ordinary_structure_candidates(prepared, material, nodes,
             pending_appraisals=appraisals | experiences | forecasts | written, **_ordinary_reading_options('answer_reason'))
     replies = answered
@@ -8559,11 +8562,15 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         if any(item['connection'] and item['connection'][1] == DEFERRED_EDGE for item in expanded):
             deferred_replies = expanded
     acceptance_reasons = []
-    from .acceptance_reasons import ACCEPTANCE_EDGE
-    if len({f['record'] for f in material['fields'] if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER')
-            and '引き受け' in f['text']}) >= 2:
+    from .acceptance_reasons import ACCEPTANCE_EDGE, single_acceptance
+    single_accepted = (len(material['fields']) == len(material['records']) == 1
+                       and single_acceptance(material['fields'][0]['text']))
+    if single_accepted or len({f['record'] for f in material['fields']
+            if f['source_role'] in ('ORIGINAL_INPUT', 'USER_DEEP_INSIGHT_ANSWER') and '引き受け' in f['text']}) >= 2:
         expanded = candidates('acceptance_reasons')
-        if any(item['connection'] and item['connection'][1] == ACCEPTANCE_EDGE for item in expanded):
+        if any((item['connection'] and item['connection'][1] == ACCEPTANCE_EDGE)
+               or (single_accepted and item['visible']['description'] == single_accepted['description'])
+               for item in expanded):
             acceptance_reasons = expanded
     scoped_corrections = []
     from .scoped_corrections import SCOPED_EDGES, candidate as scoped_candidate
@@ -8795,6 +8802,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
          'いったん返事を保留したときの理由と、翌日に引き受けたり断ったりした理由は別々に確かめます。'
          '予定を確認したい、誰かに相談したいという思いだけでは、実際にそうしたとは言えません。'),
         ('acceptance_reasons', acceptance_reasons,
+         '一つの返事について、本人が訂正した理由だけを差し替え、もう一つの理由はそのまま残します。'
+         if single_accepted else
          '同じ仕事を引き受けていても、理由は各記録から確かめます。本人がその役割でどうすべきと考えたかと、'
          '何をやってみたかったかを混同せず、理由をその場面の返事だけに結びます。'),
         ('scoped_corrections', scoped_corrections,
@@ -8883,6 +8892,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
          '同じ対象を引き受けたときと断ったときに、本人がそれぞれ書いた理由を比べます。'
          '一方の理由がもう一方では当てはまらなかったと推測しません。'),
         ('answer_reason', answered and answered != linked,
+         '本人が今回の返事について書いた理由を前回の返事に当てはめず、どちらの理由にも優先順位を補いません。'
+         if any(item.get('answered_reply') for item in answered) else
          '本人が回答に書いた理由と実際にしたことを元の記録と比べます。問いの前提や仮の場面を実績にせず、'
          '同じ行動でも本人の挙げた理由が違えばその違いを残します。'),
         ('linked_reply', linked and linked != complete,
@@ -9391,6 +9402,10 @@ def prepare_analysis_semantic_map(request, snapshot, *,
             else:
                 local, member_fields = _model_fields_source(single,
                     allow_supplements=True, allow_source_updates=True)
+                if any(s.reply_reasons and s.scoped_memo_range for s in local.sources):
+                    # A pending observation still carries the full old answer.
+                    # Only the surviving answer ranges belong in this request.
+                    handoffs.pop(member.saved_record_ref, None)
                 if member.interpretation_corrections and any(s.circumstance_control for s in member.supplements):
                     # Validate the existing complete-replacement rule here so
                     # a pending repair cannot block unrelated eligible records.
