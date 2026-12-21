@@ -9460,6 +9460,12 @@ def _choice_feeling(original, feeling):
     return f'今の{feeling}も、聞かせてくださってありがとうございます。'
 
 
+def _daily_wish_in_prose(wish):
+    # Within the observation the preceding clause already ends with a
+    # pause. Keep the qualifier and leave the quoted answer untouched.
+    return re.sub(r'^(できれば|できたら)[、，,]', r'\1', wish)
+
+
 def _possible_action_response(scene, rows, original, feeling, action):
     """The wish can be conditional. Neither checking details nor describing
     an ideal outcome means the writer has consulted, gone or enrolled."""
@@ -9488,7 +9494,7 @@ def _possible_action_response(scene, rows, original, feeling, action):
         follow = f'今の{feeling}も、' if feeling else ''
         return scene.observation + f'{concern}ことも、{follow}Emlisに伝わってきました。'
 
-    wish = rows[1]['wish']
+    wish = _daily_wish_in_prose(rows[1]['wish'])
     text = scene.observation
     if feeling and status.endswith('いる'):
         text = prep + f'{status.removesuffix("いる")}いて、今は{feeling}もあるのですね。'
@@ -9519,6 +9525,10 @@ def _hesitating_response(scene, rows, original, feeling, action):
     Keep how they would express it conditional, including after a skip."""
     status = scene.daily_status
     if not rows:
+        if action and feeling and scene.task_difficulty:
+            if feeling.startswith('とても'):
+                return f'{status}のですね。{action}ことも伺いました。' + _choice_feeling(original, feeling)
+            return f'{action}のですね。{status}ことも、今の{feeling}も、Emlisに伝わってきました。'
         if action and feeling and scene.daily_choice == 'decline':
             return (f'{action}のですね。{status}と伺いました。'
                     f'今、{feeling}でいらっしゃることも、Emlisは気にかけています。')
@@ -9530,6 +9540,14 @@ def _hesitating_response(scene, rows, original, feeling, action):
     concern = first['topic'] + particle + (first['degree'] or '')
     concern += first['mood'] + 'な' if first['mood'] else '気になる'
     if len(rows) == 1:
+        if scene.task_difficulty:
+            if feeling and original.get('emotions') == ['悲しみ']:
+                return scene.observation + f'{concern}ことも、今の{feeling}も、聞かせてくださってありがとうございます。'
+            if feeling and feeling.startswith('とても'):
+                return (scene.observation + f'{concern}ことも、今の{feeling}も伝わってきました。'
+                        '少しでもほっとできる時間がありますように。')
+            prep = f'{action}と伺いました。' if action else ''
+            return prep + f'{status}中で、{concern}のですね。' + _choice_feeling(original, feeling)
         if action and scene.daily_choice == 'ask_help':
             if feeling and original.get('emotions') == ['悲しみ']:
                 return (f'{action}のですね。{status}中で、{concern}と伺いました。'
@@ -9538,13 +9556,23 @@ def _hesitating_response(scene, rows, original, feeling, action):
                     + _choice_feeling(original, feeling))
         emotion = f'今の{feeling}も、' if feeling else ''
         return scene.observation + f'{concern}ことも、{emotion}Emlisに伝わってきました。'
-    wish = rows[1]['wish']
+    wish = _daily_wish_in_prose(rows[1]['wish'])
     text = scene.observation
     if feeling and action and scene.daily_choice == 'ask_help':
         text = f'{action}と伺いました。{status}のですね。今の{feeling}も、Emlisは気にかけています。'
     elif feeling:
         detail = f'{action}ことも、' if action else ''
         text = f'{status}のですね。{detail}今の{feeling}も伺いました。'
+    if scene.task_difficulty:
+        text += f'{concern}中で、もし{scene.task_approach}としたら、{wish}のですね。'
+        if len(rows) == 2:
+            return text
+        value = rows[2]['value'].replace('自分の', 'ご自身の')
+        if value.endswith('たい'):
+            return text + f'進めるときは、{value}という思いも伝わってきました。'
+        if value.endswith('ない'):
+            value += 'こと'
+        return text + f'そのときに、{value}を大切にしたいという思いも伝わってきました。'
     moment = {'decline': '断る', 'ask_help': '話を切り出す', 'offer_help': '声をかける'}[scene.daily_choice]
     if scene.daily_choice == 'offer_help':
         text += f'{concern}中で、もし{moment}としたら、{wish}のですね。'
@@ -9643,7 +9671,7 @@ def _everyday_choice_response(scene, rows, original):
             return text + f'{scene.feeling}今の{feeling}も、聞かせてくださってありがとうございます。'
         return text + _choice_feeling(original, feeling)
 
-    wish = rows[1]['wish']
+    wish = _daily_wish_in_prose(rows[1]['wish'])
     lead = f'{topic}が{degree}{mood}な' if mood else f'{topic}が{degree}気になる'
     if feeling:
         if status.endswith('いる'):
@@ -9976,6 +10004,9 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
                 if re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
                     if scene.comparison:
                         return prefix + '今はまだ、はっきりしないのですね。' + follow
+                    if scene.task_difficulty:
+                        target = 'どう取り組みたいか' if wish else '進めるときに何を大切にしたいか'
+                        return prefix + f'{target}は、今はまだはっきりしないのですね。' + follow
                     if scene.held_link:
                         target = 'どう伝えたいか' if wish else '伝えるときに何を大切にしたいか'
                         return prefix + f'{target}は、今はまだはっきりしないのですね。' + follow
@@ -9990,6 +10021,8 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
                                      else 'ほかには特にないのですね。') + follow
                 if (scene.daily_choice or wish or len(answers) == 2) and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
                     if scene.daily_choice and len(answers) == 3:
+                        if scene.task_difficulty:
+                            return prefix + '進めるときに、特に優先したいことはないのですね。' + follow
                         if scene.held_link:
                             return prefix + '伝えるときに、特に優先したいことはないのですね。' + follow
                         when = scene.task_timing or 'どちらを選ぶか'

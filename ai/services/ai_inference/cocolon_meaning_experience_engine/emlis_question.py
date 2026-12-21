@@ -4316,6 +4316,21 @@ class OpenExperience(NamedTuple):
         return _daily_status(self.subject, self.feeling)
 
     @property
+    def task_difficulty(self):
+        return self.daily_choice in _TASK_PREPARATIONS
+
+    @property
+    def task_approach(self):
+        if not self.task_difficulty:
+            return ''
+        # Ask about the stated task. Even a wish to finish does not
+        # establish which stage the writer has reached.
+        for ending, verb in (('書きたい', '書く'), ('やりたい', 'やる'), ('したい', 'する')):
+            if self.subject.endswith(ending):
+                return self.subject.removesuffix(ending) + verb
+        return self.subject.removesuffix('たい') + 'る'
+
+    @property
     def task_timing(self):
         if not self.daily_task:
             return ''
@@ -4385,7 +4400,8 @@ _WEIGHING_VALUE = re.compile(
 def _daily_pair(first, second):
     # Accept each side once, in the writer's order. Two variations of
     # the same side are not evidence of a choice between the two.
-    return rf'(?:{first}か[、，,]?{second}か|{second}か[、，,]?{first}か)'
+    separator = r'か[、，,]?(?:それとも[、，,]?)?'
+    return rf'(?:{first}{separator}{second}か|{second}{separator}{first}か)'
 
 
 class _TimedTask(NamedTuple):
@@ -4505,6 +4521,27 @@ _HELD_INTENT = re.compile(
     r'(?P<link>けど|けれども?|が|のに)[、，,]?(?P<degree>まだ|少し|なかなか|どうしても)?'
     r'(?P<state>(?:言い出せ|言え|切り出せ|伝えられ|声をかけられ)(?:ない(?:です)?|ません)|'
     r'(?:声をかけるのを|話すのを|伝えるのを)?(?:ためらって|躊躇って|躊躇して)い?(?:る|ます))')
+# A task can be hard to start or to get on with. Looking at a due
+# date or opening a book establishes neither progress nor its absence.
+_TASK_INTENT = re.compile(
+    _DECISION_SELF +
+    rf'(?P<intent>(?P<start_writing>(?:{_TIMED_TASKS["writing"].objects})を(?:書き|仕上げ|まとめ)たい)|'
+    r'(?P<start_study>(?:(?:英語|試験|資格|テスト|受験)の)?勉強を(?:し|始め|進め)たい|'
+    r'(?:宿題|課題|予習|復習)を(?:し|やり|進め)たい)|'
+    r'(?P<start_cleaning>(?:(?:自分の)?(?:部屋|机の上|家|台所|キッチン|本棚)を)?'
+    r'(?:片[付づ]け|掃除し)たい|(?:片[付づ]け|掃除)をしたい))'
+    r'(?P<link>けど|けれども?|が|のに)[、，,]?(?P<degree>まだ|なかなか|どうしても|つい)?'
+    r'(?P<state>(?:始められ|取り[掛か]かれ|手を[付つ]けられ)(?:ない(?:です)?|ません)|'
+    r'手に[付つ](?:かない(?:です)?|きません)|'
+    r'(?:始められて|取り[掛か]かれて|手を[付つ]けられて)い(?:ない(?:です)?|ません)|'
+    r'後回しにしてい?(?:る|ます)|先延ばしにしてい?(?:る|ます))')
+_TASK_PREPARATIONS = {
+    'start_writing': r'(?:資料|提出期限|期限|締め?切り?)を(?:確認し|見)(?:た|ました)|資料を読み返し(?:た|ました)',
+    'start_study': r'(?:教科書|参考書|問題集|ノート)を(?:開いた|開きました|用意した|用意しました)|'
+                   r'(?:試験日|範囲|予定表|時間割)を(?:確認し|見)(?:た|ました)',
+    'start_cleaning': r'(?:掃除道具|ゴミ袋|ごみ袋)を用意し(?:た|ました)|'
+                      r'(?:片[付づ]ける場所|掃除する場所)を確認し(?:た|ました)',
+}
 _HELD_PREPARATIONS = {
     'decline': r'(?:勤務表|予定|日程|カレンダー)を(?:確認し|見)(?:た|ました)',
     'ask_help': r'(?:作業の残り|残りの作業|進み具合|資料)を(?:確認し|見)(?:た|ました)',
@@ -4519,13 +4556,19 @@ _HELD_PRIORITY = r'正直さ|誠実さ|丁寧さ|自分の気持ち|相手の気
 
 
 def _held_intent(match, action):
-    kind = next(k for k in _HELD_PREPARATIONS if match[k])
-    if action and not re.fullmatch(_HELD_PREPARATIONS[kind] + '|' + _MESSAGE_PREPARATION, action):
+    if match.re is _TASK_INTENT:
+        kind = next(k for k in _TASK_PREPARATIONS if match[k])
+        expected = _TASK_PREPARATIONS[kind]
+    else:
+        kind = next(k for k in _HELD_PREPARATIONS if match[k])
+        expected = _HELD_PREPARATIONS[kind] + '|' + _MESSAGE_PREPARATION
+    if action and not re.fullmatch(expected, action):
         return None
-    # Wanting to decline, ask or help is known. The outcome and the
-    # reason for hesitating are not. Never substitute an earlier failure.
+    # Preserve the stated intention. The reason, any progress and the
+    # outcome are unknown. Never substitute an earlier failure.
     link = 'のに' if match['link'] == 'のに' else 'けれど'
-    state = re.sub('ません$', 'ない', match['state'].removesuffix('です'))
+    state = re.sub(r'^手に([付つ])きません$', r'手に\1かない', match['state'])
+    state = re.sub('ません$', 'ない', state.removesuffix('です'))
     state = re.sub(r'てい?(?:る|ます)$', 'ている', state)
     state = (match['degree'] or '') + state
     subject = match['intent']
@@ -4533,6 +4576,7 @@ def _held_intent(match, action):
     prompt = observed + '今、気になっていることはありますか？'
     if action:
         plain = re.sub('作りました$', '作った', action)
+        plain = re.sub('開きました$', '開いた', plain)
         observed += re.sub('ました$', 'た', plain) + 'と伺いました。'
     return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind,
                           daily_preparation=action, held_link=link)
@@ -4551,16 +4595,19 @@ def _everyday_choice(memo, action):
         first, second = parts
         if not first or not second:
             return None
-        option_first = _EVERYDAY_OPTIONS.fullmatch(first) or _HELD_INTENT.fullmatch(first)
+        option_first = (_EVERYDAY_OPTIONS.fullmatch(first) or _HELD_INTENT.fullmatch(first)
+                        or _TASK_INTENT.fullmatch(first))
         memo, action = (first, second) if option_first else (second, first)
-    if held := _HELD_INTENT.fullmatch(memo):
+    if held := _HELD_INTENT.fullmatch(memo) or _TASK_INTENT.fullmatch(memo):
         return _held_intent(held, action)
     if not (match := _EVERYDAY_OPTIONS.fullmatch(memo)):
         return None
     kind = next(key for key in _EVERYDAY_ACTIONS if match[key])
     if action and not _EVERYDAY_ACTIONS[kind].fullmatch(action):
         return None
-    subject = match[kind]
+    # Keep both alternatives in source order. Avoid introducing another
+    # question inside the observation when the writer used それとも.
+    subject = re.sub('か[、，,]?それとも[、，,]?', 'か、', match[kind], count=1)
     decision = ''
     # The existing opposite-action question already asks for a priority.
     # Its answer must not be reinterpreted as a concern.
@@ -4632,6 +4679,9 @@ def _everyday_choice(memo, action):
 
 
 _DAILY_TOPICS = {
+    'start_writing': _TIMED_TASKS['writing'].concern + '|書き出し|構成|提出期限|書き方|残り時間|時間',
+    'start_study': _TIMED_TASKS['study'].concern + '|試験までの時間|試験日|時間|勉強の仕方|範囲|続けられるか',
+    'start_cleaning': r'物の多さ|物の量|片[付づ]ける順番|掃除の順番|収納場所|時間|残りの量|かかる時間',
     'decline': _HELD_CONTACT_CONCERN + '|断り方|今後の関係|周りの反応',
     'ask_help': _HELD_CONTACT_CONCERN + '|頼み方|相談の仕方|迷惑にならないか',
     'offer_help': _HELD_CONTACT_CONCERN + '|声のかけ方|おせっかいにならないか|迷惑にならないか',
@@ -4648,6 +4698,9 @@ _DAILY_TOPICS = {
     'timing': '時間|時間帯|相手の都合|相手の反応|相手の気持ち|(?:返信|返事|メール)の内容|文面|言い方|伝え方',
 }
 _DAILY_WISHES = {
+    'start_writing': r'(?:まず)?(?:見出しを書き|資料を整理し|構成を考え|書き出しを決め|少しずつ書き|一行だけ書き)たい',
+    'start_study': r'(?:まず)?(?:問題を解き|一問だけ解き|復習し|(?:毎日)?少しずつ(?:勉強し|進め)|教科書を読み)たい',
+    'start_cleaning': r'(?:まず)?(?:(?:床|机の上|本棚|台所)から片[付づ]け|書類を整理し|少しずつ片[付づ]け|ゴミを捨て)たい',
     'decline': _HELD_MANNER + '|(?:誘ってくれたことにお礼を言い|お礼を言い|感謝を伝え|理由を説明し)たい',
     'ask_help': _HELD_MANNER + '|(?:必要なところだけ頼み|都合を聞き|都合を確認し|具体的に頼み)たい',
     'offer_help': _HELD_MANNER + '|(?:必要かどうか聞き|手伝いが必要か聞き|まず話を聞き|話を聞き|希望を聞き|さりげなく声をかけ)たい',
@@ -4666,6 +4719,9 @@ _DAILY_WISHES = {
     'timing': r'(?:今|今日中に|明日|早く|すぐに|落ち着いて|ゆっくり|きちんと|丁寧に)?(?:(?:返事|返信|連絡)(?:を)?し|返し|考え|伝え|内容を確認し)たい',
 }
 _DAILY_CRITERIA = {
+    'start_writing': _TIMED_TASKS['writing'].value + '|[分わ]かりやすさ|読みやすさ|自分のペース',
+    'start_study': _TIMED_TASKS['study'].value + '|続けること|自分のペース|集中力|睡眠時間',
+    'start_cleaning': '動きやすさ|使いやすさ|過ごしやすさ|取り出しやすさ|自分のペース|休む時間',
     **{kind: _HELD_PRIORITY for kind in _HELD_PREPARATIONS},
     'consult': '相手の時間|相手の都合|相手の気持ち|自分の気持ち|自分で考えること|自分のペース|正確さ|締め?切り?',
     'outing': '時間|体調|体力|自分のペース|予算|ゆっくり見られること|休む時間',
@@ -4684,10 +4740,10 @@ _DAILY_ANSWERS = {
     kind: (
         re.compile(_DECISION_SELF + r'(?P<lead>気にな(?:る|ってい?る)のは[、，,]?)?'
                    rf'(?P<topic>{topics})'
-                   r'(?(lead)(?:です)?|(?:(?:が|(?<=か))(?P<degree>少し|ちょっと|かなり|とても)?'
+                   r'(?(lead)(?:です)?|(?:(?:が|(?<=か))(?P<degree>少し|ちょっと|かなり|とても|一番|いちばん)?'
                    r'(?:気にな(?:(?:る|ってい?る)(?:んです|です)?|ります|ってい?ます)|'
-                   r'(?P<mood>心配|不安)(?:なんです|です)?)|です)?)'),
-        re.compile(_DECISION_SELF + rf'(?P<wish>(?:できれば|できたら)?(?:{_DAILY_WISHES[kind]}))(?:です|{_THOUGHT_END})?'),
+                   r'(?P<mood>心配|不安|気がかり)(?:なんです|です)?)|です)?)'),
+        re.compile(_DECISION_SELF + rf'(?P<wish>(?:(?:できれば|できたら)[、，,]?)?(?:{_DAILY_WISHES[kind]}))(?:です|{_THOUGHT_END})?'),
         re.compile(_DECISION_SELF + r'(?P<focus>(?:大事にし|大切にし|優先し)たいのは[、，,]?)?'
                    rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?(focus)|(?:を(?:大事にし|大切にし|優先し|守り)たい)?)'
                    rf'|無理をしない(?:こと)?)(?:です|(?<=たい){_THOUGHT_END})?'),
@@ -4710,12 +4766,15 @@ def _everyday_followup(scene, rows):
             particle = '' if first['topic'].endswith('か') else 'が'
             concern = first['mood'] + 'な' if first['mood'] else '気になる'
             heard = f"{first['topic']}{particle}{first['degree'] or ''}{concern}のですね。"
+            if scene.task_difficulty:
+                return 'pending_wish', heard + f'もし{scene.task_approach}としたら、どんなふうに取り組みたいですか？'
             ask = {'decline': 'もし断るとしたら、どんなふうに伝えたいですか？',
                    'ask_help': 'もし話を切り出すとしたら、どんなふうに伝えたいですか？',
                    'offer_help': 'もし声をかけるとしたら、どんなふうに関わりたいですか？'}
             return 'pending_wish', heard + ask[scene.daily_choice]
         if len(rows) == 2:
-            moment = '声をかけるとき' if scene.daily_choice == 'offer_help' else '相手に伝えるとき'
+            moment = ('そのとき' if scene.task_difficulty else
+                      '声をかけるとき' if scene.daily_choice == 'offer_help' else '相手に伝えるとき')
             return 'pending_priority', f"{rows[1]['wish']}のですね。{moment}、何を大切にしたいですか？"
         return None
     if scene.daily_decision:
@@ -5537,7 +5596,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if experience and experience.held_link:
         # A stated wish joined to current hesitation can be represented by
         # one relation. Bind that exact sentence, never its preparation.
-        related_act = _HELD_INTENT.fullmatch(spans[-1].raw_text)
+        pattern = _TASK_INTENT if experience.task_difficulty else _HELD_INTENT
+        related_act = pattern.fullmatch(spans[-1].raw_text)
     elif experience and experience.circumstances and len(spans) == 1 and not action:
         related_act = _UNFINISHED_CONTACT.fullmatch(spans[0].raw_text)
         if joined := _JOINED_RESPONSE.fullmatch(spans[0].raw_text):

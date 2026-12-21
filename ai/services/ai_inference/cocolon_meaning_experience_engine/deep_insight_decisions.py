@@ -66,11 +66,14 @@ class Decision:
 _REQUEST = re.compile(
     rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
     r"(?:頼まれ|依頼され)(?:た|ました)")
-# The check and answer must be explicitly linked by てから, not inferred
-# from two events that happen to appear next to one another.
+# A check or consultation must be linked to the reply by an explicit
+# time marker. This says nothing about the advice or the reason.
 _ANSWER = (
     r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
-    r"(?P<check>(?:予定表?|日程|勤務表|シフト|手帳|カレンダー)を(?:確認し|確かめ|見))てから、?)?"
+    r"(?:(?:先に|まず)、?)?"
+    r"(?P<check>(?:予定表?|日程|勤務表|シフト|手帳|カレンダー)を(?:確認し|確かめ|見)"
+    rf"|(?:{_PERSON}|家族|両親)(?:(?:に|と)相談し|の意見を聞い)|自分で考え|少し考え)"
+    r"(?:てから|た(?:あと|後)に?)、?)?"
     r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
 _DIRECT_REPLY = re.compile(
     rf"{_SELF}(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"

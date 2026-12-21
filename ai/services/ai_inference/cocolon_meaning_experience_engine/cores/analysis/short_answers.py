@@ -32,11 +32,16 @@ _BEDTIME = re.compile(
 _APPROX = r'(?:くらい|ぐらい|ほど|程度)?(?:まで)?'
 _RANGE = rf'(?:(?P<low>{_AMOUNT})[〜～~、])?(?P<high>{_AMOUNT})'
 _TIME_LIMIT = re.compile(_RANGE + rf'(?:分|(?P<hours>時間)(?:(?P<half>半)|(?P<minutes>{_AMOUNT})分)?)' + _APPROX)
+_RECONTACT_WAIT = re.compile(
+    r'(?P<period>(?P<minimum>少なくとも|最低でも|最低)?(?:' + _RANGE +
+    r'(?:分|時間|日間?|週間|[かヶカ]月)|一晩|半日)(?:くらい|ぐらい|ほど|程度)?(?P<until>まで)?)'
+    r'(?:かな|は?(?:待ちます|待ちたい|待つ|空けます|空けたい|空ける))?')
 _FREQUENCY = re.compile(
     rf'(?P<period>月に?|ひと月に|[1１一][かヶカ]月に|週に|{_AMOUNT}週間に)?' + _RANGE + r'(?:回|度)' + _APPROX)
 # The exact question supplies the context. Never turn a personal estimate
 # into a statement about the time actually spent on a task.
 _TIME_TOPICS = {
+    'invitation': ('友達から食事に誘われたとき', '食事に行くなら、無理なく一緒に過ごせそうな時間'),
     'meal': ('食事の用意に時間をかけられないとき', '食事の支度に使える時間の目安'),
     'commute': ('いつもより早く家を出られたとき', '寄り道に使えそうな時間の目安'),
     'waiting': ('行列に並ぶか迷ったとき', '待てそうな時間の目安'),
@@ -400,6 +405,11 @@ def _single_theme(theme, question, text):
             return
     if matches('sleep') and '寝たい' in issued and _BEDTIME.fullmatch(value.translate(_NUMBER_WIDTH)):
         return '翌朝に予定があるとき', '寝たい時刻の目安', value
+    if matches('reconnect'):
+        wait = _RECONTACT_WAIT.fullmatch(value)
+        if wait and _ordered(wait) and not (wait['minimum'] and wait['until']):
+            return ('しばらく会っていない人に連絡して返事がないとき',
+                    'もう一度連絡するなら、最初の連絡から待つ期間の目安', wait['period'])
     estimate = value.removesuffix('なら大丈夫')
     if duration := _TIME_LIMIT.fullmatch(estimate):
         minutes = _count(duration['minutes']) if duration['minutes'] else 30 if duration['half'] else 0
@@ -407,7 +417,7 @@ def _single_theme(theme, question, text):
             return
         for scene, (title, criterion) in _TIME_TOPICS.items():
             if matches(scene):
-                if (scene in ('shift', 'leave_space') and duration['hours']
+                if (scene in ('shift', 'leave_space', 'invitation') and duration['hours']
                         and 60 * _count(duration['high']) + minutes > 24 * 60):
                     return
                 return title, criterion, estimate

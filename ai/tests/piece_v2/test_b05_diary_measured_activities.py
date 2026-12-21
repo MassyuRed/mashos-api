@@ -1,0 +1,133 @@
+"""Keep the written amount, unit and limitation with the action."""
+import pytest
+
+from piece_v2_linked_diary import linked_diary_fields
+from test_b05_diary_linked_fields import _prepare
+from test_piece_later_replies import _make_piece, _request
+from test_piece_model_long_memo import (
+    _finish_saved_request, saved_piece_db, saved_piece_visual_db,  # noqa: F401
+)
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo,action,join', [
+    ('少し時間ができたので、', '小説を12ページ読んだ。', True),
+    ('今日はあまり時間がなかった。', '寝る前に５分だけストレッチをした。', False),
+    ('気分転換がしたくて、', '昼休みに十五分ほど散歩した。', True),
+    ('少しずつでも続けたいと思った', '英単語を10個覚えた', False),
+    ('時間がなくて、', '本を２ページしか読めなかった。', True),
+    ('明日は忙しくなりそうだったから', '夕食の後に英語を30分勉強した', True),
+    ('ずっと座っていたので、', '近所を20分くらい歩いた。', True),
+    ('今日はくたくただった。', '日記を三行だけ書いた。', False),
+    ('もう少し練習したかった', 'ピアノを10分しか弾けなかった', False),
+    ('少し余裕ができた。', '腕立て伏せを十回した。', False),
+])
+def test_measured_action_survives_reread_without_rounding(
+        saved_piece_visual_db, monkeypatch, tier, memo, action, join):
+    db = saved_piece_visual_db
+    seen, state = _prepare(db, monkeypatch, tier, memo, action, [memo, action])
+    result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
+    assert len(seen) == 1
+    slots = seen[0]['prepared']['control']['field_slots']
+    assert [(s['field_path'], s['literal']) for s in slots.values()] == [('memo', memo), ('memo_action', action)]
+    expected = [memo + action] if join else [memo, action]
+    detail = result['detail']
+    assert detail['content_payload']['body_blocks'] == expected
+    assert detail['piece_text'] == result['preview']['piece_text'] == '\n\n'.join(expected)
+    assert detail['visual_recipe']['aspect_ratio'] == '9:16'
+    assert (result['original']['memo'], result['original']['memo_action']) == (memo, action)
+    assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
+
+
+@pytest.mark.parametrize('memo,action,join', [
+    ('少し時間が取れたので', '朝食の後に英語を1時間30分勉強しました。', True),
+    ('時間があった', '２０分ほど本を読んだ', False),
+    ('気分転換したくて', '昼休みに20分、近所を歩きました。', True),
+    ('もう少し続けたかった', 'スクワットを５回しかできませんでした。', False),
+    ('気力が足りなかったので、', '寝る前に英単語を二個しか覚えられなかった。', True),
+    ('少しずつでも続けたい。', '日記を5行書けました。', False),
+    ('緊張していて、', '3回だけ深呼吸した。', True),
+    ('ずっと座っていた', '10分間だけ走れた', False),
+    ('余裕ができたので、', 'ギターを二曲弾いた。', True),
+    ('今朝は疲れていた。', '昼休みに一時間半昼寝をした。', False),
+    ('明日は忙しくなりそうだった。', '文庫本を一冊だけ読んだ。', False),
+    ('少しずつでも頑張りたい。', '原稿を８ページ書いた。', False),
+])
+def test_retains_approximation_and_position_of_measure(memo, action, join):
+    req = _request(memo, action, 'plus')
+    assert _make_piece(req, dict(memo_0=memo, memo_action_1=action)) == memo + ('' if join else '\n\n') + action
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo))
+
+
+@pytest.mark.parametrize('action', [
+    '本を２ページしか読めた。', '本を２ページ読んだ。', '本を２ページしか読まなかった。',
+    '本を３ページしか読めなかった。', '本を２冊しか読めなかった。', '本を読めなかった。',
+    '弟が本を２ページしか読めなかった。', '本を２ページしか読めなかったらしい。',
+])
+def test_no_silent_changes_to_amount_actor_or_progress(action):
+    req = _request('時間がなくて、', '本を２ページしか読めなかった。', 'premium')
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0='時間がなくて、', memo_action_1=action))
+
+
+@pytest.mark.parametrize('action', [
+    '10時30分に走った。', '5分後に散歩をした。', 'あと5分しかない。', '英語を1時間90分勉強した。',
+    'ピアノを5ページ弾いた。', '本を2行書いた。', '日記を三行しか書いた。', '近所を二曲歩いた。',
+    '10分だけ散歩しようと思った。', '５分しか歩けないかもしれない。', '妹が散歩を十五分した。',
+    'スクワットを５回する予定だ。', '英語を30分勉強したそうだ。', '映画を２ページ読んだ。',
+    '5分ほど歩いた。やっぱり歩いていない。', '日記を3行書いた。これは公開しないで。',
+    '30分ピアノの練習を見ていた。', '小説を1ページだけ読んだらしい。', '小説を1ページだけ読んだが、',
+])
+def test_no_guessing_actor_clock_goal_or_unit(action):
+    assert linked_diary_fields(_request('少し時間ができたので、', action, 'free').source) is None
+
+
+@pytest.mark.parametrize('action,proposed', [
+    ('本を２ページしか読めなかった。', '本を 2 ページしか読めなかった。'),
+    ('近所を20分くらい歩いた。', '近所を 20 分くらい歩いた。'),
+    ('寝る前に５分だけストレッチをした。', '寝る前に 5 分だけストレッチをした。'),
+    ('10分間だけ歩いた', '１０ 分間だけ歩いた'),
+    ('英語を1時間30分勉強した。', '英語を 1 時間 30 分勉強した。'),
+])
+def test_restore_written_digits_and_spacing_only_from_original_action(action, proposed):
+    memo = '時間がなくて、'
+    req = _request(memo, action, 'premium')
+    assert _make_piece(req, dict(memo_0=memo, memo_action_1=proposed)) == memo + action
+
+
+@pytest.mark.parametrize('proposed', [
+    '小説を1 2ページ読んだ。', '小説を １ ２ ページ読んだ。', '小説を123ページ読んだ。',
+    '小説を1.2ページ読んだ。', '小説を１．２ページ読んだ。', '小説を－12ページ読んだ。',
+    '小説を+12ページ読んだ。', '小説を1/2ページ読んだ。', '小説を1月2日12ページ読んだ。',
+    '小説を12冊読んだ。', '小説を 12 ペ ージ読んだ。', '小説を12\tページ読んだ。',
+    '小説を  12ページ読んだ。', '小説を012ページ読んだ。', '小説を 12 ページ読んだ',
+    '小説を12ページほど読んだ。', '小説を十二ページ読んだ。', '小説を 12 ページしか読めなかった。',
+])
+def test_reject_altered_number_unit_or_non_boundary_edits(proposed):
+    memo = '少し時間ができたので、'
+    req = _request(memo, '小説を12ページ読んだ。', 'free')
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo, memo_action_1=proposed))
+
+
+@pytest.mark.parametrize('target,key,value', [
+    ('memo_action_1', 'scalar_start', 1), ('memo_action_1', 'source_id', 'different'),
+    ('memo_0', 'source_role', 'OTHER'), ('memo_0', 'field_path', 'memo_action'),
+    ('text_fields', 'memo_action', '本を３ページしか読めなかった。'),
+    ('received', 'memo_0', '時間がなかったので、'),
+])
+def test_require_both_original_slots_for_digit_alignment(target, key, value):
+    from cocolon_meaning_experience_engine.piece_semantic_admission import _aligned_diary_fields
+    from cocolon_meaning_experience_engine.preparation_sources import piece_model_field_slots
+    from test_piece_later_replies import prepare_piece_model_request, PROFILE
+
+    memo, action = '時間がなくて、', '本を２ページしか読めなかった。'
+    req = _request(memo, action, 'plus')
+    material = prepare_piece_model_request(req, realization_profile=PROFILE).payload()
+    slots = piece_model_field_slots(material)
+    fields = dict(memo_0=memo, memo_action_1='本を 2 ページしか読めなかった。')
+    assert _aligned_diary_fields(material, slots, fields) == dict(memo_0=memo, memo_action_1=action)
+    targets = dict(slots, text_fields=material['sources'][0]['text_fields'], received=fields)
+    targets[target][key] = value
+    assert _aligned_diary_fields(material, slots, fields) is fields

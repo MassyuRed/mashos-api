@@ -533,6 +533,54 @@ def _trial_activity(memo, account):
     return bool(potential and (stem + potential).endswith(result['ability']))
 
 
+# A measure belongs to the activity, not a clock time or a goal. Require
+# the counter to fit the action and しか to have a negative predicate.
+_MEASURE_CONTEXT = re.compile(
+    _MOOD_LEAD + r'(?:(?:時間|余裕)(?:が|は)(?:(?:でき|取れ|作れ)(?:た|ました)|あった|ありました|空いた|空きました)|'
+    r'(?:でも)?(?:続け|頑張り|がんばり|練習し|集中し|体を動かし|気分転換が?し)'
+    r'(?:たかった|たい(?:と思(?:った|いました|ってい?た))?)|'
+    r'(?:明日[はも])?忙しくなりそうだった|座ってい?た)')
+_MEASURE_LINK = re.compile(_MOOD_LEAD + r'(?:気分転換が?し|体を動かし|(?:でも)?続け)たくて、?')
+_QUANTITY = (r'(?:[1-9１-９][0-9０-９]{0,2}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])'
+             r'(?P<unit>分間?|時間(?:半|[1-5１-５]?[0-9０-９]分)?|ページ|行|回|個|冊|曲)'
+             r'(?:くらい|ぐらい|ほど|程度)?(?P<limit>しか|だけ)?')
+_MEASURE_WHEN = rf'(?:{_TIME}(?:は|も|に)?、?)?'
+_MEASURED = re.compile(
+    rf'(?P<before>[一-龥々ぁ-んァ-ヴー、]*?){_QUANTITY}、?(?P<after>[一-龥々ぁ-んァ-ヴー]+)')
+_MEASURED_ACTIONS = (
+    # (object, allowed counters besides time, completed, potential stem)
+    (r'(?:本|小説|絵本|漫画|雑誌|文庫本|図鑑)を', ('ページ', '冊'), '読んだ|読みました', '読め'),
+    (r'(?:日記|手紙|小説|原稿|詩|記事)を', ('行', 'ページ'), '書いた|書きました', '書け'),
+    (r'(?:ギター|ピアノ|バイオリン|ベース)を', ('曲', '回'), '弾いた|弾きました', '弾け'),
+    (r'(?:近所を|公園を|川沿いを)?', (), '歩いた|歩きました', '歩け'),
+    (r'(?:近所を|公園を|川沿いを)?', (), '走った|走りました', '走れ'),
+    (r'(?:英単語|単語|漢字)を', ('個',), '覚えた|覚えました', '覚えられ'),
+    (r'(?:腕立て伏せ|腹筋|スクワット|ストレッチ|深呼吸)を?', ('回',), 'した|しました', 'でき'),
+    (r'(?:英語|数学|漢字)を', (), '勉強した|勉強しました', '勉強でき'),
+    (r'(?:散歩|運動|読書|練習|勉強|休憩|掃除|昼寝)を?', (), 'した|しました', 'でき'),
+)
+
+
+def _measured_activity(account):
+    match = _MEASURED.fullmatch(account)
+    if not match:
+        return False
+    for obj, units, completed, ability in _MEASURED_ACTIONS:
+        if not match['unit'].startswith(('分', '時間')) and match['unit'] not in units:
+            continue
+        if match['limit'] == 'しか':
+            end = ability + '(?:なかった|ませんでした)'
+        else:
+            end = completed + '|' + ability + '(?:た|ました)'
+        # 本を２ページ読んだ and ２ページ本を読んだ. Never move a
+        # boundary through the noun, or rewrite the original number.
+        if re.fullmatch(_MEASURE_WHEN + obj, match['before']) and re.fullmatch(end, match['after']):
+            return True
+        if re.fullmatch(_MEASURE_WHEN, match['before']) and re.fullmatch(obj + '(?:' + end + ')', match['after']):
+            return True
+    return False
+
+
 def _state_and_activity(memo, action):
     from piece_v2_generation import (
         _DIARY_PAST_RESULT, _DIARY_RETAINED_STATE, _SHORT_INTRANSITIVE,
@@ -543,18 +591,21 @@ def _state_and_activity(memo, action):
     link = _ACTIVITY_LINK.search(account)
     paused = _interrupted_activity(account)
     trial = _trial_activity(memo, account)
-    if not link and not paused and not trial:
+    measured = _measured_activity(account)
+    if not link and not paused and not trial and not measured:
         return None
-    join = _MOOD_LINK.fullmatch(memo) or (paused and _LIMIT_LINK.fullmatch(memo))
+    join = (_MOOD_LINK.fullmatch(memo) or ((paused or measured) and _LIMIT_LINK.fullmatch(memo))
+            or (measured and _MEASURE_LINK.fullmatch(memo)))
     if not join:
         join = _BOUNDARY.search(memo)
         state = memo[:join.start()] if join else re.sub(r'[。！!]\Z', '', memo)
         if not (_MOOD.fullmatch(state) or _DIARY_RETAINED_STATE.fullmatch(state)
-                or (paused and _LIMIT_STATE.fullmatch(state))
+                or ((paused or measured) and _LIMIT_STATE.fullmatch(state))
+                or (measured and _MEASURE_CONTEXT.fullmatch(state))
                 or (trial and _TRIAL_OUTLOOK.fullmatch(state))
                 or re.fullmatch(_MOOD_LEAD + _SHORT_MEMO_STATE_PREDICATE, state)):
             return None
-    if paused or trial:
+    if paused or trial or measured:
         return (memo + action,) if join else (memo, action)
     # Test the inflected verb against the existing activity vocabulary.
     # This past form is for recognition only. Keep ても, ていたら and

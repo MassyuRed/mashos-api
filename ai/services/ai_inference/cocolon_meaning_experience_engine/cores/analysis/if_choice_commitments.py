@@ -818,7 +818,8 @@ def _clauses(limit):
             if any(check.fullmatch(normalized) for check in (
                     _DECIDE_MINE, _DECIDE_THEIRS, _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME,
                     _ADVICE_ON_REQUEST, _LET_FINISH, _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT,
-                    _KEEP_DECISION, _DECLINE_ADVICE, _LATER, _CONSENT, _NAME_LIMIT, _DECLINE_DESK, _HELP_LIMIT)):
+                    _KEEP_DECISION, _DECLINE_ADVICE, _LATER, _CONSENT, _NAME_LIMIT, _DECLINE_DESK, _HELP_LIMIT,
+                    _CONTACT_LIMIT)):
                 yield part
                 start = comma.end()
         rest = sentence[start:].strip()
@@ -1399,6 +1400,67 @@ _EXCHANGE = re.compile(
     r'(?:相談し(?:ます|たい)|相談する|伝え(?:ます|る)|尋ね(?:ます|る)|求め(?:ます|る)|頼(?:みます|む)|'
     r'話し(?:ます|たい)|話す|(?:聞|聴)いてもら(?:う|います)|(?:聞|聴)いてほしい)))'
     r'(?!のでは|ことは(?:ない|ありません)|つもりは(?:ない|ありません))')
+
+
+# Keep a pair of recipient and channel. A refusal to call one person
+# does not rule out calling someone else or messaging the same person.
+_CONTACT_PAIR = (rf'(?:(?:私|わたし|自分)(?:は|からは?)、?)?(?P<peer>{_CONTACT})(?:に|へ)は?、?'
+                 r'(?P<channel>(?P<phone>電話)|メール|メッセージ|LINE)')
+_CONTACT_DECLINED = r'(?:ない(?:です)?|たくない(?:です)?|たくありません|ません)'
+_CONTACT_LIMIT = re.compile(
+    _CONTACT_PAIR + rf'(?:(?:で連絡)?(?:は|を)?し{_CONTACT_DECLINED}|'
+    rf'(?:を|は)?(?(phone)かけ{_CONTACT_DECLINED}|送(?:らない(?:です)?|りたくない(?:です)?|りたくありません|りません)))')
+_CONTACT_REVISED = re.compile(
+    _CORRECTION + _CONTACT_PAIR + r'(?:(?:で連絡)?(?:は|を)?して|(?:を|は)?(?(phone)かけて|送って))'
+    r'も(?:いい|よい|大丈夫)(?:です)?')
+_CONTACT_ACTION = (
+    r'(?:[一-龥々ぁ-んァ-ヴー]{1,16}を)?'
+    r'(?:伝える|知らせる|話す|連絡する|確認する|相談する|尋ねる|送る|'
+    r'(?:伝え|知らせ|話し|連絡し|確認し|相談し|尋ね|送り)(?:ます|(?=、)))')
+_CONTACT_SENDER = re.compile(rf'({_CONTACT}|私|わたし|自分)(?:が|は)')
+
+
+@dataclass(frozen=True)
+class _ContactProposal:
+    action: re.Pattern
+
+    def search(self, text):
+        words = _QUOTED.sub(' ', unicodedata.normalize('NFKC', text))
+        for proposal in self.action.finditer(words):
+            before = words[:proposal.start()].split('。')[-1]
+            senders = _CONTACT_SENDER.findall(before)
+            if not senders or senders[-1] in ('私', 'わたし', '自分'):
+                return True
+        return False
+
+
+def contact_limits(fields):
+    """Read direct, present limits only. Never inherit a previous recipient."""
+    blocked = {}
+    for field in fields:
+        for part in _clauses(unicodedata.normalize('NFKC', field)):
+            match = _CONTACT_LIMIT.fullmatch(part) or _CONTACT_REVISED.fullmatch(part)
+            if not match or match['peer'] in _UNSPECIFIED:
+                continue
+            peer = match['peer']
+            key = (_SAME.get(peer, peer), match['channel'])
+            if match.re is _CONTACT_REVISED:
+                blocked.pop(key, None)
+            else:
+                blocked[key] = peer
+
+    for (_, channel), peer in blocked.items():
+        names = '|'.join(sorted(_aliases(peer)))
+        recipient = rf'(?:{_CONTACT}と)?(?:{names})(?:と{_CONTACT})?(?:に|へ)[はも]?、?'
+        deliver = r'かけ(?:る|ます|て|(?=、))' if channel == '電話' else r'送(?:る|ります|って|り(?=、))'
+        direct = rf'{channel}(?:を|は)?(?:{deliver}|します|する|して|し(?=、))'
+        # Match an actual proposal, not a phone number, an incoming call,
+        # or an action inside a refusal such as 「電話するのはやめます」.
+        proposal = re.compile(
+            r'(?:^|[。、\n]|(?:私|わたし|自分)(?:が|は|から))(?:まず|次に|その後|後で|すぐに?)?'
+            rf'(?:{recipient}(?:{direct}|{channel}で{_CONTACT_ACTION})|'
+            rf'{channel}で{recipient}{_CONTACT_ACTION}){_ACTION_END}')
+        yield _ContactProposal(proposal), f'{peer}には、{channel}以外のどんな方法で連絡したいですか？'
 
 
 def _earlier_contacts(history):

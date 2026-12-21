@@ -3683,7 +3683,8 @@ async def generate_question(prepared, sources, *, material, generate):
                                   "その判断が明記され、その理由が未確認で既出・見送りでなければdecision_candidateの六項目を"
                                   "そのまま返します。それ以外はskipです。")
                 if stage.checked:
-                    plan_guidance += "確認したことと、その後の返事は別です。確かめるのは返事の決め手です。"
+                    plan_guidance += ("返事の前にしたことと、その後の返事を区別します。依頼者や相談相手の意見を推測せず、"
+                                      "本人が依頼を引き受けた、または断った決め手だけを尋ねます。")
                 elif stage.adjacent_reply:
                     plan_guidance += "一つの依頼に続く返事の一文は、6文字未満でも候補のまま写します。"
             else:
