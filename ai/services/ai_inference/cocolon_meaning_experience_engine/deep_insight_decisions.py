@@ -173,6 +173,7 @@ class TaskReply(Decision):
     when: str
     other_tasks: tuple[str, ...]
     requester: str = ""
+    previous_question: str = ""
 
     def review(self):
         if self.requester:
@@ -268,8 +269,14 @@ def task_replies(text):
                 question = f"{task}をいったん{account.prior}あと、{account.when}に{verb}決め手になったのは何でしたか？"
         else:
             question = f"{account.who}から{listed}を頼まれたとき、{task}を{verb}決め手になったのは何でしたか？"
+        previous = ""
+        if (len(tasks) == 2 and len(lines) == 3 and not account.when
+                and len({choice.answer for choice in choices}) == 2
+                and all(row.startswith(choice.task + "は") for row, choice in zip(lines[1:], choices))):
+            previous = question
+            question = f"{account.who}から{listed}を頼まれたとき、{task}を{decision.answer}のはなぜですか？"
         replies.append(TaskReply(line, act.group(), question, "作業ごとの返事", lines, decision.reason,
-                                 task, account.when, tuple(t for t in tasks if t != task)))
+                                 task, account.when, tuple(t for t in tasks if t != task), previous_question=previous))
     return tuple(replies)
 
 

@@ -4599,6 +4599,9 @@ def _expand_analysis_semantic_node_local_v3(prepared, packet, *, fact_endpoints=
             # A dense caption can exceed the public bound; the body's full facts
             # and meaning remain available alongside its dated source title.
             node['summary'] = dated if len(dated) <= 400 else label + '：\n' + node['title']
+        if any(row.get('decision_source') for row in material['records']):
+            from .short_answers import distinguish_answered_records
+            distinguish_answered_records(material, nodes)
     return dict(schema_version=SEMANTIC_MAP_MODEL_SCHEMA, nodes=nodes, edges=edges,
         overview=dict(title=heading, summary=overview_text))
 

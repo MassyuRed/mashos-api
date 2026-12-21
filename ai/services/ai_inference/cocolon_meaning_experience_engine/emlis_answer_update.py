@@ -1849,6 +1849,13 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             raise
         pending = thread.control.question_control_context.pending_question
         if pending and pending.decision.target_kind == PERSONAL_EXPERIENCE_REASON:
+            # Existing checkpoints predate the optional wish/priority follow-up.
+            try:
+                return _prepare_emlis_meaning_from_plan_version(request, thread, original,
+                    allow_weighing=False, **legacy_options)
+            except ValueError as prior_exc:
+                if str(prior_exc) != 'emlis_checkpoint_source_prefix_mismatch':
+                    raise
             try:
                 return _prepare_emlis_meaning_from_plan_version(request, thread, original,
                     allow_consultation_perspective=False, **legacy_options)
@@ -1884,7 +1891,7 @@ def _prepare_emlis_meaning_from_plan(request, thread, original, **legacy_options
             legacy_unknown_replacement_time=True, **legacy_options)
 
 
-def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True, allow_witnessed_concern=True, allow_conditional_wish=True, allow_consultation_perspective=True):
+def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=True, allow_colloquial_feeling=True, allow_witnessed_concern=True, allow_conditional_wish=True, allow_consultation_perspective=True, allow_weighing=True):
     if thread.control.capability_snapshot == "Q3_PREMIUM" and thread.control.admitted_history and not thread.answers:
         from .emlis_thread_history import frame_supported_focus
         focus = frame_supported_focus(thread, original)
@@ -1922,7 +1929,7 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
                 legacy_unknown_replacement_time=legacy_unknown_replacement_time,
                 allow_colloquial_feeling=allow_colloquial_feeling,
                 allow_witnessed_concern=allow_witnessed_concern, allow_conditional_wish=allow_conditional_wish,
-                allow_consultation_perspective=allow_consultation_perspective)
+                allow_consultation_perspective=allow_consultation_perspective, allow_weighing=allow_weighing)
             cp = prepared.checkpoint
             accepted = tuple(dict.fromkeys((*accepted, *cp.accepted_update_refs)))
             inactive = tuple(dict.fromkeys((*inactive, *cp.inactive_claim_refs)))
@@ -1944,7 +1951,7 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
         legacy_unknown_replacement_time=legacy_unknown_replacement_time)
 
 
-def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False, allow_witnessed_concern=False, allow_conditional_wish=False, allow_consultation_perspective=False):
+def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, legacy_appraisal_correction=False, legacy_appraisal_answer_time=False, legacy_appraisal_original_time=False, legacy_reason_withdrawal=False, legacy_withdrawal_precedence=False, legacy_relief_cognition_update_retention=False, allow_colloquial_feeling=False, allow_witnessed_concern=False, allow_conditional_wish=False, allow_consultation_perspective=False, allow_weighing=False):
     base = _base_ref(thread, original)
     if not thread.answers:
         checkpoint = EmlisMeaningCheckpointV1(
@@ -1997,14 +2004,23 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         completed = event and same_question_prompt(event[1], question.prompt_private)
         if not event:
             from .emlis_question import open_experience, schedule_steps, schedule_prompt
-            scene = open_experience(fields.get('memo') or '', fields.get('memo_action') or '')
             words = [row.source.answer_text_private for row in thread.answers]
             issued = thread.control.question_control_context.issued_questions
+            prompt = issued[0].prompt_private if issued else None
+            scene = open_experience(fields.get('memo') or '', fields.get('memo_action') or '', issued_prompt=prompt)
             if (schedule_steps(scene, words) and len(issued) == len(words)
                     and issued[0].prompt_private == scene.prompt
                     and all(issued[n].prompt_private == schedule_prompt(scene, words[:n])[1]
                             for n in range(1, len(words)))):
                 decision_detail = 'pending_reply'
+            elif allow_weighing and len(issued) == len(words):
+                from .emlis_question import pending_experience, weighing_steps
+                pending = pending_experience(fields.get('memo') or '', fields.get('memo_action') or '',
+                                             issued_prompt=prompt)
+                if (weighing_steps(pending, words) and issued[0].prompt_private == pending.prompt
+                        and all(issued[n].prompt_private == schedule_prompt(pending, words[:n])[1]
+                                for n in range(1, len(words)))):
+                    decision_detail = 'pending_reply'
 
         hesitation = event and isinstance(event[2], dict) and event[2].get('hesitation')
         reschedule = event and isinstance(event[2], dict) and event[2].get('reschedule')

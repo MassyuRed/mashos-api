@@ -9425,6 +9425,110 @@ def _revised_reply_reason(scene, words):
     return None
 
 
+def _answered_weighing_response(material):
+    """Discard a draft asking another question. Use only the exact, answered prefix."""
+    from .emlis_question import pending_experience, schedule_prompt, weighing_steps
+
+    if any(material.get(k) for k in ('past_user_records', 'prior_answers', 'user_frame_feedback',
+                                    'interpretation_corrections')):
+        return None
+    current = material.get('current') or {}
+    rows = material.get('current_answers') or []
+    if not rows or any(not row.get('ai_question_context') or not row.get('text') for row in rows):
+        return None
+    scene = pending_experience(current.get('memo') or '', current.get('memo_action') or '',
+                               issued_prompt=rows[0]['ai_question_context'])
+    answers = [a['text'] for a in rows]
+    if (not weighing_steps(scene, answers) or rows[0]['ai_question_context'] != scene.prompt
+            or any(rows[n]['ai_question_context'] != schedule_prompt(scene, answers[:n])[1]
+                   for n in range(1, len(rows)))):
+        return None
+    return _weighing_response(scene, answers, current)
+
+
+def _weighing_response(scene, answers, original):
+    """Keep a wish, a competing concern and a criterion separate from a decision."""
+    from .emlis_question import (
+        _DECISION_SELF, _RECIPIENT, _REQUEST_PERSON, _WEIGHING_REPLY, _incoming_event, weighing_steps,
+    )
+
+    if not scene.pending or not _WEIGHING_REPLY.fullmatch(scene.feeling):
+        return None
+    feeling = _decision_feeling(original or {})
+    occasion = _incoming_event(re.sub('^' + _DECISION_SELF, '', scene.subject), rephrase=True)
+    invitation = occasion.endswith('誘われた')
+    context = f'{occasion[:-1]}て、{scene.feeling}'
+    if not answers:
+        if not feeling or original.get('emotions') != ['不安']:
+            return None
+        if feeling.startswith('とても'):
+            return f'{context}のですね。{feeling}の中でも、ご自身のペースで考える時間がとれますように。'
+        if invitation:
+            if feeling.startswith('少し'):
+                return f'{context}のですね。{feeling}も、ここで聞かせてくださってありがとうございます。'
+            return f'{context}のですね。今の{feeling}に、Emlisは寄り添いたいです。'
+        if feeling.startswith('少し'):
+            return f'{context}のですね。今、{feeling}でいることも、Emlisは心に留めています。'
+        return None
+
+    rows = weighing_steps(scene, answers)
+    if not rows:
+        return None
+    first = rows[0]
+    rest = first['rest']
+    worry = first['worry']
+    if first['topic']:
+        worry = first['topic'] + ('が' + first['mood'] if first['mood'] else 'が気になっている')
+    if worry:
+        worry = worry.replace('自分の', 'ご自身の')
+        worry += 'な' if worry.endswith(('不安', '心配')) else ''
+    anxiety = (feeling.removesuffix('な気持ち') if feeling and original.get('emotions') == ['不安'] else '')
+    if len(rows) == 1:
+        if rest:
+            if anxiety:
+                if invitation:
+                    return (f'{context}のですね。{rest}と伺いました。'
+                            f'{anxiety}を感じている今、ご自身の希望も大切にできますように。')
+                return (f'{context}と伺いました。{rest}のですね。'
+                        f'今の{feeling}も、その日のご希望も、Emlisは心に留めています。')
+            return f'{context}のですね。{rest}という思いも、Emlisに伝わってきました。' + (
+                f'今の{feeling}も、お話しくださってありがとうございます。' if feeling else '')
+        if worry.endswith('いる'):
+            follow = f'今の{feeling}も、Emlisは気にかけています。' if feeling else ''
+            return f'{context}と伺いました。{worry}のですね。' + follow
+        if invitation:
+            follow = f'今の{feeling}を聞かせてくださってありがとうございます。' if feeling else ''
+            return f'{context}と伺いました。{worry}のですね。' + follow
+        follow = f'そのことも、今の{feeling}も、Emlisは心に留めています。' if feeling else ''
+        return f'{context}のですね。{worry}のだと伺いました。' + follow
+
+    wish = rows[1]['wish']
+    who = re.search(rf'({_REQUEST_PERSON})(?=と|に|の|を)', wish)
+    if who:
+        wish = wish[:who.start()] + _RECIPIENT.get(who[0], who[0]) + wish[who.end():]
+    together = f'{rest or worry}一方で、{wish}気持ちもあるのですね。'
+    opening = f'{context}と伺いました。'
+    if len(rows) == 2:
+        return opening + together + (f'今の{feeling}も、Emlisは心に留めています。' if feeling else '')
+    value = rows[2]['value'].replace('自分の', 'ご自身の')
+    if anxiety:
+        opening = f'{occasion[:-1]}て、{anxiety}を感じながら、{scene.feeling}と伺いました。'
+    elif feeling:
+        opening += f'{feeling}も伝わってきました。'
+    if value.endswith('たい'):
+        follow = f'どちらの思いもある中で、{value}という言葉が心に残りました。'
+    else:
+        if value.endswith('ない'):
+            value += 'こと'
+        if rest:
+            follow = f'その両方を考えるとき、{value}を大事にしたいという思いが伝わってきました。'
+        elif invitation:
+            follow = f'今回は、{value}が大切なのだと伝わってきました。'
+        else:
+            follow = f'{value}を大事にしながら、お返事を考えられますように。'
+    return opening + together + follow
+
+
 def _open_experience_response(scene, answer, *, original=None):
     unsaid = scene.feeling.endswith(('言えなかった', '話せなかった', '伝えられなかった', '答えられなかった',
                                     '返せなかった', '黙ってしまった', 'ためらった'))
@@ -9442,6 +9546,8 @@ def _open_experience_response(scene, answer, *, original=None):
         elif re.search(r'言いた(?:い|かった)ことが言えなかった$', scene.subject):
             follow = (f'今、{feeling}でいることも、Emlisは気にかけています。'
                       '話したいときに、ご自身の言葉で伝えられますように。')
+    if scene.pending and (text := _weighing_response(scene, [] if answer is None else [answer], original)):
+        return text
     if answer is None:
         return scene.observation + follow
     words = answer.strip().rstrip('。．.')
@@ -9561,6 +9667,8 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
             return None
     feeling = _decision_feeling(original or {})
     follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
+    if text := _weighing_response(scene, answers, original):
+        return text
     rows = schedule_steps(scene, answers)
     if not rows:
         words = answers[-1].strip().rstrip('。．.')
@@ -9569,12 +9677,16 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
         if len(answers) > 1 and len(answers) == len(questions):
             prefix = _pending_reply_response(scene, questions[:-1], answers[:-1])
             if prefix:
+                wish = len(answers) == 2 and step[0] == 'pending_wish'
                 if re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
-                    target = '返事の前に何を確かめたいか' if len(answers) == 2 else '返事を決めるときに何を大事にしたいか'
+                    target = ('ご自身がどうしたいか' if wish else '返事の前に何を確かめたいか'
+                              if len(answers) == 2 else '返事を決めるときに何を大事にしたいか')
                     return prefix + f'{target}は、今はまだ、はっきりしないのですね。' + follow
                 if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
                     return prefix + 'このことについては、ここで伺うのを終わりにします。'
                 if len(answers) == 2 and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
+                    if wish:
+                        return prefix + '今のところ、ほかにご希望はないのですね。' + follow
                     return prefix + '返事の前に確かめたいことは特にないのですね。' + follow
         return None
     if len(rows) == 1:
@@ -10034,8 +10146,9 @@ def premium_decision_text(request, prepared):
         return None
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
     if not event and not control.admitted_history:
-        from .emlis_question import open_experience
-        scene = open_experience(fields.get('memo') or '', fields.get('memo_action') or '')
+        from .emlis_question import pending_experience
+        scene = pending_experience(fields.get('memo') or '', fields.get('memo_action') or '',
+                                   issued_prompt=questions[0].prompt_private if questions else None)
         if (scene and scene.pending and len(questions) >= len(thread.answers)
                 and all(q.question_id == a.source.question_id for q, a in zip(questions, thread.answers))):
             return _pending_reply_response(scene, questions, [a.source.answer_text_private for a in thread.answers],
@@ -10262,13 +10375,16 @@ def _choice_after_question(original, question, draft, answer=None, *, combined=F
         memo = (original.get('memo') or '').strip()
         action = (original.get('memo_action') or '').strip()
         from .emlis_question import open_experience
-        experience = open_experience(memo, action, anxiety_degree=_selected_emotion_degree(original, '不安'))
+        experience = open_experience(memo, action, anxiety_degree=_selected_emotion_degree(original, '不安'),
+                                     issued_prompt=question.prompt_private)
         if experience and experience.prompt == question.prompt_private:
             return _open_experience_response(experience, answer, original=original)
         pending = pending_invitation(memo, action)
         if pending and pending[1] == question.prompt_private:
             if answer is None:
                 return _decision_reception(original, memo, action)
+            if experience and (text := _weighing_response(experience, [answer], original)):
+                return text
             # The writer is still weighing an invitation. An answer supplies
             # a concern, not a decision or evidence that they attended.
             concern = re.fullmatch(r'([^「」『』。！？!?、，,\r\n]{1,60})が気にな(?:る|ります|ってい?ます|っている)[。．.]?', answer)
@@ -11488,6 +11604,11 @@ class SelfHostedNaturalReplySource:
                 return valid
             except _NaturalReplyValidationError as exc:
                 if exc.reason in {'question_marker', 'question_ending'}:
+                    if (self.model == QWEN_9B_NATURAL_ALIAS and writer.get('response_purpose') == {'stage': 'REFINED'}
+                            and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
+                            and len(writer.get('records', ())) == 1):
+                        if received := _answered_weighing_response(json.loads(request.material_json)):
+                            return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (self.model == QWEN_9B_NATURAL_ALIAS and not writer.get('response_purpose')
                             and writer.get('source_context_version') in (None, SOURCE_CONTEXT_VERSION)
                             and len(writer.get('records', ())) == 1

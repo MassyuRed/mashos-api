@@ -1,4 +1,5 @@
 """A question can disambiguate an answer. Only the owner's words are evidence."""
+from collections import Counter, defaultdict
 import hashlib
 import re
 
@@ -156,7 +157,7 @@ def _decision(text, question, start, end):
             return
         action = '断った' if last.act.startswith('断') else '引き受けた'
         return last.requester, last.task, last.when + action
-    matches = [r for r in task_replies(text) if not r.reason and r.question == question
+    matches = [r for r in task_replies(text) if question and not r.reason and question in (r.question, r.previous_question)
                and r.quote == text[start:end] and text.count(r.quote) == 1]
     if len(matches) != 1:
         return
@@ -203,6 +204,14 @@ def _theme(theme, question, text):
             return '共同作業の分担', '無理なく引き受けられそうな範囲', value
         if matches('favors'):
             return '人からの頼み事', '自分で無理なくできそうな範囲', value
+    if matches('competing_commitments', 'priority'):
+        if re.fullmatch(r'(?:(?:先|最初)に(?:約束した|決めた|入れた)|日程を変えにくい|変更できない)(?:予定|方|ほう)', value):
+            return '大切な予定が重なったとき', '優先したい予定', value
+        if re.fullmatch(r'約束した順番|先約|緊急度|重要度|相手の都合|日程を変更できるかどうか', value):
+            return '大切な予定が重なったとき', '優先する予定を選ぶ決め手', value
+    if matches('collaboration', 'priority') and re.fullmatch(
+            r'(?:(?:それぞれ|一人ひとり|本人|各自|みんな)の)?(?:希望|得意なこと|得意分野|経験|負担の偏り|都合|空き時間)|公平さ', value):
+        return '共同作業で担当を決めるとき', '大切にしたいこと', value
     if matches('favors', 'priority') and _CRITERION.fullmatch(value):
         return '頼み事への返事', '引き受けるかどうかの決め手', value
     if matches('short_day') and re.fullmatch(rf'{_AMOUNT}(?:つ|件)(?:まで)?', value):
@@ -255,11 +264,81 @@ def _reply_evidence(text, question, link, proof):
         return (*selected, when)
 
 
+def _same_wording(material):
+    """Two dated originals can have identical wording but different verified reasons."""
+    from .source_adapter import _time
+
+    fields = {f['field']: f for f in material['fields'] if f.get('fragment_is_complete_field', True)}
+    answers = {f['record']: f for f in fields.values() if f['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'}
+    dates = {row['record']: row.get('recorded_at') for row in material['records']}
+    groups = defaultdict(list)
+    for row in material['records']:
+        link = row.get('decision_source')
+        answer = answers.get(row['record'])
+        if not link or not answer or not (reason := _reason(answer['text'])):
+            continue
+        source = fields.get(link['field'])
+        if not source or source['source_role'] != 'ORIGINAL_INPUT' or not dates.get(source['record']):
+            continue
+        text = source['text']
+        if _decision(text, row['deep_insight_question'], link['start'], link['end']):
+            groups[text, link['start'], link['end']].append((source, answer, reason))
+    for rows in groups.values():
+        if len(rows) != 2 or rows[0][2] == rows[1][2] or len({f['record'] for pair in rows for f in pair[:2]}) != 4:
+            continue
+        timed = [(_time(dates[source['record']], saved_utc=True), source, answer) for source, answer, _ in rows]
+        if timed[0][0] != timed[1][0]:
+            yield sorted(timed, key=lambda row: row[0])
+
+
+def distinguish_answered_records(material, nodes):
+    """Qualify only literal, complete records. Generic duplicate prose still fails admission."""
+    witnessed = {}
+    for node in nodes:
+        parts = node['evidence']
+        if parts and len({p['field'] for p in parts}) == 1:
+            if parts[0]['field'] in witnessed:
+                return
+            witnessed[parts[0]['field']] = (''.join(p['quote'] for p in parts), node)
+    for pair in _same_wording(material):
+        if any(f['field'] not in witnessed or witnessed[f['field']][0] != f['text']
+               for _, source, answer in pair for f in (source, answer)):
+            continue
+        original = pair[0][1]['text']
+        both = [witnessed[source['field']][1] for _, source, _ in pair]
+        if (both[0]['title'] == both[1]['title'] and both[0]['title'] in original
+                and all(node['summary'] == node['explanation'] == original for node in both)):
+            for node, marker in zip(both, ('（先の記録）', '（後の記録）')):
+                if len(node['title']) + len(marker) <= 80:
+                    node['title'] += marker
+
+
 def structures(material, origins, occupied):
     from .semantic_admission import _primary_structure_text_key
 
     fields = {f['field']: f for f in material['fields'] if f.get('fragment_is_complete_field', True)}
     answers = {f['record']: f for f in fields.values() if f['source_role'] == 'USER_DEEP_INSIGHT_ANSWER'}
+
+    # The same person can ask for the same role on different occasions.
+    # A common heading would cause a later, independently witnessed reason
+    # to be discarded as a duplicate. Keep the first heading stable so an
+    # existing saved section can still be matched to the same evidence.
+    decisions = {}
+    for row in material['records']:
+        link = row.get('decision_source')
+        if not link or row['record'] in occupied:
+            continue
+        source = fields.get(link['field'])
+        if not source or source['record'] in occupied or source['source_role'] != 'ORIGINAL_INPUT':
+            continue
+        selected = _reply_evidence(source['text'], row['deep_insight_question'], link, origins.get(source['field']))
+        if selected:
+            decisions[row['record']] = selected
+    repeated = Counter((who, task) for who, task, _, when in decisions.values() if who and not when)
+    markers = {source['field']: marker for pair in _same_wording(material)
+               if all(answer['record'] in decisions for _, _, answer in pair)
+               for (_, source, _), marker in zip(pair, ('（先の記録）', '（後の記録）'))}
+    seen = set()
 
     def scene(field, label):
         return ([dict(field=field['field'], quote=field['text'])], label, field['text'])
@@ -290,13 +369,10 @@ def structures(material, origins, occupied):
             continue
         question = row['deep_insight_question']
         if link:
-            source = fields.get(link['field'])
-            if not reason or not source or source['record'] in occupied or source['source_role'] != 'ORIGINAL_INPUT':
+            if not reason or row['record'] not in decisions:
                 continue
-            selected = _reply_evidence(source['text'], question, link, origins.get(source['field']))
-            if not selected:
-                continue
-            who, task, action, when = selected
+            source = fields[link['field']]
+            who, task, action, when = decisions[row['record']]
             decision = f'{task}を{action}'
             title = f'{who}から頼まれた{task}' if who else f'{task}についての返事'
             verb = action.removesuffix('断った') + '断りました' if action.endswith('断った') else action[:-1] + 'ました'
@@ -305,6 +381,22 @@ def structures(material, origins, occupied):
                 title = f'{who}から頼まれた{task}を{action}とき'
                 decision = f'{task}の返事を保留し、{action}'
                 criterion = f'いったん返事を保留し、{when}、{task}を{verb.removeprefix(when)}。'
+            elif repeated[who, task] > 1:
+                group = read_request_group(source['text'])
+                if group and not group.when:
+                    rest = [item for item in group.decisions if item.task != task]
+                    other = 'と'.join(item.task for item in rest)
+                    decision = f'{other}と一緒に頼まれた{task}を{action}'
+                    criterion = decision.removesuffix(action) + verb + '。'
+                    if len(rest) == 1 and rest[0].answer != action:
+                        criterion = f'{other}は{rest[0].polite}が、{task}は{verb}。'
+                        detail = f'{task}を{action}のは、{reason}からです。'
+                    if (who, task) in seen:
+                        title = f'{who}から{other}と{task}を頼まれたとき'
+                seen.add((who, task))
+            if marker := markers.get(source['field']):
+                title += marker
+                decision += marker
             scenes = [scene(answer, reason), scene(source, decision)]
             connection = ('CRITERION_EXPRESSION', '返事の決め手')
             scope = 'in_this_record'

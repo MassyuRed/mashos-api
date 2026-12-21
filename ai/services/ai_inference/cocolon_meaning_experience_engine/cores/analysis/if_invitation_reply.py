@@ -1,0 +1,177 @@
+"""A previous reply to an invitation is a starting point, not today's decision."""
+import re
+
+from .if_choice_commitments import reply_conflict
+
+
+INVITATION_REPLY = """
+今回は、友人などから新しく受けた誘いに、自分がどう考えて返事をするかを比べます。以前の回答は以前の出来事だけです。今回はまだ行くとも断るとも決めていません。誘われた日や空いている日、急な用事、翌朝の事情を決めつけません。本人や相手の台詞を作りません。
+次の三つの異なる選び方を一つずつ。各案のlabel、choiceのtext、unknownのtext、frictions、unmodelled_factorsには順に次の日本語を使います。choiceは本人が返事の前にできる一文だけです。前の案を繰り返しません。
+① 休む時間を残す自分／予定表を開き、帰ってから一人で休む時間を取れるか確かめます。／帰宅後にどれだけ時間が残るかは分かりません。／予定を見直すこと／帰宅できる時刻
+② 自分の希望を確かめる自分／誘われていなくても自分から行きたいかどうかを考えます。／返事の前に考える時間を取れるかは分かりません。／自分の希望を言葉にすること／考える時間
+③ 別の日を提案する自分／その日に都合がつかなければ、自分から別の日を提案します。／別の日にお互いの都合が合うかは分かりません。／別の日の予定を確かめること／都合が合う日
+三案で変えるのは判断の目安です。条件はすべて原文のままrequired_conditionsに残します。過去の断った理由、相手の反応や気持ちはどの提案にも書きません。"""
+
+
+_INVITED = re.compile(
+    r'^(?:(?:私|僕|わたし|自分)は、?)?(?:(?:また|再び|今度は|今回は)、?)?(?P<peer>友人|友達|友だち|同僚|仲間|家族)(?:から|に)'
+    r'(?P<activity>食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
+_REPLY = re.compile(r'(?:返事|返信|答え方|返し方)[^。「」]{0,28}(?:考え|し|決め)たい(?:です)?。?$')
+
+
+def considering_invitation(intent):
+    """Only a request to consider one's own reply, never an already settled one."""
+    return bool(_INVITED.match(intent) and _REPLY.search(intent) and not re.search(
+        r'「|」|と聞いた|訂正|撤回|行きたくない|断りたい|別の日にしたくない|必ず行く|'
+        r'返事を?し(?:た(?!い)|ました)|(?:断る|行く)と決め(?:た(?!い)|ました)|と答えた(?!い)', intent))
+
+
+# Only assert a conflict if the reason is copied as an established fact.
+# Looking up tomorrow's plans, or asking "予定が入ったらどうするか", remains possible.
+_CIRCUMSTANCES = (
+    (r'(用事|仕事|予定|先約)が入(?:った|りました)', r'{}が入(?:った|っている|っています)'),
+    (r'(翌朝|次の朝|明日の朝)[はもが]早かった', r'{}[はもが]早(?:い|かった)'),
+    (r'(予定|都合|日程)が合わなかった', r'{}が合(?:わない|わなかった)'),
+)
+_CAUSE = r'(?=ので|ため|から[、。]|ですから|ですので|という前提で|。|$)'
+
+
+def invitation_conflict(context, intent, limits, material, short_reasons):
+    """Keep the date of the reply separate from when the friends might meet."""
+    current = '。'.join([intent, *limits])
+    past = '。'.join(row['text'] for row in context)
+    for source, statement in _CIRCUMSTANCES:
+        for noun in set(re.findall(source, past)):
+            condition = statement.format(noun) + _CAUSE
+            if re.search(condition, material) and not re.search(condition, current):
+                return '以前の誘いに返事をしたときと比べて、今回はどんな事情を考えに入れたいですか？'
+    if any(rule.search(material) for rule in short_reasons):
+        return '以前の誘いに返事をしたときと比べて、今回はどんな事情を考えに入れたいですか？'
+    if re.search(r'(?:友人|友達|友だち|相手|同僚|仲間|家族)の(?:都合|希望)だけで(?:参加|返事|行くかどうか)を決め(?:る|ます)(?:[。]|$)', material):
+        return '誘いに返事をするとき、ご自身は何を大切にして決めたいですか？'
+    if re.search(r'(?:友人|友達|友だち|相手|同僚|仲間|家族)[がは]「|(?:予定|気持ち)を決めつけ|'
+                 r'(?:朝|昼|夜|土曜|日曜)なら大丈夫|(?:用事|仕事)が入ってしまい、', material):
+        return '誘いに返事をする前に、ご自身で確かめておきたいことは何ですか？'
+    return reply_conflict('invitation', limits, material)
+
+
+# In some replies the uncertainty occupies the choice field, the effort
+# occupies the uncertainty field and the factor is given as its reason.
+# The heading, effort and factor must independently agree on the same choice.
+_SHIFTED = {
+    '自分の希望を確かめる自分': (
+        '返事の前に考える時間を取れるかは分かりません。', '自分の希望を言葉にすること', '考える時間'),
+    '別の日を提案する自分': (
+        '別の日にお互いの都合が合うかは分かりません。', '別の日の予定を確かめること', '都合が合う日'),
+}
+
+
+def _shifted(row):
+    step, point = row['nodes'][-2:]
+    if row['label'] not in _SHIFTED:
+        return False
+    uncertainty, effort, factor = _SHIFTED[row['label']]
+    if (step['text'] != uncertainty or point['text'] != effort or point['unknown_reasons'] != [factor]
+            or (row['frictions'], row['unmodelled_factors']) not in (([effort], [factor]), ([factor], [effort]))):
+        return False
+    row.update(frictions=[effort], unmodelled_factors=[factor],
+               nodes=[*row['nodes'][:-1], dict(point, text=uncertainty)])
+    return True
+
+
+def _priority_questions(intent, limits):
+    """Only the author's stated aim can distinguish these ways of thinking.
+
+    Match the current wish independently of the activity, the anchor and
+    the old answer. Do not turn a calendar constraint into a known clash.
+    """
+    opening = _INVITED.match(intent)
+    event, peer = opening['activity'], opening['peer']
+    wish = re.sub(r'^(?:次は|今度は|今回は)、?', '', intent[opening.end():])
+    if re.fullmatch(
+            rf'{peer}に会いたい気持ちも、?(?:一人|ひとり)で休む時間も大切にしたい(?:です)?。'
+            r'(?:どんなふうに|どう)返事をするか考えたい(?:です)?。?', wish):
+        return {
+            '休む時間を残す自分':
+                f'{peer}と{event}に行くなら、何時に帰れば一人で休む時間も取れそうか、予定表で確かめます。'
+                '会いたい人と過ごす時間と、一人で休む時間の両方を予定に入れる自分をどう感じますか？',
+            '自分の希望を確かめる自分':
+                f'{event}に誘われていなくても、今、自分から{peer}に会いたいと思うか考えます。'
+                '会いたい気持ちと、いつ会うかを分けて考える自分でいたいですか？',
+            '別の日を提案する自分':
+                f'{event}に出かけると一人で休む時間が取れそうにないなら、{peer}に会いたい気持ちを伝えて、別の日を提案します。'
+                '休む時間を守りながら、会う機会もつくろうとする自分をどう思いますか？',
+        }
+    if re.fullmatch(
+            r'誘って(?:もらった|くれた)から行くと決めずに、?(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish):
+        return {
+            '休む時間を残す自分':
+                f'{event}から帰って休む時間を取れるか、予定表で確かめます。時間があっても、行きたいかどうかは改めて考えます。'
+                '誘われたとき、行けるかどうかと行きたいかどうかを分けて考える自分をどう感じますか？',
+            '自分の希望を確かめる自分':
+                f'もし誰にも誘われていなかったら、それでも自分から{event}に行きたいかを考えてみます。'
+                '声をかけてもらったときも、行きたいという気持ちを返事の決め手にする自分でいたいですか？',
+            '別の日を提案する自分':
+                f'{event}に行きたいと思ったら、誘われた日に都合がつかなくても、こちらから別の日を提案します。'
+                '行きたいと思ったときは、次の誘いを待たずに声をかける自分をどう思いますか？',
+        }
+    if re.fullmatch(r'(?:自分|私)の予定も大切にしながら、?(?:どう|どんなふうに)返事をするか考えたい(?:です)?。?', wish):
+        fixed = [m[1] for limit in limits if (m := re.fullmatch(
+            r'([月火水木金土日]曜日の予定|先に入れた予定|先約)は変え(?:ない|ません)。?', limit))]
+        plan = fixed[0] if len(fixed) == 1 else '自分の予定'
+        return {
+            '休む時間を残す自分':
+                f'{plan}はそのままにして、{event}から帰って休む時間まで取れそうか、予定表で確かめます。'
+                '人から誘われたとき、自分の予定も一つの約束として大切にする自分をどう感じますか？',
+            '自分の希望を確かめる自分':
+                f'{plan}と両立できるかを考える前に、まず{event}に行きたいかどうか、自分の気持ちを言葉にします。'
+                '誘いを受けるか決めるとき、予定の都合だけでなく、行きたいかどうかも大切にする自分でいたいですか？',
+            '別の日を提案する自分':
+                f'誘われた日が{plan}と重なるなら、{event}に行ける別の日を探して、{peer}に提案します。'
+                '予定が重なったとき、どちらかを諦める前に別の機会を探す自分をどう思いますか？',
+        }
+    return {}
+
+
+def invitation_views(rows, intent, *, priorities=False):
+    """Bind each reflection to an actual choice, even when the model swaps the cards.
+
+    A saved intention carries the original graph and title, not the private
+    wish. Its check therefore needs no event inferred from a previous answer.
+    """
+    if intent is not None and not considering_invitation(intent):
+        return None
+    event = _INVITED.match(intent)['activity'] if intent is not None else None
+    questions = {}
+    if priorities and intent is not None:
+        questions = _priority_questions(intent, [c['text'] for c in rows[0]['required_conditions']])
+        if not questions:
+            return None
+    result = []
+    seen = set()
+    for row in rows:
+        step = row['nodes'][-2]
+        action = step['text']
+        label = row['label']
+        shifted = _shifted(row)
+        if (row['label'] == '休む時間を残す自分' and
+                action == '予定表を開き、帰ってから一人で休む時間を取れるか確かめます。'):
+            text = (f'予定表を開き、{event}から帰ったあとに一人で休む時間がどれだけ残るか確かめます。'
+                    '次に誘われたときも、休む時間を予定の一つとして考えて返事をする自分をどう感じますか？')
+        elif (row['label'] == '自分の希望を確かめる自分' and
+                (shifted or action == '誘われていなくても自分から行きたいかどうかを考えます。')):
+            label = '行きたい気持ちを確かめる自分'
+            text = (f'誘われていなくても、自分から{event}に行きたいと思うか考えてみます。'
+                    '声をかけてもらったとき、まず自分の気持ちを確かめてから答える自分でいたいですか？')
+        elif (row['label'] == '別の日を提案する自分' and
+                (shifted or action == 'その日に都合がつかなければ、自分から別の日を提案します。')):
+            text = (f'誘われた日に都合がつかなければ、{event}に行けそうな別の日をこちらから提案します。'
+                    '予定が合わなくても、会いたいときには別の機会をつくろうとする自分をどう思いますか？')
+        else:
+            return None
+        seen.add(row['label'])
+        nodes = list(row['nodes'])
+        if event:
+            nodes[-2] = dict(step, text=questions.get(row['label'], text))
+        result.append(dict(row, label=label, nodes=nodes))
+    return result if len(seen) == len(rows) == 3 else None

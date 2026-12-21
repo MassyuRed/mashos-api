@@ -64,7 +64,9 @@ _DECIDED = re.compile(
     r'|(?P<sign>垂れ幕|懸け幕|のぼり旗|のぼり|立て看板|吊り看板|のれん))'
     r'(?P<form>を選んだ|に決めた|を使うと決めた|にすると決めた)')
 _OWNER = re.compile(rf'{_SELF}[はが]、?')
-_ORDER = re.compile(r'(?P<first>最初(?:は|に)|初めは|はじめは)|(?P<last>最後(?:は|に)|最終的に(?:は)?|結局)|(?:その後|次(?:は|に)|途中で)')
+_ORDER = re.compile(r'(?P<first>最初(?:は|に)|初めは|はじめは)|(?P<last>最後(?:は|に)|最終的に(?:は)?|結局)'
+                    r'|(?P<continued>その後|そのあと|次(?:は|に)|それから|続いて|今度は)|途中で')
+_OPTION_QUESTION = re.compile(r'(?:は(?:どう(?:ですか|かな)?)?|でどう(?:ですか)?)[？?]')
 _REVISED = re.compile(r'(?:に決め直した|を選び直した)$')
 # A separate completed errand between two turns cannot explain either
 # decision. Do not skip an arbitrary sentence, especially a correction.
@@ -91,6 +93,7 @@ class _Conversation:
     # A labelled remark followed by the writer's decision, for each turn.
     decisions: tuple[tuple[str, str, str], ...] = ()
     breaks: tuple[int, ...] = ()
+    continuations: tuple[int, ...] = ()
 
     @property
     def action(self):
@@ -607,7 +610,7 @@ def _alternating_choices(topic, passage):
     # The two PLAN units can hold at most eight complete quoted passages.
     if len(lines) < 4 or len(lines) % 2 or len(lines) // 2 + len(gaps) > 8:
         return
-    remarks, choices = [], []
+    remarks, choices, continuations = [], [], []
     for i in range(0, len(lines), 2):
         if not (remark := _attributed_line(lines[i])):
             return
@@ -630,6 +633,16 @@ def _alternating_choices(topic, passage):
         if last and not (revision or order and order['last']):
             return
         choice = _choice(topic, decision, (remark[0],), True)
+        # Only a revision between two explicit decisions can omit its
+        # subject. The anonymous question must name just that option.
+        # A speaker, an intervening errand or a motive breaks this link.
+        if (not choice and choices and not last and not remark[0] and revision
+                and order and order['continued'] and len(choices) - 1 not in gaps):
+            choice = _choice(topic, decision, (), False)
+            if (not choice or choice[2] or not remark[1].startswith(choice[0])
+                    or not _OPTION_QUESTION.fullmatch(remark[1], len(choice[0]))):
+                return
+            continuations.append(len(choices))
         if not choice or choices and choices[-1][0] == choice[0]:
             return
         item, form, why = choice
@@ -642,13 +655,14 @@ def _alternating_choices(topic, passage):
     people = {p for p, _ in remarks if p}
     # The conversation can open with an uncredited remark. Only named
     # participants establish distinct people; each choice still needs its
-    # own writer outside the quotation, including the first choice.
+    # own writer outside the quotation or a bounded continuation.
     unnamed_tail = remarks[0][0] and len(remarks) >= 3 and not any(p for p, _ in remarks[1:])
     if ((len(people) < 2 and not unnamed_tail)
             or any(re.fullmatch(_QUALIFIED, p) for p in people)):
         return
     item, form, why = choices[-1]
-    return _Conversation(topic, tuple(remarks), item, form, why, False, False, (), (), tuple(choices), tuple(gaps))
+    return _Conversation(topic, tuple(remarks), item, form, why, False, False, (), (),
+                         tuple(choices), tuple(gaps), tuple(continuations))
 
 
 def preview(fields, nodes):
@@ -934,29 +948,58 @@ _POLITE = {'に決めた': 'に決めました', 'に決め直した': 'に決�
            'を使うと決めた': 'を使うと決めました', 'にすると決めた': 'にすると決めました'}
 
 
+def _continued_steps(scene):
+    """Keep consecutive revisions together until the writer starts a new turn."""
+    groups = []
+    for i in range(1, len(scene.decisions) - 1):
+        if not groups or i not in scene.continuations:
+            groups.append((scene.remarks[i][0], []))
+        groups[-1][1].append(scene.decisions[i])
+    parts = []
+    for speaker, decisions in groups:
+        lead = f'{speaker}が話したあと、自分は' if speaker else 'その後、'
+        if len(decisions) == 1:
+            item, form, _ = decisions[0]
+            parts.append(lead + item + _POLITE[form] + '。')
+        else:
+            items = '、'.join(item for item, _, _ in decisions)
+            parts.append(lead + items + 'の順に選び直しました。')
+    return ''.join(parts)
+
+
 def _long_sequence(scene, brief, full, shared_start):
     """Keep every change, with names marking the order, never the motive."""
     middle = scene.decisions[1:-1]
     if any(why or form not in ('に決め直した', 'を選び直した') for _, form, why in middle):
         return
     items = '、'.join(item for item, _, _ in middle)
-    changes = f'{items}の順に選び直しました。' + brief[-1]
+    ending = '選び直し、' if scene.continuations and not scene.why else '選び直しました。'
+    changes = f'{items}の順に' + ending + brief[-1]
     summary = brief[0] + changes
     opening = scene.remarks[0][0]
     start = f'{opening}が話したあと、' if opening else '冒頭の発言者は書かれていません。'
-    parts = []
-    for (speaker, _), (item, _, _) in zip(scene.remarks[1:-1], middle, strict=True):
-        when = f'{speaker}が話したあとに' if speaker else '次に'
-        parts.append(when + item)
+    if scene.continuations:
+        steps = _continued_steps(scene)
+    else:
+        parts = []
+        for (speaker, _), (item, _, _) in zip(scene.remarks[1:-1], middle, strict=True):
+            when = f'{speaker}が話したあとに' if speaker else '次に'
+            parts.append(when + item)
+        steps = '、'.join(parts) + 'と順に選び直しました。'
     speaker = scene.remarks[-1][0]
     end = f'続いて{speaker}が話しました。' if speaker else 'その次の発言は、誰のものか書かれていません。'
-    path = '自分は' + brief[0] + '、'.join(parts) + 'と順に選び直しました。'
+    path = '自分は' + brief[0] + steps
     # Contrast the closing remark with the writer's own final decision.
     detail = start + path + full[-2] + full[-1]
     sequence = start + path + end + full[-1]
     # The compact graph card can carry the intermediate choices and
     # their order too. Keep the exact final reason beside the action.
     flow = path + brief[-1]
+    if scene.continuations and not any(p for p, _ in scene.remarks[1:]):
+        questions = '、'.join(f'「{words}」' for _, words in scene.remarks[1:])
+        detail = (full[0] + full[1] + f'続く{questions}は、誰の発言か書かれていません。'
+                  + f'自分は{items}と選び直し、' + brief[-1])
+        flow = start + flow
     return summary, changes if shared_start else summary, detail, sequence, flow if len(flow) <= 160 else summary
 
 
@@ -1005,7 +1048,8 @@ def _alternating_comparison(scenes):
                 decision = (f'自分が{item}{form}のは、{ground}からです。' if reason else
                             f'自分は{item}{_POLITE[form]}。')
                 sequence.append(lead + decision)
-        if len(scene.decisions) > 4 and (compact := _long_sequence(scene, brief, full, shared_start)):
+        compact_path = len(scene.decisions) > 4 or (scene.continuations and len(scene.decisions) == 4)
+        if compact_path and (compact := _long_sequence(scene, brief, full, shared_start)):
             summary, change, story, shorter, flow = compact
             summaries.append(summary)
             comparisons.append(change)
@@ -1027,6 +1071,10 @@ def _alternating_comparison(scenes):
         return
     contexts = ([['選んだ理由', scene.why] for scene in scenes] if a.why and b.why else
                 [['自分の判断', text] for text in summaries])
+    for index, scene in enumerate(scenes):
+        if scene.continuations and not scene.why:
+            item, form, _ = scene.decisions[-2]
+            contexts[index] = ['直前の選択', item + form]
     return dict(title=f'{a.topic}を決めるまで', criterion=criterion, description=brief, detail=detail,
                 labels=labels, contexts=contexts, choice_titles=labels, choice_summaries=summaries,
                 flow_summaries=flows)
