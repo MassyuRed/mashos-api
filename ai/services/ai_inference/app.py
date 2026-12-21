@@ -109,6 +109,7 @@ except Exception:
     def install_active_user_touch_middleware(app: FastAPI) -> None:
         return None
 from middleware_api_contract import install_api_contract_middleware
+from emlis_private_access import ProductionAccess, WEB_ORIGIN, production_api, public_access_enabled
 try:
     from middleware_request_perf import install_request_perf_middleware
 except Exception:
@@ -284,19 +285,26 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
         app = FastAPI(title=APP_NAME, version="1.0.0")
 
     app.add_middleware(
-        _CandidateCORS,
-        allow_origins=_candidate_origins(),
-        allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
-    )
-    app.add_middleware(
         GZipMiddleware,
         minimum_size=max(512, int(os.getenv("API_GZIP_MINIMUM_SIZE", "1024") or "1024")),
     )
 
     # Phase8++: global active_users touch middleware (best-effort)
     install_active_user_touch_middleware(app)
+    origins = _candidate_origins()
+    if production_api():
+        if WEB_ORIGIN not in origins:
+            origins.append(WEB_ORIGIN)
+        app.state.public_access_enabled = public_access_enabled()
+        app.add_middleware(ProductionAccess, public_access_enabled=app.state.public_access_enabled)
+    # Handle preflights and reject foreign Origins before any user lookup.
+    app.add_middleware(
+        _CandidateCORS,
+        allow_origins=origins,
+        allow_credentials=True,
+        allow_methods=["*"],
+        allow_headers=["*"],
+    )
     install_api_contract_middleware(app, piece_preview=preview_candidate)
     install_request_perf_middleware(app)
 

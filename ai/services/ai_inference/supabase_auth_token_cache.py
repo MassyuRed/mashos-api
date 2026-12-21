@@ -131,9 +131,9 @@ def _cache_set(key: str, user_id: Optional[str], expires_at: float) -> None:
                 break
 
 
-async def _verify_with_supabase(access_token: str) -> Optional[str]:
+async def _fetch_verified_user(access_token: str) -> Optional[str]:
     if not _SUPABASE_URL or not _SUPABASE_API_KEY:
-        return None
+        raise RuntimeError("Auth is unavailable")
 
     url = f"{_SUPABASE_URL}/auth/v1/user"
     headers = {
@@ -141,27 +141,33 @@ async def _verify_with_supabase(access_token: str) -> Optional[str]:
         "apikey": _SUPABASE_API_KEY,
     }
 
-    try:
-        client = await get_async_client()
-        resp = await client.get(url, headers=headers, timeout=_TIMEOUT)
-    except Exception as exc:
-        logger.debug("Supabase auth verify request failed: %s", exc)
+    client = await get_async_client()
+    resp = await client.get(url, headers=headers, timeout=_TIMEOUT)
+    if resp.status_code in {400, 401, 403}:
         return None
-
     if resp.status_code != 200:
-        # Invalid / expired / revoked token
-        return None
+        raise RuntimeError("Auth is unavailable")
+    data = resp.json()
+    if not isinstance(data, dict) or not isinstance(data.get("id"), str) or not data["id"]:
+        raise RuntimeError("Invalid Auth response")
+    return data["id"]
 
+
+async def _verify_with_supabase(access_token: str) -> Optional[str]:
     try:
-        data = resp.json()
+        return await _fetch_verified_user(access_token)
     except Exception:
+        logger.debug("Supabase auth verify request failed")
         return None
 
-    uid = data.get("id")
-    if not uid:
-        return None
 
-    return str(uid)
+async def resolve_user_id_verified_fresh(access_token: str) -> Optional[str]:
+    """Always consult Auth. Reuse that result in downstream route checks only."""
+    uid = await _fetch_verified_user(access_token)
+    if _VERIFY_ENABLED:
+        ttl = _CACHE_TTL if uid else _NEG_TTL
+        _cache_set(_digest_token(access_token), uid, time.time() + ttl)
+    return uid
 
 
 async def resolve_user_id_verified_cached(access_token: str) -> Optional[str]:

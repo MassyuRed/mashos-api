@@ -520,7 +520,7 @@ def install_active_user_touch_middleware(app: FastAPI) -> None:
         path = request.url.path or ""
         method = (request.method or "").upper()
 
-        if not _should_consider(path, method):
+        if request.scope.get("emlis.skip_active_touch") or not _should_consider(path, method):
             return await call_next(request)
 
         token = _extract_bearer_token(request.headers.get("authorization"))

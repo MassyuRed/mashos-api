@@ -18,6 +18,7 @@ from fastapi import FastAPI, Header, HTTPException, Request, Response
 from pydantic import BaseModel
 
 from api_account_visibility import _require_user_id
+from emlis_private_access import WEB_ORIGIN, production_api, public_access_enabled
 from subscription_projection import _allow_legacy_profile_tier, build_subscription_state, fetch_rows
 from supabase_client import get_async_client, sb_post_rpc
 
@@ -242,6 +243,10 @@ async def available_price(config: StripeSettings, plan_code: PlanCode, price_id:
 
 
 def checkout_price_id(config: StripeSettings, plan_code: PlanCode) -> str | None:
+    # Gate new offers and sessions only. Existing contracts, notifications,
+    # management and cancellation continue to use the configured price IDs.
+    if production_api() and (not public_access_enabled() or (config.livemode and config.origin != WEB_ORIGIN)):
+        return None
     if not config.checkout_open or (plan_code == "premium" and not config.premium_checkout_open):
         return None
     return config.price_for(plan_code)

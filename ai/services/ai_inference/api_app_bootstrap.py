@@ -33,12 +33,30 @@ class AppStartupResponse(AppBootstrapResponse):
     startup: Dict[str, Any] = Field(default_factory=dict)
 
 
+def _web_access_flags(app: Optional[FastAPI]) -> Dict[str, bool]:
+    public_access = getattr(getattr(app, "state", None), "public_access_enabled", None)
+    if public_access is None:
+        return {}
+    # Site announcement only. Account eligibility and current Stripe price
+    # still require authenticated billing status and checkout validation.
+    plus_sales = False
+    if public_access is True:
+        from api_stripe_web import checkout_price_id, settings
+        from emlis_private_access import WEB_ORIGIN
+
+        config = settings()
+        plus_sales = bool(config and config.livemode and config.origin == WEB_ORIGIN
+                          and checkout_price_id(config, "plus"))
+    return {"public_access_enabled": public_access, "web_plus_sales_enabled": plus_sales}
+
+
 def _feature_flags(app: Optional[FastAPI] = None, *, piece_publication: bool = False) -> Dict[str, bool]:
     piece_flags = piece_feature_flags_for_app(app)
     if not piece_publication:
         piece_flags.update(dict.fromkeys(PIECE_PUBLICATION_FEATURES, False))
     return {
         **piece_flags,
+        **_web_access_flags(app),
         "account_delete_enabled": True,
         "follower_sharing_enabled": follower_sharing_enabled(),
         "emlis_threads_enabled": read_enabled(),
@@ -152,6 +170,7 @@ def register_app_bootstrap_routes(app: FastAPI) -> None:
     @app.get("/app/bootstrap", response_model=AppBootstrapResponse)
     async def get_app_bootstrap(request: Request, response: Response) -> AppBootstrapResponse:
         response.headers["Vary"] = PIECE_PUBLICATION_HEADER
+        response.headers["Cache-Control"] = "no-store"
         client_meta = extract_client_meta(request.headers)
         return AppBootstrapResponse(**_bootstrap_payload(
             client_meta=client_meta, app=request.app, piece_publication=wants_piece_publication(request)))
