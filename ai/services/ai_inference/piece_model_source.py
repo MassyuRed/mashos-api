@@ -592,6 +592,25 @@ def build_piece_model_messages(prepared, *, include_authoring_constraints=False,
                 instruction += ('\nUSER_INTERPRETATION_CORRECTIONは本人の説明を原入力と別の出所で保持します。'
                     '訂正されたAIの文章は来歴であり、本人の事実でも本文材料でもありません。'
                     '本文欄のない訂正sourceは撤回の来歴だけで、旧引用を本文へ戻さないでください。')
+        if len(control['field_slots']) == 4:
+            from cocolon_meaning_experience_engine.preparation_sources import corrected_field_pair
+            # The deployed writer has three slots. Only the two complete
+            # fields of the same original may share one. Keep independent
+            # offsets and constraints, including those on the action.
+            first, second = corrected_field_pair(control['field_slots'])
+            for section in (control, control.get('content_selection'), control.get('authoring_constraints')):
+                if not section or 'field_slots' not in section:
+                    continue
+                slots = section['field_slots']
+                if 'memo_action_1' in slots:
+                    slots.setdefault('memo_0', {})['following_action'] = slots.pop('memo_action_1')
+                for old, new in (('answer_text_private_2', 'answer_text_private_1'), ('memo_3', 'memo_2')):
+                    if old in slots:
+                        slots[new] = slots.pop(old)
+            control['field_slots']['memo_0']['literal'] = first + second
+            instruction += ('\n出力は3欄です。memo_0は考えたことと行動を原文の順につないだliteralを、'
+                '句読点も含めて一度だけそのまま書いてください。answer_text_private_1には残す回答だけを、'
+                'memo_2には訂正後の本人の言葉だけを、各欄のliteral_rangesどおり一度ずつ書いてください。')
         # payload() is detached. Private sources/private_json/request_id are
         # unchanged; every transmitted slice still uses its raw coordinates.
         wire = _json(material)

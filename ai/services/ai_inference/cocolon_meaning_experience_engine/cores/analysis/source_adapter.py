@@ -125,6 +125,8 @@ class AnalysisSource:
     bound_setting_concern: bool = False
     # The saved reply excerpt locates an update. It is control, not evidence.
     direct_feeling_target: str | None = field(default=None, repr=False)
+    # Parser view for a whole answer named by an explicit saved correction.
+    corrected_answer_feeling: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)

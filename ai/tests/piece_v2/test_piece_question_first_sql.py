@@ -184,3 +184,64 @@ def test_change_the_answer_itself_after_the_observation(
     if new:
         assert text.count(new) == 1
     flow._finish_saved_case(case, question_db, tier)
+
+
+@pytest.mark.parametrize('rounds,action', [(2, ''), (2, '私は資料を調べた。'), (3, '私は資料を調べた。')])
+def test_revise_earlier_answer_keep_selected_and_original(question_db, monkeypatch, rounds, action):
+    import json
+    import httpx
+    import piece_model_source as model
+    import piece_v2_preview_service as preview
+    import test_b05_answer_correction_application as flow
+    import test_b05_question_first_handoff as handoff
+    from cocolon_meaning_experience_engine.piece_semantic_admission import (
+        PIECE_FIELD_SLOTS_FORMAT, PieceSemanticError, _piece_model_body,
+    )
+
+    def distinct_answers(*args, **kwargs):
+        if rounds == 3:
+            kwargs['answer_texts'][0] = '今は、私は嬉しい。'
+        return prepare_question_first(*args, **kwargs)
+
+    monkeypatch.setattr(handoff, 'prepare_question_first', distinct_answers)
+    monkeypatch.setattr(flow, 'ACTION', action)
+    monkeypatch.setitem(flow.EXPLANATIONS, 'REVISE', '「私は怖かった」ではなく「私は寂しかった」です。')
+    case = flow.answer_correction_case(question_db, monkeypatch, tier='premium', rounds=rounds,
+        question_first=True, issue=False)
+    _, prepared = preview._prepare_model_inputs(case['handoff'], case['request'])
+    memo = prepared.payload()['sources'][0]['original']['memo']
+    expected = [memo + action, flow.LATEST_ADD, '私は寂しかった']
+    calls = []
+
+    def generate(request):
+        data = json.loads(request.content)
+        wire = data['messages'][1]['content']
+        assert '私は怖かった' not in wire and '今は、私は嬉しい' not in wire
+        slots = json.loads(wire)['control']['field_slots']
+        assert set(slots) == {'memo_0', 'answer_text_private_1', 'memo_2'}
+        if action:
+            assert slots['memo_0']['literal'] == memo + action
+            for altered in (memo, action + memo, memo + action + action, memo + '私は断った。'):
+                raw = json.dumps(dict(field_blocks=dict(
+                    memo_0=altered, answer_text_private_1=flow.LATEST_ADD, memo_2=expected[-1])))
+                with pytest.raises(PieceSemanticError, match='piece_model_field_slots_shape'):
+                    _piece_model_body(raw, prepared=prepared, candidate_format=PIECE_FIELD_SLOTS_FORMAT)
+        calls.append(1)
+        raw = json.dumps(dict(field_blocks=dict(memo_0=expected[0],
+            answer_text_private_1=expected[1], memo_2=expected[2])), ensure_ascii=False)
+        return httpx.Response(200, json=dict(model=data['model'], candidate_format=PIECE_FIELD_SLOTS_FORMAT,
+            choices=[dict(finish_reason='stop', message=dict(role='assistant', content=raw))]))
+
+    factory = model.SharedPieceModelSource
+    monkeypatch.setattr(model, 'SharedPieceModelSource',
+        lambda **kw: factory(**kw, transport=httpx.MockTransport(generate)))
+    monkeypatch.setenv('PIECE_MODEL_SOURCE', model.CMEE_9B_SELECTOR)
+    monkeypatch.setenv('EMLIS_NATURAL_REPLY_ENDPOINT', 'https://synthetic.invalid/v1/chat/completions')
+    monkeypatch.setenv('EMLIS_NATURAL_REPLY_MODEL', model.NINE_B_MODEL)
+    monkeypatch.setenv('EMLIS_NATURAL_REPLY_API_KEY', 'synthetic-existing-piece-key-32')
+    case['preview'] = flow.PiecePreviewService(source_adapter=case['adapter'])
+    case['issued'] = flow.run(case['preview'].issue_original('Bearer ' + case['token'],
+        case['request'], **case['issue_args']))
+    assert case['issued']['content_payload']['body_blocks'] == expected
+    flow._finish_saved_case(case, question_db, 'premium')
+    assert calls == [1]

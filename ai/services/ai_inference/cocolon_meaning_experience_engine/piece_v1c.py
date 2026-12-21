@@ -1287,8 +1287,10 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
     )
     if type(body_blocks) is not tuple or not body_blocks or any(type(b) is not str for b in body_blocks):
         raise unavailable('piece_model_body_shape')
-    text = '\n\n'.join(body_blocks)
-    artifact = PieceArtifact(body_blocks, text, hashlib.sha256(text.encode()).hexdigest(),
+    from .piece_refined import pack_corrected_original
+    visible = pack_corrected_original(meaning, plan, body_blocks)
+    text = '\n\n'.join(visible)
+    artifact = PieceArtifact(visible, text, hashlib.sha256(text.encode()).hexdigest(),
                              'short_essay', ('short_essay',))
     admitted_blocks, source_edits = body_blocks, ()
     allow_grouped = realization_profile == MODEL_MEMO_SELECTION_PROFILE
@@ -1342,6 +1344,7 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
         validate_piece_model_preservation(meaning, plan, reduced, allow_grouped_answered_thought=allow_grouped)
     if realization_profile in MODEL_REALIZATION_PROFILES:
         blocks, edits, source_formats = _realize_admitted_model_blocks(meaning, plan, admitted_blocks)
+        blocks = pack_corrected_original(meaning, plan, blocks)
         from .piece_refined import PieceRefinedMeaning, PieceCorrectedSourceSnapshot
         from .piece_deep_insight import PieceDeepInsightSourceSnapshot
         if (type(meaning) is PieceRefinedMeaning
@@ -1383,7 +1386,7 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
         raise unavailable('piece_model_realization_profile')
     selected = choose_format(tier=tier, requested=requested_format,
         eligible=('short_essay',), recommended='short_essay')
-    artifact = PieceArtifact(body_blocks, text, artifact.piece_text_hash, selected, ('short_essay',))
+    artifact = PieceArtifact(visible, text, artifact.piece_text_hash, selected, ('short_essay',))
     return artifact
 
 

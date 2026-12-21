@@ -291,13 +291,26 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
     def invalid(_):
         raise ValueError('piece_model_nonfinite_json')
     value = json.loads(raw, object_pairs_hook=_unique_object, parse_constant=invalid)
+    max_fields = 3
     if candidate_format == PIECE_FIELD_SLOTS_FORMAT:
         from .preparation_sources import piece_model_field_slots
         material = prepared.payload()
         slots = piece_model_field_slots(material)
+        # A corrected answer can require four independently checked input
+        # fields. A raw body supplied without server slots stays capped at three.
+        max_fields = len(slots)
         require(type(value) is dict and set(value) == {'field_blocks'}
-                and type(value['field_blocks']) is dict
-                and set(value['field_blocks']) == set(slots), 'piece_model_field_slots_shape')
+                and type(value['field_blocks']) is dict, 'piece_model_field_slots_shape')
+        if len(slots) == 4:
+            from .preparation_sources import corrected_field_pair
+            received = value['field_blocks']
+            thought, action = corrected_field_pair(slots)
+            require(set(received) == {'memo_0', 'answer_text_private_1', 'memo_2'}
+                    and received['memo_0'] == thought + action, 'piece_model_field_slots_shape')
+            # Split only at the proven boundary of the unmodified candidate.
+            value = dict(field_blocks=dict(memo_0=thought, memo_action_1=action,
+                answer_text_private_2=received['answer_text_private_1'], memo_3=received['memo_2']))
+        require(set(value['field_blocks']) == set(slots), 'piece_model_field_slots_shape')
         from .piece_interactions import received_interaction_fields
         fields = _two_line_memo_fields(material, slots, value['field_blocks'])
         fields = _repeated_diary_action(material, slots, fields)
@@ -324,7 +337,7 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
     else:
         require(candidate_format is None, 'piece_model_candidate_format')
     require(type(value) is dict and set(value) == {'body_blocks'}
-            and type(value['body_blocks']) is list and 1 <= len(value['body_blocks']) <= 3
+            and type(value['body_blocks']) is list and 1 <= len(value['body_blocks']) <= max_fields
             and all(type(b) is str and b.strip() for b in value['body_blocks']),
             'piece_model_body_shape')
     canonical(value).encode('utf-8')

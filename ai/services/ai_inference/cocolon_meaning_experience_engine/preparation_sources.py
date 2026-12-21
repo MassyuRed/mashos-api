@@ -104,6 +104,34 @@ def piece_material(source, *, expected_owner_id: str, tier: str = 'free') -> dic
     }
 
 
+def _four_corrected_fields(sources, partition, operation):
+    if (operation != 'REVISE' or len(partition) != 4 or len(sources) < 4
+            or sources[0]['role'] != 'ORIGINAL_INPUT'
+            or sources[-2]['role'] != 'SUPPLEMENTAL_ANSWER'
+            or sources[-1]['role'] != 'USER_INTERPRETATION_CORRECTION'):
+        return False
+    return [(item['source_id'], item['field_path']) for item in partition] == [
+        (sources[0]['source_id'], 'memo'), (sources[0]['source_id'], 'memo_action'),
+        (sources[-2]['source_id'], 'answer_text_private'), (sources[-1]['source_id'], 'memo')]
+
+
+def corrected_field_pair(slots):
+    """Return two exact source strings for one transport slot, or fail closed."""
+    if tuple(slots) != ('memo_0', 'memo_action_1', 'answer_text_private_2', 'memo_3'):
+        raise ValueError('piece_model_block_partition')
+    pair = []
+    for name in ('memo_0', 'memo_action_1'):
+        slot = slots[name]
+        text = ''.join(row['literal'] for row in slot['literal_ranges'])
+        if (not text or '\n' in text or '\r' in text
+                or hashlib.sha256(text.encode('utf-8')).hexdigest() != slot['field_sha256']):
+            raise ValueError('piece_model_block_partition')
+        pair.append(text)
+    if not pair[0].endswith(('。', '！', '!')):
+        raise ValueError('piece_model_block_partition')
+    return tuple(pair)
+
+
 def _corrected_piece_model_material(source, *, expected_owner_id, tier):
     from dataclasses import asdict
     from .piece_refined import _validate_corrected_source, refined_source_ref, corrected_history_ranges, corrected_answer_ranges
@@ -152,7 +180,10 @@ def _corrected_piece_model_material(source, *, expected_owner_id, tier):
                 groups[-1].append([start, end])
             partition.extend(dict(source_id=item['source_id'], field_path=field, scalar_ranges=group)
                 for group in groups)
-    if not partition or len(partition) > 3:
+    # The three-paragraph public contract is unchanged. Keep the two
+    # original fields separate on the wire for independent source review.
+    if not partition or (len(partition) > 3 and not _four_corrected_fields(
+            material['sources'], partition, source.correction_update_operation)):
         raise ValueError('piece_model_block_partition')
     material.update(task='PIECE_MODEL_BODY', control=dict(source_stage='corrected_observation',
         source_ref=refined_source_ref(source), block_partition=partition, format_type='short_essay',
@@ -413,7 +444,9 @@ def piece_model_field_slots(material):
                     and not (control.get('effective_round_sources') is True
                         and 2 <= len(sources) <= 4 and sources[0]['role'] == 'ORIGINAL_INPUT'
                         and all(s['role'] == 'SUPPLEMENTAL_ANSWER' for s in sources[1:])))
-                or type(partition) is not list or not 1 <= len(partition) <= 3):
+                or type(partition) is not list or not partition
+                or (len(partition) > 3 and not (control.get('interpretation_correction') is True
+                    and _four_corrected_fields(sources, partition, control.get('active_source_update'))))):
             raise ValueError
         by_id = {s['source_id']: s for s in sources}
         if len(by_id) != len(sources):

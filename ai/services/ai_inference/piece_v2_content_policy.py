@@ -793,7 +793,9 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_ed
     if validate_feeling_circumstance_body(meaning, artifact.body_blocks):
         check_existing_detectors(artifact.piece_text)
         return
-    body_blocks = split_linked_original_action(meaning, plan, artifact.body_blocks) or artifact.body_blocks
+    from cocolon_meaning_experience_engine.piece_refined import split_corrected_original
+    body_blocks = (split_linked_original_action(meaning, plan, artifact.body_blocks)
+                   or split_corrected_original(meaning, plan, artifact.body_blocks))
     anchor = relative_feeling_anchor_blocks(meaning, plan) if allow_bound_editorial else None
     answered = (answered_self_understanding_paragraphs(meaning)
                 if allow_bound_editorial or allow_grouped_answered_thought else None)

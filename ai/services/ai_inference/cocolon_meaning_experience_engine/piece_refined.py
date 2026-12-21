@@ -277,7 +277,9 @@ def _corrected_source_set(original, correction, *, as_of, prior_corrections=(), 
 def _corrected_projection(original, correction, *, as_of, prior_corrections=(), answer_sources=(),
                           circumstance_control=None, direct_feeling_correction_ids=()):
     """Apply the shared original-clause updates without selecting every ADD."""
-    from .cores.analysis.intent_compiler import _active_sources, _REPLACEMENT, _WITHDRAWAL, _self_propositions
+    from .cores.analysis.intent_compiler import (
+        _active_sources, _REPLACEMENT, _WITHDRAWAL, _self_propositions, _corrected_feeling_answer,
+    )
     from .cores.analysis.source_adapter import _time, source_field_text
     _require(type(prior_corrections) is tuple
         and all(type(c) is InterpretationCorrectionSource for c in prior_corrections),
@@ -332,7 +334,8 @@ def _corrected_projection(original, correction, *, as_of, prior_corrections=(), 
         except AnalysisSourceError as exc:
             if str(exc) != 'analysis_supplement_interpretation_pending':
                 raise
-            opaque_ids.add(view.envelope.source_record_id)
+            if not _corrected_feeling_answer(view, frozen.sources):
+                opaque_ids.add(view.envelope.source_record_id)
     _require(circumstance_control is None or bound_feeling is not None,
         'piece_feeling_circumstance_source_binding')
     _require(not answer_sources or answer_sources[-1].answer_id not in opaque_ids,
@@ -1233,6 +1236,37 @@ def _plans(meaning):
         prior_revision_plans=tuple(compile_piece_artifact_plan(part) for part in meaning.prior_revisions))
 
 
+def _corrected_original_fields(meaning, plan):
+    if (type(meaning) is not PieceRefinedMeaning or type(meaning.source) is not PieceCorrectedSourceSnapshot
+            or meaning.source.correction_update_operation != 'REVISE' or meaning.source.prior_corrections
+            or len(meaning.source.answer_sources) < 2 or meaning.original is None
+            or len(meaning.prior_revisions) != 1 or meaning.supplemental is None
+            or meaning.prior_revisions[0].envelope.source_record_id != meaning.source.selected_answer_id
+            or tuple(len(p.block_node_ids) for _, p in refined_meaning_parts(meaning, plan)) != (2, 1, 1)):
+        return None
+    from piece_v2_content_policy import _piece_model_source_blocks
+    original = json.loads(meaning.source.original.saved_original_json)
+    fields = original['memo'], original['memo_action']
+    if (all(fields) and fields[0].endswith(('。', '！', '!'))
+            and _piece_model_source_blocks(meaning.original, plan.original_plan) == fields):
+        return fields
+
+
+def pack_corrected_original(meaning, plan, blocks):
+    """Only the exact, complete original fields may share a display paragraph."""
+    if len(blocks) == 4 and _corrected_original_fields(meaning, plan) == blocks[:2]:
+        return (blocks[0] + blocks[1], *blocks[2:])
+    return blocks
+
+
+def split_corrected_original(meaning, plan, blocks):
+    if len(blocks) == 3 and type(meaning) is PieceRefinedMeaning:
+        fields = _corrected_original_fields(meaning, plan)
+        if fields and blocks[0] == ''.join(fields):
+            return (*fields, *blocks[1:])
+    return blocks
+
+
 def validate_refined_preservation(meaning, plan, artifact):
     from .piece_v1c import PieceArtifact, PieceGenerationRequest
     _require(type(meaning) is PieceRefinedMeaning and type(plan) is PieceRefinedPlan
@@ -1254,11 +1288,12 @@ def validate_refined_preservation(meaning, plan, artifact):
         check_existing_detectors(artifact.piece_text)
         return
     parts = refined_meaning_parts(meaning, plan)
-    _require(len(artifact.body_blocks) == sum(len(child.block_node_ids) for _, child in parts),
+    reviewed = split_corrected_original(meaning, plan, artifact.body_blocks)
+    _require(len(reviewed) == sum(len(child.block_node_ids) for _, child in parts),
         'piece_refined_artifact_binding')
     offset = 0
     for part, child_plan in parts:
-        blocks = artifact.body_blocks[offset:offset + len(child_plan.block_node_ids)]
+        blocks = reviewed[offset:offset + len(child_plan.block_node_ids)]
         offset += len(blocks)
         text = '\n\n'.join(blocks)
         child = PieceArtifact(blocks, text, _sha(text.encode()), 'short_essay', ('short_essay',))
@@ -1278,7 +1313,7 @@ def realize_refined_piece_artifact(meaning, plan, *, tier, requested_format):
     else:
         parts = tuple(realize_piece_artifact(part, child, tier='free', requested_format=None)
             for part, child in refined_meaning_parts(meaning, plan))
-        blocks = tuple(b for p in parts for b in p.body_blocks)
+        blocks = pack_corrected_original(meaning, plan, tuple(b for p in parts for b in p.body_blocks))
     text = '\n\n'.join(blocks)
     artifact = PieceArtifact(blocks, text, _sha(text.encode()), 'short_essay', ('short_essay',))
     validate_refined_preservation(meaning, plan, artifact)

@@ -15,7 +15,7 @@ from uuid import uuid4
 from ...contracts import EngineStatus
 from .intent_compiler import (ObservedGraph, NODE_KINDS, compile_observed_graph, _proposition,
                               _CANONICAL_CONTENT, _RESULT_STEMS, _CHANGE_PAST,
-                              _FEELING_PAST, _FEELING_PAST_NEGATIVE,
+                              _FEELING_PAST, _FEELING_PAST_NEGATIVE, _ANSWER_FEELING_PAST, _answer_feeling_proposition,
                               _te_action_proposition, _burden_predicate,
                               _protective_wish_proposition, _proposition_meaning,
                               PeriodComparison, compare_period_meaning)
@@ -446,6 +446,11 @@ def _safe_label(node, graph, *, owner_scope=None, source_set_ref=None, source_me
         return q.text + '（原文・分類候補）'
     parts = node.proposition
     replay = _proposition(node.visible_label)
+    if (replay is None and node.update_refs and any(
+            update.update_ref in node.update_refs and update.operation == 'REVISE'
+            and any(ref in node.evidence_refs for ref in update.replacement_evidence_refs)
+            for update in graph.source_updates)):
+        replay = _answer_feeling_proposition(node.visible_label)
     if parts and parts.dependent_form == 'TE_BEFORE_PAST_CHANGE' and _te_order_context(node, graph):
         dependent = _te_action_proposition(node.visible_label)
         if dependent is not None:
@@ -464,7 +469,8 @@ def _safe_label(node, graph, *, owner_scope=None, source_set_ref=None, source_me
         phrase = ''.join(noun + case for case, noun in parts.arguments)
         return phrase + _CHANGE_PAST[parts.predicate_lemma] + '（記録された変化）'
     if parts.result_state == 'PAST_FEELING':
-        forms = _FEELING_PAST_NEGATIVE if parts.polarity == 'negative' else _FEELING_PAST
+        forms = (_FEELING_PAST_NEGATIVE if parts.polarity == 'negative' else
+                 _ANSWER_FEELING_PAST if parts.predicate_lemma in _ANSWER_FEELING_PAST else _FEELING_PAST)
         scope = '（誰の気持ちかは未確定）' if parts.actor == 'UNSPECIFIED' else '（記録された気持ち）'
         phrase = (''.join(noun + case for case, noun in parts.arguments)
                   + ('なかった' if parts.polarity == 'negative' else 'あった')

@@ -30,6 +30,7 @@ def _fields(owner, snapshot):
 @pytest.mark.parametrize('tier, answers, index', [
     ('plus', ['私は仲間を守りたい。'], 0),
     ('premium', ['私は嬉しかった。', '私は資料を調べた。'], 0),
+    pytest.param('premium', ['私は怖かった。', '私は嬉しかった。'], 0, id='first-feeling'),
     ('premium', ['私は資料を調べた。', '私は日程を決めた。', '私は嬉しかった。'], 1),
     ('premium', ['私は資料を調べた。', '私は嬉しかった。', '私は約束を守りたい。'], 2),
 ])
@@ -56,9 +57,15 @@ def test_saved_revision_preserves_the_other_rounds(
             authored_at=qdb.query('SELECT clock_timestamp() AS t')['rows'][0]['t']))
     assert dto['state'] == 'COMPLETED'
     before = sql_snapshot(qdb, owner)
-    assert _fields(owner, before) == [memo, action, *answers]
     old = answers[index].rstrip('。')
-    new = '私は家族を守りたい'
+    if old == '私は怖かった':
+        # The existing uncorrected answer remains out of scope.
+        assert before['members'][0]['thread']['data']['analysis_material']['reason_codes'] == [
+            'analysis_supplement_interpretation_pending']
+        new, rendered = '私は寂しかった', '寂しかった（記録された気持ち）'
+    else:
+        assert _fields(owner, before) == [memo, action, *answers]
+        new, rendered = '私は家族を守りたい', '家族を守ることへの希望'
     explanation = f'「{old}」ではなく「{new}」です。'
     revised = run(correct(service, owner, dto, text='ご自身が大切にしたいこと', explanation=explanation))
     assert revised['state'] == 'COMPLETED' and revised['correction_saved']
@@ -77,7 +84,9 @@ def test_saved_revision_preserves_the_other_rounds(
     assert artifact and coverage['mapped_count'] == 1
     graph = artifact.safe_projection(authenticated_owner_scope=owner)
     text = artifact.safe_text_projection(authenticated_owner_scope=owner)['text']
-    assert '家族を守ることへの希望' in text and '費用を記録する' in text
+    assert rendered in text and '費用を記録する' in text
+    if old == '私は怖かった':
+        assert '嬉しかった（記録された気持ち）' in text and '怖かった' not in text
     assert old not in [n.visible_label for n in artifact.graph.nodes]
     private = dict(private_storage_evidence(artifact), coverage=coverage, source_record_refs=[parent])
     result = qdb.query('select public.analysis_cumulative_commit($1,$2,$3,$4::jsonb,$5::jsonb,$6,$7,$8) as id',
@@ -91,7 +100,7 @@ def test_saved_revision_preserves_the_other_rounds(
         [owner, rid, month], 'service_role')
     item, = value['rows'][0]['value']['items']
     assert item['content_text'] == text
-    node = next(n for n in graph['nodes'] if '家族' in n['visible_label'])
+    node = next(n for n in graph['nodes'] if rendered in n['visible_label'])
     result = qdb.query('select public.analysis_cumulative_evidence($1,$2,$3) as value',
         [owner, rid, node['node_ref']], 'service_role')
     evidence, = cumulative._project_evidence(owner, result['rows'][0]['value'])
@@ -103,7 +112,9 @@ def test_saved_revision_preserves_the_other_rounds(
     older, = previous['members']
     legacy = admission.prepare_emlis_analysis_material(_request(dict(older, tier=tier, now=previous['now'])),
         owner_scope=owner, original_record=older['original'], as_of=material['as_of'], original_targets_only=True)
-    assert legacy['reason_codes'] == ['analysis_correction_target_unresolved']
+    reason = ('analysis_supplement_interpretation_pending' if old == '私は怖かった'
+              else 'analysis_correction_target_unresolved')
+    assert legacy['reason_codes'] == [reason]
     last = [e for e in older['events'] if e['kind'] == 'OBSERVATION'][-1]['payload']['artifact']
     for target in (older['thread']['data'], last):
         target.update(analysis_material=legacy, analysis_state=legacy['state'])
@@ -132,3 +143,31 @@ def test_withdraw_one_answer_without_erasing_other_answers():
     material = prepare(saved, request=answer_request(saved, ['私は演奏を続けたい。', '私は撮影を続けたい。']))
     assert [f['text'] for f in material['active_fields']] == ['私は資料を読んだ。', '私は撮影を続けたい。']
     assert material['graph']['source_updates'][0]['operation'] == 'WITHDRAW'
+
+
+@pytest.mark.parametrize('answers', [
+    ['私は怖かった。', '私は怖かった。'],
+    ['怖かった。'],
+    ['妹は怖かった。'],
+    ['私は怖かったと思う。'],
+    ['私は怖かった。私は資料を読んだ。'],
+    ['「私は怖かった」と友人が話した。'],
+])
+def test_feeling_revision_requires_one_unambiguous_complete_self_answer(answers):
+    saved = saved_update('「私は怖かった」ではなく「私は寂しかった」です。', memo='私は資料を読んだ。', action='')
+    material = prepare(saved, request=answer_request(saved, answers))
+    assert material['coverage']['active_state'] == 'PENDING'
+    assert not material['active_fields']
+
+
+def test_prior_complete_answer_policy_remains_verifiable_after_a_feeling_revision():
+    saved = saved_update('「私は嬉しかった」ではなく「私は悲しかった」です。', memo='私は資料を読んだ。', action='')
+    request = answer_request(saved, ['私は嬉しかった。'])
+    current = prepare(saved, request=request)
+    assert [f['text'] for f in current['active_fields']] == ['私は資料を読んだ。', '私は悲しかった']
+    options = dict(owner_scope=current['owner_scope'], original_record=saved['original'], as_of=current['as_of'])
+    legacy = admission.prepare_emlis_analysis_material(request, correction_scope='answers', **options)
+    assert legacy['reason_codes'] == ['analysis_correction_replacement_unsupported']
+    assert admission.rederive_saved_emlis_analysis_material(request, saved=legacy, **options) == legacy
+    assert admission.rederive_saved_emlis_analysis_material(
+        request, saved=legacy, discard_verified_legacy=True, **options) is None

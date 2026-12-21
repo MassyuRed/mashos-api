@@ -643,7 +643,8 @@ def _standalone_finite_feeling_witness(nucleus, proposition):
     # Shared negative affect is not grammatical negation. The complete
     # anxiety clause's grammatical polarity and written modifier jointly retain
     # its scope. Negative polarity alone proves neither absence nor improvement.
-    negative_affect = proposition.predicate_lemma == '不安だ' or existential_anxiety
+    negative_affect = (proposition.predicate_lemma == '不安だ' or existential_anxiety
+                       or proposition.predicate_lemma in _ANSWER_FEELING_PAST)
     if negative_affect and (
             {'operator:positive_change', 'semantic_role:current_change'} & set(frame.attribute_codes)
             or (('operator:negation' in frame.attribute_codes) != (proposition.polarity == 'negative'))):
@@ -2522,6 +2523,13 @@ def _fragment(source, nucleus, plan=None, *, _protective_contrast=False):
     span = next((s for s in source.spans if s.span_id == span_id), None)
     if ref is None or span is None:
         return None
+    if (source.corrected_answer_feeling and len(source.evidence) == 1
+            and source.envelope.source_role in {'SUPPLEMENTAL_ANSWER', 'USER_INTERPRETATION_CORRECTION'}
+            and ref.field_path == 'memo'
+            and source_field_text(source, 'memo')[ref.scalar_start:ref.scalar_end] == span.raw_text):
+        feeling = _answer_feeling_proposition(span.raw_text)
+        if feeling and _standalone_finite_feeling_witness(nucleus, feeling):
+            return span.raw_text, ref, feeling
     if (source.bound_setting_concern and source.envelope.source_role == 'SUPPLEMENTAL_ANSWER'
             and len(source.evidence) == 1 and source.scoped_memo_range is None):
         # Only the present feeling is asserted. Its entire uncertain object
@@ -3177,6 +3185,41 @@ def _direct_feeling_target_matches(original, plan, target, selected, quoted):
             and field[target.scalar_start:target.scalar_end].rstrip('。．.') == selected)
 
 
+_ANSWER_FEELING_PAST = {
+    stem + 'い': stem + 'かった' for stem in ('怖', 'こわ', '寂し', 'さびし', 'さみし', '悲し', 'つら', '辛', '苦し')
+}
+
+
+def _answer_feeling_proposition(value):
+    """Only a complete, explicit, affirmative first-person past feeling."""
+    subject = re.match(r'(?:私|僕|ぼく|俺|おれ|わたし|自分)は(?:[、，][ \u3000]*)?', value)
+    if subject:
+        finite = value[subject.end():].removesuffix('です')
+        for lemma, past in _ANSWER_FEELING_PAST.items():
+            if finite == past:
+                return ObservedProposition('SELF', (), lemma, 'positive', 'feeling', 'past',
+                    (('SELF_TOPIC', 0, subject.end()), ('FINITE_FEELING', subject.end(), len(value))),
+                    result_state='PAST_FEELING')
+
+
+def _corrected_feeling_answer(source, sources):
+    """Let a quoted answer reach the same uniqueness and ownership checks."""
+    if source.envelope.source_role != 'SUPPLEMENTAL_ANSWER' or len(source.evidence) != 1:
+        return False
+    value = source_field_text(source, 'memo').strip().rstrip('。．.')
+    if not _answer_feeling_proposition(value):
+        return False
+    for other in sources:
+        if (other.record_ref != source.record_ref
+                or other.envelope.source_role != 'USER_INTERPRETATION_CORRECTION'):
+            continue
+        text = source_field_text(other, 'memo').strip().rstrip('。．.')
+        match = _REPLACEMENT.fullmatch(text) or _WITHDRAWAL.fullmatch(text)
+        if match and match['old'].rstrip('。．.') == value:
+            return True
+    return False
+
+
 def _answer_correction_target(original, views, old):
     """Resolve a quoted whole answer once, within this occasion only.
 
@@ -3201,8 +3244,10 @@ def _answer_correction_target(original, views, old):
     raise AnalysisSourceError('analysis_correction_target_unresolved')
 
 
-def _active_sources(source_set, *, original_targets_only=False):
+def _active_sources(source_set, *, correction_scope='current'):
     """Apply whole-clause corrections to occurrences before period grouping."""
+    if correction_scope not in {'original', 'answers', 'current'}:
+        raise AnalysisSourceError('analysis_correction_target_unresolved')
     originals = {s.record_ref: s for s in source_set.sources
                  if s.envelope.source_role == 'ORIGINAL_INPUT'}
     bound_feelings = {s.record_ref: s.feeling_circumstance_ranges[0] for s in source_set.sources
@@ -3231,11 +3276,13 @@ def _active_sources(source_set, *, original_targets_only=False):
             # This answer has already been re-read with its actual question and
             # original evidence by the shared CMEE source owner.
             if answer.feeling_circumstance_ranges is None and answer.received_meaning_ranges is None:
+                if correction_scope == 'current' and _corrected_feeling_answer(answer, source_set.sources):
+                    answer = replace(answer, corrected_answer_feeling=True)
                 _admit_ordinary_supplement(answer, earlier, excluded)
             views.append(answer)
             continue
         old = match['old'].rstrip('。．.')
-        if not original_targets_only and answer.envelope.source_role == 'USER_INTERPRETATION_CORRECTION':
+        if correction_scope != 'original' and answer.envelope.source_role == 'USER_INTERPRETATION_CORRECTION':
             original = _answer_correction_target(original, views, old)
         targets = []
         for ref in original.evidence:
@@ -3288,6 +3335,9 @@ def _active_sources(source_set, *, original_targets_only=False):
             view = scoped_source_view(answer, leading + match.start('new'),
                                       leading + match.end('new'))
             earlier = tuple(source for source in views if source.record_ref == answer.record_ref)
+            if (correction_scope == 'current' and original.envelope.source_role == 'SUPPLEMENTAL_ANSWER'
+                    and _answer_feeling_proposition(match['new'])):
+                view = replace(view, corrected_answer_feeling=True)
             claims = _self_propositions(view)
             if direct_feeling_update:
                 # The old occurrence is only an update target. Only the new
@@ -3327,9 +3377,9 @@ def _observed_claim_signature(kind, proposition, label, polarity, modality, time
     return (kind, meaning, polarity, modality, time, occurrence_scope, day_scope, occasion_scope, categories)
 
 
-def compile_observed_graph(source_set: AnalysisSourceSet, *, original_targets_only=False) -> ObservedGraph:
+def compile_observed_graph(source_set: AnalysisSourceSet, *, correction_scope='current') -> ObservedGraph:
     active_sources, excluded, updates, replacement_updates = _active_sources(
-        source_set, original_targets_only=original_targets_only)
+        source_set, correction_scope=correction_scope)
     nodes, edges, gaps = [], [], []
     conflict_evidence = {}
     annotation_claims = {}
@@ -3750,7 +3800,7 @@ class AnalysisSemanticMapGraph:
     grouped_choice_candidates_json: str = '[]'
 
 
-def analysis_semantic_source_duties(frozen, fields, *, original_targets_only=False):
+def analysis_semantic_source_duties(frozen, fields, *, correction_scope='current'):
     """Move the existing source/unknown/relation responsibilities to map input.
 
     The general map remains the model's interpretation. These are only the
@@ -3768,7 +3818,7 @@ def analysis_semantic_source_duties(frozen, fields, *, original_targets_only=Fal
         local = replace(frozen, members=(member,), sources=sources,
             category_records=tuple(r for r in frozen.category_records
                 if r.saved_record_ref == member.saved_record_ref))
-        graph = compile_observed_graph(local, original_targets_only=original_targets_only)
+        graph = compile_observed_graph(local, correction_scope=correction_scope)
         occurrence_refs = {}
         for node in graph.nodes:
             if node.proposition is None:
