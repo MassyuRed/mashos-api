@@ -1286,7 +1286,9 @@ def sql_source(monkeypatch):
             assert 'code' not in json.loads(db.proc.stdout.readline())
         async def rpc(name, payload):
             args = ','.join(f'{key} => ${i}' for i,key in enumerate(payload,1))
-            params = [json.dumps(v,ensure_ascii=False) if isinstance(v,(dict,list)) else v for v in payload.values()]
+            # PGlite binds the question ID list as a native uuid[].
+            params = [json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) and key != 'p_question_ids'
+                      else v for key, v in payload.items()]
             result = await asyncio.to_thread(db.query, f'select public.{name}({args}) as value', params, 'service_role')
             if 'code' in result: raise HTTPException(409, result['code'])
             return result['rows'][0]['value']

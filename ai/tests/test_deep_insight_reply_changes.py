@@ -25,15 +25,18 @@ from test_deep_insight_question_generation import ask, material, run, select_the
 
 def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_lane,
                        record_target='最終的に断る決め手', record_text=None, record_action='', record_field='thought',
-                       theme_name='人間関係', theme_angle='priority', record_ask='引用した内容の理由'):
+                       theme_name='人間関係', theme_angle='priority', record_ask='引用した内容の理由',
+                       record_age_days=1, before_map=None):
+    assert 'code' not in db.query('alter table public.emotions add column is_secret boolean not null default false')
     for migration in ('20261121185000_deep_insight_theme_cooldown.sql',
-                      '20261121190000_deep_insight_theme_candidate_context.sql'):
+                      '20261121190000_deep_insight_theme_candidate_context.sql',
+                      '20261221093000_analysis_deep_insight_answer_context.sql'):
         sql_script(db, migration)
     assert 'code' not in db.query('insert into auth.users values ($1)', [OWNER])
     assert 'code' not in db.query("insert into public.profiles values ($1,'premium')", [OWNER])
     assert 'code' not in db.query("""insert into public.emotions values
-        ($1,$2,(now()-interval '1 day') at time zone 'UTC',$3,$4,array['生活'],array['平穏'],'[]')""",
-        [str(UUID(int=899)), OWNER, record_text if record_text is not None else quote + '。', record_action])
+        ($1,$2,(now()-$5::int*interval '1 day') at time zone 'UTC',$3,$4,array['生活'],array['平穏'],'[]')""",
+        [str(UUID(int=899)), OWNER, record_text if record_text is not None else quote + '。', record_action, record_age_days])
 
     def call(name, **payload):
         return asyncio.run(maps._rpc(name, dict(p_user_id=OWNER, **payload)))
@@ -63,6 +66,9 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
         saved = call('deep_insight_answer', p_question_id=qid, p_answer_text=answer)
         assert saved['question']['answer_text'] == answer
         answers[qid] = (candidate.text, answer)
+
+    if before_map:
+        before_map(db, call, answers)
 
     def author(request):
         body = json.loads(request.content)

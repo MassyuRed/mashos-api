@@ -2,8 +2,9 @@
 import hashlib
 import re
 
-from .ordinary_choice_evidence import _SELF_REFERENCE
-from .paired_requests import _REPLY, _SINGLE, _TASK, _known_reason, read_request_group
+from .deferred_replies import _FINAL
+from .ordinary_choice_evidence import _PLAN_CHANGE, _SELF_REFERENCE
+from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group
 
 _PERSONAL_REPLY = re.compile(rf'{_SELF_REFERENCE}は、?(?P<task>{_TASK})(?:を|は)(?P<reply>{_REPLY})')
 _BACKGROUND = re.compile(
@@ -44,9 +45,11 @@ def _reason(text):
                 return candidate
 
 
-def needs_receipts(snapshot):
-    return any(row.get('deep_insight', {}).get('lane') == 'records' and _reason(row['original']['memo'])
-               for row in snapshot['members'])
+def reason_question_ids(owner, snapshot):
+    # Theme answers are self-reports and do not reference another record.
+    return [row['original']['id'] for row in snapshot['members']
+            if (q := row.get('deep_insight')) and q.get('user_id') == owner
+            and q.get('lane') == 'records' and _reason(row['original']['memo'])]
 
 
 def verified_targets(owner, snapshot, material):
@@ -88,14 +91,15 @@ def verified_targets(owner, snapshot, material):
         text = original[name]
         start, end = receipt.get('start'), receipt.get('end')
         other = original.get(sibling)
-        if (not text or source.get(field) != text
+        other_key = 'action' if field == 'thought' else 'thought'
+        if (not text or source.get(field) != text or source.get(other_key) != other
                 or type(start) is not int or type(end) is not int or not 0 <= start < end <= len(text)
                 or receipt.get('literal_sha256') != hashlib.sha256(text[start:end].encode()).hexdigest()):
             continue
         # The target key was issued for the entire ledger span, even when
         # only one clause appeared in the question. Rebuild it on the live row.
         reference = _source(source, field=field, text=text, recorded_at=source['created_at'])
-        anchor = _bind_anchor(reference, text[start:end])
+        anchor = reference and _bind_anchor(reference, text[start:end])
         if not anchor or anchor.start != start or anchor.end != end:
             continue
         scope = (target, field, anchor.span_start, anchor.span_end)
@@ -104,9 +108,6 @@ def verified_targets(owner, snapshot, material):
         if other:
             # Never use a second field as a source of unasked motives. Allow
             # only a neutral background or the exact request answered here.
-            other_key = 'action' if field == 'thought' else 'thought'
-            if source.get(other_key) != other:
-                continue
             if not _BACKGROUND.fullmatch(other):
                 event = _SINGLE.fullmatch(other.removesuffix('。')) if other_key == 'thought' else None
                 decision = _PERSONAL_REPLY.fullmatch(text.removesuffix('。'))
@@ -202,19 +203,25 @@ def structures(material, origins, occupied):
         quotes = origins.get(answer['field'])
         # A PLAN may omit only the sentence-ending punctuation. Keep the
         # full saved original in the evidence, including its final stop.
+        link = row.get('decision_source')
+        reason = _reason(answer['text']) if link else None
         allowed = ('RECORDED', 'PERSON_JUDGMENT')
         if 'answer_theme' in row:
             # A desired limit can clarify a preference, never a past action.
+            allowed += ('PERSON_WISH',)
+        elif reason and quotes and len(quotes) == 1 and any(
+                pattern.fullmatch(reason) for pattern in (_FINAL, _PLAN_CHANGE, _REASON)):
+            # The model can label even a complete past scheduling fact as
+            # a wish. Only the separately witnessed reply supplies the action.
             allowed += ('PERSON_WISH',)
         if not quotes or any(mode not in allowed
                              or quote not in (answer['text'], answer['text'].removesuffix('。'))
                              for mode, quote in quotes):
             continue
         question = row['deep_insight_question']
-        if link := row.get('decision_source'):
+        if link:
             source = fields.get(link['field'])
-            if (not source or source['record'] in occupied or source['source_role'] != 'ORIGINAL_INPUT'
-                    or not (reason := _reason(answer['text']))):
+            if not reason or not source or source['record'] in occupied or source['source_role'] != 'ORIGINAL_INPUT':
                 continue
             selected = _decision(source['text'], question, link['start'], link['end'])
             proof = origins.get(source['field'])
