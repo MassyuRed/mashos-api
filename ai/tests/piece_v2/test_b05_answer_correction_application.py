@@ -58,7 +58,7 @@ def answer_correction_db(corrected_db):
 
 def answer_correction_case(db, monkeypatch, *, tier='free', rounds=1,
                            operation='REVISE', answer_operation='ADD', issue=True,
-                           extra_explanations=(), meeting=False):
+                           extra_explanations=(), meeting=False, question_first=False, ending=None):
     if meeting:
         texts = ['会議がうまくできませんでした']
         state, _, answer_calls = _prepare_natural(db, monkeypatch, tier=tier,
@@ -70,8 +70,13 @@ def answer_correction_case(db, monkeypatch, *, tier='free', rounds=1,
         # to Analysis claims or included in the selected Piece body.
         texts = ['私は怖かった。'] * (rounds - 1) + [
             LATEST_ADD if answer_operation == 'ADD' else ANSWERS[answer_operation]]
-        state, _, answer_calls = prepare_later_update(db, monkeypatch, rounds,
-            answer_operation, tier, action_text=ACTION, answer_texts=texts)
+        if question_first:
+            from test_b05_question_first_handoff import prepare_question_first
+            state, _, answer_calls = prepare_question_first(db, monkeypatch, tier, rounds,
+                action_text=ACTION, answer_texts=texts, ending=ending)
+        else:
+            state, _, answer_calls = prepare_later_update(db, monkeypatch, rounds,
+                answer_operation, tier, action_text=ACTION, answer_texts=texts)
         explanation = EXPLANATIONS[operation]
     owner, parent, token = state['owner'], state['source_id'], state['token']
     correction_calls = []
@@ -189,7 +194,8 @@ def _finish_saved_case(case, db, tier):
     after = run(case['service'].store.read(owner, input_id=case['parent']))
     for key in ('original', 'thread', 'events'):
         assert after[key] == case['snapshot'][key]
-    assert len(case['answer_calls']) == len(case['answer_texts']) + 1
+    question_first = case['snapshot']['thread']['data'].get('question_first') is True
+    assert len(case['answer_calls']) == (1 if question_first else len(case['answer_texts']) + 1)
     assert len(case['correction_calls']) == 1 + len(case['extra_explanations'])
     assert db.query('select count(*)::int as n from public.piece_quota_consumptions '
         'where owner_user_id=$1', [owner])['rows'][0]['n'] == 1

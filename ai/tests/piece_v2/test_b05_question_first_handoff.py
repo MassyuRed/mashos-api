@@ -19,16 +19,17 @@ from test_emlis_natural_reply_application import _active_application_owner
 from test_emlis_q3_application import qdb
 
 
-def prepare_question_first(db, monkeypatch, tier, rounds, *, ending=None, failed_saves=0):
+def prepare_question_first(db, monkeypatch, tier, rounds, *, ending=None, failed_saves=0,
+                           action_text='', answer_texts=None):
     owner, parent = str(uuid4()), str(uuid4())
     token = 'synthetic-question-first-piece-owner'
     memo = THREE if ending == 'stop' or rounds == 3 else ONE + '誘われたのに、悲しかった。' if rounds == 2 else ONE
     assert 'code' not in db.query('INSERT INTO auth.users VALUES ($1)', [owner])
     assert 'code' not in db.query('INSERT INTO public.profiles VALUES ($1,$2)', [owner, tier])
     result = db.query(
-        "INSERT INTO public.emotions VALUES ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',$3,'',"
+        "INSERT INTO public.emotions VALUES ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',$3,$5,"
         "array['仕事'],array['不安'],$4::jsonb)",
-        [parent, owner, memo, json.dumps([dict(type='不安', strength='medium')])])
+        [parent, owner, memo, json.dumps([dict(type='不安', strength='medium')]), action_text])
     assert 'code' not in result
     _bind(db, monkeypatch, owner, token)
     calls = []
@@ -55,7 +56,7 @@ def prepare_question_first(db, monkeypatch, tier, rounds, *, ending=None, failed
 
     if failed_saves:
         monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', fail_save)
-    answers = ('今は、私は嬉しい。', '今は、私は怖い。', '今は、私は寂しい。')
+    answers = answer_texts or ('今は、私は嬉しい。', '今は、私は怖い。', '今は、私は寂しい。')
     for index in range(rounds):
         if index:
             assert current['state'] == 'AWAITING_CONTINUE' and not current['current_observation'] and not calls

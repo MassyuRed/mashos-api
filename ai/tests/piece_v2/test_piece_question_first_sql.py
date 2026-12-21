@@ -20,6 +20,12 @@ def question_db(selected_answer_db):
     db = selected_answer_db
     before = _catalog(db)
     migrate(db, '20261213040000_piece_question_first.sql')
+    quota_writer = """select oid, proowner, prosecdef, proconfig, proacl::text from pg_proc
+                      where proname='piece_save_with_image_quota_v2'"""
+    quota = db.query(quota_writer)['rows']
+    assert len(quota) == 1
+    migrate(db, '20261221120000_piece_question_first_corrections.sql')
+    assert db.query(quota_writer)['rows'] == quota
     assert before == _catalog(db)
     return db
 
@@ -91,3 +97,67 @@ def test_existing_opening_and_followup_receipts_remain_valid(question_db, monkey
     assert 'code' not in visual, visual
     saved = rpc(db, 'piece_save_v2', _saved_args(case, visual))
     assert 'code' not in saved, saved
+
+
+@pytest.mark.parametrize('tier,rounds,ending,question_first', [
+    ('plus', 1, None, True), ('premium', 2, None, True), ('premium', 3, None, True),
+    ('premium', 1, 'stop', True), ('premium', 2, 'stop', True),
+    ('free', 1, None, False), ('premium', 3, None, False),
+])
+def test_corrected_piece_preserves_the_latest_answer_and_saves_once(
+        question_db, monkeypatch, tier, rounds, ending, question_first):
+    from test_b05_answer_correction_application import (
+        LATEST_ADD, answer_correction_case, _finish_saved_case,
+    )
+    case = answer_correction_case(question_db, monkeypatch, tier=tier, rounds=rounds,
+        question_first=question_first, ending=ending)
+    text = case['issued']['piece_text']
+    assert LATEST_ADD in text and '私は約束を守りたい' in text
+    assert all(excluded not in text for excluded in ('私は怖かった', '資料を調べた', '記録を受け取る'))
+    _finish_saved_case(case, question_db, tier)
+
+
+def test_three_writers_recheck_every_question_and_correction(question_db, monkeypatch):
+    from uuid import uuid4
+    from test_b05_answer_correction_application import answer_correction_case
+    from test_b05_answer_correction_sql_fence import WRITERS, _args, _sql_case, _sync
+    from test_b05_refined_source_fence_sql import _piece_state
+
+    db = question_db
+    case = _sql_case(answer_correction_case(db, monkeypatch, tier='premium', rounds=3,
+        question_first=True))
+    thread = case['snapshot']['thread']['id']
+    changes = {
+        'missing opening': "delete from public.emlis_thread_events where thread_id=$1 and kind='OPERATION' and payload->>'stage'='INITIAL'",
+        'missing question': "delete from public.emlis_thread_events where thread_id=$1 and kind='QUESTION' and round_index=1",
+        'missing checkpoint': "delete from public.emlis_thread_events where thread_id=$1 and kind='MEANING_UPDATE' and round_index=2",
+        'missing continue': "update public.emlis_thread_events set payload=payload-'status' where thread_id=$1 and kind='OPERATION' and round_index=1 and payload->>'status'='AWAITING_CONTINUE'",
+        'wrong receipt': "update public.emlis_thread_events set payload=payload-'reply' where thread_id=$1 and kind='OPERATION' and payload->>'stage'='NATURAL_REPLY_RECEIVED'",
+        'altered correction': "update public.emlis_thread_events set payload=payload-'source' where thread_id=$1 and kind='OPERATION' and payload->>'stage'='INTERPRETATION_CORRECTION'",
+        'wrong policy': "update public.emlis_input_threads set data=data-'question_first' where id=$1",
+    }
+    for op, writer in WRITERS.items():
+        for change in ('control', 'other owner', 'previous answer', 'stale correction', *changes):
+            assert 'code' not in db.query('BEGIN')
+            try:
+                args = _args(db, case, op)
+                if change == 'other owner':
+                    args['p_owner_user_id'] = str(uuid4())
+                elif change == 'previous answer':
+                    lineage = args['p_expected_source_state']['lineage']
+                    lineage['observation']['supplemental_answer_identity'] = case['handoff'].answer_sources[0].answer_id
+                elif change == 'stale correction':
+                    frozen = args['p_expected_source_state']['interpretation_correction']
+                    frozen['source']['correction_id'] = str(uuid4())
+                elif change in changes:
+                    _update(db, changes[change], [thread])
+                    _sync(db, case, args)
+                before = _piece_state(db)
+                result = rpc(db, writer, args)
+                if change == 'control':
+                    assert 'code' not in result, (op, change, result)
+                else:
+                    assert result.get('code') == 'P0001' and result['message'].startswith('PIECE_'), (op, change, result)
+                    assert before == _piece_state(db)
+            finally:
+                assert 'code' not in db.query('ROLLBACK')
