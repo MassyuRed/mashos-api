@@ -4710,7 +4710,7 @@ def _witnessed_grouped_choice_graph(graph, prepared, joined, group):
 def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidates, review):
     from .semantic_admission import (_check_public_primary_structures, _primary_structure_text_key,
         semantic_map_canonical)
-    from .structure_continuity import REVIEW_KEY, valid_axis_proof
+    from .structure_continuity import POOL_KEY, REVIEW_KEY, valid_axis_proof
 
     nodes, edges = json.loads(graph.nodes_json), json.loads(graph.edges_json)
     proofs = review.get(REVIEW_KEY)
@@ -4760,6 +4760,14 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             continue
         proof = dict(factor=candidate['factor'], roots=chosen_roots, records=records, contrasts=contrasts)
         if not valid_axis_proof(proof):
+            continue
+        # The exact choice comparison already owns these two events.
+        # A duplicate general description would win a tie on insertion order
+        # and lose the condition-specific title and continuity evidence.
+        if contrasts and any(item['proof'].get('choice_group')
+                             and item['proof']['roots'] == proof['roots']
+                             and item['proof']['contrasts'] == contrasts
+                             for item in review.get(POOL_KEY, ())):
             continue
         refs = [f'n{len(nodes) + i}' for i in range(1, len(scenes) + 1)]
         nodes.extend(dict(node, node_ref=ref) for node, ref in zip(scenes, refs, strict=True))
@@ -4887,7 +4895,10 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
                                                    additional_scopes=additional_scopes)):
                 review[REVIEW_KEY] = proof
                 if not (assignments or orders or bounded or scoped or distinctions):
-                    candidates = [visible for visible, _ in retained_axes if visible not in axes
+                    # Ordinary scenes receive their own proof below. Passing
+                    # them here without anchors discards unrelated comparisons.
+                    candidates = [visible for visible, raw in retained_axes if visible not in axes
+                                  and not raw.get('witnessed_ordinary_structure')
                                   and rejected_text.isdisjoint((visible['title'], visible['description'], visible.get('criterion')))]
                     if candidates and (proofs := witnessed_axes(prepared, joined['nodes'], retained_axes, candidates,
                                                               additional_scopes=additional_scopes)):
