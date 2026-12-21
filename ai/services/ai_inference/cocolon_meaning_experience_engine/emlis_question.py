@@ -4295,6 +4295,7 @@ class OpenExperience(NamedTuple):
     pending: bool = False
     hindsight: bool = False
     circumstances: bool = False
+    daily_choice: str = ""
 
 
 # The calendar constraint is explicit. Whether it can move and what
@@ -4310,7 +4311,7 @@ _SCHEDULE_ANSWERS = (
 
 
 def schedule_steps(scene, answers):
-    if not scene or not scene.pending or not 1 <= len(answers) <= 3:
+    if not scene or scene.daily_choice or not scene.pending or not 1 <= len(answers) <= 3:
         return None
     rows = [pattern.fullmatch(words.strip().rstrip('。．.')) for pattern, words in zip(_SCHEDULE_ANSWERS, answers)]
     return rows if all(rows) else None
@@ -4352,6 +4353,89 @@ _WEIGHING_VALUE = re.compile(
     r'(?:です)?')
 
 
+# The action may be preparation. Reading a message is not replying,
+# checking a price is not buying, and checking the weather is not going out.
+_EVERYDAY_OPTIONS = re.compile(
+    _DECISION_SELF +
+    r'(?:(?P<day>(?:(?:今日|明日|土日|週末|休日|休みの日|次の休み)(?:は|に)?[、，,]?)?'
+    r'(?:外出する|出かける|出掛ける|散歩に行く|散歩する|外に出る)か[、，,]?(?:家で|自宅で)?(?:ゆっくり)?休むか)|'
+    r'(?P<purchase>(?P<item>(?:新しい|欲しかった|気になっている|この|その)?(?:バッグ|かばん|鞄|靴|スニーカー|服|コート|'
+    r'財布|時計|本|自転車|スマホ|パソコン|イヤホン|カメラ|ゲーム|家具|机|椅子|ソファ))を買うか(?:どうか|[、，,]?買わないか)?)|'
+    r'(?P<timing>(?:今|今すぐ|今日(?:のうちに)?)(?P<message>返事|返信)(?:を)?するか[、，,]?'
+    r'明日(?:に|の朝に)?(?:(?P=message)を?)?するか))'
+    r'で?[、，,]?(?P<degree>まだ|少し|ちょっと)?(?P<state>迷う|迷います|迷ってい?(?:る|ます)|悩む|悩みます|悩んでい?(?:る|ます))')
+_EVERYDAY_ACTIONS = {
+    'day': re.compile(r'(?:天気予報|天気|予定|カレンダー|時刻表|地図)を(?:見|調べ|確認し)(?:た|ました)'),
+    'purchase': re.compile(r'(?:値段|価格|予算|残高|口コミ|レビュー|サイズ)を(?:見|調べ|確認し|比べ)(?:た|ました)'),
+    'timing': re.compile(r'(?:メール|メッセージ|LINE|連絡|内容|文面)を(?:確認した|確認しました|読んだ|読みました|読み返した|読み返しました)'),
+}
+
+
+def _everyday_choice(memo, action):
+    if not (match := _EVERYDAY_OPTIONS.fullmatch(memo)):
+        return None
+    kind = next(key for key in _EVERYDAY_ACTIONS if match[key])
+    if action and not _EVERYDAY_ACTIONS[kind].fullmatch(action):
+        return None
+    subject = match[kind]
+    if kind == 'purchase':
+        subject = match['item'] + 'を買うかどうか'
+    elif kind == 'timing':
+        subject = re.sub(r'(返事|返信)する', r'\1をする', subject)
+    subject = re.sub(r'か(?=家で|自宅で|ゆっくり|休む|明日)', 'か、', subject)
+    state = (match['degree'] or '') + ('迷っている' if match['state'].startswith('迷') else '悩んでいる')
+    prompt = f'{subject}を考えるとき、何が気になっていますか？'
+    observed = f'{subject}で{state}のですね。'
+    if action:
+        observed += action + 'と伺いました。'
+    return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind)
+
+
+_DAILY_TOPICS = {
+    'day': '天気|雨|暑さ|寒さ|疲れ|体調|体力|明日の予定|翌日の仕事|時間|交通費|混雑',
+    'purchase': '値段|価格|予算|出費|お金|使い道|サイズ|使いやすさ|履き心地|必要かどうか|置き場所',
+    'timing': '時間|時間帯|相手の都合|相手の反応|相手の気持ち|(?:返信|返事|メール)の内容|文面|言い方|伝え方',
+}
+_DAILY_WISHES = {
+    'day': r'(?:少し|ゆっくり|家で|外で|家でゆっくり)?(?:気分転換(?:を)?し|散歩(?:を)?し|出かけ|休み|体を休め|のんびりし|外の空気を吸い|外に出)たい',
+    'purchase': r'(?:(?:通勤|通学|仕事|旅行)(?:に|で)|毎日|長く|大切に|普段から)?(?:使い|履き|着|読み|持ち歩き)たい',
+    'timing': r'(?:今|今日中に|明日|早く|すぐに|落ち着いて|ゆっくり|きちんと|丁寧に)?(?:(?:返事|返信|連絡)(?:を)?し|返し|考え|伝え|内容を確認し)たい',
+}
+_DAILY_CRITERIA = {
+    'day': '天気|体調|体力|健康|休む時間|自分の気持ち|自分のペース|気分転換',
+    'purchase': '使いやすさ|使う頻度|履き心地|着心地|値段|価格|予算|必要性|品質|長く使えること',
+    'timing': '相手の都合|相手の気持ち|自分の時間|時間帯|正確さ|丁寧さ|(?:正確に|丁寧に|早く)伝えること',
+}
+_DAILY_ANSWERS = {
+    kind: (
+        re.compile(_DECISION_SELF + rf'(?P<topic>{topics})(?:が気にな(?:る|ります|ってい?る|ってい?ます)|が(?P<mood>心配|不安))?(?:です)?'),
+        re.compile(_DECISION_SELF + rf'(?P<wish>{_DAILY_WISHES[kind]})(?:です)?'),
+        re.compile(_DECISION_SELF + rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?:を(?:大事にし|大切にし|優先し|守り)たい)?|無理をしない(?:こと)?)(?:です)?'),
+    ) for kind, topics in _DAILY_TOPICS.items()
+}
+
+
+def _purchase_use(subject):
+    if re.search(r'(靴|スニーカー)を買う', subject):
+        return '履き'
+    if re.search(r'(服|コート)を買う', subject):
+        return '着'
+    return '読み' if '本を買う' in subject else '使い'
+
+
+def _everyday_followup(scene, rows):
+    if len(rows) == 1:
+        topic = rows[0]['topic']
+        if scene.daily_choice == 'purchase':
+            use = _purchase_use(scene.subject)
+            return 'pending_wish', f'{topic}が気になるのですね。買うとしたら、どんなときに{use}たいですか？'
+        ask = 'どんなふうに過ごしたいですか？' if scene.daily_choice == 'day' else 'どんなふうに返事をしたいですか？'
+        return 'pending_wish', f'{topic}が気になる中で、{ask}'
+    if len(rows) == 2:
+        decide = {'day': '過ごし方', 'purchase': '買うかどうか', 'timing': '返事のタイミング'}[scene.daily_choice]
+        return 'pending_priority', f"{rows[1]['wish']}のですね。{decide}を決めるとき、何を大切にしたいですか？"
+
+
 _WEIGHING_BARE = (_WEIGHING_CONCERN, _WEIGHING_WISH, _WEIGHING_VALUE)
 _WEIGHING_WITH_SELF = tuple(re.compile(_DECISION_SELF + p.pattern) for p in _WEIGHING_BARE)
 _WEIGHING_QUOTED_REVISION = re.compile(
@@ -4376,6 +4460,19 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
     The old words must name exactly one active answer or be a contrast within
     the answer being given now. Do not resolve ambiguous references.
     """
+    if scene and scene.daily_choice and 1 <= len(answers) <= 3:
+        rows = [pattern.fullmatch(raw.strip().rstrip('。．.'))
+                for pattern, raw in zip(_DAILY_ANSWERS[scene.daily_choice], answers)]
+        if not all(rows):
+            return None
+        if scene.daily_choice == 'purchase':
+            use = _purchase_use(scene.subject)
+            # A wish to wear shoes cannot explain how the author would use
+            # a bag. The same distinction applies to the selection criterion.
+            if any(verb != use and any(verb + suffix in row[0] for row in rows for suffix in ('たい', '心地'))
+                   for verb in ('履き', '着', '読み')):
+                return None
+        return [WeighingAnswer(i, row) for i, row in enumerate(rows)]
     if (not scene or not scene.pending or not 1 <= len(answers) <= 3
             or not _WEIGHING_REPLY.fullmatch(scene.feeling)):
         return None
@@ -4421,6 +4518,8 @@ def schedule_prompt(scene, answers):
     if len(answers) >= 3:
         return None
     concerns = weighing_steps(scene, answers)
+    if scene and scene.daily_choice:
+        return _everyday_followup(scene, concerns) if concerns else None
     if concerns and len(concerns) == 1:
         if concerns[0].start():
             issue = concerns[0]['topic']
@@ -4459,6 +4558,8 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
     """Return a bounded question and a noncausal observation of the same evidence."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
+    if everyday := _everyday_choice(memo, action):
+        return everyday if issued_prompt in (None, everyday.prompt) else None
     rephrase = False
     response_first = action and _reaction_in_thought(memo, action)
     if response_first:
@@ -4788,7 +4889,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     elif experience:
         if action:
             # Bind the follow-up to the writer's response, not the request.
-            if _reaction_in_thought(first, action):
+            if experience.daily_choice or _reaction_in_thought(first, action):
                 spans.insert(0, performed_span)
             else:
                 spans.append(performed_span)

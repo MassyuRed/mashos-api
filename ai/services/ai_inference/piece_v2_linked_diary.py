@@ -407,6 +407,64 @@ def _reflection_and_event(memo, action):
                for thought, event in _REFLECTION_EVENT)
 
 
+# A condition can occupy the whole thought field. It is only a cause in
+# the published sentence if the writer actually supplied the connective.
+# Validate the action independently, including negative or pending choices.
+_WHEN = r'(?:(?:今日|昨日|今朝|今夜|明日|週末|休日|休みの日|帰り|帰り道|仕事帰り|今度)(?:には?|は|も)?、?)?'
+_OPEN_CHOICE = r'(?:か(?:どうか)?、?(?:迷(?:う|った|ってい?[るた]|っていま(?:す|した)|いました)|悩(?:む|んだ|んでい?[るた]|んでいま(?:す|した)|みました)))'
+_DAILY_GOODS = r'(?:新しい|欲しかった|通勤用の)?(?:靴|バッグ|かばん|鞄|服|本|財布|コート|スニーカー|傘|リュック)'
+_MEALS = r'(?:朝食|昼食|夕食|夕飯|晩ご飯|晩ごはん|夜ご飯|夜ごはん|ごはん|ご飯)'
+_STAY = (r'(?:出かけずに|外出せずに)?(?:家で|自宅で|うちで)?(?:のんびり|ゆっくり)?休(?:んだ|みました)|'
+         r'(?:出かけずに|外出せずに)?(?:家で|自宅で|うちで)(?:のんびり|ゆっくり|ごろごろ)(?:した|してい?た|しました)|'
+         r'(?:早めに|早く)?(?:寝た|寝ました|お?風呂に入った|布団に入った)|(?:昼寝|仮眠)(?:をした|した|を取った)|'
+         r'出かけなかった|外出しなかった|(?:散歩|外出)(?:は|を)(?:やめた|見送った)')
+_OUT = (r'(?:(?:公園|図書館|駅|スーパー|本屋|カフェ)(?:まで|へ|に)|(?:近所|公園|家の周り)を|(?:一|ひと)駅(?:分)?)?'
+        r'(?:歩いた|歩きました|歩いて行った|歩いて帰った|散歩した|走った|少し歩いた|出かけた)|'
+        r'(?:散歩に|買い物に)(?:行った|出かけた)|(?:まっすぐ|寄り道せずに|歩いて|遠回りして)(?:家に)?帰った')
+_EAT = (rf'(?:{_MEALS}を)?(?:作った|作りました|作らなかった|作れなかった)|'
+        rf'(?:{_MEALS}は)?(?:お?弁当|おにぎり|パン|お?惣菜)(?:を買った|を買って帰った|にした|を食べた|を買いました)|'
+        r'(?:冷蔵庫に|家に)あるもので作った|自炊した|外食した')
+_BUY = rf'(?:{_DAILY_GOODS}を)?(?:買った|買わなかった|買えなかった|買うのを(?:やめた|見送った)|買いました|買いませんでした)'
+_EFFORT = (r'(?:まだ)?(?:時間|体力|気力)(?:に余裕)?が(?:あった|なかった|残ってい?た|残ってい?なかった)|'
+           r'(?:少し|ちょっと|かなり)?(?:疲れてい?た|疲れがたまってい?る(?:かも)?|元気だった|眠かった)')
+_UNDECIDED = r'まだ(?:決めてい?ない|決まってい?ない|迷ってい?る|考え中|決めていません)'
+_REPLY = r'(?:返信|返事|返答)(?:を)?'
+_SHOP = rf'(?:{_DAILY_GOODS}を)?(?:買う|買おう)'
+_TRIP = r'(?:出かける|出かけよう|外に出る|外出する|散歩に行く|寄り道する)(?:か(?:家で)?休む)?'
+_PREPARE = rf'(?:自炊(?:する|しよう)|{_MEALS}を(?:作る|作ろう))'
+_DAILY_CHOICES = (
+    # The subject and denials must stay in the original pair. These are
+    # topic groups, not predictions of which choice the person made.
+    (_EFFORT, rf'{_STAY}|{_OUT}|{_EAT}'),
+    (r'(?:雨|雪)が降ってい?た|天気が(?:よかった|良かった|悪かった)', rf'{_OUT}|{_STAY}'),
+    (r'(?:予算|お金)(?:に余裕)?が(?:あった|なかった|残ってい?た)', rf'{_BUY}|{_EAT}'),
+    (r'お(?:腹|なか)が(?:空いて|すいて)い?た', _EAT),
+    (_TRIP + _OPEN_CHOICE, rf'{_UNDECIDED}|{_OUT}|{_STAY}|天気予報を見た|予定を確認した'),
+    (_SHOP + _OPEN_CHOICE, rf'{_UNDECIDED}|{_BUY}|(?:試着|試し履き|下見)(?:だけ|を)?した|(?:値段|価格)を調べた'),
+    (_PREPARE + _OPEN_CHOICE, rf'{_UNDECIDED}|{_EAT}'),
+    (rf'(?:今(?:すぐ)?|今日)?{_REPLY}(?:する|しよう)(?:か明日にする)?' + _OPEN_CHOICE,
+     rf'{_UNDECIDED}|(?:まだ)?{_REPLY}(?:してい?ない|しなかった|した|保留した)|'
+     r'下書き(?:だけ|を)書いた|(?:メール|メッセージ)を読み返した'),
+    (r'(?:何も|なにも)したくなかった|(?:たまには)?(?:一人で)?(?:のんびり|ゆっくり)したいな?',
+     rf'{_STAY}|(?:カフェ|家|図書館)で本を読んだ|目覚ましをかけなかった'),
+    (r'(?:思ったより|思っていたより|意外と)楽しかった', r'(?:久しぶりに)?(?:映画を(?:見た|観た)|旅行に行った|散歩した)'),
+)
+_DAILY_CHOICE_PATTERNS = tuple(
+    (re.compile(_WHEN + '(?:' + state + ')'),
+     re.compile(_WHEN + '(?:結局、?)?(?:一日中)?(?:' + event + r')[。！!]?'))
+    for state, event in _DAILY_CHOICES)
+_BOUNDARY = re.compile(r'(?:ので|から|けど|けれども?)、?$')
+
+
+def _daily_choice(memo, action):
+    if len(memo) > 96 or len(action) > 96:
+        return False
+    join = _BOUNDARY.search(memo)
+    statement = memo[:join.start()] if join else memo.removesuffix('。')
+    return any(thought.fullmatch(statement) and result.fullmatch(action)
+               for thought, result in _DAILY_CHOICE_PATTERNS)
+
+
 def _diary_outcome_blocks(memo, action, *, grouped=False):
     """Match a separately recorded event without deciding whether the writer succeeded."""
     from piece_v2_generation import _DIARY_TASKS, _diary_outlook_comparison
@@ -415,6 +473,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
     # Only the literal reader can group several lines into one visible block.
     if not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97:
         return None
+    if _daily_choice(memo, action):
+        return (memo + action,) if _BOUNDARY.search(memo) else (memo, action)
     if _reply_continuation(memo, action):
         return memo, action
     if _daily_pair(memo, action):
@@ -480,11 +540,11 @@ def linked_diary_fields(source, *, grouped=False):
         memo, action = parts
         # 何もしない is a closed negative, not an unknown subject. Require
         # an independently supported full pair, never waive the action check.
-        # Restrict the two lexical exceptions to a closed state + event
+        # Restrict the lexical exceptions to a closed state + event
         # pair. Elsewhere 何 can introduce a question and 様 a name.
         if (_ACTOR_OR_CONTROL.search(source.original_text) and not (
-                _daily_pair(memo, action)
-                and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え', '', source.original_text))) and not (
+                (_daily_pair(memo, action) or _daily_choice(memo, action))
+                and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え|何もしたくなかった', '', source.original_text))) and not (
                 _QUIET_THOUGHT.fullmatch(memo) and not _ACTOR_OR_CONTROL.search(action)
                 and _reflection_and_event(memo, action))):
             return None

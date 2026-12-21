@@ -1,7 +1,7 @@
 """A previous reply to an invitation is a starting point, not today's decision."""
 import re
 
-from .if_choice_commitments import invitation_deadlines, reply_conflict
+from .if_choice_commitments import invitation_deadlines, invitation_home_limits, reply_conflict
 
 
 INVITATION_REPLY_V1 = """
@@ -111,7 +111,34 @@ def _shifted(row):
     return True
 
 
-def _priority_questions(intent, limits, *, open_questions=False):
+def _return_questions(opening, limits):
+    """The invitation, the reply and getting home each have a different time."""
+    home = invitation_home_limits(limits)
+    deadlines = invitation_deadlines(limits)
+    if len(home) != 1 or len(deadlines) > 1:
+        return {}
+    by = deadlines[0] if deadlines else ''
+    clock = home[0]
+    peer, activity = opening['peer'], opening['activity']
+    event = f"{opening['day']}の{activity}" if opening['day'] else activity
+    if activity == '映画':
+        check = f'{event}を最後まで観て{clock}までに帰宅できるか、上映終了時刻と帰りの所要時間を調べ'
+    else:
+        check = f'{event}を何時に切り上げれば{clock}までに家に着けそうか、帰りの移動時間も含めて考え'
+    return {
+        '休む時間を残す自分':
+            f'{check}、{by}返事をします。'
+            '帰ってから休む時間も予定に入れるとしたら、どんな気持ちで返事ができそうですか？',
+        '自分の希望を確かめる自分':
+            f'{clock}までに帰れるとして、{peer}と{event}に行きたいかを考えて、{by}返事をします。'
+            '時間の都合と行きたい気持ちを分けて考える自分を、どう思いますか？',
+        '別の日を提案する自分':
+            f'{event}に行きたくても、{clock}までに家に着くのが難しそうなら、{by}{peer}に別の日を提案します。'
+            '時間が合わないとき、自分から別の機会をつくることをどう感じますか？',
+    }
+
+
+def _priority_questions(intent, limits, *, open_questions=False, home_by=False):
     """Only the author's stated aim can distinguish these ways of thinking.
 
     Match the current wish independently of the activity, the anchor and
@@ -120,6 +147,11 @@ def _priority_questions(intent, limits, *, open_questions=False):
     opening = _INVITED.match(intent)
     event, peer = opening['activity'], opening['peer']
     wish = re.sub(r'^(?:次は|今度は|今回は)、?', '', intent[opening.end():])
+    available = re.fullmatch(
+        r'(?:先約がなくなって|予定が(?:空いて|なくなって|変わって))、?行けるようにな(?:った|りました)。'
+        r'(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish)
+    if home_by:
+        return _return_questions(opening, limits) if available else {}
     if re.fullmatch(
             rf'{peer}に会いたい気持ちも、?(?:一人|ひとり)で休む時間も大切にしたい(?:です)?。'
             r'(?:どんなふうに|どう)返事をするか考えたい(?:です)?。?', wish):
@@ -162,9 +194,7 @@ def _priority_questions(intent, limits, *, open_questions=False):
                 f'誘われた日が{plan}と重なるなら、{event}に行ける別の日を探して、{peer}に提案します。'
                 '予定が重なったとき、どちらかを諦める前に別の機会を探す自分をどう思いますか？',
         }
-    if re.fullmatch(
-            r'(?:先約がなくなって|予定が(?:空いて|なくなって|変わって))、?行けるようにな(?:った|りました)。'
-            r'(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish):
+    if available:
         # A saved set is checked against its own version of all three questions.
         if open_questions:
             rest = '帰ってから休む時間も残しておくとしたら、どんな気持ちで返事ができそうですか？'
@@ -202,7 +232,7 @@ def _priority_questions(intent, limits, *, open_questions=False):
     return {}
 
 
-def invitation_views(rows, intent, *, priorities=False, open_questions=False):
+def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
     A saved intention carries the original graph and title, not the private
@@ -214,7 +244,7 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False):
     questions = {}
     if priorities and intent is not None:
         questions = _priority_questions(intent, [c['text'] for c in rows[0]['required_conditions']],
-                                        open_questions=open_questions)
+                                        open_questions=open_questions, home_by=home_by)
         if not questions:
             return None
     result = []

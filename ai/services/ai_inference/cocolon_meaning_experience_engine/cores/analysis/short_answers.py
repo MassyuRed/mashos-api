@@ -16,6 +16,9 @@ _BACKGROUND = re.compile(
 
 _AMOUNT = r'(?:[1-9１-９][0-9０-９]?|[一二三四五六七八九]|[二三四五六七八九]?十[一二三四五六七八九]?)'
 _DAY_HOURS = re.compile(r'(?:[1-9１-９]|[1１][0-9０-９]|[2２][0-4０-４]|[一二三四五六七八九]|十[一二三四五六七八九]?|二十[一二三四]?)')
+_NUMBER_WIDTH = str.maketrans('０１２３４５６７８９', '0123456789')
+_BEDTIME = re.compile(
+    r'(?:(?:[01]?[0-9]|2[0-3])|(?:午前|午後)(?:[1-9]|1[0-2]))時(?:半|[0-5]?[0-9]分)?(?:ごろ|頃|まで)?')
 _DURATION = rf'{_AMOUNT}(?:時間半?|分)'
 _TIME_LIMIT = re.compile(rf'(?:{_DURATION}|{_AMOUNT}時間{_AMOUNT}分)(?:くらい|ぐらい)?(?:まで)?')
 # The exact question supplies the context. Never turn a personal estimate
@@ -163,6 +166,13 @@ def verified_targets(owner, snapshot, material):
     return targets
 
 
+def personal_reply_question(quote):
+    # The shorter wording is unambiguous only for a single first-person reply.
+    reply = _PERSONAL_REPLY.fullmatch(quote)
+    if reply and reply['reply'].endswith('ました') and not _UNBOUND_TASK.match(reply['task']):
+        return 'そのとき、何が決め手になりましたか？'
+
+
 def _decision(text, question, start, end):
     from ...deep_insight_decisions import delayed_replies, task_replies
 
@@ -175,7 +185,9 @@ def _decision(text, question, start, end):
             return
         declined = reply['reply'].startswith('断')
         verb = '断る' if declined else '引き受ける'
-        if question == f'「{reply[0]}」と書いていましたが、{verb}決め手になったのは何でしたか？':
+        lead = f'「{reply[0]}」と書いていましたが、'
+        current = personal_reply_question(reply[0])
+        if question == lead + f'{verb}決め手になったのは何でしたか？' or (current and question == lead + current):
             return '', reply['task'], '断った' if declined else '引き受けた'
         return
     if delayed := delayed_replies(text):
@@ -221,12 +233,14 @@ def _single_theme(theme, question, text):
             value += '分'
         elif '何時間' in issued and _DAY_HOURS.fullmatch(value):
             value += '時間'
-        elif 'いくつ' in issued and (matches('week') or matches('short_day')):
+        elif ('いくつ' in issued or '何件' in issued) and (matches('week') or matches('short_day')):
             value += '件'
         elif '月に何回' in issued and matches('community'):
             value += '回'
         else:
             return
+    if matches('sleep') and '寝たい' in issued and _BEDTIME.fullmatch(value.translate(_NUMBER_WIDTH)):
+        return '翌朝に予定があるとき', '寝たい時刻の目安', value
     if _TIME_LIMIT.fullmatch(value):
         for scene, (title, criterion) in _TIME_TOPICS.items():
             if matches(scene):

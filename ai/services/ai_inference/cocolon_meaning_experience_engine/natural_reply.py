@@ -9444,12 +9444,43 @@ def _answered_weighing_response(material):
     return _weighing_response(scene, answers, current)
 
 
+def _everyday_choice_response(scene, rows, original):
+    feeling = _decision_feeling(original or {})
+    follow = f'{feeling}も、Emlisは心に留めています。' if feeling else ''
+    if not rows:
+        return scene.observation + follow
+    first = rows[0]
+    topic = first['topic']
+    mood = first['mood']
+    if len(rows) == 1:
+        concern = f'{topic}が{mood}なのですね。' if mood else f'気にかかっているのは、{topic}なのですね。'
+        opening = scene.observation
+        if opening.endswith('のですね。'):
+            opening = opening.removesuffix('のですね。') + 'と伺いました。'
+        return opening + concern + follow
+    lead = f'{topic}が{mood}な' if mood else f'{topic}が気になる'
+    wish = rows[1]['wish']
+    text = scene.observation + f'{lead}中で、{wish}というお気持ちも伝わってきました。'
+    if len(rows) == 3:
+        value = rows[2]['value'].replace('自分の', 'ご自身の')
+        if value.endswith('ない'):
+            value += 'こと'
+        if value.endswith('たい'):
+            text += f'決めるときは、{value}のですね。'
+        else:
+            text += f'大切にしたいのは、{value}なのですね。'
+    return text + follow
+
+
 def _weighing_response(scene, answers, original):
     """Keep a wish, a competing concern and a criterion separate from a decision."""
     from .emlis_question import (
         _DECISION_SELF, _RECIPIENT, _REQUEST_PERSON, _WEIGHING_REPLY, _incoming_event, weighing_steps,
     )
 
+    if scene.daily_choice:
+        rows = weighing_steps(scene, answers)
+        return _everyday_choice_response(scene, rows, original) if rows or not answers else None
     if not scene.pending or not (weighing := _WEIGHING_REPLY.fullmatch(scene.feeling)):
         return None
     feeling = _decision_feeling(original or {})
@@ -9683,7 +9714,8 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
             if prefix:
                 wish = step[0] == 'pending_wish'
                 if re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
-                    target = ('ご自身がどうしたいか' if wish else '返事の前に何を確かめたいか'
+                    target = ('ご自身がどうしたいか' if wish else '選ぶときに何を大切にしたいか'
+                              if scene.daily_choice else '返事の前に何を確かめたいか'
                               if len(answers) == 2 else '返事を決めるときに何を大事にしたいか')
                     return prefix + f'{target}は、今はまだ、はっきりしないのですね。' + follow
                 if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
@@ -11585,6 +11617,16 @@ class SelfHostedNaturalReplySource:
                                                                 'interpretation_corrections', 'user_frame_feedback')):
                             if received := receive_joint_consultation(material['current']):
                                 return validate_reply(replace(reply, text=received), request, check_pre_question=True)
+                            # A question in the draft cannot start a conversation
+                            # for a writer with no question allowance. Use only
+                            # a complete current choice and its selected feeling.
+                            if not material.get('prior_answers'):
+                                from .emlis_question import pending_experience
+                                current = material['current']
+                                scene = pending_experience(current.get('memo') or '', current.get('memo_action') or '')
+                                if scene and scene.daily_choice and _decision_feeling(current):
+                                    received = _everyday_choice_response(scene, (), current)
+                                    return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (exc.reason == 'question_ending' and self.model == QWEN_9B_NATURAL_ALIAS
                             and request.recipient_voice_version == RECIPIENT_VOICE_VERSION
                             and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION

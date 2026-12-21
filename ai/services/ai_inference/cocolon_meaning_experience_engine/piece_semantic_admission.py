@@ -251,14 +251,14 @@ def _two_line_memo_fields(material, slots, fields):
     return fields
 
 
-def _repeated_diary_action(material, slots, fields):
+def _aligned_diary_fields(material, slots, fields):
     """The author sometimes repeats the exact action before a reflection.
 
     Unpack only complete, separately saved fields with a proven boundary.
     Leave the original response intact and run the normal content checks.
     """
     from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
-    from piece_v2_linked_diary import _reflection_and_event
+    from piece_v2_linked_diary import _daily_choice, _reflection_and_event
 
     control = material['control']
     if (tuple(slots) != ('memo_0', 'memo_action_1') or len(material['sources']) != 1
@@ -280,6 +280,12 @@ def _repeated_diary_action(material, slots, fields):
                 or (slot.get('scalar_start'), slot.get('scalar_end')) != (0, len(text))):
             return fields
     memo, action = original['memo'], original['memo_action']
+    # The model may add sentence stops to two intact, independent entries.
+    # Strip only those extra stops, never a character the writer supplied.
+    if (fields['memo_0'] in (memo, memo + '。')
+            and fields['memo_action_1'] in (action, action + '。')
+            and not memo.endswith('、') and _daily_choice(memo, action)):
+        return dict(memo_0=memo, memo_action_1=action)
     if (fields['memo_action_1'] == action + '。' and fields['memo_0'] == action + '。' + memo + '。'
             and action not in memo and memo not in action and not memo.endswith(('のに', 'けど'))
             and _reflection_and_event(memo, action)):
@@ -313,7 +319,7 @@ def _piece_model_body(raw, *, prepared=None, candidate_format=None):
         require(set(value['field_blocks']) == set(slots), 'piece_model_field_slots_shape')
         from .piece_interactions import received_interaction_fields
         fields = _two_line_memo_fields(material, slots, value['field_blocks'])
-        fields = _repeated_diary_action(material, slots, fields)
+        fields = _aligned_diary_fields(material, slots, fields)
         fields = received_interaction_fields(material, slots, fields)
         if material['control'].get('long_memo_selection') and len(material['sources']) == 1:
             from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE

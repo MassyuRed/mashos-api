@@ -2092,8 +2092,13 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                 and (linked := _linked_reply(record, fields, self_passages, decision_passages))):
             choices.append(linked)
             continue
-        if allow_daily_reasons and (daily := _daily_choice(record, fields, self_passages, decision_passages, wish_passages)):
-            choices.append(daily)
+        if allow_daily_reasons:
+            from .daily_alternatives import choice as daily_alternative
+
+            if daily := _daily_choice(record, fields, self_passages, decision_passages, wish_passages):
+                choices.append(daily)
+            if alternative := daily_alternative(record, fields, decision_passages):
+                choices.append(alternative)
         if allow_shared_action:
             same = _daily_choice(record, fields, self_passages, decision_passages, wish_passages, shared=True)
             if same:

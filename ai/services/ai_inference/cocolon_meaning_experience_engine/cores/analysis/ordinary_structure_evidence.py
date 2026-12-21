@@ -37,6 +37,9 @@ def _reading(choice):
     if choice.kind == 'timed_contacts':
         from .timed_contacts import passage
         return passage(choice.roots)
+    if choice.kind == 'daily_alternatives':
+        from .daily_alternatives import passage
+        return passage(choice.roots)
     if choice.kind == 'activity_options':
         from .activity_options import passage
         return passage(choice.roots)
@@ -1115,6 +1118,13 @@ def _paired_context(mode, topic, choices, records, scenes):
             if len(feelings) <= 160 and len(feelings) + len(description) <= 360:
                 criterion, description = feelings, feelings + description
         return title, criterion, description, edge, scenes
+    if mode == 'daily_alternatives':
+        from .daily_alternatives import ALTERNATIVE_EDGE, comparison
+        branches = comparison([s[2] for s in scenes])
+        if not branches:
+            return None
+        scenes = [(s[0], label, s[2]) for s, label in zip(scenes, branches['labels'], strict=True)]
+        return branches['title'], branches['criterion'], branches['description'], ALTERNATIVE_EDGE, scenes
     if mode == 'daily_reasons':
         from .ordinary_choice_evidence import _DAILY_EDGE, _daily_action
         acts = [_daily_action(c.action) for c in choices]
@@ -1225,7 +1235,7 @@ def _structure(comparison, choices, records=None):
             return None
         title, criterion, description, label, scenes = paired
         connection = ('CONTEXT_CONTRAST', label)
-        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'recorded_context',
+        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'daily_alternatives', 'recorded_context',
                                       'common_reason', 'event_selection')
                              or mode in ('action_appraisal', 'scene_reason', 'scene_thought', 'request_context', 'request_aim',
                                          'invitation_context', 'support_context', 'reply_purpose', 'reply_difference',
@@ -1820,10 +1830,17 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     # explicit place/recipient distinguishing two otherwise similar actions.
     specific = {key: topics.pop(key) for key in tuple(topics) if key[0] in ('reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests')}
     opposed_daily = None
+    mixed_daily = None
     for comparison, cases in (*specific.items(), *topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
                               *contexts.items(), *parallel.items(), *repeated.items(), *related.items(), *schedules.items(),
                               *joint.items(), *requests.items()):
         mode, _ = comparison
+        if mode == 'daily_alternatives' and len(cases) >= 2:
+            if mixed_daily is None:
+                from .daily_alternatives import competing_actions
+                mixed_daily = competing_actions(source_material)
+            if comparison[1] in mixed_daily:
+                continue
         if mode == 'daily_reasons' and len(cases) >= 2:
             # Include completed choices from the full history even when the
             # model left one out of the pair or the action was written first.

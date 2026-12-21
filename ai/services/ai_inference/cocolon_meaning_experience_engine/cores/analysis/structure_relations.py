@@ -43,7 +43,8 @@ class WitnessedStructureRelation:
 _FACTOR_PATTERN = r'[\w・ ]{2,32}'
 _FACTOR = re.compile(_FACTOR_PATTERN)
 _OPTION = r'(?P<option>[\w・ ]{2,40})'
-_OBSERVED_OUTCOME_LINK = r'(?:、実際に|ました。(?:実際に)?)'
+_OBSERVED_OUTCOME_LINK = r'(?:を選び、実際に|(?:を選びました|を選んだ)。(?:実際に)?)'
+WITNESSED_REPLY_EDGE = '引き受けたときと断ったときの違い'
 # Keep a change in the person's appraisal distinct from the recorded result.
 _POST_CHOICE_APPRAISAL = re.compile(
     r'(?<=。)(?:(?:私は(?:当時|当初)|(?:当時|当初|そのとき)は)(?:この|その)選択に'
@@ -265,32 +266,32 @@ def _keeps_author_as_chooser(option):
     return subject['particle'] == 'が' and _OPTION_RELATIVE_CLAUSE.fullmatch(subject['rest']) is not None
 
 
-def _match_choice(text, first=None, second=None):
+def _match_choice(text, first=None, second=None, *, literal_split=False):
     appraisal = _POST_CHOICE_APPRAISAL.search(text)
     if appraisal:
         text = text[:appraisal.start()]
     first_factor = rf'(?P<first>{re.escape(first) if first is not None else _FACTOR_PATTERN})'
     second_factor = rf'(?P<second>{re.escape(second) if second is not None else _FACTOR_PATTERN})'
+    # In an unbound pair like 練習時間と家族との時間, との belongs
+    # to the second factor. Known factor names already disambiguate it.
+    join = r'と(?!の)' if second is None and not literal_split else 'と'
     coexistence = re.fullmatch(
-        rf'私は、{first_factor}と{second_factor}を両立できると判断して、'
-        rf'{_OPTION}を選び{_OBSERVED_OUTCOME_LINK}(?P<outcome>(?P=first)と(?P=second)を両立できました)。', text)
+        rf'私は、?{first_factor}{join}{second_factor}を両立できると(?:判断して|考えて)、'
+        rf'{_OPTION}{_OBSERVED_OUTCOME_LINK}(?P<outcome>(?P=first)と(?P=second)を両立でき(?:ました|た))。', text)
     if coexistence and _keeps_author_as_chooser(coexistence['option']):
         return 'COEXISTENCE', coexistence
 
     both_kept = re.fullmatch(
         rf'私は、?{first_factor}も{second_factor}も守れると考えて、'
-        rf'{_OPTION}を選び{_OBSERVED_OUTCOME_LINK}(?P<outcome>どちらも守れました)。', text)
+        rf'{_OPTION}{_OBSERVED_OUTCOME_LINK}(?P<outcome>どちらも守れ(?:ました|た))。', text)
     if both_kept and _keeps_author_as_chooser(both_kept['option']):
         return 'COEXISTENCE', both_kept
 
-    established_priority = re.fullmatch(
-        rf'私は、{second_factor}より{first_factor}を優先して、{_OPTION}を選び'
-        rf'(?:ました|{_OBSERVED_OUTCOME_LINK}(?P<outcome>(?P=second)を確保できませんでした))。', text)
-    if established_priority and _keeps_author_as_chooser(established_priority['option']):
-        return 'PRIORITY', established_priority
-
-    # The first structure is the one favored, regardless of its written order.
-    compared = (rf'{second_factor}より{first_factor}を', rf'{first_factor}を{second_factor}より')
+    # よりも is a single comparison marker. Do not put its final も into
+    # the name (and therefore the evidence span) of the preferred factor.
+    marker = 'より' if literal_split else 'よりも?'
+    compared = (rf'{second_factor}{marker}、?{first_factor}を',
+                rf'{first_factor}を、?{second_factor}よりも?')
     outcome = r'(?P<outcome>(?P=second)を確保でき(?:ませんでした|なかった))'
     choices = (
         rf'{_OPTION}(?:を選びました|を選んだ|にしました|にした)(?:。(?:実際に)?{outcome})?',
@@ -313,9 +314,20 @@ def _before_followup_wish(text):
     return text
 
 
-def written_structure_factors(text, *, retrospective_answer=False):
+def written_structure_factors(text, *, retrospective_answer=False, original_texts=()):
     """Read factor names from the complete, first-person choice form."""
-    _, match = _match_choice(_before_followup_wish(text) if retrospective_answer else text)
+    text = _before_followup_wish(text) if retrospective_answer else text
+    _, match = _match_choice(text)
+    if original_texts and ('よりも' in text or 'との' in text):
+        # よりものづくり can also be より + ものづくり. Prefer neither
+        # reading if separate records can support both word boundaries.
+        _, literal = _match_choice(text, literal_split=True)
+        candidates = {(m['first'], m['second']) for m in (match, literal) if m}
+        if len(candidates) > 1:
+            supported = [pair for pair in candidates if all(
+                any(note.startswith(factor) for note in original_texts) for factor in pair)]
+            return supported[0] if len(supported) == 1 else ()
+        match = match or literal
     if match is not None and match['first'] != match['second']:
         return match['first'], match['second']
     return ()
@@ -488,3 +500,53 @@ def safe_structure_relations(value, axis_count):
                 or not re.fullmatch(r'私は、?[\w・ 、。]+。', relation['description'])):
             return []
     return value
+
+
+def present_witnessed_reply_flows(graph, relations):
+    """Separate the two recorded reasons from their replies on a Premium copy."""
+    axes = graph['overview']['primary_structures']
+    nodes = {node['node_ref']: node for node in graph['nodes']}
+    linked = {row[key] for row in relations for key in ('first_index', 'second_index')}
+    for index in linked:
+        axis = axes[index]
+        refs = axis['node_refs']
+        if (axis['scope'] != 'across_records' or len(refs) != 2
+                or any(ref not in nodes or sum(ref in a['node_refs'] for a in axes) != 1 for ref in refs)):
+            continue
+        links = [edge for edge in graph['edges'] if edge['from_ref'] in refs or edge['to_ref'] in refs]
+        if (len(links) != 1 or links[0]['relation_kind'] != 'CONTEXT_CONTRAST'
+                or [links[0]['from_ref'], links[0]['to_ref']] != refs):
+            continue
+        pair = [nodes[ref] for ref in refs]
+        if any(node['perspective'] != 'SELF' or node['node_kind'] != 'CHOICE_OUTPUT'
+               or node['unknowns'] or not node['evidence_badge_count']
+               or not node['title'] == node['summary'] == node['explanation'] for node in pair):
+            continue
+        replies, cases, labels = [], [], []
+        for node in pair:
+            match = re.fullmatch(r'([^。、]+?)(ので|から|ため)、私は([^。、]+を)(引き受けた|引き受けました|断った|断りました)。',
+                                 node['explanation'])
+            if not match or not match[1].startswith(axis['title']):
+                break
+            reason, link, target, act = match.groups()
+            polite = '断りました' if act.startswith('断') else '引き受けました'
+            cases.append(f'{reason}{link}、{target}{polite}。')
+            labels.append(f'{reason} → 私は{target}{act}')
+            replies.append((reason, target + act))
+        if len(replies) != 2:
+            continue
+        # The saved case text and contrast must support exactly the same
+        # pairing. Keep all original node refs, explanations and categories.
+        lead = f"引き受けた理由と断った理由の両方に、{axis['title']}が関わっています。"
+        body = '一方、'.join(cases)
+        if (axis['description'] != lead + body or links[0]['explanation'] != body
+                or links[0]['label'] not in ('／'.join(labels), WITNESSED_REPLY_EDGE)):
+            continue
+        links[0]['label'] = WITNESSED_REPLY_EDGE
+        for node, (reason, reply), case in zip(pair, replies, cases, strict=True):
+            node['summary'] = case
+            if node['context']:
+                node['title'] = f'{reason} → {reply}'
+            else:
+                node['title'] = reply
+                node['context'] = ['選んだ理由', reason]

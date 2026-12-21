@@ -830,7 +830,7 @@ def _validate_receipt_binding(payload):
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
     for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
-                    _CONSULTED, _WORK_REPLY, _INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
+                    _CONSULTED, _WORK_REPLY, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
@@ -2679,7 +2679,9 @@ _WORK_REPLY = 'reply-to-a-work-request-v1'
 _INVITED_AGAIN = 'consider-a-new-invitation-v1'
 _INVITED_PRIORITY = 'consider-a-new-invitation-v2'
 _INVITED_OPEN = 'consider-a-new-invitation-v3'
-_INVITATION_READINGS = (_INVITED_OPEN, _INVITED_AGAIN)
+_INVITED_HOME = 'consider-a-new-invitation-v4'
+_SAVED_INVITATION_READINGS = (_INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN, _INVITED_HOME)
+_INVITATION_READINGS = (_INVITED_HOME, _INVITED_OPEN, _INVITED_AGAIN)
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
 _LISTENING_PAUSE = 'listening-in-conversation-v3'
@@ -3310,9 +3312,9 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             _model_surface(part)
         rows.append(dict(row, edges=links))
 
-    if reading in (_INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN):
+    if reading in _SAVED_INVITATION_READINGS:
         views = invitation_views(rows, intent, priorities=reading != _INVITED_AGAIN,
-                                 open_questions=reading == _INVITED_OPEN)
+                                 open_questions=reading == _INVITED_OPEN, home_by=reading == _INVITED_HOME)
         return dict(packet, scenarios=views) if views else None
     if stage:
         if intent is not None and work_reply_stage(intent) != stage:
