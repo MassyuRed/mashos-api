@@ -66,6 +66,10 @@ class Decision:
 _REQUEST = re.compile(
     rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
     r"(?:頼まれ|依頼され)(?:た|ました)")
+_DIRECT_REPLY = re.compile(
+    rf"{_SELF}(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
+    r"(?:頼まれ|依頼され)(?:て、?|、|た(?:が|けど|けれども?)、)(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
+_ONLY_REPLY = re.compile(rf"(?:{_SELF})?(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
 _REPLY_PREFIX = rf"(?:(?:{_SELF})?(?P<why>{_WHY}))?(?:{_SELF})?"
 _PAUSE = r"(?:いったん|一旦|一度)?(?:返事|返答)[をは](?:いったん|一旦|一度)?保留に?し"
 _HOLD = re.compile(_REPLY_PREFIX + rf"(?P<act>{_PAUSE}(?:た|ました))")
@@ -187,7 +191,14 @@ class TaskReply(Decision):
     requester: str = ""
     previous_question: str = ""
 
+    @property
+    def adjacent_reply(self):
+        return self.kind == "依頼への返事" and len(self.context) == 2
+
     def review(self):
+        if self.kind == "依頼への返事":
+            return {"依頼": self.context[0], "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}",
+                    "本人の判断": self.quote, "判断の理由": []}
         if self.requester:
             return {"一つ目の依頼と返事": list(self.context[:2]), "二つ目の依頼と返事": list(self.context[2:]),
                     "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}", "本人の判断": self.quote,
@@ -204,8 +215,10 @@ class TaskReply(Decision):
 
     def matches(self, quote):
         # A bare verb repeated in both clauses cannot identify just one.
+        if self.adjacent_reply and quote == "。".join(self.context):
+            return True
         return (self.quote.endswith(quote) and quote.endswith(self.act)
-                and sum(line.endswith(quote) for line in self.context[1:]) == 1)
+                and (len(self.context) == 1 or sum(line.endswith(quote) for line in self.context[1:]) == 1))
 
     def matches_question(self, prompt):
         # Older questions about a changed reply had two variants, with
@@ -218,6 +231,8 @@ class TaskReply(Decision):
         if self.matches_question(prompt):
             return True
         verb = "断" if self.act.startswith("断") else "引き受け"
+        if self.kind == "依頼への返事":
+            return bool(self.task in prompt and verb in prompt and re.search("なぜ|どうして|決め手|理由", prompt))
         if self.requester:
             return (self.requester + "から" in prompt and
                     (self.task in prompt or self.requester + "からの依頼" in prompt) and verb in prompt)
@@ -264,6 +279,31 @@ def _same_work_replies(text):
 
 
 def task_replies(text):
+    # The immediate answer can form a separate sentence. Only a single
+    # request and a reply with no other object or speaker can share a task.
+    line = text.removesuffix("。")
+    parts = tuple(line.split("。"))
+    request = reply = _DIRECT_REPLY.fullmatch(line)
+    if len(parts) == 2 and (request := _REQUEST.fullmatch(parts[0])):
+        reply = _ONLY_REPLY.fullmatch(parts[1])
+        speakers = {actor[0].rstrip("、")[:-1] for part in parts if (actor := re.match(_SELF, part))}
+        if len(speakers) > 1:
+            return ()
+    if request and reply and source_context_allows_finite_hints(text):
+        who, task, act = request["who"], request["task"], reply["reply"]
+        if re.match(r"仮定|仮想|架空|訂正|例文|前者|後者|両方|片方", task):
+            return ()
+        answer = "断った" if act.startswith("断") else "引き受けた"
+        question = f"{who}から{task}を頼まれたとき、{answer}のはなぜですか？"
+        # The earlier writer cited the whole one-sentence account, or
+        # only the second sentence if it met the original length check.
+        quote = parts[-1]
+        body = "そうしたのはなぜですか？"
+        if len(parts) == 2 and quote.endswith("は" + act):
+            verb = "断る" if act.startswith("断") else "引き受ける"
+            body = f"{verb}決め手になったのは何でしたか？"
+        previous = f"「{quote}」と書いていましたが、{body}" if len(quote) >= 6 else ""
+        return (TaskReply(parts[-1], act, question, "依頼への返事", parts, "", task, "", (), who, previous),)
     if not (request := request_group(text)):
         return _same_work_replies(text) if text.count("頼まれ") + text.count("依頼され") == 2 else ()
     # Share the actor, task, timing and reason checks used by the map.

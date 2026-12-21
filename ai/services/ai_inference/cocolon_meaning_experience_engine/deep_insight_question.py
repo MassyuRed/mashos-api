@@ -771,7 +771,12 @@ def _bind_anchor(source, quote, *, choice=None):
     # A complete timed reply (翌朝断った) is five characters without a
     # comma. Only a verified request, pause and later reply supply its scope.
     complete_reply = isinstance(choice, decisions.DelayedReply) and choice.when and choice.quote == quote
-    if (source is None or not (5 if complete_reply else 6) <= len(quote) <= 70 or quote != quote.strip()
+    minimum = 5 if complete_reply else 6
+    if isinstance(choice, decisions.TaskReply) and choice.adjacent_reply and choice.quote == quote:
+        # 断った can be the complete next sentence. Neither the verb alone
+        # nor an arbitrary preceding event can establish this association.
+        minimum = 3
+    if (source is None or not minimum <= len(quote) <= 70 or quote != quote.strip()
             or any(char in quote for char in "\n\r「」")):
         return None
     start = source.text.find(quote)
@@ -3677,6 +3682,8 @@ async def generate_question(prepared, sources, *, material, generate):
                                   "ほかの作業の返事や理由を当てはめません。本人が返事を変えた場合は最後の判断が対象です。"
                                   "その判断が明記され、その理由が未確認で既出・見送りでなければdecision_candidateの六項目を"
                                   "そのまま返します。それ以外はskipです。")
+                if stage.adjacent_reply:
+                    plan_guidance += "一つの依頼に続く返事の一文は、6文字未満でも候補のまま写します。"
             else:
                 plan_guidance += ("\n返事を保留したときと、その後の返事の二つを分けて原文と照合します。"
                                   "保留した理由は、後の返事の理由とは限りません。逆も同じです。"

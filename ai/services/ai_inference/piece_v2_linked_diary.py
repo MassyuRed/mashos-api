@@ -420,7 +420,68 @@ _MOOD_CHANGE = re.compile(
     r'落ち着(?:いた|かなかった|いてきた|きました|きませんでした)))')
 
 
-def _activity_and_reaction(memo, action):
+# A pause is not completion. A decision to continue is not a resumption.
+# Recognise only the writer's own activity and the whole follow-up.
+_LIMIT_STATE = re.compile(
+    _MOOD_LEAD + r'(?:(?:あまり|もう|ほとんど)?(?:時間|体力|気力)(?:に余裕)?が(?:なかった|足りなかった|なくなった)|'
+    r'(?:思ったより|予定より|予想以上に)?時間がかかった|(?:もう)?遅い時間だった|'
+    r'(?:だんだん|少しずつ)?(?:疲れて|眠くなって|暗くなって)きた|疲れてい?た|'
+    r'(?:雨|雪)が降ってきた|(?:頭|お腹|腰|足)が痛かった)')
+_LIMIT_LINK = re.compile(_MOOD_LEAD + r'(?:(?:頭|お腹|腰|足)が痛くて|(?:時間|体力|気力)がなくて)、?')
+_PAUSE_WORDS = re.compile(r'途中|半分|かけ[たて]|切り上げ|中断|いったん|一旦|早めに')
+_FOLLOW_UP = (
+    r'(?:(?:いったん|一旦|少し|しばらく)?(?:休んだ|休憩した)|(?:家に|自宅に)?帰った|'
+    r'(?:今日は|今回は)?(?:そこで|ここで)(?:やめた|切り上げた)|'
+    r'(?:(?:(?:少し|しばらく)?(?:休んでから|休憩してから)|その後|(?:翌朝|翌日)[はも]?|あとで|後で)、?)?'
+    r'再開(?:した|できた|しなかった|できなかった)|まだ再開(?:して|できて)い?ない|'
+    r'(?:明日|週末|あとで|後で)再開することにした|'
+    r'(?:続き|残り)[はを](?:(?:明日|翌日|翌朝|週末|あと|後)に(?:した|回した|持ち越した)|'
+    r'(?:(?:明日|翌日|翌朝|週末)に?|あとで|後で)(?P<plan>見る|観る|読む|書く|やる|する)ことにした|'
+    r'(?:(?:翌日|翌朝|週末)に?|あとで|後で)(?P<done>見た|観た|読んだ|書いた|やった|した)))')
+_PAUSE_ACCOUNT = re.compile(
+    rf'(?P<first>[一-龥々ぁ-んァ-ヴー]+?)(?:(?:。|(?P<link>(?<=[てで])、?)){_FOLLOW_UP})?')
+_UNFINISHED = {'読み': '読んだ', '書き': '書いた', '描き': '描いた', '見': '見た', '作り': '作った'}
+
+
+def _interrupted_activity(account):
+    from piece_v2_generation import _DIARY_BOOK, _DIARY_CHORE, _diary_list_action
+
+    if not _PAUSE_WORDS.search(account):
+        return False
+    match = _PAUSE_ACCOUNT.fullmatch(account)
+    if not match:
+        return False
+    first = match['first']
+    # Only the recognition form goes through the existing verb dictionary.
+    # Never publish it in place of a partial amount or an unfinished action.
+    if match['link'] is not None:
+        first = first[:-1] + ('た' if first.endswith('て') else 'だ')
+    if partial := re.fullmatch(r'(.+を)(?:途中まで|半分(?:だけ)?)(.+)', first):
+        event = partial[1] + partial[2]
+    elif started := re.fullmatch(r'(.+を)(.+)かけた', first):
+        event = started[1] + _UNFINISHED.get(started[2], '')
+    else:
+        event = None
+    if event:
+        activity = _diary_list_action(event)
+        if not activity or activity.actor or not activity.performed:
+            return False
+    elif not re.fullmatch(
+            rf'(?:{_DIARY_CHORE}|{_DIARY_BOOK}|映画|動画|ドラマ|作業|宿題|'
+            r'(?:部屋|台所|玄関)の掃除|(?:ピアノ|ギター|歌)の練習)を'
+            r'(?:途中で|早めに|いったん|一旦)(?:止めた|やめた|切り上げた|中断した)', first):
+        return False
+    resume = match['plan'] or match['done']
+    if resume in ('見る', '観る', '見た', '観た'):
+        return first.startswith(('映画を', '動画を', 'ドラマを'))
+    if resume in ('読む', '読んだ'):
+        return bool(event and event.endswith('読んだ'))
+    if resume in ('書く', '書いた'):
+        return bool(event and event.endswith('書いた'))
+    return True
+
+
+def _state_and_activity(memo, action):
     from piece_v2_generation import (
         _DIARY_PAST_RESULT, _DIARY_RETAINED_STATE, _SHORT_INTRANSITIVE,
         _SHORT_MEMO_STATE_PREDICATE, _diary_list_action,
@@ -428,15 +489,19 @@ def _activity_and_reaction(memo, action):
 
     account = re.sub(r'[。！!]\Z', '', action)
     link = _ACTIVITY_LINK.search(account)
-    if not link:
+    paused = _interrupted_activity(account)
+    if not link and not paused:
         return None
-    join = _MOOD_LINK.fullmatch(memo)
+    join = _MOOD_LINK.fullmatch(memo) or (paused and _LIMIT_LINK.fullmatch(memo))
     if not join:
         join = _BOUNDARY.search(memo)
         state = memo[:join.start()] if join else re.sub(r'[。！!]\Z', '', memo)
         if not (_MOOD.fullmatch(state) or _DIARY_RETAINED_STATE.fullmatch(state)
+                or (paused and _LIMIT_STATE.fullmatch(state))
                 or re.fullmatch(_MOOD_LEAD + _SHORT_MEMO_STATE_PREDICATE, state)):
             return None
+    if paused:
+        return (memo + action,) if join else (memo, action)
     # Test the inflected verb against the existing activity vocabulary.
     # This past form is for recognition only. Keep ても, ていたら and
     # てみたら in the text, including any lack of change that follows.
@@ -759,7 +824,7 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return memo, action
     if _daily_pair(memo, action):
         return memo, action
-    if experience := _activity_and_reaction(memo, action):
+    if experience := _state_and_activity(memo, action):
         return experience
     if not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+。?(?:\r?\n)*', action):
         return None
@@ -833,7 +898,7 @@ def linked_diary_fields(source, *, grouped=False):
                          and not _ACTOR_OR_CONTROL.search(memo + re.sub(r'何(?:度|回)も', '', action, count=1)))
         if (not family_check and not rewrite_count and _ACTOR_OR_CONTROL.search(source.original_text) and not (
                 (_daily_pair(memo, action) or _daily_choice(memo, action)
-                 or (re.search(r'何となく|何だか', memo) and _activity_and_reaction(memo, action)))
+                 or (re.search(r'何となく|何だか', memo) and _state_and_activity(memo, action)))
                 and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え|何もしたくなかった', '', source.original_text))) and not (
                 _QUIET_THOUGHT.fullmatch(memo) and not _ACTOR_OR_CONTROL.search(action)
                 and _reflection_and_event(memo, action))):

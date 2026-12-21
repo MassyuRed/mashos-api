@@ -258,7 +258,7 @@ def _aligned_diary_fields(material, slots, fields):
     Leave the original response intact and run the normal content checks.
     """
     from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
-    from piece_v2_linked_diary import _daily_choice, _parallel_choices, _reflection_and_event
+    from piece_v2_linked_diary import _daily_choice, _parallel_choices, _reflection_and_event, _state_and_activity
 
     control = material['control']
     if (tuple(slots) != ('memo_0', 'memo_action_1') or len(material['sources']) != 1
@@ -293,7 +293,8 @@ def _aligned_diary_fields(material, slots, fields):
     # Strip only those extra stops, never a character the writer supplied.
     if (fields['memo_0'] in (memo, memo + '。')
             and fields['memo_action_1'] in (action, action + '。')
-            and not memo.endswith('、') and _daily_choice(memo, action)):
+            and not memo.endswith('、')
+            and (_daily_choice(memo, action) or _state_and_activity(memo, action) == (memo, action))):
         return dict(memo_0=memo, memo_action_1=action)
     if (fields['memo_action_1'] == action + '。' and fields['memo_0'] == action + '。' + memo + '。'
             and action not in memo and memo not in action and not memo.endswith(('のに', 'けど'))

@@ -218,9 +218,7 @@ def _hands_off(topic, adviser):
 def _delegates_decision(peer):
     # Distinguish deciding for the writer from offering advice or deciding
     # a separate matter such as when to meet.
-    names = {peer, _SAME.get(peer, peer)}
-    names.update(name for name, canonical in _SAME.items() if canonical in names)
-    person = rf'(?:{"|".join(sorted(names))}|相談相手|相手)'
+    person = rf'(?:{"|".join(sorted(_aliases(peer)))}|相談相手|相手)'
     # "姉が参加するかは姉に任せる" leaves the writer's decision intact.
     topic = rf'(?:(?:私|わたし|自分)が|(?<!が)){_DECISION}'
     return re.compile(
@@ -264,9 +262,10 @@ def _books_work(day):
 
 # Permission to share is distinct from asking for it, or omitting a name.
 _CONSENT = re.compile(
-    rf'(?P<peer>{_PERSON}|本人|相手|部下|上司)(?:の|から)(?:許可|同意|了承)を?'
-    r'(?:得る|もらう|取る)まで(?:は)?[、 ]*(?P<topic>相談の?内容|相談されたこと|話の内容)(?:を|は)'
-    r'(?:話し|共有し|伝え|明かし)(?:たくない|たくありません|ません)(?:です)?')
+    rf'(?P<peer>{_PERSON}|本人|相手|部下|上司)(?:の|から|に)(?:許可|同意|了承)'
+    r'(?:を?(?:得る|もらう|取る)|(?:を|が)(?:得られる|もらえる|取れる))まで(?:は)?[、 ]*'
+    r'(?P<topic>相談の?内容|相談されたこと|話の内容)(?:を|は)'
+    r'(?:(?:話し|共有し|伝え|明かし)(?:たくない|たくありません|ません)|(?:話さ|共有し|伝え|明かさ)ない)(?:です)?')
 _SHARE = re.compile(
     rf'(?:を|は|も)(?:(?:{_PERSON}|上司|相手)に)?(?:一部だけ|少し|すべて|全部|詳しく|具体的に|簡単に|匿名で)?'
     r'(?:(?:話し|伝え|共有し|明かし|説明し|教え)(?:ます|て|、)|話す|伝える|共有する|明かす|説明する|教える)'
@@ -281,8 +280,11 @@ class _BeforeConsent:
     def search(self, text):
         topic = r'相談の?内容|相談されたこと' if self.topic.startswith('相談') else '話の内容'
         # Only an affirmative grant from this person can qualify a disclosure.
-        grant = (rf'(?:{re.escape(self.peer)}|本人)(?:の|から)(?:許可|同意|了承)を?'
-                 r'(?:得|もら|取)(?:てから|た(?:ら|後に|上で)|ってから|った(?:ら|後に|上で)|えたら)')
+        # "相手" may be the recipient rather than the person who confided.
+        names = '|'.join(sorted(_aliases(self.peer) | {'本人'}))
+        grant = (rf'(?:{names})(?:の|から|に)(?:許可|同意|了承)(?:を|が)?'
+                 r'(?:得られ|得|もらえ|もらっ|取れ|取っ)(?:てから|た(?:ら|後に|上で))'
+                 r'(?!いい|良い|と思|と願)')
         for sharing in re.finditer(rf'(?:{topic})' + _SHARE.pattern, text):
             if not re.search(grant, text[:sharing.start()].split('。')[-1]):
                 return True
@@ -388,10 +390,13 @@ def discussion_peer(limit, intent):
     return None
 
 
+def _aliases(peer):
+    canonical = _SAME.get(peer, peer)
+    return {canonical, *(name for name, value in _SAME.items() if value == canonical)}
+
+
 def _participant(peer):
-    names = {peer, '相手', 'その人', '本人'}
-    names.update(k for k, v in _SAME.items() if v == _SAME.get(peer, peer))
-    names.add(_SAME.get(peer, peer))
+    names = _aliases(peer) | {'相手', 'その人', '本人'}
     return '(?:' + '|'.join(sorted(names)) + ')'
 
 
@@ -813,7 +818,7 @@ def _clauses(limit):
             if any(check.fullmatch(normalized) for check in (
                     _DECIDE_MINE, _DECIDE_THEIRS, _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME,
                     _ADVICE_ON_REQUEST, _LET_FINISH, _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT,
-                    _KEEP_DECISION, _DECLINE_ADVICE, _LATER)):
+                    _KEEP_DECISION, _DECLINE_ADVICE, _LATER, _CONSENT, _NAME_LIMIT)):
                 yield part
                 start = comma.end()
         rest = sentence[start:].strip()
@@ -959,17 +964,24 @@ def express_limits(limits, *, listen_to=None):
                 yield work, f'{work.peer}の代わりに全部は作らずに、{work.work}のどの部分なら手伝えそうですか？'
             if day := _DAY_OFF.fullmatch(part):
                 yield _books_work(day['day']), f"{day['day']}日に仕事を入れずに、どんな形でなら協力できそうですか？"
-            if consent := _CONSENT.fullmatch(part):
-                peer, topic = consent.groups()
-                yield _BeforeConsent(peer, topic), f'{peer}の許可を得るまで、{topic}を話さずにどんなことを相談できそうですか？'
             if _DELAY_ACCEPTANCE.fullmatch(part):
                 yield _ACCEPT_NOW, '引き受けるかどうかを決める前に、何を確かめておきたいですか？'
             if _LATER.fullmatch(part):
                 yield _NOW, 'その場で決めずに、いつ、どんなふうに返事をしたいですか？'
+    yield from disclosure_limits(limits)
+
+
+def disclosure_limits(limits):
+    """Permission to share the story never overrides a separate name restriction."""
+    for limit in limits:
+        for part in _clauses(limit):
+            if consent := _CONSENT.fullmatch(part):
+                peer, topic = consent.groups()
+                yield _BeforeConsent(peer, topic), f'{peer}の許可を得るまでは、{topic}に触れずに何を尋ねられそうですか？'
             named = _NAME_LIMIT.fullmatch(part)
             if named:
                 peer = named['peer']
-                subject = rf'(?:{peer}|その人|相手|本人)の'
+                subject = _participant(peer) + 'の'
                 yield re.compile(subject + _DISCLOSE.pattern), f'{peer}の名前を出さずに伝えるとしたら、どんな言い方ができそうですか？'
 
 

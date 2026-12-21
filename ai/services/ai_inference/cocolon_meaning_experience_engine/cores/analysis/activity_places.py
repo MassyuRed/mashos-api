@@ -131,7 +131,8 @@ def comparison(explanations):
                 flow_summaries=[s.detail for s in pair])
 
 
-def _entries(material):
+def source_entries(material, reader, *, open_plan=None):
+    """Read a whole original sentence, including a confirmed field break."""
     fields = defaultdict(dict)
     for field in material['fields']:
         row = fields[field['record']]
@@ -142,10 +143,11 @@ def _entries(material):
         row[path] = field
     for record, row in fields.items():
         if set(row) == {'memo', 'memo_action'}:
-            # Join only an explicitly open reason. Do not turn two
-            # independent observations into a causal relationship.
-            if (not re.search(r'(?:ので|から|ため)、?$', row['memo']['text'])
-                    or row['memo']['field'] == row['memo_action']['field']):
+            # A reason or plan must explicitly continue into the action.
+            thought = row['memo']['text']
+            if (row['memo']['field'] == row['memo_action']['field']
+                    or not (re.search(r'(?:ので|から|ため)、?$', thought)
+                            or open_plan and open_plan.search(thought))):
                 continue
             items = [row['memo'], row['memo_action']]
         elif set(row) in ({'memo'}, {'memo_action'}):
@@ -153,17 +155,17 @@ def _entries(material):
         else:
             continue
         text = ''.join(f['text'] for f in items)
-        if scene := read(text):
+        if scene := reader(text):
             yield record, items, text, scene
 
 
 def has_activity(material):
-    return any(_entries(material))
+    return any(source_entries(material, read))
 
 
 def structures(material, origins, occupied):
     grouped = defaultdict(list)
-    for record, items, text, scene in _entries(material):
+    for record, items, text, scene in source_entries(material, read):
         grouped[scene.plain].append((record, items, text, scene))
     for entries in grouped.values():
         # Count even unselected accounts before forming a pair. The

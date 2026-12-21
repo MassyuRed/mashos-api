@@ -9460,6 +9460,60 @@ def _choice_feeling(original, feeling):
     return f'今の{feeling}も、聞かせてくださってありがとうございます。'
 
 
+def _possible_action_response(scene, rows, original, feeling, action):
+    """The wish can be conditional. Neither checking details nor describing
+    an ideal outcome means the writer has consulted, gone or enrolled."""
+    status = scene.daily_status
+    kind = scene.daily_choice
+    if not rows:
+        if action and feeling and kind == 'consult':
+            if feeling.startswith('とても'):
+                return (f'{action}のですね。{status}と伺いました。'
+                        f'今、{feeling}でいらっしゃることも、Emlisは気にかけています。')
+            return f'{action}のですね。{status}ことも、今の{feeling}も伝わってきました。'
+        if action and feeling and kind == 'attendance':
+            return f'{status}のですね。{action}ことも、今の{feeling}も聞かせてくださってありがとうございます。'
+        return scene.observation + _choice_feeling(original, feeling)
+
+    first = rows[0]
+    degree = first['degree'] or ''
+    concern = f"{first['topic']}が{degree}" + (first['mood'] + 'な' if first['mood'] else '気になる')
+    prep = f'{action}と伺いました。' if action else ''
+    if len(rows) == 1:
+        if status.endswith('いる'):
+            text = prep + f'{status.removesuffix("いる")}いて、{concern}のですね。'
+            if kind == 'consult' and feeling:
+                return text + f'今の{feeling}も、Emlisに伝わってきました。'
+            return text + _choice_feeling(original, feeling)
+        follow = f'今の{feeling}も、' if feeling else ''
+        return scene.observation + f'{concern}ことも、{follow}Emlisに伝わってきました。'
+
+    wish = rows[1]['wish']
+    text = scene.observation
+    if feeling and status.endswith('いる'):
+        text = prep + f'{status.removesuffix("いる")}いて、今は{feeling}もあるのですね。'
+    elif feeling:
+        detail = f'{action}ことも、' if action else ''
+        text = f'{status}のですね。{detail}今の{feeling}も伺いました。'
+    if kind == 'consult':
+        text += f'{concern}中で、{wish}というお気持ちも伝わってきました。'
+    else:
+        condition = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む'}[kind]
+        text += f'{concern}中で、もし{condition}としたら、{wish}のですね。'
+    if len(rows) == 2:
+        return text
+    value = rows[2]['value'].replace('自分の', 'ご自身の')
+    if value.endswith('たい'):
+        return text + f'今回は、{value}という思いもあるのですね。'
+    if value.endswith('ない'):
+        value += 'こと'
+    if kind == 'consult':
+        return text + f'相談するかどうかを決めるときは、{value}を大切にしたいのですね。'
+    if kind == 'enrollment':
+        return text + f'申し込むかどうかを考えるうえで、{value}を重視したいというお気持ちも伝わってきました。'
+    return text + f'今回の選択で、{value}を大切にしたいという思いも伝わってきました。'
+
+
 def _everyday_choice_response(scene, rows, original):
     original = original or {}
     feeling = _decision_feeling(original)
@@ -9469,6 +9523,8 @@ def _everyday_choice_response(scene, rows, original):
     status = scene.daily_status
     preparation = scene.observation.removeprefix(status + 'のですね。')
     action = preparation.removesuffix('と伺いました。')
+    if scene.daily_decision:
+        return _possible_action_response(scene, rows, original, feeling, action)
     text = scene.observation
     anxious = feeling and original.get('emotions') == ['不安']
     if not rows:
@@ -9498,8 +9554,11 @@ def _everyday_choice_response(scene, rows, original):
         return text + _choice_feeling(original, feeling)
 
     topic, mood = rows[0]['topic'], rows[0]['mood']
+    # The answer qualifies this concern, independently of the selected
+    # emotion's strength for the original experience.
+    degree = rows[0]['degree'] or ''
     if len(rows) == 1:
-        concern = f'{topic}が{mood}な' if mood else f'{topic}が気になっている'
+        concern = f'{topic}が{degree}{mood}な' if mood else f'{topic}が{degree}気になっている'
         if scene.daily_task and mood and feeling:
             # Keep the selected intensity with the present feeling. It
             # need not describe the concern named in the answer.
@@ -9535,7 +9594,7 @@ def _everyday_choice_response(scene, rows, original):
         return text + _choice_feeling(original, feeling)
 
     wish = rows[1]['wish']
-    lead = f'{topic}が{mood}な' if mood else f'{topic}が気になる'
+    lead = f'{topic}が{degree}{mood}な' if mood else f'{topic}が{degree}気になる'
     if feeling:
         if status.endswith('いる'):
             text = preparation + f'{status.removesuffix("いる")}いて、今は{feeling}もあるのですね。'
