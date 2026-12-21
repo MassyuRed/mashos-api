@@ -5,6 +5,7 @@ import json
 
 import pytest
 
+from test_analysis_if_reflection_context import saved_map  # noqa: F401
 import analysis_if_route_service as service
 import analysis_if_route_store as store
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
@@ -161,3 +162,49 @@ def test_an_identical_outing_can_mean_different_things_to_the_writer():
         assert len(set(texts)) == 3 and all('映画' in text and '翌朝' not in text for text in texts)
         assert '日曜日' not in one[key] + two[key] and '日曜日' in three[key]
     assert not _priority_questions(MOVIE.replace('自分の予定', '兄の予定'), LIMITS[MOVIE])
+
+
+@pytest.mark.parametrize('reflection', [True, False])
+@pytest.mark.parametrize('limits', [('今日中に返事をする。',), tuple(LIMITS[WALK])])
+def test_reply_deadline_even_without_past_answers_or_a_second_limit(saved_map, reflection, limits):
+    from test_analysis_if_multiple_limits import scenario, RELEVANT_ID, RELEVANT_ANSWER
+
+    base = saved_map['projection']['projection_of']
+    wish = '同僚から食事に誘われた。先約がなくなって行けるようになった。自分が行きたいかどうかを考えて返事をしたい。'
+    req = scenario(wish, limits, base_observed_map_ref=base, base_route_ref=if_route.observed_route_reference(base, 'n1'),
+        base_projection_json=json.dumps(saved_map['projection'], ensure_ascii=False),
+        base_private_evidence_json=json.dumps(saved_map['private'], ensure_ascii=False),
+        reflection_answers_json=json.dumps({RELEVANT_ID: RELEVANT_ANSWER}, ensure_ascii=False) if reflection else '')
+    prepared = if_route.prepare_if_model_request(req)
+    instruction = prepared.messages()[0]['content']
+    assert '二文' not in instruction and instruction.count('choice.text=') == 3
+    assert instruction.count('unknown.text=') == 3
+    # A request already started with the older template must remain readable.
+    messages = prepared.messages()
+    context = if_route._IF_REFLECTION_CONTEXT if reflection else if_route._IF_DISTINCT_REASONS
+    messages[0]['content'] = (if_route._IF_SELF_OVER_TIME + context + if_route._IF_MULTIPLE_LIMITS
+                              + if_route.INVITATION_REPLY_V1)
+    seed = json.loads(prepared.base_seed_json)
+    ref = if_route.commitment([if_route.if_request_binding(req), seed, messages])[7:]
+    previous = if_route.AnalysisIfModelPrepared(req, 'analysis-if-request:' + ref,
+                                               if_route._json(messages), prepared.base_seed_json)
+    old = if_route.admit_if_model_response(previous, response(previous, _choices(previous)))
+    assert old.status is EngineStatus.GENERATED
+    data = _choices(prepared)
+    invalid = deepcopy(data)
+    invalid['scenarios'][0]['nodes'][1]['text'] = '明日になったら同僚に返信します。'
+    conflict = if_route.admit_if_model_response(prepared, response(prepared, invalid))
+    assert conflict.status is EngineStatus.QUESTION_PENDING
+    result = if_route.admit_if_model_response(prepared, response(prepared, data))
+    assert result.status is EngineStatus.GENERATED
+    saved = result.artifact.to_storage()
+    assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+    choices = saved['safe_projection']['scenarios']
+    assert len(choices) == 3 and '行きたい気持ち' in saved['content_text']
+    assert all(row['nodes'][1]['visible_label'].endswith('？') and row['required_conditions'] == list(limits)
+               for row in choices)
+
+
+@pytest.mark.parametrize('statement', ['もう断った。', '行くことにした。', '行けると返事をしたい。'])
+def test_do_not_reopen_an_existing_choice(statement):
+    assert not if_route.considering_invitation('友人から食事に誘われた。' + statement + 'どう返事をするか考えたい。')

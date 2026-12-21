@@ -24,7 +24,8 @@ from .if_choice_commitments import (changes_someones_choice, choice_condition, c
                                     ungrounded_report, work_reply_stage)
 from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
-from .if_invitation_reply import INVITATION_REPLY, considering_invitation, invitation_conflict, invitation_views
+from .if_invitation_reply import (INVITATION_REPLY, INVITATION_REPLY_V1, considering_invitation,
+                                  invitation_conflict, invitation_views)
 from .if_shared_work import household_share
 from .if_study_help import study_help
 from .if_route_contracts import (
@@ -1032,6 +1033,10 @@ Emlisのもしもルートです。選び方を重ねていく自分を三つの
 AI案のlabelはその人の姿が浮かぶ、短く具体的な「〜する自分」。SIMULATED_EXTENSIONのtextは敬語で二文。まず今日どうするかを、具体的な手段とともに書きます。次に、選び続ける自分の日常を描きます。二文目だけを読み比べても、次に迷ったとき、何を目安にどんなふうに人と関わるかが伝わるようにします。毎回同じ前置きを使わず、日常の場面から書き始めます。
 日本語JSON、schema_versionはcocolon.analysis.if-candidates.model.v1。scenariosは固有のscenario_idで三案。全anchor→choice→unknownの順。CONSTRAINTの全文をrequired_conditionsに保持。clarificationはnull、成立しないときだけscenariosを空にして質問します。
 unknownは「〜できるかは分かりません。」と、実行の条件を一つだけ。frictionsは本人の手間だけです。unmodelled_factorsは確認できる事実を一つ。どの欄にも成功の確率、誘惑、他の人の反応・気持ちや発言は書きません。"""
+# Invitations use one action and one uncertainty. Keep the common
+# grounding and packet contract, without the generic two-sentence task.
+_IF_INVITATION_BASE = "\n".join(line for line in _IF_SELF_OVER_TIME.splitlines()
+                                if not line.startswith(('AI案のlabel', 'unknownは')))
 _IF_DISTINCT_REASONS_V1 = """
 本人が大事にしたいことが二つあれば、どの案でも両方を守ります。本人が挙げたものを勝手にあきらめたり、関係のない人や出来事を加えたりしません。
 先に三つのlabelを考えます。labelだけで「この人は何を大事にして決めるのか」が伝わる具体的な動詞で「〜する自分」と書きます。三案で、何に目を向けて選ぶ人かが違うようにします。時刻・回数・道具の違いだけにはしません。
@@ -1779,10 +1784,15 @@ def prepare_if_model_request(request, *, response=None):
                               '別の役目や別の人の判断に移しません。発言者と返事はそれぞれ訂正後の内容を使います。'
                               f'今回考える役目は「{job.role}」です。三案ともこの言葉と具体的な行動を一文で書きます。')
                 variants.insert(0, (guidance + _IF_MULTIPLE_LIMITS + focus + _AFTER_REPLY[stage], selected))
-        if (reflection and request.requested_candidate_count == 3 and not choices
-                and variants[0][0] == _IF_SELF_OVER_TIME + _IF_REFLECTION_CONTEXT + _IF_MULTIPLE_LIMITS
-                and considering_invitation(intent['text'])):
-            variants.insert(0, (variants[0][0] + INVITATION_REPLY, selected))
+        # One reply deadline matters even without an earlier reflection.
+        default = _IF_SELF_OVER_TIME + (_IF_REFLECTION_CONTEXT if reflection else _IF_DISTINCT_REASONS)
+        if (request.requested_candidate_count == 3 and not choices and constraints
+                and variants[0][0] in (default, default + _IF_MULTIPLE_LIMITS)
+                and considering_invitation(intent['text'], replay=response is not None)):
+            if response is not None:
+                variants.insert(0, (default + _IF_MULTIPLE_LIMITS + INVITATION_REPLY_V1, selected))
+            introduction = _IF_INVITATION_BASE + (_IF_REFLECTION_CONTEXT if reflection else '')
+            variants.insert(0, (introduction + INVITATION_REPLY, selected))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
             variants.extend([(message.removesuffix(_IF_OWN_ACTIONS), branch)
@@ -1880,7 +1890,10 @@ def _unstated_reasons(context, limits):
         past = _past_reason(row['text'])
         if not past:
             continue
-        for ending, now in (('足りなかった', r'足り(?:ない|ません)'),
+        for ending, now in (('空いた', r'空いてい(?:る|ます)'), ('入った', r'入ってい(?:る|ます)'),
+                            ('変わった', r'変わってい(?:る|ます)'), ('なくなった', r'なくなってい(?:る|ます)'),
+                            ('できた', r'できてい(?:る|ます)'),
+                            ('足りなかった', r'足り(?:ない|ません)'),
                             ('合わなかった', r'合(?:わない|いません)'),
                             ('取れなかった', r'取れ(?:ない|ません)'),
                             ('なかった', r'(?:ない|ありません|無い)'),
@@ -3982,10 +3995,13 @@ def _realize_model_set(prepared, response, packet):
                                            request.base_observed_map_ref, request.branch_point_id)
     # The added instruction constrains generation only. Keep using the
     # same three-way reading and receipt validation as the original prompt.
-    instruction = (prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '').removesuffix(INVITATION_REPLY)
+    instruction = (prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '').removesuffix(INVITATION_REPLY_V1)
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
+    if instruction.endswith(INVITATION_REPLY):
+        context = _IF_REFLECTION_CONTEXT if _IF_REFLECTION_CONTEXT in instruction else _IF_DISTINCT_REASONS
+        instruction = _IF_SELF_OVER_TIME + context + _IF_MULTIPLE_LIMITS
     work_reply = any(prompt in instruction for prompt in (_IF_WORK_REPLY, _IF_KEEP_REPLY, _IF_DECLINED_REPLY))
     stage = next((key for key, prompt in _AFTER_REPLY.items() if instruction.endswith(prompt)), None)
     current_job = paired_job(request.branch_intent.text) if stage else None
@@ -4018,7 +4034,7 @@ def _realize_model_set(prepared, response, packet):
     # on the other branches (for example, going home immediately in one).
     written = [source['text'] for source in sources if _source_ref(source) not in alternatives]
     limits = [s['text'] for s in sources if _source_ref(s) in constraint_refs]
-    invitation = bool(multiple and reflections and not alternatives and considering_invitation(request.branch_intent.text))
+    invitation = bool(not alternatives and considering_invitation(request.branch_intent.text))
     prior_only = tuple(_unstated_reasons(reflections, limits)) if (current_job or invitation) and reflections else ()
     settled = _settled_action(request.branch_intent.text) if instruction.endswith(_IF_SAME_ACTION) else None
     reply_limit = settled == '保留' and any(_REPLY_LIMIT.fullmatch(limit) for limit in limits)
@@ -4077,7 +4093,7 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
-    if invitation and prepared.messages()[0]['content'].endswith(INVITATION_REPLY):
+    if invitation and prepared.messages()[0]['content'].endswith((INVITATION_REPLY, INVITATION_REPLY_V1)):
         for variant in (_INVITED_PRIORITY, _INVITED_AGAIN):
             revised = _multiple_limits_view(packet, variant, intent=request.branch_intent.text)
             if revised is not None:

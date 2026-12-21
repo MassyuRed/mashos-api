@@ -895,7 +895,7 @@ def _request_reason(why):
 # for recognition. The author always receives the original ordered clauses.
 _OWNER_PREFIX = re.compile(rf'(?P<self>{_SELF})は、?')
 _NEW_ANSWER = re.compile(
-    r'(?:訂正|再訂正|やっぱり|考え直して|予定が変わって|結局|後日|その日の夜|翌日|翌朝|次の日|二日後)(?:に|は)?、?')
+    r'(?:訂正|再訂正|やっぱり|考え直して|予定が変わって|結局|後日|その後|そのあと|その日の夜|翌日|翌朝|次の日|二日後)(?:に|は)?、?')
 _PAIR_CAUSE = re.compile(rf'(?P<reason>{_REASON})(?:ので|から)、?')
 _PAIR_ANSWER = re.compile(
     r'(?:(?:迷ったけど|迷ったが|悩んだ末に|悩んだけど|引き受けたかったけど)、?)?'
@@ -1060,6 +1060,12 @@ def _request_series(lines):
             else:
                 if not hits and pending:
                     targets, particle = [pending], ''
+                elif (not hits and change and len(keys) == 1 and not retired
+                      and answers.get(keys[0]) in ('no', 'yes') and cause
+                      and '訂正' not in change[0]):
+                    # Only one continuing request, with a new time and
+                    # reason. A bare answer cannot disambiguate two tasks.
+                    targets, particle = keys, ''
                 elif len({hit[0] for hit in hits}) == 1:
                     targets, label, particle = hits[0]
                     if len(set(targets)) != len(targets):
@@ -1137,6 +1143,18 @@ def _request_decision(sentences):
             index += 1
         if why and not _request_reason(why):
             return False
+        # A correction to the reason does not reverse the answer.
+        # Require the same action explicitly, with old and new grounds.
+        if why and not hold and index < len(sentences):
+            for count, revision in enumerate(sentences[index:]):
+                marker = _CREDIT_FIX.match(revision)
+                if not marker or bool(marker['again']) != bool(count):
+                    return False
+                amended = _REQUEST_BECAUSE.fullmatch(revision[marker.end():])
+                if (not amended or amended['action'] != response['action']
+                        or not _request_reason(amended['why'])):
+                    return False
+            return True
         if index == len(sentences):
             return bool(why or held)
         if not hold:

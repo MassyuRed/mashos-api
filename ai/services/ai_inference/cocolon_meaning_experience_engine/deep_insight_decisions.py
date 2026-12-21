@@ -270,6 +270,9 @@ def task_replies(text):
         else:
             question = f"{account.who}から{listed}を頼まれたとき、{task}を{verb}決め手になったのは何でしたか？"
         previous = ""
+        if account.changed and account.when == "その後":
+            previous = question
+            question = question.replace("あと、その後に", "あと、")
         if (len(tasks) == 2 and len(lines) == 3 and not account.when
                 and len({choice.answer for choice in choices}) == 2
                 and all(row.startswith(choice.task + "は") for row, choice in zip(lines[1:], choices))):

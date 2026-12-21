@@ -1212,7 +1212,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "review", "first_action"): "最初にどんなことをしますか？",
     ("仕事・学び", "review", "cue"): "復習の順番を決める前に、自力で思い出せるか試したいのはどの部分ですか？",
     ("仕事・学び", "interrupt", "priority"): "すぐに作業を止めて答えるかどうか、何が決め手になりますか？",
-    ("日々の過ごし方", "changed_plans", "priority"): "全部はできないとしたら、その日のうちに済ませることをどう選びますか？",
+    ("日々の過ごし方", "changed_plans", "priority"): "用事を全部はこなせないとしたら、何を基準に優先する用事を決めますか？",
     ("日々の過ごし方", "changed_plans", "change"): "予定を組み直したあと、どんなことがあれば、もう一度順番を変えますか？",
     ("日々の過ごし方", "transition", "change"): "何があれば、予定より早く休憩を切り上げますか？",
     ("日々の過ごし方", "screen", "outcome"): "時間を調整して、暮らしにどんな変化があれば、見直してよかったと思えますか？",
@@ -1638,6 +1638,7 @@ THEME_REDUNDANT_BODIES = {
 # These question bodies repeated part of the scene or asked the same
 # question in a more complicated way. Recognise only the exact versions previously shown.
 _PREVIOUS_CONDITIONAL_BODIES = {
+    ("日々の過ごし方", "changed_plans", "priority"): "全部はできないとしたら、その日のうちに済ませることをどう選びますか？",
     ("日々の過ごし方", "commute", "boundary"): "寄り道をするなら、使える時間は長くて何分くらいですか？",
     ("日々の過ごし方", "meal", "boundary"): "食事の支度にかける時間は、何分までなら余裕がありそうですか？",
     ("日々の過ごし方", "move", "boundary"): "ほかの用事に響かない範囲で、一度に何分までなら時間を取れそうですか？",

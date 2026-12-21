@@ -9450,12 +9450,13 @@ def _weighing_response(scene, answers, original):
         _DECISION_SELF, _RECIPIENT, _REQUEST_PERSON, _WEIGHING_REPLY, _incoming_event, weighing_steps,
     )
 
-    if not scene.pending or not _WEIGHING_REPLY.fullmatch(scene.feeling):
+    if not scene.pending or not (weighing := _WEIGHING_REPLY.fullmatch(scene.feeling)):
         return None
     feeling = _decision_feeling(original or {})
     occasion = _incoming_event(re.sub('^' + _DECISION_SELF, '', scene.subject), rephrase=True)
     invitation = occasion.endswith('誘われた')
-    context = f'{occasion[:-1]}て、{scene.feeling}'
+    context = (scene.observation.removesuffix('のですね。') if weighing['possible']
+               else f'{occasion[:-1]}て、{scene.feeling}')
     if not answers:
         if not feeling or original.get('emotions') != ['不安']:
             return None
@@ -9491,6 +9492,9 @@ def _weighing_response(scene, answers, original):
                         f'今の{feeling}も、その日のご希望も、Emlisは心に留めています。')
             return f'{context}のですね。{rest}という思いも、Emlisに伝わってきました。' + (
                 f'今の{feeling}も、お話しくださってありがとうございます。' if feeling else '')
+        if weighing['possible'] and anxiety:
+            return (f'{context}のですね。{worry}ことも、Emlisに伝わりました。'
+                    f'{anxiety}を感じている今、落ち着いてお返事を考える時間が取れますように。')
         if worry.endswith('いる'):
             follow = f'今の{feeling}も、Emlisは気にかけています。' if feeling else ''
             return f'{context}と伺いました。{worry}のですね。' + follow
@@ -9509,7 +9513,9 @@ def _weighing_response(scene, answers, original):
     if len(rows) == 2:
         return opening + together + (f'今の{feeling}も、Emlisは心に留めています。' if feeling else '')
     value = rows[2]['value'].replace('自分の', 'ご自身の')
-    if anxiety:
+    if weighing['possible'] and feeling:
+        opening = f'{context}のですね。今の{feeling}も、Emlisは心に留めています。'
+    elif anxiety:
         opening = f'{occasion[:-1]}て、{anxiety}を感じながら、{scene.feeling}と伺いました。'
     elif feeling:
         opening += f'{feeling}も伝わってきました。'

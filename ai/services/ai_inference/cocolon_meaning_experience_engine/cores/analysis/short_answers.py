@@ -38,6 +38,7 @@ _CRITERION = re.compile(r'(?:自分の)?(?:時間|予定|体力)に余裕があ�
 
 
 _REASON_ENDINGS = (
+    ('変わりました', '変わった'), ('なくなりました', 'なくなった'), ('できました', 'できた'),
     ('ありませんでした', 'なかった'), ('ありました', 'あった'),
     ('足りませんでした', '足りなかった'), ('取れませんでした', '取れなかった'),
     ('取れました', '取れた'), ('合いませんでした', '合わなかった'), ('合いました', '合った'),
@@ -204,6 +205,11 @@ def _theme(theme, question, text):
             return '共同作業の分担', '無理なく引き受けられそうな範囲', value
         if matches('favors'):
             return '人からの頼み事', '自分で無理なくできそうな範囲', value
+    if matches('changed_plans', 'priority'):
+        if re.fullmatch(r'(?:(?:締め切り|締切|期限)が近い|動かせない|変更できない)(?:もの|用事|予定)', value):
+            return 'その日の予定が急に変わったとき', '優先したい用事', value
+        if re.fullmatch(r'緊急度|重要度|締め切り|締切|期限|相手の都合', value):
+            return 'その日の予定が急に変わったとき', '優先する用事を選ぶ基準', value
     if matches('competing_commitments', 'priority'):
         if re.fullmatch(r'(?:(?:先|最初)に(?:約束した|決めた|入れた)|日程を変えにくい|変更できない)(?:予定|方|ほう)', value):
             return '大切な予定が重なったとき', '優先したい予定', value
@@ -381,6 +387,14 @@ def structures(material, origins, occupied):
                 title = f'{who}から頼まれた{task}を{action}とき'
                 decision = f'{task}の返事を保留し、{action}'
                 criterion = f'いったん返事を保留し、{when}、{task}を{verb.removeprefix(when)}。'
+            elif (group := read_request_group(source['text'])) and group.changed:
+                # The question targets only the revised reply. Keep both
+                # decisions visible and attach the answer to the change.
+                last = group.decisions[-1]
+                prior = '断りました' if group.prior == '断った' else '引き受けました'
+                decision = f'{task}をいったん{group.prior}が、{action}'
+                criterion = f'{task}はいったん{prior}が、{group.when}{last.polite}。'
+                detail = f'返事を変えたのは、{reason}からです。'
             elif repeated[who, task] > 1:
                 group = read_request_group(source['text'])
                 if group and not group.when:

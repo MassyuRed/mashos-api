@@ -369,10 +369,12 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         temporal = _calendar_time_adverb_span(sentence)
         if index and sentence.startswith(('その後、', 'そのあと、')) and type(meaning) is PieceSourceMeaning:
             from .piece_interactions import interaction_starts
-            from .piece_consultation_episode import _revision
+            from .piece_consultation_episode import _request_series, _revision
             lines = [n.value for n in text_nodes]
-            if (meaning.saved_snapshot is not None and all(e.field_path == 'memo' for e in meaning.evidence)
-                    and (index in interaction_starts(lines) or _revision(lines))):
+            paths = {e.field_path for e in meaning.evidence}
+            if meaning.saved_snapshot is not None and (
+                    paths == {'memo'} and (index in interaction_starts(lines) or _revision(lines))
+                    or 'memo' in paths and paths <= {'memo', 'memo_action'} and _request_series(lines)):
                 temporal = (0, sentence.index('、'))
         written_time = supplemental_feeling_time_span(meaning, node) or bound_future_concern_topic_span(meaning, sentence)
         time_scope = scopes.get(node.node_id)

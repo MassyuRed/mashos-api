@@ -4154,9 +4154,11 @@ _SCENE_AFFECT = re.compile(
     r'(?P<feeling>(?:不安|心配)(?:だ|です)?|(?:怖い|こわい)(?:です)?|緊張(?:した|しました|してい?ます|してい?る|する|します)?|'
     r'(?:素直に)?喜べなかった|(?:寂し|悲し|さびし)かった(?:です)?)')
 _WEIGHING_REPLY = re.compile(
+    r'(?:(?P<change>(?:予定|日程|都合|シフト)が変わって|(?:予定|時間)が空いて|(?:先約|予定|用事)がなくなって)[、，,]?'
+    r'(?P<possible>行ける|参加できる|出席できる|引き受けられる)ようにな(?:った(?:けど|けれども?|が)|りましたが)[、，,]?)?'
     r'(?P<early>まだ)?(?P<option>引き受ける|引き受けよう|断る|断ろう|行く|行こう|参加する|参加しよう|出席する|返事をする|返信する)'
     r'か(?:どうか|[、，,]?(?P<other>行かない|参加しない|出席しない|引き受けない|断らない)か)?'
-    r'で?[、，,]?(?(early)|(?:まだ)?)(?:少し|ちょっと)?(?P<state>迷って|悩んで|決めかねて|決めて|決められ|考え中)'
+    r'で?[、，,]?(?(early)|(?:まだ)?)(?:少し|ちょっと)?(?P<state>迷って|悩んで|決めかねて|決めて|決められ|考え中|迷う|悩む|迷います|悩みます)'
     r'(?P<ending>いる|います|る|ます|いない|いません|ない|ません|です)?')
 
 
@@ -4459,6 +4461,11 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
     if weighing := _WEIGHING_REPLY.fullmatch(action):
         invitation = _INVITED.fullmatch(memo)
         request = _ASKED_TO_REPLY.fullmatch(memo)
+        possible = weighing['possible']
+        if possible and not (
+                invitation and possible != '引き受けられる' and weighing['option'].startswith(('行', '参加', '出席'))
+                or request and possible == '引き受けられる' and weighing['option'].startswith(('引き受け', '断'))):
+            return None
         if weighing['other'] and {
             '行く': '行かない', '参加する': '参加しない', '出席する': '出席しない',
             '引き受ける': '引き受けない', '断る': '断らない',
@@ -4471,7 +4478,10 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
         if re.search(r'何|誰|仮定|伝聞', memo):
             return None
         state, ending = weighing['state'], weighing['ending']
-        if state == '考え中' and ending in (None, 'です'):
+        if state in ('迷う', '悩む', '迷います', '悩みます') and not ending:
+            state = '迷って' if state.startswith('迷') else '悩んで'
+            suffix = 'いる'
+        elif state == '考え中' and ending in (None, 'です'):
             suffix = 'な'
         elif state == '決めて' and ending in ('いない', 'いません', 'ない', 'ません'):
             suffix = 'いない'
@@ -4481,10 +4491,10 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
             suffix = 'いる'
         else:
             return None
-        considering = action[:weighing.end('state')] + suffix
+        considering = action[:weighing.start('state')] + state + suffix
         if weighing['other']:
             considering = (action[:weighing.end('option')] + 'かどうか'
-                           + action[weighing.end('other') + 1:weighing.end('state')].lstrip('で、，,') + suffix)
+                           + action[weighing.end('other') + 1:weighing.start('state')].lstrip('で、，,') + state + suffix)
         event = _incoming_event(memo, rephrase=rephrase)
         context = event[:-1] + 'て、' + considering
         # Hesitating over whether to reply is not considering attendance.
@@ -4502,6 +4512,21 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
                     prompt = f'{received}のですね。行くかどうかを考えるとき、何が気にかかりますか？'
             elif request and weighing['option'].startswith('引き受け') and (rephrase or 'どうか' in considering):
                 prompt = f'{received}のですね。引き受けるかどうか、どんな点で{state}いますか？'
+        if possible:
+            # Becoming available does not decide the reply.
+            received = _incoming_event(re.sub('^' + _DECISION_SELF, '', memo), rephrase=True)
+            prompt = f'{received}のですね。{possible}ようになった今、返事を決めるうえで何が気になっていますか？'
+            start = weighing.start('early' if weighing['early'] else 'option')
+            if state == '考え中':
+                # Keep the parseable state separate from the polite sentence ending.
+                considering = considering.removesuffix('な')
+            pending = considering[start:].removeprefix('まだ')
+            if state == '考え中':
+                pending = pending.removesuffix('考え中') + '考えている'
+            if pending.startswith(('行くか', '参加するか', '引き受けるか', '出席するか')):
+                pending = re.sub(r'^(?:行く|参加する|引き受ける|出席する)か(?:どうか)?で?[、，,]?(?:まだ)?'
+                                 r'(?=迷って|悩んで)', '返事に', pending)
+            context = f"{received[:-1]}、{weighing['change']}{possible}ようになった今も、{pending}"
         return OpenExperience(prompt, f'{context}のですね。', event, considering, not about_reply)
     dated = _EVENT_ON_DATE.fullmatch(memo)
     if dated and _LOW_CONFIDENCE.fullmatch(action):
@@ -4825,6 +4850,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             related_act = _COULD_NOT_DECLINE.fullmatch(joined['response'])
     elif experience and len(spans) == 1 and not action and (joined := _JOINED_RESPONSE.fullmatch(first)):
         related_act = _reply_state(joined['response'])
+
+    if experience and experience.pending and len(spans) == 2:
+        weighed = _WEIGHING_REPLY.fullmatch(spans[-1].raw_text)
+        if weighed and weighed['possible']:
+            related_act = True
 
     def supports_span(row, span):
         if row.grounding_kind == 'explicit':

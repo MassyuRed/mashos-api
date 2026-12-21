@@ -266,3 +266,53 @@ def test_history_merge_recovers_the_request_in_each_original_note_without_swappi
     assert 'その後、断ったのは、予定が入ったからです。最後に引き受けたのは、予定が空いたからです。' in detail
     assert [n['explanation'] for n in plus['nodes']] == list(SHIFT_NOTES)
     assert [n['context'] for n in premium['nodes']] == [['選んだ理由', '予定が空いた'], ['選んだ理由', '時間がなかった']]
+
+
+_SWITCH = '友人から司会を頼まれた。先約があったので断った。その後、先約がなくなったので引き受けた。'
+_OTHER = '友人から司会を頼まれた。時間がなかったので断った。その後、時間が空いたので引き受けた。'
+_CORRECT = '引き受けた理由を「先約がなくなった」から「午前中だけでよくなった」に訂正した。'
+
+
+@pytest.mark.parametrize('left,right,reason', [
+    (_SWITCH, _OTHER, '先約がなくなった'),
+    (_SWITCH, '友人から司会を頼まれた。時間があったので引き受けた。その後、急用ができたので断った。', '先約がなくなった'),
+    (_SWITCH + _CORRECT, _OTHER, '午前中だけでよくなった'),
+    (_SWITCH + _CORRECT.replace('に訂正', 'へ訂正'), _OTHER, '午前中だけでよくなった'),
+    (_SWITCH + _CORRECT.replace('理由を', '理由だけを'), _OTHER, '午前中だけでよくなった'),
+    (_SWITCH + '引き受けた理由は先約がなくなったからではなく、午前中だけでよくなったからだ。', _OTHER, '午前中だけでよくなった'),
+    ('友人から司会を頼まれた。先約があったので一度断った。その後、午前中だけでよくなったので司会を引き受けた。',
+     '友人から司会を頼まれた。時間がなかったので断った。その後、同僚と分担できることになったので司会を引き受けた。',
+     '午前中だけでよくなった'),
+])
+def test_compare_two_explained_replies_without_requiring_a_third(monkeypatch, left, right, reason):
+    import test_analysis_merge_scoped_commitments as history
+
+    packet = history.packet
+
+    def select_sentences(stage, nodes):
+        return packet(stage, [[[(field, span) for field, text in unit
+                                for span in core._semantic_qualification_spans(text)]
+                               for unit in units] for units in nodes])
+
+    monkeypatch.setattr(history, 'packet', select_sentences)
+    saved = _choices_for_view('reply_sequence', (left, right))
+    for tier in ('plus', 'premium'):
+        view, text = map_projection_for_plan(saved, tier)
+        assert '先約があった' in text and reason in text
+        assert [n['explanation'] for n in view['nodes']] == [left, right]
+        assert len({n['title'] for n in view['nodes']}) == 2
+        if '訂正' in left or 'ではなく' in left:
+            assert '先約がなくなった' not in text
+            assert not _recorded_pairs(((left, ''), (right, '')), 'request_context')
+        assert map_projection_for_plan(json.loads(json.dumps(saved)), tier) == (view, text)
+
+
+@pytest.mark.parametrize('other', [
+    _OTHER.replace('時間が空いたので', ''), _OTHER.replace('時間が空いた', '妹の時間が空いた'),
+    _OTHER.replace('司会', '会計'), _OTHER.replace('引き受けた', '引き受けるか迷っている'),
+    _OTHER.replace('断った', '妹が断った'), _SWITCH + _CORRECT.replace('先約がなくなった', '時間が空いた'),
+    _SWITCH + _CORRECT.replace('引き受けた', '断った'), _SWITCH + _CORRECT.replace('午前中だけでよくなった', '未定'),
+])
+def test_unverified_or_different_replies_do_not_supply_a_second_record(other):
+    found = _recorded_pairs(((_SWITCH, ''), (other, '')), 'reply_sequence')
+    assert not any(item['connection'] and item['connection'][1] == SEQUENCE_EDGE for item in found)

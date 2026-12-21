@@ -69,6 +69,12 @@ def test_elliptical_concern_and_priority_are_not_a_decision():
 
 @pytest.mark.parametrize('tier,limit', [('free', 0), ('plus', 1), ('premium', 3)])
 @pytest.mark.parametrize('memo,action,category,degree,answers,focus,words', [
+    (INVITE, '予定が変わって行けるようになったけど、まだ行くか迷ってる。', '趣味', 'strong',
+     ('交通費。', '友人に会いたい。', '予算。'),
+     ('ライブ', '交通費', '大切にしたい'), ('交通費', 'ご友人に会いたい', '予算')),
+    (REQUEST, '予定が空いて引き受けられるようになったけど、引き受けるか迷います。', '仕事', 'medium',
+     ('自分の仕事が終わるか心配です。', '同僚の力になりたいです。', '締め切りを守ることです。'),
+     ('資料の確認', 'ご自身はどうしたい', '何を大事に'), ('仕事が終わるか心配', '同僚の力になりたい', '締め切りを守ること')),
     ('友達に週末のランチに誘われたけど、行こうか迷ってる。', '', '人間関係', 'weak',
      ('その日は家で休みたい。', '久しぶりに友達に会いたいです。', '自分の体調を優先したいです。'),
      ('ランチ', 'どう過ごすか', '大切にしたい'), ('家で休みたい', '久しぶりにお友達に会いたい', '体調を優先したい')),
@@ -178,3 +184,36 @@ def test_extra_question_recovery_rejects_unrelated_or_revised_evidence():
     assert not _answered_weighing_response(dict(material, interpretation_corrections=['訂正']))
     assert not _answered_weighing_response(dict(material, current_answers=[dict(pair, ai_question_context='別の質問ですか？')]))
     assert not _answered_weighing_response(dict(material, current_answers=[dict(pair, text='姉が心配しています。')]))
+
+
+@pytest.mark.parametrize('words', ['行くか迷う。', '参加しようか悩む。', 'まだ行くか迷います。',
+                                   '先約がなくなって行けるようになったけど、行くかどうか悩みます。'])
+def test_short_present_hesitation_in_both_saved_fields(words):
+    for tier in ('Q3_PLUS', 'Q3_PREMIUM'):
+        for memo, action in ((INVITE, words), (words, INVITE), (INVITE + words, '')):
+            thread, plan, issued = choose(memo, action, tier=tier)
+            assert issued and issued.prompt_private.count('？') == 1
+            bind(thread, plan, issued)
+
+
+@pytest.mark.parametrize('words', [
+    '先約がなくなって行けるようになったので行くことにした。',
+    '予定が変わって行けるようになったけど、妹が行くか迷っている。',
+    '予定が変わって引き受けられるようになったけど、行くか迷っている。',
+    '予定が変わって行けるようになったら、行くか迷う。',
+    '予定が変わって行けるようになったけど、行くか迷っていない。',
+])
+def test_no_hesitation_inferred_from_a_change(words):
+    for tier in ('Q3_PLUS', 'Q3_PREMIUM'):
+        assert not choose(INVITE, words, tier=tier)[2]
+
+
+def test_thinking_after_a_change_still_uses_the_answer():
+    from cocolon_meaning_experience_engine.natural_reply import _answered_weighing_response
+
+    words = '予定が変わって行けるようになったけど、行くかどうか考え中です。'
+    scene = questions.pending_experience(INVITE, words)
+    material = {'current': {'memo': INVITE, 'memo_action': words, 'emotions': ['不安'], 'strength': 'weak'},
+                'current_answers': [{'text': '交通費。', 'ai_question_context': scene.prompt}]}
+    text = _answered_weighing_response(material)
+    assert '行くかどうか考えている' in text and '交通費が気に' in text

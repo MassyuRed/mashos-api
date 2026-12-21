@@ -321,7 +321,10 @@ _STATE_AND_EVENT = tuple(
 
 _PERSONAL_STATE = re.compile(
     _DAILY_LEAD + r'(?:元気が出(?:た|てきた)|泣きたい|寝たい|眠りたい|前向き|十分|'
-    r'(?:うれし|嬉し|悲し|悔し|寂し)(?:い|かった)|よかった)' + _DAILY_END)
+    r'(?:うれし|嬉し|悲し|悔し|寂し)(?:い|かった)|よかった|'
+    r'(?:(?:明日|週末|来週|明後日)が)?(?:楽しみ|不安|心配)|'
+    r'落ち込(?:む|んだ|んでい?る)|焦った|あせった|無理だった|'
+    r'(?:疲れ|つかれ|焦り|落ち込み)ました|何に?もしたくない|なんに?もしたくない)' + _DAILY_END)
 
 
 def _daily_pair(memo, action):
@@ -329,7 +332,8 @@ def _daily_pair(memo, action):
 
 
 def standalone_daily_state(text):
-    return bool(_PERSONAL_STATE.fullmatch(text)) or any(state.fullmatch(text) for state, _ in _STATE_AND_EVENT)
+    return bool(_PERSONAL_STATE.fullmatch(text) or _SLEEP.fullmatch(text)
+                or any(state.fullmatch(text) for state, _ in _STATE_AND_EVENT))
 
 
 _REFLECTION_EVENT = (
