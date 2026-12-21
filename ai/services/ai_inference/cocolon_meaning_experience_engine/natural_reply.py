@@ -9466,7 +9466,8 @@ def _everyday_choice_response(scene, rows, original):
     choice = scene.subject
     # The preparation is a fact. Its purpose, order relative to the
     # hesitation, and what the writer will ultimately do remain open.
-    preparation = scene.observation.removeprefix(f'{choice}で{scene.feeling}のですね。')
+    status = scene.daily_status
+    preparation = scene.observation.removeprefix(status + 'のですね。')
     action = preparation.removesuffix('と伺いました。')
     text = scene.observation
     anxious = feeling and original.get('emotions') == ['不安']
@@ -9477,21 +9478,32 @@ def _everyday_choice_response(scene, rows, original):
             if scene.daily_choice == 'travel' and ('帰るか' in choice or choice.startswith('帰りは')):
                 return text + f'{feeling}もある中で、安心して帰れますように。'
             if scene.daily_choice == 'timing' and action:
-                return (f'{action}のですね。{choice}で{scene.feeling}と伺いました。'
+                return (f'{action}のですね。{status}と伺いました。'
                         f'今、{feeling}でいらっしゃることも伝わってきました。')
             if scene.daily_choice == 'purchase' and action:
-                return f'{action}のですね。{choice}で{scene.feeling}ことも、今の{feeling}も伝わってきました。'
+                return f'{action}のですね。{status}ことも、今の{feeling}も伝わってきました。'
             if action:
-                return (f'{choice}で{scene.feeling}のですね。'
+                return (f'{status}のですね。'
                         f'{action}ことも、今の{feeling}も、聞かせてくださってありがとうございます。')
             if scene.daily_choice == 'purchase':
                 return text + f'{feeling}もあるのですね。ご自身のペースで、納得のいく選択ができますように。'
         return text + _choice_feeling(original, feeling)
 
     topic, mood = rows[0]['topic'], rows[0]['mood']
-    concern = f'{topic}が{mood}' if mood else f'{topic}が気になっている'
     if len(rows) == 1:
-        text = preparation + f'{choice}を考えるとき、{concern}{"な" if mood else ""}のですね。'
+        concern = f'{topic}が{mood}な' if mood else f'{topic}が気になっている'
+        if scene.feeling.endswith('考えている'):
+            if action.startswith(topic + 'を'):
+                text = f'{action}のですね。{status.removesuffix("いる")}いて、{concern.removesuffix("な")}と伺いました。'
+            else:
+                text = preparation + f'{status.removesuffix("いる")}いて、{concern}のですね。'
+        elif scene.feeling.endswith(('決めかねている', '決めていない', '決められない')):
+            # The answer names a concern, not a cause or a decision.
+            if feeling:
+                return text + f'{concern}ことも、今の{feeling}も、Emlisに伝わってきました。'
+            return text + f'{concern}のですね。'
+        else:
+            text = preparation + f'{choice}を考えるとき、{concern}のですね。'
         if anxious and scene.daily_choice == 'day' and topic in ('体調', '体力', '疲れ'):
             return text + f'{feeling}もある今、お体に無理のない過ごし方を選べますように。'
         if anxious and scene.daily_choice == 'timing' and topic in ('相手の都合', '相手の気持ち', '相手の反応'):
@@ -9505,14 +9517,17 @@ def _everyday_choice_response(scene, rows, original):
         if anxious and scene.daily_choice == 'meal' and topic in ('帰宅時間', '帰りの時間'):
             return text + f'{feeling}の中でも、帰ってからひと息つけますように。'
         if anxious and scene.daily_choice == 'purchase':
-            return text + f'迷っている今の{feeling}も、聞かせてくださってありがとうございます。'
+            return text + f'{scene.feeling}今の{feeling}も、聞かせてくださってありがとうございます。'
         return text + _choice_feeling(original, feeling)
 
     wish = rows[1]['wish']
     lead = f'{topic}が{mood}な' if mood else f'{topic}が気になる'
     if feeling:
-        state = scene.feeling.removesuffix('いる') + 'いて'
-        text = preparation + f'{choice}で{state}、今は{feeling}もあるのですね。'
+        if status.endswith('いる'):
+            text = preparation + f'{status.removesuffix("いる")}いて、今は{feeling}もあるのですね。'
+        else:
+            detail = f'{action}ことも、' if action else ''
+            text = f'{status}のですね。{detail}今の{feeling}も伺いました。'
     if len(rows) == 2:
         return text + f'{lead}中で、{wish}というご希望も伝わってきました。'
     value = rows[2]['value'].replace('自分の', 'ご自身の')
@@ -9524,11 +9539,13 @@ def _everyday_choice_response(scene, rows, original):
         return text + f'{lead}中で、{wish}という思いが伝わってきました。お返事で大切にしたいのは、{value}なのですね。'
     if value == '無理をしないこと':
         return text + f'{lead}中で、{wish}というお気持ちも伝わってきました。どちらを選ぶにしても、{value}が大切なのですね。'
-    if scene.daily_choice == 'travel' and value == '時間に間に合うこと' and '余裕を持って' in wish:
+    if scene.daily_choice == 'travel' and value == '時間に間に合うこと':
         return text + f'{lead}中で、{wish}という思いが伝わってきました。どちらを選んでも、{value}が大切なのですね。'
     if scene.daily_choice == 'purchase':
         return text + f'{lead}一方で、{wish}というご希望も伝わってきました。選ぶときに大切なのは、{value}なのですね。'
     if scene.daily_choice == 'meal':
+        if value == '食事の時間':
+            return text + f'{lead}中で、{wish}という思いが伝わってきました。どちらを選ぶにしても、{value}を大切にしたいのですね。'
         return text + f'{lead}中で、{wish}というお気持ちと、食事を選ぶときに{value}を大切にしたいという思いが伝わってきました。'
     if scene.daily_choice == 'travel':
         return text + f'{lead}中で、{wish}と考えていらっしゃるのですね。移動手段を選ぶときに{value}を大切にしたいという思いも伝わってきました。'
@@ -9693,12 +9710,16 @@ def _open_experience_response(scene, answer, *, original=None):
         return scene.observation + follow
     words = answer.strip().rstrip('。．.')
     if re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
+        if scene.daily_choice:
+            return scene.observation + '何が気になるかは、まだはっきりしないのですね。' + follow
         return scene.observation + '今はまだ、はっきりしないと伺いました。' + follow
     if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
         return scene.observation + 'このことについては、ここで伺うのを終わりにします。'
     if scene.pending and (revised := _revised_reply_reason(scene, words)):
         return revised + follow
     if reply and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
+        if scene.daily_choice:
+            return scene.observation + '今のところ、気になっていることは特にないのですね。' + follow
         return scene.observation + '気になっていることは特にないと伺いました。' + follow
     if len(words) > 92 or re.search(r'[「」『』。！？\r\n]', words):
         return None
@@ -9831,7 +9852,9 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
                 if scene.comparison and re.fullmatch(r'(?:特に)?(?:ない|ありません)(?:です)?', words):
                     return prefix + ('両方に共通することは特にないのですね。' if len(answers) == 3
                                      else 'ほかには特にないのですね。') + follow
-                if (wish or len(answers) == 2) and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
+                if (scene.daily_choice or wish or len(answers) == 2) and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
+                    if scene.daily_choice and len(answers) == 3:
+                        return prefix + 'どちらを選ぶか決めるときに、特に優先したいことはないのですね。' + follow
                     if wish:
                         return prefix + '今のところ、ほかにご希望はないのですね。' + follow
                     return prefix + '返事の前に確かめたいことは特にないのですね。' + follow

@@ -488,6 +488,47 @@ _EFFORT = (r'(?:まだ)?(?:時間|体力|気力)(?:に余裕)?が(?:あった|�
            r'(?:少し|ちょっと|かなり)?(?:疲れてい?た|疲れがたまってい?る(?:かも)?|元気だった|眠かった)')
 _UNDECIDED = r'まだ(?:決めてい?ない|決まってい?ない|迷ってい?る|考え中|決めていません)'
 _REPLY = r'(?:返信|返事|返答)(?:を)?'
+
+# Keep drafting, deciding when to send, and actually sending distinct.
+# In particular, a saved draft is not a sent reply. A statement about
+# finding the words needs an explicit message in the action field.
+_MESSAGE = r'(?:メール|メッセージ)'
+_REPLY_INTENTION = re.compile(
+    r'(?:(?:今すぐ|すぐに?|(?:今日|今夜|昨日|昨夜|今朝)(?:のうちに|中に|は|も)?)、?)?'
+    rf'(?:(?:{_REPLY}し|{_MESSAGE}を送り)(?:たい|たかった)(?:です)?|'
+    rf'(?:{_REPLY}しよう|{_MESSAGE}を送ろう)(?:と思(?:った|ってい?た|っていました)|{_OPEN_CHOICE})|'
+    rf'(?:{_REPLY}する|{_MESSAGE}を送る)(?:(?:つもり|予定)(?:だった|でした)|(?:か明日にする)?{_OPEN_CHOICE})|'
+    rf'どう{_REPLY}(?:したら|すれば)(?:いい|良い)の?か(?:分|わ)からな(?:い|かった)|'
+    rf'{_REPLY}急ぎたくな(?:い|かった)|(?P<words>(?:うまく|上手く)?言葉にできな(?:い|かった)))'
+    r'(?:(?P<link>けど|けれども?|のに|ので|から)、?|。)?')
+_DRAFT = (r'(?:下書き(?:に|として)保存(?:した|しました)|下書き(?:は|を|だけ)(?:書いた|作った|残した|読み返した)|'
+          r'(?:何度も|何回も|一度|一旦)?(?:書いた|書き直した|読み返した))')
+_DISPATCH = (r'(?:(?:結局|翌朝|翌日|次の日に|今朝|夜に)、?)?'
+             r'(?:送った|送れた|送らなかった|送れなかった|送[りれ]ました|送[りれ]ませんでした|'
+             r'返信した|返信しなかった|返信できなかった|'
+             r'(?:まだ、?)?(?:送って|送れて|返信して|返信できて)(?:い?ない|いません)|'
+             r'(?:送る|返信する)のは(?:明日|翌日)にした)')
+_MESSAGE_PROGRESS = re.compile(
+    rf'(?:(?P<object>返信|返事|{_MESSAGE})[はを])?'
+    rf'(?:{_DRAFT}(?:(?:。|(?:けど|けれども?|だけで)、?){_DISPATCH})?|'
+    r'(?:一度|一旦)?書いて、?(?:全部|すべて)?消した|'
+    r'書きかけて、?(?:いったん|一旦)?(?:下書きに)?保存した|'
+    rf'(?:(?:下書きを(?:読み返してから|残して)|一晩置いてから|書き直してから)、?)?{_DISPATCH})。?')
+
+
+def _message_progress(memo, action):
+    thought = _REPLY_INTENTION.fullmatch(memo)
+    if not thought:
+        return None
+    progress = _MESSAGE_PROGRESS.fullmatch(action)
+    if not progress or (thought['words'] and not progress['object']):
+        return None
+    medium = progress['object']
+    if medium in ('メール', 'メッセージ') and medium not in memo and not thought['words']:
+        return None
+    return (memo + action,) if thought['link'] else (memo, action)
+
+
 _SHOP = rf'(?:{_DAILY_GOODS}を)?(?:買う|買おう)'
 _TRIP = r'(?:出かける|出かけよう|外に出る|外出する|散歩に行く|寄り道する)(?:か(?:家で)?休む)?'
 _PREPARE = rf'(?:自炊(?:する|しよう)|{_MEALS}を(?:作る|作ろう))'
@@ -645,6 +686,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return None
     if attempt := _intent_and_outcome(memo, action):
         return attempt
+    if message := _message_progress(memo, action):
+        return message
     if _considered_options(memo, action):
         return memo, action
     if _daily_choice(memo, action):
@@ -722,7 +765,10 @@ def linked_diary_fields(source, *, grouped=False):
         # never the actor. Only this full meal decision has that reading.
         family_check = (action.startswith('家族に聞いてから') and _considered_options(memo, action)
                         and not _ACTOR_OR_CONTROL.search(memo + action.removeprefix('家族に聞いてから')))
-        if (not family_check and _ACTOR_OR_CONTROL.search(source.original_text) and not (
+        # Only a frequency in a fully matched draft can use 何 here.
+        rewrite_count = (re.search(r'何(?:度|回)も', action) and _message_progress(memo, action)
+                         and not _ACTOR_OR_CONTROL.search(memo + re.sub(r'何(?:度|回)も', '', action, count=1)))
+        if (not family_check and not rewrite_count and _ACTOR_OR_CONTROL.search(source.original_text) and not (
                 (_daily_pair(memo, action) or _daily_choice(memo, action))
                 and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え|何もしたくなかった', '', source.original_text))) and not (
                 _QUIET_THOUGHT.fullmatch(memo) and not _ACTOR_OR_CONTROL.search(action)

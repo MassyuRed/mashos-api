@@ -2,6 +2,16 @@
 from ... import emlis_question as questions
 
 
+def _daily_rows(scene, answers):
+    # A negative answer to a follow-up belongs only to that question.
+    # Keep the proved concern (and wish). Silence or an unrelated answer
+    # cannot be read this way.
+    if (len(answers) in (2, 3) and answers[-1].strip().rstrip('。．.') in
+            ('特にありません', '特にないです', '特にない', 'ありません')):
+        return questions.weighing_answers(scene, answers[:-1])
+    return questions.weighing_answers(scene, answers)
+
+
 def checked_reply(issued, answers, memo, action):
     from ...emlis_thread_contracts import EmlisClarificationV1, SupplementalAnswerSource
 
@@ -26,7 +36,7 @@ def checked_reply(issued, answers, memo, action):
             return None
         words.append(answer.answer_text_private)
     if scene.daily_choice:
-        if not questions.weighing_answers(scene, words):
+        if not _daily_rows(scene, words):
             return None
         return (), [None] * len(words)
     reasons = questions.compared_reply_reasons(words)
@@ -77,14 +87,14 @@ def _reading(memo, action, reasons, further=()):
 
 def _daily(memo, action, answers):
     scene = questions.pending_experience(memo, action)
-    if not scene or not scene.daily_choice or not (rows := questions.weighing_answers(scene, answers)):
+    if not scene or not scene.daily_choice or not (rows := _daily_rows(scene, answers)):
         return
     concern = rows[0].words
     topic, mood = concern['topic'], concern['mood']
     criterion = f'{topic}が{mood}です。' if mood else f'{topic}が気になっています。'
     context = [criterion[:-1]]
-    title = scene.subject + 'で' + scene.feeling + 'とき'
-    label = action.strip().rstrip('。．.')
+    title = scene.daily_status + 'とき'
+    label = scene.daily_preparation
     description = criterion
     if label:
         if label.endswith('ました'):
@@ -98,25 +108,42 @@ def _daily(memo, action, answers):
         wish = rows[1].words['wish']
         description += f'「{wish}」と思っています。'
         context.append(f'希望は「{wish}」')
+    if len(answers) == 2 and len(rows) == 1:
+        description += '今のところ、特に希望はありません。'
+        context.append('今のところ、希望は特になし')
+    decision = '買うかどうか' if scene.daily_choice == 'purchase' else 'どちらにするか'
     if not label and len(rows) == 1:
         # One answered question can name a concern before any action.
         # Keep this tied to the original alternatives, not a general rule.
-        decision = '買うかどうか' if scene.daily_choice == 'purchase' else 'どちらにするか'
         description += f'{decision}はまだ決まっていません。'
         label = criterion[:-1]
         return dict(title=title, criterion=criterion, description=description, detail=description,
                     context=context, label=f'{label}。{decision}は未定')
     detail = description
-    if len(rows) == 3:
+    if len(answers) == 3 and len(rows) == 2:
+        detail += '今回の選択で、特に優先したいことはありません。'
+        context.append('今回は特に優先したいことはなし')
+    elif len(rows) == 3:
         value = rows[2].words['value']
         if value.endswith('たい'):
-            detail += f'どちらにするかを決めるときは、「{value}」と考えています。'
+            detail += f'{decision}を決めるときは、「{value}」と考えています。'
             context.append(f'選ぶときは「{value}」')
         else:
             detail += f'選ぶときに大切にしたいのは「{value}」です。'
             context.append(f'大切にしたいのは「{value}」')
     return dict(title=title, criterion=criterion, description=description, detail=detail, context=context,
-                label=(label or criterion[:-1]) + '。どちらにするかは未定')
+                label=(label or criterion[:-1]) + f'。{decision}は未定')
+
+
+def _complete_daily_field(text, matches):
+    # A recorded choice and a preparation can be two separately quoted
+    # sentences in the same field. Neither one alone proves the pair.
+    literal = text.strip().rstrip('。．.')
+    quotes = {q.strip().rstrip('。．.') for _, _, q in matches}
+    if literal in quotes:
+        return True
+    parts = literal.split('。')
+    return len(parts) == 2 and all(part.strip() in quotes for part in parts)
 
 
 def answered_structures(source, material, nodes, occupied):
@@ -163,11 +190,8 @@ def answered_structures(source, material, nodes, occupied):
             if any(n['perspective'] != 'SELF' or u['source_mode'] not in modes
                    or (u['unknowns'] and u['unknowns'] != undecided) for n, u, _ in matches):
                 break
-            if not current and not action and len(answers) == 1:
-                # With just two fields, both the question's scene and the
-                # complete reply must be present in the selected evidence.
-                if not any(field['text'].strip().rstrip('。．.') == quote.strip().rstrip('。．.')
-                           for _, _, quote in matches):
+            if not current and not action and (len(answers) == 1 or '。' in memo.strip().rstrip('。．.')):
+                if not _complete_daily_field(field['text'], matches):
                     break
             if field['source_role'] == 'SUPPLEMENTAL_ANSWER':
                 if field['text'] in further and not any(field['text'].strip().rstrip('。．.') in quote
@@ -204,8 +228,10 @@ def verified_reply(axis, node):
     if pieces[-1] or not 3 <= len(pieces) <= 7:
         return
     if node['node_kind'] == 'STATE_CONTEXT':
-        reading = (_daily(pieces[0], pieces[1], pieces[2:-1])
-                   or _daily(pieces[0], '', pieces[1:-1]))
+        # The compact view stores sentences in source order, whether the
+        # preparation was written in a separate field or beside the question.
+        reading = (_daily(pieces[0], '', pieces[1:-1])
+                   or _daily('。'.join(pieces[:2]), '', pieces[2:-1]))
     elif node['node_kind'] == 'CHOICE_OUTPUT' and len(pieces) >= 5:
         reasons = questions.compared_reply_reasons([pieces[3]])
         if not reasons:
@@ -213,6 +239,13 @@ def verified_reply(axis, node):
         reading = _reading(pieces[0], '。'.join(pieces[1:3]), reasons, pieces[4:-1])
     else:
         return
-    if (reading and reading['label'] == node['title']
-            and all(reading[k] == axis.get(k) for k in ('title', 'criterion', 'description'))):
+    if not reading or any(reading[k] != axis.get(k) for k in ('title', 'criterion', 'description')):
+        return
+    if reading['label'] == node['title']:
         return reading
+    # Older purchase maps with a recorded action or a follow-up answer
+    # used a generic decision label. Keep the exact saved text readable.
+    if (node['node_kind'] == 'STATE_CONTEXT' and len(pieces) >= 4
+            and reading['label'].endswith('。買うかどうかは未定')
+            and node['title'] == reading['label'].removesuffix('買うかどうかは未定') + 'どちらにするかは未定'):
+        return dict(reading, label=node['title'])

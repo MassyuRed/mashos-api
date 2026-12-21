@@ -3235,20 +3235,22 @@ def theme_question_aliases(question: str) -> tuple[str, tuple[str, ...]] | None:
     return _text_key(variants[0]), tuple(_text_key(text) for text in variants if text != normalized)
 
 
+def _record_target_scope(anchor, stage):
+    # One sentence can contain both a hold and a later reply. Use the
+    # verified clause for each, both at issue and when joining its answer.
+    start, end = anchor.span_start, anchor.span_end
+    if isinstance(stage, decisions.DelayedReply):
+        start, end = anchor.start, anchor.end
+    return (anchor.source.source_id, anchor.source.field,
+            anchor.source.source_start + start, anchor.source.source_start + end)
+
+
 def _candidate(question, *, plan, lane, material, question_key=None):
     anchor = plan.anchor
     stage = _effective_decision(anchor) if plan.is_record_reason else None
     condition_key = identity("deep-insight-condition", _normal(plan.condition)).rsplit("-", 1)[1] if plan.condition else None
     if anchor:
-        # Bind the occurrence to its original clause, not the model's choice
-        # of a shorter citation or surface wording.
-        scope = (anchor.source.source_id, anchor.source.field,
-                 anchor.source.source_start + anchor.span_start, anchor.source.source_start + anchor.span_end)
-        if isinstance(stage, decisions.DelayedReply):
-            # A single ledger span can contain both the hold and the
-            # response. Canonicalize all clips to their own whole clause.
-            scope = (anchor.source.source_id, anchor.source.field,
-                     anchor.source.source_start + anchor.start, anchor.source.source_start + anchor.end)
+        scope = _record_target_scope(anchor, stage)
         question_key = identity("deep-insight-target", lane, scope, plan.focus, condition_key)
     normalized = _normal(question)
     text_key = _text_key(normalized)

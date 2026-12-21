@@ -174,7 +174,9 @@ def reason_question_ids(owner, snapshot):
 
 def verified_targets(owner, snapshot, material):
     """Join the two existing owner-scoped RPCs, rejecting stale IDs, versions and spans."""
-    from ...deep_insight_question import _bind_anchor, _normal, _source, _text_key
+    from ...deep_insight_question import (
+        _bind_anchor, _effective_decision, _normal, _record_target_scope, _source, _text_key,
+    )
     from ...emlis_thread_source import identity
     from .source_adapter import _time
 
@@ -217,13 +219,12 @@ def verified_targets(owner, snapshot, material):
                 or type(start) is not int or type(end) is not int or not 0 <= start < end <= len(text)
                 or receipt.get('literal_sha256') != hashlib.sha256(text[start:end].encode()).hexdigest()):
             continue
-        # The target key was issued for the entire ledger span, even when
-        # only one clause appeared in the question. Rebuild it on the live row.
+        # Rebuild the same target as the question writer from the live row.
         reference = _source(source, field=field, text=text, recorded_at=source['created_at'])
         anchor = reference and _bind_anchor(reference, text[start:end])
         if not anchor or anchor.start != start or anchor.end != end:
             continue
-        scope = (target, field, anchor.span_start, anchor.span_end)
+        scope = _record_target_scope(anchor, _effective_decision(anchor))
         if q['question_key'] != identity('deep-insight-target', 'records', scope, 'REASON', None):
             continue
         if other:
@@ -497,6 +498,7 @@ def _covered_answer(text, quotes, allowed):
 
 
 def structures(material, origins, occupied):
+    from ...deep_insight_decisions import timed_reply
     from .semantic_admission import _primary_structure_text_key
 
     fields = {f['field']: f for f in material['fields'] if f.get('fragment_is_complete_field', True)}
@@ -567,8 +569,9 @@ def structures(material, origins, occupied):
                 criterion = f'{who}から{task}を頼まれ、いったん返事を保留しました。'
                 detail = f'{reason}からです。'
             elif when:
-                title = f'{who}から頼まれた{task}を{action}とき'
-                decision = f'{task}の返事を保留し、{action}'
+                later = timed_reply(when, action.removeprefix(when))
+                title = f'{who}から頼まれた{task}を{later}とき'
+                decision = f'{task}について返事を保留し、{later}'
                 criterion = f'いったん返事を保留し、{when}、{task}を{verb.removeprefix(when)}。'
             elif group and group.changed:
                 # The question targets only the revised reply. Keep both
