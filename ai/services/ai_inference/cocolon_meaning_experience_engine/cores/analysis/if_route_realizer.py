@@ -24,6 +24,7 @@ from .if_choice_commitments import (changes_someones_choice, choice_condition, c
                                     ungrounded_report, work_reply_stage)
 from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
+from .if_invitation_reply import INVITATION_REPLY, considering_invitation, invitation_conflict, invitation_views
 from .if_shared_work import household_share
 from .if_study_help import study_help
 from .if_route_contracts import (
@@ -828,7 +829,7 @@ def _validate_receipt_binding(payload):
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
     for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _SHARING_CHORES, _REGISTRATION,
-                    _CONSULTED, _WORK_REPLY, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
+                    _CONSULTED, _WORK_REPLY, _INVITED_AGAIN, _INVITED_PRIORITY, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
@@ -1778,6 +1779,10 @@ def prepare_if_model_request(request, *, response=None):
                               '別の役目や別の人の判断に移しません。発言者と返事はそれぞれ訂正後の内容を使います。'
                               f'今回考える役目は「{job.role}」です。三案ともこの言葉と具体的な行動を一文で書きます。')
                 variants.insert(0, (guidance + _IF_MULTIPLE_LIMITS + focus + _AFTER_REPLY[stage], selected))
+        if (reflection and request.requested_candidate_count == 3 and not choices
+                and variants[0][0] == _IF_SELF_OVER_TIME + _IF_REFLECTION_CONTEXT + _IF_MULTIPLE_LIMITS
+                and considering_invitation(intent['text'])):
+            variants.insert(0, (variants[0][0] + INVITATION_REPLY, selected))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
             variants.extend([(message.removesuffix(_IF_OWN_ACTIONS), branch)
@@ -2658,6 +2663,8 @@ _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
 _WORK_REPLY = 'reply-to-a-work-request-v1'
+_INVITED_AGAIN = 'consider-a-new-invitation-v1'
+_INVITED_PRIORITY = 'consider-a-new-invitation-v2'
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
 _LISTENING_PAUSE = 'listening-in-conversation-v3'
@@ -3288,6 +3295,9 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             _model_surface(part)
         rows.append(dict(row, edges=links))
 
+    if reading in (_INVITED_AGAIN, _INVITED_PRIORITY):
+        views = invitation_views(rows, intent, priorities=reading == _INVITED_PRIORITY)
+        return dict(packet, scenarios=views) if views else None
     if stage:
         if intent is not None and work_reply_stage(intent) != stage:
             return None
@@ -3972,7 +3982,7 @@ def _realize_model_set(prepared, response, packet):
                                            request.base_observed_map_ref, request.branch_point_id)
     # The added instruction constrains generation only. Keep using the
     # same three-way reading and receipt validation as the original prompt.
-    instruction = (prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '')
+    instruction = (prepared.messages()[0]['content'].replace(_IF_VOLUNTARY_VOICE, '').removesuffix(INVITATION_REPLY)
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
@@ -4008,7 +4018,8 @@ def _realize_model_set(prepared, response, packet):
     # on the other branches (for example, going home immediately in one).
     written = [source['text'] for source in sources if _source_ref(source) not in alternatives]
     limits = [s['text'] for s in sources if _source_ref(s) in constraint_refs]
-    prior_only = tuple(_unstated_reasons(reflections, limits)) if current_job and reflections else ()
+    invitation = bool(multiple and reflections and not alternatives and considering_invitation(request.branch_intent.text))
+    prior_only = tuple(_unstated_reasons(reflections, limits)) if (current_job or invitation) and reflections else ()
     settled = _settled_action(request.branch_intent.text) if instruction.endswith(_IF_SAME_ACTION) else None
     reply_limit = settled == '保留' and any(_REPLY_LIMIT.fullmatch(limit) for limit in limits)
     prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits), *_unwanted_actions(limits),
@@ -4066,6 +4077,16 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
+    if invitation and prepared.messages()[0]['content'].endswith(INVITATION_REPLY):
+        for variant in (_INVITED_PRIORITY, _INVITED_AGAIN):
+            revised = _multiple_limits_view(packet, variant, intent=request.branch_intent.text)
+            if revised is not None:
+                reading, combined = variant, revised
+                break
+        if revised is None and any(row['nodes'][-2]['text'].endswith('分かりません。')
+                                   for row in packet['scenarios'] if len(row['nodes']) >= 2):
+            return _pending(request, 'analysis_if_choices_required',
+                            '今回の誘いに返事をする前に、何を確かめておきたいですか？')
     if current_job:
         variant = (_SEPARATE_VOICE_READINGS if current_job.uncredited_speech else _NAMED_JOB_READINGS)[stage]
         revised = _multiple_limits_view(packet, variant, intent=request.branch_intent.text)
@@ -4419,6 +4440,11 @@ def _realize_model_set(prepared, response, packet):
                     # Also check the unedited suggestion. A shorter title or
                     # a question must never disguise a violation of a limit.
                     proposed_words.extend([raw_proposal['label'], raw_proposal['nodes'][-2]['text']])
+                if invitation:
+                    material = '。'.join([*proposed_words, *frictions, *factors, raw_proposal['nodes'][-1]['text']])
+                    issue = invitation_conflict(reflections, request.branch_intent.text, limits, material, prior_only)
+                    if issue:
+                        conflict = issue
                 if sharing and conflict is None and any(sharing.conflict(word) for word in proposed_words):
                     conflict = f'{sharing.peer}と{sharing.task}を分担するなら、ご自身はどこまで引き受けたいですか？'
                 if grounded_title and outside_home(request.branch_intent.text, proposed_words):

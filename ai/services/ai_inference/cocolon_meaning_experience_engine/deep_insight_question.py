@@ -2759,6 +2759,12 @@ def _accept_surface(raw, *, plan, theme):
                     # 発表を断ったのは. Only this specific task may be echoed.
                     verb = "断った" if choice.act.startswith("断") else "引き受けた"
                     body = body.removeprefix(f"{choice.task}を{verb}のは、")
+                    # A role (e.g. 司会) can be mistaken for the speaker in
+                    # the draft. Discard that echo only for a verified pair
+                    # of personal replies with the very same task and verb.
+                    if (choice.previous_question and choice.quote == f"{choice.task}は{verb}"
+                            and body == original_body):
+                        body = body.removeprefix(f"{choice.task}が{verb}のは、")
                 body = body.removeprefix(choice.act + "のは、")
             if (task := _ACCEPTED_TASK.fullmatch(plan.quote)) and task["request"]:
                 # The writer can omit the day and 私は when echoing the

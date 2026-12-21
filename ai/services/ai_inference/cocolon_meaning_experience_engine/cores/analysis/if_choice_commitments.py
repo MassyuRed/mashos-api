@@ -1656,7 +1656,11 @@ def reply_conflict(stage, limits, text):
                 late = r'(?:後日|明後日|あさって|翌々日|来週|数日後|週明け)'
                 if by[1] == '今日':
                     late = rf'(?:{late}|明日|翌日)'
-                if re.search(late + r'[^。！？]{0,20}(?:返事|回答|連絡|返信|断り|伝え|答え)', text):
+                # "明日の予定を確かめて返事をする" refers to tomorrow's
+                # schedule. Only a late reply itself breaks an invitation deadline.
+                gap = (r'(?:まで(?:に)?|中に|になってから|に|以降に?)?、?(?:自分から)?(?:(?:相手|友人|友達|友だち)に)?'
+                       if stage == 'invitation' else r'[^。！？]{0,20}')
+                if re.search(late + gap + r'(?:返事|回答|連絡|返信|断り|伝え|答え)', text):
                     return f'{by[1]}{by[2]}自分から返事をするために、何を確かめておきたいですか？'
 
 

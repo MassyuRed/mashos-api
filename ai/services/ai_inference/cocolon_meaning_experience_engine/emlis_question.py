@@ -3931,7 +3931,8 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
         next_step = decision_step(event, answers, work, issued_prompt=replay_prompt if replay else None,
                                   previous_step=previous[0] if count == 2 else None)
     else:
-        scene = open_experience(fields.get('memo') or '', fields.get('memo_action') or '')
+        scene = pending_experience(fields.get('memo') or '', fields.get('memo_action') or '',
+                                   issued_prompt=issued[0].prompt_private if issued else None)
         if scene and scene.pending and issued and issued[0].prompt_private == scene.prompt:
             if count == 2:
                 previous = schedule_prompt(scene, answers[:1])
@@ -4153,8 +4154,9 @@ _SCENE_AFFECT = re.compile(
     r'(?P<feeling>(?:不安|心配)(?:だ|です)?|(?:怖い|こわい)(?:です)?|緊張(?:した|しました|してい?ます|してい?る|する|します)?|'
     r'(?:素直に)?喜べなかった|(?:寂し|悲し|さびし)かった(?:です)?)')
 _WEIGHING_REPLY = re.compile(
-    r'(?P<early>まだ)?(?P<option>引き受ける|引き受けよう|断る|断ろう|行く|行こう|参加する|参加しよう|返事をする|返信する)'
-    r'か(?:どうか)?[、，,]?(?(early)|(?:まだ)?)(?P<state>迷って|悩んで|決めかねて|決めて|決められ|考え中)'
+    r'(?P<early>まだ)?(?P<option>引き受ける|引き受けよう|断る|断ろう|行く|行こう|参加する|参加しよう|出席する|返事をする|返信する)'
+    r'か(?:どうか|[、，,]?(?P<other>行かない|参加しない|出席しない|引き受けない|断らない)か)?'
+    r'で?[、，,]?(?(early)|(?:まだ)?)(?:少し|ちょっと)?(?P<state>迷って|悩んで|決めかねて|決めて|決められ|考え中)'
     r'(?P<ending>いる|います|る|ます|いない|いません|ない|ません|です)?')
 
 
@@ -4312,7 +4314,65 @@ def schedule_steps(scene, answers):
     return rows if all(rows) else None
 
 
+def pending_experience(memo, action, *, issued_prompt=None):
+    # The original, shorter prompt for a named outing also owns its replies.
+    scene = open_experience(memo, action, issued_prompt=issued_prompt)
+    if scene and scene.pending:
+        if invitation := pending_invitation(memo, action):
+            return scene._replace(prompt=invitation[1])
+        return scene
+    return None
+
+
+# The writer can have a concern or a wish without having made a choice.
+# Require each whole answer, including who wants what. In particular a
+# second wish is not the criterion for deciding between the two.
+_WEIGHING_CONCERN = re.compile(
+    r'(?:(?P<rest>(?:(?:その日|週末|休日|休みの日|今日|明日)は)?(?:家で|自宅で|一人で|ひとりで)?'
+    r'(?:少し)?(?:(?:ゆっくり|のんびり)?(?:休みたい|過ごしたい|体を休めたい)|ゆっくりしたい|のんびりしたい))|'
+    r'(?P<worry>(?:(?:自分の|今の)?(?:仕事|作業|課題|宿題)が(?:時間までに|今日中に)?終わるか|'
+    r'(?:締め切り|締切|時間|終電)に間に合うか|(?:帰り|帰宅|帰る時間)が遅くなる(?:の|こと)(?:が)?|'
+    r'(?:翌日|次の日)に響く(?:の|こと)(?:が)?)(?:不安|心配))|'
+    r'(?P<topic>チケット代|参加費|交通費|費用|出費|お金|予算|時間|帰りの時間|体調|体力|'
+    r'(?:翌日|次の日|明日)の(?:仕事|予定|学校|授業|体調)|(?:仕事の)?(?:締め切り|締切))'
+    r'(?:が気にな(?:る|ります|ってい?る|ってい?ます)|が(?P<mood>不安|心配))?)(?:です)?')
+_WEIGHING_WISH = re.compile(
+    rf'(?P<wish>(?:久しぶりに|また|もっと|直接|ゆっくり|少し)?'
+    rf'(?:(?:(?:{_REQUEST_PERSON}|みんな|皆|相手)(?:と|に))?(?:会い|話し|話をし|一緒に過ごし|行き|参加し|楽しみ)|'
+    rf'(?:(?:{_REQUEST_PERSON}|みんな|皆|相手)を)?(?:手伝い|助け)|'
+    rf'(?:(?:{_REQUEST_PERSON}|みんな|皆|相手)の)?(?:力になり|役に立ち)|'
+    r'(?:生で)?(?:聴き|聞き|見|観)|引き受け)たい)(?:です|気持ちも(?:ある|あります))?')
+_WEIGHING_VALUE = re.compile(
+    r'(?P<value>(?:(?:自分の|今の)?(?:体調|体力|健康|予定|時間|仕事|気持ち|都合)|'
+    r'(?:家族|友達|友人)との時間|休む時間|締め切り|締切|約束|予算)'
+    r'(?:を(?:優先し|大切にし|大事にし|守り)(?:たい)|を(?:優先する|大切にする|大事にする|守る)こと)?|'
+    r'(?:無理を?しない|(?:次の日|翌日)に(?:響かない|疲れを残さない)|自分のペースを守る)(?:こと)?)'
+    r'(?:です)?')
+
+
+def weighing_steps(scene, answers):
+    if (not scene or not scene.pending or not 1 <= len(answers) <= 3
+            or not _WEIGHING_REPLY.fullmatch(scene.feeling)):
+        return None
+    patterns = (_WEIGHING_CONCERN, _WEIGHING_WISH, _WEIGHING_VALUE)
+    rows = [pattern.fullmatch(words.strip().rstrip('。．.')) for pattern, words in zip(patterns, answers)]
+    return rows if all(rows) else None
+
+
 def schedule_prompt(scene, answers):
+    concerns = weighing_steps(scene, answers)
+    if concerns and len(concerns) == 1:
+        if concerns[0]['rest']:
+            return 'pending_wish', 'その日をどう過ごすか考えたとき、ほかにどんな気持ちがありますか？'
+        if scene.subject.endswith('誘われた'):
+            if concerns[0]['topic']:
+                return 'pending_wish', f"{concerns[0]['topic']}のこととは別に、もし行くなら、何かしたいことはありますか？"
+            return 'pending_wish', 'もし参加するとしたら、どんなふうに過ごしたいですか？'
+        return 'pending_wish', '頼まれたことについて、ご自身はどうしたいと思っていますか？'
+    if concerns and len(concerns) == 2:
+        if scene.subject.endswith('誘われた'):
+            return 'pending_priority', '行くかどうかを決めるとき、何を大切にしたいですか？'
+        return 'pending_priority', '今回の頼みごとにどう答えるか、何を大事にして決めたいですか？'
     rows = schedule_steps(scene, answers)
     if rows and len(rows) == 1:
         return 'pending_plan', f"{rows[0]['plan']}があるなかで、返事をする前に何か確かめたいことはありますか？"
@@ -4321,12 +4381,13 @@ def schedule_prompt(scene, answers):
     return None
 
 
-def open_experience(memo, action, *, anxiety_degree=''):
+def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
     """Return a bounded question and a noncausal observation of the same evidence."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
     rephrase = False
-    if action and _reaction_in_thought(memo, action):
+    response_first = action and _reaction_in_thought(memo, action)
+    if response_first:
         memo, action = action, memo
         rephrase = True
     elif not action and memo.count('。') == 1:
@@ -4398,6 +4459,11 @@ def open_experience(memo, action, *, anxiety_degree=''):
     if weighing := _WEIGHING_REPLY.fullmatch(action):
         invitation = _INVITED.fullmatch(memo)
         request = _ASKED_TO_REPLY.fullmatch(memo)
+        if weighing['other'] and {
+            '行く': '行かない', '参加する': '参加しない', '出席する': '出席しない',
+            '引き受ける': '引き受けない', '断る': '断らない',
+        }.get(weighing['option']) != weighing['other']:
+            return None
         about_reply = weighing['option'] in ('返事をする', '返信する')
         if not ((invitation and not weighing['option'].startswith(('引き受け', '断')))
                 or (request and (about_reply or weighing['option'].startswith(('引き受け', '断'))))):
@@ -4416,12 +4482,27 @@ def open_experience(memo, action, *, anxiety_degree=''):
         else:
             return None
         considering = action[:weighing.end('state')] + suffix
+        if weighing['other']:
+            considering = (action[:weighing.end('option')] + 'かどうか'
+                           + action[weighing.end('other') + 1:weighing.end('state')].lstrip('で、，,') + suffix)
         event = _incoming_event(memo, rephrase=rephrase)
         context = event[:-1] + 'て、' + considering
         # Hesitating over whether to reply is not considering attendance.
         # Do not ask a follow-up that presupposes a reply in this case.
-        return OpenExperience(f'{context}のですね。どんなことが気になっていますか？',
-                              f'{context}のですね。', event, considering, not about_reply)
+        prompt = f'{context}のですね。どんなことが気になっていますか？'
+        # A saved question can only replay its exact former wording. A
+        # response in the thought field already leads with the user's words.
+        if (not response_first and not about_reply and not weighing['early'] and state in ('迷って', '悩んで')
+                and issued_prompt != prompt):
+            received = _incoming_event(re.sub('^' + _DECISION_SELF, '', memo), rephrase=True)
+            if invitation and invitation['outing']:
+                if weighing['option'].startswith(('参加', '出席')):
+                    prompt = f'{received}のですね。参加するかどうか、どんな点で{state}いますか？'
+                else:
+                    prompt = f'{received}のですね。行くかどうかを考えるとき、何が気にかかりますか？'
+            elif request and weighing['option'].startswith('引き受け') and (rephrase or 'どうか' in considering):
+                prompt = f'{received}のですね。引き受けるかどうか、どんな点で{state}いますか？'
+        return OpenExperience(prompt, f'{context}のですね。', event, considering, not about_reply)
     dated = _EVENT_ON_DATE.fullmatch(memo)
     if dated and _LOW_CONFIDENCE.fullmatch(action):
         topic = f"{dated['day']}の{dated['event']}"
@@ -4537,7 +4618,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         return None
     invitation = (pending_invitation(memo, action)
                   if not reply and (respect_control or replay_experience_reason) else None)
-    experience = (open_experience(memo, action) if not reply and not invitation
+    experience = (open_experience(memo, action, issued_prompt=replay_experience_reason) if not reply and not invitation
                   and (respect_control or replay_experience_reason) else None)
     if experience and not respect_control and replay_experience_reason != experience.prompt:
         experience = None

@@ -2,6 +2,7 @@
 import re
 
 from .piece_interactions import _PEER, _SELF
+from .setting_concern import _ASSIGNED_ROLE_NAME
 
 # A correction of the account and a change in the decision are different
 # events. Preserve the literal marker, chronology and both source clauses.
@@ -102,6 +103,17 @@ _CHANGE = re.compile(
 _FIX = re.compile(r'(?P<next>再|もう一度)?訂正(?:[：:]|して、|。)')
 
 
+# With no written subject, require a role rather than treating an
+# arbitrary string before を (possibly a person's name) as a duty.
+_DUTY_LABEL = (
+    rf'(?:{_ASSIGNED_ROLE_NAME}|(?:進行|案内|受付|記録|会計|連絡|発表|準備|売り子|'
+    r'音響|照明|審判|放送|伴奏|撮影|設営|片付け|片づけ|誘導|配布|会場整理|'
+    r'書記|司会|運営|手伝い|当番|買い出し|集金|宣伝|広報)(?:係|役|の?担当)?)')
+_NEXT_DUTY = re.compile(
+    rf'(?:(?P<duty>{_DUTY_LABEL})を(?P<answer>引き受ける|断る)'
+    r'|(?P<participation>参加(?:する|しない|を見送る)))(?:と決めた|ことにした)。')
+
+
 # Keep the whole account. A new sentence need not concern the most
 # recently named decision. Bind each change to its own written subject.
 _FIELD = (r'集合時刻|集合時間|集合場所|開始時刻|開始時間|移動手段|交通手段|行き先|'
@@ -176,14 +188,18 @@ def _parallel_choices(sentences):
         own = None
         if first:
             item = _CHANGE.fullmatch(line)
-            if not item or not (item['duty'] or item['participation']) or item['mode'] == 'と書いた':
+            own = item['writer'] if item else None
+            if not item and choices:
+                item = _NEXT_DUTY.fullmatch(line)
+            if (not item or not (item['duty'] or item['participation'])
+                    or item.groupdict().get('mode') == 'と書いた'):
                 return False
             field = item['duty'] or '参加'
             value = item['answer'] or (item['participation'] == '参加する')
-            if _UNRESOLVED.search(field) or re.search(r'相談|訂正|[はが].*と(?:言|書)', item['why'] or ''):
+            if _UNRESOLVED.search(field) or re.search(
+                    r'相談|訂正|[はが].*と(?:言|書)', item.groupdict().get('why') or ''):
                 return False
             changed = bool(pending)
-            own = item['writer']
         elif pending and (item := _REPLACE_VALUE.fullmatch(line)) and not _FIELD_CHOICE.fullmatch(line):
             # 「訂正、九時を十時にした」 identifies an item by its
             # currently selected value. Do not infer one from proximity.
@@ -216,7 +232,8 @@ def _parallel_choices(sentences):
             return False
         # After an unrelated event require an explicit author or a
         # correction naming the field, never an implicit previous value.
-        if after_gap and not (own or _FIELD_MARKER.fullmatch(line)):
+        if after_gap and not (own or _FIELD_MARKER.fullmatch(line)
+                              or first and pending and field in choices and item['duty']):
             return False
         after_gap = False
         if own and own != writer:
@@ -245,7 +262,7 @@ def _parallel_choices(sentences):
         # All initial values and every change must have an explicit key.
         # The narrative limit still applies to the complete sequence.
         return True
-    return counts in ([1, 3], [1, 4], [1, 1, 3], [1, 1, 4], [2, 3], [3, 3])
+    return counts in ([1, 3], [1, 4], [1, 1, 3], [1, 1, 4], [2, 2], [2, 3], [3, 3])
 
 
 def corrected_sequence(sentences):
@@ -629,12 +646,12 @@ _UNCREDITED = re.compile(
     rf'{_WORDS}(?:と(?:いう声[もが]あった|(?:いう)?声がした|返事があった|聞こえた))?。')
 _IMPLICIT_TURN = re.compile(rf'{_WORDS}と(?:言った|答えた)。')
 _RESCHEDULE = re.compile(
-    rf'(?P<writer>{_SELF})は、?(?P<field>{_FIELD})を'
+    rf'(?:(?P<writer>{_SELF})は、?)?(?P<field>{_FIELD})を'
     r'(?:(?P<old>[^。、「」！？!?\s]{1,24}?)から)?(?P<value>[^。、「」！？!?\s]{1,24}?)に'
     r'(?P<verb>決めた|した|決め直した|変えた|変更した|戻した)。')
 
 
-def _writer_update(line, writer, choices):
+def _writer_update(line, writer, choices, *, continued=False):
     """Resolve each update against the named target, never the most recent line."""
     if item := _RESCHEDULE.fullmatch(line):
         key, value = ('field', item['field']), item['value']
@@ -642,13 +659,14 @@ def _writer_update(line, writer, choices):
         if not previous and any(item['field'] in group and ('field', peer) in choices
                                 for group in _OVERLAP for peer in group):
             return False
-        if (item['writer'] != writer or _UNRESOLVED.search(value) or 'から' in value
+        if ((item['writer'] != writer and not (continued and previous and not item['writer']))
+                or _UNRESOLVED.search(value) or 'から' in value
                 or bool(previous) != (item['verb'] not in ('決めた', 'した'))
                 or item['old'] and (not previous or item['old'] != previous[-1])
                 or item['verb'] == '戻した' and value not in previous):
             return False
-    elif item := _CHANGE.fullmatch(line):
-        if (item['writer'] != writer or item['why'] or item['mode'] == 'と書いた'
+    elif item := _CHANGE.fullmatch(line) or (continued and _NEXT_DUTY.fullmatch(line)):
+        if ((item.re is _CHANGE and (item['writer'] != writer or item['why'] or item['mode'] == 'と書いた'))
                 or not (item['participation'] or item['duty'])):
             return False
         if _UNRESOLVED.search(item['duty'] or ''):
@@ -690,13 +708,15 @@ def _interrupted_choices(sentences):
             return False
         choices[('field', first['field'])] = [first['value']]
         writer = first['writer']
-    gaps = 0
+    gaps, continued = 0, bool(choices)
     for index, line in enumerate(sentences[1:], 1):
-        if _writer_update(line, writer, choices):
+        if _writer_update(line, writer, choices, continued=continued):
+            continued = True
             continue
         if not choices or index == len(sentences) - 1 or not _separate_event(line):
             return False
         gaps += 1
+        continued = False
     return (1 <= gaps <= 2 and sum(map(len, choices.values())) >= 3
             and any(len(history) >= 2 for history in choices.values()))
 
@@ -714,8 +734,13 @@ def _alternating_dialogue(sentences, scene):
         if not all(peers) or len(set(peers)) != len(peers):
             return False
         writer, topic, lines = scene['writer'], scene['topic'], sentences[1:]
-    elif (lead := _TOPIC_LEAD.match(sentences[0])) and (end := _CHOICE_END.match(sentences[-1])):
-        peers, writer, topic = [], end[1], lead['topic']
+    elif lead := _TOPIC_LEAD.match(sentences[0]):
+        # The first explicit decision can precede a series of unmarked
+        # changes. Never look inside quoted words for the narrator.
+        author = next((m[1] for line in sentences[1:] if (m := _CHOICE_END.match(line))), None)
+        if not author:
+            return False
+        peers, writer, topic = [], author, lead['topic']
         lines = [sentences[0][lead.end():], *sentences[1:]]
     else:
         return False
@@ -725,7 +750,13 @@ def _alternating_dialogue(sentences, scene):
     speakers, changes, choices = {}, set(), {}
     uncredited = False
     needs_next_speaker = False
+    continued = False
     for line in lines[:-1]:
+        # A named or anonymous turn breaks the writer's own sequence.
+        if speakers and _writer_update(line, writer, choices, continued=continued):
+            continued = True
+            continue
+        continued = False
         if turn := _BEFORE_WORDS.fullmatch(line):
             who, words, verb = turn.groups()
         elif turn := _AFTER_WORDS.fullmatch(line):
@@ -737,8 +768,6 @@ def _alternating_dialogue(sentences, scene):
             # 「...」と言った without a subject is supported only between
             # independently named turns, not as a trailing attribution.
             uncredited = needs_next_speaker = True
-            continue
-        elif speakers and _writer_update(line, writer, choices):
             continue
         else:
             return False
@@ -754,7 +783,7 @@ def _alternating_dialogue(sentences, scene):
     if needs_next_speaker:
         return False
     if choices:
-        return (_writer_update(lines[-1], writer, choices)
+        return (_writer_update(lines[-1], writer, choices, continued=continued)
                 and any(len(history) > 1 for history in choices.values()))
     # Single-speaker returns and echoes have their own stricter checks.
     if not uncredited and len(speakers) != 3 and len(changes) != 2:
@@ -1155,6 +1184,15 @@ def has_choice_update(memo):
             or '相談' in memo and memo.count('ことにした') + memo.count('と決めた') >= 2)
 
 
+def _reassigned_duty(memo, other):
+    """Do not detach a role assignment from the writer's earlier intent."""
+    if not re.search(r'担当|任せ|へ変え|に替え|代わっ', other):
+        return False
+    duties = re.findall(rf'({_DUTY_LABEL})を(?:断る|引き受ける)', memo)
+    return bool(duties and (re.search(r'(?:担当者|決定)[はがを]', other)
+                            or any(role in other for role in duties)))
+
+
 def revised_in_action(memo, action):
     """A separate correction must not silently turn the first version into a Piece."""
     conversation = memo.count('「') >= 2 or has_choice_update(memo)
@@ -1165,7 +1203,8 @@ def revised_in_action(memo, action):
                 or _OTHER_ACCOUNT.search(action) or re.search(
                     r'訂正|書き直|見直し|決め直|選び直|実際は|本当は|選んでいない|断っていない|引き受けていない|'
                     r'やめた|取り消した|白紙に戻|キャンセルした|なかったことに|取り下げた', action)
-                or conversation and (_DIALOGUE_UPDATE.search(action) or _OTHER_DECISION.search(action))
+                or conversation and (_DIALOGUE_UPDATE.search(action) or _OTHER_DECISION.search(action)
+                                     or _reassigned_duty(memo, action))
                 or '頼まれ' in memo and (_REPLY_IN_ACTION.search(action) or _outside_request(memo, action)))
 
 
@@ -1308,7 +1347,7 @@ def consultation_span(memo, paragraphs, action):
                 continue
             outside = [p[0].strip() for p in lines[:start] + lines[stop:]] + ([] if linked else [action.strip()])
             if (excerpt.count('「') >= 2 or has_choice_update(excerpt)) and any(
-                    _DIALOGUE_UPDATE.search(s) for s in outside):
+                    _DIALOGUE_UPDATE.search(s) or _reassigned_duty(excerpt, s) for s in outside):
                 continue
             # An inscription is not an attribution. Check every other word
             # for reports, other decisions and qualifications as before.

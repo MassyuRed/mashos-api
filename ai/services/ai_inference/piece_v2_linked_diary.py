@@ -287,19 +287,49 @@ _EVERYDAY_STATE = (
     (r'(?:ほっとした|ホッとした|安心した|心配しすぎた)', r'(?:返事|返信|手紙|メール|メッセージ)を(?:読んだ|見た)|(?:もう一度|もう一回|念のため)確認した'),
     (r'忘れた', r'(?:家|部屋|会社|学校)(?:まで|に)取りに戻った'),
     (r'ここに(?:い|居)たい', r'(?:電車|バス)を(?:一本|ひとつ|一台)見送った'),
+    # A present state and an action can be shown in separate blocks. The
+    # verb in the second field must be complete and the event must fit the
+    # topic. Do not turn a guessed explanation into a causal sentence.
+    (r'(?:くたくた|クタクタ|へとへと|ヘトヘト|疲れた|つかれた|早めに休みたい)',
+     r'(?:夕食|夕飯|晩ご飯|晩ごはん|弁当)を買って帰った|(?:晩ご飯|夕食)は外で食べた|お?風呂を沸かした'),
+    (r'(?:そわそわ|ソワソワ|どきどき|ドキドキ|もやもや|モヤモヤ|わくわく|ワクワク)(?:する|してい?[るた]|した)'
+     r'|緊張した|落ち着かない|(?:明日|週末|旅行)が待ち遠しい',
+     r'(?:予定|時間|持ち物|時刻表)を(?:確認した|確かめた)|(?:旅行|週末)の計画を立てた|荷物をまとめた|'
+     r'深呼吸した|(?:近所|公園|家の周り)を(?:散歩した|歩いた)'),
+    (r'(?:気持ちが)?落ち着いた|(?:気|気持ち)が楽になった|すっきりした|ホッとした|ほっとした|安心した|'
+     r'疲れたけど、?満足(?:した)?|(?:気が重い|落ち着かない)',
+     r'(?:玄関|台所|部屋|机)を(?:掃除した|片付けた)|部屋の模様替えをした|髪を切った|窓を開けた|'
+     r'(?:温かい|あたたかい)?(?:お茶|紅茶|白湯|コーヒー)を(?:いれた|淹れた|飲んだ)|寝た'),
+    (r'(?:肌寒|あたたか|暖か|あったか|暑|寒|涼し)(?:い|かった)|(?:いい|良い)天気(?:だ|だった)?',
+     r'(?:上着|コート|傘)を持って出た|(?:冷たい|温かい)?(?:お茶|水|麦茶)を飲んだ|'
+     r'散歩に(?:出かけた|出た)|(?:ベランダ|庭|公園)で(?:本を読んだ|お茶を飲んだ)'),
+    (r'(?:また|もう一度)?行きたい', r'(?:初めて|久しぶりに)?(?:美術館|博物館|図書館|映画館|水族館|公園)に行った'),
+    (r'(?:(?:明日|来週)(?:は|も)?)?早起きしたい', r'(?:目覚まし|アラーム)(?:時計)?を(?:かけた|セットした)'),
+    (r'(?:一息|ひと息|ひと休み|休憩)', r'(?:洗い物|仕事|掃除|家事|片付け)を(?:終えた|済ませた)'),
+    (r'(?:頑張|がんば)れそう|うまくいかなかった', r'(?:机|机の上)を片付けた|(?:本|ノート|パソコン)を閉じた'),
 )
-_DAILY_LEAD = (r'(?:(?:なんか|なんだか|しまった|やっぱり|やはり|ああ)、?)?'
-               r'(?:(?:今朝|今日|昨日|今夜|今)(?:も|は)?、?)?'
-               r'(?:(?:もう)?(?:少し|ちょっと)(?:だけ)?|すごく|かなり|だいぶ|また|とても|やっと)?')
-_DAILY_END = r'(?:かも(?:しれない)?|か?な[あぁ]?|です)?(?:…{1,2}|[〜～])?[。！!]?'
+_DAILY_TONE = r'(?:なんか|なんだか|何だか|なんとなく|何となく|しまった|やっぱり|やはり|ああ)、?'
+_DAILY_TIME = r'(?:今朝|今日|昨日|今夜|今)(?:も|は)?、?'
+_DAILY_LEAD = (rf'(?:{_DAILY_TONE}(?:{_DAILY_TIME})?|{_DAILY_TIME}(?:{_DAILY_TONE})?)?'
+               r'(?:(?:もう)?(?:少し|ちょっと)(?:だけ)?|すごく|かなり|だいぶ|また|とても|やっと|もう|少しずつ|そろそろ|久しぶりに)?')
+_DAILY_END = r'(?:かも(?:しれない)?|か?な[あぁ]?|です)?(?:…{1,2}|[〜～])?[。！!]?[😊😄😌😢😭😅😴😋😆🙂]?'
 _STATE_AND_EVENT = tuple(
     (re.compile(_DAILY_LEAD + '(?:' + state + ')' + _DAILY_END),
-     re.compile(r'(?:(?:帰り道|帰り|途中|駅前)(?:に|で)、?)?(?:少し|ちょっと|早めに)?(?:' + event + r')。?'))
+     re.compile(r'(?:(?:帰り道|帰り|途中|駅前)(?:に|で)、?)?(?:少し|ちょっと|早めに)?(?:' + event + r')[。！!]?'))
     for state, event in _EVERYDAY_STATE)
 
 
+_PERSONAL_STATE = re.compile(
+    _DAILY_LEAD + r'(?:元気が出(?:た|てきた)|泣きたい|寝たい|眠りたい|前向き|十分|'
+    r'(?:うれし|嬉し|悲し|悔し|寂し)(?:い|かった)|よかった)' + _DAILY_END)
+
+
+def _daily_pair(memo, action):
+    return any(state.fullmatch(memo) and event.fullmatch(action) for state, event in _STATE_AND_EVENT)
+
+
 def standalone_daily_state(text):
-    return any(state.fullmatch(text) for state, _ in _STATE_AND_EVENT)
+    return bool(_PERSONAL_STATE.fullmatch(text)) or any(state.fullmatch(text) for state, _ in _STATE_AND_EVENT)
 
 
 _REFLECTION_EVENT = (
@@ -368,8 +398,6 @@ _REFLECTION_EVENT = (
 
 
 def _reflection_and_event(memo, action):
-    if any(state.fullmatch(memo) and event.fullmatch(action) for state, event in _STATE_AND_EVENT):
-        return True
     return any(re.fullmatch(thought, memo.removesuffix('。'))
                and re.fullmatch(event, action.removesuffix('。'))
                for thought, event in _REFLECTION_EVENT)
@@ -384,6 +412,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
     if not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97:
         return None
     if _reply_continuation(memo, action):
+        return memo, action
+    if _daily_pair(memo, action):
         return memo, action
     if not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、]+。?(?:\r?\n)*', action):
         return None
@@ -446,7 +476,11 @@ def linked_diary_fields(source, *, grouped=False):
         memo, action = parts
         # 何もしない is a closed negative, not an unknown subject. Require
         # an independently supported full pair, never waive the action check.
+        # Restrict the two lexical exceptions to a closed state + event
+        # pair. Elsewhere 何 can introduce a question and 様 a name.
         if (_ACTOR_OR_CONTROL.search(source.original_text) and not (
+                _daily_pair(memo, action)
+                and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え', '', source.original_text))) and not (
                 _QUIET_THOUGHT.fullmatch(memo) and not _ACTOR_OR_CONTROL.search(action)
                 and _reflection_and_event(memo, action))):
             return None
