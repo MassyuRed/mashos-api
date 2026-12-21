@@ -304,10 +304,12 @@ THEME_DECISION_TARGETS = {
 _FEEDBACK_CHANGE = ("人間関係", "feedback", "change")
 _FEEDBACK_CHANGE_PREVIOUS_BODY = "口頭で伝える言葉を変えてもよいと考える具体的な状況はどのようなものですか？"
 _BREAK_LIMIT = ("これからのこと", "break", "boundary")
+_RECONTACT = ("人間関係", "reconnect", "boundary")
 
 # These pairs need a more precise answer target than the general angle.
 THEME_SCENE_WORDING = {
     _BREAK_LIMIT: "一週間の休みが取れたら",
+    _RECONTACT: "しばらく会っていない人に連絡したあと",
     ("自分の価値観", "measure", "outcome"): "周りからの評価が自分の手応えと違ったとき",
     ("これからのこと", "six_months", "first_action"): "半年後までに少しでも進めたいことがあるとき",
     ("これからのこと", "six_months", "priority"): "これから半年間の目標を考えるとき",
@@ -940,6 +942,7 @@ THEME_REPEATED_INTRODUCTIONS = {
     ("人間関係", "disagreement", "priority"): ("意見が分かれたとき",),
     ("人間関係", "feedback", "first_action"): ("改善してほしいことを伝えるとき",),
     _FEEDBACK_CHANGE: (THEME_SCENES["人間関係"]["feedback"],),
+    _RECONTACT: (THEME_SCENES["人間関係"]["reconnect"],),
     ("自分の価値観", "public_private", "priority"): (
         "誰にも見られない場で自分のルールを守るかどうかは", "誰にも見られない場では",
     ),
@@ -1507,7 +1510,7 @@ THEME_EDITING_FORMS = {
     ("これからのこと", "change_place", "cue"): "候補の場所に行けるとしたら、決める前に現地で何を確かめますか？",
     ("これからのこと", "new_role", "cue"): "実際に担うか決める前に、任される内容や条件のうち何を確かめますか？",
     ("これからのこと", "route_change", "cue"): "別の方法を試す前に、今の進み具合について何を確かめますか？",
-    ("人間関係", "invitation", "boundary"): "食事に行くとしたら、どれくらいの時間なら無理なく過ごせますか？",
+    ("人間関係", "invitation", "boundary"): "食事に行くなら、どれくらいの時間を無理なく一緒に過ごせそうですか？",
     ("人間関係", "praise", "cue"): "自分のどんなところを見て褒めてくれたのか、相手に何を聞いてみたいですか？",
     ("人間関係", "advice", "boundary"): "相談に乗るとしたら、どこまでなら自分で手伝えそうですか？",
     ("自分の価値観", "keepsake", "boundary"): "残すとしたら、保管するためにどれくらいのスペースを空けられますか？",
@@ -1564,8 +1567,13 @@ _EARLIER_FUTURE_LIMITS = {
 _EARLIER_FREQUENCY = {
     ("これからのこと", "community", "boundary"): "無理なく参加できるのは、月に何回くらいまでですか？",
 }
-_EARLIER_THEME_BODIES = (_EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY, _EARLIER_DAILY_BODIES,
-                         _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
+_EARLIER_INVITATION = {
+    ("人間関係", "invitation", "boundary"): "食事に行くとしたら、どれくらいの時間なら無理なく過ごせますか？",
+}
+_EARLIER_THEME_BODIES = (
+    _EARLIER_INVITATION, _EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY,
+    _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT,
+)
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     **{position: (THEME_TARGET_FORMS[position], body) for version in _EARLIER_THEME_BODIES
@@ -1646,7 +1654,6 @@ THEME_REDUNDANT_BODIES = {
         "引き受けるかを判断するために、役割についてどんな情報を確認しておきますか？",
         "実際に担うか決める前に、どんな事実を確認しておきますか？",
     ),
-    ("人間関係", "invitation", "boundary"): ("参加するなら、どれくらいの時間までなら無理なく過ごせますか？",),
     ("人間関係", "praise", "cue"): ("相手が見ていたことについて、どんなことを聞いてみたいですか？",),
     ("人間関係", "advice", "boundary"): ("自分で手を貸せるのは、どこまでだと考えますか？",),
     ("自分の価値観", "keepsake", "boundary"): ("保管する場所は、どれくらいまで使えそうですか？",),
@@ -1876,7 +1883,7 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("日々の過ごし方", "week", "boundary"),
     ("日々の過ごし方", "between_tasks", "outcome"),
     ("これからのこと", "change_place", "priority"),
-    ("人間関係", "reconnect", "boundary"),
+    ("人間関係", "invitation", "boundary"),
     ("自分の価値観", "giving_credit", "cue"),
     ("仕事・学び", "shift", "boundary"),
     ("日々の過ごし方", "sleep", "cue"),
@@ -1956,6 +1963,12 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
         for version in (_PREVIOUS_CONDITIONAL_BODIES, *_EARLIER_THEME_BODIES)
         for key, body in version.items()
         if key != _BREAK_LIMIT
+    },
+    # Only the follow-up concerns a first message that has already been sent.
+    **{
+        (_RECONTACT[0], f"{THEME_SCENES[_RECONTACT[0]]['reconnect']}、{version[_RECONTACT]}"):
+            f"{THEME_SCENE_WORDING[_RECONTACT]}、{THEME_EDITING_FORMS[_RECONTACT]}"
+        for version in (_PREVIOUS_CONDITIONAL_BODIES, THEME_TARGET_FORMS, THEME_EDITING_FORMS)
     },
     # The week moved from the question body to the opening. Accept only
     # the full former questions where this condition was already present.

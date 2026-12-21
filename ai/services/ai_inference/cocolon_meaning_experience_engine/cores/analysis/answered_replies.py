@@ -117,6 +117,8 @@ def _daily(memo, action, answers):
     if label:
         if label.endswith('ました'):
             past = label
+        elif label.endswith('開いた'):
+            past = label[:-2] + 'きました'
         elif label.endswith('作った'):
             past = label[:-2] + 'りました'
         elif label.endswith('んだ'):
@@ -130,6 +132,8 @@ def _daily(memo, action, answers):
         # Preserve that condition in both the paragraph and the diagram.
         condition = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む',
                      'decline': '断る', 'ask_help': '話を切り出す', 'offer_help': '声をかける'}.get(scene.daily_choice)
+        if scene.task_difficulty:
+            condition = scene.task_approach
         if condition:
             description += f'もし{condition}としたら、「{wish}」と思っています。'
             context.append(f'{condition}場合の希望は「{wish}」')
@@ -148,7 +152,8 @@ def _daily(memo, action, answers):
         return dict(title=title, criterion=criterion, description=description, detail=description,
                     context=context, label=f'{label}。{decision}は未定')
     detail = description
-    moment = '声をかけるとき' if scene.daily_choice == 'offer_help' else '伝えるとき'
+    moment = ('進めるとき' if scene.task_difficulty else
+              '声をかけるとき' if scene.daily_choice == 'offer_help' else '伝えるとき')
     if len(answers) == 3 and len(rows) == 2:
         occasion = moment + 'に' if scene.held_link else '今回の選択で'
         detail += occasion + '、特に優先したいことはありません。'
@@ -221,9 +226,20 @@ def held_answer_guidance(material):
     memo = originals[0]['text']
     action = originals[1]['text'] if len(originals) == 2 else ''
     scene = questions.pending_experience(memo, action)
-    if not scene or not scene.held_link or not _daily_rows(scene, [a['text'] for a in answers]):
+    alternative = bool(scene and scene.daily_choice and 'それとも' in memo)
+    if not scene or not (scene.held_link or alternative) or not _daily_rows(scene, [a['text'] for a in answers]):
         return ''
     slots = '、'.join(f"n{i}のu1はfield {f['field']}" for i, f in enumerate(fields, 1))
+    if alternative:
+        return (' 本人は二つの選択肢で迷っています。どちらかに決めたとは読みません。'
+                '両方の選択肢と迷いを含む原文、確認したこと、本人の回答は欄ごとに分けます。'
+                '気がかり、希望、大切にしたいことは本人の回答がある範囲で各欄を一つずつ引用します。'
+                f'{slots}。全部で{len(fields)}項目です。一つの欄に二文ある場合は両方を引用します。')
+    if scene.task_difficulty:
+        return (' 本人の取り組みたい気持ち、進めにくさ、準備、回答を別々に読みます。'
+                '準備から作業の進み具合を決めません。もし取り組む場合の希望は、実際の行動にしません。'
+                '気がかり、希望、大切にしたいことは本人の回答がある範囲で各欄を一つずつ引用します。'
+                f'{slots}。全部で{len(fields)}項目です。一つの欄に二文ある場合は両方を引用します。')
     return (' 今回、本人はまだ伝えていません。伝えたいこととためらい、準備、本人の回答を区別します。'
             '気がかり・もし伝える場合の希望・大切にしたいことは、回答のある範囲で各欄を一つずつ引用します。'
             f'{slots}。全部で{len(fields)}項目です。一つの欄に二文ある場合は両方を引用します。')
