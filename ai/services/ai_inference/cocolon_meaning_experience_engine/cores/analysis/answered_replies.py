@@ -106,7 +106,8 @@ def _daily(memo, action, answers):
         return
     concern = rows[0].words
     topic, mood = concern['topic'], concern['mood']
-    criterion = f'{topic}が{mood}です。' if mood else f'{topic}が気になっています。'
+    degree = concern['degree'] or ''
+    criterion = f'{topic}が{degree}{mood}です。' if mood else f'{topic}が{degree}気になっています。'
     context = [criterion[:-1]]
     title = scene.daily_status + 'とき'
     label = scene.daily_preparation
@@ -121,12 +122,19 @@ def _daily(memo, action, answers):
         description += past + '。'
     if len(rows) > 1:
         wish = rows[1].words['wish']
-        description += f'「{wish}」と思っています。'
-        context.append(f'希望は「{wish}」')
+        # The prompt asks what the writer would like *if* they went.
+        # Preserve that condition in both the paragraph and the diagram.
+        condition = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む'}.get(scene.daily_choice)
+        if condition:
+            description += f'もし{condition}としたら、「{wish}」と思っています。'
+            context.append(f'{condition}場合の希望は「{wish}」')
+        else:
+            description += f'「{wish}」と思っています。'
+            context.append(f'希望は「{wish}」')
     if len(answers) == 2 and len(rows) == 1:
         description += '今のところ、特に希望はありません。'
         context.append('今のところ、希望は特になし')
-    decision = scene.task_timing or ('買うかどうか' if scene.daily_choice == 'purchase' else 'どちらにするか')
+    decision = scene.daily_decision or scene.task_timing or ('買うかどうか' if scene.daily_choice == 'purchase' else 'どちらにするか')
     if not label and len(rows) == 1:
         # One answered question can name a concern before any action.
         # Keep this tied to the original alternatives, not a general rule.
@@ -145,6 +153,8 @@ def _daily(memo, action, answers):
             context.append(f'選ぶときは「{value}」')
         else:
             when = 'いつにするかを決めるとき' if scene.task_timing else '選ぶとき'
+            if scene.daily_decision:
+                when = f'{scene.daily_decision}を決めるとき'
             detail += f'{when}に大切にしたいのは「{value}」です。'
             context.append(f'大切にしたいのは「{value}」')
     return dict(title=title, criterion=criterion, description=description, detail=detail, context=context,
@@ -162,7 +172,24 @@ def _complete_daily_field(text, matches):
     return len(parts) == 2 and all(part.strip() in quotes for part in parts)
 
 
-def answered_structures(source, material, nodes, occupied):
+def _pending_qualifications(memo, action, originals, supplements, *, preview):
+    # A preparation and an unresolved decision can share one input field.
+    # Only the decision clause can remain open by itself, never the action.
+    number = originals[0]['field']
+    allowed = {(number, memo)}
+    if not action:
+        for clause in memo.rstrip('。').split('。'):
+            if (scene := questions.pending_experience(clause, '')) and scene.daily_choice:
+                allowed.update(((number, clause), (number, clause + '。')))
+    if preview:
+        # Give the model a chance to review a literal concern alongside
+        # the choice. Approval still requires that answer to be settled.
+        first = supplements[0]
+        allowed.add((first['field'], first['text']))
+    return allowed
+
+
+def answered_structures(source, material, nodes, occupied, *, preview=False):
     from .semantic_admission import _primary_structure_origins, _primary_structure_text_key
     reasons = {s.record_ref: s.reply_reasons for s in source.frozen.sources
                if s.reply_reasons or s.pending_daily_choice}
@@ -197,14 +224,16 @@ def answered_structures(source, material, nodes, occupied):
         # require this reply and every active reason, without any dispute.
         # Only the exact unresolved alternative is already represented by
         # this pending-choice node. A disputed answer or action still blocks it.
-        undecided = [dict(source_field=originals[0]['field'], source_quote=memo)] if not current else []
+        allowed = (_pending_qualifications(memo, action, originals, supplements, preview=preview)
+                   if not current else set())
         for field in fields:
             matches = [(n, u, q) for n, u, f, q in origins.values() if f['field'] == field['field']]
             modes = {'RECORDED', 'PERSON_JUDGMENT'}
             if field['text'] in further or (not current and field['field_path'] == 'memo'):
                 modes.add('PERSON_WISH')
             if any(n['perspective'] != 'SELF' or u['source_mode'] not in modes
-                   or (u['unknowns'] and u['unknowns'] != undecided) for n, u, _ in matches):
+                   or any((item['source_field'], item['source_quote']) not in allowed for item in u['unknowns'])
+                   for n, u, _ in matches):
                 break
             if not current and not action and (len(answers) == 1 or '。' in memo.strip().rstrip('。．.')):
                 if not _complete_daily_field(field['text'], matches):

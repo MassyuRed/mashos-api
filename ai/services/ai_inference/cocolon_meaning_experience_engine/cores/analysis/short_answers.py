@@ -184,7 +184,7 @@ def reason_question_ids(owner, snapshot):
 
 def verified_targets(owner, snapshot, material):
     """Join the two existing owner-scoped RPCs, rejecting stale IDs, versions and spans."""
-    from ...deep_insight_decisions import delayed_replies
+    from ...deep_insight_decisions import separate_replies
     from ...deep_insight_question import (
         _bind_anchor, _effective_decision, _normal, _record_target_scope, _source, _text_key,
     )
@@ -232,7 +232,7 @@ def verified_targets(owner, snapshot, material):
             continue
         # Rebuild the same target as the question writer from the live row.
         reference = _source(source, field=field, text=text, recorded_at=source['created_at'])
-        reply = next((item for item in delayed_replies(text) if item.quote == text[start:end]), None)
+        reply = next((item for item in separate_replies(text) if item.quote == text[start:end]), None)
         anchor = reference and _bind_anchor(reference, text[start:end], choice=reply)
         if not anchor or anchor.start != start or anchor.end != end:
             continue
@@ -322,6 +322,23 @@ def _priority_criteria(value, options):
     return len(terms) <= 2 and len(set(terms)) == len(terms) and all(term in options for term in terms)
 
 
+def _trip_length(value):
+    # An overnight stay needs its day count too. Do not turn a number
+    # of nights, a departure date, or a completed trip into available days.
+    if re.fullmatch(_AMOUNT, value):
+        return value + '日'
+
+    def count(part):
+        digits = part.translate(str.maketrans('一二三四五六七八九', '123456789'))
+        tens, marker, ones = digits.partition('十')
+        return int(tens or 1) * 10 + int(ones or 0) if marker else int(digits)
+
+    stay = re.fullmatch(rf'(?:日帰り|(?:({_AMOUNT})泊)?({_AMOUNT})日間?)(?:くらい|ぐらい)?(?:まで)?', value)
+    # Travel days can include overnight transit, e.g. 二泊四日.
+    if stay and (not stay[1] or count(stay[1]) < count(stay[2])):
+        return value
+
+
 def _single_theme(theme, question, text):
     from ...deep_insight_theme import (
         THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING, THEME_TARGET_FORMS,
@@ -347,6 +364,8 @@ def _single_theme(theme, question, text):
                           lead + '無理なく贈り物に使える金額の上限はいくらですか？'):
                 return '贈り物を選ぶとき', '贈り物に無理なく使えそうな金額の目安', value
     if theme == 'これからのこと':
+        if matches('long_trip') and '何日' in issued and (length := _trip_length(value)):
+            return 'いつか行ってみたい場所への旅行', '旅行に使えそうな日数の目安', length
         if matches('break') and '一週間' in issued and '何日' in issued:
             days = re.fullmatch(r'([0-7０-７零一二三四五六七])(?:日(?:間|分)?)?((?:くらい|ぐらい)?(?:まで)?)', value)
             if days:

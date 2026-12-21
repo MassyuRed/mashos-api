@@ -4306,6 +4306,7 @@ class OpenExperience(NamedTuple):
     daily_preparation: str = ""
     daily_task: str = ""
     task_verb: str = ""
+    daily_decision: str = ""
 
     @property
     def daily_status(self):
@@ -4434,6 +4435,16 @@ _MEAL_OPTIONS = _daily_pair(r'(?:自炊する|家で作る|自分で作る|家�
 _MEAL_NOUNS = _daily_pair(r'(?:自炊|お?弁当)', r'外食')
 _TRAVEL_NOUNS = _daily_pair(r'徒歩', r'(?:バス|電車|タクシー)')
 _TRAVEL_OPTIONS = _daily_pair(r'歩く', r'(?:バス|電車|タクシー)(?:に乗る|で行く|で帰る|にする)')
+_CONSULT_SOMEONE = rf'(?:{_HELP_CONTACT}|誰か|だれか)に相談(?:する|しよう)'
+_WORK_ALONE = r'(?:一人|ひとり|自分)で(?:考える|進める|やる|調べる|解決する|判断する|決める)'
+_CONSULT_OPTIONS = _daily_pair(_CONSULT_SOMEONE, _WORK_ALONE)
+_EVENT_WHEN = r'(?:(?:今度|次|今週|来週|週末|今月|来月|今日|明日|土曜(?:日)?|日曜(?:日)?)の)?'
+_EXHIBITION = r'(?:写真展|展覧会|展示会|個展|作品展|美術館|博物館|科学館|図書館|映画館|演奏会|コンサート)'
+_GATHERING = r'(?:同窓会|懇親会|交流会|食事会|飲み会|読書会|勉強会|説明会|イベント|歓迎会|送別会)'
+_COURSE = r'(?:(?:陶芸|料理|英会話|書道|絵画|ヨガ|音楽|写真|水泳)教室|(?:市民|公開|体験|オンライン)?講座|講習会|研修|セミナー|ワークショップ|体験レッスン)'
+_EVENT_CHECK = r'(?:日程|予定表|予定|カレンダー|時間|会場|場所|行き方|料金|費用|参加費|交通費)'
+_READ_INVITE = r'(?:案内|案内文|パンフレット|メール)を(?:読んだ|読みました|見た|見ました|読み返した|読み返しました)'
+_VISIT_WISH = r'(?:久しぶりに|直接|ゆっくり)?(?:(?:友達|友人|みんな)と(?:話し|会い)|(?:友達|友人|みんな)に会い|交流し|楽しみ)たい'
 _EVERYDAY_OPTIONS = re.compile(
     _DECISION_SELF +
     r'(?:(?P<day>(?:(?:今日|明日|土日|週末|休日|休みの日|次の休み)(?:は|に)?[、，,]?)?'
@@ -4446,12 +4457,21 @@ _EVERYDAY_OPTIONS = re.compile(
     r'財布|時計|本|自転車|スマホ|パソコン|イヤホン|カメラ|ゲーム|家具|机|椅子|ソファ))を(?:買うか(?:どうか|[、，,]?買わないか)?|買おうか))|'
     r'(?P<timing>(?:今|今すぐ|今日(?:のうちに|中に)?)(?P<message>返事|返信)(?:を)?するか[、，,]?'
     r'明日(?:に|の朝に)?(?:(?P=message)を?)?するか)|'
+    rf'(?P<consult>{_CONSULT_OPTIONS}|{_CONSULT_SOMEONE}か(?:どうか)?)|'
+    rf'(?P<outing>{_EVENT_WHEN}(?:{_EXHIBITION}|{_GATHERING})に(?:行く|行こう)か(?:どうか|[、，,]?行かないか)?)|'
+    rf'(?P<attendance>{_EVENT_WHEN}(?:{_GATHERING}|{_COURSE})に参加(?:する|しよう)か(?:どうか|[、，,]?参加しないか)?)|'
+    rf'(?P<enrollment>{_EVENT_WHEN}{_COURSE}に申し込(?:む|もう)か(?:どうか|[、，,]?(?:今回は)?見送るか)?)|'
     rf'{_TASK_OPTIONS})'
     r'(?P<link>で|を|は)?[、，,]?(?P<degree>まだ|少し|ちょっと)?'
     r'(?P<state>迷う|迷います|迷ってい?(?:る|ます)|悩む|悩みます|悩んでい?(?:る|ます)|'
     r'(?:考え|迷い|悩み)中(?:だ|です)?|考えてい?(?:る|ます)|決めかねてい?(?:る|ます)|'
     r'決め(?:られ|きれ|切れ)(?:ない(?:です)?|ません)|(?:決めて|決まって)(?:い?ない(?:です)?|いません))')
 _EVERYDAY_ACTIONS = {
+    'consult': re.compile(r'(?:相談したいこと|聞きたいこと|質問|要点|状況)を(?:メモし|整理し|まとめ)(?:た|ました)|'
+                          r'(?:資料|メモ|メール|メッセージ)を(?:読み返し|確認し|見直し)(?:た|ました)'),
+    'outing': re.compile(rf'(?:{_EVENT_CHECK}|開館時間|営業時間|開演時間|入場料|休館日|天気予報)を(?:調べ|確認し|見)(?:た|ました)|{_READ_INVITE}'),
+    'attendance': re.compile(rf'{_EVENT_CHECK}を(?:調べ|確認し|見)(?:た|ました)|{_READ_INVITE}'),
+    'enrollment': re.compile(rf'(?:{_EVENT_CHECK}|受講料|締め?切り?|募集要項|申込期限|内容)を(?:調べ|確認し|見)(?:た|ました)|{_READ_INVITE}'),
     **{kind: re.compile(rf'(?:予定表|予定|カレンダー|明日の予定|時計|{task.preparation})を(?:見|調べ|確認し)(?:た|ました)')
        for kind, task in _TIMED_TASKS.items()},
     'meal': re.compile(r'(?:冷蔵庫(?:の中)?|食材|献立|メニュー|近くの店|お店|予算)を(?:見|調べ|確認し)(?:た|ました)'),
@@ -4488,12 +4508,31 @@ def _everyday_choice(memo, action):
     if action and not _EVERYDAY_ACTIONS[kind].fullmatch(action):
         return None
     subject = match[kind]
+    decision = ''
+    # The existing opposite-action question already asks for a priority.
+    # Its answer must not be reinterpreted as a concern.
+    if not action and subject.endswith(('行かないか', '参加しないか')) and _pending_decision(memo):
+        return None
     if kind == 'travel' and ((subject.startswith('帰りは') and 'で行く' in subject)
                              or (subject.startswith('行きは') and 'で帰る' in subject)
                              or (action.startswith(('バスの', '電車の')) and action[:2] not in subject)):
         return None
     if kind == 'purchase':
         subject = match['item'] + 'を買うかどうか'
+    elif kind == 'consult':
+        # A wish for advice is not proof that the writer contacted anyone.
+        decision = re.search(_CONSULT_SOMEONE, subject)[0].replace('しよう', 'する') + 'かどうか'
+        if 'かどうか' in subject or re.fullmatch(_CONSULT_SOMEONE + 'か', subject):
+            subject = decision
+        else:
+            subject = re.sub(r'(?<=[るう])か[、，,]?(?=.+か$)', 'か、', subject, count=1)
+    elif kind in ('outing', 'attendance', 'enrollment'):
+        stem, verb = subject.rsplit('に', 1)
+        decision = stem + 'に' + {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む'}[kind] + 'かどうか'
+        if '見送る' in verb:
+            subject = re.sub(r'か[、，,]?(?=(?:今回は)?見送る)', 'か、', subject)
+        else:
+            subject = decision
     elif kind == 'timing':
         subject = re.sub(r'(返事|返信)する', r'\1をする', subject)
     # Keep punctuation in already issued questions. Only insert the
@@ -4520,7 +4559,9 @@ def _everyday_choice(memo, action):
         state = '決めていない'
     state = (match['degree'] or '') + state
     observed = _daily_status(subject, state) + 'のですね。'
-    if kind in _TIMED_TASKS:
+    if kind == 'consult':
+        prompt = f'{subject}、決めるうえで気になっていることはありますか？'
+    elif decision or kind in _TIMED_TASKS:
         prompt = f'{subject}を考えるとき、何か気になることはありますか？'
     elif wording.startswith(('考え', '決')):
         prompt = observed + '今、気になっていることはありますか？'
@@ -4534,10 +4575,14 @@ def _everyday_choice(memo, action):
     timed = kind in _TIMED_TASKS
     return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind,
                           daily_preparation=action, daily_task=match[kind + '_object'] if timed else '',
-                          task_verb=match[kind + '_verb'] if timed else '')
+                          task_verb=match[kind + '_verb'] if timed else '', daily_decision=decision)
 
 
 _DAILY_TOPICS = {
+    'consult': rf'(?:{_HELP_CONTACT}|相手)の(?:負担|都合|反応|時間|予定|気持ち)|伝え方|相談の仕方|締め?切り?|時間|進め方',
+    'outing': '混雑|天気|雨|時間|帰りの時間|入場料|交通費|費用|体調|体力|予定|行き方',
+    'attendance': '参加費|費用|交通費|日程|予定|帰りの時間|翌日の予定|体調|体力|参加者|雰囲気|時間',
+    'enrollment': '日程|時間|費用|受講料|参加費|締め?切り?|申込期限|内容|難しさ|仕事との両立|通えるかどうか',
     **{kind: f'明日の予定|疲れ|体調|時間|睡眠時間|眠気|体力|{task.concern}'
        for kind, task in _TIMED_TASKS.items()},
     'meal': '帰宅時間|帰りの時間|時間|疲れ|予算|食費|出費|栄養(?:バランス)?|食材|洗い物|後片付け|準備の時間',
@@ -4547,6 +4592,10 @@ _DAILY_TOPICS = {
     'timing': '時間|時間帯|相手の都合|相手の反応|相手の気持ち|(?:返信|返事|メール)の内容|文面|言い方|伝え方',
 }
 _DAILY_WISHES = {
+    'consult': r'話を聞いてほしい|(?:進め方を確認し|意見を聞き|相談し|アドバイスをもらい|自分で(?:考え|進め|決め)|考えを整理し)たい',
+    'outing': rf'{_VISIT_WISH}|(?:ゆっくり|じっくり)?(?:作品を見|写真を見|絵を見|展示を見|見て回り|過ごし)たい',
+    'attendance': rf'{_VISIT_WISH}|(?:早めに帰り|新しいことを学び|話を聞き|情報を集め)たい',
+    'enrollment': r'(?:新しいことに挑戦し|新しいことを学び|仕事に(?:活かし|生かし)|基礎から学び|体験し|趣味を広げ|楽しく学び)たい',
     **{kind: rf'(?:早く終わらせ|早めに済ませ|ゆっくり休み|早く寝|少しずつ進め|{task.wish})たい'
        for kind, task in _TIMED_TASKS.items()},
     'meal': r'(?:(?:家で|外で|自宅で)?(?:ゆっくり|早く|すぐに)?(?:温かいものを|おいしいものを|好きなものを)?食べ|'
@@ -4558,6 +4607,10 @@ _DAILY_WISHES = {
     'timing': r'(?:今|今日中に|明日|早く|すぐに|落ち着いて|ゆっくり|きちんと|丁寧に)?(?:(?:返事|返信|連絡)(?:を)?し|返し|考え|伝え|内容を確認し)たい',
 }
 _DAILY_CRITERIA = {
+    'consult': '相手の時間|相手の都合|相手の気持ち|自分の気持ち|自分で考えること|自分のペース|正確さ|締め?切り?',
+    'outing': '時間|体調|体力|自分のペース|予算|ゆっくり見られること|休む時間',
+    'attendance': '時間|帰りの時間|体調|体力|予算|翌日の予定|次の日の予定|自分の気持ち|自分のペース',
+    'enrollment': '学べる内容|内容|予算|日程|自分の時間|仕事との両立|通いやすさ|続けられること',
     **{kind: f'体調|睡眠時間|休む時間|体力|自分のペース|明日の予定|{task.value}'
        for kind, task in _TIMED_TASKS.items()},
     'meal': '休む時間|食費|予算|時間|手軽さ|おいしさ|栄養(?:バランス)?|体調|食事の時間|ゆっくり食べられること',
@@ -4568,9 +4621,13 @@ _DAILY_CRITERIA = {
 }
 _DAILY_ANSWERS = {
     kind: (
-        re.compile(_DECISION_SELF + rf'(?P<topic>{topics})(?:が気にな(?:る|ります|ってい?る|ってい?ます)|が(?P<mood>心配|不安))?(?:です)?'),
-        re.compile(_DECISION_SELF + rf'(?P<wish>{_DAILY_WISHES[kind]})(?:です)?'),
-        re.compile(_DECISION_SELF + rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?:を(?:大事にし|大切にし|優先し|守り)たい)?|無理をしない(?:こと)?)(?:です)?'),
+        re.compile(_DECISION_SELF + rf'(?P<topic>{topics})'
+                   r'(?:が(?P<degree>少し|ちょっと|かなり|とても)?'
+                   r'(?:気にな(?:る|ります|ってい?る|ってい?ます)|(?P<mood>心配|不安)))?(?:です)?'),
+        re.compile(_DECISION_SELF + rf'(?P<wish>(?:できれば|できたら)?(?:{_DAILY_WISHES[kind]}))(?:です)?'),
+        re.compile(_DECISION_SELF + r'(?P<focus>(?:大事にし|大切にし|優先し)たいのは[、，,]?)?'
+                   rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?(focus)|(?:を(?:大事にし|大切にし|優先し|守り)たい)?)'
+                   r'|無理をしない(?:こと)?)(?:です)?'),
     ) for kind, topics in _DAILY_TOPICS.items()
 }
 
@@ -4584,11 +4641,26 @@ def _purchase_use(subject):
 
 
 def _everyday_followup(scene, rows):
+    if scene.daily_decision:
+        if len(rows) == 1:
+            first = rows[0]
+            degree = first.groupdict().get('degree') or ''
+            concern = first['mood'] + 'な' if first['mood'] else '気になる'
+            ask = {
+                'consult': '今、ご自身はどうしたいと思っていますか？',
+                'outing': 'もし行くとしたら、どんなふうに過ごしたいですか？',
+                'attendance': 'もし参加するとしたら、どんなことをしたいですか？',
+                'enrollment': 'もし申し込むとしたら、どんなことをしてみたいですか？',
+            }
+            return 'pending_wish', f"{first['topic']}が{degree}{concern}のですね。{ask[scene.daily_choice]}"
+        if len(rows) == 2:
+            return 'pending_priority', f"{rows[1]['wish']}のですね。{scene.daily_decision}を決めるとき、何を大切にしたいですか？"
+        return None
     if len(rows) == 1:
-        topic = rows[0]['topic']
+        topic, mood = rows[0]['topic'], rows[0]['mood']
+        degree = rows[0]['degree'] or ''
         if scene.daily_task or scene.daily_choice in ('meal', 'travel'):
-            mood = rows[0]['mood']
-            heard = f'{topic}が{mood}なのですね。' if mood else f'{topic}が気になるのですね。'
+            heard = f'{topic}が{degree}{mood}なのですね。' if mood else f'{topic}が{degree}気になるのですね。'
             if scene.daily_task:
                 task = _TIMED_TASKS[scene.daily_choice]
                 ask = task.ask if scene.daily_choice == 'laundry' else f'{scene.daily_task}は、{task.ask}'
@@ -4603,11 +4675,14 @@ def _everyday_followup(scene, rows):
                 trip = route + 'までの移動' if marker else '移動'
                 ask = f'{trip}について、何かご希望はありますか？'
             return 'pending_wish', heard + ask
+        # Preserve the wording of previously issued prompts when the
+        # concern carried no degree. Saved replies are bound to that text.
+        concern = f'{topic}が{degree}' + (mood + 'な' if degree and mood else '気になる')
         if scene.daily_choice == 'purchase':
             use = _purchase_use(scene.subject)
-            return 'pending_wish', f'{topic}が気になるのですね。買うとしたら、どんなときに{use}たいですか？'
+            return 'pending_wish', f'{concern}のですね。買うとしたら、どんなときに{use}たいですか？'
         ask = 'どんなふうに過ごしたいですか？' if scene.daily_choice == 'day' else 'どんなふうに返事をしたいですか？'
-        return 'pending_wish', f'{topic}が気になる中で、{ask}'
+        return 'pending_wish', f'{concern}中で、{ask}'
     if len(rows) == 2:
         if scene.daily_task:
             return 'pending_priority', f"{rows[1]['wish']}のですね。{scene.task_timing}を決めるとき、何を大切にしたいですか？"
@@ -4799,6 +4874,10 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
                 for pattern, raw in zip(_DAILY_ANSWERS[scene.daily_choice], answers)]
         if not all(rows):
             return None
+        if scene.daily_choice == 'consult':
+            person = re.match(rf'({_HELP_CONTACT})の', rows[0]['topic'])
+            if person and not scene.daily_decision.startswith(person[1] + 'に'):
+                return None
         if scene.daily_choice == 'purchase':
             use = _purchase_use(scene.subject)
             # A wish to wear shoes cannot explain how the author would use

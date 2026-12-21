@@ -17,7 +17,7 @@ import re
 from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (attendance_choices, changes_someones_choice, choice_condition, compact_pair_views,
                                     conversation_turn, corrected_replies,
-                                    decides_for_someone, declined_registration, express_limits,
+                                    decides_for_someone, declined_registration, disclosure_limits, express_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     outing_invitee, pair_outing, publishing_limits, quoted_tasks,
                                     registration_group, registration_step,
@@ -4102,6 +4102,8 @@ def _realize_model_set(prepared, response, packet):
     # conditions still apply to AI proposals, never to the person's own words.
     if not daily and (pair_outing(limits, None) or outing_invitee(limits, None)):
         proposal_rules += explicit
+    elif not daily:
+        proposal_rules += tuple(disclosure_limits(limits))
     decisions = tuple(kept_decisions(limits))
     session = timed_study(limits, request.branch_intent.text)
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
