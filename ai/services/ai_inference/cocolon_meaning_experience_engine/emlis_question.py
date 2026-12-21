@@ -4362,17 +4362,30 @@ _WEIGHING_VALUE = re.compile(
 
 # The action may be preparation. Reading a message is not replying,
 # checking a price is not buying, and checking the weather is not going out.
+def _daily_pair(first, second):
+    # Accept each side once, in the writer's order. Two variations of
+    # the same side are not evidence of a choice between the two.
+    return rf'(?:{first}か[、，,]?{second}か|{second}か[、，,]?{first}か)'
+
+
+_DAY_OPTIONS = _daily_pair(r'(?:外出する|出かける|出掛ける|散歩に行く|散歩する|外に出る)',
+                           r'(?:家で|自宅で)?(?:ゆっくり)?休む')
+_MEAL_OPTIONS = _daily_pair(r'(?:自炊する|家で作る|自分で作る|家で食べる|お?弁当にする)',
+                            r'(?:外食する|外で食べる)')
+_MEAL_NOUNS = _daily_pair(r'(?:自炊|お?弁当)', r'外食')
+_TRAVEL_NOUNS = _daily_pair(r'徒歩', r'(?:バス|電車|タクシー)')
+_TRAVEL_OPTIONS = _daily_pair(r'歩く', r'(?:バス|電車|タクシー)(?:に乗る|で行く|で帰る|にする)')
 _EVERYDAY_OPTIONS = re.compile(
     _DECISION_SELF +
     r'(?:(?P<day>(?:(?:今日|明日|土日|週末|休日|休みの日|次の休み)(?:は|に)?[、，,]?)?'
-    r'(?:外出する|出かける|出掛ける|散歩に行く|散歩する|外に出る)か[、，,]?(?:家で|自宅で)?(?:ゆっくり)?休むか)|'
+    rf'{_DAY_OPTIONS})|'
     r'(?P<meal>(?:(?:今夜|今日|明日|お昼|昼食|夕食|晩ご飯|夕飯)(?:は|に)?[、，,]?)?'
-    r'(?:自炊する|家で作る|自分で作る|家で食べる|お?弁当にする)か[、，,]?(?:外食する|外で食べる)か)|'
+    rf'(?:{_MEAL_OPTIONS}|{_MEAL_NOUNS}))|'
     r'(?P<travel>(?:(?:帰り|行き)は[、，,]?|(?:駅|家|会社|学校|職場|目的地)まで)?'
-    r'歩くか[、，,]?(?:バス|電車|タクシー)(?:に乗る|で行く|で帰る|にする)か)|'
+    rf'(?:{_TRAVEL_OPTIONS}|{_TRAVEL_NOUNS}))|'
     r'(?P<purchase>(?P<item>(?:新しい|欲しかった|気になっている|この|その)?(?:バッグ|かばん|鞄|靴|スニーカー|服|コート|'
-    r'財布|時計|本|自転車|スマホ|パソコン|イヤホン|カメラ|ゲーム|家具|机|椅子|ソファ))を買うか(?:どうか|[、，,]?買わないか)?)|'
-    r'(?P<timing>(?:今|今すぐ|今日(?:のうちに)?)(?P<message>返事|返信)(?:を)?するか[、，,]?'
+    r'財布|時計|本|自転車|スマホ|パソコン|イヤホン|カメラ|ゲーム|家具|机|椅子|ソファ))を(?:買うか(?:どうか|[、，,]?買わないか)?|買おうか))|'
+    r'(?P<timing>(?:今|今すぐ|今日(?:のうちに|中に)?)(?P<message>返事|返信)(?:を)?するか[、，,]?'
     r'明日(?:に|の朝に)?(?:(?P=message)を?)?するか))'
     r'で?[、，,]?(?P<degree>まだ|少し|ちょっと)?(?P<state>迷う|迷います|迷ってい?(?:る|ます)|悩む|悩みます|悩んでい?(?:る|ます))')
 _EVERYDAY_ACTIONS = {
@@ -4400,9 +4413,11 @@ def _everyday_choice(memo, action):
         subject = match['item'] + 'を買うかどうか'
     elif kind == 'timing':
         subject = re.sub(r'(返事|返信)する', r'\1をする', subject)
-    subject = re.sub(r'か(?=家で|自宅で|ゆっくり|休む|明日)', 'か、', subject)
+    # Keep punctuation in already issued questions. Only insert the
+    # separator at an option boundary, never within 出かける.
+    subject = re.sub(r'か(?=家で|自宅で|ゆっくり|休む|明日|外出|出かけ|出掛け|散歩|外に出る)', 'か、', subject)
     if kind in ('meal', 'travel'):
-        subject = re.sub(r'か[，,]?(?=外|バス|電車|タクシー)', 'か、', subject)
+        subject = re.sub(r'か[，,]?(?=外|バス|電車|タクシー|徒歩|歩く|自炊|自分で|家で|お?弁当)', 'か、', subject)
     state = (match['degree'] or '') + ('迷っている' if match['state'].startswith('迷') else '悩んでいる')
     prompt = f'{subject}を考えるとき、何が気になっていますか？'
     if kind in ('meal', 'travel'):
@@ -4466,8 +4481,8 @@ def _everyday_followup(scene, rows):
             elif scene.subject.startswith('帰りは') or '帰るか' in scene.subject:
                 ask = 'どんなふうに帰れたらいいと思いますか？'
             else:
-                route = scene.subject.split('歩くか')[0]
-                trip = route + 'の移動' if route.endswith('まで') else '移動'
+                route, marker, _ = scene.subject.partition('まで')
+                trip = route + 'までの移動' if marker else '移動'
                 ask = f'{trip}について、何かご希望はありますか？'
             return 'pending_wish', heard + ask
         if scene.daily_choice == 'purchase':

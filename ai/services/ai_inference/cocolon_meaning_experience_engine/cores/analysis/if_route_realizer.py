@@ -29,7 +29,7 @@ from .if_first_reading import first_reading, reading_step
 from .if_invitation_reply import (INVITATION_REPLY, INVITATION_REPLY_V1, considering_invitation,
                                   invitation_conflict, invitation_views)
 from .if_shared_work import household_share
-from .if_study_help import TIMED_HELP, study_help, timed_study
+from .if_study_help import TIMED_HELP, TIMED_HELP_V1, study_help, timed_study
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
     AnalysisSimulationSource,
@@ -832,7 +832,7 @@ def _validate_receipt_binding(payload):
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
     for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
-                    _INVITATION_TERMS, _SHARING_CHORES, _REGISTRATION, _TIMED_STUDY,
+                    _INVITATION_TERMS, _SHARING_CHORES, _REGISTRATION, *_STUDY_READINGS,
                     _CONSULTED, _WORK_REPLY, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
@@ -1809,9 +1809,11 @@ def prepare_if_model_request(request, *, response=None):
             introduction = _IF_INVITATION_BASE + (_IF_REFLECTION_CONTEXT if reflection else '')
             variants.insert(0, (introduction + _IF_ASK_ALONG, selected))
         if (request.requested_candidate_count == 3 and not choices
-                and variants[0][0] == default + _IF_MULTIPLE_LIMITS
+                and variants[0][0] in (default, default + _IF_MULTIPLE_LIMITS)
                 and timed_study([s['text'] for s in constraints], intent['text'])):
             introduction = _IF_INVITATION_BASE + (_IF_REFLECTION_CONTEXT if reflection else '')
+            if response is not None and len(constraints) == 2:
+                variants.insert(0, (introduction + TIMED_HELP_V1, selected))
             variants.insert(0, (introduction + TIMED_HELP, selected))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
@@ -2695,6 +2697,8 @@ _INVITATION_AND_COST = 'invitation-and-cost-v1'
 _INVITATION_TOTAL = 'invitation-and-cost-v2'
 _INVITATION_TERMS = 'invitation-and-cost-v3'
 _TIMED_STUDY = 'timed-study-v1'
+_STUDY_QUESTIONS = 'timed-study-v2'
+_STUDY_READINGS = (_TIMED_STUDY, _STUDY_QUESTIONS)
 _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
@@ -3319,7 +3323,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         step, unknown = row['nodes'][-2:]
         if step['origin'] != 'SIMULATED_EXTENSION' or unknown['origin'] != 'UNKNOWN':
             return None
-        if reading in (_INVITATION_TERMS, _TIMED_STUDY):
+        if reading in (_INVITATION_TERMS, *_STUDY_READINGS):
             # A correction must still follow the original amount in both
             # the route and its diagram if the model swapped the fields.
             conditions = sorted(conditions, key=lambda c: c['source_refs'])
@@ -3377,11 +3381,11 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         views = [registration_step(row, people) for row in rows]
         if not all(views) or len({view[0] for view in views}) != len(rows):
             return None
-    elif reading == _TIMED_STUDY:
+    elif reading in _STUDY_READINGS:
         session = timed_study(limits, intent)
         if not session:
             return None
-        views = [session.view(row['nodes'][-2]['text']) for row in rows]
+        views = [session.view(row['nodes'][-2]['text'], legacy=reading == _TIMED_STUDY) for row in rows]
     elif reading in (_INVITATION_AND_COST, _INVITATION_TOTAL, _INVITATION_TERMS):
         budget = None
         if reading == _INVITATION_TERMS:
@@ -4046,7 +4050,7 @@ def _realize_model_set(prepared, response, packet):
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
-    if instruction.endswith((INVITATION_REPLY, _IF_ASK_ALONG, TIMED_HELP)):
+    if instruction.endswith((INVITATION_REPLY, _IF_ASK_ALONG, TIMED_HELP, TIMED_HELP_V1)):
         context = _IF_REFLECTION_CONTEXT if _IF_REFLECTION_CONTEXT in instruction else _IF_DISTINCT_REASONS
         instruction = _IF_SELF_OVER_TIME + context + _IF_MULTIPLE_LIMITS
     work_reply = any(prompt in instruction for prompt in (_IF_WORK_REPLY, _IF_KEEP_REPLY, _IF_DECLINED_REPLY))
@@ -4095,9 +4099,9 @@ def _realize_model_set(prepared, response, packet):
     proposal_rules = (*publishing_limits(limits), *quoted_tasks(request.branch_intent.text),
                       *corrected_replies(request.branch_intent.text, limits))
     decisions = tuple(kept_decisions(limits))
-    session = timed_study(limits, request.branch_intent.text) if not alternatives else None
+    session = timed_study(limits, request.branch_intent.text)
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
-    if session:
+    if session and not alternatives:
         tutoring = session.help
     listener = (listening_peer(limits, request.branch_intent.text)
                 if multiple and prepared.messages()[0]['content'].endswith(_IF_LISTENING) else None)
@@ -4130,6 +4134,8 @@ def _realize_model_set(prepared, response, packet):
         if budget:
             reading, invitee = _INVITATION_TERMS, budget.peer
     if session and prepared.messages()[0]['content'].endswith(TIMED_HELP):
+        reading = _STUDY_QUESTIONS
+    elif session and prepared.messages()[0]['content'].endswith(TIMED_HELP_V1):
         reading = _TIMED_STUDY
     reading_event = first_reading(request.branch_intent.text)
     first_show = _FIRST_SHOW.fullmatch(request.branch_intent.text)
@@ -4461,12 +4467,20 @@ def _realize_model_set(prepared, response, packet):
                     invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
-        if (proposal_rules or reading_event or decisions or turn) and authored_choice is None:
+        if (proposal_rules or reading_event or decisions or turn or session) and authored_choice is None:
             # Check both sides of a display rewrite. Neither the saved
             # anchor nor an alternative written by the person is an AI proposal.
             proposals = [label, raw_proposal['label']]
             proposals.extend(n['text'] for row in (raw_proposal, proposal)
                              for n in row['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
+            if session:
+                # A person may supply one option or request fewer than three.
+                # Only the AI options are checked against both study limits.
+                unknowns = (node['visible_label'] for node in visible_nodes if node['origin'] == 'UNKNOWN')
+                for word in (*proposals, *unknowns):
+                    if issue := session.conflict(word):
+                        conflict = issue
+                        break
             if proposal_rules or decisions or turn:
                 proposals.extend(raw_proposal['frictions'])
             if any(rule.search(part) for _, rule in decisions for part in proposals):
@@ -4516,11 +4530,6 @@ def _realize_model_set(prepared, response, packet):
                     # Also check the unedited suggestion. A shorter title or
                     # a question must never disguise a violation of a limit.
                     proposed_words.extend([raw_proposal['label'], raw_proposal['nodes'][-2]['text']])
-                if session:
-                    for word in proposed_words:
-                        if issue := session.conflict(word):
-                            conflict = issue
-                            break
                 if invitation:
                     material = '。'.join([*proposed_words, *frictions, *factors, raw_proposal['nodes'][-1]['text']])
                     issue = invitation_conflict(reflections, request.branch_intent.text, limits, material, prior_only)

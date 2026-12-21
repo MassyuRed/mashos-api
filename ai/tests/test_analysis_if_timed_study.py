@@ -1,8 +1,12 @@
 """Helping someone study for a limited time still leaves the solution to them."""
+import json
+from dataclasses import replace
+
 import pytest
 
 from test_analysis_if_multiple_limits import options, scenario
-from test_analysis_if_routes import EngineStatus, OWNER, if_route, response, source
+from test_analysis_if_reflection_context import RELEVANT_ANSWER, RELEVANT_ID, saved_map
+from test_analysis_if_routes import EngineStatus, OWNER, if_route, packet, response, source
 
 
 WISH = '娘が自分で考えられるように、算数の宿題を手伝いたい。'
@@ -117,3 +121,110 @@ def test_the_persons_own_option_keeps_their_words():
     assert result.status is EngineStatus.GENERATED, result.reason_codes
     row = result.artifact.to_storage()['safe_projection']['scenarios'][0]
     assert row['visible_label'] == row['nodes'][1]['visible_label'] == option
+
+
+@pytest.mark.parametrize('answered', [True, False])
+@pytest.mark.parametrize('wish, condition, learner, topic, minutes', [
+    ('息子の国語の宿題を手伝いたい。', '答えは教えたくない。一緒に考えられるのは10分まで。', '息子', '国語の宿題', 10),
+    ('妹が自分で考えられるように、英語の宿題を手伝いたい。',
+     '手伝えるのは25分まで。訂正、十二分だけ。妹に答えを教えない。', '妹', '英語の宿題', 12),
+    ('子供の理科の課題を手伝いたい。', '子どもに答えを教えず、手伝えるのは２０分だけ。', '子供', '理科の課題', 20),
+    ('生徒の社会の宿題を手伝いたい。', '手伝えるのは10分まで、答えは教えません。', '生徒', '社会の宿題', 10),
+])
+def test_one_field_keeps_both_limits_and_distinguishes_the_three_unknowns(
+        saved_map, answered, wish, condition, learner, topic, minutes):
+    base = saved_map['projection']['projection_of']
+    req = scenario(wish, (condition,), base_observed_map_ref=base,
+        base_route_ref=if_route.observed_route_reference(base, 'n1'),
+        base_projection_json=json.dumps(saved_map['projection'], ensure_ascii=False),
+        base_private_evidence_json=json.dumps(saved_map['private'], ensure_ascii=False),
+        reflection_answers_json=json.dumps({RELEVANT_ID: RELEVANT_ANSWER}, ensure_ascii=False) if answered else '')
+    prepared = if_route.prepare_if_model_request(req)
+    assert prepared.messages()[0]['content'].endswith(if_route.TIMED_HELP)
+    material = json.loads(prepared.messages()[1]['content'])
+    assert [s['text'] for s in material['fields']] == [wish, condition]
+    assert bool(material.get('reflection_answers')) == answered
+    raw = response(prepared, options(prepared, STEPS))
+    result = if_route.admit_if_model_response(prepared, raw)
+    assert result.status is EngineStatus.GENERATED, result.reason_codes
+    stored = result.artifact.to_storage()
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    points = (('方法を試した', '試した方法'), ('読み直したい', '読み直したい'), ('手助けを求められる', '手助けを求められる'))
+    for row, (point, factor) in zip(stored['safe_projection']['scenarios'], points, strict=True):
+        action, unknown = [n['visible_label'] for n in row['nodes'][1:]]
+        assert all(s in action for s in (learner, topic, f'{minutes}分'))
+        assert '25分' not in action and RELEVANT_ANSWER not in action and action.count('？') == 1
+        assert point in unknown and factor in row['unmodelled_factors'][0]
+        assert all(s in stored['content_text'] for s in (action, unknown, condition))
+        assert row['required_conditions'] == [condition]
+        assert [e['visible_condition_labels'] for e in row['edges']] == [[condition], []]
+        ref = row['scenario_ref']
+        saved = if_route.save_route_intent(result.artifact, authenticated_owner_scope=OWNER,
+            selected_scenario_ref=ref, selection_source=source('selected', ref),
+            saved_at='2026-12-21T08:30:00+00:00').to_storage()
+        assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+
+
+@pytest.mark.parametrize('condition', [
+    '答えは教えたくない。一緒に考えられるのは10分まで。',
+    '息子に答えを教えず、手伝えるのは10分だけ。',
+    '手伝えるのは40分まで。訂正、10分まで。答えを教えません。',
+])
+@pytest.mark.parametrize('action, ask', [
+    ('問題文を一緒に読みます。40分間、隣で見守ります。', '10分以内'),
+    ('問題文を一緒に読みます。最後に答えを教えます。', '答え'),
+])
+def test_single_field_does_not_let_a_second_sentence_override_either_limit(condition, action, ask):
+    prepared = if_route.prepare_if_model_request(scenario('息子の国語の宿題を手伝いたい。', (condition,)))
+    data = options(prepared, STEPS)
+    data['scenarios'][1]['nodes'][1]['text'] = action
+    result = if_route.admit_if_model_response(prepared, response(prepared, data))
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+    assert ask in result.clarification_request['prompt_private']
+
+
+@pytest.mark.parametrize('count, own', [(1, False), (2, False), (2, True), (3, True)])
+@pytest.mark.parametrize('extra', ['', '40分間、隣で見守ります。', '最後に答えを教えます。'])
+def test_smaller_sets_and_mixed_sets_still_keep_the_limits_on_ai_options(count, own, extra):
+    personal = '息子と一緒に辞書で言葉の意味を調べます。'
+    req = scenario('息子の国語の宿題を手伝いたい。', ('答えは教えたくない。手伝えるのは10分まで。',),
+                   scenario_choices=(source('mine', personal),) if own else ())
+    prepared = if_route.prepare_if_model_request(replace(req, requested_candidate_count=count))
+    data = packet(prepared)
+    for row, (title, action, _) in zip(data['scenarios'], STEPS):
+        row['label'] = title
+        row['nodes'][1]['text'] = action
+    if own:
+        data['scenarios'][0]['nodes'][1].update(origin='USER_CHOICE', text=personal, source_refs=[3])
+    data['scenarios'][-1]['nodes'][1]['text'] += extra
+    result = if_route.admit_if_model_response(prepared, response(prepared, data))
+    assert result.status is (EngineStatus.QUESTION_PENDING if extra else EngineStatus.GENERATED)
+    if own and not extra:
+        assert result.artifact.to_storage()['safe_projection']['scenarios'][0]['visible_label'] == personal
+
+
+@pytest.mark.parametrize('condition', [
+    '前回は、答えは教えたくない。一緒に考えられるのは10分まで。',
+    '答えは教えたくない。手伝えるのは10分だけ。外では手伝えない。',
+    '妹に答えを教えたくない。手伝えるのは10分だけ。',
+    '答えは教えたくない。宿題は10分までに終わらせたい。',
+    '答えは教えたくない。手伝えるのは10分まで。訂正、提出は12分後。',
+])
+def test_ambiguous_or_additional_conditions_are_not_condensed_to_two(condition):
+    prepared = if_route.prepare_if_model_request(scenario('息子の国語の宿題を手伝いたい。', (condition,)))
+    assert not prepared.messages()[0]['content'].endswith(if_route.TIMED_HELP)
+
+
+def test_prior_time_questions_remain_readable_after_the_new_points_are_introduced(monkeypatch):
+    req = scenario(WISH, LIMITS)
+    with monkeypatch.context() as past:
+        past.setattr(if_route, 'TIMED_HELP', if_route.TIMED_HELP_V1)
+        previous = if_route.prepare_if_model_request(req)
+        raw = response(previous, options(previous, STEPS))
+    assert if_route.prepare_if_model_request(req, response=raw) == previous
+    earlier = if_route.admit_if_model_response(previous, raw).artifact.to_storage()
+    assert 'そばで待てる時間' in earlier['content_text']
+    assert if_route.from_storage(earlier, authenticated_owner_scope=OWNER).to_storage() == earlier
+    current = if_route.prepare_if_model_request(req)
+    latest = if_route.admit_if_model_response(current, response(current, options(current, STEPS))).artifact.to_storage()
+    assert 'そばで待てる時間' not in latest['content_text'] and '手助けを求められる' in latest['content_text']
