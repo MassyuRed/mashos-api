@@ -18,13 +18,30 @@ _CRITERION = re.compile(r'(?:自分の)?(?:時間|予定|体力)に余裕があ�
                         r'(?:予定|都合|日程)が合う(?:かどうか|こと)|(?:自分の)?(?:予定|仕事|体調|空き時間|余裕)')
 
 
+_REASON_ENDINGS = (
+    ('ありませんでした', 'なかった'), ('ありました', 'あった'),
+    ('足りませんでした', '足りなかった'), ('取れませんでした', '取れなかった'),
+    ('取れました', '取れた'), ('合いませんでした', '合わなかった'), ('合いました', '合った'),
+    ('空きました', '空いた'), ('入りました', '入った'),
+    ('無かった', 'なかった'), ('なくて', 'なかった'), ('あって', 'あった'),
+)
+
+
 def _reason(text):
     # A bare fact is sufficient only in answer to a verified reason question.
     if not isinstance(text, str) or len(text) > 48:
         return
-    text = re.sub(r'(?:から(?:です|だ)?|ため(?:です)?|ので|ことです|です)$', '', text.removesuffix('。'))
+    text = re.sub(r'(?:から(?:です|だ)?|ため(?:です)?|ので|ことです|んです|のです|です)$', '',
+                  text.removesuffix('。'))
     if _known_reason(text):
         return text
+    # Only the wording in the explanation changes. The quote, the saved
+    # answer and the owner check always use the complete original wording.
+    for ending, plain in _REASON_ENDINGS:
+        if text.endswith(ending):
+            candidate = text.removesuffix(ending) + plain
+            if _known_reason(candidate):
+                return candidate
 
 
 def needs_receipts(snapshot):
@@ -218,8 +235,12 @@ def structures(material, origins, occupied):
             if not report:
                 continue
             title, criterion, value = report
-            detail = f'は「{value}」です。'
-            scenes = [scene(answer, f'{criterion}は「{value}」')]
+            if criterion.endswith('な範囲') and re.match(_DURATION, value):
+                criterion = criterion.removesuffix('な範囲') + f'なのは、{value}'
+                label, detail = criterion, 'です。'
+            else:
+                label, detail = f'{criterion}は「{value}」', f'は「{value}」です。'
+            scenes = [scene(answer, label)]
             connection, scope = None, 'self_report'
         if len(title) > 60 or any(len(label) > 80 for _, label, _ in scenes):
             continue
