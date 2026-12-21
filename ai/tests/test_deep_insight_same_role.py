@@ -21,7 +21,7 @@ _SECOND = "私は友人から会計と司会を頼まれた。会計は引き受
 _PREVIOUS = '練習する時間がありませんでした。'
 _LATER = '経験がありませんでした。'
 _VALUE = '先に約束した方です。'
-_CHOICE = 'どちらを優先するか、何を大切にして決めますか？'
+_CHOICE = 'どちらを優先するかは、何を基準に決めますか？'
 
 
 def _same_role(db, monkeypatch, *, previous_edition=False):

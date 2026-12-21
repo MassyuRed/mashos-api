@@ -6,13 +6,25 @@ from .ordinary_choice_evidence import _DAILY_REASON, _SELF, _STOPS, WrittenChoic
 
 
 ALTERNATIVE_EDGE = '余裕の違いと選んだ行動'
+SAME_GROUND_EDGE = '同じ理由で選んだ二つの行動'
+SAME_ACTION_EDGE = '同じ行動を選んだ理由の違い'
+DAILY_EDGES = (ALTERNATIVE_EDGE, SAME_GROUND_EDGE, SAME_ACTION_EDGE)
 _CAPACITY = re.compile(
     r'(?P<resource>時間|体力|気力)(?:に余裕)?が'
     r'(?:(?P<enough>あった|残っていた|十分にあった|まだあった)|なかった|残っていなかった|足りなかった)')
+_GROUND = re.compile(
+    r'(?:洗い物|片付け|後片付け|調理の手間|家事の負担|移動の負担)を減らしたかった'
+    r'|(?:調理|料理|自炊|準備|買い物|外出)(?:を?する|の)時間が(?:なかった|足りなかった)'
+    r'|(?:早く|ゆっくり)休みたかった|(?:気分転換|運動|散歩)を?したかった'
+    r'|(?:時間|体力|交通費|運賃)を(?:節約|温存)したかった|疲れていた|雨が降っていた'
+    r'|(?:雨|風|雪)が強かった|(?:帰りの)?(?:電車|バス|列車)が遅れていた'
+    r'|(?:人混み|混雑|満員電車)を避けたかった|(?:席に)?座りたかった'
+    r'|(?:翌朝|翌日の出発|次の日の朝)が早かった|(?:外の空気|新鮮な空気)を吸いたかった'
+    r'|(?:今の)?(?:気持ち|考え|出来事)を忘れたくなかった|(?:頭の中|気持ち|考え)を整理したかった')
 # Keep the object on both sides of a comparison. Ordering groceries is
 # not an alternative to buying detergent, even when both mention time.
 _ACTIONS = (
-    ('過ごし方', '外出', r'(?:(?:公園|駅|図書館|スーパー)まで)?', '歩いた', '歩きました'),
+    ('過ごし方', '外出', r'(?:(?:公園|駅|図書館|スーパー)まで|(?:川沿い|遊歩道|海沿い|公園)を)?', '歩いた', '歩きました'),
     ('過ごし方', '外出', r'(?:(?:公園|図書館|買い物|散歩)に)?', '出かけた', '出かけました'),
     ('過ごし方', '外出', r'(?:近所を|公園を|外を)?', '散歩した', '散歩しました'),
     ('過ごし方', '外出', r'(?:散歩|公園|買い物|図書館)に', '行った', '行きました'),
@@ -24,13 +36,20 @@ _ACTIONS = (
     ('食事の用意', '購入', r'(?:お?弁当|お?惣菜|お?そうざい)を', '買って帰った', '買って帰りました'),
     ('買い方', '店頭', r'(?:(?:店|近所の店|スーパー|薬局|ドラッグストア)で)(?P<item>日用品|洗剤|食料品|食材)を', '買った', '買いました'),
     ('買い方', '通販', r'(?:(?:ネット|通販|オンライン)で)(?P<item>日用品|洗剤|食料品|食材)を', '注文した', '注文しました'),
+    ('帰り道', '移動', r'(?:バス|電車|タクシー|別の路線|別の道)で', '帰った', '帰りました'),
+    ('帰り道', '待機', r'(?:駅|バス停|店先)で', '雨宿りした', '雨宿りしました'),
+    ('帰り道', '待機', r'(?:駅|バス停)で(?:電車|バス|列車)を', '待った', '待ちました'),
+    ('移動手段', '乗車', r'(?:(?:一本|一つ|1本)?(?:早い|遅い))?(?:バス|電車|列車)に', '乗った', '乗りました'),
+    ('前夜の過ごし方', '支度', r'(?:夜のうちに|前の晩に)?(?:荷物|持ち物)を', 'まとめた', 'まとめました'),
+    ('前夜の過ごし方', '就寝', r'(?:いつもより)?(?:早く|早めに)', '寝た', '寝ました'),
+    ('記録の仕方', '記入', r'(?:手帳|日記|ノート|メモ帳)に', '書いた', '書きました'),
 )
 
 
 @dataclass(frozen=True)
 class _Entry:
     resource: str
-    enough: bool
+    enough: bool | None
     subject: str
     activity: str
     reason: str
@@ -44,7 +63,8 @@ def _read(text):
     if not reason:
         return
     ground = _SELF.sub('', reason['ground'], count=1)
-    if not (capacity := _CAPACITY.fullmatch(ground)):
+    capacity = _CAPACITY.fullmatch(ground)
+    if not capacity and not _GROUND.fullmatch(ground):
         return
     action = text[reason.end():].lstrip('、，, ').removesuffix('。')
     body = _SELF.sub('', action, count=1)
@@ -55,7 +75,8 @@ def _read(text):
         if match := re.fullmatch(prefix, argument):
             if item := match.groupdict().get('item'):
                 subject = item + 'の' + subject
-            return _Entry(capacity['resource'], bool(capacity['enough']), subject, activity, ground,
+            return _Entry(capacity['resource'] if capacity else '', bool(capacity['enough']) if capacity else None,
+                          subject, activity, ground,
                           action, argument + plain, argument + polite)
 
 
@@ -103,21 +124,56 @@ def competing_actions(material):
     return {topic for (topic, _), options in actions.items() if len(options) > 1}
 
 
+def separate_scene(reason, plain, polite):
+    criterion = '別の場面では、' + polite + '。'
+    return (plain + '理由', criterion, criterion + 'その理由は、' + reason + 'からです。',
+            reason + 'ので、' + plain)
+
+
+def verified_separate_scene(axis, node):
+    if (node['node_kind'] != 'CHOICE_OUTPUT' or node['perspective'] != 'SELF'
+            or node['unknowns'] or not node.get('evidence_badge_count')):
+        return False
+    entry = _read(node['explanation'])
+    return bool(entry and separate_scene(entry.reason, entry.plain, entry.polite) ==
+                (axis['title'], axis['criterion'], axis['description'], node['title']))
+
+
 def comparison(explanations):
     left, right = map(_read, explanations)
-    if (not left or not right or left.resource != right.resource or left.subject != right.subject
-            or left.enough == right.enough or left.activity == right.activity):
+    if not left or not right or left.subject != right.subject:
         return
     pair = left, right
-    title = left.resource + 'と' + left.subject
-    criterion = f'{left.plain}ときと{right.plain}ときでは、{left.resource}の余裕に違いがありました。'
     summaries = [f'{e.reason}ので、{e.polite}。' for e in pair]
-    brief = criterion + '一方では、' + summaries[0] + 'もう一方では、' + summaries[1]
-    detail = criterion + ''.join(f'{e.plain}のは、{e.reason}からです。' for e in pair)
     titles = [f'{e.reason}ので、{e.plain}' for e in pair]
+    labels = [e.plain for e in pair]
+    if left.reason == right.reason and left.activity != right.activity:
+        edge = SAME_GROUND_EDGE
+        title = f'{left.reason}ときの{left.subject}'
+        criterion = f'どちらの場面でも、{left.reason}ことが理由でした。'
+        brief = criterion + f'一方では{left.polite}。もう一方では{right.polite}。'
+        detail = f'{left.plain}ときも、{right.plain}ときも、{left.reason}ことを理由に挙げています。'
+    elif left.plain == right.plain and left.reason != right.reason:
+        if left.resource and (left.resource, left.enough) == (right.resource, right.enough):
+            return
+        edge = SAME_ACTION_EDGE
+        title = f'{left.plain}二つの場面'
+        criterion = f'どちらも{left.polite}が、理由は異なりました。'
+        brief = criterion + f'一方では「{left.reason}」、もう一方では「{right.reason}」と書いています。'
+        detail = f'{left.plain}のは、一方では{left.reason}からで、もう一方では{right.reason}からです。'
+        labels = [f'一方の記録では{left.plain}', f'もう一方の記録では{right.plain}']
+    elif (left.resource and left.resource == right.resource and left.enough != right.enough
+          and left.activity != right.activity):
+        edge = ALTERNATIVE_EDGE
+        title = left.resource + 'と' + left.subject
+        criterion = f'{left.plain}ときと{right.plain}ときでは、{left.resource}の余裕に違いがありました。'
+        brief = criterion + '一方では、' + summaries[0] + 'もう一方では、' + summaries[1]
+        detail = criterion + ''.join(f'{e.plain}のは、{e.reason}からです。' for e in pair)
+    else:
+        return
     if max(map(len, titles)) > 52 or max(len(detail), len(brief)) > 360:
         return
     return dict(title=title, criterion=criterion, description=brief, detail=detail,
-                labels=[e.plain for e in pair], choice_titles=titles, flow_titles=titles,
+                edge=edge, labels=labels, choice_titles=titles, flow_titles=titles,
                 choice_summaries=summaries, flow_summaries=summaries,
                 contexts=[['選んだ理由', e.reason] for e in pair])

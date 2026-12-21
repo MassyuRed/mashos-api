@@ -1173,7 +1173,7 @@ THEME_CLARIFIED_FORMS = {
     ("人間関係", "new_people", "boundary"): "自分について、どんなことなら話してもいいと思いますか？",
     ("人間関係", "introduce", "boundary"): "それぞれのことを、どこまで詳しく紹介しますか？",
     ("人間関係", "contact_channel", "cue"): "相手に落ち着いて読んだり聞いたりしてもらうために、何を確かめたいですか？",
-    ("自分の価値観", "competing_commitments", "priority"): "どちらを優先するか、何を大切にして決めますか？",
+    ("自分の価値観", "competing_commitments", "priority"): "どちらを優先するかは、何を基準に決めますか？",
     ("自分の価値観", "competing_commitments", "cue"): "どちらかの予定を動かせそうか、まず何を確かめますか？",
     ("自分の価値観", "money", "cue"): "この先の支払いについて、何を確認しておきたいですか？",
     ("自分の価値観", "shortcut", "priority"): "時間をかけてでも仕上がりを優先するかどうか、何を目安に決めますか？",
@@ -1546,7 +1546,10 @@ _EARLIER_DAILY_BODIES = {
     ("日々の過ごし方", "screen", "priority"): "使う時間を減らすなら、優先する使い道を選ぶ決め手は何ですか？",
     ("日々の過ごし方", "screen", "outcome"): "時間を調整して、暮らしにどんな変化があれば、見直してよかったと思えますか？",
 }
-_EARLIER_THEME_BODIES = (_EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
+_EARLIER_PRIORITY = {
+    ("自分の価値観", "competing_commitments", "priority"): "どちらを優先するか、何を大切にして決めますか？",
+}
+_EARLIER_THEME_BODIES = (_EARLIER_PRIORITY, _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     **{position: (THEME_TARGET_FORMS[position], body) for version in _EARLIER_THEME_BODIES

@@ -54,7 +54,9 @@ _FOLLOWUP_WISH = re.compile(
     r'(?<=。)(?:次は|次回は|今後は)[、，]?(?P<wish>[^。、，．！？「」『』\r\n]{2,80}?)'
     r'(?:たい|たくない)(?:です|と思います|と思っています)。$')
 _SELF = ('私', 'わたし', '僕', 'ぼく', '俺', 'おれ', '自分')
-_OPTION_TIME_TOPIC = re.compile(r'^(?:今回|当時|当日|今日|昨日|[こそ]の(?:日|時))[はも]')
+_OPTION_TIME_TOPIC = re.compile(
+    r'^(?:(?:今回|当時|当日|今日|昨日|翌日|翌朝|[こそ]の(?:日|時))[はも]|'
+    r'先に|最後に|結局|代わりに|その場で|[一-鿿々]+(?:後|前|中|時|日|休み)に)')
 _OPTION_PERSON = r'(?:友だち|ともだち|子ども|こども|きょうだい|いとこ|[一-鿿々ァ-ヺー]+)'
 _OPTION_SUBJECT = re.compile(
     rf'(?P<actor>(?:(?:{"|".join(_SELF)})の)?(?:{"|".join(_SELF)}|みんな|誰か|あなた|'
@@ -258,7 +260,12 @@ def _independent_grounding(fields, axis, excluded_records):
 
 
 def _keeps_author_as_chooser(option):
-    subject = _OPTION_SUBJECT.fullmatch(_OPTION_TIME_TOPIC.sub('', option, count=1))
+    # A made-up or retracted choice can still end with にした.
+    if re.search(r'(?:選んだ|にした)(?:という)?こと$|(?:選んだ|選ぶ)(?:つもり|ふり)$', option):
+        return False
+    # Two modifiers can precede a change of actor (翌日は先に姉が…).
+    tail = _OPTION_TIME_TOPIC.sub('', option, count=1)
+    subject = _OPTION_SUBJECT.fullmatch(_OPTION_TIME_TOPIC.sub('', tail, count=1))
     if subject is None or subject['actor'] in _SELF:
         return True
     # 「相手が提示した案」 names who proposed the option within its noun
@@ -499,7 +506,85 @@ def safe_structure_relations(value, axis_count):
                 or type(relation['description']) is not str or not 1 <= len(relation['description']) <= 240
                 or not re.fullmatch(r'私は、?[\w・ 、。]+。', relation['description'])):
             return []
-    return value
+    # Older reports could treat a different chooser as the author. Filter
+    # that statement on read without losing another independent decision.
+    return [row for row in value if any(
+        _match_choice(row['description'], literal_split=literal)[0] == row['kind']
+        for literal in (False, True))]
+
+
+def _paired_choice_reading(axes, relations):
+    """Compare exactly two supported decisions, never their inferred motives or dates."""
+    if len(relations) != 2:
+        return None
+    choices = []
+    for row in relations:
+        i, j = row['first_index'], row['second_index']
+        if i >= len(axes) or j >= len(axes):
+            return None
+        first, second = axes[i]['title'], axes[j]['title']
+        kind, match = _match_choice(row['description'], first, second)
+        if not match or kind != row['kind'] or _POST_CHOICE_APPRAISAL.search(row['description']):
+            return None
+        option = match['option']
+        if (not _FACTOR.fullmatch(first) or not _FACTOR.fullmatch(second)
+                or re.search(r'^(?:これ|それ|あれ|[こそあ]の|同じ|別の|今回|前回|こちら|そちら|あちら|どちら|私)', option)
+                or re.search(r'[がは]|つもり|ふり|こと$|仮に|例えば|想像|訂正|撤回', option)):
+            return None
+        choices.append((kind, first, second, option))
+    (kind, first, second, left), (other, preferred, remaining, right) = choices
+    if {first, second} != {preferred, remaining}:
+        return None
+    if left == right:
+        if kind == other == 'PRIORITY' and first != preferred:
+            return (f'どちらも「{left}」を選んでいますが、優先したものは違います。'
+                    f'一方では「{first}」、もう一方では「{preferred}」を優先しています。')
+        if kind != other:
+            priority = first if kind == 'PRIORITY' else preferred
+            return (f'どちらも「{left}」を選んでいます。一方では「{priority}」を優先し、'
+                    f'もう一方では「{first}」と「{second}」を両立できたと書いています。')
+    elif kind == other:
+        lead = f'「{left}」を選んだときも「{right}」を選んだときも、'
+        if kind == 'PRIORITY' and first == preferred:
+            return lead + f'「{second}」より「{first}」を優先しています。'
+        if kind == 'COEXISTENCE':
+            return lead + f'「{first}」と「{second}」を両立できたと書いています。'
+    return None
+
+
+def structure_relation_text(axes, relations):
+    """Keep each saved statement intact underneath a grounded comparison."""
+    if comparison := _paired_choice_reading(axes, relations):
+        return comparison + '\n' + '\n'.join('「' + row['description'] + '」' for row in relations)
+    return '\n'.join(row['description'] for row in relations)
+
+
+def shared_condition_conclusion(condition):
+    return f'「{condition}」という理由は共通していますが、返事は分かれています。'
+
+
+def shared_condition_reply_cases(axis, origins, choices):
+    """Verify two complete, independent written replies without claiming a change of circumstances."""
+    if not all(choices) or choices[0][0] != choices[1][0]:
+        return False
+    condition = choices[0][0]
+    if (not condition.startswith(axis['decision_factor']) or len(condition) > 80
+            or axis['criterion'] != shared_condition_conclusion(condition)):
+        return False
+    cases, verbs = [], set()
+    for (node, unit, field, quote), (_, action, _, _) in zip(origins, choices, strict=True):
+        if (field['source_role'] != 'ORIGINAL_INPUT' or field['field_path'] != 'memo'
+                or unit['source_mode'] != 'RECORDED' or unit['unknowns'] or node['node_kind'] != 'CHOICE_OUTPUT'
+                or quote != field['text'] or not field.get('fragment_is_complete_field', True)):
+            return False
+        reply = re.fullmatch(r'私は([^。、はが]+を)(引き受けた|引き受けました|断った|断りました)', action)
+        link = re.fullmatch(re.escape(condition) + r'(ので|から|ため)、' + re.escape(action) + '。', quote)
+        if not reply or not link:
+            return False
+        polite = '断りました' if reply[2].startswith('断') else '引き受けました'
+        verbs.add(polite)
+        cases.append(f'{condition}{link[1]}、{reply[1]}{polite}。')
+    return len(verbs) == 2 and axis['case_reading'] == '一方、'.join(cases)
 
 
 def present_witnessed_reply_flows(graph, relations):
@@ -538,6 +623,8 @@ def present_witnessed_reply_flows(graph, relations):
         # The saved case text and contrast must support exactly the same
         # pairing. Keep all original node refs, explanations and categories.
         lead = f"引き受けた理由と断った理由の両方に、{axis['title']}が関わっています。"
+        if replies[0][0] == replies[1][0]:
+            lead = shared_condition_conclusion(replies[0][0])
         body = '一方、'.join(cases)
         if (axis['description'] != lead + body or links[0]['explanation'] != body
                 or links[0]['label'] not in ('／'.join(labels), WITNESSED_REPLY_EDGE)):

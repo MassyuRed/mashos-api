@@ -9474,12 +9474,51 @@ def _everyday_choice_response(scene, rows, original):
     return text + follow
 
 
+def _compared_choice_response(scene, rows, original):
+    """Keep the current answer local to this occasion. Only a response to
+    the shared-priority question can be applied to both occasions."""
+    feeling = _decision_feeling(original or {})
+    follow = f'{feeling}も、Emlisは心に留めています。' if feeling else ''
+    text = scene.observation
+    if not rows:
+        return text + follow
+    if scene.comparison == 'reply':
+        reason = rows[0]['reason']
+        text = text.removesuffix(f'{scene.feeling}と伺いました。') + f'{reason}ので{scene.feeling}と伺いました。'
+        if len(rows) > 1:
+            intent = rows[1]['intent'].replace('自分の', 'ご自身の')
+            text += f'そのときは、{intent}のですね。'
+    else:
+        detail = rows[0]['detail']
+        # Retain the writer's precise activity. A later feeling does not
+        # prove that the original purpose was achieved.
+        for polite, plain in (('しました', 'した'), ('歩きました', '歩いた'), ('走りました', '走った'),
+                              ('選びました', '選んだ'), ('読みました', '読んだ')):
+            if detail.endswith(polite):
+                detail = detail.removesuffix(polite) + plain
+                break
+        text += f'今回は{detail.replace("自分の", "ご自身の")}と伺いました。'
+        if len(rows) > 1:
+            mood = rows[1]['mood'].replace('疲れました', '疲れた').replace('軽くなりました', '軽くなった')
+            mood = mood.replace('すっきりしました', 'すっきりした').replace('落ち着きました', '落ち着いた')
+            text += f'その後は{mood}のですね。'
+    if len(rows) == 3:
+        value = rows[2]['shared'].replace('自分の', 'ご自身の')
+        text += f'どちらのときにも、{value}を大切にしていたことが伝わってきました。'
+    return text + follow
+
+
 def _weighing_response(scene, answers, original):
     """Keep a wish, a competing concern and a criterion separate from a decision."""
     from .emlis_question import (
         _DECISION_SELF, _RECIPIENT, _REQUEST_PERSON, _WEIGHING_REPLY, _incoming_event, weighing_steps,
     )
 
+    if scene.comparison:
+        rows = weighing_steps(scene, answers)
+        if rows or not answers:
+            return _compared_choice_response(scene, rows, original)
+        return None
     if scene.daily_choice:
         rows = weighing_steps(scene, answers)
         return _everyday_choice_response(scene, rows, original) if rows or not answers else None
@@ -9716,12 +9755,17 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
             if prefix:
                 wish = step[0] == 'pending_wish'
                 if re.fullmatch(r'(?:今は)?(?:まだ)?(?:よく)?(?:分|わ)か(?:りません|らない)(?:です)?', words):
+                    if scene.comparison:
+                        return prefix + '今はまだ、はっきりしないのですね。' + follow
                     target = ('ご自身がどうしたいか' if wish else '選ぶときに何を大切にしたいか'
                               if scene.daily_choice else '返事の前に何を確かめたいか'
                               if len(answers) == 2 else '返事を決めるときに何を大事にしたいか')
                     return prefix + f'{target}は、今はまだ、はっきりしないのですね。' + follow
                 if re.fullmatch(r'(?:今は)?(?:答え|言い|話し)たく(?:ない|ありません)(?:です)?', words):
                     return prefix + 'このことについては、ここで伺うのを終わりにします。'
+                if scene.comparison and re.fullmatch(r'(?:特に)?(?:ない|ありません)(?:です)?', words):
+                    return prefix + ('両方に共通することは特にないのですね。' if len(answers) == 3
+                                     else 'ほかには特にないのですね。') + follow
                 if (wish or len(answers) == 2) and re.fullmatch(r'(?:いいえ[、，]?)?(?:特に)?(?:ない|ありません)(?:です)?', words):
                     if wish:
                         return prefix + '今のところ、ほかにご希望はないのですね。' + follow
@@ -11668,8 +11712,8 @@ class SelfHostedNaturalReplySource:
                                 from .emlis_question import pending_experience
                                 current = material['current']
                                 scene = pending_experience(current.get('memo') or '', current.get('memo_action') or '')
-                                if scene and scene.daily_choice and _decision_feeling(current):
-                                    received = _everyday_choice_response(scene, (), current)
+                                if scene and (scene.daily_choice or scene.comparison) and _decision_feeling(current):
+                                    received = _weighing_response(scene, (), current)
                                     return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (exc.reason == 'question_ending' and self.model == QWEN_9B_NATURAL_ALIAS
                             and request.recipient_voice_version == RECIPIENT_VOICE_VERSION

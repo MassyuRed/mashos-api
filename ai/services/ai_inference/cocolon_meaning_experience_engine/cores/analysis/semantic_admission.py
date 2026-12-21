@@ -5396,7 +5396,7 @@ def _v3_read_grouped_merge_choices(prepared, material, nodes, retained, *, unsho
 def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retained):
     """Use separate complete choice records when a model supplied no admissible structure."""
     from .structure_relations import (WITNESSED_REPLY_EDGE, retrospective_answer_fields,
-                                      settlement_sentences, written_structure_factors)
+                                      settlement_sentences, shared_condition_conclusion, written_structure_factors)
 
     if (material.get('history_stage') or prepared.map_correction_sources_json
             or len(material['records']) < 5 or len(edges) > 46):
@@ -5475,6 +5475,8 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
         if len(verbs) != 2:
             return []
         criterion = f'引き受けた理由と断った理由の両方に、{factor}が関わっています。'
+        if pair[0][0] == pair[1][0]:
+            criterion = shared_condition_conclusion(pair[0][0])
         refs = [ref for _, ref, _, _ in matches]
         axis = dict(scope='across_records', heading=factor, decision_factor=factor, criterion=criterion,
                     case_reading='一方、'.join(case_lines), anchors=[ref + '.u1.e1' for ref in refs])
@@ -5485,7 +5487,7 @@ def _v3_read_witnessed_choice_contrasts(prepared, material, nodes, edges, retain
     groups.sort(key=lambda group: group[0])
     bindings = []
     axes = _read_primary_structures(prepared, material, nodes, [axis for _, axis, _, _ in groups],
-                                   retained=bindings, allow_written_negative=True)
+                                   retained=bindings, allow_written_negative=True, witnessed_replies=True)
     if len(axes) != 2:
         return []
     # The admitted analysis is the comparison above. An unverified node
@@ -6521,7 +6523,7 @@ def _check_public_primary_structures(axes, node_refs):
 
 def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                              allow_written_negative=False, allow_unbound_merge_anchors=False,
-                             literal_conditions=False, diagnostics=None):
+                             literal_conditions=False, diagnostics=None, witnessed_replies=False):
     """Resolve decision structures using the already admitted PLAN/NODES for this snapshot."""
     reason = 'analysis_primary_structure_unbound'
     _semantic_map_require(prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -6602,9 +6604,18 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
                 trace['result'] = 'no_self_judgment_or_completed_choice'
             continue
         _semantic_map_require(independently_compared or bool(mental), reason)
+        shared_reply = False
         if axis['scope'] == 'across_records' and independently_compared:
             decisions = tuple(_choice_pairs(selected, sentences, allow_written_negative=allow_written_negative,
                                             allow_same_action=True))
+            if not decisions and witnessed_replies and len(owners) == len(selected) == 2:
+                # The ordinary comparison requires different conditions. A
+                # literal shared reason needs two separately verified replies.
+                from .structure_relations import shared_condition_reply_cases
+                pair = tuple(_choice_from_origin(origin, sentences, allow_written_negative=allow_written_negative)
+                             for origin in selected)
+                if shared_condition_reply_cases(axis, selected, pair):
+                    shared_reply, decisions = True, (pair,)
             if trace is not None:
                 trace['choice_pairs'] = len(decisions)
             if not decisions:
@@ -6662,7 +6673,7 @@ def _read_primary_structures(prepared, material, nodes, axes, *, retained=None,
             rejection = ('duplicate_factor_or_anchors' if factor in factors or root_set in admitted_roots
                          else _primary_structure_v3_conclusion_rejection(axis, factor, quotes))
             if rejection is None:
-                if axis['scope'] == 'across_records' and not any(
+                if axis['scope'] == 'across_records' and not (shared_reply and decisions) and not any(
                         _choice_comparison_covers(axis['case_reading'], left, right,
                             literal_conditions=literal_conditions, literal_actions=action_field)
                         for left, right in decisions):
@@ -8705,10 +8716,13 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         '\n理由を述べる文型がなくても、本人がすでに取った行動とその後に記した出来事を、順序を保った場面として読みます。'
         '目的が書かれていればその言葉を残します。別々の記録に同じ話題の選択があれば、実際の行動と場面を比べ、'
         '根拠に明記されている範囲で説明します。共通する動機や原因を原文に足しません。')
-    from .daily_alternatives import ALTERNATIVE_EDGE
+    from .daily_alternatives import ALTERNATIVE_EDGE, SAME_ACTION_EDGE, SAME_GROUND_EDGE
     daily_guidance = ('同じ行動をしたときとしなかったとき、本人がそれぞれ挙げた理由を比べます。'
                       '希望と実行を区別し、感情の強さから理由を推測しません。')
-    if any(item['connection'] and item['connection'][1] == ALTERNATIVE_EDGE for item in daily):
+    if any(item['connection'] and item['connection'][1] in (SAME_ACTION_EDGE, SAME_GROUND_EDGE) for item in daily):
+        daily_guidance = ('同じ理由から別の行動を選んだ場面と、同じ行動を別の理由で選んだ場面を分けます。'
+                          'それぞれの理由と行動は同じ記録で照合し、どの理由を優先したかは補いません。')
+    elif any(item['connection'] and item['connection'][1] == ALTERNATIVE_EDGE for item in daily):
         daily_guidance = ('本人が理由として書いた時間や体力などの余裕と行動を、その記録ごとに確かめます。'
                           '同じ種類の行動を比べます。異なる場面の理由を混ぜず、いつもそうするとは決めません。')
     field_guidance = ('思考欄の末尾が「ときは」「時は」「前は」「後は」で、行動欄の冒頭に本人の行動が続く場合は、'

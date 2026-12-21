@@ -569,6 +569,21 @@ _AMOUNT = re.compile(_YEN)
 _CEILING = re.compile(
     rf'(?:予算(?:は|を)(?:全部で|合計で|総額で)?|合計で|全部で){_YEN}'
     r'(?:以内|まで)(?:に(?:したい|抑えたい|します|する))?(?:です)?')
+_PAIR_CEILING = re.compile(
+    rf'(?:予算(?:は|を))?(?:交通費(?:も|を)含めて)?(?:二|2)人(?:分)?で(?:合計)?{_YEN}'
+    r'(?:以内|まで)(?:に(?:したい|抑えたい|します|する))?(?:です)?')
+
+
+def _current_ceiling(field):
+    """Accept only a whole, explicit ceiling, optionally followed by a correction."""
+    pieces = re.split(r'。(?:訂正|修正)、', unicodedata.normalize('NFKC', field.rstrip('。')))
+    for piece in pieces:
+        amount = _CEILING.fullmatch(piece) or _PAIR_CEILING.fullmatch(piece)
+        if not amount:
+            return None
+    return amount
+
+
 _SPEND = re.compile(r'(?:買い|贈り|購入し|注文し|予約し|選び|添え|付け|用意し|使い|払[いえ]|かけ|出し|かかり)'
                     r'ます$|(?:送料(?:込み)?|手数料|配達料|合計|総額|全部)(?:は|が|で|も)?' + _YEN + r'です$')
 _TOTAL = re.compile(r'合計|総額|全部で|送料込みで')
@@ -839,6 +854,10 @@ _SHOWS_FACE = re.compile(
 def express_limits(limits, *, listen_to=None):
     """Return a check and a specific clarification for each explicit condition."""
     for limit in limits:
+        if current := _current_ceiling(limit):
+            total = _yen(current)
+            yield _TotalBudget(total), f'合計で{total:,}円以内にするとしたら、どんな方法がありそうですか？'
+            continue
         for part in _clauses(limit):
             if _NO_FACES.fullmatch(part):
                 yield _SHOWS_FACE, '人の顔が写っていない写真の中で、どんな一枚を選びたいですか？'
@@ -2292,7 +2311,7 @@ def outing_invitee(limits, intent):
     if len(limits) != 2:
         return None
     invite = next((m for s in limits if (m := _INVITEE.fullmatch(s.rstrip('。')))), None)
-    if not invite or not any(_CEILING.fullmatch(unicodedata.normalize('NFKC', s.rstrip('。'))) for s in limits):
+    if not invite or not any(_current_ceiling(s) for s in limits):
         return None
     peer = invite['peer']
     if intent is not None:
@@ -2302,7 +2321,95 @@ def outing_invitee(limits, intent):
     return peer
 
 
-def invitation_step(peer, text, intent):
+def pair_outing(limits, intent):
+    """Use a two-person invitation only for an explicitly stated pair."""
+    return (any(m and m.re is _PAIR_CEILING for m in map(_current_ceiling, limits))
+            and outing_invitee(limits, intent) is not None)
+
+
+def compact_pair_views(rows, peer, intent, limits):
+    """The proposal can put the same outing in all three choice fields.
+    Read the action only when the exact topic, heading and separate unknown
+    agree. Never reinterpret a different action or the person's own choice.
+    """
+    if len(rows) != 3 or not peer:
+        return None
+    subjects = {row['nodes'][-2]['text'] for row in rows}
+    if len(subjects) != 1:
+        return None
+    subject, = subjects
+    match = re.fullmatch(rf'(?:{re.escape(peer)}を)?({_OUTING})(?:に誘う)?', subject)
+    wish = _ASK_ALONG.fullmatch(intent or '')
+    if not match or (intent is not None and (not wish or match[1] != (wish[1] or wish[4]))):
+        return None
+    outing = match[1]
+    event = re.escape(outing.split('の')[-1])
+    named_event = rf'(?:{re.escape(outing)}|{event})'
+    prompts = {
+        '先に費用を調べる自分': r'[^。！？円]{1,60}予算(?:の範囲)?内か',
+        '一緒に行きたい気持ちを伝える自分': (
+            rf'{re.escape(peer)}が(?:一緒に)?(?:{named_event}(?:へ|に|への))?'
+            r'(?:参加を快諾する|行く|参加する)か(?:どうか)?'),
+        '日程の候補を出して相談する自分': (
+            rf'{re.escape(peer)}(?:がどの日程(?:に都合がつく|で{named_event}に行くことができる)か|'
+            r'の(?:土曜日の|日曜日の)?空き時間)'),
+    }
+    if {row['label'] for row in rows} != prompts.keys():
+        return None
+    views = []
+    for row in rows:
+        detail = row['nodes'][-1]['text']
+        if not re.fullmatch(prompts[row['label']], detail):
+            return None
+        if any(m[0] not in outing for m in re.finditer(_OUTING, detail)):
+            return None
+        views.append(_pair_view(peer, outing, row['label'], limits))
+    return views if all(views) else None
+
+
+def _inviting_with_budget(peer, outing, text, limits):
+    if re.search(r'円|予約|買い|購入|申込|申し込|断念|取り消', text):
+        return None
+    if re.search(r'誘う前に、?(?:二人分の|2人分の)?(?:費用|料金)を(?:調べ|確認し|確かめ)ます。$', text):
+        return _pair_view(peer, outing, '先に費用を調べる自分', limits)
+    if (re.search(r'都合が合えば|空いていれば|よかったら|もしよければ', text)
+            and re.search(r'一緒に[^。]{0,20}たい[^。]{0,12}(?:伝え|話し)', text)):
+        return _pair_view(peer, outing, '一緒に行きたい気持ちを伝える自分', limits)
+    if re.search(r'日程の候補を(?:挙げ|出し|示し|伝え)', text) and re.search(r'都合を(?:聞き|尋ね|確かめ)', text):
+        return _pair_view(peer, outing, '日程の候補を出して相談する自分', limits)
+
+
+def _pair_view(peer, outing, method, limits):
+    # Retain the amounts in the conditions. Only the current total belongs
+    # in a new action. Never turn an estimate into a quote or a booking.
+    ceiling = next((m for m in map(_current_ceiling, limits) if m and m.re is _PAIR_CEILING), None)
+    if ceiling is None:
+        return None
+    costs = '交通費も含めた二人分の費用' if '交通費' in ceiling[0] else '二人分の費用'
+    bound = f'{costs}が{_yen(ceiling):,}円以内に収まるか'
+    if method == '先に費用を調べる自分':
+        return ('費用を確かめてから誘う自分',
+                f'{peer}を{outing}に誘う前に、{bound}を調べます。'
+                '誰かを誘うとき、まず無理のない金額かを確かめる自分をどう思いますか？',
+                '出かける前に費用をすべて確かめられるかは分かりません。',
+                '必要な費用を一つずつ調べること', '前もって分かる費用の範囲')
+    if method == '一緒に行きたい気持ちを伝える自分':
+        return ('一緒に行きたい気持ちを伝える自分',
+                f'{peer}に、都合が合えば{outing}に一緒に行きたいと伝えます。'
+                f'予定を決める前に、{bound}を確かめます。'
+                '行くかどうかは相手に任せながら、一緒に行きたい気持ちを伝える自分をどう思いますか？',
+                '自分が行ける日に、予算に合う候補があるかは分かりません。',
+                '自分の希望を言葉にすること', '行ける日とその日にかかる費用')
+    if method == '日程の候補を出して相談する自分':
+        return ('日程の候補を出して相談する自分',
+                f'{outing}に行ける日時を調べ、{bound}を確かめます。'
+                f'予算に合う候補を挙げて、{peer}に都合を聞きます。'
+                '予定を決めるとき、相手が選べるように候補を用意する自分でいたいですか？',
+                '二人の都合が合う日時があるかは分かりません。',
+                '候補ごとに料金を調べること', 'お互いの都合が合う日時')
+
+
+def invitation_step(peer, text, intent, *, limits=()):
     """A time to suggest, a reply to wait for and a wish to express differ.
     Keep the person's proposed activity and any quoted cost in the action.
     """
@@ -2315,6 +2422,8 @@ def invitation_step(peer, text, intent):
     # only needs the title and factors, which do not depend on the wish.
     wish = _ASK_ALONG.fullmatch(intent or '')
     outing = (wish[1] or wish[4]) if wish else ''
+    if limits and (view := _inviting_with_budget(peer, outing, text, limits)):
+        return view
     if not re.search(r'円|買い|購入|予約|申込|申し込|断念|取り消', text):
         leaflet = re.search(r'(チラシ|パンフレット|案内状|案内の紙)', text)
         if leaflet and re.search(r'置きます|手渡します|見せます|渡します', text):

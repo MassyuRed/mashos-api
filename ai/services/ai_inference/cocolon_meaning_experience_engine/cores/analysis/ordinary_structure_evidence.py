@@ -1118,13 +1118,15 @@ def _paired_context(mode, topic, choices, records, scenes):
             if len(feelings) <= 160 and len(feelings) + len(description) <= 360:
                 criterion, description = feelings, feelings + description
         return title, criterion, description, edge, scenes
-    if mode == 'daily_alternatives':
-        from .daily_alternatives import ALTERNATIVE_EDGE, comparison
+    if mode in ('daily_alternatives', 'daily_condition', 'daily_action'):
+        from .daily_alternatives import ALTERNATIVE_EDGE, SAME_ACTION_EDGE, SAME_GROUND_EDGE, comparison
         branches = comparison([s[2] for s in scenes])
-        if not branches:
+        edge = {'daily_alternatives': ALTERNATIVE_EDGE, 'daily_condition': SAME_GROUND_EDGE,
+                'daily_action': SAME_ACTION_EDGE}[mode]
+        if not branches or branches['edge'] != edge:
             return None
         scenes = [(s[0], label, s[2]) for s, label in zip(scenes, branches['labels'], strict=True)]
-        return branches['title'], branches['criterion'], branches['description'], ALTERNATIVE_EDGE, scenes
+        return branches['title'], branches['criterion'], branches['description'], edge, scenes
     if mode == 'daily_reasons':
         from .ordinary_choice_evidence import _DAILY_EDGE, _daily_action
         acts = [_daily_action(c.action) for c in choices]
@@ -1235,7 +1237,7 @@ def _structure(comparison, choices, records=None):
             return None
         title, criterion, description, label, scenes = paired
         connection = ('CONTEXT_CONTRAST', label)
-        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'daily_alternatives', 'recorded_context',
+        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'daily_alternatives', 'daily_condition', 'recorded_context',
                                       'common_reason', 'event_selection')
                              or mode in ('action_appraisal', 'scene_reason', 'scene_thought', 'request_context', 'request_aim',
                                          'invitation_context', 'support_context', 'reply_purpose', 'reply_difference',
@@ -1367,7 +1369,11 @@ def _structure(comparison, choices, records=None):
         context = choices[0].condition.rstrip('。')
         lead = 'その後、' if choices[0].kind == 'observed_after' else 'そのとき、'
         description = criterion + f'{lead}{context}と記録しています。'
-        if choices[0].kind in ('written_order', 'written_time'):
+        if choices[0].kind == 'daily_alternatives':
+            from .daily_alternatives import separate_scene
+            title, criterion, description, caption = separate_scene(context, *choices[0].forms)
+            scenes[0] = scenes[0][0], caption, scenes[0][2]
+        elif choices[0].kind in ('written_order', 'written_time'):
             timing = 'とき' if choices[0].kind == 'written_time' else ''
             title = f'{context}{timing}の選択'
             criterion = f'{context}{timing}のことです。'
@@ -1385,7 +1391,7 @@ def _structure(comparison, choices, records=None):
     if (comparison and mode in ('action_appraisal', 'action_reaction') and choices[0].condition == choices[1].condition
             and choices[0].action == choices[1].action):
         result['different_strengths'] = True
-    if comparison and (mode in ('shared_action', 'repeated_context', 'repeated_reason')
+    if comparison and (mode in ('shared_action', 'daily_action', 'repeated_context', 'repeated_reason')
                        or mode in ('scene_reason', 'scene_thought', 'request_context', 'request_aim',
                                    'invitation_context', 'reply_sequence', 'timed_contacts', 'consultation_turns', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests') and not different_actions):
         result['shared_action'] = True
@@ -1744,6 +1750,9 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     requests = defaultdict(list)
     for choice in choices:
         if choice.paired_topic:
+            if choice.kind == 'daily_alternatives':
+                topics['daily_condition', choice.paired_topic + choice.condition].append(choice)
+                topics['daily_action', choice.forms[0]].append(choice)
             topics[choice.kind, choice.paired_topic].append(choice)
             if allow_reply_difference and choice.kind in ('request_context', 'reply_purpose'):
                 # A task can match even when just one person-facing aim was
@@ -1828,7 +1837,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     joint = {key: cases for key, cases in joint.items() if key in multiple}
     # A generic action comparison can lose earlier decisions or the
     # explicit place/recipient distinguishing two otherwise similar actions.
-    specific = {key: topics.pop(key) for key in tuple(topics) if key[0] in ('reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests')}
+    specific = {key: topics.pop(key) for key in tuple(topics) if key[0] in ('daily_condition', 'reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests')}
     opposed_daily = None
     mixed_daily = None
     for comparison, cases in (*specific.items(), *topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
@@ -1886,7 +1895,11 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             used.update((left.record, right.record))
             break
     for choice in choices:
-        if (choice.role_appraisal is not None or choice.setting or choice.paired_topic or choice.kind == 'wish_action'
+        # An exception to a simple contrast is still a recorded choice.
+        # Keep the other occasion independently, without a causal edge.
+        standalone = (choice.kind == 'daily_alternatives' and mixed_daily
+                      and choice.paired_topic in mixed_daily)
+        if (choice.role_appraisal is not None or choice.setting or (choice.paired_topic and not standalone) or choice.kind == 'wish_action'
                 or choice.record in used or choice.record in occupied
                 or (choice.record, choice.action, choice.condition) not in novel_paths):
             continue

@@ -2033,7 +2033,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 if (active and issued[0].prompt_private == pending.prompt
                         and all(issued[n].prompt_private == schedule_prompt(pending, words[:n])[1]
                                 for n in range(1, len(words)))):
-                    decision_detail = 'pending_reply'
+                    decision_detail = 'recalled_choice' if pending.comparison else 'pending_reply'
                     latest = next(row for row in active if row.position == len(words) - 1)
                     if latest.words.start():
                         weighing_revision = latest
@@ -2264,7 +2264,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                 operation = "WITHDRAW"
         elif decision_detail:
             about = 'ORIGINAL_OCCASION' if decision_detail in (
-                'setting', 'role_image', 'reading', 'cue', 'listening_priority', 'consultation_reference',
+                'setting', 'role_image', 'reading', 'cue', 'listening_priority', 'consultation_reference', 'recalled_choice',
                 'hesitation_concern', 'hesitation_cue', 'hesitation_wish',
                 'prior_plan', 'meeting_wish', 'shared_time', 'help_reason', 'helper') else 'ANSWER_TIME'
             if about == 'ANSWER_TIME':
