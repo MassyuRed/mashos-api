@@ -22,6 +22,10 @@ _HEAD = re.compile(rf'(?P<topic>{_NAMED_CONTEXT}|待ち合わせ場所|飾り(?:
 # An omitted label is an unknown speaker. It never inherits either neighbour.
 _COLON = re.compile(rf'(?:(?P<person>{_ROLE_NAME})?[：:])? *(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？\n]|$)')
 _QUOTES = re.compile(rf'(?P<person>{_ROLE_NAME})?(?P<open>「|『)(?P<speech>[^。！？「」『』：:\r\n]{{1,54}})(?P<end>[。！？]?)(?P<close>」|』)')
+# Only a complete, attributed turn can contain more than one sentence.
+# Nested quotes and speaker labels still need a different reading.
+_TURN_QUOTE = re.compile(
+    rf'(?P<person>{_ROLE_NAME})?(?P<open>「|『)(?P<speech>[^「」『』：:\r\n]{{1,160}})(?P<close>」|』)')
 _BRACKETS = {'「': '」', '『': '』'}
 _AFTER = re.compile(
     rf'(?:と(?P<actor>{_ROLE_NAME})[がは](?:言った|話した|答えた|言い|話し|答え)'
@@ -155,15 +159,30 @@ def group_plan_guidance(material):
     for (field, cue), quote in choices.items():
         cues.setdefault((field, quote), cue)
     nodes = []
+    # A short conversation can cite each complete turn verbatim within
+    # the fact limit. A longer one keeps separate sentence references.
+    compact = all(len(spans) > 4 and len(''.join(spans)) <= 160 for spans in sentences.values())
     for index, (field, spans) in enumerate(sentences.items(), 1):
         if any((field, sentence) not in cues for sentence in spans):
             return ''
         evidence = [dict(quote=cues[field, sentence], field=field) for sentence in spans]
-        size = 2 if all(alternating) else 3
+        # PLAN permits two units per node and four references per unit.
+        # Keep the remark and its corresponding decision in one unit.
+        size = 4 if len(evidence) > 4 else 2 if all(alternating) else 3
+        if compact:
+            turns = [''.join(spans[i:i + 2]) for i in range(0, len(spans), 2)]
+            evidence = [dict(quote=cues.get((field, turn), turn), field=field) for turn in turns]
+            size = 2
         nodes.append(dict(node_id=f'n{index}', units=[dict(evidence=evidence[i:i + size])
                                                      for i in range(0, len(evidence), size)]))
     lead = (' 各記録で、相手の発言と本人の判断を二文ずつ順に残します。最後の選択とそれまでの判断を区別します。'
             if all(alternating) else ' 各記録の参加者、実際の発言、本人の選択と理由の三文を順に残します。紹介順を発言順に使いません。')
+    if compact:
+        lead += (' 記録ごとに一つのnodeにまとめます。発言と本人の判断をつなげた原文を一組ずつ、'
+                 '最初の二組は最初のunit、残りは二つ目のunitに置きます。')
+    elif any(len(spans) > 4 for spans in sentences.values()):
+        lead += (' 記録ごとに一つのnodeとし、二つのunitsに分けます。発言とその直後の判断を一組として、'
+                 '最初の二組は最初のunit、残りは二つ目のunitに置きます。引用は短句をそのまま使い、最初の発言も最後の理由も省きません。')
     return (lead + '各文に対応する原文の候補を一度ずつ選ぶと、nodesは次の通りです。'
             + json.dumps(nodes, ensure_ascii=False, separators=(',', ':')))
 
@@ -390,12 +409,14 @@ def _correct_speakers(turns, tail):
 
 
 def _read(text):
-    if not candidate(text) or len(text) > 240:
+    if not candidate(text) or len(text) > 640:
         return
     head = _HEAD.match(text)
     passage = text[head.end():] if head else text
     if head and passage.count('。') >= 4 and (scene := _alternating_choices(head['topic'], passage)):
         return scene
+    if len(text) > 240:
+        return
     roster = _ROSTER.match(passage)
     if roster:
         passage = passage[roster.end():]
@@ -479,8 +500,11 @@ def _choice(topic, decision, speakers, require_owner):
 
 def _attributed_line(line):
     owner = _ONE_SUBJECT.match(line)
-    speech = _QUOTES.match(line, owner.end() if owner else 0)
-    if not speech or _BRACKETS[speech['open']] != speech['close'] or not (words := _words(speech)):
+    speech = _TURN_QUOTE.match(line, owner.end() if owner else 0)
+    if not speech or _BRACKETS[speech['open']] != speech['close']:
+        return
+    words = speech['speech'].strip().removesuffix('。')
+    if not words.strip('。！？'):
         return
     tail = line[speech.end():]
     if owner and not speech['person'] and tail in ('と言った。', 'と話した。', 'と答えた。'):
@@ -833,9 +857,9 @@ def _alternating_comparison(scenes):
     shared_start = a.decisions[0] == b.decisions[0] and not a.decisions[0][2]
     criterion = (f'どちらも最初に自分が選んだのは{a.decisions[0][0]}です。' if shared_start else
                  f'最後に自分が選んだのは、一方では{a.item}、もう一方では{b.item}でした。')
-    labels, summaries, details, comparisons = [], [], [], []
+    labels, summaries, details, comparisons, sequences = [], [], [], [], []
     for scene in scenes:
-        brief, full, changes = [], [], []
+        brief, full, changes, sequence = [], [], [], []
         for i, ((speaker, words), (item, form, reason)) in enumerate(zip(scene.remarks, scene.decisions, strict=True)):
             last = i + 1 == len(scene.decisions)
             when = '最初に' if not i else '最後に' if last else 'その後、'
@@ -854,12 +878,26 @@ def _alternating_comparison(scenes):
                 full.append(f'{when}自分が{item}{form}のは、{ground}からです。')
             else:
                 full.append(f'自分は{when}{item}{_POLITE[form]}。')
+            # When literal dialogue does not fit the body, keep the
+            # speaker and the decision in order. The complete remarks
+            # stay in each node's explanation and its original evidence.
+            if last:
+                again = 'もう一度' if any(p == speaker for p, _ in scene.remarks[:i]) else ''
+                sequence.append(f'続いて{speaker}が{again}話しました。' + full[-1])
+            else:
+                lead = f'次に{speaker}が話し、' if i == 1 else f'{speaker}が話したあと、'
+                decision = (f'自分が{item}{form}のは、{ground}からです。' if reason else
+                            f'自分は{item}{_POLITE[form]}。')
+                sequence.append(lead + decision)
         summaries.append(''.join(brief))
         details.append(''.join(full))
+        sequences.append(''.join(sequence))
         comparisons.append(''.join(changes).removeprefix('その後、'))
         labels.append(scene.action)
     brief = criterion + '一方では、' + comparisons[0] + 'もう一方では、' + comparisons[1]
     detail = '一方の記録では、' + details[0] + 'もう一方では、' + details[1]
+    if len(detail) > 360:
+        detail = '一方の記録では、' + sequences[0] + 'もう一方では、' + sequences[1]
     if max(map(len, summaries)) > 160 or max(len(brief), len(detail)) > 360:
         return
     contexts = ([['選んだ理由', scene.why] for scene in scenes] if a.why and b.why else

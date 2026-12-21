@@ -164,3 +164,39 @@ def test_two_people_asking_for_the_same_work_need_the_exact_question_and_span():
         assert not short._decision(_SAME_JOB, question.replace('同僚から', wrong), start, end)
     assert not short._decision(_SAME_JOB, question, start + 1, end)
     assert not short._decision(_SAME_JOB + '訂正、引き受けた。', question, start, end)
+
+
+@pytest.mark.parametrize('reply,normalized', [
+    ('時間がありませんでした。', '時間がなかった'), ('先約があって。', '先約があった'),
+    ('都合が合いませんでした。', '都合が合わなかった'), ('時間がなくて', '時間がなかった'),
+])
+def test_reason_can_be_conversational_without_rewriting_the_answer(choice_sql_source, monkeypatch, reply, normalized):
+    view, call, answers = _save_deep_answers(
+        choice_sql_source, monkeypatch, quote=_REPLY, record_text=_RECORD, record_target=_QUESTION,
+        theme_name='仕事・学び', scene='collaboration', theme_angle='boundary', theme_body=_BOUNDARY,
+        answers_by_lane=[('records', reply), ('theme', '30分までです。')])
+    decision, limit = view['meta']['overview']['primary_structures']
+    assert decision['description'] == f'発表を断りました。決め手になったのは、{normalized}ことです。'
+    assert limit['description'] == '無理なく引き受けられそうなのは、30分までです。'
+    edge, = view['meta']['edges']
+    nodes = {node['node_ref']: node for node in view['meta']['nodes']}
+    source = nodes[edge['from_ref']]
+    assert source['title'] == normalized and source['explanation'] == reply
+    assert nodes[edge['to_ref']]['title'] == '発表を断った'
+    raw = call('analysis_cumulative_evidence', p_id=view['report_id'], p_node=edge['from_ref'])
+    item, = maps._project_evidence(OWNER, raw)
+    assert item['memo'] == item['deep_insight']['answer_text'] == answers[item['id']][1] == reply
+
+
+@pytest.mark.parametrize('reply,reason', [
+    ('時間が無かったんです。', '時間がなかった'), ('時間が足りませんでした。', '時間が足りなかった'),
+    ('時間が取れませんでした', '時間が取れなかった'), ('時間が取れました。', '時間が取れた'),
+    ('予定がありました。', '予定があった'), ('仕事が入りました。', '仕事が入った'),
+    ('予定が空きました。', '予定が空いた'), ('都合が合いました。', '都合が合った'),
+    ('友達の予定が空きました。', None), ('時間がなかったからではありませんでした。', None),
+    ('時間がなくて、というのは違います。', None), ('先約があっても断りませんでした。', None),
+    ('たぶん時間がありませんでした。', None), ('時間がなかったんじゃなくて。', None),
+    ('時間があるかもしれませんでした。', None), ('先約があって。訂正、仕事でした。', None),
+])
+def test_only_a_complete_explicit_short_reason_can_be_reworded(reply, reason):
+    assert short._reason(reply) == reason
