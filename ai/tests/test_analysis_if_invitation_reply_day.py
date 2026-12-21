@@ -70,3 +70,22 @@ def test_reply_time_is_checked_in_both_word_orders(limit, action, expected, wish
     else:
         assert result.status is EngineStatus.GENERATED
         assert action in result.artifact.to_storage()['content_text']
+
+
+def test_open_questions_retain_the_saved_wording_on_prior_sets(monkeypatch):
+    # Generate a previous set with its original reader and verify it after
+    # the new questions have been enabled.
+    with monkeypatch.context() as patched:
+        patched.setattr(if_route, '_INVITATION_READINGS', (if_route._INVITED_PRIORITY, if_route._INVITED_AGAIN))
+        earlier = propose((EARLIER,)).artifact.to_storage()
+    assert '自分から伝える自分' in earlier['content_text']
+    assert if_route.from_storage(earlier, authenticated_owner_scope=OWNER).to_storage() == earlier
+    for wish in (WISH, WISH.replace('明後日の', '')):
+        new = propose((EARLIER,), wish=wish).artifact.to_storage()
+        assert if_route.from_storage(new, authenticated_owner_scope=OWNER).to_storage() == new
+        choices = new['safe_projection']['scenarios']
+        questions = [row['nodes'][1]['visible_label'].split('。')[-1] for row in choices]
+        assert len(set(questions)) == 3
+        for prompt in ('どんな気持ちで返事', 'どんな返事をしたい', '別の日を提案することをどう感じ'):
+            assert sum(prompt in question for question in questions) == 1
+        assert '自分から伝える自分' not in new['content_text']

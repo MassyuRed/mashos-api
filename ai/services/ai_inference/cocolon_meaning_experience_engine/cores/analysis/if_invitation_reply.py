@@ -111,7 +111,7 @@ def _shifted(row):
     return True
 
 
-def _priority_questions(intent, limits):
+def _priority_questions(intent, limits, *, open_questions=False):
     """Only the author's stated aim can distinguish these ways of thinking.
 
     Match the current wish independently of the activity, the anchor and
@@ -165,35 +165,44 @@ def _priority_questions(intent, limits):
     if re.fullmatch(
             r'(?:先約がなくなって|予定が(?:空いて|なくなって|変わって))、?行けるようにな(?:った|りました)。'
             r'(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish):
+        # A saved set is checked against its own version of all three questions.
+        if open_questions:
+            rest = '帰ってから休む時間も残しておくとしたら、どんな気持ちで返事ができそうですか？'
+            wish = '予定が空いていることをいったん脇に置くと、今はどんな返事をしたいですか？'
+            day_choice = 'その日に行けるとしても、自分の希望で別の日を提案することをどう感じますか？'
+        else:
+            rest = '予定が空いたとき、休む時間も予定に入れる自分をどう感じますか？'
+            wish = '行けることと行きたい気持ちを分けて、返事を決める自分でいたいですか？'
+            day_choice = '都合がつく日でも、いつ会いたいかを自分から伝える自分をどう思いますか？'
         if day := opening['day']:
             deadlines = invitation_deadlines(limits)
             by = deadlines[0] if len(deadlines) == 1 else ''
             return {
                 '休む時間を残す自分':
                     f'{day}の{event}に行くなら、帰宅後に休む時間も取れそうか予定表で確かめ、{by}返事をします。'
-                    '予定が空いたとき、休む時間も予定に入れる自分をどう感じますか？',
+                    + rest,
                 '自分の希望を確かめる自分':
                     f'{day}に{peer}と{event}に行きたいか、自分の気持ちを確かめて{by}返事をします。'
-                    '行けることと行きたい気持ちを分けて、返事を決める自分でいたいですか？',
+                    + wish,
                 '別の日を提案する自分':
                     f'{event}には行きたくても、{day}は別のことに時間を使いたいなら、{by}{peer}に別の日を提案します。'
-                    '都合がつく日でも、いつ会いたいかを自分から伝える自分をどう思いますか？',
+                    + day_choice,
             }
         return {
             '休む時間を残す自分':
                 f'{event}に出かけるなら、帰ったあとにどれだけ休めるかを確かめます。'
-                '予定が空いたとき、休む時間も予定に入れる自分をどう感じますか？',
+                + rest,
             '自分の希望を確かめる自分':
                 f'行けるようになった今、{peer}と{event}に行きたいかどうかを考えます。'
-                '行けることと行きたい気持ちを分けて、返事を決める自分でいたいですか？',
+                + wish,
             '別の日を提案する自分':
                 f'{event}には行きたくても、空いた時間を別のことに使いたいなら、{peer}に別の日を提案します。'
-                '都合がつく日でも、いつ会いたいかを自分から伝える自分をどう思いますか？',
+                + day_choice,
         }
     return {}
 
 
-def invitation_views(rows, intent, *, priorities=False):
+def invitation_views(rows, intent, *, priorities=False, open_questions=False):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
     A saved intention carries the original graph and title, not the private
@@ -204,7 +213,8 @@ def invitation_views(rows, intent, *, priorities=False):
     event = _INVITED.match(intent)['activity'] if intent is not None else None
     questions = {}
     if priorities and intent is not None:
-        questions = _priority_questions(intent, [c['text'] for c in rows[0]['required_conditions']])
+        questions = _priority_questions(intent, [c['text'] for c in rows[0]['required_conditions']],
+                                        open_questions=open_questions)
         if not questions:
             return None
     result = []
