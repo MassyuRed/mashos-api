@@ -1560,7 +1560,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_quoted_speakers=False, allow_repeated_corrections=False,
                                   allow_scoped_corrections=False, allow_acceptance_reasons=False, allow_deferred_replies=False,
                                   allow_paired_requests=False, allow_short_answers=False, allow_activity_places=False,
-                                  allow_travel_changes=False, preview_answers=False, pending_appraisals=()):
+                                  allow_travel_changes=False, allow_contact_reasons=False, preview_answers=False, pending_appraisals=()):
     from .acceptance_reasons import has_reason_revision
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
@@ -1766,6 +1766,16 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         for entry in structures(source_material, diary_origins, occupied):
             candidates.append(entry)
             used.update(source_fields[roots[0]['field']]['record'] for roots, _, _ in entry['scenes'])
+    single_contacts = []
+    if allow_contact_reasons:
+        from .contact_reasons import structures
+        for entry in structures(source_material, diary_origins, occupied):
+            refs = {source_fields[roots[0]['field']]['record'] for roots, _, _ in entry['scenes']}
+            if entry.get('single_contact'):
+                single_contacts.append((refs, entry))
+            else:
+                candidates.append(entry)
+                used.update(refs)
     topics, common, feelings = defaultdict(list), defaultdict(list), defaultdict(list)
     replies = defaultdict(list)
     parallel, repeated, related = defaultdict(list), defaultdict(list), defaultdict(list)
@@ -1917,6 +1927,12 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             candidates.append(entry)
             used.update((left.record, right.record))
             break
+    # A single recognized reason must not displace an established pair
+    # whose second contact was expressed in a different construction.
+    for refs, entry in single_contacts:
+        if not refs.intersection(used):
+            candidates.append(entry)
+            used.update(refs)
     for choice in choices:
         # An exception to a simple contrast is still a recorded choice.
         # Keep the other occasion independently, without a causal edge.

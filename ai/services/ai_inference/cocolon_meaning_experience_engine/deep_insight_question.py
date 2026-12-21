@@ -3682,7 +3682,9 @@ async def generate_question(prepared, sources, *, material, generate):
                                   "ほかの作業の返事や理由を当てはめません。本人が返事を変えた場合は最後の判断が対象です。"
                                   "その判断が明記され、その理由が未確認で既出・見送りでなければdecision_candidateの六項目を"
                                   "そのまま返します。それ以外はskipです。")
-                if stage.adjacent_reply:
+                if stage.checked:
+                    plan_guidance += "確認したことと、その後の返事は別です。確かめるのは返事の決め手です。"
+                elif stage.adjacent_reply:
                     plan_guidance += "一つの依頼に続く返事の一文は、6文字未満でも候補のまま写します。"
             else:
                 plan_guidance += ("\n返事を保留したときと、その後の返事の二つを分けて原文と照合します。"

@@ -17,7 +17,7 @@ import re
 from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (attendance_choices, changes_someones_choice, choice_condition, compact_pair_views,
                                     conversation_turn, corrected_replies,
-                                    decides_for_someone, declined_registration, disclosure_limits, express_limits,
+                                    decides_for_someone, disclosure_limits, express_limits, help_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     outing_invitee, pair_outing, publishing_limits, quoted_tasks,
                                     registration_group, registration_step,
@@ -4089,14 +4089,14 @@ def _realize_model_set(prepared, response, packet):
     prior_only = tuple(_unstated_reasons(reflections, limits)) if (current_job or invitation) and reflections else ()
     settled = _settled_action(request.branch_intent.text) if instruction.endswith(_IF_SAME_ACTION) else None
     reply_limit = settled == '保留' and any(_REPLY_LIMIT.fullmatch(limit) for limit in limits)
-    prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits), *_unwanted_actions(limits),
-                  *declined_registration(written))
+    prohibited = (*_work_left_to_another(limits), *_sharing_limits(limits), *_unwanted_actions(limits))
     optional_voice = _leaves_speaking_optional(limits)
     commitments = tuple(shared_windows(limits))
     occupied = None
     turn = conversation_turn(request.branch_intent.text, limits)
     explicit = tuple(express_limits(limits, listen_to=turn.peer if turn and turn.listening else None))
-    proposal_rules = (*attendance_choices(limits), *publishing_limits(limits), *quoted_tasks(request.branch_intent.text),
+    proposal_rules = (*attendance_choices(limits), *publishing_limits(limits), *help_limits(written),
+                      *quoted_tasks(request.branch_intent.text),
                       *corrected_replies(request.branch_intent.text, limits))
     # Short and mixed sets may skip the three-choice display. Both outing
     # conditions still apply to AI proposals, never to the person's own words.

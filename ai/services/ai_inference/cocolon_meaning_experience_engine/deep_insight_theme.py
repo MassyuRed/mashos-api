@@ -1405,7 +1405,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "collaboration", "boundary"): "作業全体のうち、どこまでなら自分で無理なく引き受けられそうですか？",
     ("日々の過ごし方", "free_morning", "change"): "何をきっかけに、途中で別のことをしたくなりますか？",
     ("日々の過ごし方", "short_day", "boundary"): "ゆとりを残すために、予定は一日にいくつまでにしますか？",
-    ("これからのこと", "community", "boundary"): "無理なく参加できるのは、月に何回くらいまでですか？",
+    ("これからのこと", "community", "boundary"): "月に何回くらいまでなら、無理なく参加できそうですか？",
     ("これからのこと", "route_change", "change"): "何をきっかけに、別の方法に切り替えますか？",
     ("これからのこと", "milestone", "cue"): "どこで区切るか決める前に、進み具合や残りの作業について何を確かめますか？",
     ("人間関係", "silence", "priority"): "次の話題は何を手がかりに選びますか？",
@@ -1561,7 +1561,10 @@ _EARLIER_FUTURE_LIMITS = {
     _BREAK_LIMIT: "一週間の休みのうち、何日分まで予定を入れたいですか？",
     ("これからのこと", "learning_goal", "boundary"): "一度にいくつまでなら、無理なく学び始められそうですか？",
 }
-_EARLIER_THEME_BODIES = (_EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY, _EARLIER_DAILY_BODIES,
+_EARLIER_FREQUENCY = {
+    ("これからのこと", "community", "boundary"): "無理なく参加できるのは、月に何回くらいまでですか？",
+}
+_EARLIER_THEME_BODIES = (_EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY, _EARLIER_DAILY_BODIES,
                          _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT)
 THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},

@@ -66,10 +66,16 @@ class Decision:
 _REQUEST = re.compile(
     rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
     r"(?:頼まれ|依頼され)(?:た|ました)")
+# The check and answer must be explicitly linked by てから, not inferred
+# from two events that happen to appear next to one another.
+_ANSWER = (
+    r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
+    r"(?P<check>(?:予定表?|日程|勤務表|シフト|手帳|カレンダー)を(?:確認し|確かめ|見))てから、?)?"
+    r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
 _DIRECT_REPLY = re.compile(
     rf"{_SELF}(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
-    r"(?:頼まれ|依頼され)(?:て、?|、|た(?:が|けど|けれども?)、)(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
-_ONLY_REPLY = re.compile(rf"(?:{_SELF})?(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
+    r"(?:頼まれ|依頼され)(?:て、?|、|た(?:が|けど|けれども?)、)" + _ANSWER)
+_ONLY_REPLY = re.compile(rf"(?:{_SELF})?" + _ANSWER)
 _REPLY_PREFIX = rf"(?:(?:{_SELF})?(?P<why>{_WHY}))?(?:{_SELF})?"
 _PAUSE = r"(?:いったん|一旦|一度)?(?:返事|返答)[をは](?:いったん|一旦|一度)?保留に?し"
 _HOLD = re.compile(_REPLY_PREFIX + rf"(?P<act>{_PAUSE}(?:た|ました))")
@@ -190,6 +196,7 @@ class TaskReply(Decision):
     other_tasks: tuple[str, ...]
     requester: str = ""
     previous_question: str = ""
+    checked: str = ""
 
     @property
     def adjacent_reply(self):
@@ -197,7 +204,8 @@ class TaskReply(Decision):
 
     def review(self):
         if self.kind == "依頼への返事":
-            return {"依頼": self.context[0], "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}",
+            step = {"返事の前にしたこと": self.checked, "今回尋ねる返事": self.act} if self.checked else {}
+            return {**step, "依頼": self.context[0], "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}",
                     "本人の判断": self.quote, "判断の理由": []}
         if self.requester:
             return {"一つ目の依頼と返事": list(self.context[:2]), "二つ目の依頼と返事": list(self.context[2:]),
@@ -231,6 +239,11 @@ class TaskReply(Decision):
         if self.matches_question(prompt):
             return True
         verb = "断" if self.act.startswith("断") else "引き受け"
+        if self.checked:
+            if prompt == f"「{self.quote}」と書いていましたが、そうしたのはなぜですか？":
+                return True
+            return bool((self.task in prompt or self.checked in prompt)
+                        and re.search(rf"{verb}(?:る|った|た)(?:のは、?|とき、?)?(?:なぜ|どうして|決め手|理由)", prompt))
         if self.kind == "依頼への返事":
             return bool(self.task in prompt and verb in prompt and re.search("なぜ|どうして|決め手|理由", prompt))
         if self.requester:
@@ -303,7 +316,17 @@ def task_replies(text):
             verb = "断る" if act.startswith("断") else "引き受ける"
             body = f"{verb}決め手になったのは何でしたか？"
         previous = f"「{quote}」と書いていましたが、{body}" if len(quote) >= 6 else ""
-        return (TaskReply(parts[-1], act, question, "依頼への返事", parts, "", task, "", (), who, previous),)
+        checked = ""
+        if reply["check"]:
+            checked = reply["check"] + "た"
+            verb = "断る" if act.startswith("断") else "引き受ける"
+            body = f"{checked}あと、{verb}決め手になったのは何でしたか？"
+            question = f"{who}から{task}を頼まれ、{body}"
+            # A generic earlier prompt could refer to checking or to
+            # replying. Only the old explicit decision question is usable.
+            previous = (f"「{quote}」と書いていましたが、{body}"
+                        if quote.endswith("予定を確認してから" + act) else "")
+        return (TaskReply(quote, act, question, "依頼への返事", parts, "", task, "", (), who, previous, checked),)
     if not (request := request_group(text)):
         return _same_work_replies(text) if text.count("頼まれ") + text.count("依頼され") == 2 else ()
     # Share the actor, task, timing and reason checks used by the map.

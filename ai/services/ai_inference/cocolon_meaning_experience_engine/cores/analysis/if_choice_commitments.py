@@ -11,7 +11,7 @@ import re
 import unicodedata
 
 from .if_shared_work import shared_work
-from .if_study_help import study_help
+from .if_study_help import _duration_text, study_help
 
 _PERSON = (r'家族|両親|親|母親?|父親?|兄弟|姉妹|兄|姉|妹|弟|子供|子ども|こども|夫|妻|'
            r'パートナー|恋人|友人|友達|友だち|仲間|同僚|先輩|後輩|祖父母|祖母|祖父')
@@ -818,7 +818,7 @@ def _clauses(limit):
             if any(check.fullmatch(normalized) for check in (
                     _DECIDE_MINE, _DECIDE_THEIRS, _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME,
                     _ADVICE_ON_REQUEST, _LET_FINISH, _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT,
-                    _KEEP_DECISION, _DECLINE_ADVICE, _LATER, _CONSENT, _NAME_LIMIT)):
+                    _KEEP_DECISION, _DECLINE_ADVICE, _LATER, _CONSENT, _NAME_LIMIT, _DECLINE_DESK, _HELP_LIMIT)):
                 yield part
                 start = comma.end()
         rest = sentence[start:].strip()
@@ -831,15 +831,70 @@ _DECLINE_DESK = re.compile(
     rf'(?:(?:[^。！？、]{{1,40}}で|私は|今回は)、?)?{_DESK}(?:を|は)'
     r'(?:(?:手伝い|担当し|引き受け|やり)(?:たくない(?:です)?|たくありません|ません)|'
     r'(?:手伝わ|担当し|引き受け|やら)ない(?:です)?)。?')
+_HELP_SPAN = (r'(?<![0-9時:])(?:([1-9][0-9]?)時間(?:(半)|([0-5]?[0-9])分)?|([1-9][0-9]{0,2})分間?)'
+              r'(?![0-9]|間|半|後|前)')
+_HELP_LIMIT = re.compile(
+    r'(?:(?:私|自分)が)?(?:手伝える|手伝う)(?:時間|の)は' + _HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
+_REVISED_HELP = re.compile(_HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
 _TAKES_DESK = re.compile(
-    rf'{_DESK}(?:を|は)(?:(?:手伝う|担当する|引き受ける|やる|行う|完了させる){_ACTION_END}|'
+    rf'{_DESK}(?:を|は)(?:{_HELP_SPAN}(?:だけ)?[、 ]*)?'
+    rf'(?:(?:手伝う|担当する|引き受ける|やる|行う|完了させる){_ACTION_END}|'
     r'(?:手伝い|担当し|引き受け|やり|行い|完了させ)(?:ます|、))')
+_TIMED_OFFER = re.compile(
+    _HELP_SPAN + r'(?:だけ|ほど|程度)?[、 ]*(?!(?:の)?(?:休憩|移動|会議))'
+    r'(?:[一-龥々ァ-ヴー][一-龥々ぁ-んァ-ヴー]{0,17}を)?(?:一緒に)?'
+    r'(?:(?:手伝い|作業し|担当し|引き受け|協力し)ます|手伝う|作業する|担当する|引き受ける|協力する)'
+    r'(?=。|、|！|$|自分|と(?:伝え|提案し)ます|」と(?:伝え|提案し)ます)')
 
 
-def declined_registration(fields):
-    # Being present at a desk is not the same as volunteering to staff it.
-    if any(_DECLINE_DESK.fullmatch(text) for text in fields):
-        yield _TAKES_DESK
+def _help_minutes(span):
+    return int(span[1] or 0) * 60 + (30 if span[2] else int(span[3] or span[4] or 0))
+
+
+@dataclass(frozen=True)
+class _HelpOffer:
+    action: re.Pattern
+    minutes: int | None = None
+
+    def search(self, text):
+        words = _duration_text(text)
+        total = 0
+        for offer in self.action.finditer(words):
+            before = words[:offer.start()].split('。')[-1]
+            actors = re.findall(rf'({_PERSON}|主催者|担当者|私|自分|わたし)(?:が|は)', before + offer[0])
+            if actors and actors[-1] not in ('私', '自分', 'わたし'):
+                continue
+            if self.minutes is None:
+                return True
+            # Add only explicit extensions, not alternative estimates.
+            if not re.search(r'さらに|続けて|追加で|その後|加えて', before):
+                total = 0
+            total += _help_minutes(offer)
+            if total > self.minutes:
+                return True
+        return False
+
+
+def help_limits(fields):
+    """A time allowance is independent of a job the writer declined."""
+    allowances = []
+    previous_time = False
+    for field in fields:
+        for part in _clauses(_duration_text(field)):
+            if _DECLINE_DESK.fullmatch(part):
+                yield _HelpOffer(_TAKES_DESK), '受付を担当せずに、どんな作業なら手伝えそうですか？'
+            span = _HELP_LIMIT.fullmatch(part)
+            if span:
+                allowances.append(_help_minutes(span))
+            elif previous_time and part.startswith(('訂正、', '修正、')):
+                # A bare correction can only qualify the immediately preceding time.
+                span = _HELP_LIMIT.fullmatch(part[3:]) or _REVISED_HELP.fullmatch(part[3:])
+                if span:
+                    allowances[-1] = _help_minutes(span)
+            previous_time = bool(span)
+    if len(set(allowances)) == 1:
+        minutes = allowances[0]
+        yield _HelpOffer(_TIMED_OFFER, minutes), f'{minutes}分以内で、どの作業をどこまで手伝いたいですか？'
 
 
 def registration_group(limits, intent):

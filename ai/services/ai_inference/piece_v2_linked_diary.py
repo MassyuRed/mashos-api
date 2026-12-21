@@ -481,6 +481,58 @@ def _interrupted_activity(account):
     return True
 
 
+# The writer's expectation can be wrong. Keep the trial even when it has
+# no stated result, and never infer success from the act of trying.
+_TRIAL_OUTLOOK = re.compile(
+    _DAILY_LEAD + r'(?:(?:自分には|私には)?(?:無理だ|難しい|簡単だ|(?:簡単に|すぐに|うまく)?でき(?:る|ない))'
+    r'と思(?:った|ってい?た|いました|っていました)|'
+    r'(?:一人だと|ひとりだと)?(?:難し|簡単|楽し|緊張し|失敗し|(?:思ったより)?時間がかかり)そう(?:だった|でした)|'
+    r'(?:うまく|上手く|ちゃんと)?できるか(?:どうか)?(?:心配|不安)(?:だった|でした)|'
+    r'(?:前|前回|以前)は(?:(?:うまく|上手く)?できなかった|失敗した|難しかった|楽しかった)|'
+    r'(?:前より|今回は|今度は)(?:うまく|上手く)?できる気がした|'
+    r'(?:普段|いつも)は(?:あまり|ほとんど)?(?:やら|し)ない|'
+    r'(?:いつもと違うこと|新しいこと)をしてみたかった)')
+_TRIAL_ACCOUNT = re.compile(
+    r'(?:(?:今日|昨日|今朝|今夜|今回)[はも]、?)?'
+    r'(?:(?P<occasion>初めて|はじめて|久しぶりに|ひさしぶりに|もう一度|もう一回|試しに|思い切って)、?)?'
+    r'(?P<event>[一-龥々ぁ-んァ-ヴー]+)(?P<link>[てで])み(?:た|ました)'
+    r'(?:(?:。|(?:ら|けど|けれども?|が)、?)(?P<result>[一-龥々ぁ-んァ-ヴー、]+))?')
+_TRIAL_RESULT = re.compile(
+    r'(?:(?:今回|今度)[はも]、?)?(?:意外と|案外|予想以上に|思ったよりも?|思っていたよりも?|やっぱり|また)?'
+    r'(?:すぐに?|少しだけ|少し|最後まで|うまく|上手く|ちゃんと|あまり|全然|とても|すごく)?'
+    r'(?:(?:楽しかった|楽しくなかった|難しかった|難しくなかった|簡単だった|気楽だった|大変だった)(?:です)?|'
+    r'(?:成功|失敗|緊張)し(?:た|ました)|(?:でき|楽しめ|(?P<ability>[一-龥々][ぁ-ん]{0,3}[えけげせてねべめれ]))'
+    r'(?:た|なかった|ました|ませんでした))')
+
+
+def _trial_activity(memo, account):
+    from piece_v2_generation import _DIARY_ACTION_ENDINGS, _DIARY_PAST_ACTION, _diary_list_action
+
+    trial = _TRIAL_ACCOUNT.fullmatch(account)
+    if not trial:
+        return False
+    if trial['occasion'] in ('初めて', 'はじめて') and re.search(r'(?:前|前回|以前)は|前より', memo):
+        return False
+    if re.search(r'(?:一人|ひとり)だと', memo) and not trial['event'].startswith(('一人で', 'ひとりで')):
+        return False
+    # Verify the object and verb with the same dictionary as a diary list.
+    # The recognition form is never used for publication.
+    verb = trial['event'].removeprefix('自分で') + ('た' if trial['link'] == 'て' else 'だ')
+    activity = _diary_list_action(verb)
+    if not activity or activity.actor or not activity.performed:
+        return False
+    if not trial['result']:
+        return True
+    result = _TRIAL_RESULT.fullmatch(trial['result'])
+    if not result or not result['ability']:
+        return bool(result)
+    # A specific result such as 弾けた must match the attempted verb.
+    predicate = _DIARY_PAST_ACTION.fullmatch(verb)
+    stem = verb[:predicate.start('ending')]
+    potential = 'られ' if predicate['attend'] else _DIARY_ACTION_ENDINGS[stem[-1]][3]
+    return bool(potential and (stem + potential).endswith(result['ability']))
+
+
 def _state_and_activity(memo, action):
     from piece_v2_generation import (
         _DIARY_PAST_RESULT, _DIARY_RETAINED_STATE, _SHORT_INTRANSITIVE,
@@ -490,7 +542,8 @@ def _state_and_activity(memo, action):
     account = re.sub(r'[。！!]\Z', '', action)
     link = _ACTIVITY_LINK.search(account)
     paused = _interrupted_activity(account)
-    if not link and not paused:
+    trial = _trial_activity(memo, account)
+    if not link and not paused and not trial:
         return None
     join = _MOOD_LINK.fullmatch(memo) or (paused and _LIMIT_LINK.fullmatch(memo))
     if not join:
@@ -498,9 +551,10 @@ def _state_and_activity(memo, action):
         state = memo[:join.start()] if join else re.sub(r'[。！!]\Z', '', memo)
         if not (_MOOD.fullmatch(state) or _DIARY_RETAINED_STATE.fullmatch(state)
                 or (paused and _LIMIT_STATE.fullmatch(state))
+                or (trial and _TRIAL_OUTLOOK.fullmatch(state))
                 or re.fullmatch(_MOOD_LEAD + _SHORT_MEMO_STATE_PREDICATE, state)):
             return None
-    if paused:
+    if paused or trial:
         return (memo + action,) if join else (memo, action)
     # Test the inflected verb against the existing activity vocabulary.
     # This past form is for recognition only. Keep ても, ていたら and

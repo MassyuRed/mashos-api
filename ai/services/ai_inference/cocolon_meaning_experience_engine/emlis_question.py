@@ -4307,9 +4307,12 @@ class OpenExperience(NamedTuple):
     daily_task: str = ""
     task_verb: str = ""
     daily_decision: str = ""
+    held_link: str = ""
 
     @property
     def daily_status(self):
+        if self.held_link:
+            return f'{self.subject}{self.held_link}、{self.feeling}'
         return _daily_status(self.subject, self.feeling)
 
     @property
@@ -4493,15 +4496,65 @@ def _daily_status(subject, state):
     return f'{subject}で{state}'
 
 
+_HELD_INTENT = re.compile(
+    _DECISION_SELF +
+    rf'(?P<intent>(?P<decline>(?:(?:{_HELP_CONTACT})(?:に|から)頼まれた)?'
+    r'(?:(?:今日|明日|週末|来週|今度)の)?(?:シフトの交代|残業|休日出勤|手伝い|当番|飲み会|食事会|誘い|お誘い|お願い)を断りたい)|'
+    rf'(?P<ask_help>{_HELP_CONTACT}に(?:手伝いを頼みたい|助けを求めたい|相談したい|手伝ってほしい))|'
+    rf'(?P<offer_help>{_HELP_CONTACT}(?:を手伝いたい|を助けたい|の力になりたい|に声をかけたい)))'
+    r'(?P<link>けど|けれども?|が|のに)[、，,]?(?P<degree>まだ|少し|なかなか|どうしても)?'
+    r'(?P<state>(?:言い出せ|言え|切り出せ|伝えられ|声をかけられ)(?:ない(?:です)?|ません)|'
+    r'(?:声をかけるのを|話すのを|伝えるのを)?(?:ためらって|躊躇って|躊躇して)い?(?:る|ます))')
+_HELD_PREPARATIONS = {
+    'decline': r'(?:勤務表|予定|日程|カレンダー)を(?:確認し|見)(?:た|ました)',
+    'ask_help': r'(?:作業の残り|残りの作業|進み具合|資料)を(?:確認し|見)(?:た|ました)',
+    'offer_help': r'(?:作業の様子|様子|進み具合)を(?:確認し|見)(?:た|ました)',
+}
+_MESSAGE_PREPARATION = (r'(?:返信|返事|メール|メッセージ)の下書きを作(?:った|りました)|'
+                        r'(?:話したいこと|伝えたいこと|相談したいこと|要点)をメモし(?:た|ました)|'
+                        r'(?:メール|メッセージ)を読み返し(?:た|ました)')
+_HELD_CONTACT_CONCERN = rf'(?:相手|{_HELP_CONTACT})の(?:反応|気持ち|都合|負担|時間)|タイミング|伝え方|言い方'
+_HELD_MANNER = r'(?:(?:早めに|直接|丁寧に|正直に|落ち着いて|きちんと|自分の言葉で)(?:伝え|話し)|気持ちを伝え)たい'
+_HELD_PRIORITY = r'正直さ|誠実さ|丁寧さ|自分の気持ち|相手の気持ち|相手の都合|相手の時間|相手のペース|本人の意思'
+
+
+def _held_intent(match, action):
+    kind = next(k for k in _HELD_PREPARATIONS if match[k])
+    if action and not re.fullmatch(_HELD_PREPARATIONS[kind] + '|' + _MESSAGE_PREPARATION, action):
+        return None
+    # Wanting to decline, ask or help is known. The outcome and the
+    # reason for hesitating are not. Never substitute an earlier failure.
+    link = 'のに' if match['link'] == 'のに' else 'けれど'
+    state = re.sub('ません$', 'ない', match['state'].removesuffix('です'))
+    state = re.sub(r'てい?(?:る|ます)$', 'ている', state)
+    state = (match['degree'] or '') + state
+    subject = match['intent']
+    observed = f'{subject}{link}、{state}のですね。'
+    prompt = observed + '今、気になっていることはありますか？'
+    if action:
+        plain = re.sub('作りました$', '作った', action)
+        observed += re.sub('ました$', 'た', plain) + 'と伺いました。'
+    return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind,
+                          daily_preparation=action, held_link=link)
+
+
+def daily_clauses(text):
+    """Separate complete diary sentences without changing the stored quotation."""
+    return tuple(part.strip() for part in re.split(r'。\s*|[\r\n]\s*', text))
+
+
 def _everyday_choice(memo, action):
     # A single memo may contain the same two facts as a memo and an
     # action. Admit one complete option pair and one matching preparation,
     # in either order, never an additional clause or a second action.
-    if not action and memo.count('。') == 1:
-        first, second = (s.strip() for s in memo.split('。'))
+    if not action and len(parts := daily_clauses(memo)) == 2:
+        first, second = parts
         if not first or not second:
             return None
-        memo, action = (first, second) if _EVERYDAY_OPTIONS.fullmatch(first) else (second, first)
+        option_first = _EVERYDAY_OPTIONS.fullmatch(first) or _HELD_INTENT.fullmatch(first)
+        memo, action = (first, second) if option_first else (second, first)
+    if held := _HELD_INTENT.fullmatch(memo):
+        return _held_intent(held, action)
     if not (match := _EVERYDAY_OPTIONS.fullmatch(memo)):
         return None
     kind = next(key for key in _EVERYDAY_ACTIONS if match[key])
@@ -4579,6 +4632,9 @@ def _everyday_choice(memo, action):
 
 
 _DAILY_TOPICS = {
+    'decline': _HELD_CONTACT_CONCERN + '|断り方|今後の関係|周りの反応',
+    'ask_help': _HELD_CONTACT_CONCERN + '|頼み方|相談の仕方|迷惑にならないか',
+    'offer_help': _HELD_CONTACT_CONCERN + '|声のかけ方|おせっかいにならないか|迷惑にならないか',
     'consult': rf'(?:{_HELP_CONTACT}|相手)の(?:負担|都合|反応|時間|予定|気持ち)|伝え方|相談の仕方|締め?切り?|時間|進め方',
     'outing': '混雑|天気|雨|時間|帰りの時間|入場料|交通費|費用|体調|体力|予定|行き方',
     'attendance': '参加費|費用|交通費|日程|予定|帰りの時間|翌日の予定|体調|体力|参加者|雰囲気|時間',
@@ -4592,6 +4648,9 @@ _DAILY_TOPICS = {
     'timing': '時間|時間帯|相手の都合|相手の反応|相手の気持ち|(?:返信|返事|メール)の内容|文面|言い方|伝え方',
 }
 _DAILY_WISHES = {
+    'decline': _HELD_MANNER + '|(?:誘ってくれたことにお礼を言い|お礼を言い|感謝を伝え|理由を説明し)たい',
+    'ask_help': _HELD_MANNER + '|(?:必要なところだけ頼み|都合を聞き|都合を確認し|具体的に頼み)たい',
+    'offer_help': _HELD_MANNER + '|(?:必要かどうか聞き|手伝いが必要か聞き|まず話を聞き|話を聞き|希望を聞き|さりげなく声をかけ)たい',
     'consult': r'話を聞いてほしい|(?:進め方を確認し|意見を聞き|相談し|アドバイスをもらい|自分で(?:考え|進め|決め)|考えを整理し)たい',
     'outing': rf'{_VISIT_WISH}|(?:ゆっくり|じっくり)?(?:作品を見|写真を見|絵を見|展示を見|見て回り|過ごし)たい',
     'attendance': rf'{_VISIT_WISH}|(?:早めに帰り|新しいことを学び|話を聞き|情報を集め)たい',
@@ -4607,6 +4666,7 @@ _DAILY_WISHES = {
     'timing': r'(?:今|今日中に|明日|早く|すぐに|落ち着いて|ゆっくり|きちんと|丁寧に)?(?:(?:返事|返信|連絡)(?:を)?し|返し|考え|伝え|内容を確認し)たい',
 }
 _DAILY_CRITERIA = {
+    **{kind: _HELD_PRIORITY for kind in _HELD_PREPARATIONS},
     'consult': '相手の時間|相手の都合|相手の気持ち|自分の気持ち|自分で考えること|自分のペース|正確さ|締め?切り?',
     'outing': '時間|体調|体力|自分のペース|予算|ゆっくり見られること|休む時間',
     'attendance': '時間|帰りの時間|体調|体力|予算|翌日の予定|次の日の予定|自分の気持ち|自分のペース',
@@ -4619,15 +4679,18 @@ _DAILY_CRITERIA = {
     'purchase': '使いやすさ|使う頻度|履き心地|着心地|値段|価格|予算|必要性|品質|長く使えること|軽さ|持ち運びやすさ',
     'timing': '相手の都合|相手の気持ち|自分の時間|時間帯|正確さ|丁寧さ|(?:正確に|丁寧に|早く)伝えること',
 }
+_THOUGHT_END = r'と思(?:う|います|ってい?(?:る|ます))'
 _DAILY_ANSWERS = {
     kind: (
-        re.compile(_DECISION_SELF + rf'(?P<topic>{topics})'
-                   r'(?:が(?P<degree>少し|ちょっと|かなり|とても)?'
-                   r'(?:気にな(?:る|ります|ってい?る|ってい?ます)|(?P<mood>心配|不安)))?(?:です)?'),
-        re.compile(_DECISION_SELF + rf'(?P<wish>(?:できれば|できたら)?(?:{_DAILY_WISHES[kind]}))(?:です)?'),
+        re.compile(_DECISION_SELF + r'(?P<lead>気にな(?:る|ってい?る)のは[、，,]?)?'
+                   rf'(?P<topic>{topics})'
+                   r'(?(lead)(?:です)?|(?:(?:が|(?<=か))(?P<degree>少し|ちょっと|かなり|とても)?'
+                   r'(?:気にな(?:(?:る|ってい?る)(?:んです|です)?|ります|ってい?ます)|'
+                   r'(?P<mood>心配|不安)(?:なんです|です)?)|です)?)'),
+        re.compile(_DECISION_SELF + rf'(?P<wish>(?:できれば|できたら)?(?:{_DAILY_WISHES[kind]}))(?:です|{_THOUGHT_END})?'),
         re.compile(_DECISION_SELF + r'(?P<focus>(?:大事にし|大切にし|優先し)たいのは[、，,]?)?'
                    rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?(focus)|(?:を(?:大事にし|大切にし|優先し|守り)たい)?)'
-                   r'|無理をしない(?:こと)?)(?:です)?'),
+                   rf'|無理をしない(?:こと)?)(?:です|(?<=たい){_THOUGHT_END})?'),
     ) for kind, topics in _DAILY_TOPICS.items()
 }
 
@@ -4641,6 +4704,20 @@ def _purchase_use(subject):
 
 
 def _everyday_followup(scene, rows):
+    if scene.held_link:
+        if len(rows) == 1:
+            first = rows[0]
+            particle = '' if first['topic'].endswith('か') else 'が'
+            concern = first['mood'] + 'な' if first['mood'] else '気になる'
+            heard = f"{first['topic']}{particle}{first['degree'] or ''}{concern}のですね。"
+            ask = {'decline': 'もし断るとしたら、どんなふうに伝えたいですか？',
+                   'ask_help': 'もし話を切り出すとしたら、どんなふうに伝えたいですか？',
+                   'offer_help': 'もし声をかけるとしたら、どんなふうに関わりたいですか？'}
+            return 'pending_wish', heard + ask[scene.daily_choice]
+        if len(rows) == 2:
+            moment = '声をかけるとき' if scene.daily_choice == 'offer_help' else '相手に伝えるとき'
+            return 'pending_priority', f"{rows[1]['wish']}のですね。{moment}、何を大切にしたいですか？"
+        return None
     if scene.daily_decision:
         if len(rows) == 1:
             first = rows[0]
@@ -4874,6 +4951,10 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
                 for pattern, raw in zip(_DAILY_ANSWERS[scene.daily_choice], answers)]
         if not all(rows):
             return None
+        if scene.held_link:
+            contact = re.match(rf'({_HELP_CONTACT})の', rows[0]['topic'])
+            if contact and not re.match(re.escape(contact[1]) + '(?:に|から|を|の)', scene.subject):
+                return None
         if scene.daily_choice == 'consult':
             person = re.match(rf'({_HELP_CONTACT})の', rows[0]['topic'])
             if person and not scene.daily_decision.startswith(person[1] + 'に'):
@@ -5224,7 +5305,13 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     elif ((len(spans) != count if count else not 1 <= len(spans) <= (4 if exchange else 3))
           or re.sub(r'[。．.]\s*', '。', memo.rstrip('。．.！!'))
           != '。'.join(span.raw_text for span in spans)):
-        return None
+        # A line break also separates a decision from its preparation.
+        # Both resolved spans must still match the original field in order.
+        plain = memo.rstrip('。．.！!')
+        if (exchange or action or len(spans) != 2
+                or daily_clauses(plain) != tuple(span.raw_text for span in spans)
+                or not _everyday_choice(plain, '')):
+            return None
     # A single event can be recorded in the action field and explicitly
     # referred to in the thought. Keep both original spans for answer replay.
     reply = exchange or (completed_reply(memo, action) if respect_control or replay_experience_reason else None)
@@ -5447,7 +5534,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
 
     # A joined wish and its unfulfilled action can form one relation.
     # Require the whole span to name a matched pair, not a guessed link.
-    if experience and experience.circumstances and len(spans) == 1 and not action:
+    if experience and experience.held_link:
+        # A stated wish joined to current hesitation can be represented by
+        # one relation. Bind that exact sentence, never its preparation.
+        related_act = _HELD_INTENT.fullmatch(spans[-1].raw_text)
+    elif experience and experience.circumstances and len(spans) == 1 and not action:
         related_act = _UNFINISHED_CONTACT.fullmatch(spans[0].raw_text)
         if joined := _JOINED_RESPONSE.fullmatch(spans[0].raw_text):
             related_act = _COULD_NOT_DECLINE.fullmatch(joined['response'])
