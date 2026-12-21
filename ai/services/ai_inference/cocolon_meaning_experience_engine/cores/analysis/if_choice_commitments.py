@@ -1318,8 +1318,14 @@ _JOB_PARTY = rf'(?:(?P<person>{_REQUESTER})(?:からの|から頼まれた|の))
 _JOB_CHANGE = re.compile(
     rf'(?:(?:翌日|後日|次の日)、?)?{_JOB_PARTY}(?P<old>{_JOB_NAME})(?:の依頼|の担当)?[がは]'
     rf'(?P<new>{_JOB_NAME})に(?:変わ(?:った|りました)|変更にな(?:った|りました))')
+_JOB_INTERLUDE = re.compile(
+    r'(?:(?:その後|途中で|いったん)、?)?(?:私は、?)?(?:'
+    r'(?:会議|打ち合わせ|休憩)が終わ(?:った|りました)|休憩に入(?:った|りました)|'
+    r'(?:手帳|予定表)を開(?:いた|きました)|(?:予定表を確認|資料を印刷|休憩)し(?:た|ました))')
+_JOB_RETHINK = r'(?:もう一度|改めて)?考え直して、?'
 _JOB_ANSWER = re.compile(
-    rf'(?:(?P<edit>{_CORRECTION})|(?P<later>翌日|後日|次の日)、?)?(?:私は、?)?'
+    rf'(?:(?P<edit>{_CORRECTION})|(?P<later>翌日|後日|次の日|その後|最後に|最終的に)、?)?'
+    rf'(?P<before>{_JOB_RETHINK})?(?P<self>私は、?)?(?P<after>{_JOB_RETHINK})?'
     rf'{_JOB_PARTY}(?P<role>{_JOB_NAME})'
     r'(?:[をは](?:(?P<prepare>引き受け(?:た|ました))|(?P<decline>(?:断る|辞退する)(?:と決め|ことにし)(?:た|ました))'
     r'|(?P<closed>断った|断りました|辞退した|辞退しました))'
@@ -1403,7 +1409,8 @@ def _job_dialogue(lines):
         correction = described and re.fullmatch(_CORRECTION, before)
         named_after = not before and (described or re.fullmatch(
             rf'と[、 ]*(?:{_CONTACT}|{_WRITER})[がはも](?:言った|言いました|答えた|答えました|話した|話しました)', after))
-        named_before = _ATTRIBUTION.fullmatch(before) and after in ('', 'と言った', 'と答えた', 'と話した')
+        named_before = _ATTRIBUTION.fullmatch(before) and after in (
+            '', 'と言った', 'と答えた', 'と話した', 'と言いました', 'と答えました', 'と話しました')
         if not (correction or named_before or named_after):
             return None
         while i < len(lines) and _REASSIGNED.fullmatch('。' + lines[i]):
@@ -1422,13 +1429,18 @@ def _job_dialogue(lines):
         else:
             turns.append((speech, _speaker_key(speaker)))
     resolved = []
-    for i, (line, speaker) in enumerate(turns):
+    needs_speaker = False
+    for line, speaker in turns:
         if speaker not in (None, '私'):
+            needs_speaker = True
             continue
-        if (not speaker and i and turns[i - 1][1] not in (None, '私')
-                and _JOB_ANSWER.fullmatch(line) and '私は' not in line):
+        if _JOB_INTERLUDE.fullmatch(line):
+            resolved.append((line, False))
+            continue
+        if needs_speaker and not speaker and _JOB_ANSWER.fullmatch(line) and '私は' not in line:
             return []
-        resolved.append(line)
+        needs_speaker = False
+        resolved.append((line, speaker == '私'))
     return resolved
 
 
@@ -1437,17 +1449,26 @@ def _job_focus_or_question(intent):
     if len(parts) < 3 or not (goal := _job_goal(parts[-1])):
         return None
     stage, person, role = goal
-    lines = parts[:-1]
     dialogue = _QUOTED.search(intent) or _SPEAKER_LABEL.search(intent)
     if dialogue:
-        lines = _job_dialogue(lines)
+        lines = _job_dialogue(parts[:-1])
         if lines is None:
             return None
         if not lines:
             return f'{role}について、ご自身はどう返事をしましたか？'
+    else:
+        lines = [(line, False) for line in parts[:-1]]
     jobs, retired = {}, set()
     outstanding = None
-    for line in lines:
+    interrupted = False
+    for line, writer in lines:
+        if jobs and _JOB_INTERLUDE.fullmatch(line):
+            # The event remains in the original record, but is neither
+            # a decision nor an explanation of the next answer.
+            interrupted = True
+            continue
+        if interrupted and _REASSIGNED.fullmatch('。' + line):
+            return f'{role}について、ご自身はどう返事をしましたか？'
         if group := _JOB_GROUP.fullmatch(line):
             for name in re.split(r'[、と]', group['roles']):
                 key = group['person'], name
@@ -1465,7 +1486,7 @@ def _job_focus_or_question(intent):
             jobs[old[0], change['new']] = None
             continue
         if pending := re.fullmatch(rf'まだ({_JOB_NAME})の返事はしてい(?:ない|ません)', line):
-            if line != lines[-1] or outstanding:
+            if line != lines[-1][0] or outstanding:
                 return None
             outstanding = pending[1]
             continue
@@ -1475,12 +1496,17 @@ def _job_focus_or_question(intent):
             reply = _JOB_ANSWER.fullmatch(clause)
             if not reply:
                 return None
+            if interrupted and not (writer or reply['self']):
+                return f'{role}について、ご自身はどう返事をしましたか？'
+            interrupted = False
             key = _which_job(jobs, reply['person'], reply['role'])
             if key is None:
                 if sum(name == reply['role'] for _, name in jobs) > 1:
                     return f'{reply["role"]}を頼んだのは誰で、その人にはどう返事をしましたか？'
                 return None
-            following = reply['later'] and jobs[key] == 'decide'
+            reconsidered = reply['before'] or reply['after'] or reply['later'] in ('最後に', '最終的に')
+            following = (reply['later'] and jobs[key] == 'decide') or (
+                reconsidered and (writer or reply['self']) and jobs[key] in ('prepare', 'decide', 'decline'))
             if bool(reply['edit'] or following) != bool(jobs[key]):
                 if dialogue and key[1] == role:
                     return f'{role}について、ご自身の今の考えを教えてもらえますか？'

@@ -66,6 +66,14 @@ _DECIDED = re.compile(
 _OWNER = re.compile(rf'{_SELF}[はが]、?')
 _ORDER = re.compile(r'(?P<first>最初(?:は|に)|初めは|はじめは)|(?P<last>最後(?:は|に)|最終的に(?:は)?|結局)|(?:その後|次(?:は|に)|途中で)')
 _REVISED = re.compile(r'(?:に決め直した|を選び直した)$')
+# A separate completed errand between two turns cannot explain either
+# decision. Do not skip an arbitrary sentence, especially a correction.
+_ERRAND = re.compile(
+    rf'(?:{_SELF}[はが]、?)(?:(?:朝|昼|昼休み|夕方|帰り|休憩中|その間)に、?)?'
+    r'(?:(?:郵便局|コンビニ)で(?:荷物|手紙|小包)を(?:送った|出した)|'
+    r'図書館で(?:本|雑誌|絵本)を(?:返した|借りた)|'
+    r'(?:コンビニ|スーパー|売店)で(?:お茶|水|牛乳|パン|お弁当|コーヒー)を買った|'
+    r'(?:お茶|水|コーヒー)を飲んだ|(?:昼食|お昼|昼ご飯)を食べた|休憩を取った)。')
 _EXCLUDE = re.compile(r'訂正|書き間違|撤回|仮定|作り話|架空|嘘|誰か|誰が|かもしれ|たぶん|おそらく|多分|らしい')
 
 
@@ -82,6 +90,7 @@ class _Conversation:
     withdrawn: tuple[int, ...]
     # A labelled remark followed by the writer's decision, for each turn.
     decisions: tuple[tuple[str, str, str], ...] = ()
+    breaks: tuple[int, ...] = ()
 
     @property
     def action(self):
@@ -136,7 +145,8 @@ def group_plan_guidance(material):
     if len(fields) != 2 or len(material['records']) != 2:
         return ''
     sentences = {}
-    alternating = []
+    alternating, interruptions = [], {}
+    unnamed = False
     for f, record in zip(fields, material['records'], strict=True):
         if (f['record'] != record['record'] or f['source_role'] != 'ORIGINAL_INPUT'
                 or f['field_path'] != 'memo' or not f.get('fragment_is_complete_field', True)):
@@ -148,7 +158,10 @@ def group_plan_guidance(material):
             return ''
         alternating.append(bool(scene.decisions))
         spans = _semantic_qualification_spans(text)
-        expected = 2 * len(scene.decisions) if scene.decisions else 3
+        expected = 2 * len(scene.decisions) + len(scene.breaks) if scene.decisions else 3
+        if scene.breaks:
+            interruptions[f['field']] = scene.breaks
+        unnamed |= scene.anonymous
         if len(spans) != expected or ''.join(spans) != text:
             return ''
         sentences[f['field']] = spans
@@ -169,6 +182,23 @@ def group_plan_guidance(material):
         # PLAN permits two units per node and four references per unit.
         # Keep the remark and its corresponding decision in one unit.
         size = 4 if len(evidence) > 4 else 2 if all(alternating) else 3
+        if interruptions:
+            # Keep the unrelated event as an independent citation. Never
+            # bridge it with a quote made by joining disjoint passages.
+            units = [[], []]
+            offset = 0
+            gaps = interruptions.get(field, ())
+            count = (len(spans) - len(gaps)) // 2
+            for turn in range(count):
+                group = units[int(turn >= min(2, count - 1))]
+                passage = spans[offset] + spans[offset + 1]
+                group.append(dict(quote=cues.get((field, passage), passage), field=field))
+                offset += 2
+                if turn in gaps:
+                    group.append(evidence[offset])
+                    offset += 1
+            nodes.append(dict(node_id=f'n{index}', units=[dict(evidence=group) for group in units]))
+            continue
         if compact:
             turns = [''.join(spans[i:i + 2]) for i in range(0, len(spans), 2)]
             evidence = [dict(quote=cues.get((field, turn), turn), field=field) for turn in turns]
@@ -177,7 +207,13 @@ def group_plan_guidance(material):
                                                      for i in range(0, len(evidence), size)]))
     lead = (' 各記録で、相手の発言と本人の判断を二文ずつ順に残します。最後の選択とそれまでの判断を区別します。'
             if all(alternating) else ' 各記録の参加者、実際の発言、本人の選択と理由の三文を順に残します。紹介順を発言順に使いません。')
-    if compact:
+    if unnamed:
+        lead = (' 各記録で、かぎ括弧の発言と、その後に本人が決めたことを順に残します。'
+                '話し手が書かれていない発言も、話し手を補わず、原文をそのまま選びます。')
+    if interruptions:
+        lead += (' 途中の別の出来事は独立した引用として残します。前後の選択の理由にはしません。'
+                 '発言とその直後の判断を一組ずつ引用し、各記録を二つのunitsに収めます。')
+    elif compact:
         lead += (' 記録ごとに一つのnodeにまとめます。発言と本人の判断をつなげた原文を一組ずつ、'
                  '最初の二組は最初のunit、残りは二つ目のunitに置きます。')
     elif any(len(spans) > 4 for spans in sentences.values()):
@@ -204,6 +240,11 @@ def node_guidance(material):
     if not all(_complete_coverage(f['text'], f['field'], citations, s) for f, s in zip(fields, scenes)):
         return ''
     if alternating:
+        if any(s.anonymous or s.breaks for s in scenes):
+            return (' かぎ括弧の外で本人が順に決めたことと、引用された発言を分けます。'
+                    '話し手が書かれていない箇所は、発言が記録された事実だけを残します。話し手を補いません。'
+                    '発言の記録、途中の用事、本人がその都度決めたことはRECORDEDです。'
+                    '本人が明記した理由だけを、その直後の判断に結びます。別の出来事や発言を動機にしません。')
         return (' 括弧内の「私」はその発言をした人です。発言のあと、括弧の外で本人が決めたことが書かれています。'
                 '発言と、その時点での本人の選択はRECORDEDです。途中の判断と最後の判断は別々に読みます。'
                 '発言を本人の動機とはみなしません。本人が書いた理由だけを、その直後の選択に結びます。')
@@ -509,8 +550,8 @@ def _attributed_line(line):
     tail = line[speech.end():]
     if owner and not speech['person'] and tail in ('と言った。', 'と話した。', 'と答えた。'):
         person = owner['actor']
-    elif not owner and speech['person'] and tail == '。':
-        person = speech['person']
+    elif not owner and tail == '。':
+        person = speech['person'] or ''
     elif (not owner and not speech['person'] and (post := _AFTER.match(tail))
           and tail[post.end():] == '。' and not post[0].endswith(('言い', '話し', '答え', 'で'))):
         person = post['actor'] or post['subject'] or post['owner']
@@ -526,9 +567,18 @@ def _alternating_choices(topic, passage):
 
     if _EXCLUDE.search(topic + passage) or not passage.endswith('。'):
         return
-    lines = _outer_sentences(passage)
-    if (len(lines) not in (4, 6, 8) or ''.join(lines) != passage
-            or not all(line.endswith('。') for line in lines)):
+    source = _outer_sentences(passage)
+    if ''.join(source) != passage or not all(line.endswith('。') for line in source):
+        return
+    lines, gaps = [], []
+    for index, line in enumerate(source):
+        if _ERRAND.fullmatch(line):
+            if not lines or len(lines) % 2 or index == len(source) - 1 or len(lines) // 2 - 1 in gaps:
+                return
+            gaps.append(len(lines) // 2 - 1)
+        else:
+            lines.append(line)
+    if len(lines) not in (4, 6, 8):
         return
     remarks, choices = [], []
     for i in range(0, len(lines), 2):
@@ -562,11 +612,15 @@ def _alternating_choices(topic, passage):
             if why not in decision:
                 return
         choices.append((item, revision[0] if revision else form, why))
-    people = {p for p, _ in remarks}
-    if len(people) < 2 or any(re.fullmatch(_QUALIFIED, p) for p in people):
+    people = {p for p, _ in remarks if p}
+    # A run of unlabelled remarks after the opening turn does not
+    # inherit its speaker. Nor does it identify additional people.
+    unnamed_tail = len(remarks) >= 3 and not any(p for p, _ in remarks[1:])
+    if (not remarks[0][0] or (len(people) < 2 and not unnamed_tail)
+            or any(re.fullmatch(_QUALIFIED, p) for p in people)):
         return
     item, form, why = choices[-1]
-    return _Conversation(topic, tuple(remarks), item, form, why, False, False, (), (), tuple(choices))
+    return _Conversation(topic, tuple(remarks), item, form, why, False, False, (), (), tuple(choices), tuple(gaps))
 
 
 def preview(fields, nodes):
@@ -605,6 +659,8 @@ def _complete_coverage(text, number, citations, scene):
     unique = _semantic_qualification_spans(text)
     if ''.join(unique) == text:
         return all(_covers(text, number, sentence, citations) for sentence in unique)
+    if scene.decisions and (scene.anonymous or scene.breaks):
+        return False  # A duplicate cannot settle the position of an unnamed remark or a break.
     # The PLAN menu omits identical standalone sentences. Verify every
     # occurrence against the uninterrupted original. Only complete quoted
     # remarks without a self label may repeat outside the menu. A decision, a reason
@@ -873,7 +929,10 @@ def _alternating_comparison(scenes):
                     changes.append(brief[-1])
             # A remark and a choice have an order, but the former does
             # not establish the writer's reason for the latter.
-            full.append(f'{speaker}が「{words}」と話しました。')
+            if speaker:
+                full.append(f'{speaker}が「{words}」と話しました。')
+            else:
+                full.append(f'「{words}」とありますが、誰の発言かは書かれていません。')
             if reason:
                 full.append(f'{when}自分が{item}{form}のは、{ground}からです。')
             else:
@@ -881,7 +940,10 @@ def _alternating_comparison(scenes):
             # When literal dialogue does not fit the body, keep the
             # speaker and the decision in order. The complete remarks
             # stay in each node's explanation and its original evidence.
-            if last:
+            if not speaker:
+                position = '最後の' if last else '次の'
+                sequence.append(f'{position}発言は、誰のものか書かれていません。' + full[-1])
+            elif last:
                 again = 'もう一度' if any(p == speaker for p, _ in scene.remarks[:i]) else ''
                 sequence.append(f'続いて{speaker}が{again}話しました。' + full[-1])
             else:

@@ -286,11 +286,18 @@ _NAMED_CHANGE = re.compile(
 
 def _named_decisions(lines, action, follow, anxiety):
     """Validate a correction against its own item, then report in source order."""
+    from .observation_voice import _ERRAND
+
     event = _TURN.fullmatch(action)
     if not event or not event['to'] or not event['topic']:
         return None
     choices, revisions, sequence = {}, {}, []
     for line in lines:
+        # Keep an intervening errand in its own sentence. It neither
+        # explains a change nor resets the previous choice for an item.
+        if sequence and _ERRAND.fullmatch(line):
+            sequence.append((None, None, line.replace('寄りました', '寄った'), ''))
+            continue
         if initial := _NAMED_DECISION.fullmatch(line):
             item = initial['item']
             if item in choices or 'を' in initial['choice']:
@@ -315,10 +322,18 @@ def _named_decisions(lines, action, follow, anxiety):
         return None
     who = _RECIPIENT.get(event['to'], event['to'])
     parts = [f'{event["topic"]}について、{who}に相談したのですね。']
-    if len(revisions) > 1:
+    intervening = any(stage is None for stage, *_ in sequence)
+    if sequence[-1][0] is None:
+        return None
+    if len(revisions) > 1 or intervening:
         # Join consecutive decisions at the same stage without regrouping by item.
         offset = 0
         for stage, group in groupby(sequence, key=lambda entry: entry[0]):
+            if stage is None:
+                for _, _, fact, _ in group:
+                    parts.append(f'{fact}ことも伺いました。')
+                    offset += 1
+                continue
             statements = [f'{item}は{why}「{choice}」' for _, item, choice, why in group]
             offset += len(statements)
             choices_text = '、'.join(statements)
@@ -330,6 +345,10 @@ def _named_decisions(lines, action, follow, anxiety):
                 # The writer's feeling and their last choices are both explicit.
                 # The record need not say that one led to the other.
                 feeling = {'少し': '少し不安な気持ち', '': '不安', 'とても': '強い不安'}[anxiety]
+                if intervening:
+                    parts.append(f'最後に、{choices_text}と改めたのですね。')
+                    parts.append(f'判断を見直したいきさつも、今の{feeling}も、Emlisに聞かせてくださってありがとうございます。')
+                    return ''.join(parts)
                 parts.append(f'最後に、{choices_text}と改めたことも、今の{feeling}も、Emlisに伝わりました。')
                 # Only the latest decision on each item determines whether
                 # it is still open. Do not transfer a reason between edits.
@@ -475,7 +494,7 @@ _SPEAKER = rf'(?:{_CONSULT_PARTICIPANT}|{_LISTENER_SELF}|{_UNNAMED})'
 _QUOTED_LINE = re.compile(
     rf'(?:(?P<label>{_SPEAKER})\s*[:：]\s*)?'
     rf'(?P<words>{_REQUEST}い(?:です)?|[^「」『』。:：；;／/\n\r]{{1,70}}?)'
-    rf'(?:[。；;／/\n\r]\s*|[、，,　 \t]\s*(?={_SPEAKER}\s*[:：])|$)')
+    rf'(?:[。；;／/\n\r]\s*|(?:[、，,　 \t]|(?<=[？?！!]))\s*(?={_SPEAKER}\s*[:：])|$)')
 
 
 _SAY = r'(?:言った|話した|伝えた|言い換えた|繰り返した|言いました|話しました|伝えました|言い換えました|繰り返しました)'
@@ -680,6 +699,33 @@ def _dialogue_text(parsed):
     if not parsed:
         return None
     lines, restated, corrected = parsed
+    # An unlabelled tail is not a continuation by the last named speaker.
+    # Report a question *as* a question, keeping the original quoted record
+    # intact without asking it again in Emlis's own voice.
+    end = len(lines)
+    while end and not lines[end - 1][0]:
+        end -= 1
+    if any(words.endswith(('？', '?')) for _, words in lines[:end]):
+        # A question can also be followed by a newly named speaker. Keep
+        # that boundary instead of extending the previous attribution.
+        parts = []
+        for person, words in lines:
+            label = person + 'から' if person else ''
+            if words.endswith(('？', '?')) and words.rstrip('？?'):
+                parts.append(f'{label}「{words.rstrip("？?")}」という問いかけ')
+            else:
+                parts.append(f'{label}「{words}」という言葉')
+        return 'があり、'.join(parts) + 'があったのですね。'
+    if end < len(lines) and ((end and len(lines) - end > 1)
+                             or any(words.endswith(('？', '?')) for _, words in lines[end:])):
+        prefix = _dialogue_text((lines[:end], restated, corrected)) if end else ''
+        remarks = []
+        for _, words in lines[end:]:
+            if words.endswith(('？', '?')) and words.rstrip('？?'):
+                remarks.append(f'「{words.rstrip("？?")}」という問いかけ')
+            else:
+                remarks.append(f'「{words}」という言葉')
+        return prefix + 'や、'.join(remarks) + ('も' if prefix else 'が') + 'ありましたね。'
     if len(lines) == 1:
         name, words = lines[0]
         return f'{name}は「{words}」と話したと伺いました。' if name else None
@@ -796,7 +842,12 @@ def receive_joint(memo, action, follow, *, dialogue_follow=None):
     if dialogue:
         # A joint consultation does not mean that both people spoke.
         speakers = {speaker for speaker, words in parsed[0]}
-        follow = dialogue_follow if dialogue_follow and speakers == set(names.values()) else _speaker_follow(follow)
+        if dialogue_follow and speakers == set(names.values()):
+            follow = dialogue_follow('お二人の言葉')
+        elif dialogue_follow and '' in speakers:
+            follow = dialogue_follow(event['topic'] + 'のお話')
+        else:
+            follow = _speaker_follow(follow)
     return ''.join(parts) + follow
 
 
