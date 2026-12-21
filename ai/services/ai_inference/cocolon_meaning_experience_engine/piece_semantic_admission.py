@@ -81,6 +81,19 @@ def _saved_partial_acceptance_link(memo: str, action: str) -> bool:
                 _REQUESTED_WORK_VERBS[requested['work']] == accepted['work'])
 
 
+# A complete sentence in the first field can still be quoted, denied
+# or reassigned in the next field. Check before any memo-only route,
+# including the normal author path for a punctuated sentence.
+_FOLLOWING_QUALIFICATION = re.compile(
+    r'(?:[」』、，,]\s*)?(?:'
+    r'(?:って|と(?!りあえず|ころで|きどき|ても|にかく))(?:[^。！？!?\n]{0,18}?(?:言[っいうわ]|話[しす]|書い|聞い|語っ|つぶや|呟い|送っ|答え|伝えた)'
+    r'|いう(?:のは|話|夢|設定|意味)|思いきや)'
+    r'|(?:のは|そう(?:話した|言った|書いた)のは|と思ったのは)'
+    r'|(?:これ|それ|今の|さっきの|本当|実際)(?:は|も)[^。！？!?\n]{0,18}の(?:話|発言|台詞|言葉|気持ち)(?:です|だ|[。！？!?]|$)'
+    r'|訂正[、，,:：。]|なんて(?:思わ|言わ|考え|書か)な|はずだった'
+    r'|(?:でも|だけど|けれども?)、?(?:今は|本当は|実際は)(?:違う|そうではない|そうじゃない))')
+
+
 def _piece_model_uses_memo_only(source, profile):
     """Use the thought alone unless written evidence also selects the action.
 
@@ -110,6 +123,8 @@ def _piece_model_uses_memo_only(source, profile):
         from piece_v2_linked_diary import linked_diary_fields, needs_literal_continuation
         pair = linked_diary_fields(source)
         if pair is None:
+            if _FOLLOWING_QUALIFICATION.match(action.lstrip()):
+                raise PieceSemanticUnsupported('piece_model_unresolved_revision')
             return True
         if needs_literal_continuation(pair):
             # A connective at the field boundary only has a reading

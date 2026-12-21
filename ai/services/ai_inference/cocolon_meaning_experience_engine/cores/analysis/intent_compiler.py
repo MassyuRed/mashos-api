@@ -4737,6 +4737,8 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             continue
         scene_graph = _witnessed_scene_graph(graph, prepared, joined, candidate['scenes'], source_roots=True)
         scenes = json.loads(scene_graph.nodes_json)
+        if candidate.get('answer_context'):
+            scenes[0]['node_kind'] = 'STATE_CONTEXT' if candidate['connection'] else 'SELF_POSITION'
         if len(nodes) + len(scenes) > 24 or (candidate['connection'] and len(edges) >= 48):
             continue
         proofs_by_scene = [dict(records=node['record_refs'],
@@ -4748,8 +4750,9 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
         if connection:
             if len(records) != 2 or any(len(scene['records']) != 1 for scene in proofs_by_scene):
                 continue
-            pair = sorted({scene['roots'][0] for scene in proofs_by_scene})
-            contrasts.append(dict(records=records, roots=pair, different_choices=candidate['comparison']))
+            if not candidate.get('answer_context'):
+                pair = sorted({scene['roots'][0] for scene in proofs_by_scene})
+                contrasts.append(dict(records=records, roots=pair, different_choices=candidate['comparison']))
         elif len(records) != 1:
             continue
         proof = dict(factor=candidate['factor'], roots=chosen_roots, records=records, contrasts=contrasts)

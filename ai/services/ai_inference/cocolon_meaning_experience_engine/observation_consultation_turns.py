@@ -330,8 +330,15 @@ def _named_decisions(lines, action, follow, anxiety):
                 # The writer's feeling and their last choices are both explicit.
                 # The record need not say that one led to the other.
                 feeling = {'少し': '少し不安な気持ち', '': '不安', 'とても': '強い不安'}[anxiety]
-                parts.append(f'最後に、{choices_text}と改めたことも、今の{feeling}も、Emlisに伝わりました。'
-                             'その不安が少しでも和らぎますように。')
+                parts.append(f'最後に、{choices_text}と改めたことも、今の{feeling}も、Emlisに伝わりました。')
+                # Only the latest decision on each item determines whether
+                # it is still open. Do not transfer a reason between edits.
+                final = {item: choice for _, item, choice, _ in sequence}
+                held = [item for item, choice in final.items() if choice == '保留にする']
+                if len(held) == 1:
+                    parts.append(f'{held[0]}のことは、ご自身のペースで考えられますように。')
+                else:
+                    parts.append('その不安が少しでも和らぎますように。')
                 return ''.join(parts)
             else:
                 parts.append('さらに、' + choices_text + 'と改めたと伺いました。')
@@ -666,7 +673,10 @@ def _dialogue_lines(memo, people):
 
 
 def _dialogue(memo, people):
-    parsed = _dialogue_lines(memo, people)
+    return _dialogue_text(_dialogue_lines(memo, people))
+
+
+def _dialogue_text(parsed):
     if not parsed:
         return None
     lines, restated, corrected = parsed
@@ -752,7 +762,7 @@ def _join_actions(actions):
     return ''.join(stem(r) + '、' for r in actions[:-1]) + actions[-1]
 
 
-def receive_joint(memo, action, follow):
+def receive_joint(memo, action, follow, *, dialogue_follow=None):
     """Two named speakers in one consultation do not make two separate events."""
     opening, *responses = re.split(r'。\s*', action)
     first = _JOINT.match(opening)
@@ -762,7 +772,8 @@ def receive_joint(memo, action, follow):
     if not people[1] or people[0] == people[1] or not event['topic']:
         return None
     turns = [_Turn(person, False, event['topic'], '', '') for person in people]
-    dialogue = _dialogue(memo, people)
+    parsed = _dialogue_lines(memo, people)
+    dialogue = _dialogue_text(parsed)
     notes = {} if dialogue else _notes_by_turn(memo, turns)
     if not notes and not dialogue:
         return None
@@ -782,7 +793,11 @@ def receive_joint(memo, action, follow):
         replies.append(names[directed['person']] + act)
     if replies:
         parts.append('ご自身は' + _join_actions(replies) + 'のですね。')
-    return ''.join(parts) + (_speaker_follow(follow) if dialogue else follow)
+    if dialogue:
+        # A joint consultation does not mean that both people spoke.
+        speakers = {speaker for speaker, words in parsed[0]}
+        follow = dialogue_follow if dialogue_follow and speakers == set(names.values()) else _speaker_follow(follow)
+    return ''.join(parts) + follow
 
 
 def _speaker_follow(follow):

@@ -1005,11 +1005,27 @@ def _earlier_listening(current, records, event):
     return ''
 
 
-def _conversation_follow(current):
+def _conversation_follow(current, *, dialogue=False):
     from .natural_reply import _decision_feeling, _decision_follow
 
     labels = current.get('emotions') or []
-    if len(labels) == 1 and _degree(current, labels[0]) is not None:
+    if len(labels) == 1 and (degree := _degree(current, labels[0])) is not None:
+        # The quoted speakers can feel differently from the person who
+        # recorded the exchange. Thank the writer for sharing their own part.
+        if dialogue:
+            if labels[0] == '喜び':
+                joy = {'少し': '少しうれしいというお気持ち', '': '喜び', 'とても': '大きな喜び'}[degree]
+                return f'お二人の言葉と一緒に、ご自身の{joy}も聞かせていただけて、Emlisもうれしいです。'
+            if labels[0] in ('不安', '悲しみ', '怒り'):
+                if degree == '少し':
+                    state = {'不安': '不安だ', '悲しみ': '悲しい', '怒り': '腹立たしい'}[labels[0]]
+                    feeling = f'少し{state}というご自身のお気持ち'
+                else:
+                    strong = {'不安': '強い', '悲しみ': '深い', '怒り': '強い'}[labels[0]] if degree else ''
+                    feeling = 'ご自身の' + strong + labels[0]
+                return f'お二人の言葉とともに伝えてくださった、{feeling}も、Emlisは気にかけています。'
+            if labels[0] == '平穏':
+                return f'お二人の言葉とともに、ご自身が今{degree}穏やかな気持ちでいることも聞けて、Emlisはうれしいです。'
         return _decision_follow(current, '', different_choices=True)
     if len(labels) == 2 and len(set(labels)) == 2 and (feeling := _decision_feeling(current)):
         return f'ご自身の{feeling}も、Emlisに伝わりました。'
@@ -1095,7 +1111,7 @@ def _receive_consultation(current, memo, action, records):
     if 'と' in action and 'から' in action:
         from .observation_consultation_turns import receive_joint
 
-        if joint := receive_joint(memo, action, follow):
+        if joint := receive_joint(memo, action, follow, dialogue_follow=_conversation_follow(current, dialogue=True)):
             return joint
 
     if action.count('相談') >= 2 or '相談' in memo or '戻' in action:

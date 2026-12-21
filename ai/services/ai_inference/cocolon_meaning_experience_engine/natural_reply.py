@@ -4315,9 +4315,12 @@ def _decision_reception(original, memo, action, *, before_question=False, compar
                 return f'{event}のですね。そのとき、{_selected_emotion_degree(original, feeling)}{state}ことも伝わってきました。'
             return f'{event}のですね。{received}も、Emlisに伝わりました。'
         if isinstance(detail, dict) and detail.get('daily'):
+            before, after = _routine_setup_text(detail)
+            if not before_question and not after and not detail.get('preparation'):
+                if wish := _routine_follow(detail, original, received):
+                    return f'{before}{event}のですね。{wish}'
             if detail.get('preparation'):
                 received = f"{detail['preparation']}ことも、{received}"
-            before, after = _routine_setup_text(detail)
             return f'{before}{event}のですね。{after}{received}も、Emlisに伝わりました。'
         if detail['task']:
             when = detail['request_date'] + '、' if detail['request_date'] else ''
@@ -9427,6 +9430,16 @@ def _open_experience_response(scene, answer, *, original=None):
     reply = scene.pending or scene.feeling.startswith(('返信するか', '返事をするか'))
     feeling = _decision_feeling(original or {}) if scene.hindsight or scene.circumstances or reply or unsaid else None
     follow = f'{feeling}も、Emlisに伝わりました。' if feeling else ''
+    difficulty = scene.circumstances and feeling and original.get('emotions') in (['不安'], ['悲しみ'], ['怒り'])
+    if difficulty:
+        # Notice repetition only when the writer marked it. An inability
+        # says nothing about what they ultimately did or wanted to do.
+        again = re.search(r'(?:^|、)(また|今日も|今回も)[^、]*断(?:れ|ることができ)なかった$', scene.subject)
+        if again:
+            follow = f'「{again[1]}」という言葉と、今感じている{feeling}を、Emlisは心に留めています。'
+        elif re.search(r'言いた(?:い|かった)ことが言えなかった$', scene.subject):
+            follow = (f'今、{feeling}でいることも、Emlisは気にかけています。'
+                      '話したいときに、ご自身の言葉で伝えられますように。')
     if answer is None:
         return scene.observation + follow
     words = answer.strip().rstrip('。．.')
@@ -9463,6 +9476,10 @@ def _open_experience_response(scene, answer, *, original=None):
             return f'{subject}のは、{why[1]}からなのですね。' + follow
         if scene.circumstances:
             # An adjacent circumstance is not necessarily an explanation.
+            if difficulty and (moment := re.fullmatch(
+                    r'((?:授業|会議|面談|打ち合わせ|練習|試合|仕事)(?:が(?:始まった|終わった)(?:直後|ばかりのとき)|の(?:途中|直前|直後)))'
+                    r'(?:です|でした)?', words)):
+                return scene.observation + f'{moment[1]}のことだったと伺いました。' + follow
             return f'{scene.observation}そのときのことを「{words}」と聞かせてくださって、ありがとうございます。' + follow
         return f'振り返って「{words}」とお話しくださったこと、Emlisは心に留めています。'
     context = scene.observation.removesuffix('のですね。')
@@ -9619,6 +9636,53 @@ def _routine_setup_text(detail):
     return lead, tail
 
 
+def _routine_follow(detail, original, feeling, reason='', alternative='', priority=''):
+    """Speak to a planned moment. Neither doing it nor its effect is established."""
+    labels = original.get('emotions') or []
+    topic = detail.get('routine')
+    if not topic or len(labels) != 1 or not feeling or detail.get('separate_choice'):
+        return None
+    label = labels[0]
+    activity = detail['activity']
+    if topic == 'exercise':
+        moment = activity + 'とき'
+        if alternative and alternative != activity:
+            if (re.fullmatch(r'(?:無理なく|無理をせずに?|自分のペースで)続けることを(?:大切に|優先)している', priority)
+                    and not alternative.endswith('休む')):
+                if label in ('平穏', '喜び'):
+                    heard = f'今は{feeling}でいると聞いて、Emlisもうれしいです。'
+                else:
+                    heard = f'今、{feeling}でいることも、Emlisは心に留めています。'
+                return heard + f'{activity}日も、{alternative}日も、無理のないペースで続けられますように。'
+            moment += 'も、' + alternative + 'とき'
+        elif re.search(r'(?:体|身体)を動かした(?:い|かった)$', reason):
+            moment = '体を動かすひととき'
+    elif topic == 'evening':
+        rest = re.fullmatch(r'((?:ゆっくり|ぐっすり|よく|早く|早めに)?)(眠り|寝|休み)た(?:い|かった)', reason)
+        if rest:
+            verb = {'眠り': '眠れ', '寝': '寝られ', '休み': '休め'}[rest[2]]
+            if label == '平穏':
+                return f'今のように{feeling}で、{rest[1]}{verb}ますように。'
+            return f'今、{feeling}でいることも心に留めています。{rest[1]}{verb}ますように。'
+        if activity.endswith('ない'):
+            if '寝る前' not in (original.get('memo') or ''):
+                return None
+            moment = '寝る前のひととき'
+        else:
+            moment = activity + 'とき'
+    else:
+        moment = {'commute': '通勤の時間', 'meal': '食事の時間', 'study': '勉強するとき',
+                  'practice': '練習するとき', 'reading': f"{detail.get('material')}を読むとき"}.get(topic)
+        if not moment:
+            return None
+    if label == '平穏':
+        return f'{moment}も、今のように{feeling}でいられますように。'
+    if label == '喜び':
+        return f'今、{feeling}でいると伺って、Emlisもうれしいです。{moment}も心地よく過ごせますように。'
+    if label in ('不安', '悲しみ', '怒り'):
+        return f'今、{feeling}でいることも、Emlisは心に留めています。{moment}も、少しでもほっとできますように。'
+
+
 def _routine_reply(event, answers, original):
     """Keep the decision, alternative and priority on their respective turns."""
     from .emlis_question import (_DECISION_VALUE, authored_decision_reason, decision_boundary, routine_reason,
@@ -9645,6 +9709,12 @@ def _routine_reply(event, answers, original):
         follow = tail + (follow or 'Emlisに伝わりました。')
     if preparation := detail.get('preparation'):
         follow = f'{preparation}ことも、' + (follow or 'Emlisに伝わりました。')
+
+    def received(alternative='', priority=''):
+        if tail or detail.get('preparation'):
+            return follow
+        return _routine_follow(detail, original, feeling, first, alternative, priority) or follow
+
     if first:
         if first.endswith('のため'):
             text = f'{first}に、{event[0]}のですね。'
@@ -9660,7 +9730,13 @@ def _routine_reply(event, answers, original):
             if first_choice:
                 alt = _routine_alternative(detail, first_choice['act'])
                 text += f"{first_choice['condition']}、{alt}というお考えも伺いました。"
-            return text + follow
+                return text + received(alt)
+            if (not lead and not tail and not detail.get('preparation') and not detail.get('separate_choice')
+                    and detail['routine'] != 'evening' and first.endswith(('たい', 'たかった'))
+                    and original.get('emotions') in (['平穏'], ['喜び'])):
+                return (f'{event[0]}のですね。{first}という思いも、今は{feeling}でいることも、'
+                        'Emlisに聞かせてくださってありがとうございます。')
+            return text + received()
         if unknown:
             return lead + f'{event[0]}理由は、今はまだはっきりしないのですね。' + follow
         # With two decisions, an unmatched answer may refer back to the
@@ -9688,18 +9764,20 @@ def _routine_reply(event, answers, original):
         if condition:
             if extra and routine_action(detail, extra):
                 when = condition if condition.endswith('たら') else condition + 'は'
-                return text + f'{when}、{_routine_alternative(detail, extra)}というお考えも伺いました。' + follow
+                alt = _routine_alternative(detail, extra)
+                return text + f'{when}、{alt}というお考えも伺いました。' + received(alt)
             text += f'変えるとしたら「{condition}」とのことですね。'
             if len(answers) == 2:
                 return text + follow
         elif choice:
-            alternative = choice['condition'] + _routine_alternative(detail, choice['act'])
+            alt = _routine_alternative(detail, choice['act'])
+            alternative = choice['condition'] + alt
             if extra and (value := _DECISION_VALUE.fullmatch(extra)):
                 priority = value[1] + value[2].replace('しています', 'している').replace('してる', 'している').removesuffix('です')
-                return text + f'「{alternative}」と考えていて、{priority}と伺いました。' + follow
+                return text + f'「{alternative}」と考えていて、{priority}と伺いました。' + received(alt, priority)
             text += f'{alternative}というお考えも伺いました。'
             if len(answers) == 2:
-                return text + follow
+                return text + received(alt)
         if unknown:
             focus = 'どんなときに変えるか' if len(answers) == 2 else (
                 'そのときにどうするか' if condition else '何を大切にしたいか')

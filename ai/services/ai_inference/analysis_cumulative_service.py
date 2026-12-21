@@ -458,6 +458,12 @@ def map_projection_for_plan(projection, tier, *, branch_edges=()):
         if is_free:
             refs = refs & figure if index == chosen else set()
         connected = set()
+        if (not is_free and axis['scope'] == 'self_report' and len(refs) == 1
+                and any(n['node_ref'] in refs and n['node_kind'] == 'SELF_POSITION'
+                        and axis['description'] == n['title'] + 'です。' for n in projection['nodes'])):
+            # A stated personal limit is meaningful on its own. No edge to
+            # a decision is implied merely because the same task is named.
+            connected.update(refs)
         case = axis['description'][len(axis['criterion']):]
         for edge in projection['edges']:
             endpoints = {edge['from_ref'], edge['to_ref']}
@@ -1656,6 +1662,17 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             try:
                 if semantic_source:
                     from analysis_semantic_map import prepare_semantic_map, SemanticMapNoMaterial
+                    from cocolon_meaning_experience_engine.cores.analysis.short_answers import (
+                        needs_receipts, verified_targets)
+                    if needs_receipts(snapshot):
+                        try:
+                            context = await _rpc('deep_insight_candidate_context', {'p_user_id': owner})
+                            targets = verified_targets(owner, snapshot, context['material'])
+                        except (HTTPException, KeyError, ValueError, TypeError):
+                            # A missing or stale control cannot invalidate independent records.
+                            targets = {}
+                        if targets:
+                            snapshot = dict(snapshot, decision_targets=targets)
                     fresh_snapshot = snapshot
                     snapshot = await resume_map_history_snapshot(model_source, snapshot)
                     try:

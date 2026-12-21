@@ -3176,6 +3176,28 @@ _SPOKEN_ENTRY = re.compile(
     rf'{_SHORT_MEMO_DEGREE}{_SHORT_MEMO_NOMINAL_STATE}でもあ(?:る|ります)')
 
 
+# A diary can end in a particle, a lengthened vowel or a pause. Read
+# these as *part of* an already closed predicate, never trim the displayed
+# field. Restrict admission to the writer's complete single utterance.
+_DIARY_COLLOQUIAL = re.compile(
+    r'(?:(?:(?:やっぱり|やはり|なんか|なんだか|ただ|どうも)[、，]?)?'
+    r'(?:(?:最近|今日|今朝|昨日|朝|昼|夕方|夜|今週|今月)(?:から|は|も)?、?)?'
+    r'(?:少し|ちょっと|かなり|とても|すごく|ずっと|つい|うまく|上手く|やっと|ようやく|久しぶりに|ひさびさに)?'
+    r'(?:(?:ばたばた|バタバタ|どきどき|ドキドキ|そわそわ|ソワソワ|くたくた|クタクタ)'
+    r'(?:だった|でした|していた|してた)'
+    r'|(?:気|体|身体|心|足)が(?:重|軽|だる)(?:い|かった)'
+    r'|(?:気にし|考え|働き|やり|頑張り|がんばり|無理し|食べ|飲み|寝)すぎた'
+    r'|(?:間に合って|間に合えて|休めて|眠れて|話せて|伝えられて|会えて|行けて)(?:よ|良)かった'
+    r'|(?:布団|ふとん|家|部屋|ベッド|こたつ)から出たくな(?:い|かった)'
+    r'|(?:おいし|美味し|楽し|嬉し|うれし|寂し|悔し|悲し|涼し|心地よ|気持ちよ)かった'
+    r'|(?:ぼーっと|ぼうっと|ぼんやり|のんびり|ゆっくり|ごろごろ|ゴロゴロ)(?:したかった|できた)'
+    r'|(?:言え|伝えられ|話せ|笑え|答えられ|断れ|決められ)なかった)'
+    r'(?:かも(?:しれない)?|か?な[あぁ]?|です)?'
+    r'|(?:気付けば|気づけば|気がつけば|気が付けば)(?:もう)?こんな時間'
+    r'|(?:そんな|こういう|こんな)日もある(?:よね|ね|よな|さ|ものだ|もんだ|よねえ)?)'
+    r'(?:[〜～ー]|…{1,2})?')
+
+
 def _spoken_entry(memo, action):
     # A new field is not necessarily a new sentence. In particular the
     # speaker of a quotation can appear *after* the apparent diary entry.
@@ -3184,7 +3206,7 @@ def _spoken_entry(memo, action):
                    or re.search(r'訂正|取り消|撤回|言われ|聞かされた|そうだ|らしい|他人|仮定', action)):
         return False
     words = memo[:-1] if memo.endswith(('。', '！', '!')) else memo
-    if _SPOKEN_ENTRY.fullmatch(words):
+    if _SPOKEN_ENTRY.fullmatch(words) or _DIARY_COLLOQUIAL.fullmatch(words):
         return True
     # The adjacent clause may name the recipient of a remark. An outside
     # speaker, quoted words or a new explanation must not be dropped.
@@ -3427,6 +3449,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
     from cocolon_meaning_experience_engine.piece_source import (
         _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
     )
+    from cocolon_meaning_experience_engine.piece_semantic_admission import PieceSemanticUnsupported
     from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
     from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
     from piece_v2_contract import PieceContractError
@@ -3546,7 +3569,7 @@ def saved_original_short_memo_piece(source: PieceSourceSnapshot, *, require_sing
                                  'short_essay', ('short_essay',))
         validate_candidate_text(artifact.content_payload())
         return artifact
-    except PieceContractError:
+    except (PieceContractError, PieceSemanticUnsupported):
         return None
 
 
