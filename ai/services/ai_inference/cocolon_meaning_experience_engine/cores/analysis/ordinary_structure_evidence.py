@@ -1488,6 +1488,34 @@ def _answered_reason_passages(material, nodes):
     return found
 
 
+def _opposed_daily_choices(material, sentences):
+    """A broader reading must not revive a contrast the full record refutes."""
+    from .semantic_admission import (
+        _COMPARED_CHOICE_FORMS, _choice_condition_key, _original_choice_condition, _original_complete_choice,
+    )
+    from .structure_relations import choice_evidence_fields
+
+    outcomes = defaultdict(lambda: defaultdict(set))
+    for field in choice_evidence_fields(material):
+        if field.get('fragment_is_complete_field') is False:
+            continue
+        text = field['text']
+        case = _original_complete_choice(field, text, sentences, allow_completed_answer=True)
+        if case:
+            target, _, action, _ = case
+            condition = _choice_condition_key(_original_choice_condition(text))
+            outcomes[target, condition][action].add(field['field'])
+    opposed = set()
+    for actions in outcomes.values():
+        for yes, alternatives, _ in _COMPARED_CHOICE_FORMS:
+            if yes not in actions:
+                continue
+            for no in alternatives:
+                if no in actions:
+                    opposed.update(actions[yes], actions[no])
+    return opposed
+
+
 def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), allow_unpunctuated_reason=False,
                                   allow_written_time=False, allow_written_order=False, allow_role_appraisal=False,
                                   allow_field_time=False, allow_shared_actor=False, allow_wish_action=False,
@@ -1789,10 +1817,17 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     # A generic action comparison can lose earlier decisions or the
     # explicit place/recipient distinguishing two otherwise similar actions.
     specific = {key: topics.pop(key) for key in tuple(topics) if key[0] in ('reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests')}
+    opposed_daily = None
     for comparison, cases in (*specific.items(), *topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
                               *contexts.items(), *parallel.items(), *repeated.items(), *related.items(), *schedules.items(),
                               *joint.items(), *requests.items()):
         mode, _ = comparison
+        if mode == 'daily_reasons' and len(cases) >= 2:
+            # Include completed choices from the full history even when the
+            # model left one out of the pair or the action was written first.
+            if opposed_daily is None:
+                opposed_daily = _opposed_daily_choices(source_material, original_sentences)
+            cases = [c for c in cases if not any(r['field'] in opposed_daily for r in c.roots)]
         if mode == 'paired_requests' and len(cases) > 2:
             from .paired_requests import prefer_stated_reasons
             cases = prefer_stated_reasons(cases)
