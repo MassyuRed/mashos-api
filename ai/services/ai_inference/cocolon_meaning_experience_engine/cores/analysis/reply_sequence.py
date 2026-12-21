@@ -1,5 +1,5 @@
 """Keep the writer's successive answers and their local reasons in order."""
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from .ordinary_choice_evidence import (
@@ -24,12 +24,35 @@ class _Step:
     polite: str
 
 
-def _step(event, text, invitation):
+_AVAILABILITY = re.compile(
+    r'(?:時間|先約|予定|余裕|時間に余裕|仕事|用事|約束)が(?:あった|なかった)|'
+    r'(?:先約|予定|仕事|用事)と(?:重なった|重なっていた)|'
+    r'(?:午前中?|午後|前半|後半)だけでよくなった|(?:同僚|後輩|友人)と分担できることになった')
+_REASON_CORRECTION = re.compile(
+    r'。(?P<action>断った|引き受けた)理由(?:だけ)?を「(?P<old>[^「」。]+)」から'
+    r'「(?P<new>[^「」。]+)」[にへ]訂正(?:した|しました)?$')
+_REASON_REPLACEMENT = re.compile(
+    r'。(?P<action>断った|引き受けた)理由は、?(?P<old>[^「」。]+?)からではなく、?'
+    r'(?P<new>[^「」。]+?)から(?:だ|です)$')
+
+
+def _explained_switch(steps):
+    # Two answers suffice only if both decisions carry their own stated
+    # conditions. A mere mention of a schedule is not a reason.
+    return (len(steps) == 2 and {s.decision for s in steps} == {'承諾', '断った'}
+            and all(_AVAILABILITY.fullmatch(s.reason) or _PLAN_CHANGE.fullmatch(s.reason)
+                    or _CANCELLED.fullmatch(s.reason) for s in steps))
+
+
+def _step(event, text, invitation, *, switch=False):
     words = _CAUSE.fullmatch(text)
     if not words:
         return None
     reason, action = words.groups('')
     changed = _PLAN_CHANGE.fullmatch(reason) or _CANCELLED.fullmatch(reason)
+    if switch and reason:
+        changed = changed or _AVAILABILITY.fullmatch(reason)
+        action = re.sub(r'^(?:一度|いったん|一旦)[、 ]*', '', action)
     context = event if not reason or changed else event + '。' + reason + 'ので'
     reply = _request_reply(context, action, invitation=invitation, allow_assent=True)
     if (not reply or reply.prior or reply.earlier or reply.considered or reply.grounds
@@ -58,27 +81,44 @@ def _read(text):
         return None
     invitation = event.re is _INVITATION_EVENT
     tail = text[event.end() + 1:].rstrip('。．.')
+    correction = _REASON_CORRECTION.search(tail) or _REASON_REPLACEMENT.search(tail)
+    if correction:
+        tail = tail[:correction.start()]
     parts = _NEXT.split(tail)
     if len(parts) > 1:
         parts[0] = _FIRST.sub('', _SELF.sub('', parts[0], count=1))
     steps = []
     for part in parts:
-        step = _step(event[0], part, invitation)
+        step = _step(event[0], part, invitation, switch=not invitation and len(parts) == 2)
         if not step or (steps and step.decision == steps[-1].decision):
             return None
         steps.append(step)
+    if correction:
+        if not _explained_switch(steps) or correction['old'] == correction['new']:
+            return None
+        matches = [i for i, s in enumerate(steps)
+                   if s.plain == correction['action'] and s.reason == correction['old']]
+        if len(matches) != 1:
+            return None
+        index, = matches
+        steps[index] = replace(steps[index], reason=correction['new'])
+        if not _explained_switch(steps):
+            return None
     return event, steps
 
 
 def sequence_candidate(text):
     # Also recognize a memo whose final action is in the separate action field.
-    return bool(len(text) <= 120 and (_REQUEST_EVENT.match(text) or _INVITATION_EVENT.match(text))
-                and len(_NEXT.findall(text)) >= 2)
+    if len(text) > 120 or not (event := _REQUEST_EVENT.match(text) or _INVITATION_EVENT.match(text)):
+        return False
+    changes = len(_NEXT.findall(text))
+    return changes >= 2 or (changes == 1 and event.re is _REQUEST_EVENT
+                            and len(re.findall('ので|から', text[event.end():])) >= 2)
 
 
 def has_repeated_change(text):
     parsed = _read(text)
-    return bool(parsed and len(parsed[1]) >= 3)
+    return bool(parsed and (len(parsed[1]) >= 3 or _explained_switch(parsed[1])))
 
 
 def final_reply_reviews(fields):
@@ -149,7 +189,9 @@ def comparison(explanations):
     if not left or not right:
         return None
     (a, first), (b, second) = left, right
-    if (a.re is not b.re or a['target'] != b['target'] or max(len(first), len(second)) < 3
+    both_explained = _explained_switch(first) and _explained_switch(second)
+    if (a.re is not b.re or a['target'] != b['target']
+            or (max(len(first), len(second)) < 3 and not both_explained)
             or [(s.decision, s.reason) for s in first] == [(s.decision, s.reason) for s in second]):
         return None
     subject = a['target'] + ('の誘い' if a.re is _INVITATION_EVENT else 'の依頼')
@@ -180,6 +222,9 @@ def comparison(explanations):
             reason = step.reason + 'ので、' if step.reason else ''
             brief.append(start + reason + step.polite + '。')
             detail.append(f'{when}{step.plain}のは、{step.reason}からです。' if step.reason else brief[-1])
+    if both_explained and labels[0] == labels[1]:
+        labels = [f'{before.reason}ので{before.plain}が、{after.reason}ので{after.plain}'
+                  for before, after in (first, second)]
     description, detail = criterion + ''.join(brief), ''.join(detail)
     if max(map(len, labels)) > 52 or max(len(detail), len(description)) > 360:
         return None

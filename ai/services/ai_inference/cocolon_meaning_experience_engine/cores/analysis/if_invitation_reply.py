@@ -4,7 +4,7 @@ import re
 from .if_choice_commitments import reply_conflict
 
 
-INVITATION_REPLY = """
+INVITATION_REPLY_V1 = """
 今回は、友人などから新しく受けた誘いに、自分がどう考えて返事をするかを比べます。以前の回答は以前の出来事だけです。今回はまだ行くとも断るとも決めていません。誘われた日や空いている日、急な用事、翌朝の事情を決めつけません。本人や相手の台詞を作りません。
 次の三つの異なる選び方を一つずつ。各案のlabel、choiceのtext、unknownのtext、frictions、unmodelled_factorsには順に次の日本語を使います。choiceは本人が返事の前にできる一文だけです。前の案を繰り返しません。
 ① 休む時間を残す自分／予定表を開き、帰ってから一人で休む時間を取れるか確かめます。／帰宅後にどれだけ時間が残るかは分かりません。／予定を見直すこと／帰宅できる時刻
@@ -13,14 +13,45 @@ INVITATION_REPLY = """
 三案で変えるのは判断の目安です。条件はすべて原文のままrequired_conditionsに残します。過去の断った理由、相手の反応や気持ちはどの提案にも書きません。"""
 
 
+# Name the destination fields. A positional list can shift the unknown
+# into the action, leaving a statement about the person's feelings in its place.
+INVITATION_REPLY = """
+今回の誘いに返事をする前に、本人が選べる行動を三つ比べます。過去の返事や当時の事情は今回の事実にしません。相手の反応、本人の気持ちや台詞、行動の結果も補いません。
+全案が今回の全条件を同時に守ります。全anchorからchoiceへの線に全条件のcondition_idを一度ずつ付け、choiceからunknownへの線のcondition_refsは空にします。
+以下は各案の指定欄です。choiceのtextには本人の行動を一文、unknownのtextには分からないことを一文。各欄に指定文をそのまま使い、説明を足しません。
+① label="休む時間を残す自分"
+choice.text="予定表を開き、帰ってから一人で休む時間を取れるか確かめます。"
+unknown.text="帰宅後にどれだけ時間が残るかは分かりません。"
+unknown.unknown_reasons=["帰宅できる時刻"]
+frictions=["予定を見直すこと"]
+unmodelled_factors=["帰宅できる時刻"]
+② label="自分の希望を確かめる自分"
+choice.text="誘われていなくても自分から行きたいかどうかを考えます。"
+unknown.text="返事の前に考える時間を取れるかは分かりません。"
+unknown.unknown_reasons=["考える時間"]
+frictions=["自分の希望を言葉にすること"]
+unmodelled_factors=["考える時間"]
+③ label="別の日を提案する自分"
+choice.text="その日に都合がつかなければ、自分から別の日を提案します。"
+unknown.text="別の日にお互いの都合が合うかは分かりません。"
+unknown.unknown_reasons=["都合が合う日"]
+frictions=["別の日の予定を確かめること"]
+unmodelled_factors=["都合が合う日"]"""
+
+
 _INVITED = re.compile(
     r'^(?:(?:私|僕|わたし|自分)は、?)?(?:(?:また|再び|今度は|今回は)、?)?(?P<peer>友人|友達|友だち|同僚|仲間|家族)(?:から|に)'
     r'(?P<activity>食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
 _REPLY = re.compile(r'(?:返事|返信|答え方|返し方)[^。「」]{0,28}(?:考え|し|決め)たい(?:です)?。?$')
 
 
-def considering_invitation(intent):
+def considering_invitation(intent, *, replay=False):
     """Only a request to consider one's own reply, never an already settled one."""
+    if not replay and re.search(
+            r'(?:^|[。、])(?:私は、?)?(?:すでに|もう|既に)?(?:(?:今回の|この)?お?誘い[はを])?'
+            r'(?:断(?:った|りました)|(?:行く|行かない|断る|参加する|参加しない)ことにし(?:た|ました)|'
+            r'(?:行く|行ける|行かない|行けない|参加する|参加しない)と返事を?したい(?:です)?)(?=。|$)', intent):
+        return False
     return bool(_INVITED.match(intent) and _REPLY.search(intent) and not re.search(
         r'「|」|と聞いた|訂正|撤回|行きたくない|断りたい|別の日にしたくない|必ず行く|'
         r'返事を?し(?:た(?!い)|ました)|(?:断る|行く)と決め(?:た(?!い)|ました)|と答えた(?!い)', intent))
@@ -130,6 +161,20 @@ def _priority_questions(intent, limits):
                 f'誘われた日が{plan}と重なるなら、{event}に行ける別の日を探して、{peer}に提案します。'
                 '予定が重なったとき、どちらかを諦める前に別の機会を探す自分をどう思いますか？',
         }
+    if re.fullmatch(
+            r'(?:先約がなくなって|予定が(?:空いて|なくなって|変わって))、?行けるようにな(?:った|りました)。'
+            r'(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish):
+        return {
+            '休む時間を残す自分':
+                f'{event}に出かけるなら、帰ったあとにどれだけ休めるかを確かめます。'
+                '予定が空いたとき、休む時間も予定に入れる自分をどう感じますか？',
+            '自分の希望を確かめる自分':
+                f'行けるようになった今、{peer}と{event}に行きたいかどうかを考えます。'
+                '行けることと行きたい気持ちを分けて、返事を決める自分でいたいですか？',
+            '別の日を提案する自分':
+                f'{event}には行きたくても、空いた時間を別のことに使いたいなら、{peer}に別の日を提案します。'
+                '都合がつく日でも、いつ会いたいかを自分から伝える自分をどう思いますか？',
+        }
     return {}
 
 
@@ -139,7 +184,7 @@ def invitation_views(rows, intent, *, priorities=False):
     A saved intention carries the original graph and title, not the private
     wish. Its check therefore needs no event inferred from a previous answer.
     """
-    if intent is not None and not considering_invitation(intent):
+    if intent is not None and not considering_invitation(intent, replay=True):
         return None
     event = _INVITED.match(intent)['activity'] if intent is not None else None
     questions = {}
