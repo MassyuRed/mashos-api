@@ -179,3 +179,40 @@ class InitializationTests(unittest.IsolatedAsyncioTestCase):
                 await lifecycle._update_or_create_profile_me(UID,authorization='Bearer token',display_name='registered',restrict_initial_name=True)
             self.assertEqual(error.exception.status_code,409)
         self.assertEqual(rpc.await_args.kwargs['params']['or'],'(display_name.is.null,display_name.eq.)')
+
+class SaveReceiptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_save_binds_current_consent_revision(self):
+        import emlis_cloud_transport as transport
+        async def save(name, body, timeout):
+            self.assertEqual(name, 'emlis_cloud_save_consented')
+            self.assertEqual(body['p_consent_version'], 'v1')
+            self.assertEqual(body['p_consent_revision'], 1)
+            return Response({'inserted': {'user_id': UID, 'id': body['p_input_id'],
+                                           'created_at': '2026-12-23T00:00:00Z'},
+                             'first_request': True, 'queued': True})
+        rpc = AsyncMock(side_effect=save)
+        with patch.object(guard, 'sb_post_rpc', AsyncMock(return_value=Response({'version':'v1','revision':1,'granted':True}))), \
+             patch('supabase_client.sb_post_rpc', rpc):
+            token = guard.bind_owner(UID, 'v1', 1)
+            try:
+                row, queued = await transport.save_with_initial({'user_id':UID}, {'notify':False})
+                self.assertEqual(row['user_id'], UID)
+                self.assertTrue(queued)
+            finally:
+                guard.reset_owner(token)
+        self.assertEqual(rpc.await_count, 1)
+
+    async def test_save_rejects_revoked_and_regranted_old_request(self):
+        import emlis_cloud_transport as transport
+        from fastapi import HTTPException
+        rpc = AsyncMock()
+        with patch.object(guard, 'sb_post_rpc', AsyncMock(return_value=Response({'version':'v1','revision':3,'granted':True}))), \
+             patch('supabase_client.sb_post_rpc', rpc):
+            token = guard.bind_owner(UID, 'v1', 1)
+            try:
+                with self.assertRaises(HTTPException) as error:
+                    await transport.save_with_initial({'user_id':UID}, {'notify':False})
+                self.assertEqual(error.exception.status_code, 403)
+            finally:
+                guard.reset_owner(token)
+        rpc.assert_not_awaited()
