@@ -45,6 +45,8 @@ class SelfHostedAnalysisIfModelSource(SelfHostedAnalysisModelSource):
         try:
             async with httpx.AsyncClient(transport=self._transport, follow_redirects=False,
                     trust_env=False, timeout=httpx.Timeout(210.0, connect=15.0)) as client:
+                from health_consent_guard import require_consent
+                await require_consent()
                 async with client.stream('POST', self.endpoint,
                         headers={'Authorization': 'Bearer ' + self._api_key},
                         json=dict(model=self.model, messages=messages, temperature=0,

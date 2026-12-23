@@ -11846,6 +11846,8 @@ class SelfHostedNaturalReplySource:
                 ) else {}
                 if self.model == QWEN_9B_NATURAL_ALIAS and request.plus_initial_pair:
                     batch_option = {"emlis_plus_initial_pair": True}
+                from health_consent_guard import require_consent
+                await require_consent()
                 response = await client.post(self.endpoint,
                     headers={"Authorization": "Bearer " + self._api_key},
                     json={"model": self.model, "messages": build_natural_reply_messages(

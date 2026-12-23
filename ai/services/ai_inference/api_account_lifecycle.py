@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime
 from hashlib import sha256
 from typing import Any, Dict, List, Literal, Optional
 
@@ -328,6 +329,26 @@ async def _update_or_create_profile_me(
     return _pick_row(resp) or await _fetch_profile_me(user_id)
 
 
+def _tutorial_only_patch(payload: Dict[str, Any]) -> bool:
+    allowed = {"tutorial_intro_seen", "tutorial_completed", "tutorial_skipped", "tutorial_completed_at"}
+    if not payload or not set(payload) <= allowed:
+        return False
+    for key in ("tutorial_intro_seen", "tutorial_completed", "tutorial_skipped"):
+        if key in payload and type(payload[key]) is not bool:
+            return False
+    if "tutorial_completed_at" in payload:
+        value = payload["tutorial_completed_at"]
+        if value is not None:
+            if type(value) is not str or len(value) > 32:
+                return False
+            try:
+                if datetime.fromisoformat(value.replace("Z", "+00:00")).utcoffset() is None:
+                    return False
+            except ValueError:
+                return False
+    return True
+
+
 def register_account_lifecycle_routes(app: FastAPI) -> None:
     @app.get("/account/display-name/availability", response_model=AccountDisplayNameAvailabilityResponse)
     async def get_account_display_name_availability(
@@ -371,6 +392,15 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
             payload = body.model_dump(exclude_unset=True)
         except AttributeError:
             payload = body.dict(exclude_unset=True)
+
+        if not _tutorial_only_patch(payload):
+            from health_consent_guard import require_consent, ConsentRequired, ConsentUnavailable
+            try:
+                await require_consent(me)
+            except ConsentRequired:
+                raise HTTPException(403, "health_consent_required") from None
+            except ConsentUnavailable:
+                raise HTTPException(503, "Unavailable") from None
 
         row = await _update_or_create_profile_me(
             me,

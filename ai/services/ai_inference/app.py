@@ -297,6 +297,10 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
             origins.append(WEB_ORIGIN)
         app.state.public_access_enabled = public_access_enabled()
         app.add_middleware(ProductionAccess, public_access_enabled=app.state.public_access_enabled)
+    # CORS remains outside the consent gate so its 403/503 responses can be
+    # read by the trusted browser and OPTIONS remains a pure preflight.
+    from health_consent_middleware import HealthConsentMiddleware
+    app.add_middleware(HealthConsentMiddleware)
     # Handle preflights and reject foreign Origins before any user lookup.
     app.add_middleware(
         _CandidateCORS,

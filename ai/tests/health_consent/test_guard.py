@@ -1,0 +1,118 @@
+import asyncio
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import AsyncMock, patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'services' / 'ai_inference'))
+import health_consent_guard as guard
+import health_consent_middleware as middleware
+
+UID = 'fe359b58-8a1a-4e1e-b788-e2e7e1c683f7'
+
+class Response:
+    status_code = 200
+    def __init__(self, body): self.body = body
+    def json(self): return self.body
+
+class GuardTests(unittest.IsolatedAsyncioTestCase):
+    async def test_grant_revocation_outage_and_strict_receipt(self):
+        good = {'version': 'emlis-20261222-v1', 'revision': 1, 'granted': True}
+        rpc = AsyncMock(side_effect=[Response(good), Response({**good, 'revision': 2, 'granted': False}),
+                                     RuntimeError('unavailable'), Response({**good, 'revision': True})])
+        with patch.object(guard, 'sb_post_rpc', rpc):
+            token = guard.bind_owner(UID)
+            try:
+                self.assertEqual(await guard.require_consent(), good)
+                with self.assertRaises(guard.ConsentRequired): await guard.require_consent()
+                with self.assertRaises(guard.ConsentUnavailable): await guard.require_consent()
+                with self.assertRaises(guard.ConsentUnavailable): await guard.require_consent()
+            finally:
+                guard.reset_owner(token)
+            with self.assertRaises(guard.ConsentUnavailable): await guard.require_consent()
+        self.assertEqual(rpc.await_count, 4)
+        self.assertTrue(all(call.args[1] == {'p_user_id': UID} for call in rpc.await_args_list))
+
+    async def test_per_task_identity_isolation(self):
+        other = 'c1b18e2e-428d-4c4d-9d9e-c458fcba338c'
+        async def rpc(name, data, timeout):
+            await asyncio.sleep(0)
+            return Response({'version':'v1', 'revision':1, 'granted':data['p_user_id'] == UID})
+        async def run(uid):
+            token = guard.bind_owner(uid)
+            try:
+                try: await guard.require_consent(); return True
+                except guard.ConsentRequired: return False
+            finally: guard.reset_owner(token)
+        with patch.object(guard, 'sb_post_rpc', rpc):
+            self.assertEqual(await asyncio.gather(run(UID), run(other)), [True, False])
+
+    async def test_middleware_blocks_unagreed_and_keeps_deletion(self):
+        called=[]
+        async def app(scope, receive, send):
+            called.append(scope['path'])
+            await send({'type':'http.response.start','status':204,'headers':[]})
+            await send({'type':'http.response.body','body':b''})
+        gate = middleware.HealthConsentMiddleware(app)
+        async def invoke(path):
+            sent=[]
+            async def send(message): sent.append(message)
+            async def receive(): return {'type':'http.request', 'body':b''}
+            await gate({'type':'http','method':'POST','path':path,
+                        'headers':[(b'authorization',b'Bearer token')]}, receive, send)
+            return sent[0]['status']
+        with patch.object(middleware, 'resolve_user_id_verified_fresh', AsyncMock(return_value=UID)), \
+             patch.object(middleware, 'require_consent', AsyncMock(side_effect=guard.ConsentRequired())):
+            self.assertEqual(await invoke('/emotion/submit'), 403)
+            self.assertEqual(await invoke('/account/delete'), 204)
+        self.assertEqual(called, ['/account/delete'])
+
+class OutboundTests(unittest.IsolatedAsyncioTestCase):
+    async def test_revocation_before_deep_insight_send_suppresses_http(self):
+        import api_deep_insight as deep
+        good = Response({'version':'v1','revision':1,'granted':True})
+        revoked = Response({'version':'v1','revision':2,'granted':False})
+        rpc = AsyncMock(side_effect=[good, revoked])
+        network = AsyncMock()
+        network.stream = unittest.mock.MagicMock()
+        network.__aenter__.return_value = network
+        settings={'endpoint':'https://model.example/v1/chat/completions', 'model':'test', 'api_key':'test'}
+        with patch.object(guard,'sb_post_rpc',rpc), \
+             patch.object(deep,'natural_reply_provider_settings',return_value=settings), \
+             patch.object(deep.httpx,'AsyncClient',return_value=network):
+            token=guard.bind_owner(UID)
+            try:
+                await guard.require_consent()
+                with self.assertRaises(guard.ConsentRequired):
+                    await deep._generate_candidate('system', {'text':'sample'})
+            finally:
+                guard.reset_owner(token)
+        network.stream.assert_not_called()
+
+class TutorialTests(unittest.IsolatedAsyncioTestCase):
+    async def test_only_tutorial_metadata_is_allowed_before_consent(self):
+        import httpx
+        from fastapi import FastAPI
+        import api_account_lifecycle as lifecycle
+        app=FastAPI()
+        lifecycle.register_account_lifecycle_routes(app)
+        update=AsyncMock(return_value={})
+        consent=AsyncMock(side_effect=guard.ConsentRequired())
+        with patch.object(lifecycle, '_require_user_id', AsyncMock(return_value=UID)), \
+             patch.object(lifecycle, '_update_or_create_profile_me', update), \
+             patch.object(guard, 'require_consent', consent), \
+             patch.object(lifecycle, '_fetch_profile_me', AsyncMock(return_value={})), \
+             patch.object(lifecycle, '_is_display_name_available', AsyncMock(return_value=True)):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='https://test') as client:
+                headers={'Authorization':'Bearer token'}
+                ok=await client.patch('/account/profile/me',headers=headers,json={'tutorial_intro_seen':True})
+                self.assertEqual(ok.status_code,200)
+                ok=await client.patch('/account/profile/me',headers=headers,json={'tutorial_intro_seen':True,'tutorial_completed':True,'tutorial_skipped':False,'tutorial_completed_at':'2026-12-23T01:00:00.000Z'})
+                self.assertEqual(ok.status_code,200)
+                skipped=await client.patch('/account/profile/me',headers=headers,json={'tutorial_completed':False,'tutorial_skipped':True,'tutorial_completed_at':None})
+                self.assertEqual(skipped.status_code,200)
+                for body in ({'display_name':'private'}, {'tutorial_completed_at':'not a timestamp'}, {'tutorial_intro_seen':True,'push_token':'private'}):
+                    response=await client.patch('/account/profile/me',headers=headers,json=body)
+                    self.assertEqual(response.status_code,403)
+        self.assertEqual(update.await_count,3)
+        self.assertEqual(consent.await_count,3)

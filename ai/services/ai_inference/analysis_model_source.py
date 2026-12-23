@@ -208,6 +208,8 @@ class SelfHostedAnalysisModelSource:
         try:
             async with httpx.AsyncClient(transport=self._transport, follow_redirects=False,
                     trust_env=False, timeout=httpx.Timeout(25.0)) as client:
+                from health_consent_guard import require_consent
+                await require_consent()
                 async with client.stream('POST', self.endpoint,
                         headers={'Authorization': 'Bearer ' + self._api_key},
                         json=dict(model=self.model, messages=messages, temperature=0,
@@ -454,6 +456,8 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         core.require(request_bytes <= SEMANTIC_MAX_REQUEST_BYTES,
                             'analysis_semantic_history_capacity_exceeded')
                         stage = 'transport'
+                        from health_consent_guard import require_consent
+                        await require_consent()
                         async with asyncio.timeout_at(phase_end), client.stream('POST', self.endpoint,
                                 headers={'Authorization': 'Bearer ' + self._api_key}, json=body,
                                 timeout=httpx.Timeout(remaining, connect=min(15.0, remaining))) as response:
@@ -690,6 +694,8 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         try:
             async with httpx.AsyncClient(transport=self._transport, follow_redirects=False,
                     trust_env=False, timeout=httpx.Timeout(SEMANTIC_HTTP_TIMEOUT_SECONDS, connect=15.0)) as client:
+                from health_consent_guard import require_consent
+                await require_consent()
                 async with client.stream('POST', self.endpoint,
                         headers={'Authorization': 'Bearer ' + self._api_key},
                         json=body) as response:
