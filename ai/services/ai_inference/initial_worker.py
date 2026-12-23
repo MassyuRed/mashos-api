@@ -48,12 +48,17 @@ async def process_one(owner, *, stop_event=None):
 async def _finish(owner, assignment):
     started = time.perf_counter()
     event = "deferred"
+    from health_consent_guard import bind_owner, reset_owner, require_consent
+    token = bind_owner(assignment['user_id'])
     try:
+        # A source call checks again immediately before every transmission.
+        await require_consent()
         outcome = await _run(owner, assignment)
         if outcome in ("question", "complete", "no_call"):
             event = outcome
         return outcome
     finally:
+        reset_owner(token)
         metric(event, elapsed_ms=(time.perf_counter() - started) * 1000)
 
 

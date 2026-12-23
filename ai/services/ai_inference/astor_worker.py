@@ -3759,8 +3759,19 @@ async def _aggregate_loop(stop_event) -> None:
         map_claim = claimed if claimed.job_type in MAP_JOB_TYPES else None
         settlement_claim = claimed if map_claim is not None or claimed.job_type in PUSH_JOB_TYPES else None
         dispatch = native_dispatch_for(claimed)
+        # Only bind single-owner analysis jobs. Global and multi-user jobs never
+        # acquire a model authorization from one participant's consent.
+        from health_consent_guard import bind_owner, reset_owner, require_consent, ConsentRequired
+        personal_ai = claimed.job_type in (MAP_JOB_TYPES | {
+            DEEP_INSIGHT_RECORD_ASSESSMENT_JOB,
+            "generate_premium_reflections_v1", "inspect_reflection_v1",
+        })
+        consent_token = None
         # Process claimed job
         try:
+            if personal_ai:
+                consent_token = bind_owner(claimed.user_id)
+                await require_consent()
             if claimed.job_type == "myprofile_latest_refresh_v1":
                 res = await _run_map_job(
                     claimed, refresh_myprofile_latest_report,
@@ -4555,6 +4566,14 @@ async def _aggregate_loop(stop_event) -> None:
             else:
                 await mark_failed(job_key=claimed.job_key, worker_id=worker_id, error=f"Unknown job_type: {claimed.job_type}")
                 logger.warning("unknown job_type. key=%s type=%s", claimed.job_key, claimed.job_type)
+        except ConsentRequired:
+            # Definite denial settles this revision rather than retrying it.
+            # A concurrent replacement still goes through its own fresh check.
+            try:
+                await mark_failed(job_key=claimed.job_key, worker_id=worker_id,
+                                  error='health_consent_required', claim=claimed)
+            except Exception:
+                logger.warning('Consent-denied job settlement unavailable; awaiting recovery')
         except MapJobClaimChanged:
             # An enqueue on this still-owned generation needs another pass. A
             # replacement worker has a different lease and must not be touched.
@@ -4668,6 +4687,9 @@ async def _aggregate_loop(stop_event) -> None:
                 if settlement_claim is not None:
                     logger.warning('Claimant could not confirm settlement; awaiting stale recovery. type=%s', claimed.job_type)
             logger.exception("job failed. key=%s type=%s err=%s", claimed.job_key, claimed.job_type, exc)
+        finally:
+            if consent_token is not None:
+                reset_owner(consent_token)
 
     logger.info("ASTOR worker stopping.")
 

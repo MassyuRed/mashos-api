@@ -11891,6 +11891,8 @@ class SelfHostedNaturalReplySource:
                     load = _initial_load.get()
                     if load is not None and load.running >= 2 and _free_initial_source_only(messages):
                         batch_option = {"emlis_batch_eligible": True}
+                from health_consent_guard import require_consent
+                await require_consent()
                 response = await client.post(self.endpoint,
                     headers={"Authorization": "Bearer " + self._api_key},
                     json={"model": self.model, "messages": messages,

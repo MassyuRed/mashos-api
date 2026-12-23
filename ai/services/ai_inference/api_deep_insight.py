@@ -243,6 +243,8 @@ async def _generate_candidate(system: str, material: dict) -> str:
         async with asyncio.timeout(timeout):
             async with httpx.AsyncClient(follow_redirects=False,
                     timeout=httpx.Timeout(timeout, connect=min(5.0, timeout))) as client:
+                from health_consent_guard import require_consent
+                await require_consent()
                 async with client.stream("POST", endpoint, headers={"Authorization": "Bearer " + key},
                                          json=request_body) as response:
                     response.raise_for_status()

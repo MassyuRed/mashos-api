@@ -651,6 +651,8 @@ class SharedPieceModelSource:
             async with asyncio.timeout(REQUEST_SECONDS):
                 async with httpx.AsyncClient(transport=self._transport, follow_redirects=False,
                         trust_env=False, timeout=httpx.Timeout(REQUEST_SECONDS, connect=5.0)) as client:
+                    from health_consent_guard import require_consent
+                    await require_consent()
                     async with client.stream('POST', self.endpoint,
                             headers={'Authorization': 'Bearer ' + self._api_key,
                                      'Content-Type': 'application/json',
