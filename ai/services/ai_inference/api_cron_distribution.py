@@ -1382,6 +1382,14 @@ async def _send_report_distribution_bundle_push(
             if not token:
                 send_status = "skipped_no_recipient"
             else:
+                # This cron path delivers record-derived reports only. Do not
+                # change unrelated account, authentication or billing pushes.
+                from health_consent_guard import require_consent, ConsentRequired
+                try:
+                    await require_consent(uid)
+                except ConsentRequired:
+                    return {"send_status": "suppressed_consent", "payload": data_payload,
+                            "bundle_families": families, "fcm_result": {}}
                 send_result = await _send_fcm_push(
                     tokens=[token],
                     title=str(payload.get("title") or "Cocolon"),
@@ -1913,3 +1921,4 @@ def register_cron_distribution_routes(app: FastAPI) -> None:
     ) -> ReportDistributionPushBatchResponse:
         _require_cron_token(request)
         return await run_report_distribution_push_once(body=body)
+

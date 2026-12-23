@@ -120,7 +120,6 @@ class NexusRecommendUsersResponse(BaseModel):
 
 
 NEXUS_SOURCE_PATHS: Dict[str, str] = {
-    "emotion_ranking": "/ranking/emotions",
     "emotion_log": "/emotion-log/feed",
     "recommend_users": "/nexus/recommend/users",
     "history_echoes": "/piece/resonances/pieces",
@@ -194,14 +193,13 @@ async def _call_registered_route_json(
 
 def _normalize_include_sections(raw: Optional[str]) -> Set[str]:
     if raw is None:
-        return {"emotion_ranking", "reflections"}
+        return {"reflections"}
     values = {
         str(part or "").strip().lower()
         for part in str(raw or "").replace("|", ",").split(",")
     }
     values.discard("")
     allowed = {
-        "emotion_ranking",
         "reflections",
         "emotion_log",
         "recommend_users",
@@ -347,19 +345,8 @@ def register_nexus_routes(app: FastAPI) -> None:
         return NexusPieceDeleteResponse(**payload)
 
     @app.get("/nexus/emotion-ranking", response_model=Any)
-    async def nexus_emotion_ranking(
-        limit: int = Query(default=5, ge=1, le=50),
-        range: str = Query(default="day"),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> Any:
-        return await _call_registered_route_json(
-            app,
-            path=NEXUS_SOURCE_PATHS["emotion_ranking"],
-            detail="Failed to load Nexus emotion ranking",
-            limit=int(limit),
-            range=str(range or "day"),
-            authorization=authorization,
-        )
+    async def nexus_emotion_ranking() -> Any:
+        raise HTTPException(status_code=410, detail="retired")
 
     @app.get("/nexus/emotion-log", response_model=Any)
     async def nexus_emotion_log(
@@ -418,7 +405,7 @@ def register_nexus_routes(app: FastAPI) -> None:
     async def nexus_bootstrap(
         include: Optional[str] = Query(
             default=None,
-            description="Comma-separated sections. Default: emotion_ranking,reflections. Use all for every Nexus tab.",
+            description="Comma-separated sections. Default: reflections. Use all for every Nexus tab.",
         ),
         reflection_limit: int = Query(default=20, ge=1, le=100),
         ranking_limit: int = Query(default=5, ge=1, le=50),
@@ -445,10 +432,6 @@ def register_nexus_routes(app: FastAPI) -> None:
                 errors[name] = str(exc)
 
         tasks = []
-        if "emotion_ranking" in include_sections:
-            tasks.append(_load_section("emotion_ranking", _call_registered_route_json(
-                app, path=NEXUS_SOURCE_PATHS["emotion_ranking"], detail="Failed to load Nexus emotion ranking",
-                limit=int(ranking_limit), period="today", authorization=authorization)))
         if "reflections" in include_sections:
             tasks.append(_load_section("reflections", build_nexus_reflections_payload(
                 viewer_user_id=str(viewer_user_id),
@@ -481,6 +464,7 @@ def register_nexus_routes(app: FastAPI) -> None:
             "source_paths": {
                 key: value
                 for key, value in NEXUS_SOURCE_PATHS.items()
-                if key in include_sections or key == "emotion_ranking"
+                if key in include_sections
             },
         }
+

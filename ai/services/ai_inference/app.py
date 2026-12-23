@@ -143,20 +143,6 @@ from api_cron_distribution import (
     register_cron_distribution_routes,
     run_report_distribution_push_once,
 )
-from api_ranking import register_ranking_routes
-from api_ranking_piece_views import register_ranking_piece_views_routes
-from api_ranking_piece_resonances import register_ranking_piece_resonances_routes
-
-# Optional: login streak routes may live in a dedicated module in some deployments.
-try:
-    from api_ranking_login_streak import register_ranking_login_streak_routes  # type: ignore
-except Exception:
-    register_ranking_login_streak_routes = None  # type: ignore
-
-try:
-    from api_ranking_login_streak import register_ranking_routes as register_ranking_routes_login_streak  # type: ignore
-except Exception:
-    register_ranking_routes_login_streak = None  # type: ignore
 from api_activity_login import register_activity_login_routes
 from api_account_status import register_account_status_routes
 from api_account_visibility import register_account_visibility_routes
@@ -166,7 +152,6 @@ from api_home_state import register_home_state_routes
 from api_notice import register_notice_routes
 from api_client_events import register_client_event_routes
 from api_input_summary import register_input_summary_routes
-from api_global_summary import register_global_summary_routes
 from api_report_reads import register_report_reads_routes
 from api_analysis_reads import register_analysis_read_routes
 from api_self_structure import register_self_structure_routes
@@ -303,7 +288,6 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
     register_subscription_live_console_routes(app)
     register_analysis_report_routes(app)
     register_cron_distribution_routes(app)
-    register_ranking_routes(app)
     register_activity_login_routes(app)
     register_account_status_routes(app)
     register_account_visibility_routes(app)
@@ -314,7 +298,6 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
     register_notice_routes(app)
     register_client_event_routes(app)
     register_input_summary_routes(app)
-    register_global_summary_routes(app)
     register_report_reads_routes(app)
     register_analysis_read_routes(app)
     register_self_structure_routes(app)
@@ -332,28 +315,11 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
     register_relationship_compat_routes(app)
     register_retired_legacy_compat_routes(app)
 
-    # Extra ranking routes (Phase: MyModel views/resonances + login streak)
-    # NOTE: Some ranking endpoints live in separate modules; ensure they are registered.
-    def _route_exists(_path: str, _method: str) -> bool:
-        for _r in app.router.routes:
-            if getattr(_r, "path", None) == _path and _method in getattr(_r, "methods", set()):
-                return True
-        return False
+    async def _retired_aggregate_route():
+        raise HTTPException(status_code=410, detail="retired")
 
-    if not _route_exists("/ranking/piece_views", "GET"):
-        register_ranking_piece_views_routes(app)
-
-    if not _route_exists("/ranking/piece_resonances", "GET"):
-        register_ranking_piece_resonances_routes(app)
-
-    # /ranking/login_streak may already exist in api_ranking.py; register it here only if missing.
-    if not _route_exists("/ranking/login_streak", "GET"):
-        if callable(register_ranking_login_streak_routes):
-            register_ranking_login_streak_routes(app)  # type: ignore
-        elif callable(register_ranking_routes_login_streak):
-            # Fallback: module may expose register_ranking_routes (includes login_streak).
-            register_ranking_routes_login_streak(app)  # type: ignore
-
+    app.get("/ranking/{retired_path:path}")(_retired_aggregate_route)
+    app.get("/global_summary")(_retired_aggregate_route)
 
     app.post("/myweb/insight", response_model=MyWebInsightResponse)(myweb_insight)
     app.post("/myweb/insight/weekly", response_model=MyWebInsightResponse)(myweb_insight_weekly)
@@ -1656,3 +1622,4 @@ def detect_lang(text: str) -> str:
         if '\u3040' <= ch <= '\u30ff' or '\u4e00' <= ch <= '\u9fff':
             return 'ja'
     return 'en'
+
