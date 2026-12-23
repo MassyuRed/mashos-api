@@ -15,7 +15,6 @@ def _emotion_submit_actions(command: HomeCommand) -> tuple[HomeDispatchAction, .
         HomeDispatchAction("notifications", "emotion_log.notify", dict(base_payload)),
         HomeDispatchAction("snapshot", "snapshot.generate", dict(base_payload, scope="global")),
         HomeDispatchAction("self_structure", "myprofile.latest_refresh", dict(base_payload)),
-        HomeDispatchAction("ranking", "ranking.refresh", dict(base_payload)),
         HomeDispatchAction("account_status", "account_status.refresh", dict(base_payload)),
         HomeDispatchAction("friend_feed", "friend_feed.refresh", dict(base_payload)),
         HomeDispatchAction("reply", "emlis_ai.reply", dict(base_payload)),
@@ -49,3 +48,4 @@ def build_dispatch_plan(command: HomeCommand) -> HomeDispatchPlan:
     builder = _DISPATCHERS.get(command.name)
     actions = builder(command) if builder is not None else ()
     return HomeDispatchPlan(command_name=command.name, actions=actions)
+

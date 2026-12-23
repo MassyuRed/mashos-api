@@ -131,7 +131,6 @@ async def _build_home_state_payload(
             "errors": {"user_id": "missing"},
         }
 
-    from api_global_summary import get_global_summary_payload
     from api_input_summary import get_input_summary_payload_for_user
     from api_notice import get_notice_current_payload_for_user
     from home_gateway.emotion_reflection_publish_service import build_emotion_reflection_quota_status
@@ -175,12 +174,11 @@ async def _build_home_state_payload(
 
     section_results = await asyncio.gather(
         _safe_section("input_summary", get_input_summary_payload_for_user(uid), defaults["input_summary"]),
-        _safe_section("global_summary", get_global_summary_payload(mode="ready_first"), defaults["global_summary"]),
         _safe_section("notices_current", get_notice_current_payload_for_user(uid, normalized_meta), defaults["notices_current"]),
         _safe_section("emotion_reflection_quota", build_emotion_reflection_quota_status(uid), defaults["emotion_reflection_quota"]),
     )
 
-    sections: Dict[str, Dict[str, Any]] = {}
+    sections: Dict[str, Dict[str, Any]] = {"global_summary": dict(defaults["global_summary"])}
     errors: Dict[str, str] = {}
     for name, payload, error in section_results:
         sections[name] = payload if isinstance(payload, dict) else dict(defaults[name])
@@ -239,3 +237,4 @@ __all__ = [
     "HOME_STATE_SOURCE_VERSIONS",
     "get_home_state",
 ]
+

@@ -195,6 +195,13 @@ async def enqueue_job(
     if not jk or not jt or not uid:
         raise ValueError("job_key/job_type/user_id are required")
 
+    receipt = None
+    if jt == "snapshot_generate_v1":
+        from health_consent_guard import require_bound_consent
+        receipt = await require_bound_consent(uid)
+    receipt_key = ({"health_consent_version": f"eq.{receipt['version']}",
+                    "health_consent_revision": f"eq.{receipt['revision']}"} if receipt else {})
+
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
     run_after = _run_after_from_debounce(
@@ -218,7 +225,7 @@ async def enqueue_job(
     resp = await sb_patch(
         f"/rest/v1/{JOBS_TABLE}",
         json=patch_running,
-        params={"job_key": f"eq.{jk}", "status": "eq.running"},
+        params={"job_key": f"eq.{jk}", "job_type": f"eq.{jt}", "user_id": f"eq.{uid}", "status": "eq.running", **receipt_key},
         prefer="return=representation",
         timeout=6.0,
     )
@@ -243,10 +250,12 @@ async def enqueue_job(
         "last_error": None,
         "updated_at": now_iso,
     }
+    if receipt:
+        patch_queue.update(health_consent_version=receipt['version'], health_consent_revision=receipt['revision'])
     resp2 = await sb_patch(
         f"/rest/v1/{JOBS_TABLE}",
         json=patch_queue,
-        params={"job_key": f"eq.{jk}", "status": "eq.queued"},
+        params={"job_key": f"eq.{jk}", "job_type": f"eq.{jt}", "user_id": f"eq.{uid}", "status": "eq.queued", **receipt_key},
         prefer="return=representation",
         timeout=6.0,
     )
@@ -264,7 +273,7 @@ async def enqueue_job(
     resp_terminal = await sb_patch(
         f"/rest/v1/{JOBS_TABLE}",
         json={**patch_queue, "attempts": 0},
-        params={"job_key": f"eq.{jk}", "status": _in_list(["done", "failed"])},
+        params={"job_key": f"eq.{jk}", "job_type": f"eq.{jt}", "user_id": f"eq.{uid}", "status": _in_list(["done", "failed"])},
         prefer="return=representation",
         timeout=6.0,
     )
@@ -289,13 +298,24 @@ async def enqueue_job(
         "max_attempts": int(max_attempts or 8),
         "updated_at": now_iso,
     }
+    if receipt:
+        row.update(health_consent_version=receipt['version'], health_consent_revision=receipt['revision'])
     resp3 = await sb_post(
         f"/rest/v1/{JOBS_TABLE}",
         json=row,
         params={"on_conflict": "job_key"},
-        prefer="resolution=merge-duplicates,return=minimal",
+        prefer=("resolution=ignore-duplicates,return=representation" if receipt else "resolution=merge-duplicates,return=minimal"),
         timeout=6.0,
     )
+    if receipt and resp3.status_code in (200, 201):
+        try:
+            inserted = resp3.json()
+        except Exception:
+            raise RuntimeError("enqueue_job insert result invalid") from None
+        if not isinstance(inserted, list) or len(inserted) != 1:
+            raise RuntimeError("enqueue_job consent generation conflict")
+    if receipt and resp3.status_code == 204:
+        raise RuntimeError("enqueue_job insert result unavailable")
     if resp3.status_code not in (200, 201, 204):
         raise RuntimeError(f"enqueue_job(insert) failed: {resp3.status_code} {(resp3.text or '')[:800]}")
 
@@ -829,3 +849,4 @@ async def requeue_stale_running_jobs(
         except Exception as exc:
             logger.error("requeue stale running job failed. key=%s err=%s", jk, exc)
     return requeued
+
