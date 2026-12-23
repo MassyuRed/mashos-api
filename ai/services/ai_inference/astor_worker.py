@@ -243,21 +243,6 @@ from piece_generation_store import (  # type: ignore
     fail_reflection as fail_generated_reflection,
 )
 
-from astor_ranking_boards import (  # type: ignore
-    EMOTIONS_METRIC,
-    RANKING_BOARDS_TABLE,
-    RANKING_BOARD_VERSION,
-    BOARD_STATUS_READY,
-    fail_ranking_board,
-    promote_ranking_board,
-    select_board_rows,
-    upsert_ranking_board_draft,
-)
-from astor_ranking_kernel import (  # type: ignore
-    RANKING_RANGE_KEYS as RANKING_BOARD_RANGE_KEYS,
-    generate_ranking_board,
-)
-
 from astor_account_status_store import (  # type: ignore
     ACCOUNT_STATUS_SUMMARIES_TABLE,
     ACCOUNT_STATUS_VERSION,
@@ -409,7 +394,7 @@ def _parse_job_types(raw: str) -> List[str]:
     xs: List[str] = []
     for p in (raw or "").split(","):
         s = p.strip()
-        if s:
+        if s and s not in {"refresh_ranking_board_v1", "inspect_ranking_board_v1"}:
             xs.append(s)
     return xs
 
@@ -459,9 +444,11 @@ def _resolve_worker_job_types() -> List[str]:
     if raw is not None and str(raw).strip():
         job_types = _parse_job_types(str(raw))
         include_required = _env_bool("ASTOR_WORKER_INCLUDE_REQUIRED_JOB_TYPES", True)
-        return _merge_required_job_types(job_types) if include_required else job_types
+        return _merge_required_job_types(job_types) if include_required else (job_types or ["retired_ranking_disabled"])
 
     profile = (os.getenv("ASTOR_WORKER_PROFILE") or "all").strip().lower() or "all"
+    if profile == "ranking":
+        return ["retired_ranking_disabled"]
     return list(JOB_TYPE_PROFILES.get(profile) or JOB_TYPE_PROFILES["all"])
 
 
@@ -551,10 +538,9 @@ def _consent_job_scope(job):
         DEEP_INSIGHT_RECORD_ASSESSMENT_JOB, "snapshot_generate_v1",
         "analyze_emotion_structure_standard_v1", "analyze_emotion_structure_deep_v1",
         "generate_premium_reflections_v1", "inspect_reflection_v1",
-        "refresh_account_status_v1", "inspect_account_status_v1",
     }
     multi = {
-        "refresh_ranking_board_v1", "inspect_ranking_board_v1",
+        "refresh_account_status_v1", "inspect_account_status_v1",
         "refresh_friend_feed_v1", "inspect_friend_feed_v1",
         "refresh_global_summary_v1", "inspect_global_summary_v1",
     }
@@ -966,37 +952,7 @@ async def _upsert_analysis_result(*, row: Dict[str, Any]) -> bool:
     return resp.status_code in (200, 201, 204)
 
 
-async def _fetch_ranking_board_row_by_id(board_id: str) -> Optional[Dict[str, Any]]:
-    bid = str(board_id or "").strip()
-    if not bid:
-        return None
-    resp = await sb_get(
-        f"/rest/v1/{RANKING_BOARDS_TABLE}",
-        params={
-            "metric_key": f"eq.{EMOTIONS_METRIC}",
-            "select": "id,metric_key,status,payload,source_hash,version,meta,created_at,updated_at,published_at",
-            "id": f"eq.{bid}",
-            "limit": "1",
-        },
-        timeout=8.0,
-    )
-    if resp.status_code not in (200, 206):
-        raise RuntimeError(
-            f"fetch ranking_board by id failed: {resp.status_code} {(resp.text or '')[:800]}"
-        )
-    rows = resp.json()
-    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
-        return rows[0]
-    return None
-
-
-try:
-    _ASTOR_RANKING_BOARD_MAX_ROWS = int(os.getenv("ASTOR_RANKING_BOARD_MAX_ROWS", "200") or "200")
-except Exception:
-    _ASTOR_RANKING_BOARD_MAX_ROWS = 200
-
-
-def _coerce_ranking_int(value: Any) -> Optional[int]:
+def _coerce_summary_int(value: Any) -> Optional[int]:
     if value is None or value == "" or isinstance(value, bool):
         return None
     try:
@@ -1006,163 +962,6 @@ def _coerce_ranking_int(value: Any) -> Optional[int]:
             return int(float(str(value)))
         except Exception:
             return None
-
-
-def _validate_ranking_board_payload(metric_key: str, payload: Any) -> List[str]:
-    flags: List[str] = []
-    mk = str(metric_key or "").strip()
-    if not mk:
-        flags.append("metric_key_missing")
-        return flags
-    if mk != EMOTIONS_METRIC:
-        flags.append(f"unsupported_metric:{mk}")
-
-    if not isinstance(payload, dict):
-        flags.append("payload_missing")
-        return flags
-
-    version = str(payload.get("version") or "").strip()
-    if version != RANKING_BOARD_VERSION:
-        flags.append(f"version_mismatch:{version or 'missing'}")
-
-    ranges = payload.get("ranges")
-    if not isinstance(ranges, dict):
-        flags.append("ranges_missing")
-        return flags
-
-    for rk in list(RANKING_BOARD_RANGE_KEYS or []):
-        if rk not in ranges:
-            flags.append(f"range_missing:{rk}")
-            continue
-
-        rows = select_board_rows(payload, rk)
-        if not isinstance(rows, list):
-            flags.append(f"range_not_list:{rk}")
-            continue
-        if len(rows) > _ASTOR_RANKING_BOARD_MAX_ROWS:
-            flags.append(f"range_too_large:{rk}:{len(rows)}")
-
-        for idx, row in enumerate(rows):
-            if not isinstance(row, dict):
-                flags.append(f"row_not_object:{rk}:{idx}")
-                continue
-
-            if _coerce_ranking_int(row.get("rank")) is None:
-                flags.append(f"rank_invalid:{rk}:{idx}")
-
-            if not str(row.get("emotion") or "").strip():
-                flags.append(f"emotion_missing:{rk}:{idx}")
-            if (
-                _coerce_ranking_int(row.get("value")) is None
-                and _coerce_ranking_int(row.get("count")) is None
-            ):
-                flags.append(f"value_missing:{rk}:{idx}")
-
-    return flags
-
-
-async def _handle_refresh_ranking_board_v1(*, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    metric_key = str((payload or {}).get("metric_key") or "").strip()
-    if not metric_key:
-        raise ValueError("payload.metric_key is required")
-    if metric_key != EMOTIONS_METRIC:
-        # Older jobs settle normally without a board_id or follow-up inspection.
-        return {"status": "skipped_retired_ranking"}
-
-    uid = str(user_id or "").strip()
-    if not uid:
-        raise ValueError("user_id is required")
-
-    trigger = str((payload or {}).get("trigger") or "worker").strip() or "worker"
-    requested_at = str((payload or {}).get("requested_at") or _now_iso_z()).strip() or _now_iso_z()
-
-    board_payload = await generate_ranking_board(metric_key)
-    board_row = await upsert_ranking_board_draft(
-        metric_key,
-        board_payload,
-        meta={
-            "trigger": trigger,
-            "requested_at": requested_at,
-            "job_type": "refresh_ranking_board_v1",
-            "kernel": "rpc_kernel_v1",
-        },
-        version=1,
-    )
-
-    return {
-        "status": "ok",
-        "user_id": uid,
-        "metric_key": metric_key,
-        "board_id": str((board_row or {}).get("id") or ""),
-        "board_status": str((board_row or {}).get("status") or ""),
-        "source_hash": str((board_row or {}).get("source_hash") or ""),
-    }
-
-
-async def _handle_inspect_ranking_board_v1(*, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
-    requested_metric = str((payload or {}).get("metric_key") or "").strip()
-    if requested_metric and requested_metric != EMOTIONS_METRIC:
-        return {"status": "skipped_retired_ranking"}
-
-    uid = str(user_id or "").strip()
-    if not uid:
-        raise ValueError("user_id is required")
-
-    board_id = str((payload or {}).get("board_id") or "").strip()
-    if not board_id:
-        raise ValueError("payload.board_id is required")
-
-    board_row = await _fetch_ranking_board_row_by_id(board_id)
-    if not board_row:
-        return {"status": "missing", "user_id": uid, "board_id": board_id}
-
-    metric_key = str(board_row.get("metric_key") or "").strip()
-    if metric_key != EMOTIONS_METRIC:
-        return {"status": "skipped_retired_ranking"}
-    board_payload = board_row.get("payload") if isinstance(board_row.get("payload"), dict) else {}
-    flags = _validate_ranking_board_payload(metric_key, board_payload)
-
-    if flags:
-        failed = await fail_ranking_board(
-            board_id,
-            "ranking board inspection failed",
-            flags={
-                "issues": flags,
-                "metric_key": metric_key,
-                "inspector": "inspect_ranking_board_v1",
-            },
-        )
-        return {
-            "status": "failed",
-            "user_id": uid,
-            "board_id": board_id,
-            "metric_key": metric_key,
-            "source_hash": str(board_row.get("source_hash") or ""),
-            "flags": flags,
-            "board_status": str((failed or {}).get("status") or ""),
-        }
-
-    promoted = await promote_ranking_board(
-        board_id,
-        extra_meta={
-            "inspection": {
-                "checked_at": _now_iso_z(),
-                "inspector": "inspect_ranking_board_v1",
-                "metric_key": metric_key,
-                "flags": [],
-            }
-        },
-    )
-    return {
-        "status": "ready",
-        "user_id": uid,
-        "board_id": board_id,
-        "metric_key": metric_key,
-        "source_hash": str(board_row.get("source_hash") or ""),
-        "board_status": str((promoted or {}).get("status") or ""),
-        "flags": [],
-    }
-
 
 
 async def _fetch_account_status_summary_row_by_id(summary_id: str) -> Optional[Dict[str, Any]]:
@@ -1211,7 +1010,7 @@ def _validate_account_status_payload(payload: Any) -> List[str]:
         if key not in totals:
             flags.append(f"total_missing:{key}")
             continue
-        coerced = _coerce_ranking_int(totals.get(key))
+        coerced = _coerce_summary_int(totals.get(key))
         if coerced is None:
             flags.append(f"total_invalid:{key}")
         elif coerced < 0:
@@ -1588,7 +1387,7 @@ def _validate_global_summary_payload(payload: Any) -> List[str]:
         if key not in totals:
             flags.append(f"total_missing:{key}")
             continue
-        coerced = _coerce_ranking_int(totals.get(key))
+        coerced = _coerce_summary_int(totals.get(key))
         if coerced is None:
             flags.append(f"total_invalid:{key}")
         elif coerced < 0:
@@ -4205,75 +4004,6 @@ async def _aggregate_loop(stop_event) -> None:
                     claimed.user_id,
                     insp_res,
                 )
-            elif claimed.job_type == "refresh_ranking_board_v1":
-                ranking_res = await _handle_refresh_ranking_board_v1(
-                    user_id=claimed.user_id,
-                    payload=(claimed.payload or {}),
-                )
-                done = await mark_done_if_unchanged(
-                    job_key=claimed.job_key,
-                    worker_id=worker_id,
-                    expected_updated_at=claimed.updated_at,
-                )
-                if not done:
-                    await requeue(
-                        job_key=claimed.job_key,
-                        worker_id=worker_id,
-                        error="updated_while_running",
-                        delay_seconds=1,
-                    )
-                else:
-                    try:
-                        board_id = str((ranking_res or {}).get("board_id") or "").strip()
-                        metric_key = str((ranking_res or {}).get("metric_key") or (claimed.payload or {}).get("metric_key") or "").strip()
-                        board_status = str((ranking_res or {}).get("board_status") or "").strip().lower()
-                        if board_id and metric_key and board_status != BOARD_STATUS_READY:
-                            await enqueue_job(
-                                job_key=f"inspect_ranking_board:{metric_key}:{board_id}",
-                                job_type="inspect_ranking_board_v1",
-                                user_id=claimed.user_id,
-                                payload={
-                                    "board_id": board_id,
-                                    "metric_key": metric_key,
-                                    "source_hash": (ranking_res or {}).get("source_hash"),
-                                    "trigger": "refresh_ranking_board_v1",
-                                    "requested_at": (claimed.payload or {}).get("requested_at"),
-                                },
-                                priority=24,
-                            )
-                    except Exception as exc:
-                        logger.error("Ranking inspect enqueue failed: %s", exc)
-                logger.info(
-                    "job done. key=%s type=%s user=%s res=%s",
-                    claimed.job_key,
-                    claimed.job_type,
-                    claimed.user_id,
-                    ranking_res,
-                )
-            elif claimed.job_type == "inspect_ranking_board_v1":
-                insp_res = await _handle_inspect_ranking_board_v1(
-                    user_id=claimed.user_id,
-                    payload=(claimed.payload or {}),
-                )
-                done = await mark_done_if_unchanged(
-                    job_key=claimed.job_key,
-                    worker_id=worker_id,
-                    expected_updated_at=claimed.updated_at,
-                )
-                if not done:
-                    await requeue(
-                        job_key=claimed.job_key,
-                        worker_id=worker_id,
-                        error="updated_while_running",
-                        delay_seconds=1,
-                    )
-                logger.info(
-                    "job done. key=%s type=%s user=%s res=%s",
-                    claimed.job_key,
-                    claimed.job_type,
-                    claimed.user_id,
-                    insp_res,
-                )
             elif claimed.job_type == "refresh_account_status_v1":
                 account_status_res = await _handle_refresh_account_status_v1(
                     user_id=claimed.user_id,
@@ -4647,17 +4377,6 @@ async def _aggregate_loop(stop_event) -> None:
                             reflection_id = str(((claimed.payload or {}).get("reflection_id")) or "").strip()
                             if reflection_id:
                                 await fail_generated_reflection(reflection_id=reflection_id)
-                        elif claimed.job_type == "inspect_ranking_board_v1":
-                            board_id = str(((claimed.payload or {}).get("board_id")) or "").strip()
-                            if board_id:
-                                await fail_ranking_board(
-                                    board_id,
-                                    str(exc),
-                                    flags={
-                                        "job_type": "inspect_ranking_board_v1",
-                                        "phase": "worker_exception",
-                                    },
-                                )
                         elif claimed.job_type == "inspect_account_status_v1":
                             summary_id = str(((claimed.payload or {}).get("summary_id")) or "").strip()
                             if summary_id:

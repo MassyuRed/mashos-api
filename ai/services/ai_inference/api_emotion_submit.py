@@ -63,7 +63,6 @@ except ImportError:  # pragma: no cover
     ConfigDict = None  # type: ignore
 
 from astor_core import AstorEngine, AstorRequest, AstorMode, AstorEmotionPayload
-from astor_ranking_enqueue import enqueue_ranking_board_refresh
 from astor_account_status_enqueue import enqueue_account_status_refresh
 from astor_emotion_log_feed_enqueue import enqueue_emotion_log_feed_refresh_many
 from astor_global_summary_enqueue import enqueue_global_summary_refresh
@@ -1974,17 +1973,6 @@ async def _post_submit_background_async(
                         )
                 except Exception as exc:
                     logger.error("Snapshot enqueue failed (bg)")
-
-                try:
-                    await enqueue_ranking_board_refresh(
-                        metric_key="emotions",
-                        user_id=user_id,
-                        trigger="emotion_submit",
-                        requested_at=created_at,
-                        debounce=True,
-                    )
-                except Exception as exc:
-                    logger.error("Emotion aggregate enqueue failed (bg)")
 
                 try:
                     await enqueue_account_status_refresh(

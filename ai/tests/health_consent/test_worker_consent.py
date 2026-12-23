@@ -44,7 +44,7 @@ class JobScopeTests(unittest.TestCase):
             return astor_worker._consent_job_scope(SimpleNamespace(job_type=kind,user_id=uid,payload=payload or {}))
         for kind in ('snapshot_generate_v1','analyze_emotion_structure_standard_v1','analyze_emotion_structure_deep_v1','myprofile_latest_refresh_v1'):
             self.assertEqual(scope(kind),'personal')
-        for kind in ('refresh_ranking_board_v1','refresh_friend_feed_v1','refresh_global_summary_v1'):
+        for kind in ('refresh_friend_feed_v1','refresh_global_summary_v1','refresh_account_status_v1','inspect_account_status_v1'):
             self.assertEqual(scope(kind),'multi')
         self.assertEqual(scope('refresh_account_status_v1',payload={'target_user_id':'00000000-0000-0000-0000-000000000001'}),'multi')
         self.assertEqual(scope('send_fcm_push_v1'),'other')
@@ -150,3 +150,46 @@ class EffectRevisionTests(unittest.IsolatedAsyncioTestCase):
              patch.object(guard,'sb_post_rpc',AsyncMock(return_value=Reply())):
             with self.assertRaises(guard.ConsentRequired): await transport.process_effect(object(),Stop())
         run.assert_not_awaited()
+
+    async def test_effect_passes_original_token_and_receipt_without_cross_owner(self):
+        import emlis_cloud_transport as transport
+        class Stop:
+            def is_set(self): return False
+        class Reply:
+            status_code=200
+            def json(self): return {'version':'v1','revision':2,'granted':True}
+        token='00000000-0000-0000-0000-000000000044'
+        task={'owner_id':UID,'consent_version':'v1','consent_revision':2,'material':{'user_id':UID},
+              'p_kind':'map','p_input_id':'00000000-0000-0000-0000-000000000055','p_token':token}
+        run=AsyncMock(return_value='queued')
+        with patch.object(transport,'take',AsyncMock(return_value=task)), \
+             patch.object(transport,'_process_effect_task',run), \
+             patch.object(guard,'sb_post_rpc',AsyncMock(return_value=Reply())):
+            self.assertEqual(await transport.process_effect(object(),Stop()),'queued')
+        self.assertEqual(run.await_args.args[1]['p_token'],token)
+        self.assertEqual(run.await_args.args[1]['consent_revision'],2)
+        task['material']['user_id']='00000000-0000-0000-0000-000000000099'
+        run.reset_mock()
+        with patch.object(transport,'take',AsyncMock(return_value=task)), \
+             patch.object(transport,'_process_effect_task',run):
+            with self.assertRaisesRegex(ValueError,'effect owner mismatch'):
+                await transport.process_effect(object(),Stop())
+        run.assert_not_awaited()
+
+class RetiredRankingTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_effect_is_settled_without_creating_ranking(self):
+        import emlis_cloud_transport as t
+        store=type('Store',(),{})(); store._rpc=AsyncMock(return_value=True)
+        task={'material':{'user_id':UID},'p_kind':'ranking','p_input_id':'input','p_token':'token'}
+        self.assertEqual(await t._process_effect_task(store,task),'skipped')
+        self.assertEqual(store._rpc.await_args.args,('emlis_cloud_skip_aggregate',{'p_input_id':'input','p_token':'token','p_kind':'ranking'}))
+
+    def test_old_worker_profiles_cannot_schedule_ranking(self):
+        import os, astor_worker as worker, astor_job_types as types
+        with patch.dict(os.environ,{'ASTOR_WORKER_PROFILE':'ranking'},clear=True):
+            self.assertEqual(worker._resolve_worker_job_types(),['retired_ranking_disabled'])
+        with patch.dict(os.environ,{'ASTOR_WORKER_JOB_TYPES':'refresh_ranking_board_v1,inspect_ranking_board_v1','ASTOR_WORKER_INCLUDE_REQUIRED_JOB_TYPES':'false'},clear=True):
+            self.assertEqual(worker._resolve_worker_job_types(),['retired_ranking_disabled'])
+        self.assertNotIn('refresh_ranking_board_v1',types.REQUIRED_JOB_TYPES)
+        self.assertNotIn('inspect_ranking_board_v1',types.REQUIRED_JOB_TYPES)
+        self.assertFalse(hasattr(worker,'_handle_refresh_ranking_board_v1'))

@@ -19,8 +19,6 @@ REQUIRED_JOB_TYPES = [
     "inspect_reflection_v1",
     # Claim already queued report jobs so they can be settled without report writes.
     *RETIRED_EMOTION_REPORT_JOBS,
-    "refresh_ranking_board_v1",
-    "inspect_ranking_board_v1",
     "refresh_account_status_v1",
     "inspect_account_status_v1",
     "refresh_friend_feed_v1",
@@ -40,7 +38,6 @@ JOB_TYPE_PROFILES = {
         "refresh_account_status_v1",
         "refresh_friend_feed_v1",
         "refresh_global_summary_v1",
-        "refresh_ranking_board_v1",
     ],
     "analysis": [
         "analyze_emotion_structure_standard_v1",
@@ -54,14 +51,9 @@ JOB_TYPE_PROFILES = {
     "inspect": [
         "inspect_reflection_v1",
         "inspect_emotion_report_v1",
-        "inspect_ranking_board_v1",
         "inspect_account_status_v1",
         "inspect_friend_feed_v1",
         "inspect_global_summary_v1",
-    ],
-    "ranking": [
-        "refresh_ranking_board_v1",
-        "inspect_ranking_board_v1",
     ],
     "summary": [
         "refresh_account_status_v1",

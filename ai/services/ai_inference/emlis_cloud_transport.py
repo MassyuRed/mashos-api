@@ -134,7 +134,11 @@ async def _process_effect_task(store, task):
             except Exception:
                 pass  # The notification transaction is complete.
         return "queued" if viewers else "skipped"
-    if kind not in ("map", "snapshot", "ranking", "account", "global"):
+    if kind == "ranking":
+        # Retired effects are settled without creating ranking work.
+        confirmed = await store._rpc("emlis_cloud_skip_aggregate", {**identity, "p_kind": kind})
+        return "skipped" if confirmed is True else "uncertain"
+    if kind not in ("map", "snapshot", "account", "global"):
         return "uncertain"
 
     from aggregate_effects import queue_aggregate
