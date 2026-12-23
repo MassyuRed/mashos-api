@@ -102,6 +102,7 @@ class TutorialTests(unittest.IsolatedAsyncioTestCase):
              patch.object(lifecycle, '_update_or_create_profile_me', update), \
              patch.object(guard, 'require_consent', consent), \
              patch.object(lifecycle, '_fetch_profile_me', AsyncMock(return_value={})), \
+             patch.object(lifecycle, '_fetch_auth_user', AsyncMock(return_value={'id': UID, 'user_metadata': {'display_name': 'registered'}})), \
              patch.object(lifecycle, '_is_display_name_available', AsyncMock(return_value=True)):
             async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='https://test') as client:
                 headers={'Authorization':'Bearer token'}
@@ -116,3 +117,56 @@ class TutorialTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(response.status_code,403)
         self.assertEqual(update.await_count,3)
         self.assertEqual(consent.await_count,3)
+
+class InitializationTests(unittest.IsolatedAsyncioTestCase):
+    async def test_signup_only_first_verified_name_and_safe_push_fields(self):
+        import httpx
+        from fastapi import FastAPI
+        import api_account_lifecycle as lifecycle
+        app=FastAPI(); lifecycle.register_account_lifecycle_routes(app)
+        update=AsyncMock(return_value={})
+        fetch=AsyncMock(return_value={})
+        auth=AsyncMock(return_value={'id':UID,'user_metadata':{'display_name':'registered'}})
+        with patch.object(lifecycle,'_require_user_id',AsyncMock(return_value=UID)), \
+             patch.object(lifecycle,'_fetch_profile_me',fetch), \
+             patch.object(lifecycle,'_fetch_auth_user',auth), \
+             patch.object(lifecycle,'_update_or_create_profile_me',update), \
+             patch.object(guard,'require_consent',AsyncMock(side_effect=guard.ConsentRequired())):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='https://test') as client:
+                headers={'Authorization':'Bearer token'}
+                good=await client.patch('/account/profile/me',headers=headers,json={'display_name':'registered','push_platform':'ios'})
+                self.assertEqual(good.status_code,200)
+                self.assertTrue(update.await_args.kwargs['restrict_initial_name'])
+                platform=await client.patch('/account/profile/me',headers=headers,json={'push_platform':'android'})
+                self.assertEqual(platform.status_code,200)
+                clear=await client.patch('/account/profile/me',headers=headers,json={'push_token':None,'push_platform':'ios','push_token_updated_at':'2026-12-23T01:00:00.000Z'})
+                self.assertEqual(clear.status_code,200)
+                for body in ({'display_name':'unverified'}, {'push_token':'secret'}, {'push_platform':'private note'}, {'display_name':'registered','push_enabled':True}):
+                    result=await client.patch('/account/profile/me',headers=headers,json=body)
+                    self.assertEqual(result.status_code,403)
+                auth.return_value={'id':UID,'user_metadata':{'displayName':'legacy'}}
+                legacy=await client.patch('/account/profile/me',headers=headers,json={'display_name':'legacy','push_platform':'ios'})
+                self.assertEqual(legacy.status_code,200)
+                auth.return_value={'id':UID,'user_metadata':{}}
+                fallback=await client.patch('/account/profile/me',headers=headers,json={'display_name':'ユーザー'})
+                self.assertEqual(fallback.status_code,200)
+                auth.return_value={'id':UID,'user_metadata':{'display_name':'registered'}}
+                fetch.return_value={'display_name':'existing'}
+                result=await client.patch('/account/profile/me',headers=headers,json={'display_name':'registered'})
+                self.assertEqual(result.status_code,403)
+        self.assertEqual(update.await_count,5)
+
+    async def test_initial_name_compare_and_set_prevents_concurrent_overwrite(self):
+        from fastapi import HTTPException
+        import api_account_lifecycle as lifecycle
+        class Response:
+            status_code=200
+            text=''
+            def json(self): return []
+        rpc=AsyncMock(return_value=Response())
+        with patch.object(lifecycle,'_fetch_profile_me',AsyncMock(return_value={'display_name':None})), \
+             patch.object(lifecycle,'sb_patch',rpc):
+            with self.assertRaises(HTTPException) as error:
+                await lifecycle._update_or_create_profile_me(UID,authorization='Bearer token',display_name='registered',restrict_initial_name=True)
+            self.assertEqual(error.exception.status_code,409)
+        self.assertEqual(rpc.await_args.kwargs['params']['or'],'(display_name.is.null,display_name.eq.)')

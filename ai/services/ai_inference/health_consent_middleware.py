@@ -12,6 +12,7 @@ from supabase_auth_token_cache import resolve_user_id_verified_fresh
 # remain available independently of health consent; their own auth remains in force.
 _EXEMPT = _ADMIN_ROUTES | _PROBES | _SERVICE_ROUTES | {
     ('POST', '/account/delete'),
+    ('DELETE', '/account/web-push/subscriptions'),
     ('GET', '/public/profile/by-share-code'),
     ('GET', '/public/profile/by-friend-code'),
     # PATCH itself enforces the tutorial-only exception inside the handler.

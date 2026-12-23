@@ -80,3 +80,15 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                     self.assertEqual(result.status_code,200)
                     self.assertIsNone(result.json()['display_name'])
                     self.assertIsNone(result.json()['connect_code'])
+
+    async def test_unconsented_logout_can_remove_only_own_push_subscription(self):
+        import api_web_push as push
+        app=application.create_application()
+        rpc=AsyncMock(return_value={'removed':True})
+        with patch.object(push,'_fetch_auth_user',AsyncMock(return_value={'id':UID})), \
+             patch.object(push,'endpoint_origin',return_value='https://push.test'), \
+             patch.object(push,'web_push_rpc',rpc):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='https://test') as client:
+                result=await client.request('DELETE','/account/web-push/subscriptions',headers={'Authorization':'Bearer test'},json={'endpoint':'https://push.test/fake','user_id':'another-person'})
+                self.assertEqual(result.status_code,200)
+        self.assertEqual(rpc.await_args.args[1],{'p_owner':UID,'p_endpoint':'https://push.test/fake'})

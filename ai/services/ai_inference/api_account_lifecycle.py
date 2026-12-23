@@ -261,6 +261,7 @@ async def _update_or_create_profile_me(
     tutorial_skipped: Any = _UNSET,
     tutorial_completed_at: Any = _UNSET,
     tutorial_intro_seen: Any = _UNSET,
+    restrict_initial_name: bool = False,
 ) -> Dict[str, Any]:
     existing = await _fetch_profile_me(user_id)
 
@@ -298,14 +299,17 @@ async def _update_or_create_profile_me(
     if existing:
         resp = await sb_patch(
             "/rest/v1/profiles",
-            params={"id": f"eq.{user_id}"},
+            params={"id": f"eq.{user_id}", **({"or": "(display_name.is.null,display_name.eq.)"} if restrict_initial_name else {})},
             json=update_fields,
             prefer="return=representation",
             timeout=8.0,
         )
         if resp.status_code not in (200, 204):
             _raise_profile_update_error(resp, operation="patch", redact_body=push_token is not _UNSET)
-        return _pick_row(resp) or await _fetch_profile_me(user_id)
+        saved = _pick_row(resp)
+        if restrict_initial_name and not saved:
+            raise HTTPException(status_code=409, detail="Profile name already initialized")
+        return saved or await _fetch_profile_me(user_id)
 
     insert_payload: Dict[str, Any] = {
         "id": user_id,
@@ -330,14 +334,23 @@ async def _update_or_create_profile_me(
 
 
 def _tutorial_only_patch(payload: Dict[str, Any]) -> bool:
-    allowed = {"tutorial_intro_seen", "tutorial_completed", "tutorial_skipped", "tutorial_completed_at"}
+    allowed = {"tutorial_intro_seen", "tutorial_completed", "tutorial_skipped", "tutorial_completed_at", "push_platform", "push_token", "push_token_updated_at"}
     if not payload or not set(payload) <= allowed:
         return False
     for key in ("tutorial_intro_seen", "tutorial_completed", "tutorial_skipped"):
         if key in payload and type(payload[key]) is not bool:
             return False
-    if "tutorial_completed_at" in payload:
-        value = payload["tutorial_completed_at"]
+    if "push_platform" in payload and payload["push_platform"] not in (None, "ios", "android", "web"):
+        return False
+    # Logout can clear a device token, but an unconsented user cannot register one.
+    if "push_token" in payload and payload["push_token"] is not None:
+        return False
+    if "push_token_updated_at" in payload and ("push_token" not in payload or payload["push_token"] is not None):
+        return False
+    for date_key in ("tutorial_completed_at", "push_token_updated_at"):
+        if date_key not in payload:
+            continue
+        value = payload[date_key]
         if value is not None:
             if type(value) is not str or len(value) > 32:
                 return False
@@ -393,12 +406,27 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
         except AttributeError:
             payload = body.dict(exclude_unset=True)
 
+        restrict_initial_name = False
         if not _tutorial_only_patch(payload):
             from health_consent_guard import require_consent, ConsentRequired, ConsentUnavailable
             try:
                 await require_consent(me)
             except ConsentRequired:
-                raise HTTPException(403, "health_consent_required") from None
+                # Permit the first name only if it matches the verified signup
+                # metadata; protect the final write against concurrent changes.
+                name = _coerce_account_display_name(payload.get("display_name"))
+                remainder = {k: v for k, v in payload.items() if k != "display_name"}
+                if name is None or (remainder and not _tutorial_only_patch(remainder)):
+                    raise HTTPException(403, "health_consent_required") from None
+                auth_user = await _fetch_auth_user(authorization)
+                meta = auth_user.get("user_metadata") if isinstance(auth_user.get("user_metadata"), dict) else {}
+                existing = await _fetch_profile_me(me)
+                signup_name = _coerce_generated_display_name(meta.get("display_name") or meta.get("displayName")) or "ユーザー"
+                if (str(auth_user.get("id") or "") != me
+                        or signup_name != name
+                        or _coerce_display_name(existing.get("display_name"))):
+                    raise HTTPException(403, "health_consent_required") from None
+                restrict_initial_name = True
             except ConsentUnavailable:
                 raise HTTPException(503, "Unavailable") from None
 
@@ -415,6 +443,7 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
             tutorial_skipped=payload.get("tutorial_skipped", _UNSET),
             tutorial_completed_at=payload.get("tutorial_completed_at", _UNSET),
             tutorial_intro_seen=payload.get("tutorial_intro_seen", _UNSET),
+            restrict_initial_name=restrict_initial_name,
         )
         return AccountProfileMeResponse(
             user_id=me,
