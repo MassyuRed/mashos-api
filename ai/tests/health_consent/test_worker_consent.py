@@ -193,3 +193,18 @@ class RetiredRankingTests(unittest.IsolatedAsyncioTestCase):
         self.assertNotIn('refresh_ranking_board_v1',types.REQUIRED_JOB_TYPES)
         self.assertNotIn('inspect_ranking_board_v1',types.REQUIRED_JOB_TYPES)
         self.assertFalse(hasattr(worker,'_handle_refresh_ranking_board_v1'))
+
+    async def test_legacy_ranking_producer_never_writes_a_job(self):
+        import astor_job_queue as q
+        writes=AsyncMock()
+        with patch.object(q,'ensure_supabase_config'), patch.object(q,'sb_patch',writes), patch.object(q,'sb_post',writes):
+            self.assertIsNone(await q.enqueue_job(job_key='old',job_type='refresh_ranking_board_v1',user_id=UID,payload={}))
+        writes.assert_not_awaited()
+
+    def test_home_plan_does_not_create_ranking_actions(self):
+        from home_gateway.command_types import HomeCommand
+        from home_gateway.dispatch_planner import build_dispatch_plan
+        for command in ('emotion.submit','emotion.reflection.publish'):
+            plan=build_dispatch_plan(HomeCommand(name=command))
+            self.assertFalse(any('ranking' in action.family or 'ranking' in action.action for action in plan.actions))
+            self.assertTrue(any(action.action=='emlis_ai.reply' for action in plan.actions))

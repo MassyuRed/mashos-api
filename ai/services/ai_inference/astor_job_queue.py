@@ -273,6 +273,8 @@ async def enqueue_job(
     uid = str(user_id or "").strip()
     if not jk or not jt or not uid:
         raise ValueError("job_key/job_type/user_id are required")
+    if jt in {"refresh_ranking_board_v1", "inspect_ranking_board_v1"}:
+        return  # Retired: never create or reactivate ranking work.
 
     personal_types = MAP_JOB_TYPES | {
         "deep_insight_records_assessment_v1", "snapshot_generate_v1",
