@@ -35,3 +35,16 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
             self.assertEqual(await initial_worker._finish(owner, {'user_id':UID}), 'complete')
             self.assertEqual(rpc.await_count,2)
             with self.assertRaises(guard.ConsentUnavailable): await guard.require_consent()
+
+class JobScopeTests(unittest.TestCase):
+    def test_personal_and_multi_user_jobs_are_not_confused(self):
+        import astor_worker
+        from types import SimpleNamespace
+        def scope(kind, uid=UID, payload=None):
+            return astor_worker._consent_job_scope(SimpleNamespace(job_type=kind,user_id=uid,payload=payload or {}))
+        for kind in ('snapshot_generate_v1','analyze_emotion_structure_standard_v1','analyze_emotion_structure_deep_v1','myprofile_latest_refresh_v1'):
+            self.assertEqual(scope(kind),'personal')
+        for kind in ('refresh_ranking_board_v1','refresh_friend_feed_v1','refresh_global_summary_v1'):
+            self.assertEqual(scope(kind),'multi')
+        self.assertEqual(scope('refresh_account_status_v1',payload={'target_user_id':'00000000-0000-0000-0000-000000000001'}),'multi')
+        self.assertEqual(scope('send_fcm_push_v1'),'other')

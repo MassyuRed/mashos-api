@@ -545,6 +545,26 @@ async def _run_worker_maintenance(
             logger.warning("queue stats fetch failed. worker_id=%s err=%s", worker_id, exc)
 
 
+def _consent_job_scope(job):
+    personal = MAP_JOB_TYPES | {
+        DEEP_INSIGHT_RECORD_ASSESSMENT_JOB, "snapshot_generate_v1",
+        "analyze_emotion_structure_standard_v1", "analyze_emotion_structure_deep_v1",
+        "generate_premium_reflections_v1", "inspect_reflection_v1",
+        "refresh_account_status_v1", "inspect_account_status_v1",
+    }
+    multi = {
+        "refresh_ranking_board_v1", "inspect_ranking_board_v1",
+        "refresh_friend_feed_v1", "inspect_friend_feed_v1",
+        "refresh_global_summary_v1", "inspect_global_summary_v1",
+    }
+    if job.job_type in multi:
+        return "multi"
+    if job.job_type in personal:
+        target = (job.payload or {}).get("target_user_id")
+        return "multi" if target and str(target) != str(job.user_id) else "personal"
+    return "other"
+
+
 async def _handle_snapshot_generate_v1(*, user_id: str, payload: dict) -> dict:
     """Generate internal/public material snapshots for a user (v1).
 
@@ -3759,17 +3779,15 @@ async def _aggregate_loop(stop_event) -> None:
         map_claim = claimed if claimed.job_type in MAP_JOB_TYPES else None
         settlement_claim = claimed if map_claim is not None or claimed.job_type in PUSH_JOB_TYPES else None
         dispatch = native_dispatch_for(claimed)
-        # Only bind single-owner analysis jobs. Global and multi-user jobs never
-        # acquire a model authorization from one participant's consent.
+        # Multi-user jobs cannot use one person's grant as authority for others.
         from health_consent_guard import bind_owner, reset_owner, require_consent, ConsentRequired
-        personal_ai = claimed.job_type in (MAP_JOB_TYPES | {
-            DEEP_INSIGHT_RECORD_ASSESSMENT_JOB,
-            "generate_premium_reflections_v1", "inspect_reflection_v1",
-        })
+        consent_scope = _consent_job_scope(claimed)
         consent_token = None
         # Process claimed job
         try:
-            if personal_ai:
+            if consent_scope == "multi":
+                raise ConsentRequired()
+            if consent_scope == "personal":
                 consent_token = bind_owner(claimed.user_id)
                 await require_consent()
             if claimed.job_type == "myprofile_latest_refresh_v1":
