@@ -52,3 +52,31 @@ class StartupTests(unittest.IsolatedAsyncioTestCase):
                 result=await client.post('/emotion/submit',headers={'Authorization':'Bearer test'},json={'emotions':[{'type':'平穏','strength':'weak'}],'memo':'fictional'})
                 self.assertEqual(result.status_code,200)
         self.assertEqual(sent.await_args.kwargs['user_id'],UID)
+
+    async def test_public_profile_retains_existing_visibility_rules(self):
+        from types import SimpleNamespace
+        import api_public_profile as profile
+        app=application.create_application()
+        class Result:
+            status_code=200
+            text=''
+            def __init__(self, data): self.data=data
+            def json(self): return self.data
+        class Client:
+            def __init__(self, **kwargs): pass
+            async def __aenter__(self): return self
+            async def __aexit__(self, *args): pass
+            async def get(self, url, **kwargs):
+                if url.endswith('/profiles'):
+                    return Result([{'id':UID,'display_name':'Sample','friend_code':'ABC','myprofile_code':'DEF'}])
+                return Result([{'is_private_account':True,'is_friend_code_public':True}])
+        with patch.object(profile,'_ensure_supabase_config'), \
+             patch.object(profile,'_sb_headers',return_value={}), \
+             patch.object(profile,'SUPABASE_URL','https://db.test'), \
+             patch.object(profile,'httpx',SimpleNamespace(AsyncClient=Client)):
+            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='https://test') as client:
+                for path in ('/public/profile/by-share-code','/public/profile/by-friend-code'):
+                    result=await client.get(path,params={'code':'ABC'})
+                    self.assertEqual(result.status_code,200)
+                    self.assertIsNone(result.json()['display_name'])
+                    self.assertIsNone(result.json()['connect_code'])
