@@ -19,12 +19,14 @@ class ConsentRequired(Exception):
     pass
 
 
-def bind_owner(user_id):
+def bind_owner(user_id, version, revision):
     try:
         uid = str(UUID(user_id))
     except (ValueError, TypeError, AttributeError):
         raise ConsentUnavailable() from None
-    return _owner.set(uid)
+    if type(version) is not str or not version or type(revision) is not int or revision < 1:
+        raise ConsentRequired()
+    return _owner.set((uid, version, revision))
 
 
 def reset_owner(token):
@@ -32,9 +34,12 @@ def reset_owner(token):
 
 
 async def require_consent(user_id=None):
-    uid = user_id or _owner.get()
+    pinned = _owner.get()
+    uid = user_id or (pinned[0] if pinned else None)
     try:
         uid = str(UUID(uid))
+        if pinned and uid != pinned[0]:
+            raise ValueError('consent owner mismatch')
         response = await sb_post_rpc('emlis_server_health_consent', {'p_user_id': uid}, timeout=8.0)
         if response.status_code != 200:
             raise ValueError('rpc failed')
@@ -47,6 +52,11 @@ async def require_consent(user_id=None):
             raise ValueError('invalid receipt')
     except Exception:
         raise ConsentUnavailable() from None
-    if not value['granted']:
+    if not value['granted'] or (pinned and (value['version'], value['revision']) != pinned[1:]):
         raise ConsentRequired()
     return value
+
+async def require_bound_consent(user_id):
+    if not _owner.get():
+        raise ConsentRequired()
+    return await require_consent(user_id)

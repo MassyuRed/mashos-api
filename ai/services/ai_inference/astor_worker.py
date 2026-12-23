@@ -148,6 +148,7 @@ from astor_job_queue import (
     mark_done_if_unchanged,
     requeue,
     mark_failed,
+    mark_consent_denied,
     fetch_queue_stats,
     requeue_stale_running_jobs,
 )
@@ -3788,7 +3789,8 @@ async def _aggregate_loop(stop_event) -> None:
             if consent_scope == "multi":
                 raise ConsentRequired()
             if consent_scope == "personal":
-                consent_token = bind_owner(claimed.user_id)
+                consent_token = bind_owner(claimed.user_id, version=claimed.health_consent_version,
+                                           revision=claimed.health_consent_revision)
                 await require_consent()
             if claimed.job_type == "myprofile_latest_refresh_v1":
                 res = await _run_map_job(
@@ -4588,8 +4590,7 @@ async def _aggregate_loop(stop_event) -> None:
             # Definite denial settles this revision rather than retrying it.
             # A concurrent replacement still goes through its own fresh check.
             try:
-                await mark_failed(job_key=claimed.job_key, worker_id=worker_id,
-                                  error='health_consent_required', claim=claimed)
+                await mark_consent_denied(claimed, worker_id=worker_id)
             except Exception:
                 logger.warning('Consent-denied job settlement unavailable; awaiting recovery')
         except MapJobClaimChanged:

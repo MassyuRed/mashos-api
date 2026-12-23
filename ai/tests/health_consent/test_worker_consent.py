@@ -20,7 +20,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         owner=Owner(); owner.run_initial_job.reset_mock()
         with patch.object(guard,'sb_post_rpc',AsyncMock(return_value=R(False))):
             with self.assertRaises(guard.ConsentRequired):
-                await initial_worker._finish(owner, {'user_id':UID})
+                await initial_worker._finish(owner, {'user_id':UID,'consent_version':'v1','consent_revision':1})
         owner.run_initial_job.assert_not_awaited()
         with self.assertRaises(guard.ConsentUnavailable): await guard.require_consent()
 
@@ -32,7 +32,7 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         owner.run_initial_job=AsyncMock(side_effect=run_initial_job)
         rpc=AsyncMock(return_value=R(True))
         with patch.object(guard,'sb_post_rpc',rpc):
-            self.assertEqual(await initial_worker._finish(owner, {'user_id':UID}), 'complete')
+            self.assertEqual(await initial_worker._finish(owner, {'user_id':UID,'consent_version':'v1','consent_revision':1}), 'complete')
             self.assertEqual(rpc.await_count,2)
             with self.assertRaises(guard.ConsentUnavailable): await guard.require_consent()
 
@@ -48,3 +48,105 @@ class JobScopeTests(unittest.TestCase):
             self.assertEqual(scope(kind),'multi')
         self.assertEqual(scope('refresh_account_status_v1',payload={'target_user_id':'00000000-0000-0000-0000-000000000001'}),'multi')
         self.assertEqual(scope('send_fcm_push_v1'),'other')
+
+class RevisionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_withdraw_regrant_invalidates_original_generation(self):
+        class Response:
+            status_code=200
+            def json(self): return {'version':'v1','revision':3,'granted':True}
+        token=guard.bind_owner(UID,version='v1',revision=1)
+        try:
+            with patch.object(guard,'sb_post_rpc',AsyncMock(return_value=Response())):
+                with self.assertRaises(guard.ConsentRequired): await guard.require_consent()
+        finally: guard.reset_owner(token)
+        with self.assertRaises(guard.ConsentRequired): guard.bind_owner(UID,version=None,revision=None)
+
+class QueueTests(unittest.IsolatedAsyncioTestCase):
+    class Reply:
+        status_code=200
+        text=''
+        def __init__(self, rows): self.rows=rows
+        def json(self): return self.rows
+
+    async def test_old_running_generation_is_not_overwritten_after_regrant(self):
+        import astor_job_queue as q
+        token=guard.bind_owner(UID,version='v1',revision=3)
+        patches=AsyncMock(return_value=self.Reply([]))
+        inserts=AsyncMock(return_value=self.Reply([]))
+        with patch.object(q,'ensure_supabase_config'), patch.object(q,'sb_patch',patches), \
+             patch.object(q,'sb_post',inserts), patch.object(guard,'sb_post_rpc',AsyncMock(return_value=self.Reply({'version':'v1','revision':3,'granted':True}))):
+            try:
+                with self.assertRaisesRegex(RuntimeError,'consent_generation_conflict'):
+                    await q.enqueue_job(job_key='a',job_type='snapshot_generate_v1',user_id=UID,payload={})
+            finally: guard.reset_owner(token)
+        for call in patches.await_args_list[:2]:
+            self.assertEqual(call.kwargs['params']['health_consent_revision'],'eq.3')
+        self.assertEqual(inserts.await_args.kwargs['prefer'],'resolution=ignore-duplicates,return=representation')
+
+    async def test_map_pending_conflicting_receipt_fails_closed(self):
+        import astor_job_queue as q
+        token=guard.bind_owner(UID,version='v1',revision=3)
+        prior=self.Reply([{'status':'queued','updated_at':'2026-12-23T00:00:00Z','payload':{},'last_error':None,'health_consent_version':'v1','health_consent_revision':1}])
+        with patch.object(q,'ensure_supabase_config'), patch.object(q,'sb_get',AsyncMock(return_value=prior)), \
+             patch.object(guard,'sb_post_rpc',AsyncMock(return_value=self.Reply({'version':'v1','revision':3,'granted':True}))):
+            try:
+                with self.assertRaisesRegex(RuntimeError,'consent_generation_conflict'):
+                    await q.enqueue_job(job_key='a',job_type='myprofile_latest_refresh_v1',user_id=UID,payload={'trigger':'map_view'})
+            finally: guard.reset_owner(token)
+
+    async def test_denial_settles_exact_nonmap_claim(self):
+        import astor_job_queue as q
+        job=q.AstorJob(job_key='a',job_type='snapshot_generate_v1',user_id=UID,payload={},status='running',priority=0,run_after=None,attempts=1,max_attempts=8,worker_id='worker',updated_at='time',started_at='start')
+        write=AsyncMock(return_value=self.Reply([{'job_key':'a'}]))
+        with patch.object(q,'sb_patch',write): await q.mark_consent_denied(job,worker_id='worker')
+        params=write.await_args.kwargs['params']
+        self.assertEqual((params['user_id'],params['updated_at'],params['attempts']),('eq.'+UID,'eq.time','eq.1'))
+
+class ClaimReceiptTests(unittest.IsolatedAsyncioTestCase):
+    async def test_initial_claim_requires_revision_and_passes_it_to_guard(self):
+        import emlis_thread_config, emlis_cloud_transport
+        from cocolon_meaning_experience_engine.natural_reply import PROFILE
+        from types import SimpleNamespace
+        uid='00000000-0000-0000-0000-000000000011'
+        values={'user_id':UID,'input_id':uid,'lease_token':uid,'expected_attempt_id':None,
+                'consent_version':'v1','consent_revision':1}
+        owner=SimpleNamespace(enforce_application_policy=True,paid_question_policy=True,response_profile=PROFILE,
+                              natural_reply_source=lambda *x: None,store=object())
+        with patch.object(emlis_thread_config,'application_mode',return_value='active'), \
+             patch.object(emlis_cloud_transport,'take',AsyncMock(side_effect=[values,{k:v for k,v in values.items() if k!='consent_revision'}])):
+            self.assertEqual(await initial_worker._claim(owner),values)
+            self.assertEqual(await initial_worker._claim(owner),'invalid')
+
+class OutboundRevisionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_worker_receipt_cannot_send_after_regrant(self):
+        import api_deep_insight as deep
+        class Reply:
+            status_code=200
+            def json(self): return {'version':'v1','revision':3,'granted':True}
+        network=AsyncMock(); network.stream=unittest.mock.MagicMock()
+        network.__aenter__.return_value=network
+        token=guard.bind_owner(UID,'v1',1)
+        try:
+            with patch.object(guard,'sb_post_rpc',AsyncMock(return_value=Reply())), \
+                 patch.object(deep,'natural_reply_provider_settings',return_value={'endpoint':'https://model.example/v1/chat/completions','model':'test','api_key':'test'}), \
+                 patch.object(deep.httpx,'AsyncClient',return_value=network):
+                with self.assertRaises(guard.ConsentRequired):
+                    await deep._generate_candidate('system',{'text':'fiction'})
+        finally: guard.reset_owner(token)
+        network.stream.assert_not_called()
+
+class EffectRevisionTests(unittest.IsolatedAsyncioTestCase):
+    async def test_effect_rechecks_original_revision_before_downstream_work(self):
+        import emlis_cloud_transport as transport
+        class Stop:
+            def is_set(self): return False
+        class Reply:
+            status_code=200
+            def json(self): return {'version':'v1','revision':3,'granted':True}
+        task={'owner_id':UID,'consent_version':'v1','consent_revision':1,'material':{'user_id':UID}}
+        run=AsyncMock()
+        with patch.object(transport,'take',AsyncMock(return_value=task)), \
+             patch.object(transport,'_process_effect_task',run), \
+             patch.object(guard,'sb_post_rpc',AsyncMock(return_value=Reply())):
+            with self.assertRaises(guard.ConsentRequired): await transport.process_effect(object(),Stop())
+        run.assert_not_awaited()

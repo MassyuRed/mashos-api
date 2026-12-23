@@ -92,6 +92,18 @@ async def process_effect(store, stop_event):
         return "idle"
     if stop_event.is_set():
         return "stopping"
+    from health_consent_guard import bind_owner, reset_owner, require_consent
+    consent_token = bind_owner(task.get("owner_id"), version=task.get("consent_version"), revision=task.get("consent_revision"))
+    try:
+        if task.get("material", {}).get("user_id") != task.get("owner_id"):
+            raise ValueError("effect owner mismatch")
+        await require_consent()
+        return await _process_effect_task(store, task)
+    finally:
+        reset_owner(consent_token)
+
+
+async def _process_effect_task(store, task):
     material = task["material"]
     kind, uid, token = task["p_kind"], task["p_input_id"], task["p_token"]
     identity = {"p_input_id": uid, "p_token": token}

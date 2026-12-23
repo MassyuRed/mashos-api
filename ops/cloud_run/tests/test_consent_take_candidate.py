@@ -65,8 +65,13 @@ with TemporaryDirectory(prefix='consent-take-pg-') as td:
             class Store:
                 async def _rpc(self, name, payload):
                     assert name in ('emlis_cloud_take','emlis_cloud_take_effect')
-                    return db.execute('SELECT public.' + name + '(%s,%s,%s)',
+                    result = db.execute('SELECT public.' + name + '(%s,%s,%s)',
                         (payload['p_worker_id'],payload['p_request_id'],payload['p_recover'])).fetchone()[0]
+                    # The future receipt-bearing RPC is still under development;
+                    # this adapter simulates its two extra fields only.
+                    if result is not None:
+                        result.update(consent_version='v1', consent_revision=1)
+                    return result
             class Response:
                 status_code=200
                 def __init__(self, grant): self.grant=grant

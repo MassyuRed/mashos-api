@@ -26,10 +26,15 @@ async def _claim(owner, *, stop_event=None):
         return "stopping"
     if assignment is None:
         return "idle"
-    fields = {"user_id", "input_id", "lease_token", "expected_attempt_id"}
+    fields = {"user_id", "input_id", "lease_token", "expected_attempt_id", "consent_version", "consent_revision"}
     if type(assignment) is not dict or set(assignment) != fields:
         return "invalid"
+    version, revision = assignment['consent_version'], assignment['consent_revision']
+    if type(version) is not str or not version or type(revision) is not int or revision < 1:
+        return "invalid"
     for key, value in assignment.items():
+        if key in ('consent_version', 'consent_revision'):
+            continue
         if key == "expected_attempt_id" and value is None:
             continue
         try:
@@ -49,7 +54,7 @@ async def _finish(owner, assignment):
     started = time.perf_counter()
     event = "deferred"
     from health_consent_guard import bind_owner, reset_owner, require_consent
-    token = bind_owner(assignment['user_id'])
+    token = bind_owner(assignment['user_id'], version=assignment['consent_version'], revision=assignment['consent_revision'])
     try:
         # A source call checks again immediately before every transmission.
         await require_consent()
@@ -63,7 +68,8 @@ async def _finish(owner, assignment):
 
 
 async def _run(owner, assignment):
-    result = await owner.run_initial_job(**assignment)
+    args = {k: v for k, v in assignment.items() if k not in ('consent_version', 'consent_revision')}
+    result = await owner.run_initial_job(**args)
     # No IDs, text, tokens or provider errors in worker output.
     if result.get("state") == "AWAITING_ANSWER":
         return "question"
