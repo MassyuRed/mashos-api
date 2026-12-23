@@ -1,7 +1,4 @@
 {
-  "serial": 228,
-  "action": "replace",
-  "role": "daily",
-  "before": "sha256:97ca783fffa8d6383e26eec98517ae423fb8669f10f434ee78179f63ddd19f5a",
-  "after": "sha256:3acdca1705037d009a2bdf03283a6ce34a9df0615a0ba9643421bc9e60aecfbb"
+  "serial": 229,
+  "action": "inspect"
 }
