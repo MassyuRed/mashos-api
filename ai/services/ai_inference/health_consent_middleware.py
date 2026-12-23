@@ -5,7 +5,10 @@ from starlette.datastructures import Headers
 from starlette.responses import JSONResponse
 
 from emlis_private_access import _ADMIN_ROUTES, _PROBES, _SERVICE_ROUTES
-from health_consent_guard import ConsentRequired, ConsentUnavailable, bind_owner, reset_owner, require_consent
+from health_consent_guard import (
+    ConsentRequired, bind_owner, reset_owner, require_consent,
+    read_withdrawn_access, bind_withdrawn_owner, reset_withdrawn_owner,
+)
 from supabase_auth_token_cache import resolve_user_id_verified_fresh
 
 # Consent itself is handled by Supabase RPC. Deletion and subscription control
@@ -35,6 +38,24 @@ _EXEMPT = _ADMIN_ROUTES | _PROBES | _SERVICE_ROUTES | {
 }
 
 
+# Exact private management routes, not a path-prefix exemption. The handlers
+# keep their own authentication, owner filtering and operation validation.
+_UUID = r'(?i:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})'
+
+
+def _withdrawal_allowed(method, path):
+    if path == '/emotion/history/search':
+        return method in ('GET', 'POST')   # read-only; handler rejects free text
+    if path == '/emotion/piece/history':
+        return method == 'GET'
+    if method == 'DELETE' and re.fullmatch('/emotion/history/' + _UUID, path):
+        return True
+    if method == 'GET' and re.fullmatch('/emlis/threads/by-input/' + _UUID, path):
+        return True
+    return bool(method in ('GET', 'DELETE') and
+                re.fullmatch('/emotion/piece/(?:piece:)?' + _UUID, path))
+
+
 def _error(status, detail):
     return JSONResponse({'detail': detail}, status_code=status,
                         headers={'Cache-Control': 'private, no-store', 'Vary': 'Authorization'})
@@ -57,8 +78,19 @@ class HealthConsentMiddleware:
             owner = await resolve_user_id_verified_fresh(bearer[1])
             if not owner:
                 return await _error(401, 'Unauthorized')(scope, receive, send)
-            receipt = await require_consent(owner)
-            token = bind_owner(owner, receipt['version'], receipt['revision'])
+            try:
+                receipt = await require_consent(owner)
+            except ConsentRequired:
+                if not _withdrawal_allowed(scope['method'], scope['path']):
+                    raise
+                receipt = await read_withdrawn_access(owner)
+                if not receipt['withdrawn']:
+                    raise ConsentRequired()
+                token = bind_withdrawn_owner(owner, receipt['version'], receipt['revision'])
+                reset = reset_withdrawn_owner
+            else:
+                token = bind_owner(owner, receipt['version'], receipt['revision'])
+                reset = reset_owner
         except ConsentRequired:
             return await _error(403, 'health_consent_required')(scope, receive, send)
         except Exception:
@@ -66,4 +98,4 @@ class HealthConsentMiddleware:
         try:
             await self.app(scope, receive, send)
         finally:
-            reset_owner(token)
+            reset(token)

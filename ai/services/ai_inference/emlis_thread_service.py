@@ -43,6 +43,7 @@ from cocolon_meaning_experience_engine.self_appraisal import (
 from emlis_thread_store import EmlisThreadStore, ThreadStoreError
 from emlis_thread_config import APPLICATION_EXECUTION_MODE, MAX_ANSWER_CHARS, writes_enabled
 from user_text import has_user_text
+from health_consent_guard import withdrawal_limited
 
 ATTEMPT_SECONDS = 30
 DTO_SCHEMA = "cocolon.emlis_thread.application.v1"
@@ -969,7 +970,7 @@ class EmlisThreadService:
             raise ThreadStoreError("semantic_offline_configuration_required", 409)
 
     def _dto(self, snapshot, **kwargs):
-        dto = thread_dto(snapshot, can_write=self._writable() and self._semantic_writable(snapshot),
+        dto = thread_dto(snapshot, can_write=not withdrawal_limited() and self._writable() and self._semantic_writable(snapshot),
                          application=self.paid_question_policy, **kwargs)
         t = snapshot.get("thread")
         if t and t["data"].get("response_profile") == NATURAL_REPLY_PROFILE:

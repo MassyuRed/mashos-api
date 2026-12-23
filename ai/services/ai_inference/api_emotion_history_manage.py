@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 from api_account_visibility import _require_user_id
 from astor_global_summary_enqueue import enqueue_global_summary_refresh
+from health_consent_guard import require_consent, withdrawal_limited
 from supabase_client import sb_delete
 
 logger = logging.getLogger("emotion_history_manage_api")
@@ -31,7 +32,21 @@ def _pick_rows(resp) -> list[dict[str, Any]]:
     return []
 
 
+async def _can_refresh_after_delete(owner: str) -> bool:
+    if withdrawal_limited():
+        return False
+    try:
+        await require_consent(owner)
+        return True
+    except Exception:
+        # Deleting an existing record remains possible, including when any
+        # later consent read fails. Do not start replacement processing.
+        return False
+
+
 async def _request_map_refresh_after_delete(owner: str) -> None:
+    if not await _can_refresh_after_delete(owner):
+        return
     try:
         from analysis_cumulative_service import request_map_refresh
 
@@ -69,15 +84,16 @@ def register_emotion_history_manage_routes(app: FastAPI) -> None:
         deleted_row = rows[0] or {}
         deleted_created_at = str(deleted_row.get("created_at") or "").strip() or None
 
-        try:
-            await enqueue_global_summary_refresh(
-                trigger="emotion_history_delete",
-                requested_at=deleted_created_at,
-                actor_user_id=me,
-                debounce=True,
-            )
-        except Exception as exc:
-            logger.warning("global summary enqueue failed (emotion_history_delete): %s", exc)
+        if await _can_refresh_after_delete(me):
+            try:
+                await enqueue_global_summary_refresh(
+                    trigger="emotion_history_delete",
+                    requested_at=deleted_created_at,
+                    actor_user_id=me,
+                    debounce=True,
+                )
+            except Exception:
+                logger.warning("global summary enqueue failed (emotion_history_delete)")
 
-        background_tasks.add_task(_request_map_refresh_after_delete, me)
+            background_tasks.add_task(_request_map_refresh_after_delete, me)
         return EmotionHistoryDeleteResponse(emotion_id=str(deleted_row.get("id") or emotion_id), deleted=True)

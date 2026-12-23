@@ -72,6 +72,7 @@ def test_history_deletion_refreshes_only_its_paid_owners_current_map(
     monkeypatch.setattr(history, '_require_user_id', authenticate)
     monkeypatch.setattr(history, 'sb_delete', delete)
     monkeypatch.setattr(history, 'enqueue_global_summary_refresh', AsyncMock())
+    monkeypatch.setattr(history, 'require_consent', AsyncMock(return_value={'version':'test','revision':1,'granted':True}))
     monkeypatch.setattr(supabase_client, 'sb_get', read_job)
     monkeypatch.setattr(queue, 'enqueue_job', await_enqueue)
     app = FastAPI()

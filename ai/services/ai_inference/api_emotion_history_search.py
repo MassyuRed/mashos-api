@@ -49,6 +49,7 @@ from api_emotion_submit import (
     _resolve_user_id_from_token,
 )
 from publish_governance import history_retention_bounds_for_query, parse_iso_utc
+from health_consent_guard import withdrawal_limited
 
 try:
     from subscription import SubscriptionTier
@@ -344,6 +345,8 @@ def register_emotion_history_search_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
 
         user_id = await _resolve_user_id_from_token(access_token)
+        if withdrawal_limited() and (payload.query not in (None, "") or payload.secret_filter != "all"):
+            raise HTTPException(status_code=403, detail="health_consent_required")
         tier_str = await _resolve_history_tier_str_async(user_id)
         now_utc = datetime.now(timezone.utc)
         retention = history_retention_bounds_for_query(tier_str, now_utc=now_utc)
