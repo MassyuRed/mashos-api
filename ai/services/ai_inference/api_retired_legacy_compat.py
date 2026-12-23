@@ -46,6 +46,10 @@ def register_retired_legacy_compat_routes(app: FastAPI) -> None:
     async def piece_discoveries_history_retired() -> Any:
         raise _gone("Discoveries is no longer available")
 
+    # All former ranking surfaces are static retirement notices only.
+    @app.get("/ranking/emotions")
+    @app.get("/ranking/emotions/self")
+    @app.get("/nexus/emotion-ranking")
     @app.get("/ranking/input_count")
     @app.get("/ranking/input_length")
     @app.get("/ranking/login_streak")
@@ -53,7 +57,7 @@ def register_retired_legacy_compat_routes(app: FastAPI) -> None:
     @app.get("/ranking/piece_resonances")
     @app.get("/ranking/mymodel_resonances")
     async def personal_rankings_retired() -> Any:
-        raise _gone("個人ランキングは終了しました。")
+        raise _gone("ランキングと今日の全体感情は廃止しました。")
 
     @app.get("/ranking/mymodel_used")
     async def ranking_mymodel_used_retired() -> Any:

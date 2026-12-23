@@ -21,7 +21,7 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         rpc = AsyncMock(side_effect=[Response(good), Response({**good, 'revision': 2, 'granted': False}),
                                      RuntimeError('unavailable'), Response({**good, 'revision': True})])
         with patch.object(guard, 'sb_post_rpc', rpc):
-            token = guard.bind_owner(UID)
+            token = guard.bind_owner(UID, "emlis-20261222-v1", 1)
             try:
                 self.assertEqual(await guard.require_consent(), good)
                 with self.assertRaises(guard.ConsentRequired): await guard.require_consent()
@@ -33,13 +33,22 @@ class GuardTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(rpc.await_count, 4)
         self.assertTrue(all(call.args[1] == {'p_user_id': UID} for call in rpc.await_args_list))
 
+    async def test_withdraw_regrant_rejects_old_revision(self):
+        with patch.object(guard, 'sb_post_rpc', AsyncMock(return_value=Response({'version':'v1','revision':3,'granted':True}))):
+            token = guard.bind_owner(UID, 'v1', 1)
+            try:
+                with self.assertRaises(guard.ConsentRequired):
+                    await guard.require_consent()
+            finally:
+                guard.reset_owner(token)
+
     async def test_per_task_identity_isolation(self):
         other = 'c1b18e2e-428d-4c4d-9d9e-c458fcba338c'
         async def rpc(name, data, timeout):
             await asyncio.sleep(0)
             return Response({'version':'v1', 'revision':1, 'granted':data['p_user_id'] == UID})
         async def run(uid):
-            token = guard.bind_owner(uid)
+            token = guard.bind_owner(uid, "v1", 1)
             try:
                 try: await guard.require_consent(); return True
                 except guard.ConsentRequired: return False
@@ -80,7 +89,7 @@ class OutboundTests(unittest.IsolatedAsyncioTestCase):
         with patch.object(guard,'sb_post_rpc',rpc), \
              patch.object(deep,'natural_reply_provider_settings',return_value=settings), \
              patch.object(deep.httpx,'AsyncClient',return_value=network):
-            token=guard.bind_owner(UID)
+            token=guard.bind_owner(UID, "v1", 1)
             try:
                 await guard.require_consent()
                 with self.assertRaises(guard.ConsentRequired):

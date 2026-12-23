@@ -132,6 +132,8 @@ class AstorJob:
     updated_at: Optional[str]
     started_at: Optional[str]
     last_error: Optional[str] = None
+    health_consent_version: Optional[str] = None
+    health_consent_revision: Optional[int] = None
 
 
 def _row_to_job(row: Dict[str, Any]) -> AstorJob:
@@ -149,6 +151,8 @@ def _row_to_job(row: Dict[str, Any]) -> AstorJob:
         updated_at=row.get("updated_at"),
         started_at=row.get("started_at"),
         last_error=row.get("last_error"),
+        health_consent_version=row.get("health_consent_version"),
+        health_consent_revision=row.get("health_consent_revision"),
     )
 
 
@@ -186,16 +190,21 @@ async def _enqueue_map_refresh(row, now_dt):
     """Update the owner's refresh reservation without overrunning a provider wait."""
     path = f"/rest/v1/{JOBS_TABLE}"
     key = {field: f"eq.{row[field]}" for field in ("job_key", "user_id", "job_type")}
+    receipt_key = {field: f"eq.{row[field]}" for field in ("health_consent_version", "health_consent_revision") if field in row}
     manual = row["payload"].get("force") is True
     for _ in range(3):
         found = _map_material_queue_rows(await sb_get(
-            path, params={**key, "select": "status,updated_at,payload,last_error", "limit": "1"}, timeout=6.0))
+            path, params={**key, "select": "status,updated_at,payload,last_error,health_consent_version,health_consent_revision", "limit": "1"}, timeout=6.0))
         if not found:
             written = await sb_post(path, json=row, params={"on_conflict": "job_key"},
                 prefer="resolution=ignore-duplicates,return=representation", timeout=6.0)
         else:
             pending = found[0]
             status = pending.get("status")
+            if (receipt_key and status in ("queued", "running")
+                    and (pending.get("health_consent_version"), pending.get("health_consent_revision"))
+                    != (row["health_consent_version"], row["health_consent_revision"])):
+                raise RuntimeError("consent_generation_conflict")
             # Another view or a real input may have reserved the job since
             # the status read. A view adds no material and must never reset
             # a pending deadline or invalidate a generation already running.
@@ -225,7 +234,7 @@ async def _enqueue_map_refresh(row, now_dt):
                 values = {**row, "updated_at": updated_at, "status": "queued", "attempts": 0,
                     "last_error": None, "worker_id": None, "started_at": None, "finished_at": None}
             written = await sb_patch(path, json=values,
-                params={**key, "status": f"eq.{status}", "updated_at": f"eq.{previous_updated_at}"},
+                params={**key, **(receipt_key if status in ("queued", "running") else {}), "status": f"eq.{status}", "updated_at": f"eq.{previous_updated_at}"},
                 prefer="return=representation", timeout=6.0)
         if _map_material_queue_rows(written):
             return
@@ -263,7 +272,22 @@ async def enqueue_job(
     uid = str(user_id or "").strip()
     if not jk or not jt or not uid:
         raise ValueError("job_key/job_type/user_id are required")
+    if jt in {"refresh_ranking_board_v1", "inspect_ranking_board_v1"}:
+        return  # Retired: never create or reactivate ranking work.
 
+    personal_types = MAP_JOB_TYPES | {
+        "deep_insight_records_assessment_v1", "snapshot_generate_v1",
+        "analyze_emotion_structure_standard_v1", "analyze_emotion_structure_deep_v1",
+        "generate_premium_reflections_v1", "inspect_reflection_v1",
+        "refresh_account_status_v1", "inspect_account_status_v1",
+        "refresh_friend_feed_v1", "inspect_friend_feed_v1",
+    }
+    receipt = None
+    if jt in personal_types:
+        from health_consent_guard import require_bound_consent
+        receipt = await require_bound_consent(uid)
+    receipt_key = ({"health_consent_version": f"eq.{receipt['version']}",
+                    "health_consent_revision": f"eq.{receipt['revision']}"} if receipt else {})
     now_dt = datetime.now(timezone.utc)
     now_iso = now_dt.isoformat(timespec="microseconds").replace("+00:00", "Z")
     run_after = _run_after_from_debounce(
@@ -281,6 +305,8 @@ async def enqueue_job(
         "max_attempts": int(max_attempts or 8),
         "updated_at": now_iso,
     }
+    if receipt:
+        row.update(health_consent_version=receipt['version'], health_consent_revision=receipt['revision'])
     if jt == "myprofile_latest_refresh_v1":
         trigger = row["payload"].get("trigger")
         force = row["payload"].get("force")
@@ -303,7 +329,7 @@ async def enqueue_job(
     resp = await sb_patch(
         f"/rest/v1/{JOBS_TABLE}",
         json=patch_running,
-        params={"job_key": f"eq.{jk}", "status": "eq.running"},
+        params={"job_key": f"eq.{jk}", "job_type": f"eq.{jt}", "user_id": f"eq.{uid}", "status": "eq.running", **receipt_key},
         prefer="return=representation",
         timeout=6.0,
     )
@@ -328,10 +354,12 @@ async def enqueue_job(
         "last_error": None,
         "updated_at": now_iso,
     }
+    if receipt:
+        patch_queue.update(health_consent_version=receipt['version'], health_consent_revision=receipt['revision'])
     resp2 = await sb_patch(
         f"/rest/v1/{JOBS_TABLE}",
         json=patch_queue,
-        params={"job_key": f"eq.{jk}", "status": "eq.queued"},
+        params={"job_key": f"eq.{jk}", "job_type": f"eq.{jt}", "user_id": f"eq.{uid}", "status": "eq.queued", **receipt_key},
         prefer="return=representation",
         timeout=6.0,
     )
@@ -348,8 +376,8 @@ async def enqueue_job(
     # a concurrent claim or retry from being reset by this enqueue.
     resp_terminal = await sb_patch(
         f"/rest/v1/{JOBS_TABLE}",
-        json={**patch_queue, "attempts": 0},
-        params={"job_key": f"eq.{jk}", "status": _in_list(["done", "failed"])},
+        json={**patch_queue, "attempts": 0, **({"health_consent_version": receipt['version'], "health_consent_revision": receipt['revision']} if receipt else {})},
+        params={"job_key": f"eq.{jk}", "job_type": f"eq.{jt}", "user_id": f"eq.{uid}", "status": _in_list(["done", "failed"])},
         prefer="return=representation",
         timeout=6.0,
     )
@@ -368,11 +396,13 @@ async def enqueue_job(
         f"/rest/v1/{JOBS_TABLE}",
         json=row,
         params={"on_conflict": "job_key"},
-        prefer="resolution=merge-duplicates,return=minimal",
+        prefer="resolution=ignore-duplicates,return=representation" if receipt else "resolution=merge-duplicates,return=minimal",
         timeout=6.0,
     )
     if resp3.status_code not in (200, 201, 204):
         raise RuntimeError(f"enqueue_job(insert) failed: {resp3.status_code} {(resp3.text or '')[:800]}")
+    if receipt and not _map_material_queue_rows(resp3):
+        raise RuntimeError("consent_generation_conflict")
 
 
 async def fetch_next_queued_job(
@@ -384,7 +414,7 @@ async def fetch_next_queued_job(
     now_iso = _now_iso_z()
 
     params: Dict[str, str] = {
-        "select": "job_key,job_type,user_id,payload,status,priority,run_after,attempts,max_attempts,worker_id,updated_at,started_at,last_error",
+        "select": "job_key,job_type,user_id,payload,status,priority,run_after,attempts,max_attempts,worker_id,updated_at,started_at,last_error,health_consent_version,health_consent_revision",
         "status": "eq.queued",
         "run_after": f"lte.{now_iso}",
         "order": "priority.desc,updated_at.asc",
@@ -433,6 +463,11 @@ async def claim_job(
     }
 
     params = {"job_key": f"eq.{jk}", "status": "eq.queued"}
+    if candidate is not None and candidate.health_consent_version is not None:
+        params.update(user_id=f'eq.{candidate.user_id}', job_type=f'eq.{candidate.job_type}',
+            health_consent_version=f'eq.{candidate.health_consent_version}',
+            health_consent_revision=f'eq.{candidate.health_consent_revision}',
+            updated_at='eq.' + candidate.updated_at if candidate.updated_at else 'is.null')
     if jk.startswith("fcm_push:emotion_log_once:"):
         # An earlier poll may predate a claim and a subsequent stale requeue.
         # Only the original queued revision is allowed to enter delivery.
@@ -692,6 +727,26 @@ async def requeue(
     )
     if resp.status_code not in (200, 204):
         logger.error("requeue failed: %s %s", resp.status_code, (resp.text or "")[:500])
+
+
+async def mark_consent_denied(job: AstorJob, *, worker_id: str) -> None:
+    """Fail only this exact claim. Never settle a replaced generation."""
+    if (not job.job_key or not job.user_id or not job.job_type or job.worker_id != worker_id
+            or not job.updated_at or not job.started_at or job.attempts < 1):
+        raise MapJobClaimUnavailable('consent_claim_incomplete')
+    now_iso = _now_iso_z()
+    params = {'job_key': 'eq.' + job.job_key, 'job_type': 'eq.' + job.job_type,
+        'user_id': 'eq.' + job.user_id, 'status': 'eq.running', 'worker_id': 'eq.' + worker_id,
+        'attempts': f'eq.{job.attempts}', 'updated_at': 'eq.' + job.updated_at,
+        'started_at': 'eq.' + job.started_at, 'select': 'job_key'}
+    resp = await sb_patch(f"/rest/v1/{JOBS_TABLE}",
+        json={'status':'failed','finished_at':now_iso,'last_error':'health_consent_required','updated_at':now_iso},
+        params=params, prefer='return=representation', timeout=8.0)
+    if resp.status_code != 200:
+        raise MapJobClaimUnavailable('consent_settlement_unavailable')
+    rows = resp.json()
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise MapJobClaimUnavailable('consent_claim_changed')
 
 
 async def mark_failed(

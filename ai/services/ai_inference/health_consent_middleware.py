@@ -12,6 +12,13 @@ from supabase_auth_token_cache import resolve_user_id_verified_fresh
 # remain available independently of health consent; their own auth remains in force.
 _EXEMPT = _ADMIN_ROUTES | _PROBES | _SERVICE_ROUTES | {
     ('POST', '/account/delete'),
+    # These routes return a static 410 notice; they have no data access.
+    ('GET', '/ranking/emotions'), ('GET', '/ranking/emotions/self'),
+    ('GET', '/nexus/emotion-ranking'),
+    ('GET', '/ranking/input_length'), ('GET', '/ranking/login_streak'),
+    ('GET', '/ranking/piece_views'), ('GET', '/ranking/piece_resonances'),
+    ('GET', '/ranking/mymodel_resonances'), ('GET', '/ranking/mymodel_used'),
+    ('GET', '/ranking/mymodel_questions'), ('GET', '/ranking/mymodel_discoveries'),
     ('DELETE', '/account/web-push/subscriptions'),
     ('GET', '/public/profile/by-share-code'),
     ('GET', '/public/profile/by-friend-code'),
@@ -50,8 +57,8 @@ class HealthConsentMiddleware:
             owner = await resolve_user_id_verified_fresh(bearer[1])
             if not owner:
                 return await _error(401, 'Unauthorized')(scope, receive, send)
-            await require_consent(owner)
-            token = bind_owner(owner)
+            receipt = await require_consent(owner)
+            token = bind_owner(owner, receipt['version'], receipt['revision'])
         except ConsentRequired:
             return await _error(403, 'health_consent_required')(scope, receive, send)
         except Exception:

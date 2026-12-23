@@ -11,6 +11,14 @@ async def save_with_initial(payload, receipt):
     from initial_submission import make_proof
     from supabase_client import sb_post_rpc
 
+    from health_consent_guard import require_bound_consent, ConsentRequired, ConsentUnavailable
+    try:
+        grant = await require_bound_consent(payload["user_id"])
+    except ConsentRequired:
+        raise HTTPException(403, "health_consent_required") from None
+    except ConsentUnavailable:
+        raise HTTPException(503, "Unavailable") from None
+
     record = dict(payload)
     identity = {"p_user_id": record.pop("user_id"), "p_input_id": str(uuid4()),
                 "p_submission_id": None, "p_fingerprint": None}
@@ -19,9 +27,12 @@ async def save_with_initial(payload, receipt):
     record["notify_followers"] = receipt["notify"]
     for read in (False, True):
         try:
-            response = await sb_post_rpc("emlis_cloud_save", {
+            response = await sb_post_rpc("emlis_cloud_save_consented", {
                 **identity, "p_record": None if read else record, "p_read_only": read,
+                "p_consent_version": grant["version"], "p_consent_revision": grant["revision"],
             }, timeout=5.0)
+            if response.status_code == 403:
+                raise HTTPException(403, "health_consent_required")
             if response.status_code != 200:
                 continue
             result = response.json()
@@ -122,7 +133,10 @@ async def process_effect(store, stop_event):
             except Exception:
                 pass  # The notification transaction is complete.
         return "queued" if viewers else "skipped"
-    if kind not in ("map", "snapshot", "ranking", "account", "global"):
+    if kind == "ranking":
+        confirmed = await store._rpc("emlis_cloud_skip_aggregate", {**identity, "p_kind": kind})
+        return "skipped" if confirmed is True else "uncertain"
+    if kind not in ("map", "snapshot", "account", "global"):
         return "uncertain"
 
     from aggregate_effects import queue_aggregate

@@ -7,7 +7,9 @@ async def queue_aggregate(input_id, kind, token, user_id):
         ASTOR_SELF_STRUCTURE_SNAPSHOT_DEBOUNCE_SECONDS, ASTOR_SNAPSHOT_ENQUEUE_ENABLED, _env_truthy)
     from supabase_client import sb_post_rpc
 
-    if kind not in {"map", "snapshot", "ranking", "account", "global"}:
+    if kind == "ranking":  # already-retired lease; never generate a board
+        return "skipped"
+    if kind not in {"map", "snapshot", "account", "global"}:
         raise ValueError("aggregate_kind_invalid")
     if JOBS_TABLE != "astor_jobs":
         raise RuntimeError("aggregate_queue_not_configured")
@@ -47,12 +49,6 @@ async def queue_aggregate(input_id, kind, token, user_id):
         if not account.ASTOR_ACCOUNT_STATUS_ENQUEUE_ENABLED:
             return "skipped"
         delay = max(1, account.ASTOR_ACCOUNT_STATUS_DEBOUNCE_SECONDS)
-    else:
-        import astor_ranking_enqueue as ranking
-
-        if not ranking.ASTOR_RANKING_ENQUEUE_ENABLED:
-            return "skipped"
-        delay = max(1, ranking.ASTOR_RANKING_DEBOUNCE_SECONDS)
     options["delay"] = delay
     try:
         response = await sb_post_rpc("emlis_cloud_queue_aggregate", {

@@ -3,12 +3,12 @@
 
 Purpose
 -------
-既存の `daily_global_activity` / `refresh_daily_global_activity` をそのまま活かしつつ、
+同意を確認する `emlis_consent_daily_activity` を使用して、
 ASTOR worker から machine-readable な app-wide daily summary payload を生成する。
 
 Step 1 policy
 -------------
-- 計算 kernel は既存 SQL/RPC をそのまま利用する
+- 計算 kernel は現行の本人同意を確認するSQL/RPCを利用する
 - 本モジュールは「legacy surface 実行」と「summary payload 正規化」だけを担当する
 - DRAFT 保存・READY 昇格は `astor_global_summary_store.py` 側で担当する
 - GET `/global_summary` の read 差し替えは Step 4 で行う
@@ -17,7 +17,7 @@ Design notes
 ------------
 - canonical payload の totals key は `reflection_views` を採用する
 - legacy row の `reflection_view_count` / `reflection_count` は normalize 時に吸収する
-- worker refresh では refresh RPC を優先し、必要なら table read へ fallback できる
+- 同意の来歴が不明な旧tableの結果をfallbackしない
 """
 
 from __future__ import annotations
@@ -42,9 +42,7 @@ LEGACY_GLOBAL_SUMMARY_TABLE = (
     os.getenv("GLOBAL_SUMMARY_TABLE") or "daily_global_activity"
 ).strip() or "daily_global_activity"
 
-LEGACY_GLOBAL_SUMMARY_REFRESH_RPC = (
-    os.getenv("GLOBAL_SUMMARY_REFRESH_RPC") or "refresh_daily_global_activity"
-).strip() or "refresh_daily_global_activity"
+CONSENT_GLOBAL_SUMMARY_REFRESH_RPC = "emlis_consent_daily_activity"
 
 SUPPORTED_GLOBAL_SUMMARY_TOTAL_KEYS = tuple(GLOBAL_SUMMARY_TOTAL_KEYS or ())
 
@@ -111,7 +109,7 @@ async def _refresh_legacy_global_summary_row(
     ensure_supabase_config()
     try:
         resp = await sb_post_rpc(
-            LEGACY_GLOBAL_SUMMARY_REFRESH_RPC,
+            CONSENT_GLOBAL_SUMMARY_REFRESH_RPC,
             {
                 "p_activity_date": activity_date,
                 "p_tz": timezone_name,
@@ -121,7 +119,7 @@ async def _refresh_legacy_global_summary_row(
     except Exception as exc:
         logger.warning(
             "legacy global summary refresh rpc failed (network): fn=%s activity_date=%s timezone=%s err=%s",
-            LEGACY_GLOBAL_SUMMARY_REFRESH_RPC,
+            CONSENT_GLOBAL_SUMMARY_REFRESH_RPC,
             activity_date,
             timezone_name,
             exc,
@@ -131,7 +129,7 @@ async def _refresh_legacy_global_summary_row(
     if resp.status_code >= 300:
         logger.warning(
             "legacy global summary refresh rpc failed: fn=%s activity_date=%s timezone=%s status=%s body=%s",
-            LEGACY_GLOBAL_SUMMARY_REFRESH_RPC,
+            CONSENT_GLOBAL_SUMMARY_REFRESH_RPC,
             activity_date,
             timezone_name,
             resp.status_code,
@@ -144,7 +142,7 @@ async def _refresh_legacy_global_summary_row(
     except Exception as exc:
         logger.warning(
             "legacy global summary refresh rpc returned non-json: fn=%s activity_date=%s timezone=%s err=%s",
-            LEGACY_GLOBAL_SUMMARY_REFRESH_RPC,
+            CONSENT_GLOBAL_SUMMARY_REFRESH_RPC,
             activity_date,
             timezone_name,
             exc,
@@ -199,30 +197,19 @@ async def generate_global_summary_payload(
         Target aggregate day (`YYYY-MM-DD`).
     timezone_name:
         Aggregate timezone. Defaults to `Asia/Tokyo`.
-    prefer_refresh:
-        When True, call the legacy refresh RPC first.
-    fallback_to_table:
-        When True, try the legacy daily table if the preferred source returns nothing.
-    allow_empty:
-        When True, return a zero-valued canonical payload instead of raising when both
-        legacy surfaces are unavailable.
+    prefer_refresh, fallback_to_table, allow_empty:
+        Kept for caller compatibility. They cannot enable a legacy read or
+        synthesize zero values after a failed consent-aware refresh.
     """
     act_date = canonical_global_summary_activity_date(activity_date)
     if not act_date:
         raise ValueError("activity_date is required")
     tz_name = canonical_global_summary_timezone(timezone_name or GLOBAL_SUMMARY_TIMEZONE)
 
-    row: Optional[Dict[str, Any]] = None
-    if prefer_refresh:
-        row = await _refresh_legacy_global_summary_row(act_date, timezone_name=tz_name)
-        if row is None and fallback_to_table:
-            row = await _fetch_legacy_global_summary_row(act_date, timezone_name=tz_name)
-    else:
-        row = await _fetch_legacy_global_summary_row(act_date, timezone_name=tz_name)
-        if row is None and fallback_to_table:
-            row = await _refresh_legacy_global_summary_row(act_date, timezone_name=tz_name)
-
-    if row is None and not allow_empty:
+    # Previously saved totals have no consent provenance. Never fall back to
+    # them, or fabricate zero totals, when the consent-aware refresh fails.
+    row = await _refresh_legacy_global_summary_row(act_date, timezone_name=tz_name)
+    if row is None:
         raise RuntimeError(
             f"global summary source unavailable: activity_date={act_date} timezone={tz_name}"
         )
@@ -262,7 +249,7 @@ async def generate_multiple_global_summary_payloads(
 
 __all__ = [
     "LEGACY_GLOBAL_SUMMARY_TABLE",
-    "LEGACY_GLOBAL_SUMMARY_REFRESH_RPC",
+    "CONSENT_GLOBAL_SUMMARY_REFRESH_RPC",
     "SUPPORTED_GLOBAL_SUMMARY_TOTAL_KEYS",
     "generate_global_summary_payload",
     "generate_multiple_global_summary_payloads",

@@ -60,12 +60,8 @@ logger = logging.getLogger("account_status_api")
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 
-# RPC function name (overrideable)
-# NOTE: v2 is unified with rankings and v_all_inputs (+ MyModel Create).
-ACCOUNT_STATUS_RPC = (
-    os.getenv("COCOLON_ACCOUNT_STATUS_RPC", "account_status_summary_v2")
-    or "account_status_summary_v2"
-).strip()
+# This endpoint must never recalculate totals from an unconsented record.
+ACCOUNT_STATUS_RPC = "emlis_consent_account_summary"
 VISIBILITY_TABLE = (
     os.getenv("COCOLON_VISIBILITY_SETTINGS_TABLE", "account_visibility_settings")
     or "account_visibility_settings"
@@ -332,6 +328,10 @@ def register_account_status_routes(app: FastAPI) -> None:
             }
 
         try:
+            from health_consent_guard import read_current_consent
+            target_receipt = await read_current_consent(tgt)
+            if not target_receipt["granted"]:
+                raise ValueError("target processing unavailable")
             piece_total = await count_piece_generated_total_for_owner(tgt)
             payload["piece_generated_total"] = int(piece_total or 0)
             payload["mymodel_questions_total"] = int(piece_total or 0)

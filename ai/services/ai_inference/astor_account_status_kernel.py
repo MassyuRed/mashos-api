@@ -3,12 +3,12 @@
 
 Purpose
 -------
-既存の `account_status_summary_v2` RPC をそのまま活かしつつ、
+同意を確認する `emlis_consent_account_summary` RPC を利用して、
 ASTOR worker から machine-readable な per-user summary payload を生成する。
 
 Phase 1 policy
 --------------
-- 計算 kernel は既存 SQL/RPC をそのまま利用する
+- 計算 kernel は本人と関係する利用者の同意を確認する
 - 本モジュールは「RPC 実行」と「summary payload 正規化」だけを担当する
 - visibility 系 (`is_private_account` / `is_friend_code_public`) は保存しない
 - DRAFT 保存・READY 昇格は `astor_account_status_store.py` 側で担当する
@@ -23,7 +23,6 @@ Design notes
 from __future__ import annotations
 
 import logging
-import os
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from supabase_client import ensure_supabase_config, sb_post_rpc
@@ -38,10 +37,9 @@ from piece_generated_metrics import count_piece_generated_total_for_owner
 logger = logging.getLogger("astor_account_status_kernel")
 
 
-ACCOUNT_STATUS_RPC = (
-    os.getenv("COCOLON_ACCOUNT_STATUS_RPC", "account_status_summary_v2")
-    or "account_status_summary_v2"
-).strip() or "account_status_summary_v2"
+# Never fall back to the old RPC: its interaction counts include participants
+# whose current consent has not been checked.
+ACCOUNT_STATUS_RPC = "emlis_consent_account_summary"
 
 SUPPORTED_ACCOUNT_STATUS_TOTAL_KEYS = tuple(ACCOUNT_STATUS_TOTAL_KEYS or ())
 
@@ -153,6 +151,10 @@ async def generate_account_status_summary(target_user_id: str) -> Dict[str, Any]
 
     row = await _rpc_account_status_row(tgt)
     row = dict(row or {})
+    # The separate Piece count reads owner data too; recheck after the summary
+    # RPC so a withdrawal does not start this additional read.
+    from health_consent_guard import require_consent
+    await require_consent(tgt)
     try:
         piece_total = await count_piece_generated_total_for_owner(tgt)
         row["piece_generated_total"] = int(piece_total or 0)

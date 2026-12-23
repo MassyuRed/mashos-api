@@ -315,20 +315,6 @@ async def _refresh_global_surfaces(user_id: str) -> None:
 
     tasks = []
     try:
-        from astor_ranking_enqueue import enqueue_ranking_board_refresh
-
-        tasks.append(
-            enqueue_ranking_board_refresh(
-                metric_key="emotions",
-                user_id=uid,
-                trigger="account_delete",
-                debounce=True,
-            )
-        )
-    except Exception as exc:
-        logger.warning("account_delete emotion summary refresh enqueue unavailable user_id=%s err=%r", uid, exc)
-
-    try:
         from astor_global_summary_enqueue import enqueue_global_summary_refresh
 
         tasks.append(
