@@ -281,6 +281,7 @@ async def enqueue_job(
         "analyze_emotion_structure_standard_v1", "analyze_emotion_structure_deep_v1",
         "generate_premium_reflections_v1", "inspect_reflection_v1",
         "refresh_account_status_v1", "inspect_account_status_v1",
+        "refresh_friend_feed_v1", "inspect_friend_feed_v1",
     }
     receipt = None
     if jt in personal_types:

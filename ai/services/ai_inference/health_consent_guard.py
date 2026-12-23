@@ -33,13 +33,10 @@ def reset_owner(token):
     _owner.reset(token)
 
 
-async def require_consent(user_id=None):
-    pinned = _owner.get()
-    uid = user_id or (pinned[0] if pinned else None)
+async def read_current_consent(user_id):
+    """Read a verified target's state without changing the bound request owner."""
     try:
-        uid = str(UUID(uid))
-        if pinned and uid != pinned[0]:
-            raise ValueError('consent owner mismatch')
+        uid = str(UUID(user_id))
         response = await sb_post_rpc('emlis_server_health_consent', {'p_user_id': uid}, timeout=8.0)
         if response.status_code != 200:
             raise ValueError('rpc failed')
@@ -50,8 +47,21 @@ async def require_consent(user_id=None):
                 or (value['version'] is not None and (type(value['version']) is not str or not value['version']))
                 or (value['granted'] and (value['version'] is None or value['revision'] == 0))):
             raise ValueError('invalid receipt')
+        return value
     except Exception:
         raise ConsentUnavailable() from None
+
+
+async def require_consent(user_id=None):
+    pinned = _owner.get()
+    uid = user_id or (pinned[0] if pinned else None)
+    try:
+        uid = str(UUID(uid))
+        if pinned and uid != pinned[0]:
+            raise ValueError('consent owner mismatch')
+    except Exception:
+        raise ConsentUnavailable() from None
+    value = await read_current_consent(uid)
     if not value['granted'] or (pinned and (value['version'], value['revision']) != pinned[1:]):
         raise ConsentRequired()
     return value

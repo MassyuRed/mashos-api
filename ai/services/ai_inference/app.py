@@ -147,7 +147,6 @@ from api_cron_distribution import (
     register_cron_distribution_routes,
     run_report_distribution_push_once,
 )
-from api_ranking import register_ranking_routes
 from api_activity_login import register_activity_login_routes
 from api_account_status import register_account_status_routes
 from api_account_visibility import register_account_visibility_routes
@@ -320,7 +319,6 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
     register_subscription_live_console_routes(app)
     register_analysis_report_routes(app)
     register_cron_distribution_routes(app)
-    register_ranking_routes(app)
     register_activity_login_routes(app)
     register_account_status_routes(app)
     register_account_visibility_routes(app)

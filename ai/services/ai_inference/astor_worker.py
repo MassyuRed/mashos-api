@@ -248,6 +248,7 @@ from astor_account_status_store import (  # type: ignore
     ACCOUNT_STATUS_VERSION,
     STATUS_READY as ACCOUNT_STATUS_STATUS_READY,
     fail_account_status_summary,
+    build_account_status_source_hash,
     promote_account_status_summary,
     upsert_account_status_draft,
 )
@@ -263,6 +264,7 @@ from astor_emotion_log_feed_store import (  # type: ignore
     ALLOWED_STRENGTHS as FRIEND_FEED_ALLOWED_STRENGTHS,
     STATUS_READY as FRIEND_FEED_STATUS_READY,
     fail_emotion_log_feed_summary as fail_friend_feed_summary,
+    build_friend_feed_source_hash,
     promote_emotion_log_feed_summary as promote_friend_feed_summary,
     select_emotion_log_feed_items as select_friend_feed_items,
     upsert_emotion_log_feed_draft as upsert_friend_feed_draft,
@@ -538,16 +540,15 @@ def _consent_job_scope(job):
         DEEP_INSIGHT_RECORD_ASSESSMENT_JOB, "snapshot_generate_v1",
         "analyze_emotion_structure_standard_v1", "analyze_emotion_structure_deep_v1",
         "generate_premium_reflections_v1", "inspect_reflection_v1",
-    }
-    multi = {
         "refresh_account_status_v1", "inspect_account_status_v1",
         "refresh_friend_feed_v1", "inspect_friend_feed_v1",
-        "refresh_global_summary_v1", "inspect_global_summary_v1",
     }
-    if job.job_type in multi:
-        return "multi"
+    aggregate = {"refresh_global_summary_v1", "inspect_global_summary_v1"}
+    if job.job_type in aggregate:
+        return "aggregate"
     if job.job_type in personal:
-        target = (job.payload or {}).get("target_user_id")
+        payload = job.payload or {}
+        target = payload.get("target_user_id") or payload.get("viewer_user_id")
         return "multi" if target and str(target) != str(job.user_id) else "personal"
     return "other"
 
@@ -1032,8 +1033,13 @@ async def _handle_refresh_account_status_v1(*, user_id: str, payload: Dict[str, 
     requested_at = str((payload or {}).get("requested_at") or _now_iso_z()).strip() or _now_iso_z()
     actor_user_id = str((payload or {}).get("actor_user_id") or uid).strip() or uid
 
+    from health_consent_guard import require_bound_consent
+    if target_user_id != uid:
+        raise ValueError("account owner mismatch")
+    receipt = await require_bound_consent(uid)
     summary_payload = await generate_account_status_summary(target_user_id)
-    meta: Dict[str, Any] = {
+    await require_bound_consent(uid)
+    meta: Dict[str, Any] = {"consent_source": "emlis_consent_account_summary", "consent_version": receipt["version"], "consent_revision": receipt["revision"],
         "trigger": trigger,
         "requested_at": requested_at,
         "job_type": "refresh_account_status_v1",
@@ -1075,6 +1081,16 @@ async def _handle_inspect_account_status_v1(*, user_id: str, payload: Dict[str, 
     target_user_id = str(summary_row.get("target_user_id") or (payload or {}).get("target_user_id") or "").strip()
     summary_payload = summary_row.get("payload") if isinstance(summary_row.get("payload"), dict) else {}
     flags = _validate_account_status_payload(summary_payload)
+    from health_consent_guard import require_bound_consent
+    receipt = await require_bound_consent(uid)
+    meta = summary_row.get("meta") if isinstance(summary_row.get("meta"), dict) else {}
+    if (target_user_id != uid or meta.get("consent_source") != "emlis_consent_account_summary"
+            or meta.get("consent_version") != receipt["version"] or meta.get("consent_revision") != receipt["revision"]):
+        return {"status": "withheld", "user_id": uid, "summary_id": summary_id}
+    current = await generate_account_status_summary(uid)
+    if build_account_status_source_hash(uid, current) != build_account_status_source_hash(uid, summary_payload):
+        return {"status": "withheld", "user_id": uid, "summary_id": summary_id}
+    await require_bound_consent(uid)
 
     if target_user_id and isinstance(summary_payload, dict):
         payload_target = str(summary_payload.get("target_user_id") or "").strip()
@@ -1218,8 +1234,13 @@ async def _handle_refresh_friend_feed_v1(*, user_id: str, payload: Dict[str, Any
     requested_at = str((payload or {}).get("requested_at") or _now_iso_z()).strip() or _now_iso_z()
     owner_user_id = str((payload or {}).get("owner_user_id") or "").strip()
 
+    from health_consent_guard import require_bound_consent
+    if viewer_user_id != uid:
+        raise ValueError("feed owner mismatch")
+    receipt = await require_bound_consent(uid)
     summary_payload = await generate_friend_feed(viewer_user_id)
-    meta: Dict[str, Any] = {
+    await require_bound_consent(uid)
+    meta: Dict[str, Any] = {"consent_source": "emlis_consent_emotion_feed", "consent_version": receipt["version"], "consent_revision": receipt["revision"],
         "trigger": trigger,
         "requested_at": requested_at,
         "job_type": "refresh_friend_feed_v1",
@@ -1261,6 +1282,16 @@ async def _handle_inspect_friend_feed_v1(*, user_id: str, payload: Dict[str, Any
     viewer_user_id = str(summary_row.get("viewer_user_id") or (payload or {}).get("viewer_user_id") or "").strip()
     summary_payload = summary_row.get("payload") if isinstance(summary_row.get("payload"), dict) else {}
     flags = _validate_friend_feed_payload(summary_payload)
+    from health_consent_guard import require_bound_consent
+    receipt = await require_bound_consent(uid)
+    meta = summary_row.get("meta") if isinstance(summary_row.get("meta"), dict) else {}
+    if (viewer_user_id != uid or meta.get("consent_source") != "emlis_consent_emotion_feed"
+            or meta.get("consent_version") != receipt["version"] or meta.get("consent_revision") != receipt["revision"]):
+        return {"status": "withheld", "user_id": uid, "summary_id": summary_id}
+    current = await generate_friend_feed(uid)
+    if build_friend_feed_source_hash(uid, current) != build_friend_feed_source_hash(uid, summary_payload):
+        return {"status": "withheld", "user_id": uid, "summary_id": summary_id}
+    await require_bound_consent(uid)
 
     if viewer_user_id and isinstance(summary_payload, dict):
         payload_viewer = str(summary_payload.get("viewer_user_id") or "").strip()
@@ -1445,6 +1476,7 @@ async def _handle_refresh_global_summary_v1(*, user_id: str, payload: Dict[str, 
         allow_empty=allow_empty,
     )
     meta: Dict[str, Any] = {
+        "consent_source": "emlis_consent_daily_activity",
         "trigger": trigger,
         "requested_at": requested_at,
         "job_type": "refresh_global_summary_v1",
@@ -1494,6 +1526,12 @@ async def _handle_inspect_global_summary_v1(*, user_id: str, payload: Dict[str, 
     )
     summary_payload = summary_row.get("payload") if isinstance(summary_row.get("payload"), dict) else {}
     flags = _validate_global_summary_payload(summary_payload)
+    meta = summary_row.get("meta") if isinstance(summary_row.get("meta"), dict) else {}
+    if meta.get("consent_source") != "emlis_consent_daily_activity":
+        return {"status": "withheld", "user_id": uid, "summary_id": summary_id}
+    current = await generate_global_summary_payload(activity_date, timezone_name=timezone_name)
+    if build_global_summary_source_hash(activity_date, current, timezone_name=timezone_name) != build_global_summary_source_hash(activity_date, summary_payload, timezone_name=timezone_name):
+        return {"status": "withheld", "user_id": uid, "summary_id": summary_id}
 
     payload_activity_date = canonical_global_summary_activity_date(summary_payload.get("activity_date"))
     if activity_date and payload_activity_date and payload_activity_date != activity_date:
@@ -3147,6 +3185,15 @@ async def _handle_analyze_emotion_structure_standard_v1(*, user_id: str, payload
     }
 
 
+async def _notification_consent(*user_ids: str) -> bool:
+    """A denial skips delivery; lookup failures defer rather than send."""
+    from health_consent_guard import read_current_consent
+    for uid in dict.fromkeys(user_ids):
+        if not (await read_current_consent(uid))["granted"]:
+            return False
+    return True
+
+
 async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """Resolve recipients and send an FCM push job.
 
@@ -3209,9 +3256,12 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
             valid = False
         if not valid:
             return {"status": f"skipped_invalid_deep_insight_{notice_lane}_notification"}
+        if not await _notification_consent(owner):
+            return {"status": "skipped_health_consent"}
 
-    if ((payload or {}).get('event_type') == 'watashi_map_updated'
-            or data_payload.get('type') == 'watashi_map_updated'):
+    map_event = ((payload or {}).get('event_type') == 'watashi_map_updated'
+            or data_payload.get('type') == 'watashi_map_updated')
+    if map_event:
         from uuid import UUID
         uid = str(user_id or '').strip()
         rid = str(data_payload.get('report_id') or '')
@@ -3230,6 +3280,8 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
             valid = False
         if not valid:
             return {'status': 'skipped_invalid_map_notification'}
+        if not await _notification_consent(uid):
+            return {'status': 'skipped_health_consent'}
         from analysis_cumulative_service import read_maps, watashi_map_plan_allowed
         # The existing metadata RPC enforces the owner's current source guard
         # without returning the analysis body or any evidence. Read failures
@@ -3244,6 +3296,8 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
     actor_user_id = str(payload.get("actor_user_id") or "").strip() if managed_emotion else ""
     if managed_emotion and (mode != "user_ids" or not actor_user_id or actor_user_id != str(user_id).strip()):
         return {"status": "skipped_invalid_emotion_notification"}
+    if managed_emotion and not await _notification_consent(actor_user_id):
+        return {"status": "skipped_health_consent"}
     routed_emotion = data_payload == {"type": "emotion_log", "target": "emotion_log"}
     if (data_payload.get("type") == "emotion_log" and not managed_emotion) or (
             managed_emotion and data_payload and not routed_emotion
@@ -3334,6 +3388,7 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
             recipient_ids = await _filter_current_emotion_recipients(
                 viewer_user_ids=recipient_ids, owner_user_id=actor_user_id,
             )
+            recipient_ids = [uid for uid in recipient_ids if await _notification_consent(uid)]
             recipient_count = len(recipient_ids)
             if not recipient_ids:
                 return {"status": "skipped_no_recipient", "user_id": str(user_id or "").strip()}
@@ -3361,10 +3416,21 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
 
     try:
         if managed_emotion:
+            skipped = 0
+            async def consented_send(*, tokens, title, body, data):
+                nonlocal skipped
+                if not await _notification_consent(actor_user_id, data.get("user_id")):
+                    skipped += 1
+                    return {"status": "skipped_health_consent"}
+                return await _send_fcm_push(tokens=tokens, title=title, body=body, data=data)
             send_res = await _send_emotion_log_push(
-                targets=emotion_targets, title=title, body=body, send=_send_fcm_push,
+                targets=emotion_targets, title=title, body=body, send=consented_send,
             )
+            if skipped == len(emotion_targets):
+                return {"status": "skipped_health_consent"}
         else:
+            if (map_event or notice_lane) and not await _notification_consent(str(user_id)):
+                return {"status": "skipped_health_consent"}
             send_res = await _send_fcm_push(tokens=tokens, title=title, body=body, data=data_payload)
     except Exception:
         if notice_lane:

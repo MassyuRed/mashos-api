@@ -8,7 +8,7 @@ EmotionLog feed summary payload を生成する。
 
 Phase 1 policy
 --------------
-- feed source は `emotion_log_feed_for_viewer` RPC で絞った `friend_emotion_feed` を利用する
+- feed source は `emlis_consent_emotion_feed` RPC で絞った `friend_emotion_feed` を利用する
 - snapshot から再構成しない
 - request / accept / reject / cancel / remove / mute はここでは扱わない
 - push notification は live のまま残し、本 module は表示用 feed payload だけを作る
@@ -28,7 +28,7 @@ import json
 import os
 from typing import Any, Dict, Iterable, List, Mapping
 
-from emotion_follower_visibility import fetch_visible_emotion_log_feed
+from emotion_follower_visibility import _canonical_uuid, _query_rows, _validate_feed_rows
 from astor_emotion_log_feed_store import (
     EMOTION_LOG_FEED_MAX_ITEMS,
     EMOTION_LOG_FEED_VERSION,
@@ -105,8 +105,14 @@ async def _fetch_friend_feed_rows(viewer_user_id: str, *, limit: int = FRIEND_FE
     if not viewer_id:
         raise ValueError("viewer_user_id is required")
 
-    p_limit = max(1, int(limit or FRIEND_FEED_MAX_ITEMS or 20))
-    rows = await fetch_visible_emotion_log_feed(viewer_id, limit=p_limit)
+    viewer_id = _canonical_uuid(viewer_id)
+    if not viewer_id:
+        raise RuntimeError("EmotionLog visibility unavailable")
+    p_limit = max(1, min(int(limit or FRIEND_FEED_MAX_ITEMS or 20), 200))
+    rows = await _query_rows("emlis_consent_emotion_feed", {
+        "p_viewer_user_id": viewer_id, "p_limit": p_limit,
+    })
+    _validate_feed_rows(rows, viewer_id, p_limit)
     return [_normalize_source_row(row) for row in rows]
 
 

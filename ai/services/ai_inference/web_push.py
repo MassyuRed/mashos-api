@@ -251,6 +251,21 @@ async def enqueue_due_web_push() -> int:
     return count
 
 
+async def _delivery_consent(event: dict, owner_id: str) -> bool:
+    # This gate is only for delivery; stored-notice read paths stay unchanged.
+    event_type = event.get("type")
+    if event_type not in {"emotion_log", "watashi_map_updated", "deep_insight_theme_ready", "deep_insight_record_ready"}:
+        return True
+    from health_consent_guard import read_current_consent
+    actors = [owner_id]
+    if event_type == "emotion_log":
+        actors.append(valid_uuid(event.get("actor_id")))
+    for uid in dict.fromkeys(actors):
+        if not (await read_current_consent(uid))["granted"]:
+            return False
+    return True
+
+
 async def deliver_web_push_job(owner_id: str, payload: dict) -> dict:
     config = web_push_config()
     if not config:
@@ -271,7 +286,7 @@ async def deliver_web_push_job(owner_id: str, payload: dict) -> dict:
             try:
                 subscription_id = valid_uuid(subscription_id)
                 event = await eligible_notice(owner_id, event_id)
-                if event is None:
+                if event is None or not await _delivery_consent(event, owner_id):
                     break
                 subscription = await web_push_rpc("web_push_claim_delivery", {
                     **arguments, "p_subscription": subscription_id,
@@ -281,7 +296,11 @@ async def deliver_web_push_job(owner_id: str, payload: dict) -> dict:
                 if type(subscription) is not dict:
                     raise RuntimeError("Invalid Web Push claim")
                 claim_id = valid_uuid(subscription["claim_id"])
-                status = await send_web_push(transport, config, subscription, event["type"], event_id)
+                if await _delivery_consent(event, owner_id):
+                    status = await send_web_push(transport, config, subscription, event["type"], event_id)
+                else:
+                    # The claim was made but nothing was sent; finish it without retry.
+                    status = "failed"
             except Exception:
                 if "unconfirmed" not in counts:
                     raise

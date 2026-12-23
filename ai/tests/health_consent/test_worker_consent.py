@@ -42,10 +42,10 @@ class JobScopeTests(unittest.TestCase):
         from types import SimpleNamespace
         def scope(kind, uid=UID, payload=None):
             return astor_worker._consent_job_scope(SimpleNamespace(job_type=kind,user_id=uid,payload=payload or {}))
-        for kind in ('snapshot_generate_v1','analyze_emotion_structure_standard_v1','analyze_emotion_structure_deep_v1','myprofile_latest_refresh_v1'):
+        for kind in ('snapshot_generate_v1','analyze_emotion_structure_standard_v1','analyze_emotion_structure_deep_v1','myprofile_latest_refresh_v1','refresh_friend_feed_v1','inspect_friend_feed_v1','refresh_account_status_v1','inspect_account_status_v1'):
             self.assertEqual(scope(kind),'personal')
-        for kind in ('refresh_friend_feed_v1','refresh_global_summary_v1','refresh_account_status_v1','inspect_account_status_v1'):
-            self.assertEqual(scope(kind),'multi')
+        for kind in ('refresh_global_summary_v1','inspect_global_summary_v1'):
+            self.assertEqual(scope(kind),'aggregate')
         self.assertEqual(scope('refresh_account_status_v1',payload={'target_user_id':'00000000-0000-0000-0000-000000000001'}),'multi')
         self.assertEqual(scope('send_fcm_push_v1'),'other')
 
@@ -208,3 +208,124 @@ class RetiredRankingTests(unittest.IsolatedAsyncioTestCase):
             plan=build_dispatch_plan(HomeCommand(name=command))
             self.assertFalse(any('ranking' in action.family or 'ranking' in action.action for action in plan.actions))
             self.assertTrue(any(action.action=='emlis_ai.reply' for action in plan.actions))
+
+class FilteredDraftTests(unittest.IsolatedAsyncioTestCase):
+    async def test_old_or_changed_account_draft_is_not_promoted(self):
+        import astor_worker as w
+        receipt={'version':'v1','revision':2,'granted':True}
+        body={'target_user_id':UID,'totals':{'input_count_total':1}}
+        tag={'consent_source':'emlis_consent_account_summary','consent_version':'v1','consent_revision':2}
+        row={'target_user_id':UID,'payload':body,'meta':tag,'source_hash':'x'}
+        fetch=AsyncMock(return_value=row); promote=AsyncMock(return_value={'status':'ready'})
+        fresh=AsyncMock(return_value=body)
+        with patch.object(guard,'require_bound_consent',AsyncMock(return_value=receipt)), \
+             patch.object(w,'_fetch_account_status_summary_row_by_id',fetch), \
+             patch.object(w,'generate_account_status_summary',fresh), \
+             patch.object(w,'_validate_account_status_payload',return_value=[]), \
+             patch.object(w,'promote_account_status_summary',promote):
+            result=await w._handle_inspect_account_status_v1(user_id=UID,payload={'summary_id':'x'})
+            self.assertEqual(result['status'],'ready')
+            promote.reset_mock(); fetch.return_value={**row,'meta':{}}
+            self.assertEqual((await w._handle_inspect_account_status_v1(user_id=UID,payload={'summary_id':'x'}))['status'],'withheld')
+            promote.assert_not_awaited()
+            fetch.return_value=row; fresh.return_value={'target_user_id':UID,'totals':{'input_count_total':99}}
+            self.assertEqual((await w._handle_inspect_account_status_v1(user_id=UID,payload={'summary_id':'x'}))['status'],'withheld')
+            promote.assert_not_awaited()
+
+    async def test_old_or_changed_friend_draft_is_not_promoted(self):
+        import astor_worker as w
+        receipt={'version':'v1','revision':2,'granted':True}
+        body={'viewer_user_id':UID,'items':[]}
+        tag={'consent_source':'emlis_consent_emotion_feed','consent_version':'v1','consent_revision':2}
+        row={'viewer_user_id':UID,'payload':body,'meta':tag,'source_hash':'x'}
+        fetch=AsyncMock(return_value=row); promote=AsyncMock(return_value={'status':'ready'}); fresh=AsyncMock(return_value=body)
+        with patch.object(guard,'require_bound_consent',AsyncMock(return_value=receipt)), \
+             patch.object(w,'_fetch_friend_feed_summary_row_by_id',fetch), \
+             patch.object(w,'generate_friend_feed',fresh), \
+             patch.object(w,'_validate_friend_feed_payload',return_value=[]), \
+             patch.object(w,'promote_friend_feed_summary',promote):
+            self.assertEqual((await w._handle_inspect_friend_feed_v1(user_id=UID,payload={'summary_id':'x'}))['status'],'ready')
+            promote.reset_mock(); fetch.return_value={**row,'meta':{}}
+            self.assertEqual((await w._handle_inspect_friend_feed_v1(user_id=UID,payload={'summary_id':'x'}))['status'],'withheld')
+            promote.assert_not_awaited()
+            fetch.return_value=row; fresh.return_value={'viewer_user_id':UID,'items':[{'id':'different'}]}
+            self.assertEqual((await w._handle_inspect_friend_feed_v1(user_id=UID,payload={'summary_id':'x'}))['status'],'withheld')
+            promote.assert_not_awaited()
+
+    async def test_new_account_and_friend_drafts_record_verified_origin(self):
+        import astor_worker as w
+        receipt={'version':'v1','revision':2,'granted':True}
+        account=AsyncMock(return_value={'id':'a','status':'draft'})
+        feed=AsyncMock(return_value={'id':'b','status':'draft'})
+        with patch.object(guard,'require_bound_consent',AsyncMock(return_value=receipt)), \
+             patch.object(w,'generate_account_status_summary',AsyncMock(return_value={'target_user_id':UID})), \
+             patch.object(w,'upsert_account_status_draft',account), \
+             patch.object(w,'generate_friend_feed',AsyncMock(return_value={'viewer_user_id':UID})), \
+             patch.object(w,'upsert_friend_feed_draft',feed):
+            await w._handle_refresh_account_status_v1(user_id=UID,payload={})
+            await w._handle_refresh_friend_feed_v1(user_id=UID,payload={})
+        a=account.await_args.kwargs['meta']; f=feed.await_args.kwargs['meta']
+        self.assertEqual((a['consent_source'],a['consent_version'],a['consent_revision']),('emlis_consent_account_summary','v1',2))
+        self.assertEqual((f['consent_source'],f['consent_version'],f['consent_revision']),('emlis_consent_emotion_feed','v1',2))
+
+class NotificationConsentTests(unittest.IsolatedAsyncioTestCase):
+    async def test_emotion_sender_or_recipient_denial_prevents_delivery(self):
+        import astor_worker as w
+        recipient='00000000-0000-0000-0000-000000000088'
+        payload={'title':'Emlis','body':'test','recipient_mode':'user_ids','recipient_user_ids':[recipient],
+                 'event_type':'emotion_log','actor_user_id':UID,'data':{'type':'emotion_log','target':'emotion_log'}}
+        sender=AsyncMock()
+        with patch.object(w,'_notification_consent',AsyncMock(return_value=False)), patch.object(w,'_send_fcm_push',sender):
+            self.assertEqual((await w._handle_send_fcm_push_v1(user_id=UID,payload=payload))['status'],'skipped_health_consent')
+        sender.assert_not_awaited()
+        # Sender and viewer were allowed, then one revoked before the provider send.
+        with patch.object(w,'_notification_consent',AsyncMock(side_effect=[True,True,False])), \
+             patch.object(w,'_filter_current_emotion_recipients',AsyncMock(return_value=[recipient])), \
+             patch.object(w,'_resolve_emotion_log_push_targets',AsyncMock(return_value={'device-token':recipient})), \
+             patch.object(w,'_send_fcm_push',sender):
+            self.assertEqual((await w._handle_send_fcm_push_v1(user_id=UID,payload=payload))['status'],'skipped_health_consent')
+        sender.assert_not_awaited()
+
+    async def test_nonhealth_push_is_not_blocked_by_consent_gate(self):
+        import astor_worker as w
+        recipient='00000000-0000-0000-0000-000000000088'
+        payload={'title':'Emlis','body':'test','recipient_mode':'user_ids','recipient_user_ids':[recipient],'data':{'type':'general'}}
+        send=AsyncMock(return_value={'status':'sent'})
+        gate=AsyncMock(side_effect=AssertionError('unrelated notification checked'))
+        with patch.object(w,'_notification_consent',gate), \
+             patch.object(w,'_fetch_push_tokens_for_users',AsyncMock(return_value={recipient:'device-token'})), \
+             patch.object(w,'_send_fcm_push',send):
+            self.assertEqual((await w._handle_send_fcm_push_v1(user_id=UID,payload=payload))['status'],'sent')
+        gate.assert_not_awaited(); send.assert_awaited_once()
+
+    async def test_web_push_revocation_after_claim_never_sends(self):
+        import web_push as w
+        from types import SimpleNamespace
+        event_id='00000000-0000-0000-0000-000000000022'
+        sub_id='00000000-0000-0000-0000-000000000033'
+        claim_id='00000000-0000-0000-0000-000000000044'
+        async def rpc(name,args):
+            if name=='web_push_pending_subscriptions': return [sub_id]
+            if name=='web_push_claim_delivery': return {'claim_id':claim_id}
+            if name=='web_push_finish_delivery':
+                self.assertEqual(args['p_state'],'failed'); return True
+            raise AssertionError(name)
+        send=AsyncMock()
+        with patch.object(w,'web_push_config',return_value=SimpleNamespace(key_id='test')), \
+             patch.object(w,'web_push_user_allowed',return_value=True), \
+             patch.object(w,'web_push_rpc',AsyncMock(side_effect=rpc)), \
+             patch.object(w,'eligible_notice',AsyncMock(return_value={'type':'emotion_log','actor_id':UID})), \
+             patch.object(w,'_delivery_consent',AsyncMock(side_effect=[True,False])), \
+             patch.object(w,'send_web_push',send):
+            result=await w.deliver_web_push_job(UID,{'event_id':event_id})
+        self.assertEqual(result['status'],'settled'); send.assert_not_awaited()
+
+    async def test_web_health_checks_sender_and_recipient_without_gating_follow(self):
+        import web_push as w
+        actor='00000000-0000-0000-0000-000000000088'
+        check=AsyncMock(side_effect=[{'granted':True},{'granted':False}])
+        with patch.object(guard,'read_current_consent',check):
+            self.assertFalse(await w._delivery_consent({'type':'emotion_log','actor_id':actor},UID))
+        self.assertEqual([c.args[0] for c in check.await_args_list],[UID,actor])
+        with patch.object(guard,'read_current_consent',AsyncMock(side_effect=AssertionError('follow should not be gated'))):
+            self.assertTrue(await w._delivery_consent({'type':'follow_request','actor_id':actor},UID))
