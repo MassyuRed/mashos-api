@@ -1,10 +1,7 @@
 {
-  "serial": 224,
-  "action": "publish",
-  "sources": {
-    "api": "5805fc2d6e1d64bd8b40c86e028752289b699ebc",
-    "worker": "c7c8edb6faad2834fa0f1c3c73b362d94eac7396",
-    "push": "e221b1da102e34ac0d9ab0ae7a13abdf09efe3c8",
-    "daily": "bef82b06285e7bd3064f67221e0c676435707537"
-  }
+  "serial": 225,
+  "action": "replace",
+  "role": "worker",
+  "before": "sha256:510cca16400619147348cfe26202d46782705523c5c065308ba493c547a54b13",
+  "after": "sha256:4877935e816932a6f185b8361fdd88c0b45d78c54d8c729fe1da1078ad577f4b"
 }
