@@ -2,7 +2,6 @@
 import asyncio
 from collections import OrderedDict
 from dataclasses import replace
-from hashlib import sha256
 import socket
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +15,6 @@ import api_cron_distribution
 import api_emotion_submit
 import api_stripe_web
 import api_subscription
-import emlis_private_access as access
 import middleware_active_user_touch
 import subscription_release_config
 import subscription_webhooks
@@ -37,13 +35,12 @@ def isolated(monkeypatch):
         pytest.fail("unexpected network connection")
 
     monkeypatch.setattr(socket.socket, "connect", blocked)
-    for name in ("COCOLON_ENV", "RENDER", "EMLIS_PUBLIC_ACCESS_ENABLED", "COCOLON_SUBSCRIPTION_ADMIN_BEARER",
+    for name in ("COCOLON_ENV", "RENDER", "EMLIS_PUBLIC_ACCESS_ENABLED", "EMLIS_WEB_REGISTRATION_ENABLED", "COCOLON_SUBSCRIPTION_ADMIN_BEARER",
                  "INTERNAL_API_TOKEN", "INTERNAL_ROLLOVER_TOKEN", "CRON_INTERNAL_TOKEN"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("K_SERVICE", "emlis-api")
     monkeypatch.setenv("MYMODEL_CORS_ORIGINS", PREVIEW)
     monkeypatch.setenv("ACTIVE_USERS_MIDDLEWARE_ENABLED", "false")
-    monkeypatch.setattr(access, "_OWNER_SHA256", sha256(OWNER.encode()).hexdigest())
     monkeypatch.setattr(api_emotion_submit, "_ensure_supabase_config", lambda: None)
     monkeypatch.setattr(auth, "_SUPABASE_URL", "https://auth.invalid")
     monkeypatch.setattr(auth, "_SUPABASE_API_KEY", "synthetic")
@@ -81,7 +78,7 @@ def test_authenticated_owner_on_web_and_native_rechecks_every_request(isolated, 
             assert isolated.await_args.args == ("https://auth.invalid/auth/v1/user",)
             assert isolated.await_args.kwargs["headers"]["Authorization"] == TOKEN["Authorization"]
             # Even an immediate retry using a previously successful token goes through Auth.
-            for status, body, code in [(503, {}, 503), (401, {}, 401), (200, {"id": OTHER}, 403),
+            for status, body, code in [(503, {}, 503), (401, {}, 401),
                                         (200, {"id": "malformed"}, 503), (200, {}, 503)]:
                 isolated.return_value = httpx.Response(status, json=body)
                 r = await api.get("/subscription/me", headers={**TOKEN, "Origin": WEB})
@@ -89,15 +86,30 @@ def test_authenticated_owner_on_web_and_native_rechecks_every_request(isolated, 
                 assert r.headers["access-control-allow-origin"] == WEB
                 assert r.headers["cache-control"] == "private, no-store"
                 assert OWNER not in r.text and OTHER not in r.text
-            assert isolated.await_count == 7
+            assert isolated.await_count == 6
             profile.assert_awaited_once_with(OWNER)
             plan.assert_awaited_once_with(OWNER)
 
     asyncio.run(run())
 
 
-def test_gate_precedes_body_parsing_public_reads_and_activity(isolated, monkeypatch):
+def test_another_verified_existing_user_has_only_their_own_identity(isolated, monkeypatch):
     isolated.return_value = httpx.Response(200, json={"id": OTHER, "user_metadata": {"id": OWNER}})
+    profile = AsyncMock(return_value={})
+    monkeypatch.setattr(api_account_lifecycle, "_fetch_profile_me", profile)
+
+    async def run():
+        async with client() as api:
+            response = await api.get("/account/profile/me", headers={**TOKEN, "X-User-Id": OWNER})
+            assert response.status_code == 200
+            assert response.json()["user_id"] == OTHER
+            assert response.headers["cache-control"] == "private, no-store"
+            profile.assert_awaited_once_with(OTHER)
+    asyncio.run(run())
+
+
+def test_gate_precedes_body_parsing_public_reads_and_activity(isolated, monkeypatch):
+    isolated.return_value = httpx.Response(401, json={})
     monkeypatch.setenv("ACTIVE_USERS_MIDDLEWARE_ENABLED", "true")
     monkeypatch.setenv("ACTIVE_USERS_MIDDLEWARE_TOUCH_ON_SUCCESS_ONLY", "false")
     touch = AsyncMock()
@@ -116,7 +128,7 @@ def test_gate_precedes_body_parsing_public_reads_and_activity(isolated, monkeypa
                 assert (await api.request(method, path)).status_code == 401
                 result = await api.request(method, path, params={"user_id": OWNER}, content=b"bad-json",
                                            headers={**TOKEN, "X-User-Id": OWNER, "X-Platform": "ios"})
-                assert result.status_code == 403
+                assert result.status_code == 401
             count = isolated.await_count
             for credentials in [[("Authorization", "Bearer a"), ("Authorization", "Bearer b")],
                                 {"Authorization": "Bearer a,b"}, {"Authorization": "Basic abc"}]:
@@ -137,6 +149,7 @@ def test_public_switch_preserves_registered_web_origins_and_private_routes(isola
         async with client() as api:
             boot = await api.get("/app/bootstrap")
             assert boot.json()["feature_flags"]["public_access_enabled"] is expected
+            assert boot.json()["feature_flags"]["web_registration_enabled"] is True
             assert boot.headers["cache-control"] == "no-store"
             assert (await api.get("/healthz")).status_code == 200
             assert (await api.get("/subscription/config/release-check/live")).status_code == 403
@@ -156,6 +169,18 @@ def test_public_switch_preserves_registered_web_origins_and_private_routes(isola
                 assert r.headers.get("access-control-allow-origin") == (origin if approved else None)
             isolated.assert_not_awaited()
 
+    asyncio.run(run())
+
+
+def test_registration_flag_can_close_without_opening_the_homepage_or_sales(isolated, monkeypatch):
+    monkeypatch.setenv("EMLIS_WEB_REGISTRATION_ENABLED", "false")
+
+    async def run():
+        async with client() as api:
+            flags = (await api.get("/app/bootstrap")).json()["feature_flags"]
+            assert flags["public_access_enabled"] is False
+            assert flags["web_plus_sales_enabled"] is False
+            assert flags["web_registration_enabled"] is False
     asyncio.run(run())
 
 

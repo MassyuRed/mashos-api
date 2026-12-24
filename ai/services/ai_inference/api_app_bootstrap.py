@@ -47,7 +47,11 @@ def _web_access_flags(app: Optional[FastAPI]) -> Dict[str, bool]:
         config = settings()
         plus_sales = bool(config and config.livemode and config.origin == WEB_ORIGIN
                           and checkout_price_id(config, "plus"))
-    return {"public_access_enabled": public_access, "web_plus_sales_enabled": plus_sales}
+    # Registration can be opened for the Free early release independently of
+    # the public homepage and paid checkout. An explicit false can close it.
+    registration = os.getenv("EMLIS_WEB_REGISTRATION_ENABLED", "true") == "true"
+    return {"public_access_enabled": public_access, "web_plus_sales_enabled": plus_sales,
+            "web_registration_enabled": registration}
 
 
 def _feature_flags(app: Optional[FastAPI] = None, *, piece_publication: bool = False) -> Dict[str, bool]:

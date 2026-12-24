@@ -14,7 +14,6 @@ from web_push import (
     valid_uuid,
     web_push_config,
     web_push_rpc,
-    web_push_user_allowed,
 )
 
 _NO_STORE = {"Cache-Control": "private, no-store"}
@@ -62,13 +61,13 @@ def register_web_push_routes(app: FastAPI) -> None:
     async def config(response: Response, authorization: Optional[str] = Header(default=None)):
         user = await _owner(authorization)
         response.headers.update(_NO_STORE)
-        settings = web_push_config() if web_push_user_allowed(user) else None
+        settings = web_push_config()
         return {"enabled": settings is not None, "public_key": settings.public_key if settings else None}
 
     @app.post("/account/web-push/subscriptions/status")
     async def subscription_status(body: dict, response: Response, authorization: Optional[str] = Header(default=None)):
         user = await _owner(authorization)
-        settings = web_push_config() if web_push_user_allowed(user) else None
+        settings = web_push_config()
         if not settings:
             raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE)
         try:
@@ -90,7 +89,7 @@ def register_web_push_routes(app: FastAPI) -> None:
     @app.post("/account/web-push/subscriptions")
     async def register(body: dict, response: Response, authorization: Optional[str] = Header(default=None)):
         user = await _owner(authorization)
-        settings = web_push_config() if web_push_user_allowed(user) else None
+        settings = web_push_config()
         if not settings:
             raise HTTPException(503, "Web Push is unavailable", headers=_NO_STORE)
         try:

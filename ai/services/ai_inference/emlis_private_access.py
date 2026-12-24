@@ -1,8 +1,6 @@
 """Temporary, server-side access policy shared by both API compositions."""
 from __future__ import annotations
 
-import hashlib
-import hmac
 import os
 import re
 from uuid import UUID
@@ -14,8 +12,6 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from supabase_auth_token_cache import resolve_user_id_verified_fresh
 
 
-# SHA-256 of the canonical account UUID. Authenticate with Supabase first.
-_OWNER_SHA256 = "7791268981fef6eba9124066880f96029c93322fca466fae796c51d3776c1614"
 WEB_ORIGIN = "https://emlis.app"
 
 
@@ -100,14 +96,13 @@ class ProductionAccess:
             return await _denied(401)(scope, receive, send)
         try:
             uid = await resolve_user_id_verified_fresh(bearer[1])
-            digest = hashlib.sha256(str(UUID(uid)).encode("ascii")).hexdigest() if uid else None
+            if uid:
+                UUID(uid)  # Require a verified, well-formed existing Auth user.
         except Exception:
             # No cached success or token decoding fallback on Auth outages.
             return await _denied(503)(scope, receive, send)
-        if digest is None:
+        if not uid:
             return await _denied(401)(scope, receive, send)
-        if not hmac.compare_digest(digest, _OWNER_SHA256):
-            return await _denied(403)(scope, receive, send)
 
         async def private_send(message: Message) -> None:
             if message["type"] == "http.response.start":
