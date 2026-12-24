@@ -65,7 +65,7 @@ def _feature_flags(app: Optional[FastAPI] = None, *, piece_publication: bool = F
         "follower_sharing_enabled": follower_sharing_enabled(),
         "emlis_threads_enabled": read_enabled(),
         "myweb_mock_enabled": False,
-        "subscription_sales_enabled": (os.getenv("COCOLON_SUBSCRIPTION_SALES_ENABLED") or "true").strip().lower() in {"1", "true", "yes", "on"},
+        "subscription_sales_enabled": (os.getenv("EMLIS_NATIVE_SALES_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"} and (os.getenv("COCOLON_SUBSCRIPTION_SALES_ENABLED") or "true").strip().lower() in {"1", "true", "yes", "on"}),
     }
 
 
