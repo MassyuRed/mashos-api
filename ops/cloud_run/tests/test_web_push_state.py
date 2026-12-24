@@ -107,10 +107,16 @@ def deliver(db, patch, owner, payload, outcomes):
 
     patch.setitem(sys.modules, "api_self_structure", SimpleNamespace(_is_already_registered=AsyncMock(return_value=False)))
     patch.setattr(web_push, "web_push_config", lambda: SimpleNamespace(key_id=KEY))
-    patch.setattr(web_push, "web_push_user_allowed", lambda _: True)
     patch.setattr(web_push, "web_push_rpc", rpc)
     patch.setattr(web_push, "send_web_push", AsyncMock(side_effect=outcomes))
     return asyncio.run(web_push.deliver_web_push_job(owner, payload))
+
+
+def test_retired_pilot_id_list_cannot_block_other_registered_owner(db, monkeypatch):
+    owner, payload = issue(db)
+    monkeypatch.setenv("EMLIS_WEB_PUSH_ALLOWED_USER_IDS", str(uuid4()))
+    result = deliver(db, monkeypatch, owner, payload, ["accepted"])
+    assert result == {"status": "settled", "counts": {"accepted": 1}}
 
 
 @pytest.mark.parametrize("outcome,field", [
