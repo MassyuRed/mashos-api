@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 from hashlib import sha256
 from typing import Any, Dict, List, Literal, Optional
 
@@ -29,6 +29,7 @@ class AccountProfileMeResponse(BaseModel):
     tutorial_completed: bool = False
     tutorial_skipped: bool = False
     tutorial_intro_seen: bool = False
+    web_onboarding_completed_at: Optional[str] = None
 
 
 class AccountProfileMePatchBody(BaseModel):
@@ -42,6 +43,9 @@ class AccountProfileMePatchBody(BaseModel):
     tutorial_skipped: Optional[bool] = None
     tutorial_completed_at: Optional[str] = None
     tutorial_intro_seen: Optional[Literal[True]] = None
+    web_onboarding_complete: Optional[StrictBool] = None
+    # Never accept a client-selected completion time.
+    web_onboarding_completed_at: Optional[str] = None
 
 
 class AccountDisplayNameAvailabilityResponse(BaseModel):
@@ -261,9 +265,13 @@ async def _update_or_create_profile_me(
     tutorial_skipped: Any = _UNSET,
     tutorial_completed_at: Any = _UNSET,
     tutorial_intro_seen: Any = _UNSET,
+    web_onboarding_complete: bool = False,
     restrict_initial_name: bool = False,
 ) -> Dict[str, Any]:
     existing = await _fetch_profile_me(user_id)
+
+    if web_onboarding_complete and existing.get("web_onboarding_completed_at"):
+        return existing
 
     update_fields: Dict[str, Any] = {}
     if display_name is not _UNSET:
@@ -292,6 +300,8 @@ async def _update_or_create_profile_me(
         update_fields["tutorial_completed_at"] = _coerce_optional_text(tutorial_completed_at)
     if tutorial_intro_seen is True:
         update_fields["tutorial_intro_seen"] = True
+    if web_onboarding_complete:
+        update_fields["web_onboarding_completed_at"] = datetime.now(timezone.utc).isoformat()
 
     if not update_fields:
         raise HTTPException(status_code=400, detail="No fields to update")
@@ -392,6 +402,7 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
             tutorial_completed=(bool(row.get("tutorial_completed")) if row.get("tutorial_completed") is not None else False),
             tutorial_skipped=(bool(row.get("tutorial_skipped")) if row.get("tutorial_skipped") is not None else False),
             tutorial_intro_seen=row.get("tutorial_intro_seen") is True,
+            web_onboarding_completed_at=row.get("web_onboarding_completed_at"),
         )
 
     @app.patch("/account/profile/me", response_model=AccountProfileMeResponse)
@@ -405,6 +416,38 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
             payload = body.model_dump(exclude_unset=True)
         except AttributeError:
             payload = body.dict(exclude_unset=True)
+
+        if "web_onboarding_completed_at" in payload:
+            raise HTTPException(422, "web_onboarding_time_is_server_managed")
+        if "web_onboarding_complete" in payload:
+            if payload != {"web_onboarding_complete": True}:
+                raise HTTPException(422, "invalid_web_onboarding_completion")
+            from health_consent_guard import require_consent, read_withdrawn_access, ConsentRequired, ConsentUnavailable
+            try:
+                try:
+                    await require_consent(me)
+                except ConsentRequired:
+                    receipt = await read_withdrawn_access(me)
+                    if not receipt["withdrawn"]:
+                        raise
+            except ConsentRequired:
+                raise HTTPException(403, "health_consent_required") from None
+            except ConsentUnavailable:
+                raise HTTPException(503, "Unavailable") from None
+            row = await _update_or_create_profile_me(me, authorization=authorization, web_onboarding_complete=True)
+            return AccountProfileMeResponse(
+                user_id=me,
+                display_name=(row.get("display_name") if isinstance(row.get("display_name"), str) else None),
+                share_code=(row.get("friend_code") if isinstance(row.get("friend_code"), str) else None),
+                friend_code=(row.get("friend_code") if isinstance(row.get("friend_code"), str) else None),
+                connect_code=(row.get("myprofile_code") if isinstance(row.get("myprofile_code"), str) else None),
+                myprofile_code=(row.get("myprofile_code") if isinstance(row.get("myprofile_code"), str) else None),
+                push_enabled=(bool(row.get("push_enabled")) if row.get("push_enabled") is not None else True),
+                tutorial_completed=(bool(row.get("tutorial_completed")) if row.get("tutorial_completed") is not None else False),
+                tutorial_skipped=(bool(row.get("tutorial_skipped")) if row.get("tutorial_skipped") is not None else False),
+                tutorial_intro_seen=row.get("tutorial_intro_seen") is True,
+                web_onboarding_completed_at=row.get("web_onboarding_completed_at"),
+            )
 
         restrict_initial_name = False
         if not _tutorial_only_patch(payload):
@@ -456,6 +499,7 @@ def register_account_lifecycle_routes(app: FastAPI) -> None:
             tutorial_completed=(bool(row.get("tutorial_completed")) if row.get("tutorial_completed") is not None else False),
             tutorial_skipped=(bool(row.get("tutorial_skipped")) if row.get("tutorial_skipped") is not None else False),
             tutorial_intro_seen=row.get("tutorial_intro_seen") is True,
+            web_onboarding_completed_at=row.get("web_onboarding_completed_at"),
         )
 
     @app.post("/account/delete", response_model=AccountDeleteResponse)

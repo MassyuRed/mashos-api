@@ -58,6 +58,43 @@ def client(config=CONFIG):
                              base_url="https://api.invalid", trust_env=False)
 
 
+def test_web_onboarding_completion_requires_consent_or_verified_withdrawal(monkeypatch):
+    from fastapi import FastAPI
+    import health_consent_guard as guard
+
+    application = FastAPI()
+    api_account_lifecycle.register_account_lifecycle_routes(application)
+    monkeypatch.setattr(api_account_lifecycle, "_require_user_id", AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(api_account_lifecycle, "_fetch_profile_me", AsyncMock(return_value={}))
+    updated = AsyncMock(return_value={"web_onboarding_completed_at": "2026-12-25T00:00:00+00:00"})
+    monkeypatch.setattr(api_account_lifecycle, "_update_or_create_profile_me", updated)
+    consent = AsyncMock(side_effect=guard.ConsentRequired())
+    withdrawn = AsyncMock(return_value={"withdrawn": False})
+    monkeypatch.setattr(guard, "require_consent", consent)
+    monkeypatch.setattr(guard, "read_withdrawn_access", withdrawn)
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=application), base_url="http://test") as api:
+            path = "/account/profile/me"
+            assert (await api.get(path, headers=TOKEN)).json()["web_onboarding_completed_at"] is None
+            assert (await api.patch(path, headers=TOKEN, json={"web_onboarding_complete": True})).status_code == 403
+            updated.assert_not_awaited()
+            withdrawn.return_value = {"withdrawn": True}
+            response = await api.patch(path, headers=TOKEN, json={"web_onboarding_complete": True})
+            assert response.status_code == 200 and response.json()["web_onboarding_completed_at"]
+            assert updated.await_args.args == (OWNER,)
+            assert updated.await_args.kwargs["web_onboarding_complete"] is True
+            for body in ({"web_onboarding_complete": False},
+                         {"web_onboarding_complete": True, "web_onboarding_completed_at": "2000-01-01"},
+                         {"web_onboarding_complete": True, "tutorial_completed": True}):
+                assert (await api.patch(path, headers=TOKEN, json=body)).status_code == 422
+            consent.side_effect = guard.ConsentUnavailable()
+            assert (await api.patch(path, headers=TOKEN, json={"web_onboarding_complete": True})).status_code == 503
+            assert updated.await_count == 1
+
+    asyncio.run(run())
+
+
 @pytest.mark.parametrize("config", [None, CONFIG])
 def test_authenticated_owner_on_web_and_native_rechecks_every_request(isolated, monkeypatch, config):
     profile = AsyncMock(return_value={})
