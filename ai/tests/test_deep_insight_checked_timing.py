@@ -1,0 +1,86 @@
+"""Time spent checking, reasons for deciding, and a bedtime are distinct."""
+import asyncio
+
+import pytest
+
+import analysis_cumulative_service as maps
+from cocolon_meaning_experience_engine.cores.analysis import short_answers as short
+from cocolon_meaning_experience_engine.deep_insight_theme import THEME_SCENES
+from test_analysis_cumulative import OWNER
+from test_analysis_cumulative_model_source import sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_deep_insight_question_generation import ask, material, run, select_theme_angle, source, theme_run
+from test_deep_insight_reply_changes import _save_deep_answers, sql_script
+
+
+_THEME = '日々の過ごし方'
+_DRAFT = '翌朝に予定がある日の夜は、遅くとも何時までに休みに入りたいですか？'
+_QUESTION = THEME_SCENES[_THEME]['sleep'] + '、何時までに寝たいですか？'
+_CHECK = '予定と移動時間を確認してから引き受けた'
+_RECORD = '私は先輩から上映会の受付を頼まれた。' + _CHECK + '。'
+_ASK = '先輩から上映会の受付を頼まれ、予定と移動時間を確認したあと、引き受ける決め手になったのは何でしたか？'
+_REVISED = '23時半。訂正、「23時半」ではなく「午後10時45分」です。'
+
+
+@pytest.mark.parametrize('check', ['日程と会場', '予定と移動時間', '集合時間', '開始時刻', '所要時間', '集合場所'])
+def test_target_the_actual_reply_after_a_check(check):
+    text = _RECORD.replace('予定と移動時間', check)
+    result, calls = run(material(source(text)), ask(quote='引き受けた'), 'そうしたのはなぜですか？')
+    assert result.candidate.text == _ASK.replace('予定と移動時間', check)
+    last = calls[-1][1]
+    assert last['personal_decision']['返事の前にしたこと'] == check + 'を確認した'
+    assert last['citation'] == _CHECK.replace('予定と移動時間', check)
+    assert last['personal_decision']['判断の理由'] == []
+
+
+@pytest.mark.parametrize('change', [
+    {'判定': '前提不一致'}, {'動機': '移動時間が短かったので'}, {'判定': '回答済み'},
+    {'返事を含む原文': '引き受けた'}, {'返事を含む原文': '予定と移動時間を確認してから断った'},
+])
+def test_no_invented_reason_or_wrong_reply_can_be_promoted(change):
+    answer = {'返事を含む原文': _CHECK, '判定': '出題', '動機': '', **change}
+    result, _ = run(material(source(_RECORD)), ask(quote='引き受けた'), 'そうしたのはなぜですか？', reading=answer)
+    assert not result.candidate
+
+
+@pytest.mark.parametrize('answer, expected', [
+    (_REVISED, '午後10時45分'), ('夜の十一時半です。', '夜の十一時半'),
+    ('午後１１時までには寝たいです。', '午後１１時まで'), ('二十二時三十分ごろに寝たいです。', '二十二時三十分ごろ'),
+    ('十一時頃です。', '十一時頃'), ('午前零時に寝ました。', None), ('午後13時', None),
+    ('23時60分', None), ('二十四時半', None), ('22時半には寝ました。', None),
+    ('7時間寝たいです。', None), ('友人は午後10時です。', None),
+    (_REVISED.replace('「23時半」', '「23時」'), None), (_REVISED.replace('午後10時45分', '45分'), None),
+])
+def test_a_wish_is_not_a_report_of_sleep(answer, expected):
+    result = short._theme(_THEME, _QUESTION, answer)
+    if expected:
+        assert result == ('翌朝に予定があるとき', '寝たい時刻の目安', expected)
+    else:
+        assert result is None
+
+
+def test_only_one_scene_before_the_question():
+    result, calls = theme_run(_THEME, _DRAFT, choose_theme=select_theme_angle('sleep', 'boundary'))
+    assert result.candidate.text == _QUESTION
+    assert calls[-1][1]['body'] == '何時までに寝たいですか？'
+
+
+def test_both_answers_reopen_with_their_own_evidence(choice_sql_source, monkeypatch):
+    sql_script(choice_sql_source, '20261121194000_deep_insight_question_by_id.sql')
+    saved, call, answers = _save_deep_answers(
+        choice_sql_source, monkeypatch, quote=_CHECK, record_text=_RECORD, record_target=_ASK,
+        theme_name=_THEME, scene='sleep', theme_angle='boundary', theme_body=_DRAFT,
+        answers_by_lane=[('records', '予定が空いていたからです。'), ('theme', _REVISED)])
+    current = maps.map_response_for_renderer(asyncio.run(maps.ensure_map(OWNER, ensure=False)), 'semantic.v3')
+    assert current['report_id'] == saved['report_id']
+    reason, wish = current['meta']['overview']['primary_structures']
+    assert '予定と移動時間を確認したあと、上映会の受付を引き受けました' in reason['description']
+    assert '予定が空いていたこと' in reason['description']
+    assert wish['scope'] == 'self_report' and '寝たい時刻の目安は「午後10時45分」' in wish['description']
+    assert '23時半' not in wish['description']
+    edge, = current['meta']['edges']
+    for ref, expected in [(edge['from_ref'], _ASK), (wish['node_refs'][0], _QUESTION)]:
+        raw = call('analysis_cumulative_evidence', p_id=current['report_id'], p_node=ref)
+        item, = maps._project_evidence(OWNER, raw)
+        q, a = answers[item['id']]
+        assert q == expected and item['deep_insight'] == dict(question_text=q, answer_text=a)

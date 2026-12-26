@@ -88,6 +88,10 @@ def run(original, plan, question=BODY, *, reading=None, extraction=None, premise
             reason, _, action = other.rpartition("、")
             response = reading if reading is not None else {
                 "別の判断": action, "別の動機": reason, "本人の判断": payload["citation"], "動機": "", "判定": "出題"}
+        elif system == deep_insight_question._CHECKED_REPLY_READ_MESSAGE:
+            assert "返事を含む原文" in payload["出力形式"] and payload["personal_decision"]["返事の前にしたこと"]
+            response = reading if reading is not None else {
+                "返事を含む原文": payload["citation"], "動機": "", "判定": "出題"}
         elif system in (deep_insight_question._CORRECTION_READ_MESSAGE, deep_insight_question._TASK_READ_MESSAGE):
             response = reading if reading is not None else {
                 "本人の判断": payload["citation"], "動機": "", "判定": "出題"}

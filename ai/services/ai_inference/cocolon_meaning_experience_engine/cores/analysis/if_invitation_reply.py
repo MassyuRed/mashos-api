@@ -138,6 +138,9 @@ def _return_questions(opening, limits):
     }
 
 
+_KEPT_PLAN = re.compile(r'([月火水木金土日]曜日の予定|先に入れた予定|先約)は変え(?:ない|ません)。?')
+
+
 def _bounded_invitation(opening, wish, limits):
     """Combine the person's reason for reconsidering with their current time limits."""
     peer = opening['peer']
@@ -146,10 +149,31 @@ def _bounded_invitation(opening, wish, limits):
         r'(?:どんなふうに|どう)返事をするか考えたい(?:です)?。?', wish)
     own = re.fullmatch(
         r'誘って(?:もらった|くれた)から行くと決めずに、?(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish)
-    if not (both or own):
-        return {}
     home = invitation_home_limits(limits)
     replies = invitation_deadlines(limits)
+    # A plan to keep is not necessarily a conflict. Keep the day of the
+    # outing separate from the day the writer promised to send a reply.
+    if not (both or own):
+        if not (opening['day'] and len(replies) == 1 and not home and len(limits) == 2 and re.fullmatch(
+                r'(?:自分|私)の予定も大切にしながら、?(?:どう|どんなふうに)返事をするか考えたい(?:です)?。?', wish)):
+            return {}
+        fixed = [m[1] for text in limits if (m := _KEPT_PLAN.fullmatch(text))]
+        if len(fixed) != 1:
+            return {}
+        plan, by = fixed[0], replies[0]
+        outing = opening['day'] + 'の' + opening['activity']
+        return {
+            '休む時間を残す自分':
+                f'{plan}はそのままにして、{outing}から帰ったあとに休む時間も取れるか確かめ、{by}返事をします。'
+                '休む時間まで予定に入れてみると、どんな返事が浮かびますか？',
+            '自分の希望を確かめる自分':
+                f'{plan}と両立できるかを確かめる前に、まず{outing}に行きたいかを考えます。'
+                f'そのうえで予定を確認し、{by}返事をします。'
+                '予定に空きがあるかを気にせずに考えると、どう返事をしたいですか？',
+            '別の日を提案する自分':
+                f'{outing}が{plan}と重なるなら、{peer}に{by}別の日を提案します。'
+                '先に決めた予定を守りながら、会える日を自分から提案するとしたら、どんな気持ちですか？',
+        }
     if len(home) != 1 or len(replies) != 1:
         return {}
     by, clock = replies[0], home[0]
@@ -220,8 +244,7 @@ def _priority_questions(intent, limits, *, open_questions=False, home_by=False):
                 '行きたいと思ったときは、次の誘いを待たずに声をかける自分をどう思いますか？',
         }
     if re.fullmatch(r'(?:自分|私)の予定も大切にしながら、?(?:どう|どんなふうに)返事をするか考えたい(?:です)?。?', wish):
-        fixed = [m[1] for limit in limits if (m := re.fullmatch(
-            r'([月火水木金土日]曜日の予定|先に入れた予定|先約)は変え(?:ない|ません)。?', limit))]
+        fixed = [m[1] for limit in limits if (m := _KEPT_PLAN.fullmatch(limit))]
         plan = fixed[0] if len(fixed) == 1 else '自分の予定'
         return {
             '休む時間を残す自分':
