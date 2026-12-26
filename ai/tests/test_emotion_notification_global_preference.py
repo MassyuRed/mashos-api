@@ -57,10 +57,23 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
                           role=role, error_message=True)
         assert denied["code"] == "42501"
 
+    push = {uid: dict(user_id=uid, all=True, emotion=True, follow_request=True, watashi_map=None, theme=None)
+            for uid in (ALICE, BOB)}
+
+    async def preferences(name, params, **_):
+        current = push[params["p_user_id"]]
+        if name == "emlis_push_preferences_update":
+            if not params["p_legacy"] or current["all"]:
+                current[params["p_field"]] = params["p_enabled"]
+        else:
+            assert name == "emlis_push_preferences"
+        return httpx.Response(200, json=current)
+
     async def resolve_tokens(name, params, **_):
-        assert name == "emotion_notification_unique_tokens"
+        assert name == "emlis_emotion_notification_unique_tokens"
+        ids = [uid for uid in params["p_recipient_ids"] if push[uid]["all"] and push[uid]["emotion"]]
         rows = sql("select public.emotion_notification_unique_tokens($1) as targets",
-                   ["{" + ",".join(params["p_recipient_ids"]) + "}"], role="service_role")
+                   ["{" + ",".join(ids) + "}"], role="service_role")
         return httpx.Response(200, json=rows[0]["targets"])
 
     async def settings_read(path, *, params, **_):
@@ -111,6 +124,7 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
     enqueue_job = AsyncMock()
     push_send = AsyncMock(return_value={"status": "sent"})
     monkeypatch.setattr(settings, "_resolve_user_id_from_token", AsyncMock(side_effect=lambda token: token))
+    monkeypatch.setattr(settings, "sb_post_rpc", preferences)
     monkeypatch.setattr(settings, "_sb_get", settings_read)
     monkeypatch.setattr(settings, "_sb_post", settings_write)
     monkeypatch.setattr(settings, "_invalidate_friend_api_caches", invalidate)
@@ -126,6 +140,7 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
     monkeypatch.setattr(fcm_push_queue, "enqueue_job", enqueue_job)
     monkeypatch.setattr(submit, "sb_post_rpc", resolve_tokens)
     monkeypatch.setattr(worker, "_send_fcm_push", push_send)
+    monkeypatch.setattr(worker, "_notification_consent", AsyncMock(return_value=True), raising=False)
 
     app = FastAPI()
     settings.register_emotion_notification_settings_routes(app)
@@ -148,7 +163,19 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
                 headers=alice_auth, json={"is_enabled": False})).status_code == 400
             assert (await client.get(prefix, headers=alice_auth)).json()["settings"] == [
                 {"owner_user_id": GLOBAL, "friend_user_id": GLOBAL, "is_enabled": False}]
-            assert (await client.get(prefix, headers=bob_auth)).json()["settings"] == []
+            assert (await client.get(prefix, headers=bob_auth)).json()["settings"][0]["is_enabled"]
+            options = "/account/push-preferences"
+            assert (await client.get(options)).status_code == 401
+            for invalid in ({}, {"all": 1}, {"theme": None}, {"all": True, "emotion": False},
+                            {"user_id": ALICE, "all": False}):
+                assert (await client.patch(options, headers=bob_auth, json=invalid)).status_code == 422
+            paused = await client.patch(options, headers=bob_auth, json={"all": False})
+            assert paused.json()["all"] is False and paused.json()["emotion"] is True
+            # Old clients wrote emotion=false immediately after the master switch.
+            await client.post(f"{prefix}/{GLOBAL}", headers=bob_auth, json={"is_enabled": False})
+            resumed = await client.patch(options, headers=bob_auth, json={"all": True})
+            assert resumed.json()["emotion"] is True
+            assert (await client.get(options, headers=alice_auth)).json()["emotion"] is False
             old_read = await client.get("/friends/notification-settings", headers=alice_auth)
             assert old_read.json()["settings"][0]["friend_user_id"] == LEGACY_GLOBAL
 
@@ -158,10 +185,10 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
             await submit._notify_follow_viewers_about_emotion(
                 owner_user_id=AUTHOR, created_at=CREATED_AT,
                 emotion_details=[{"type": "喜び", "strength": "strong"}])
-            assert feed_insert.await_args.kwargs["viewer_user_ids"] == [BOB]
+            assert set(feed_insert.await_args.kwargs["viewer_user_ids"]) == {ALICE, BOB}
             packet = enqueue_job.await_args.kwargs
             assert packet["job_type"] == "send_fcm_push_v1"
-            assert packet["payload"]["recipient_user_ids"] == [BOB]
+            assert set(packet["payload"]["recipient_user_ids"]) == {ALICE, BOB}
             assert packet["payload"]["title"] == "Emlis"
             assert packet["payload"]["event_type"] == "emotion_log"
             assert packet["payload"]["data"] == {"type": "emotion_log", "target": "emotion_log"}
@@ -170,15 +197,16 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
             assert (await client.post(f"{prefix}/{GLOBAL}", headers=bob_auth,
                 json={"is_enabled": False})).status_code == 200
             assert (await worker._handle_send_fcm_push_v1(user_id=AUTHOR,
-                payload=packet["payload"]))["status"] == "skipped_no_recipient"
+                payload=packet["payload"]))["status"] == "skipped_no_token"
             push_send.assert_not_awaited()
 
-            # Re-enable through the historical route; the same viewer-owned row
-            # is upserted and only the authorized recipient reaches the sender.
+            # Re-enable through the historical route. Only Bob should receive a push.
             assert (await client.post(f"/friends/notification-settings/{LEGACY_GLOBAL}",
                 headers=bob_auth, json={"is_enabled": True})).status_code == 200
             delivered = await worker._handle_send_fcm_push_v1(user_id=AUTHOR, payload=packet["payload"])
-            assert delivered["status"] == "sent" and delivered["recipient_count"] == 1
+            assert delivered["status"] == "sent" and delivered["recipient_count"] == 2
+            assert delivered["token_count"] == 1
+            push_send.assert_awaited_once()
             assert push_send.await_args.kwargs["tokens"] == [f"token:{BOB}"]
             assert push_send.await_args.kwargs["data"] == {
                 "type": "emotion_log", "target": "emotion_log", "user_id": BOB,
@@ -197,8 +225,8 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
             assert (await client.post(f"{prefix}/{AUTHOR}", headers=bob_auth,
                 json={"is_enabled": False})).status_code == 200
             assert (await worker._handle_send_fcm_push_v1(user_id=AUTHOR,
-                payload=packet["payload"]))["status"] == "skipped_no_recipient"
+                payload=packet["payload"]))["status"] == "skipped_no_token"
 
     asyncio.run(flow())
     assert sql("""select is_enabled from settings where viewer_user_id=$1
-        and owner_user_id=viewer_user_id""", [BOB]) == [{"is_enabled": True}]
+        and owner_user_id=viewer_user_id""", [BOB]) == []
