@@ -133,21 +133,44 @@ class Setup(unittest.TestCase):
                     with self.assertRaises(m.Stop):
                         m.identity()
 
-    def test_probe(self):
-        response = MagicMock()
-        with patch.object(m.urllib.request, "build_opener") as opener:
-            opener.return_value.open.return_value.__enter__.return_value = response
-            for code, body in [(200,m.READY.encode()),(200,b"wrong"),(200,m.READY.encode()+b"\n"),(201,m.READY.encode())]:
-                response.status, response.read.return_value = code, body
-                if code == 200 and body == m.READY.encode():
-                    self.assertTrue(m.read_url("https://" + HOST + m.PATH, "probe"))
-                else:
-                    with self.assertRaises(m.Stop):
-                        m.read_url("https://" + HOST + m.PATH, "probe")
-            with self.assertRaises(m.Stop):
-                m.read_url("https://" + HOST + m.PATH, "probe", token="secret")
-            self.assertNotIn("Authorization", opener.return_value.open.call_args.args[0].headers)
-            self.assertIsNone(m.NoRedirect().redirect_request())
+    def test_restrict_network(self):
+        with patch.object(m.urllib.request, "build_opener") as opener, self.assertRaises(m.Stop):
+            m.read_url("https://" + HOST + m.PATH, "probe", token="secret")
+        opener.assert_not_called()
+        self.assertIsNone(m.NoRedirect().redirect_request())
+
+    def test_disabled(self):
+        self.do()
+        self.checks[0]["disabled"] = True
+        with self.assertRaises(m.Stop):
+            self.do()
+
+    def test_missing_data(self):
+        self.do()
+        self.policies[0]["conditions"][0]["conditionThreshold"]["evaluationMissingData"] = "EVALUATION_MISSING_DATA_ACTIVE"
+        with self.assertRaises(m.Stop):
+            self.do()
+
+    def test_changed(self):
+        ident = m.configure(self.c, HOST, EMAIL, True, check_only=True)
+        self.assertEqual(len(self.c.writes), 1)
+        self.checks.clear()
+        with self.assertRaises(m.Stop):
+            m.configure(self.c, HOST, EMAIL, True, expected_id=ident)
+        self.assertEqual(len(self.c.writes), 1)
+
+    def test_only_real_checkers(self):
+        for result, expect in [((0, 0), "PENDING"), ((3, 1), "REVIEW"), ((3, 3), "HEALTHY")]:
+            out = io.StringIO()
+            with mocked(m.main, identity=lambda: (PID, NUM, EMAIL, "dummy-token"),
+                        resolve_host=lambda *a: HOST, read_url=MagicMock(side_effect=AssertionError),
+                        time=MagicMock(), Monitoring=lambda *a:self.c, check_measurements=lambda *a:result), contextlib.redirect_stdout(out):
+                m.main(["--apply"])
+            self.assertIn(expect, out.getvalue())
+            self.assertEqual(len(self.checks), 1)
+            self.assertEqual(len(self.channels), int(expect == "HEALTHY"))
+            self.assertEqual(len(self.policies), int(expect == "HEALTHY"))
+        self.assertEqual(len(self.c.writes), 3)
 
     def test_channel_only_resume(self):
         self.do()
@@ -169,7 +192,7 @@ class Setup(unittest.TestCase):
                     resolve_host=lambda *a: HOST, read_url=lambda *a: True, Monitoring=lambda *a:self.c, check_measurements=lambda *a:(3,3)), \
              contextlib.redirect_stdout(out):
             m.main(["--apply"])
-        self.assertIn("CONFIGURED", out.getvalue())
+        self.assertIn("HEALTHY", out.getvalue())
         for secret in (PID, NUM, HOST, EMAIL, "fake-check-id-1", "dummy-token"):
             self.assertNotIn(secret, out.getvalue())
 

@@ -89,23 +89,16 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
-def read_url(url, label, *, token=None, body=None):
-    headers = {"Cache-Control": "no-cache"}
-    if token is not None:
-        need(url.startswith((MON, SM)), "destination")
-        headers["Authorization"] = "Bearer " + token
-        headers["Content-Type"] = "application/json"
-    else:
-        need(re.fullmatch("https://" + HOST + PATH, url) and body is None, "probe-target")
+def read_url(url, label, *, token, body=None):
+    need(token and url.startswith((MON, SM)), "destination")
+    headers = {"Cache-Control": "no-cache", "Authorization": "Bearer " + token,
+               "Content-Type": "application/json"}
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, headers=headers)
     opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(
         context=ssl.create_default_context()))
     try:
-        with opener.open(request, timeout=12 if token is None else 35) as reply:
-            if token is None:
-                need(reply.status == 200 and reply.read(64) == READY.encode(), "probe-content")
-                return True
+        with opener.open(request, timeout=35) as reply:
             return json.load(reply)
     except urllib.error.HTTPError as error:
         raise Stop(label + "-http-" + str(error.code)) from None
@@ -192,6 +185,7 @@ def check_same(actual, spec, number):
     labels = resource["labels"]
     need(resource["type"] == "uptime_url" and labels["host"] == spec["monitoredResource"]["labels"]["host"]
          and labels["project_id"] in (spec["monitoredResource"]["labels"]["project_id"], number)
+         and not actual.get("disabled") and not actual.get("isInternal")
          and set(actual["selectedRegions"]) == set(REGIONS)
          and actual.get("checkerType", "STATIC_IP_CHECKERS") == "STATIC_IP_CHECKERS"
          and actual.get("period", "60s") == "60s" and actual.get("timeout") == "10s"
@@ -211,7 +205,11 @@ def policy_same(actual, spec):
          and actual["notificationChannels"] == spec["notificationChannels"], "policy-conflict")
     current = actual["conditions"][0]["conditionThreshold"]
     expected = spec["conditions"][0]["conditionThreshold"]
-    need(all(current.get(k) == v for k, v in expected.items() if k != "filter")
+    need(not current.get("forecastOptions") and not current.get("denominatorFilter")
+         and not current.get("denominatorAggregations")
+         and current.get("evaluationMissingData", "EVALUATION_MISSING_DATA_UNSPECIFIED")
+         in ("EVALUATION_MISSING_DATA_UNSPECIFIED", "EVALUATION_MISSING_DATA_INACTIVE")
+         and all(current.get(k) == v for k, v in expected.items() if k != "filter")
          and re.sub(r"\s", "", current["filter"]) == re.sub(r"\s", "", expected["filter"]),
          "policy-condition")
 
@@ -221,7 +219,7 @@ def valid(row, email):
             and row.get("enabled") is True and row.get("verificationStatus") != "UNVERIFIED")
 
 
-def configure(client, host, email, apply=False):
+def configure(client, host, email, apply=False, *, check_only=False, expected_id=None):
     checks, channels, policies = (client.items(k) for k in COLLECTIONS)
     spec = check_config(client.project, host)
     ours = [x for x in checks if x.get("displayName") == CHECK or (
@@ -229,6 +227,9 @@ def configure(client, host, email, apply=False):
         and x.get("httpCheck", {}).get("path") == PATH)]
     alerts = [x for x in policies if x.get("displayName") == ALERT]
     need(len(ours) <= 1 and len(alerts) <= 1 and (not alerts or ours), "conflict")
+    if expected_id:
+        need(ours and client.name(ours[0], COLLECTIONS[0]).split("/")[-1] == expected_id,
+             "check-changed")
     if ours:
         check_same(ours[0], spec, client.number)
     elif sum(map(monthly, checks)) + monthly(spec) > 950000:
@@ -247,15 +248,17 @@ def configure(client, host, email, apply=False):
                      for x in policies), "related-policy")
     if not apply and not (ours and alerts):
         return False
+    if not ours:
+        ours.append(client.add(COLLECTIONS[0], spec))
+        check_same(ours[0], spec, client.number)
+    identifier = client.name(ours[0], COLLECTIONS[0]).split("/")[-1]
+    if check_only:
+        return identifier
     if not available:
         available.append(client.add(COLLECTIONS[1], dict(type="email", displayName=CHANNEL,
                                 labels=dict(email_address=email), enabled=True)))
     need(valid(available[0], email), "verify-channel")
     channel = client.name(available[0], COLLECTIONS[1])
-    if not ours:
-        ours.append(client.add(COLLECTIONS[0], spec))
-        check_same(ours[0], spec, client.number)
-    identifier = client.name(ours[0], COLLECTIONS[0]).split("/")[-1]
     desired = policy_config(identifier, channel)
     if not alerts:
         alerts.append(client.add(COLLECTIONS[2], desired))
@@ -275,7 +278,7 @@ def check_measurements(client, identifier, host):
     }
     result = read_url(MON + client.path + "timeSeries?" + urllib.parse.urlencode(params),
                       "measurements", token=client.token)
-    need(not result.get("nextPageToken") and not result.get("executionErrors"), "partial-results")
+    need(not result.get("nextPageToken") and not result.get("executionErrors") and not result.get("unreachable"), "partial-results")
     seen = {}
     for series in result.get("timeSeries", []):
         labels = series["metric"]["labels"]
@@ -292,28 +295,31 @@ def main(args):
     need(args in ([], ["--apply"], ["--verify"]), "arguments")
     project, number, email, token = identity()
     host = resolve_host(project, token)
-    read_url("https://" + host + PATH, "probe")
     client = Monitoring(project, number, token)
-    exists = configure(client, host, email, apply=args == ["--apply"])
+    apply = args == ["--apply"]
+    # Only the actual Google checkers count. Do not use Cloud Shell as a fourth site.
+    exists = configure(client, host, email, apply=apply, check_only=apply)
     if not exists:
         need(not args, "not-configured")
         print("Emlis-MONITOR PREVIEW")
         return
-    if args == ["--verify"]:
+    if not apply:
         sites, passed = check_measurements(client, exists, host)
         state = "HEALTHY" if passed == 3 else ("PENDING" if sites < 3 and passed == sites else "REVIEW")
         print("Emlis-MONITOR", state, "sites=" + str(sites), "passed=" + str(passed))
         return
-    print("Emlis-MONITOR CONFIGURED period=60 sites=3 failures=2 duration=120 email=open-close", flush=True)
+    print("Emlis-MONITOR CHECKING period=60 sites=3", flush=True)
     print("Googleの3地点からの判定を確認中です。初回は数分かかります。", flush=True)
-    for attempt in range(13):
+    for attempt in range(21):
         if attempt:
             time.sleep(15)
         sites, passed = check_measurements(client, exists, host)
-        if passed == 3:
+        if sites == passed == 3:
+            need(configure(client, host, email, apply=True, expected_id=exists) == exists, "target-changed")
+            need(configure(client, host, email) == exists, "confirm-setup")
             print("Emlis-MONITOR HEALTHY sites=3 passed=3 email=open-close")
             return
-        if attempt in (3, 7, 11):
+        if attempt in (3, 7, 11, 15, 19):
             print("Google checks", passed, "/ 3", flush=True)
     print("Emlis-MONITOR", "PENDING" if sites == passed else "REVIEW", "sites="+str(sites), "passed="+str(passed))
 
