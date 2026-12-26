@@ -168,3 +168,36 @@ def test_saved_consultation_and_personal_limit(
             assert item['deep_insight'] == dict(question_text=q, answer_text=a)
             reread = call('deep_insight_question_by_id', p_question_id=item['id'])
             assert reread.get('question', reread)['question_text'] == q
+
+
+@pytest.mark.parametrize('judgement, accepted', [
+    ('弟に確認してから断った', True),
+    ('断った', False),
+    ('母に確認してから断った', False),
+])
+def test_review_requires_the_whole_reply_with_the_check_before_it(judgement, accepted):
+    record = '私は先輩から写真展の会場設営を頼まれた。弟に確認してから断った。'
+    result, calls = run(material(source(record)), ask(quote='弟に確認してから断った'),
+                        'どんな理由からですか？',
+                        reading={'本人の判断': judgement, '動機': '', '判定': '出題'})
+    assert calls[-1][1]['citation'] == '弟に確認してから断った'
+    assert bool(result.candidate) is accepted
+    if accepted:
+        assert result.candidate.text == '先輩から写真展の会場設営を頼まれ、弟に確認したあと、断る決め手になったのは何でしたか？'
+
+
+@pytest.mark.parametrize('evidence, accepted', [
+    ('弟に確認してから断った', True),
+    ('私は先輩から写真展の会場設営を頼まれた。弟に確認してから断った', True),
+    ('私は店長から写真展の会場設営を頼まれた。弟に確認してから断った', False),
+    ('私は先輩から写真展の会場設営を頼まれた。姉に確認してから断った', False),
+    ('断った', False),
+])
+def test_independent_review_of_checked_reply_preserves_both_people(evidence, accepted):
+    record = '私は先輩から写真展の会場設営を頼まれた。弟に確認してから断った。'
+    for motive in ('', '弟に確認したから'):
+        result, calls = run(material(source(record)), ask(quote='弟に確認してから断った'),
+                            'どんな理由からですか？',
+                            reading={'返事を含む原文': evidence, '動機': motive, '判定': '出題'})
+        assert '返事を含む原文' in calls[-1][1]['出力形式']
+        assert bool(result.candidate) is (accepted and not motive)

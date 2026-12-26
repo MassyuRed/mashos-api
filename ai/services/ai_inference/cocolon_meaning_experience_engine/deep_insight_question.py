@@ -2955,6 +2955,15 @@ def _confirm_reading(raw, plan, *, citation_verified=False, decision_review=Fals
                 if not value or not choice.matches_other(value.get("別の判断"), value.get("別の動機")):
                     return False
                 value = {k: v for k, v in value.items() if k not in {"別の判断", "別の動機"}}
+            if isinstance(choice, decisions.TaskReply) and choice.checked and value and "返事を含む原文" in value:
+                # One request and its adjacent reply can be returned together.
+                # Accept only the whole source or the exact full reply. Never
+                # trim an arbitrary prefix or use a suffix match on the verb.
+                allowed = {anchor.quote}
+                if (choice.adjacent_reply and choice.context[1] == anchor.quote
+                        and "。".join(choice.context) == anchor.source.text.removesuffix("。")):
+                    allowed.add("。".join(choice.context))
+                return any(value == {"返事を含む原文": text, "動機": "", "判定": "出題"} for text in allowed)
             return value == {"本人の判断": anchor.quote, "動機": "", "判定": "出題"}
         return False
     return value == expected and value["premise_supported"] is True and value["new_information"] is True
@@ -3875,6 +3884,10 @@ async def generate_question(prepared, sources, *, material, generate):
             source_guidance = ""
             reading = {"material": prepared, "cited_source": plan.source, "citation": plan.quote,
                        "personal_decision": choice.review(), "question": question}
+            if isinstance(choice, decisions.TaskReply) and choice.checked:
+                # Ask for the complete source, not only the answer verb.
+                reading["出力形式"] = {"返事を含む原文": "返事の前にしたことも含む一文全体を句点だけ除いて抜粋",
+                                     "動機": "理由の原文または空文字", "判定": "審査結果"}
             if isinstance(choice, decision_occurrences.Alternating):
                 reader = _ALTERNATING_READ_MESSAGE
                 reading["personal_decision"] = choice.read_fields()
