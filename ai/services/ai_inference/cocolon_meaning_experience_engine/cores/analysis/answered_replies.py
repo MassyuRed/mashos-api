@@ -34,7 +34,8 @@ def checked_reply(issued, answers, memo, action):
         return None
     words = []
     for index, (question, answer) in enumerate(zip(issued, answers), 1):
-        follow = questions.schedule_prompt(scene, words) if words else ('', scene.prompt)
+        follow = (questions.schedule_prompt(scene, words, issued_prompt=question.prompt_private)
+                  if words else ('', scene.prompt))
         if (not follow or question.prompt_private != follow[1]
                 or question.decision.target_kind != 'PERSONAL_EXPERIENCE_REASON'
                 or question.thread_id != issued[0].thread_id or question.thread_id != answer.thread_id

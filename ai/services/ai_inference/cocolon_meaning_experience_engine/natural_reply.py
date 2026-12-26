@@ -9534,7 +9534,8 @@ def _answered_weighing_response(material, *, has_history=False):
             not (scene and scene.pending and scene.daily_choice and scene.initial_check and _decision_feeling(current))):
         return None
     if (not weighing_steps(scene, answers) or rows[0]['ai_question_context'] != scene.prompt
-            or any(not (step := schedule_prompt(scene, answers[:n])) or rows[n]['ai_question_context'] != step[1]
+            or any(not (step := schedule_prompt(scene, answers[:n], issued_prompt=rows[n]['ai_question_context']))
+                   or rows[n]['ai_question_context'] != step[1]
                    for n in range(1, len(rows)))):
         return None
     return _weighing_response(scene, answers, current)
@@ -10412,7 +10413,7 @@ def _pending_reply_response(scene, questions, answers, *, original=None):
     if not answers or len(questions) not in (len(answers), len(answers) + 1):
         return None
     for n, question in enumerate(questions[1:], 1):
-        step = schedule_prompt(scene, answers[:n])
+        step = schedule_prompt(scene, answers[:n], issued_prompt=question.prompt_private)
         if not step or step[1] != question.prompt_private:
             return None
     feeling = _decision_feeling(original or {})
