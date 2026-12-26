@@ -1,7 +1,4 @@
 {
-  "serial": 269,
-  "action": "replace",
-  "role": "api",
-  "before": "sha256:71bba616de18e9c337cbff66f97885c2f702aec8ab676e0ca2977d4f61cf730b",
-  "after": "sha256:14c938325ecc4623e5605f25ef6f408d552d9f51656519d1e8e61c3fc1787ff3"
+  "serial": 270,
+  "action": "inspect"
 }
