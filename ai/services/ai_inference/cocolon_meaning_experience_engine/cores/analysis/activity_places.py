@@ -1,21 +1,28 @@
-"""A recorded activity, its location, and the writer's own stated reason."""
+"""Compare places for one activity, keeping settings distinct from stated reasons."""
 from collections import defaultdict
 from dataclasses import dataclass
 import re
 
 
 PLACE_EDGE = '同じ行動をした場所と理由'
+SETTING_EDGE = '同じ行動をした場所とそのときの状況'
+PLACE_EDGES = (PLACE_EDGE, SETTING_EDGE)
 _PLACE = (
     r'(?:家|自宅|部屋|自分の部屋|リビング|居間|台所|書斎|庭|中庭|屋上|ベランダ|テラス|'
     r'公園|広場|河原|校庭|体育館|教室|音楽室|練習室|自習室|図書館|図書室|閲覧室|'
     r'喫茶店|カフェ|食堂|学食|休憩室|会議室|職場|会社|学校|駅|スタジオ|ホール|'
     r'外|屋外|室内|屋内|店内|近所の公園|近所のカフェ|近所の図書館)'
     r'(?:の(?:ベンチ|テラス|中庭|窓際|空き教室|図書室|音楽室|練習室|閲覧室|自習室|休憩室|食堂))?')
-_REASON = re.compile(
+_SETTING = re.compile(
     rf'{_PLACE}(?:が|は)(?:混んでいた|混雑していた|満席だった|空いていた|空いていなかった|'
     r'寒かった|暑かった|涼しかった|暖かかった|静かだった|騒がしかった|うるさかった|落ち着かなかった|閉まっていた)'
     rf'|{_PLACE}では?(?:集中できなかった|落ち着けなかった|音を出せなかった|練習できなかった|席が空いていなかった)'
-    r'|(?:雨|風|雪)が強かった|(?:雨|雪)が降っていた|天気が(?:よかった|良かった|悪かった)'
+    r'|(?:雨|風|雪)が強かった|(?:雨|雪)が降っていた|天気が(?:よかった|良かった|悪かった)')
+_TOGETHER = re.compile(
+    r'(?:同僚|上司|先輩|後輩|先生|友達|友人|家族)と(?:相談し|話し合い|確認し)ながら'
+    r'(?:進め|書き|作業し|勉強し|練習し)たかった')
+_REASON = re.compile(
+    _SETTING.pattern + '|' + _TOGETHER.pattern +
     r'|(?:(?:静かな|涼しい|暖かい|落ち着ける|人の少ない)(?:場所|ところ)で|一人で|ゆっくり|外で)'
     r'(?:本を読み|読み|食べ|集中し|勉強し|練習し|作業し|仕事をし|休み|過ごし)たかった'
     r'|(?:周り|家族|近所)に迷惑をかけたくなかった|(?:人混み|混雑|暑さ|寒さ)を避けたかった')
@@ -41,6 +48,7 @@ class _Scene:
     reason: str
     plain: str
     polite: str
+    explained: bool = True
 
     @property
     def activity(self):
@@ -48,10 +56,12 @@ class _Scene:
 
     @property
     def label(self):
-        return f'{self.reason}ので、{self.activity}'
+        return f'{self.reason}ので、{self.activity}' if self.explained else self.activity
 
     @property
     def detail(self):
+        if not self.explained:
+            return f'{self.activity}記録には「{self.reason}」とあります。'
         return f'{self.activity}のは、{self.reason}からです。'
 
 
@@ -65,12 +75,26 @@ def read(text):
     action = clause['action']
     if not actor:
         action = _ME.sub('', action, count=1)
+    return _activity(action, clause['reason'])
+
+
+def _activity(action, condition, *, explained=True):
     at = _AT.fullmatch(action)
     if not at:
         return
     for obj, plain, polite in _ACTIVITIES:
         if match := re.fullmatch(rf'({obj})(?:{plain}|{polite})', at['activity']):
-            return _Scene(at['place'], clause['reason'], match[1] + plain, match[1] + polite)
+            return _Scene(at['place'], condition, match[1] + plain, match[1] + polite, explained)
+
+
+def _setting(text):
+    # Only called for separate, complete fields or to verify a saved pair.
+    condition, _, action = text.partition('。')
+    if not action or len(text) > 100:
+        return
+    plain = re.sub(r'いました$', 'いた', re.sub(r'かったです$', 'かった', condition))
+    if _SETTING.fullmatch(plain):
+        return _activity(_ME.sub('', action.removesuffix('。'), count=1), condition, explained=False)
 
 
 def _single(scene, *, name_place=False):
@@ -108,11 +132,13 @@ def _reason_key(reason):
 def comparison(explanations):
     if len(explanations) != 2:
         return
-    a, b = map(read, explanations)
+    a, b = (read(text) or _setting(text) for text in explanations)
     if not a or not b or a.plain != b.plain:
         return
     if a.place != b.place and _place_key(a.place) == _place_key(b.place):
         return
+    if not (a.explained and b.explained):
+        return _settings_comparison(a, b)
     shared_reason = _reason_key(a.reason) == _reason_key(b.reason)
     if a.place == b.place:
         if shared_reason:
@@ -126,12 +152,54 @@ def comparison(explanations):
     if shared_reason:
         detail = f'{a.place}で{a.plain}ときも、{b.place}で{b.plain}ときも、{a.reason}ことが理由でした。'
     pair = a, b
+    if (a.place != b.place and not shared_reason and a.plain.endswith(('書いた', '勉強した', '作業した', '練習した'))
+            and all(s.reason.endswith(('集中したかった', '進めたかった', '書きたかった',
+                                       '作業したかった', '勉強したかった', '練習したかった')) for s in pair)
+            and any(_TOGETHER.fullmatch(s.reason) for s in pair)):
+        # The desired way of working explains the choice, not the eventual result.
+        criterion = f'{a.plain}場所は、{a.place}と{b.place}でした。'
+        brief = f'{a.place}を選んだのは{a.reason}からで、{b.place}を選んだのは{b.reason}からです。'
+        detail = 'この二つの場面では、どう作業を進めたいかによって場所を選んでいました。' + a.detail + b.detail
+        summaries = [f'{s.reason}ので、{s.place}で{s.polite}。' for s in pair]
+        titles = [s.activity for s in pair]
+        return dict(title=f'{a.plain}場所と理由', criterion=criterion, description=criterion + brief,
+                    detail=detail, edge=PLACE_EDGE, labels=[s.label for s in pair],
+                    choice_titles=titles, choice_summaries=summaries, flow_titles=titles,
+                    contexts=[['選んだ理由', s.reason] for s in pair], flow_summaries=[s.detail for s in pair])
     return dict(title=f'{a.plain}場所と理由', criterion=criterion, description=brief, detail=detail,
                 edge=PLACE_EDGE, labels=[s.label for s in pair], contexts=[['選んだ理由', s.reason] for s in pair],
                 flow_summaries=[s.detail for s in pair])
 
 
-def source_entries(material, reader, *, open_plan=None):
+def _settings_comparison(a, b):
+    if a.place == b.place:
+        return
+    pair = a, b
+    actions = [s.activity for s in pair]
+    criterion = f'{a.plain}場所は、{a.place}と{b.place}でした。'
+    summaries = [f'{s.reason}ので、{s.place}で{s.polite}。' if s.explained else
+                 f'「{s.reason}」と書いたときは、{s.place}で{s.polite}。' for s in pair]
+    contexts = [['選んだ理由' if s.explained else '一緒に書いたこと', s.reason] for s in pair]
+    brief = ''.join(summaries)
+    if not a.explained and not b.explained:
+        if a.reason == b.reason:
+            brief = f'どちらの記録にも「{a.reason}」とあります。'
+        else:
+            brief = (f'{a.place}で{a.plain}ときには「{a.reason}」、'
+                     f'{b.place}で{b.plain}ときには「{b.reason}」と書いています。')
+    detail = a.detail + b.detail
+    if all(not s.explained and s.reason.startswith((other.place + 'が', other.place + 'は'))
+           for s, other in ((a, b), (b, a))):
+        detail = (f'{a.place}と{b.place}のどちらで{a.plain}ときも、'
+                  'もう一方の場所の様子にも触れています。' + detail)
+    return dict(title=f'{a.plain}場所とそのときの状況', criterion=criterion,
+                description=criterion + brief, detail=detail,
+                edge=SETTING_EDGE, labels=[s.label for s in pair], contexts=contexts,
+                choice_titles=actions, choice_summaries=summaries, flow_titles=actions,
+                flow_summaries=[s.detail for s in pair])
+
+
+def source_entries(material, reader, *, open_plan=None, separate=None):
     """Read a whole original sentence, including a confirmed field break."""
     fields = defaultdict(dict)
     for field in material['fields']:
@@ -142,36 +210,62 @@ def source_entries(material, reader, *, open_plan=None):
             row['incomplete'] = True
         row[path] = field
     for record, row in fields.items():
+        parse, separator = reader, ''
         if set(row) == {'memo', 'memo_action'}:
-            # A reason or plan must explicitly continue into the action.
             thought = row['memo']['text']
-            if (row['memo']['field'] == row['memo_action']['field']
-                    or not (re.search(r'(?:ので|から|ため)、?$', thought)
-                            or open_plan and open_plan.search(thought))):
+            if row['memo']['field'] == row['memo_action']['field']:
                 continue
+            # An independent situation must never be read as an explicit reason.
+            if not (re.search(r'(?:ので|から|ため)、?$', thought) or open_plan and open_plan.search(thought)):
+                if not separate or '。' in thought.removesuffix('。'):
+                    continue
+                parse = separate
+                separator = '' if thought.endswith('。') else '。'
             items = [row['memo'], row['memo_action']]
         elif set(row) in ({'memo'}, {'memo_action'}):
             items = list(row.values())
         else:
             continue
-        text = ''.join(f['text'] for f in items)
-        if scene := reader(text):
+        text = separator.join(f['text'] for f in items)
+        if scene := parse(text):
             yield record, items, text, scene
 
 
 def has_activity(material):
-    return any(source_entries(material, read))
+    return any(source_entries(material, read, separate=_setting))
+
+
+def _witnessed(items, origins, *, paired):
+    for field in items:
+        citations = origins.get(field['field'])
+        if citations == [('RECORDED', field['text'])]:
+            continue
+        # In a paired reading the same complete fact can be cited twice,
+        # once alongside a condition and once on its own, without punctuation.
+        body = field['text'].removesuffix('。').removesuffix('、')
+        if (not paired or not citations or len(items) != 2 or
+                any(mode != 'RECORDED' or quote not in (body, field['text']) for mode, quote in citations)):
+            return False
+    return True
 
 
 def structures(material, origins, occupied):
     grouped = defaultdict(list)
-    for record, items, text, scene in source_entries(material, read):
+    for record, items, text, scene in source_entries(material, read, separate=_setting):
         grouped[scene.plain].append((record, items, text, scene))
     for entries in grouped.values():
         # Count even unselected accounts before forming a pair. The
         # model omitting a third occurrence must not change the contrast.
-        if len(entries) > 3 or any(record in occupied or any(
-                origins.get(f['field']) != [('RECORDED', f['text'])] for f in items)
+        pair = comparison([item[2] for item in entries]) if len(entries) == 2 else None
+        if pair and all(record not in occupied and _witnessed(items, origins, paired=True)
+                        for record, items, _, _ in entries):
+            visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
+            yield _structure(entries, visible, connection=('CONTEXT_CONTRAST', pair['edge']))
+            continue
+        # A separate situation that cannot be paired is not a reason.
+        # Keep independently supported explanations already available.
+        entries = [item for item in entries if item[3].explained]
+        if len(entries) not in (1, 3) or any(record in occupied or not _witnessed(items, origins, paired=False)
                 for record, items, _, _ in entries):
             continue
         if len(entries) == 3:
@@ -180,11 +274,8 @@ def structures(material, origins, occupied):
             if len({_place_key(item[3].place) for item in entries}) == 3:
                 for entry in entries:
                     yield _structure([entry], _single(entry[3], name_place=True))
-        elif len(entries) == 1:
+        else:
             yield _structure(entries, _single(entries[0][3]))
-        elif pair := comparison([text for _, _, text, _ in entries]):
-            visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
-            yield _structure(entries, visible, connection=('CONTEXT_CONTRAST', PLACE_EDGE))
 
 
 def _structure(entries, visible, connection=None):
