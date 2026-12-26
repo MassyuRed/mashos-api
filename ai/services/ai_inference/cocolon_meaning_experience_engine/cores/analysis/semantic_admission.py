@@ -8103,6 +8103,7 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
                 and material.get('primary_structure_reading') == 'karen.v3'
                 and not material.get('history_stage') and not material.get('map_corrections')
                 and any('訂正' in f['text']
+                        or phase == 'NODES' and ('たかったので' in f['text'] or 'たかったから' in f['text'])
                         or (('「' in f['text'] or '『' in f['text']) and ('決め直した' in f['text']
                             or '選び直した' in f['text'] or '最後' in f['text'] or '最終的' in f['text'] or '結局' in f['text']))
                         or phase == 'PLAN' and (
@@ -8118,7 +8119,8 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
                             or acceptance_plan_guidance(material))
             else:
                 from .quoted_speakers import node_guidance
-                guidance = node_guidance(material)
+                from .daily_alternatives import node_guidance as daily_node_guidance
+                guidance = node_guidance(material) or daily_node_guidance(material)
         messages = _semantic_occurrence_v6_messages(prepared, material, phase, nodes,
             merge_source_reading=merge_source_reading, direct_structure_reading=direct_structure_reading)
         if guidance:

@@ -1020,12 +1020,13 @@ def _paired_context(mode, topic, choices, records, scenes):
         edge = _SCENE_REASON_EDGE if branches['linked'] else _SCENE_THOUGHT_EDGE
         return branches['title'], branches['criterion'], branches['description'], edge, scenes
     if mode == 'shared_action':
-        from .ordinary_choice_evidence import _SHARED_ACTION_EDGE, _SELF, _shared_ground
+        from .daily_alternatives import reason_key
+        from .ordinary_choice_evidence import _SHARED_ACTION_EDGE, _shared_ground
 
         grounds = [_shared_ground(c.condition) for c in choices]
         # A change in the connective, first-person pronoun or tense alone
         # must not become a difference in the reason for the decision.
-        if len({re.sub(r'たかった$', 'たい', _SELF.sub('', g)) for g in grounds}) != 2:
+        if len({reason_key(g) for g in grounds}) != 2:
             return None
         title = f'{topic}二つの場面'
         criterion = f'「{topic}」という点は、二つの記録に共通しています。'

@@ -9554,7 +9554,7 @@ def _hesitating_response(scene, rows, original, feeling, action):
             prep = f'{action}と伺いました。' if action else ''
             return prep + f'{status}中で、{concern}のですね。' + _choice_feeling(original, feeling)
         if action and scene.daily_choice == 'ask_help':
-            if feeling and original.get('emotions') == ['不安'] and first['topic'] == '相手の都合':
+            if feeling and original.get('emotions') == ['不安'] and first['topic'] in ('相手の都合', 'タイミング'):
                 return (f'{action}と伺いました。{status}中で、{concern}のですね。'
                         f'{feeling}もある今、お二人が落ち着いて話せる時間が見つかりますように。')
             if feeling and original.get('emotions') == ['悲しみ']:
@@ -9595,8 +9595,8 @@ def _hesitating_response(scene, rows, original, feeling, action):
         value += 'こと'
     if scene.daily_choice == 'offer_help':
         return text + f'関わるときには、{value}を大切にしたいという思いも伝わってきました。'
-    if value == '相手の時間':
-        return text + '話すときには、相手の時間を大切にしたいのですね。'
+    if value in ('相手の時間', '相手の都合'):
+        return text + f'話すときには、{value}を大切にしたいのですね。'
     return text + f'相手に伝えるときに大切なのは、{value}なのですね。'
 
 
@@ -9625,6 +9625,9 @@ def _everyday_choice_response(scene, rows, original):
             if scene.daily_choice == 'chore':
                 return f'{action}のですね。{status}ことも、今の{feeling}も伝わってきました。'
         if anxious:
+            if scene.daily_choice == 'day' and action:
+                return (f'{action}のですね。{status}ことも、今の{feeling}も伝わってきました。'
+                        'ご自身にとって、無理のない過ごし方が見つかりますように。')
             if scene.daily_choice == 'meal':
                 return text + f'{feeling}もある中で、食事の時間にほっとひと息つけますように。'
             if scene.daily_choice == 'travel' and ('帰るか' in choice or choice.startswith('帰りは')):
@@ -9698,7 +9701,9 @@ def _everyday_choice_response(scene, rows, original):
     if value.endswith('ない'):
         value += 'こと'
     if value.endswith('たい'):
-        return text + f'{lead}中でも、{wish}という思いが伝わってきました。選ぶときには、{value}のですね。'
+        if scene.daily_choice == 'meal' and topic == '食費' and wish == '食費を抑えたい':
+            return text + f'{lead}中で、出費を抑えたいのですね。食事を選ぶときには、{value}という思いも伝わってきました。'
+        return text + f'{lead}中で、{wish}という思いが伝わってきました。選ぶときには、{value}のですね。'
     if scene.daily_task:
         if value == '無理をしないこと':
             return text + f'{lead}中で、{wish}という思いが伝わってきました。どちらの時間を選んでも、{value}が大切なのですね。'

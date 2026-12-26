@@ -105,7 +105,7 @@ def _reason(text):
 
 
 def _reason_clause(text):
-    return re.sub(r'(?:から(?:です|だ)?|ため(?:です)?|ので|ことです|んです|のです|です)$', '',
+    return re.sub(r'(?:から(?:です|でした|だ)?|ため(?:です|でした)?|ので|こと(?:です|でした)|んです|のです|です)$', '',
                   text.removesuffix('。'))
 
 
@@ -411,6 +411,8 @@ def _single_theme(theme, question, text):
             return ('しばらく会っていない人に連絡して返事がないとき',
                     'もう一度連絡するなら、最初の連絡から待つ期間の目安', wait['period'])
     estimate = value.removesuffix('なら大丈夫')
+    if any(matches(scene) for scene in ('mentor', 'handover', 'collaboration', 'favors')):
+        estimate = re.sub(r'なら(?:大丈夫|できます|手伝えます)$', '', value)
     if duration := _TIME_LIMIT.fullmatch(estimate):
         minutes = _count(duration['minutes']) if duration['minutes'] else 30 if duration['half'] else 0
         if not _ordered(duration) or minutes >= 60:
@@ -421,7 +423,7 @@ def _single_theme(theme, question, text):
                         and 60 * _count(duration['high']) + minutes > 24 * 60):
                     return
                 return title, criterion, estimate
-    if duration or _TASK_LIMIT.fullmatch(value):
+    if duration or _TASK_LIMIT.fullmatch(estimate):
         if matches('mentor'):
             return '後輩から手伝いを頼まれたとき', ('自分で手伝えそうな時間の目安' if duration else '自分で引き受けるとしたら、その範囲'), estimate
         if matches('handover'):

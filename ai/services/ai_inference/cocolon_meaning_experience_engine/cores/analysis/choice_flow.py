@@ -75,7 +75,7 @@ def _shared_action(axis, edge, pair):
     for node in pair:
         clause, _, action = node['explanation'].partition('、')
         stated = action.removesuffix('。')
-        forms = _shared_action_forms(stated)
+        forms = _shared_action_forms(stated, clause)
         if (not forms or stated not in forms or _shared_ground(clause) != node['title']
                 or axis['title'] != forms[0] + '二つの場面'):
             return None
@@ -88,8 +88,15 @@ def _shared_action(axis, edge, pair):
     plain, polite = forms
     criterion = axis['criterion']
     if criterion == f'「{plain}」という点は、二つの記録に共通しています。':
-        description = (f'一方では「{first}」、もう一方では「{second}」。'
-                       f'理由は違っても、どちらのときも{polite}。')
+        purposes = [bool(re.search(r'[いきぎしじちにひびみりえけげせぜてでねべめれ]たかった$', x))
+                    for x in (first, second)]
+        if sum(purposes) == 1 and (first, second)[purposes.index(False)].endswith(('ていた', 'でいた')):
+            parts = [f'「{label}」という' + ('目的' if purpose else 'そのときの事情')
+                     for label, purpose in zip((first, second), purposes, strict=True)]
+            description = f'どちらも{polite}。一方では{parts[0]}を、もう一方では{parts[1]}を理由に挙げています。'
+        else:
+            description = (f'一方では「{first}」、もう一方では「{second}」。'
+                           f'理由は違っても、どちらのときも{polite}。')
     elif criterion.startswith(f'「{first}」と書いた記録には') and f'「{second}」と書いた記録には' in criterion:
         description = f'どちらのときも{polite}。{criterion}同じ選択でも、その理由と一緒に記録した気持ちには違いがあります。'
     else:
@@ -535,6 +542,17 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                 for node, reason in zip(pair, reasons, strict=True):
                     node['context'] = ['選んだ理由', reason]
             continue
+        if repeated := _shared_action(axis, links[0], pair):
+            branches, description = repeated
+            for node, (reason, action) in zip(pair, branches, strict=True):
+                if node['summary'] == node['title']:
+                    node['summary'] = node['explanation']
+                if tier == 'premium':
+                    node['title'] = action
+                    node['context'] = ['選んだ理由', reason]
+            if tier == 'premium':
+                section['description'] = description
+            continue
         if tier != 'premium':
             continue
         if repeated := _repeated_context(axis, links[0], pair):
@@ -542,12 +560,6 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
             for node, (thought, action, _) in zip(pair, branches, strict=True):
                 node['title'] = action
                 node['context'] = ['選んだ理由' if links[0]['label'] == _REPEATED_REASON_EDGE else '一緒に書いたこと', thought]
-            continue
-        if repeated := _shared_action(axis, links[0], pair):
-            branches, section['description'] = repeated
-            for node, (reason, action) in zip(pair, branches, strict=True):
-                node['title'] = action
-                node['context'] = ['選んだ理由', reason]
             continue
         result = _pair(axis, links[0], pair)
         if result:
