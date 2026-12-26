@@ -113,8 +113,13 @@ def _piece_model_uses_memo_only(source, profile):
             isinstance(record.get(field), str) and record[field].strip() for field in ('memo', 'memo_action')):
         return False
     memo, action = record['memo'], record['memo_action']
-    from .piece_consultation_episode import revised_in_action, saved_request_and_reply
+    from .piece_consultation_episode import revised_in_action, saved_request_and_reply, split_decision
     reply = saved_request_and_reply(memo, action)
+    if not reply:
+        decision = split_decision(memo, action)
+        if decision is False:
+            raise PieceSemanticUnsupported('piece_model_unresolved_revision')
+        reply = bool(decision)
     if not reply and revised_in_action(memo, action):
         raise PieceSemanticUnsupported('piece_model_unresolved_revision')
     if (saved_action_link_marker(memo, action) is None

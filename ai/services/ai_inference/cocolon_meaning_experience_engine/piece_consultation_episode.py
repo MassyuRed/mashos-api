@@ -143,7 +143,7 @@ _UNDO = re.compile(
     r'訂正を(?:取り消した|取り消しました|取り消す|撤回した|撤回する|撤回します|撤回しました)。')
 
 
-def _parallel_choices(sentences):
+def _parallel_choices(sentences, *, whole_record=False):
     if not 4 <= len(sentences) <= 10 or len(''.join(sentences)) > 420:
         return False
     first = _START.fullmatch(sentences[0])
@@ -218,10 +218,10 @@ def _parallel_choices(sentences):
             pending, changed = item, True
         else:
             item = _FIELD_CHOICE.fullmatch(line)
-            if not item or (not choices and not (item['writer'] and item['event'])):
+            if not item or (not choices and not (item['writer'] and (item['event'] or whole_record))):
                 return False
             if not choices:
-                writer, event = item['writer'], item['event']
+                writer, event = item['writer'], item['event'] or ''
             field, value = item['field'], item['value']
             own = item['writer']
             if (item['event'] and item['event'] != event) or _UNRESOLVED.search(event):
@@ -263,6 +263,28 @@ def _parallel_choices(sentences):
         # The narrative limit still applies to the complete sequence.
         return True
     return counts in ([1, 3], [1, 4], [1, 1, 3], [1, 1, 4], [2, 2], [2, 3], [3, 3])
+
+
+def split_decision(memo, action):
+    """Recognise a complete two-field history, never an extracted fragment.
+
+    A missing event title is safe only when both fields are kept in full.
+    Each change must refer to its own current value or field. Return None
+    outside the two supported forms, False for an unresolved continuation.
+    """
+    dialogue = '「' in memo and '「' in action and _SCENE.match(memo)
+    if not dialogue and not (('訂正' in action or '決め直した' in action) and _FIELD_CHOICE.match(memo)):
+        return None
+    from .piece_source import _ACCOUNT_RETRACTION, _QUALIFIED_CONTEXT
+    text = memo + action
+    if (len(text) > 420 or not memo.endswith('。') or not action.endswith('。')
+            or re.search(r'[\r\n\u2028\u2029]', text)
+            or _ACCOUNT_RETRACTION.search(text) or _QUALIFIED_CONTEXT.search(text)):
+        return False
+    lines = [item + '。' for item in text[:-1].split('。')]
+    if dialogue:
+        return len(lines) == 4 and _two_named_turns(lines[1:3], dialogue) and _dialogue(lines)
+    return _parallel_choices(lines, whole_record=True)
 
 
 def corrected_sequence(sentences):
@@ -483,6 +505,29 @@ def _dialogue_parts(sentences, scene):
             sentences[index], index != len(sentences) - 1)
 
 
+def _two_named_turns(lines, scene):
+    """Both speakers must occur in the introduction and in their own turns."""
+    if not scene or not scene['one'] or len(lines) != 2 or scene['one'] == scene['two']:
+        return False
+    said = {}
+    for line in lines:
+        if turn := _BEFORE_WORDS.fullmatch(line):
+            who, words, verb = turn.groups()
+        elif turn := _AFTER_WORDS.fullmatch(line):
+            words, who, verb = turn.groups()
+        elif echo := re.fullmatch(rf'({_PEER})も{_WORDS}と言った。', line):
+            who, words = echo.groups()
+            if words not in said.values():
+                return False
+            verb = '言った'
+        else:
+            return False
+        if verb in ('言い換えた', '言い直した'):
+            return False
+        said[who] = words
+    return set(said) == {scene['one'], scene['two']}
+
+
 def _attributed_dialogue(sentences, scene):
     # An attribution is usable only together with the actual quoted clause
     # and the separate outcome. Never swap names to match the introduction.
@@ -525,6 +570,8 @@ def _attributed_dialogue(sentences, scene):
                 and (not expected or expected == {owner, other}))
     if len(lines) == 2 and (names := _group_speakers(*lines)):
         return len(names) >= 2 and (not expected or expected == names)
+    if _two_named_turns(lines, scene):
+        return True
     if not 2 <= len(lines) <= 4:
         return False
     attributed = [_POSTPOSED.fullmatch(line) for line in lines]
