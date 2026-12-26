@@ -842,7 +842,7 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, _NOTICE_ONLY, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
+    for reading in (False, True, _NOTICE_ONLY, _NOTICE_DIRECT, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
                     _INVITATION_TERMS, _SHARING_CHORES, _REGISTRATION, *_STUDY_READINGS,
                     _CONSULTED, _WORK_REPLY, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
@@ -974,6 +974,8 @@ reflection_answersは、選択した分岐の根拠に結び付く「記録を�
 _IF_REFLECTION_CONTEXT = _IF_MODEL_INSTRUCTION_REFLECTION.removeprefix(_IF_MODEL_INSTRUCTION)
 _IF_CONTACT_ROLES = """
 伝える人は自分です。相手が複数でも、自分が誰に何を知らせるのかを一文にまとめます。知らせたいだけなら返事を待つ段階は加えません。二文目には次もどんな基準で伝え方を選ぶかを書きます。"""
+_IF_LIMIT_NOTICE = """
+本人が書いた用件を、それぞれの案でも同じ言葉で繰り返します。用件を一つに絞って、宛先は本人が挙げた二人だけです。それぞれに短い文を送る、会ったときに直接伝える、一人ずつにメモを渡すなどの異なる行動を考え、手段を選ぶ基準まで書きます。"""
 _IF_CONTACT_METHOD = """
 連絡する相手ごとに、本人が避けたいと書いた方法を確かめます。連絡を提案するときは、誰にどの方法で伝えるかを具体的に書き、その人への連絡に使わないと決めた方法は選びません。相手の都合や返事を決めつけません。"""
 _IF_STUDY_HELP = """
@@ -1203,6 +1205,11 @@ _IF_CURRENT_LISTENER = _IF_CURRENT_LISTENER_V1 + """
 ② 相手の言葉が途切れたら、静かに続きを待ちます。
 ③ 相手が話し終わってから、後日でも話を聞けると伝えます。
 二文目は、こうした選択を重ねた自分が何を大切にするかを、案ごとに変えて描きます。時間の都合、待てる長さ、後日の予定をそれぞれの案で確かめる条件にします。"""
+_IF_WAIT_FOR_WORDS = """
+次の三つを順に使い、各案で自分の動作を一つに絞ります。相手の呼び方は本人の希望と同じにします。台詞は書きません。
+一案目は、話し始める前に今話せるかを尋ねる自分。都合を確かめて聞く時間を選びます。unknownは今、聞く時間を確保できるか。
+二案目は、話の途中で言葉が途切れたときに黙って待つ自分。言葉を挟む前に、相手が話し終わるまで待ちます。unknownは待つ時間を取れるか。
+三案目は、話が終わってから別の日にも聞けると伝える自分。その日だけで話を終える必要があるかを考え、機会を残します。unknownは別の日に時間を取れるか。"""
 _IF_LISTENING = """
 話を聞く側にできる三つの異なる行動を描きます。今話せるか尋ねること、話が途切れたときの聞き方、後でも話せるように伝えることを区別してください。助言や事情の聞き出しに進みません。台詞、相手の気持ちや返事は補いません。unknownとunmodelled_factorsには、時間や場所など、話す前に確かめられる条件を一つだけ書きます。"""
 _IF_SAME_ACTION = """
@@ -1779,6 +1786,9 @@ def prepare_if_model_request(request, *, response=None):
                     if response is not None and len(limits) > 1:
                         variants.insert(0, (guidance, selected))  # earlier reservation
                     guidance += _IF_CURRENT_LISTENER
+                    if response is not None:
+                        variants.insert(0, (guidance + _IF_LISTENING, selected))
+                    guidance += _IF_WAIT_FOR_WORDS
                 variants.insert(0, (guidance + (_IF_LISTENING if peer else ''), selected))
             turn = conversation_turn(intent['text'], limits)
             if turn and turn.no_advice and not any(_restricts_contact(field, turn.peer) for field in limits):
@@ -1839,6 +1849,11 @@ def prepare_if_model_request(request, *, response=None):
                 variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
             if not choices and re.search(r'(?:知らせ|伝え)たい(?:です)?。?$', intent['text']):
                 message += _IF_CONTACT_ROLES
+                if (_NOTICE_INTENT.fullmatch(intent['text'])
+                        and not any(re.search(r'返事|返信|確認|応答|回答', rule['text']) for rule in constraints)):
+                    if response is not None:
+                        variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
+                    message += _IF_LIMIT_NOTICE
             variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
@@ -3333,6 +3348,66 @@ _NOTICE_STEP = re.compile(
     r'(?:確認|返事|返信)を(?:求め|お願いし)ます。')
 
 
+_NOTICE_DIRECT = 'two-recipient-direct-v1'
+_NOTICE_BY_HAND = re.compile(
+    rf'(?P<one>{_CONTACT})には会った(?:時|とき)に口頭で伝えます。'
+    rf'(?P<two>{_CONTACT})にはその場でメモを渡します。')
+_NOTICE_MIXED = re.compile(
+    rf'(?P<one>{_CONTACT})にはLINE *のテキストメッセージで伝えます。'
+    rf'(?P<two>{_CONTACT})には直接会って伝えます。')
+_NOTICE_SAME = re.compile(
+    rf'(?P<one>{_CONTACT})には(?P<method>手紙を郵送し|手渡しでメモを渡し)、'
+    rf'(?P<two>{_CONTACT})には(?P=method)ます。'
+    r'(?P<extra>手紙の宛名と封筒の準備から始めます。|二人が手元にある時に渡すタイミングを選びます。)?')
+_NOTICE_TOGETHER = re.compile(
+    rf'(?P<one>{_CONTACT})と(?P<two>{_CONTACT})が揃う機会を待ち、その場で口頭で伝えます。'
+    r'二人ともが空いている時間帯を探します。')
+
+
+def _direct_notices(rows, intent):
+    # These variants change neither a recipient nor an affirmative method.
+    # A saved choice has no wish, so use only names present in the action.
+    wish = _NOTICE_INTENT.fullmatch(intent or '')
+    changed = False
+    for row in rows:
+        *anchors, step, unknown = row['nodes']
+        original = step['text']
+        hand = _NOTICE_BY_HAND.fullmatch(original)
+        same = _NOTICE_SAME.fullmatch(original)
+        together = _NOTICE_TOGETHER.fullmatch(original)
+        pair = hand or same or together or _NOTICE_MIXED.fullmatch(original)
+        if not pair or pair['one'] == pair['two']:
+            continue
+        one, two = pair.group('one', 'two')
+        if intent is not None and (not wish or {one, two} != {wish['one'], wish['two']}):
+            return False
+        if same:
+            letter = same['method'] == '手紙を郵送し'
+            if same['extra'] and letter != same['extra'].startswith('手紙'):
+                continue
+            text = (f'{one}と{two}に、それぞれ手紙を郵送します。' if letter else
+                    f'{one}と{two}に、それぞれメモを手渡します。')
+            if letter and same['extra']:
+                text = f'封筒に宛名を書き、{one}と{two}にそれぞれ手紙を郵送します。'
+        elif together:
+            text = f'{one}と{two}の都合が合う時間を探し、二人が揃ったときに直接伝えます。'
+            if unknown['text'] == f'{one}と{two}が同じ時間に空くかは分かりません。':
+                unknown = dict(unknown, text=f'{one}と{two}の都合がいつ合うかは分かりません。')
+        elif hand:
+            if unknown['text'] != f'{one}の都合で会えない場合は分かりません。':
+                continue
+            unknown = dict(unknown, text=f'{one}にいつ会えるかは分かりません。')
+            text = f'{one}には会ったときに口頭で伝え、{two}にはその場でメモを渡します。'
+        else:
+            if row['label'] != '第三者を介さず自分で決める自分':
+                continue
+            row['label'] = '相手ごとに伝え方を変える自分'
+            text = f'{one}にはLINEで伝え、{two}には直接会って伝えます。'
+        row['nodes'] = [*anchors, dict(step, text=text), unknown]
+        changed = True
+    return changed and len({row['label'] for row in rows}) == len(rows)
+
+
 def _notice_choices(rows, intent):
     # Bind the wish when generating a set. A saved direction carries only
     # this reading ID and the receipt, so recover every word from that receipt.
@@ -3404,6 +3479,8 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             _model_surface(part)
         rows.append(dict(row, edges=links))
 
+    if reading == _NOTICE_DIRECT and not _direct_notices(rows, intent):
+        return None
     if reading == _NOTICE_ONLY and not _notice_choices(rows, intent):
         return None
     if reading in _SAVED_INVITATION_READINGS:
@@ -3474,8 +3551,11 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             row.update(label=title, nodes=[*anchors, dict(step, text=idea), dict(unknown, text=point)],
                        frictions=[effort], unmodelled_factors=[factor])
     else:
-        habits = _three_habits(packet)
-        trim = _repeated_choice_opener(packet)
+        # Scoped delivery can join two sentences. Only use the habit
+        # formatter for actions still carrying a full second sentence.
+        display = dict(packet, scenarios=rows) if reading == _NOTICE_DIRECT else packet
+        habits = _three_habits(display)
+        trim = _repeated_choice_opener(display)
         for row in rows:
             step = row['nodes'][-2]
             text = _if_display_text(step, False, trim_opener=trim)
@@ -3484,7 +3564,8 @@ def _multiple_limits_view(packet, reading, *, intent=None):
                 if not idea:
                     return None
             else:
-                question = _action_reflection(row['label'], text, plain=reading == _FIRST_EXHIBIT)
+                question = _action_reflection(row['label'], text, allow_open=reading == _NOTICE_DIRECT,
+                                              plain=reading == _FIRST_EXHIBIT)
                 idea = text + question if question else _imagine_choice(text) if habits else text
             if reading == _CONSULTED:
                 idea = _consulted_step(row['label'], text) or idea
@@ -4109,10 +4190,12 @@ def _realize_model_set(prepared, response, packet):
                                            request.base_observed_map_ref, request.branch_point_id)
     # The added instruction constrains generation only. Keep using the
     # same three-way reading and receipt validation as the original prompt.
-    instruction = (prepared.messages()[0]['content'].removesuffix(_IF_CONTACT_METHOD).removesuffix(_IF_CONTACT_ROLES)
+    instruction = (prepared.messages()[0]['content'].removesuffix(_IF_CONTACT_METHOD)
+                   .removesuffix(_IF_LIMIT_NOTICE).removesuffix(_IF_CONTACT_ROLES)
                    .replace(_IF_VOLUNTARY_VOICE, '').removesuffix(INVITATION_REPLY_V1)
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
-                   .removesuffix(_IF_LISTENING).removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
+                   .removesuffix(_IF_LISTENING).removesuffix(_IF_WAIT_FOR_WORDS)
+                   .removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
     if instruction.endswith((INVITATION_REPLY, _IF_ASK_ALONG, TIMED_HELP, TIMED_HELP_V1)):
         context = _IF_REFLECTION_CONTEXT if _IF_REFLECTION_CONTEXT in instruction else _IF_DISTINCT_REASONS
@@ -4231,6 +4314,10 @@ def _realize_model_set(prepared, response, packet):
         notice = _multiple_limits_view(packet, _NOTICE_ONLY, intent=request.branch_intent.text)
         if notice is not None:
             reading, combined = _NOTICE_ONLY, notice
+        elif _IF_LIMIT_NOTICE in prepared.messages()[0]['content']:
+            direct = _multiple_limits_view(packet, _NOTICE_DIRECT, intent=request.branch_intent.text)
+            if direct is not None:
+                reading, combined = _NOTICE_DIRECT, direct
     compact_outing = (reading == _INVITATION_TERMS and combined is not None
                       and compact_pair_views(original['scenarios'], invitee, request.branch_intent.text,
                                              budget, revised=True) is not None)
