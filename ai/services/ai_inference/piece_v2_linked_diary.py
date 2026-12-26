@@ -934,6 +934,55 @@ _ROUTINE_FOOD = (
 _ROUTINE_TIME = (rf'(?:少し|ちょっと)?(?:{_EFFORT}|時間に余裕が(?:ありました|ありませんでした))|'
                  r'(?:仕事|授業)が(?:早く|定時で|予定より早く)終わった|定時で仕事が終わった|'
                  r'疲れが残ってい?た|(?:仕事|残業|会議)が長引いた|(?:(?:残業|仕事)で)?帰りが遅くなった')
+# Common decisions about the same task can be split across the two fields.
+# Match the *entire* event, including any alternative or uncompleted step.
+# Forecasts, preparations and postponements are not evidence of completion.
+_RAIN = (r'(?:(?:朝|昼|夕方|夜|午後)から|帰る途中で|帰り道で|帰りに)?'
+         r'(?:雨|雪)が(?:降りそう(?:だった|でした)|降ってきた|降ってい?た|やまなかった|強かった)')
+_DRYING = (r'(?:洗濯物|シーツ|タオル|布団)[をは](?:洗って、?)?(?:(?:部屋|室内|家の中|外|ベランダ)に干し(?:た|ました)|'
+           r'(?:早めに|慌てて|急いで)?取り込(?:んだ|みました)|部屋干しにし(?:た|ました)|外に干せ(?:なかった|ませんでした))')
+_HOME = r'(?:家|自宅)'
+_STUDY_PLACE = rf'(?:近所の)?(?:図書館|カフェ|喫茶店|自習室)|{_HOME}|学校|職場'
+_WORK_AT = rf'(?:(?:{_STUDY_PLACE})で|{_HOME}に(?:戻って|帰って)、?)'
+_RECIPE = (r'(?:(?:レシピ|作り方)を(?:調べて|見て)、?)?'
+           r'(?:食材|材料)(?:だけ|を)(?:買(?:った|いました|っておいた|っておきました)|(?:そろえ|揃え|用意し)(?:た|ました))')
+_SURPLUS = r'(?:(?:冷蔵庫|家)に)?(?:昨日の|夕べの|昨夜の)?'
+_KEEP_FOOD = r'(?:残り|余った分|残った分)[はを](?:小分けにして、?)?(?:冷凍し|冷蔵庫に入れ)(?:た|ました)'
+_OUTING_PLAN = r'(?:(?:公園|近所|川沿い)を(?:走る|散歩する)|(?:散歩|買い物|映画)に行く)'
+_TASK_CONDITIONS = (
+    (rf'{_RAIN}|(?:(?:朝|昼|夕方|夜|午後)から)?風が強かった|(?:よく)?晴れてい?た|天気が(?:良|よ)かった', _DRYING),
+    (rf'{_RAIN}|傘を(?:忘れ(?:た|ました)|持ってい?(?:なかった|ませんでした))',
+     r'(?:(?:コンビニ|駅|売店)で)?(?:傘を買(?:った|いました)|雨が(?:やむ|止む)まで待(?:った|ちました)|雨宿りし(?:た|ました))'),
+    (r'(?:雨|雪)が(?:やんだ|止んだ|上がった)', rf'{_WALK_HOME}|{_WALK}|{_OUT}|{_ROUTINE_WAY}|'
+     rf'(?:寄り道せずに|まっすぐ){_WALK_HOME}'),
+    (rf'(?:{_STUDY_PLACE})(?:では?|だと)(?:なかなか|あまり)?集中でき(?:なかった|ませんでした)|'
+     rf'(?:{_STUDY_PLACE})が(?:混んでい?た|閉まってい?た|騒がしかった)|(?:静かな場所で)?集中したかった',
+     rf'{_WORK_AT}(?:(?:課題|宿題|作業|勉強|仕事|レポート)を進め(?:た|ました)|(?:資料|レポート|原稿)を書(?:いた|きました)|'
+     r'(?:勉強|作業)し(?:た|ました)|(?:本|小説)を読(?:んだ|みました))'),
+    (r'(?:静かな場所|静かなところ|落ち着ける場所)で(?:本を読み|読書し)たかった',
+     rf'{_WORK_AT}(?:本を読(?:んだ|みました)|読書し(?:た|ました))'),
+    (rf'{_SURPLUS}野菜が(?:残って|余って)(?:い?た|いました)',
+     rf'(?:残りの|余った|残った)?野菜で(?:スープ|カレー|炒め物|おかず|みそ汁|味噌汁)を作(?:った|りました)|{_KEEP_FOOD}'),
+    (r'(?:ご飯|ごはん)を炊きすぎ(?:てしまっ)?た|(?:おかず|カレー|スープ)を作りすぎ(?:てしまっ)?た',
+     _KEEP_FOOD),
+    # A second named dish must be the same one. No substitutions.
+    *((rf'{_SURPLUS}{food}が(?:余って|残って)(?:い?た|いました)',
+       rf'(?:{_ROUTINE_MEAL}[はに])?(?:残りの)?{food}を'
+       rf'(?:温め(?:直し)?(?:た|ました)|(?:温め(?:直し)?て、?)?食べ(?:た|ました))|{_KEEP_FOOD}')
+      for food in ('カレー', 'スープ', 'ご飯', 'ごはん', 'おかず')),
+    (r'(?:明日|翌日)の朝(?:は|に)?(?:ゆっくりしたかった|余裕を持ちたかった)',
+     r'(?:寝る前に|夜のうちに|前の晩に)?(?:朝食|朝ごはん|朝ご飯|お弁当)の(?:準備|下ごしらえ)を(?:し|済ませ)(?:た|ました)'),
+    (r'(?:(?:週末|休みの日|明日|休日)に)?(?:まとめて作ろうと思った|作り置きをしたかった|'
+     r'(?:パン|お菓子|ケーキ|クッキー)を(?:焼き|作り)たかった)',
+     rf'(?:作り置きの)?{_RECIPE}|(?:レシピ|作り方)を調べ(?:た|ました)'),
+    (r'映画を(?:見|観)に行(?:く(?:つもり|予定)(?:だった|でした)|きたかった)',
+     rf'(?:上映(?:時間|時刻)|開演)に間に合(?:わなかった|いませんでした|わず、?{_HOME}で映画を(?:観|見)(?:た|ました))'),
+    (r'(?:本屋|書店|スーパー|図書館|パン屋)に(?:寄り|行き)たかった',
+     r'(?:閉店(?:時間|時刻)?|閉館(?:時間|時刻)?)に間に合(?:わなかった|いませんでした)'),
+    (rf'{_OUTING_PLAN}(?:予定|つもり)(?:だった|でした)',
+     rf'(?:(?:でも|結局|ところが)、?)?(?:{_RAIN}|風が強かった)(?:ので|から)、?'
+     r'(?:(?:明日|来週|週末|別の日)に延期し|中止し|やめ)(?:た|ました)'),
+)
 _ROUTINE_CONDITIONS = (
     (_ROUTINE_TIME, rf'{_ROUTINE_WAY}|{_ROUTINE_FOOD}|(?:昼休みに)?(?:少し|ちょっと)?(?:寝た|仮眠を取った)'),
     (r'(?:時間が(?:なかった|足りなかった)|寝坊した|寝坊してしまった|起きるのが遅くなった)',
@@ -965,10 +1014,17 @@ _REST_CONDITIONS = (
     (r'(?:(?:明日|仕事|学校)のことを考えると)?(?:不安|心配)だった|緊張し(?:てい?)?た',
      r'(?:なかなか|あまり|ほとんど|全然)?(?:眠れ|寝つけ|寝付け)(?:なかった|ませんでした)'),
 )
-_ROUTINE_PAIRS = tuple(
-    (re.compile(rf'(?:{_ROUTINE_DAY})?(?:{reason})'),
-     re.compile(rf'(?:帰りに|帰り道に|仕事帰りに|昼休みに)?(?:{event})。?'))
-    for reason, event in _ROUTINE_CONDITIONS) + tuple(
+
+
+def _routine_patterns(conditions):
+    return tuple(
+        (re.compile(rf'(?:{_ROUTINE_DAY})?(?:{reason})'),
+         re.compile(rf'(?:帰りに|帰り道に|仕事帰りに|昼休みに)?(?:{event})。?'))
+        for reason, event in conditions)
+
+
+_TASK_PAIRS = _routine_patterns(_TASK_CONDITIONS)
+_ROUTINE_PAIRS = _TASK_PAIRS + _routine_patterns(_ROUTINE_CONDITIONS) + tuple(
     (re.compile(rf'{_MOOD_LEAD}(?:{state})'), re.compile(rf'(?:{event})。?'))
     for state, event in _REST_CONDITIONS)
 
@@ -995,9 +1051,11 @@ def _routine_pair(memo, action):
         if (any(reason.fullmatch(key) and event.fullmatch(action) for reason, event in _ROUTINE_PAIRS)
                 or (len(memo) <= 96 and _daily_choice(key, action))):
             return (memo + action,)
-    join = _BOUNDARY.search(memo)
+    contrast = re.search(r'(?:のに|のですが)、?$', memo)
+    join = contrast or _BOUNDARY.search(memo)
     state = memo[:join.start()] if join else memo.removesuffix('。')
-    if any(reason.fullmatch(state) and event.fullmatch(action) for reason, event in _ROUTINE_PAIRS):
+    pairs = _TASK_PAIRS if contrast else _ROUTINE_PAIRS
+    if any(reason.fullmatch(state) and event.fullmatch(action) for reason, event in pairs):
         return (memo + action,) if join else (memo, action)
 
 
