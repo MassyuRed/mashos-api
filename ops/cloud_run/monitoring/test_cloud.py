@@ -133,6 +133,39 @@ class Setup(unittest.TestCase):
                     with self.assertRaises(m.Stop):
                         m.identity()
 
+    def test_project_header(self):
+        with patch.object(m.urllib.request, "build_opener") as opener:
+            opener.return_value.open.return_value.__enter__.return_value.read.return_value=b"{}"
+            m.read_url(m.MON+"projects/"+PID+"/uptimeCheckConfigs", "create", token="fake", body={})
+            req=opener.return_value.open.call_args.args[0]
+            self.assertEqual(req.get_header("X-goog-user-project"),PID)
+            self.assertEqual(req.get_method(),"POST")
+
+    def test_safe_error(self):
+        for reason, label in [("SERVICE_DISABLED","api-disabled"),("IAM_PERMISSION_DENIED","iam"),
+                              ("BILLING_DISABLED","billing"),("USER_PROJECT_DENIED","quota-project"),
+                              ("unknown","google-response")]:
+            payload={"error":{"message":HOST+" "+EMAIL+" "+NUM,"details":[{"reason":reason}]}}
+            self.assertEqual(m.diagnosis(json.dumps(payload)),label)
+        self.assertEqual(m.diagnosis(EMAIL),"nonstandard-response")
+
+    def test_readonly_diagnosis(self):
+        reader = MagicMock(side_effect=[{"permissions":list(m.PERMISSIONS)[1:]},{"state":"ENABLED"}])
+        with mocked(m.inspect_access, read_url=reader):
+            self.assertEqual(m.inspect_access(PID, NUM, "fake"), "iam=missing-check monitoring=on")
+            self.assertTrue(reader.call_args_list[0].args[0].endswith(":testIamPermissions"))
+            self.assertNotIn("body",reader.call_args_list[1].kwargs)
+        with mocked(m.inspect_access, read_url=MagicMock(side_effect=m.Stop("denied"))):
+            self.assertEqual(m.inspect_access(PID, NUM, "fake"), "iam=unknown monitoring=unknown")
+
+    def test_403_stops_without_retry(self):
+        operation=MagicMock(side_effect=m.Stop("create-uptimeCheckConfigs-http-403 reason=iam"))
+        with mocked(m.main,identity=lambda:(PID,NUM,EMAIL,"dummy-token"),run=operation,
+                    inspect_access=lambda *args:"iam=missing-check monitoring=on"), self.assertRaises(m.Stop) as caught:
+            m.main(["--apply"])
+        self.assertEqual(operation.call_count,1)
+        self.assertEqual(str(caught.exception),"create-uptimeCheckConfigs-http-403 reason=iam iam=missing-check monitoring=on")
+
     def test_restrict_network(self):
         with patch.object(m.urllib.request, "build_opener") as opener, self.assertRaises(m.Stop):
             m.read_url("https://" + HOST + m.PATH, "probe", token="secret")

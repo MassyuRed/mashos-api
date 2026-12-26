@@ -32,6 +32,17 @@ MON = "https://monitoring.googleapis.com/v3/"
 SM = "https://secretmanager.googleapis.com/v1/"
 
 
+CRM = "https://cloudresourcemanager.googleapis.com/v1/"
+USAGE = "https://serviceusage.googleapis.com/v1/"
+PERMISSIONS = {
+    "monitoring.uptimeCheckConfigs.create": "check",
+    "monitoring.alertPolicies.create": "alert",
+    "monitoring.notificationChannels.create": "email",
+    "monitoring.timeSeries.list": "metrics",
+    "serviceusage.services.use": "quota",
+}
+
+
 class Stop(Exception):
     pass
 
@@ -89,10 +100,70 @@ class NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def diagnosis(payload):
+    # Output fixed labels only, never echo Google messages or metadata.
+    try:
+        problem = json.loads(payload)["error"]
+        reasons = {d.get("reason") for d in problem.get("details", []) if isinstance(d, dict)}
+        message = problem.get("message", "").lower()
+        for reason, code in [
+                ("IAM_PERMISSION_DENIED", "iam"), ("SERVICE_DISABLED", "api-disabled"),
+                ("ACCESS_TOKEN_SCOPE_INSUFFICIENT", "scope"), ("SERVICE_NOT_VISIBLE", "api-access"),
+                ("BILLING_DISABLED", "billing"), ("USER_PROJECT_DENIED", "quota-project"),
+                ("CONSUMER_INVALID", "consumer"), ("SECURITY_POLICY_VIOLATED", "security-policy"),
+                ("ORG_RESTRICTION_VIOLATION", "org-policy"),
+                ("VPC_SERVICE_CONTROLS", "perimeter"), ("RATE_LIMIT_EXCEEDED", "quota-limit")]:
+            if reason in reasons:
+                return code
+        for word, code in [
+                ("billing", "billing"), ("free trial", "trial"), ("free tier", "trial"),
+                ("user project", "quota-project"), ("quota project", "quota-project"),
+                ("scope", "scope"), ("access is not configured", "api-disabled"),
+                ("not been used", "api-disabled"), ("is disabled", "disabled"),
+                ("perimeter", "perimeter"), ("organization", "org-policy"), ("quota", "quota-limit"),
+                ("disallowed", "restricted"), ("not allowed", "restricted"), ("restricted", "restricted"),
+                ("uptimecheckconfigs.create", "check-create"), ("permission", "permission"),
+                ("alertstrateg", "strategy"), ("notificationprompts", "prompts"),
+                ("alignment", "alignment"), ("filter", "filter"), ("label", "label"),
+                ("region", "region"), ("host", "host"), ("matcher", "match"),
+                ("httpcheck", "http-check"), ("notification", "channel")]:
+            if word in message:
+                return code
+        return "google-response"
+    except (TypeError, AttributeError, ValueError, KeyError):
+        return "nonstandard-response"
+
+
+def inspect_access(project, number, token):
+    # Read-only diagnosis. No grants, role changes, billing changes, or account switching.
+    try:
+        reply = read_url(CRM + "projects/" + project + ":testIamPermissions", "iam-test",
+                         token=token, body={"permissions": list(PERMISSIONS)})
+        missing = [label for key, label in PERMISSIONS.items() if key not in reply.get("permissions", [])]
+        iam = "missing-" + "-".join(missing) if missing else "ok"
+    except Exception:
+        iam = "unknown"
+    try:
+        reply = read_url(USAGE + "projects/" + number + "/services/monitoring.googleapis.com",
+                         "service-state", token=token)
+        service = {"ENABLED": "on", "DISABLED": "off"}.get(reply.get("state"), "unknown")
+    except Exception:
+        service = "unknown"
+    return "iam=" + iam + " monitoring=" + service
+
+
 def read_url(url, label, *, token, body=None):
-    need(token and url.startswith((MON, SM)), "destination")
+    need(token and url.startswith((MON, SM, CRM, USAGE)), "destination")
+    if url.startswith(CRM):
+        need(url.endswith(":testIamPermissions") and body == {"permissions": list(PERMISSIONS)}, "scope")
+    if url.startswith(USAGE):
+        need(url.endswith("/services/monitoring.googleapis.com") and body is None, "scope")
     headers = {"Cache-Control": "no-cache", "Authorization": "Bearer " + token,
                "Content-Type": "application/json"}
+    if url.startswith(MON):
+        project = url[len(MON):].split("/")[1]
+        need(PROJECT_ID.fullmatch(project) or re.fullmatch("[0-9]{5,20}", project), "quota-target")
+        headers["X-Goog-User-Project"] = project
     data = None if body is None else json.dumps(body).encode()
     request = urllib.request.Request(url, data=data, headers=headers)
     opener = urllib.request.build_opener(NoRedirect(), urllib.request.HTTPSHandler(
@@ -101,7 +172,11 @@ def read_url(url, label, *, token, body=None):
         with opener.open(request, timeout=35) as reply:
             return json.load(reply)
     except urllib.error.HTTPError as error:
-        raise Stop(label + "-http-" + str(error.code)) from None
+        try:
+            reason = diagnosis(error.read(32768))
+        except Exception:
+            reason = "no-detail"
+        raise Stop(label + "-http-" + str(error.code) + " reason=" + reason) from None
     except (OSError, ValueError):
         raise Stop(label + "-check-before-retry") from None
 
@@ -177,7 +252,9 @@ class Monitoring:
     def add(self, kind, spec):
         # Never automatically replay a write. Re-run inventory on the next invocation.
         result = read_url(MON + self.path + kind, "create-" + kind, token=self.token, body=spec)
-        return read_url(MON + self.name(result, kind), "confirm-" + kind, token=self.token)
+        resource = self.name(result, kind)
+        return read_url(MON + self.path + kind + "/" + resource.split("/")[-1],
+                        "confirm-" + kind, token=self.token)
 
 
 def check_same(actual, spec, number):
@@ -294,6 +371,15 @@ def check_measurements(client, identifier, host):
 def main(args):
     need(args in ([], ["--apply"], ["--verify"]), "arguments")
     project, number, email, token = identity()
+    try:
+        run(args, project, number, email, token)
+    except Stop as exc:
+        if "-http-403 " in str(exc):
+            raise Stop(str(exc) + " " + inspect_access(project, number, token)) from None
+        raise
+
+
+def run(args, project, number, email, token):
     host = resolve_host(project, token)
     client = Monitoring(project, number, token)
     apply = args == ["--apply"]
