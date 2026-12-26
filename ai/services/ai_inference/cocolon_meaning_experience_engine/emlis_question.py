@@ -3935,10 +3935,10 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
                                    issued_prompt=issued[0].prompt_private if issued else None)
         if scene and scene.pending and issued and issued[0].prompt_private == scene.prompt:
             if count == 2:
-                previous = schedule_prompt(scene, answers[:1])
+                previous = schedule_prompt(scene, answers[:1], issued_prompt=issued[1].prompt_private)
                 if not previous or previous[1] != issued[1].prompt_private:
                     return None
-            next_step = schedule_prompt(scene, answers)
+            next_step = schedule_prompt(scene, answers, issued_prompt=replay_prompt if replay else None)
             event = scene
         else:
             next_step = role_exchange(fields, issued, answers)
@@ -5214,14 +5214,72 @@ def weighing_steps(scene, answers):
     return [row.words for row in active] if active else None
 
 
-def schedule_prompt(scene, answers):
+def _preparation_followup(scene, rows, previous):
+    """Connect a concern to a wish, then a wish to the decision still open."""
+    kind = scene.daily_choice
+    if len(rows) == 1:
+        first = rows[0]
+        topic = first['topic']
+        particle = '' if topic.endswith('か') else 'が'
+        modifier = first['mood'] + 'な' if first['mood'] else '気になる'
+        concern = topic + particle + (first.groupdict().get('degree') or '') + modifier
+        if scene.task_difficulty:
+            ask = f'{concern}中で、{scene.task_approach}としたら、どんなふうに取り組みたいですか？'
+        elif kind == 'decline':
+            ask = f'{concern.removesuffix("な")}とのことですが、相手にはどんなふうに伝えたいですか？'
+        elif kind == 'ask_help':
+            ask = f'{concern}中で、どんなふうにお願いできたらいいと思いますか？'
+        elif kind == 'purchase':
+            ask = f'{concern.removesuffix("な")}とのことですが、もし買ったら、どんなときに{_purchase_use(scene.subject)}たいですか？'
+        elif kind == 'timing':
+            ask = f'{concern}今、どんなふうに返事をしたいですか？'
+        elif kind == 'meal':
+            ask = f'{concern}中で、どんな食事にしたいですか？'
+        elif scene.daily_task:
+            task = previous[1].partition('。')[2]
+            ask = f'{concern}中で、' + task.replace('は、どんな', 'はどんな', 1)
+        else:
+            return previous
+        return 'pending_wish', ask
+    wish = rows[1]['wish']
+    if scene.task_difficulty:
+        ask = f'{wish}のですね。{scene.task_approach}うえで、何を大切にしたいですか？'
+    elif kind == 'decline':
+        ask = f'{wish}のですね。断りの返事をするとき、何を大切にしたいですか？'
+    elif kind == 'ask_help':
+        ask = f'{wish}とき、相手に伝えるうえで何を大切にしたいですか？'
+    elif kind == 'purchase':
+        ask = f'{wish}とき、買うかどうかの決め手になりそうなのは何ですか？'
+    elif kind == 'travel':
+        decision = '帰り方' if scene.subject.startswith('帰りは') or '帰るか' in scene.subject else '移動手段'
+        ask = f'{wish}とき、{decision}を選ぶうえで何を大切にしたいですか？'
+    elif kind == 'meal':
+        ask = f'{wish}のですね。{scene.subject}、何を大切にして決めたいですか？'
+    elif kind == 'timing':
+        ask = f'{wish}とき、返事をする時間は何を大切にして決めたいですか？'
+    elif kind in ('outing', 'attendance', 'enrollment'):
+        decision = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む'}[kind]
+        ask = f'{wish}という思いがある中で、{decision}かどうかは何を大切にして決めたいですか？'
+    elif scene.daily_task:
+        ask = f'{wish}のですね。{scene.task_timing}、何を大切にして決めたいですか？'
+    else:
+        return previous
+    return 'pending_priority', ask
+
+
+def schedule_prompt(scene, answers, *, issued_prompt=None):
     if len(answers) >= 3:
         return None
     concerns = weighing_steps(scene, answers)
     if scene and scene.comparison:
         return _comparison_followup(scene, concerns) if concerns else None
     if scene and scene.daily_choice:
-        return _everyday_followup(scene, concerns) if concerns else None
+        previous = _everyday_followup(scene, concerns) if concerns else None
+        # Only a complete match to the old question for these exact answers
+        # can select its previous wording. Never replay arbitrary saved text.
+        if not previous or not scene.initial_check or issued_prompt == previous[1]:
+            return previous
+        return _preparation_followup(scene, concerns, previous)
     if concerns and len(concerns) == 1:
         if concerns[0].start():
             issue = concerns[0]['topic']

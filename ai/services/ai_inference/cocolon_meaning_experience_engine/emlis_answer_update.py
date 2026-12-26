@@ -2035,7 +2035,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                                              issued_prompt=prompt)
                 active = weighing_answers(pending, words, allow_revisions=allow_weighing_revisions)
                 if (active and issued[0].prompt_private == pending.prompt
-                        and all(issued[n].prompt_private == schedule_prompt(pending, words[:n])[1]
+                        and all((step := schedule_prompt(pending, words[:n], issued_prompt=issued[n].prompt_private))
+                                and issued[n].prompt_private == step[1]
                                 for n in range(1, len(words)))):
                     decision_detail = 'recalled_choice' if pending.comparison else 'pending_reply'
                     latest = next(row for row in active if row.position == len(words) - 1)
