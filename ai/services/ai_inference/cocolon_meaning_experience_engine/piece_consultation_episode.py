@@ -143,11 +143,30 @@ _UNDO = re.compile(
     r'訂正を(?:取り消した|取り消しました|取り消す|撤回した|撤回する|撤回します|撤回しました)。')
 
 
+# Short two-field corrections do not have a longer episode to establish
+# the topic. Only accept non-identifying schedule values of the right kind.
+def _schedule_value(event, field, value):
+    from piece_v2_generation import _DIARY_ACTIVITY_TOPIC
+    if event and not re.fullmatch(
+            rf'{_DIARY_ACTIVITY_TOPIC}|遠足|花見|同窓会|(?:演奏|発表|朗読|読書|食事|上映)会', event):
+        return False
+    if field == '曜日':
+        return bool(re.fullmatch(r'[月火水木金土日]曜(?:日)?', value))
+    if field in ('会場', '集合場所', '場所'):
+        return bool(re.fullmatch(
+            r'(?:駅の)?[東西南北]口|駅前|[正裏校東西南北]門|改札前|公園|広場|体育館|講堂|図書館|[大小]?ホール',
+            value))
+    return bool(re.fullmatch(r'(?:集合|開始|出発)?(?:時刻|時間)', field)
+                and re.fullmatch(r'午前|午後|正午|(?:午前|午後)?(?:[0-9０-９]{1,2}|[一二三四五六七八九十]{1,3})時'
+                                 r'(?:半|[0-9０-９一二三四五六七八九十]{1,3}分)?', value))
+
+
 def _parallel_choices(sentences, *, whole_record=False):
-    if not 4 <= len(sentences) <= 10 or len(''.join(sentences)) > 420:
+    short = len(sentences) < 4
+    if (short and not whole_record) or not 2 <= len(sentences) <= 10 or len(''.join(sentences)) > 420:
         return False
     first = _START.fullmatch(sentences[0])
-    if first and (first['count'] or _UNRESOLVED.search(first['topic'])):
+    if first and (short or first['count'] or _UNRESOLVED.search(first['topic'])):
         return False
     writer = first['writer'] if first else None
     event = first['topic'] if first else None
@@ -160,7 +179,7 @@ def _parallel_choices(sentences, *, whole_record=False):
     after_gap = False
     for line in sentences[int(bool(first)):]:
         if choices and not pending and _separate_event(line):
-            if after_gap or undone:
+            if short or after_gap or undone:
                 return False
             after_gap = True
             continue
@@ -227,6 +246,8 @@ def _parallel_choices(sentences, *, whole_record=False):
             if (item['event'] and item['event'] != event) or _UNRESOLVED.search(event):
                 return False
             changed = bool(pending) or item['verb'] == '決め直した'
+        if short and (item.groupdict().get('reason') or not _schedule_value(event, field, value)):
+            return False
         if not first and (_UNRESOLVED.search(value) or re.search(
                 r'相談|訂正|[はが].*と(?:言|書)', item.groupdict().get('reason') or '')):
             return False
@@ -258,6 +279,8 @@ def _parallel_choices(sentences, *, whole_record=False):
     counts = sorted(map(len, choices.values()))
     if pending is not None or after_gap:
         return False
+    if short:
+        return counts in ([2], [1, 2]) and len(amendments) == 1 and not undone
     if not first and 2 <= len(counts) <= 3 and amendments:
         # All initial values and every change must have an explicit key.
         # The narrative limit still applies to the complete sequence.

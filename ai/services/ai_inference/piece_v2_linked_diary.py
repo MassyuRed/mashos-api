@@ -963,22 +963,27 @@ _ROUTINE_PAIRS = tuple(
     for state, event in _REST_CONDITIONS)
 
 
-def _routine_pair(memo, action):
-    # Only preserve a connective the author wrote. Never insert one
-    # or remove the punctuation between two independent statements.
-    # Recognise a written continuation using the same closed pairs as
-    # the complete sentences. Only the matching key is inflected.
+def _continuation_key(memo):
+    """Return a lookup form only. Never rewrite the published predicate."""
     part = memo.removesuffix('、')
-    if part.endswith(('て', 'で')):
-        if part.endswith('くて'):
-            key = part[:-2] + 'かった'
-        elif part.endswith(('いっぱいで', '不安で', '心配で')):
-            key = part[:-1] + 'だった'
-        elif part.endswith('て'):
-            key = part[:-1] + 'た'
-        else:
-            key = ''
-        if key and any(reason.fullmatch(key) and event.fullmatch(action) for reason, event in _ROUTINE_PAIRS):
+    if part.endswith('くて'):
+        return part[:-2] + 'かった'
+    if part.endswith('んで'):
+        return part[:-1] + 'だ'
+    if part.endswith('で'):
+        return part[:-1] + 'だった'
+    # A reported statement (元気だって) is not an authored state.
+    if part.endswith('て') and not part.endswith('だって'):
+        return part[:-1] + 'た'
+
+
+def _routine_pair(memo, action):
+    # Both sets of closed pairs can span a field break. Keep the complete
+    # written link, including negation or indecision, only if the original
+    # action also matches that particular state.
+    if key := _continuation_key(memo):
+        if (any(reason.fullmatch(key) and event.fullmatch(action) for reason, event in _ROUTINE_PAIRS)
+                or (len(memo) <= 96 and _daily_choice(key, action))):
             return (memo + action,)
     join = _BOUNDARY.search(memo)
     state = memo[:join.start()] if join else memo.removesuffix('。')
