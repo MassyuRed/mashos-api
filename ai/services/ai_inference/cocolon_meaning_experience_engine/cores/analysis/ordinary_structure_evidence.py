@@ -1120,8 +1120,10 @@ def _paired_context(mode, topic, choices, records, scenes):
                 criterion, description = feelings, feelings + description
         return title, criterion, description, edge, scenes
     if mode in ('daily_alternatives', 'daily_context', 'daily_condition', 'daily_action'):
-        from .daily_alternatives import ALTERNATIVE_EDGE, CAPACITY_EDGE, SAME_ACTION_EDGE, SAME_GROUND_EDGE, comparison
-        branches = comparison([s[2] for s in scenes])
+        from .daily_alternatives import (ALTERNATIVE_EDGE, CAPACITY_EDGE, SAME_ACTION_EDGE,
+                                         SAME_GROUND_EDGE, capacity_comparison, comparison)
+        compare = capacity_comparison if mode == 'daily_context' else comparison
+        branches = compare([s[2] for s in scenes])
         edge = {'daily_alternatives': ALTERNATIVE_EDGE, 'daily_context': CAPACITY_EDGE, 'daily_condition': SAME_GROUND_EDGE,
                 'daily_action': SAME_ACTION_EDGE}[mode]
         if not branches or branches['edge'] != edge:
@@ -1873,11 +1875,24 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     # A generic action comparison can lose earlier decisions or the
     # explicit place/recipient distinguishing two otherwise similar actions.
     specific = {key: topics.pop(key) for key in tuple(topics) if key[0] in ('daily_condition', 'reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests')}
+    # If only one of the two records states a reason, keep the other
+    # record as context. Never use a partial pair to mask a third account.
+    mixed_pairs = {}
+    if allow_daily_context:
+        from .daily_alternatives import competing_actions
+        conflicts = None
+        for (kind, topic), cases in topics.items():
+            if kind != 'daily_context' or not (reasons := topics.get(('daily_alternatives', topic))):
+                continue
+            if conflicts is None:
+                conflicts = competing_actions(source_material, mixed=True)
+            if topic not in conflicts:
+                mixed_pairs[kind, topic] = sorted(cases + reasons, key=lambda c: c.record)
     opposed_daily = None
     mixed_daily = mixed_context = None
     for comparison, cases in (*specific.items(), *topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
                               *contexts.items(), *parallel.items(), *repeated.items(), *related.items(), *schedules.items(),
-                              *joint.items(), *requests.items()):
+                              *joint.items(), *requests.items(), *mixed_pairs.items()):
         mode, _ = comparison
         if mode == 'daily_context' and len(cases) >= 2:
             if mixed_context is None:

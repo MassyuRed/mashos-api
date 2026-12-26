@@ -272,8 +272,14 @@ def split_decision(memo, action):
     Each change must refer to its own current value or field. Return None
     outside the two supported forms, False for an unresolved continuation.
     """
-    dialogue = '「' in memo and '「' in action and _SCENE.match(memo)
-    if not dialogue and not (('訂正' in action or '決め直した' in action) and _FIELD_CHOICE.match(memo)):
+    # A completed conversation with an unrelated later action remains a
+    # complete memo. Only use the second field to finish the two turns.
+    turns = (memo.count('「') == 2 and '「' not in action
+             and '「' in memo.rstrip('。').rsplit('。', 1)[-1])
+    dialogue = (('「' in memo and '「' in action or turns and memo.count('。') == 3)
+                and _SCENE.match(memo))
+    transfer = turns and memo.count('。') == 2 and _RECIPIENT_TOPIC.match(memo)
+    if not (dialogue or transfer or (('訂正' in action or '決め直した' in action) and _FIELD_CHOICE.match(memo))):
         return None
     from .piece_source import _ACCOUNT_RETRACTION, _QUALIFIED_CONTEXT
     text = memo + action
@@ -282,6 +288,8 @@ def split_decision(memo, action):
             or _ACCOUNT_RETRACTION.search(text) or _QUALIFIED_CONTEXT.search(text)):
         return False
     lines = [item + '。' for item in text[:-1].split('。')]
+    if transfer:
+        return _recipient_dialogue(lines)
     if dialogue:
         return len(lines) == 4 and _two_named_turns(lines[1:3], dialogue) and _dialogue(lines)
     return _parallel_choices(lines, whole_record=True)
@@ -505,9 +513,8 @@ def _dialogue_parts(sentences, scene):
             sentences[index], index != len(sentences) - 1)
 
 
-def _two_named_turns(lines, scene):
-    """Both speakers must occur in the introduction and in their own turns."""
-    if not scene or not scene['one'] or len(lines) != 2 or scene['one'] == scene['two']:
+def _named_turns(lines):
+    if len(lines) != 2:
         return False
     said = {}
     for line in lines:
@@ -525,7 +532,27 @@ def _two_named_turns(lines, scene):
         if verb in ('言い換えた', '言い直した'):
             return False
         said[who] = words
-    return set(said) == {scene['one'], scene['two']}
+    return said if len(said) == 2 else False
+
+
+def _two_named_turns(lines, scene):
+    """Both speakers must occur in the introduction and in their own turns."""
+    return bool(scene and scene['one'] and (said := _named_turns(lines))
+                and set(said) == {scene['one'], scene['two']})
+
+
+_RECIPIENT_TOPIC = re.compile(
+    r'(?:資料|書類|報告書|申請書|原稿|見積書|企画書|レポート)の(?:提出先|送り先|渡し先)(?:について|の相談で)、')
+
+
+def _recipient_dialogue(lines):
+    """Keep the proposed recipients distinct from the writer's actual choice."""
+    if len(lines) != 3 or not (topic := _RECIPIENT_TOPIC.match(lines[0])):
+        return False
+    said = _named_turns([lines[0][topic.end():], lines[1]])
+    return bool(said and all(re.fullmatch(rf'{_PEER}に(?:渡す|送る|提出する)', words)
+                             for words in said.values())
+                and re.fullmatch(rf'{_SELF}は{_PEER}に(?:渡した|送った|提出した|渡しました|送りました|提出しました)。', lines[2]))
 
 
 def _attributed_dialogue(sentences, scene):
@@ -842,7 +869,7 @@ def _alternating_dialogue(sentences, scene):
 
 
 def _dialogue(sentences):
-    if paired_speakers(''.join(sentences)):
+    if _recipient_dialogue(sentences) or paired_speakers(''.join(sentences)):
         return True
     # Read the longest explicit participant list first. Otherwise the
     # third person can be swallowed by the topic of a two-person scene.

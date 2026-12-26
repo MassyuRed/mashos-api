@@ -4316,6 +4316,21 @@ class OpenExperience(NamedTuple):
         return _daily_status(self.subject, self.feeling)
 
     @property
+    def multiple_checks(self):
+        return bool(self.daily_preparation and self.daily_choice in _EVERYDAY_ACTIONS
+                    and not _EVERYDAY_ACTIONS[self.daily_choice].fullmatch(self.daily_preparation))
+
+    @property
+    def followup_decision(self):
+        # After the full invitation has been named, use the decision only.
+        # Older cases keep their exact question wording for answer replay.
+        if self.daily_choice == 'enrollment' and ('誘われた' in self.subject or 'の体験レッスン' in self.subject):
+            return '申し込むかどうか'
+        if self.daily_choice in ('attendance', 'outing') and '誘われた' in self.subject and self.multiple_checks:
+            return '参加するかどうか' if self.daily_choice == 'attendance' else '行くかどうか'
+        return self.daily_decision
+
+    @property
     def task_difficulty(self):
         return self.daily_choice in _TASK_PREPARATIONS
 
@@ -4618,10 +4633,31 @@ def _daily_option(text):
 _PREPARATION_LINK = re.compile(r'(?:(?<=[るす])け(?:ど|れども?)|(?<=す)が)[、，,]?$')
 
 
+def _daily_preparations(kind, action):
+    """Check each part against the same choice, with no inferred subject or outcome."""
+    accepted = _EVERYDAY_ACTIONS[kind].fullmatch
+    if accepted(action):
+        return True
+    # A single verb may govern two objects, e.g. 日程と受講料を確認した.
+    if pair := re.fullmatch(r'([^とを。]{1,24})と([^とを。]{1,24})(を[^。]{1,12})', action):
+        first, second, verb = pair.groups()
+        return first != second and bool(accepted(first + verb) and accepted(second + verb))
+    # Restore only the inflection and object marker for validation. Both
+    # clauses must be preparations, even if the choice itself is explicit.
+    if joined := re.fullmatch(r'([^。]{1,25}を[^。]{1,6})(て|で)(?:から)?[、，,]?'
+                              r'([^。をも]{1,24})[をも]([^。]{1,12})', action):
+        first, ending, obj, verb = joined.groups()
+        past = first + ('た' if ending == 'て' else 'だ')
+        return bool(accepted(past) and accepted(obj + 'を' + verb))
+    parts = daily_clauses(action)
+    if len(parts) != 2 or not accepted(parts[0]):
+        return False
+    return bool(accepted(parts[1].replace('も', 'を', 1)))
+
+
 def _everyday_choice(memo, action):
-    # A single memo may contain the same two facts as a memo and an
-    # action. Admit one complete option pair and one matching preparation,
-    # in either order, never an additional clause or a second action.
+    # Keep the two facts in a single memo in either order. A separate
+    # action field can hold two checks about the same pending choice.
     if not action and len(parts := daily_clauses(memo)) == 2:
         first, second = parts
         if not first or not second:
@@ -4638,7 +4674,7 @@ def _everyday_choice(memo, action):
     if not (match := _daily_option(memo)):
         return None
     kind = next(key for key in _EVERYDAY_ACTIONS if match[key])
-    if action and not _EVERYDAY_ACTIONS[kind].fullmatch(action):
+    if action and not _daily_preparations(kind, action):
         return None
     # Keep both alternatives in source order. Avoid introducing another
     # question inside the observation when the writer used それとも.
@@ -4650,7 +4686,7 @@ def _everyday_choice(memo, action):
         return None
     if kind == 'travel' and ((subject.startswith('帰りは') and 'で行く' in subject)
                              or (subject.startswith('行きは') and 'で帰る' in subject)
-                             or (action.startswith(('バスの', '電車の')) and action[:2] not in subject)):
+                             or any(mode not in subject for mode in re.findall(r'(バス|電車)の', action))):
         return None
     if kind == 'purchase':
         subject = match['item'] + 'を買うかどうか'
@@ -4705,7 +4741,12 @@ def _everyday_choice(memo, action):
     else:
         prompt = f'{subject}を考えるとき、何が気になっていますか？'
     if action:
-        plain = re.sub('読みました$', '読んだ', action)
+        checks = daily_clauses(action)
+        plain = re.sub('読みました$', '読んだ', checks[-1])
+        if len(checks) == 2:
+            first = re.sub('読みました$', '読んだ', checks[0])
+            first = re.sub('ました$', 'た', first)
+            plain = first[:-1] + ('で' if first.endswith('だ') else 'て') + '、' + plain
         observed += re.sub('ました$', 'た', plain) + 'と伺いました。'
     timed = kind in _TIMED_TASKS
     return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind,
@@ -4827,10 +4868,7 @@ def _everyday_followup(scene, rows):
                 ask['enrollment'] = 'もし参加するとしたら、どんなことを試してみたいですか？'
             return 'pending_wish', f"{first['topic']}が{degree}{concern}のですね。{ask[scene.daily_choice]}"
         if len(rows) == 2:
-            decision = scene.daily_decision
-            if scene.daily_choice == 'enrollment' and ('誘われた' in decision or 'の体験レッスン' in decision):
-                # The previous turns already named this specific class.
-                decision = '申し込むかどうか'
+            decision = scene.followup_decision
             return 'pending_priority', f"{rows[1]['wish']}のですね。{decision}を決めるとき、何を大切にしたいですか？"
         return None
     if len(rows) == 1:
@@ -5452,6 +5490,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 and action == '。'.join(e.raw_text for e in events)):
             spans.append(events[0])
             events = events[1:]
+        elif (experience and experience.daily_choice and len(events) == 2
+                and experience.daily_preparation == action
+                and daily_clauses(action) == tuple(e.raw_text for e in events)):
+            # Keep both matched preparations as evidence. The unresolved
+            # choice stays last, as it alone is the target of the question.
+            spans.insert(0, events[1])
         elif len(events) != 1 or events[0].raw_text != action:
             return None
         performed_span = events[0]
@@ -5640,7 +5684,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
 
     # A joined wish and its unfulfilled action can form one relation.
     # Require the whole span to name a matched pair, not a guessed link.
-    if (experience and experience.daily_choice and len(spans) == 2 and action
+    if (experience and experience.daily_choice and len(spans) in (2, 3) and action
             and experience.daily_preparation == action and _PREPARATION_LINK.search(spans[-1].raw_text)):
         # A trailing けど may form a required relation. Only the full
         # matched option plus its verified preparation has this reading.

@@ -100,6 +100,18 @@ def _reading(memo, action, reasons, further=()):
                 label=label, reason=reason, now=now, detail=detail, context=context)
 
 
+def _polite_preparation(part):
+    if part.endswith('ました'):
+        return part
+    if part.endswith('開いた'):
+        return part[:-2] + 'きました'
+    if part.endswith('作った'):
+        return part[:-2] + 'りました'
+    if part.endswith('んだ'):
+        return part[:-2] + 'みました'
+    return part[:-1] + 'ました'
+
+
 def _daily(memo, action, answers):
     scene = questions.pending_experience(memo, action)
     if not scene or not scene.daily_choice or not (rows := _daily_rows(scene, answers)):
@@ -115,17 +127,9 @@ def _daily(memo, action, answers):
     label = scene.daily_preparation
     description = criterion
     if label:
-        if label.endswith('ました'):
-            past = label
-        elif label.endswith('開いた'):
-            past = label[:-2] + 'きました'
-        elif label.endswith('作った'):
-            past = label[:-2] + 'りました'
-        elif label.endswith('んだ'):
-            past = label[:-2] + 'みました'
-        else:
-            past = label[:-1] + 'ました'
-        description += past + '。'
+        parts = questions.daily_clauses(label)
+        label = '。'.join(parts)
+        description += ''.join(_polite_preparation(part) + '。' for part in parts)
     if len(rows) > 1:
         wish = rows[1].words['wish']
         # Some prompts ask for a wish under a stated condition.
@@ -160,6 +164,8 @@ def _daily(memo, action, answers):
         context.append('今回は特に優先したいことはなし')
     elif len(rows) == 3:
         value = rows[2].words['value']
+        if scene.multiple_checks and scene.daily_decision:
+            decision = scene.followup_decision
         if scene.held_link:
             if value.endswith('たい'):
                 detail += f'{moment}は「{value}」と考えています。'
@@ -173,7 +179,7 @@ def _daily(memo, action, answers):
         else:
             when = 'いつにするかを決めるとき' if scene.task_timing else '選ぶとき'
             if scene.daily_decision:
-                when = f'{scene.daily_decision}を決めるとき'
+                when = f'{decision}を決めるとき'
             detail += f'{when}に大切にしたいのは「{value}」です。'
             context.append(f'大切にしたいのは「{value}」')
     return dict(title=title, criterion=criterion, description=description, detail=detail, context=context,
@@ -316,6 +322,8 @@ def answered_structures(source, material, nodes, occupied, *, preview=False):
             # The roots above retain the original punctuation and line breaks.
             literals = ([memo, action] if current or action
                         else list(questions.daily_clauses(memo.strip().rstrip('。．.'))))
+            if action and not current:
+                literals[1:] = questions.daily_clauses(action.strip().rstrip('。．.'))
             if current:
                 literals.append(reading['reason'] + 'からです')
             literals.extend(further)
@@ -336,7 +344,8 @@ def verified_reply(axis, node):
         # The compact view stores sentences in source order, whether the
         # preparation was written in a separate field or beside the question.
         reading = (_daily(pieces[0], '', pieces[1:-1])
-                   or _daily('。'.join(pieces[:2]), '', pieces[2:-1]))
+                   or _daily('。'.join(pieces[:2]), '', pieces[2:-1])
+                   or _daily(pieces[0], '。'.join(pieces[1:3]), pieces[3:-1]))
     elif node['node_kind'] == 'CHOICE_OUTPUT' and len(pieces) >= 5:
         reasons = questions.compared_reply_reasons([pieces[3]])
         if not reasons:

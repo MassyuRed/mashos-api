@@ -8383,7 +8383,8 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
     # must retain its original guidance and its original set of comparisons.
     from .daily_alternatives import CAPACITY_EDGE, capacity_state
     split_capacity = False
-    if len({r['field'] for r in self_roots if capacity_state(r['quote'])}) >= 2:
+    capacities = {r['field'] for r in self_roots if capacity_state(r['quote'])}
+    if len(capacities) >= 2 or (capacities and any(_DAILY_REASON.match(r['quote']) for r in self_roots)):
         capacity_entries = ordinary_structure_candidates(prepared, material, nodes,
             pending_appraisals=appraisals | experiences | forecasts | written, **_ordinary_reading_options('daily_context'))
         split_capacity = any(item['connection'] and item['connection'][1] == CAPACITY_EDGE for item in capacity_entries)

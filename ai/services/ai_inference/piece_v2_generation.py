@@ -238,7 +238,8 @@ def _is_unpunctuated_open_focus(text: str) -> bool:
 def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
                bound_complete_clause: bool = False, linked_action_marker: str = '',
                saved_paragraphs: bool = False, allow_written_labels: bool = False,
-               unpunctuated_open_focus: str | None = None, request_memo: str = '') -> list[str]:
+               unpunctuated_open_focus: str | None = None, request_memo: str = '',
+               request_action: str = '') -> list[str]:
     # Written labels in saved originals retain their exact spelling. Other
     # quotations continue through the strict delimiter reader. Neither path
     # infers a speaker or turns a quotation into an authored assertion.
@@ -312,11 +313,16 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
     if any(len(piece) == 1 for piece in pieces):
         raise unavailable('complete_sentence_required')
     if len(quote_spans) > 1:
-        from cocolon_meaning_experience_engine.piece_consultation_episode import _dialogue, _request_series
+        from cocolon_meaning_experience_engine.piece_consultation_episode import (
+            _dialogue, _request_series, split_decision,
+        )
         # A pair of written reasons belongs to an identified reply, never
         # to a quoted speaker. Validate the same source across a field break.
         context = [s + '。' for s in request_memo[:-1].split('。')] if request_memo.endswith('。') else []
-        if not _dialogue(pieces) and not _request_series(context + pieces):
+        # Two quoted turns in the memo can be followed by the writer's
+        # own decision in the action field. Never supply a missing end.
+        if not (_dialogue(pieces) or _request_series(context + pieces)
+                or request_action and split_decision(text, request_action)):
             raise unavailable('quoted_discourse_not_yet_supported')
     return pieces
 

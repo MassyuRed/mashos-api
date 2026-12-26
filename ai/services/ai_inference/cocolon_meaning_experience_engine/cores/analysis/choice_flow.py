@@ -7,7 +7,7 @@ from collections import Counter
 import re
 
 from .acceptance_reasons import REPLY_EDGES, comparison as acceptance_comparison
-from .daily_alternatives import DAILY_EDGES, comparison as alternative_comparison
+from .daily_alternatives import CAPACITY_EDGE, DAILY_EDGES, capacity_comparison, comparison as alternative_comparison
 from .paired_requests import REQUESTS_EDGE, comparison as requests_comparison
 from .deferred_replies import DEFERRED_EDGE, comparison as deferred_comparison
 from .contact_reasons import CONTACT_EDGES, REASON as CONTACT_REASON, comparison as contact_reasons, verified_contact
@@ -431,7 +431,8 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                            CORRECTION_EDGE: correction_comparison, **dict.fromkeys(SCOPED_EDGES, scoped_comparison),
                            **dict.fromkeys(REPLY_EDGES, acceptance_comparison), DEFERRED_EDGE: deferred_comparison,
                            REQUESTS_EDGE: requests_comparison, PLACE_EDGE: place_comparison,
-                           TRAVEL_EDGE: travel_comparison, **dict.fromkeys(CONTACT_EDGES, contact_reasons), **dict.fromkeys(DAILY_EDGES, alternative_comparison)}[links[0]['label']]
+                           TRAVEL_EDGE: travel_comparison, **dict.fromkeys(CONTACT_EDGES, contact_reasons), **dict.fromkeys(DAILY_EDGES, alternative_comparison),
+                           CAPACITY_EDGE: capacity_comparison}[links[0]['label']]
                 branches = compare([node['explanation'] for node in pair])
             else:
                 from .ordinary_structure_evidence import _request_comparison, _support_comparison

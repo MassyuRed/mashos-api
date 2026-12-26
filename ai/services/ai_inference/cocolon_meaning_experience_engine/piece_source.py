@@ -2087,7 +2087,8 @@ def _saved_field_projection(source, *, bound_complete_clause=False, bound_contac
                    linked_action_marker=(marker or '') if key == 'memo_action' else '',
                    saved_paragraphs=True, allow_written_labels=True,
                    unpunctuated_open_focus=open_focus if key == 'memo' else None,
-                   request_memo=record['memo'] if key == 'memo_action' and len(spans) == 2 else '')
+                   request_memo=record['memo'] if key == 'memo_action' and len(spans) == 2 else '',
+                   request_action=record['memo_action'] if key == 'memo' and len(spans) == 2 else '')
     return spans, open_focus
 
 
