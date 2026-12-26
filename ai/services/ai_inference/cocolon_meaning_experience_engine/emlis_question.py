@@ -4316,6 +4316,10 @@ class OpenExperience(NamedTuple):
         return _daily_status(self.subject, self.feeling)
 
     @property
+    def initial_check(self):
+        return bool(_FIRST_CHECK.match(self.daily_preparation) or _ONLY_ITEM.match(self.daily_preparation))
+
+    @property
     def multiple_checks(self):
         return bool(self.daily_preparation and self.daily_choice in _EVERYDAY_ACTIONS
                     and not _EVERYDAY_ACTIONS[self.daily_choice].fullmatch(_preparation_base(self.daily_preparation)))
@@ -4579,12 +4583,21 @@ _HELD_MANNER = r'(?:(?:早めに|直接|丁寧に|正直に|落ち着いて|き�
 _HELD_PRIORITY = r'正直さ|誠実さ|丁寧さ|自分の気持ち|相手の気持ち|相手の都合|相手の時間|相手のペース|本人の意思'
 
 
+_FIRST_CHECK = re.compile(r'^(?:とりあえず|ひとまず|まず|一応|先に)[、，,]?')
+_ONLY_ITEM = re.compile(r'^([^。を]{1,24}?)だけを?')
+
+
 def _preparation_base(action):
     """Match completed 〜てみた / 〜ておいた against the same allowed preparation.
 
     Only the eligibility check uses this form. Keep the actual attempt or
     advance preparation in the evidence, the response and the saved map.
     """
+    # A first step or a check on just one item is still a preparation.
+    # Only validate a complete action with an allowed object and verb.
+    # Never strip a qualifier from its display or its evidence.
+    action = _FIRST_CHECK.sub('', action)
+    action = _ONLY_ITEM.sub(r'\1を', action)
     return re.sub(r'([てで])(?:み(?:た|ました)|お(?:いた|きました))$',
                   lambda m: 'た' if m[1] == 'て' else 'だ', action)
 
@@ -4656,6 +4669,11 @@ def _daily_preparations(kind, action):
 
     if accepted(action):
         return True
+    # A leading ひとまず or とりあえず contains と but does not join objects.
+    # Preserve the original phrase outside of the eligibility check.
+    action = _FIRST_CHECK.sub('', action)
+    if _FIRST_CHECK.match(action):
+        return False
     # A single verb may govern two objects, e.g. 日程と受講料を確認した.
     if pair := re.fullmatch(r'([^とを。]{1,24})と([^とを。]{1,24})(を[^。]{1,12})', action):
         first, second, verb = pair.groups()
@@ -4748,7 +4766,10 @@ def _everyday_choice(memo, action):
         state = '決めていない'
     state = (match['degree'] or '') + state
     observed = _daily_status(subject, state) + 'のですね。'
-    if kind == 'consult':
+    if action and (_FIRST_CHECK.match(action) or _ONLY_ITEM.match(action)) and kind in ('timing', 'meal'):
+        prompt = observed + ('返事をする時間について、何か気になることはありますか？' if kind == 'timing' else
+                             'どちらにするか考えるとき、気になることはありますか？')
+    elif kind == 'consult':
         prompt = f'{subject}、決めるうえで気になっていることはありますか？'
     elif decision or kind in _TIMED_TASKS:
         prompt = f'{subject}を考えるとき、何か気になることはありますか？'
@@ -4907,7 +4928,8 @@ def _everyday_followup(scene, rows):
                 if scene.daily_choice == 'writing' and scene.task_verb != '書く':
                     ask = f'{scene.daily_task}は、どんなふうに{scene.task_verb[:-1]}たいですか？'
             elif scene.daily_choice == 'meal':
-                ask = '食事について、ご自身はどうしたいと思っていますか？'
+                ask = ('どんな食事にしたいですか？' if scene.initial_check else
+                       '食事について、ご自身はどうしたいと思っていますか？')
             elif scene.subject.startswith('帰りは') or '帰るか' in scene.subject:
                 ask = 'どんなふうに帰れたらいいと思いますか？'
             else:
@@ -4922,6 +4944,8 @@ def _everyday_followup(scene, rows):
             use = _purchase_use(scene.subject)
             return 'pending_wish', f'{concern}のですね。買うとしたら、どんなときに{use}たいですか？'
         ask = 'どんなふうに過ごしたいですか？' if scene.daily_choice == 'day' else 'どんなふうに返事をしたいですか？'
+        if scene.daily_choice == 'timing' and scene.initial_check:
+            return 'pending_wish', f'{concern}のですね。{ask}'
         return 'pending_wish', f'{concern}中で、{ask}'
     if len(rows) == 2:
         if scene.daily_task:

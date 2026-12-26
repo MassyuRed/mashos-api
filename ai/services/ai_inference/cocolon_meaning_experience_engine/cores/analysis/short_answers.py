@@ -27,8 +27,11 @@ _BUDGET_TOPICS = {
     'thanks': ('助けてもらった相手にお礼をしたいとき', 'お礼の品に無理なく使えそうな金額の目安'),
     'shared_cost': ('何人かで費用を分けて払うとき', '自分が多めに払う場合に納得できる金額の上限'),
 }
+_HOUR_12 = r'(?:[1-9]|1[0-2]|[一二三四五六七八九]|十[一二]?)'
+_HOUR_24 = r'(?:[01]?[0-9]|2[0-3]|[零一二三四五六七八九]|十[一二三四五六七八九]?|二十[一二三]?)'
+_MINUTE = r'(?:[0-5]?[0-9]|[零一二三四五六七八九]|[二三四五]?十[一二三四五六七八九]?)'
 _BEDTIME = re.compile(
-    r'(?:(?:[01]?[0-9]|2[0-3])|(?:午前|午後)(?:[1-9]|1[0-2]))時(?:半|[0-5]?[0-9]分)?(?:ごろ|頃|まで)?')
+    rf'(?:{_HOUR_24}|(?:午前|午後|夜の?){_HOUR_12})時(?:半|{_MINUTE}分)?(?:ごろ|頃|くらい|まで)?')
 _APPROX = r'(?:くらい|ぐらい|ほど|程度)?(?:まで)?'
 _RANGE = rf'(?:(?P<low>{_AMOUNT})[〜～~、])?(?P<high>{_AMOUNT})'
 _TIME_LIMIT = re.compile(_RANGE + rf'(?:分|(?P<hours>時間)(?:(?P<half>半)|(?P<minutes>{_AMOUNT})分)?)' + _APPROX)
@@ -312,6 +315,8 @@ def _decision(text, question, start, end):
 def _same_limit_kind(old, new):
     # The issued question still has to accept each complete value. Never
     # switch between a task and a duration, or infer a unit from a revision.
+    if _BEDTIME.fullmatch(old.translate(_NUMBER_WIDTH)) and _BEDTIME.fullmatch(new.translate(_NUMBER_WIDTH)):
+        return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
                for pattern in (_TASK_LIMIT, _TIME_LIMIT, _YEN_LIMIT, _FREQUENCY))
 
@@ -423,8 +428,13 @@ def _single_theme(theme, question, text):
             value += '回'
         else:
             return
-    if matches('sleep') and '寝たい' in issued and _BEDTIME.fullmatch(value.translate(_NUMBER_WIDTH)):
-        return '翌朝に予定があるとき', '寝たい時刻の目安', value
+    if matches('sleep') and '寝たい' in issued:
+        # This is a wish, not an observed bedtime. Keep the writer's own
+        # clock and qualifiers. A past event or a duration is not a goal.
+        bedtime = re.sub(r'(?:には?|は)?寝たい$', '', value)
+        if _BEDTIME.fullmatch(bedtime.translate(_NUMBER_WIDTH)):
+            return '翌朝に予定があるとき', '寝たい時刻の目安', bedtime
+        return
     if matches('reconnect'):
         wait = _RECONTACT_WAIT.fullmatch(value)
         if wait and _ordered(wait) and not (wait['minimum'] and wait['until']):
