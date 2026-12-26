@@ -1,4 +1,4 @@
-"""Emlis owner setup. python3 -IB cloud.py [--apply|--verify]
+"""Emlis owner setup. python3 -IB cloud.py [--enable-and-apply|--apply|--verify]
 No changes by default. No test incident, model invocation or user data.
 """
 import base64
@@ -253,15 +253,23 @@ class Monitoring:
         # Never automatically replay a write. Re-run inventory on the next invocation.
         result = read_url(MON + self.path + kind, "create-" + kind, token=self.token, body=spec)
         resource = self.name(result, kind)
-        return read_url(MON + self.path + kind + "/" + resource.split("/")[-1],
-                        "confirm-" + kind, token=self.token)
+        for attempt in range(5):
+            try:
+                return read_url(MON + self.path + kind + "/" + resource.split("/")[-1],
+                                "confirm-" + kind, token=self.token)
+            except Stop as exc:
+                if "-http-404 " not in str(exc) or attempt == 4:
+                    raise
+                time.sleep(3)
 
 
 def check_same(actual, spec, number):
     http, resource = actual["httpCheck"], actual["monitoredResource"]
     labels = resource["labels"]
+    if http.get("requestMethod", "METHOD_UNSPECIFIED") == "METHOD_UNSPECIFIED":
+        http = dict(http, requestMethod="GET")
     need(resource["type"] == "uptime_url" and labels["host"] == spec["monitoredResource"]["labels"]["host"]
-         and labels["project_id"] in (spec["monitoredResource"]["labels"]["project_id"], number)
+         and labels.get("project_id", number) in (spec["monitoredResource"]["labels"]["project_id"], number)
          and not actual.get("disabled") and not actual.get("isInternal")
          and set(actual["selectedRegions"]) == set(REGIONS)
          and actual.get("checkerType", "STATIC_IP_CHECKERS") == "STATIC_IP_CHECKERS"
@@ -368,8 +376,40 @@ def check_measurements(client, identifier, host):
     return len(seen), sum(seen.values())
 
 
+def enable_monitoring(project, number, email, token):
+    # Only the already identified production project and Cloud Monitoring.
+    need(PROJECT_ID.fullmatch(project) and
+         hashlib.sha256((number + ":" + project).encode()).hexdigest() == TARGET,
+         "enable-target")
+    url = USAGE + "projects/" + number + "/services/monitoring.googleapis.com"
+    state = read_url(url, "service-state", token=token).get("state")
+    need(state in ("ENABLED", "DISABLED"), "service-state")
+    if state == "DISABLED":
+        print("Googleの監視機能を有効にしています。", flush=True)
+        try:
+            gcloud("services", "enable", "monitoring.googleapis.com",
+                   "--project=" + project, "--account=" + email)
+        except Exception:
+            if read_url(url, "service-state", token=token).get("state") != "ENABLED":
+                raise Stop("enable-monitoring") from None
+    # Wait only on GET requests. Never replay the creation of a resource.
+    for attempt in range(25):
+        if attempt:
+            time.sleep(5)
+        if (attempt or state != "ENABLED") and read_url(url, "service-state", token=token).get("state") != "ENABLED":
+            continue
+        try:
+            read_url(MON + "projects/" + project + "/uptimeCheckConfigs?pageSize=1",
+                     "monitoring-ready", token=token)
+            return
+        except Stop as exc:
+            if not any(t in str(exc) for t in ("reason=api-disabled", "reason=disabled", "http-503 ")):
+                raise
+    raise Stop("monitoring-propagating")
+
+
 def main(args):
-    need(args in ([], ["--apply"], ["--verify"]), "arguments")
+    need(args in ([], ["--apply"], ["--enable-and-apply"], ["--verify"]), "arguments")
     project, number, email, token = identity()
     try:
         run(args, project, number, email, token)
@@ -381,8 +421,10 @@ def main(args):
 
 def run(args, project, number, email, token):
     host = resolve_host(project, token)
+    if args == ["--enable-and-apply"]:
+        enable_monitoring(project, number, email, token)
     client = Monitoring(project, number, token)
-    apply = args == ["--apply"]
+    apply = args in (["--enable-and-apply"], ["--apply"])
     # Only the actual Google checkers count. Do not use Cloud Shell as a fourth site.
     exists = configure(client, host, email, apply=apply, check_only=apply)
     if not exists:
@@ -402,7 +444,12 @@ def run(args, project, number, email, token):
         sites, passed = check_measurements(client, exists, host)
         if sites == passed == 3:
             need(configure(client, host, email, apply=True, expected_id=exists) == exists, "target-changed")
-            need(configure(client, host, email) == exists, "confirm-setup")
+            for index in range(6):
+                if configure(client, host, email) == exists:
+                    break
+                time.sleep(3)
+            else:
+                raise Stop("confirm-setup")
             print("Emlis-MONITOR HEALTHY sites=3 passed=3 email=open-close")
             return
         if attempt in (3, 7, 11, 15, 19):

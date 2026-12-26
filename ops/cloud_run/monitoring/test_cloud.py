@@ -158,6 +158,54 @@ class Setup(unittest.TestCase):
         with mocked(m.inspect_access, read_url=MagicMock(side_effect=m.Stop("denied"))):
             self.assertEqual(m.inspect_access(PID, NUM, "fake"), "iam=unknown monitoring=unknown")
 
+    def test_enable(self):
+        off, on = {"state":"DISABLED"}, {"state":"ENABLED"}
+        calls=MagicMock(side_effect=[off,on,m.Stop("monitoring-ready-http-403 reason=api-disabled"),on,{}])
+        cli=MagicMock()
+        with mocked(m.enable_monitoring, read_url=calls, TARGET=self.pin, time=MagicMock(), gcloud=cli):
+            with contextlib.redirect_stdout(io.StringIO()):
+                m.enable_monitoring(PID,NUM,EMAIL,"fake")
+        cli.assert_called_once_with("services", "enable", "monitoring.googleapis.com",
+                                     "--project="+PID, "--account="+EMAIL)
+        self.assertEqual(calls.call_count,5)
+        self.assertTrue(all("body" not in c.kwargs for c in calls.call_args_list))
+
+    def test_already_on(self):
+        reader=MagicMock(side_effect=[{"state":"ENABLED"},{}])
+        cli=MagicMock()
+        with mocked(m.enable_monitoring, read_url=reader, TARGET=self.pin, time=MagicMock(), gcloud=cli):
+            m.enable_monitoring(PID,NUM,EMAIL,"fake")
+            with self.assertRaises(m.Stop):
+                m.enable_monitoring(PID,NUM+"5",EMAIL,"fake")
+        cli.assert_not_called()
+        self.assertEqual(reader.call_count,2)
+
+    def test_activation_refused(self):
+        cli=MagicMock(side_effect=m.Stop("gcloud"))
+        with mocked(m.enable_monitoring, read_url=MagicMock(return_value={"state":"DISABLED"}), TARGET=self.pin,
+                    time=MagicMock(), gcloud=cli), contextlib.redirect_stdout(io.StringIO()), self.assertRaisesRegex(m.Stop,"enable-monitoring"):
+            m.enable_monitoring(PID,NUM,EMAIL,"fake")
+        cli.assert_called_once()
+
+    def test_enable_is_explicit(self):
+        action=MagicMock()
+        with mocked(m.main,identity=lambda:(PID,NUM,EMAIL,"fake"),resolve_host=lambda *a:HOST,
+                    enable_monitoring=action,Monitoring=lambda *a:self.c,
+                    check_measurements=lambda *a:(3,3)), contextlib.redirect_stdout(io.StringIO()):
+            m.main(["--enable-and-apply"])
+            m.main(["--apply"])
+            m.main(["--verify"])
+        action.assert_called_once_with(PID,NUM,EMAIL,"fake")
+        self.assertEqual(len(self.c.writes),3)
+
+    def test_default_get(self):
+        self.do()
+        self.checks[0]["httpCheck"].pop("requestMethod")
+        self.checks[0]["monitoredResource"]["labels"].pop("project_id")
+        self.do()
+        self.checks[0]["httpCheck"]["requestMethod"]="POST"
+        with self.assertRaises(m.Stop):self.do()
+
     def test_403_stops_without_retry(self):
         operation=MagicMock(side_effect=m.Stop("create-uptimeCheckConfigs-http-403 reason=iam"))
         with mocked(m.main,identity=lambda:(PID,NUM,EMAIL,"dummy-token"),run=operation,
