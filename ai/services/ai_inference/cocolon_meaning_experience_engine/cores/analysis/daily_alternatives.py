@@ -10,8 +10,9 @@ SAME_GROUND_EDGE = '同じ理由で選んだ二つの行動'
 SAME_ACTION_EDGE = '同じ行動を選んだ理由の違い'
 DAILY_EDGES = (ALTERNATIVE_EDGE, SAME_GROUND_EDGE, SAME_ACTION_EDGE)
 _CAPACITY = re.compile(
-    r'(?P<resource>時間|体力|気力)(?:に余裕)?が'
-    r'(?:(?P<enough>あった|残っていた|十分にあった|まだあった)|なかった|残っていなかった|足りなかった)')
+    r'(?P<resource>時間|体力|気力)(?:[にの](?:まだ|もう)?余裕)?が'
+    r'(?:(?P<enough>(?:まだ|十分に?)?(?:あった|残っていた))|'
+    r'(?:もう|ほとんど|あまり)?(?:なかった|残っていなかった)|足りなかった)')
 _GROUND = re.compile(
     r'(?:洗い物|片付け|後片付け|調理の手間|家事の負担|移動の負担)を減らしたかった'
     r'|(?:調理|料理|自炊|準備|買い物|外出)(?:を?する|の)時間が(?:なかった|足りなかった)'
@@ -119,7 +120,8 @@ def competing_actions(material):
         if 'memo_action' in row:
             text = text.rstrip('、，, ') + '、' + row['memo_action']
         if len(text) <= 241 and (entry := _read(text)):
-            key = entry.resource + 'と' + entry.subject, entry.reason
+            # Preserve the quote but count equivalent descriptions on the same side.
+            key = entry.resource + 'と' + entry.subject, entry.enough if entry.resource else entry.reason
             actions.setdefault(key, set()).add(entry.activity)
     return {topic for (topic, _), options in actions.items() if len(options) > 1}
 

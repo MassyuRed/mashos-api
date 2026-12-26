@@ -72,7 +72,7 @@ _ANSWER = (
     r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
     r"(?:(?:先に|まず)、?)?"
     r"(?P<check>(?:予定表?|日程|勤務表|シフト|手帳|カレンダー)を(?:確認し|確かめ|見)"
-    rf"|(?:{_PERSON}|家族|両親)(?:(?:に|と)相談し|の意見を聞い)|自分で考え|少し考え)"
+    rf"|(?:{_PERSON}|家族|両親)(?:(?:に|と)相談し|の意見を聞い|と話し合っ|に確認し)|自分で考え|少し考え)"
     r"(?:てから|た(?:あと|後)に?)、?)?"
     r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
 _DIRECT_REPLY = re.compile(
@@ -305,7 +305,11 @@ def task_replies(text):
         speakers = {actor[0].rstrip("、")[:-1] for part in parts if (actor := re.match(_SELF, part))}
         if len(speakers) > 1:
             return ()
-    if request and reply and source_context_allows_finite_hints(text):
+    # 「兄と話し合って」 is a discussion, not reported speech. Only
+    # exclude the verb in the matched check, and screen both sides.
+    context = (text.rsplit("と話し合っ", 1)
+               if request and reply and (reply["check"] or "").endswith("と話し合っ") else (text,))
+    if request and reply and source_context_allows_finite_hints(*context):
         who, task, act = request["who"], request["task"], reply["reply"]
         if re.match(r"仮定|仮想|架空|訂正|例文|前者|後者|両方|片方", task):
             return ()

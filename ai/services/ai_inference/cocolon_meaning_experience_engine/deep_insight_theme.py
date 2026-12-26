@@ -1517,7 +1517,7 @@ THEME_EDITING_FORMS = {
     ("自分の価値観", "shared_cost", "cue"): "一人分の金額を決める前に、何を確かめておきたいですか？",
     ("自分の価値観", "recognition", "cue"): "自分の取り組みがどう見えたか、周りの人に何を聞いてみたいですか？",
     ("仕事・学び", "handover", "boundary"): "引き継ぎのあとも手伝うとしたら、どこまでなら無理なく対応できますか？",
-    ("仕事・学び", "mentor", "boundary"): "後輩の作業のうち、どこまでなら自分で引き受けますか？",
+    ("仕事・学び", "mentor", "boundary"): "後輩の作業を引き受けるとしたら、どこまでにしますか？",
     ("仕事・学び", "meeting", "cue"): "自分の案が成り立つかどうか、話す前に何を確かめますか？",
     ("日々の過ごし方", "messages", "boundary"): "返信にはどれくらいの時間を使えそうですか？",
     ("日々の過ごし方", "week", "cue"): "予定を入れる前に、その週について何を確かめたいですか？",
@@ -1673,6 +1673,7 @@ THEME_REDUNDANT_BODIES = {
 # These question bodies repeated part of the scene or asked the same
 # question in a more complicated way. Recognise only the exact versions previously shown.
 _PREVIOUS_CONDITIONAL_BODIES = {
+    ("仕事・学び", "mentor", "boundary"): "後輩の作業のうち、どこまでなら自分で引き受けますか？",
     ("日々の過ごし方", "changed_plans", "priority"): "全部はできないとしたら、その日のうちに済ませることをどう選びますか？",
     ("日々の過ごし方", "commute", "boundary"): "寄り道をするなら、使える時間は長くて何分くらいですか？",
     ("日々の過ごし方", "meal", "boundary"): "食事の支度にかける時間は、何分までなら余裕がありそうですか？",

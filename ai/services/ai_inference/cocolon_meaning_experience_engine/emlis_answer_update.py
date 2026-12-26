@@ -1942,7 +1942,9 @@ def _prepare_emlis_meaning_from_plan_version(request, thread, original, *, legac
                 legacy_unknown_replacement_time=legacy_unknown_replacement_time,
                 allow_colloquial_feeling=allow_colloquial_feeling,
                 allow_witnessed_concern=allow_witnessed_concern, allow_conditional_wish=allow_conditional_wish,
-                allow_consultation_perspective=allow_consultation_perspective, allow_weighing=allow_weighing,
+                allow_consultation_perspective=allow_consultation_perspective,
+                # Only the last answer can be unresolved on an older checkpoint.
+                allow_weighing=allow_weighing or count < len(thread.answers),
                 allow_weighing_revisions=allow_weighing_revisions)
             cp = prepared.checkpoint
             accepted = tuple(dict.fromkeys((*accepted, *cp.accepted_update_refs)))

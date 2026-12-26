@@ -42,7 +42,7 @@ _RECIPIENT = re.compile(
 # Time belongs to the executed action, never the recipient's schedule.
 _CLOCK = re.compile(
     r'(?:(午前|午後)(0?[1-9]|1[0-2])|([01]?[0-9]|2[0-3]))時(?:半|([0-5]?[0-9])分)?')
-_AT = re.compile(r'(?P<when>朝|午前中|昼休み|昼過ぎ|昼|午後|夕方|夜|早朝|今朝|昨夜|今夜|'
+_AT = re.compile(r'(?P<when>朝|午前中?|昼休み|昼過ぎ|昼|午後|夕方|夜|早朝|今朝|昨夜|今夜|'
                  rf'{_CLOCK.pattern}(?:ごろ|頃)?)(?:に|、)')
 
 
@@ -173,8 +173,11 @@ def _different_periods(first, second):
     # (e.g. 朝 / 午前中 or 8時 / 午前8時) with the same reason and method.
     if (left := _clock_minutes(first)) and (right := _clock_minutes(second)):
         return left.isdisjoint(right)
-    periods = (('朝', '今朝', '早朝', '午前中'), ('昼', '昼過ぎ', '昼休み'),
+    periods = (('朝', '今朝', '早朝', '午前', '午前中'), ('昼', '昼過ぎ', '昼休み'),
                ('夕方',), ('夜', '昨夜', '今夜'))
+    # 午後 may include 夕方 or 夜. Only separate it from morning.
+    if '午後' in (first, second):
+        return first in periods[0] or second in periods[0]
     bins = {i for i, options in enumerate(periods) if first in options or second in options}
     return len(bins) == 2
 
@@ -203,7 +206,9 @@ def comparison(explanations):
             brief = criterion + f'一方は{a.when}、もう一方は{b.when}で、どちらも「{a.reason}」と理由を書いています。'
         else:
             brief = criterion + f'{a.time_prefix}連絡したのは、{a.reason}からです。{b.time_prefix}連絡したのは、{b.reason}からです。'
-        detail = a.detail + b.detail
+        detail = (f'{a.plain}のは、一方の記録では{a.when}、もう一方では{b.when}でした。'
+                  f'どちらにも理由として「{a.reason}」と書いています。'
+                  if a.reason == b.reason else a.detail + b.detail)
     elif a.when or b.when:
         # A missing time in one record is not a difference in timing.
         criterion = (f'どちらの場面でも{a.polite}。' if same_method else

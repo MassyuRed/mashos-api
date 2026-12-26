@@ -1408,10 +1408,11 @@ _CONTACT_PAIR = (rf'(?:(?:私|わたし|自分)(?:は|からは?)、?)?(?P<peer>
                  r'(?P<channel>(?P<phone>電話)|メール|メッセージ|LINE)')
 _CONTACT_DECLINED = r'(?:ない(?:です)?|たくない(?:です)?|たくありません|ません)'
 _CONTACT_LIMIT = re.compile(
-    _CONTACT_PAIR + rf'(?:(?:で連絡)?(?:は|を)?し{_CONTACT_DECLINED}|'
+    _CONTACT_PAIR + r'(?:(?:を|は)?使(?:わない(?:です)?|いたくない(?:です)?|いたくありません|いません)|'
+    rf'(?:で連絡)?(?:は|を)?し{_CONTACT_DECLINED}|'
     rf'(?:を|は)?(?(phone)かけ{_CONTACT_DECLINED}|送(?:らない(?:です)?|りたくない(?:です)?|りたくありません|りません)))')
 _CONTACT_REVISED = re.compile(
-    _CORRECTION + _CONTACT_PAIR + r'(?:(?:で連絡)?(?:は|を)?して|(?:を|は)?(?(phone)かけて|送って))'
+    _CORRECTION + _CONTACT_PAIR + r'(?:(?:を|は)?使って|(?:で連絡)?(?:は|を)?して|(?:を|は)?(?(phone)かけて|送って))'
     r'も(?:いい|よい|大丈夫)(?:です)?')
 _CONTACT_ACTION = (
     r'(?:[一-龥々ぁ-んァ-ヴー]{1,16}を)?'
@@ -1453,7 +1454,7 @@ def contact_limits(fields):
         names = '|'.join(sorted(_aliases(peer)))
         recipient = rf'(?:{_CONTACT}と)?(?:{names})(?:と{_CONTACT})?(?:に|へ)[はも]?、?'
         deliver = r'かけ(?:る|ます|て|(?=、))' if channel == '電話' else r'送(?:る|ります|って|り(?=、))'
-        direct = rf'{channel}(?:を|は)?(?:{deliver}|します|する|して|し(?=、))'
+        direct = rf'{channel}(?:を|は)?(?:{deliver}|します|する|して|し(?=、)|使(?:う|います|って{_CONTACT_ACTION}))'
         # Match an actual proposal, not a phone number, an incoming call,
         # or an action inside a refusal such as 「電話するのはやめます」.
         proposal = re.compile(
