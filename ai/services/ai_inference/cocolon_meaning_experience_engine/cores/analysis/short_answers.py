@@ -328,8 +328,12 @@ def _theme(theme, question, text):
     def revise(previous, old, new):
         # Revalidate both the named criterion and the complete new answer
         # against the same issued priority question.
-        if (previous[2] == old and old != new and _same_limit_kind(old, new)
-                and read(old) == previous):
+        # A day trip and an overnight stay are two answers to the same
+        # duration question. Require explicit units on both sides of a
+        # quoted correction and revalidate the complete original wording.
+        if (previous[2] == old and old != new and read(old) == previous
+                and (_same_limit_kind(old, new)
+                     or (theme == 'これからのこと' and _trip_length(old) == old and _trip_length(new) == new))):
             revised = read(new)
             if revised == (*previous[:2], new):
                 return revised

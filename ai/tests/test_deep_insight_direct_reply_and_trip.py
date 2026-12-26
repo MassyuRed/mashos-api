@@ -22,7 +22,8 @@ _REASON = '練習する時間が取れたからです。'
 _THEME = 'これからのこと'
 _BODY = THEME_TARGET_FORMS[_THEME, 'long_trip', 'boundary']
 _INTRO = 'いつか行ってみたい場所への旅を考えるとき、'
-_TRIP = _INTRO + '長くて何日くらいの旅行なら、予定を組めそうですか？'
+_TRIP = _INTRO + '予定を空けられそうなのは、長くて何日くらいですか？'
+_PREVIOUS_TRIP = _INTRO + '長くて何日くらいの旅行なら、予定を組めそうですか？'
 _LIMIT = '二泊三日くらいです。'
 
 
@@ -61,7 +62,7 @@ def test_unbound_or_explained_reply_never_supplies_a_decision_candidate(text):
 def test_trip_duration_must_answer_the_exact_question(answer, days):
     result, calls = theme_run(_THEME, _BODY, choose_theme=select_theme_angle('long_trip', 'boundary'))
     assert result.candidate.text == _TRIP == _INTRO + calls[-1][1]['body']
-    for prompt in (_TRIP, _INTRO + _BODY):
+    for prompt in (_TRIP, _PREVIOUS_TRIP, _INTRO + _BODY):
         assert short._theme(_THEME, prompt, answer) == ('いつか行ってみたい場所への旅行', '旅行に使えそうな日数の目安', days)
         for unsupported in ('友人は三日です。', '三泊二日', '３泊', '4日出発です。', '二日間旅行しました。'):
             assert not short._theme(_THEME, prompt, unsupported)
