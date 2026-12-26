@@ -141,7 +141,37 @@ def _return_questions(opening, limits):
 _KEPT_PLAN = re.compile(r'([月火水木金土日]曜日の予定|先に入れた予定|先約)は変え(?:ない|ません)。?')
 
 
-def _bounded_invitation(opening, wish, limits):
+def _reply_only(opening, by, both):
+    """The person has said when to reply, not when to be home."""
+    event = (opening['day'] + 'の' if opening['day'] else '') + opening['activity']
+    peer = opening['peer']
+    if both:
+        return {
+            '休む時間を残す自分':
+                f'{event}のあと、一人でどれくらい休みたいかを考えます。'
+                f'その時間を残せるように{peer}と過ごす時間を見積もり、{by}返事をします。'
+                '休む時間を先に決めると、どんな気持ちで会えそうですか？',
+            '自分の希望を確かめる自分':
+                f'{peer}に会いたい気持ちと、{event}に行きたいかどうかを分けて考え、{by}返事をします。'
+                '会うとしたら、どんな過ごし方が今の自分に合いそうですか？',
+            '別の日を提案する自分':
+                f'{event}に行くと一人で休む時間が足りなさそうなら、{by}{peer}に会いたい気持ちを伝えて別の日を提案します。'
+                '自分から会う日を提案してみると、何が変わりそうですか？',
+        }
+    return {
+        '休む時間を残す自分':
+            f'{event}から帰ったあとに休む時間も取れるか確かめて、{by}返事をします。'
+            '帰ってからの過ごし方まで思い浮かべると、どんな返事をしたくなりますか？',
+        '自分の希望を確かめる自分':
+            f'誘われていなくても、自分から{peer}と{event}に行きたいと思うかを考え、{by}返事をします。'
+            '自分から声をかける場面を思い浮かべると、どんな気持ちになりますか？',
+        '別の日を提案する自分':
+            f'{event}には行きたくても、その日は別のことをしたいなら、{by}{peer}に別の日を提案します。'
+            '会う日を自分から選ぶとしたら、何を大切にしたいですか？',
+    }
+
+
+def _bounded_invitation(opening, wish, limits, *, single=False):
     """Combine the person's reason for reconsidering with their current time limits."""
     peer = opening['peer']
     both = re.fullmatch(
@@ -151,6 +181,11 @@ def _bounded_invitation(opening, wish, limits):
         r'誘って(?:もらった|くれた)から行くと決めずに、?(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish)
     home = invitation_home_limits(limits)
     replies = invitation_deadlines(limits)
+    if single:
+        if not (both or own) or len(limits) != 1 or len(home) + len(replies) != 1:
+            return {}
+        if replies:
+            return _reply_only(opening, replies[0], both)
     # A plan to keep is not necessarily a conflict. Keep the day of the
     # outing separate from the day the writer promised to send a reply.
     if not (both or own):
@@ -174,9 +209,9 @@ def _bounded_invitation(opening, wish, limits):
                 f'{outing}が{plan}と重なるなら、{peer}に{by}別の日を提案します。'
                 '先に決めた予定を守りながら、会える日を自分から提案するとしたら、どんな気持ちですか？',
         }
-    if len(home) != 1 or len(replies) != 1:
+    if len(home) != 1 or (not single and len(replies) != 1):
         return {}
-    by, clock = replies[0], home[0]
+    by, clock = replies[0] if replies else '', home[0]
     event = (opening['day'] + 'の' if opening['day'] else '') + opening['activity']
     check = (f'{event}の上映終了時刻と帰りの所要時間から、{clock}までに帰れるか確かめます。'
              if opening['activity'] == '映画' else
@@ -194,10 +229,21 @@ def _bounded_invitation(opening, wish, limits):
         another = f'{event}に行きたいと思っても、{clock}までに帰るのが難しそうなら、'
         offer = f'{by}{peer}に別の日を提案します。'
         thought = '自分から次の機会を提案するとしたら、どんな気持ちになりそうですか？'
+    if single and both:
+        return {
+            '休む時間を残す自分':
+                f'{check}帰ってから一人で過ごす時間をどれくらい取れたら、気持ちよく出かけられそうですか？',
+            '自分の希望を確かめる自分':
+                f'{clock}までに帰れるとして、{event}に行きたいのか、別の機会に{peer}と会いたいのかを考えます。'
+                '今の自分は、どんなふうに一緒に過ごしたいですか？',
+            '別の日を提案する自分':
+                another + offer + '別の日に会う約束ができたら、その日はどう過ごしたいですか？',
+        }
+    answer = f'{by}返事をします。' if by else ''
     return {
         '休む時間を残す自分': f'{check}{rest}、{by}返事をします。'
                        '休む時間も予定に入れる自分を、どう感じますか？',
-        '自分の希望を確かめる自分': f'{desire}{by}返事をします。{reflect}',
+        '自分の希望を確かめる自分': f'{desire}{answer}{reflect}',
         '別の日を提案する自分': another + offer + thought,
     }
 
@@ -295,7 +341,7 @@ def _priority_questions(intent, limits, *, open_questions=False, home_by=False):
     return {}
 
 
-def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False, bounded=False):
+def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False, bounded=False, single=False):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
     A saved intention carries the original graph and title, not the private
@@ -307,10 +353,10 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
     questions = {}
     if priorities and intent is not None:
         limits = [c['text'] for c in rows[0]['required_conditions']]
-        if bounded:
+        if bounded or single:
             opening = _INVITED.match(intent)
             wish = re.sub(r'^(?:次は|今度は|今回は)、?', '', intent[opening.end():])
-            questions = _bounded_invitation(opening, wish, limits)
+            questions = _bounded_invitation(opening, wish, limits, single=single)
         else:
             questions = _priority_questions(intent, limits, open_questions=open_questions, home_by=home_by)
         if not questions:

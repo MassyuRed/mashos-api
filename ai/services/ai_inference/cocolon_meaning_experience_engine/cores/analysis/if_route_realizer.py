@@ -2763,8 +2763,10 @@ _INVITED_PRIORITY = 'consider-a-new-invitation-v2'
 _INVITED_OPEN = 'consider-a-new-invitation-v3'
 _INVITED_HOME = 'consider-a-new-invitation-v4'
 _INVITED_BOUNDED = 'consider-a-new-invitation-v5'
-_SAVED_INVITATION_READINGS = (_INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN, _INVITED_HOME, _INVITED_BOUNDED)
-_INVITATION_READINGS = (_INVITED_BOUNDED, _INVITED_HOME, _INVITED_OPEN, _INVITED_AGAIN)
+_INVITED_SINGLE = 'consider-a-new-invitation-v6'
+_SAVED_INVITATION_READINGS = (_INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN, _INVITED_HOME,
+                              _INVITED_BOUNDED, _INVITED_SINGLE)
+_INVITATION_READINGS = (_INVITED_BOUNDED, _INVITED_SINGLE, _INVITED_HOME, _INVITED_OPEN, _INVITED_AGAIN)
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
 _LISTENING_PAUSE = 'listening-in-conversation-v3'
@@ -3612,7 +3614,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     if reading in _SAVED_INVITATION_READINGS:
         views = invitation_views(rows, intent, priorities=reading != _INVITED_AGAIN,
                                  open_questions=reading == _INVITED_OPEN, home_by=reading == _INVITED_HOME,
-                                 bounded=reading == _INVITED_BOUNDED)
+                                 bounded=reading == _INVITED_BOUNDED, single=reading == _INVITED_SINGLE)
         return dict(packet, scenarios=views) if views else None
     if stage:
         if intent is not None and work_reply_stage(intent) != stage:
