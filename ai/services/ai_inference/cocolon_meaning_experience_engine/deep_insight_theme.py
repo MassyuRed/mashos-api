@@ -1642,6 +1642,8 @@ THEME_REDUNDANT_BODIES = {
     ),
     ("仕事・学び", "new_method", "cue"): ("慣れたやり方と比べておきますか？",),
     ("日々の過ごし方", "sleep", "boundary"): (
+        THEME_TARGET_FORMS["日々の過ごし方", "sleep", "boundary"],
+        _EARLIER_DAILY_BODIES["日々の過ごし方", "sleep", "boundary"],
         "翌朝に予定がある日の夜は、遅くとも何時までに休みに入りたいですか？",
         "翌朝に予定がある日の夜は、何時までに寝たいですか？",
         "翌朝に予定がある日の夜は、遅くとも何時には寝たいですか？",
