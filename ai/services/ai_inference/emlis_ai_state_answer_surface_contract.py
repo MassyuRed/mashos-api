@@ -720,7 +720,6 @@ def _human_follow_layer(
         "human_follow_selector_connected": True,
         "human_follow_selector_gate_report": human_follow_selection_gate_report(selector_meta),
         "human_follow_selector_payload": selector_payload,
-        "input_type": selection.get("input_type") or "standard_state_answer",
         "selector_input_type": selection.get("input_type") or "standard_state_answer",
         "input_type": selection.get("input_type") or "standard_state_answer",
         "selector_basis": list(selection.get("selector_basis") or []),

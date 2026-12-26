@@ -4,12 +4,12 @@ from unittest.mock import AsyncMock, patch
 import astor_emotion_log_feed_kernel as feed
 import astor_global_summary_kernel as summary
 import astor_account_status_kernel as account
-import health_consent_guard as consent
 
 UID = '00000000-0000-4000-8000-000000000001'
 OTHER = '00000000-0000-4000-8000-000000000002'
 
 class Response:
+    text = ""
     def __init__(self, data=None, status=200): self.data,self.status_code=data,status
     def json(self): return self.data
 
@@ -34,11 +34,25 @@ class AggregateRouting(unittest.IsolatedAsyncioTestCase):
             await summary._refresh_legacy_global_summary_row('2026-12-23', timezone_name='UTC')
         rpc.assert_awaited_once_with('emlis_consent_daily_activity', {'p_activity_date':'2026-12-23','p_tz':'UTC'}, timeout=8.0)
 
-    async def test_account_rechecks_before_separate_piece_count(self):
-        with patch.object(account, '_rpc_account_status_row', AsyncMock(return_value={'user_id':UID})), \
-             patch.object(consent, 'require_consent', AsyncMock(side_effect=consent.ConsentRequired)), \
-             patch.object(account, 'count_piece_generated_total_for_owner', AsyncMock()) as piece:
-            with self.assertRaises(consent.ConsentRequired): await account.generate_account_status_summary(UID)
-            piece.assert_not_awaited()
+    async def test_account_uses_consent_rpc_without_storing_viewer_dependent_counts(self):
+        row = {'user_id': UID, 'input_count_total': 17, 'piece_generated_total': 72,
+               'mymodel_questions_total': 33}
+        with patch.object(account, 'ensure_supabase_config'), patch.object(
+            account, 'sb_post_rpc', AsyncMock(return_value=Response(row))
+        ) as rpc:
+            result = await account.generate_account_status_summary(UID)
+        rpc.assert_awaited_once_with('emlis_consent_account_summary', {'p_target_user_id': UID}, timeout=8.0)
+        self.assertEqual(result['totals']['input_count_total'], 17)
+        self.assertEqual(result['totals']['piece_generated_total'], 0)
+        self.assertEqual(result['totals']['mymodel_questions_total'], 0)
+
+    async def test_account_stops_on_denied_consent_rpc(self):
+        with (
+            patch.object(account, 'ensure_supabase_config'),
+            patch.object(account, 'sb_post_rpc', AsyncMock(return_value=Response(status=403))) as rpc,
+            self.assertRaisesRegex(RuntimeError, '403'),
+        ):
+            await account.generate_account_status_summary(UID)
+        rpc.assert_awaited_once_with('emlis_consent_account_summary', {'p_target_user_id': UID}, timeout=8.0)
 
 if __name__ == '__main__': unittest.main()

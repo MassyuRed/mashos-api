@@ -1358,9 +1358,7 @@ class CocolonCompleteComposerClient:
         composer_meta = {
             **build_complete_composer_client_contract_meta(),
             "status": COMPLETE_COMPOSER_STATUS_GENERATED,
-            "candidate_status_before_display_gate": COMPLETE_COMPOSER_STATUS_GENERATED,
             "candidate_status_after_internal_gate": "generated" if not internal_gate_failed_before_display_gate else "rejected",
-            "candidate_generated_before_display_gate": True,
             "complete_candidate_generated_before_display_gate": True,
             "complete_initial_candidate_generation_path_recovered": True,
             "ready": True,
@@ -1443,7 +1441,6 @@ class CocolonCompleteComposerClient:
             "internal_gate_failed_before_display_gate": internal_gate_failed_before_display_gate,
             "complete_initial_r4a_candidate_display_boundary_repair_applied": surface_display_quality_blocked_before_display_gate,
             "complete_initial_candidate_generation_display_gate_separated": True,
-            "public_comment_text_assigned": False,
             "display_gate_relaxed": False,
             "grounding_gate_relaxed": False,
             "grounding_input": grounding_meta,

@@ -397,3 +397,12 @@ def test_dri_op02_op03_full_title_aliases_match_canonical_builders() -> None:
     )
     assert canonical_op03 == alias_op03
     assert dri.assert_p7_r54_ahr_post_rsr16_dhr_actual_source_claim_reintake_dri_op03_complete_candidate_supplied_material_inventory_contract(alias_op03) is True
+
+
+@pytest.mark.parametrize("kwargs", [{}, {"rsr_op14_final_validation": {}}, {"rsr_op15_branch_resolver": {}}])
+def test_incomplete_inventory_uses_the_source_prerequisites(kwargs) -> None:
+    material = dri.build_p7_r54_ahr_post_rsr16_dri_op03_complete_candidate_supplied_material_inventory(**kwargs)
+    expected = list(rsr.P7_R54_AHR_POST_DHR09_RSR_OP14_COMPLETE_CANDIDATE_PREREQUISITE_REFS)
+    assert material["complete_candidate_prerequisite_refs"] == expected
+    assert not material["complete_candidate_prerequisite_satisfied_refs"]
+    _assert_common_bodyfree_no_touch_no_promotion(material)

@@ -1115,7 +1115,6 @@ def build_complete_scorecard_harness(
         "source_event_version": normalized_event.get("source_event_version"),
         "fixture_suite": suite,
         "blind_qa_rubric": blind_qa_rubric,
-        "read_feeling_requires_blind_qa": True,
         "aggregate": aggregate,
         "scorecard_aggregate": aggregate,
         "coverage_group": group,

@@ -1820,17 +1820,17 @@ def build_p7_r54_ahr_post_rsr16_dri_op03_complete_candidate_supplied_material_in
     op15_contract_valid = _rsr_op15_contract_valid(op15)
     op14_contract_valid = _rsr_op14_contract_valid(op14)
     if isinstance(op14, Mapping):
-        prereq_refs = list(op14.get("complete_candidate_prerequisite_refs") or P7_R54_AHR_POST_DHR09_RSR_OP14_COMPLETE_CANDIDATE_PREREQUISITE_REFS)
+        prereq_refs = list(op14.get("complete_candidate_prerequisite_refs") or rsr.P7_R54_AHR_POST_DHR09_RSR_OP14_COMPLETE_CANDIDATE_PREREQUISITE_REFS)
         prereq_satisfied = _dedupe_clean_refs(list(op14.get("complete_candidate_prerequisite_satisfied_refs") or []), max_length=260)
         prereq_missing = _dedupe_clean_refs(list(op14.get("complete_candidate_prerequisite_missing_refs") or []), max_length=260)
     elif isinstance(op15, Mapping):
-        prereq_refs = list(op15.get("complete_candidate_prerequisite_refs") or P7_R54_AHR_POST_DHR09_RSR_OP14_COMPLETE_CANDIDATE_PREREQUISITE_REFS)
+        prereq_refs = list(op15.get("complete_candidate_prerequisite_refs") or rsr.P7_R54_AHR_POST_DHR09_RSR_OP14_COMPLETE_CANDIDATE_PREREQUISITE_REFS)
         prereq_satisfied = _dedupe_clean_refs(list(op15.get("complete_candidate_prerequisite_satisfied_refs") or []), max_length=260)
         prereq_missing = _dedupe_clean_refs(list(op15.get("complete_candidate_prerequisite_missing_refs") or []), max_length=260)
     else:
-        prereq_refs = list(P7_R54_AHR_POST_DHR09_RSR_OP14_COMPLETE_CANDIDATE_PREREQUISITE_REFS)
+        prereq_refs = list(rsr.P7_R54_AHR_POST_DHR09_RSR_OP14_COMPLETE_CANDIDATE_PREREQUISITE_REFS)
         prereq_satisfied = []
-        prereq_missing = list(P7_R54_AHR_POST_DHR09_RSR_OP14_COMPLETE_CANDIDATE_PREREQUISITE_REFS)
+        prereq_missing = list(rsr.P7_R54_AHR_POST_DHR09_RSR_OP14_COMPLETE_CANDIDATE_PREREQUISITE_REFS)
     supplied_refs = _op03_satisfied_material_refs(op14=op14, op15=op15, op14_valid=op14_contract_valid, op15_valid=op15_contract_valid, supplied_refs=supplied_material_inventory_refs)
     supplied_missing = [ref for ref in P7_R54_AHR_POST_RSR16_DRI_OP03_SUPPLIED_MATERIAL_REQUIRED_REFS if ref not in supplied_refs]
     scan_targets = {

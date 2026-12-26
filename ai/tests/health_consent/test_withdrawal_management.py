@@ -144,10 +144,8 @@ async def test_owner_delete_never_regenerates_without_consent(db, monkeypatch, s
         db.side_effect = [receipt(True, 1), httpx.Response(503)]
     monkeypatch.setattr(manage, '_require_user_id', AsyncMock(return_value=OWNER))
     delete = AsyncMock(return_value=httpx.Response(200, json=[{'id': ITEM, 'created_at': '2026-12-23T00:00:00Z'}]))
-    global_refresh = AsyncMock()
     map_refresh = AsyncMock()
     monkeypatch.setattr(manage, 'sb_delete', delete)
-    monkeypatch.setattr(manage, 'enqueue_global_summary_refresh', global_refresh)
     monkeypatch.setattr(manage, '_request_map_refresh_after_delete', map_refresh)
     app = FastAPI()
     manage.register_emotion_history_manage_routes(app)
@@ -158,5 +156,6 @@ async def test_owner_delete_never_regenerates_without_consent(db, monkeypatch, s
         assert result.json()['deleted']
     assert delete.await_args.kwargs['params']['user_id'] == 'eq.' + OWNER
     assert delete.await_args.kwargs['params']['id'] == 'eq.' + ITEM
-    global_refresh.assert_not_awaited()
+    delete.assert_awaited_once()
+    assert db.await_count == 2
     map_refresh.assert_not_awaited()

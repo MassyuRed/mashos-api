@@ -903,7 +903,7 @@ class EmotionSubmitRequest(BaseModel):
                 return payload
             return data
 
-    if root_validator is not None:  # pragma: no cover
+    elif root_validator is not None:  # pragma: no cover
         @root_validator(pre=True)
         def _accept_current_notification_alias_v1(cls, values: Dict[str, Any]) -> Dict[str, Any]:
             if isinstance(values, dict) and "send_emotion_notification" in values and "send_friend_notification" not in values and "notify_friends" not in values:

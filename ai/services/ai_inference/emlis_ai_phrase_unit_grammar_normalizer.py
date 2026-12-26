@@ -437,11 +437,6 @@ class PhraseUnitGrammarNormalizationResult:
         return data
 
 
-def detect_phrase_unit_grammar_warning_codes_for_text(text: Any) -> tuple[str, ...]:
-    """Return grammar warning codes for a text fragment without repairing it."""
-    return _warning_codes_for(text)
-
-
 def normalize_phrase_unit_grammar(
     phrase: Any,
     *,

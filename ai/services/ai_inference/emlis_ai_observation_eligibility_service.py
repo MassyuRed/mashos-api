@@ -1241,15 +1241,6 @@ def route_observation_eligibility(
         phase20_3_observation_eligibility_router=phase20_3_observation_eligibility_router,
     )
 
-def route_emlis_observation_eligibility(
-    current_input: Any = None,
-    **kwargs: Any,
-) -> ObservationEligibilityDecision:
-    """Named wrapper for the EmlisAI Step 2 router."""
-
-    return route_observation_eligibility(current_input=current_input, **kwargs)
-
-
 def assert_observation_eligibility_decision_meta(
     value: Mapping[str, Any],
     *,

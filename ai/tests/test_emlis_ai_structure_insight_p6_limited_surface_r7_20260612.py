@@ -4,13 +4,11 @@ from __future__ import annotations
 import ast
 import json
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock, Mock
 
 import pytest
-
-from test_emlis_ai_user_label_connection_p5_runtime_bridge_20260612 import (
-    _install_p5_runtime_history_context,
-)
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 REPLY_SERVICE_PATH = PROJECT_ROOT / "services" / "ai_inference" / "emlis_ai_reply_service.py"
@@ -162,28 +160,14 @@ def _ready_structure_question_chain() -> dict[str, Any]:
     }
 
 
-def test_r7_reply_service_imports_and_calls_limited_surface_boundary() -> None:
-    assert R7_MODULE_PATH.exists(), "R7 limited surface boundary module must exist."
-    source = _source()
-    assert "from emlis_ai_structure_insight_p6_limited_surface_connection import" in source
-    assert "build_structure_insight_p6_limited_surface_candidate_probe" in source
-    assert "build_structure_insight_p6_limited_surface_connection" in source
-    assert "REASON_P6_POST_CONNECTION_GATE_BLOCKED" in source
-
-    for token in (
-        "r7_limited_surface_connection",
-        "r7_structure_question_only",
-        "limited_surface_allowed_family_only",
-        "structure_question",
-        "max_insight_seed_count",
-        "input_feedback.comment_text",
-        "p6_post_connection_gate_blocked",
-        "gate_threshold_relaxed",
-    ):
-        assert token in source
-    assert "public_response_key_added\": True" not in source
-    assert "rn_visible_contract_changed\": True" not in source
-    assert "db_schema_changed\": True" not in source
+def test_current_reply_cannot_start_a_second_limited_surface_generator() -> None:
+    # The historical adapter remains testable, but only the thread may own a new reply.
+    assert R7_MODULE_PATH.exists()
+    assert not _imported_names_for("emlis_ai_structure_insight_p6_limited_surface_connection")
+    calls = _called_function_names()
+    assert "application_thread_service" in calls
+    assert "build_structure_insight_p6_limited_surface_candidate_probe" not in calls
+    assert "build_structure_insight_p6_limited_surface_connection" not in calls
 
 
 def test_r7_direct_connection_applies_only_one_seed_for_structure_question() -> None:
@@ -365,47 +349,53 @@ def test_r7_public_meta_summary_is_body_free_and_nested_under_existing_p6_path()
 
 
 @pytest.mark.asyncio
-async def test_r7_actual_reply_keeps_runtime_meta_body_free_and_structure_question_limited(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("queued", [True, False])
+async def test_active_reply_exposes_only_current_status_without_second_generation(
+    monkeypatch: pytest.MonkeyPatch, queued: bool,
 ) -> None:
-    _install_p5_runtime_history_context(monkeypatch)
-
+    import emlis_thread_factory as factory
     from emlis_ai_reply_service import render_emlis_ai_reply
 
+    monkeypatch.setenv("COCOLON_EMLIS_THREAD_MODE", "active")
+    monkeypatch.setenv("COCOLON_EMLIS_THREAD_RELEASE_APPROVED", "true")
+    owner = SimpleNamespace(response_profile=True, natural_reply_source=AsyncMock(), start=AsyncMock(), get=AsyncMock())
+    schedule = Mock()
+    monkeypatch.setattr(factory, "application_thread_service", lambda: owner)
+    monkeypatch.setattr(factory, "schedule_initial_reply", schedule)
     reply = await render_emlis_ai_reply(
         user_id="p6-r7-runtime-user",
         subscription_tier="plus",
-        current_input={
-            "id": "p6-r7-current-001",
-            "created_at": "2026-06-12T00:00:00Z",
-            "memo": "やりたい気持ちはあるのに、動こうとすると怖さも同時に出てきて、何が引っかかっているのかを見失う。",
-            "memo_action": "考えを整理しようとしている。",
-            "emotion_details": [
-                {"type": "迷い", "strength": "strong"},
-                {"type": "怖さ", "strength": "medium"},
-            ],
-            "emotions": ["迷い", "怖さ"],
-            "category": ["自己理解"],
-        },
-        display_name="Mash",
-        timezone_name="Asia/Tokyo",
+        current_input={"id": "p6-r7-current-001", "memo": "やりたい気持ちはあるのに、動こうとすると怖い。"},
+        initial_queued=queued,
     )
+    assert reply.comment_text == ""
+    assert reply.meta == {
+        "observation_status": "unavailable",
+        "used_sources": ["current_input"],
+        "rejection_reasons": ["thread_reply_pending" if queued else "thread_body_unavailable"],
+    }
+    assert not reply.fallback_used
+    schedule.assert_not_called()
+    owner.natural_reply_source.assert_not_called()
+    owner.start.assert_not_called()
+    owner.get.assert_not_called()
 
-    diagnostic = reply.meta.get("diagnostic_summary") if isinstance(reply.meta.get("diagnostic_summary"), dict) else {}
-    p6_runtime_bridge = (
-        reply.meta.get("structure_insight_p6_runtime_bridge")
-        or diagnostic.get("structure_insight_p6_runtime_bridge")
-        or reply.meta.get("p6_runtime_bridge")
+
+@pytest.mark.asyncio
+async def test_saved_reply_returns_the_checked_body_without_internal_surface_metadata(monkeypatch):
+    import emlis_thread_factory as factory
+    from emlis_ai_reply_service import render_emlis_ai_reply
+
+    monkeypatch.setenv("COCOLON_EMLIS_THREAD_MODE", "read_only")
+    body = "挑戦したい気持ちと怖さが重なっているのですね。"
+    saved = {"current_observation": {"text": body}, "structure_insight_p6_runtime_bridge": {"probe": "private"}}
+    owner = SimpleNamespace(response_profile=False, get=AsyncMock(return_value=saved), start=AsyncMock())
+    monkeypatch.setattr(factory, "application_thread_service", lambda: owner)
+    reply = await render_emlis_ai_reply(
+        user_id="p6-r7-runtime-user", subscription_tier="plus",
+        current_input={"id": "p6-r7-current-001", "memo": "入力の本文"},
     )
-    assert isinstance(p6_runtime_bridge, dict)
-    assert p6_runtime_bridge.get("schema_version") == "cocolon.emlis.structure_insight.p6_runtime_bridge.v1"
-    assert p6_runtime_bridge.get("runtime_evaluated") is True
-    assert p6_runtime_bridge.get("r7_limited_surface_evaluated") is True
-    assert p6_runtime_bridge.get("visible_family") in {"structure_question", "none"}
-    assert p6_runtime_bridge.get("max_insight_seed_count") == 1
-    assert p6_runtime_bridge.get("comment_text_owner") == "input_feedback.comment_text"
-    assert p6_runtime_bridge.get("public_contract", {}).get("public_response_key_added") is False
-    assert p6_runtime_bridge.get("body_free", {}).get("comment_text_body_included") is False
-    assert p6_runtime_bridge.get("body_free", {}).get("candidate_body_included") is False
-    assert p6_runtime_bridge.get("body_free", {}).get("surface_body_included") is False
-    assert p6_runtime_bridge.get("release_allowed") is False
+    owner.get.assert_awaited_once_with("p6-r7-runtime-user", "p6-r7-current-001")
+    owner.start.assert_not_called()
+    assert reply.comment_text == body
+    assert reply.meta == {"observation_status": "passed", "used_sources": ["current_input"], "rejection_reasons": []}

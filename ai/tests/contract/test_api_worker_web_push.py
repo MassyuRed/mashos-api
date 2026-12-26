@@ -16,12 +16,17 @@ EVENT = "00000000-0000-4000-8000-000000000002"
 
 def test_api_registers_for_authenticated_owner_only(client, monkeypatch):
     import api_web_push as api
+    import health_consent_guard as consent
+    import health_consent_middleware as gate
     from web_push import subscription_args
 
     config = SimpleNamespace(key_id="trial-key", public_key="trial-key")
     monkeypatch.setattr(api, "_fetch_auth_user", AsyncMock(return_value={"id": OWNER}))
     monkeypatch.setattr(api, "web_push_config", lambda: config)
-    monkeypatch.setattr(api, "web_push_user_allowed", lambda owner: owner == OWNER)
+    verified = AsyncMock(return_value=OWNER)
+    receipt = AsyncMock(return_value=httpx.Response(200, json={"granted": True, "version": "v1", "revision": 1}))
+    monkeypatch.setattr(gate, "resolve_user_id_verified_fresh", verified)
+    monkeypatch.setattr(consent, "sb_post_rpc", receipt)
     rpc = AsyncMock(return_value={"registered": True})
     monkeypatch.setattr(api, "web_push_rpc", rpc)
 
@@ -35,8 +40,13 @@ def test_api_registers_for_authenticated_owner_only(client, monkeypatch):
         "endpoint": "https://web.push.apple.com/opaque-notice-test-only",
         "keys": {"p256dh": encode(point), "auth": encode(bytes(16))},
     }
-    response = client.post("/account/web-push/subscriptions",
-                           json={"subscription": subscription, "owner": EVENT})
+    path = "/account/web-push/subscriptions"
+    payload = {"subscription": subscription, "owner": EVENT}
+    assert client.post(path, json=payload).status_code == 401
+    rpc.assert_not_awaited()
+    receipt.assert_not_awaited()
+    response = client.post(path, headers={"Authorization": "Bearer synthetic"}, json=payload)
+    receipt.assert_awaited_once_with("emlis_server_health_consent", {"p_user_id": OWNER}, timeout=8.0)
     assert response.status_code == 200 and response.json() == {"registered": True}
     rpc.assert_awaited_once_with("web_push_register_subscription",
         {**subscription_args(subscription), "p_owner": OWNER, "p_key_id": "trial-key"})
@@ -71,7 +81,6 @@ def test_web_delivery_keeps_the_original_claim_on_success_or_failure(monkeypatch
     monkeypatch.setenv("ASTOR_WORKER_ID", job.worker_id)
     monkeypatch.setenv("ASTOR_WORKER_JOB_TYPES", WEB_PUSH_JOB_TYPE)
     monkeypatch.setattr(worker, "_run_worker_maintenance", AsyncMock())
-    monkeypatch.setattr(worker, "claim_job", AsyncMock(return_value=job))
     monkeypatch.setattr(queue, "ensure_supabase_config", lambda: None)
     deliver = AsyncMock(return_value={"status": "settled"})
     if outcome in ("retry", "exhausted"):
@@ -87,17 +96,20 @@ def test_web_delivery_keeps_the_original_claim_on_success_or_failure(monkeypatch
     monkeypatch.setattr(queue, "sb_patch", patch)
 
     async def drive():
-        stop = None
-        def remember_signal(sig, callback):
-            nonlocal stop
-            stop = callback
-        monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", remember_signal)
+        stop = asyncio.Event()
+
+        async def claim(**kwargs):
+            stop.set()
+            return job
+
         async def fetch(*, job_types):
             assert WEB_PUSH_JOB_TYPE in job_types
-            stop()
             return job
+
         monkeypatch.setattr(worker, "fetch_next_queued_job", fetch)
-        await worker._worker_loop()
+        monkeypatch.setattr(worker, "claim_job", claim)
+        await worker._aggregate_loop(stop)
+
     asyncio.run(drive())
     deliver.assert_awaited_once_with(OWNER, job.payload)
     for params, _ in writes:

@@ -246,3 +246,14 @@ def test_step10_scorecard_and_measurement_connection_receive_surface_self_repair
     connection = build_complete_product_quality_measurement_connection(rows=[row_event])
     assert connection["step10_surface_aware_self_repair_connected"] is True
     assert connection["runtime_surface_self_repair_attempt_count"] >= 1
+
+
+def test_grammar_aliases_remove_only_the_optional_malformed_sentence() -> None:
+    for label in ("grammar_warning", "surface_grammar_warning", "malformed_nominalization",
+                  "malformed_nominalization_risk", "stem_koto_hanareru"):
+        original = _realization_with_optional_malformed_line()
+        result = run_complete_self_repair_loop(surface_realization=original, gate_reasons=[label])
+        assert result.gate_reasons == (REPAIR_REASON_MALFORMED_NOMINALIZATION,), label
+        assert result.repaired and len(result.repair_trace) == 1, label
+        assert result.repair_trace[0].applied_operation == "remove_optional_malformed_sentence", label
+        assert len(result.repaired_surface_realization.surface_lines) == len(original.surface_lines) - 1

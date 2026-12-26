@@ -96,3 +96,14 @@ async def test_notification_settings_filter_skips_query_when_owner_id_is_not_uui
 
     assert result == [VIEWER_ONE_UUID, VIEWER_TWO_UUID]
     assert called is False
+
+
+@pytest.mark.parametrize(("fields", "expected"), [
+    ({"send_emotion_notification": False}, False),
+    ({"send_emotion_notification": True, "send_friend_notification": False}, False),
+    ({"send_emotion_notification": True, "notify_friends": False}, False),
+    ({}, True),
+])
+def test_notification_alias_respects_explicit_setting(fields, expected):
+    request = api.EmotionSubmitRequest(emotions=["喜び"], **fields)
+    assert request.notify_friends is expected

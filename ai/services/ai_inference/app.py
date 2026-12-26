@@ -8,6 +8,7 @@ import os
 import re
 import sys
 import types
+from contextlib import asynccontextmanager
 from pathlib import Path
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Optional, Literal, Tuple
@@ -222,6 +223,14 @@ except Exception:
 JST = timezone(timedelta(hours=9))
 
 # ---------- App composition ----------
+@asynccontextmanager
+async def _shared_lifespan(app: FastAPI):
+    try:
+        yield
+    finally:
+        await _close_shared_supabase_client()
+
+
 def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] = None) -> FastAPI:
     """Compose current endpoints while keeping explicit preview configuration."""
     preview_candidate = piece_preview_configuration is not None
@@ -233,11 +242,11 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
         for feature in ("public_read", "public_write", "visibility_toggle"):
             configuration.setdefault(f"{feature}_requested", publication_requested)
             configuration.setdefault(f"{feature}_ready", publication_ready)
-        app = create_piece_preview_application(**configuration)
+        app = create_piece_preview_application(lifespan=_shared_lifespan, **configuration)
         app.title = APP_NAME
         app.version = "1.0.0"
     else:
-        app = FastAPI(title=APP_NAME, version="1.0.0")
+        app = FastAPI(title=APP_NAME, version="1.0.0", lifespan=_shared_lifespan)
 
     app.add_middleware(
         GZipMiddleware,
@@ -313,7 +322,6 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
 
     app.get("/healthz")(healthz)
     app.post("/internal/rollover")(internal_rollover)
-    app.on_event("shutdown")(_close_shared_supabase_client)
     if preview_candidate:
         # Retire only these legacy draft writes in the explicit v2 candidate.
         # The compatibility module also owns unrelated Nexus/Q&A routes;

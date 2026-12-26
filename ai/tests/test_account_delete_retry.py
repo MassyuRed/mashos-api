@@ -43,7 +43,6 @@ def test_delete_account_can_retry_after_invalid_inventory(monkeypatch, broken_in
     monkeypatch.setattr(deletion, "sb_delete_auth_user", delete_auth)
     monkeypatch.setattr(deletion, "_invalidate_deleted_user_cache", AsyncMock())
     monkeypatch.setattr(deletion, "_refresh_related_users", AsyncMock())
-    monkeypatch.setattr(deletion, "_refresh_global_surfaces", AsyncMock())
     app = FastAPI()
     lifecycle.register_account_lifecycle_routes(app)
 
@@ -149,7 +148,6 @@ def test_complete_account_delete_inventories_every_page_before_removing_owners(m
     monkeypatch.setattr(deletion, "sb_delete_auth_user", delete_auth)
     monkeypatch.setattr(deletion, "_invalidate_deleted_user_cache", AsyncMock())
     monkeypatch.setattr(deletion, "_refresh_related_users", AsyncMock())
-    monkeypatch.setattr(deletion, "_refresh_global_surfaces", AsyncMock())
     app = FastAPI()
     lifecycle.register_account_lifecycle_routes(app)
 

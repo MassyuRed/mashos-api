@@ -15,6 +15,7 @@ import api_cron_distribution
 import api_emotion_submit
 import api_stripe_web
 import api_subscription
+import health_consent_guard
 import middleware_active_user_touch
 import subscription_release_config
 import subscription_webhooks
@@ -50,6 +51,14 @@ def isolated(monkeypatch):
     lookup = AsyncMock(return_value=httpx.Response(200, json={"id": OWNER}))
     monkeypatch.setattr(auth, "get_async_client", AsyncMock(return_value=SimpleNamespace(get=lookup)))
     return lookup
+
+
+@pytest.fixture
+def granted_consent(monkeypatch):
+    receipt = {"version": "v1", "revision": 1, "granted": True}
+    rpc = AsyncMock(return_value=httpx.Response(200, json=receipt))
+    monkeypatch.setattr(health_consent_guard, "sb_post_rpc", rpc)
+    return rpc
 
 
 def client(config=CONFIG):
@@ -190,7 +199,7 @@ def test_public_switch_preserves_registered_web_origins_and_private_routes(isola
             assert boot.headers["cache-control"] == "no-store"
             assert (await api.get("/healthz")).status_code == 200
             assert (await api.get("/subscription/config/release-check/live")).status_code == 403
-            assert (await api.get("/mymodel/templates")).status_code == (200 if expected else 401)
+            assert (await api.get("/mymodel/templates")).status_code == 401
             for route in ["/subscription/web/status", "/subscription/me", "/emotion/piece/history"]:
                 assert (await api.get(route)).status_code == 401
             for route in ["/ranking/input_count", "/profile-create/questions", "/mymodel/qna/discoveries/history"]:
@@ -237,9 +246,10 @@ def test_machine_credentials_stay_with_their_existing_validators(isolated, monke
                 r = await api.post(path, json={}, headers=TOKEN)
                 assert r.status_code == 401 and r.json()["detail"] == "Unauthorized webhook"
             assert (await api.post("/subscription/web/webhook", json={})).status_code == 400
-            for path in ("/internal/rollover", "/cron/report-distribution/push"):
-                r = await api.post(path, json={}, headers=TOKEN)
-                assert r.status_code == 401 and "token" in r.json()["detail"]
+            r = await api.post("/internal/rollover", json={}, headers=TOKEN)
+            assert r.status_code == 401 and "token" in r.json()["detail"]
+            retired = await api.post("/cron/report-distribution/push", json={}, headers=TOKEN)
+            assert retired.status_code == 410 and retired.json()["detail"] == "feature_retired"
             admin = "/subscription/config/release-check"
             assert (await api.get(admin)).status_code == 403
             monkeypatch.setenv("INTERNAL_API_TOKEN", "machine")
@@ -251,13 +261,17 @@ def test_machine_credentials_stay_with_their_existing_validators(isolated, monke
     asyncio.run(run())
 
 
-def test_nonproduction_uses_existing_behavior(isolated, monkeypatch):
+def test_nonproduction_still_protects_retired_templates(isolated, monkeypatch, granted_consent):
     monkeypatch.setenv("K_SERVICE", "emlis-test")
 
     async def run():
         async with client() as api:
             assert "public_access_enabled" not in (await api.get("/app/bootstrap")).json()["feature_flags"]
-            assert (await api.get("/mymodel/templates")).status_code == 200
+            assert (await api.get("/mymodel/templates")).status_code == 401
+            granted_consent.assert_not_awaited()
+            retired = await api.get("/mymodel/templates", headers=TOKEN)
+            assert retired.status_code == 410 and retired.json()["detail"] == "feature_retired"
+            granted_consent.assert_awaited_once_with("emlis_server_health_consent", {"p_user_id": OWNER}, timeout=8.0)
             assert (await api.get("/app/bootstrap", headers={"Origin": WEB})).status_code == 403
 
     asyncio.run(run())
@@ -301,7 +315,7 @@ def test_web_plus_notice_requires_public_access_and_live_checkout_settings(isola
 
 
 @pytest.mark.parametrize("opened, origin", [(False, WEB), (True, PREVIEW)])
-def test_production_checkout_stops_before_stripe_without_disabling_management(isolated, monkeypatch, opened, origin):
+def test_production_checkout_stops_before_stripe_without_disabling_management(isolated, monkeypatch, opened, origin, granted_consent):
     if opened:
         monkeypatch.setenv("EMLIS_PUBLIC_ACCESS_ENABLED", "true")
     stripe = api_stripe_web
@@ -324,6 +338,7 @@ def test_production_checkout_stops_before_stripe_without_disabling_management(is
                 assert config.price_for(plan) == "price_" + plan
                 r = await api.post("/subscription/web/checkout", json={"plan_code": plan}, headers=TOKEN)
                 assert r.status_code == 503 and r.json()["detail"]["code"] == "billing_checkout_unavailable"
+            granted_consent.assert_any_await("emlis_server_health_consent", {"p_user_id": OWNER}, timeout=8.0)
             status = (await api.get("/subscription/web/status", headers=TOKEN)).json()
             assert status["portal_available"] and not status["checkout_available"]
             assert not status["offers"]["premium"]["checkout_available"]

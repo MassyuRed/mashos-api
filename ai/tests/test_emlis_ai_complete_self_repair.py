@@ -514,3 +514,23 @@ def test_step9_meta_helper_accepts_grounding_report_repair_targets() -> None:
     assert meta["repaired_surface_meta"]["comment_text_key_written"] is False
     assert meta["response_shape_changed"] is False
     assert _contains_forbidden_raw_key(meta) is False
+
+
+def test_unavailable_surface_keeps_the_same_diagnostic_in_both_summaries() -> None:
+    result = run_complete_self_repair_loop()
+    meta = result.as_meta(include_realized_text=False)
+    reasons = [REPAIR_REASON_PHASE17_PRODUCT_VISIBLE_FIXTURE_NOT_REACHED]
+    assert meta["phase17_7_self_repair_unavailable_reason"]["diagnostic_only_reason_codes"] == reasons
+    assert meta["phase17_diagnostic_only_reason_codes"] == reasons
+    assert meta["phase17_7_diagnostic_only_reason_codes"] == reasons
+    assert meta["phase17_7_self_repair_handoff_reason_codes"] == []
+    assert meta["repair_trace"] == []
+
+
+def test_diagnostics_keep_explicit_codes_once_without_promoting_unknown_metadata() -> None:
+    code = REPAIR_REASON_PHASE17_PRODUCT_VISIBLE_FIXTURE_NOT_REACHED
+    meta = run_complete_self_repair_loop(meta={
+        "phase17_diagnostic_only_reason_codes": [code, code, "unverified"],
+    }).as_meta(include_realized_text=False)
+    assert meta["phase17_diagnostic_only_reason_codes"] == [code]
+    assert meta["phase17_7_diagnostic_only_reason_codes"] == [code]

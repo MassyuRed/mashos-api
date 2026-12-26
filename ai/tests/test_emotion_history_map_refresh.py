@@ -14,8 +14,13 @@ import api_emotion_history_manage as history
 import astor_job_queue as queue
 import supabase_client
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
-from test_analysis_cumulative_model_source import insert_material, run, sql_source, synthetic_response
-from test_analysis_merge_scoped_commitments import choice_sql_source
+import test_analysis_cumulative_model_source as cumulative_cases
+import test_analysis_merge_scoped_commitments as choice_cases
+from test_analysis_cumulative_model_source import insert_material, run, synthetic_response
+
+# Pytest collects these shared fixtures by name.
+sql_source = cumulative_cases.sql_source
+choice_sql_source = choice_cases.choice_sql_source
 
 
 @pytest.mark.parametrize(('tier', 'owns_record', 'has_remaining'), [
@@ -71,7 +76,6 @@ def test_history_deletion_refreshes_only_its_paid_owners_current_map(
     monkeypatch.setenv('ASTOR_WORKER_QUEUE_ENABLED', 'true')
     monkeypatch.setattr(history, '_require_user_id', authenticate)
     monkeypatch.setattr(history, 'sb_delete', delete)
-    monkeypatch.setattr(history, 'enqueue_global_summary_refresh', AsyncMock())
     monkeypatch.setattr(history, 'require_consent', AsyncMock(return_value={'version':'test','revision':1,'granted':True}))
     monkeypatch.setattr(supabase_client, 'sb_get', read_job)
     monkeypatch.setattr(queue, 'enqueue_job', await_enqueue)
