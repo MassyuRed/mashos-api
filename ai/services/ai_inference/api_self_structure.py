@@ -102,11 +102,6 @@ except Exception:  # pragma: no cover
     release_lock = None  # type: ignore
     try_acquire_lock = None  # type: ignore
 
-try:
-    from report_distribution_push_store import ReportDistributionPushStore
-except Exception:  # pragma: no cover
-    ReportDistributionPushStore = None  # type: ignore
-
 logger = logging.getLogger("myprofile_api")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
@@ -429,42 +424,6 @@ def _attach_self_structure_report_validity_meta_if_available(
     except Exception:
         return content_json
 
-
-
-def _normalize_distribution_key(raw: Any) -> Optional[str]:
-    s = str(raw or "").strip()
-    if not s:
-        return None
-    return s if len(s) == 10 else None
-
-
-def _distribution_key_from_requested_at(raw: Any) -> Optional[str]:
-    s = str(raw or "").strip()
-    if not s:
-        return None
-    try:
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        jst = timezone(timedelta(hours=9))
-        return dt.astimezone(jst).date().isoformat()
-    except Exception:
-        return None
-
-
-async def _enqueue_self_structure_monthly_distribution_candidate(
-    *,
-    user_id: str,
-    distribution_key: Optional[str],
-    report_row: Optional[Dict[str, Any]],
-    period_start: Optional[str],
-    period_end: Optional[str],
-) -> bool:
-    # 2026-03 policy change:
-    # 自己構造分析の月報は生成・保存は継続するが、Push 通知候補には積まない。
-    return False
 
 
 class MyProfileMonthlyEnsureResponse(CumulativeMapMetadata):
@@ -1880,7 +1839,6 @@ def register_self_structure_routes(app: FastAPI) -> None:
         force = bool(body.force)
         include_secret = bool(body.include_secret)
         effective_period = (body.period or DEFAULT_MONTHLY_DISTRIBUTION_PERIOD or "28d").strip() or "28d"
-        distribution_origin = bool(body.distribution_origin or str(body.trigger or "").strip() == "internal_rollover")
 
         from analysis_cumulative_service import legacy_watashi_map_tier, require_watashi_map_plan
         from analysis_observed_service import observed_enabled
@@ -1994,11 +1952,6 @@ def register_self_structure_routes(app: FastAPI) -> None:
 
         period_start_iso = _to_iso_z(period_start_utc)
         period_end_iso = _to_iso_z(period_end_utc)
-        distribution_key = (
-            _normalize_distribution_key(body.distribution_key)
-            or _distribution_key_from_requested_at(body.requested_at)
-            or dist_jst.date().isoformat()
-        )
 
         title = SELF_STRUCTURE_MONTHLY_TITLE_BASE
 
@@ -2111,14 +2064,6 @@ def register_self_structure_routes(app: FastAPI) -> None:
         existing_row_is_legacy = bool(existing_row and not existing_row_schema_matches)
 
         if existing_row and (not force) and existing_row_mode_matches and existing_row_schema_matches:
-            if distribution_origin:
-                await _enqueue_self_structure_monthly_distribution_candidate(
-                    user_id=uid,
-                    distribution_key=distribution_key,
-                    report_row=existing_row,
-                    period_start=period_start_iso,
-                    period_end=period_end_iso,
-                )
             return _monthly_response_from_row(
                 existing_row,
                 refreshed=False,
@@ -2324,14 +2269,6 @@ def register_self_structure_routes(app: FastAPI) -> None:
 
             saved_rows = resp2.json()
             saved_row = saved_rows[0] if isinstance(saved_rows, list) and saved_rows and isinstance(saved_rows[0], dict) else payload
-            if distribution_origin:
-                await _enqueue_self_structure_monthly_distribution_candidate(
-                    user_id=uid,
-                    distribution_key=distribution_key,
-                    report_row=saved_row,
-                    period_start=period_start_iso,
-                    period_end=period_end_iso,
-                )
 
             reason = "force" if force else ("missing" if not existing_row else ("mode_mismatch" if not existing_row_mode_matches else ("schema_mismatch" if not existing_row_schema_matches else "force")))
 
