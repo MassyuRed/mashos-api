@@ -1,7 +1,7 @@
 {
-  "serial": 246,
+  "serial": 247,
   "action": "replace",
-  "role": "push",
-  "before": "sha256:bd9a560de56bf18222436c2991377b005e31a98445520ec48983cce5863b6a5e",
-  "after": "sha256:4c1744077399d401c9a9facd49ff7b7bfc1ba9f015895fc1b5d2f314a5516b16"
+  "role": "daily",
+  "before": "sha256:3acdca1705037d009a2bdf03283a6ce34a9df0615a0ba9643421bc9e60aecfbb",
+  "after": "sha256:6e5e5e8b0aa011c3745313040a00ba3ee3cae3fac200f2b792f214167278faba"
 }
