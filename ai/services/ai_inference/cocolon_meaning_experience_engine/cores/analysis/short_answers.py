@@ -422,6 +422,10 @@ def _single_theme(theme, question, text):
                     return
                 return title, criterion, estimate
     if duration or _TASK_LIMIT.fullmatch(value):
+        if matches('mentor'):
+            return '後輩から手伝いを頼まれたとき', ('自分で手伝えそうな時間の目安' if duration else '自分で引き受けるとしたら、その範囲'), estimate
+        if matches('handover'):
+            return '仕事を引き継いだあと', '引き継いだ相手を無理なく手伝えそうな範囲', estimate
         if matches('collaboration'):
             return '共同作業の分担', '無理なく引き受けられそうな範囲', estimate
         if matches('favors'):

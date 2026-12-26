@@ -344,15 +344,24 @@ def _bundle(kind, artifact_id, primary, sources, graphs, parents, base_ref, guar
         status='GENERATED')
 
 
-def _if_text(projection):
-    sections = ['もし別の選択をするとしたら（予測やおすすめの順位ではありません）']
+_IF_PREVIOUS_OPENING = 'もし別の選択をするとしたら（予測やおすすめの順位ではありません）'
+_IF_OPENING = 'もし別の選択をするとしたら（予測やおすすめの順位を示すものではありません）'
+
+
+def _if_text(projection, *, legacy=False):
+    sections = [_IF_PREVIOUS_OPENING if legacy else _IF_OPENING]
     for scenario in projection['scenarios']:
-        sections.append(scenario['visible_label'])
+        repeated = any(node['origin'] == 'USER_CHOICE' and node['visible_label'] == scenario['visible_label']
+                       for node in scenario['nodes'])
+        sections.append('あなたが考えた選択肢' if repeated and not legacy else scenario['visible_label'])
         sections.extend(node['visible_label'] for node in scenario['nodes'])
         if scenario['required_conditions']:
             sections.append('この選択で大切にしたい条件：' + '／'.join(scenario['required_conditions']))
-        sections.extend(scenario['frictions'])
-        sections.extend(scenario['unmodelled_factors'])
+        for key, heading in (('frictions', '試すときに考えておきたいこと'),
+                             ('unmodelled_factors', 'この想定に含めていないこと')):
+            if scenario[key] and not legacy:
+                sections.append(heading)
+            sections.extend(scenario[key])
     return '\n\n'.join(sections)
 
 
@@ -628,7 +637,8 @@ def _validate_storage_inner(payload, owner):
         _require(len(set(refs)) == len(refs) and primary['display_order'] == refs
                  and [scenario['scenario_ref'] for scenario in safe['scenarios']] == refs
                  and bundle['semantic_graph_ref'] == primary['candidate_set_id'] + '@1')
-        _require(payload['content_text'] == _if_text(safe))
+        legacy = payload['content_text'].startswith(_IF_PREVIOUS_OPENING)
+        _require(payload['content_text'] == _if_text(safe, legacy=legacy))
     elif bundle['artifact_kind'] == SAVED_KIND:
         _require(bundle['epistemic_partition'] == 'USER_SAVED_INTENT'
                  and safe.get('wire_kind') == primary.get('wire_kind') == 'watashi.saved-route-intent.v1'
@@ -902,7 +912,9 @@ def _validate_receipt_binding(payload):
                      and public['frictions'] == proposed['frictions']
                      and public['unmodelled_factors'] == proposed['unmodelled_factors'])
             _require([row['visible_label'] for row in public['nodes']] ==
-                     [_if_display_text(row, choice_flow, trim_opener, explore) for row in proposed['nodes']])
+                     [_if_display_text(row, choice_flow, trim_opener, explore,
+                                       legacy=payload['content_text'].startswith(_IF_PREVIOUS_OPENING))
+                      for row in proposed['nodes']])
             _require([edge['visible_condition_labels'] for edge in public['edges']] ==
                      [[condition_labels[ref] for ref in edge['condition_refs']] for edge in proposed['edges']])
 
@@ -3997,7 +4009,7 @@ def _repeated_choice_opener(packet):
     return True
 
 
-def _if_display_text(node, choice_flow, trim_opener=False, explore=False):
+def _if_display_text(node, choice_flow, trim_opener=False, explore=False, *, legacy=False):
     """Retain the open question, without putting an invented reply in another person's mouth."""
     text = node['text']
     if explore and node['origin'] == 'SIMULATED_EXTENSION':
@@ -4009,7 +4021,8 @@ def _if_display_text(node, choice_flow, trim_opener=False, explore=False):
     if node['origin'] == 'UNKNOWN':
         alternative = re.fullmatch(
             r'([^「」！？。]{2,100}か)、(?:あるいは|それとも)「[^「」]{1,100}」と'
-            r'(?:断る|拒否する|言う|返事をする)かは分かりません。', text)
+            + (r'(?:断る|拒否する|言う|返事をする)かは分かりません。' if legacy else
+             r'(?:断る|拒否する|言う|返事をする|答える|返す)かは(?:分|わ)かりません。'), text)
         if alternative:
             return alternative[1] + 'は分かりません。'
     if node['origin'] == 'SIMULATED_EXTENSION':
