@@ -206,6 +206,51 @@ class Setup(unittest.TestCase):
         self.checks[0]["httpCheck"]["requestMethod"]="POST"
         with self.assertRaises(m.Stop):self.do()
 
+    def disabled(self, service="monitoring",consumer=NUM):
+        detail={"reason":"SERVICE_DISABLED", "metadata":{"service":service+".googleapis.com",
+                                                        "consumer":"projects/"+consumer}}
+        return m.ApiDisabled("create-uptimeCheckConfigs", json.dumps({"error":{"details":[detail]}}))
+
+    def test_propagation(self):
+        error=self.disabled()
+        self.assertNotIn(NUM,str(error))
+        operation=MagicMock(side_effect=[error,error,None])
+        clock=MagicMock()
+        with mocked(m.main,identity=lambda:(PID,NUM,EMAIL,"fake"),run=operation,
+                    time=clock,read_url=lambda *a,**kw:{"state":"ENABLED"}),contextlib.redirect_stdout(io.StringIO()):
+            m.main(["--apply"])
+        self.assertEqual(operation.call_count,3)
+        self.assertEqual(clock.sleep.call_count,2)
+
+    def test_propagation_limit(self):
+        for issue, state, calls in [(self.disabled("logging"), "ENABLED",1),
+                                    (self.disabled("monitoring",NUM+"1"), "ENABLED",1),
+                                    (self.disabled(), "DISABLED",1),
+                                    (self.disabled(), "ENABLED",7)]:
+            operation=MagicMock(side_effect=issue)
+            with mocked(m.main,identity=lambda:(PID,NUM,EMAIL,"fake"),run=operation,time=MagicMock(),
+                        read_url=lambda *a,**k:{"state":state},inspect_access=lambda *a:"checked"),contextlib.redirect_stdout(io.StringIO()),self.assertRaises(m.Stop) as caught:
+                m.main(["--apply"])
+            self.assertEqual(operation.call_count,calls)
+            self.assertNotIn(NUM,str(caught.exception))
+            self.assertNotIn(EMAIL,str(caught.exception))
+
+    def test_partial_registration(self):
+        original = self.c.add
+        def partial(kind, spec):
+            if kind == m.COLLECTIONS[2] and len(self.c.writes)==2 and not self.failed:
+                self.failed=True
+                raise self.disabled()
+            return original(kind,spec)
+        self.failed=False
+        self.c.add=partial
+        with mocked(m.main, identity=lambda: (PID, NUM, EMAIL, "dummy-token"),
+                    resolve_host=lambda *a: HOST, read_url=lambda *a,**k:{"state":"ENABLED"},
+                    time=MagicMock(), Monitoring=lambda *a:self.c, check_measurements=lambda *a:(3,3)), contextlib.redirect_stdout(io.StringIO()):
+            m.main(["--apply"])
+        self.assertTrue(self.failed)
+        self.assertEqual(list(m.COLLECTIONS),self.c.writes)
+
     def test_403_stops_without_retry(self):
         operation=MagicMock(side_effect=m.Stop("create-uptimeCheckConfigs-http-403 reason=iam"))
         with mocked(m.main,identity=lambda:(PID,NUM,EMAIL,"dummy-token"),run=operation,

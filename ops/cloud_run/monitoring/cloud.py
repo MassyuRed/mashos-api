@@ -134,6 +134,37 @@ def diagnosis(payload):
         return "nonstandard-response"
 
 
+class ApiDisabled(Stop):
+    """A definitive rejection, not a timeout or an unknown write outcome."""
+    def __init__(self, label, payload):
+        super().__init__(label + "-http-403 reason=api-disabled")
+        self.service, self.consumer = "unknown", None
+        try:
+            problem = json.loads(payload)["error"]
+            for detail in problem.get("details", []):
+                if detail.get("reason") == "SERVICE_DISABLED":
+                    metadata = detail.get("metadata", {})
+                    service = metadata.get("service")
+                    self.consumer = metadata.get("consumer")
+                    self.service = {"monitoring.googleapis.com":"monitoring",
+                                    "cloudresourcemanager.googleapis.com":"resource-manager",
+                                    "serviceusage.googleapis.com":"service-usage",
+                                    "logging.googleapis.com":"logging",
+                                    "stackdriver.googleapis.com":"stackdriver",
+                                    "cloudbilling.googleapis.com":"billing",
+                                    "iam.googleapis.com":"iam"}.get(service, "other" if service else "unknown")
+                    break
+        except (ValueError, AttributeError, KeyError, TypeError):
+            pass
+
+    def target(self, project, number):
+        if not self.consumer:
+            return "unknown"
+        if self.consumer in ("projects/" + project, "projects/" + number):
+            return "production"
+        return "other"
+
+
 def inspect_access(project, number, token):
     # Read-only diagnosis. No grants, role changes, billing changes, or account switching.
     try:
@@ -173,9 +204,12 @@ def read_url(url, label, *, token, body=None):
             return json.load(reply)
     except urllib.error.HTTPError as error:
         try:
-            reason = diagnosis(error.read(32768))
+            payload = error.read(32768)
+            reason = diagnosis(payload)
         except Exception:
             reason = "no-detail"
+        if error.code == 403 and reason == "api-disabled" and url.startswith(MON):
+            raise ApiDisabled(label, payload) from None
         raise Stop(label + "-http-" + str(error.code) + " reason=" + reason) from None
     except (OSError, ValueError):
         raise Stop(label + "-check-before-retry") from None
@@ -250,7 +284,7 @@ class Monitoring:
                 return rows
 
     def add(self, kind, spec):
-        # Never automatically replay a write. Re-run inventory on the next invocation.
+        # Never replay a write without a fresh inventory.
         result = read_url(MON + self.path + kind, "create-" + kind, token=self.token, body=spec)
         resource = self.name(result, kind)
         for attempt in range(5):
@@ -392,7 +426,7 @@ def enable_monitoring(project, number, email, token):
         except Exception:
             if read_url(url, "service-state", token=token).get("state") != "ENABLED":
                 raise Stop("enable-monitoring") from None
-    # Wait only on GET requests. Never replay the creation of a resource.
+    # Wait for the read path. The write path can propagate separately.
     for attempt in range(25):
         if attempt:
             time.sleep(5)
@@ -412,7 +446,23 @@ def main(args):
     need(args in ([], ["--apply"], ["--enable-and-apply"], ["--verify"]), "arguments")
     project, number, email, token = identity()
     try:
-        run(args, project, number, email, token)
+        for delay in (10, 20, 30, 60, 90, 90, 0):
+            try:
+                return run(args, project, number, email, token)
+            except ApiDisabled as exc:
+                target = exc.target(project, number)
+                info = " service=" + exc.service + " target=" + target
+                if (not delay or args not in (["--apply"], ["--enable-and-apply"])
+                        or target == "other" or exc.service not in ("monitoring", "unknown")):
+                    raise Stop(str(exc) + info) from None
+                state = read_url(USAGE + "projects/" + number + "/services/monitoring.googleapis.com",
+                                 "service-state", token=token)
+                if state.get("state") != "ENABLED":
+                    raise Stop(str(exc) + info) from None
+                # No retry for a timeout, an IAM denial, or an unrelated service.
+                # Always start from inventory instead of replaying any POST.
+                print("Googleの監視機能の反映を待っています。", flush=True)
+                time.sleep(delay)
     except Stop as exc:
         if "-http-403 " in str(exc):
             raise Stop(str(exc) + " " + inspect_access(project, number, token)) from None
