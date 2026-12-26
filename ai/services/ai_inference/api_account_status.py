@@ -18,7 +18,7 @@ Auth
 
 Data source
   - READY account_status_summaries artifact (preferred)
-  - Supabase PostgREST RPC (service role): account_status_summary_v2(p_target_user_id)
+  - Supabase PostgREST RPC (service role): emlis_consent_account_summary and viewer-scoped emlis_piece_account_counts
 
 Notes
   - The API returns numbers only (no units) for i18n friendliness.
@@ -28,15 +28,12 @@ from __future__ import annotations
 
 import logging
 import os
-import time
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, Optional
 
-import httpx
-from fastapi import FastAPI, Header, HTTPException, Query
+from fastapi import FastAPI, Header, HTTPException, Query, Response
 from pydantic import BaseModel, Field
 
 from api_emotion_submit import (
-    _ensure_supabase_config,
     _extract_bearer_token,
     _resolve_user_id_from_token,
 )
@@ -44,21 +41,17 @@ from astor_account_status_store import (
     extract_account_status_totals,
     fetch_latest_ready_account_status_summary,
 )
-from piece_generated_metrics import count_piece_generated_total_for_owner
+from piece_generated_metrics import get_piece_account_counts
 from moderation_store import require_contact_available
 
 # Shared Supabase HTTP client (connection pooled)
 from supabase_client import (
     sb_get,
     sb_post_rpc as _sb_post_rpc_shared,
-    sb_service_role_headers_json as _sb_headers_json_shared,
 )
 
 
 logger = logging.getLogger("account_status_api")
-
-SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
-SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 
 # This endpoint must never recalculate totals from an unconsented record.
 ACCOUNT_STATUS_RPC = "emlis_consent_account_summary"
@@ -66,67 +59,6 @@ VISIBILITY_TABLE = (
     os.getenv("COCOLON_VISIBILITY_SETTINGS_TABLE", "account_visibility_settings")
     or "account_visibility_settings"
 ).strip() or "account_visibility_settings"
-# ----------------------------
-# In-memory cache (per process)
-# ----------------------------
-# Account screen tends to request status repeatedly while navigating.
-# This small TTL cache reduces RPC pressure and stabilizes perceived latency.
-ACCOUNT_STATUS_CACHE_TTL_SECONDS = float(
-    os.getenv("COCOLON_ACCOUNT_STATUS_CACHE_TTL_SECONDS", "30") or "30"
-)
-ACCOUNT_STATUS_CACHE_MAX_ITEMS = int(
-    os.getenv("COCOLON_ACCOUNT_STATUS_CACHE_MAX_ITEMS", "2000") or "2000"
-)
-
-# target_user_id -> (expires_at_epoch, payload_dict)
-_status_cache: Dict[str, Tuple[float, Dict[str, int]]] = {}
-
-
-def _cache_get(target_user_id: str) -> Optional[Dict[str, int]]:
-    if ACCOUNT_STATUS_CACHE_TTL_SECONDS <= 0:
-        return None
-    tgt = str(target_user_id or "").strip()
-    if not tgt:
-        return None
-    now = time.time()
-    item = _status_cache.get(tgt)
-    if not item:
-        return None
-    exp, payload = item
-    if exp <= now:
-        # Expired
-        _status_cache.pop(tgt, None)
-        return None
-    return payload
-
-
-def _cache_put(target_user_id: str, payload: Dict[str, int]) -> None:
-    if ACCOUNT_STATUS_CACHE_TTL_SECONDS <= 0:
-        return
-    tgt = str(target_user_id or "").strip()
-    if not tgt:
-        return
-    now = time.time()
-    _status_cache[tgt] = (now + float(ACCOUNT_STATUS_CACHE_TTL_SECONDS), dict(payload or {}))
-
-    # Opportunistic eviction (keep it simple and safe)
-    if len(_status_cache) <= ACCOUNT_STATUS_CACHE_MAX_ITEMS:
-        return
-
-    # 1) drop expired first
-    for k, (exp, _p) in list(_status_cache.items()):
-        if exp <= now:
-            _status_cache.pop(k, None)
-
-    # 2) if still too large, drop oldest insertions
-    while len(_status_cache) > ACCOUNT_STATUS_CACHE_MAX_ITEMS:
-        try:
-            oldest_key = next(iter(_status_cache))
-        except StopIteration:
-            break
-        _status_cache.pop(oldest_key, None)
-
-
 class AccountStatusResponse(BaseModel):
     status: str = Field("ok", description="ok")
     target_user_id: str = Field(..., description="Target user UUID")
@@ -147,10 +79,6 @@ class AccountStatusResponse(BaseModel):
     is_private_account: bool = False
     is_share_code_public: bool = True
     is_friend_code_public: bool = True
-
-
-def _sb_headers_json(*, prefer: Optional[str] = None) -> Dict[str, str]:
-    return _sb_headers_json_shared(prefer=prefer)
 
 
 async def _sb_post_rpc(fn: str, payload: Dict[str, Any]) -> Any:
@@ -237,6 +165,7 @@ def register_account_status_routes(app: FastAPI) -> None:
 
     @app.get("/account/status", response_model=AccountStatusResponse)
     async def account_status(
+        response: Response,
         target_user_id: Optional[str] = Query(default=None),
         user_id: Optional[str] = Query(default=None),
         viewed_user_id: Optional[str] = Query(default=None),
@@ -256,20 +185,8 @@ def register_account_status_routes(app: FastAPI) -> None:
 
         visibility = await _fetch_visibility_flags(tgt)
 
-        # Fast path: serve totals from cache for non-self requests only.
-        # Visibility flags are joined at read time and are not cached here.
-        if not is_self_request:
-            cached = _cache_get(tgt)
-            if cached is not None:
-                return AccountStatusResponse(
-                    status="ok",
-                    target_user_id=tgt,
-                    is_private_account=bool(visibility.get("is_private_account") or False),
-                    is_share_code_public=bool(visibility.get("is_friend_code_public") if visibility.get("is_friend_code_public") is not None else True),
-                    is_friend_code_public=bool(visibility.get("is_friend_code_public") if visibility.get("is_friend_code_public") is not None else True),
-                    **cached,
-                )
-
+        # Viewer-specific Piece counts must never share a target-only cache.
+        response.headers["Cache-Control"] = "private, no-store"
         payload: Optional[Dict[str, int]] = None
 
         # Preferred path: latest READY artifact
@@ -305,48 +222,26 @@ def register_account_status_routes(app: FastAPI) -> None:
             elif isinstance(data, dict):
                 row = data
 
-            legacy_piece_total = _to_int(
-                row.get("piece_generated_total")
-                if row.get("piece_generated_total") is not None
-                else row.get("mymodel_questions_total")
-            )
-            payload = {
-                "login_days_total": _to_int(row.get("login_days_total")),
-                "login_streak_max": _to_int(row.get("login_streak_max")),
-                "input_count_total": _to_int(row.get("input_count_total")),
-                "input_chars_total": _to_int(row.get("input_chars_total")),
-                "piece_generated_total": legacy_piece_total,
-                "piece_resonances_total": _to_int(
-                    row.get("piece_resonances_total")
-                    if row.get("piece_resonances_total") is not None
-                    else row.get("mymodel_resonances_total")
-                ),
-                "mymodel_questions_total": legacy_piece_total,
-                "mymodel_views_total": _to_int(row.get("mymodel_views_total")),
-                "mymodel_resonances_total": _to_int(row.get("mymodel_resonances_total")),
-                "mymodel_discoveries_total": _to_int(row.get("mymodel_discoveries_total")),
-            }
+            payload = row
 
+        # Do not expose stale totals from a READY summary or a legacy RPC.
+        # Keep the wire aliases for older applications but fill both from the
+        # same authorized read, including after a privacy or consent change.
+        totals = {key: _to_int(payload.get(key)) for key in (
+            "login_days_total", "login_streak_max", "input_count_total", "input_chars_total",
+        )}
         try:
-            from health_consent_guard import read_current_consent
-            target_receipt = await read_current_consent(tgt)
-            if not target_receipt["granted"]:
-                raise ValueError("target processing unavailable")
-            piece_total = await count_piece_generated_total_for_owner(tgt)
-            payload["piece_generated_total"] = int(piece_total or 0)
-            payload["mymodel_questions_total"] = int(piece_total or 0)
-        except Exception as exc:
-            logger.warning("Failed to resolve live piece_generated_total for %s: %s", tgt, exc)
-
-        if payload.get("piece_resonances_total") is None:
-            payload["piece_resonances_total"] = _to_int(payload.get("mymodel_resonances_total"))
-
-        # Update cache (best-effort) for non-self only
-        if not is_self_request:
-            try:
-                _cache_put(tgt, payload)
-            except Exception:
-                pass
+            generated, resonances = await get_piece_account_counts(
+                viewer_user_id=str(viewer_user_id), owner_user_id=tgt,
+            )
+        except Exception:
+            raise HTTPException(503, "Piece account totals unavailable",
+                                headers={"Cache-Control": "private, no-store"}) from None
+        totals.update(
+            piece_generated_total=generated, mymodel_questions_total=generated,
+            piece_resonances_total=resonances, mymodel_resonances_total=resonances,
+            mymodel_views_total=0, mymodel_discoveries_total=0,
+        )
 
         return AccountStatusResponse(
             status="ok",
@@ -354,5 +249,5 @@ def register_account_status_routes(app: FastAPI) -> None:
             is_private_account=bool(visibility.get("is_private_account") or False),
             is_share_code_public=bool(visibility.get("is_friend_code_public") if visibility.get("is_friend_code_public") is not None else True),
             is_friend_code_public=bool(visibility.get("is_friend_code_public") if visibility.get("is_friend_code_public") is not None else True),
-            **payload,
+            **totals,
         )

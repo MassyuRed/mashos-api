@@ -1,29 +1,5 @@
 # -*- coding: utf-8 -*-
-"""Legacy Friends / EmotionLog API for Cocolon (MashOS / FastAPI)
-
-This module keeps legacy ``/friends/*`` routes for compatibility while serving
-the current EmotionLog / emotion-notification behavior used by the app.
-
-Implements the minimum endpoints required for the MVP:
-
-- POST /friends/request
-    Body: {"friend_code": "XXXXXXXXXX"}
-    Creates a pending friend request.
-
-- POST /friends/requests/{id}/accept
-    The receiver accepts a pending request. Creates friendships (both directions).
-
-- POST /friends/requests/{id}/reject
-    The receiver rejects a pending request.
-
-Notes
------
-* The caller must pass Supabase Auth access token via:
-    Authorization: Bearer <access_token>
-  We resolve the user_id by calling Supabase Auth `/auth/v1/user`.
-* DB writes are performed via Supabase PostgREST using the service role key.
-* We do NOT expose secret memo content anywhere.
-"""
+"""Follow request read state and emotion feed access. No friendship writes."""
 
 from __future__ import annotations
 
@@ -31,7 +7,7 @@ import asyncio
 import logging
 import os
 from datetime import datetime, timezone, timedelta
-from typing import Any, Dict, List, Optional
+from typing import Tuple, Any, Dict, List, Optional
 from uuid import UUID
 
 import httpx
@@ -56,7 +32,7 @@ SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
 SUPABASE_SERVICE_ROLE_KEY = os.getenv("SUPABASE_SERVICE_ROLE_KEY", "")
 FRIENDS_MANAGE_CACHE_TTL_SECONDS = 5.0
 FOLLOW_REQUESTS_TABLE = (os.getenv("COCOLON_FOLLOW_REQUESTS_TABLE", "follow_requests") or "follow_requests").strip()
-LEGACY_FRIEND_REQUESTS_TABLE = "friend_requests"
+
 
 # Current bridge view is backend read-only. Keep legacy write paths on
 # public.friend_notification_settings and use this table only for SELECT-only reads.
@@ -249,32 +225,10 @@ async def _fetch_current_incoming_pending_count(user_id: str) -> Optional[int]:
         return None
 
 
-async def _fetch_legacy_incoming_pending_count(user_id: str) -> Optional[int]:
-    try:
-        return int(
-            await sb_count(
-                f"/rest/v1/{LEGACY_FRIEND_REQUESTS_TABLE}",
-                params={
-                    "requested_user_id": f"eq.{user_id}",
-                    "status": "eq.pending",
-                    "select": "id",
-                },
-                timeout=8.0,
-            )
-        )
-    except Exception as exc:
-        logger.warning("Supabase %s incoming pending count failed: %s", LEGACY_FRIEND_REQUESTS_TABLE, exc)
-        return None
-
-
 async def _fetch_incoming_pending_count(user_id: str) -> int:
     current = await _fetch_current_incoming_pending_count(user_id)
     if current is not None:
         return max(0, int(current))
-
-    legacy = await _fetch_legacy_incoming_pending_count(user_id)
-    if legacy is not None:
-        return max(0, int(legacy))
 
     return 0
 
@@ -347,42 +301,7 @@ async def _fetch_latest_pending_request_head_and_count(user_id: str) -> Tuple[Op
             total_count = await _fetch_current_incoming_pending_count(user_id)
         return latest_created_at, max(0, int(total_count or 0))
 
-    if resp.status_code != 404:
-        logger.warning("Supabase %s head+count failed: %s %s", FOLLOW_REQUESTS_TABLE, resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=503, detail="Failed to query follow request status")
-
-    try:
-        legacy_resp = await _sb_get(
-            f"/rest/v1/{LEGACY_FRIEND_REQUESTS_TABLE}",
-            params={
-                "select": "id,created_at",
-                "requested_user_id": f"eq.{user_id}",
-                "status": "eq.pending",
-                "order": "created_at.desc",
-                "limit": "1",
-            },
-            prefer="count=exact",
-        )
-    except Exception as exc:
-        logger.warning("Supabase %s head+count failed: %s", LEGACY_FRIEND_REQUESTS_TABLE, exc)
-        raise HTTPException(status_code=503, detail="Failed to query follow request status") from None
-
-    if legacy_resp.status_code >= 300:
-        logger.warning("Supabase %s head+count failed: %s %s", LEGACY_FRIEND_REQUESTS_TABLE, legacy_resp.status_code, legacy_resp.text[:1500])
-        raise HTTPException(status_code=503, detail="Failed to query follow request status")
-
-    rows = legacy_resp.json()
-    if not isinstance(rows, list):
-        raise HTTPException(status_code=503, detail="Invalid follow request status")
-    latest_created_at: Optional[str] = None
-    if rows and isinstance(rows[0], dict):
-        value = rows[0].get("created_at")
-        latest_created_at = str(value).strip() if value else None
-
-    total_count = _parse_content_range_total(legacy_resp.headers.get("content-range") or legacy_resp.headers.get("Content-Range") or "")
-    if total_count is None:
-        total_count = await _fetch_incoming_pending_count(user_id)
-    return latest_created_at, max(0, int(total_count or 0))
+    raise HTTPException(status_code=503, detail="Failed to query follow request status")
 
 
 async def get_friend_unread_status_payload_for_user(user_id: str) -> Dict[str, Any]:
@@ -435,106 +354,14 @@ async def _lookup_profile_by_friend_code(friend_code: str) -> Optional[Dict[str,
     return None
 
 
-async def _are_already_friends(user_id: str, friend_user_id: str) -> bool:
-    resp = await _sb_get(
-        "/rest/v1/friendships",
-        params={
-            "select": "user_id",
-            "user_id": f"eq.{user_id}",
-            "friend_user_id": f"eq.{friend_user_id}",
-            "limit": "1",
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase friendships select failed: %s %s", resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to check friendship")
-    rows = resp.json()
-    return bool(isinstance(rows, list) and rows)
 
 
-async def _find_existing_pending_request(user_a: str, user_b: str) -> Optional[Dict[str, Any]]:
-    """Return a pending request for the pair in either direction."""
-    # PostgREST OR syntax
-    or_expr = (
-        f"and(requester_user_id.eq.{user_a},requested_user_id.eq.{user_b}),"
-        f"and(requester_user_id.eq.{user_b},requested_user_id.eq.{user_a})"
-    )
-    resp = await _sb_get(
-        "/rest/v1/friend_requests",
-        params={
-            "select": "id,requester_user_id,requested_user_id,status,created_at",
-            "status": "eq.pending",
-            "or": f"({or_expr})",
-            "limit": "1",
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase friend_requests select failed: %s %s", resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to query friend requests")
-    rows = resp.json()
-    if isinstance(rows, list) and rows:
-        return rows[0]
-    return None
 
 
-async def _get_friend_request_by_id(req_id: int) -> Dict[str, Any]:
-    resp = await _sb_get(
-        "/rest/v1/friend_requests",
-        params={
-            "select": "id,requester_user_id,requested_user_id,status,created_at,responded_at",
-            "id": f"eq.{req_id}",
-            "limit": "1",
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase friend_requests get failed: %s %s", resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to query friend request")
-    rows = resp.json()
-    if not (isinstance(rows, list) and rows):
-        raise HTTPException(status_code=404, detail="Friend request not found")
-    return rows[0]
 
 
-async def _insert_friendships_bidirectional(user_a: str, user_b: str) -> None:
-    payload = [
-        {"user_id": user_a, "friend_user_id": user_b},
-        {"user_id": user_b, "friend_user_id": user_a},
-    ]
-    resp = await _sb_post(
-        "/rest/v1/friendships",
-        json=payload,
-        prefer="return=minimal",
-    )
-
-    # 201/204 ok. 409 can happen if already exists; treat as ok.
-    if resp.status_code in (200, 201, 204):
-        return
-    if resp.status_code == 409:
-        logger.info("friendships already exist for %s<->%s", user_a, user_b)
-        return
-    logger.error("Supabase insert friendships failed: %s %s", resp.status_code, resp.text[:1500])
-    raise HTTPException(status_code=502, detail="Failed to create friendship")
 
 
-async def _delete_friendships_bidirectional(user_a: str, user_b: str) -> None:
-    """Delete friendships rows in both directions (idempotent)."""
-    for u, f in ((user_a, user_b), (user_b, user_a)):
-        resp = await _sb_delete(
-            "/rest/v1/friendships",
-            params={
-                "user_id": f"eq.{u}",
-                "friend_user_id": f"eq.{f}",
-            },
-            prefer="return=minimal",
-        )
-        # 204 No Content even when nothing deleted; treat as ok
-        if resp.status_code in (200, 204):
-            continue
-        # Some PostgREST setups may return 404; treat as idempotent ok
-        if resp.status_code == 404:
-            continue
-        logger.error("Supabase delete friendships failed: %s %s", resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to remove friendship")
 
 
 JST = timezone(timedelta(hours=9))
@@ -759,91 +586,10 @@ async def _fetch_or_create_my_profile(user_id: str) -> Dict[str, Any]:
     }
 
 
-async def _fetch_manage_friendship_rows(user_id: str) -> List[Dict[str, Any]]:
-    resp = await _sb_get(
-        "/rest/v1/friendships",
-        params={
-            "select": "friend_user_id,created_at",
-            "user_id": f"eq.{user_id}",
-            "order": "created_at.desc",
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase friendships select failed: %s %s", resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to query friendships")
-
-    rows = resp.json()
-    return rows if isinstance(rows, list) else []
 
 
-async def _fetch_manage_request_rows_legacy(user_id: str) -> List[Dict[str, Any]]:
-    in_resp, out_resp = await asyncio.gather(
-        _sb_get(
-            "/rest/v1/friend_requests",
-            params={
-                "select": "id,requester_user_id,requested_user_id,created_at",
-                "requested_user_id": f"eq.{user_id}",
-                "status": "eq.pending",
-                "order": "created_at.desc",
-            },
-        ),
-        _sb_get(
-            "/rest/v1/friend_requests",
-            params={
-                "select": "id,requester_user_id,requested_user_id,created_at",
-                "requester_user_id": f"eq.{user_id}",
-                "status": "eq.pending",
-                "order": "created_at.desc",
-            },
-        ),
-    )
-    if in_resp.status_code >= 300:
-        logger.error("Supabase incoming friend_requests select failed: %s %s", in_resp.status_code, in_resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to query friend requests")
-    if out_resp.status_code >= 300:
-        logger.error("Supabase outgoing friend_requests select failed: %s %s", out_resp.status_code, out_resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to query friend requests")
-
-    rows: List[Dict[str, Any]] = []
-    incoming_payload = in_resp.json()
-    outgoing_payload = out_resp.json()
-    incoming_rows = incoming_payload if isinstance(incoming_payload, list) else []
-    outgoing_rows = outgoing_payload if isinstance(outgoing_payload, list) else []
-    for row in incoming_rows:
-        if isinstance(row, dict):
-            rows.append(row)
-    for row in outgoing_rows:
-        if isinstance(row, dict):
-            rows.append(row)
-    rows.sort(key=lambda row: str(row.get("created_at") or ""), reverse=True)
-    return rows
 
 
-async def _fetch_manage_request_rows(user_id: str) -> List[Dict[str, Any]]:
-    try:
-        resp = await _sb_get(
-            "/rest/v1/friend_requests",
-            params={
-                "select": "id,requester_user_id,requested_user_id,created_at",
-                "status": "eq.pending",
-                "or": f"(requested_user_id.eq.{user_id},requester_user_id.eq.{user_id})",
-                "order": "created_at.desc",
-            },
-        )
-    except Exception as exc:
-        logger.warning("Supabase combined friend_requests select failed, falling back: %s", exc)
-        return await _fetch_manage_request_rows_legacy(user_id)
-
-    if resp.status_code >= 300:
-        logger.warning(
-            "Supabase combined friend_requests select failed, falling back: %s %s",
-            resp.status_code,
-            resp.text[:1500],
-        )
-        return await _fetch_manage_request_rows_legacy(user_id)
-
-    rows = resp.json()
-    return rows if isinstance(rows, list) else []
 
 
 async def _fetch_emotion_notification_map(
@@ -989,52 +735,11 @@ async def _latest_friend_request_created_at(user_id: str) -> Optional[str]:
     if resp is not None and resp.status_code >= 300:
         logger.warning("Supabase %s latest failed: %s %s", FOLLOW_REQUESTS_TABLE, resp.status_code, resp.text[:1500])
 
-    try:
-        legacy_resp = await _sb_get(
-            f"/rest/v1/{LEGACY_FRIEND_REQUESTS_TABLE}",
-            params={
-                "select": "created_at",
-                "requested_user_id": f"eq.{user_id}",
-                "status": "eq.pending",
-                "order": "created_at.desc",
-                "limit": "1",
-            },
-        )
-    except Exception as exc:
-        logger.warning("Supabase %s latest failed: %s", LEGACY_FRIEND_REQUESTS_TABLE, exc)
-        return None
-
-    if legacy_resp.status_code >= 300:
-        logger.warning("Supabase %s latest failed: %s %s", LEGACY_FRIEND_REQUESTS_TABLE, legacy_resp.status_code, legacy_resp.text[:1500])
-        return None
-    rows = legacy_resp.json()
-    if isinstance(rows, list) and rows and isinstance(rows[0], dict):
-        value = rows[0].get("created_at")
-        return str(value).strip() if value else None
     return None
 
 
 async def _has_newer_emotion_log_feed(user_id: str, last_read_at: str) -> bool:
     return _has_newer_iso(await _latest_emotion_log_feed_created_at(user_id), last_read_at)
-
-
-async def _has_newer_friend_requests(user_id: str, last_read_at: str) -> bool:
-    resp = await _sb_get(
-        "/rest/v1/friend_requests",
-        params={
-            "select": "id,created_at",
-            "requested_user_id": f"eq.{user_id}",
-            "status": "eq.pending",
-            "created_at": f"gt.{last_read_at}",
-            "order": "created_at.desc",
-            "limit": "1",
-        },
-    )
-    if resp.status_code >= 300:
-        logger.warning("Supabase friend_requests unread failed: %s %s", resp.status_code, resp.text[:1500])
-        return False
-    rows = resp.json()
-    return bool(isinstance(rows, list) and rows)
 
 
 # Backward-compatible aliases for legacy helper names.
@@ -1059,343 +764,6 @@ FollowRequestsReadResponse = FriendUnreadMarkReadResponse
 
 def register_follow_routes(app: FastAPI) -> None:
     """Register current Follow / request-management routes on the given FastAPI app."""
-
-    @app.post("/follow/request", response_model=FriendRequestCreateResponse)
-    async def create_friend_request(
-        body: FriendRequestCreateBody,
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> FriendRequestCreateResponse:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        requester_user_id = await _resolve_user_id_from_token(access_token)
-        share_code = str(body.share_code or body.friend_code or "").strip()
-        if not share_code:
-            raise HTTPException(status_code=400, detail="share_code is required")
-
-        target_profile = await _lookup_profile_by_friend_code(share_code)
-        if not target_profile:
-            raise HTTPException(status_code=404, detail="User not found for the given share_code")
-
-        requested_user_id = str(target_profile.get("id") or "")
-        requested_display_name = target_profile.get("display_name") or None
-
-        if not requested_user_id:
-            raise HTTPException(status_code=404, detail="User not found for the given share_code")
-
-        if requested_user_id == requester_user_id:
-            raise HTTPException(status_code=400, detail="You cannot send a friend request to yourself")
-
-        if await _are_already_friends(requester_user_id, requested_user_id):
-            return FriendRequestCreateResponse(
-                status="already_friends",
-                request_id=None,
-                target_user_id=requested_user_id,
-                requested_user_id=requested_user_id,
-                target_display_name=requested_display_name,
-                requested_display_name=requested_display_name,
-            )
-
-        existing = await _find_existing_pending_request(requester_user_id, requested_user_id)
-        if existing:
-            return FriendRequestCreateResponse(
-                status="already_pending",
-                request_id=int(existing.get("id")),
-                target_user_id=requested_user_id,
-                requested_user_id=requested_user_id,
-                target_display_name=requested_display_name,
-                requested_display_name=requested_display_name,
-            )
-
-        payload = {
-            "requester_user_id": requester_user_id,
-            "requested_user_id": requested_user_id,
-            "status": "pending",
-        }
-        resp = await _sb_post(
-            "/rest/v1/friend_requests",
-            json=payload,
-            prefer="return=representation",
-        )
-        if resp.status_code not in (200, 201):
-            if resp.status_code == 409:
-                existing2 = await _find_existing_pending_request(requester_user_id, requested_user_id)
-                if existing2:
-                    return FriendRequestCreateResponse(
-                        status="already_pending",
-                        request_id=int(existing2.get("id")),
-                        target_user_id=requested_user_id,
-                        requested_user_id=requested_user_id,
-                        target_display_name=requested_display_name,
-                        requested_display_name=requested_display_name,
-                    )
-            logger.error("Supabase insert friend_requests failed: %s %s", resp.status_code, resp.text[:1500])
-            raise HTTPException(status_code=502, detail="Failed to create friend request")
-
-        data = resp.json()
-        row = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else {})
-        request_id = int(row.get("id")) if row.get("id") is not None else None
-
-        try:
-            requester_name = await _fetch_profile_display_name(requester_user_id)
-            requester_label = (requester_name or "").strip() or "フレンド"
-            if requester_label == "Friend":
-                requester_label = "フレンド"
-
-            body_text = f"{requester_label}さんからフレンド通知が届きました"
-            data_payload: Dict[str, str] = {"type": "friend_request"}
-            if request_id is not None:
-                data_payload["request_id"] = str(request_id)
-
-            from fcm_push_queue import enqueue_user_push_notification_jobs
-
-            queued = await enqueue_user_push_notification_jobs(
-                recipient_user_ids=[requested_user_id],
-                title="Emlis",
-                body=body_text,
-                data=data_payload,
-                actor_user_id=requester_user_id,
-                event_type="friend_request",
-                job_key_prefix=f"friend_request:{requester_user_id}:{requested_user_id}:{request_id or ''}",
-                priority=6,
-                chunk_size=1,
-            )
-            if queued <= 0:
-                logger.info("Friend request push not queued: requester=%s requested=%s", requester_user_id, requested_user_id)
-        except Exception as exc:
-            logger.warning("Failed to enqueue friend request push: %s", exc)
-
-        await _invalidate_friend_api_caches(requester_user_id, requested_user_id)
-        return FriendRequestCreateResponse(
-            status="ok",
-            request_id=request_id,
-            target_user_id=requested_user_id,
-            requested_user_id=requested_user_id,
-            target_display_name=requested_display_name,
-            requested_display_name=requested_display_name,
-        )
-
-    @app.post("/follow/requests/{request_id}/accept", response_model=FriendRequestActionResponse)
-    async def accept_friend_request(
-        request_id: int = Path(..., ge=1),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> FriendRequestActionResponse:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        me = await _resolve_user_id_from_token(access_token)
-        req = await _get_friend_request_by_id(request_id)
-
-        if req.get("status") != "pending":
-            raise HTTPException(status_code=400, detail="Friend request is not pending")
-
-        requested_user_id = str(req.get("requested_user_id"))
-        requester_user_id = str(req.get("requester_user_id"))
-        if requested_user_id != me:
-            raise HTTPException(status_code=403, detail="You are not allowed to accept this request")
-
-        now = datetime.now(timezone.utc).isoformat()
-        resp = await _sb_patch(
-            "/rest/v1/friend_requests",
-            params={"id": f"eq.{request_id}"},
-            json={"status": "accepted", "responded_at": now},
-            prefer="return=minimal",
-        )
-        if resp.status_code not in (200, 204):
-            logger.error("Supabase update friend_requests failed: %s %s", resp.status_code, resp.text[:1500])
-            raise HTTPException(status_code=502, detail="Failed to accept friend request")
-
-        await _insert_friendships_bidirectional(requester_user_id, requested_user_id)
-        await _invalidate_friend_api_caches(requester_user_id, requested_user_id)
-        return FriendRequestActionResponse(status="ok", request_id=request_id)
-
-    @app.post("/follow/requests/{request_id}/reject", response_model=FriendRequestActionResponse)
-    async def reject_friend_request(
-        request_id: int = Path(..., ge=1),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> FriendRequestActionResponse:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        me = await _resolve_user_id_from_token(access_token)
-        req = await _get_friend_request_by_id(request_id)
-
-        if req.get("status") != "pending":
-            raise HTTPException(status_code=400, detail="Friend request is not pending")
-
-        requested_user_id = str(req.get("requested_user_id"))
-        if requested_user_id != me:
-            raise HTTPException(status_code=403, detail="You are not allowed to reject this request")
-
-        now = datetime.now(timezone.utc).isoformat()
-        resp = await _sb_patch(
-            "/rest/v1/friend_requests",
-            params={"id": f"eq.{request_id}"},
-            json={"status": "rejected", "responded_at": now},
-            prefer="return=minimal",
-        )
-        if resp.status_code not in (200, 204):
-            logger.error("Supabase update friend_requests failed: %s %s", resp.status_code, resp.text[:1500])
-            raise HTTPException(status_code=502, detail="Failed to reject friend request")
-
-        await _invalidate_friend_api_caches(requested_user_id, str(req.get("requester_user_id") or ""))
-        return FriendRequestActionResponse(status="ok", request_id=request_id)
-
-    @app.post("/follow/requests/{request_id}/cancel", response_model=FriendRequestActionResponse)
-    async def cancel_friend_request(
-        request_id: int = Path(..., ge=1),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> FriendRequestActionResponse:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        me = await _resolve_user_id_from_token(access_token)
-        req = await _get_friend_request_by_id(request_id)
-
-        if req.get("status") != "pending":
-            raise HTTPException(status_code=400, detail="Friend request is not pending")
-
-        requester_user_id = str(req.get("requester_user_id"))
-        if requester_user_id != me:
-            raise HTTPException(status_code=403, detail="You are not allowed to cancel this request")
-
-        resp = await _sb_delete(
-            "/rest/v1/friend_requests",
-            params={"id": f"eq.{request_id}"},
-            prefer="return=minimal",
-        )
-        if resp.status_code not in (200, 204):
-            if resp.status_code == 404:
-                return FriendRequestActionResponse(status="ok", request_id=request_id)
-            logger.error("Supabase delete friend_requests failed: %s %s", resp.status_code, resp.text[:1500])
-            raise HTTPException(status_code=502, detail="Failed to cancel friend request")
-
-        await _invalidate_friend_api_caches(requester_user_id, str(req.get("requested_user_id") or ""))
-        return FriendRequestActionResponse(status="ok", request_id=request_id)
-
-    @app.post("/follow/remove", response_model=FriendRemoveResponse)
-    async def remove_friend(
-        body: FriendRemoveBody,
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> FriendRemoveResponse:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        me = await _resolve_user_id_from_token(access_token)
-        target_user_id = (body.target_user_id or body.friend_user_id or "").strip()
-        if not target_user_id:
-            raise HTTPException(status_code=400, detail="target_user_id is required")
-        if target_user_id == me:
-            raise HTTPException(status_code=400, detail="You cannot remove yourself from friends")
-
-        await _delete_friendships_bidirectional(me, target_user_id)
-        await _invalidate_friend_api_caches(me, target_user_id)
-        return FriendRemoveResponse(
-            status="ok",
-            target_user_id=target_user_id,
-            friend_user_id=target_user_id,
-        )
-
-    @app.get("/_compat-retired/friends/manage")
-    async def get_friend_manage(
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> Dict[str, Any]:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        me = await _resolve_user_id_from_token(access_token)
-        cache_key = f"friends:manage:{me}"
-
-        async def _build_payload() -> Dict[str, Any]:
-            my_profile, friend_rows, request_rows = await asyncio.gather(
-                _fetch_or_create_my_profile(me),
-                _fetch_manage_friendship_rows(me),
-                _fetch_manage_request_rows(me),
-            )
-
-            friend_ids = _dedupe_user_ids(
-                [str((row or {}).get("friend_user_id") or "").strip() for row in friend_rows if isinstance(row, dict)]
-            )
-
-            profile_ids = list(friend_ids)
-            for row in request_rows:
-                if not isinstance(row, dict):
-                    continue
-                requester_user_id = str(row.get("requester_user_id") or "").strip()
-                requested_user_id = str(row.get("requested_user_id") or "").strip()
-                if requested_user_id == me and requester_user_id:
-                    profile_ids.append(requester_user_id)
-                elif requester_user_id == me and requested_user_id:
-                    profile_ids.append(requested_user_id)
-            profile_ids = _dedupe_user_ids(profile_ids)
-
-            profiles, friend_notif_map = await asyncio.gather(
-                _fetch_profiles_map(profile_ids) if profile_ids else asyncio.sleep(0, result={}),
-                _fetch_emotion_notification_map(me, owner_user_ids=friend_ids) if friend_ids else asyncio.sleep(0, result={}),
-            )
-
-            friends_list = []
-            for row in friend_rows:
-                if not isinstance(row, dict):
-                    continue
-                fid = str(row.get("friend_user_id") or "").strip()
-                if not fid:
-                    continue
-                prof = profiles.get(fid) or {}
-                friends_list.append(
-                    {
-                        "userId": fid,
-                        "displayName": prof.get("display_name") or "Friend",
-                        "friendCode": prof.get("friend_code") or None,
-                    }
-                )
-
-            incoming = []
-            outgoing = []
-            for row in request_rows:
-                if not isinstance(row, dict):
-                    continue
-                requester_user_id = str(row.get("requester_user_id") or "").strip()
-                requested_user_id = str(row.get("requested_user_id") or "").strip()
-                if requested_user_id == me and requester_user_id:
-                    prof = profiles.get(requester_user_id) or {}
-                    incoming.append(
-                        {
-                            "id": int(row.get("id") or 0),
-                            "requesterUserId": requester_user_id,
-                            "requesterName": prof.get("display_name") or "Friend",
-                            "createdAt": row.get("created_at"),
-                        }
-                    )
-                elif requester_user_id == me and requested_user_id:
-                    prof = profiles.get(requested_user_id) or {}
-                    outgoing.append(
-                        {
-                            "id": int(row.get("id") or 0),
-                            "requestedUserId": requested_user_id,
-                            "requestedName": prof.get("display_name") or "Friend",
-                            "friendCode": prof.get("friend_code") or None,
-                            "createdAt": row.get("created_at"),
-                        }
-                    )
-
-            return {
-                "status": "ok",
-                "myProfile": my_profile,
-                "friendsList": friends_list,
-                "incoming": incoming,
-                "outgoing": outgoing,
-                "friendNotifMap": friend_notif_map,
-                "incomingPendingCount": len(incoming),
-            }
-
-        return await get_or_compute(cache_key, FRIENDS_MANAGE_CACHE_TTL_SECONDS, _build_payload)
 
     @app.post("/follow/requests/read", response_model=FriendUnreadMarkReadResponse)
     @app.post("/emotion-log/unread/read-requests", response_model=FriendUnreadMarkReadResponse)

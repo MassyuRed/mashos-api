@@ -265,6 +265,13 @@ async def enqueue_job(
     - Else:
         - insert new row (defaults to queued)
     """
+    if str(job_type).strip() in {
+        "snapshot_generate_v1", "analyze_emotion_structure_standard_v1",
+        "analyze_emotion_structure_deep_v1", "generate_premium_reflections_v1",
+        "inspect_reflection_v1", "refresh_global_summary_v1",
+        "inspect_global_summary_v1", "generate_emotion_report_v2", "inspect_emotion_report_v1",
+    }:
+        return
     ensure_supabase_config()
 
     jk = str(job_key or "").strip()

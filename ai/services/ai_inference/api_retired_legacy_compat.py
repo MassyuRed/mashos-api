@@ -16,6 +16,57 @@ def register_retired_legacy_compat_routes(app: FastAPI) -> None:
     They remain available only as 410 compatibility surfaces during the sunset window.
     """
 
+    async def retired_processing() -> None:
+        raise HTTPException(status_code=410, detail="feature_retired")
+
+    for method, path in (
+        ("GET", "/_compat-retired/friends/manage"),
+        ("GET", "/analysis/reports/ready"),
+        ("GET", "/analysis/reports/{report_id}"),
+        ("GET", "/analysis/reports/{report_id}/weekly-days"),
+        ("GET", "/global_summary"),
+        ("GET", "/mymodel/qna/detail"),
+        ("GET", "/mymodel/qna/echoes/history"),
+        ("GET", "/mymodel/qna/echoes/reflections"),
+        ("GET", "/mymodel/qna/list"),
+        ("GET", "/mymodel/qna/unread"),
+        ("GET", "/mymodel/qna/unread-status"),
+        ("GET", "/mymodel/templates"),
+        ("GET", "/myweb/insight/monthly"),
+        ("GET", "/myweb/insight/weekly"),
+        ("GET", "/myweb/reports/ready"),
+        ("GET", "/myweb/reports/{report_id}"),
+        ("GET", "/myweb/reports/{report_id}/weekly-days"),
+        ("GET", "/report-distribution/settings"),
+        ("GET", "/report-reads/myweb-unread-status"),
+        ("PATCH", "/report-distribution/settings"),
+        ("POST", "/cron/myprofile/monthly"),
+        ("POST", "/cron/report-distribution/push"),
+        ("POST", "/follow/remove"),
+        ("POST", "/follow/request"),
+        ("POST", "/follow/requests/{request_id}/accept"),
+        ("POST", "/follow/requests/{request_id}/cancel"),
+        ("POST", "/follow/requests/{request_id}/reject"),
+        ("POST", "/friends/remove"),
+        ("POST", "/friends/request"),
+        ("POST", "/friends/requests/{request_id}/accept"),
+        ("POST", "/friends/requests/{request_id}/cancel"),
+        ("POST", "/friends/requests/{request_id}/reject"),
+        ("POST", "/mymodel/infer"),
+        ("POST", "/mymodel/qna/echoes/delete"),
+        ("POST", "/mymodel/qna/echoes/submit"),
+        ("POST", "/mymodel/qna/resonance"),
+        ("POST", "/mymodel/qna/view"),
+        ("POST", "/myprofile/request"),
+        ("POST", "/myprofile/requests/{request_id}/accept"),
+        ("POST", "/myprofile/requests/{request_id}/cancel"),
+        ("POST", "/myprofile/requests/{request_id}/reject"),
+        ("POST", "/myweb/insight"),
+        ("POST", "/myweb/insight/monthly"),
+        ("POST", "/myweb/insight/weekly"),
+    ):
+        app.add_api_route(path, retired_processing, methods=[method], include_in_schema=False)
+
     @app.get("/profile-create/questions")
     @app.get("/account/profile-create")
     @app.post("/profile-create/answers")

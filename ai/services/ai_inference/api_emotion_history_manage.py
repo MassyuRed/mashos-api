@@ -7,7 +7,6 @@ from fastapi import BackgroundTasks, FastAPI, Header, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from api_account_visibility import _require_user_id
-from astor_global_summary_enqueue import enqueue_global_summary_refresh
 from health_consent_guard import require_consent, withdrawal_limited
 from supabase_client import sb_delete
 
@@ -82,18 +81,6 @@ def register_emotion_history_manage_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=404, detail="Emotion history not found")
 
         deleted_row = rows[0] or {}
-        deleted_created_at = str(deleted_row.get("created_at") or "").strip() or None
-
         if await _can_refresh_after_delete(me):
-            try:
-                await enqueue_global_summary_refresh(
-                    trigger="emotion_history_delete",
-                    requested_at=deleted_created_at,
-                    actor_user_id=me,
-                    debounce=True,
-                )
-            except Exception:
-                logger.warning("global summary enqueue failed (emotion_history_delete)")
-
             background_tasks.add_task(_request_map_refresh_after_delete, me)
         return EmotionHistoryDeleteResponse(emotion_id=str(deleted_row.get("id") or emotion_id), deleted=True)

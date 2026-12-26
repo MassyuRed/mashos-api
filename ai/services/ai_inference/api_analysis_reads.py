@@ -16,7 +16,6 @@ from api_account_visibility import _require_user_id
 from publish_governance import decide_myweb_report_publish, history_retention_window_utc
 from response_microcache import get_or_compute
 from supabase_client import sb_get
-from analysis_summary_reader import get_myweb_home_summary_from_artifacts
 from input_summary_reader import get_input_summary_snapshot
 from emlis_context_anchor_service import sanitize_content_json_for_public_read
 from kokoro_weather_service import (
@@ -403,37 +402,13 @@ async def get_myweb_home_summary_payload_for_user(user_id: str) -> Dict[str, Any
         )
 
     async def _build_payload() -> Dict[str, Any]:
-        analysis_summary_task = get_myweb_home_summary_from_artifacts(uid)
-        input_status_task = get_input_summary_snapshot(uid)
-        current_weather_task = build_current_kokoro_weather(uid)
-
-        analysis_summary_res, input_status_res, current_weather_res = await asyncio.gather(
-            analysis_summary_task,
-            input_status_task,
-            current_weather_task,
+        input_status_res, current_weather_res = await asyncio.gather(
+            get_input_summary_snapshot(uid), build_current_kokoro_weather(uid),
             return_exceptions=True,
         )
-
-        if isinstance(analysis_summary_res, Exception):
-            logger.warning(
-                "myweb home summary: artifact summary load failed user_id=%s err=%r",
-                uid,
-                analysis_summary_res,
-            )
-            weekly = MyWebWeeklySummary(error="failed_to_load_weekly_summary")
-            monthly = MyWebMonthlySummary(error="failed_to_load_monthly_summary")
-        else:
-            weekly_raw = analysis_summary_res.get("weekly") if isinstance(analysis_summary_res, dict) else {}
-            monthly_raw = analysis_summary_res.get("monthly") if isinstance(analysis_summary_res, dict) else {}
-            weekly = MyWebWeeklySummary(
-                count=_coerce_int((weekly_raw or {}).get("count"), 0),
-                top=list((weekly_raw or {}).get("top") or []),
-                error=str((weekly_raw or {}).get("error") or "").strip(),
-            )
-            monthly = MyWebMonthlySummary(
-                count=_coerce_int((monthly_raw or {}).get("count"), 0),
-                error=str((monthly_raw or {}).get("error") or "").strip(),
-            )
+        # Keep the response shape for older clients without reading old reports.
+        weekly = MyWebWeeklySummary()
+        monthly = MyWebMonthlySummary()
 
         if isinstance(input_status_res, Exception):
             logger.warning(
@@ -545,34 +520,6 @@ def register_analysis_read_routes(app: FastAPI) -> None:
         payload = await get_myweb_home_summary_payload_for_user(me)
         return AnalysisHomeSummaryResponse(**payload)
 
-    @app.get("/analysis/reports/{report_id}/weekly-days", response_model=AnalysisWeeklyDaysResponse)
-    async def get_analysis_report_weekly_days(
-        report_id: str = Path(..., min_length=1),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> AnalysisWeeklyDaysResponse:
-        me = await _require_user_id(authorization)
-        tier_str = await _resolve_viewer_tier(me)
-        row = await _fetch_myweb_report_row(me, str(report_id or "").strip(), tier_str=tier_str)
-        report_type = str(row.get("report_type") or "").strip().lower()
-        if report_type != "weekly":
-            raise HTTPException(status_code=400, detail="weekly report only")
-        if not _is_kokoro_weather_report_row(row):
-            raise HTTPException(status_code=404, detail="Kokoro weather report not found")
-
-        content_json = _normalize_content_json(row.get("content_json"))
-        saved_days = _extract_saved_days(content_json)
-        if saved_days:
-            return AnalysisWeeklyDaysResponse(
-                report_id=str(row.get("id") or report_id),
-                source="saved",
-                days=saved_days,
-            )
-
-        return AnalysisWeeklyDaysResponse(
-            report_id=str(row.get("id") or report_id),
-            source="artifact_missing",
-            days=[],
-        )
 
 
 

@@ -264,93 +264,6 @@ async def _resolve_viewer_tier(user_id: str, *, fresh: bool = False) -> str:
     return str(tier_str or "free")
 
 
-async def _fetch_latest_ready_myweb_ids(user_id: str, report_type: str, *, tier_str: str, limit: int) -> List[str]:
-    raw_page_size = max(limit * 4, 30)
-    projection_select = (
-        "id,report_type,period_start,period_end,"
-        "publish_status:content_json->publish->>status,"
-        "kokoro_weather_version:content_json->kokoroWeather->>version,"
-        "kokoro_weather_legacy_version:content_json->kokoro_weather->>version,"
-        "standard_kokoro_weather_version:content_json->standardReport->kokoroWeather->>version,"
-        "standard_report_kokoro_weather_version:content_json->standard_report->kokoro_weather->>version,"
-        "metrics_total_all:content_json->metrics->>totalAll,"
-        "standard_total_all:content_json->standardReport->metrics->>totalAll"
-    )
-    fallback_select = "id,report_type,period_start,period_end,content_json"
-
-    ids: List[str] = []
-    raw_offset = 0
-
-    while len(ids) < limit:
-        resp = await sb_get(
-            f"/rest/v1/{ANALYSIS_REPORTS_READ_TABLE}",
-            params={
-                "select": projection_select,
-                "user_id": f"eq.{user_id}",
-                "report_type": f"eq.{report_type}",
-                "order": "period_start.desc",
-                "limit": str(raw_page_size),
-                "offset": str(raw_offset),
-            },
-            timeout=8.0,
-        )
-        rows = _pick_rows(resp) if resp.status_code < 300 else []
-        projection_ok = resp.status_code < 300 and (
-            not rows or any(
-                any(key in row for key in ("publish_status", "metrics_total_all", "standard_total_all"))
-                for row in rows[:3]
-            )
-        )
-
-        if not projection_ok:
-            logger.warning(
-                "myweb unread projection select fallback: status=%s body=%s",
-                resp.status_code,
-                (resp.text or "")[:800],
-            )
-            resp = await sb_get(
-                f"/rest/v1/{ANALYSIS_REPORTS_READ_TABLE}",
-                params={
-                    "select": fallback_select,
-                    "user_id": f"eq.{user_id}",
-                    "report_type": f"eq.{report_type}",
-                    "order": "period_start.desc",
-                    "limit": str(raw_page_size),
-                    "offset": str(raw_offset),
-                },
-                timeout=8.0,
-            )
-            if resp.status_code >= 300:
-                logger.warning("myweb_reports select failed: %s %s", resp.status_code, resp.text[:800])
-                raise HTTPException(status_code=502, detail="Failed to load MyWeb report status")
-            rows = _pick_rows(resp)
-
-        if not rows:
-            break
-
-        raw_offset += len(rows)
-        for row in rows:
-            published_row = decide_myweb_report_publish(
-                row,
-                tier_str=tier_str,
-                requested_report_type=report_type,
-            )
-            if not published_row:
-                continue
-            if not _is_kokoro_weather_report_row(published_row):
-                continue
-
-            rid = str(published_row.get("id") or "").strip()
-            if not rid:
-                continue
-            ids.append(rid)
-            if len(ids) >= limit:
-                break
-
-        if len(rows) < raw_page_size:
-            break
-
-    return ids
 
 
 async def _fetch_latest_self_structure_ids(user_id: str, *, tier_str: str, limit: int) -> List[str]:
@@ -452,41 +365,18 @@ async def get_analysis_unread_status_payload_for_user(
 
     async def _build_payload() -> Dict[str, Any]:
         tier_str = map_viewer_tier or await _resolve_viewer_tier(uid)
-        daily_task = _fetch_latest_ready_myweb_ids(uid, "daily", tier_str=tier_str, limit=lim)
-        weekly_task = _fetch_latest_ready_myweb_ids(uid, "weekly", tier_str=tier_str, limit=lim)
-        monthly_task = _fetch_latest_ready_myweb_ids(uid, "monthly", tier_str=tier_str, limit=lim)
-
-        gather_tasks = [daily_task, weekly_task, monthly_task]
-        include_self_structure_task = include_self_structure and tier_str in {"plus", "premium"}
-        if include_self_structure_task:
-            gather_tasks.append(
-                _fetch_latest_self_structure_ids(uid, tier_str=tier_str, limit=lim)
-            )
-
-        gather_results = await asyncio.gather(*gather_tasks, return_exceptions=True)
-        daily_ids, weekly_ids, monthly_ids = gather_results[:3]
-
-        for result in (daily_ids, weekly_ids, monthly_ids):
-            if isinstance(result, HTTPException):
-                raise result
-            if isinstance(result, Exception):
-                raise result
-
         self_structure_ids: List[str] = []
-        if include_self_structure_task:
-            self_structure_result = gather_results[3]
-            if isinstance(self_structure_result, HTTPException):
-                raise self_structure_result
-            if isinstance(self_structure_result, Exception):
-                logger.warning("failed to load self-structure unread ids: %s", self_structure_result)
-            else:
-                self_structure_ids = self_structure_result
-
+        if include_self_structure and tier_str in {"plus", "premium"}:
+            try:
+                self_structure_ids = await _fetch_latest_self_structure_ids(
+                    uid, tier_str=tier_str, limit=lim
+                )
+            except HTTPException:
+                raise
+            except Exception:
+                logger.warning("Failed to load map unread IDs")
         ids_by_type = {
-            "daily": daily_ids,
-            "weekly": weekly_ids,
-            "monthly": monthly_ids,
-            "selfStructure": self_structure_ids,
+            "daily": [], "weekly": [], "monthly": [], "selfStructure": self_structure_ids,
         }
 
         all_ids: List[str] = []

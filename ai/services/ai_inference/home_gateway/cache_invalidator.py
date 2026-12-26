@@ -13,7 +13,7 @@ logger = logging.getLogger("home_gateway.cache_invalidator")
 
 _INVALIDATION_KEYS: dict[HomeCommandName, HomeCacheInvalidationPlan] = {
     "emotion.submit": HomeCacheInvalidationPlan(
-        response_keys=("input_summary", "global_summary", "home_state"),
+        response_keys=("input_summary", "home_state"),
         startup_snapshot=True,
     ),
     "notice.read": HomeCacheInvalidationPlan(
@@ -25,7 +25,7 @@ _INVALIDATION_KEYS: dict[HomeCommandName, HomeCacheInvalidationPlan] = {
         startup_snapshot=True,
     ),
     "emotion.reflection.publish": HomeCacheInvalidationPlan(
-        response_keys=("input_summary", "global_summary", "emotion_reflection_quota", "home_state"),
+        response_keys=("input_summary", "emotion_reflection_quota", "home_state"),
         startup_snapshot=True,
     ),
 }
@@ -46,18 +46,11 @@ async def execute_cache_invalidation(
         return
 
     result_payload = dict(result or {})
-    activity_date = str(result_payload.get("global_summary_activity_date") or "").strip() or None
-
     for response_key in plan.response_keys:
         try:
             if response_key == "input_summary":
                 await invalidate_prefix(f"input_summary:{uid}")
                 await invalidate_prefix(f"myweb_home_summary:{uid}")
-            elif response_key == "global_summary":
-                if activity_date:
-                    await invalidate_prefix(f"global_summary:{activity_date}:")
-                else:
-                    await invalidate_prefix("global_summary:")
             elif response_key == "notices_current":
                 await invalidate_prefix(f"notices:current:{uid}")
             elif response_key == "emotion_reflection_quota":

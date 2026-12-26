@@ -102,11 +102,6 @@ except Exception:  # pragma: no cover
     release_lock = None  # type: ignore
     try_acquire_lock = None  # type: ignore
 
-try:
-    from report_distribution_push_store import ReportDistributionPushStore
-except Exception:  # pragma: no cover
-    ReportDistributionPushStore = None  # type: ignore
-
 logger = logging.getLogger("myprofile_api")
 
 SUPABASE_URL = os.getenv("SUPABASE_URL", "").rstrip("/")
@@ -429,42 +424,6 @@ def _attach_self_structure_report_validity_meta_if_available(
     except Exception:
         return content_json
 
-
-
-def _normalize_distribution_key(raw: Any) -> Optional[str]:
-    s = str(raw or "").strip()
-    if not s:
-        return None
-    return s if len(s) == 10 else None
-
-
-def _distribution_key_from_requested_at(raw: Any) -> Optional[str]:
-    s = str(raw or "").strip()
-    if not s:
-        return None
-    try:
-        if s.endswith("Z"):
-            s = s[:-1] + "+00:00"
-        dt = datetime.fromisoformat(s)
-        if dt.tzinfo is None:
-            dt = dt.replace(tzinfo=timezone.utc)
-        jst = timezone(timedelta(hours=9))
-        return dt.astimezone(jst).date().isoformat()
-    except Exception:
-        return None
-
-
-async def _enqueue_self_structure_monthly_distribution_candidate(
-    *,
-    user_id: str,
-    distribution_key: Optional[str],
-    report_row: Optional[Dict[str, Any]],
-    period_start: Optional[str],
-    period_end: Optional[str],
-) -> bool:
-    # 2026-03 policy change:
-    # 自己構造分析の月報は生成・保存は継続するが、Push 通知候補には積まない。
-    return False
 
 
 class MyProfileMonthlyEnsureResponse(CumulativeMapMetadata):
@@ -1166,201 +1125,6 @@ async def _fetch_profiles_basic_map(user_ids: list[str]) -> Dict[str, Dict[str, 
 
 
 
-def register_myprofile_legacy_request_routes(app: FastAPI) -> None:
-    """Register retained legacy MyProfile request routes on the given FastAPI app."""
-
-    @app.post("/myprofile/request", response_model=MyProfileRequestCreateResponse)
-    async def create_myprofile_request(
-        body: MyProfileRequestCreateBody,
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> MyProfileRequestCreateResponse:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        requester_user_id = await _resolve_user_id_from_token(access_token)
-        myprofile_code = body.myprofile_code.strip()
-        if not myprofile_code:
-            raise HTTPException(status_code=400, detail="myprofile_code is required")
-
-        target_profile = await _lookup_profile_by_myprofile_code(myprofile_code)
-        if not target_profile:
-            raise HTTPException(status_code=404, detail="User not found for the given myprofile_code")
-
-        owner_user_id = str(target_profile.get("id") or "")
-        owner_display_name = target_profile.get("display_name") or None
-
-        if not owner_user_id:
-            raise HTTPException(status_code=404, detail="User not found for the given myprofile_code")
-
-        if owner_user_id == requester_user_id:
-            raise HTTPException(status_code=400, detail="You cannot request your own MyProfile")
-
-        # If already registered -> idempotent ok
-        if await _is_already_registered(requester_user_id, owner_user_id):
-            return MyProfileRequestCreateResponse(
-                status="already_registered",
-                request_id=None,
-                owner_user_id=owner_user_id,
-                owner_display_name=owner_display_name,
-            )
-
-        # If pending already exists -> return that
-        existing = await _find_existing_pending_request(requester_user_id, owner_user_id)
-        if existing:
-            return MyProfileRequestCreateResponse(
-                status="already_pending",
-                request_id=int(existing.get("id")),
-                owner_user_id=owner_user_id,
-                owner_display_name=owner_display_name,
-            )
-
-        # Create request
-        payload = {
-            "requester_user_id": requester_user_id,
-            "requested_user_id": owner_user_id,
-            "status": "pending",
-        }
-        resp = await _sb_post(
-            "/rest/v1/myprofile_requests",
-            json=payload,
-            prefer="return=representation",
-        )
-        if resp.status_code not in (200, 201):
-            # Unique pending pair index may fire -> try to return existing pending
-            if resp.status_code == 409:
-                existing2 = await _find_existing_pending_request(requester_user_id, owner_user_id)
-                if existing2:
-                    return MyProfileRequestCreateResponse(
-                        status="already_pending",
-                        request_id=int(existing2.get("id")),
-                        owner_user_id=owner_user_id,
-                        owner_display_name=owner_display_name,
-                    )
-            logger.error("Supabase insert myprofile_requests failed: %s %s", resp.status_code, resp.text[:1500])
-            raise HTTPException(status_code=502, detail="Failed to create myprofile request")
-
-        data = resp.json()
-        row = data[0] if isinstance(data, list) and data else (data if isinstance(data, dict) else {})
-        return MyProfileRequestCreateResponse(
-            status="ok",
-            request_id=int(row.get("id")) if row.get("id") is not None else None,
-            owner_user_id=owner_user_id,
-            owner_display_name=owner_display_name,
-        )
-
-    @app.post("/myprofile/requests/{request_id}/accept", response_model=MyProfileRequestActionResponse)
-    async def accept_myprofile_request(
-        request_id: int = Path(..., ge=1),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> MyProfileRequestActionResponse:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        me = await _resolve_user_id_from_token(access_token)
-        req = await _get_request_by_id(request_id)
-
-        if req.get("status") != "pending":
-            raise HTTPException(status_code=400, detail="MyProfile request is not pending")
-
-        requested_user_id = str(req.get("requested_user_id"))
-        requester_user_id = str(req.get("requester_user_id"))
-        if requested_user_id != me:
-            raise HTTPException(status_code=403, detail="You are not allowed to accept this request")
-
-        now = datetime.now(timezone.utc).isoformat()
-        # Update request status
-        resp = await _sb_patch(
-            "/rest/v1/myprofile_requests",
-            params={"id": f"eq.{request_id}"},
-            json={"status": "accepted", "responded_at": now},
-            prefer="return=minimal",
-        )
-        if resp.status_code not in (200, 204):
-            logger.error("Supabase update myprofile_requests failed: %s %s", resp.status_code, resp.text[:1500])
-            raise HTTPException(status_code=502, detail="Failed to accept myprofile request")
-
-        # Create link (viewer -> owner)
-        await _insert_myprofile_link(requester_user_id, requested_user_id)
-        return MyProfileRequestActionResponse(status="ok", request_id=request_id)
-
-    @app.post("/myprofile/requests/{request_id}/reject", response_model=MyProfileRequestActionResponse)
-    async def reject_myprofile_request(
-        request_id: int = Path(..., ge=1),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> MyProfileRequestActionResponse:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        me = await _resolve_user_id_from_token(access_token)
-        req = await _get_request_by_id(request_id)
-
-        if req.get("status") != "pending":
-            raise HTTPException(status_code=400, detail="MyProfile request is not pending")
-
-        requested_user_id = str(req.get("requested_user_id"))
-        if requested_user_id != me:
-            raise HTTPException(status_code=403, detail="You are not allowed to reject this request")
-
-        now = datetime.now(timezone.utc).isoformat()
-        resp = await _sb_patch(
-            "/rest/v1/myprofile_requests",
-            params={"id": f"eq.{request_id}"},
-            json={"status": "rejected", "responded_at": now},
-            prefer="return=minimal",
-        )
-        if resp.status_code not in (200, 204):
-            logger.error("Supabase update myprofile_requests failed: %s %s", resp.status_code, resp.text[:1500])
-            raise HTTPException(status_code=502, detail="Failed to reject myprofile request")
-
-        return MyProfileRequestActionResponse(status="ok", request_id=request_id)
-
-
-    @app.post("/myprofile/requests/{request_id}/cancel", response_model=MyProfileRequestActionResponse)
-    async def cancel_myprofile_request(
-        request_id: int = Path(..., ge=1),
-        authorization: Optional[str] = Header(default=None, alias="Authorization"),
-    ) -> MyProfileRequestActionResponse:
-        access_token = _extract_bearer_token(authorization)
-        if not access_token:
-            raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
-
-        me = await _resolve_user_id_from_token(access_token)
-        req = await _get_request_by_id(request_id)
-
-        if req.get("status") != "pending":
-            raise HTTPException(status_code=400, detail="MyProfile request is not pending")
-
-        requester_user_id = str(req.get("requester_user_id"))
-        if requester_user_id != me:
-            raise HTTPException(status_code=403, detail="You are not allowed to cancel this request")
-
-        now = datetime.now(timezone.utc).isoformat()
-        resp = await _sb_patch(
-            "/rest/v1/myprofile_requests",
-            params={"id": f"eq.{request_id}"},
-            json={"status": "cancelled", "responded_at": now},
-            prefer="return=minimal",
-        )
-        if resp.status_code not in (200, 204):
-            logger.error("Supabase cancel myprofile_requests failed: %s %s", resp.status_code, resp.text[:1500])
-            raise HTTPException(status_code=502, detail="Failed to cancel myprofile request")
-
-        return MyProfileRequestActionResponse(status="ok", request_id=request_id)
-
-
-
-
-    # ------------------------------
-    # Follow / Unfollow (direct link)
-    # - DB: myprofile_links (viewer_user_id -> owner_user_id)
-    # - Writes are performed via service_role to avoid RLS issues on the client.
-    # ------------------------------
-
-
-
 # Current-vocabulary aliases. Physical DB names stay MyProfile-compatible until DB rename.
 SelfStructureLatestEnsureResponse = MyProfileLatestEnsureResponse
 SelfStructureLatestStatusResponse = MyProfileLatestStatusResponse
@@ -1880,7 +1644,6 @@ def register_self_structure_routes(app: FastAPI) -> None:
         force = bool(body.force)
         include_secret = bool(body.include_secret)
         effective_period = (body.period or DEFAULT_MONTHLY_DISTRIBUTION_PERIOD or "28d").strip() or "28d"
-        distribution_origin = bool(body.distribution_origin or str(body.trigger or "").strip() == "internal_rollover")
 
         from analysis_cumulative_service import legacy_watashi_map_tier, require_watashi_map_plan
         from analysis_observed_service import observed_enabled
@@ -1994,11 +1757,6 @@ def register_self_structure_routes(app: FastAPI) -> None:
 
         period_start_iso = _to_iso_z(period_start_utc)
         period_end_iso = _to_iso_z(period_end_utc)
-        distribution_key = (
-            _normalize_distribution_key(body.distribution_key)
-            or _distribution_key_from_requested_at(body.requested_at)
-            or dist_jst.date().isoformat()
-        )
 
         title = SELF_STRUCTURE_MONTHLY_TITLE_BASE
 
@@ -2111,14 +1869,6 @@ def register_self_structure_routes(app: FastAPI) -> None:
         existing_row_is_legacy = bool(existing_row and not existing_row_schema_matches)
 
         if existing_row and (not force) and existing_row_mode_matches and existing_row_schema_matches:
-            if distribution_origin:
-                await _enqueue_self_structure_monthly_distribution_candidate(
-                    user_id=uid,
-                    distribution_key=distribution_key,
-                    report_row=existing_row,
-                    period_start=period_start_iso,
-                    period_end=period_end_iso,
-                )
             return _monthly_response_from_row(
                 existing_row,
                 refreshed=False,
@@ -2324,14 +2074,6 @@ def register_self_structure_routes(app: FastAPI) -> None:
 
             saved_rows = resp2.json()
             saved_row = saved_rows[0] if isinstance(saved_rows, list) and saved_rows and isinstance(saved_rows[0], dict) else payload
-            if distribution_origin:
-                await _enqueue_self_structure_monthly_distribution_candidate(
-                    user_id=uid,
-                    distribution_key=distribution_key,
-                    report_row=saved_row,
-                    period_start=period_start_iso,
-                    period_end=period_end_iso,
-                )
 
             reason = "force" if force else ("missing" if not existing_row else ("mode_mismatch" if not existing_row_mode_matches else ("schema_mismatch" if not existing_row_schema_matches else "force")))
 
@@ -2369,7 +2111,6 @@ def register_follow_graph_routes(app: FastAPI) -> None:
 def register_myprofile_routes(app: FastAPI) -> None:
     """Register all MyProfile-era compat/current routes on the given FastAPI app."""
     register_connect_routes(app)
-    register_myprofile_legacy_request_routes(app)
     register_follow_graph_routes(app)
     register_self_structure_routes(app)
 
@@ -2399,7 +2140,6 @@ __all__ = [
     "SelfStructureLatestStatusResponse",
     "SelfStructureMonthlyEnsureBody",
     "SelfStructureMonthlyEnsureResponse",
-    "register_myprofile_legacy_request_routes",
     "register_self_structure_routes",
     "register_connect_routes",
     "register_follow_graph_routes",

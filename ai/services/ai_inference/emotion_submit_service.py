@@ -31,7 +31,6 @@ from fastapi import HTTPException
 from api_emotion_submit import (
     EmotionItem,
     _extract_bearer_token,
-    _global_summary_activity_date_from_created_at,
     _insert_emotion_row,
     _normalize_categories,
     _normalize_emotions,
@@ -1273,14 +1272,6 @@ async def persist_emotion_submission(
     except Exception:
         pass
 
-    activity_date = _global_summary_activity_date_from_created_at(
-        inserted.get("created_at", effective_created_at)
-    )
-    try:
-        await invalidate_prefix(f"global_summary:{activity_date}:")
-    except Exception:
-        pass
-
     if receipt is None:
         _start_post_submit_background_tasks(
             user_id=str(user_id or "").strip(),
@@ -1472,7 +1463,6 @@ async def persist_emotion_submission(
     return {
         "inserted": inserted,
         "created_at": inserted.get("created_at", effective_created_at),
-        "global_summary_activity_date": activity_date,
         "input_feedback_comment": public_input_feedback_comment,
         "input_feedback_meta": public_input_feedback_meta,
         "normalized": normalized,

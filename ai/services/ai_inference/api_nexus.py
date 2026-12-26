@@ -7,6 +7,7 @@ Nexus read-side routes for the new emotion-generated Reflection feed.
 from __future__ import annotations
 
 import asyncio
+import json
 import inspect
 from datetime import datetime, timedelta, timezone
 from typing import Any, Dict, List, Literal, Optional, Set, Tuple, Union
@@ -21,15 +22,11 @@ from follow_content_visibility import hidden_share_code_owner_ids
 from moderation_store import blocked_user_ids
 from piece_public_read_store import set_native_piece_resonance
 from piece_v2_runtime_control import piece_feature_flags_for_app
-from publish_governance import parse_iso_utc
 from piece_public_read_service import (
-    EMOTION_GENERATED_SOURCE_TYPE,
     NEXUS_PUBLIC_FEED_DEFAULT_LIMIT,
     build_native_resonance_history,
     build_nexus_reflections_payload,
-    build_qna_public_detail_payload,
     build_qna_public_unread_status_payload,
-    delete_nexus_piece_payload,
     mark_nexus_piece_read,
 )
 from api_piece_runtime import (
@@ -65,7 +62,7 @@ class NexusViewerState(BaseModel):
 
 class NexusReflectionItem(BaseModel):
     q_instance_id: str
-    source_type: str = Field(default=EMOTION_GENERATED_SOURCE_TYPE)
+    source_type: str = Field(default="emotion_generated")
     owner: NexusOwner
     question: NexusQuestion
     body: str
@@ -168,7 +165,7 @@ class NexusRecommendUsersResponse(BaseModel):
 NEXUS_SOURCE_PATHS: Dict[str, str] = {
     "emotion_log": "/emotion-log/feed",
     "recommend_users": "/nexus/recommend/users",
-    "history_echoes": "/piece/resonances/pieces",
+    "history_echoes": "/nexus/history/resonances",
 }
 
 
@@ -230,6 +227,8 @@ async def _call_registered_route_json(
         result = endpoint(**kwargs)
         if inspect.isawaitable(result):
             result = await result
+        if isinstance(result, JSONResponse):
+            return json.loads(result.body)
         return jsonable_encoder(result)
     except HTTPException:
         raise
@@ -247,42 +246,16 @@ async def _require_nexus_viewer(authorization: Optional[str]) -> str:
     return str(viewer_id)
 
 
-async def _mixed_resonance_history(app: FastAPI, authorization: Optional[str], order: str,
-                                   limit: int, offset: int, *, status_only: bool = False) -> dict:
+async def _native_resonance_history(authorization: Optional[str], order: str,
+                                    limit: int, offset: int, *, status_only: bool = False) -> dict:
     viewer_id = await _require_nexus_viewer(authorization)
-    # The first offset+limit items of each stream suffice for a merged page.
-    # Any earlier native items beyond the legacy count are known to be skipped.
-    (_, retention), legacy = await asyncio.gather(
-        _resolve_history_retention_for_user(viewer_id),
-        _call_registered_route_json(
-            app, path=NEXUS_SOURCE_PATHS["history_echoes"], detail="Failed to load Nexus resonance history",
-            limit=offset + limit, offset=0, order=order, authorization=authorization,
-        ),
+    _, retention = await _resolve_history_retention_for_user(viewer_id)
+    rows, total = await build_native_resonance_history(
+        viewer_user_id=viewer_id, order=order, limit=limit, offset=offset,
+        retention=retention, status_only=status_only,
     )
-    legacy_total = legacy["total_items"]
-    native_offset = max(0, offset - legacy_total)
-    relative_offset = offset - native_offset
-    native_rows = []
-    needed = relative_offset + limit
-    while len(native_rows) < needed:
-        page, native_total = await build_native_resonance_history(
-            viewer_user_id=viewer_id, order=order, limit=min(needed - len(native_rows), 200),
-            offset=native_offset + len(native_rows), retention=retention, status_only=status_only,
-        )
-        native_rows.extend(page)
-        if not page or native_offset + len(native_rows) >= native_total:
-            break
-
-    # If the requested offset already lies past the count of native reactions,
-    # retain the legacy rows that are still in range after merging the streams.
-    skipped_native = min(native_offset, native_total)
-    if skipped_native < native_offset:
-        relative_offset = offset - skipped_native
-    rows = sorted(legacy["items"] + native_rows, key=lambda item: (
-        parse_iso_utc(item.get("saved_at")) or datetime.min.replace(tzinfo=timezone.utc), item["q_instance_id"],
-    ), reverse=order == "newest")
-    return {"status": "ok", "order": order, "total_items": legacy_total + native_total,
-            "limit": limit, "offset": offset, "items": rows[relative_offset:relative_offset + limit]}
+    return {"status": "ok", "order": order, "total_items": total,
+            "limit": limit, "offset": offset, "items": rows}
 
 
 def _normalize_include_sections(raw: Optional[str]) -> Set[str]:
@@ -366,9 +339,9 @@ def register_nexus_routes(app: FastAPI) -> None:
         limit: int = Query(default=NEXUS_PUBLIC_FEED_DEFAULT_LIMIT, ge=1, le=100),
         user_id: Optional[str] = Query(default=None, description="Optional followed user filter"),
         following_only: bool = Query(default=True),
-        include_piece_v2: bool = Query(default=False),
-        include_piece_v2_resonance: bool = Query(default=False),
-        include_piece_read_state: bool = Query(default=False),
+        include_piece_v2: bool = Query(default=True),
+        include_piece_v2_resonance: bool = Query(default=True),
+        include_piece_read_state: bool = Query(default=True),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> NexusReflectionResponse:
         token = _extract_bearer_token(authorization) if authorization else None
@@ -413,7 +386,7 @@ def register_nexus_routes(app: FastAPI) -> None:
     @app.get("/nexus/pieces/unread-status", response_model=NexusReflectionsUnreadStatusResponse)
     async def nexus_reflections_unread_status(
         response: Response,
-        include_piece_v2: bool = Query(default=False),
+        include_piece_v2: bool = Query(default=True),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> NexusReflectionsUnreadStatusResponse:
         token = _extract_bearer_token(authorization) if authorization else None
@@ -461,12 +434,7 @@ def register_nexus_routes(app: FastAPI) -> None:
         if not viewer_user_id:
             raise HTTPException(status_code=401, detail="Invalid token")
 
-        payload = await build_qna_public_detail_payload(
-            viewer_user_id=str(viewer_user_id),
-            q_instance_id=q_instance_id,
-            mark_viewed=bool(mark_viewed),
-        )
-        return NexusReflectionDetailResponse(**payload)
+        raise HTTPException(410, "Legacy Piece detail has been retired")
 
     @app.delete("/nexus/pieces/{q_instance_id}", response_model=NexusPieceDeleteResponse)
     async def nexus_piece_delete(
@@ -481,11 +449,7 @@ def register_nexus_routes(app: FastAPI) -> None:
         if not viewer_user_id:
             raise HTTPException(status_code=401, detail="Invalid token")
 
-        payload = await delete_nexus_piece_payload(
-            viewer_user_id=str(viewer_user_id),
-            q_instance_id=str(q_instance_id or "").strip(),
-        )
-        return NexusPieceDeleteResponse(**payload)
+        raise HTTPException(410, "Legacy Piece deletion has been retired")
 
     @app.get("/nexus/emotion-log", response_model=Any)
     async def nexus_emotion_log(
@@ -524,7 +488,7 @@ def register_nexus_routes(app: FastAPI) -> None:
         limit: int = Query(default=20, ge=1, le=100),
         offset: int = Query(default=0, ge=0),
         order: str = Query(default="newest", description="newest | oldest"),
-        include_piece_v2: bool = Query(default=False),
+        include_piece_v2: bool = Query(default=True),
         status_only: bool = Query(default=False),
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> Any:
@@ -532,19 +496,13 @@ def register_nexus_routes(app: FastAPI) -> None:
         if order_key not in ("newest", "oldest"):
             order_key = "newest"
         if include_piece_v2 and piece_feature_flags_for_app(app)["piece_v2_public_read_enabled"]:
-            result = await _mixed_resonance_history(app, authorization, order_key, limit, offset, status_only=status_only)
+            result = await _native_resonance_history(authorization, order_key, limit, offset, status_only=status_only)
             if not piece_feature_flags_for_app(app)["piece_v2_public_read_enabled"]:
                 raise HTTPException(503, "Piece publication unavailable", headers={"Cache-Control": "private, no-store"})
         else:
-            result = await _call_registered_route_json(
-                app,
-                path=NEXUS_SOURCE_PATHS["history_echoes"],
-                detail="Failed to load Nexus resonance history",
-                limit=int(limit),
-                offset=int(offset),
-                order=order_key,
-                authorization=authorization,
-            )
+            await _require_nexus_viewer(authorization)
+            result = {"status": "ok", "order": order_key, "total_items": 0,
+                      "limit": limit, "offset": offset, "items": []}
         if status_only:
             result = {
                 "status": "ok",
@@ -558,6 +516,7 @@ def register_nexus_routes(app: FastAPI) -> None:
 
     @app.get("/nexus/bootstrap")
     async def nexus_bootstrap(
+        response: Response,
         include: Optional[str] = Query(
             default=None,
             description="Comma-separated sections. Default: reflections. Use all for every Nexus tab.",
@@ -573,6 +532,7 @@ def register_nexus_routes(app: FastAPI) -> None:
         if not viewer_user_id:
             raise HTTPException(status_code=401, detail="Invalid token")
 
+        response.headers["Cache-Control"] = "private, no-store"
         include_sections = _normalize_include_sections(include)
         sections: Dict[str, Any] = {}
         errors: Dict[str, str] = {}
@@ -587,13 +547,11 @@ def register_nexus_routes(app: FastAPI) -> None:
 
         tasks = []
         if "reflections" in include_sections:
-            tasks.append(_load_section("reflections", build_nexus_reflections_payload(
-                viewer_user_id=str(viewer_user_id),
-                target_user_id=None,
-                sort="latest",
-                limit=int(reflection_limit),
-                following_only=True,
-            )))
+            tasks.append(_load_section("reflections", _call_registered_route_json(
+                app, path="/nexus/pieces", detail="Failed to load Nexus pieces",
+                response=Response(), sort="latest", limit=int(reflection_limit),
+                following_only=True, include_piece_v2=True, include_piece_v2_resonance=True,
+                include_piece_read_state=True, authorization=authorization)))
         if "emotion_log" in include_sections:
             tasks.append(_load_section("emotion_log", _call_registered_route_json(
                 app, path=NEXUS_SOURCE_PATHS["emotion_log"], detail="Failed to load Nexus emotion log",
