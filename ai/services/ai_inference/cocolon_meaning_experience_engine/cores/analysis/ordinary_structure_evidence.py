@@ -1563,7 +1563,8 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_quoted_speakers=False, allow_repeated_corrections=False,
                                   allow_scoped_corrections=False, allow_acceptance_reasons=False, allow_deferred_replies=False,
                                   allow_paired_requests=False, allow_short_answers=False, allow_activity_places=False,
-                                  allow_travel_changes=False, allow_contact_reasons=False, preview_answers=False, pending_appraisals=()):
+                                  allow_travel_changes=False, allow_contact_reasons=False, allow_activity_times=False,
+                                  preview_answers=False, pending_appraisals=()):
     from .acceptance_reasons import has_reason_revision
     from .ordinary_choice_evidence import _STOPS, ordinary_choices
     from .semantic_admission import (_bound_choice, _named_choice_object, _primary_structure_origins,
@@ -1767,6 +1768,11 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             used.update(source_fields[roots[0]['field']]['record'] for roots, _, _ in entry['scenes'])
     if allow_travel_changes:
         from .travel_changes import structures
+        for entry in structures(source_material, diary_origins, occupied):
+            candidates.append(entry)
+            used.update(source_fields[roots[0]['field']]['record'] for roots, _, _ in entry['scenes'])
+    if allow_activity_times:
+        from .activity_times import structures
         for entry in structures(source_material, diary_origins, occupied):
             candidates.append(entry)
             used.update(source_fields[roots[0]['field']]['record'] for roots, _, _ in entry['scenes'])
