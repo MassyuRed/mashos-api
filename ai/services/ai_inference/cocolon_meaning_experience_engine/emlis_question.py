@@ -4467,7 +4467,8 @@ _CONSULT_OPTIONS = _daily_pair(_CONSULT_SOMEONE, _WORK_ALONE)
 _EVENT_WHEN = r'(?:(?:今度|次|今週|来週|週末|今月|来月|今日|明日|土曜(?:日)?|日曜(?:日)?)の)?'
 _EXHIBITION = r'(?:写真展|展覧会|展示会|個展|作品展|美術館|博物館|科学館|図書館|映画館|演奏会|コンサート)'
 _GATHERING = r'(?:同窓会|懇親会|交流会|食事会|飲み会|読書会|勉強会|説明会|イベント|歓迎会|送別会)'
-_COURSE = r'(?:(?:陶芸|料理|英会話|書道|絵画|ヨガ|音楽|写真|水泳)教室|(?:市民|公開|体験|オンライン)?講座|講習会|研修|セミナー|ワークショップ|体験レッスン)'
+_COURSE_SUBJECT = r'(?:陶芸|料理|英会話|書道|絵画|ヨガ|音楽|写真|水泳)'
+_COURSE = rf'(?:{_COURSE_SUBJECT}(?:教室(?:の体験レッスン)?|の体験レッスン)|(?:市民|公開|体験|オンライン)?講座|講習会|研修|セミナー|ワークショップ|体験レッスン)'
 _EVENT_CHECK = r'(?:日程|開催日|開催日時|予定表|予定|カレンダー|時間|会場|場所|行き方|料金|費用|参加費|交通費)'
 _READ_INVITE = r'(?:案内|案内文|パンフレット|メール)を(?:読んだ|読みました|見た|見ました|読み返した|読み返しました)'
 _VISIT_WISH = r'(?:久しぶりに|直接|ゆっくり)?(?:(?:友達|友人|みんな)と(?:話し|会い)|(?:友達|友人|みんな)に会い|交流し|楽しみ)たい'
@@ -4487,7 +4488,7 @@ _EVERYDAY_OPTIONS = re.compile(
     rf'(?P<consult>{_CONSULT_OPTIONS}|{_CONSULT_SOMEONE}か(?:どうか)?)|'
     rf'(?P<outing>{_INVITED_BY}{_EVENT_WHEN}(?:{_EXHIBITION}|{_GATHERING})に(?:行く|行こう)か(?:どうか|[、，,]?行かないか)?)|'
     rf'(?P<attendance>{_INVITED_BY}{_EVENT_WHEN}(?:{_GATHERING}|{_COURSE})に参加(?:する|しよう)か(?:どうか|[、，,]?参加しないか)?)|'
-    rf'(?P<enrollment>{_EVENT_WHEN}{_COURSE}に申し込(?:む|もう)か(?:どうか|[、，,]?(?:今回は)?見送るか)?)|'
+    rf'(?P<enrollment>{_INVITED_BY}{_EVENT_WHEN}{_COURSE}に申し込(?:む|もう)か(?:どうか|[、，,]?(?:今回は)?見送るか)?)|'
     rf'{_TASK_OPTIONS})'
     r'(?P<link>で|を|は)?[、，,]?(?P<degree>まだ(?:少し|ちょっと)?|少し|ちょっと)?'
     r'(?P<state>迷う|迷います|迷ってい?(?:る|ます)|悩む|悩みます|悩んでい?(?:る|ます)|'
@@ -4498,7 +4499,7 @@ _EVERYDAY_ACTIONS = {
                           r'(?:資料|メモ|メール|メッセージ)を(?:読み返し|確認し|見直し)(?:た|ました)'),
     'outing': re.compile(rf'(?:{_EVENT_CHECK}|開館時間|営業時間|開演時間|入場料|休館日|天気予報)を(?:調べ|確認し|見)(?:た|ました)|{_READ_INVITE}'),
     'attendance': re.compile(rf'{_EVENT_CHECK}を(?:調べ|確認し|見)(?:た|ました)|{_READ_INVITE}'),
-    'enrollment': re.compile(rf'(?:{_EVENT_CHECK}|受講料|締め?切り?|募集要項|申込期限|内容)を(?:調べ|確認し|見)(?:た|ました)|{_READ_INVITE}'),
+    'enrollment': re.compile(rf'(?:{_EVENT_CHECK}|受講料|締め?切り?|募集要項|申込期限|持ち物|開催時間|空き状況|内容)を(?:調べ|確認し|見)(?:た|ました)|{_READ_INVITE}'),
     **{kind: re.compile(rf'(?:予定表|予定|カレンダー|明日の予定|時計|{task.preparation})を(?:見|調べ|確認し)(?:た|ました)')
        for kind, task in _TIMED_TASKS.items()},
     'meal': re.compile(r'(?:冷蔵庫(?:の中)?|食材|献立|メニュー|近くの店|お店|予算)を(?:見|調べ|確認し)(?:た|ました)'),
@@ -4722,7 +4723,7 @@ _DAILY_TOPICS = {
     'consult': rf'(?:{_HELP_CONTACT}|相手)の(?:負担|都合|反応|時間|予定|気持ち)|伝え方|相談の仕方|締め?切り?|時間|進め方',
     'outing': '混雑|天気|雨|時間|帰りの時間|入場料|交通費|費用|体調|体力|予定|行き方',
     'attendance': '参加費|費用|交通費|日程|予定|帰りの時間|翌日の予定|体調|体力|参加者|雰囲気|時間',
-    'enrollment': '日程|時間|費用|受講料|参加費|締め?切り?|申込期限|内容|難しさ|仕事との両立|通えるかどうか',
+    'enrollment': '日程|時間|開催時間|持ち物|空き状況|費用|受講料|参加費|締め?切り?|申込期限|内容|難しさ|仕事との両立|通えるかどうか',
     **{kind: f'明日の予定|疲れ|体調|時間|睡眠時間|眠気|体力|{task.concern}'
        for kind, task in _TIMED_TASKS.items()},
     'meal': '帰宅時間|帰りの時間|時間|疲れ|予算|食費|出費|栄養(?:バランス)?|食材|洗い物|後片付け|準備の時間',
@@ -4760,7 +4761,7 @@ _DAILY_CRITERIA = {
     'consult': '相手の時間|相手の都合|相手の気持ち|自分の気持ち|自分で考えること|自分のペース|正確さ|締め?切り?',
     'outing': '時間|体調|体力|自分のペース|予算|ゆっくり見られること|休む時間',
     'attendance': '時間|帰りの時間|体調|体力|予算|翌日の予定|次の日の予定|自分の気持ち|自分のペース',
-    'enrollment': '学べる内容|内容|予算|日程|自分の時間|仕事との両立|通いやすさ|続けられること',
+    'enrollment': '学べる内容|内容|予算|日程|自分の時間|自分のペース|仕事との両立|通いやすさ|続けられること',
     **{kind: f'体調|睡眠時間|休む時間|体力|自分のペース|明日の予定|{task.value}'
        for kind, task in _TIMED_TASKS.items()},
     'meal': '休む時間|食費|予算|時間|手軽さ|おいしさ|栄養(?:バランス)?|体調|食事の時間|ゆっくり食べられること',
@@ -4822,9 +4823,15 @@ def _everyday_followup(scene, rows):
                 'attendance': 'もし参加するとしたら、どんなことをしたいですか？',
                 'enrollment': 'もし申し込むとしたら、どんなことをしてみたいですか？',
             }
+            if scene.daily_choice == 'enrollment' and 'の体験レッスン' in scene.subject:
+                ask['enrollment'] = 'もし参加するとしたら、どんなことを試してみたいですか？'
             return 'pending_wish', f"{first['topic']}が{degree}{concern}のですね。{ask[scene.daily_choice]}"
         if len(rows) == 2:
-            return 'pending_priority', f"{rows[1]['wish']}のですね。{scene.daily_decision}を決めるとき、何を大切にしたいですか？"
+            decision = scene.daily_decision
+            if scene.daily_choice == 'enrollment' and ('誘われた' in decision or 'の体験レッスン' in decision):
+                # The previous turns already named this specific class.
+                decision = '申し込むかどうか'
+            return 'pending_priority', f"{rows[1]['wish']}のですね。{decision}を決めるとき、何を大切にしたいですか？"
         return None
     if len(rows) == 1:
         topic, mood = rows[0]['topic'], rows[0]['mood']

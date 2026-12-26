@@ -9,6 +9,11 @@ from test_analysis_ordinary_structures import _recorded_pairs
 
 
 @pytest.mark.parametrize('records', [
+    (('時間に余裕があった。', '歩いて帰った。'), ('時間が足りなかった。', 'バスで帰った。')),
+    (('時間に余裕がありました。', '自転車で帰りました。'), ('時間がありませんでした。', '電車で帰りました。')),
+    (('体力が残っていたので', '歩いて帰った。'), ('体力が残っていなかったので', 'タクシーで帰った。')),
+    (('気力が残っていました。', '公園まで歩きました。'), ('気力が残っていませんでした。', '部屋で休みました。')),
+    (('時間に余裕があった。', '徒歩で帰った。'), ('時間がなかった。', '自転車で帰った。')),
     (('時間に余裕があった。', '夕食を作った。'), ('時間が足りなかった。', 'お弁当を買った。')),
     (('体力が残っていた', '公園まで歩いた。'), ('体力が残っていなかった', '部屋で休んだ。')),
     (('気力に余裕があった。', '散歩に出かけた。'), ('気力がもう残っていなかった。', '家で休んだ。')),
@@ -59,3 +64,12 @@ def test_no_split_pair_from_distinct_purchases_or_conflicting_examples():
     remote = ('時間がなかった。', 'ネットで食材を注文した。')
     assert not _recorded_pairs([shop, ('時間がなかった。', 'ネットで洗剤を注文した。')], 'daily_context')
     assert not _recorded_pairs([shop, remote, ('時間に余裕があった。', 'ネットで食材を注文した。')], 'daily_context')
+
+
+@pytest.mark.parametrize('action', [
+    '弟が歩いて帰った。', '歩いて帰りたかった。', '徒歩で帰る予定だった。', '歩いて帰ったらしい。',
+    '歩いて帰った。訂正、バスで帰った。', '自転車で行った。', '自転車で帰っていない。',
+])
+def test_homeward_mode_requires_my_completed_return_trip(action):
+    assert not _recorded_pairs([('時間がありました。', action),
+                                ('時間が足りませんでした。', '電車で帰りました。')], 'daily_context')

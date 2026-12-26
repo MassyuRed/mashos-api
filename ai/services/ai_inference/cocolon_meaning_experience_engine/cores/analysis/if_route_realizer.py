@@ -976,6 +976,8 @@ _IF_CONTACT_ROLES = """
 伝える人は自分です。相手が複数でも、自分が誰に何を知らせるのかを一文にまとめます。知らせたいだけなら返事を待つ段階は加えません。二文目には次もどんな基準で伝え方を選ぶかを書きます。"""
 _IF_LIMIT_NOTICE = """
 本人が書いた用件を、それぞれの案でも同じ言葉で繰り返します。用件を一つに絞って、宛先は本人が挙げた二人だけです。それぞれに短い文を送る、会ったときに直接伝える、一人ずつにメモを渡すなどの異なる行動を考え、手段を選ぶ基準まで書きます。"""
+_IF_SEPARATE_METHODS = """
+各案の第一文に、どうやって二人に知らせるのかを具体的に書きます。一案目は二人にそれぞれ手紙を書く場面、二案目は会ったとき二人に直接話す場面、三案目は伝える内容をメモして二人に手渡す場面です。条件はrequired_conditionsだけに書きます。避ける手段を繰り返すだけでは本人の行動になりません。"""
 _IF_CONTACT_METHOD = """
 連絡する相手ごとに、本人が避けたいと書いた方法を確かめます。連絡を提案するときは、誰にどの方法で伝えるかを具体的に書き、その人への連絡に使わないと決めた方法は選びません。相手の都合や返事を決めつけません。"""
 _IF_STUDY_HELP = """
@@ -1854,6 +1856,11 @@ def prepare_if_model_request(request, *, response=None):
                     if response is not None:
                         variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
                     message += _IF_LIMIT_NOTICE
+                    if (len(constraints) == 2 and request.requested_candidate_count == 3
+                            and _two_method_notice(intent['text'], [s['text'] for s in constraints])):
+                        if response is not None:
+                            variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
+                        message += _IF_SEPARATE_METHODS
             variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
@@ -3348,6 +3355,20 @@ _NOTICE_STEP = re.compile(
     r'(?:確認|返事|返信)を(?:求め|お願いし)ます。')
 
 
+def _two_method_notice(intent, limits):
+    # Only guide the two complementary, explicit contact exclusions. A
+    # correction, another recipient or an extra condition keeps the old plan.
+    match = _NOTICE_INTENT.fullmatch(intent)
+    if not match or match['one'] == match['two']:
+        return False
+    line = re.compile(rf'(?P<name>{_CONTACT})には? *LINE *(?:を)?使わない(?:です)?。?')
+    phone = re.compile(rf'(?P<name>{_CONTACT})には?電話(?:を)?かけ(?:たく)?ない(?:です)?。?')
+    for first, second in (limits, limits[::-1]):
+        if (x := line.fullmatch(first)) and (y := phone.fullmatch(second)):
+            return {match['one'], match['two']} == {x['name'], y['name']}
+    return False
+
+
 _NOTICE_DIRECT = 'two-recipient-direct-v1'
 _NOTICE_BY_HAND = re.compile(
     rf'(?P<one>{_CONTACT})には会った(?:時|とき)に口頭で伝えます。'
@@ -4191,7 +4212,7 @@ def _realize_model_set(prepared, response, packet):
     # The added instruction constrains generation only. Keep using the
     # same three-way reading and receipt validation as the original prompt.
     instruction = (prepared.messages()[0]['content'].removesuffix(_IF_CONTACT_METHOD)
-                   .removesuffix(_IF_LIMIT_NOTICE).removesuffix(_IF_CONTACT_ROLES)
+                   .removesuffix(_IF_SEPARATE_METHODS).removesuffix(_IF_LIMIT_NOTICE).removesuffix(_IF_CONTACT_ROLES)
                    .replace(_IF_VOLUNTARY_VOICE, '').removesuffix(INVITATION_REPLY_V1)
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_WAIT_FOR_WORDS)

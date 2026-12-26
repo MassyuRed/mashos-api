@@ -620,7 +620,7 @@ def build_piece_model_messages(prepared, *, include_authoring_constraints=False,
         slots = control['field_slots']
         if (include_authoring_constraints and len(sources) == 1
                 and set(slots) == {'memo_0', 'memo_action_1'}
-                and slots['memo_0']['literal'].endswith(('て、', 'って', 'けど、', 'ますが、'))
+                and slots['memo_0']['literal'].endswith(('て、', 'って', 'いて', 'くて', 'いっぱいで、', 'けど、', 'ますが、'))
                 and 'layout_fit_max_characters' not in control):
             instruction += ('\nこの一文は二つの欄に分かれています。memo_0には途中で終わる思考欄のliteralだけを、'
                             'memo_action_1には続く行動欄のliteralだけを、読点も含めてそのまま写します。'

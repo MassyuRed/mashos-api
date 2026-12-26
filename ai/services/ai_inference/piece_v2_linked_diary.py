@@ -939,8 +939,20 @@ _ROUTINE_PAIRS = tuple(
 def _routine_pair(memo, action):
     # Only preserve a connective the author wrote. Never insert one
     # or remove the punctuation between two independent statements.
-    if memo in ('寝坊して、', '寝坊してしまって、', '寝坊して', '寝坊してしまって'):
-        return (memo + action,) if _routine_pair('寝坊した', action) else None
+    # Recognise a written continuation using the same closed pairs as
+    # the complete sentences. Only the matching key is inflected.
+    part = memo.removesuffix('、')
+    if part.endswith(('て', 'で')):
+        if part.endswith('くて'):
+            key = part[:-2] + 'かった'
+        elif part.endswith('いっぱいで'):
+            key = part[:-1] + 'だった'
+        elif part.endswith('て'):
+            key = part[:-1] + 'た'
+        else:
+            key = ''
+        if key and any(reason.fullmatch(key) and event.fullmatch(action) for reason, event in _ROUTINE_PAIRS):
+            return (memo + action,)
     join = _BOUNDARY.search(memo)
     state = memo[:join.start()] if join else memo.removesuffix('。')
     if any(reason.fullmatch(state) and event.fullmatch(action) for reason, event in _ROUTINE_PAIRS):

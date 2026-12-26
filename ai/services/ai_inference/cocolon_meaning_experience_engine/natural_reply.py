@@ -9471,7 +9471,12 @@ def _possible_action_response(scene, rows, original, feeling, action):
     an ideal outcome means the writer has consulted, gone or enrolled."""
     status = scene.daily_status
     kind = scene.daily_choice
+    course = kind == 'enrollment' and ('誘われた' in scene.subject or 'の体験レッスン' in scene.subject)
     if not rows:
+        if course and action and feeling and original.get('emotions') == ['不安']:
+            follow = ('誘われたときも、ご自身のペースで考えられますように。'
+                      if '誘われた' in scene.subject else 'ご自身に合うかどうか、ゆっくり考えられますように。')
+            return scene.observation + f'今の{feeling}も伝わってきました。' + follow
         if action and feeling and kind in ('outing', 'enrollment') and original.get('emotions') == ['不安']:
             return (scene.observation + f'今の{feeling}も伝わってきました。'
                     + ('ご自身のペースで、行くかどうかを考えられますように。' if kind == 'outing' else
@@ -9495,6 +9500,8 @@ def _possible_action_response(scene, rows, original, feeling, action):
             if feeling and original.get('emotions') == ['不安']:
                 if kind == 'outing' and first['topic'] == '帰りの時間':
                     return text + f'今の{feeling}も伝わってきました。帰る時間も含めて、無理のない予定を考えられますように。'
+                if course and first['topic'] == '仕事との両立':
+                    return text + f'今の{feeling}も伝わってきました。お仕事と無理なく両立できるか、ゆっくり考えられますように。'
                 if kind == 'enrollment' and first['topic'] in ('費用', '受講料'):
                     return text + f'今の{feeling}も伝わってきました。費用の面でも、ご自身が納得できる選択ができますように。'
             if kind == 'consult' and feeling:
@@ -9510,7 +9517,9 @@ def _possible_action_response(scene, rows, original, feeling, action):
     elif feeling:
         detail = f'{action}ことも、' if action else ''
         text = f'{status}のですね。{detail}今の{feeling}も伺いました。'
-    if kind == 'consult':
+    if course:
+        text += f'{concern}一方で、{wish}というお気持ちも伝わってきました。'
+    elif kind == 'consult':
         text += f'{concern}中で、{wish}というお気持ちも伝わってきました。'
     else:
         condition = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む'}[kind]
@@ -9519,6 +9528,8 @@ def _possible_action_response(scene, rows, original, feeling, action):
         return text
     value = rows[2]['value'].replace('自分の', 'ご自身の')
     if value.endswith('たい'):
+        if course and value.endswith('を重視したい'):
+            return text + f'申し込むかどうかを決めるときは、{value}のですね。'
         if value.endswith('を重視したい') and kind in ('outing', 'enrollment'):
             return text + f'決めるうえで、{value}という思いも伝わってきました。'
         return text + f'今回は、{value}という思いもあるのですね。'

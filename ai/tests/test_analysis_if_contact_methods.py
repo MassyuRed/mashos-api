@@ -61,6 +61,17 @@ def test_another_sender_recipient_incoming_call_and_negated_or_quoted_actions_ar
 
 
 @pytest.mark.parametrize('limit,step,allowed', [
+    ('父にはLINEを使わない。', '父には LINE で日程を伝えます。', False),
+    ('父には LINE を使わない。', '父にはLINE のメッセージで日程を知らせます。', False),
+    ('父にはLINEを使わない。', 'LINE のテキストメッセージで父に日程を伝えます。', False),
+    ('父にはLINEを使わない。', '父に LINE のメッセージを送ります。', False),
+    ('父にはLINEを使わない。', '兄には LINE で日程を伝えます。', True),
+    ('父にはLINEを使わない。', '父には LINE を送らない。', True),
+    ('父にはLINEを使わない。', '「父には LINE で伝えます」と書いたメモを読みます。', True),
+    ('父にはLINEを使わない。', '父から LINE のメッセージを受け取ります。', True),
+    ('父にはLINEを使わない。', '父に LINE の通知設定を尋ねます。', True),
+    ('父にはLINEを使わない。訂正、父には LINE を使ってもいい。', '父にLINEで知らせます。', True),
+    ('父にはLINEを使わない。訂正、兄には LINE を使ってもいい。', '父にLINEで知らせます。', False),
     ('父親には電話をしません。', '父に電話します。', False),
     ('兄へはメールで連絡したくありません。', 'メールで兄に収穫日を知らせます。', False),
     ('兄にはメールを送らない。', '兄と父にメールを送ります。', False),

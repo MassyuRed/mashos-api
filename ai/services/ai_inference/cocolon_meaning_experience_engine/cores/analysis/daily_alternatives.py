@@ -38,6 +38,8 @@ _ACTIONS = (
     ('食事の用意', '購入', r'(?:(?:スーパー|コンビニ)で)?(?:お?弁当|お?惣菜|お?そうざい)を', '買って帰った', '買って帰りました'),
     ('買い方', '店頭', r'(?:(?:店|近所の店|スーパー|薬局|ドラッグストア)で)(?P<item>日用品|洗剤|食料品|食材)を', '買った', '買いました'),
     ('買い方', '通販', r'(?:(?:ネット|通販|オンライン)で)(?P<item>日用品|洗剤|食料品|食材)を', '注文した', '注文しました'),
+    ('帰り道', '徒歩', r'(?:歩いて|徒歩で)', '帰った', '帰りました'),
+    ('帰り道', '自転車', r'自転車で', '帰った', '帰りました'),
     ('帰り道', '移動', r'(?:バス|電車|タクシー|別の路線|別の道)で', '帰った', '帰りました'),
     ('帰り道', '待機', r'(?:駅|バス停|店先)で', '雨宿りした', '雨宿りしました'),
     ('帰り道', '待機', r'(?:駅|バス停)で(?:電車|バス|列車)を', '待った', '待ちました'),
@@ -125,10 +127,19 @@ def node_guidance(material):
     return ''
 
 
+# Polite full statements in a separate field carry the same evidence
+# as their plain equivalents. Keep the actual words in displayed quotes.
+_POLITE_CAPACITY = re.compile(
+    r'(?P<resource>時間|体力|気力)(?:[にの](?:まだ|もう)?余裕)?が'
+    r'(?:(?P<enough>(?:まだ|十分に?)?(?:ありました|残っていました))|'
+    r'(?:もう|ほとんど|あまり)?(?:ありませんでした|残っていませんでした)|足りませんでした)')
+
+
 def capacity_state(text):
     if len(text) > 120:
         return None
-    return _CAPACITY.fullmatch(_SELF.sub('', text.removesuffix('。'), count=1))
+    body = _SELF.sub('', text.removesuffix('。'), count=1)
+    return _CAPACITY.fullmatch(body) or _POLITE_CAPACITY.fullmatch(body)
 
 
 def _context(text):
