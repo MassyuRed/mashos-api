@@ -189,6 +189,12 @@ def test_review_requires_the_whole_reply_with_the_check_before_it(judgement, acc
 @pytest.mark.parametrize('evidence, accepted', [
     ('弟に確認してから断った', True),
     ('私は先輩から写真展の会場設営を頼まれた。弟に確認してから断った', True),
+    ('弟に確認してから断った。', True),
+    ('私は先輩から写真展の会場設営を頼まれた。弟に確認してから断った。', True),
+    ('弟に確認してから断った。。', False),
+    ('弟に確認してから断った。理由は不明。', False),
+    ('弟に確認してから断った？', False),
+    ('私は先輩から写真展の会場設営を頼まれた。母に確認してから断った。', False),
     ('私は店長から写真展の会場設営を頼まれた。弟に確認してから断った', False),
     ('私は先輩から写真展の会場設営を頼まれた。姉に確認してから断った', False),
     ('断った', False),

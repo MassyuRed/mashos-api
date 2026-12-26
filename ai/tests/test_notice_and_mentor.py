@@ -81,7 +81,7 @@ def test_issued_scope_paraphrase_matches_only_this_hypothetical_scene(body):
 
 @pytest.mark.parametrize('wish,limits,guidance', [
     ('発表会の日時を母と姉に伝えたい。', ('母には電話をかけたくない。', '姉にはメールを送らない。'),
-     if_route._IF_LIMIT_NOTICE),
+     if_route._IF_LIMIT_NOTICE + if_route._IF_TWO_ADDRESSEES),
     ('仕事の進め方で悩んでいる弟の話を聞きたい。', ('弟の話を遮らない。', '弟に求められるまで助言をしない。'),
      if_route._IF_WAIT_FOR_WORDS),
 ])

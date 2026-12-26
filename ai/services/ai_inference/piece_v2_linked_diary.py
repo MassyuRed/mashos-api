@@ -941,10 +941,26 @@ _ROUTINE_CONDITIONS = (
      r'(?:公園を一周し(?:た|て、?ベンチで(?:少し)?休んだ)|外の空気を吸いに行った|(?:カフェ|喫茶店)に寄って、?(?:コーヒー|お茶)を飲んだ)'),
     (r'(?:(?:食費|お金)を)?節約したかった', _ROUTINE_FOOD),
 )
+# Match the whole action. A pause does not imply feeling calmer, and
+# skipping dinner preparation does not mean the person skipped dinner.
+_REST_CONDITIONS = (
+    (r'(?:(?:気持ち|心|気分)を落ち着かせたかった|落ち着きたかった|緊張し(?:てい?)?た|落ち着かなかった)',
+     r'深呼吸(?:を)?して、?(?:少し|ちょっと|しばらく)?(?:休んだ|休みました|休憩した|休憩しました|横になった|横になりました)'),
+    (r'疲れ(?:てい?)?た|眠かった|しんどかった|(?:仕事|残業)が長引いた',
+     rf'{_MEALS}を(?:作らずに|作らないで)、?(?:早めに|そのまま)?(?:寝た|寝ました|横になった|横になりました)'),
+    (r'(?:気分|調子|体調)が(?:よかった|良かった)|気分転換(?:を)?したかった|気分を変えたかった',
+     r'外に出て、?(?:近所を|公園を|家の周りを)?(?:少し|ちょっと|ゆっくり)?(?:散歩した|散歩しました|歩いた|歩きました)'),
+    (r'体調が(?:悪かった|よくなかった)|疲れ(?:てい?)?た',
+     r'(?:早めに(?:仕事|作業|練習)を|(?:仕事|作業|練習)を早めに)切り上げて、?(?:家に|自宅に)?帰(?:った|りました)'),
+    (r'(?:(?:明日|仕事|学校)のことを考えると)?(?:不安|心配)だった|緊張し(?:てい?)?た',
+     r'(?:なかなか|あまり|ほとんど|全然)?(?:眠れ|寝つけ|寝付け)(?:なかった|ませんでした)'),
+)
 _ROUTINE_PAIRS = tuple(
     (re.compile(rf'(?:{_ROUTINE_DAY})?(?:{reason})'),
      re.compile(rf'(?:帰りに|帰り道に|仕事帰りに|昼休みに)?(?:{event})。?'))
-    for reason, event in _ROUTINE_CONDITIONS)
+    for reason, event in _ROUTINE_CONDITIONS) + tuple(
+    (re.compile(rf'{_MOOD_LEAD}(?:{state})'), re.compile(rf'(?:{event})。?'))
+    for state, event in _REST_CONDITIONS)
 
 
 def _routine_pair(memo, action):
@@ -956,7 +972,7 @@ def _routine_pair(memo, action):
     if part.endswith(('て', 'で')):
         if part.endswith('くて'):
             key = part[:-2] + 'かった'
-        elif part.endswith('いっぱいで'):
+        elif part.endswith(('いっぱいで', '不安で', '心配で')):
             key = part[:-1] + 'だった'
         elif part.endswith('て'):
             key = part[:-1] + 'た'

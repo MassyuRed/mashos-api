@@ -309,6 +309,13 @@ def _decision(text, question, start, end):
     return who, item.task, time + action
 
 
+def _same_limit_kind(old, new):
+    # The issued question still has to accept each complete value. Never
+    # switch between a task and a duration, or infer a unit from a revision.
+    return any(pattern.fullmatch(old) and pattern.fullmatch(new)
+               for pattern in (_TASK_LIMIT, _TIME_LIMIT, _YEN_LIMIT))
+
+
 def _theme(theme, question, text):
     def read(part):
         return _single_theme(theme, question, part)
@@ -316,8 +323,8 @@ def _theme(theme, question, text):
     def revise(previous, old, new):
         # Revalidate both the named criterion and the complete new answer
         # against the same issued priority question.
-        if (previous[2] == old and old != new and _TASK_LIMIT.fullmatch(old)
-                and _TASK_LIMIT.fullmatch(new) and read(old) == previous):
+        if (previous[2] == old and old != new and _same_limit_kind(old, new)
+                and read(old) == previous):
             revised = read(new)
             if revised == (*previous[:2], new):
                 return revised
@@ -582,7 +589,7 @@ def _restated_change(text, quote):
     if not change or change[1] == change[2]:
         return False
     old, new = change.groups()
-    if first == old and _TASK_LIMIT.fullmatch(old) and _TASK_LIMIT.fullmatch(new):
+    if first.removesuffix('です') == old and _same_limit_kind(old, new):
         return True
     return _single_reason(first) == old and _answer_reasons(text) == (new,)
 
@@ -597,6 +604,19 @@ def _covered_answer(text, quotes, allowed):
         return True
     if len(quotes) == 1 and _restated_change(text, quotes[0][1]):
         return True
+    # A selected sentence and a larger selection starting at that same
+    # sentence can overlap. Accept only ordered complete sentences, including
+    # every correction marker. Each replacement is still validated downstream.
+    sentences = re.findall(r'[^。]+。?', text)
+    if (len(sentences) >= 2 and ''.join(sentences) == text
+            and all(s.startswith('訂正、') and _QUOTED_CHANGE.fullmatch(s[3:]) for s in sentences[1:])):
+        excerpts = [q for _, q in quotes]
+        if excerpts == [*sentences, text]:
+            return True
+        if (excerpts[:-1] == sentences[:-1] and text.endswith(excerpts[-1])
+                and excerpts[-1].startswith(('訂正、', sentences[0])) and excerpts[-1] != sentences[-1]
+                and (excerpts[-1] == text or text[:-len(excerpts[-1])].endswith('。'))):
+            return True
     # For a jointly given reason, neither half can stand for the answer.
     if _CORRECTION.search(text) or len(_joined_reasons(text) or ()) == 2:
         return ''.join(q for _, q in quotes) in complete

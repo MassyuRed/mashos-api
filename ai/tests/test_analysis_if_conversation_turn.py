@@ -64,8 +64,10 @@ def test_three_actions_and_earlier_reservations_remain_bound_to_the_same_person(
     req = scenario(WISH.replace('姉', peer), limits)
     prepared = if_route.prepare_if_model_request(req)
     messages = prepared.messages()
-    assert messages[0]['content'].endswith(if_route._IF_LISTENING)
-    messages[0]['content'] = messages[0]['content'].removesuffix(if_route._IF_LISTENING).removesuffix(if_route._IF_CURRENT_LISTENER)
+    # This reservation predates the listener-specific instructions.
+    listener = if_route._IF_CURRENT_LISTENER + if_route._IF_WAIT_FOR_WORDS + if_route._IF_LISTENING
+    assert messages[0]['content'].endswith(listener)
+    messages[0]['content'] = messages[0]['content'].removesuffix(listener)
     if joined:
         messages[0]['content'] = messages[0]['content'].removesuffix(if_route._IF_MULTIPLE_LIMITS)
     key = commitment([if_route.if_request_binding(req), json.loads(prepared.base_seed_json), messages])[7:]

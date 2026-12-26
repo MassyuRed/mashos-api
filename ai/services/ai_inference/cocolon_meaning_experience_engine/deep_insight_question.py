@@ -2963,6 +2963,11 @@ def _confirm_reading(raw, plan, *, citation_verified=False, decision_review=Fals
                 if (choice.adjacent_reply and choice.context[1] == anchor.quote
                         and "。".join(choice.context) == anchor.source.text.removesuffix("。")):
                     allowed.add("。".join(choice.context))
+                # Readers sometimes include the source's final full stop.
+                # Only accept that exact punctuation on a verified whole
+                # span, without modifying the stored citation or its offsets.
+                allowed.update({text + "。" for text in allowed
+                                if anchor.source.text.endswith(text + "。")})
                 return any(value == {"返事を含む原文": text, "動機": "", "判定": "出題"} for text in allowed)
             return value == {"本人の判断": anchor.quote, "動機": "", "判定": "出題"}
         return False
