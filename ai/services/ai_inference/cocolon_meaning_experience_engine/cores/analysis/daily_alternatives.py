@@ -8,7 +8,8 @@ from .ordinary_choice_evidence import _DAILY_REASON, _SELF, _STOPS, WrittenChoic
 ALTERNATIVE_EDGE = '余裕の違いと選んだ行動'
 SAME_GROUND_EDGE = '同じ理由で選んだ二つの行動'
 SAME_ACTION_EDGE = '同じ行動を選んだ理由の違い'
-DAILY_EDGES = (ALTERNATIVE_EDGE, SAME_GROUND_EDGE, SAME_ACTION_EDGE)
+CAPACITY_EDGE = 'そのときの余裕と行動'
+DAILY_EDGES = (ALTERNATIVE_EDGE, SAME_GROUND_EDGE, SAME_ACTION_EDGE, CAPACITY_EDGE)
 _CAPACITY = re.compile(
     r'(?P<resource>時間|体力|気力)(?:[にの](?:まだ|もう)?余裕)?が'
     r'(?:(?P<enough>(?:まだ|十分に?)?(?:あった|残っていた))|'
@@ -25,16 +26,16 @@ _GROUND = re.compile(
 # Keep the object on both sides of a comparison. Ordering groceries is
 # not an alternative to buying detergent, even when both mention time.
 _ACTIONS = (
-    ('過ごし方', '外出', r'(?:(?:公園|駅|図書館|スーパー)まで|(?:川沿い|遊歩道|海沿い|公園)を)?', '歩いた', '歩きました'),
+    ('過ごし方', '外出', r'(?:(?:(?:近所の)?公園|駅|図書館|スーパー)まで|(?:川沿い|遊歩道|海沿い|公園)を)?', '歩いた', '歩きました'),
     ('過ごし方', '外出', r'(?:(?:公園|図書館|買い物|散歩)に)?', '出かけた', '出かけました'),
     ('過ごし方', '外出', r'(?:近所を|公園を|外を)?', '散歩した', '散歩しました'),
     ('過ごし方', '外出', r'(?:散歩|公園|買い物|図書館)に', '行った', '行きました'),
     ('過ごし方', '休息', r'(?:家|自宅|部屋)で(?:ゆっくり)?', '休んだ', '休みました'),
     ('過ごし方', '休息', r'(?:家|自宅|部屋)で', '横になった', '横になりました'),
-    ('食事の用意', '調理', r'(?:朝食|昼食|夕食|晩ご飯|夕飯|晩ごはん|ご飯|ごはん|料理)を(?:自分で)?', '作った', '作りました'),
+    ('食事の用意', '調理', r'(?:(?:家|自宅)で)?(?:朝食|昼食|夕食|晩ご飯|夕飯|晩ごはん|ご飯|ごはん|料理)を(?:自分で)?', '作った', '作りました'),
     ('食事の用意', '調理', r'(?:家で|自宅で)?', '自炊した', '自炊しました'),
     ('食事の用意', '購入', r'(?:(?:スーパー|コンビニ)で)?(?:お?弁当|お?惣菜|お?そうざい)を', '買った', '買いました'),
-    ('食事の用意', '購入', r'(?:お?弁当|お?惣菜|お?そうざい)を', '買って帰った', '買って帰りました'),
+    ('食事の用意', '購入', r'(?:(?:スーパー|コンビニ)で)?(?:お?弁当|お?惣菜|お?そうざい)を', '買って帰った', '買って帰りました'),
     ('買い方', '店頭', r'(?:(?:店|近所の店|スーパー|薬局|ドラッグストア)で)(?P<item>日用品|洗剤|食料品|食材)を', '買った', '買いました'),
     ('買い方', '通販', r'(?:(?:ネット|通販|オンライン)で)(?P<item>日用品|洗剤|食料品|食材)を', '注文した', '注文しました'),
     ('帰り道', '移動', r'(?:バス|電車|タクシー|別の路線|別の道)で', '帰った', '帰りました'),
@@ -124,15 +125,37 @@ def node_guidance(material):
     return ''
 
 
+def capacity_state(text):
+    if len(text) > 120:
+        return None
+    return _CAPACITY.fullmatch(_SELF.sub('', text.removesuffix('。'), count=1))
+
+
+def _context(text):
+    # A period separates two independently witnessed fields. Never infer
+    # that the condition was the writer's reason for acting.
+    thought, _, action = text.partition('。')
+    if not (state := capacity_state(thought)):
+        return
+    action = action.removesuffix('。')
+    if reading := recorded_action(action):
+        subject, activity, plain, polite = reading
+        return _Entry(state['resource'], bool(state['enough']), subject, activity,
+                      state[0], action, plain, polite)
+
+
 def passage(roots):
     if len(roots) == 1:
         return roots[0]['quote']
+    if capacity_state(roots[0]['quote']):
+        return roots[0]['quote'].removesuffix('。') + '。' + roots[1]['quote']
     return roots[0]['quote'].rstrip('、，, ') + '、' + roots[1]['quote']
 
 
-def choice(record, fields, recorded):
+def choice(record, fields, recorded, thoughts=()):
     if 'memo' not in fields:
         return
+    split = 'memo_action' in fields and bool(capacity_state(fields['memo'][1]))
     roots = []
     for path in ('memo', 'memo_action'):
         if path not in fields:
@@ -140,15 +163,18 @@ def choice(record, fields, recorded):
         field, text = fields[path]
         if (field['source_role'] != 'ORIGINAL_INPUT' or field['text'] != text
                 or not field.get('fragment_is_complete_field', True) or not 1 <= len(text) <= 120
-                or (field['field'], text.strip(_STOPS)) not in recorded):
+                or ((field['field'], text.strip(_STOPS)) not in recorded
+                    and not (split and path == 'memo' and (field['field'], text.strip(_STOPS)) in thoughts))):
             return
         roots.append(dict(field=field['field'], quote=text))
-    if entry := _read(passage(roots)):
+    read = _context if split else _read
+    if entry := read(passage(roots)):
         return WrittenChoice(record, tuple(roots), entry.reason, entry.action, (entry.plain, entry.polite),
-                             'daily_alternatives', paired_topic=entry.resource + 'と' + entry.subject)
+                             'daily_context' if split else 'daily_alternatives',
+                             paired_topic=entry.resource + 'と' + entry.subject)
 
 
-def competing_actions(material):
+def competing_actions(material, *, split=False):
     """A third account may show both alternatives under the same condition."""
     fields = {}
     for f in material['fields']:
@@ -160,9 +186,12 @@ def competing_actions(material):
         if 'memo' not in row:
             continue
         text = row['memo']
+        if split and ('memo_action' not in row or not capacity_state(text)):
+            continue
         if 'memo_action' in row:
-            text = text.rstrip('、，, ') + '、' + row['memo_action']
-        if len(text) <= 241 and (entry := _read(text)):
+            text = passage([dict(quote=text), dict(quote=row['memo_action'])])
+        read = _context if split else _read
+        if len(text) <= 241 and (entry := read(text)):
             # Preserve the quote but count equivalent descriptions on the same side.
             key = entry.resource + 'と' + entry.subject, entry.enough if entry.resource else entry.reason
             actions.setdefault(key, set()).add(entry.activity)
@@ -184,8 +213,27 @@ def verified_separate_scene(axis, node):
                 (axis['title'], axis['criterion'], axis['description'], node['title']))
 
 
+def _context_comparison(explanations):
+    left, right = map(_context, explanations)
+    if (not left or not right or left.subject != right.subject or left.resource != right.resource
+            or left.enough == right.enough or left.activity == right.activity):
+        return
+    pair = (left, right)
+    criterion = f'{left.plain}ときと{right.plain}ときでは、{left.resource}の余裕に違いがありました。'
+    summaries = [f'「{e.reason}」と書いたときは、{e.polite}。' for e in pair]
+    details = [f'{e.plain}記録には「{e.reason}」とあります。' for e in pair]
+    labels = [e.plain for e in pair]
+    return dict(title=left.resource + 'と' + left.subject, criterion=criterion,
+                description=criterion + ''.join(summaries), detail=''.join(details),
+                edge=CAPACITY_EDGE, labels=labels, choice_titles=labels,
+                choice_summaries=summaries, flow_summaries=details,
+                contexts=[['一緒に書いたこと', e.reason] for e in pair])
+
+
 def comparison(explanations):
     left, right = map(_read, explanations)
+    if not left and not right:
+        return _context_comparison(explanations)
     if not left or not right or left.subject != right.subject:
         return
     pair = left, right

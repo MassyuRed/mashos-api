@@ -4454,6 +4454,13 @@ _MEAL_OPTIONS = _daily_pair(r'(?:自炊する|家で作る|自分で作る|家�
 _MEAL_NOUNS = _daily_pair(r'(?:自炊|お?弁当)', r'外食')
 _TRAVEL_NOUNS = _daily_pair(r'徒歩', r'(?:バス|電車|タクシー)')
 _TRAVEL_OPTIONS = _daily_pair(r'歩く', r'(?:バス|電車|タクシー)(?:に乗る|で行く|で帰る|にする)')
+# The two complete noun choices must be distinct; repeat neither option.
+_MEAL_SELECTION = _daily_pair(r'(?:自炊|お?弁当)にする', r'外食にする')
+_TRANSPORT_NAMES = ('徒歩', 'バス', '電車', 'タクシー')
+_TRAVEL_SELECTION = '|'.join(
+    _daily_pair(first + 'にする', second + 'にする')
+    for i, first in enumerate(_TRANSPORT_NAMES) for second in _TRANSPORT_NAMES[i+1:])
+_INVITED_BY = rf'(?:(?:{_REQUEST_PERSON})(?:に|から)誘われた)?'
 _CONSULT_SOMEONE = rf'(?:{_HELP_CONTACT}|誰か|だれか)に相談(?:する|しよう)'
 _WORK_ALONE = r'(?:一人|ひとり|自分)で(?:考える|進める|やる|調べる|解決する|判断する|決める)'
 _CONSULT_OPTIONS = _daily_pair(_CONSULT_SOMEONE, _WORK_ALONE)
@@ -4470,16 +4477,16 @@ _EVERYDAY_OPTIONS = re.compile(
     r'(?:(?P<day>(?:(?:今日|明日|土日|週末|休日|休みの日|次の休み)(?:は|に)?[、，,]?)?'
     rf'{_DAY_OPTIONS})|'
     r'(?P<meal>(?:(?:今夜|今日|明日|お?昼(?:ご飯|ごはん)?|[朝昼夕]食|[朝夕晩夜](?:ご飯|ごはん|飯))(?:は|に)?[、，,]?)?'
-    rf'(?:{_MEAL_OPTIONS}|{_MEAL_NOUNS}))|'
+    rf'(?:{_MEAL_OPTIONS}|{_MEAL_NOUNS}|{_MEAL_SELECTION}))|'
     r'(?P<travel>(?:(?:帰り|行き)は[、，,]?|(?:駅|家|会社|学校|職場|目的地)まで)?'
-    rf'(?:{_TRAVEL_OPTIONS}|{_TRAVEL_NOUNS}))|'
+    rf'(?:{_TRAVEL_OPTIONS}|{_TRAVEL_NOUNS}|{_TRAVEL_SELECTION}))|'
     r'(?P<purchase>(?P<item>(?:新しい|欲しかった|気になっている|この|その)?(?:バッグ|かばん|鞄|靴|スニーカー|服|コート|'
     r'財布|時計|本|自転車|スマホ|パソコン|イヤホン|カメラ|ゲーム|家具|机|椅子|ソファ))を(?:買うか(?:どうか|[、，,]?買わないか)?|買おうか))|'
     r'(?P<timing>(?:今|今すぐ|今日(?:のうちに|中に)?)(?P<message>返事|返信)(?:を)?するか[、，,]?'
     r'明日(?:に|の朝に)?(?:(?P=message)を?)?するか)|'
     rf'(?P<consult>{_CONSULT_OPTIONS}|{_CONSULT_SOMEONE}か(?:どうか)?)|'
-    rf'(?P<outing>{_EVENT_WHEN}(?:{_EXHIBITION}|{_GATHERING})に(?:行く|行こう)か(?:どうか|[、，,]?行かないか)?)|'
-    rf'(?P<attendance>{_EVENT_WHEN}(?:{_GATHERING}|{_COURSE})に参加(?:する|しよう)か(?:どうか|[、，,]?参加しないか)?)|'
+    rf'(?P<outing>{_INVITED_BY}{_EVENT_WHEN}(?:{_EXHIBITION}|{_GATHERING})に(?:行く|行こう)か(?:どうか|[、，,]?行かないか)?)|'
+    rf'(?P<attendance>{_INVITED_BY}{_EVENT_WHEN}(?:{_GATHERING}|{_COURSE})に参加(?:する|しよう)か(?:どうか|[、，,]?参加しないか)?)|'
     rf'(?P<enrollment>{_EVENT_WHEN}{_COURSE}に申し込(?:む|もう)か(?:どうか|[、，,]?(?:今回は)?見送るか)?)|'
     rf'{_TASK_OPTIONS})'
     r'(?P<link>で|を|は)?[、，,]?(?P<degree>まだ(?:少し|ちょっと)?|少し|ちょっと)?'
@@ -4495,7 +4502,7 @@ _EVERYDAY_ACTIONS = {
     **{kind: re.compile(rf'(?:予定表|予定|カレンダー|明日の予定|時計|{task.preparation})を(?:見|調べ|確認し)(?:た|ました)')
        for kind, task in _TIMED_TASKS.items()},
     'meal': re.compile(r'(?:冷蔵庫(?:の中)?|食材|献立|メニュー|近くの店|お店|予算)を(?:見|調べ|確認し)(?:た|ました)'),
-    'travel': re.compile(r'(?:(?:バス|電車)の)?(?:時刻表|時間|運賃|ルート|地図|天気予報|天気)を(?:見|調べ|確認し)(?:た|ました)'),
+    'travel': re.compile(r'(?:(?:バス|電車)の)?(?:時刻表|時間|運賃|ルート|地図|天気予報|天気)を(?:見|調べ|確認し|比べ)(?:た|ました)'),
     'day': re.compile(r'(?:天気予報|天気|予定|カレンダー|時刻表|地図)を(?:見|調べ|確認し)(?:た|ました)'),
     'purchase': re.compile(r'(?:値段|価格|予算|残高|口コミ|レビュー|サイズ|重さ)を(?:見|調べ|確認し|比べ)(?:た|ました)|'
                            r'(?:口コミ|レビュー)を(?:読んだ|読みました)'),
@@ -4607,6 +4614,9 @@ def _daily_option(text):
             return match
 
 
+_PREPARATION_LINK = re.compile(r'(?:(?<=[るす])け(?:ど|れども?)|(?<=す)が)[、，,]?$')
+
+
 def _everyday_choice(memo, action):
     # A single memo may contain the same two facts as a memo and an
     # action. Admit one complete option pair and one matching preparation,
@@ -4620,6 +4630,10 @@ def _everyday_choice(memo, action):
         memo, action = (first, second) if option_first else (second, first)
     if held := _HELD_INTENT.fullmatch(memo) or _TASK_INTENT.fullmatch(memo):
         return _held_intent(held, action)
+    # The connective is not itself a decision. Require a complete matched
+    # preparation below and retain the two original fields for replay.
+    if action:
+        memo = _PREPARATION_LINK.sub('', memo)
     if not (match := _daily_option(memo)):
         return None
     kind = next(key for key in _EVERYDAY_ACTIONS if match[key])
@@ -4755,7 +4769,7 @@ _DAILY_CRITERIA = {
     'purchase': '使いやすさ|使う頻度|履き心地|着心地|値段|価格|予算|必要性|品質|長く使えること|軽さ|持ち運びやすさ',
     'timing': '相手の都合|相手の気持ち|自分の時間|時間帯|正確さ|丁寧さ|(?:正確に|丁寧に|早く)伝えること',
 }
-_THOUGHT_END = r'と思(?:う|います|ってい?(?:る|ます))'
+_THOUGHT_END = r'と思(?:う|います|ってい?(?:る|ます))(?:(?<=[うる])(?:んです|のです))?'
 _DAILY_ANSWERS = {
     kind: (
         re.compile(_DECISION_SELF + r'(?P<lead>気にな(?:る|ってい?る)のは[、，,]?)?'
@@ -4765,7 +4779,7 @@ _DAILY_ANSWERS = {
                    r'(?P<mood>心配|不安|気がかり)(?:なんです|です)?)|のことです|なんです|です)?)'),
         re.compile(_DECISION_SELF + rf'(?P<wish>(?:(?:できれば|できたら)[、，,]?)?(?:{_DAILY_WISHES[kind]}))(?:んです|のです|です|な?{_THOUGHT_END})?'),
         re.compile(_DECISION_SELF + r'(?P<focus>(?:大事にし|大切にし|優先し)たいのは[、，,]?)?'
-                   rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?(focus)|(?:を(?:大事にし|大切にし|優先し|守り)たい)?)'
+                   rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?(focus)|(?:を(?:大事にし|大切にし|優先し|重視し|守り)たい)?)'
                    rf'|無理をしない(?:こと)?)(?:です|(?<!たい)(?<!ない)が(?:大事|大切)です|(?<=たい){_THOUGHT_END})?'),
     ) for kind, topics in _DAILY_TOPICS.items()
 }
@@ -5371,6 +5385,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     resolver = thread.resolver()
     sources = ('memo', 'memo_action') if exchange else ('memo',)
     spans = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field in sources]
+    # Only the terminal comma can be absent from the source span.
+    # Keep both fields and both original span identifiers.
+    if (not exchange and len(spans) == 1 and action and memo.endswith(('、', '，', ','))
+            and memo[:-1] == spans[0].raw_text and _PREPARATION_LINK.search(memo)
+            and _everyday_choice(memo, action)):
+        memo = memo[:-1]
     # Explicitly approving the choice and regretting the timing are compatible.
     # Keep both original source spans; never ask why the writer accepted the job.
     approved = None
@@ -5613,7 +5633,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
 
     # A joined wish and its unfulfilled action can form one relation.
     # Require the whole span to name a matched pair, not a guessed link.
-    if experience and experience.held_link:
+    if (experience and experience.daily_choice and len(spans) == 2 and action
+            and experience.daily_preparation == action and _PREPARATION_LINK.search(spans[-1].raw_text)):
+        # A trailing けど may form a required relation. Only the full
+        # matched option plus its verified preparation has this reading.
+        related_act = True
+    elif experience and experience.held_link:
         # A stated wish joined to current hesitation can be represented by
         # one relation. Bind that exact sentence, never its preparation.
         pattern = _TASK_INTENT if experience.task_difficulty else _HELD_INTENT

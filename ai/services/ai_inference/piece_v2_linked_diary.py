@@ -895,6 +895,58 @@ def _considered_options(memo, action):
     return False
 
 
+# A complete first-person entry can span two fields. Keep qualifiers,
+# destinations and every step verbatim. These topic pairs license no
+# new words, predictions, or links between unrelated fragments.
+_ROUTINE_DAY = r'(?:(?:月|火|水|木|金|土|日)曜日|平日|休日|今朝|昨夜|今日|昨日|一昨日|朝|今夜|昼休み|夕方)(?:は|も|に)?、?'
+_ROUTINE_MEAL = rf'(?:{_MEALS}|朝ごはん|朝ご飯|昼ごはん|昼ご飯)'
+_ROUTINE_SHOP = r'(?:コンビニ|スーパー|お弁当屋|駅の売店)'
+_ROUTINE_WAY = (
+    r'(?:(?:駅|会社|職場|家|学校)から)?(?:家|自宅|駅|会社|職場|学校|バス停)まで'
+    r'(?:歩(?:いた|いて(?:帰った|行った))|走った|(?:バス|タクシー|電車|自転車)で(?:行った|帰った))|'
+    r'(?:バス|タクシー|電車|自転車|徒歩)で(?:帰った|行った)|歩いて帰った')
+_ROUTINE_FOOD = (
+    rf'(?:{_ROUTINE_MEAL}は)?(?:{_ROUTINE_SHOP}で)?(?:お?弁当|お?惣菜|おにぎり|パン|{_ROUTINE_MEAL})を'
+    r'(?:買った|買って帰った|買って済ませた|買って食べた)|'
+    rf'(?:{_ROUTINE_MEAL}は)?(?:外で済ませた|外食した|外で食べた)|'
+    rf'{_ROUTINE_SHOP}に寄(?:った|って、?{_ROUTINE_MEAL}を作った)|'
+    rf'(?:家で|自宅で)?{_ROUTINE_MEAL}を(?:作った|作りました|作って、?(?:ゆっくり)?食べ(?:た|ました))')
+_ROUTINE_TIME = (rf'(?:少し|ちょっと)?(?:{_EFFORT}|時間に余裕が(?:ありました|ありませんでした))|'
+                 r'(?:仕事|授業)が(?:早く|定時で|予定より早く)終わった|定時で仕事が終わった|'
+                 r'疲れが残ってい?た|(?:仕事|残業|会議)が長引いた|(?:(?:残業|仕事)で)?帰りが遅くなった')
+_ROUTINE_CONDITIONS = (
+    (_ROUTINE_TIME, rf'{_ROUTINE_WAY}|{_ROUTINE_FOOD}|(?:昼休みに)?(?:少し|ちょっと)?(?:寝た|仮眠を取った)'),
+    (r'(?:時間が(?:なかった|足りなかった)|寝坊した|寝坊してしまった|起きるのが遅くなった)',
+     r'(?:朝食|朝ごはん|朝ご飯)を食べずに(?:家を出た|出かけた|出勤した)'),
+    (r'(?:雨|雪)が(?:降ってい?た|やまなかった|強かった)|(?:夕方|夜)になっても(?:雨|雪)がやまなかった|'
+     r'荷物が(?:多かった|重かった)|(?:電車|バス)が(?:遅れていた|止まっていた)',
+     rf'{_ROUTINE_WAY}|傘を(?:さして(?:歩いて)?(?:帰った|行った)|持って(?:家を出た|出かけた))'),
+    (r'(?:少しでも)?(?:(?:交通費|電車代|バス代|タクシー代)を節約したかった|運動不足が気になっていた|'
+     r'運動不足を解消したかった|(?:早く|急いで)(?:家に)?帰りたかった)', _ROUTINE_WAY),
+    (r'(?:明日|翌日)(?:は|も)?朝が早い|(?:明日|翌日)の朝が早い',
+     r'(?:いつもより)?(?:早く|早めに)(?:お?風呂に入って、?)?寝た'),
+    (r'(?:一人|ひとり)で(?:ゆっくり|のんびり)したかった|気分を(?:切り替え|変え)たかった|'
+     r'(?:朝から)?頭がいっぱいだった',
+     r'(?:公園を一周した|外の空気を吸いに行った|(?:カフェ|喫茶店)に寄って、?(?:コーヒー|お茶)を飲んだ)'),
+    (r'(?:(?:食費|お金)を)?節約したかった', _ROUTINE_FOOD),
+)
+_ROUTINE_PAIRS = tuple(
+    (re.compile(rf'(?:{_ROUTINE_DAY})?(?:{reason})'),
+     re.compile(rf'(?:帰りに|帰り道に|仕事帰りに|昼休みに)?(?:{event})。?'))
+    for reason, event in _ROUTINE_CONDITIONS)
+
+
+def _routine_pair(memo, action):
+    # Only preserve a connective the author wrote. Never insert one
+    # or remove the punctuation between two independent statements.
+    if memo in ('寝坊して、', '寝坊してしまって、', '寝坊して', '寝坊してしまって'):
+        return (memo + action,) if _routine_pair('寝坊した', action) else None
+    join = _BOUNDARY.search(memo)
+    state = memo[:join.start()] if join else memo.removesuffix('。')
+    if any(reason.fullmatch(state) and event.fullmatch(action) for reason, event in _ROUTINE_PAIRS):
+        return (memo + action,) if join else (memo, action)
+
+
 def _daily_choice(memo, action):
     if len(memo) > 96 or len(action) > 96:
         return False
@@ -918,7 +970,7 @@ def _completed_choice(sentence):
     if purpose := _PURPOSE_ACTION.fullmatch(body):
         return purpose['why'], purpose['what']
     parts = _REASON_BREAK.split(body)
-    if len(parts) == 2 and _daily_choice(*parts):
+    if len(parts) == 2 and (_daily_choice(*parts) or _routine_pair(*parts)):
         return tuple(parts)
 
 
@@ -937,6 +989,15 @@ def _parallel_choices(memo, action):
         return (memo, action) if separate else (memo + action,)
 
 
+def _weather_and_travel(memo, action):
+    # Preserve both paragraphs as written. Never interleave dates or
+    # invent a reason for taking different routes on different days.
+    weather = r'(?:(?:雨|雪)が降ってい?た|晴れてい?た|曇ってい?た|天気が(?:良|よ)かった)'
+    def two_days(text, pattern):
+        return re.fullmatch(rf'昨日は(?:{pattern})。今日は(?:{pattern})。', text)
+    return two_days(memo, weather) and two_days(action, _ROUTINE_WAY)
+
+
 def _diary_outcome_blocks(memo, action, *, grouped=False):
     """Match a separately recorded event without deciding whether the writer succeeded."""
     from piece_v2_generation import _DIARY_TASKS, _diary_outlook_comparison
@@ -953,6 +1014,10 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return memo, action
     if _daily_choice(memo, action):
         return (memo + action,) if _BOUNDARY.search(memo) else (memo, action)
+    if _weather_and_travel(memo, action):
+        return memo, action
+    if routine := _routine_pair(memo, action):
+        return routine
     if comparison := _parallel_choices(memo, action):
         return comparison
     if _reply_continuation(memo, action):

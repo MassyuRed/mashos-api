@@ -615,6 +615,16 @@ def build_piece_model_messages(prepared, *, include_authoring_constraints=False,
             instruction += ('answer_text_private_1には訂正後の理由だけを、answer_text_private_2には最後の回答だけを、'
                 if followup else 'answer_text_private_1には残す回答だけを、memo_2には訂正後の本人の言葉だけを、')
             instruction += '各欄のliteral_rangesどおり一度ずつ書いてください。'
+        # For two parts of a single sentence, the model still returns two
+        # separate original spans. Only the verified reader may join them.
+        slots = control['field_slots']
+        if (include_authoring_constraints and len(sources) == 1
+                and set(slots) == {'memo_0', 'memo_action_1'}
+                and slots['memo_0']['literal'].endswith(('て、', 'って', 'けど、', 'ますが、'))
+                and 'layout_fit_max_characters' not in control):
+            instruction += ('\nこの一文は二つの欄に分かれています。memo_0には途中で終わる思考欄のliteralだけを、'
+                            'memo_action_1には続く行動欄のliteralだけを、読点も含めてそのまま写します。'
+                            '二つの欄を一つにまとめたり、片方を記号だけにしたりしません。')
         # payload() is detached. Private sources/private_json/request_id are
         # unchanged; every transmitted slice still uses its raw coordinates.
         wire = _json(material)

@@ -24,6 +24,7 @@ from .if_choice_commitments import (attendance_choices, changes_someones_choice,
                                     paired_job, reply_conflict, reply_deadline, revised_decisions,
                                     shared_windows, speaking_step, supports_action_reflection, unclear_conversation, unclear_job,
                                     ungrounded_report, work_reply_stage)
+from .if_choice_commitments import _CONTACT
 from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
 from .if_invitation_reply import (INVITATION_REPLY, INVITATION_REPLY_V1, considering_invitation,
@@ -841,7 +842,7 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
+    for reading in (False, True, _NOTICE_ONLY, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
                     _INVITATION_TERMS, _SHARING_CHORES, _REGISTRATION, *_STUDY_READINGS,
                     _CONSULTED, _WORK_REPLY, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
@@ -3321,6 +3322,41 @@ def _after_reply_view(rows, stage, *, job=None, saved=False, named=False, reflec
     return rows
 
 
+_NOTICE_ONLY = 'two-recipient-notice-v1'
+_NOTICE_INTENT = re.compile(
+    rf'(?:[一-龥々ァ-ヴーa-zA-Z]{{1,16}}の)?(?P<subject>日程|日時|開催日|集合時間|集合場所)を'
+    rf'(?P<one>{_CONTACT})と(?P<two>{_CONTACT})に(?:知らせ|伝え)たい(?:です)?。?')
+_NOTICE_STEP = re.compile(
+    rf'(?P<one>{_CONTACT})には?(?P<first>LINE(?: *のメッセージ)?|メール|電話|メッセージ|手紙|口頭)で'
+    r'(?P<subject>日程|日時|開催日|集合時間|集合場所)を(?:知らせ|伝え)ます。'
+    rf'(?P<two>{_CONTACT})には?(?P<second>LINE|メール|電話|メッセージ|手紙|口頭)で'
+    r'(?:確認|返事|返信)を(?:求め|お願いし)ます。')
+
+
+def _notice_choices(rows, intent):
+    # Bind the wish when generating a set. A saved direction carries only
+    # this reading ID and the receipt, so recover every word from that receipt.
+    wish = _NOTICE_INTENT.fullmatch(intent or '')
+    changed = False
+    for row in rows:
+        *anchors, step, unknown = row['nodes']
+        match = _NOTICE_STEP.fullmatch(step['text'])
+        if not match or match['one'] == match['two']:
+            continue
+        one, two, subject = match.group('one', 'two', 'subject')
+        if intent is not None and (not wish or subject != wish['subject']
+                                   or {one, two} != {wish['one'], wish['two']}):
+            return None
+        first = match['first'].split('の')[0].strip()
+        action = f"{one}には{first}で{subject}を知らせ、{two}には{match['second']}で同じ内容を伝えます。"
+        point = unknown['text']
+        if match['second'] == '電話' and point.endswith(f'{two}の電話に出るかは分かりません。'):
+            point = point.removesuffix(f'{two}の電話に出るかは分かりません。') + f'{two}が電話に出られるかは分かりません。'
+        row['nodes'] = [*anchors, dict(step, text=action), dict(unknown, text=point)]
+        changed = True
+    return changed
+
+
 def _multiple_limits_view(packet, reading, *, intent=None):
     """Conditions govern the choice, never its unknown consequence.
 
@@ -3368,6 +3404,8 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             _model_surface(part)
         rows.append(dict(row, edges=links))
 
+    if reading == _NOTICE_ONLY and not _notice_choices(rows, intent):
+        return None
     if reading in _SAVED_INVITATION_READINGS:
         views = invitation_views(rows, intent, priorities=reading != _INVITED_AGAIN,
                                  open_questions=reading == _INVITED_OPEN, home_by=reading == _INVITED_HOME)
@@ -4188,6 +4226,11 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
+    if (combined is not None and reading is False and _NOTICE_INTENT.fullmatch(request.branch_intent.text)
+            and not any(re.search(r'返事|返信|確認|応答|回答', item) for item in limits)):
+        notice = _multiple_limits_view(packet, _NOTICE_ONLY, intent=request.branch_intent.text)
+        if notice is not None:
+            reading, combined = _NOTICE_ONLY, notice
     compact_outing = (reading == _INVITATION_TERMS and combined is not None
                       and compact_pair_views(original['scenarios'], invitee, request.branch_intent.text,
                                              budget, revised=True) is not None)

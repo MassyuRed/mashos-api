@@ -2927,7 +2927,7 @@ def test_unfinished_quote_does_not_assign_a_wish_or_feeling_to_the_writer():
 @pytest.mark.parametrize("theme,scene,angle,term", [
     ("人間関係", "invitation", "boundary", "食事に行く"),
     ("自分の価値観", "shared_cost", "cue", "一人分の金額"),
-    ("仕事・学び", "mentor", "boundary", "後輩の作業"),
+    ("仕事・学び", "mentor", "boundary", "引き受けるとしたら、どこまで"),
     ("日々の過ごし方", "messages", "boundary", "返信"),
     ("これからのこと", "long_trip", "cue", "行き先"),
 ])
@@ -2937,6 +2937,9 @@ def test_existing_ambiguous_theme_examples_are_clarified_before_review(theme, sc
     assert calls[0][1]["form"] == calls[-1][1]["body"] == THEME_EDITING_FORMS[position]
     assert result.candidate.text.endswith(THEME_EDITING_FORMS[position])
     assert term in calls[-1][1]["body"]
+    if scene == "mentor":
+        assert calls[-1][1]["scene"] == "後輩から作業を手伝ってほしいと言われたとき"
+        assert result.candidate.text.count("後輩") == result.candidate.text.count("作業") == 1
     assert result.candidate.question_key == _theme_position_key(*position)
 
 
