@@ -23,6 +23,16 @@ _GROUND = re.compile(
     r'|(?:人混み|混雑|満員電車)を避けたかった|(?:席に)?座りたかった'
     r'|(?:翌朝|翌日の出発|次の日の朝)が早かった|(?:外の空気|新鮮な空気)を吸いたかった'
     r'|(?:今の)?(?:気持ち|考え|出来事)を忘れたくなかった|(?:頭の中|気持ち|考え)を整理したかった')
+# The stop and the completed purchase belong to one trip. Match the whole
+# sequence so a plan to buy, a correction or a change of actor cannot drop out.
+_ON_WAY_HOME = r'(?:帰りに|帰り道に|仕事帰りに|学校帰りに)?'
+_STORE_STOP = r'に(?:立ち)?寄って[、，,]? *'
+_STORE_VISIT = r'(?:で|' + _STORE_STOP + ')'
+_MEAL_PURCHASE = (r'(?:' + _ON_WAY_HOME + r'(?:スーパー|コンビニ)' + _STORE_VISIT
+                  + r')?(?:お?弁当|お?惣菜|お?そうざい)を')
+_STORE = r'(?:店|近所の店|スーパー|薬局|ドラッグストア|コンビニ)'
+_STORE_PURCHASE = _ON_WAY_HOME + _STORE + _STORE_VISIT + r'(?P<item>日用品|洗剤|食料品|食材)を'
+
 # Keep the object on both sides of a comparison. Ordering groceries is
 # not an alternative to buying detergent, even when both mention time.
 _ACTIONS = (
@@ -34,9 +44,10 @@ _ACTIONS = (
     ('過ごし方', '休息', r'(?:家|自宅|部屋)で', '横になった', '横になりました'),
     ('食事の用意', '調理', r'(?:(?:家|自宅)で)?(?:朝食|昼食|夕食|晩ご飯|夕飯|晩ごはん|ご飯|ごはん|料理)を(?:自分で)?', '作った', '作りました'),
     ('食事の用意', '調理', r'(?:家で|自宅で)?', '自炊した', '自炊しました'),
-    ('食事の用意', '購入', r'(?:(?:スーパー|コンビニ)で)?(?:お?弁当|お?惣菜|お?そうざい)を', '買った', '買いました'),
-    ('食事の用意', '購入', r'(?:(?:スーパー|コンビニ)で)?(?:お?弁当|お?惣菜|お?そうざい)を', '買って帰った', '買って帰りました'),
-    ('買い方', '店頭', r'(?:(?:店|近所の店|スーパー|薬局|ドラッグストア)で)(?P<item>日用品|洗剤|食料品|食材)を', '買った', '買いました'),
+    ('食事の用意', '購入', _MEAL_PURCHASE, '買った', '買いました'),
+    ('食事の用意', '購入', _MEAL_PURCHASE, '買って帰った', '買って帰りました'),
+    ('買い方', '店頭', _STORE_PURCHASE, '買った', '買いました'),
+    ('買い方', '店頭', _STORE_PURCHASE, '買って帰った', '買って帰りました'),
     ('買い方', '通販', r'(?:(?:ネット|通販|オンライン)で)(?P<item>日用品|洗剤|食料品|食材)を', '注文した', '注文しました'),
     ('帰り道', '徒歩', r'(?:歩いて|徒歩で)', '帰った', '帰りました'),
     ('帰り道', '自転車', r'自転車で', '帰った', '帰りました'),
@@ -163,6 +174,15 @@ def passage(roots):
     return roots[0]['quote'].rstrip('、，, ') + '、' + roots[1]['quote']
 
 
+def _recorded_purchase(number, text, recorded):
+    # A model can cite the visit and purchase separately. Both clauses must
+    # have been read as facts in this same action field. The caller will
+    # still check the entire action, including its item and final verb.
+    visit, _, purchase = text.strip(_STOPS).partition('寄って')
+    return bool(purchase and (number, visit + '寄って') in recorded
+                and (number, purchase.lstrip('、，, ')) in recorded)
+
+
 def choice(record, fields, recorded, thoughts=()):
     if 'memo' not in fields:
         return
@@ -175,6 +195,7 @@ def choice(record, fields, recorded, thoughts=()):
         if (field['source_role'] != 'ORIGINAL_INPUT' or field['text'] != text
                 or not field.get('fragment_is_complete_field', True) or not 1 <= len(text) <= 120
                 or ((field['field'], text.strip(_STOPS)) not in recorded
+                    and not (path == 'memo_action' and _recorded_purchase(field['field'], text, recorded))
                     and not (split and path == 'memo' and (field['field'], text.strip(_STOPS)) in thoughts))):
             return
         roots.append(dict(field=field['field'], quote=text))
@@ -185,7 +206,7 @@ def choice(record, fields, recorded, thoughts=()):
                              paired_topic=entry.resource + 'と' + entry.subject)
 
 
-def competing_actions(material, *, split=False):
+def competing_actions(material, *, split=False, mixed=False):
     """A third account may show both alternatives under the same condition."""
     fields = {}
     for f in material['fields']:
@@ -197,11 +218,14 @@ def competing_actions(material, *, split=False):
         if 'memo' not in row:
             continue
         text = row['memo']
-        if split and ('memo_action' not in row or not capacity_state(text)):
+        # A mixed comparison needs the counterexamples from both forms,
+        # including complete statements which the model did not cite.
+        context = 'memo_action' in row and bool(capacity_state(text))
+        if not mixed and context != split:
             continue
         if 'memo_action' in row:
             text = passage([dict(quote=text), dict(quote=row['memo_action'])])
-        read = _context if split else _read
+        read = _context if context else _read
         if len(text) <= 241 and (entry := read(text)):
             # Preserve the quote but count equivalent descriptions on the same side.
             key = entry.resource + 'と' + entry.subject, entry.enough if entry.resource else entry.reason
@@ -224,8 +248,12 @@ def verified_separate_scene(axis, node):
                 (axis['title'], axis['criterion'], axis['description'], node['title']))
 
 
-def _context_comparison(explanations):
-    left, right = map(_context, explanations)
+def capacity_comparison(explanations):
+    """Only for an edge supported by at least one separate capacity field."""
+    reasons = [_read(text) for text in explanations]
+    if all(reasons):
+        return
+    left, right = (reason or _context(text) for reason, text in zip(reasons, explanations, strict=True))
     if (not left or not right or left.subject != right.subject or left.resource != right.resource
             or left.enough == right.enough or left.activity == right.activity):
         return
@@ -233,18 +261,26 @@ def _context_comparison(explanations):
     criterion = f'{left.plain}ときと{right.plain}ときでは、{left.resource}の余裕に違いがありました。'
     summaries = [f'「{e.reason}」と書いたときは、{e.polite}。' for e in pair]
     details = [f'{e.plain}記録には「{e.reason}」とあります。' for e in pair]
+    if any('寄って' in e.plain for e in pair):
+        criterion = f'二つの場面で、{left.subject}と{left.resource}の余裕に違いがありました。'
+    contexts = [['一緒に書いたこと', e.reason] for e in pair]
+    for i, reason in enumerate(reasons):
+        if reason:
+            summaries[i] = f'{reason.reason}ので、{reason.polite}。'
+            details[i] = f'{reason.plain}のは、{reason.reason}からです。'
+            contexts[i] = ['選んだ理由', reason.reason]
     labels = [e.plain for e in pair]
     return dict(title=left.resource + 'と' + left.subject, criterion=criterion,
                 description=criterion + ''.join(summaries), detail=''.join(details),
                 edge=CAPACITY_EDGE, labels=labels, choice_titles=labels,
                 choice_summaries=summaries, flow_summaries=details,
-                contexts=[['一緒に書いたこと', e.reason] for e in pair])
+                contexts=contexts)
 
 
 def comparison(explanations):
     left, right = map(_read, explanations)
     if not left and not right:
-        return _context_comparison(explanations)
+        return capacity_comparison(explanations)
     if not left or not right or left.subject != right.subject:
         return
     pair = left, right
@@ -271,7 +307,12 @@ def comparison(explanations):
         edge = ALTERNATIVE_EDGE
         title = left.resource + 'と' + left.subject
         criterion = f'{left.plain}ときと{right.plain}ときでは、{left.resource}の余裕に違いがありました。'
-        brief = criterion + '一方では、' + summaries[0] + 'もう一方では、' + summaries[1]
+        if any('寄って' in e.plain for e in pair):
+            decision = '食事をどう用意するか' if left.subject == '食事の用意' else left.subject
+            criterion = f'この二つの場面では、{left.resource}の余裕が{decision}に関わっていました。'
+            brief = criterion + summaries[0] + '一方、' + summaries[1]
+        else:
+            brief = criterion + '一方では、' + summaries[0] + 'もう一方では、' + summaries[1]
         detail = criterion + ''.join(f'{e.plain}のは、{e.reason}からです。' for e in pair)
     else:
         return
