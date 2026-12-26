@@ -190,7 +190,12 @@ def test_the_writers_own_timing_condition_applies_before_and_after_captioning(ac
         assert out.clarification_request['prompt_private'] == '兄が話し終わるまで、どんなふうに耳を傾けたいですか？'
 
 
-def test_previous_listening_request_can_finish_with_its_own_instructions():
+@pytest.mark.parametrize('listener,issued', [
+    (if_route._IF_CURRENT_LISTENER_V1, True),
+    (if_route._IF_CURRENT_LISTENER, True),
+    (if_route._IF_CURRENT_LISTENER_V1 + if_route._IF_WAIT_FOR_WORDS, False),
+], ids=['v1', 'before-wait', 'mixed'])
+def test_previous_listening_request_can_finish_with_its_own_instructions(listener, issued):
     import json
     from dataclasses import replace
     from test_analysis_if_routes import commitment
@@ -199,12 +204,18 @@ def test_previous_listening_request_can_finish_with_its_own_instructions():
     current = if_route.prepare_if_model_request(req)
     messages = current.messages()
     assert '話している間は口を挟みません' in messages[0]['content']
-    messages[0]['content'] = messages[0]['content'].replace(
-        if_route._IF_CURRENT_LISTENER, if_route._IF_CURRENT_LISTENER_V1)
+    current_listener = if_route._IF_CURRENT_LISTENER + if_route._IF_WAIT_FOR_WORDS
+    assert messages[0]['content'].endswith(current_listener + if_route._IF_LISTENING)
+    messages[0]['content'] = messages[0]['content'].replace(current_listener, listener)
     key = commitment([if_route.if_request_binding(req), json.loads(current.base_seed_json), messages])[7:]
     old = replace(current, request_ref='analysis-if-request:' + key, messages_json=if_route._json(messages))
     raw = response(old, options(old, STEPS))
     replay = if_route.prepare_if_model_request(req, response=raw)
+    if not issued:
+        # The oldest guidance was never combined with the later waiting instructions.
+        assert replay.status is EngineStatus.REJECTED and replay.artifact is None
+        assert 'analysis_if_model_response_unbound' in replay.reason_codes
+        return
     assert replay == old
     assert if_route.admit_if_model_response(replay, raw).status is EngineStatus.GENERATED
 

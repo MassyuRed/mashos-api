@@ -1416,7 +1416,7 @@ _CONTACT_REVISED = re.compile(
     r'も(?:いい|よい|大丈夫)(?:です)?')
 _CONTACT_ACTION = (
     r'(?:[一-龥々ぁ-んァ-ヴー]{1,16}を)?'
-    r'(?:伝える|知らせる|話す|連絡する|確認する|相談する|尋ねる|聞く|送る|'
+    r'(?:連絡を取(?:る|ります|って)|伝える|知らせる|話す|連絡する|確認する|相談する|尋ねる|聞く|送る|'
     r'(?:伝え|知らせ|話し|連絡し|確認し|相談し|尋ね|聞き|送り)(?:ます|(?=、)))')
 _CONTACT_SENDER = re.compile(rf'({_CONTACT}|私|わたし|自分)(?:が|は)')
 
@@ -1453,15 +1453,20 @@ def contact_limits(fields):
 
     for (_, channel), peer in blocked.items():
         names = '|'.join(sorted(_aliases(peer)))
-        recipient = rf'(?:{_CONTACT}と)?(?:{names})(?:と{_CONTACT})?(?:に|へ)[はも]?、?'
+        recipient = (rf'(?:{_CONTACT}と)?(?:{names})(?:と{_CONTACT})?(?:の(?:二人|2人))?'
+                     rf'(?:に|へ)[はも]?、?[ \t]*(?:まず|直接|それぞれ)?')
         deliver = r'かけ(?:る|ます|て|(?=、))' if channel == '電話' else r'送(?:る|ります|って|り(?=、))'
         method = r'LINE(?:[ \t]*の[ \t]*(?:テキスト)?メッセージ)?' if channel == 'LINE' else channel
         direct = rf'{method}[ \t]*(?:を|は)?(?:{deliver}|します|する|して|し(?=、)|使(?:う|います|って{_CONTACT_ACTION}))'
+        # An elliptical first assignment needs the following recipient,
+        # method and affirmative verb, e.g. 父には電話で、兄には手紙で伝えます。
+        paired = (rf'{method}[ \t]*で?、{_CONTACT}(?:に|へ)は?、?[ \t]*'
+                  rf'(?:電話|手紙|メール|LINE|メッセージ|口頭|対面|メモ)[ \t]*で(?:直接)?{_CONTACT_ACTION}')
         # Match an actual proposal, not a phone number, an incoming call,
         # or an action inside a refusal such as 「電話するのはやめます」.
         proposal = re.compile(
             r'(?:^|[。、\n]|(?:私|わたし|自分)(?:が|は|から))(?:まず|次に|その後|後で|すぐに?)?'
-            rf'(?:{recipient}[ \t]*(?:{direct}|{method}[ \t]*で{_CONTACT_ACTION})|'
+            rf'(?:{recipient}[ \t]*(?:{direct}|{paired}|{method}[ \t]*で(?:直接)?{_CONTACT_ACTION})|'
             rf'{method}[ \t]*で{recipient}{_CONTACT_ACTION}){_ACTION_END}')
         yield _ContactProposal(proposal), f'{peer}には、{channel}以外のどんな方法で連絡したいですか？'
 

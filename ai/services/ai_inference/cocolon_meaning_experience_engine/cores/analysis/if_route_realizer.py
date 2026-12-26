@@ -13,6 +13,7 @@ from graphlib import CycleError, TopologicalSorter
 import hashlib
 import json
 import re
+import unicodedata
 
 from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (attendance_choices, changes_someones_choice, choice_condition, compact_pair_views,
@@ -24,7 +25,7 @@ from .if_choice_commitments import (attendance_choices, changes_someones_choice,
                                     paired_job, reply_conflict, reply_deadline, revised_decisions,
                                     shared_windows, speaking_step, supports_action_reflection, unclear_conversation, unclear_job,
                                     ungrounded_report, work_reply_stage)
-from .if_choice_commitments import _CONTACT
+from .if_choice_commitments import _CONTACT, _CONTACT_LIMIT
 from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
 from .if_invitation_reply import (INVITATION_REPLY, INVITATION_REPLY_V1, considering_invitation,
@@ -842,7 +843,7 @@ def _validate_receipt_binding(payload):
         intention = payload['session_sources'][0]['text'] if bundle['artifact_kind'] == IF_KIND else None
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
-    for reading in (False, True, _NOTICE_ONLY, _NOTICE_DIRECT, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
+    for reading in (False, True, _NOTICE_ONLY, _NOTICE_DIRECT, _DELIVERY_OPTIONS, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
                     _INVITATION_TERMS, _SHARING_CHORES, _REGISTRATION, *_STUDY_READINGS,
                     _CONSULTED, _WORK_REPLY, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
@@ -978,6 +979,8 @@ _IF_LIMIT_NOTICE = """
 本人が書いた用件を、それぞれの案でも同じ言葉で繰り返します。用件を一つに絞って、宛先は本人が挙げた二人だけです。それぞれに短い文を送る、会ったときに直接伝える、一人ずつにメモを渡すなどの異なる行動を考え、手段を選ぶ基準まで書きます。"""
 _IF_SEPARATE_METHODS = """
 各案の第一文に、どうやって二人に知らせるのかを具体的に書きます。一案目は二人にそれぞれ手紙を書く場面、二案目は会ったとき二人に直接話す場面、三案目は伝える内容をメモして二人に手渡す場面です。条件はrequired_conditionsだけに書きます。避ける手段を繰り返すだけでは本人の行動になりません。"""
+_IF_TWO_ADDRESSEES = """
+一案目は二人にそれぞれ手紙を郵送する、二案目は二人に直接会って話す、三案目は二人にメモを手渡す場面です。choiceは自分が二人に用件を伝える具体的な行動だけを短い一文で書きます。理由や相手の事情は書きません。二人以外の人も登場させません。本人が避けたい方法はrequired_conditionsだけに残します。unknownはいつ会えるか、いつ届くかなど未確定の点を一つだけ書きます。"""
 _IF_CONTACT_METHOD = """
 連絡する相手ごとに、本人が避けたいと書いた方法を確かめます。連絡を提案するときは、誰にどの方法で伝えるかを具体的に書き、その人への連絡に使わないと決めた方法は選びません。相手の都合や返事を決めつけません。"""
 _IF_STUDY_HELP = """
@@ -1861,6 +1864,11 @@ def prepare_if_model_request(request, *, response=None):
                         if response is not None:
                             variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
                         message += _IF_SEPARATE_METHODS
+                    elif (not choices and request.requested_candidate_count == 3
+                          and _paired_notice_limits(intent['text'], constraints)):
+                        if response is not None:
+                            variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
+                        message += _IF_TWO_ADDRESSEES
             variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
@@ -3346,13 +3354,28 @@ def _after_reply_view(rows, stage, *, job=None, saved=False, named=False, reflec
 
 _NOTICE_ONLY = 'two-recipient-notice-v1'
 _NOTICE_INTENT = re.compile(
-    rf'(?:[一-龥々ァ-ヴーa-zA-Z]{{1,16}}の)?(?P<subject>日程|日時|開催日|集合時間|集合場所)を'
+    rf'(?:(?:[一-龥々ァ-ヴーa-zA-Z]{{1,16}}|引っ越し)の)?(?P<subject>日程|日時|開催日|集合時間|集合場所)を'
     rf'(?P<one>{_CONTACT})と(?P<two>{_CONTACT})に(?:知らせ|伝え)たい(?:です)?。?')
 _NOTICE_STEP = re.compile(
     rf'(?P<one>{_CONTACT})には?(?P<first>LINE(?: *のメッセージ)?|メール|電話|メッセージ|手紙|口頭)で'
     r'(?P<subject>日程|日時|開催日|集合時間|集合場所)を(?:知らせ|伝え)ます。'
     rf'(?P<two>{_CONTACT})には?(?P<second>LINE|メール|電話|メッセージ|手紙|口頭)で'
     r'(?:確認|返事|返信)を(?:求め|お願いし)ます。')
+
+
+def _paired_notice_limits(intent, limits):
+    """Only two complete, current, per-recipient restrictions on electronic delivery."""
+    wish = _NOTICE_INTENT.fullmatch(intent)
+    if len(limits) != 2 or not wish or wish['one'] == wish['two']:
+        return False
+    recipients = set()
+    for rule in limits:
+        part = unicodedata.normalize('NFKC', rule['text']).strip().removesuffix('。')
+        limit = _CONTACT_LIMIT.fullmatch(part)
+        if not limit or limit['channel'] not in ('電話', 'メール', 'LINE'):
+            return False
+        recipients.add(limit['peer'])
+    return recipients == {wish['one'], wish['two']}
 
 
 def _two_method_notice(intent, limits):
@@ -3383,6 +3406,85 @@ _NOTICE_SAME = re.compile(
 _NOTICE_TOGETHER = re.compile(
     rf'(?P<one>{_CONTACT})と(?P<two>{_CONTACT})が揃う機会を待ち、その場で口頭で伝えます。'
     r'二人ともが空いている時間帯を探します。')
+
+
+_DELIVERY_OPTIONS = 'two-recipients-delivery-v1'
+_DELIVERY_STEP = re.compile(
+    rf'(?P<one>{_CONTACT})と(?P<two>{_CONTACT})'
+    r'(?:にそれぞれ(?P<post>手紙を郵送します)|'
+    r'(?P<say>に直接会い、|を同じ場所へ招き、)(?P<topic>用件|日程|日時|開催日|集合時間|集合場所)を(?:口頭で)?伝えます|'
+    r'にそれぞれ(?P<note>メモを(?:直接)?手渡し)(?:ます|、用件を伝えます))。(?P<rest>[^。]{1,100}。)')
+_REPEAT_LIMIT = re.compile(
+    rf'(?P<peer>{_CONTACT})には *(?P<channel>LINE|メール|(?P<phone>電話)) *を'
+    r'(?:使わない|(?(phone)かけない|送らない))ことを守(?:り|ります)')
+
+
+def _delivery_options(rows, intent):
+    """Repeated recipients, terms or subject do not make the delivery methods identical."""
+    wish = _NOTICE_INTENT.fullmatch(intent or '')
+    methods = set()
+    recipients = None
+    for row in rows:
+        *anchors, step, unknown = row['nodes']
+        pair = _DELIVERY_STEP.fullmatch(step['text'])
+        if not pair or pair['one'] == pair['two']:
+            return False
+        one, two, rest = pair.group('one', 'two', 'rest')
+        people = one + 'と' + two
+        if recipients and people != recipients:
+            return False
+        recipients = people
+        if intent is not None and (not wish or (one, two) != wish.group('one', 'two')
+                                   or pair['topic'] not in (None, '用件', wish['subject'])):
+            return False
+        limits = {}
+        for term in row['required_conditions']:
+            limit = _CONTACT_LIMIT.fullmatch(unicodedata.normalize('NFKC', term['text']).strip().removesuffix('。'))
+            if not limit or limit['channel'] not in ('電話', 'メール', 'LINE'):
+                return False
+            limits[limit['peer']] = limit['channel']
+        if len(row['required_conditions']) != 2 or set(limits) != {one, two}:
+            return False
+        topic = pair['topic'] or '用件'
+        repeated = [_REPEAT_LIMIT.fullmatch(s) for s in rest[:-1].split('、')]
+        method = 'post' if pair['post'] else 'say' if pair['say'] else 'note'
+        methods.add(method)
+        if rest.startswith('用件は') and rest.endswith('を伝えることです。'):
+            topic = rest[3:-len('を伝えることです。')]
+            if (not _NOTICE_INTENT.fullmatch(f'{topic}を{people}に伝えたい。')
+                    or (intent is not None and not intent.startswith(f'{topic}を'))
+                    or (pair['topic'] not in (None, '用件') and not topic.endswith(pair['topic']))):
+                return False
+        elif len(repeated) == 2 and all(repeated):
+            if {m['peer']: m['channel'] for m in repeated} != limits:
+                return False
+        elif rest not in {
+            'post': ('用件は手紙の冒頭に明記します。', '手紙の宛名と封筒の準備をします。'),
+            'say': ('用件は二人とも同じ内容で伝えます。', '二人とも来られる時間を確認します。'),
+            'note': ('用件は二人とも同じ内容で伝えます。', '二人が手元にある機会を待ちます。'),
+        }[method]:
+            return False
+        if method == 'post':
+            lead = ('手紙の冒頭に用件を書き、' if rest.startswith('用件は手紙') else
+                    '封筒に宛名を書き、' if rest.startswith('手紙の宛名') else
+                    f'{topic}を手紙に書き、')
+            item = '手紙を' if rest.startswith('手紙の宛名') else ''
+            action = f'{lead}{people}にそれぞれ{item}郵送します。'
+        elif method == 'say':
+            lead = '二人の都合を確かめてから、' if rest.startswith('二人とも来られる') else ''
+            action = f"{lead}{people}{pair['say']}{topic}を口頭で伝えます。"
+        else:
+            action = f'{topic}をメモに書き、{people}にそれぞれ手渡します。'
+        row['nodes'] = [*anchors, dict(step, text=action), unknown]
+        row['frictions'] = [s.replace('二人が手元にある機会', '二人に会える機会')
+                            .replace('二人ともが手渡せるタイミング', '二人に手渡せる機会')
+                            .replace('二人ともが空く時間の調整', '二人の都合が合う時間を探すこと')
+                            for s in row['frictions']]
+        if unknown['text'] in (f'{people}がいつ空くか分かりません。', '二人ともいつ空くかは分かりません。'):
+            row['nodes'][-1] = dict(unknown, text=f'{people}の都合がいつ合うかは分かりません。')
+        elif unknown['text'] == '二人ともいつ会えるかは分かりません。':
+            row['nodes'][-1] = dict(unknown, text=f'{people}にいつ会えるかは分かりません。')
+    return len(rows) == 3 and methods == {'post', 'say', 'note'}
 
 
 def _direct_notices(rows, intent):
@@ -3500,6 +3602,8 @@ def _multiple_limits_view(packet, reading, *, intent=None):
             _model_surface(part)
         rows.append(dict(row, edges=links))
 
+    if reading == _DELIVERY_OPTIONS and not _delivery_options(rows, intent):
+        return None
     if reading == _NOTICE_DIRECT and not _direct_notices(rows, intent):
         return None
     if reading == _NOTICE_ONLY and not _notice_choices(rows, intent):
@@ -3574,7 +3678,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     else:
         # Scoped delivery can join two sentences. Only use the habit
         # formatter for actions still carrying a full second sentence.
-        display = dict(packet, scenarios=rows) if reading == _NOTICE_DIRECT else packet
+        display = dict(packet, scenarios=rows) if reading in (_NOTICE_DIRECT, _DELIVERY_OPTIONS) else packet
         habits = _three_habits(display)
         trim = _repeated_choice_opener(display)
         for row in rows:
@@ -3585,7 +3689,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
                 if not idea:
                     return None
             else:
-                question = _action_reflection(row['label'], text, allow_open=reading == _NOTICE_DIRECT,
+                question = _action_reflection(row['label'], text, allow_open=reading in (_NOTICE_DIRECT, _DELIVERY_OPTIONS),
                                               plain=reading == _FIRST_EXHIBIT)
                 idea = text + question if question else _imagine_choice(text) if habits else text
             if reading == _CONSULTED:
@@ -4212,7 +4316,8 @@ def _realize_model_set(prepared, response, packet):
     # The added instruction constrains generation only. Keep using the
     # same three-way reading and receipt validation as the original prompt.
     instruction = (prepared.messages()[0]['content'].removesuffix(_IF_CONTACT_METHOD)
-                   .removesuffix(_IF_SEPARATE_METHODS).removesuffix(_IF_LIMIT_NOTICE).removesuffix(_IF_CONTACT_ROLES)
+                   .removesuffix(_IF_TWO_ADDRESSEES).removesuffix(_IF_SEPARATE_METHODS)
+                   .removesuffix(_IF_LIMIT_NOTICE).removesuffix(_IF_CONTACT_ROLES)
                    .replace(_IF_VOLUNTARY_VOICE, '').removesuffix(INVITATION_REPLY_V1)
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_WAIT_FOR_WORDS)
@@ -4339,6 +4444,10 @@ def _realize_model_set(prepared, response, packet):
             direct = _multiple_limits_view(packet, _NOTICE_DIRECT, intent=request.branch_intent.text)
             if direct is not None:
                 reading, combined = _NOTICE_DIRECT, direct
+    if combined is not None and _IF_TWO_ADDRESSEES in prepared.messages()[0]['content']:
+        distinct = _multiple_limits_view(packet, _DELIVERY_OPTIONS, intent=request.branch_intent.text)
+        if distinct is not None:
+            reading, combined = _DELIVERY_OPTIONS, distinct
     compact_outing = (reading == _INVITATION_TERMS and combined is not None
                       and compact_pair_views(original['scenarios'], invitee, request.branch_intent.text,
                                              budget, revised=True) is not None)
@@ -4595,6 +4704,9 @@ def _realize_model_set(prepared, response, packet):
             decision_text = action['visible_label']
             if (trim_opener or packet is not original) and not from_notice_details:
                 decision_text = next(n['text'] for n in raw_proposal['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
+            if reading == _DELIVERY_OPTIONS:
+                # Only after checking all three distinct actions and every repeated term.
+                decision_text = decision_text.partition('。')[0] + '。'
             decision = _recurring_decision(decision_text, compare_wording=daily, two_sentences=two_sentences)
             if (instruction.endswith(_IF_DISTINCT_REASONS_V1) and decision is None
                     and re.fullmatch(r'[^。！？「」]{3,300}。', decision_text)):
