@@ -1517,7 +1517,7 @@ THEME_EDITING_FORMS = {
     ("自分の価値観", "shared_cost", "cue"): "一人分の金額を決める前に、何を確かめておきたいですか？",
     ("自分の価値観", "recognition", "cue"): "自分の取り組みがどう見えたか、周りの人に何を聞いてみたいですか？",
     ("仕事・学び", "handover", "boundary"): "引き継ぎのあとも手伝うとしたら、どこまでなら無理なく対応できますか？",
-    ("仕事・学び", "mentor", "boundary"): "後輩の作業を引き受けるとしたら、どこまでにしますか？",
+    ("仕事・学び", "mentor", "boundary"): "引き受けるとしたら、どこまでにしますか？",
     ("仕事・学び", "meeting", "cue"): "自分の案が成り立つかどうか、話す前に何を確かめますか？",
     ("日々の過ごし方", "messages", "boundary"): "返信にはどれくらいの時間を使えそうですか？",
     ("日々の過ごし方", "week", "cue"): "予定を入れる前に、その週について何を確かめたいですか？",
@@ -1570,7 +1570,11 @@ _EARLIER_FREQUENCY = {
 _EARLIER_INVITATION = {
     ("人間関係", "invitation", "boundary"): "食事に行くとしたら、どれくらいの時間なら無理なく過ごせますか？",
 }
+_EARLIER_MENTOR = {
+    ("仕事・学び", "mentor", "boundary"): "後輩の作業を引き受けるとしたら、どこまでにしますか？",
+}
 _EARLIER_THEME_BODIES = (
+    _EARLIER_MENTOR,
     _EARLIER_INVITATION, _EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY,
     _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT,
 )
@@ -1660,7 +1664,6 @@ THEME_REDUNDANT_BODIES = {
     ("自分の価値観", "shared_cost", "cue"): ("金額を分ける前に、どんなことを確かめたいですか？",),
     ("自分の価値観", "recognition", "cue"): ("周りの人の見方について、何を確かめたいですか？",),
     ("仕事・学び", "handover", "boundary"): ("引き継いだ後は、どこまでなら自分で手伝えそうですか？",),
-    ("仕事・学び", "mentor", "boundary"): ("どこまでなら、自分で作業を引き受けますか？",),
     ("仕事・学び", "meeting", "cue"): ("案を伝える前に、何を確かめておきたいですか？",),
     ("日々の過ごし方", "messages", "boundary"): ("やり取りに使える時間は、どれくらいまでですか？",),
     ("日々の過ごし方", "week", "cue"): ("予定を組む前に、何を確認しておきたいですか？",),
@@ -1814,6 +1817,7 @@ for _position, _body in _PREVIOUS_CONDITIONAL_BODIES.items():
 # Only these edits keep the original scene, condition and requested answer.
 # A scene ID alone cannot identify the wording that the person answered.
 _SAME_TARGET_DISPLAY_EDITS = (
+    ("仕事・学び", "mentor", "boundary"),
     ("これからのこと", "long_trip", "boundary"),
     ("人間関係", "listening", "first_action"),
     ("人間関係", "shared_news", "boundary"),
@@ -1958,6 +1962,13 @@ _SAME_TARGET_DISPLAY_EDITS = (
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {
+    # An issued paraphrase can ask the very same scope question. Match
+    # the entire scene and body, leaving the stored question untouched.
+    **{
+        ("仕事・学び", THEME_SCENES["仕事・学び"]["mentor"] + "、" + body):
+            THEME_SCENES["仕事・学び"]["mentor"] + "、" + THEME_EDITING_FORMS["仕事・学び", "mentor", "boundary"]
+        for body in ("自分が引き受ける範囲はどこまでにしますか？", "どこまでなら自分で引き受けられそうですか？")
+    },
     **{
         (key[0], f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{body}"):
             f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{THEME_EDITING_FORMS[key]}"

@@ -9474,6 +9474,10 @@ def _possible_action_response(scene, rows, original, feeling, action):
     status = scene.daily_status
     kind = scene.daily_choice
     if not rows:
+        if action and feeling and kind in ('outing', 'enrollment') and original.get('emotions') == ['不安']:
+            return (scene.observation + f'今の{feeling}も伝わってきました。'
+                    + ('ご自身のペースで、行くかどうかを考えられますように。' if kind == 'outing' else
+                       'ご自身に合うかどうか、落ち着いて考えられますように。'))
         if action and feeling and kind == 'consult':
             if feeling.startswith('とても'):
                 return (f'{action}のですね。{status}と伺いました。'
@@ -9490,6 +9494,11 @@ def _possible_action_response(scene, rows, original, feeling, action):
     if len(rows) == 1:
         if status.endswith('いる'):
             text = prep + f'{status.removesuffix("いる")}いて、{concern}のですね。'
+            if feeling and original.get('emotions') == ['不安']:
+                if kind == 'outing' and first['topic'] == '帰りの時間':
+                    return text + f'今の{feeling}も伝わってきました。帰る時間も含めて、無理のない予定を考えられますように。'
+                if kind == 'enrollment' and first['topic'] in ('費用', '受講料'):
+                    return text + f'今の{feeling}も伝わってきました。費用の面でも、ご自身が納得できる選択ができますように。'
             if kind == 'consult' and feeling:
                 return text + f'今の{feeling}も、Emlisに伝わってきました。'
             return text + _choice_feeling(original, feeling)
@@ -9512,6 +9521,8 @@ def _possible_action_response(scene, rows, original, feeling, action):
         return text
     value = rows[2]['value'].replace('自分の', 'ご自身の')
     if value.endswith('たい'):
+        if value.endswith('を重視したい') and kind in ('outing', 'enrollment'):
+            return text + f'決めるうえで、{value}という思いも伝わってきました。'
         return text + f'今回は、{value}という思いもあるのですね。'
     if value.endswith('ない'):
         value += 'こと'
@@ -9639,7 +9650,10 @@ def _everyday_choice_response(scene, rows, original):
                 return (f'{action}のですね。{status}と伺いました。'
                         f'今、{feeling}でいらっしゃることも伝わってきました。')
             if scene.daily_choice == 'purchase' and action:
-                return f'{action}のですね。{status}ことも、今の{feeling}も伝わってきました。'
+                text = f'{action}のですね。{status}ことも、今の{feeling}も伝わってきました。'
+                if original.get('emotions') == ['不安']:
+                    return text + 'ご自身のペースで、納得のいく選択ができますように。'
+                return text
             if action:
                 return (f'{status}のですね。'
                         f'{action}ことも、今の{feeling}も、聞かせてくださってありがとうございます。')

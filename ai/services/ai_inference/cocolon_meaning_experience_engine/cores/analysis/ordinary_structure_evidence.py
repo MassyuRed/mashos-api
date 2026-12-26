@@ -37,7 +37,7 @@ def _reading(choice):
     if choice.kind == 'timed_contacts':
         from .timed_contacts import passage
         return passage(choice.roots)
-    if choice.kind == 'daily_alternatives':
+    if choice.kind in ('daily_alternatives', 'daily_context'):
         from .daily_alternatives import passage
         return passage(choice.roots)
     if choice.kind == 'activity_options':
@@ -1119,10 +1119,10 @@ def _paired_context(mode, topic, choices, records, scenes):
             if len(feelings) <= 160 and len(feelings) + len(description) <= 360:
                 criterion, description = feelings, feelings + description
         return title, criterion, description, edge, scenes
-    if mode in ('daily_alternatives', 'daily_condition', 'daily_action'):
-        from .daily_alternatives import ALTERNATIVE_EDGE, SAME_ACTION_EDGE, SAME_GROUND_EDGE, comparison
+    if mode in ('daily_alternatives', 'daily_context', 'daily_condition', 'daily_action'):
+        from .daily_alternatives import ALTERNATIVE_EDGE, CAPACITY_EDGE, SAME_ACTION_EDGE, SAME_GROUND_EDGE, comparison
         branches = comparison([s[2] for s in scenes])
-        edge = {'daily_alternatives': ALTERNATIVE_EDGE, 'daily_condition': SAME_GROUND_EDGE,
+        edge = {'daily_alternatives': ALTERNATIVE_EDGE, 'daily_context': CAPACITY_EDGE, 'daily_condition': SAME_GROUND_EDGE,
                 'daily_action': SAME_ACTION_EDGE}[mode]
         if not branches or branches['edge'] != edge:
             return None
@@ -1238,7 +1238,7 @@ def _structure(comparison, choices, records=None):
             return None
         title, criterion, description, label, scenes = paired
         connection = ('CONTEXT_CONTRAST', label)
-        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'daily_alternatives', 'daily_condition', 'recorded_context',
+        different_actions = (mode in ('availability_reason', 'forecast', 'reply_reasons', 'daily_reasons', 'daily_alternatives', 'daily_context', 'daily_condition', 'recorded_context',
                                       'common_reason', 'event_selection')
                              or mode in ('action_appraisal', 'scene_reason', 'scene_thought', 'request_context', 'request_aim',
                                          'invitation_context', 'support_context', 'reply_purpose', 'reply_difference',
@@ -1548,7 +1548,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                   allow_action_appraisal=False, allow_action_experience=False,
                                   allow_memo_experience=False, allow_split_decision=False, allow_written_decision=False,
                                   allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
-                                  allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
+                                  allow_daily_reasons=False, allow_daily_context=False, allow_shared_action=False, allow_recorded_context=False,
                                   allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
                                   allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
                                   allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
@@ -1676,6 +1676,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
                                    allow_split_decision=allow_split_decision, allow_written_decision=allow_written_decision,
                                    allow_linked_reply=allow_linked_reply, allow_answer_reason=allow_answer_reason,
                                    allow_reply_reasons=allow_reply_reasons, allow_daily_reasons=allow_daily_reasons,
+                                   allow_daily_context=allow_daily_context,
                                    allow_shared_action=allow_shared_action, allow_recorded_context=allow_recorded_context,
                                    allow_linked_context=allow_linked_context, allow_related_context=allow_related_context,
                                    allow_situated_context=allow_situated_context, allow_scene_reason=allow_scene_reason,
@@ -1873,11 +1874,17 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
     # explicit place/recipient distinguishing two otherwise similar actions.
     specific = {key: topics.pop(key) for key in tuple(topics) if key[0] in ('daily_condition', 'reply_sequence', 'activity_options', 'timed_contacts', 'consultation_turns', 'repeated_review', 'topic_consultations', 'revised_consultations', 'quoted_speakers', 'repeated_corrections', 'scoped_corrections', 'acceptance_reasons', 'deferred_replies', 'paired_requests')}
     opposed_daily = None
-    mixed_daily = None
+    mixed_daily = mixed_context = None
     for comparison, cases in (*specific.items(), *topics.items(), *common.items(), *feelings.items(), *replies.items(), *role_pairs.items(),
                               *contexts.items(), *parallel.items(), *repeated.items(), *related.items(), *schedules.items(),
                               *joint.items(), *requests.items()):
         mode, _ = comparison
+        if mode == 'daily_context' and len(cases) >= 2:
+            if mixed_context is None:
+                from .daily_alternatives import competing_actions
+                mixed_context = competing_actions(source_material, split=True)
+            if comparison[1] in mixed_context:
+                continue
         if mode == 'daily_alternatives' and len(cases) >= 2:
             if mixed_daily is None:
                 from .daily_alternatives import competing_actions

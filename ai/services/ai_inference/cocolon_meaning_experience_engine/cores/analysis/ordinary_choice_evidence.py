@@ -2010,7 +2010,7 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
                      decision_passages=(), allow_paired_context=False, allow_action_appraisal=False,
                      allow_action_experience=False, memo_events=(), allow_split_decision=False, allow_written_decision=False,
                      allow_linked_reply=False, allow_answer_reason=False, allow_reply_reasons=False,
-                     allow_daily_reasons=False, allow_shared_action=False, allow_recorded_context=False,
+                     allow_daily_reasons=False, allow_daily_context=False, allow_shared_action=False, allow_recorded_context=False,
                      allow_linked_context=False, allow_related_context=False, allow_situated_context=False,
                      allow_scene_reason=False, allow_deliberation=False, allow_request_context=False,
                      allow_invitation_context=False, allow_support_context=False, allow_request_deliberation=False,
@@ -2104,8 +2104,9 @@ def ordinary_choices(prepared, material, *, allow_unpunctuated_reason=False, all
 
             if daily := _daily_choice(record, fields, self_passages, decision_passages, wish_passages):
                 choices.append(daily)
-            if alternative := daily_alternative(record, fields, decision_passages):
-                choices.append(alternative)
+            if alternative := daily_alternative(record, fields, decision_passages, self_passages):
+                if alternative.kind != 'daily_context' or allow_daily_context:
+                    choices.append(alternative)
         if allow_shared_action:
             same = _daily_choice(record, fields, self_passages, decision_passages, wish_passages, shared=True)
             if same:

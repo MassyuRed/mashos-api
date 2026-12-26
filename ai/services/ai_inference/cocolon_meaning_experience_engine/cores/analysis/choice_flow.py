@@ -360,6 +360,9 @@ def _single_reason(axis, section):
         return
     stem = action.removesuffix(ending)
     link = '' if reason.endswith(('たくて', 'ために', 'ように')) else 'ため'
+    # Finite predicate dictionaries need not list the plain form first.
+    if len(forms) == 2 and forms[0].endswith(('ました', 'ませんでした')):
+        forms = forms[::-1]
     section['title'] = stem + forms[0] + '理由'
     section['description'] = f'{reason}{link}、{stem}{forms[1]}。'
 
