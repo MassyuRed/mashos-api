@@ -93,7 +93,6 @@ _FORBIDDEN_TRUE_FLAGS: Final = frozenset(
         "observation_status_enum_extended",
         "api_response_key_change",
         "api_route_changed",
-        "db_physical_name_changed",
         "comment_text_generated",
         "comment_text_included",
         "comment_text_body_included",

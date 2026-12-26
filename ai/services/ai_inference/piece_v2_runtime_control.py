@@ -109,7 +109,8 @@ def create_piece_preview_application(*, preview_requested: bool = False,
                                      public_write_requested: bool = False,
                                      public_write_ready: bool = False,
                                      visibility_toggle_requested: bool = False,
-                                     visibility_toggle_ready: bool = False):
+                                     visibility_toggle_ready: bool = False,
+                                     lifespan=None):
     """Compose existing preview, owner recovery, source and bootstrap handlers.
 
     This is NOT production app.py, a deployed service, or a clean-cutover
@@ -170,7 +171,7 @@ def create_piece_preview_application(*, preview_requested: bool = False,
                              owner_visibility, owner_saved_appearance, owner_image_use)
     from piece_v2_source_ref_http import read_original_source_ref
 
-    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None)
+    app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.piece_v2_runtime = configuration
     app.state.piece_export_receipt_ready = export_receipt_ready is True
     if values is not None:

@@ -889,7 +889,6 @@ def user_label_connection_p5_limited_visible_connection_public_summary(
         "human_qa_not_substituted_by_runtime": meta.get("human_qa_not_substituted_by_runtime") is True,
         "human_qa_not_substituted_by_visible_connection": meta.get("human_qa_not_substituted_by_visible_connection") is True,
         "p5_6_boundary_enforced": meta.get("p5_6_boundary_enforced") is True,
-        "phase8_connector_scope": _clean(meta.get("phase8_connector_scope")),
         "phase8_connector_used_as_internal_detail": meta.get("phase8_connector_used_as_internal_detail") is True,
         "phase8_direct_reply_service_call_allowed": False,
         "phase8_direct_visible_connection_from_reply_service": False,

@@ -11,6 +11,7 @@ from pathlib import Path
 import socket
 import sys
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -32,10 +33,14 @@ import piece_v2_source_ref_http as source_api
 import piece_v2_save_service
 from api_contract_registry import get_contract_entry, iter_public_api_contracts
 from piece_v2_contract import PieceContractError
+import test_b14a_piece_v2_runtime_control as runtime_cases
 from test_b14a_piece_v2_runtime_control import (
     AUTH, DISABLED, FLAGS, INPUT, OWNER, PREVIEW, PREVIEW_PATH, SOURCE_PATH,
-    preview_request, refs, wire,
+    preview_request, refs,
 )
+
+# Expose the shared pytest fixture by name.
+wire = runtime_cases.wire
 
 _REAL_REQUEST_SNAPSHOT = real_preview_service._request_snapshot
 _REAL_VISUAL_SNAPSHOT = real_preview_service._visual_mutation_snapshot
@@ -176,7 +181,7 @@ def test_candidate_reuses_factory_without_changing_default_routes_or_registry(sh
     assert counts == expected
     assert [(m, p, r.endpoint) for m, p, r in routes(shared.app)] == default_routes
     assert iter_public_api_contracts() is registry
-    assert app.router.on_shutdown == shared.app.router.on_shutdown
+    assert app.router.on_shutdown == shared.app.router.on_shutdown == []
     assert [m.cls for m in app.user_middleware] == [m.cls for m in shared.app.user_middleware]
     assert not any(runtime.piece_feature_flags_for_app(shared.app).values())
 
@@ -384,7 +389,27 @@ def test_shared_local_endpoints_remain_directly_registered(shared_env):
     for app in (shared.app, candidate()):
         assert send(app, 'GET', '/healthz', headers={}).status_code == 200
         assert any(getattr(r, 'path', None) == '/mymodel/infer' for r in app.router.routes)
-        assert app.router.on_shutdown == [shared._close_shared_supabase_client]
+
+
+@pytest.mark.parametrize("aborted", [False, True])
+def test_shared_lifespan_closes_client_once_even_on_error(shared_env, monkeypatch, aborted):
+    async def check(app):
+        close = AsyncMock()
+        monkeypatch.setattr(shared, "aclose_async_client", close)
+        async def serve():
+            async with app.router.lifespan_context(app):
+                close.assert_not_awaited()
+                if aborted:
+                    raise RuntimeError("test shutdown")
+        if aborted:
+            with pytest.raises(RuntimeError, match="test shutdown"):
+                await serve()
+        else:
+            await serve()
+        close.assert_awaited_once_with()
+
+    for app in (shared.app, candidate()):
+        asyncio.run(check(app))
 
 
 def test_visual_contract_is_selected_only_by_explicit_candidate(shared_env):

@@ -4,11 +4,12 @@ from __future__ import annotations
 """Emlis V1-A text-grounded graph, plan, realization and trace sealer."""
 
 import copy
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 import hashlib
 import json
 import re
-from typing import Any, Iterable, Sequence
+from typing import Any
 
 from emlis_ai_conversation_composer_service import compose_emlis_conversation_candidate
 from emlis_ai_evidence_ledger_service import build_evidence_span_resolver

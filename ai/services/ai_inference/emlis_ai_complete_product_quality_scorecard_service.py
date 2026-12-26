@@ -163,10 +163,6 @@ _PRODUCT_QUALITY_DIMENSIONS: Sequence[str] = (
 
 _DIMENSION_ALIASES = {
     "read_feeling": "read_feeling",
-    "evidence_retention": "evidence_retention",
-    "distance": "distance",
-    "naturalness": "naturalness",
-    "non_template": "non_template",
     "read": "read_feeling",
     "read_feeling_score": "read_feeling",
     "read-feeling": "read_feeling",
@@ -795,8 +791,6 @@ def _normalize_product_quality_event(record: Any) -> dict[str, Any]:
         "safety_blocked_count": safety_blocked_count,
         "binding_supported_sentence_count": binding_supported_count,
         "expected_binding_count": expected_binding_count,
-        "repair_attempt_count": repair_attempt_count,
-        "repair_success_count": repair_success_count,
         "template_major_count": template_major_count,
         "safety_major_count": safety_major_count,
         "non_pass_count": non_pass_count,
@@ -909,8 +903,6 @@ def normalize_complete_product_quality_blind_qa_review(review: Mapping[str, Any]
         "read_feeling_score": read_score,
         "read_feeling_source": "blind_qa_review_rating",
         "ratings_only_payload": True,
-        "machine_metrics_used_for_read_feeling": False,
-        "read_feeling_auto_filled_from_machine_metrics": False,
         "green_count": green_count,
         "yellow_count": yellow_count,
         "red_count": red_count,
@@ -1233,7 +1225,6 @@ def _aggregate_machine_metrics(events: Sequence[Mapping[str, Any]]) -> dict[str,
         "runtime_surface_self_repair_policy_violation_count": totals["runtime_surface_self_repair_policy_violation_count"],
         "runtime_surface_self_repair_meaning_added_count": totals["runtime_surface_self_repair_meaning_added_count"],
         "runtime_surface_self_repair_success_rate": _rate(totals["runtime_surface_self_repair_success_count"], totals["runtime_surface_self_repair_attempt_count"]),
-        "read_feeling_requires_blind_qa": True,
         "surface_metrics": {
             "version": COMPLETE_PRODUCT_QUALITY_SURFACE_METRICS_VERSION,
             "source_step": COMPLETE_PRODUCT_QUALITY_SURFACE_METRICS_STEP,
@@ -1984,14 +1975,8 @@ def build_complete_product_quality_scorecard(
         "step13_regression_fixture_coverage_ready": bool(
             observation_scorecard_blind_qa_fields.get("step13_regression_fixture_coverage_ready")
         ),
-        "observation_regression_fixture_coverage_rate": observation_scorecard_blind_qa_fields.get(
-            "observation_regression_fixture_coverage_rate"
-        ),
         "observation_regression_fixture_success_coverage_rate": observation_scorecard_blind_qa_fields.get(
             "observation_regression_fixture_success_coverage_rate"
-        ),
-        "observation_regression_missing_fixture_groups": list(
-            observation_scorecard_blind_qa_fields.get("observation_regression_missing_fixture_groups") or []
         ),
         "observation_regression_observed_fixture_groups": list(
             observation_scorecard_blind_qa_fields.get("observation_regression_observed_fixture_groups") or []
@@ -2055,8 +2040,6 @@ def build_complete_product_quality_scorecard(
         "read_feeling_source": read_feeling_source,
         "safety_major_count": safety_major_count,
         "template_major_count": template_major_count,
-        "reason_required_count": _safe_int(machine.get("reason_required_count"), 0),
-        "reason_covered_count": _safe_int(machine.get("reason_covered_count"), 0),
         "reason_coverage_rate": reason_coverage_rate,
         "reason_required_count": int(machine.get("reason_required_count") or 0),
         "reason_covered_count": int(machine.get("reason_covered_count") or 0),

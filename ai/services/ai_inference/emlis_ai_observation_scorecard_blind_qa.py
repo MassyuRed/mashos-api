@@ -77,7 +77,6 @@ _DIMENSION_ALIASES = {
     "ユーザー辞書境界": "user_fact_boundary",
     "overclaim_absence": "overclaim_absence",
     "overclaim": "overclaim_absence",
-    "no_overclaim": "overclaim_absence",
     "過剰補完なし": "overclaim_absence",
     "non_template": "non_template",
     "non-template": "non_template",

@@ -8,7 +8,7 @@ limited visible connection, must remain meta-only, must stay on hold, or must be
 blocked.  It is meta-only and never writes ``comment_text``.
 """
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 import json
 from typing import Any, Final
 

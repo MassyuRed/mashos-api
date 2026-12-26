@@ -2378,7 +2378,6 @@ def generate_analysis_model_field_kinds(request, model_input):
 
 # Relational semantic maps: admitted model interpretation, separate from finite roles.
 from collections import Counter
-from copy import deepcopy
 import re
 SEMANTIC_MAP_PROFILE = 'semantic_map.v1'
 # Isolated author candidate; no normal configuration selects this profile.

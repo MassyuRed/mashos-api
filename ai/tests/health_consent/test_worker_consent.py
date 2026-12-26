@@ -39,13 +39,15 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
 class JobScopeTests(unittest.TestCase):
     def test_personal_and_multi_user_jobs_are_not_confused(self):
         import astor_worker
+        from astor_job_types import RETIRED_BACKGROUND_JOBS
         from types import SimpleNamespace
         def scope(kind, uid=UID, payload=None):
             return astor_worker._consent_job_scope(SimpleNamespace(job_type=kind,user_id=uid,payload=payload or {}))
-        for kind in ('snapshot_generate_v1','analyze_emotion_structure_standard_v1','analyze_emotion_structure_deep_v1','myprofile_latest_refresh_v1','refresh_friend_feed_v1','inspect_friend_feed_v1','refresh_account_status_v1','inspect_account_status_v1'):
+        for kind in ('deep_insight_records_assessment_v1','analyze_self_structure_standard_v1','analyze_self_structure_deep_v1','myprofile_latest_refresh_v1','refresh_friend_feed_v1','inspect_friend_feed_v1','refresh_account_status_v1','inspect_account_status_v1'):
             self.assertEqual(scope(kind),'personal')
-        for kind in ('refresh_global_summary_v1','inspect_global_summary_v1'):
-            self.assertEqual(scope(kind),'aggregate')
+        for kind in ('snapshot_generate_v1','analyze_emotion_structure_standard_v1','analyze_emotion_structure_deep_v1','refresh_global_summary_v1','inspect_global_summary_v1'):
+            self.assertIn(kind, RETIRED_BACKGROUND_JOBS)
+            self.assertEqual(scope(kind),'other')
         self.assertEqual(scope('refresh_account_status_v1',payload={'target_user_id':'00000000-0000-0000-0000-000000000001'}),'multi')
         self.assertEqual(scope('send_fcm_push_v1'),'other')
 
@@ -68,6 +70,15 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
         def __init__(self, rows): self.rows=rows
         def json(self): return self.rows
 
+    async def test_retired_jobs_never_write_or_reactivate(self):
+        import astor_job_queue as q
+        from astor_job_types import RETIRED_BACKGROUND_JOBS
+        with patch.object(q, 'ensure_supabase_config'), patch.object(q, 'sb_patch', AsyncMock()) as update, patch.object(q, 'sb_post', AsyncMock()) as insert:
+            for kind in RETIRED_BACKGROUND_JOBS:
+                await q.enqueue_job(job_key='a', job_type=kind, user_id=UID, payload={})
+        update.assert_not_awaited()
+        insert.assert_not_awaited()
+
     async def test_old_running_generation_is_not_overwritten_after_regrant(self):
         import astor_job_queue as q
         token=guard.bind_owner(UID,version='v1',revision=3)
@@ -77,9 +88,12 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
              patch.object(q,'sb_post',inserts), patch.object(guard,'sb_post_rpc',AsyncMock(return_value=self.Reply({'version':'v1','revision':3,'granted':True}))):
             try:
                 with self.assertRaisesRegex(RuntimeError,'consent_generation_conflict'):
-                    await q.enqueue_job(job_key='a',job_type='snapshot_generate_v1',user_id=UID,payload={})
+                    await q.enqueue_job(job_key='a',job_type='refresh_account_status_v1',user_id=UID,payload={})
             finally: guard.reset_owner(token)
-        for call in patches.await_args_list[:2]:
+        guarded = patches.await_args_list[:2]
+        self.assertEqual([call.kwargs['params']['status'] for call in guarded], ['eq.running', 'eq.queued'])
+        for call in guarded:
+            self.assertEqual(call.kwargs['params']['health_consent_version'], 'eq.v1')
             self.assertEqual(call.kwargs['params']['health_consent_revision'],'eq.3')
         self.assertEqual(inserts.await_args.kwargs['prefer'],'resolution=ignore-duplicates,return=representation')
 
@@ -96,7 +110,7 @@ class QueueTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_denial_settles_exact_nonmap_claim(self):
         import astor_job_queue as q
-        job=q.AstorJob(job_key='a',job_type='snapshot_generate_v1',user_id=UID,payload={},status='running',priority=0,run_after=None,attempts=1,max_attempts=8,worker_id='worker',updated_at='time',started_at='start')
+        job=q.AstorJob(job_key='a',job_type='refresh_account_status_v1',user_id=UID,payload={},status='running',priority=0,run_after=None,attempts=1,max_attempts=8,worker_id='worker',updated_at='time',started_at='start')
         write=AsyncMock(return_value=self.Reply([{'job_key':'a'}]))
         with patch.object(q,'sb_patch',write): await q.mark_consent_denied(job,worker_id='worker')
         params=write.await_args.kwargs['params']
@@ -312,13 +326,14 @@ class NotificationConsentTests(unittest.IsolatedAsyncioTestCase):
             raise AssertionError(name)
         send=AsyncMock()
         with patch.object(w,'web_push_config',return_value=SimpleNamespace(key_id='test')), \
-             patch.object(w,'web_push_user_allowed',return_value=True), \
              patch.object(w,'web_push_rpc',AsyncMock(side_effect=rpc)), \
              patch.object(w,'eligible_notice',AsyncMock(return_value={'type':'emotion_log','actor_id':UID})), \
-             patch.object(w,'_delivery_consent',AsyncMock(side_effect=[True,False])), \
+             patch.object(w,'_delivery_consent',AsyncMock(side_effect=[True,False])) as checked, \
              patch.object(w,'send_web_push',send):
             result=await w.deliver_web_push_job(UID,{'event_id':event_id})
-        self.assertEqual(result['status'],'settled'); send.assert_not_awaited()
+        self.assertEqual(result, {'status': 'settled', 'counts': {'failed': 1}})
+        self.assertEqual(checked.await_count, 2)
+        send.assert_not_awaited()
 
     async def test_web_health_checks_sender_and_recipient_without_gating_follow(self):
         import web_push as w

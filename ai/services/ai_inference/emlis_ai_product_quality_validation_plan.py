@@ -1224,7 +1224,6 @@ def build_product_quality_validation_plan(
         "source_text_payload_detected": source_text_payload_detected,
         "validation_items": rows,
         "validation_steps": rows,
-        "validation_execution_order_ids": validation_execution_order,
         "validation_execution_order": validation_execution_order,
         "validation_execution_order_ids": validation_execution_order,
         "required_test_files": required_test_files,

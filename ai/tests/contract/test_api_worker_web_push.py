@@ -19,9 +19,11 @@ def test_api_registers_for_authenticated_owner_only(client, monkeypatch):
     from web_push import subscription_args
 
     config = SimpleNamespace(key_id="trial-key", public_key="trial-key")
-    monkeypatch.setattr(api, "_fetch_auth_user", AsyncMock(return_value={"id": OWNER}))
+    async def auth(authorization):
+        return {"id": OWNER} if authorization == "Bearer synthetic" else {}
+
+    monkeypatch.setattr(api, "_fetch_auth_user", auth)
     monkeypatch.setattr(api, "web_push_config", lambda: config)
-    monkeypatch.setattr(api, "web_push_user_allowed", lambda owner: owner == OWNER)
     rpc = AsyncMock(return_value={"registered": True})
     monkeypatch.setattr(api, "web_push_rpc", rpc)
 
@@ -35,8 +37,11 @@ def test_api_registers_for_authenticated_owner_only(client, monkeypatch):
         "endpoint": "https://web.push.apple.com/opaque-notice-test-only",
         "keys": {"p256dh": encode(point), "auth": encode(bytes(16))},
     }
-    response = client.post("/account/web-push/subscriptions",
-                           json={"subscription": subscription, "owner": EVENT})
+    path = "/account/web-push/subscriptions"
+    payload = {"subscription": subscription, "owner": EVENT}
+    assert client.post(path, json=payload).status_code == 401
+    rpc.assert_not_awaited()
+    response = client.post(path, headers={"Authorization": "Bearer synthetic"}, json=payload)
     assert response.status_code == 200 and response.json() == {"registered": True}
     rpc.assert_awaited_once_with("web_push_register_subscription",
         {**subscription_args(subscription), "p_owner": OWNER, "p_key_id": "trial-key"})

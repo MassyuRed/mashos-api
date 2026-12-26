@@ -317,7 +317,7 @@ def _has_newer_iso(candidate_iso: Optional[str], cursor_iso: Optional[str]) -> b
     return candidate_dt > cursor_dt
 
 
-async def _fetch_latest_pending_request_head_and_count(user_id: str) -> Tuple[Optional[str], int]:
+async def _fetch_latest_pending_request_head_and_count(user_id: str) -> tuple[Optional[str], int]:
     try:
         resp = await _sb_get(
             f"/rest/v1/{FOLLOW_REQUESTS_TABLE}",

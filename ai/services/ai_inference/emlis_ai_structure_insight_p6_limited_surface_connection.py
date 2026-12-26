@@ -864,7 +864,6 @@ def structure_insight_p6_limited_surface_connection_public_summary(
         "no_connect_family_runtime": _clean(meta.get("no_connect_family_runtime")),
         "no_connect_family_blocked": meta.get("no_connect_family_blocked") is True,
         "no_connect_family_runtime_blocked": meta.get("no_connect_family_runtime_blocked") is True,
-        "no_connect_family_visible_applied": False,
         "no_deep_insight_for_daily": True,
         "no_deep_insight_for_low_information": True,
         "no_deep_insight_for_positive_only": True,
