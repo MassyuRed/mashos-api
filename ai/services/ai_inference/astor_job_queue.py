@@ -43,7 +43,7 @@ from typing import Any, Dict, List, Optional
 
 import httpx
 
-from astor_job_types import PUSH_JOB_TYPES, WEB_PUSH_JOB_TYPE
+from astor_job_types import PUSH_JOB_TYPES, WEB_PUSH_JOB_TYPE, RETIRED_BACKGROUND_JOBS
 from analysis_job_progress import MapJobClaimChanged, MapJobClaimUnavailable
 from supabase_client import ensure_supabase_config, sb_get, sb_post, sb_patch, sb_post_rpc
 
@@ -273,13 +273,13 @@ async def enqueue_job(
     uid = str(user_id or "").strip()
     if not jk or not jt or not uid:
         raise ValueError("job_key/job_type/user_id are required")
+    if jt in RETIRED_BACKGROUND_JOBS:
+        return
     if jt in {"refresh_ranking_board_v1", "inspect_ranking_board_v1"}:
         return  # Retired: never create or reactivate ranking work.
 
     personal_types = MAP_JOB_TYPES | {
-        "deep_insight_records_assessment_v1", "snapshot_generate_v1",
-        "analyze_emotion_structure_standard_v1", "analyze_emotion_structure_deep_v1",
-        "generate_premium_reflections_v1", "inspect_reflection_v1",
+        "deep_insight_records_assessment_v1",
         "refresh_account_status_v1", "inspect_account_status_v1",
         "refresh_friend_feed_v1", "inspect_friend_feed_v1",
     }

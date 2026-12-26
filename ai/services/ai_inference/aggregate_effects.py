@@ -4,26 +4,23 @@
 async def queue_aggregate(input_id, kind, token, user_id):
     from astor_job_queue import JOBS_TABLE
     from astor_snapshot_enqueue import (
-        ASTOR_SELF_STRUCTURE_SNAPSHOT_DEBOUNCE_SECONDS, ASTOR_SNAPSHOT_ENQUEUE_ENABLED, _env_truthy)
+        ASTOR_SELF_STRUCTURE_SNAPSHOT_DEBOUNCE_SECONDS, _env_truthy)
     from supabase_client import sb_post_rpc
 
-    if kind not in {"map", "snapshot", "account", "global"}:
+    if kind not in {"map", "account"}:
         raise ValueError("aggregate_kind_invalid")
     if JOBS_TABLE != "astor_jobs":
         raise RuntimeError("aggregate_queue_not_configured")
     if not _env_truthy("ASTOR_WORKER_QUEUE_ENABLED", "false"):
         raise RuntimeError("aggregate_queue_disabled")
     options = {"owner": user_id}
-    if kind in {"map", "snapshot"}:
+    if kind == "map":
         from analysis_observed_service import observed_enabled
 
         observed = observed_enabled() and _env_truthy("MYPROFILE_LATEST_AUTO_REFRESH_ENABLED", "true")
         delay = max(1, int(ASTOR_SELF_STRUCTURE_SNAPSHOT_DEBOUNCE_SECONDS or 20))
         options["observed"] = observed
-        if kind == "snapshot":
-            if not ASTOR_SNAPSHOT_ENQUEUE_ENABLED:
-                return "skipped"
-        elif observed:
+        if observed:
             from analysis_cumulative_service import _map_refresh_queue_enabled, read_maps, watashi_map_plan_allowed
 
             if not _map_refresh_queue_enabled():
@@ -33,14 +30,6 @@ async def queue_aggregate(input_id, kind, token, user_id):
                 return "skipped"
         else:
             delay = 0  # Pre-existing non-cumulative latest-report route.
-    elif kind == "global":
-        import astor_global_summary_enqueue as summary
-
-        if not summary.ASTOR_GLOBAL_SUMMARY_ENQUEUE_ENABLED:
-            return "skipped"
-        options["timezone"] = summary.canonical_global_summary_timezone(summary.GLOBAL_SUMMARY_TIMEZONE)
-        options["system_user"] = summary.GLOBAL_SUMMARY_SYSTEM_USER_ID
-        delay = max(1, summary.ASTOR_GLOBAL_SUMMARY_DEBOUNCE_SECONDS)
     elif kind == "account":
         import astor_account_status_enqueue as account
 

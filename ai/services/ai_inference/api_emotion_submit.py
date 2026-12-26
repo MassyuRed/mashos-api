@@ -62,10 +62,8 @@ try:
 except ImportError:  # pragma: no cover
     ConfigDict = None  # type: ignore
 
-from astor_core import AstorEngine, AstorRequest, AstorMode, AstorEmotionPayload
 from astor_account_status_enqueue import enqueue_account_status_refresh
 from astor_emotion_log_feed_enqueue import enqueue_emotion_log_feed_refresh_many
-from astor_global_summary_enqueue import enqueue_global_summary_refresh
 from astor_snapshot_enqueue import ASTOR_SELF_STRUCTURE_SNAPSHOT_DEBOUNCE_SECONDS
 
 # Shared Supabase HTTP client (connection pooled)
@@ -87,7 +85,6 @@ logger = logging.getLogger("emotion_submit")
 
 JST = timezone(timedelta(hours=9))
 
-astor_engine = AstorEngine()
 
 # ---------- 環境変数 ----------
 
@@ -588,9 +585,6 @@ ASTOR_WORKER_QUEUE_FALLBACK_LOCAL = _env_truthy(
     "false" if COCOLON_HIGH_LOAD_MODE else "true",
 )
 
-# Phase X: Central material snapshots (debounced)
-# - Enqueue snapshot_generate_v1 after inputs are saved, so worker can build internal/public snapshots.
-ASTOR_SNAPSHOT_ENQUEUE_ENABLED = _env_truthy("ASTOR_SNAPSHOT_ENQUEUE_ENABLED", "true")
 ASTOR_SELF_STRUCTURE_DEBOUNCE_SECONDS = max(
     1,
     int(ASTOR_SELF_STRUCTURE_SNAPSHOT_DEBOUNCE_SECONDS or 20),
@@ -1864,7 +1858,7 @@ _notify_friends_about_emotion = _notify_follow_viewers_about_emotion
 # ---------- Post-submit background processing ----------
 # 目的:
 # - ユーザー体感の入力処理を短縮するため、感情保存(insert)後の重い処理をバックグラウンドで実行する。
-# - 具体的には、感情通知 / ASTOR ingest / MyProfile latest auto-refresh をレスポンス後に回す。
+# - 具体的には、感情通知 / MyProfile latest auto-refresh をレスポンス後に回す。
 #
 # NOTE:
 # - Render 環境での安定性を優先し、別スレッドで asyncio.run() を使って完結させる。
@@ -1880,11 +1874,10 @@ async def _post_submit_background_async(
     is_secret: bool,
     notify_friends: bool,
 ) -> None:
-    # Reserve the cumulative map before unrelated notification/ingest work.
+    # Reserve the cumulative map before unrelated notification work.
     # Only the durable worker generates it; the input response never waits for
     # the model, and the 30s side-effect timeout cannot cancel its generation.
     cumulative_refresh_handled = False
-    cumulative_refresh_checked = False
     if ASTOR_WORKER_QUEUE_ENABLED and MYPROFILE_LATEST_AUTO_REFRESH_ENABLED:
         from analysis_observed_service import observed_enabled
         if observed_enabled():
@@ -1894,7 +1887,6 @@ async def _post_submit_background_async(
                 await request_map_refresh(user_id, trigger="emotion_submit",
                     requested_at=created_at,
                     debounce_seconds=ASTOR_SELF_STRUCTURE_DEBOUNCE_SECONDS)
-                cumulative_refresh_checked = True
             except Exception:
                 # The saved input remains valid. The background map read can
                 # reserve the same job again if this best-effort enqueue failed.
@@ -1911,102 +1903,42 @@ async def _post_submit_background_async(
         except Exception as exc:
             logger.error("Failed to notify follow viewers about emotion (bg)")
 
-    # 2) ASTOR への感情インジェスト（失敗しても致命的ではない）
     try:
-        astor_payload = AstorEmotionPayload(
-            user_id=user_id,
-            created_at=created_at,
-            emotions=emotion_details,
-            emotion_strength_avg=avg_strength if avg_strength is not None else 0.0,
-            memo=memo,
-            is_secret=bool(is_secret),
-        )
-        astor_req = AstorRequest(
-            mode=AstorMode.EMOTION_INGEST,
-            emotion=astor_payload,
-        )
-        try:
-            # AstorEngine.handle() performs synchronous file/Supabase I/O.
-            # Keep it out of the FastAPI event loop so burst submissions do not
-            # block unrelated requests while the ingest side-effect completes.
-            await asyncio.to_thread(astor_engine.handle, astor_req)
-        except Exception as exc:
-            logger.error("ASTOR EmotionIngest failed (bg)")
+        if ASTOR_WORKER_QUEUE_ENABLED:
+            from astor_job_queue import enqueue_job as _enqueue_job
 
-        # 3) MyProfile 最新レポート（プレビュー）は重いので「別ワーカー」に委譲（Phase 6）
-        #    - Supabase のジョブキュー( astor_jobs )へ enqueue
-        #    - Worker 側が myprofile_reports(latest) を生成/更新する
-        try:
-            if ASTOR_WORKER_QUEUE_ENABLED:
-                from astor_job_queue import enqueue_job as _enqueue_job
+            if not cumulative_refresh_handled:
+                await _enqueue_job(
+                    job_key=f"myprofile_latest_refresh:{user_id}",
+                    job_type="myprofile_latest_refresh_v1",
+                    user_id=user_id,
+                    payload={
+                        "trigger": "emotion_submit",
+                        "requested_at": created_at,
+                    },
+                    priority=50,
+                )
+            try:
+                await enqueue_account_status_refresh(
+                    target_user_id=user_id,
+                    trigger="emotion_submit",
+                    requested_at=created_at,
+                    debounce=True,
+                )
+            except Exception as exc:
+                logger.error("Account status enqueue failed (bg)")
 
-                if not cumulative_refresh_handled:
-                    await _enqueue_job(
-                        job_key=f"myprofile_latest_refresh:{user_id}",
-                        job_type="myprofile_latest_refresh_v1",
-                        user_id=user_id,
-                        payload={
-                            "trigger": "emotion_submit",
-                            "requested_at": created_at,
-                        },
-                        priority=50,
-                    )
-                # 4) Central material snapshots (internal/public) are generated in worker (debounced)
-                try:
-                    if ASTOR_SNAPSHOT_ENQUEUE_ENABLED:
-                        now_dt = datetime.now(timezone.utc).replace(microsecond=0)
-                        delay = ASTOR_SELF_STRUCTURE_DEBOUNCE_SECONDS
-                        run_after_iso = (now_dt + timedelta(seconds=delay)).isoformat().replace("+00:00", "Z")
-                        await _enqueue_job(
-                            job_key=f"snapshot:{user_id}:global:internal",
-                            job_type="snapshot_generate_v1",
-                            user_id=user_id,
-                            payload={
-                                "trigger": "emotion_submit",
-                                "requested_at": created_at,
-                                "scope": "global",
-                                "debounce_seconds": delay,
-                                **({"cumulative_refresh_checked": True} if cumulative_refresh_checked else {}),
-                            },
-                            priority=20,
-                            run_after_iso=run_after_iso,
-                        )
-                except Exception as exc:
-                    logger.error("Snapshot enqueue failed (bg)")
-
-                try:
-                    await enqueue_account_status_refresh(
-                        target_user_id=user_id,
-                        trigger="emotion_submit",
-                        requested_at=created_at,
-                        debounce=True,
-                    )
-                except Exception as exc:
-                    logger.error("Account status enqueue failed (bg)")
-
-                try:
-                    await enqueue_global_summary_refresh(
-                        trigger="emotion_submit",
-                        requested_at=created_at,
-                        actor_user_id=user_id,
-                        debounce=True,
-                    )
-                except Exception as exc:
-                    logger.error("Global summary enqueue failed (bg)")
-
-            else:
-                # Fallback: 旧方式（同一プロセス内）で実行
-                await _auto_refresh_myprofile_latest_report(user_id)
-        except Exception as exc:
-            logger.error("MyProfile latest refresh failed/enqueue failed (bg)")
-            # enqueue に失敗しても、環境次第では旧方式で回収できるようにする
-            if ASTOR_WORKER_QUEUE_FALLBACK_LOCAL:
-                try:
-                    await _auto_refresh_myprofile_latest_report(user_id)
-                except Exception as _exc2:
-                    logger.error("MyProfile latest auto-refresh fallback failed (bg)")
+        else:
+            # Fallback: 旧方式（同一プロセス内）で実行
+            await _auto_refresh_myprofile_latest_report(user_id)
     except Exception as exc:
-        logger.error("ASTOR background pipeline failed (bg)")
+        logger.error("MyProfile latest refresh failed/enqueue failed (bg)")
+        # enqueue に失敗しても、環境次第では旧方式で回収できるようにする
+        if ASTOR_WORKER_QUEUE_FALLBACK_LOCAL:
+            try:
+                await _auto_refresh_myprofile_latest_report(user_id)
+            except Exception as _exc2:
+                logger.error("MyProfile latest auto-refresh fallback failed (bg)")
 
 
 def _post_submit_background_thread_entry(

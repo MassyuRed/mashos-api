@@ -107,15 +107,11 @@ async def _process_effect_task(store, task):
     material = task["material"]
     kind, uid, token = task["p_kind"], task["p_input_id"], task["p_token"]
     identity = {"p_input_id": uid, "p_token": token}
-    if kind == "ingest":
-        from pattern_effects import process_pattern
-
-        async def bound(name, args):
-            route = {"emlis_pattern_snapshot": "emlis_cloud_pattern_snapshot",
-                     "emlis_pattern_commit": "emlis_cloud_pattern_commit"}
-            return await store._rpc(route[name], args)
-
-        return await process_pattern(bound, {**identity, "p_kind": kind}, material)
+    if kind in ("ingest", "snapshot", "global", "ranking"):
+        # Drain leases from earlier submissions without reading their contents,
+        # deriving dictionary profiles or queueing another job.
+        confirmed = await store._rpc("emlis_cloud_skip_aggregate", {**identity, "p_kind": kind})
+        return "skipped" if confirmed is True else "uncertain"
     if kind == "notify":
         import api_emotion_submit as api
         import astor_emotion_log_feed_enqueue as feed
@@ -134,11 +130,7 @@ async def _process_effect_task(store, task):
             except Exception:
                 pass  # The notification transaction is complete.
         return "queued" if viewers else "skipped"
-    if kind == "ranking":
-        # Retired effects are settled without creating ranking work.
-        confirmed = await store._rpc("emlis_cloud_skip_aggregate", {**identity, "p_kind": kind})
-        return "skipped" if confirmed is True else "uncertain"
-    if kind not in ("map", "snapshot", "account", "global"):
+    if kind not in ("map", "account"):
         return "uncertain"
 
     from aggregate_effects import queue_aggregate
