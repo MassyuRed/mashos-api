@@ -57,8 +57,12 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
                           role=role, error_message=True)
         assert denied["code"] == "42501"
 
+    emotion_push = True
+
     async def resolve_tokens(name, params, **_):
-        assert name == "emotion_notification_unique_tokens"
+        assert name == "emlis_emotion_notification_unique_tokens"
+        if not emotion_push:
+            return httpx.Response(200, json=[])
         rows = sql("select public.emotion_notification_unique_tokens($1) as targets",
                    ["{" + ",".join(params["p_recipient_ids"]) + "}"], role="service_role")
         return httpx.Response(200, json=rows[0]["targets"])
@@ -126,12 +130,14 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
     monkeypatch.setattr(fcm_push_queue, "enqueue_job", enqueue_job)
     monkeypatch.setattr(submit, "sb_post_rpc", resolve_tokens)
     monkeypatch.setattr(worker, "_send_fcm_push", push_send)
+    monkeypatch.setattr(worker, "_notification_consent", AsyncMock(return_value=True))
 
     app = FastAPI()
     settings.register_emotion_notification_settings_routes(app)
     register_relationship_compat_routes(app)
 
     async def flow():
+        nonlocal emotion_push
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app),
                                      base_url="https://test.invalid") as client:
             prefix = "/emotion-notifications/settings"
@@ -177,6 +183,14 @@ def test_global_setting_persists_and_gates_the_queued_emotion_notification(db, m
             # is upserted and only the authorized recipient reaches the sender.
             assert (await client.post(f"/friends/notification-settings/{LEGACY_GLOBAL}",
                 headers=bob_auth, json={"is_enabled": True})).status_code == 200
+            # A push-only opt-out after enqueue must not alter the feed or the
+            # shared device lookup used for other notification categories.
+            emotion_push = False
+            assert (await worker._handle_send_fcm_push_v1(user_id=AUTHOR,
+                payload=packet["payload"]))["status"] == "skipped_no_token"
+            push_send.assert_not_awaited()
+            feed_insert.assert_awaited_once()
+            emotion_push = True
             delivered = await worker._handle_send_fcm_push_v1(user_id=AUTHOR, payload=packet["payload"])
             assert delivered["status"] == "sent" and delivered["recipient_count"] == 1
             assert push_send.await_args.kwargs["tokens"] == [f"token:{BOB}"]

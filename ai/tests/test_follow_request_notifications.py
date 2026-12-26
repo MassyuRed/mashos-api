@@ -108,7 +108,12 @@ def test_new_request_notifies_only_the_recipient_and_approval_stops_its_delivery
         {"id": RECIPIENT, "push_token": "isolated-token", "push_enabled": True},
     ]))
     monkeypatch.setattr(worker, "sb_get", read_profile)
+    preference = AsyncMock(return_value=httpx.Response(200, json=True))
+    monkeypatch.setattr(worker, "sb_post_rpc", preference)
     result = asyncio.run(worker._handle_send_fcm_push_v1(user_id=sender, payload=payload))
+    preference.assert_awaited_once_with(
+        "emlis_push_allowed", {"p_owner": RECIPIENT, "p_kind": "follow_request"}, timeout=5.0,
+    )
     assert result["status"] == "sent"
     worker._send_fcm_push.assert_awaited_once_with(
         tokens=["isolated-token"], title="Emlis", body=payload["body"], data=payload["data"],

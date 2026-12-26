@@ -1230,7 +1230,7 @@ def _global_summary_activity_date_from_created_at(created_at: Optional[str]) -> 
 
 async def _fetch_push_tokens_for_users(user_ids: List[str]) -> Dict[str, str]:
     """Reuse the current permission and sole token ownership check for all user-ID jobs."""
-    targets = await _resolve_emotion_log_push_targets(user_ids)
+    targets = await _resolve_push_targets(user_ids, emotion=False)
     return {uid: token for token, uid in targets.items()}
 
 
@@ -1596,14 +1596,22 @@ async def _send_fcm_push(
 
 
 async def _resolve_emotion_log_push_targets(recipients: Sequence[str]) -> Dict[str, str]:
+    return await _resolve_push_targets(recipients, emotion=True)
+
+
+async def _resolve_push_targets(recipients: Sequence[str], *, emotion: bool) -> Dict[str, str]:
     from follow_content_visibility import canonical_user_id
+
+    # Both paths enforce the global setting and unique device ownership.
+    # Only emotion deliveries should also use the viewer's emotion preference.
+    rpc = "emlis_emotion_notification_unique_tokens" if emotion else "emotion_notification_unique_tokens"
 
     targets: Dict[str, str] = {}
     seen = set()
     try:
         ids = list(dict.fromkeys(canonical_user_id(uid) for uid in recipients))
         for batch in _chunk_list(ids, 200):
-            response = await sb_post_rpc("emotion_notification_unique_tokens", {"p_recipient_ids": batch}, timeout=5.0)
+            response = await sb_post_rpc(rpc, {"p_recipient_ids": batch}, timeout=5.0)
             rows = response.json()
             if response.status_code != 200 or not isinstance(rows, list):
                 raise ValueError

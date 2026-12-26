@@ -1104,6 +1104,20 @@ async def _notification_consent(*user_ids: str) -> bool:
     return True
 
 
+async def _push_preference_allows(recipient: str, kind: str) -> bool:
+    """A definite opt-out completes the job. Failed reads must retry without sending."""
+    try:
+        response = await sb_post_rpc(
+            "emlis_push_allowed", {"p_owner": recipient, "p_kind": kind}, timeout=5.0,
+        )
+        enabled = response.json() if response.status_code == 200 else None
+    except Exception:
+        raise RuntimeError("push_preference_unavailable") from None
+    if type(enabled) is not bool:
+        raise RuntimeError("push_preference_unavailable")
+    return enabled
+
+
 async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> Dict[str, Any]:
     """Resolve recipients and send an FCM push job.
 
@@ -1341,6 +1355,11 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
         else:
             if (map_event or notice_lane) and not await _notification_consent(str(user_id)):
                 return {"status": "skipped_health_consent"}
+            if follow_request or map_event:
+                # These two jobs have one validated recipient. For follow requests
+                # the job owner is the sender, not the recipient.
+                if not await _push_preference_allows(data_payload["user_id"], payload["event_type"]):
+                    return {"status": "skipped_push_disabled"}
             send_res = await _send_fcm_push(tokens=tokens, title=title, body=body, data=data_payload)
     except Exception:
         if notice_lane:

@@ -50,6 +50,9 @@ class Fixture:
                 raise TimeoutError("fixture")
             return httpx.Response(200,json=[{"id":OWNER,"push_enabled":self.preflight!="off","push_token":"device"}])
         monkeypatch.setattr(worker,"sb_get",profile)
+        monkeypatch.setattr(worker, "_notification_consent", AsyncMock(return_value=True))
+        self.preference = AsyncMock(return_value=httpx.Response(200, json=True))
+        monkeypatch.setattr(worker, "sb_post_rpc", self.preference)
         monkeypatch.setattr(worker,"_fetch_push_tokens_for_users",AsyncMock(return_value={OWNER:"device"}))
         monkeypatch.setattr(queue,"ensure_supabase_config",lambda:None)
         monkeypatch.setattr(queue,"sb_patch",self.patch)
@@ -159,6 +162,19 @@ def test_oauth_retry_after_rejection(monkeypatch):
     assert f.calls==[MARK,MARK] and f.row["status"]=="done"
 
 
+@pytest.mark.parametrize("event", ["follow_request", "watashi_map_updated"])
+@pytest.mark.parametrize("allowed", [True, False, "true"])
+def test_current_recipient_preference_precedes_dispatch(monkeypatch, event, allowed):
+    f = Fixture(monkeypatch, event)
+    f.preference.return_value = httpx.Response(200, json=allowed)
+    f.once()
+    f.preference.assert_awaited_once_with(
+        "emlis_push_allowed", {"p_owner": OWNER, "p_kind": event}, timeout=5.0,
+    )
+    assert f.calls == ([MARK] if allowed is True else [])
+    assert f.row["status"] == ("done" if type(allowed) is bool else "queued")
+
+
 @pytest.mark.parametrize("stage",["off","failure"])
 def test_profile_precedes_permit(monkeypatch,stage):
     f=Fixture(monkeypatch)
@@ -240,7 +256,6 @@ def test_two_web_subscriptions_for_one_owner_remain_independent(monkeypatch):
         finished.append((data["p_subscription"],data["p_state"]))
         return True
     monkeypatch.setattr(web,"web_push_config",lambda:SimpleNamespace(key_id="fixture"))
-    monkeypatch.setattr(web,"web_push_user_allowed",lambda uid:uid==OWNER)
     monkeypatch.setattr(web,"web_push_rpc",rpc)
     monkeypatch.setattr(web,"eligible_notice",AsyncMock(return_value={"type":"follow_request"}))
     monkeypatch.setattr(web,"send_web_push",AsyncMock(side_effect=["unknown","accepted"]))
@@ -268,7 +283,6 @@ def test_web_worker_requires_positive_finish_for_each_device(monkeypatch, ack):
     rpc = AsyncMock(side_effect=[devices, {"claim_id": devices[0]}, ack, {"claim_id": devices[1]}, True])
     send = AsyncMock(return_value="accepted")
     monkeypatch.setattr(web, "web_push_config", lambda: SimpleNamespace(key_id="fixture"))
-    monkeypatch.setattr(web, "web_push_user_allowed", lambda uid: uid == OWNER)
     monkeypatch.setattr(web, "web_push_rpc", rpc)
     monkeypatch.setattr(web, "eligible_notice", AsyncMock(return_value={"type":"follow_request"}))
     monkeypatch.setattr(web, "send_web_push", send)
