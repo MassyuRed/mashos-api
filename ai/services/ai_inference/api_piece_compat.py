@@ -5,19 +5,12 @@ from typing import Any, Optional
 from fastapi import FastAPI, Header, Path, Query, Request, Response
 
 from api_emotion_piece import (
-    EmotionReflectionCancelRequest,
-    EmotionReflectionCancelResponse,
     EmotionReflectionPreviewRequest,
     EmotionReflectionPreviewResponse,
-    EmotionReflectionPublishRequest,
-    EmotionReflectionPublishResponse,
     EmotionReflectionQuotaResponse,
 )
 from api_nexus import (
     NexusRecommendUsersResponse,
-    NexusReflectionDetailResponse,
-    NexusReflectionResponse,
-    NexusReflectionsUnreadStatusResponse,
 )
 from route_compat_delegate import call_registered_route_json
 
@@ -61,73 +54,6 @@ def register_piece_compat_routes(app: FastAPI, *, include_preview: bool = True,
     if include_preview:
         app.add_api_route('/emotion/reflection/preview', compat_emotion_reflection_preview,
                           methods=['POST'], response_model=EmotionReflectionPreviewResponse)
-
-    @app.get('/nexus/reflections', response_model=NexusReflectionResponse)
-    async def compat_nexus_reflections(
-        response: Response,
-        sort: str = Query(default='latest'),
-        limit: int = Query(default=20, ge=1, le=100),
-        user_id: Optional[str] = Query(default=None),
-        following_only: bool = Query(default=True),
-        authorization: Optional[str] = Header(default=None, alias='Authorization'),
-    ) -> NexusReflectionResponse:
-        payload = await call_registered_route_json(
-            app,
-            path='/nexus/pieces',
-            detail='Legacy /nexus/reflections compat failed',
-            response=response,
-            sort=sort,
-            limit=limit,
-            user_id=user_id,
-            following_only=following_only,
-            authorization=authorization,
-        )
-        return NexusReflectionResponse(**payload)
-
-    @app.get('/nexus/reflections/unread-status', response_model=NexusReflectionsUnreadStatusResponse)
-    async def compat_nexus_reflections_unread_status(
-        response: Response,
-        authorization: Optional[str] = Header(default=None, alias='Authorization'),
-    ) -> NexusReflectionsUnreadStatusResponse:
-        payload = await call_registered_route_json(
-            app,
-            path='/nexus/pieces/unread-status',
-            detail='Legacy /nexus/reflections/unread-status compat failed',
-            response=response,
-            authorization=authorization,
-        )
-        return NexusReflectionsUnreadStatusResponse(**payload)
-
-    @app.get('/nexus/reflections/{q_instance_id}', response_model=NexusReflectionDetailResponse)
-    async def compat_nexus_reflection_detail(
-        q_instance_id: str,
-        mark_viewed: bool = Query(default=False),
-        authorization: Optional[str] = Header(default=None, alias='Authorization'),
-    ) -> NexusReflectionDetailResponse:
-        payload = await call_registered_route_json(
-            app,
-            path='/nexus/pieces/{q_instance_id}',
-            detail='Legacy /nexus/reflections/{q_instance_id} compat failed',
-            q_instance_id=q_instance_id,
-            mark_viewed=mark_viewed,
-            authorization=authorization,
-        )
-        return NexusReflectionDetailResponse(**payload)
-
-    @app.get('/nexus/history/echoes')
-    async def compat_nexus_history_echoes(
-        limit: int = Query(default=20, ge=1, le=100),
-        offset: int = Query(default=0, ge=0),
-        authorization: Optional[str] = Header(default=None, alias='Authorization'),
-    ) -> Any:
-        return await call_registered_route_json(
-            app,
-            path='/nexus/history/resonances',
-            detail='Legacy /nexus/history/echoes compat failed',
-            limit=limit,
-            offset=offset,
-            authorization=authorization,
-        )
 
     @app.get('/mymodel/recommend/users', response_model=NexusRecommendUsersResponse)
     async def compat_mymodel_recommend_users(

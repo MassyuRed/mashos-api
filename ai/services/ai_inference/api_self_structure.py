@@ -856,42 +856,8 @@ async def _is_already_registered(viewer_user_id: str, owner_user_id: str) -> boo
     return bool(isinstance(rows, list) and rows)
 
 
-async def _find_existing_pending_request(viewer_user_id: str, owner_user_id: str) -> Optional[Dict[str, Any]]:
-    resp = await _sb_get(
-        "/rest/v1/myprofile_requests",
-        params={
-            "select": "id,requester_user_id,requested_user_id,status,created_at",
-            "status": "eq.pending",
-            "requester_user_id": f"eq.{viewer_user_id}",
-            "requested_user_id": f"eq.{owner_user_id}",
-            "limit": "1",
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase myprofile_requests select failed: %s %s", resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to query myprofile requests")
-    rows = resp.json()
-    if isinstance(rows, list) and rows:
-        return rows[0]
-    return None
 
 
-async def _get_request_by_id(req_id: int) -> Dict[str, Any]:
-    resp = await _sb_get(
-        "/rest/v1/myprofile_requests",
-        params={
-            "select": "id,requester_user_id,requested_user_id,status,created_at,responded_at",
-            "id": f"eq.{req_id}",
-            "limit": "1",
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase myprofile_requests get failed: %s %s", resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to query myprofile request")
-    rows = resp.json()
-    if not (isinstance(rows, list) and rows):
-        raise HTTPException(status_code=404, detail="MyProfile request not found")
-    return rows[0]
 
 
 def _is_blocked_relationship_error(response: httpx.Response) -> bool:

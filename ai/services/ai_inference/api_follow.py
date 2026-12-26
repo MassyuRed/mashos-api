@@ -335,23 +335,6 @@ async def get_current_emotion_log_unread_for_user(user_id: str) -> Dict[str, Any
     }
 
 
-async def _lookup_profile_by_friend_code(friend_code: str) -> Optional[Dict[str, Any]]:
-    """Return {id, display_name} or None"""
-    resp = await _sb_get(
-        "/rest/v1/profiles",
-        params={
-            "select": "id,display_name,friend_code",
-            "friend_code": f"eq.{friend_code}",
-            "limit": "1",
-        },
-    )
-    if resp.status_code >= 300:
-        logger.error("Supabase profiles lookup failed: %s %s", resp.status_code, resp.text[:1500])
-        raise HTTPException(status_code=502, detail="Failed to look up friend code")
-    rows = resp.json()
-    if isinstance(rows, list) and rows:
-        return rows[0]
-    return None
 
 
 

@@ -11,8 +11,7 @@ from api_account_visibility import _require_user_id
 from api_follow import _invalidate_friend_api_caches
 from api_emotion_submit import _invalidate_emotion_log_receiver_caches
 from moderation_store import NO_STORE, moderation_rpc
-from piece_generated_access import generated_public_id, resolve_generated_reflection_access
-from piece_generated_display import get_public_generated_reflection_text
+
 
 
 class ContentReport(BaseModel):
@@ -52,16 +51,7 @@ async def _report_target(reporter_id: str, body: ContentReport) -> tuple[str, st
     target_id = body.target_id.strip()
     if body.target_type == "piece_post":
         if target_id.startswith("reflection:"):
-            try:
-                row = await resolve_generated_reflection_access(
-                    viewer_user_id=reporter_id, q_instance_id=target_id,
-                )
-            except HTTPException as error:
-                if error.status_code in (403, 404):
-                    raise HTTPException(404, "Moderation target not found", headers=NO_STORE) from None
-                raise
-            canonical_id = generated_public_id(row)
-            return canonical_id, _target_uuid(row["id"]), get_public_generated_reflection_text(row)
+            raise HTTPException(410, "Legacy piece retired", headers=NO_STORE)
         if target_id.startswith("piece:"):
             target_uuid = _target_uuid(target_id.removeprefix("piece:"))
             return f"piece:{target_uuid}", target_uuid, None

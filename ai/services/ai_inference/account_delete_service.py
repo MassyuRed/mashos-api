@@ -308,34 +308,6 @@ async def _refresh_related_users(related_user_ids: Set[str], deleted_user_id: st
             logger.warning("account_delete related refresh failed deleted_user_id=%s err=%r", deleted_user_id, item)
 
 
-async def _refresh_global_surfaces(user_id: str) -> None:
-    uid = _normalize_user_id(user_id)
-    if not uid:
-        return
-
-    tasks = []
-    try:
-        from astor_global_summary_enqueue import enqueue_global_summary_refresh
-
-        tasks.append(
-            enqueue_global_summary_refresh(
-                trigger="account_delete",
-                actor_user_id=uid,
-                debounce=True,
-            )
-        )
-    except Exception as exc:
-        logger.warning("account_delete global summary enqueue unavailable user_id=%s err=%r", uid, exc)
-
-    if not tasks:
-        return
-
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    for item in results:
-        if isinstance(item, Exception):
-            logger.warning("account_delete global refresh failed user_id=%s err=%r", uid, item)
-
-
 async def _delete_auth_user(user_id: str) -> None:
     uid = _normalize_user_id(user_id)
     if not uid:
@@ -619,7 +591,6 @@ async def execute_account_delete(user_id: str) -> AccountDeleteExecutionResult:
 
         await _invalidate_deleted_user_cache(uid)
         await _refresh_related_users(related_user_ids, uid)
-        await _refresh_global_surfaces(uid)
         # Owner Piece data and viewer reads are removed by the Auth deletion transaction.
         await _delete_auth_user(uid)
         result.auth_user_deleted = True

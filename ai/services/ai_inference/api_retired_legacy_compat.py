@@ -20,6 +20,15 @@ def register_retired_legacy_compat_routes(app: FastAPI) -> None:
         raise HTTPException(status_code=410, detail="feature_retired")
 
     for method, path in (
+        ("POST", "/analysis/reports/ensure"),
+        ("POST", "/myweb/reports/ensure"),
+        ("POST", "/cron/myweb/daily"),
+        ("POST", "/cron/myweb/weekly"),
+        ("POST", "/cron/myweb/monthly"),
+        ("GET", "/nexus/reflections"),
+        ("GET", "/nexus/reflections/unread-status"),
+        ("GET", "/nexus/reflections/{q_instance_id}"),
+        ("GET", "/nexus/history/echoes"),
         ("GET", "/_compat-retired/friends/manage"),
         ("GET", "/analysis/reports/ready"),
         ("GET", "/analysis/reports/{report_id}"),
