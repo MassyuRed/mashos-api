@@ -1416,8 +1416,8 @@ _CONTACT_REVISED = re.compile(
     r'も(?:いい|よい|大丈夫)(?:です)?')
 _CONTACT_ACTION = (
     r'(?:[一-龥々ぁ-んァ-ヴー]{1,16}を)?'
-    r'(?:伝える|知らせる|話す|連絡する|確認する|相談する|尋ねる|送る|'
-    r'(?:伝え|知らせ|話し|連絡し|確認し|相談し|尋ね|送り)(?:ます|(?=、)))')
+    r'(?:伝える|知らせる|話す|連絡する|確認する|相談する|尋ねる|聞く|送る|'
+    r'(?:伝え|知らせ|話し|連絡し|確認し|相談し|尋ね|聞き|送り)(?:ます|(?=、)))')
 _CONTACT_SENDER = re.compile(rf'({_CONTACT}|私|わたし|自分)(?:が|は)')
 
 
@@ -2181,6 +2181,13 @@ class ConversationTurn:
 
 def conversation_turn(intent, limits=()):
     # Only the writer's own present wish, never a quote or an earlier turn.
+    # A description of the speaker's difficulty can precede a whole
+    # listening wish. Do not scan past quotes, subject changes or advice.
+    if not _LISTEN.fullmatch(intent) and (topic := re.fullmatch(
+            r'(?:料理|家事|仕事|勉強|育児|介護|学校|職場)(?:の(?:手順|進め方|こと|分担|準備))?'
+            r'[にで](?:困っている|悩んでいる)([^。、！？「」]{1,48}。?)', intent)):
+        if wish := _LISTEN.fullmatch(topic[1]):
+            return ConversationTurn(wish['peer'], True)
     if turn := _TURN.search(intent):
         peer = turn['peer']
         declined = not turn['listening'] and any(

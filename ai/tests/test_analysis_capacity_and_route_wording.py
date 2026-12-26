@@ -98,3 +98,73 @@ def test_decision_and_theme_limit_reach_the_map_separately(choice_sql_source, mo
     assert '練習時間が取れなかった' in decision['description'] and step in decision['description']
     assert '資料の作成まで' in estimate['description'] and estimate['scope'] == 'self_report'
     assert '資料の作成' not in decision['description']
+
+
+@pytest.mark.parametrize('notes', [
+    ('気持ちを落ち着けたかったので、近所を散歩した。', '運動不足を解消したかったので、近所を散歩した。'),
+    ('電車が止まっていたので、バスで帰った。', '交通費を節約したかったので、バスで帰った。'),
+    ('疲れが残っていたので、自宅で横になった。', '頭が痛かったので、自宅で横になった。'),
+])
+def test_shared_action_keeps_the_place_and_both_reasons(notes):
+    saved = _save([(note, '') for note in notes], reading='shared_action')
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(saved, tier)
+        assert [n['explanation'] for n in graph['nodes']] == list(notes)
+        assert all(note.split('ので')[0] in text for note in notes)
+        if tier == 'premium' and 'バス' in notes[0]:
+            assert 'そのときの事情' in text and '目的' in text
+
+
+@pytest.mark.parametrize('other', [
+    '太郎が疲れていたので、近所を散歩した。', '運動不足を解消したかったので、公園を散歩した。',
+    'きっと運動不足を解消したかったので、近所を散歩した。', '気分転換したかったので、近所を散歩した。',
+    '運動不足を解消したかったので、近所を散歩するつもりだった。',
+])
+def test_no_comparison_from_another_actor_or_a_changed_place(other):
+    from test_analysis_ordinary_structures import _recorded_pairs
+    assert not _recorded_pairs([('気分転換をしたかったので、近所を散歩した。', ''), (other, '')], 'shared_action')
+
+
+@pytest.mark.parametrize('step,blocked', [
+    ('父に電話で日程を聞きます。', True), ('電話で父に都合を聞きます。', True),
+    ('祖父に電話で都合を聞きます。', False), ('兄に電話で日程を聞きます。', False),
+    ('父にメールで都合を聞きます。', False),
+])
+def test_asking_by_phone_is_a_phone_call(step, blocked):
+    result = propose(step, ('父には電話をかけたくない。',))
+    assert result.status is (EngineStatus.QUESTION_PENDING if blocked else EngineStatus.GENERATED)
+
+
+@pytest.mark.parametrize('reason,limit,expected', [
+    ('先約があったことでした。', '資料の作成までなら大丈夫です。', '資料の作成まで'),
+    ('先約があったからでした。', '準備だけならできます。', '準備だけ'),
+    ('先約があったためでした。', '30分までなら手伝えます。', '30分まで'),
+])
+def test_polite_past_reason_and_conditional_help_limit(choice_sql_source, monkeypatch, reason, limit, expected):
+    sql_script(choice_sql_source, '20261121194000_deep_insight_question_by_id.sql')
+    saved, _, _ = _save_deep_answers(
+        choice_sql_source, monkeypatch, quote='断った',
+        record_text='私は先輩から写真展の会場設営を頼まれた。弟に確認してから断った。',
+        record_target='先輩から写真展の会場設営を頼まれ、弟に確認したあと、断る決め手になったのは何でしたか？',
+        theme_name='仕事・学び', scene='mentor', theme_angle='boundary',
+        theme_body=THEME_EDITING_FORMS['仕事・学び', 'mentor', 'boundary'],
+        answers_by_lane=[('records', reason), ('theme', limit)])
+    decision, estimate = saved['meta']['overview']['primary_structures']
+    assert '先約があった' in decision['description'] and '弟に確認した' in decision['description']
+    assert expected in estimate['description'] and estimate['scope'] == 'self_report'
+    assert expected not in decision['description'] and '先約' not in estimate['description']
+
+
+def test_the_listening_wish_keeps_its_speaker_and_conditions():
+    from test_analysis_if_multiple_limits import scenario, if_route
+    limits = ('妹の話を遮らない。', '妹に求められるまで助言をしない。')
+    for intent, applies in (
+        ('料理の手順に困っている妹の話を聞きたい。', True),
+        ('仕事の進め方で悩んでいる妹の話を聞きたい。', True),
+        ('料理の手順に困っている兄の話を聞きたい。', False),
+        ('料理の手順に困っている妹に話を聞いてほしい。', False),
+    ):
+        prompt = if_route.prepare_if_model_request(scenario(intent, limits)).messages()[0]['content']
+        assert (if_route._IF_CURRENT_LISTENER in prompt) is applies
+    notice = scenario('展示会の日程を父と兄に知らせたい。', ('父には電話をかけたくない。', '兄にはメールを送らない。'))
+    assert if_route._IF_CONTACT_ROLES in if_route.prepare_if_model_request(notice).messages()[0]['content']

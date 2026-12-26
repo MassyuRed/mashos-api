@@ -59,6 +59,26 @@ class _Entry:
     polite: str
 
 
+def reason_key(ground):
+    # Treat degree and case particles as variants of the same resource
+    # condition. Keep the exact words for display.
+    body = _SELF.sub('', ground, count=1)
+    if capacity := _CAPACITY.fullmatch(body):
+        return capacity['resource'], bool(capacity['enough'])
+    body = re.sub(r'たかった$', 'たい', body)
+    return re.sub(r'(気分転換|運動|散歩)をしたい$', r'\1したい', body)
+
+
+def recorded_action(action):
+    body = _SELF.sub('', action, count=1)
+    for subject, activity, prefix, plain, polite in _ACTIONS:
+        for verb in (plain, polite):
+            if body.endswith(verb) and (match := re.fullmatch(prefix, argument := body[:-len(verb)])):
+                if item := match.groupdict().get('item'):
+                    subject = item + 'の' + subject
+                return subject, activity, argument + plain, argument + polite
+
+
 def _read(text):
     reason = _DAILY_REASON.match(text)
     if not reason:
@@ -68,17 +88,40 @@ def _read(text):
     if not capacity and not _GROUND.fullmatch(ground):
         return
     action = text[reason.end():].lstrip('、，, ').removesuffix('。')
-    body = _SELF.sub('', action, count=1)
-    for subject, activity, prefix, plain, polite in _ACTIONS:
-        if not body.endswith((plain, polite)):
-            continue
-        argument = body[:-len(plain if body.endswith(plain) else polite)]
-        if match := re.fullmatch(prefix, argument):
-            if item := match.groupdict().get('item'):
-                subject = item + 'の' + subject
-            return _Entry(capacity['resource'] if capacity else '', bool(capacity['enough']) if capacity else None,
-                          subject, activity, ground,
-                          action, argument + plain, argument + polite)
+    if reading := recorded_action(action):
+        subject, activity, plain, polite = reading
+        return _Entry(capacity['resource'] if capacity else '', bool(capacity['enough']) if capacity else None,
+                      subject, activity, ground, action, plain, polite)
+
+
+def node_guidance(material):
+    # A wish can be a reason for a completed action. Require two complete
+    # sources and the same action, leaving partial wishes unmodified.
+    from .ordinary_choice_evidence import _shared_action_forms
+    fields = material.get('fields', ())
+    if len(fields) != 2 or len({f['record'] for f in fields}) != 2:
+        return ''
+    quotes = {(e['field'], e['quote']) for node in material['plan']['nodes']
+              for u in node['units'] for e in u['evidence']}
+    actions = []
+    wish = False
+    for field in fields:
+        text = field['text']
+        if (field['source_role'] != 'ORIGINAL_INPUT' or field['field_path'] != 'memo'
+                or not field.get('fragment_is_complete_field', True) or len(text) > 120
+                or (field['field'], text) not in quotes or not (reason := _DAILY_REASON.match(text))):
+            return ''
+        action = text[reason.end():].lstrip('、，, ').removesuffix('。')
+        if not (forms := _shared_action_forms(action, reason[0])):
+            return ''
+        actions.append(forms)
+        if (entry := _read(text)) and entry.reason.endswith('たかった'):
+            wish = True
+    if wish and actions[0] == actions[1]:
+        return (' 一文で「〜たかったので、〜した」と理由と実際の行動が書かれている場合、'
+                'unit全体のsource_modeはRECORDED、node_kindはCHOICE_OUTPUTです。'
+                '希望はその行動の理由です。希望が実現したかどうかは補いません。')
+    return ''
 
 
 def passage(roots):
@@ -156,7 +199,7 @@ def comparison(explanations):
         brief = criterion + f'一方では{left.polite}。もう一方では{right.polite}。'
         detail = f'{left.plain}ときも、{right.plain}ときも、{left.reason}ことを理由に挙げています。'
     elif left.plain == right.plain and left.reason != right.reason:
-        if left.resource and (left.resource, left.enough) == (right.resource, right.enough):
+        if reason_key(left.reason) == reason_key(right.reason):
             return
         edge = SAME_ACTION_EDGE
         title = f'{left.plain}二つの場面'

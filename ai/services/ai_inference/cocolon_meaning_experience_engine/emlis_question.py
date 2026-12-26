@@ -4461,7 +4461,7 @@ _EVENT_WHEN = r'(?:(?:今度|次|今週|来週|週末|今月|来月|今日|明�
 _EXHIBITION = r'(?:写真展|展覧会|展示会|個展|作品展|美術館|博物館|科学館|図書館|映画館|演奏会|コンサート)'
 _GATHERING = r'(?:同窓会|懇親会|交流会|食事会|飲み会|読書会|勉強会|説明会|イベント|歓迎会|送別会)'
 _COURSE = r'(?:(?:陶芸|料理|英会話|書道|絵画|ヨガ|音楽|写真|水泳)教室|(?:市民|公開|体験|オンライン)?講座|講習会|研修|セミナー|ワークショップ|体験レッスン)'
-_EVENT_CHECK = r'(?:日程|予定表|予定|カレンダー|時間|会場|場所|行き方|料金|費用|参加費|交通費)'
+_EVENT_CHECK = r'(?:日程|開催日|開催日時|予定表|予定|カレンダー|時間|会場|場所|行き方|料金|費用|参加費|交通費)'
 _READ_INVITE = r'(?:案内|案内文|パンフレット|メール)を(?:読んだ|読みました|見た|見ました|読み返した|読み返しました)'
 _VISIT_WISH = r'(?:久しぶりに|直接|ゆっくり)?(?:(?:友達|友人|みんな)と(?:話し|会い)|(?:友達|友人|みんな)に会い|交流し|楽しみ)たい'
 _DAILY_EXPLANATION = r'(?:(?<=[るうむい])(?:んです|んだ|のです))?'
@@ -4519,7 +4519,7 @@ _HELD_INTENT = re.compile(
     r'(?:(?:今日|明日|週末|来週|今度)の)?(?:シフトの交代|残業|休日出勤|手伝い|当番|飲み会|食事会|誘い|お誘い|お願い)を断りたい)|'
     rf'(?P<ask_help>{_HELP_CONTACT}に(?:手伝いを頼みたい|助けを求めたい|相談したい|手伝ってほしい))|'
     rf'(?P<offer_help>{_HELP_CONTACT}(?:を手伝いたい|を助けたい|の力になりたい|に声をかけたい)))'
-    r'(?P<link>(?:んだ|んです|のです|です)?(?:けど|けれども?|が)|のに)[、，,]?(?P<degree>まだ|少し|なかなか|どうしても)?'
+    r'(?:と思ってい?る|と思ってい?ます(?=けど|けれど|が))?(?P<link>(?:んだ|んです|のです|です)?(?:けど|けれども?|が)|のに)[、，,]?(?P<degree>まだ|少し|なかなか|どうしても)?'
     r'(?P<state>(?:言い出せ|言え|切り出せ|伝えられ|声をかけられ)(?:ない(?:です)?|ません)|'
     r'(?:声をかけるのを|話すのを|伝えるのを)?(?:ためらって|躊躇って|躊躇して)い?(?:る|ます))' + _DAILY_EXPLANATION)
 # A task can be hard to start or to get on with. Looking at a due
@@ -4531,7 +4531,7 @@ _TASK_INTENT = re.compile(
     r'(?:宿題|課題|予習|復習)を(?:し|やり|進め)たい)|'
     r'(?P<start_cleaning>(?:(?:自分の)?(?:部屋|机の上|家|台所|キッチン|本棚)を)?'
     r'(?:片[付づ]け|掃除し)たい|(?:片[付づ]け|掃除)をしたい))'
-    r'(?P<link>(?:んだ|んです|のです|です)?(?:けど|けれども?|が)|のに)[、，,]?(?P<degree>まだ|なかなか|どうしても|つい)?'
+    r'(?:と思ってい?る|と思ってい?ます(?=けど|けれど|が))?(?P<link>(?:んだ|んです|のです|です)?(?:けど|けれども?|が)|のに)[、，,]?(?P<degree>まだ|なかなか|どうしても|つい)?'
     r'(?P<state>(?:始められ|取り[掛か]かれ|手を[付つ]けられ)(?:ない(?:です)?|ません)|'
     r'手に[付つ](?:かない(?:です)?|きません)|'
     r'(?:始められて|取り[掛か]かれて|手を[付つ]けられて)い(?:ない(?:です)?|ません)|'
@@ -4588,6 +4588,25 @@ def daily_clauses(text):
     return tuple(part.strip() for part in re.split(r'。\s*|[\r\n]\s*', text))
 
 
+_DAILY_VOLITION = {
+    'しよう': 'する', '出かけよう': '出かける', '出掛けよう': '出掛ける', '行こう': '行く',
+    '出よう': '出る', '休もう': '休む', '食べよう': '食べる', '作ろう': '作る',
+    '歩こう': '歩く', '乗ろう': '乗る', '帰ろう': '帰る',
+}
+_DAILY_VOLITION_END = re.compile('(?:' + '|'.join(_DAILY_VOLITION) + ')(?=か)')
+
+
+def _daily_option(text):
+    # First preserve the exact reading of already issued questions. Only
+    # resolve volitional endings directly before the choice particle.
+    if match := _EVERYDAY_OPTIONS.fullmatch(text):
+        return match
+    plain = _DAILY_VOLITION_END.sub(lambda m: _DAILY_VOLITION[m[0]], text)
+    if plain != text and (match := _EVERYDAY_OPTIONS.fullmatch(plain)):
+        if any(match[k] for k in ('day', 'meal', 'travel')):
+            return match
+
+
 def _everyday_choice(memo, action):
     # A single memo may contain the same two facts as a memo and an
     # action. Admit one complete option pair and one matching preparation,
@@ -4596,12 +4615,12 @@ def _everyday_choice(memo, action):
         first, second = parts
         if not first or not second:
             return None
-        option_first = (_EVERYDAY_OPTIONS.fullmatch(first) or _HELD_INTENT.fullmatch(first)
+        option_first = (_daily_option(first) or _HELD_INTENT.fullmatch(first)
                         or _TASK_INTENT.fullmatch(first))
         memo, action = (first, second) if option_first else (second, first)
     if held := _HELD_INTENT.fullmatch(memo) or _TASK_INTENT.fullmatch(memo):
         return _held_intent(held, action)
-    if not (match := _EVERYDAY_OPTIONS.fullmatch(memo)):
+    if not (match := _daily_option(memo)):
         return None
     kind = next(key for key in _EVERYDAY_ACTIONS if match[key])
     if action and not _EVERYDAY_ACTIONS[kind].fullmatch(action):
@@ -4741,10 +4760,10 @@ _DAILY_ANSWERS = {
     kind: (
         re.compile(_DECISION_SELF + r'(?P<lead>気にな(?:る|ってい?る)のは[、，,]?)?'
                    rf'(?P<topic>{topics})'
-                   r'(?(lead)(?:のことです|なんです|です)?|(?:(?:が|(?<=か))(?P<degree>少し|ちょっと|かなり|とても|一番|いちばん)?'
+                   r'(?(lead)(?:のことです|なんです|です)?|(?:(?:(?:(?<!か)(?<!こと)のこと)?が|(?<=か))(?P<degree>少し|ちょっと|かなり|とても|一番|いちばん)?'
                    r'(?:気にな(?:(?:る|ってい?る)(?:んです|です)?|ります|ってい?ます)|'
                    r'(?P<mood>心配|不安|気がかり)(?:なんです|です)?)|のことです|なんです|です)?)'),
-        re.compile(_DECISION_SELF + rf'(?P<wish>(?:(?:できれば|できたら)[、，,]?)?(?:{_DAILY_WISHES[kind]}))(?:んです|のです|です|{_THOUGHT_END})?'),
+        re.compile(_DECISION_SELF + rf'(?P<wish>(?:(?:できれば|できたら)[、，,]?)?(?:{_DAILY_WISHES[kind]}))(?:んです|のです|です|な?{_THOUGHT_END})?'),
         re.compile(_DECISION_SELF + r'(?P<focus>(?:大事にし|大切にし|優先し)たいのは[、，,]?)?'
                    rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?(focus)|(?:を(?:大事にし|大切にし|優先し|守り)たい)?)'
                    rf'|無理をしない(?:こと)?)(?:です|(?<!たい)(?<!ない)が(?:大事|大切)です|(?<=たい){_THOUGHT_END})?'),

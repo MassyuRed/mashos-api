@@ -501,18 +501,25 @@ def _daily_action(action):
     return key, positive, tuple(target[0] + form for form in forms)
 
 
-def _shared_action_forms(action):
+def _shared_action_forms(action, clause):
     """Keep the entire written action, including any modifier, on both sides."""
     if reading := _daily_action(action):
         return reading[2]
     # An object is not required for every verb. Consume the whole predicate
     # instead of accepting a shared ending inside two different actions.
-    if len(action) > 40 or not _past_forms(action, ''):
+    if len(action) > 40:
         return None
     actual = _SELF.sub('', action, count=1)
     modifier = re.match(r'(?:早く|早めに|ゆっくり|一人で|ひとりで)?', actual)[0]
-    if reading := _appraised_predicate(actual[len(modifier):]):
+    if _past_forms(action, '') and (reading := _appraised_predicate(actual[len(modifier):])):
         return tuple(modifier + form for form in reading[1])
+    # For a new place or method, require a complete personal reason as
+    # well as a full activity match. Never drop the location or object.
+    from .daily_alternatives import recorded_action
+    if (_saved_context_parts(clause) or
+            re.fullmatch(r'(?:電車|バス|列車|地下鉄)が(?:止まっていた|遅れていた)(?:から|ので)', clause)):
+        if reading := recorded_action(action):
+            return reading[2:]
 
 
 # When an input has separate thoughts and actions, the two fields can be
@@ -1614,7 +1621,7 @@ def _daily_choice(record, fields, self_passages, decision_passages, wishes, *, s
     reason = _shared_ground(match[0]) if shared else match['ground']
     if (_OTHER_ACTOR.search(reason) or _UNCERTAIN_CONTEXT.search(reason)
             or _NONACTUAL_TIME.search(reason) or _NONACTUAL_ACTION.search(reason)
-            or re.search(r'なら|たら|だったら|と聞い|らしい|そうだ|聞いた話|と仮定', reason)
+            or re.search(r'なら|たら|だったら|と聞い|らしい|そうだ|聞いた話|と仮定|きっと|もしかして|ひょっとして', reason)
             or not source_context_allows_finite_hints(_REASON_FORMS.sub('', reason))):
         return None
     rest = thought[match.end():].lstrip('、，, ')
@@ -1632,7 +1639,7 @@ def _daily_choice(record, fields, self_passages, decision_passages, wishes, *, s
     if shared:
         # Keep both the argument and polarity, even where two predicates
         # would otherwise belong to the same topic.
-        if forms := _shared_action_forms(action):
+        if forms := _shared_action_forms(action, match[0]):
             return WrittenChoice(record, tuple(roots), match[0], action, forms, 'shared_action', paired_topic=forms[0])
     elif reading := _daily_action(action):
         key, _, forms = reading

@@ -722,7 +722,8 @@ _EAT = (rf'(?:{_MEALS}を)?(?:作った|作りました|作らなかった|作�
         rf'(?:{_MEALS}は)?(?:お?弁当|おにぎり|パン|お?惣菜)(?:を買った|を買って帰った|にした|を食べた|を買いました)|'
         r'(?:冷蔵庫に|家に)あるもので作った|自炊した|外食した')
 _BUY = rf'(?:{_DAILY_GOODS}を)?(?:買った|買わなかった|買えなかった|買うのを(?:やめた|見送った)|買いました|買いませんでした)'
-_EFFORT = (r'(?:まだ)?(?:時間|体力|気力)(?:に余裕)?が(?:あった|なかった|残ってい?た|残ってい?なかった)|'
+_EFFORT = (r'(?:まだ)?(?:時間|体力|気力)(?:[のに](?:まだ|もう)?余裕)?が'
+           r'(?:(?:まだ|十分に?)?(?:あった|残ってい?た)|(?:もう|あまり|ほとんど)?(?:なかった|残ってい?なかった)|足りなかった)|'
            r'(?:少し|ちょっと|かなり)?(?:疲れてい?た|疲れがたまってい?る(?:かも)?|元気だった|眠かった)')
 _UNDECIDED = r'まだ(?:決めてい?ない|決まってい?ない|迷ってい?る|考え中|決めていません)'
 _REPLY = r'(?:返信|返事|返答)(?:を)?'
@@ -773,14 +774,15 @@ _PREPARE = rf'(?:自炊(?:する|しよう)|{_MEALS}を(?:作る|作ろう))'
 _TRAVEL = (r'(?:(?:一本|一つ|いつもより)(?:早い|遅い)|次の|別の)?(?:電車|バス|地下鉄)に乗った|'
            r'(?:別の路線|違う路線|バス|電車|タクシー|地下鉄|徒歩|自転車)で(?:家に)?帰った|'
            r'(?:駅|ホーム|バス停|近くの店)で(?:(?:電車|バス|雨がやむの)を待った|雨宿り(?:を)?した)')
-_WALK = (r'(?:(?:川沿い|海沿い|河川敷|遊歩道|公園の中|いつもの道)を|(?:駅|家)まで)'
+_WALK = (r'(?:(?:川沿い|海沿い|河川敷|遊歩道|公園の中|近くの公園|いつもの道)を|(?:駅|家)まで)'
          r'(?:少し|ゆっくり)?(?:歩いた|散歩した|走った)')
 _NOTE = (r'(?:(?:紙|ノート|手帳|日記|メモ帳)に(?:書いた|書き出した|書き留めた|残した|メモした)|'
          r'(?:スマホに)?メモを残した|(?:日記|メモ)を書いた)')
 _DAILY_CHOICES = (
     # The subject and denials must stay in the original pair. These are
     # topic groups, not predictions of which choice the person made.
-    (_EFFORT, rf'{_STAY}|{_OUT}|{_EAT}|{_WALK}|(?:自宅|家|部屋)で横になった'),
+    (_EFFORT, rf'{_STAY}|{_OUT}|{_EAT}|{_WALK}|(?:自宅|家|部屋)で横になった|'
+     rf'(?:{_MEALS}を)?自分で作った|(?:コンビニ|スーパー)で(?:お?弁当|お?惣菜)を買った|部屋で休んだ'),
     (r'(?:洗い物|買い物|家事|料理の手間)を(?:減らし|省き)たかった|'
      r'(?:料理|調理|自炊)(?:を)?する時間が(?:なかった|足りなかった)|'
      r'(?:食費|調理時間|時間)を節約したかった', _EAT),
@@ -849,6 +851,27 @@ _OPTION_PATTERNS = tuple(
                 rf'(?:(?:。|けど、?|、)?(?:結局、?)?(?:{outcome}|{_UNDECIDED}))?。?'),
      re.compile(rf'(?:{_OPTION_TIME})?(?:結局、?)?(?:{outcome}|{_UNDECIDED})。?'))
     for prefix, left, right, check, outcome in _CHECKED_OPTIONS)
+
+
+def _decision_check(memo, action):
+    # Reuse only the complete input match. The Piece still needs both
+    # original fields, with its own actor, disclosure and literal checks.
+    if len(memo) > 96 or len(action) > 96:
+        return False
+    from cocolon_meaning_experience_engine.emlis_question import _everyday_choice
+
+    statement = memo.removesuffix('。')
+    check = re.sub(rf'(?:。|けど、?|けれども?、?){_UNDECIDED}$', '', action.removesuffix('。'))
+    if not statement or not check:
+        return False
+    if _everyday_choice(statement, check):
+        return True
+    # Only a written result establishes how the writer actually returned.
+    travel = re.fullmatch(r'((?:(?:バス|電車)の)?時刻表を)確認してから、?歩いて帰った', check)
+    if travel and check == action.removesuffix('。') and '歩くか' in statement and '帰' in statement:
+        scene = _everyday_choice(statement, travel[1] + '確認した')
+        return bool(scene and scene.daily_choice == 'travel')
+    return False
 
 
 def _considered_options(memo, action):
@@ -926,7 +949,7 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return attempt
     if message := _message_progress(memo, action):
         return message
-    if _considered_options(memo, action):
+    if _considered_options(memo, action) or _decision_check(memo, action):
         return memo, action
     if _daily_choice(memo, action):
         return (memo + action,) if _BOUNDARY.search(memo) else (memo, action)
@@ -983,6 +1006,24 @@ def _written_link(memo, action):
     return bool(link and _personal_clause(memo[:link.start()]) and _past_event(action))
 
 
+def _help_recipient_pair(memo, action):
+    # Only the initial recipient of a full first-person request/offer is
+    # accounted for here. Keep checking the original text for bound roles.
+    from cocolon_meaning_experience_engine.emlis_question import _DECISION_SELF, _everyday_choice
+    from cocolon_meaning_experience_engine.piece_source import _ROLE
+
+    if not (1 <= len(memo) <= 96 and 1 <= len(action) <= 96):
+        return False
+    who = re.match(_DECISION_SELF + rf'(?:友達|友だち|{_ROLE})(?=に|の力に|を)', memo)
+    if not who:
+        return False
+    scene = _everyday_choice(memo.removesuffix('。'), action.removesuffix('。'))
+    if not scene or scene.daily_choice not in ('ask_help', 'offer_help'):
+        return False
+    rest = memo[who.end():] + re.sub(r'^(?:作業の)?様子を', '', action, count=1)
+    return not (_ACTOR_OR_CONTROL.search(rest) or re.search(_ROLE, rest))
+
+
 def linked_diary_fields(source, *, grouped=False):
     """Return exactly two safe saved strings, or leave selection unchanged."""
     from cocolon_meaning_experience_engine.piece_source import (
@@ -1008,14 +1049,15 @@ def linked_diary_fields(source, *, grouped=False):
         # Only a frequency in a fully matched draft can use 何 here.
         rewrite_count = (re.search(r'何(?:度|回)も', action) and _message_progress(memo, action)
                          and not _ACTOR_OR_CONTROL.search(memo + re.sub(r'何(?:度|回)も', '', action, count=1)))
-        if (not family_check and not rewrite_count and _ACTOR_OR_CONTROL.search(source.original_text) and not (
+        recipient = _help_recipient_pair(memo, action)
+        if (not recipient and not family_check and not rewrite_count and _ACTOR_OR_CONTROL.search(source.original_text) and not (
                 (_daily_pair(memo, action) or _daily_choice(memo, action)
                  or (re.search(r'何となく|何だか', memo) and _state_and_activity(memo, action)))
                 and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え|何もしたくなかった', '', source.original_text))) and not (
                 _QUIET_THOUGHT.fullmatch(memo) and not _ACTOR_OR_CONTROL.search(action)
                 and _reflection_and_event(memo, action))):
             return None
-        if re.search(_ROLE, source.original_text):
+        if not recipient and re.search(_ROLE, source.original_text):
             return None
         if not (_diary_outcome_blocks(memo, action, grouped=grouped) or (
                 re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。]{1,160}', memo)
