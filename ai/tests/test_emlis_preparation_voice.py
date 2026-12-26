@@ -89,3 +89,20 @@ def test_check_is_not_a_fixed_receipt_and_skip_never_invents_later_values(count)
         endings.add(text.rstrip('。').split('。')[-1])
     # Distinct worries from these records should not lead to one repeated sign-off.
     assert len(endings) > len(CASES)
+
+
+@pytest.mark.parametrize('count', [0, 1, 2, 3])
+def test_consecutive_choices_do_not_all_repeat_one_confirmation(count):
+    # Review an entire set, including the unanswered and stopped branches.
+    # A different noun alone must not make every first sentence sound new.
+    for group in (EARLIER, CASES):
+        first = []
+        for memo, action, _, mood, strength, _, _, answers, _ in group:
+            scene = questions.pending_experience(memo, action)
+            original = dict(emotions=[mood], emotion_details=[dict(type=mood, strength=strength)])
+            text = _weighing_response(scene, answers[:count], original)
+            first.append(text.split('。', 1)[0])
+            assert '少し不安な気持ちが少し' not in text
+            assert '気になるのですね。気になる' not in text
+        assert sum(line.endswith('ですね') for line in first) <= len(first) - 2
+        assert len({line[-5:] for line in first}) >= 3
