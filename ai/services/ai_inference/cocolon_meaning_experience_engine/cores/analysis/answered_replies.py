@@ -103,7 +103,7 @@ def _reading(memo, action, reasons, further=()):
 def _polite_preparation(part):
     if part.endswith('ました'):
         return part
-    if part.endswith('開いた'):
+    if part.endswith(('開いた', 'ておいた', 'でおいた')):
         return part[:-2] + 'きました'
     if part.endswith('作った'):
         return part[:-2] + 'りました'

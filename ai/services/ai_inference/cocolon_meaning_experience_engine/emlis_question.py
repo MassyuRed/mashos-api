@@ -4318,7 +4318,7 @@ class OpenExperience(NamedTuple):
     @property
     def multiple_checks(self):
         return bool(self.daily_preparation and self.daily_choice in _EVERYDAY_ACTIONS
-                    and not _EVERYDAY_ACTIONS[self.daily_choice].fullmatch(self.daily_preparation))
+                    and not _EVERYDAY_ACTIONS[self.daily_choice].fullmatch(_preparation_base(self.daily_preparation)))
 
     @property
     def followup_decision(self):
@@ -4579,6 +4579,24 @@ _HELD_MANNER = r'(?:(?:早めに|直接|丁寧に|正直に|落ち着いて|き�
 _HELD_PRIORITY = r'正直さ|誠実さ|丁寧さ|自分の気持ち|相手の気持ち|相手の都合|相手の時間|相手のペース|本人の意思'
 
 
+def _preparation_base(action):
+    """Match completed 〜てみた / 〜ておいた against the same allowed preparation.
+
+    Only the eligibility check uses this form. Keep the actual attempt or
+    advance preparation in the evidence, the response and the saved map.
+    """
+    return re.sub(r'([てで])(?:み(?:た|ました)|お(?:いた|きました))$',
+                  lambda m: 'た' if m[1] == 'て' else 'だ', action)
+
+
+def _plain_preparation(action):
+    for polite, plain in (('読みました', '読んだ'), ('作りました', '作った'), ('開きました', '開いた'),
+                          ('おきました', 'おいた'), ('ました', 'た')):
+        if action.endswith(polite):
+            return action.removesuffix(polite) + plain
+    return action
+
+
 def _held_intent(match, action):
     if match.re is _TASK_INTENT:
         kind = next(k for k in _TASK_PREPARATIONS if match[k])
@@ -4586,7 +4604,7 @@ def _held_intent(match, action):
     else:
         kind = next(k for k in _HELD_PREPARATIONS if match[k])
         expected = _HELD_PREPARATIONS[kind] + '|' + _MESSAGE_PREPARATION
-    if action and not re.fullmatch(expected, action):
+    if action and not re.fullmatch(expected, _preparation_base(action)):
         return None
     # Preserve the stated intention. The reason, any progress and the
     # outcome are unknown. Never substitute an earlier failure.
@@ -4599,9 +4617,7 @@ def _held_intent(match, action):
     observed = f'{subject}{link}、{state}のですね。'
     prompt = observed + '今、気になっていることはありますか？'
     if action:
-        plain = re.sub('作りました$', '作った', action)
-        plain = re.sub('開きました$', '開いた', plain)
-        observed += re.sub('ました$', 'た', plain) + 'と伺いました。'
+        observed += _plain_preparation(action) + 'と伺いました。'
     return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind,
                           daily_preparation=action, held_link=link)
 
@@ -4635,7 +4651,9 @@ _PREPARATION_LINK = re.compile(r'(?:(?<=[るす])け(?:ど|れども?)|(?<=す)�
 
 def _daily_preparations(kind, action):
     """Check each part against the same choice, with no inferred subject or outcome."""
-    accepted = _EVERYDAY_ACTIONS[kind].fullmatch
+    def accepted(part):
+        return _EVERYDAY_ACTIONS[kind].fullmatch(_preparation_base(part))
+
     if accepted(action):
         return True
     # A single verb may govern two objects, e.g. 日程と受講料を確認した.
@@ -4742,12 +4760,11 @@ def _everyday_choice(memo, action):
         prompt = f'{subject}を考えるとき、何が気になっていますか？'
     if action:
         checks = daily_clauses(action)
-        plain = re.sub('読みました$', '読んだ', checks[-1])
+        plain = _plain_preparation(checks[-1])
         if len(checks) == 2:
-            first = re.sub('読みました$', '読んだ', checks[0])
-            first = re.sub('ました$', 'た', first)
+            first = _plain_preparation(checks[0])
             plain = first[:-1] + ('で' if first.endswith('だ') else 'て') + '、' + plain
-        observed += re.sub('ました$', 'た', plain) + 'と伺いました。'
+        observed += plain + 'と伺いました。'
     timed = kind in _TIMED_TASKS
     return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind,
                           daily_preparation=action, daily_task=match[kind + '_object'] if timed else '',
@@ -4812,16 +4829,24 @@ _DAILY_CRITERIA = {
     'timing': '相手の都合|相手の気持ち|自分の時間|時間帯|正確さ|丁寧さ|(?:正確に|丁寧に|早く)伝えること',
 }
 _THOUGHT_END = r'と思(?:う|います|ってい?(?:る|ます))(?:(?<=[うる])(?:んです|のです))?'
+_CONCERN_END = (r'(?:気にな(?:(?:る|ってい?る)(?:んです|です)?|ります|ってい?ます)|'
+                r'(?P<mood>心配|不安|気がかり)(?:なんです|です)?)')
+# A degree can precede the whole concern, but cannot stand for one.
+# Match in place so its full answer and the original wording stay bound.
+_LEADING_DEGREE = {
+    kind: re.compile(_DECISION_SELF + r'(?P<degree>少し|ちょっと|かなり|とても)[、，,]?'
+                     rf'(?P<topic>{topics})(?:が|(?<=か))' + _CONCERN_END)
+    for kind, topics in _DAILY_TOPICS.items()
+}
 _DAILY_ANSWERS = {
     kind: (
         re.compile(_DECISION_SELF + r'(?P<lead>気にな(?:る|ってい?る)のは[、，,]?)?'
                    rf'(?P<topic>{topics})'
                    r'(?(lead)(?:のことです|なんです|です)?|(?:(?:(?:(?<!か)(?<!こと)のこと)?が|(?<=か))(?P<degree>少し|ちょっと|かなり|とても|一番|いちばん)?'
-                   r'(?:気にな(?:(?:る|ってい?る)(?:んです|です)?|ります|ってい?ます)|'
-                   r'(?P<mood>心配|不安|気がかり)(?:なんです|です)?)|のことです|なんです|です)?)'),
+                   + _CONCERN_END + r'|のことです|なんです|です)?)'),
         re.compile(_DECISION_SELF + rf'(?P<wish>(?:(?:できれば|できたら)[、，,]?)?(?:{_DAILY_WISHES[kind]}))(?:んです|のです|です|な?{_THOUGHT_END})?'),
         re.compile(_DECISION_SELF + r'(?P<focus>(?:大事にし|大切にし|優先し)たいのは[、，,]?)?'
-                   rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?(focus)|(?:を(?:大事にし|大切にし|優先し|重視し|守り)たい)?)'
+                   rf'(?P<value>(?:{_DAILY_CRITERIA[kind]})(?(focus)|(?:を(?:一番|いちばん)?(?:大事にし|大切にし|優先し|重視し|守り)たい)?)'
                    rf'|無理をしない(?:こと)?)(?:です|(?<!たい)(?<!ない)が(?:大事|大切)です|(?<=たい){_THOUGHT_END})?'),
     ) for kind, topics in _DAILY_TOPICS.items()
 }
@@ -5087,6 +5112,8 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
     if scene and scene.daily_choice and 1 <= len(answers) <= 3:
         rows = [pattern.fullmatch(raw.strip().rstrip('。．.'))
                 for pattern, raw in zip(_DAILY_ANSWERS[scene.daily_choice], answers)]
+        if not rows[0]:
+            rows[0] = _LEADING_DEGREE[scene.daily_choice].fullmatch(answers[0].strip().rstrip('。．.'))
         if not all(rows):
             return None
         if scene.held_link:

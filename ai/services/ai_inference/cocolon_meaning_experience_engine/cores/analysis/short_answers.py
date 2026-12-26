@@ -313,7 +313,7 @@ def _same_limit_kind(old, new):
     # The issued question still has to accept each complete value. Never
     # switch between a task and a duration, or infer a unit from a revision.
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _TIME_LIMIT, _YEN_LIMIT))
+               for pattern in (_TASK_LIMIT, _TIME_LIMIT, _YEN_LIMIT, _FREQUENCY))
 
 
 def _theme(theme, question, text):
@@ -377,8 +377,13 @@ def _single_theme(theme, question, text):
 
     def matches(scene, angle='boundary'):
         key = theme, scene, angle
-        return (key in THEME_EDITING_FORMS and question ==
-                THEME_SCENE_WORDING.get(key, THEME_SCENES[theme][scene]) + '、' + THEME_EDITING_FORMS[key])
+        if key not in THEME_EDITING_FORMS or not isinstance(question, str):
+            return False
+        # Keep the full scene and every word in the question. A generated
+        # body can omit an editorial comma, but cannot add a qualifier.
+        lead = THEME_SCENE_WORDING.get(key, THEME_SCENES[theme][scene]) + '、'
+        body = THEME_EDITING_FORMS[key]
+        return question.startswith(lead) and question[len(lead):] in (body, body.replace('、', ''))
 
     value = text.removesuffix('。').removesuffix('です')
     if isinstance(issued, str) and 'いくら' in issued and _YEN_LIMIT.fullmatch(value.translate(_NUMBER_WIDTH).replace('，', ',')):
@@ -479,6 +484,7 @@ def _single_theme(theme, question, text):
     if matches('community') and '月に何回' in issued:
         # An explicit interval belongs to the writer. Do not turn every
         # other week into a fixed number of visits per calendar month.
+        estimate = re.sub(r'なら(?:無理なく)?参加でき(?:そう|ます)$', '', estimate)
         frequency = _FREQUENCY.fullmatch(estimate)
         if frequency and _ordered(frequency):
             label = estimate if frequency['period'] else '月に' + estimate

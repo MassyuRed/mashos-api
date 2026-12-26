@@ -147,9 +147,20 @@ _UNDO = re.compile(
 # the topic. Only accept non-identifying schedule values of the right kind.
 def _schedule_value(event, field, value):
     from piece_v2_generation import _DIARY_ACTIVITY_TOPIC
-    if event and not re.fullmatch(
-            rf'{_DIARY_ACTIVITY_TOPIC}|遠足|花見|同窓会|(?:演奏|発表|朗読|読書|食事|上映)会', event):
+    meal = not event or re.fullmatch(r'(?:朝食|昼食|夕食|食事|同窓|歓迎|送別|懇親)会', event)
+    if not meal and not re.fullmatch(
+            rf'{_DIARY_ACTIVITY_TOPIC}|遠足|花見|(?:演奏|発表|朗読|読書|上映)会', event):
         return False
+    # Generic meal categories can be matched by field. Keep named venues,
+    # personal dietary details and other free text out of this reading.
+    if meal:
+        if field == '飲み物':
+            return bool(re.fullmatch(r'水|お茶|紅茶|緑茶|麦茶|コーヒー|ジュース', value))
+        if field in ('料理', '献立'):
+            return bool(re.fullmatch(r'和食|洋食|中華(?:料理)?', value))
+        if field in ('会場', '集合場所', '場所') and re.fullmatch(
+                r'(?:和食|洋食|中華料理)店|食堂|レストラン|喫茶店|カフェ', value):
+            return True
     if field == '曜日':
         return bool(re.fullmatch(r'[月火水木金土日]曜(?:日)?', value))
     if field in ('会場', '集合場所', '場所'):

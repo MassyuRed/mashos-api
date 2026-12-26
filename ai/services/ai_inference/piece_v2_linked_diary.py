@@ -708,8 +708,12 @@ def _reflection_and_event(memo, action):
 # the published sentence if the writer actually supplied the connective.
 # Validate the action independently, including negative or pending choices.
 _WHEN = r'(?:(?:今日|昨日|今朝|今夜|明日|週末|休日|休みの日|帰り|帰り道|仕事帰り|今度)(?:には?|は|も)?、?)?'
-_OPEN_CHOICE = r'(?:か(?:どうか)?、?(?:迷(?:う|った|ってい?[るた]|っていま(?:す|した)|いました)|悩(?:む|んだ|んでい?[るた]|んでいま(?:す|した)|みました)))'
-_DAILY_GOODS = r'(?:新しい|欲しかった|通勤用の)?(?:靴|バッグ|かばん|鞄|服|本|財布|コート|スニーカー|傘|リュック)'
+_OPEN_CHOICE = r'(?:か(?:どうか)?、?(?:しばらく)?(?:迷(?:う|った|ってい?[るた]|っていま(?:す|した)|いました)|悩(?:む|んだ|んでい?[るた]|んでいま(?:す|した)|みました)))'
+_GOODS_PREFIX = r'(?:新しい|欲しかった|通勤用の)?'
+_FOOTWEAR = r'(?:靴|スニーカー)'
+_WEARABLE = rf'(?:{_FOOTWEAR}|服|コート)'
+_DAILY_GOODS = rf'{_GOODS_PREFIX}(?:{_WEARABLE}|バッグ|かばん|鞄|本|財布|傘|リュック)'
+_TRY_ON = rf'{_GOODS_PREFIX}(?:{_WEARABLE}を試着|{_FOOTWEAR}を試し履き)(?:だけ|を)?し(?:た|ました)'
 _MEALS = r'(?:朝食|昼食|夕食|夕飯|晩ご飯|晩ごはん|夜ご飯|夜ごはん|ごはん|ご飯)'
 _STAY = (r'(?:出かけずに|外出せずに)?(?:家で|自宅で|うちで)?(?:のんびり|ゆっくり)?休(?:んだ|みました)|'
          r'(?:出かけずに|外出せずに)?(?:家で|自宅で|うちで)(?:のんびり|ゆっくり|ごろごろ)(?:した|してい?た|しました)|'
@@ -768,6 +772,11 @@ def _message_progress(memo, action):
     return (memo + action,) if thought['link'] else (memo, action)
 
 
+def _considering(subject):
+    # Keep a written duration with the deliberation, not the outcome.
+    return rf'(?:しばらく)?{subject}{_OPEN_CHOICE}'
+
+
 _SHOP = rf'(?:{_DAILY_GOODS}を)?(?:買う|買おう)'
 _TRIP = r'(?:出かける|出かけよう|外に出る|外出する|散歩に行く|寄り道する)(?:か(?:家で)?休む)?'
 _PREPARE = rf'(?:自炊(?:する|しよう)|{_MEALS}を(?:作る|作ろう))'
@@ -778,6 +787,7 @@ _WALK = (r'(?:(?:川沿い|海沿い|河川敷|遊歩道|公園の中|近くの�
          r'(?:少し|ゆっくり)?(?:歩いた|散歩した|走った)')
 _NOTE = (r'(?:(?:紙|ノート|手帳|日記|メモ帳)に(?:書いた|書き出した|書き留めた|残した|メモした)|'
          r'(?:スマホに)?メモを残した|(?:日記|メモ)を書いた)')
+_NOTE_TOPIC = r'(?:(?:今の)?(?:気持ち|考え)|(?:(?:仕事|学校|部活|今日|明日|週末|来週)の)?予定)'
 _DAILY_CHOICES = (
     # The subject and denials must stay in the original pair. These are
     # topic groups, not predictions of which choice the person made.
@@ -794,22 +804,22 @@ _DAILY_CHOICES = (
      rf'{_STAY}|(?:いつもより)?早(?:く|めに)寝た|'
      r'(?:夜|前日|今日)のうちに(?:荷物をまとめた|準備した|支度を済ませた|お弁当を作った)'),
     (r'(?:(?:外|朝)の空気を吸い|気分転換(?:を)?し|体を動かし|少し運動し|'
-     r'(?:交通費|電車代|バス代)を節約し|一人で考え)たかった', rf'{_OUT}|{_WALK}'),
-    (r'(?:今の気持ち|今日のこと|考えたこと|大事なこと|予定)を(?:忘れたくなかった|覚えておきたかった)|'
-     r'(?:気持ち|考え|頭の中|思考|予定)を整理したかった|あとで振り返りたかった', _NOTE),
+     r'(?:交通費|電車代|バス代)を節約し|(?:一人|ひとり)で考え)たかった', rf'{_OUT}|{_WALK}'),
+    (rf'(?:{_NOTE_TOPIC}|今日のこと|考えたこと|大事なこと)を(?:忘れたくなかった|覚えておきたかった)|'
+     rf'(?:{_NOTE_TOPIC}|頭の中|思考)を整理したかった|あとで振り返りたかった', _NOTE),
     (r'(?:雨|雪)が降ってい?た|天気が(?:よかった|良かった|悪かった)', rf'{_OUT}|{_STAY}'),
-    (r'(?:予算|お金)(?:に余裕)?が(?:あった|なかった|残ってい?た)', rf'{_BUY}|{_EAT}'),
+    (r'(?:予算|お金)(?:に余裕)?が(?:あった|なかった|残ってい?た)', rf'{_BUY}|{_EAT}|{_TRY_ON}'),
     (r'お(?:腹|なか)が(?:空いて|すいて)い?た', _EAT),
-    (_TRIP + _OPEN_CHOICE, rf'{_UNDECIDED}|{_OUT}|{_STAY}|天気予報を見た|予定を確認した'),
-    (_SHOP + _OPEN_CHOICE, rf'{_UNDECIDED}|{_BUY}|(?:試着|試し履き|下見)(?:だけ|を)?した|(?:値段|価格)を調べた'),
-    (rf'(?:{_DAILY_GOODS}|(?:新しい)?(?:カメラ|パソコン|スマホ|自転車))を(?:買う|買おう)' + _OPEN_CHOICE,
+    (_considering(_TRIP), rf'{_UNDECIDED}|{_OUT}|{_STAY}|天気予報を見た|予定を確認した'),
+    (_considering(_SHOP), rf'{_UNDECIDED}|{_BUY}|(?:試着|試し履き|下見)(?:だけ|を)?した|(?:値段|価格)を調べた'),
+    (_considering(rf'(?:{_DAILY_GOODS}|(?:新しい)?(?:カメラ|パソコン|スマホ|自転車))を(?:買う|買おう)'),
      r'(?:レビュー|口コミ|値段|価格|重さ)を(?:見た|見ました|確認した|確認しました|調べた|調べました|比べた|比べました)|'
      r'(?:レビュー|口コミ)を(?:読んだ|読みました)'),
-    (_PREPARE + _OPEN_CHOICE, rf'{_UNDECIDED}|{_EAT}'),
-    (rf'(?:今(?:すぐ)?|今日)?{_REPLY}(?:する|しよう)(?:か明日にする)?' + _OPEN_CHOICE,
+    (_considering(_PREPARE), rf'{_UNDECIDED}|{_EAT}'),
+    (_considering(rf'(?:今(?:すぐ)?|今日)?{_REPLY}(?:する|しよう)(?:か明日にする)?'),
      rf'{_UNDECIDED}|(?:まだ)?{_REPLY}(?:してい?ない|しなかった|した|保留した)|'
      r'下書き(?:だけ|を)書いた|(?:メール|メッセージ)を読み返した'),
-    (r'(?:何も|なにも)したくなかった|(?:たまには)?(?:一人で)?(?:のんびり|ゆっくり)したいな?',
+    (r'(?:何も|なにも)したくなかった|(?:たまには)?(?:(?:一人|ひとり)で)?(?:のんびり|ゆっくり)したいな?',
      rf'{_STAY}|(?:カフェ|家|図書館)で本を読んだ|目覚ましをかけなかった'),
     (r'(?:思ったより|思っていたより|意外と)楽しかった', r'(?:久しぶりに)?(?:映画を(?:見た|観た)|旅行に行った|散歩した)'),
 )
@@ -1158,11 +1168,14 @@ def linked_diary_fields(source, *, grouped=False):
         # Only a frequency in a fully matched draft can use 何 here.
         rewrite_count = (re.search(r'何(?:度|回)も', action) and _message_progress(memo, action)
                          and not _ACTOR_OR_CONTROL.search(memo + re.sub(r'何(?:度|回)も', '', action, count=1)))
+        # Recognise the same closed negative with its written connective.
+        # Never exempt another 何, an attributed action or a disclosure.
+        choice = (_continuation_key(memo) if memo.removesuffix('、').endswith('何もしたくなくて') else memo)
         recipient = _help_recipient_pair(memo, action)
         if (not recipient and not family_check and not rewrite_count and _ACTOR_OR_CONTROL.search(source.original_text) and not (
-                (_daily_pair(memo, action) or _daily_choice(memo, action)
+                (_daily_pair(memo, action) or _daily_choice(choice, action)
                  or (re.search(r'何となく|何だか', memo) and _state_and_activity(memo, action)))
-                and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え|何もしたくなかった', '', source.original_text))) and not (
+                and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え|何もしたくな(?:かった|くて)', '', source.original_text))) and not (
                 _QUIET_THOUGHT.fullmatch(memo) and not _ACTOR_OR_CONTROL.search(action)
                 and _reflection_and_event(memo, action))):
             return None
