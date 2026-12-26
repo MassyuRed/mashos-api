@@ -949,6 +949,53 @@ _RECIPE = (r'(?:(?:レシピ|作り方)を(?:調べて|見て)、?)?'
 _SURPLUS = r'(?:(?:冷蔵庫|家)に)?(?:昨日の|夕べの|昨夜の)?'
 _KEEP_FOOD = r'(?:残り|余った分|残った分)[はを](?:小分けにして、?)?(?:冷凍し|冷蔵庫に入れ)(?:た|ました)'
 _OUTING_PLAN = r'(?:(?:公園|近所|川沿い)を(?:走る|散歩する)|(?:散歩|買い物|映画)に行く)'
+
+# Match the step actually taken, including a limit or a decision to wait.
+# A saved draft and waiting for someone else's reply are distinct actions.
+# No object or actor can be supplied by a free-text slot in these pairs.
+_DIARY_SELF = re.compile(r'^(私|僕|わたし|ぼく|俺)は、?')
+_STEP = r'(?:(?:まずは?|ひとまず|とりあえず|結局|今日は)、?)?'
+_TODO = r'(?:(?:今日|明日|今週|週末)(?:中に)?)?(?:やる|する|やらないといけない)こと'
+_WHERE_TO_START = r'(?:何|なに)から(?:手を[つ付]け|始め)(?:たら|れば)(?:いい|良い)の?か'
+_HOW_TO_REPLY = r'(?:何と|なんて|どう)返(?:したら|せば)(?:いい|良い)の?か'
+_UNSURE = r'(?:(?:分|わ)か(?:らな(?:い|かった)|りませんでした)|迷(?:った|いました|っていた))'
+_PHONE = r'(?:スマホ|スマートフォン|携帯)'
+_STEP_COUNT = r'[一二三四五六七八九1-9１-９]'
+_WRITTEN_STEP = (rf'{_TODO}を(?:(?:紙|ノート|手帳|メモ帳)に)?(?:書き出し|書き留め|メモし|整理し)(?:た|ました)|'
+                 rf'{_TODO}を(?:{_STEP_COUNT}|ひと|ふた|みっ)つ(?:だけ)?に絞(?:った|りました)|{_TODO}に優先順位を[つ付]け(?:た|ました)')
+_STEP_CONDITIONS = (
+    (rf'{_WHERE_TO_START}{_UNSURE}|{_TODO}が(?:多すぎ|たくさんあっ)て(?:焦って(?:い?た|いました)|困ってい?た)|'
+     rf'{_TODO}が多すぎ(?:た|ました)', _WRITTEN_STEP),
+    (r'忘れ(?:そう(?:だった|でした)|たくなかった)|忘れないようにしたかった',
+     rf'{_WRITTEN_STEP}|(?:(?:明日|今日|週末)の)?(?:持ち物|予定|買うもの|買い物リスト)を'
+     r'(?:(?:紙|手帳|スマホ|カレンダー)に)?(?:メモし|書き出し|書き留め|記録し)(?:ておい|ておきまし|まし)?た'),
+    (rf'{_REPLY}(?:急かし|せかし|催促し)たくなかった',
+     r'(?:もう少し|もうちょっと|しばらく|明日まで)(?:返事を|返信を)?待(?:った|ちました|つことにし(?:た|ました))'),
+    (rf'{_HOW_TO_REPLY}{_UNSURE}|(?:言い|伝え)たいことが(?:うまく|上手く)?まとま(?:らなかった|りませんでした)',
+     rf'(?:返信|返事)を書いては消し(?:た|ました)|(?:返信の|返事の)?下書き(?:だけ|を)(?:残して|保存して)、?{_DISPATCH}'),
+    (r'(?:(?:久しぶりに|また|もう一度)?(?:ピアノ|ギター|バイオリン|ベース)を弾きたくな(?:った|りました)|'
+     r'(?:なかなか|まだ)?(?:最後まで|うまく)?弾け(?:なかった|ませんでした)|(?:少しずつ|だんだん)?弾けるようになって(?:きた|きました))',
+     rf'(?:(?:好きな|お気に入りの|同じ)?曲を)?(?:{_STEP_COUNT}曲(?:だけ)?|最後まで(?:通して)?|通して|少しだけ)'
+     r'弾(?:いた|きました|けた|けました|けなかった|けませんでした)|'
+     r'(?:苦手な|難しい|難しかった)(?:ところ|部分)(?:だけ|を)(?:繰り返し|くり返し|もう一度)?練習し(?:た|ました)'),
+    (r'(?:(?:読みかけの|読んでい?た)(?:本|漫画|小説)(?:の続き)?|続き)が気にな(?:った|りました|って眠れなかった)|'
+     r'(?:途中で)?読むのをやめようか迷(?:った|いました)',
+     rf'(?:寝る前に|今夜は)?(?:続きを|最後まで|あと{_STEP_COUNT}(?:章|ページ|話)(?:だけ)?)'
+     r'読(?:んだ|みました|めた|めなかった|んでしまった|んでしまいました|むことにし(?:た|ました))'),
+    (rf'(?:{_PHONE}の)?通知が気にな(?:った|りました|って集中でき(?:なかった|ませんでした))|'
+     rf'(?:つい|寝る前に)?{_PHONE}を見てしま(?:う|った|います|いました)|'
+     rf'(?:寝る前に)?{_PHONE}を(?:見る|使う|触る)時間を減らし(?:たい|たかった)',
+     rf'(?:(?:作業|仕事|勉強)中は)?(?:(?:{_PHONE}の)?通知を(?:切(?:った|りました)|オフにし(?:た|ました))|'
+     rf'{_PHONE}を(?:別の部屋|リビング|机の引き出し)に置(?:いた|きました)|'
+     rf'(?:{_PHONE}を)?(?:ベッド|布団)から離れた(?:ところ|場所)で充電し(?:た|ました))'),
+    (r'(?:いつもより|少し)?早く(?:目が覚め|起き|起きられ)(?:た|ました)',
+     r'(?:今朝は|朝のうちに)?(?:散歩に(?:出(?:た|ました)|行(?:った|きました))|(?:近所を|公園を)?散歩し(?:た|ました))'),
+    (r'(?:朝[はも])?(?:なかなか|すぐに)?起きられ(?:なかった|ませんでした)',
+     r'(?:(?:目覚まし(?:時計)?|アラーム)を止めて、?)?(?:そのまま)?二度寝し(?:た|ました|てしまった|てしまいました)'),
+    (r'(?:(?:明日|翌日)[はも]?)?(?:早起きし|早く起き)(?:たい|たかった)',
+     r'(?:いつもより)?(?:早く|早めに)(?:布団|ベッド)に入(?:った|りました)'),
+)
+
 _TASK_CONDITIONS = (
     (rf'{_RAIN}|(?:(?:朝|昼|夕方|夜|午後)から)?風が強かった|(?:よく)?晴れてい?た|天気が(?:良|よ)かった', _DRYING),
     (rf'{_RAIN}|傘を(?:忘れ(?:た|ました)|持ってい?(?:なかった|ませんでした))',
@@ -1016,14 +1063,14 @@ _REST_CONDITIONS = (
 )
 
 
-def _routine_patterns(conditions):
+def _routine_patterns(conditions, lead=r'(?:帰りに|帰り道に|仕事帰りに|昼休みに)?'):
     return tuple(
         (re.compile(rf'(?:{_ROUTINE_DAY})?(?:{reason})'),
-         re.compile(rf'(?:帰りに|帰り道に|仕事帰りに|昼休みに)?(?:{event})。?'))
+         re.compile(rf'{lead}(?:{event})。?'))
         for reason, event in conditions)
 
 
-_TASK_PAIRS = _routine_patterns(_TASK_CONDITIONS)
+_TASK_PAIRS = _routine_patterns(_TASK_CONDITIONS) + _routine_patterns(_STEP_CONDITIONS, _STEP)
 _ROUTINE_PAIRS = _TASK_PAIRS + _routine_patterns(_ROUTINE_CONDITIONS) + tuple(
     (re.compile(rf'{_MOOD_LEAD}(?:{state})'), re.compile(rf'(?:{event})。?'))
     for state, event in _REST_CONDITIONS)
@@ -1047,15 +1094,26 @@ def _routine_pair(memo, action):
     # Both sets of closed pairs can span a field break. Keep the complete
     # written link, including negation or indecision, only if the original
     # action also matches that particular state.
-    if key := _continuation_key(memo):
-        if (any(reason.fullmatch(key) and event.fullmatch(action) for reason, event in _ROUTINE_PAIRS)
-                or (len(memo) <= 96 and _daily_choice(key, action))):
+    # A self-reference or final exclamation does not change the activity.
+    # Use stripped keys for matching only. Keep both original fields intact.
+    memo = memo.strip(' 　\r\n')
+    action = action.strip(' 　\r\n')
+    speaker = _DIARY_SELF.match(memo)
+    actor = _DIARY_SELF.match(action)
+    if speaker and actor and speaker[1] != actor[1]:
+        return None
+    thought = memo[speaker.end():] if speaker else memo
+    event_text = action[actor.end():] if actor else action
+    event_text = re.sub(r'[！!]\Z', '。', event_text)
+    if key := _continuation_key(thought):
+        if (any(reason.fullmatch(key) and event.fullmatch(event_text) for reason, event in _ROUTINE_PAIRS)
+                or (len(memo) <= 96 and _daily_choice(key, event_text))):
             return (memo + action,)
-    contrast = re.search(r'(?:のに|のですが)、?$', memo)
-    join = contrast or _BOUNDARY.search(memo)
-    state = memo[:join.start()] if join else memo.removesuffix('。')
+    contrast = re.search(r'(?:のに|のですが)、?$', thought)
+    join = contrast or _BOUNDARY.search(thought)
+    state = thought[:join.start()] if join else re.sub(r'[。！!]\Z', '', thought)
     pairs = _TASK_PAIRS if contrast else _ROUTINE_PAIRS
-    if any(reason.fullmatch(state) and event.fullmatch(action) for reason, event in pairs):
+    if any(reason.fullmatch(state) and event.fullmatch(event_text) for reason, event in pairs):
         return (memo + action,) if join else (memo, action)
 
 
@@ -1226,11 +1284,16 @@ def linked_diary_fields(source, *, grouped=False):
         # Only a frequency in a fully matched draft can use 何 here.
         rewrite_count = (re.search(r'何(?:度|回)も', action) and _message_progress(memo, action)
                          and not _ACTOR_OR_CONTROL.search(memo + re.sub(r'何(?:度|回)も', '', action, count=1)))
+        # Indirect questions about the first step or the wording of a
+        # reply are complete thoughts. Require their matching action.
+        uncertainty = (re.search(r'何から|何と', memo) and _routine_pair(memo, action)
+                       and not _ACTOR_OR_CONTROL.search(re.sub(rf'{_WHERE_TO_START}|{_HOW_TO_REPLY}', '', memo, count=1) + action))
         # Recognise the same closed negative with its written connective.
         # Never exempt another 何, an attributed action or a disclosure.
         choice = (_continuation_key(memo) if memo.removesuffix('、').endswith('何もしたくなくて') else memo)
         recipient = _help_recipient_pair(memo, action)
-        if (not recipient and not family_check and not rewrite_count and _ACTOR_OR_CONTROL.search(source.original_text) and not (
+        if (not recipient and not family_check and not rewrite_count and not uncertainty
+                and _ACTOR_OR_CONTROL.search(source.original_text) and not (
                 (_daily_pair(memo, action) or _daily_choice(choice, action)
                  or (re.search(r'何となく|何だか', memo) and _state_and_activity(memo, action)))
                 and not _ACTOR_OR_CONTROL.search(re.sub(r'何となく|何だか|模様替え|何もしたくな(?:かった|くて)', '', source.original_text))) and not (
