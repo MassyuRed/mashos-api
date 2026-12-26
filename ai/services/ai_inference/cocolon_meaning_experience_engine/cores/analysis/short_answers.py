@@ -53,7 +53,7 @@ _TIME_TOPICS = {
     'leave_space': ('予定を入れない時間も残したいとき', '一日のうち用事に使いたい時間の目安'),
     'spare_time': ('空き時間に休む時間も残したいとき', '人のために使えそうな時間の目安'),
 }
-_TASK_LIMIT = re.compile(r'(?:受付|発表|準備|後片付け|資料作り|資料の作成|会場の設営|設営|連絡|案内)(?:だけ|まで)')
+_TASK_LIMIT = re.compile(r'(?:受付|発表|準備|後片付け|資料作り|資料の(?:作成|確認|チェック|下書き)|会場の設営|設営|連絡|案内)(?:だけ|まで)')
 _CRITERION = re.compile(r'(?:自分の)?(?:時間|予定|体力)に余裕がある(?:かどうか|こと)|'
                         r'(?:予定|都合|日程)が合う(?:かどうか|こと)|(?:自分の)?(?:予定|仕事|体調|空き時間|余裕)')
 
@@ -153,6 +153,8 @@ def _joined_reasons(text):
 
 
 def _revise_reason(reasons, old, new):
+    if len(reasons) == 1 and old == reasons[0] and new != old and _single_reason(new) == new:
+        return (new,)
     if len(reasons) != 2:
         return
     targets = [i for i, reason in enumerate(reasons) if _paired_fact(old, i) == reason]
@@ -314,6 +316,12 @@ def _theme(theme, question, text):
     def revise(previous, old, new):
         # Revalidate both the named criterion and the complete new answer
         # against the same issued priority question.
+        if (previous[2] == old and old != new and _TASK_LIMIT.fullmatch(old)
+                and _TASK_LIMIT.fullmatch(new) and read(old) == previous):
+            revised = read(new)
+            if revised == (*previous[:2], new):
+                return revised
+            return
         terms = previous[2].split('と')
         if len(terms) != 2 or terms.count(old) != 1 or new in terms:
             return
@@ -413,6 +421,9 @@ def _single_theme(theme, question, text):
     estimate = value.removesuffix('なら大丈夫')
     if any(matches(scene) for scene in ('mentor', 'handover', 'collaboration', 'favors')):
         estimate = re.sub(r'なら(?:大丈夫|できます|手伝えます)$', '', value)
+        scope = re.fullmatch(r'(.{1,24})(?:なら|は)(?:引き受けられます|対応できます|手伝えます|できます)。?', text)
+        if scope and _TASK_LIMIT.fullmatch(scope[1]):
+            estimate = scope[1]
     if duration := _TIME_LIMIT.fullmatch(estimate):
         minutes = _count(duration['minutes']) if duration['minutes'] else 30 if duration['half'] else 0
         if not _ordered(duration) or minutes >= 60:
@@ -559,6 +570,23 @@ def distinguish_answered_records(material, nodes):
                     node['title'] += marker
 
 
+def _restated_change(text, quote):
+    # A single correction can repeat the complete original answer. Bind
+    # both sides to the saved field even when the model selected only that
+    # sentence. Never infer a missing clause, chain or unquoted revision.
+    first, _, last = text.partition('。')
+    if (not first or not last.startswith(('訂正、', '訂正します、'))
+            or quote not in (last, last.removesuffix('。'))):
+        return False
+    change = _QUOTED_CHANGE.fullmatch(last.split('、', 1)[1])
+    if not change or change[1] == change[2]:
+        return False
+    old, new = change.groups()
+    if first == old and _TASK_LIMIT.fullmatch(old) and _TASK_LIMIT.fullmatch(new):
+        return True
+    return _single_reason(first) == old and _answer_reasons(text) == (new,)
+
+
 def _covered_answer(text, quotes, allowed):
     if not quotes or any(mode not in allowed or not quote for mode, quote in quotes):
         return False
@@ -566,6 +594,8 @@ def _covered_answer(text, quotes, allowed):
     # the entire trail in order, including the correction markers.
     complete = (text, text.removesuffix('。'))
     if all(quote in complete for _, quote in quotes):
+        return True
+    if len(quotes) == 1 and _restated_change(text, quotes[0][1]):
         return True
     # For a jointly given reason, neither half can stand for the answer.
     if _CORRECTION.search(text) or len(_joined_reasons(text) or ()) == 2:

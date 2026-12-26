@@ -139,6 +139,10 @@ def test_asking_by_phone_is_a_phone_call(step, blocked):
     ('先約があったことでした。', '資料の作成までなら大丈夫です。', '資料の作成まで'),
     ('先約があったからでした。', '準備だけならできます。', '準備だけ'),
     ('先約があったためでした。', '30分までなら手伝えます。', '30分まで'),
+    ('先約があったためでした。', '資料の確認だけなら引き受けられます。', '資料の確認だけ'),
+    ('先約があったためでした。', '資料の作成までは手伝えます。', '資料の作成まで'),
+    ('練習時間が取れなかったからです。訂正、「練習時間が取れなかった」ではなく「先約があった」です。',
+     '資料の作成まで。訂正、「資料の作成まで」ではなく「資料の確認だけ」です。', '資料の確認だけ'),
 ])
 def test_polite_past_reason_and_conditional_help_limit(choice_sql_source, monkeypatch, reason, limit, expected):
     sql_script(choice_sql_source, '20261121194000_deep_insight_question_by_id.sql')
@@ -153,6 +157,8 @@ def test_polite_past_reason_and_conditional_help_limit(choice_sql_source, monkey
     assert '先約があった' in decision['description'] and '弟に確認した' in decision['description']
     assert expected in estimate['description'] and estimate['scope'] == 'self_report'
     assert expected not in decision['description'] and '先約' not in estimate['description']
+    if '訂正' in limit:
+        assert '資料の作成' not in estimate['description'] and '練習時間' not in decision['description']
 
 
 def test_the_listening_wish_keeps_its_speaker_and_conditions():
@@ -168,3 +174,37 @@ def test_the_listening_wish_keeps_its_speaker_and_conditions():
         assert (if_route._IF_CURRENT_LISTENER in prompt) is applies
     notice = scenario('展示会の日程を父と兄に知らせたい。', ('父には電話をかけたくない。', '兄にはメールを送らない。'))
     assert if_route._IF_CONTACT_ROLES in if_route.prepare_if_model_request(notice).messages()[0]['content']
+
+
+@pytest.mark.parametrize('first,change', [
+    ('練習時間が取れなかったからです。', '訂正、「練習時間が取れなかった」ではなく「先約があった」です。'),
+    ('資料の作成まで。', '訂正、「資料の作成まで」ではなく「資料の確認だけ」です。'),
+])
+def test_restated_answer_requires_both_values_and_exactly_one_active_correction(first, change):
+    from cocolon_meaning_experience_engine.cores.analysis.short_answers import _covered_answer
+
+    def covered(text, proof=change, mode='PERSON_JUDGMENT'):
+        return _covered_answer(text, [(mode, proof)], ('RECORDED', 'PERSON_JUDGMENT'))
+
+    assert covered(first + change)
+    assert covered(first + change, change.removesuffix('。'))
+    assert not covered(first + change, first)
+    assert not covered(first + change, change.split('ではなく')[1])
+    assert not covered(first + change, mode='OTHER')
+    assert not covered('本人は' + first + change)
+    assert not covered('準備まで。' + change)
+    assert not covered(first + change + change)
+    assert not covered(first + change + 'やはり取り消します。')
+    assert not covered(first + change, change.replace('訂正、', ''))
+
+
+def test_exact_pair_of_contact_limits_only():
+    from test_analysis_if_multiple_limits import scenario
+    goal = '演奏会の日時を父と姉に知らせたい。'
+    pair = ('父には LINE を使わない。', '姉には電話をかけない。')
+    for limits, applies in ((pair, True), (pair[::-1], True),
+                            ((pair[0], '兄には電話をかけない。'), False),
+                            ((pair[0], '父には電話をかけない。'), False),
+                            ((pair[0], '姉にはメールを使わない。'), False)):
+        prompt = if_route.prepare_if_model_request(scenario(goal, limits)).messages()[0]['content']
+        assert (if_route._IF_SEPARATE_METHODS in prompt) is applies

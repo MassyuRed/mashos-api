@@ -1405,7 +1405,7 @@ _EXCHANGE = re.compile(
 # Keep a pair of recipient and channel. A refusal to call one person
 # does not rule out calling someone else or messaging the same person.
 _CONTACT_PAIR = (rf'(?:(?:私|わたし|自分)(?:は|からは?)、?)?(?P<peer>{_CONTACT})(?:に|へ)は?、?'
-                 r'(?P<channel>(?P<phone>電話)|メール|メッセージ|LINE)')
+                 r'[ \t]*(?P<channel>(?P<phone>電話)|メール|メッセージ|LINE)[ \t]*')
 _CONTACT_DECLINED = r'(?:ない(?:です)?|たくない(?:です)?|たくありません|ません)'
 _CONTACT_LIMIT = re.compile(
     _CONTACT_PAIR + r'(?:(?:を|は)?使(?:わない(?:です)?|いたくない(?:です)?|いたくありません|いません)|'
@@ -1426,7 +1426,8 @@ class _ContactProposal:
     action: re.Pattern
 
     def search(self, text):
-        words = _QUOTED.sub(' ', unicodedata.normalize('NFKC', text))
+        # A quote is a boundary, not whitespace between a person and a method.
+        words = _QUOTED.sub('「」', unicodedata.normalize('NFKC', text))
         for proposal in self.action.finditer(words):
             before = words[:proposal.start()].split('。')[-1]
             senders = _CONTACT_SENDER.findall(before)
@@ -1454,13 +1455,14 @@ def contact_limits(fields):
         names = '|'.join(sorted(_aliases(peer)))
         recipient = rf'(?:{_CONTACT}と)?(?:{names})(?:と{_CONTACT})?(?:に|へ)[はも]?、?'
         deliver = r'かけ(?:る|ます|て|(?=、))' if channel == '電話' else r'送(?:る|ります|って|り(?=、))'
-        direct = rf'{channel}(?:を|は)?(?:{deliver}|します|する|して|し(?=、)|使(?:う|います|って{_CONTACT_ACTION}))'
+        method = r'LINE(?:[ \t]*の[ \t]*(?:テキスト)?メッセージ)?' if channel == 'LINE' else channel
+        direct = rf'{method}[ \t]*(?:を|は)?(?:{deliver}|します|する|して|し(?=、)|使(?:う|います|って{_CONTACT_ACTION}))'
         # Match an actual proposal, not a phone number, an incoming call,
         # or an action inside a refusal such as 「電話するのはやめます」.
         proposal = re.compile(
             r'(?:^|[。、\n]|(?:私|わたし|自分)(?:が|は|から))(?:まず|次に|その後|後で|すぐに?)?'
-            rf'(?:{recipient}(?:{direct}|{channel}で{_CONTACT_ACTION})|'
-            rf'{channel}で{recipient}{_CONTACT_ACTION}){_ACTION_END}')
+            rf'(?:{recipient}[ \t]*(?:{direct}|{method}[ \t]*で{_CONTACT_ACTION})|'
+            rf'{method}[ \t]*で{recipient}{_CONTACT_ACTION}){_ACTION_END}')
         yield _ContactProposal(proposal), f'{peer}には、{channel}以外のどんな方法で連絡したいですか？'
 
 

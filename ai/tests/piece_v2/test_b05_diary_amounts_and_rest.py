@@ -9,6 +9,21 @@ from test_piece_model_long_memo import _finish_saved_request, saved_piece_db, sa
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
 @pytest.mark.parametrize('memo,action', [
+    ('今朝は時間がなくて、', '朝食を食べずに家を出た。'),
+    ('雨が降っていて、', '駅までバスで行った。'),
+    ('仕事が長引いて、', '帰りにコンビニで夕飯を買った。'),
+    ('荷物が重くて、', 'タクシーで帰った。'),
+    ('疲れていて、', '夕食は外で済ませた。'),
+    ('昨日は時間が足りなくて', '朝ごはんを食べずに出勤した。'),
+    ('電車が遅れていて', '駅から家まで歩いて帰った。'),
+    ('今日は気力がなくて、', '家で夕食を作った。'),
+    ('仕事が早く終わって、', '帰り道にスーパーに寄った。'),
+    ('会議が長引いて', '夕食はコンビニでお弁当を買って済ませた。'),
+    ('少しでも交通費を節約したくて、', '歩いて帰った。'),
+    ('少しでも早く帰りたくて', 'タクシーで帰った。'),
+    ('授業が早く終わって、', '駅まで歩いた。'),
+    ('夕方になっても雨がやまなくて、', 'バスで帰った。'),
+    ('今日は頭がいっぱいで、', '昼休みに外の空気を吸いに行った。'),
     ('月曜日は仕事が早く終わったので、','駅から家まで歩いて帰った。'),
     ('今日は定時で仕事が終わったので、','帰りにスーパーに寄った。'),
     ('仕事が長引いたので、','帰りにコンビニで夕飯を買った。'),
@@ -94,4 +109,14 @@ def test_recipient_cannot_supply_the_writers_own_action(memo, action):
     ('今日はお弁当を買わないつもり。', '帰りにコンビニでお弁当を買った。訂正、買っていない。'),
 ])
 def test_do_not_invent_a_completed_routine(memo, action):
+    assert linked_diary_fields(_request(memo, action, 'free').source) is None
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('時間がなくて、', '母が駅まで歩いた。'), ('荷物が重くて、', 'タクシーで帰る予定だった。'),
+    ('会議が長引いて、', 'コンビニでパンを買ったそうだ。'),
+    ('雨が降っていて、', '駅まで歩いた。訂正、歩いていない。'),
+    ('雨が降っていて、', '朝食を作った。'), ('同僚は時間がなくて、', '駅まで走った。'),
+])
+def test_connective_cannot_admit_an_unrelated_or_unconfirmed_action(memo, action):
     assert linked_diary_fields(_request(memo, action, 'free').source) is None
