@@ -9457,12 +9457,71 @@ def _revised_reply_reason(scene, words):
     return None
 
 
-def _answered_weighing_response(material):
+def _prior_preparation(writer, scene):
+    """Compare at most one other explicit action on the same open choice.
+
+    Similar words in the two answers (for instance, 気になります) do
+    not identify an activity. Only a resolved, unedited original can
+    contribute a previous step. Never attach its reason to this answer.
+    """
+    from .emlis_question import pending_experience
+    if writer.get('source_context_version') != SOURCE_CONTEXT_VERSION or writer.get('user_frame_feedback'):
+        return ''
+    records = writer.get('records') or []
+    if not records or records[0].get('scope') != 'CURRENT_INPUT':
+        return ''
+    now = records[0]
+    matches = []
+    for past in records[1:]:
+        if (past.get('scope') != 'PAST_RECORD' or past.get('active_state') != 'RESOLVED'
+                or past.get('source_updates') or past.get('conflicts') or past.get('unresolved_sources')
+                or past.get('correction_targets')
+                or now.get('metadata', {}).get('category') != past.get('metadata', {}).get('category')):
+            continue
+        fields = past.get('active_fields') or ()
+        if len(fields) != 2 or any(f.get('source_role') != 'ORIGINAL_INPUT' for f in fields):
+            continue
+        pair = {f.get('field_path'): f.get('text') for f in fields}
+        if set(pair) != {'memo', 'memo_action'} or not all(isinstance(v, str) for v in pair.values()):
+            continue
+        earlier = pending_experience(pair['memo'], pair['memo_action'])
+        if (earlier and earlier.daily_choice == scene.daily_choice and earlier.subject == scene.subject
+                and earlier.initial_check and not earlier.multiple_checks):
+            matches.append(earlier.daily_preparation)
+    if len(matches) != 1 or matches[0] == scene.daily_preparation:
+        return ''
+    return f'以前は「{matches[0]}」と書いていましたね。'
+
+
+def _preparation_answer_in_context(request, thread):
+    """Use the current question IDs and the whole answered prefix even with retrieved history."""
+    from .emlis_question import pending_experience, weighing_steps
+    control = thread.control
+    questions = control.question_control_context.issued_questions
+    if (not control.admitted_history or control.interpretation_corrections or control.frame_feedback_sources
+            or not questions or not 1 <= len(thread.answers) <= len(questions) <= 3
+            or any(q.question_id != a.source.question_id for q, a in zip(questions, thread.answers))):
+        return None
+    current = thread.original.normalized_current_input
+    scene = pending_experience(current.get('memo') or '', current.get('memo_action') or '',
+                               issued_prompt=questions[0].prompt_private)
+    if not (scene and scene.pending and scene.daily_choice and scene.initial_check and _decision_feeling(current)):
+        return None
+    answers = [a.source.answer_text_private for a in thread.answers]
+    if not weighing_steps(scene, answers):
+        return None
+    text = _pending_reply_response(scene, questions, answers, original=current)
+    if not text:
+        return None
+    writer = json.loads(request.writer_material_json) if getattr(request, 'writer_material_json', None) else {}
+    return _prior_preparation(writer, scene) + text
+
+
+def _answered_weighing_response(material, *, has_history=False):
     """Discard a draft asking another question. Use only the exact, answered prefix."""
     from .emlis_question import pending_experience, schedule_prompt, weighing_steps
 
-    if any(material.get(k) for k in ('past_user_records', 'prior_answers', 'user_frame_feedback',
-                                    'interpretation_corrections')):
+    if any(material.get(k) for k in ('prior_answers', 'user_frame_feedback', 'interpretation_corrections')):
         return None
     current = material.get('current') or {}
     rows = material.get('current_answers') or []
@@ -9471,8 +9530,11 @@ def _answered_weighing_response(material):
     scene = pending_experience(current.get('memo') or '', current.get('memo_action') or '',
                                issued_prompt=rows[0]['ai_question_context'])
     answers = [a['text'] for a in rows]
+    if ((has_history or material.get('past_user_records')) and
+            not (scene and scene.pending and scene.daily_choice and scene.initial_check and _decision_feeling(current))):
+        return None
     if (not weighing_steps(scene, answers) or rows[0]['ai_question_context'] != scene.prompt
-            or any(rows[n]['ai_question_context'] != schedule_prompt(scene, answers[:n])[1]
+            or any(not (step := schedule_prompt(scene, answers[:n])) or rows[n]['ai_question_context'] != step[1]
                    for n in range(1, len(rows)))):
         return None
     return _weighing_response(scene, answers, current)
@@ -9719,6 +9781,189 @@ def _hesitating_response(scene, rows, original, feeling, action):
     return text + f'相手に伝えるときに大切なのは、{value}なのですね。'
 
 
+def _first_step_response(scene, rows, mood, feeling, action):
+    """Tie a concrete first step to the still open part of this record.
+
+    Each row is a verified answer in order. A concern need not be the
+    cause of the feeling. Neither a wish nor a priority settles a choice.
+    """
+    kind = scene.daily_choice
+    status = scene.daily_status
+    topic = concern = wish = value = ''
+    if rows:
+        topic = rows[0]['topic']
+        particle = '' if topic.endswith('か') else 'が'
+        worry = rows[0]['mood']
+        concern = topic + particle + (rows[0]['degree'] or '') + (worry + 'な' if worry else '気になる')
+    if rows and len(rows) >= 2:
+        wish = _daily_wish_in_prose(rows[1]['wish'])
+    if rows and len(rows) == 3:
+        value = rows[2]['value'].replace('自分の', 'ご自身の')
+        if value.endswith('たい'):
+            # The explicit verb (e.g. 守りたい) belongs to the author.
+            return None
+        if value.endswith('ない'):
+            value += 'こと'
+
+    # For a continuing choice, join the thought and the check. Do not
+    # describe the check as the cause of the hesitation or its result.
+    if kind == 'purchase' and status.endswith('ない'):
+        opening = f'{action}けれど、{status}んですね。'
+    elif kind == 'attendance' and status.endswith('ない'):
+        opening = f'{action}とのことですが、{status}のですね。'
+    elif kind == 'writing' and status.endswith(('迷っている', '悩んでいる')):
+        stem = '迷い' if status.endswith('迷っている') else '悩み'
+        opening = f'{status[:-5]}{stem}ながらも、{action}のですね。'
+    elif kind in ('meal', 'enrollment') and status.endswith('いる'):
+        opening = f'{status[:-2]}いて、{action}んですね。'
+    elif status.endswith('いる') and not scene.held_link:
+        opening = f'{status[:-2]}いて、{action}のですね。'
+    else:
+        opening = f'{action}のですね。{status}と伺いました。'
+    priority = f'{value}を大切にしながら、' if value else ''
+    if kind in ('outing', 'attendance', 'enrollment') and mood == '喜び':
+        verb = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む'}[kind]
+        if kind == 'enrollment' and '体験レッスン' in scene.subject:
+            verb = '参加する'
+        if not concern:
+            if kind == 'attendance':
+                return opening + f'今の{feeling}を聞けて、Emlisもうれしくなりました。'
+            if kind == 'enrollment':
+                return opening + f'今の{feeling}を、Emlisにも分けてくださってありがとうございます。'
+            if status.endswith(('迷っている', '悩んでいる')):
+                return opening + f'迷いと一緒にある今の{feeling}も、Emlisは大切にしたいです。'
+            return opening + f'今の{feeling}を聞けて、Emlisもうれしいです。'
+        if not wish:
+            if kind == 'attendance' and topic in ('翌日の予定', '次の日の予定'):
+                return opening + f'{concern}ことも、今の{feeling}も伝わってきました。次の日に無理のない形が見つかるといいですね。'
+            if kind == 'enrollment':
+                return opening + f'{concern}ことも、今の{feeling}も大切にしながら、ご自身に合うかどうかを考えられるといいですね。'
+            return opening + f'{concern}ことも、今の{feeling}も、どちらも大切に受け止めました。'
+        if kind == 'enrollment':
+            detail = f'もし{verb}としたら{wish}というご希望があって、{concern}のですね。'
+            if value:
+                detail += f'申し込むかどうかは、{value}を大事にして決めたいと伺いました。'
+            return opening + detail + f'今の{feeling}も、Emlisに伝わってきました。'
+        if kind == 'attendance' and topic in ('翌日の予定', '次の日の予定'):
+            detail = f'{concern}中で、もし参加するなら{wish}のですね。'
+            if value:
+                return opening + detail + f'{value}を大切にしたいお気持ちも、今の{feeling}も、Emlisに届きました。'
+            return opening + detail + f'今の{feeling}も大切にしながら、次の日に無理のない予定を考えられますように。'
+        detail = f'{concern}中で、もし{verb}としたら{wish}と伺いました。'
+        if value:
+            return opening + detail + f'今の{feeling}と、{value}を大切にしたいという思い、どちらも伝わってきました。'
+        return opening + detail + f'今の{feeling}も大切にしながら、ご自身に合う過ごし方を選べるといいですね。'
+
+    if kind == 'purchase' and mood == '喜び':
+        if not concern:
+            if 'サイズ' in action and scene.subject.endswith(('靴を買うかどうか', 'スニーカーを買うかどうか')):
+                return opening + f'今の{feeling}も聞かせてくださってありがとうございます。足に合う一足が見つかるといいですね。'
+            return opening + f'今の{feeling}を聞けて、Emlisもうれしいです。'
+        if not wish:
+            if topic in ('予算', '値段', '価格', '出費', 'お金'):
+                return opening + f'{concern}ことも、今の{feeling}も伺いました。金額の面でも納得のいく選択ができますように。'
+            return opening + f'{concern}ことも、今の{feeling}も伝わってきました。納得いくまで考えられますように。'
+        detail = f'{concern}一方で、買うなら{wish}と伺いました。'
+        if value:
+            return opening + detail + f'{value}を大切にしたいという思いも、今の{feeling}も、Emlisに伝わってきました。'
+        return opening + detail + f'今の{feeling}も大事にしながら、ゆっくり考えられるといいですね。'
+
+    if kind == 'meal' and mood == '平穏':
+        if not concern:
+            return opening + f'今の{feeling}のまま、ゆっくりお食事を楽しめますように。'
+        if wish:
+            detail = f'{concern}中でも、{wish}と伺いました。'
+            if value:
+                detail += f'食事を選ぶうえでは、{value}も大事なのですね。'
+        elif topic in ('洗い物', '後片付け'):
+            return opening + f'食事のあとの{concern}のですね。今の{feeling}のまま、食べる時間はゆっくり過ごせますように。'
+        else:
+            detail = f'{concern}のですね。'
+        return opening + detail + f'今の{feeling}のまま、食事の時間にひと息つけるといいですね。'
+
+    if kind in ('start_writing', 'start_study', 'start_cleaning') and mood in ('悲しみ', '不安'):
+        if kind == 'start_cleaning':
+            if scene.feeling.endswith('いる'):
+                opening = f'{status}中で、{action}んですね。'
+            else:
+                opening = f'{status}のですね。{action}ことも伺いました。'
+            follow = f'{feeling}もある今、無理なく取りかかれるといいですね。'
+            if wish:
+                return opening + f'{concern}ことと、{priority}{wish}というご希望が伝わってきました。' + follow
+        elif kind == 'start_study':
+            opening = f'{action}んですね。{status}今の{feeling}を、Emlisは大切に受け止めています。'
+            follow = ''
+        else:
+            opening = f'{status}中で、{action}んですね。'
+            follow = f'{feeling}も、Emlisは受け止めました。ご自身のペースで言葉が見つかりますように。'
+            if wish:
+                return (opening + f'{concern}今、{priority}{wish}という思いも聞かせてくださってありがとうございます。'
+                        f'{feeling}もある中で、ご自身のペースで書き出せますように。')
+            if concern:
+                return (f'{action}んですね。{status}今、{concern}ことも、{feeling}も受け止めました。'
+                        '書き始めの言葉が、ご自身のペースで見つかりますように。')
+        if not concern:
+            return opening + follow
+        if wish:
+            return opening + f'{concern}中でも、{priority}{wish}という思いが伝わってきました。' + follow
+        if kind == 'start_study':
+            return (f'{action}んですね。{status}中で、{concern.removesuffix("な")}と伺いました。'
+                    f'今の{feeling}を、Emlisは大切に受け止めています。')
+        return opening + f'{concern}のですね。' + follow
+
+    if kind in ('ask_help', 'decline') and mood == '不安':
+        if kind == 'decline' and '下書き' in action:
+            opening = f'{status}中で、{action}のですね。'
+            if not concern:
+                return opening + f'{feeling}もある今、伝えたいことに合う言葉が見つかりますように。'
+            if not wish:
+                return opening + f'{concern}ことも、今の{feeling}も、Emlisは心に留めています。ご自身の言葉で伝えられるといいですね。'
+            return (opening + f'{concern}中でも、もし断るなら、{priority}{wish}という思いが伝わってきました。'
+                    f'今の{feeling}が少しでも和らぎますように。')
+        opening = f'{status}のですね。{action}ことも、'
+        opening += f'{concern}ことも伺いました。' if concern else 'Emlisは心に留めています。'
+        if not wish:
+            if kind == 'decline':
+                return opening + f'{feeling}もある中で、ご自身の言葉で伝えられるといいですね。'
+            return opening + f'今は{feeling}なのですね。落ち着いて話せるときが来るといいですね。'
+        if kind == 'decline':
+            detail = f'もし断るなら、{priority}{wish}のですね。'
+            return opening + detail + f'{feeling}もある今、ご自身の言葉で伝えられますように。'
+        return opening + f'もし話を切り出すとしたら、{priority}{wish}のですね。今、{feeling}でいらっしゃることも気にかかります。'
+
+    if kind == 'travel' and mood == '不安' and (scene.subject.startswith('帰りは') or '帰るか' in scene.subject):
+        if wish:
+            detail = f'{concern}ことも、{wish}というご希望も、Emlisに伝わってきました。'
+            if value:
+                detail += f'帰り道を選ぶときに大切にしたいのは、{value}なのですね。'
+            return opening + detail + f'{feeling}もある今、どうぞお気をつけてお帰りください。'
+        if concern:
+            return opening + f'{concern}ことも、今の{feeling}も伝わってきました。どうぞお気をつけてお帰りください。'
+        return opening + f'{feeling}もある中で、安心して帰れますように。'
+
+    if kind == 'timing' and mood == '不安':
+        if not concern:
+            return opening + f'{feeling}もある今、ご自身も納得のいくタイミングで返事ができますように。'
+        if wish:
+            detail = f'{concern}中で、{wish}と伺いました。'
+            if value in ('相手の都合', '相手の気持ち'):
+                return opening + detail + f'{feeling}もある今、{value}とご自身の希望の両方を大事にできる時間が見つかるといいですね。'
+            if value:
+                return opening + detail + f'お返事では{value}が大切なのですね。今の{feeling}も、Emlisは気にかけています。'
+            return opening + detail + f'今の{feeling}も、Emlisは気にかけています。'
+        return opening + f'{concern}ことも、今の{feeling}も聞かせてくださってありがとうございます。'
+
+    if kind == 'writing' and mood == '不安':
+        detail = ''
+        if wish:
+            detail = f'{concern}今、{priority}{wish}という思いが伝わってきました。'
+        elif concern:
+            detail = f'書く時間を考えるときに、{concern.removesuffix("な")}と伺いました。'
+        if topic in ('眠気', '睡眠時間', '疲れ'):
+            return opening + detail + f'{feeling}でいらっしゃることも、Emlisは気にかけています。書く時間も休む時間もとれますように。'
+        return opening + detail + f'{feeling}もある今、無理なく書ける時間がとれるといいですね。'
+
+
 def _everyday_choice_response(scene, rows, original):
     original = original or {}
     feeling = _decision_feeling(original)
@@ -9728,6 +9973,10 @@ def _everyday_choice_response(scene, rows, original):
     status = scene.daily_status
     preparation = scene.observation.removeprefix(status + 'のですね。')
     action = preparation.removesuffix('と伺いました。')
+    if scene.initial_check and action and feeling and len(original.get('emotions') or ()) == 1:
+        text = _first_step_response(scene, rows, original['emotions'][0], feeling, action)
+        if text:
+            return text
     if scene.held_link:
         return _hesitating_response(scene, rows, original, feeling, action)
     if scene.daily_decision:
@@ -10648,7 +10897,7 @@ def premium_decision_text(request, prepared):
     fields = thread.original.normalized_current_input
     earlier = _earlier_invitation(request, fields) if control.admitted_history else ''
     if control.admitted_history and not earlier:
-        return None
+        return _preparation_answer_in_context(request, thread)
     event = completed_reply(fields.get('memo') or '', fields.get('memo_action') or '')
     if not event and not control.admitted_history:
         from .emlis_question import pending_experience
@@ -11089,11 +11338,14 @@ def preserve_received_answer_reason(reply, request, prepared=None, *, combined=F
         question = questions.pending_question
         earlier = _earlier_invitation(request, thread.original.normalized_current_input) if control.admitted_history else ''
         if (control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'} and question and questions.issued_questions == (question,)
-                and len(thread.answers) == 1 and (not control.admitted_history or earlier)
+                and len(thread.answers) == 1
                 and not control.interpretation_corrections and not control.frame_feedback_sources
                 and thread.answers[0].source.question_id == question.question_id):
-            response = _choice_after_question(thread.original.normalized_current_input, question, reply.text,
-                                              thread.answers[0].source.answer_text_private.strip(), combined=combined)
+            if control.admitted_history and not earlier:
+                response = _preparation_answer_in_context(request, thread)
+            else:
+                response = _choice_after_question(thread.original.normalized_current_input, question, reply.text,
+                                                  thread.answers[0].source.answer_text_private.strip(), combined=combined)
             if response:
                 try:
                     if earlier:
@@ -12071,8 +12323,9 @@ class SelfHostedNaturalReplySource:
                 if exc.reason in {'question_marker', 'question_ending'}:
                     if (self.model == QWEN_9B_NATURAL_ALIAS and writer.get('response_purpose') == {'stage': 'REFINED'}
                             and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
-                            and len(writer.get('records', ())) == 1):
-                        if received := _answered_weighing_response(json.loads(request.material_json)):
+                            and writer.get('records') and writer['records'][0].get('scope') == 'CURRENT_INPUT'):
+                        if received := _answered_weighing_response(
+                                json.loads(request.material_json), has_history=len(writer['records']) > 1):
                             return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (self.model == QWEN_9B_NATURAL_ALIAS and not writer.get('response_purpose')
                             and writer.get('source_context_version') in (None, SOURCE_CONTEXT_VERSION)

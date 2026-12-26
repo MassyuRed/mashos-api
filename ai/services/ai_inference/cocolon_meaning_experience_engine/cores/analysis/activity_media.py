@@ -1,0 +1,221 @@
+"""Compare means used for the same activity without inferring reasons from context."""
+from collections import defaultdict
+from dataclasses import dataclass
+import re
+
+from .activity_places import _AFTER, _BEFORE, _ME, _witnessed, source_entries
+
+MEDIA_EDGE = '使ったものの違い'
+_DEVICE = r'スマホ|スマートフォン|パソコン|PC|ＰＣ|タブレット'
+_NOTES = rf'{_DEVICE}|ノート|手帳|メモ帳|メモ用紙|紙|付箋|ふせん|(?:冷蔵庫の)?ホワイトボード|(?:スマホの)?(?:メモ|日記|カレンダー)アプリ'
+_READ = rf'{_DEVICE}|電子書籍(?:リーダー)?|紙の本|文庫本|単行本'
+_STUDY = rf'{_DEVICE}|(?:スマホの)?(?:学習|単語)?アプリ|参考書|問題集|教科書|単語帳|ノート'
+# Match the object and verb together. Reading and writing in the same
+# notebook need not be the same activity, nor are two unrelated notes.
+_TASKS = (
+    (_NOTES, 'でに', r'日記|レポート|原稿|買い物リスト|予定|献立|メモ', '書いた', '書きました', '書く'),
+    (_NOTES, 'でに', r'買い物リスト|買い物のリスト|予定|献立|買うもの|買う物|持ち物|持ち物リスト|要点|用件|連絡事項',
+     'メモした', 'メモしました', 'メモする'),
+    (_NOTES, 'でに', r'予定|支出|出費|家計|食事|献立|読書の感想|練習時間|勉強時間', '記録した', '記録しました', '記録する'),
+    (_READ, 'で', r'本|小説|漫画|雑誌|新聞|資料|教科書', '読んだ', '読みました', '読む'),
+    (_STUDY, 'で', r'英単語|漢字|単語|英語|数学|国語|試験範囲|授業の内容', '復習した', '復習しました', '復習する'),
+    (_STUDY, 'で', r'英単語|漢字|単語|英語|数学|国語', '勉強した', '勉強しました', '勉強する'),
+)
+
+
+def _patterns():
+    for media, particles, nouns, past, polite, base in _TASKS:
+        instrument = rf'(?P<medium>{media})(?P<particle>[{particles}])'
+        item = rf'(?P<object>{nouns})を'
+        for pattern in (instrument + item, item + instrument):
+            yield re.compile(pattern + rf'(?:{past}|{polite})'), past, polite, base
+
+
+_ACTIONS = tuple(_patterns())
+_ALIAS = {'スマートフォン': 'スマホ', 'PC': 'パソコン', 'ＰＣ': 'パソコン', 'ふせん': '付箋'}
+_WISH = re.compile(
+    r'(?:あとで|後で|外出先で|帰ってから|いつでも|すぐに?|ゆっくり|じっくり|手軽に|何度も|まとめて|落ち着いて|'
+    r'忘れないうちに|移動中に|電車の中で|出先で)?'
+    r'(?:検索し|見返し|読み返し|振り返り|確認し|整理し|読み|書き|記録し|復習し|勉強し)たかった|'
+    r'(?:家族|子ども|子供|みんな|同僚|友達|友人)に(?:も)?(?:見て|読んで)(?:ほし|欲し)かった|'
+    r'(?:一日|一週間|一か月|一ヶ月|今週|今月)の予定を(?:見渡し|確認し|把握し)たかった|'
+    r'荷物を(?:減らし|軽くし)たかった|(?:荷物を増やし|画面を見)たくなかった')
+_STATE = re.compile(
+    r'(?:(?:スマホ|パソコン|タブレット)の)?画面を見るのに疲れていた|目が疲れていた|急いでいた|'
+    r'(?:電車|バス)(?:の中)?[はが](?:混んでいた|空いていた)|'
+    r'(?:(?:家|自宅|学校|会社|職場|図書館)(?:で|では))?(?:机|パソコン|スマホ|タブレット|ペン|ノート)が'
+    r'(?:使えた|使えなかった|あった|なかった)|(?:時間|余裕)が(?:あった|なかった)|荷物が多かった')
+_WANT_LINK = re.compile(r'たくて、?$')
+_BECAUSE = re.compile(r'(?P<wish>[^。、]{2,42})たくて、?(?P<action>[^。]+)')
+
+
+@dataclass(frozen=True)
+class _Use:
+    medium: str
+    particle: str
+    item: str
+    past: str
+    polite: str
+    base: str
+    note: str
+    explained: bool
+
+    @property
+    def action(self):
+        return self.medium + self.particle + self.item + 'を' + self.past
+
+    @property
+    def summary(self):
+        if self.explained:
+            return f'{self.note}ので、{self.medium}{self.particle}{self.item}を{self.polite}。'
+        return f'{self.action}ことと一緒に「{self.note}」と書いています。'
+
+    @property
+    def detail(self):
+        if self.explained:
+            return f'{self.action}のは、{self.note}からです。'
+        return f'「{self.note}」とある記録では、{self.medium}{self.particle}{self.item}を{self.polite}。'
+
+
+def _read(text):
+    if not 6 <= len(text) <= 100:
+        return
+    body, first_person = _ME.subn('', text.removesuffix('。'), count=1)
+    clause = _AFTER.fullmatch(body) or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body)
+    if clause:
+        note = clause['wish'] + 'たかった' if clause.re is _BECAUSE else clause['reason']
+        action = clause['action']
+    else:
+        note, _, action = body.partition('。')
+    # Polite forms can stand alone in the thought field. Normalize only
+    # for matching: a separate statement is quoted verbatim, never causal.
+    plain = note
+    if not clause:
+        plain = re.sub(r'いました$', 'いた', re.sub(r'ありました$', 'あった', plain))
+        plain = re.sub(r'ありませんでした$', 'なかった', re.sub(r'かったです$', 'かった', plain))
+        plain = re.sub(r'使えました$', '使えた', plain)
+    if not (_WISH.fullmatch(plain) or _STATE.fullmatch(plain)):
+        return
+    if not first_person:
+        action = _ME.sub('', action, count=1)
+    for pattern, past, polite, base in _ACTIONS:
+        if m := pattern.fullmatch(action):
+            return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, bool(clause))
+
+
+def _analysis(a, b):
+    if not (a.explained or b.explained):
+        if a.note == b.note:
+            return (f'どちらにも「{a.note}」とあります。{a.item}を{a.base}のに、'
+                    f'一方では{a.medium}を、もう一方では{b.medium}を使いました。')
+        return (a.detail + f'もう一方には「{b.note}」とあり、'
+                f'{b.item}を{b.base}のに使ったのは{b.medium}でした。')
+    if not (a.explained and b.explained):
+        return a.detail + b.detail
+    # Reconstruct purpose from the verb the author used. Do not assert
+    # that anyone did see the note or the intended use was successful.
+    if a.base in ('書く', 'メモする', '記録する'):
+        if all(s.note.endswith(('見てほしかった', '見て欲しかった', '見返したかった')) for s in (a, b)) and (
+                a.note.endswith('見返したかった') != b.note.endswith('見返したかった')):
+            own, other = (a, b) if a.note.endswith('見返したかった') else (b, a)
+            return (f'{a.item}を誰が見るかによって、残し方が変わっています。'
+                    f'{own.note}ときは{own.medium}を、{other.note}ときは{other.medium}を使いました。')
+        if a.base == '書く' and any(s.note.endswith('検索したかった') for s in (a, b)) and any(
+                s.note.endswith('振り返りたかった') for s in (a, b)):
+            find, reflect = (a, b) if a.note.endswith('検索したかった') else (b, a)
+            return (f'{find.medium}{find.particle}{find.item}を書いたのは、{find.note}からです。'
+                    f'{reflect.note}ときには{reflect.medium}を選びました。'
+                    '書いた内容の探しやすさと、振り返る時間の過ごし方が、道具の選び方に表れています。')
+        if all(_WISH.fullmatch(s.note) for s in (a, b)) and a.note != b.note:
+            return (f'{a.item}を{a.base}のに、{a.note}ときは{a.medium}を、'
+                    f'{b.note}ときは{b.medium}を選んでいます。')
+    if a.base == '読む' and any(s.note.startswith('荷物') for s in (a, b)) and any(
+            '疲れ' in s.note or '画面' in s.note for s in (a, b)):
+        return (f'{a.note}ときには{a.medium}で、{b.note}ときには{b.medium}で{a.item}を読みました。'
+                '持ち運ぶときと読むときの、どちらの負担を軽くしたいかが、本の選び方に表れています。')
+    return a.detail + b.detail
+
+
+def _distinct(a, b):
+    # The same tool may have been described at different levels of
+    # specificity, e.g. a phone and the diary app on that phone.
+    left, right = (_ALIAS.get(s, s).removeprefix('冷蔵庫の').removeprefix('スマホの') for s in (a, b))
+    if left == right:
+        return False
+    items = {left, right}
+    if all(s.endswith('アプリ') for s in items) and 'アプリ' in items:
+        return False
+    if any(s.endswith('アプリ') for s in items) and items & {'スマホ', 'タブレット', 'パソコン'}:
+        return False
+    if '紙の本' in items and items & {'文庫本', '単行本'}:
+        return False
+    if '電子書籍' in items and items & {'電子書籍リーダー', 'スマホ', 'タブレット', 'パソコン'}:
+        return False
+    return True
+
+
+def comparison(explanations):
+    if len(explanations) != 2:
+        return
+    a, b = pair = tuple(_read(text) for text in explanations)
+    if (not a or not b or (a.item, a.base) != (b.item, b.base)
+            or not _distinct(a.medium, b.medium)):
+        return
+    title = f'{a.item}を{a.base}ときに使ったもの'
+    if a.base == '読む':
+        title = f'{a.item}をどんな形で読んだか'
+    elif a.base in ('書く', 'メモする', '記録する'):
+        title = f'{a.item}の残し方'
+    criterion = a.summary
+    description = criterion + b.summary
+    if a.explained and b.explained:
+        criterion = f'{a.item}を{a.base}のに{a.medium}を使ったのは、{a.note}からです。'
+        description = criterion + f'{b.note}ときは、{b.medium}{b.particle}{b.polite}。'
+        if a.base == '読む':
+            criterion = f'{a.note}ので、{a.medium}で{a.item}を読みました。'
+            description = criterion + f'{b.note}ときには、{b.medium}を選びました。'
+        elif a.base == 'メモする':
+            criterion = f'{a.item}は、{a.note}ので{a.medium}{a.particle}メモしました。'
+            description = criterion + f'{b.medium}{b.particle}メモしたのは、{b.note}からです。'
+        if a.note == b.note:
+            criterion = f'{a.item}を{a.base}のに、{a.medium}を使ったときと、{b.medium}を使ったときがあります。'
+            description = criterion + f'どちらも、{a.note}からです。'
+    if not (a.explained or b.explained):
+        criterion = f'{a.item}を{a.base}のに使ったのは、{a.medium}と{b.medium}です。'
+        description = criterion + (f'{a.medium}を使った記録には「{a.note}」、'
+                                   f'{b.medium}を使った記録には「{b.note}」とあります。')
+        if a.note == b.note:
+            description = criterion + f'どちらにも「{a.note}」とあります。'
+    actions = [s.action for s in pair]
+    return dict(title=title, criterion=criterion, description=description, detail=_analysis(a, b), edge=MEDIA_EDGE,
+                labels=[f'{s.note}ので、{s.action}' if s.explained else s.action for s in pair],
+                choice_titles=actions, choice_summaries=[s.summary for s in pair],
+                flow_titles=actions, flow_summaries=[s.detail for s in pair],
+                contexts=[['行動の理由' if s.explained else '一緒に書いたこと', s.note] for s in pair])
+
+
+def _pairs(material):
+    groups = defaultdict(list)
+    for record, items, text, use in source_entries(material, _read, open_plan=_WANT_LINK, separate=_read):
+        groups[use.item, use.base].append((record, items, text))
+    for entries in groups.values():
+        if len(entries) == 2 and (pair := comparison([e[2] for e in entries])):
+            yield entries, pair
+
+
+def has_pair(material):
+    return any(_pairs(material))
+
+
+def structures(material, origins, occupied):
+    from .semantic_admission import _primary_structure_text_key
+    for entries, pair in _pairs(material):
+        if not all(record not in occupied and _witnessed(items, origins, paired=True)
+                   for record, items, _ in entries):
+            continue
+        visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
+        scenes = [([dict(field=f['field'], quote=f['text']) for f in items], label, text)
+                  for (_, items, text), label in zip(entries, pair['labels'], strict=True)]
+        yield dict(visible=dict(visible, scope='across_records', node_refs=[]), scenes=scenes,
+                   connection=('CONTEXT_CONTRAST', MEDIA_EDGE), comparison=True, paired_summary=True,
+                   activity_media=True, factor=_primary_structure_text_key(pair['title']))

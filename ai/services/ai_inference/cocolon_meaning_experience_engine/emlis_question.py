@@ -4584,7 +4584,13 @@ _HELD_PRIORITY = r'正直さ|誠実さ|丁寧さ|自分の気持ち|相手の気
 
 
 _FIRST_CHECK = re.compile(r'^(?:とりあえず|ひとまず|まず|一応|先に)[、，,]?')
-_ONLY_ITEM = re.compile(r'^([^。を]{1,24}?)だけを?')
+_ONLY_ITEM = re.compile(r'^([^。を]{1,24}?)だけ(?:は|先に|を)?')
+
+
+def _limited_check(action):
+    # A new surface can ask about the actual step taken. Keep legacy
+    # prompts stable: old answers are bound to their exact question.
+    return bool(re.match(r'^[^。を]{1,24}?だけ(?:は|先に)', action))
 
 
 def _preparation_base(action):
@@ -4629,6 +4635,11 @@ def _held_intent(match, action):
     subject = match['intent']
     observed = f'{subject}{link}、{state}のですね。'
     prompt = observed + '今、気になっていることはありますか？'
+    if _limited_check(action):
+        if kind == 'decline' and '下書き' in action:
+            prompt = observed + '返事をする前に、何か気になることはありますか？'
+        elif kind == 'start_writing':
+            prompt = observed + '書き始めるうえで、引っかかっていることはありますか？'
     if action:
         observed += _plain_preparation(action) + 'と伺いました。'
     return OpenExperience(prompt, observed, subject, state, pending=True, daily_choice=kind,
@@ -4766,7 +4777,11 @@ def _everyday_choice(memo, action):
         state = '決めていない'
     state = (match['degree'] or '') + state
     observed = _daily_status(subject, state) + 'のですね。'
-    if action and (_FIRST_CHECK.match(action) or _ONLY_ITEM.match(action)) and kind in ('timing', 'meal'):
+    if _limited_check(action) and kind in _TIMED_TASKS:
+        prompt = f'{subject}、今の時点で気になることはありますか？'
+    elif _limited_check(action) and kind == 'travel' and subject.startswith('帰りは'):
+        prompt = f'{subject}、選ぶときに気になることはありますか？'
+    elif action and (_FIRST_CHECK.match(action) or _ONLY_ITEM.match(action)) and kind in ('timing', 'meal'):
         prompt = observed + ('返事をする時間について、何か気になることはありますか？' if kind == 'timing' else
                              'どちらにするか考えるとき、気になることはありますか？')
     elif kind == 'consult':
@@ -4911,7 +4926,9 @@ def _everyday_followup(scene, rows):
                 'enrollment': 'もし申し込むとしたら、どんなことをしてみたいですか？',
             }
             if scene.daily_choice == 'enrollment' and 'の体験レッスン' in scene.subject:
-                ask['enrollment'] = 'もし参加するとしたら、どんなことを試してみたいですか？'
+                ask['enrollment'] = ('体験レッスンに参加するとしたら、どんなふうに学んでみたいですか？'
+                                     if _limited_check(scene.daily_preparation) else
+                                     'もし参加するとしたら、どんなことを試してみたいですか？')
             return 'pending_wish', f"{first['topic']}が{degree}{concern}のですね。{ask[scene.daily_choice]}"
         if len(rows) == 2:
             decision = scene.followup_decision

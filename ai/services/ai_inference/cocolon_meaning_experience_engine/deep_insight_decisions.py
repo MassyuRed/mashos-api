@@ -77,7 +77,7 @@ _LOGISTICS = r"(?:(?:移動|所要|集合|開始|終了)時間|(?:集合|開始|
 # second item after と cannot introduce a new speaker, a reason or a reply.
 _CALENDAR_CHECK = (
     rf"(?:(?:{_CALENDAR_PERSON}(?:に|と|の)|自分の))?"
-    rf"(?:{_SCHEDULE}(?:と{_LOGISTICS})?|{_LOGISTICS})を(?:確認し|確かめ|見|調べ)")
+    rf"(?:{_SCHEDULE}|{_LOGISTICS})(?:と{_LOGISTICS})?を(?:確認し|確かめ|見|調べ)")
 _ANSWER = (
     r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
     r"(?:(?:先に|まず)、?)?"

@@ -1118,7 +1118,7 @@ THEME_VERIFIED_BODIES = {
 # These examples replace older wording at the same scene and answer
 # target. Keep those exact drafts available for correction before review.
 THEME_CLARIFIED_FORMS = {
-    ("これからのこと", "long_trip", "boundary"): "長くて何日くらいの旅行なら、予定を組めそうですか？",
+    ("これからのこと", "long_trip", "boundary"): "予定を空けられそうなのは、長くて何日くらいですか？",
     ("人間関係", "shared_news", "boundary"): "その知らせについて、どこまで詳しく伝えたいですか？",
     ("自分の価値観", "anonymous", "priority"): "作品に添える名前を選ぶうえで、何を大切にしますか？",
     ("仕事・学び", "routine", "change"): "作業を続けるか、いったん区切るかを決める目安は何ですか？",
@@ -1573,8 +1573,11 @@ _EARLIER_INVITATION = {
 _EARLIER_MENTOR = {
     ("仕事・学び", "mentor", "boundary"): "後輩の作業を引き受けるとしたら、どこまでにしますか？",
 }
+_EARLIER_TRIP = {
+    ("これからのこと", "long_trip", "boundary"): "長くて何日くらいの旅行なら、予定を組めそうですか？",
+}
 _EARLIER_THEME_BODIES = (
-    _EARLIER_MENTOR,
+    _EARLIER_TRIP, _EARLIER_MENTOR,
     _EARLIER_INVITATION, _EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY,
     _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT,
 )
