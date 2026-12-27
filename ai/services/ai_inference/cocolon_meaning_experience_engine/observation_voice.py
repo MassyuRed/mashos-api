@@ -1061,6 +1061,19 @@ def respectful_observation(text, request, *, initial):
     source = json.loads(request.material_json)
     current = source.get('current', {})
     polite = polite_text(text)
+    from .commitment_review import receive_review
+    from .observation_focus import receive_short_record
+    grounded = receive_short_record(source, polite) or receive_review(source, polite)
+    if grounded:
+        # Keep the original quote that was issued as part of the receipt.
+        writer = json.loads(getattr(request, 'writer_material_json', None) or '{}')
+        excerpt = (writer.get('initial_observation_follow') or {}).get('excerpt')
+        if excerpt:
+            prefix = f'「{excerpt}」\n\n'
+            if not text.startswith(prefix) or excerpt.removesuffix('。') in grounded:
+                return polite
+            return prefix + grounded
+        return grounded
     if initial and not any(source.get(field) for field in (
             'current_answers', 'interpretation_corrections', 'user_frame_feedback')):
         from .natural_reply import receive_named_concern

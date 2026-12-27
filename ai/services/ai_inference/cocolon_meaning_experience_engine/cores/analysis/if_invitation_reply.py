@@ -383,7 +383,7 @@ def _priority_questions(intent, limits, *, open_questions=False, home=None, arri
 
 
 def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False,
-                     bounded=False, single=False, digital=True, preferences=False, arrival=False, by_then=False, spoken=False):
+                     bounded=False, single=False, digital=True, preferences=False, arrival=False, by_then=False, spoken=False, kanji=False):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
     A saved intention carries the original graph and title, not the private
@@ -396,7 +396,7 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
     if priorities and intent is not None:
         limits = [c['text'] for c in rows[0]['required_conditions']]
         if preferences:
-            arrivals = invitation_home_plans(limits, earlier=not arrival, by_then=by_then, spoken=spoken)
+            arrivals = invitation_home_plans(limits, earlier=not arrival, by_then=by_then, spoken=spoken, kanji=kanji)
             home = [clock for clock, _ in arrivals]
         else:
             home = invitation_home_limits(limits, digital=digital) if bounded or single or home_by else None

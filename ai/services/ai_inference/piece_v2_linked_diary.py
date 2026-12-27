@@ -1316,6 +1316,63 @@ def _parallel_choices(memo, action):
         return (memo, action) if separate else (memo + action,)
 
 
+
+# A place chosen for an activity and a plan moved to another place can
+# straddle the field boundary. Compare the full object and verb, including
+# a written decision not to do it or an inability to do it. These forms are
+# lookup keys only, never text to be inserted into the published account.
+_PLACE_VERBS = {
+    '読んだ': ('読む', '読み', r'読(?:まなかった|めなかった|みませんでした|めませんでした)'),
+    '食べた': ('食べる', '食べ', r'食べ(?:られ)?(?:なかった|ませんでした)'),
+    '弾いた': ('弾く', '弾き', r'弾(?:かなかった|けなかった|きませんでした|けませんでした)'),
+    'した': ('する', 'し', r'(?:し|でき)(?:なかった|ませんでした)'),
+    '書いた': ('書く', '書き', r'書(?:かなかった|けなかった|きませんでした|けませんでした)'),
+    '休んだ': ('休む', '休み', r'休(?:まなかった|めなかった|みませんでした|めませんでした)'),
+}
+_PLACE_CONTRAST = re.compile(r'(?:けど|けれども?|のに|が)、?$')
+_VENUE_PREFIX = re.compile(r'^(?:近く|近所|いつも)の(?=喫茶店|カフェ|図書館|公園|自習室|練習室|スタジオ|体育館|食堂)')
+_PLACE_CHANGE = re.compile(
+    r'(?:満席だった|空いていなかった|席が(?:なかった|空いていなかった)|混んでい?た|'
+    r'閉まってい?た|休館日だった|予約が取れなかった|集中できなかった|'
+    r'騒がしかった|風が強かった|雨が降って(?:い?た|きた))(?:ので|から)、?'
+    r'(?:(?:結局|今日は|今回は)、?)?(?P<result>[^。、「」\r\n]{2,54})。?')
+
+
+def _activity_location(memo, action):
+    # Reuse the place and activity vocabulary on the two literal fields.
+    # Never use an inferred map, or borrow an event from a different entry.
+    from cocolon_meaning_experience_engine.cores.analysis import activity_places as places
+
+    if not (1 <= len(memo) <= 96 and 1 <= len(action) <= 96):
+        return False
+    thought = _CHOICE_TIME.sub('', memo, count=1)
+    if places._WANT_LINK.search(thought):
+        thought = re.sub(r'^(?:少しでも|もう少し)(?=涼しい|静かな|暖かい)', '', thought)
+        action = _VENUE_PREFIX.sub('', action, count=1)
+        return bool(places._AT.fullmatch(action.removesuffix('。')) and places.read(thought + action))
+    boundary = _PLACE_CONTRAST.search(thought)
+    if not boundary or not (change := _PLACE_CHANGE.fullmatch(action)):
+        return False
+    intention = thought[:boundary.start()]
+    if not (planned := places._AT.fullmatch(_VENUE_PREFIX.sub('', intention, count=1))):
+        return False
+    result = change['result']
+    actual = places._AT.fullmatch(_VENUE_PREFIX.sub('', result, count=1))
+    if actual and places._place_key(actual['place']) == places._place_key(planned['place']):
+        return False
+    for obj, plain, polite in places._ACTIVITIES:
+        if plain not in _PLACE_VERBS:
+            continue
+        verb, stem, negative = _PLACE_VERBS[plain]
+        match = re.fullmatch(rf'({obj})(?:{verb}(?:つもり|予定)(?:だった|でした)|{stem}たかった(?:です)?)',
+                             planned['activity'])
+        if match:
+            if actual:
+                return actual['activity'] in (match[1] + plain, match[1] + polite)
+            return bool(re.fullmatch(re.escape(match[1]) + negative, result))
+    return False
+
+
 def _weather_and_travel(memo, action):
     # Preserve both paragraphs as written. Never interleave dates or
     # invent a reason for taking different routes on different days.
@@ -1343,6 +1400,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return (memo + action,) if _BOUNDARY.search(memo) else (memo, action)
     if _weather_and_travel(memo, action):
         return memo, action
+    if _activity_location(memo, action):
+        return (memo + action,)
     if routine := _routine_pair(memo, action):
         return routine
     if comparison := _parallel_choices(memo, action):

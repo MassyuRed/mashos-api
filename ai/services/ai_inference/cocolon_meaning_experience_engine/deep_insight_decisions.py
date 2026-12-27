@@ -72,8 +72,8 @@ _REQUEST = re.compile(
 # The preposition and its object are both part of the cited action.
 _CALENDAR_PERSON = rf"(?:{_PERSON}|家族|両親)"
 _SCHEDULE = r"(?:予定表?|日程|勤務表|シフト|手帳|カレンダー)"
-_LOGISTICS = r"(?:(?:移動|所要)時間|(?:集合|開始|終了|出発|到着|解散|受付|開場|開演|終演)(?:時間|時刻)|集合場所|会場|場所|(?:必要な)?持ち物|交通費|参加費|(?:始発|終電)(?:の?(?:時刻|時間))?)"
-_WORK_DETAILS = r"(?:担当範囲|担当内容|(?:作業|勤務|準備)時間|仕事内容|作業内容|作業量|締め?切り|締切|期限)"
+_LOGISTICS = r"(?:(?:(?:会場|現地|集合場所|目的地)までの|帰りの|往復の)?(?:移動|所要)時間|帰りの(?:電車|バス|新幹線)の(?:時間|時刻)|会費|(?:集合|開始|終了|出発|到着|解散|受付|開場|開演|終演)(?:時間|時刻)|集合場所|会場|場所|(?:必要な)?持ち物|交通費|参加費|(?:始発|終電)(?:の?(?:時刻|時間))?)"
+_WORK_DETAILS = r"(?:担当範囲|担当内容|(?:作業|勤務|準備)(?:にかかる)?時間|仕事内容|作業内容|作業量|締め?切り|締切|期限)"
 _CHECK_ITEM = rf"(?:{_SCHEDULE}|{_LOGISTICS}|{_WORK_DETAILS})"
 # The whole phrase must describe what the writer checked. In particular, a
 # second item after と cannot introduce a new speaker, a reason or a reply.

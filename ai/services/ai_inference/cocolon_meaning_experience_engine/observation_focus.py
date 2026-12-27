@@ -8,9 +8,10 @@ import re
 # Never take e.g. 「悔しい」と友人が言った as the author's own reaction.
 _OCCASION = re.compile(
     r'(?:(?:今日|今|きょう|いま)(?:は|も)?[、,\s]*)?'
-    r'(?P<occasion>(?:なんだか|なんとなく)?(?:落ち着かない(?:です)?|落ち着きません)|'
-    r'(?:やっと|ようやく|ついに)[、,\s]*(?:できた|できました|出来た|出来ました)|'
+    r'(?P<occasion>(?:なんだか|なんとなく)?(?:落ち着かない(?:です)?|落ち着きません|不安(?:です)?)|'
+    r'(?:やっと|ようやく|ついに)[、,\s]*(?:できた|できました|出来た|出来ました|一息つけた|一息つけました)|'
     r'(?:本当に|とても|すごく|少し|ちょっと)?(?:'
+    r'(?:疲れた|疲れました|安心した|安心しました|心細かった(?:です)?)|'
     r'(?:悔し|くやし|楽し|たのし)(?:い|かった)(?:んです|です)?|'
     r'(?:がっかり|ガッカリ|もやもや|モヤモヤ|ほっと|ホッと)(?:した|しました|している|しています)))[。．.!！]*')
 
@@ -22,7 +23,14 @@ def unanchored_reaction(current, plan):
     match = _OCCASION.fullmatch((current.get('memo') or '').strip())
     if not match:
         return None
-    if match['occasion'].startswith(('やっと', 'ようやく', 'ついに')) and current.get('emotions') != ['喜び']:
+    phrase = match['occasion']
+    if '一息' in phrase or '安心' in phrase:
+        if current.get('emotions') != ['平穏']:
+            return None
+    elif '心細' in phrase or '不安' in phrase:
+        if current.get('emotions') != ['不安']:
+            return None
+    elif phrase.startswith(('やっと', 'ようやく', 'ついに')) and current.get('emotions') != ['喜び']:
         return None
     rows = [row for row in plan.nuclei if 'memo' in row.source_fields]
     if len(rows) != 1:
@@ -32,12 +40,22 @@ def unanchored_reaction(current, plan):
             and row.grounding_kind == 'explicit' and row.retention == 'required'
             and row.semantic_frame.actor == 'current_user'
             and (row.kind, row.semantic_frame.modality) in {
-                ('event', 'fact'), ('reaction', 'feeling'), ('value', 'fact')}):
+                ('event', 'fact'), ('reaction', 'feeling'), ('value', 'fact'), ('state', 'fact')}):
         return match, row
 
 
 def occasion_prompt(match):
     phrase = match['occasion']
+    if '一息' in phrase:
+        return 'どんなときに一息つけましたか？'
+    if '安心' in phrase:
+        return 'どんなことに安心しましたか？'
+    if '疲れ' in phrase:
+        return 'どんなときに疲れを感じましたか？'
+    if '不安' in phrase:
+        return '何か気にかかっていることはありますか？'
+    if '心細' in phrase:
+        return 'どんなときに心細くなりましたか？'
     if phrase.startswith(('やっと', 'ようやく', 'ついに')):
         return 'どんなことができたんですか？'
     if '落ち着' in phrase:
@@ -107,6 +125,10 @@ def focus_messages(messages, request):
     material = json.loads(request.material_json)
     if any(material.get(k) for k in ('past_user_records', 'prior_answers', 'interpretation_corrections',
                                       'user_frame_feedback')):
+        return messages
+    from .commitment_review import guidance
+    if instruction := guidance(material):
+        messages[0]['content'] += '\n' + instruction
         return messages
     current = material.get('current') or {}
     memo = (current.get('memo') or '').strip()
@@ -258,7 +280,90 @@ def _explicit_pair(issued, current, memo, mood):
     return ''
 
 
+def _specific_occasion(memo, answer, mood, degree):
+    """Use the written circumstance once. Do not supply a cause or a result."""
+    if mood == '不安':
+        if '不安' in memo and (wait := _WAIT.fullmatch(answer)):
+            return f'{wait[1]}が気にかかって、今は{degree}不安なんですね。'
+        if '心細' in memo and (role := re.fullmatch(
+                r'(初めて|久しぶりに)(一人で|ひとりで)(受付|案内|司会|接客|進行|窓口|電話対応)を担当し(?:た|ました)。?', answer)):
+            return f'{role[1]}{role[2]}{role[3]}を担当したとき、{degree}心細くて不安だったんですね。'
+    if mood == '悲しみ' and '疲れ' in memo and (work := re.fullmatch(
+            r'(会議|打ち合わせ|授業|面談|面接|練習|残業)が続(?:いて|き)、?(休めなかった|休めませんでした)(?:です)?。?', answer)):
+        tired = 'ちょっと' if 'ちょっと' in memo else '少し' if '少し' in memo else ''
+        return f'{work[1]}が続いて、休めなかったんですね。{tired}疲れて、{degree}悲しい気持ちもあるんですね。'
+    if mood != '平穏':
+        return None
+    if '安心' in memo:
+        if result := re.fullmatch(r'((?:検査|診察|面接|試験|審査)の結果)を聞(?:いた|きました)。?', answer):
+            return f'{result[1]}を聞いて、{degree}安心したんですね。'
+        if accepted := re.fullmatch(r'(会議|打ち合わせ|授業)で(?:自分|私)の(案|提案|意見)が通(?:った|りました)。?', answer):
+            return f'{accepted[1]}でご自身の{accepted[2]}が通って、{degree}安心できたんですね。'
+    if '一息' in memo:
+        when = next((word for word in ('ようやく', 'やっと', 'ついに') if word in memo), '')
+        if sent := re.fullmatch(r'((?:締め?切り|期限)(?:前|まで)に)(原稿|課題|レポート|資料|書類)を提出でき(?:た|ました)。?', answer):
+            return f'{sent[1]}{sent[2]}を提出できて、{when}一息つけたんですね。今は{degree}穏やかな気持ちなんですね。'
+        if done := re.fullmatch(r'((?:引っ越し|引越し)の(?:荷ほどき|片付け|荷造り)|大掃除|片付け|試験|発表)が終わ(?:った|りました)。?', answer):
+            return f'{done[1]}が終わって、{when}一息つけたんですね。' + (f'今は{degree}穏やかな気持ちなんですね。' if degree else '')
+
+
+def receive_short_record(source, text):
+    """A complete two-field event needs no question, even if the first field is brief."""
+    if any(source.get(k) for k in ('prior_answers', 'past_user_records', 'interpretation_corrections',
+                                   'user_frame_feedback')):
+        return None
+    from .observation_setting import _context, _single_setting, _when, feeling_in_context
+    current = source.get('current') or {}
+    memo = (current.get('memo') or '').strip()
+    action = (current.get('memo_action') or '').strip()
+    match = _OCCASION.fullmatch(memo)
+    details = current.get('emotion_details') or []
+    if (not match or len(details) != 1 or current.get('emotions') != [details[0].get('type')]
+            or details[0].get('strength') not in ('weak', 'medium', 'strong')):
+        return None
+    mood = details[0]['type']
+    degree = {'weak': '少し', 'medium': '', 'strong': 'とても'}[details[0]['strength']]
+    answers = source.get('current_answers') or []
+    if answers:
+        if (action or len(answers) != 1
+                or answers[0]['ai_question_context'] != feeling_in_context(match, current, occasion_prompt(match))):
+            return None
+        return _specific_occasion(memo, answers[0]['text'], mood, degree)
+    phrase = match['occasion']
+    if action:
+        if mood == '平穏' and phrase in ('ほっとした', '少しほっとした', 'ほっとしました', '少しほっとしました'):
+            if '少し' in phrase and degree != '少し':
+                return None
+            if found := re.fullmatch(r'((?:ずっと|朝から|昨日から)?探していた(?:鍵|財布|お財布|スマホ|手帳|本|書類|指輪|写真))が見つか(?:った|りました)。?', action):
+                return f'{found[1]}が見つかって、{degree}ほっとできたんですね。'
+            if settled := re.fullmatch(r'((?:延期になっていた|延びていた)(?:会議|打ち合わせ|面談|試験)の日程)が決ま(?:った|りました)。?', action):
+                return f'{settled[1]}が決まって、{degree}ほっとできたんですね。'
+        return None
+    if not re.search(r'一息|安心|疲れ|不安|心細', phrase):
+        return None
+    when = _when(match)
+    place = _context(_single_setting(current))
+    lead = when + place + ('、' if when or place else '')
+    if mood == '悲しみ' and '疲れ' in phrase:
+        state = phrase.replace('疲れました', '疲れた')
+        return f'{lead}{state}んですね。{degree}悲しい気持ちもあるんですね。'
+    if mood == '不安' and '不安' in phrase:
+        return f'{lead}{phrase.removesuffix("です").removesuffix("不安")}{degree}不安なんですね。'
+    if mood == '不安' and '心細' in phrase:
+        return f'{lead}{phrase.removesuffix("です")}んですね。' + (f'{degree}不安だったんですね。' if degree else '')
+    if mood == '平穏' and '一息' in phrase:
+        return lead + phrase.replace('つけました', 'つけた') + 'んですね。' + (
+            f'今は{degree}穏やかな気持ちなんですね。' if degree else '')
+    if mood == '平穏' and '安心' in phrase:
+        word = phrase.removesuffix('安心した').removesuffix('安心しました')
+        if word and degree != ('少し' if word in ('少し', 'ちょっと') else 'とても'):
+            return None
+        return f'{lead}{word or degree}安心できたんですね。'
+
+
 def _answered_focus(answer, memo, mood, degree):
+    if detail := _specific_occasion(memo, answer, mood, degree):
+        return detail
     if mood == '喜び' and re.search('うれし|嬉し', memo):
         stage = re.fullmatch(r'((?:ずっと|何度も)?練習していた(?:曲|歌))を初めて(人前|舞台|ステージ)で(弾け|歌え|演奏でき)(?:た|ました)。?', answer)
         if stage:

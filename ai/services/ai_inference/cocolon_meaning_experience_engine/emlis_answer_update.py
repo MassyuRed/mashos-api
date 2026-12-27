@@ -2132,6 +2132,16 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             if written.denial:
                 wish_roles[spans[1].span_id] = 'disclaimed_wish'
     concern_claims = {}
+    if (allow_witnessed_concern and feeling_circumstance and len(thread.answers) == len(focus) == 1
+            and thread.control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'}
+            and not thread.control.interpretation_corrections):
+        from .observation_focus import _WAIT, occasion_prompt
+        from .observation_setting import feeling_in_context
+        occasion = _OCCASION.fullmatch(memo.strip())
+        if (occasion and '不安' in occasion['occasion'] and current.get('emotions') == ['不安']
+                and not current.get('memo_action') and _WAIT.fullmatch(answer.source.answer_text_private.strip())
+                and question.prompt_private == feeling_in_context(occasion, current, occasion_prompt(occasion))):
+            concern_claims[spans[0].span_id] = "concern"
     if (allow_witnessed_concern and thread.control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'}
             and len(thread.answers) == len(spans) == len(focus) == 1
             and question.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN

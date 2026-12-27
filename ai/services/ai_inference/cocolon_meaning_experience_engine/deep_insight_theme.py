@@ -308,7 +308,9 @@ _RECONTACT = ("人間関係", "reconnect", "boundary")
 
 # These pairs need a more precise answer target than the general angle.
 _SLEEP_GOAL = ("日々の過ごし方", "sleep", "boundary")
+_MOVE_LIMIT = ("日々の過ごし方", "move", "boundary")
 THEME_SCENE_WORDING = {
+    _MOVE_LIMIT: "ふだんの予定に運動を加えるとき",
     _SLEEP_GOAL: "翌朝に予定があるとき",
     ("日々の過ごし方", "rest_day", "boundary"): "休みの日の予定を立てるとき",
     _BREAK_LIMIT: "一週間の休みが取れたら",
@@ -1462,6 +1464,7 @@ THEME_CLARIFIED_FORMS = {
 THEME_EDITING_FORMS = {
     ("日々の過ごし方", "rest_day", "boundary"): THEME_TARGET_FORMS["日々の過ごし方", "rest_day", "boundary"],
     **THEME_CLARIFIED_FORMS,
+    _MOVE_LIMIT: "ほかの用事に響かない範囲で、一回に何分くらいまで時間を取れそうですか？",
     ("人間関係", "asking_help", "cue"): THEME_VERIFIED_BODIES["人間関係", "asking_help", "cue"][0],
     ("日々の過ごし方", "library", "priority"): "気になる本が何冊かあれば、一冊を選ぶ決め手は何ですか？",
     ("仕事・学び", "interrupt", "cue"): "どれくらい急いでいるのかを知るために、相手に何を聞きますか？",
@@ -1995,6 +1998,12 @@ _SAME_TARGET_DISPLAY_EDITS = (
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {
+    **{
+        (_MOVE_LIMIT[0], THEME_SCENES[_MOVE_LIMIT[0]]["move"] + "、" + body):
+            THEME_SCENE_WORDING[_MOVE_LIMIT] + "、" + THEME_EDITING_FORMS[_MOVE_LIMIT]
+        for version in (THEME_CLARIFIED_FORMS, THEME_TARGET_FORMS, _PREVIOUS_CONDITIONAL_BODIES)
+        for body in (version[_MOVE_LIMIT], version[_MOVE_LIMIT].replace("、", ""))
+    },
     # Preserve the recorded question. Only these complete older sleep
     # questions ask for the same desired time on the preceding night.
     **{

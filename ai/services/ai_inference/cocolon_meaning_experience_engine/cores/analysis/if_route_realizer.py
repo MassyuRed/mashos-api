@@ -2834,10 +2834,11 @@ _RETURN_ARRIVALS = {key + '-arrival': key for key in _RETURN_PREFERENCES}
 _RETURN_BY_THEN = {key + '-state': key for key in _RETURN_ARRIVALS}
 # Older cards did not apply an evening time spelled with の.
 _RETURN_SPOKEN = {key + '-spoken': key for key in _RETURN_BY_THEN}
+_RETURN_KANJI = {key + '-kanji': key for key in _RETURN_SPOKEN}
 _SAVED_INVITATION_READINGS = (_INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN, _INVITED_HOME,
                               _INVITED_BOUNDED, _INVITED_SINGLE, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES,
-                              *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN)
-_INVITATION_READINGS = (*_RETURN_SPOKEN, _INVITED_OPEN, _INVITED_AGAIN)
+                              *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI)
+_INVITATION_READINGS = (*_RETURN_KANJI, _INVITED_OPEN, _INVITED_AGAIN)
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
 _LISTENING_PAUSE = 'listening-in-conversation-v3'
@@ -3655,7 +3656,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         step, unknown = row['nodes'][-2:]
         if step['origin'] != 'SIMULATED_EXTENSION' or unknown['origin'] != 'UNKNOWN':
             return None
-        if reading in (_INVITATION_TERMS, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES, *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN):
+        if reading in (_INVITATION_TERMS, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES, *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI):
             # A correction must still follow the original condition in both
             # the route and its diagram if the model swapped the fields.
             conditions = sorted(conditions, key=lambda c: c['source_refs'])
@@ -3683,6 +3684,8 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     if reading == _NOTICE_ONLY and not _notice_choices(rows, intent):
         return None
     if reading in _SAVED_INVITATION_READINGS:
+        kanji = reading in _RETURN_KANJI
+        reading = _RETURN_KANJI.get(reading, reading)
         spoken = reading in _RETURN_SPOKEN
         reading = _RETURN_SPOKEN.get(reading, reading)
         by_then = reading in _RETURN_BY_THEN
@@ -3694,7 +3697,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         digital = reading in _DIGITAL_INVITATIONS
         reading = _DIGITAL_INVITATIONS.get(reading, reading)
         views = invitation_views(rows, intent, priorities=reading != _INVITED_AGAIN, digital=digital,
-                                 preferences=preferences, arrival=arrival, by_then=by_then, spoken=spoken,
+                                 preferences=preferences, arrival=arrival, by_then=by_then, spoken=spoken, kanji=kanji,
                                  open_questions=reading == _INVITED_OPEN, home_by=reading == _INVITED_HOME,
                                  bounded=reading == _INVITED_BOUNDED, single=reading == _INVITED_SINGLE)
         return dict(packet, scenarios=views) if views else None

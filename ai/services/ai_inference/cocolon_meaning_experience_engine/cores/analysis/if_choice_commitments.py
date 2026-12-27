@@ -1908,18 +1908,25 @@ def invitation_home_limits(limits, *, digital=True):
     return _invitation_limits([_home_text(field, digital=digital) for field in limits], _HOME_BY)
 
 
-def _spoken_clock(text):
+_EVENING_HOURS = {word: str(hour) for hour, word in enumerate(
+    ('一', '二', '三', '四', '五', '六', '七', '八', '九', '十', '十一'), 1)}
+
+
+def _spoken_clock(text, *, kanji=True):
+    if kanji:
+        text = re.sub(r'(午後|夜)の?(十一|十|[一二三四五六七八九])(?=時)',
+                      lambda m: m[1] + _EVENING_HOURS[m[2]], text)
     # Normalize a single linking particle only inside an evening time.
     # The graph keeps the original requirement verbatim.
     return re.sub(r'(午後|夜)の(?=(?:0?[1-9]|1[01])時)', r'\1', text)
 
 
-def invitation_home_plans(limits, *, earlier=False, by_then=True, spoken=True):
+def invitation_home_plans(limits, *, earlier=False, by_then=True, spoken=True, kanji=True):
     """Keep the degree of commitment with the time, including after an undo."""
     pattern = _HOME_PLAN if earlier else (_BY_THEN if by_then else _RETURN_PLAN)
     normalized = [_home_text(field) for field in limits]
     if spoken and by_then and not earlier:
-        normalized = [_spoken_clock(field) for field in normalized]
+        normalized = [_spoken_clock(field, kanji=kanji) for field in normalized]
     return _invitation_limits(normalized, pattern,
                               read=lambda match: (match['by'], bool(match['wish'])))
 

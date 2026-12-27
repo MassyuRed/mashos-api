@@ -3,7 +3,7 @@ from collections import defaultdict
 from dataclasses import dataclass
 import re
 
-from .activity_places import _ACTIVITIES, _AFTER, _BEFORE, _ME, _witnessed, source_entries
+from .activity_places import _ACTIVITIES, _AFTER, _BEFORE, _ME, _WANT_LINK, _WANTED, _witnessed_place, source_entries
 
 TIME_EDGE = '同じ活動をした時間とそのときの状況'
 _TIME = (r'朝|早朝|午前中?|昼|昼休み|午後|夕方|夜|寝る前|就寝前|起床後|'
@@ -24,6 +24,26 @@ _TASKS = _ACTIVITIES + (
 )
 
 
+# The first field can name an aim rather than an achieved outcome. Match
+# the whole activity too; a wish to read cannot explain doing laundry.
+_PURPOSES = (
+    (r'(?:忘れないうちに|早めに|静かなうちに|ゆっくり|一人で|集中して|落ち着いて)(?:書き|書き留め|書き残し)たかった',
+     ('書いた',)),
+    (r'(?:一日|今日|その日|今日のこと|一日の出来事)を振り返りたかった', ('日記を書いた',)),
+    (r'(?:明るいうちに|静かなうちに|ゆっくり|一人で|集中して|落ち着いて)読みたかった',
+     ('読んだ', '読書をした', '読書した')),
+    (r'(?:忘れないうちに|静かなうちに|ゆっくり|一人で|集中して|落ち着いて)(?:復習し|勉強し)たかった',
+     ('勉強した', '勉強をした', '復習した', '復習をした')),
+    (r'(?:静かなうちに|早めに|ゆっくり|一人で|集中して|落ち着いて)練習したかった',
+     ('練習した', '練習をした', '弾いた')),
+    (r'(?:静かなうちに|一人で|朝のうちに|人が少ないうちに)集中したかった',
+     ('勉強した', '勉強をした', '練習した', '練習をした', '読んだ', '作業した', '作業をした', '書いた')),
+    (r'(?:明るいうちに|涼しいうちに|日差しが強くなる前に|暑くなる前に|涼しくなってから|ゆっくり|一人で)(?:歩き|散歩し)たかった',
+     ('散歩した', '散歩をした')),
+)
+_PURPOSES = tuple((re.compile(pattern), verbs) for pattern, verbs in _PURPOSES)
+
+
 @dataclass(frozen=True)
 class _Moment:
     when: str
@@ -31,6 +51,7 @@ class _Moment:
     polite: str
     note: str
     explained: bool
+    purpose: bool = False
 
     @property
     def action(self):
@@ -54,11 +75,18 @@ def _read(text):
     if not 6 <= len(text) <= 100:
         return
     body, actor = _ME.subn('', text.removesuffix('。'), count=1)
-    reason = _BEFORE.fullmatch(body) or _AFTER.fullmatch(body)
+    wish = _WANTED.fullmatch(body)
+    reason = None if wish else _BEFORE.fullmatch(body) or _AFTER.fullmatch(body)
+    purpose = False
     if reason:
         note, action = reason['reason'], reason['action']
         if not (_CONTEXT.fullmatch(note) or _WISH.fullmatch(note)):
             return
+    elif wish:
+        if wish['ending'].startswith('くな'):
+            return
+        note, action = wish['stem'] + 'たかった', wish['action']
+        purpose = True
     else:
         note, _, action = body.partition('。')
         plain = re.sub(r'ありました$', 'あった', re.sub(r'いました$', 'いた', note))
@@ -69,7 +97,10 @@ def _read(text):
     if timed:
         for task, plain, polite in _TASKS:
             if hit := re.fullmatch(rf'({task})(?:{plain}|{polite})', timed['task']):
-                return _Moment(timed['when'], hit[1] + plain, hit[1] + polite, note, bool(reason))
+                task = hit[1] + plain
+                if purpose and not any(p.fullmatch(note) and task.endswith(ends) for p, ends in _PURPOSES):
+                    return
+                return _Moment(timed['when'], task, hit[1] + polite, note, bool(reason) or purpose, purpose)
 
 
 def _time_key(when):
@@ -77,12 +108,16 @@ def _time_key(when):
     return {'午前中': '午前', '寝る前': '就寝前'}.get(value, value)
 
 
-def comparison(explanations):
+def comparison(explanations, topics=(None, None)):
     if len(explanations) != 2:
         return
     a, b = pair = tuple(_read(s) for s in explanations)
     if not a or not b or a.plain != b.plain or _time_key(a.when) == _time_key(b.when):
         return
+    if a.purpose and b.purpose and a.note != b.note:
+        written = _purposes(pair, topics)
+        if written:
+            return written
     criterion = a.summary
     why = a.explained and b.explained
     title = a.plain + ('時間と理由' if why else '時間とそのときの状況')
@@ -109,24 +144,84 @@ def comparison(explanations):
                 contexts=[['行動の理由' if s.explained else '一緒に書いたこと', s.note] for s in pair])
 
 
+def _timed_title(scene, topic):
+    return f'{topic}では{scene.action}' if topic else scene.action
+
+
+def _purposes(pair, topics):
+    # Treat a single category as context, never as the cause of the choice.
+    a, b = pair
+    if a.plain.endswith(('を勉強した', 'の勉強をした')) and topics == ('学習', '学習'):
+        topics = (None, None)
+    titles, summaries, details, labels, cues = [], [], [], [], []
+    for scene, topic in zip(pair, topics, strict=True):
+        title = _timed_title(scene, topic)
+        lead = f'{topic}では、' if topic else ''
+        titles.append(title)
+        summaries.append(lead + scene.summary)
+        if topic and scene.plain.endswith('を読んだ'):
+            obj = scene.plain.removesuffix('を読んだ')
+            details.append(f'{topic}で{obj}を読むのに{scene.when}を選んだのは、{scene.note}からです。')
+        elif topic:
+            details.append(f'{topic}で{scene.detail}')
+        else:
+            details.append(scene.detail)
+        labels.append(f'{title}（{scene.note}）')
+        context = f'{topic}で' if topic else ''
+        cues.append(f'{context}{scene.note}ときは{scene.when}に')
+    criterion = summaries[0] if topics[0] else details[0]
+    brief = criterion + (details[1] if topics[1] else summaries[1])
+    if topics[0] and topics[0] == topics[1]:
+        detail = (f'{topics[0]}で{a.note}ときは{a.when}に、'
+                  f'{b.note}ときは{b.when}に{b.polite}。')
+    else:
+        detail = '、'.join(cues) + b.polite + '。'
+    title = f'{a.plain}時間と理由'
+    if (len(title) > 40 or max(map(len, labels)) > 80 or len(brief) > 160
+            or len(detail) > 360 or max(map(len, summaries + details)) > 120):
+        return
+    return dict(title=title, criterion=criterion, description=brief, detail=detail, edge=TIME_EDGE,
+                labels=labels, choice_titles=titles, choice_summaries=summaries,
+                flow_titles=titles, flow_summaries=details,
+                contexts=[['行動の理由', s.note] for s in pair])
+
+
+def saved_comparison(explanations, labels):
+    from .activity_media import _TOPICS
+    pair = comparison(explanations)
+    if not pair or pair['labels'] == labels or len(labels) != 2:
+        return pair
+    # The caller verifies all saved labels, summaries, links and the axis.
+    topics = []
+    for explanation, label in zip(explanations, labels, strict=True):
+        scene = _read(explanation)
+        if not scene.purpose:
+            return pair
+        topics.append(next((t for t in _TOPICS if label == f'{_timed_title(scene, t)}（{scene.note}）'), None))
+    return comparison(explanations, topics)
+
+
 def _pairs(material):
+    from .activity_media import _one_topic
     by_task = defaultdict(list)
-    for record, items, text, activity in source_entries(material, _read, separate=_read):
+    for record, items, text, activity in source_entries(material, _read, open_plan=_WANT_LINK, separate=_read):
         by_task[activity.plain].append((record, items, text))
     for entries in by_task.values():
         # Never select two convenient occurrences out of a longer sequence.
-        if len(entries) == 2 and (pair := comparison([s[2] for s in entries])):
-            yield entries, pair
+        if len(entries) == 2:
+            topics = tuple(_one_topic(material, e[0]) for e in entries)
+            if pair := comparison([e[2] for e in entries], topics):
+                yield entries, pair
 
 
 def has_pair(material):
     return any(_pairs(material))
 
 
-def structures(material, origins, occupied):
+def structures(material, origins, occupied, *, nodes=()):
     from .semantic_admission import _primary_structure_text_key
     for entries, pair in _pairs(material):
-        if not all(record not in occupied and _witnessed(items, origins, paired=True)
+        if not all(record not in occupied and _witnessed_place(items, origins, nodes)
                    for record, items, _ in entries):
             continue
         visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
