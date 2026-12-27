@@ -413,6 +413,32 @@ def _kokoro_strength_paragraph(comparison):
     return f'{period}にも{label}があり、今回はそのときより{direction}記録していましたね。'
 
 
+def _answered_feeling_comparison(original, text, comparison):
+    """Keep the graph optional. Its earlier entry may refer to another event."""
+    if comparison.get('version') != _KOKORO_STRENGTH_COMPARISON_VERSION or comparison.get('previous_day_id'):
+        return None
+    labels = original.get('emotions') or []
+    if len(labels) != 1 or 'そのときより' in text or '前日' in text or '先に書いたとき' in text:
+        return None
+    label = labels[0]
+    feeling = {'喜び': 'うれしい気持ち', '不安': '不安', '怒り': '怒り', '悲しみ': '悲しみ', '平穏': '穏やかな気持ち'}.get(label)
+    if not feeling:
+        return None
+    for day, earlier in (('同じ日の前の記録', 'この日、先に書いたとき'), ('前日の記録', '前日')):
+        for direction in ('弱く', '強く'):
+            if comparison.get('text') != f'{day}にも{label}があり、今回はそのときより{direction}記録していましたね。':
+                continue
+            if label == '平穏':
+                detail = (f'{earlier}よりも、今のほうが気持ちが穏やかなんですね。' if direction == '強く'
+                          else f'{earlier}のほうが、今より気持ちが穏やかだったんですね。')
+            elif direction == '強く':
+                detail = f'{earlier}にも{feeling}があって、今はそのときより強く感じているんですね。'
+            else:
+                detail = f'{earlier}にも{feeling}があって、そのときのほうが今より強く感じていたんですね。'
+            return text + '\n\n' + detail
+    return None
+
+
 def _open_choice_with_chart(original, reply, comparison):
     """A separate, revocable rendering. The base never depends on this chart.
 
@@ -2552,6 +2578,8 @@ class EmlisThreadService:
         if (answered_id and not correcting and not current_only and same_paid_tier
                 and response_stage == 'REFINED' and comparison and not kokoro_reply):
             kokoro_reply = _open_choice_with_chart(snapshot['original'], candidate.text, comparison)
+            if not kokoro_reply and question_first and reply_rounds in (2, 3):
+                kokoro_reply = _answered_feeling_comparison(snapshot['original'], candidate.text, comparison)
         if (not correcting and not current_only and (not t['issued_count'] or answered_id)
                 and scope.premium):
             deadline = parse_iso_utc(t['processing_deadline_at'])

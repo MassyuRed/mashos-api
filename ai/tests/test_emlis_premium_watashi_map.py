@@ -660,6 +660,30 @@ def test_premium_four_source_9b_replay_keeps_each_record_and_answer_scoped(choic
     assert [receipt['provider_reply_text'] for receipt in receipts] == [raw.strip() for raw in FOUR_SOURCE_9B_REPLIES]
 
 
+@pytest.mark.parametrize('label,word', [('喜び', 'うれしい気持ち'), ('不安', '不安'), ('怒り', '怒り'),
+                                        ('悲しみ', '悲しみ'), ('平穏', '穏やか')])
+@pytest.mark.parametrize('day,when', [('同じ日の前の記録', 'この日、先に書いたとき'), ('前日の記録', '前日')])
+@pytest.mark.parametrize('direction', ['弱く', '強く'])
+def test_graph_after_answers_compares_only_the_matching_feeling(label, word, day, when, direction):
+    from emlis_thread_service import _answered_feeling_comparison as compare, _KOKORO_STRENGTH_COMPARISON_VERSION
+    source = {'emotions': [label]}
+    text = '写真を撮りに行ったのですね。'
+    chart = {'version': _KOKORO_STRENGTH_COMPARISON_VERSION,
+             'text': f'{day}にも{label}があり、今回はそのときより{direction}記録していましたね。'}
+    response = compare(source, text, chart)
+    assert response.startswith(text + '\n\n') and '記録' not in response
+    assert when in response and word in response
+    if label == '平穏':
+        assert ('今のほうが' in response) == (direction == '強く')
+    else:
+        assert ('今はそのときより強く' in response) == (direction == '強く')
+    assert compare(source, text, dict(chart, version='unknown')) is None
+    assert compare(source, text, dict(chart, previous_day_id='other')) is None
+    assert compare(dict(emotions=['別の感情']), text, chart) is None
+    assert compare(source, text, dict(chart, text=chart['text'] + '。')) is None
+    assert compare(source, text + '前日にも行きましたね。', chart) is None
+
+
 @pytest.mark.parametrize('recorded', [False, True], ids=['simulated', 'recorded-9b'])
 def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feeling(choice_sql_source, monkeypatch, recorded):
     target, condition = '糸かがり台', '替え糸が店頭受取の対象だった'
@@ -723,7 +747,18 @@ def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feelin
         assert last['watashi_map_reception']['binding']['report_id'] == report
         background_visible = not recorded or index == 0
         assert (last['watashi_map_reception']['text'] in reply['text']) == background_visible
-        assert (last['kokoro_comparison']['text'] in reply['text']) == background_visible
+        if recorded:
+            assert (last['kokoro_comparison']['text'] in reply['text']) == background_visible
+        else:
+            from emlis_thread_service import _observation_text
+            assert 'この日、先に書いたときのほうが、今より気持ちが穏やかだったんですね。' in reply['text']
+            assert '記録していましたね' not in reply['text']
+            assert last['kokoro_reply'].startswith(last['text'])
+            hydrated = run(service._hydrate(owner, stored))
+            assert _observation_text(hydrated, last, include_recipient_context=True) == reply['text']
+            hidden = _observation_text(dict(hydrated, kokoro_comparison=None), last, include_recipient_context=True)
+            assert hidden == last['text'] + '\n\n' + last['watashi_map_reception']['text']
+            assert _observation_text(dict(hydrated, tier='free'), last, include_recipient_context=True) == last['text']
         if not background_visible:
             assert condition not in reply['text']
             assert reply['text'] == last['text']
