@@ -2138,7 +2138,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         from .observation_focus import _WAIT, occasion_prompt
         from .observation_setting import feeling_in_context
         occasion = _OCCASION.fullmatch(memo.strip())
-        if (occasion and '不安' in occasion['occasion'] and current.get('emotions') == ['不安']
+        if (occasion and re.search('不安|心配', occasion['occasion']) and current.get('emotions') == ['不安']
                 and not current.get('memo_action') and _WAIT.fullmatch(answer.source.answer_text_private.strip())
                 and question.prompt_private == feeling_in_context(occasion, current, occasion_prompt(occasion))):
             concern_claims[spans[0].span_id] = "concern"

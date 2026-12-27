@@ -424,6 +424,9 @@ def _open_choice_with_chart(original, reply, comparison):
     from cocolon_meaning_experience_engine.emlis_question import pending_experience
 
     scene = pending_experience(original.get('memo') or '', original.get('memo_action') or '')
+    from cocolon_meaning_experience_engine.accepted_request import with_chart
+    if scene and scene.reflection and (combined := with_chart(scene, original, reply, comparison.get('text'))):
+        return combined
     if not scene or not scene.initial_check or scene.multiple_checks or scene.subject not in reply:
         return None
     emotions = original.get('emotions') or []

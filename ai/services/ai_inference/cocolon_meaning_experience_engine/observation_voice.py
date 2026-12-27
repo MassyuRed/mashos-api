@@ -1063,7 +1063,9 @@ def respectful_observation(text, request, *, initial):
     polite = polite_text(text)
     from .commitment_review import receive_review
     from .observation_focus import receive_short_record
-    grounded = receive_short_record(source, polite) or receive_review(source, polite)
+    from .accepted_request import receive as receive_request
+    grounded = (receive_request(source, polite) or receive_short_record(source, polite)
+                or receive_review(source, polite))
     if grounded:
         # Keep the original quote that was issued as part of the receipt.
         writer = json.loads(getattr(request, 'writer_material_json', None) or '{}')

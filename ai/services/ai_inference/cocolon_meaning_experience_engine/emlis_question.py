@@ -5203,7 +5203,9 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
     """
     if scene and scene.reflection:
         from .commitment_review import review_rows
-        rows = review_rows(scene, answers)
+        from . import accepted_request
+        rows = (accepted_request.rows(scene, answers) if scene.reflection in accepted_request._PATTERNS
+                else review_rows(scene, answers))
         return [WeighingAnswer(i, row) for i, row in enumerate(rows)] if rows else None
     if scene and scene.comparison and 1 <= len(answers) <= 3:
         if allow_revisions and scene.comparison == 'reply' and (pair := _paired_reply_answers(answers)):
@@ -5336,6 +5338,9 @@ def schedule_prompt(scene, answers, *, issued_prompt=None):
     concerns = weighing_steps(scene, answers)
     if scene and scene.reflection:
         from .commitment_review import review_prompt
+        from . import accepted_request
+        if scene.reflection in accepted_request._PATTERNS:
+            return accepted_request.prompt(scene, concerns)
         return review_prompt(scene, concerns)
     if scene and scene.comparison:
         return _comparison_followup(scene, concerns) if concerns else None
@@ -5413,6 +5418,9 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
     """Return a bounded question and a noncausal observation of the same evidence."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
+    from .accepted_request import experience as accepted_request
+    if accepted := accepted_request(memo, action):
+        return accepted if issued_prompt in (None, accepted.prompt) else None
     from .commitment_review import review_experience
     if review := review_experience(memo, action):
         return review if issued_prompt in (None, review.prompt) else None
@@ -5665,7 +5673,9 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     approved = None
     if len(spans) == 3 and spans[1].raw_text in ('でも', 'けれど', 'ただ'):
         approved = _ACCEPTED_CHOICE.fullmatch(spans[0].raw_text)
-        if not approved or not re.fullmatch(
+        from .accepted_request import experience as accepted_request
+        request_scene = accepted_request(memo.rstrip('。．.！!'), action)
+        if not (approved or (request_scene and request_scene.reflection == 'expectation')) or not re.fullmatch(
                 re.escape(spans[0].raw_text) + r'[。．.]\s*' + spans[1].raw_text
                 + r'[、，,]?\s*' + re.escape(spans[2].raw_text) + r'[。．.！!]?', memo):
             return None

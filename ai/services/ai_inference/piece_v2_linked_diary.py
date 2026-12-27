@@ -1373,6 +1373,77 @@ def _activity_location(memo, action):
     return False
 
 
+# A change of transport is not a change of destination. Compare the
+# written legs, including cancellations, before keeping the whole account.
+_TRIP_MODE = r'(?:電車|バス|地下鉄|自転車|タクシー|車|徒歩)'
+_TRIP_TARGET = r'(?:駅|会社|職場|学校|家|自宅|図書館|公園|スーパー|買い物|会場|お店|空港)'
+_TRIP_LEG = re.compile(
+    rf'(?:(?P<before>{_TRIP_TARGET})(?:まで|に|へ))?'
+    rf'(?:(?P<mode>{_TRIP_MODE})で|(?P<foot>歩いて))?'
+    rf'(?:(?P<after>{_TRIP_TARGET})(?:まで|に|へ))?'
+    r'(?P<verb>行く|帰る|歩く|行きたい|帰りたい|歩きたい|行った|帰った|歩いた|行きました|帰りました|歩きました)')
+_TRIP_CANCELLED = re.compile(
+    rf'(?:(?P<target>{_TRIP_TARGET})(?:まで|に|へ)は?)?'
+    r'(?P<verb>行(?:かなかった|けなかった|きませんでした|けませんでした)|帰(?:らなかった|れなかった|りませんでした|れませんでした))')
+_TRIP_PLAN = re.compile(
+    r'(?:(?P<plan>.+(?:行く|帰る|歩く))(?:(?:つもり|予定)(?:だった|でした)|と思って(?:いた|いました))|'
+    r'(?P<wish>.+(?:行き|帰り|歩き)たかった)(?:です)?|(?P<volition>.+(?:行こ|帰ろ|歩こ))うと思って(?:いた|いました))')
+_TRIP_CHANGE = re.compile(
+    r'(?:(?:雨|雪)が降って(?:い?た|きた)|暗くなった|荷物が(?:重かった|多かった)|'
+    r'風が強かった|(?:道が)?混んでいた|渋滞していた|時間がなかった|疲れていた|'
+    r'(?P<schedule>運休だった|乗り遅れた)|(?P<bus>最終バスに乗り遅れた|終バスを逃した)|'
+    r'(?P<transit>電車|地下鉄|バス)が(?:止まって|遅れて)(?:い?た)|'
+    r'(?P<flat>パンクしていた)|(?P<taxi>つかまらなかった))(?:ので|から)、?'
+    r'(?:(?:結局|そこで|今日は|今回は)、?)?(?P<result>[^。、「」\r\n]{2,48})。?')
+
+
+def _trip_leg(words, *, plan):
+    leg = _TRIP_LEG.fullmatch(words)
+    if not leg or (leg['before'] and leg['after']):
+        return None
+    destination = leg['before'] or leg['after']
+    verb = leg['verb']
+    if plan != verb.endswith(('く', 'る', 'たい')):
+        return None
+    if verb.startswith('歩'):
+        if not destination or leg['mode'] or leg['foot'] or not words.startswith(destination + 'まで'):
+            return None
+        return '徒歩', destination, '帰' if destination in ('家', '自宅') else '行'
+    mode = leg['mode'] or ('徒歩' if leg['foot'] else None)
+    return (mode, destination, verb[0]) if mode else None
+
+
+def _changed_trip(memo, action):
+    if not (edge := _PLACE_CONTRAST.search(memo)):
+        return False
+    thought = _CHOICE_TIME.sub('', memo[:edge.start()], count=1)
+    intent = _TRIP_PLAN.fullmatch(thought)
+    change = _TRIP_CHANGE.fullmatch(action)
+    if not intent or not change:
+        return False
+    words = intent['plan']
+    if intent['volition']:
+        words = intent['volition'][:-1] + ('る' if intent['volition'].endswith('帰ろ') else 'く')
+    if intent['wish']:
+        words = intent['wish'].removesuffix('たかった') + 'たい'
+    planned = _trip_leg(words, plan=True)
+    if not planned:
+        return False
+    mode, destination, direction = planned
+    if ((change['transit'] and mode != change['transit'])
+            or (change['schedule'] and mode not in ('電車', 'バス', '地下鉄'))
+            or (change['bus'] and mode != 'バス') or (change['taxi'] and mode != 'タクシー')
+            or (change['flat'] and mode not in ('自転車', '車'))):
+        return False
+    result = change['result']
+    if cancelled := _TRIP_CANCELLED.fullmatch(result):
+        return direction == cancelled['verb'][0] and destination == cancelled['target']
+    actual = _trip_leg(result, plan=False)
+    if not actual or mode == actual[0] or direction != actual[2]:
+        return False
+    return destination == actual[1] or (not destination and direction == '帰' and actual[1] in ('家', '自宅'))
+
+
 def _weather_and_travel(memo, action):
     # Preserve both paragraphs as written. Never interleave dates or
     # invent a reason for taking different routes on different days.
@@ -1400,7 +1471,7 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return (memo + action,) if _BOUNDARY.search(memo) else (memo, action)
     if _weather_and_travel(memo, action):
         return memo, action
-    if _activity_location(memo, action):
+    if _activity_location(memo, action) or _changed_trip(memo, action):
         return (memo + action,)
     if routine := _routine_pair(memo, action):
         return routine

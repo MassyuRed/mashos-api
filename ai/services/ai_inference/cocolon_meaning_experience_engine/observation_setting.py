@@ -44,6 +44,10 @@ def feeling_in_context(match, original, prompt):
     if not topic:
         return prompt
     when = _when(match)
+    if prompt == '何を終えられたんですか？':
+        return (when + '、' if when else '') + topic + 'ひと区切りついたのは、どんなことですか？'
+    if prompt.endswith('どんなことが心配ですか？') and topic.endswith('ことで'):
+        topic = topic.removesuffix('のことで') + 'について、'
     if prompt.startswith(('どんなことが不安', 'どんなことに安心')) and topic.endswith('ことで'):
         topic = topic.removesuffix('のことで') + 'について、'
     return (when + '、' if when else '') + topic + prompt
