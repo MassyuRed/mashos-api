@@ -144,6 +144,7 @@ def test_source_then_answer(monkeypatch, natural_questions, qdb, case, tier):
     if tier == "free":
         assert context in visible and detail not in visible and visible.count("。") <= 2
     else:
+        assert dto["answer_assessment"] == "RESOLVED"
         assert detail in visible and result in visible
 
 
@@ -249,3 +250,24 @@ def test_reception_uses_only_issued_answers(
         assert marker.replace("自分のペース", "ご自身のペース") in visible
     if limit == 0:
         assert visible.count("。") <= 2
+
+
+@pytest.mark.parametrize(
+    "message, accepted",
+    [
+        ("用事が続いて眠れなかった", True),
+        ("予定が重なって休めませんでした", True),
+        ("締め切りが重なって休めなかった", True),
+        ("友達が予定が重なって休めなかった", False),
+        ("予定が重なって休めなかったらどうしよう", False),
+        ("予定が重なって休めなかったと聞いた", False),
+        ("予定が重なって休めなかったわけではない", False),
+        ("「予定が重なって休めなかった」", False),
+        ("予定が重なって休めないかもしれない", False),
+        ("予定が重なって休めた", False),
+    ],
+)
+def test_a_past_limit_requires_the_complete_authored_clause(message, accepted):
+    from cocolon_meaning_experience_engine.observation_setting import is_rest_constraint
+
+    assert is_rest_constraint(message) is accepted
