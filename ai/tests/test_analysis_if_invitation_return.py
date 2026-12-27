@@ -142,3 +142,55 @@ def test_v4_mixed_clock_correction_replays_the_original_time(monkeypatch):
     assert '22時までに' in stored['safe_projection']['scenarios'][0]['nodes'][1]['visible_label']
     assert '20時45分までに' in current['safe_projection']['scenarios'][0]['nodes'][1]['visible_label']
     assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+
+
+@pytest.mark.parametrize('wish,limit,clock', [
+    (DINNER, '21時までに家に着きたい。', '21時'),
+    (CINEMA, '私は、20:45までには自宅に戻りたいです。', '20時45分'),
+    (DINNER, '22時までに帰宅する。訂正、20:45までには家に着いていたいです。', '20時45分'),
+    (DINNER, '21時までに家に着きたい。訂正、22時までに帰宅する。今の訂正を取り消す。', '21時'),
+])
+def test_home_arrival_wish_is_not_a_fixed_deadline(wish, limit, clock):
+    limits = ('明日までに返事をする。', limit)
+    result = propose(limits, wish=wish)
+    assert result.status is EngineStatus.GENERATED
+    stored = result.artifact.to_storage()
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    for row in stored['safe_projection']['scenarios']:
+        text = row['nodes'][-2]['visible_label']
+        assert text in stored['content_text'] and clock + 'までに' in text and '明日までに' in text
+        assert '希望' in text and '必ず' not in text and '22時' not in text and text.count('？') == 1
+        assert row['edges'][0]['visible_condition_labels'] == list(limits)
+        ref = row['scenario_ref']
+        saved = if_route.save_route_intent(result.artifact, authenticated_owner_scope=OWNER,
+            selected_scenario_ref=ref, selection_source=source('selected', ref),
+            saved_at='2026-12-27T04:00:00+00:00').to_storage()
+        assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+
+
+@pytest.mark.parametrize('other', [
+    '友人は21時までに家に着きたい。', '「21時までに家に着きたい」と友人に言われた。',
+    '21時までに家に着きたいわけではない。', '21時までに会場に着きたい。', '21時までに家に着きたかった。',
+])
+def test_only_a_current_personal_arrival_wish_can_set_the_time(other):
+    result = propose((other,), wish=DINNER)
+    assert result.status is EngineStatus.GENERATED
+    for row in result.artifact.to_storage()['safe_projection']['scenarios']:
+        assert '21時' not in row['nodes'][-2]['visible_label']
+
+
+def test_later_proposal_asks_about_the_preference_without_demanding_a_departure_time():
+    result = propose(('21時までに家に着きたい。',), action='21時半に帰宅します。', wish=DINNER)
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+    assert '21時までに家に着きたいという希望' in result.clarification_request['prompt_private']
+
+
+def test_saved_digital_reading_keeps_the_original_constraint(monkeypatch):
+    limits = ('22時までに帰宅する。訂正、20:45までには家に着きたいです。',)
+    with monkeypatch.context() as previous:
+        previous.setattr(if_route, '_INVITATION_READINGS', tuple(if_route._DIGITAL_INVITATIONS))
+        old = propose(limits, wish=DINNER).artifact.to_storage()
+    current = propose(limits, wish=DINNER).artifact.to_storage()
+    assert '22時までに' in old['safe_projection']['scenarios'][0]['nodes'][1]['visible_label']
+    assert '20時45分までに' in current['safe_projection']['scenarios'][0]['nodes'][1]['visible_label']
+    assert if_route.from_storage(old, authenticated_owner_scope=OWNER).to_storage() == old

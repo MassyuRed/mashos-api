@@ -13,6 +13,15 @@ from test_analysis_consultation_turns import _save
 from test_analysis_ordinary_structures import _recorded_pairs
 
 
+CLEAN = [('音を立てたくなかったので、', 'ほうきで床を掃除した。'),
+         ('細かいごみも取りたかったので、', '掃除機で床を掃除した。')]
+STEAM = [('洗い物を減らしたかったので、', '電子レンジで野菜を蒸した。'),
+         ('一度にたくさん蒸したかったので、', '蒸し器で野菜を蒸した。')]
+RICE = [('炊き上がりの時間を予約したかったので、', '炊飯器でご飯を炊いた。'),
+        ('おこげを作りたかったので、', '土鍋でご飯を炊いた。')]
+SEPARATE = [('家族が寝ていた。', 'ほうきで床を掃除した。'),
+            ('時間がなかった。', '掃除機で床を掃除した。')]
+
 DIARY = [('あとで検索したかったので、', 'スマホで日記を書いた。'),
          ('ゆっくり振り返りたかったので、', 'ノートに日記を書いた。')]
 NOVEL = [('荷物を減らしたかったので、', '電子書籍で小説を読んだ。'),
@@ -27,7 +36,7 @@ SCHEDULE = [('急いでいたので、', 'スマホに予定を記録した。')
             ('一週間の予定を見渡したかった。', '手帳に予定を記録した。')]
 
 
-@pytest.mark.parametrize('rows', [DIARY, NOVEL, LIST, REVIEW, SCHEDULE, EXPENSES])
+@pytest.mark.parametrize('rows', [DIARY, NOVEL, LIST, REVIEW, SCHEDULE, EXPENSES, CLEAN, STEAM, RICE, SEPARATE])
 @pytest.mark.parametrize('reverse', [False, True])
 def test_media_keep_the_reasons_and_independent_notes_of_the_original_actions(rows, reverse):
     records = rows[::-1] if reverse else rows
@@ -56,7 +65,8 @@ def test_media_keep_the_reasons_and_independent_notes_of_the_original_actions(ro
             if not reason:
                 assert all(note + link not in body + node['summary'] + edge['explanation']
                            for link in ('ので', 'から', 'ため'))
-        assert not any(s in body for s in ('家族も見ました', '検索しました', '振り返りました', '見渡せました', '記録した記録'))
+        assert not any(s in body for s in ('家族も見ました', '検索しました', '振り返りました', '見渡せました', '記録した記録',
+                                            'ごみを取れました', '洗い物が減りました', 'おこげができました'))
         if rows == LIST and tier == 'premium':
             assert '誰が見るか' in body and '自分で外出先で' not in body
         if rows == NOVEL and tier == 'premium':
@@ -248,3 +258,75 @@ def test_media_review_does_not_reinterpret_an_action_a_fragment_or_someone_elses
     assert pending(unknowns=[dict(thought, source_quote='検索したかった')])
     fields[0]['fragment_is_complete_field'] = False
     assert pending() == [thought]
+
+
+@pytest.mark.parametrize('second', [
+    '細かいごみも取りたかったので、母が掃除機で床を掃除した。',
+    '細かいごみも取りたかったので、掃除機で廊下を掃除した。',
+    '細かいごみも取りたかったので、掃除機で床を掃除する予定だった。',
+    '細かいごみも取りたかったので、掃除機で床を掃除しなかった。',
+    '細かいごみも取りたかったので、掃除機で床を掃除したと思う。',
+    '細かいごみも取りたかったので、掃除機で床を掃除した。訂正、しなかった。',
+    '細かいごみも取りたかったので、箒で床を掃除した。',
+    '急いでいたので、ほうきで床を掃除した。',
+    'おこげを作りたかったので、掃除機で床を掃除した。',
+    'あとで検索したかったので、掃除機で床を掃除した。',
+    '友人は「細かいごみも取りたかったので、掃除機で床を掃除した」と言った。',
+])
+def test_a_household_tool_does_not_prove_the_person_target_action_or_reason(second):
+    assert not comparison([''.join(CLEAN[0]), second])
+
+
+@pytest.mark.parametrize('action, first, second', [
+    ('野菜を蒸した', '電子レンジ', 'レンジ'), ('野菜を蒸した', '蒸し器', 'せいろ'),
+    ('ご飯を炊いた', '鍋', '土鍋'), ('ご飯を炊いた', '電気圧力鍋', '圧力鍋'),
+    ('床を掃除した', 'ロボット掃除機', '掃除機'), ('床を掃除した', '雑巾', 'ぞうきん'),
+])
+def test_a_generic_name_and_a_specific_one_may_be_the_same_tool(action, first, second):
+    assert not comparison([f'急いでいたので、{first}で{action}。', f'時間があったので、{second}で{action}。'])
+
+def test_only_a_duplicate_wish_under_the_same_recorded_action_can_be_set_aside():
+    from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
+    from cocolon_meaning_experience_engine.cores.analysis.ordinary_structure_evidence import ordinary_structure_candidates
+    from test_analysis_named_contacts import _prepare
+
+    prepared = _prepare(CLEAN)
+    material = json.loads(prepared.material_json)
+    roots = [dict(field=f['field'], quote=f['text']) for f in material['fields']]
+    choice = dict(source_mode='RECORDED', unknowns=[], evidence=roots[:2])
+    wish = dict(source_mode='PERSON_WISH', unknowns=[], evidence=roots[:1])
+    other = dict(source_mode='RECORDED', unknowns=[], evidence=roots[2:])
+
+    def eligible(*units, extra=(), speaker='SELF'):
+        nodes = [dict(node_id='n1', perspective=speaker, units=list(units)),
+                 dict(node_id='n2', perspective='SELF', units=[other, *extra])]
+        entries = ordinary_structure_candidates(prepared, material, nodes,
+                                                  **core._ordinary_reading_options('activity_media'))
+        return any(entry.get('activity_media') for entry in entries)
+
+    assert eligible(choice, wish)
+    assert eligible(wish, choice)
+    assert eligible(dict(choice, evidence=choice['evidence'][::-1]), wish)
+    assert not eligible(wish)
+    assert not eligible(choice, extra=[wish])
+    assert not eligible(choice, wish, speaker='OBSERVED_INTERACTION')
+    assert not eligible(choice, dict(wish, evidence=roots[1:2]))
+    assert not eligible(choice, dict(wish, evidence=roots[:2]))
+    assert not eligible(choice, dict(wish, evidence=[dict(field=1, quote='音を立てたくなかった')]))
+    assert not eligible(choice, dict(wish, source_mode='DECIDED_PLAN'))
+    assert not eligible(choice, dict(wish, unknowns=[dict(source_field=1, source_quote=CLEAN[0][0])]))
+    assert not eligible(dict(choice, unknowns=[dict(source_field=2, source_quote=CLEAN[0][1])]), wish)
+    assert not eligible(dict(choice, evidence=roots[1:2]), wish)
+
+
+def test_household_choices_keep_negative_intent_and_distinguish_it_from_a_result():
+    rows = [('音を立てたくなくて、', '私は床をほうきで掃除しました。'),
+            ('細かいごみも取りたくて、', '掃除機で床を掃除しました。')]
+    saved = _save(rows, reading='activity_media')
+    for tier in ('plus', 'premium'):
+        graph, body = map_projection_for_plan(saved, tier)
+        assert '音を立てたくなかった' in body and '細かいごみも取りたかった' in body
+        assert [n['title'] for n in graph['nodes']] == ['ほうきで床を掃除した', '掃除機で床を掃除した']
+        assert [n['explanation'] for n in graph['nodes']] == [''.join(row) for row in rows]
+        assert '音を立てたかった' not in body and '音を立てずに' not in body
+        assert 'ごみも取れ' not in body
