@@ -1,6 +1,9 @@
 """Reconcile literal single-record headings only when every quotation remains."""
 
 import json
+import pytest
+from test_analysis_places_across_settings import REPORTS
+from test_analysis_place_purposes import _save as save_places
 from copy import deepcopy
 
 import analysis_cumulative_service as service
@@ -9,7 +12,8 @@ from test_analysis_named_contacts import maps
 from test_analysis_timing_purposes import _save
 
 
-def test_three_quoted_scenes_can_be_read_as_one_without_losing_evidence(monkeypatch):
+@pytest.mark.parametrize('entries', [READING, REPORTS[:3]], ids=['time', 'place'])
+def test_three_quoted_scenes_can_be_read_as_one_without_losing_evidence(monkeypatch, entries):
     compiled = []
     build = maps.build_semantic_map
 
@@ -19,11 +23,11 @@ def test_three_quoted_scenes_can_be_read_as_one_without_losing_evidence(monkeypa
         return artifact, coverage
 
     monkeypatch.setattr(maps, "build_semantic_map", capture)
-    _save(monkeypatch, READING)
+    (_save if entries is READING else save_places)(monkeypatch, entries)
     (artifact,) = compiled
     axes, proofs = [], []
     for node, (memo, action, _) in zip(
-        json.loads(artifact.graph.nodes_json), READING, strict=True
+        json.loads(artifact.graph.nodes_json), entries, strict=True
     ):
         memo = memo.removesuffix("、")
         action = action.removesuffix("。")
@@ -37,9 +41,13 @@ def test_three_quoted_scenes_can_be_read_as_one_without_losing_evidence(monkeypa
                 "node_refs": [node["node_ref"]],
             }
         )
+        if entries is not READING:
+            from cocolon_meaning_experience_engine.cores.analysis import activity_places
+            scene = activity_places.read(memo + "、" + action + "。")
+            axes[-1].update(activity_places._single(scene, name_place=True))
         proofs.append(
             {
-                "factor": action + "場面",
+                "factor": axes[-1]["title"],
                 "records": node["record_refs"],
                 "contrasts": [],
                 "roots": sorted(ref["evidence_id"] for ref in node["evidence_refs"]),

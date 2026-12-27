@@ -84,13 +84,18 @@ def _wish_scene(body, actor):
     scene = _activity(action, reason)
     if not scene:
         return
+    return _compatible_purpose(scene)
+
+
+def _compatible_purpose(scene):
+    reason = scene.reason
     # An intention to eat is not, by itself, a reason for writing.
     if reason.endswith('本を読みたかった') and not scene.plain.startswith('本を'):
         return
-    work = ('書いた', '勉強した', '作業した', '作業をした', '練習した', '練習をした', '仕事をした', '宿題をした')
+    work = ('書いた', '勉強した', '勉強をした', '自習した', '作業した', '作業をした', '練習した', '練習をした', '仕事をした', '宿題をした')
     for wish, endings in (
         ('食べ', ('食べた',)), ('読み', ('読んだ', '読書をした')), ('書き', ('書いた',)),
-        ('勉強し', ('勉強した', '勉強をした')), ('練習し', ('弾いた', '練習した', '練習をした')),
+        ('勉強し', ('勉強した', '勉強をした', '自習した')), ('練習し', ('弾いた', '練習した', '練習をした')),
         ('作業し', work), ('仕事をし', ('仕事をした', '作業した', '作業をした', '書いた')),
         ('進め', work), ('休み', ('休んだ',)), ('集中し', work + ('読んだ', '弾いた', '読書をした')),
     ):
@@ -112,7 +117,10 @@ def read(text):
     action = clause['action']
     if not actor:
         action = _ME.sub('', action, count=1)
-    return _activity(action, clause['reason'])
+    scene = _activity(action, clause['reason'])
+    if scene and scene.reason.endswith(('たかった', 'たくなかった')):
+        return _compatible_purpose(scene)
+    return scene
 
 
 def _activity(action, condition, *, explained=True):
@@ -395,6 +403,16 @@ def structures(material, origins, occupied, *, nodes=()):
             visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
             yield _structure(entries, visible, connection=('CONTEXT_CONTRAST', pair['edge']), labels=pair['labels'])
             continue
+        if 3 <= len(entries) <= 4 and all(record not in occupied and _witnessed_place(items, origins, nodes)
+                                          for record, items, _, _ in entries):
+            from .activity_media import _one_topic
+            from .activity_series import compare_places
+            series = compare_places([e[2] for e in entries], [_one_topic(material, e[0]) for e in entries])
+            if series:
+                visible = {key: series[key] for key in ('title', 'criterion', 'description')}
+                item = _structure(entries, visible, ('CONTEXT_CONTRAST', PLACE_EDGE), series['labels'])
+                yield dict(item, place_captions=series['captions'])
+                continue
         # A separate situation that cannot be paired is not a reason.
         # Keep independently supported explanations already available.
         entries = [item for item in entries if item[3].explained]

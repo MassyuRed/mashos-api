@@ -51,6 +51,7 @@ _FUTURE = re.compile(
     r'(?:予定|期限|締め切り)を確認してから返事をしたい))(?:です)?')
 
 _SEQUENCE = {
+    'waiting_reply': None,
     'found_words': (_REASON, _VALUE, _FUTURE),
     'received_words': (_DETAIL, _WHY, _FUTURE),
     'tone': (_DOUBT, _DETAIL, _FUTURE),
@@ -76,6 +77,9 @@ def said(action):
 
 def experience(memo, action):
     from .emlis_question import OpenExperience
+    from . import waiting_reply
+    if waiting := waiting_reply.experience(memo, action):
+        return waiting
     if message := said(action):
         who, words = message
         opening = f'{who}に{words}と伝えた'
@@ -106,7 +110,9 @@ def experience(memo, action):
 
 
 def rows(scene, answers):
-    patterns = _SEQUENCE[scene.reflection]
+    from . import waiting_reply
+    patterns = (waiting_reply.answer_sequence(scene, answers)
+                if scene.reflection == 'waiting_reply' else _SEQUENCE[scene.reflection])
     if not 1 <= len(answers) <= len(patterns):
         return None
     matched = [p.fullmatch(a.strip().rstrip('。．.')) for p, a in zip(patterns, answers)]
@@ -117,6 +123,9 @@ def prompt(scene, matches):
     if not matches or len(matches) >= 3:
         return None
     kind = scene.reflection
+    if kind == 'waiting_reply':
+        from . import waiting_reply
+        return waiting_reply.prompt(matches)
     if len(matches) == 2:
         if kind == 'tone':
             return 'pending_priority', '今から伝えられるとしたら、どんなふうに伝えたいですか？'
@@ -166,6 +175,9 @@ def _source(source):
 
 
 def _focus(memo, action, mood):
+    from . import waiting_reply
+    if instruction := waiting_reply.focus(memo, action, mood):
+        return instruction
     if _SPOKE.fullmatch(memo) and mood in ('平穏', '喜び') and (not action or said(action)):
         return ('言葉にできたことと、そのあと相手がどう受け取ったかは別です。相手の反応は分かりません。'
                 '本人がようやく伝えられた内容に目を向け、勇気や努力、相手の理解を補いません。')
@@ -215,6 +227,10 @@ def messages(material):
                         '一つの内容は一度で十分です。話の量に合わせて文を分け、結びは本人の望みに沿わせます。')
     else:
         instruction += '一、二文の短い返事です。本人が述べていない事情は補いません。'
+    if answers and (scene := experience(memo, action)) and scene.reflection == 'waiting_reply':
+        instruction += ('前置きと挨拶は不要です。今の気がかりを本人の答えに沿って一つに絞り、'
+                        'その事情を本人が使った言葉で具体的に伝えます。推測や一般論、別の提案は足しません。'
+                        '本人が次にしたいことを話した場合は、それを本人の希望として受け取って結びます。')
     import json
     return [{'role': 'system', 'content': instruction},
             {'role': 'user', 'content': json.dumps(data, ensure_ascii=False)}]
@@ -231,6 +247,9 @@ def _bound(fields, current):
         if not match or answers[0]['ai_question_context'] != feeling_in_context(match, current, occasion_prompt(match)):
             return None
         answer = answers[0]['text'].strip().rstrip('。．.')
+        from . import waiting_reply
+        if waiting_reply.topic(memo, answer):
+            return [answer]
         if (_SPOKE.fullmatch(memo) and said(answer)) or (_DUE.fullmatch(memo) and _TARGET.fullmatch(answer)):
             return [answer]
         return None
@@ -255,6 +274,9 @@ def named_target(current, question, answer):
     if not match or current.get('memo_action') or question != feeling_in_context(match, current, occasion_prompt(match)):
         return False
     phrase = match['occasion']
+    from . import waiting_reply
+    if waiting_reply.topic(phrase, answer):
+        return True
     return bool(_DUE.fullmatch(phrase) and _TARGET.fullmatch(answer) or _SPOKE.fullmatch(phrase) and said(answer))
 
 
@@ -475,7 +497,9 @@ def receive(source, draft):
     if not fields:
         return None
     memo, action, mood, level, answers = fields
-    if source.get('past_user_records') and not (said(action) and _SPOKE.fullmatch(memo)):
+    from . import waiting_reply
+    waiting = waiting_reply.focus(memo, action, mood)
+    if source.get('past_user_records') and not waiting and not (said(action) and _SPOKE.fullmatch(memo)):
         return None
     if not _focus(memo, action, mood):
         return None
@@ -485,6 +509,8 @@ def receive(source, draft):
             return None
     else:
         matches = []
+    if waiting:
+        return waiting_reply.receive(source, fields, matches, draft)
     if not action:
         answer = matches[0] if matches else ''
         if due := _DUE.fullmatch(memo):
@@ -530,4 +556,5 @@ def chart_context(original, scene):
     if scene:
         return scene.reflection in _SEQUENCE
     memo = (original.get('memo') or '').strip().rstrip('。．.！!')
-    return not original.get('memo_action') and bool(_SPOKE.fullmatch(memo) or _DUE.fullmatch(memo))
+    from . import waiting_reply
+    return not original.get('memo_action') and bool(_SPOKE.fullmatch(memo) or _DUE.fullmatch(memo) or waiting_reply.single(memo))

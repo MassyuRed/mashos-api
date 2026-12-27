@@ -410,7 +410,8 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
     if prior_keys and any(len(axis['node_refs']) > 2 for axis in axes):
         from .activity_series import TIME_EDGE, previous_anchors
 
-        if any(edge['label'] == TIME_EDGE for edge in json.loads(graph.edges_json)):
+        from .activity_places import PLACE_EDGE
+        if any(edge['label'] in (TIME_EDGE, PLACE_EDGE) for edge in json.loads(graph.edges_json)):
             nodes = json.loads(graph.nodes_json)
             prior_keys = [previous_anchors(axis, proof, current_proof, nodes)
                           for axis, proof in zip(previous_axes, prior_keys, strict=True)]
