@@ -450,6 +450,9 @@ def _open_choice_with_chart(original, reply, comparison):
 
     scene = pending_experience(original.get('memo') or '', original.get('memo_action') or '')
     from cocolon_meaning_experience_engine.accepted_request import with_chart
+    from cocolon_meaning_experience_engine.spoken_words import chart_context
+    if chart_context(original, scene):
+        return _answered_feeling_comparison(original, reply, comparison)
     if scene and scene.reflection and (combined := with_chart(scene, original, reply, comparison.get('text'))):
         return combined
     if not scene or not scene.initial_check or scene.multiple_checks or scene.subject not in reply:

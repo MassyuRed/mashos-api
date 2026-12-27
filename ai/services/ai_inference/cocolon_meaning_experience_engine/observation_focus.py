@@ -9,7 +9,8 @@ import re
 _OCCASION = re.compile(
     r'(?:(?:今日|今|きょう|いま)(?:は|も)?[、,\s]*)?'
     r'(?P<occasion>(?:なんだか|なんとなく)?(?:落ち着かない(?:です)?|落ち着きません|不安(?:です)?|気が重い(?:です)?)|'
-    r'(?:やっと|ようやく|ついに)[、,\s]*(?:できた|できました|出来た|出来ました|一息つけた|一息つけました|終わった|終わりました)|'
+    r'(?:やっと|ようやく|ついに)[、,\s]*(?:できた|できました|出来た|出来ました|一息つけた|一息つけました|終わった|終わりました|言えた|言えました|伝えられた|伝えられました|話せた|話せました)|'
+    r'(?:(?:ぎりぎり|ギリギリ|なんとか|どうにか)[、,\s]*)?間に合(?:った|いました|わなかった|いませんでした)|'
     r'(?:本当に|とても|すごく|少し|ちょっと)?(?:'
     r'(?:疲れた|疲れました|安心した|安心しました|心配(?:です)?|心細かった(?:です)?)|'
     r'(?:悔し|くやし|楽し|たのし)(?:い|かった)(?:んです|です)?|'
@@ -27,7 +28,10 @@ def unanchored_reaction(current, plan):
     if '一息' in phrase or '安心' in phrase:
         if current.get('emotions') != ['平穏']:
             return None
-    elif '終わ' in phrase:
+    elif re.search('間に合わ|間に合いません', phrase):
+        if current.get('emotions') not in (['悲しみ'], ['怒り'], ['不安']):
+            return None
+    elif re.search('終わ|言え|話せ|伝えられ|間に合', phrase):
         if current.get('emotions') not in (['喜び'], ['平穏']):
             return None
     elif re.search('心細|不安|心配|気が重い', phrase):
@@ -49,6 +53,12 @@ def unanchored_reaction(current, plan):
 
 def occasion_prompt(match):
     phrase = match['occasion']
+    if re.search('言え|話せ|伝えられ', phrase):
+        return 'どんなことを伝えられたんですか？'
+    if '間に合' in phrase:
+        if re.search('間に合わ|間に合いません', phrase):
+            return '何に間に合わなかったんですか？'
+        return '何に間に合ったんですか？'
     if '終わ' in phrase:
         return '何を終えられたんですか？'
     if '心配' in phrase:
@@ -151,6 +161,9 @@ def focus_messages(messages, request):
     if any(material.get(k) for k in ('past_user_records', 'prior_answers', 'interpretation_corrections',
                                       'user_frame_feedback')):
         return messages
+    from .spoken_words import messages as conversation_messages
+    if focused := conversation_messages(material):
+        return focused
     from .accepted_request import instructions
     if advice := instructions(material):
         messages[0]['content'] += '\n' + advice

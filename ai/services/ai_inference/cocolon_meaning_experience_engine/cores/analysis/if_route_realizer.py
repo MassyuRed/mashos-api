@@ -901,7 +901,7 @@ def _validate_receipt_binding(payload):
         _require(packet is not None)
     for reading in (False, True, _NOTICE_ONLY, _NOTICE_DIRECT, _DELIVERY_OPTIONS, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
                     _INVITATION_TERMS, _SHARING_CHORES, _REGISTRATION, *_STUDY_READINGS,
-                    _CONSULTED, _WORK_REPLY, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
+                    _CONSULTED, _WORK_REPLY, _MENTOR, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
@@ -1142,6 +1142,23 @@ _IF_DISTINCT_REASONS = _IF_DISTINCT_REASONS_V1 + _IF_OWN_ACTIONS
 _IF_MULTIPLE_LIMITS = """
 条件は案ごとに振り分けず、すべてを同時に守ってください。各案の全anchorからchoiceへの線に全条件のcondition_idを一度ずつ付け、choiceからunknownへの線のcondition_refsは空にします。
 条件を守ること自体は三案の違いに数えません。今日の具体的な行動と、次も同じように迷ったら何を大切にして選ぶ自分かを一文ずつ書きます。どの案も本人の行動だけで始められるものにします。"""
+_IF_MENTOR_REVIEW = """
+本人は後輩の資料を確認する範囲で、先輩としてどんなふうに関わるかを考えています。各案のchoiceは二文。確認を申し出る時間は合計で本人の上限まで、資料を作る役目は引き受けません。時間の上限と確認だけという範囲が、三案それぞれの行動から伝わるようにします。
+① 本人の予定に合わせる。自分の空き時間を見て、確認に使える時間を後輩に伝えます。
+② 手伝う意味を考える。内容を代わりに決めず、後輩が気にしている箇所を聞いて、そこを一緒に確かめると申し出ます。
+③ 相談の仕方を変える。相談したい箇所を事前に共有してもらえないか、後輩に提案します。
+二文目はそれぞれ、時間の使い方、後輩自身が考える余地、相談しやすい段取りのうち何を大事にする先輩か、自分が選ぶ行動で表します。優劣、後輩の気持ち、承諾や成果は予測しません。"""
+
+
+def _mentor_review(intent, limits):
+    """Only the review is open. The author has already ruled out writing the material."""
+    return (len(limits) == 2
+            and re.fullmatch(r'(?:私は、?)?後輩から(?:発表|会議|研修)?資料の(?:確認|チェック)を頼まれ(?:た|ました)。'
+                             r'(?:自分の予定も大切にしながら、)?先輩としてどう返事をするか考えたい(?:です)?。?', intent)
+            and any(re.fullmatch(r'手伝えるのは[1-9１-９][0-9０-９]?分まで。?', c) for c in limits)
+            and any(re.fullmatch(r'資料の作成は引き受けない。?', c) for c in limits))
+
+
 _IF_WORK_REPLY = """
 今回は仕事の依頼にどう返事をするかがテーマです。本人が役割上どう考えたかと、自分自身がやってみたいことは別です。どちらが本当の理由かは決めません。本人の予定も動かしません。
 三案のchoiceは、次の異なる考え方を今回の仕事に合わせて具体化します。各案一文だけ、本人がどう返事をするかを丁寧な日本語で書き、末尾を「ます。」にします。別の人の行動や気持ち、未確認の予定、結果を作りません。
@@ -1871,6 +1888,9 @@ def prepare_if_model_request(request, *, response=None):
                     variants.insert(0, (guidance + _IF_CONSULTED_DECISION, selected))
                     break
         if request.requested_candidate_count == 3 and not choices:
+            if (_mentor_review(intent['text'], [s['text'] for s in constraints])
+                    and variants[0][0].endswith(_IF_MULTIPLE_LIMITS)):
+                variants.insert(0, (variants[0][0] + _IF_MENTOR_REVIEW, selected))
             instructions_for_work = _work_reply_instructions(intent['text'], [s['text'] for s in constraints])
             guidance = _IF_SELF_OVER_TIME + (_IF_REFLECTION_CONTEXT if reflection else '')
             variants[:0] = [(guidance + _IF_MULTIPLE_LIMITS + reply, selected) for reply in instructions_for_work]
@@ -2814,6 +2834,7 @@ _STUDY_QUESTIONS = 'timed-study-v2'
 _STUDY_READINGS = (_TIMED_STUDY, _STUDY_QUESTIONS)
 _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
+_MENTOR = 'mentoring-review-v1'
 _CONSULTED = 'personal-decision-after-consultation-v1'
 _WORK_REPLY = 'reply-to-a-work-request-v1'
 _INVITED_AGAIN = 'consider-a-new-invitation-v1'
@@ -3630,6 +3651,47 @@ def _notice_choices(rows, intent):
     return changed
 
 
+def _mentoring_choices(rows, intent):
+    # Re-read the three distinct proposals from this receipt alone. A saved
+    # intention does not keep the private wish. Never supply a missing choice.
+    if len(rows) != 3:
+        return
+    limits = [c['text'] for c in rows[0]['required_conditions']]
+    if intent is not None and not _mentor_review(intent, limits):
+        return
+    minutes = [m[1] for c in limits if (m := re.fullmatch(r'手伝えるのは([1-9１-９][0-9０-９]?分)まで。?', c))]
+    if len(minutes) != 1 or not any(re.fullmatch(r'資料の作成は引き受けない。?', c) for c in limits):
+        return
+    time = minutes[0]
+    options = {
+        '空き時間を伝える自分': (
+            r'自分の空き時間を後輩に伝えます。その範囲内で確認の時間を合わせます。',
+            f'予定を確かめて、{time}以内で資料を確認できる時間を後輩に伝えます。'
+            '自分の時間も守りながら相談に応じる先輩を、どう感じますか？',
+            'お互いの空き時間が合うかは、まだ分かりません。', '予定を見て、使える時間を伝えること', '二人の空き時間'),
+        '気になる点を聞く自分': (
+            r'後輩が気にしている箇所を聞き、そこだけ一緒に確かめます。(?:作成の負担はかけません。)?',
+            f'後輩にどこを見てほしいか聞き、{time}を上限にその部分だけ一緒に確認しようと提案します。'
+            '後輩自身に考えてもらう部分を残すとしたら、どんな手助けを続けたいですか？',
+            '後輩がどこを一緒に確認したいかは、まだ分かりません。', '後輩の話を聞く時間を取ること', '一緒に確認したい箇所'),
+        '段取りを提案する自分': (
+            r'相談したい箇所を事前に共有してもらうよう提案し、効率的に確認を進めます。(?:全体的な作成は行いません。)?',
+            f'資料を確認する時間を{time}以内に収めるために、見てほしい箇所を先に知らせてもらえないか後輩に聞きます。'
+            '毎回このように相談の準備をするなら、続けたいことや変えたいことはありますか？',
+            '相談したい箇所を事前に共有できるかは、まだ分かりません。', '相談の前に要点の伝え方を決めること', '前もって共有できる時間'),
+    }
+    result = []
+    for row in rows:
+        title = row['label']
+        if title not in options:
+            return
+        pattern, *wording = options.pop(title)
+        if not re.fullmatch(pattern, row['nodes'][-2]['text']):
+            return
+        result.append((title, *wording))
+    return result
+
+
 def _multiple_limits_view(packet, reading, *, intent=None):
     """Conditions govern the choice, never its unknown consequence.
 
@@ -3708,7 +3770,11 @@ def _multiple_limits_view(packet, reading, *, intent=None):
                                   saved=intent is None, named=named, reflect=reflect)
         return dict(packet, scenarios=views) if views else None
     limits = [c['text'] for c in rows[0]['required_conditions']]
-    if reading == _FIRST_EXHIBIT:
+    if reading == _MENTOR:
+        views = _mentoring_choices(rows, intent)
+        if not views:
+            return None
+    elif reading == _FIRST_EXHIBIT:
         # A saved direction does not retain the wish. Validate the event
         # at creation and reconstruct only from the original receipt.
         wish = _FIRST_SHOW.fullmatch(intent or '')
@@ -4425,7 +4491,8 @@ def _realize_model_set(prepared, response, packet):
                    .removesuffix(_IF_CONSULTED_DECISION).removesuffix(_IF_ASK_TO_LISTEN)
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_WAIT_FOR_WORDS)
                    .removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
-                   .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP))
+                   .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP)
+                   .removesuffix(_IF_MENTOR_REVIEW))
     if instruction.endswith((INVITATION_REPLY, _IF_ASK_ALONG, TIMED_HELP, TIMED_HELP_V1)):
         context = _IF_REFLECTION_CONTEXT if _IF_REFLECTION_CONTEXT in instruction else _IF_DISTINCT_REASONS
         instruction = _IF_SELF_OVER_TIME + context + _IF_MULTIPLE_LIMITS
@@ -4538,6 +4605,10 @@ def _realize_model_set(prepared, response, packet):
     elif multiple and registration_group(limits, request.branch_intent.text):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
+    if combined is not None and reading is False and prepared.messages()[0]['content'].endswith(_IF_MENTOR_REVIEW):
+        mentoring = _multiple_limits_view(packet, _MENTOR, intent=request.branch_intent.text)
+        if mentoring is not None:
+            reading, combined = _MENTOR, mentoring
     if (combined is not None and reading is False and _NOTICE_INTENT.fullmatch(request.branch_intent.text)
             and not any(re.search(r'返事|返信|確認|応答|回答', item) for item in limits)):
         notice = _multiple_limits_view(packet, _NOTICE_ONLY, intent=request.branch_intent.text)

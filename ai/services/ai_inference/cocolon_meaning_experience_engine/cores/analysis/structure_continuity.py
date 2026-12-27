@@ -406,7 +406,15 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
         previous_axes = [axis for index, axis in enumerate(previous_axes) if index not in retired]
         previous_proof = [proof for index, proof in enumerate(previous_proof) if index not in retired]
     indices = sorted(eligible)
-    selected = _selection([current_proof[i] for i in indices], previous_proof or [])
+    prior_keys = previous_proof or []
+    if prior_keys and any(len(axis['node_refs']) > 2 for axis in axes):
+        from .activity_series import TIME_EDGE, previous_anchors
+
+        if any(edge['label'] == TIME_EDGE for edge in json.loads(graph.edges_json)):
+            nodes = json.loads(graph.nodes_json)
+            prior_keys = [previous_anchors(axis, proof, current_proof, nodes)
+                          for axis, proof in zip(previous_axes, prior_keys, strict=True)]
+    selected = _selection([current_proof[i] for i in indices], prior_keys)
     if selected is None:
         return None
     selected = [(indices[fresh], tied) for fresh, tied in selected]

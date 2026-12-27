@@ -4830,7 +4830,9 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             scenes[0]['node_kind'] = 'STATE_CONTEXT'
         if candidate.get('answer_context'):
             scenes[0]['node_kind'] = 'STATE_CONTEXT' if candidate['connection'] else 'SELF_POSITION'
-        if len(nodes) + len(scenes) > 24 or (candidate['connection'] and len(edges) >= 48):
+        time_captions = candidate.get('time_captions')
+        link_count = len(time_captions) if time_captions else int(bool(candidate['connection']))
+        if len(nodes) + len(scenes) > 24 or len(edges) + link_count > 48:
             continue
         proofs_by_scene = [dict(records=node['record_refs'],
                                roots=[root['evidence_id'] for root in node['evidence_refs']]) for node in scenes]
@@ -4847,7 +4849,24 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
         records = sorted({record for scene in proofs_by_scene for record in scene['records']})
         contrasts = []
         connection = candidate['connection']
-        if connection:
+        if time_captions:
+            from itertools import combinations
+
+            # One anchor per independent record fits the four-root continuity
+            # contract. Each node retains *all* original fields, including the
+            # action when the aim was entered in a separate field.
+            if (not candidate.get('activity_times') or not connection or not 3 <= len(scenes) <= 4
+                    or len(records) != len(scenes) or len(time_captions) != len(scenes) - 1
+                    or any(len(s['records']) != 1 or not s['roots'] for s in proofs_by_scene)):
+                continue
+            anchors = [(s['records'][0], s['roots'][0]) for s in proofs_by_scene]
+            chosen_roots = sorted({root for _, root in anchors})
+            if len(chosen_roots) != len(scenes):
+                continue
+            for (record, root), (other_record, other_root) in combinations(anchors, 2):
+                contrasts.append(dict(records=sorted([record, other_record]), roots=sorted([root, other_root]),
+                                      different_choices=True))
+        elif connection:
             if len(records) != 2 or any(len(scene['records']) != 1 for scene in proofs_by_scene):
                 continue
             if not candidate.get('answer_context'):
@@ -4875,8 +4894,9 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             caption = visible['criterion']
             if candidate.get('paired_summary') and len(visible['description']) <= 160:
                 caption = visible['description']
-            edges.append(dict(edge_ref=f'e{len(edges) + 1}', from_ref=refs[0], to_ref=refs[1], relation_kind=relation,
-                              label=label, explanation=caption))
+            for i, explanation in enumerate(time_captions or [caption]):
+                edges.append(dict(edge_ref=f'e{len(edges) + 1}', from_ref=refs[i], to_ref=refs[i+1],
+                                  relation_kind=relation, label=label, explanation=explanation))
         axes.append(dict(visible, node_refs=refs))
         proofs.append(proof)
         original_roots.append(dict(proof, title=visible['title']))

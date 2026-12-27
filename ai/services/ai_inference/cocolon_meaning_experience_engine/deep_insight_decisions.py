@@ -73,7 +73,8 @@ _REQUEST = re.compile(
 _CALENDAR_PERSON = rf"(?:{_PERSON}|家族|両親)"
 _SCHEDULE = r"(?:(?:翌朝|翌日|次の日|次の朝)の予定|予定表?|日程|勤務表|シフト|手帳|カレンダー)"
 _LOGISTICS = r"(?:(?:最終バス|最終電車)(?:の(?:時刻|時間))?|(?:リハーサル|本番)の(?:開始|終了)?(?:時刻|時間)|(?:(?:会場|現地|集合場所|目的地)までの|帰りの|往復の)?(?:移動|所要)時間|帰りの(?:電車|バス|新幹線)の(?:時間|時刻)|会費|(?:集合|開始|終了|出発|到着|解散|受付|開場|開演|終演)(?:時間|時刻)|集合場所|会場|場所|(?:必要な)?持ち物|交通費|参加費|(?:始発|終電)(?:の?(?:時刻|時間))?)"
-_WORK_DETAILS = r"(?:担当範囲|担当内容|(?:作業|勤務|準備)(?:にかかる)?時間|仕事内容|作業内容|作業量|締め?切り|締切|期限)"
+_DOCUMENT_DETAILS = r"(?:(?:提出|入稿)(?:期限|日|の締め?切り)|(?:資料の|原稿の|発表資料の)?(?:ページ数|枚数|分量|文字数))"
+_WORK_DETAILS = rf"(?:{_DOCUMENT_DETAILS}|担当範囲|担当内容|(?:作業|勤務|準備)(?:にかかる)?時間|仕事内容|作業内容|作業量|締め?切り|締切|期限)"
 _CHECK_ITEM = rf"(?:{_SCHEDULE}|{_LOGISTICS}|{_WORK_DETAILS})"
 # The whole phrase must describe what the writer checked. In particular, a
 # second item after と cannot introduce a new speaker, a reason or a reply.
@@ -238,6 +239,11 @@ class TaskReply(Decision):
 
     def matches(self, quote):
         # A bare verb repeated in both clauses cannot identify just one.
+        # Only a whole, explicitly checked lead-in may recover the one
+        # directly attached reply. Rebind and review its literal sentence.
+        if (self.adjacent_reply and self.checked and self.quote == quote + self.act
+                and quote.endswith("てから") and re.fullmatch(_CALENDAR_CHECK, quote[:-3])):
+            return True
         if self.adjacent_reply and quote == "。".join(self.context):
             return True
         return (self.quote.endswith(quote) and quote.endswith(self.act)

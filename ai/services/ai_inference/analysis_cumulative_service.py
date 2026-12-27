@@ -870,7 +870,7 @@ def prepare_cumulative_category_units(owner, snapshot, *, prompt_version='select
     """Current category-aware 4B preparation; legacy saved probes stay v1."""
     from dataclasses import replace
     from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
-        prepare_analysis_model_quoted_parent_units, QUOTED_PARENT_CATEGORY_PROFILE)
+        prepare_analysis_model_quoted_parent_units)
     request = replace(_cumulative_model_request(owner, snapshot), selected_category_context=True)
     return prepare_analysis_model_quoted_parent_units(request, source_guard=snapshot['guard'],
         prompt_version=prompt_version)
@@ -1602,6 +1602,44 @@ async def capture_due_monthly_maps():
     return captured
 
 
+def _joins_quoted_activity_scenes(artifact, axes, proofs):
+    """A comparison may replace isolated quotations only if it keeps every original."""
+    if not axes or len(axes) != 3 or not proofs or len(proofs) != 3:
+        return False
+    if any(axis['scope'] != 'in_this_record' for axis in axes):
+        return False
+    from cocolon_meaning_experience_engine.cores.analysis.activity_times import TIME_EDGE, _read
+    from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
+
+    graph = artifact.graph
+    selected = json.loads(graph.overview_json).get('primary_structures', [])
+    news = json.loads(graph.meaning_review_json).get(REVIEW_KEY, [])
+    if len(selected) != 1 or len(news) != 1 or selected[0]['scope'] != 'across_records':
+        return False
+    nodes, edges = json.loads(graph.nodes_json), json.loads(graph.edges_json)
+    if (len(nodes) != 3 or len(edges) != 2 or any(e['label'] != TIME_EDGE for e in edges)
+            or selected[0]['node_refs'] != [node['node_ref'] for node in nodes]
+            or len(news[0]['records']) != 3 or len(news[0]['contrasts']) != 3):
+        return False
+    for axis, proof, node in zip(axes, proofs, nodes, strict=True):
+        if (node['record_refs'] != proof['records'] or len(proof['records']) != 1
+                or proof['records'][0] not in news[0]['records'] or proof['contrasts']
+                or [r['field_path'] for r in node['evidence_refs']] != ['memo', 'memo_action']
+                or sorted(r['evidence_id'] for r in node['evidence_refs']) != proof['roots']):
+            return False
+        # Recognize the former literal two-field wording only. A saved
+        # interpretation, even one about the same day, must retain its slot.
+        memo, comma, action = node['explanation'].removesuffix('。').partition('、')
+        reading = _read(node['explanation'])
+        if not comma or not reading or not reading.purpose:
+            return False
+        criterion = f'この場面では、{action}と記録しています。'
+        if (axis['title'] != f'{action}場面' or axis.get('criterion') != criterion
+                or axis['description'] != criterion + f'そのとき、{memo}と記録しています。'):
+            return False
+    return True
+
+
 def _adds_proven_map_comparison(current_projection, projection, ordinary_proofs):
     """A verified comparison can improve a same-source map of individual scenes."""
     from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import valid_axis_proof
@@ -1785,6 +1823,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                     raise HTTPException(503, 'analysis_model_source_unavailable') from None
             expected_id = None
             prefer_existing = False
+            joins_quoted_scenes = False
             # Revalidate the same comparison and ordering proofs after an upgrade.
             # Never use the previous display text as a new user record.
             if semantic_source and watashi_map_plan_allowed(tier) and version == 'karen.v3':
@@ -1808,8 +1847,13 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         if error.status_code >= 500 and paid_only and not await has_watashi_map_plan(owner):
                             return _response(None, monthly=monthly, tier='free')
                         raise
-                artifact = await asyncio.to_thread(reconcile_admitted_structure_order, artifact, axes, proof,
-                                                   prepared=prepared)
+                # On an explicit refresh of the same source, three quoted
+                # scenes can become one comparison without dropping a scene.
+                if force and current_row and not monthly:
+                    joins_quoted_scenes = _joins_quoted_activity_scenes(artifact, axes, proof)
+                artifact = await asyncio.to_thread(reconcile_admitted_structure_order, artifact,
+                                                   [] if joins_quoted_scenes else axes,
+                                                   [] if joins_quoted_scenes else proof, prepared=prepared)
                 if isinstance(artifact, DisprovenPriorStructures):
                     if monthly or current_row is not None:
                         return _unaccepted_plus_refresh(current_row, monthly=monthly, coverage=coverage, tier=tier)
@@ -1854,6 +1898,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             improves_saved_scenes = bool(watashi_map_plan_allowed(tier) and force and current_row and not monthly
                 and _adds_proven_map_comparison(current_row['content_json']['watashiMap'], projection,
                                                 review.get('original_ordinary_structure_roots', ())))
+            improves_saved_scenes = improves_saved_scenes or joins_quoted_scenes
             if improves_saved_scenes:
                 expected_id = current_row['id']
             if paid_only and not await has_watashi_map_plan(owner):
