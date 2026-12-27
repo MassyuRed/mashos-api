@@ -182,14 +182,31 @@ _INTENT_ACTIVITY = (
     ('', '散歩を?し', '散歩を?しよう', '散歩を?する',
      rf'散歩(?:を?し|が?でき)(?:た|なかった|{_POLITE_PAST})|(?:散歩[はを])?やめた'),
 )
+_QUANTITY = (r'(?:[1-9１-９][0-9０-９]{0,2}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])'
+             r'[ 　]{0,2}(?P<unit>分間?|時間(?:半|[1-5１-５]?[0-9０-９]分)?|ページ|行|回|個|冊|曲|枚|'
+             r'キロ(?:メートル)?|メートル|km|歩|駅分)'
+             r'(?:くらい|ぐらい|ほど|程度)?(?P<limit>しか|だけ)?')
+_GOAL = rf'(?P<amount>約?{_QUANTITY})'
+
+
+def _intent_prefixes(obj):
+    # Both 本を十ページ読む and 十ページ本を読む are possible. Keep
+    # the counter outside the object and permit at most one per field.
+    if not obj:
+        return (_GOAL + '?',)
+    target = rf'(?P<target>(?:{obj})を)(?:{_PACE})?'
+    return target + _GOAL + '?', _GOAL + target
+
+
 _INTENT_PATTERNS = tuple(
-    (re.compile(_CONTEXT + (rf'(?P<target>(?:{obj})を)(?:{_PACE})?' if obj else '')
+    (re.compile(_CONTEXT + prefix
                 + rf'(?:(?:{stem}(?:たい|たかった)(?:です)?|{volition}と思(?:った|ってい?た|っていました|いました)|'
                   rf'{plain}(?:つもり|予定)(?:だった|でした))'
                   r'(?:(?P<link>けど|けれども?|のに|が|ので|から|のですが)、?|。)?'
                   rf'|(?P<continuation>{stem}たくて|{volition}と思って)、?)'),
-     re.compile(outcome))
-    for obj, stem, volition, plain, outcome in _INTENT_ACTIVITY)
+     re.compile(outcome), stem.replace('を?', '') + 'ました')
+    for obj, stem, volition, plain, outcome in _INTENT_ACTIVITY
+    for prefix in _intent_prefixes(obj))
 _OUTCOME_START = re.compile(
     r'(?:(?:雨が降ってい?た|仕事が長引いた|時間がなかった|疲れてい?た)(?:ので|から)、?'
     rf'|(?:仕事が長引いて|時間がなくて|疲れて)、?)?(?:結局、?|なかなか)?{_CONTEXT}')
@@ -204,9 +221,16 @@ def _intent_and_outcome(memo, action):
                          and action.removesuffix('。').endswith(('なかった', 'ませんでした'))
                          and memo.removesuffix('。').endswith(('たい', 'たいです'))):
         return None
-    for intention, result in _INTENT_PATTERNS:
+    for intention, result, completed in _INTENT_PATTERNS:
         match = intention.fullmatch(memo, tomorrow.end() if tomorrow else 0)
         if not match:
+            continue
+        target = match.groupdict().get('target')
+        # Use the same counter rules for a goal and for a result. The
+        # completed form exists only for matching, never for display.
+        # A duration and a page count need not share a unit. We never
+        # compare their values or decide whether the goal was reached.
+        if match['amount'] and not _measured_activity((target or '') + match['amount'] + completed):
             continue
         event = action.removesuffix('。')
         joined = match['link'] or match['continuation']
@@ -215,7 +239,6 @@ def _intent_and_outcome(memo, action):
         if event.endswith(('なかった', 'ませんでした')):
             event = event.removeprefix('少ししか')
         event = _OUTCOME_START.sub('', event, count=1)
-        target = match.groupdict().get('target')
         predicate = event.removeprefix(target) if target else event
         if result.fullmatch(predicate) or _measured_outcome(event, target, result):
             return (memo + action,) if joined else (memo, action)
@@ -576,10 +599,6 @@ _MEASURE_CONTEXT = re.compile(
     r'(?:緊張し|疲れ)(?:た|ました)|明日[もは]早い|忙しかった|達成感があった|'
     r'うれしかった|練習を続けたい|やっと一息つけた)')
 _MEASURE_LINK = re.compile(_MOOD_LEAD + r'(?:気分転換が?し|体を動かし|(?:でも)?続け)たくて、?')
-_QUANTITY = (r'(?:[1-9１-９][0-9０-９]{0,2}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])'
-             r'[ 　]{0,2}(?P<unit>分間?|時間(?:半|[1-5１-５]?[0-9０-９]分)?|ページ|行|回|個|冊|曲|枚|'
-             r'キロ(?:メートル)?|メートル|km|歩|駅分)'
-             r'(?:くらい|ぐらい|ほど|程度)?(?P<limit>しか|だけ)?')
 _MEASURE_WHEN = rf'(?:(?:{_TIME}|お昼|毎朝|毎晩|毎日|(?:朝食|昼食|夕食|食事)[前後])(?:は|も|に)?、?)?'
 _DISTANCE = ('キロ', 'キロメートル', 'メートル', 'km')
 _MEASURED = re.compile(

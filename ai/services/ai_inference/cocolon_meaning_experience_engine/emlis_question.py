@@ -174,7 +174,7 @@ _UNEXPLAINED_FEELING = re.compile(
     r"(?:(?:今日|今|きょう|いま)(?:は|も)?[、,\s]*)?"
     r"(?:(?P<first_person>私|わたし|僕|ぼく|俺|おれ|自分)(?:は|も)[、,\s]*)?"
     r"(?:(?P<intensity>本当に|ほんとうに|とても|すごく|かなり|少し|ちょっと)[、,\s]*)?"
-    r"(?:(?P<adjective>(?:つら|辛|しんど|苦し|悲し|怖|こわ|寂し|さびし|さみし|嬉し|うれし)"
+    r"(?:(?P<adjective>(?:つら|辛|きつ|しんど|苦し|悲し|怖|こわ|寂し|さびし|さみし|嬉し|うれし)"
     r"(?:かった|い))(?:んです|のです|です)?|"
     r"(?P<nominal>不安|安心|幸せ)(?:(?P<past>だった|でした)(?:んです|のです)?|だ|です|なんです|なのです)?)"
     r"[。．.!！]*"
@@ -461,11 +461,19 @@ def standalone_feeling_match(memo, memo_action):
 def standalone_feeling_witness(normalized, plan):
     match = standalone_feeling_match(str(normalized.get("memo", "")),
         str(normalized.get("memo_action", "")))
-    if not match or plan.input_profile.material_quality != "short_state_sufficient":
+    # The generic planner also reads "きつい" as a fact (e.g. a tight
+    # fit). Only the complete standalone self report has no stated object.
+    if not match:
+        return None
+    bare = (match['adjective'] in ('きつい', 'きつかった')
+            and plan.input_profile.material_quality == "grounded")
+    if not bare and plan.input_profile.material_quality != "short_state_sufficient":
         return None
     reactions = tuple(row for row in plan.nuclei if row.source_fields == ("memo",)
                       and row.retention == "required" and row.grounding_kind == "explicit"
-                      and row.semantic_frame.actor == "current_user" and row.semantic_frame.modality == "feeling"
+                      and row.semantic_frame.actor == "current_user"
+                      and (row.kind == "event" and row.semantic_frame.modality == "fact"
+                           if bare else row.semantic_frame.modality == "feeling")
                       and len(row.source_span_ids) == 1)
     if len(reactions) != 1:
         return None
@@ -479,6 +487,7 @@ def _feeling_circumstance_candidate(thread, plan, *, parent_request_id, respect_
     witness = standalone_feeling_witness(original.normalized_current_input, plan)
     if witness is None:
         return None
+    from .observation_setting import feeling_in_context
     match, reaction = witness
     control = thread.control.question_control_context
     target = identity("emlis-target", original.envelope.envelope_id,
@@ -492,7 +501,7 @@ def _feeling_circumstance_candidate(thread, plan, *, parent_request_id, respect_
         control.asked_target_refs if respect_control else (), "source_bound_feeling_circumstance_missing")
     question = EmlisClarificationV1(identity("emlis-question", thread.control.thread_id, target),
         parent_request_id, thread.control.thread_id, original.envelope.envelope_id, decision,
-        feeling_prompt(match))
+        feeling_in_context(match, original.normalized_current_input, feeling_prompt(match)))
     return decision, question
 
 
@@ -4317,7 +4326,22 @@ class OpenExperience(NamedTuple):
 
     @property
     def initial_check(self):
-        return bool(_FIRST_CHECK.match(self.daily_preparation) or _ONLY_ITEM.match(self.daily_preparation))
+        return bool(_FIRST_CHECK.match(self.daily_preparation) or _ONLY_ITEM.match(self.daily_preparation)
+                    or self.reviewed_material)
+
+    @property
+    def reviewed_material(self):
+        # This is a completed review, not a completed draft or a sent reply.
+        # Only use the whole action that has already passed its own verb and
+        # object check. The new forms did not previously issue a question.
+        task = self.daily_choice
+        action = _preparation_base(self.daily_preparation or '')
+        if task == 'timing':
+            return 'の下書きを' in action
+        if task == 'start_writing':
+            return bool(re.fullmatch(r'(?:資料|ノート|メモ|参考資料|下書き)を(?:読み返し|見直し|読み直し)(?:た|ました)', action)
+                        and not action.startswith('資料を読み返し'))
+        return False
 
     @property
     def multiple_checks(self):
@@ -4526,7 +4550,8 @@ _EVERYDAY_ACTIONS = {
     'day': re.compile(r'(?:天気予報|天気|予定|カレンダー|時刻表|地図)を(?:見|調べ|確認し)(?:た|ました)'),
     'purchase': re.compile(r'(?:値段|価格|予算|残高|口コミ|レビュー|サイズ|重さ|容量|寸法|素材|在庫|色)を(?:見|調べ|確認し|比べ)(?:た|ました)|'
                            r'(?:口コミ|レビュー)を(?:読んだ|読みました)'),
-    'timing': re.compile(r'(?:メール|メッセージ|LINE|連絡|内容|文面)を(?:確認した|確認しました|読んだ|読みました|読み返した|読み返しました)'),
+    'timing': re.compile(r'(?:返事|返信|メール|メッセージ|LINE)の下書きを(?:見直し|読み返し|確認し)(?:た|ました)|'
+                         r'(?:メール|メッセージ|LINE|連絡|内容|文面)を(?:確認した|確認しました|読んだ|読みました|読み返した|読み返しました)'),
 }
 
 
@@ -4553,7 +4578,7 @@ _HELD_INTENT = re.compile(
 # date or opening a book establishes neither progress nor its absence.
 _TASK_INTENT = re.compile(
     _DECISION_SELF +
-    rf'(?P<intent>(?P<start_writing>(?:{_TIMED_TASKS["writing"].objects})を(?:書き|仕上げ|まとめ)たい)|'
+    rf'(?P<intent>(?P<start_writing>(?:{_TIMED_TASKS["writing"].objects}|資料|文章|発表原稿|発表資料|説明文)を(?:書き|仕上げ|まとめ)たい)|'
     r'(?P<start_study>(?:(?:英語|試験|資格|テスト|受験)の)?勉強を(?:し|始め|進め)たい|'
     r'(?:宿題|課題|予習|復習)を(?:し|やり|進め)たい)|'
     r'(?P<start_cleaning>(?:(?:自分の)?(?:部屋|机の上|家|台所|キッチン|本棚)を)?'
@@ -4564,7 +4589,8 @@ _TASK_INTENT = re.compile(
     r'(?:始められて|取り[掛か]かれて|手を[付つ]けられて)い(?:ない(?:です)?|ません)|'
     r'後回しにしてい?(?:る|ます)|先延ばしにしてい?(?:る|ます))' + _DAILY_EXPLANATION)
 _TASK_PREPARATIONS = {
-    'start_writing': r'(?:資料|提出期限|期限|締め?切り?)を(?:確認し|見)(?:た|ました)|資料を読み返し(?:た|ました)',
+    'start_writing': r'(?:資料|提出期限|期限|締め?切り?)を(?:確認し|見)(?:た|ました)|'
+                     r'(?:資料|ノート|メモ|参考資料|下書き)を(?:読み返し|見直し|読み直し)(?:た|ました)',
     'start_study': r'(?:教科書|参考書|問題集|ノート)を(?:開いた|開きました|用意した|用意しました)|'
                    r'(?:試験日|範囲|予定表|時間割)を(?:確認し|見)(?:た|ました)',
     'start_cleaning': r'(?:掃除道具|ゴミ袋|ごみ袋)を用意し(?:た|ました)|'
@@ -4641,7 +4667,9 @@ def _held_intent(match, action):
     subject = match['intent']
     observed = f'{subject}{link}、{state}のですね。'
     prompt = observed + '今、気になっていることはありますか？'
-    if _limited_check(action):
+    if kind == 'start_writing' and re.search(r'(?:見直し|読み直し|(?:ノート|メモ|下書き|参考資料)を読み返し)(?:た|ました)$', _preparation_base(action)):
+        prompt = observed + '書き始める前に、何か気にかかっていることはありますか？'
+    elif _limited_check(action):
         if kind == 'decline' and '下書き' in action:
             prompt = observed + '返事をする前に、何か気になることはありますか？'
         elif kind == 'start_writing':
@@ -4787,6 +4815,8 @@ def _everyday_choice(memo, action):
         prompt = f'{subject}、今の時点で気になることはありますか？'
     elif _limited_check(action) and kind == 'travel' and subject.startswith('帰りは'):
         prompt = f'{subject}、選ぶときに気になることはありますか？'
+    elif kind == 'timing' and 'の下書きを' in action:
+        prompt = observed + '返事をするうえで、今、気になっていることはありますか？'
     elif action and (_FIRST_CHECK.match(action) or _ONLY_ITEM.match(action)) and kind in ('timing', 'meal'):
         prompt = observed + ('返事をする時間について、何か気になることはありますか？' if kind == 'timing' else
                              'どちらにするか考えるとき、気になることはありますか？')
@@ -5229,7 +5259,9 @@ def _preparation_followup(scene, rows, previous):
         particle = '' if topic.endswith('か') else 'が'
         modifier = first['mood'] + 'な' if first['mood'] else '気になる'
         concern = topic + particle + (first.groupdict().get('degree') or '') + modifier
-        if scene.task_difficulty:
+        if scene.reviewed_material and kind == 'start_writing':
+            ask = f'{concern}のですね。少し手をつけるとしたら、何から始めたいですか？'
+        elif scene.task_difficulty:
             ask = f'{concern}中で、{scene.task_approach}としたら、どんなふうに取り組みたいですか？'
         elif kind == 'decline':
             ask = f'{concern.removesuffix("な")}とのことですが、相手にはどんなふうに伝えたいですか？'
@@ -5248,7 +5280,9 @@ def _preparation_followup(scene, rows, previous):
             return previous
         return 'pending_wish', ask
     wish = rows[1]['wish']
-    if scene.task_difficulty:
+    if scene.reviewed_material and kind == 'start_writing':
+        ask = f'「{wish}」と伺いました。実際に書くとき、どんなことを大切にしたいですか？'
+    elif scene.task_difficulty:
         ask = f'{wish}のですね。{scene.task_approach}うえで、何を大切にしたいですか？'
     elif kind == 'decline':
         ask = f'{wish}のですね。断りの返事をするとき、何を大切にしたいですか？'
@@ -6248,6 +6282,13 @@ def validate_question_binding(thread: AdmittedEmlisThread, plan) -> None:
         # Only the previous wording for this exact target can be substituted.
         if question == replace(canonical, prompt_private=legacy_question_prompt(canonical.prompt_private)):
             return
+        if canonical.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE:
+            witness = standalone_feeling_witness(thread.original.normalized_current_input, plan)
+            if witness:
+                previous = feeling_prompt(witness[0])
+                if any(question == replace(canonical, prompt_private=prompt)
+                       for prompt in (previous, legacy_question_prompt(previous))):
+                    return
         if canonical.decision.target_kind == PERSONAL_UNSPECIFIED_CONCERN:
             # Only the historical display wording may differ. Its target,
             # source proof, request binding and question ID still must match.

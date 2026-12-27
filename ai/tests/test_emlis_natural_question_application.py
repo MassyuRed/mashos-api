@@ -12,7 +12,7 @@ import httpx
 import pytest
 
 from test_emlis_q2_application import run, answer
-from test_emlis_q3_application import qdb
+from test_emlis_q3_application import qdb as qdb  # noqa: PLC0414
 from cocolon_meaning_experience_engine.natural_reply import (
     SOURCE_CONTEXT_VERSION, NaturalReply, build_natural_reply_messages)
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE
@@ -36,8 +36,22 @@ def _question_only(dto):
 
 @pytest.fixture
 def natural_questions(qdb, monkeypatch):
+    import health_consent_guard as consent
+
+    # Outbound calls still run the real receipt check, even on MockTransport.
+    # A second account may supply unrelated history, never the request owner.
+    token = None
+
     def create(*, tier='free', memo=ONE, enabled=True):
+        nonlocal token
         user, parent = str(uuid4()), str(uuid4())
+        if token is None:
+            async def receipt(name, payload, **kwargs):
+                assert name == 'emlis_server_health_consent' and payload == {'p_user_id': user}
+                return httpx.Response(200, json={'version': 'synthetic', 'revision': 1, 'granted': True})
+
+            monkeypatch.setattr(consent, 'sb_post_rpc', receipt)
+            token = consent.bind_owner(user, 'synthetic', 1)
         qdb.query('insert into auth.users values ($1)', [user])
         qdb.query('insert into public.profiles values ($1,$2)', [user, tier])
         qdb.query("insert into public.emotions values ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',$3,'',"
@@ -68,7 +82,11 @@ def natural_questions(qdb, monkeypatch):
         return user, parent, service, calls
 
     monkeypatch.setattr(emlis_thread_store, 'sb_post_rpc', qdb.rpc)
-    return create
+    try:
+        yield create
+    finally:
+        if token is not None:
+            consent.reset_owner(token)
 
 
 def test_independent_consulting_action_does_not_block_first_natural_reply(natural_questions, qdb):
@@ -2144,7 +2162,7 @@ def test_underspecified_feeling_gets_one_bound_question_and_an_event_answer(natu
     service.natural_reply_source = provider
     initial = run(service.start(user, parent))
     assert initial['state'] == 'AWAITING_ANSWER', initial
-    assert initial['pending_question']['text'] == 'どんなことがつらかったですか？'
+    assert initial['pending_question']['text'] == 'お仕事でどんなことがつらかったですか？'
     assert initial['body_state'] == 'PRE_QUESTION'
 
     for invisible in ('\u200b', ' \u2060\u2066\u2069 '):
@@ -2223,7 +2241,7 @@ def test_paid_distress_reply_preserves_answered_circumstance_on_reread(
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
     _question_only(started)
-    assert started['pending_question']['text'] == 'どんなことがつらかったですか？'
+    assert started['pending_question']['text'] == 'お仕事でどんなことがつらかったですか？'
     completed = run(answer(owner, user, started, written))
     assert (completed['state'], completed['body_state'], completed['answer_assessment']) == (
         'COMPLETED', 'REFINED', 'RESOLVED')
@@ -2288,7 +2306,7 @@ def test_plus_standalone_feeling_keeps_only_the_receiving_text_before_its_questi
         return
     assert dto['state'] == 'AWAITING_ANSWER' and dto['issued_count'] == 1
     assert _archived_text(owner, user, parent, dto) == opening
-    assert dto['pending_question']['text'] == 'なにが悲しかったんですか？'
+    assert dto['pending_question']['text'] == '今日は、お仕事でどんなことが悲しかったですか？'
     receipt, = receipts
     assert receipt['reply']['text'] == opening
     assert receipt['writer_context_version'] == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION
@@ -2485,7 +2503,7 @@ def test_plus_question_scopes_each_current_reply_and_reuses_saved_receipts(
         operation_id=pending['operation_id']))
     assert started['state'] == 'AWAITING_ANSWER' and started['issued_count'] == 1
     assert _archived_text(owner, user, parent, started) == expected_opening
-    assert started['pending_question']['text'] == 'なにがつらかったんですか？'
+    assert started['pending_question']['text'] == 'お仕事でどんなことがつらかったですか？'
     assert len(messages) == 3
     assert run(owner.get(user, parent))['pending_question'] == started['pending_question']
 
@@ -2577,7 +2595,7 @@ def test_plus_bound_answer_keeps_frequency_on_the_authored_visitor(
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
     _question_only(started)
-    assert started['pending_question']['text'] == 'どんなことが寂しかったですか？'
+    assert started['pending_question']['text'] == '今日は、日々の暮らしの中でどんなことが寂しかったですか？'
     server_saved = False
 
     async def rpc(name, payload, **kwargs):
@@ -2657,7 +2675,7 @@ def test_plus_answer_keeps_an_unfamiliar_sight_tied_to_its_written_route(
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
     _question_only(started)
-    assert started['pending_question']['text'] == 'どんなことが不安ですか？'
+    assert started['pending_question']['text'] == '今日は、日々の暮らしの中でどんなことが不安ですか？'
     result = run(answer(owner, user, started, written))
     assert result['state'] == 'COMPLETED' and result['issued_count'] == 1
     assert result['current_observation']['text'] == expected
@@ -2720,7 +2738,7 @@ def test_plus_bound_answer_keeps_a_witnessed_barrier_at_the_written_scope(
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
     _question_only(started)
-    assert started['pending_question']['text'] == 'どんなことが不安でしたか？'
+    assert started['pending_question']['text'] == '今日も、日々の暮らしの中でどんなことが不安でしたか？'
     result = run(answer(owner, user, started, written))
     assert result['state'] == 'COMPLETED' and result['issued_count'] == 1
     assert result['answer_assessment'] == 'RESOLVED'
@@ -2852,15 +2870,17 @@ def test_plus_bound_answers_do_not_share_history_only_through_feeling_degree_or_
     _question_only(old_started)
     expected_old_question = ('「来月の先行き」について、どんなことが不安ですか？'
         if scenario == 'future-other-topic' else '「この先」について、どんなことが不安ですか？'
-        if future_history else 'どんなことが不安ですか？' if river_history else 'どんなことが寂しかったですか？')
+        if future_history else '今、日々の暮らしの中でどんなことが不安ですか？' if river_history else '今日は、日々の暮らしの中でどんなことが寂しかったですか？')
     assert old_started['pending_question']['text'] == expected_old_question
     old_saved = run(answer(owner, user, old_started, older_answer))
     assert old_saved['state'] == 'COMPLETED'
     assert old_saved['answer_assessment'] == ('UNRESOLVED' if future_history else 'RESOLVED')
     opened = run(owner.start(user, parent))
     _question_only(opened)
-    assert opened['pending_question']['text'] == ('どんなことが不安ですか？' if future_history or river_history
-                                                 else 'どんなことが悲しいですか？')
+    expected_current = ('今日は、日々の暮らしの中でどんなことが不安ですか？' if river_history else
+                        '今、日々の暮らしの中でどんなことが不安ですか？' if future_history else
+                        '今、日々の暮らしの中でどんなことが悲しいですか？')
+    assert opened['pending_question']['text'] == expected_current
     timed_out = False
 
     async def rpc(name, payload, **kwargs):
@@ -2956,7 +2976,7 @@ def test_plus_answer_filters_old_records_matched_only_by_inflection(
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
     _question_only(started)
-    assert started['pending_question']['text'] == 'どんなことが寂しかったですか？'
+    assert started['pending_question']['text'] == '今日は、日々の暮らしの中でどんなことが寂しかったですか？'
 
     save_failed = False
 
@@ -4058,8 +4078,8 @@ def test_only_terminal_thought_reporting_does_not_link_initial_history():
 
 
 @pytest.mark.parametrize(('memo', 'action', 'enabled', 'expected_question'), [
-    ('本当にしんどかった。', '', True, 'どんなことがしんどかったですか？'),
-    ('嬉しかったです。', '', True, 'どんなことが嬉しかったですか？'),
+    ('本当にしんどかった。', '', True, 'お仕事でどんなことがしんどかったですか？'),
+    ('嬉しかったです。', '', True, 'お仕事でどんなことが嬉しかったですか？'),
     ('仕事が終わらなくてつらかった。', '', True, None),
     ('つらかったんです', '会議で発表した。', True, None),
     ('「つらかった」と友人が言いました。', '', True, None),
@@ -4095,7 +4115,7 @@ def test_application_feeling_question_respects_plan_and_ignores_old_preference(
     assert snapshot['thread']['data'].get('natural_context_update_enabled') is (True if uses_context else None)
     assert dto['started_question_limit'] == dto['question_limit'] == limit
     assert dto['issued_count'] == bool(limit)
-    assert (dto['pending_question'] or {}).get('text') == ('どんなことがつらかったですか？' if limit else None)
+    assert (dto['pending_question'] or {}).get('text') == ('お仕事でどんなことがつらかったですか？' if limit else None)
     assert dto['state'] == ('AWAITING_ANSWER' if limit else 'COMPLETED')
     if limit:
         _question_only(dto)
@@ -5304,7 +5324,7 @@ def test_plus_standalone_past_feeling_preserves_temporal_scope_on_reread(
     expected = opening + (following or '「少し寂しかった」と伝えてくださったことを、Emlisは受け取りました。')
     assert started['state'] == 'AWAITING_ANSWER' and started['issued_count'] == 1
     assert _archived_text(owner, user, parent, started) == expected
-    assert started['pending_question']['text'] == 'なにが寂しかったんですか？'
+    assert started['pending_question']['text'] == 'お仕事でどんなことが寂しかったですか？'
     assert run(owner.get(user, parent)) == started
 
     completed = run(answer(owner, user, started, written))
@@ -5398,7 +5418,7 @@ def test_plus_refined_receives_a_report_without_inventing_a_change_in_the_relati
     owner = _active_application_owner(monkeypatch, provider, 'paid')
     started = run(owner.start(user, parent))
     _question_only(started)
-    assert started['state'] == 'AWAITING_ANSWER' and started['pending_question']['text'] == 'どんなことが寂しかったですか？'
+    assert started['state'] == 'AWAITING_ANSWER' and started['pending_question']['text'] == 'お仕事でどんなことが寂しかったですか？'
     completed = run(answer(owner, user, started, written))
     assert completed['state'] == 'COMPLETED' and completed['issued_count'] == 1
     assert completed['current_observation']['text'] == expected
@@ -5798,8 +5818,6 @@ def test_plus_answer_keeps_order_in_the_current_condition_with_history(natural_q
     full_condition = "どの写真を残すか先に自分で決められるなら"
     short_condition = full_condition.replace("先に", "")
     written = full_condition + "、友人と整理したいです。"
-    opening = ("古い写真を一人で整理するのは好きだと思っていたんですね。"
-               "友人と整理したくなるときは、まだ分からないんですね。")
     reply = short_condition + "、友人と整理したいんですね。"
     follow = "友人と整理するときに何を自分で決めておきたいのか聞けて、Emlisはうれしいです。"
     if history == "related":

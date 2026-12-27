@@ -350,7 +350,7 @@ _IF_PREVIOUS_OPENING = 'もし別の選択をするとしたら（予測やお�
 _IF_OPENING = 'もし別の選択をするとしたら（予測やおすすめの順位を示すものではありません）'
 
 
-def _if_text(projection, *, legacy=False):
+def _earlier_if_text(projection, *, legacy=False):
     sections = [_IF_PREVIOUS_OPENING if legacy else _IF_OPENING]
     for scenario in projection['scenarios']:
         repeated = any(node['origin'] == 'USER_CHOICE' and node['visible_label'] == scenario['visible_label']
@@ -364,6 +364,59 @@ def _if_text(projection, *, legacy=False):
             if scenario[key] and not legacy:
                 sections.append(heading)
             sections.extend(scenario[key])
+    return '\n\n'.join(sections)
+
+
+_IF_READER_OPENING = ('もし、こんなふうに選んでみたら\n'
+                      'そのときの自分を思い浮かべてみてください。未来の予測や、おすすめの順番を示すものではありません。')
+
+
+def _if_text(projection, *, legacy=False):
+    """Read shared context once. Each choice keeps its own actions and open questions."""
+    if legacy:
+        return _earlier_if_text(projection, legacy=True)
+    rows = projection['scenarios']
+    sections = [_IF_READER_OPENING]
+
+    def start(row):
+        return [n['visible_label'] for n in row['nodes'] if n['origin'] == 'OBSERVED_ANCHOR']
+
+    def group(heading, values):
+        if values:
+            sections.append(heading + '\n' + '\n'.join(values))
+
+    # The common starting point belongs to the map. Never lift an action
+    # or an imagined outcome into it, even when the wording is identical.
+    first = rows[0]
+    shared = all(row['branch_point_ref'] == first['branch_point_ref'] and start(row) == start(first)
+                 for row in rows)
+    conditions = first['required_conditions']
+    common = shared and len(rows) > 1 and all(row['required_conditions'] == conditions for row in rows)
+    if shared:
+        group('わたしマップで見えてきたこと', start(first))
+    if common:
+        group('どの選び方でも大切にしたいこと', conditions)
+    for row in rows:
+        repeated = any(n['origin'] == 'USER_CHOICE' and n['visible_label'] == row['visible_label']
+                       for n in row['nodes'])
+        sections.append('あなたが考えた選択肢' if repeated else row['visible_label'])
+        if not shared:
+            group('わたしマップで見えてきたこと', start(row))
+        if not common:
+            group('このときに大切にしたいこと', row['required_conditions'])
+        sections.extend(n['visible_label'] for n in row['nodes']
+                        if n['origin'] not in ('OBSERVED_ANCHOR', 'UNKNOWN'))
+        group('試す前に考えておきたいこと', row['frictions'])
+        # An unknown may already repeat the exact factor. Keep one copy in
+        # the text while leaving the graph and original receipt untouched.
+        unknowns = [n['visible_label'] for n in row['nodes'] if n['origin'] == 'UNKNOWN']
+        factors = [factor for factor in row['unmodelled_factors']
+                   if not any(factor == name and sentence in unknowns
+                              for (_, name), sentence in _INVITATION_UNKNOWNS.items())]
+        if factors:
+            group('まだ分からないこと', list(dict.fromkeys([*unknowns, *factors])))
+        else:
+            sections.extend(unknowns)
     return '\n\n'.join(sections)
 
 
@@ -640,7 +693,10 @@ def _validate_storage_inner(payload, owner):
                  and [scenario['scenario_ref'] for scenario in safe['scenarios']] == refs
                  and bundle['semantic_graph_ref'] == primary['candidate_set_id'] + '@1')
         legacy = payload['content_text'].startswith(_IF_PREVIOUS_OPENING)
-        _require(payload['content_text'] == _if_text(safe, legacy=legacy))
+        if legacy or payload['content_text'].startswith(_IF_OPENING):
+            _require(payload['content_text'] == _earlier_if_text(safe, legacy=legacy))
+        else:
+            _require(payload['content_text'] == _if_text(safe))
     elif bundle['artifact_kind'] == SAVED_KIND:
         _require(bundle['epistemic_partition'] == 'USER_SAVED_INTENT'
                  and safe.get('wire_kind') == primary.get('wire_kind') == 'watashi.saved-route-intent.v1'
@@ -915,7 +971,9 @@ def _validate_receipt_binding(payload):
                      and public['unmodelled_factors'] == proposed['unmodelled_factors'])
             _require([row['visible_label'] for row in public['nodes']] ==
                      [_if_display_text(row, choice_flow, trim_opener, explore,
-                                       legacy=payload['content_text'].startswith(_IF_PREVIOUS_OPENING))
+                                       legacy=payload['content_text'].startswith(_IF_PREVIOUS_OPENING),
+                                       factors=public['unmodelled_factors'] if
+                                       payload['content_text'].startswith(_IF_READER_OPENING) else ())
                       for row in proposed['nodes']])
             _require([edge['visible_condition_labels'] for edge in public['edges']] ==
                      [[condition_labels[ref] for ref in edge['condition_refs']] for edge in proposed['edges']])
@@ -4279,9 +4337,23 @@ def _repeated_choice_opener(packet):
     return True
 
 
-def _if_display_text(node, choice_flow, trim_opener=False, explore=False, *, legacy=False):
+# The first two lines of a card already describe a possible choice. Give
+# its last node the concrete uncertainty, including its named factor, once.
+_INVITATION_UNKNOWNS = {
+    ('帰宅後にどれだけ時間が残るかは分かりません。', '帰宅できる時刻'):
+        '帰宅できる時刻も、そのあとにどれくらい時間が残るかも、まだ分かりません。',
+    ('返事の前に考える時間を取れるかは分かりません。', '考える時間'):
+        '返事をする前に、考える時間を取れるかどうかはまだ分かりません。',
+    ('別の日にお互いの都合が合うかは分かりません。', '都合が合う日'):
+        '別の日を提案しても、お互いに都合が合う日が見つかるかはまだ分かりません。',
+}
+
+
+def _if_display_text(node, choice_flow, trim_opener=False, explore=False, *, legacy=False, factors=()):
     """Retain the open question, without putting an invented reply in another person's mouth."""
     text = node['text']
+    if node['origin'] == 'UNKNOWN' and len(factors) == 1 and isinstance(factors[0], str):
+        text = _INVITATION_UNKNOWNS.get((text, factors[0]), text)
     if explore and node['origin'] == 'SIMULATED_EXTENSION':
         text += _work_choice_question(text)
     if trim_opener and node['origin'] == 'SIMULATED_EXTENSION':
@@ -4694,7 +4766,8 @@ def _realize_model_set(prepared, response, packet):
             nodes.append(dict(node_id=node['node_id'], step_kind=node['step_kind'], origin=node['origin'],
                               source_refs=refs, unknown_reasons=node['unknown_reasons']))
             visible_nodes.append(dict(node_ref=node['node_id'], origin=node['origin'],
-                                      visible_label=_if_display_text(node, choice_flow, trim_opener, explore)))
+                                      visible_label=_if_display_text(node, choice_flow, trim_opener, explore,
+                                                                    factors=proposal['unmodelled_factors'])))
         # A condition may cite this option's source in addition to general material.
         # A different person-authored option cannot establish a condition for this route.
         _require(not condition_choice_refs or condition_choice_refs == {authored_choice},

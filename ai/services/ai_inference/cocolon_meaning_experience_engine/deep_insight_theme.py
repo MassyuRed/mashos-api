@@ -308,6 +308,7 @@ _RECONTACT = ("人間関係", "reconnect", "boundary")
 
 # These pairs need a more precise answer target than the general angle.
 THEME_SCENE_WORDING = {
+    ("日々の過ごし方", "rest_day", "boundary"): "休みの日の予定を立てるとき",
     _BREAK_LIMIT: "一週間の休みが取れたら",
     _RECONTACT: "しばらく会っていない人に連絡したあと",
     ("自分の価値観", "measure", "outcome"): "周りからの評価が自分の手応えと違ったとき",
@@ -1457,6 +1458,7 @@ THEME_CLARIFIED_FORMS = {
 # Keep the complete answer target when model drafts repeat the scene, drop a
 # condition or ask how, whether or what someone should do instead.
 THEME_EDITING_FORMS = {
+    ("日々の過ごし方", "rest_day", "boundary"): THEME_TARGET_FORMS["日々の過ごし方", "rest_day", "boundary"],
     **THEME_CLARIFIED_FORMS,
     ("人間関係", "asking_help", "cue"): THEME_VERIFIED_BODIES["人間関係", "asking_help", "cue"][0],
     ("日々の過ごし方", "library", "priority"): "気になる本が何冊かあれば、一冊を選ぶ決め手は何ですか？",
@@ -1586,6 +1588,10 @@ _EARLIER_THEME_BODIES = (
     _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT,
 )
 THEME_REDUNDANT_BODIES = {
+    ("日々の過ごし方", "rest_day", "boundary"): (
+        "休みの日に入れる用事の件数は、何件くらいまでですか？",
+        "用事を入れるなら、何件くらいまでですか？",
+    ),
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     **{position: (THEME_TARGET_FORMS[position], body) for version in _EARLIER_THEME_BODIES
        for position, body in version.items()},
@@ -1979,6 +1985,10 @@ _SAME_TARGET_DISPLAY_EDITS = (
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {
+    ("日々の過ごし方", THEME_SCENES["日々の過ごし方"]["rest_day"] + "、"
+     + THEME_TARGET_FORMS["日々の過ごし方", "rest_day", "boundary"]):
+        THEME_SCENE_WORDING["日々の過ごし方", "rest_day", "boundary"] + "、"
+        + THEME_TARGET_FORMS["日々の過ごし方", "rest_day", "boundary"],
     # An issued paraphrase can ask the very same scope question. Match
     # the entire scene and body, leaving the stored question untouched.
     **{

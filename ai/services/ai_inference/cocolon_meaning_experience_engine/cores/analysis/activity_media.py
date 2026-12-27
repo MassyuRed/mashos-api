@@ -74,7 +74,7 @@ _HOME_REASONS = {
 }
 # Keep an explicitly stated wish linked to the completed act in the
 # next field. The full reason still has to match the activity below.
-_THINK = r'(?P<wish>[^。、]{1,42}(?:たい|たくない|ほしい|欲しい))と(?:思って|思い|考えて|考え)'
+_THINK = r'(?P<wish>[^。、]{1,42}(?:たい|たくない|ほしい|欲しい))と(?:思って|思い|考えて|考え|(?:思った|考えた)(?:ので|から))'
 _WANT_LINK = re.compile(rf'(?:たく(?:なく)?て|ために|ように|{_THINK})、?$')
 _THOUGHT = re.compile(_THINK + r'、?(?P<action>[^。]+)')
 # An infinitive of purpose is not a result. In the reverse direction,
@@ -171,7 +171,7 @@ def _read(text):
             if (m := pattern.fullmatch(action)) and _fits_goal(note, base, m['object']):
                 return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, True, True)
         return
-    clause = _AFTER.fullmatch(body) or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body) or _THOUGHT.fullmatch(body)
+    clause = _THOUGHT.fullmatch(body) or _AFTER.fullmatch(body) or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body)
     if clause:
         if clause.re is _THOUGHT:
             # したい → したかった, したくない → したくなかった,
@@ -429,6 +429,8 @@ def _focus(note):
         return 'remove'
     if note.startswith(('電車の中で', '移動中に', '通勤中に')) and '復習' in note:
         return 'travel'
+    if note.startswith(('ゆっくり', 'じっくり')) and '復習' in note:
+        return 'pace'
     if note.startswith('苦手な') and '覚え' in note:
         return 'practice'
 
@@ -438,6 +440,14 @@ def compare_for_reader(explanations):
     a, b = (_read(text) for text in explanations)
     if not a or not b or not a.explained or not b.explained or not _distinct(a.medium, b.medium):
         return
+    contrast = _contrast(a, b)
+    if not contrast:
+        return
+    heading, why = contrast
+    return _reading(a, b, heading, why)
+
+
+def _contrast(a, b):
     focus = {_focus(a.note), _focus(b.note)}
     if a.base in ('メモする', '書く', '記録する'):
         subject = f'{a.item}のメモ' if a.base == 'メモする' else a.item
@@ -458,11 +468,18 @@ def compare_for_reader(explanations):
         heading = f'{a.item}の掃除で道具を選んだ理由'
         sleeper = next(u.note.split('を起こ')[0] for u in (a, b) if 'を起こ' in u.note)
         why = f'{sleeper}の眠りを気にかけたときと、取り除きたいものに合わせたときで、使った道具が違いました。'
+    elif a.base in ('勉強する', '復習する') and focus == {'travel', 'pace'}:
+        heading = f'{a.item}の復習の仕方'
+        why = '復習する場所を考えたときと、復習のペースを大事にしたときで、使うものが変わっていました。'
     elif a.base in ('勉強する', '復習する') and focus == {'travel', 'practice'}:
         heading = f'{a.item}の勉強の仕方'
         why = '移動中に復習したいときと、苦手なところに取り組みたいときで、使うものが変わっていました。'
     else:
         return
+    return heading, why
+
+
+def _reading(a, b, heading, why):
     # Preserve the order of the two scenes and the distinction between
     # an explicit purpose and a reason. Do not imply either goal was met.
     def scene(use):
@@ -485,12 +502,106 @@ def compare_for_reader(explanations):
     return heading, first + second, why + detail
 
 
+# The saved projection does not expose raw category fields. Carry an
+# unambiguous topic in each caption and in the checked axis text, never
+# in the author's original explanation. These are topics, not locations.
+_TOPICS = ('仕事', '趣味', '学習')
+_WRITTEN = ('予定', 'メモ', 'レポート', '原稿', '練習時間', '連絡事項', '持ち物', '持ち物リスト')
+
+
+def _subject(use, topic):
+    if topic == '学習' and use.item == '資料':
+        return '学習用の資料'
+    return f'{topic}の{use.item}'
+
+
+def _caption(use, topic):
+    if topic in _TOPICS and use.explained:
+        if use.item in _WRITTEN or use.item in ('資料', '教科書'):
+            return f'{_subject(use, topic)}を{use.medium}{use.particle}{use.past}'
+        if use.base in ('勉強する', '復習する'):
+            if topic == '学習':
+                return f'{use.item}の学習に{use.medium}を使った'
+            return f'{topic}で{use.item}を{use.base}のに{use.medium}を使った'
+    return use.action
+
+
+def _topic_sentences(use, topic):
+    caption = _caption(use, topic)
+    if caption == use.action:
+        if use.base in ('復習する', '勉強する') and '復習したかった' in use.note:
+            return (caption, f'{use.note}ので、{use.medium}を選びました。',
+                    f'{use.medium}を選んだのは、{use.note}からです。')
+        return caption, use.summary, use.detail
+    if use.base in ('復習する', '勉強する'):
+        introduction = f'{use.item}の学習では' if topic == '学習' else f'{topic}で{use.item}を{use.base}ときは'
+        link = use.note if use.goal else use.note + 'ので'
+        summary = f'{introduction}、{link}、{use.medium}を使いました。'
+        reason = use.purpose if use.goal else use.note + 'から'
+        detail = f'{caption}のは、{reason}です。'
+        return caption, summary, detail
+    subject = _subject(use, topic)
+    link = use.note if use.goal else use.note + 'ので'
+    summary = f'{subject}は、{link}、{use.medium}{use.particle}{use.polite}。'
+    reason = use.purpose if use.goal else use.note + 'から'
+    return caption, summary, f'{caption}のは、{reason}です。'
+
+
+def _with_topics(pair, uses, topics):
+    # Only a pair that already stood on its own qualifies. Equal actions
+    # still need different explicit purposes to support their comparison.
+    if pair['edge'] != MEDIA_EDGE or not all(use.explained for use in uses):
+        return pair
+    rows = [_topic_sentences(use, topic) for use, topic in zip(uses, topics, strict=True)]
+    captions, summaries, details = (list(items) for items in zip(*rows, strict=True))
+    if captions == pair['choice_titles']:
+        return pair
+    labels = [f'{use.note}、{caption}' if use.goal else f'{use.note}ので、{caption}'
+              for use, caption in zip(uses, captions, strict=True)]
+    # Keep the first sentence independently readable, and carry each
+    # reason with the matching choice if chronology is reversed.
+    contrast = _contrast(*uses)
+    title, lead = contrast or (pair['title'], '')
+    criterion = details[0]
+    description = criterion + summaries[1]
+    detail = lead + summaries[0] + details[1]
+    if (max(map(len, labels)) > 80 or len(criterion) > 120 or len(description) > 160
+            or len(detail) > 360 or max(map(len, details + summaries)) > 120):
+        return pair
+    return dict(pair, title=title, criterion=criterion, description=description, detail=detail, labels=labels,
+                choice_titles=captions, flow_titles=captions, choice_summaries=summaries, flow_summaries=details,
+                contextual=True)
+
+
+def saved_comparison(explanations, labels):
+    """Reconstruct only known captions. The caller checks both entire axes and labels."""
+    pair = comparison(explanations)
+    if not pair or pair['labels'] == labels or pair['edge'] != MEDIA_EDGE:
+        return pair
+    uses = [_read(text) for text in explanations]
+    topics = []
+    for use, label in zip(uses, labels, strict=True):
+        start = use.note + ('、' if use.goal else 'ので、')
+        topics.append(next((topic for topic in _TOPICS
+                            if start + _caption(use, topic) == label), None))
+    return _with_topics(pair, uses, topics)
+
+
+def _one_topic(material, record):
+    matches = [r.get('selected_categories') for r in material.get('records', ()) if r['record'] == record]
+    if len(matches) == 1 and isinstance(matches[0], list) and len(matches[0]) == 1 and matches[0][0] in _TOPICS:
+        return matches[0][0]
+
+
 def _pairs(material):
     groups = defaultdict(list)
     for record, items, text, use in source_entries(material, _read, open_plan=_WANT_LINK, separate=_read):
         groups[use.item, use.base].append((record, items, text))
     for entries in groups.values():
         if len(entries) == 2 and (pair := comparison([e[2] for e in entries])):
+            topics = [_one_topic(material, record) for record, _, _ in entries]
+            if any(topics):
+                pair = _with_topics(pair, [_read(text) for _, _, text in entries], topics)
             yield entries, pair
 
 

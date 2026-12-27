@@ -260,18 +260,25 @@ _DIGIT_WIDTH = str.maketrans('０１２３４５６７８９', '0123456789')
 _MEASURE_SPACE = re.compile(r'(?<=[一-龥々ぁ-んァ-ヴー]) (?=[0-9])|(?<=[0-9]) (?=[一-龥々ぁ-んァ-ヴー])')
 
 
-def _same_written_measure(memo, action, block):
+def _same_digit_spacing(original, block):
+    # Allow one ASCII space at a digit / Japanese boundary. Never join
+    # two runs of digits or normalise a sign, decimal, date or unit.
+    if type(block) is not str or len(block) > len(original) + 4:
+        return False
+    return _MEASURE_SPACE.sub('', block.translate(_DIGIT_WIDTH)) == original.translate(_DIGIT_WIDTH)
+
+
+def _same_written_measure(memo, action, fields):
     from piece_v2_linked_diary import (
         _intent_and_outcome,
         _measured_activity,
         _state_and_activity,
     )
 
-    # Only one ASCII space at a digit / Japanese boundary. Never join two
-    # runs of digits or normalise a sign, decimal separator, date or unit.
-    if type(block) is not str or len(block) > len(action) + 4:
-        return False
-    if _MEASURE_SPACE.sub('', block.translate(_DIGIT_WIDTH)) != action.translate(_DIGIT_WIDTH):
+    # Check each amount against its own original slot. A distance the
+    # writer hoped to run must never stand in for the distance run.
+    if not (_same_digit_spacing(memo, fields['memo_0'])
+            and _same_digit_spacing(action, fields['memo_action_1'])):
         return False
     # The action may omit an object already named in a wish. Verify the
     # full pair before restoring any digit width or spacing from storage.
@@ -302,17 +309,17 @@ def _aligned_diary_fields(material, slots, fields):
         return fields
     for slot, name in zip(slots.values(), ('memo', 'memo_action'), strict=True):
         text = original.get(name)
-        allowed = r'[一-龥々ぁ-んァ-ヴー、。]{1,96}' if name == 'memo' else r'[一-龥々ぁ-んァ-ヴー、。0-9０-９]{1,96}'
+        allowed = r'[一-龥々ぁ-んァ-ヴー、。0-9０-９]{1,96}'
         if (type(text) is not str or not re.fullmatch(allowed, text)
                 or slot.get('source_role') != 'ORIGINAL_INPUT' or slot.get('source_id') != source['source_id']
                 or slot.get('field_path') != name or slot.get('literal') != text
                 or (slot.get('scalar_start'), slot.get('scalar_end')) != (0, len(text))):
             return fields
     memo, action = original['memo'], original['memo_action']
-    if re.search(r'[0-9０-９]', action):
-        if (fields['memo_0'] == memo and source.get('text_fields') == dict(memo=memo, memo_action=action)
-                and _same_written_measure(memo, action, fields['memo_action_1'])):
-            return dict(memo_0=memo, memo_action_1=action)
+    if re.search(r'[0-9０-９]', memo + action):
+        if (source.get('text_fields') == {'memo': memo, 'memo_action': action}
+                and _same_written_measure(memo, action, fields)):
+            return {'memo_0': memo, 'memo_action_1': action}
         return fields
     if '。' in memo or '。' in action:
         # The first account may lose a comma after its connective. Only

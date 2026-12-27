@@ -87,8 +87,8 @@ def test_received_question_keeps_the_written_degree_and_only_accepts_the_actual_
     ('そのとき、少し不安でした。', '新入生歓迎会で幹事を頼まれた。',
      '新入生歓迎会で幹事を頼まれたとき、どんなことが少し不安でしたか？',
      '新入生歓迎会で幹事を頼まれたとき、どんなことが心に残りましたか？'),
-    ('つらかった。', '', 'どんなことがつらかったですか？', 'なにがつらかったんですか？'),
-    ('不安です。', '', 'どんなことが不安ですか？', 'なにが不安なんですか？'),
+    ('つらかった。', '', 'お仕事でどんなことがつらかったですか？', 'なにがつらかったんですか？'),
+    ('不安です。', '', 'お仕事でどんなことが不安ですか？', 'なにが不安なんですか？'),
     ('そのとき、なぜか寂しかった。', '古い写真を見た。',
      '古い写真を見たときの「なぜか寂しかった」という気持ちが生まれたきっかけに、何か心当たりはありますか？',
      '古い写真を見たときの「なぜか寂しかった」という気持ちについて、何か思い当たることはありますか？'),
@@ -120,7 +120,12 @@ def test_bound_detail_in_one_polite_question(memo, action, expected, legacy):
     assert question.prompt_private == expected
     assert expected.count('？') == 1
     bind(thread, plan, question)
-    assert legacy_question_prompt(expected) == (legacy or expected)
+    if expected.startswith('お仕事でどんなことが'):
+        previous = expected.removeprefix('お仕事で')
+        bind(thread, plan, replace(question, prompt_private=previous))
+        assert legacy_question_prompt(previous) == legacy
+    else:
+        assert legacy_question_prompt(expected) == (legacy or expected)
     if legacy:
         bind(thread, plan, replace(question, prompt_private=legacy))
 

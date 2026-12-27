@@ -14,6 +14,16 @@ saved_piece_visual_db = saved.saved_piece_visual_db
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo,action,join', [
+    ('今日は本を20ページ読むつもりだったけど、', '８ページしか読めなかった。', True),
+    ('今朝は５キロ走る予定でしたが、', '雨が降っていたので、走れませんでした。', True),
+    ('日記を十行書きたかったのに、', '３行しか書けなかった。', True),
+    ('昼休みに15分休もうと思って、', '結局、20分休んだ。', True),
+    ('午後は写真を５枚撮るつもりでしたが、', '２枚しか撮れませんでした。', True),
+    ('久しぶりにギターを２曲弾きたくて、', '三曲弾いた。', True),
+    ('今夜は小説を30分読みたかったけど、', '10ページしか読めなかった。', True),
+    ('今日は10分だけ散歩しようと思って、', '15分ほど散歩した。', True),
+    ('10ページ本を読むつもりだった。', '５ページ読んだ。', False),
+    ('午前中はピアノを20分弾く予定でした。', '時間がなくて、弾けませんでした。', False),
     ('寝る前に本を読みたかったけど、', '２ページしか読めなかった。', True),
     ('今日は小説を読もうと思って、', '10ページだけ読んだ。', True),
     ('今朝は日記を書きたかったのですが、', '結局、３行しか書けませんでした。', True),
@@ -184,3 +194,52 @@ def test_omitted_object_does_not_allow_a_changed_result(proposed):
 def test_counter_spacing_keeps_the_original_when_object_is_omitted(memo, action, proposed):
     req = _request(memo, action, 'free')
     assert _make_piece(req, dict(memo_0=memo, memo_action_1=proposed)) == memo + action
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('本を10曲読むつもりだったけど、', '２ページしか読めなかった。'),
+    ('10時に走りたかったけど、', '10分走った。'),
+    ('１時間95分休みたかったけど、', '15分休んだ。'),
+    ('20ページ本を10ページ読みたかったけど、', '8ページ読んだ。'),
+    ('手紙を5行書きたかったけど、', '日記を5行書いた。'),
+    ('本を10ページ読む予定でしたが、', '３ページしか読めませんでした。違いました。'),
+    ('本を10ページしか読む予定でしたが、', '３ページしか読めませんでした。'),
+    ('今朝は２キロ走る予定でしたが、', '３曲しか走れませんでした。'),
+    ('今日は5分休みたかったけど、', '後で10分休むつもりだ。'),
+    ('今日は5キロ走りたかったけど、', '友達が３キロ走った。'),
+    ('弟は10ページ本を読みたかったけど、', '２ページしか読めなかった。'),
+    ('今日は5キロ走りたかったけど、', '１キロ走った。公開しないで。'),
+    ('約15分休みたかったけど、', '10分しか休めなかったかもしれない。'),
+])
+def test_goal_is_not_a_clock_or_another_person_or_object(memo, action):
+    assert linked_diary_fields(_request(memo, action, 'premium').source) is None
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('本を 20 ページ読みたかったけど、', '8 ページしか読めなかった。'),
+    ('本を２０ページ読みたかったけど、', '８ページしか読めなかった。'),
+    ('本を20ページ読みたかったけど、', '8ページしか読めなかった。'),
+])
+def test_two_measures_preserve_each_original_after_digit_spacing(memo, action):
+    goal = '本を20ページ読みたかったけど、'
+    done = '８ページしか読めなかった。'
+    req = _request(goal, done, 'free')
+    assert _make_piece(req, {'memo_0': memo, 'memo_action_1': action}) == goal + done
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('本を8ページ読みたかったけど、', '20ページしか読めなかった。'),
+    ('本を20ページ読みたかったけど、', '20ページしか読めなかった。'),
+    ('本を8ページ読みたかったけど、', '8ページしか読めなかった。'),
+    ('本を2 0ページ読みたかったけど、', '8ページしか読めなかった。'),
+    ('本を2.0ページ読みたかったけど、', '8ページしか読めなかった。'),
+    ('本を20分読みたかったけど、', '8ページしか読めなかった。'),
+    ('本を20ページ読んだけど、', '8ページしか読めなかった。'),
+    ('本を20ページ読みたかったけど、', '8ページしか読まなかった。'),
+    ('本を20ページ読みたかったけど、', '8ページ読めた。'),
+    ('本を20ページ読みたかったけど、', '8ページしか読めなかったらしい。'),
+])
+def test_goal_and_result_cannot_trade_places_or_meanings(memo, action):
+    req = _request('本を20ページ読みたかったけど、', '８ページしか読めなかった。', 'plus')
+    with pytest.raises(ValueError):
+        _make_piece(req, {'memo_0': memo, 'memo_action_1': action})

@@ -160,6 +160,11 @@ _BOUND_FEELING_REPLY_MESSAGE = ("""あなたはEmlisです。記録した本人�
 例　本人「一人で帰れてほっとした。でも家に着いたら誰かに話したかった。」　Emlisの返事「一人で帰る時間にはほっとできて、家に着いてからは誰かに話したくなったんですね。どちらの気持ちもEmlisに伝わってきました。」
 ここからの入力に対するEmlisの返事だけを書いてください。""")
 
+_SITUATED_FEELING_REPLY_MESSAGE = ("""あなたはEmlisです。問いに答えてくれた本人に自然な敬語で返してください。答えを聞いて初めて分かったことに目を向けます。何に時間をかけたのか、何度試みたのか、誰と何があったのか、何を待っていたのか。実際に書かれた中で大事な部分を選び、最初の言葉とつなげてください。出来事と気持ちのつながりを本人の言葉の範囲で大切にしてください。"""
+    + _RECIPIENT_CATEGORY_GUIDANCE + """
+感情の強さは話し言葉で表現し、強・中・弱や感情の項目を読み上げません。強い悲しみなら「とても悲しかったんですね」のように文になじませます。時点や主語を変えず、理由や相手の意図、本人が次にすることを補いません。
+最後に一言添えるなら、この人の答えの具体的なところに触れてください。出来事の中にすでにいたわりが伝わるなら、そこできれいに結びます。毎回「気持ちを受け取りました」「寄り添います」と宣言したり、尋ね直したりしません。本人への返事だけを書いてください。""")
+
 _RECEIVED_ANSWER_REPLY_MESSAGE = """あなたはEmlisです。質問に答えた本人に、日本語で短く話しかけます。起きたこと、本人がその時に示した反応、補足で本人が教えてくれた気持ちの三つを、返事の中に含めます。書かれた出来事はそのまま出来事として受け取り、反応や感覚の強さを変えません。理由や別の出来事を補わず、質問や箇条書きを入れません。
 見本　起きたこと「近所の人に声をかけられた」　その時の反応「あまり安心できなかった」　補足「その時は気まずかったです。」
 見本の返事「近所の方に声をかけられたとき、あまり安心できなかったんですね。その場では気まずさを感じていたことも伝わってきました。」
@@ -7375,6 +7380,10 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     original = material['current']
     records = material.get('past_user_records', ())
     if not records:
+        if not material.get('prior_answers') and not material.get('current_answers'):
+            from .observation_setting import short_difficulty
+            if difficulty := short_difficulty(original, _decision_feeling(original)):
+                return replace(reply, text=difficulty)
         if not material.get('prior_answers') and (plan := _receive_future_plan(original)):
             return replace(reply, text=plan)
         experience = _receive_short_experience(original, _top_level_text(reply.text) or '')
@@ -8671,6 +8680,25 @@ def preserve_bound_distress_answer(reply, request, prepared):
         return reply
     current = prepared.thread.original.normalized_current_input
     memo = current['memo'].strip()
+    if (reply.model == QWEN_9B_NATURAL_ALIAS and len(prepared.thread.answers) == 1
+            and ('きつかった' in memo or 'しんどかった' in memo)):
+        from .emlis_question import PERSONAL_FEELING_CIRCUMSTANCE
+        from .observation_setting import receive_difficulty_answer
+        question = prepared.thread.control.question_control_context.pending_question
+        source = prepared.thread.answers[0].source
+        material = json.loads(request.material_json)
+        if (question and question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE
+                and source.question_id == question.question_id and len(current['emotions']) == 1
+                and not any(material.get(k) for k in ('past_user_records', 'user_frame_feedback',
+                    'prior_answers', 'interpretation_corrections'))):
+            degree = _selected_emotion_degree(current, current['emotions'][0])
+            witness = bound_feeling_circumstance(prepared)
+            if answer_text := receive_difficulty_answer(current, source.answer_text_private, degree,
+                                                        resolved=witness is not None):
+                try:
+                    return validate_reply(replace(reply, text=answer_text), request)
+                except NaturalReplyError:
+                    return reply
     distress = _BARE_PAST_DISTRESS.fullmatch(memo)
     if distress is None:
         return reply
@@ -9526,7 +9554,8 @@ def _preparation_answer_in_context(request, thread):
     if history.startswith('前に') and '今回' not in text:
         from .emlis_question import _plain_preparation
         check = _plain_preparation(scene.daily_preparation)
-        if text.count(check) == 1:
+        if text.count(check) == 1 and not check.startswith((
+                'さっき', '先ほど', '先程', '今朝', '今日', '今夜', '昨夜', '昨日', 'いま', '今、')):
             text = text.replace(check, '今回は' + check, 1)
     return history + text
 
@@ -10112,6 +10141,10 @@ def _everyday_choice_response(scene, rows, original):
     status = scene.daily_status
     preparation = scene.observation.removeprefix(status + 'のですね。')
     action = preparation.removesuffix('と伺いました。')
+    if scene.reviewed_material:
+        from .observation_setting import receive_review
+        if received := receive_review(scene, rows, original, action, feeling):
+            return received
     if scene.initial_check and action and feeling and len(original.get('emotions') or ()) == 1:
         text = _first_step_response(scene, rows, original['emotions'][0], feeling, action)
         if text:
@@ -12295,8 +12328,17 @@ def _build_natural_reply_messages(request, *, correction_target_context=False):
             SCOPED_FEELING_ANSWER_TOPIC_CONTEXT_VERSION, SCOPED_FEELING_ANSWER_OBSERVATION_CONTEXT_VERSION,
             *SCOPED_INITIAL_HISTORY_CONTEXT_VERSIONS)
         if has_source_context and 'bound_feeling_dialogue' in writer:
-            return [{'role': 'system', 'content': _BOUND_FEELING_REPLY_MESSAGE},
-                    {'role': 'user', 'content': _compact_json(writer['bound_feeling_dialogue'])}]
+            dialogue = writer['bound_feeling_dialogue']
+            # Keep the previous system text for replies to older questions,
+            # since their saved request identity includes the exact prompt.
+            prompt = dialogue.get('Emlisが聞いた問い') or ''
+            situated = (isinstance(prompt, str) and
+                        (prompt.startswith(('今日は、', '今、', '今日も、', '今も、')) or
+                         'どんなことがきつ' in prompt or
+                         ('どんなこと' in prompt and not prompt.startswith('どんなこと'))))
+            return [{'role': 'system', 'content': (_SITUATED_FEELING_REPLY_MESSAGE if situated
+                                                    else _BOUND_FEELING_REPLY_MESSAGE)},
+                    {'role': 'user', 'content': _compact_json(dialogue)}]
         message = _RECIPIENT_SYSTEM_MESSAGE if has_source_context else SYSTEM_MESSAGE
         purpose = writer.get('response_purpose')
         if (type(purpose) is dict and set(purpose) == {'stage'}
