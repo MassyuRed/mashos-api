@@ -155,7 +155,7 @@ def focus_messages(messages, request):
 # second retrieval or from an unrelated previous turn.
 _REPORT = re.compile(
     r'伝わって|滲んで|受け止め|受け取|達成感|とのこと|裏返し|中程度|弱々し|弱めの|その強さ|重み|'
-    r'自信|前向き|乗り越え|記録され|真剣|想いそのもの|ほっとされた|確かに|寄り添|でしょう|強がっ|私も|特別な')
+    r'安堵|心が軽く|その温かさ|自信|前向き|乗り越え|記録され|真剣|想いそのもの|ほっとされた|確かに|寄り添|でしょう|強がっ|私も|特別な')
 _FINISH = re.compile(r'(?P<when>やっと|ようやく|ついに)最後まで(?P<act>弾け|歌え|読め|走れ|書け|泳げ|吹け)た[！!。]*')
 _THROUGH = re.compile(r'(?P<before>(?:何度も|何回も|いつも|昨日まで)?(?:止まって|つまずいて|間違えて)いた(?:ところ|所|部分))を'
                       r'(?P<verb>弾き|歌い|吹き|読み|書き)(?:直し|なおし)(?:た|ました)。?')
@@ -169,7 +169,25 @@ _ONE = re.compile(r'(?P<how>初めて|ひとりで|一人で|自分で)(?P<obj>�
                   r'を(?P<did>編みました|編んだ|作りました|作った|焼きました|焼いた|解けました|解けた|弾けました|弾けた)。?')
 
 
+_ENJOYED = re.compile(
+    r'(?P<when>久しぶりに|初めて|また|今日も|今日は)?'
+    r'(?:(?P<who>友人|友達|友だち|家族|同僚|仲間|姉|兄|妹|弟|母|父)と(?P<together>一緒に)?)?'
+    r'(?P<activity>陶芸|料理|お菓子作り|編み物|手芸|工作|散歩|運動|練習|合奏|演奏|読書|勉強|ゲーム|'
+    r'テニス|サッカー|野球|バスケ|バドミントン|卓球|ダンス|登山|キャンプ|釣り|旅行|買い物|食事|お茶|'
+    r'写真撮影|映画鑑賞|絵付け|水彩画|お絵描き|合唱|カラオケ)を?(?:した|しました)。?')
+
+
 def _answered_focus(answer, memo, mood, degree):
+    if mood == '喜び' and re.search(r'楽し|たのし', memo):
+        event = _ENJOYED.fullmatch(answer)
+        if event:
+            person = event['who']
+            title = {'友人': 'ご友人', '家族': 'ご家族', '同僚': '同僚の方',
+                     '姉': 'お姉さん', '兄': 'お兄さん', '妹': '妹さん', '弟': '弟さん',
+                     '母': 'お母さん', '父': 'お父さん'}.get(person, person)
+            company = title + 'と' + (event['together'] or '') if person else ''
+            lead = (event['when'] or '') + company + event['activity']
+            return f'{lead}をしたのが、{degree}楽しかったんですね。'
     if mood == '喜び' and re.search('うれし|嬉し|やっと|ようやく|ついに', memo):
         if used := _USED.fullmatch(answer):
             return f'{used["where"]}でご自身の{used["item"]}を使ってもらえたことが、{degree}うれしかったんですね。'
@@ -229,6 +247,10 @@ def receive_focus(text, messages):
         from .observation_setting import _context
         place = _context(topic)
         when = '今日も' if memo.startswith('今日も') else '今日は' if memo.startswith('今日') else ''
+        if mood == '喜び' and re.fullmatch(r'(?:今日は|今日も)?(?:楽し|たのし)かった(?:です)?[。！!]*', memo):
+            if place:
+                return f'{when}{place}、{degree}楽しい時間を過ごせたんですね。'
+            return f'{when}{degree}楽しかったんですね。'
         if mood == '喜び' and (success := re.fullmatch(r'(やっと|ようやく|ついに)[、,]?(?:できた|出来た|できました|出来ました)[。！!]*', memo)):
             return f'{success[1]}できたんですね！Emlisも{degree}うれしいです。'
         if mood == '喜び' and re.fullmatch(r'(?:今日は|今日も)?(?:少し|ちょっと)(?:うれし|嬉し)かった(?:です)?[。！!]*', memo):
