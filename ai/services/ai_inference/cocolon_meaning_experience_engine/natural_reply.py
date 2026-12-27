@@ -9457,7 +9457,7 @@ def _revised_reply_reason(scene, words):
     return None
 
 
-def _prior_preparation(writer, scene):
+def _prior_preparation(writer, scene, *, contrast=False):
     """Compare at most one other explicit action on the same open choice.
 
     Similar words in the two answers (for instance, 気になります) do
@@ -9490,11 +9490,15 @@ def _prior_preparation(writer, scene):
             matches.append(earlier.daily_preparation)
     if len(matches) != 1 or matches[0] == scene.daily_preparation:
         return ''
-    # The contrast is between two checks, not necessarily two stages
-    # of the same decision. Retain the actual previous wording.
-    if scene.held_link:
-        return f'以前は「{matches[0]}」と書いていましたね。'
-    return f'前に{scene.subject}を考えたときには、「{matches[0]}」と書いていましたね。'
+    # Do not place a relative date such as 来週 inside a new past-tense
+    # claim. We can compare the checks without claiming one calendar event.
+    if contrast:
+        prior = re.fullmatch(r'(?:ひとまず|とりあえず|まず|先に)?[、，,]?'
+                             r'([^、，,。を]{1,20})を(調べ|確認し|チェックし|見)(?:た|ました)', matches[0])
+        if prior and prior[1] not in scene.daily_preparation and not re.search(
+                r'さっき|先ほど|念の|一応|一通り|ひと通り|ざっと|だけ|ずつ', prior[1]):
+            return f'前に{prior[2]}たのは{prior[1]}でしたね。'
+    return f'以前は「{matches[0]}」と書いていましたね。'
 
 
 def _preparation_answer_in_context(request, thread):
@@ -9518,7 +9522,13 @@ def _preparation_answer_in_context(request, thread):
     if not text:
         return None
     writer = json.loads(request.writer_material_json) if getattr(request, 'writer_material_json', None) else {}
-    return _prior_preparation(writer, scene) + text
+    history = _prior_preparation(writer, scene, contrast=True)
+    if history.startswith('前に') and '今回' not in text:
+        from .emlis_question import _plain_preparation
+        check = _plain_preparation(scene.daily_preparation)
+        if text.count(check) == 1:
+            text = text.replace(check, '今回は' + check, 1)
+    return history + text
 
 
 def _answered_weighing_response(material, *, has_history=False):
