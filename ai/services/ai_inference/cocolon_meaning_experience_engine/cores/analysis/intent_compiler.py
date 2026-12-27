@@ -4858,7 +4858,7 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             sizes = candidate.get('place_group_sizes')
             if sizes is not None:
                 if (not candidate.get('place_captions') or len(sizes) != 4 or len(scenes) != 4
-                        or sum(sizes) not in (5, 6) or any(size not in (1, 2) for size in sizes)
+                        or not 5 <= sum(sizes) <= 8 or any(size not in (1, 2) for size in sizes)
                         or any(len(s['roots']) != 2*size for s, size in zip(proofs_by_scene, sizes, strict=True))):
                     continue
             else:

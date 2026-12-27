@@ -12,6 +12,7 @@ import emlis_watashi_map_context as context
 import supabase_client
 from test_analysis_activity_place_groups import DRAFTS, REPORTS, _capture, _save
 from test_analysis_cumulative import OWNER, source_snapshot
+from test_analysis_places_across_settings import DIARIES
 
 
 def _stored(monkeypatch, entries, index):
@@ -64,6 +65,8 @@ def _stored(monkeypatch, entries, index):
 
 
 @pytest.mark.parametrize("rows,index,other,topic,excluded", [
+    (DIARIES[:3], 0, 1, "仕事", ("趣味", "カフェ")),
+    (DIARIES, 0, 1, "仕事", ("趣味", "カフェ", "図書館")),
     (REPORTS, 0, 1, "仕事", ("勉強", "図書館", "カフェ")),
     (REPORTS, 2, 4, "勉強", ("仕事", "カフェ", "会議室")),
     (DRAFTS, 1, 3, "仕事", ("趣味", "混雑", "図書館")),

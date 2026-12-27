@@ -87,7 +87,13 @@ def test_available_listening_time_is_not_duration_already_spent():
     result, _ = theme_run(_THEME, old, choose_theme=select_theme_angle('listening', 'boundary'))
     lead = THEME_SCENES[_THEME]['listening'] + '、'
     question = result.candidate.text
-    assert question == lead + 'その場で話を聞くとしたら、何分くらいなら無理なく時間を取れそうですか？'
+    assert question == lead + 'その場で無理なく時間を取れるのは、何分くらいですか？'
+    for form in (question, lead + "その場で話を聞くとしたら、何分くらいなら無理なく時間を取れそうですか？"):
+        for answer in ("15分なら無理なく話を聞けます。", "15分なら取れそうです。"):
+            assert short._theme(_THEME, form, answer)[-1] == "15分"
+        for answer in ("相手は15分なら聞けます。", "15分なら聞けません。", "15分なら待てそうです。"):
+            assert short._theme(_THEME, form, answer) is None
+    assert short._theme(_THEME, _LEAD + _NEW, '15分くらいなら待てそうです。')[-1] == '15分くらい'
     assert short._theme(_THEME, question, '20')[-1] == '20分'
     assert short._theme(_THEME, lead + old, '20') is None
     assert short._theme(_THEME, lead + old, '20分')[-1] == '20分'

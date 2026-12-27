@@ -53,6 +53,7 @@ _FUTURE = re.compile(
 _SEQUENCE = {
     'waiting_reply': None,
     'receiving_news': None,
+    'named_concern': None,
     'offered_words': None,
     'found_words': (_REASON, _VALUE, _FUTURE),
     'received_words': (_DETAIL, _WHY, _FUTURE),
@@ -121,9 +122,10 @@ def rows(scene, answers):
     from . import waiting_reply
     patterns = (waiting_reply.answer_sequence(scene, answers)
                 if scene.reflection == 'waiting_reply' else _SEQUENCE[scene.reflection])
-    if scene.reflection == 'receiving_news':
+    if scene.reflection in ('receiving_news', 'named_concern'):
         from . import receiving_news
-        patterns = receiving_news.SEQUENCE
+        patterns = (receiving_news.NAMED_SEQUENCE if scene.reflection == 'named_concern'
+                    else receiving_news.SEQUENCE)
     if scene.reflection == 'offered_words':
         from . import offered_words
         patterns = ((offered_words._LESS,) if '引っ越し' in scene.subject else offered_words.SEQUENCE)
@@ -137,7 +139,7 @@ def prompt(scene, matches):
     if not matches or len(matches) >= 3:
         return None
     kind = scene.reflection
-    if kind == 'receiving_news':
+    if kind in ('receiving_news', 'named_concern'):
         from . import receiving_news
         return receiving_news.prompt(matches)
     if kind == 'offered_words':

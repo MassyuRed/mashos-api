@@ -181,7 +181,8 @@ def _revise_reason(reasons, old, new):
 _HOLD = '返事を保留した'
 _INVITATION_REASON = re.compile(
     r'(?:(?:会費|参加費|食事代)が)?(?:予算(?:内|オーバー)だった|予算を超えていた)'
-    r'|(?:帰りの(?:電車|バス)|終電|最終バス)に間に合(?:った|わなかった|いそうになかった)'
+    r'|(?:帰りの(?:電車|バス)|終電|最終バス)に間に合(?:った|わなかった|いそうになかった|わないと思った|わなさそうだった)'
+    r'|上映時間が長かった'
     r'|(?:久しぶりに|ゆっくり)?(?:会い|話し|顔を合わせ|一緒に過ごし)たかった')
 
 
@@ -346,7 +347,8 @@ def _same_limit_kind(old, new):
     # switch between a task and a duration, or infer a unit from a revision.
     if _BEDTIME.fullmatch(old.translate(_NUMBER_WIDTH)) and _BEDTIME.fullmatch(new.translate(_NUMBER_WIDTH)):
         return True
-    if all(_LONG_MINUTES.fullmatch(t) or _TIME_LIMIT.fullmatch(t) for t in (old, new)):
+    if all(_LONG_MINUTES.fullmatch(t) or _TIME_LIMIT.fullmatch(t)
+           for t in (old.removeprefix('長くても'), new.removeprefix('長くても'))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
                for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT))
@@ -493,8 +495,11 @@ def _single_theme(theme, question, text):
         # a past outing cannot stand in for this personal estimate.
         estimate = re.sub(r'(?:なら|だったら)[、 ]?(?:大丈夫|平気|(?:無理なく)?'
                           r'(?:(?:一緒に)?(?:過ごせ|いられ)|参加でき)(?:ます|そう|る))$', '', value)
-        if _LONG_MINUTES.fullmatch(estimate):
-            return *_TIME_TOPICS['invitation'], estimate
+    if matches('late') or matches('waiting'):
+        estimate = re.sub(r'(?:なら|だったら)[、 ]?(?:無理なく)?待て(?:そう|る|ます)$', '', estimate)
+    if matches('listening'):
+        estimate = re.sub(r'(?:なら|だったら)[、 ]?(?:無理なく)?(?:(?:時間を)?取れ|(?:話を)?[聞聴]け)'
+                          r'(?:そう|る|ます)$', '', estimate)
     if matches('shift'):
         # Keep the duration and its qualifiers. A worked shift, refusal or
         # another person's schedule cannot answer this hypothetical question.
@@ -509,7 +514,14 @@ def _single_theme(theme, question, text):
         scope = re.fullmatch(r'(.{1,24})(?:なら|は)(?:引き受けられます|対応できます|手伝えます|手伝えそうです|できます)。?', text)
         if scope and (_TASK_LIMIT.fullmatch(scope[1]) or _TIME_LIMIT.fullmatch(scope[1])):
             estimate = scope[1]
-    if duration := _TIME_LIMIT.fullmatch(estimate):
+    # Keep the bound in the displayed answer, even when the numeric
+    # part alone is used for checking units, order, and valid minutes.
+    duration_text = estimate
+    if any(matches(key) for key in ('invitation', 'late', 'waiting', 'listening')):
+        duration_text = estimate.removeprefix('長くても')
+        if matches('invitation') and _LONG_MINUTES.fullmatch(duration_text):
+            return *_TIME_TOPICS['invitation'], estimate
+    if duration := _TIME_LIMIT.fullmatch(duration_text):
         minutes = _count(duration['minutes']) if duration['minutes'] else 30 if duration['half'] else 0
         if not _ordered(duration) or minutes >= 60:
             return

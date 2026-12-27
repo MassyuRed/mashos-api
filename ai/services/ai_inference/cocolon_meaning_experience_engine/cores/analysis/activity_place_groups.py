@@ -1,4 +1,4 @@
-"""Keep five or six complete accounts on a four-point place comparison."""
+"""Compare up to eight complete accounts on at most four points."""
 from itertools import permutations
 
 from . import activity_places as places
@@ -25,7 +25,7 @@ def _contrast(a, b, left, right):
 def _groups(scenes, topics):
     # The original four anchors stay in order. Fit every additional
     # account beside a related one without discarding either quotation.
-    groups = [[i] for i in range(4)]
+    groups = [[i] for i in range(min(4, len(scenes)))]
     for j in range(4, len(scenes)):
         def priority(i):
             return (scenes[i].place == scenes[j].place, scenes[i].reason == scenes[j].reason,
@@ -37,7 +37,7 @@ def _groups(scenes, topics):
 
 
 def comparison(texts, topics):
-    if len(texts) not in (5, 6) or len(topics) != len(texts):
+    if not 3 <= len(texts) <= 8 or len(topics) != len(texts):
         return
     scenes = [places.read(text) for text in texts]
     if (not all(s and s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
@@ -48,7 +48,7 @@ def comparison(texts, topics):
     groups = _groups(scenes, topics)
     # A diagram preserves the order within each point, not between its
     # two extra accounts. Use the diagram's own order for both readings.
-    reading_order = [*range(4), *(g[1] for g in groups if len(g) == 2)]
+    reading_order = [*range(len(groups)), *(g[1] for g in groups if len(g) == 2)]
     labels = [f'{s.reason}ので、{places._caption(s, t)}' for s, t in zip(scenes, topics, strict=True)]
 
     def paragraph(group):
@@ -77,7 +77,43 @@ def comparison(texts, topics):
             previous = topic
         return parts
 
-    def by(attribute):
+    def reading(order):
+        # Only the displayed prose changes. Preserve the original order of
+        # evidence, all saved labels and the exact captions on the diagram.
+        def setting(group):
+            first = topics[group[0]]
+            return first if all(topics[i] == first for i in group) else None
+
+        # Open with the contrast between settings, then finish each topic
+        # before moving on. The comparison above keeps the endpoints paired.
+        priority = list(dict.fromkeys([None, *(topics[i] for i in reading_order)]))
+        order = sorted(order, key=lambda g: priority.index(setting(g)))
+        parts = []
+        previous = None
+        for group in order:
+            topic = setting(group)
+            a = scenes[group[0]]
+            lead_in = _lead(topic) if topic != previous else ''
+            if not topic or not parts:
+                part = paragraph(group)
+            elif len(group) == 1:
+                if lead_in:
+                    part = f'{lead_in}{a.reason}ので、{a.place}を選びました。'
+                else:
+                    part = f'{a.place}を選んだのは、{a.reason}からです。'
+            else:
+                b = scenes[group[1]]
+                if a.place == b.place:
+                    part = f'{lead_in}{a.reason}ときも、{b.reason}ときも、選んだのは{a.place}でした。'
+                elif a.reason == b.reason or topic == previous:
+                    part = lead_in + paragraph(group).removeprefix(_lead(topic))
+                else:
+                    part = f'{lead_in}{a.reason}ときは{a.place}を、{b.reason}ときは{b.place}を選びました。'
+            parts.append(part)
+            previous = topic
+        return ''.join(parts)
+
+    def by(attribute, *, for_reading=False):
         pending = reading_order.copy()
         order = []
 
@@ -95,7 +131,7 @@ def comparison(texts, topics):
             if other is not None:
                 pending.remove(other)
             order.append([i] if other is None else [i, other])
-        return paragraphs(order)
+        return reading(order) if for_reading else paragraphs(order)
 
     parts = by('place')
     brief = ''.join(parts)
@@ -104,7 +140,8 @@ def comparison(texts, topics):
     common = next((s for i, s in enumerate(scenes)
                    if any(t.place == s.place for t in scenes[i+1:])), None)
     if recurring:
-        lead = f'{recurring.reason}という思いは同じでも、{recurring.plain}場所は違っていました。'
+        # The comparison itself names the shared wish and both settings.
+        lead = ''
     elif common:
         lead = f'{common.place}を選んだ理由は、場面によって違っていました。'
     else:
@@ -124,23 +161,29 @@ def comparison(texts, topics):
         summaries.append(paragraph(group))
         details.append(summaries[-1] if len(group) > 1 else _place_detail(s, topics[i]))
         contexts.append(['選んだ理由', *dict.fromkeys(scenes[j].reason for j in group)])
-    if len(set(titles)) < 4:
+    if len(set(titles)) < len(groups):
         titles = [f'{t}（{scenes[g[0]].reason}）' if titles.count(t) > 1 else t
                   for g, t in zip(groups, titles, strict=True)]
     captions = [''.join(paragraphs([a, b])) if len(a) + len(b) > 2 else paragraph(a + b)
                 for a, b in zip(groups[:-1], groups[1:], strict=True)]
-    if (len(set(titles)) != 4 or max(map(len, titles + saved)) > 80 or len(parts[0]) > 160
+    if (len(set(titles)) != len(groups) or max(map(len, titles + saved)) > 80 or len(parts[0]) > 160
             or max(len(brief), len(detail)) > 360 or max(map(len, captions)) > 160
             or max(map(len, summaries + details)) > 120):
         return
-    return dict(title=f'{scenes[0].plain}場所と理由', criterion=parts[0], description=brief, detail=detail,
-                groups=groups, titles=titles, labels=saved, summaries=summaries, details=details,
+    display = {}
+    if len(scenes) >= 7 and all(topics):
+        plus = by('place', for_reading=True)
+        premium = lead + by('reason', for_reading=True)
+        if max(len(plus), len(premium)) <= 360:
+            display = dict(plus_reading=plus, premium_reading=premium)
+    return dict(**display, title=f'{scenes[0].plain}場所と理由', criterion=parts[0], description=brief, detail=detail,
+                **(dict(groups=groups) if len(scenes) > 4 else {}), titles=titles, labels=saved, summaries=summaries, details=details,
                 contexts=contexts, captions=captions)
 
 
 def reconstruct(nodes):
     """Reproduce a saved layout from every complete original and checked label."""
-    if len(nodes) != 4:
+    if len(nodes) not in (3, 4):
         return
     anchors, extra = [], []
     for i, node in enumerate(nodes):
@@ -155,9 +198,15 @@ def reconstruct(nodes):
                 return
             topic = next((t for t in _TOPICS if label == f'{s.reason}ので、{places._caption(s, t)}'), None)
             (extra if n else anchors).append((i, text, topic))
-    if len(extra) not in (1, 2):
+    if not extra:
+        _, texts, topics = zip(*anchors, strict=True)
+        result = compare_places(texts, topics)
+        if result and result['labels'] == [n['title'] for n in nodes]:
+            yield dict(result, groups=[[i] for i in range(len(nodes))]), texts, topics
         return
-    # At most two additional accounts. Validate the grouping as well as
+    if len(nodes) != 4 or len(extra) > 4:
+        return
+    # At most four additional accounts. Validate the grouping as well as
     # every label, even if two different orders would render the same text.
     for tail in permutations(extra):
         groups, texts, topics = zip(*(anchors + list(tail)), strict=True)
@@ -168,7 +217,7 @@ def reconstruct(nodes):
 
 
 def continues(axis, old, nodes):
-    """The four anchor roots may tie even when the fifth or sixth account is new."""
+    """The four anchor roots may tie even when further accounts are new."""
     def matches(candidate, saved):
         return candidate and all(candidate[k] == saved.get(k) for k in ('title', 'criterion', 'description'))
 

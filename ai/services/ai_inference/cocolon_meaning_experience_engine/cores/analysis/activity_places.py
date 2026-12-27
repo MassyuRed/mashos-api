@@ -23,9 +23,9 @@ _TOGETHER = re.compile(
     r'(?:進め|書き|作業し|勉強し|練習し)たかった')
 _REASON = re.compile(
     _SETTING.pattern + '|' + _TOGETHER.pattern +
-    r'|(?:(?:静かな|涼しい|暖かい|落ち着ける|人の少ない)(?:場所|ところ)で|一人で|ゆっくり|外で)'
-    r'(?:本を読み|読み|食べ|集中し|勉強し|練習し|作業し|仕事をし|休み|過ごし)たかった'
-    r'|(?:周り|家族|近所)に迷惑をかけたくなかった|(?:人混み|混雑|暑さ|寒さ)を避けたかった')
+    r'|(?:(?:静かな|涼しい|暖かい|落ち着ける|人の少ない)(?:場所|ところ)で|一人で|ひとりで|ゆっくり|外で)'
+    r'(?:本を読み|読み|書き|食べ|集中し|勉強し|練習し|作業し|仕事をし|休み|過ごし)たかった'
+    r'|静かに集中したかった|(?:周り|家族|近所)に迷惑をかけたくなかった|(?:人混み|混雑|暑さ|寒さ)を避けたかった')
 # Match the activity and its object as a unit. Two different things a
 # person read are not evidence of choosing different places for one task.
 _ACTIVITIES = (
@@ -67,17 +67,17 @@ class _Scene:
 
 # Keep a written intention separate from an achieved result. Only
 # a completed, compatible action can finish this open first clause.
-_WANT_LINK = re.compile(r'(?:たく(?:なく)?て|(?:たい|たくない)と(?:思って|思い|考えて|考え))、?$')
+_WANT_LINK = re.compile(r'(?:たく(?:なく)?て|たい(?:ので|から)|(?:たい|たくない)と(?:思って|思い|考えて|考え))、?$')
 _WANTED = re.compile(
     r'(?P<stem>[^。、]{2,42}?)た(?P<ending>くなくて|くないと(?:思って|思い|考えて|考え)|'
-    r'くて|いと(?:思って|思い|考えて|考え))、?(?P<action>[^。、]+)')
+    r'くて|い(?:ので|から)|いと(?:思って|思い|考えて|考え))、?(?P<action>[^。、]+)')
 
 
 def _wish_scene(body, actor):
     clause = _WANTED.fullmatch(body)
     if not clause:
         return
-    reason = clause['stem'] + ('たくなかった' if clause['ending'].startswith('くな') else 'たかった')
+    reason = clause['stem'].replace('ひとりで', '一人で') + ('たくなかった' if clause['ending'].startswith('くな') else 'たかった')
     if not _REASON.fullmatch(reason):
         return
     action = clause['action'] if actor else _ME.sub('', clause['action'], count=1)
@@ -113,11 +113,11 @@ def read(text):
     if not clause:
         return _wish_scene(body, actor)
     if not _REASON.fullmatch(clause['reason']):
-        return
+        return _wish_scene(body, actor)
     action = clause['action']
     if not actor:
         action = _ME.sub('', action, count=1)
-    scene = _activity(action, clause['reason'])
+    scene = _activity(action, clause['reason'].replace('ひとりで', '一人で'))
     if scene and scene.reason.endswith(('たかった', 'たくなかった')):
         return _compatible_purpose(scene)
     return scene
@@ -236,7 +236,8 @@ def _for_purpose(pair, scenes, topics):
     # Settings do not supply a missing reason or a missing branch.
     # The two original actions and wishes were paired before this step.
     a, b = scenes
-    if not (a.explained and b.explained and a.reason != b.reason
+    if not (a.explained and b.explained
+            and (a.reason != b.reason or (all(topics) and topics[0] != topics[1]))
             and all(s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
             and any(topics)):
         return pair
@@ -279,6 +280,12 @@ def _for_purpose(pair, scenes, topics):
         criterion = f'{a.place}を選んだのは、{a.reason}からです。'
         description = criterion + f'{b.place}で{b.plain}のは、{b.reason}からです。'
         detail = f'{a.reason}ときは{a.place}で、{b.reason}ときは{b.place}で{b.polite}。'
+    if a.reason == b.reason:
+        from .activity_series import _lead
+        left, right = (_lead(topic).rstrip('、') for topic in topics)
+        criterion = f'{left}{a.place}で、{right}{b.place}で{b.polite}。'
+        description = criterion + f'どちらも、{a.reason}からです。'
+        detail = f'{a.reason}とき、' + criterion
     if (len(title) > 40 or max(map(len, labels)) > 80 or len(description) > 160 or len(detail) > 360
             or max(map(len, summaries + details)) > 120):
         return pair
@@ -373,7 +380,7 @@ def preview_repeated_places(material, nodes):
         groups[entry[3].plain].append(entry)
     pairs = {}
     for entries in groups.values():
-        if (not 3 <= len(entries) <= 6
+        if (not 3 <= len(entries) <= 8
                 or len(entries) <= 4 and len({e[3].place for e in entries}) == len(entries)
                 or len(entries) > 4 and not all(len(e[1]) == 2 for e in entries)
                 or not compare_places([e[2] for e in entries], [None] * len(entries))):
@@ -438,7 +445,7 @@ def structures(material, origins, occupied, *, nodes=()):
             visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
             yield _structure(entries, visible, connection=('CONTEXT_CONTRAST', pair['edge']), labels=pair['labels'])
             continue
-        if 3 <= len(entries) <= 6 and all(record not in occupied and (len(entries) <= 4 or len(items) == 2)
+        if 3 <= len(entries) <= 8 and all(record not in occupied and (len(entries) <= 4 or len(items) == 2)
                 and _witnessed_place(items, origins, nodes) for record, items, _, _ in entries):
             from .activity_media import _one_topic
             from .activity_series import compare_places
