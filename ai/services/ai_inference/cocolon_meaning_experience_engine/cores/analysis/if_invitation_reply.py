@@ -111,16 +111,18 @@ def _shifted(row):
     return True
 
 
-def _preferred_return(opening, limits, clock):
+def _preferred_return(opening, limits, clock, *, by_then=False):
     peer, activity = opening['peer'], opening['activity']
     event = (opening['day'] + 'の' if opening['day'] else '') + activity
     replies = invitation_deadlines(limits)
     by = replies[0] if replies else ''
     timing = '上映終了時刻と帰りの所要時間' if activity == '映画' else '切り上げる時刻と帰りの移動時間'
+    rest = ('帰ってからの時間を、どんなふうに過ごしたいですか？' if by_then
+            else '帰ってからどれくらい休めると、気持ちよく出かけられそうですか？')
     return {
         '休む時間を残す自分':
             f'{event}のあと、希望どおり{clock}までに家に着けそうか、{timing}を確かめて、{by}返事をします。'
-            '帰ってからどれくらい休めると、気持ちよく出かけられそうですか？',
+            + rest,
         '自分の希望を確かめる自分':
             f'{clock}までに家に着きたいという希望とは別に、{peer}と{event}に行きたいかを考え、{by}返事をします。'
             '帰る時間のことをいったん脇に置くと、どんな気持ちが浮かびますか？',
@@ -374,7 +376,7 @@ def _priority_questions(intent, limits, *, open_questions=False, home=None, arri
 
 
 def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False,
-                     bounded=False, single=False, digital=True, preferences=False, arrival=False):
+                     bounded=False, single=False, digital=True, preferences=False, arrival=False, by_then=False):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
     A saved intention carries the original graph and title, not the private
@@ -387,7 +389,7 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
     if priorities and intent is not None:
         limits = [c['text'] for c in rows[0]['required_conditions']]
         if preferences:
-            arrivals = invitation_home_plans(limits, earlier=not arrival)
+            arrivals = invitation_home_plans(limits, earlier=not arrival, by_then=by_then)
             home = [clock for clock, _ in arrivals]
         else:
             home = invitation_home_limits(limits, digital=digital) if bounded or single or home_by else None
@@ -400,7 +402,7 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
         if not questions:
             return None
         if preferences and len(arrivals) == 1 and arrivals[0][1]:
-            questions = _preferred_return(_INVITED.match(intent), limits, arrivals[0][0])
+            questions = _preferred_return(_INVITED.match(intent), limits, arrivals[0][0], by_then=by_then)
     result = []
     seen = set()
     for row in rows:

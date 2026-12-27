@@ -156,6 +156,30 @@ class _Use:
         return f'「{self.note}」とある記録では、{self.medium}{self.particle}{self.item}を{self.polite}。'
 
 
+# In 「出先で予定を確認したくて、スマホにメモした」 the
+# object belongs to the purpose clause and is omitted from the action.
+# Reuse it only inside this one linked account. The original evidence
+# stays untouched, and both the full action and the aim must still match.
+_NOTE_OBJECT = re.compile(
+    r'(?P<prefix>外出先で|出先で|あとで|後で|いつでも|帰ってから|すぐに?|'
+    r'(?:家族|子ども|子供|みんな|同僚|友達|友人)にも?)?'
+    rf'(?P<item>{"|".join(nouns for media, _, nouns, *_ in _TASKS if media == _NOTES)})を'
+    r'(?P<tail>[^。、を]+)')
+
+
+def _note_object(note, action):
+    if 'を' in action or not (match := _NOTE_OBJECT.fullmatch(note)):
+        return note, action
+    aim = (match['prefix'] or '') + match['tail']
+    if not (_WISH.fullmatch(aim) or _NOTE_GOAL.fullmatch(aim)):
+        return note, action
+    if _focus(aim) not in ('share', 'check') and not aim.endswith(
+            ('検索したかった', '検索できるように', '検索するために', '読み返したかった',
+             '読み返せるように', '読み返すために')):
+        return note, action
+    return aim, match['item'] + 'を' + action
+
+
 def _read(text):
     if not 6 <= len(text) <= 100:
         return
@@ -167,6 +191,7 @@ def _read(text):
             note = note.removesuffix('する') if note.endswith('ようにする') else note + 'ために'
         if not first_person:
             action = _ME.sub('', action, count=1)
+        note, action = _note_object(note, action)
         for pattern, past, polite, base in _ACTIONS:
             if (m := pattern.fullmatch(action)) and _fits_goal(note, base, m['object']):
                 return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, True, True)
@@ -182,6 +207,9 @@ def _read(text):
         else:
             note = clause['reason']
         action = clause['action']
+        if not first_person:
+            action = _ME.sub('', action, count=1)
+        note, action = _note_object(note, action)
     else:
         note, _, action = body.partition('。')
     # Polite forms can stand alone in the thought field. Normalize only
@@ -195,7 +223,7 @@ def _read(text):
     household = _HOME_STATE.fullmatch(plain)
     if not (familiar or household or any(rule.fullmatch(plain) for rule in _HOME_REASONS.values())):
         return
-    if not first_person:
+    if not clause and not first_person:
         action = _ME.sub('', action, count=1)
     for pattern, past, polite, base in _ACTIONS:
         if m := pattern.fullmatch(action):
@@ -291,6 +319,12 @@ def _distinct(a, b):
 
 def _aim(use):
     # A setting or a change of wording alone is not a different purpose.
+    if use.goal and _NOTE_GOAL.fullmatch(use.note):
+        if use.note.endswith(('見てもらうために', '読んでもらうために')):
+            return 'share'
+        if use.note.endswith(('確認できるように', '見返せるように', '読み返せるように',
+                              '確認するために', '見返すために', '読み返すために')):
+            return 'reread'
     if use.explained and _WISH.fullmatch(use.note):
         for category, ends in (
                 ('share', ('見てほしかった', '見て欲しかった', '読んでほしかった', '読んで欲しかった')),
@@ -300,11 +334,28 @@ def _aim(use):
                 return category
 
 
+def _for_reader(use):
+    # A hope that someone else would read it is not confirmation they did.
+    who = 'ご自身が' if _aim(use) == 'reread' else ''
+    return who + (use.note if use.goal else use.note + 'ので')
+
+
 def _same_tool(a, b):
     left, right = _aim(a), _aim(b)
     if not left or not right or left == right or a.base not in ('書く', '記録する', 'メモする'):
         return
     pair = (a, b)
+    if a.goal or b.goal:
+        if {left, right} != {'share', 'reread'}:
+            return
+        titles = [s.purpose if s.goal else s.note for s in pair]
+        comparison = _goal_comparison(a, b)
+        detail = (f'{_for_reader(a)}、{a.medium}{a.particle}{a.item}を{a.polite}。'
+                  f'もう一方では、{_for_reader(b)}、{b.medium}{b.particle}{b.polite}。'
+                  '残し方は同じでも、誰に向けて残したかが違っていました。')
+        return dict(comparison, title=f'{a.item}を{a.base}目的', criterion=a.summary,
+                    description=a.summary + b.detail, detail=detail, edge=PURPOSES_EDGE,
+                    choice_titles=titles, flow_titles=titles)
     common = f'どちらのときも、{a.medium}{a.particle}{a.item}を{a.polite}。'
     description = common + f'一方では「{a.note}」、もう一方では「{b.note}」と書いています。'
     detail = (f'{a.medium}{a.particle}{a.item}を{a.base}目的は、二つの場面で違っていました。'
@@ -550,7 +601,11 @@ def _topic_sentences(use, topic):
 def _with_topics(pair, uses, topics):
     # Only a pair that already stood on its own qualifies. Equal actions
     # still need different explicit purposes to support their comparison.
-    if pair['edge'] != MEDIA_EDGE or not all(use.explained for use in uses):
+    if not all(use.explained for use in uses):
+        return pair
+    shared = pair['edge'] == PURPOSES_EDGE
+    if shared and (uses[0].item not in _WRITTEN or not all(topics) or topics[0] == topics[1]
+                   or {_aim(u) for u in uses} != {'reread', 'share'}):
         return pair
     rows = [_topic_sentences(use, topic) for use, topic in zip(uses, topics, strict=True)]
     captions, summaries, details = (list(items) for items in zip(*rows, strict=True))
@@ -565,6 +620,15 @@ def _with_topics(pair, uses, topics):
     criterion = details[0]
     description = criterion + summaries[1]
     detail = lead + summaries[0] + details[1]
+    if shared:
+        a, b = uses
+        title = f'{a.item}を{a.medium}{a.particle}{a.past}理由'
+        reason = b.purpose if b.goal else b.note + 'から'
+        description = (criterion + f'{_subject(b, topics[1])}も{b.medium}{b.particle}{b.polite}。'
+                       f'こちらは、{reason}です。')
+        detail = (f'{_subject(a, topics[0])}は、{_for_reader(a)}、{a.medium}{a.particle}{a.polite}。'
+                  f'{_subject(b, topics[1])}は、{_for_reader(b)}、{b.medium}{b.particle}{b.polite}。'
+                  '残し方は同じでも、誰に向けて残したかが違っていました。')
     if (max(map(len, labels)) > 80 or len(criterion) > 120 or len(description) > 160
             or len(detail) > 360 or max(map(len, details + summaries)) > 120):
         return pair
@@ -576,7 +640,7 @@ def _with_topics(pair, uses, topics):
 def saved_comparison(explanations, labels):
     """Reconstruct only known captions. The caller checks both entire axes and labels."""
     pair = comparison(explanations)
-    if not pair or pair['labels'] == labels or pair['edge'] != MEDIA_EDGE:
+    if not pair or pair['labels'] == labels:
         return pair
     uses = [_read(text) for text in explanations]
     topics = []

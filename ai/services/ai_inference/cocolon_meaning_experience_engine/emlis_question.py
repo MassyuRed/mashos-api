@@ -20,7 +20,7 @@ from emlis_ai_safety_triage import TRIAGE_SAFE_OBSERVATION
 
 from .emlis_question_wording import (
     BACKGROUND, conversation_prompt, feeling_prompt, legacy_question_prompt, quoted_prompt, received_prompt,
-    received_question_event, same_question_prompt,
+    received_question_event as received_question_event, same_question_prompt,
 )
 from .emlis_thread_contracts import EmlisClarificationV1, EmlisQuestionDecisionV1
 from .setting_concern import (
@@ -464,7 +464,8 @@ def standalone_feeling_witness(normalized, plan):
     # The generic planner also reads "きつい" as a fact (e.g. a tight
     # fit). Only the complete standalone self report has no stated object.
     if not match:
-        return None
+        from .observation_focus import unanchored_reaction
+        return unanchored_reaction(normalized, plan)
     bare = (match['adjective'] in ('きつい', 'きつかった')
             and plan.input_profile.material_quality == "grounded")
     if not bare and plan.input_profile.material_quality != "short_state_sufficient":
@@ -4629,6 +4630,9 @@ def _preparation_base(action):
     # Only validate a complete action with an allowed object and verb.
     # Never strip a qualifier from its display or its evidence.
     action = _FIRST_CHECK.sub('', action)
+    # Yesterday qualifies the draft, not the review. Keep it in the
+    # actual response. Only the object check uses this reduced form.
+    action = re.sub(r'^(?:昨日|一昨日|今日|今朝|さっき|前に|以前)(?:書いた|作った)(?=下書きを(?:読み返し|見直し|読み直し))', '', action)
     # Only the degree of an actual check may intervene. The object, the
     # checking verb and the completed tense still have to match below.
     action = re.sub(r'を(?:ざっと|ひと通り|一通り)(?=(?:確認し|チェックし|見|調べ|読み返し))', 'を', action)
@@ -4668,7 +4672,10 @@ def _held_intent(match, action):
     observed = f'{subject}{link}、{state}のですね。'
     prompt = observed + '今、気になっていることはありますか？'
     if kind == 'start_writing' and re.search(r'(?:見直し|読み直し|(?:ノート|メモ|下書き|参考資料)を読み返し)(?:た|ました)$', _preparation_base(action)):
-        prompt = observed + '書き始める前に、何か気にかかっていることはありますか？'
+        if re.search(r'(?:書いた|作った)下書きを', action):
+            prompt = observed + '下書きの続きを書くうえで、今、気になっていることはありますか？'
+        else:
+            prompt = observed + '書き始める前に、何か気にかかっていることはありますか？'
     elif _limited_check(action):
         if kind == 'decline' and '下書き' in action:
             prompt = observed + '返事をする前に、何か気になることはありますか？'

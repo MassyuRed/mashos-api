@@ -433,19 +433,16 @@ def _open_choice_with_chart(original, reply, comparison):
     first, _, last = reply.rstrip('。').rpartition('。')
     if not last or not first or 'そのときより' in reply:
         return None
-    for day, when in (('同じ日の前の記録', '今日これより前に'), ('前日の記録', '昨日')):
+    for day, earlier in (('同じ日の前の記録', '今日、先に書いてくださったとき'), ('前日の記録', '昨日')):
         for direction in ('強く', '弱く'):
             if comparison.get('text') != f'{day}にも{label}があり、今回はそのときより{direction}記録していましたね。':
                 continue
             # Keep the comparison distinct from the cause of the feeling.
             # Preserve the explicit degree if it appears only in the final
             # sentence, as well as all previously received answers.
-            earlier = f'{when}書いてくださったとき'
-            if label == '不安':
-                detail = f'{earlier}にも不安があって、今はそのときより{direction}感じていらっしゃるのですね。'
-            else:
-                detail = f'{earlier}と比べると、今の喜びはそのときより{direction}感じられるのですね。'
-            return first + '。' + detail + last + '。'
+            detail = f'{earlier}にも{label}を感じていて、今はそのときより{direction}感じているんですね。'
+            opening, _, rest = reply.partition('。')
+            return opening + '。' + detail + rest
     return None
 
 
