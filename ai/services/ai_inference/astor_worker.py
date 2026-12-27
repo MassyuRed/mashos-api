@@ -1488,7 +1488,13 @@ async def _worker_loop(*, initial_owner, post_save_loop=None) -> None:
     except Exception:
         pass
 
-    await supervise(initial_owner, stop_event, _aggregate_loop, post_save_loop=post_save_loop)
+    from fcm_registration_review import once
+    review = asyncio.create_task(once())
+    try:
+        await supervise(initial_owner, stop_event, _aggregate_loop, post_save_loop=post_save_loop)
+    finally:
+        review.cancel()
+        await asyncio.gather(review, return_exceptions=True)
 
 
 async def _aggregate_loop(stop_event) -> None:
