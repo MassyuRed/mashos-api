@@ -211,6 +211,10 @@ _WAITED = re.compile(r'(?P<what>(?:(?:検査|面接|試験|審査|選考)の)?�
 _REST = re.compile(r'(?P<events>予定|用事|作業|行事|締め切り|締切)が(?P<how>重なって|続いて)(?P<rest>休め|眠れ)(?:ませんでした|なかった)')
 
 
+def is_rest_constraint(text):
+    return _REST.fullmatch(text) is not None
+
+
 def receive_difficulty_answer(current, answer, degree, *, resolved):
     """Use an answered circumstance only for the feeling it actually addresses."""
     from .emlis_question import standalone_feeling_match
@@ -227,13 +231,13 @@ def receive_difficulty_answer(current, answer, degree, *, resolved):
                 f'{degree}不安な中でのお話を聞かせてくださって、ありがとうございます。')
     if current.get('emotions') != ['悲しみ']:
         return None
-    # A conjunction may span two claims. Keep both literally adjacent
-    # without treating the second one as a new inferred causal link.
+    # The observation may restate a result only when its binding
+    # to the current question and its original time were confirmed.
+    if not resolved:
+        return None
     if rest := _REST.fullmatch(text):
         return (f'{moment}{rest["events"]}が{rest["how"]}{rest["rest"]}なかったのですね。'
                 f'{degree}悲しくて{state}んですね。少しでもほっとできる時間がありますように。')
-    if not resolved:
-        return None
     if unused := _UNUSED.fullmatch(text):
         item = unused['work'] + unused['item']
         return (f'{moment}{item}を{unused["where"] or ""}{unused["act"]}もらえず、{degree}悲しかったんですね。'
