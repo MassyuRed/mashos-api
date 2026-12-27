@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import re
+import unicodedata
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -33,6 +34,8 @@ _PROVIDER_PATHS = {
     "updates.push.services.mozilla.com": re.compile(rf"/(?:wpush|push)/v[12]/{_OPAQUE_PATH}\Z"),
 }
 _LOGGER = logging.getLogger(__name__)
+_EMOTIONS = frozenset({"喜び", "悲しみ", "怒り", "不安", "平穏"})
+_STRENGTHS = frozenset({"weak", "medium", "strong"})
 
 
 @dataclass(frozen=True)
@@ -164,14 +167,37 @@ async def eligible_notice(owner_id: str, event_id: str) -> dict | None:
     return event
 
 
+def _emotion_preview(item: dict) -> dict | None:
+    """Project only known labels and the displayed name. Never copy the feed row."""
+    name, values = item.get("owner_name"), item.get("items")
+    if (type(name) is not str or not 1 <= len(name.strip()) <= 60
+            or any(unicodedata.category(char) in {"Cc", "Cf", "Cs", "Zl", "Zp"} for char in name)
+            or type(values) is not list or not 1 <= len(values) <= len(_EMOTIONS)):
+        return None
+    seen = set()
+    labels = []
+    for value in values:
+        if type(value) is not dict:
+            return None
+        emotion, strength = value.get("type"), value.get("strength")
+        if (type(emotion) is not str or emotion not in _EMOTIONS or emotion in seen
+                or type(strength) is not str or strength not in _STRENGTHS):
+            return None
+        seen.add(emotion)
+        labels.append({"type": emotion, "strength": strength})
+    return {"name": name.strip(), "items": labels}
+
+
 async def send_web_push(
     transport: httpx.AsyncBaseTransport,
     config: WebPushConfig,
     subscription: dict,
     event_type: str,
     event_id: str,
+    *,
+    emotion_item: dict | None = None,
 ) -> str:
-    """Send only an event kind and opaque identifier using Web Push encryption."""
+    """Only an authorized emotion notification can include a preview."""
     from py_vapid import Vapid
     from pywebpush import WebPusher, WebPushException
 
@@ -185,7 +211,12 @@ async def send_web_push(
         # Keys are checked at registration and again before encryption.
         decode_base64url(keys["p256dh"], 65)
         decode_base64url(keys["auth"], 16)
-        payload = json.dumps({"type": event_type, "event_id": event_id}, separators=(",", ":")).encode("utf-8")
+        notice = {"type": event_type, "event_id": event_id}
+        if event_type == "emotion_log" and emotion_item is not None:
+            preview = _emotion_preview(emotion_item)
+            if preview is not None:
+                notice["preview"] = preview
+        payload = json.dumps(notice, separators=(",", ":")).encode("utf-8")
         encoded = WebPusher({"endpoint": endpoint, "keys": keys}).encode(payload, content_encoding="aes128gcm")
         authorization = Vapid(private_key=config.private_key).sign({
             "aud": origin, "sub": config.subject, "exp": int(datetime.now(timezone.utc).timestamp()) + 3600,
@@ -250,6 +281,24 @@ async def _delivery_consent(event: dict, owner_id: str) -> bool:
     return True
 
 
+async def _send_claimed_emotion(transport, config, subscription, event, owner_id, event_id) -> str:
+    # Resolve again per device, after the claim. The RPC rechecks access and
+    # requires one matching row for this event, author and recipient.
+    try:
+        item = await web_push_rpc("web_push_emotion_feed_item", {
+            "p_event": event_id, "p_owner": owner_id, "p_mark_read": False,
+        })
+    except (RuntimeError, OSError, httpx.HTTPError):
+        # No provider request has been made. Settle this claim as retryable.
+        return "retry"
+    if (type(item) is not dict or type(item.get("id")) is not int or not 0 < item["id"] < 2**63
+            or type(item.get("is_read")) is not bool
+            or item.get("viewer_user_id", owner_id) != owner_id
+            or item.get("owner_user_id", event["actor_id"]) != event["actor_id"]):
+        return "failed"
+    return await send_web_push(transport, config, subscription, "emotion_log", event_id, emotion_item=item)
+
+
 async def deliver_web_push_job(owner_id: str, payload: dict) -> dict:
     config = web_push_config()
     if not config:
@@ -278,11 +327,13 @@ async def deliver_web_push_job(owner_id: str, payload: dict) -> dict:
                 if type(subscription) is not dict:
                     raise RuntimeError("Invalid Web Push claim")
                 claim_id = valid_uuid(subscription["claim_id"])
-                if await _delivery_consent(event, owner_id):
-                    status = await send_web_push(transport, config, subscription, event["type"], event_id)
-                else:
+                if not await _delivery_consent(event, owner_id):
                     # The claim was made but nothing was sent; finish it without retry.
                     status = "failed"
+                elif event["type"] == "emotion_log":
+                    status = await _send_claimed_emotion(transport, config, subscription, event, owner_id, event_id)
+                else:
+                    status = await send_web_push(transport, config, subscription, event["type"], event_id)
             except Exception:
                 if "unconfirmed" not in counts:
                     raise
