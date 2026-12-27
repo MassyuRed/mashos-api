@@ -92,6 +92,10 @@ def test_each_place_keeps_its_purpose_and_setting(monkeypatch, entries, reverse)
             scene = read(memo + action)
             assert node["explanation"] == memo + action
             assert scene.place in node["title"]
+            if scene.plain == "作業をした":
+                for visible in (body, node["title"], node["summary"], edge["explanation"]):
+                    assert scene.place + "でした" not in visible
+                    assert scene.place + "でしました" not in visible
             assert node["context"] == (
                 ["選んだ理由", scene.reason] if tier == "premium" else []
             )

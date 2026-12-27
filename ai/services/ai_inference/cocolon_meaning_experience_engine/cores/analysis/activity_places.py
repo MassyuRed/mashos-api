@@ -214,7 +214,9 @@ _TOPICS = ('仕事', '学習', '趣味')
 def _caption(scene, topic):
     if topic not in _TOPICS:
         return scene.activity
-    if scene.plain.startswith(('原稿を', 'レポートを', '作業を', '資料を')):
+    if scene.plain in ('作業した', '作業をした'):
+        return f'{topic}の作業に選んだ場所は{scene.place}'
+    if scene.plain.startswith(('原稿を', 'レポートを', '資料を')):
         obj, _, verb = scene.plain.partition('を')
         return f'{topic}の{obj}を{scene.place}で{verb}'
     if topic == '学習' and scene.plain.endswith('を勉強した'):
@@ -239,6 +241,9 @@ def _for_purpose(pair, scenes, topics):
         if caption == s.activity or (same_topic and caption.endswith(s.place)):
             summaries.append(f'{s.reason}ので、{s.place}で{s.polite}。')
             details.append(s.detail)
+        elif s.plain in ('作業した', '作業をした'):
+            summaries.append(f'{topic}では、{s.reason}ので、{s.place}で作業をしました。')
+            details.append(f'{topic}の作業に{s.place}を選んだのは、{s.reason}からです。')
         elif caption.endswith(s.place):
             summaries.append(f'{topic}では、{s.reason}ので、{s.place}で{s.polite}。')
             details.append(f'{topic}で{s.plain}ときに{s.place}を選んだのは、{s.reason}からです。')
