@@ -94,3 +94,23 @@ def test_ask_only_for_missing_circumstances(natural_questions, qdb, monkeypatch,
     assert 'お伝えください' not in body and '問題なかった' not in body
     if tier == 'free':
         assert body.count('。') <= 2
+
+
+@pytest.mark.parametrize('words,mood,topic,answer,expected', [
+    ('ようやく一息つけた。', '穏やか', '生活', '', '日々の暮らしの中で、ようやく一息つけた'),
+    ('今日はちょっと疲れた。', '少し悲しい', '仕事', '', 'お仕事で、ちょっと疲れた'),
+    ('今日はなんだか不安。', '不安', '学習', '明日の試験の結果が気になっています。', '明日の試験の結果'),
+    ('今日は少し安心した。', '少し穏やか', '健康', '検査の結果を聞きました。', '検査の結果を聞いて'),
+])
+def test_unsolicited_question_does_not_replace_a_scoped_short_reply(words, mood, topic, answer, expected):
+    import json
+    from cocolon_meaning_experience_engine.observation_focus import _COMMON, receive_focus
+
+    draft = 'ひと休みした後は、どんなことをしたいですか？'
+    material = {'本人の言葉': words, '感じ方': mood, '場面': topic, '本人の回答': answer}
+    messages = [{'content': _COMMON}, {'content': json.dumps(material)}]
+    body = receive_focus(draft, messages)
+    assert expected in body and '？' not in body and body.count('。') <= 2
+    material['本人の言葉'] = '友人は「' + words + '」と言いました。'
+    messages[1]['content'] = json.dumps(material)
+    assert receive_focus(draft, messages) == draft
