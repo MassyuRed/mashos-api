@@ -1356,7 +1356,7 @@ THEME_CLARIFIED_FORMS = {
     ("人間関係", "borrow", "boundary"): "貸すとしたら、いつまでに返してもらえれば困らずにすみますか？",
     ("自分の価値観", "giving_credit", "cue"): "一人ひとりが担当したことについて、何を確かめてから伝えますか？",
     ("自分の価値観", "custom", "cue"): "その習慣の背景を知るために、相手に何を聞いてみたいですか？",
-    ("仕事・学び", "shift", "boundary"): "引き受けるとしたら、その日は何時間くらいまで無理なく働けそうですか？",
+    ("仕事・学び", "shift", "boundary"): "引き受けるなら、何時間くらいまで無理なく働けそうですか？",
     ("仕事・学び", "experiment", "outcome"): "試してみて、どんな違いを感じたら新しい方法を使い続けたいと思いますか？",
     ("日々の過ごし方", "sleep", "cue"): "朝の支度にどれくらい時間を取れるか、翌朝の予定で何を確かめますか？",
     ("日々の過ごし方", "weather", "priority"): "出かける目的を考えると、予定どおり行くか別の日にするかの決め手は何ですか？",
@@ -1591,11 +1591,14 @@ _EARLIER_MENTOR_SCOPE = {
 _EARLIER_MENTOR = {
     ("仕事・学び", "mentor", "boundary"): "後輩の作業を引き受けるとしたら、どこまでにしますか？",
 }
+_EARLIER_SHIFT = {
+    ("仕事・学び", "shift", "boundary"): "引き受けるとしたら、その日は何時間くらいまで無理なく働けそうですか？",
+}
 _EARLIER_TRIP = {
     ("これからのこと", "long_trip", "boundary"): "長くて何日くらいの旅行なら、予定を組めそうですか？",
 }
 _EARLIER_THEME_BODIES = (
-    _EARLIER_TRIP, _EARLIER_MENTOR, _EARLIER_MENTOR_SCOPE,
+    _EARLIER_TRIP, _EARLIER_MENTOR, _EARLIER_MENTOR_SCOPE, _EARLIER_SHIFT,
     _EARLIER_INVITATION, _EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY,
     _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT,
 )

@@ -63,6 +63,17 @@ def compare(texts, topics):
             'contexts': [['行動の理由', scene.note] for scene in scenes], 'captions': captions}
 
 
+def _same_place(a, b, left, right):
+    if left == right:
+        return (f'{_lead(left)}{a.reason}ときも、{b.reason}ときも、'
+                f'{a.place}で{a.polite}。')
+    if left and right:
+        return (f'{a.activity}のは、{_lead(left).rstrip("、")}{a.reason}からで、'
+                f'{_lead(right).rstrip("、")}{b.reason}からです。')
+    # A missing category is not evidence of a second setting.
+    return _lead(left) + a.detail + _lead(right) + b.detail
+
+
 def compare_places(texts, topics):
     """No place is inferred from a category or from a neighbouring entry."""
     scenes = [places.read(text) for text in texts]
@@ -70,7 +81,7 @@ def compare_places(texts, topics):
     if (not 3 <= count <= 4 or count != len(topics)
             or not all(s and s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
             or len({s.plain for s in scenes}) != 1
-            or len({places._place_key(s.place) for s in scenes}) != count
+            or len({places._place_key(s.place) for s in scenes}) != len({s.place for s in scenes})
             or len({places._reason_key(s.reason) for s in scenes}) != count):
         return
     titles = [places._caption(s, t) for s, t in zip(scenes, topics, strict=True)]
@@ -79,29 +90,55 @@ def compare_places(texts, topics):
                  for s, t in zip(scenes, topics, strict=True)]
     details = [_lead(t) + s.detail for s, t in zip(scenes, topics, strict=True)]
 
-    def adjacent(i):
-        a, b = scenes[i:i+2]
-        if topics[i] != topics[i+1]:
-            return summaries[i] + summaries[i+1]
+    def contrast(i, j):
+        a, b = scenes[i], scenes[j]
+        if a.place == b.place:
+            return _same_place(a, b, topics[i], topics[j])
+        if topics[i] != topics[j]:
+            return summaries[i] + summaries[j]
         return (f'{_lead(topics[i])}{a.reason}ときは{a.place}で、'
                 f'{b.reason}ときは{b.place}で{b.polite}。')
 
-    captions = [adjacent(i) for i in range(count-1)]
-    # Group only the comparisons for which the two settings really match.
-    parts, i = [], 0
-    while i < count:
-        if i+1 < count and topics[i] == topics[i+1]:
-            parts.append(captions[i])
-            i += 2
-        else:
-            parts.append(summaries[i])
-            i += 1
+    captions = [contrast(i, i+1) for i in range(count-1)]
+    locations = [s.place for s in scenes]
+    repeated = list(dict.fromkeys(p for p in locations if locations.count(p) > 1))
+
+    def paragraphs(indices):
+        # Text may group non-adjacent accounts. Graph edges always explain
+        # exactly their original two endpoints, in the recorded order.
+        parts = []
+        while indices:
+            i = indices.pop(0)
+            if indices and (locations[i] == locations[indices[0]] or topics[i] == topics[indices[0]]):
+                parts.append(contrast(i, indices.pop(0)))
+            else:
+                parts.append(summaries[i])
+        return parts
+
+    order = list(range(count))
+    if repeated:
+        order = [i for place in repeated for i in order if locations[i] == place] + [
+            i for i in order if locations[i] not in repeated]
+        # Disambiguate the displayed points without altering the saved
+        # captions used to re-establish continuity with older comparisons.
+        titles = [f'{t}（{s.reason}）' if titles.count(t) > 1 else t
+                  for s, t in zip(scenes, titles, strict=True)]
+    parts = paragraphs(order)
     title = f'{scenes[0].plain}場所と理由'
     brief = ''.join(parts)
     criterion = parts[0]
-    detail = f'{scenes[0].plain}場所は、そのとき何をしたいかによって違っていました。' + brief
-    if (len(title) > 40 or max(map(len, labels)) > 80 or max(map(len, captions)) > 160
-            or len(detail) > 360 or max(map(len, summaries + details)) > 120):
+    if repeated:
+        # Show the reason for returning to the same place alongside the
+        # other choices within each topic. No inference of habit or success.
+        by_topic = [i for t in dict.fromkeys(topics) for i in range(count) if topics[i] == t]
+        focus = f'{repeated[0]}を選んだ理由は、場面によって違っていました。'
+        if len(repeated) == 2:
+            focus = f'{repeated[0]}を選んだときも、{repeated[1]}を選んだときも、理由は一つではありませんでした。'
+        detail = focus + ''.join(paragraphs(by_topic))
+    else:
+        detail = f'{scenes[0].plain}場所は、そのとき何をしたいかによって違っていました。' + brief
+    if (len(title) > 40 or max(map(len, labels + titles)) > 80 or max(map(len, captions)) > 160
+            or len(criterion) > 160 or max(len(brief), len(detail)) > 360 or max(map(len, summaries + details)) > 120):
         return
     return dict(title=title, criterion=criterion, description=brief, detail=detail,
                 titles=titles, labels=labels, summaries=summaries, details=details,
@@ -151,10 +188,10 @@ def previous_anchors(axis, proof, current, nodes):
     from .activity_times import saved_comparison
 
     if (axis.get('scope') != 'across_records' or len(proof['records']) != 2
-            or len(proof['roots']) <= 2 or len(proof['contrasts']) != 1):
+            or len(proof['contrasts']) != 1):
         return proof
     for fresh in current:
-        if (proof['factor'] != fresh['factor'] or not set(proof['records']) < set(fresh['records'])
+        if (not set(proof['records']) < set(fresh['records'])
                 or proof['contrasts'][0] not in fresh['contrasts']):
             continue
         prior = [n for n in nodes if len(n['record_refs']) == 1 and n['record_refs'][0] in proof['records']]
@@ -166,6 +203,15 @@ def previous_anchors(axis, proof, current, nodes):
         old = saved_comparison(texts, labels) or places.saved_comparison(texts, labels)
         if (old and old['labels'] == labels and all(old[k] == axis.get(k)
                                                     for k in ('title', 'criterion', 'description'))):
+            if proof['factor'] != fresh['factor']:
+                # A two-record heading can name the shared place. Only a
+                # fully reconstructed place comparison can widen that heading.
+                from .semantic_admission import _primary_structure_text_key
+                scene = places.read(texts[0])
+                if (not scene or old['edge'] != places.PLACE_EDGE
+                        or proof['factor'] != _primary_structure_text_key(old['title'])
+                        or fresh['factor'] != _primary_structure_text_key(f'{scene.plain}場所と理由')):
+                    continue
             # This temporary comparison key never replaces a stored proof.
-            return dict(proof, roots=proof['contrasts'][0]['roots'])
+            return dict(proof, factor=fresh['factor'], roots=proof['contrasts'][0]['roots'])
     return proof

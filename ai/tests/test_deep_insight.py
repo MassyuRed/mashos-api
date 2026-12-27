@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import contextmanager
 from hashlib import sha256
 import json
 import os
@@ -13,6 +14,7 @@ from fastapi.testclient import TestClient
 
 import analysis_cumulative_service
 import api_deep_insight as api
+import health_consent_guard as consent_guard
 import response_microcache
 from cocolon_meaning_experience_engine.deep_insight_question import (
     PLAN_SYSTEM_MESSAGE, READ_SYSTEM_MESSAGE, RECORD_REASON_READ_SYSTEM_MESSAGE, WRITE_SYSTEM_MESSAGE,
@@ -40,7 +42,33 @@ REFLECTION_READ = {"verdict": "accept", "focus": "REASON", "condition": "",
                    "premise_supported": True, "new_information": True}
 
 
-def test_model_transport_uses_the_existing_authenticated_natural_request_contract(monkeypatch):
+@pytest.fixture
+def consent_store(monkeypatch):
+    # Stub only the server's receipt lookup. The real guard still checks
+    # the verified user and pinned revision on every model request.
+    store = SimpleNamespace(revisions={OWNER: 1}, reads=[])
+
+    async def receipt(name, payload, *, timeout):
+        assert name == "emlis_server_health_consent"
+        uid = payload["p_user_id"]
+        assert payload == {"p_user_id": uid} and uid in store.revisions
+        store.reads.append(uid)
+        return httpx.Response(200, json={"version": "test-only", "revision": store.revisions[uid], "granted": True})
+
+    monkeypatch.setattr(consent_guard, "sb_post_rpc", receipt)
+    return store
+
+
+@contextmanager
+def _consented_request(store, uid=OWNER):
+    token = consent_guard.bind_owner(uid, "test-only", store.revisions[uid])
+    try:
+        yield
+    finally:
+        consent_guard.reset_owner(token)
+
+
+def test_model_transport_uses_the_existing_authenticated_natural_request_contract(monkeypatch, consent_store):
     endpoint = "https://model.invalid/v1/chat/completions"
     model = "test-natural-4b"
     monkeypatch.setenv("EMLIS_NATURAL_REPLY_ENDPOINT", endpoint)
@@ -65,11 +93,13 @@ def test_model_transport_uses_the_existing_authenticated_natural_request_contrac
     real_client = httpx.AsyncClient
     transport = httpx.MockTransport(capture)
     monkeypatch.setattr(api.httpx, "AsyncClient", lambda **kwargs: real_client(transport=transport, **kwargs))
-    assert asyncio.run(api._generate_candidate(PLAN_SYSTEM_MESSAGE, prepared)) == '{"decision":"skip"}'
+    with _consented_request(consent_store):
+        assert asyncio.run(api._generate_candidate(PLAN_SYSTEM_MESSAGE, prepared)) == '{"decision":"skip"}'
+    assert consent_store.reads == [OWNER]
     assert len(sent) == 1
 
 
-def test_model_transport_accepts_queued_bridge_heartbeat_within_issuance_budget(monkeypatch):
+def test_model_transport_accepts_queued_bridge_heartbeat_within_issuance_budget(monkeypatch, consent_store):
     monkeypatch.setenv("EMLIS_NATURAL_REPLY_ENDPOINT", "https://model.invalid/v1/chat/completions")
     monkeypatch.setenv("EMLIS_NATURAL_REPLY_MODEL", "test-natural-4b")
     monkeypatch.setenv("EMLIS_NATURAL_REPLY_API_KEY", "unit-test-key")
@@ -96,11 +126,13 @@ def test_model_transport_accepts_queued_bridge_heartbeat_within_issuance_budget(
     monkeypatch.setattr(api.asyncio, "timeout", record_timeout)
     monkeypatch.setattr(api.httpx, "AsyncClient",
                         lambda **kwargs: real_client(transport=httpx.MockTransport(respond), **kwargs))
-    assert asyncio.run(api._generate_candidate(PLAN_SYSTEM_MESSAGE, {"lane": "records"})) == '{"decision":"skip"}'
+    with _consented_request(consent_store):
+        assert asyncio.run(api._generate_candidate(PLAN_SYSTEM_MESSAGE, {"lane": "records"})) == '{"decision":"skip"}'
+    assert consent_store.reads == [OWNER]
     assert timeouts == [budget]
 
 
-def test_model_transport_forwards_each_issuance_remaining_deadline(monkeypatch):
+def test_model_transport_forwards_each_issuance_remaining_deadline(monkeypatch, consent_store):
     monkeypatch.setenv("EMLIS_NATURAL_REPLY_ENDPOINT", "https://model.invalid/v1/chat/completions")
     monkeypatch.setenv("EMLIS_NATURAL_REPLY_MODEL", "test-natural-4b")
     monkeypatch.setenv("EMLIS_NATURAL_REPLY_API_KEY", "unit-test-key")
@@ -130,14 +162,23 @@ def test_model_transport_forwards_each_issuance_remaining_deadline(monkeypatch):
     async def exercise():
         now = asyncio.get_running_loop().time()
         command = api.QuestionCommand(lane="records")
+        long_owner = "00000000-0000-0000-0000-000000000002"
+        expired_owner = "00000000-0000-0000-0000-000000000003"
+        consent_store.revisions.update({long_owner: 3, expired_owner: 5})
+
+        async def issue(uid, case, deadline):
+            with _consented_request(consent_store, uid):
+                return await api._issue_candidate(uid, command, {"case": case}, {}, (), deadline)
+
         await asyncio.gather(
-            api._issue_candidate("owner-short", command, {"case": "short"}, {}, (), now + 12),
-            api._issue_candidate("owner-long", command, {"case": "long"}, {}, (), now + 30),
+            issue(OWNER, "short", now + 12),
+            issue(long_owner, "long", now + 30),
         )
         with pytest.raises(HTTPException) as result:
-            await api._issue_candidate("owner-expired", command, {"case": "short"}, {}, (), now)
+            await issue(expired_owner, "short", now)
         assert result.value.status_code == 503
         assert api._ISSUANCE_DEADLINE.get() is None
+        assert sorted(consent_store.reads) == sorted([OWNER, long_owner] * 2)
 
     asyncio.run(exercise())
     assert 0 < budgets["short"][1] < budgets["short"][0] <= 11
@@ -281,7 +322,7 @@ def test_existing_relationship_feedback_keeps_the_same_id_and_corrected_wording(
     ("これからのこと", "長い目標の途中に小さな区切りを置くとき、いくつか候補を挙げたら、次にどこで区切るかは何を目安に決めますか？",
      "長い目標の途中に小さな区切りを置くとき、区切りになりそうなところがいくつかあれば、何を目安に一つ選びますか？"),
     ("仕事・学び", "いつもと違う日に出勤を頼まれたとき、引き受けるとしたら、何時間くらいまでなら無理がないですか？",
-     "いつもと違う日に出勤を頼まれたとき、引き受けるとしたら、その日は何時間くらいまで無理なく働けそうですか？"),
+     "いつもと違う日に出勤を頼まれたとき、引き受けるなら、何時間くらいまで無理なく働けそうですか？"),
     ("日々の過ごし方", "翌朝に予定があり夜の過ごし方を考えるとき、朝の支度に使える時間を見積もるために、翌朝の予定の何を確かめますか？",
      "翌朝に予定があり夜の過ごし方を考えるとき、朝の支度にどれくらい時間を取れるか、翌朝の予定で何を確かめますか？"),
     ("日々の過ごし方", "買い物の途中で買う予定のなかった物が気になったとき、買うとしたら、予算をいくらまで超えてもいいと思いますか？",
@@ -1115,6 +1156,7 @@ def test_theme_notification_is_explicit_private_opt_in(api_harness):
     assert client.patch(path, headers=AUTH, json={"enabled": False}).json() == {"enabled": False}
 
 
+@pytest.mark.usefixtures("consent_store")
 def test_profile_registers_deep_insight_capability_only_with_the_current_token(monkeypatch, caplog):
     from unittest.mock import AsyncMock
 
@@ -1160,6 +1202,7 @@ def test_profile_registers_deep_insight_capability_only_with_the_current_token(m
 
 
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("consent_store")
 @pytest.mark.parametrize("lane,body", [
     ("record", "「わたしを知る問い」に新しいふりかえりの問いが届きました"),
     ("theme", "「わたしを知る問い」で新しいテーマの問いを受け取れます"),

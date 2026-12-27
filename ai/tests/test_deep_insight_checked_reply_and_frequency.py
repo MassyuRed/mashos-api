@@ -9,7 +9,7 @@ from cocolon_meaning_experience_engine.deep_insight_question import _normal, _te
 from cocolon_meaning_experience_engine.deep_insight_theme import THEME_EDITING_FORMS, THEME_TARGET_FORMS
 from test_analysis_cumulative import OWNER
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source as choice_sql_source
 from test_deep_insight_answer_history import _execute
 from test_deep_insight_question_generation import ask, material, run, select_theme_angle, source, theme_run
 from test_deep_insight_reply_changes import _save_deep_answers, sql_script
@@ -103,7 +103,7 @@ def test_duration_as_a_limit_for_helping_others(key):
     (_ACCEPT, '勤務表を確認した', '予定が空いていた', _FREQUENCY, '二週間に一度くらいです。',
      '無理なく参加できそうな頻度は「二週間に一度くらい」です。'),
     (_DECLINE, '手帳を見た', '先約と重なっていた', _SHIFT, '2〜3時間くらいなら大丈夫です。',
-     '引き受ける場合に無理なく働けそうな時間の目安は「2〜3時間くらい」です。'),
+     'いつもと違う日に出勤するなら、無理なく働けそうなのは「2〜3時間くらい」です。'),
     ('予定を確認してから断った', '予定を確認した', '授業と重なっていた', _FREQUENCY, '月２回ほどです。',
      '無理なく参加できそうな頻度は「月２回ほど」です。'),
 ])

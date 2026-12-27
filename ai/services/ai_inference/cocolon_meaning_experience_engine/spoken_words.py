@@ -52,6 +52,7 @@ _FUTURE = re.compile(
 
 _SEQUENCE = {
     'waiting_reply': None,
+    'offered_words': None,
     'found_words': (_REASON, _VALUE, _FUTURE),
     'received_words': (_DETAIL, _WHY, _FUTURE),
     'tone': (_DOUBT, _DETAIL, _FUTURE),
@@ -80,6 +81,9 @@ def experience(memo, action):
     from . import waiting_reply
     if waiting := waiting_reply.experience(memo, action):
         return waiting
+    from . import offered_words
+    if offered := offered_words.experience(memo, action):
+        return offered
     if message := said(action):
         who, words = message
         opening = f'{who}に{words}と伝えた'
@@ -113,6 +117,9 @@ def rows(scene, answers):
     from . import waiting_reply
     patterns = (waiting_reply.answer_sequence(scene, answers)
                 if scene.reflection == 'waiting_reply' else _SEQUENCE[scene.reflection])
+    if scene.reflection == 'offered_words':
+        from . import offered_words
+        patterns = ((offered_words._LESS,) if '引っ越し' in scene.subject else offered_words.SEQUENCE)
     if not 1 <= len(answers) <= len(patterns):
         return None
     matched = [p.fullmatch(a.strip().rstrip('。．.')) for p, a in zip(patterns, answers)]
@@ -123,6 +130,9 @@ def prompt(scene, matches):
     if not matches or len(matches) >= 3:
         return None
     kind = scene.reflection
+    if kind == 'offered_words':
+        from . import offered_words
+        return offered_words.prompt(matches)
     if kind == 'waiting_reply':
         from . import waiting_reply
         return waiting_reply.prompt(matches)
@@ -176,6 +186,9 @@ def _source(source):
 
 def _focus(memo, action, mood):
     from . import waiting_reply
+    from . import offered_words
+    if offered_words.reading(memo, action)[1] == mood:
+        return offered_words.guidance(memo, action)
     if instruction := waiting_reply.focus(memo, action, mood):
         return instruction
     if _SPOKE.fullmatch(memo) and mood in ('平穏', '喜び') and (not action or said(action)):
@@ -499,7 +512,9 @@ def receive(source, draft):
     memo, action, mood, level, answers = fields
     from . import waiting_reply
     waiting = waiting_reply.focus(memo, action, mood)
-    if source.get('past_user_records') and not waiting and not (said(action) and _SPOKE.fullmatch(memo)):
+    from . import offered_words
+    offered = offered_words.supports(memo, action, mood, level)
+    if source.get('past_user_records') and not offered and not waiting and not (said(action) and _SPOKE.fullmatch(memo)):
         return None
     if not _focus(memo, action, mood):
         return None
@@ -509,6 +524,8 @@ def receive(source, draft):
             return None
     else:
         matches = []
+    if offered:
+        return offered_words.receive(source, fields, matches, draft)
     if waiting:
         return waiting_reply.receive(source, fields, matches, draft)
     if not action:

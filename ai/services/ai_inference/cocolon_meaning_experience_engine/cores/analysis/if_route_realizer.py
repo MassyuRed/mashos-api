@@ -21,7 +21,7 @@ from .if_choice_commitments import (attendance_choices, changes_someones_choice,
                                     decides_for_someone, disclosure_limits, express_limits, help_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     outing_invitee, pair_outing, publishing_limits, quoted_tasks,
-                                    registration_group, registration_step,
+                                    registration_group, registration_step, shift_limits,
                                     paired_job, reply_conflict, reply_deadline, revised_decisions,
                                     shared_windows, speaking_step, supports_action_reflection, unclear_conversation, unclear_job,
                                     ungrounded_report, work_reply_stage)
@@ -1159,6 +1159,13 @@ def _mentor_review(intent, limits):
             and any(re.fullmatch(r'資料の作成は引き受けない。?', c) for c in limits))
 
 
+_IF_SHIFT = """
+休日の出勤を頼まれて、自分の予定も大事にしたい場面です。勤務時間の上限は、必ずその時間だけ働くという約束ではありません。
+一案目は自分の予定を先に確かめて働ける時間帯を伝える。二案目は限られた時間で何を担当できるかを相談する。三案目は休日には出勤せず、別の日にできる準備があるか尋ねる。まだ決めていない時刻や仕事内容を補いません。
+一文目は今回だけの行動。二文目は手順の続きにせず、①「人から頼まれたときは、自分の予定も一つの約束として扱います。」②「協力するときは、最後まで自分でできる範囲を相手と相談します。」③「その日に手伝えないときも、ほかの形で力になれるか考えます。」のように、日頃の選び方を書きます。三案目では休日の仕事を引き受けたり、休日の担当を決めたりしません。
+unknownとunmodelled_factorsは両方とも、それぞれ順に、必要な時間帯、時間内に任せてもらえる作業の有無、別の日にできる準備の有無。同意を得られるか、周囲がどう思うかは書きません。"""
+
+
 _IF_WORK_REPLY = """
 今回は仕事の依頼にどう返事をするかがテーマです。本人が役割上どう考えたかと、自分自身がやってみたいことは別です。どちらが本当の理由かは決めません。本人の予定も動かしません。
 三案のchoiceは、次の異なる考え方を今回の仕事に合わせて具体化します。各案一文だけ、本人がどう返事をするかを丁寧な日本語で書き、末尾を「ます。」にします。別の人の行動や気持ち、未確認の予定、結果を作りません。
@@ -1925,6 +1932,12 @@ def prepare_if_model_request(request, *, response=None):
             if response is not None and len(constraints) == 2:
                 variants.insert(0, (introduction + TIMED_HELP_V1, selected))
             variants.insert(0, (introduction + TIMED_HELP, selected))
+        if (request.requested_candidate_count == 3 and not choices and len(constraints) == 1
+                and variants[0][0] in (default, default + _IF_MULTIPLE_LIMITS)
+                and re.fullmatch(r'(?:上司|店長|先輩|同僚)から休日の?出勤を頼まれ(?:た|ました)。'
+                                 r'自分の予定を大切にしながら、?できる範囲で協力したい(?:です)?。?', intent['text'])
+                and any(shift_limits([constraints[0]['text']]))):
+            variants.insert(0, (variants[0][0] + _IF_SHIFT, selected))
         if len(choices) < request.requested_candidate_count and any(
                 contact_limits([intent['text'], *(s['text'] for s in constraints)])):
             message, branch = variants[0]
@@ -4305,6 +4318,52 @@ def _sharing_choice(label, text, scope):
     return None
 
 
+def _holiday_shift_view(packet, common, intent):
+    """Rejoin each proposed action to its own uncertainty, leaving the limit intact."""
+    if not common or not _three_habits(packet) or not any(shift_limits([common])):
+        return None
+    rows = {}
+    for row in packet['scenarios']:
+        anchor, step, unknown = row['nodes']
+        action, next_step = step['text'][:-1].split('。')
+        if (len(row['unmodelled_factors']) != 1 or len(row['frictions']) != 1
+                or not unknown['text'].endswith('分かりません。')):
+            return None
+        if (re.fullmatch(r'(?:(?:上司|先輩|店長|同僚)に|まず)?自分の予定を確認し、働ける時間帯を伝えます', action)
+                and re.search('時間帯|予定|約束', next_step) and '時間帯' in unknown['text']):
+            key = 'schedule'
+            title = '先に自分の予定を確かめる自分'
+            idea = ('自分の予定を確かめてから、働ける時間帯を伝えます。'
+                    '人から何かを頼まれたとき、自分の予定も一つの約束として扱う自分をどう感じますか？')
+            point = '人手が必要な時間と、働ける時間が重なるかはまだ分かりません。'
+            effort = '予定を動かさずに、どの時間帯なら働けるかを確かめること'
+        elif (re.fullmatch(r'限られた時間で何を担当できるかを(?:上司|先輩|店長|同僚)と相談します', action)
+              and re.search('相談|範囲|協力', next_step) and '作業' in unknown['text']):
+            key = 'scope'
+            title = '引き受ける範囲を相談する自分'
+            idea = ('働ける時間の中で、どの作業なら引き受けられるかを相談します。'
+                    '協力を頼まれるたびに、どこまで担当するかを相手と一緒に決める。そんな自分でいたいですか？')
+            point = 'その時間内で担当できる作業があるかはまだ分かりません。'
+            effort = '時間内にどこまでできそうかを考えておくこと'
+        elif (re.fullmatch(r'休日には出勤せず、別の日にできる準備があるか(?:尋ね|聞き)ます', action)
+              and re.search('準備|別の日|ほかの形', next_step) and '準備' in unknown['text']):
+            key = 'another_day'
+            title = '別の日に力になれることを探す自分'
+            idea = (action + '。その日に手伝えないときも、ほかの形で力になれないか考える。'
+                    'そんな自分を思い浮かべると、どう感じますか？')
+            point = '別の日にできる準備があるかはまだ分かりません。'
+            effort = '当日の出勤は断り、別の日に協力したいと伝えること'
+        else:
+            return None
+        if intent and any(who in action and who not in intent for who in ('上司', '先輩', '店長', '同僚')):
+            return None
+        if key in rows:
+            return None
+        rows[key] = dict(row, label=title, nodes=[anchor, dict(step, text=idea), dict(unknown, text=point)],
+                         frictions=[effort], unmodelled_factors=[point])
+    return dict(packet, scenarios=list(rows.values()))
+
+
 def _ways_of_deciding(packet, *, intent=None):
     """Add a future perspective only to three distinguishable AI steps."""
     proposals = packet['scenarios']
@@ -4322,6 +4381,10 @@ def _ways_of_deciding(packet, *, intent=None):
         limits.add(row['required_conditions'][0]['text'] if len(row['required_conditions']) == 1
                    and row['required_conditions'][0]['source_refs'] == [2] else '')
     common = limits.pop() if len(limits) == 1 else ''
+    if intent is None or '休日' in intent and '出勤' in intent:
+        holiday = _holiday_shift_view(packet, common, intent)
+        if holiday is not None:
+            return holiday
     scope = _scope_of_sharing(common, '\n'.join(row['nodes'][1]['text'] for row in proposals), intent)
     if scope is False:
         return None
@@ -4492,7 +4555,7 @@ def _realize_model_set(prepared, response, packet):
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_WAIT_FOR_WORDS)
                    .removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP)
-                   .removesuffix(_IF_MENTOR_REVIEW))
+                   .removesuffix(_IF_MENTOR_REVIEW).removesuffix(_IF_SHIFT))
     if instruction.endswith((INVITATION_REPLY, _IF_ASK_ALONG, TIMED_HELP, TIMED_HELP_V1)):
         context = _IF_REFLECTION_CONTEXT if _IF_REFLECTION_CONTEXT in instruction else _IF_DISTINCT_REASONS
         instruction = _IF_SELF_OVER_TIME + context + _IF_MULTIPLE_LIMITS
@@ -4538,7 +4601,7 @@ def _realize_model_set(prepared, response, packet):
     occupied = None
     turn = conversation_turn(request.branch_intent.text, limits)
     explicit = tuple(express_limits(limits, listen_to=turn.peer if turn and turn.listening else None))
-    proposal_rules = (*attendance_choices(limits), *publishing_limits(limits), *help_limits(written),
+    proposal_rules = (*attendance_choices(limits), *publishing_limits(limits), *help_limits(written), *shift_limits(limits),
                       *contact_limits(written), *quoted_tasks(request.branch_intent.text),
                       *corrected_replies(request.branch_intent.text, limits))
     # Short and mixed sets may skip the three-choice display. Both outing

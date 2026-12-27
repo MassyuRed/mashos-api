@@ -66,6 +66,9 @@ def paired_news(current):
     if len(details) != 1 or current.get('emotions') != [details[0].get('type')]:
         return False
     label = details[0]['type']
+    from .offered_words import supports
+    if supports(memo, action, label, {'weak': '少し', 'strong': 'とても'}.get(details[0].get('strength'), '')):
+        return True
     if not action and label == '喜び' and memo in ('うれしかった', '嬉しかった', 'うれしかったです', '嬉しかったです'):
         return bool(_single_setting(current))
     return bool((label == '悲しみ' and memo in ('悲しかった', '悲しかったです') and _CANCEL.fullmatch(action)) or
@@ -212,6 +215,10 @@ def receive(source, fields, matches, draft):
                 and re.search(r'(返事|返信|連絡)が(?:まだ)?(?:来な|来ていな|なく|ない)', draft)
                 and not re.search(r'届いた|返事が来た|無視|忙し|嫌われ|事情|意図|返してくれ|つら|焦|不安の|からこそ|証|はず', draft)):
             return draft
+        if not prior and sent['question']:
+            return f"{_person(sent['who'])}に{sent['question']}を聞いて、まだ返事がなくて{state}"
+        if not prior and sent['item'] not in ('メール', 'メッセージ', '連絡'):
+            return f"{_person(sent['who'])}に送った{sent['item']}の返事がまだなくて、{state}"
         return prior + f'{event}あと、まだ返事が来なくて{state}'
     if sent and matches[0].re is _RECHECK:
         detail, wish = matches[0]['detail'], matches[0]['ask']
