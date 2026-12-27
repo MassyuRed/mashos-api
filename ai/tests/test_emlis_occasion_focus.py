@@ -22,6 +22,8 @@ from test_emlis_preparation_voice import qdb as qdb  # noqa: PLC0414
      'あと一点で合格でした。', 'あと一点'),
     ('今日は悔しかった。', '趣味', '悲しみ', 'strong', '趣味でどんなことが悔しかった',
      'また同じところで間違えました。', '同じところ'),
+    ('今日は楽しかった。', '趣味', '喜び', 'medium', '趣味でどんなことが楽しかった',
+     '久しぶりに友人と陶芸をしました。', 'ご友人と陶芸'),
     ('今日はほっとした。', '仕事', '平穏', 'medium', 'お仕事でどんなことにほっと',
      '会議で自分の案が通りました。', '案が通'),
     ('やっとできた！', '趣味', '喜び', 'strong', '趣味でどんなことができた',
@@ -100,3 +102,20 @@ def test_practice_and_purchase_have_no_known_order(actor, target, expected):
     assert bool(result) == expected
     if result:
         assert 'その結果' not in result and '手回し時計を買った' in result and '少しほっと' in result
+
+
+@pytest.mark.parametrize('answer_text,expected', [
+    ('家族と一緒に散歩をした。', 'ご家族と一緒に散歩'),
+    ('初めてキャンプをしました。', '初めてキャンプ'),
+    ('姉が友人と食事をしました。', None),
+    ('料理をしませんでした。', None),
+    ('友達と「料理をした」と話しました。', None),
+])
+def test_do_not_put_unwritten_relief_into_the_response(answer_text, expected):
+    from cocolon_meaning_experience_engine.observation_focus import _answered_focus
+
+    response = _answered_focus(answer_text, '今日は楽しかった。', '喜び', '')
+    if expected:
+        assert expected in response and '楽しかった' in response and '安堵' not in response
+    else:
+        assert response is None
