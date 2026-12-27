@@ -5711,6 +5711,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if (experience and experience.reflection == 'waiting_reply' and not replay_experience_reason
             and fields.get('emotions') != ['不安']):
         experience = None
+    if experience and experience.reflection == 'offered_words' and not replay_experience_reason:
+        from . import offered_words, spoken_words
+        material = spoken_words._source({'current': fields})
+        if not material or not offered_words.supports(*material[:4]):
+            experience = None
     if experience and not respect_control and replay_experience_reason != experience.prompt:
         experience = None
     linked = performed_span = None
@@ -5957,6 +5962,13 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 exchange and row.retention == 'should' and row.allowed_claim_scope == 'explicit_current_input') or (
                 (trailing or action_reaction) and span is spans[-1] and row.retention == 'optional'
                 and row.allowed_claim_scope == 'explicit_current_input')
+        # いつでも inside the other person's offer can be tagged as
+        # a relation. Keep that exact span as context for the reaction.
+        if (experience and experience.reflection == 'offered_words' and span is performed_span
+                and span.source_field == 'memo_action' and span.raw_text == action
+                and 'いつでも' in action):
+            return (row.retention == 'required' and row.grounding_kind == 'user_stated_relation'
+                    and row.allowed_claim_scope == 'source_bounded_relation')
         # A focus particle in サイズだけでも can tag the whole action
         # as a contrast. Require the exact completed, single preparation.
         # The decision in the thought remains the only question target.

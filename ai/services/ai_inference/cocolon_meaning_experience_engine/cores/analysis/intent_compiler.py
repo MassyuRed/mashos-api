@@ -4863,9 +4863,15 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             chosen_roots = sorted({root for _, root in anchors})
             if len(chosen_roots) != len(scenes):
                 continue
-            for (record, root), (other_record, other_root) in combinations(anchors, 2):
+            # A change of purpose does not by itself mean a change of
+            # place. Timed series have already verified distinct times.
+            keys = candidate.get('place_keys') if candidate.get('place_captions') else range(len(scenes))
+            if not keys or len(keys) != len(anchors):
+                continue
+            for ((record, root), key), ((other_record, other_root), other_key) in combinations(
+                    zip(anchors, keys, strict=True), 2):
                 contrasts.append(dict(records=sorted([record, other_record]), roots=sorted([root, other_root]),
-                                      different_choices=True))
+                                      different_choices=key != other_key))
         elif connection:
             if len(records) != 2 or any(len(scene['records']) != 1 for scene in proofs_by_scene):
                 continue

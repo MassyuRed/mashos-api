@@ -462,6 +462,10 @@ def _single_theme(theme, question, text):
             return ('しばらく会っていない人に連絡して返事がないとき',
                     'もう一度連絡するなら、最初の連絡から待つ期間の目安', wait['period'])
     estimate = value.removesuffix('なら大丈夫')
+    if matches('shift'):
+        # Keep the duration and its qualifiers. A worked shift, refusal or
+        # another person's schedule cannot answer this hypothetical question.
+        estimate = re.sub(r'なら(?:大丈夫|(?:無理なく)?(?:働け|出勤でき|勤務でき)(?:ます|そう))$', '', value)
     if matches('quiet_time'):
         estimate = re.sub(r'なら(?:取れます|取れそう|確保できます|確保できそう)$', '', estimate)
     if matches('move'):
@@ -786,6 +790,9 @@ def structures(material, origins, occupied):
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif title == '後輩から手伝いを頼まれたとき':
                 criterion = '無理なく手伝えそうなのは'
+                label, detail = f'{criterion}「{value}」', f'「{value}」です。'
+            elif criterion == _TIME_TOPICS['shift'][1]:
+                criterion = 'いつもと違う日に出勤するなら、無理なく働けそうなのは'
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif criterion == _TIME_TOPICS['quiet_time'][1]:
                 criterion = 'ほかの予定もある日に、家で一人で過ごせそうな時間は'

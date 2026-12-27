@@ -252,7 +252,8 @@ def _intent_and_outcome(memo, action):
             event = event.removeprefix('少ししか')
         event = _OUTCOME_START.sub('', event, count=1)
         predicate = event.removeprefix(target) if target else event
-        if result.fullmatch(predicate) or _measured_outcome(event, target, result, completed):
+        if (result.fullmatch(predicate) or _measured_outcome(event, target, result, completed)
+                or _measured_follow_up(event, target, result, completed)):
             return (memo + action,) if joined else (memo, action)
 
 
@@ -506,6 +507,24 @@ _FOLLOW_UP = (
     r'(?:続き|残り)[はを](?:(?:明日|翌日|翌朝|週末|あと|後)に(?:した|回した|持ち越した)|'
     r'(?:(?:明日|翌日|翌朝|週末)に?|あとで|後で)(?P<plan>見る|観る|読む|書く|やる|する)ことにした|'
     r'(?:(?:翌日|翌朝|週末)に?|あとで|後で)(?P<done>見た|観た|読んだ|書いた|やった|した)))')
+_MEASURED_FOLLOW = re.compile(rf'(?P<part>[^。、\n\r]+?)(?:。|(?P<link>(?<=[てで])、?)){_FOLLOW_UP}')
+
+
+def _measured_follow_up(event, target, result, completed):
+    """Check the counter and any named continuation without rewriting the source."""
+    match = _MEASURED_FOLLOW.fullmatch(event)
+    if not match:
+        return False
+    part = match['part']
+    if match['link'] is not None:
+        part = part[:-1] + ('た' if part.endswith('て') else 'だ')
+    resume = match['plan'] or match['done']
+    if resume and not ((resume in ('読む', '読んだ') and completed == '読みました')
+                       or (resume in ('書く', '書いた') and completed == '書きました')):
+        return False
+    return bool(_MEASURED.fullmatch(part) and _measured_outcome(part, target, result, completed))
+
+
 _PAUSE_ACCOUNT = re.compile(
     rf'(?P<first>[一-龥々ぁ-んァ-ヴー]+?)(?:(?:。|(?P<link>(?<=[てで])、?)){_FOLLOW_UP})?')
 _UNFINISHED = {'読み': '読んだ', '書き': '書いた', '描き': '描いた', '見': '見た', '作り': '作った'}

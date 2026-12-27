@@ -818,7 +818,7 @@ def _clauses(limit):
             if any(check.fullmatch(normalized) for check in (
                     _DECIDE_MINE, _DECIDE_THEIRS, _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME,
                     _ADVICE_ON_REQUEST, _LET_FINISH, _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT,
-                    _KEEP_DECISION, _DECLINE_ADVICE, _LATER, _CONSENT, _NAME_LIMIT, _DECLINE_DESK, _HELP_LIMIT,
+                    _KEEP_DECISION, _DECLINE_ADVICE, _LATER, _CONSENT, _NAME_LIMIT, _DECLINE_DESK, _HELP_LIMIT, _SHIFT_LIMIT,
                     _CONTACT_LIMIT)):
                 yield part
                 start = comma.end()
@@ -836,6 +836,14 @@ _HELP_SPAN = (r'(?<![0-9時:])(?:([1-9][0-9]?)時間(?:(半)|([0-5]?[0-9])分)?|
               r'(?![0-9]|間|半|後|前)')
 _HELP_LIMIT = re.compile(
     r'(?:(?:私|自分)が)?(?:手伝える|手伝う)(?:時間|の)は' + _HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
+_SHIFT_LIMIT = re.compile(
+    r'(?:(?:私|自分)が)?(?:(?:働ける|出勤できる|勤務できる)(?:時間|の)|勤務時間)は'
+    + _HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
+_SHIFT_OFFER = re.compile(
+    _HELP_SPAN + r'(?:だけ|ほど|程度|以内|まで)?[、 ]*'
+    r'(?:(?:働き|勤務し|出勤し)ます|働く|勤務する|出勤する|(?:働け|勤務でき|出勤でき)(?:る|ます)|'
+    r'(?:の)?(?:勤務|出勤|シフト)を引き受け(?:る|ます))'
+    r'(?=。|、|！|$|自分|と(?:伝え|提案|申し出|答え|返事))')
 _REVISED_HELP = re.compile(_HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
 _TAKES_DESK = re.compile(
     rf'{_DESK}(?:を|は)(?:{_HELP_SPAN}(?:だけ)?[、 ]*)?'
@@ -919,25 +927,40 @@ def review_conflict(text, minutes):
     return False
 
 
-def help_limits(fields):
-    """A time allowance is independent of a job the writer declined."""
+def _time_allowance(fields, rule):
+    """A bare correction can only qualify the immediately preceding time."""
     allowances = []
     previous_time = False
     for field in fields:
         for part in _clauses(_duration_text(field)):
-            if _DECLINE_DESK.fullmatch(part):
-                yield _HelpOffer(_TAKES_DESK), '受付を担当せずに、どんな作業なら手伝えそうですか？'
-            span = _HELP_LIMIT.fullmatch(part)
+            span = rule.fullmatch(part)
             if span:
                 allowances.append(_help_minutes(span))
             elif previous_time and part.startswith(('訂正、', '修正、')):
-                # A bare correction can only qualify the immediately preceding time.
-                span = _HELP_LIMIT.fullmatch(part[3:]) or _REVISED_HELP.fullmatch(part[3:])
+                span = rule.fullmatch(part[3:]) or _REVISED_HELP.fullmatch(part[3:])
                 if span:
                     allowances[-1] = _help_minutes(span)
             previous_time = bool(span)
     if len(set(allowances)) == 1:
-        minutes = allowances[0]
+        return allowances[0]
+
+
+def shift_limits(fields):
+    """A limit on working hours applies to an offer to work, not the full day."""
+    minutes = _time_allowance(fields, _SHIFT_LIMIT)
+    if minutes and minutes <= 24 * 60:
+        hours, rest = divmod(minutes, 60)
+        duration = (f'{hours}時間' if hours else '') + (f'{rest}分' if rest else '')
+        yield _HelpOffer(_SHIFT_OFFER, minutes), f'出勤するとしたら、{duration}以内でどの時間帯なら無理なく働けそうですか？'
+
+
+def help_limits(fields):
+    """A time allowance is independent of a job the writer declined."""
+    for field in fields:
+        for part in _clauses(_duration_text(field)):
+            if _DECLINE_DESK.fullmatch(part):
+                yield _HelpOffer(_TAKES_DESK), '受付を担当せずに、どんな作業なら手伝えそうですか？'
+    if minutes := _time_allowance(fields, _HELP_LIMIT):
         yield _HelpOffer(_TIMED_OFFER, minutes), f'{minutes}分以内で、どの作業をどこまで手伝いたいですか？'
 
 

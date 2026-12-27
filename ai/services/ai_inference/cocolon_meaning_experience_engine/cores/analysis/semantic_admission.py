@@ -8717,10 +8717,15 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         expanded = candidates('short_answers')
         if any(item.get('answer_context') for item in expanded):
             short_answers = expanded
-    from .activity_places import has_activity
+    from .activity_places import has_activity, preview_repeated_places
     activity_places = []
     if has_activity(material):
         expanded = candidates('activity_places')
+        if not any(item.get('activity_places') for item in expanded):
+            preview_places = preview_repeated_places(material, nodes)
+            if preview_places is not nodes:
+                expanded = ordinary_structure_candidates(prepared, material, preview_places,
+                    **_ordinary_reading_options('activity_places'))
         if any(item.get('activity_places') for item in expanded):
             activity_places = expanded
     from .travel_changes import has_change
@@ -9115,16 +9120,16 @@ def assemble_semantic_node_local_v4_with_node_choices(prepared, packet, *, compa
                 if distinction is not messages:
                     variants.append((distinction, True, None))
             if merge_choice_groups or direct_structure_reading:
-                for base, commitment, _ in tuple(variants):
-                    variants.extend((guided, commitment, reading) for reading, guided in
+                for base, distinguish_commitments, _ in tuple(variants):
+                    variants.extend((guided, distinguish_commitments, reading) for reading, guided in
                         semantic_node_local_v4_ordinary_structure_variants(prepared, plan, nodes, base,
                                                                            wire_version=wire_version))
             if merge_choice_groups:
-                for base, commitment, reading in tuple(variants):
+                for base, distinguish_commitments, reading in tuple(variants):
                     repaired = semantic_node_local_v4_relations_retry_messages(prepared, plan, nodes, base,
                                                                                wire_version=wire_version)
                     if repaired is not None:
-                        variants.append((repaired, commitment, reading))
+                        variants.append((repaired, distinguish_commitments, reading))
             match = next((option for option in variants if row['messages_sha256'] == semantic_map_hash(option[0])), None)
             if match:
                 messages, allow_commitment_distinction, ordinary_reading = match

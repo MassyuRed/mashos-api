@@ -364,6 +364,39 @@ def has_activity(material):
     return any(source_entries(material, read, open_plan=_WANT_LINK, separate=_setting))
 
 
+def preview_repeated_places(material, nodes):
+    """Offer RELATIONS a complete purpose to review. Never amend the final evidence."""
+    from .activity_series import compare_places
+
+    groups = defaultdict(list)
+    for entry in source_entries(material, read, open_plan=_WANT_LINK, separate=_setting):
+        groups[entry[3].plain].append(entry)
+    pairs = {}
+    for entries in groups.values():
+        if (not 3 <= len(entries) <= 4 or len({e[3].place for e in entries}) == len(entries)
+                or not compare_places([e[2] for e in entries], [None] * len(entries))):
+            continue
+        for _, items, _, _ in entries:
+            if len(items) == 2:
+                first, second = items
+                pairs[first['field']] = [
+                    dict(field=f['field'], quote=f['text']) for f in (first, second)]
+    if not pairs:
+        return nodes
+
+    def preview(unit):
+        if unit['source_mode'] == 'RECORDED' and len(unit['unknowns']) == 1:
+            item, = unit['unknowns']
+            roots = pairs.get(item['source_field'])
+            if (roots and item['source_quote'] == roots[0]['quote']
+                    and unit['evidence'] in (roots, roots[::-1])):
+                return dict(unit, unknowns=[])
+        return unit
+
+    return [dict(n, units=[preview(u) for u in n['units']]) if n['perspective'] == 'SELF' else n
+            for n in nodes]
+
+
 def _witnessed(items, origins, *, paired):
     for field in items:
         citations = origins.get(field['field'])
@@ -411,7 +444,8 @@ def structures(material, origins, occupied, *, nodes=()):
             if series:
                 visible = {key: series[key] for key in ('title', 'criterion', 'description')}
                 item = _structure(entries, visible, ('CONTEXT_CONTRAST', PLACE_EDGE), series['labels'])
-                yield dict(item, place_captions=series['captions'])
+                keys = [_place_key(e[3].place) for e in entries]
+                yield dict(item, place_captions=series['captions'], place_keys=keys)
                 continue
         # A separate situation that cannot be paired is not a reason.
         # Keep independently supported explanations already available.
@@ -433,7 +467,7 @@ def _structure(entries, visible, connection=None, labels=None):
     from .semantic_admission import _primary_structure_text_key
 
     scope = 'across_records' if connection else 'in_this_record'
-    same_action = bool(connection) and entries[0][3].place == entries[1][3].place
+    same_action = bool(connection) and len({entry[3].place for entry in entries}) == 1
     scenes = [([dict(field=f['field'], quote=f['text']) for f in items], labels[i] if labels else s.label, text)
               for i, (_, items, text, s) in enumerate(entries)]
     return dict(visible=dict(visible, scope=scope, node_refs=[]), scenes=scenes, connection=connection,

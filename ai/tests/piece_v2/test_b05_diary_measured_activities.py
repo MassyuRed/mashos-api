@@ -14,6 +14,20 @@ saved_piece_visual_db = saved.saved_piece_visual_db
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo,action,join', [
+    ('本を30ページ読む予定だったけど、', '5ページだけ読んで、残りは明日に回した。', True),
+    ('原稿を10ページ書くつもりだったけど、', '２ページ書いて、続きは明日書くことにした。', True),
+    ('今日は５キロ走る予定だったのに、', '２キロ走って、今日はそこで切り上げた。', True),
+    ('朝は英語を30分勉強するつもりだったけど、', '10分だけ勉強して、残りは週末に回した。', True),
+    ('今日はギターを３曲弾くつもりだったけど、', '１曲弾いて、続きは明日にした。', True),
+    ('今日はピアノを30分弾くつもりだったけど、', '10分だけ弾いた。続きは明日にした。', True),
+    ('今朝は日記を十行書きたかったけど、', '３行だけ書いて、今日はここでやめた。', True),
+    ('今日は本を20ページ読みたかったけど、', '３ページしか読めなかった。続きは明日読むことにした。', True),
+    ('今日は写真を20枚撮りたかったけど、', '８枚だけ撮って、家に帰った。', True),
+    ('今日は30分歩くつもりだったけど、', '10分歩いて、家に帰った。', True),
+    ('英単語を20個覚える予定だったけど、', '３個覚えて、残りは翌日に持ち越した。', True),
+    ('午後は小説を１時間読むつもりだったけど、', '５ページ読んで、少し休んだ。', True),
+    ('本を30ページ読む予定だった。', 'でも、5ページだけ読んで、残りは明日に回した。', False),
+    ('原稿を10ページ書くつもりだった。', 'でも、２ページ書いて、続きは明日書くことにした。', False),
     ('今日は本を30ページ読む予定だったけど、', '結局読めたのは５ページだけだった。', True),
     ('今日は小説を１０ページだけでも読みたくて、', '２ページ読んだ。', True),
     ('帰宅後に３０分散歩しようと思って、', '近所を２０分散歩した。', True),
@@ -317,3 +331,21 @@ def test_never_join_split_digits_or_change_the_distance(candidate):
 def test_written_distance_or_inverted_count(first, second, rendered):
     req = _request(first, second, 'plus')
     assert _make_piece(req, {'memo_0': first, 'memo_action_1': rendered}) == first + second
+
+
+@pytest.mark.parametrize('action', [
+    '妹が5ページ読んで、残りは明日にした。', '5ページだけ読んで、続きは明日書くことにした。',
+    '5枚撮って、家に帰った。', '5ページ書いて、残りは週末に回した。',
+    '5ページ読んで、弟は休んだ。', '5ページ読んで、続きは明日に回したらしい。',
+    '5ページ雑誌を読んで、今日はここでやめた。', '5キロ読んで、続きは明日にした。',
+])
+def test_continuation_does_not_justify_unrelated_account(action):
+    assert not linked_diary_fields(_request('本を30ページ読む予定だったけど、', action, 'free').source)
+
+
+def test_keep_measured_continuation_even_when_it_is_a_plan():
+    memo, action = '本を30ページ読む予定だったけど、', '5ページ読んで、続きは明日読むことにした。'
+    req = _request(memo, action, 'plus')
+    for altered in ['5ページ読んだ。', action.replace('5', '4'), action.replace('明日読むことにした', '翌日読んだ')]:
+        with pytest.raises(ValueError):
+            _make_piece(req, dict(memo_0=memo, memo_action_1=altered))
