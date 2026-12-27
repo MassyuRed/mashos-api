@@ -102,6 +102,12 @@ def focus_messages(messages, request):
     from .emlis_question import standalone_feeling_match
     from .observation_setting import _single_setting
     feeling = standalone_feeling_match(memo, action)
+    # If the writer's qualifier differs from the chosen scale, keep
+    # the full wording path. Never resolve two sources by picking one.
+    if feeling and feeling['intensity']:
+        expressed = 'weak' if feeling['intensity'] in ('少し', 'ちょっと') else 'strong'
+        if expressed != strength:
+            return messages
     short = not action and (_OCCASION.fullmatch(memo)
                             or (feeling and (feeling['adjective'] or '').startswith(('うれし', '嬉し'))))
     answer = ''
