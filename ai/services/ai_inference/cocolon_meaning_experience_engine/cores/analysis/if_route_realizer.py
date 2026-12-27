@@ -20,7 +20,7 @@ from .if_choice_commitments import (attendance_choices, changes_someones_choice,
                                     contact_limits, conversation_turn, corrected_replies,
                                     decides_for_someone, disclosure_limits, express_limits, help_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
-                                    outing_invitee, pair_outing, publishing_limits, quoted_tasks,
+                                    invented_outing_time, outing_invitee, outing_limits, pair_outing, publishing_limits, quoted_tasks,
                                     registration_group, registration_step, shift_limits,
                                     paired_job, reply_conflict, reply_deadline, revised_decisions,
                                     shared_windows, speaking_step, supports_action_reflection, unclear_conversation, unclear_job,
@@ -888,8 +888,12 @@ def _validate_receipt_binding(payload):
         _require(packet is not None)
     if primary['candidate_set_id'] == 'scenario-set:' + _context_choice_suffix(
             receipt['request_ref'], receipt['raw_sha256']):
-        packet = _ways_of_deciding(packet)
+        packet = _ways_of_deciding(packet, allow_outing=False)
         _require(packet is not None)
+    if primary['candidate_set_id'] == 'scenario-set:' + _outing_suffix(
+            receipt['request_ref'], receipt['raw_sha256']):
+        packet = _ways_of_deciding(packet)
+        _require(packet is not None and _shows_outing(packet))
     if primary['candidate_set_id'] == 'scenario-set:' + _same_action_suffix(
             receipt['request_ref'], receipt['raw_sha256']):
         packet = _specific_considerations(packet) or _same_action_view(packet)
@@ -1157,6 +1161,15 @@ def _mentor_review(intent, limits):
                              r'(?:自分の予定も大切にしながら、)?先輩としてどう返事をするか考えたい(?:です)?。?', intent)
             and any(re.fullmatch(r'手伝えるのは[1-9１-９][0-9０-９]?分まで。?', c) for c in limits)
             and any(re.fullmatch(r'資料の作成は引き受けない。?', c) for c in limits))
+
+
+_IF_OUTING = """
+食事に誘われ、ほかの予定も大切にしながら相手と過ごしたい場面です。「一緒に過ごせる時間」は長さの上限です。時間帯の個数や時計の時刻ではありません。開始時刻、終了時刻、曜日、予約、相手の反応を補わず、相手が帰る時刻も決めません。上限いっぱいまでいる必要もありません。
+相手に向けたせりふ、かぎ括弧、時刻の例、今日や明日などの日付を一切書きません。三つの案を混ぜず、それぞれ今回の行動と、これからも続ける選び方を一文ずつ書きます。次の案に同じ二文目を使いません。
+一案目だけ、自分の予定を確かめ、一緒に過ごせる時間の長さを先に伝えます。時計の数字は一切書きません。続け方は「誰かと約束するときは、自分の予定も大切にして、先に都合を伝えます。」。まだ分からないのは予定の合間に取れる時間です。
+二案目だけ、移動に時間を取られないよう、会いやすい場所を相談します。続け方は「会う場所を決めるときには、どちらか一人に移動の負担が偏らないようにします。」。まだ分からないのは二人が行きやすい場所の有無です。
+三案目だけ、食事の代わりに少しお茶をしないかと提案します。続け方は「ゆっくり過ごせないときも、短い時間で会える方法を探します。」。まだ分からないのは短い時間でも予定が合うかです。
+各案のunknownとunmodelled_factorsはその案でまだ分からないこと一つにそろえます。"""
 
 
 _IF_SHIFT = """
@@ -1932,6 +1945,13 @@ def prepare_if_model_request(request, *, response=None):
             if response is not None and len(constraints) == 2:
                 variants.insert(0, (introduction + TIMED_HELP_V1, selected))
             variants.insert(0, (introduction + TIMED_HELP, selected))
+        if (request.requested_candidate_count == 3 and not choices and len(constraints) == 1
+                and variants[0][0] in (default, default + _IF_MULTIPLE_LIMITS)
+                and re.fullmatch(r'(?:友達|友だち|友人|同僚|先輩)(?:から|に)(?:食事|夕食|ランチ|昼食|ご飯)に誘われ(?:た|ました)。'
+                                 r'(?:自分の)?予定[もを]大切にしながら、?(?:友達|友だち|友人|同僚|先輩|相手)と(?:一緒に)?過ごしたい(?:です)?。?',
+                                 intent['text'])
+                and any(outing_limits([constraints[0]['text']]))):
+            variants.insert(0, (variants[0][0] + _IF_OUTING, selected))
         if (request.requested_candidate_count == 3 and not choices and len(constraints) == 1
                 and variants[0][0] in (default, default + _IF_MULTIPLE_LIMITS)
                 and re.fullmatch(r'(?:上司|店長|先輩|同僚)から休日の?出勤を頼まれ(?:た|ました)。'
@@ -4058,6 +4078,10 @@ def _same_action_view(packet):
     return dict(packet, scenarios=rows)
 
 
+def _outing_suffix(request_ref, raw_sha256):
+    return commitment([request_ref, raw_sha256, 'outing-duration-v1'])[7:]
+
+
 def _context_choice_suffix(request_ref, raw_sha256):
     return commitment([request_ref, raw_sha256, 'choice-in-context-v1'])[7:]
 
@@ -4318,6 +4342,71 @@ def _sharing_choice(label, text, scope):
     return None
 
 
+def _shows_outing(packet):
+    return {row['label'] for row in packet['scenarios']} == {
+        '先に自分の都合も伝える自分', '二人とも行きやすい場所を探す自分', '短い時間でも会える方法を考える自分',
+    } and all(row['required_conditions'] and any(outing_limits([row['required_conditions'][0]['text']]))
+              for row in packet['scenarios'])
+
+
+def _outing_view(packet, common):
+    """Join the question to the particular habit and display each unknown once."""
+    if not common or not _three_habits(packet) or not any(outing_limits([common])):
+        return None
+    seen, rows = set(), []
+    for row in packet['scenarios']:
+        anchor, step, unknown = row['nodes']
+        action, habit = step['text'][:-1].split('。')
+        if (len(row['frictions']) != 1 or not unknown['text'].endswith('は分かりません。')
+                or row['unmodelled_factors'] != [unknown['text'].removesuffix('は分かりません。')]):
+            return None
+        if (re.fullmatch('(?:自分の)?予定を確認して、一緒に過ごせる時間(?:の長さ)?を先に伝えます', action)
+                and re.fullmatch('誰かと約束するときは、?自分の予定も大切にして、?先に都合を伝えます', habit)
+                and '予定の合間' in unknown['text'] and '予定' in row['frictions'][0]):
+            title = '先に自分の都合も伝える自分'
+            idea = ('予定を確かめて、どれくらい一緒に過ごせるかを先に伝えます。'
+                    '人と約束するとき、自分の予定も同じように大切にする自分をどう感じますか？')
+            point = '予定の合間にどれくらい時間が取れるかは、まだ分かりません。'
+            effort = 'ほかの予定と重ならずに過ごせる時間を確かめること'
+        elif (re.fullmatch('移動に時間を取られないよう、会いやすい場所を相談します', action)
+              and re.fullmatch('会う場所を決めるときには、?どちらか一人に移動の負担が偏らないようにします', habit)
+              and '行きやすい場所' in unknown['text'] and '場所' in row['frictions'][0]):
+            title = '二人とも行きやすい場所を探す自分'
+            idea = (action + '。会うたびに、どちらか一人に移動の負担が偏っていないか気にかける。'
+                    'そんなふうに相手と関わっていきたいですか？')
+            point = '二人とも行きやすい場所が見つかるかは、まだ分かりません。'
+            effort = 'お互いにどこまでなら行きやすいかを話し合うこと'
+        elif (re.fullmatch('食事の代わりに少しお茶をしないかと提案します', action)
+              and re.fullmatch('ゆっくり過ごせないときも、?短い時間で会える方法を探します', habit)
+              and '予定が合うか' in unknown['text'] and 'お茶' in row['frictions'][0]):
+            title = '短い時間でも会える方法を考える自分'
+            idea = (action + '。ゆっくり食事をする時間が取れないときも、会い方を変えてみる。'
+                    'そんな自分を思い浮かべると、どんな気持ちになりますか？')
+            point = '短い時間でも二人の予定が合うかは、まだ分かりません。'
+            effort = '食事に誘ってくれた相手に、別の過ごし方を提案すること'
+        else:
+            return None
+        if title in seen:
+            return None
+        seen.add(title)
+        # Restore the single explicit limit on the path to each choice.
+        # The uncertainty is not another condition or an agreed outcome.
+        condition = row['required_conditions'][0]['condition_id']
+        links = []
+        for edge in row['edges']:
+            if edge['condition_refs'] not in ([], [condition]):
+                return None
+            if edge['from'] == anchor['node_id'] and edge['to'] == step['node_id']:
+                links.append(dict(edge, condition_refs=[condition]))
+            elif edge['from'] == step['node_id'] and edge['to'] == unknown['node_id']:
+                links.append(dict(edge, condition_refs=[]))
+            else:
+                return None
+        rows.append(dict(row, label=title, nodes=[anchor, dict(step, text=idea), dict(unknown, text=point)],
+                         edges=links, frictions=[effort], unmodelled_factors=[point]))
+    return dict(packet, scenarios=rows)
+
+
 def _holiday_shift_view(packet, common, intent):
     """Rejoin each proposed action to its own uncertainty, leaving the limit intact."""
     if not common or not _three_habits(packet) or not any(shift_limits([common])):
@@ -4364,7 +4453,7 @@ def _holiday_shift_view(packet, common, intent):
     return dict(packet, scenarios=list(rows.values()))
 
 
-def _ways_of_deciding(packet, *, intent=None):
+def _ways_of_deciding(packet, *, intent=None, allow_outing=True):
     """Add a future perspective only to three distinguishable AI steps."""
     proposals = packet['scenarios']
     if len(proposals) != 3:
@@ -4381,6 +4470,10 @@ def _ways_of_deciding(packet, *, intent=None):
         limits.add(row['required_conditions'][0]['text'] if len(row['required_conditions']) == 1
                    and row['required_conditions'][0]['source_refs'] == [2] else '')
     common = limits.pop() if len(limits) == 1 else ''
+    if allow_outing and (intent is None or re.search(r'(?:食事|夕食|ランチ|昼食|ご飯)に誘われ', intent)):
+        outing = _outing_view(packet, common)
+        if outing is not None:
+            return outing
     if intent is None or '休日' in intent and '出勤' in intent:
         holiday = _holiday_shift_view(packet, common, intent)
         if holiday is not None:
@@ -4555,7 +4648,7 @@ def _realize_model_set(prepared, response, packet):
                    .removesuffix(_IF_LISTENING).removesuffix(_IF_WAIT_FOR_WORDS)
                    .removesuffix(_IF_CURRENT_LISTENER).removesuffix(_IF_CURRENT_LISTENER_V1)
                    .removesuffix(_IF_MEETING_NOTICE).removesuffix(_IF_STUDY_HELP)
-                   .removesuffix(_IF_MENTOR_REVIEW).removesuffix(_IF_SHIFT))
+                   .removesuffix(_IF_MENTOR_REVIEW).removesuffix(_IF_SHIFT).removesuffix(_IF_OUTING))
     if instruction.endswith((INVITATION_REPLY, _IF_ASK_ALONG, TIMED_HELP, TIMED_HELP_V1)):
         context = _IF_REFLECTION_CONTEXT if _IF_REFLECTION_CONTEXT in instruction else _IF_DISTINCT_REASONS
         instruction = _IF_SELF_OVER_TIME + context + _IF_MULTIPLE_LIMITS
@@ -4601,8 +4694,9 @@ def _realize_model_set(prepared, response, packet):
     occupied = None
     turn = conversation_turn(request.branch_intent.text, limits)
     explicit = tuple(express_limits(limits, listen_to=turn.peer if turn and turn.listening else None))
+    outings = tuple(outing_limits(limits))
     proposal_rules = (*attendance_choices(limits), *publishing_limits(limits), *help_limits(written), *shift_limits(limits),
-                      *contact_limits(written), *quoted_tasks(request.branch_intent.text),
+                      *outings, *contact_limits(written), *quoted_tasks(request.branch_intent.text),
                       *corrected_replies(request.branch_intent.text, limits))
     # Short and mixed sets may skip the three-choice display. Both outing
     # conditions still apply to AI proposals, never to the person's own words.
@@ -4780,6 +4874,7 @@ def _realize_model_set(prepared, response, packet):
               else _multiple_limits_suffix(prepared.request_ref, response.raw_sha256, reading) if combined is not None
               else _setting_suffix(prepared.request_ref, response.raw_sha256) if setting is not None
               else _weighing_choice_suffix(prepared.request_ref, response.raw_sha256) if weighing is not None
+              else _outing_suffix(prepared.request_ref, response.raw_sha256) if in_context is not None and _shows_outing(in_context)
               else _context_choice_suffix(prepared.request_ref, response.raw_sha256) if in_context is not None
               else _imagined_choice_suffix(prepared.request_ref, response.raw_sha256) if imagine is not None
               else _advice_suffix(prepared.request_ref, response.raw_sha256) if advice is not None
@@ -5023,6 +5118,13 @@ def _realize_model_set(prepared, response, packet):
                         break
             if proposal_rules or decisions or turn:
                 proposals.extend(raw_proposal['frictions'])
+            if outings:
+                # Check the complete draft before a shorter label can hide
+                # an invented clock time in the action, effort or uncertainty.
+                unknowns = [n['text'] for row in (raw_proposal, proposal) for n in row['nodes'] if n['origin'] == 'UNKNOWN']
+                material = '。'.join([*proposals, *unknowns, *frictions, *factors, *raw_proposal['unmodelled_factors']])
+                if invented_outing_time(material, '。'.join((request.branch_intent.text, *limits))):
+                    conflict = outings[0][1]
             if any(rule.search(part) for _, rule in decisions for part in proposals):
                 conflict = 'ご自身で判断する前に、何を確かめておきたいですか？'
             if reading_event or turn:

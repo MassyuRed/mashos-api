@@ -1523,7 +1523,7 @@ THEME_EDITING_FORMS = {
     ("これからのこと", "change_place", "cue"): "候補の場所に行けるとしたら、決める前に現地で何を確かめますか？",
     ("これからのこと", "new_role", "cue"): "実際に担うか決める前に、任される内容や条件のうち何を確かめますか？",
     ("これからのこと", "route_change", "cue"): "別の方法を試す前に、今の進み具合について何を確かめますか？",
-    ("人間関係", "invitation", "boundary"): "食事に行くなら、どれくらいの時間を無理なく一緒に過ごせそうですか？",
+    ("人間関係", "invitation", "boundary"): "どのくらいの時間なら、無理なく一緒に過ごせそうですか？",
     ("人間関係", "praise", "cue"): "自分のどんなところを見て褒めてくれたのか、相手に何を聞いてみたいですか？",
     ("人間関係", "advice", "boundary"): "相談に乗るとしたら、どこまでなら自分で手伝えそうですか？",
     ("自分の価値観", "keepsake", "boundary"): "残すとしたら、保管するためにどれくらいのスペースを空けられますか？",
@@ -1585,6 +1585,9 @@ _EARLIER_FREQUENCY = {
 _EARLIER_INVITATION = {
     ("人間関係", "invitation", "boundary"): "食事に行くとしたら、どれくらいの時間なら無理なく過ごせますか？",
 }
+_PREVIOUS_INVITATION = {
+    ("人間関係", "invitation", "boundary"): "食事に行くなら、どれくらいの時間を無理なく一緒に過ごせそうですか？",
+}
 _EARLIER_MENTOR_SCOPE = {
     ("仕事・学び", "mentor", "boundary"): "引き受けるとしたら、どこまでにしますか？",
 }
@@ -1599,7 +1602,7 @@ _EARLIER_TRIP = {
 }
 _EARLIER_THEME_BODIES = (
     _EARLIER_TRIP, _EARLIER_MENTOR, _EARLIER_MENTOR_SCOPE, _EARLIER_SHIFT,
-    _EARLIER_INVITATION, _EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY,
+    _EARLIER_INVITATION, _PREVIOUS_INVITATION, _EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY,
     _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT,
 )
 THEME_REDUNDANT_BODIES = {
@@ -1610,6 +1613,10 @@ THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     **{position: (THEME_TARGET_FORMS[position], body) for version in _EARLIER_THEME_BODIES
        for position, body in version.items()},
+    ("人間関係", "invitation", "boundary"): tuple(
+        version["人間関係", "invitation", "boundary"]
+        for version in (THEME_TARGET_FORMS, _EARLIER_INVITATION, _PREVIOUS_INVITATION)
+    ),
     ("日々の過ごし方", "short_day", "boundary"): (
         THEME_TARGET_FORMS["日々の過ごし方", "short_day", "boundary"],
         _EARLIER_DAILY_BODIES["日々の過ごし方", "short_day", "boundary"],

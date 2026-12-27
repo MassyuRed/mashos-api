@@ -4852,14 +4852,24 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
         if series_captions:
             from itertools import combinations
 
-            # One anchor per independent record fits the four-root continuity
-            # contract. Each node retains *all* original fields, including the
-            # action when the aim was entered in a separate field.
+            # One anchor per point fits the four-root continuity contract.
+            # A paired point must retain both original fields for each
+            # independent record, including the one beyond the four anchors.
+            sizes = candidate.get('place_group_sizes')
+            if sizes is not None:
+                if (not candidate.get('place_captions') or len(sizes) != 4 or len(scenes) != 4
+                        or sum(sizes) not in (5, 6) or any(size not in (1, 2) for size in sizes)
+                        or any(len(s['roots']) != 2*size for s, size in zip(proofs_by_scene, sizes, strict=True))):
+                    continue
+            else:
+                sizes = [1] * len(scenes)
             if (not (candidate.get('activity_times') or candidate.get('activity_places')) or not connection or not 3 <= len(scenes) <= 4
-                    or len(records) != len(scenes) or len(series_captions) != len(scenes) - 1
-                    or any(len(s['records']) != 1 or not s['roots'] for s in proofs_by_scene)):
+                    or len(records) != sum(sizes) or len(series_captions) != len(scenes) - 1
+                    or any(len(s['records']) != size or not s['roots']
+                           for s, size in zip(proofs_by_scene, sizes, strict=True))):
                 continue
             anchors = [(s['records'][0], s['roots'][0]) for s in proofs_by_scene]
+            records = sorted(record for record, _ in anchors)
             chosen_roots = sorted({root for _, root in anchors})
             if len(chosen_roots) != len(scenes):
                 continue

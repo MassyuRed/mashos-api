@@ -1,4 +1,4 @@
-"""Compare three or four complete accounts without sampling the history."""
+"""Compare complete accounts on three or four points without sampling the history."""
 from .activity_media import _TOPICS
 from . import activity_places as places
 from .activity_times import TIME_EDGE, _read, _time_key, _timed_title
@@ -63,6 +63,14 @@ def compare(texts, topics):
             'contexts': [['行動の理由', scene.note] for scene in scenes], 'captions': captions}
 
 
+def _place_detail(scene, topic):
+    if not topic:
+        return scene.detail
+    if topic in ('仕事', '趣味') and scene.plain.startswith(('レポートを', '原稿を', '資料を')):
+        return f'{places._caption(scene, topic)}のは、{scene.reason}からです。'
+    return f'{_lead(topic)}{scene.place}で{scene.polite}。{scene.reason}からです。'
+
+
 def _same_place(a, b, left, right):
     if left == right:
         return (f'{_lead(left)}{a.reason}ときも、{b.reason}ときも、'
@@ -76,6 +84,9 @@ def _same_place(a, b, left, right):
 
 def compare_places(texts, topics):
     """No place is inferred from a category or from a neighbouring entry."""
+    if len(texts) in (5, 6):
+        from .activity_place_groups import comparison
+        return comparison(texts, topics)
     scenes = [places.read(text) for text in texts]
     count = len(scenes)
     if (not 3 <= count <= 4 or count != len(topics)
@@ -88,7 +99,7 @@ def compare_places(texts, topics):
     labels = [f'{s.reason}ので、{title}' for s, title in zip(scenes, titles, strict=True)]
     summaries = [f'{_lead(t)}{s.reason}ので、{s.place}で{s.polite}。'
                  for s, t in zip(scenes, topics, strict=True)]
-    details = [_lead(t) + s.detail for s, t in zip(scenes, topics, strict=True)]
+    details = [_place_detail(s, t) for s, t in zip(scenes, topics, strict=True)]
 
     def contrast(i, j):
         a, b = scenes[i], scenes[j]
@@ -145,16 +156,14 @@ def compare_places(texts, topics):
                 contexts=[['選んだ理由', s.reason] for s in scenes], captions=captions)
 
 
-def project(axis, section, nodes, links, tier):
-    """Rebuild the complete comparison from the originals before any decoration."""
-    if (len(links) != len(nodes)-1 or any(node.get('node_kind') != 'CHOICE_OUTPUT'
-            or node.get('perspective') != 'SELF' or node['context'] or node['unknowns']
-            or node.get('evidence_badge_count') != 1 or node['summary'] != node['title'] for node in nodes)):
+def _saved_series(axis, nodes, edge):
+    if any(node.get('evidence_badge_count') != 1 for node in nodes):
+        if edge == places.PLACE_EDGE:
+            from .activity_place_groups import reconstruct
+            return next((series for series, _, _ in reconstruct(nodes)
+                         if all(series[k] == axis.get(k) for k in ('title', 'criterion', 'description'))), None)
         return
     texts = [node['explanation'] for node in nodes]
-    if not links or links[0]['label'] not in (TIME_EDGE, places.PLACE_EDGE):
-        return
-    edge = links[0]['label']
     by_place = edge == places.PLACE_EDGE
     topics = []
     for node in nodes:
@@ -165,7 +174,19 @@ def project(axis, section, nodes, links, tier):
         labels = {f'{reason}ので、{title(scene, t)}' if by_place else f'{title(scene, t)}（{reason}）': t
                   for t in _TOPICS}
         topics.append(labels.get(node['title']))
-    series = (compare_places if by_place else compare)(texts, topics)
+    return (compare_places if by_place else compare)(texts, topics)
+
+
+def project(axis, section, nodes, links, tier):
+    """Rebuild the complete comparison from the originals before any decoration."""
+    if (len(links) != len(nodes)-1 or any(node.get('node_kind') != 'CHOICE_OUTPUT'
+            or node.get('perspective') != 'SELF' or node['context'] or node['unknowns']
+            or node['summary'] != node['title'] for node in nodes)):
+        return
+    if not links or links[0]['label'] not in (TIME_EDGE, places.PLACE_EDGE):
+        return
+    edge = links[0]['label']
+    series = _saved_series(axis, nodes, edge)
     if (not series or series['labels'] != [node['title'] for node in nodes]
             or any(series[key] != axis.get(key) for key in ('title', 'criterion', 'description'))):
         return
@@ -195,6 +216,9 @@ def previous_anchors(axis, proof, current, nodes):
                 or proof['contrasts'][0] not in fresh['contrasts']):
             continue
         prior = [n for n in nodes if len(n['record_refs']) == 1 and n['record_refs'][0] in proof['records']]
+        if len(prior) < 2 and len(fresh['records']) == 4 and any(len(n['record_refs']) == 2 for n in nodes):
+            from .activity_place_groups import first_accounts
+            prior = [n for n in first_accounts(nodes, fresh) if n['record_refs'][0] in proof['records']]
         if (len(prior) != 2 or sorted(n['record_refs'][0] for n in prior) != proof['records']
                 or sorted(r['evidence_id'] for n in prior for r in n['evidence_refs']) != proof['roots']):
             continue

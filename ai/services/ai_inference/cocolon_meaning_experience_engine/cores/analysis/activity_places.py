@@ -373,7 +373,9 @@ def preview_repeated_places(material, nodes):
         groups[entry[3].plain].append(entry)
     pairs = {}
     for entries in groups.values():
-        if (not 3 <= len(entries) <= 4 or len({e[3].place for e in entries}) == len(entries)
+        if (not 3 <= len(entries) <= 6
+                or len(entries) <= 4 and len({e[3].place for e in entries}) == len(entries)
+                or len(entries) > 4 and not all(len(e[1]) == 2 for e in entries)
                 or not compare_places([e[2] for e in entries], [None] * len(entries))):
             continue
         for _, items, _, _ in entries:
@@ -436,15 +438,24 @@ def structures(material, origins, occupied, *, nodes=()):
             visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
             yield _structure(entries, visible, connection=('CONTEXT_CONTRAST', pair['edge']), labels=pair['labels'])
             continue
-        if 3 <= len(entries) <= 4 and all(record not in occupied and _witnessed_place(items, origins, nodes)
-                                          for record, items, _, _ in entries):
+        if 3 <= len(entries) <= 6 and all(record not in occupied and (len(entries) <= 4 or len(items) == 2)
+                and _witnessed_place(items, origins, nodes) for record, items, _, _ in entries):
             from .activity_media import _one_topic
             from .activity_series import compare_places
             series = compare_places([e[2] for e in entries], [_one_topic(material, e[0]) for e in entries])
             if series:
                 visible = {key: series[key] for key in ('title', 'criterion', 'description')}
-                item = _structure(entries, visible, ('CONTEXT_CONTRAST', PLACE_EDGE), series['labels'])
-                keys = [_place_key(e[3].place) for e in entries]
+                groups = series.get('groups')
+                item = _structure(entries, visible, ('CONTEXT_CONTRAST', PLACE_EDGE),
+                                  None if groups else series['labels'])
+                if groups:
+                    scenes = item['scenes']
+                    item['scenes'] = [
+                        ([root for j in group for root in scenes[j][0]], label,
+                         '\n'.join(scenes[j][2] for j in group))
+                        for group, label in zip(groups, series['labels'], strict=True)]
+                    item['place_group_sizes'] = [len(g) for g in groups]
+                keys = [_place_key(e[3].place) for e in entries[:4]]
                 yield dict(item, place_captions=series['captions'], place_keys=keys)
                 continue
         # A separate situation that cannot be paired is not a reason.

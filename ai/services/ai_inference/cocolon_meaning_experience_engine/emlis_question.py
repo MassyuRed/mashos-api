@@ -5683,7 +5683,9 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         approved = _ACCEPTED_CHOICE.fullmatch(spans[0].raw_text)
         from .accepted_request import experience as accepted_request
         request_scene = accepted_request(memo.rstrip('。．.！!'), action)
-        if not (approved or (request_scene and request_scene.reflection == 'expectation')) or not re.fullmatch(
+        from . import receiving_news
+        news = receiving_news.read(fields)
+        if not (approved or news or (request_scene and request_scene.reflection == 'expectation')) or not re.fullmatch(
                 re.escape(spans[0].raw_text) + r'[。．.]\s*' + spans[1].raw_text
                 + r'[、，,]?\s*' + re.escape(spans[2].raw_text) + r'[。．.！!]?', memo):
             return None
@@ -5711,6 +5713,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if (experience and experience.reflection == 'waiting_reply' and not replay_experience_reason
             and fields.get('emotions') != ['不安']):
         experience = None
+    if experience and experience.reflection == 'receiving_news' and not replay_experience_reason:
+        from . import receiving_news
+        if not receiving_news.read(fields):
+            experience = None
     if experience and experience.reflection == 'offered_words' and not replay_experience_reason:
         from . import offered_words, spoken_words
         material = spoken_words._source({'current': fields})

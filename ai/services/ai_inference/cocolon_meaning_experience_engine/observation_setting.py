@@ -296,3 +296,35 @@ def receive_difficulty_answer(current, answer, degree, *, resolved):
                 f'{degree}悲しくて{state}んですね。'
                 '気持ちよく言葉を交わせるときが来るといいですね。')
     return None
+
+
+def placed_activity(source, draft):
+    """The writer chose a setting for a reason. They did not report achieving it."""
+    if any(source.get(k) for k in ('interpretation_corrections', 'prior_answers', 'current_answers',
+                                   'user_frame_feedback', 'past_user_records')):
+        return None
+    current = source.get('current') or {}
+    if current.get('emotions') != ['平穏'] or len(current.get('emotion_details') or ()) != 1:
+        return None
+    detail = current['emotion_details'][0]
+    if detail.get('type') != '平穏' or detail.get('strength') not in ('weak', 'medium', 'strong'):
+        return None
+    from .cores.analysis.activity_places import _WANT_LINK, read
+    memo = (current.get('memo') or '').strip()
+    action = (current.get('memo_action') or '').strip()
+    if not action or not _WANT_LINK.search(memo):
+        return None
+    scene = read(memo + action)
+    if not scene or not scene.reason.endswith(('たかった', 'たくなかった')):
+        return None
+    scale = {'weak': '少し', 'medium': '', 'strong': 'とても'}[detail['strength']]
+    reason = scene.reason.removesuffix('かった') + 'くて'
+    topic = _single_setting(current)
+    activity = scene.activity
+    if topic in ('仕事', '学習', '趣味') and scene.plain.startswith(('原稿を', 'レポートを', '資料を')):
+        activity = scene.place + 'で' + _TOPICS[topic] + 'の' + scene.plain
+    if draft and re.fullmatch(re.escape(reason) + '、?' + re.escape(activity) +
+                              '(?:の|ん)ですね。' + re.escape(scale) + '穏やかな気持ち(?:だった|でいた)んですね。', draft):
+        return draft
+    return (f'{reason}、{activity}んですね。'
+            f'そのときの{scale}穏やかな気持ちも伝わってきました。')
