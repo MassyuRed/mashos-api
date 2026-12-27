@@ -387,8 +387,34 @@ _PERSONAL_STATE = re.compile(
     r'(?:疲れ|つかれ|焦り|落ち込み)ました|何に?もしたくない|なんに?もしたくない)' + _DAILY_END)
 
 
+# Only the final affirmative past changes register. Keep the original
+# fields for publication and accept a key only with its entire event and
+# corresponding state. Do not strip negatives, plans or reported speech.
+_DAILY_PAST_ENDINGS = (
+    (('買い', '寄り', '行き', 'なり', 'とり', '浸かり', 'つかり', '入り', '帰り', '戻り', '送り', '切り'), 'った'),
+    (('飲み', '読み', '休み'), 'んだ'),
+    (('歩き', '巻き'), 'いた'),
+)
+
+
+def _daily_event_key(action):
+    ending = re.search(r'ました([。！!]?)\Z', action)
+    if not ending:
+        return action
+    stem = action[:ending.start()]
+    for forms, past in _DAILY_PAST_ENDINGS:
+        if stem.endswith(forms):
+            return stem[:-1] + past + ending[1]
+    if stem.endswith(('し', '食べ', '寝', '起き', '覚め', '着', '開け', '閉め', 'つけ', '帰ってき',
+                      '出', '見', '確かめ', '立て', 'まとめ', '片付け', 'いれ', '淹れ', 'かけ',
+                      '終え', '済ませ', '閉じ')):
+        return stem + 'た' + ending[1]
+    return action
+
+
 def _daily_pair(memo, action):
-    return any(state.fullmatch(memo) and event.fullmatch(action) for state, event in _STATE_AND_EVENT)
+    event_key = _daily_event_key(action)
+    return any(state.fullmatch(memo) and event.fullmatch(event_key) for state, event in _STATE_AND_EVENT)
 
 
 def standalone_daily_state(text):

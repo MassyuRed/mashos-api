@@ -1850,7 +1850,7 @@ _INVITATION_BY = re.compile(
     r'(?:返事|回答|返信|連絡)を?(?:する|します|したい(?:です)?)')
 
 
-def _invitation_limits(limits, pattern):
+def _invitation_limits(limits, pattern, *, read=lambda match: match['by']):
     """Only a direct revision replaces the preceding deadline. Keep the source text for display."""
     deadlines = []
     previous = None
@@ -1863,9 +1863,9 @@ def _invitation_limits(limits, pattern):
             previous = None
             if by := pattern.fullmatch(clause):
                 if by['edit'] and len(deadlines) == 1:
-                    previous, deadlines[-1] = deadlines[-1], by['by']
+                    previous, deadlines[-1] = deadlines[-1], read(by)
                 else:
-                    deadlines.append(by['by'])
+                    deadlines.append(read(by))
     return deadlines
 
 
@@ -1875,9 +1875,13 @@ def invitation_deadlines(limits):
 
 # Keep "leave by" separate from "be home by". Never infer travel time.
 _CLOCK = r'(?:(?:午後|夜)(?:0?[1-9]|1[01])|1[3-9]|2[0-3])時(?:半|[0-5]?[0-9]分)?'
-_HOME_BY = re.compile(
-    rf'(?P<edit>{_CORRECTION})?(?:(?:私|わたし|自分)は、?)?(?:必ず)?(?P<by>{_CLOCK})までには?'
+_HOME_PREFIX = rf'(?P<edit>{_CORRECTION})?(?:(?:私|わたし|自分)は、?)?(?:必ず)?(?P<by>{_CLOCK})までには?'
+_HOME_BY = re.compile(_HOME_PREFIX +
     r'(?:帰宅(?:する|します|したい(?:です)?)|家に(?:帰る|帰ります|帰りたい(?:です)?|着く|着きます))')
+# A correction can change the time, the speaker's commitment, or both.
+_HOME_PLAN = re.compile(_HOME_PREFIX +
+    r'(?:(?P<wish>(?:帰宅し|(?:家|自宅)に(?:帰り|着き|着いてい|戻り))たい(?:です)?)'
+    r'|帰宅(?:する|します)|家に(?:帰る|帰ります|着く|着きます))')
 # A comma after a subject (友人は、) must not turn their plan into my own.
 _HOME_AT = re.compile(
     rf'(?:^|。|(?<![はがも])、)(?:(?:私|わたし|自分)[はがも]、?)?(?P<at>{_CLOCK})(?:に|ごろに?|頃に?)'
@@ -1897,6 +1901,12 @@ def _home_text(text, *, digital=True):
 
 def invitation_home_limits(limits, *, digital=True):
     return _invitation_limits([_home_text(field, digital=digital) for field in limits], _HOME_BY)
+
+
+def invitation_home_plans(limits):
+    """Keep the degree of commitment with the time, including after an undo."""
+    return _invitation_limits([_home_text(field) for field in limits], _HOME_PLAN,
+                              read=lambda match: (match['by'], bool(match['wish'])))
 
 
 def _minutes(clock):
@@ -1933,11 +1943,14 @@ def reply_conflict(stage, limits, text):
         return '引き受けるかどうかを決める前に、何を確かめたいですか？'
     late = r'(?:後日|明後日|あさって|翌々日|来週|数日後|週明け)'
     if stage == 'invitation':
-        home = invitation_home_limits(limits)
+        arrivals = invitation_home_plans(limits)
+        home = [clock for clock, _ in arrivals]
         if len({_minutes(value) for value in home}) > 1:
             return '今回のお出かけでは、何時までに家に着きたいですか？'
         if home and any(_minutes(m['at']) > _minutes(home[0])
                         for m in _HOME_AT.finditer(_home_text(text))):
+            if all(wish for _, wish in arrivals):
+                return f'{home[0]}までに家に着きたいという希望を、今回の予定にどう取り入れたいですか？'
             return f'{home[0]}までに家に着くには、何時にその場を出られるとよさそうですか？'
         for deadline in invitation_deadlines(limits):
             days = rf'(?:{late}|明日|翌日)' if deadline.startswith('今日') else late

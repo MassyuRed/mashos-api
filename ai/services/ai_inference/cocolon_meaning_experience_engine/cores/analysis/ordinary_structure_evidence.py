@@ -1778,7 +1778,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
             used.update(source_fields[roots[0]['field']]['record'] for roots, _, _ in entry['scenes'])
     if allow_activity_media:
         from .activity_media import structures
-        for entry in structures(source_material, diary_origins, occupied):
+        for entry in structures(source_material, diary_origins, occupied, nodes=nodes):
             candidates.append(entry)
             used.update(source_fields[roots[0]['field']]['record'] for roots, _, _ in entry['scenes'])
     single_contacts = []

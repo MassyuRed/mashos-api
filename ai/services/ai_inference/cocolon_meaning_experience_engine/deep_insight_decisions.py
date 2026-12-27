@@ -72,7 +72,7 @@ _REQUEST = re.compile(
 # The preposition and its object are both part of the cited action.
 _CALENDAR_PERSON = rf"(?:{_PERSON}|家族|両親)"
 _SCHEDULE = r"(?:予定表?|日程|勤務表|シフト|手帳|カレンダー)"
-_LOGISTICS = r"(?:(?:移動|所要|集合|開始|終了|出発|到着|解散)時間|(?:集合|開始|終了|出発|到着|解散)時刻|集合場所|会場|場所)"
+_LOGISTICS = r"(?:(?:移動|所要)時間|(?:集合|開始|終了|出発|到着|解散|受付|開場|開演|終演)(?:時間|時刻)|集合場所|会場|場所)"
 # The whole phrase must describe what the writer checked. In particular, a
 # second item after と cannot introduce a new speaker, a reason or a reply.
 _CALENDAR_CHECK = (

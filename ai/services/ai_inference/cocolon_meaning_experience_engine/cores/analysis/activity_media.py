@@ -22,6 +22,12 @@ _TASKS = (
     (_READ, 'で', r'本|小説|漫画|雑誌|新聞|資料|教科書', '読んだ', '読みました', '読む'),
     (_STUDY, 'で', r'英単語|漢字|単語|英語|数学|国語|試験範囲|授業の内容', '復習した', '復習しました', '復習する'),
     (_STUDY, 'で', r'英単語|漢字|単語|英語|数学|国語', '勉強した', '勉強しました', '勉強する'),
+    (r'ほうき|箒|掃除機|ロボット掃除機|モップ|雑巾|ぞうきん|フロアワイパー', 'で',
+     r'床|フローリング|廊下|玄関|階段|部屋|リビング|キッチンの床', '掃除した', '掃除しました', '掃除する'),
+    (r'電子レンジ|レンジ|蒸し器|せいろ|蒸籠|フライパン|鍋|電気圧力鍋|圧力鍋', 'で',
+     r'野菜|温野菜|じゃがいも|さつまいも|かぼちゃ|ブロッコリー|鶏肉|肉まん|シュウマイ|焼売', '蒸した', '蒸しました', '蒸す'),
+    (r'炊飯器|鍋|土鍋|圧力鍋|電気圧力鍋|フライパン|メスティン', 'で',
+     r'ご飯|ごはん|お米|米|白米|玄米|炊き込みご飯', '炊いた', '炊きました', '炊く'),
 )
 
 
@@ -34,7 +40,8 @@ def _patterns():
 
 
 _ACTIONS = tuple(_patterns())
-_ALIAS = {'スマートフォン': 'スマホ', 'PC': 'パソコン', 'ＰＣ': 'パソコン', 'ふせん': '付箋'}
+_ALIAS = {'スマートフォン': 'スマホ', 'PC': 'パソコン', 'ＰＣ': 'パソコン', 'ふせん': '付箋',
+          '箒': 'ほうき', 'ぞうきん': '雑巾', 'レンジ': '電子レンジ', '蒸籠': 'せいろ'}
 _WISH = re.compile(
     r'(?:あとで|後で|外出先で|帰ってから|いつでも|すぐに?|ゆっくり|じっくり|手軽に|何度も|まとめて|落ち着いて|'
     r'忘れないうちに|移動中に|電車の中で|出先で)?'
@@ -47,8 +54,26 @@ _STATE = re.compile(
     r'(?:電車|バス)(?:の中)?[はが](?:混んでいた|空いていた)|'
     r'(?:(?:家|自宅|学校|会社|職場|図書館)(?:で|では))?(?:机|パソコン|スマホ|タブレット|ペン|ノート)が'
     r'(?:使えた|使えなかった|あった|なかった)|(?:時間|余裕)が(?:あった|なかった)|荷物が多かった')
-_WANT_LINK = re.compile(r'たくて、?$')
-_BECAUSE = re.compile(r'(?P<wish>[^。、]{2,42})たくて、?(?P<action>[^。]+)')
+# Keep household contexts tied to compatible activities. A recorded
+# intention never establishes that the intended result was achieved.
+_HOME_STATE = re.compile(
+    r'(?:(?:時間|余裕)が(?:あった|なかった)|急いでいた|忙しかった|疲れていた|'
+    r'(?:家族|子ども|子供|赤ちゃん|夫|妻|弟|妹)が(?:寝ていた|眠っていた)|朝早かった|夜遅かった|'
+    r'(?:早く|手早く|短時間で|すぐに?|静かに|まとめて|一度に)(?:済ませ|終わらせ)たかった)')
+_COOKING = (r'洗い物を(?:減らしたかった|増やしたくなかった)|後片付けを楽にしたかった|'
+            r'火を使いたくなかった|一度に(?:たくさん|まとめて)作りたかった|少量だけ作りたかった')
+_HOME_REASONS = {
+    '掃除する': re.compile(
+        r'(?:大きな)?音を(?:立て|出し)たくなかった|静かに掃除したかった|'
+        r'(?:家族|子ども|子供|赤ちゃん)を起こしたくなかった|'
+        r'(?:細かい|小さな)?(?:ごみ|ゴミ|ほこり|ホコリ|髪の毛)(?:も|を)(?:しっかり)?(?:取り|吸い取り|集め)たかった|'
+        r'(?:ほこり|ホコリ)を立てたくなかった|(?:床|部屋)をきれいにしたかった'),
+    '蒸す': re.compile(_COOKING + r'|(?:一度にたくさん|まとめて|少しだけ|少量だけ|手早く|じっくり|短時間で)蒸したかった'),
+    '炊く': re.compile(_COOKING + r'|(?:炊き上がり|炊飯)の時間を(?:予約|指定)したかった|'
+                     r'(?:おこげ|お焦げ)を作りたかった|(?:ふっくら|少量だけ|まとめて|早く|短時間で)炊きたかった'),
+}
+_WANT_LINK = re.compile(r'たく(?:なく)?て、?$')
+_BECAUSE = re.compile(r'(?P<wish>[^。、]{2,42})たく(?P<negative>なく)?て、?(?P<action>[^。]+)')
 
 
 @dataclass(frozen=True)
@@ -70,6 +95,8 @@ class _Use:
     def summary(self):
         if self.explained:
             return f'{self.note}ので、{self.medium}{self.particle}{self.item}を{self.polite}。'
+        if self.base in _HOME_REASONS:
+            return f'{self.action}ときの記録には「{self.note}」とあります。'
         return f'{self.action}ことと一緒に「{self.note}」と書いています。'
 
     @property
@@ -85,7 +112,10 @@ def _read(text):
     body, first_person = _ME.subn('', text.removesuffix('。'), count=1)
     clause = _AFTER.fullmatch(body) or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body)
     if clause:
-        note = clause['wish'] + 'たかった' if clause.re is _BECAUSE else clause['reason']
+        if clause.re is _BECAUSE:
+            note = clause['wish'] + ('たくなかった' if clause['negative'] else 'たかった')
+        else:
+            note = clause['reason']
         action = clause['action']
     else:
         note, _, action = body.partition('。')
@@ -96,12 +126,19 @@ def _read(text):
         plain = re.sub(r'いました$', 'いた', re.sub(r'ありました$', 'あった', plain))
         plain = re.sub(r'ありませんでした$', 'なかった', re.sub(r'かったです$', 'かった', plain))
         plain = re.sub(r'使えました$', '使えた', plain)
-    if not (_WISH.fullmatch(plain) or _STATE.fullmatch(plain)):
+    familiar = _WISH.fullmatch(plain) or _STATE.fullmatch(plain)
+    household = _HOME_STATE.fullmatch(plain)
+    if not (familiar or household or any(rule.fullmatch(plain) for rule in _HOME_REASONS.values())):
         return
     if not first_person:
         action = _ME.sub('', action, count=1)
     for pattern, past, polite, base in _ACTIONS:
         if m := pattern.fullmatch(action):
+            if base in _HOME_REASONS:
+                if not (household or _HOME_REASONS[base].fullmatch(plain)):
+                    return
+            elif not familiar:
+                return
             return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, bool(clause))
 
 
@@ -114,6 +151,18 @@ def _analysis(a, b):
                 f'{b.item}を{b.base}のに使ったのは{b.medium}でした。')
     if not (a.explained and b.explained):
         return a.detail + b.detail
+    if a.base in _HOME_REASONS:
+        if a.note == b.note:
+            return (f'{a.medium}で{a.item}を{a.past}ときも、{b.medium}を使ったときも、'
+                    f'理由は「{a.note}」と書いています。')
+        if a.base == '掃除する':
+            return (f'{a.item}の掃除では、{a.note}ときに{a.medium}を、'
+                    f'{b.note}ときに{b.medium}を使っています。')
+        if a.base == '蒸す':
+            return (f'{a.note}ときは{a.medium}で、{b.note}ときは{b.medium}で'
+                    f'{a.item}を{a.polite}。')
+        return (f'{a.note}ときには{a.medium}を、{b.note}ときには{b.medium}を使って'
+                f'{a.item}を{a.polite}。')
     # Reconstruct purpose from the verb the author used. Do not assert
     # that anyone did see the note or the intended use was successful.
     if a.base in ('書く', 'メモする', '記録する'):
@@ -148,6 +197,10 @@ def _distinct(a, b):
     if all(s.endswith('アプリ') for s in items) and 'アプリ' in items:
         return False
     if any(s.endswith('アプリ') for s in items) and items & {'スマホ', 'タブレット', 'パソコン'}:
+        return False
+    if ('鍋' in items and all(s.endswith('鍋') for s in items)) or items == {'圧力鍋', '電気圧力鍋'}:
+        return False
+    if items == {'掃除機', 'ロボット掃除機'} or items == {'蒸し器', 'せいろ'}:
         return False
     if '紙の本' in items and items & {'文庫本', '単行本'}:
         return False
@@ -201,12 +254,17 @@ def comparison(explanations):
         title = f'{a.item}をどんな形で読んだか'
     elif a.base in ('書く', 'メモする', '記録する'):
         title = f'{a.item}の残し方'
+    elif a.base == '掃除する':
+        title = f'{a.item}の掃除に使った道具'
     criterion = a.summary
     description = criterion + b.summary
     if a.explained and b.explained:
         criterion = f'{a.item}を{a.base}のに{a.medium}を使ったのは、{a.note}からです。'
         description = criterion + f'{b.note}ときは、{b.medium}{b.particle}{b.polite}。'
-        if a.base == '読む':
+        if a.base in _HOME_REASONS:
+            criterion = a.summary
+            description = criterion + f'{b.medium}を使ったのは、{b.note}からです。'
+        elif a.base == '読む':
             criterion = f'{a.note}ので、{a.medium}で{a.item}を読みました。'
             description = criterion + f'{b.note}ときには、{b.medium}を選びました。'
         elif a.base == 'メモする':
@@ -260,10 +318,34 @@ def preview(material, nodes):
     return [dict(n, units=[pending(u) for u in n['units']]) if n['perspective'] == 'SELF' else n for n in nodes]
 
 
-def structures(material, origins, occupied):
+def _witnessed_use(items, origins, nodes):
+    if _witnessed(items, origins, paired=True):
+        return True
+    if len(items) != 2:
+        return False
+    thought, action = items
+    if not re.search(r'(?:たかった|たくなかった)(?:ので|から|ため)、?$|たく(?:なく)?て、?$', thought['text']):
+        return False
+    # One wish-only citation may duplicate the complete reason already
+    # recorded with this action. It cannot supply either missing field.
+    citations = origins.get(thought['field'], ())
+    if (len(citations) != 2 or ('PERSON_WISH', thought['text']) not in citations
+            or ('RECORDED', thought['text']) not in citations
+            or origins.get(action['field']) != [('RECORDED', action['text'])]):
+        return False
+    roots = [dict(field=f['field'], quote=f['text']) for f in items]
+    return any(n['perspective'] == 'SELF'
+               and any(u['source_mode'] == 'RECORDED' and not u['unknowns'] and u['evidence'] in (roots, roots[::-1])
+                       for u in n['units'])
+               and any(u['source_mode'] == 'PERSON_WISH' and not u['unknowns'] and u['evidence'] == roots[:1]
+                       for u in n['units'])
+               for n in nodes)
+
+
+def structures(material, origins, occupied, *, nodes=()):
     from .semantic_admission import _primary_structure_text_key
     for entries, pair in _pairs(material):
-        if not all(record not in occupied and _witnessed(items, origins, paired=True)
+        if not all(record not in occupied and _witnessed_use(items, origins, nodes)
                    for record, items, _ in entries):
             continue
         visible = {key: pair[key] for key in ('title', 'criterion', 'description')}

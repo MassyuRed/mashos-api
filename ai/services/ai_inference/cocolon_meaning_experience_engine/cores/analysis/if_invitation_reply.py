@@ -1,7 +1,7 @@
 """A previous reply to an invitation is a starting point, not today's decision."""
 import re
 
-from .if_choice_commitments import invitation_deadlines, invitation_home_limits, reply_conflict
+from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_conflict
 
 
 INVITATION_REPLY_V1 = """
@@ -109,6 +109,25 @@ def _shifted(row):
     row.update(frictions=[effort], unmodelled_factors=[factor],
                nodes=[*row['nodes'][:-1], dict(point, text=uncertainty)])
     return True
+
+
+def _preferred_return(opening, limits, clock):
+    peer, activity = opening['peer'], opening['activity']
+    event = (opening['day'] + 'の' if opening['day'] else '') + activity
+    replies = invitation_deadlines(limits)
+    by = replies[0] if replies else ''
+    timing = '上映終了時刻と帰りの所要時間' if activity == '映画' else '切り上げる時刻と帰りの移動時間'
+    return {
+        '休む時間を残す自分':
+            f'{event}のあと、希望どおり{clock}までに家に着けそうか、{timing}を確かめて、{by}返事をします。'
+            '帰ってからどれくらい休めると、気持ちよく出かけられそうですか？',
+        '自分の希望を確かめる自分':
+            f'{clock}までに家に着きたいという希望とは別に、{peer}と{event}に行きたいかを考え、{by}返事をします。'
+            '帰る時間のことをいったん脇に置くと、どんな気持ちが浮かびますか？',
+        '別の日を提案する自分':
+            f'{event}のあと、希望している{clock}までに帰れそうになければ、{by}{peer}に別の日を提案します。'
+            '別の日なら、どんなふうに一緒に過ごしたいですか？',
+    }
 
 
 def _return_questions(opening, limits, home):
@@ -340,7 +359,7 @@ def _priority_questions(intent, limits, *, open_questions=False, home=None):
 
 
 def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False,
-                     bounded=False, single=False, digital=True):
+                     bounded=False, single=False, digital=True, preferences=False):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
     A saved intention carries the original graph and title, not the private
@@ -352,7 +371,11 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
     questions = {}
     if priorities and intent is not None:
         limits = [c['text'] for c in rows[0]['required_conditions']]
-        home = invitation_home_limits(limits, digital=digital) if bounded or single or home_by else None
+        if preferences:
+            arrivals = invitation_home_plans(limits)
+            home = [clock for clock, _ in arrivals]
+        else:
+            home = invitation_home_limits(limits, digital=digital) if bounded or single or home_by else None
         if bounded or single:
             opening = _INVITED.match(intent)
             wish = re.sub(r'^(?:次は|今度は|今回は)、?', '', intent[opening.end():])
@@ -361,6 +384,8 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
             questions = _priority_questions(intent, limits, open_questions=open_questions, home=home)
         if not questions:
             return None
+        if preferences and len(arrivals) == 1 and arrivals[0][1]:
+            questions = _preferred_return(_INVITED.match(intent), limits, arrivals[0][0])
     result = []
     seen = set()
     for row in rows:

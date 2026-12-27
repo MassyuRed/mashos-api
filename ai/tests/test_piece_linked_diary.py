@@ -3,6 +3,7 @@ import json
 
 import httpx
 import pytest
+from test_emlis_two_preparations import consent  # noqa: F401
 
 from cocolon_meaning_experience_engine.piece_source import long_piece_memo_span
 from test_piece_long_decision_accounts import ACT, EVENT, RETURN, WHY, BACKGROUND
@@ -64,7 +65,7 @@ def test_exact_source_blocks_and_rejection_of_altered_reasons(tier, focus):
 
 
 @pytest.mark.parametrize('index', range(len(CASES)))
-def test_saved_linked_diary(saved_piece_visual_db, monkeypatch, index):
+def test_saved_linked_diary(saved_piece_visual_db, monkeypatch, consent, index):
     import piece_model_source as model
 
     focus, tier = CASES[index], ('free', 'plus', 'premium')[index % 3]
@@ -90,6 +91,7 @@ def test_saved_linked_diary(saved_piece_visual_db, monkeypatch, index):
     record['category'] = ['生活']
     record['created_at'] = saved_piece_visual_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
     state = _prepare_saved_request(saved_piece_visual_db, monkeypatch, record, tier=tier)
+    consent(state["owner"])
     result = _finish_saved_request(saved_piece_visual_db, monkeypatch, state, fixed_image_format=True)
     assert seen == [focus.splitlines()]
     assert result['detail']['content_payload']['body_blocks'] == focus.splitlines()
