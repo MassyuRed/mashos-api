@@ -1608,6 +1608,7 @@ def _joins_quoted_activity_scenes(artifact, axes, proofs):
         return False
     if any(axis['scope'] != 'in_this_record' for axis in axes):
         return False
+    from cocolon_meaning_experience_engine.cores.analysis import activity_places as places
     from cocolon_meaning_experience_engine.cores.analysis.activity_times import TIME_EDGE, _read
     from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
 
@@ -1617,7 +1618,8 @@ def _joins_quoted_activity_scenes(artifact, axes, proofs):
     if len(selected) != 1 or len(news) != 1 or selected[0]['scope'] != 'across_records':
         return False
     nodes, edges = json.loads(graph.nodes_json), json.loads(graph.edges_json)
-    if (len(nodes) != 3 or len(edges) != 2 or any(e['label'] != TIME_EDGE for e in edges)
+    if (len(nodes) != 3 or len(edges) != 2 or edges[0]['label'] not in (TIME_EDGE, places.PLACE_EDGE)
+            or any(e['label'] != edges[0]['label'] for e in edges)
             or selected[0]['node_refs'] != [node['node_ref'] for node in nodes]
             or len(news[0]['records']) != 3 or len(news[0]['contrasts']) != 3):
         return False
@@ -1627,6 +1629,11 @@ def _joins_quoted_activity_scenes(artifact, axes, proofs):
                 or [r['field_path'] for r in node['evidence_refs']] != ['memo', 'memo_action']
                 or sorted(r['evidence_id'] for r in node['evidence_refs']) != proof['roots']):
             return False
+        if edges[0]['label'] == places.PLACE_EDGE:
+            scene = places.read(node['explanation'])
+            if not scene or not all(axis.get(k) == v for k, v in places._single(scene, name_place=True).items()):
+                return False
+            continue
         # Recognize the former literal two-field wording only. A saved
         # interpretation, even one about the same day, must retain its slot.
         memo, comma, action = node['explanation'].removesuffix('。').partition('、')

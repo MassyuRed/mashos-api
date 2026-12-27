@@ -876,6 +876,49 @@ class _HelpOffer:
         return False
 
 
+_WRITES_FOR_PEER = re.compile(
+    r'(?:資料(?:の作成|作り)|作成(?:作業)?|執筆)(?:を|も|は)(?:私が|自分が|代わりに)?'
+    r'(?:(?:引き受け|担当し|行い|手伝い|進め)(?:ます|、|て)|(?:引き受ける|担当する|行う|手伝う)(?=。|と|$))|'
+    r'資料(?:を|も|は)(?:私が|自分が|代わりに|一緒に)?(?:(?:作成し|作り|書き|仕上げ)(?:ます|、|まして)|'
+    r'作成して|作って|書いて|仕上げて|(?:作成する|作る|書く|仕上げる)(?=。|と(?:伝え|提案|約束)|$))')
+
+
+def review_conflict(text, minutes):
+    """Apply both of the author's bounds to one proposed review."""
+    words = _duration_text(text)
+    total = 0
+    for sentence in words.split('。'):
+        def peers_own_action(match):
+            before = sentence[:match.start()]
+            speakers = re.findall(r'(後輩|本人|相手|私|自分|わたし)[がは]', before + match[0])
+            return speakers and speakers[-1] in ('後輩', '本人', '相手')
+
+        if any(not peers_own_action(m) for m in _WRITES_FOR_PEER.finditer(sentence)):
+            return True
+        # A meeting on the calendar, a rest or the peer's own work is not
+        # the time promised for review. Keep alternatives separate.
+        if not re.search(r'さらに|続けて|追加で|その後|加えて', sentence):
+            total = 0
+        end = 0
+        for span in re.finditer(_HELP_SPAN, sentence):
+            after = sentence[span.end():]
+            if peers_own_action(span) or re.match(r'(?:の)?(?:休憩|移動|会議|授業|研修)', after):
+                continue
+            value = _help_minutes(span)
+            if value > minutes:
+                return True
+            if after.startswith(('以内', 'まで', 'を上限')):
+                continue
+            if re.fullmatch(r'(?:か|または|または、|もしくは|から|～|〜)', sentence[end:span.start()]):
+                total = max(total, value)
+            else:
+                total += value
+            end = span.end()
+            if total > minutes:
+                return True
+    return False
+
+
 def help_limits(fields):
     """A time allowance is independent of a job the writer declined."""
     allowances = []

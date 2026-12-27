@@ -1329,7 +1329,7 @@ _PLACE_VERBS = {
     '書いた': ('書く', '書き', r'書(?:かなかった|けなかった|きませんでした|けませんでした)'),
     '休んだ': ('休む', '休み', r'休(?:まなかった|めなかった|みませんでした|めませんでした)'),
 }
-_PLACE_CONTRAST = re.compile(r'(?:けど|けれども?|のに|が)、?$')
+_PLACE_CONTRAST = re.compile(r'(?:(?:のだ|んだ)?(?:けど|けれども?)|のに|(?:のです|んです)?が)、?$')
 _VENUE_PREFIX = re.compile(r'^(?:近く|近所|いつも)の(?=喫茶店|カフェ|図書館|公園|自習室|練習室|スタジオ|体育館|食堂)')
 _PLACE_CHANGE = re.compile(
     r'(?:満席だった|空いていなかった|席が(?:なかった|空いていなかった)|混んでい?た|'
@@ -1524,6 +1524,12 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return memo, action
     if _activity_location(memo, action) or _changed_trip(memo, action):
         return (memo + action,)
+    # Compare two sentences as a contrast only when the author supplied
+    # the link. The reading form must never replace either source block.
+    if memo.endswith('。') and (link := re.match(r'(?:でも|だけど|けれども?|しかし)、?', action)):
+        left, right = memo[:-1] + 'けど、', action[link.end():]
+        if _activity_location(left, right) or _changed_trip(left, right):
+            return memo, action
     if routine := _routine_pair(memo, action):
         return routine
     if comparison := _parallel_choices(memo, action):

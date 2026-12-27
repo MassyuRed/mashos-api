@@ -8,7 +8,11 @@ import re
 # Never take e.g. 「悔しい」と友人が言った as the author's own reaction.
 _OCCASION = re.compile(
     r'(?:(?:今日|今|きょう|いま)(?:は|も)?[、,\s]*)?'
-    r'(?P<occasion>(?:なんだか|なんとなく)?(?:落ち着かない(?:です)?|落ち着きません|不安(?:です)?|気が重い(?:です)?)|'
+    r'(?P<occasion>(?:まだ|なかなか)?(?:返事|返信|連絡)が(?:まだ|なかなか)?'
+    r'(?:来ない|こない|ない|届かない|返ってこない|返って来ない|ありません|来ません|届きません)(?:ん?です)?|'
+    r'(?:まだ)?(?:返事|返信|連絡)が(?:来|こ)なくて(?:不安|心配)(?:です)?|'
+    r'(?:やっと|ようやく)(?:返事|返信|連絡)が(?:来た|きた|来ました|きました)|'
+    r'(?:なんだか|なんとなく)?(?:落ち着かない(?:です)?|落ち着きません|不安(?:です)?|気が重い(?:です)?)|'
     r'(?:やっと|ようやく|ついに)[、,\s]*(?:できた|できました|出来た|出来ました|一息つけた|一息つけました|終わった|終わりました|言えた|言えました|伝えられた|伝えられました|話せた|話せました)|'
     r'(?:(?:ぎりぎり|ギリギリ|なんとか|どうにか)[、,\s]*)?間に合(?:った|いました|わなかった|いませんでした)|'
     r'(?:本当に|とても|すごく|少し|ちょっと)?(?:'
@@ -25,7 +29,13 @@ def unanchored_reaction(current, plan):
     if not match:
         return None
     phrase = match['occasion']
-    if '一息' in phrase or '安心' in phrase:
+    from . import waiting_reply
+    if waiting_reply.single(phrase):
+        moods = (('平穏', '喜び') if waiting_reply._RECEIVED.fullmatch(phrase) else
+                 ('不安',) if waiting_reply._WORRIED.fullmatch(phrase) else ('不安', '悲しみ'))
+        if not any(current.get('emotions') == [m] for m in moods):
+            return None
+    elif '一息' in phrase or '安心' in phrase:
         if current.get('emotions') != ['平穏']:
             return None
     elif re.search('間に合わ|間に合いません', phrase):
@@ -53,6 +63,10 @@ def unanchored_reaction(current, plan):
 
 def occasion_prompt(match):
     phrase = match['occasion']
+    from . import waiting_reply
+    if waiting_reply.single(phrase):
+        return ('何についてのお返事が届いたんですか？' if waiting_reply._RECEIVED.fullmatch(phrase)
+                else '何についてのお返事を待っているんですか？')
     if re.search('言え|話せ|伝えられ', phrase):
         return 'どんなことを伝えられたんですか？'
     if '間に合' in phrase:
@@ -153,6 +167,27 @@ _COMMON = (
 
 
 _ANSWER_VOICE = _COMMON.replace('一、二文で', '回答で分かったことに応じた文量で')
+
+
+def reading_guidance(source, *, free):
+    """Choose a reading task, not a closing phrase. No source text enters the system role."""
+    current = source.get('current') or {}
+    answers = source.get('current_answers') or ()
+    note = ('\n項目を順番に読み上げず、本人にとって何が違いを生んだかを中心に話します。'
+            '選んだ感情の程度を数値や「中程度」などの段階名で説明しません。')
+    if current.get('category'):
+        note += '選んだ話題は、どの場面の話かを理解する手がかりです。場所や人物を補いません。'
+    if len(current.get('emotion_details') or ()) > 1:
+        note += 'それぞれの気持ちがいつ、何に向いたのかが分かれば、その違いを残します。'
+    if free:
+        note += '今回の話だけを一、二文で受け取ります。'
+    elif answers or source.get('past_user_records'):
+        if answers:
+            note += '本人の答えで最初の話の意味がどう変わったかを、元の場面と結びます。'
+        if source.get('past_user_records'):
+            note += '以前との違いや続いている点は、今日の話を理解する助けになるときだけ取り上げます。'
+        note += '異なる事情や希望を一文に詰め込まず、関係が分かるように文を分けます。'
+    return note + '最後にひと言添えるなら、その人が今話した具体的なことに応じます。同じ内容を繰り返して締めません。'
 
 
 def focus_messages(messages, request):
@@ -543,6 +578,20 @@ def receive_focus(text, messages):
     # A question supplied by the writer has no authority to start a
     # thread. Reconstruct from a completely scoped short record, then
     # run the normal receipt validation on the resulting reply.
+    if not action and mood == '喜び' and re.fullmatch(r'(?:うれし|嬉し)かった(?:です)?。?', memo):
+        if not answer and topic:
+            from .observation_setting import _context
+            return f'{_context(topic)}、{degree}うれしいことがあったんですね。'
+        if praise := re.fullmatch(r'((?:企画書|資料|原稿|レポート|発表|作文|作品|演奏|絵))を褒めてもら(?:った|いました)。?', answer):
+            return f'{praise[1]}を褒めてもらえたんですね。うれしい知らせをEmlisにも聞かせてくださって、ありがとうございます。' if not degree else f'{praise[1]}を褒めてもらえて、{degree}うれしかったんですね。'
+        if passed := re.fullmatch(r'((?:資格|入学|採用|昇級)?試験|入試|検定)に合格し(?:た|ました)。?', answer):
+            if degree:
+                return f"{passed[1]}に合格して、{degree}うれしかったんですね。おめでとうございます！"
+            return f'{passed[1]}に合格したんですね。おめでとうございます！'
+    if (not action and mood == '悲しみ' and re.fullmatch(r'(?:今日も|今日は|今は)?(?:寂しい|さびしい|さみしい)(?:です)?。?', memo)
+            and (meal := re.fullmatch(r'(?:一人|ひとり)で(夕食|晩ご飯|夕飯|昼食|朝食|ご飯)を(?:食べた|食べました|済ませた|済ませました)。?', answer))):
+        when = '今日も' if memo.startswith('今日も') else '今は' if memo.startswith('今は') else ''
+        return f'お一人で{meal[1]}をとって、{when}{degree}寂しさを感じているんですね。'
     if not action and re.search('[？?]', text) and (match := _OCCASION.fullmatch(memo)):
         if answer:
             return _specific_occasion(memo, answer, mood, degree) or text

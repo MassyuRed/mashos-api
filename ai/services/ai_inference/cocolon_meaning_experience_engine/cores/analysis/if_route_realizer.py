@@ -3670,12 +3670,12 @@ def _mentoring_choices(rows, intent):
             '自分の時間も守りながら相談に応じる先輩を、どう感じますか？',
             'お互いの空き時間が合うかは、まだ分かりません。', '予定を見て、使える時間を伝えること', '二人の空き時間'),
         '気になる点を聞く自分': (
-            r'後輩が気にしている箇所を聞き、そこだけ一緒に確かめます。(?:作成の負担はかけません。)?',
+            rf'後輩が気にしている箇所を聞き、そこだけ一緒に確かめます。(?:作成の負担はかけません。|{time}以内の範囲で進めます。)?',
             f'後輩にどこを見てほしいか聞き、{time}を上限にその部分だけ一緒に確認しようと提案します。'
             '後輩自身に考えてもらう部分を残すとしたら、どんな手助けを続けたいですか？',
             '後輩がどこを一緒に確認したいかは、まだ分かりません。', '後輩の話を聞く時間を取ること', '一緒に確認したい箇所'),
         '段取りを提案する自分': (
-            r'相談したい箇所を事前に共有してもらうよう提案し、効率的に確認を進めます。(?:全体的な作成は行いません。)?',
+            rf'相談したい箇所を事前に共有してもらうよう提案し(?:、効率的に確認を進めます。(?:全体的な作成は行いません。)?|ます。その上で{time}以内の確認を約束します。)',
             f'資料を確認する時間を{time}以内に収めるために、見てほしい箇所を先に知らせてもらえないか後輩に聞きます。'
             '毎回このように相談の準備をするなら、続けたいことや変えたいことはありますか？',
             '相談したい箇所を事前に共有できるかは、まだ分かりません。', '相談の前に要点の伝え方を決めること', '前もって共有できる時間'),
@@ -4547,6 +4547,10 @@ def _realize_model_set(prepared, response, packet):
         proposal_rules += explicit
     elif not daily:
         proposal_rules += tuple(disclosure_limits(limits))
+    review_minutes = None
+    if _mentor_review(request.branch_intent.text, limits):
+        from .if_choice_commitments import review_conflict
+        review_minutes = next(int(m[1]) for c in limits if (m := re.match(r'手伝えるのは([0-9０-９]+)分', c)))
     decisions = tuple(kept_decisions(limits))
     session = timed_study(limits, request.branch_intent.text)
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
@@ -4937,12 +4941,15 @@ def _realize_model_set(prepared, response, packet):
                     invalid_ai_choice = True
         factors = [_model_surface(text) for text in proposal['unmodelled_factors']]
         frictions = [_model_surface(text) for text in proposal['frictions']]
-        if (proposal_rules or reading_event or decisions or turn or session) and authored_choice is None:
+        if (proposal_rules or reading_event or decisions or turn or session or review_minutes) and authored_choice is None:
             # Check both sides of a display rewrite. Neither the saved
             # anchor nor an alternative written by the person is an AI proposal.
             proposals = [label, raw_proposal['label']]
             proposals.extend(n['text'] for row in (raw_proposal, proposal)
                              for n in row['nodes'] if n['origin'] == 'SIMULATED_EXTENSION')
+            if review_minutes and any(review_conflict(part, review_minutes)
+                                      for part in (*proposals, *frictions, *raw_proposal['frictions'])):
+                conflict = f'{review_minutes}分以内で、後輩の資料のどこを一緒に確認したいですか？'
             if session:
                 # A person may supply one option or request fewer than three.
                 # Only the AI options are checked against both study limits.

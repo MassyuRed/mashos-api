@@ -1,5 +1,6 @@
 """Compare three or four complete accounts without sampling the history."""
 from .activity_media import _TOPICS
+from . import activity_places as places
 from .activity_times import TIME_EDGE, _read, _time_key, _timed_title
 
 
@@ -62,6 +63,51 @@ def compare(texts, topics):
             'contexts': [['行動の理由', scene.note] for scene in scenes], 'captions': captions}
 
 
+def compare_places(texts, topics):
+    """No place is inferred from a category or from a neighbouring entry."""
+    scenes = [places.read(text) for text in texts]
+    count = len(scenes)
+    if (not 3 <= count <= 4 or count != len(topics)
+            or not all(s and s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
+            or len({s.plain for s in scenes}) != 1
+            or len({places._place_key(s.place) for s in scenes}) != count
+            or len({places._reason_key(s.reason) for s in scenes}) != count):
+        return
+    titles = [places._caption(s, t) for s, t in zip(scenes, topics, strict=True)]
+    labels = [f'{s.reason}ので、{title}' for s, title in zip(scenes, titles, strict=True)]
+    summaries = [f'{_lead(t)}{s.reason}ので、{s.place}で{s.polite}。'
+                 for s, t in zip(scenes, topics, strict=True)]
+    details = [_lead(t) + s.detail for s, t in zip(scenes, topics, strict=True)]
+
+    def adjacent(i):
+        a, b = scenes[i:i+2]
+        if topics[i] != topics[i+1]:
+            return summaries[i] + summaries[i+1]
+        return (f'{_lead(topics[i])}{a.reason}ときは{a.place}で、'
+                f'{b.reason}ときは{b.place}で{b.polite}。')
+
+    captions = [adjacent(i) for i in range(count-1)]
+    # Group only the comparisons for which the two settings really match.
+    parts, i = [], 0
+    while i < count:
+        if i+1 < count and topics[i] == topics[i+1]:
+            parts.append(captions[i])
+            i += 2
+        else:
+            parts.append(summaries[i])
+            i += 1
+    title = f'{scenes[0].plain}場所と理由'
+    brief = ''.join(parts)
+    criterion = parts[0]
+    detail = f'{scenes[0].plain}場所は、そのとき何をしたいかによって違っていました。' + brief
+    if (len(title) > 40 or max(map(len, labels)) > 80 or max(map(len, captions)) > 160
+            or len(detail) > 360 or max(map(len, summaries + details)) > 120):
+        return
+    return dict(title=title, criterion=criterion, description=brief, detail=detail,
+                titles=titles, labels=labels, summaries=summaries, details=details,
+                contexts=[['選んだ理由', s.reason] for s in scenes], captions=captions)
+
+
 def project(axis, section, nodes, links, tier):
     """Rebuild the complete comparison from the originals before any decoration."""
     if (len(links) != len(nodes)-1 or any(node.get('node_kind') != 'CHOICE_OUTPUT'
@@ -69,19 +115,25 @@ def project(axis, section, nodes, links, tier):
             or node.get('evidence_badge_count') != 1 or node['summary'] != node['title'] for node in nodes)):
         return
     texts = [node['explanation'] for node in nodes]
+    if not links or links[0]['label'] not in (TIME_EDGE, places.PLACE_EDGE):
+        return
+    edge = links[0]['label']
+    by_place = edge == places.PLACE_EDGE
     topics = []
     for node in nodes:
-        scene = _read(node['explanation'])
+        scene = (places.read if by_place else _read)(node['explanation'])
         if not scene:
             return
-        topics.append(next((t for t in _TOPICS
-                            if node['title'] == f'{_timed_title(scene, t)}（{scene.note}）'), None))
-    series = compare(texts, topics)
+        title, reason = (places._caption, scene.reason) if by_place else (_timed_title, scene.note)
+        labels = {f'{reason}ので、{title(scene, t)}' if by_place else f'{title(scene, t)}（{reason}）': t
+                  for t in _TOPICS}
+        topics.append(labels.get(node['title']))
+    series = (compare_places if by_place else compare)(texts, topics)
     if (not series or series['labels'] != [node['title'] for node in nodes]
             or any(series[key] != axis.get(key) for key in ('title', 'criterion', 'description'))):
         return
     for i, link in enumerate(links):
-        if (link['relation_kind'] != 'CONTEXT_CONTRAST' or link['label'] != TIME_EDGE
+        if (link['relation_kind'] != 'CONTEXT_CONTRAST' or link['label'] != edge
                 or link['from_ref'] != nodes[i]['node_ref'] or link['to_ref'] != nodes[i+1]['node_ref']
                 or link['explanation'] != series['captions'][i]):
             return
@@ -110,7 +162,8 @@ def previous_anchors(axis, proof, current, nodes):
                 or sorted(r['evidence_id'] for n in prior for r in n['evidence_refs']) != proof['roots']):
             continue
         labels = [n['title'] for n in prior]
-        old = saved_comparison([n['explanation'] for n in prior], labels)
+        texts = [n['explanation'] for n in prior]
+        old = saved_comparison(texts, labels) or places.saved_comparison(texts, labels)
         if (old and old['labels'] == labels and all(old[k] == axis.get(k)
                                                     for k in ('title', 'criterion', 'description'))):
             # This temporary comparison key never replaces a stored proof.

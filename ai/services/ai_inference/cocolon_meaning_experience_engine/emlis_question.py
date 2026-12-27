@@ -5708,6 +5708,9 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                   if not reply and (respect_control or replay_experience_reason) else None)
     experience = (open_experience(memo, action, issued_prompt=replay_experience_reason) if not reply and not invitation
                   and (respect_control or replay_experience_reason) else None)
+    if (experience and experience.reflection == 'waiting_reply' and not replay_experience_reason
+            and fields.get('emotions') != ['不安']):
+        experience = None
     if experience and not respect_control and replay_experience_reason != experience.prompt:
         experience = None
     linked = performed_span = None

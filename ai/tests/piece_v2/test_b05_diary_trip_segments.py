@@ -13,6 +13,18 @@ saved_piece_visual_db = saved.saved_piece_visual_db
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo,action', [
+    ('今日は電車で職場に行くつもりだったんだけど、', '運休だったので、バスで職場に行った。'),
+    ('家まで歩いて帰るつもりだったのですが、', '雨が降ってきたので、途中からバスで帰った。'),
+    ('図書館で本を読む予定だったのですが、', '休館日だったので、家で本を読んだ。'),
+    ('今日は公園に行く予定だったんですが、', '風が強かったので、代わりに図書館に行きました。'),
+    ('バスで会場に行くつもりだったんだけれど、', '乗り遅れたので、会場には行けなかった。'),
+    ('練習室でギターを弾くつもりだったんだけど、', '予約が取れなかったので、ギターを弾かなかった。'),
+    ('電車で帰ろうと思っていたのですが、', '混んでいたので、一駅手前で降りて、そこから歩いて帰りました。'),
+    ('今朝はカフェでレポートを書く予定だったんですが、', '満席だったので、図書館でレポートを書きました。'),
+    ('電車で行くつもりだった。', 'でも、運休だったので、バスで行った。'),
+    ('家まで歩いて帰るつもりだった。', 'でも、雨が降ってきたので、途中からバスで帰った。'),
+    ('図書館で本を読む予定だった。', 'でも、休館日だったので、家で本を読んだ。'),
+    ('今朝はカフェでレポートを書く予定でした。', 'けれども、満席だったので、図書館でレポートを書きました。'),
     ('自転車で図書館に行く予定だったけど、', '図書館が休館日だったので、代わりに自転車で公園に行った。'),
     ('バスでスーパーに行くつもりだったけど、', '閉まっていたので、代わりに歩いてコンビニに行った。'),
     ('今日は公園まで歩く予定だったけど、', '雨が降ってきたので、行き先を図書館に変えた。'),
@@ -37,8 +49,9 @@ def test_reroute_keeps_both_fields(saved_piece_visual_db, monkeypatch, consent, 
     slots = seen[0]['prepared']['control']['field_slots']
     assert [(s['field_path'], s['literal']) for s in slots.values()] == [('memo', memo), ('memo_action', action)]
     detail = result['detail']
-    assert detail['content_payload']['body_blocks'] == [memo + action]
-    assert detail['piece_text'] == result['preview']['piece_text'] == memo + action
+    expected = [memo, action] if memo.endswith('。') else [memo + action]
+    assert detail['content_payload']['body_blocks'] == expected
+    assert detail['piece_text'] == result['preview']['piece_text'] == '\n\n'.join(expected)
     assert detail['visual_recipe']['aspect_ratio'] == '9:16'
     assert (result['original']['memo'], result['original']['memo_action']) == (memo, action)
     assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
@@ -54,6 +67,10 @@ def test_reroute_keeps_both_fields(saved_piece_visual_db, monkeypatch, consent, 
     ('自転車で図書館に行く予定だったけど、', '休館日だったので、行き先を公園に変えるつもりだった。'),
     ('自転車で行く予定だったけど、', '図書館が休館日だったので、代わりに自転車で公園に行った。'),
     ('図書館に帰る予定だったけど、', '図書館が休館日だったので、代わりに自転車で公園に行った。'),
+    ('今日は公園に行く予定だったんですが、', '風が強かったので、妹が代わりに図書館に行った。'),
+    ('家まで歩いて帰るつもりだった。', 'でも、雨が降ってきたので、途中からバスで行った。'),
+    ('図書館で本を読む予定だった。', 'しかし、休館日だったので、家で原稿を書いた。'),
+    ('電車で行くつもりだった。', 'でも、運休だったので、バスで行ったらしい。'),
     ('今日は公園まで歩く予定でした。', '雨が降ってきたので、行き先を図書館に変えた。'),
     ('家まで歩いて帰るつもりだったけど、', '雨が降ってきたので、途中からバスで行った。'),
     ('家まで歩いて帰るつもりだったけど、', '雨が降ってきたので、途中から歩いて帰った。'),
