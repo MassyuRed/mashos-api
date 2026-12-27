@@ -72,7 +72,44 @@ _HOME_REASONS = {
     '炊く': re.compile(_COOKING + r'|(?:炊き上がり|炊飯)の時間を(?:予約|指定)したかった|'
                      r'(?:おこげ|お焦げ)を作りたかった|(?:ふっくら|少量だけ|まとめて|早く|短時間で)炊きたかった'),
 }
-_WANT_LINK = re.compile(r'たく(?:なく)?て、?$')
+_WANT_LINK = re.compile(r'(?:たく(?:なく)?て|ために|ように)、?$')
+# An infinitive of purpose is not a result. In the reverse direction,
+# require an explicit reason ending, never just two adjacent sentences.
+_GOAL_FIRST = re.compile(r'(?P<goal>[^。、]{2,42}(?:ために|ように))、?(?P<action>[^。、]+)')
+_GOAL_LAST = re.compile(r'(?P<action>[^。、]{2,42})(?:。|のは、?)(?P<goal>[^。、]{2,42})ため(?:だ|です)')
+_NOTE_GOAL = re.compile(
+    r'(?:(?:外出先|出先|自宅|職場|移動中|電車の中)でも?|あとで|後で|いつでも|すぐに?|帰ってから|まとめて)?'
+    r'(?:(?:見返す|読み返す|確認する|検索する|振り返る|整理する)ために|'
+    r'(?:見返せる|読み返せる|確認できる|検索できる|振り返れる|忘れない)ように)|'
+    r'(?:家族|子ども|子供|みんな|同僚|友達|友人)に(?:も)?(?:見て|読んで)もらうために|'
+    r'(?:一日|一週間|一か月|一ヶ月|今週|今月)の(?P<target>予定|支出|出費)を(?:見渡す|確認する|把握する)ために')
+_STUDY_GOAL = re.compile(
+    r'(?:電車の中で|移動中に|通勤中に|帰ってから|出先で|あとで|繰り返し|何度も|まとめて)?'
+    r'(?:(?:勉強|復習|練習)するために|(?:勉強|復習|練習)できるように)|'
+    r'(?:苦手な|新しい)?(?P<topic>単語|英単語|漢字|公式)を(?:覚えるために|忘れないように)')
+_COOK_GOAL = re.compile(r'(?:洗い物を減らす|後片付けを楽にする|調理時間を短くする)ために|(?:火を使わない|洗い物を増やさない)ように')
+_GOALS = {
+    '書く': _NOTE_GOAL, 'メモする': _NOTE_GOAL, '記録する': _NOTE_GOAL,
+    '復習する': _STUDY_GOAL, '勉強する': _STUDY_GOAL, '蒸す': _COOK_GOAL, '炊く': _COOK_GOAL,
+    '掃除する': re.compile(
+        r'(?:(?:家族|子ども|子供|赤ちゃん)を起こさない|(?:大きな)?音を立てない|(?:ほこり|ホコリ)を立てない)ように|'
+        r'(?:細かい|小さな)?(?:ほこり|ホコリ|ごみ|ゴミ|髪の毛)(?:も|を)(?:吸い取る|取る|集める)ために'),
+    '読む': re.compile(r'(?:荷物を減らす|荷物を軽くする)ために|(?:画面を見ない|荷物を増やさない)ように'),
+}
+
+
+def _fits_goal(note, task, item):
+    match = _GOALS[task].fullmatch(note)
+    if not match:
+        return False
+    if target := match.groupdict().get('target'):
+        return target == item or target in ('支出', '出費') and item in ('家計', '支出', '出費')
+    topic = match.groupdict().get('topic')
+    return not topic or topic == item or item in {
+        '単語': ('英単語', '英語'), '英単語': ('英語',), '漢字': ('国語',), '公式': ('数学',),
+    }[topic]
+
+
 _BECAUSE = re.compile(r'(?P<wish>[^。、]{2,42})たく(?P<negative>なく)?て、?(?P<action>[^。]+)')
 
 
@@ -86,6 +123,11 @@ class _Use:
     base: str
     note: str
     explained: bool
+    goal: bool = False
+
+    @property
+    def purpose(self):
+        return self.note + 'するため' if self.note.endswith('ように') else self.note.removesuffix('に')
 
     @property
     def action(self):
@@ -93,6 +135,8 @@ class _Use:
 
     @property
     def summary(self):
+        if self.goal:
+            return f'{self.note}、{self.medium}{self.particle}{self.item}を{self.polite}。'
         if self.explained:
             return f'{self.note}ので、{self.medium}{self.particle}{self.item}を{self.polite}。'
         if self.base in _HOME_REASONS:
@@ -101,6 +145,8 @@ class _Use:
 
     @property
     def detail(self):
+        if self.goal:
+            return f'{self.action}のは、{self.purpose}です。'
         if self.explained:
             return f'{self.action}のは、{self.note}からです。'
         return f'「{self.note}」とある記録では、{self.medium}{self.particle}{self.item}を{self.polite}。'
@@ -110,6 +156,17 @@ def _read(text):
     if not 6 <= len(text) <= 100:
         return
     body, first_person = _ME.subn('', text.removesuffix('。'), count=1)
+    goal = _GOAL_LAST.fullmatch(body) or _GOAL_FIRST.fullmatch(body)
+    if goal:
+        action, note = goal['action'], goal['goal']
+        if goal.re is _GOAL_LAST:
+            note = note.removesuffix('する') if note.endswith('ようにする') else note + 'ために'
+        if not first_person:
+            action = _ME.sub('', action, count=1)
+        for pattern, past, polite, base in _ACTIONS:
+            if (m := pattern.fullmatch(action)) and _fits_goal(note, base, m['object']):
+                return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, True, True)
+        return
     clause = _AFTER.fullmatch(body) or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body)
     if clause:
         if clause.re is _BECAUSE:
@@ -239,6 +296,41 @@ def _same_tool(a, b):
                 contexts=[['行動の理由', s.note] for s in pair])
 
 
+def _goal_comparison(a, b):
+    pair = a, b
+    actions = [s.action for s in pair]
+    title = f'{a.item}を{a.base}目的と方法'
+    criterion = a.summary
+    description = criterion + b.detail
+    detail = a.detail + b.summary
+    if a.goal and b.goal:
+        if a.note == b.note:
+            detail = (f'{a.item}を{a.base}のに、{a.medium}を使ったときも、{b.medium}を使ったときも、'
+                      f'目的は「{a.note}」と書いています。')
+        else:
+            description = criterion + f'{b.medium}を使ったのは、{b.purpose}です。'
+            if a.base in ('勉強する', '復習する'):
+                detail = (f'{a.item}を{a.base}のに{a.medium}を使ったのは、{a.purpose}です。'
+                          f'{b.medium}を使った目的は「{b.note}」と書いています。')
+            elif a.base == '掃除する':
+                detail = f'{a.item}の掃除では、{a.note}{a.medium}を、{b.note}{b.medium}を使いました。'
+            elif a.particle == b.particle == 'に':
+                detail = (f'{a.item}を{a.base}とき、{a.medium}は{a.note}、'
+                          f'{b.medium}は{b.note}使いました。')
+            else:
+                detail = (f'{a.item}を{a.base}とき、{a.note}{a.medium}を使い、'
+                          f'{b.note}{b.medium}を使いました。')
+    elif not (a.explained and b.explained):
+        title = f'{a.item}を{a.base}ときに使ったもの'
+    labels = [f'{s.note}、{s.action}' if s.goal else f'{s.note}ので、{s.action}' if s.explained else s.action
+              for s in pair]
+    return dict(title=title, criterion=criterion, description=description, detail=detail,
+                edge=MEDIA_EDGE, labels=labels, choice_titles=actions, flow_titles=actions,
+                choice_summaries=[s.summary for s in pair], flow_summaries=[s.detail for s in pair],
+                contexts=[['行動の目的' if s.goal else '行動の理由' if s.explained else '一緒に書いたこと',
+                           s.note] for s in pair])
+
+
 def comparison(explanations):
     if len(explanations) != 2:
         return
@@ -249,6 +341,8 @@ def comparison(explanations):
         return _same_tool(a, b)
     if not _distinct(a.medium, b.medium):
         return
+    if a.goal or b.goal:
+        return _goal_comparison(a, b)
     title = f'{a.item}を{a.base}ときに使ったもの'
     if a.base == '読む':
         title = f'{a.item}をどんな形で読んだか'
@@ -321,10 +415,19 @@ def preview(material, nodes):
 def _witnessed_use(items, origins, nodes):
     if _witnessed(items, origins, paired=True):
         return True
-    if len(items) != 2:
-        return False
+    if len(items) == 1:
+        field, = items
+        # A complete two-sentence explanation can have one citation per
+        # sentence. Both must come from the same original field.
+        body = field['text']
+        first, sep, second = body.partition('。')
+        if not sep or not _GOAL_LAST.fullmatch(body.removesuffix('。')):
+            return False
+        citations = origins.get(field['field'], ())
+        return (bool(citations) and all(mode == 'RECORDED' for mode, _ in citations)
+                and {q.removesuffix('。') for _, q in citations} == {first, second.removesuffix('。')})
     thought, action = items
-    if not re.search(r'(?:たかった|たくなかった)(?:ので|から|ため)、?$|たく(?:なく)?て、?$', thought['text']):
+    if not re.search(r'(?:たかった|たくなかった)(?:ので|から|ため)、?$|(?:たく(?:なく)?て|ために|ように)、?$', thought['text']):
         return False
     # One wish-only citation may duplicate the complete reason already
     # recorded with this action. It cannot supply either missing field.

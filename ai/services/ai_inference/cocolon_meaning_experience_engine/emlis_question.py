@@ -4583,8 +4583,8 @@ _HELD_MANNER = r'(?:(?:早めに|直接|丁寧に|正直に|落ち着いて|き�
 _HELD_PRIORITY = r'正直さ|誠実さ|丁寧さ|自分の気持ち|相手の気持ち|相手の都合|相手の時間|相手のペース|本人の意思'
 
 
-_FIRST_CHECK = re.compile(r'^(?:とりあえず|ひとまず|まず|一応|先に)[、，,]?')
-_ONLY_ITEM = re.compile(r'^([^。を]{1,24}?)だけ(?:は|先に|を)?')
+_FIRST_CHECK = re.compile(r'^(?:とりあえず|ひとまず|まず|一応|先に|ついさっき|さっき|先ほど)[、，,]?')
+_ONLY_ITEM = re.compile(r'^([^。を]{1,24}?)だけ(?:は|先に|を|でも)?')
 
 
 def _limited_check(action):
@@ -4604,6 +4604,9 @@ def _preparation_base(action):
     # Never strip a qualifier from its display or its evidence.
     action = _FIRST_CHECK.sub('', action)
     action = _ONLY_ITEM.sub(r'\1を', action)
+    # A completed check can be phrased colloquially. Match only the
+    # final verb, then require the usual actor, object and choice pairing.
+    action = re.sub(r'をチェックし(?=た$|ました$|て(?:み(?:た|ました)|お(?:いた|きました))$)', 'を確認し', action)
     return re.sub(r'([てで])(?:み(?:た|ました)|お(?:いた|きました))$',
                   lambda m: 'た' if m[1] == 'て' else 'だ', action)
 
@@ -5283,6 +5286,21 @@ def schedule_prompt(scene, answers, *, issued_prompt=None):
         if scene.daily_choice == 'purchase' and len(concerns) == 2 and issued_prompt != prepared[1]:
             wish = concerns[1]['wish']
             return 'pending_priority', f'「{wish}」というお話でしたね。買うかどうかを決めるとき、何を一番大切にしたいですか？'
+        if len(concerns) == 2 and issued_prompt != prepared[1]:
+            # A wish describes what matters to the author. It is not a
+            # time of day. Keep the two previously issued versions above.
+            wish = concerns[1]['wish']
+            kind = scene.daily_choice
+            if kind == 'travel':
+                decision = '帰り方' if scene.subject.startswith('帰りは') or '帰るか' in scene.subject else '移動手段'
+                return 'pending_priority', f'「{wish}」という希望を踏まえて、{decision}を選ぶときに一番大切なのは何ですか？'
+            if kind == 'timing':
+                return 'pending_priority', f'「{wish}」とおっしゃっていましたね。いつ返事をするか決めるとき、何を優先したいですか？'
+            if kind == 'ask_help':
+                return 'pending_priority', f'「{wish}」という思いを相手に伝えるとき、何を大切にしたいですか？'
+            if kind in ('outing', 'attendance', 'enrollment'):
+                verb = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む'}[kind]
+                return 'pending_priority', f'「{wish}」とお聞きしました。{verb}かどうかを決めるうえで、一番大切なのは何ですか？'
         return prepared
     if concerns and len(concerns) == 1:
         if concerns[0].start():
@@ -5842,6 +5860,16 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 exchange and row.retention == 'should' and row.allowed_claim_scope == 'explicit_current_input') or (
                 (trailing or action_reaction) and span is spans[-1] and row.retention == 'optional'
                 and row.allowed_claim_scope == 'explicit_current_input')
+        # A focus particle in サイズだけでも can tag the whole action
+        # as a contrast. Require the exact completed, single preparation.
+        # The decision in the thought remains the only question target.
+        if (experience and experience.daily_choice and experience.initial_check
+                and not experience.multiple_checks and span is performed_span
+                and span.source_field == 'memo_action'
+                and span.raw_text == action == experience.daily_preparation
+                and re.fullmatch(r'[^。を]{1,24}だけでも[^。]+', action)):
+            return (row.retention == 'required' and row.grounding_kind == 'user_stated_relation'
+                    and row.allowed_claim_scope == 'source_bounded_relation')
         if exchange and multi and multi[0].statements:
             # E.g. 「兄：夏でもいい」 can be a relation. Only retain the
             # exact labelled words, never use this relation as a decision.

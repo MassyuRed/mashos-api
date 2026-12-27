@@ -9785,11 +9785,7 @@ def _hesitating_response(scene, rows, original, feeling, action):
 
 
 def _purchase_first_step(scene, action, feeling, topic, concern, wish, value):
-    """Keep the check, present emotion and optional answers distinct.
-
-    The size, cost or use of the item may guide a wish for the writer,
-    but none of them explains the joy or proves the purchase took place.
-    """
+    """Respond to what was checked, leaving the purchase and the cause of joy open."""
     status = scene.daily_status
     joy = feeling.removesuffix('気持ち')
     subject = scene.subject
@@ -9802,74 +9798,78 @@ def _purchase_first_step(scene, action, feeling, topic, concern, wish, value):
         checked = f'{status[:-2]}いて、{action}んですね。'
     else:
         checked = f'{action}けれど、{status}んですね。'
+    worry = concern.removesuffix('な')
 
     if fit:
         if not concern:
-            return checked + f'今は{joy}と聞いて、Emlisもうれしくなりました。足にしっくりくる一足だといいですね。'
+            return checked + f'{joy}という思いが伝わってきました。足にしっくりくる一足に出会えたら、Emlisもうれしいです。'
         if not wish and cost:
-            return (f'{status}中で、{action}と伺いました。今の{feeling}と、{concern}ことの両方が伝わってきます。'
-                    '足に合う一足が、無理のない金額で見つかりますように。')
+            return (f'{status}中で、{action}ことと、{concern}ことを聞かせてくださいました。'
+                    f'{joy}という思いを大切に、無理のない金額で足に合う一足を選べますように。')
         if wish.endswith('履きたい'):
             point = f'{value}にも納得できる' if value else '気持ちよく歩ける'
-            return (checked + f'「{wish}」と聞いて、履いて出かける場面が浮かびます。'
-                    f'{concern}一方で、{feeling}が伝わってきます。{point}一足を選べますように。')
+            return (checked + f'{worry}とのこと。今の{feeling}と、「{wish}」という言葉が心に残りました。'
+                    f'長く歩く日にも、{point}一足だといいなと思います。')
 
     if fabric:
         if not concern:
-            return (f'{action}のですね。{status}中にも、{feeling}があると伺いました。'
-                    '実際に着たときも、肌触りが心地よいといいですね。')
+            return (f'{status}中で、{action}んですね。'
+                    f'その{feeling}を分けてくださってありがとうございます。肌に触れたときも心地よい一着だといいなと思います。')
         if not wish and cost:
-            return (f'{status}のですね。{action}ことや、{concern}ことを聞かせてくださってありがとうございます。'
-                    f'{joy}というお気持ちが伝わってきました。素材にも金額にも納得できる一着に出会えますように。')
+            return (f'{action}のですね。{status}今、{worry}とのこと。'
+                    f'その{feeling}を大切に、素材にも金額にも納得できる一着に出会えたらと思います。')
         if wish.endswith('着たい'):
             point = f'{value}にも納得できる' if value else '心地よく着られる'
             return (f'{status}ところで、{action}と伺いました。{concern}一方で、買うなら{wish}のですね。'
                     f'{joy}というお気持ちが、Emlisにも届きました。{point}一着に出会えますように。')
 
-    if '重さ' in action:
+    portable = any(x in subject for x in ('リュック', 'バックパック', 'かばん', '鞄', 'バッグ', 'カメラ', 'ノートパソコン'))
+    if '重さ' in action and portable:
         if not concern:
             return (f'{action}のですね。{status}中にも、{feeling}があることが伝わってきます。'
                     '持ち歩いても負担にならない重さだといいですね。')
         if not wish and cost:
-            return checked + f'{concern}一方で、今は{joy}とも聞かせてくださいました。重さにも金額にも納得できますように。'
+            return (f'{action}と伺いました。{status}今、{worry}とのこと。'
+                    f'{joy}という今のお気持ちを聞いて、持ち歩くときも買うときも、負担の少ないものが見つかればと思いました。')
     if wish.endswith(('持っていきたい', '持って行きたい', '持ち歩きたい')):
         point = f'{value}を大切に、' if value else ''
-        return (f'{action}のですね。{status}今の{feeling}が伝わってきます。'
-                f'{concern}一方で、買うなら{wish}と伺いました。{point}無理なく持ち歩けるものを選べますように。')
+        return (f'{status}中で、{action}と聞かせてくださいました。今は{joy}のですね。'
+                f'{concern}一方で、買うなら{wish}という思いが伝わってきます。{point}無理なく持ち歩けるものを選べたらと思います。')
 
     if reviews:
         if not concern:
             return (f'{action}と聞いて、{status}今の{feeling}が伝わってきました。'
                     'ご自身の使い方に合うものが見つかりますように。')
         if not wish and cost:
-            return (f'{action}のですね。{status}今、{concern}ことも聞かせてくださいました。'
-                    f'{joy}という今の思いを大切に、無理のない金額で選べますように。')
+            return (f'{status}中で、{action}のですね。{concern}ことも伝わってきました。'
+                    f'{joy}と聞いて、Emlisもうれしいです。無理のない金額で選べますように。')
         if wish:
             point = f'{value}にも納得できる' if value else 'ご自身に合う'
-            return (checked + f'買ったら{wish}と聞いて、使う場面が浮かびます。{concern}ことも、今は{joy}ということも伝わってきます。'
-                    f'{point}ものが見つかるといいですね。')
+            return (f'{status}中で、{action}ことや、{concern}ことを聞かせてくださいました。'
+                    f'「{wish}」と聞くと、その場面が浮かびます。{joy}という今の思いを大切に、'
+                    f'{point}ものに出会えたら、Emlisもうれしいです。')
 
     if wish.endswith('読みたい'):
         point = f'{value}にも納得したうえで、' if value else ''
-        return (f'{action}と伺いました。{status}なかで、{concern}のですね。今は{joy}と聞いて、Emlisもうれしいです。'
+        return (f'{action}と伺いました。{status}中で、{concern}ことと今の{feeling}が伝わってきます。'
                 f'「{wish}」というご希望どおり、{point}読む時間を楽しめますように。')
     if price:
         if not concern:
-            return (f'{status}ところで、{action}と伺いました。'
-                    f'今は{joy}のですね。選ぶ時間も楽しめますように。')
+            return (f'{status}ところで、{action}と聞かせてくださいました。'
+                    f'今は{joy}とのこと。選ぶ時間も楽しんでいただけたら、Emlisもうれしいです。')
         if cost and not wish:
-            return (checked + f'{concern.removesuffix("な")}と伺いました。'
+            return (checked + f'{worry}と伺いました。'
                     f'{joy}という思いを大切に、金額にも納得して選べるといいですね。')
 
     if not concern:
         return checked + f'{joy}というお気持ちを、Emlisにも分けてくださってありがとうございます。'
     if topic in ('重さ', '持ち運びやすさ'):
         if not wish:
-            return (f'{status}ところで、{action}のですね。今の{feeling}と、{concern}ことが伝わってきます。'
-                    '実際に持ち運ぶときの負担も確かめられるといいですね。')
+            return (f'{action}と聞かせてくださいました。{status}今の{feeling}と、{concern}ことが伝わってきます。'
+                    '持ち運ぶ日にも、負担が少ないといいなと思います。')
         point = f'{value}にも納得できる' if value else '無理なく持ち運べる'
-        return (checked + f'「{wish}」というお話と、{concern}こと、どちらも心に留めています。'
-                f'今の{feeling}を大切に、{point}ものが見つかりますように。')
+        return (f'{status}なかで、{action}のですね。「{wish}」というお話と、{concern}こと、どちらも心に留めています。'
+                f'{joy}という思いを大切に、{point}ものを選べたらと思います。')
     if wish:
         point = f'{value}を大事にして、' if value else ''
         return (checked + f'{concern}中で、買うなら{wish}と伺いました。'
@@ -9921,23 +9921,51 @@ def _first_step_response(scene, rows, mood, feeling, action):
     # to an answer about the weather, another person or a future action.
     emotion = feeling.removesuffix('気持ち').removesuffix('な')
     worry_text = concern.removesuffix('な')
+    if kind == 'outing' and mood == '喜び' and topic in ('混雑', '混み具合', '人混み'):
+        if wish:
+            point = f'{value}を大切にできる' if value else '無理なく過ごせる'
+            # A reason to hesitate is not a decision or the cause of joy.
+            return (f'{action}のですね。{status}今、{concern}ことと、'
+                    f'「{wish}」という思いを聞かせてくださいました。'
+                    f'今は{emotion}と聞いて、Emlisもうれしいです。行くなら{point}時間帯が見つかりますように。')
+        return (f'{action}と聞かせてくださいました。{status}今、{concern}のですね。'
+                f'{emotion}というお気持ちが伝わってきます。行くなら、ゆっくり過ごせる時間がとれたらと思います。')
+
+    if kind == 'travel' and mood == '不安' and (scene.subject.startswith('帰りは') or '帰るか' in scene.subject):
+        if wish:
+            point = f'{value}を大切にしたいお気持ちと、' if value else ''
+            return (f'{status}今、{action}ことと、{concern}ことが伝わってきました。'
+                    f'{point}「{wish}」という言葉が心に残りました。'
+                    f'{emotion}な中での帰り道、Emlisも気にかけています。どうぞお気をつけてお帰りください。')
+        if concern:
+            return (f'{status}中で、{action}と伺いました。{worry_text}と聞いて、{emotion}なお気持ちが伝わってきます。'
+                    'どうぞお気をつけてお帰りください。')
+        return (f'{status}今、{action}のですね。{emotion}な中でのお帰りが気がかりです。'
+                'どうか無事に帰れますように。')
+
+    if kind == 'timing' and mood == '不安' and topic in ('時間帯', '相手の都合', '相手の気持ち'):
+        if not wish:
+            return (f'{action}のですね。{status}今、{concern}ことが伝わってきました。'
+                    f'{feeling}が和らいで、落ち着いて返事ができるといいですね。')
+        lead = f'{action}と聞かせてくださいました。{status}今、'
+        if value and value in ('相手の都合', '相手の気持ち'):
+            return (lead + f'{concern}一方で、「{wish}」という思いもあるのですね。'
+                    f'{emotion}な今、{value}と同じように、ご自身のペースも大事にできたらと思います。')
+        return (lead + f'{concern}一方で、「{wish}」というお気持ちが伝わってきます。'
+                + (f'お返事で大切にしたいのは{value}なのですね。' if value else '')
+                + f'{feeling}が和らぎ、ご自身に合うタイミングで返事ができますように。')
+
     if kind in ('outing', 'attendance', 'enrollment') and mood == '喜び':
         verb = {'outing': '行く', 'attendance': '参加する', 'enrollment': '申し込む'}[kind]
         if kind == 'enrollment' and '体験レッスン' in scene.subject:
             verb = '参加する'
-        if kind == 'outing' and topic in ('混雑', '混み具合', '人混み'):
-            if wish:
-                return (opening + f'{worry_text}と伺いました。行くなら{wish}というお話が心に残りました。'
-                        f'今の{feeling}が伝わってきます。{priority}ゆっくり楽しめる時間がありますように。')
-            return (f'{action}のですね。{status}今の{feeling}と、{concern}ことが伝わってきます。'
-                    'もし行くなら、ゆっくり過ごせる時間帯が見つかるといいですね。')
         if not concern:
             if kind == 'attendance':
                 return opening + f'決める前の今の{feeling}も、Emlisは大切にしたいです。'
             if kind == 'enrollment':
                 return opening + f'今の{feeling}を、Emlisにも分けてくださってありがとうございます。'
             if status.endswith(('迷っている', '悩んでいる')):
-                return opening + f'迷いながらも、今は{emotion}と聞いて、Emlisもうれしいです。'
+                return opening + f'今は{emotion}と聞いて、Emlisもうれしいです。'
             return opening + f'今の{feeling}を聞けて、Emlisもうれしいです。'
         if not wish:
             if kind == 'attendance' and topic in ('翌日の予定', '次の日の予定'):
@@ -9993,11 +10021,12 @@ def _first_step_response(scene, rows, mood, feeling, action):
             opening = f'{status}中で、{action}ことが、Emlisの心に残りました。'
             follow = f'{feeling}が和らいで、ご自身のペースで書き出せますように。'
             if wish:
-                return (opening + f'{concern}今、{priority}{wish}という思いも聞かせてくださってありがとうございます。'
+                return (opening + f'{concern}今、「{wish}」と思っていらっしゃるのですね。'
+                        + (f'書くときには{value}を大事にしたいと聞かせてくださいました。' if value else '') +
                         f'{feeling}が和らいで、ご自身のペースで書き出せますように。')
             if concern:
-                return (f'{status}中で、{action}ことが心に残りました。書き始めるうえで{concern}のですね。'
-                        f'今の{feeling}が和らいで、無理のないペースで書き出せますように。')
+                return (f'{status}中で、{action}ことが心に残りました。{concern}のですね。'
+                        f'今の{feeling}が和らいだとき、最初の言葉が自然に浮かぶといいですね。')
         if not concern:
             return opening + follow
         if wish:
@@ -10009,24 +10038,25 @@ def _first_step_response(scene, rows, mood, feeling, action):
 
     if kind in ('ask_help', 'decline') and mood == '不安':
         if kind == 'decline' and '下書き' in action:
-            opening = f'{status}なかで、{action}と伺いました。'
+            opening = f'{status}中で、{action}ことが印象に残りました。'
             if not concern:
-                return opening + f'{emotion}な今、ご自身が伝えたいことに合う言葉が見つかりますように。'
+                return (f'{status}なかで、{action}ことが心に残りました。'
+                        f'{emotion}な今、伝えたいことをそのまま書ける言葉が見つかるといいですね。')
             if not wish:
-                return (opening + f'{concern}今、{emotion}なのですね。'
+                return (f'{status}中で{action}ことと、{concern}ことを聞かせていただきました。今は{emotion}なのですね。'
                         '下書きの中に、ご自身の思いに合う言葉が見つかりますように。')
-            return (opening + f'{concern}一方で、断るなら{priority}{wish}のですね。'
-                    f'今の{feeling}が和らいで、ご自身の言葉で伝えられますように。')
+            return (opening + f'{concern}なかでも、{priority}{wish}という思いが伝わってきます。'
+                    f'{emotion}な今、下書きがご自身の言葉で伝える助けになったらと思います。')
         if kind == 'ask_help':
             opening = f'{status}中で、{action}ことが心に残りました。'
             if not concern:
-                return opening + f'{feeling}が和らいで、落ち着いて話せるときが来ますように。'
+                return opening + f'{emotion}なお気持ちが和らいで、落ち着いて話せるときが来ることを願っています。'
             if not wish:
-                return (f'{status}中で、{action}のですね。{worry_text}というお話が心に残りました。'
-                        f'{emotion}な今、ご自身が話しやすい機会がありますように。')
-            return (f'{status}中で、{action}のですね。{worry_text}と伺いました。'
+                return (f'{action}と伺いました。{status}なかで、{concern}ことが伝わってきます。'
+                        f'{emotion}な今、お話ししやすいひとときができたらと思います。')
+            return (f'{action}と聞かせてくださいました。{status}今は、{worry_text}とのこと。'
                     f'もしお願いするなら、{priority}{wish}という思いが伝わってきました。'
-                    f'その{feeling}が和らぐよう、Emlisも願っています。')
+                    f'{feeling}が和らぐよう、Emlisも願っています。')
         opening = f'{status}のですね。{action}ことも、'
         opening += f'{concern}ことも伺いました。' if concern else 'Emlisは心に留めています。'
         if not wish:
@@ -10034,28 +10064,9 @@ def _first_step_response(scene, rows, mood, feeling, action):
         detail = f'もし断るなら、{priority}{wish}のですね。'
         return opening + detail + f'{feeling}もある今、ご自身の言葉で伝えられますように。'
 
-    if kind == 'travel' and mood == '不安' and (scene.subject.startswith('帰りは') or '帰るか' in scene.subject):
-        if wish:
-            detail = f'帰り道を選ぶときには、{value}を大切にしたいのですね。' if value else ''
-            return (opening + f'{concern}中で、{wish}と伺いました。' + detail
-                    + f'今は{emotion}と聞いて、Emlisも気にかけています。どうぞお気をつけてお帰りください。')
-        if concern:
-            return (opening + f'{worry_text}とのこと、今は{emotion}なのですね。'
-                    'どうぞお気をつけてお帰りください。')
-        return opening + f'今は{emotion}と聞いて、Emlisも気にかけています。どうか無事に帰れますように。'
-
     if kind == 'timing' and mood == '不安':
         if not concern:
             return opening + f'{emotion}なときですから、ご自身が落ち着けるタイミングで返事ができますように。'
-        if status.endswith('いる') and topic in ('時間帯', '相手の都合', '相手の気持ち'):
-            # A time the writer is considering is not the time they sent a reply.
-            opening = f'{action}のですね。{status}ことが伝わってきました。'
-            if not wish:
-                return (f'{action}のですね。{status}中で、{worry_text}と伺いました。'
-                        f'今の{feeling}が和らいで、落ち着いてお返事ができますように。')
-            if value in ('相手の都合', '相手の気持ち'):
-                return (opening + f'{concern}中でも、{value}を大切にしながら、{wish}という思いを受け取りました。'
-                        f'今の{feeling}が和らいで、ご自身も落ち着ける時間が見つかりますように。')
         if wish:
             detail = f'{concern}中で、{wish}と伺いました。'
             if value in ('相手の都合', '相手の気持ち'):

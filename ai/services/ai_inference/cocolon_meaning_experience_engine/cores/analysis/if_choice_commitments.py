@@ -2580,9 +2580,12 @@ def pair_outing(limits, intent, *, legacy=False):
                     return None
                 peer = invited['peer']
                 continue
-            correction = part.startswith(('訂正、', '修正、'))
-            if correction:
-                part = part[3:]
+            # NFKC folds a full-width colon. Only a leading marker can
+            # revise a term, and the entire remaining clause must match.
+            marker = re.match(r'(?:訂正|修正)[、:]\s*', part)
+            correction = marker is not None
+            if marker:
+                part = part[marker.end():]
             if fare := _TRAVEL_TERM.fullmatch(part):
                 include = fare[1] not in ('含めない', '含めません')
                 if travel is not None and include != travel and not correction:
@@ -2642,7 +2645,7 @@ def compact_pair_views(rows, peer, intent, budget, *, revised=False):
     for row in rows:
         detail = row['nodes'][-1]['text']
         if not re.fullmatch(prompts[row['label']], detail):
-            if not revised or not _pair_detail(row, peer, named_event, detail):
+            if not revised or not _pair_detail(row, peer, named_event, detail, budget):
                 return None
         if any(m[0] not in outing for m in re.finditer(_OUTING, detail)):
             return None
@@ -2650,17 +2653,26 @@ def compact_pair_views(rows, peer, intent, budget, *, revised=False):
     return views if all(views) else None
 
 
-def _pair_detail(row, peer, event, detail):
+def _pair_detail(row, peer, event, detail, budget):
     # An unanswered question about the other person identifies what is
     # still open. It supplies neither their answer nor a stated preference.
     who = re.escape(peer)
+    if row['label'] == '先に費用を調べる自分':
+        # This is a question about the revised ceiling, never a ticket
+        # price. Require both the exact total and the same transport scope.
+        amount = rf'(?:{budget.total:,}|{budget.total})'
+        return (budget.travel is True and re.fullmatch(
+            rf'二人分の{event}(?:代|の料金)と交通費が合計で{amount}円以内か',
+            unicodedata.normalize('NFKC', detail)))
     if row['label'] == '一緒に行きたい気持ちを伝える自分':
+        if re.fullmatch(rf'{who}が(?:一緒に)?{event}を(?:見|観)たいかどうか', detail):
+            return True
         return re.fullmatch(rf'{who}が(?:一緒に)?(?:{event}に)?(?:来たい|行きたい|参加したい)かどうか', detail)
     if row['label'] == '日程の候補を出して相談する自分':
         if re.fullmatch(rf'{who}がどの日程(?:に合う|で{event}を(?:見|観)られる)か', detail):
             return True
         # Availability alone need not mean choosing from several dates.
-        return (re.fullmatch(rf'{who}の都合が合うか(?:どうか)?', detail)
+        return (re.fullmatch(rf'{who}(?:の都合が合うか(?:どうか)?|がどの日時に都合がつくか)', detail)
                 and any(re.search(r'(?:複数の)?日程(?:の?候補)?を(?:提示|調整|整理)', effort)
                         for effort in row['frictions']))
     return False
