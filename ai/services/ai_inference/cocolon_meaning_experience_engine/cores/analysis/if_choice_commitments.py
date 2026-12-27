@@ -1878,13 +1878,25 @@ _CLOCK = r'(?:(?:午後|夜)(?:0?[1-9]|1[01])|1[3-9]|2[0-3])時(?:半|[0-5]?[0-9
 _HOME_BY = re.compile(
     rf'(?P<edit>{_CORRECTION})?(?:(?:私|わたし|自分)は、?)?(?:必ず)?(?P<by>{_CLOCK})までには?'
     r'(?:帰宅(?:する|します|したい(?:です)?)|家に(?:帰る|帰ります|帰りたい(?:です)?|着く|着きます))')
+# A comma after a subject (友人は、) must not turn their plan into my own.
 _HOME_AT = re.compile(
-    rf'(?:^|[。、])(?:私は、?)?(?P<at>{_CLOCK})(?:に|ごろに?|頃に?)'
+    rf'(?:^|。|(?<![はがも])、)(?:(?:私|わたし|自分)[はがも]、?)?(?P<at>{_CLOCK})(?:に|ごろに?|頃に?)'
     r'(?:帰宅(?:する|します)|家に(?:帰る|帰ります|着く|着きます))(?=。|、|$|ことにし)')
 
 
-def invitation_home_limits(limits):
-    return _invitation_limits([unicodedata.normalize('NFKC', field) for field in limits], _HOME_BY)
+_EVENING_CLOCK = re.compile(r'(?<![0-9])(?<![0-9]:)(1[3-9]|2[0-3]):([0-5][0-9])(?=まで|に|ごろ|頃)')
+
+
+def _home_text(text, *, digital=True):
+    """Read evening HH:MM in the same clauses as 時, preserving the original evidence."""
+    text = unicodedata.normalize('NFKC', text)
+    if not digital:
+        return text
+    return _EVENING_CLOCK.sub(lambda m: m[1] + '時' + (m[2] + '分' if m[2] != '00' else ''), text)
+
+
+def invitation_home_limits(limits, *, digital=True):
+    return _invitation_limits([_home_text(field, digital=digital) for field in limits], _HOME_BY)
 
 
 def _minutes(clock):
@@ -1925,7 +1937,7 @@ def reply_conflict(stage, limits, text):
         if len({_minutes(value) for value in home}) > 1:
             return '今回のお出かけでは、何時までに家に着きたいですか？'
         if home and any(_minutes(m['at']) > _minutes(home[0])
-                        for m in _HOME_AT.finditer(unicodedata.normalize('NFKC', text))):
+                        for m in _HOME_AT.finditer(_home_text(text))):
             return f'{home[0]}までに家に着くには、何時にその場を出られるとよさそうですか？'
         for deadline in invitation_deadlines(limits):
             days = rf'(?:{late}|明日|翌日)' if deadline.startswith('今日') else late

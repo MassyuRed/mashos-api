@@ -4500,8 +4500,8 @@ _EVERYDAY_OPTIONS = re.compile(
     rf'(?:{_MEAL_OPTIONS}|{_MEAL_NOUNS}|{_MEAL_SELECTION}))|'
     r'(?P<travel>(?:(?:帰り|行き)は[、，,]?|(?:駅|家|会社|学校|職場|目的地)まで)?'
     rf'(?:{_TRAVEL_OPTIONS}|{_TRAVEL_NOUNS}|{_TRAVEL_SELECTION}))|'
-    r'(?P<purchase>(?P<item>(?:新しい|欲しかった|気になっている|この|その)?(?:バッグ|かばん|鞄|靴|スニーカー|服|コート|'
-    r'財布|時計|本|自転車|スマホ|パソコン|イヤホン|カメラ|ゲーム|家具|机|椅子|ソファ))を(?:買うか(?:どうか|[、，,]?買わないか)?|買おうか))|'
+    r'(?P<purchase>(?P<item>(?:新しい|欲しかった|気になっている|この|その)?(?:バッグ|かばん|鞄|リュック|バックパック|靴|スニーカー|ブーツ|服|コート|ジャケット|'
+    r'財布|時計|本|電子書籍|自転車|スマホ|パソコン|ノートパソコン|タブレット|イヤホン|カメラ|ゲーム|家具|机|椅子|ソファ))を(?:買うか(?:どうか|[、，,]?買わないか)?|買おうか))|'
     r'(?P<timing>(?:今|今すぐ|今日(?:のうちに|中に)?)(?P<message>返事|返信)(?:を)?するか[、，,]?'
     r'明日(?:に|の朝に)?(?:(?P=message)を?)?するか)|'
     rf'(?P<consult>{_CONSULT_OPTIONS}|{_CONSULT_SOMEONE}か(?:どうか)?)|'
@@ -4524,7 +4524,7 @@ _EVERYDAY_ACTIONS = {
     'meal': re.compile(r'(?:冷蔵庫(?:の中)?|食材|献立|メニュー|近くの店|お店|予算)を(?:見|調べ|確認し)(?:た|ました)'),
     'travel': re.compile(r'(?:(?:バス|電車)の)?(?:時刻表|時間|運賃|ルート|地図|天気予報|天気)を(?:見|調べ|確認し|比べ)(?:た|ました)'),
     'day': re.compile(r'(?:天気予報|天気|予定|カレンダー|時刻表|地図)を(?:見|調べ|確認し)(?:た|ました)'),
-    'purchase': re.compile(r'(?:値段|価格|予算|残高|口コミ|レビュー|サイズ|重さ)を(?:見|調べ|確認し|比べ)(?:た|ました)|'
+    'purchase': re.compile(r'(?:値段|価格|予算|残高|口コミ|レビュー|サイズ|重さ|容量|寸法|素材|在庫|色)を(?:見|調べ|確認し|比べ)(?:た|ました)|'
                            r'(?:口コミ|レビュー)を(?:読んだ|読みました)'),
     'timing': re.compile(r'(?:メール|メッセージ|LINE|連絡|内容|文面)を(?:確認した|確認しました|読んだ|読みました|読み返した|読み返しました)'),
 }
@@ -4823,7 +4823,7 @@ _DAILY_TOPICS = {
     'meal': '帰宅時間|帰りの時間|時間|疲れ|予算|食費|出費|栄養(?:バランス)?|食材|洗い物|後片付け|準備の時間',
     'travel': '雨|天気|暑さ|寒さ|疲れ|体力|時間|到着時間|混雑|運賃|交通費|遅刻|足元',
     'day': '天気|雨|暑さ|寒さ|疲れ|体調|体力|明日の予定|翌日の仕事|時間|交通費|混雑',
-    'purchase': '値段|価格|予算|出費|お金|使い道|サイズ|使いやすさ|履き心地|必要かどうか|置き場所|重さ|持ち運びやすさ',
+    'purchase': '値段|価格|予算|出費|お金|使い道|サイズ|使いやすさ|履き心地|必要かどうか|置き場所|重さ|持ち運びやすさ|容量|色|素材|着心地',
     'timing': '時間|時間帯|相手の都合|相手の反応|相手の気持ち|(?:返信|返事|メール)の内容|文面|言い方|伝え方',
 }
 _DAILY_WISHES = {
@@ -4889,11 +4889,11 @@ _DAILY_ANSWERS = {
 
 
 def _purchase_use(subject):
-    if re.search(r'(靴|スニーカー)を買う', subject):
+    if re.search(r'(靴|スニーカー|ブーツ)を買う', subject):
         return '履き'
-    if re.search(r'(服|コート)を買う', subject):
+    if re.search(r'(服|コート|ジャケット)を買う', subject):
         return '着'
-    return '読み' if '本を買う' in subject else '使い'
+    return '読み' if re.search(r'(?:本|電子書籍)を買う', subject) else '使い'
 
 
 def _everyday_followup(scene, rows):
@@ -5279,7 +5279,11 @@ def schedule_prompt(scene, answers, *, issued_prompt=None):
         # can select its previous wording. Never replay arbitrary saved text.
         if not previous or not scene.initial_check or issued_prompt == previous[1]:
             return previous
-        return _preparation_followup(scene, concerns, previous)
+        prepared = _preparation_followup(scene, concerns, previous)
+        if scene.daily_choice == 'purchase' and len(concerns) == 2 and issued_prompt != prepared[1]:
+            wish = concerns[1]['wish']
+            return 'pending_priority', f'「{wish}」というお話でしたね。買うかどうかを決めるとき、何を一番大切にしたいですか？'
+        return prepared
     if concerns and len(concerns) == 1:
         if concerns[0].start():
             issue = concerns[0]['topic']

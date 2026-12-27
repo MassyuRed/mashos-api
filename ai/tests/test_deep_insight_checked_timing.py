@@ -84,3 +84,36 @@ def test_both_answers_reopen_with_their_own_evidence(choice_sql_source, monkeypa
         item, = maps._project_evidence(OWNER, raw)
         q, a = answers[item['id']]
         assert q == expected and item['deep_insight'] == dict(question_text=q, answer_text=a)
+
+
+def test_checked_times_and_minutes_reopen(choice_sql_source, monkeypatch):
+    check, record, ask = [s.replace('予定と移動時間', '集合時刻と解散時刻') for s in (_CHECK, _RECORD, _ASK)]
+    draft = '返信にはどれくらいの時間を使えそうですか？'
+    question = THEME_SCENES[_THEME]['messages'] + '、返信に使える時間は、長くて何分くらいですか？'
+    revised = '10分。訂正、「10分」ではなく「5分」です。'
+    sql_script(choice_sql_source, '20261121194000_deep_insight_question_by_id.sql')
+    saved, call, answers = _save_deep_answers(
+        choice_sql_source, monkeypatch, quote=check, record_text=record, record_target=ask,
+        theme_name=_THEME, scene='messages', theme_angle='boundary', theme_body=draft,
+        answers_by_lane=[('records', '予定が空いていたからです。'), ('theme', revised)])
+    current = maps.map_response_for_renderer(asyncio.run(maps.ensure_map(OWNER, ensure=False)), 'semantic.v3')
+    assert current['report_id'] == saved['report_id']
+    reason, wish = current['meta']['overview']['primary_structures']
+    assert '集合時刻と解散時刻を確認したあと、上映会の受付を引き受けました' in reason['description']
+    assert '予定が空いていたこと' in reason['description']
+    assert wish['scope'] == 'self_report' and '返信に使えそうな時間の目安は「5分」' in wish['description']
+    assert '10分' not in wish['description']
+    edge, = current['meta']['edges']
+    for ref, expected in [(edge['from_ref'], ask), (wish['node_refs'][0], question)]:
+        raw = call('analysis_cumulative_evidence', p_id=current['report_id'], p_node=ref)
+        item, = maps._project_evidence(OWNER, raw)
+        q, a = answers[item['id']]
+        assert q == expected and item['deep_insight'] == dict(question_text=q, answer_text=a)
+
+
+def test_unit_only_comes_from_issued_question():
+    intro = THEME_SCENES[_THEME]['messages'] + '、'
+    for old in ('返信にはどれくらいの時間を使えそうですか？', 'やり取りに使える時間は、どれくらいまでですか？'):
+        assert short._theme(_THEME, intro + old, '5') is None
+        assert short._theme(_THEME, intro + old, '5分')[-1] == '5分'
+    assert short._theme(_THEME, intro + "返信に使える時間は、長くて何分くらいですか？", '5')[-1] == '5分'
