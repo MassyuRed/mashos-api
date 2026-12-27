@@ -7,12 +7,13 @@ import os
 import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Iterable, List, Mapping, Optional
+from uuid import UUID
 
 from fastapi import HTTPException
 
 from client_compat import normalize_optional_str_list
 from subscription_store import get_subscription_tier_for_user
-from supabase_client import ensure_supabase_config, sb_get, sb_post
+from supabase_client import ensure_supabase_config, sb_get, sb_post, sb_post_rpc
 from response_microcache import get_or_compute
 
 APP_NOTICES_TABLE = (os.getenv("APP_NOTICES_TABLE") or "app_notices").strip() or "app_notices"
@@ -217,7 +218,7 @@ def _priority_rank(value: Any) -> int:
 
 def _notice_sort_key(row: Mapping[str, Any]) -> tuple:
     published = str(row.get("published_at") or row.get("start_at_utc") or row.get("created_at") or "")
-    return (_priority_rank(row.get("priority")), published)
+    return (_priority_rank(row.get("priority")), _parse_iso_datetime(published) or datetime.min.replace(tzinfo=timezone.utc))
 
 
 def _normalize_platform_targets(value: Any) -> List[str]:
@@ -452,6 +453,49 @@ def _notice_public(row: Mapping[str, Any], state_row: Optional[Mapping[str, Any]
     }
 
 
+FOLLOW_PREFIX = "follow:"
+
+
+def _follow_item(row: Mapping[str, Any]) -> Dict[str, Any]:
+    name = str(row.get("display_name") or "").strip() or "ユーザー"
+    title = f"{name}さんからフォローされました"
+    return {
+        "notice_id": FOLLOW_PREFIX + str(row["id"]), "category": "direct_follow",
+        "title": title, "body": title, "published_at": row["published_at"],
+        "priority": "normal", "read_at": row.get("read_at"), "is_read": bool(row.get("read_at")),
+    }
+
+
+async def _follow_page(user_id: str, offset: int, limit: int) -> tuple[int, List[Dict[str, Any]]]:
+    # No names or personal rows in the shared announcement cache. A zero limit
+    # is a count-only check for Settings, never a trigger for a popup or push.
+    items: List[Dict[str, Any]] = []
+    while True:
+        size = min(500, limit - len(items))
+        response = await sb_post_rpc("emlis_follow_notice_page", {
+            "p_owner": user_id, "p_offset": offset + len(items), "p_limit": size,
+        })
+        if response.status_code != 200:
+            raise HTTPException(status_code=502, detail="Failed to load follow notices")
+        page = response.json()
+        items.extend(_follow_item(row) for row in page["items"])
+        if len(items) >= limit or len(page["items"]) < size:
+            return int(page["unread_count"]), items
+
+
+async def _read_follows(user_id: str, ids: List[str]) -> int:
+    try:
+        keys = list(dict.fromkeys(str(UUID(key[len(FOLLOW_PREFIX):])) for key in ids))
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid notice ID") from None
+    if len(keys) > 100:
+        raise HTTPException(status_code=400, detail="Too many follow notices")
+    response = await sb_post_rpc("emlis_read_follow_notices", {"p_owner": user_id, "p_ids": keys})
+    if response.status_code != 200:
+        raise HTTPException(status_code=502, detail="Failed to update follow notices")
+    return int(response.json())
+
+
 class NoticeStore:
     async def _select_rows(self, table_or_path: str, *, params: Dict[str, str]) -> List[Dict[str, Any]]:
         ensure_supabase_config()
@@ -667,7 +711,7 @@ class NoticeStore:
         notice_ids = [str(row.get("id") or "") for row in visible_rows if str(row.get("id") or "").strip()]
         state_rows = await self._fetch_current_state_rows_for_user(user_id, notice_ids)
 
-        unread_count = 0
+        unread_count, _ = await _follow_page(user_id, 0, 0)
         popup_candidate: Optional[Dict[str, Any]] = None
         popup_state: Optional[Dict[str, Any]] = None
         now_utc = _now_utc()
@@ -739,13 +783,23 @@ class NoticeStore:
                 catalog_rows, client_meta=client_meta, tier=tier, include_expired_history=True,
             )
         notice_ids = [notice_id for row in visible_rows if (notice_id := str(row.get("id") or "").strip())]
-        page_ids = notice_ids[safe_offset : safe_offset + safe_limit]
+        # At most len(notice_ids) announcements can precede a follow. Fetch
+        # only the possible window of follow rows, plus one for "more".
+        skip = max(0, safe_offset - len(notice_ids))
+        start_at = safe_offset - skip
+        follow_unread, follows = 0, []
+        if APP_NOTICES_ENABLED:
+            follow_unread, follows = await _follow_page(user_id, skip, start_at + safe_limit + 1)
+        ordered = sorted([*visible_rows, *follows], key=_notice_sort_key, reverse=True)
+        window = ordered[start_at : start_at + safe_limit]
+        page_ids = [str(row["id"]) for row in window if "id" in row]
         state_rows = {}
         for start in range(0, len(notice_ids), NOTICE_HISTORY_BATCH_SIZE):
             batch_ids = notice_ids[start : start + NOTICE_HISTORY_BATCH_SIZE]
             state_rows.update(await self._fetch_state_rows_for_user(user_id, batch_ids, select=NOTICE_CURRENT_STATE_SELECT))
-        unread_count = sum(1 for notice_id in notice_ids
-                           if not str(state_rows.get(notice_id, {}).get("read_at") or "").strip())
+        unread_count = follow_unread + sum(
+            1 for notice_id in notice_ids if not str(state_rows.get(notice_id, {}).get("read_at") or "").strip()
+        )
         page_rows = await self._fetch_notice_rows_by_ids(page_ids)
         if page_rows:
             # Reapply audience and status after hydration in case a notice changed.
@@ -754,9 +808,13 @@ class NoticeStore:
                 client_meta=client_meta, tier=tier, include_expired_history=True,
             )
         by_id = {str(row.get("id") or "").strip(): row for row in page_rows}
-        page = [_notice_public(by_id[notice_id], state_rows.get(notice_id))
-                for notice_id in page_ids if notice_id in by_id]
-        has_more = safe_offset + safe_limit < len(notice_ids)
+        page = []
+        for row in window:
+            if "id" not in row:
+                page.append(row)
+            elif (key := str(row["id"])) in by_id:
+                page.append(_notice_public(by_id[key], state_rows.get(key)))
+        has_more = start_at + safe_limit < len(ordered)
         next_offset = safe_offset + safe_limit if has_more else None
         return {
             "feature_enabled": bool(APP_NOTICES_ENABLED),
@@ -776,15 +834,19 @@ class NoticeStore:
         if not ids:
             raise HTTPException(status_code=400, detail="notice_ids is required")
 
+        follow_ids = [key for key in ids if key.startswith(FOLLOW_PREFIX)]
+        updated_count = await _read_follows(uid, follow_ids) if follow_ids else 0
+        ids = [key for key in ids if not key.startswith(FOLLOW_PREFIX)]
+        if not ids:
+            return updated_count
         notice_rows = await self._fetch_notice_rows_by_ids(ids, select="id")
         valid_ids = [str(row.get("id") or "").strip() for row in notice_rows if str(row.get("id") or "").strip()]
         if not valid_ids:
-            return 0
+            return updated_count
 
         existing = await self._fetch_state_rows_for_user(uid, valid_ids, select=NOTICE_READ_MUTATION_SELECT)
         now_iso = _iso_utc()
         payload: List[Dict[str, Any]] = []
-        updated_count = 0
         for notice_id in valid_ids:
             row = existing.get(notice_id) or {}
             read_at = str(row.get("read_at") or "").strip() or None

@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 
-def test_notices_current_contract_headers_and_shape(client, monkeypatch):
+def test_notices_current_contract_headers_and_shape(notice_client, monkeypatch):
     import api_notice as notice_module
 
     async def fake_require_user_id(_authorization):
@@ -58,7 +58,7 @@ def test_notices_current_contract_headers_and_shape(client, monkeypatch):
     monkeypatch.setattr(notice_module, "_require_user_id", fake_require_user_id)
     monkeypatch.setattr(notice_module.store, "fetch_current_notice_bundle", fake_fetch_current_notice_bundle)
 
-    response = client.get(
+    response = notice_client.get(
         "/notices/current",
         headers={
             "Authorization": "Bearer test-token",
@@ -83,7 +83,7 @@ def test_notices_current_contract_headers_and_shape(client, monkeypatch):
 
 
 
-def test_notices_history_contract_shape(client, monkeypatch):
+def test_notices_history_contract_shape(notice_client, monkeypatch):
     import api_notice as notice_module
 
     async def fake_require_user_id(_authorization):
@@ -152,7 +152,7 @@ def test_notices_history_contract_shape(client, monkeypatch):
     monkeypatch.setattr(notice_module, "_require_user_id", fake_require_user_id)
     monkeypatch.setattr(notice_module.store, "list_notice_history", fake_list_notice_history)
 
-    response = client.get(
+    response = notice_client.get(
         "/notices/history",
         headers={
             "Authorization": "Bearer test-token",
@@ -227,7 +227,7 @@ def test_notice_store_resolves_inline_actions_to_public_shape():
 
 
 
-def test_notices_read_is_idempotent(client, monkeypatch):
+def test_notices_read_is_idempotent(notice_client, monkeypatch):
     import api_notice as notice_module
 
     state = {"calls": 0}
@@ -261,8 +261,8 @@ def test_notices_read_is_idempotent(client, monkeypatch):
     }
     payload = {"notice_ids": ["notice-1"]}
 
-    response1 = client.post("/notices/read", headers=headers, json=payload)
-    response2 = client.post("/notices/read", headers=headers, json=payload)
+    response1 = notice_client.post("/notices/read", headers=headers, json=payload)
+    response2 = notice_client.post("/notices/read", headers=headers, json=payload)
 
     assert response1.status_code == 200, response1.text
     assert response2.status_code == 200, response2.text
@@ -274,7 +274,7 @@ def test_notices_read_is_idempotent(client, monkeypatch):
 
 
 
-def test_notices_popup_seen_is_idempotent(client, monkeypatch):
+def test_notices_popup_seen_is_idempotent(notice_client, monkeypatch):
     import api_notice as notice_module
 
     async def fake_require_user_id(_authorization):
@@ -290,8 +290,8 @@ def test_notices_popup_seen_is_idempotent(client, monkeypatch):
     headers = {"Authorization": "Bearer test-token"}
     payload = {"notice_id": "notice-1"}
 
-    response1 = client.post("/notices/popup-seen", headers=headers, json=payload)
-    response2 = client.post("/notices/popup-seen", headers=headers, json=payload)
+    response1 = notice_client.post("/notices/popup-seen", headers=headers, json=payload)
+    response2 = notice_client.post("/notices/popup-seen", headers=headers, json=payload)
 
     assert response1.status_code == 200, response1.text
     assert response2.status_code == 200, response2.text

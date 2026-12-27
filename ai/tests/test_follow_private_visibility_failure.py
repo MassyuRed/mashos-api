@@ -26,7 +26,7 @@ def follow(monkeypatch, visibility):
     monkeypatch.setattr(graph, '_resolve_user_id_from_token', user)
     monkeypatch.setattr(graph, '_is_already_registered', existing)
     monkeypatch.setattr(owner, '_sb_get', read)
-    monkeypatch.setattr(graph, '_insert_myprofile_link', link)
+    monkeypatch.setattr(graph, '_insert_direct_follow', link)
     monkeypatch.setattr(graph, '_insert_follow_request', request)
     monkeypatch.setattr(graph, '_find_existing_follow_request_id', no_request)
     monkeypatch.setattr(graph, '_delete_follow_request_pair', cleanup)
@@ -116,6 +116,17 @@ def test_account_choice_reaches_normal_follow_and_pending_approval_routes(monkey
     async def is_linked(requester, target):
         return (requester, target) in links
 
+    notices = []
+    async def rpc(fn, *, payload):
+        assert fn == "emlis_direct_follow"
+        pair = (payload["p_viewer"], payload["p_owner"])
+        assert not settings["requires_follow_approval"]
+        notices.append(pair)
+        links.add(pair)
+        return httpx.Response(200, json=True)
+
+    monkeypatch.setattr(graph, "_sb_post_rpc", rpc)
+
     async def link(requester, target):
         links.add((requester, target))
 
@@ -175,6 +186,7 @@ def test_account_choice_reaches_normal_follow_and_pending_approval_routes(monkey
             accepted = await client.post('/follow/requests/approve', headers=headers['owner'],
                                           json={'request_id': 'request'})
             assert accepted.json()['result'] == 'approved'
+            assert notices == []
             after = await client.get('/follow/requests/incoming', headers=headers['owner'])
             assert after.json()['requests'] == []
             assert links == {('sender', 'owner')}
@@ -187,6 +199,10 @@ def test_account_choice_reaches_normal_follow_and_pending_approval_routes(monkey
             followed = await client.post('/follow/create', headers=headers['other'],
                                          json={'owner_user_id': 'owner'})
             assert followed.json()['result'] == 'followed'
+            for who in ('other', 'sender'):
+                repeat = await client.post('/follow/create', headers=headers[who], json={'owner_user_id': 'owner'})
+                assert repeat.json()['result'] == 'followed'
+            assert notices == [('other', 'owner')]
             assert links == {('sender', 'owner'), ('other', 'owner')}
 
     asyncio.run(exercise())

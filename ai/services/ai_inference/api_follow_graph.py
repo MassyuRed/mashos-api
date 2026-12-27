@@ -42,6 +42,7 @@ from api_self_structure import (
     _insert_follow_request,
     _insert_myprofile_link,
     _is_already_registered,
+    _is_blocked_relationship_error,
     _lookup_profile_by_myprofile_code,
     _requires_follow_approval,
     _resolve_user_id_from_token,
@@ -131,6 +132,19 @@ def _reception_response(row: object, target_id: str, changes: dict) -> JSONRespo
             or any(row[field] is not value for field, value in changes.items())):
         raise HTTPException(status_code=503, detail="Reception settings unavailable", headers=NO_STORE)
     return JSONResponse(row, headers=NO_STORE)
+
+
+async def _insert_direct_follow(viewer_user_id: str, owner_user_id: str) -> None:
+    # Only the direct route calls this transaction. An approval inserts a bare link.
+    response = await _sb_post_rpc("emlis_direct_follow", payload={
+        "p_viewer": viewer_user_id, "p_owner": owner_user_id,
+    })
+    if response.status_code == 403 and _is_blocked_relationship_error(response):
+        raise HTTPException(status_code=404, detail="User not found")
+    if response.status_code != 200:
+        raise HTTPException(status_code=502, detail="Failed to create follow")
+    if response.json() is not True:
+        raise HTTPException(status_code=409, detail="申請の設定が変わりました。もう一度お試しください。")
 
 
 def register_follow_graph_routes(app: FastAPI) -> None:
@@ -267,15 +281,14 @@ def register_follow_graph_routes(app: FastAPI) -> None:
                 result="requested",
             )
 
-        # Public account => create link immediately
-        await _insert_myprofile_link(viewer_user_id, owner_user_id)
+        await _insert_direct_follow(viewer_user_id, owner_user_id)
 
         # If there was a pending request from the same viewer->owner, clean it up (best-effort).
         try:
             await _delete_follow_request_pair(viewer_user_id, owner_user_id)
-            await _invalidate_friend_api_caches(viewer_user_id, owner_user_id)
         except Exception:
             pass
+        await _invalidate_friend_api_caches(viewer_user_id, owner_user_id)
 
         return MyProfileLinkActionResponse(
             status="ok",
@@ -312,6 +325,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
 
         # Deleting a non-existing link is treated as ok (idempotent)
         await _delete_myprofile_link(viewer_user_id, owner_user_id)
+        await _invalidate_friend_api_caches(viewer_user_id, owner_user_id)
         return MyProfileLinkActionResponse(
             status="ok",
             viewer_user_id=viewer_user_id,
@@ -340,6 +354,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
 
         # Delete follower link: viewer -> owner(me)
         await _delete_myprofile_link(viewer_user_id, owner_user_id)
+        await _invalidate_friend_api_caches(viewer_user_id, owner_user_id)
         return MyProfileLinkActionResponse(
             status="ok",
             viewer_user_id=viewer_user_id,

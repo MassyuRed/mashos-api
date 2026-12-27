@@ -206,6 +206,7 @@ async def _invalidate_friend_api_caches(*user_ids: str) -> None:
         seen.add(uid)
         await invalidate_prefix(f"friends:manage:{uid}")
         await invalidate_prefix(f"friends:unread:{uid}")
+        await invalidate_prefix(f"notices:current:{uid}")
 
 
 async def _fetch_current_incoming_pending_count(user_id: str) -> Optional[int]:

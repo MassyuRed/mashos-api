@@ -5,7 +5,7 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 
-def test_notice_history_reaches_old_visible_rows_with_exact_read_state(client, monkeypatch):
+def test_notice_history_reaches_old_visible_rows_with_exact_read_state(notice_client, monkeypatch):
     import api_notice
     import notice_store
 
@@ -50,11 +50,12 @@ def test_notice_history_reaches_old_visible_rows_with_exact_read_state(client, m
 
     monkeypatch.setattr(api_notice, "_require_user_id", owner)
     monkeypatch.setattr(notice_store, "APP_NOTICES_ENABLED", True)
+    monkeypatch.setattr(notice_store, "_follow_page", AsyncMock(return_value=(0, [])))
     monkeypatch.setattr(api_notice.store, "_client_tier", tier)
     monkeypatch.setattr(api_notice.store, "_select_rows", select)
     headers = {"Authorization": "Bearer test-token", "X-Platform": "ios", "X-App-Version": "1.2.3"}
 
-    deep = client.get("/notices/history", params={"offset": 310, "limit": 3}, headers=headers)
+    deep = notice_client.get("/notices/history", params={"offset": 310, "limit": 3}, headers=headers)
     assert deep.status_code == 200, deep.text
     deep_page = deep.json()
     assert [item["notice_id"] for item in deep_page["items"]] == ["notice-309", "notice-310", "notice-311"]
@@ -65,9 +66,9 @@ def test_notice_history_reaches_old_visible_rows_with_exact_read_state(client, m
     assert len([params for _, params in calls if "id" in params]) == 1
     assert all(int(params["limit"]) <= 100 for _, params in calls)
 
-    first = client.get("/notices/history", params={"limit": 1}, headers=headers).json()
+    first = notice_client.get("/notices/history", params={"limit": 1}, headers=headers).json()
     assert first["items"][0]["notice_id"] == "notice-329"
-    tail = client.get("/notices/history", params={"offset": 328, "limit": 3}, headers=headers).json()
+    tail = notice_client.get("/notices/history", params={"offset": 328, "limit": 3}, headers=headers).json()
     assert [item["notice_id"] for item in tail["items"]] == ["notice-327", "notice-328"]
     assert (tail["unread_count"], tail["has_more"], tail["next_offset"]) == (327, False, None)
 
@@ -79,6 +80,7 @@ def test_notice_history_rechecks_audience_before_returning_full_body(monkeypatch
     row = dict(id="historical", title="Visible metadata", published_at="2000-01-01T00:00:00Z", status="archived")
     now_restricted = dict(row, target_platform_json=["android"], body="Restricted full body")
     monkeypatch.setattr(notice_store, "APP_NOTICES_ENABLED", True)
+    monkeypatch.setattr(notice_store, "_follow_page", AsyncMock(return_value=(0, [])))
     monkeypatch.setattr(store, "_client_tier", AsyncMock(return_value="free"))
     monkeypatch.setattr(store, "_fetch_notice_history_catalog_rows", AsyncMock(return_value=[row]))
     monkeypatch.setattr(store, "_fetch_state_rows_for_user", AsyncMock(return_value={}))

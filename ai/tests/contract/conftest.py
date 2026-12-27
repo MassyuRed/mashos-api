@@ -27,3 +27,19 @@ def app_module():
 @pytest.fixture()
 def client(app_module):
     return TestClient(app_module.app)
+
+
+@pytest.fixture
+def notice_client(client, monkeypatch):
+    """Local notice tests have synthetic bearer tokens and no network access."""
+    from unittest.mock import AsyncMock
+    from uuid import UUID
+
+    import health_consent_middleware as gate
+
+    async def resolve(token):
+        return str(UUID(int={"a": 40, "b": 41, "test-token": 42}[token]))
+
+    monkeypatch.setattr(gate, "resolve_user_id_verified_fresh", resolve)
+    monkeypatch.setattr(gate, "require_consent", AsyncMock(return_value={"version": "fixture", "revision": 1}))
+    return client
