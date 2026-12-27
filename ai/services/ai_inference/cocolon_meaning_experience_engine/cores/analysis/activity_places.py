@@ -65,12 +65,49 @@ class _Scene:
         return f'{self.activity}のは、{self.reason}からです。'
 
 
+# Keep a written intention separate from an achieved result. Only
+# a completed, compatible action can finish this open first clause.
+_WANT_LINK = re.compile(r'(?:たく(?:なく)?て|(?:たい|たくない)と(?:思って|思い|考えて|考え))、?$')
+_WANTED = re.compile(
+    r'(?P<stem>[^。、]{2,42}?)た(?P<ending>くなくて|くないと(?:思って|思い|考えて|考え)|'
+    r'くて|いと(?:思って|思い|考えて|考え))、?(?P<action>[^。、]+)')
+
+
+def _wish_scene(body, actor):
+    clause = _WANTED.fullmatch(body)
+    if not clause:
+        return
+    reason = clause['stem'] + ('たくなかった' if clause['ending'].startswith('くな') else 'たかった')
+    if not _REASON.fullmatch(reason):
+        return
+    action = clause['action'] if actor else _ME.sub('', clause['action'], count=1)
+    scene = _activity(action, reason)
+    if not scene:
+        return
+    # An intention to eat is not, by itself, a reason for writing.
+    if reason.endswith('本を読みたかった') and not scene.plain.startswith('本を'):
+        return
+    work = ('書いた', '勉強した', '作業した', '作業をした', '練習した', '練習をした', '仕事をした', '宿題をした')
+    for wish, endings in (
+        ('食べ', ('食べた',)), ('読み', ('読んだ', '読書をした')), ('書き', ('書いた',)),
+        ('勉強し', ('勉強した', '勉強をした')), ('練習し', ('弾いた', '練習した', '練習をした')),
+        ('作業し', work), ('仕事をし', ('仕事をした', '作業した', '作業をした', '書いた')),
+        ('進め', work), ('休み', ('休んだ',)), ('集中し', work + ('読んだ', '弾いた', '読書をした')),
+    ):
+        if reason.endswith(wish + 'たかった'):
+            return scene if scene.plain.endswith(endings) else None
+    if reason.endswith(('避けたかった', '迷惑をかけたくなかった', '過ごしたかった')):
+        return scene
+
+
 def read(text):
     if not 6 <= len(text) <= 100:
         return
     body, actor = _ME.subn('', text.removesuffix('。'), count=1)
     clause = _AFTER.fullmatch(body) or _BEFORE.fullmatch(body)
-    if not clause or not _REASON.fullmatch(clause['reason']):
+    if not clause:
+        return _wish_scene(body, actor)
+    if not _REASON.fullmatch(clause['reason']):
         return
     action = clause['action']
     if not actor:
@@ -171,6 +208,85 @@ def comparison(explanations):
                 flow_summaries=[s.detail for s in pair])
 
 
+_TOPICS = ('仕事', '学習', '趣味')
+
+
+def _caption(scene, topic):
+    if topic not in _TOPICS:
+        return scene.activity
+    if scene.plain.startswith(('原稿を', 'レポートを', '作業を', '資料を')):
+        obj, _, verb = scene.plain.partition('を')
+        return f'{topic}の{obj}を{scene.place}で{verb}'
+    if topic == '学習' and scene.plain.endswith('を勉強した'):
+        return scene.plain.removesuffix('を勉強した') + 'の学習に選んだ場所は' + scene.place
+    return f'{topic}で{scene.plain}場所は{scene.place}'
+
+
+def _for_purpose(pair, scenes, topics):
+    # Settings do not supply a missing reason or a missing branch.
+    # The two original actions and wishes were paired before this step.
+    a, b = scenes
+    if not (a.explained and b.explained and a.reason != b.reason
+            and all(s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
+            and any(topics)):
+        return pair
+    captions = [_caption(s, t) for s, t in zip(scenes, topics, strict=True)]
+    labels = [f'{s.reason}ので、{caption}' for s, caption in zip(scenes, captions, strict=True)]
+    summaries, details = [], []
+    shared = a.place == b.place
+    same_topic = topics[0] == topics[1]
+    for s, topic, caption in zip(scenes, topics, captions, strict=True):
+        if caption == s.activity or (same_topic and caption.endswith(s.place)):
+            summaries.append(f'{s.reason}ので、{s.place}で{s.polite}。')
+            details.append(s.detail)
+        elif caption.endswith(s.place):
+            summaries.append(f'{topic}では、{s.reason}ので、{s.place}で{s.polite}。')
+            details.append(f'{topic}で{s.plain}ときに{s.place}を選んだのは、{s.reason}からです。')
+        else:
+            obj, _, verb = s.polite.partition('を')
+            summaries.append(f'{topic}の{obj}は、{s.reason}ので、{s.place}で{verb}。')
+            details.append(f'{caption}のは、{s.reason}からです。')
+    title = f'{a.activity}理由' if shared else f'{a.plain}場所と理由'
+    criterion = details[0]
+    description = criterion + summaries[1]
+    together = next((s for s in scenes if _TOGETHER.fullmatch(s.reason)), None)
+    solo = next((s for s in scenes if s.reason.startswith('一人で')), None)
+    if shared:
+        lead = f'どちらも{a.place}を選びましたが、理由は違っていました。'
+        if together:
+            lead = f'同じ{a.place}でも、どんなふうに進めたいかは違っていました。'
+    elif together and solo:
+        lead = '一人で進めたいときと、人とやりとりしながら進めたいときで、場所を選び分けていました。'
+    else:
+        lead = ''
+    detail = lead + summaries[0] + details[1]
+    if same_topic and captions[0].endswith(a.place):
+        title = captions[0].removesuffix(a.place).removesuffix('は') + 'と理由'
+    if same_topic and not shared:
+        criterion = f'{a.place}を選んだのは、{a.reason}からです。'
+        description = criterion + f'{b.place}で{b.plain}のは、{b.reason}からです。'
+        detail = f'{a.reason}ときは{a.place}で、{b.reason}ときは{b.place}で{b.polite}。'
+    if (len(title) > 40 or max(map(len, labels)) > 80 or len(description) > 160 or len(detail) > 360
+            or max(map(len, summaries + details)) > 120):
+        return pair
+    return dict(pair, title=title, criterion=criterion, description=description, detail=detail, labels=labels,
+                choice_titles=captions, flow_titles=captions, choice_summaries=summaries, flow_summaries=details)
+
+
+def saved_comparison(explanations, labels):
+    # The renderer verifies the complete saved axis, links, order and
+    # captions after we reconstruct the same wording from the quotes.
+    pair = comparison(explanations)
+    if not pair or pair['labels'] == labels:
+        return pair
+    scenes = [read(text) for text in explanations]
+    if len(labels) != 2 or not all(scenes):
+        return pair
+    topics = [next((t for t in _TOPICS if label == f'{s.reason}ので、{_caption(s, t)}'), None)
+              for s, label in zip(scenes, labels, strict=True)]
+    return _for_purpose(pair, scenes, topics)
+
+
 def _settings_comparison(a, b):
     if a.place == b.place:
         return
@@ -232,7 +348,7 @@ def source_entries(material, reader, *, open_plan=None, separate=None):
 
 
 def has_activity(material):
-    return any(source_entries(material, read, separate=_setting))
+    return any(source_entries(material, read, open_plan=_WANT_LINK, separate=_setting))
 
 
 def _witnessed(items, origins, *, paired):
@@ -249,18 +365,30 @@ def _witnessed(items, origins, *, paired):
     return True
 
 
-def structures(material, origins, occupied):
+def _witnessed_place(items, origins, nodes):
+    # The same purpose may be both part of the recorded action and a
+    # separate wish on that node. The latter never supplies the action.
+    if len(items) == 2:
+        from .activity_media import _witnessed_use
+        return _witnessed_use(items, origins, nodes)
+    return _witnessed(items, origins, paired=True)
+
+
+def structures(material, origins, occupied, *, nodes=()):
     grouped = defaultdict(list)
-    for record, items, text, scene in source_entries(material, read, separate=_setting):
+    for record, items, text, scene in source_entries(material, read, open_plan=_WANT_LINK, separate=_setting):
         grouped[scene.plain].append((record, items, text, scene))
     for entries in grouped.values():
         # Count even unselected accounts before forming a pair. The
         # model omitting a third occurrence must not change the contrast.
         pair = comparison([item[2] for item in entries]) if len(entries) == 2 else None
-        if pair and all(record not in occupied and _witnessed(items, origins, paired=True)
+        if pair and all(record not in occupied and _witnessed_place(items, origins, nodes)
                         for record, items, _, _ in entries):
+            from .activity_media import _one_topic
+            topics = [_one_topic(material, e[0]) for e in entries]
+            pair = _for_purpose(pair, [e[3] for e in entries], topics)
             visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
-            yield _structure(entries, visible, connection=('CONTEXT_CONTRAST', pair['edge']))
+            yield _structure(entries, visible, connection=('CONTEXT_CONTRAST', pair['edge']), labels=pair['labels'])
             continue
         # A separate situation that cannot be paired is not a reason.
         # Keep independently supported explanations already available.
@@ -278,13 +406,13 @@ def structures(material, origins, occupied):
             yield _structure(entries, _single(entries[0][3]))
 
 
-def _structure(entries, visible, connection=None):
+def _structure(entries, visible, connection=None, labels=None):
     from .semantic_admission import _primary_structure_text_key
 
     scope = 'across_records' if connection else 'in_this_record'
     same_action = bool(connection) and entries[0][3].place == entries[1][3].place
-    scenes = [([dict(field=f['field'], quote=f['text']) for f in items], s.label, text)
-              for _, items, text, s in entries]
+    scenes = [([dict(field=f['field'], quote=f['text']) for f in items], labels[i] if labels else s.label, text)
+              for i, (_, items, text, s) in enumerate(entries)]
     return dict(visible=dict(visible, scope=scope, node_refs=[]), scenes=scenes, connection=connection,
                 comparison=bool(connection) and not same_action, shared_action=same_action,
                 paired_summary=bool(connection), activity_places=True,

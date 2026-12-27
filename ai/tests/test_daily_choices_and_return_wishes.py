@@ -79,6 +79,8 @@ def test_daily_count_in_the_issued_question(draft):
 
 @pytest.mark.parametrize('condition,clock', [
     ('21時までに帰宅していたいです。', '21時'),
+    ('夜の９時半までに家に着いていたいです。', '夜9時半'),
+    ('午後の8時30分までに帰宅したいです。', '午後8時30分'),
     ('20:30までに家に帰っておきたい。', '20時30分'),
     ('22時までに帰宅する。訂正、午後9時半までには自宅に戻っていたいです。', '午後9時半'),
 ])
@@ -102,6 +104,17 @@ def test_home_by_then_is_a_wish_in_each_scenario(condition, clock):
     assert len(actions) == 3 and '帰ってからの時間を' in actions['休む時間を残す自分']
     conflict = propose(limits, action='23時に帰宅します。', wish=DINNER)
     assert conflict.status is EngineStatus.QUESTION_PENDING and '希望' in conflict.clarification_request['prompt_private']
+
+
+def test_spoken_hour_keeps_earlier_cards_and_rejects_a_late_return(monkeypatch):
+    limits = ('今日中に返事をする。', '夜の９時半までに家に着いていたいです。')
+    with monkeypatch.context() as previous:
+        previous.setattr(if_route, '_INVITATION_READINGS', tuple(if_route._RETURN_BY_THEN))
+        old = propose(limits, wish=DINNER).artifact.to_storage()
+    assert '夜9時半' not in old['safe_projection']['scenarios'][0]['nodes'][1]['visible_label']
+    assert if_route.from_storage(old, authenticated_owner_scope=OWNER).to_storage() == old
+    late = propose(limits, action='夜の10時に家に帰ります。', wish=DINNER)
+    assert late.status is EngineStatus.QUESTION_PENDING and '希望' in late.clarification_request['prompt_private']
 
 
 def test_earlier_home_card_keeps_its_original_reading(monkeypatch):

@@ -12,7 +12,7 @@ from .paired_requests import REQUESTS_EDGE, comparison as requests_comparison
 from .deferred_replies import DEFERRED_EDGE, comparison as deferred_comparison
 from .contact_reasons import CONTACT_EDGES, REASON as CONTACT_REASON, comparison as contact_reasons, verified_contact
 from .travel_changes import TRAVEL_EDGE, REASON as TRAVEL_REASON, comparison as travel_comparison, verified_change
-from .activity_places import PLACE_EDGES, comparison as place_comparison, verified_place
+from .activity_places import PLACE_EDGES, saved_comparison as place_comparison, verified_place
 from .activity_media import MEDIA_EDGES, saved_comparison as media_comparison, compare_for_reader
 from .activity_times import TIME_EDGE, comparison as time_comparison
 from .activity_options import OPTION_EDGE, comparison as option_comparison
@@ -437,7 +437,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                            TRAVEL_EDGE: travel_comparison, **dict.fromkeys(CONTACT_EDGES, contact_reasons), **dict.fromkeys(DAILY_EDGES, alternative_comparison),
                            CAPACITY_EDGE: capacity_comparison}[links[0]['label']]
                 originals = [node['explanation'] for node in pair]
-                if links[0]['label'] in MEDIA_EDGES:
+                if links[0]['label'] in (*MEDIA_EDGES, *PLACE_EDGES):
                     branches = compare(originals, [node['title'] for node in pair])
                 else:
                     branches = compare(originals)

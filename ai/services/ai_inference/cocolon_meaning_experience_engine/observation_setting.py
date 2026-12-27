@@ -145,6 +145,9 @@ def receive_review(scene, rows, original, action, feeling):
     mood = original['emotions'][0]
     if mood not in ('不安', '悲しみ'):
         return None
+    if scene.daily_choice in ('reach_out', 'find_words') or (scene.daily_choice == 'timing' and rows):
+        from .message_deliberation import receive
+        return receive(scene, rows, original, action, feeling)
     setting = _single_setting(original)
     topic = concern = wish = criterion = ''
     if rows:

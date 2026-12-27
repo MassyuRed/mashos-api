@@ -307,7 +307,9 @@ _BREAK_LIMIT = ("これからのこと", "break", "boundary")
 _RECONTACT = ("人間関係", "reconnect", "boundary")
 
 # These pairs need a more precise answer target than the general angle.
+_SLEEP_GOAL = ("日々の過ごし方", "sleep", "boundary")
 THEME_SCENE_WORDING = {
+    _SLEEP_GOAL: "翌朝に予定があるとき",
     ("日々の過ごし方", "rest_day", "boundary"): "休みの日の予定を立てるとき",
     _BREAK_LIMIT: "一週間の休みが取れたら",
     _RECONTACT: "しばらく会っていない人に連絡したあと",
@@ -1666,6 +1668,7 @@ THEME_REDUNDANT_BODIES = {
         _EARLIER_DAILY_BODIES["日々の過ごし方", "sleep", "boundary"],
         "翌朝に予定がある日の夜は、遅くとも何時までに休みに入りたいですか？",
         "翌朝に予定がある日の夜は、何時までに寝たいですか？",
+        "翌朝に予定がある日は、何時までに寝たいですか？",
         "翌朝に予定がある日の夜は、遅くとも何時には寝たいですか？",
         "翌朝に備えて、夜は遅くとも何時までに休みに入りたいですか？",
     ),
@@ -1992,6 +1995,13 @@ _SAME_TARGET_DISPLAY_EDITS = (
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {
+    # Preserve the recorded question. Only these complete older sleep
+    # questions ask for the same desired time on the preceding night.
+    **{
+        (_SLEEP_GOAL[0], THEME_SCENES[_SLEEP_GOAL[0]]["sleep"] + "、" + version[_SLEEP_GOAL]):
+            THEME_SCENE_WORDING[_SLEEP_GOAL] + "、" + THEME_EDITING_FORMS[_SLEEP_GOAL]
+        for version in (THEME_EDITING_FORMS, _EARLIER_DAILY_BODIES, _PREVIOUS_CONDITIONAL_BODIES)
+    },
     # A prior generated body could omit the pause after 「ために」.
     ("日々の過ごし方", THEME_SCENES["日々の過ごし方"]["short_day"] + "、"
      + _EARLIER_DAILY_BODIES["日々の過ごし方", "short_day", "boundary"].replace("、", "")):

@@ -111,7 +111,7 @@ def _shifted(row):
     return True
 
 
-def _preferred_return(opening, limits, clock, *, by_then=False):
+def _preferred_return(opening, limits, clock, *, by_then=False, spoken=False):
     peer, activity = opening['peer'], opening['activity']
     event = (opening['day'] + 'の' if opening['day'] else '') + activity
     replies = invitation_deadlines(limits)
@@ -119,13 +119,20 @@ def _preferred_return(opening, limits, clock, *, by_then=False):
     timing = '上映終了時刻と帰りの所要時間' if activity == '映画' else '切り上げる時刻と帰りの移動時間'
     rest = ('帰ってからの時間を、どんなふうに過ごしたいですか？' if by_then
             else '帰ってからどれくらい休めると、気持ちよく出かけられそうですか？')
+    if spoken:
+        day = opening['day'] + '、' if opening['day'] else ''
+        going = '映画を観に行きたいか' if activity == '映画' else activity + 'に行きたいか'
+        preference = (f'{day}{peer}と{going}、まず自分の気持ちを確かめます。'
+                      f'{clock}までに帰りたいという希望も踏まえて、{by}返事をします。'
+                      '時間の都合だけで決めるときと比べて、返事はどうなりそうですか？')
+    else:
+        preference = (f'{clock}までに家に着きたいという希望とは別に、{peer}と{event}に行きたいかを考え、{by}返事をします。'
+                      '帰る時間のことをいったん脇に置くと、どんな気持ちが浮かびますか？')
     return {
         '休む時間を残す自分':
             f'{event}のあと、希望どおり{clock}までに家に着けそうか、{timing}を確かめて、{by}返事をします。'
             + rest,
-        '自分の希望を確かめる自分':
-            f'{clock}までに家に着きたいという希望とは別に、{peer}と{event}に行きたいかを考え、{by}返事をします。'
-            '帰る時間のことをいったん脇に置くと、どんな気持ちが浮かびますか？',
+        '自分の希望を確かめる自分': preference,
         '別の日を提案する自分':
             f'{event}のあと、希望している{clock}までに帰れそうになければ、{by}{peer}に別の日を提案します。'
             '別の日なら、どんなふうに一緒に過ごしたいですか？',
@@ -376,7 +383,7 @@ def _priority_questions(intent, limits, *, open_questions=False, home=None, arri
 
 
 def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False,
-                     bounded=False, single=False, digital=True, preferences=False, arrival=False, by_then=False):
+                     bounded=False, single=False, digital=True, preferences=False, arrival=False, by_then=False, spoken=False):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
     A saved intention carries the original graph and title, not the private
@@ -389,7 +396,7 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
     if priorities and intent is not None:
         limits = [c['text'] for c in rows[0]['required_conditions']]
         if preferences:
-            arrivals = invitation_home_plans(limits, earlier=not arrival, by_then=by_then)
+            arrivals = invitation_home_plans(limits, earlier=not arrival, by_then=by_then, spoken=spoken)
             home = [clock for clock, _ in arrivals]
         else:
             home = invitation_home_limits(limits, digital=digital) if bounded or single or home_by else None
@@ -402,7 +409,7 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
         if not questions:
             return None
         if preferences and len(arrivals) == 1 and arrivals[0][1]:
-            questions = _preferred_return(_INVITED.match(intent), limits, arrivals[0][0], by_then=by_then)
+            questions = _preferred_return(_INVITED.match(intent), limits, arrivals[0][0], by_then=by_then, spoken=spoken)
     result = []
     seen = set()
     for row in rows:
