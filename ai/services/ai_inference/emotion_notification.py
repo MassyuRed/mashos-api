@@ -1,5 +1,7 @@
 from uuid import UUID
 
+from native_fcm import FcmFailure
+
 def _canonical_id(value):
     return type(value) is str and str(UUID(value)) == value and UUID(value).int != 0
 
@@ -41,6 +43,8 @@ async def settle_once(job, worker_id, deliver, mark_done, mark_failed):
                     error = None
                 elif fcm["success"] > 0:
                     error = "emotion_delivery_partial"
+    except FcmFailure as exc:
+        error = str(exc)
     except Exception:
         pass
     try:

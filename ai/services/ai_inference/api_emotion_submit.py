@@ -1372,6 +1372,7 @@ async def _send_fcm_push_v1(
         return {"status": "skipped_no_token", "success": 0, "failure": 0, "provider": "fcm_v1"}
 
     from astor_job_queue import post_native
+    from native_fcm import connection_failure, rejection
 
     # FCM data payload は string:string が必要
     data_str: Dict[str, str] = {}
@@ -1384,12 +1385,12 @@ async def _send_fcm_push_v1(
     # token / project を取得
     try:
         access_token, expiry, project_id, client_email = _get_fcm_oauth_access_token()
-    except Exception as exc:
+    except Exception:
         if private_notice:
             logger.error("DeepInsight FCM v1 OAuth token unavailable")
             return {"status": "oauth_error", "success": 0, "failure": len(uniq), "provider": "fcm_v1"}
         logger.error("FCM v1 OAuth token error [patch_v5]")
-        return {"status": "oauth_error", "success": 0, "failure": len(uniq), "provider": "fcm_v1", "error": str(exc)[:300]}
+        return {"status": "oauth_error", "success": 0, "failure": len(uniq), "provider": "fcm_v1"}
 
     if not project_id:
         logger.error("FCM v1 project_id is empty [patch_v5].")
@@ -1438,17 +1439,17 @@ async def _send_fcm_push_v1(
             try:
                 new_token, _, _, _ = _get_fcm_oauth_access_token()
                 headers["Authorization"] = f"Bearer {new_token}"
-            except Exception as exc:
-                return False, resp.status_code, f"retry token refresh failed: {exc}"
+            except Exception:
+                return False, resp.status_code, "oauth_error"
 
             async with httpx.AsyncClient(timeout=FCM_TIMEOUT_SEC) as client:
                 resp2 = await post_native(client, url, headers=headers, json=payload)
 
             if resp2.status_code == 200:
                 return True, resp2.status_code, ""
-            return False, resp2.status_code, (resp2.text or "")[:600]
+            return False, resp2.status_code, rejection(resp2)
 
-        return False, resp.status_code, (resp.text or "")[:600]
+        return False, resp.status_code, rejection(resp)
 
     success = 0
     failure = 0
@@ -1461,10 +1462,10 @@ async def _send_fcm_push_v1(
                 success += 1
             else:
                 failure += 1
-                errs.append(f"status={status} err={err}")
+                errs.append(err)
         except Exception as exc:
             failure += 1
-            errs.append(str(exc))
+            errs.append(connection_failure(exc))
 
     logger.info("FCM v1 push sent [patch_v5]: success=%s failure=%s", success, failure)
     if failure and errs and not private_notice:
@@ -1475,6 +1476,8 @@ async def _send_fcm_push_v1(
         "failure": failure,
         "provider": "fcm_v1",
         "errors": [] if private_notice else errs[:3],
+        **({"reason": errs[0]} if len(uniq) == failure == 1
+           and (not private_notice or (data or {}).get("type") == "emotion_log") else {}),
     }
 
 async def _send_fcm_push_legacy(
@@ -1630,14 +1633,17 @@ async def _resolve_push_targets(recipients: Sequence[str], *, emotion: bool) -> 
 
 async def _send_emotion_log_push(*, targets: Dict[str, str], title: str, body: str, send) -> Dict[str, Any]:
     delivered = 0
+    failure_reason = {}
     for token, owner in targets.items():
         try:
             result = await send(tokens=[token], title=title, body=body,
                                 data={"type": "emotion_log", "target": "emotion_log", "user_id": owner})
+            if len(targets) == 1 and result.get("status") != "sent":
+                failure_reason = {"reason": result.get("reason") or result.get("status")}
             delivered += int(result.get("status") == "sent")
         except Exception:
             logger.warning("Emotion notification delivery unavailable for a recipient")
-    return {"status": "sent" if delivered else "failed", "success": delivered, "failure": len(targets) - delivered}
+    return {"status": "sent" if delivered else "failed", "success": delivered, "failure": len(targets) - delivered, **failure_reason}
 
 
 async def _push_notify_followers_about_emotion(

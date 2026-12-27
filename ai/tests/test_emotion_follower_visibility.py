@@ -265,7 +265,18 @@ def test_submit_needs_sender_grant_as_well_as_receiver_opt_in(monkeypatch):
     push.assert_not_awaited()
 
 
-def test_queue_rechecks_actor_and_filters_tokens_before_push(monkeypatch):
+@pytest.fixture
+def current_consent(monkeypatch):
+    # Keep the worker's consent checks active, including the final owner/recipient read.
+    import health_consent_guard
+    async def receipt(name, payload, **kwargs):
+        assert name == "emlis_server_health_consent"
+        assert payload["p_user_id"] in {AUTHOR, VIEWER, SECOND_VIEWER}
+        return httpx.Response(200, json={"version": "fixture", "revision": 1, "granted": True})
+    monkeypatch.setattr(health_consent_guard, "sb_post_rpc", receipt)
+
+
+def test_queue_rechecks_actor_and_filters_tokens_before_push(monkeypatch, current_consent):
     packet = {"body": "通知本文", "event_type": "emotion_log", "recipient_mode": "user_ids",
               "actor_user_id": AUTHOR, "recipient_user_ids": [VIEWER, SECOND_VIEWER]}
     token_owner = AsyncMock(return_value={"permitted-token": SECOND_VIEWER})
@@ -293,7 +304,7 @@ def test_queue_rechecks_actor_and_filters_tokens_before_push(monkeypatch):
     sent.assert_not_awaited()
 
 
-def test_emotion_push_binds_distinct_recipients_and_rejects_a_prefilled_owner(monkeypatch):
+def test_emotion_push_binds_distinct_recipients_and_rejects_a_prefilled_owner(monkeypatch, current_consent):
     recipients = [VIEWER, SECOND_VIEWER]
     sent = AsyncMock(return_value={"status": "sent"})
     permission = AsyncMock(return_value=recipients)

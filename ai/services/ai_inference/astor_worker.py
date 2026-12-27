@@ -148,6 +148,7 @@ from astor_job_queue import (
     fetch_queue_stats,
     requeue_stale_running_jobs,
 )
+import native_fcm
 from supabase_client import sb_get, sb_patch, sb_post, sb_post_rpc  # type: ignore
 
 
@@ -1369,7 +1370,16 @@ async def _handle_send_fcm_push_v1(*, user_id: str, payload: Dict[str, Any]) -> 
     if send_status != "sent":
         if notice_lane:
             raise RuntimeError("deep_insight_notification_delivery_unavailable")
-        raise RuntimeError(f"send_fcm_push_v1 failed: status={send_status} result={send_res}")
+        failure = native_fcm.FcmFailure((send_res or {}).get("reason") or send_status)
+        if failure.reason == "unregistered" and len(tokens) == 1:
+            token = tokens[0]
+            # Only authenticated recipient routes bind a specific profile.
+            recipient_id = emotion_targets.get(token) if managed_emotion else (
+                data_payload["user_id"] if follow_request or map_event else None
+            )
+            if recipient_id:
+                await native_fcm.retire(recipient_id, token)
+        raise failure
     return {
         "status": "sent",
         "user_id": str(user_id or "").strip(),
@@ -1994,11 +2004,12 @@ async def _aggregate_loop(stop_event) -> None:
                     logger.info('MAP waiting for provider capacity. type=%s', claimed.job_type)
                     continue
                 last_error = exc.detail if model_limited else str(exc)
-                if dispatch is not None:
+                fcm_failure = isinstance(exc, native_fcm.FcmFailure) and claimed.job_type == "send_fcm_push_v1"
+                if dispatch is not None and not fcm_failure:
                     last_error = "native_notification_not_sent"
                 elif claimed.job_type == WEB_PUSH_JOB_TYPE and claimed.last_error == WEB_UNCONFIRMED:
                     last_error = WEB_UNCONFIRMED
-                if attempts >= max_attempts and not model_limited:
+                if (attempts >= max_attempts and not model_limited) or (fcm_failure and exc.terminal):
                     try:
                         if claimed.job_type == "inspect_account_status_v1":
                             summary_id = str(((claimed.payload or {}).get("summary_id")) or "").strip()
@@ -2028,6 +2039,8 @@ async def _aggregate_loop(stop_event) -> None:
                 else:
                     # simple backoff: 5s, 10s, 20s, 40s... capped
                     delay = min(120, max(5, 5 * (2 ** max(0, attempts - 1))))
+                    if fcm_failure and exc.reason in {"quota", "rate_limited"}:
+                        delay = max(delay, 60)
                     if model_limited:
                         provider_delay = int((exc.headers or {}).get('Retry-After') or 0)
                         delay = max(provider_delay, min(300, 30 * (2 ** max(0, attempts - 1))))
@@ -2036,7 +2049,10 @@ async def _aggregate_loop(stop_event) -> None:
             except Exception:
                 if settlement_claim is not None:
                     logger.warning('Claimant could not confirm settlement; awaiting stale recovery. type=%s', claimed.job_type)
-            logger.exception("job failed. key=%s type=%s err=%s", claimed.job_key, claimed.job_type, exc)
+            if claimed.job_type == "send_fcm_push_v1":
+                logger.warning("Native notification attempt failed")
+            else:
+                logger.exception("job failed. key=%s type=%s err=%s", claimed.job_key, claimed.job_type, exc)
         finally:
             if consent_token is not None:
                 reset_owner(consent_token)
