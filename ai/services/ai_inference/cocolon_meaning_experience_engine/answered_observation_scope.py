@@ -358,3 +358,73 @@ def receive_answered_feelings(reply, request, *, final_answer):
         return replace(reply, text=f'{event}ときは、{original}んですね。'
                                    f'そのときは{expressed}ことも、聞かせてくださってありがとうございます。')
     return replace(reply, text=latest if scope == 'present' else latest + thanks)
+
+
+def _shared_practice(material):
+    """An exact previous practice detail is independent of today's reactions."""
+    from .natural_reply import _PREVIOUS_PRACTICE_DETAIL
+    from .natural_reply_cognition import source_context_allows_finite_hints
+
+    first, _, _ = material['current']['memo'].partition('。')
+    if not re.fullmatch(r'[^。！？、，「」\r\n]{4,80}練習をしました', first):
+        return ''
+    details = []
+    for record in material.get('past_user_records', ()):
+        prior = (record.get('original') or {}).get('memo') or ''
+        if (prior.startswith(first + '。') and not record.get('interpretation_corrections')
+                and not record.get('answers')):
+            if match := _PREVIOUS_PRACTICE_DETAIL.fullmatch(prior[len(first) + 1:]):
+                details.append(match['practice'])
+    if len(details) != 1 or not source_context_allows_finite_hints(first, details[0]):
+        return ''
+    return f'{first.removesuffix("しました")}されたんですね。以前は、{details[0]}試していましたね。'
+
+
+def complete_answered_scenes(reply, request):
+    """The first visible response needs every resolved occasion, even with a map.
+
+    Only use events with a unique original span, a matching question and
+    an active claim from the exact answer. Never infer a common cause.
+    """
+    from .natural_reply import QWEN_9B_NATURAL_ALIAS
+    from .observation_voice import polite_text
+
+    if reply.model != QWEN_9B_NATURAL_ALIAS:
+        return reply
+    material = json.loads(request.material_json)
+    if material.get('interpretation_corrections') or material.get('prior_answers'):
+        return reply
+    scenes = answered_reception_scenes(material)
+    if not scenes or len(scenes) < 2:
+        return reply
+    # Keep a complete model reply. A feeling written for one occasion
+    # cannot supply a missing feeling for another one.
+    complete = bool(polite_text(reply.text))
+    for event, original, when, feeling in scenes:
+        at = reply.text.find(event)
+        if at < 0 or reply.text.count(event) != 1:
+            complete = False
+            break
+        end = min((reply.text.find(other) for other, *_ in scenes if reply.text.find(other) > at),
+                  default=len(reply.text))
+        span = reply.text[at:end]
+        if (original.removesuffix('かった') not in span or feeling.removesuffix('かった') not in span
+                or (when == 'past' and re.search('今は|今も|現在は|現在も', span))
+                or (when == 'present' and not re.search('今|現在', span))
+                or (feeling.endswith('重かった') and re.search('物理|重量|重さ|重み', span))):
+            complete = False
+            break
+    practice = _shared_practice(material)
+    if complete:
+        if practice and '練習' not in reply.text and '以前' not in reply.text and '前回' not in reply.text:
+            return replace(reply, text=practice + '\n\n' + reply.text)
+        return reply
+
+    lines = []
+    for scene in scenes:
+        event, original, when, feeling = scene
+        if when == 'present':
+            lines.append(f'{event}ときは{original}のですね。今は{feeling}と聞かせてくださって、ありがとうございます。')
+        else:
+            lines.append(_scene_reception(scene))
+    return replace(reply, text=(practice + '\n\n' if practice else '') + ''.join(lines))
