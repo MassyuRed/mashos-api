@@ -130,3 +130,30 @@ def test_same_check_cannot_diagnose_why_someone_is_anxious():
     text = _spoken(worry, 0)
     assert 'とても不安' in text and '急いで' in text
     assert all(word not in text for word in ('うれし', '混雑', '入場料', '決めました'))
+
+
+@pytest.mark.parametrize('tier,count', [('plus', 1), ('premium', 3)])
+def test_past_check_does_not_repeat_the_relative_date(
+        natural_questions, qdb, monkeypatch, consent, tier, count):
+    from test_emlis_combined_answer_reception import _replay, answer, run
+    from test_emlis_natural_reply_application import insert_past
+    from test_emlis_preparation_voice import _continue, _input
+
+    memo, action, category, mood, strength, _, _, answers, _ = CASES[0]
+    user, key = _input(natural_questions, qdb, tier, memo, action, [category], mood, strength)
+    consent(user)
+    previous = insert_past(qdb, user, memo)
+    qdb.query("update public.emotions set category=$2, memo_action=$3 where id=$1",
+              [previous, [category], 'ひとまず、入場料を調べました。'])
+    service = _replay(monkeypatch, 'もう行くことにしたのですね。', [])
+    result = run(service.start(user, key))
+    for index in range(count):
+        if index:
+            result = _continue(service, user, result)
+        result = run(answer(service, user, result, answers[index], f'past-check-{index}'))
+    assert result == run(service.get(user, key))
+    body = result['current_observation']['text']
+    assert '前に調べたのは入場料でしたね。' in body
+    assert body.count('来週') == 1 and '前に来週' not in body
+    assert '今回は念のため、開館時間を確認した' in body
+    assert '混雑' in body and ('ご自身のペース' in body) is (count == 3)
