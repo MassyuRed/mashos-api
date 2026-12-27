@@ -13,7 +13,7 @@ from .deferred_replies import DEFERRED_EDGE, comparison as deferred_comparison
 from .contact_reasons import CONTACT_EDGES, REASON as CONTACT_REASON, comparison as contact_reasons, verified_contact
 from .travel_changes import TRAVEL_EDGE, REASON as TRAVEL_REASON, comparison as travel_comparison, verified_change
 from .activity_places import PLACE_EDGES, comparison as place_comparison, verified_place
-from .activity_media import MEDIA_EDGES, comparison as media_comparison
+from .activity_media import MEDIA_EDGES, comparison as media_comparison, compare_for_reader
 from .activity_times import TIME_EDGE, comparison as time_comparison
 from .activity_options import OPTION_EDGE, comparison as option_comparison
 from .quoted_speakers import SPEAKER_EDGE, comparison as speaker_comparison
@@ -475,6 +475,13 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                     or branches['labels'] != [n['title'] for n in pair]
                     or any(branches[k] != axis[k] for k in ('title', 'criterion', 'description'))):
                 continue
+            # Only after validating the full original wording above.
+            # Reading an older saved map does not rewrite its evidence.
+            if links[0]['label'] in MEDIA_EDGES:
+                reading = compare_for_reader([n['explanation'] for n in pair])
+                if reading:
+                    section['title'], section['description'], detail = reading
+                    branches = dict(branches, description=section['description'], detail=detail)
             if len(branches['description']) <= 160:
                 links[0]['explanation'] = branches['description']
             if 'current_explanations' in branches:

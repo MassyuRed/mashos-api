@@ -8,6 +8,7 @@ import httpx
 import pytest
 
 import analysis_job_progress
+import health_consent_guard as consent_guard
 import analysis_merge_wire as wire
 import analysis_semantic_map as maps
 from analysis_cumulative_service import ensure_map, map_projection_for_plan, map_response_for_renderer
@@ -18,8 +19,23 @@ from cocolon_meaning_experience_engine.cores.analysis.structure_continuity impor
 from test_analysis_commitment_distinction import ACTION
 from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
-from test_analysis_merge_scoped_commitments import _merge_snapshot, choice_sql_source, merge_artifact, response  # noqa: F401
+from test_analysis_merge_scoped_commitments import _merge_snapshot, choice_sql_source as choice_sql_source, merge_artifact, response
 from test_analysis_v24_direct_capacity_recovery import bind_reply
+
+
+@pytest.fixture
+def synthetic_map_owner(monkeypatch):
+    """Bind only this fixture's owner for the isolated mock model requests."""
+    async def receipt(name, args, **kwargs):
+        assert name == 'emlis_server_health_consent' and args == {'p_user_id': OWNER}
+        return httpx.Response(200, json=dict(version='test-only', revision=1, granted=True))
+
+    monkeypatch.setattr(consent_guard, 'sb_post_rpc', receipt)
+    token = consent_guard.bind_owner(OWNER, 'test-only', 1)
+    try:
+        yield
+    finally:
+        consent_guard.reset_owner(token)
 
 
 WRITTEN_TIMES = ('窓口が開いていたときは、私は手渡しを選びました。',
@@ -1181,7 +1197,7 @@ LINKED_REPLIES = (
 ))
 @pytest.mark.parametrize('read_temporal_connection', [False, True], ids=['prior-guidance', 'new-guidance'])
 def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
-        choice_sql_source, monkeypatch, reading, records, guidance, read_temporal_connection):
+        synthetic_map_owner, choice_sql_source, monkeypatch, reading, records, guidance, read_temporal_connection):
     db = choice_sql_source
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
     monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
@@ -1479,7 +1495,7 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
     ('unpunctuated_reason', 'daily_reasons'),
 ))
 def test_merge_reuses_old_ordinary_receipts_and_selects_wider_guidance_for_fresh_work(
-        monkeypatch, prior_reading, fresh_reading):
+        synthetic_map_owner, monkeypatch, prior_reading, fresh_reading):
     records = (
         ('外の音が小さかったので', '私は窓側の席を選びました。'),
         ('外の工事音が続いていたので', '私は窓側の席を選びませんでした。'),

@@ -1879,13 +1879,14 @@ _HOME_PREFIX = rf'(?P<edit>{_CORRECTION})?(?:(?:私|わたし|自分)は、?)?(?
 _HOME_BY = re.compile(_HOME_PREFIX +
     r'(?:帰宅(?:する|します|したい(?:です)?)|家に(?:帰る|帰ります|帰りたい(?:です)?|着く|着きます))')
 # A correction can change the time, the speaker's commitment, or both.
-_HOME_PLAN = re.compile(_HOME_PREFIX +
-    r'(?:(?P<wish>(?:帰宅し|(?:家|自宅)に(?:帰り|着き|着いてい|戻り))たい(?:です)?)'
-    r'|帰宅(?:する|します)|家に(?:帰る|帰ります|着く|着きます))')
+_WANT_HOME = r'(?P<wish>(?:帰宅し|(?:家|自宅)に(?:帰り|着き|着いてい|戻り))たい(?:です)?)'
+_HOME_PLAN = re.compile(_HOME_PREFIX + rf'(?:{_WANT_HOME}|帰宅(?:する|します)|家に(?:帰る|帰ります|着く|着きます))')
+_HOME_ARRIVAL = r'(?:帰宅(?:する|します)|(?:家|自宅)に(?:帰る|帰ります|着く|着きます|戻る|戻ります))'
+_RETURN_PLAN = re.compile(_HOME_PREFIX + rf'(?:{_WANT_HOME}|{_HOME_ARRIVAL})')
 # A comma after a subject (友人は、) must not turn their plan into my own.
 _HOME_AT = re.compile(
     rf'(?:^|。|(?<![はがも])、)(?:(?:私|わたし|自分)[はがも]、?)?(?P<at>{_CLOCK})(?:に|ごろに?|頃に?)'
-    r'(?:帰宅(?:する|します)|家に(?:帰る|帰ります|着く|着きます))(?=。|、|$|ことにし)')
+    rf'{_HOME_ARRIVAL}(?=。|、|$|ことにし)')
 
 
 _EVENING_CLOCK = re.compile(r'(?<![0-9])(?<![0-9]:)(1[3-9]|2[0-3]):([0-5][0-9])(?=まで|に|ごろ|頃)')
@@ -1903,9 +1904,9 @@ def invitation_home_limits(limits, *, digital=True):
     return _invitation_limits([_home_text(field, digital=digital) for field in limits], _HOME_BY)
 
 
-def invitation_home_plans(limits):
+def invitation_home_plans(limits, *, earlier=False):
     """Keep the degree of commitment with the time, including after an undo."""
-    return _invitation_limits([_home_text(field) for field in limits], _HOME_PLAN,
+    return _invitation_limits([_home_text(field) for field in limits], _HOME_PLAN if earlier else _RETURN_PLAN,
                               read=lambda match: (match['by'], bool(match['wish'])))
 
 

@@ -9492,7 +9492,11 @@ def _prior_preparation(writer, scene):
             matches.append(earlier.daily_preparation)
     if len(matches) != 1 or matches[0] == scene.daily_preparation:
         return ''
-    return f'以前は「{matches[0]}」と書いていましたね。'
+    # The contrast is between two checks, not necessarily two stages
+    # of the same decision. Retain the actual previous wording.
+    if scene.held_link:
+        return f'以前は「{matches[0]}」と書いていましたね。'
+    return f'前に{scene.subject}を考えたときには、「{matches[0]}」と書いていましたね。'
 
 
 def _preparation_answer_in_context(request, thread):
@@ -9921,6 +9925,10 @@ def _first_step_response(scene, rows, mood, feeling, action):
     # to an answer about the weather, another person or a future action.
     emotion = feeling.removesuffix('気持ち').removesuffix('な')
     worry_text = concern.removesuffix('な')
+    from .open_choice_reception import receive_open_choice
+    received = receive_open_choice(scene, mood, emotion, action, topic, concern, wish, value)
+    if received:
+        return received
     if kind == 'outing' and mood == '喜び' and topic in ('混雑', '混み具合', '人混み'):
         if wish:
             point = f'{value}を大切にできる' if value else '無理なく過ごせる'

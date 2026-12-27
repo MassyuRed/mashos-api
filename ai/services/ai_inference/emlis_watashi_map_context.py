@@ -178,6 +178,19 @@ def _matching_reception(current, witnesses, records, generated, *, answered=Fals
             or not any(_choice_condition_key(case[3][0]) == current_condition and case[4] == current_action
                        for case in cases)):
         return None
+    # The pair has already passed the map's original-field comparison and
+    # visibility checks. Use both sides, including the occasion on which
+    # the writer chose differently. Never infer an opposite condition.
+    if len(cases) == 2:
+        other = next((case for case in cases if case[4] != current_action), None)
+        if other and len(other[3][0]) <= 52 and len(current_choice[0]) <= 52:
+            opposite = other[3][0]
+            earlier = f'以前、{target}を{other[4]}ときは「{opposite}」と書いていましたね。'
+            reason = f'「{current_choice[0]}」'
+            if answered:
+                return (earlier + f'今のお答えを聞いて、前に{target}を{current_action}ときにも、'
+                        f'{reason}ことが選んだ理由だったのを思い出しました。')
+            return (earlier + f'今回の{reason}というお話は、前に{target}を{current_action}ときと重なります。')
     if answered:
         return (f'「{current_choice[0]}」と答えてくれて、今回の理由がEmlisにも伝わりました。'
                 f'前に{target}を{current_action}ときの記録にも、同じ条件が選ぶ理由として残っていましたね。')

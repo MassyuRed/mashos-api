@@ -2769,9 +2769,13 @@ _INVITED_SINGLE = 'consider-a-new-invitation-v6'
 _DIGITAL_INVITATIONS = {key + '-hm': key for key in (_INVITED_BOUNDED, _INVITED_SINGLE, _INVITED_HOME)}
 # Replay earlier cards without interpreting a wish as a newly supplied time.
 _RETURN_PREFERENCES = {key + '-wish': key for key in _DIGITAL_INVITATIONS}
+# Old cards did not interpret 自宅に戻る as a required arrival. Their
+# displayed wording and the model receipt must still validate on reload.
+_RETURN_ARRIVALS = {key + '-arrival': key for key in _RETURN_PREFERENCES}
 _SAVED_INVITATION_READINGS = (_INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN, _INVITED_HOME,
-                              _INVITED_BOUNDED, _INVITED_SINGLE, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES)
-_INVITATION_READINGS = (*_RETURN_PREFERENCES, _INVITED_OPEN, _INVITED_AGAIN)
+                              _INVITED_BOUNDED, _INVITED_SINGLE, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES,
+                              *_RETURN_ARRIVALS)
+_INVITATION_READINGS = (*_RETURN_ARRIVALS, _INVITED_OPEN, _INVITED_AGAIN)
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
 _LISTENING_PAUSE = 'listening-in-conversation-v3'
@@ -3589,7 +3593,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         step, unknown = row['nodes'][-2:]
         if step['origin'] != 'SIMULATED_EXTENSION' or unknown['origin'] != 'UNKNOWN':
             return None
-        if reading in (_INVITATION_TERMS, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES):
+        if reading in (_INVITATION_TERMS, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES, *_RETURN_ARRIVALS):
             # A correction must still follow the original condition in both
             # the route and its diagram if the model swapped the fields.
             conditions = sorted(conditions, key=lambda c: c['source_refs'])
@@ -3617,12 +3621,14 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     if reading == _NOTICE_ONLY and not _notice_choices(rows, intent):
         return None
     if reading in _SAVED_INVITATION_READINGS:
+        arrival = reading in _RETURN_ARRIVALS
+        reading = _RETURN_ARRIVALS.get(reading, reading)
         preferences = reading in _RETURN_PREFERENCES
         reading = _RETURN_PREFERENCES.get(reading, reading)
         digital = reading in _DIGITAL_INVITATIONS
         reading = _DIGITAL_INVITATIONS.get(reading, reading)
         views = invitation_views(rows, intent, priorities=reading != _INVITED_AGAIN, digital=digital,
-                                 preferences=preferences,
+                                 preferences=preferences, arrival=arrival,
                                  open_questions=reading == _INVITED_OPEN, home_by=reading == _INVITED_HOME,
                                  bounded=reading == _INVITED_BOUNDED, single=reading == _INVITED_SINGLE)
         return dict(packet, scenarios=views) if views else None

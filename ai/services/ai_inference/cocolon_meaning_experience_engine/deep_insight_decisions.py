@@ -79,13 +79,13 @@ _CHECK_ITEM = rf"(?:{_SCHEDULE}|{_LOGISTICS}|{_WORK_DETAILS})"
 # second item after と cannot introduce a new speaker, a reason or a reply.
 _CALENDAR_CHECK = (
     rf"(?:(?:{_CALENDAR_PERSON}(?:に|と|の)|自分の))?"
-    rf"{_CHECK_ITEM}(?:と{_CHECK_ITEM})?を(?:確認し|確かめ|見|調べ)")
+    rf"{_CHECK_ITEM}(?:と{_CHECK_ITEM})?を(?:確認し|確かめ|見直し|見|調べ)")
 _ANSWER = (
     r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
     r"(?:(?:先に|まず)、?)?"
     rf"(?P<check>{_CALENDAR_CHECK}"
     rf"|(?:{_PERSON}|家族|両親)(?:(?:に|と)相談し|の意見を聞い|と話し合っ|に確認し)|自分で考え|少し考え)"
-    r"(?:てから|た(?:あと|後)に?)、?)?"
+    r"(?:てから|た(?:(?:あと|後)に?|(?:上|うえ)で))、?)?"
     r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
 _DIRECT_REPLY = re.compile(
     rf"{_SELF}(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
