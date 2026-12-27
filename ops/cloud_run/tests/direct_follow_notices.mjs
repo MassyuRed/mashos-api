@@ -8,6 +8,7 @@ import { pathToFileURL } from "node:url";
 const { PGlite } = await import(pathToFileURL(join(process.env.Q2_PGLITE_MODULE, "dist/index.js")).href);
 const file = name => readFileSync(new URL("../../../supabase/migrations/" + name, import.meta.url), "utf8");
 const migration = file("20261227113100_emlis_direct_follow_notices.sql");
+const targetMigration = file("20261227114300_follow_notice_profile_target.sql");
 const moderation = file("20261202083058_content_moderation.sql");
 function section(start, end) {
   const a = moderation.indexOf(start), b = moderation.indexOf(end, a);
@@ -95,8 +96,15 @@ try {
   assert.equal(await linked(one), false);
   await db.exec("grant insert on emlis_follow_inbox.notices to service_role");
   assert.equal(await follow(one), true);
+  const original = (await page()).items[0];
+  await db.exec("begin;\n" + targetMigration + "\ncommit;");
   const first = (await page()).items[0];
-  assert.deepEqual(Object.keys(first).sort(), ["display_name", "id", "published_at", "read_at"]);
+  assert.deepEqual(first, { ...original, follower_user_id: one });
+  assert.equal((await page(other)).items.length, 0);
+  for (const role of ["anon", "authenticated"]) {
+    await assert.rejects(call(history, [owner, 0, 20], role), { code: "42501" });
+  }
+  assert.deepEqual(Object.keys(first).sort(), ["display_name", "follower_user_id", "id", "published_at", "read_at"]);
   assert.equal(first.display_name, "テスト4");
   assert.equal(first.read_at, null);
   assert.equal(Date.parse(first.published_at), (await db.query(

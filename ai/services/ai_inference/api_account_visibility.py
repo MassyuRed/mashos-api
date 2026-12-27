@@ -16,10 +16,8 @@ Notes
   - account_visibility_settings
   - profiles
 
-Friend code visibility
-- friend_code itself is a friend request flow requiring approval (handled elsewhere).
-- This setting controls whether friend_code is *shown* to other users on the account page.
-- Self can always view their own friend_code.
+Profile codes are only displayed to the account owner. Signed-in ID search
+and the public link policy are independent of the profile response.
 """
 
 from __future__ import annotations
@@ -213,11 +211,12 @@ async def _get_or_create_settings(user_id: str) -> Dict[str, Any]:
     return _pick_row(ins)
 
 
-async def _get_profile_row(user_id: str) -> Optional[Dict[str, Any]]:
+async def _get_profile_row(user_id: str, *, own: bool = True) -> Optional[Dict[str, Any]]:
     resp = await _sb_get(
         "/rest/v1/profiles",
         params={
-            "select": "id,display_name,myprofile_code,friend_code,push_enabled,tutorial_completed,tutorial_skipped,tutorial_intro_seen,web_onboarding_completed_at",
+            "select": "id,display_name,myprofile_code,friend_code,push_enabled,tutorial_completed,tutorial_skipped,tutorial_intro_seen,web_onboarding_completed_at"
+            if own else "id,display_name",
             "id": f"eq.{user_id}",
             "limit": "1",
         },
@@ -363,22 +362,13 @@ def register_account_visibility_routes(app: FastAPI) -> None:
             )
 
         await require_contact_available(viewer, tgt)
-        prof = await _get_profile_row(tgt)
+        can_view = str(viewer) == tgt
+        prof = await _get_profile_row(tgt, own=can_view)
         if not prof:
             raise HTTPException(status_code=404, detail="User not found")
 
-        # Determine friend_code visibility
-        if str(viewer) == str(tgt):
-            can_view = True
-            reason = "self"
-        else:
-            srow = await _get_or_create_settings(tgt)
-            is_public = bool(
-                srow.get("is_friend_code_public") if srow.get("is_friend_code_public") is not None else True
-            )
-            can_view = bool(is_public)
-            reason = "public" if can_view else "hidden_by_user_setting"
-
+        reason = "self" if can_view else "owner_only"
+        profile_code = prof.get("myprofile_code") if can_view else None
         friend_code: Optional[str] = None
         raw_fc = prof.get("friend_code")
         if can_view and isinstance(raw_fc, str) and raw_fc.strip():
@@ -387,8 +377,8 @@ def register_account_visibility_routes(app: FastAPI) -> None:
         return AccountProfileResponse(
             target_user_id=str(tgt),
             display_name=(prof.get("display_name") if isinstance(prof.get("display_name"), str) else None),
-            connect_code=(prof.get("myprofile_code") if isinstance(prof.get("myprofile_code"), str) else None),
-            myprofile_code=(prof.get("myprofile_code") if isinstance(prof.get("myprofile_code"), str) else None),
+            connect_code=(profile_code if isinstance(profile_code, str) else None),
+            myprofile_code=(profile_code if isinstance(profile_code, str) else None),
             share_code=friend_code,
             friend_code=friend_code,
             share_code_visibility=ShareCodeVisibilityInfo(can_view=can_view, reason=reason),

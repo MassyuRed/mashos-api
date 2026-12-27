@@ -15,7 +15,7 @@ def test_follow_notices_are_private_and_never_pop_up(notice_client, monkeypatch)
     owner, stranger = str(UUID(int=40)), str(UUID(int=41))
     events = [
         {"id": str(UUID(int=n)), "published_at": f"2026-12-{n:02d}T15:00:00+00:00",
-         "display_name": f"テスト{n}", "read_at": None}
+         "display_name": "テスト", "follower_user_id": str(UUID(int=100 + n)), "read_at": None}
         for n in range(10, 0, -1)
     ]
     official = [
@@ -76,7 +76,12 @@ def test_follow_notices_are_private_and_never_pop_up(notice_client, monkeypatch)
     assert [row["notice_id"] for row in ordered] == [
         official[0]["id"], *ids[:3], official[1]["id"], *ids[3:], official[2]["id"],
     ]
-    assert ordered[1]["title"] == "テスト10さんからフォローされました"
+    assert ordered[1]["title"] == "テストさんからフォローされました"
+    assert ordered[1]["title"] == ordered[2]["title"]
+    assert ordered[1]["follower_user_id"] == events[0]["follower_user_id"]
+    assert ordered[2]["follower_user_id"] == events[1]["follower_user_id"]
+    assert ordered[0]["follower_user_id"] is None
+    assert "share_code" not in ordered[1]
     assert ordered[1]["category"] == "direct_follow"
     assert ordered[1]["published_at"] == events[0]["published_at"]
     assert not seen

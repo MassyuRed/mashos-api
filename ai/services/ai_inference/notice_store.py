@@ -461,6 +461,7 @@ def _follow_item(row: Mapping[str, Any]) -> Dict[str, Any]:
     title = f"{name}さんからフォローされました"
     return {
         "notice_id": FOLLOW_PREFIX + str(row["id"]), "category": "direct_follow",
+        "follower_user_id": row.get("follower_user_id"),
         "title": title, "body": title, "published_at": row["published_at"],
         "priority": "normal", "read_at": row.get("read_at"), "is_read": bool(row.get("read_at")),
     }

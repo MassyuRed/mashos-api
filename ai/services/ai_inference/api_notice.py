@@ -40,6 +40,7 @@ class NoticeAction(BaseModel):
 class NoticeItem(BaseModel):
     notice_id: str
     notice_key: Optional[str] = None
+    follower_user_id: Optional[str] = None
     version: int = 1
     title: str
     body: str
