@@ -17,9 +17,10 @@ import analysis_semantic_map as maps
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from report_artifact_read_service import get_detail
 from test_analysis_cumulative import OWNER, source_snapshot
-from test_analysis_cumulative_model_source import sql_source
+from test_emlis_two_preparations import consent as consent  # noqa: PLC0414
+from test_analysis_cumulative_model_source import sql_source as sql_source  # noqa: PLC0414
 from test_analysis_interpretation_correction_sources import sql_script
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source as choice_sql_source  # noqa: PLC0414
 from test_analysis_node_local_v4_phases import response
 from test_analysis_occurrence_v17_record_owners import packet
 from test_analysis_v13_separate_record_titles import wire
@@ -897,49 +898,49 @@ def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, 
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は家事当番の交代を引き受けた／時間に余裕がなかった → 私は家事当番の交代を断った'),
     ('日々の過ごし方', 'move', 'ほかの用事に無理が出ないように、一回に何分くらいまで体を動かしますか？',
-     'ほかの用事に響かずに体を動かせるのは、一回につき何分くらいまでですか？', '水泳教室には参加したくありませんでした',
+     'ほかの用事に響かない範囲で、一回に何分くらいまで時間を取れそうですか？', '水泳教室には参加したくありませんでした',
      'そう感じたのは、どんな理由からですか？',
      '先月、時間に余裕があったので、私は水泳教室に参加した。',
      'この前、私は水泳教室に参加しなかった。時間に余裕がなかったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は水泳教室に参加した／時間に余裕がなかった → 私は水泳教室に参加しなかった'),
     ('これからのこと', 'community', 'ひと月に何回くらいまでなら、無理なく参加できそうですか？',
-     '無理なく参加できるのは、月に何回くらいまでですか？', '読書会に申し込んだ',
+     '月に何回くらいまでなら、無理なく参加できそうですか？', '読書会に申し込んだ',
      '申し込んだのは、どんな理由からですか？',
      '先月、時間に余裕がなかったので、私は読書会に申し込まなかった。',
      '私は読書会に申し込んだ。時間に余裕があったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は読書会に申し込んだ／時間に余裕がなかった → 私は読書会に申し込まなかった'),
     ('これからのこと', 'community', 'ひと月に何回くらいまでなら、無理なく参加できそうですか？',
-     '無理なく参加できるのは、月に何回くらいまでですか？', '発表会に応募できなかった',
+     '月に何回くらいまでなら、無理なく参加できそうですか？', '発表会に応募できなかった',
      'そのとき、どんな事情で応募できなかったのですか？',
      '先月、時間に余裕があったので、私は発表会に応募した。',
      'この前、私は発表会に応募しなかった。時間に余裕がなかったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は発表会に応募した／時間に余裕がなかった → 私は発表会に応募しなかった'),
     ('日々の過ごし方', 'move', 'ほかの用事に無理が出ないように、一回に何分くらいまで体を動かしますか？',
-     'ほかの用事に響かずに体を動かせるのは、一回につき何分くらいまでですか？', '水泳教室を予約した',
+     'ほかの用事に響かない範囲で、一回に何分くらいまで時間を取れそうですか？', '水泳教室を予約した',
      '予約したのは、どんな理由からですか？',
      '先月、時間に余裕がなかったので、私は水泳教室を予約しなかった。',
      '私は水泳教室を予約した。時間に余裕があったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は水泳教室を予約した／時間に余裕がなかった → 私は水泳教室を予約しなかった'),
     ('これからのこと', 'learning_goal', '学ぶ項目はいくつまでなら一度に取りかかれますか？',
-     '一度にいくつまでなら、無理なく学び始められそうですか？', '写真講座を受講した',
+     '一度に学び始める内容は、いくつまでなら無理がなさそうですか？', '写真講座を受講した',
      '受講したのは、どんな理由からですか？',
      '先月、時間に余裕がなかったので、私は写真講座を受講しなかった。',
      '私は写真講座を受講した。時間に余裕があったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は写真講座を受講した／時間に余裕がなかった → 私は写真講座を受講しなかった'),
     ('これからのこと', 'learning_goal', '学ぶ項目はいくつまでなら一度に取りかかれますか？',
-     '一度にいくつまでなら、無理なく学び始められそうですか？', '資格試験を受験した',
+     '一度に学び始める内容は、いくつまでなら無理がなさそうですか？', '資格試験を受験した',
      '受験したのは、どんな理由からですか？',
      '先月、時間に余裕がなかったので、私は資格試験を受験しなかった。',
      '私は資格試験を受験した。時間に余裕があったからです。',
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は資格試験を受験した／時間に余裕がなかった → 私は資格試験を受験しなかった'),
     ('これからのこと', 'learning_goal', '学ぶ項目はいくつまでなら一度に取りかかれますか？',
-     '一度にいくつまでなら、無理なく学び始められそうですか？', '休みを申請した',
+     '一度に学び始める内容は、いくつまでなら無理がなさそうですか？', '休みを申請した',
      '申請したのは、どんな理由からですか？',
      '先月、時間に余裕がなかったので、私は休みを申請しなかった。',
      '私は休みを申請した。時間に余裕があったからです。',
@@ -960,7 +961,7 @@ def test_a_future_wish_does_not_hide_or_replace_a_past_choice(question, prefix, 
      '時間に余裕があったかどうか',
      '時間に余裕があった → 私は会議資料を共有した／時間に余裕がなかった → 私は会議資料を共有しなかった'),
     ('日々の過ごし方', 'messages', 'くつろぐ時間のうち、返信にどれくらいまで時間を使えそうですか？',
-     '返信にはどれくらいの時間を使えそうですか？', '友人に返信した',
+     '返信に使える時間は、長くて何分くらいですか？', '友人に返信した',
      '返信したのは、どんな理由からですか？',
      '先月、時間に余裕がなかったので、私は友人に返信しなかった。',
      '私は友人に返信した。時間に余裕があったからです。',
@@ -1270,7 +1271,8 @@ def test_rollout_keeps_valid_text_without_a_figure_and_does_not_replace_it_with_
 
 
 @pytest.mark.parametrize('legacy', [False, True, 'copied-self-report'])
-def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_push(saved_map_source, monkeypatch, legacy):
+def test_saved_map_eligibility_is_shared_by_history_detail_if_deep_insight_and_push(saved_map_source, monkeypatch, legacy, consent):
+    consent(OWNER)
     import httpx
     from unittest.mock import AsyncMock
     import analysis_model_source as sources
@@ -1997,7 +1999,8 @@ def test_saved_map_and_completion_notification_commit_together(saved_map_source,
     '私は温室の苗の移動を断った。手袋が破れていたからです。',
 ], ids=['original-record', 'answer-reason-first', 'answer-choice-first'])
 def test_last_counterexample_marks_only_current_read_for_the_same_sources(
-        choice_sql_source, monkeypatch, captured, answer, counter_source):
+        choice_sql_source, monkeypatch, captured, answer, counter_source, consent):
+    consent(OWNER)
     from unittest.mock import AsyncMock
 
     import httpx

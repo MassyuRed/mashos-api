@@ -4321,6 +4321,7 @@ class OpenExperience(NamedTuple):
     task_verb: str = ""
     daily_decision: str = ""
     held_link: str = ""
+    reflection: str = ""
 
     @property
     def daily_status(self):
@@ -4402,7 +4403,7 @@ _SCHEDULE_ANSWERS = (
 
 
 def schedule_steps(scene, answers):
-    if not scene or scene.daily_choice or scene.comparison or not scene.pending or not 1 <= len(answers) <= 3:
+    if not scene or scene.reflection or scene.daily_choice or scene.comparison or not scene.pending or not 1 <= len(answers) <= 3:
         return None
     rows = [pattern.fullmatch(words.strip().rstrip('。．.')) for pattern, words in zip(_SCHEDULE_ANSWERS, answers)]
     return rows if all(rows) else None
@@ -5200,6 +5201,10 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
     The old words must name exactly one active answer or be a contrast within
     the answer being given now. Do not resolve ambiguous references.
     """
+    if scene and scene.reflection:
+        from .commitment_review import review_rows
+        rows = review_rows(scene, answers)
+        return [WeighingAnswer(i, row) for i, row in enumerate(rows)] if rows else None
     if scene and scene.comparison and 1 <= len(answers) <= 3:
         if allow_revisions and scene.comparison == 'reply' and (pair := _paired_reply_answers(answers)):
             return pair
@@ -5329,6 +5334,9 @@ def schedule_prompt(scene, answers, *, issued_prompt=None):
     if len(answers) >= 3:
         return None
     concerns = weighing_steps(scene, answers)
+    if scene and scene.reflection:
+        from .commitment_review import review_prompt
+        return review_prompt(scene, concerns)
     if scene and scene.comparison:
         return _comparison_followup(scene, concerns) if concerns else None
     if scene and scene.daily_choice:
@@ -5405,6 +5413,9 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
     """Return a bounded question and a noncausal observation of the same evidence."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
+    from .commitment_review import review_experience
+    if review := review_experience(memo, action):
+        return review if issued_prompt in (None, review.prompt) else None
     if comparison := _compared_choices(memo, action):
         return comparison if issued_prompt in (None, comparison.prompt) else None
     if everyday := _everyday_choice(memo, action):
@@ -5760,7 +5771,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     elif experience:
         if action:
             # Bind the follow-up to the writer's response, not the request.
-            if experience.daily_choice or _reaction_in_thought(first, action):
+            if experience.daily_choice or experience.reflection or _reaction_in_thought(first, action):
                 spans.insert(0, performed_span)
             else:
                 spans.append(performed_span)
