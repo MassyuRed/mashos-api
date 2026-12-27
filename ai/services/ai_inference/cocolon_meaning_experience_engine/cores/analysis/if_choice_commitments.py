@@ -1908,10 +1908,19 @@ def invitation_home_limits(limits, *, digital=True):
     return _invitation_limits([_home_text(field, digital=digital) for field in limits], _HOME_BY)
 
 
-def invitation_home_plans(limits, *, earlier=False, by_then=True):
+def _spoken_clock(text):
+    # Normalize a single linking particle only inside an evening time.
+    # The graph keeps the original requirement verbatim.
+    return re.sub(r'(午後|夜)の(?=(?:0?[1-9]|1[01])時)', r'\1', text)
+
+
+def invitation_home_plans(limits, *, earlier=False, by_then=True, spoken=True):
     """Keep the degree of commitment with the time, including after an undo."""
     pattern = _HOME_PLAN if earlier else (_BY_THEN if by_then else _RETURN_PLAN)
-    return _invitation_limits([_home_text(field) for field in limits], pattern,
+    normalized = [_home_text(field) for field in limits]
+    if spoken and by_then and not earlier:
+        normalized = [_spoken_clock(field) for field in normalized]
+    return _invitation_limits(normalized, pattern,
                               read=lambda match: (match['by'], bool(match['wish'])))
 
 
@@ -1954,7 +1963,7 @@ def reply_conflict(stage, limits, text):
         if len({_minutes(value) for value in home}) > 1:
             return '今回のお出かけでは、何時までに家に着きたいですか？'
         if home and any(_minutes(m['at']) > _minutes(home[0])
-                        for m in _HOME_AT.finditer(_home_text(text))):
+                        for m in _HOME_AT.finditer(_spoken_clock(_home_text(text)))):
             if all(wish for _, wish in arrivals):
                 return f'{home[0]}までに家に着きたいという希望を、今回の予定にどう取り入れたいですか？'
             return f'{home[0]}までに家に着くには、何時にその場を出られるとよさそうですか？'

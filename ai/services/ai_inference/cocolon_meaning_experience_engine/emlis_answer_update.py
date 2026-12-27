@@ -25,7 +25,7 @@ from .emlis_question import (
 )
 from .emlis_question_wording import legacy_question_prompt, received_question_event, same_question_prompt
 from .emlis_thread_contracts import (
-    ANSWER_FIELD, SEMANTIC_SCHEMA, THREAD_SCHEMA, AnswerMeaningUpdateV1,
+    ANSWER_FIELD, THREAD_SCHEMA, AnswerMeaningUpdateV1,
     AnswerTemporalBindingV1, EmlisAnswerUpdateItemV1, EmlisMeaningCheckpointV1,
     EmlisUnresolvedPartV1,
 )
@@ -170,7 +170,7 @@ def _dependent_refs(plan, targets: tuple[str, ...]) -> tuple[str, ...]:
                  if row.from_nucleus_id in targets or row.to_nucleus_id in targets)
 
 
-def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, answered_difficulty: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None, self_wish_role: str | None = None, experience_reason: bool = False, received_absence: bool = False, decision_detail: str | None = None):
+def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, answered_difficulty: bool = False, changed_plan_event: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None, self_wish_role: str | None = None, experience_reason: bool = False, received_absence: bool = False, decision_detail: str | None = None):
     """Use the shared source grammar with a real answer field and no labels."""
     text = span.raw_text
     offset = source_start
@@ -206,6 +206,13 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
                 and about_time == "ORIGINAL_OCCASION" and is_rest_constraint(bounded)):
             kind = "constraint"
             frame = replace(frame, predicate_kind="constraint")
+    if (changed_plan_event and feeling_circumstance and kind == "value"
+            and frame.actor == "current_user" and frame.modality == "fact"
+            and about_time == "ORIGINAL_OCCASION"):
+        # 楽しみにしていた modifies the event. The assertion is that it was
+        # cancelled or postponed, not a new value attributed to the writer.
+        kind = "event"
+        frame = replace(frame, predicate_kind="event", polarity="neutral")
     circumstance_event = (feeling_circumstance and about_time == "ORIGINAL_OCCASION"
         and kind in {"event", "action", "constraint"} and frame.modality == "fact"
         and _PAST.search(bounded) and not _UNCONFIRMED_CIRCUMSTANCE.search(bounded))
@@ -2001,6 +2008,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                   if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id)
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
     answered_difficulty = False
+    changed_plan_event = False
     if feeling_circumstance and len(thread.answers) == 1 and not thread.control.interpretation_corrections:
         from .emlis_question import standalone_feeling_match
         current = thread.original.normalized_current_input
@@ -2008,6 +2016,11 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         # Only new short difficulty questions. Existing feeling answers
         # retain their previous checkpoint and evidence on reread.
         answered_difficulty = bool(state and state['adjective'] == 'きつかった')
+        from .observation_focus import _CHANGE, _OCCASION
+        memo = current.get('memo') or ''
+        changed_plan_event = bool(not current.get('memo_action') and _OCCASION.fullmatch(memo)
+                                  and re.search('がっかり|ガッカリ', memo)
+                                  and _CHANGE.fullmatch(spans[0].raw_text.strip()))
     received_reason = _received_reason_target(thread, question, index, spans)
     experience_focus = (question.decision.target_kind == PERSONAL_EXPERIENCE_REASON
         and len(focus) == 1 and not thread.control.interpretation_corrections)
@@ -2414,7 +2427,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private,
                                       about_time=about, source_start=offset, outcome_standard=outcome_standard,
                                       feeling_circumstance=feeling_circumstance, experience_reason=reason,
-                                      answered_difficulty=answered_difficulty,
+                                      answered_difficulty=answered_difficulty, changed_plan_event=changed_plan_event,
                                       received_absence=received_reason is not None,
                                       allow_colloquial_feeling=colloquial_feeling and bool(now) and not correcting_then)
             if nucleus is None:

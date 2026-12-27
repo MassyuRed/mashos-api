@@ -14,12 +14,12 @@ from analysis_plan_source_choices import restore_view
 from api_deep_insight import HistoryQuestion
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission
 from cocolon_meaning_experience_engine.deep_insight_theme import (
-    THEME_CLARIFIED_FORMS, THEME_SCENES, _PREVIOUS_CONDITIONAL_BODIES,
+    THEME_CLARIFIED_FORMS, THEME_SCENES, THEME_SCENE_WORDING, _PREVIOUS_CONDITIONAL_BODIES,
 )
 from test_analysis_cumulative import OWNER
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
 from test_analysis_interpretation_correction_sources import sql_script
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source as choice_sql_source  # noqa: PLC0414
 from test_analysis_v24_direct_capacity_recovery import bind_reply
 from test_deep_insight_question_generation import ask, material, run, select_theme_angle, source, theme_run
 
@@ -177,7 +177,7 @@ def test_edited_theme_uses_the_reviewed_body_for_a_new_question_and_exact_reread
     prior = _PREVIOUS_CONDITIONAL_BODIES[position]
     edited = THEME_CLARIFIED_FORMS[position]
     result, calls = theme_run(theme, prior, choose_theme=select_theme_angle(scene, angle))
-    lead = THEME_SCENES[theme][scene] + '、'
+    lead = THEME_SCENE_WORDING.get(position, THEME_SCENES[theme][scene]) + '、'
     assert result.candidate.text == lead + edited
     assert calls[-1][1]['body'] == edited and calls[-1][1]['answer_kind'] == angle
     for prefix, displayed in [(lead, lead + edited), ('先月は' + lead, '先月は' + lead + prior)]:

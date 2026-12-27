@@ -8,14 +8,16 @@ import re
 # Never take e.g. 「悔しい」と友人が言った as the author's own reaction.
 _OCCASION = re.compile(
     r'(?:(?:今日|今|きょう|いま)(?:は|も)?[、,\s]*)?'
-    r'(?P<occasion>(?:やっと|ようやく|ついに)[、,\s]*(?:できた|できました|出来た|出来ました)|'
+    r'(?P<occasion>(?:なんだか|なんとなく)?(?:落ち着かない(?:です)?|落ち着きません)|'
+    r'(?:やっと|ようやく|ついに)[、,\s]*(?:できた|できました|出来た|出来ました)|'
     r'(?:本当に|とても|すごく|少し|ちょっと)?(?:'
     r'(?:悔し|くやし|楽し|たのし)(?:い|かった)(?:んです|です)?|'
-    r'(?:ほっと|ホッと)(?:した|しました|している|しています)))[。．.!！]*')
+    r'(?:がっかり|ガッカリ|もやもや|モヤモヤ|ほっと|ホッと)(?:した|しました|している|しています)))[。．.!！]*')
 
 
 def unanchored_reaction(current, plan):
-    if (current.get('memo_action') or '').strip() or plan.input_profile.material_quality != 'grounded':
+    if (current.get('memo_action') or '').strip() or plan.input_profile.material_quality not in (
+            'grounded', 'short_state_sufficient'):
         return None
     match = _OCCASION.fullmatch((current.get('memo') or '').strip())
     if not match:
@@ -38,6 +40,12 @@ def occasion_prompt(match):
     phrase = match['occasion']
     if phrase.startswith(('やっと', 'ようやく', 'ついに')):
         return 'どんなことができたんですか？'
+    if '落ち着' in phrase:
+        return '何か気にかかっていることはありますか？'
+    if 'がっかり' in phrase or 'ガッカリ' in phrase:
+        return 'どんなことにがっかりしましたか？' if phrase.endswith('た') else 'どんなことにがっかりしていますか？'
+    if 'もやもや' in phrase or 'モヤモヤ' in phrase:
+        return 'どんなことにもやもやしましたか？' if phrase.endswith('た') else 'どんなことにもやもやしていますか？'
     if 'ほっと' in phrase or 'ホッと' in phrase:
         return 'どんなことにほっとしましたか？' if phrase.endswith('た') else 'どんなことにほっとしていますか？'
     state = '悔し' if '悔し' in phrase or 'くやし' in phrase else '楽し'
@@ -46,6 +54,10 @@ def occasion_prompt(match):
 
 def _focus(memo, action, mood, answer):
     if answer:
+        if re.search('がっかり|ガッカリ|寂し|さびし|さみし', memo):
+            return '答えから、何を楽しみにしていたか、何が変わったかを読みます。延期と中止は別です。大切にしていたと推測したり次の機会があると決めたりしません。'
+        if re.search('もやもや|モヤモヤ|落ち着', memo):
+            return '引っかかっていることに絞ってください。相手の意図や結果を推測したり、こう感じるのは当然と評価したりしません。'
         if '楽し' in memo or 'たのし' in memo:
             return '答えのどこが楽しかったのかに触れます。何を楽しむ人かは決めつけません。'
         if '悔し' in memo or 'くやし' in memo:
@@ -60,9 +72,17 @@ def _focus(memo, action, mood, answer):
             return 'ようやくできたことや、うれしかった場面が答えから分かりました。そこを一緒に喜びます。'
         return '回答で具体的になった場面に触れます。本人が気持ちを複数書いた場合はどちらも大切にします。'
     if not action:
+        if re.search('寂し|さびし|さみし', memo):
+            return '寂しさの程度を大切にします。理由も、誰かに会いたいかも分かりません。'
+        if re.search('がっかり|ガッカリ|もやもや|モヤモヤ|落ち着', memo):
+            return 'まだきっかけが分からない短い気持ちです。場面と今の気持ちを一文で返します。選択肢や強度の用語を使わず、感情に別の名前をつけないでください。'
         if mood == '喜び':
             return '一緒に喜べることをそのまま一言で。何があったかは分かりません。'
         return '理由はまだ分かりません。書かれた気持ちだけを短く受け止めます。'
+    if _RETURN.fullmatch(memo):
+        return '久しぶりだったのは本人が笑えたことです。会った時期や相手の反応を推測せず、その人と何をしていたのかに触れます。'
+    if _REGRET.fullmatch(memo):
+        return '引き受けたことを後悔しています。他の予定を断念したことに触れます。両者の因果、動機、助けたこと、自己犠牲は不明です。'
     if mood == '喜び':
         return 'ようやくできたことに注目。途中のどこから、どこまでできたかが読み取れたら、そこを一緒に喜びます。'
     if 'たい' in memo:
@@ -108,8 +128,15 @@ def focus_messages(messages, request):
         expressed = 'weak' if feeling['intensity'] in ('少し', 'ちょっと') else 'strong'
         if expressed != strength:
             return messages
+    if feeling and (feeling['adjective'] or '').startswith(('寂し', 'さびし', 'さみし')) and not material.get('current_answers'):
+        # Paid threads can replay an opening observation from before
+        # question-first, or skip a question. Keep that original writer.
+        from .natural_reply import CURRENT_RECEPTION_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION
+        if getattr(request, 'recipient_voice_version', None) not in (
+                CURRENT_RECEPTION_VOICE_VERSION, FREE_SOURCE_BOUND_VOICE_VERSION):
+            return messages
     short = not action and (_OCCASION.fullmatch(memo)
-                            or (feeling and (feeling['adjective'] or '').startswith(('うれし', '嬉し'))))
+                            or (feeling and (feeling['adjective'] or '').startswith(('うれし', '嬉し', '寂し', 'さびし', 'さみし'))))
     answer = ''
     if material.get('current_answers'):
         if not short or len(material['current_answers']) != 1:
@@ -120,12 +147,17 @@ def focus_messages(messages, request):
             issued = json.loads(messages[1]['content'])
         except ValueError:
             return messages
-        if not isinstance(issued, dict) or not issued.get('Emlisが聞いた問い'):
+        if not isinstance(issued, dict):
             return messages
-        answer = issued.get('本人の回答', '')
+        if issued.get('Emlisが聞いた問い'):
+            answer = issued.get('本人の回答', '')
+        else:
+            answer = _explicit_pair(issued, current, memo, mood)
+            if not answer:
+                return messages
         if not answer or len(answer) > 85 or re.search(r'[「」『』\n？?]|らしい|かもしれ|と言|と聞', answer):
             return messages
-    elif not short and not (
+    elif not short and not _paired_event(memo, action, mood) and not (
         action and (
             (mood == '喜び' and re.fullmatch(r'(?:やっと|ようやく|ついに)最後まで[ぁ-ん一-龥]+た[。！!]*', memo))
             or (mood == '平穏' and re.search(r'拍子抜けした|間に合わないかと思った', memo))
@@ -155,7 +187,7 @@ def focus_messages(messages, request):
 # second retrieval or from an unrelated previous turn.
 _REPORT = re.compile(
     r'伝わって|滲んで|受け止め|受け取|達成感|とのこと|裏返し|中程度|弱々し|弱めの|その強さ|重み|'
-    r'安堵|心が軽く|その温かさ|自信|前向き|乗り越え|記録され|真剣|想いそのもの|ほっとされた|確かに|寄り添|でしょう|強がっ|私も|特別な')
+    r'お気持ち、|とても自然|選んだ感情|決して|場面で|レベル|カテゴリ|自己犠牲|犠牲に|助けた|きっと|ざわつ|心が痛|選択し|選ばれ|抱きしめ|弱く揺|揺ら|安堵|心が軽く|その温かさ|自信|前向き|乗り越え|記録され|真剣|想いそのもの|ほっとされた|確かに|寄り添|でしょう|強がっ|私も|特別な')
 _FINISH = re.compile(r'(?P<when>やっと|ようやく|ついに)最後まで(?P<act>弾け|歌え|読め|走れ|書け|泳げ|吹け)た[！!。]*')
 _THROUGH = re.compile(r'(?P<before>(?:何度も|何回も|いつも|昨日まで)?(?:止まって|つまずいて|間違えて)いた(?:ところ|所|部分))を'
                       r'(?P<verb>弾き|歌い|吹き|読み|書き)(?:直し|なおし)(?:た|ました)。?')
@@ -177,7 +209,81 @@ _ENJOYED = re.compile(
     r'写真撮影|映画鑑賞|絵付け|水彩画|お絵描き|合唱|カラオケ)を?(?:した|しました)。?')
 
 
+_CHANGE = re.compile(
+    r'(?P<expected>楽しみにしていた|前から楽しみにしていた|ずっと楽しみにしていた)?'
+    r'(?P<company>(?:友人|友達|友だち|家族|同僚|先輩|後輩)との)?'
+    r'(?P<event>約束|予定|演奏会|コンサート|ライブ|試合|旅行|食事会|発表会|練習|打ち合わせ|会議|イベント|公演|展示会|遠足|面談)が'
+    r'(?P<change>延期|中止|取り消し|キャンセル)にな(?:った|りました)。?')
+_BLOCKED = re.compile(r'((?:会議|打ち合わせ|発表|授業)で)(話|発言|説明)を(途中で)?(?:遮|さえぎ)られ(?:た|ました)。?')
+_WAIT = re.compile(r'((?:明日|明後日|来週)の(?:検査|面接|試験|審査|発表)(?:の結果)?)が気にな(?:る|っている|っています|ります)。?')
+
+
+_RETURN = re.compile(r'(?:久しぶりに|久々に)笑え(?:た|ました)[。！!]*')
+_MEMORY = re.compile(r'(?P<who>友達|友人|家族|仲間|同僚)と(?P<what>(?:昔の|学生時代の|旅行の)?(?:写真|アルバム|動画))を見(?:た|ました)。?')
+_REGRET = re.compile(r'引き受けた(?:こと|の)を後悔してい(?:る|ます)。?')
+_CHANGED_PLAN = re.compile(r'((?:同僚|上司|先輩|後輩|友人|友達)に頼まれて)、?((?:週末|休日|明日|今夜)の予定)を(取りやめ|キャンセルし)(?:た|ました)。?')
+
+
+def _paired_event(memo, action, mood):
+    return ((mood == '喜び' and _RETURN.fullmatch(memo) and _MEMORY.fullmatch(action))
+            or (mood == '悲しみ' and _REGRET.fullmatch(memo) and _CHANGED_PLAN.fullmatch(action)))
+
+
+def _explicit_pair(issued, current, memo, mood):
+    # This does not resolve a pending time or change the answer checkpoint.
+    # Allow only a complete event or a present concern in its own words.
+    from .observation_setting import feeling_in_context
+
+    match = _OCCASION.fullmatch(memo)
+    records = issued.get('records') or []
+    if (not match or issued.get('schema_version') != 'source_grounded_active_meaning.v1'
+            or len(records) != 1 or issued.get('user_frame_feedback')
+            or (issued.get('response_purpose') or {}).get('stage') != 'REFINED'):
+        return ''
+    record = records[0]
+    sources = record.get('unresolved_sources') or []
+    if (record.get('active_state') != 'PENDING' or record.get('scope') != 'CURRENT_INPUT'
+            or record.get('active_fields') or len(sources) != 2):
+        return ''
+    original, response = sources
+    if (original.get('source_role') != 'ORIGINAL_INPUT'
+            or original.get('fields') != {'memo': memo, 'memo_action': ''}
+            or response.get('source_role') != 'SUPPLEMENTAL_ANSWER'
+            or response.get('ai_question_context') != feeling_in_context(match, current, occasion_prompt(match))):
+        return ''
+    fields = response.get('fields') or {}
+    answer = fields.get('memo')
+    if len(fields) == 1 and isinstance(answer, str) and _answered_focus(answer, memo, mood, ''):
+        return answer
+    return ''
+
+
 def _answered_focus(answer, memo, mood, degree):
+    if mood == '喜び' and re.search('うれし|嬉し', memo):
+        stage = re.fullmatch(r'((?:ずっと|何度も)?練習していた(?:曲|歌))を初めて(人前|舞台|ステージ)で(弾け|歌え|演奏でき)(?:た|ました)。?', answer)
+        if stage:
+            return (f'{stage[1]}を、初めて{stage[2]}で{stage[3]}たんですね。'
+                    f'その「初めて」のお話を聞けて、Emlisも{degree}うれしいです。')
+    if mood == '悲しみ' and re.search('がっかり|ガッカリ|寂し|さびし|さみし', memo):
+        if event := _CHANGE.fullmatch(answer):
+            company = (event['company'] or '').replace('友人との', 'ご友人との').replace('家族との', 'ご家族との')
+            plan = (event['expected'] or '') + company + event['event']
+            changed = f'{plan}が{event["change"]}になった'
+            if 'がっかり' in memo or 'ガッカリ' in memo:
+                return f'{changed}ことに、{degree}がっかりしたんですね。'
+            return f'{changed}ことが、{degree}寂しかったんですね。'
+        if (match := _ALMOST.fullmatch(answer)) and 'がっかり' in memo:
+            return f'{match["goal"]}まであと{match["amount"]}で、{degree}がっかりしたんですね。'
+    if mood == '怒り' and re.search('もやもや|モヤモヤ', memo) and (event := _BLOCKED.fullmatch(answer)):
+        return (f'{event[1]}{event[2]}を{event[3] or ""}遮られたんですね。'
+                f'{degree}腹立たしくて、もやもやしたんですね。')
+    if mood == '不安' and '落ち着' in memo and (wait := _WAIT.fullmatch(answer)):
+        return f'{wait[1]}が気になって、今は{degree}不安で落ち着かないんですね。'
+    if mood == '平穏' and re.search('ほっと|ホッと', memo):
+        if solved := re.fullmatch(r'((?:昨日|先週|さっき)まで解けなかった(?:問題|課題))が解け(?:た|ました)。?', answer):
+            return f'{solved[1]}が解けて、ほっとしたんですね。'
+        if settled := re.fullmatch(r'((?:延期になっていた|延びていた)(?:会議|打ち合わせ|面談|試験)の日程)が決ま(?:った|りました)。?', answer):
+            return f'{settled[1]}が決まって、ほっとしたんですね。'
     if mood == '喜び' and re.search(r'楽し|たのし', memo):
         event = _ENJOYED.fullmatch(answer)
         if event:
@@ -234,7 +340,9 @@ def receive_focus(text, messages):
     mood = {'うれしい': '喜び', '悲しい': '悲しみ', '穏やか': '平穏',
             '腹立たしい': '怒り', '不安': '不安'}[feeling.removeprefix(degree)]
     if answer:
-        if (_REPORT.search(text) or '自分の' in text or 'その喜び' in text
+        if (_REPORT.search(text) or '自分の' in text
+                or (mood == '平穏' and re.search('ほっと|ホッと', memo)
+                    and not re.search('ほっと|ホッと', text)) or 'その喜び' in text
                 or (degree and degree not in text) or '気持ち' in text or text.count('。') > 2):
             return _answered_focus(answer, memo, mood, degree) or text
         return text
@@ -247,6 +355,16 @@ def receive_focus(text, messages):
         from .observation_setting import _context
         place = _context(topic)
         when = '今日も' if memo.startswith('今日も') else '今日は' if memo.startswith('今日') else ''
+        if mood == '悲しみ' and re.search('寂しかった|さびしかった|さみしかった', memo):
+            return f'{when}{place}、{degree}寂しさを感じたんですね。'.lstrip('、')
+        if mood == '喜び' and re.fullmatch(r'(?:今日は|今日も)?(?:嬉し|うれし)かった(?:です)?[。！!]*', memo):
+            return f'{when}{place}、{degree}うれしいことがあったんですね。'.lstrip('、')
+        if mood == '悲しみ' and re.search('がっかり|ガッカリ', memo) and memo.rstrip('。！!').endswith('た'):
+            return f'{when}{place}、{degree}がっかりすることがあったんですね。'.lstrip('、')
+        if mood == '怒り' and re.search('もやもや|モヤモヤ', memo) and memo.rstrip('。！!').endswith('た'):
+            return f'{when}{place}、{degree}腹立たしくて、もやもやすることがあったんですね。'.lstrip('、')
+        if mood == '不安' and '落ち着' in memo:
+            return f'{when}{place}、{degree}不安で落ち着かないんですね。'.lstrip('、')
         if mood == '喜び' and re.fullmatch(r'(?:今日は|今日も)?(?:楽し|たのし)かった(?:です)?[。！!]*', memo):
             if place:
                 return f'{when}{place}、{degree}楽しい時間を過ごせたんですね。'
@@ -261,6 +379,13 @@ def receive_focus(text, messages):
         if mood == '平穏' and re.fullmatch(r'(?:今日は|今日も)?(?:ほっと|ホッと)(?:した|しました)。?', memo):
             return f'{when}{place}ほっとできたんですね。'
         return text
+    if _paired_event(memo, action, mood):
+        if memory := _MEMORY.fullmatch(action):
+            return (f'{memory["who"]}と{memory["what"]}を見て、久しぶりに笑えたんですね。'
+                    f'笑えたと聞けて、Emlisも{degree}うれしいです。')
+        if plan := _CHANGED_PLAN.fullmatch(action):
+            return (f'{plan[1]}、{plan[2]}を{plan[3]}たんですね。'
+                    f'引き受けたことを後悔していて、今は{degree}悲しいんですね。')
     if mood == '喜び' and (done := _FINISH.fullmatch(memo)):
         verb, when = done['act'], done['when']
         if before := _THROUGH.fullmatch(action):

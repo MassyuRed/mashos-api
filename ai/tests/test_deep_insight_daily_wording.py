@@ -7,11 +7,11 @@ import analysis_cumulative_service as maps
 from cocolon_meaning_experience_engine.cores.analysis import short_answers as short
 from cocolon_meaning_experience_engine.deep_insight_question import _normal, _text_key
 from cocolon_meaning_experience_engine.deep_insight_theme import (
-    THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, _EARLIER_DAILY_BODIES,
+    THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING, _EARLIER_DAILY_BODIES,
 )
 from test_analysis_cumulative import OWNER
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source as choice_sql_source  # noqa: PLC0414
 from test_deep_insight_answer_history import _execute
 from test_deep_insight_question_generation import ask, material, run, select_theme_angle, source, theme_run
 from test_deep_insight_reply_changes import _save_deep_answers, sql_script
@@ -64,7 +64,7 @@ def test_daily_answers_keep_their_exact_questions_in_both_maps(choice_sql_source
 def test_previous_daily_drafts_keep_the_target_and_ask_a_single_question(key, earlier):
     theme, scene, angle = key
     intro = THEME_SCENES[theme][scene] + '、'
-    expected = intro + THEME_EDITING_FORMS[key]
+    expected = THEME_SCENE_WORDING.get(key, THEME_SCENES[theme][scene]) + '、' + THEME_EDITING_FORMS[key]
     assert expected != intro + earlier
     assert THEME_DISPLAY_WORDING_CORRECTIONS[theme, intro + earlier] == expected
     for body in (earlier, THEME_EDITING_FORMS[key]):

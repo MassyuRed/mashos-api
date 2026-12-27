@@ -4,7 +4,10 @@ from __future__ import annotations
 
 from dataclasses import replace
 from typing import NamedTuple
+
 import re
+
+from . import message_deliberation as messages
 
 from emlis_ai_grounded_human_reception import final_reception_source_anchor_text
 from emlis_ai_grounded_observation_plan import (
@@ -4337,6 +4340,8 @@ class OpenExperience(NamedTuple):
         # object check. The new forms did not previously issue a question.
         task = self.daily_choice
         action = _preparation_base(self.daily_preparation or '')
+        if task in ('reach_out', 'find_words'):
+            return True
         if task == 'timing':
             return 'の下書きを' in action
         if task == 'start_writing':
@@ -4744,8 +4749,11 @@ def _daily_preparations(kind, action):
 
 
 def _everyday_choice(memo, action):
+
     # Keep the two facts in a single memo in either order. A separate
     # action field can hold two checks about the same pending choice.
+    if message := messages.pending_message(memo, action):
+        return message
     if not action and len(parts := daily_clauses(memo)) == 2:
         first, second = parts
         if not first or not second:
@@ -4851,6 +4859,7 @@ def _everyday_choice(memo, action):
 
 
 _DAILY_TOPICS = {
+    **dict.fromkeys(messages.KINDS, messages.TOPIC),
     'start_writing': _TIMED_TASKS['writing'].concern + '|書き出し|構成|提出期限|書き方|残り時間|時間',
     'start_study': _TIMED_TASKS['study'].concern + '|試験までの時間|試験日|時間|勉強の仕方|範囲|続けられるか',
     'start_cleaning': r'物の多さ|物の量|片[付づ]ける順番|掃除の順番|収納場所|時間|残りの量|かかる時間',
@@ -4870,6 +4879,7 @@ _DAILY_TOPICS = {
     'timing': '時間|時間帯|相手の都合|相手の反応|相手の気持ち|(?:返信|返事|メール)の内容|文面|言い方|伝え方',
 }
 _DAILY_WISHES = {
+    **dict.fromkeys(messages.KINDS, messages.WISH),
     'start_writing': r'(?:まず)?(?:見出しを書き|資料を整理し|構成を考え|書き出しを決め|少しずつ書き|一行だけ書き)たい',
     'start_study': r'(?:まず)?(?:問題を解き|一問だけ解き|復習し|(?:毎日)?少しずつ(?:勉強し|進め)|教科書を読み)たい',
     'start_cleaning': r'(?:まず)?(?:(?:床|机の上|本棚|台所)から片[付づ]け|書類を整理し|少しずつ片[付づ]け|ゴミを捨て)たい',
@@ -4891,6 +4901,7 @@ _DAILY_WISHES = {
     'timing': r'(?:今|今日中に|明日|早く|すぐに|落ち着いて|ゆっくり|きちんと|丁寧に)?(?:(?:返事|返信|連絡)(?:を)?し|返し|考え|伝え|内容を確認し)たい',
 }
 _DAILY_CRITERIA = {
+    **dict.fromkeys(messages.KINDS, messages.PRIORITY),
     'start_writing': _TIMED_TASKS['writing'].value + '|[分わ]かりやすさ|読みやすさ|自分のペース',
     'start_study': _TIMED_TASKS['study'].value + '|続けること|自分のペース|集中力|睡眠時間',
     'start_cleaning': '動きやすさ|使いやすさ|過ごしやすさ|取り出しやすさ|自分のペース|休む時間',
@@ -5200,7 +5211,7 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
             rows[0] = _LEADING_DEGREE[scene.daily_choice].fullmatch(answers[0].strip().rstrip('。．.'))
         if not all(rows):
             return None
-        if scene.held_link:
+        if scene.held_link and scene.daily_choice != 'find_words':
             contact = re.match(rf'({_HELP_CONTACT})の', rows[0]['topic'])
             if contact and not re.match(re.escape(contact[1]) + '(?:に|から|を|の)', scene.subject):
                 return None
@@ -5321,6 +5332,8 @@ def schedule_prompt(scene, answers, *, issued_prompt=None):
     if scene and scene.comparison:
         return _comparison_followup(scene, concerns) if concerns else None
     if scene and scene.daily_choice:
+        if scene.daily_choice in messages.KINDS:
+            return messages.follow_up(scene, concerns)
         previous = _everyday_followup(scene, concerns) if concerns else None
         # Only a complete match to the old question for these exact answers
         # can select its previous wording. Never replay arbitrary saved text.
