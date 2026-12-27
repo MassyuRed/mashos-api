@@ -1519,7 +1519,7 @@ THEME_EDITING_FORMS = {
     ("仕事・学び", "handover", "boundary"): "引き継ぎのあとも手伝うとしたら、どこまでなら無理なく対応できますか？",
     ("仕事・学び", "mentor", "boundary"): "引き受けるとしたら、どこまでにしますか？",
     ("仕事・学び", "meeting", "cue"): "自分の案が成り立つかどうか、話す前に何を確かめますか？",
-    ("日々の過ごし方", "messages", "boundary"): "返信にはどれくらいの時間を使えそうですか？",
+    ("日々の過ごし方", "messages", "boundary"): "返信に使える時間は、長くて何分くらいですか？",
     ("日々の過ごし方", "week", "cue"): "予定を入れる前に、その週について何を確かめたいですか？",
     ("日々の過ごし方", "memory", "priority"): "残したい出来事を選ぶ決め手は何ですか？",
     ("これからのこと", "revisit", "cue"): "もう一度始められそうか判断するために、以前とのどんな違いを確かめたいですか？",
@@ -1544,6 +1544,7 @@ _EARLIER_MEAL_LIMIT = {
     ("日々の過ごし方", "meal", "boundary"): "食事の支度に使えるのは、余裕を残したまま長くて何分くらいですか？",
 }
 _EARLIER_DAILY_BODIES = {
+    ("日々の過ごし方", "messages", "boundary"): "返信にはどれくらいの時間を使えそうですか？",
     ("日々の過ごし方", "sleep", "boundary"): "遅くとも何時までに寝たいですか？",
     ("日々の過ごし方", "week", "boundary"): "一日に入れる用事は、いくつまでなら無理なくこなせそうですか？",
     ("日々の過ごし方", "between_tasks", "first_action"): "空いた時間に、まず何をしますか？",
@@ -1676,7 +1677,6 @@ THEME_REDUNDANT_BODIES = {
     ("自分の価値観", "recognition", "cue"): ("周りの人の見方について、何を確かめたいですか？",),
     ("仕事・学び", "handover", "boundary"): ("引き継いだ後は、どこまでなら自分で手伝えそうですか？",),
     ("仕事・学び", "meeting", "cue"): ("案を伝える前に、何を確かめておきたいですか？",),
-    ("日々の過ごし方", "messages", "boundary"): ("やり取りに使える時間は、どれくらいまでですか？",),
     ("日々の過ごし方", "week", "cue"): ("予定を組む前に、何を確認しておきたいですか？",),
     ("日々の過ごし方", "memory", "priority"): ("どの出来事を残すかは、何を大切にして決めますか？",),
     ("これからのこと", "revisit", "cue"): ("前と状況が変わったかどうか、何を確かめたいですか？",),
@@ -1987,6 +1987,8 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
         for key, body in version.items()
         if key != _BREAK_LIMIT
     },
+    ("日々の過ごし方", THEME_SCENES["日々の過ごし方"]["messages"] + "、やり取りに使える時間は、どれくらいまでですか？"):
+        THEME_SCENES["日々の過ごし方"]["messages"] + "、" + THEME_EDITING_FORMS["日々の過ごし方", "messages", "boundary"],
     # Only the follow-up concerns a first message that has already been sent.
     **{
         (_RECONTACT[0], f"{THEME_SCENES[_RECONTACT[0]]['reconnect']}、{version[_RECONTACT]}"):

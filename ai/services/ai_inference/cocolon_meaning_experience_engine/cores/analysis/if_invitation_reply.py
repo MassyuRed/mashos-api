@@ -111,9 +111,8 @@ def _shifted(row):
     return True
 
 
-def _return_questions(opening, limits):
+def _return_questions(opening, limits, home):
     """The invitation, the reply and getting home each have a different time."""
-    home = invitation_home_limits(limits)
     deadlines = invitation_deadlines(limits)
     if len(home) != 1 or len(deadlines) > 1:
         return {}
@@ -171,7 +170,7 @@ def _reply_only(opening, by, both):
     }
 
 
-def _bounded_invitation(opening, wish, limits, *, single=False):
+def _bounded_invitation(opening, wish, limits, home, *, single=False):
     """Combine the person's reason for reconsidering with their current time limits."""
     peer = opening['peer']
     both = re.fullmatch(
@@ -179,7 +178,6 @@ def _bounded_invitation(opening, wish, limits, *, single=False):
         r'(?:どんなふうに|どう)返事をするか考えたい(?:です)?。?', wish)
     own = re.fullmatch(
         r'誘って(?:もらった|くれた)から行くと決めずに、?(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish)
-    home = invitation_home_limits(limits)
     replies = invitation_deadlines(limits)
     if single:
         if not (both or own) or len(limits) != 1 or len(home) + len(replies) != 1:
@@ -248,7 +246,7 @@ def _bounded_invitation(opening, wish, limits, *, single=False):
     }
 
 
-def _priority_questions(intent, limits, *, open_questions=False, home_by=False):
+def _priority_questions(intent, limits, *, open_questions=False, home=None):
     """Only the author's stated aim can distinguish these ways of thinking.
 
     Match the current wish independently of the activity, the anchor and
@@ -260,8 +258,8 @@ def _priority_questions(intent, limits, *, open_questions=False, home_by=False):
     available = re.fullmatch(
         r'(?:先約がなくなって|予定が(?:空いて|なくなって|変わって))、?行けるようにな(?:った|りました)。'
         r'(?:自分|私)が行きたいかどうかを考えて返事をしたい(?:です)?。?', wish)
-    if home_by:
-        return _return_questions(opening, limits) if available else {}
+    if home is not None:
+        return _return_questions(opening, limits, home) if available else {}
     if re.fullmatch(
             rf'{peer}に会いたい気持ちも、?(?:一人|ひとり)で休む時間も大切にしたい(?:です)?。'
             r'(?:どんなふうに|どう)返事をするか考えたい(?:です)?。?', wish):
@@ -341,7 +339,8 @@ def _priority_questions(intent, limits, *, open_questions=False, home_by=False):
     return {}
 
 
-def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False, bounded=False, single=False):
+def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False,
+                     bounded=False, single=False, digital=True):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
     A saved intention carries the original graph and title, not the private
@@ -353,12 +352,13 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
     questions = {}
     if priorities and intent is not None:
         limits = [c['text'] for c in rows[0]['required_conditions']]
+        home = invitation_home_limits(limits, digital=digital) if bounded or single or home_by else None
         if bounded or single:
             opening = _INVITED.match(intent)
             wish = re.sub(r'^(?:次は|今度は|今回は)、?', '', intent[opening.end():])
-            questions = _bounded_invitation(opening, wish, limits, single=single)
+            questions = _bounded_invitation(opening, wish, limits, home, single=single)
         else:
-            questions = _priority_questions(intent, limits, open_questions=open_questions, home_by=home_by)
+            questions = _priority_questions(intent, limits, open_questions=open_questions, home=home)
         if not questions:
             return None
     result = []

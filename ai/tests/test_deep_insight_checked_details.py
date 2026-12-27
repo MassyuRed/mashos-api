@@ -5,7 +5,8 @@ from cocolon_meaning_experience_engine.cores.analysis import short_answers as sh
 from test_deep_insight_question_generation import ask, material, run, source, theme_run, select_theme_angle
 
 
-@pytest.mark.parametrize('details', ['開始時刻と終了時刻', '集合場所と移動時間', '集合時間と場所', '会場と所要時間'])
+@pytest.mark.parametrize('details', ['開始時刻と終了時刻', '集合場所と移動時間', '集合時間と場所', '会場と所要時間',
+                                      '集合時刻と解散時刻', '移動時間と予定', '出発時刻と到着時刻'])
 @pytest.mark.parametrize('reply,verb', [('引き受けた', '引き受ける'), ('断った', '断る')])
 def test_preparation_does_not_establish_a_reason(details, reply, verb):
     quote = details + 'を確認してから' + reply

@@ -1105,13 +1105,23 @@ def _routine_pair(memo, action):
     thought = memo[speaker.end():] if speaker else memo
     event_text = action[actor.end():] if actor else action
     event_text = re.sub(r'[！!]\Z', '。', event_text)
+    # The field break can be inside a clause. Validate the author's whole
+    # state and its own event, and preserve both fields verbatim. Do not
+    # turn a separate statement or a quotation into a causal clause.
+    def daily_clause(state):
+        return (len(memo) <= 96 and len(action) <= 96
+                and not re.search(r'[。！？!?]', state)
+                and _daily_pair(state, event_text))
+
     if key := _continuation_key(thought):
         if (any(reason.fullmatch(key) and event.fullmatch(event_text) for reason, event in _ROUTINE_PAIRS)
-                or (len(memo) <= 96 and _daily_choice(key, event_text))):
+                or daily_clause(key) or (len(memo) <= 96 and _daily_choice(key, event_text))):
             return (memo + action,)
     contrast = re.search(r'(?:のに|のですが)、?$', thought)
     join = contrast or _BOUNDARY.search(thought)
     state = thought[:join.start()] if join else re.sub(r'[。！!]\Z', '', thought)
+    if join and daily_clause(state):
+        return (memo + action,)
     pairs = _TASK_PAIRS if contrast else _ROUTINE_PAIRS
     if any(reason.fullmatch(state) and event.fullmatch(event_text) for reason, event in pairs):
         return (memo + action,) if join else (memo, action)

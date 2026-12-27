@@ -9857,18 +9857,59 @@ def _first_step_response(scene, rows, mood, feeling, action):
         return opening + detail + f'今の{feeling}も大切にしながら、ご自身に合う過ごし方を選べるといいですね。'
 
     if kind == 'purchase' and mood == '喜び':
+        # Respond to what was checked and what the writer would do with
+        # the item. None of these checks implies they chose to buy it.
+        fit = 'サイズ' in action and any(x in scene.subject for x in ('靴', 'スニーカー', 'ブーツ'))
+        fabric = '素材' in action and any(x in scene.subject for x in ('服', 'ジャケット', 'コート'))
+        reviews = '口コミ' in action or 'レビュー' in action
+        price = any(x in action for x in ('値段', '価格', '予算', '残高'))
+        if reviews:
+            opening = f'{status}中で、{action}んですね。'
+        elif price:
+            opening = f'{action}ものの、{status}のですね。' if status.endswith('ない') else f'{status}ところで、{action}んですね。'
         if not concern:
-            if 'サイズ' in action and scene.subject.endswith(('靴を買うかどうか', 'スニーカーを買うかどうか')):
+            if fit:
                 return opening + f'今の{feeling}も聞かせてくださってありがとうございます。足に合う一足が見つかるといいですね。'
+            if fabric:
+                return opening + f'今の{feeling}も伝わってきます。肌に触れたときも心地よい一着だといいですね。'
+            if '重さ' in action:
+                return opening + f'今の{feeling}を大事にしながら、無理なく持てる重さか、ゆっくり確かめられますように。'
+            if price:
+                return opening + f'今の{feeling}も、買うかどうかをゆっくり考える時間も、大切にできますように。'
+            if reviews:
+                return opening + f'今の{feeling}を聞けて、Emlisもうれしいです。ご自身の使い方に合いそうか、見えてくるといいですね。'
             return opening + f'今の{feeling}を聞けて、Emlisもうれしいです。'
         if not wish:
             if topic in ('予算', '値段', '価格', '出費', 'お金'):
+                if fit:
+                    return opening + f'今の{feeling}と、{concern}こと、どちらも伝わってきます。無理のない金額で、足に合う一足が見つかりますように。'
+                if reviews:
+                    return opening + f'今の{feeling}と、{concern}こと、両方を聞かせてくださってありがとうございます。無理のない金額で選べるといいですね。'
+                if '重さ' in action:
+                    return opening + f'{concern}ことも伺いました。今の{feeling}も大事にしながら、重さと金額の両方で納得できますように。'
+                if fabric:
+                    return opening + f'{concern}ことも伺いました。今の{feeling}を大切に、肌触りにも金額にも納得できるといいですね。'
                 return opening + f'{concern}ことも、今の{feeling}も伺いました。金額の面でも納得のいく選択ができますように。'
+            if topic in ('重さ', '持ち運びやすさ'):
+                return opening + f'今の{feeling}に加えて、{concern}ことも聞かせてくださいました。持ち運ぶときの負担も確かめられるといいですね。'
             return opening + f'{concern}ことも、今の{feeling}も伝わってきました。納得いくまで考えられますように。'
-        detail = f'{concern}一方で、買うなら{wish}と伺いました。'
-        if value:
-            return opening + detail + f'{value}を大切にしたいという思いも、今の{feeling}も、Emlisに伝わってきました。'
-        return opening + detail + f'今の{feeling}も大事にしながら、ゆっくり考えられるといいですね。'
+        if wish.endswith('履きたい') and fit:
+            detail = f'「{wish}」と聞くと、履いて出かける場面が浮かびます。{concern}ことも、今の{feeling}も伺いました。'
+            return opening + detail + (f'{value}にも納得できる一足だといいですね。' if value else '心地よく歩ける一足だといいですね。')
+        if wish.endswith('着たい') and fabric:
+            detail = f'買うなら{wish}と伺いました。{concern}ことも、今の{feeling}も伝わってきます。'
+            return opening + detail + f'{priority}気持ちよく着られる一着に出会えますように。'
+        if wish.endswith(('持っていきたい', '持って行きたい', '持ち歩きたい')):
+            detail = f'「{wish}」というご希望と、{concern}ことを伺いました。'
+            return opening + detail + f'今の{feeling}も大事にしながら、' + (f'{value}にも納得して持ち歩けるものを選べますように。' if value else '無理なく持ち歩けるものを選べますように。')
+        if wish.endswith('読みたい'):
+            detail = f'買ったら{wish}というお話から、読む場面が浮かびます。今の{feeling}も、{concern}ことも伺いました。'
+            return opening + detail + (f'{value}にも納得したうえで、読む時間を楽しめるといいですね。' if value else 'ゆっくり検討できますように。')
+        if reviews:
+            detail = f'買ったら{wish}と伺いました。{concern}ことと、'
+            return opening + detail + f'今の{feeling}の両方が伝わってきます。{priority}ご自身に合うものを選べますように。'
+        detail = f'買うなら{wish}と伺いました。{concern}ことも、今の{feeling}も聞かせてくださってありがとうございます。'
+        return opening + detail + (f'{value}の面でも納得のいく選択ができますように。' if value else 'ゆっくり考えられるといいですね。')
 
     if kind == 'meal' and mood == '平穏':
         if not concern:

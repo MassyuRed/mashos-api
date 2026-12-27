@@ -6,8 +6,10 @@ import re
 from .activity_places import _AFTER, _BEFORE, _ME, _witnessed, source_entries
 
 MEDIA_EDGE = '使ったものの違い'
+PURPOSES_EDGE = '同じ道具を使った目的の違い'
+MEDIA_EDGES = (MEDIA_EDGE, PURPOSES_EDGE)
 _DEVICE = r'スマホ|スマートフォン|パソコン|PC|ＰＣ|タブレット'
-_NOTES = rf'{_DEVICE}|ノート|手帳|メモ帳|メモ用紙|紙|付箋|ふせん|(?:冷蔵庫の)?ホワイトボード|(?:スマホの)?(?:メモ|日記|カレンダー)アプリ'
+_NOTES = rf'{_DEVICE}|ノート|手帳|メモ帳|メモ用紙|紙|付箋|ふせん|(?:冷蔵庫の)?ホワイトボード|(?:スマホの)?(?:メモ|日記|カレンダー|家計簿)アプリ'
 _READ = rf'{_DEVICE}|電子書籍(?:リーダー)?|紙の本|文庫本|単行本'
 _STUDY = rf'{_DEVICE}|(?:スマホの)?(?:学習|単語)?アプリ|参考書|問題集|教科書|単語帳|ノート'
 # Match the object and verb together. Reading and writing in the same
@@ -38,7 +40,7 @@ _WISH = re.compile(
     r'忘れないうちに|移動中に|電車の中で|出先で)?'
     r'(?:検索し|見返し|読み返し|振り返り|確認し|整理し|読み|書き|記録し|復習し|勉強し)たかった|'
     r'(?:家族|子ども|子供|みんな|同僚|友達|友人)に(?:も)?(?:見て|読んで)(?:ほし|欲し)かった|'
-    r'(?:一日|一週間|一か月|一ヶ月|今週|今月)の予定を(?:見渡し|確認し|把握し)たかった|'
+    r'(?:一日|一週間|一か月|一ヶ月|今週|今月)の(?:予定|支出|出費)を(?:見渡し|確認し|把握し)たかった|'
     r'荷物を(?:減らし|軽くし)たかった|(?:荷物を増やし|画面を見)たくなかった')
 _STATE = re.compile(
     r'(?:(?:スマホ|パソコン|タブレット)の)?画面を見るのに疲れていた|目が疲れていた|急いでいた|'
@@ -154,12 +156,45 @@ def _distinct(a, b):
     return True
 
 
+def _aim(use):
+    # A setting or a change of wording alone is not a different purpose.
+    if use.explained and _WISH.fullmatch(use.note):
+        for category, ends in (
+                ('share', ('見てほしかった', '見て欲しかった', '読んでほしかった', '読んで欲しかった')),
+                ('reread', ('見返したかった', '確認したかった', '読み返したかった')),
+                ('search', ('検索したかった',)), ('reflect', ('振り返りたかった',))):
+            if use.note.endswith(ends):
+                return category
+
+
+def _same_tool(a, b):
+    left, right = _aim(a), _aim(b)
+    if not left or not right or left == right or a.base not in ('書く', '記録する', 'メモする'):
+        return
+    pair = (a, b)
+    common = f'どちらのときも、{a.medium}{a.particle}{a.item}を{a.polite}。'
+    description = common + f'一方では「{a.note}」、もう一方では「{b.note}」と書いています。'
+    detail = (f'{a.medium}{a.particle}{a.item}を{a.base}目的は、二つの場面で違っていました。'
+              f'{a.note}ときと、{b.note}ときです。')
+    if {left, right} == {'share', 'reread'}:
+        detail = (f'{a.note}ときも、{b.note}ときも、{a.medium}{a.particle}{a.item}を{a.polite}。'
+                  '同じ方法で残した記録でも、誰に向けて残したかに違いがありました。')
+    return dict(title=f'{a.item}を{a.base}目的', criterion=common, description=description,
+                detail=detail, edge=PURPOSES_EDGE, labels=[f'{s.note}ので、{s.action}' for s in pair],
+                choice_titles=[s.note for s in pair], choice_summaries=[s.summary for s in pair],
+                flow_titles=[s.note for s in pair], flow_summaries=[s.detail for s in pair],
+                contexts=[['行動の理由', s.note] for s in pair])
+
+
 def comparison(explanations):
     if len(explanations) != 2:
         return
     a, b = pair = tuple(_read(text) for text in explanations)
-    if (not a or not b or (a.item, a.base) != (b.item, b.base)
-            or not _distinct(a.medium, b.medium)):
+    if not a or not b or (a.item, a.base) != (b.item, b.base):
+        return
+    if a.action == b.action:
+        return _same_tool(a, b)
+    if not _distinct(a.medium, b.medium):
         return
     title = f'{a.item}を{a.base}ときに使ったもの'
     if a.base == '読む':
@@ -207,6 +242,24 @@ def has_pair(material):
     return any(_pairs(material))
 
 
+def preview(material, nodes):
+    """Preview the RELATIONS question only. Final admission uses reviewed units."""
+    # _pairs requires complete original fields and a matching recorded action.
+    # Only the entire thought may be pending, never the action or a fragment.
+    thoughts = {(f['field'], f['text']) for entries, _ in _pairs(material)
+                for _, items, _ in entries if len(items) == 2 for f in items if f['field_path'] == 'memo'}
+
+    def pending(unit):
+        if unit['source_mode'] == 'RECORDED' and len(unit['unknowns']) == 1:
+            item, = unit['unknowns']
+            key = item['source_field'], item['source_quote']
+            if key in thoughts and dict(field=key[0], quote=key[1]) in unit['evidence']:
+                return dict(unit, unknowns=[])
+        return unit
+
+    return [dict(n, units=[pending(u) for u in n['units']]) if n['perspective'] == 'SELF' else n for n in nodes]
+
+
 def structures(material, origins, occupied):
     from .semantic_admission import _primary_structure_text_key
     for entries, pair in _pairs(material):
@@ -217,5 +270,6 @@ def structures(material, origins, occupied):
         scenes = [([dict(field=f['field'], quote=f['text']) for f in items], label, text)
                   for (_, items, text), label in zip(entries, pair['labels'], strict=True)]
         yield dict(visible=dict(visible, scope='across_records', node_refs=[]), scenes=scenes,
-                   connection=('CONTEXT_CONTRAST', MEDIA_EDGE), comparison=True, paired_summary=True,
+                   connection=('CONTEXT_CONTRAST', pair['edge']), comparison=pair['edge'] == MEDIA_EDGE,
+                   paired_summary=True, **({'shared_action': True} if pair['edge'] == PURPOSES_EDGE else {}),
                    activity_media=True, factor=_primary_structure_text_key(pair['title']))

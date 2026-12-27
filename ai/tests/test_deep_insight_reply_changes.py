@@ -7,6 +7,7 @@ from uuid import UUID
 import httpx
 import pytest
 
+import health_consent_guard as guard
 import analysis_cumulative_service as maps
 import analysis_model_source as model
 from analysis_plan_source_choices import restore_view
@@ -104,7 +105,17 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
     monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
     monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
-    generated = maps.map_response_for_renderer(asyncio.run(maps.ensure_map(OWNER, model_source=provider)), 'semantic.v3')
+    async def receipt(name, payload, **kwargs):
+        assert name == 'emlis_server_health_consent' and payload == {'p_user_id': OWNER}
+        return httpx.Response(200, json=dict(version='test-only', revision=1, granted=True))
+
+    with monkeypatch.context() as scoped:
+        scoped.setattr(guard, 'sb_post_rpc', receipt)
+        owner = guard.bind_owner(OWNER, 'test-only', 1)
+        try:
+            generated = maps.map_response_for_renderer(asyncio.run(maps.ensure_map(OWNER, model_source=provider)), 'semantic.v3')
+        finally:
+            guard.reset_owner(owner)
     current = maps.map_response_for_renderer(asyncio.run(maps.ensure_map(OWNER, ensure=False)), 'semantic.v3')
     assert current['report_id'] == generated['report_id'] and current['report_id']
     assert current['content_text'] == generated['content_text'] and current['meta'] == generated['meta']

@@ -2,7 +2,9 @@
 import pytest
 
 from test_analysis_if_invitation_reply_day import EARLIER, propose
-from test_analysis_if_routes import EngineStatus, OWNER, if_route, source
+from test_analysis_if_invited_again import _choices
+from test_analysis_if_multiple_limits import scenario
+from test_analysis_if_routes import EngineStatus, OWNER, if_route, response, source
 
 
 CINEMA = '同僚から今週末の映画に誘われた。先約がなくなって行けるようになった。自分が行きたいかどうかを考えて返事をしたい。'
@@ -14,6 +16,10 @@ REVISED = ('明日までに返事をする。', '22時までに帰宅する。�
 
 @pytest.mark.parametrize('wish,limits,event,reply,home,check', [
     (CINEMA, LIMITS, '今週末の映画', '今日中に', '20時', '上映終了時刻'),
+    (CINEMA, (LIMITS[0], '２１：３０までに帰宅する。'), '今週末の映画', '今日中に', '21時30分', '上映終了時刻'),
+    (DINNER, ('20:05までに家に着きます。',), '来週の夕食', '', '20時05分', '移動時間'),
+    (DINNER, ('20:05までに家に帰る。訂正、22時までに帰宅する。今の訂正を取り消す。',),
+     '来週の夕食', '', '20時05分', '移動時間'),
     (DINNER, REVISED, '来週の夕食', '明日までに', '21時半', '移動時間'),
     (SING, (EARLIER, '午後8時までに家に帰る。'), '土曜日のカラオケ', '今日中に', '午後8時', '切り上げ'),
     (DINNER, (REVISED[0], REVISED[1] + '今の訂正を取り消す。'), '来週の夕食', '明日までに', '22時', '移動時間'),
@@ -52,6 +58,11 @@ def test_return_plan_in_each_choice_and_saved_direction(wish, limits, event, rep
     ('午後10時半に家に帰ります。', False),
     ('夜11時に帰宅します。', False),
     ('２１時３１分に家に着きます。', False),
+    ('２１：３１に家に着きます。', False),
+    ('21:30に帰宅します。', True),
+    ('友人は21:31に帰宅します。', True),
+    ('友人は、21:31に帰宅します。', True),
+    ('私は、21:31に帰宅します。', False),
     ('午後9時半に帰宅します。', True),
     ('21時29分に帰宅します。', True),
     ('22時に帰宅することはありません。', True),
@@ -70,6 +81,8 @@ def test_compare_only_proposed_home_arrival_with_the_revised_limit(proposal, all
 @pytest.mark.parametrize('other', [
     '弟が20時までに帰宅する。', '友人は「20時までに帰宅する。」と言った。', '20時までに会場を出る。',
     '21時75分までに帰宅する。', '20時までに帰宅しない。', '20時までに帰宅するかはまだわからない。',
+    '21:60までに帰宅する。', '24:00までに帰宅する。', '21:30までに会場を出る。', '友人は21:30までに帰宅する。',
+    '友人は「21:30までに帰宅する。」と言った。', '21:30までに帰宅しない。', '21:30までに帰宅するかは分からない。',
 ])
 def test_do_not_turn_a_departure_or_someone_elses_plan_into_my_arrival(other):
     result = propose((LIMITS[0], other), wish=CINEMA)
@@ -89,4 +102,43 @@ def test_v3_with_the_same_return_limit_keeps_its_original_wording(monkeypatch):
         stored = propose(LIMITS, wish=CINEMA).artifact.to_storage()
     assert '予定が空いていることをいったん脇に置くと' in stored['content_text']
     assert '上映終了時刻' not in stored['content_text']
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+
+
+def test_corrected_digital_deadline_applies_to_the_unedited_proposal():
+    limits = ('22時までに帰宅する。訂正、20:45までに帰宅する。',)
+    result = propose(limits, action='20時46分に家に着きます。', wish=CINEMA)
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+    assert result.clarification_request['prompt_private'].startswith('20時45分までに')
+
+
+def test_two_incompatible_deadlines_do_not_select_the_first_clock_format():
+    result = propose(('20時までに帰宅する。21:30までに家に着く。',), wish=CINEMA)
+    assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+    assert '何時までに家に' in result.clarification_request['prompt_private']
+
+
+def test_digital_revision_follows_the_source_order_in_all_diagrams():
+    limits = ('22時までに帰宅する。', '訂正：20:45までに帰宅する。')
+    prepared = if_route.prepare_if_model_request(scenario(CINEMA, limits))
+    data = _choices(prepared)
+    for row in data['scenarios']:
+        row['required_conditions'].reverse()
+    result = if_route.admit_if_model_response(prepared, response(prepared, data))
+    assert result.status is EngineStatus.GENERATED
+    stored = result.artifact.to_storage()
+    for row in stored['safe_projection']['scenarios']:
+        assert '20時45分までに' in row['nodes'][1]['visible_label']
+        assert row['edges'][0]['visible_condition_labels'] == list(limits)
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+
+
+def test_v4_mixed_clock_correction_replays_the_original_time(monkeypatch):
+    limits = ('22時までに帰宅する。訂正、20:45までに帰宅する。',)
+    with monkeypatch.context() as previous:
+        previous.setattr(if_route, '_INVITATION_READINGS', (if_route._INVITED_HOME,))
+        stored = propose(limits, wish=CINEMA).artifact.to_storage()
+    current = propose(limits, wish=CINEMA).artifact.to_storage()
+    assert '22時までに' in stored['safe_projection']['scenarios'][0]['nodes'][1]['visible_label']
+    assert '20時45分までに' in current['safe_projection']['scenarios'][0]['nodes'][1]['visible_label']
     assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored

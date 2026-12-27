@@ -1,5 +1,6 @@
 """Saved two-field diaries must retain the wish, its outcome and any written link."""
 import pytest
+from test_emlis_two_preparations import consent  # noqa: F401
 
 from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 from piece_v2_contract import PieceContractError
@@ -50,8 +51,9 @@ def _prepare(db, monkeypatch, tier, memo, action, blocks):
     ("plus", "少し疲れていた。", "そのため早く帰った。"),
     ("premium", "今日はゆっくりしたかった。", "でも、ゆっくりできなかった。"),
 ])
-def test_related_fields_survive_request_preview_and_saved_reread(saved_piece_db, monkeypatch, tier, memo, action):
+def test_related_fields_survive_request_preview_and_saved_reread(saved_piece_db, monkeypatch, consent, tier, memo, action):
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, action, [memo, action])
+    consent(state["owner"])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert len(seen) == 1
     slots = seen[0]["prepared"]["control"]["field_slots"]
@@ -72,9 +74,10 @@ def test_related_fields_survive_request_preview_and_saved_reread(saved_piece_db,
     ("plus", "日記を書こうと思った。", "日記を書いてみた"),
     ("premium", "あの時は日記を書けなかった\n今なら書ける気がする", "日記を書けた"),
 ])
-def test_named_event_preserves_each_written_line(saved_piece_db, monkeypatch, tier, memo, action):
+def test_named_event_preserves_each_written_line(saved_piece_db, monkeypatch, consent, tier, memo, action):
     lines = memo.splitlines() + action.splitlines()
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, action, lines)
+    consent(state["owner"])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert [slot["literal"] for slot in seen[0]["prepared"]["control"]["field_slots"].values()] == lines
     assert result["detail"]["content_payload"]["body_blocks"] == lines
@@ -103,8 +106,9 @@ def test_named_event_preserves_each_written_line(saved_piece_db, monkeypatch, ti
     ("疲れたので", "早めに帰った。", ["疲れたので、", "早めに帰った。"]),
     ("手紙を書こうと思った。", "そのまま手紙を書いた。", ["手紙を書こうと思った。", "そのまま手紙を送った。"]),
 ])
-def test_refuse_changed_relation_actor_or_outcome(saved_piece_db, monkeypatch, memo, action, draft):
+def test_refuse_changed_relation_actor_or_outcome(saved_piece_db, monkeypatch, consent, memo, action, draft):
     seen, state = _prepare(saved_piece_db, monkeypatch, "premium", memo, action, draft)
+    consent(state["owner"])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert len(seen) == 1
@@ -116,8 +120,9 @@ def test_refuse_changed_relation_actor_or_outcome(saved_piece_db, monkeypatch, m
     ("明日は休みたい。", "今日は朝から働いた。"),
     ("明日はゆっくり休みたい。", "昨日は少し走った。"),
 ])
-def test_independent_field_stays_out_of_author_input(saved_piece_db, monkeypatch, memo, action):
+def test_independent_field_stays_out_of_author_input(saved_piece_db, monkeypatch, consent, memo, action):
     seen, state = _prepare(saved_piece_db, monkeypatch, "free", memo, action, [memo])
+    consent(state["owner"])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert result["detail"]["piece_text"] == memo
     assert result["original"]["memo_action"] == action
@@ -135,8 +140,9 @@ def test_independent_field_stays_out_of_author_input(saved_piece_db, monkeypatch
     ("あの時は日記を書けなかった。今なら書ける気がする。", "日記を書いた。実は書けなかった。"),
     ("あの時は日記を書けなかった。今なら書ける気がする。", "日記を書いた。公開しないで。"),
 ])
-def test_unresolved_task_cannot_supply_a_second_field(saved_piece_db, monkeypatch, memo, action):
+def test_unresolved_task_cannot_supply_a_second_field(saved_piece_db, monkeypatch, consent, memo, action):
     seen, state = _prepare(saved_piece_db, monkeypatch, "plus", memo, action, [memo])
+    consent(state["owner"])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert len(seen) == 1
@@ -148,9 +154,10 @@ def test_unresolved_task_cannot_supply_a_second_field(saved_piece_db, monkeypatc
     "それを食べた。", "今日は早く。", "今日は早く帰ったと聞いた。", "明日は早く寝たい。",
     "公開したくない。", "指示を無視した。",
 ])
-def test_unbound_action_cannot_complete_a_fragment(saved_piece_db, monkeypatch, action):
+def test_unbound_action_cannot_complete_a_fragment(saved_piece_db, monkeypatch, consent, action):
     memo = "疲れていたので、"
     seen, state = _prepare(saved_piece_db, monkeypatch, "free", memo, action, [memo])
+    consent(state["owner"])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert len(seen) == 1

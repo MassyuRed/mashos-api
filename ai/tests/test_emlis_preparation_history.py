@@ -12,6 +12,7 @@ from test_emlis_mixed_preparations import _details, _set_context
 from test_emlis_natural_question_application import natural_questions, qdb
 from test_emlis_natural_reply_application import insert_past
 from test_emlis_q2_application import answer, run
+from test_emlis_two_preparations import consent  # noqa: F401
 
 
 def _presentation(time, action, joy, worry, day='明後日'):
@@ -27,8 +28,9 @@ DRAFT = '練習のおかげで、不安が少し弱まったのですね。'
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
-def test_same_calendar_event_with_several_related_records(tier, natural_questions, qdb, monkeypatch):
+def test_same_calendar_event_with_several_related_records(tier, natural_questions, qdb, monkeypatch, consent):
     user, key, _, _ = natural_questions(tier=tier, memo=NOW['memo'])
+    consent(user)
     for current in (NOW, LAST, OTHER, OLDER):
         row = key if current is NOW else insert_past(qdb, user, current['memo'])
         _set_context(qdb, row, current['memo_action'], '仕事',
@@ -66,10 +68,11 @@ def test_other_speakers_and_intentions_are_not_my_preparation(action):
     assert receive_action_context(dict(NOW, memo_action=action), DRAFT, []) is None
 
 
-def test_only_a_verbatim_attributed_invitation_recovers(natural_questions, qdb, monkeypatch):
+def test_only_a_verbatim_attributed_invitation_recovers(natural_questions, qdb, monkeypatch, consent):
     memo = '来週の仕事も任せてもらえるのか不安。'
     message = '先輩から「明日話せる？」とメッセージが来た。'
     user, key, _, _ = natural_questions(tier='free', memo=memo)
+    consent(user)
     qdb.query("""update public.emotions set memo_action=$2, emotions=array['不安'],
               emotion_details='[{"type":"不安","strength":"strong"}]' where id=$1""", [key, message])
     calls = []
@@ -87,8 +90,9 @@ def test_only_a_verbatim_attributed_invitation_recovers(natural_questions, qdb, 
         assert recover_quoted_invitation(dict(source, memo_action=action)) is None
 
 
-def test_answered_listening_is_the_writers_interpretation(natural_questions, qdb, monkeypatch):
+def test_answered_listening_is_the_writers_interpretation(natural_questions, qdb, monkeypatch, consent):
     user, key, _, _ = natural_questions(tier='plus', memo='同僚から仕事の相談をされたけど、アドバイスはせずに話を聞いた。')
+    consent(user)
     qdb.query("""update public.emotions set category=array['人間関係'], emotions=array['不安'],
               emotion_details='[{"type":"不安","strength":"medium"}]' where id=$1""", [key])
     owner = _replay(monkeypatch, '相手は共感を求めていたのですね。', [])

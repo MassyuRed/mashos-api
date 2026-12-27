@@ -8741,10 +8741,11 @@ def semantic_node_local_v4_ordinary_structure_variants(prepared, plan, bodies, m
         expanded = candidates('activity_times')
         if any(item.get('activity_times') for item in expanded):
             activity_times = expanded
-    from .activity_media import has_pair as has_media_pair
+    from .activity_media import has_pair as has_media_pair, preview as media_preview
     activity_media = []
     if has_media_pair(material):
-        expanded = candidates('activity_media')
+        expanded = ordinary_structure_candidates(prepared, material, media_preview(material, nodes),
+            **_ordinary_reading_options('activity_media'))
         if any(item.get('activity_media') for item in expanded):
             activity_media = expanded
     if not (split_capacity or activity_media or activity_times or contact_reasons or travel_changes or activity_places or short_answers or paired_requests or deferred_replies or acceptance_reasons or quoted_speakers or revised_consultations or scoped_corrections or repeated_corrections or topic_consultations or repeated_reviews or recurring_consultations or consultations or timed_contacts or contacts or restated or adjacent or diaries or options or sequences or differences or purposes or explained or chains or reconsidered or supports or invitations or requests or deliberations or scenes or situated or related or connected or contexts or original or unpunctuated or timed or ordered or appraised or field_time or shared or wished
