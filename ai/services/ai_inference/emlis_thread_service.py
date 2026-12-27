@@ -413,6 +413,43 @@ def _kokoro_strength_paragraph(comparison):
     return f'{period}にも{label}があり、今回はそのときより{direction}記録していましたね。'
 
 
+def _open_choice_with_chart(original, reply, comparison):
+    """A separate, revocable rendering. The base never depends on this chart.
+
+    Compare just the two reported strengths. The earlier occasion need not
+    have involved this decision. Never attribute the change to the check.
+    """
+    if not comparison or comparison.get('version') != _KOKORO_STRENGTH_COMPARISON_VERSION:
+        return None
+    from cocolon_meaning_experience_engine.emlis_question import pending_experience
+
+    scene = pending_experience(original.get('memo') or '', original.get('memo_action') or '')
+    if not scene or not scene.initial_check or scene.multiple_checks or scene.subject not in reply:
+        return None
+    emotions = original.get('emotions') or []
+    if emotions not in (['不安'], ['喜び']) or '。' not in reply.rstrip('。'):
+        return None
+    label = emotions[0]
+    # Only the established single-emotion comparison can supply a direction.
+    first, _, last = reply.rstrip('。').rpartition('。')
+    if not last or not first or 'そのときより' in reply:
+        return None
+    for day, when in (('同じ日の前の記録', '今日これより前に'), ('前日の記録', '昨日')):
+        for direction in ('強く', '弱く'):
+            if comparison.get('text') != f'{day}にも{label}があり、今回はそのときより{direction}記録していましたね。':
+                continue
+            # Keep the comparison distinct from the cause of the feeling.
+            # Preserve the explicit degree if it appears only in the final
+            # sentence, as well as all previously received answers.
+            earlier = f'{when}書いてくださったとき'
+            if label == '不安':
+                detail = f'{earlier}にも不安があって、今はそのときより{direction}感じていらっしゃるのですね。'
+            else:
+                detail = f'{earlier}と比べると、今の喜びはそのときより{direction}感じられるのですね。'
+            return first + '。' + detail + last + '。'
+    return None
+
+
 def _kokoro_strength_directions(previous, current):
     changes = []
     for label, strength in current.items():
@@ -2503,6 +2540,9 @@ class EmlisThreadService:
                     user_id, snapshot, matching_only=snapshot['tier'] == 'plus')
                 if comparison:
                     snapshot['kokoro_comparison'] = comparison
+        if (answered_id and not correcting and not current_only and same_paid_tier
+                and response_stage == 'REFINED' and comparison and not kokoro_reply):
+            kokoro_reply = _open_choice_with_chart(snapshot['original'], candidate.text, comparison)
         if (not correcting and not current_only and (not t['issued_count'] or answered_id)
                 and scope.premium):
             deadline = parse_iso_utc(t['processing_deadline_at'])

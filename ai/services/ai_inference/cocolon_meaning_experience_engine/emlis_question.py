@@ -4583,7 +4583,7 @@ _HELD_MANNER = r'(?:(?:早めに|直接|丁寧に|正直に|落ち着いて|き�
 _HELD_PRIORITY = r'正直さ|誠実さ|丁寧さ|自分の気持ち|相手の気持ち|相手の都合|相手の時間|相手のペース|本人の意思'
 
 
-_FIRST_CHECK = re.compile(r'^(?:とりあえず|ひとまず|まず|一応|先に|ついさっき|さっき|先ほど)[、，,]?')
+_FIRST_CHECK = re.compile(r'^(?:とりあえず|ひとまず|まず|一応|先に|ついさっき|さっき|先ほど|念のために?|念の為に?|ひと通り|一通り|ざっと)[、，,]?')
 _ONLY_ITEM = re.compile(r'^([^。を]{1,24}?)だけ(?:は|先に|を|でも)?')
 
 
@@ -4603,6 +4603,9 @@ def _preparation_base(action):
     # Only validate a complete action with an allowed object and verb.
     # Never strip a qualifier from its display or its evidence.
     action = _FIRST_CHECK.sub('', action)
+    # Only the degree of an actual check may intervene. The object, the
+    # checking verb and the completed tense still have to match below.
+    action = re.sub(r'を(?:ざっと|ひと通り|一通り)(?=(?:確認し|チェックし|見|調べ|読み返し))', 'を', action)
     action = _ONLY_ITEM.sub(r'\1を', action)
     # A completed check can be phrased colloquially. Match only the
     # final verb, then require the usual actor, object and choice pairing.
@@ -4818,7 +4821,7 @@ _DAILY_TOPICS = {
     'ask_help': _HELD_CONTACT_CONCERN + '|頼み方|相談の仕方|迷惑にならないか',
     'offer_help': _HELD_CONTACT_CONCERN + '|声のかけ方|おせっかいにならないか|迷惑にならないか',
     'consult': rf'(?:{_HELP_CONTACT}|相手)の(?:負担|都合|反応|時間|予定|気持ち)|伝え方|相談の仕方|締め?切り?|時間|進め方',
-    'outing': '混雑|天気|雨|時間|帰りの時間|入場料|交通費|費用|体調|体力|予定|行き方',
+    'outing': '混雑|混み具合|人混み|人の多さ|天気|雨|時間|帰りの時間|入場料|交通費|費用|体調|体力|予定|行き方',
     'attendance': '参加費|費用|交通費|日程|予定|帰りの時間|翌日の予定|体調|体力|参加者|雰囲気|時間',
     'enrollment': '日程|時間|開催時間|持ち物|空き状況|費用|受講料|参加費|締め?切り?|申込期限|内容|難しさ|仕事との両立|通えるかどうか',
     **{kind: f'明日の予定|疲れ|体調|時間|睡眠時間|眠気|体力|{task.concern}'
@@ -5283,6 +5286,14 @@ def schedule_prompt(scene, answers, *, issued_prompt=None):
         if not previous or not scene.initial_check or issued_prompt == previous[1]:
             return previous
         prepared = _preparation_followup(scene, concerns, previous)
+        if len(concerns) == 1 and issued_prompt != prepared[1]:
+            # Ask about the decision under discussion, without turning the
+            # writer's concern into the reason for feeling a particular way.
+            topic = concerns[0]['topic']
+            if scene.daily_choice == 'timing' and topic in ('文面', '言い方', '伝え方', '返事の内容', '返信の内容', 'メールの内容'):
+                return 'pending_wish', f'{topic}が気になるのですね。どんな返事にしたいですか？'
+            if scene.daily_choice == 'outing' and topic in ('入場料', '交通費', '費用'):
+                return 'pending_wish', f'{topic}が気になるのですね。もし行くとしたら、どんな時間を過ごしたいですか？'
         if scene.daily_choice == 'purchase' and len(concerns) == 2 and issued_prompt != prepared[1]:
             wish = concerns[1]['wish']
             return 'pending_priority', f'「{wish}」というお話でしたね。買うかどうかを決めるとき、何を一番大切にしたいですか？'

@@ -10,6 +10,7 @@ import analysis_cumulative_service as maps
 import analysis_merge_wire as wire
 import analysis_model_source as map_model
 import emlis_thread_store
+import health_consent_guard as consent_guard
 import emlis_watashi_map_context as map_context
 import kokoro_weather_service as kokoro
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
@@ -17,7 +18,7 @@ from cocolon_meaning_experience_engine.natural_reply import (
     NaturalReply, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
 )
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source as choice_sql_source
 from test_analysis_v24_direct_capacity_recovery import bind_reply
 from test_emlis_natural_reply_application import _active_application_owner, _pre_rollout_application_owner, _archived_text
 from test_emlis_q2_application import run
@@ -28,8 +29,8 @@ NEGATIVE = '交換部品が店頭受取の対象ではなかった'
 TARGET = '手回し時計'
 HISTORY = '修理教室で手回し時計を直す練習をしました。'
 BODY = '買ったときの気持ちを聞かせてくださって、ありがとうございます。'
-MAP_LINE = (f'今回の「{POSITIVE}」という理由は、前に{TARGET}を買ったときの記録にもありましたね。'
-            '今回も、その条件が選ぶときに大事だったことがEmlisに伝わってきました。')
+CONTRAST_LINE = f'以前、{TARGET}を買わなかったときは「{NEGATIVE}」と書いていましたね。'
+MAP_LINE = CONTRAST_LINE + f'今回の「{POSITIVE}」というお話は、前に{TARGET}を買ったときと重なります。'
 
 # Fictional ordinary Premium writer at d6a2f3a, job-dc8uq2uc6qcc73a431j0.
 FOUR_SOURCE_HISTORY_DETAIL = '前回は文字盤を磨くところまで試しました。'
@@ -50,7 +51,23 @@ FOUR_SOURCE_9B_REPLIES = (
 )
 
 
+@pytest.fixture(autouse=True)
+def _synthetic_consent(monkeypatch):
+    owners = []
+
+    async def receipt(name, args, **kwargs):
+        assert name == 'emlis_server_health_consent' and args == {'p_user_id': owners[-1][0]}
+        return httpx.Response(200, json=dict(version='test-only', revision=1, granted=True))
+
+    monkeypatch.setattr(consent_guard, 'sb_post_rpc', receipt)
+    monkeypatch.setattr(_save_map, 'owners', owners, raising=False)
+    yield
+    for _, token in reversed(owners):
+        consent_guard.reset_owner(token)
+
+
 def _save_map(owner, monkeypatch):
+    _save_map.owners.append((owner, consent_guard.bind_owner(owner, 'test-only', 1)))
     def complete(request):
         body = json.loads(request.content)
         _, phase, packet = bind_reply(body['messages'])
@@ -349,15 +366,15 @@ def test_saved_map_reception_is_revoked_without_regeneration(mapped_thread, monk
         assert _save_map(owner, monkeypatch) != report
     reopened = run(service.get(owner, current))
     assert reopened['revision'] == created['revision']
-    assert MAP_LINE not in json.dumps(reopened, ensure_ascii=False)
+    assert CONTRAST_LINE not in json.dumps(reopened, ensure_ascii=False)
     if change in {'visibility', 'current-map'}:
         assert BODY in reopened['current_observation']['text'] and '不安' in reopened['current_observation']['text']
     assert len(calls) == 1
     assert requests.count('/rest/v1/analysis_observed_artifacts') == 1
 
 
-ANSWER_MAP_LINE = (f'「{POSITIVE}」と答えてくれて、今回の理由がEmlisにも伝わりました。'
-                   f'前に{TARGET}を買ったときの記録にも、同じ条件が選ぶ理由として残っていましたね。')
+ANSWER_MAP_LINE = (CONTRAST_LINE + f'今のお答えを聞いて、前に{TARGET}を買ったときにも、'
+                   f'「{POSITIVE}」ことが選んだ理由だったのを思い出しました。')
 
 
 @pytest.mark.parametrize('variant', ['matches-new-reason', 'matches-original', 'contradicts-choice',
@@ -402,7 +419,7 @@ def test_premium_saved_answer_uses_only_bound_current_map_evidence(mapped_thread
     assert '不安' in observation['text'] and '平穏' in observation['text']
     if variant in {'contradicts-choice', 'changes-reason', 'different-subject', 'third-person'}:
         assert 'watashi_map_reception' not in payload
-        assert '同じ条件が選ぶ理由として残っていましたね' not in observation['text']
+        assert CONTRAST_LINE not in observation['text']
         return
 
     assert ANSWER_MAP_LINE in observation['text'], payload

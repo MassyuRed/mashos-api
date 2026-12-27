@@ -260,15 +260,23 @@ _DIGIT_WIDTH = str.maketrans('０１２３４５６７８９', '0123456789')
 _MEASURE_SPACE = re.compile(r'(?<=[一-龥々ぁ-んァ-ヴー]) (?=[0-9])|(?<=[0-9]) (?=[一-龥々ぁ-んァ-ヴー])')
 
 
-def _same_written_measure(action, block):
-    from piece_v2_linked_diary import _measured_activity
+def _same_written_measure(memo, action, block):
+    from piece_v2_linked_diary import (
+        _intent_and_outcome,
+        _measured_activity,
+        _state_and_activity,
+    )
 
     # Only one ASCII space at a digit / Japanese boundary. Never join two
     # runs of digits or normalise a sign, decimal separator, date or unit.
     if type(block) is not str or len(block) > len(action) + 4:
         return False
-    return (_MEASURE_SPACE.sub('', block.translate(_DIGIT_WIDTH)) == action.translate(_DIGIT_WIDTH)
-            and _measured_activity(action.removesuffix('。')))
+    if _MEASURE_SPACE.sub('', block.translate(_DIGIT_WIDTH)) != action.translate(_DIGIT_WIDTH):
+        return False
+    # The action may omit an object already named in a wish. Verify the
+    # full pair before restoring any digit width or spacing from storage.
+    return bool(_intent_and_outcome(memo, action)
+                or (_measured_activity(action.removesuffix('。')) and _state_and_activity(memo, action)))
 
 
 def _aligned_diary_fields(material, slots, fields):
@@ -303,7 +311,7 @@ def _aligned_diary_fields(material, slots, fields):
     memo, action = original['memo'], original['memo_action']
     if re.search(r'[0-9０-９]', action):
         if (fields['memo_0'] == memo and source.get('text_fields') == dict(memo=memo, memo_action=action)
-                and _same_written_measure(action, fields['memo_action_1']) and _state_and_activity(memo, action)):
+                and _same_written_measure(memo, action, fields['memo_action_1'])):
             return dict(memo_0=memo, memo_action_1=action)
         return fields
     if '。' in memo or '。' in action:

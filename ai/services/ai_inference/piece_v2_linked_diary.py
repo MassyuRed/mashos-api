@@ -216,9 +216,8 @@ def _intent_and_outcome(memo, action):
             event = event.removeprefix('少ししか')
         event = _OUTCOME_START.sub('', event, count=1)
         target = match.groupdict().get('target')
-        if target and event.startswith(target):
-            event = event[len(target):]
-        if result.fullmatch(event):
+        predicate = event.removeprefix(target) if target else event
+        if result.fullmatch(predicate) or _measured_outcome(event, target, result):
             return (memo + action,) if joined else (memo, action)
 
 
@@ -578,7 +577,7 @@ _MEASURE_CONTEXT = re.compile(
     r'うれしかった|練習を続けたい|やっと一息つけた)')
 _MEASURE_LINK = re.compile(_MOOD_LEAD + r'(?:気分転換が?し|体を動かし|(?:でも)?続け)たくて、?')
 _QUANTITY = (r'(?:[1-9１-９][0-9０-９]{0,2}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])'
-             r'[ 　]{0,2}(?P<unit>分間?|時間(?:半|[1-5１-５]?[0-9０-９]分)?|ページ|行|回|個|冊|曲|'
+             r'[ 　]{0,2}(?P<unit>分間?|時間(?:半|[1-5１-５]?[0-9０-９]分)?|ページ|行|回|個|冊|曲|枚|'
              r'キロ(?:メートル)?|メートル|km|歩|駅分)'
              r'(?:くらい|ぐらい|ほど|程度)?(?P<limit>しか|だけ)?')
 _MEASURE_WHEN = rf'(?:(?:{_TIME}|お昼|毎朝|毎晩|毎日|(?:朝食|昼食|夕食|食事)[前後])(?:は|も|に)?、?)?'
@@ -590,6 +589,8 @@ _MEASURED_ACTIONS = (
     (r'(?:本|小説|絵本|漫画|雑誌|文庫本|図鑑)を', ('ページ', '冊'), '読んだ|読みました', '読め'),
     (r'(?:日記|手紙|小説|原稿|詩|記事)を', ('行', 'ページ'), '書いた|書きました', '書け'),
     (r'(?:ギター|ピアノ|バイオリン|ベース)を', ('曲', '回'), '弾いた|弾きました', '弾け'),
+    (r'写真を', ('枚',), '撮った|撮りました', '撮れ'),
+    (r'', _DISTANCE, '泳いだ|泳ぎました', '泳げ'),
     (r'(?:近所を|公園を|川沿いを)?', _DISTANCE + ('歩', '駅分'), '歩いた|歩きました', '歩け'),
     (r'(?:近所を|公園を|川沿いを)?', _DISTANCE, '走った|走りました', '走れ'),
     (r'(?:近所を|公園を|川沿いを)', _DISTANCE, '散歩した|散歩しました', '散歩でき'),
@@ -619,6 +620,25 @@ def _measured_activity(account):
         if re.fullmatch(_MEASURE_WHEN, match['before']) and re.fullmatch(obj + '(?:' + end + ')', match['after']):
             return True
     return False
+
+
+def _measured_outcome(event, target, result):
+    """Require both the intended predicate and a compatible counter."""
+    measure = _MEASURED.fullmatch(event)
+    if not measure:
+        return False
+    before, after = measure['before'], measure['after']
+    if before and before != target:
+        return False
+    # 本を２ページ読んだ / ２ページ本を読んだ / ２ページ読んだ.
+    # Supply an omitted object only to the counter check, never to the
+    # output. A second explicit object must match the first one exactly.
+    if target and not before:
+        if after.startswith(target):
+            after = after[len(target):]
+        else:
+            event = target + event
+    return bool(result.fullmatch(after) and _measured_activity(event))
 
 
 def _state_and_activity(memo, action):

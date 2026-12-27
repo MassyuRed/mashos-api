@@ -45,6 +45,8 @@ _FREQUENCY = re.compile(
 # The exact question supplies the context. Never turn a personal estimate
 # into a statement about the time actually spent on a task.
 _TIME_TOPICS = {
+    'late': ('待ち合わせの時刻を過ぎても相手が来ないとき', '連絡がなければ約束の時刻から待てそうな時間'),
+    'listening': ('相手が話を聞いてほしそうなとき', 'その場で無理なく相手の話を聞けそうな時間'),
     'interrupt': ('作業中に急ぎの質問を受けたとき', 'その場で答えるなら取れそうな時間の目安'),
     'invitation': ('友達から食事に誘われたとき', '食事に行くなら、無理なく一緒に過ごせそうな時間'),
     'meal': ('食事の用意に時間をかけられないとき', '食事の支度に使える時間の目安'),
@@ -458,7 +460,7 @@ def _single_theme(theme, question, text):
             return
         for scene, (title, criterion) in _TIME_TOPICS.items():
             if matches(scene):
-                if (scene in ('shift', 'leave_space', 'invitation', 'interrupt') and duration['hours']
+                if (scene in ('shift', 'leave_space', 'invitation', 'interrupt', 'late', 'listening') and duration['hours']
                         and 60 * _count(duration['high']) + minutes > 24 * 60):
                     return
                 return title, criterion, estimate
@@ -764,7 +766,16 @@ def structures(material, origins, occupied):
             if not report:
                 continue
             title, criterion, value = report
-            if criterion.endswith('な範囲') and _TIME_LIMIT.fullmatch(value):
+            if criterion in (_TIME_TOPICS['late'][1], _TIME_TOPICS['listening'][1]):
+                # Keep the limit hypothetical. No claim about what happened or
+                # about the other person's reasons for not showing up.
+                if criterion == _TIME_TOPICS['late'][1]:
+                    start = '約束の時刻から' if '約束の時刻から' in question else ''
+                    criterion = f'相手から連絡がなければ、{start}待てそうなのは'
+                else:
+                    criterion = 'その場で無理なく相手の話を聞けそうなのは'
+                label, detail = f'{criterion}「{value}」', f'「{value}」です。'
+            elif criterion.endswith('な範囲') and _TIME_LIMIT.fullmatch(value):
                 criterion = criterion.removesuffix('な範囲') + f'なのは、{value}'
                 label, detail = criterion, 'です。'
             else:

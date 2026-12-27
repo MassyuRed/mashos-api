@@ -124,7 +124,8 @@ class CumulativeReadTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(downgraded['has_visible_content'])
         self.assertEqual(downgraded['map_subscription_tier'], 'free')
         self.assertEqual([(call.args, call.kwargs) for call in read.await_args_list],
-                         [((OWNER,), {'history': False, 'month': None, 'limit': 1})] * 4)
+                         [((OWNER,), {'history': False, 'month': None, 'limit': 1,
+                                     'include_branches': False, 'include_overflow': False})] * 4)
         self.assertEqual([call.args for call in rpc.await_args_list],
                          [('analysis_cumulative_capture_saved_month', {'p_user_id': OWNER})] * 2)
 

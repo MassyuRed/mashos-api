@@ -1,12 +1,15 @@
 """A wish or plan must not be published in place of its written outcome."""
 import pytest
-
+import test_emlis_two_preparations as questions
+import test_piece_model_long_memo as saved
 from piece_v2_linked_diary import linked_diary_fields
 from test_b05_diary_linked_fields import _prepare
 from test_piece_later_replies import _make_piece, _request
-from test_piece_model_long_memo import (
-    _finish_saved_request, saved_piece_db, saved_piece_visual_db,  # noqa: F401
-)
+
+# Pytest discovers these fixtures by their shared names.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
+saved_piece_visual_db = saved.saved_piece_visual_db
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
@@ -21,10 +24,11 @@ from test_piece_model_long_memo import (
     ('今日は本を読もうと思ってた', '結局、読まなかった', False),
 ])
 def test_intended_and_actual_action_survive_saved_reread(
-        saved_piece_visual_db, monkeypatch, tier, memo, action, join):
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, join):
     db = saved_piece_visual_db
     seen, state = _prepare(db, monkeypatch, tier, memo, action, [memo, action])
-    result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
+    consent(state['owner'])
+    result = saved._finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
     assert len(seen) == 1
     slots = seen[0]['prepared']['control']['field_slots']
     assert {key: slot['literal'] for key, slot in slots.items()} == {'memo_0': memo, 'memo_action_1': action}

@@ -1118,6 +1118,8 @@ THEME_VERIFIED_BODIES = {
 # These examples replace older wording at the same scene and answer
 # target. Keep those exact drafts available for correction before review.
 THEME_CLARIFIED_FORMS = {
+    ("人間関係", "late", "boundary"): "相手から連絡がないままなら、約束の時刻から何分くらい待てそうですか？",
+    ("人間関係", "listening", "boundary"): "その場で話を聞くとしたら、何分くらいなら無理なく時間を取れそうですか？",
     ("仕事・学び", "interrupt", "boundary"): "その場で答えるなら、何分くらいまで時間を取れそうですか？",
     ("これからのこと", "long_trip", "boundary"): "予定を空けられそうなのは、長くて何日くらいですか？",
     ("人間関係", "shared_news", "boundary"): "その知らせについて、どこまで詳しく伝えたいですか？",
@@ -1829,6 +1831,8 @@ for _position, _body in _PREVIOUS_CONDITIONAL_BODIES.items():
 # Only these edits keep the original scene, condition and requested answer.
 # A scene ID alone cannot identify the wording that the person answered.
 _SAME_TARGET_DISPLAY_EDITS = (
+    ("人間関係", "late", "boundary"),
+    ("人間関係", "listening", "boundary"),
     ("仕事・学び", "interrupt", "boundary"),
     ("仕事・学び", "mentor", "boundary"),
     ("これからのこと", "long_trip", "boundary"),

@@ -414,3 +414,62 @@ def test_explicit_goal_and_separate_note_do_not_share_an_explanation():
         assert '「時間がなかった」' in text and '時間がなかったので' not in text
     assert not comparison(['漢字を覚えるために、ノートで英単語を勉強した。', ''.join(GOALS[2][0])])
     assert not comparison(['今週の支出を確認するために、ノートに予定を書いた。', GOALS[3][1][0]])
+
+# The same comparison must survive the thought/action field boundary
+# without mistaking a hope (or somebody else's action) for a result.
+THOUGHTS = [
+    [('あとで見返したいと思って、', 'スマホに献立をメモしました。'),
+     ('家族にも見てほしいと思って、', '冷蔵庫のホワイトボードに献立をメモしました。')],
+    [('荷物を軽くしたいと思い、', '電子書籍で漫画を読みました。'),
+     ('画面を見たくないと思い、', '文庫本で漫画を読みました。')],
+    [('洗い物を増やしたくないと思って、', '電子レンジでじゃがいもを蒸した。'),
+     ('一度にたくさん蒸したいと思って、', 'せいろでじゃがいもを蒸した。')],
+]
+
+
+@pytest.mark.parametrize('records,focus', [
+    (THOUGHTS[0], '誰が見るか'), (THOUGHTS[1], '負担'), (THOUGHTS[2], '後片付け'),
+    (GOALS[0], '誰が見るか'), (GOALS[1], '子どもの眠り'), (GOALS[2], '移動中に復習'),
+    (GOALS[3], '出先で確かめたい'),
+])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_read_the_difference_behind_a_choice_only_after_matching_the_saved_evidence(records, focus, reverse):
+    if reverse:
+        records = records[::-1]
+    saved = _save(records, reading='activity_media')
+    original = deepcopy(saved)
+    pair = comparison([''.join(row) for row in records])
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(saved, tier)
+        assert map_projection_for_plan(json.loads(json.dumps(saved)), tier) == (graph, text)
+        assert text == graph['overview']['summary']
+        assert (focus in text) == (tier == 'premium')
+        edge, = graph['edges']
+        for node, row, context in zip(graph['nodes'], records, pair['contexts'], strict=True):
+            assert node['explanation'] == ''.join(row)
+            assert node['context'] == (context if tier == 'premium' else [])
+            for part in (node['summary'], text, edge['explanation']):
+                assert context[1].removesuffix('ために') in part
+                assert not any(x in part for x in ('と書いています', '確認できました', '家族も見た', '洗い物が減った',
+                                                   '画面を見たかった', '洗い物を増やしたかった', '目的は「'))
+    assert saved == original
+    # Changing only a reason must not make the new reading available.
+    saved['nodes'][0]['explanation'] = ''.join(records[1])
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('text', [
+    '家族にも見てほしいと思って、母がノートに献立をメモしました。',
+    '家族にも見てほしいと思って、ノートに献立をメモしなかった。',
+    '家族にも見てほしいと思って、ノートに献立をメモすることにしました。',
+    '家族にも見てほしいと思った。ノートに献立をメモしました。',
+    '妹は家族にも見てほしいと思って、ノートに献立をメモした。',
+    '家族にも見てほしいと思って、ノートに献立をメモした。訂正、メモしなかった。',
+    '家族にも見てほしいと思って、ノートに予定をメモしました。',
+    '家族にも見てほしいと思って、スマートフォンに献立をメモしました。',
+    '今週の支出を確認したいと思って、ノートに献立をメモしました。',
+    '荷物を減らしたいと思って、ノートに献立をメモしました。',
+    '時間があったと思って、ノートに献立をメモしました。',
+])
+def test_a_thought_cannot_supply_a_missing_action_or_another_persons_reason(text):
+    assert not comparison([''.join(THOUGHTS[0][0]), text])

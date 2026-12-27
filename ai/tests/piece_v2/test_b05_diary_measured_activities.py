@@ -1,16 +1,33 @@
 """Keep the written amount, unit and limitation with the action."""
 import pytest
-
+import test_emlis_two_preparations as questions
+import test_piece_model_long_memo as saved
 from piece_v2_linked_diary import linked_diary_fields
 from test_b05_diary_linked_fields import _prepare
 from test_piece_later_replies import _make_piece, _request
-from test_piece_model_long_memo import (
-    _finish_saved_request, saved_piece_db, saved_piece_visual_db,  # noqa: F401
-)
+
+# Pytest discovers these fixtures by their shared names.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
+saved_piece_visual_db = saved.saved_piece_visual_db
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo,action,join', [
+    ('寝る前に本を読みたかったけど、', '２ページしか読めなかった。', True),
+    ('今日は小説を読もうと思って、', '10ページだけ読んだ。', True),
+    ('今朝は日記を書きたかったのですが、', '結局、３行しか書けませんでした。', True),
+    ('昼休みに手紙を書くつもりだったけど、', '１行しか書けなかった。', True),
+    ('久しぶりにギターを弾きたくて、', '三曲弾きました。', True),
+    ('今日はピアノを弾く予定でしたが、', '５分しか弾けませんでした。', True),
+    ('今朝は走ろうと思って、', '２キロ走った。', True),
+    ('午後は少し休みたくて、', '15分ほど休みました。', True),
+    ('久しぶりに泳ぎたかったので、', '500メートル泳いだ。', True),
+    ('今日は散歩したかったけど、', '10分しか散歩できなかった。', True),
+    ('今日は写真を撮りたかったので、', '３枚撮りました。', True),
+    ('午後は本を読みたくて、', '本を三ページ読みました。', True),
+    ('夕食の後に本を読みたかった。', '10分ほど本を読んだ。', False),
+    ('今日はギターを弾く予定だった。', 'ギターを二曲だけ弾いた。', False),
     ('少し時間ができたので、', '小説を12ページ読んだ。', True),
     ('今日はあまり時間がなかった。', '寝る前に５分だけストレッチをした。', False),
     ('気分転換がしたくて、', '昼休みに十五分ほど散歩した。', True),
@@ -23,10 +40,11 @@ from test_piece_model_long_memo import (
     ('少し余裕ができた。', '腕立て伏せを十回した。', False),
 ])
 def test_measured_action_survives_reread_without_rounding(
-        saved_piece_visual_db, monkeypatch, tier, memo, action, join):
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, join):
     db = saved_piece_visual_db
     seen, state = _prepare(db, monkeypatch, tier, memo, action, [memo, action])
-    result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
+    consent(state['owner'])
+    result = saved._finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
     assert len(seen) == 1
     slots = seen[0]['prepared']['control']['field_slots']
     assert [(s['field_path'], s['literal']) for s in slots.values()] == [('memo', memo), ('memo_action', action)]
@@ -93,7 +111,7 @@ def test_no_guessing_actor_clock_goal_or_unit(action):
 def test_restore_written_digits_and_spacing_only_from_original_action(action, proposed):
     memo = '時間がなくて、'
     req = _request(memo, action, 'premium')
-    assert _make_piece(req, dict(memo_0=memo, memo_action_1=proposed)) == memo + action
+    assert _make_piece(req, {'memo_0': memo, 'memo_action_1': proposed}) == memo + action
 
 
 @pytest.mark.parametrize('proposed', [
@@ -131,3 +149,38 @@ def test_require_both_original_slots_for_digit_alignment(target, key, value):
     targets = dict(slots, text_fields=material['sources'][0]['text_fields'], received=fields)
     targets[target][key] = value
     assert _aligned_diary_fields(material, slots, fields) is fields
+
+
+@pytest.mark.parametrize('action', [
+    '絵本を２ページしか読めなかった。', '３ページ小説を読んだ。', '３曲読んだ。',
+    '３ページ書いた。', '５分後に読んだ。', '３ページしか読めた。', '２時に読んだ。',
+    '弟が２ページ読んだ。', '２ページ読む予定。', '２ページしか読めなかったそうだ。',
+    '３ページ読んだ。訂正、読まなかった。', '３ページ読んだ。公開しないで。',
+    '本を３ページ本を読んだ。', '２ページ読んだらしい。', '３ページ読んだので、',
+])
+def test_measured_result_requires_same_target_action_and_writer(action):
+    memo = '少し本を読みたかったけど、'
+    assert linked_diary_fields(_request(memo, action, 'plus').source) is None
+
+
+@pytest.mark.parametrize('proposed', [
+    '３行しか書けなかった。', '２ページしか書けなかった。', '２行書いた。',
+    '２行しか書かなかった。', '２行しか書けなかった', '２行しか書けなかったかも。',
+    '書けなかった。', '母が２行しか書けなかった。', '２行だけ書けた。',
+])
+def test_omitted_object_does_not_allow_a_changed_result(proposed):
+    memo = '日記を書きたかったけれど、'
+    req = _request(memo, '２行しか書けなかった。', 'premium')
+    with pytest.raises(ValueError):
+        _make_piece(req, {'memo_0': memo, 'memo_action_1': proposed})
+
+
+@pytest.mark.parametrize('memo,action,proposed', [
+    ('寝る前に本を読みたかったけど、', '２ページしか読めなかった。', '2 ページしか読めなかった。'),
+    ('今朝は日記を書きたかったのですが、', '結局、３行しか書けませんでした。', '結局、3 行しか書けませんでした。'),
+    ('今日は小説を読もうと思って、', '10ページだけ読んだ。', '10 ページだけ読んだ。'),
+    ('今日は写真を撮りたかったので、', '３枚撮りました。', '3 枚撮りました。'),
+])
+def test_counter_spacing_keeps_the_original_when_object_is_omitted(memo, action, proposed):
+    req = _request(memo, action, 'free')
+    assert _make_piece(req, dict(memo_0=memo, memo_action_1=proposed)) == memo + action

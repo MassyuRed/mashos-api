@@ -37,8 +37,14 @@ def test_completed_check_preserves_the_decision_and_the_answer_limit(
 @pytest.mark.parametrize('count', [0, 1, 2, 3])
 def test_read_replies_together_without_forcing_one_ending(group, count):
     replies = [_read(item, count) for item in group]
-    for phrase in ('ですね。', 'ますように。', '伺いました', 'とのこと', 'と思います。', '聞かせてくださいました'):
-        assert sum(phrase in t for t in replies) <= 4
+    # Polite endings can recur. Check what is actually said in the
+    # follow-up and whether the reply changes after an answer.
+    closes = [text.rstrip('。').split('。')[-1] for text in replies]
+    assert len(set(closes)) >= 5
+    if count:
+        for item, text in zip(group, replies, strict=True):
+            assert text != _read(item, count - 1)
+            assert item[-1][count - 1] in text
     for t in replies:
         assert '中程度の喜び' not in t and '前向きな準備' not in t
         assert '気持ちも' not in t and 'ご自身のご自身' not in t
