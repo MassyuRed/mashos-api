@@ -45,6 +45,7 @@ _FREQUENCY = re.compile(
 # The exact question supplies the context. Never turn a personal estimate
 # into a statement about the time actually spent on a task.
 _TIME_TOPICS = {
+    'interrupt': ('作業中に急ぎの質問を受けたとき', 'その場で答えるなら取れそうな時間の目安'),
     'invitation': ('友達から食事に誘われたとき', '食事に行くなら、無理なく一緒に過ごせそうな時間'),
     'meal': ('食事の用意に時間をかけられないとき', '食事の支度に使える時間の目安'),
     'commute': ('いつもより早く家を出られたとき', '寄り道に使えそうな時間の目安'),
@@ -457,7 +458,7 @@ def _single_theme(theme, question, text):
             return
         for scene, (title, criterion) in _TIME_TOPICS.items():
             if matches(scene):
-                if (scene in ('shift', 'leave_space', 'invitation') and duration['hours']
+                if (scene in ('shift', 'leave_space', 'invitation', 'interrupt') and duration['hours']
                         and 60 * _count(duration['high']) + minutes > 24 * 60):
                     return
                 return title, criterion, estimate

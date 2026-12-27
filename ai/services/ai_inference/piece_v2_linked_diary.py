@@ -27,8 +27,10 @@ _PAST = {
     'み': r'んだ|まなかった|めなかった',
     'り': r'った|らなかった|れなかった',
 }
-_TIME = (r'(?:今日|今夜|今朝|昨夜|昨日|朝|昼|夕方|夜|午後|午前中?|昼休み|帰り|寝る前|帰宅後|'
-         r'(?:朝食|昼食|夕食|食事)の(?:後|前))')
+# A prefix match can stop at 昼 even in 昼休みに or 昼食の後.
+# Match complete time expressions before the shorter alternatives.
+_TIME = (r'(?:(?:朝食|昼食|夕食|食事)の(?:後|前)|昼休み|'
+         r'今日|今夜|今朝|昨夜|昨日|朝|昼|夕方|夜|午後|午前中?|帰り|寝る前|帰宅後)')
 _PACE = r'(?:早く|早めに|少しだけ|少し|ちょっと|ゆっくり|ちゃんと|一人で|久しぶりに|もう少し|もう一度|また|最後まで)'
 _CONTEXT = (rf'(?:{_TIME}(?:から|は|も|に)?、?)?(?:{_PACE}、?)?'
             r'(?:(?:近所|自宅|公園|家|学校|職場|駅|散歩|雨|お?風呂)[にでへ]|駅まで|近所を)?')
@@ -161,28 +163,31 @@ _TASK_PAST = {
 # alone (e.g. 読めなかった and 読まなかった are different outcomes).
 # The forms below are only for recognition. Neither object nor punctuation
 # is supplied to the finished Piece.
+_POLITE_PAST = r'(?:ました|ませんでした)'
 _INTENT_ACTIVITY = (
     (r'本|小説|絵本|漫画', '読み', '読もう', '読む', _TASK_PAST['読む']),
     (r'日記|手紙', '書き', '書こう', '書く', _TASK_PAST['書く']),
     (r'絵', '描き', '描こう', '描く', _TASK_PAST['描く']),
-    (r'写真|動画', '撮り', '撮ろう', '撮る', r'撮(?:った|らなかった|れた|れなかった)'),
-    (r'ピアノ|ギター', '弾き', '弾こう', '弾く', r'弾(?:いた|かなかった|けた|けなかった)'),
-    (r'部屋|机の上|台所', '片付け', '片付けよう', '片付ける', r'片付け(?:た|なかった|られた|られなかった)'),
-    (r'日記', 'つけ', 'つけよう', 'つける', r'つけ(?:た|なかった|られた|られなかった)'),
-    (r'(?:新しい)?(?:本|靴|服|鞄|バッグ)', '買い', '買おう', '買う', r'買(?:った|わなかった|えた|えなかった)'),
-    ('', '帰り', '帰ろう', '帰る', r'帰(?:った|らなかった|れた|れなかった)'),
-    ('', '休み', '休もう', '休む', r'休(?:んだ|まなかった|めた|めなかった)'),
-    ('', '起き', '起きよう', '起きる', r'起き(?:た|なかった|られた|られなかった)'),
-    ('', '寝', '寝よう', '寝る', r'寝(?:た|なかった|られた|られなかった)'),
-    ('', '走り', '走ろう', '走る', r'走(?:った|らなかった|れた|れなかった)'),
-    ('', '泳ぎ', '泳ごう', '泳ぐ', r'泳(?:いだ|がなかった|げた|げなかった)'),
+    (r'写真|動画', '撮り', '撮ろう', '撮る', rf'撮(?:った|らなかった|れた|れなかった|[りれ]{_POLITE_PAST})'),
+    (r'ピアノ|ギター', '弾き', '弾こう', '弾く', rf'弾(?:いた|かなかった|けた|けなかった|[きけ]{_POLITE_PAST})'),
+    (r'部屋|机の上|台所', '片付け', '片付けよう', '片付ける', rf'片付け(?:た|なかった|られた|られなかった|(?:られ)?{_POLITE_PAST})'),
+    (r'日記', 'つけ', 'つけよう', 'つける', rf'つけ(?:た|なかった|られた|られなかった|(?:られ)?{_POLITE_PAST})'),
+    (r'(?:新しい)?(?:本|靴|服|鞄|バッグ)', '買い', '買おう', '買う', rf'買(?:った|わなかった|えた|えなかった|[いえ]{_POLITE_PAST})'),
+    ('', '帰り', '帰ろう', '帰る', rf'帰(?:った|らなかった|れた|れなかった|[りれ]{_POLITE_PAST})'),
+    ('', '休み', '休もう', '休む', rf'休(?:んだ|まなかった|めた|めなかった|[みめ]{_POLITE_PAST})'),
+    ('', '起き', '起きよう', '起きる', rf'起き(?:た|なかった|られた|られなかった|(?:られ)?{_POLITE_PAST})'),
+    ('', '寝', '寝よう', '寝る', rf'寝(?:た|なかった|られた|られなかった|(?:られ)?{_POLITE_PAST})'),
+    ('', '走り', '走ろう', '走る', rf'走(?:った|らなかった|れた|れなかった|[りれ]{_POLITE_PAST})'),
+    ('', '泳ぎ', '泳ごう', '泳ぐ', rf'泳(?:いだ|がなかった|げた|げなかった|[ぎげ]{_POLITE_PAST})'),
     ('', '散歩を?し', '散歩を?しよう', '散歩を?する',
-     r'散歩(?:を?した|を?しなかった|が?できた|が?できなかった)|(?:散歩[はを])?やめた'),
+     rf'散歩(?:を?し|が?でき)(?:た|なかった|{_POLITE_PAST})|(?:散歩[はを])?やめた'),
 )
 _INTENT_PATTERNS = tuple(
     (re.compile(_CONTEXT + (rf'(?P<target>(?:{obj})を)(?:{_PACE})?' if obj else '')
-                + rf'(?:{stem}(?:たい|たかった)(?:です)?|{volition}と思(?:った|ってい?た|っていました|いました)|'
-                  rf'{plain}(?:つもり|予定)(?:だった|でした))(?:(?P<link>けど|けれども?|のに)、?|。)?'),
+                + rf'(?:(?:{stem}(?:たい|たかった)(?:です)?|{volition}と思(?:った|ってい?た|っていました|いました)|'
+                  rf'{plain}(?:つもり|予定)(?:だった|でした))'
+                  r'(?:(?P<link>けど|けれども?|のに|が|ので|から|のですが)、?|。)?'
+                  rf'|(?P<continuation>{stem}たくて|{volition}と思って)、?)'),
      re.compile(outcome))
     for obj, stem, volition, plain, outcome in _INTENT_ACTIVITY)
 _OUTCOME_START = re.compile(
@@ -195,7 +200,8 @@ def _intent_and_outcome(memo, action):
     # An explicit next-day wish and today's non-completion are two
     # separate observations. Never splice them or infer another attempt.
     tomorrow = re.match(r'明日(?:こそ)?は、?', memo)
-    if tomorrow and not (action.startswith('今日は') and action.removesuffix('。').endswith('なかった')
+    if tomorrow and not (action.startswith('今日は')
+                         and action.removesuffix('。').endswith(('なかった', 'ませんでした'))
                          and memo.removesuffix('。').endswith(('たい', 'たいです'))):
         return None
     for intention, result in _INTENT_PATTERNS:
@@ -203,7 +209,8 @@ def _intent_and_outcome(memo, action):
         if not match:
             continue
         event = action.removesuffix('。')
-        if not match['link']:
+        joined = match['link'] or match['continuation']
+        if not joined:
             event = _RESULT.sub('', event, count=1)
         if event.endswith(('なかった', 'ませんでした')):
             event = event.removeprefix('少ししか')
@@ -212,7 +219,7 @@ def _intent_and_outcome(memo, action):
         if target and event.startswith(target):
             event = event[len(target):]
         if result.fullmatch(event):
-            return (memo + action,) if match['link'] else (memo, action)
+            return (memo + action,) if joined else (memo, action)
 
 
 def _diary_after_activities(paragraphs, action, obj, activity):

@@ -330,3 +330,87 @@ def test_household_choices_keep_negative_intent_and_distinguish_it_from_a_result
         assert [n['explanation'] for n in graph['nodes']] == [''.join(row) for row in rows]
         assert '音を立てたかった' not in body and '音を立てずに' not in body
         assert 'ごみも取れ' not in body
+
+GOALS = [
+    [('出先でも確認できるように、', 'スマホに持ち物をメモした。'),
+     ('家族にも見てもらうために、', 'ホワイトボードに持ち物をメモした。')],
+    [('子どもを起こさないように、', 'モップで廊下を掃除した。'),
+     ('ほこりを吸い取るために、', '掃除機で廊下を掃除した。')],
+    [('電車の中で復習するために、', 'アプリで英単語を勉強した。'),
+     ('苦手な単語を覚えるために、', '単語帳で英単語を勉強した。')],
+    [('手帳に予定を書いた。一週間の予定を見渡すためだ。', ''),
+     ('スマホに予定を書いた。外出先で確認できるようにするためだ。', '')],
+]
+
+
+@pytest.mark.parametrize('records', GOALS)
+@pytest.mark.parametrize('reverse', [False, True])
+def test_explicit_purpose_in_either_order_stays_a_goal_in_text_and_diagram(records, reverse):
+    if reverse:
+        records = records[::-1]
+    saved = _save(records, reading='activity_media')
+    pair = comparison([''.join(row) for row in records])
+    original = deepcopy(saved)
+    bodies = []
+    for tier in ('plus', 'premium'):
+        graph, body = map_projection_for_plan(saved, tier)
+        assert map_projection_for_plan(json.loads(json.dumps(saved)), tier) == (graph, body)
+        bodies.append(body)
+        edge, = graph['edges']
+        assert edge['label'] == MEDIA_EDGE
+        assert [edge['from_ref'], edge['to_ref']] == graph['accessibility_linear_order']
+        for index, node in enumerate(graph['nodes']):
+            kind, goal = pair['contexts'][index]
+            assert kind == '行動の目的'
+            assert node['explanation'] == ''.join(records[index])
+            assert node['title'] == pair['choice_titles'][index]
+            assert node['context'] == ([kind, goal] if tier == 'premium' else [])
+            for text in (body, node['summary'], edge['explanation']):
+                assert goal.removesuffix('ために') in text
+                assert not any(word in text for word in (
+                    'ためにので', 'ようにから', '見てもらえた', '確認できました', '起こさずに済', '覚えました'))
+    assert bodies[0] != bodies[1] and saved == original
+    saved['nodes'][0]['explanation'] = ''.join(records[1])
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+@pytest.mark.parametrize('text', [
+    '子どもを起こさないように、母がモップで廊下を掃除した。',
+    '子どもを起こさないように、モップで廊下を掃除しなかった。',
+    '子どもを起こさないように、モップで廊下を掃除する予定だった。',
+    '子どもを起こさないように、モップで廊下を掃除したい。',
+    '子どもを起こさないように、モップで廊下を掃除した。訂正、していない。',
+    '子どもを起こさないように、モップで階段を掃除した。',
+    'モップで廊下を掃除した。子どもが起きなかった。',
+    'モップで廊下を掃除した。子どもを起こさないためかもしれない。',
+    'モップで廊下を掃除した。子どもを起こさないようにするためだと聞いた。',
+    'ほこりを吸い取るために、掃除機で廊下を掃除した。',
+    '外出先で確認できるように、モップで廊下を掃除した。',
+])
+def test_an_intent_or_an_outcome_cannot_replace_the_owners_explicit_choice(text):
+    assert not comparison([text, ''.join(GOALS[1][1])])
+
+
+def test_postposed_purpose_needs_both_sentences_and_no_disputed_or_missing_source():
+    fields = [_field(i, i, row[0], 'memo') for i, row in enumerate(GOALS[-1], 1)]
+    roots = {i: [('RECORDED', part + '。') for part in field['text'].rstrip('。').split('。')]
+             for i, field in enumerate(fields, 1)}
+
+    def eligible(first):
+        return list(structures(dict(fields=fields), dict(roots) | {1: first}, set()))
+
+    assert eligible(roots[1])
+    assert not eligible(roots[1][:1])
+    assert not eligible(roots[1][1:])
+    assert not eligible([('PERSON_WISH', roots[1][0][1]), roots[1][1]])
+    assert not eligible([roots[1][0], (None, roots[1][1][1])])
+    assert not eligible([roots[1][0], roots[2][1]])
+    assert not eligible([roots[1][0], ('RECORDED', '予定を見渡すためだ。')])
+
+
+def test_explicit_goal_and_separate_note_do_not_share_an_explanation():
+    result = comparison([''.join(GOALS[1][0]), '時間がなかった。掃除機で廊下を掃除した。'])
+    assert result['contexts'] == [['行動の目的', '子どもを起こさないように'], ['一緒に書いたこと', '時間がなかった']]
+    for text in (result['description'], result['detail']):
+        assert '「時間がなかった」' in text and '時間がなかったので' not in text
+    assert not comparison(['漢字を覚えるために、ノートで英単語を勉強した。', ''.join(GOALS[2][0])])
+    assert not comparison(['今週の支出を確認するために、ノートに予定を書いた。', GOALS[3][1][0]])
