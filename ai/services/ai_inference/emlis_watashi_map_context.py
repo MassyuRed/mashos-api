@@ -209,9 +209,12 @@ def _place_account(row):
 
     topics = row.get('category')
     memo, action = (row.get(k) or '' for k in _FIELDS)
+    # In a fully parsed reason + completed action, したい qualifies
+    # the purpose only. All qualifiers on the action still apply.
+    context = re.sub(r'したい(?:ので|から)、?$', '', memo)
     if (not isinstance(topics, list) or len(topics) != 1 or topics[0] not in _TOPICS
             or not action or not (_WANT_LINK.search(memo) or re.search(r'た(?:くな)?かった(?:ので|から|ため)、?$', memo))
-            or not source_context_allows_finite_hints(memo, action)):
+            or not source_context_allows_finite_hints(context, action)):
         return None
     scene = read(memo + action)
     if scene and scene.reason.endswith(('たかった', 'たくなかった')):
@@ -231,7 +234,8 @@ def _place_points(projection, scene):
     refs = axis['node_refs']
     nodes = {n['node_ref']: n for n in projection['nodes']}
     links = [e for e in projection['edges'] if e['from_ref'] in refs or e['to_ref'] in refs]
-    if (len(refs) != 4 or len(set(refs)) != 4 or len(links) != 3 or not set(refs) <= nodes.keys()
+    if (len(refs) not in (3, 4) or len(set(refs)) != len(refs)
+            or len(links) != len(refs) - 1 or not set(refs) <= nodes.keys()
             or any(e['label'] != PLACE_EDGE or e['relation_kind'] != 'CONTEXT_CONTRAST'
                    or [e['from_ref'], e['to_ref']] != refs[i:i+2] for i, e in enumerate(links))):
         return None

@@ -66,6 +66,7 @@ def test_an_invitation_decision_and_a_theme_limit_can_use_different_amounts_of_c
         for answer, value in [
             (_HOURS, '1時間半'), ('２時間くらいなら無理なく参加できます。', '２時間くらい'),
             ('90分なら一緒にいられます。', '90分'),
+            ('長くても90分。訂正、「長くても90分」ではなく「長くても60分」です。', '長くても60分'),
             ('120分だったら平気です。', '120分'), ('2時間なら一緒に過ごせる。', '2時間'),
             (_HOURS + '訂正、「1時間半」ではなく「1時間まで」です。', '1時間まで'),
         ]:
@@ -118,28 +119,36 @@ def test_a_previous_decision_prompt_does_not_transfer_a_reason_for_checking_the_
     assert not run(rows, ask(quote='断った'))[0].candidate
 
 
-def test_invitation_reply_and_personal_estimate_have_separate_map_evidence(choice_sql_source, monkeypatch):
+@pytest.mark.parametrize("record, prompt, reason, time, description, value", [
+    (_RECORD, _ASK, "先約があったからです。", _HOURS,
+     "会費と終了時刻を確認したあと、食事の誘いを断りました。先約があったからです。", "1時間半"),
+    ("友達から映画に誘われた。上映時間を調べてから断った。", "友達から映画に誘われ、上映時間を調べたあと、断ったのはなぜですか？",
+     "終電に間に合わないと思ったからです。", "長くても90分くらいです。",
+     "上映時間を調べたあと、映画の誘いを断りました。終電に間に合わないと思ったからです。", "長くても90分くらい"),
+])
+def test_invitation_reply_and_personal_estimate_have_separate_map_evidence(
+        choice_sql_source, monkeypatch, record, prompt, reason, time, description, value):
     sql_script(choice_sql_source, '20261121194000_deep_insight_question_by_id.sql')
     saved, call, answers = _save_deep_answers(
-        choice_sql_source, monkeypatch, quote='断った', record_text=_RECORD, record_target=_ASK,
+        choice_sql_source, monkeypatch, quote='断った', record_text=record, record_target=prompt,
         theme_name=_THEME, scene='invitation', theme_angle='boundary', theme_body=_OLD,
-        answers_by_lane=[('records', '先約があったからです。'), ('theme', _HOURS)])
+        answers_by_lane=[('records', reason), ('theme', time)])
     for tier in ('plus', 'premium'):
         _execute(choice_sql_source, 'update public.profiles set subscription_tier=$2 where id=$1', OWNER, tier)
         view = maps.map_response_for_renderer(asyncio.run(maps.ensure_map(OWNER, ensure=False)), 'semantic.v3')
         assert view['report_id'] == saved['report_id'] and view['map_subscription_tier'] == tier
         past, estimate = view['meta']['overview']['primary_structures']
         assert past['scope'] == 'in_this_record'
-        assert past['description'] == '会費と終了時刻を確認したあと、食事の誘いを断りました。先約があったからです。'
+        assert past['description'] == description
         assert estimate['scope'] == 'self_report'
-        assert estimate['description'] == '友達と食事に行くなら、無理なく一緒に過ごせそうなのは「1時間半」です。'
+        assert estimate['description'] == f'友達と食事に行くなら、無理なく一緒に過ごせそうなのは「{value}」です。'
         assert all(axis['description'] in view['content_text'] for axis in (past, estimate))
         nodes = {node['node_ref']: node for node in view['meta']['nodes']}
         edge, = view['meta']['edges']
-        assert nodes[edge['to_ref']]['explanation'] == _RECORD
+        assert nodes[edge['to_ref']]['explanation'] == record
         ref, = estimate['node_refs']
         assert nodes[ref]['title'] + 'です。' == estimate['description']
-        for node, expected in ((edge['from_ref'], _ASK), (ref, _LEAD + _BODY)):
+        for node, expected in ((edge['from_ref'], prompt), (ref, _LEAD + _BODY)):
             raw = call('analysis_cumulative_evidence', p_id=view['report_id'], p_node=node)
             item, = maps._project_evidence(OWNER, raw)
             question, answer = answers[item['id']]
@@ -243,3 +252,16 @@ def test_each_way_of_meeting_keeps_the_one_limit_on_its_own_choice():
         assert [e['visible_condition_labels'] for e in scenario['edges']] == [[_LIMIT], []]
         assert scenario['nodes'][1]['visible_label'] in text
         assert text.count(scenario['nodes'][2]['visible_label']) == 1
+
+
+@pytest.mark.parametrize("limit", ["一緒に過ごせるのは90分まで。", "一緒に過ごせるのは長くても90分です。",
+                                    "会える時間は最大で１時間半です。", "参加時間は2時間まで。訂正、90分まで。",
+                                    "会えるのは2時間まで。訂正、長くても90分です。", "会えるのは2時間まで。訂正、90分が限度です。"])
+def test_only_shared_movie_time_counts_against_the_personal_limit(limit):
+    wish = _WISH.replace('食事', '映画')
+    for option in ("友達と2時間の映画を観ることにします。", "友達と2時間の映画を見ると伝えます。",
+                   "友達と2時間の映画を観ます。", "2時間の映画を見に行きます。", "90分の映画を観ます。その後さらに1時間お茶をします。"):
+        result = evaluate(wish, limit, option)
+        assert result.status is EngineStatus.QUESTION_PENDING and result.artifact is None
+    for option in ("友達と90分の映画を観ます。", "友達は2時間の映画を観ます。", "2時間の映画は断ります。", "一人でゆっくり2時間の映画を観ます。"):
+        assert evaluate(wish, limit, option).status is EngineStatus.GENERATED

@@ -11527,6 +11527,11 @@ def preserve_received_answer_reason(reply, request, prepared=None, *, combined=F
             else:
                 response = _choice_after_question(thread.original.normalized_current_input, question, reply.text,
                                                   thread.answers[0].source.answer_text_private.strip(), combined=combined)
+            if combined and request.polite_observation and not control.admitted_history:
+                # A generic acknowledgement would erase a verified draft
+                # before it reaches the final voice and attribution review.
+                from .receiving_news import receive_named_answer
+                response = receive_named_answer(json.loads(request.material_json), reply.text) or response
             if response:
                 try:
                     if earlier:

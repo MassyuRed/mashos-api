@@ -252,3 +252,30 @@ def test_complete_thought_is_reviewed_before_the_repeat_can_be_compared():
         else:
             unit["evidence"].pop()
         assert not compared(preview_repeated_places(source, altered))
+
+
+DIARIES = [
+    ('ひとりで集中したいので、', '自宅で日記を書いた。', ['仕事']),
+    ('家族に迷惑をかけたくなくて、', '書斎で日記を書いた。', ['仕事']),
+    ('一人で集中したくて、', 'カフェで日記を書いた。', ['趣味']),
+    ('静かな場所で書きたくて、', '図書館で日記を書いた。', ['趣味']),
+]
+
+
+@pytest.mark.parametrize('rows', [DIARIES[::2], DIARIES[:3], DIARIES])
+def test_same_reason_across_settings_survives_reread(monkeypatch, rows):
+    saved = _save(monkeypatch, rows)
+    for plan in ('plus', 'premium'):
+        graph, body = map_projection_for_plan(json.loads(json.dumps(saved)), plan)
+        assert len(graph['edges']) == len(rows) - 1
+        assert [n['explanation'] for n in graph['nodes']] == [m+a for m,a,_ in rows]
+        assert all(x in body for x in ('仕事', '自宅', '趣味', 'カフェ', '一人で集中したかった'))
+        assert '集中できた' not in body
+        if plan == 'premium':
+            assert '仕事では自宅で、趣味ではカフェで日記を書きました' in body
+            assert body.count('一人で集中したかった') == 1
+
+
+@pytest.mark.parametrize('last', [None, '仕事'])
+def test_missing_or_same_topic_cannot_create_a_new_context(last):
+    assert not compare_places([m+a for m,a,_ in DIARIES[:3]], ['仕事','仕事',last])

@@ -847,13 +847,16 @@ _SHIFT_OFFER = re.compile(
 _OUTING_LIMIT = re.compile(
     rf'(?:(?:私|自分)が)?(?:(?:{_PERSON})と)?'
     r'(?:(?:(?:一緒に)?(?:過ごせる|いられる)|会える|参加できる|滞在できる)(?:時間|の)|'
-    r'一緒に過ごす時間|参加時間|滞在時間|参加)は' + _HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
+    r'一緒に過ごす時間|参加時間|滞在時間|参加)は'
+    r'(?:(?:長くても|最大で?|最長で?)|(?=[0-9]+(?:時間(?:半|[0-9]+分)?|分間?)(?:まで|以内|だけ|が限度)))'
+    + _HELP_SPAN + r'(?:まで|以内|だけ|が限度)?(?:です)?')
 # A positive offer of the writer's time. A three-hour event, a train ride
 # or a friend's own plans do not establish how long the writer would stay.
 _OUTING_OFFER = re.compile(
     _HELP_SPAN + r'(?:だけ|ほど|程度|くらい|ぐらい|以内|まで)?(?:なら)?[、 ]*'
     rf'(?:(?:{_PERSON})と)?(?:一緒に)?'
-    r'(?:(?:過ごし|会い|参加し|滞在し|食事を?し|お茶を?し|話し|食事を楽しみ|お茶を楽しみ|一緒にい)ます|'
+    r'(?:(?:の)?映画を(?:観|見)(?:ます|る|に行きます|に行く)|映画館で過ご(?:します|す)|'
+    r'(?:過ごし|会い|参加し|滞在し|食事を?し|お茶を?し|話し|食事を楽しみ|お茶を楽しみ|一緒にい)ます|'
     r'過ごす|会う|参加する|滞在する|食事を?する|お茶を?する|一緒にいる|'
     r'(?:過ごせ|会え|参加でき|滞在でき|いられ)(?:る|ます)|'
     r'の(?:食事会?|会食|ランチ|夕食|飲み会|お茶|コース)(?:に(?:参加し|行き)ます|を(?:楽しみ|提案し|予約し)ます))'
@@ -887,7 +890,7 @@ class _HelpOffer:
             actors = re.findall(rf'({_PERSON}|主催者|担当者|私|自分|わたし)(?:が|は)', before + offer[0])
             if actors and actors[-1] not in ('私', '自分', 'わたし'):
                 continue
-            if self.action is _OUTING_OFFER and re.search(r'(?:一人で|ひとりで|自宅で|家で|休憩に|移動に)[、 ]*$', before):
+            if self.action is _OUTING_OFFER and re.search(r'(?:一人で|ひとりで|自宅で|家で|休憩に|移動に)[、 ]*(?:ゆっくり|のんびり)?[、 ]*$', before):
                 continue
             if self.minutes is None:
                 return True
@@ -953,7 +956,11 @@ def _time_allowance(fields, rule):
             if span:
                 allowances.append(_help_minutes(span))
             elif previous_time and part.startswith(('訂正、', '修正、')):
-                span = rule.fullmatch(part[3:]) or _REVISED_HELP.fullmatch(part[3:])
+                revision = part[3:]
+                span = rule.fullmatch(revision)
+                if not span:
+                    span = (rule.fullmatch('会えるのは' + revision) if rule is _OUTING_LIMIT
+                            else _REVISED_HELP.fullmatch(revision))
                 if span:
                     allowances[-1] = _help_minutes(span)
             previous_time = bool(span)

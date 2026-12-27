@@ -5713,7 +5713,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if (experience and experience.reflection == 'waiting_reply' and not replay_experience_reason
             and fields.get('emotions') != ['不安']):
         experience = None
-    if experience and experience.reflection == 'receiving_news' and not replay_experience_reason:
+    if experience and experience.reflection in ('receiving_news', 'named_concern') and not replay_experience_reason:
         from . import receiving_news
         if not receiving_news.read(fields):
             experience = None

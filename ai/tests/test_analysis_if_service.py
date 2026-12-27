@@ -2,10 +2,9 @@
 import asyncio
 import copy
 from dataclasses import asdict, replace
-from datetime import datetime, timezone
 import json
 import importlib.util
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
 
 import httpx
@@ -17,6 +16,7 @@ from analysis_if_model_source import SelfHostedAnalysisIfModelSource
 from analysis_observed_service import private_storage_evidence
 import analysis_cumulative_service as cumulative
 from test_analysis_cumulative import OWNER, source_snapshot
+from test_emlis_two_preparations import consent as consent  # noqa: F401
 from test_analysis_if_routes import duplicate_action_packet, duplicate_two_step_packet, packet, response
 
 
@@ -161,6 +161,12 @@ class MemoryRpc:
                 operation['artifact_id']=identity
             return identity
         raise AssertionError(name)
+
+
+@pytest.fixture
+def transport_consent(consent):
+    # Bind and reset the receipt in the same fixture context.
+    consent(OWNER)
 
 
 @pytest.fixture
@@ -992,7 +998,7 @@ async def test_nonmember_selection_and_corrupt_saved_data_fail_closed(setup):
 
 
 @pytest.mark.asyncio
-async def test_actual_if_transport_is_one_bounded_request_with_bound_receipt(setup):
+async def test_actual_if_transport_is_one_bounded_request_with_bound_receipt(setup, transport_consent):
     base,rpc=setup
     calls=[]
     async def handler(req):
@@ -1018,7 +1024,7 @@ async def test_actual_if_transport_is_one_bounded_request_with_bound_receipt(set
 @pytest.mark.parametrize('selector,budget', [('self_hosted.v1', 2048),
     ('self_hosted.semantic.v1', 4096)])
 async def test_configured_if_transport_matches_existing_analysis_server_budget(setup, monkeypatch,
-        selector, budget):
+        selector, budget, transport_consent):
     """Use the real request handler in memory: no socket, GPU or model call."""
     from io import BytesIO
     from types import SimpleNamespace
@@ -1070,7 +1076,7 @@ async def test_configured_if_transport_matches_existing_analysis_server_budget(s
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize('failure',['status','truncated','wrong_model','tool'])
-async def test_transport_failure_never_retries_or_saves(setup,failure):
+async def test_transport_failure_never_retries_or_saves(setup,failure, transport_consent):
     base,rpc=setup
     calls=[]
     async def handler(req):

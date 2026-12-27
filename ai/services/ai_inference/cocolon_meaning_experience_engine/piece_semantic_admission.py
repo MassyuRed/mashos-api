@@ -263,7 +263,7 @@ _MEASURE_SPACE = re.compile(r'(?<=[一-龥々ぁ-んァ-ヴー]) (?=[0-9])|(?<=[
 def _same_digit_spacing(original, block):
     # Allow one ASCII space at a digit / Japanese boundary. Never join
     # two runs of digits or change a quantity, sign, date or unit.
-    if type(block) is not str or len(block) > len(original) + 4:
+    if type(block) is not str or len(block) > len(original) + 2 * len(re.findall(r'[0-9０-９]+', original)):
         return False
 
     def comparable(value):

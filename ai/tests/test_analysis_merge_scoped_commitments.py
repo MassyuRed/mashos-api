@@ -21,6 +21,7 @@ from analysis_plan_source_choices import WholeMapTitle
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
 from test_analysis_cumulative import OWNER, source_snapshot
+import health_consent_guard as guard
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
 from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_node_local_v4_phases import response
@@ -397,6 +398,23 @@ def test_grouped_merge_links_only_own_complete_lending_reflection(variant):
     assert proof['witnessed_grouped_self_report'] == root
     edge = group['edges'][1]
     assert (edge['from'], edge['to'], edge['relation_kind']) == ('n1', 'n3', 'SHARED_MEANING')
+
+
+@pytest.fixture(autouse=True)
+def _map_owner_consent(monkeypatch):
+    # Only these tests' synthetic owner may send the recorded model requests.
+    import httpx
+
+    async def receipt(name, payload, **kwargs):
+        assert name == 'emlis_server_health_consent' and payload == {'p_user_id': OWNER}
+        return httpx.Response(200, json=dict(version='test-only', revision=1, granted=True))
+
+    monkeypatch.setattr(guard, 'sb_post_rpc', receipt)
+    token = guard.bind_owner(OWNER, 'test-only', 1)
+    try:
+        yield
+    finally:
+        guard.reset_owner(token)
 
 
 @pytest.fixture

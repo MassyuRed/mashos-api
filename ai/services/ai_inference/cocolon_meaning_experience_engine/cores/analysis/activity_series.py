@@ -84,7 +84,7 @@ def _same_place(a, b, left, right):
 
 def compare_places(texts, topics):
     """No place is inferred from a category or from a neighbouring entry."""
-    if len(texts) in (5, 6):
+    if 5 <= len(texts) <= 8:
         from .activity_place_groups import comparison
         return comparison(texts, topics)
     scenes = [places.read(text) for text in texts]
@@ -92,9 +92,18 @@ def compare_places(texts, topics):
     if (not 3 <= count <= 4 or count != len(topics)
             or not all(s and s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
             or len({s.plain for s in scenes}) != 1
-            or len({places._place_key(s.place) for s in scenes}) != len({s.place for s in scenes})
-            or len({places._reason_key(s.reason) for s in scenes}) != count):
+            or len({places._place_key(s.place) for s in scenes}) != len({s.place for s in scenes})):
         return
+    reasons = [places._reason_key(s.reason) for s in scenes]
+    if len(set(reasons)) != count:
+        # The same wish can explain two places across distinct, explicit settings.
+        # Do not use a missing setting or a repeat in one setting as a contrast.
+        for reason in set(reasons):
+            labels = [t for r, t in zip(reasons, topics, strict=True) if r == reason]
+            if len(labels) > 1 and (not all(labels) or len(set(labels)) != len(labels)):
+                return
+        from .activity_place_groups import comparison
+        return comparison(texts, topics)
     titles = [places._caption(s, t) for s, t in zip(scenes, topics, strict=True)]
     labels = [f'{s.reason}ので、{title}' for s, title in zip(scenes, titles, strict=True)]
     summaries = [f'{_lead(t)}{s.reason}ので、{s.place}で{s.polite}。'
@@ -196,7 +205,9 @@ def project(axis, section, nodes, links, tier):
                 or link['explanation'] != series['captions'][i]):
             return
     if tier == 'premium':
-        section['description'] = series['detail']
+        section['description'] = series.get('premium_reading', series['detail'])
+    elif tier == 'plus' and 'plus_reading' in series:
+        section['description'] = series['plus_reading']
     for i, node in enumerate(nodes):
         node['title'] = series['titles'][i]
         node['summary'] = series['details' if tier == 'premium' else 'summaries'][i]

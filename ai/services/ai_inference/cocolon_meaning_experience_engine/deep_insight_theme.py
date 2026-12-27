@@ -1126,7 +1126,7 @@ THEME_VERIFIED_BODIES = {
 # target. Keep those exact drafts available for correction before review.
 THEME_CLARIFIED_FORMS = {
     ("人間関係", "late", "boundary"): "相手から連絡がないままなら、約束の時刻から何分くらい待てそうですか？",
-    ("人間関係", "listening", "boundary"): "その場で話を聞くとしたら、何分くらいなら無理なく時間を取れそうですか？",
+    ("人間関係", "listening", "boundary"): "その場で無理なく時間を取れるのは、何分くらいですか？",
     ("仕事・学び", "interrupt", "boundary"): "その場で答えるなら、何分くらいまで時間を取れそうですか？",
     ("これからのこと", "long_trip", "boundary"): "予定を空けられそうなのは、長くて何日くらいですか？",
     ("人間関係", "shared_news", "boundary"): "その知らせについて、どこまで詳しく伝えたいですか？",
@@ -1601,6 +1601,7 @@ _EARLIER_TRIP = {
     ("これからのこと", "long_trip", "boundary"): "長くて何日くらいの旅行なら、予定を組めそうですか？",
 }
 _EARLIER_THEME_BODIES = (
+    {("人間関係", "listening", "boundary"): "その場で話を聞くとしたら、何分くらいなら無理なく時間を取れそうですか？"},
     _EARLIER_TRIP, _EARLIER_MENTOR, _EARLIER_MENTOR_SCOPE, _EARLIER_SHIFT,
     _EARLIER_INVITATION, _PREVIOUS_INVITATION, _EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY,
     _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT,

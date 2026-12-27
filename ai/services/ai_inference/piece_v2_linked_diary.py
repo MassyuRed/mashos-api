@@ -187,12 +187,14 @@ _INTENT_ACTIVITY = (
     ('', '散歩を?し', '散歩を?しよう', '散歩を?する',
      rf'散歩(?:を?し|が?でき)(?:た|なかった|{_POLITE_PAST})|(?:散歩[はを])?やめた'),
 )
+_INTEGER = r'(?:[1-9１-９][0-9０-９]{0,2}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])'
+_TIME_UNIT = r'(?:分間?|時間(?:半|[1-5１-５]?[0-9０-９]分)?)'
+_APPROX = r'(?:くらい|ぐらい|ほど|程度)?'
 _QUANTITY = (r'(?:(?:[0０]|[1-9１-９][0-9０-９]{0,2})[.．][0-9０-９]{1,2}(?=[ 　]{0,2}(?:キロ|km))|'
              r'[1-9１-９][0-9０-９]{3,4}(?=[ 　]{0,2}歩)|'
-             r'[1-9１-９][0-9０-９]{0,2}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])'
-             r'[ 　]{0,2}(?P<unit>分間?|時間(?:半|[1-5１-５]?[0-9０-９]分)?|ページ|行|回|個|冊|曲|枚|'
+             rf'{_INTEGER})[ 　]{{0,2}}(?P<unit>{_TIME_UNIT}|ページ|行|回|個|冊|曲|枚|'
              r'キロ(?:メートル)?|メートル|km|歩|駅分)'
-             r'(?:くらい|ぐらい|ほど|程度)?(?P<limit>しか|だけ)?')
+             rf'{_APPROX}(?P<limit>しか|だけ)?')
 # The caller makes the whole amount optional, including the suffix.
 _GOAL = rf'(?:(?P<amount>約?{_QUANTITY})(?:(?<=だけ)でも)?)'
 
@@ -498,10 +500,21 @@ _LIMIT_STATE = re.compile(
     r'(?:雨|雪)が降ってきた|(?:頭|お腹|腰|足)が痛かった)')
 _LIMIT_LINK = re.compile(_MOOD_LEAD + r'(?:(?:頭|お腹|腰|足)が痛くて|(?:時間|体力|気力)がなくて)、?')
 _PAUSE_WORDS = re.compile(r'途中|半分|かけ[たて]|切り上げ|中断|いったん|一旦|早めに')
+# A rest has its own duration. It can neither replace the activity's
+# counter nor serve as evidence of returning to the activity.
+_BREAK_DURATION = rf'(?:約[ 　]{{0,2}})?{_INTEGER}[ 　]{{0,2}}{_TIME_UNIT}{_APPROX}(?:だけ)?'
+_BREAK_AT = r'(?:(?:ベンチ|公園|家|自宅)で)?'
+_BREAK_LEAD = rf'{_BREAK_AT}(?:少し|しばらく|いったん|一旦|{_BREAK_DURATION})?'
+_BREAK_NOUN = rf'{_BREAK_AT}(?:{_BREAK_DURATION}の?)?休憩を'
+_BREAK_PAST = (rf'(?:{_BREAK_LEAD}(?:休んだ|休みました|(?:ひと休み|休憩)し(?:た|ました))|'
+               rf'{_BREAK_NOUN}(?:挟んだ|はさんだ|取った|とった|入れた))')
+_BREAK_LINK = (rf'(?:(?:{_BREAK_LEAD}(?:休んで|休憩して|ひと休みして)|'
+               rf'{_BREAK_NOUN}(?:挟んで|はさんで|取って|とって|入れて))(?:から)?|'
+               rf'{_BREAK_AT}{_BREAK_DURATION}(?:休んだ|休憩した|の休憩の)(?:あと|後)(?:に|で)?)')
 _FOLLOW_UP = (
-    r'(?:(?:いったん|一旦|少し|しばらく)?(?:休んだ|休憩した)|(?:家に|自宅に)?帰った|'
+    rf'(?:{_BREAK_PAST}|(?:家に|自宅に)?帰った|'
     r'(?:今日は|今回は)?(?:そこで|ここで)(?:やめた|切り上げた)|'
-    r'(?:(?:(?:少し|しばらく)?(?:休んでから|休憩してから)|その後|(?:翌朝|翌日)[はも]?|あとで|後で)、?)?'
+    rf'(?:(?:{_BREAK_LINK}|その後|(?:翌朝|翌日)[はも]?|あとで|後で)、?)?'
     r'再開(?:した|できた|しなかった|できなかった)|まだ再開(?:して|できて)い?ない|'
     r'(?:明日|週末|あとで|後で)再開することにした|'
     r'(?:続き|残り)[はを](?:(?:明日|翌日|翌朝|週末|あと|後)に(?:した|回した|持ち越した)|'
@@ -514,9 +527,7 @@ _MEASURED_FOLLOW = re.compile(_MEASURED_FIRST + _FOLLOW_UP)
 # A date or an explicit break must separate the attempts. A decision to
 # resume is not a second attempt, even if it also mentions a quantity.
 _LATER_ACTIVITY = rf'(?:(?:翌日|翌朝|翌晩|次の日|次の朝|週末|{_TIME})(?:は|に|から)?|その後|あとで|後で)、?'
-_ACTIVITY_BREAK = (
-    r'(?:(?:ベンチ|公園|家|自宅)で)?(?:少し|しばらく|いったん|一旦)?'
-    r'(?:(?:休んで|休憩して|ひと休みして)(?:から)?、?|(?:休んだ|休憩した|ひと休みした)。)')
+_ACTIVITY_BREAK = rf'(?:{_BREAK_LINK}、?|{_BREAK_PAST}。)'
 _ACTIVITY_DEFERRED = (
     r'(?:続き|残り)[はを](?:明日|翌日|翌朝|夜|週末|あと|後)に(?:した|回した|持ち越した)。')
 _MEASURED_RESUMED = re.compile(

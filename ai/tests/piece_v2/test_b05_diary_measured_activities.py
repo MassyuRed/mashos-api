@@ -14,6 +14,22 @@ saved_piece_visual_db = saved.saved_piece_visual_db
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo,action,join', [
+    ('今日は本を26ページ読むつもりだったけど、', '６ページ読んで、5分休んでからもう13ページ読んだ。', True),
+    ('昨日は日記を18行書きたかったけど、', '２行だけ書いた。15分休憩した。あとで続きを８行書いた。', True),
+    ('今日は４キロ走る予定だった。', 'でも、１キロ走って、ベンチで10分間休んでからもう２キロ走った。', False),
+    ('今日は小説を35ページ読む予定だったけど、', '12ページ読んで、10分ほど休憩してからもう４ページ読んだ。', True),
+    ('ギターを５曲弾くつもりだったけど、', '２曲弾いて、五分休んでから１曲弾いた。', True),
+    ('今日はスクワットを40回するつもりだったけど、', '15回して、２分休憩してからさらに10回した。', True),
+    ('今日は英語を40分勉強する予定だったけど、', '10分勉強して、5分間休憩してから15分勉強した。', True),
+    ('今日は泳ぎたかったけど、', '200メートル泳いで、５分だけ休んでから100メートル泳いだ。', True),
+    ('今日は60分歩くつもりだったけど、', '20分歩いて、公園で10分休んだ。', True),
+    ('午前中は写真を40枚撮る予定でしたが、', '７枚だけ撮りました。10分間休憩しました。午後にさらに６枚撮りました。', True),
+    ('今朝はピアノを40分弾く予定だったけど、', '５分弾いて、30分休んでから再開した。', True),
+    ('今日は20分歩きたかったけど、', '８分歩いて、３分休憩した。', True),
+    ('本を45ページ読む予定だったけど、', '12ページ読んで、10分の休憩を挟んで、さらに８ページ読んだ。', True),
+    ('今日は原稿を15行書くつもりだったけど、', '３行書いて、10分間の休憩の後に、さらに５行書いた。', True),
+    ('今夜は20分歩くつもりだったけど、', '10分歩いて、５分ほど休憩をとって、もう５分歩いた。', True),
+    ('今朝は本を30ページ読みたかったけど、', '６ページ読んで、１０分休んだ後で、さらに８ページ読んだ。', True),
     ('本を25ページ読むつもりだったけど、', '８ページ読んで、少し休んでからもう５ページ読んだ。', True),
     ('今日は５キロ走る予定だったけど、', '２キロ走って、休憩してからあと１キロ走った。', True),
     ('日記を十行書きたかったけど、', '３行だけ書いた。夕食の後に続きを４行書いた。', True),
@@ -445,3 +461,35 @@ def test_restore_width_and_spaces_in_two_results_without_swapping_them():
     fields = dict(memo_0='本を ２５ ページ読むつもりだったけど、',
                   memo_action_1='8 ページ読んで、少し休んでからもう 5 ページ読んだ。')
     assert _make_piece(request, fields) == memo + action
+
+
+@pytest.mark.parametrize('pause', ['５時','５分後に','５ページ','０分','５分しか','妹が５分'])
+def test_pause_cannot_supply_an_actor_or_an_activity_measure(pause):
+    request = _request('本を20ページ読むつもりだったけど、', f'３ページ読んで、{pause}休んでから５ページ読んだ。', 'plus')
+    assert not linked_diary_fields(request.source)
+
+
+@pytest.mark.parametrize('changed', [
+    '６ページ読んで、6分休んでからもう13ページ読んだ。',
+    '６ページ読んで、13分休んでからもう5ページ読んだ。',
+    '６ページ読んで、休んでからもう13ページ読んだ。',
+    '19ページ読んだ。',
+])
+def test_cannot_exchange_or_drop_a_rest_duration(changed):
+    memo = '今日は本を26ページ読むつもりだったけど、'
+    request = _request(memo, '６ページ読んで、5分休んでからもう13ページ読んだ。', 'free')
+    with pytest.raises(ValueError):
+        _make_piece(request, dict(memo_0=memo, memo_action_1=changed))
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_each_number_can_have_its_own_boundary_spaces(tier):
+    memo = '今日は４キロ走る予定だった。'
+    action = 'でも、１キロ走って、ベンチで10分間休んでからもう２キロ走った。'
+    request = _request(memo, action, tier)
+    spaced = 'でも、1 キロ走って、ベンチで 10 分間休んでからもう 2 キロ走った。'
+    fields = dict(memo_0='今日は 4 キロ走る予定だった。', memo_action_1=spaced)
+    assert _make_piece(request, fields) == memo + '\n\n' + action
+    for altered in ('1 0 分間', '1 分間', '10 時間', '10  分間', '10 分後に', '-10 分間', '1.0 分間'):
+        with pytest.raises(ValueError):
+            _make_piece(request, dict(fields, memo_action_1=spaced.replace('10 分間', altered)))

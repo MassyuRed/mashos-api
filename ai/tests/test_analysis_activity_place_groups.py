@@ -1,4 +1,4 @@
-"""Five and six complete accounts stay on four points and keep all the originals."""
+"""Five through eight complete accounts stay on four points and keep all the originals."""
 
 from copy import deepcopy
 import json
@@ -32,6 +32,12 @@ DRAFTS = [
 ]
 
 
+EXTENDED = DRAFTS + [
+    ("静かな場所で集中したくて、", "カフェで原稿を書きました。", ["趣味"]),
+    ("同僚と話し合いながら進めたくて、", "会議室で原稿を書きました。", ["仕事"]),
+]
+
+
 def _capture(monkeypatch):
     artifacts = []
     build = maps.build_semantic_map
@@ -45,7 +51,7 @@ def _capture(monkeypatch):
     return artifacts
 
 
-@pytest.mark.parametrize("rows", [REPORTS, DRAFTS, DRAFTS[::-1]])
+@pytest.mark.parametrize("rows", [REPORTS, DRAFTS, DRAFTS[::-1], EXTENDED[:7], EXTENDED])
 def test_every_account_is_bound_to_its_original_fields_and_setting(monkeypatch, rows):
     artifacts = _capture(monkeypatch)
     saved = _save(monkeypatch, rows)
@@ -95,6 +101,15 @@ def test_every_account_is_bound_to_its_original_fields_and_setting(monkeypatch, 
                     scene = read(original)
                     assert scene.place in link["explanation"] and scene.reason in link["explanation"]
         assert all(word not in body for word in ("いつも", "集中できた", "相談できた", "成功した"))
+        if len(rows) >= 7:
+            assert body.count("原稿を書きました。") <= 2
+            assert "喫茶店を、" in body
+            if plan == "plus":
+                assert "書斎で原稿を書いたのは、仕事では" in body
+            else:
+                assert "一人で集中したかったとき、仕事では書斎で、趣味では図書館で" in body
+            assert view["overview"]["primary_structures"][0]["description"] != (
+                saved["overview"]["primary_structures"][0]["description"])
         if rows == REPORTS and plan == "plus":
             assert "静かな場所で作業したかったときも、先生と確認しながら進めたかったときも、図書館で" in body
         if rows == REPORTS:
@@ -114,9 +129,9 @@ def test_every_account_is_bound_to_its_original_fields_and_setting(monkeypatch, 
 
 def test_continuity_rechecks_the_old_text_before_expanding_the_same_four_anchors(monkeypatch):
     artifacts = _capture(monkeypatch)
-    for size in range(2, 7):
-        _save(monkeypatch, DRAFTS[:size])
-    for size in (5, 6):
+    for size in range(2, 9):
+        _save(monkeypatch, EXTENDED[:size])
+    for size in (5, 6, 7, 8):
         current = artifacts[size - 2]
         axes = json.loads(current.graph.overview_json)["primary_structures"]
         for prior in artifacts[:size - 2]:
@@ -132,7 +147,7 @@ def test_continuity_rechecks_the_old_text_before_expanding_the_same_four_anchors
             if len(proof[0]["records"]) in (2, 4):
                 changed = [dict(old[0], description=old[0]["description"] + "別の事情です。")]
                 assert reconcile_admitted_structure_order(current, changed, proof) is None
-    # Do not paste a six-account reading onto a graph missing one of them.
+    # Do not paste an eight-account reading onto a graph missing one of them.
     assert reconcile_admitted_structure_order(
         artifacts[-2], axes, json.loads(current.graph.meaning_review_json)[REVIEW_KEY]) is None
 
@@ -176,12 +191,12 @@ def test_explicit_refresh_proves_every_literal_from_the_shorter_map(monkeypatch,
 
 
 def test_no_subset_or_incomplete_confirmation_qualifies():
-    rows = DRAFTS + [("家族に迷惑をかけたくなくて、", "会議室で原稿を書きました。", ["仕事"])]
+    rows = EXTENDED + [("家族に迷惑をかけたくなくて、", "会議室で原稿を書きました。", ["仕事"])]
     fields = [_field(i+1, i//2+1, value, ("memo", "memo_action")[i % 2])
               for i, value in enumerate(part for row in rows for part in row[:2])]
     origins = {f["field"]: [("RECORDED", f["text"])] for f in fields}
     assert not list(structures({"fields": fields}, origins, set()))
-    for size in (5, 6):
+    for size in (5, 6, 7, 8):
         material = {"fields": fields[:2*size]}
         assert len(list(structures(material, origins, set()))) == 1
         assert not list(structures(material, origins, {size}))

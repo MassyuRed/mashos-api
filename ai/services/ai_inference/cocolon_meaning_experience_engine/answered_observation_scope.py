@@ -380,6 +380,32 @@ def _shared_practice(material):
     return f'{first.removesuffix("しました")}されたんですね。以前は、{details[0]}試していましたね。'
 
 
+_PAST_FEELING_NAMES = {
+    '悲しかった': '悲しさ', '寂しかった': '寂しさ', '怖かった': '怖さ',
+    '苦しかった': '苦しさ', 'つらかった': 'つらさ', '辛かった': 'つらさ',
+    '嬉しかった': '嬉しさ', '楽しかった': '楽しさ',
+}
+
+
+def _paired_reactions(scenes):
+    """Compare the two occasions only when each has its own simple pair.
+
+    Do not turn a change of time, negation, intensity or a correction into a
+    simultaneous feeling. Keep the first occasion separate in a longer reply.
+    """
+    if any(when != 'past' for _, _, when, _ in scenes):
+        return ''
+    pairs = []
+    for event, original, _, answer in scenes[-2:]:
+        first, second = (_PAST_FEELING_NAMES.get(value) for value in (original, answer))
+        if not first or not second or first == second:
+            return ''
+        pairs.append((event, first, second))
+    if set(pairs[0][1:]) == set(pairs[1][1:]):
+        return ''
+    return '、'.join(f'{event}ときには{first}と{second}を' for event, first, second in pairs) + '感じていたんですね。'
+
+
 def complete_answered_scenes(reply, request):
     """The first visible response needs every resolved occasion, even with a map.
 
@@ -427,4 +453,6 @@ def complete_answered_scenes(reply, request):
             lines.append(f'{event}ときは{original}のですね。今は{feeling}と聞かせてくださって、ありがとうございます。')
         else:
             lines.append(_scene_reception(scene))
+    if paired := _paired_reactions(scenes):
+        lines[-2:] = [paired]
     return replace(reply, text=(practice + '\n\n' if practice else '') + ''.join(lines))

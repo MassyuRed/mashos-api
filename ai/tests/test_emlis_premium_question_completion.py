@@ -5,7 +5,7 @@ import httpx
 import pytest
 
 from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource
-from test_emlis_natural_question_application import ACK, THREE, _question_only, natural_questions, qdb
+from test_emlis_natural_question_application import ACK, THREE, _question_only, natural_questions as natural_questions, qdb as qdb
 from test_emlis_natural_reply_application import _active_application_owner, _pre_rollout_application_owner
 from test_emlis_q2_application import answer, run
 
@@ -38,8 +38,14 @@ def test_premium_completion_keeps_answers_without_an_extra_body_question(natural
     two_answers_reply = '褒められたときは重く、誘われたときは怖かったんですね。'
     three_answers_reply = two_answers_reply + '頼まれたときの苦しさも聞かせてくださったんですね。'
     complete_count = 3 if finish == 'third-answer' else 2
-    expected = three_answers_reply if complete_count == 3 else two_answers_reply
-    draft = f'{expected}\n\n{extra}' if extra else expected
+    # The draft omits the initial feelings. Keep the incomplete model text
+    # separate from the grounded response shown and subsequently reread.
+    draft = three_answers_reply if complete_count == 3 else two_answers_reply
+    if extra:
+        draft += '\n\n' + extra
+    expected = '褒められたときは、嬉しくなくて、重く感じたんですね。'
+    expected += ('誘われたときには悲しさと怖さを、頼まれたときには寂しさと苦しさを感じていたんですね。'
+                 if complete_count == 3 else '誘われたときは、悲しくて、怖かったんですね。')
     requests = []
 
     def complete(request):
@@ -842,3 +848,14 @@ def test_listening_choice_keeps_earlier_advice_and_current_uncertainty_separate(
     assert '責任感' not in text and 'ほしいのかなと感じた' in text
     assert ('アドバイスをした' in text) == compare
     assert dto == run(owner.get(user, parent))
+
+
+@pytest.mark.parametrize('change', [
+    ('当番を頼まれた', '寂しかった', 'present', '苦しかった'),
+    ('当番を頼まれた', '少し寂しかった', 'past', '苦しかった'),
+    ('当番を頼まれた', '寂しかった', 'past', '苦しくなかった'),
+    ('当番を頼まれた', '寂しかった', 'past', '寂しかった'),
+])
+def test_paired_reactions_do_not_flatten_a_change_of_time_degree_or_negation(change):
+    from cocolon_meaning_experience_engine.answered_observation_scope import _paired_reactions
+    assert not _paired_reactions([('誘われた', '悲しかった', 'past', '怖かった'), change])
