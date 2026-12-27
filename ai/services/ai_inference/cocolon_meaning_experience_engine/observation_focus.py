@@ -282,6 +282,8 @@ def _explicit_pair(issued, current, memo, mood):
 
 def _specific_occasion(memo, answer, mood, degree):
     """Use the written circumstance once. Do not supply a cause or a result."""
+    if not _OCCASION.fullmatch(memo):
+        return None
     if mood == '不安':
         if '不安' in memo and (wait := _WAIT.fullmatch(answer)):
             return f'{wait[1]}が気にかかって、今は{degree}不安なんですね。'
@@ -312,7 +314,7 @@ def receive_short_record(source, text):
     if any(source.get(k) for k in ('prior_answers', 'past_user_records', 'interpretation_corrections',
                                    'user_frame_feedback')):
         return None
-    from .observation_setting import _context, _single_setting, _when, feeling_in_context
+    from .observation_setting import _single_setting, feeling_in_context
     current = source.get('current') or {}
     memo = (current.get('memo') or '').strip()
     action = (current.get('memo_action') or '').strip()
@@ -339,10 +341,16 @@ def receive_short_record(source, text):
             if settled := re.fullmatch(r'((?:延期になっていた|延びていた)(?:会議|打ち合わせ|面談|試験)の日程)が決ま(?:った|りました)。?', action):
                 return f'{settled[1]}が決まって、{degree}ほっとできたんですね。'
         return None
+    return _brief_state(match, mood, degree, _single_setting(current))
+
+
+def _brief_state(match, mood, degree, topic):
+    from .observation_setting import _context, _when
+    phrase = match['occasion']
     if not re.search(r'一息|安心|疲れ|不安|心細', phrase):
         return None
     when = _when(match)
-    place = _context(_single_setting(current))
+    place = _context(topic)
     lead = when + place + ('、' if when or place else '')
     if mood == '悲しみ' and '疲れ' in phrase:
         state = phrase.replace('疲れました', '疲れた')
@@ -444,6 +452,13 @@ def receive_focus(text, messages):
     degree = '少し' if feeling.startswith('少し') else 'とても' if feeling.startswith('とても') else ''
     mood = {'うれしい': '喜び', '悲しい': '悲しみ', '穏やか': '平穏',
             '腹立たしい': '怒り', '不安': '不安'}[feeling.removeprefix(degree)]
+    # A question supplied by the writer has no authority to start a
+    # thread. Reconstruct from a completely scoped short record, then
+    # run the normal receipt validation on the resulting reply.
+    if not action and re.search('[？?]', text) and (match := _OCCASION.fullmatch(memo)):
+        if answer:
+            return _specific_occasion(memo, answer, mood, degree) or text
+        return _brief_state(match, mood, degree, topic) or text
     if answer:
         if (_REPORT.search(text) or '自分の' in text
                 or (mood == '平穏' and re.search('ほっと|ホッと', memo)
