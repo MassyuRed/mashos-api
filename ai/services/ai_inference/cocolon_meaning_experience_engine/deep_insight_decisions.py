@@ -65,7 +65,7 @@ class Decision:
 # object. Do not infer an answer from a plan or a reply by someone else.
 _REQUEST = re.compile(
     rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
-    r"(?:頼まれ|依頼され)(?:た|ました)")
+    r"(?:頼まれ|依頼され|お願いされ)(?:た|ました)")
 # A check or consultation must be linked to the reply by an explicit
 # time marker. This says nothing about the advice or the reason.
 # Keep who checked the schedule distinct from whose schedule it was.
@@ -89,7 +89,7 @@ _ANSWER = (
     r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
 _DIRECT_REPLY = re.compile(
     rf"{_SELF}(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
-    r"(?:頼まれ|依頼され)(?:て、?|、|た(?:が|けど|けれども?)、)" + _ANSWER)
+    r"(?:頼まれ|依頼され|お願いされ)(?:て、?|、|た(?:が|けど|けれども?)、)" + _ANSWER)
 _ONLY_REPLY = re.compile(rf"(?:{_SELF})?" + _ANSWER)
 _REPLY_PREFIX = rf"(?:(?:{_SELF})?(?P<why>{_WHY}))?(?:{_SELF})?"
 _PAUSE = r"(?:いったん|一旦|一度)?(?:返事|返答)[をは](?:いったん|一旦|一度)?保留に?し"
@@ -270,7 +270,7 @@ class TaskReply(Decision):
         if not source_context_allows_finite_hints(text):
             return "quote_unbound"
         for clause in text.strip().removesuffix("。").split("。"):
-            if self.requester and re.search(r"依頼|頼まれ|断っ|断り|引き受け|理由|から(?:だ|です)?$", clause):
+            if self.requester and re.search(r"依頼|頼まれ|お願いされ|断っ|断り|引き受け|理由|から(?:だ|です)?$", clause):
                 # A second field naming only the shared task may concern either requester.
                 return "quote_unbound"
             if self.task in clause:
@@ -321,6 +321,11 @@ def task_replies(text):
     # exclude the verb in the matched check, and screen both sides.
     context = (text.rsplit("と話し合っ", 1)
                if request and reply and (reply["check"] or "").endswith("と話し合っ") else (text,))
+    # In the fully matched passive form お願いされた the character 願
+    # belongs to the request, not a wish. Check everything else verbatim,
+    # including the task itself. Never change the original citation.
+    if request and reply and text.startswith("をお願いされ", request.end("task")):
+        context = (context[0].replace("をお願いされ", "を頼まれ", 1), *context[1:])
     if request and reply and source_context_allows_finite_hints(*context):
         who, task, act = request["who"], request["task"], reply["reply"]
         if re.match(r"仮定|仮想|架空|訂正|例文|前者|後者|両方|片方", task):
@@ -487,7 +492,7 @@ def protected(text, quote):
         # With repeated requests for the same work a bare reply cannot
         # establish which request it answers, especially after a correction.
         if task := request.groupdict().get("task"):
-            if len(re.findall(re.escape(task) + r"を(?:頼まれ|依頼され)", text)) > 1:
+            if len(re.findall(re.escape(task) + r"を(?:頼まれ|依頼され|お願いされ)", text)) > 1:
                 return True
         elif (request["third"] or not source_context_allows_finite_hints(text)
               or re.search(r"仮の話|やめた|なくなった|本当は|実際は|訂正|だけ断", text)):

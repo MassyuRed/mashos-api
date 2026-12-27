@@ -473,3 +473,108 @@ def test_read_the_difference_behind_a_choice_only_after_matching_the_saved_evide
 ])
 def test_a_thought_cannot_supply_a_missing_action_or_another_persons_reason(text):
     assert not comparison([''.join(THOUGHTS[0][0]), text])
+
+
+TOPIC_PAIRS = [
+    [('出先で確認したいと思ったので、', 'スマホに予定をメモした。', ['仕事']),
+     ('家族にも見てほしいと思ったので、', 'ホワイトボードに予定をメモした。', ['趣味'])],
+    [('荷物を軽くしたいと思ったから、', 'タブレットで資料を読みました。', ['学習']),
+     ('画面を見たくないと思ったから、', '紙の本で資料を読みました。', ['仕事'])],
+    [('電車の中で復習したいと思ったので、', 'アプリで英単語を復習した。', ['学習']),
+     ('ゆっくり復習したいと思ったので、', '単語帳で英単語を復習した。', ['趣味', '学習'])],
+]
+
+def _save_topics(monkeypatch, entries):
+    from test_analysis_named_contacts import OWNER, source_snapshot, maps, core
+    import test_analysis_consultation_turns as turns
+
+    def prepare(records):
+        snapshot = source_snapshot(len(records), tier='plus')
+        for row, (memo, action, topics) in zip(snapshot['members'], entries, strict=True):
+            row['original'].update(memo=memo, memo_action=action, category=topics,
+                                   emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+        return maps.prepare_semantic_map(OWNER, snapshot,
+            prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+
+    monkeypatch.setattr(turns, '_prepare', prepare)
+    return turns._save([(memo, action) for memo, action, _ in entries], reading='activity_media')
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('entries,subjects,focus', [
+    (TOPIC_PAIRS[0], ['仕事の予定', '趣味の予定'], '誰が見るか'),
+    (TOPIC_PAIRS[1], ['学習用の資料', '仕事の資料'], '負担'),
+    (TOPIC_PAIRS[2], ['英単語の学習', '単語帳'], '復習のペース'),
+])
+def test_each_original_topic_follows_its_own_choice_and_never_supplies_the_reason(
+        monkeypatch, entries, subjects, focus, reverse):
+    if reverse:
+        entries, subjects = entries[::-1], subjects[::-1]
+    saved = _save_topics(monkeypatch, entries)
+    before = deepcopy(saved)
+    for tier in ('plus', 'premium'):
+        graph, body = map_projection_for_plan(saved, tier)
+        assert map_projection_for_plan(json.loads(json.dumps(saved)), tier) == (graph, body)
+        assert (focus in body) == (tier == 'premium')
+        edge, = graph['edges']
+        for n, (memo, action, topics), subject in zip(graph['nodes'], entries, subjects, strict=True):
+            assert n['explanation'] == memo + action
+            assert subject in n['title'] and subject in n['summary']
+            assert subject in body and subject in edge['explanation']
+            if len(topics) > 1:
+                assert '趣味' not in body + n['title'] + n['summary']
+                assert '学習' not in n['title'] + n['summary']
+        assert not any(word in body + json.dumps(graph, ensure_ascii=False)
+                       for word in ('学校', '職場', '上司', '趣味だから', '仕事だから', '家族が見た', '画面を見たかった'))
+    assert saved == before
+    saved['nodes'][0]['title'] = saved['nodes'][1]['title']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+def test_swapping_only_topics_does_not_move_the_reason_or_the_medium(monkeypatch):
+    original = TOPIC_PAIRS[0]
+    alternate = [(m, a, other[2]) for (m, a, _), other in zip(original, original[::-1], strict=True)]
+    for seq, first, second in [(original, '仕事', '趣味'), (alternate, '趣味', '仕事')]:
+        saved = _save_topics(monkeypatch, seq)
+        for tier in ('plus', 'premium'):
+            view, text = map_projection_for_plan(saved, tier)
+            assert first + 'の予定' in text and second + 'の予定' in text
+            assert first + 'の予定をスマホ' in view['nodes'][0]['title']
+            assert second + 'の予定をホワイトボード' in view['nodes'][1]['title']
+            assert '出先で確認したかった' in view['nodes'][0]['summary']
+            assert '家族にも見てほしかった' in view['nodes'][1]['summary']
+
+
+@pytest.mark.parametrize('categories', [[], ['学習', '趣味'], ['不明'], ['学校'], ['仕事', '仕事']])
+def test_the_caption_cannot_pick_a_single_topic_from_an_unresolved_selection(categories):
+    entries = TOPIC_PAIRS[0]
+    fields = [_field(i + 1, i // 2 + 1, value, ('memo', 'memo_action')[i % 2])
+              for i, value in enumerate(sum([row[:2] for row in entries], ()))]
+    roots = {f['field']: [('RECORDED', f['text'])] for f in fields}
+    rows = [dict(record=i, selected_categories=categories) for i in (1, 2)]
+    entry, = structures(dict(fields=fields, records=rows), roots, set())
+    assert all(topic not in entry['visible']['description'] for topic in categories)
+    assert not list(structures(dict(fields=fields, records=rows), {1: roots[1], 3: roots[3]}, set()))
+
+
+def test_school_is_a_place_only_when_it_is_written_as_one(monkeypatch):
+    records = [('学校では机が使えた。', '単語帳で英単語を復習した。', ['学習']),
+               ('電車の中は混んでいた。', 'アプリで英単語を復習した。', ['仕事'])]
+    saved = _save_topics(monkeypatch, records)
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(saved, tier)
+        assert '学校では机が使えた' in text and '学校では机が使えた' in graph['nodes'][0]['summary']
+        assert '学校' not in graph['nodes'][1]['summary']
+        assert '机が使えたので' not in text
+
+
+@pytest.mark.parametrize('note', [
+    '画面を見たくないと思ったので、母が紙の本で資料を読みました。',
+    '画面を見たくないと思ったから、紙の本で資料を読む予定でした。',
+    '画面を見たくないと思ったから、紙の本で資料を読みませんでした。',
+    '画面を見たくないと思ったから、紙の本で資料を読みました。訂正、読んでいない。',
+    '画面を見たくないと思った。紙の本で資料を読みました。',
+    '支出を確認したいと思ったから、紙の本で資料を読みました。',
+])
+def test_an_explicit_intention_cannot_replace_the_persons_actual_choice(note):
+    assert not comparison([''.join(TOPIC_PAIRS[1][0][:2]), note])

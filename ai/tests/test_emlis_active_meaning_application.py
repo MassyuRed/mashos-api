@@ -18,8 +18,9 @@ from cocolon_meaning_experience_engine.natural_reply import (
     prepare_natural_reply, system_message_for,
 )
 from test_emlis_q2_application import run
-from test_emlis_q3_application import qdb
-from test_emlis_natural_reply_application import natural_case, BODY
+from test_emlis_q3_application import qdb as qdb  # noqa: PLC0414
+from test_emlis_natural_reply_application import BODY
+from test_emlis_natural_reply_application import natural_case as natural_case  # noqa: PLC0414
 from test_emlis_interpretation_correction import correct
 
 
@@ -245,7 +246,7 @@ def test_corrected_circumstance_writer_retries_exact_prior_projection(natural_ca
     circumstance = '会議がうまくできませんでした'
     qdb.query("update public.emotions set memo=$2,memo_action='' where id=$1", [parent, feeling])
     initial = run(service.start(user, parent))
-    assert initial['pending_question']['text'] == 'どんなことがつらかったですか？'
+    assert initial['pending_question']['text'] == 'お仕事でどんなことがつらかったですか？'
     refined = run(answer(service, user, initial, circumstance))
     assert refined['body_state'] == 'REFINED' and refined['meaning_updated']
 

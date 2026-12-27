@@ -60,6 +60,7 @@ _TIME_TOPICS = {
     'leave_space': ('予定を入れない時間も残したいとき', '一日のうち用事に使いたい時間の目安'),
     'spare_time': ('空き時間に休む時間も残したいとき', '人のために使えそうな時間の目安'),
 }
+_ERRAND_COUNT = re.compile(rf'(?:{_AMOUNT}|[0０零])(?:件|つ)(?:くらい|ぐらい)?(?:まで|以内)?')
 _TASK_LIMIT = re.compile(r'(?:受付|発表|準備|後片付け|資料作り|資料の(?:作成|確認|チェック|下書き)|会場の設営|設営|連絡|案内)(?:だけ|まで)')
 _CRITERION = re.compile(r'(?:自分の)?(?:時間|予定|体力)に余裕がある(?:かどうか|こと)|'
                         r'(?:予定|都合|日程)が合う(?:かどうか|こと)|(?:自分の)?(?:予定|仕事|体調|空き時間|余裕)')
@@ -322,7 +323,7 @@ def _same_limit_kind(old, new):
     if _BEDTIME.fullmatch(old.translate(_NUMBER_WIDTH)) and _BEDTIME.fullmatch(new.translate(_NUMBER_WIDTH)):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _TIME_LIMIT, _YEN_LIMIT, _FREQUENCY))
+               for pattern in (_TASK_LIMIT, _TIME_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT))
 
 
 def _theme(theme, question, text):
@@ -423,6 +424,16 @@ def _single_theme(theme, question, text):
                 return '次に学ぶことを選ぶとき', '一度に無理なく学び始められそうなことの数', value
             if matches('change_habits'):
                 return '暮らしが変わるとき', '新しい暮らしでも無理なく続けられそうな習慣の数', value
+    # The day-off question asks for a count. Do not turn a reply to
+    # "when would you rest?" into the number of errands someone completed.
+    day_off = '日々の過ごし方', 'rest_day', 'boundary'
+    if (theme == day_off[0] and isinstance(issued, str) and '何件' in issued
+            and question == THEME_SCENE_WORDING[day_off] + '、' + THEME_TARGET_FORMS[day_off]):
+        if re.fullmatch(rf'(?:{_AMOUNT}|[0０零])', value):
+            value += '件'
+        if _ERRAND_COUNT.fullmatch(value):
+            return '休みの日の予定を立てるとき', '休む時間を残すために入れたい用事の数', value
+        return
     if re.fullmatch(_AMOUNT, value):
         # A number by itself only takes a unit explicitly requested by
         # the original question. A display edit cannot supply that unit.
@@ -766,7 +777,10 @@ def structures(material, origins, occupied):
             if not report:
                 continue
             title, criterion, value = report
-            if criterion in (_TIME_TOPICS['late'][1], _TIME_TOPICS['listening'][1]):
+            if criterion == '休む時間を残すために入れたい用事の数':
+                criterion = '休む時間も取れるように、用事を入れるなら'
+                label, detail = f'{criterion}「{value}」', f'「{value}」です。'
+            elif criterion in (_TIME_TOPICS['late'][1], _TIME_TOPICS['listening'][1]):
                 # Keep the limit hypothetical. No claim about what happened or
                 # about the other person's reasons for not showing up.
                 if criterion == _TIME_TOPICS['late'][1]:
