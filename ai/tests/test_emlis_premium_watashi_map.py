@@ -712,6 +712,12 @@ def test_premium_three_answer_thread_keeps_the_map_choice_after_a_present_feelin
             continue
         reply = _saved_map_reply(service, owner, current, result)
         previous_replies.append(reply['text'])
+        if not recorded:
+            body = reply['text']
+            assert '褒められたときは、嬉しくなくて、重く感じた' in body
+            assert '展示に誘われたときは悲しかった' in body and '今は怖い' in body
+            assert '片づけを頼まれたときは、寂しくて、苦しかった' in body
+            assert '物理的' not in body and '見返しを折るところまで' in body
         last = next(row['payload'] for row in stored['events'] if row['id'] == reply['event_id'])
         assert last['kokoro_comparison']['source_id'] == later
         assert last['watashi_map_reception']['binding']['report_id'] == report
