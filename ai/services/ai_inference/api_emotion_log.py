@@ -9,10 +9,12 @@ rename-safe / split-safe phase.
 from __future__ import annotations
 
 import asyncio
+import re
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
 from fastapi import FastAPI, Header, HTTPException, Response
+from pydantic import ConfigDict, Field, StrictInt
 
 from api_follow import (
     FriendUnreadMarkReadBody,
@@ -30,11 +32,37 @@ from api_follow import (
     _upsert_last_read_at,
     get_friend_unread_status_payload_for_user,
 )
+from emotion_follower_visibility import _query_result, _validate_feed_rows
 
 EmotionLogUnreadStatusResponse = FriendUnreadStatusResponse
-EmotionLogFeedMarkReadBody = FriendUnreadMarkReadBody
 EmotionLogFeedMarkReadResponse = FriendUnreadMarkReadResponse
 get_emotion_log_unread_status_payload_for_user = get_friend_unread_status_payload_for_user
+
+_PAGE_SIZE = 20
+_DISPLAYED_ONLY = "displayed_ids_only"
+
+
+class EmotionLogFeedMarkReadBody(FriendUnreadMarkReadBody):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    displayed_ids: Optional[list[StrictInt]] = Field(default=None, min_length=1, max_length=_PAGE_SIZE)
+
+
+async def _older_page(viewer: str, before_id: str) -> list[dict]:
+    if not re.fullmatch(r"[1-9][0-9]{0,18}", before_id) or int(before_id) >= 2**63:
+        raise HTTPException(422, "Invalid emotion log cursor")
+    cursor = int(before_id)
+    try:
+        rows = await _query_result("emlis_notice_page", {"p_viewer": viewer, "p_before": cursor})
+        if rows is None:
+            raise HTTPException(409, "Emotion log cursor no longer available")
+        _validate_feed_rows(rows, viewer, _PAGE_SIZE, with_read_state=True)
+        ids = [row["id"] for row in rows]
+        if (any(type(i) is not int or not 0 < i < 2**63 or i == cursor for i in ids)
+                or len(set(ids)) != len(ids)):
+            raise RuntimeError("Invalid emotion log page")
+    except RuntimeError:
+        raise HTTPException(503, "Emotion log unavailable") from None
+    return rows
 
 
 def register_emotion_log_routes(app: FastAPI) -> None:
@@ -44,6 +72,7 @@ def register_emotion_log_routes(app: FastAPI) -> None:
     async def get_emotion_log_feed(
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
         response: Response = None,
+        before_id: Optional[str] = None,
     ) -> Dict[str, Any]:
         access_token = _extract_bearer_token(authorization)
         if not access_token:
@@ -54,8 +83,12 @@ def register_emotion_log_routes(app: FastAPI) -> None:
         if response is not None:
             response.headers["Cache-Control"] = "private, no-store"
         # A READY projection can predate the author's latest cutoff.
-        feed = await _fetch_live_emotion_log_read_state(me, limit=20)
-        return {"status": "ok", "items": _build_friend_feed_response_items(feed["items"])}
+        if before_id is None:
+            rows = (await _fetch_live_emotion_log_read_state(me, limit=_PAGE_SIZE))["items"]
+        else:
+            rows = await _older_page(me, before_id)
+        return {"status": "ok", "items": _build_friend_feed_response_items(rows),
+                "supports_displayed_ids": True}
 
     @app.get("/emotion-log/unread-status", response_model=FriendUnreadStatusResponse)
     async def get_friend_unread_status(
@@ -74,7 +107,7 @@ def register_emotion_log_routes(app: FastAPI) -> None:
 
     @app.post("/emotion-log/unread/read-feed", response_model=FriendUnreadMarkReadResponse)
     async def post_emotion_log_feed_mark_read(
-        body: Optional[FriendUnreadMarkReadBody] = None,
+        body: Optional[EmotionLogFeedMarkReadBody] = None,
         authorization: Optional[str] = Header(default=None, alias="Authorization"),
     ) -> FriendUnreadMarkReadResponse:
         access_token = _extract_bearer_token(authorization)
@@ -82,6 +115,24 @@ def register_emotion_log_routes(app: FastAPI) -> None:
             raise HTTPException(status_code=401, detail="Authorization header with Bearer token is required")
 
         me = await _resolve_user_id_from_token(access_token)
+        if body is not None and "displayed_ids" in body.model_fields_set:
+            # Older API versions reject this marker instead of advancing the
+            # whole timestamp cursor when they encounter an unknown ID list.
+            ids = body.displayed_ids
+            if (body.last_seen_created_at != _DISPLAYED_ONLY or not ids
+                    or len(ids) != len(set(ids)) or any(not 0 < i < 2**63 for i in ids)):
+                raise HTTPException(422, "Invalid displayed emotion log entries")
+            try:
+                saved = await _query_result("emlis_notice_read", {"p_viewer": me, "p_ids": ids})
+            except RuntimeError:
+                raise HTTPException(503, "Emotion log unavailable") from None
+            if saved is False:
+                raise HTTPException(409, "Displayed emotion logs no longer available")
+            if saved is not True:
+                raise HTTPException(503, "Emotion log receipt unavailable")
+            await _invalidate_friend_api_caches(me)
+            return FriendUnreadMarkReadResponse(last_read_at=await _fetch_last_read_at("friend_feed_reads", me))
+
         requested_last_read_at = str((body.last_seen_created_at if body else "") or "").strip() or None
         if requested_last_read_at and _parse_iso_utc(requested_last_read_at) is None:
             raise HTTPException(status_code=422, detail="Invalid displayed emotion log timestamp")
