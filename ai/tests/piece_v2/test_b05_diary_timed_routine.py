@@ -1,7 +1,13 @@
 """Keep a writer's time reference intact without attaching it to a separate event."""
 import pytest
+import test_emlis_two_preparations as questions
 
-from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, saved_piece_db  # noqa: F401
+import test_b05_piece_model_saved_pipeline as saved
+from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 @pytest.mark.parametrize("tier,memo,action", [
@@ -15,9 +21,9 @@ from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, save
     ("plus", "まだ不安だけど、少しずつ前に進めそう。", ""),
     ("premium", "今日はもういいかな。明日また頑張ろう。", ""),
 ])
-def test_memo_keeps_the_writers_own_time_and_modality(saved_piece_db, monkeypatch, tier, memo, action):
+def test_memo_keeps_the_writers_own_time_and_modality(saved_piece_db, monkeypatch, consent, tier, memo, action):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("action,draft", [
@@ -32,9 +38,9 @@ def test_memo_keeps_the_writers_own_time_and_modality(saved_piece_db, monkeypatc
     ("帰りに牛乳を買った。", "あれから少しずつ前に進めている。"),
     ("帰りに牛乳を買った。", "少しずつ前に進めている気がする。"),
 ])
-def test_does_not_change_or_guess_a_reference(saved_piece_db, monkeypatch, action, draft):
+def test_does_not_change_or_guess_a_reference(saved_piece_db, monkeypatch, consent, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", "あれから少しずつ前に進めている気がする。",
-                               action, [draft] if draft else None, False, receive_questions=False)
+                               action, [draft] if draft else None, False, receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("tier,memo,action", [
@@ -48,9 +54,9 @@ def test_does_not_change_or_guess_a_reference(saved_piece_db, monkeypatch, actio
     ("free", "あの時はできないと思った。今ならできるかもしれない。でも、まだ怖い。", ""),
     ("premium", "あの時はうまく伝えられなかった。でも、今なら伝えられる気がする。", "今朝は散歩した。"),
 ])
-def test_retain_past_doubt_and_qualified_outlook(saved_piece_db, monkeypatch, tier, memo, action):
+def test_retain_past_doubt_and_qualified_outlook(saved_piece_db, monkeypatch, consent, tier, memo, action):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,action,draft", [
@@ -67,9 +73,9 @@ def test_retain_past_doubt_and_qualified_outlook(saved_piece_db, monkeypatch, ti
     ("あの日はうまく話せなかった。今なら話せる気がする。", "母と話した。", None),
     ("あの頃は眠れなかった。今夜は眠れそうな気がする。", "帰りにそれを買った。", None),
 ])
-def test_outlook_cannot_supply_an_object_speaker_or_success(saved_piece_db, monkeypatch, memo, action, draft):
+def test_outlook_cannot_supply_an_object_speaker_or_success(saved_piece_db, monkeypatch, consent, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, action, [draft] if draft else None,
-                               False, receive_questions=False)
+                               False, receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,action,eligible", [
@@ -79,9 +85,9 @@ def test_outlook_cannot_supply_an_object_speaker_or_success(saved_piece_db, monk
     ("あの日は言えなかった。今なら素直に言えるかもしれない。", "帰宅後にそれを伝えた。", False),
     ("あの頃は無理だと思った。今ならできる気がする。", "帰宅後に掃除をした。", False),
 ])
-def test_dated_routine_stays_separate(saved_piece_db, monkeypatch, memo, action, eligible):
+def test_dated_routine_stays_separate(saved_piece_db, monkeypatch, consent, memo, action, eligible):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "free", memo, action, None, eligible,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("tier,memo,action", [
@@ -100,9 +106,9 @@ def test_dated_routine_stays_separate(saved_piece_db, monkeypatch, memo, action,
     ("free", "あの日は忙しくて本を読む時間がなかった。今日は少し読めそうな気がする。", "帰りに牛乳を買った。"),
     ("premium", "あの時は緊張してうまく話せなかった。今なら少し話せる気がする。でも、まだ怖い。", "今朝は散歩した。"),
 ])
-def test_outlook_keeps_the_written_circumstance(saved_piece_db, monkeypatch, tier, memo, action):
+def test_outlook_keeps_the_written_circumstance(saved_piece_db, monkeypatch, consent, tier, memo, action):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None,
-                               True, receive_questions=False)
+                               True, receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,action,draft", [
@@ -122,6 +128,6 @@ def test_outlook_keeps_the_written_circumstance(saved_piece_db, monkeypatch, tie
     ("あの時は彼が緊張してうまく話せなかった。今なら少し話せる気がする。", "", None),
     ("あの時は怖くて一人では無理だと思った。今なら一人でも話せる気がする。", "", None),
 ])
-def test_outlook_cannot_replace_the_circumstance(saved_piece_db, monkeypatch, memo, action, draft):
+def test_outlook_cannot_replace_the_circumstance(saved_piece_db, monkeypatch, consent, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, action, [draft] if draft else None,
-                               False, receive_questions=False)
+                               False, receive_questions=False, consent=consent)

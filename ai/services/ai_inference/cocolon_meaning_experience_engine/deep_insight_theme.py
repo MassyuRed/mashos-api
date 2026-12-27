@@ -1411,7 +1411,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "collaboration", "priority"): "それぞれの担当を決めるうえで、何を一番大切にしますか？",
     ("仕事・学び", "collaboration", "boundary"): "作業全体のうち、どこまでなら自分で無理なく引き受けられそうですか？",
     ("日々の過ごし方", "free_morning", "change"): "何をきっかけに、途中で別のことをしたくなりますか？",
-    ("日々の過ごし方", "short_day", "boundary"): "ゆとりを残すために、予定は一日にいくつまでにしますか？",
+    ("日々の過ごし方", "short_day", "boundary"): "ゆとりを残すには、予定を何件までにしたいですか？",
     ("これからのこと", "community", "boundary"): "月に何回くらいまでなら、無理なく参加できそうですか？",
     ("これからのこと", "route_change", "change"): "何をきっかけに、別の方法に切り替えますか？",
     ("これからのこと", "milestone", "cue"): "どこで区切るか決める前に、進み具合や残りの作業について何を確かめますか？",
@@ -1549,6 +1549,7 @@ _EARLIER_MEAL_LIMIT = {
     ("日々の過ごし方", "meal", "boundary"): "食事の支度に使えるのは、余裕を残したまま長くて何分くらいですか？",
 }
 _EARLIER_DAILY_BODIES = {
+    ("日々の過ごし方", "short_day", "boundary"): "ゆとりを残すために、予定は一日にいくつまでにしますか？",
     ("日々の過ごし方", "messages", "boundary"): "返信にはどれくらいの時間を使えそうですか？",
     ("日々の過ごし方", "sleep", "boundary"): "遅くとも何時までに寝たいですか？",
     ("日々の過ごし方", "week", "boundary"): "一日に入れる用事は、いくつまでなら無理なくこなせそうですか？",
@@ -1595,6 +1596,12 @@ THEME_REDUNDANT_BODIES = {
     **{position: (THEME_TARGET_FORMS[position],) for position in THEME_CLARIFIED_FORMS},
     **{position: (THEME_TARGET_FORMS[position], body) for version in _EARLIER_THEME_BODIES
        for position, body in version.items()},
+    ("日々の過ごし方", "short_day", "boundary"): (
+        THEME_TARGET_FORMS["日々の過ごし方", "short_day", "boundary"],
+        _EARLIER_DAILY_BODIES["日々の過ごし方", "short_day", "boundary"],
+        "少しゆとりを残すなら、自由時間に詰め込む予定は何件までですか？",
+        "ゆとりを残すために、その日に入れる予定の件数は何件までにしたいですか？",
+    ),
     ("仕事・学び", "collaboration", "boundary"): (
         THEME_TARGET_FORMS["仕事・学び", "collaboration", "boundary"],
         "どの作業なら、自分で無理なく担当できそうですか？",
@@ -1985,6 +1992,11 @@ _SAME_TARGET_DISPLAY_EDITS = (
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {
+    # A prior generated body could omit the pause after 「ために」.
+    ("日々の過ごし方", THEME_SCENES["日々の過ごし方"]["short_day"] + "、"
+     + _EARLIER_DAILY_BODIES["日々の過ごし方", "short_day", "boundary"].replace("、", "")):
+        THEME_SCENES["日々の過ごし方"]["short_day"] + "、"
+        + THEME_EDITING_FORMS["日々の過ごし方", "short_day", "boundary"],
     ("日々の過ごし方", THEME_SCENES["日々の過ごし方"]["rest_day"] + "、"
      + THEME_TARGET_FORMS["日々の過ごし方", "rest_day", "boundary"]):
         THEME_SCENE_WORDING["日々の過ごし方", "rest_day", "boundary"] + "、"

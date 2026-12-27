@@ -111,7 +111,7 @@ def _writing_follow(criterion, wish, topic, setting):
             return '書き出すときに、ご自身で「これだ」と思える言葉に出会えますように。'
         return '最初のひと言を、納得のいく形で書けたらいいですね。'
     if topic in ('提出期限', '締切', '締め切り', '締切り', '締め切', '期限', '残り時間'):
-        return '時間が気にかかる中でも、落ち着いて書けるひとときがありますように。'
+        return '落ち着いて書ける時間がありますように。'
     return ''
 
 
@@ -160,6 +160,24 @@ def receive_review(scene, rows, original, action, feeling):
     if scene.daily_choice == 'start_writing':
         subject = _writing_subject(scene.subject, setting)
         state = f'{subject}{scene.held_link}、{scene.feeling}'
+        draft = re.search(r'(?:書いた|作った)下書きを', action)
+        if draft:
+            lead = f'{action}のですね。'
+            if not rows:
+                return lead + f'{state}今、{feeling}もあるのですね。'
+            if topic in ('提出期限', '締切', '締め切り', '締切り', '締め切', '期限', '残り時間'):
+                line = f'{state}中で{concern}のですね。'
+                if not wish:
+                    return (lead + line + f'{feeling}が少しでも和らいで、'
+                            '下書きの続きに落ち着いて向き合える時間がありますように。')
+                follow = _writing_follow(criterion, wish, topic, setting)
+                if follow:
+                    if criterion in ('読みやすさ', 'わかりやすさ', '分かりやすさ') and '見出し' in wish:
+                        return (lead + f'{state}中で、{concern}のですね。{feeling}がある一方で、'
+                                f'「{wish}」という思いもあるんですね。'
+                                f'{criterion}を大切に、見出しだけでもその先が見えてくるような言葉が見つかるといいですね。')
+                    return (lead + f'{state}中で、{concern}のですね。{feeling}を抱えながらも、'
+                            + f'「{wish}」と思っているんですね。' + follow)
         if not rows:
             if mood == '不安':
                 return (f'{state}中で、{action}のですね。'
@@ -172,8 +190,8 @@ def receive_review(scene, rows, original, action, feeling):
         if wish:
             return (lead + f'{concern}とのこと。{feeling}を抱えながらも、'
                     f'「{wish}」と思っていらっしゃるのですね。' + follow)
-        return (f'{state}中で、{action}のですね。今は{concern}とのこと。'
-                f'{feeling}がある中でも、' + follow)
+        return (lead + f'{concern}のですね。'
+                f'{feeling}もある今、' + follow)
     if scene.daily_choice == 'timing':
         context = {'仕事': 'お仕事のやりとりで、', '恋愛': '恋愛のことで、',
                    '人間関係': '相手の方とのやりとりで、', '趣味': '趣味にまつわるやりとりで、',

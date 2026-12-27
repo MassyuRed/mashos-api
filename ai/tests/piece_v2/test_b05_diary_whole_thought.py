@@ -1,7 +1,13 @@
 """An unchanged diary may express a contrast, condition, or prospect."""
 import pytest
+import test_emlis_two_preparations as questions
 
-from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, saved_piece_db  # noqa: F401
+import test_b05_piece_model_saved_pipeline as saved
+from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 @pytest.mark.parametrize("tier,memo", [
@@ -20,9 +26,9 @@ from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, save
     ("free", "小さなことに動揺してしまった。"),
     ("plus", "何をしても集中できない日もある。"),
 ])
-def test_complete_contrast_keeps_scope(saved_piece_db, monkeypatch, tier, memo):
+def test_complete_contrast_keeps_scope(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft", [
@@ -39,9 +45,9 @@ def test_complete_contrast_keeps_scope(saved_piece_db, monkeypatch, tier, memo):
     ("何をしても、うまくいかない日って。", None),
     ("公開しないで、気づけばこんな時間。", None),
 ])
-def test_no_inferred_completion_or_changed_memo(saved_piece_db, monkeypatch, memo, draft):
+def test_no_inferred_completion_or_changed_memo(saved_piece_db, monkeypatch, consent, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, "", draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 def test_condition_by_itself_cannot_supply_the_result():
@@ -68,9 +74,9 @@ def test_condition_by_itself_cannot_supply_the_result():
     ("plus", "健太が疲れた。少し休んだら、また頑張れそう。"),
     ("plus", "少し休んだら、また頑張れそう。今日はもう寝ようと聞いた。"),
 ])
-def test_complete_diary_with_another_thought_rereads_in_order(saved_piece_db, monkeypatch, tier, memo):
+def test_complete_diary_with_another_thought_rereads_in_order(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft", [
@@ -88,9 +94,9 @@ def test_complete_diary_with_another_thought_rereads_in_order(saved_piece_db, mo
     ("少し休んだら、また頑張れそう。共有しよう。", None),
     ("少し休んだら、また頑張れそう。今日はもう寝ようと聞いた。", ["少し休んだら、また頑張れそう。今日はもう寝よう。"]),
 ])
-def test_diary_neighbors_do_not_authorize_omission_or_inference(saved_piece_db, monkeypatch, memo, draft):
+def test_diary_neighbors_do_not_authorize_omission_or_inference(saved_piece_db, monkeypatch, consent, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, "", draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("tier,memo", [
@@ -99,9 +105,9 @@ def test_diary_neighbors_do_not_authorize_omission_or_inference(saved_piece_db, 
     ("premium", "あの頃から少しずつ一人で歩けてきたかもしれない。"),
     ("free", "あれから、私は以前より自分で決められてる気がする。"),
 ])
-def test_ongoing_impression_does_not_name_the_unnamed_event(saved_piece_db, monkeypatch, tier, memo):
+def test_ongoing_impression_does_not_name_the_unnamed_event(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,action,draft", [
@@ -114,9 +120,9 @@ def test_ongoing_impression_does_not_name_the_unnamed_event(saved_piece_db, monk
     ("あれから、少しずつそれを読めている気がする。", "", None),
     ("あれから、少しずつ前に進めている気がする。", "", ["少しずつ前に進めている気がする。"]),
 ])
-def test_since_then_does_not_supply_or_discard_context(saved_piece_db, monkeypatch, memo, action, draft):
+def test_since_then_does_not_supply_or_discard_context(saved_piece_db, monkeypatch, consent, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, action, draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("tier,memo,action", [
@@ -137,9 +143,9 @@ def test_since_then_does_not_supply_or_discard_context(saved_piece_db, monkeypat
     ("premium", "少し休んだら、また頑張れそう。今夜は早く寝たいな。早く元気になりたい。明日はきっと大丈夫。", ""),
     ("free", "あれから、少しずつ前に進めている気がする。今もまだ不安だ。だけど、少し嬉しい。明日は休みたい。今日はもう寝よう。おやすみ。", ""),
 ])
-def test_full_diary_keeps_its_own_order_and_modality(saved_piece_db, monkeypatch, tier, memo, action):
+def test_full_diary_keeps_its_own_order_and_modality(saved_piece_db, monkeypatch, consent, tier, memo, action):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,action,draft", [
@@ -172,6 +178,6 @@ def test_full_diary_keeps_its_own_order_and_modality(saved_piece_db, monkeypatch
      ["少し休んだら、また頑張れそう。明日はきっと大丈夫。"]),
     ("少し休んだら、また頑張れそう。明日はきっと大丈夫。", "", ["少し休んだら、また頑張れそう。明日は大丈夫。"]),
 ])
-def test_full_diary_cannot_supply_missing_or_related_context(saved_piece_db, monkeypatch, memo, action, draft):
+def test_full_diary_cannot_supply_missing_or_related_context(saved_piece_db, monkeypatch, consent, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, action, draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)

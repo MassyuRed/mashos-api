@@ -1,7 +1,13 @@
 """An independent dated event must not erase or rewrite the selected thought."""
 import pytest
+import test_emlis_two_preparations as questions
 
-from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, saved_piece_db  # noqa: F401
+import test_b05_piece_model_saved_pipeline as saved
+from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 @pytest.mark.parametrize("tier,memo,action", [
@@ -21,9 +27,9 @@ from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, save
     ("plus", "明日は少し早めに起きるつもり。", "昨日は少し走った。"),
     ("premium", "今夜はゆっくり眠れるかな。", "昼休みに買い物をした。"),
 ])
-def test_exact_thought_beside_separately_dated_event(saved_piece_db, monkeypatch, tier, memo, action):
+def test_exact_thought_beside_separately_dated_event(saved_piece_db, monkeypatch, consent, tier, memo, action):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,action,draft", [
@@ -46,6 +52,6 @@ def test_exact_thought_beside_separately_dated_event(saved_piece_db, monkeypatch
     ("明日はゆっくり休みたい。", "朝からずっと働いた。", "明日はゆっくり休みたい"),
     ("明日はゆっくり休みたい。", "朝からずっと働いた。", "朝からずっと働いた。"),
 ])
-def test_dependent_or_altered_field_cannot_be_omitted(saved_piece_db, monkeypatch, memo, action, draft):
+def test_dependent_or_altered_field_cannot_be_omitted(saved_piece_db, monkeypatch, consent, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, action,
-                               [draft] if draft else None, False, receive_questions=False)
+                               [draft] if draft else None, False, receive_questions=False, consent=consent)

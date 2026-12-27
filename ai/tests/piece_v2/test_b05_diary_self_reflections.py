@@ -1,7 +1,13 @@
 """A self-question or evaluation stays in the writer's own voice through SQL."""
 import pytest
+import test_emlis_two_preparations as questions
 
-from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, saved_piece_db  # noqa: F401
+import test_b05_piece_model_saved_pipeline as saved
+from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 @pytest.mark.parametrize("tier,memo", [
@@ -31,9 +37,9 @@ from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, save
     ("premium", "出かけたかったけど、今日は家でゆっくりしよう。"),
     ("free", "嬉しくても涙が出ることってあるんだな。"),
 ])
-def test_retained_self_reflection(saved_piece_db, monkeypatch, tier, memo):
+def test_retained_self_reflection(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,action,draft", [
@@ -61,9 +67,9 @@ def test_retained_self_reflection(saved_piece_db, monkeypatch, tier, memo):
     ("出かけたかったけど、今日は家でゆっくりしよう。", "", ["今日は家でゆっくりしよう。"]),
     ("嬉しくても涙が出ることってあるんだな。", "", ["悲しくて涙が出た。"]),
 ])
-def test_retained_self_reflection_rejects_inference_and_omission(saved_piece_db, monkeypatch, memo, action, draft):
+def test_retained_self_reflection_rejects_inference_and_omission(saved_piece_db, monkeypatch, consent, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, action, draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("tier,memo", [
@@ -79,9 +85,9 @@ def test_retained_self_reflection_rejects_inference_and_omission(saved_piece_db,
     ("premium", "たった一言の「ありがとう」が、こんなにうれしいなんて。"),
     ("free", "周りに合わせて笑うの、そろそろやめたいな。"),
 ])
-def test_diary_keeps_timing_doubt_or_a_habit(saved_piece_db, monkeypatch, tier, memo):
+def test_diary_keeps_timing_doubt_or_a_habit(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft", [
@@ -95,6 +101,6 @@ def test_diary_keeps_timing_doubt_or_a_habit(saved_piece_db, monkeypatch, tier, 
     ("あのときそれをしなければよかった。", None),
     ("あのとき妹が言わなければよかった。", None),
 ])
-def test_diary_requires_the_same_whole_thought(saved_piece_db, monkeypatch, memo, draft):
+def test_diary_requires_the_same_whole_thought(saved_piece_db, monkeypatch, consent, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, "", [draft] if draft else None,
-                               False, receive_questions=False)
+                               False, receive_questions=False, consent=consent)

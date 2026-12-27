@@ -1,7 +1,13 @@
 """A second time reference must stand on its own. A field is never partly disclosed."""
 import pytest
+import test_emlis_two_preparations as questions
 from piece_v2_contract import PieceContractError
-from test_b05_diary_linked_fields import _prepare, _finish_saved_request, saved_piece_db  # noqa: F401
+import test_b05_diary_linked_fields as saved
+from test_b05_diary_linked_fields import _prepare, _finish_saved_request
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 @pytest.mark.parametrize("tier,memo,action,include_action", [
@@ -14,9 +20,10 @@ from test_b05_diary_linked_fields import _prepare, _finish_saved_request, saved_
     ("plus", "今日は疲れた。でも、本を読みたかった。", "寝る前に本を読んだ。", True),
 ])
 def test_complete_context_keeps_the_wish_and_only_a_matching_outcome(
-        saved_piece_db, monkeypatch, tier, memo, action, include_action):
+        saved_piece_db, monkeypatch, consent, tier, memo, action, include_action):
     expected = [memo, action] if include_action else [memo]
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, action, expected)
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert [slot["literal"] for slot in seen[0]["prepared"]["control"]["field_slots"].values()] == expected
     assert result["detail"]["content_payload"]["body_blocks"] == expected
@@ -30,8 +37,9 @@ def test_complete_context_keeps_the_wish_and_only_a_matching_outcome(
     ("あれから少しずつ前に進めている気がする。今は少し安心した。今日はもう寝よう。", "会社を辞めた。", None),
 ])
 def test_does_not_settle_a_reference_or_replace_inability_with_a_choice(
-        saved_piece_db, monkeypatch, memo, action, draft):
+        saved_piece_db, monkeypatch, consent, memo, action, draft):
     _, state = _prepare(saved_piece_db, monkeypatch, "premium", memo, action, draft or [memo])
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
 
@@ -65,8 +73,9 @@ def test_author_input_requires_one_matching_wish_and_a_complete_action(memo, act
     ("あの頃は素直に言えなかったけど、実は寂しかった。そんな自分も嫌いじゃない。", "そんな自分も嫌いじゃない。"),
     ("あの頃は素直に言えなかったけど、実は寂しかった。そんな自分も嫌いじゃない。", "あの頃は素直に言えなかったけど、実は寂しかった。そんな自分も好き。"),
 ])
-def test_keep_a_closing_self_appraisal_with_its_own_context(saved_piece_db, monkeypatch, memo, replacement):
+def test_keep_a_closing_self_appraisal_with_its_own_context(saved_piece_db, monkeypatch, consent, memo, replacement):
     _, state = _prepare(saved_piece_db, monkeypatch, "plus", memo, "", [replacement or memo])
+    consent(state['owner'])
     if replacement is None:
         result = _finish_saved_request(saved_piece_db, monkeypatch, state)
         assert result["detail"]["piece_text"] == result["preview"]["piece_text"] == memo

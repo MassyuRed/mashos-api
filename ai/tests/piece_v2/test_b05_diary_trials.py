@@ -1,12 +1,17 @@
 """A first attempt or retry is not proof of success."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_linked_diary import linked_diary_fields
 from test_b05_diary_linked_fields import _prepare
 from test_piece_later_replies import _make_piece, _request
-from test_piece_model_long_memo import (
-    _finish_saved_request, saved_piece_db, saved_piece_visual_db,  # noqa: F401
-)
+import test_piece_model_long_memo as saved
+from test_piece_model_long_memo import _finish_saved_request
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
+saved_piece_visual_db = saved.saved_piece_visual_db
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
@@ -23,9 +28,10 @@ from test_piece_model_long_memo import (
     ('いつもと違うことをしてみたかったので、', '初めて美術館に行ってみたら、予想以上に楽しかった。', True),
 ])
 def test_original_outlook_and_entire_trial_survive_reread(
-        saved_piece_visual_db, monkeypatch, tier, memo, action, join):
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, join):
     db = saved_piece_visual_db
     seen, state = _prepare(db, monkeypatch, tier, memo, action, [memo, action])
+    consent(state['owner'])
     result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
     assert len(seen) == 1
     slots = seen[0]['prepared']['control']['field_slots']

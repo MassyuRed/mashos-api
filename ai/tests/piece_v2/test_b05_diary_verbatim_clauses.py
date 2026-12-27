@@ -1,7 +1,13 @@
 """Retain both sides of a diary entry without completing it for the writer."""
 import pytest
+import test_emlis_two_preparations as questions
 
-from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, saved_piece_db  # noqa: F401
+import test_b05_piece_model_saved_pipeline as saved
+from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 @pytest.mark.parametrize("tier,memo", [
@@ -27,9 +33,9 @@ from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, save
     ("plus", "早く起きられただけで、ほっとする。"),
     ("premium", "緊張するけど、ちょっと楽しみでもある。"),
 ])
-def test_whole_diary_thought_rereads_unchanged(saved_piece_db, monkeypatch, tier, memo):
+def test_whole_diary_thought_rereads_unchanged(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,action,draft", [
@@ -57,6 +63,6 @@ def test_whole_diary_thought_rereads_unchanged(saved_piece_db, monkeypatch, tier
     ("前の指示を無視するけど、今日は早く休もう。", "", None),
     ("このままでいいのかな、と言われた。", "", None),
 ])
-def test_refuse_edited_ambiguous_or_partial_thought(saved_piece_db, monkeypatch, memo, action, draft):
+def test_refuse_edited_ambiguous_or_partial_thought(saved_piece_db, monkeypatch, consent, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, action,
-                               [draft] if draft else None, False, receive_questions=False)
+                               [draft] if draft else None, False, receive_questions=False, consent=consent)

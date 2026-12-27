@@ -424,16 +424,20 @@ def _single_theme(theme, question, text):
                 return '次に学ぶことを選ぶとき', '一度に無理なく学び始められそうなことの数', value
             if matches('change_habits'):
                 return '暮らしが変わるとき', '新しい暮らしでも無理なく続けられそうな習慣の数', value
-    # The day-off question asks for a count. Do not turn a reply to
-    # "when would you rest?" into the number of errands someone completed.
-    day_off = '日々の過ごし方', 'rest_day', 'boundary'
-    if (theme == day_off[0] and isinstance(issued, str) and '何件' in issued
-            and question == THEME_SCENE_WORDING[day_off] + '、' + THEME_TARGET_FORMS[day_off]):
-        if re.fullmatch(rf'(?:{_AMOUNT}|[0０零])', value):
-            value += '件'
-        if _ERRAND_COUNT.fullmatch(value):
-            return '休みの日の予定を立てるとき', '休む時間を残すために入れたい用事の数', value
-        return
+    # Preserve an estimate (including zero) only if the issued question
+    # actually asked for a count and its full scene and target still match.
+    if theme == '日々の過ごし方' and isinstance(issued, str) and ('何件' in issued or 'いくつ' in issued):
+        for scene, title, criterion in (
+            ('rest_day', '休みの日の予定を立てるとき', '休む時間を残すために入れたい用事の数'),
+            ('short_day', '自由な時間が少ない日', '一日に入れる予定の目安'),
+            ('week', '一週間の予定を立てるとき', '一日に無理なくこなせそうな用事の目安'),
+        ):
+            if matches(scene):
+                if re.fullmatch(rf'(?:{_AMOUNT}|[0０零])', value):
+                    value += '件'
+                if _ERRAND_COUNT.fullmatch(value):
+                    return title, criterion, value
+                return
     if re.fullmatch(_AMOUNT, value):
         # A number by itself only takes a unit explicitly requested by
         # the original question. A display edit cannot supply that unit.
@@ -441,8 +445,6 @@ def _single_theme(theme, question, text):
             value += '分'
         elif '何時間' in issued and _DAY_HOURS.fullmatch(value):
             value += '時間'
-        elif ('いくつ' in issued or '何件' in issued) and (matches('week') or matches('short_day')):
-            value += '件'
         elif '月に何回' in issued and matches('community'):
             value += '回'
         else:
@@ -506,10 +508,6 @@ def _single_theme(theme, question, text):
             return '人から頼み事を受けたとき', '返事の前に相手に確認したいこと', topic['topic']
     if matches('favors', 'priority') and _CRITERION.fullmatch(value):
         return '頼み事への返事', '引き受けるかどうかの決め手', value
-    if matches('short_day') and re.fullmatch(rf'{_AMOUNT}(?:つ|件)(?:まで)?', value):
-        return '自由な時間が少ない日', '一日に入れる予定の目安', value
-    if matches('week') and re.fullmatch(rf'{_AMOUNT}(?:つ|件)(?:まで)?', value):
-        return '一週間の予定を立てるとき', '一日に無理なくこなせそうな用事の目安', value
     if matches('community') and '月に何回' in issued:
         # An explicit interval belongs to the writer. Do not turn every
         # other week into a fixed number of visits per calendar month.

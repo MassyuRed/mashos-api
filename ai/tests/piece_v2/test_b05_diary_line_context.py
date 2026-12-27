@@ -1,7 +1,13 @@
 """Keep the two sides of personal diary entries together through storage."""
 import pytest
+import test_emlis_two_preparations as questions
 
-from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, saved_piece_db  # noqa: F401
+import test_b05_piece_model_saved_pipeline as saved
+from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 @pytest.mark.parametrize("tier,memo", [
@@ -21,9 +27,9 @@ from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, save
     ("free", "好きな音楽を聴くと心が落ち着く。"),
     ("plus", "散歩すると、気持ちが軽くなる。"),
 ])
-def test_complete_diary_blocks_round_trip(saved_piece_db, monkeypatch, tier, memo):
+def test_complete_diary_blocks_round_trip(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft", [
@@ -41,6 +47,6 @@ def test_complete_diary_blocks_round_trip(saved_piece_db, monkeypatch, tier, mem
     ("公開しないで\nおやすみ", None),
 ])
 def test_incomplete_changed_or_unattributed_lines_cannot_supply_a_diary(
-        saved_piece_db, monkeypatch, memo, draft):
+        saved_piece_db, monkeypatch, consent, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, "", draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)

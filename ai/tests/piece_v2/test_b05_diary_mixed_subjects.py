@@ -1,8 +1,14 @@
 """A change of topic must not erase the writer's own comparison or supply its object."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_contract import PieceContractError
-from test_b05_diary_linked_fields import _prepare, _finish_saved_request, saved_piece_db  # noqa: F401
+import test_b05_diary_linked_fields as saved
+from test_b05_diary_linked_fields import _prepare, _finish_saved_request
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 _FEELINGS = "今日は疲れた。明日のことを考えると少し不安。でも、ちょっと楽しみ。"
@@ -31,9 +37,10 @@ _PROSPECT = "今なら少し言えそう。"
     ("premium", "あの日は本を読めなかった。今なら少し読めそう。午後は散歩した。"
                 "昨日は絵を描けなかった。今日は描けそう。まだ不安。"),
 ])
-def test_mixed_diary_keeps_every_topic_and_each_time(saved_piece_db, monkeypatch, tier, memo):
+def test_mixed_diary_keeps_every_topic_and_each_time(saved_piece_db, monkeypatch, consent, tier, memo):
     lines = memo.splitlines()
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, "", lines)
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert [slot["literal"] for slot in seen[0]["prepared"]["control"]["field_slots"].values()] == lines
     assert result["detail"]["content_payload"]["body_blocks"] == lines
@@ -52,8 +59,9 @@ def test_mixed_diary_keeps_every_topic_and_each_time(saved_piece_db, monkeypatch
     ("昼休みに散歩した。\n\nあの日は絵を描けなかった。\n今なら描けそう。\nまだ怖い。\n\n帰りにパンを買った。",
      ["昼休みに散歩した。", "あの日は絵を描けなかった。今なら描けそう。まだ怖い。", "帰りにパンを買った。"]),
 ])
-def test_intact_multi_line_diary_respects_the_writers_boundaries(saved_piece_db, monkeypatch, memo, blocks):
+def test_intact_multi_line_diary_respects_the_writers_boundaries(saved_piece_db, monkeypatch, consent, memo, blocks):
     seen, state = _prepare(saved_piece_db, monkeypatch, "plus", memo, "", blocks)
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
     assert not seen
     assert result["preview"]["piece_text"] == result["detail"]["piece_text"] == "\n\n".join(blocks)
@@ -90,15 +98,17 @@ def test_intact_multi_line_diary_respects_the_writers_boundaries(saved_piece_db,
     ("今日は会議が長引いた。あの頃は本を読めなかった。今なら読めそう。まだ不安。"
      "でも、ちょっと楽しみ。帰りに本を買った。少し嬉しい。", None),
 ])
-def test_mixed_diary_never_fills_a_gap_or_accepts_edits(saved_piece_db, monkeypatch, memo, altered):
+def test_mixed_diary_never_fills_a_gap_or_accepts_edits(saved_piece_db, monkeypatch, consent, memo, altered):
     _, state = _prepare(saved_piece_db, monkeypatch, "premium", memo, "", [altered or memo])
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
 
 
 @pytest.mark.parametrize("action", ["母に話した。", "それを言った。", "本当は言えた。", "公開しないで。"])
-def test_another_field_cannot_complete_a_past_inability(saved_piece_db, monkeypatch, action):
+def test_another_field_cannot_complete_a_past_inability(saved_piece_db, monkeypatch, consent, action):
     memo = _FEELINGS + _DIFFICULTY
     _, state = _prepare(saved_piece_db, monkeypatch, "free", memo, action, [memo])
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)

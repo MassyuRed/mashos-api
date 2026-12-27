@@ -7399,6 +7399,10 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     if received != reply:
         return received
     if not free_reception and records and original.get('emotions') == ['平穏']:
+        from .observation_focus import receive_practice_and_choice
+        received = receive_practice_and_choice(original, reply.text)
+        if received:
+            return replace(reply, text=received)
         received = _receive_separate_selections(original, records, _top_level_text(reply.text) or '')
         if received:
             return replace(reply, text=received)
@@ -12184,6 +12188,10 @@ def build_natural_reply_messages(request, *, correction_target_context=False):
             messages[0]['content'] += (
                 '\n今回は、本人が何をどう感じたかと、まだ迷っていることに一文ずつで応じます。'
                 '行動の説明は省きます。意思が固まったとは言わず、どちらの気持ちも残してください。')
+    if (request.polite_observation and not correction_target_context
+            and request.meaning_profile == ACTIVE_MEANING_PROFILE):
+        from .observation_focus import focus_messages
+        messages = focus_messages(messages, request)
     return messages
 
 
@@ -12444,10 +12452,11 @@ class SelfHostedNaturalReplySource:
                     batch_option = {"emlis_plus_initial_pair": True}
                 from health_consent_guard import require_consent
                 await require_consent()
+                messages = build_natural_reply_messages(
+                    request, correction_target_context=self._correction_target_context)
                 response = await client.post(self.endpoint,
                     headers={"Authorization": "Bearer " + self._api_key},
-                    json={"model": self.model, "messages": build_natural_reply_messages(
-                        request, correction_target_context=self._correction_target_context),
+                    json={"model": self.model, "messages": messages,
                         "temperature": 0, "max_tokens": 2048, "stream": False,
                         "chat_template_kwargs": {"enable_thinking": False}, **batch_option})
             stage, status = 'http_status', response.status_code
@@ -12474,6 +12483,9 @@ class SelfHostedNaturalReplySource:
             text = message["content"].strip()
             if request.recipient_voice_version == FREE_SOURCE_BOUND_VOICE_VERSION:
                 text = _compact_free_reception(text, request)
+            if self.model == QWEN_9B_NATURAL_ALIAS:
+                from .observation_focus import receive_focus
+                text = receive_focus(text, messages)
             writer = json.loads(request.writer_material_json) if request.writer_material_json else {}
             if writer.get('source_context_version') in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS:
                 focus = writer['initial_observation_follow']

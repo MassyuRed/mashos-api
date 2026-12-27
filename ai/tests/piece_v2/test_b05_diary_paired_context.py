@@ -1,7 +1,13 @@
 """A pair of diary sentences can carry one thought. Both have to survive."""
 import pytest
+import test_emlis_two_preparations as questions
 
-from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, saved_piece_db  # noqa: F401
+import test_b05_piece_model_saved_pipeline as saved
+from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 @pytest.mark.parametrize("tier,memo", [
@@ -18,9 +24,9 @@ from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, save
     ("premium", "一人の時間も大切。でも、誰かと笑いたい日もある。"),
     ("plus", "迷った。それでも行ってよかった。"),
 ])
-def test_saved_diary_pair_keeps_both_sentences(saved_piece_db, monkeypatch, tier, memo):
+def test_saved_diary_pair_keeps_both_sentences(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,action,draft", [
@@ -38,6 +44,6 @@ def test_saved_diary_pair_keeps_both_sentences(saved_piece_db, monkeypatch, tier
     ("今日は何もかも面倒くさい。もう寝よう。", "", ["今日は何もかも面倒くさい。もう寝た。"]),
     ("迷った。それでも行ってよかった。", "", ["行ってよかった。"]),
 ])
-def test_diary_pair_needs_both_halves_and_same_voice(saved_piece_db, monkeypatch, memo, action, draft):
+def test_diary_pair_needs_both_halves_and_same_voice(saved_piece_db, monkeypatch, consent, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, action, draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)

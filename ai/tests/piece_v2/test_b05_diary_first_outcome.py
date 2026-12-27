@@ -1,11 +1,15 @@
 """Keep only the matching event directly from the original, without sending a partial field."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_contract import canonical_json_bytes
 from piece_v2_generation import PieceSourceSnapshot, saved_original_literal_piece
-from test_cmee_piece_request_saved_pipeline import (
-    _finish_saved_request, _prepare_saved_request, saved_piece_db,  # noqa: F401
-)
+import test_cmee_piece_request_saved_pipeline as saved
+from test_cmee_piece_request_saved_pipeline import _finish_saved_request, _prepare_saved_request
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 def _record(memo, action, stamp):
@@ -31,10 +35,11 @@ def _record(memo, action, stamp):
     ("plus", "今日は早く帰りたかった。", "", "朝から仕事をした。でも、早く帰れなかった。", ""),
 ])
 def test_exact_original_event_survives_independent_review(
-        saved_piece_db, monkeypatch, tier, memo, earlier, event, later):
+        saved_piece_db, monkeypatch, consent, tier, memo, earlier, event, later):
     stamp = saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")["rows"][0]["stamp"]
     state = _prepare_saved_request(saved_piece_db, monkeypatch, _record(memo, earlier + event + later, stamp),
                                    tier=tier, receive_questions=False)
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
     assert result["detail"]["content_payload"]["body_blocks"] == [memo, event]
     assert result["detail"]["piece_text"] == result["preview"]["piece_text"] == memo + "\n\n" + event
@@ -105,11 +110,11 @@ def test_no_guessed_result_or_detached_qualification(memo, action):
     ("plus", "あの日は不安だった。あれから少しずつ落ち着いてきた気がする。"),
     ("premium", "一人でいるとほっとする。今日はゆっくりしたい。"),
 ])
-def test_time_is_not_an_unresolved_object(saved_piece_db, monkeypatch, tier, memo):
+def test_time_is_not_an_unresolved_object(saved_piece_db, monkeypatch, consent, tier, memo):
     from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
 
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft", [
@@ -123,11 +128,11 @@ def test_time_is_not_an_unresolved_object(saved_piece_db, monkeypatch, tier, mem
     ("あの時は嬉しかった。今なら話せるかもしれない。", None),
     ("あの時はそれを見た。今はほっとしている。", None),
 ])
-def test_retention_cannot_reassign_change_or_omit_a_state(saved_piece_db, monkeypatch, memo, draft):
+def test_retention_cannot_reassign_change_or_omit_a_state(saved_piece_db, monkeypatch, consent, memo, draft):
     from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
 
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, "", [draft or memo], False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft,eligible", [
@@ -141,8 +146,8 @@ def test_retention_cannot_reassign_change_or_omit_a_state(saved_piece_db, monkey
     ("あの日は不安だった。今は母が前を向けそうな気がする。", None, False),
     ("あの時は悲しかった。今ならそれを向けるかもしれない。", None, False),
 ])
-def test_qualified_prospect_stays_intact(saved_piece_db, monkeypatch, memo, draft, eligible):
+def test_qualified_prospect_stays_intact(saved_piece_db, monkeypatch, consent, memo, draft, eligible):
     from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
 
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, "", [draft or memo], eligible,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)

@@ -165,11 +165,11 @@ _TASK_PAST = {
 # is supplied to the finished Piece.
 _POLITE_PAST = r'(?:ました|ませんでした)'
 _INTENT_ACTIVITY = (
-    (r'本|小説|絵本|漫画', '読み', '読もう', '読む', _TASK_PAST['読む']),
-    (r'日記|手紙', '書き', '書こう', '書く', _TASK_PAST['書く']),
+    (r'本|小説|絵本|漫画|雑誌|文庫本|図鑑', '読み', '読もう', '読む', _TASK_PAST['読む']),
+    (r'日記|手紙|小説|原稿|詩|記事', '書き', '書こう', '書く', _TASK_PAST['書く']),
     (r'絵', '描き', '描こう', '描く', _TASK_PAST['描く']),
     (r'写真|動画', '撮り', '撮ろう', '撮る', rf'撮(?:った|らなかった|れた|れなかった|[りれ]{_POLITE_PAST})'),
-    (r'ピアノ|ギター', '弾き', '弾こう', '弾く', rf'弾(?:いた|かなかった|けた|けなかった|[きけ]{_POLITE_PAST})'),
+    (r'ピアノ|ギター|バイオリン|ベース', '弾き', '弾こう', '弾く', rf'弾(?:いた|かなかった|けた|けなかった|[きけ]{_POLITE_PAST})'),
     (r'部屋|机の上|台所', '片付け', '片付けよう', '片付ける', rf'片付け(?:た|なかった|られた|られなかった|(?:られ)?{_POLITE_PAST})'),
     (r'日記', 'つけ', 'つけよう', 'つける', rf'つけ(?:た|なかった|られた|られなかった|(?:られ)?{_POLITE_PAST})'),
     (r'(?:新しい)?(?:本|靴|服|鞄|バッグ)', '買い', '買おう', '買う', rf'買(?:った|わなかった|えた|えなかった|[いえ]{_POLITE_PAST})'),
@@ -177,24 +177,36 @@ _INTENT_ACTIVITY = (
     ('', '休み', '休もう', '休む', rf'休(?:んだ|まなかった|めた|めなかった|[みめ]{_POLITE_PAST})'),
     ('', '起き', '起きよう', '起きる', rf'起き(?:た|なかった|られた|られなかった|(?:られ)?{_POLITE_PAST})'),
     ('', '寝', '寝よう', '寝る', rf'寝(?:た|なかった|られた|られなかった|(?:られ)?{_POLITE_PAST})'),
+    (r'英単語|単語|漢字', '覚え', '覚えよう', '覚える', rf'覚え(?:られ)?(?:た|なかった|{_POLITE_PAST})'),
+    (r'英語|数学|漢字', '勉強し', '勉強しよう', '勉強する', rf'勉強(?:し|でき)(?:た|なかった|{_POLITE_PAST})'),
+    (r'腕立て伏せ|腹筋|スクワット|ストレッチ|深呼吸|運動|読書|練習|勉強|休憩|掃除|昼寝',
+     'し', 'しよう', 'する', rf'(?:し|でき)(?:た|なかった|{_POLITE_PAST})'),
+    ('', '歩き', '歩こう', '歩く', rf'歩(?:いた|かなかった|けた|けなかった|[きけ]{_POLITE_PAST})'),
     ('', '走り', '走ろう', '走る', rf'走(?:った|らなかった|れた|れなかった|[りれ]{_POLITE_PAST})'),
     ('', '泳ぎ', '泳ごう', '泳ぐ', rf'泳(?:いだ|がなかった|げた|げなかった|[ぎげ]{_POLITE_PAST})'),
     ('', '散歩を?し', '散歩を?しよう', '散歩を?する',
      rf'散歩(?:を?し|が?でき)(?:た|なかった|{_POLITE_PAST})|(?:散歩[はを])?やめた'),
 )
-_QUANTITY = (r'(?:[1-9１-９][0-9０-９]{0,2}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])'
+_QUANTITY = (r'(?:(?:[0０]|[1-9１-９][0-9０-９]{0,2})[.．][0-9０-９]{1,2}(?=[ 　]{0,2}(?:キロ|km))|'
+             r'[1-9１-９][0-9０-９]{3,4}(?=[ 　]{0,2}歩)|'
+             r'[1-9１-９][0-9０-９]{0,2}|[一二三四五六七八九]?十[一二三四五六七八九]?|[一二三四五六七八九])'
              r'[ 　]{0,2}(?P<unit>分間?|時間(?:半|[1-5１-５]?[0-9０-９]分)?|ページ|行|回|個|冊|曲|枚|'
              r'キロ(?:メートル)?|メートル|km|歩|駅分)'
              r'(?:くらい|ぐらい|ほど|程度)?(?P<limit>しか|だけ)?')
-_GOAL = rf'(?P<amount>約?{_QUANTITY})'
+# The caller makes the whole amount optional, including the suffix.
+_GOAL = rf'(?:(?P<amount>約?{_QUANTITY})(?:(?<=だけ)でも)?)'
 
 
-def _intent_prefixes(obj):
+def _intent_prefixes(obj, stem):
     # Both 本を十ページ読む and 十ページ本を読む are possible. Keep
     # the counter outside the object and permit at most one per field.
     if not obj:
         return (_GOAL + '?',)
     target = rf'(?P<target>(?:{obj})を)(?:{_PACE})?'
+    if stem == 'し':
+        # 30分勉強する / 30分勉強をする / 勉強を30分する. Only
+        # verbal nouns can omit を, and only directly before する.
+        return target + _GOAL + '?', _GOAL + rf'(?P<target>(?:{obj})を?)'
     return target + _GOAL + '?', _GOAL + target
 
 
@@ -206,7 +218,7 @@ _INTENT_PATTERNS = tuple(
                   rf'|(?P<continuation>{stem}たくて|{volition}と思って)、?)'),
      re.compile(outcome), stem.replace('を?', '') + 'ました')
     for obj, stem, volition, plain, outcome in _INTENT_ACTIVITY
-    for prefix in _intent_prefixes(obj))
+    for prefix in _intent_prefixes(obj, stem))
 _OUTCOME_START = re.compile(
     r'(?:(?:雨が降ってい?た|仕事が長引いた|時間がなかった|疲れてい?た)(?:ので|から)、?'
     rf'|(?:仕事が長引いて|時間がなくて|疲れて)、?)?(?:結局、?|なかなか)?{_CONTEXT}')
@@ -240,7 +252,7 @@ def _intent_and_outcome(memo, action):
             event = event.removeprefix('少ししか')
         event = _OUTCOME_START.sub('', event, count=1)
         predicate = event.removeprefix(target) if target else event
-        if result.fullmatch(predicate) or _measured_outcome(event, target, result):
+        if result.fullmatch(predicate) or _measured_outcome(event, target, result, completed):
             return (memo + action,) if joined else (memo, action)
 
 
@@ -641,12 +653,24 @@ def _measured_activity(account):
     return False
 
 
-def _measured_outcome(event, target, result):
+def _measured_outcome(event, target, result, completed):
     """Require both the intended predicate and a compatible counter."""
+    # In 読めたのは５ページだけだった the result comes first.
+    # Check the whole past predicate against the intended activity, then
+    # the original counter, without rewriting either field for display.
+    inverted = re.fullmatch(rf'(?P<past>[一-龥ぁ-ん]{{2,10}}[ただ])のは(?P<count>{_QUANTITY})(?:だった|でした)', event)
+    if inverted:
+        past = inverted['past']
+        return bool(inverted['limit'] != 'しか' and not past.endswith('なかった')
+                    and result.fullmatch(past)
+                    and _measured_activity((target or '') + inverted['count'] + past))
     measure = _MEASURED.fullmatch(event)
     if not measure:
         return False
     before, after = measure['before'], measure['after']
+    if (not target and before in ('近所を', '公園を', '川沿いを')
+            and result.fullmatch(after) and _measured_activity(event)):
+        return True
     if before and before != target:
         return False
     # 本を２ページ読んだ / ２ページ本を読んだ / ２ページ読んだ.
@@ -657,7 +681,15 @@ def _measured_outcome(event, target, result):
             after = after[len(target):]
         else:
             event = target + event
-    return bool(result.fullmatch(after) and _measured_activity(event))
+    if not result.fullmatch(after):
+        return False
+    if measure['limit'] == 'しか' and after.endswith(('なかった', 'ませんでした')):
+        # Both ３ページしか読まなかった and ３ページしか読めなかった
+        # are valid. Check only the counter against the named activity:
+        # the exact written negative has already matched its own verb.
+        amount = measure[0][measure.end('before'):measure.end('unit')]
+        return _measured_activity((target or '') + amount + completed)
+    return _measured_activity(event)
 
 
 def _state_and_activity(memo, action):

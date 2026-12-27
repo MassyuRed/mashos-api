@@ -1,11 +1,17 @@
 """Keep completed daily activities and a separately written result in order."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_content_policy import ENVELOPES
 from piece_v2_contract import PieceContractError, canonical_json_bytes
 from piece_v2_generation import PieceSourceSnapshot, _parallel_diary_blocks, saved_original_short_memo_piece
 from piece_v2_linked_diary import saved_diary_continuation
-from test_b05_diary_linked_fields import _prepare, _finish_saved_request, saved_piece_db  # noqa: F401
+import test_b05_diary_linked_fields as saved
+from test_b05_diary_linked_fields import _prepare, _finish_saved_request
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 _CLOCK = "朝は部屋を掃除した。昼は公園を歩いた。夜は本を読んだ。"
@@ -39,9 +45,10 @@ _ATTEMPT = "夜に日記を書いてみた。"
     ("plus", "朝に部屋を掃除した。昼に洗濯をした。\n本を読みたい。", "本を読んだ。",
      ["朝に部屋を掃除した。昼に洗濯をした。", "本を読みたい。", "本を読んだ。"]),
 ])
-def test_the_same_complete_account_reaches_preview_and_history(saved_piece_db, monkeypatch, tier, memo, action, expected):
+def test_the_same_complete_account_reaches_preview_and_history(saved_piece_db, monkeypatch, consent, tier, memo, action, expected):
     lines = memo.splitlines() + action.splitlines()
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, action, lines)
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert [slot["literal"] for slot in seen[0]["prepared"]["control"]["field_slots"].values()] == lines
     assert result["detail"]["content_payload"]["body_blocks"] == expected
@@ -59,8 +66,9 @@ def test_the_same_complete_account_reaches_preview_and_history(saved_piece_db, m
     (_CHORES + "\n" + _RECALL, _ATTEMPT, [_CHORES, _RECALL, _RECALL]),
     (_CHORES + "\n" + _RECALL, _ATTEMPT, [_CHORES, _ATTEMPT, _RECALL]),
 ])
-def test_changed_model_selection_is_not_repaired(saved_piece_db, monkeypatch, memo, action, altered):
+def test_changed_model_selection_is_not_repaired(saved_piece_db, monkeypatch, consent, memo, action, altered):
     _, state = _prepare(saved_piece_db, monkeypatch, "premium", memo, action, altered)
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
 

@@ -1,8 +1,14 @@
 """Keep complete tentative thoughts, mixed reactions and the writer's actual outcome."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_contract import PieceContractError
-from test_b05_diary_linked_fields import _finish_saved_request, _prepare, saved_piece_db  # noqa: F401
+import test_b05_diary_linked_fields as saved
+from test_b05_diary_linked_fields import _finish_saved_request, _prepare
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 def _assert_saved(result, memo, action, expected):
@@ -25,9 +31,10 @@ def _assert_saved(result, memo, action, expected):
      "日記を書けなかった。", True),
     ("free", "今日は疲れた。\n早く寝たい。", "早く寝た。", True),
 ])
-def test_outlook_and_each_reaction_survive_the_model(saved_piece_db, monkeypatch, tier, memo, action, linked):
+def test_outlook_and_each_reaction_survive_the_model(saved_piece_db, monkeypatch, consent, tier, memo, action, linked):
     expected = memo.splitlines() + ([action] if linked else [])
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, action, expected)
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state)
     _assert_saved(result, memo, action, expected)
     slots = seen[0]["prepared"]["control"]["field_slots"]
@@ -56,8 +63,9 @@ def test_outlook_and_each_reaction_survive_the_model(saved_piece_db, monkeypatch
     ("premium", "少し疲れた。\nちょっと眠い。\nでも、本を読みたい。\n少し楽しみ。", "寝る前に本を読んだ。",
      ["少し疲れた。ちょっと眠い。", "でも、本を読みたい。少し楽しみ。", "寝る前に本を読んだ。"]),
 ])
-def test_extra_lines_group_only_inside_thought(saved_piece_db, monkeypatch, tier, memo, action, expected):
+def test_extra_lines_group_only_inside_thought(saved_piece_db, monkeypatch, consent, tier, memo, action, expected):
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, action, expected)
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
     assert not seen
     _assert_saved(result, memo, action, expected)
@@ -76,7 +84,8 @@ def test_extra_lines_group_only_inside_thought(saved_piece_db, monkeypatch, tier
     ("少し疲れた。\nちょっと眠い。\nでも、本を読みたい。\n少し楽しみ。", "母が寝る前に本を読んだ。"),
     ("少し疲れた。\nちょっと眠い。\nでも、本を読みたい。\n手紙を書きたい。", "寝る前に本を読んだ。"),
 ])
-def test_grouping_does_not_complete_or_truncate_an_unclear_record(saved_piece_db, monkeypatch, memo, action):
+def test_grouping_does_not_complete_or_truncate_an_unclear_record(saved_piece_db, monkeypatch, consent, memo, action):
     _, state = _prepare(saved_piece_db, monkeypatch, "premium", memo, action, memo.splitlines())
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)

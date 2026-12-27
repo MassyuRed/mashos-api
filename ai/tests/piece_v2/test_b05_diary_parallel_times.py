@@ -2,11 +2,17 @@
 import re
 
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_content_policy import ENVELOPES
 from piece_v2_contract import PieceContractError, canonical_json_bytes
 from piece_v2_generation import PieceSourceSnapshot, saved_original_short_memo_piece
-from test_b05_diary_linked_fields import _prepare, _finish_saved_request, saved_piece_db  # noqa: F401
+import test_b05_diary_linked_fields as saved
+from test_b05_diary_linked_fields import _prepare, _finish_saved_request
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 _DAY = "朝は仕事。昼は会議。夜は読書。"
@@ -43,8 +49,9 @@ def _verify_saved(result, memo, expected):
      ["月曜日は研修、水曜日は出勤、金曜日は休暇。" + _READING]),
     ("free", _READING + "朝は雨。昼は曇り。夜は晴れ。", [_READING + "朝は雨、昼は曇り、夜は晴れ。"]),
 ])
-def test_retains_model_input_and_dates_through_owner_read(saved_piece_db, monkeypatch, tier, memo, expected):
+def test_retains_model_input_and_dates_through_owner_read(saved_piece_db, monkeypatch, consent, tier, memo, expected):
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, "", memo.splitlines())
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert [s["literal"] for s in seen[0]["prepared"]["control"]["field_slots"].values()] == memo.splitlines()
     _verify_saved(result, memo, expected)
@@ -58,8 +65,9 @@ def test_retains_model_input_and_dates_through_owner_read(saved_piece_db, monkey
     ("朝は仕事\n昼は会議\n夜は読書\nあの頃は本を読めなかった\n今なら少し読めそう\nまだ不安\nでも、ちょっと楽しみ",
      [_LIST.removesuffix("。"), "あの頃は本を読めなかった。今なら少し読めそう", "まだ不安。でも、ちょっと楽しみ"]),
 ])
-def test_grouped_lines_use_the_whole_memo(saved_piece_db, monkeypatch, memo, expected):
+def test_grouped_lines_use_the_whole_memo(saved_piece_db, monkeypatch, consent, memo, expected):
     seen, state = _prepare(saved_piece_db, monkeypatch, "premium", memo, "", expected)
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
     assert not seen
     _verify_saved(result, memo, expected)
@@ -88,10 +96,11 @@ def test_grouped_lines_use_the_whole_memo(saved_piece_db, monkeypatch, memo, exp
     ("朝は仕事\n昼は会議\n今日は疲れた\nまだ不安\n少し嬉しい\nでも、少し怖い\nちょっと眠い\nまだ眠い", "", None),
     ("午前中は掃除をした。午後は勉強した。" + _ROUTINE, "", None),
 ])
-def test_no_compression_of_unrelated_sentences_or_partial_accounts(saved_piece_db, monkeypatch, memo, action, draft):
+def test_no_compression_of_unrelated_sentences_or_partial_accounts(saved_piece_db, monkeypatch, consent, memo, action, draft):
     proposal = [draft] if draft else [s for s in memo.splitlines() if s]
     _, state = _prepare(saved_piece_db, monkeypatch, "plus", memo, action,
                         proposal if not action else {"memo_0": memo, "memo_action_1": action})
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
 

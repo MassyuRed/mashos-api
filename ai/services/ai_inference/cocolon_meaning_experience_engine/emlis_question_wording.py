@@ -110,6 +110,9 @@ def received_question_event(prompt: str) -> str | None:
 
 
 def feeling_prompt(match):
+    if 'occasion' in match.groupdict():
+        from .observation_focus import occasion_prompt
+        return occasion_prompt(match)
     adjective, noun = match['adjective'], match['nominal']
     if adjective:
         return f'どんなことが{adjective}ですか？'

@@ -578,3 +578,129 @@ def test_school_is_a_place_only_when_it_is_written_as_one(monkeypatch):
 ])
 def test_an_explicit_intention_cannot_replace_the_persons_actual_choice(note):
     assert not comparison([''.join(TOPIC_PAIRS[1][0][:2]), note])
+
+
+IMPLICIT_NOTE_PAIRS = [
+    [('出先で予定を確認したかったので、', 'スマホにメモした。', ['仕事']),
+     ('家族にも予定を見てほしかったので、', '冷蔵庫のホワイトボードにメモした。', ['趣味'])],
+    [('持ち物をあとで見返したくて、', '手帳にメモしました。', ['学習']),
+     ('友達にも持ち物を見てほしかったので、', 'ホワイトボードにメモしました。', ['趣味'])],
+    [('あとで連絡事項を見返せるように、', 'ノートにメモした。', ['学習', '仕事']),
+     ('同僚にも連絡事項を読んでもらうために、', '付箋にメモした。', ['仕事'])],
+    [('献立を外出先で確認したいと思って、', 'スマホにメモしました。', ['生活']),
+     ('献立を家族にも見てほしいと思って、', 'ホワイトボードにメモしました。', ['生活'])],
+]
+
+
+@pytest.mark.parametrize('entries', IMPLICIT_NOTE_PAIRS)
+@pytest.mark.parametrize('reverse', [False, True])
+def test_note_object_can_be_named_in_the_reason_and_omitted_from_the_action(monkeypatch, entries, reverse):
+    if reverse:
+        entries = entries[::-1]
+    saved = _save_topics(monkeypatch, entries)
+    before = deepcopy(saved)
+    pair = comparison([m + a for m, a, _ in entries])
+    for tier in ('plus', 'premium'):
+        graph, body = map_projection_for_plan(saved, tier)
+        assert map_projection_for_plan(json.loads(json.dumps(saved)), tier) == (graph, body)
+        assert body == graph['overview']['summary']
+        edge, = graph['edges']
+        assert edge['label'] == MEDIA_EDGE
+        assert ('誰が見るか' in body) == (tier == 'premium')
+        for node, (memo, action, topics), context in zip(graph['nodes'], entries, pair['contexts'], strict=True):
+            assert node['explanation'] == memo + action
+            assert node['context'] == (context if tier == 'premium' else [])
+            tool = action.split('に')[0]
+            item = next(s for s in ('予定', '連絡事項', '持ち物', '献立') if s in memo)
+            assert item in node['title'] and tool in node['title']
+            for part in (node['summary'], edge['explanation'], body):
+                assert item in part and tool in part and context[1].removesuffix('ために') in part
+            if len(topics) != 1:
+                assert all(s not in node['title'] + node['summary'] for s in topics)
+        assert all(t not in body for t in ('家族が見た', '確認できました', '同僚が読んだ', '友達が見た', '学校'))
+    assert saved == before
+    saved['nodes'][0]['explanation'] = ''.join(entries[1][:2])
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('second', [
+    '家族にも献立を見てほしかったので、手帳にメモした。',
+    '家族にも予定を見てほしかったので、母が手帳にメモした。',
+    '家族にも予定を見てほしかったので、手帳にメモしなかった。',
+    '家族にも予定を見てほしかったので、手帳にメモするつもりだ。',
+    '家族にも予定を見てほしかったので、手帳にメモした。訂正、しなかった。',
+    '家族にも予定を見てほしかった。手帳にメモした。',
+    '家族にも予定を見てほしかったので、手帳に献立をメモした。',
+    '家族にも予定と献立を見てほしかったので、手帳にメモした。',
+    '予定を変えたかったので、手帳にメモした。',
+    '友人が予定を確認したかったので、手帳にメモした。',
+    '家族にも見てほしかったので、手帳にメモした。',
+])
+def test_never_infer_a_note_object_across_records_or_unrelated_actions(second):
+    assert not comparison(['出先で予定を確認したかったので、スマホにメモした。', second])
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('implicit', [False, True])
+def test_the_same_note_tool_can_serve_two_different_audiences(monkeypatch, reverse, implicit):
+    rows = IMPLICIT_NOTE_PAIRS[0] if implicit else TOPIC_PAIRS[0]
+    entries = [(m, rows[0][1], t) for m, a, t in rows]
+    if reverse:
+        entries = entries[::-1]
+    saved = _save_topics(monkeypatch, entries)
+    before = deepcopy(saved)
+    for tier in ('plus', 'premium'):
+        graph, body = map_projection_for_plan(saved, tier)
+        assert map_projection_for_plan(json.loads(json.dumps(saved)), tier) == (graph, body)
+        edge, = graph['edges']
+        assert edge['label'] == PURPOSES_EDGE
+        assert ('誰に向けて残したか' in body) == (tier == 'premium')
+        assert '場所が変わ' not in body and '家族が見た' not in body
+        for node, (memo, action, topic) in zip(graph['nodes'], entries, strict=True):
+            assert node['explanation'] == memo + action
+            assert node['title'] == topic[0] + 'の予定をスマホにメモした'
+            why = '出先で確認したかった' if topic == ['仕事'] else '家族にも見てほしかった'
+            for part in (node['summary'], edge['explanation'], body):
+                assert topic[0] + 'の予定' in part and why in part and 'スマホ' in part
+    assert saved == before
+    saved['nodes'][0]['title'] = saved['nodes'][1]['title']
+    assert map_projection_for_plan(saved, 'premium') == map_projection_for_plan(saved, 'plus')
+
+
+@pytest.mark.parametrize('topics', [[], ['趣味', '学習'], ['仕事'], ['不明']])
+def test_same_device_does_not_supply_a_missing_category_or_distinguish_identical_topics(monkeypatch, topics):
+    rows = IMPLICIT_NOTE_PAIRS[0]
+    entries = [rows[0], (rows[1][0], rows[0][1], topics)]
+    saved = _save_topics(monkeypatch, entries)
+    for tier in ('plus', 'premium'):
+        graph, body = map_projection_for_plan(saved, tier)
+        assert graph['edges'][0]['label'] == PURPOSES_EDGE
+        assert not any(t + 'の予定' in body for t in ['趣味', '仕事', '学習', '不明'])
+
+
+@pytest.mark.parametrize('mine', ['出先で予定を確認できるように、', '予定をあとで見返すために、', '出先で確認したかったので、'])
+@pytest.mark.parametrize('theirs', ['家族にも予定を見てもらうために、', '友達にも予定を読んでほしかったので、'])
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('named', [True, False])
+def test_wants_and_purposes_keep_their_grammar_and_distinct_readers(monkeypatch, mine, theirs, reverse, named):
+    entries = [(mine, 'スマホにメモした。' if '予定' in mine else 'スマホに予定をメモした。', ['仕事'] if named else []),
+               (theirs, 'スマホにメモした。', ['趣味'] if named else [])]
+    if reverse:
+        entries = entries[::-1]
+    saved = _save_topics(monkeypatch, entries)
+    for tier in ('plus', 'premium'):
+        graph, body = map_projection_for_plan(saved, tier)
+        assert map_projection_for_plan(json.loads(json.dumps(saved)), tier) == (graph, body)
+        assert graph['edges'][0]['label'] == PURPOSES_EDGE
+        for node, (memo, action, topic) in zip(graph['nodes'], entries, strict=True):
+            assert node['explanation'] == memo + action
+            if topic:
+                assert topic[0] + 'の予定' in node['summary'] and topic[0] + 'の予定' in body
+            if tier == 'premium':
+                assert node['context'][0] == ('行動の理由' if memo.endswith('ので、') else '行動の目的')
+        if named and tier == 'premium':
+            assert body.count('ご自身が') == 1
+            assert 'ご自身が家族' not in body and 'ご自身が友達' not in body
+        visible = body + json.dumps(graph, ensure_ascii=False)
+        assert all(w not in visible for w in ('ためにので', 'ためにから', 'ようにので', 'ようにから', 'ご自身がご自身が',
+                                               'ためにとき', 'ようにとき', '家族が見た', '友達が読んだ'))

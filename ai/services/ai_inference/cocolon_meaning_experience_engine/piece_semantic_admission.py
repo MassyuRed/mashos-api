@@ -257,15 +257,22 @@ def _two_line_memo_fields(material, slots, fields):
 
 
 _DIGIT_WIDTH = str.maketrans('０１２３４５６７８９', '0123456789')
-_MEASURE_SPACE = re.compile(r'(?<=[一-龥々ぁ-んァ-ヴー]) (?=[0-9])|(?<=[0-9]) (?=[一-龥々ぁ-んァ-ヴー])')
+_MEASURE_SPACE = re.compile(r'(?<=[一-龥々ぁ-んァ-ヴー]) (?=[0-9])|(?<=[0-9]) (?=[一-龥々ぁ-んァ-ヴー]|km)')
 
 
 def _same_digit_spacing(original, block):
     # Allow one ASCII space at a digit / Japanese boundary. Never join
-    # two runs of digits or normalise a sign, decimal, date or unit.
+    # two runs of digits or change a quantity, sign, date or unit.
     if type(block) is not str or len(block) > len(original) + 4:
         return False
-    return _MEASURE_SPACE.sub('', block.translate(_DIGIT_WIDTH)) == original.translate(_DIGIT_WIDTH)
+
+    def comparable(value):
+        # Only the width of a written decimal point within a kilometre
+        # quantity may vary. Never parse floats or remove a separator.
+        return re.sub(r'(?<=[0-9])．(?=[0-9]{1,2}(?:キロ|km))', '.', value.translate(_DIGIT_WIDTH))
+
+    written = _MEASURE_SPACE.sub('', block.translate(_DIGIT_WIDTH))
+    return comparable(written) == comparable(original)
 
 
 def _same_written_measure(memo, action, fields):
@@ -309,7 +316,8 @@ def _aligned_diary_fields(material, slots, fields):
         return fields
     for slot, name in zip(slots.values(), ('memo', 'memo_action'), strict=True):
         text = original.get(name)
-        allowed = r'[一-龥々ぁ-んァ-ヴー、。0-9０-９]{1,96}'
+        allowed = (r'(?:[一-龥々ぁ-んァ-ヴー、。0-9０-９]|(?<=[0-9０-９])km|'
+                   r'(?<=[0-9０-９])[.．](?=[0-9０-９]{1,2}(?:キロ|km))){1,96}')
         if (type(text) is not str or not re.fullmatch(allowed, text)
                 or slot.get('source_role') != 'ORIGINAL_INPUT' or slot.get('source_id') != source['source_id']
                 or slot.get('field_path') != name or slot.get('literal') != text

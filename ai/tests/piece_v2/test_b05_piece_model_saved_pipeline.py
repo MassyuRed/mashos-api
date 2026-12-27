@@ -14,10 +14,14 @@ import pytest
 from piece_model_source import (CMEE_9B_SELECTOR, CMEE_SELECTOR, NINE_B_MODEL, NINE_B_PROVIDER,
                                 Shared4BPieceModelSource, SharedPieceModelSource)
 from piece_v2_contract import PieceContractError
-from test_cmee_piece_request_saved_pipeline import (
-    saved_piece_db, _finish_saved_request, _prepare_saved_request, _run_saved_request,
-)
-from test_b05_refined_preview_saved_pipeline import refined_pipeline_db, _run_refined_pipeline
+import test_cmee_piece_request_saved_pipeline as saved
+from test_cmee_piece_request_saved_pipeline import _finish_saved_request, _prepare_saved_request, _run_saved_request
+import test_b05_refined_preview_saved_pipeline as refined
+from test_b05_refined_preview_saved_pipeline import _run_refined_pipeline
+
+# Pytest resolves these fixtures by name.
+saved_piece_db = saved.saved_piece_db
+refined_pipeline_db = refined.refined_pipeline_db
 
 
 @pytest.mark.parametrize(('memo', 'action', 'expected'), [
@@ -694,7 +698,7 @@ def test_piece_restores_written_stops_and_only_proven_clause_pauses(
 
 
 def _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible, *,
-                               receive_questions=True):
+                               receive_questions=True, consent=None):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     paragraphs = memo.splitlines()
@@ -706,6 +710,8 @@ def _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, 
                      realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier,
                                    receive_questions=receive_questions)
+    if consent is not None:
+        consent(state['owner'])
     if eligible:
         result = _finish_saved_request(saved_piece_db, monkeypatch, state)
         assert result['detail']['content_payload']['body_blocks'] == paragraphs

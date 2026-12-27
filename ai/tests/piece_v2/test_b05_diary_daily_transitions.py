@@ -1,9 +1,15 @@
 """Retain a complete trip, the next setting, and what did or did not happen."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import _completed_diary_action, _diary_list_action, _parallel_diary_blocks
-from test_b05_diary_linked_fields import _prepare, _finish_saved_request, saved_piece_db  # noqa: F401
+import test_b05_diary_linked_fields as saved
+from test_b05_diary_linked_fields import _prepare, _finish_saved_request
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 _WORK = "午前中は企画書を仕上げた。午後は会議に出られなかった。"
@@ -34,9 +40,10 @@ _AFTER_LUNCH = "帰り道に花屋で苗を買った。家に着いてから庭�
     ("plus", "夕方は会議に出た。帰宅後に食器を洗った。", "夕方は会議に出て、帰宅後に食器を洗った。",
      "洗濯は明日に回した。少し眠い。今も疲れが残る。でも、ほっとした。今日は早く寝たい。"),
 ])
-def test_complete_diary_retains_each_setting_and_outcome(saved_piece_db, monkeypatch, tier, original, visible, tail):
+def test_complete_diary_retains_each_setting_and_outcome(saved_piece_db, monkeypatch, consent, tier, original, visible, tail):
     memo = original + tail
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, "", memo.splitlines())
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state,
                                    visual_selection=dict(theme_id="quiet_night", aspect_ratio=None, branding_mode=None))
     assert len(seen) == 1
@@ -60,8 +67,9 @@ def test_complete_diary_retains_each_setting_and_outcome(saved_piece_db, monkeyp
     (_HOLIDAY + _AFTER_LUNCH, "自転車で", "徒歩で"),
     (_HOLIDAY + _AFTER_LUNCH, "帰り道に花屋で", "行きに駅で"),
 ])
-def test_no_repair_of_changed_model_words(saved_piece_db, monkeypatch, memo, old, new):
+def test_no_repair_of_changed_model_words(saved_piece_db, monkeypatch, consent, memo, old, new):
     _, state = _prepare(saved_piece_db, monkeypatch, "premium", memo, "", memo.replace(old, new).splitlines())
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
 
@@ -103,7 +111,7 @@ def test_failed_attempt_or_negative_is_never_a_connective_or_an_action_field_res
     ('plus', '時々、卒業式の日の声を思い出す。'),
     ('premium', 'ふと、あの頃のひとことが頭をよぎった。'),
 ])
-def test_standalone_memory_is_independent_of_present_reaction(saved_piece_db, monkeypatch, tier, memo):
+def test_standalone_memory_is_independent_of_present_reaction(saved_piece_db, monkeypatch, consent, tier, memo):
     from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
 
-    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '', None, True, receive_questions=False)
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '', None, True, receive_questions=False, consent=consent)

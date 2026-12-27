@@ -1,9 +1,15 @@
 """A standalone type of shop is not an arbitrary name ending in 屋さん."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from cocolon_meaning_experience_engine.piece_source import _role_bindings
 from piece_v2_contract import PieceContractError
-from test_b05_piece_model_saved_pipeline import _check_saved_short_thought, saved_piece_db  # noqa: F401
+import test_b05_piece_model_saved_pipeline as saved
+from test_b05_piece_model_saved_pipeline import _check_saved_short_thought
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 _BAKERY = "帰り道、ふとパン屋さんからいい匂いがした。お腹すいた。"
 
@@ -16,9 +22,9 @@ _BAKERY = "帰り道、ふとパン屋さんからいい匂いがした。お腹
     ("plus", "散歩中、ピザ屋さんからいい匂いがした。お腹が空いた。"),
     ("free", "昨日はラーメン屋さんでラーメンを食べた。"),
 ])
-def test_anonymous_shop_account_is_retained(saved_piece_db, monkeypatch, tier, memo):
+def test_anonymous_shop_account_is_retained(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft", [
@@ -30,9 +36,9 @@ def test_anonymous_shop_account_is_retained(saved_piece_db, monkeypatch, tier, m
     (_BAKERY, [_BAKERY.replace("パン屋", "田中")]),
     (_BAKERY, [_BAKERY.removesuffix("お腹すいた。")]),
 ])
-def test_shop_account_cannot_expose_a_name_or_change_the_text(saved_piece_db, monkeypatch, memo, draft):
+def test_shop_account_cannot_expose_a_name_or_change_the_text(saved_piece_db, monkeypatch, consent, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, "", draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("text", [

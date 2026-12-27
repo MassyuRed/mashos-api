@@ -1883,6 +1883,10 @@ _WANT_HOME = r'(?P<wish>(?:帰宅し|(?:家|自宅)に(?:帰り|着き|着いて
 _HOME_PLAN = re.compile(_HOME_PREFIX + rf'(?:{_WANT_HOME}|帰宅(?:する|します)|家に(?:帰る|帰ります|着く|着きます))')
 _HOME_ARRIVAL = r'(?:帰宅(?:する|します)|(?:家|自宅)に(?:帰る|帰ります|着く|着きます|戻る|戻ります))'
 _RETURN_PLAN = re.compile(_HOME_PREFIX + rf'(?:{_WANT_HOME}|{_HOME_ARRIVAL})')
+# A desired state by a time is a wish, not a report of arriving.
+_BY_THEN = re.compile(_HOME_PREFIX +
+    r'(?:(?P<wish>(?:帰宅し(?:てい|ておき)?|(?:家|自宅)に(?:帰り|着き|戻り|(?:帰っ|着い|戻っ)て(?:い|おき)))'
+    rf'たい(?:です)?)|{_HOME_ARRIVAL})')
 # A comma after a subject (友人は、) must not turn their plan into my own.
 _HOME_AT = re.compile(
     rf'(?:^|。|(?<![はがも])、)(?:(?:私|わたし|自分)[はがも]、?)?(?P<at>{_CLOCK})(?:に|ごろに?|頃に?)'
@@ -1904,9 +1908,10 @@ def invitation_home_limits(limits, *, digital=True):
     return _invitation_limits([_home_text(field, digital=digital) for field in limits], _HOME_BY)
 
 
-def invitation_home_plans(limits, *, earlier=False):
+def invitation_home_plans(limits, *, earlier=False, by_then=True):
     """Keep the degree of commitment with the time, including after an undo."""
-    return _invitation_limits([_home_text(field) for field in limits], _HOME_PLAN if earlier else _RETURN_PLAN,
+    pattern = _HOME_PLAN if earlier else (_BY_THEN if by_then else _RETURN_PLAN)
+    return _invitation_limits([_home_text(field) for field in limits], pattern,
                               read=lambda match: (match['by'], bool(match['wish'])))
 
 

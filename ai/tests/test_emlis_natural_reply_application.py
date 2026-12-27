@@ -3,6 +3,7 @@
 These checks prove storage/lifecycle behavior, never real-model quality.
 """
 import asyncio
+from contextlib import contextmanager
 from dataclasses import replace
 from hashlib import sha256
 import json
@@ -14,7 +15,7 @@ import httpx
 import pytest
 
 from test_emlis_q2_application import run
-from test_emlis_q3_application import qdb
+from test_emlis_q3_application import qdb as qdb  # noqa: PLC0414
 import emlis_thread_store
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE
 from emlis_thread_store import ThreadStoreError
@@ -300,6 +301,30 @@ def _observe_initial_natural_failures(service, monkeypatch, calls):
     return phases
 
 
+@contextmanager
+def _synthetic_provider_consent(user, monkeypatch):
+    """Give the synthetic owner a receipt. Keep the real per-request check."""
+    import health_consent_guard as guard
+
+    async def receipt(name, payload, **kwargs):
+        assert name == 'emlis_server_health_consent' and payload == {'p_user_id': user}
+        return httpx.Response(200, json=dict(version='synthetic', revision=1, granted=True))
+
+    monkeypatch.setattr(guard, 'sb_post_rpc', receipt)
+    token = guard.bind_owner(user, 'synthetic', 1)
+    try:
+        yield
+    finally:
+        guard.reset_owner(token)
+
+
+@pytest.fixture
+def _direct_provider_consent(monkeypatch):
+    # Provider-only tests do not create a SQL profile or a thread.
+    with _synthetic_provider_consent(str(uuid4()), monkeypatch):
+        yield
+
+
 @pytest.fixture
 def natural_case(qdb, monkeypatch):
     user, parent = str(uuid4()), str(uuid4())
@@ -319,7 +344,8 @@ def natural_case(qdb, monkeypatch):
 
     service = EmlisThreadService(runtime_profile=Q3_PROFILE, natural_reply_source=source)
     _observe_initial_natural_failures(service, monkeypatch, calls)
-    return user, parent, service, calls
+    with _synthetic_provider_consent(user, monkeypatch):
+        yield user, parent, service, calls
 
 
 def test_saved_reply_reopens_without_provider_or_meaning_generation(natural_case):
@@ -2904,6 +2930,7 @@ def test_unconnected_frame_correction_is_not_silently_omitted(natural_case):
     {"text": "「今も同じ気持ちですか。"},
     {"text": "「お知らせ」今はどんな気持ちでしょうか。"},
 ])
+@pytest.mark.usefixtures('_direct_provider_consent')
 def test_http_provider_rejects_partial_wrong_model_or_question_without_retry(change):
     calls = []
 
@@ -2919,6 +2946,7 @@ def test_http_provider_rejects_partial_wrong_model_or_question_without_retry(cha
     assert len(calls) == 1
 
 
+@pytest.mark.usefixtures('_direct_provider_consent')
 def test_http_provider_failure_log_uses_fixed_fields(caplog):
     def transport(request):
         return httpx.Response(200, json={"model": "chosen-4b", "choices": [{
@@ -2943,6 +2971,7 @@ def test_http_provider_failure_log_uses_fixed_fields(caplog):
     ("PRIVATE_REPLY どのようなお気持ちでしたか。", "question_ending"),
     ("PRIVATE_REPLY\x00", "control_character"),
 ])
+@pytest.mark.usefixtures('_direct_provider_consent')
 def test_http_provider_reply_validation_logs_only_a_fixed_reason(caplog, body, reason):
     calls = []
 
@@ -2969,6 +2998,7 @@ def test_http_provider_reply_validation_logs_only_a_fixed_reason(caplog, body, r
     "その理由は分からないのですね。",
     "あたたかな気持ちを感じたのですね。",
 ])
+@pytest.mark.usefixtures('_direct_provider_consent')
 def test_http_provider_keeps_reported_questions_and_declarative_replies(text):
     calls = []
 
@@ -3227,6 +3257,7 @@ def test_plus_self_understanding_recovers_reply_when_unrelated_history_was_omitt
     assert run(owner.get(user, parent)) == saved
 
 
+@pytest.mark.usefixtures('_direct_provider_consent')
 def test_http_provider_sends_only_admitted_material_and_preserves_reply():
     def transport(request):
         payload = json.loads(request.content)

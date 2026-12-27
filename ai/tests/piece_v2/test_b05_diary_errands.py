@@ -1,9 +1,15 @@
 """Keep the writer's account of errands, quantities and missed journeys intact."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import _diary_list_action, _parallel_diary_blocks
-from test_b05_diary_linked_fields import _prepare, _finish_saved_request, saved_piece_db  # noqa: F401
+import test_b05_diary_linked_fields as saved
+from test_b05_diary_linked_fields import _prepare, _finish_saved_request
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 _TRIP = "朝はバスに乗れなかった。次のバスを待った。昼は公園でパンを食べた。帰宅後にシャワーを浴びた。"
@@ -30,9 +36,10 @@ _VISIT = "\n午後の通院は来週に延期しました。少し疲れまし�
      "朝は紅茶を淹れました。姉は新聞を読み、私はお風呂に入りました。登校前にパン屋で食パンを買いました。",
      "\n帰宅後に水筒を洗いました。今も少し疲れています。明日はゆっくり休みたいです。"),
 ])
-def test_the_same_account_survives_visual_review_and_reread(saved_piece_db, monkeypatch, tier, events, visible, rest):
+def test_the_same_account_survives_visual_review_and_reread(saved_piece_db, monkeypatch, consent, tier, events, visible, rest):
     memo = events + rest
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, "", memo.splitlines())
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state,
                                    visual_selection=dict(theme_id="quiet_night", aspect_ratio=None, branding_mode=None))
     assert len(seen) == 1
@@ -52,8 +59,9 @@ def test_the_same_account_survives_visual_review_and_reread(saved_piece_db, monk
     (_PET + _VISIT, "来週に延期しました", "明日に変更しました"),
     (_PET + _VISIT, "昼に病院に電話しました。\n", "\n昼に病院に電話しました。"),
 ])
-def test_model_must_not_change_an_outcome_or_boundary(saved_piece_db, monkeypatch, memo, old, new):
+def test_model_must_not_change_an_outcome_or_boundary(saved_piece_db, monkeypatch, consent, memo, old, new):
     _, state = _prepare(saved_piece_db, monkeypatch, "premium", memo, "", memo.replace(old, new).splitlines())
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
 

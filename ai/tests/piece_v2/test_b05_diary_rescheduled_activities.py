@@ -1,9 +1,15 @@
 """A changed appointment must not become a completed event or change speakers."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import _completed_diary_action, _parallel_diary_blocks
-from test_b05_diary_linked_fields import _prepare, _finish_saved_request, saved_piece_db  # noqa: F401
+import test_b05_diary_linked_fields as saved
+from test_b05_diary_linked_fields import _prepare, _finish_saved_request
+
+# Pytest resolves these fixtures by name.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 _GARDEN = "娘は畑で苗を植えた。私は庭で花に水をやった。"
@@ -37,9 +43,10 @@ _WONDER = "明日のランニングは木曜の朝にしようかな。今夜は
     ("plus", "", "", _WONDER),
     ("premium", "", "", "夜の片付けは土曜にすることにした。昨日は少し緊張していた。"),
 ])
-def test_changed_plans_do_not_replace_activities(saved_piece_db, monkeypatch, tier, events, visible, rest):
+def test_changed_plans_do_not_replace_activities(saved_piece_db, monkeypatch, consent, tier, events, visible, rest):
     memo = events + rest
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, "", memo.splitlines())
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state,
                                    visual_selection=dict(theme_id="quiet_night", aspect_ratio=None, branding_mode=None))
     assert len(seen) == 1
@@ -62,8 +69,9 @@ def test_changed_plans_do_not_replace_activities(saved_piece_db, monkeypatch, ti
     (_MUSIC + "練習は来週の金曜にした。" + _STATE, "練習は来週の金曜にした。", ""),
     (_WONDER, "しようかな", "した"),
 ])
-def test_changed_subject_place_timing_or_intent_is_never_repaired(saved_piece_db, monkeypatch, memo, old, new):
+def test_changed_subject_place_timing_or_intent_is_never_repaired(saved_piece_db, monkeypatch, consent, memo, old, new):
     _, state = _prepare(saved_piece_db, monkeypatch, "plus", memo, "", [memo.replace(old, new)])
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
 
@@ -99,11 +107,12 @@ def test_a_plan_is_not_evidence_of_performing_the_activity(change):
 
 
 @pytest.mark.parametrize("tier,newline", [("free", "\n"), ("plus", "\r\n"), ("premium", "\n")])
-def test_exact_joined_model_draft_reaches_history_as_two_original_paragraphs(saved_piece_db, monkeypatch, tier, newline):
+def test_exact_joined_model_draft_reaches_history_as_two_original_paragraphs(saved_piece_db, monkeypatch, consent, tier, newline):
     first = "姉はピアノを弾きました。私は写真を撮れませんでした。夕方の練習は来週に回しました。"
     second = "今は安心しています。まだ眠い。でも、楽しかった。今日は休みたい。"
     memo = first + newline + second
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, "", [first + second, ","])
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state,
                                    visual_selection=dict(theme_id="quiet_night", aspect_ratio=None, branding_mode=None))
     assert len(seen) == 1 and result["original"]["memo"] == memo
@@ -117,16 +126,18 @@ def test_exact_joined_model_draft_reaches_history_as_two_original_paragraphs(sav
     ("兄は", "私は"), ("練習室", "教室"), ("歌えなかった", "歌った"),
     ("来月", "明日"), ("今は落ち着いている。", ""), ("少し疲れた。", "疲れた。"),
 ])
-def test_separator_never_rescues_edited_or_partial_model_text(saved_piece_db, monkeypatch, old, new):
+def test_separator_never_rescues_edited_or_partial_model_text(saved_piece_db, monkeypatch, consent, old, new):
     first = _MUSIC + "発表は来月に延期した。"
     blocks = [(first + _STATE).replace(old, new), ","]
     _, state = _prepare(saved_piece_db, monkeypatch, "premium", first + "\n" + _STATE, "", blocks)
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
 
 
-def test_separator_must_not_combine_an_independent_action_field(saved_piece_db, monkeypatch):
+def test_separator_must_not_combine_an_independent_action_field(saved_piece_db, monkeypatch, consent):
     memo, action = "今日は本を読みたい。", "夕方に本を読めなかった。"
     _, state = _prepare(saved_piece_db, monkeypatch, "plus", memo, action, [memo + action, ","])
+    consent(state['owner'])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
