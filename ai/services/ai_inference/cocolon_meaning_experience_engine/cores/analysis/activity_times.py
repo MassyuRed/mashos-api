@@ -44,6 +44,28 @@ _PURPOSES = (
 _PURPOSES = tuple((re.compile(pattern), verbs) for pattern, verbs in _PURPOSES)
 
 
+# These are goals, not reports of what the person accomplished. In
+# particular, 家族を起こしたくなかった is a negative wish in an otherwise
+# completed record. Keep it distinct from 弾きたくなかった and 弾かなかった.
+_WALK = ('散歩した', '散歩をした')
+_EXERCISE = _WALK + ('筋トレした', '筋トレをした', '運動した', '運動をした', 'ストレッチした', 'ストレッチをした')
+_MUSIC = ('弾いた', 'ピアノの練習をした', '練習した', '練習をした')
+_AIMS = (
+    (r'(?:気分転換を?し|気持ちを切り替え|リフレッシュし|体を動かし|運動不足を解消し)たかった', _EXERCISE),
+    (r'(?:夕焼けを見|朝日を浴び|外の空気を吸い|暑さを避け|涼しい時間に歩き)たかった', _WALK),
+    (r'(?:会議|打ち合わせ|発表|授業|試験|面接)に備えたかった', ('資料を読んだ', '教科書を読んだ')),
+    (r'(?:理解を深め|内容を確認し|要点を押さえ|内容を把握し|予習し)たかった',
+     ('資料を読んだ', '本を読んだ', '教科書を読んだ')),
+    (r'(?:発表会|演奏会|本番|コンクール|レッスン)に備えたかった', _MUSIC),
+    (r'(?:家族|子ども|赤ちゃん|妹|弟|母|父)を起こしたくなかった', _MUSIC),
+)
+_AIMS = tuple((re.compile(pattern), endings) for pattern, endings in _AIMS)
+
+
+def _aim(note):
+    return next((endings for pattern, endings in _AIMS if pattern.fullmatch(note)), ())
+
+
 @dataclass(frozen=True)
 class _Moment:
     when: str
@@ -80,12 +102,12 @@ def _read(text):
     purpose = False
     if reason:
         note, action = reason['reason'], reason['action']
-        if not (_CONTEXT.fullmatch(note) or _WISH.fullmatch(note)):
+        purpose = bool(_aim(note))
+        if not (purpose or _CONTEXT.fullmatch(note) or _WISH.fullmatch(note)):
             return
     elif wish:
-        if wish['ending'].startswith('くな'):
-            return
-        note, action = wish['stem'] + 'たかった', wish['action']
+        ending = 'たくなかった' if wish['ending'].startswith('くな') else 'たかった'
+        note, action = wish['stem'] + ending, wish['action']
         purpose = True
     else:
         note, _, action = body.partition('。')
@@ -98,7 +120,8 @@ def _read(text):
         for task, plain, polite in _TASKS:
             if hit := re.fullmatch(rf'({task})(?:{plain}|{polite})', timed['task']):
                 task = hit[1] + plain
-                if purpose and not any(p.fullmatch(note) and task.endswith(ends) for p, ends in _PURPOSES):
+                if purpose and not task.endswith(_aim(note)) and not any(
+                        p.fullmatch(note) and task.endswith(ends) for p, ends in _PURPOSES):
                     return
                 return _Moment(timed['when'], task, hit[1] + polite, note, bool(reason) or purpose, purpose)
 
@@ -153,13 +176,18 @@ def _purposes(pair, topics):
     a, b = pair
     if a.plain.endswith(('を勉強した', 'の勉強をした')) and topics == ('学習', '学習'):
         topics = (None, None)
+    specific = any(_aim(scene.note) for scene in pair)
     titles, summaries, details, labels, cues = [], [], [], [], []
     for scene, topic in zip(pair, topics, strict=True):
         title = _timed_title(scene, topic)
+        if specific and topic == '学習':
+            topic = '勉強'
         lead = f'{topic}では、' if topic else ''
         titles.append(title)
         summaries.append(lead + scene.summary)
-        if topic and scene.plain.endswith('を読んだ'):
+        if specific and topic:
+            details.append(f'{lead}{scene.when}に{scene.polite}。{scene.note}からです。')
+        elif topic and scene.plain.endswith('を読んだ'):
             obj = scene.plain.removesuffix('を読んだ')
             details.append(f'{topic}で{obj}を読むのに{scene.when}を選んだのは、{scene.note}からです。')
         elif topic:
@@ -167,15 +195,19 @@ def _purposes(pair, topics):
         else:
             details.append(scene.detail)
         labels.append(f'{title}（{scene.note}）')
-        context = f'{topic}で' if topic else ''
-        cues.append(f'{context}{scene.note}ときは{scene.when}に')
+        if specific and topic:
+            cues.append(f'{topic}では{scene.note}ので{scene.when}に')
+        else:
+            context = f'{topic}で' if topic else ''
+            cues.append(f'{context}{scene.note}ときは{scene.when}に')
     criterion = summaries[0] if topics[0] else details[0]
     brief = criterion + (details[1] if topics[1] else summaries[1])
     if topics[0] and topics[0] == topics[1]:
         detail = (f'{topics[0]}で{a.note}ときは{a.when}に、'
                   f'{b.note}ときは{b.when}に{b.polite}。')
     else:
-        detail = '、'.join(cues) + b.polite + '。'
+        pause = '、' if specific and all(topics) else ''
+        detail = '、'.join(cues) + pause + b.polite + '。'
     title = f'{a.plain}時間と理由'
     if (len(title) > 40 or max(map(len, labels)) > 80 or len(brief) > 160
             or len(detail) > 360 or max(map(len, summaries + details)) > 120):

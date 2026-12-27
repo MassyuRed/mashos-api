@@ -3029,7 +3029,9 @@ def test_similitude_and_pain_are_not_treated_as_wishes(quote):
 @pytest.mark.parametrize("position,form", THEME_CLARIFIED_FORMS.items())
 def test_existing_question_keeps_its_key_and_reviews_the_revised_text(position, form):
     theme, scene, angle = position
+    from cocolon_meaning_experience_engine.deep_insight_theme import THEME_EDITING_FORMS
     previous = THEME_TARGET_FORMS[position]
+    form = THEME_EDITING_FORMS.get(position, form)
     assert form != previous
     result, calls = theme_run(theme, previous, choose_theme=select_theme_angle(scene, angle))
     assert len(calls) == 2 and calls[0][1]["form"] == form

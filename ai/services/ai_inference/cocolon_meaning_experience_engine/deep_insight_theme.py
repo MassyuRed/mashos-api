@@ -308,8 +308,10 @@ _RECONTACT = ("人間関係", "reconnect", "boundary")
 
 # These pairs need a more precise answer target than the general angle.
 _SLEEP_GOAL = ("日々の過ごし方", "sleep", "boundary")
+_QUIET_LIMIT = ("日々の過ごし方", "quiet_time", "boundary")
 _MOVE_LIMIT = ("日々の過ごし方", "move", "boundary")
 THEME_SCENE_WORDING = {
+    _QUIET_LIMIT: "家で一人でゆっくりしたいとき",
     _MOVE_LIMIT: "ふだんの予定に運動を加えるとき",
     _SLEEP_GOAL: "翌朝に予定があるとき",
     ("日々の過ごし方", "rest_day", "boundary"): "休みの日の予定を立てるとき",
@@ -1464,6 +1466,7 @@ THEME_CLARIFIED_FORMS = {
 THEME_EDITING_FORMS = {
     ("日々の過ごし方", "rest_day", "boundary"): THEME_TARGET_FORMS["日々の過ごし方", "rest_day", "boundary"],
     **THEME_CLARIFIED_FORMS,
+    _QUIET_LIMIT: "ほかの予定に響かない範囲で、何分くらい自分の時間を取れそうですか？",
     _MOVE_LIMIT: "ほかの用事に響かない範囲で、一回に何分くらいまで時間を取れそうですか？",
     ("人間関係", "asking_help", "cue"): THEME_VERIFIED_BODIES["人間関係", "asking_help", "cue"][0],
     ("日々の過ごし方", "library", "priority"): "気になる本が何冊かあれば、一冊を選ぶ決め手は何ですか？",
@@ -1998,6 +2001,12 @@ _SAME_TARGET_DISPLAY_EDITS = (
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {
+    **{
+        (_QUIET_LIMIT[0], THEME_SCENES[_QUIET_LIMIT[0]]["quiet_time"] + "、" + body):
+            THEME_SCENE_WORDING[_QUIET_LIMIT] + "、" + THEME_EDITING_FORMS[_QUIET_LIMIT]
+        for version in (THEME_CLARIFIED_FORMS, THEME_TARGET_FORMS)
+        for body in (version[_QUIET_LIMIT], version[_QUIET_LIMIT].replace("、", ""))
+    },
     **{
         (_MOVE_LIMIT[0], THEME_SCENES[_MOVE_LIMIT[0]]["move"] + "、" + body):
             THEME_SCENE_WORDING[_MOVE_LIMIT] + "、" + THEME_EDITING_FORMS[_MOVE_LIMIT]

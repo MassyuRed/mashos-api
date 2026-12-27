@@ -11,7 +11,7 @@ from cocolon_meaning_experience_engine.deep_insight_theme import (
 )
 from test_analysis_cumulative import OWNER
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source as choice_sql_source  # noqa: PLC0414
 from test_deep_insight_answer_history import _execute
 from test_deep_insight_question_generation import ask, material, run, select_theme_angle, source, theme_run
 from test_deep_insight_reply_changes import _save_deep_answers, sql_script
@@ -209,14 +209,15 @@ def test_a_repeated_qualifier_is_removed_before_reading_the_meal_limit_question(
     assert short._theme(theme, intro + body, '15') == short._theme(theme, result.candidate.text, '15分')
 
 
-@pytest.mark.parametrize('scene,focus', [('meal', '食事の支度'), ('move', '体を動かせる'), ('commute', '寄り道')])
+@pytest.mark.parametrize('scene,focus', [('meal', '食事の支度'), ('move', '運動を加える'), ('commute', '寄り道')])
 def test_time_questions_give_the_unit_but_not_a_past_action(scene, focus):
     key = ('日々の過ごし方', scene, 'boundary')
     old = _PREVIOUS_CONDITIONAL_BODIES[key]
     result, calls = theme_run(key[0], old, choose_theme=select_theme_angle(*key[1:]))
     lead = THEME_SCENES[key[0]][scene] + '、'
     question = result.candidate.text
-    assert question == THEME_DISPLAY_WORDING_CORRECTIONS[key[0], lead + old] == lead + calls[-1][1]['body']
+    expected_lead = 'ふだんの予定に運動を加えるとき、' if scene == 'move' else lead
+    assert question == THEME_DISPLAY_WORDING_CORRECTIONS[key[0], lead + old] == expected_lead + calls[-1][1]['body']
     assert focus in question and '何分' in question
     for wording in (question, lead + old):
         assert short._theme(key[0], wording, '15')[2] == '15分'

@@ -42,7 +42,7 @@ unmodelled_factors=["都合が合う日"]"""
 _INVITED = re.compile(
     r'^(?:(?:私|僕|わたし|自分)は、?)?(?:(?:また|再び|今度は|今回は)、?)?(?P<peer>友人|友達|友だち|同僚|仲間|家族)(?:から|に)'
     r'(?:(?P<day>明日|明後日|あさって|来週|今週末|来週末|(?:今週の|来週の)?[月火水木金土日]曜日)の)?'
-    r'(?P<activity>食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
+    r'(?P<activity>コンサート|演奏会|観劇|食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
 _REPLY = re.compile(r'(?:返事|返信|答え方|返し方)[^。「」]{0,28}(?:考え|し|決め)たい(?:です)?。?$')
 
 
@@ -111,12 +111,18 @@ def _shifted(row):
     return True
 
 
+_PERFORMANCES = ('コンサート', '演奏会', '観劇')
+
+
 def _preferred_return(opening, limits, clock, *, by_then=False, spoken=False):
     peer, activity = opening['peer'], opening['activity']
     event = (opening['day'] + 'の' if opening['day'] else '') + activity
     replies = invitation_deadlines(limits)
     by = replies[0] if replies else ''
     timing = '上映終了時刻と帰りの所要時間' if activity == '映画' else '切り上げる時刻と帰りの移動時間'
+    if activity in _PERFORMANCES:
+        timing = '終演予定時刻と会場から家までの移動時間'
+    alternate = '別の日に会うこと' if activity in _PERFORMANCES else '別の日'
     rest = ('帰ってからの時間を、どんなふうに過ごしたいですか？' if by_then
             else '帰ってからどれくらい休めると、気持ちよく出かけられそうですか？')
     if spoken:
@@ -134,7 +140,7 @@ def _preferred_return(opening, limits, clock, *, by_then=False, spoken=False):
             + rest,
         '自分の希望を確かめる自分': preference,
         '別の日を提案する自分':
-            f'{event}のあと、希望している{clock}までに帰れそうになければ、{by}{peer}に別の日を提案します。'
+            f'{event}のあと、希望している{clock}までに帰れそうになければ、{by}{peer}に{alternate}を提案します。'
             '別の日なら、どんなふうに一緒に過ごしたいですか？',
     }
 
@@ -150,6 +156,8 @@ def _return_questions(opening, limits, home, *, arrival=False):
     event = f"{opening['day']}の{activity}" if opening['day'] else activity
     if activity == '映画':
         check = f'{event}を最後まで観て{clock}までに帰宅できるか、上映終了時刻と帰りの所要時間を調べ'
+    elif activity in _PERFORMANCES:
+        check = f'{event}のあとに{clock}までに家に着けそうか、終演予定時刻と会場から家までの移動時間を調べ'
     else:
         check = f'{event}を何時に切り上げれば{clock}までに家に着けそうか、帰りの移動時間も含めて考え'
     if arrival:
@@ -257,6 +265,8 @@ def _bounded_invitation(opening, wish, limits, home, *, single=False):
     check = (f'{event}の上映終了時刻と帰りの所要時間から、{clock}までに帰れるか確かめます。'
              if opening['activity'] == '映画' else
              f'{event}を何時に切り上げれば{clock}までに帰れるか、移動時間も含めて考えます。')
+    if opening['activity'] in _PERFORMANCES:
+        check = f'{event}の終演予定時刻と会場から家までの移動時間から、{clock}までに帰れるか確かめます。'
     rest = '一人で休む時間も見込んで' if both else '帰宅後に休める時間を見積もって'
     if both:
         desire = f'{clock}までに帰れるとして、{peer}に会うなら{event}がいいか、別の日がいいかを考えます。'

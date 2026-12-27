@@ -12559,6 +12559,13 @@ class SelfHostedNaturalReplySource:
                 return valid
             except _NaturalReplyValidationError as exc:
                 if exc.reason in {'question_marker', 'question_ending'}:
+                    if self.model == QWEN_9B_NATURAL_ALIAS and request.polite_observation:
+                        from .accepted_request import receive as receive_request
+                        from .observation_focus import receive_short_record
+                        source = json.loads(request.material_json)
+                        rebuilt = receive_request(source, None) or receive_short_record(source, None)
+                        if rebuilt and not writer.get('initial_observation_follow'):
+                            return validate_reply(replace(reply, text=rebuilt), request, check_pre_question=True)
                     if (self.model == QWEN_9B_NATURAL_ALIAS and writer.get('response_purpose') == {'stage': 'REFINED'}
                             and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION
                             and writer.get('records') and writer['records'][0].get('scope') == 'CURRENT_INPUT'):

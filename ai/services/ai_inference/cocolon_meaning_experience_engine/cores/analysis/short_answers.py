@@ -462,6 +462,8 @@ def _single_theme(theme, question, text):
             return ('しばらく会っていない人に連絡して返事がないとき',
                     'もう一度連絡するなら、最初の連絡から待つ期間の目安', wait['period'])
     estimate = value.removesuffix('なら大丈夫')
+    if matches('quiet_time'):
+        estimate = re.sub(r'なら(?:取れます|取れそう|確保できます|確保できそう)$', '', estimate)
     if matches('move'):
         estimate = re.sub(r'^(?:一回|１回|1回)(?:あたり|につき|に)?[、 ]?', '', estimate)
         estimate = re.sub(r'なら(?:取れます|無理なくできます|できそう|取れそう)$', '', estimate)
@@ -476,7 +478,7 @@ def _single_theme(theme, question, text):
             return
         for scene, (title, criterion) in _TIME_TOPICS.items():
             if matches(scene):
-                if (scene in ('move', 'shift', 'leave_space', 'invitation', 'interrupt', 'late', 'listening') and duration['hours']
+                if (scene in ('quiet_time', 'move', 'shift', 'leave_space', 'invitation', 'interrupt', 'late', 'listening') and duration['hours']
                         and 60 * _count(duration['high']) + minutes > 24 * 60):
                     return
                 return title, criterion, estimate
@@ -780,6 +782,9 @@ def structures(material, origins, occupied):
             title, criterion, value = report
             if criterion == '休む時間を残すために入れたい用事の数':
                 criterion = '休む時間も取れるように、用事を入れるなら'
+                label, detail = f'{criterion}「{value}」', f'「{value}」です。'
+            elif criterion == _TIME_TOPICS['quiet_time'][1]:
+                criterion = 'ほかの予定もある日に、家で一人で過ごせそうな時間は'
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif criterion == _TIME_TOPICS['move'][1]:
                 criterion = 'ほかの用事もある日に運動するなら、一回に取れそうな時間は'
