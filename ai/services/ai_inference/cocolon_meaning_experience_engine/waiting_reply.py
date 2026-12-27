@@ -60,6 +60,9 @@ _CANCEL = re.compile(rf'({_PERSON})との(約束|予定|食事|旅行)が(?:な�
 
 
 def paired_news(current):
+    from . import receiving_news
+    if receiving_news.read(current):
+        return True
     memo = (current.get('memo') or '').strip().rstrip('。．.！!')
     action = (current.get('memo_action') or '').strip().rstrip('。．.')
     details = current.get('emotion_details') or []

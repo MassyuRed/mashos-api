@@ -1765,7 +1765,7 @@ def ordinary_structure_candidates(prepared, material, nodes, *, consumed=(), all
         from .activity_places import structures
         for entry in structures(source_material, diary_origins, occupied, nodes=nodes):
             candidates.append(entry)
-            used.update(source_fields[roots[0]['field']]['record'] for roots, _, _ in entry['scenes'])
+            used.update(source_fields[root['field']]['record'] for roots, _, _ in entry['scenes'] for root in roots)
     if allow_travel_changes:
         from .travel_changes import structures
         for entry in structures(source_material, diary_origins, occupied):

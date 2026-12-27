@@ -1604,6 +1604,9 @@ async def capture_due_monthly_maps():
 
 def _joins_quoted_activity_scenes(artifact, axes, proofs):
     """A comparison may replace isolated quotations only if it keeps every original."""
+    if axes and proofs and axes[0]['scope'] == 'across_records' and axes[0]['title'].endswith('場所とその理由'):
+        from cocolon_meaning_experience_engine.cores.analysis.activity_place_groups import replaces_excerpt
+        return replaces_excerpt(artifact.graph, axes, proofs)
     if not axes or len(axes) != 3 or not proofs or len(proofs) != 3:
         return False
     if any(axis['scope'] != 'in_this_record' for axis in axes):
@@ -1854,8 +1857,8 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         if error.status_code >= 500 and paid_only and not await has_watashi_map_plan(owner):
                             return _response(None, monthly=monthly, tier='free')
                         raise
-                # On an explicit refresh of the same source, three quoted
-                # scenes can become one comparison without dropping a scene.
+                # An explicit same-source refresh can expand a literal
+                # excerpt only when the comparison keeps every scene.
                 if force and current_row and not monthly:
                     joins_quoted_scenes = _joins_quoted_activity_scenes(artifact, axes, proof)
                 artifact = await asyncio.to_thread(reconcile_admitted_structure_order, artifact,

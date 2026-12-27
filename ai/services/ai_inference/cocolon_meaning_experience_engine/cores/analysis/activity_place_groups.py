@@ -1,0 +1,248 @@
+"""Keep five or six complete accounts on a four-point place comparison."""
+from itertools import permutations
+
+from . import activity_places as places
+from .activity_media import _TOPICS
+from .activity_series import _lead, _place_detail, _same_place, compare_places
+
+
+def _contrast(a, b, left, right):
+    if a.place == b.place:
+        return _same_place(a, b, left, right)
+    if a.reason == b.reason:
+        if left == right:
+            return (f'{_lead(left)}{a.place}で{a.plain}のも、{b.place}で{b.plain}のも、'
+                    f'{a.reason}からです。')
+        if left and right:
+            return (f'{a.reason}とき、{_lead(left).rstrip("、")}{a.place}で、'
+                    f'{_lead(right).rstrip("、")}{b.place}で{b.polite}。')
+    if left == right:
+        return (f'{_lead(left)}{a.reason}ときは{a.place}で、'
+                f'{b.reason}ときは{b.place}で{b.polite}。')
+    return _place_detail(a, left) + _place_detail(b, right)
+
+
+def _groups(scenes, topics):
+    # The original four anchors stay in order. Fit every additional
+    # account beside a related one without discarding either quotation.
+    groups = [[i] for i in range(4)]
+    for j in range(4, len(scenes)):
+        def priority(i):
+            return (scenes[i].place == scenes[j].place, scenes[i].reason == scenes[j].reason,
+                    bool(topics[j]) and topics[i] == topics[j])
+
+        i = max((i for i, group in enumerate(groups) if len(group) == 1), key=priority)
+        groups[i].append(j)
+    return groups
+
+
+def comparison(texts, topics):
+    if len(texts) not in (5, 6) or len(topics) != len(texts):
+        return
+    scenes = [places.read(text) for text in texts]
+    if (not all(s and s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
+            or len({s.plain for s in scenes}) != 1
+            or len({places._place_key(s.place) for s in scenes}) != len({s.place for s in scenes})
+            or len({(s.place, places._reason_key(s.reason)) for s in scenes}) != len(scenes)):
+        return
+    groups = _groups(scenes, topics)
+    # A diagram preserves the order within each point, not between its
+    # two extra accounts. Use the diagram's own order for both readings.
+    reading_order = [*range(4), *(g[1] for g in groups if len(g) == 2)]
+    labels = [f'{s.reason}ので、{places._caption(s, t)}' for s, t in zip(scenes, topics, strict=True)]
+
+    def paragraph(group):
+        i = group[0]
+        a = scenes[i]
+        if len(group) == 1:
+            return f'{_lead(topics[i])}{a.reason}ので、{a.place}で{a.polite}。'
+        j = group[1]
+        return _contrast(a, scenes[j], topics[i], topics[j])
+
+    def paragraphs(order):
+        # A category can frame successive events only when every entry
+        # in both sentences has that exact, single category.
+        parts = []
+        previous = None
+        for group in order:
+            i = group[0]
+            topic = topics[i] if all(topics[j] == topics[i] for j in group) else None
+            part = paragraph(group)
+            if topic and topic == previous:
+                if len(group) == 1:
+                    part = f'{scenes[i].reason}ときには、{scenes[i].place}を選びました。'
+                else:
+                    part = part.removeprefix(_lead(topic))
+            parts.append(part)
+            previous = topic
+        return parts
+
+    def by(attribute):
+        pending = reading_order.copy()
+        order = []
+
+        def matches(i, j):
+            return getattr(scenes[i], attribute) == getattr(scenes[j], attribute)
+
+        while pending:
+            i = pending.pop(0)
+            other = next((j for j in pending if matches(i, j)), None)
+            if other is None:
+                # Preserve later recurrences instead of consuming one
+                # half of a comparison just because its topic matches.
+                other = next((j for j in pending if topics[j] == topics[i]
+                              and not any(j != k and matches(j, k) for k in pending)), None)
+            if other is not None:
+                pending.remove(other)
+            order.append([i] if other is None else [i, other])
+        return paragraphs(order)
+
+    parts = by('place')
+    brief = ''.join(parts)
+    recurring = next((s for i, s in enumerate(scenes)
+                      if any(t.reason == s.reason for t in scenes[i+1:])), None)
+    common = next((s for i, s in enumerate(scenes)
+                   if any(t.place == s.place for t in scenes[i+1:])), None)
+    if recurring:
+        lead = f'{recurring.reason}という思いは同じでも、{recurring.plain}場所は違っていました。'
+    elif common:
+        lead = f'{common.place}を選んだ理由は、場面によって違っていました。'
+    else:
+        lead = f'{scenes[0].plain}場所も、そのときの目的も、それぞれ違っていました。'
+    detail = lead + ''.join(by('reason'))
+    titles, saved, summaries, details, contexts = [], [], [], [], []
+    for group in groups:
+        i = group[0]
+        s = scenes[i]
+        title = places._caption(s, topics[i])
+        if len(group) == 2:
+            other = scenes[group[1]]
+            title = (f'{s.activity}二つの場面' if s.place == other.place else
+                     f'{s.place}と{other.place}で{s.plain}理由')
+        titles.append(title)
+        saved.append('／'.join(labels[j] for j in group))
+        summaries.append(paragraph(group))
+        details.append(summaries[-1] if len(group) > 1 else _place_detail(s, topics[i]))
+        contexts.append(['選んだ理由', *dict.fromkeys(scenes[j].reason for j in group)])
+    if len(set(titles)) < 4:
+        titles = [f'{t}（{scenes[g[0]].reason}）' if titles.count(t) > 1 else t
+                  for g, t in zip(groups, titles, strict=True)]
+    captions = [''.join(paragraphs([a, b])) if len(a) + len(b) > 2 else paragraph(a + b)
+                for a, b in zip(groups[:-1], groups[1:], strict=True)]
+    if (len(set(titles)) != 4 or max(map(len, titles + saved)) > 80 or len(parts[0]) > 160
+            or max(len(brief), len(detail)) > 360 or max(map(len, captions)) > 160
+            or max(map(len, summaries + details)) > 120):
+        return
+    return dict(title=f'{scenes[0].plain}場所と理由', criterion=parts[0], description=brief, detail=detail,
+                groups=groups, titles=titles, labels=saved, summaries=summaries, details=details,
+                contexts=contexts, captions=captions)
+
+
+def reconstruct(nodes):
+    """Reproduce a saved layout from every complete original and checked label."""
+    if len(nodes) != 4:
+        return
+    anchors, extra = [], []
+    for i, node in enumerate(nodes):
+        texts = node['explanation'].split('\n')
+        labels = node['title'].split('／')
+        if (len(texts) not in (1, 2) or node.get('evidence_badge_count') != len(texts)
+                or len(texts) != len(labels)):
+            return
+        for n, (text, label) in enumerate(zip(texts, labels, strict=True)):
+            s = places.read(text)
+            if not s:
+                return
+            topic = next((t for t in _TOPICS if label == f'{s.reason}ので、{places._caption(s, t)}'), None)
+            (extra if n else anchors).append((i, text, topic))
+    if len(extra) not in (1, 2):
+        return
+    # At most two additional accounts. Validate the grouping as well as
+    # every label, even if two different orders would render the same text.
+    for tail in permutations(extra):
+        groups, texts, topics = zip(*(anchors + list(tail)), strict=True)
+        result = comparison(texts, topics)
+        if (result and result['labels'] == [n['title'] for n in nodes]
+                and all(groups[j] == i for i, group in enumerate(result['groups']) for j in group)):
+            yield result, texts, topics
+
+
+def continues(axis, old, nodes):
+    """The four anchor roots may tie even when the fifth or sixth account is new."""
+    def matches(candidate, saved):
+        return candidate and all(candidate[k] == saved.get(k) for k in ('title', 'criterion', 'description'))
+
+    points = {n['node_ref']: n for n in nodes}
+    for result, texts, topics in reconstruct([points[r] for r in axis['node_refs']]):
+        if matches(result, axis) and any(matches(compare_places(texts[:i], topics[:i]), old)
+                                        for i in range(4, len(texts))):
+            return True
+    return False
+
+
+def first_accounts(nodes, proof):
+    """Recover an earlier pair even when one point now holds two complete entries."""
+    points = [n for n in nodes if n['record_refs'] and n['record_refs'][0] in proof['records']]
+    if (len(points) != 4 or sorted(n['record_refs'][0] for n in points) != proof['records']
+            or any(len(n['record_refs']) != n['evidence_badge_count']
+                   or len(n['evidence_refs']) != 2 * len(n['record_refs']) for n in points)
+            or sorted(n['evidence_refs'][0]['evidence_id'] for n in points) != proof['roots']
+            or not next(reconstruct(points), None)):
+        return []
+    return [dict(record_refs=n['record_refs'][:1], evidence_refs=n['evidence_refs'][:2],
+                 title=n['title'].split('／')[0], explanation=n['explanation'].split('\n')[0]) for n in points]
+
+
+def replaces_excerpt(graph, axes, proofs):
+    """Recognize only an exact old two-place quotation and its literal side scenes."""
+    import json
+    from .activity_options import comparison as option_pair
+    from .semantic_admission import _primary_structure_text_key
+    from .structure_continuity import REVIEW_KEY, valid_axis_proof
+
+    selected = json.loads(graph.overview_json).get('primary_structures', [])
+    new = json.loads(graph.meaning_review_json).get(REVIEW_KEY, [])
+    if (len(selected) != 1 or len(new) != 1 or selected[0]['scope'] != 'across_records'
+            or not valid_axis_proof(new[0]) or len(new[0]['contrasts']) != 6
+            or len(axes) != len(proofs) or len(axes) > 3 or proofs[0]['contrasts'] == []):
+        return False
+    axis, fresh = selected[0], new[0]
+    nodes, edges = json.loads(graph.nodes_json), json.loads(graph.edges_json)
+    if (axis['node_refs'] != [n['node_ref'] for n in nodes] or len(edges) != 3
+            or any(e['label'] != places.PLACE_EDGE or e['relation_kind'] != 'CONTEXT_CONTRAST'
+                   or [e['from_ref'], e['to_ref']] != axis['node_refs'][i:i+2] for i, e in enumerate(edges))
+            or not any(all(r[k] == axis[k] for k in ('title', 'criterion', 'description'))
+                       and r['captions'] == [e['explanation'] for e in edges] for r, _, _ in reconstruct(nodes))):
+        return False
+    points = first_accounts(nodes, fresh)
+    used = set()
+    for i, (old, proof) in enumerate(zip(axes, proofs, strict=True)):
+        records = proof['records']
+        matching = [n for n in points if n['record_refs'][0] in records]
+        if (set(proof) != {'factor', 'contrasts', 'roots', 'records'} or used.intersection(records)
+                or sorted(n['record_refs'][0] for n in matching) != records
+                or sorted(r['evidence_id'] for n in matching for r in n['evidence_refs']) != proof['roots']
+                or any([r['field_path'] for r in n['evidence_refs']] != ['memo', 'memo_action'] for n in matching)):
+            return False
+        used.update(records)
+        if not i:
+            if (len(records) != 2 or len(proof['contrasts']) != 1 or proof['contrasts'][0] not in fresh['contrasts']
+                    or proof['contrasts'][0]['records'] != records or not proof['contrasts'][0]['different_choices']):
+                return False
+            texts = [n['explanation'] for n in matching]
+            expected = option_pair(texts)
+            if (not expected or expected['description'] != ''.join(texts)
+                    or proof['factor'] != _primary_structure_text_key(places.read(texts[0]).plain)):
+                return False
+        else:
+            if len(records) != 1 or old['scope'] != 'in_this_record' or proof['contrasts']:
+                return False
+            memo, comma, action = matching[0]['explanation'].removesuffix('。').partition('、')
+            criterion = f'この場面では、{action}と記録しています。'
+            expected = dict(title=action + '場面', criterion=criterion,
+                            description=criterion + f'そのとき、{memo}と記録しています。')
+            if not comma or proof['factor'] != _primary_structure_text_key(expected['title']):
+                return False
+        if len(old['node_refs']) != len(records) or any(old.get(k) != expected[k] for k in ('title', 'criterion', 'description')):
+            return False
+    return True

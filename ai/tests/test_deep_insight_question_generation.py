@@ -92,7 +92,8 @@ def run(original, plan, question=BODY, *, reading=None, extraction=None, premise
             assert "返事を含む原文" in payload["出力形式"] and payload["personal_decision"]["返事の前にしたこと"]
             response = reading if reading is not None else {
                 "返事を含む原文": payload["citation"], "動機": "", "判定": "出題"}
-        elif system in (deep_insight_question._CORRECTION_READ_MESSAGE, deep_insight_question._TASK_READ_MESSAGE):
+        elif system in (deep_insight_question._CORRECTION_READ_MESSAGE, deep_insight_question._TASK_READ_MESSAGE,
+                        deep_insight_question._INVITATION_READ_MESSAGE):
             response = reading if reading is not None else {
                 "本人の判断": payload["citation"], "動機": "", "判定": "出題"}
         elif system.startswith(_PRIOR_ANSWER_EVIDENCE_MESSAGE):
@@ -2929,7 +2930,7 @@ def test_unfinished_quote_does_not_assign_a_wish_or_feeling_to_the_writer():
 
 
 @pytest.mark.parametrize("theme,scene,angle,term", [
-    ("人間関係", "invitation", "boundary", "食事に行く"),
+    ("人間関係", "invitation", "boundary", "どのくらいの時間なら、無理なく一緒に過ごせそう"),
     ("自分の価値観", "shared_cost", "cue", "一人分の金額"),
     ("仕事・学び", "mentor", "boundary", "引き受けるとしたら、どこまで"),
     ("日々の過ごし方", "messages", "boundary", "返信"),
@@ -2941,6 +2942,9 @@ def test_existing_ambiguous_theme_examples_are_clarified_before_review(theme, sc
     assert calls[0][1]["form"] == calls[-1][1]["body"] == THEME_EDITING_FORMS[position]
     assert result.candidate.text.endswith(THEME_EDITING_FORMS[position])
     assert term in calls[-1][1]["body"]
+    if scene == "invitation":
+        assert calls[-1][1]["scene"] == "友達から食事に誘われたとき"
+        assert result.candidate.text.count("食事") == 1
     if scene == "mentor":
         assert calls[-1][1]["scene"] == "後輩から作業を手伝ってほしいと言われたとき"
         assert result.candidate.text.count("後輩") == result.candidate.text.count("作業") == 1

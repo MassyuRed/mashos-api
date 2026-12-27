@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import re
 
+from .cores.analysis.ordinary_choice_evidence import _INVITED_ACTIVITY, _INVITER, _invitation_forms
 from .cores.analysis.paired_requests import multiple_requests, read_request_group, read_requesters, request_group
 from .deep_insight_consultations import _PERSON, _SELF, _TOPIC, _WHY
 from .natural_reply_cognition import source_context_allows_finite_hints
@@ -82,13 +83,20 @@ _CHECK_ITEM = rf"(?:{_SCHEDULE}|{_LOGISTICS}|{_WORK_DETAILS})"
 _CALENDAR_CHECK = (
     rf"(?:(?:{_CALENDAR_PERSON}(?:に|と|の)|自分の))?"
     rf"{_CHECK_ITEM}(?:と{_CHECK_ITEM})?を(?:確認し|確かめ|見直し|見|調べ)")
-_ANSWER = (
+_BEFORE_REPLY = (
     r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
     r"(?:(?:先に|まず)、?)?"
     rf"(?P<check>{_CALENDAR_CHECK}"
     rf"|(?:{_PERSON}|家族|両親)(?:(?:に|と)相談し|の意見を聞い|と話し合っ|に確認し)|自分で考え|少し考え)"
-    r"(?:てから|た(?:(?:あと|後)に?|(?:上|うえ)で))、?)?"
-    r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))")
+    r"(?:てから|た(?:(?:あと|後)に?|(?:上|うえ)で))、?)?")
+_ANSWER = _BEFORE_REPLY + r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))"
+_INVITATION_DECISION = re.compile(r"(?:行く|行かない|参加する|参加しない)(?:ことにし|と決め)(?:た|ました)")
+_INVITED = re.compile(
+    rf"(?P<first>{_SELF})?(?P<who>{_INVITER})(?:に|から)(?P<task>{_INVITED_ACTIVITY})(?:に|へ)誘われ"
+    rf"(?:(?:た|ました)。|て、?|、|た(?:が|けど|けれども?)、)(?P<last>{_SELF})?" + _BEFORE_REPLY +
+    r"(?P<reply>(?:(?:その)?お?誘いを)?(?:断った|断りました|お断りした|お断りしました)|"
+    r"(?:(?:その)?お?誘いに)?応じ(?:た|ました)|"
+    rf"(?:行く|参加する|行かない|参加しない)と(?:返事を?し|返信し|答え|伝え)(?:た|ました)|{_INVITATION_DECISION.pattern})")
 _DIRECT_REPLY = re.compile(
     rf"{_SELF}(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
     r"(?:頼まれ|依頼され|お願いされ)(?:て、?|、|た(?:が|けど|けれども?)、)" + _ANSWER)
@@ -217,7 +225,7 @@ class TaskReply(Decision):
 
     @property
     def adjacent_reply(self):
-        return self.kind == "依頼への返事" and len(self.context) == 2
+        return self.kind in {"依頼への返事", "誘いへの返事"} and len(self.context) == 2
 
     def review(self):
         if self.kind == "依頼への返事":
@@ -294,6 +302,67 @@ class TaskReply(Decision):
         return None
 
 
+@dataclass(frozen=True)
+class InvitationReply(TaskReply):
+    """A reply to an invitation is neither a task nor proof of attendance."""
+    forms: tuple[str, str] = ()
+
+    @property
+    def decision_only(self):
+        return _INVITATION_DECISION.fullmatch(self.act) is not None
+
+    def review(self):
+        step = {"判断の前にしたこと": self.checked} if self.checked else {}
+        return {**step, "誘った人": self.requester, "誘いの内容": self.task,
+                "今回尋ねる判断" if self.decision_only else "今回尋ねる返事": self.act,
+                "本人の判断": self.quote, "判断の理由": []}
+
+    def same_prompt(self, prompt):
+        if self.matches_question(prompt) or prompt == f"「{self.quote}」と書いていましたが、そうしたのはなぜですか？":
+            return True
+        same_action = "断" in prompt if "断" in self.act else self.forms[0] in prompt or self.act in prompt
+        return bool(same_action and (self.task in prompt or self.quote in prompt or self.checked and self.checked in prompt)
+                    and re.search("なぜ|どうして|決め手|理由", prompt))
+
+    def sibling_status(self, text):
+        if re.search(r"誘い|誘われ|応じ|返事|伝えた|答えた|返信|参加し|行く|行かない", text):
+            return "quote_unbound"
+        return super().sibling_status(text)
+
+
+def _invitation_reply(text, parts):
+    match = _INVITED.fullmatch(text.removesuffix("。"))
+    if not match:
+        return ()
+    speakers = {actor.rstrip("、")[:-1] for actor in match.group("first", "last") if actor}
+    who, task, act = match.group("who", "task", "reply")
+    # A final 行くと伝えた has an explicit speaker and a closed reply.
+    # Check the rest for quotations, corrections or another speaker.
+    context = text[:match.start("reply")] if "と伝え" in act else text
+    if len(speakers) > 1 or not source_context_allows_finite_hints(context):
+        return ()
+    forms = _invitation_forms(act, task)
+    if _INVITATION_DECISION.fullmatch(act):
+        stem = act.removesuffix("ました") if act.endswith("ました") else act.removesuffix("た")
+        forms = stem + "た", stem + "ました"
+    if not forms:
+        return ()
+    checked = match["check"] + "た" if match["check"] else ""
+    lead = f"{who}から{task}に誘われ" + (f"、{checked}あと、" if checked else "たとき、")
+    question = f"{lead}{forms[0]}のはなぜですか？"
+    # Older issued prompts cited the same complete clause. Only a question
+    # about the decision, never a question about the check, binds its reason.
+    previous = ""
+    if len(parts[-1]) >= 6:
+        citation = f"「{parts[-1]}」と書いていましたが、"
+        if act.endswith(("断った", "断りました")):
+            previous = citation + "そのとき、何が決め手になりましたか？"
+        elif act.endswith(("ことにした", "ことにしました")):
+            previous = citation + "そう決めたのは、どんな理由からですか？"
+    return (InvitationReply(parts[-1], act, question, "誘いへの返事", parts, "", task, "", (),
+                            who, previous_question=previous, checked=checked, forms=forms),)
+
+
 def _same_work_replies(text):
     if not (account := read_requesters(text)) or not source_context_allows_finite_hints(text):
         return ()
@@ -326,6 +395,8 @@ def task_replies(text):
     # request and a reply with no other object or speaker can share a task.
     line = text.removesuffix("。")
     parts = tuple(line.split("。"))
+    if "誘われ" in line and len(parts) <= 2:
+        return _invitation_reply(text, parts)
     request = reply = _DIRECT_REPLY.fullmatch(line)
     if len(parts) == 2 and (request := _REQUEST.fullmatch(parts[0])):
         reply = _ONLY_REPLY.fullmatch(parts[1])

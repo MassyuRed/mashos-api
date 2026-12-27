@@ -1,9 +1,15 @@
 """Keep who acted, declined or could not act through a visual edit and reread."""
 import pytest
+import test_emlis_two_preparations as questions
 
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import _parallel_diary_blocks
-from test_b05_diary_linked_fields import _prepare, _finish_saved_request, saved_piece_db  # noqa: F401
+import test_b05_diary_linked_fields as saved
+from test_b05_diary_linked_fields import _prepare, _finish_saved_request
+
+# Bind the same synthetic owner as the other saved diary tests.
+consent = questions.consent
+saved_piece_db = saved.saved_piece_db
 
 
 _TAIL = "少し疲れた。まだ眠い。でも、楽しかった。今日は早く寝たい。"
@@ -41,8 +47,9 @@ _TWO_ACTORS_JOINED = "父は公園を歩き、私は駅まで走った。"
     ("premium", _TWO_ACTORS + _TAIL + "今も少し疲れが残る。",
      [_TWO_ACTORS_JOINED + _TAIL + "今も少し疲れが残る。"]),
 ])
-def test_actors_and_each_outcome_survive_save(saved_piece_db, monkeypatch, tier, memo, blocks):
+def test_actors_and_each_outcome_survive_save(saved_piece_db, monkeypatch, consent, tier, memo, blocks):
     seen, state = _prepare(saved_piece_db, monkeypatch, tier, memo, "", memo.splitlines())
+    consent(state["owner"])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state,
                                    visual_selection=dict(theme_id="quiet_night", aspect_ratio=None, branding_mode=None))
     assert len(seen) == 1
@@ -52,10 +59,11 @@ def test_actors_and_each_outcome_survive_save(saved_piece_db, monkeypatch, tier,
     assert result["emlis_unchanged"] and result["quota_consumptions"] == 1
 
 
-def test_multi_line_actions_and_time_labels_need_no_model(saved_piece_db, monkeypatch):
+def test_multi_line_actions_and_time_labels_need_no_model(saved_piece_db, monkeypatch, consent):
     memo = "朝は散歩をした。\n昼は買い物。\n夕方は仕事をした。\n夜は運動を見送った。"
     blocks = ["朝は散歩をした。昼は買い物。", "夕方は仕事をした。夜は運動を見送った。"]
     seen, state = _prepare(saved_piece_db, monkeypatch, "plus", memo, "", blocks)
+    consent(state["owner"])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
     assert not seen
     assert result["preview"]["piece_text"] == result["detail"]["piece_text"] == "\n\n".join(blocks)
@@ -73,8 +81,9 @@ def test_multi_line_actions_and_time_labels_need_no_model(saved_piece_db, monkey
     (_TWO_ACTORS + "昨日は疲れていた。", _TWO_ACTORS + "昨日は父が疲れていた。"),
     (_TWO_ACTORS + "今も疲れが残っている。", _TWO_ACTORS + "今は疲れが残っていない。"),
 ])
-def test_model_cannot_reassign_omit_or_change_outcomes(saved_piece_db, monkeypatch, memo, altered):
+def test_model_cannot_reassign_omit_or_change_outcomes(saved_piece_db, monkeypatch, consent, memo, altered):
     _, state = _prepare(saved_piece_db, monkeypatch, "plus", memo + _TAIL, "", [altered + _TAIL])
+    consent(state["owner"])
     with pytest.raises(PieceContractError, match="PIECE_SOURCE_NOT_ELIGIBLE"):
         _finish_saved_request(saved_piece_db, monkeypatch, state)
 

@@ -819,7 +819,7 @@ def _clauses(limit):
                     _DECIDE_MINE, _DECIDE_THEIRS, _CEILING, _RESPECT_SILENCE, _INVITEE, _KEEP_TIME,
                     _ADVICE_ON_REQUEST, _LET_FINISH, _OWN_NAME, _WITHHELD_MEDIA, _NO_NAME_RECORD, _NO_PORTRAIT,
                     _KEEP_DECISION, _DECLINE_ADVICE, _LATER, _CONSENT, _NAME_LIMIT, _DECLINE_DESK, _HELP_LIMIT, _SHIFT_LIMIT,
-                    _CONTACT_LIMIT)):
+                    _OUTING_LIMIT, _CONTACT_LIMIT)):
                 yield part
                 start = comma.end()
         rest = sentence[start:].strip()
@@ -844,6 +844,20 @@ _SHIFT_OFFER = re.compile(
     r'(?:(?:働き|勤務し|出勤し)ます|働く|勤務する|出勤する|(?:働け|勤務でき|出勤でき)(?:る|ます)|'
     r'(?:の)?(?:勤務|出勤|シフト)を引き受け(?:る|ます))'
     r'(?=。|、|！|$|自分|と(?:伝え|提案|申し出|答え|返事))')
+_OUTING_LIMIT = re.compile(
+    rf'(?:(?:私|自分)が)?(?:(?:{_PERSON})と)?'
+    r'(?:(?:(?:一緒に)?(?:過ごせる|いられる)|会える|参加できる|滞在できる)(?:時間|の)|'
+    r'一緒に過ごす時間|参加時間|滞在時間|参加)は' + _HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
+# A positive offer of the writer's time. A three-hour event, a train ride
+# or a friend's own plans do not establish how long the writer would stay.
+_OUTING_OFFER = re.compile(
+    _HELP_SPAN + r'(?:だけ|ほど|程度|くらい|ぐらい|以内|まで)?(?:なら)?[、 ]*'
+    rf'(?:(?:{_PERSON})と)?(?:一緒に)?'
+    r'(?:(?:過ごし|会い|参加し|滞在し|食事を?し|お茶を?し|話し|食事を楽しみ|お茶を楽しみ|一緒にい)ます|'
+    r'過ごす|会う|参加する|滞在する|食事を?する|お茶を?する|一緒にいる|'
+    r'(?:過ごせ|会え|参加でき|滞在でき|いられ)(?:る|ます)|'
+    r'の(?:食事会?|会食|ランチ|夕食|飲み会|お茶|コース)(?:に(?:参加し|行き)ます|を(?:楽しみ|提案し|予約し)ます))'
+    r'(?=。|、|！|$|自分|ことにし|」?と(?:伝え|提案|申し出|答え|返事|約束))')
 _REVISED_HELP = re.compile(_HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
 _TAKES_DESK = re.compile(
     rf'{_DESK}(?:を|は)(?:{_HELP_SPAN}(?:だけ)?[、 ]*)?'
@@ -872,6 +886,8 @@ class _HelpOffer:
             before = words[:offer.start()].split('。')[-1]
             actors = re.findall(rf'({_PERSON}|主催者|担当者|私|自分|わたし)(?:が|は)', before + offer[0])
             if actors and actors[-1] not in ('私', '自分', 'わたし'):
+                continue
+            if self.action is _OUTING_OFFER and re.search(r'(?:一人で|ひとりで|自宅で|家で|休憩に|移動に)[、 ]*$', before):
                 continue
             if self.minutes is None:
                 return True
@@ -952,6 +968,30 @@ def shift_limits(fields):
         hours, rest = divmod(minutes, 60)
         duration = (f'{hours}時間' if hours else '') + (f'{rest}分' if rest else '')
         yield _HelpOffer(_SHIFT_OFFER, minutes), f'出勤するとしたら、{duration}以内でどの時間帯なら無理なく働けそうですか？'
+
+
+def outing_limits(fields):
+    """Apply an explicit time ceiling, independently of the reply or travel deadline."""
+    minutes = _time_allowance(fields, _OUTING_LIMIT)
+    if minutes and minutes <= 24 * 60:
+        hours, rest = divmod(minutes, 60)
+        duration = (f'{hours}時間' if hours else '') + (f'{rest}分' if rest else '')
+        yield _HelpOffer(_OUTING_OFFER, minutes), f'{duration}以内で一緒に過ごすなら、どんなふうに時間を使いたいですか？'
+
+
+_OUTING_CLOCK = re.compile(r'(?<![0-9])(?:[01]?[0-9]|2[0-3]|[一二三四五六七八九十]{1,3})'
+                           r'(?::[0-5][0-9]|時(?!間)(?:半|[0-5]?[0-9]分)?)')
+
+
+def invented_outing_time(proposal, supplied):
+    """A duration fixes neither a start or end time nor a count of time slots."""
+    def normalize(s):
+        return re.sub(r'\s+', '', unicodedata.normalize('NFKC', s))
+
+    text = normalize(proposal)
+    if re.search(r'(?:[0-9一二三四五六七八九十]+つの時間(?:を|が|は)|時間を[0-9一二三四五六七八九十]+つ)(?:確保|用意|取)', text):
+        return True
+    return bool(set(_OUTING_CLOCK.findall(text)) - set(_OUTING_CLOCK.findall(normalize(supplied))))
 
 
 def help_limits(fields):

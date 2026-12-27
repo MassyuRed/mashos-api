@@ -445,6 +445,10 @@ def _open_choice_with_chart(original, reply, comparison):
     Compare just the two reported strengths. The earlier occasion need not
     have involved this decision. Never attribute the change to the check.
     """
+    if (comparison and not comparison.get('previous_day_id') and comparison.get('version') in (
+            _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION, _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION)):
+        from cocolon_meaning_experience_engine.receiving_news import compare_worry
+        return compare_worry(original, reply, comparison.get('text'))
     if not comparison or comparison.get('version') != _KOKORO_STRENGTH_COMPARISON_VERSION:
         return None
     from cocolon_meaning_experience_engine.emlis_question import pending_experience

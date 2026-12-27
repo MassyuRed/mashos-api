@@ -11,7 +11,7 @@ from cocolon_meaning_experience_engine.deep_insight_question import _normal, _te
 from cocolon_meaning_experience_engine.deep_insight_theme import THEME_EDITING_FORMS, THEME_TARGET_FORMS
 from test_analysis_cumulative import OWNER
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source as choice_sql_source
 from test_deep_insight_answer_history import _execute
 from test_deep_insight_question_generation import ask, material, run, select_theme_angle, source, theme_run
 from test_deep_insight_reply_changes import _save_deep_answers, sql_script
@@ -29,7 +29,8 @@ _PRIOR = '返事が来ず、もう一度連絡するとしたら、最初の連�
 _NEXT = '返事がなく、もう一度連絡するなら、最初の連絡からどれくらい待ちますか？'
 _INVITED = '友達から食事に誘われたとき、'
 _OLD = '食事に行くとしたら、どれくらいの時間なら無理なく過ごせますか？'
-_NEW = '食事に行くなら、どれくらいの時間を無理なく一緒に過ごせそうですか？'
+_PREVIOUS = '食事に行くなら、どれくらいの時間を無理なく一緒に過ごせそうですか？'
+_NEW = 'どのくらいの時間なら、無理なく一緒に過ごせそうですか？'
 
 
 @pytest.mark.parametrize('clause,step,act,verb', [
@@ -90,7 +91,7 @@ def test_recontact_follows_an_initial_message_and_preserves_personal_estimates(d
         assert not short._theme('仕事・学び', question, '３日待ちます。')
 
 
-@pytest.mark.parametrize('draft', [_OLD, _NEW, THEME_TARGET_FORMS[_DINNER]])
+@pytest.mark.parametrize('draft', [_OLD, _PREVIOUS, _NEW, THEME_TARGET_FORMS[_DINNER]])
 def test_dinner_duration_is_an_estimate_not_participation(draft):
     theme, scene, angle = _DINNER
     result, _ = theme_run(theme, draft, choose_theme=select_theme_angle(scene, angle))
@@ -103,6 +104,7 @@ def test_dinner_duration_is_an_estimate_not_participation(draft):
 
 @pytest.mark.parametrize('old,shown', [
     (_BEFORE + _PRIOR, _SENT + _NEXT), (_BEFORE + _NEXT, _SENT + _NEXT), (_INVITED + _OLD, _INVITED + _NEW),
+    (_INVITED + _PREVIOUS, _INVITED + _NEW),
 ])
 def test_exact_archived_question_display_only(old, shown):
     item = HistoryQuestion(id=UUID(int=96), lane='theme', theme='人間関係', question_text=old,
@@ -119,7 +121,7 @@ def test_exact_archived_question_display_only(old, shown):
     (_NO, '弟に相談した', '家族の予定と重なっていた', _WAIT, '少なくとも1週間は待ちます。',
      'もう一度連絡するなら、最初の連絡から待つ期間の目安は「少なくとも1週間」です。', ''),
     (_YES, '先輩の意見を聞いた', '以前からやってみたかった', _DINNER, '１時間ほどです。',
-     '食事に行くなら、無理なく一緒に過ごせそうな時間は「１時間ほど」です。', _INVITED + _OLD),
+     '友達と食事に行くなら、無理なく一緒に過ごせそうなのは「１時間ほど」です。', _INVITED + _OLD),
     (_NO, '弟に相談した', '練習時間が取れなかった', _WAIT, '３日くらい待ちます。',
      'もう一度連絡するなら、最初の連絡から待つ期間の目安は「３日くらい」です。', _BEFORE + _NEXT),
 ])

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 from hashlib import sha256
+import re
 from uuid import UUID
 
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
@@ -17,6 +18,7 @@ from publish_governance import parse_iso_utc
 from supabase_client import sb_get
 
 _FIELDS = ('memo', 'memo_action')
+_PLACE_GUARD = 'emlis-watashi-map-places-v1'
 
 
 def _written_choice(record, field_name):
@@ -125,9 +127,9 @@ def _witnesses(saved, node_refs):
     return witnesses if witnesses[0][0] != witnesses[1][0] else None
 
 
-async def _visible_records(owner, ids):
+async def _visible_records(owner, ids, *, places=False):
     reply = await sb_get('/rest/v1/emotions', params={
-        'select': 'id,user_id,created_at,memo,memo_action,is_secret',
+        'select': 'id,user_id,created_at,memo,memo_action,is_secret' + (',category' if places else ''),
         'id': f'in.({",".join(ids)})', 'user_id': 'eq.' + owner,
         'is_secret': 'eq.false', 'limit': str(len(ids)),
     }, read_retry_count=0, timeout=0.9)
@@ -140,9 +142,11 @@ async def _visible_records(owner, ids):
     return records if records.keys() == set(ids) else {}
 
 
-def _records_guard(records):
+def _records_guard(records, *, places=False):
     sources = [(rid, row['created_at'], row.get('memo') or '', row.get('memo_action') or '')
                for rid, row in sorted(records.items())]
+    if places:
+        return identity(_PLACE_GUARD, sources, [records[rid]['category'] for rid in sorted(records)])
     return identity('emlis-watashi-map-choices', sources)
 
 
@@ -198,6 +202,127 @@ def _matching_reception(current, witnesses, records, generated, *, answered=Fals
             '今回も、その条件が選ぶときに大事だったことがEmlisに伝わってきました。')
 
 
+def _place_account(row):
+    """A completed activity and an explicit purpose in separate, whole fields."""
+    from cocolon_meaning_experience_engine.cores.analysis.activity_media import _TOPICS
+    from cocolon_meaning_experience_engine.cores.analysis.activity_places import _WANT_LINK, read
+
+    topics = row.get('category')
+    memo, action = (row.get(k) or '' for k in _FIELDS)
+    if (not isinstance(topics, list) or len(topics) != 1 or topics[0] not in _TOPICS
+            or not action or not (_WANT_LINK.search(memo) or re.search(r'た(?:くな)?かった(?:ので|から|ため)、?$', memo))
+            or not source_context_allows_finite_hints(memo, action)):
+        return None
+    scene = read(memo + action)
+    if scene and scene.reason.endswith(('たかった', 'たくなかった')):
+        return scene, topics[0]
+
+
+def _place_points(projection, scene):
+    from analysis_cumulative_service import _plan_structures
+    from cocolon_meaning_experience_engine.cores.analysis.activity_place_groups import reconstruct
+    from cocolon_meaning_experience_engine.cores.analysis.activity_places import PLACE_EDGE
+
+    axes = [axis for axis in _plan_structures(projection) or () if axis['scope'] == 'across_records'
+            and axis['title'] == scene.plain + '場所と理由']
+    if len(axes) != 1:
+        return None
+    axis, = axes
+    refs = axis['node_refs']
+    nodes = {n['node_ref']: n for n in projection['nodes']}
+    links = [e for e in projection['edges'] if e['from_ref'] in refs or e['to_ref'] in refs]
+    if (len(refs) != 4 or len(set(refs)) != 4 or len(links) != 3 or not set(refs) <= nodes.keys()
+            or any(e['label'] != PLACE_EDGE or e['relation_kind'] != 'CONTEXT_CONTRAST'
+                   or [e['from_ref'], e['to_ref']] != refs[i:i+2] for i, e in enumerate(links))):
+        return None
+    points = [nodes[r] for r in refs]
+    if any(n['perspective'] != 'SELF' or n['node_kind'] != 'CHOICE_OUTPUT' or n['unknowns']
+           or n['context'] or n['title'] != n['summary'] for n in points):
+        return None
+    for result, texts, topics in reconstruct(points):
+        if (all(axis.get(k) == result[k] for k in ('title', 'criterion', 'description'))
+                and result['captions'] == [e['explanation'] for e in links]):
+            return [(point, [(texts[j], topics[j]) for j in group])
+                    for point, group in zip(points, result['groups'], strict=True)]
+
+
+def _place_witnesses(saved, points, rid):
+    """Keep each thought and action attached to the same original record."""
+    if not saved or not saved.get('nodes') or not saved.get('members'):
+        return None
+    nodes = {n['node_ref']: n for n in saved['nodes']}
+    witnesses = {}
+    for point, entries in points:
+        node = nodes.get(point['node_ref'])
+        if (not node or any(node.get(key) != value for key, value in point.items())
+                or len(node['record_refs']) != len(entries) or len(node['evidence_refs']) != 2 * len(entries)):
+            return None
+        for i, (record, entry) in enumerate(zip(node['record_refs'], entries, strict=True)):
+            roots = node['evidence_refs'][2*i:2*i+2]
+            members = [m for m in saved['members'] if m['saved_record_ref'] == record
+                       and m['inclusion_status'] == 'INCLUDED' and m['member_role'] == 'PERIOD_RECORD_IDENTITY']
+            if (record == rid or record in witnesses or str(UUID(record)) != record or len(members) != 1
+                    or tuple(r['field_path'] for r in roots) != _FIELDS
+                    or roots[0]['source_envelope_id'] != roots[1]['source_envelope_id']
+                    or roots[0]['source_envelope_id'] not in members[0]['child_source_envelope_refs']):
+                return None
+            witnesses[record] = (*entry, roots)
+    return witnesses
+
+
+async def _place_reception(owner, original, rid, report, projection, current):
+    from analysis_cumulative_service import _saved_branch_review
+    from cocolon_meaning_experience_engine.cores.analysis.activity_places import read
+
+    scene, topic = current
+    points = _place_points(projection, scene)
+    if not points or not any(t == topic and read(text) == scene for _, group in points for text, t in group):
+        return None
+    saved = await _saved_branch_review(owner, report, projection, (
+        'nodes:private_evidence->graph->nodes', 'members:private_evidence->source_members'))
+    witnesses = _place_witnesses(saved, points, rid)
+    if not witnesses:
+        return None
+    records = await _visible_records(owner, (*witnesses, rid), places=True)
+    if (not records or parse_iso_utc(records[rid]['created_at']) != parse_iso_utc(original['created_at'])
+            or any(records[rid].get(k) != original.get(k) for k in (*_FIELDS, 'category'))):
+        return None
+    generated = parse_iso_utc(report['generated_at'])
+    matches, contrasts = [], []
+    for record, (text, setting, roots) in witnesses.items():
+        row = records[record]
+        recorded = parse_iso_utc(row['created_at'])
+        account = _place_account(row)
+        if (not recorded or recorded >= generated or not account or account[1] != setting
+                or row['memo'] + row['memo_action'] != text):
+            return None
+        for ref in roots:
+            field = row[ref['field_path']]
+            if ((ref['scalar_start'], ref['scalar_end']) != (0, len(field))
+                    or ref['literal_sha256'] != sha256(field.encode('utf-8')).hexdigest()):
+                return None
+        if account == current:
+            matches.append(record)
+        elif setting == topic and account[0].reason != scene.reason:
+            contrasts.append((record, account[0]))
+    same_place = [pair for pair in contrasts if pair[1].place == scene.place]
+    alternatives = same_place or contrasts
+    if len(matches) != 1 or len(alternatives) != 1:
+        return None
+    other_id, other = alternatives[0]
+    setting = '勉強' if topic == '学習' else topic
+    wish = scene.reason.removesuffix('かった') + 'い'
+    text = f'{setting}では以前も、{wish}ときに{scene.place}を選んでいましたね。'
+    if same_place:
+        text += f'{other.reason}ときも、同じ{scene.place}でした。'
+    else:
+        text += f'{other.reason}ときは、{other.place}でした。'
+    ids = [matches[0], other_id]
+    used = {key: records[key] for key in (*ids, rid)}
+    return dict(text=text, binding=dict(report_id=report['id'], generated_at=report['generated_at'],
+                witness_ids=ids, records_guard=_records_guard(used, places=True)))
+
+
 async def read_emlis_watashi_map_context(owner, original, *, binding=None, answers=()):
     """Compose a reception or revalidate only its saved map and visible witnesses."""
     from analysis_cumulative_service import _saved_branch_review, read_maps
@@ -212,26 +337,32 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
         ids = tuple(str(UUID(value)) for value in binding['witness_ids'])
         if len(set(ids)) != 2 or rid in ids:
             return None
+        places = binding['records_guard'].startswith(_PLACE_GUARD + '-')
         result, records = await asyncio.gather(
             read_maps(owner, retained=True, retained_latest_only=True, metadata_only=True),
-            _visible_records(owner, (*ids, rid)))
+            _visible_records(owner, (*ids, rid), places=places))
         report = _eligible_report(result, before)
         if (report and records and report['id'] == binding['report_id']
                 and report['generated_at'] == binding['generated_at']
-                and _records_guard(records) == binding['records_guard']):
+                and (not places or (parse_iso_utc(records[rid]['created_at']) == before
+                     and all(records[rid].get(k) == original.get(k) for k in (*_FIELDS, 'category'))))
+                and _records_guard(records, places=places) == binding['records_guard']):
             return binding
         return None
     current = _answered_choice(original, answers) if answers else None
     answered = current is not None
     if not answered and all(_keeps_original_choice(answer) for answer in answers):
         current = _current_choice(original)
-    if current is None:
+    place = _place_account(original) if current is None and not answers else None
+    if current is None and place is None:
         return None
     result = await read_maps(owner, retained=True, retained_latest_only=True)
     report = _eligible_report(result, before)
     if report is None:
         return None
     projection = report['content_json']['watashiMap']
+    if place:
+        return await _place_reception(owner, original, rid, report, projection, place)
     pairs = _candidate_contrast_pairs(projection, current[0])
     if not pairs:
         return None

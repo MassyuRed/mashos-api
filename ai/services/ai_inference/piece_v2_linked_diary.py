@@ -507,22 +507,58 @@ _FOLLOW_UP = (
     r'(?:続き|残り)[はを](?:(?:明日|翌日|翌朝|週末|あと|後)に(?:した|回した|持ち越した)|'
     r'(?:(?:明日|翌日|翌朝|週末)に?|あとで|後で)(?P<plan>見る|観る|読む|書く|やる|する)ことにした|'
     r'(?:(?:翌日|翌朝|週末)に?|あとで|後で)(?P<done>見た|観た|読んだ|書いた|やった|した)))')
-_MEASURED_FOLLOW = re.compile(rf'(?P<part>[^。、\n\r]+?)(?:。|(?P<link>(?<=[てで])、?)){_FOLLOW_UP}')
+_MEASURED_FIRST = r'(?P<part>[^。、\n\r]+?)(?:。|(?P<link>(?<=[てで])、?))'
+_MEASURED_FOLLOW = re.compile(_MEASURED_FIRST + _FOLLOW_UP)
+
+# The amount before a break and the amount after it are distinct facts.
+# A date or an explicit break must separate the attempts. A decision to
+# resume is not a second attempt, even if it also mentions a quantity.
+_LATER_ACTIVITY = rf'(?:(?:翌日|翌朝|翌晩|次の日|次の朝|週末|{_TIME})(?:は|に|から)?|その後|あとで|後で)、?'
+_ACTIVITY_BREAK = (
+    r'(?:(?:ベンチ|公園|家|自宅)で)?(?:少し|しばらく|いったん|一旦)?'
+    r'(?:(?:休んで|休憩して|ひと休みして)(?:から)?、?|(?:休んだ|休憩した|ひと休みした)。)')
+_ACTIVITY_DEFERRED = (
+    r'(?:続き|残り)[はを](?:明日|翌日|翌朝|夜|週末|あと|後)に(?:した|回した|持ち越した)。')
+_MEASURED_RESUMED = re.compile(
+    _MEASURED_FIRST
+    + rf'(?:{_ACTIVITY_BREAK}(?:{_LATER_ACTIVITY})?|(?:{_ACTIVITY_DEFERRED})?{_LATER_ACTIVITY})'
+    r'(?:再開して、?)?(?P<next>[^。\r\n]+)')
+
+
+def _resumed_outcome(account, target, result, completed):
+    # Reuse the first attempt's object and verb checks. Remove only the
+    # grammatical markers for matching; do not add the amounts together
+    # or infer completion from the word 残り.
+    remaining = re.fullmatch(rf'残りの(?P<count>{_QUANTITY})を(?P<verb>[一-龥ぁ-ん]+)', account)
+    if remaining:
+        if not result.fullmatch(remaining['verb']):
+            return False
+        account = remaining['count'] + remaining['verb']
+    elif account.startswith(('続きを', '残りを')):
+        account = account[3:]
+        if result.fullmatch(account):
+            return True
+    account = re.sub(r'^(?:もう|さらに|あと|追加で)、?', '', account, count=1)
+    return _measured_outcome(account, target, result, completed)
 
 
 def _measured_follow_up(event, target, result, completed):
     """Check the counter and any named continuation without rewriting the source."""
-    match = _MEASURED_FOLLOW.fullmatch(event)
+    match = _MEASURED_FOLLOW.fullmatch(event) or _MEASURED_RESUMED.fullmatch(event)
     if not match:
         return False
     part = match['part']
     if match['link'] is not None:
         part = part[:-1] + ('た' if part.endswith('て') else 'だ')
+    if not (_MEASURED.fullmatch(part) and _measured_outcome(part, target, result, completed)):
+        return False
+    if match.re is _MEASURED_RESUMED:
+        return _resumed_outcome(match['next'], target, result, completed)
     resume = match['plan'] or match['done']
     if resume and not ((resume in ('読む', '読んだ') and completed == '読みました')
                        or (resume in ('書く', '書いた') and completed == '書きました')):
         return False
-    return bool(_MEASURED.fullmatch(part) and _measured_outcome(part, target, result, completed))
+    return True
 
 
 _PAUSE_ACCOUNT = re.compile(

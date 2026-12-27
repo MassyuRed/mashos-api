@@ -5,7 +5,7 @@ import re
 
 from .deferred_replies import _FINAL, _WAIT
 from .if_choice_commitments import _YEN
-from .ordinary_choice_evidence import _PLAN_CHANGE, _REPLY_STATE, _SELF_REFERENCE
+from .ordinary_choice_evidence import _INVITATION_SCHEDULE, _PLAN_CHANGE, _REPLY_STATE, _SELF_REFERENCE
 from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group, read_requesters
 
 _PERSONAL_REPLY = re.compile(rf'{_SELF_REFERENCE}は、?(?P<task>{_TASK})(?:を|は)(?P<reply>{_REPLY})')
@@ -36,6 +36,7 @@ _BEDTIME = re.compile(
 _APPROX = r'(?:くらい|ぐらい|ほど|程度)?(?:まで)?'
 _RANGE = rf'(?:(?P<low>{_AMOUNT})[〜～~、])?(?P<high>{_AMOUNT})'
 _TIME_LIMIT = re.compile(_RANGE + rf'(?:分|(?P<hours>時間)(?:(?P<half>半)|(?P<minutes>{_AMOUNT})分)?)' + _APPROX)
+_LONG_MINUTES = re.compile(r'[1-9１-９][0-9０-９]{2}分' + _APPROX)
 _RECONTACT_WAIT = re.compile(
     r'(?P<period>(?P<minimum>少なくとも|最低でも|最低)?(?:' + _RANGE +
     r'(?:分|時間|日間?|週間|[かヶカ]月)|一晩|半日)(?:くらい|ぐらい|ほど|程度)?(?P<until>まで)?)'
@@ -178,6 +179,14 @@ def _revise_reason(reasons, old, new):
 
 
 _HOLD = '返事を保留した'
+_INVITATION_REASON = re.compile(
+    r'(?:(?:会費|参加費|食事代)が)?(?:予算(?:内|オーバー)だった|予算を超えていた)'
+    r'|(?:帰りの(?:電車|バス)|終電|最終バス)に間に合(?:った|わなかった|いそうになかった)'
+    r'|(?:久しぶりに|ゆっくり)?(?:会い|話し|顔を合わせ|一緒に過ごし)たかった')
+
+
+def _invitation_reason(text):
+    return _INVITATION_SCHEDULE.fullmatch(text) or _INVITATION_REASON.fullmatch(text)
 
 
 def _record_reasons(question, text):
@@ -190,6 +199,19 @@ def _record_reasons(question, text):
                 return (clause,)
 
         return _last_answer(text, waiting)
+    if isinstance(question, str) and 'に誘われ' in question and question.endswith('のはなぜですか？'):
+        def why(part):
+            clause = _reason_clause(part)
+            if _invitation_reason(clause):
+                return (clause,)
+            return _joined_reasons(part)
+
+        def revise(reasons, old, new):
+            if reasons == (old,) and new != old and _invitation_reason(new):
+                return (new,)
+            return _revise_reason(reasons, old, new)
+
+        return _last_answer(text, why, revise=revise)
     return _answer_reasons(text)
 
 
@@ -277,7 +299,7 @@ def personal_reply_question(quote):
 
 
 def _decision(text, question, start, end):
-    from ...deep_insight_decisions import delayed_replies, task_replies
+    from ...deep_insight_decisions import InvitationReply, delayed_replies, task_replies
 
     # Reuse the same speaker, timing, negation, correction and motive checks
     # as the question writer, and check the complete displayed wording.
@@ -311,6 +333,8 @@ def _decision(text, question, start, end):
     if len(matches) != 1:
         return
     item, = matches
+    if isinstance(item, InvitationReply):
+        return item.requester, item.task, item.forms[0]
     who = item.requester or read_request_group(text).who
     action = '断った' if item.act.startswith('断') else '引き受けた'
     time = {'翌日': '翌日に', 'その後': 'その後'}.get(item.when, '')
@@ -322,8 +346,10 @@ def _same_limit_kind(old, new):
     # switch between a task and a duration, or infer a unit from a revision.
     if _BEDTIME.fullmatch(old.translate(_NUMBER_WIDTH)) and _BEDTIME.fullmatch(new.translate(_NUMBER_WIDTH)):
         return True
+    if all(_LONG_MINUTES.fullmatch(t) or _TIME_LIMIT.fullmatch(t) for t in (old, new)):
+        return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _TIME_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT))
 
 
 def _theme(theme, question, text):
@@ -462,6 +488,13 @@ def _single_theme(theme, question, text):
             return ('しばらく会っていない人に連絡して返事がないとき',
                     'もう一度連絡するなら、最初の連絡から待つ期間の目安', wait['period'])
     estimate = value.removesuffix('なら大丈夫')
+    if matches('invitation'):
+        # The time is conditional. A wish to go, somebody else's limit or
+        # a past outing cannot stand in for this personal estimate.
+        estimate = re.sub(r'(?:なら|だったら)[、 ]?(?:大丈夫|平気|(?:無理なく)?'
+                          r'(?:(?:一緒に)?(?:過ごせ|いられ)|参加でき)(?:ます|そう|る))$', '', value)
+        if _LONG_MINUTES.fullmatch(estimate):
+            return *_TIME_TOPICS['invitation'], estimate
     if matches('shift'):
         # Keep the duration and its qualifiers. A worked shift, refusal or
         # another person's schedule cannot answer this hypothetical question.
@@ -666,7 +699,7 @@ def _covered_answer(text, quotes, allowed):
 
 
 def structures(material, origins, occupied):
-    from ...deep_insight_decisions import display_check, task_replies, timed_reply
+    from ...deep_insight_decisions import InvitationReply, display_check, task_replies, timed_reply
     from .semantic_admission import _primary_structure_text_key
 
     fields = {f['field']: f for f in material['fields'] if f.get('fragment_is_complete_field', True)}
@@ -711,6 +744,11 @@ def structures(material, origins, occupied):
         if 'answer_theme' in row:
             # A desired limit can clarify a preference, never a past action.
             allowed += ('PERSON_WISH',)
+        elif (reasons and len(reasons) == 1 and 'に誘われ' in row['deep_insight_question']
+              and _invitation_reason(reasons[0])):
+            # A wish to meet explains the reply only when the question and
+            # its cited, recorded decision are already bound to one invitation.
+            allowed += ('PERSON_WISH',)
         elif reasons and len(reasons) == 1 and _WAIT.fullmatch(reasons[0]) and reasons[0].endswith('たかった'):
             allowed += ('PERSON_WISH',)
         elif reasons and len(reasons) == 1 and quotes and len(quotes) == 1 and any(
@@ -732,10 +770,16 @@ def structures(material, origins, occupied):
             verb = action.removesuffix('断った') + '断りました' if action.endswith('断った') else action[:-1] + 'ました'
             criterion, detail = f'{task}を{verb}。', f'決め手になったのは、{reason}ことです。'
             group = read_request_group(source['text'])
-            checked = next((r.checked for r in task_replies(source['text'])
-                            if r.checked and r.matches_question(question)), '')
-            if checked:
-                checked = display_check(task, checked)
+            reply = next((r for r in task_replies(source['text']) if r.matches_question(question)), None)
+            if isinstance(reply, InvitationReply):
+                title = f'{who}から{task}に誘われたときの' + ('判断' if reply.decision_only else '返事')
+                lead = f'{reply.checked}あと、' if reply.checked else ''
+                subject = f'{task}の誘いを' if reply.forms[0] == '断った' else ''
+                decision = lead + subject + reply.forms[0]
+                criterion = f'{lead}{subject}{reply.forms[1]}。'
+                detail = f'{reason}からです。'
+            elif reply and reply.checked:
+                checked = display_check(task, reply.checked)
                 decision = f'{checked}あと、{decision}'
                 criterion = f'{checked}あと、{criterion}'
             elif action == _HOLD:
@@ -779,6 +823,8 @@ def structures(material, origins, occupied):
                 detail = ('返事を変えた理由は、' if group and group.changed else '理由は、') + reason + 'です。'
             scenes = [scene(answer, reason), scene(source, decision)]
             connection = ('CRITERION_EXPRESSION', '返事を保留した理由' if action == _HOLD else '返事の決め手')
+            if isinstance(reply, InvitationReply) and reply.decision_only:
+                connection = ('CRITERION_EXPRESSION', '判断の決め手')
             scope = 'in_this_record'
         else:
             report = _theme(row['answer_theme'], question, answer['text'])
@@ -793,6 +839,9 @@ def structures(material, origins, occupied):
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif criterion == _TIME_TOPICS['shift'][1]:
                 criterion = 'いつもと違う日に出勤するなら、無理なく働けそうなのは'
+                label, detail = f'{criterion}「{value}」', f'「{value}」です。'
+            elif criterion == _TIME_TOPICS['invitation'][1]:
+                criterion = '友達と食事に行くなら、無理なく一緒に過ごせそうなのは'
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif criterion == _TIME_TOPICS['quiet_time'][1]:
                 criterion = 'ほかの予定もある日に、家で一人で過ごせそうな時間は'

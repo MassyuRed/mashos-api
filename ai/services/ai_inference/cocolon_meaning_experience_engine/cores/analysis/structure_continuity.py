@@ -407,12 +407,15 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
         previous_proof = [proof for index, proof in enumerate(previous_proof) if index not in retired]
     indices = sorted(eligible)
     prior_keys = previous_proof or []
+    place_points = set()
     if prior_keys and any(len(axis['node_refs']) > 2 for axis in axes):
         from .activity_series import TIME_EDGE, previous_anchors
 
         from .activity_places import PLACE_EDGE
-        if any(edge['label'] in (TIME_EDGE, PLACE_EDGE) for edge in json.loads(graph.edges_json)):
+        links = json.loads(graph.edges_json)
+        if any(edge['label'] in (TIME_EDGE, PLACE_EDGE) for edge in links):
             nodes = json.loads(graph.nodes_json)
+            place_points = {e['from_ref'] for e in links if e['label'] == PLACE_EDGE}
             prior_keys = [previous_anchors(axis, proof, current_proof, nodes)
                           for axis, proof in zip(previous_axes, prior_keys, strict=True)]
     selected = _selection([current_proof[i] for i in indices], prior_keys)
@@ -424,7 +427,14 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
         axis = axes[fresh]
         if (tied and axis['scope'] == previous_axes[index]['scope']
                 and current_proof[fresh].get('self_report_root') == previous_proof[index].get('self_report_root')):
-            axis = dict(previous_axes[index], node_refs=axis['node_refs'])
+            old = previous_axes[index]
+            if (len(axis['node_refs']) == 4 and axis['node_refs'][0] in place_points
+                    and any(axis[k] != old.get(k) for k in ('title', 'criterion', 'description'))):
+                from .activity_place_groups import continues
+                if not continues(axis, old, nodes):
+                    return None
+            else:
+                axis = dict(old, node_refs=axis['node_refs'])
         shown.append(axis)
     if grouped:
         nodes, edges = json.loads(graph.nodes_json), json.loads(graph.edges_json)
