@@ -240,10 +240,12 @@ def _pairs(material):
         by_task[activity.plain].append((record, items, text))
     for entries in by_task.values():
         # Never select two convenient occurrences out of a longer sequence.
-        if len(entries) == 2:
+        if 2 <= len(entries) <= 4:
+            from .activity_series import compare
             topics = tuple(_one_topic(material, e[0]) for e in entries)
-            if pair := comparison([e[2] for e in entries], topics):
-                yield entries, pair
+            reader = comparison if len(entries) == 2 else compare
+            if reading := reader([e[2] for e in entries], topics):
+                yield entries, reading
 
 
 def has_pair(material):
@@ -261,4 +263,4 @@ def structures(material, origins, occupied, *, nodes=()):
                   for (_, items, text), label in zip(entries, pair['labels'], strict=True)]
         yield dict(visible=dict(visible, scope='across_records', node_refs=[]), scenes=scenes,
                    connection=('CONTEXT_CONTRAST', TIME_EDGE), comparison=True, paired_summary=True,
-                   activity_times=True, factor=_primary_structure_text_key(pair['title']))
+                   activity_times=True, time_captions=pair.get('captions'), factor=_primary_structure_text_key(pair['title']))

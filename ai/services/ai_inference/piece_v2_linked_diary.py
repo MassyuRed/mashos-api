@@ -1413,13 +1413,62 @@ def _trip_leg(words, *, plan):
     return (mode, destination, verb[0]) if mode else None
 
 
+# A named replacement is different from an unexplained mismatch between
+# destinations. A partial leg must keep the original journey's direction.
+_TRIP_WEATHER = r'(?:(?:雨|雪)が降って(?:い?た|きた)|風が強かった|天気がよかった)'
+_NEW_PLACE = rf'(?:{_TRIP_TARGET}|カフェ|コンビニ|本屋)'
+_RETARGET = re.compile(
+    rf'(?:(?:(?P<closed>{_NEW_PLACE})が)?(?:休館日だった|休みだった|閉まっていた|満席だった)|'
+    rf'{_TRIP_WEATHER})(?:ので|から)、?'
+    rf'(?:代わりに、?(?:{_TRIP_MODE}で|歩いて)?(?:近くの)?(?P<visit>{_NEW_PLACE})(?:に|へ|まで)行(?:った|きました)|'
+    rf'行き先を(?:近くの)?(?P<choice>{_NEW_PLACE})に変え(?:た|ました))。?')
+_PARTIAL_TRIP = re.compile(
+    rf'(?:{_TRIP_WEATHER}|暗くなった|荷物が(?:重かった|多かった)|(?:道が)?混んでいた|'
+    r'渋滞していた|疲れていた|運動したかった|(?P<flat>パンクした)|'
+    r'(?P<transit>電車|地下鉄|バス)が(?:止まって|遅れて)い?た)(?:ので|から)、?'
+    r'(?:(?P<segment>途中から|一駅分だけ)|(?P<stop>途中|一駅手前|一駅前)で'
+    r'(?:(?P<exit>電車|地下鉄|バス)を)?降りて、?(?:そこから|残りは)?)'
+    r'(?P<leg>[一-龥々ぁ-んァ-ヴー]{2,36})。?')
+
+
+def _rerouted_trip(words, planned, action):
+    if move := _RETARGET.fullmatch(action):
+        # The original plan need not specify transport for a venue change.
+        if planned:
+            _, destination, direction = planned
+            if direction != '行':
+                return False
+        elif bare := re.fullmatch(rf'({_NEW_PLACE})(?:に|へ|まで)行(?:く|きたい)', words):
+            destination = bare[1]
+        else:
+            return False
+        replacement = move['visit'] or move['choice']
+        return (destination not in (None, '買い物', replacement) and replacement != '買い物'
+                and move['closed'] in (None, destination))
+
+    if not planned or not (part := _PARTIAL_TRIP.fullmatch(action)):
+        return False
+    mode, destination, direction = planned
+    if ((part['flat'] and mode not in ('自転車', '車'))
+            or part['transit'] not in (None, mode) or part['exit'] not in (None, mode)
+            or (part['stop'] and mode not in ('バス', '電車', '地下鉄'))
+            or ((part['stop'] or part['segment']).startswith('一駅') and mode not in ('電車', '地下鉄'))):
+        return False
+    if ride := re.fullmatch(r'(タクシー|バス|電車|地下鉄)に乗(?:った|りました)', part['leg']):
+        return part['segment'] == '途中から' and ride[1] != mode
+    leg = _trip_leg(part['leg'], plan=False)
+    if not leg or leg[0] == mode or leg[2] != direction:
+        return False
+    return (leg[1] in (None, destination)
+            or (not destination and direction == '帰' and leg[1] in ('家', '自宅')))
+
+
 def _changed_trip(memo, action):
     if not (edge := _PLACE_CONTRAST.search(memo)):
         return False
     thought = _CHOICE_TIME.sub('', memo[:edge.start()], count=1)
     intent = _TRIP_PLAN.fullmatch(thought)
-    change = _TRIP_CHANGE.fullmatch(action)
-    if not intent or not change:
+    if not intent:
         return False
     words = intent['plan']
     if intent['volition']:
@@ -1427,7 +1476,9 @@ def _changed_trip(memo, action):
     if intent['wish']:
         words = intent['wish'].removesuffix('たかった') + 'たい'
     planned = _trip_leg(words, plan=True)
-    if not planned:
+    if _rerouted_trip(words, planned, action):
+        return True
+    if not planned or not (change := _TRIP_CHANGE.fullmatch(action)):
         return False
     mode, destination, direction = planned
     if ((change['transit'] and mode != change['transit'])

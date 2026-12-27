@@ -16,7 +16,7 @@ from test_deep_insight_question_generation import theme_run,select_theme_angle
 _WISH = '展示会の日程を父と兄に知らせたい。'
 _RAW = '父にはLINE のメッセージで日程を知らせます。兄には電話で確認を求めます。'
 _LEAD = '後輩から作業を手伝ってほしいと言われたとき、'
-_CURRENT = '引き受けるとしたら、どこまでにしますか？'
+_CURRENT = '引き受けるとしたら、どこまで無理なく手伝えそうですか？'
 
 
 def test_notify_both_without_requesting_confirmation_or_losing_saved_intent():

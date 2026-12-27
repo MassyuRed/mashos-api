@@ -44,6 +44,12 @@ def feeling_in_context(match, original, prompt):
     if not topic:
         return prompt
     when = _when(match)
+    if prompt.startswith('何に間に合'):
+        lead = topic + '、' if topic in ('お仕事で', '勉強で', '趣味で') else ''
+        return (when + '、' if when else '') + lead + prompt
+    if prompt == 'どんなことを伝えられたんですか？':
+        if _single_setting(original) == '人間関係':
+            return (when + '、' if when else '') + '相手にどんなことを伝えられたんですか？'
     if prompt == '何を終えられたんですか？':
         return (when + '、' if when else '') + topic + 'ひと区切りついたのは、どんなことですか？'
     if prompt.endswith('どんなことが心配ですか？') and topic.endswith('ことで'):

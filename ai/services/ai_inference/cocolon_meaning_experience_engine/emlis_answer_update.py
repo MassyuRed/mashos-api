@@ -170,7 +170,7 @@ def _dependent_refs(plan, targets: tuple[str, ...]) -> tuple[str, ...]:
                  if row.from_nucleus_id in targets or row.to_nucleus_id in targets)
 
 
-def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, answered_difficulty: bool = False, changed_plan_event: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None, self_wish_role: str | None = None, experience_reason: bool = False, received_absence: bool = False, decision_detail: str | None = None):
+def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, source_end: int | None = None, outcome_standard: bool = False, prior_answer_source: str | None = None, result_appraisal_replacement: bool = False, legacy_appraisal_answer_time: bool = False, relief_cognition_slot: str | None = None, feeling_circumstance: bool = False, answered_difficulty: bool = False, changed_plan_event: bool = False, named_occasion: bool = False, allow_colloquial_feeling: bool = False, witnessed_concern_role: str | None = None, self_wish_role: str | None = None, experience_reason: bool = False, received_absence: bool = False, decision_detail: str | None = None):
     """Use the shared source grammar with a real answer field and no labels."""
     text = span.raw_text
     offset = source_start
@@ -216,6 +216,13 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
     circumstance_event = (feeling_circumstance and about_time == "ORIGINAL_OCCASION"
         and kind in {"event", "action", "constraint"} and frame.modality == "fact"
         and _PAST.search(bounded) and not _UNCONFIRMED_CIRCUMSTANCE.search(bounded))
+    if named_occasion and feeling_circumstance and about_time == 'ORIGINAL_OCCASION':
+        # The answer supplies a target, never whether the person made it
+        # on time. Likewise a message was spoken, not necessarily understood.
+        kind = 'event'
+        frame = replace(frame, actor='current_user', predicate_kind='event', modality='fact',
+                        polarity='neutral', attribute_codes=())
+        circumstance_event = True
     revised_experience = gp.source_relief_cognition_replacement(bounded, relief_cognition_slot)
     if revised_experience is not None:
         polarity, time = revised_experience
@@ -2008,7 +2015,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                   if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id)
     feeling_circumstance = question.decision.target_kind == PERSONAL_FEELING_CIRCUMSTANCE and len(spans) == 1
     answered_difficulty = False
-    changed_plan_event = False
+    changed_plan_event = named_occasion = False
     if feeling_circumstance and len(thread.answers) == 1 and not thread.control.interpretation_corrections:
         from .emlis_question import standalone_feeling_match
         current = thread.original.normalized_current_input
@@ -2018,6 +2025,10 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         answered_difficulty = bool(state and state['adjective'] == 'きつかった')
         from .observation_focus import _CHANGE, _OCCASION
         memo = current.get('memo') or ''
+        from .spoken_words import named_target
+        if (thread.control.capability_snapshot in {'Q3_PLUS', 'Q3_PREMIUM'} and not thread.control.frame_feedback_sources
+                and len(focus) == 1 and spans[0].raw_text == answer.source.answer_text_private.strip().rstrip('。．.')):
+            named_occasion = named_target(current, question.prompt_private, spans[0].raw_text)
         changed_plan_event = bool(not current.get('memo_action') and _OCCASION.fullmatch(memo)
                                   and re.search('がっかり|ガッカリ', memo)
                                   and _CHANGE.fullmatch(spans[0].raw_text.strip()))
@@ -2430,14 +2441,14 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                         unresolved.append(EmlisUnresolvedPartV1(ev, 'answer_target_time_unresolved'))
                     continue
                 reason = True
-            about = "ANSWER_TIME" if now else "ORIGINAL_OCCASION" if then or reason or _PAST.search(text) else "UNRESOLVED"
+            about = "ANSWER_TIME" if now else "ORIGINAL_OCCASION" if then or reason or named_occasion or _PAST.search(text) else "UNRESOLVED"
             if about == "UNRESOLVED":
                 unresolved.append(EmlisUnresolvedPartV1(ev, "answer_target_time_unresolved"))
                 continue
             nucleus = _answer_nucleus(span, raw=answer.source.answer_text_private,
                                       about_time=about, source_start=offset, outcome_standard=outcome_standard,
                                       feeling_circumstance=feeling_circumstance, experience_reason=reason,
-                                      answered_difficulty=answered_difficulty, changed_plan_event=changed_plan_event,
+                                      answered_difficulty=answered_difficulty, changed_plan_event=changed_plan_event, named_occasion=named_occasion,
                                       received_absence=received_reason is not None,
                                       allow_colloquial_feeling=colloquial_feeling and bool(now) and not correcting_then)
             if nucleus is None:

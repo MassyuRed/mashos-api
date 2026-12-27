@@ -1530,7 +1530,7 @@ THEME_EDITING_FORMS = {
     ("自分の価値観", "shared_cost", "cue"): "一人分の金額を決める前に、何を確かめておきたいですか？",
     ("自分の価値観", "recognition", "cue"): "自分の取り組みがどう見えたか、周りの人に何を聞いてみたいですか？",
     ("仕事・学び", "handover", "boundary"): "引き継ぎのあとも手伝うとしたら、どこまでなら無理なく対応できますか？",
-    ("仕事・学び", "mentor", "boundary"): "引き受けるとしたら、どこまでにしますか？",
+    ("仕事・学び", "mentor", "boundary"): "引き受けるとしたら、どこまで無理なく手伝えそうですか？",
     ("仕事・学び", "meeting", "cue"): "自分の案が成り立つかどうか、話す前に何を確かめますか？",
     ("日々の過ごし方", "messages", "boundary"): "返信に使える時間は、長くて何分くらいですか？",
     ("日々の過ごし方", "week", "cue"): "予定を入れる前に、その週について何を確かめたいですか？",
@@ -1585,6 +1585,9 @@ _EARLIER_FREQUENCY = {
 _EARLIER_INVITATION = {
     ("人間関係", "invitation", "boundary"): "食事に行くとしたら、どれくらいの時間なら無理なく過ごせますか？",
 }
+_EARLIER_MENTOR_SCOPE = {
+    ("仕事・学び", "mentor", "boundary"): "引き受けるとしたら、どこまでにしますか？",
+}
 _EARLIER_MENTOR = {
     ("仕事・学び", "mentor", "boundary"): "後輩の作業を引き受けるとしたら、どこまでにしますか？",
 }
@@ -1592,7 +1595,7 @@ _EARLIER_TRIP = {
     ("これからのこと", "long_trip", "boundary"): "長くて何日くらいの旅行なら、予定を組めそうですか？",
 }
 _EARLIER_THEME_BODIES = (
-    _EARLIER_TRIP, _EARLIER_MENTOR,
+    _EARLIER_TRIP, _EARLIER_MENTOR, _EARLIER_MENTOR_SCOPE,
     _EARLIER_INVITATION, _EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY,
     _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT,
 )
@@ -1700,6 +1703,13 @@ THEME_REDUNDANT_BODIES = {
     ("自分の価値観", "keepsake", "boundary"): ("保管する場所は、どれくらいまで使えそうですか？",),
     ("自分の価値観", "shared_cost", "cue"): ("金額を分ける前に、どんなことを確かめたいですか？",),
     ("自分の価値観", "recognition", "cue"): ("周りの人の見方について、何を確かめたいですか？",),
+    ("仕事・学び", "mentor", "boundary"): (
+        THEME_TARGET_FORMS["仕事・学び", "mentor", "boundary"],
+        _EARLIER_MENTOR["仕事・学び", "mentor", "boundary"],
+        _EARLIER_MENTOR_SCOPE["仕事・学び", "mentor", "boundary"],
+        "自分が引き受ける範囲はどこまでにしますか？", "どこまでなら自分で引き受けられそうですか？",
+        "自分が引き受ける範囲としてどこまで無理なく手伝えそうですか？",
+    ),
     ("仕事・学び", "handover", "boundary"): ("引き継いだ後は、どこまでなら自分で手伝えそうですか？",),
     ("仕事・学び", "meeting", "cue"): ("案を伝える前に、何を確かめておきたいですか？",),
     ("日々の過ごし方", "week", "cue"): ("予定を組む前に、何を確認しておきたいですか？",),
@@ -2034,7 +2044,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         ("仕事・学び", THEME_SCENES["仕事・学び"]["mentor"] + "、" + body):
             THEME_SCENES["仕事・学び"]["mentor"] + "、" + THEME_EDITING_FORMS["仕事・学び", "mentor", "boundary"]
-        for body in ("自分が引き受ける範囲はどこまでにしますか？", "どこまでなら自分で引き受けられそうですか？")
+        for body in THEME_REDUNDANT_BODIES["仕事・学び", "mentor", "boundary"]
     },
     **{
         (key[0], f"{THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]])}、{body}"):

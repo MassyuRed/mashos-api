@@ -5204,7 +5204,9 @@ def weighing_answers(scene, answers, *, allow_revisions=True):
     if scene and scene.reflection:
         from .commitment_review import review_rows
         from . import accepted_request
-        rows = (accepted_request.rows(scene, answers) if scene.reflection in accepted_request._PATTERNS
+        from . import spoken_words
+        rows = (spoken_words.rows(scene, answers) if scene.reflection in spoken_words._SEQUENCE
+                else accepted_request.rows(scene, answers) if scene.reflection in accepted_request._PATTERNS
                 else review_rows(scene, answers))
         return [WeighingAnswer(i, row) for i, row in enumerate(rows)] if rows else None
     if scene and scene.comparison and 1 <= len(answers) <= 3:
@@ -5339,6 +5341,9 @@ def schedule_prompt(scene, answers, *, issued_prompt=None):
     if scene and scene.reflection:
         from .commitment_review import review_prompt
         from . import accepted_request
+        from . import spoken_words
+        if scene.reflection in spoken_words._SEQUENCE:
+            return spoken_words.prompt(scene, concerns)
         if scene.reflection in accepted_request._PATTERNS:
             return accepted_request.prompt(scene, concerns)
         return review_prompt(scene, concerns)
@@ -5418,6 +5423,9 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
     """Return a bounded question and a noncausal observation of the same evidence."""
     memo = memo.strip().rstrip('。．.！!')
     action = action.strip().rstrip('。．.')
+    from .spoken_words import experience as conversation
+    if spoken := conversation(memo, action):
+        return spoken if issued_prompt in (None, spoken.prompt) else None
     from .accepted_request import experience as accepted_request
     if accepted := accepted_request(memo, action):
         return accepted if issued_prompt in (None, accepted.prompt) else None

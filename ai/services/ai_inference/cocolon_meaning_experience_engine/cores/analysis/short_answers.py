@@ -61,7 +61,7 @@ _TIME_TOPICS = {
     'spare_time': ('空き時間に休む時間も残したいとき', '人のために使えそうな時間の目安'),
 }
 _ERRAND_COUNT = re.compile(rf'(?:{_AMOUNT}|[0０零])(?:件|つ)(?:くらい|ぐらい)?(?:まで|以内)?')
-_TASK_LIMIT = re.compile(r'(?:受付|発表|準備|後片付け|資料作り|資料の(?:作成|確認|チェック|下書き)|会場の設営|設営|連絡|案内)(?:だけ|まで)')
+_TASK_LIMIT = re.compile(r'(?:受付|発表|準備|後片付け|資料作り|(?:発表資料|資料|原稿)の(?:作成|確認|チェック|下書き|校正|誤字の確認)|会場の設営|設営|連絡|案内)(?:だけ|まで)')
 _CRITERION = re.compile(r'(?:自分の)?(?:時間|予定|体力)に余裕がある(?:かどうか|こと)|'
                         r'(?:予定|都合|日程)が合う(?:かどうか|こと)|(?:自分の)?(?:予定|仕事|体調|空き時間|余裕)')
 
@@ -469,7 +469,7 @@ def _single_theme(theme, question, text):
         estimate = re.sub(r'なら(?:取れます|無理なくできます|できそう|取れそう)$', '', estimate)
     if any(matches(scene) for scene in ('mentor', 'handover', 'collaboration', 'favors')):
         estimate = re.sub(r'なら(?:大丈夫|できます|手伝えます)$', '', value)
-        scope = re.fullmatch(r'(.{1,24})(?:なら|は)(?:引き受けられます|対応できます|手伝えます|できます)。?', text)
+        scope = re.fullmatch(r'(.{1,24})(?:なら|は)(?:引き受けられます|対応できます|手伝えます|手伝えそうです|できます)。?', text)
         if scope and _TASK_LIMIT.fullmatch(scope[1]):
             estimate = scope[1]
     if duration := _TIME_LIMIT.fullmatch(estimate):
@@ -782,6 +782,9 @@ def structures(material, origins, occupied):
             title, criterion, value = report
             if criterion == '休む時間を残すために入れたい用事の数':
                 criterion = '休む時間も取れるように、用事を入れるなら'
+                label, detail = f'{criterion}「{value}」', f'「{value}」です。'
+            elif title == '後輩から手伝いを頼まれたとき':
+                criterion = '無理なく手伝えそうなのは'
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif criterion == _TIME_TOPICS['quiet_time'][1]:
                 criterion = 'ほかの予定もある日に、家で一人で過ごせそうな時間は'

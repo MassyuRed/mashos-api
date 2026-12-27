@@ -408,10 +408,15 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                 continue
             _single_reason(axis, section)
             continue
-        if (axis['scope'] != 'across_records' or len(refs) != 2 or refs != axis['node_refs']
+        if (axis['scope'] != 'across_records' or not 2 <= len(refs) <= 4 or refs != axis['node_refs']
                 or any(uses[r] != 1 or r not in by_ref for r in refs)):
             continue
         links = [e for e in edges if e['from_ref'] in refs or e['to_ref'] in refs]
+        if len(refs) > 2:
+            if tier in ('plus', 'premium') and links and links[0]['label'] == TIME_EDGE:
+                from .activity_series import project
+                project(axis, section, [by_ref[r] for r in refs], links, tier)
+            continue
         if (len(links) != 1 or {links[0]['from_ref'], links[0]['to_ref']} != set(refs)
                 or (links[0]['explanation'] != axis['criterion']
                     and not (links[0]['relation_kind'] == 'CONTEXT_CONTRAST'
