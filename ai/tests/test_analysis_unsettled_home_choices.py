@@ -1,11 +1,13 @@
 """A question about a possibility must not become evidence of a decision."""
 from unittest.mock import AsyncMock
 
+from contextlib import contextmanager
+
 import pytest
 
 from cocolon_meaning_experience_engine.cores.analysis.answered_replies import _daily, verified_reply
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source as choice_sql_source  # noqa: PLC0414
 import test_analysis_emlis_pending_choice as home
 
 
@@ -52,37 +54,37 @@ def test_saved_consideration_shows_the_answer_and_open_decision(
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
     monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
     monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
-    make = home.natural_questions.__wrapped__(db, monkeypatch)
-    user, parent = home._input(make, db, 'premium', memo, action, ['生活'], '不安', 'medium')
-    owner = home._replay(monkeypatch, 'もう決めましたね。', [])
-    dto = home.run(owner.start(user, parent))
-    for i, text in enumerate(replies):
-        if i:
-            dto = home.run(home.cont(owner, user, dto, f'continue-{i}'))
-        assert dto['pending_question'] and not dto['current_observation']
-        dto = home.run(home.answer(owner, user, dto, text, f'answer-{i}'))
-    assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 3
-    assert dto == home.run(owner.get(user, parent))
-    prepared = home.maps.prepare_semantic_map(user, home.sql_snapshot(db, user),
-        prompt_version=home.core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
-    service = home.service
-    initial = home.run(service.ensure_map(user, model_source=home._model(prepared), paid_only=True))
-    assert initial['report_id']
-    for tier in ('plus', 'premium', 'plus', 'premium'):
-        assert 'code' not in db.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
-        view = service.map_response_for_renderer(home.run(service.ensure_map(user, ensure=False)), 'semantic.v3')
-        assert view['report_id'] == initial['report_id']
-        node, = view['meta']['nodes']
-        assert node['node_kind'] == 'STATE_CONTEXT' and not view['meta']['edges']
-        assert node['title'].endswith(decision + 'は未定')
-        assert status in view['content_text']
-        for body in (view['content_text'], node['explanation']):
-            assert check in body and wish in body and '決めました' not in body
-            assert (value in body) == (tier == 'premium')
-        raw = home.run(service._rpc('analysis_cumulative_evidence',
-            dict(p_user_id=user, p_id=view['report_id'], p_node=node['node_ref'])))
-        original, = service._project_evidence(user, raw)
-        assert original['id'] == parent
+    with contextmanager(home.natural_questions.__wrapped__)(db, monkeypatch) as make:
+        user, parent = home._input(make, db, 'premium', memo, action, ['生活'], '不安', 'medium')
+        owner = home._replay(monkeypatch, 'もう決めましたね。', [])
+        dto = home.run(owner.start(user, parent))
+        for i, text in enumerate(replies):
+            if i:
+                dto = home.run(home.cont(owner, user, dto, f'continue-{i}'))
+            assert dto['pending_question'] and not dto['current_observation']
+            dto = home.run(home.answer(owner, user, dto, text, f'answer-{i}'))
+        assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 3
+        assert dto == home.run(owner.get(user, parent))
+        prepared = home.maps.prepare_semantic_map(user, home.sql_snapshot(db, user),
+            prompt_version=home.core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
+        service = home.service
+        initial = home.run(service.ensure_map(user, model_source=home._model(prepared), paid_only=True))
+        assert initial['report_id']
+        for tier in ('plus', 'premium', 'plus', 'premium'):
+            assert 'code' not in db.query('update public.profiles set subscription_tier=$2 where id=$1', [user, tier])
+            view = service.map_response_for_renderer(home.run(service.ensure_map(user, ensure=False)), 'semantic.v3')
+            assert view['report_id'] == initial['report_id']
+            node, = view['meta']['nodes']
+            assert node['node_kind'] == 'STATE_CONTEXT' and not view['meta']['edges']
+            assert node['title'].endswith(decision + 'は未定')
+            assert status in view['content_text']
+            for body in (view['content_text'], node['explanation']):
+                assert check in body and wish in body and '決めました' not in body
+                assert (value in body) == (tier == 'premium')
+            raw = home.run(service._rpc('analysis_cumulative_evidence',
+                dict(p_user_id=user, p_id=view['report_id'], p_node=node['node_ref'])))
+            original, = service._project_evidence(user, raw)
+            assert original['id'] == parent
 
 
 def test_absence_refers_to_the_last_question_only():
