@@ -13,8 +13,9 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
-from emlis_ai_types import EvidenceSpan
 from emlis_ai_current_input_bundle import normalize_emlis_current_input
+from emlis_ai_safety_terms import has_risk_match, protected_term_cuts
+from emlis_ai_types import EvidenceSpan
 
 _SPACE_RE = re.compile(r"\s+")
 _TEXT_BOUNDARY_RE = re.compile(r"[\n\r。.!！?？；;]+")
@@ -160,28 +161,35 @@ def _split_long_segment(source: str, start: int, end: int, *, max_len: int) -> L
 
     parts: List[_RawSpan] = []
     cursor = span.start
+    protected = protected_term_cuts(source, span.start, span.end)
     for match in _SOFT_BOUNDARY_RE.finditer(source, span.start, span.end):
+        if match.start() in protected:
+            continue
         piece = _trim_with_offsets(source, cursor, match.start())
         if piece is not None:
             if len(piece.text) <= max_len:
                 parts.append(piece)
             else:
-                parts.extend(_cut_by_length(source, piece.start, piece.end, max_len=max_len))
+                parts.extend(_cut_by_length(source, piece.start, piece.end, max_len=max_len, protected=protected))
         cursor = match.end()
     tail = _trim_with_offsets(source, cursor, span.end)
     if tail is not None:
         if len(tail.text) <= max_len:
             parts.append(tail)
         else:
-            parts.extend(_cut_by_length(source, tail.start, tail.end, max_len=max_len))
+            parts.extend(_cut_by_length(source, tail.start, tail.end, max_len=max_len, protected=protected))
     return parts or [span]
 
 
-def _cut_by_length(source: str, start: int, end: int, *, max_len: int) -> List[_RawSpan]:
+def _cut_by_length(source: str, start: int, end: int, *, max_len: int, protected: Mapping[int, int]) -> List[_RawSpan]:
     parts: List[_RawSpan] = []
     cursor = start
     while cursor < end:
         piece_end = min(end, cursor + max_len)
+        # A partial term (e.g. 緊急|参加した) would otherwise be reclassified
+        # independently as a request for help. Keep the same length ceiling.
+        if protected.get(piece_end, cursor) > cursor:
+            piece_end = protected[piece_end]
         piece = _trim_with_offsets(source, cursor, piece_end)
         if piece is not None:
             parts.append(piece)
@@ -260,7 +268,7 @@ def _detect_type(text: str, selected_emotions: Sequence[str]) -> str:
     """Classify span type without adding semantic interpretation."""
 
     value = str(text or "")
-    if _SAFETY_RISK_RE.search(value):
+    if has_risk_match(_SAFETY_RISK_RE, value):
         return "safety_risk"
     if _SELF_AWARENESS_RE.search(value):
         return "self_awareness"

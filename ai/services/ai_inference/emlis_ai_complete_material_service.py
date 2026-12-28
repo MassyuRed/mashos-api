@@ -15,6 +15,7 @@ import re
 from typing import Any, Iterable, Mapping, Sequence, Tuple
 
 from emlis_ai_complete_composer_initial_meta import build_complete_composer_initial_term_meta
+from emlis_ai_safety_terms import has_risk_match
 from emlis_ai_complete_composer_types import COMPLETE_COMPOSER_STAGE
 from emlis_ai_limited_composer_client import _compress_text
 from emlis_ai_limited_relation_taxonomy import canonical_relation_type, normalize_relation_type, relation_family
@@ -34,7 +35,6 @@ from emlis_ai_phrase_unit_grammar_normalizer import (
     build_phrase_unit_grammar_normalizer_contract_meta,
     collect_phrase_unit_grammar_warning_codes,
     normalize_phrase_unit_grammar,
-    phrase_unit_grammar_normalizer_report_meta,
     summarize_phrase_unit_grammar_normalizer,
 )
 
@@ -288,7 +288,7 @@ def _source_anchor(*, span_id: str, span: Mapping[str, Any] | None = None) -> di
 
 def _safety_reasons(text: str) -> tuple[str, ...]:
     reasons: list[str] = []
-    if _SAFETY_RISK_RE.search(text):
+    if has_risk_match(_SAFETY_RISK_RE, text):
         reasons.append("safety_risk_material")
     if _SAFETY_RE.search(text):
         reasons.append("unsafe_or_overclaim_material")

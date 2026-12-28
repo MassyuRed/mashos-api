@@ -3668,9 +3668,12 @@ def saved_original_adjusted_piece(source: PieceSourceSnapshot, text: str):
 
     if type(source) is not PieceSourceSnapshot or source.saved_original_json is None:
         raise unavailable('saved_original_projection_invalid')
-    _saved_field_bounds(source)
+    _, parts, _ = _saved_field_bounds(source)
     _selected_feeling_bindings(source, (), ())
-    if type(text) is not str or not text or text == source.original_text:
+    projection = review_piece_source_text(source.original_text)
+    if (type(text) is not str or not text or text == source.original_text
+            or projection.text != text or (projection.field_break is not None
+                and (len(parts) != 2 or len(parts[0]) != projection.field_break))):
         raise unavailable('saved_original_adjustment_invalid')
     if review_piece_source_text(text).decision != 'unchanged':
         raise unavailable('existing_safety_detector')
