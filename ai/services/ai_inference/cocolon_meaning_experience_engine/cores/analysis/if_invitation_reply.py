@@ -2,7 +2,10 @@
 import re
 
 from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_conflict
-from .short_answers import _COST_PAIR, _PAST_COST, _PAST_PREP, _READING_PREP, _STUDY_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER
+from .short_answers import (
+    _COST_PAIR, _DISH, _FOOD_EVENTS, _PAST_COST, _PAST_DISH, _PAST_PREP, _READING_PREP, _STUDY_PREP,
+    _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER,
+)
 
 
 INVITATION_REPLY_V1 = """
@@ -85,6 +88,8 @@ _COST_CLAIM = re.compile(
 _WEATHER_CLAIM = re.compile(
     r'(?:(?:雨|雪)(?:の予報|が降る|が降りそう)|天気予報が(?:雨|雪)|'
     r'(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ))(?:だ|です|な)?' + _CAUSE)
+_DISH_CLAIM = re.compile(
+    rf'{_DISH}[がは](?:ない|ありません|ある|あります|あった|なかった|見つかる|見つからない|見つかった|見つからなかった)' + _CAUSE)
 _PREP_CLAIM = re.compile(
     rf'{_STUDY_PREP}時間が(?:ない|ないです|ありません|ある|あります|取れない|取れません|取れる|取れます|'
     r'足りない|足りません|取れそうにない|取れそうにありません|確保できる|確保できない|取れなかった|なかった)' + _CAUSE)
@@ -103,6 +108,9 @@ def invitation_conflict(context, intent, limits, material, short_reasons):
     if (re.search(_WALKING_WEATHER, past)
             and set(_WEATHER_CLAIM.findall(material)).difference(_WEATHER_CLAIM.findall(current))):
         return '今回の誘いに返事をする前に、天気について何を確かめたいですか？'
+    if (re.search(_PAST_DISH, past)
+            and set(_DISH_CLAIM.findall(material)).difference(_DISH_CLAIM.findall(current))):
+        return '今回の誘いに返事をする前に、料理について何を確かめたいですか？'
     if (re.search(_PAST_PREP, past)
             and set(_PREP_CLAIM.findall(material)).difference(_PREP_CLAIM.findall(current))):
         return '今回の誘いに返事をする前に、準備に使える時間について何を確かめたいですか？'
@@ -388,7 +396,7 @@ def _bounded_invitation(opening, wish, limits, home, *, single=False):
 
 
 def _planning_questions(intent, limits, arrivals):
-    """A new question about costs or preparation needs today's words."""
+    """A new question about costs, preparation or food needs today's words."""
     opening = _INVITED.match(intent)
     wish = re.fullmatch(
         rf'(?:今回[はも]、?)?(?P<cost>{_COST_PAIR})(?:を(?:合わせて|足して|合計して)いくらになるか|の合計(?:額)?を)'
@@ -398,8 +406,12 @@ def _planning_questions(intent, limits, arrivals):
         rf'(?:今回[はも]、?)?(?P<task>{_STUDY_PREP})時間が(?:取れる|ある|確保できる)か(?:どうか)?'
         r'(?:確かめ|調べ|確認し)てから、?(?:どう)?返事を(?:し|するか考え)たい(?:です)?。?',
         intent[opening.end():])
+    meal = re.fullmatch(_FOOD_EVENTS, opening['activity']) and re.fullmatch(
+        rf'(?:今回[はも]、?)?(?:メニューに)?(?P<dish>{_DISH})があるか(?:どうか)?'
+        r'(?:確かめ|調べ|確認し)てから、?(?:どう)?返事を(?:し|するか考え)たい(?:です)?。?',
+        intent[opening.end():])
     replies = invitation_deadlines(limits)
-    if (not (wish or study) or len(replies) > 1 or len(arrivals) > 1
+    if (not (wish or study or meal) or len(replies) > 1 or len(arrivals) > 1
             or len(replies) + len(arrivals) != len(limits)):
         return {}
     by = replies[0] if replies else ''
@@ -412,6 +424,21 @@ def _planning_questions(intent, limits, arrivals):
                 f'{clock}までに帰れるかも確かめ、')
         alternative = (f'{clock}までに帰りたいという希望もあります。' if preferred else
                        f'{clock}までに帰れるかも確認します。')
+    if meal:
+        dish = meal['dish']
+        return {
+            '休む時間を残す自分':
+                f'{dish}があるかを調べ、{event}から帰ったあとに休む時間を見積もります。'
+                f'{time}{by}返事をします。'
+                '帰ってからどれくらい休めたら、ゆっくり食事を楽しめそうですか？',
+            '自分の希望を確かめる自分':
+                f'{event}に行くなら、まず{dish}があるか調べます。{time}{by}返事をします。'
+                f'自分からも{peer}を食事に誘いたいと思いますか？',
+            '別の日を提案する自分':
+                f'{event}について、{dish}があるかを確かめます。{alternative}'
+                f'{peer}には{by}返事をし、都合がつかなければ別の日を提案します。'
+                '一緒にゆっくり食事ができそうなのは、どんな日ですか？',
+        }
     if study:
         task = study['task'] + '時間'
         return {

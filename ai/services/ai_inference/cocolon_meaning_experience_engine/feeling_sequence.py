@@ -248,12 +248,52 @@ _COMPETING = re.compile(
 _CAUSE = re.compile(
     rf"(?P<focus>{_PART}か)(?:どうか)?(?:が)?(?:心配|不安)(?P<tense>でした|だった|です)?(?:からです)?|"
     rf"(?P<reason>{_PART}(?:できた|いた|なった|なかった|届いた|くれた|解けた|終わった|られた|"
-    r"えた|れた|せた|った|した|なる|なくなる|いない|ない|きた|られる|できる|ある|いる|かる|する|分かった|済んだ))"
+    r"えた|れた|せた|った|した|なる|なくなる|いない|ない|きた|られる|できる|ある|いる|かる|する|分かった|済んだ|ずれる|明日だ|明後日だ|近い))"
     rf"(?:(?:ので|から|こと)(?:です)?|んです)|{_UNCLEAR}"
 )
 _WISH = re.compile(
-    rf"(?P<wish>(?:今は|これからは|また|来月|次は|今度は)?、?{_PART}たい)(?:です)?|{_UNCLEAR}"
+    rf"(?P<wish>(?:今は|これからは|また|来月|次は|今度は)?、?{_PART}(?:たい|てほしい))(?:です)?|{_UNCLEAR}"
 )
+
+
+# An explicit self-repair can replace just one answer. Keep the whole
+# saved answer for audit, but do not present a retracted clause as evidence.
+_REPAIR = re.compile(
+    r"(?P<first>[^。．.！？!?「」]{1,65})[。．.]\s*(?:訂正(?:します)?|言い直すと|正しくは|正確には|違った)[、，,。]?\s*(?P<last>[^。．.！？!?「」]{1,65})"
+)
+_REJECTED = re.compile(
+    r"(?P<first>[^。．.！？!?「」、，,]{1,45}から)(?:では|じゃ)なく(?:て)?[、，,]?\s*(?P<last>[^。．.！？!?「」、，,]{1,55}から(?:です)?)"
+)
+
+
+def _current_response(text, pattern, previous):
+    """Require a complete compatible pair, never guess from a suffix."""
+    repair = _REPAIR.fullmatch(text)
+    if repair is None and pattern is _CAUSE:
+        repair = _REJECTED.fullmatch(text)
+    if not repair:
+        return pattern.fullmatch(text)
+    old, new = (pattern.fullmatch(repair[k]) for k in ("first", "last"))
+    if not old or not new or old["unknown"]:
+        return
+
+    def content(m):
+        return (m["focus"] or m["reason"]) if pattern is _CAUSE else m["wish"]
+
+    withdrawn = content(old)
+    if _COMPETING.search(withdrawn) or re.search(
+        "訂正|正確には|実は|ではなく|じゃなく", text[repair.start("last") :]
+    ):
+        return
+    if any(withdrawn in (p["focus"], p["reason"]) for p in previous):
+        return
+    if not new["unknown"]:
+        active = content(new)
+        if active == withdrawn or _COMPETING.search(active):
+            return
+        if pattern is _CAUSE and bool(old["focus"]) != bool(new["focus"]):
+            return
+    return pattern.fullmatch(text, repair.start("last"))
 
 
 def rows(scene, answers):
@@ -265,7 +305,7 @@ def rows(scene, answers):
         text = response.strip().rstrip("。．.")
         if i < 2:
             moment = (sequence.late, sequence.early)[i]
-            match = _CAUSE.fullmatch(text)
+            match = _current_response(text, _CAUSE, result)
             if not match:
                 return
             if match["focus"]:
@@ -279,14 +319,14 @@ def rows(scene, answers):
             else:
                 part = match["reason"]
         else:
-            match = _WISH.fullmatch(text)
+            match = _current_response(text, _WISH, result)
             if not match:
                 return
             part = match["wish"]
         if (
             (part and _COMPETING.search(part))
             or (result and result[-1]["unknown"])
-            or (i == 1 and result[0][0] == text)
+            or (i == 1 and result[0][0] == match[0])
         ):
             return
         result.append(match)
@@ -405,6 +445,8 @@ def _wish_line(wish):
     ):
         if wish.endswith(tail):
             return wish[: -len(tail)] + possible + "といいですね。"
+    if wish.endswith("てほしい"):
+        return wish + "と思っているんですね。"
     if wish.endswith("休みたい"):
         return wish[:-3] + "めるといいですね。"
     return wish + "と思っているんですね。"
@@ -479,8 +521,11 @@ def messages(source):
         "先の気持ち": seq.early.time + seq.early.wording,
         "あとの気持ち": seq.late.time + seq.late.wording,
         "やりとり": [
-            [a["ai_question_context"], a["text"]]
-            for a in source.get("current_answers", [])
+            [
+                a["ai_question_context"],
+                a["text"] if m[0] == a["text"].strip().rstrip("。．.") else m[0],
+            ]
+            for a, m in zip(source.get("current_answers", []), evidence)
         ],
         "下書き": _compose(seq, evidence),
     }
@@ -678,3 +723,35 @@ def chart(current, reply, comparison, score):
     else:
         line = f"{subject}今回よりも、{previous}のほうが強かったんですね。"
     return reply + "\n\n" + line
+
+
+def active_repair(scene, answers, spans):
+    """A correction is local to one answer. Keep source references to both parts."""
+    if (
+        not scene
+        or scene.reflection != "mixed_relief"
+        or scene.task_verb != "sequence"
+        or len(spans) != 2
+        or not answers
+    ):
+        return
+    matched = rows(scene, answers)
+    if not matched or not matched[-1].start() or matched[-1]["unknown"]:
+        return
+    raw = answers[-1].strip().rstrip("。．.")
+    repair = _REPAIR.fullmatch(raw)
+    if (
+        not repair
+        or repair["first"] != spans[0].raw_text
+        or not raw.endswith(spans[1].raw_text)
+    ):
+        return
+    if not re.fullmatch(
+        r"(?:訂正(?:します)?|言い直すと|正しくは|正確には|違った)[、，,]?\s*"
+        + re.escape(repair["last"]),
+        spans[-1].raw_text,
+    ):
+        return
+    return matched[-1].re.fullmatch(
+        spans[-1].raw_text, len(spans[-1].raw_text) - len(repair["last"])
+    )

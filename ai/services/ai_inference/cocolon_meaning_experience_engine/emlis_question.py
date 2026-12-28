@@ -3961,9 +3961,12 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
     resolver = thread.resolver()
     spans = [sid for sid in resolver.span_ids
              if resolver.qualified_ref(sid).source_envelope_id == answer.envelope.envelope_id]
-    if len(spans) != 1 and not (count == 1 and isinstance(event, tuple)
-            and split_listening_adverb(event, answers[0], resolver.resolve_many(tuple(spans)))):
-        return None
+    if len(spans) != 1:
+        from .feeling_sequence import active_repair
+        source = resolver.resolve_many(tuple(spans))
+        if not ((count == 1 and isinstance(event, tuple) and split_listening_adverb(event, answers[0], source))
+                or (isinstance(event, OpenExperience) and active_repair(event, answers, source))):
+            return None
     focus = [n for n in plan.nuclei if n.source_span_ids == (spans[-1],)
              and n.source_fields == ('answer_text_private',) and n.semantic_frame.actor == 'current_user']
     if (count == 1 and isinstance(event, OpenExperience) and event.comparison == 'reply'
@@ -5740,6 +5743,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             experience = None
         elif experience.task_verb == 'selection':
             experience = bound
+    if experience and experience.reflection == 'practice_outcome' and not replay_experience_reason:
+        from . import practice_outcome
+        if not practice_outcome.read(fields):
+            experience = None
     if experience and experience.reflection == 'recognized_work' and not replay_experience_reason:
         from . import recognized_work
         if not recognized_work.read(fields):

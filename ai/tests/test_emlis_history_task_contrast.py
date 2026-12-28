@@ -88,3 +88,26 @@ def test_check_scope_and_active_text():
     source, writer = pair()
     source["current"]["emotion_details"][0]["strength"] = "weak"
     assert receive(source, writer) is None
+
+
+@pytest.mark.parametrize("reverse", [True, False])
+def test_distinguish_assignment_from_order(reverse):
+    was = "森さんに講座の案内を頼んだ。村田さんに研修の受付を頼んだ。"
+    current = ["村田さんに講座の案内を頼んだ", "森さんに研修の受付を頼んだ"]
+    if reverse:
+        current.reverse()
+    body = receive(*pair("。".join(current), was))
+    assert "今回は講座の案内を村田さんに、研修の受付を森さんに" in body
+    assert not receive(
+        *pair("村田さんに研修の受付を頼んだ。森さんに講座の案内を頼んだ。", was)
+    )
+    assert not receive(
+        *pair("森さんに講座の案内を頼んだ。森さんに研修の受付を頼んだ。", was)
+    )
+
+
+def test_past_request_is_not_a_current_decision():
+    text = "先生に座席の手配を頼むか迷っています。返事は急いでいません。"
+    body = receive(*pair(text, "先生に座席の手配を頼んだ。"))
+    assert "前回は先生に座席の手配を頼んだ" in body and "まだ迷っている" in body
+    assert not receive(*pair(text, "先生に会場の予約を頼んだ。"))

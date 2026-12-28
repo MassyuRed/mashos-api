@@ -1,6 +1,6 @@
 """Compare means used for the same activity without inferring reasons from context."""
 from collections import defaultdict
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 
 from .activity_places import _AFTER, _BEFORE, _CONSEQUENCE, _EXPLANATION, _ME, _witnessed, source_entries
@@ -153,6 +153,9 @@ class _Use:
     explained: bool
     goal: bool = False
     linked_sentences: bool = False
+    subject_topic: str = ''
+    when: str = ''
+    implicit_reminder: bool = False
 
     @property
     def purpose(self):
@@ -198,7 +201,7 @@ def _note_object(note, action):
     aim = (match['prefix'] or '') + match['tail']
     if not (_WISH.fullmatch(aim) or _NOTE_GOAL.fullmatch(aim)):
         return note, action
-    if _focus(aim) not in ('share', 'check') and not aim.endswith(
+    if aim != '忘れないように' and _focus(aim) not in ('share', 'check') and not aim.endswith(
             ('検索したかった', '検索できるように', '検索するために', '読み返したかった',
              '読み返せるように', '読み返すために')):
         return note, action
@@ -213,9 +216,37 @@ def _compatible_recording(item, note):
     return True
 
 
+# In 「仕事帰りに趣味の予定を…」 the first category dates the
+# action. Only a noun actually bound to the object identifies its subject.
+_TOPICS = ('仕事', '趣味', '学習')
+_WRITTEN = ('予定', 'メモ', 'レポート', '原稿', '練習時間', '連絡事項', '持ち物', '持ち物リスト')
+_SUBJECT = re.compile(rf'(?P<topic>{"|".join(_TOPICS)})の(?P<object>{"|".join(_WRITTEN)}|資料|教科書|練習)を')
+_WHEN = re.compile(r'(?:仕事帰りに|仕事の帰りに|仕事が終わってから|仕事が終わったあとに?|(?:仕事|趣味の集まり|勉強|授業)の(?:あと|後)に?)、?')
+
+
 def _read(text, *, same_field=True):
     if not 6 <= len(text) <= 100:
         return
+    actor = _ME.match(text)
+    when = _WHEN.match(text, actor.end() if actor else 0)
+    if when:
+        text = text[:when.start()] + text[when.end():]
+    subject = _SUBJECT.search(text)
+    if not (when or subject):
+        return _read_body(text, same_field=same_field)
+    # Restore the topic only if the complete purpose and act still
+    # agree on that very object. Never use the time as the subject.
+    if subject:
+        text = text[:subject.start()] + text[subject.start('object'):]
+    use = _read_body(text, same_field=same_field)
+    if not use or not use.explained or use.item not in (*_WRITTEN, '資料', '教科書', '練習'):
+        return
+    if not subject or use.item == subject['object']:
+        return replace(use, subject_topic=subject['topic'] if subject else '',
+                       when=when[0].rstrip('、') + '、' if when else '')
+
+
+def _read_body(text, *, same_field):
     body, first_person = _ME.subn('', text.removesuffix('。'), count=1)
     # A second sentence must explicitly explain the first (or point
     # back to it). A synthetic separator between fields is not evidence.
@@ -229,10 +260,12 @@ def _read(text, *, same_field=True):
             note = note.removesuffix('する') if note.endswith('ようにする') else note + 'ために'
         if not first_person:
             action = _ME.sub('', action, count=1)
+        original = note
         note, action = _note_object(note, action)
         for pattern, past, polite, base in _ACTIONS:
             if (m := pattern.fullmatch(action)) and _fits_goal(note, base, m['object']):
-                return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, True, True)
+                return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, True, True,
+                            implicit_reminder=note == '忘れないように' and original != note)
         return
     clause = (linked or _THOUGHT.fullmatch(body) or _AFTER.fullmatch(body)
               or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body) or _WISH_FOR_OTHERS.fullmatch(body))
@@ -614,10 +647,6 @@ def _reading(a, b, heading, why):
 # The saved projection does not expose raw category fields. Carry an
 # unambiguous topic in each caption and in the checked axis text, never
 # in the author's original explanation. These are topics, not locations.
-_TOPICS = ('仕事', '趣味', '学習')
-_WRITTEN = ('予定', 'メモ', 'レポート', '原稿', '練習時間', '連絡事項', '持ち物', '持ち物リスト')
-
-
 def _subject(use, topic):
     if topic == '学習' and use.item == '資料':
         return '学習用の資料'
@@ -635,7 +664,7 @@ def _caption(use, topic):
     return use.action
 
 
-def _topic_sentences(use, topic):
+def _topic_sentences(use, topic, *, concise=False):
     caption = _caption(use, topic)
     if caption == use.action:
         if use.base in ('復習する', '勉強する') and '復習したかった' in use.note:
@@ -653,10 +682,28 @@ def _topic_sentences(use, topic):
     link = use.note if use.goal else use.note + 'ので'
     summary = f'{subject}は、{link}、{use.medium}{use.particle}{use.polite}。'
     reason = use.purpose if use.goal else use.note + 'から'
-    return caption, summary, f'{caption}のは、{reason}です。'
+    if use.goal and use.note.endswith('ように') and (concise or use.subject_topic):
+        summary = f'{subject}は、{use.note}{use.medium}{use.particle}{use.polite}。'
+        detail = f'{use.when}{subject}を{use.note}、{use.medium}{use.particle}{use.polite}。'
+        return caption, summary, detail
+    return caption, summary, f'{use.when}{caption}のは、{reason}です。'
 
 
 def _both_uses(a, b, left, right):
+    if a.goal or b.goal:
+        if left == right and a.medium != b.medium:
+            first = _topic_sentences(a, left, concise=True)[1]
+            link = b.note if b.goal else b.note + 'ので'
+            return first + f'{link}、{b.medium}{b.particle}{b.past}こともあります。'
+        return _topic_sentences(a, left, concise=True)[2] + _topic_sentences(b, right, concise=True)[1]
+    if a.subject_topic or b.subject_topic:
+        if (a.medium == b.medium and a.particle == b.particle and left != right and
+                all('を' not in u.note and _WISH.fullmatch(u.note) for u in (a, b))):
+            return (f'{a.medium}{a.particle}{a.past}のは、{_subject(a, left)}を{a.note}ときと、'
+                    f'{_subject(b, right)}を{b.note}ときでした。')
+        if left == right and a.note != b.note and all(_WISH.fullmatch(u.note) for u in (a, b)):
+            return (f'{_subject(a, left)}は、{a.note.removesuffix("かった")}くて{a.medium}{a.particle}、'
+                    f'{b.note.removesuffix("かった")}くて{b.medium}{b.particle}{b.polite}。')
     # One line describes just its two endpoints, even if the paragraph
     # brings together two entries that were not next to one another.
     if a.note == b.note:
@@ -783,7 +830,10 @@ def media_series(texts, topics):
     if not all(s and s.explained for s in uses) or len({(s.item, s.base) for s in uses}) != 1:
         return
     first = uses[0]
-    if first.base not in _RECORDING and (any(s.goal for s in uses)
+    if any(use.subject_topic and use.subject_topic != topic for use, topic in zip(uses, topics, strict=True)):
+        return
+    if first.base not in _RECORDING and (
+            (any(s.goal for s in uses) and first.item not in _WRITTEN)
             or first.item not in (*_WRITTEN, '資料', '教科書')
             or first.base not in ('書く', '記録する', 'メモする', '読む')):
         return
@@ -800,9 +850,9 @@ def media_series(texts, topics):
             return
     if uses[0].base in _RECORDING:
         return dict(_recording_text(uses, topics), edge=MEDIA_SERIES_EDGE)
-    rows = [_topic_sentences(s, t) for s, t in zip(uses, topics, strict=True)]
+    rows = [_topic_sentences(s, t, concise=True) for s, t in zip(uses, topics, strict=True)]
     titles, summaries, details = (list(col) for col in zip(*rows, strict=True))
-    labels = [f'{s.note}ので、{title}' for s, title in zip(uses, titles, strict=True)]
+    labels = [s.note + ('、' if s.goal else 'ので、') + title for s, title in zip(uses, titles, strict=True)]
 
     def contrast(i, j):
         return _both_uses(uses[i], uses[j], topics[i], topics[j])
@@ -838,7 +888,7 @@ def media_series(texts, topics):
         return
     return dict(title=title, criterion=parts[0], description=brief, detail=detail, edge=MEDIA_SERIES_EDGE,
                 titles=titles, labels=labels, summaries=summaries, details=details, keys=tools,
-                contexts=[['選んだ理由', s.note] for s in uses], captions=captions)
+                contexts=[['行動の目的' if s.goal else '選んだ理由', s.note] for s in uses], captions=captions)
 
 
 def series_title(use):
@@ -861,6 +911,8 @@ def saved_series(texts, labels):
 def _with_topics(pair, uses, topics):
     # Only a pair that already stood on its own qualifies. Equal actions
     # still need different explicit purposes to support their comparison.
+    if any(use.subject_topic and use.subject_topic != topic for use, topic in zip(uses, topics, strict=True)):
+        return
     if not all(use.explained for use in uses):
         return pair
     if uses[0].base in _RECORDING:
@@ -876,7 +928,8 @@ def _with_topics(pair, uses, topics):
     if shared and (uses[0].item not in _WRITTEN or not all(topics) or topics[0] == topics[1]
                    or {_aim(u) for u in uses} != {'reread', 'share'}):
         return pair
-    rows = [_topic_sentences(use, topic) for use, topic in zip(uses, topics, strict=True)]
+    reminder = any(use.implicit_reminder for use in uses)
+    rows = [_topic_sentences(use, topic, concise=reminder) for use, topic in zip(uses, topics, strict=True)]
     captions, summaries, details = (list(items) for items in zip(*rows, strict=True))
     if captions == pair['choice_titles']:
         return pair
@@ -894,6 +947,16 @@ def _with_topics(pair, uses, topics):
             and uses[0].base in ('書く', '記録する', 'メモする', '読む')):
         description = _both_uses(*uses, *topics)
         detail = _reading_together(*uses, topics[0]) or detail
+    if (reminder and all(topics) and uses[0].particle == uses[1].particle == 'に'
+            and all(use.item in _WRITTEN and use.goal and use.note.endswith('ように') for use in uses)):
+        # With two complete purposes the tools and their aims can be
+        # compared directly. No claim that anything was in fact remembered.
+        a, b = uses
+        title = f'{a.item}の残し方'
+        criterion = summaries[0]
+        description = ''.join(summaries)
+        detail = (f'{a.medium}には{_subject(a, topics[0])}を{a.note}、'
+                  f'{b.medium}には{_subject(b, topics[1])}を{b.note}、それぞれ{b.polite}。')
     if shared:
         a, b = uses
         title = f'{a.item}を{a.medium}{a.particle}{a.past}理由'
@@ -925,10 +988,15 @@ def saved_comparison(explanations, labels):
     return _with_topics(pair, uses, topics)
 
 
-def _one_topic(material, record):
+def _one_topic(material, record, use):
     matches = [r.get('selected_categories') for r in material.get('records', ()) if r['record'] == record]
-    if len(matches) == 1 and isinstance(matches[0], list) and len(matches[0]) == 1 and matches[0][0] in _TOPICS:
-        return matches[0][0]
+    if len(matches) != 1 or not isinstance(matches[0], list):
+        return
+    categories = matches[0]
+    if use.subject_topic:
+        return use.subject_topic if use.subject_topic in categories or not categories else None
+    if len(categories) == 1 and categories[0] in _TOPICS:
+        return categories[0]
 
 
 def _pairs(material):
@@ -937,16 +1005,19 @@ def _pairs(material):
         return _read(text, same_field=False)
 
     for record, items, text, use in source_entries(material, _read, open_plan=_WANT_LINK, separate=separate):
-        groups[use.item, use.base].append((record, items, text))
-    for entries in groups.values():
-        topics = [_one_topic(material, record) for record, _, _ in entries]
+        groups[use.item, use.base].append(((record, items, text), use, _one_topic(material, record, use)))
+    for group in groups.values():
+        entries, uses, topics = (list(column) for column in zip(*group, strict=True))
+        if any((use.subject_topic or use.when) and not topic for use, topic in zip(uses, topics, strict=True)):
+            continue
         if 3 <= len(entries) <= 4:
             if series := media_series([e[2] for e in entries], topics):
                 yield entries, series
         elif len(entries) == 2 and (pair := comparison([e[2] for e in entries])):
             if any(topics):
-                pair = _with_topics(pair, [_read(text) for _, _, text in entries], topics)
-            yield entries, pair
+                pair = _with_topics(pair, uses, topics)
+            if pair:
+                yield entries, pair
 
 
 def has_pair(material):

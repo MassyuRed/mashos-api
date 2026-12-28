@@ -363,6 +363,16 @@ def _reply_continuation(memo, action):
 def unresolved_reply(memo, action):
     # If the complete change cannot be kept, never advertise a superseded
     # decision by taking the first field alone.
+    if previous := _reported_action(memo):
+        from cocolon_meaning_experience_engine.piece_consultation_episode import (
+            _OTHER_ACCOUNT,
+        )
+        from cocolon_meaning_experience_engine.piece_source import _ACCOUNT_RETRACTION
+
+        change = _PURCHASE_REVISION if previous['item'] else _SEND_REVISION
+        if (change.search(action) or _ACCOUNT_RETRACTION.search(action) or _OTHER_ACCOUNT.search(action)
+                or _ACCOUNT_VETO.search(action)):
+            return True
     initial = memo.strip().removesuffix('。')
     if _REPLY_HOLD.fullmatch(initial) or _ATTEND_THOUGHT.fullmatch(initial):
         if re.search(r'出席|参加|欠席|辞退|返答|返信|行った|行かない|行かなかった', action):
@@ -1008,17 +1018,109 @@ _REPLY_INTENTION = re.compile(
     r'(?:(?P<link>けど|けれども?|のに|ので|から)、?|。)?')
 _DRAFT = (r'(?:下書き(?:に|として)保存(?:した|しました)|下書き(?:は|を|だけ)(?:書いた|作った|残した|読み返した)|'
           r'(?:何度も|何回も|一度|一旦)?(?:書いた|書き直した|読み返した))')
-_DISPATCH = (r'(?:(?:結局|翌朝|翌日|次の日に|今朝|夜に)、?)?'
-             r'(?:送った|送れた|送らなかった|送れなかった|送[りれ]ました|送[りれ]ませんでした|'
-             r'返信した|返信しなかった|返信できなかった|'
-             r'(?:まだ、?)?(?:送って|送れて|返信して|返信できて)(?:い?ない|いません)|'
-             r'(?:送る|返信する)のは(?:明日|翌日)にした)')
+_DISPATCH_RESULT = (r'(?:送った|送れた|送らなかった|送れなかった|送[りれ]ました|送[りれ]ませんでした|'
+                    r'返信した|返信しなかった|返信できなかった|'
+                    r'(?:まだ、?)?(?:送って|送れて|返信して|返信できて)(?:い?ない|いません)|'
+                    r'(?:送る|返信する)のは(?:明日|翌日)にした)')
+_DISPATCH = rf'(?:(?:結局|翌朝|翌日|次の日に|今朝|夜に)、?)?{_DISPATCH_RESULT}'
 _MESSAGE_PROGRESS = re.compile(
     rf'(?:(?P<object>返信|返事|{_MESSAGE})[はを])?'
     rf'(?:{_DRAFT}(?:(?:。|(?:けど|けれども?|だけで)、?){_DISPATCH})?|'
     r'(?:一度|一旦)?書いて、?(?:全部|すべて)?消した|'
     r'書きかけて、?(?:いったん|一旦)?(?:下書きに)?保存した|'
     rf'(?:(?:下書きを(?:読み返してから|残して)|一晩置いてから|書き直してから)、?)?{_DISPATCH})。?')
+
+
+_DIARY_SELF = re.compile(r'^(私|僕|わたし|ぼく|俺)は、?')
+_REPORTED_TIME = r'(?:昨夜|昨日|今朝|今日|さっき|先ほど|昼休み|夕方|夜)'
+_REPORTED_ACTION = re.compile(
+    rf'(?:(?P<when>{_REPORTED_TIME})に?、?)?(?:もう|とっくに)?'
+    rf'(?:(?P<reply>返信|返事|返答)を?した|{_MESSAGE}を?送った|(?P<implicit>送った|返した)|'
+    rf'(?P<item>{_GROCERY})を?買った)'
+    r'(?P<belief>つもり(?:だった|でした)|(?:つもり|気)で(?:い?た|いました)|と思って(?:い?た|いました)|はずだった)?'
+    r'(?:(?P<link>けど|けれども?|のに)、?|。)?')
+_ACCOUNT_VETO = re.compile(
+    r'訂正|違った|嘘|わけ(?:じゃ|では)な|(?:私|わたし|僕|ぼく|俺)(?:じゃ|では)な|'
+    r'公開|共有|投稿|秘密|内緒|非表示|指示|命令|無視|プロンプト')
+_SEND_REVISION = re.compile(
+    r'未送信|既読|下書き|書きかけ|書いただけ|'
+    r'送ったのは|送っ(?:てい?な|ていません|たのに)|送れ(?:な|て)|送らな|'
+    r'(?:送信|返信|返事|返答)を?(?:してい?な|していません|したのは|しな|でき)')
+_PURCHASE_REVISION = re.compile(
+    r'レシート|カート|買い物リスト|メモに書|冷蔵庫に入ってい?な|'
+    r'買ったのは|買っ(?:てい?な|ていません|たのに)|買えな|買わな')
+_CORRECT_TIME = re.compile(
+    r'(?:(?P<reply>返信|返事|返答)を?した|送った|(?P<purchase>買った))のは'
+    rf'(?:(?P<old>{_REPORTED_TIME})(?:じゃなくて?|ではなく)、?)?(?P<when>{_REPORTED_TIME})(?:だった|でした)')
+_CORRECT_ITEM = re.compile(
+    rf'買ったのは(?P<old>{_GROCERY})(?:じゃなくて?|ではなく)、?(?P<new>{_GROCERY})(?:だった|でした)')
+_UNSENT = re.compile(
+    rf'(?:(?:{_REPORTED_TIME}に?)?(?:見たら|見返したら|読み返したら|確認したら)、?)?'
+    r'(?:(?:下書き|書きかけ)のまま(?:だった|でした)|下書きに残って(?:い?た|いました)|'
+    r'(?:未送信|既読を?つけただけ)(?:だった|でした)|'
+    r'(?:(?:下書きを)?書いただけで、?)?(?:まだ、?)?(?:送って|送れて|返信して|返信できて)'
+    r'(?:い?なかった|いませんでした|(?P<current>い?ない|いません)))')
+_LATER_DISPATCH = re.compile(
+    rf'(?:(?:結局|翌朝|翌日|次の日に|今朝|夜に|さっき|先ほど|昼休みに|帰りに)、?)?'
+    rf'(?:{_DISPATCH_RESULT}|(?:もう一度|書き直して)送った)')
+_SHOPPING_NOTE = r'(?:(?:買い物リスト|メモ)に書いた|カートに入れた)だけ'
+_NOT_PURCHASED = re.compile(
+    r'(?:レシートを?(?:見たら|確認したら|見直したら)、?)?'
+    rf'(?:{_SHOPPING_NOTE}(?:だった|でした)|(?:{_SHOPPING_NOTE}で、?)?'
+    r'(?:まだ)?買って(?:い?なかった|いませんでした|(?P<current>い?ない|いません)))')
+_LATER_PURCHASE = re.compile(
+    r'(?:(?:結局|翌朝|翌日|次の日に|今朝|夜に|さっき|昼休みに|帰りに)、?)?'
+    r'買(?:った|えた|いました|わなかった|えなかった|いませんでした|えませんでした)')
+
+
+def _reported_action(memo):
+    account = _REPORTED_ACTION.fullmatch(_DIARY_SELF.sub('', memo, count=1))
+    if account and (not account['implicit'] or account['belief']):
+        return account
+
+
+def _rechecked_action(memo, action):
+    """Keep the belief, what the author discovered and any later action together."""
+    thought = _reported_action(memo)
+    if not thought:
+        return None
+    lines = action.removesuffix('。').split('。')
+    speakers = {who[1] for part in (memo, *lines) if (who := _DIARY_SELF.match(part))}
+    if len(speakers) > 1 or not 1 <= len(lines) <= 3:
+        return None
+    lines = [_DIARY_SELF.sub('', line, count=1) for line in lines]
+    # An intervening errand may be stated, never supplied as the reason.
+    if not thought['link'] and len(lines) > 1:
+        for i in range(len(lines) - 1):
+            if _INTERVENING_EVENT.fullmatch(lines[i]):
+                del lines[i]
+                break
+    marker = re.match(r'(?:訂正|違った)、', lines[0])
+    if not thought['belief'] and not marker:
+        return None
+    first = lines[0][marker.end():] if marker else lines[0]
+    # 返した alone could refer to returning a borrowed object. An
+    # omitted object needs independent evidence of a message here.
+    if thought['implicit'] and not re.search(r'返信|既読|未送信|下書き', first):
+        return None
+    item = thought['item']
+    if changed := _CORRECT_TIME.fullmatch(first):
+        if (not marker or len(lines) != 1 or not thought['when'] or changed['when'] == thought['when']
+                or changed['old'] and changed['old'] != thought['when']
+                or changed['reply'] != thought['reply'] or bool(changed['purchase']) != bool(item)):
+            return None
+    elif changed := _CORRECT_ITEM.fullmatch(first):
+        if (not marker or len(lines) != 1 or changed['old'] != item or changed['new'] == item
+                or {item, changed['new']} == {'卵', 'たまご'}):
+            return None
+    else:
+        status = (_NOT_PURCHASED if item else _UNSENT).fullmatch(first)
+        later = _LATER_PURCHASE if item else _LATER_DISPATCH
+        if not status or len(lines) > 2:
+            return None
+        if len(lines) == 2 and (status['current'] or not later.fullmatch(lines[1])):
+            return None
+    return (memo + action,) if thought['link'] else (memo, action)
 
 
 def _message_progress(memo, action):
@@ -1215,7 +1317,6 @@ _OUTING_PLAN = r'(?:(?:公園|近所|川沿い)を(?:走る|散歩する)|(?:散
 # Match the step actually taken, including a limit or a decision to wait.
 # A saved draft and waiting for someone else's reply are distinct actions.
 # No object or actor can be supplied by a free-text slot in these pairs.
-_DIARY_SELF = re.compile(r'^(私|僕|わたし|ぼく|俺)は、?')
 _STEP = r'(?:(?:まずは?|ひとまず|とりあえず|結局|今日は)、?)?'
 _TODO = r'(?:(?:今日|明日|今週|週末)(?:中に)?)?(?:やる|する|やらないといけない)こと'
 _WHERE_TO_START = r'(?:何|なに)から(?:手を[つ付]け|始め)(?:たら|れば)(?:いい|良い)の?か'
@@ -1968,6 +2069,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return attempt
     if len(action) > 97:
         return None
+    if corrected := _rechecked_action(memo, action):
+        return corrected
     if message := _message_progress(memo, action):
         return message
     if purchase := _stock_change(memo, action):

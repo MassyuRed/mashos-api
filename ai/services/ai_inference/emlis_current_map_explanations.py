@@ -4,6 +4,7 @@ Neither the observation nor the interpretation update becomes a new map
 example. No update text goes into the persisted projection or model prompt.
 """
 import asyncio
+from collections import Counter
 from copy import deepcopy
 from hashlib import sha256
 import logging
@@ -128,18 +129,23 @@ def receive_choice_purpose(material, explanation, candidate):
     return f'{action}のは、{reason}からだったんですね。'
 
 
-def _witnesses(graph, private_nodes, tier):
+def _witnesses(graph, private_nodes, tier, corrected=()):
     public = {n['node_ref']: n for n in graph['nodes']}
     private = {n['node_ref']: n for n in private_nodes}
     if len(private) != len(private_nodes) or len(public) != len(graph['nodes']):
         return {}
+    sections = graph['overview']['primary_structures']
+    uses = Counter(ref for section in sections for ref in section['node_refs'])
     candidates = {}
-    for section in graph['overview']['primary_structures']:
+    for section in sections:
         if section['scope'] != 'across_records' or len(section['node_refs']) != 2:
             continue
         for ref in section['node_refs']:
             node = private.get(ref)
-            if (not node or node['perspective'] != 'SELF' or node['node_kind'] != 'CHOICE_OUTPUT'
+            # A point may also occur in a larger section. Do not guess
+            # which paragraph to change, or lose unrelated explanations.
+            if (uses[ref] != 1 or not node or ref not in public
+                    or node['perspective'] != 'SELF' or node['node_kind'] != 'CHOICE_OUTPUT'
                     or len(node['record_refs']) != 1 or len(node['evidence_refs']) != 1
                     or public[ref]['title'] != node['title'] or public[ref]['explanation'] != node['title']):
                 continue
@@ -152,7 +158,25 @@ def _witnesses(graph, private_nodes, tier):
                 candidates[rid] = None
             else:
                 candidates[rid] = (ref, evidence, node['title'])
-    return dict([(k, v) for k, v in candidates.items() if v][:3 if tier == 'plus' else 6])
+    # A record already addressed by a direct correction must not consume
+    # a place meant for a different, still eligible event.
+    eligible = [(rid, value) for rid, value in candidates.items() if value and rid not in corrected]
+    return dict(eligible[:3 if tier == 'plus' else 6])
+
+
+def _directly_corrected(owner, saved):
+    # The saved graph already reflects the person's comments on this
+    # map. A previous observation must not re-add an interpretation they
+    # rejected there. Use only the referenced records, never the AI text.
+    corrected = set()
+    for item in saved.get('map_corrections') or ():
+        source = item['source']
+        refs = {row['record_ref'] for row in source['target_context']['cohort']}
+        if (source['owner_scope'] != owner or source['source_state'] != 'ACTIVE'
+                or not refs or refs != set(item['cohort_refs'])):
+            raise ValueError('unverified_map_correction')
+        corrected.update(refs)
+    return corrected
 
 
 def _purchase_reading(section, pair, reasons):
@@ -198,8 +222,12 @@ async def _with_reasons(owner, report_id, graph, tier):
     from emlis_interpretation_updates import read_context
 
     saved = await _saved_branch_review(owner, {'id': report_id}, graph,
-                                       ('nodes:private_evidence->graph->nodes',))
-    if not saved or not (witnesses := _witnesses(graph, saved['nodes'], tier)):
+                                       ('nodes:private_evidence->graph->nodes',
+                                        'map_corrections:private_evidence->graph->map_correction_sources'))
+    if not saved:
+        return graph
+    witnesses = _witnesses(graph, saved['nodes'], tier, _directly_corrected(owner, saved))
+    if not witnesses:
         return graph
     rows = await read_context(owner, list(witnesses))
     # An unresolved objection or conflicting explanations may not restore
@@ -209,7 +237,7 @@ async def _with_reasons(owner, report_id, graph, tier):
         rid = row['input_id']
         if rid in witnesses:
             chosen[rid] = None if rid in chosen or row['disputed'] else row['explanation']
-    ids = [rid for rid, text in chosen.items() if text][:3]
+    ids = [rid for rid, text in chosen.items() if text]
     if not ids:
         return graph
     sources = await _visible_records(owner, ids)
@@ -218,6 +246,8 @@ async def _with_reasons(owner, report_id, graph, tier):
     sections = result['overview']['primary_structures']
     included = {}
     for rid in ids:
+        if len(included) == 3:
+            break
         ref, evidence, title = witnesses[rid]
         source = sources.get(rid)
         if (not source or source[evidence['field_path']] != title
