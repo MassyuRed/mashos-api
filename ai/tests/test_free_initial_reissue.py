@@ -53,9 +53,30 @@ def test_reissue_one_failed_free_initial_only(monkeypatch, natural_questions, qd
         bad['events'][index][field] = value
         assert not _free_initial_replacement(bad)
     assert not _free_initial_replacement({**result, 'tier':'plus'})
-    submit()
-    saved = run(service.store.read(u, input_id=key))
-    assert saved['events'][:4] == result['events'] and saved['thread']['state'] == 'COMPLETED'
     with pytest.raises(ThreadStoreError):
         submit()
+    # Reproduce the previous settled dispatch under a distinct operation.
+    with monkeypatch.context() as patch:
+        patch.setattr(httpx.MockTransport, 'handle_async_request', unavailable)
+        run(service._process(u, {**result, 'events':result['events'][3:]}))
+    snapshot = run(service.store.read(u, input_id=key))
+    assert snapshot['thread']['revision']==6
+    # Original attempt predated the brief writer.
+    assert 'code' not in qdb.query(
+        "update public.emlis_thread_events set payload=payload-'free_turn' where thread_id=$1 and seq=5",
+        [t['id']])
+    snapshot = run(service.store.read(u, input_id=key))
+    new, attempt = str(uuid4()), str(uuid4())
+    t.update(active_attempt_id=attempt,active_operation_id=new)
+    t['data'].update(operation_id=new,attempt_id=attempt)
+    event.update(id=str(uuid4()),attempt_id=attempt,operation_id=new,
+        idempotency_key='free-brief-reissue-20261225', payload=dict(stage='FREE_BRIEF_REISSUE',status='RUNNING'))
+    result=run(service._commit(u,snapshot,t,[event],finishing_attempt=None))
+    assert result['thread']['revision']==7 and _free_initial_replacement(result)
+    submit()
+    saved = run(service.store.read(u, input_id=key))
+    assert saved['events'][:7] == result['events'] and saved['thread']['state'] == 'COMPLETED'
+    with pytest.raises(ThreadStoreError):
+        submit()
+    assert saved['events'][7]['payload']['free_turn'] == 'brief.v1'
     assert len(calls) == 1 and sum(e['kind']=='OBSERVATION' for e in saved['events']) == 1

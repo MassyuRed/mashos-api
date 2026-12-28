@@ -237,6 +237,22 @@ def _free_initial_replacement(snapshot):
     """A new operator-issued job only. Never retry a started or ambiguous call."""
     events = snapshot["events"]
     t = snapshot["thread"]
+    if t and t.get("revision") == 7 and len(events) == 7:
+        permit, call, failure, new = events[3:]
+        if (new.get("idempotency_key") != "free-brief-reissue-20261225"
+                or new["payload"] != {"stage": "FREE_BRIEF_REISSUE", "status": "RUNNING"}
+                or any(e.get("kind") != "OPERATION" for e in events)
+                or call['payload'].get('stage') != 'NATURAL_REPLY_CALL_STARTED'
+                or call['payload'].get('response_stage') != 'FINAL'
+                or call['payload'].get('source_prefix_ref') != t['source_prefix_ref']
+                or 'free_turn' in call['payload'] or failure['payload'] != events[2]['payload']
+                or any(e[k] != permit[k] for e in (call,failure) for k in ('operation_id','attempt_id'))
+                or any(new[k] != t["active_"+k] or new[k] != t["data"][k] or new[k] == permit[k]
+                       for k in ("operation_id","attempt_id"))):
+            return False
+        old = dict(t, revision=4, active_attempt_id=permit["attempt_id"], active_operation_id=permit["operation_id"],
+                   data=dict(t["data"], attempt_id=permit["attempt_id"], operation_id=permit["operation_id"]))
+        return _free_initial_replacement(dict(snapshot, thread=old, events=events[:4]))
     if (snapshot["tier"] != "free" or not t or t.get("revision") != 4 or len(events) != 4
             or any(e.get("kind") != "OPERATION" for e in events)):
         return False
@@ -1311,7 +1327,7 @@ class EmlisThreadService:
 
         paid = snapshot["tier"] in {"plus", "premium"}
         events = snapshot["events"]
-        replacement = _free_initial_replacement(snapshot)
+        replacement = len(events) == 7 and _free_initial_replacement(snapshot)
         event = events[-1] if replacement or len(events) == 1 else {}
         if (not t or not expected_attempt_id or t["active_attempt_id"] != expected_attempt_id
                 or not t["active_operation_id"] or (not replacement and t["revision"] != 1) or t["state"] != "INITIALIZING"
@@ -2303,6 +2319,14 @@ class EmlisThreadService:
         if prior is None or prior['payload'].get('observation_style') == 'polite.v1':
             material = replace(material, polite_observation=True)
             writer_identity['observation_style'] = 'polite.v1'
+        # The standard writer also handles Free. Keep already dispatched
+        # requests byte-for-byte stable, including when a receipt is resumed.
+        if (prior is not None and prior['payload'].get('free_turn') == 'brief.v1') or (
+                prior is None and free_reception and not current_only and not correcting
+                and not has_reply_history and voice_version == CURRENT_RECEPTION_VOICE_VERSION
+                and snapshot['original'].get('emotions') != ['自己理解']):
+            material = replace(material, brief_free_turn=True)
+            writer_identity['free_turn'] = 'brief.v1'
         # The message digest covers serialized key order. Old operations have
         # no projection version and must reconstruct the original wire bytes.
         saved_projection = prior is not None and 'writer_projection_version' in prior['payload']
@@ -2431,9 +2455,15 @@ class EmlisThreadService:
                         raise NaturalReplyError("natural_reply_current_answer_conflict")
             except asyncio.CancelledError:
                 raise
-            except Exception:
+            except Exception as exc:
+                code = 'natural_reply_unavailable'
+                if any(e.get("idempotency_key") == "free-brief-reissue-20261225"
+                                          for e in snapshot["events"]):
+                    from cocolon_meaning_experience_engine.natural_reply import _NaturalReplyValidationError
+                    code = ('brief_validation' if isinstance(exc, _NaturalReplyValidationError)
+                            else 'brief_provider' if isinstance(exc, NaturalReplyError) else 'brief_processing')
                 return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
-                                          failure="natural_reply_unavailable")
+                                          failure=code)
             # All writers cross the same text and source checks before the receipt.
             provider_evidence = {}
             if self.paid_question_policy and response_stage == 'REFINED' and not history_line:
