@@ -7423,11 +7423,16 @@ def preserve_initial_request_and_time(reply, request, *, free_reception=False):
     received = _receive_written_appraisal(reply, request, material, free_reception=free_reception)
     if received != reply:
         return received
-    if not free_reception and records and original.get('emotions') == ['平穏']:
+    prior_relief = not free_reception and records and original.get('emotions') == ['平穏']
+    unlinked = (not free_reception and not records and original.get('emotions') == ['喜び']
+                and 'の練習を' in (original.get('memo') or '')
+                and not any(material.get(k) for k in ('prior_answers', 'kokoro_comparison', 'watashi_map_reception')))
+    if prior_relief or unlinked:
         from .observation_focus import receive_practice_and_choice
         received = receive_practice_and_choice(original, reply.text)
         if received:
             return replace(reply, text=received)
+    if prior_relief:
         received = _receive_separate_selections(original, records, _top_level_text(reply.text) or '')
         if received:
             return replace(reply, text=received)

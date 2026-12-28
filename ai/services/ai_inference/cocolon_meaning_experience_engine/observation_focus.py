@@ -690,8 +690,38 @@ _PRACTICE = re.compile(
     r'(?P<degree>少し|とても)?(?P<relief>ほっと|安心)しました。?')
 
 
+_SIMPLE_PRACTICE = re.compile(
+    r'(?P<activity>[一-龥々ぁ-んァ-ー]{2,20})の練習を(?:しました|した)。?')
+_PRACTICE_JOY = {
+    'weak': '少しうれしかったんですね。',
+    'medium': 'うれしいお気持ちが、Emlisにも伝わってきました。',
+    'strong': 'どれほどうれしかったか、Emlisにも伝わってきました。',
+}
+
+
+def _practice_and_purchase(current):
+    # The purchase has a reason. The practice has neither a date nor
+    # a stated connection to the purchase or the selected feeling.
+    from emlis_watashi_map_context import _current_choice
+    from .natural_reply import _initial_choice_reception
+
+    practice = _SIMPLE_PRACTICE.fullmatch((current.get('memo') or '').strip())
+    if not practice or re.search(r'[がはをもの]|始め|初め|続け|過去|以前|今度|今日|後で|前に', practice['activity']):
+        return None
+    details = current.get('emotion_details') or []
+    if len(details) != 1 or details[0].get('type') != '喜び':
+        return None
+    closing = _PRACTICE_JOY.get(details[0].get('strength'))
+    choice = _current_choice(current)
+    if (not closing or not choice or choice[1] != (current.get('memo_action') or '').strip()
+            or choice[3] not in ('買った', '買わなかった')):
+        return None
+    opener = f'{practice["activity"]}の練習をされたんですね。'
+    return opener + _initial_choice_reception(choice) + closing
+
+
 def receive_practice_and_choice(current, text):
-    """Link a purchase only to its explicit reason, never to the relief.
+    """Link a purchase only to its explicit reason, never to the feeling.
 
     The map and chart can be withdrawn independently. Neither is needed
     to establish these facts about the current entry.
@@ -699,6 +729,8 @@ def receive_practice_and_choice(current, text):
     from emlis_watashi_map_context import _current_choice
     from .natural_reply import _initial_choice_reception
 
+    if current.get('emotions') == ['喜び']:
+        return _practice_and_purchase(current)
     if current.get('emotions') != ['平穏']:
         return None
     practice = _PRACTICE.fullmatch((current.get('memo') or '').strip())
