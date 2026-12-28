@@ -89,6 +89,13 @@ def _reason(choice, explanation):
             rf'(?:{_SELF}[はが]、?)?(?P<reason>[^。、\r\n]{{1,58}})。[ 　]*(?:\r?\n[ 　]*)?'
             rf'(?:それで|だから)、?[ 　]*(?:{_SELF}[はが]、?)?{completed}', text)
         if not matched:
+            # The person may give the decision first, then explicitly
+            # name their own reason. Never infer a link just from order.
+            matched = re.fullmatch(
+                rf'(?:{_SELF}[はが]、?)?{completed}。[ 　]*(?:\r?\n[ 　]*)?'
+                rf'(?:その)?理由は、?[ 　]*(?:{_SELF}[はが]、?)?(?P<reason>[^。、\r\n]{{1,58}})'
+                r'から(?:です|だ|なんです)?', text)
+        if not matched:
             return None
         reason = re.sub(r'(?<=かった)です$', '', matched['reason'])
         reason = re.sub(r'と思いました$', 'と思った', reason)

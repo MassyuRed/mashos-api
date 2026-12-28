@@ -65,9 +65,11 @@ class Decision:
 # Only a complete request, hold and later reply can supply a shared
 # object. Do not infer an answer from a plan or a reply by someone else.
 _HELP_ACTIVITY = rf"(?:{_TOPIC}|引っ?越し|荷造り|(?:後)?片付け|買い物|送り迎え|子どもの世話)"
-_REQUEST_TASK = rf"(?:{_TOPIC}|(?:{_HELP_ACTIVITY}の)?手伝い)"
+_HOUSE_TASK = r"(?:家事|掃除|片付け|洗濯|料理|食器洗い|夕食作り|食事の準備)"
+_REQUESTER = rf"(?:{_PERSON}|店長|部長|課長|(?:家族|同居人|夫|妻)(?=(?:に|から){_HOUSE_TASK}を))"
+_REQUEST_TASK = rf"(?:{_TOPIC}|{_HOUSE_TASK}|(?:{_HELP_ACTIVITY}の)?手伝い)"
 _REQUEST = re.compile(
-    rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_REQUEST_TASK})を"
+    rf"(?:{_SELF})?(?P<who>{_REQUESTER})(?:に|から)(?P<task>{_REQUEST_TASK})を"
     r"(?:頼まれ|依頼され|お願いされ)(?:た|ました)")
 # A check or consultation must be linked to the reply by an explicit
 # time marker. This says nothing about the advice or the reason.
@@ -98,13 +100,25 @@ _ITEM_CHECK = (
     rf"{_CHECK_ITEM}(?:[と、]{_CHECK_ITEM}){{0,2}}を(?:確認し|確かめ|見直し|見|調べ)")
 _CALENDAR_CHECK = rf"(?:{_ITEM_CHECK}|{_TIME_INQUIRY}|{_PERSONAL_PLAN})"
 _CHECK_LEAD = re.compile(_CALENDAR_CHECK + r"(?:てから|た(?:あと|後)に?)、?")
-_BEFORE_REPLY = (
-    r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
-    r"(?:(?:先に|まず)、?)?"
-    rf"(?P<check>{_CALENDAR_CHECK}"
-    rf"|(?:{_PERSON}|家族|両親)(?:(?:に|と)相談し|の意見を聞い|と話し合っ|に確認し)|自分で考え|少し考え)"
-    r"(?:てから|た(?:(?:あと|後)に?|(?:上|うえ)で))、?)?")
-_ANSWER = _BEFORE_REPLY + r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))"
+
+
+def _before_reply(check):
+    return (
+        r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
+        r"(?:(?:先に|まず)、?)?"
+        rf"(?P<check>{check}"
+        rf"|(?:{_PERSON}|家族|両親)(?:(?:に|と)相談し|の意見を聞い|と話し合っ|に確認し)|自分で考え|少し考え)"
+        r"(?:てから|た(?:(?:あと|後)に?|(?:上|うえ)で))、?)?")
+
+
+_BEFORE_REPLY = _before_reply(_CALENDAR_CHECK)
+# A room or list of chores is something the writer checked, not the
+# reason for their choice. Require the chore named in the original request.
+_HOUSE_DETAIL = r"(?:掃除する場所|掃除の範囲|片付ける場所|洗濯物の量|食器の量|作業範囲|分担する作業)"
+_HOUSE_TIME = r"(?:必要な時間|所要時間|作業時間|かかる時間)"
+_HOUSE_CHECK = rf"(?:{_HOUSE_DETAIL}(?:と{_HOUSE_TIME})?|{_HOUSE_TIME}と{_HOUSE_DETAIL})を(?:確認し|確かめ|調べ)"
+_REQUEST_CHECK = _before_reply(rf"(?:{_CALENDAR_CHECK}|{_HOUSE_CHECK})")
+_ANSWER = _REQUEST_CHECK + r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))"
 _INVITATION_DECISION = re.compile(r"(?:行く|行かない|参加する|参加しない)(?:ことにし|と決め)(?:た|ました)")
 _INVITED = re.compile(
     rf"(?P<first>{_SELF})?(?P<who>{_INVITER})(?:に|から)(?P<task>{_INVITED_ACTIVITY})(?:に|へ)誘われ"
@@ -113,7 +127,7 @@ _INVITED = re.compile(
     r"(?:(?:その)?お?誘いに)?応じ(?:た|ました)|"
     rf"(?:行く|参加する|行かない|参加しない)と(?:返事を?し|返信し|答え|伝え)(?:た|ました)|{_INVITATION_DECISION.pattern})")
 _DIRECT_REPLY = re.compile(
-    rf"(?P<subject>{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_REQUEST_TASK})を"
+    rf"(?P<subject>{_SELF})?(?P<who>{_REQUESTER})(?:に|から)(?P<task>{_REQUEST_TASK})を"
     r"(?:頼まれ|依頼され|お願いされ)(?:て、?|、|た(?:が|けど|けれども?)、)" + _ANSWER)
 _ONLY_REPLY = re.compile(rf"(?:{_SELF})?" + _ANSWER)
 _REPLY_PREFIX = rf"(?:(?:{_SELF})?(?P<why>{_WHY}))?(?:{_SELF})?"
@@ -400,6 +414,8 @@ def _same_work_replies(text):
 
 def display_check(task, checked):
     """Keep the complete quote for attribution. Name the document only once in the sentence."""
+    if task == "掃除":
+        return checked.removeprefix("掃除する").removeprefix("掃除の")
     if doc := re.fullmatch(r"(研修資料|会議資料)の(?:確認|チェック)", task):
         if doc[1] + "の" in checked:
             return checked.replace(doc[1] + "の", "").replace("を確認した", "を確かめた")
@@ -421,6 +437,12 @@ def task_replies(text):
                 return ()
             return _invitation_reply("。".join(parts), parts)
         return _invitation_reply(text, parts)
+    if "\n" in line:
+        # Keep the actual quote untouched. A newline may only separate the
+        # complete passive request from that person's complete reply.
+        pair = re.split(r"。?\r?\n[ 　]*", line)
+        if len(pair) == 2 and _REQUEST.fullmatch(pair[0]) and _ONLY_REPLY.fullmatch(pair[1]):
+            return task_replies("。".join(pair))
     request = reply = _DIRECT_REPLY.fullmatch(line)
     # An omitted subject can still connect a passive request, a time
     # inquiry and a completed reply within one uninterrupted sentence.
@@ -457,11 +479,16 @@ def task_replies(text):
         previous = f"「{quote}」と書いていましたが、{body}" if len(quote) >= 6 else ""
         checked = ""
         if reply["check"]:
+            household = re.fullmatch(_HOUSE_CHECK, reply["check"])
+            if household and (not re.fullmatch(_HOUSE_TASK, task) or any(
+                    word in reply["check"] and task not in (chore, "家事")
+                    for word, chore in (("掃除", "掃除"), ("片付け", "片付け"), ("洗濯", "洗濯"), ("食器", "食器洗い")))):
+                return ()
             checked = reply["check"] + "た"
             verb = "断る" if act.startswith("断") else "引き受ける"
             detail = display_check(task, checked)
             body = f"{detail}あと、{verb}決め手になったのは何でしたか？"
-            if (re.fullmatch(rf"(?:{_TIME_INQUIRY}|{_PERSONAL_PLAN})", reply["check"])
+            if household or (re.fullmatch(rf"(?:{_TIME_INQUIRY}|{_PERSONAL_PLAN})", reply["check"])
                     and not re.fullmatch(_ITEM_CHECK, reply["check"])):
                 body = f"{detail}あと、{answer}のはなぜですか？"
             question = f"{who}から{task}を頼まれ、{body}"

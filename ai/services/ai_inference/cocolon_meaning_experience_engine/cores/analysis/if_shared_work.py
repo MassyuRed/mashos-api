@@ -4,6 +4,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from .if_study_help import _duration_text
+
 
 _PEER = r'後輩|同僚|先輩|部下|上司|相手|友人'
 _DOCUMENT = r'発表資料|会議資料|資料|企画書|報告書|提案書|原稿'
@@ -150,11 +152,41 @@ _MY_PART = re.compile(
     r'(?:引き受け|抱え込み|やり|し)(?:たくない|ません|たくありません))(?:です)?。?')
 
 
+_CHORE_CAP = re.compile(
+    rf'(?P<prefix>(?:私|自分)が(?P<task>{_CHORE})に使える時間は)'
+    r'(?P<minutes>[1-9][0-9]{0,2})分(?P<bound>まで|以内)(?:です)?'
+    r'(?:。訂正(?:します)?[、:] *(?:(?P=prefix))?(?P<new>[1-9][0-9]{0,2})分(?P<new_bound>まで|以内)(?:です)?)?。?')
+_SPAN = re.compile(
+    r'(?<![0-9時:])([1-9][0-9]{0,2})(?:分間?|(時間)(?:半|([0-9]{1,2})分)?)(?![0-9]|間|半|後|前|の休憩)')
+
+
+def current_chore_condition(field, actions):
+    """Only present a revised limit when every displayed option uses it."""
+    cap = _CHORE_CAP.fullmatch(_duration_text(field))
+    if not cap or not cap['new'] or not actions:
+        return field
+    if not all(cap['task'] in action and re.search(r'(?<![0-9])' + cap['new'] + '分以内', action)
+               for action in actions):
+        return field
+    return cap['prefix'] + cap['new'] + '分' + cap['new_bound'] + '。'
+
+
+def household_scope(limits, intent):
+    """Extra conditions must never disable the original two commitments."""
+    goal = _SHARE_GOAL.fullmatch(intent or '')
+    if not goal:
+        return None
+    peer, when, task = goal.groups()
+    if (any((m := _THEIR_PART.fullmatch(s)) and m[1] == peer for s in limits)
+            and any((m := _MY_PART.fullmatch(s)) and (m[1] or m[2]) == task for s in limits)):
+        return HouseholdShare(peer, task, when)
+
+
 def household_share(limits, intent):
     """Both sides of an arrangement must refer to the same household task.
     A saved direction still binds the two limits, but not the original wish.
     """
-    if len(limits) != 2:
+    if len(limits) not in (2, 3):
         return None
     other = next((m for s in limits if (m := _THEIR_PART.fullmatch(s))), None)
     own = next((m for s in limits if (m := _MY_PART.fullmatch(s))), None)
@@ -164,7 +196,13 @@ def household_share(limits, intent):
     goal = _SHARE_GOAL.fullmatch(intent or '')
     if intent is not None and (not goal or (goal[1], goal[3]) != (peer, task)):
         return None
-    return HouseholdShare(peer, task, goal[2] if goal else '')
+    minutes = None
+    if len(limits) == 3:
+        cap = next((m for s in limits if (m := _CHORE_CAP.fullmatch(_duration_text(s)))), None)
+        if not cap or cap['task'] != task:
+            return None
+        minutes = int(cap['new'] or cap['minutes'])
+    return HouseholdShare(peer, task, goal[2] if goal else '', minutes)
 
 
 @dataclass(frozen=True)
@@ -172,6 +210,30 @@ class HouseholdShare:
     peer: str
     task: str
     when: str
+    minutes: int | None = None
+
+    def carries_over_reason(self, text, reflections):
+        # A reason for declining last time is not an obstacle today. Do not
+        # reject asking about it or considering a conditional alternative.
+        if re.search(r'(?:前回|先週|以前)と同じ(?:ように|く)', text):
+            return True
+        for row in reflections:
+            for task in re.findall(r'(仕事|課題|用事)が(?:終わって|残って)', row['text']):
+                if re.search(task + r'が(?:終わっていない|終わっている|残っている)(?:ので|から|ため|。|$)', text):
+                    return True
+        return False
+
+    def exceeds_time(self, text):
+        if self.minutes is None:
+            return False
+        for clause in re.split('[。！]', _duration_text(text)):
+            if re.match(rf'{self.peer}(?:は|が)', clause) and not re.search(r'(?:自分|私)[がは]', clause):
+                continue
+            for span in _SPAN.finditer(clause):
+                duration = int(span[1]) * (60 if span[2] else 1) + int(span[3] or 0)
+                if duration + (30 if span[0].endswith('半') else 0) > self.minutes:
+                    return True
+        return False
 
     def conflict(self, text):
         """An offered share of the work does not establish anyone's agreement."""
@@ -195,6 +257,29 @@ class HouseholdShare:
             rf'{self.peer}が[^。]{{0,24}}(?:正直に答え|共感してくれ|本音を話し)', text)
 
     def view(self, text):
+        view = self._untimed_view(text)
+        if not view or self.minutes is None:
+            return view
+        title, action, unknown, effort, factor = view
+        work = self.when + self.task
+        within = f'{self.minutes}分以内'
+        if title == '分けられる作業を書き出す自分':
+            action = (f'{work}に必要な作業を書き出します。自分が{within}でできそうなものに印をつけ、'
+                      f'{self.peer}と分担を相談します。'
+                      '全部を一度に終えられないとしたら、何から始めたいですか？')
+        elif title == '相手の希望から分担を考える自分':
+            action = (f'{work}のうち、どこを担当したいかを{self.peer}に聞きます。'
+                      f'自分も{within}でできることを伝え、一緒に分担を考えます。'
+                      'お互いの希望が重なったら、どんなふうに話し合いたいですか？')
+        elif title == '引き受けられる範囲を先に伝える自分':
+            action = (f'{work}で自分が引き受けるのは、{within}でできる範囲だと{self.peer}に伝えます。'
+                      '残りをどうするかは、一緒に相談します。'
+                      '自分にできる範囲を先に伝えたら、どんな気持ちで取りかかれそうですか？')
+        else:
+            action = f'{work}に自分が使う時間は{within}にします。' + action
+        return title, action, unknown, effort, factor
+
+    def _untimed_view(self, text):
         """Describe a decision the person can make before anyone else agrees."""
         if self.conflict(text) or re.search(r'手伝わせ|押し付け|やめます|禁止|「|」', text):
             return None

@@ -137,11 +137,18 @@ def test_real_turns(natural_questions, qdb, monkeypatch, tier, idx):
         and not dto["can_continue"]
     )
     text = dto["current_observation"]["text"]
+    assert "とのこと" not in text
     assert "引き受けた" not in text and "嫌われた" not in text
     reading = view.read(current)
     assert all(word in text for word in (reading.tool, reading.worry, reading.joy))
     if not target:
         assert text.count("。") <= 2
+        assert text.count("んですね。") <= 1
+        assert "勉強でカメラ" not in text and "お仕事でパソコン" not in text
+        if idx == 3:
+            assert "予算に収まった" in text and "お仕事" in text
+        elif idx == 4:
+            assert "勉強用に" in text
     elif idx != 4:
         assert answers[0][:4] in text
     if target == 3:

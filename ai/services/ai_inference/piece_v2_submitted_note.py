@@ -225,9 +225,11 @@ def saved_submitted_note(source: PieceSourceSnapshot) -> PieceArtifact | None:
                 return None
         if not preserve and len(lines) <= 3 and not creator and raw.count('「') < 2:
             if all(line.endswith(_STOPS) for line in lines):
-                return None
+                from piece_v2_daily_sequence import retain_daily_sequence
+                if not retain_daily_sequence(source, lines):
+                    return None
             # Keep established editorial plans for memos they already cover.
-            if saved_original_short_memo_piece(source, verbatim_blocks=lines) is not None:
+            elif saved_original_short_memo_piece(source, verbatim_blocks=lines) is not None:
                 return None
         _selected_feeling_bindings(source, (), ())
         if not _clear(raw) or not _clear(''.join(original_lines)):

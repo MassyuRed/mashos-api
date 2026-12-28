@@ -30,7 +30,7 @@ from .if_choice_setting import outside_home, situated_choices
 from .if_first_reading import first_reading, reading_step
 from .if_invitation_reply import (INVITATION_REPLY, INVITATION_REPLY_V1, considering_invitation,
                                   invitation_conflict, invitation_views)
-from .if_shared_work import household_share
+from .if_shared_work import current_chore_condition, household_scope, household_share
 from .if_study_help import TIMED_HELP, TIMED_HELP_V1, _duration_text, study_help, timed_study
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
@@ -239,10 +239,10 @@ def _decision_reason(edges, nodes, selected):
         return
     if link['label'] != '返事の決め手' or _past_reason(reason['explanation']) != reason['title']:
         # Some short answers only make sense in the context of the
-        # invitation. Use the same decision and reason binding as the map.
-        from .short_answers import matches_invitation_reason
+        # invitation or task. Use the same decision and reason binding as the map.
+        from .short_answers import matches_reply_reason
 
-        if not matches_invitation_reason(decision, reason, link['label']):
+        if not matches_reply_reason(decision, reason, link['label']):
             return
     ref, = reason['evidence_refs']
     if (ref['scalar_start'] == 0 and ref['scalar_end'] == len(reason['explanation'])
@@ -404,7 +404,8 @@ def _if_text(projection, *, legacy=False, original_conditions=False):
         if not original_conditions:
             actions = [next((n['visible_label'] for n in row['nodes']
                              if n['origin'] == 'SIMULATED_EXTENSION'), '') for row in rows]
-            conditions = [current_home_condition(field, actions) for field in conditions]
+            conditions = [current_chore_condition(current_home_condition(field, actions), actions)
+                          for field in conditions]
         group('どの選び方でも大切にしたいこと', conditions)
     for row in rows:
         repeated = any(n['origin'] == 'USER_CHOICE' and n['visible_label'] == row['visible_label']
@@ -915,7 +916,7 @@ def _validate_receipt_binding(payload):
         packet = situated_choices(packet, intention, optional_voice=_leaves_speaking_optional, check_text=_model_surface)
         _require(packet is not None)
     for reading in (False, True, _NOTICE_ONLY, _NOTICE_DIRECT, _DELIVERY_OPTIONS, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
-                    _INVITATION_TERMS, _SHARING_CHORES, _REGISTRATION, *_STUDY_READINGS,
+                    _INVITATION_TERMS, _SHARING_CHORES, _TIMED_CHORES, _REGISTRATION, *_STUDY_READINGS,
                     _CONSULTED, _WORK_REPLY, _MENTOR, _MENTOR_REFLECT, _SHIFT_REASON_READING,
                     *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
@@ -2890,6 +2891,7 @@ _TIMED_STUDY = 'timed-study-v1'
 _STUDY_QUESTIONS = 'timed-study-v2'
 _STUDY_READINGS = (_TIMED_STUDY, _STUDY_QUESTIONS)
 _SHARING_CHORES = 'sharing-chores-v1'
+_TIMED_CHORES = 'sharing-chores-with-time-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _MENTOR = 'mentoring-review-v1'
 _MENTOR_REFLECT = 'mentoring-review-v2'
@@ -3893,7 +3895,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         step, unknown = row['nodes'][-2:]
         if step['origin'] != 'SIMULATED_EXTENSION' or unknown['origin'] != 'UNKNOWN':
             return None
-        if reading in (_INVITATION_TERMS, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES, *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI):
+        if reading in (_INVITATION_TERMS, _TIMED_CHORES, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES, *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI):
             # A correction must still follow the original condition in both
             # the route and its diagram if the model swapped the fields.
             conditions = sorted(conditions, key=lambda c: c['source_refs'])
@@ -3996,9 +3998,9 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         if not views:
             views = [invitation_step(peer, row['nodes'][-2]['text'], intent, budget=budget)
                      for row in rows] if peer else []
-    elif reading == _SHARING_CHORES:
+    elif reading in (_SHARING_CHORES, _TIMED_CHORES):
         sharing = household_share(limits, intent)
-        if not sharing:
+        if not sharing or (sharing.minutes is not None) != (reading == _TIMED_CHORES):
             return None
         views = [sharing.view(row['nodes'][-2]['text']) for row in rows]
     else:
@@ -4860,6 +4862,7 @@ def _realize_model_set(prepared, response, packet):
                 if multiple and prepared.messages()[0]['content'].endswith(_IF_LISTENING) else None)
     invitee = outing_invitee(limits, request.branch_intent.text) if multiple else None
     sharing = household_share(limits, request.branch_intent.text) if multiple else None
+    chore_limits = sharing or household_scope(limits, request.branch_intent.text)
     help_methods = set()
     conflict = None
     reserved = tuple(_reserved_time(limits))
@@ -4881,6 +4884,8 @@ def _realize_model_set(prepared, response, packet):
     explore = _IF_FIXED_PLANS in instruction and _distinct_work_choices(packet)
     original = packet
     reading = _SHARING_CHORES if sharing else _INVITATION_AND_COST if invitee else bool(listener)
+    if sharing and sharing.minutes is not None:
+        reading = _TIMED_CHORES
     budget = None
     if multiple and prepared.messages()[0]['content'].endswith(_IF_ASK_ALONG):
         budget = pair_outing(limits, request.branch_intent.text)
@@ -5324,8 +5329,15 @@ def _realize_model_set(prepared, response, packet):
                     issue = invitation_conflict(reflections, request.branch_intent.text, limits, material, prior_only)
                     if issue:
                         conflict = issue
-                if sharing and conflict is None and any(sharing.conflict(word) for word in proposed_words):
-                    conflict = f'{sharing.peer}と{sharing.task}を分担するなら、ご自身はどこまで引き受けたいですか？'
+                if chore_limits and conflict is None:
+                    if any(chore_limits.exceeds_time(word) for word in proposed_words):
+                        conflict = (f'{chore_limits.minutes}分以内で{chore_limits.task}を分担するなら、'
+                                    'ご自身はどこまで引き受けたいですか？')
+                    elif any(chore_limits.carries_over_reason(word, reflections) for word in proposed_words):
+                        conflict = f'今回の{chore_limits.task}では、ご自身の予定とどう両立したいですか？'
+                    elif any(chore_limits.conflict(word) for word in proposed_words):
+                        conflict = (f'{chore_limits.peer}と{chore_limits.task}を分担するなら、'
+                                    'ご自身はどこまで引き受けたいですか？')
                 if grounded_title and outside_home(request.branch_intent.text, proposed_words):
                     invalid_ai_choice = True
                 if (instruction.endswith(_IF_DISTINCT_REASONS_V1)

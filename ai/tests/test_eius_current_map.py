@@ -131,6 +131,7 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
 @pytest.mark.parametrize('note', [
     '織り機を買ったのは、家でも練習したかったからです。',
     '家でも練習したくて、織り機を買いました。',
+    '織り機を買いました。理由は、家でも練習したかったからです。',
 ])
 def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_source, monkeypatch, tier, note):
     from test_eius_observation import bind_eius, install_eius
@@ -344,3 +345,24 @@ def test_negative_choice_and_stated_wish_do_not_imply_the_wish_came_true():
     packet = dict(current=current, interpretation_corrections=[{}])
     rendered = projection.receive_choice_purpose(packet, note, '使い続けられたんですね。')
     assert rendered == '今のミシンを使い続けたくて、ミシンを買わなかったんですね。'
+
+
+@pytest.mark.parametrize('note,expected', [
+    ('係を断りました。理由は、練習の時間を守りたかったからです。','練習の時間を守りたかった'),
+    ('私は係を断った。\nその理由は予定が重なったから。','予定が重なった'),
+    ('係を断った。理由は、僕が無理をしたくなかったからなんです。','無理をしたくなかった'),
+    ('係を断った。理由は、先輩が休みたかったからです。', None),
+    ('母が係を断った。理由は時間がなかったから。', None),
+    ('係を断った。理由は、母の予定が重なったからです。', None),
+    ('係を断った。理由は、友人は休みたかったからです。', None),
+    ('係を断った。理由は休みたかったからではありません。', None),
+    ('係を断った。理由は休みたかったから。いや、別の理由でした。', None),
+    ('係を断った。理由は「体を休めたかった」からです。', None),
+    ('係を断った。理由は休みたかったからかもしれません。', None),
+    ('係を断った。休みたかったです。', None),
+    ('係を引き受けた。理由は役に立ちたかったからです。', None),
+    ('係を断る予定です。理由は授業があったからです。', None),
+])
+def test_explicit_reason_after_a_choice(note,expected):
+    choice = _written_choice({'memo': '時間がないので、私は係を断りました。'}, 'memo')
+    assert projection._reason(choice,note) == (('係を断った',expected) if expected else None)

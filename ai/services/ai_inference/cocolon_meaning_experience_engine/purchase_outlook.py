@@ -257,58 +257,81 @@ def _material(source):
 
 
 def _compose(item, rows, setting, past):
-    # Separate the conditions for the purchase from the feelings about
-    # using it. A reason in the first answer explains only the worry.
+    # A buying condition belongs to the event. A reason in the first
+    # answer only explains the worry, and must not modify past history.
     focus = item.focus or (rows[0]["focus"] if rows else "")
-    env = {"仕事": "お仕事で", "学習": "勉強で", "趣味": "趣味で"}.get(setting, "")
+    env = {"仕事": "お仕事用に", "学習": "勉強用に", "趣味": "趣味で"}.get(setting, "")
     why = item.why.replace("が店頭受取の対象だった", "を店頭で受け取れる")
-    condition = why + "ので、" if why else ""
+    condition = {
+        "予算内だった": "予算内で",
+        "予算に収まった": "予算に収まったので、",
+        "置く場所があった": "置く場所があって、",
+    }.get(why, (why + "ので、") if why else "")
     history = "以前、" + past + "と話してくれましたね。今回は、" if past else ""
     event = env + item.tool + "を買った"
+    if why in ("予算内だった", "予算に収まった") and env:
+        event = (
+            {"学習": "勉強に使う", "趣味": "趣味の", "仕事": "お仕事で使う"}[setting]
+            + item.tool
+            + "を買った"
+        )
     opening = history + condition + event
-    concern = (focus + "どうか、" if focus else "") + item.worry
-    looking = item.joy.endswith("楽しみ")
-    joy = item.joy
+    worry, joy = item.worry, item.joy
+    looking = joy.endswith("楽しみ")
+    concern = (focus + "どうかは、" if focus else "") + worry
     if not rows or rows[0]["unknown"]:
+        if focus:
+            if looking:
+                return (
+                    opening
+                    + "んですね。"
+                    + concern
+                    + "でも、"
+                    + joy
+                    + "な気持ちもあるのですね。"
+                )
+            return opening + "のは" + joy + "けれど、" + concern + "なんですね。"
         if item.first == "不安":
+            if looking:
+                return (
+                    opening + "今、" + worry + "もあるけれど、" + joy + "なんですね。"
+                )
             return (
                 opening
+                + "あと、"
+                + worry
+                + "なところもありながら、"
+                + joy
                 + "んですね。"
-                + concern
-                + "な気持ちもありながら、"
-                + joy
-                + ("なんですね。" if looking else "んですね。")
-            )
-        if item.focus:
-            return (
-                opening
-                + ("んですね。" if looking else "のは")
-                + joy
-                + ("な一方で、" if looking else "けれど、")
-                + concern
-                + "なんですね。"
             )
         if looking:
+            if why == "置く場所があった":
+                return (
+                    opening
+                    + "今、"
+                    + joy
+                    + "な気持ちと一緒に、"
+                    + worry
+                    + "もあるんですね。"
+                )
+            return (
+                opening
+                + "んですね。"
+                + worry
+                + "もあるなかで、"
+                + joy
+                + "な気持ちを聞けて、Emlisもうれしいです。"
+            )
+        if why and why != "予算内だった":
             return (
                 opening
                 + "んですね。"
                 + joy
-                + "な気持ちと、"
-                + concern
-                + "な気持ちが両方あるんですね。"
+                + "気持ちと"
+                + worry
+                + "な気持ち、どちらもEmlisに聞かせてくれてありがとうございます。"
             )
-        if why:
-            return (
-                opening
-                + "んですね。"
-                + joy
-                + "けれど、"
-                + concern
-                + "なところもあるんですね。"
-            )
-        return (
-            opening + "のは" + joy + "けれど、" + concern + "な気持ちもあるんですね。"
-        )
+        return opening + "のは" + joy + "けれど、" + worry + "もあるんですね。"
 
     cause = rows[0]["reason"] if item.focus else ""
     reason = rows[1]["reason"] if len(rows) > 1 else ""
@@ -320,49 +343,68 @@ def _compose(item, rows, setting, past):
             + ("なので、" if cause.endswith(("初めて", "そう")) else "ので、")
             + concern
         )
-    prefix = opening + "んですね。"
-    if reason:
-        positive = reason + "だけに、" + joy
-    elif aim:
-        positive = aim + "のが" + joy
-    else:
-        positive = joy
-    if cause:
-        if not looking and not aim and not why:
-            prefix = (
-                history
-                + (reason + "だけに、" if reason else "")
-                + event
-                + "ことが"
-                + joy
-                + "んですね。"
-            )
-        else:
-            prefix += positive + ("なんですね。" if looking else "んですね。")
-        body = "一方で、" + concern + "なんですね。"
-    elif step and "一人で" in focus and "一緒に" in step:
+    positive = (reason + "だけに、" if reason else aim + "のが" if aim else "") + joy
+    if not looking and not aim and not why:
         body = (
-            positive
+            history
+            + (reason + "だけに、" if reason else "")
+            + event
+            + "のは"
+            + joy
+            + "けれど、"
+            + concern
+            + "なんですね。"
+        )
+    elif item.first == "不安" and aim and not why:
+        body = (
+            history
+            + env
+            + "買った"
+            + item.tool
+            + "で"
+            + concern
+            + "でも、"
+            + positive
+            + ("なんですね。" if looking else "んですね。")
+        )
+    elif not looking and not (reason or aim) and why == "予算内だった":
+        body = opening + "のは" + joy + "一方で、" + concern + "なんですね。"
+    elif looking and not (reason or aim) and not why:
+        body = opening + "今、" + joy + "な一方で、" + concern + "なんですね。"
+    elif step and "一人で" in focus and "一緒に" in step and aim and looking:
+        body = (
+            opening
+            + "んですね。"
+            + positive
+            + "な一方で、"
+            + concern
+            + "な気持ちもあるのですね。"
+        )
+    elif reason and why == "予算内だった":
+        body = (
+            history
+            + reason
+            + "だけに、"
+            + condition
+            + event
+            + "のは"
+            + joy
+            + "けれど、"
+            + concern
+            + "なんですね。"
+        )
+    else:
+        body = (
+            opening
+            + "んですね。"
+            + positive
             + ("な一方で、" if looking else "けれど、")
             + concern
             + "なんですね。"
         )
-    elif item.first == "不安" and aim:
-        body = (
-            concern
-            + "なところはあっても、"
-            + positive
-            + ("なんですね。" if looking else "んですね。")
-        )
-    elif looking:
-        body = positive + "な一方で、" + concern + "なんですね。"
-    elif "続け" in focus:
-        body = positive + "けれど、この先も" + concern + "なんですね。"
-    else:
-        body = positive + "けれど、" + concern + "な気持ちもあるんですね。"
     if not step and not rows[-1]["unknown"]:
         if "練習する時間" in focus or "練習の時間" in focus:
-            body += item.tool + "に向き合える時間が、日々の中に見つかるといいですね。"
+            body += item.tool + "の練習に充てられる時間が見つかるといいですね。"
         elif "設定" in focus:
             body += "使い始めるまでの準備が、無事に進みますように。"
         elif "続け" in focus:
@@ -371,17 +413,27 @@ def _compose(item, rows, setting, past):
             body += "思い描いた一枚が撮れますように。"
         elif "使いこなせる" in focus:
             body += "少しずつでも、思ったように扱えるようになるといいですね。"
+        elif "一人で使え" in focus:
+            body += "使い方をひとつずつ確かめながら、楽しめるといいですね。"
         elif cause and "使え" in focus:
             body += "今回は思いどおりに使えるといいですね。"
 
     if step and "設定" in focus and step.endswith("読みたい"):
-        return prefix + body + step + "とのこと、設定の手順がわかるといいですね。"
+        return (
+            body
+            + step.removesuffix("読みたい")
+            + "読んで、設定の手順がつかめるといいですね。"
+        )
     if step:
         # Wishes are not achievements, obligations, or recommendations.
         if step.endswith("練習したい") and "時間" in focus:
-            return prefix + body + step + "とのこと、その時間を持てるといいですね。"
+            return (
+                body
+                + step.removesuffix("練習したい")
+                + "練習する時間が取れるといいですね。"
+            )
         if step.endswith("弾きたい") and "続け" in focus:
-            return prefix + body + step + "という思い、Emlisも応援しています。"
+            return body + step + "という思い、Emlisも応援しています。"
         for end, hope in (
             ("作りたい", "作れる"),
             ("弾きたい", "弾ける"),
@@ -392,9 +444,9 @@ def _compose(item, rows, setting, past):
             ("練習したい", "練習できる"),
         ):
             if step.endswith(end):
-                return prefix + body + step.removesuffix(end) + hope + "といいですね。"
+                return body + step.removesuffix(end) + hope + "といいですね。"
         body += step + "と考えているんですね。"
-    return prefix + body
+    return body
 
 
 def chart(current, reply, comparison, score):
@@ -417,7 +469,7 @@ def chart(current, reply, comparison, score):
     when = "この日のひとつ前の記録" if comparison["same_day"] else "前日の記録"
     feeling = "不安" if label == "不安" else "喜び"
     if score[now[label]] < score[old[label]]:
-        line = f"{when}と比べると、今回の{feeling}はそれほど強くなかったんですね。"
+        line = f"{when}と比べると、今回の{feeling}は前より弱かったのですね。"
     else:
         line = f"{when}と比べると、今回は{feeling}をより強く感じたんですね。"
     return reply + "\n\n" + line

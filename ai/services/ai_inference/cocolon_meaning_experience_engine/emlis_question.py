@@ -5721,7 +5721,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         if not read(fields):
             return None
         spans = spans[1:]
-    elif len(spans) == 3 and spans[1].raw_text in ('でも', 'けれど', 'ただ'):
+    elif len(spans) == 3 and spans[1].raw_text in ('でも', 'けれど', 'ただ', 'けど', 'けれども'):
         approved = _ACCEPTED_CHOICE.fullmatch(spans[0].raw_text)
         from .accepted_request import experience as accepted_request
         request_scene = accepted_request(memo.rstrip('。．.！!'), action)
@@ -5729,6 +5729,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         from . import mixed_relief
         from . import recognized_work
         news = receiving_news.read(fields) or mixed_relief.read(fields) or recognized_work.read(fields)
+        if spans[1].raw_text in ('けど', 'けれども') and not mixed_relief.handover_feelings.read(fields):
+            return None
         if not (approved or news or (request_scene and request_scene.reflection == 'expectation')) or not re.fullmatch(
                 re.escape(spans[0].raw_text) + r'[。．.]\s*' + spans[1].raw_text
                 + r'[、，,]?\s*' + re.escape(spans[2].raw_text) + r'[。．.！!]?', memo):

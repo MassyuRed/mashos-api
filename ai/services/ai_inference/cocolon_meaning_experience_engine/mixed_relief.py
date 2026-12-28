@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import feeling_sequence, purchase_outlook
+from . import feeling_sequence, purchase_outlook, handover_feelings
 from .observation_setting import _single_setting
 from .spoken_words import _PERSON, _person, _bound
 
@@ -51,7 +51,7 @@ def _parse(memo, action):
 
 
 def read(current):
-    return _parallel(current) or feeling_sequence.read(current) or purchase_outlook.read(current)
+    return _parallel(current) or feeling_sequence.read(current) or purchase_outlook.read(current) or handover_feelings.read(current)
 
 
 def _parallel(current):
@@ -88,6 +88,8 @@ def _event(event, setting=''):
 
 
 def experience(memo, action):
+    if handover := handover_feelings.experience(memo, action):
+        return handover
     if purchase := purchase_outlook.experience(memo, action):
         return purchase
     if sequence := feeling_sequence.experience(memo, action):
@@ -104,6 +106,8 @@ def experience(memo, action):
 
 
 def prompt(scene, rows):
+    if scene.task_verb == "handover":
+        return handover_feelings.prompt(scene, rows)
     if scene.task_verb == "purchase_outlook":
         return purchase_outlook.prompt(scene, rows)
     if scene.task_verb == 'sequence':
@@ -145,6 +149,8 @@ def _material(source):
 
 
 def messages(source):
+    if handover := handover_feelings.messages(source):
+        return handover
     if purchase := purchase_outlook.messages(source):
         return purchase
     if sequence := feeling_sequence.messages(source):
@@ -247,6 +253,8 @@ def _past(source, event, feelings):
 
 
 def receive(source, draft):
+    if handover := handover_feelings.receive(source, draft):
+        return handover
     if purchase := purchase_outlook.receive(source, draft):
         return purchase
     if sequence := feeling_sequence.receive(source, draft):
@@ -301,6 +309,8 @@ def receive(source, draft):
 
 def chart(current, reply, comparison, score):
     """The service stores this separately and withdraws it with the chart evidence."""
+    if handover := handover_feelings.chart(current, reply, comparison, score):
+        return handover
     if purchase := purchase_outlook.chart(current, reply, comparison, score):
         return purchase
     if timed := feeling_sequence.chart(current, reply, comparison, score):

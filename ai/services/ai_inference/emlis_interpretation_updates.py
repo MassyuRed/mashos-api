@@ -233,20 +233,39 @@ _COMPLETED_TRANSFER = re.compile(
 _TRANSFER_OBJECT = re.compile(rf"({_NOUN}(?:の{_NOUN}){{0,4}})を(?:{_NOUN}(?:さん)?(?:に|へ))?、?$")
 
 
+# A later, verbless sentence may correct the object, recipient or even
+# whether the action happened. Never attach a stored motive on that basis.
+_DELIVERY_REPAIR = re.compile(
+    r"^(?:いや[、,]|(?:違|ちが)(?:った|います|いました)|正確には|というより|そうじゃなく)|"
+    r"(?:まだ|実際は|ただの|実際には|のに|は)?下書き(?:のまま|だ|で|に残|に入)|"
+    r"未送信|未提出|送信エラー|宛先を間違|取消|キャンセル|撤回|人違い|ではなく|じゃなく|"
+    r"(?:送り|出し|提出し|渡し|受け取り)忘れ")
+# Separate a reason written in another sentence/field from a feeling
+# after the handover, and from a participant marked with 〜から.
+_DELIVERY_REASON = re.compile(
+    r"理由(?:は|が|で)|頼まれて|言われて|仕方なく|やむを得ず|しかたなく|"
+    r"(?:た|い|る|な|だ|す|ん|から)(?:から|ので|ため)(?:です|だ|でした|なんです)?$|"
+    r"(?:たくて|たかった|たくなかった|たくなかったから|のため|のために)(?:ん?です|でした)?$")
+
+
 def _transfers(record):
     """Return object, direction, participant and disposition, or defer if ambiguous."""
     # Spaces in the addressee, or before a reservation like つもり, are
     # not clause boundaries. Keep the two independently written fields apart.
     text = "。".join(re.sub(r"\s+", "", str(record.get(k) or "")) for k in ("memo", "memo_action"))
-    if _TRANSFER.search(text) and re.search(r'訂正|勘違い|取り消|やっぱり|実は|本当は|間違い|正しくは|言い直', text):
+    if not _TRANSFER.search(text):
+        return []
+    if re.search(r'訂正|勘違い|取り消|やっぱり|実は|本当は|間違い|正しくは|言い直', text):
         return None
     actions = []
     for part in re.split(r"[。．.！!]+", text):
         verbs = list(_TRANSFER.finditer(part))
         if not verbs:
+            if _DELIVERY_REPAIR.search(part) or _DELIVERY_REASON.search(part):
+                return None
             continue
         match = _COMPLETED_TRANSFER.match(part, verbs[0].start())
-        if len(verbs) != 1 or not match or re.search(r"[「」『』“”]", part):
+        if _DELIVERY_REPAIR.search(part) or len(verbs) != 1 or not match or re.search(r"[「」『』“”]", part):
             return None
         prefix = part[:match.start()]
         obj = _TRANSFER_OBJECT.search(prefix)
