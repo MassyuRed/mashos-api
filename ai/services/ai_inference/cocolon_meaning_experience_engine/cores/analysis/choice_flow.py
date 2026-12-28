@@ -13,7 +13,7 @@ from .deferred_replies import DEFERRED_EDGE, comparison as deferred_comparison
 from .contact_reasons import CONTACT_EDGES, REASON as CONTACT_REASON, comparison as contact_reasons, verified_contact
 from .travel_changes import TRAVEL_EDGE, REASON as TRAVEL_REASON, comparison as travel_comparison, verified_change
 from .activity_places import PLACE_EDGE, PLACE_EDGES, saved_comparison as place_comparison, verified_place
-from .activity_media import MEDIA_EDGES, saved_comparison as media_comparison, compare_for_reader
+from .activity_media import MEDIA_EDGES, MEDIA_SERIES_EDGE, saved_comparison as media_comparison, compare_for_reader
 from .activity_times import TIME_EDGE, saved_comparison as time_comparison
 from .activity_options import OPTION_EDGE, comparison as option_comparison
 from .quoted_speakers import SPEAKER_EDGE, comparison as speaker_comparison
@@ -413,7 +413,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
             continue
         links = [e for e in edges if e['from_ref'] in refs or e['to_ref'] in refs]
         if len(refs) > 2:
-            if tier in ('plus', 'premium') and links and links[0]['label'] in (TIME_EDGE, PLACE_EDGE):
+            if tier in ('plus', 'premium') and links and links[0]['label'] in (TIME_EDGE, PLACE_EDGE, MEDIA_SERIES_EDGE):
                 from .activity_series import project
                 project(axis, section, [by_ref[r] for r in refs], links, tier)
             continue

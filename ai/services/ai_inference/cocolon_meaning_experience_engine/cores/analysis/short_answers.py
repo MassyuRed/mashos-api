@@ -183,11 +183,18 @@ def _revise_reason(reasons, old, new):
 
 
 _HOLD = '返事を保留した'
+# A concern about a particular closing time can explain the past reply.
+# The same full expression is also used to guard a future invitation.
+_VISIT_REASON = (
+    r'(閉館)まで(?:に)?(?:(?:作品を|展示を)?(?:じっくり|ゆっくり)?'
+    r'(?:見られ(?:なかった|そうになかった)|見(?:る|て回る)時間が(?:なかった|取れなかった))'
+    r'|(?:あまり|ほとんど)?時間がなかった)')
 _INVITATION_REASON = re.compile(
     r'(?:(?:会費|参加費|食事代)が)?(?:予算(?:内|オーバー)だった|予算を超えていた)'
     r'|(?:帰りの(?:電車|バス)|終電|最終(?:電車|バス))に間に合(?:った|わなかった|いそうになかった|わないと思った|わなさそうだった|うか(?:不安|心配)だった)'
     r'|(?:最終(?:電車|バス)|終電)を逃しそうだった'
     r'|上映時間が長かった'
+    rf'|{_VISIT_REASON}'
     r'|(?:久しぶりに|ゆっくり)?(?:会い|話し|顔を合わせ|一緒に過ごし)たかった')
 
 
@@ -217,6 +224,19 @@ _MORNING_CHECK = re.compile(
     r'(?:(?:翌朝の)?(?:出発|集合|開始|始業|出勤|登校|起床|待ち合わせ|家を出る|起きる|(?:電車|バス)の)(?:時間|時刻)'
     r'|(?:家を出る|起きる|集合する)のが何時か|何時に(?:家を出る|起きる|集合する)か'
     r'|(?:(?:駅|職場|学校|会場|目的地|集合場所)までの)?(?:移動時間|所要時間))')
+_MORNING_CHANGE = re.compile(
+    r'(?:(?:雨|雪)が(?:降ってきた|降り始めた|やんだ)|(?:晴れてきた|天気が(?:変わった|良くなった|悪くなった))'
+    r'|(?:お腹|おなか)が(?:空いた|すいた)|(?:眠く|出かけたく)なった|疲れを感じた'
+    r'|(?:家族|友人|友達|友だち)に誘われた|(?:家族|友人|友達|友だち)から(?:連絡|誘い)が(?:来た|あった))'
+    r'(?:とき|時)')
+_MORNING_CHANGE_VALUE = '予定のない休日の朝、過ごし方を変えたくなるのは'
+_GAP_CHECK = re.compile(
+    r'(?:(?:次の(?:用事|予定|約束)の)?(?:開始|集合|待ち合わせ)(?:時間|時刻)'
+    r'|次の(?:予定|用事)が始まる(?:時刻|時間)'
+    r'|(?:次の(?:場所|目的地|会場)|目的地|集合場所|駅)まで(?:の(?:移動時間|所要時間)|何分かかるか|どれくらいかかるか)'
+    r'|(?:移動と準備|準備と移動)に(?:必要な|かかる)時間'
+    r'|(?:(?:次の用事の)?準備|移動)(?:に(?:必要な|かかる))?時間'
+    r'|(?:電車|バス)の(?:出発)?(?:時間|時刻)|(?:何時に出れば間に合うか|次の用事が何時に始まるか))')
 _MORNING_VALUE = '翌朝の支度に使える時間を見積もる手がかり'
 
 
@@ -412,7 +432,7 @@ def _same_limit_kind(old, new):
            for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE))
 
 
 def _theme(theme, question, text):
@@ -538,12 +558,21 @@ def _single_theme(theme, question, text):
             value += '回'
         else:
             return
-    if matches('sleep', 'cue'):
+    if matches('free_morning', 'change') and _MORNING_CHANGE.fullmatch(value):
+        return '予定のない休日の朝', _MORNING_CHANGE_VALUE, value
+    if matches('between_tasks', 'cue') or matches('sleep', 'cue'):
         # A cue for estimating time is neither a stated departure time nor
         # evidence that this person actually woke up or travelled then.
         cue = re.sub(r'を(?:確かめ|確認し|調べ)ます$', '', value)
-        parts = cue.split('と')
-        if 1 <= len(parts) <= 2 and len(set(parts)) == len(parts) and all(_MORNING_CHECK.fullmatch(s) for s in parts):
+        # In 移動と準備にかかる時間 the final noun belongs to the whole phrase.
+        parts = [cue] if _GAP_CHECK.fullmatch(cue) else cue.split('と')
+        if not 1 <= len(parts) <= 2 or len(parts) != len(set(parts)):
+            return
+        if matches('between_tasks', 'cue'):
+            if all(_GAP_CHECK.fullmatch(s) for s in parts):
+                return '用事の合間の過ごし方', '次の用事に間に合うように、先に確かめたいこと', cue
+            return
+        if all(_MORNING_CHECK.fullmatch(s) for s in parts):
             return '前の晩に考える翌朝の支度', _MORNING_VALUE, cue
         return
     if matches('sleep') and '寝たい' in issued:
@@ -928,7 +957,7 @@ def structures(material, origins, occupied):
             elif title == '後輩から手伝いを頼まれたとき':
                 criterion = '無理なく手伝えそうなのは'
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
-            elif criterion == _SHIFT_VALUE:
+            elif criterion in (_SHIFT_VALUE, _MORNING_CHANGE_VALUE):
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif criterion == _TIME_TOPICS['shift'][1]:
                 criterion = 'いつもと違う日に出勤するなら、無理なく働けそうなのは'

@@ -309,6 +309,9 @@ _RECONTACT = ("人間関係", "reconnect", "boundary")
 # These pairs need a more precise answer target than the general angle.
 _ROLE_EFFECT = ("これからのこと", "new_role", "outcome")
 _LISTENER_CUE = ("人間関係", "conflict_repair", "cue")
+_GAP_CUE = ("日々の過ごし方", "between_tasks", "cue")
+_MORNING_CHANGE = ("日々の過ごし方", "free_morning", "change")
+_COST_LIMIT = ("自分の価値観", "shared_cost", "boundary")
 _MORNING_CUE = ("日々の過ごし方", "sleep", "cue")
 _SLEEP_GOAL = ("日々の過ごし方", "sleep", "boundary")
 _QUIET_LIMIT = ("日々の過ごし方", "quiet_time", "boundary")
@@ -1148,7 +1151,7 @@ THEME_CLARIFIED_FORMS = {
     ("自分の価値観", "custom", "boundary"): "その習慣のうち、どの部分なら無理なく自分の生活に取り入れられそうですか？",
     ("自分の価値観", "repair", "priority"): "直して使い続けるかどうかの決め手は何ですか？",
     ("自分の価値観", "recognition", "priority"): "自分では、何を基準に頑張りを評価しますか？",
-    ("自分の価値観", "shared_cost", "boundary"): "自分が多めに払う場合、納得できる金額の上限はいくらですか？",
+    _COST_LIMIT: "自分が多めに払うとしたら、自分の負担はいくらまでなら納得できますか？",
     ("仕事・学び", "interrupt", "first_action"): "作業を中断するなら、あとで再開できるようにまず何をしておきますか？",
     ("仕事・学び", "tools", "boundary"): "ほかの人が待っていたら、一度に使う時間は長くて何分くらいですか？",
     ("仕事・学び", "notes", "outcome"): "後で読み返して何が分かると、メモを取ってよかったと思いますか？",
@@ -1421,7 +1424,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "teach", "boundary"): "最初にどこまで説明するか、何を目安にしますか？",
     ("仕事・学び", "collaboration", "priority"): "それぞれの担当を決めるうえで、何を一番大切にしますか？",
     ("仕事・学び", "collaboration", "boundary"): "作業全体のうち、どこまでなら自分で無理なく引き受けられそうですか？",
-    ("日々の過ごし方", "free_morning", "change"): "何をきっかけに、途中で別のことをしたくなりますか？",
+    _MORNING_CHANGE: "どんなきっかけで、朝の過ごし方を途中で変えたくなりますか？",
     ("日々の過ごし方", "short_day", "boundary"): "ゆとりを残すには、予定を何件までにしたいですか？",
     ("これからのこと", "community", "boundary"): "月に何回くらいまでなら、無理なく参加できそうですか？",
     ("これからのこと", "route_change", "change"): "何をきっかけに、別の方法に切り替えますか？",
@@ -1510,7 +1513,7 @@ THEME_EDITING_FORMS = {
     ("仕事・学び", "scope", "priority"): "元の作業と新しい対応のどちらを先にするか、何が決め手になりますか？",
     ("仕事・学び", "teach", "priority"): "伝えたいことがいくつかあれば、何を目安に最初の話題を選びますか？",
     ("日々の過ごし方", "rest_day", "cue"): "休む時間を決める前に、用事にかかる時間について何を確かめますか？",
-    ("日々の過ごし方", "between_tasks", "cue"): "移動や準備にかかる時間を見積もるために、何を確かめますか？",
+    _GAP_CUE: "次の用事に間に合うように、移動や準備について何を確かめますか？",
     ("日々の過ごし方", "changed_plans", "cue"): "組み直す前に、時刻を動かせない用事について何を確かめますか？",
     ("日々の過ごし方", "housework", "cue"): "順番を決める前に、それぞれの用事の期限について何を確かめますか？",
     ("日々の過ごし方", "screen", "cue"): "一日のうち、使う時間が長くなりやすいのはどんな場面ですか？",
@@ -1694,6 +1697,9 @@ THEME_REDUNDANT_BODIES = {
     _LISTENER_CUE: (THEME_TARGET_FORMS[_LISTENER_CUE], _EARLIER_GROUP_AND_SPEECH[_LISTENER_CUE],
                     "言い直す前に、あなたの言葉がどう伝わったかを確かめるために、相手に何を聞きますか？"),
     _ROLE_EFFECT: (THEME_TARGET_FORMS[_ROLE_EFFECT], THEME_CLARIFIED_FORMS[_ROLE_EFFECT]),
+    _GAP_CUE: (THEME_TARGET_FORMS[_GAP_CUE], _EARLIER_DAILY_BODIES[_GAP_CUE], "移動や準備にかかる時間を見積もるために、何を確かめますか？"),
+    _MORNING_CHANGE: (THEME_TARGET_FORMS[_MORNING_CHANGE], "何をきっかけに、途中で別のことをしたくなりますか？"),
+    _COST_LIMIT: (THEME_TARGET_FORMS[_COST_LIMIT], "自分が多めに払う場合、納得できる金額の上限はいくらですか？"),
     _MORNING_CUE: (THEME_TARGET_FORMS[_MORNING_CUE], THEME_CLARIFIED_FORMS[_MORNING_CUE]),
     ("日々の過ごし方", "sleep", "boundary"): (
         THEME_TARGET_FORMS["日々の過ごし方", "sleep", "boundary"],
@@ -2100,7 +2106,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], THEME_SCENES[key[0]][key[1]] + "、" + body):
             THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]]) + "、" + THEME_EDITING_FORMS[key]
-        for key in (_MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
+        for key in (_GAP_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
         for old in THEME_REDUNDANT_BODIES[key]
         for body in (old, old.replace("、", ""))
     },

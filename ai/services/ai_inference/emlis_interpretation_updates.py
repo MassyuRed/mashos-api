@@ -148,12 +148,45 @@ def _people(text):
 
 
 def _separate_people(today, previous):
-    roles, names = today
-    old_roles, old_names = previous
-    # Multiple people can share a role or a scene. A mutual colleague
-    # mentioned in both records does not make two different people one.
-    return bool((names and old_names and names.isdisjoint(old_names)) or
-                (roles and old_roles and not (roles <= old_roles or old_roles <= roles)))
+    # A shared colleague cannot identify a different companion, nor does
+    # the same role identify an unnamed person as a specific individual.
+    return today != previous
+
+
+_DIRECTION = (
+    (re.compile(r"頼ん|頼みま|依頼し"), re.compile(r"頼まれ|依頼され")),
+    (re.compile(r"誘っ|誘いま"), re.compile(r"誘わ|誘ってもら")),
+)
+_RECEIVED_HELP = re.compile(r"(?:て|で)(?:もら|貰|くれ|いただ|頂)")
+_PARTICIPANT = re.compile(
+    rf"(?P<who>{_ROLES.pattern}|[A-Za-zＡ-Ｚａ-ｚ一-龥々ァ-ヶー]{{1,10}}(?:さん|くん|ちゃん|君|氏))"
+    r"(?P<case>から|に|へ|が|と|を|は)")
+
+
+def _different_event(today, previous, people, shared_activity):
+    for sent, received in _DIRECTION:
+        now = bool(sent.search(today)), bool(received.search(today))
+        old = bool(sent.search(previous)), bool(received.search(previous))
+        if any(now) and any(old) and now != old:
+            return True
+    if shared_activity and bool(_RECEIVED_HELP.search(today)) != bool(_RECEIVED_HELP.search(previous)):
+        return True
+    if sum(map(len, people)) > 1:
+        # The same pair can exchange roles. Preserve the direction when
+        # one person supplies something and another receives it.
+        def participants(text):
+            return {(_ALIAS.get(who, who), particle) for who, particle in _PARTICIPANT.findall(text)}
+        if participants(today) != participants(previous):
+            return True
+    return False
+
+
+def _undisputed_context(rows):
+    # The private RPC returns a dispute only while it is the current
+    # response to that observation. It may also return an earlier ready
+    # explanation. Never send that explanation, or keep its guard live.
+    objections = {r["input_id"] for r in rows if r.get("disputed")}
+    return [r for r in rows if r.get("disputed") or r["input_id"] not in objections]
 
 
 def select_explanations(current, history, rows):
@@ -171,7 +204,7 @@ def select_explanations(current, history, rows):
     categories = set(current.get("category") or [])
     allowed = {r["input_id"]: r["original"] for r in history}
     ranked = []
-    for row in rows:
+    for row in _undisputed_context(rows):
         original = allowed.get(row["input_id"])
         if not original:
             continue
@@ -183,8 +216,19 @@ def select_explanations(current, history, rows):
         old_categories = set(original.get("category") or [])
         if categories and old_categories and categories.isdisjoint(old_categories):
             continue
-        shared = (anchors & terms(previous)) - roles - past_roles - names - past_names
-        same_activity = activities & set(_INTERACTION.findall(previous))
+        past_anchors = terms(previous)
+        past_activities = set(_INTERACTION.findall(previous))
+        shared = (anchors & past_anchors) - roles - past_roles - names - past_names
+        same_activity = activities & past_activities
+        if not row.get("disputed"):
+            if _different_event(text, previous, people, same_activity):
+                continue
+            # A shared verb such as 誘われた or 頼まれた cannot by itself
+            # connect two different, explicitly written tasks or outings.
+            subjects = anchors - roles - names - activities
+            old_subjects = past_anchors - past_roles - past_names - past_activities
+            if same_activity and subjects and old_subjects and subjects.isdisjoint(old_subjects):
+                continue
         same_person = names & past_names
         same_role = roles & past_roles
         # "後輩" by itself must not transfer a reason from an unrelated
@@ -229,7 +273,7 @@ def select_explanations(current, history, rows):
 async def read_context(owner, inputs):
     if not inputs:
         return []
-    return (await _rpc(owner, "context", inputs=inputs))["items"]
+    return _undisputed_context((await _rpc(owner, "context", inputs=inputs))["items"])
 
 
 def guards(rows):

@@ -2271,6 +2271,14 @@ class EmlisThreadService:
         if prior is None or prior['payload'].get('observation_style') == 'polite.v1':
             material = replace(material, polite_observation=True)
             writer_identity['observation_style'] = 'polite.v1'
+        # The standard writer also handles Free. Keep already dispatched
+        # requests byte-for-byte stable, including when a receipt is resumed.
+        if (prior is not None and prior['payload'].get('free_turn') == 'brief.v1') or (
+                prior is None and free_reception and not current_only and not correcting
+                and not has_reply_history and voice_version == CURRENT_RECEPTION_VOICE_VERSION
+                and snapshot['original'].get('emotions') != ['自己理解']):
+            material = replace(material, brief_free_turn=True)
+            writer_identity['free_turn'] = 'brief.v1'
         # The message digest covers serialized key order. Old operations have
         # no projection version and must reconstruct the original wire bytes.
         saved_projection = prior is not None and 'writer_projection_version' in prior['payload']

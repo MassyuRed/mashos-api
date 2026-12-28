@@ -1083,6 +1083,43 @@ def _address_comparison(text, request):
     return then + now if then + now != ''.join(paragraphs.groups()) else None
 
 
+def _brief_contrast(current):
+    """Express the selected feeling at its actual focus, preserving roles and tense."""
+    memo, action = ((current.get(k) or '').strip().removesuffix('。') for k in ('memo', 'memo_action'))
+    details = current.get('emotion_details') or ()
+    if len(details) != 1 or current.get('emotions') != [details[0].get('type')]:
+        return None
+    mood = details[0]['type']
+    degree = {'weak':'少し', 'medium':'', 'strong':'とても'}.get(details[0].get('strength'))
+    if degree is None or not (memo and action) or re.search(r'[。！？「」『』\r\n]',memo + action):
+        return None
+    if mood == '悲しみ':
+        weather = re.fullmatch(r'(?P<when>ずっと|前から|あんなに)?楽しみにしてい?たのに[、，]?(雨|雪|大雨|台風|強風)(?:だった|でした)?', memo)
+        if weather and re.fullmatch(r'(?:今朝|朝|今日)?(?:窓の外|外|空)を(?:見た|見ました)', action):
+            waiting = (weather['when'] or '') + '楽しみにしていた'
+            view = action.removesuffix('見ました') if action.endswith('見ました') else action.removesuffix('見た')
+            return f'{view}見たら{weather[2]}だったんですね。{waiting}分、{degree}残念でしたね。'
+    if mood == '不安':
+        event = re.fullmatch(r'(?P<place>(?:(?:今日|朝|昼|夕方|午後|午前)の)?(?:会議|授業|ゼミ|朝礼|集会|発表会))で'
+                             r'(?P<topic>[^「」『』。がはをで、]{1,24}?)(?:について|を)(?P<verb>発表|説明|報告)(?:した|しました)?', action)
+        if event and not re.search(r'ず|ない|なかった|(?:上司|同僚|友達|先生|母|父|部長|先輩|後輩|さん|彼女|本人)の代わりに', action):
+            difficulty = re.fullmatch(r'(手|声|足)が震えて[、，]?(うまく|上手く)?(話せなかった|話せませんでした|言葉が出なかった)', memo)
+            if difficulty:
+                words = (difficulty[2] or '') + difficulty[3].replace('話せませんでした','話せなかった')
+                return (f"{event['place']}で{event['topic']}について{event['verb']}したとき、"
+                        f"{difficulty[1]}が震えて{words}んですね。{degree}不安でしたね。")
+    if mood == '怒り':
+        unwelcome = re.fullmatch(r'(休日|休みの日|休暇中|休憩中|夜中)(まで|にも|にまで)(連絡|仕事の連絡|電話|メール)が来るのは嫌(?:だ|です)?', memo)
+        if unwelcome and re.fullmatch(r'(メッセージ|チャット|メール|アプリ|画面)を閉じ(?:た|ました)', action):
+            return (f'{action.split("を")[0]}を閉じたんですね。'
+                    f'{unwelcome[1]}{unwelcome[2]}{unwelcome[3]}が来るのは、{degree}腹が立ちますよね。')
+    if mood == '喜び' and memo in ('続きを読みたい', '続きを読みたいです', '続きが読みたい'):
+        bookshop = re.fullmatch(r'((?:(?:駅|近所|街|商店街|学校|大学)の)?(?:本屋|書店|図書館))に立ち寄(?:った|りました)', action)
+        if bookshop:
+            return f'{bookshop[1]}に立ち寄ったんですね。続きを読みたいという言葉から、{degree}楽しみにしているのが伝わってきます。'
+    return None
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -1107,6 +1144,9 @@ def respectful_observation(text, request, *, initial):
         return grounded
     if initial and not any(source.get(field) for field in (
             'current_answers', 'interpretation_corrections', 'user_frame_feedback')):
+        if getattr(request, 'brief_free_turn', False) and not source.get('past_user_records'):
+            if contrast := _brief_contrast(current):
+                return contrast
         from .natural_reply import receive_named_concern
         from .observation_action_context import receive_action_context
 

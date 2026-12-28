@@ -5986,6 +5986,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if (experience and experience.reflection == 'recognized_work' and spans[-1].source_field == 'memo'
             and spans[-1].raw_text == memo.rstrip('。．.！!')):
         related_act = True
+    if (experience and experience.reflection == 'everyday_moment' and experience.task_verb == 'unhappy'
+            and len(spans) == 2 and spans[-1].source_field == 'memo'
+            and spans[-1].raw_text == experience.feeling == memo.rstrip('。．.！!')):
+        # Keep both halves of "I was thanked but couldn't feel glad".
+        # The action does not provide an explanation for that reaction.
+        related_act = True
     if (experience and experience.reflection == 'mixed_relief' and len(spans) == 2
             and spans[-1].source_field == 'memo' and spans[-1].raw_text == experience.feeling):
         related_act = True

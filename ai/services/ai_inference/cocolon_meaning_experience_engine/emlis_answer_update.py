@@ -277,7 +277,7 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
         kind = 'reaction'
         frame = replace(frame, actor='current_user', predicate_kind='feeling', modality='feeling',
                         polarity='neutral', attribute_codes=('thread_subject:role_image',))
-    elif decision_detail == 'consultation_reference':
+    elif decision_detail in ('consultation_reference', 'remembered_response'):
         # The answer is the writer's account. Its embedded wish is not
         # evidence that either participant actually felt or said this.
         kind = 'conclusion'
@@ -348,7 +348,7 @@ def _answer_nucleus(span, *, raw: str, about_time: str, source_start: int = 0, s
                 and previous.groupdict() == revised.groupdict()):
             return None
     if (not bounded or (not circumstance_event and not witnessed_concern_role and kind in {"event", "other_explicit"})
-            or (_FOREIGN_HOST.search(bounded) and decision_detail != 'consultation_reference'
+            or (_FOREIGN_HOST.search(bounded) and decision_detail not in ('consultation_reference', 'remembered_response')
                 and not (received_absence and _ABSENCE_REASON.fullmatch(bounded)))):
         return None
     time_scope = "present" if about_time in {"ANSWER_TIME","PRIOR_ANSWER_TIME"} else "past"
@@ -2079,6 +2079,10 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                                 and issued[n].prompt_private == step[1]
                                 for n in range(1, len(words)))):
                     decision_detail = 'recalled_choice' if pending.comparison else 'pending_reply'
+                    if len(words) == 1 and pending.reflection == 'everyday_moment':
+                        from .everyday_moment import remembered_response
+                        if remembered_response(pending, words[0]):
+                            decision_detail = 'remembered_response'
                     latest = next(row for row in active if row.position == len(words) - 1)
                     if pending.comparison == 'reply' and len(words) == 1 and len(active) == 2:
                         paired_reasons = tuple(row.words for row in active)
@@ -2330,6 +2334,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         elif decision_detail:
             about = 'ORIGINAL_OCCASION' if decision_detail in (
                 'setting', 'role_image', 'reading', 'cue', 'listening_priority', 'consultation_reference', 'recalled_choice',
+                'remembered_response',
                 'hesitation_concern', 'hesitation_cue', 'hesitation_wish',
                 'prior_plan', 'meeting_wish', 'shared_time', 'help_reason', 'helper') else 'ANSWER_TIME'
             if about == 'ANSWER_TIME':
