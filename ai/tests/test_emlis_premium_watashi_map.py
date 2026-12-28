@@ -29,8 +29,8 @@ NEGATIVE = '交換部品が店頭受取の対象ではなかった'
 TARGET = '手回し時計'
 HISTORY = '修理教室で手回し時計を直す練習をしました。'
 BODY = '買ったときの気持ちを聞かせてくださって、ありがとうございます。'
-CONTRAST_LINE = f'以前、{TARGET}を買わなかったときは「{NEGATIVE}」と書いていましたね。'
-MAP_LINE = CONTRAST_LINE + f'今回の「{POSITIVE}」というお話は、前に{TARGET}を買ったときと重なります。'
+CONTRAST_LINE = f'以前、{TARGET}を買わなかったときは、交換部品が店頭受け取りの対象外でしたね。'
+MAP_LINE = CONTRAST_LINE + '前に買ったときも今回も、店頭で受け取れることが決め手になったんですね。'
 
 # Fictional ordinary Premium writer at d6a2f3a, job-dc8uq2uc6qcc73a431j0.
 FOUR_SOURCE_HISTORY_DETAIL = '前回は文字盤を磨くところまで試しました。'
@@ -292,7 +292,12 @@ def test_premium_reply_uses_the_matching_contrast_in_a_grown_map(choice_sql_sour
         return
 
     text = result['current_observation']['text']
-    assert f'今回の「{condition}」' in text and '不安' in text and '平穏' in text
+    expected = MAP_LINE if condition == POSITIVE else (
+        f'以前、{TARGET}を買わなかったのは、案内が届かなかったからでしたね。'
+        '前に買ったときも今回も、案内が届いたことが決め手になったんですね。')
+    assert expected in text and '不安' in text and '平穏' in text
+    assert ('案内が' in payload['watashi_map_reception']['text']) == (condition != POSITIVE)
+    assert ('交換部品' in payload['watashi_map_reception']['text']) == (condition == POSITIVE)
     binding = payload['watashi_map_reception']['binding']
     assert binding['report_id'] == report and len(binding['witness_ids']) == 2
     assert (set(binding['witness_ids']) == {earlier, later}) is (condition == POSITIVE)
@@ -303,14 +308,14 @@ def test_premium_reply_uses_the_matching_contrast_in_a_grown_map(choice_sql_sour
     assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [owner])
     downgraded = run(service.get(owner, current))
     assert downgraded['revision'] == result['revision']
-    assert f'今回の「{condition}」' not in json.dumps(downgraded, ensure_ascii=False)
+    assert expected not in json.dumps(downgraded, ensure_ascii=False)
     assert 'code' not in db.query("update public.profiles set subscription_tier='premium' where id=$1", [owner])
     assert run(service.get(owner, current))['current_observation']['text'] == text
     changed = next(record for record in binding['witness_ids'] if record != later)
     assert 'code' not in db.query("update public.emotions set memo_action='道具を手入れしました。' where id=$1", [changed])
     reread = run(service.get(owner, current))
     assert reread['revision'] == result['revision']
-    assert f'今回の「{condition}」' not in json.dumps(reread, ensure_ascii=False)
+    assert expected not in json.dumps(reread, ensure_ascii=False)
     assert len(calls) == 1
 
 
@@ -373,8 +378,8 @@ def test_saved_map_reception_is_revoked_without_regeneration(mapped_thread, monk
     assert requests.count('/rest/v1/analysis_observed_artifacts') == 1
 
 
-ANSWER_MAP_LINE = (CONTRAST_LINE + f'今のお答えを聞いて、前に{TARGET}を買ったときにも、'
-                   f'「{POSITIVE}」ことが選んだ理由だったのを思い出しました。')
+ANSWER_MAP_LINE = (CONTRAST_LINE + '今のお答えから、前に買ったときと同じように、'
+                   '今回も店頭で受け取れることが決め手だったと分かりました。')
 
 
 @pytest.mark.parametrize('variant', ['matches-new-reason', 'matches-original', 'contradicts-choice',
@@ -875,7 +880,8 @@ def test_recorded_follow_binds_heaviness_to_praise_and_keeps_eligible_map_and_ch
     body = reply['text']
     assert body.startswith('褒められたときは、嬉しくなくて、重く感じたんですね。')
     assert 'その道具の重さ' not in body and '自分自身の感覚' not in body
-    assert (condition in body) == (tier == 'premium')
+    assert ('替え糸が店頭受け取りの対象外でしたね' in body) == (tier == 'premium')
+    assert condition not in body
     assert run(service.get(owner, current)) == result
     replay = run(service.answer(owner, opened['thread_id'], **args))
     assert replay['current_observation'] == result['current_observation'] and replay['timeline'] == result['timeline']
@@ -950,3 +956,76 @@ def _check_later_feeling_controls(requests):
             unmatched = deepcopy(material)
             unmatched['current_answers'][-1][key] = '異なる回答'
             assert _receive_answered_feelings_in_scope(draft, replace(request, material_json=json.dumps(unmatched))) is draft
+
+
+def _purchase_comparison(action, *, answered=False, reverse=False, stale=False):
+    from hashlib import sha256
+
+    records = {}
+    witnesses = []
+    for rid, reason, decision in (('a', POSITIVE, '買った'), ('b', NEGATIVE, '買わなかった')):
+        field = f'{reason}ので、私は{TARGET}を{decision}。'
+        records[rid] = dict(memo_action=field, created_at='2026-12-20T00:00:00Z')
+        witnesses.append((rid, dict(field_path='memo_action', scalar_start=0, scalar_end=len(field),
+                                    literal_sha256=sha256(field.encode()).hexdigest())))
+    if stale:
+        records['b']['memo_action'] = records['b']['memo_action'].replace('交換部品', '別の品')
+    if reverse:
+        witnesses.reverse()
+    current = map_context._current_choice(dict(memo_action=action))
+    assert current
+    line = map_context._matching_reception(current, witnesses, records,
+        map_context.parse_iso_utc('2026-12-21T12:00:00Z'), answered=answered)
+    return current, line
+
+
+@pytest.mark.parametrize('reverse', [False, True])
+@pytest.mark.parametrize('answered', [False, True])
+@pytest.mark.parametrize('declined', [False, True])
+def test_purchase_receives_the_right_decision_without_echoing_the_entry(reverse, answered, declined):
+    condition, decision = (NEGATIVE, '買わなかった') if declined else (POSITIVE, '買った')
+    action = f'{condition}ので、私は{TARGET}を{decision}。'
+    choice, line = _purchase_comparison(action, answered=answered, reverse=reverse)
+    assert action not in line and condition not in line and '「' not in line and '重なり' not in line
+    assert ('お答え' in line) == answered
+    assert ('前に買わなかったとき' if declined else '前に買ったとき') in line
+    assert ('店頭で受け取れないこと' if declined else '店頭で受け取れること') in line
+    if declined:
+        assert f'{TARGET}を買ったときは、交換部品が店頭受け取りの対象でしたね。' in line
+    else:
+        assert line == (ANSWER_MAP_LINE if answered else MAP_LINE)
+    if not answered:
+        assert map_context.choice_reception_covers(choice, line)
+        assert not map_context.choice_reception_covers(choice, line.replace(TARGET, '別の時計'))
+        assert not map_context.choice_reception_covers(choice, line.replace('交換部品', '別の品'))
+        assert not map_context.choice_reception_covers(choice, line.replace('前に', '次に'))
+        opposite = '買った' if declined else '買わなかった'
+        assert not map_context.choice_reception_covers(choice, line.replace(f'を{opposite}', f'を{decision}'))
+    assert _purchase_comparison(action, stale=True)[1] is None
+
+
+def test_matching_action_alone_or_matching_reason_alone_is_insufficient():
+    assert _purchase_comparison(f'{NEGATIVE}ので、私は{TARGET}を買った。')[1] is None
+    assert _purchase_comparison(f'{POSITIVE}ので、私は別の時計を買った。')[1] is None
+    assert _purchase_comparison(f'替え糸が店頭受取の対象だったので、私は{TARGET}を買った。')[1] is None
+
+
+@pytest.mark.parametrize('tier,live', [('premium', True), ('premium', False), ('plus', True), ('free', True)])
+def test_new_purchase_words_replace_only_their_own_recap_while_the_map_is_visible(tier, live):
+    from cocolon_meaning_experience_engine.natural_reply import repeated_initial_choice_in_map
+    from emlis_thread_service import ARTIFACT_SCHEMA, _observation_text
+
+    original = {'memo_action': f'{POSITIVE}ので、私は{TARGET}を買いました。'}
+    _, mapped = _purchase_comparison(original['memo_action'])
+    recap = f'{POSITIVE}ので、{TARGET}を買ったんですね。'
+    message = BODY + '\n\n' + recap
+    repeated = repeated_initial_choice_in_map(message, original, mapped)
+    assert repeated == recap
+    for different in (mapped.replace(TARGET, '台所時計'), mapped.replace('交換部品', '天板'),
+                      mapped.replace('受け取れる', '受け取れない')):
+        assert repeated_initial_choice_in_map(message, original, different) is None
+    receipt = dict(text=mapped, binding='active', repeated_current_choice=repeated)
+    state = dict(tier=tier, watashi_map_binding='active' if live else None)
+    event = dict(artifact=dict(schema_version=ARTIFACT_SCHEMA), stage='INITIAL', text=message, watashi_map_reception=receipt)
+    output = _observation_text(state, event, include_recipient_context=True)
+    assert output == (BODY + '\n\n' + mapped if live and tier == 'premium' else message)

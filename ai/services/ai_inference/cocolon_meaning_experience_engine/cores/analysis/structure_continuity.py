@@ -409,11 +409,11 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
     prior_keys = previous_proof or []
     place_points = set()
     if prior_keys and any(len(axis['node_refs']) > 2 for axis in axes):
-        from .activity_series import TIME_EDGE, previous_anchors
+        from .activity_series import MEDIA_SERIES_EDGE, TIME_EDGE, previous_anchors
 
         from .activity_places import PLACE_EDGE
         links = json.loads(graph.edges_json)
-        if any(edge['label'] in (TIME_EDGE, PLACE_EDGE) for edge in links):
+        if any(edge['label'] in (TIME_EDGE, PLACE_EDGE, MEDIA_SERIES_EDGE) for edge in links):
             nodes = json.loads(graph.nodes_json)
             place_points = {e['from_ref'] for e in links if e['label'] == PLACE_EDGE}
             if place_points and not pool and len(axes) == 1 and not counterevidence:

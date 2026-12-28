@@ -1801,10 +1801,116 @@ def _written_moment(memo, action):
     return any(left.fullmatch(thought) and right.fullmatch(event) for left, right in _MOMENT_PAIRS)
 
 
+# A reply to an invitation belongs to the same account, including a hold,
+# a changed answer or a counterproposal. Check the whole sequence before
+# selecting either field. Never complete a quote or infer an attendance.
+_INVITE_TIME = r'(?:今日|今夜|明日|今度|今週|来週|週末|[月火水木金土日]曜日?)'
+_INVITE_EVENT = r'(?:食事|ランチ|飲み会|お茶|ご飯|ごはん|夕食|夕飯|映画|買い物|散歩|旅行|ライブ|コンサート|展示会|練習|遊び)'
+_INVITED = re.compile(
+    rf'(?:(?:私|わたし|僕)は、?)?{_OTHER_PARTY}(?:から|に)(?:(?:(?:{_INVITE_TIME}の)?{_INVITE_EVENT}に|'
+    rf'「(?:{_INVITE_TIME}に?、?)?(?:一緒に)?(?:{_INVITE_EVENT}に行こう|映画を見に行こう|'
+    rf'遊ぼう|弾こう|練習しよう)」と)誘われ|「{_INVITE_TIME}、?空いてる[?？]」と聞かれ)(?:た|ました)')
+_CHECK_ITEM = (r'(?:自分の予定|予定表?|カレンダー|予算|旅費|料金|上映時間|終演(?:予定)?時刻|'
+               r'終電(?:の時刻)?|帰りの電車(?:の時刻)?)')
+_CHECK_DETAILS = rf'{_CHECK_ITEM}(?:と{_CHECK_ITEM})?を(?:確認し|調べ|確かめ)'
+_INVITE_CONSIDERATION = re.compile(rf'{_CHECK_DETAILS}(?:た|ました)|行きたかった|迷った')
+_REPLY_TIMING = re.compile(r'(?:翌日|次の日|翌朝(?!が)|その後|あとで|後で|あとから|後から|結局)、?')
+_REPLY_BASIS = re.compile(
+    rf'(?:{_CHECK_DETAILS}て(?:から)?|{_CHECK_DETAILS}たら間に合いそうだったので|'
+    r'予定が重なっていることに気づいて|(?:予定が変わった|予定が空いた|予定が重なった|'
+    r'用事があった|翌朝が早かった|明日は朝が早い|間に合うか心配だった|'
+    r'すぐには決められなかった)(?:ので|から))、?')
+_REPLY_WORDS = (r'(?:やっぱり|やはり)?(?:今回は)?(?:行く|行ける|行きたい|行けない|参加する|'
+                r'参加できない|うん|予定を確認してから返事をするね)')
+_INVITE_REPLY = re.compile(
+    rf'(?:今回は)?(?:断った|断りました|(?:「{_REPLY_WORDS}」|{_REPLY_WORDS})(?:と|って)'
+    r'(?:答え|伝え|返し|返事を?し|伝え直し)(?:た|ました))')
+_COUNTERPROPOSAL = re.compile(rf'代わりに(?:{_INVITE_TIME}|別の日)を提案し(?:た|ました)')
+
+
+def _invitation_and_reply(memo, action):
+    if not (1 <= len(memo) <= 96 and 1 <= len(action) <= 96):
+        return False
+    first, *context = memo.removesuffix('。').split('。')
+    if not _INVITED.fullmatch(first) or not all(_INVITE_CONSIDERATION.fullmatch(c) for c in context):
+        return False
+    # Reuse the observation reader's choice, deferral and refusal
+    # vocabulary, after checking the inviter and activity independently.
+    from cocolon_meaning_experience_engine.emlis_question import (
+        _HELD_ACTION, _OUTING_PAUSE, _OUTING_REPLY, _PASS_OUTING, _REPLY_TIMING as timing,
+    )
+    ordinary = re.compile(rf'(?:{_OUTING_PAUSE})?(?:{timing})?(?:{_OUTING_REPLY}|{_PASS_OUTING})')
+    lines = action.removesuffix('。').split('。')
+    if len(context) + len(lines) > 4:
+        return False
+    last = None
+    for index, line in enumerate(lines):
+        line = re.sub(r'^(?:私|わたし|僕)は、?', '', line)
+        if _COUNTERPROPOSAL.fullmatch(line):
+            return last == 'decline' and index == len(lines) - 1
+        if _INVITE_CONSIDERATION.fullmatch(line):
+            if index == len(lines) - 1:
+                return False
+            continue
+        later = _REPLY_TIMING.match(line)
+        if later:
+            line = line[later.end():]
+        elif last is None:
+            line = re.sub(r'^(?:最初は|その場では|すぐに(?!は)|いったん|一旦)、?', '', line)
+        line = re.sub(r'^行きたかった(?:けど|が|けれども?)、?', '', line)
+        basis = _REPLY_BASIS.match(line)
+        if basis:
+            line = line[basis.end():]
+        if last and not (later or basis and line.lstrip('「').startswith(('やっぱり', 'やはり'))):
+            return False
+        if (_HOLD_ACTION.fullmatch(line) or re.fullmatch(_HELD_ACTION, line.removeprefix('今は'))
+                or re.fullmatch(r'(?:すぐには返事をせず、?)?(?:一晩|少し)考えることにした', line)):
+            last = 'held'
+        elif _INVITE_REPLY.fullmatch(line) or ordinary.fullmatch(line):
+            last = 'decline' if line.startswith(('断', '今回は断')) else 'answered'
+        else:
+            return False
+    return bool(last)
+
+
+# With one unnamed requester and one task, the writer can explicitly
+# change their reply or name the smaller part they finished. A second
+# person performing the task or a second task must not inherit that reply.
+_WORK_REQUEST = re.compile(
+    rf'{_OTHER_PARTY}(?:から|に)(?P<task>手伝い|休日出勤|残業|代役|当番|'
+    r'(?:原稿|資料|書類|報告書)の(?:確認|修正|見直し))を頼まれ(?:た|ました)。')
+_INITIAL_REPLY = re.compile(
+    r'(?:その場では|最初は|いったん|一旦|一度)、?(?P<answer>断った|引き受けた)(?:。|(?:けど|けれども?|が)、?)')
+_REVISION = re.compile(
+    r'(?:(?:自分の)?(?:仕事|作業)が終わらなかったので|予定が変わったので|'
+    r'(?:家族|上司)と相談して(?:から)?|予定を確認して(?:から)?)、?'
+    r'(?:(?:翌日|翌朝|その後|結局|やっぱり)、?)?(?P<answer>断った|引き受けた)。')
+_PART_FINISHED = re.compile(
+    r'(?:全部|すべて)は(?:難しかった|無理だった)ので、?'
+    r'(?:(?:最初|初め)の[一二三](?:枚|ページ|段落)|一部|前半|後半)だけ(?:を)?'
+    r'(?P<work>確認した|修正した|見直した)。')
+
+
+def _work_request_outcome(memo, action):
+    request = _WORK_REQUEST.fullmatch(memo)
+    if not request:
+        return False
+    first = _INITIAL_REPLY.match(action)
+    if first:
+        final = _REVISION.fullmatch(action[first.end():])
+        return bool(final and first['answer'] != final['answer'])
+    part = _PART_FINISHED.fullmatch(action)
+    return bool(part and request['task'].endswith('の' + {
+        '確認した': '確認', '修正した': '修正', '見直した': '見直し',
+    }[part['work']]))
+
+
 def _exchange_and_reaction(memo, action):
     """Recognize the two original fields, never a response or a reinterpretation."""
     if not (1 <= len(memo) <= 96 and 1 <= len(action) <= 96):
         return False
+    if _invitation_and_reply(memo, action) or _work_request_outcome(memo, action):
+        return True
     # Either field may contain the writer's reaction. Test complete roles
     # in both directions but always publish in the order actually saved.
     return _reaction_to_exchange(memo, action) or _reaction_to_exchange(action, memo)

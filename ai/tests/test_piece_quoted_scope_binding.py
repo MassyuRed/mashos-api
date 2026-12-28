@@ -16,7 +16,8 @@ from test_cmee_piece_refined_sources import source as refined_source
 from test_piece_model_finite_scope import request
 from test_piece_model_narrator_voice import evaluate
 from test_b05_piece_model_saved_pipeline import _provider, _evidence
-from test_cmee_piece_request_saved_pipeline import saved_piece_db, _run_saved_request
+from test_cmee_piece_request_saved_pipeline import saved_piece_db as saved_piece_db, _prepare_saved_request, _finish_saved_request
+from test_emlis_two_preparations import consent as consent
 
 
 OUTER = '私は読書の時間を選びたい。'
@@ -152,12 +153,14 @@ def test_unread_quote_or_unmarked_reason_does_not_gain_a_typed_outer_scope(text)
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
 @pytest.mark.parametrize('case_id,text', [('quote-outer-self', WAIT), ('quote-outer-reason', INNER_REASON)])
 def test_cpu_quote_scope_candidate_saves_once_and_replays_without_generation(
-        saved_piece_db, monkeypatch, tier, case_id, text):
+        saved_piece_db, monkeypatch, consent, tier, case_id, text):
     seen = _provider(monkeypatch, case_id, [text])
     record = dict(id=case_id, created_at=saved_piece_db.query(
         "SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'], memo=text, memo_action='',
         category=['生活'], emotions=['喜び'], emotion_details=[dict(type='喜び', strength='strong')])
-    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    consent(state['owner'])
+    result = _finish_saved_request(saved_piece_db, monkeypatch, state)
     assert result['detail']['piece_text'] == text
     assert result['source_unchanged'] and result['emlis_unchanged']
     assert result['quota_consumptions'] == 1

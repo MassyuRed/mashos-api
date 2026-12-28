@@ -1,5 +1,5 @@
 """Compare complete accounts on three or four points without sampling the history."""
-from .activity_media import _TOPICS
+from .activity_media import MEDIA_SERIES_EDGE, _TOPICS, saved_series
 from . import activity_places as places
 from .activity_times import TIME_EDGE, _read, _time_key, _timed_title
 
@@ -253,6 +253,8 @@ def _saved_series(axis, nodes, edge):
                          if all(series[k] == axis.get(k) for k in ('title', 'criterion', 'description'))), None)
         return
     texts = [node['explanation'] for node in nodes]
+    if edge == MEDIA_SERIES_EDGE:
+        return saved_series(texts, [node['title'] for node in nodes])
     by_place = edge == places.PLACE_EDGE
     topics = []
     for node in nodes:
@@ -272,7 +274,7 @@ def project(axis, section, nodes, links, tier):
             or node.get('perspective') != 'SELF' or node['context'] or node['unknowns']
             or node['summary'] != node['title'] for node in nodes)):
         return
-    if not links or links[0]['label'] not in (TIME_EDGE, places.PLACE_EDGE):
+    if not links or links[0]['label'] not in (TIME_EDGE, places.PLACE_EDGE, MEDIA_SERIES_EDGE):
         return
     edge = links[0]['label']
     series = _saved_series(axis, nodes, edge)
@@ -300,6 +302,7 @@ def project(axis, section, nodes, links, tier):
 
 def previous_anchors(axis, proof, current, nodes):
     """Recognize an old two-scene comparison only after proving both fields again."""
+    from . import activity_media as media
     from .activity_times import saved_comparison
 
     if (axis.get('scope') != 'across_records' or len(proof['records']) != 2
@@ -318,17 +321,22 @@ def previous_anchors(axis, proof, current, nodes):
             continue
         labels = [n['title'] for n in prior]
         texts = [n['explanation'] for n in prior]
-        old = saved_comparison(texts, labels) or places.saved_comparison(texts, labels)
+        old = (saved_comparison(texts, labels) or places.saved_comparison(texts, labels)
+               or media.saved_comparison(texts, labels))
         if (old and old['labels'] == labels and all(old[k] == axis.get(k)
                                                     for k in ('title', 'criterion', 'description'))):
             if proof['factor'] != fresh['factor']:
-                # A two-record heading can name the shared place. Only a
-                # fully reconstructed place comparison can widen that heading.
+                # A two-record heading can name the shared place or tool.
+                # Reconstruct that pair before widening its heading.
                 from .semantic_admission import _primary_structure_text_key
-                scene = places.read(texts[0])
-                if (not scene or old['edge'] != places.PLACE_EDGE
-                        or proof['factor'] != _primary_structure_text_key(old['title'])
-                        or fresh['factor'] != _primary_structure_text_key(f'{scene.plain}場所と理由')):
+                if old['edge'] == places.PLACE_EDGE and (scene := places.read(texts[0])):
+                    heading = f'{scene.plain}場所と理由'
+                elif old['edge'] in media.MEDIA_EDGES and (use := media._read(texts[0])):
+                    heading = media.series_title(use)
+                else:
+                    continue
+                if (proof['factor'] != _primary_structure_text_key(old['title'])
+                        or fresh['factor'] != _primary_structure_text_key(heading)):
                     continue
             # This temporary comparison key never replaces a stored proof.
             return dict(proof, factor=fresh['factor'], roots=proof['contrasts'][0]['roots'])

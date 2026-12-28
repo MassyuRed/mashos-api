@@ -4830,7 +4830,8 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             scenes[0]['node_kind'] = 'STATE_CONTEXT'
         if candidate.get('answer_context'):
             scenes[0]['node_kind'] = 'STATE_CONTEXT' if candidate['connection'] else 'SELF_POSITION'
-        series_captions = candidate.get('time_captions') or candidate.get('place_captions')
+        series_captions = (candidate.get('time_captions') or candidate.get('place_captions')
+                           or candidate.get('media_captions'))
         link_count = len(series_captions) if series_captions else int(bool(candidate['connection']))
         if len(nodes) + len(scenes) > 24 or len(edges) + link_count > 48:
             continue
@@ -4864,7 +4865,8 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
                     continue
             else:
                 sizes = [1] * len(scenes)
-            if (not (candidate.get('activity_times') or candidate.get('activity_places')) or not connection or not 3 <= len(scenes) <= 4
+            if (not (candidate.get('activity_times') or candidate.get('activity_places') or candidate.get('activity_media'))
+                    or not connection or not 3 <= len(scenes) <= 4
                     or len(records) != sum(sizes) or len(series_captions) != len(scenes) - 1
                     or any(len(s['records']) != size or not s['roots']
                            for s, size in zip(proofs_by_scene, sizes, strict=True))):
@@ -4876,7 +4878,8 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
                 continue
             # A change of purpose does not by itself mean a change of
             # place. Timed series have already verified distinct times.
-            keys = candidate.get('place_keys') if candidate.get('place_captions') else range(len(scenes))
+            keys = (candidate.get('place_keys') if candidate.get('place_captions') else
+                    candidate.get('media_keys') if candidate.get('media_captions') else range(len(scenes)))
             if not keys or len(keys) != len(anchors):
                 continue
             for ((record, root), key), ((other_record, other_root), other_key) in combinations(

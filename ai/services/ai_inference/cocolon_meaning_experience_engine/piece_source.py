@@ -2183,7 +2183,7 @@ def _selected_feeling_bindings(source, nodes: tuple[MeaningNode, ...],
     evidence_by_id = {item.evidence_id: item for item in evidence}
     bound, selection_evidence, selection_nodes = [], [], []
     metadata = {}
-    for field, index, label, strength in rows:
+    for selection_field, index, label, strength in rows:
         candidates = matches.get(label, [])
         selected_strength = selected_strengths.get(label, '')
         if len(candidates) != 1 or (selected_strength and candidates[0][1] != selected_strength):
@@ -2191,21 +2191,21 @@ def _selected_feeling_bindings(source, nodes: tuple[MeaningNode, ...],
                 node_id = f'piece:feeling{len(metadata)+1}'
                 metadata[label] = (node_id, selected_strength, [])
             node_id, selected_strength, refs = metadata[label]
-            evidence_id = f'piece:selection:{field}:{index}'
+            evidence_id = f'piece:selection:{selection_field}:{index}'
             refs.append(evidence_id)
             selection_evidence.append(PieceSelectionEvidence(
-                evidence_id, node_id, field, index,
+                evidence_id, node_id, selection_field, index,
                 hashlib.sha256(source.saved_original_json).hexdigest(),
-                json.dumps(record[field][index], ensure_ascii=False, sort_keys=True,
+                json.dumps(record[selection_field][index], ensure_ascii=False, sort_keys=True,
                            separators=(',', ':'))))
-            bound.append(PieceSelectedFeeling(field, index, label, strength, node_id, evidence_id))
+            bound.append(PieceSelectedFeeling(selection_field, index, label, strength, node_id, evidence_id))
             continue
         node, _ = candidates[0]
         require(len(node.evidence_ids) == 1 and node.evidence_ids[0] in evidence_by_id)
         ev = evidence_by_id[node.evidence_ids[0]]
         require(ev.field_path in {'memo', 'memo_action'})
         require(record[ev.field_path][ev.scalar_start:ev.scalar_end] == node.value)
-        bound.append(PieceSelectedFeeling(field, index, label, strength,
+        bound.append(PieceSelectedFeeling(selection_field, index, label, strength,
                                           node.node_id, ev.evidence_id))
     for label, (node_id, strength, refs) in metadata.items():
         selection_nodes.append(MeaningNode(
@@ -2343,7 +2343,9 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                                allow_unpunctuated_account=saved_source,
                                bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
                                saved_paragraphs=saved_source or supplemental_paragraphs,
-                               allow_written_labels=saved_source, unpunctuated_open_focus=open_focus)
+                               allow_written_labels=saved_source, unpunctuated_open_focus=open_focus,
+                               saved_field_break=(memo_end if len(fields) == 2 and not select_long_memo
+                                                  and not bound_contact_reply else None))
     if bound_contact_reply:
         sentences.extend(_contact_reply(text[action_start:action_end]))
     action_start = None

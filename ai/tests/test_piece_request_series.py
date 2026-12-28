@@ -5,12 +5,13 @@ import os
 import httpx
 import pytest
 
+from test_emlis_two_preparations import consent as consent
 from test_piece_later_replies import (
     PRE, POST, PROFILE, _make_piece, _request, long_piece_memo_span, prepare_piece_model_request,
 )
 from test_piece_model_long_memo import (
     PIECE_FIELD_SLOTS_FORMAT, _finish_saved_request, _prepare_saved_request,
-    saved_piece_db, saved_piece_visual_db,
+    saved_piece_db as saved_piece_db, saved_piece_visual_db as saved_piece_visual_db,
 )
 
 
@@ -147,7 +148,7 @@ def test_a_weather_change_in_an_outside_paragraph_is_not_a_change_to_the_request
 
 @pytest.mark.skipif(not os.environ.get('Q2_PGLITE_MODULE'), reason='disposable PostgreSQL required')
 @pytest.mark.parametrize('tier,index', [('free', 0), ('plus', 2), ('premium', 4)])
-def test_preview_sql_save_and_reread_with_the_same_two_fields(saved_piece_visual_db, monkeypatch, tier, index):
+def test_preview_sql_save_and_reread_with_the_same_two_fields(saved_piece_visual_db, monkeypatch, consent, tier, index):
     import piece_model_source as model
 
     memo, action = SPLIT[index]
@@ -173,6 +174,7 @@ def test_preview_sql_save_and_reread_with_the_same_two_fields(saved_piece_visual
     record['category'] = ['生活']
     record['created_at'] = db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
     state = _prepare_saved_request(db, monkeypatch, record, tier=tier, receive_questions=False)
+    consent(state['owner'])
     result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
     assert result['detail']['content_payload']['body_blocks'] == [memo, action]
     assert result['detail']['piece_text'] == memo + '\n\n' + action

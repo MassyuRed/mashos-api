@@ -7,7 +7,8 @@ import re
 from uuid import UUID
 
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
-    _CHOICE_ACTION, _CHOICE_SELF_ACTOR, _choice_condition_key, _matching_original_choice_pairs,
+    _CHOICE_ACTION, _CHOICE_SELF_ACTOR, _COMPARED_CHOICE_FORMS, _choice_condition_key, _choice_particle,
+    _matching_original_choice_pairs,
     _original_complete_choice,
     _semantic_display_sentences,
 )
@@ -160,6 +161,44 @@ def _eligible_report(result, before):
     return report if generated is not None and end is not None and end <= generated < before else None
 
 
+_PICKUP = re.compile(r'(?P<part>[^がはも、。「」]{1,30})が店頭受け?取(?:り)?の対象(?P<ending>だった|ではなかった)')
+
+
+def _choice_closing(condition, action, *, answered):
+    pickup = _PICKUP.fullmatch(condition)
+    if pickup:
+        # Eligibility is a reason for the decision, not proof of collection.
+        reason = '店頭で受け取れる' if pickup['ending'] == 'だった' else '店頭で受け取れない'
+    else:
+        reason = condition
+    if answered:
+        return (f'今のお答えから、前に{action}ときと同じように、'
+                f'今回も{reason}ことが決め手だったと分かりました。')
+    return f'前に{action}ときも今回も、{reason}ことが決め手になったんですね。'
+
+
+def choice_reception_covers(choice, map_reception):
+    """Drop a standalone recap only when this entire choice is still visible."""
+    target, _, details, completed, _ = choice
+    condition = _choice_condition_key(details[0])
+    closing = _choice_closing(condition, completed, answered=False)
+    if not map_reception.endswith(closing):
+        return False
+    opening = map_reception.removesuffix(closing)
+    alternatives = [other for positive, negatives, _ in _COMPARED_CHOICE_FORMS for negative in negatives
+                    for action, other in ((positive, negative), (negative, positive)) if action == completed]
+    pickup = _PICKUP.fullmatch(condition)
+    for other in alternatives:
+        prior = f'以前、{target}{_choice_particle(other)}{other}'
+        if pickup:
+            status = '対象外' if pickup['ending'] == 'だった' else '対象'
+            if opening == f"{prior}ときは、{pickup['part']}が店頭受け取りの{status}でしたね。":
+                return True
+        elif opening.startswith(prior + 'のは、') and opening.endswith('からでしたね。'):
+            return True
+    return False
+
+
 def _matching_reception(current, witnesses, records, generated, *, answered=False):
     target, _, current_choice, current_action, _ = current
     current_condition = _choice_condition_key(current_choice[0])
@@ -178,28 +217,29 @@ def _matching_reception(current, witnesses, records, generated, *, answered=Fals
             return None
         _, quote, choice, action, ending = written
         cases.append((rid, None, quote, choice, action, ending))
-    if (not _matching_original_choice_pairs(cases, godan=True)
-            or not any(_choice_condition_key(case[3][0]) == current_condition and case[4] == current_action
-                       for case in cases)):
+    pairs = _matching_original_choice_pairs(cases, godan=True)
+    if len(cases) != 2 or len(pairs) != 1:
         return None
-    # The pair has already passed the map's original-field comparison and
-    # visibility checks. Use both sides, including the occasion on which
-    # the writer chose differently. Never infer an opposite condition.
-    if len(cases) == 2:
-        other = next((case for case in cases if case[4] != current_action), None)
-        if other and len(other[3][0]) <= 52 and len(current_choice[0]) <= 52:
-            opposite = other[3][0]
-            earlier = f'以前、{target}を{other[4]}ときは「{opposite}」と書いていましたね。'
-            reason = f'「{current_choice[0]}」'
-            if answered:
-                return (earlier + f'今のお答えを聞いて、前に{target}を{current_action}ときにも、'
-                        f'{reason}ことが選んだ理由だったのを思い出しました。')
-            return (earlier + f'今回の{reason}というお話は、前に{target}を{current_action}ときと重なります。')
-    if answered:
-        return (f'「{current_choice[0]}」と答えてくれて、今回の理由がEmlisにも伝わりました。'
-                f'前に{target}を{current_action}ときの記録にも、同じ条件が選ぶ理由として残っていましたね。')
-    return (f'今回の「{current_choice[0]}」という理由は、前に{target}を{current_action}ときの記録にもありましたね。'
-            '今回も、その条件が選ぶときに大事だったことがEmlisに伝わってきました。')
+    first, second = pairs[0][:2]
+    # Bind the reason and the action together. The current choice can be on
+    # either side; the opposite reason always comes from the other witness.
+    matching, other = (first, second) if first[4] == current_action else (second, first)
+    if matching[4] != current_action or _choice_condition_key(matching[3][0]) != current_condition:
+        return None
+    opposite = _choice_condition_key(other[3][0])
+    if max(len(opposite), len(current_condition)) > 52:
+        return None
+    previous = f'以前、{target}{_choice_particle(other[4])}{other[4]}'
+    pickup = _PICKUP.fullmatch(current_condition)
+    if pickup:
+        past = _PICKUP.fullmatch(opposite)
+        if not past or past['part'] != pickup['part'] or past['ending'] == pickup['ending']:
+            return None
+        status = '対象外' if past['ending'] == 'ではなかった' else '対象'
+        opening = f"{previous}ときは、{past['part']}が店頭受け取りの{status}でしたね。"
+    else:
+        opening = f'{previous}のは、{opposite}からでしたね。'
+    return opening + _choice_closing(current_condition, current_action, answered=answered)
 
 
 def _place_account(row):

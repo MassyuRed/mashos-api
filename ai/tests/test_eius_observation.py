@@ -352,3 +352,51 @@ def test_explanation_stays_with_the_people_and_the_occasion(now, before, keep):
     assert selected == ([row] if keep else [])
     assert not updates.select_explanations(dict(memo=now, category=['仕事']), history, [row])
     assert not updates.select_explanations(dict(memo=now, category=['生活']), [], [row])
+
+
+@pytest.mark.parametrize("tier", ["plus", "premium"])
+def test_new_objection_replaces_prior_explanation_before_reuse(client_case, tier, qdb):
+    request, start, user, parent, service, calls = client_case
+    path, body = start(tier)
+    saved = request(body, path)
+    assert saved["state"] == "ready"
+    before = run(updates.read_context(user, [parent]))
+    assert before[0]["explanation"] == EXPLANATION
+    later = str(uuid4())
+    qdb.query("insert into public.emotions values ($1,$2,now() at time zone 'UTC',$3,'',array['仕事'],array['平穏'],$4)",
+              [later, user, "会議の資料をもう一度読み直した。", json.dumps([dict(type="平穏", strength="medium")])])
+    assert run(service.start(user, later))["current_observation"]
+    assert EXPLANATION in calls[-1].eius_context_json
+    dispute = request(dict(body, idempotency_key="withdraw", explanation="そう決めつけないでください。"), path)
+    assert dispute["state"] == "needs_detail"
+    assert not run(service.get(user, later))["current_observation"]
+    current = run(updates.read_context(user, [parent]))
+    assert updates.guards(current) == [[dispute["id"], dispute["revision"]]]
+    assert current[0]["disputed"] and current[0]["explanation"] is None
+    assert EXPLANATION not in json.dumps(current, ensure_ascii=False)
+    assert [item["id"] for item in request()["items"]] == [dispute["id"], saved["id"]]
+    history = [dict(input_id=parent, original=dict(memo="会議資料を見直した。"))]
+    for rows in (before + current, current + before):
+        assert updates.select_explanations(history[0]["original"], history, rows) == current
+
+
+@pytest.mark.parametrize("today,previous,keep", [
+    ("佐藤さんと田中さんに相談した。", "佐藤さんと吉田さんに相談した。", False),
+    ("同僚と後輩に資料を確認した。", "同僚に資料を確認した。", False),
+    ("母に資料の確認を頼んだ。", "母に資料の確認を頼まれた。", False),
+    ("後輩を演奏会に誘った。", "後輩から演奏会に誘われた。", False),
+    ("友人から旅行に誘われた。", "友人に食事に誘われた。", False),
+    ("上司に休日出勤を頼まれた。", "上司に資料の確認を頼まれた。", False),
+    ("同僚から手伝いを頼まれた。", "同僚の佐藤さんから手伝いを頼まれた。", False),
+    ("先輩から後輩へ資料を渡した。", "後輩から先輩へ資料を渡した。", False),
+    ("後輩に資料を見直してもらった。", "後輩の資料を見直した。", False),
+    ("上司に手伝ってもらった。", "上司を手伝った。", False),
+    ("母に会議の資料を確認してもらった。", "母と会議の資料を確認した。", False),
+    ("先輩にもらった本を後輩に渡した。", "先輩にもらった本を後輩に渡した。", True),
+    ("後輩に手伝いを頼まれた。", "後輩から手伝いを頼まれた。", True),
+])
+def test_explanation_respects_participants_direction_and_subject(today, previous, keep):
+    history = [dict(input_id="past", original=dict(memo=previous, category=["仕事"]))]
+    row = dict(input_id="past", explanation="この前も助けてもらったからです。")
+    result = updates.select_explanations(dict(memo=today, category=["仕事"]), history, [row])
+    assert result == ([row] if keep else [])

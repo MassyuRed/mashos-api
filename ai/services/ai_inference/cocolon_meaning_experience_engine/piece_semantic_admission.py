@@ -121,6 +121,11 @@ def _piece_model_uses_memo_only(source, profile):
             raise PieceSemanticUnsupported('piece_model_unresolved_revision')
         reply = bool(decision)
     if not reply and revised_in_action(memo, action):
+        # A change of answer can only be used together with both exact
+        # fields, including the initial reply and the intervening event.
+        from piece_v2_linked_diary import _work_request_outcome, linked_diary_fields
+        if _work_request_outcome(memo, action) and linked_diary_fields(source) == (memo, action):
+            return False
         raise PieceSemanticUnsupported('piece_model_unresolved_revision')
     if (saved_action_link_marker(memo, action) is None
             and not _saved_partial_acceptance_link(memo, action)

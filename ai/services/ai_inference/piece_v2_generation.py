@@ -239,7 +239,7 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
                bound_complete_clause: bool = False, linked_action_marker: str = '',
                saved_paragraphs: bool = False, allow_written_labels: bool = False,
                unpunctuated_open_focus: str | None = None, request_memo: str = '',
-               request_action: str = '') -> list[str]:
+               request_action: str = '', saved_field_break: int | None = None) -> list[str]:
     # Written labels in saved originals retain their exact spelling. Other
     # quotations continue through the strict delimiter reader. Neither path
     # infers a speaker or turns a quotation into an authored assertion.
@@ -321,7 +321,14 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
         context = [s + '。' for s in request_memo[:-1].split('。')] if request_memo.endswith('。') else []
         # Two quoted turns in the memo can be followed by the writer's
         # own decision in the action field. Never supply a missing end.
-        if not (_dialogue(pieces) or _request_series(context + pieces)
+        # Both quotes must belong to one invitation and its explicit
+        # reply. Bind the same two fields during individual and joint reads.
+        from piece_v2_linked_diary import _invitation_and_reply
+        pair = (request_memo, text) if request_memo else ()
+        if saved_field_break is not None and text[saved_field_break:saved_field_break + 2] == '\n\n':
+            pair = (text[:saved_field_break], text[saved_field_break + 2:])
+        invitation = saved_paragraphs and allow_written_labels and pair and _invitation_and_reply(*pair)
+        if not (invitation or _dialogue(pieces) or _request_series(context + pieces)
                 or request_action and split_decision(text, request_action)):
             raise unavailable('quoted_discourse_not_yet_supported')
     return pieces

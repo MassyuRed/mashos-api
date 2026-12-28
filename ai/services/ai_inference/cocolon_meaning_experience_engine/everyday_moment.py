@@ -55,7 +55,93 @@ _STOP = re.compile(r'分かりません|わかりません|ないです$|特に|
 _FUTURE = re.compile(r'今度|次は|次も|これから|次に|また.*たい|今後|するつもり|したいです$')
 
 
+# The tiny quotation is the entire object of a known verb. Other
+# quotations, reported speech and mixed speakers still require full reading.
+_THANKS = r'(?:ありがとう|「ありがとう」)(?:と|って)'
+_RECEIVED = re.compile(_THANKS + r'(?:言ってもらえ|言われ)(?:た|ました|て[、,]?(?:うれし|嬉し)(?:い|かった)(?:です)?)')
+_SAID = re.compile(r'(?P<finally>やっと|ようやく)?' + _THANKS + r'(?:言え|伝えられ)(?:た|ました)')
+_UNHAPPY = re.compile(_THANKS + r'(?:言われ|言ってもらえ)た(?:けど|けれども?|のに)[、,]?(?:素直に)?喜べなかった(?:です)?')
+_HOPED = re.compile(_THANKS + r'言ってもらえたら(?:うれし|嬉し)い(?:です)?')
+_GLAD = re.compile(r'喜んでくれて[、,]?(?:うれし|嬉し)(?:い|かった)(?:です)?')
+_AWAITING = re.compile(r'(?:まだ)?(?:お)?(?:返事|返信)(?:が|は)(?:来|こ)(?:ない|ません)|'
+                       r'(?:まだ)?(?:お)?(?:返事|返信)(?:が|は)(?:来|こ)なくて[、,]?不安(?:です)?')
+_RECIPIENT = r'(?:母|父|兄|姉|妹|弟|祖母|祖父|娘|息子|妻|夫|友達|友人|親友|同僚|後輩|先輩|上司|先生|取引先|お客さん|家族|両親)'
+_OBJECT_WORD = r'[ぁ-んァ-ヶー一-龥々〇0-9０-９]{1,20}'
+_HELPED = re.compile(rf'(?:{_RECIPIENT}[にの])?{_OBJECT_WORD}を'
+                     r'(?:(?:教え|引き受け|説明し|届け|見せ|渡し)(?:た|ました)|'
+                     r'(?:手伝|作|送)った|(?:手伝い|作り|送り)ました)')
+_CONTACT = re.compile(rf'(?:{_RECIPIENT}に)?(?:電話|連絡)し(?:た|ました)')
+_GIFT = re.compile(rf'{_RECIPIENT}に{_OBJECT_WORD}を(?:(?:渡し|見せ|届け)(?:た|ました)|贈った|贈りました)')
+_SENT = re.compile(rf'(?:{_RECIPIENT}に)?(?:予定|日程|候補日|メッセージ|メール|見積書|資料|請求書|連絡|招待状)を送(?:った|りました)')
+_EXCHANGE = {'received': '喜び', 'said': '喜び', 'glad': '喜び', 'hoped': '喜び', 'awaiting': '不安', 'unhappy': '悲しみ'}
+
+
+def _exchange(memo, action):
+    if (not action or len(action) > 48 or _actor_unclear(action) or _UNCERTAIN.search(action)
+            or re.search('私|僕|今日|たら|ければ|二人で|から|かも|代わり|のに|という|仮定', action)):
+        return None
+    if _HELPED.fullmatch(action):
+        if _RECEIVED.fullmatch(memo):
+            return 'received', action, '「ありがとう」と言ってもらったとき、特に心に残ったのはどんなことですか？'
+        if _UNHAPPY.fullmatch(memo):
+            return 'unhappy', action, '「ありがとう」と言われても喜べなかったとき、どんな思いがありましたか？'
+    if _CONTACT.fullmatch(action) and _SAID.fullmatch(memo):
+        return 'said', action, '「ありがとう」と言えるまでに、どんな思いがありましたか？'
+    if _GLAD.fullmatch(memo) and _GIFT.fullmatch(action):
+        return 'glad', action, '喜んでくれたと感じたのは、どんな様子を見たときですか？'
+    if _AWAITING.fullmatch(memo) and _SENT.fullmatch(action):
+        return 'awaiting', action, '返事を待っている今、いちばん気がかりなのはどんなことですか？'
+    if _HOPED.fullmatch(memo) and re.fullmatch(rf'{_OBJECT_WORD}の準備をし(?:た|ました)', action):
+        return 'hoped', action, '「ありがとう」と言ってもらえたらうれしいと思ったのは、何の準備をしていたときですか？'
+
+
+def remembered_response(scene, answer):
+    # Only a recalled, observable gesture of the person already named
+    # in this action. A reported intention or emotion never qualifies.
+    match = re.fullmatch(rf'({_RECIPIENT})が(?:笑って|ほほえんで|微笑んで|うなずいて)くれたことです',
+                         answer.strip().rstrip('。．.'))
+    if scene.task_verb != 'received' or not match:
+        return False
+    owner = match[1]
+    return (scene.subject.startswith(owner + 'に')
+            or bool(re.fullmatch(rf'{owner}の(?:買い物|仕事|家事|宿題|引っ越し|掃除|料理)を手伝(?:った|いました)',
+                                 scene.subject)))
+
+
+def _exchange_prompt(kind, answers):
+    last = answers[-1][0]
+    if len(answers) == 1:
+        if kind == 'said':
+            return 'reason', '今回、どんなことに「ありがとう」と伝えたかったのですか？'
+        if kind == 'unhappy':
+            if '断りたかった' in last:
+                return 'reason', '断りたいと思っていたのは、どんな事情があったからですか？'
+            return 'reason', 'そう感じたのには、どんな事情がありましたか？'
+        if kind == 'received':
+            if '笑ってくれた' in last:
+                return 'reason', '笑ってくれたことが心に残ったのは、どうしてですか？'
+            return 'reason', 'そのことが特に心に残ったのは、どうしてですか？'
+        if kind == 'glad':
+            return 'meaning', '渡す前は、どんなことを考えていましたか？'
+        if kind == 'awaiting':
+            if '間に合う' in last:
+                return 'reason', 'いつまでに、どんなことをする必要がありますか？'
+            return 'reason', '返事が来ないことが気になるのは、どうしてですか？'
+        return 'meaning', 'その準備をするうえで、どんなことを意識していましたか？'
+    return 'next', {
+        'received': '次にその方と一緒にできたらいいなと思うことはありますか？' if '笑ってくれた' in answers[0][0] else
+                    '今回のことをふりかえって、次はどんなふうに関わりたいですか？',
+        'said': 'これから、どんなふうに感謝を伝えていきたいですか？',
+        'glad': '喜んでくれた様子を思い出すと、これからやってみたいことはありますか？',
+        'unhappy': '似た場面がまたあったら、今度はどうしたいですか？',
+        'awaiting': '返事を待つ間に、できたらいいと思うことはありますか？',
+        'hoped': 'どんなふうに終えられたら、うれしいですか？',
+    }[kind]
+
+
 def _occasion(memo, action):
+    if memo and len(memo) <= 50 and (exchange := _exchange(memo, action)):
+        return exchange
     if (not memo or len(memo) > 50 or (_UNCERTAIN.search(memo) and not _HELP.fullmatch(memo))
             or _UNCERTAIN.search(action)):
         return None
@@ -122,6 +208,8 @@ def read(current):
         return None
     memo, action, mood, degree, _ = data
     scene = experience(memo, action)
+    if scene and scene.task_verb in _EXCHANGE:
+        return scene if mood == _EXCHANGE[scene.task_verb] else None
     if scene and scene.task_verb == 'listening' and mood not in ('悲しみ', '不安', '怒り'):
         return None
     if not scene or mood not in ('喜び', '平穏', '悲しみ', '不安', '怒り'):
@@ -140,8 +228,21 @@ def rows(scene, answers):
     if not 1 <= len(answers) <= 3:
         return None
     values = [a.strip().rstrip('。．.') for a in answers]
+
+    def uncertain(i, v):
+        if scene.task_verb in _EXCHANGE:
+            # A smile recalled in reply to the first question is not
+            # evidence of another person's thoughts or a later intention.
+            if re.match(rf'{_RECIPIENT}(?:が|は|も)', v):
+                return i != 0 or not remembered_response(scene, v)
+        if not i and scene.task_verb == 'said' and re.fullmatch(r'(?:今まで|これまで)?(?:恥ずかしくて|照れくさくて)?言えなかったことです', v):
+            return False
+        if not i and scene.task_verb == 'unhappy' and re.fullmatch(r'本当は(?:断り|休み|帰り)たかったことです', v):
+            return False
+        return _UNCERTAIN.search(v)
+
     if (len(set(values)) != len(values)
-            or any(_STOP.search(v) or _UNCERTAIN.search(v) for v in values)):
+            or any(_STOP.search(v) or uncertain(i, v) for i, v in enumerate(values))):
         return None
     matches = [_ANSWER.fullmatch(v) for v in values]
     return matches if all(matches) else None
@@ -153,6 +254,8 @@ def prompt(scene, answers):
     last = answers[-1][0]
     if _FUTURE.search(last) or re.search('なくていい|十分です|それだけ|だけです|思っていません', last):
         return None
+    if scene.task_verb in _EXCHANGE:
+        return _exchange_prompt(scene.task_verb, answers)
     if len(answers) == 1:
         if re.search('たかった|ほしかった|大切にし|大事にし', last):
             return 'reason', 'その思いには、どんな背景があったのですか？'
@@ -298,6 +401,130 @@ def _next_thought(phrase, kind, draft):
     return ''
 
 
+def _exchange_reading(kind, memo, raw_action, degree, answers):
+    # Preserve who spoke, what actually happened, and what is only
+    # hoped for. A later wish cannot become a completed act.
+    event = _address(_plain(raw_action))
+    event = re.sub('^(母|父)の', lambda m: 'お母さんの' if m[1] == '母' else 'お父さんの', event)
+    for polite, plain in (('送りました', '送った'), ('贈りました', '贈った'), ('手伝いました', '手伝った'),
+                          ('作りました', '作った')):
+        if event.endswith(polite):
+            event = event[:-len(polite)] + plain
+    if not event.endswith('た') or event.endswith('ました'):
+        return None
+    linked = event[:-1] + 'て'
+    joy = degree + ('うれしい' if memo.removesuffix('です').endswith(('うれしい', '嬉しい')) else 'うれしかった')
+    replies = [_address(a['text'].strip().rstrip('。．.')) for a in answers]
+    first, second, third = (replies + [''] * 3)[:3]
+    fact, role = _answer(first)
+    background, relation = _answer(second)
+    final, intent = _answer(third)
+    if third and intent != 'hope':
+        return None
+    if kind in ('received', 'said', 'unhappy', 'glad'):
+        if (first and (role != 'detail' or not fact.endswith(('た', 'だ')))
+                or second and relation != ('account' if kind == 'glad' else 'reason')):
+            return None
+    if kind == 'received':
+        if first:
+            body = f'{linked}、「ありがとう」と言ってもらったんですね。'
+            if second:
+                body += f'{background}から、'
+            if second and third and fact.endswith('と話してくれた'):
+                body += f'{fact}のが、{joy}ですね。'
+                return body + f'{final}という思いも伝わってきました。'
+            body += f'{fact}のが、{joy}ですね。'
+        else:
+            body = f'{linked}、「ありがとう」と言ってもらえたのが、{joy}んですね。'
+    elif kind == 'said':
+        finally_word = _SAID.fullmatch(memo)['finally'] or ''
+        if fact.endswith('言えなかった'):
+            body = f'{fact}「ありがとう」を、{linked}、{finally_word}伝えられたんですね。'
+            if second:
+                body += f'{background}ことへの感謝を言葉にできて、'
+            body += joy + 'ですね。'
+        else:
+            body = f'{fact}んですね。' if first else ''
+            body += f'{linked}、'
+            if second:
+                body += f'{background}ことに、'
+            body += f'{finally_word}「ありがとう」と言えたのが、{joy}んですね。'
+    elif kind == 'unhappy':
+        how = '素直に' if '素直に' in memo else ''
+        body = f'{linked}、「ありがとう」と言われても{how}喜べず、{degree}悲しかったんですね。'
+        if first:
+            if second and third and fact.endswith('断りたかった') and final.endswith('断りたい'):
+                return (f'{background}から、{fact}のですね。'
+                        f'{linked}、「ありがとう」と言われても{how}喜べず、{degree}悲しかったんですね。'
+                        f'{final}という思いも、伝わってきました。')
+            if second:
+                body += f'{background}から、'
+            body += f'{fact}のですね。'
+    elif kind == 'glad':
+        if first:
+            body = f'{event}んですね。'
+            if second:
+                if third and background.endswith('心配していた'):
+                    return (body + f'{background}分、{fact}のが{joy}ですね。'
+                            f'喜んでもらえて、{final}のですね。')
+                body += f'{background}分、'
+            body += f'{fact}のを見て、喜んでくれたことが{joy}ですね。'
+        else:
+            body = f'{linked}、喜んでくれたのが{joy}ですね。'
+    elif kind == 'awaiting':
+        worry = degree + '不安なんですね。'
+        if not first:
+            return f'{event}あと、まだ返事が来なくて、{worry}'
+        if fact.endswith('か') and role == 'noun':
+            body = f'{event}あと、まだ返事を待っているんですね。'
+            if second:
+                if not second.endswith('必要があります'):
+                    return None
+                body += second[:-len('あります')] + 'あるので、'
+            if third and len(final) <= 18 and len(fact) <= 18 and final.startswith(('先に', 'まず', '早く')):
+                return body + fact + '、' + degree + '不安で、' + final + 'のですね。'
+            body += fact + '、' + worry
+        elif fact.endswith('なん') and role == 'noun':
+            body = f'{fact[:-2]}なのに、{linked}もまだ返事がなくて、'
+            if second:
+                if relation != 'reason':
+                    return None
+                body = f'{fact[:-2]}なのに、{linked}もまだ返事がないんですね。'
+                if third and re.match(r'(今日|明日|今週|今夜|今月|週末)(?:中|まで|には)', final):
+                    return body + f'{background}分、{degree}不安で、{final}のですね。'
+                body += f'{background}分、返事を待つ間は{degree}不安ですね。'
+            else:
+                body += worry
+        else:
+            return None
+    else:
+        # Appreciation is conditional, not an actual thank-you.
+        if first and not fact.endswith('のこと') or second and not background.endswith('なん'):
+            return None
+        if first and event in ('明日の準備をした', '明後日の準備をした', '来週の準備をした'):
+            event = event.replace('の準備', 'の' + fact[:-3] + 'の準備')
+        elif first:
+            return None
+        body = event + 'んですね。'
+        if second:
+            body += background[:-2] + 'で、'
+            if third:
+                body += final + 'と思っているのですね。'
+                third = ''
+            else:
+                body += '「ありがとう」と言ってもらえたら、' + degree + 'うれしいですね。'
+                return body
+        body += f'「ありがとう」と言ってもらえたら、{degree}うれしいですね。'
+    if third:
+        if kind == 'awaiting':
+            body += f'{final}という気持ちもあるのですね。'
+        elif kind == 'said' and '電話' in event and '直接' in final:
+            body += final + 'のですね。'
+        else:
+            body += final + 'と思っているんですね。'
+    return body
+
+
 def _reading(source, draft):
     """Read one occasion. Answers can change the focus, never supply an actor by default."""
     bound = _bound(source)
@@ -305,6 +532,8 @@ def _reading(source, draft):
         return None
     scene, (memo, action, mood, degree, answers) = bound
     kind = scene.task_verb
+    if kind in _EXCHANGE:
+        return _exchange_reading(kind, memo, action, degree, answers)
     event = _address(_plain(action or memo))
     if not event.endswith(('た', 'だ')) or event.endswith(('ました', 'でした')):
         return None

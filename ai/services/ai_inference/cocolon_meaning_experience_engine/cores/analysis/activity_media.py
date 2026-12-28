@@ -3,9 +3,10 @@ from collections import defaultdict
 from dataclasses import dataclass
 import re
 
-from .activity_places import _AFTER, _BEFORE, _ME, _witnessed, source_entries
+from .activity_places import _AFTER, _BEFORE, _CONSEQUENCE, _EXPLANATION, _ME, _witnessed, source_entries
 
 MEDIA_EDGE = '使ったものの違い'
+MEDIA_SERIES_EDGE = '何を使ったかと、その理由'
 PURPOSES_EDGE = '同じ道具を使った目的の違い'
 MEDIA_EDGES = (MEDIA_EDGE, PURPOSES_EDGE)
 _DEVICE = r'スマホ|スマートフォン|パソコン|PC|ＰＣ|タブレット'
@@ -128,6 +129,7 @@ class _Use:
     note: str
     explained: bool
     goal: bool = False
+    linked_sentences: bool = False
 
     @property
     def purpose(self):
@@ -180,11 +182,16 @@ def _note_object(note, action):
     return aim, match['item'] + 'を' + action
 
 
-def _read(text):
+def _read(text, *, same_field=True):
     if not 6 <= len(text) <= 100:
         return
     body, first_person = _ME.subn('', text.removesuffix('。'), count=1)
+    # A second sentence must explicitly explain the first (or point
+    # back to it). A synthetic separator between fields is not evidence.
+    linked = (_EXPLANATION.fullmatch(body) or _CONSEQUENCE.fullmatch(body)) if same_field else None
     goal = _GOAL_LAST.fullmatch(body) or _GOAL_FIRST.fullmatch(body)
+    if linked and goal and linked['reason'].endswith('た'):
+        goal = None
     if goal:
         action, note = goal['action'], goal['goal']
         if goal.re is _GOAL_LAST:
@@ -196,7 +203,7 @@ def _read(text):
             if (m := pattern.fullmatch(action)) and _fits_goal(note, base, m['object']):
                 return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, True, True)
         return
-    clause = _THOUGHT.fullmatch(body) or _AFTER.fullmatch(body) or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body)
+    clause = linked or _THOUGHT.fullmatch(body) or _AFTER.fullmatch(body) or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body)
     if clause:
         if clause.re is _THOUGHT:
             # したい → したかった, したくない → したくなかった,
@@ -232,7 +239,7 @@ def _read(text):
                     return
             elif not familiar:
                 return
-            elif clause and clause.re is _THOUGHT:
+            elif clause and (clause.re is _THOUGHT or linked and _WISH.fullmatch(plain)):
                 # Do not promote a separate state to a purpose, or reuse
                 # the wish about one object as the reason for another.
                 if not _WISH.fullmatch(plain):
@@ -247,7 +254,11 @@ def _read(text):
                 if base in ('書く', '記録する', 'メモする') and (
                         plain.startswith(('荷物', '画面')) or plain.endswith(('復習したかった', '勉強したかった'))):
                     return
-            return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, bool(clause))
+            medium = _ALIAS.get(m['medium'], m['medium'])
+            if linked and plain.endswith((f'{medium}が使えなかった', f'{medium}がなかった')):
+                return
+            return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note,
+                        bool(clause), linked_sentences=bool(linked))
 
 
 def _analysis(a, b):
@@ -598,6 +609,116 @@ def _topic_sentences(use, topic):
     return caption, summary, f'{caption}のは、{reason}です。'
 
 
+def _both_uses(a, b, left, right):
+    # One line describes just its two endpoints, even if the paragraph
+    # brings together two entries that were not next to one another.
+    if a.note == b.note:
+        if left == right:
+            return (f'{_subject(a, left)}を{a.base}のに、{a.medium}と{b.medium}のどちらも'
+                    f'使ったことがあります。どちらを選んだのも、{a.note}からです。')
+        return (f'{a.note}とき、{_subject(a, left)}は{a.medium}{a.particle}、'
+                f'{_subject(b, right)}は{b.medium}{b.particle}{b.polite}。')
+    if a.medium == b.medium:
+        return (f'{a.item}を{a.medium}{a.particle}{a.past}のは、'
+                f'{left}では{a.note}から、{right}では{b.note}からです。')
+    if left == right:
+        return (f'{_caption(a, left)}のは、{a.note}からです。'
+                f'{b.note}ときには、{b.medium}{b.particle}{b.polite}。')
+    return _topic_sentences(a, left)[2] + _topic_sentences(b, right)[1]
+
+
+def _reading_together(a, b, topic):
+    subject = _subject(a, topic)
+    if {_aim(a), _aim(b)} == {'reread', 'share'}:
+        mine, theirs = (a, b) if _aim(a) == 'reread' else (b, a)
+        return (f'{subject}は、誰が見るかによって残し方が変わっていました。'
+                f'{mine.note}ときは{mine.medium}{mine.particle}、'
+                f'{theirs.note}ときは{theirs.medium}{theirs.particle}{theirs.polite}。')
+    if a.base == '読む':
+        light, desk = (a, b) if _focus(a.note) == 'carry' else (b, a)
+        if (_focus(light.note) == 'carry' and _WISH.fullmatch(light.note)
+                and desk.note.endswith('机が使えた')):
+            return (f'{subject}を読むときには、持ち運びやすさと、読む場所で使えるものが'
+                    f'選び方に表れています。{light.note}ときは{light.medium}で、'
+                    f'{desk.note}ときは{desk.medium}で読みました。')
+
+
+def media_series(texts, topics):
+    """Keep every evidenced use of one activity within the four-anchor limit."""
+    from itertools import combinations
+
+    n = len(texts)
+    if not 3 <= n <= 4 or len(topics) != n or any(t not in _TOPICS for t in topics):
+        return
+    uses = [_read(text) for text in texts]
+    if (not all(s and s.explained and not s.goal and s.item in (*_WRITTEN, '資料', '教科書')
+                and s.base in ('書く', '記録する', 'メモする', '読む') for s in uses)
+            or len({(s.item, s.base) for s in uses}) != 1):
+        return
+    tools = [s.medium for s in uses]
+    if len(set(tools)) < 2:
+        return
+    for i, j in combinations(range(n), 2):
+        if tools[i] == tools[j]:
+            if topics[i] == topics[j] or uses[i].note == uses[j].note:
+                return
+        elif not _distinct(tools[i], tools[j]):
+            return
+    rows = [_topic_sentences(s, t) for s, t in zip(uses, topics, strict=True)]
+    titles, summaries, details = (list(col) for col in zip(*rows, strict=True))
+    labels = [f'{s.note}ので、{title}' for s, title in zip(uses, titles, strict=True)]
+
+    def contrast(i, j):
+        return _both_uses(uses[i], uses[j], topics[i], topics[j])
+
+    def paragraphs(keys):
+        remaining = list(range(n))
+        sentences = []
+        for values in keys:
+            for i in remaining[:]:
+                if i not in remaining:
+                    continue
+                j = next((j for j in remaining if i != j and values[i] == values[j]), None)
+                if j is not None:
+                    sentences.append(contrast(i, j))
+                    remaining.remove(i)
+                    remaining.remove(j)
+        return sentences + [summaries[i] for i in remaining]
+
+    # First show what the person did within each setting. Premium can
+    # also connect the same stated aim across settings or the same tool
+    # used for different reasons. Never generalise to a permanent trait.
+    reasons = [s.note for s in uses]
+    parts = paragraphs([topics])
+    brief = ''.join(parts)
+    detail = ''.join(paragraphs([reasons, tools, topics]))
+    if detail == brief:
+        detail = ''.join(paragraphs([tools, reasons])) or brief
+    captions = [contrast(i, i + 1) for i in range(n - 1)]
+    title = series_title(uses[0])
+    if (max(map(len, labels + titles)) > 80 or max(map(len, captions)) > 160
+            or len(parts[0]) > 160 or max(len(brief), len(detail)) > 360
+            or max(map(len, summaries + details)) > 120):
+        return
+    return dict(title=title, criterion=parts[0], description=brief, detail=detail, edge=MEDIA_SERIES_EDGE,
+                titles=titles, labels=labels, summaries=summaries, details=details, keys=tools,
+                contexts=[['選んだ理由', s.note] for s in uses], captions=captions)
+
+
+def series_title(use):
+    return f'{use.item}を{use.base}ときに選んだものとその理由'
+
+
+def saved_series(texts, labels):
+    topics = []
+    for text, label in zip(texts, labels, strict=True):
+        use = _read(text)
+        if not use:
+            return
+        topics.append(next((t for t in _TOPICS if f'{use.note}ので、{_caption(use, t)}' == label), None))
+    return media_series(texts, topics)
+
+
 def _with_topics(pair, uses, topics):
     # Only a pair that already stood on its own qualifies. Equal actions
     # still need different explicit purposes to support their comparison.
@@ -620,6 +741,11 @@ def _with_topics(pair, uses, topics):
     criterion = details[0]
     description = criterion + summaries[1]
     detail = lead + summaries[0] + details[1]
+    if (not shared and any(s.linked_sentences for s in uses) and not any(s.goal for s in uses)
+            and all(topics) and topics[0] == topics[1] and all(c != s.action for c, s in zip(captions, uses, strict=True))
+            and uses[0].base in ('書く', '記録する', 'メモする', '読む')):
+        description = _both_uses(*uses, *topics)
+        detail = _reading_together(*uses, topics[0]) or detail
     if shared:
         a, b = uses
         title = f'{a.item}を{a.medium}{a.particle}{a.past}理由'
@@ -659,11 +785,17 @@ def _one_topic(material, record):
 
 def _pairs(material):
     groups = defaultdict(list)
-    for record, items, text, use in source_entries(material, _read, open_plan=_WANT_LINK, separate=_read):
+    def separate(text):
+        return _read(text, same_field=False)
+
+    for record, items, text, use in source_entries(material, _read, open_plan=_WANT_LINK, separate=separate):
         groups[use.item, use.base].append((record, items, text))
     for entries in groups.values():
-        if len(entries) == 2 and (pair := comparison([e[2] for e in entries])):
-            topics = [_one_topic(material, record) for record, _, _ in entries]
+        topics = [_one_topic(material, record) for record, _, _ in entries]
+        if 3 <= len(entries) <= 4:
+            if series := media_series([e[2] for e in entries], topics):
+                yield entries, series
+        elif len(entries) == 2 and (pair := comparison([e[2] for e in entries])):
             if any(topics):
                 pair = _with_topics(pair, [_read(text) for _, _, text in entries], topics)
             yield entries, pair
@@ -677,18 +809,33 @@ def preview(material, nodes):
     """Preview the RELATIONS question only. Final admission uses reviewed units."""
     # _pairs requires complete original fields and a matching recorded action.
     # Only the entire thought may be pending, never the action or a fragment.
-    thoughts = {(f['field'], f['text']) for entries, _ in _pairs(material)
+    entries = [row for rows, _ in _pairs(material) for row in rows]
+    thoughts = {(f['field'], f['text'])
                 for _, items, _ in entries if len(items) == 2 for f in items if f['field_path'] == 'memo'}
+    accounts = {items[0]['field']: text for _, items, text in entries
+                if len(items) == 1 and _read(text).linked_sentences}
 
-    def pending(unit):
+    def pending(unit, peers):
         if unit['source_mode'] == 'RECORDED' and len(unit['unknowns']) == 1:
             item, = unit['unknowns']
             key = item['source_field'], item['source_quote']
             if key in thoughts and dict(field=key[0], quote=key[1]) in unit['evidence']:
                 return dict(unit, unknowns=[])
+            # The model sometimes selects the same two complete sentences
+            # twice and marks one copy as pending. Invite a resolution only
+            # for the exact duplicate. The final check still rejects any
+            # unresolved citation, including this duplicate.
+            evidence = unit['evidence']
+            if (key[0] in accounts and len(evidence) == 2
+                    and all(e['field'] == key[0] for e in evidence)
+                    and key[1] in [e['quote'] for e in evidence]
+                    and ''.join(e['quote'] for e in evidence) == accounts[key[0]]
+                    and any(other == dict(unit, unknowns=[]) for other in peers)):
+                return dict(unit, unknowns=[])
         return unit
 
-    return [dict(n, units=[pending(u) for u in n['units']]) if n['perspective'] == 'SELF' else n for n in nodes]
+    return [dict(n, units=[pending(u, n['units']) for u in n['units']])
+            if n['perspective'] == 'SELF' else n for n in nodes]
 
 
 def _witnessed_use(items, origins, nodes):
@@ -700,11 +847,12 @@ def _witnessed_use(items, origins, nodes):
         # sentence. Both must come from the same original field.
         body = field['text']
         first, sep, second = body.partition('。')
-        if not sep or not _GOAL_LAST.fullmatch(body.removesuffix('。')):
+        use = _read(body)
+        if not sep or not (_GOAL_LAST.fullmatch(body.removesuffix('。')) or use and use.linked_sentences):
             return False
         citations = origins.get(field['field'], ())
         return (bool(citations) and all(mode == 'RECORDED' for mode, _ in citations)
-                and {q.removesuffix('。') for _, q in citations} == {first, second.removesuffix('。')})
+                and {q.removesuffix('。') for _, q in citations} == {first, second.strip().removesuffix('。')})
     thought, action = items
     if not (_WANT_LINK.search(thought['text']) or
             re.search(r'(?:たかった|たくなかった)(?:ので|から|ため)、?$', thought['text'])):
@@ -737,4 +885,5 @@ def structures(material, origins, occupied, *, nodes=()):
         yield dict(visible=dict(visible, scope='across_records', node_refs=[]), scenes=scenes,
                    connection=('CONTEXT_CONTRAST', pair['edge']), comparison=pair['edge'] == MEDIA_EDGE,
                    paired_summary=True, **({'shared_action': True} if pair['edge'] == PURPOSES_EDGE else {}),
-                   activity_media=True, factor=_primary_structure_text_key(pair['title']))
+                   activity_media=True, media_captions=pair.get('captions'), media_keys=pair.get('keys'),
+                   factor=_primary_structure_text_key(pair['title']))
