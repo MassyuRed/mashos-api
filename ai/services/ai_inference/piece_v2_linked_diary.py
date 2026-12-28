@@ -228,6 +228,11 @@ _OUTCOME_START = re.compile(
 
 def _intent_and_outcome(memo, action):
     """Keep the whole attempt, joining only a written connective."""
+    # Several measured sessions can exceed the ordinary event length.
+    # Keep the short-essay ceiling and require every leg to match.
+    _, max_chars, max_stops = ENVELOPES['short_essay']
+    if len(memo) + len(action) > max_chars or memo.count('。') + action.count('。') > max_stops:
+        return None
     # An explicit next-day wish and today's non-completion are two
     # separate observations. Never splice them or infer another attempt.
     tomorrow = re.match(r'明日(?:こそ)?は、?', memo)
@@ -526,14 +531,17 @@ _MEASURED_FOLLOW = re.compile(_MEASURED_FIRST + _FOLLOW_UP)
 # The amount before a break and the amount after it are distinct facts.
 # A date or an explicit break must separate the attempts. A decision to
 # resume is not a second attempt, even if it also mentions a quantity.
-_LATER_ACTIVITY = rf'(?:(?:翌日|翌朝|翌晩|次の日|次の朝|週末|{_TIME})(?:は|に|から)?|その後|あとで|後で)、?'
+_LATER_TIME = rf'(?:翌日|翌朝|翌晩|次の日|次の朝|週末|{_TIME})'
+_LATER_ACTIVITY = rf'(?:{_LATER_TIME}(?:は|に|から)?|その後|あとで|後で)、?'
 _ACTIVITY_BREAK = rf'(?:{_BREAK_LINK}、?|{_BREAK_PAST}。)'
 _ACTIVITY_DEFERRED = (
     r'(?:続き|残り)[はを](?:明日|翌日|翌朝|夜|週末|あと|後)に(?:した|回した|持ち越した)。')
 _MEASURED_RESUMED = re.compile(
     _MEASURED_FIRST
-    + rf'(?:{_ACTIVITY_BREAK}(?:{_LATER_ACTIVITY})?|(?:{_ACTIVITY_DEFERRED})?{_LATER_ACTIVITY})'
-    r'(?:再開して、?)?(?P<next>[^。\r\n]+)')
+    + rf'(?:{_ACTIVITY_BREAK}(?P<after_break>{_LATER_ACTIVITY})?|'
+    + rf'(?:{_ACTIVITY_DEFERRED})?(?P<later>{_LATER_ACTIVITY}))'
+    r'(?:再開して、?)?(?P<next>[^\r\n]+)')
+_EXTRA_AMOUNT = re.compile(r'^(?:もう|さらに|あと|追加で)、?')
 
 
 def _resumed_outcome(account, target, result, completed):
@@ -549,27 +557,73 @@ def _resumed_outcome(account, target, result, completed):
         account = account[3:]
         if result.fullmatch(account):
             return True
-    account = re.sub(r'^(?:もう|さらに|あと|追加で)、?', '', account, count=1)
+    account = _EXTRA_AMOUNT.sub('', account, count=1)
     return _measured_outcome(account, target, result, completed)
 
 
-def _measured_follow_up(event, target, result, completed):
-    """Check the counter and any named continuation without rewriting the source."""
-    match = _MEASURED_FOLLOW.fullmatch(event) or _MEASURED_RESUMED.fullmatch(event)
-    if not match:
+_MEASURE_REVISION = re.compile(
+    rf'(?:(?P<edit>訂正|再訂正|もう一度訂正)、|(?:記録|メモ)を(?:見直し|確認し|確かめ)たら、?)'
+    rf'(?:(?P<when>{_LATER_TIME})に(?P<past>[一-龥ぁ-ん]{{2,10}}[ただ])のは、?)?'
+    r'(?P<replacement>[^。]+)')
+_NEW_AMOUNT = re.compile(rf'{_QUANTITY}(?P<ending>[一-龥ぁ-ん]+)')
+
+
+def _corrected_measure(event, target, result, completed, *, later=None):
+    """Only a revision of the writer's own last amount. Keep every original clause."""
+    first, stop, edits = event.partition('。')
+    if not stop or not (initial := _MEASURED.fullmatch(first)):
         return False
-    part = match['part']
-    if match['link'] is not None:
-        part = part[:-1] + ('た' if part.endswith('て') else 'だ')
-    if not (_MEASURED.fullmatch(part) and _measured_outcome(part, target, result, completed)):
+    if not _measured_outcome(first, target, result, completed):
         return False
-    if match.re is _MEASURED_RESUMED:
-        return _resumed_outcome(match['next'], target, result, completed)
-    resume = match['plan'] or match['done']
-    if resume and not ((resume in ('読む', '読んだ') and completed == '読みました')
-                       or (resume in ('書く', '書いた') and completed == '書きました')):
-        return False
+    # Never mistake the goal, a break or an earlier session for this amount.
+    count = first[initial.end('before'):initial.end('unit')]
+    for i, clause in enumerate(edits.split('。')):
+        edit = _MEASURE_REVISION.fullmatch(clause)
+        if not edit or bool(i) != (edit['edit'] in ('再訂正', 'もう一度訂正')):
+            return False
+        if edit['when'] and (edit['when'] != later or edit['past'] != initial['after']):
+            return False
+        old, change, new = edit['replacement'].rpartition('ではなく')
+        if change and old != count:
+            return False
+        if later is not None and not (edit['when'] or change):
+            return False
+        value = _NEW_AMOUNT.fullmatch(new)
+        if not value or value['unit'] != initial['unit']:
+            return False
+        if value['ending'] in ('だった', 'でした'):
+            if value['limit'] == 'しか':
+                return False
+        elif (value['ending'] != initial['after']
+              or not _measured_outcome(new, target, result, completed)):
+            return False
+        count = new[:value.end('unit')]
     return True
+
+
+def _measured_follow_up(event, target, result, completed):
+    """Every further attempt needs its own time or break and a matching activity."""
+    later = None
+    while True:
+        match = _MEASURED_FOLLOW.fullmatch(event) or _MEASURED_RESUMED.fullmatch(event)
+        if not match:
+            return _corrected_measure(event, target, result, completed, later=later)
+        part = match['part']
+        if match['link'] is not None:
+            part = part[:-1] + ('た' if part.endswith('て') else 'だ')
+        if not (_MEASURED.fullmatch(part) and _measured_outcome(part, target, result, completed)):
+            return False
+        if match.re is _MEASURED_FOLLOW:
+            resume = match['plan'] or match['done']
+            return (not resume or (resume in ('読む', '読んだ') and completed == '読みました')
+                    or (resume in ('書く', '書いた') and completed == '書きました'))
+        if _resumed_outcome(match['next'], target, result, completed):
+            return True
+        # Continue only from an explicitly separated attempt, never from
+        # an unqualified second number. Each match consumes the whole first leg.
+        time = re.match(_LATER_TIME, match['after_break'] or match['later'] or '')
+        later = time[0] if time else ''
+        event = _EXTRA_AMOUNT.sub('', match['next'], count=1)
 
 
 _PAUSE_ACCOUNT = re.compile(
@@ -758,18 +812,46 @@ def _measured_outcome(event, target, result, completed):
     return _measured_activity(event)
 
 
-def _state_and_activity(memo, action):
+def _activity_and_reaction(account):
+    """Read the whole reaction before using the preceding action as evidence."""
+    from piece_v2_generation import _DIARY_PAST_RESULT, _SHORT_MEMO_STATE_PREDICATE
+
+    link = _ACTIVITY_LINK.search(account)
+    if not link:
+        return None
+    reaction = _REACTION_LEAD.sub('', account[link.end():], count=1)
+    if not (_MOOD_CHANGE.fullmatch(reaction) or _DIARY_PAST_RESULT.fullmatch(reaction)
+            or re.fullmatch(_SHORT_MEMO_STATE_PREDICATE, reaction)):
+        return None
+    # This past form is for recognition only. Preserve the original
+    # connective, reaction and any explicit lack of change.
+    event = account[:link.start()]
+    if link['te']:
+        event += 'た' if link['te'] == 'て' else 'だ'
+    return re.sub(r'^(?:帰り(?:道)?に|久しぶりに|寝る前に|仕事の後に)、?', '', event, count=1)
+
+
+def _state_and_activity(memo, action, *, measured_only=False):
     from piece_v2_generation import (
-        _DIARY_PAST_RESULT, _DIARY_RETAINED_STATE, _SHORT_INTRANSITIVE,
-        _SHORT_MEMO_STATE_PREDICATE, _diary_list_action,
+        _DIARY_RETAINED_STATE, _SHORT_INTRANSITIVE, _SHORT_MEMO_STATE_PREDICATE, _diary_list_action,
     )
 
     account = re.sub(r'[。！!]\Z', '', action)
-    link = _ACTIVITY_LINK.search(account)
     paused = _interrupted_activity(account)
     trial = _trial_activity(memo, account)
     measured = _measured_activity(account)
-    if not link and not paused and not trial and not measured:
+    if not (paused or trial or measured):
+        event = _activity_and_reaction(account)
+        if not event:
+            return None
+        measured = _measured_activity(event)
+        if not measured:
+            activity = _diary_list_action(event)
+            if not (activity and not activity.actor and activity.performed
+                    or _SHORT_INTRANSITIVE.fullmatch(re.sub(r'^(?:公園|家|自宅|部屋|外)で、?', '', event, count=1))
+                    or re.fullmatch(r'机の上を片[付づ]けた|(?:写真|日記)を見返した|買い物に行った', event)):
+                return None
+    if measured_only and not measured:
         return None
     join = (_MOOD_LINK.fullmatch(memo) or ((paused or measured) and _LIMIT_LINK.fullmatch(memo))
             or (measured and _MEASURE_LINK.fullmatch(memo)))
@@ -782,24 +864,6 @@ def _state_and_activity(memo, action):
                 or (trial and _TRIAL_OUTLOOK.fullmatch(state))
                 or re.fullmatch(_MOOD_LEAD + _SHORT_MEMO_STATE_PREDICATE, state)):
             return None
-    if paused or trial or measured:
-        return (memo + action,) if join else (memo, action)
-    # Test the inflected verb against the existing activity vocabulary.
-    # This past form is for recognition only. Keep ても, ていたら and
-    # てみたら in the text, including any lack of change that follows.
-    event = action[:link.start()]
-    if link['te']:
-        event += 'た' if link['te'] == 'て' else 'だ'
-    event = re.sub(r'^(?:帰り(?:道)?に|久しぶりに|寝る前に|仕事の後に)、?', '', event, count=1)
-    activity = _diary_list_action(event)
-    if not (activity and not activity.actor and activity.performed
-            or _SHORT_INTRANSITIVE.fullmatch(re.sub(r'^(?:公園|家|自宅|部屋|外)で、?', '', event, count=1))
-            or re.fullmatch(r'机の上を片[付づ]けた|(?:写真|日記)を見返した|買い物に行った', event)):
-        return None
-    reaction = _REACTION_LEAD.sub('', account[link.end():], count=1)
-    if not (_MOOD_CHANGE.fullmatch(reaction) or _DIARY_PAST_RESULT.fullmatch(reaction)
-            or re.fullmatch(_SHORT_MEMO_STATE_PREDICATE, reaction)):
-        return None
     return (memo + action,) if join else (memo, action)
 
 
@@ -1743,10 +1807,12 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
 
     # A paragraph boundary can separate the two clauses of a comparison.
     # Only the literal reader can group several lines into one visible block.
-    if not 1 <= len(memo) <= 160 or not 1 <= len(action) <= 97:
+    if not 1 <= len(memo) <= 160 or not action:
         return None
     if attempt := _intent_and_outcome(memo, action):
         return attempt
+    if len(action) > 97:
+        return None
     if message := _message_progress(memo, action):
         return message
     if purchase := _stock_change(memo, action):

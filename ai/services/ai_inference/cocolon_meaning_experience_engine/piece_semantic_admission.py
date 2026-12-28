@@ -278,7 +278,6 @@ def _same_digit_spacing(original, block):
 def _same_written_measure(memo, action, fields):
     from piece_v2_linked_diary import (
         _intent_and_outcome,
-        _measured_activity,
         _state_and_activity,
     )
 
@@ -290,7 +289,7 @@ def _same_written_measure(memo, action, fields):
     # The action may omit an object already named in a wish. Verify the
     # full pair before restoring any digit width or spacing from storage.
     return bool(_intent_and_outcome(memo, action)
-                or (_measured_activity(action.removesuffix('。')) and _state_and_activity(memo, action)))
+                or (len(action) <= 96 and _state_and_activity(memo, action, measured_only=True)))
 
 
 def _aligned_diary_fields(material, slots, fields):
@@ -300,6 +299,7 @@ def _aligned_diary_fields(material, slots, fields):
     Leave the original response intact and run the normal content checks.
     """
     from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from piece_v2_content_policy import ENVELOPES
     from piece_v2_linked_diary import _daily_choice, _parallel_choices, _reflection_and_event, _state_and_activity
 
     control = material['control']
@@ -317,14 +317,17 @@ def _aligned_diary_fields(material, slots, fields):
     for slot, name in zip(slots.values(), ('memo', 'memo_action'), strict=True):
         text = original.get(name)
         allowed = (r'(?:[一-龥々ぁ-んァ-ヴー、。0-9０-９]|(?<=[0-9０-９])km|'
-                   r'(?<=[0-9０-９])[.．](?=[0-9０-９]{1,2}(?:キロ|km))){1,96}')
-        if (type(text) is not str or not re.fullmatch(allowed, text)
+                   r'(?<=[0-9０-９])[.．](?=[0-9０-９]{1,2}(?:キロ|km)))+')
+        if (type(text) is not str or len(text) > ENVELOPES['short_essay'][1] or not re.fullmatch(allowed, text)
                 or slot.get('source_role') != 'ORIGINAL_INPUT' or slot.get('source_id') != source['source_id']
                 or slot.get('field_path') != name or slot.get('literal') != text
                 or (slot.get('scalar_start'), slot.get('scalar_end')) != (0, len(text))):
             return fields
     memo, action = original['memo'], original['memo_action']
-    if re.search(r'[0-9０-９]', memo + action):
+    digits = re.search(r'[0-9０-９]', memo + action)
+    if len(memo) > 96 or (len(action) > 96 and not digits):
+        return fields
+    if digits:
         if (source.get('text_fields') == {'memo': memo, 'memo_action': action}
                 and _same_written_measure(memo, action, fields)):
             return {'memo_0': memo, 'memo_action_1': action}

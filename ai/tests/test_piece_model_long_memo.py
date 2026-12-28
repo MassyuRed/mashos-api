@@ -5,6 +5,8 @@ import json
 
 import httpx
 import pytest
+import test_cmee_piece_request_saved_pipeline as pipeline
+import test_emlis_two_preparations as questions
 
 from cocolon_meaning_experience_engine.piece_semantic_admission import (
     PIECE_FIELD_SLOTS_FORMAT, PieceModelInputV1, piece_model_source_plan,
@@ -21,8 +23,11 @@ from piece_v2_preview_service import PiecePreviewService
 from piece_v2_safety_review import review_prepared_original
 from piece_v2_source_adapter import PieceSavedHandoff, _saved_original
 from test_cmee_piece_request_saved_pipeline import (
-    _finish_saved_request, _prepare_saved_request, saved_piece_db,
+    _finish_saved_request, _prepare_saved_request,
 )
+
+consent = questions.consent
+saved_piece_db = pipeline.saved_piece_db
 
 
 FOCUS = ('返してもらえる時刻を確かめた後に貸すと返事をし、予定より少し前に実際に返ってきました。'
@@ -252,7 +257,7 @@ def saved_piece_visual_db(saved_piece_db):
                  FOCUS, True, id='premium-considering-a-loan'),
 ])
 def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
-        saved_piece_visual_db, monkeypatch, tier, focus, outside, fixed_image_format):
+        saved_piece_visual_db, monkeypatch, tier, focus, outside, fixed_image_format, consent):
     import piece_model_source as model
 
     seen = []
@@ -279,6 +284,7 @@ def test_long_piece_uses_the_authored_choice_through_preview_save_and_reread(
     record['category'] = ['生活']
     record['created_at'] = saved_piece_visual_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
     state = _prepare_saved_request(saved_piece_visual_db, monkeypatch, record, tier=tier)
+    consent(state['owner'])
     result = _finish_saved_request(saved_piece_visual_db, monkeypatch, state, fixed_image_format=fixed_image_format)
     assert seen == [focus]
     assert result['detail']['piece_text'] == focus

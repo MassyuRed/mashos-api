@@ -1,12 +1,18 @@
 """A Piece may keep multiple decisions only with their writer's entire context."""
 import pytest
+import test_piece_model_long_memo as long_memo
 
 from cocolon_meaning_experience_engine.piece_source import long_piece_memo_span
 from test_piece_model_long_memo import (
-    BACKGROUND, LESSON, WRITTEN_CHOICE, saved_piece_db, saved_piece_visual_db,
+    BACKGROUND, LESSON, WRITTEN_CHOICE,
     test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus as _check_selection,
     test_long_piece_uses_the_authored_choice_through_preview_save_and_reread as _check_saved,
 )
+
+# Pytest resolves these fixtures by their original names.
+consent = long_memo.consent
+saved_piece_db = long_memo.saved_piece_db
+saved_piece_visual_db = long_memo.saved_piece_visual_db
 
 
 FIRST = '私は夕方の景色を描きたかったので、川岸に行くことにした。'
@@ -41,8 +47,8 @@ def test_keep_all_decisions_reasons_and_qualifications(author, altered):
     ('free', BOTH), ('plus', IMPLICIT), ('premium', PREPARATION),
     ('free', RETURN), ('plus', PLAN), ('premium', COMBINED),
 ])
-def test_same_selection_survives_issuance_and_reread(saved_piece_visual_db, monkeypatch, tier, author):
-    _check_saved(saved_piece_visual_db, monkeypatch, tier, author, '庭に赤い花が咲いていた。', True)
+def test_same_selection_survives_issuance_and_reread(saved_piece_visual_db, monkeypatch, tier, author, consent):
+    _check_saved(saved_piece_visual_db, monkeypatch, tier, author, '庭に赤い花が咲いていた。', True, consent)
 
 
 @pytest.mark.parametrize('memo,action', [

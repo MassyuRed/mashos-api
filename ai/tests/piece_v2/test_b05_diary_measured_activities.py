@@ -493,3 +493,102 @@ def test_each_number_can_have_its_own_boundary_spaces(tier):
     for altered in ('1 0 分間', '1 分間', '10 時間', '10  分間', '10 分後に', '-10 分間', '1.0 分間'):
         with pytest.raises(ValueError):
             _make_piece(request, dict(fields, memo_action_1=spaced.replace('10 分間', altered)))
+
+
+_LONG_READING = (
+    '今朝は小説を50ページ読みたかったけど、',
+    '５ページ読んで、10分休んでからもう５ページ読んだ。昼休みにもう５ページ読んで、少し休んでから、さらに３ページ読んだ。'
+    '夕食の後にもう４ページ読んだ。寝る前にもう１ページ読んだ。残りは明日に回した。',
+)
+_SESSIONS = [
+    ('今日は本を25ページ読みたかったけど、', '７ページしか読めなかった。訂正、８ページしか読めなかった。'),
+    ('昼休みに写真を12枚撮るつもりだったけど、', '４枚撮った。訂正、４枚ではなく５枚だった。'),
+    ('昨日はギターを３曲弾く予定だった。', '２曲弾いた。訂正、１曲だった。'),
+    ('朝は４キロ走るつもりだったけど、', '２キロ走った。記録を見直したら、1.8キロだった。'),
+    ('今日は英単語を20個覚えたかったけど、', '５個覚えた。訂正、５個ではなく６個覚えた。'),
+    ('本を30ページ読むつもりだったけど、', '5ページ読んで、少し休んでから3ページ読んだ。寝る前にあと2ページ読んだ。'),
+    ('本を25ページ読むつもりだったけど、', '7ページ読んで、少し休んでからもう3ページ読んだ。残りは明日に回した。'),
+    ('今日は30分勉強するつもりだったけど、', '10分勉強した。5分休憩してから、もう10分勉強した。残りは明日に回した。'),
+    ('日記を10行書くつもりだったけど、', '3行書いた。夕方にさらに4行書いた。訂正、夕方に書いたのは2行だった。'),
+    ('朝から気分が沈んでいた。', '朝は近所を15分歩いた。少し気持ちが軽くなった。'),
+    ('疲れていたので、', '家で20分休んだら、少し楽になった。'),
+    ('今日は眠くて、', '本を3ページ読んだら、やっぱり眠くなった。'),
+    ('今日は本を30ページ読みたかったけど、',
+     '５ページ読んで、10分休んでからもう５ページ読んだ。夕方にもう５ページ読んで、少し休んでから、さらに３ページ読んだ。'
+     '寝る前にもう１ページ読んだ。残りは明日に回した。'),
+    _LONG_READING,
+    ('今日は本を25ページ読む予定だったけど、', '７ページ読んだ。訂正、７ページではなく８ページだった。再訂正、８ページではなく７ページだった。'),
+    ('少し時間ができたので、', '近所を15分歩いたら、少し気分が晴れた。'),
+    ('気分転換がしたくて、', 'ギターを10分弾いたけれど、気持ちは変わらなかった。'),
+    ('朝からずっと座っていた。', '川沿いを２キロ走ったら、少し気分がよくなった。'),
+    ('今朝は５キロ走るつもりだったけど、', '1.2キロ走った。10分休憩してからもう１キロ走った。夜にさらに0.5キロ走った。'),
+    ('英語を30分勉強する予定だったけど、', '英語を10分勉強した。夜にさらに5分勉強した。訂正、夜に勉強したのは８分だった。'),
+]
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo,action', _SESSIONS)
+def test_save_each_attempt_edit_and_reaction(saved_piece_visual_db, monkeypatch, consent, tier, memo, action):
+    test_measured_action_survives_reread_without_rounding(
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, memo.endswith('、'))
+
+
+@pytest.mark.parametrize('action', [
+    '弟は５ページ読んだ。私は10ページ読んだ。',
+    '妹に「５ページ読んだ」と言われた。私は10ページ読んだ。',
+    '５ページ読んだ。訂正、妹は３ページ読んだ。',
+    '５ページ読んだ。訂正、３ページ読んだそうだ。',
+    '５ページ読んだ。訂正、２ページではなく３ページだった。',
+    '５ページ読んだ。訂正、５ページではなく３冊だった。',
+    '５ページ読んだ。訂正、５ページではなく３ページ書いた。',
+    '５ページ読んだ。訂正、６ページだった。再訂正、５ページではなく７ページだった。',
+    '５ページ読んだ。夕方に２ページ読んだ。訂正、朝に読んだのは３ページだった。',
+    '５ページ読んだ。夕方に２ページ読んだ。訂正、夕方に書いたのは３ページだった。',
+    '５ページ読んだ。夕方に２ページ読んだ。訂正、３ページだった。',
+    '５ページ読んだ。夕方に２ページ読んだ。訂正、５ページではなく３ページだった。',
+    '５ページ読んで、少し休んでから３ページ読んだ。４ページ読んだ。',
+    '５ページ読んで、少し休んでから３ページ読んだ。夜に妹が４ページ読んだ。',
+    '５ページ読んで、少し休んでから３ページ読んだ。夜に４ページ手紙を書いた。',
+    '５ページ読んで、少し休んでから３ページ読んだ。夜に４ページ読んだ。公開しないで。',
+    '５ページ読んだ。夜に３ページ読んだ。翌朝、さらに４ページ読んだらしい。',
+    '５ページ読んだ。夜に３ページ読んだ。翌朝、さらに４ページ読む予定だった。',
+    '５ページ読んだ。夜に３ページ読んだ。翌朝、４曲読んだ。',
+])
+def test_do_not_use_an_unrelated_revision_or_resume(action):
+    assert not linked_diary_fields(_request('今日は本を30ページ読みたかったけど、', action, 'free').source)
+
+
+@pytest.mark.parametrize('action', [
+    '妹が家で20分休んだら、少し楽になった。',
+    '家で20分休んだら、妹の気持ちが軽くなった。',
+    '家で20分休んだら、少し楽になったそうだ。',
+    '家で20分休んだら、少し楽になった。訂正、楽になっていない。',
+    '家で20ページ休んだら、少し楽になった。',
+    '家で20分休んだら、少し楽になった。公開しないで。',
+])
+def test_no_partial_measured_reaction(action):
+    assert not linked_diary_fields(_request('疲れていたので、', action, 'plus').source)
+
+
+@pytest.mark.parametrize('memo,action', _SESSIONS)
+def test_neither_field_can_disappear_or_change(memo, action):
+    req = _request(memo, action, 'premium')
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo))
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo, memo_action_1=action.split('。')[0]))
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo, memo_action_1=action + '全部できた。'))
+
+
+@pytest.mark.parametrize('memo,action', _SESSIONS)
+def test_restore_only_the_original_digit_style_across_all_sessions(memo, action):
+    import re
+
+    req = _request(memo, action, 'free')
+    spaced = re.sub(r'([0-9０-９])(?=[一-龥ぁ-んァ-ヴ])', r'\1 ', action)
+    edited = re.sub('[0-9０-９]', '9', spaced, count=1)
+    expected = memo + ('\n\n' if memo.endswith('。') else '') + action
+    assert _make_piece(req, dict(memo_0=memo, memo_action_1=spaced)) == expected
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo, memo_action_1=edited))
