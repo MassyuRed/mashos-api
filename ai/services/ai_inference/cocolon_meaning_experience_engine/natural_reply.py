@@ -3390,6 +3390,12 @@ def receive_initial_observation(reply, material, thread_request, *, paid, writer
             FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSION}:
         result = preserve_self_understanding_opening_time(result, material)
     if paid:
+        if (has_history and not material.eius_context_json and material.writer_material_json
+                and material.polite_observation and reply.model == QWEN_9B_NATURAL_ALIAS):
+            from .history_task_contrast import receive as receive_tasks
+            tasks = receive_tasks(json.loads(material.material_json), json.loads(material.writer_material_json))
+            if tasks:
+                result = replace(result, text=tasks)
         result = preserve_distinct_initial_history_occasions(result, material)
         result = preserve_initial_written_contrast_reason(result, material, thread_request)
         result = preserve_plus_initial_authored_reason_scope(result, material, thread_request)
@@ -12088,7 +12094,7 @@ def _compact_free_reception(text, request):
         from .recognized_work import receive as recognition
         if acknowledged := recognition(json.loads(request.material_json), text):
             return acknowledged
-    if emotions and len(emotions) == 2 and '平穏' in emotions and '悲しみ' in emotions:
+    if emotions and len(emotions) <= 2:
         from .mixed_relief import receive as receive_ending
         if ending := receive_ending(json.loads(request.material_json), text):
             return ending
@@ -12240,7 +12246,26 @@ def _receive_explained_pair(text, messages):
         return text
     scenes = json.loads(raw)
     now = scenes['今回お返事する記録']
-    note, = scenes['以前の記録とその補足'][0]['本人が後から教えてくれたこと']
+    previous = scenes['以前の記録とその補足'][0]
+    note, = previous['本人が後から教えてくれたこと']
+    # If a complete correction was repeated verbatim, return the reason
+    # the person affirmed, still tied to the action in the earlier entry.
+    # Do not trim a qualification, a second speaker or any other sentence.
+    contrast = re.fullmatch(
+        r'([^。、！？「」]{2,40})のは、?(([^。、！？「」]{2,50})から(?:では|じゃ)なくて?、?'
+        r'([^。、！？「」]{2,50}))からです。?', note)
+    earlier = previous.get('本人の言葉', [])
+    if (contrast and len(earlier) == 1 and earlier[0].rstrip('。').endswith(contrast[1])
+            and not re.search(r'[。！？、]|(?:さん|くん|ちゃん|[^私])(?:が|は)', earlier[0].rstrip('。'))
+            and not re.search(r'もし|かもしれ|らしい|と言|そうです|けど|ただし|だけど|なら|のでは', note)
+            and all(not re.search(r'から|ではなく|じゃなく|(?:が|は)今', part)
+                    for part in (contrast[3], contrast[4]))):
+        head, _, rest = text.partition('。')
+        explicit = (re.escape(earlier[0].rstrip('。')) + '|' + re.escape(contrast[1]))
+        if rest.startswith('今回') and re.fullmatch(
+                rf'前回は、?(?:(?:{explicit})のは、?)?' + re.escape(contrast[2])
+                + r'から(?:です|だったんですね|なんですね)', head):
+            text = f'前回、{contrast[1]}のは、{contrast[4]}からだったんですね。' + rest
     # The "I" in a person's explanation is never the listener. Retain
     # the author's own cause and its time, without reporting a report.
     reason = re.fullmatch(r'(ほっとした|安心した|うれしかった)のは、?私が([^。！？「」]{2,60})からです。?', note)
@@ -12265,7 +12290,7 @@ def _receive_explained_pair(text, messages):
     prefix, _, last = before.rpartition('。')
     event = last.removeprefix('今回は').removeprefix('、')
     memo, = now['本人の言葉']
-    if (prefix and not last.startswith('今回は')) or not event.endswith(('った', 'いた', 'した', 'んだ')):
+    if (prefix and not last.startswith('今回は')) or not event.endswith(('った', 'いた', 'した', 'んだ', 'られた', 'できた')):
         return text
     if (not memo.rstrip('。').endswith(event) or len(event) < 4
             or re.search('なかった|たかった|と言|かもしれ|気がした|ようだ|予定だった|だった|らしい', event)):
@@ -12326,6 +12351,8 @@ def _eius_simple_comparison(request, messages):
     else:
         order = ('「前回は〜だったんですね。今回は〜されたんですね。」のように、二つの場面を分けます。'
                  '前回の材料は「本人が後から教えてくれたこと」だけです。本人が否定した部分を除きます。')
+        if re.search(r'から(?:では|じゃ)なく', explanation):
+            order += '前回の理由は「〜からではなく」の後にある、本人が認めた理由だけを書きます。'
     messages[0]['content'] = (
         '聞き手として、ご本人へのお返事だけを短く書いてください。' + order
         + '今回の材料は「今回お返事する記録」の本人の言葉だけです。' + focus

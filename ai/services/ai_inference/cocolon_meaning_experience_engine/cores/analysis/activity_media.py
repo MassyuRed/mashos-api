@@ -16,6 +16,10 @@ _STUDY = rf'{_DEVICE}|(?:スマホの)?(?:学習|単語)?アプリ|参考書|問
 # Match the object and verb together. Reading and writing in the same
 # notebook need not be the same activity, nor are two unrelated notes.
 _TASKS = (
+    (rf'{_DEVICE}|ICレコーダー|ＩＣレコーダー|ボイスレコーダー', 'で',
+     r'練習|発表の練習|スピーチの練習|音読|演奏|歌声', '録音した', '録音しました', '録音する'),
+    (rf'{_DEVICE}|ビデオカメラ|カメラ', 'で',
+     r'練習|発表の練習|スピーチの練習|ダンスの練習|演奏', '録画した', '録画しました', '録画する'),
     (_NOTES, 'でに', r'日記|レポート|原稿|買い物リスト|予定|献立|メモ', '書いた', '書きました', '書く'),
     (_NOTES, 'でに', r'買い物リスト|買い物のリスト|予定|献立|買うもの|買う物|持ち物|持ち物リスト|要点|用件|連絡事項',
      'メモした', 'メモしました', 'メモする'),
@@ -76,7 +80,8 @@ _HOME_REASONS = {
 # Keep an explicitly stated wish linked to the completed act in the
 # next field. The full reason still has to match the activity below.
 _THINK = r'(?P<wish>[^。、]{1,42}(?:たい|たくない|ほしい|欲しい))と(?:思って|思い|考えて|考え|(?:思った|考えた)(?:ので|から))'
-_WANT_LINK = re.compile(rf'(?:たく(?:なく)?て|ために|ように|{_THINK})、?$')
+_WANT_LINK = re.compile(rf'(?:たく(?:なく)?て|(?:ほし|欲し)くて|ために|ように|{_THINK})、?$')
+_WISH_FOR_OTHERS = re.compile(r'(?P<wish>[^。、]{1,42}(?:ほし|欲し))くて、?(?P<action>[^。]+)')
 _THOUGHT = re.compile(_THINK + r'、?(?P<action>[^。]+)')
 # An infinitive of purpose is not a result. In the reverse direction,
 # require an explicit reason ending, never just two adjacent sentences.
@@ -93,7 +98,23 @@ _STUDY_GOAL = re.compile(
     r'(?:(?:勉強|復習|練習)するために|(?:勉強|復習|練習)できるように)|'
     r'(?:苦手な|新しい)?(?P<topic>単語|英単語|漢字|公式)を(?:覚えるために|忘れないように)')
 _COOK_GOAL = re.compile(r'(?:洗い物を減らす|後片付けを楽にする|調理時間を短くする)ために|(?:火を使わない|洗い物を増やさない)ように')
+# Checking an aspect of one's practice and wanting someone to hear or
+# see it are distinct purposes. Neither says that the check took place.
+_RECORDING = {
+    '録音する': (r'話す速さ|話すスピード|発音|声の大きさ|声の調子|音程|リズム|テンポ|音のバランス',
+             r'聞いて|聴いて'),
+    '録画する': (r'姿勢|動き|手の動き|表情|フォーム|振り付け|立ち方|目線', r'見て'),
+}
+_LISTENER = r'(?:同僚|先輩|後輩|上司|先生|友人|友達|友だち|仲間|家族|みんな)にも?'
+_RECORDING_WISH = {
+    task: re.compile(rf'(?:(?:自分で|あとで|後で)?(?:{feature})を(?:確かめ|確認し|チェックし)たかった'
+                     rf'|{_LISTENER}(?:{review})(?:(?:ほし|欲し)かった|もらいたかった))')
+    for task, (feature, review) in _RECORDING.items()
+}
 _GOALS = {
+    **{task: re.compile(rf'(?:(?:自分で|あとで|後で)?(?:{feature})を(?:確かめる|確認する|チェックする)'
+                        rf'|{_LISTENER}(?:{review})もらう)ために')
+       for task, (feature, review) in _RECORDING.items()},
     '書く': _NOTE_GOAL, 'メモする': _NOTE_GOAL, '記録する': _NOTE_GOAL,
     '復習する': _STUDY_GOAL, '勉強する': _STUDY_GOAL, '蒸す': _COOK_GOAL, '炊く': _COOK_GOAL,
     '掃除する': re.compile(
@@ -107,6 +128,8 @@ def _fits_goal(note, task, item):
     match = _GOALS[task].fullmatch(note)
     if not match:
         return False
+    if task in _RECORDING:
+        return _compatible_recording(item, note)
     if target := match.groupdict().get('target'):
         return target == item or target in ('支出', '出費') and item in ('家計', '支出', '出費')
     topic = match.groupdict().get('topic')
@@ -182,6 +205,14 @@ def _note_object(note, action):
     return aim, match['item'] + 'を' + action
 
 
+def _compatible_recording(item, note):
+    if item in ('発表の練習', 'スピーチの練習', '音読'):
+        return not re.search(r'音程|音のバランス|振り付け', note)
+    if item in ('演奏', '歌声'):
+        return not re.search(r'話す|発音|立ち方|振り付け', note)
+    return True
+
+
 def _read(text, *, same_field=True):
     if not 6 <= len(text) <= 100:
         return
@@ -203,12 +234,15 @@ def _read(text, *, same_field=True):
             if (m := pattern.fullmatch(action)) and _fits_goal(note, base, m['object']):
                 return _Use(m['medium'], m['particle'], m['object'], past, polite, base, note, True, True)
         return
-    clause = linked or _THOUGHT.fullmatch(body) or _AFTER.fullmatch(body) or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body)
+    clause = (linked or _THOUGHT.fullmatch(body) or _AFTER.fullmatch(body)
+              or _BEFORE.fullmatch(body) or _BECAUSE.fullmatch(body) or _WISH_FOR_OTHERS.fullmatch(body))
     if clause:
         if clause.re is _THOUGHT:
             # したい → したかった, したくない → したくなかった,
             # 見てほしい → 見てほしかった. Do not turn a wish into a result.
             note = clause['wish'][:-1] + 'かった'
+        elif clause.re is _WISH_FOR_OTHERS:
+            note = clause['wish'] + 'かった'
         elif clause.re is _BECAUSE:
             note = clause['wish'] + ('たくなかった' if clause['negative'] else 'たかった')
         else:
@@ -228,18 +262,22 @@ def _read(text, *, same_field=True):
         plain = re.sub(r'使えました$', '使えた', plain)
     familiar = _WISH.fullmatch(plain) or _STATE.fullmatch(plain)
     household = _HOME_STATE.fullmatch(plain)
-    if not (familiar or household or any(rule.fullmatch(plain) for rule in _HOME_REASONS.values())):
+    recording = clause and next((task for task, rule in _RECORDING_WISH.items() if rule.fullmatch(plain)), None)
+    if not (recording or familiar or household or any(rule.fullmatch(plain) for rule in _HOME_REASONS.values())):
         return
     if not clause and not first_person:
         action = _ME.sub('', action, count=1)
     for pattern, past, polite, base in _ACTIONS:
         if m := pattern.fullmatch(action):
-            if base in _HOME_REASONS:
+            if base in _RECORDING:
+                if base != recording or not _compatible_recording(m['object'], note):
+                    return
+            elif base in _HOME_REASONS:
                 if not (household or _HOME_REASONS[base].fullmatch(plain)):
                     return
             elif not familiar:
                 return
-            elif clause and (clause.re is _THOUGHT or linked and _WISH.fullmatch(plain)):
+            elif clause and (clause.re in (_THOUGHT, _WISH_FOR_OTHERS) or linked and _WISH.fullmatch(plain)):
                 # Do not promote a separate state to a purpose, or reuse
                 # the wish about one object as the reason for another.
                 if not _WISH.fullmatch(plain):
@@ -318,6 +356,8 @@ def _distinct(a, b):
     if any(s.endswith('アプリ') for s in items) and items & {'スマホ', 'タブレット', 'パソコン'}:
         return False
     if ('鍋' in items and all(s.endswith('鍋') for s in items)) or items == {'圧力鍋', '電気圧力鍋'}:
+        return False
+    if items <= {'ICレコーダー', 'ＩＣレコーダー', 'ボイスレコーダー'} or items == {'ビデオカメラ', 'カメラ'}:
         return False
     if items == {'掃除機', 'ロボット掃除機'} or items == {'蒸し器', 'せいろ'}:
         return False
@@ -422,6 +462,13 @@ def comparison(explanations):
         return
     a, b = pair = tuple(_read(text) for text in explanations)
     if not a or not b or (a.item, a.base) != (b.item, b.base):
+        return
+    if a.base in _RECORDING:
+        if a.action == b.action and _audience(a) != _audience(b):
+            return dict(_goal_comparison(a, b), edge=PURPOSES_EDGE,
+                        choice_titles=[a.note, b.note], flow_titles=[a.note, b.note])
+        if _distinct(a.medium, b.medium):
+            return _goal_comparison(a, b)
         return
     if a.action == b.action:
         return _same_tool(a, b)
@@ -579,7 +626,7 @@ def _subject(use, topic):
 
 def _caption(use, topic):
     if topic in _TOPICS and use.explained:
-        if use.item in _WRITTEN or use.item in ('資料', '教科書'):
+        if use.base in _RECORDING or use.item in _WRITTEN or use.item in ('資料', '教科書'):
             return f'{_subject(use, topic)}を{use.medium}{use.particle}{use.past}'
         if use.base in ('勉強する', '復習する'):
             if topic == '学習':
@@ -643,6 +690,88 @@ def _reading_together(a, b, topic):
                     f'{desk.note}ときは{desk.medium}で読みました。')
 
 
+def _audience(use):
+    return 'other' if re.match(_LISTENER, use.note) else 'self'
+
+
+def _recording_text(uses, topics):
+    # Keep an explicit wish as a wish, even when the recording itself
+    # happened. A category describes the activity, never its cause.
+    first = uses[0]
+    verb = first.base.removesuffix('する')
+    rows = [_topic_sentences(s, t) for s, t in zip(uses, topics, strict=True)]
+    titles, summaries, details = map(list, zip(*rows, strict=True))
+    labels = [s.note + ('、' if s.goal else 'ので、') + title for s, title in zip(uses, titles, strict=True)]
+    tools = [use.medium for use in uses]
+    # When the setting and device coincide, the purpose distinguishes the
+    # two nodes. Keep one original and one evidence link for each use.
+    titles = [label if titles.count(title) > 1 else title for title, label in zip(titles, labels, strict=True)]
+
+    def wish(use):
+        return use.note.removesuffix('かった')
+
+    def contrast(i, j):
+        a, b = uses[i], uses[j]
+        left, right = topics[i], topics[j]
+        if left == right:
+            if a.goal or b.goal:
+                return details[i] + summaries[j]
+            if a.medium == b.medium:
+                return (f'{left}では、{wish(a)}いときも{wish(b)}いときも、'
+                        f'{a.medium}で{a.item}を{a.polite}。')
+            # Explicit wishes have already been checked against the
+            # recording medium. Keep 聞いてほしい distinct from 聞いた.
+            if _audience(a) == 'other':
+                return (f'{left}では、{wish(a)}くて{a.medium}で{a.item}を{a.polite}。'
+                        f'{wish(b)}いと思ったときには、{b.medium}を使いました。')
+            return (f'{left}では、{wish(a)}いときは{a.medium}で、'
+                    f'{wish(b)}いときは{b.medium}で{a.item}を{a.polite}。')
+        if a.medium == b.medium:
+            reasons = [s.purpose if s.goal else s.note + 'から' for s in (a, b)]
+            return (f'{a.medium}で{a.item}を{verb}したのは、{left}では{reasons[0]}、'
+                    f'{right}では{reasons[1]}です。')
+        return details[i] + summaries[j]
+
+    def group(keys):
+        pending = list(range(len(keys)))
+        sentences = []
+        while pending:
+            i = pending.pop(0)
+            j = next((idx for idx in pending if keys[idx] == keys[i]), None)
+            if j is None:
+                sentences.append(summaries[i])
+            else:
+                sentences.append(contrast(i, j))
+                pending.remove(j)
+        return sentences
+
+    by_setting = group(topics)
+    # The crossed comparison requires both purposes in each setting.
+    # Never extrapolate a missing case from the other three.
+    audiences = [{_audience(use) for use, t in zip(uses, topics, strict=True) if t == topic}
+                 for topic in dict.fromkeys(topics)]
+    lead = ''
+    if len(audiences) == 2 and all(len(aims) == 2 for aims in audiences):
+        review = '聞いて' if verb == '録音' else '見て'
+        left, right = dict.fromkeys(topics)
+        lead = (f'{left}でも{right}でも、自分で確かめたいときと、'
+                f'誰かに{review}ほしいときに{verb}していました。')
+    detail = lead + ''.join(group(tools))
+    if (lead and len(set(tools)) == 2 and len(set(zip(topics, tools))) == 4
+            and all(not use.goal for use in uses)):
+        i, j = [i for i, tool in enumerate(tools) if tool != tools[0]]
+        a, b = uses[i], uses[j]
+        detail = (lead + contrast(0, tools.index(tools[0], 1))
+                  + f'{a.medium}を使ったときは、{topics[i]}では{wish(a)}い、'
+                  f'{topics[j]}では{wish(b)}いという思いがありました。')
+    if detail == ''.join(by_setting):
+        detail = ''.join(details)
+    return dict(title=series_title(first), criterion=by_setting[0], description=''.join(by_setting), detail=detail,
+                titles=titles, labels=labels, summaries=summaries, details=details,
+                contexts=[['行動の目的', s.note] for s in uses],
+                captions=[contrast(i, i+1) for i in range(len(uses)-1)], keys=tools)
+
+
 def media_series(texts, topics):
     """Keep every evidenced use of one activity within the four-anchor limit."""
     from itertools import combinations
@@ -651,19 +780,26 @@ def media_series(texts, topics):
     if not 3 <= n <= 4 or len(topics) != n or any(t not in _TOPICS for t in topics):
         return
     uses = [_read(text) for text in texts]
-    if (not all(s and s.explained and not s.goal and s.item in (*_WRITTEN, '資料', '教科書')
-                and s.base in ('書く', '記録する', 'メモする', '読む') for s in uses)
-            or len({(s.item, s.base) for s in uses}) != 1):
+    if not all(s and s.explained for s in uses) or len({(s.item, s.base) for s in uses}) != 1:
+        return
+    first = uses[0]
+    if first.base not in _RECORDING and (any(s.goal for s in uses)
+            or first.item not in (*_WRITTEN, '資料', '教科書')
+            or first.base not in ('書く', '記録する', 'メモする', '読む')):
         return
     tools = [s.medium for s in uses]
-    if len(set(tools)) < 2:
+    if len(set(tools)) < 2 and uses[0].base not in _RECORDING:
         return
     for i, j in combinations(range(n), 2):
         if tools[i] == tools[j]:
+            if uses[i].base in _RECORDING and _audience(uses[i]) != _audience(uses[j]):
+                continue
             if topics[i] == topics[j] or uses[i].note == uses[j].note:
                 return
         elif not _distinct(tools[i], tools[j]):
             return
+    if uses[0].base in _RECORDING:
+        return dict(_recording_text(uses, topics), edge=MEDIA_SERIES_EDGE)
     rows = [_topic_sentences(s, t) for s, t in zip(uses, topics, strict=True)]
     titles, summaries, details = (list(col) for col in zip(*rows, strict=True))
     labels = [f'{s.note}ので、{title}' for s, title in zip(uses, titles, strict=True)]
@@ -706,6 +842,8 @@ def media_series(texts, topics):
 
 
 def series_title(use):
+    if use.base in _RECORDING:
+        return f'{use.item}を{use.base.removesuffix("する")}した目的'
     return f'{use.item}を{use.base}ときに選んだものとその理由'
 
 
@@ -715,7 +853,8 @@ def saved_series(texts, labels):
         use = _read(text)
         if not use:
             return
-        topics.append(next((t for t in _TOPICS if f'{use.note}ので、{_caption(use, t)}' == label), None))
+        start = use.note + ('、' if use.goal else 'ので、')
+        topics.append(next((t for t in _TOPICS if start + _caption(use, t) == label), None))
     return media_series(texts, topics)
 
 
@@ -724,6 +863,15 @@ def _with_topics(pair, uses, topics):
     # still need different explicit purposes to support their comparison.
     if not all(use.explained for use in uses):
         return pair
+    if uses[0].base in _RECORDING:
+        if not all(topics) or uses[0].action == uses[1].action and topics[0] == topics[1]:
+            return pair
+        view = _recording_text(uses, topics)
+        brief = view['summaries'][0] + view['details'][1]
+        return dict(pair, title=view['title'], criterion=view['summaries'][0], description=brief,
+                    detail=view['captions'][0], labels=view['labels'], contexts=view['contexts'],
+                    choice_titles=view['titles'], flow_titles=view['titles'], choice_summaries=view['summaries'],
+                    flow_summaries=view['details'], contextual=True)
     shared = pair['edge'] == PURPOSES_EDGE
     if shared and (uses[0].item not in _WRITTEN or not all(topics) or topics[0] == topics[1]
                    or {_aim(u) for u in uses} != {'reread', 'share'}):

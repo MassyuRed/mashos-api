@@ -31,6 +31,23 @@ _OTHER_ACTOR = re.compile(
     r'(?:先輩|後輩|同僚|上司|部下|友人|友達|友だち|家族|先生|子供|子ども|息子|娘|夫|妻|'
     r'さん|くん|ちゃん|彼|彼女|母|父|妹|弟|兄|姉)(?:は|が|も)')
 _OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]')
+_CORRECTED_CAUSE = re.compile(
+    r'(?P<rejected>[^。、「」]{1,68})から(?:では|じゃ)なく(?:て)?[、 ]?'
+    r'(?P<accepted>[^。、「」]{1,68})')
+
+
+def _personal_reason(reason):
+    # 「〜したいと思った」 is itself the reported intention, not a
+    # claim that the intended action actually happened.
+    check = re.sub(r'た(?:い|くない)と思った$', 'たかった', reason)
+    purpose = _PURPOSE.fullmatch(reason)
+    # In a personal wish even an unfamiliar name or title can introduce
+    # another speaker. Do not resolve an ambiguous subject by guessing.
+    return bool((purpose or _CIRCUMSTANCE.fullmatch(reason))
+                and not _UNCLEAR.search(reason) and not _OTHER_ACTOR.search(reason)
+                and not _OTHER_TOPIC.search(reason)
+                and reason.count('が') <= (0 if purpose else 1)
+                and source_context_allows_finite_hints(check))
 
 
 def _reason(choice, explanation):
@@ -40,27 +57,28 @@ def _reason(choice, explanation):
     text = explanation.strip().removesuffix('。')
     matched = re.fullmatch(rf'(?:{_SELF}が)?{re.escape(action)}のは[、 ]?'
                            r'(?P<reason>.+?)から(?:です|だ|なんです)?', text)
-    if not matched:
+    if matched:
+        reason = matched['reason']
+        # Only the explicitly linked reason after a rejection belongs to
+        # this decision. Do not silently accept an ambiguous exception,
+        # another actor or a contradiction of the original written reason.
+        correction = _CORRECTED_CAUSE.fullmatch(reason)
+        if correction:
+            rejected = re.sub(rf'^{_SELF}[はが]', '', correction['rejected'])
+            reason = correction['accepted']
+            if not _personal_reason(rejected) or rejected in quote or rejected in reason:
+                return None
+    else:
         # A person may start with the reason. Match the *whole* choice in
         # the same polarity and tense, including its object and particle.
         matched = re.fullmatch(
             rf'(?:{_SELF}[はが]、?)?(?P<reason>.+?)(?:ので|から)[、 ]?'
             rf'(?:{_SELF}[はが])?{re.escape(obj)}(?:{re.escape(plain)}|{re.escape(polite)})', text)
-    if not matched:
-        return None
-    reason = re.sub(rf'^{_SELF}[はが]', '', matched['reason'])
-    # 「〜したいと思った」 is itself the reported intention, not a
-    # claim that the intended action actually happened. Keep this exact
-    # ending in the receipt, checking the rest for reported/hypothetical content.
-    check = re.sub(r'た(?:い|くない)と思った$', 'たかった', reason)
-    purpose = _PURPOSE.fullmatch(reason)
-    # In a personal wish even an unfamiliar name or title can introduce
-    # another speaker. Do not resolve an ambiguous subject by guessing.
-    if (not (purpose or _CIRCUMSTANCE.fullmatch(reason))
-            or _UNCLEAR.search(reason) or reason in quote
-            or _OTHER_ACTOR.search(reason) or _OTHER_TOPIC.search(reason)
-            or reason.count('が') > (0 if purpose else 1)
-            or not source_context_allows_finite_hints(check)
+        if not matched:
+            return None
+        reason = matched['reason']
+    reason = re.sub(rf'^{_SELF}[はが]', '', reason)
+    if (not _personal_reason(reason) or reason in quote
             or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
         return None
     return action, reason
@@ -215,7 +233,8 @@ async def _with_reasons(owner, report_id, graph, tier):
             continue
         pair = [nodes[k] for k in section['node_refs']]
         # No attaching a purpose to a second occurrence of the same action.
-        if any(choice[2][1] in n['title'] for n in pair if n['node_ref'] != ref):
+        polite_action = choice[0] + _choice_particle(choice[3]) + choice[4]
+        if any(action in n['title'] or polite_action in n['title'] for n in pair if n['node_ref'] != ref):
             continue
         sentence = f'{action}のは、{reason}からです。'
         addition = (f'{action}ときには、「{reason}」という思いもありました。'

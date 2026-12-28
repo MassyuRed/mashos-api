@@ -304,14 +304,18 @@ def split_decision(memo, action):
 
     A missing event title is safe only when both fields are kept in full.
     Each change must refer to its own current value or field. Return None
-    outside the two supported forms, False for an unresolved continuation.
+    outside the supported forms, False for an unresolved continuation.
     """
     # A completed conversation with an unrelated later action remains a
-    # complete memo. Only use the second field to finish the two turns.
-    turns = (memo.count('「') == 2 and '「' not in action
-             and '「' in memo.rstrip('。').rsplit('。', 1)[-1])
-    dialogue = (('「' in memo and '「' in action or turns and memo.count('。') == 3)
-                and _SCENE.match(memo))
+    # complete memo. A conversation can cross the field boundary after
+    # the introduction, an attributed turn or the writer's withdrawal.
+    last = memo.removesuffix('。').rsplit('。', 1)[-1]
+    turns = memo.count('「') == 2 and '「' not in action and '「' in last
+    scene = _SCENE.match(memo)
+    writer_turn = scene and (_WRITER_TURN.search(memo) or _WRITER_TURN.search(action))
+    dialogue = scene and ('「' in memo and '「' in action or turns and memo.count('。') == 3
+                          or writer_turn and (scene.end() == len(memo) or '「' in last
+                                              or _TAKE_BACK.search(last + '。')))
     transfer = turns and memo.count('。') == 2 and _RECIPIENT_TOPIC.match(memo)
     if not (dialogue or transfer or (('訂正' in action or '決め直した' in action) and _FIELD_CHOICE.match(memo))):
         return None
@@ -319,13 +323,17 @@ def split_decision(memo, action):
     text = memo + action
     if (len(text) > 420 or not memo.endswith('。') or not action.endswith('。')
             or re.search(r'[\r\n\u2028\u2029]', text)
-            or _ACCOUNT_RETRACTION.search(text) or _QUALIFIED_CONTEXT.search(text)):
+            or _QUALIFIED_CONTEXT.search(text)):
         return False
     lines = [item + '。' for item in text[:-1].split('。')]
+    if dialogue and writer_turn:
+        return _writer_conversation(lines, scene)
+    if _ACCOUNT_RETRACTION.search(text):
+        return False
     if transfer:
         return _recipient_dialogue(lines)
     if dialogue:
-        return len(lines) == 4 and _two_named_turns(lines[1:3], dialogue) and _dialogue(lines)
+        return len(lines) == 4 and _two_named_turns(lines[1:3], scene) and _dialogue(lines)
     return _parallel_choices(lines, whole_record=True)
 
 
@@ -748,6 +756,70 @@ _TRIO = re.compile(
 _SAID = r'(言った|話した|答えた|聞いた|言い直した|言い換えた)'
 _BEFORE_WORDS = re.compile(rf'({_PEER})[はが]{_WORDS}と{_SAID}。')
 _AFTER_WORDS = re.compile(rf'{_WORDS}と({_PEER})が{_SAID}。')
+_WRITER_TURN = re.compile(rf'{_SELF}[はがも]「|」と{_SELF}が')
+_SPOKEN_BEFORE = re.compile(rf'({_SELF}|{_PEER})([はがも]){_WORDS}と{_SAID}。')
+_SPOKEN_AFTER = re.compile(rf'{_WORDS}と({_SELF}|{_PEER})が{_SAID}。')
+_TAKE_BACK = re.compile(
+    rf'({_SELF})は(?:(言い直し|言い換え)|{_WORDS}と(言い直し|言い換え)たの)を(?:取り消した|撤回した)。')
+_WRITER_CHOICE = re.compile(rf'({_SELF})は({_CHOICE})(?:を選んだ|を選ばなかった|に決めた|にした)。')
+
+
+def _after_time(line):
+    marker = _LATER_REPLY.match(line)
+    return line[marker.end():] if marker else line
+
+
+def _writer_conversation(lines, scene):
+    """Keep each speaker's own words separate from the writer's actual choice."""
+    from .piece_source import _ACCOUNT_RETRACTION
+    # A third peer can otherwise be swallowed by the topic in _SCENE.
+    if (not 4 <= len(lines) <= 6 or _TRIO.fullmatch(lines[0])
+            or not scene['topic'] or _UNRESOLVED.search(scene['topic'])
+            or _OTHER_ACCOUNT.search(''.join(lines))):
+        return False
+    writer = scene['writer']
+    peers = [scene['solo']] if scene['solo'] else [scene['one'], scene['two']]
+    if not all(peers) or len(set(peers)) != len(peers):
+        return False
+    outcome = _WRITER_CHOICE.fullmatch(_after_time(lines[-1]))
+    if (not outcome or outcome[1] != writer or _UNRESOLVED.search(outcome[2])
+            or re.search('ことにした|つもり|ふり|代わり|はず|もし', lines[-1])
+            or _ACCOUNT_RETRACTION.search(lines[0] + lines[-1])):
+        return False
+    spoken = {}
+    revision = None
+    for original in lines[1:-1]:
+        line = _after_time(original)
+        if undo := _TAKE_BACK.fullmatch(line):
+            # Only a withdrawal of the author's own specific rewording.
+            # It neither cancels the entire account nor implies a choice.
+            if (not revision or undo[1] != writer or (undo[2] or undo[4]) != revision[0]
+                    or undo[3] and undo[3] != spoken[writer]):
+                return False
+            spoken[writer] = revision[1]
+            revision = None
+            continue
+        if _ACCOUNT_RETRACTION.search(line):
+            return False
+        if turn := _SPOKEN_BEFORE.fullmatch(line):
+            who, particle, words, verb = turn.groups()
+            if particle == 'も' and (who in spoken or words not in spoken.values()):
+                return False
+        elif turn := _SPOKEN_AFTER.fullmatch(line):
+            words, who, verb = turn.groups()
+        else:
+            return False
+        if verb in ('言い直した', '言い換えた'):
+            if who not in spoken or spoken[who] == words:
+                return False
+            if who == writer:
+                revision = (verb[:-1], spoken[who])
+        elif who == writer:
+            revision = None
+        spoken[who] = words
+    return set(spoken) == {writer, *peers}
+
+
 # Unattributed lines and strings of direct quotes stay in the account,
 # but never supply a known person's words, even at the start or end.
 _UNCREDITED = re.compile(
@@ -1762,7 +1834,8 @@ def task_object_particle(memo, action):
 
 def paired_action(excerpt, action):
     return bool(action and excerpt and action.endswith('。') and excerpt.endswith('。')
-                and saved_request_and_reply(excerpt, action))
+                and (saved_request_and_reply(excerpt, action)
+                     or _SCENE.match(excerpt) and split_decision(excerpt, action)))
 
 
 def local_reference_span(lines, index):
@@ -1811,7 +1884,8 @@ def consultation_span(memo, paragraphs, action):
             if len(excerpt) > 420:
                 continue
             try:
-                sentences = _sentences(excerpt, saved_paragraphs=True, allow_written_labels=True)
+                sentences = _sentences(excerpt, saved_paragraphs=True, allow_written_labels=True,
+                                       request_action=action)
             except PieceContractError:
                 continue
             # The whole action travels with the excerpt if and only if the
@@ -1852,11 +1926,21 @@ def consultation_span(memo, paragraphs, action):
             if '訂正を' in content and (_parallel_choices(sentences)
                     or any(_CREDIT_FIX.match(line) for line in sentences) and _dialogue(sentences)):
                 content = ''.join(line for line in sentences if not _UNDO.fullmatch(line))
+            if linked and _WRITER_TURN.search(excerpt) and _ACCOUNT_RETRACTION.search(content):
+                # The complete pair already verified the author, kind and
+                # target of this withdrawal. Keep all other vetoes in force.
+                content = ''.join(line for line in sentences if not _TAKE_BACK.fullmatch(_after_time(line)))
             if _ACCOUNT_RETRACTION.search(content):
                 continue
             outside = [p[0].strip() for p in lines[:start] + lines[stop:]] + ([] if linked else [action.strip()])
-            if (excerpt.count('「') >= 2 or has_choice_update(excerpt)) and any(
-                    _DIALOGUE_UPDATE.search(s) or _reassigned_duty(excerpt, s) for s in outside):
+            # One or even both turns may be in the second field. The
+            # surrounding paragraphs must not revise either half.
+            conversation = linked and _SCENE.match(excerpt)
+            if (conversation or excerpt.count('「') >= 2 or has_choice_update(excerpt)) and any(
+                    _DIALOGUE_UPDATE.search(s) or _reassigned_duty(excerpt, s)
+                    or conversation and any(_WRITER_CHOICE.fullmatch(_after_time(part + '。'))
+                                            for part in s.split('。') if part)
+                    for s in outside):
                 continue
             # An inscription is not an attribution. Check every other word
             # for reports, other decisions and qualifications as before.

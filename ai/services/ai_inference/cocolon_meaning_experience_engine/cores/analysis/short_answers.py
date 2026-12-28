@@ -194,6 +194,8 @@ _WALKING_EVENTS = r'(?:ハイキング|登山|山登り|散策)'
 _WALKING_WEATHER = (
     r'(?:(?:雨|雪)の予報だった|天気予報が(?:雨|雪)だった|(?:雨|雪)が降りそうだった)'
     r'|(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ)だった')
+_STUDY_PREP = r'(?:予習の|予習(?:を)?する|事前資料を(?:読む|読んでおく)|事前課題を(?:する|終える))'
+_PAST_PREP = rf'{_STUDY_PREP}時間が(?:なかった|取れなかった|足りなかった|あった|取れた)'
 _READING_PREP = (
     r'(?:課題図書|指定された本|その本|本)を(?:読む|読んでおく|読み終える|読み切る)時間が(?:なかった|取れなかった)'
     r'|(?:課題図書|指定された本|その本|本)を(?:まだ)?(?:読み終えていなかった|読み切れなかった)')
@@ -255,6 +257,10 @@ _WEATHER_CHECK = re.compile(
     r'(?:(?:当日|現地|帰り|行き|夕方|午前中|午後|外出先)の)?'
     r'(?:(?:雨|雪)が(?:降る|降り始める|やむ)(?:時間帯?|時刻|かどうか)|(?:いつ|何時に)(?:雨|雪)が(?:降る|降り始める|やむ)か'
     r'|降水確率|降水量|雨量|雨の強さ|(?:最高|最低)?気温|風速|風の強さ|天気予報)')
+_REVIEW_CHECK = re.compile(
+    r'(?:(?:前回|前に|以前)(?:覚えた|間違えた|学んだ))?'
+    r'(?:公式|要点|手順|(?:問題|例題|練習問題)の解き方|(?:英単語|単語|用語|言葉)の意味|'
+    r'漢字の(?:読み方|書き方)|(?:英単語|単語)の(?:つづり|綴り|発音)|(?:授業|講義)の要点)')
 _PAYMENT_CHECK = re.compile(
     r'(?:(?:今月|来月|次回|毎月)の)?(?:家賃|光熱費|水道光熱費|水道代|電気代|ガス代|定期代|通信費|携帯代|'
     r'生活費|交通費|食費|授業料|学費|会費|参加費|保険料|固定費|カードの(?:支払い|引き落とし))'
@@ -286,6 +292,9 @@ def _record_reasons(question, text):
         if re.search(_WALKING_EVENTS + 'に誘われ', question):
             def extra(clause):
                 return _invitation_reason(clause) or re.fullmatch(_WALKING_WEATHER, clause)
+        elif re.search(r'(?:勉強会|研究会)に誘われ', question):
+            def extra(clause):
+                return _invitation_reason(clause) or re.fullmatch(_PAST_PREP, clause)
         elif '読書会に誘われ' in question:
             def extra(clause):
                 return _invitation_reason(clause) or re.fullmatch(_READING_PREP, clause)
@@ -468,7 +477,7 @@ def _same_limit_kind(old, new):
            for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _PAYMENT_CHECK, _TRIP_CHECK))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK, _PAYMENT_CHECK, _TRIP_CHECK))
 
 
 def _theme(theme, question, text):
@@ -723,6 +732,13 @@ def _single_theme(theme, question, text):
             items = cue.split('と')
             if 1 <= len(items) <= 2 and len(set(items)) == len(items) and all(checks.fullmatch(s) for s in items):
                 return heading, criterion, cue
+    if matches('review', 'cue'):
+        recall = re.sub(r'を?(?:自力で)?思い出し(?:てみ)?(?:たい|ます)$', '', value)
+        recall = re.sub(r'を?(?:自力で)?思い出せるか(?:確かめ|確認し)(?:たい|ます)$', '', recall)
+        recall = recall.removeprefix('自力で')
+        items = recall.split('と')
+        if 1 <= len(items) <= 2 and len(set(items)) == len(items) and all(_REVIEW_CHECK.fullmatch(s) for s in items):
+            return '復習を始める前に', '自力で思い出してみたいの', recall
     if matches('community', 'cue'):
         # These are questions the writer wants to ask, not a report of
         # attending an event or a commitment to take part that frequently.

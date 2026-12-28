@@ -231,7 +231,8 @@ def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, in
         return None
     if span is None and not choices:
         from .piece_consultation_episode import consultation_span, has_choice_update
-        if any(token in memo for token in ('相談', '「', '訂正', '決め直した', '頼まれ')) or has_choice_update(memo):
+        if (any(token in memo for token in ('相談', '「', '訂正', '決め直した', '頼まれ'))
+                or '「' in action and 'について話した。' in memo or has_choice_update(memo)):
             span = consultation_span(memo, paragraphs, action)
     if span is None:
         return None
@@ -239,7 +240,7 @@ def long_piece_memo_span(memo: str | None, *, action: str = '') -> tuple[int, in
     blocks = [line for line in SAVED_PIECE_PARAGRAPH_BREAK.split(literal) if line.strip()]
     try:
         _validate_text_envelope(literal, blocks, 'short_essay')
-        _sentences(literal, saved_paragraphs=True, allow_written_labels=True)
+        _sentences(literal, saved_paragraphs=True, allow_written_labels=True, request_action=action)
     except PieceContractError:
         return None
     return span
@@ -2344,6 +2345,7 @@ def build_piece_source_meaning(source: object, *, expected_owner_id: str,
                                bound_complete_clause=bound_complete_clause, linked_action_marker=marker or '',
                                saved_paragraphs=saved_source or supplemental_paragraphs,
                                allow_written_labels=saved_source, unpunctuated_open_focus=open_focus,
+                               request_action=secondary if select_long_memo and keep_long_memo_action else '',
                                saved_field_break=(memo_end if len(fields) == 2 and not select_long_memo
                                                   and not bound_contact_reply else None))
     if bound_contact_reply:

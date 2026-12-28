@@ -2,7 +2,7 @@
 import re
 
 from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_conflict
-from .short_answers import _COST_PAIR, _PAST_COST, _READING_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER
+from .short_answers import _COST_PAIR, _PAST_COST, _PAST_PREP, _READING_PREP, _STUDY_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER
 
 
 INVITATION_REPLY_V1 = """
@@ -85,6 +85,9 @@ _COST_CLAIM = re.compile(
 _WEATHER_CLAIM = re.compile(
     r'(?:(?:雨|雪)(?:の予報|が降る|が降りそう)|天気予報が(?:雨|雪)|'
     r'(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ))(?:だ|です|な)?' + _CAUSE)
+_PREP_CLAIM = re.compile(
+    rf'{_STUDY_PREP}時間が(?:ない|ないです|ありません|ある|あります|取れない|取れません|取れる|取れます|'
+    r'足りない|足りません|取れそうにない|取れそうにありません|確保できる|確保できない|取れなかった|なかった)' + _CAUSE)
 _BOOK_CLAIM = re.compile(
     r'(?:課題図書|指定された本|その本|本)を(?:まだ)?(?:読んでいない|読み終えていない|読み終えた|読み切れない|'
     r'(?:読む|読んでおく|読み終える|読み切る)時間が(?:ない|ある|取れない|取れる))' + _CAUSE)
@@ -100,6 +103,9 @@ def invitation_conflict(context, intent, limits, material, short_reasons):
     if (re.search(_WALKING_WEATHER, past)
             and set(_WEATHER_CLAIM.findall(material)).difference(_WEATHER_CLAIM.findall(current))):
         return '今回の誘いに返事をする前に、天気について何を確かめたいですか？'
+    if (re.search(_PAST_PREP, past)
+            and set(_PREP_CLAIM.findall(material)).difference(_PREP_CLAIM.findall(current))):
+        return '今回の誘いに返事をする前に、準備に使える時間について何を確かめたいですか？'
     if (re.search(_READING_PREP, past)
             and set(_BOOK_CLAIM.findall(material)).difference(_BOOK_CLAIM.findall(current))):
         return '今回の誘いに返事をする前に、準備の時間について何を確かめたいですか？'
@@ -381,19 +387,23 @@ def _bounded_invitation(opening, wish, limits, home, *, single=False):
     }
 
 
-def _cost_questions(intent, limits, arrivals):
-    """A past cost explains the old reply. A new cost check needs today's words."""
+def _planning_questions(intent, limits, arrivals):
+    """A new question about costs or preparation needs today's words."""
     opening = _INVITED.match(intent)
     wish = re.fullmatch(
         rf'(?:今回[はも]、?)?(?P<cost>{_COST_PAIR})(?:を(?:合わせて|足して|合計して)いくらになるか|の合計(?:額)?を)'
         r'(?:確かめ|調べ|確認し)てから、?(?:どう)?返事を(?:し|するか考え)たい(?:です)?。?',
         intent[opening.end():])
+    study = opening['activity'] in ('勉強会', '研究会') and re.fullmatch(
+        rf'(?:今回[はも]、?)?(?P<task>{_STUDY_PREP})時間が(?:取れる|ある|確保できる)か(?:どうか)?'
+        r'(?:確かめ|調べ|確認し)てから、?(?:どう)?返事を(?:し|するか考え)たい(?:です)?。?',
+        intent[opening.end():])
     replies = invitation_deadlines(limits)
-    if (not wish or len(replies) > 1 or len(arrivals) > 1
+    if (not (wish or study) or len(replies) > 1 or len(arrivals) > 1
             or len(replies) + len(arrivals) != len(limits)):
         return {}
     by = replies[0] if replies else ''
-    fee, peer = wish['cost'], opening['peer']
+    peer = opening['peer']
     event = (opening['day'] + 'の' if opening['day'] else '') + opening['activity']
     time = alternative = ''
     if arrivals:
@@ -402,6 +412,23 @@ def _cost_questions(intent, limits, arrivals):
                 f'{clock}までに帰れるかも確かめ、')
         alternative = (f'{clock}までに帰りたいという希望もあります。' if preferred else
                        f'{clock}までに帰れるかも確認します。')
+    if study:
+        task = study['task'] + '時間'
+        return {
+            '休む時間を残す自分':
+                f'{event}に向けて、{task}と帰宅後に休む時間を予定表に入れてみます。'
+                f'{time}{by}返事をします。'
+                'どれくらい休む時間を残せたら、無理なく参加できそうですか？',
+            '自分の希望を確かめる自分':
+                f'{event}で学びたいことを書き出してから、{task}を取れそうか考えます。'
+                f'{time}{by}返事をします。'
+                '準備が間に合うとしたら、今はどんな返事をしたいですか？',
+            '別の日を提案する自分':
+                f'{peer}には{by}返事をします。'
+                f'{event}までに{task}が取れそうにないときは、別の日を提案してみます。'
+                f'{alternative}どんな日程なら、余裕をもって準備できそうですか？',
+        }
+    fee = wish['cost']
     return {
         '休む時間を残す自分':
             f'{event}の{fee}を合計し、帰ってからどれくらい休めるか考えます。'
@@ -536,7 +563,7 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
         else:
             questions = _priority_questions(intent, limits, open_questions=open_questions, home=home, arrival=arrival)
         if not questions and preferences and home_by and kanji:
-            questions = _cost_questions(intent, limits, arrivals)
+            questions = _planning_questions(intent, limits, arrivals)
         elif questions and preferences and len(arrivals) == 1 and arrivals[0][1]:
             questions = _preferred_return(_INVITED.match(intent), limits, arrivals[0][0], by_then=by_then, spoken=spoken)
         if not questions:

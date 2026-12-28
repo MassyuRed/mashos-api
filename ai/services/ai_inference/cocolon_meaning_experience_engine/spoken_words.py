@@ -139,6 +139,8 @@ def rows(scene, answers):
         return recognized_work.matches(scene, answers)
     if scene.reflection == 'mixed_relief':
         from . import mixed_relief
+        if scene.task_verb == 'sequence':
+            return mixed_relief.feeling_sequence.rows(scene, answers)
         patterns = mixed_relief.SEQUENCE
     if scene.reflection in ('receiving_news', 'named_concern'):
         from . import receiving_news

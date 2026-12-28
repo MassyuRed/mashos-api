@@ -327,9 +327,13 @@ def _sentences(text: str, *, allow_unpunctuated_account: bool = False,
         pair = (request_memo, text) if request_memo else ()
         if saved_field_break is not None and text[saved_field_break:saved_field_break + 2] == '\n\n':
             pair = (text[:saved_field_break], text[saved_field_break + 2:])
-        invitation = saved_paragraphs and allow_written_labels and pair and _invitation_and_reply(*pair)
-        if not (invitation or _dialogue(pieces) or _request_series(context + pieces)
-                or request_action and split_decision(text, request_action)):
+        # Validate both source fields together when reading the memo,
+        # its continuation, or the complete saved text.
+        if request_action:
+            pair = (text, request_action)
+        linked = (saved_paragraphs and allow_written_labels and pair
+                  and (split_decision(*pair) or not request_action and _invitation_and_reply(*pair)))
+        if not (linked or _dialogue(pieces) or _request_series(context + pieces)):
             raise unavailable('quoted_discourse_not_yet_supported')
     return pieces
 
