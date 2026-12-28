@@ -81,10 +81,11 @@ _DOCUMENT_DETAILS = r"(?:(?:提出|入稿)(?:期限|日|の締め?切り)|(?:(?:
 _SHIFT_DETAILS = r"(?:(?:勤務(?:の)?(?:開始|終了)|出勤|退勤|休憩)(?:時間|時刻))"
 _WORK_DETAILS = rf"(?:{_DOCUMENT_DETAILS}|{_SHIFT_DETAILS}|担当範囲|担当内容|(?:作業|勤務|準備)(?:にかかる)?時間|仕事内容|作業内容|作業量|締め?切り|締切|期限)"
 _PREPARATION = r"(?:予習の(?:範囲|内容|分量)|事前(?:資料|課題)の(?:範囲|分量|内容)|事前に読む資料|事前資料|発表の担当範囲)"
+_READING_DETAILS = r"(?:(?:課題図書|指定された本|本)の(?:ページ数|分量|長さ|タイトル|題名|内容)|開催日|開催曜日)"
 _ADMISSION = r"(?:チケット(?:代|の(?:値段|料金|価格))|入場料|入館料|観覧料|往復の交通費)"
 _DISH_DETAIL = r"(?:量|値段|価格|食材)"
 _MENU_DETAILS = rf"(?:(?:お?店の)?(?:メニュー|営業時間|定休日)|料理の{_DISH_DETAIL}(?:と{_DISH_DETAIL})?|ラストオーダーの(?:時間|時刻))"
-_CHECK_ITEM = rf"(?:{_MENU_DETAILS}|{_SCHEDULE}|{_LOGISTICS}|{_OUTING_DETAILS}|{_WORK_DETAILS}|{_ADMISSION}|{_PREPARATION})"
+_CHECK_ITEM = rf"(?:{_MENU_DETAILS}|{_SCHEDULE}|{_LOGISTICS}|{_OUTING_DETAILS}|{_WORK_DETAILS}|{_ADMISSION}|{_PREPARATION}|{_READING_DETAILS})"
 _TIME_INQUIRY = (
     rf"(?:(?:{_PERSON}|店長|課長|部長)に)?(?:(?:(?:作業|確認|準備)に)?(?:必要な|かかる)時間を|"
     rf"(?:作業時間|所要時間|勤務時間帯?|{_SHIFT_DETAILS})を|(?:何分|何時間|どのくらい|どれくらい)かかるかを?|"
@@ -411,6 +412,14 @@ def task_replies(text):
     line = text.removesuffix("。")
     parts = tuple(line.split("。"))
     if "誘われ" in line and len(parts) <= 2:
+        # A line break can separate the invitation and the reply. Only use
+        # the normalized boundary to parse the pair. The cited reply must
+        # still be the exact, complete second line of the original field.
+        if "\n" in line:
+            parts = tuple(re.split(r"。?\r?\n[ 　]*", line))
+            if len(parts) != 2 or any(not part or "。" in part for part in parts):
+                return ()
+            return _invitation_reply("。".join(parts), parts)
         return _invitation_reply(text, parts)
     request = reply = _DIRECT_REPLY.fullmatch(line)
     # An omitted subject can still connect a passive request, a time

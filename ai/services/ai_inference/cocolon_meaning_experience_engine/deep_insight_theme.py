@@ -319,6 +319,7 @@ _GAP_CUE = ("日々の過ごし方", "between_tasks", "cue")
 _MORNING_CHANGE = ("日々の過ごし方", "free_morning", "change")
 FOOD_FEATURE_CUE = "その料理を注文するか決める前に、どんな特徴を知っておきたいですか？"
 _FOOD_CUE = ("日々の過ごし方", "food", "cue")
+_BOOK_CUE = ("日々の過ごし方", "library", "cue")
 _REVIEW_CUE = ("仕事・学び", "review", "cue")
 _PAYMENT_CUE = ("自分の価値観", "money", "cue")
 _COST_LIMIT = ("自分の価値観", "shared_cost", "boundary")
@@ -1494,6 +1495,7 @@ THEME_EDITING_FORMS = {
     ("仕事・学び", "interrupt", "cue"): "どれくらい急いでいるのかを知るために、相手に何を聞きますか？",
     ("人間関係", "introduce", "change"): "どんな様子が見えたら、あとは二人に話を任せますか？",
     _FOOD_CUE: "その料理を注文するか決める前に、何を知っておきたいですか？",
+    _BOOK_CUE: "気になる一冊のどこを見て、読むかどうかを決めますか？",
     ("人間関係", "invitation", "priority"): "行くかどうかの決め手になるのは、どんなことですか？",
     ("仕事・学び", "shift", "cue"): "出勤するかどうかを答える前に、何を確かめておきたいですか？",
     ("これからのこと", "future_self", "priority"): "書き残す出来事は、何を基準に選びますか？",
@@ -1689,6 +1691,8 @@ THEME_REDUNDANT_BODIES = {
     ),
     ("人間関係", "introduce", "change"): ("二人の会話の進行から、自分が離れるのはどんな様子が見えたらいいですか？",),
     _FOOD_CUE: (*_EARLIER_FOOD_CHECKS, "その料理はどんな特徴がありますか？", "その料理はどのような特徴がありますか？"),
+    _BOOK_CUE: (THEME_TARGET_FORMS[_BOOK_CUE], "本を選ぶとき、どこを見ますか？",
+                "読む本を決めるために、何を確認しますか？"),
     ("人間関係", "invitation", "priority"): ("参加するかどうかを決めるいちばん大切なことは何ですか？",),
     ("仕事・学び", "shift", "cue"): ("出勤前の確認として、どんなことを確かめておきますか？",),
     ("これからのこと", "future_self", "priority"): ("今の自分について、何を残すか、何を基準に選びますか？",),
@@ -2134,7 +2138,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], THEME_SCENES[key[0]][key[1]] + "、" + body):
             THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]]) + "、" + THEME_EDITING_FORMS[key]
-        for key in (_REVIEW_CUE, _PAYMENT_CUE, _WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
+        for key in (_BOOK_CUE, _REVIEW_CUE, _PAYMENT_CUE, _WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
         for old in THEME_REDUNDANT_BODIES[key]
         for body in (old, old.replace("、", ""))
     },

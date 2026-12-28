@@ -215,6 +215,56 @@ def _quoted_tasks(text):
     return {task for first, second in _QUOTED_TASK.findall(text) for task in _tasks(first or second)}
 
 
+# A shared object does not establish that a message was sent. Compare
+# handed-over items independently from other choices, before ranking by topic.
+_TRANSFER = re.compile(
+    r"(?<!見)(?P<verb>送信|送[っりらるれろ]|渡[しさすせそ]|提出|手渡[しさすせそ]|郵送|発送|"
+    r"受け取[っりらるれろ]|受取[っりらるれろ]|受信|受領|届[いきかくけ])"
+)
+_COMPLETED_TRANSFER = re.compile(
+    r"(?P<verb>送っ|送りまし|送信し(?:まし)?|渡し(?:まし)?|手渡し(?:まし)?|提出し(?:まし)?|"
+    r"郵送し(?:まし)?|発送し(?:まし)?|受け?取っ|受け?取りまし|受信し(?:まし)?|受領し(?:まし)?|届い|届きまし)た"
+    r"(?=$|[。．.！!\s])"
+)
+_TRANSFER_OBJECT = re.compile(rf"({_NOUN}(?:の{_NOUN}){{0,4}})を(?:{_NOUN}(?:さん)?(?:に|へ))?、?$")
+
+
+def _transfers(record):
+    """Return object, direction, participant and disposition, or defer if ambiguous."""
+    # Spaces in the addressee, or before a reservation like つもり, are
+    # not clause boundaries. Keep the two independently written fields apart.
+    text = "。".join(re.sub(r"\s+", "", str(record.get(k) or "")) for k in ("memo", "memo_action"))
+    if _TRANSFER.search(text) and re.search(r'訂正|勘違い|取り消|やっぱり|実は|本当は|間違い|正しくは|言い直', text):
+        return None
+    actions = []
+    for part in re.split(r"[。．.！!]+", text):
+        verbs = list(_TRANSFER.finditer(part))
+        if not verbs:
+            continue
+        match = _COMPLETED_TRANSFER.match(part, verbs[0].start())
+        if len(verbs) != 1 or not match or re.search(r"[「」『』“”]", part):
+            return None
+        prefix = part[:match.start()]
+        obj = _TRANSFER_OBJECT.search(prefix)
+        if not obj:
+            return None
+        # Keep the whole remaining addressee/subject, including names
+        # and organizations outside our list of relationship terms.
+        context = prefix[:obj.start()] + prefix[obj.start(1) + len(obj[1]) + 1:]
+        participants = re.sub(r"^(?:今日|昨日|今回|前回)(?:は|も)、?", "", context)
+        verb = match["verb"]
+        if verb.startswith("受"):
+            kind = "受取"
+        elif verb.startswith("送"):
+            kind = "送信"
+        elif verb.startswith(("渡", "手渡")):
+            kind = "手渡"
+        else:
+            kind = verb[:2] if not verb.startswith("届") else "到着"
+        actions.append((obj[1], kind, participants))
+    return actions
+
+
 def _different_event(today, previous, people, shared_activity):
     for sent, received in _DIRECTION:
         now = bool(sent.search(today)), bool(received.search(today))
@@ -296,6 +346,7 @@ def select_explanations(current, history, rows):
         return {word for word in _TERMS.findall(text) if not _ROLES.fullmatch(word)} - _GENERIC
 
     text = scene(current)
+    transfers = _transfers(current)
     people, anchors = _people(text), terms(text)
     roles, names = people
     activities = set(_INTERACTION.findall(text))
@@ -311,6 +362,8 @@ def select_explanations(current, history, rows):
             # even for short entries with no shared nouns or named actors.
             # Neither the AI target nor a new motive goes into this marker.
             chosen.append(row)
+            continue
+        if transfers is None or transfers != _transfers(original):
             continue
         previous = scene(original)
         past_people = _people(previous)

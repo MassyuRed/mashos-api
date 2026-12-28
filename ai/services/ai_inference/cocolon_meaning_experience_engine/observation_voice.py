@@ -1120,6 +1120,36 @@ def _brief_contrast(current):
     return None
 
 
+def _declined_invitation(current):
+    """A wish and a check before declining do not imply a forced decision."""
+    if current.get('emotions') != ['悲しみ']:
+        return None
+    details = current.get('emotion_details') or []
+    if len(details) != 1 or details[0].get('type') != '悲しみ':
+        return None
+    degree = {'weak': '少し', 'medium': '', 'strong': 'とても'}.get(details[0].get('strength'))
+    words = re.fullmatch(
+        r'(?P<degree>本当に|本当は|ほんとは|ほんとうに|ずっと|すごく)?'
+        r'(?P<wish>行き|参加し)(?:たかった|たかったです)(?:けれども?|けど|のに|[。．.]\s*(?:でも|だけど)?)'
+        r'[、，]?\s*(?P<limit>(?:当日までに|それまでに)?(?:最後まで読め|読み切れ|読み終えられ|読み終われ|準備が間に合い|時間が取れ|都合がつき))'
+        r'そうに(?:は|も)?(?:なかった|ありませんでした)[。．.]?', (current.get('memo') or '').strip())
+    if not words or degree is None:
+        return None
+    from .deep_insight_decisions import InvitationReply, task_replies
+    from .spoken_words import _person
+    choices = task_replies((current.get('memo_action') or '').strip())
+    if len(choices) != 1 or not isinstance(choices[0], InvitationReply):
+        return None
+    choice = choices[0]
+    if choice.act not in ('断った', '断りました') or not choice.checked:
+        return None
+    if '読' in words['limit'] and choice.task != '読書会':
+        return None
+    wish = (words['degree'] or '') + words['wish'] + 'たかった'
+    return (f"{_person(choice.requester)}に誘われた{choice.task}、{wish}んですね。"
+            f"{choice.checked}うえでお断りしたけれど、{words['limit']}そうになかったこと、{degree}残念でしたね。")
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -1144,6 +1174,9 @@ def respectful_observation(text, request, *, initial):
         return grounded
     if initial and not any(source.get(field) for field in (
             'current_answers', 'interpretation_corrections', 'user_frame_feedback')):
+        if not source.get('past_user_records') and not source.get('watashi_map_reception') and not getattr(request, 'eius_context_json', None):
+            if invitation := _declined_invitation(current):
+                return invitation
         if getattr(request, 'brief_free_turn', False) and not source.get('past_user_records'):
             if contrast := _brief_contrast(current):
                 return contrast
