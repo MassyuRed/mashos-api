@@ -3,7 +3,10 @@ from itertools import permutations
 
 from . import activity_places as places
 from .activity_media import _TOPICS
-from .activity_series import _lead, _place_detail, _same_place, compare_places
+from .activity_series import (
+    _comparable_places, _condition_pair, _condition_readings, _lead, _place_detail, _same_place,
+    _setting_summary, compare_places,
+)
 
 
 def _contrast(a, b, left, right):
@@ -40,9 +43,7 @@ def comparison(texts, topics):
     if not 3 <= len(texts) <= 8 or len(topics) != len(texts):
         return
     scenes = [places.read(text) for text in texts]
-    if (not all(s and s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
-            or len({s.plain for s in scenes}) != 1
-            or len({places._place_key(s.place) for s in scenes}) != len({s.place for s in scenes})
+    if (not _comparable_places(scenes, topics)
             or len({(s.place, places._reason_key(s.reason)) for s in scenes}) != len(scenes)):
         return
     groups = _groups(scenes, topics)
@@ -51,9 +52,16 @@ def comparison(texts, topics):
     reading_order = [*range(len(groups)), *(g[1] for g in groups if len(g) == 2)]
     labels = [f'{s.reason}ので、{places._caption(s, t)}' for s, t in zip(scenes, topics, strict=True)]
 
+    has_condition = not all(s.wish for s in scenes)
+
     def paragraph(group):
         i = group[0]
         a = scenes[i]
+        if has_condition:
+            if len(group) == 1:
+                return _setting_summary(a, topics[i])
+            j = group[1]
+            return _condition_pair(a, scenes[j], topics[i], topics[j])
         if len(group) == 1:
             return f'{_lead(topics[i])}{a.reason}ので、{a.place}で{a.polite}。'
         j = group[1]
@@ -68,7 +76,7 @@ def comparison(texts, topics):
             i = group[0]
             topic = topics[i] if all(topics[j] == topics[i] for j in group) else None
             part = paragraph(group)
-            if topic and topic == previous:
+            if topic and topic == previous and not has_condition:
                 if len(group) == 1:
                     part = f'{scenes[i].reason}ときには、{scenes[i].place}を選びました。'
                 else:
@@ -147,6 +155,10 @@ def comparison(texts, topics):
     else:
         lead = f'{scenes[0].plain}場所も、そのときの目的も、それぞれ違っていました。'
     detail = lead + ''.join(by('reason'))
+    criterion = parts[0]
+    if has_condition:
+        brief, detail = _condition_readings([scenes[i] for i in reading_order], [topics[i] for i in reading_order])
+        criterion = brief.partition('。')[0] + '。'
     titles, saved, summaries, details, contexts = [], [], [], [], []
     for group in groups:
         i = group[0]
@@ -166,17 +178,17 @@ def comparison(texts, topics):
                   for g, t in zip(groups, titles, strict=True)]
     captions = [''.join(paragraphs([a, b])) if len(a) + len(b) > 2 else paragraph(a + b)
                 for a, b in zip(groups[:-1], groups[1:], strict=True)]
-    if (len(set(titles)) != len(groups) or max(map(len, titles + saved)) > 80 or len(parts[0]) > 160
+    if (len(set(titles)) != len(groups) or max(map(len, titles + saved)) > 80 or len(criterion) > 160
             or max(len(brief), len(detail)) > 360 or max(map(len, captions)) > 160
             or max(map(len, summaries + details)) > 120):
         return
     display = {}
-    if len(scenes) >= 7 and all(topics):
+    if not has_condition and len(scenes) >= 7 and all(topics):
         plus = by('place', for_reading=True)
         premium = lead + by('reason', for_reading=True)
         if max(len(plus), len(premium)) <= 360:
             display = dict(plus_reading=plus, premium_reading=premium)
-    return dict(**display, title=f'{scenes[0].plain}場所と理由', criterion=parts[0], description=brief, detail=detail,
+    return dict(**display, title=f'{scenes[0].plain}場所と理由', criterion=criterion, description=brief, detail=detail,
                 **(dict(groups=groups) if len(scenes) > 4 else {}), titles=titles, labels=saved, summaries=summaries, details=details,
                 contexts=contexts, captions=captions)
 
@@ -240,6 +252,58 @@ def first_accounts(nodes, proof):
         return []
     return [dict(record_refs=n['record_refs'][:1], evidence_refs=n['evidence_refs'][:2],
                  title=n['title'].split('／')[0], explanation=n['explanation'].split('\n')[0]) for n in points]
+
+
+def includes_earlier_places(axis, fresh, nodes, links, previous, proofs):
+    """Verify an older unlabelled pair or isolated places against the complete new map."""
+    from .semantic_admission import _primary_structure_text_key
+    from .structure_continuity import valid_axis_proof
+
+    if (len(previous) != len(proofs) or len(previous) not in (1, 3)
+            or len(nodes) not in (3, 4) or len(links) != len(nodes) - 1
+            or axis['scope'] != 'across_records' or axis['node_refs'] != [n['node_ref'] for n in nodes]
+            or not valid_axis_proof(fresh) or fresh['factor'] != _primary_structure_text_key(axis['title'])
+            or len(fresh['contrasts']) != (3 if len(nodes) == 3 else 6)
+            or any(e['label'] != places.PLACE_EDGE or e['relation_kind'] != 'CONTEXT_CONTRAST'
+                   or [e['from_ref'], e['to_ref']] != axis['node_refs'][i:i+2] for i, e in enumerate(links))
+            or any(n['perspective'] != 'SELF' or n['node_kind'] != 'CHOICE_OUTPUT' or n['unknowns']
+                   or len(n['record_refs']) != n['evidence_badge_count']
+                   or [r['field_path'] for r in n['evidence_refs']] != ['memo', 'memo_action'] * len(n['record_refs'])
+                   for n in nodes)
+            or sorted(n['record_refs'][0] for n in nodes) != fresh['records']
+            or sorted(n['evidence_refs'][0]['evidence_id'] for n in nodes) != fresh['roots']):
+        return False
+
+    def matches(old, expected):
+        return expected and all(old.get(k) == expected[k] for k in ('title', 'criterion', 'description'))
+
+    if not any(matches(axis, result) and result['captions'] == [e['explanation'] for e in links]
+               and any(not places.read(text).wish for text in texts)
+               for result, texts, _ in reconstruct(nodes)):
+        return False
+    used = set()
+    for old, proof in zip(previous, proofs, strict=True):
+        if (not valid_axis_proof(proof) or set(proof) != {'factor', 'records', 'roots', 'contrasts'}
+                or proof['factor'] != _primary_structure_text_key(old['title'])
+                or used.intersection(proof['records'])):
+            return False
+        points = [n for n in nodes if n['record_refs'][0] in proof['records']]
+        if (len(old['node_refs']) != len(points)
+                or sorted(n['record_refs'][0] for n in points) != proof['records']
+                or sorted(r['evidence_id'] for n in points for r in n['evidence_refs'][:2]) != proof['roots']):
+            return False
+        used.update(proof['records'])
+        texts = [n['explanation'].split('\n')[0] for n in points]
+        if len(previous) == 1 and old['scope'] == 'across_records':
+            # Former comparisons did not encode a category for factual reasons.
+            if (len(texts) != 2 or all(places.read(text).wish for text in texts)
+                    or len(proof['contrasts']) != 1 or proof['contrasts'][0] not in fresh['contrasts']
+                    or not matches(old, places.comparison(texts))):
+                return False
+        elif (old['scope'] != 'in_this_record' or proof['contrasts'] or len(texts) != 1
+              or not matches(old, places._single(places.read(texts[0]), name_place=len(previous) == 3))):
+            return False
+    return True
 
 
 def replaces_excerpt(graph, axes, proofs):

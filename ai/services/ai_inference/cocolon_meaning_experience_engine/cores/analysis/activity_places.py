@@ -51,6 +51,10 @@ class _Scene:
     explained: bool = True
 
     @property
+    def wish(self):
+        return self.reason.endswith(('たかった', 'たくなかった'))
+
+    @property
     def activity(self):
         return self.place + 'で' + self.plain
 
@@ -118,7 +122,7 @@ def read(text):
     if not actor:
         action = _ME.sub('', action, count=1)
     scene = _activity(action, clause['reason'].replace('ひとりで', '一人で'))
-    if scene and scene.reason.endswith(('たかった', 'たくなかった')):
+    if scene and scene.wish:
         return _compatible_purpose(scene)
     return scene
 
@@ -234,11 +238,11 @@ def _caption(scene, topic):
 
 def _for_purpose(pair, scenes, topics):
     # Settings do not supply a missing reason or a missing branch.
-    # The two original actions and wishes were paired before this step.
+    # The two original actions and reasons were paired before this step.
     a, b = scenes
     if not (a.explained and b.explained
             and (a.reason != b.reason or (all(topics) and topics[0] != topics[1]))
-            and all(s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
+            and (all(s.wish for s in scenes) or all(topics))
             and any(topics)):
         return pair
     captions = [_caption(s, t) for s, t in zip(scenes, topics, strict=True)]
@@ -286,6 +290,10 @@ def _for_purpose(pair, scenes, topics):
         criterion = f'{left}{a.place}で、{right}{b.place}で{b.polite}。'
         description = criterion + f'どちらも、{a.reason}からです。'
         detail = f'{a.reason}とき、' + criterion
+    if not all(s.wish for s in scenes):
+        from .activity_series import _condition_readings
+        description, detail = _condition_readings(scenes, topics)
+        criterion = description.partition('。')[0] + '。'
     if (len(title) > 40 or max(map(len, labels)) > 80 or len(description) > 160 or len(detail) > 360
             or max(map(len, summaries + details)) > 120):
         return pair
@@ -374,6 +382,7 @@ def has_activity(material):
 def preview_repeated_places(material, nodes):
     """Offer RELATIONS a complete purpose to review. Never amend the final evidence."""
     from .activity_series import compare_places
+    from .activity_media import _one_topic
 
     groups = defaultdict(list)
     for entry in source_entries(material, read, open_plan=_WANT_LINK, separate=_setting):
@@ -383,7 +392,7 @@ def preview_repeated_places(material, nodes):
         if (not 3 <= len(entries) <= 8
                 or len(entries) <= 4 and len({e[3].place for e in entries}) == len(entries)
                 or len(entries) > 4 and not all(len(e[1]) == 2 for e in entries)
-                or not compare_places([e[2] for e in entries], [None] * len(entries))):
+                or not compare_places([e[2] for e in entries], [_one_topic(material, e[0]) for e in entries])):
             continue
         for _, items, _, _ in entries:
             if len(items) == 2:

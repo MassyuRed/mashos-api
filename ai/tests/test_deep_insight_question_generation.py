@@ -2932,7 +2932,7 @@ def test_unfinished_quote_does_not_assign_a_wish_or_feeling_to_the_writer():
 @pytest.mark.parametrize("theme,scene,angle,term", [
     ("人間関係", "invitation", "boundary", "どのくらいの時間なら、無理なく一緒に過ごせそう"),
     ("自分の価値観", "shared_cost", "cue", "一人分の金額"),
-    ("仕事・学び", "mentor", "boundary", "引き受けるとしたら、どこまで"),
+    ("仕事・学び", "mentor", "boundary", "どこまでなら無理なく手伝えそう"),
     ("日々の過ごし方", "messages", "boundary", "返信"),
     ("これからのこと", "long_trip", "cue", "行き先"),
 ])

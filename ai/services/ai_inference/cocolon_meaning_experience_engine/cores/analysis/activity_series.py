@@ -82,6 +82,83 @@ def _same_place(a, b, left, right):
     return _lead(left) + a.detail + _lead(right) + b.detail
 
 
+def _comparable_places(scenes, topics):
+    # A complete causal account can explain a choice through circumstances
+    # as well as a wish. Never group unrelated facts solely by activity.
+    return (all(scenes) and (all(s.wish for s in scenes) or all(t in _TOPICS for t in topics))
+            and len({s.plain for s in scenes}) == 1
+            and len({places._place_key(s.place) for s in scenes}) == len({s.place for s in scenes}))
+
+
+def _setting_summary(scene, topic):
+    # Keep the category attached to the activity, especially when the
+    # first clause already names a different location.
+    if scene.plain.startswith(('資料を', '原稿を', 'レポートを')):
+        obj, _, verb = scene.polite.partition('を')
+        what = f'学習用の{obj}' if topic == '学習' and obj == '資料' else f'{topic}の{obj}'
+        return f'{what}は、{scene.reason}ので、{scene.place}で{verb}。'
+    return f'{topic}のときは、{scene.reason}ので、{scene.place}で{scene.polite}。'
+
+
+def _condition_pair(a, b, left, right):
+    """Caption the two endpoints only, even when the body groups them differently."""
+    if left == right:
+        if a.place == b.place:
+            return _same_place(a, b, left, right)
+        if a.reason == b.reason:
+            return f'{_lead(left)}{a.place}と{b.place}のどちらで{a.plain}のも、{a.reason}からです。'
+        return _setting_summary(a, left) + f'{b.reason}ときは、{b.place}を選びました。'
+    if a.place == b.place:
+        return _setting_summary(a, left) + f'{right}でも同じ{b.place}を選んだのは、{b.reason}からです。'
+    if a.wish and b.wish:
+        # Both are aims, not results. This also handles たくなかった.
+        return (f'{_lead(left).rstrip("、")}{a.reason.removesuffix("かった")}くて{a.place}を、'
+                f'{_lead(right).rstrip("、")}{b.reason.removesuffix("かった")}くて{b.place}を選びました。')
+    return _setting_summary(a, left) + f'{right}で{b.place}を選んだのは、{b.reason}からです。'
+
+
+def _condition_readings(scenes, topics):
+    """Plus follows each setting. Premium compares circumstances and aims."""
+    entries = list(zip(scenes, topics, strict=True))
+
+    def describe(rows, *, focus=False):
+        parts = []
+        for topic in dict.fromkeys(t for _, t in rows):
+            first, *rest = [s for s, t in rows if t == topic]
+            if focus and not parts:
+                parts.append(_place_detail(first, topic))
+            else:
+                parts.append(_setting_summary(first, topic))
+            while rest:
+                a = rest.pop(0)
+                if rest:
+                    b = rest.pop(0)
+                    if a.place == b.place:
+                        parts.append(_same_place(a, b, None, None))
+                    elif a.reason == b.reason:
+                        parts.append(f'{a.reason}ときには、{a.place}と{b.place}の両方で{a.polite}。')
+                    else:
+                        parts.append(f'{a.reason}ときは{a.place}を、{b.reason}ときは{b.place}を選びました。')
+                elif first.place == a.place:
+                    parts.append(f'{a.reason}ときにも、同じ{a.place}を選びました。')
+                else:
+                    parts.append(f'{a.reason}ときに選んだのは、{a.place}でした。')
+        return ''.join(parts)
+
+    brief = describe(entries)
+    conditions = [(s, t) for s, t in entries if not s.wish]
+    wishes = [(s, t) for s, t in entries if s.wish]
+    detail = describe(conditions, focus=True)
+    while len(wishes) > 1:
+        (a, left), (b, right), *wishes = wishes
+        detail += _condition_pair(a, b, left, right)
+    if wishes:
+        (s, topic), = wishes
+        lead = '' if all(t == topic for t in topics) else _lead(topic)
+        detail += f'{lead}{s.reason}ときには、{s.place}を選びました。'
+    return brief, detail
+
+
 def compare_places(texts, topics):
     """No place is inferred from a category or from a neighbouring entry."""
     if 5 <= len(texts) <= 8:
@@ -90,9 +167,7 @@ def compare_places(texts, topics):
     scenes = [places.read(text) for text in texts]
     count = len(scenes)
     if (not 3 <= count <= 4 or count != len(topics)
-            or not all(s and s.reason.endswith(('たかった', 'たくなかった')) for s in scenes)
-            or len({s.plain for s in scenes}) != 1
-            or len({places._place_key(s.place) for s in scenes}) != len({s.place for s in scenes})):
+            or not _comparable_places(scenes, topics)):
         return
     reasons = [places._reason_key(s.reason) for s in scenes]
     if len(set(reasons)) != count:
@@ -102,6 +177,7 @@ def compare_places(texts, topics):
             labels = [t for r, t in zip(reasons, topics, strict=True) if r == reason]
             if len(labels) > 1 and (not all(labels) or len(set(labels)) != len(labels)):
                 return
+    if len(set(reasons)) != count or not all(s.wish for s in scenes):
         from .activity_place_groups import comparison
         return comparison(texts, topics)
     titles = [places._caption(s, t) for s, t in zip(scenes, topics, strict=True)]

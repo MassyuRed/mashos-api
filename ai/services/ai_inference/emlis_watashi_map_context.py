@@ -203,7 +203,7 @@ def _matching_reception(current, witnesses, records, generated, *, answered=Fals
 
 
 def _place_account(row):
-    """A completed activity and an explicit purpose in separate, whole fields."""
+    """A completed activity and an explicit reason in separate, whole fields."""
     from cocolon_meaning_experience_engine.cores.analysis.activity_media import _TOPICS
     from cocolon_meaning_experience_engine.cores.analysis.activity_places import _WANT_LINK, read
 
@@ -213,11 +213,11 @@ def _place_account(row):
     # the purpose only. All qualifiers on the action still apply.
     context = re.sub(r'したい(?:ので|から)、?$', '', memo)
     if (not isinstance(topics, list) or len(topics) != 1 or topics[0] not in _TOPICS
-            or not action or not (_WANT_LINK.search(memo) or re.search(r'た(?:くな)?かった(?:ので|から|ため)、?$', memo))
+            or not action or not (_WANT_LINK.search(memo) or re.search(r'(?:ので|から|ため)、?$', memo))
             or not source_context_allows_finite_hints(context, action)):
         return None
     scene = read(memo + action)
-    if scene and scene.reason.endswith(('たかった', 'たくなかった')):
+    if scene:
         return scene, topics[0]
 
 
@@ -315,8 +315,11 @@ async def _place_reception(owner, original, rid, report, projection, current):
         return None
     other_id, other = alternatives[0]
     setting = '勉強' if topic == '学習' else topic
-    wish = scene.reason.removesuffix('かった') + 'い'
-    text = f'{setting}では以前も、{wish}ときに{scene.place}を選んでいましたね。'
+    if scene.wish:
+        wish = scene.reason.removesuffix('かった') + 'い'
+        text = f'{setting}では以前も、{wish}ときに{scene.place}を選んでいましたね。'
+    else:
+        text = f'以前も{setting}のときに、{scene.reason}ので{scene.place}で{scene.polite}ね。'
     if same_place:
         text += f'{other.reason}ときも、同じ{scene.place}でした。'
     else:
