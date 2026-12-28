@@ -269,6 +269,40 @@ def _transfers(record):
     return actions
 
 
+_PURCHASE = re.compile(r"を(?:買[いうえおわっ]|購入|返品|返却|売[るっりら]|手放)")
+_BOUGHT = re.compile(r"を(?:(買った|買いました|購入した|購入しました)|買わなかった|買いませんでした|購入しなかった|購入しませんでした)$")
+
+
+def _purchase_scope(record):
+    """Bind an earlier explanation to one confirmed choice, including its stated condition."""
+    text = "。".join(re.sub(r"\s+", "", str(record.get(k) or "")) for k in ("memo", "memo_action"))
+    if not _PURCHASE.search(text):
+        return ()
+    if re.search(r"[「」『』“”‘’\"？?]|訂正|勘違い|取り消|やっぱり|実は|本当は|間違い|言い直|正しくは|ではな(?:い|かった(?!ので|から))|じゃな|本当の理由|返品|返却|手放", text):
+        return None
+    choice = None
+    for part in re.split(r"[。．.！!]+", text):
+        if not part:
+            continue
+        event = _PURCHASE.search(part)
+        if not event:
+            # Another sentence may itself be an explanation or a reversal.
+            if re.search(r"ため|から|ので|たくて|たかった|理由|やめ|撤回|つもり|していな|してません|嘘|取りやめ|キャンセル|売った|買わな|買ってな|買っていな|買いません|買えな|違いま|違った", part):
+                return None
+            continue
+        completed = _BOUGHT.match(part, event.start())
+        if not completed or choice is not None:
+            return None
+        # Drop only deictic time and the explicit first person. Keep any
+        # other actor, recipient, object qualifier and condition intact.
+        context = re.sub(r"^(?:今日|昨日|今回|前回)(?:は|も)、?", "", part[:event.start()])
+        context = re.sub(r"^(?:私[はが]、?)", "", context)
+        if not context or re.search(r"もし|ならば|つもり|はず|予定で|かもしれ", context):
+            return None
+        choice = context, bool(completed[1])
+    return choice
+
+
 def _different_event(today, previous, people, shared_activity):
     for sent, received in _DIRECTION:
         now = bool(sent.search(today)), bool(received.search(today))
@@ -351,6 +385,7 @@ def select_explanations(current, history, rows):
 
     text = scene(current)
     transfers = _transfers(current)
+    purchase = _purchase_scope(current)
     people, anchors = _people(text), terms(text)
     roles, names = people
     activities = set(_INTERACTION.findall(text))
@@ -366,6 +401,8 @@ def select_explanations(current, history, rows):
             # even for short entries with no shared nouns or named actors.
             # Neither the AI target nor a new motive goes into this marker.
             chosen.append(row)
+            continue
+        if purchase is None or purchase != _purchase_scope(original):
             continue
         if transfers is None or transfers != _transfers(original):
             continue

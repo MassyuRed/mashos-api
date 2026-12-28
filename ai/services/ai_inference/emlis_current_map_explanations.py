@@ -28,9 +28,10 @@ _CIRCUMSTANCE = re.compile(
     r'|が入った|が入っていた|が必要になった|が間に合わなかった)')
 _UNCLEAR = re.compile(r'訂正|違[いうっ]|ではなく|じゃなく|本当は|だけど|勘違い|ではなかった|と言|そうです|らしい|かもしれ|と言われ|例えば|もしも|けれど|けど|のでは|んじゃ|から|ので')
 _SELF = r'(?:私|わたし|僕|ぼく|自分|俺)'
-_OTHER_ACTOR = re.compile(
+_OTHER_PERSON = (
     r'(?:先輩|後輩|同僚|上司|部下|友人|友達|友だち|家族|先生|子供|子ども|息子|娘|夫|妻|'
-    r'さん|くん|ちゃん|彼|彼女|母|父|妹|弟|兄|姉)(?:は|が|も)')
+    r'さん|くん|ちゃん|彼|彼女|母|父|妹|弟|兄|姉)')
+_OTHER_ACTOR = re.compile(_OTHER_PERSON + r'(?:は|が|も)')
 _OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]')
 _CORRECTED_CAUSE = re.compile(
     r'(?P<rejected>[^。、「」]{1,68})から(?:では|じゃ)なく(?:て)?[、 ]?'
@@ -65,6 +66,7 @@ def _reason(choice, explanation):
     target, quote, _, plain, polite = choice
     obj = target + _choice_particle(plain)
     action = obj + plain
+    completed = rf'{re.escape(obj)}(?:{re.escape(plain)}|{re.escape(polite)})'
     text = explanation.strip().removesuffix('。')
     matched = re.fullmatch(rf'(?:{_SELF}が)?{re.escape(action)}のは[、 ]?'
                            r'(?P<reason>.+?)から(?:です|だ|なんです)?', text)
@@ -79,12 +81,29 @@ def _reason(choice, explanation):
             reason = correction['accepted']
             if not _personal_reason(rejected) or rejected in quote or rejected in reason:
                 return None
+    elif '。' in text:
+        # Two adjacent sentences can be one explanation. Require an
+        # explicit causal link and the entire original choice. A bare
+        # juxtaposition, a third sentence or an attributed reply is not it.
+        matched = re.fullmatch(
+            rf'(?:{_SELF}[はが]、?)?(?P<reason>[^。、\r\n]{{1,58}})。[ 　]*(?:\r?\n[ 　]*)?'
+            rf'(?:それで|だから)、?[ 　]*(?:{_SELF}[はが]、?)?{completed}', text)
+        if not matched:
+            return None
+        reason = re.sub(r'(?<=かった)です$', '', matched['reason'])
+        reason = re.sub(r'と思いました$', 'と思った', reason)
+        # Require an independent past statement before the connector.
+        # In particular, do not reinterpret an unfinished 〜たくて or
+        # silently assign another person's circumstances to the author.
+        if (not _personal_reason(reason) or re.search(r'.は', reason)
+                or (_CIRCUMSTANCE.fullmatch(reason) and re.search(_OTHER_PERSON + 'の', reason))):
+            return None
     else:
         # A person may start with the reason. Match the *whole* choice in
         # the same polarity and tense, including its object and particle.
         matched = re.fullmatch(
             rf'(?:{_SELF}[はが]、?)?(?P<reason>.+?)(?:(?:ので|から)|(?<=たくて)|(?<=たくなくて))[、 ]?'
-            rf'(?:{_SELF}[はが])?{re.escape(obj)}(?:{re.escape(plain)}|{re.escape(polite)})', text)
+            rf'(?:{_SELF}[はが])?{completed}', text)
         if not matched:
             return None
         reason = matched['reason']

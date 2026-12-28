@@ -930,6 +930,153 @@ def _one_medium(uses, topics):
     }
 
 
+def _purpose_key(use):
+    """A different way of naming a check or a listener is not a new reason."""
+    if use.base in _RECORDING:
+        if _audience(use) == 'self':
+            feature = re.search(_RECORDING[use.base][0], use.note)
+            if not feature:
+                return
+            return 'self', feature[0].replace('話すスピード', '話す速さ')
+    elif use.item in _WRITTEN and use.base in ('メモする', '書く', '記録する'):
+        aim = _aim(use)
+        if aim in ('remember', 'reread'):
+            return 'self', aim
+        if aim != 'share':
+            return
+    else:
+        return
+    who = use.note.partition('に')[0]
+    return 'other', {'友人': '友達', '友だち': '友達', '子供': '子ども'}.get(who, who)
+
+
+def _as_wish(use):
+    if not use.goal:
+        return use.note.removesuffix('かった') + 'い'
+    if use.note.endswith('ように'):
+        return use.note + 'したい'
+    if use.note.endswith('もらうために'):
+        return use.note.removesuffix('うために') + 'いたい'
+    if use.note.endswith('確かめるために'):
+        return use.note.removesuffix('るために') + 'たい'
+    return re.sub(r'(する|す)ために$', 'したい', use.note)
+
+
+def _distinct_purposes(uses, topics):
+    """Compare a shared action when more than one aim serves the same audience.
+
+    Keep the individual scenes, even when the prose groups them by reader.
+    A second wording for the same aim cannot make a second branch.
+    """
+    first = uses[0]
+    keys = [_purpose_key(s) for s in uses]
+    if (len({s.action for s in uses}) != 1 or not all(keys) or len(set(keys)) != len(uses)
+            or {key[0] for key in keys} != {'self', 'other'}):
+        return
+    # A broad audience may include a named one. Do not count them twice.
+    others = [who for target, who in keys if target == 'other']
+    if len(others) > 1 and 'みんな' in others:
+        return
+    rows = [_topic_sentences(s, t, concise=True) for s, t in zip(uses, topics, strict=True)]
+    actions, summaries, details = (list(col) for col in zip(*rows, strict=True))
+    labels = [s.note + ('、' if s.goal else 'ので、') + title for s, title in zip(uses, actions, strict=True)]
+    titles = [s.note if s.goal else _as_wish(s) for s in uses]
+    method = first.medium + first.particle
+    recording = first.base in _RECORDING
+
+    def subject(i):
+        if recording:
+            return f'{topics[i]}での{first.item}'
+        return _subject(uses[i], topics[i])
+
+    def intent(i):
+        s = uses[i]
+        return s.note if s.goal else s.note.removesuffix('かった') + 'くて'
+
+    def occasions(indices):
+        return 'や、'.join(_as_wish(uses[i]) + 'とき' for i in indices)
+
+    def pair(i, j):
+        if topics[i] != topics[j]:
+            return (f'{subject(i)}は{intent(i)}、{subject(j)}は{intent(j)}、'
+                    f'どちらも{method}{first.polite}。')
+        if not recording:
+            return (f'{subject(i)}は、{intent(i)}{method}{first.polite}。'
+                    f'{intent(j)}、書き留めたこともあります。')
+        return f'{topics[i]}では、{occasions([i, j])}に、{method}{first.item}を{first.polite}。'
+
+    def paragraph(indices):
+        i, *rest = indices
+        if not rest:
+            return summaries[i]
+        j, *tail = rest
+        text = pair(i, j)
+        if len(tail) == 2:
+            text += f'{occasions(tail)}には、{first.past}こともあります。'
+        elif tail:
+            k, = tail
+            if topics[k] != topics[j]:
+                text += summaries[k]
+            else:
+                text += f'{intent(k)}{first.past}こともあります。' if recording else (
+                    f'また、{_as_wish(uses[k])}という思いから、{method}{first.polite}。')
+        return text
+
+    groups = [[i for i, t in enumerate(topics) if t == topic] for topic in dict.fromkeys(topics)]
+    # Compare the concrete aims within each setting first. Then show why
+    # the same choice could serve both the writer and an intended audience.
+    brief = ''.join(paragraph(group) for group in groups)
+    if len(uses) == len(groups) == 3:
+        brief = pair(0, 1) + details[2]
+    personal = [i for i, key in enumerate(keys) if key[0] == 'self']
+    sharing = [i for i, key in enumerate(keys) if key[0] == 'other']
+    if recording:
+        review = '聞いて' if first.base == '録音する' else '見て'
+        purpose = f'自分で確かめたいときにも、人に{review}もらいたいときにも'
+    else:
+        purpose = '自分のために残すときにも、人に向けて残すときにも'
+    if len(groups) == 1:
+        if recording:
+            detail = (f'{topics[0]}での{first.item}を{method}{first.past}のは、'
+                      f'{occasions(personal)}でした。')
+        elif len(personal) == 2:
+            i, j = personal
+            detail = (f'{subject(i)}を{method}{first.past}のは、'
+                      f'{uses[i].purpose if uses[i].goal else uses[i].note + "から"}です。'
+                      f'{intent(j)}書き残したこともあります。')
+        else:
+            detail = summaries[personal[0]]
+        # The audience changes, the method does not. Name the concrete
+        # action without treating an intended audience as an actual one.
+        if len(sharing) == 1:
+            wish = _as_wish(uses[sharing[0]])
+            detail += f'{wish}と思ったときは、同じ{method}{first.polite}。'
+        else:
+            detail += f'{occasions(sharing)}には、同じ{method}{first.polite}。'
+    elif len(uses) == len(groups) == 3 and not recording:
+        # Name the shared method only once. Keep each purpose next to
+        # its own topic, even if the two personal uses were far apart.
+        settings = '、'.join(topics[i] + 'でも' for i in personal + sharing)
+        detail = f'{settings}、{first.item}を残すのに使っていたのは同じ{first.medium}でした。'
+        own = '、'.join(f'{topics[i]}では{intent(i)}' for i in personal)
+        detail += f'{own}、ご自身のために{first.polite}。'
+        audience = '、'.join(f'{topics[i]}では{_as_wish(uses[i])}' for i in sharing)
+        detail += f'{audience}という思いがありました。'
+    else:
+        detail = f'{purpose}、同じ{first.medium}を使っていました。'
+        detail += paragraph(personal) + paragraph(sharing)
+    captions = [pair(i, i + 1) for i in range(len(uses) - 1)]
+    criterion = brief.partition('。')[0] + '。'
+    if (max(map(len, labels + titles)) > 80 or max(map(len, captions)) > 160
+            or len(criterion) > 160 or max(len(brief), len(detail)) > 360
+            or max(map(len, summaries + details)) > 120):
+        return
+    return dict(title=f'{first.item}を{method}{first.past}目的', criterion=criterion,
+                description=brief, detail=detail, edge=MEDIA_SERIES_EDGE, titles=titles, labels=labels,
+                summaries=summaries, details=details, contexts=[['行動の目的', s.note] for s in uses],
+                captions=captions, keys=[s.medium for s in uses])
+
+
 def media_series(texts, topics):
     """Keep every evidenced use of one activity within the four-anchor limit."""
     from itertools import combinations
@@ -950,13 +1097,13 @@ def media_series(texts, topics):
         return
     tools = [s.medium for s in uses]
     if len(set(tools)) < 2 and uses[0].base not in _RECORDING:
-        return _one_medium(uses, topics)
+        return _one_medium(uses, topics) or _distinct_purposes(uses, topics)
     for i, j in combinations(range(n), 2):
         if tools[i] == tools[j]:
             if uses[i].base in _RECORDING and _audience(uses[i]) != _audience(uses[j]):
                 continue
             if topics[i] == topics[j] or uses[i].note == uses[j].note:
-                return
+                return _distinct_purposes(uses, topics)
         elif not _distinct(tools[i], tools[j]):
             return
     if uses[0].base in _RECORDING:

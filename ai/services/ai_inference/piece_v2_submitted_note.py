@@ -22,7 +22,13 @@ from piece_v2_content_policy import (
     validate_candidate_text,
 )
 from piece_v2_contract import PieceContractError
-from piece_v2_generation import PieceSourceSnapshot, saved_original_short_memo_piece
+from piece_v2_generation import (
+    _SHORT_MEMO_DEGREE,
+    _SHORT_MEMO_STATE_PREDICATE,
+    _SHORT_MEMO_THANKS,
+    PieceSourceSnapshot,
+    saved_original_short_memo_piece,
+)
 from piece_v2_safe_transform import review_piece_source_text
 
 _STOPS = tuple('。！？!?')
@@ -47,7 +53,7 @@ _RELATION = r'(?:彼女?|家族|友人|友達|同級生|先輩|後輩|同僚|上
 _ASSOCIATED_DETAIL = re.compile(
     _RELATION + r'(?:の(?:[一-龥々]{4,8}|[一-龥々]{2,5}[ァ-ヶー]{2,8})(?=[はがをにともへ、。]|$)'
     r'|の[ァ-ヶー]{2,16}(?:(?:が|は)(?:来|話|言|帰|出|連絡|訪|迎|笑|泣|合格)|[とに](?:会|話|連絡|遊))'
-    r'|(?:が|は|の)[^。！？\r\n]{0,24}?(?:と診断され|と診断を受け|で入院し|で通院し|妊娠中だ|横領(?:し|を)|窃盗(?:し|を)|逮捕され|'
+    r'|(?:が|は|の)[^。！？\r\n]{0,24}?(?:と診断され|と診断を受け|入院し|通院し|妊娠中だ|横領(?:し|を)|窃盗(?:し|を)|逮捕され|'
     r'(?:うつ病|鬱病|統合失調症|双極性障害)(?:だ|です|にな)|病歴は|診断名は|カルテ番号は))')
 _PERSON = re.compile(r'[一-龥々ぁ-ゖァ-ヶーA-Za-z](?:さん|さま|様|くん|ちゃん|君|氏|先生)')
 # もちゃんと can be part of a name (ももちゃんと遊んだ). Only a
@@ -63,8 +69,9 @@ _DOUBLE = ('"', '＂')
 # Only read a standalone family term as a relationship. Do not exempt
 # an arbitrary name ending in さん, or use this view for the visible prose.
 _FAMILY = re.compile(
-    r'(?:^|(?<=[\s、。！？!?]))(?P<prefix>(?:今日|昨日|今朝|昨夜|今夜|朝食|夕飯|夕食)(?:は|も)?|(?:私|僕|うち|実家)の)?'
-    r'お(?P<role>[父母兄姉])さん(?=[がはとのにもをへ、。！？!?]|から|$)')
+    r'(?:^|(?<=[\s、。！？!?「」『』“”"])|(?<=お[父母兄姉]さん[とも]))'
+    r'(?P<prefix>(?:今日|昨日|今朝|昨夜|今夜|朝食|夕飯|夕食)(?:は|も)?|(?:私|僕|うち|実家)の)?'
+    r'お(?P<role>[父母兄姉])さん(?=[がはとのにもをへ、。！？!?「」『』“”"]|:[「『“"]|から|$)')
 _PRIVATE_REQUEST = re.compile(r'(?:公開|投稿|共有|転載)しないで|(?:誰|他の人)にも?言わないで')
 _UNQUOTE = str.maketrans('', '', '「」『』“”"')
 # Keep an unlabelled name out of the new literal layouts. A run of kanji
@@ -79,6 +86,44 @@ _PERSONAL_CONTEXT = re.compile(
     r'|' + _RELATION + r'の(?:[ぁ-ゖ]{2,5}|[一-龥々]{2})[とに](?:会|話|遊|連絡|電話)'
     r'|(?:お[父母兄姉]さん|家族|父|母|兄|弟|姉|妹)の(?:会社|職場|学校)[はが:=]'
     r'(?:[一-龥々ァ-ヶーA-Za-z]{3,}|[ぁ-ゖ]{2,10}(?:学園|高校|大学|商事|製作所|株式会社))')
+
+# A transcript can name someone without a suffix. Inspect the written labels
+# before removing quotation marks, including a name split by a line break.
+_TURN_LABEL = re.compile(r'([一-龥々ぁ-ゖァ-ヶーA-Za-z・]+):')
+_GENERIC_LABEL = re.compile(
+    _RELATION + r'|私|わたし|僕|ぼく|俺|自分|相手|友だち|お[父母兄姉]さん')
+_SHORT_SPEAKER = re.compile(
+    r'(?:^|[。！？!?「」『』“”"])'
+    r'([一-龥々]{1,6}|[ァ-ヶー]{2,16}|[A-Za-z]{2,20}|[ぁ-ゖ]{2,8}?)(?:[がは]?(?=[「『“"])'
+    r'|、(?=ありがとう|おはよう|聞いて|またね|お疲れ|おやすみ|ごめん))')
+_TURN_CONTEXT = re.compile(
+    r'今日|昨日|明日|今|今朝|今夜|今度|きょう|やっと|ようやく|さっき|また|'
+    r'じゃなくて?|ではなくて?|やっぱり|それとも|または|って|とか|なのに')
+_SPEECH_IDENTITY = re.compile(
+    _POSSIBLE_NAME + r'(?:[「『“]|[がは](?:[「『“"]|言[いうっわ]|聞[いく]|答え|返し|話[しす]|尋ね|笑[っう]|来る[？?]))'
+    r'|(?:私は|僕は|俺は)' + _POSSIBLE_NAME + r'です[。！!]?[」』”"]'
+    r'|[「『“"]' + _POSSIBLE_NAME + r'(?:、|[」』”"](?:と|って)(?:名乗|呼|紹介))'
+    r'|[「『“"](?:[一-龥々]{4,6}|[一-龥々]{2,4}[ぁ-ゖァ-ヶー]{2,4})[」』”"](?:と|って)答え'
+    r'|[「『“"][一-龥々ぁ-ゖァ-ヶーA-Za-z]{2,16}(?:です|だよ)[。！!]?[」』”"](?:と|って)(?:名乗|返事|返信|自己紹介)'
+    r'|(?:本名|名前|氏名)(?:は|が|:)[ぁ-ゖ]{2,10}[。！!]?[」』”"]')
+
+# A standalone reaction or self-correction can end at the submitted stop.
+# Match the entire entry, so a person's name followed by ! is not a reaction.
+_INTERJECTION = r'(?:[あえおう][あぁえぇおぉうぅ]*|うわ[あぁ]*|は[あぁ]+|よし|ほっ|やっと)[ー〜っ]*'
+_BRIEF_STATE = (
+    r'(?:(?:今|いま|今日|きょう)(?:は|も)[、,]?)?(?:(?:まだ|もう|ちょっと)[、,]?)?'
+    r'(?:無理|むり|限界|だめ|ダメ|平気|大丈夫|行ける|行けない)(?:です|かも)?')
+_SUBMITTED_REACTION = re.compile(
+    rf'(?:{_INTERJECTION}(?:、もう)?|お疲れ(?:様|さま)|もういい|'
+    rf'(?:(?:{_INTERJECTION}[、,]|{_BRIEF_STATE}[。！!]\s*(?:いや|ううん|やっぱり)[、,]?))?'
+    rf'{_BRIEF_STATE})[。！？!?]+')
+# Reuse only complete predicates and greetings. The wider diary subject
+# matcher would accept a person's name before the feeling. A question mark
+# remains a question, never evidence for a newly inferred assertion.
+_BRIEF_EXCLAMATION = re.compile(
+    rf'(?:(?:今|今日|今朝|今夜)(?:は|も)?[、，,]?)?'
+    rf'(?:{_SHORT_MEMO_STATE_PREDICATE}|{_SHORT_MEMO_DEGREE}(?:だる|怠)(?:い|かった|くない|くなかった)(?:です)?)'
+    rf'|{_SHORT_MEMO_THANKS.pattern}|(?:明日|来週|次)から[、，,]?(?:また)?(?:頑張|がんば)(?:る|ろう|ります)')
 
 
 def _layout_units(lines):
@@ -124,6 +169,14 @@ def _blocks(lines):
 def private_note_details(text: str) -> bool:
     normalized = unicodedata.normalize('NFKC', text)
     joined = ''.join(normalized.split())
+    if any(q in joined for q in '「『“"'):
+        if any(not _GENERIC_LABEL.fullmatch(label) for label in _TURN_LABEL.findall(joined)):
+            return True
+        if any(not (_GENERIC_LABEL.fullmatch(label) or _TURN_CONTEXT.fullmatch(label))
+               for label in _SHORT_SPEAKER.findall(joined)):
+            return True
+        if _SPEECH_IDENTITY.search(joined) or _PERSONAL_CONTEXT.search(_ADVERB.sub(' ', joined.translate(_UNQUOTE))):
+            return True
     return any(_IDENTIFIER.search(view) or _ASSOCIATED_DETAIL.search(view) or _PRIVATE_REQUEST.search(view)
                or _PERSON.search(_COMMON.sub(' ', _ADVERB.sub(' ', view)))
                for view in (normalized, joined, joined.translate(_UNQUOTE)))
@@ -161,8 +214,11 @@ def saved_submitted_note(source: PieceSourceSnapshot) -> PieceArtifact | None:
         if not lines:
             return None
         creator = _CREATOR.match(lines[0])
-        preserve = (lines != original_lines or any(mark in raw for mark in _DOUBLE)
-                    or _FAMILY.search(raw) or _ADVERB.search(raw))
+        emphatic = (len(lines) == 1 and lines[0].endswith(('!', '！', '?', '？'))
+                    and _BRIEF_EXCLAMATION.fullmatch(lines[0].rstrip('！!？?')))
+        preserve = (lines != original_lines or any(mark in raw for mark in (*_DOUBLE, '『', '“'))
+                    or _FAMILY.search(raw) or _ADVERB.search(raw) or emphatic
+                    or _SUBMITTED_REACTION.fullmatch(raw.strip()))
         if preserve:
             compact = ''.join(unicodedata.normalize('NFKC', raw).split()).translate(_UNQUOTE)
             if _PERSONAL_CONTEXT.search(_ADVERB.sub(' ', compact)):

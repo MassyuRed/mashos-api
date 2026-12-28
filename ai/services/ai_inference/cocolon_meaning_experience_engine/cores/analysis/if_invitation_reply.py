@@ -4,7 +4,7 @@ import re
 from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_conflict
 from .short_answers import (
     _COST_PAIR, _DISH, _FOOD_EVENTS, _PAST_COST, _PAST_DISH, _PAST_PREP, _READING_PREP, _READING_TASK,
-    _STUDY_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER, plain_past,
+    _STUDY_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER, _WEATHER_CHECK, _cue_items, plain_past,
 )
 
 
@@ -86,8 +86,11 @@ _COST_CLAIM = re.compile(
     r'予算(?:内|オーバー|を(?:超え(?:る|た|ている|ています|そう)|上回る)|に収ま(?:る|った|らない))'
     r'(?:です|な|だ)?' + _CAUSE)
 _WEATHER_CLAIM = re.compile(
-    r'(?:(?:雨|雪)(?:の予報|が降る|が降りそう)|天気予報が(?:雨|雪)|'
-    r'(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ))(?:だ|です|な)?' + _CAUSE)
+    r'(?:(?:雨|雪)(?:の予報|が降る(?:予報)?|が降りそう)|天気予報が(?:雨|雪)|'
+    r'(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ)|'
+    r'(?:強風|大雨|大雪|風の強さ|寒さ|暑さ)が(?:心配|不安)|'
+    r'(?:(?:強風|大雨|大雪)(?:の予報)?|(?:風が強い|風が強くなる|雨が強くなる|気温が下がる)(?:予報)?))'
+    r'(?:だ|です|な)?' + _CAUSE)
 _DISH_CLAIM = re.compile(
     rf'{_DISH}[がは](?:ない|ありません|ある|あります|あった|なかった|見つかる|見つからない|見つかった|見つからなかった)' + _CAUSE)
 _PREP_CLAIM = re.compile(
@@ -415,8 +418,15 @@ def _planning_questions(intent, limits, arrivals):
         rf'(?:今回[はも]、?)?(?:メニューに)?(?P<dish>{_DISH})があるか(?:どうか)?'
         r'(?:確かめ|調べ|確認し)てから、?(?:どう)?返事を(?:し|するか考え)たい(?:です)?。?',
         intent[opening.end():])
+    weather = re.fullmatch(_WALKING_EVENTS, opening['activity']) and re.fullmatch(
+        r'(?:今回[はも]、?)?(?P<checks>[^。、]{1,40})を(?:確かめ|調べ|確認し)てから、?'
+        r'(?:どう)?返事を(?:し|するか考え)たい(?:です)?。?', intent[opening.end():])
+    # These are things the person wants to check, never a forecast carried
+    # over from an earlier invitation or inferred from a theme answer.
+    if weather and not _cue_items(weather['checks'], _WEATHER_CHECK):
+        weather = None
     replies = invitation_deadlines(limits)
-    if (not (wish or study or meal) or len(replies) > 1 or len(arrivals) > 1
+    if (not (wish or study or meal or weather) or len(replies) > 1 or len(arrivals) > 1
             or len(replies) + len(arrivals) != len(limits)):
         return {}
     by = replies[0] if replies else ''
@@ -429,6 +439,22 @@ def _planning_questions(intent, limits, arrivals):
                 f'{clock}までに帰れるかも確かめ、')
         alternative = (f'{clock}までに帰りたいという希望もあります。' if preferred else
                        f'{clock}までに帰れるかも確認します。')
+    if weather:
+        checks = weather['checks']
+        return {
+            '休む時間を残す自分':
+                f'{event}に向けて、{checks}を調べ、無理なく歩けそうな時間を考えます。'
+                f'{time}{by}返事をします。'
+                '帰ってから休む時間も残すなら、どんなペースで歩きたいですか？',
+            '自分の希望を確かめる自分':
+                f'{event}で{peer}と一緒に歩くところを思い浮かべます。'
+                f'{checks}を調べ、{time}{by}返事をします。'
+                'どんな天気なら、一緒に歩くのを楽しみにできそうですか？',
+            '別の日を提案する自分':
+                f'{event}について、{checks}を調べます。{time}{by}{peer}に返事をします。'
+                '歩くのが難しそうなら、別の日に会うことを提案してみます。'
+                '会える日を改めて選ぶなら、何を大切にしたいですか？',
+        }
     if meal:
         dish = meal['dish']
         return {

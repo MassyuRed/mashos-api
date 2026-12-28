@@ -1,0 +1,268 @@
+"""Distinguish the choice, two feelings, and an intention to try something later."""
+
+import json
+import pytest
+from test_emlis_receiving_news import _start, _continue, answer, run
+from test_emlis_receiving_news import natural_questions as natural_questions, qdb as qdb
+from cocolon_meaning_experience_engine import purchase_outlook as view
+from test_emlis_premium_watashi_map import (
+    _mapped_thread,
+    _active_application_owner,
+    QWEN_9B_NATURAL_ALIAS,
+    NaturalReply,
+)
+from test_emlis_premium_watashi_map import (
+    _synthetic_consent as _synthetic_consent,
+    choice_sql_source as choice_sql_source,
+    sql_source as sql_source,
+)
+
+CASES = [
+    (
+        "うれしいけど、少し不安",
+        "予算内だったので、私はミシンを買いました。",
+        "趣味",
+        {"喜び": "strong", "不安": "weak"},
+        [
+            "使いこなせるか心配です。",
+            "自分で服を作ってみたかったからです。",
+            "まずは小さな袋を作りたいです。",
+        ],
+    ),
+    (
+        "楽しみ。でも、ちょっと心配。",
+        "置く場所があったので、私は電子ピアノを買った。",
+        "生活",
+        {"不安": "weak", "喜び": "medium"},
+        [
+            "練習する時間が取れるか心配です。",
+            "好きな曲を弾けることです。",
+            "休日に少しずつ練習したいです。",
+        ],
+    ),
+    (
+        "不安だけど、楽しみ",
+        "一眼レフを買った",
+        "趣味",
+        {"不安": "medium", "喜び": "strong"},
+        [
+            "うまく撮れるか不安です。",
+            "星空を撮ることです。",
+            "まずは近くの公園で試したいです。",
+        ],
+    ),
+    (
+        "嬉しい。でも、不安もある",
+        "予算に収まったので、私はパソコンを買いました。",
+        "仕事",
+        {"喜び": "medium", "不安": "medium"},
+        [
+            "設定ができるかどうかです。",
+            "家でも編集したかったからです。",
+            "説明書を読みたいです。",
+        ],
+    ),
+    (
+        "少し心配。でもうれしい",
+        "カメラを買いました",
+        "学習",
+        {"喜び": "medium", "不安": "weak"},
+        ["まだよくわかりません。"],
+    ),
+    (
+        "楽しみだけど少し不安",
+        "替え糸が店頭受取の対象だったので、私は織り機を買いました。",
+        "生活",
+        {"喜び": "medium", "不安": "weak"},
+        [
+            "一人で使えるか心配です。",
+            "自分の好きな色で織ることです。",
+            "最初は先生と一緒に試したいです。",
+        ],
+    ),
+    (
+        "うれしいけどちゃんと使えるか不安",
+        "カメラを買った",
+        "趣味",
+        {"喜び": "medium", "不安": "medium"},
+        [
+            "前に失敗したからです。",
+            "子どもの写真を撮りたかったからです。",
+            "休みの日に撮影したいです。",
+        ],
+    ),
+    (
+        "うれしいけど、心配",
+        "ギターを買った",
+        "趣味",
+        {"喜び": "strong", "不安": "medium"},
+        [
+            "続けられるか心配です。",
+            "ずっと弾いてみたかったからです。",
+            "毎日少しずつ弾きたいです。",
+        ],
+    ),
+]
+
+
+@pytest.mark.parametrize("tier", ["free", "plus", "premium"])
+@pytest.mark.parametrize("idx", range(len(CASES)))
+def test_real_turns(natural_questions, qdb, monkeypatch, tier, idx):
+    memo, event, cat, moods, answers = CASES[idx]
+    current = dict(
+        memo=memo,
+        memo_action=event,
+        category=[cat],
+        emotions=list(moods),
+        emotion_details=[dict(type=k, strength=v) for k, v in moods.items()],
+    )
+    user, key, svc, dto = _start(qdb, natural_questions, monkeypatch, tier, current)
+    target = min(len(answers), {"free": 0, "plus": 1, "premium": 3}[tier])
+    prompts = []
+    for i, response in enumerate(answers[:target]):
+        if i:
+            dto = _continue(svc, user, dto)
+        assert not dto["current_observation"]
+        assert dto == run(svc.get(user, key))
+        prompt = dto["pending_question"]["text"]
+        assert prompt.endswith("？") and prompt not in prompts
+        if i == 0:
+            assert ("きっかけ" if idx == 6 else "気がかり") in prompt
+        prompts.append(prompt)
+        dto = run(answer(svc, user, dto, response, f"purchase-{i}"))
+    assert dto == run(svc.get(user, key))
+    assert (
+        dto["state"] == "COMPLETED"
+        and dto["issued_count"] == target
+        and not dto["can_continue"]
+    )
+    text = dto["current_observation"]["text"]
+    assert "引き受けた" not in text and "嫌われた" not in text
+    reading = view.read(current)
+    assert all(word in text for word in (reading.tool, reading.worry, reading.joy))
+    if not target:
+        assert text.count("。") <= 2
+    elif idx != 4:
+        assert answers[0][:4] in text
+    if target == 3:
+        assert answers[1][:4] in text and answers[2][:4] in text
+    elif idx != 4:
+        assert answers[2][:4] not in text
+    assert "使えたんですね" not in text and "もう自分で" not in text
+
+
+@pytest.mark.parametrize(
+    "other",
+    [
+        "娘も自分で撮ること",
+        "子どもが撮ることです",
+        "友人は撮りたい",
+        "花子も明日使いたい",
+        "私はやっぱり買わずに借りたい",
+    ],
+)
+def test_unattributable_answer(other):
+    item = view.parse("うれしいけど、不安", "カメラを買った")
+    first = ["うまく撮れるか心配です"]
+    assert not view.answers_for(item, first + [other])
+    assert not view.answers_for(item, first + ["空の写真を撮ることです", other])
+
+
+def test_separate_tense_and_subject():
+    item = view.parse("うれしいけど、不安", "カメラを買った")
+    for hope in ("空の写真を撮ることです", "ずっと夜景を撮りたかったからです"):
+        answers = view.answers_for(item, ["うまく撮れるか心配です", hope])
+        text = view._compose(item, answers, "趣味", "写真教室でカメラを使ってみた")
+        assert text.index("写真教室") < text.index(hope[:3])
+        assert "買ったことが空の写真" not in text
+    assert not view.parse("うれしいけど、不安", "妹がカメラを買った")
+    assert not view.parse("うれしいけど、不安", "カメラを買いたい")
+    assert not view.parse(
+        "うれしいけど、不安",
+        "カメラを買った",
+        dict(emotions=["不安"], emotion_details=[dict(type="不安", strength="medium")]),
+    )
+
+
+@pytest.mark.parametrize("tier", ["premium", "plus"])
+def test_history_strength_and_map_after_answer(choice_sql_source, monkeypatch, tier):
+    history = "体験教室で織り機を使ってみました。"
+    db, owner, current, earlier, later, report, insert, svc, calls, _ = _mapped_thread(
+        choice_sql_source,
+        monkeypatch,
+        history,
+        target="織り機",
+        positive="替え糸が店頭受取の対象だった",
+        negative="替え糸が店頭受取の対象ではなかった",
+    )
+    insert(
+        current,
+        "0 seconds",
+        "楽しみだけど少し不安",
+        "替え糸が店頭受取の対象だったので、私は織り機を買いました。",
+        "不安",
+        "weak",
+    )
+    assert "code" not in db.query(
+        "update public.emotions set emotions=array['喜び','不安'],emotion_details=$2 where id=$1",
+        [
+            current,
+            json.dumps(
+                [
+                    dict(type="喜び", strength="medium"),
+                    dict(type="不安", strength="weak"),
+                ]
+            ),
+        ],
+    )
+    assert "code" not in db.query(
+        "update public.profiles set subscription_tier=$2 where id=$1", [owner, tier]
+    )
+
+    async def provider(material):
+        calls.append(json.loads(material.material_json))
+        return NaturalReply(
+            "もう自分で織れたんですね。",
+            QWEN_9B_NATURAL_ALIAS,
+            material.source_prefix_ref,
+        )
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    svc = _active_application_owner(monkeypatch, provider, "paid", initial_follow=True)
+    dto = run(svc.start(owner, current))
+    for i, response in enumerate(
+        [
+            "一人で使えるか心配です。",
+            "自分の好きな色で織ることです。",
+            "最初は先生と一緒に試したいです。",
+        ][: 3 if tier == "premium" else 1]
+    ):
+        if i:
+            dto = _continue(svc, owner, dto)
+        assert dto["pending_question"], dto["state"]
+        dto = run(answer(svc, owner, dto, response, f"R-{i}"))
+    assert dto == run(svc.get(owner, current))
+
+    text = dto["current_observation"]["text"]
+    assert "もう自分で織れた" not in text
+    assert all(
+        x in text
+        for x in (
+            "体験教室",
+            "一人で使えるか",
+            "替え糸",
+            "ひとつ前の記録",
+            "今回の不安",
+        )
+    )
+    for detail in ("自分の好きな色", "先生と一緒に", "対象外", "決め手"):
+        assert (detail in text) == (tier == "premium")
+    if tier == "premium":
+        assert "code" not in db.query(
+            "update public.emotions set is_secret=true where id=$1", [earlier]
+        )
+        reopened = run(svc.get(owner, current))
+        after = reopened["current_observation"]["text"]
+        assert "決め手" not in after and "対象外" not in after
+        assert "先生と一緒に" in after and "今回の不安" in after
+    assert len(calls) == 1

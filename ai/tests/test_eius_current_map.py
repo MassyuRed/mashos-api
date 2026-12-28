@@ -221,7 +221,21 @@ def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_sourc
         assert '練習の間を空けたくなかった' in revised['content_text']
         assert '練習の間を空けたくなかった' in revised['meta']['edges'][0]['explanation']
         assert '家族にも教え' not in str(revised) and '家でも練習' not in str(revised)
-        change('delete', 4)
+        change('edit', 4, '自分で布を織りたかった。それで、織り機を買いました。')
+        connected = read()
+        assert '自分で布を織りたかった' in connected['content_text'] and '練習の間' not in str(connected)
+        assert '自分で布を織りたかった' in connected['meta']['nodes'][0]['explanation']
+        assert '自分で布を織りたかった' in connected['meta']['edges'][0]['explanation']
+        assert connected['meta']['nodes'][1] == original['meta']['nodes'][1]
+        change('pause', 5)
+        assert read() == original
+        change('resume', 6)
+        assert read() == connected
+        change('edit', 7, '母が自分で布を織りたかった。だから、織り機を買いました。')
+        assert read() == original
+        change('edit', 8, '自分で布を織りたかった。だから、織り機を買いました。')
+        assert read() == connected
+        change('delete', 9)
         assert read() == original
 
 
@@ -273,3 +287,60 @@ def test_stated_circumstance_cannot_acquire_another_actor_or_intention(draft):
     assert projection.receive_choice_purpose(packet, comment, draft) == '予定が重なったので、係を断ったんですね。'
     accurate = '係を断ったのは、予定が重なったからだったんですね。'
     assert projection.receive_choice_purpose(packet, comment, accurate) == accurate
+
+
+@pytest.mark.parametrize('link', ['それで、', 'だから、', 'だから', '\r\n　それで、'])
+@pytest.mark.parametrize('reason, expected', [
+    ('自分で服を作りたかった', '自分で服を作りたかった'),
+    ('私は、家でも練習したかったです', '家でも練習したかった'),
+    ('修理を人に頼みたくなかった', '修理を人に頼みたくなかった'),
+    ('通学用の袋を縫いたいと思いました', '通学用の袋を縫いたいと思った'),
+    ('前のミシンが壊れた', '前のミシンが壊れた'),
+])
+def test_two_sentences_need_an_explicit_link_and_a_completed_action(link, reason, expected):
+    memo = '替え針が店頭受取の対象だったので、私はミシンを買いました。'
+    choice = _written_choice({'memo': memo}, 'memo')
+    for act in ('ミシンを買いました。', '私は、ミシンを買った。'):
+        assert projection._reason(choice, reason + '。' + link + act) == ('ミシンを買った', expected)
+
+
+@pytest.mark.parametrize('note', [
+    '自分で服を作りたかった。ミシンを買いました。',
+    '自分で服を作りたかった。それから、ミシンを買いました。',
+    '自分で服を作りたくて。だから、ミシンを買いました。',
+    '妹は自分で服を作りたかった。だから、ミシンを買いました。',
+    'あいは自分で服を作りたかった。だから、ミシンを買いました。',
+    '友達が服を作りたかった。それで、ミシンを買いました。',
+    '妹のミシンが壊れた。だから、ミシンを買いました。',
+    '自分で服を作りたかった。それで、家族がミシンを買いました。',
+    '自分で服を作りたかった。それで、ミシンを買いませんでした。',
+    '自分で服を作りたかった。だから、ミシンを買ったわけではありません。',
+    '自分で服を作りたかった。だから、ミシンを買いたいです。',
+    '自分で服を作りたかった。だから、ミシンを買う予定です。',
+    '自分で服を作りたかった。それで、別のミシンを買いました。',
+    '自分で服を作りたかった。それで、布を買いました。',
+    '「自分で服を作りたかった。それで、ミシンを買いました。」',
+    '自分で服を作りたかった。だから、ミシンを買ったそうです。',
+    '自分で服を作りたかった。それで、ミシンを買いました。訂正、買っていません。',
+    '訂正、服を作りたかった。だから、ミシンを買いました。',
+    '前の話です。服を作りたかった。だから、ミシンを買いました。',
+    '服を作りたかった。やっぱり違います。だから、ミシンを買いました。',
+    '服を作りたかった。それで、ミシンを買いました。家族の話です。',
+    '重たかった。それで、ミシンを買いました。',
+])
+def test_two_sentences_cannot_strip_a_speaker_a_qualification_or_a_correction(note):
+    current = {'memo': '替え針が店頭受取の対象だったので、私はミシンを買いました。'}
+    assert projection._reason(_written_choice(current, 'memo'), note) is None
+    packet = dict(current=current, interpretation_corrections=[{}])
+    assert projection.receive_choice_purpose(packet, note, '原文') == '原文'
+
+
+def test_negative_choice_and_stated_wish_do_not_imply_the_wish_came_true():
+    current = {'memo': '替え針が店頭受取の対象ではなかったので、私はミシンを買いませんでした。'}
+    choice = _written_choice(current, 'memo')
+    note = '今のミシンを使い続けたかった。だから、ミシンを買いませんでした。'
+    assert projection._reason(choice, note) == ('ミシンを買わなかった', '今のミシンを使い続けたかった')
+    assert projection._reason(choice, note.replace('買いませんでした', '買った')) is None
+    packet = dict(current=current, interpretation_corrections=[{}])
+    rendered = projection.receive_choice_purpose(packet, note, '使い続けられたんですね。')
+    assert rendered == '今のミシンを使い続けたくて、ミシンを買わなかったんですね。'

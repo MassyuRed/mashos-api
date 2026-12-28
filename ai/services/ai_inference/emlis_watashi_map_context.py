@@ -396,7 +396,9 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
         return None
     current = _answered_choice(original, answers) if answers else None
     answered = current is not None
-    if not answered and all(_keeps_original_choice(answer) for answer in answers):
+    from cocolon_meaning_experience_engine.purchase_outlook import keeps_choice
+    pending_use = not answered and keeps_choice(original, answers)
+    if not answered and (pending_use or all(_keeps_original_choice(answer) for answer in answers)):
         current = _current_choice(original)
     place = _place_account(original) if current is None and not answers else None
     if current is None and place is None:
@@ -427,6 +429,14 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
     if len(matched) != 1:
         return None
     witnesses, line = matched[0]
+    if pending_use and current[3]=='買った' and (pickup := _PICKUP.fullmatch(_choice_condition_key(current[2][0]))):
+        # The two checked witnesses already establish a contrast. Express
+        # it once, without repeating the current purchase or its feelings.
+        if pickup['ending']=='だった':
+            part = pickup['part']
+            line = (f"以前、{current[0]}を買わなかったときは、{part}が店頭受け取りの対象外でしたね。"
+                    f"今回も含めて、{part}を店頭で受け取れるかどうかが、"
+                    "選ぶときの決め手になっていたんですね。")
     ids = [record for record, _ in witnesses]
     used_records = {record: records[record] for record in (*ids, rid)}
     return {'text': line, 'binding': {'report_id': report['id'], 'generated_at': report['generated_at'],

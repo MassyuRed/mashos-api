@@ -193,13 +193,20 @@ _VISIT_REASON = (
 _WALKING_EVENTS = r'(?:ハイキング|登山|山登り|散策)'
 _WALKING_WEATHER = (
     r'(?:(?:雨|雪)の予報だった|天気予報が(?:雨|雪)だった|(?:雨|雪)が降りそうだった)'
-    r'|(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ)だった')
+    r'|(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ)だった'
+    r'|(?:(?:強風|大雨|大雪)の|風が強い|風が強くなる|雨が強くなる|(?:雨|雪)が降る|気温が下がる)予報だった'
+    r'|(?:強風|大雨|大雪|風の強さ|寒さ|暑さ)が(?:心配|不安)だった')
 _FOOD_EVENTS = r'(?:食事|夕食|昼食|ランチ|外食|ご飯|お昼)'
 _DISH = r'(?:食べられる|食べたい)(?:料理|もの|物|メニュー)'
 _PAST_DISH = rf'(?:メニューに(?:は)?)?{_DISH}が(?:なかった|あった|見つからなかった|見つかった)'
 _FOOD_CHECK = re.compile(
     r'(?:料理の)?(?:量|値段|価格|辛さ|味付け|大きさ|ボリューム|食材|材料|調理方法|調理法)'
     r'|(?:使われている|使っている)(?:食材|材料)|何が入っているか|どのくらい辛いか')
+_EXPECTATION_CHECK = re.compile(
+    r'(?:(?:自分の)?(?:体調|気持ち|予定|負担)|(?:相手|周囲|周り|自分|家族)への影響|'
+    r'(?:自分が|自分で)?納得できるか(?:どうか)?|(?:あとで|後で)?後悔しないか(?:どうか)?|無理なく続けられるか(?:どうか)?)')
+_LEARNING_CHECK = re.compile(
+    r'(?:仕事|趣味|日常生活|普段の生活|学校|今の仕事|職場)(?:で使えるか|で役立つか|に生かせるか|に活かせるか)(?:どうか)?')
 _BOOK_CHECK = re.compile(
     r'(?:本の)?(?:表紙|裏表紙|帯|目次|あらすじ|まえがき|前書き|あとがき|後書き|書き出し|冒頭|'
     r'最初の(?:ページ|数ページ|一文|一章|章)|はじめに|開いたページ|序章|著者紹介|ページ数|文字の大きさ)')
@@ -266,7 +273,7 @@ _GAP_CHECK = re.compile(
 _WEATHER_CHECK = re.compile(
     r'(?:(?:当日|現地|帰り|行き|夕方|午前中|午後|外出先)の)?'
     r'(?:(?:雨|雪)が(?:降る|降り始める|やむ)(?:時間帯?|時刻|かどうか)|(?:いつ|何時に)(?:雨|雪)が(?:降る|降り始める|やむ)か'
-    r'|降水確率|降水量|雨量|雨の強さ|(?:最高|最低)?気温|風速|風の強さ|天気予報)')
+    r'|降水確率|降水量|降雪量|雨量|雨の強さ|(?:最高|最低)?気温|風速|風の強さ|天気予報)')
 _REVIEW_CHECK = re.compile(
     r'(?:(?:前回|前に|以前)(?:覚えた|間違えた|学んだ))?'
     r'(?:公式|要点|手順|(?:問題|例題|練習問題)の解き方|(?:英単語|単語|用語|言葉)の意味|'
@@ -291,6 +298,8 @@ def plain_past(clause):
     for ending, plain in _REASON_ENDINGS:
         if ending.endswith('した') and clause.endswith(ending):
             return clause.removesuffix(ending) + plain
+    if clause.endswith('でした') and not clause.endswith('ませんでした'):
+        return clause.removesuffix('でした') + 'だった'
     return clause
 
 
@@ -508,7 +517,9 @@ def _same_limit_kind(old, new):
            for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK, _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK,
+                               _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK,
+                               _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK, _EXPECTATION_CHECK, _LEARNING_CHECK))
 
 
 def _cue_items(value, checks):
@@ -745,6 +756,10 @@ def _single_theme(theme, question, text):
         priority = re.sub(r'との約束を守りたい$', 'との約束を守ること', priority)
         if _SHIFT_PRIORITY.fullmatch(priority):
             return _TIME_TOPICS['shift'][0], _SHIFT_VALUE, priority
+    if matches('outside_expectations', 'priority'):
+        cue = re.sub(r'(?:が決め手|を基準にします|を大切にします)$', '', value)
+        if _cue_items(cue, _EXPECTATION_CHECK):
+            return '周囲の期待と自分の希望が食い違ったとき', 'どちらを優先するかを決める手がかり', cue
     if matches('changed_plans', 'priority'):
         if re.fullmatch(r'(?:(?:締め切り|締切|期限)が近い|動かせない|変更できない)(?:もの|用事|予定)', value):
             return 'その日の予定が急に変わったとき', '優先したい用事', value
@@ -770,6 +785,7 @@ def _single_theme(theme, question, text):
     # Keep a question about the weather separate from an actual forecast,
     # and a planned trip separate from an invitation already answered.
     for scene, checks, heading, criterion in (
+            ('learning_goal', _LEARNING_CHECK, '次に何を学ぶか考えるとき', '学ぶ前に確かめたいの'),
             ('library', _BOOK_CHECK, '図書館で気になる本を見つけたとき', '読むかどうかを決める前に見るの'),
             ('food', _FOOD_CHECK, '初めての料理を選ぶとき', '注文する前に知っておきたいの'),
             ('money', _PAYMENT_CHECK, '限られた予算の使い道', '使い道を決める前に確かめたい支払い'),
