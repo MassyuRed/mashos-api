@@ -2067,6 +2067,22 @@ def invitation_home_plans(limits, *, earlier=False, by_then=True, spoken=True, k
                               read=lambda match: (match['by'], bool(match['wish'])))
 
 
+def current_home_condition(field, actions):
+    """Display only a complete correction that every choice already uses."""
+    parts = list(_clauses(field))
+    if len(parts) < 2:
+        return field
+    revisions = [_BY_THEN.fullmatch(_spoken_clock(_home_text(part))) for part in parts]
+    if any(not match or bool(match['edit']) != (i > 0) for i, match in enumerate(revisions)):
+        return field
+    final = revisions[-1]
+    if not all(final['by'] + 'までに' in text for text in actions):
+        return field
+    # Reuse the last clause, including its original wish or commitment.
+    # The graph and the evidence keep every version, in source order.
+    return parts[-1][final.end('edit'):] + ('。' if field.endswith('。') else '')
+
+
 def _minutes(clock):
     hour, minute = clock.split('時')
     hour = int(hour.removeprefix('午後').removeprefix('夜'))

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import changed_arrangement, selection_result
+from . import changed_arrangement, reunion, selection_result
 
 # Only one witnessed occasion. Leave quotes, reported speech, speculation,
 # competing assessments and explanations to their own richer readers.
@@ -141,7 +141,9 @@ def _exchange_prompt(kind, answers):
     }[kind]
 
 
-def _occasion(memo, action):
+def _occasion(memo, action, *, legacy=False):
+    if not legacy and (contact := reunion.parse(memo, action)):
+        return 'reunion', action, contact.question()
     if memo and action and (change := changed_arrangement.parse(memo, action)):
         return 'arrangement', action, change.question()
     if memo and action and (result := selection_result.parse(memo, action)):
@@ -199,21 +201,27 @@ def _occasion(memo, action):
     return None
 
 
-def experience(memo, action):
+def experience(memo, action, *, issued=None):
     from .emlis_question import OpenExperience
-    if found := _occasion(memo, action):
+    found = _occasion(memo, action)
+    if found and found[0] == 'reunion' and issued and found[2] != issued:
+        found = _occasion(memo, action, legacy=True)
+    if found:
         kind, subject, question = found
         return OpenExperience(question, '', subject, memo, pending=True,
                               reflection='everyday_moment', task_verb=kind)
 
 
-def read(current):
+def read(current, *, issued=None):
     from .spoken_words import _source
     data = _source({'current': current})
     if not data:
         return None
     memo, action, mood, degree, _ = data
-    scene = experience(memo, action)
+    scene = experience(memo, action, issued=issued)
+    if scene and scene.task_verb == 'reunion':
+        event = reunion.parse(memo, action)
+        return scene if event.mood == mood and (not event.amount or degree == event.amount) else None
     if scene and scene.task_verb == 'arrangement':
         change = changed_arrangement.parse(memo, action)
         return scene if change.supports(mood, degree) else None
@@ -237,6 +245,8 @@ def read(current):
 
 
 def rows(scene, answers):
+    if scene.task_verb == 'reunion':
+        return reunion.answers(scene, answers)
     if not 1 <= len(answers) <= 3:
         return None
     values = [a.strip().rstrip('。．.') for a in answers]
@@ -264,6 +274,8 @@ def rows(scene, answers):
 
 
 def prompt(scene, answers):
+    if scene.task_verb == 'reunion':
+        return reunion.prompt(answers)
     if not answers or len(answers) >= 3:
         return None
     last = answers[-1][0]
@@ -304,7 +316,7 @@ def _bound(source):
     from .spoken_words import _source
     data = _source(source)
     if (not data or any(source.get(k) for k in ('past_user_records', 'kokoro_comparison', 'watashi_map_reception'))
-            or not (scene := read(source['current']))):
+            or not (scene := read(source['current'], issued=data[4][0]['ai_question_context'] if data[4] else None))):
         return None
     memo, action, mood, degree, answers = data
     if answers:
@@ -551,6 +563,9 @@ def _reading(source, draft, *, respond=False):
         return None
     scene, (memo, action, mood, degree, answers) = bound
     kind = scene.task_verb
+    if kind == 'reunion':
+        matches = rows(scene, [a['text'] for a in answers]) if answers else []
+        return reunion.reading(scene, source['current'], degree, matches, draft)
     if kind == 'arrangement':
         matches = rows(scene, [a['text'] for a in answers]) if answers else []
         return changed_arrangement.reading(scene, source['current'], degree, matches, draft)

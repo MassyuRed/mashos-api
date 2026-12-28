@@ -2436,7 +2436,7 @@ class EmlisThreadService:
                     preserved = preserve_answered_contrast_follow(preserved, material,
                         combined_meaning=prepared_meaning if full_reply and reply_rounds == 1 else None)
                     scoped = _receive_answered_feelings_in_scope(preserved, material, final_answer=next_question is None)
-                    if full_reply and scope.premium and not correcting and reply_rounds > 1 and next_question is None:
+                    if full_reply and scope.paid and not correcting and reply_rounds and next_question is None:
                         from cocolon_meaning_experience_engine.answered_observation_scope import complete_answered_scenes
                         combined = complete_answered_scenes(scoped, material)
                         if combined != scoped:

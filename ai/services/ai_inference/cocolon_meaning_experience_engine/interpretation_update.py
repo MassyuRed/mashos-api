@@ -1,12 +1,23 @@
 """Shared interpretation of a bare disagreement on an observation or a map."""
 import re
 
+_OBJECTION = re.compile(
+    r"(?:いや|いえ|いいえ)?"
+    r"(?:(?:ここ|そこ|それ)(?:は|が|の)?|(?:こ|そ)の)?"
+    r"(?:(?:理解|解釈|受け取り方|捉え方|読み方|見方)(?:は|が|も)?)?"
+    r"(?:ちょっと|少し|なんか|やっぱり|全然)?"
+    r"(?:違う(?:な|よ|んです|と思います|と思う)?|違います(?:よ)?|違って(?:い)?ます"
+    r"|そう(?:いう(?:意味|こと))?(?:じゃ|では)(?:ない(?:です|んです|よ)?|ありません)"
+    r"|わからない|分からない|わかりません|分かりません"
+    r"|(?:そう|そういう|そんなに)?決めつけ(?:るの[をは]?|を)?"
+    r"(?:やめて(?:ほしい(?:です)?|ください)?|ないで(?:ください|ほしい(?:です)?)?|てほしくない(?:です)?))"
+)
+
 
 def needs_explanation(text: str) -> bool:
     """An objection alone cannot supply a new motive or reason."""
 
-    compact = re.sub(r"[！!？?。．.,、\s~〜ーｗ]+", "", text)
-    return bool(re.fullmatch(
-        r"(?:(?:ここ|そこ|それ)(?:は|が|の|の理解が?|の解釈が?)?)?(?:ちょっと|少し|なんか)?"
-        r"(?:違う(?:な|よ)?|違います|違ってます|そうじゃない|そうではありません|わからない|分からない|(?:そう|そんなに)?決めつけ(?:るのを?|を)?"
-        r"(?:やめて(?:ほしい)?|ないで)(?:ください)?|わかりません|分かりません)", compact))
+    # Keep a real explanation after a disagreement, even if it comes last.
+    parts = [re.sub(r"[,、，\s~〜ーｗ…]+", "", part)
+             for part in re.split(r"[！!？?。．.]+", text)]
+    return any(parts) and all(_OBJECTION.fullmatch(part) for part in parts if part)

@@ -197,8 +197,14 @@ _WALKING_WEATHER = (
 _READING_PREP = (
     r'(?:課題図書|指定された本|その本|本)を(?:読む|読んでおく|読み終える|読み切る)時間が(?:なかった|取れなかった)'
     r'|(?:課題図書|指定された本|その本|本)を(?:まだ)?(?:読み終えていなかった|読み切れなかった)')
+_EVENT_PRICE = r'(?:チケット代|入場料|入館料|観覧料|参加費|会費|食事代)'
+_TRAVEL_COST = r'(?:往復の)?交通費'
+_COST_PAIR = rf'(?:{_EVENT_PRICE}と{_TRAVEL_COST}|{_TRAVEL_COST}と{_EVENT_PRICE})'
+_PAST_COST = (
+    rf'(?:{_COST_PAIR}(?:を(?:合わせる|足す|合計する)と、?|の合計が)|(?:{_EVENT_PRICE}|{_TRAVEL_COST})が)?'
+    r'(?:予算(?:内|オーバー)だった|予算を(?:超えていた|超えた|超えそうだった)|予算に収まった)')
 _INVITATION_REASON = re.compile(
-    r'(?:(?:会費|参加費|食事代)が)?(?:予算(?:内|オーバー)だった|予算を超えていた)'
+    rf'{_PAST_COST}'
     r'|(?:帰りの(?:電車|バス)|終電|最終(?:電車|バス))に間に合(?:った|わなかった|いそうになかった|わないと思った|わなさそうだった|うか(?:不安|心配)だった)'
     r'|(?:最終(?:電車|バス)|終電)を逃しそうだった'
     r'|上映時間が長かった'
@@ -249,6 +255,10 @@ _WEATHER_CHECK = re.compile(
     r'(?:(?:当日|現地|帰り|行き|夕方|午前中|午後|外出先)の)?'
     r'(?:(?:雨|雪)が(?:降る|降り始める|やむ)(?:時間帯?|時刻|かどうか)|(?:いつ|何時に)(?:雨|雪)が(?:降る|降り始める|やむ)か'
     r'|降水確率|降水量|雨量|雨の強さ|(?:最高|最低)?気温|風速|風の強さ|天気予報)')
+_PAYMENT_CHECK = re.compile(
+    r'(?:(?:今月|来月|次回|毎月)の)?(?:家賃|光熱費|水道光熱費|水道代|電気代|ガス代|定期代|通信費|携帯代|'
+    r'生活費|交通費|食費|授業料|学費|会費|参加費|保険料|固定費|カードの(?:支払い|引き落とし))'
+    r'(?:の(?:支払日|引き落とし日|金額|支払額|合計額))?')
 _TRIP_CHECK = re.compile(
     r'(?:現地の)?(?:気候|天気|気温|交通手段|移動手段|交通費|宿泊費|物価|混雑する時期|観光名所|名物料理|見どころ|行き方)'
     r'|(?:現地|目的地|そこ)までの(?:行き方|所要時間|交通費|移動時間)')
@@ -458,7 +468,7 @@ def _same_limit_kind(old, new):
            for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _TRIP_CHECK))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _PAYMENT_CHECK, _TRIP_CHECK))
 
 
 def _theme(theme, question, text):
@@ -705,10 +715,11 @@ def _single_theme(theme, question, text):
     # Keep a question about the weather separate from an actual forecast,
     # and a planned trip separate from an invitation already answered.
     for scene, checks, heading, criterion in (
+            ('money', _PAYMENT_CHECK, '限られた予算の使い道', '使い道を決める前に確かめたい支払い'),
             ('weather', _WEATHER_CHECK, '天気によって外出の予定が変わりそうなとき', '出かけるかどうかを決める前に確かめたいの'),
             ('long_trip', _TRIP_CHECK, '行ってみたい場所への旅', '旅の計画を立てる前に知っておきたいの')):
         if matches(scene, 'cue'):
-            cue = re.sub(r'を?(?:(?:確認し|確かめ|調べ|調べておき)(?:たい|ます)|知りたい|知っておきたい)$', '', value)
+            cue = re.sub(r'を?(?:(?:確認し|確かめ|調べ)(?:ておき)?(?:たい|ます)|知りたい|知っておきたい)$', '', value)
             items = cue.split('と')
             if 1 <= len(items) <= 2 and len(set(items)) == len(items) and all(checks.fullmatch(s) for s in items):
                 return heading, criterion, cue

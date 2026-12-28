@@ -2,7 +2,7 @@
 import re
 
 from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_conflict
-from .short_answers import _READING_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER
+from .short_answers import _COST_PAIR, _PAST_COST, _READING_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER
 
 
 INVITATION_REPLY_V1 = """
@@ -79,6 +79,9 @@ _CIRCUMSTANCES = (
 _CAUSE = r'(?=ので|ため|から[、。]|ですから|ですので|という前提で|。|$)'
 
 
+_COST_CLAIM = re.compile(
+    r'予算(?:内|オーバー|を(?:超え(?:る|た|ている|ています|そう)|上回る)|に収ま(?:る|った|らない))'
+    r'(?:です|な|だ)?' + _CAUSE)
 _WEATHER_CLAIM = re.compile(
     r'(?:(?:雨|雪)(?:の予報|が降る|が降りそう)|天気予報が(?:雨|雪)|'
     r'(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ))(?:だ|です|な)?' + _CAUSE)
@@ -91,6 +94,9 @@ def invitation_conflict(context, intent, limits, material, short_reasons):
     """Keep the date of the reply separate from when the friends might meet."""
     current = '。'.join([intent, *limits])
     past = '。'.join(row['text'] for row in context)
+    if (re.search(_PAST_COST, past)
+            and set(_COST_CLAIM.findall(material)).difference(_COST_CLAIM.findall(current))):
+        return '今回の誘いに返事をする前に、費用について何を確かめたいですか？'
     if (re.search(_WALKING_WEATHER, past)
             and set(_WEATHER_CLAIM.findall(material)).difference(_WEATHER_CLAIM.findall(current))):
         return '今回の誘いに返事をする前に、天気について何を確かめたいですか？'
@@ -375,6 +381,43 @@ def _bounded_invitation(opening, wish, limits, home, *, single=False):
     }
 
 
+def _cost_questions(intent, limits, arrivals):
+    """A past cost explains the old reply. A new cost check needs today's words."""
+    opening = _INVITED.match(intent)
+    wish = re.fullmatch(
+        rf'(?:今回[はも]、?)?(?P<cost>{_COST_PAIR})(?:を(?:合わせて|足して|合計して)いくらになるか|の合計(?:額)?を)'
+        r'(?:確かめ|調べ|確認し)てから、?(?:どう)?返事を(?:し|するか考え)たい(?:です)?。?',
+        intent[opening.end():])
+    replies = invitation_deadlines(limits)
+    if (not wish or len(replies) > 1 or len(arrivals) > 1
+            or len(replies) + len(arrivals) != len(limits)):
+        return {}
+    by = replies[0] if replies else ''
+    fee, peer = wish['cost'], opening['peer']
+    event = (opening['day'] + 'の' if opening['day'] else '') + opening['activity']
+    time = alternative = ''
+    if arrivals:
+        clock, preferred = arrivals[0]
+        time = (f'{clock}までに帰りたいという希望も踏まえ、' if preferred else
+                f'{clock}までに帰れるかも確かめ、')
+        alternative = (f'{clock}までに帰りたいという希望もあります。' if preferred else
+                       f'{clock}までに帰れるかも確認します。')
+    return {
+        '休む時間を残す自分':
+            f'{event}の{fee}を合計し、帰ってからどれくらい休めるか考えます。'
+            f'{time}{by}返事をします。'
+            'お金と時間の両方にどれくらい余裕があれば、気持ちよく出かけられそうですか？',
+        '自分の希望を確かめる自分':
+            f'{fee}の合計を見て、{peer}と{event}に行きたいかを考えます。'
+            f'{time}{by}返事をします。'
+            'その金額でどんな時間を過ごせたら、行ってよかったと思えそうですか？',
+        '別の日を提案する自分':
+            f'{event}の{fee}を足してみます。{alternative}'
+            f'費用の負担が大きそうなら、{by}{peer}に会う日を変えようと提案します。'
+            '費用を抑えながら一緒に過ごすなら、何をしてみたいですか？',
+    }
+
+
 def _priority_questions(intent, limits, *, open_questions=False, home=None, arrival=False):
     """Only the author's stated aim can distinguish these ways of thinking.
 
@@ -492,10 +535,12 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
             questions = _bounded_invitation(opening, wish, limits, home, single=single)
         else:
             questions = _priority_questions(intent, limits, open_questions=open_questions, home=home, arrival=arrival)
+        if not questions and preferences and home_by and kanji:
+            questions = _cost_questions(intent, limits, arrivals)
+        elif questions and preferences and len(arrivals) == 1 and arrivals[0][1]:
+            questions = _preferred_return(_INVITED.match(intent), limits, arrivals[0][0], by_then=by_then, spoken=spoken)
         if not questions:
             return None
-        if preferences and len(arrivals) == 1 and arrivals[0][1]:
-            questions = _preferred_return(_INVITED.match(intent), limits, arrivals[0][0], by_then=by_then, spoken=spoken)
     result = []
     seen = set()
     for row in rows:

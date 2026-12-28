@@ -317,6 +317,7 @@ _COMMUNITY_CUE = ("これからのこと", "community", "cue")
 _FIRST_LIMIT = ("これからのこと", "first_step", "boundary")
 _GAP_CUE = ("日々の過ごし方", "between_tasks", "cue")
 _MORNING_CHANGE = ("日々の過ごし方", "free_morning", "change")
+_PAYMENT_CUE = ("自分の価値観", "money", "cue")
 _COST_LIMIT = ("自分の価値観", "shared_cost", "boundary")
 _MORNING_CUE = ("日々の過ごし方", "sleep", "cue")
 _SLEEP_GOAL = ("日々の過ごし方", "sleep", "boundary")
@@ -1481,6 +1482,7 @@ THEME_EDITING_FORMS = {
     ("日々の過ごし方", "rest_day", "boundary"): THEME_TARGET_FORMS["日々の過ごし方", "rest_day", "boundary"],
     **THEME_CLARIFIED_FORMS,
     _ROLE_EFFECT: "自分や周りにどんな変化があれば、その役割を選んでよかったと思えますか？",
+    _PAYMENT_CUE: "このあと必要になる支払いのうち、先に確認しておきたいのは何ですか？",
     _MORNING_CUE: "前の晩に何を確かめて、朝の支度に使える時間を見積もりますか？",
     _QUIET_LIMIT: "ほかの予定に響かない範囲で、何分くらい自分の時間を取れそうですか？",
     _MOVE_LIMIT: "ほかの用事に響かない範囲で、一回に何分くらいまで時間を取れそうですか？",
@@ -1707,6 +1709,7 @@ THEME_REDUNDANT_BODIES = {
     _FIRST_LIMIT: (THEME_TARGET_FORMS[_FIRST_LIMIT], "最初はどこまでなら無理なく取り組めそうですか？"),
     _GAP_CUE: (THEME_TARGET_FORMS[_GAP_CUE], _EARLIER_DAILY_BODIES[_GAP_CUE], "移動や準備にかかる時間を見積もるために、何を確かめますか？"),
     _MORNING_CHANGE: (THEME_TARGET_FORMS[_MORNING_CHANGE], "何をきっかけに、途中で別のことをしたくなりますか？"),
+    _PAYMENT_CUE: (THEME_TARGET_FORMS[_PAYMENT_CUE], THEME_CLARIFIED_FORMS[_PAYMENT_CUE]),
     _COST_LIMIT: (THEME_TARGET_FORMS[_COST_LIMIT], "自分が多めに払う場合、納得できる金額の上限はいくらですか？"),
     _MORNING_CUE: (THEME_TARGET_FORMS[_MORNING_CUE], THEME_CLARIFIED_FORMS[_MORNING_CUE]),
     ("日々の過ごし方", "sleep", "boundary"): (
@@ -2119,7 +2122,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], THEME_SCENES[key[0]][key[1]] + "、" + body):
             THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]]) + "、" + THEME_EDITING_FORMS[key]
-        for key in (_WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
+        for key in (_PAYMENT_CUE, _WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
         for old in THEME_REDUNDANT_BODIES[key]
         for body in (old, old.replace("、", ""))
     },
