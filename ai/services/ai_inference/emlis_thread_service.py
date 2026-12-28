@@ -1215,6 +1215,10 @@ class EmlisThreadService:
 
                 evidence['selection_reply'] = receive_named_concern(
                     original, current_reply, comparison=comparison, records=reply_history)
+            if current_reply and not evidence.get('selection_reply') and version in (
+                    _KOKORO_MIXED_STRENGTH_COMPARISON_VERSION, _KOKORO_COMBINED_STRENGTH_COMPARISON_VERSION):
+                from cocolon_meaning_experience_engine.mixed_relief import chart
+                evidence['selection_reply'] = chart(original, current_reply, comparison, STRENGTH_SCORE)
             if current_reply and reply_history and not evidence.get('selection_reply'):
                 from cocolon_meaning_experience_engine.observation_voice import receive_joy, receive_timed_relief, receive_visit
 
@@ -2578,9 +2582,13 @@ class EmlisThreadService:
             if (comparison is None and (deadline - now).total_seconds() > _KOKORO_READ_TIMEOUT + 3
                     and not any(event['payload'].get('kokoro_comparison')
                                 for event in snapshot['events'] if event['kind'] == 'OBSERVATION')):
+                from cocolon_meaning_experience_engine.mixed_relief import read as ending
+                ending_reply = candidate.text if response_stage == 'REFINED' and ending(snapshot['original']) else None
                 comparison = await self._read_kokoro_comparison(
-                    user_id, snapshot, matching_only=snapshot['tier'] == 'plus')
+                    user_id, snapshot, matching_only=snapshot['tier'] == 'plus', current_reply=ending_reply)
                 if comparison:
+                    if ending_reply:
+                        kokoro_reply = comparison.pop('selection_reply', None)
                     snapshot['kokoro_comparison'] = comparison
         if (answered_id and not correcting and not current_only and same_paid_tier
                 and response_stage == 'REFINED' and comparison and not kokoro_reply):

@@ -416,8 +416,14 @@ def reconcile_admitted_structure_order(artifact, previous_axes, previous_proof, 
         if any(edge['label'] in (TIME_EDGE, PLACE_EDGE) for edge in links):
             nodes = json.loads(graph.nodes_json)
             place_points = {e['from_ref'] for e in links if e['label'] == PLACE_EDGE}
-            prior_keys = [previous_anchors(axis, proof, current_proof, nodes)
-                          for axis, proof in zip(previous_axes, prior_keys, strict=True)]
+            if place_points and not pool and len(axes) == 1 and not counterevidence:
+                from .activity_place_groups import includes_earlier_places
+                if includes_earlier_places(axes[0], current_proof[0], nodes, links, previous_axes, prior_keys):
+                    # All earlier scenes survive in the one newly proven comparison.
+                    prior_keys = []
+            if prior_keys:
+                prior_keys = [previous_anchors(axis, proof, current_proof, nodes)
+                              for axis, proof in zip(previous_axes, prior_keys, strict=True)]
     selected = _selection([current_proof[i] for i in indices], prior_keys)
     if selected is None:
         return None

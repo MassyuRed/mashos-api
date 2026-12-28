@@ -5684,7 +5684,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         from .accepted_request import experience as accepted_request
         request_scene = accepted_request(memo.rstrip('。．.！!'), action)
         from . import receiving_news
-        news = receiving_news.read(fields)
+        from . import mixed_relief
+        news = receiving_news.read(fields) or mixed_relief.read(fields)
         if not (approved or news or (request_scene and request_scene.reflection == 'expectation')) or not re.fullmatch(
                 re.escape(spans[0].raw_text) + r'[。．.]\s*' + spans[1].raw_text
                 + r'[、，,]?\s*' + re.escape(spans[2].raw_text) + r'[。．.！!]?', memo):
@@ -5716,6 +5717,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if experience and experience.reflection in ('receiving_news', 'named_concern') and not replay_experience_reason:
         from . import receiving_news
         if not receiving_news.read(fields):
+            experience = None
+    if experience and experience.reflection == 'mixed_relief' and not replay_experience_reason:
+        from . import mixed_relief
+        if not mixed_relief.read(fields):
             experience = None
     if experience and experience.reflection == 'offered_words' and not replay_experience_reason:
         from . import offered_words, spoken_words
@@ -5956,6 +5961,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             related_act = _COULD_NOT_DECLINE.fullmatch(joined['response'])
     elif experience and len(spans) == 1 and not action and (joined := _JOINED_RESPONSE.fullmatch(first)):
         related_act = _reply_state(joined['response'])
+
+    # A single けど relation can represent the two feelings. The explicitly
+    # performed event remains separate, and only the whole memo can match.
+    if (experience and experience.reflection == 'mixed_relief' and len(spans) == 2
+            and spans[-1].source_field == 'memo' and spans[-1].raw_text == experience.feeling):
+        related_act = True
 
     if experience and experience.pending and len(spans) == 2:
         weighed = _WEIGHING_REPLY.fullmatch(spans[-1].raw_text)

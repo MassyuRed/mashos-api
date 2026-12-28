@@ -54,6 +54,7 @@ _SEQUENCE = {
     'waiting_reply': None,
     'receiving_news': None,
     'named_concern': None,
+    'mixed_relief': None,
     'offered_words': None,
     'found_words': (_REASON, _VALUE, _FUTURE),
     'received_words': (_DETAIL, _WHY, _FUTURE),
@@ -85,6 +86,9 @@ def experience(memo, action):
         return waiting
     from . import offered_words
     from . import receiving_news
+    from . import mixed_relief
+    if ending := mixed_relief.experience(memo, action):
+        return ending
     if news := receiving_news.experience(memo, action):
         return news
     if offered := offered_words.experience(memo, action):
@@ -122,6 +126,9 @@ def rows(scene, answers):
     from . import waiting_reply
     patterns = (waiting_reply.answer_sequence(scene, answers)
                 if scene.reflection == 'waiting_reply' else _SEQUENCE[scene.reflection])
+    if scene.reflection == 'mixed_relief':
+        from . import mixed_relief
+        patterns = mixed_relief.SEQUENCE
     if scene.reflection in ('receiving_news', 'named_concern'):
         from . import receiving_news
         patterns = (receiving_news.NAMED_SEQUENCE if scene.reflection == 'named_concern'
@@ -139,6 +146,9 @@ def prompt(scene, matches):
     if not matches or len(matches) >= 3:
         return None
     kind = scene.reflection
+    if kind == 'mixed_relief':
+        from . import mixed_relief
+        return mixed_relief.prompt(scene, matches)
     if kind in ('receiving_news', 'named_concern'):
         from . import receiving_news
         return receiving_news.prompt(matches)
@@ -227,6 +237,9 @@ def _focus(memo, action, mood):
 
 def messages(material):
     from . import receiving_news
+    from . import mixed_relief
+    if ending := mixed_relief.messages(material):
+        return ending
     if news := receiving_news.messages(material):
         return news
     fields = _source(material)
@@ -525,6 +538,9 @@ def receive(source, draft):
     if placed := placed_activity(source, draft):
         return placed
     from . import receiving_news
+    from . import mixed_relief
+    if ending := mixed_relief.receive(source, draft):
+        return ending
     if news := receiving_news.receive(source, draft):
         return news
     fields = _source(source)

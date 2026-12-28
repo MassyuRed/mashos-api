@@ -834,8 +834,12 @@ _DECLINE_DESK = re.compile(
     r'(?:手伝わ|担当し|引き受け|やら)ない(?:です)?)。?')
 _HELP_SPAN = (r'(?<![0-9時:])(?:([1-9][0-9]?)時間(?:(半)|([0-5]?[0-9])分)?|([1-9][0-9]{0,2})分間?)'
               r'(?![0-9]|間|半|後|前)')
-_HELP_LIMIT = re.compile(
-    r'(?:(?:私|自分)が)?(?:手伝える|手伝う)(?:時間|の)は' + _HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
+_MAXIMUM = r'(?:長くても|最大で?|最長で?)'
+_BOUNDED_DURATION = (
+    rf'(?:{_MAXIMUM}|(?=[0-9]+(?:時間(?:半|[0-9]+分)?|分間?)(?:まで|以内|だけ|が限度)))'
+    + _HELP_SPAN + r'(?:まで|以内|だけ|が限度)?(?:です)?')
+_HELP_LIMIT = re.compile(r'(?:(?:私|自分)が)?(?:手伝える|手伝う)(?:時間|の)は' + _BOUNDED_DURATION)
+_HELP_OFFER_LIMIT = re.compile(_MAXIMUM + _HELP_SPAN + r'(?:まで)?なら(?:無理なく)?手伝え(?:そうです|ます|る)')
 _SHIFT_LIMIT = re.compile(
     r'(?:(?:私|自分)が)?(?:(?:働ける|出勤できる|勤務できる)(?:時間|の)|勤務時間)は'
     + _HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
@@ -848,8 +852,7 @@ _OUTING_LIMIT = re.compile(
     rf'(?:(?:私|自分)が)?(?:(?:{_PERSON})と)?'
     r'(?:(?:(?:一緒に)?(?:過ごせる|いられる)|会える|参加できる|滞在できる)(?:時間|の)|'
     r'一緒に過ごす時間|参加時間|滞在時間|参加)は'
-    r'(?:(?:長くても|最大で?|最長で?)|(?=[0-9]+(?:時間(?:半|[0-9]+分)?|分間?)(?:まで|以内|だけ|が限度)))'
-    + _HELP_SPAN + r'(?:まで|以内|だけ|が限度)?(?:です)?')
+    + _BOUNDED_DURATION)
 # A positive offer of the writer's time. A three-hour event, a train ride
 # or a friend's own plans do not establish how long the writer would stay.
 _OUTING_OFFER = re.compile(
@@ -946,26 +949,46 @@ def review_conflict(text, minutes):
     return False
 
 
-def _time_allowance(fields, rule):
+def _time_allowance(fields, rule, *, strict=False):
     """A bare correction can only qualify the immediately preceding time."""
+    def match(part):
+        if rule is _HELP_LIMIT:
+            return rule.fullmatch(part) or _HELP_OFFER_LIMIT.fullmatch(part)
+        return rule.fullmatch(part)
+
     allowances = []
     previous_time = False
     for field in fields:
         for part in _clauses(_duration_text(field)):
-            span = rule.fullmatch(part)
+            span = match(part)
             if span:
+                if strict and allowances:
+                    return
                 allowances.append(_help_minutes(span))
             elif previous_time and part.startswith(('訂正、', '修正、')):
                 revision = part[3:]
-                span = rule.fullmatch(revision)
+                span = match(revision)
                 if not span:
-                    span = (rule.fullmatch('会えるのは' + revision) if rule is _OUTING_LIMIT
-                            else _REVISED_HELP.fullmatch(revision))
+                    span = (re.fullmatch(_BOUNDED_DURATION, revision)
+                            if rule in (_HELP_LIMIT, _OUTING_LIMIT) else _REVISED_HELP.fullmatch(revision))
                 if span:
                     allowances[-1] = _help_minutes(span)
+            if strict and not span:
+                return
             previous_time = bool(span)
     if len(set(allowances)) == 1:
         return allowances[0]
+
+
+def review_allowance(limits):
+    """Both fields have to stand on their own, including any revision."""
+    if len(limits) != 2:
+        return
+    name = r'資料の作成は引き受け(?:ない(?:です)?|ません)。?'
+    time = [c for c in limits if not re.fullmatch(name, c)]
+    if len(time) != 1:
+        return
+    return _time_allowance(time, _HELP_LIMIT, strict=True)
 
 
 def shift_limits(fields):

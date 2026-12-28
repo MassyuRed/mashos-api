@@ -21,7 +21,7 @@ from .if_choice_commitments import (attendance_choices, changes_someones_choice,
                                     decides_for_someone, disclosure_limits, express_limits, help_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     invented_outing_time, outing_invitee, outing_limits, pair_outing, publishing_limits, quoted_tasks,
-                                    registration_group, registration_step, shift_limits,
+                                    registration_group, registration_step, review_allowance, review_conflict, shift_limits,
                                     paired_job, reply_conflict, reply_deadline, revised_decisions,
                                     shared_windows, speaking_step, supports_action_reflection, unclear_conversation, unclear_job,
                                     ungrounded_report, work_reply_stage)
@@ -31,7 +31,7 @@ from .if_first_reading import first_reading, reading_step
 from .if_invitation_reply import (INVITATION_REPLY, INVITATION_REPLY_V1, considering_invitation,
                                   invitation_conflict, invitation_views)
 from .if_shared_work import household_share
-from .if_study_help import TIMED_HELP, TIMED_HELP_V1, study_help, timed_study
+from .if_study_help import TIMED_HELP, TIMED_HELP_V1, _duration_text, study_help, timed_study
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
     AnalysisSimulationSource,
@@ -905,7 +905,7 @@ def _validate_receipt_binding(payload):
         _require(packet is not None)
     for reading in (False, True, _NOTICE_ONLY, _NOTICE_DIRECT, _DELIVERY_OPTIONS, *_LISTENING_VIEWS, _SPEAKING_TURN, _INVITATION_AND_COST, _INVITATION_TOTAL,
                     _INVITATION_TERMS, _SHARING_CHORES, _REGISTRATION, *_STUDY_READINGS,
-                    _CONSULTED, _WORK_REPLY, _MENTOR, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
+                    _CONSULTED, _WORK_REPLY, _MENTOR, _MENTOR_REFLECT, *_SAVED_INVITATION_READINGS, _FIRST_EXHIBIT, *_READINGS, *_REPLY_READINGS.values(),
                     *_NAMED_JOB_READINGS.values(), *_SEPARATE_VOICE_READINGS.values()):
         if primary['candidate_set_id'] == 'scenario-set:' + _multiple_limits_suffix(
                 receipt['request_ref'], receipt['raw_sha256'], reading):
@@ -1159,8 +1159,7 @@ def _mentor_review(intent, limits):
     return (len(limits) == 2
             and re.fullmatch(r'(?:私は、?)?後輩から(?:発表|会議|研修)?資料の(?:確認|チェック)を頼まれ(?:た|ました)。'
                              r'(?:自分の予定も大切にしながら、)?先輩としてどう返事をするか考えたい(?:です)?。?', intent)
-            and any(re.fullmatch(r'手伝えるのは[1-9１-９][0-9０-９]?分まで。?', c) for c in limits)
-            and any(re.fullmatch(r'資料の作成は引き受けない。?', c) for c in limits))
+            and review_allowance(limits))
 
 
 _IF_OUTING = """
@@ -2868,6 +2867,7 @@ _STUDY_READINGS = (_TIMED_STUDY, _STUDY_QUESTIONS)
 _SHARING_CHORES = 'sharing-chores-v1'
 _REGISTRATION = 'registration-preparation-v1'
 _MENTOR = 'mentoring-review-v1'
+_MENTOR_REFLECT = 'mentoring-review-v2'
 _CONSULTED = 'personal-decision-after-consultation-v1'
 _WORK_REPLY = 'reply-to-a-work-request-v1'
 _INVITED_AGAIN = 'consider-a-new-invitation-v1'
@@ -3684,7 +3684,7 @@ def _notice_choices(rows, intent):
     return changed
 
 
-def _mentoring_choices(rows, intent):
+def _mentoring_choices(rows, intent, *, legacy):
     # Re-read the three distinct proposals from this receipt alone. A saved
     # intention does not keep the private wish. Never supply a missing choice.
     if len(rows) != 3:
@@ -3692,10 +3692,16 @@ def _mentoring_choices(rows, intent):
     limits = [c['text'] for c in rows[0]['required_conditions']]
     if intent is not None and not _mentor_review(intent, limits):
         return
-    minutes = [m[1] for c in limits if (m := re.fullmatch(r'手伝えるのは([1-9１-９][0-9０-９]?分)まで。?', c))]
-    if len(minutes) != 1 or not any(re.fullmatch(r'資料の作成は引き受けない。?', c) for c in limits):
+    minutes = review_allowance(limits)
+    if not minutes:
         return
-    time = minutes[0]
+    time = f'{minutes}分'
+    if legacy:
+        # Existing receipts include the original digit width.
+        spans = [m[1] for c in limits if (m := re.fullmatch(r'手伝えるのは([1-9１-９][0-9０-９]?分)まで。?', c))]
+        if len(spans) != 1 or not any(re.fullmatch(r'資料の作成は引き受けない。?', c) for c in limits):
+            return
+        time = spans[0]
     options = {
         '空き時間を伝える自分': (
             r'自分の空き時間を後輩に伝えます。その範囲内で確認の時間を合わせます。',
@@ -3713,14 +3719,59 @@ def _mentoring_choices(rows, intent):
             '毎回このように相談の準備をするなら、続けたいことや変えたいことはありますか？',
             '相談したい箇所を事前に共有できるかは、まだ分かりません。', '相談の前に要点の伝え方を決めること', '前もって共有できる時間'),
     }
+    if not legacy:
+        # A model can use the writer's kanji for minutes and describe the
+        # same action with a different heading. Require the whole proposal,
+        # including its own time, before assigning any reader-facing title.
+        titles = {
+            '空き時間を優先する自分': '空き時間を伝える自分',
+            '核心を問う自分': '気になる点を聞く自分',
+            '段取りを整える自分': '段取りを提案する自分',
+        }
+        timed_steps = {
+            '空き時間を伝える自分': (
+                r'自分の空き時間を後輩に伝えます。'
+                rf'{time}以内の確認(?:範囲|時間)を(?:明確に)?伝えます。'),
+            '気になる点を聞く自分': (
+                r'後輩が気にしている箇所を聞い(?:て)?、そこだけ一緒に確かめると申し出ます。'
+                rf'{time}以内の(?:確認)?範囲を提案します。'),
+            '段取りを提案する自分': (
+                r'相談したい箇所を事前に共有してもらえないか(?:と)?提案します。'
+                rf'{time}以内の確認時間を確保します。'),
+        }
+        # Only rephrase a verified proposal. The question is about the
+        # habit a person might keep, not about rating someone else's conduct.
+        reflection = {
+            '空き時間を伝える自分': (
+                f'自分の空き時間を調べて、資料の確認に使えるのは最長で{time}だと後輩に伝えます。'
+                '次に頼まれたときも先に自分の予定を確かめるとしたら、どんな時間を大切にしたいですか？',
+                '自分の予定のうち、動かしたくないものを確かめておくこと'),
+            '気になる点を聞く自分': (
+                f'後輩にどこを見てほしいか聞き、{time}を上限にその部分を一緒に確かめようと提案します。'
+                'これからも後輩が自分で考える余地を残すなら、どんな手助けをしたいですか？',
+                '一緒に考えるところと、後輩に任せるところを分けること'),
+            '段取りを提案する自分': (
+                f'資料の確認を{time}以内に収められるよう、見てほしい箇所を先に教えてもらえないか後輩に聞きます。'
+                '次も相談を受けるとしたら、事前のやり取りで続けたいことは何ですか？',
+                '見てほしい箇所を、いつまでにどう伝えてもらうか考えること'),
+        }
     result = []
     for row in rows:
-        title = row['label']
+        title = row['label'] if legacy else titles.get(row['label'], row['label'])
         if title not in options:
             return
         pattern, *wording = options.pop(title)
-        if not re.fullmatch(pattern, row['nodes'][-2]['text']):
+        step = row['nodes'][-2]['text']
+        if not legacy:
+            step = _duration_text(step)
+            pattern = f'(?:{pattern}|{timed_steps[title]})'
+        if not re.fullmatch(pattern, step):
             return
+        if not legacy:
+            wording[0], wording[2] = reflection[title]
+            # One unknown in the graph and the body. Reuse its complete
+            # sentence so the reader does not see a second bare noun phrase.
+            wording[3] = wording[1]
         result.append((title, *wording))
     return result
 
@@ -3803,8 +3854,8 @@ def _multiple_limits_view(packet, reading, *, intent=None):
                                   saved=intent is None, named=named, reflect=reflect)
         return dict(packet, scenarios=views) if views else None
     limits = [c['text'] for c in rows[0]['required_conditions']]
-    if reading == _MENTOR:
-        views = _mentoring_choices(rows, intent)
+    if reading in (_MENTOR, _MENTOR_REFLECT):
+        views = _mentoring_choices(rows, intent, legacy=reading == _MENTOR)
         if not views:
             return None
     elif reading == _FIRST_EXHIBIT:
@@ -4704,10 +4755,7 @@ def _realize_model_set(prepared, response, packet):
         proposal_rules += explicit
     elif not daily:
         proposal_rules += tuple(disclosure_limits(limits))
-    review_minutes = None
-    if _mentor_review(request.branch_intent.text, limits):
-        from .if_choice_commitments import review_conflict
-        review_minutes = next(int(m[1]) for c in limits if (m := re.match(r'手伝えるのは([0-9０-９]+)分', c)))
+    review_minutes = _mentor_review(request.branch_intent.text, limits)
     decisions = tuple(kept_decisions(limits))
     session = timed_study(limits, request.branch_intent.text)
     tutoring = study_help(limits[0], request.branch_intent.text) if len(limits) == 1 and not alternatives else None
@@ -4767,9 +4815,9 @@ def _realize_model_set(prepared, response, packet):
         reading = _REGISTRATION
     combined = _multiple_limits_view(packet, reading, intent=request.branch_intent.text) if multiple else None
     if combined is not None and reading is False and prepared.messages()[0]['content'].endswith(_IF_MENTOR_REVIEW):
-        mentoring = _multiple_limits_view(packet, _MENTOR, intent=request.branch_intent.text)
+        mentoring = _multiple_limits_view(packet, _MENTOR_REFLECT, intent=request.branch_intent.text)
         if mentoring is not None:
-            reading, combined = _MENTOR, mentoring
+            reading, combined = _MENTOR_REFLECT, mentoring
     if (combined is not None and reading is False and _NOTICE_INTENT.fullmatch(request.branch_intent.text)
             and not any(re.search(r'返事|返信|確認|応答|回答', item) for item in limits)):
         notice = _multiple_limits_view(packet, _NOTICE_ONLY, intent=request.branch_intent.text)

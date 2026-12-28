@@ -62,7 +62,11 @@ _TIME_TOPICS = {
     'spare_time': ('空き時間に休む時間も残したいとき', '人のために使えそうな時間の目安'),
 }
 _ERRAND_COUNT = re.compile(rf'(?:{_AMOUNT}|[0０零])(?:件|つ)(?:くらい|ぐらい)?(?:まで|以内)?')
-_TASK_LIMIT = re.compile(r'(?:受付|発表|準備|後片付け|資料作り|(?:(?:発表|研修|会議)?資料|原稿)の(?:作成|確認|チェック|下書き|校正|誤字の確認)|会場の設営|設営|連絡|案内)(?:だけ|まで)')
+_DOCUMENT = r'(?:(?:発表|研修|会議)?資料|原稿)'
+_TASK_LIMIT = re.compile(
+    rf'(?:受付|発表|準備|後片付け|資料作り|{_DOCUMENT}の(?:作成|確認|チェック|下書き|校正|誤字の確認)|'
+    rf'会場の設営|設営|連絡|案内)(?:だけ|まで)|{_DOCUMENT}(?:の誤字(?:脱字)?)?を(?:確認|チェック|校正)するところまで')
+_TIME_BOUND = re.compile(r'^(?:長くても|最大で?|最長で?)')
 _CRITERION = re.compile(r'(?:自分の)?(?:時間|予定|体力)に余裕がある(?:かどうか|こと)|'
                         r'(?:予定|都合|日程)が合う(?:かどうか|こと)|(?:自分の)?(?:予定|仕事|体調|空き時間|余裕)')
 
@@ -190,6 +194,12 @@ def _invitation_reason(text):
     return _INVITATION_SCHEDULE.fullmatch(text) or _INVITATION_REASON.fullmatch(text)
 
 
+_AVAILABLE_TIME = re.compile(
+    rf'(?:{_AMOUNT}分|{_DAY_HOURS.pattern}時間(?:半|{_MINUTE}分)?)(?:くらい|ぐらい|ほど)?'
+    r'(?:(?:なら|は)(?:時間が|時間を)?(?:取れた|確保できた)|で(?:終わりそうだった|済みそうだった|終わると思った))'
+    r'|(?:午前中|午後|夕方|その日)(?:には?|は)時間が(?:空いていた|取れた|取れなかった)')
+
+
 def _record_reasons(question, text):
     # The question identifies which step is meant. _decision checks its
     # complete wording, source, and exact span again before making a link.
@@ -200,15 +210,23 @@ def _record_reasons(question, text):
                 return (clause,)
 
         return _last_answer(text, waiting)
+    extra = None
     if isinstance(question, str) and 'に誘われ' in question and question.endswith('のはなぜですか？'):
+        extra = _invitation_reason
+    elif isinstance(question, str) and 'を頼まれ' in question and re.search(
+            r'(?:引き受けた|断った)のはなぜですか？$|(?:引き受ける|断る)決め手になったのは何でしたか？$', question):
+        # An estimate can explain a completed reply. It does not establish
+        # how long the work actually took, or the author's future limit.
+        extra = _AVAILABLE_TIME.fullmatch
+    if extra:
         def why(part):
             clause = _reason_clause(part)
-            if _invitation_reason(clause):
+            if extra(clause):
                 return (clause,)
             return _joined_reasons(part)
 
         def revise(reasons, old, new):
-            if reasons == (old,) and new != old and _invitation_reason(new):
+            if reasons == (old,) and new != old and extra(new):
                 return (new,)
             return _revise_reason(reasons, old, new)
 
@@ -348,7 +366,7 @@ def _same_limit_kind(old, new):
     if _BEDTIME.fullmatch(old.translate(_NUMBER_WIDTH)) and _BEDTIME.fullmatch(new.translate(_NUMBER_WIDTH)):
         return True
     if all(_LONG_MINUTES.fullmatch(t) or _TIME_LIMIT.fullmatch(t)
-           for t in (old.removeprefix('長くても'), new.removeprefix('長くても'))):
+           for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
                for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT))
@@ -509,21 +527,27 @@ def _single_theme(theme, question, text):
     if matches('move'):
         estimate = re.sub(r'^(?:一回|１回|1回)(?:あたり|につき|に)?[、 ]?', '', estimate)
         estimate = re.sub(r'なら(?:取れます|無理なくできます|できそう|取れそう)$', '', estimate)
-    if any(matches(scene) for scene in ('mentor', 'handover', 'collaboration', 'favors')):
-        estimate = re.sub(r'なら(?:大丈夫|できます|手伝えます)$', '', value)
-        scope = re.fullmatch(r'(.{1,24})(?:なら|は)(?:引き受けられます|対応できます|手伝えます|手伝えそうです|できます)。?', text)
-        if scope and (_TASK_LIMIT.fullmatch(scope[1]) or _TIME_LIMIT.fullmatch(scope[1])):
-            estimate = scope[1]
+    helping = any(matches(scene) for scene in ('mentor', 'handover', 'collaboration', 'favors'))
+    if helping:
+        estimate = re.sub(r'(?:なら|だったら|は)[、 ]?(?:無理なく)?'
+                          r'(?:大丈夫|(?:引き受けられ|対応でき|手伝え|でき)(?:ます|そう|る))$', '', value)
+        if estimate == value:
+            estimate = re.sub(r'(?:なら|だったら)[、 ]?(?:無理なく)?時間[がを](?:取れ|確保でき)(?:ます|そう|る)$', '', value)
+            if estimate != value and not _TIME_LIMIT.fullmatch(_TIME_BOUND.sub('', estimate)):
+                return
     # Keep the bound in the displayed answer, even when the numeric
     # part alone is used for checking units, order, and valid minutes.
     duration_text = estimate
+    if helping:
+        duration_text = _TIME_BOUND.sub('', estimate)
     if any(matches(key) for key in ('invitation', 'late', 'waiting', 'listening')):
         duration_text = estimate.removeprefix('長くても')
         if matches('invitation') and _LONG_MINUTES.fullmatch(duration_text):
             return *_TIME_TOPICS['invitation'], estimate
     if duration := _TIME_LIMIT.fullmatch(duration_text):
         minutes = _count(duration['minutes']) if duration['minutes'] else 30 if duration['half'] else 0
-        if not _ordered(duration) or minutes >= 60:
+        if not _ordered(duration) or minutes >= 60 or (
+                helping and duration['hours'] and 60 * _count(duration['high']) + minutes > 24 * 60):
             return
         for scene, (title, criterion) in _TIME_TOPICS.items():
             if matches(scene):
@@ -764,7 +788,7 @@ def structures(material, origins, occupied):
         elif reasons and len(reasons) == 1 and _WAIT.fullmatch(reasons[0]) and reasons[0].endswith('たかった'):
             allowed += ('PERSON_WISH',)
         elif reasons and len(reasons) == 1 and quotes and len(quotes) == 1 and any(
-                pattern.fullmatch(reasons[0]) for pattern in (_FINAL, _PLAN_CHANGE, _REASON)):
+                pattern.fullmatch(reasons[0]) for pattern in (_FINAL, _PLAN_CHANGE, _REASON, _AVAILABLE_TIME)):
             # The model can label even a complete past scheduling fact as
             # a wish. Only the separately witnessed reply supplies the action.
             allowed += ('PERSON_WISH',)
@@ -794,6 +818,8 @@ def structures(material, origins, occupied):
                 checked = display_check(task, reply.checked)
                 decision = f'{checked}あと、{decision}'
                 criterion = f'{checked}あと、{criterion}'
+                if _AVAILABLE_TIME.fullmatch(reason):
+                    detail = f'{reason}からです。'
             elif action == _HOLD:
                 decision = f'{task}について返事を保留した'
                 criterion = f'{who}から{task}を頼まれ、いったん返事を保留しました。'

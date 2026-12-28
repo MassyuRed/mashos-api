@@ -64,8 +64,10 @@ class Decision:
 
 # Only a complete request, hold and later reply can supply a shared
 # object. Do not infer an answer from a plan or a reply by someone else.
+_HELP_ACTIVITY = rf"(?:{_TOPIC}|引っ?越し|荷造り|(?:後)?片付け|買い物|送り迎え|子どもの世話)"
+_REQUEST_TASK = rf"(?:{_TOPIC}|(?:{_HELP_ACTIVITY}の)?手伝い)"
 _REQUEST = re.compile(
-    rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
+    rf"(?:{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_REQUEST_TASK})を"
     r"(?:頼まれ|依頼され|お願いされ)(?:た|ました)")
 # A check or consultation must be linked to the reply by an explicit
 # time marker. This says nothing about the advice or the reason.
@@ -78,11 +80,16 @@ _DOCUMENT_DETAILS = r"(?:(?:提出|入稿)(?:期限|日|の締め?切り)|(?:(?:
 _SHIFT_DETAILS = r"(?:(?:勤務(?:の)?(?:開始|終了)|出勤|退勤|休憩)(?:時間|時刻))"
 _WORK_DETAILS = rf"(?:{_DOCUMENT_DETAILS}|{_SHIFT_DETAILS}|担当範囲|担当内容|(?:作業|勤務|準備)(?:にかかる)?時間|仕事内容|作業内容|作業量|締め?切り|締切|期限)"
 _CHECK_ITEM = rf"(?:{_SCHEDULE}|{_LOGISTICS}|{_WORK_DETAILS})"
+_TIME_INQUIRY = (
+    rf"(?:(?:{_PERSON})に)?(?:(?:(?:作業|確認|準備)に)?(?:必要な|かかる)時間を|"
+    r"(?:作業時間|所要時間)を|(?:何分|どのくらい|どれくらい)かかるかを?)(?:聞い|尋ね|確かめ|確認し)")
 # The whole phrase must describe what the writer checked. In particular, a
 # second item after と cannot introduce a new speaker, a reason or a reply.
-_CALENDAR_CHECK = (
+_ITEM_CHECK = (
     rf"(?:(?:{_CALENDAR_PERSON}(?:に|と|の)|自分の))?"
     rf"{_CHECK_ITEM}(?:と{_CHECK_ITEM})?を(?:確認し|確かめ|見直し|見|調べ)")
+_CALENDAR_CHECK = rf"(?:{_ITEM_CHECK}|{_TIME_INQUIRY})"
+_CHECK_LEAD = re.compile(_CALENDAR_CHECK + r"(?:てから|た(?:あと|後)に?)、?")
 _BEFORE_REPLY = (
     r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
     r"(?:(?:先に|まず)、?)?"
@@ -98,7 +105,7 @@ _INVITED = re.compile(
     r"(?:(?:その)?お?誘いに)?応じ(?:た|ました)|"
     rf"(?:行く|参加する|行かない|参加しない)と(?:返事を?し|返信し|答え|伝え)(?:た|ました)|{_INVITATION_DECISION.pattern})")
 _DIRECT_REPLY = re.compile(
-    rf"{_SELF}(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_TOPIC}|手伝い)を"
+    rf"(?P<subject>{_SELF})?(?P<who>{_PERSON}|店長|部長|課長)(?:に|から)(?P<task>{_REQUEST_TASK})を"
     r"(?:頼まれ|依頼され|お願いされ)(?:て、?|、|た(?:が|けど|けれども?)、)" + _ANSWER)
 _ONLY_REPLY = re.compile(rf"(?:{_SELF})?" + _ANSWER)
 _REPLY_PREFIX = rf"(?:(?:{_SELF})?(?P<why>{_WHY}))?(?:{_SELF})?"
@@ -250,8 +257,9 @@ class TaskReply(Decision):
         # A bare verb repeated in both clauses cannot identify just one.
         # Only a whole, explicitly checked lead-in may recover the one
         # directly attached reply. Rebind and review its literal sentence.
-        if (self.adjacent_reply and self.checked and self.quote == quote + self.act
-                and quote.endswith("てから") and re.fullmatch(_CALENDAR_CHECK, quote[:-3])):
+        if (self.checked and (self.adjacent_reply or self.kind == "依頼への返事")
+                and _CHECK_LEAD.fullmatch(quote)
+                and (self.quote.endswith(quote + self.act) or self.quote.endswith(quote + "、" + self.act))):
             return True
         if self.adjacent_reply and quote == "。".join(self.context):
             return True
@@ -398,6 +406,10 @@ def task_replies(text):
     if "誘われ" in line and len(parts) <= 2:
         return _invitation_reply(text, parts)
     request = reply = _DIRECT_REPLY.fullmatch(line)
+    # An omitted subject can still connect a passive request, a time
+    # inquiry and a completed reply within one uninterrupted sentence.
+    if request and not request["subject"] and not re.fullmatch(_TIME_INQUIRY, request["check"] or ""):
+        request = reply = None
     if len(parts) == 2 and (request := _REQUEST.fullmatch(parts[0])):
         reply = _ONLY_REPLY.fullmatch(parts[1])
         speakers = {actor[0].rstrip("、")[:-1] for part in parts if (actor := re.match(_SELF, part))}
@@ -432,6 +444,8 @@ def task_replies(text):
             verb = "断る" if act.startswith("断") else "引き受ける"
             detail = display_check(task, checked)
             body = f"{detail}あと、{verb}決め手になったのは何でしたか？"
+            if re.fullmatch(_TIME_INQUIRY, reply["check"]) and not re.fullmatch(_ITEM_CHECK, reply["check"]):
+                body = f"{detail}あと、{answer}のはなぜですか？"
             question = f"{who}から{task}を頼まれ、{body}"
             # A generic earlier prompt could refer to checking or to
             # replying. Only the old explicit decision question is usable.
@@ -570,6 +584,10 @@ def decision(text):
 
 def protected(text, quote):
     """Reject ambiguous, superseded or unattributed fragments before writing."""
+    # A lead-in ending in てから is not a decision. If no complete
+    # reply recovered it, never ask "そうした理由" about that fragment.
+    if _CHECK_LEAD.fullmatch(quote):
+        return True
     if "「" in text or "『" in text:
         dialogue = bool(_LABEL.search(text)) or text.count("「") + text.count("『") > 1
         if dialogue and (any(quote in group[1] for group in re.finditer(r"[「『]([^「」『』]*)[」』]", text))

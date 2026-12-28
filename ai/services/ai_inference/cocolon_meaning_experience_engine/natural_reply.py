@@ -3367,6 +3367,11 @@ def receive_initial_observation(reply, material, thread_request, *, paid, writer
     The writer may have excluded a retrieved record. Never add such a record
     back here, and never feed a generated reply into a second writer.
     """
+    if not has_history and material.polite_observation:
+        from .mixed_relief import read as ending
+        if ending(json.loads(material.material_json)['current']):
+            # The final voice checks both feelings against this validated draft.
+            return reply
     result = preserve_initial_mirrored_source(reply, material)
     if not has_history and writer_context in {
             FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSION}:
@@ -11531,7 +11536,9 @@ def preserve_received_answer_reason(reply, request, prepared=None, *, combined=F
                 # A generic acknowledgement would erase a verified draft
                 # before it reaches the final voice and attribution review.
                 from .receiving_news import receive_named_answer
-                response = receive_named_answer(json.loads(request.material_json), reply.text) or response
+                from .mixed_relief import receive as receive_ending
+                source = json.loads(request.material_json)
+                response = receive_ending(source, reply.text) or receive_named_answer(source, reply.text) or response
             if response:
                 try:
                     if earlier:
@@ -12051,6 +12058,12 @@ def _compact_free_reception(text, request):
     action = fields.get('memo_action', '')
     metadata = record.get('metadata', {})
     emotions = metadata.get('emotions')
+    # The second sentence can be the other half of the observation.
+    # Keep it only when both strengths and the complete event match.
+    if emotions and len(emotions) == 2 and '平穏' in emotions and '悲しみ' in emotions:
+        from .mixed_relief import receive as receive_ending
+        if ending := receive_ending(json.loads(request.material_json), text):
+            return ending
     # Emlis can also speak after the clause it is responding to. Keep this
     # ordering only for a follow that matches the writer's actual event.
     if (not follow and emotions == ['喜び'] and tail and not text[sentences[1].end():].strip()

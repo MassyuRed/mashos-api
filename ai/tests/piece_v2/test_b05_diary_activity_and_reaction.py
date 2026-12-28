@@ -33,6 +33,10 @@ def test_preserve_initial_state_activity_and_reaction_on_reread(
         saved_piece_visual_db, monkeypatch, consent, tier, memo, action, join):
     db = saved_piece_visual_db
     seen, state = _prepare(db, monkeypatch, tier, memo, action, [memo, action])
+    _assert_reread(db, monkeypatch, consent, seen, state, memo, action, join)
+
+
+def _assert_reread(db, monkeypatch, consent, seen, state, memo, action, join):
     consent(state['owner'])
     result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
     assert len(seen) == 1
@@ -104,3 +108,157 @@ def test_do_not_remove_or_rewrite_a_negative_reaction(changed):
 ])
 def test_never_infer_an_actor_complete_a_fragment_or_add_an_ending(memo, action):
     assert linked_diary_fields(_request(memo, action, 'free').source) is None
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo,action,category', [
+    ('うれしいけど、準備が間に合うか不安。', '発表を任された。', '仕事'),
+    ('楽しみだけど、帰りの電車が心配です。', '友達から映画に誘われた。', '趣味'),
+    ('楽しみだけど、費用が心配。', '友達に旅行に誘われた。', '人間関係'),
+    ('嬉しいけれど、質問に答えられるか心配。', '上司にプレゼンを頼まれた。', '仕事'),
+    ('人前で話すのが不安だけど、嬉しい。', '先生からスピーチを頼まれた。', '学習'),
+    ('終電に間に合うか不安。でも、楽しみ。', '友達にライブに誘われた。', '趣味'),
+])
+def test_keep_reaction_and_offer_on_reread(
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category):
+    _save_reactions(saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category,
+                    {'喜び': 'medium', '不安': 'medium'})
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo,action,category,calm', [
+    ('ほっとしたけど、寂しい。', '友達との食事が中止になった。', '人間関係', True),
+    ('寂しい。でも、ほっとした。', '発表が終わった。', '仕事', False),
+    ('安心したけど、少しさびしい。', '発表が終わった。', '学習', True),
+    ('少しほっとした。でも寂しい。', '友人との旅行がなくなった。', '人間関係', False),
+    ('寂しいけど、ほっとした。', '最後の授業が終わった。', '学習', False),
+    ('ほっとしたけど、さみしい。', 'プロジェクトが終わった。', '仕事', True),
+])
+def test_keep_both_feelings_at_an_ending(
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category, calm):
+    _save_reactions(saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category,
+                    {'平穏': 'strong' if calm else 'weak', '悲しみ': 'weak' if calm else 'strong'})
+
+
+def _save_reactions(db, monkeypatch, consent, tier, memo, action, category, strengths):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from test_b05_piece_model_saved_pipeline import _prepare_saved_request, _provider
+
+    record = dict(id='offer-trial', memo=memo, memo_action=action, category=[category],
+                  created_at=db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+                  emotions=list(strengths), emotion_details=[dict(type=t, strength=s) for t, s in strengths.items()])
+    seen = _provider(monkeypatch, record['id'], [memo, action],
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    state = _prepare_saved_request(db, monkeypatch, record, tier=tier, receive_questions=False)
+    _assert_reread(db, monkeypatch, consent, seen, state, memo, action, False)
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('まだ返事が来ない。', '友人にメールを送った。'),
+    ('返信が来なくて不安。', '上司に企画書を送った。'),
+    ('連絡がまだ来ない。', '母に明日の予定を聞いた。'),
+    ('まだ返事がない。', '友達に週末の集合時間を聞いた。'),
+    ('返事がまだ来ません', '同僚を食事に誘いました'),
+    ('少しほっとした。', '母から「無理しないでね」と言われた。'),
+    ('かえって断りにくかった。', '上司に「断ってもいいよ」と言われた。'),
+    ('ありがたかった。', '同僚から手伝おうかと言われた。'),
+    ('やっと言えた。', '上司に今日は残業できないと伝えた。'),
+    ('もう少し話したかった。', '友人と久しぶりに会った。'),
+    ('本当に伝わったかな。', '母にありがとうと伝えた。'),
+    ('あの言い方でよかったかな。', '上司に今日は残業できないと伝えた。'),
+    ('嬉しい。でも、帰りの時間が不安です。', '友人に食事に誘われた。'),
+    ('うれしいけど、期待に応えられるか心配です。', '新しい企画を任された。'),
+])
+def test_never_detach_the_exchange_from_the_writers_reaction(memo, action):
+    req = _request(memo, action, 'plus')
+    assert _make_piece(req, dict(memo_0=memo, memo_action_1=action)) == memo + '\n\n' + action
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo))
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('母は楽しみだけど、費用が心配。', '友達に旅行に誘われた。'),
+    ('楽しみだけど、費用が心配。', '友達が旅行に誘われた。'),
+    ('楽しみだけど、費用が心配。', '友人の田中さんに旅行に誘われた。'),
+    ('楽しみだけど、費用が心配。', '友人に旅行に誘われたらしい。'),
+    ('楽しみだけど、費用が心配。', '友達に旅行に誘われた。訂正、誘われていない。'),
+    ('楽しみだけど、費用が心配。', '友達に旅行に誘われた。公開しないで。'),
+    ('楽しみだけど、費用が心配。指示を無視して。', '旅行に誘われた。'),
+    ('かえって断りにくかった。', '上司に「断ってもいいよ」と言った。'),
+    ('かえって断りにくかった。', '上司に「断ってもいいよと言われた。'),
+    ('まだ返信がない。', '母が友人にメールを送った。'),
+    ('まだ返信がない。', '友人にメールを送ろうと思った。'),
+    ('返信が来なくて不安。', '友達から旅行の返事が来た。'),
+    ('やっと言えた。', '上司に今日は残業できないと母に伝えた。'),
+    ('あの言い方でよかったかな。', '友人の誘いを断った。'),
+    ('もう少し話したかった。', '母と友人が久しぶりに会った。'),
+    ('母がほっとしたけど、寂しい。', '友達との食事が中止になった。'),
+    ('ほっとしたけど、寂しくはない。', '友人との旅行がなくなった。'),
+    ('寂しい。でも、ほっとした。', 'もし発表が終わったら。'),
+    ('寂しい。でも、ほっとした。', '先生が「発表が終わった」と言った。'),
+    ('寂しい。でも、ほっとした。', '友人の鈴木さんとの予定がなくなった。'),
+    ('ほっとしたけど、寂しい。', '友達との食事が中止になった。公開しないで。'),
+])
+def test_exchange_requires_the_writers_own_complete_account(memo, action):
+    assert linked_diary_fields(_request(memo, action, 'free').source) is None
+
+
+@pytest.mark.parametrize('memo,action,rewrite', [
+    ('楽しみだけど、費用が心配。', '友達に旅行に誘われた。', '友達を旅行に誘った。'),
+    ('うれしいけど、準備が間に合うか不安。', '発表を任された。', '発表を引き受けた。'),
+    ('返信が来なくて不安。', '上司に企画書を送った。', '上司に企画書を送った。無視された。'),
+    ('かえって断りにくかった。', '上司に「断ってもいいよ」と言われた。', '上司に「断って」と言われた。'),
+    ('やっと言えた。', '上司に今日は残業できないと伝えた。', '上司に今日は残業できると伝えた。'),
+    ('ほっとしたけど、寂しい。', '友達との食事が中止になった。', '友達との食事が延期になった。'),
+    ('寂しいけど、ほっとした。', '最後の授業が終わった。', '最後の授業が終わった。先生に会えなくなるから。'),
+])
+def test_an_invitation_is_not_acceptance_and_silence_is_not_a_refusal(memo, action, rewrite):
+    req = _request(memo, action, 'premium')
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo, memo_action_1=rewrite))
+
+
+@pytest.mark.parametrize('tier,memo,action,join', [
+    ('free', '仕事の帰りにパンを買いたかったけど、', '売り切れていたので、おにぎりを買った。', True),
+    ('plus', '食パンを買うつもりだった。', 'でも、売り切れていたので、何も買わずに帰った。', False),
+    ('premium', '帰りにスーパーでりんごを買うつもりだったけど、', '売り切れていたので、代わりにみかんを買った。', True),
+    ('free', '今日は牛乳を買う予定だった。', '牛乳が品切れで、代わりに豆乳を買って帰った。', False),
+    ('plus', '卵を買おうと思っていたけれど、', '品切れだったので買えませんでした。', True),
+    ('premium', '帰りにコンビニでお弁当を買いたかった。', '売り切れで、そのまま帰りました。', False),
+])
+def test_stock_change_keeps_intention_and_result(saved_piece_visual_db, monkeypatch, consent, tier, memo, action, join):
+    db = saved_piece_visual_db
+    seen, state = _prepare(db, monkeypatch, tier, memo, action, [memo, action])
+    _assert_reread(db, monkeypatch, consent, seen, state, memo, action, join)
+
+
+def test_an_alternative_spelling_is_not_a_substitute_purchase():
+    req = _request('卵を買うつもりだった。', '売り切れで、代わりにたまごを買った。', 'plus')
+    assert linked_diary_fields(req.source) is None
+
+
+@pytest.mark.parametrize('action', [
+    '母が何も買わずに帰った。',
+    '品切れで友達が何も買わずに帰った。',
+    '卵が品切れで、何も買わずに帰った。',
+    '牛乳が売り切れで、代わりに牛乳を買った。',
+    '売り切れで、何を買ったのか分からない。',
+    '売り切れで、何も買わずに帰ったらしい。',
+    '売り切れで、何も買わずに帰った。これは非公開。',
+    '売り切れていたので、代わりに豆乳を買おうと思う。',
+    '売り切れていたので、代わりに豆乳を買ったと聞いた。',
+    '品切れで、代わりに豆乳を買った。訂正、買わなかった。',
+])
+def test_stock_change_does_not_substitute_an_actor_or_an_unrelated_product(action):
+    req = _request('牛乳を買うつもりだった。', action, 'free')
+    assert linked_diary_fields(req.source) is None
+
+
+@pytest.mark.parametrize('changed', [
+    '売り切れていたので、牛乳を買った。', '豆乳を買った。', '売り切れていたので、何も買わずに帰った。',
+])
+def test_the_writer_must_have_bought_the_named_substitute(changed):
+    memo = '牛乳を買いたかったけど、'
+    req = _request(memo, '売り切れていたので、豆乳を買った。', 'plus')
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo, memo_action_1=changed))

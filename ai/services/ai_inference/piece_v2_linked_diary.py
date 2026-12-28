@@ -896,6 +896,34 @@ _EAT = (rf'(?:{_MEALS}を)?(?:作った|作りました|作らなかった|作�
         rf'(?:{_MEALS}は)?(?:お?弁当|おにぎり|パン|お?惣菜)(?:を買った|を買って帰った|にした|を食べた|を買いました)|'
         r'(?:冷蔵庫に|家に)あるもので作った|自炊した|外食した')
 _BUY = rf'(?:{_DAILY_GOODS}を)?(?:買った|買わなかった|買えなかった|買うのを(?:やめた|見送った)|買いました|買いませんでした)'
+_GROCERY = (r'(?:食パン|パン|おにぎり|お弁当|サンドイッチ|牛乳|豆乳|卵|たまご|豆腐|納豆|'
+            r'ヨーグルト|チーズ|りんご|みかん|バナナ|野菜|お茶|紅茶|コーヒー)')
+_SHOPPING_PLAN = re.compile(
+    r'(?:(?:今日|昨日|今朝|帰り|仕事の帰り|仕事帰り|学校の帰り)(?:は|に)?、?)?'
+    rf'(?:(?:スーパー|コンビニ|パン屋|駅の売店)で)?(?P<item>{_GROCERY})を'
+    r'(?:買いたかった|買う(?:つもり|予定)だった|買おうと思ってい?た)(?:(?P<link>けど|けれども?)、?|。?)')
+_OUT_OF_STOCK = re.compile(
+    rf'(?P<contrast>(?:でも|だけど|けれども?)、?)?(?:(?P<item>{_GROCERY})(?:が|は))?'
+    r'(?:売り切れてい?た(?:ので|から)|(?:売り切れ|品切れ)(?:で|だった(?:ので|から)))、?'
+    r'(?:(?:そのまま|(?:何も)?買わずに)帰(?:った|りました)|買え(?:なかった|ませんでした)|'
+    rf'(?:代わりに|かわりに)?(?P<other>{_GROCERY})を買(?:った|いました|って帰った|って帰りました))。?')
+
+
+def _stock_change(memo, action):
+    # A sold-out item can explain buying something else or going home
+    # empty-handed. Do not report the intended purchase as completed.
+    plan = _SHOPPING_PLAN.fullmatch(memo)
+    if not plan or not (result := _OUT_OF_STOCK.fullmatch(action)):
+        return None
+    if result['item'] and result['item'] != plan['item']:
+        return None
+    if plan['link'] and result['contrast']:
+        return None
+    if result['other'] == plan['item'] or {result['other'], plan['item']} == {'卵', 'たまご'}:
+        return None
+    return (memo + action,) if plan['link'] else (memo, action)
+
+
 _EFFORT = (r'(?:まだ)?(?:時間|体力|気力)(?:[のに](?:まだ|もう)?余裕)?が'
            r'(?:(?:まだ|十分に?)?(?:あった|残ってい?た)|(?:もう|あまり|ほとんど)?(?:なかった|残ってい?なかった)|足りなかった)|'
            r'(?:少し|ちょっと|かなり)?(?:疲れてい?た|疲れがたまってい?る(?:かも)?|元気だった|眠かった)')
@@ -1570,6 +1598,45 @@ def _weather_and_travel(memo, action):
     return two_days(memo, weather) and two_days(action, _ROUTINE_WAY)
 
 
+def _exchange_and_reaction(memo, action):
+    """Recognize the two original fields, never a response or a reinterpretation."""
+    from cocolon_meaning_experience_engine import mixed_relief, offered_words, receiving_news, spoken_words, waiting_reply
+    from cocolon_meaning_experience_engine.piece_source import _ROLE
+
+    if not (1 <= len(memo) <= 96 and 1 <= len(action) <= 96):
+        return False
+    if not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。「」]+', memo + action):
+        return False
+    thought, event = memo.removesuffix('。'), action.removesuffix('。')
+    # Only a leading, case-marked party in a fully matched exchange can
+    # be the person the writer heard from, spoke to, met or is waiting for.
+    # Leave the public role, feeling and safety checks on the full source.
+    role = re.match(rf'(?:{spoken_words._PERSON})(?=から|に|と|を)', event)
+    rest = thought + event[role.end() if role else 0:]
+    if _ACTOR_OR_CONTROL.search(rest) or re.search(_ROLE, rest):
+        return False
+    # Both feelings can belong to the same ending or cancellation. Only
+    # parse the original fields, never the reasons supplied in later turns.
+    if receiving_news._parse(thought, event) or mixed_relief._parse(thought, event):
+        return True
+    if not role:
+        return False
+    if offered_words._OFFER.fullmatch(event):
+        return bool(offered_words.reading(thought, event)[0])
+    if waiting_reply._PENDING.fullmatch(thought) or waiting_reply._WORRIED.fullmatch(thought):
+        if waiting_reply._SENT.fullmatch(event):
+            return True
+        topic = waiting_reply._TOPIC.fullmatch(event)
+        return bool(topic and topic['invite'])
+    if spoken_words._LONGER.fullmatch(thought):
+        return bool(spoken_words._MET.fullmatch(event))
+    # A reference to the tone requires the words actually spoken.
+    if any(pattern.fullmatch(thought) for pattern in (spoken_words._SPOKE, spoken_words._UNSURE, spoken_words._TONE)):
+        said = spoken_words._SAID.fullmatch(event)
+        return bool(said and said['to'] and not said['after'])
+    return False
+
+
 def _diary_outcome_blocks(memo, action, *, grouped=False):
     """Match a separately recorded event without deciding whether the writer succeeded."""
     from piece_v2_generation import _DIARY_TASKS, _diary_outlook_comparison
@@ -1582,7 +1649,9 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return attempt
     if message := _message_progress(memo, action):
         return message
-    if _considered_options(memo, action) or _decision_check(memo, action):
+    if purchase := _stock_change(memo, action):
+        return purchase
+    if _considered_options(memo, action) or _decision_check(memo, action) or _exchange_and_reaction(memo, action):
         return memo, action
     if _daily_choice(memo, action):
         return (memo + action,) if _BOUNDARY.search(memo) else (memo, action)
@@ -1694,6 +1763,8 @@ def linked_diary_fields(source, *, grouped=False):
         # Only a frequency in a fully matched draft can use 何 here.
         rewrite_count = (re.search(r'何(?:度|回)も', action) and _message_progress(memo, action)
                          and not _ACTOR_OR_CONTROL.search(memo + re.sub(r'何(?:度|回)も', '', action, count=1)))
+        empty_handed = ('何も買わずに' in action and _stock_change(memo, action)
+                        and not _ACTOR_OR_CONTROL.search(memo + action.replace('何も買わずに', '', 1)))
         # Indirect questions about the first step or the wording of a
         # reply are complete thoughts. Require their matching action.
         uncertainty = (re.search(r'何から|何と', memo) and _routine_pair(memo, action)
@@ -1701,8 +1772,8 @@ def linked_diary_fields(source, *, grouped=False):
         # Recognise the same closed negative with its written connective.
         # Never exempt another 何, an attributed action or a disclosure.
         choice = (_continuation_key(memo) if memo.removesuffix('、').endswith('何もしたくなくて') else memo)
-        recipient = _help_recipient_pair(memo, action)
-        if (not recipient and not family_check and not rewrite_count and not uncertainty
+        recipient = _help_recipient_pair(memo, action) or _exchange_and_reaction(memo, action)
+        if (not recipient and not family_check and not rewrite_count and not uncertainty and not empty_handed
                 and _ACTOR_OR_CONTROL.search(source.original_text) and not (
                 (_daily_pair(memo, action) or _daily_choice(choice, action)
                  or (re.search(r'何となく|何だか', memo) and _state_and_activity(memo, action)))
