@@ -233,6 +233,32 @@ def _saved_frame_target(snapshot, feedback):
     return json.dumps(matches[0], ensure_ascii=False, sort_keys=True) if len(matches) == 1 else None
 
 
+def _free_initial_replacement(snapshot):
+    """A new operator-issued job only. Never retry a started or ambiguous call."""
+    events = snapshot["events"]
+    t = snapshot["thread"]
+    if (snapshot["tier"] != "free" or not t or t.get("revision") != 4 or len(events) != 4
+            or any(e.get("kind") != "OPERATION" for e in events)):
+        return False
+    first, call, failed, permit = events
+    return bool(
+        first.get("attempt_id") and first.get("operation_id")
+        and first.get("idempotency_key") == "initial"
+        and first["payload"] == {"stage": "INITIAL", "status": "RUNNING"}
+        and call["payload"].get("stage") == "NATURAL_REPLY_CALL_STARTED"
+        and call["payload"].get("response_stage") == "FINAL"
+        and call["payload"].get("source_prefix_ref") == t["source_prefix_ref"]
+        and call["payload"].get("context_ref") == _context_ref(snapshot)
+        and failed["payload"] == {"status": "RESPONSE_FAILED", "failure_code": "natural_reply_unavailable"}
+        and all(e.get("operation_id") == first["operation_id"] and e.get("attempt_id") == first["attempt_id"]
+                for e in (call, failed))
+        and permit.get("idempotency_key") == "free-initial-reissue-20261225"
+        and permit["payload"] == {"stage": "FREE_INITIAL_REISSUE", "status": "RUNNING"}
+        and permit.get("attempt_id") == t["active_attempt_id"] == t["data"]["attempt_id"] != first["attempt_id"]
+        and permit.get("operation_id") == t["active_operation_id"] == t["data"]["operation_id"] != first["operation_id"]
+    )
+
+
 def _check(snapshot, *, viewing_history=False):
     t = snapshot.get("thread")
     if not viewing_history and not _in_material_window(snapshot, snapshot['original']):
@@ -1285,9 +1311,10 @@ class EmlisThreadService:
 
         paid = snapshot["tier"] in {"plus", "premium"}
         events = snapshot["events"]
-        event = events[0] if len(events) == 1 else {}
+        replacement = _free_initial_replacement(snapshot)
+        event = events[-1] if replacement or len(events) == 1 else {}
         if (not t or not expected_attempt_id or t["active_attempt_id"] != expected_attempt_id
-                or not t["active_operation_id"] or t["revision"] != 1 or t["state"] != "INITIALIZING"
+                or not t["active_operation_id"] or (not replacement and t["revision"] != 1) or t["state"] != "INITIALIZING"
                 or t["issued_count"] or t.get("last_observation_event_id") or t.get("latest_answer_event_id")
                 or t.get("current_meaning_event_id") or (not paid and snapshot["tier"] != "free")
                 or t["data"].get("started_tier") != snapshot["tier"]
@@ -1296,8 +1323,8 @@ class EmlisThreadService:
                     or t["data"].get("natural_question_policy") != NATURAL_QUESTION_POLICY))
                 or t["data"].get("runtime_profile") != Q3_PROFILE
                 or t["data"].get("response_profile") != NATURAL_REPLY_PROFILE
-                or event.get("kind") != "OPERATION" or event.get("idempotency_key") != "initial"
-                or event.get("payload") != {"status": "RUNNING", "stage": "INITIAL"}
+                or event.get("kind") != "OPERATION" or (not replacement and event.get("idempotency_key") != "initial")
+                or (not replacement and event.get("payload") != {"status": "RUNNING", "stage": "INITIAL"})
                 or event.get("attempt_id") != expected_attempt_id
                 or event.get("operation_id") != t["active_operation_id"]
                 or parse_iso_utc(t["processing_deadline_at"]) <= _now(snapshot) + timedelta(seconds=3)):
@@ -1311,6 +1338,11 @@ class EmlisThreadService:
         if (not _generation_current(snapshot)
                 or admit_emlis_thread(_request(snapshot)).source_prefix_ref != t["source_prefix_ref"]):
             raise ThreadStoreError("initial_resume_source_changed", 409)
+        if replacement:
+            # Scope receipt lookup to the NEW operation, in memory only.
+            # First commit still compares the full revision and the worker lease.
+            # It returns the complete history, including all prior failures.
+            snapshot = {**snapshot, "events": [event]}
         return await worker._process(user_id, snapshot)
 
     async def _admit_initial(self, user_id, input_id, snapshot):
