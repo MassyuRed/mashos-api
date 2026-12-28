@@ -161,6 +161,38 @@ _RECEIVED_HELP = re.compile(r"(?:て|で)(?:もら|貰|くれ|いただ|頂)")
 _PARTICIPANT = re.compile(
     rf"(?P<who>{_ROLES.pattern}|[A-Za-zＡ-Ｚａ-ｚ一-龥々ァ-ヶー]{{1,10}}(?:さん|くん|ちゃん|君|氏))"
     r"(?P<case>から|に|へ|が|と|を|は)")
+_NOUN = r"[一-龯々ァ-ヺーＡ-Ｚａ-ｚA-Za-z0-9０-９]{1,32}"
+_ROLE_PREFIX = re.compile(rf"^(?:{_ROLES.pattern})の")
+_TASK = re.compile(
+    rf"(?P<object>{_NOUN}(?:の{_NOUN}){{0,4}})(?P<particle>を|について|に)"
+    r"(?P<action>頼|依頼|相談|確認|見直|連絡|誘|参加|出席|申し込|応募|手伝|引き受け|断|選|買|見送|行[っきか])")
+_NEGATED_TASK = re.compile(
+    r"(?:頼まれ?|誘われ?|断ら|買わ|選ば|見送ら|手伝わ|引き受け|見直さ|行か|申し込ま)(?:ない|なかった|ず)"
+    r"|(?:頼み|頼まれ|誘い|誘われ|断り|買い|選び|見送り|手伝い|引き受け|見直し|行き|申し込み)ません"
+    r"|(?:依頼|相談|確認|連絡|参加|出席|応募)(?:し|され)(?:ない|なかった|ず|ません)")
+
+
+def _tasks(text):
+    # Keep the noun modifying the task. "会議の資料の確認" and
+    # "展示の資料の確認" can otherwise share every verb and most nouns.
+    tasks = set()
+    for match in _TASK.finditer(text):
+        obj = _ROLE_PREFIX.sub("", match["object"])
+        if _ROLES.fullmatch(obj):
+            continue
+        action = match["action"]
+        # に can introduce a recipient or an adverb (e.g. 一緒に確認).
+        # Only count a destination where the verb takes one.
+        if match["particle"] == "に" and action not in {"参加", "出席", "応募", "申し込", "行っ", "行き", "行か"}:
+            continue
+        if action in {"頼", "依頼"}:
+            action = "依頼"
+        elif action in {"確認", "見直"}:
+            action = "確認"
+        elif action.startswith("行"):
+            action = "行く"
+        tasks.add((obj, action, bool(_NEGATED_TASK.match(text, match.start("action")))))
+    return tasks
 
 
 def _different_event(today, previous, people, shared_activity):
@@ -171,6 +203,16 @@ def _different_event(today, previous, people, shared_activity):
             return True
     if shared_activity and bool(_RECEIVED_HELP.search(today)) != bool(_RECEIVED_HELP.search(previous)):
         return True
+    current, earlier = _tasks(today), _tasks(previous)
+    if current and earlier and current != earlier:
+        return True
+    if sum(map(len, people)) == 1:
+        # A coworker who checked the document and one we checked with
+        # are not the same actor in this scene.
+        now = {case for _, case in _PARTICIPANT.findall(today)}
+        old = {case for _, case in _PARTICIPANT.findall(previous)}
+        if now and old and ("が" in now) != ("が" in old):
+            return True
     if sum(map(len, people)) > 1:
         # The same pair can exchange roles. Preserve the direction when
         # one person supplies something and another receives it.
@@ -179,6 +221,33 @@ def _different_event(today, previous, people, shared_activity):
         if participants(today) != participants(previous):
             return True
     return False
+
+
+_INITIAL_REASON = re.compile(
+    r"(?:^|[。！？\s])(?:今回|前回|今日|昨日)?(?:は、?)?"
+    r"([^。！？、\s]{2,80}?[たいるなだすん])(?:ので(?!す)|から|(?<=た)ため、)、?[^。！？\s]+")
+_FINAL_REASON = re.compile(r"のは、?([^。！？、\s]{2,80})から(?:です|だ|なんです)?(?=$|[。！？\s])")
+
+
+def _stated_reasons(text):
+    # An omitted subject is not positive evidence of who made a choice.
+    # An explicitly different reason still rules out borrowing an older one.
+    return set(_INITIAL_REASON.findall(text)) | set(_FINAL_REASON.findall(text))
+
+
+def _distinct_choices(current, original, today, previous):
+    # Use the map's reading of a stated decision, including its object,
+    # condition and polarity. A new explicit reason takes precedence even
+    # when the person made the same choice both times.
+    if not any(link in today for link in ("ので", "から", "ため")):
+        return False
+    from emlis_watashi_map_context import _choice_key, _current_choice
+
+    now = _current_choice(current)
+    old = _current_choice(original) if now else None
+    if old is not None:
+        return _choice_key(now) != _choice_key(old)
+    return bool(_stated_reasons(today) - _stated_reasons(previous))
 
 
 def _undisputed_context(rows):
@@ -231,7 +300,7 @@ def select_explanations(current, history, rows):
         past_activities = set(_INTERACTION.findall(previous))
         shared = (anchors & past_anchors) - roles - past_roles - names - past_names
         same_activity = activities & past_activities
-        if _different_event(text, previous, people, same_activity):
+        if _different_event(text, previous, people, same_activity) or _distinct_choices(current, original, text, previous):
             continue
         # A shared verb such as 誘われた or 頼まれた cannot by itself
         # connect two different, explicitly written tasks or outings.

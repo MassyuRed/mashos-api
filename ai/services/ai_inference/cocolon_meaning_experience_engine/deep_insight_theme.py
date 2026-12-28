@@ -317,6 +317,7 @@ _COMMUNITY_CUE = ("これからのこと", "community", "cue")
 _FIRST_LIMIT = ("これからのこと", "first_step", "boundary")
 _GAP_CUE = ("日々の過ごし方", "between_tasks", "cue")
 _MORNING_CHANGE = ("日々の過ごし方", "free_morning", "change")
+_REVIEW_CUE = ("仕事・学び", "review", "cue")
 _PAYMENT_CUE = ("自分の価値観", "money", "cue")
 _COST_LIMIT = ("自分の価値観", "shared_cost", "boundary")
 _MORNING_CUE = ("日々の過ごし方", "sleep", "cue")
@@ -1241,7 +1242,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "transfer", "priority"): "作業のどの部分で最初に試すか、何を基準に決めますか？",
     ("仕事・学び", "question", "cue"): "質問するとしたら、その前に説明のどの部分を思い返しますか？",
     ("仕事・学び", "review", "first_action"): "最初にどんなことをしますか？",
-    ("仕事・学び", "review", "cue"): "復習の順番を決める前に、自力で思い出せるか試したいのはどの部分ですか？",
+    _REVIEW_CUE: "どこから始めるか決める前に、何を自力で思い出してみますか？",
     ("仕事・学び", "interrupt", "priority"): "すぐに作業を止めて答えるかどうか、何が決め手になりますか？",
     ("日々の過ごし方", "changed_plans", "priority"): "すべてを済ませる時間がなければ、どの用事を優先するかはどう決めますか？",
     ("日々の過ごし方", "changed_plans", "change"): "予定を組み直したあと、どんなことがあれば、もう一度順番を変えますか？",
@@ -1709,6 +1710,7 @@ THEME_REDUNDANT_BODIES = {
     _FIRST_LIMIT: (THEME_TARGET_FORMS[_FIRST_LIMIT], "最初はどこまでなら無理なく取り組めそうですか？"),
     _GAP_CUE: (THEME_TARGET_FORMS[_GAP_CUE], _EARLIER_DAILY_BODIES[_GAP_CUE], "移動や準備にかかる時間を見積もるために、何を確かめますか？"),
     _MORNING_CHANGE: (THEME_TARGET_FORMS[_MORNING_CHANGE], "何をきっかけに、途中で別のことをしたくなりますか？"),
+    _REVIEW_CUE: (THEME_TARGET_FORMS[_REVIEW_CUE], "復習の順番を決める前に、自力で思い出せるか試したいのはどの部分ですか？"),
     _PAYMENT_CUE: (THEME_TARGET_FORMS[_PAYMENT_CUE], THEME_CLARIFIED_FORMS[_PAYMENT_CUE]),
     _COST_LIMIT: (THEME_TARGET_FORMS[_COST_LIMIT], "自分が多めに払う場合、納得できる金額の上限はいくらですか？"),
     _MORNING_CUE: (THEME_TARGET_FORMS[_MORNING_CUE], THEME_CLARIFIED_FORMS[_MORNING_CUE]),
@@ -2122,7 +2124,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], THEME_SCENES[key[0]][key[1]] + "、" + body):
             THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]]) + "、" + THEME_EDITING_FORMS[key]
-        for key in (_PAYMENT_CUE, _WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
+        for key in (_REVIEW_CUE, _PAYMENT_CUE, _WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
         for old in THEME_REDUNDANT_BODIES[key]
         for body in (old, old.replace("、", ""))
     },

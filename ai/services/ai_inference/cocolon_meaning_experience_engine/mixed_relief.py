@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import re
 
+from . import feeling_sequence
 from .observation_setting import _single_setting
 from .spoken_words import _PERSON, _person, _bound
 
@@ -50,6 +51,10 @@ def _parse(memo, action):
 
 
 def read(current):
+    return _parallel(current) or feeling_sequence.read(current)
+
+
+def _parallel(current):
     memo = (current.get('memo') or '').strip().rstrip('。．.！!')
     action = (current.get('memo_action') or '').strip().rstrip('。．.')
     parsed = _parse(memo, action)
@@ -83,6 +88,8 @@ def _event(event, setting=''):
 
 
 def experience(memo, action):
+    if sequence := feeling_sequence.experience(memo, action):
+        return sequence
     from .emlis_question import OpenExperience
     parsed = _parse(memo, action)
     if not parsed:
@@ -95,6 +102,8 @@ def experience(memo, action):
 
 
 def prompt(scene, rows):
+    if scene.task_verb == 'sequence':
+        return feeling_sequence.prompt(scene, rows)
     if any(row['unknown'] for row in rows):
         return None
     calm_first = scene.prompt.endswith('ほっとしましたか？')
@@ -118,7 +127,7 @@ def _material(source):
     if any(source.get(k) for k in ('interpretation_corrections', 'prior_answers', 'user_frame_feedback')):
         return None
     current = source.get('current') or {}
-    reading = read(current)
+    reading = _parallel(current)
     if not reading:
         return None
     memo, action, event, states, grades = reading
@@ -132,6 +141,8 @@ def _material(source):
 
 
 def messages(source):
+    if sequence := feeling_sequence.messages(source):
+        return sequence
     material = _material(source)
     if not material or source.get('past_user_records'):
         return None
@@ -230,6 +241,8 @@ def _past(source, event, feelings):
 
 
 def receive(source, draft):
+    if sequence := feeling_sequence.receive(source, draft):
+        return sequence
     material = _material(source)
     if not material:
         return None
@@ -280,7 +293,9 @@ def receive(source, draft):
 
 def chart(current, reply, comparison, score):
     """The service stores this separately and withdraws it with the chart evidence."""
-    reading = read(current)
+    if timed := feeling_sequence.chart(current, reply, comparison, score):
+        return timed
+    reading = _parallel(current)
     if (not reading or comparison.get('previous_day_id') or comparison['current'] != reading[-1]
             or not comparison['previous'].keys() <= reading[-1].keys() or '前に' in reply):
         return None
