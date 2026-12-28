@@ -338,3 +338,20 @@ def test_uncertainty_is_an_answer():
     rows = practice.rows(scene, ["まだわかりません。"])
     assert rows and not practice.prompt(scene, rows)
     assert not practice.rows(scene, ["まだわかりません。", "わかったからです。"])
+
+
+@pytest.mark.parametrize("how", ["何回", "何度", "何遍"])
+@pytest.mark.parametrize("method", ["やっても", "試しても", "練習しても"])
+@pytest.mark.parametrize(
+    "polite,plain", [("うまくいきません", "うまくいかない"), ("できません", "できない")]
+)
+def test_polite_negative_keeps_the_verb(how, method, polite, plain):
+    current = dict(
+        fields(2), memo=how + method + polite + "。", memo_action="歌を練習しました。"
+    )
+    body = practice.receive({"current": current}, "歌がうまくいきないんですね。")
+    assert (
+        how + method + plain in body
+        and "いきない" not in body
+        and "趣味で歌を練習" in body
+    )
