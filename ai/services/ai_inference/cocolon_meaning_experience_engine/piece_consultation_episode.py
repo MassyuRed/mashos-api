@@ -1253,8 +1253,8 @@ def _final_reply_edit(tail, keys, answers):
 # task needs its own stated outcome. Never turn an offer into work done.
 _FINISHED = r'(?:済ませた|終わった|終わらせた|完了した|済ませました|終わりました)'
 _UNFINISHED = (r'(?:(?:まだ)?(?:終わっていない|できていない|していない|始めていない|途中だ)|'
-               r'(?:明日|翌日|来週)に回した)')
-_TASK_STATE = re.compile(rf'(?:(?P<actor>{_SELF}|{_PEER})が)?(?P<result>{_FINISHED}|{_UNFINISHED})。')
+               r'(?:明日|翌日|来週)に回した|(?:まだ)?練習中だ|これからだ)')
+_TASK_STATE = re.compile(rf'(?:(?P<actor>{_SELF}|{_PEER})が)?(?:もう|昨日|今日|今朝)?(?P<result>{_FINISHED}|{_UNFINISHED})。')
 _SHARED_TASK = re.compile(rf'(?P<first>{_TOPIC})も(?P<second>{_TOPIC})も')
 _WORK_CONTRAST = re.compile(rf'(?P<first>{_TOPIC}{_FINISHED})(?:けど|けれども?|が)、(?P<second>.+)')
 _PARTIAL_WORK = re.compile(
@@ -1263,7 +1263,7 @@ _PARTIAL_WORK = re.compile(
     rf'(?P<other>{_TOPIC})は{_UNFINISHED}。')
 
 
-def _reported_progress(request, lines):
+def _reported_progress(request, lines, *, answers=None, writer=None):
     tasks = _task_names(request['task'])
     if len(tasks) < 2 or request['other'] or request['also']:
         return False
@@ -1272,7 +1272,13 @@ def _reported_progress(request, lines):
     for key in keys:
         for label in _request_labels(key):
             labels[label] = key if label not in labels else None
-    writer = request['self']
+    writer = writer or request['self']
+    # A recipient can do only the tasks they accepted in this reading.
+    # Never infer a change of mind, or count a helper's work as theirs.
+    if answers is not None:
+        accepted = {key for key, state in answers.items() if state == 'yes'}
+        if not accepted or set(answers) != set(keys):
+            return False
     results = {}
     named_actors = []
     offered = set()
@@ -1320,6 +1326,13 @@ def _reported_progress(request, lines):
             state = _TASK_STATE.fullmatch(line)
             if not state or len(set(targets)) != len(targets) or results.keys() & set(targets):
                 return False
+            if answers is not None:
+                if state['actor'] and state['actor'] != writer:
+                    if any(answers[t] != 'no' or state['actor'] != t[0] for t in targets):
+                        return False
+                elif (not set(targets) <= accepted
+                      or named_actors and named_actors[-1] != writer and not (state['actor'] or owner)):
+                    return False
             if state['actor']:
                 if re.fullmatch(_SELF, state['actor']) and state['actor'] != writer:
                     return False
@@ -1327,6 +1340,8 @@ def _reported_progress(request, lines):
             if particle == 'も' and state['result'] not in results.values():
                 return False
             results.update(dict.fromkeys(targets, state['result']))
+    if answers is not None:
+        return accepted <= results.keys() and offered <= results.keys()
     # When another person performed work, retain a named action by
     # the writer as well. A later subjectless verb is ambiguous.
     if any(actor != writer for actor in named_actors):
@@ -1354,6 +1369,12 @@ def _request_series(lines, *, reply_start=0):
     pending = None
     offered = set()
     for index, sentence in enumerate(lines):
+        # The reply may be complete before the work is. Check the entire
+        # remaining account, tied to the current state of each request.
+        if (len(owners) == 1 and len(answers) == len(keys) >= 2 and not retired
+                and not any(_QUALIFIED_CONTEXT.search(s) for s in lines[index:])
+                and _reported_progress(first, lines[index:], answers=answers, writer=next(iter(owners)))):
+            return True
         if (answers and len(answers) == len(keys) and not retired and sentence.startswith(('訂正、', '再訂正、'))
                 and _final_reply_edit(lines[index:], keys, answers)):
             return True
@@ -1694,6 +1715,38 @@ def saved_request_and_reply(memo, action):
         return ('正しくは' in memo + action and _amended_reasons(lines)
                 and not any(_ACCOUNT_RETRACTION.search(line.removeprefix('正しくは')) for line in lines))
     return _request_decision(lines, reply_start=memo.count('。')) if '頼まれ' in memo else _amended_reasons(lines)
+
+
+def task_object_particle(memo, action):
+    """Locate only the object は in 私は〇〇は断った / 引き受けた.
+
+    The second topic must name a single requested task. The narrator,
+    every quoted character and the contrasting second decision stay put.
+    """
+    if not (isinstance(memo, str) and isinstance(action, str) and len(memo) + len(action) <= 420):
+        return None
+    request = _REQUESTED.fullmatch(memo)
+    if not request or request['other'] or request['also']:
+        return None
+    tasks = _task_names(request['task'])
+    if len(tasks) < 2:
+        return None
+    start = 0
+    if offer := _OFFER_LEAD.match(action) or _OFFER_AFTER.match(action):
+        start = offer.end()
+    owner = _OWNER_PREFIX.match(action, start)
+    if not owner or request['self'] and request['self'] != owner['self']:
+        return None
+    hits = _target_prefixes(action[owner.end():], [(request['peer'], task) for task in tasks])
+    if len(hits) != 1:
+        return None
+    (targets, label, particle), = hits
+    index = owner.end() + len(label)
+    if (len(targets) != 1 or particle != 'は' or label not in (targets[0][1], targets[0][1].rsplit('の', 1)[-1])
+            or not re.match(r'(?:断っ|断り|引き受け)', action[index + 1:])
+            or not saved_request_and_reply(memo, action)):
+        return None
+    return index
 
 
 def paired_action(excerpt, action):

@@ -65,7 +65,8 @@ def test_separate_action_stays_with_the_right_task(memo, action, long, tier):
     slots = json.loads(wire[1]['content'])['control']['field_slots']
     fields = {'memo_0': memo, 'memo_action_1': action}
     assert {key: value['literal'] for key, value in slots.items()} == fields
-    assert _make_piece(req, fields) == memo + '\n\n' + action
+    visible = action.replace('僕は飾り付けは断ったが', '僕は飾り付けを断ったが')
+    assert _make_piece(req, fields) == memo + '\n\n' + visible
     with pytest.raises(ValueError):
         _make_piece(req, {'memo_0': memo})
     with pytest.raises(ValueError):

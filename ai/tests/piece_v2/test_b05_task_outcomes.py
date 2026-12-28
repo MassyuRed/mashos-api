@@ -129,8 +129,11 @@ def test_saved_assignment_and_outcomes(saved_piece_visual_db, monkeypatch, conse
     slots = seen[0]['prepared']['control']['field_slots']
     assert [(s['field_path'], s['literal']) for s in slots.values()] == [('memo', focus), ('memo_action', action)]
     detail = result['detail']
-    assert detail['content_payload']['body_blocks'] == [focus, action]
-    assert detail['piece_text'] == result['preview']['piece_text'] == focus + '\n\n' + action
+    # Only the object following the explicit writer is polished. The
+    # quotation, model input and saved observation stay untouched.
+    visible = action.replace('私は掃除は断', '私は掃除を断')
+    assert detail['content_payload']['body_blocks'] == [focus, visible]
+    assert detail['piece_text'] == result['preview']['piece_text'] == focus + '\n\n' + visible
     assert detail['visual_recipe']['aspect_ratio'] == '9:16'
     assert (result['original']['memo'], result['original']['memo_action']) == (memo, action)
     assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1

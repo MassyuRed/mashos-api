@@ -12,13 +12,16 @@ import re
 from uuid import UUID
 
 from emlis_ai_safety_triage import build_emlis_safety_triage_decision
-from emlis_watashi_map_context import _current_choice, _visible_records
+from emlis_watashi_map_context import _PICKUP, _current_choice, _visible_records, _written_choice
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _choice_particle
 from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
 
-# Limit this reading to an explicit purpose, not a guess, reported speech,
+# Limit this reading to an explicit reason, not a guess, reported speech,
 # advice, a correction to the action itself or another person's intention.
 _PURPOSE = re.compile(r'[ぁ-んァ-ヺー一-龠々]{1,47}(?:たかった|たくなかった|たいと思った|たくないと思った)')
+_CIRCUMSTANCE = re.compile(
+    r'[ぁ-んァ-ヺー一-龠々]{1,40}(?:が壊れた|が壊れていた|が使えなくなった|が手元にあった|が手元になかった'
+    r'|が残っていた|があった|がなかった|が空いていた|が空いていなかった|が重なった|が重なっていた)')
 _UNCLEAR = re.compile(r'訂正|違[いうっ]|ではなく|じゃなく|本当は|だけど|勘違い|ではなかった|と言|そうです|らしい|かもしれ|と言われ|例えば|もしも')
 
 
@@ -35,7 +38,8 @@ def _reason(choice, explanation):
     # claim that the intended action actually happened. Keep this exact
     # ending in the receipt, checking the rest for reported/hypothetical content.
     check = re.sub(r'た(?:い|くない)と思った(?=から(?:です|だ)?$)', 'たかった', text)
-    if (not _PURPOSE.fullmatch(reason) or _UNCLEAR.search(reason) or reason in quote
+    if (not (_PURPOSE.fullmatch(reason) or _CIRCUMSTANCE.fullmatch(reason))
+            or _UNCLEAR.search(reason) or reason in quote
             or re.search(r'(?:先輩|後輩|同僚|友人|友達|家族|先生|[一-龠]さん|彼|彼女|母|父|妹|弟|兄|姉)(?:は|が|も)', reason)
             or not source_context_allows_finite_hints(check)
             or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
@@ -57,6 +61,12 @@ def receive_choice_purpose(material, explanation, candidate):
     if not choice or not (purpose := _reason(choice, explanation)):
         return candidate
     action, reason = purpose
+    if not _PURPOSE.fullmatch(reason):
+        # Do not turn a stated circumstance into a wish or an outcome.
+        if re.fullmatch(re.escape(action) + 'のは、?' + re.escape(reason)
+                        + r'から(?:だったん|なん|なの|だったの)?ですね。', candidate.strip()):
+            return candidate
+        return f'{reason}ので、{action}んですね。'
     for opening in (f'{action}のは、{reason}からですね。', f'{action}のは、{reason}からなんですね。',
                     f'{action}のは、{reason}からだったんですね。'):
         if candidate.startswith(opening):
@@ -101,6 +111,44 @@ def _witnesses(graph, private_nodes, tier):
     return dict([(k, v) for k, v in candidates.items() if v][:3 if tier == 'plus' else 6])
 
 
+def _purchase_reading(section, pair, reasons):
+    """Fold the two literal cases into one contrast, keeping each reason local.
+
+    Only replace the exact generated two-case comparison. A third condition,
+    an edited text or a different meaning of "not bought" must survive.
+    """
+    if len(pair) != 2 or not reasons:
+        return None
+    parsed = [_written_choice({'memo': node['title']}, 'memo') for node in pair]
+    if not all(parsed):
+        return None
+    target = parsed[0][0]
+    if parsed[1][0] != target or {choice[3] for choice in parsed} != {'買った', '買わなかった'}:
+        return None
+    matches = [_PICKUP.fullmatch(choice[2][0]) for choice in parsed]
+    if not all(matches) or matches[0]['part'] != matches[1]['part']:
+        return None
+    if {match['ending'] for match in matches} != {'だった', 'ではなかった'}:
+        return None
+    eligible = next(c[2][0] for c, m in zip(parsed, matches) if m['ending'] == 'だった')
+    heading = f'この二つの場面では、{eligible}かどうかによって、{target}を買うかが分かれました。'
+    original = heading + ''.join(f'{c[2][0]}ので、{target}を{c[4]}。' for c in parsed)
+    if section['description'] != original:
+        return None
+    lines = []
+    for node, choice, pickup in zip(pair, parsed, matches):
+        status = '対象' if pickup['ending'] == 'だった' else '対象外'
+        line = f"{target}を{choice[3]}ときは、{pickup['part']}が店頭受け取りの{status}でした。"
+        reason = reasons.get(node['node_ref'])
+        if reason:
+            if _PURPOSE.fullmatch(reason):
+                line += f'そのときは「{reason}」という思いもありました。'
+            else:
+                line += f'{reason}ことも、そのときの理由の一つでした。'
+        lines.append(line)
+    return '一方、'.join(lines)
+
+
 async def _with_reasons(owner, report_id, graph, tier):
     from analysis_cumulative_service import _saved_branch_review
     from emlis_interpretation_updates import read_context
@@ -124,6 +172,7 @@ async def _with_reasons(owner, report_id, graph, tier):
     result = deepcopy(graph)
     nodes = {node['node_ref']: node for node in result['nodes']}
     sections = result['overview']['primary_structures']
+    included = {}
     for rid in ids:
         ref, evidence, title = witnesses[rid]
         source = sources.get(rid)
@@ -143,18 +192,26 @@ async def _with_reasons(owner, report_id, graph, tier):
         if any(choice[2][1] in n['title'] for n in pair if n['node_ref'] != ref):
             continue
         sentence = f'{action}のは、{reason}からです。'
-        addition = f'{action}ときには、「{reason}」という思いもありました。'
+        addition = (f'{action}ときには、「{reason}」という思いもありました。'
+                    if _PURPOSE.fullmatch(reason) else f'{action}理由の一つは、{reason}ことでした。')
         links = [edge for edge in result['edges'] if edge['relation_kind'] == 'CONTEXT_CONTRAST'
                  and {edge['from_ref'], edge['to_ref']} == set(section['node_refs'])]
         if len(links) != 1 or len(links[0]['explanation'] + sentence) > 160:
             continue
         if len(section['description'] + addition) > 360 or len(title + sentence) > 160:
             continue
+        included[ref] = reason
         section['description'] += addition
         links[0]['explanation'] += sentence
         nodes[ref]['explanation'] = title + sentence
     if result == graph:
         return graph
+    for original, section in zip(graph['overview']['primary_structures'], sections):
+        if section['description'] != original['description']:
+            pair = [nodes[k] for k in section['node_refs']]
+            reading = _purchase_reading(original, pair, included)
+            if reading and len(reading) <= 360:
+                section['description'] = reading
     result['overview']['summary'] = '\n\n'.join(s['title'] + '\n' + s['description'] for s in sections)
     # A pause, edit or deletion while sources were loading invalidates
     # this reading. Do not retain the supplemental text beyond this request.

@@ -745,7 +745,7 @@ def split_linked_original_action(meaning, plan, body_blocks):
 
 
 def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_editorial=False,
-                                      allow_grouped_answered_thought=False):
+                                      allow_grouped_answered_thought=False, allow_task_object_particle=False):
     """Author-free whole-body review for the bounded model Piece arm.
 
     The reader is independent of the model and author, not an independent
@@ -810,6 +810,21 @@ def validate_piece_model_preservation(meaning, plan, artifact, *, allow_bound_ed
         offset += len(source_blocks)
         if len(blocks) != len(source_blocks):
             raise unavailable('piece_model_block_partition')
+        # Review a single topic-to-object edit against both complete,
+        # already bound fields. The author may also retain the original.
+        if (allow_task_object_particle and part is meaning and len(source_blocks) == 2
+                and blocks[0] == source_blocks[0]
+                and blocks[1] != source_blocks[1] and getattr(part, 'saved_snapshot', None) is not None
+                and {e.field_path for e in part.evidence} == {'memo', 'memo_action'}
+                and not (part.role_bindings or part.nominal_references or part.expression_scopes)):
+            from cocolon_meaning_experience_engine.piece_consultation_episode import (
+                task_object_particle, saved_request_and_reply,
+            )
+            position = task_object_particle(*source_blocks)
+            written = source_blocks[1]
+            if (position is not None and blocks[1] == written[:position] + 'を' + written[position + 1:]
+                    and saved_request_and_reply(*blocks)):
+                blocks = source_blocks
         # Keep both clauses and their written connective together through
         # model review and through the final editorial realization.
         concessions = _saved_memo_concessions(part)
@@ -879,7 +894,6 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
     from cocolon_meaning_experience_engine.piece_semantic_admission import PieceSemanticSnapshotV1
     if type(meaning) is PieceSemanticSnapshotV1:
         # Source identity includes the P1 tier; this path performs review only.
-        import json
         from cocolon_meaning_experience_engine.piece_semantic_admission import _request
         from cocolon_meaning_experience_engine.piece_v1c import PieceGenerationRequest
         source = meaning.source_snapshot
@@ -893,7 +907,7 @@ def validate_source_meaning_preservation(meaning, plan, artifact, *, _model_regi
     from piece_v2_contract import validate_piece_text_binding
     from piece_v2_generation import _FOCUS, _is_unpunctuated_account, _is_unpunctuated_open_focus
     from cocolon_meaning_experience_engine.piece_consultation_episode import kept_unstopped_request
-    from piece_v2_expression import _SELF_TOPIC, _WISH_END
+    from piece_v2_expression import _WISH_END
     from cocolon_meaning_experience_engine.piece_source import (
         PieceSourceMeaning, _direct_transitive_expression, _PERSON_NAME_LEFT_BOUNDARY,
         piece_display_roles, validate_piece_saved_fields,

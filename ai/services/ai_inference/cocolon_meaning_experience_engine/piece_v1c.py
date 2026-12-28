@@ -367,6 +367,14 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         if emphasis := supplemental_task_emphasis_span(meaning, node):
             admitted.append((semantic.source_start + emphasis[0], semantic.source_start + emphasis[1]))
         temporal = _calendar_time_adverb_span(sentence)
+        # これからだ is a future status only for the already matched task.
+        # Do not resolve standalone これ or an object in a quotation.
+        if (index and sentence.endswith('はこれからだ。') and type(meaning) is PieceSourceMeaning
+                and meaning.saved_snapshot is not None and {e.field_path for e in meaning.evidence} == {'memo', 'memo_action'}):
+            from .piece_consultation_episode import _request_series
+            if _request_series([n.value for n in text_nodes]):
+                start = len(sentence) - len('これからだ。')
+                temporal = (start, start + len('これから'))
         if index and sentence.startswith(('その後、', 'そのあと、')) and type(meaning) is PieceSourceMeaning:
             from .piece_interactions import interaction_starts
             from .piece_consultation_episode import _request_series, _revision
@@ -1218,6 +1226,27 @@ def _realize_admitted_model_blocks(meaning, plan, blocks):
         edits.append((meaning.supplemental.envelope.source_record_id, node.node_id,
                       offset - 1, anchor[0], anchor[1]))
         result[-1] = anchor[1]
+    # A quoted helper's words must not be a target of a global particle
+    # edit. Only an already admitted, unchanged pair may be polished.
+    if (type(meaning) is PieceSourceMeaning and meaning.saved_snapshot is not None and not edits
+            and len(result) == 2 and {e.field_path for e in meaning.evidence} == {'memo', 'memo_action'}
+            and not (meaning.role_bindings or meaning.nominal_references or meaning.expression_scopes)):
+        from .piece_consultation_episode import task_object_particle
+        position = task_object_particle(*result)
+        if position is not None:
+            from piece_v2_content_policy import _piece_model_source_blocks
+            if tuple(result) == _piece_model_source_blocks(meaning, plan):
+                cursor = 0
+                action_nodes = {n.node_id: n for n in piece_text_nodes(meaning)}
+                for node_id in plan.block_node_ids[1]:
+                    original = action_nodes[node_id].value
+                    end = cursor + len(original)
+                    if cursor <= position < end and result[1][cursor:end] == original:
+                        visible = original[:position - cursor] + 'を' + original[position - cursor + 1:]
+                        edits.append((meaning.envelope.source_record_id, node_id, 1, original, visible))
+                        result[1] = result[1][:cursor] + visible + result[1][end:]
+                        break
+                    cursor = end
     return tuple(result), tuple(edits), eligible or ('short_essay',)
 
 
@@ -1365,7 +1394,8 @@ def realize_piece_model_artifact(meaning, plan, *, body_blocks, tier, requested_
         text = '\n\n'.join(blocks)
         review = PieceArtifact(blocks, text, hashlib.sha256(text.encode()).hexdigest(),
                               'short_essay', ('short_essay',))
-        validate_piece_model_preservation(meaning, plan, review, allow_bound_editorial=True)
+        validate_piece_model_preservation(meaning, plan, review, allow_bound_editorial=True,
+                                          allow_task_object_particle=True)
         # The source author's established eligibility is necessary. The model
         # cannot award quote/declaration eligibility or override plan rules.
         formats = []

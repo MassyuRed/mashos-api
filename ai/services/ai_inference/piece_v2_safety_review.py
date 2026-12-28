@@ -125,7 +125,9 @@ def _review_original_artifact(source, owner, payload, artifact, *, original_memo
         original_memo_only=original_memo_only, select_long_memo=select_long_memo)
     plan = compile_piece_artifact_plan(meaning)
     if artifact.format_type == 'short_essay' and artifact.eligible_formats == ('short_essay',):
-        validate_piece_model_preservation(meaning, plan, artifact)
+        # Recheck any licensed object particle in the final visible
+        # sentences against the current original and both field ranges.
+        validate_piece_model_preservation(meaning, plan, artifact, allow_task_object_particle=True)
     else:
         validate_source_meaning_preservation(meaning, plan, artifact)
         _check_formats(meaning, plan, payload, artifact)
@@ -176,7 +178,7 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
                 or (meaning.supplemental is not None and meaning.supplemental.role_bindings)) else 'ready'
         if type(handoff) in (PieceSavedRefinedHandoff, PieceSavedCorrectedHandoff):
             from cocolon_meaning_experience_engine.piece_refined import (
-                build_refined_meaning, _plans, validate_refined_preservation,
+                build_refined_meaning, _plans,
             )
             from cocolon_meaning_experience_engine.piece_v1c import PieceGenerationRequest
             # Scan both admitted fields before their existing public-role

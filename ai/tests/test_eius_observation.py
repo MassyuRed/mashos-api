@@ -329,6 +329,29 @@ def test_one_explanation_stays_with_its_own_event_and_never_hides_extra_sources(
             assert messages[-1]['content'] == data.writer_material_json
         return changed, json.loads(messages[-1]['content'])
 
+    def directions(comment, details):
+        fresh = json.loads(request.writer_material_json)
+        now = fresh['records'][0]['metadata']
+        now.update(emotions=[x['type'] for x in details], emotion_details=details)
+        data = replace(request, writer_material_json=json.dumps(fresh),
+                       eius_context_json=json.dumps([dict(record=2, person_explanation=comment)]))
+        messages = [dict(role='system', content='existing'), dict(role='user', content=data.writer_material_json)]
+        assert _eius_simple_comparison(data, messages)
+        assert comment not in messages[0]['content']
+        return messages[0]['content']
+
+    sad = dict(type='悲しみ', strength='medium')
+    calm = dict(type='平穏', strength='medium')
+    prior = '安心したのは一緒に練習できたからです。'
+    assert '今回だけにお返事' in directions(note, [sad])
+    assert '今回だけにお返事' in directions('先生が心配していました。私は平気です。', [calm])
+    assert '今回だけにお返事' not in directions(prior, [sad])
+    assert '悲しかった' in directions(prior, [sad])
+    assert '穏やかな気持ち' in directions(prior, [calm])
+    for details in ([calm, sad], [dict(sad, strength='strong')], [dict(sad, type='書き換えます')]):
+        directions_text = directions(prior, details)
+        assert not any(x in directions_text for x in ('書き換えます', '悲しかった', '穏やかな気持ち'))
+
     changed, shown = compare(request)
     assert changed
     assert shown['今回お返事する記録']['本人の言葉'] == ['今日は一人で練習した。']
@@ -409,3 +432,27 @@ def test_explanation_respects_participants_direction_and_subject(today, previous
     row = dict(input_id="past", explanation="この前も助けてもらったからです。")
     result = updates.select_explanations(dict(memo=today, category=["仕事"]), history, [row])
     assert result == ([row] if keep else [])
+
+
+def test_earlier_explanation_and_current_feeling_do_not_change_speaker_or_supply_a_new_reason():
+    from cocolon_meaning_experience_engine.natural_reply import _receive_explained_pair
+    note = 'ほっとしたのは、私が途中で止まっても友達が隣で弾き続けてくれたからです。'
+    prior = '前回は、私が途中で止まっても友達が隣で弾き続けてくれたと教えていただいたんですね。'
+
+    def read(memo, candidate, mood='喜び', strength='medium', explanation=note):
+        now = {'本人の言葉': [memo], '本人が選んだ気持ち': [dict(type=mood, strength=strength)]}
+        pair = {'今回お返事する記録': now, '以前の記録とその補足': [{'本人が後から教えてくれたこと': [explanation]}]}
+        return _receive_explained_pair(candidate, [{'content': '「うれしかったんですね」'},
+            {'content': json.dumps(pair, ensure_ascii=False, separators=(',', ':'))}])
+
+    line = '今回は、最初から最後まで二人で弾いたんですね。うれしかったんですね。'
+    memo = '合奏の練習に行った。今日は最初から最後まで二人で弾いた。'
+    assert read(memo, prior + line) == ('前回は、途中で止まっても友達が隣で弾き続けてくれたことに、ほっとしたんですね。'
+                                       '今回は、最初から最後まで二人で弾いて、うれしかったんですね。')
+    assert read(memo, line, mood='悲しみ') == line
+    assert read(memo, line, strength='weak') == line
+    assert read('友達が弾いた。', line) == line
+    assert read(memo, prior + line, explanation=note.replace('私が', '弟が')).startswith(prior)
+    for statement in ('一緒に弾きたかった', '一緒に弾かなかった', '一緒に弾く予定だった', '一緒に弾いたと言った'):
+        text = statement + 'んですね。うれしかったんですね。'
+        assert read(statement + '。', text) == text

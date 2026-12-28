@@ -69,6 +69,25 @@ _INFERRED_WEIGHT_MEANING = re.compile(
     r'(?:重さ|重み|重量)(?:の先に|の奥に|の裏に)[^。！？\n]{0,24}(?:怖|恐|不安|悲し|寂し|苦し)'
     r'|(?:重さ|重み|重量)(?:こそ)?が[^。！？\n]{0,28}特別な証'
     r'|(?:重さ|重み|重量)[^。！？\n]{0,58}(?:内面|価値観|大切にしている何か)[^。！？\n]{0,24}(?:象徴|表し|結びつ|結び付|表れ)')
+_CAUSE_OF_WEIGHT = re.compile(
+    r'(?:責任感?|重圧|プレッシャー|期待|負担|不安|達成感|緊張|疲労|疲れ|自信|義務感|罪悪感)')
+
+
+def _new_weight_explanation(wording, originals):
+    # 「重かった」 does not license a choice between the physical,
+    # emotional and interpersonal meanings of that word. Do not infer
+    # a particular burden even when it is hedged as a possibility.
+    authored = [row.get(field) or '' for row in originals for field in ('memo', 'memo_action')]
+    for clause in re.split(r'[。！？\n]', wording):
+        if not re.search(r'重(?:さ|み|かった|く感じ)|重量', clause):
+            continue
+        for mention in _CAUSE_OF_WEIGHT.finditer(clause):
+            if (not any(mention[0] in field for field in authored)
+                    and not _WEIGHT_DISCLAIMER.search(clause[mention.end():mention.end() + 14])):
+                return True
+    return False
+
+
 _ANSWER_STEM = (
     r'(?P<degree>少し|とても|本当は|まだ|全然|あまり|かなり|ちょっと)?'
     r'(?P<stem>嬉し|うれし|寂し|さびし|さみし|悲し|苦し|つら|辛|怖|こわ|重|楽し|軽)')
@@ -368,10 +387,10 @@ def receive_answered_feelings(reply, request, *, final_answer):
         wording = re.sub('[「」『』“”]', '', reply.text)
         physical = any(not _WEIGHT_DISCLAIMER.search(clause[match.end():])
                        for clause in re.split(r'[。！？\n]', wording) for match in relation.finditer(clause))
-        if not physical and not _INFERRED_WEIGHT_MEANING.search(visible) and not re.search(
+        originals = [material['current'], *(row['original'] for row in material.get('past_user_records', []))]
+        if not (physical or _new_weight_explanation(wording, originals) or _INFERRED_WEIGHT_MEANING.search(visible)) and not re.search(
                 r'(?:重さ|重かった)[^。！？]{0,32}(?:物理的な|身体への直接的な)感覚', visible):
             return reply
-        originals = [material['current'], *(row['original'] for row in material.get('past_user_records', []))]
         for row in originals:
             for field in ('memo', 'memo_action'):
                 authored = row.get(field) or ''

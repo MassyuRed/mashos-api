@@ -189,6 +189,11 @@ _VISIT_REASON = (
     r'(閉館)まで(?:に)?(?:(?:作品を|展示を)?(?:じっくり|ゆっくり)?'
     r'(?:見られ(?:なかった|そうになかった)|見(?:る|て回る)時間が(?:なかった|取れなかった))'
     r'|(?:あまり|ほとんど)?時間がなかった)')
+# 散歩 already has saved route wording and must retain that reading.
+_WALKING_EVENTS = r'(?:ハイキング|登山|山登り|散策)'
+_WALKING_WEATHER = (
+    r'(?:(?:雨|雪)の予報だった|天気予報が(?:雨|雪)だった|(?:雨|雪)が降りそうだった)'
+    r'|(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ)だった')
 _READING_PREP = (
     r'(?:課題図書|指定された本|その本|本)を(?:読む|読んでおく|読み終える|読み切る)時間が(?:なかった|取れなかった)'
     r'|(?:課題図書|指定された本|その本|本)を(?:まだ)?(?:読み終えていなかった|読み切れなかった)')
@@ -240,6 +245,13 @@ _GAP_CHECK = re.compile(
     r'|(?:移動と準備|準備と移動)に(?:必要な|かかる)時間'
     r'|(?:(?:次の用事の)?準備|移動)(?:に(?:必要な|かかる))?時間'
     r'|(?:電車|バス)の(?:出発)?(?:時間|時刻)|(?:何時に出れば間に合うか|次の用事が何時に始まるか))')
+_WEATHER_CHECK = re.compile(
+    r'(?:(?:当日|現地|帰り|行き|夕方|午前中|午後|外出先)の)?'
+    r'(?:(?:雨|雪)が(?:降る|降り始める|やむ)(?:時間帯?|時刻|かどうか)|(?:いつ|何時に)(?:雨|雪)が(?:降る|降り始める|やむ)か'
+    r'|降水確率|降水量|雨量|雨の強さ|(?:最高|最低)?気温|風速|風の強さ|天気予報)')
+_TRIP_CHECK = re.compile(
+    r'(?:現地の)?(?:気候|天気|気温|交通手段|移動手段|交通費|宿泊費|物価|混雑する時期|観光名所|名物料理|見どころ|行き方)'
+    r'|(?:現地|目的地|そこ)までの(?:行き方|所要時間|交通費|移動時間)')
 _COMMUNITY_DETAIL = re.compile(
     r'(?:集まる|開催される|活動の|開催の|集まりの)?頻度|(?:開催|活動)(?:頻度|日|場所|時間|日時|曜日)'
     r'|(?:一回|1回|１回)(?:の|あたりの)(?:時間|所要時間|長さ)|(?:参加|活動)費|会費|人数|参加人数|集まりの雰囲気'
@@ -261,7 +273,10 @@ def _record_reasons(question, text):
     extra = None
     if isinstance(question, str) and 'に誘われ' in question and question.endswith('のはなぜですか？'):
         extra = _invitation_reason
-        if '読書会に誘われ' in question:
+        if re.search(_WALKING_EVENTS + 'に誘われ', question):
+            def extra(clause):
+                return _invitation_reason(clause) or re.fullmatch(_WALKING_WEATHER, clause)
+        elif '読書会に誘われ' in question:
             def extra(clause):
                 return _invitation_reason(clause) or re.fullmatch(_READING_PREP, clause)
     elif isinstance(question, str) and 'を頼まれ' in question and re.search(
@@ -443,7 +458,7 @@ def _same_limit_kind(old, new):
            for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _TRIP_CHECK))
 
 
 def _theme(theme, question, text):
@@ -503,7 +518,7 @@ def _trip_length(value):
 
 def _single_theme(theme, question, text):
     from ...deep_insight_theme import (
-        THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING, THEME_TARGET_FORMS,
+        THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING, THEME_TARGET_FORMS, WEATHER_ROUTE_CUE,
     )
 
     issued = question
@@ -517,7 +532,12 @@ def _single_theme(theme, question, text):
         # body can omit an editorial comma, but cannot add a qualifier.
         lead = THEME_SCENE_WORDING.get(key, THEME_SCENES[theme][scene]) + '、'
         body = THEME_EDITING_FORMS[key]
-        return question.startswith(lead) and question[len(lead):] in (body, body.replace('、', ''))
+        if not question.startswith(lead):
+            return False
+        issued_body = question[len(lead):]
+        if key == ('日々の過ごし方', 'weather', 'cue') and issued_body == WEATHER_ROUTE_CUE:
+            return True
+        return issued_body in (body, body.replace('、', ''))
 
     value = text.removesuffix('。').removesuffix('です')
     if isinstance(issued, str) and 'いくら' in issued and _YEN_LIMIT.fullmatch(value.translate(_NUMBER_WIDTH).replace('，', ',')):
@@ -682,6 +702,16 @@ def _single_theme(theme, question, text):
             return '人から頼み事を受けたとき', '返事の前に相手に確認したいこと', topic['topic']
     if matches('favors', 'priority') and _CRITERION.fullmatch(value):
         return '頼み事への返事', '引き受けるかどうかの決め手', value
+    # Keep a question about the weather separate from an actual forecast,
+    # and a planned trip separate from an invitation already answered.
+    for scene, checks, heading, criterion in (
+            ('weather', _WEATHER_CHECK, '天気によって外出の予定が変わりそうなとき', '出かけるかどうかを決める前に確かめたいの'),
+            ('long_trip', _TRIP_CHECK, '行ってみたい場所への旅', '旅の計画を立てる前に知っておきたいの')):
+        if matches(scene, 'cue'):
+            cue = re.sub(r'を?(?:(?:確認し|確かめ|調べ|調べておき)(?:たい|ます)|知りたい|知っておきたい)$', '', value)
+            items = cue.split('と')
+            if 1 <= len(items) <= 2 and len(set(items)) == len(items) and all(checks.fullmatch(s) for s in items):
+                return heading, criterion, cue
     if matches('community', 'cue'):
         # These are questions the writer wants to ask, not a report of
         # attending an event or a commitment to take part that frequently.

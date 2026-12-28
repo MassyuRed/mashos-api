@@ -25,6 +25,11 @@ from test_emlis_premium_watashi_map import (
     ('係を断ったのは、同僚が休みたかったからです。', False),
     ('係を断ったのは、先輩が「辞めたい」と言ったからです。', False),
     ('係を断ったのは、練習がしたかったからです。訂正します。', False),
+    ('係を断ったのは、練習と予定が重なったからです。', True),
+    ('係を断ったのは、時間がなかったから。', True),
+    ('係を断ったのは、時間がなかったからではないです。', False),
+    ('係を断ったのは、同僚が時間がなかったからです。', False),
+    ('係を断ったのは、時間がなかったからだと思います。', False),
     ('違います。', False),
 ])
 def test_explanation_needs_the_same_completed_action(phrase, valid):
@@ -69,6 +74,10 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     graph = output['meta']
     description = graph['overview']['primary_structures'][0]['description']
     assert '家でも練習したかった' in description and description in output['content_text']
+    assert description == (
+        '織り機を買ったときは、専用のシャトルが店頭受け取りの対象でした。'
+        'そのときは「家でも練習したかった」という思いもありました。'
+        '一方、織り機を買わなかったときは、専用のシャトルが店頭受け取りの対象外でした。')
     assert graph['overview']['summary'] == output['content_text']
     assert '家でも練習したかった' in graph['nodes'][0]['explanation']
     assert graph['nodes'][1] == original['meta']['nodes'][1]
@@ -100,6 +109,13 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     rows[0].update(revision=2, explanation='織り機を買ったのは、家族にも教えたかったから。')
     changed = render()
     assert '家族にも教えたかった' in changed['content_text'] and '家でも' not in str(changed)
+    rows[0].update(revision=3, explanation='織り機を買ったのは、前の織り機が壊れたからです。')
+    circumstances = render()
+    assert '前の織り機が壊れたことも、そのときの理由の一つでした。' in circumstances['content_text']
+    assert 'という思い' not in circumstances['content_text']
+    assert '前の織り機が壊れた' in circumstances['meta']['nodes'][0]['explanation']
+    assert '前の織り機が壊れた' in circumstances['meta']['edges'][0]['explanation']
+    assert circumstances['meta']['nodes'][1] == original['meta']['nodes'][1]
     rows.append(dict(input_id=first, disputed=True, explanation=None))
     assert render()['meta'] == original['meta']
     rows.pop()
@@ -213,3 +229,16 @@ def test_receiving_a_purpose_does_not_claim_it_was_achieved(reason, draft, expec
     assert receive(source, explanation, draft) == expected
     assert receive(dict(source, current_answers=[{}]), explanation, draft) == draft
     assert receive(source, explanation.replace('買った', '買わなかった'), draft) == draft
+
+
+@pytest.mark.parametrize('draft', [
+    '係を断ったのは、予定が重なったからではなかったんですね。',
+    '係を断ったのは、予定が重なったからですね。次の機会は引き受けたいんですね。',
+    '予定が重なったので、先輩が係を断ったんですね。',
+])
+def test_stated_circumstance_cannot_acquire_another_actor_or_intention(draft):
+    packet = dict(current={'memo': '時間がないので、私は係を断りました。'}, interpretation_corrections=[{}])
+    comment = '係を断ったのは、予定が重なったからです。'
+    assert projection.receive_choice_purpose(packet, comment, draft) == '予定が重なったので、係を断ったんですね。'
+    accurate = '係を断ったのは、予定が重なったからだったんですね。'
+    assert projection.receive_choice_purpose(packet, comment, accurate) == accurate
