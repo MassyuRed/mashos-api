@@ -85,9 +85,14 @@ _ROLE = (
     ('clear', re.compile(r'.+(?:と重ならずに済んだ|と重ならずにすんだ|とかぶらずに済んだ)$')),
     ('able', re.compile(r'.*(?:行ける|会える|話せる|参加できる|出られる|間に合う|聞ける|見られる|通える)$')),
 )
-_BACKGROUND = re.compile(r'.+(?:たかった|楽しみにしていた|残っている|続いている|必要だ|場所だ|日だ|予定だ|時間だ|話せる|会える|できる|行ける|聞ける|間に合う)$')
+_BACKGROUND = re.compile(r'.+(?:たかった|楽しみにしていた|残っている|続いている|必要だ|場所だ|建物だ|会場だ|街だ|駅だ|日だ|予定だ|時間だ|話せる|会える|できる|行ける|聞ける|間に合う)$')
 _NOUN = re.compile(r'[一-龥々ァ-ヶーぁ-ん０-９0-9]{2,32}(?:[一-龥々ァ-ヶー]|直し|見直し|手入れ|話し合い|やりとり|楽しみ|片付け|買い物|読み返し)$')
-_INTENT = re.compile(r'(?P<verb>終わらせ|伝え|確かめ|考え|見|会い|行き|聞き|書き|話し|読み|作り|歩き|し|決め|届け|続け|取り|み)たい$')
+# A stated wish can be retained even if it has no natural potential
+# form here. Never treat an unfamiliar verb as proof of completion.
+_INTENT = re.compile(
+    r'(?:終わらせ|伝え|確かめ|考え|見|会い|行き|聞き|書き|話し|読み|作り|歩き|し|決め|届け|続け|取り|み'
+    r'|弾き|踊り|歌い|演じ|描き|走り|泳ぎ|学び|教え|習い|試し|遊び|楽しみ|見届け|覚え|過ごし|休み'
+    r'|訪ね|巡り|食べ|飲み|撮り|集め|磨き|焼き|縫い|仕上げ|聴き|帰り|着き)たい$')
 
 
 class Answers(NamedTuple):
@@ -278,6 +283,7 @@ def _detail(detail):
 # Encourage only an activity the person actually wished for. Do not turn
 # arbitrary verbs or a negative wish into an endorsement.
 _POTENTIAL = {
+    '弾き': '弾け', '踊り': '踊れ', '歌い': '歌え', '聴き': '聴け', '描き': '描け',
     '聞き': '聞け', '話し': '話せ', '歩き': '歩け', '読み': '読め', '書き': '書け', '行き': '行け',
     '確かめ': '確かめられ', '終わらせ': '終えられ', '会い': '会え', '見': '見られ',
     '確認し': '確認でき', '相談し': '相談でき', '参加し': '参加でき', '見直し': '見直せ',
@@ -298,6 +304,8 @@ def _wish(change, answers, draft):
     if (not (verb := _POSSIBLE.search(goal)) or re.search('ない|なく|せず|だけ|こっそり|無断|勝手|たい.+たい', goal)):
         if kind == 'able' and detail.endswith(('話せる', '会える')):
             return f'{detail}その機会に、{goal}んですね。'
+        if kind == 'clear':
+            return f'{goal}という思いもあるんですね。'
         return (f'{detail}では、' if kind == 'time' else '') + goal + 'んですね。'
     wish = goal[:verb.start()] + _POTENTIAL[verb[1]]
     if kind == 'time':

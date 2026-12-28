@@ -203,3 +203,39 @@ def test_do_not_transfer_someone_elses_situation_or_issue_a_speculative_question
     assert not moment.prompt(scene, moment.rows(scene, [reply]))
     source = {'current': current, 'current_answers': [{'text': reply, 'ai_question_context': scene.prompt}]}
     assert not moment.receive(source, UNSUPPORTED)
+
+
+@pytest.mark.parametrize('wish, expected', [
+    ('自分の曲を弾きたいです。', '自分の曲を弾けますように'),
+    ('祖母と歌いたいです。', '祖母と歌えますように'),
+    ('仲間と踊りたいです。', '仲間と踊れますように'),
+    ('友達の出番を見届けたいです。', '出番を見届けたい'),
+    ('衣装を縫いたいです。', '衣装を縫いたい'),
+])
+def test_new_performance_date_leaves_a_wish_open(wish, expected):
+    current = dict(fields('ほっとしました。', '発表会が来週から再来週に変更になりました。', '平穏', 'medium'),
+                   category=['趣味'])
+    scene = moment.read(current)
+    replies = ['試験と重ならずに済んだからです。', 'ずっと参加したかったからです。', wish]
+    turns = []
+    for index, text in enumerate(replies):
+        question = scene.prompt if not index else moment.prompt(scene, moment.rows(scene, replies[:index]))[1]
+        turns.append(dict(text=text, ai_question_context=question))
+    body = moment.receive(dict(current=current, current_answers=turns),
+                          'ずっと参加したかった思いが叶い、実際に演奏できたんですね。')
+    assert body and all(word in body for word in ('ずっと参加したかった', '試験と重ならずに済んで', expected))
+    assert not any(word in body for word in ('叶', '演奏できた', '参加できた'))
+
+
+def test_the_new_venue_does_not_imply_arrival():
+    current = dict(fields('少し心配です。', '面接の会場が本館から別館に変更されました。', '不安', 'weak'),
+                   category=['仕事'])
+    scene = moment.read(current)
+    replies = ['場所が分かるか心配です。', '初めて行く建物だからです。', '地図を確認したいです。']
+    turns = []
+    for i, text in enumerate(replies):
+        question = scene.prompt if not i else moment.prompt(scene, moment.rows(scene, replies[:i]))[1]
+        turns.append(dict(text=text, ai_question_context=question))
+    body = moment.receive(dict(current=current, current_answers=turns), '無事に到着できて安心しましたね。')
+    assert all(word in body for word in ('初めて行く建物', '本館から別館', '地図を確認できるといいですね'))
+    assert '到着' not in body and '安心' not in body
