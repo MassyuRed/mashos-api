@@ -5765,7 +5765,14 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 or re.search(r'もし|仮に|例えば|たとえば|なら|たら|によると|の話では', linked['lead'])
                 or re.search(r'[はがも]', _SELF.sub('', linked['lead']))):
             return None
-        spans.insert(0, events[0])
+        if experience and experience.reflection == 'mixed_relief' and experience.task_verb == 'sequence':
+            # A single contrast starting with その時は can also look like
+            # a reaction to an assignment. Validate that event above, then
+            # let the sequence bind it once, as for the two-sentence form.
+            performed_span = events[0]
+            linked = None
+        else:
+            spans.insert(0, events[0])
     elif action and (reply or invitation or experience):
         events = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo_action']
         if (reply and isinstance(reply[2], dict) and reply[2].get('hesitation') and len(events) == 2
