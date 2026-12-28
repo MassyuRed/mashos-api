@@ -309,6 +309,8 @@ _RECONTACT = ("人間関係", "reconnect", "boundary")
 # These pairs need a more precise answer target than the general angle.
 _ROLE_EFFECT = ("これからのこと", "new_role", "outcome")
 _LISTENER_CUE = ("人間関係", "conflict_repair", "cue")
+_COMMUNITY_CUE = ("これからのこと", "community", "cue")
+_FIRST_LIMIT = ("これからのこと", "first_step", "boundary")
 _GAP_CUE = ("日々の過ごし方", "between_tasks", "cue")
 _MORNING_CHANGE = ("日々の過ごし方", "free_morning", "change")
 _COST_LIMIT = ("自分の価値観", "shared_cost", "boundary")
@@ -1340,7 +1342,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "messages", "change"): "どんな状況なら、しばらく通知を切っておきたいですか？",
     ("日々の過ごし方", "music", "change"): "何をきっかけに、音楽を止めて静かに過ごしたくなりますか？",
     ("これからのこと", "revisit", "priority"): "再挑戦するかどうか、何を決め手にしますか？",
-    ("これからのこと", "community", "cue"): "参加を決める前に、その集まりについて何を知っておきたいですか？",
+    _COMMUNITY_CUE: "その集まりが自分に合いそうかを考えるために、何を確かめたいですか？",
     ("人間関係", "borrow", "priority"): "貸すかどうかの決め手は何ですか？",
     ("自分の価値観", "useful_gift", "priority"): "どちらを優先するか、何を決め手にしますか？",
     ("自分の価値観", "spare_time", "priority"): "誰のために時間を使うか、何を決め手にしますか？",
@@ -1378,7 +1380,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "audience", "change"): "聞き手のどんな反応を見て、話す速さを落としますか？",
     ("日々の過ごし方", "shopping", "boundary"): "買うとしたら、もともとの予算にいくらまでなら上乗せできそうですか？",
     ("日々の過ごし方", "shopping", "change"): "どんなときに、その場では買わずにもう少し考えようと思いますか？",
-    ("これからのこと", "first_step", "boundary"): "最初はどこまでなら無理なく取り組めそうですか？",
+    _FIRST_LIMIT: "一度にどこまでなら無理なく取り組めそうですか？",
     ("これからのこと", "support", "cue"): "誰に協力を頼むか決める前に、相手に何を確かめておきたいですか？",
     ("人間関係", "favors", "boundary"): "頼まれたことのうち、どの範囲なら無理なく自分でできそうですか？",
     ("人間関係", "group_entry", "outcome"): "周りの人とどんなやり取りができると、自然に輪に入れたと感じますか？",
@@ -1697,6 +1699,8 @@ THEME_REDUNDANT_BODIES = {
     _LISTENER_CUE: (THEME_TARGET_FORMS[_LISTENER_CUE], _EARLIER_GROUP_AND_SPEECH[_LISTENER_CUE],
                     "言い直す前に、あなたの言葉がどう伝わったかを確かめるために、相手に何を聞きますか？"),
     _ROLE_EFFECT: (THEME_TARGET_FORMS[_ROLE_EFFECT], THEME_CLARIFIED_FORMS[_ROLE_EFFECT]),
+    _COMMUNITY_CUE: (THEME_TARGET_FORMS[_COMMUNITY_CUE], "参加を決める前に、その集まりについて何を知っておきたいですか？"),
+    _FIRST_LIMIT: (THEME_TARGET_FORMS[_FIRST_LIMIT], "最初はどこまでなら無理なく取り組めそうですか？"),
     _GAP_CUE: (THEME_TARGET_FORMS[_GAP_CUE], _EARLIER_DAILY_BODIES[_GAP_CUE], "移動や準備にかかる時間を見積もるために、何を確かめますか？"),
     _MORNING_CHANGE: (THEME_TARGET_FORMS[_MORNING_CHANGE], "何をきっかけに、途中で別のことをしたくなりますか？"),
     _COST_LIMIT: (THEME_TARGET_FORMS[_COST_LIMIT], "自分が多めに払う場合、納得できる金額の上限はいくらですか？"),
@@ -2106,7 +2110,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], THEME_SCENES[key[0]][key[1]] + "、" + body):
             THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]]) + "、" + THEME_EDITING_FORMS[key]
-        for key in (_GAP_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
+        for key in (_GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
         for old in THEME_REDUNDANT_BODIES[key]
         for body in (old, old.replace("、", ""))
     },

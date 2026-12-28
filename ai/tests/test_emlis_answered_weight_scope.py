@@ -36,6 +36,9 @@ REACTION = '褒められたときは、嬉しくなくて、重く感じたん�
     ('電動工具', '本体の重量'),
     ('卓上織り機', '織り機を持つと、重かった'),
     ('家庭用編み機', '重たい編み機'),
+    ('一眼レフ', 'カメラが重かった'),
+    ('チェロ', '楽器の重さ'),
+    ('ノートPC', 'パソコンを運ぶと重たかった'),
     ('小型カメラ', 'カメラそのものの重さ'),
 ])
 def test_only_the_named_device_can_supply_its_short_form(name, wording):
@@ -103,7 +106,11 @@ def test_plus_praise_answer_keeps_history_and_graph_but_not_a_devices_weight(cho
             note['memo'] += authored
             updated = replace(request, material_json=json.dumps(changed))
             assert _receive_answered_feelings_in_scope(draft, updated, final_answer=True) is draft
-    for line in ('ミシンが重かったとは書かれていません。', 'ミシンの重さの話ではないのですね。',
+    for phrase in ('「ミシンが重かったから」だったと教えてくださったのですね。',
+                   'その重さが身体への直接的な感覚だったのですね。'):
+        restored = _receive_answered_feelings_in_scope(replace(draft, text=phrase), request, final_answer=True)
+        assert REACTION in restored.text and phrase not in restored.text
+    for line in ('「ミシンの重さ」という意味ではないのですね。', 'ミシンが重かったとは書かれていません。', 'ミシンの重さの話ではないのですね。',
                  '褒められたときは、その言葉を重く感じたんですね。'):
         kept = replace(draft, text=line)
         assert _receive_answered_feelings_in_scope(kept, request, final_answer=True) is kept

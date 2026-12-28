@@ -17,7 +17,11 @@ from test_emlis_q3_application import qdb as qdb
 
 @pytest.fixture(scope="module", autouse=True)
 def migration(qdb):
-    sql = """alter table public.emotions add column is_secret boolean default false;
+    install_eius(qdb)
+
+
+def install_eius(qdb):
+    sql = """alter table public.emotions add column if not exists is_secret boolean default false;
 create schema emlis_health_consent;
 create table emlis_health_consent.active_document(singleton boolean, revision integer);
 insert into emlis_health_consent.active_document values(true,1);
@@ -43,10 +47,7 @@ REPLY = "資料を読み直して一息つけても、会議で決まったこ�
 EXPLANATION = "読み直して一息つけたのは合っています。会議で決まったことにはまだ気がかりがあります。"
 
 
-@pytest.fixture
-def client_case(natural_case, qdb, monkeypatch):
-    user, parent, service, calls = natural_case
-    service.eius_enabled = True
+def bind_eius(qdb, monkeypatch):
 
     async def sql(name, payload, **kwargs):
         assert name == "emlis_interpretation_update"
@@ -58,11 +59,19 @@ def client_case(natural_case, qdb, monkeypatch):
         assert "code" not in r, r
         return httpx.Response(200, json=r["rows"][0]["v"])
 
+    monkeypatch.setattr(updates, "sb_post_rpc", sql)
+
+
+@pytest.fixture
+def client_case(natural_case, qdb, monkeypatch):
+    user, parent, service, calls = natural_case
+    service.eius_enabled = True
+    bind_eius(qdb, monkeypatch)
+
     async def auth(token):
         assert token == "Bearer test"
         return user
 
-    monkeypatch.setattr(updates, "sb_post_rpc", sql)
     monkeypatch.setattr(api, "_require_user_id", auth)
     monkeypatch.setattr(api, "read_enabled", lambda: True)
     monkeypatch.setattr(api, "writes_enabled", lambda: True)

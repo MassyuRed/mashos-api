@@ -1297,6 +1297,9 @@ def register_self_structure_routes(app: FastAPI) -> None:
                                           **branch_view)
                 require_watashi_map_plan(result['map_subscription_tier'])
             response.headers['Cache-Control'] = 'private, no-store'
+            if map_renderer == 'semantic.v3':
+                from emlis_current_map_explanations import explain_current_map
+                result = await explain_current_map(uid, result)
             return SelfStructureLatestEnsureResponse(**map_response_for_renderer(
                 result, map_renderer, map_structure_relations, map_continuation_status))
 

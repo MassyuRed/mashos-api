@@ -1,0 +1,197 @@
+"""Saved synthetic map and real rendering, with a private context RPC stand-in."""
+from copy import deepcopy
+from uuid import uuid4
+
+import httpx
+import pytest
+
+import analysis_map_correction_service as correction
+import emlis_interpretation_updates as updates
+import emlis_current_map_explanations as projection
+from emlis_watashi_map_context import _written_choice
+from test_emlis_premium_watashi_map import (
+    _mapped_thread, _synthetic_consent as _synthetic_consent, choice_sql_source as choice_sql_source,
+    maps, run, sql_source as sql_source,
+)
+
+
+@pytest.mark.parametrize('phrase, valid', [
+    ('私が係を断ったのは、練習する時間を守りたかったからです。', True),
+    ('係を断ったのは無理をしたくなかったから。', True),
+    ('係を引き受けたのは、練習する時間を守りたかったからです。', False),
+    ('先輩が係を断ったのは、練習する時間を守りたかったからです。', False),
+    ('受付を断ったのは、練習する時間を守りたかったからです。', False),
+    ('係を断ったのは、練習する時間を守りたかったからではありません。', False),
+    ('係を断ったのは、同僚が休みたかったからです。', False),
+    ('係を断ったのは、先輩が「辞めたい」と言ったからです。', False),
+    ('係を断ったのは、練習がしたかったからです。訂正します。', False),
+    ('違います。', False),
+])
+def test_explanation_needs_the_same_completed_action(phrase, valid):
+    choice = _written_choice({'memo': '時間がないので、私は係を断りました。'}, 'memo')
+    assert bool(projection._reason(choice, phrase)) == valid
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+def test_current_map_only(choice_sql_source, monkeypatch, tier):
+    db, owner, current, first, second, report, *_ = _mapped_thread(
+        choice_sql_source, monkeypatch, '手織りの練習をしました。', target='織り機',
+        positive='専用のシャトルが店頭受取の対象だった', negative='専用のシャトルが店頭受取の対象ではなかった')
+    if tier == 'plus':
+        assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [owner])
+    base = run(maps.ensure_map(owner, ensure=False, paid_only=True, include_branches=True))
+    original = deepcopy(base)
+    assert base['map_subscription_tier'] == tier
+    calls = []
+    rows = [dict(id=str(uuid4()), input_id=first, revision=1, disputed=False,
+                 explanation='織り機を買ったのは、家でも練習したかったからです。')]
+
+    async def rpc(name, body, **_):
+        assert name == 'emlis_interpretation_update' and body['p_action'] == 'context'
+        assert body['p_user_id'] == owner and set(body['p_body']['inputs']) == {first, second}
+        calls.append('context')
+        return httpx.Response(200, json=dict(items=rows))
+
+    async def visible(uid, ids):
+        assert uid == owner and ids == [first]
+        records = db.query('select * from public.emotions where user_id=$1 and id=$2 and not is_secret',
+                           [owner, first])['rows']
+        return {r['id']: r for r in records}
+
+    monkeypatch.setattr(projection, '_visible_records', visible)
+    monkeypatch.setattr(updates, 'sb_post_rpc', rpc)
+    def render():
+        result = run(projection.explain_current_map(owner, base))
+        return maps.map_response_for_renderer(result, 'semantic.v3', 'v1')
+
+    output = render()
+    assert calls == ['context'] * 2
+    graph = output['meta']
+    description = graph['overview']['primary_structures'][0]['description']
+    assert '家でも練習したかった' in description and description in output['content_text']
+    assert graph['overview']['summary'] == output['content_text']
+    assert '家でも練習したかった' in graph['nodes'][0]['explanation']
+    assert graph['nodes'][1] == original['meta']['nodes'][1]
+    assert base == original and '家でも練習したかった' in graph['edges'][0]['explanation']
+    assert graph['edges'][0]['label'] == original['meta']['edges'][0]['label']
+    assert all(key not in str(output) for key in (first, second, rows[0]['id']))
+    assert '家でも' not in str(run(maps.ensure_map(owner, ensure=False)))
+    # Recompute exactly what was shown before accepting a map correction.
+    submitted = []
+    original_rpc = correction.observed._rpc
+    async def capture(action, args, *rest, **kw):
+        if action == 'analysis_map_correction_submit':
+            submitted.append(args)
+            return {}
+        return await original_rpc(action, args, *rest, **kw)
+    monkeypatch.setattr(correction.observed, '_rpc', capture)
+    monkeypatch.setattr(correction, '_row', lambda uid, value: value)
+    command = dict(artifact_ref=graph['projection_of'], kind='structure', ref='s1', field='description',
+                   target_text=description, explanation='そこは少し違います。', idempotency_key=str(uuid4()))
+    run(correction._submit_visible_target(owner, command))
+    assert submitted[0]['p_target_text'] == description and '家でも' not in submitted[0]['p_saved_field']
+    for overrides in [dict(reason=maps.PREVIOUS_MAP_RETAINED), dict(snapshot_month='2026-11-01'),
+                      dict(map_subscription_tier='free'), dict(map_continuation_unconfirmed=True),
+                      dict(_map_plan_projected=False), dict(refresh_status='failed')]:
+        candidate = dict(base, **overrides)
+        assert run(projection.explain_current_map(owner, candidate)) is candidate
+    assert len(calls) == 4
+    assert run(projection.explain_current_map(current, base)) is base
+    rows[0].update(revision=2, explanation='織り機を買ったのは、家族にも教えたかったから。')
+    changed = render()
+    assert '家族にも教えたかった' in changed['content_text'] and '家でも' not in str(changed)
+    rows.append(dict(input_id=first, disputed=True, explanation=None))
+    assert render()['meta'] == original['meta']
+    rows.pop()
+    db.query('update public.emotions set is_secret=true where id=$1', [first])
+    assert render()['meta'] == original['meta']
+    db.query("update public.emotions set is_secret=false,memo_action='変更しました。' where id=$1", [first])
+    assert render()['meta'] == original['meta']
+    rows.clear()
+    assert render()['meta'] == original['meta']
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_source, monkeypatch, tier):
+    from test_eius_observation import bind_eius, install_eius
+    from test_emlis_natural_reply_application import _synthetic_provider_consent
+    from emlis_thread_service import EmlisThreadService, Q3_PROFILE
+    from cocolon_meaning_experience_engine.natural_reply import NaturalReply
+    from test_emlis_premium_watashi_map import _save_map
+    import emlis_watashi_map_context
+
+    db, owner, current, first, second, report, *_ = _mapped_thread(
+        choice_sql_source, monkeypatch, '手織りの練習をしました。', target='織り機',
+        positive='専用のシャトルが店頭受取の対象だった', negative='専用のシャトルが店頭受取の対象ではなかった')
+    install_eius(db)
+    bind_eius(db, monkeypatch)
+    assert 'code' not in db.query('update public.profiles set subscription_tier=$2 where id=$1', [owner, tier])
+
+    async def get(path, *, params, **kw):
+        assert path.endswith('/emotions') and params['user_id'] == 'eq.' + owner
+        assert params['id'] == 'in.(' + first + ')' and params['is_secret'] == 'eq.false'
+        rows = db.query('select * from public.emotions where user_id=$1 and id=$2 and not is_secret',
+                        [owner, first])['rows']
+        return httpx.Response(200, json=rows)
+    monkeypatch.setattr(emlis_watashi_map_context, 'sb_get', get)
+    async def saved_nodes(path, *, params, **kw):
+        assert path.endswith('/analysis_observed_artifacts')
+        assert params['user_id'] == 'eq.' + owner and params['id'] == 'eq.' + report
+        data = db.query("select id,user_id,source_profile,private_evidence->>'projection_of' as projection_of,"
+                        "private_evidence#>'{graph,nodes}' as nodes from public.analysis_observed_artifacts "
+                        'where user_id=$1 and id=$2', [owner, report])
+        return httpx.Response(200, json=data['rows'])
+    monkeypatch.setattr('supabase_client.sb_get', saved_nodes)
+
+    async def writer(material):
+        text = ('家でも練習したくて、織り機を買ったんですね。' if material.eius_reread
+                else '専用のシャトルを店頭で受け取れるので、織り機を買ったんですね。')
+        return NaturalReply(text, 'synthetic', material.source_prefix_ref)
+
+    service = EmlisThreadService(runtime_profile=Q3_PROFILE, natural_reply_source=writer)
+    service.eius_enabled = True
+    from fastapi import FastAPI
+    import api_self_structure
+    app = FastAPI()
+    api_self_structure.register_self_structure_routes(app)
+    async def resolve(token):
+        assert token == 'private-test'
+        return owner
+    monkeypatch.setattr(api_self_structure, '_resolve_user_id_from_token', resolve)
+    async def latest():
+        headers = {'Authorization': 'Bearer private-test', 'X-Watashi-Map-Renderer': 'semantic.v3',
+                   'X-Watashi-Map-Structure-Relations': 'v1'}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url='https://test') as client:
+            response = await client.get('/self-structure/latest?ensure=false&background=false', headers=headers)
+            assert response.status_code == 200 and 'no-store' in response.headers['cache-control']
+            content = response.json()
+            assert content['report_id'] == report and content['map_plan_scoped']
+            return content
+    def read():
+        return run(latest())
+    with monkeypatch.context() as scoped, _synthetic_provider_consent(owner, scoped):
+        dto = run(service.start(owner, first))
+    # Starting a thread advances the source guard. Build the comparison
+    # after that observation, before receiving the additional explanation.
+    report = _save_map(owner, monkeypatch)
+    with _synthetic_provider_consent(owner, monkeypatch):
+        original = read()
+        observation = dto['current_observation']
+        saved = run(updates.reread(service, owner, dto['thread_id'], target_event_id=observation['event_id'],
+            target_text='織り機を買った', explanation='織り機を買ったのは、家でも練習したかったからです。',
+            expected_revision=dto['revision'], idempotency_key='test'))
+        assert saved['state'] == 'ready'
+        def change(action, index, explanation=None):
+            assert run(updates.change(owner, saved['id'], action=action,
+                      expected_revision=saved['revision'] + index, explanation=explanation))['ok']
+        active = read()
+        assert '家でも練習したかった' in active['content_text'] and active['map_context'] == original['map_context']
+        change('pause', 0)
+        assert read() == original
+        change('resume', 1)
+        assert read() == active
+        change('edit', 2, '織り機を買ったのは、家族にも教えたかったからです。')
+        after = read()
+        assert '家族にも教えたかった' in after['content_text'] and '家でも練習' not in str(after)
+        change('delete', 3)
+        assert read() == original

@@ -118,6 +118,9 @@ async def _submit_visible_target(owner, command):
     graph = report['content_json']['watashiMap']
     displayed, scoped = map_report_for_plan(report, tier)
     view = displayed['content_json']['watashiMap']
+    if scoped and command['kind'] == 'structure' and report.get('id') and not report.get('snapshot_month'):
+        from emlis_current_map_explanations import current_choice_view
+        view = await current_choice_view(owner, report['id'], view, tier)
     try:
         if (command['kind'] == 'overview' and command['field'] != 'title' and scoped
                 or command['kind'] == 'structure' and not scoped):

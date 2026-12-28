@@ -1,0 +1,157 @@
+"""Render a person's additional motive on the current map only.
+
+Neither the observation nor the interpretation update becomes a new map
+example. No update text goes into the persisted projection or model prompt.
+"""
+import asyncio
+from copy import deepcopy
+from hashlib import sha256
+import logging
+import os
+import re
+from uuid import UUID
+
+from emlis_ai_safety_triage import build_emlis_safety_triage_decision
+from emlis_watashi_map_context import _current_choice, _visible_records
+from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _choice_particle
+from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
+
+# Limit this reading to an explicit purpose, not a guess, reported speech,
+# advice, a correction to the action itself or another person's intention.
+_PURPOSE = re.compile(r'[ぁ-んァ-ヺー一-龠々]{1,47}(?:たかった|たくなかった|たいと思った|たくないと思った)')
+_UNCLEAR = re.compile(r'訂正|違[いうっ]|ではなく|じゃなく|本当は|だけど|勘違い|ではなかった|と言|そうです|らしい|かもしれ|と言われ|例えば|もしも')
+
+
+def _reason(choice, explanation):
+    target, quote, _, plain, _ = choice
+    action = target + _choice_particle(plain) + plain
+    text = explanation.strip().removesuffix('。')
+    matched = re.fullmatch(r'(?:私が|わたしが|僕が|自分が)?' + re.escape(action)
+                           + r'のは[、 ]?(?P<reason>.+?)から(?:です|だ)?', text)
+    if not matched:
+        return None
+    reason = matched['reason']
+    if (not _PURPOSE.fullmatch(reason) or _UNCLEAR.search(reason) or reason in quote
+            or re.search(r'(?:先輩|後輩|同僚|友人|友達|家族|先生|[一-龠]さん|彼|彼女|母|父|妹|弟|兄|姉)(?:は|が|も)', reason)
+            or not source_context_allows_finite_hints(text)
+            or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
+        return None
+    return action, reason
+
+
+def _witnesses(graph, private_nodes, tier):
+    public = {n['node_ref']: n for n in graph['nodes']}
+    private = {n['node_ref']: n for n in private_nodes}
+    if len(private) != len(private_nodes) or len(public) != len(graph['nodes']):
+        return {}
+    candidates = {}
+    for section in graph['overview']['primary_structures']:
+        if section['scope'] != 'across_records' or len(section['node_refs']) != 2:
+            continue
+        for ref in section['node_refs']:
+            node = private.get(ref)
+            if (not node or node['perspective'] != 'SELF' or node['node_kind'] != 'CHOICE_OUTPUT'
+                    or len(node['record_refs']) != 1 or len(node['evidence_refs']) != 1
+                    or public[ref]['title'] != node['title'] or public[ref]['explanation'] != node['title']):
+                continue
+            rid, = node['record_refs']
+            evidence, = node['evidence_refs']
+            if (str(UUID(rid)) != rid or evidence['field_path'] not in {'memo', 'memo_action'}
+                    or evidence['scalar_start'] != 0 or evidence['scalar_end'] != len(node['title'])):
+                continue
+            if rid in candidates:
+                candidates[rid] = None
+            else:
+                candidates[rid] = (ref, evidence, node['title'])
+    return dict([(k, v) for k, v in candidates.items() if v][:3 if tier == 'plus' else 6])
+
+
+async def _with_reasons(owner, report_id, graph, tier):
+    from analysis_cumulative_service import _saved_branch_review
+    from emlis_interpretation_updates import read_context
+
+    saved = await _saved_branch_review(owner, {'id': report_id}, graph,
+                                       ('nodes:private_evidence->graph->nodes',))
+    if not saved or not (witnesses := _witnesses(graph, saved['nodes'], tier)):
+        return graph
+    rows = await read_context(owner, list(witnesses))
+    # An unresolved objection or conflicting explanations may not restore
+    # an older interpretation. The RPC already checks visibility and reuse.
+    chosen = {}
+    for row in rows:
+        rid = row['input_id']
+        if rid in witnesses:
+            chosen[rid] = None if rid in chosen or row['disputed'] else row['explanation']
+    ids = [rid for rid, text in chosen.items() if text][:3]
+    if not ids:
+        return graph
+    sources = await _visible_records(owner, ids)
+    result = deepcopy(graph)
+    nodes = {node['node_ref']: node for node in result['nodes']}
+    sections = result['overview']['primary_structures']
+    for rid in ids:
+        ref, evidence, title = witnesses[rid]
+        source = sources.get(rid)
+        if (not source or source[evidence['field_path']] != title
+                or evidence['literal_sha256'] != sha256(title.encode('utf-8')).hexdigest()
+                or not (choice := _current_choice(source)) or choice[1] != title):
+            continue
+        motivation = _reason(choice, chosen[rid])
+        if not motivation:
+            continue
+        action, reason = motivation
+        section, = [s for s in sections if ref in s['node_refs']]
+        if reason in section['description'] or choice[0] not in section['description']:
+            continue
+        pair = [nodes[k] for k in section['node_refs']]
+        # No attaching a purpose to a second occurrence of the same action.
+        if any(choice[2][1] in n['title'] for n in pair if n['node_ref'] != ref):
+            continue
+        sentence = f'{action}のは、{reason}からです。'
+        addition = f'{action}ときには、「{reason}」という思いもありました。'
+        links = [edge for edge in result['edges'] if edge['relation_kind'] == 'CONTEXT_CONTRAST'
+                 and {edge['from_ref'], edge['to_ref']} == set(section['node_refs'])]
+        if len(links) != 1 or len(links[0]['explanation'] + sentence) > 160:
+            continue
+        if len(section['description'] + addition) > 360 or len(title + sentence) > 160:
+            continue
+        section['description'] += addition
+        links[0]['explanation'] += sentence
+        nodes[ref]['explanation'] = title + sentence
+    if result == graph:
+        return graph
+    result['overview']['summary'] = '\n\n'.join(s['title'] + '\n' + s['description'] for s in sections)
+    # A pause, edit or deletion while sources were loading invalidates
+    # this reading. Do not retain the supplemental text beyond this request.
+    if rows != await read_context(owner, list(witnesses)):
+        return graph
+    return result
+
+
+async def current_choice_view(owner, report_id, graph, tier):
+    if (tier not in ('plus', 'premium') or os.getenv('EMLIS_INTERPRETATION_UPDATES', 'true') != 'true'
+            or not graph or not graph.get('nodes') or not graph['overview'].get('primary_structures')
+            or not any(n.get('node_kind') == 'CHOICE_OUTPUT' for n in graph['nodes'])):
+        return graph
+    from health_consent_guard import require_bound_consent, ConsentRequired, ConsentUnavailable
+    try:
+        async with asyncio.timeout(2.5):
+            await require_bound_consent(owner)
+            return await _with_reasons(owner, report_id, graph, tier)
+    except (ConsentRequired, ConsentUnavailable):
+        return graph
+    except Exception:
+        # Only the additional reading degrades. Never log responses or IDs.
+        logging.getLogger(__name__).warning('Optional current map explanations unavailable')
+        return graph
+
+
+async def explain_current_map(owner, payload):
+    if (not payload.get('_map_plan_projected') or payload.get('snapshot_month')
+            or payload.get('reason') not in ('up_to_date', 'saved') or payload.get('history_saved')
+            or payload.get('map_continuation_unconfirmed') or payload.get('refresh_status') == 'failed'):
+        return payload
+    graph = await current_choice_view(owner, payload['report_id'], payload['meta'], payload['map_subscription_tier'])
+    if graph is payload['meta']:
+        return payload
+    return dict(payload, meta=graph, content_text=graph['overview']['summary'])
