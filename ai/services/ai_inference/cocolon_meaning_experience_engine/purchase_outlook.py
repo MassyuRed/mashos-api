@@ -44,8 +44,14 @@ _HOPE = re.compile(
 _STEP = re.compile(
     rf"(?P<step>{_PART}(?:し|作り|読み|聴き|使い|弾き|撮り|描き|織り|縫い|試し|始め|続け|み|乗り)たい)(?:です)?|{_UNKNOWN}"
 )
+# Only strip a leading time expression while checking who wants to act.
+# Keep it intact in the answer and in the wish returned to the person.
+_PACE = re.compile(
+    r"^(?:(?:週|一週間|[１1]週間|一?[年月日]|[１1]日)に(?:[一二三四五六七八九十]|[1-9１-９][0-9０-９]?)(?:度|回|日)|"
+    r"休日|週末|平日|休みの日|土日|土曜日|日曜日|毎朝|毎晩|朝|夜)は[、,]?"
+)
 _OTHER = re.compile(
-    r"訂正|違う|だけど|けれど|なくて|じゃな|と言|らしい|かも|その人|代わりに|(?:私|自分|僕|俺)の代わり|Emlis|あなた|"
+    r"訂正|違う|やっぱり|買い直|返品|返却|購入|取り消|キャンセル|だけど|けれど|なくて|じゃな|と言|らしい|かも|その人|代わりに|(?:私|自分|僕|俺)の代わり|Emlis|あなた|"
     r"が|(?<!家で)(?<!自分で)(?<!今度)(?<!明日)(?<!今回)も(?!の)|(?:さん|ちゃん|くん|先生|友人|上司|友達|家族|子ども|父|母|妹|弟|兄|姉|同僚|彼女?|妻|夫)(?:は|も)|"
     r"(?<!まず)(?<!最初)(?<!今回)(?<!次)(?<!今度)(?<!今)は|たくない|つもり|しない|だったら|ならば"
 )
@@ -142,11 +148,17 @@ def answers_for(item, answers):
     ):
         if result and result[-1]["unknown"]:
             return
-        m = pattern.fullmatch(answer.strip().rstrip("。．.！!"))
-        if not m or (
-            pattern in (_HOPE, _STEP) and not m["unknown"] and _OTHER.search(m[0])
-        ):
+        phrase = answer.strip().rstrip("。．.！!")
+        pace = _PACE.match(phrase) if pattern is _STEP else None
+        if pace:
+            phrase = pace[0].rstrip("、,") + phrase[pace.end() :]
+        m = pattern.fullmatch(phrase)
+        if not m:
             return
+        if pattern in (_HOPE, _STEP) and not m["unknown"]:
+            subject = _PACE.sub("", phrase, count=1) if pace else phrase
+            if not subject or _OTHER.search(subject):
+                return
         result.append(m)
     return result
 
