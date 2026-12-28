@@ -34,6 +34,13 @@ def _active_application_owner(monkeypatch, provider, context_mode, *, initial_fo
             profile_gets.append((path, params))
         return httpx.Response(200, json=[{'display_name': display_name}])
 
+    # This Q3 fixture predates EIUS. Respond as an account without comments
+    # at the RPC boundary. Keep the real consent, selection and writer logic.
+    async def no_comments(name, payload, **kwargs):
+        assert name == 'emlis_interpretation_update' and payload['p_action'] == 'context'
+        return httpx.Response(200, json={'items': []})
+
+    monkeypatch.setattr('emlis_interpretation_updates.sb_post_rpc', no_comments)
     monkeypatch.setattr('emlis_ai_context_service.sb_get', read_profile)
     monkeypatch.setenv("COCOLON_EMLIS_THREAD_MODE", "active")
     monkeypatch.setenv("COCOLON_EMLIS_THREAD_RELEASE_APPROVED", "true")

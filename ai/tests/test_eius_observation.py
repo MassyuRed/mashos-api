@@ -280,3 +280,53 @@ def test_actual_writer_messages_keep_model_excerpt_separate(client_case):
 def test_disagreement_without_a_replacement_is_not_a_new_fact(text):
     assert updates.needs_explanation(text)
     assert not updates.needs_explanation(text + "。自分が手伝いたくて声をかけたんです。")
+
+
+def test_release_enables_eius_only_for_configured_application(monkeypatch):
+    from emlis_thread_factory import application_thread_service
+    from emlis_thread_service import EmlisThreadService
+
+    monkeypatch.delenv("EMLIS_INTERPRETATION_UPDATES", raising=False)
+    monkeypatch.delenv("EMLIS_AI_RESPONSE_PROFILE", raising=False)
+    assert not application_thread_service().eius_enabled
+    monkeypatch.setenv("EMLIS_AI_RESPONSE_PROFILE", "natural_reply.v1")
+    assert application_thread_service().eius_enabled
+    assert not EmlisThreadService(response_profile="natural_reply.v1").eius_enabled
+    monkeypatch.setenv("EMLIS_INTERPRETATION_UPDATES", "false")
+    assert not application_thread_service().eius_enabled
+
+
+def test_one_explanation_stays_with_its_own_event_and_never_hides_extra_sources():
+    from dataclasses import replace
+    from cocolon_meaning_experience_engine.natural_reply import (
+        NaturalReplyInput, SOURCE_CONTEXT_VERSION, _eius_simple_comparison)
+
+    def record(scope, text, day):
+        return dict(scope=scope, metadata=dict(created_at=day, category=['趣味'], emotions=['喜び'],
+            emotion_details=[dict(type='喜び', strength='medium')]), meaning_state='NOT_GENERATED',
+            active_state='RESOLVED', active_fields=[dict(field_path='memo', text=text, source_role='ORIGINAL_INPUT')])
+
+    writer = dict(schema_version='synthetic', source_context_version=SOURCE_CONTEXT_VERSION, user_frame_feedback=[],
+                  records=[record('CURRENT_INPUT', '今日は一人で練習した。', '2026-12-27'),
+                           record('PAST_RECORD', '二人で練習できた。', '2026-12-26')])
+    note = '先生に聴いてほしかったのはその日だけです。'
+    request = NaturalReplyInput('source', '{}', writer_material_json=json.dumps(writer),
+        eius_context_json=json.dumps([dict(record=2, person_explanation=note)]))
+
+    def compare(data):
+        messages = [dict(role='system', content='existing'), dict(role='user', content=data.writer_material_json)]
+        changed = _eius_simple_comparison(data, messages)
+        if not changed:
+            assert messages[-1]['content'] == data.writer_material_json
+        return changed, json.loads(messages[-1]['content'])
+
+    changed, shown = compare(request)
+    assert changed
+    assert shown['今回お返事する記録']['本人の言葉'] == ['今日は一人で練習した。']
+    assert note not in json.dumps(shown['今回お返事する記録'], ensure_ascii=False)
+    assert shown['以前の記録とその補足'][0]['本人が後から教えてくれたこと'] == [note]
+    assert not compare(replace(request, eius_context_json='[{"record":2,"interpretation_disputed":true}]'))[0]
+    for key in ('kokoro_comparison', 'watashi_map_reception', 'response_purpose'):
+        assert not compare(replace(request, writer_material_json=json.dumps({**writer, key: 'keep'})))[0]
+    writer['records'][0]['source_updates'] = ['keep']
+    assert not compare(replace(request, writer_material_json=json.dumps(writer)))[0]

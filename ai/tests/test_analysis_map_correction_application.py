@@ -101,7 +101,8 @@ def test_overlapping_or_wrong_field_target_and_duplicate_cohort_are_not_admitted
 
 
 @pytest.fixture
-def environment(monkeypatch):
+def environment(monkeypatch, consent):
+    consent(OWNER)
     monkeypatch.setattr(observed, 'observed_mode', lambda: 'development')
     rpc = AsyncMock(return_value=row())
     queue = AsyncMock(return_value='queued')
@@ -127,6 +128,9 @@ def test_confirmed_save_uses_existing_queue_and_owner_only_response(environment)
         'target_text', 'explanation', 'recorded_at', 'source_state', 'refresh_status'}
     assert rpc.call_args.args[0] == 'analysis_map_correction_submit'
     assert rpc.call_args.args[1]['p_user_id'] == OWNER
+    assert rpc.call_args.args[1]['p_visible_tier'] == 'plus'
+    assert rpc.call_args.args[1]['p_consent_version'] == 'test-only'
+    assert rpc.call_args.args[1]['p_consent_revision'] == 1
     queue.assert_awaited_once_with(OWNER, force=True, trigger='manual',
         requested_at=row()['recorded_at'], debounce_seconds=0)
 
@@ -255,8 +259,7 @@ def scoped_target_read(tier='free'):
     return dict(items=[dict(content_json=dict(watashiMap=graph))], matched=True, subscription_tier=tier)
 
 
-def test_scoped_correction_authorizes_original_field_and_passes_exact_plan(environment, consent):
-    consent(OWNER)
+def test_scoped_correction_authorizes_original_field_and_passes_exact_plan(environment):
     rpc, queue, reads, _ = environment
     reads.side_effect = None
     reads.return_value = scoped_target_read('plus')
@@ -268,7 +271,7 @@ def test_scoped_correction_authorizes_original_field_and_passes_exact_plan(envir
     assert run(service.submit_map_correction(OWNER, corrected))['target_text'] == corrected['target_text']
     call = rpc.await_args
     assert call.args[0] == 'analysis_map_correction_submit' and call.args[1]['p_visible_tier'] == 'plus'
-    reads.assert_any_await(OWNER, limit=1)
+    reads.assert_any_await(OWNER, limit=1, include_branches=True, include_overflow='items.v1')
 
 
 def test_scoped_correction_does_not_replay_after_downgrade(environment):
@@ -279,6 +282,37 @@ def test_scoped_correction_does_not_replay_after_downgrade(environment):
         run(service.submit_map_correction(OWNER, dict(command(), field='title', target_text='本人のタイトル')))
     assert denied.value.status_code == 403
     rpc.assert_not_awaited()
+
+
+def test_legacy_figure_requires_the_current_owners_grant(environment, monkeypatch):
+    rpc, queue, _, _ = environment
+    async def revoked(*args, **kwargs):
+        return httpx.Response(200, json=dict(version='test-only', revision=2, granted=False))
+    monkeypatch.setattr('health_consent_guard.sb_post_rpc', revoked)
+    with pytest.raises(HTTPException) as denied:
+        run(service.submit_map_correction(OWNER, command()))
+    assert denied.value.status_code == 403
+    rpc.assert_not_awaited()
+    queue.assert_not_awaited()
+
+
+def test_omitted_legacy_paragraph_cannot_redirect_a_matching_title(environment):
+    rpc, queue, reads, _ = environment
+    saved = scoped_target_read('premium')
+    axes = saved['items'][0]['content_json']['watashiMap']['overview']['primary_structures']
+    shown = axes[0]['description']
+    quote = '「以前の記録」と記しています。'
+    axes.insert(0, dict(scope='self_report', title=axes[0]['title'], criterion=quote,
+                        description=quote + '2月1日に残した自己理解です。', node_refs=['n3']))
+    reads.side_effect = None
+    reads.return_value = saved
+    rpc.side_effect = HTTPException(404, 'unknown_key')
+    with pytest.raises(HTTPException) as denied:
+        run(service.submit_map_correction(OWNER, dict(command(), kind='structure',
+            ref='s1', field='description', target_text=shown)))
+    assert denied.value.status_code == 404
+    rpc.assert_awaited_once_with('analysis_map_correction_read', dict(p_user_id=OWNER, p_key=command()['idempotency_key']))
+    queue.assert_not_awaited()
 
 
 @pytest.mark.parametrize('ref, field, text', [

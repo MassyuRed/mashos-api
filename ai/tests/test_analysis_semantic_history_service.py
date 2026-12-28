@@ -18,13 +18,16 @@ import analysis_model_source as model_sources
 import analysis_observed_service as observed
 import analysis_semantic_map as semantic
 from test_analysis_cumulative import OWNER, source_snapshot
-from test_analysis_cumulative_model_source import sql_source
+from test_analysis_cumulative_model_source import sql_source as sql_source  # noqa: PLC0414
 from test_analysis_interpretation_correction_sources import sql_script
 from test_emlis_q2_application import run
+from test_emlis_two_preparations import consent as consent  # noqa: PLC0414
+from test_eius_map_paragraphs import upgrade_legacy_map
 
 
 @pytest.fixture
-def history_db(sql_source, monkeypatch):
+def history_db(sql_source, monkeypatch, consent):
+    consent(OWNER)
     db, rpc = sql_source
     for name in (
         '20261107071033_analysis_semantic_map_wire.sql',
@@ -587,6 +590,7 @@ def test_real_map_correction_cohort_stays_together_and_whole_explanation_reaches
     old_private = deepcopy(stored_private(db, old['report_id']))
     assert len(old_private['graph']['nodes'][0]['record_refs']) == 2
     month = run(cumulative.ensure_map(OWNER, monthly=True))
+    upgrade_legacy_map(db)
     receipt = run(corrections.submit_map_correction(OWNER, dict(
         artifact_ref=old['meta']['projection_of'], kind='node', ref='n1', field='explanation',
         target_text=old_text, explanation=explanation, idempotency_key='history-cohort-correction')))
@@ -677,6 +681,10 @@ def test_small_fit_keeps_one_exact_semantic_request_then_only_reads_saved_sql(hi
     def forbidden(request):
         raise AssertionError('saved semantic history read acquired a provider response')
 
+    # A paid current read also checks the existing month slot. Keep the
+    # original report and exercise the deployed, non-generating capture RPC.
+    upgrade_legacy_map(db)
+    sql_script(db, '20261201061302_analysis_capture_saved_map_month.sql')
     saved_source = provider(forbidden)
     for options in ({}, dict(ensure=False, force=True), dict(monthly=True, force=True)):
         saved = run(cumulative.ensure_map(OWNER, model_source=saved_source, **options))

@@ -23,6 +23,7 @@ from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_semantic_map import response
 from test_emlis_q2_application import run
 from test_emlis_two_preparations import consent as consent  # noqa: PLC0414
+from test_eius_map_paragraphs import upgrade_legacy_map
 
 EXPLANATION = ('その推定は違います。会議が終わっていなかったので、その時だけ返事を待ちました。'
                '普段から発言を避けているわけではありません。')
@@ -48,7 +49,8 @@ def changed_packet(field):
 
 
 @pytest.fixture
-def map_case(sql_source, monkeypatch):
+def map_case(sql_source, monkeypatch, consent):
+    consent(OWNER)
     db, rpc = sql_source
     monkeypatch.setenv('COCOLON_ANALYSIS_OBSERVED_MODE', 'development')
     monkeypatch.setattr(observed, '_rpc', rpc)
@@ -94,8 +96,7 @@ def command(artifact):
         target_text=OLD, explanation=EXPLANATION, idempotency_key='person-corrects-map')
 
 
-def test_real_submit_person_explanation_is_actual_evidence_in_new_current_and_old_month_is_fixed(map_case, monkeypatch, consent):
-    consent(OWNER)
+def test_real_submit_person_explanation_is_actual_evidence_in_new_current_and_old_month_is_fixed(map_case, monkeypatch):
     db, rpc = map_case
     before = snapshot(rpc)
     artifact, old_id, old_prepared = save_old(rpc, before)
@@ -109,6 +110,7 @@ def test_real_submit_person_explanation_is_actual_evidence_in_new_current_and_ol
     assert unchanged == old_prepared
     old_private = artifact.private_evidence()
     assert 'map_correction_sources' not in old_private['graph']
+    upgrade_legacy_map(db)
     receipt = run(corrections.submit_map_correction(OWNER, command(artifact)))
     assert receipt['source_state'] == 'ACTIVE'
     fresh = snapshot(rpc)
@@ -158,6 +160,7 @@ def test_unused_truncated_and_unchanged_target_corrections_are_not_adopted(map_c
     db, rpc = map_case
     old, _, _ = save_old(rpc, snapshot(rpc))
     sql_script(db, '20261114133000_analysis_map_correction_handoff.sql')
+    upgrade_legacy_map(db)
     run(corrections.submit_map_correction(OWNER, command(old)))
     prepared = semantic.prepare_semantic_map(OWNER, snapshot(rpc),
         prompt_version=admission.SEMANTIC_MAP_SOURCE_DUTIES_PROFILE)
@@ -193,6 +196,7 @@ def test_saved_if_keeps_its_pinned_correction_prefix_but_raw_edit_invalidates(ma
     saved = run(if_service.save_intent(OWNER, dict(source_scenario_set_ref=hypothetical['scenario_set_ref'],
         selected_scenario_ref=hypothetical['projection']['scenarios'][0]['scenario_ref'],
         user_note='この方向を考えておきたいです。', idempotency_key='saved-before-map-correction')))
+    upgrade_legacy_map(db)
     run(corrections.submit_map_correction(OWNER, command(old)))
     assert run(if_service.get_artifact(OWNER, 'saved_intent', saved['id']))['projection'] == saved['projection']
     assert run(if_service.get_artifact(OWNER, 'scenario_set', hypothetical['id']))['projection'] == hypothetical['projection']
@@ -252,6 +256,7 @@ def test_same_words_in_an_unrelated_record_are_not_a_blanket_ban(map_case):
         p_text=artifact.safe_text_projection(authenticated_owner_scope=OWNER)['text'],
         p_start=snap['period_start'], p_end=snap['period_end'])))
     sql_script(db, '20261114133000_analysis_map_correction_handoff.sql')
+    upgrade_legacy_map(db)
     run(corrections.submit_map_correction(OWNER, dict(command(artifact), field='summary')))
     fresh = semantic.prepare_semantic_map(OWNER, snapshot(rpc),
         prompt_version=admission.SEMANTIC_MAP_SOURCE_DUTIES_PROFILE)

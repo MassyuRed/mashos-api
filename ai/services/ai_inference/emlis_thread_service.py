@@ -996,8 +996,12 @@ class EmlisThreadService:
             raise ValueError("natural_question_setting_invalid")
         self.natural_questions_enabled = natural_questions_enabled
         self.paid_question_policy = paid_question_policy
-        # Deploy SQL before enabling both the API and the worker.
-        self.eius_enabled = os.getenv("EMLIS_INTERPRETATION_UPDATES") == "true"
+        # API and worker share this default once the EIUS schema is deployed.
+        # Leave offline/replay owners unchanged. Eligibility is checked per user.
+        self.eius_enabled = os.getenv(
+            "EMLIS_INTERPRETATION_UPDATES",
+            "true" if enforce_application_policy and response_profile == NATURAL_REPLY_PROFILE else "false",
+        ) == "true"
         self.natural_context_update_enabled = natural_context_update_enabled
         self.natural_context_update_paid_only = natural_context_update_paid_only
         if type(initial_observation_follow_enabled) is not bool:

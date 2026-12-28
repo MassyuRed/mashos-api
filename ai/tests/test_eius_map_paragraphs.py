@@ -5,6 +5,7 @@ from pathlib import Path
 from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
+import httpx
 import pytest
 
 import analysis_cumulative_service as maps
@@ -51,6 +52,19 @@ def install(db):
     declaration = 'create function public.subscription_effective_tier'
     checked(db, declaration + tiers.split(declaration)[1].split('$$;')[0] + '$$;')
     sql_script(db, '20261228132000_eius_map_paragraphs.sql')
+
+
+def upgrade_legacy_map(db):
+    """Exercise a previously saved graph against the current submission RPC."""
+    for migration in ('20261121132000_deep_insight_questions.sql',
+                      '20261121133000_analysis_deep_insight_answer_handoff.sql',
+                      '20261121134000_deep_insight_grounded_questions.sql',
+                      '20261122145000_deep_insight_effective_emlis_corrections.sql',
+                      '20261125184500_analysis_scoped_map_correction.sql',
+                      '20261125191500_analysis_plan_independent_map_identity.sql'):
+        sql_script(db, migration)
+    install(db)
+    checked(db, 'insert into emlis_health_consent.test_grant values ($1)', [OWNER])
 
 
 def save(rpc, snapshot, *, axes=None, edges=None):
@@ -114,8 +128,8 @@ def test_eius_current_paragraph_has_only_its_real_records(saved_map_source, monk
         # stored base paragraph. A client cannot supply its own source field.
         project = maps.map_projection_for_plan
         detail = '提出の予定を考えて、二つの頼みに違う返事をしたのですね。'
-        def projected(graph, plan):
-            view, body = project(graph, plan)
+        def projected(graph, plan, **kwargs):
+            view, body = project(graph, plan, **kwargs)
             view['overview']['primary_structures'][0]['description'] = detail
             return view, body.replace(paragraph, detail)
         with monkeypatch.context() as change:
@@ -195,3 +209,70 @@ def test_eius_current_paragraph_has_only_its_real_records(saved_map_source, monk
     assert snapshot()['map_corrections'][0]['source_state'] == 'ACTIVE'
     checked(db, "update public.emotions set memo=memo || '補足' where id=$1", [originals[0]['id']])
     assert snapshot()['map_corrections'][0]['source_state'] == 'STALE'
+
+
+@pytest.mark.parametrize('tier,kind,ref,field,records', [
+    ('plus', 'node', 'n5', 'title', (4,)),
+    ('plus', 'edge', 'e3', 'label', (0, 4)),
+    ('premium', 'node', 'n1', 'title', (0,)),
+    ('premium', 'edge', 'e1', 'label', (0, 1)),
+])
+def test_eius_accepts_only_the_saved_web_figure(saved_map_source, monkeypatch, consent,
+                                                tier, kind, ref, field, records):
+    consent(OWNER)
+    db, rpc, _, originals, snapshot = saved_map_source
+    install(db)
+    checked(db, 'insert into emlis_health_consent.test_grant values ($1)', [OWNER])
+    checked(db, 'update public.profiles set subscription_tier=$1 where id=$2', [tier, OWNER])
+    monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
+    monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
+    monkeypatch.setattr(observed, '_rpc', rpc)
+    monkeypatch.setattr(observed, 'observed_mode', lambda: 'development')
+    queue = AsyncMock(return_value='queued')
+    monkeypatch.setattr(maps, 'request_map_refresh', queue)
+    artifact, coverage, _ = _artifact(COEXISTENCE, snapshot, authored_axes=False, recover_witnessed_structures=True)
+    graph = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    private = artifact.private_evidence()
+    private.update(coverage=coverage, source_record_refs=[r['original']['id'] for r in snapshot['members']])
+    if tier == 'plus':
+        # A saved additional choice is not in either paragraph's own node list.
+        graph['edges'].append(dict(edge_ref='e3', from_ref='n1', to_ref='n5', relation_kind='CONTEXT_CONTRAST',
+                                   label='両立できると考えたとき', explanation=COEXISTENCE))
+        private['graph']['meaning_review']['scoped_choice_branches'] = [
+            dict(axis_node_refs=['n1', 'n2'], from_ref='n1', to_ref='n5')]
+    run(rpc('analysis_cumulative_commit', dict(p_user_id=OWNER, p_guard=snapshot['guard'],
+        p_artifact_id=artifact.artifact_id, p_private_evidence=private, p_projection=graph,
+        p_text=maps._projection_text(graph), p_start=snapshot['period_start'], p_end=snapshot['period_end'])))
+
+    async def read_proof(path, *, params, **kwargs):
+        assert path == '/rest/v1/analysis_observed_artifacts' and params['user_id'] == 'eq.' + OWNER
+        rows = checked(db, """select id, user_id, source_profile, private_evidence->>'projection_of' as projection_of,
+            private_evidence#>'{graph,meaning_review,scoped_choice_branches}' as branches
+            from public.analysis_observed_artifacts where id=$1 and user_id=$2""",
+            [params['id'].removeprefix('eq.'), OWNER])
+        return httpx.Response(200, json=rows)
+
+    monkeypatch.setattr('supabase_client.sb_get', read_proof)
+    displayed = maps.map_response_for_renderer(run(maps.ensure_map(OWNER, ensure=False, paid_only=True,
+        include_branches=True, include_overflow='items.v1')), 'semantic.v3', 'v1', 'v1')['meta']
+    def label(view):
+        return next((item[field] for item in view[kind + 's'] if item[kind + '_ref'] == ref), None)
+    shown = label(displayed)
+    assert shown and shown != label(maps.map_projection_for_plan(graph, tier)[0])
+    command = dict(artifact_ref=graph['projection_of'], kind=kind, ref=ref, field=field,
+                   target_text=shown, explanation=COMMENT, idempotency_key='web-figure')
+    if tier == 'plus':
+        with monkeypatch.context() as missing:
+            missing.setattr('supabase_client.sb_get', AsyncMock(return_value=httpx.Response(200, json=[])))
+            with pytest.raises(HTTPException):
+                run(updates.submit_map_correction(OWNER, command))
+    else:
+        with pytest.raises(HTTPException):
+            run(updates.submit_map_correction(OWNER, dict(command, target_text=label(graph))))
+    queue.assert_not_awaited()
+    result = run(updates.submit_map_correction(OWNER, command))
+    assert result['target_text'] == shown and result['ref'] == ref and result['refresh_status'] == 'queued'
+    queue.assert_awaited_once()
+    saved, = run(rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER)))['map_corrections']
+    assert {item['record_ref'] for item in saved['target_context']['cohort']} == {originals[i]['id'] for i in records}
+    assert run(updates.submit_map_correction(OWNER, command))['correction_id'] == result['correction_id']
