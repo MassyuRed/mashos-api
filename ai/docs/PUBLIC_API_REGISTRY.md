@@ -11,7 +11,9 @@ Deprecated rows remain listed until their compatibility window is closed.
 | POST | `/emlis/threads/{thread_id}/answers` | `emlis.thread.answer.v1` | `false` |  | Q4 admitted writes only; one answer per issued question, meaning before body |
 | POST | `/emlis/threads/{thread_id}/actions` | `emlis.thread.action.v1` | `false` |  | Q4 admitted writes only; skip/stop or confirmed transient failure retry; Q3 explicit continuation within server budget |
 | POST | `/emlis/threads/{thread_id}/frames` | `emlis.thread.frame_feedback.v1` | `false` |  | Q4 admitted writes only; owned tentative frame confirmation, rejection or correction; no question budget |
-| POST | `/emlis/threads/{thread_id}/corrections` | `emlis.thread.interpretation_correction.v1` | `false` |  | Owned completed natural reply; exact target excerpt and required user explanation; separate correction source and unchanged question budget |
+| POST | `/emlis/threads/{thread_id}/corrections` | `emlis.thread.interpretation_correction.v1` | `false` |  | Plus/Premium only. An exact displayed excerpt and the owner's explanation. With `eius: true` the private reread is independent of Piece and ordinary question limits |
+| GET | `/emlis/interpretation-updates` | `emlis.interpretation_updates.list.v1` | `false` |  | Paginated private rereads. Optional thread_id and cursor |
+| POST | `/emlis/interpretation-updates/{entry_id}` | `emlis.interpretation_updates.change.v1` | `false` |  | Edit, delete, pause or resume at the expected revision |
 | GET | `/app/bootstrap` | `app.bootstrap.v1` | `false` |  | Runtime guardrail / maintenance switch |
 | GET | `/app/startup` | `app.startup.v1` | `false` |  | Auth-required startup bundle for unread / popup / lightweight prefetch only; Home hydration moved to /home/state |
 | GET | `/home/state` | `home.state.v1` | `false` |  | Auth-required Home hydration bundle. DeepInsight state is read through its own route. |
@@ -63,7 +65,7 @@ Deprecated rows remain listed until their compatibility window is closed.
 | PATCH | `/deep-insight/theme-notification` | `deep_insight.theme_notification.update.v1` | `false` |  | Opt in or out of the owner’s theme availability reminder |
 | POST | `/deep-insight/questions` | `deep_insight.questions.issue.v1` | `false` |  | Grounded issuance within the owner’s rolling theme allowance or separate JST records allowance |
 | GET | `/deep-insight/questions/{question_id}` | `deep_insight.questions.read.v1` | `false` |  | Read one issued question by ID for its authenticated owner, including outside recent history |
-| POST | `/deep-insight/answers` | `deep_insight.answers.submit.v1` | `false` |  | Owner-only answer to an issued question. Identical retry returns the saved answer |
+| POST | `/deep-insight/answers` | `deep_insight.answers.submit.v1` | `false` |  | Owner-only answer to an issued question. Supply expected_answer_revision to revise a saved answer and reserve a current map refresh |
 | GET | `/notices/current` | `notice.current.v1` | `false` |  |  |
 | GET | `/notices/history` | `notice.history.list.v1` | `false` |  |  |
 | POST | `/notices/read` | `notice.read.mark.v1` | `false` |  |  |

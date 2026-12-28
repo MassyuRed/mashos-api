@@ -3,7 +3,6 @@
 Provider responses are synthetic. These checks establish source and lifecycle
 behavior, not a real model's interpretation quality.
 """
-import copy
 import json
 from unittest.mock import AsyncMock
 from uuid import uuid4
@@ -19,10 +18,11 @@ import analysis_semantic_map as semantic
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as admission
 from cocolon_meaning_experience_engine.cores.analysis.map_interpretation_correction import qualify_map_correction
 from test_analysis_cumulative import OWNER, source_snapshot
-from test_analysis_cumulative_model_source import sql_source
+from test_analysis_cumulative_model_source import sql_source as sql_source  # noqa: PLC0414
 from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_semantic_map import response
 from test_emlis_q2_application import run
+from test_emlis_two_preparations import consent as consent  # noqa: PLC0414
 
 EXPLANATION = ('その推定は違います。会議が終わっていなかったので、その時だけ返事を待ちました。'
                '普段から発言を避けているわけではありません。')
@@ -94,7 +94,8 @@ def command(artifact):
         target_text=OLD, explanation=EXPLANATION, idempotency_key='person-corrects-map')
 
 
-def test_real_submit_person_explanation_is_actual_evidence_in_new_current_and_old_month_is_fixed(map_case, monkeypatch):
+def test_real_submit_person_explanation_is_actual_evidence_in_new_current_and_old_month_is_fixed(map_case, monkeypatch, consent):
+    consent(OWNER)
     db, rpc = map_case
     before = snapshot(rpc)
     artifact, old_id, old_prepared = save_old(rpc, before)

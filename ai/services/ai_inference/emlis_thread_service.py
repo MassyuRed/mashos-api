@@ -11,6 +11,7 @@ import base64
 import copy
 import hashlib
 import json
+import os
 import re
 from dataclasses import asdict, dataclass, is_dataclass, replace
 from datetime import datetime, timedelta, timezone
@@ -333,6 +334,10 @@ def _context_ref(snapshot, *, tier=None):
 
 
 def _observation_context_current(snapshot, payload):
+    if payload.get('eius_guards'):
+        live = snapshot.get('context', {}).get('eius_guards', [])
+        if snapshot['tier'] not in _KOKORO_REPLY_TIERS or not all(g in live for g in payload['eius_guards']):
+            return False
     # Only this saved observation was authored from the unchanged original
     # alone. A preceding paid acknowledgement can still depend on history.
     if payload.get('first_skip_current_only') is True:
@@ -368,7 +373,7 @@ def archived_initial_observation(snapshot):
     if not observation or observation['kind'] != 'OBSERVATION' or observation['round_index'] != 0:
         return None
     payload = observation['payload']
-    if (payload.get('stage') != 'INITIAL' or payload.get('source_prefix_ref') != t['source_prefix_ref']
+    if (payload.get('eius_guards') or payload.get('stage') != 'INITIAL' or payload.get('source_prefix_ref') != t['source_prefix_ref']
             or payload.get('artifact', {}).get('schema_version') != ARTIFACT_SCHEMA
             or payload.get('context_guards') != data.get('context_guards', [])
             or payload.get('context_ref') != _context_ref(snapshot, tier=prior_tier)
@@ -952,7 +957,8 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
         **({"saved_original_piece_available": True} if archived_initial else {}),
         "correction_saved": bool(correction_events),
         "correction_assessment": correction_events[-1]["payload"]["assessment"] if correction_events else None,
-        "can_correct": bool(can_write and state == "COMPLETED" and body_state != "SAFETY" and not failure
+        "can_correct": bool(can_write and (not application or snapshot["tier"] in {"plus", "premium"})
+            and state == "COMPLETED" and body_state != "SAFETY" and not failure
             and d.get("response_profile") == NATURAL_REPLY_PROFILE and _generation_current(snapshot)
             and (current or body_state == "CORRECTION_UNREFLECTED" and target_visible)),
         "correction_target": ({"event_id": t["last_observation_event_id"],
@@ -990,6 +996,8 @@ class EmlisThreadService:
             raise ValueError("natural_question_setting_invalid")
         self.natural_questions_enabled = natural_questions_enabled
         self.paid_question_policy = paid_question_policy
+        # Deploy SQL before enabling both the API and the worker.
+        self.eius_enabled = os.getenv("EMLIS_INTERPRETATION_UPDATES") == "true"
         self.natural_context_update_enabled = natural_context_update_enabled
         self.natural_context_update_paid_only = natural_context_update_paid_only
         if type(initial_observation_follow_enabled) is not bool:
@@ -1123,6 +1131,13 @@ class EmlisThreadService:
             context = snapshot.get('context') if viewing_history else None
             if context is None:
                 context = await self.store.context(user_id, snapshot['original']['id'])
+        if (snapshot["tier"] in _KOKORO_REPLY_TIERS and not withdrawal_limited()
+                and any(e["kind"] == "OBSERVATION" and e["payload"].get("eius_guards")
+                        for e in snapshot["events"])):
+            from emlis_interpretation_updates import guards as live_guards, read_context
+
+            inputs = [h["original"]["id"] for h in context["history"]]
+            context["eius_guards"] = live_guards(await read_context(user_id, inputs))
         snapshot["context"] = context
         if t and fresh:
             t["data"]["context_guards"] = [h["guard"] for h in context["history"]]
@@ -1484,7 +1499,7 @@ class EmlisThreadService:
                                                       on_answer_saved=on_answer_saved)
 
     async def correct_interpretation(self, user_id, thread_id, *, target_event_id, target_text,
-                                     explanation, expected_revision, idempotency_key):
+                                     explanation, expected_revision, idempotency_key, paid_only=False):
         self._require_write()
         if any(not isinstance(value, str) or not value.strip() or len(value) > 2000
                for value in (target_text, explanation)):
@@ -1492,6 +1507,8 @@ class EmlisThreadService:
         snapshot = await self._hydrate(user_id, await self.store.read(user_id, thread_id=thread_id))
         t = _check(snapshot)
         self._require_thread_write(snapshot)
+        if (paid_only or self.enforce_application_policy) and snapshot["tier"] not in _KOKORO_REPLY_TIERS:
+            raise ThreadStoreError("eius_access_required", 403)
         fingerprint = identity("interpretation-correction-request", target_event_id, target_text, explanation)
         replay = self._replay(snapshot, idempotency_key, fingerprint)
         if replay:
@@ -2267,6 +2284,21 @@ class EmlisThreadService:
                 raise NaturalReplyError('natural_reply_writer_identity_changed')
         if current_only:
             writer_identity['first_skip_current_only'] = True
+        eius_guards = []
+        use_eius = self.eius_enabled if prior is None else bool(prior["payload"].get("eius_guards"))
+        if (use_eius and scope.paid and not current_only and not correcting
+                and response_stage in {"FINAL", "REFINED"} and has_reply_history):
+            from emlis_interpretation_updates import attach, guards, read_context, select_explanations, writer_inputs
+
+            history = writer_inputs(material)
+            inputs = [row["input_id"] for row in history]
+            explanations = select_explanations(snapshot["original"], history, await read_context(user_id, inputs))
+            if explanations:
+                material = attach(material, explanations)
+                eius_guards = guards(explanations)
+                writer_identity["eius_guards"] = eius_guards
+        if prior and prior["payload"].get("eius_guards", []) != eius_guards:
+            raise NaturalReplyError("natural_reply_writer_identity_changed")
         history_line = None
         if material.meaning_profile is not None:
             writer_identity.update({'meaning_profile': material.meaning_profile,
@@ -2615,7 +2647,13 @@ class EmlisThreadService:
                 and reply_rounds >= 2 and not correcting and (comparison or watashi_map)):
             previously_received = _previously_received_sections(snapshot, json.loads(material.material_json),
                 candidate.text, watashi_map, comparison)
+        if eius_guards:
+            live = guards(await read_context(user_id, inputs))
+            if not all(g in live for g in eius_guards):
+                raise NaturalReplyError("natural_reply_writer_identity_changed")
+            snapshot["context"]["eius_guards"] = live
         observation = _event("OBSERVATION", {"text": candidate.text,
+            **({"eius_guards": eius_guards} if eius_guards else {}),
             "stage": "CORRECTED" if correcting else "REFINED" if t.get("latest_answer_event_id") else "INITIAL",
             "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
             "context_guards": t["data"].get("context_guards", []),
@@ -2810,6 +2848,8 @@ class EmlisThreadService:
             saved = await self.store.commit(user_id, snapshot, t, events, finishing_attempt=attempt)
             return self._dto(saved)
         saved = await self._commit(user_id, snapshot, t, events, finishing_attempt=attempt)
+        if observation and observation["payload"].get("eius_guards"):
+            saved = await self._hydrate(user_id, saved)
         if observation and (watashi_map := observation['payload'].get('watashi_map_reception')):
             saved['watashi_map_binding'] = await self._read_watashi_map(user_id, saved, binding=watashi_map['binding'])
         if (observation

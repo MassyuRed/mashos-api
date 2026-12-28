@@ -8,6 +8,8 @@ import copy
 from unittest.mock import AsyncMock
 from uuid import UUID
 
+from test_emlis_two_preparations import consent as consent  # noqa: PLC0414
+
 from fastapi import FastAPI, HTTPException
 import httpx
 import pytest
@@ -103,7 +105,11 @@ def environment(monkeypatch):
     monkeypatch.setattr(observed, 'observed_mode', lambda: 'development')
     rpc = AsyncMock(return_value=row())
     queue = AsyncMock(return_value='queued')
-    reads = AsyncMock(return_value={'items': []})
+    graph = dict(wire_kind='watashi.map.v3', projection_of=ARTIFACT, overview={},
+                 nodes=[dict(node_ref='n1', summary=row()['target_context']['field_text'])])
+    async def current(*args, metadata_only=False, **kwargs):
+        return dict(subscription_tier='plus', items=[] if metadata_only else [dict(content_json=dict(watashiMap=graph))])
+    reads = AsyncMock(side_effect=current)
     status = AsyncMock(return_value=None)
     monkeypatch.setattr(observed, '_rpc', rpc)
     monkeypatch.setattr(cumulative, 'request_map_refresh', queue)
@@ -176,14 +182,15 @@ def test_read_only_mode_refuses_new_source_write(environment, monkeypatch):
 
 
 @pytest.mark.parametrize('explanation', ['違います。', ' なんか違う！ ', '分からない'])
-def test_bare_disagreement_keeps_the_same_target_available_without_a_source_write(environment, explanation):
+def test_bare_disagreement_saves_only_the_persons_words(environment, explanation):
     rpc, queue, *_ = environment
-    value = command(); value['explanation'] = explanation
-    with pytest.raises(HTTPException) as error:
-        run(service.submit_map_correction(OWNER, value))
-    assert error.value.status_code == 422
-    assert error.value.detail == 'analysis_map_correction_explanation_required'
-    assert rpc.await_count == queue.await_count == 0
+    saved = row()
+    saved['explanation']['text'] = explanation
+    rpc.return_value = saved
+    result = run(service.submit_map_correction(OWNER, dict(command(), explanation=explanation)))
+    assert result['explanation'] == explanation
+    assert rpc.await_args.args[1]['p_explanation'] == explanation
+    assert queue.await_count == 1
 
 
 def test_existing_api_registration_authenticates_and_never_takes_a_body_owner(monkeypatch):
@@ -222,14 +229,14 @@ def test_existing_api_registration_authenticates_and_never_takes_a_body_owner(mo
 ])
 def test_scoped_free_never_uses_hidden_or_computed_correction_fields(environment, kind, ref, field, text):
     rpc, queue, reads, _ = environment
+    reads.side_effect = None
     reads.return_value = scoped_target_read()
     rpc.side_effect = HTTPException(404, 'analysis_source_or_access_unavailable')
     corrected = dict(command(), kind=kind, ref=ref, field=field, target_text=text)
     with pytest.raises(HTTPException) as unavailable:
         run(service.submit_map_correction(OWNER, corrected))
-    assert unavailable.value.status_code == 404
-    rpc.assert_awaited_once_with('analysis_map_correction_read',
-        dict(p_user_id=OWNER, p_key=corrected['idempotency_key']))
+    assert unavailable.value.status_code == 403
+    rpc.assert_not_awaited()
     queue.assert_not_awaited()
 
 
@@ -237,6 +244,8 @@ def scoped_target_read(tier='free'):
     nodes = [dict(node_ref='n1', title='本人のタイトル', summary='有料要約'),
              dict(node_ref='n2', title='本人の条件', summary='別の説明'),
              dict(node_ref='n3', title='隠された図の項目', summary='許可されていない説明')]
+    for node in nodes:
+        node.update(explanation=node['summary'], context=[], unknowns=[])
     graph = dict(wire_kind='watashi.map.v3', projection_of=ARTIFACT,
         overview=dict(title='実際の選択', summary='有料全体説明', primary_structures=[dict(
             scope='across_records', title='本人の基準', criterion='本人の短い結論です。',
@@ -246,9 +255,11 @@ def scoped_target_read(tier='free'):
     return dict(items=[dict(content_json=dict(watashiMap=graph))], matched=True, subscription_tier=tier)
 
 
-def test_scoped_correction_authorizes_original_field_and_passes_exact_plan(environment):
+def test_scoped_correction_authorizes_original_field_and_passes_exact_plan(environment, consent):
+    consent(OWNER)
     rpc, queue, reads, _ = environment
-    reads.return_value = scoped_target_read('free')
+    reads.side_effect = None
+    reads.return_value = scoped_target_read('plus')
     corrected = dict(command(), field='title', target_text='本人のタイトル')
     result = row()
     result['target_context'].update(field=corrected['field'], target_text=corrected['target_text'],
@@ -256,12 +267,34 @@ def test_scoped_correction_authorizes_original_field_and_passes_exact_plan(envir
     rpc.return_value = result
     assert run(service.submit_map_correction(OWNER, corrected))['target_text'] == corrected['target_text']
     call = rpc.await_args
-    assert call.args[0] == 'analysis_map_correction_submit' and call.args[1]['p_visible_tier'] == 'free'
-    reads.assert_any_await(OWNER, report_id=str(UUID(int=10)), limit=1)
+    assert call.args[0] == 'analysis_map_correction_submit' and call.args[1]['p_visible_tier'] == 'plus'
+    reads.assert_any_await(OWNER, limit=1)
 
 
-def test_scoped_correction_replays_existing_same_command_after_downgrade(environment):
+def test_scoped_correction_does_not_replay_after_downgrade(environment):
     rpc, _, reads, _ = environment
+    reads.side_effect = None
     reads.return_value = scoped_target_read('free')
-    assert run(service.submit_map_correction(OWNER, command()))['correction_id'] == row()['correction_id']
-    rpc.assert_awaited_once_with('analysis_map_correction_read', dict(p_user_id=OWNER, p_key='correction-once'))
+    with pytest.raises(HTTPException) as denied:
+        run(service.submit_map_correction(OWNER, dict(command(), field='title', target_text='本人のタイトル')))
+    assert denied.value.status_code == 403
+    rpc.assert_not_awaited()
+
+
+@pytest.mark.parametrize('ref, field, text', [
+    ('s0', 'description', '本人の短い結論です。有料の説明です。'),
+    ('s2', 'description', '本人の短い結論です。有料の説明です。'),
+    ('s1', 'description', '本人の短い結論です。'),
+    ('s1', 'description', '別の段落です。'),
+    ('s1', 'criterion', '本人の短い結論です。'),
+])
+def test_only_one_current_visible_whole_paragraph_can_be_selected(environment, ref, field, text):
+    rpc, queue, reads, _ = environment
+    reads.side_effect = None
+    reads.return_value = scoped_target_read('premium')
+    rpc.side_effect = HTTPException(404, 'unknown_key')
+    with pytest.raises(HTTPException) as denied:
+        run(service.submit_map_correction(OWNER, dict(command(), kind='structure', ref=ref, field=field, target_text=text)))
+    assert denied.value.status_code in (404, 422)
+    assert all(call.args[0] == 'analysis_map_correction_read' for call in rpc.await_args_list)
+    queue.assert_not_awaited()

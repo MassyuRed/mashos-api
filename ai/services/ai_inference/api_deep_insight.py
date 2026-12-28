@@ -57,6 +57,7 @@ class Question(BaseModel):
     issued_on: date
     answer_text: str | None
     answered_at: datetime | None
+    answer_revision: int | None = Field(default=None, ge=0, strict=True, exclude_if=lambda value: value is None)
 
     @field_serializer("question_text")
     def display_question_text(self, text: str) -> str:
@@ -148,11 +149,20 @@ class AnswerCommand(BaseModel):
     model_config = ConfigDict(extra="forbid")
     question_id: UUID
     answer_text: str = Field(min_length=1, max_length=MAX_ANSWER_CHARS)
+    # Omitted on first submission. A malformed edit must never become an initial answer.
+    expected_answer_revision: int | None = Field(default=None, ge=0, le=2147483647, strict=True)
+
+    @field_validator("expected_answer_revision")
+    @classmethod
+    def require_revision_if_set(cls, value):
+        if value is None:
+            raise ValueError("deep_insight_revision_required")
+        return value
 
     @field_validator("answer_text")
     @classmethod
     def require_answer(cls, value):
-        if not has_user_text(value):
+        if not has_user_text(value) or "\x00" in value:
             raise ValueError("deep_insight_answer_required")
         return value
 
@@ -192,7 +202,8 @@ async def _rpc(name, payload):
         raise HTTPException(503, "deep_insight_storage_unavailable") from None
     if response.status_code >= 300:
         code = result.get("code") if isinstance(result, dict) else None
-        if code == "42501" and result.get("message") in (PAID_PLAN_REQUIRED, "deep_insight_records_locked"):
+        if code == "42501" and result.get("message") in (
+                PAID_PLAN_REQUIRED, "deep_insight_records_locked", "health_consent_required"):
             raise HTTPException(403, result["message"])
         error = {
             "P0002": (404, "deep_insight_question_unavailable"),
@@ -626,6 +637,39 @@ def _history_position(owner: str, cursor: str | None) -> _HistoryPosition | None
         raise HTTPException(422, "deep_insight_history_cursor_invalid") from None
 
 
+async def _edit_answer(owner: str, command: AnswerCommand, expected: int) -> HistoryQuestion:
+    from health_consent_guard import (
+        ConsentRequired,
+        ConsentUnavailable,
+        require_bound_consent,
+    )
+
+    try:
+        receipt = await require_bound_consent(owner)
+    except ConsentRequired:
+        raise HTTPException(403, "health_consent_required") from None
+    except ConsentUnavailable:
+        raise HTTPException(503, "deep_insight_storage_unavailable") from None
+    payload = {
+        "p_user_id": owner, "p_question_id": str(command.question_id), "p_answer_text": command.answer_text,
+        "p_expected_revision": expected, "p_consent_version": receipt["version"],
+        "p_consent_revision": receipt["revision"],
+    }
+    try:
+        result = await _rpc("deep_insight_edit_answer_and_refresh", payload)
+    except HTTPException as error:
+        if error.status_code != 503:
+            raise
+        # Recheck consent, plan and revision in the same transaction on a lost
+        # response. The identical edit is a no-op and never submits a second job.
+        result = await _rpc("deep_insight_edit_answer_and_refresh", payload)
+    question = _stored(AnswerResult, result).question
+    if (question.id != command.question_id or question.answered_at is None or
+            question.answer_text != command.answer_text or question.answer_revision not in (expected, expected + 1)):
+        raise HTTPException(503, "deep_insight_storage_unavailable")
+    return question
+
+
 def register_deep_insight_routes(app: FastAPI) -> None:
     router = APIRouter(prefix="/deep-insight")
 
@@ -692,6 +736,12 @@ def register_deep_insight_routes(app: FastAPI) -> None:
         from analysis_cumulative_service import _map_refresh_queue_enabled
 
         response.headers["Cache-Control"] = "no-store"
+        if command.expected_answer_revision is not None:
+            if not _map_refresh_queue_enabled():
+                raise HTTPException(503, "deep_insight_refresh_unavailable")
+            question = await _edit_answer(owner, command, command.expected_answer_revision)
+            await _attach_piece_source_inputs(request.app, owner, [question])
+            return AnswerResult(question=question)
         # The RPC rechecks the paid plan under a profile lock before saving and queueing.
         try:
             saved = _stored(_StoredAnswer, await _rpc("deep_insight_answer_and_refresh", {

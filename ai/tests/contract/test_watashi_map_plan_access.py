@@ -11,6 +11,21 @@ REPORT = str(UUID(int=101))
 AUTH = {"Authorization": "Bearer test-token", "X-Watashi-Map-Retained-Read": "v1"}
 
 
+def _session(monkeypatch, user_id):
+    import health_consent_middleware as middleware
+
+    async def resolve(token):
+        assert token == "test-token"
+        return user_id
+
+    async def consent(owner):
+        assert owner == user_id
+        return {"version": "fixture", "revision": 1, "granted": True}
+
+    monkeypatch.setattr(middleware, "resolve_user_id_verified_fresh", resolve)
+    monkeypatch.setattr(middleware, "require_consent", consent)
+
+
 def _mock_effective_tier(monkeypatch, user_id, tier):
     import subscription_store
 
@@ -31,6 +46,7 @@ def test_free_watashi_map_cannot_expose_saved_content_or_start_work(client, monk
     import api_self_structure
     import report_artifact_read_service
 
+    _session(monkeypatch, OWNER)
     monkeypatch.setenv("COCOLON_ANALYSIS_OBSERVED_MODE", observed_mode)
     monkeypatch.setattr(api_self_structure, "_resolve_user_id_from_token", AsyncMock(return_value=OWNER))
     monkeypatch.setattr(api_account_visibility, "_resolve_user_id_from_token", AsyncMock(return_value=OWNER))
@@ -63,6 +79,10 @@ def test_free_watashi_map_cannot_expose_saved_content_or_start_work(client, monk
         "artifact_ref": REPORT, "kind": "node", "ref": "n1", "field": "label",
         "target_text": "表示内容", "explanation": "見え方の訂正", "idempotency_key": "synthetic",
     }))
+    denied.append(client.post("/self-structure/map-corrections", headers=AUTH, json={
+        "artifact_ref": REPORT, "kind": "structure", "ref": "s1", "field": "description",
+        "target_text": "今の本文", "explanation": "理由はほかにもあります。", "idempotency_key": "note",
+    }))
     for response in denied:
         assert response.status_code == 403, response.text
         assert response.json() == {"detail": "watashi_map_paid_plan_required"}
@@ -93,6 +113,7 @@ def test_paid_users_keep_watashi_map_status_and_monthly_history(client, monkeypa
     import api_account_visibility
     import api_self_structure
 
+    _session(monkeypatch, OWNER)
     monkeypatch.setenv("COCOLON_ANALYSIS_OBSERVED_MODE", "development")
     monkeypatch.setattr(api_self_structure, "_resolve_user_id_from_token", AsyncMock(return_value=OWNER))
     monkeypatch.setattr(api_account_visibility, "_resolve_user_id_from_token", AsyncMock(return_value=OWNER))
@@ -119,9 +140,9 @@ def test_map_unread_uses_current_plan_after_downgrade(client, monkeypatch):
     user_id = str(UUID(int=21))
     tier = {"subscription_tier": "plus"}
 
+    _session(monkeypatch, user_id)
     _mock_effective_tier(monkeypatch, user_id, tier)
     monkeypatch.setattr(api_report_reads, "_require_user_id", AsyncMock(return_value=user_id))
-    monkeypatch.setattr(api_report_reads, "_fetch_latest_ready_myweb_ids", AsyncMock(return_value=["weather"]))
     history = AsyncMock(return_value=[REPORT])
     monkeypatch.setattr(api_report_reads, "_fetch_latest_self_structure_ids", history)
     monkeypatch.setattr(api_report_reads, "_fetch_read_id_set", AsyncMock(return_value=set()))
@@ -135,6 +156,6 @@ def test_map_unread_uses_current_plan_after_downgrade(client, monkeypatch):
     assert free.status_code == 200, free.text
     assert free.json()["viewer_tier"] == "free"
     assert free.json()["ids_by_type"]["selfStructure"] == []
-    assert free.json()["ids_by_type"]["daily"] == ["weather"]
+    assert all(free.json()["ids_by_type"][k] == [] for k in ("daily", "weekly", "monthly"))
     assert free.json()["unread_by_type"]["selfStructure"] is False
     history.assert_awaited_once()

@@ -1,0 +1,282 @@
+"""Exercise the real observation API and private SQL with an isolated writer."""
+import json
+from pathlib import Path
+from uuid import uuid4
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+import api_emlis_thread as api
+import emlis_interpretation_updates as updates
+from cocolon_meaning_experience_engine.natural_reply import NaturalReply, build_natural_reply_messages
+from test_emlis_natural_reply_application import natural_case as natural_case
+from test_emlis_q2_application import run
+from test_emlis_q3_application import qdb as qdb
+
+
+@pytest.fixture(scope="module", autouse=True)
+def migration(qdb):
+    sql = """alter table public.emotions add column is_secret boolean default false;
+create schema emlis_health_consent;
+create table emlis_health_consent.active_document(singleton boolean, revision integer);
+insert into emlis_health_consent.active_document values(true,1);
+create function emlis_health_consent.server_status(uuid) returns jsonb language sql as $$
+  select jsonb_build_object('version','synthetic','revision',revision,'granted',true)
+  from emlis_health_consent.active_document $$;
+create table public.subscription_entitlements(user_id uuid, plan_code text,status text,expires_at timestamptz);
+"""
+    root = Path(__file__).parents[2]
+    gate = (root / "ops/cloud_run/health_consent/revision-gate.sql").read_text()
+    start = gate.index("CREATE FUNCTION emlis_health_consent.lock_grant")
+    sql += gate[start:gate.index("END $fn$;", start)] + "END $fn$;"
+    tiers = (root / "supabase/migrations/20261205113000_subscription_effective_tier.sql").read_text()
+    sql += tiers[tiers.index("create function public.subscription_effective_tier"):tiers.index("$$;")] + "$$;"
+    sql += (root / "supabase/migrations/20261228125000_emlis_interpretation_updates.sql").read_text()
+    qdb.proc.stdin.write(json.dumps(dict(sql=sql, script=True)) + "\n")
+    qdb.proc.stdin.flush()
+    result = json.loads(qdb.proc.stdout.readline())
+    assert "code" not in result, result
+
+
+REPLY = "資料を読み直して一息つけても、会議で決まったことにはまだ気がかりがあるのですね。"
+EXPLANATION = "読み直して一息つけたのは合っています。会議で決まったことにはまだ気がかりがあります。"
+
+
+@pytest.fixture
+def client_case(natural_case, qdb, monkeypatch):
+    user, parent, service, calls = natural_case
+    service.eius_enabled = True
+
+    async def sql(name, payload, **kwargs):
+        assert name == "emlis_interpretation_update"
+        params = [payload["p_user_id"], payload["p_action"], json.dumps(payload["p_body"]),
+                  payload["p_version"], payload["p_revision"]]
+        r = qdb.query(f"select public.{name}($1,$2,$3,$4,$5) as v", params, "service_role", error_message=True)
+        if r.get("code") in ("42501", "40001"):
+            return httpx.Response(400, json={"code": r["code"]})
+        assert "code" not in r, r
+        return httpx.Response(200, json=r["rows"][0]["v"])
+
+    async def auth(token):
+        assert token == "Bearer test"
+        return user
+
+    monkeypatch.setattr(updates, "sb_post_rpc", sql)
+    monkeypatch.setattr(api, "_require_user_id", auth)
+    monkeypatch.setattr(api, "read_enabled", lambda: True)
+    monkeypatch.setattr(api, "writes_enabled", lambda: True)
+    app = FastAPI()
+    api.register_emlis_thread_routes(app, service=service)
+
+    async def fetch(path, body):
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="https://test",
+                                     headers={"authorization": "Bearer test"}) as client:
+            return await client.get(path) if body is None else await client.post(path, json=body)
+
+    def request(body=None, path="/emlis/interpretation-updates", status=200):
+        response = run(fetch(path, body))
+        assert response.status_code == status, response.text
+        assert "no-store" in response.headers.get("cache-control", "")
+        return response.json()
+
+    def start(tier="plus"):
+        qdb.query("update public.profiles set subscription_tier=$2 where id=$1", [user, tier])
+        dto = run(service.start(user, parent))
+        return (f"/emlis/threads/{dto['thread_id']}/corrections",
+                dict(expected_revision=dto["revision"], target_event_id=dto["current_observation"]["event_id"],
+                     target_text="少し安心できた", explanation=EXPLANATION, idempotency_key="test-key", eius=True))
+
+    return request, start, user, parent, service, calls
+
+
+@pytest.mark.parametrize("tier", ["plus", "premium"])
+def test_paid_reread_and_next_observation(client_case, qdb, tier):
+    request, start, user, parent, service, calls = client_case
+    path, body = start(tier)
+    before = run(service.store.read(user, input_id=parent))
+
+    async def writer(material):
+        calls.append(material)
+        messages = build_natural_reply_messages(material)
+        assert EXPLANATION in messages[-1]["content"]
+        if material.eius_reread:
+            assert "少し安心できた" in messages[1]["content"]
+            assert "少し安心できた" not in messages[-1]["content"]
+        else:
+            assert "少し安心できた" not in material.eius_context_json
+        return NaturalReply(REPLY, "synthetic", material.source_prefix_ref)
+
+    service.natural_reply_source = writer
+    saved = request(body, path)
+    assert saved["state"] == "ready" and saved["reply_text"] == REPLY, saved
+    assert request(body, path) == saved and len(calls) == 2
+    assert request()["items"] == [saved]
+    after = run(service.store.read(user, input_id=parent))
+    assert before["events"] == after["events"] and before["thread"] == after["thread"]
+    assert EXPLANATION not in json.dumps(after, ensure_ascii=False)
+    request(dict(body, idempotency_key="new"), path, 409)
+    later = str(uuid4())
+    qdb.query("insert into public.emotions values ($1,$2,now() at time zone 'UTC',$3,'',array['仕事'],array['平穏'],$4)",
+              [later, user, "会議の資料をもう一度読み直した。", json.dumps([dict(type="平穏", strength="medium")])])
+    result = run(service.start(user, later))
+    assert result["current_observation"], result
+    assert len(calls) == 3 and EXPLANATION in calls[-1].eius_context_json
+    current = run(service.get(user, later))
+    assert current["current_observation"] and parent not in calls[-1].eius_context_json
+    # A comment on the *later* reply must not expose the first one by
+    # quoting it in settings after that first source has been paused.
+    chained = request(dict(body, expected_revision=current["revision"], explanation="違う",
+                           target_event_id=current["current_observation"]["event_id"],
+                           target_text=current["current_observation"]["text"]),
+                      "/emlis/threads/" + current["thread_id"] + "/corrections")
+    assert request()["items"] == [chained, saved]
+    url = "/emlis/interpretation-updates/" + saved["id"]
+    rev = saved["revision"]
+    assert request(dict(action="pause", expected_revision=rev), url)["ok"]
+    assert [item["id"] for item in request()["items"]] == [saved["id"]]
+    assert not request()["items"][0]["reuse"]
+    assert not run(service.get(user, later))["current_observation"]
+    assert run(updates.read_context(user, [parent])) == []
+    request(dict(action="resume", expected_revision=rev), url, 409)
+    request(dict(action="resume", expected_revision=rev + 1), url)
+    assert not run(service.get(user, later))["current_observation"]
+    request(dict(action="edit", expected_revision=rev + 2, explanation="資料の日付のことでした。"), url)
+    assert request()["items"][0]["reply_text"] is None
+    assert run(updates.read_context(user, [parent]))[0]["explanation"] == "資料の日付のことでした。"
+    qdb.query("update public.emotions set is_secret=true where id=$1", [parent])
+    assert run(updates.read_context(user, [parent])) == [] and request()["items"] == []
+    qdb.query("update public.emotions set is_secret=false where id=$1", [parent])
+    request(dict(action="delete", expected_revision=rev + 3), url)
+    assert request()["items"] == []
+    request(body, path, 409)
+    assert run(updates.read_context(user, [parent])) == []
+
+
+def test_unexplained_disagreement_and_duplicates(client_case):
+    request, start, user, parent, service, calls = client_case
+    path, body = start()
+    request(dict(body, target_event_id=str(uuid4())), path, 409)
+    request(dict(body, target_text="本人が書いていない箇所"), path, 422)
+    request(dict(body, expected_revision=1), path, 409)
+    saved = request(dict(body, explanation="そう決めつけないでください。"), path)
+    assert saved["state"] == "needs_detail" and len(calls) == 1
+    assert run(updates.read_context(user, [parent]))[0]["disputed"] is True
+    assert request(dict(body, idempotency_key="second"), path)["state"] == "ready"
+
+
+def test_no_free_write_even_through_legacy_post(client_case):
+    request, start, _, _, _, calls = client_case
+    path, body = start("free")
+    request(body, path, 403)
+    request(dict(body, eius=False), path, 403)
+    request(status=403)
+    assert len(calls) == 1
+
+
+def test_private_database_and_no_foreign_change(client_case, qdb):
+    request, start, user, parent, service, calls = client_case
+    path, body = start()
+    saved = request(body, path)
+    for role in ("anon", "authenticated", "service_role"):
+        assert qdb.query("select * from public.emlis_interpretation_updates", [], role)["code"] == "42501"
+    other = str(uuid4())
+    qdb.query("insert into auth.users values ($1)", [other])
+    qdb.query("insert into public.profiles values ($1,'premium')", [other])
+    sql = "select public.emlis_interpretation_update($1,$2,$3,'synthetic',1) as v"
+    assert qdb.query(sql, [other, "list", "{}"], "authenticated")["code"] == "42501"
+    assert qdb.query(sql, [other, "list", "{}"], "service_role")["rows"][0]["v"]["items"] == []
+    assert qdb.query(sql, [other, "delete", json.dumps(dict(id=saved["id"], expected_revision=2))],
+                     "service_role")["rows"][0]["v"] == {"error": "changed"}
+    assert request()["items"] == [saved]
+    qdb.query("delete from public.emotions where id=$1", [parent])
+    assert request()["items"] == []
+
+
+def test_relevance_limits_do_not_cut_exceptions():
+    current = dict(memo="今日も後輩に頼まれた。", category=["仕事"])
+    past = [dict(input_id=str(i), original=current) for i in range(6)]
+    rows = [dict(input_id=str(i), explanation=str(i) + "あ" * size + "ただし今回は例外でした。")
+            for i, size in enumerate([900, 1300, 900, 120, 10, 10])]
+    assert [r["input_id"] for r in updates.select_explanations(current, past, rows)] == ["0", "2", "3"]
+    assert not updates.select_explanations(dict(memo="今日も上司に頼まれた。", category=["仕事"]), past, rows)
+    assert not updates.select_explanations(dict(current, category=["家庭"]), past, rows)
+
+
+def test_consent_revision_and_expired_entitlement(client_case, qdb):
+    request, start, user, parent, service, calls = client_case
+    path, body = start()
+    qdb.query("update emlis_health_consent.active_document set revision=2")
+    try:
+        request(body, path, 403)
+        request(status=403)
+    finally:
+        qdb.query("update emlis_health_consent.active_document set revision=1")
+    assert not request()["items"] and len(calls) == 1
+    qdb.query("insert into public.subscription_entitlements values ($1,'plus','active',now()-interval '1 day')",
+              [user])
+    request(body, path, 403)
+    request(status=403)
+    assert len(calls) == 1
+
+
+def test_no_publication_if_revoked_during_generation(client_case, qdb):
+    request, start, user, parent, service, calls = client_case
+    path, body = start()
+
+    async def withdrawn(material):
+        qdb.query("update public.emotions set is_secret=true where id=$1", [parent])
+        return NaturalReply(REPLY, "synthetic", material.source_prefix_ref)
+
+    service.natural_reply_source = withdrawn
+    request(body, path, 409)
+    assert request()["items"] == []
+    assert not run(updates.read_context(user, [parent]))
+
+
+def test_dispute_is_not_a_replacement_reason_or_part_of_the_three_comment_budget():
+    current = dict(memo="会議資料の見直し", category=["仕事"])
+    past = [dict(input_id=str(i), original=current) for i in range(6)]
+    rows = [dict(input_id=str(i), explanation=str(i) + "人に確認したかったです。") for i in range(5)]
+    rows.append(dict(input_id="5", disputed=True, explanation=None))
+    result = updates.select_explanations(current, past, rows)
+    assert len(result) == 4 and result[0] == rows[-1]
+
+
+def test_projection_does_not_restore_omitted_history():
+    from cocolon_meaning_experience_engine.natural_reply import NaturalReplyInput
+
+    material = NaturalReplyInput("ref", json.dumps({"past_user_records": [
+        {"input_id": "hidden"}, {"input_id": "shown"}]}), meaning_profile="active", eius_record_ids=("shown",))
+    assert updates.writer_inputs(material) == [{"input_id": "shown"}]
+    result = updates.attach(material, [dict(input_id="shown", disputed=True)])
+    assert json.loads(result.eius_context_json) == [{"record": 2, "interpretation_disputed": True}]
+
+
+def test_actual_writer_messages_keep_model_excerpt_separate(client_case):
+    from cocolon_meaning_experience_engine.natural_reply import SelfHostedNaturalReplySource
+
+    request, start, user, parent, service, calls = client_case
+    path, body = start()
+    sent = []
+
+    def endpoint(req):
+        sent.append(json.loads(req.content)["messages"])
+        return httpx.Response(200, json={"model": "test", "choices": [{"finish_reason": "stop",
+            "message": {"role": "assistant", "content": REPLY}}]})
+
+    service.natural_reply_source = SelfHostedNaturalReplySource(
+        endpoint="https://model.invalid/v1/chat/completions", model="test",
+        api_key="synthetic", transport=httpx.MockTransport(endpoint))
+    assert request(body, path)["reply_text"] == REPLY
+    messages, = sent
+    assert [m["role"] for m in messages] == ["system", "assistant", "user"]
+    assert "謝らず" in messages[0]["content"]
+    assert body["target_text"] in messages[1]["content"] and body["target_text"] not in messages[2]["content"]
+    assert EXPLANATION in messages[2]["content"]
+
+
+@pytest.mark.parametrize("text", ["ここの理解違うなー", "ここの決めつけやめてほしい", "ちょっと違う。"])
+def test_disagreement_without_a_replacement_is_not_a_new_fact(text):
+    assert updates.needs_explanation(text)
+    assert not updates.needs_explanation(text + "。自分が手伝いたくて声をかけたんです。")

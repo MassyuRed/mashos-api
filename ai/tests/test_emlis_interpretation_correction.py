@@ -7,8 +7,8 @@ import httpx
 import emlis_thread_store
 
 from test_emlis_q2_application import run
-from test_emlis_q3_application import qdb
-from test_emlis_natural_reply_application import natural_case, BODY
+from test_emlis_q3_application import qdb as qdb
+from test_emlis_natural_reply_application import natural_case as natural_case, _synthetic_provider_consent
 from emlis_thread_store import ThreadStoreError
 from cocolon_meaning_experience_engine.natural_reply import (
     NaturalReply, NaturalReplyError, NaturalReplyInput, SelfHostedNaturalReplySource,
@@ -17,6 +17,12 @@ from cocolon_meaning_experience_engine.natural_reply import (
 
 EXPLANATION = "安心したのではなく、終わってもまだ心配が残っています。資料を読み直したことは合っています。"
 REPLY = "会議が終わっても心配は残っているのですね。資料を読み直したことと、今の気持ちは分けて受け取りました。"
+
+
+@pytest.fixture
+def consent(monkeypatch):
+    with _synthetic_provider_consent(str(uuid4()), monkeypatch):
+        yield
 
 
 def _target_context_request():
@@ -74,7 +80,7 @@ def test_target_context_projection_preserves_sources_and_all_current_past_correc
 
 
 @pytest.mark.parametrize("enabled", [False, True])
-def test_target_context_option_reaches_only_the_existing_http_message_owner(enabled):
+def test_target_context_option_reaches_only_the_existing_http_message_owner(enabled, consent):
     request = _target_context_request()
     before = request.material_json
     calls = []
@@ -98,7 +104,7 @@ def test_target_context_option_reaches_only_the_existing_http_message_owner(enab
         ["system", "assistant", "user"] if enabled else ["system", "user"])
 
 
-def test_target_context_no_correction_keeps_original_message_bytes_through_http():
+def test_target_context_no_correction_keeps_original_message_bytes_through_http(consent):
     material = '{ "current": {"memo":"普通の記録。"}, "past_user_records": [] }'
     request = NaturalReplyInput("ordinary-prefix", material)
     expected = build_natural_reply_messages(request)
@@ -119,7 +125,7 @@ def test_target_context_no_correction_keeps_original_message_bytes_through_http(
 
 
 @pytest.mark.parametrize("mutation", ["target", "parent", "reference", "list"])
-def test_target_context_malformed_later_record_rejects_before_http_without_partial_projection(mutation):
+def test_target_context_malformed_later_record_rejects_before_http_without_partial_projection(mutation, consent):
     original = _target_context_request()
     material = json.loads(original.material_json)
     past = material["past_user_records"][0]
@@ -371,10 +377,11 @@ def test_correction_invalidates_a_reply_already_using_that_history(natural_case,
     assert not any(e["kind"] == "OBSERVATION" for e in after["timeline"])
 
 
-def test_correction_http_route_uses_owner_and_public_allowlist(natural_case, monkeypatch):
+def test_correction_http_route_uses_owner_and_public_allowlist(natural_case, monkeypatch, qdb):
     from fastapi import FastAPI
     import api_emlis_thread as api
     user, parent, service, calls = natural_case
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
     dto = run(service.start(user, parent))
     async def owner(authorization):
         assert authorization == "Bearer synthetic"

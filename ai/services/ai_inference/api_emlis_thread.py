@@ -66,6 +66,7 @@ class ThreadFrameFeedbackBody(ThreadOperationBody):
 
 
 class ThreadInterpretationCorrectionBody(ThreadOperationBody):
+    eius: bool = Field(default=False, strict=True)
     target_event_id: UUID
     target_text: str = Field(min_length=1, max_length=2000, strict=True)
     explanation: str = Field(min_length=1, max_length=2000, strict=True)
@@ -76,6 +77,31 @@ class ThreadInterpretationCorrectionBody(ThreadOperationBody):
         if not value.strip():
             raise ValueError("correction_fields_required")
         return value
+
+class InterpretationUpdate(BaseModel):
+    id: UUID
+    thread_id: UUID
+    target_event_id: UUID
+    target_text: str
+    explanation: str
+    created_at: str
+    revision: int
+    reuse: bool
+    state: Literal["pending", "ready", "unavailable", "needs_detail", "edited"]
+    reply_text: str | None
+
+
+class UpdatePage(BaseModel):
+    items: list[InterpretationUpdate]
+    next_cursor: UUID | None
+
+
+class UpdateChange(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    action: Literal["edit", "delete", "pause", "resume"]
+    expected_revision: int = Field(ge=1, strict=True)
+    explanation: str | None = Field(default=None, min_length=1, max_length=2000, strict=True)
+
 
 class ThreadFrame(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -215,10 +241,30 @@ def register_emlis_thread_routes(app: FastAPI, *, service=None):
         me = await user(authorization,response,write=True)
         return await call(owner().frame_feedback(me,str(thread_id),**body.model_dump()))
 
-    @app.post("/emlis/threads/{thread_id}/corrections", response_model=ThreadResponse, response_model_exclude_unset=True)
+    @app.post("/emlis/threads/{thread_id}/corrections", response_model=ThreadResponse | InterpretationUpdate, response_model_exclude_unset=True)
     async def interpretation_correction(thread_id: UUID, body: ThreadInterpretationCorrectionBody,
                                         response: Response, authorization: str | None = Header(default=None)):
         me = await user(authorization, response, write=True)
         values = body.model_dump()
         values["target_event_id"] = str(body.target_event_id)
-        return await call(owner().correct_interpretation(me, str(thread_id), **values))
+        if values.pop("eius"):
+            from emlis_interpretation_updates import reread
+
+            return await call(reread(owner(), me, str(thread_id), **values))
+        return await call(owner().correct_interpretation(me, str(thread_id), paid_only=True, **values))
+
+    @app.get("/emlis/interpretation-updates", response_model=UpdatePage)
+    async def read_updates(response: Response, thread_id: UUID | None = None, cursor: UUID | None = None,
+                           authorization: str | None = Header(default=None)):
+        from emlis_interpretation_updates import list_updates
+
+        me = await user(authorization, response)
+        return await call(list_updates(me, str(thread_id) if thread_id else None, str(cursor) if cursor else None))
+
+    @app.post("/emlis/interpretation-updates/{entry_id}", response_model=dict[str, bool])
+    async def change_update(entry_id: UUID, body: UpdateChange, response: Response,
+                            authorization: str | None = Header(default=None)):
+        from emlis_interpretation_updates import change
+
+        me = await user(authorization, response, write=True)
+        return await call(change(me, str(entry_id), **body.model_dump()))
