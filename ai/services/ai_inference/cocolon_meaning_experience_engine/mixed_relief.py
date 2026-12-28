@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import feeling_sequence
+from . import feeling_sequence, purchase_outlook
 from .observation_setting import _single_setting
 from .spoken_words import _PERSON, _person, _bound
 
@@ -51,7 +51,7 @@ def _parse(memo, action):
 
 
 def read(current):
-    return _parallel(current) or feeling_sequence.read(current)
+    return _parallel(current) or feeling_sequence.read(current) or purchase_outlook.read(current)
 
 
 def _parallel(current):
@@ -88,6 +88,8 @@ def _event(event, setting=''):
 
 
 def experience(memo, action):
+    if purchase := purchase_outlook.experience(memo, action):
+        return purchase
     if sequence := feeling_sequence.experience(memo, action):
         return sequence
     from .emlis_question import OpenExperience
@@ -102,6 +104,8 @@ def experience(memo, action):
 
 
 def prompt(scene, rows):
+    if scene.task_verb == "purchase_outlook":
+        return purchase_outlook.prompt(scene, rows)
     if scene.task_verb == 'sequence':
         return feeling_sequence.prompt(scene, rows)
     if any(row['unknown'] for row in rows):
@@ -141,6 +145,8 @@ def _material(source):
 
 
 def messages(source):
+    if purchase := purchase_outlook.messages(source):
+        return purchase
     if sequence := feeling_sequence.messages(source):
         return sequence
     material = _material(source)
@@ -241,6 +247,8 @@ def _past(source, event, feelings):
 
 
 def receive(source, draft):
+    if purchase := purchase_outlook.receive(source, draft):
+        return purchase
     if sequence := feeling_sequence.receive(source, draft):
         return sequence
     material = _material(source)
@@ -293,6 +301,8 @@ def receive(source, draft):
 
 def chart(current, reply, comparison, score):
     """The service stores this separately and withdraws it with the chart evidence."""
+    if purchase := purchase_outlook.chart(current, reply, comparison, score):
+        return purchase
     if timed := feeling_sequence.chart(current, reply, comparison, score):
         return timed
     reading = _parallel(current)

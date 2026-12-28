@@ -1,0 +1,463 @@
+"""The reason to buy, the worry about use and what the person wants to try are separate."""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import NamedTuple
+
+from .observation_setting import _single_setting
+
+_BUY = re.compile(
+    r"(?:(?P<why>予算内だった|予算に収まった|置く場所があった|必要だった|"
+    r"(?:替え糸|替え芯|交換部品|部品|交換レンズ|替え刃|消耗品)が店頭受取の対象だった)(?:ので|から)、?)?"
+    r"(?:私[はが]|僕[はが]|自分で)?(?P<tool>ミシン|刺しゅうミシン|カメラ|デジカメ|一眼レフ|一眼レフカメラ|"
+    r"織り機|ピアノ|電子ピアノ|キーボード|ギター|バイオリン|フルート|パソコン|ノートパソコン|"
+    r"タブレット|ペンタブレット|マイク|録音機|レコーダー|三脚|プリンター|プロジェクター|望遠鏡|顕微鏡|"
+    r"オーブン|自転車|編み機|裁縫道具|スケッチブック|画材|絵の具|万年筆)を(?:買った|買いました|購入した|購入しました)"
+)
+_LEVEL = {"weak": "少し", "medium": "", "strong": "とても"}
+_FOCUS = (
+    r"(?:自分で|ちゃんと|一人で|うまく|最後まで|毎日|長く|きちんと|思ったように)?"
+    r"(?:使える|使いこなせる|続けられる|撮れる|作れる|弾ける|織れる|描ける|縫える|練習できる|"
+    r"設定ができる|使い方が分かる|(?:練習する|使う|作る|撮影する|練習の)?時間が取れる)か"
+)
+_STATE = re.compile(
+    rf"(?:(?P<focus>{_FOCUS})(?:どうか)?が?)?(?P<amount>少し|ちょっと|とても|すごく)?"
+    r"(?P<word>うれしい|嬉しい|楽しみ|心配|不安)(?P<end>もある|もあります|です|だ)?"
+)
+_SPLIT = re.compile(r"(?:けど|けれども?|[。．.]\s*(?:でも|ただ|けれども?)?)[、，,]?\s*")
+_UNKNOWN = (
+    r"(?P<unknown>(?:まだ|今は)?(?:よく)?(?:分か|わか)(?:らない|りません))(?:です)?"
+)
+_CONCERN = re.compile(
+    rf"(?P<focus>{_FOCUS})(?:どうか)?(?:が)?(?:心配|不安)?(?:です)?|{_UNKNOWN}"
+)
+_CAUSE = re.compile(
+    rf"(?P<reason>前に失敗した|前にうまくいかなかった|初めて(?:使う)?|練習する時間がない|以前は続かなかった|操作が難しそう)(?:だ)?(?:から|ので|ん)(?:です)?|{_UNKNOWN}"
+)
+_PART = r"[ぁ-んァ-ヶー一-龥々〇0-9０-９]{0,38}"
+_HOPE = re.compile(
+    rf"(?P<aim>{_PART}(?:作る|縫う|撮る|弾く|織る|使う|描く|練習する|できる|使える|作れる|弾ける|試す|乗る))こと(?:です)?|"
+    rf"(?P<reason>{_PART}(?:み|し|作り|織り|撮り|描き|縫い|使い|弾き|続け|乗り)たかった)(?:から|ので)?(?:です)?|{_UNKNOWN}"
+)
+_STEP = re.compile(
+    rf"(?P<step>{_PART}(?:し|作り|読み|聴き|使い|弾き|撮り|描き|織り|縫い|試し|始め|続け|み|乗り)たい)(?:です)?|{_UNKNOWN}"
+)
+_OTHER = re.compile(
+    r"訂正|違う|だけど|けれど|なくて|じゃな|と言|らしい|かも|その人|代わりに|(?:私|自分|僕|俺)の代わり|Emlis|あなた|"
+    r"が|(?<!家で)(?<!自分で)(?<!今度)(?<!明日)(?<!今回)も(?!の)|(?:さん|ちゃん|くん|先生|友人|上司|友達|家族|子ども|父|母|妹|弟|兄|姉|同僚|彼女?|妻|夫)(?:は|も)|"
+    r"(?<!まず)(?<!最初)(?<!今回)(?<!次)(?<!今度)(?<!今)は|たくない|つもり|しない|だったら|ならば"
+)
+
+
+class Purchase(NamedTuple):
+    tool: str
+    why: str
+    joy: str
+    worry: str
+    focus: str
+    first: str
+
+
+def parse(memo, action, current=None):
+    bought = _BUY.fullmatch(action)
+    if not bought or len(memo) > 90:
+        return
+    states = {}
+    for part in _SPLIT.split(memo):
+        m = _STATE.fullmatch(part)
+        if not m:
+            return
+        mood = "喜び" if m["word"] in ("うれしい", "嬉しい", "楽しみ") else "不安"
+        if mood in states or (
+            mood == "喜び" and (m["focus"] or (m["end"] or "").startswith("も"))
+        ):
+            return
+        states[mood] = m
+    if len(states) != 2:
+        return
+    levels = {}
+    if current is not None:
+        rows = current.get("emotion_details") or []
+        if len(rows) != 2 or [r.get("type") for r in rows] != current.get("emotions"):
+            return
+        levels = {r.get("type"): _LEVEL.get(r.get("strength")) for r in rows}
+        if set(levels) != set(states) or None in levels.values():
+            return
+    words = {}
+    for mood, state in states.items():
+        explicit = {"ちょっと": "少し", "すごく": "とても"}.get(
+            state["amount"], state["amount"] or ""
+        )
+        if explicit and explicit != levels.get(mood, explicit):
+            return
+        words[mood] = levels.get(mood, explicit) + state["word"].replace("嬉", "うれ")
+    return Purchase(
+        bought["tool"],
+        bought["why"] or "",
+        words["喜び"],
+        words["不安"],
+        states["不安"]["focus"] or "",
+        next(iter(states)),
+    )
+
+
+def read(current):
+    return parse(
+        (current.get("memo") or "").strip().rstrip("。．.！!"),
+        (current.get("memo_action") or "").strip().rstrip("。．."),
+        current,
+    )
+
+
+def experience(memo, action):
+    from .emlis_question import OpenExperience
+
+    item = parse(memo, action)
+    if not item:
+        return
+    question = (
+        f"{item.focus}どうかが気になったきっかけを、教えていただけますか？"
+        if item.focus
+        else f"{item.tool}を買って、今どんなことが気がかりですか？"
+    )
+    return OpenExperience(
+        question,
+        item.tool + "を買ったんですね。",
+        action,
+        memo,
+        pending=True,
+        reflection="mixed_relief",
+        task_verb="purchase_outlook",
+    )
+
+
+def answers_for(item, answers):
+    if not item or not 1 <= len(answers) <= 3:
+        return
+    result = []
+    for pattern, answer in zip(
+        (_CAUSE if item.focus else _CONCERN, _HOPE, _STEP), answers
+    ):
+        if result and result[-1]["unknown"]:
+            return
+        m = pattern.fullmatch(answer.strip().rstrip("。．.！!"))
+        if not m or (
+            pattern in (_HOPE, _STEP) and not m["unknown"] and _OTHER.search(m[0])
+        ):
+            return
+        result.append(m)
+    return result
+
+
+def prompt(scene, rows):
+    if not rows or len(rows) >= 3 or rows[-1]["unknown"]:
+        return
+    item = parse(scene.feeling, scene.subject)
+    if len(rows) == 1:
+        if item.joy.endswith("楽しみ"):
+            return "pending_wish", f"{item.tool}で、どんなことをするのが楽しみですか？"
+        return (
+            "pending_wish",
+            f"{item.tool}を買えたことで、特にうれしいのはどんなことですか？",
+        )
+    focus = item.focus or rows[0]["focus"]
+    if "時間" in focus or "続け" in focus:
+        return "pending_priority", "どんなペースで続けていけたらいいと思いますか？"
+    if "設定" in focus:
+        return "pending_priority", "設定について、まず確かめたいことはありますか？"
+    return (
+        "pending_priority",
+        f"その{item.tool}で、最初に試してみたいことはありますか？",
+    )
+
+
+def _material(source):
+    if any(
+        source.get(k)
+        for k in ("interpretation_corrections", "prior_answers", "user_frame_feedback")
+    ):
+        return
+    current = source.get("current") or {}
+    item = read(current)
+    if not item:
+        return
+    answers = source.get("current_answers") or []
+    from .spoken_words import _bound
+
+    rows = (
+        _bound(
+            (
+                current["memo"].strip().rstrip("。．.！!"),
+                current["memo_action"].strip().rstrip("。．."),
+                "",
+                "",
+                answers,
+            ),
+            current,
+        )
+        if answers
+        else []
+    )
+    if rows is None:
+        return
+    previous = []
+    for row in source.get("past_user_records") or ():
+        original = row.get("original") or {}
+        if (
+            any(
+                row.get(k)
+                for k in (
+                    "answers",
+                    "interpretation_corrections",
+                    "user_frame_feedback",
+                )
+            )
+            or not _single_setting(current)
+            or _single_setting(original) != _single_setting(current)
+        ):
+            return
+        old = (original.get("memo") or "").strip().rstrip("。．.")
+        action = (original.get("memo_action") or "").strip().rstrip("。．.")
+        if action and not re.fullmatch(
+            r"(?:替え糸|替え芯|交換部品|部品|交換レンズ|替え刃|消耗品)が店頭受取の対象(?:だった|ではなかった)ので、私は"
+            + re.escape(item.tool)
+            + r"を買いま(?:した|せんでした)",
+            action,
+        ):
+            return
+        if old:
+            seen = re.fullmatch(
+                r"(?P<place>教室|体験教室|写真教室|手芸教室|学校|職場|家)で"
+                + re.escape(item.tool)
+                + r"を(?P<act>使ってみ|試し|借り|使う練習をし)(?:た|ました)",
+                old,
+            )
+            if not seen:
+                return
+            previous.append(
+                seen["place"] + "で" + item.tool + "を" + seen["act"] + "た"
+            )
+    if len(previous) > 1:
+        return
+    return item, rows, _single_setting(current), next(iter(previous), "")
+
+
+def _compose(item, rows, setting, past):
+    # Separate the conditions for the purchase from the feelings about
+    # using it. A reason in the first answer explains only the worry.
+    focus = item.focus or (rows[0]["focus"] if rows else "")
+    env = {"仕事": "お仕事で", "学習": "勉強で", "趣味": "趣味で"}.get(setting, "")
+    why = item.why.replace("が店頭受取の対象だった", "を店頭で受け取れる")
+    condition = why + "ので、" if why else ""
+    history = "以前、" + past + "と話してくれましたね。今回は、" if past else ""
+    event = env + item.tool + "を買った"
+    opening = history + condition + event
+    concern = (focus + "どうか、" if focus else "") + item.worry
+    looking = item.joy.endswith("楽しみ")
+    joy = item.joy
+    if not rows or rows[0]["unknown"]:
+        if item.first == "不安":
+            return (
+                opening
+                + "んですね。"
+                + concern
+                + "な気持ちもありながら、"
+                + joy
+                + ("なんですね。" if looking else "んですね。")
+            )
+        if item.focus:
+            return (
+                opening
+                + ("んですね。" if looking else "のは")
+                + joy
+                + ("な一方で、" if looking else "けれど、")
+                + concern
+                + "なんですね。"
+            )
+        if looking:
+            return (
+                opening
+                + "んですね。"
+                + joy
+                + "な気持ちと、"
+                + concern
+                + "な気持ちが両方あるんですね。"
+            )
+        if why:
+            return (
+                opening
+                + "んですね。"
+                + joy
+                + "けれど、"
+                + concern
+                + "なところもあるんですね。"
+            )
+        return (
+            opening + "のは" + joy + "けれど、" + concern + "な気持ちもあるんですね。"
+        )
+
+    cause = rows[0]["reason"] if item.focus else ""
+    reason = rows[1]["reason"] if len(rows) > 1 else ""
+    aim = rows[1]["aim"] if len(rows) > 1 else ""
+    step = rows[2]["step"] if len(rows) == 3 else ""
+    if cause:
+        concern = (
+            cause
+            + ("なので、" if cause.endswith(("初めて", "そう")) else "ので、")
+            + concern
+        )
+    prefix = opening + "んですね。"
+    if reason:
+        positive = reason + "だけに、" + joy
+    elif aim:
+        positive = aim + "のが" + joy
+    else:
+        positive = joy
+    if cause:
+        if not looking and not aim and not why:
+            prefix = (
+                history
+                + (reason + "だけに、" if reason else "")
+                + event
+                + "ことが"
+                + joy
+                + "んですね。"
+            )
+        else:
+            prefix += positive + ("なんですね。" if looking else "んですね。")
+        body = "一方で、" + concern + "なんですね。"
+    elif step and "一人で" in focus and "一緒に" in step:
+        body = (
+            positive
+            + ("な一方で、" if looking else "けれど、")
+            + concern
+            + "なんですね。"
+        )
+    elif item.first == "不安" and aim:
+        body = (
+            concern
+            + "なところはあっても、"
+            + positive
+            + ("なんですね。" if looking else "んですね。")
+        )
+    elif looking:
+        body = positive + "な一方で、" + concern + "なんですね。"
+    elif "続け" in focus:
+        body = positive + "けれど、この先も" + concern + "なんですね。"
+    else:
+        body = positive + "けれど、" + concern + "な気持ちもあるんですね。"
+    if not step and not rows[-1]["unknown"]:
+        if "練習する時間" in focus or "練習の時間" in focus:
+            body += item.tool + "に向き合える時間が、日々の中に見つかるといいですね。"
+        elif "設定" in focus:
+            body += "使い始めるまでの準備が、無事に進みますように。"
+        elif "続け" in focus:
+            body += "ご自身のペースで" + item.tool + "を楽しめるといいですね。"
+        elif focus.endswith("撮れるか"):
+            body += "思い描いた一枚が撮れますように。"
+        elif "使いこなせる" in focus:
+            body += "少しずつでも、思ったように扱えるようになるといいですね。"
+        elif cause and "使え" in focus:
+            body += "今回は思いどおりに使えるといいですね。"
+
+    if step and "設定" in focus and step.endswith("読みたい"):
+        return prefix + body + step + "とのこと、設定の手順がわかるといいですね。"
+    if step:
+        # Wishes are not achievements, obligations, or recommendations.
+        if step.endswith("練習したい") and "時間" in focus:
+            return prefix + body + step + "とのこと、その時間を持てるといいですね。"
+        if step.endswith("弾きたい") and "続け" in focus:
+            return prefix + body + step + "という思い、Emlisも応援しています。"
+        for end, hope in (
+            ("作りたい", "作れる"),
+            ("弾きたい", "弾ける"),
+            ("撮りたい", "撮れる"),
+            ("試したい", "試せる"),
+            ("読みたい", "読める"),
+            ("撮影したい", "撮影できる"),
+            ("練習したい", "練習できる"),
+        ):
+            if step.endswith(end):
+                return prefix + body + step.removesuffix(end) + hope + "といいですね。"
+        body += step + "と考えているんですね。"
+    return prefix + body
+
+
+def chart(current, reply, comparison, score):
+    # Only one varying strength. The previous selection is not a reason
+    # for the current feeling. Let the service revalidate both on each read.
+    if not read(current) or not comparison or comparison.get("previous_day_id"):
+        return
+    now = {d["type"]: d["strength"] for d in current["emotion_details"]}
+    old = comparison["previous"]
+    if (
+        comparison["current"] != now
+        or not old.keys() <= now.keys()
+        or any(v not in score for v in old.values())
+    ):
+        return
+    changed = [m for m in old if now[m] != old[m]]
+    if len(changed) != 1:
+        return
+    label = changed[0]
+    when = "この日のひとつ前の記録" if comparison["same_day"] else "前日の記録"
+    feeling = "不安" if label == "不安" else "喜び"
+    if score[now[label]] < score[old[label]]:
+        line = f"{when}と比べると、今回の{feeling}はそれほど強くなかったんですね。"
+    else:
+        line = f"{when}と比べると、今回は{feeling}をより強く感じたんですね。"
+    return reply + "\n\n" + line
+
+
+def keeps_choice(original, answers):
+    item = read(original)
+    if item and item.why and answers:
+        rows = answers_for(item, answers)
+        return bool(rows and all(not row["unknown"] for row in rows))
+    return False
+
+
+def _reading(text):
+    # Allow rhythm and contractions, never a different actor, degree,
+    # reason or a model-added judgement of the person.
+    return (
+        re.sub(r"[、， ]", "", text.strip())
+        .replace("嬉し", "うれし")
+        .replace("けど", "けれど")
+        .replace("のですね。", "んですね。")
+        .replace("一方で", "一方")
+    )
+
+
+def receive(source, draft):
+    if material := _material(source):
+        body = _compose(*material)
+        if (
+            draft
+            and _reading(draft) == _reading(body)
+            and (material[1] or draft.count("。") <= 2)
+        ):
+            return draft.strip()
+        return body
+
+
+def messages(source):
+    if material := _material(source):
+        _, rows, _, _ = material
+        return [
+            {
+                "role": "system",
+                "content": "Emlisがご本人に話しかける日本語の下書きです。静かな敬語のまま、読点の位置や「んですね」「のですね」だけを読みやすく整えてください。"
+                "そのままで自然なところは変えません。気持ちの強さ、誰が何をしたか、これからの希望をそのまま保ちます。"
+                "お祝い、推測、助言、評価、見出しや説明は足しません。返事の本文だけを出力します。"
+                + ("" if rows else "二文以内です。"),
+            },
+            {
+                "role": "user",
+                "content": json.dumps(
+                    {"下書き": _compose(*material)}, ensure_ascii=False
+                ),
+            },
+        ]

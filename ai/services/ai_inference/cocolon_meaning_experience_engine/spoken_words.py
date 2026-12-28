@@ -146,6 +146,9 @@ def rows(scene, answers):
         return recognized_work.matches(scene, answers)
     if scene.reflection == 'mixed_relief':
         from . import mixed_relief
+        if scene.task_verb == 'purchase_outlook':
+            from . import purchase_outlook
+            return purchase_outlook.answers_for(purchase_outlook.parse(scene.feeling, scene.subject), answers)
         if scene.task_verb == 'sequence':
             return mixed_relief.feeling_sequence.rows(scene, answers)
         patterns = mixed_relief.SEQUENCE
