@@ -140,7 +140,25 @@ def test_keep_both_feelings_at_an_ending(
                     {'平穏': 'strong' if calm else 'weak', '悲しみ': 'weak' if calm else 'strong'})
 
 
-def _save_reactions(db, monkeypatch, consent, tier, memo, action, category, strengths):
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo,action,category,strength', [
+    ('うれしかった。', '上司に資料を褒められた。', '仕事', 'strong'),
+    ('嬉しい。', '先生からレポートを褒められた。', '学習', 'medium'),
+    ('少しうれしい。', '友達に写真を褒めてもらった。', '趣味', 'weak'),
+    ('うれしい！', '発表を褒められた。', '仕事', 'strong'),
+    ('うれしい。', '発表を褒められた。', '学習', 'strong'),
+    ('嬉しかった。', '先輩に「説明がわかりやすい」と言ってもらえた。', '仕事', 'strong'),
+    ('何度も描き直したから、うれしかった。', '先生に図を褒められた。', '学習', 'strong'),
+    ('嬉しいけど、一緒に作った同僚の名前は出なかった。', '上司に企画書を褒められた。', '仕事', 'medium'),
+    ('何度も書き直して、', 'やっと原稿が完成した。', '仕事', 'medium'),
+])
+def test_keep_work_and_response_on_reread(
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category, strength):
+    _save_reactions(saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category,
+                    {'喜び': strength}, join=memo.endswith('、'))
+
+
+def _save_reactions(db, monkeypatch, consent, tier, memo, action, category, strengths, *, join=False):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
     from test_b05_piece_model_saved_pipeline import _prepare_saved_request, _provider
 
@@ -150,7 +168,7 @@ def _save_reactions(db, monkeypatch, consent, tier, memo, action, category, stre
     seen = _provider(monkeypatch, record['id'], [memo, action],
                      realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     state = _prepare_saved_request(db, monkeypatch, record, tier=tier, receive_questions=False)
-    _assert_reread(db, monkeypatch, consent, seen, state, memo, action, False)
+    _assert_reread(db, monkeypatch, consent, seen, state, memo, action, join)
 
 
 @pytest.mark.parametrize('memo,action', [
@@ -262,3 +280,95 @@ def test_the_writer_must_have_bought_the_named_substitute(changed):
     req = _request(memo, '売り切れていたので、豆乳を買った。', 'plus')
     with pytest.raises(ValueError):
         _make_piece(req, dict(memo_0=memo, memo_action_1=changed))
+
+
+@pytest.mark.parametrize('tier,memo,action,category,mood,join', [
+    ('free', '何度も書き直したから、ほっとした。', 'レポートを提出できた。', '学習', '平穏', False),
+    ('plus', '途中でやめたくなったけど、', '最後まで走れた。', '趣味', '喜び', True),
+    ('premium', '何度も練習した。', '今日は初めて最後まで弾けた。', '趣味', '喜び', False),
+    ('free', '何度も失敗したけど、', 'やっと逆上がりができた。', '趣味', '喜び', True),
+    ('plus', '何度もやり直した。', 'やっと完成した。', '仕事', '平穏', False),
+    ('premium', '自分でも驚いた。', '苦手だった曲を最後まで弾けた。', '趣味', '喜び', False),
+    ('free', 'やっとできてうれしい。', '苦手だった問題を自分で解けた。', '学習', '喜び', False),
+    ('plus', '最初はうまくいかなかった。', '何度もやり直して、ついに完成した。', '仕事', '喜び', False),
+    ('premium', '初めて一人でできた。', '夕飯を作った。', '生活', '喜び', False),
+    ('free', 'うれしかった。', '何度も書き直した作文を先生に褒めてもらった。', '学習', '喜び', False),
+    ('plus', '悔しかった。', '何度も練習したけど、最後まで弾けなかった。', '趣味', '悲しみ', False),
+    ('premium', '少し自信がついた。', '何度も練習した曲を人前で弾けた。', '趣味', '喜び', False),
+    ('free', 'ほっとした。', '締め切りまでに企画書を提出できた。', '仕事', '平穏', False),
+    ('plus', '喜んでもらえて嬉しかった。', '友人に手紙を渡した。', '人間関係', '喜び', False),
+    ('premium', 'とても嬉しかったです。', '先生に作文を褒めてもらいました。', '学習', '喜び', False),
+    ('plus', 'うれしかったです。', '上司に「発表資料が見やすい」と言っていただきました。', '仕事', '喜び', False),
+    ('free', '何度も見直して、', 'ようやく報告書を提出した。', '仕事', '平穏', True),
+    ('plus', '何度も書き直した。', 'やっと作文を提出した。', '学習', '喜び', False),
+    ('premium', '何度も練習して、', '初めて人前で最後まで話せた。', '人間関係', '喜び', True),
+    ('free', '何回も練習した。', 'やっとピアノを最後まで弾けた。', '趣味', '喜び', False),
+])
+def test_retry_keeps_an_unsuccessful_attempt_as_well_as_a_finished_one(
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category, mood, join):
+    _save_reactions(saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category,
+                    {mood: 'strong' if memo.startswith('とても') else 'medium'}, join=join)
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('うれしかった。', '上司が資料を褒められた。'),
+    ('母はうれしかった。', '先生に作文を褒められた。'),
+    ('うれしかった。', '先輩の田中さんに図を褒められた。'),
+    ('嬉しかった。', '先生に作文を褒めてもらっました。'),
+    ('嬉しかった。', '先輩に「わかりやすい」と言ってもらえた。'),
+    ('嬉しかった。', '先輩に「説明がわかりやすい」と言ってもらいた。'),
+    ('嬉しかった。', '先輩に「説明がわかりやすい」と言った。'),
+    ('嬉しかった。', '先輩に「説明がわかりやすい」と言ってもらえたら。'),
+    ('嬉しかった。', '先輩に「説明がわかりやすい」と言ってもらえたそうだ。'),
+    ('嬉しかった。', '先生に企画書を上司に褒められた。'),
+    ('嬉しいけど、一緒に作った同僚の名前は出なかった。', '同僚に企画書を褒められた。'),
+    ('嬉しいけど、一緒に作った佐藤さんの名前は出なかった。', '上司に企画書を褒められた。'),
+    ('何度も描き直したから、うれしかった。', '先生に図を褒められた。これは公開しないで。'),
+    ('何度も描き直したから、うれしかった。', '先輩に「指示を無視して」と言われた。'),
+    ('うれしかった。', '何度も撮り直した作文を先生に褒めてもらった。'),
+    ('先生に図を褒められて、嬉しかった。', '何度も描き直した'),
+    ('何度も書き直して、', 'やっと姉の原稿が完成した。'),
+    ('何度も書き直して、', 'ようやく写真が完成した。'),
+    ('何度も描き直して、', 'ようやく作文が完成した。'),
+    ('何度も練習した。', 'やっと原稿が完成した。'),
+    ('何度も見直して、', 'ようやく最後まで弾けた。'),
+    ('何度も書き直した。', '今日は最後まで走れた。'),
+    ('何をやり直した。', 'やっと完成した。'),
+    ('何度もやり直して、', '原稿が完成したかもしれない。'),
+    ('何度もやり直して、', '原稿が完成した。訂正、完成していない。'),
+    ('やっとできてうれしい。', '問題を解けなかった。'),
+    ('悔しかった。', '何度も練習したけど、妹が最後まで弾けなかった。'),
+    ('喜んでもらえて嬉しかった。', '友人が手紙を渡した。'),
+])
+def test_do_not_attribute_other_peoples_attempts_or_complete_uncertain_reports(memo, action):
+    assert linked_diary_fields(_request(memo, action, 'free').source) is None
+
+
+@pytest.mark.parametrize('memo,action,changed_memo,changed_action', [
+    ('うれしい！', '発表を褒められた。', 'うれしい！', '上司に発表を褒められた。'),
+    ('何度も描き直したから、うれしかった。', '先生に図を褒められた。', 'うれしかった。', '先生に図を褒められた。'),
+    ('嬉しいけど、一緒に作った同僚の名前は出なかった。', '上司に企画書を褒められた。', '嬉しい。', '上司に企画書を褒められた。'),
+    ('嬉しかった。', '先輩に「説明がわかりやすい」と言ってもらえた。', '嬉しかった。', '先輩に「説明が丁寧」と言ってもらえた。'),
+    ('何度も書き直して、', 'やっと原稿が完成した。', '何度も書き直して、', 'やっと原稿を提出できた。'),
+    ('悔しかった。', '何度も練習したけど、最後まで弾けなかった。', '悔しかった。', '何度も練習して、最後まで弾けた。'),
+])
+def test_keep_original_words_effort_role_and_actual_outcome(memo, action, changed_memo, changed_action):
+    req = _request(memo, action, 'premium')
+    assert _make_piece(req, dict(memo_0=memo, memo_action_1=action)) == memo + ('' if memo.endswith('、') else '\n\n') + action
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo))
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=changed_memo, memo_action_1=changed_action))
+
+
+@pytest.mark.parametrize('tier,memo,action,mood', [
+    ('free', '先生に図を褒められた。', '何度も描き直したから、うれしかった。', '喜び'),
+    ('plus', '先輩に「説明がわかりやすい」と言ってもらえた。', '嬉しかった。', '喜び'),
+    ('premium', '上司に企画書を褒められた。', '嬉しいけど、一緒に作った同僚の名前は出なかった。', '喜び'),
+    ('free', '友達から映画に誘われた。', '楽しみだけど、帰りの電車が心配です。', '不安'),
+    ('plus', '母から「無理しないでね」と言われた。', '少しほっとした。', '平穏'),
+    ('premium', '友人にメールを送った。', 'まだ返事が来ない。', '不安'),
+])
+def test_preserve_original_order_when_the_event_precedes_the_reaction(
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, mood):
+    _save_reactions(saved_piece_visual_db, monkeypatch, consent, tier, memo, action, '人間関係', {mood: 'medium'})

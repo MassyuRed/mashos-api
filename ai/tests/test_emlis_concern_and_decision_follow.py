@@ -6,7 +6,7 @@ import pytest
 
 from cocolon_meaning_experience_engine.observation_voice import separate_concern
 from test_emlis_combined_answer_reception import _replay
-from test_emlis_natural_question_application import natural_questions, qdb
+from test_emlis_natural_question_application import natural_questions as natural_questions, qdb as qdb
 from test_emlis_q2_application import answer, run
 
 
@@ -216,3 +216,14 @@ def test_decision_follow_uses_the_writers_form_of_address_and_keeps_the_degree()
     current = _concern()
     current['emotion_details'][0]['strength'] = 'weak'
     assert '少し不安' in _decision_follow(current, reason, different_choices=True)
+
+
+@pytest.mark.parametrize('memo,topic,expected', [
+    ('今は不安です', '仕事', 'お仕事のことで、今はとても不安なんですね。'),
+    ('いまも不安', '学習', '勉強のことで、今もとても不安なんですね。'),
+    ('今、不安', '健康', '健康のことで、今はとても不安なんですね。'),
+    ('今は不安', '', '今はとても不安なんですね。'),
+])
+def test_subject_and_time_are_distinct(memo, topic, expected):
+    from cocolon_meaning_experience_engine.observation_focus import _OCCASION, _brief_state
+    assert _brief_state(_OCCASION.fullmatch(memo), '不安', 'とても', topic) == expected

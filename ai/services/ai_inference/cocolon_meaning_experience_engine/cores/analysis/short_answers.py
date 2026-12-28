@@ -199,6 +199,20 @@ _AVAILABLE_TIME = re.compile(
     r'(?:(?:なら|は)(?:時間が|時間を)?(?:取れた|確保できた)|で(?:終わりそうだった|済みそうだった|終わると思った))'
     r'|(?:午前中|午後|夕方|その日)(?:には?|は)時間が(?:空いていた|取れた|取れなかった)')
 
+_SHIFT_REASON = re.compile(
+    r'(?:(?:部下|後輩|先輩)として)?(?:上司|店長|同僚|先輩|後輩)の力になりたかった'
+    r'|(?:その)?仕事(?:そのもの|の内容)?に興味があった'
+    r'|(?:家族|友人|友達|子ども)との約束を(?:守りたかった|優先したかった|変えたくなかった)'
+    r'|(?:自分の(?:予定|時間)|家族との時間|休む時間)[もを](?:大切にしたかった|大事にしたかった|残したかった|確保したかった)')
+_SHIFT_PRIORITY = re.compile(
+    r'(?:(?:家族|子ども|友人|友達)との約束を守れる|(?:自分の時間|家族との時間|休む時間)を(?:取れる|確保できる)'
+    r'|(?:自分の)?予定に無理がない|(?:自分の)?予定を(?:大事|大切)にできる'
+    r'|(?:その)?仕事(?:そのもの|の内容)?に興味がある|(?:上司|店長|同僚|先輩|後輩)の力になれる'
+    r'|自分が引き受けたい(?:と思える)?|先約がある)か(?:どうか)?'
+    r'|(?:家族|子ども|友達|友人)との約束を守ること'
+    r'|(?:自分の(?:予定|時間)|(?:家族|友人|友達|子ども)との(?:約束|時間)|休む時間|先約|仕事内容|勤務時間)')
+_SHIFT_VALUE = '出勤を頼まれたとき、大切にしたいのは'
+
 
 def _record_reasons(question, text):
     # The question identifies which step is meant. _decision checks its
@@ -217,7 +231,10 @@ def _record_reasons(question, text):
             r'(?:引き受けた|断った)のはなぜですか？$|(?:引き受ける|断る)決め手になったのは何でしたか？$', question):
         # An estimate can explain a completed reply. It does not establish
         # how long the work actually took, or the author's future limit.
-        extra = _AVAILABLE_TIME.fullmatch
+        def extra(clause):
+            return (_AVAILABLE_TIME.fullmatch(clause) or
+                    (re.search(r'(?:休日の?出勤|休日勤務|臨時出勤)を頼まれ', question)
+                     and _SHIFT_REASON.fullmatch(clause)))
     if extra:
         def why(part):
             clause = _reason_clause(part)
@@ -369,7 +386,7 @@ def _same_limit_kind(old, new):
            for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY))
 
 
 def _theme(theme, question, text):
@@ -521,7 +538,7 @@ def _single_theme(theme, question, text):
     if matches('shift'):
         # Keep the duration and its qualifiers. A worked shift, refusal or
         # another person's schedule cannot answer this hypothetical question.
-        estimate = re.sub(r'なら(?:大丈夫|(?:無理なく)?(?:働け|出勤でき|勤務でき)(?:ます|そう))$', '', value)
+        estimate = re.sub(r'(?:なら|だったら)[、 ]?(?:大丈夫|(?:無理なく)?(?:働け|出勤でき|勤務でき)(?:ます|そう|る))$', '', value)
     if matches('quiet_time'):
         estimate = re.sub(r'なら(?:取れます|取れそう|確保できます|確保できそう)$', '', estimate)
     if matches('move'):
@@ -538,7 +555,7 @@ def _single_theme(theme, question, text):
     # Keep the bound in the displayed answer, even when the numeric
     # part alone is used for checking units, order, and valid minutes.
     duration_text = estimate
-    if helping:
+    if helping or matches('shift'):
         duration_text = _TIME_BOUND.sub('', estimate)
     if any(matches(key) for key in ('invitation', 'late', 'waiting', 'listening')):
         duration_text = estimate.removeprefix('長くても')
@@ -564,6 +581,11 @@ def _single_theme(theme, question, text):
             return '共同作業の分担', '無理なく引き受けられそうな範囲', estimate
         if matches('favors'):
             return '人からの頼み事', '自分で無理なくできそうな範囲', estimate
+    if matches('shift', 'priority'):
+        priority = re.sub(r'を(?:いちばん|一番)?(?:(?:大切|大事)にし|優先し)たい$', '', value)
+        priority = re.sub(r'との約束を守りたい$', 'との約束を守ること', priority)
+        if _SHIFT_PRIORITY.fullmatch(priority):
+            return _TIME_TOPICS['shift'][0], _SHIFT_VALUE, priority
     if matches('changed_plans', 'priority'):
         if re.fullmatch(r'(?:(?:締め切り|締切|期限)が近い|動かせない|変更できない)(?:もの|用事|予定)', value):
             return 'その日の予定が急に変わったとき', '優先したい用事', value
@@ -788,7 +810,7 @@ def structures(material, origins, occupied):
         elif reasons and len(reasons) == 1 and _WAIT.fullmatch(reasons[0]) and reasons[0].endswith('たかった'):
             allowed += ('PERSON_WISH',)
         elif reasons and len(reasons) == 1 and quotes and len(quotes) == 1 and any(
-                pattern.fullmatch(reasons[0]) for pattern in (_FINAL, _PLAN_CHANGE, _REASON, _AVAILABLE_TIME)):
+                pattern.fullmatch(reasons[0]) for pattern in (_FINAL, _PLAN_CHANGE, _REASON, _AVAILABLE_TIME, _SHIFT_REASON)):
             # The model can label even a complete past scheduling fact as
             # a wish. Only the separately witnessed reply supplies the action.
             allowed += ('PERSON_WISH',)
@@ -818,7 +840,7 @@ def structures(material, origins, occupied):
                 checked = display_check(task, reply.checked)
                 decision = f'{checked}あと、{decision}'
                 criterion = f'{checked}あと、{criterion}'
-                if _AVAILABLE_TIME.fullmatch(reason):
+                if _AVAILABLE_TIME.fullmatch(reason) or _SHIFT_REASON.fullmatch(reason):
                     detail = f'{reason}からです。'
             elif action == _HOLD:
                 decision = f'{task}について返事を保留した'
@@ -874,6 +896,8 @@ def structures(material, origins, occupied):
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif title == '後輩から手伝いを頼まれたとき':
                 criterion = '無理なく手伝えそうなのは'
+                label, detail = f'{criterion}「{value}」', f'「{value}」です。'
+            elif criterion == _SHIFT_VALUE:
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif criterion == _TIME_TOPICS['shift'][1]:
                 criterion = 'いつもと違う日に出勤するなら、無理なく働けそうなのは'

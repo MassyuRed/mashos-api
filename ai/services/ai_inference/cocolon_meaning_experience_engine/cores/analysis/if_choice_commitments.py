@@ -842,12 +842,14 @@ _HELP_LIMIT = re.compile(r'(?:(?:私|自分)が)?(?:手伝える|手伝う)(?:�
 _HELP_OFFER_LIMIT = re.compile(_MAXIMUM + _HELP_SPAN + r'(?:まで)?なら(?:無理なく)?手伝え(?:そうです|ます|る)')
 _SHIFT_LIMIT = re.compile(
     r'(?:(?:私|自分)が)?(?:(?:働ける|出勤できる|勤務できる)(?:時間|の)|勤務時間)は'
-    + _HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
+    + _BOUNDED_DURATION)
 _SHIFT_OFFER = re.compile(
-    _HELP_SPAN + r'(?:だけ|ほど|程度|以内|まで)?[、 ]*'
+    _HELP_SPAN + r'(?:だけ|ほど|程度|くらい|ぐらい|以内|まで)?(?:なら|だったら)?[、 ]*'
     r'(?:(?:働き|勤務し|出勤し)ます|働く|勤務する|出勤する|(?:働け|勤務でき|出勤でき)(?:る|ます)|'
-    r'(?:の)?(?:勤務|出勤|シフト)を引き受け(?:る|ます))'
-    r'(?=。|、|！|$|自分|と(?:伝え|提案|申し出|答え|返事))')
+    r'(?:の)?(?:勤務|出勤|シフト)を引き受け(?:る|ます)|の(?:制限|上限)を伝え(?:る|ます)?|'
+    r'の制限の中で、自分が担当できる作業を(?:上司|先輩|店長|同僚)と相談します|'
+    r'の範囲でどう協力するかを相談します)'
+    r'(?=。|、|！|$|自分|」?と(?:伝え|提案|申し出|答え|返事|約束))')
 _OUTING_LIMIT = re.compile(
     rf'(?:(?:私|自分)が)?(?:(?:{_PERSON})と)?'
     r'(?:(?:(?:一緒に)?(?:過ごせる|いられる)|会える|参加できる|滞在できる)(?:時間|の)|'
@@ -864,7 +866,6 @@ _OUTING_OFFER = re.compile(
     r'(?:過ごせ|会え|参加でき|滞在でき|いられ)(?:る|ます)|'
     r'の(?:食事会?|会食|ランチ|夕食|飲み会|お茶|コース)(?:に(?:参加し|行き)ます|を(?:楽しみ|提案し|予約し)ます))'
     r'(?=。|、|！|$|自分|ことにし|」?と(?:伝え|提案|申し出|答え|返事|約束))')
-_REVISED_HELP = re.compile(_HELP_SPAN + r'(?:まで|以内|だけ)(?:です)?')
 _TAKES_DESK = re.compile(
     rf'{_DESK}(?:を|は)(?:{_HELP_SPAN}(?:だけ)?[、 ]*)?'
     rf'(?:(?:手伝う|担当する|引き受ける|やる|行う|完了させる){_ACTION_END}|'
@@ -969,8 +970,7 @@ def _time_allowance(fields, rule, *, strict=False):
                 revision = part[3:]
                 span = match(revision)
                 if not span:
-                    span = (re.fullmatch(_BOUNDED_DURATION, revision)
-                            if rule in (_HELP_LIMIT, _OUTING_LIMIT) else _REVISED_HELP.fullmatch(revision))
+                    span = re.fullmatch(_BOUNDED_DURATION, revision)
                 if span:
                     allowances[-1] = _help_minutes(span)
             if strict and not span:

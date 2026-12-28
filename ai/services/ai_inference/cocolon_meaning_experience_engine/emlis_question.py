@@ -5685,7 +5685,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         request_scene = accepted_request(memo.rstrip('。．.！!'), action)
         from . import receiving_news
         from . import mixed_relief
-        news = receiving_news.read(fields) or mixed_relief.read(fields)
+        from . import recognized_work
+        news = receiving_news.read(fields) or mixed_relief.read(fields) or recognized_work.read(fields)
         if not (approved or news or (request_scene and request_scene.reflection == 'expectation')) or not re.fullmatch(
                 re.escape(spans[0].raw_text) + r'[。．.]\s*' + spans[1].raw_text
                 + r'[、，,]?\s*' + re.escape(spans[2].raw_text) + r'[。．.！!]?', memo):
@@ -5717,6 +5718,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if experience and experience.reflection in ('receiving_news', 'named_concern') and not replay_experience_reason:
         from . import receiving_news
         if not receiving_news.read(fields):
+            experience = None
+    if experience and experience.reflection == 'recognized_work' and not replay_experience_reason:
+        from . import recognized_work
+        if not recognized_work.read(fields):
             experience = None
     if experience and experience.reflection == 'mixed_relief' and not replay_experience_reason:
         from . import mixed_relief
@@ -5964,6 +5969,9 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
 
     # A single けど relation can represent the two feelings. The explicitly
     # performed event remains separate, and only the whole memo can match.
+    if (experience and experience.reflection == 'recognized_work' and spans[-1].source_field == 'memo'
+            and spans[-1].raw_text == memo.rstrip('。．.！!')):
+        related_act = True
     if (experience and experience.reflection == 'mixed_relief' and len(spans) == 2
             and spans[-1].source_field == 'memo' and spans[-1].raw_text == experience.feeling):
         related_act = True

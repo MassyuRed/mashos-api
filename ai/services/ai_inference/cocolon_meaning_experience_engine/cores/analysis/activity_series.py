@@ -85,12 +85,14 @@ def _same_place(a, b, left, right):
 def _comparable_places(scenes, topics):
     # A complete causal account can explain a choice through circumstances
     # as well as a wish. Never group unrelated facts solely by activity.
-    return (all(scenes) and (all(s.wish for s in scenes) or all(t in _TOPICS for t in topics))
+    return (all(scenes) and (all(s.wish for s in scenes) or all(t in places._PLACE_TOPICS for t in topics))
             and len({s.plain for s in scenes}) == 1
             and len({places._place_key(s.place) for s in scenes}) == len({s.place for s in scenes}))
 
 
 def _setting_summary(scene, topic):
+    if topic in places._PLACE_TOPICS and topic not in _TOPICS:
+        return f'{topic}に関わる場面では、{scene.reason}ので、{scene.place}で{scene.polite}。'
     # Keep the category attached to the activity, especially when the
     # first clause already names a different location.
     if scene.plain.startswith(('資料を', '原稿を', 'レポートを')):
@@ -102,6 +104,8 @@ def _setting_summary(scene, topic):
 
 def _condition_pair(a, b, left, right):
     """Caption the two endpoints only, even when the body groups them differently."""
+    if left not in _TOPICS or right not in _TOPICS:
+        return _setting_summary(a, left) + _setting_summary(b, right)
     if left == right:
         if a.place == b.place:
             return _same_place(a, b, left, right)
@@ -257,7 +261,7 @@ def _saved_series(axis, nodes, edge):
             return
         title, reason = (places._caption, scene.reason) if by_place else (_timed_title, scene.note)
         labels = {f'{reason}ので、{title(scene, t)}' if by_place else f'{title(scene, t)}（{reason}）': t
-                  for t in _TOPICS}
+                  for t in (places._PLACE_TOPICS if by_place else _TOPICS)}
         topics.append(labels.get(node['title']))
     return (compare_places if by_place else compare)(texts, topics)
 

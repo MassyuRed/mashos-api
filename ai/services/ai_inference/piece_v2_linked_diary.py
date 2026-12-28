@@ -1598,13 +1598,111 @@ def _weather_and_travel(memo, action):
     return two_days(memo, weather) and two_days(action, _ROUTINE_WAY)
 
 
+# The same attempt can be written before a feeling or at the start of
+# the action. Recognize it once, without inferring a successful outcome.
+_REVISED_ITEMS = {
+    '書き直し': ('原稿', '企画書', '提案書', '報告書', 'レポート', '作文', '手紙', '文章', '論文',
+             '資料', '発表資料', 'プレゼン資料', 'スライド', '課題', '宿題'),
+    '描き直し': ('図', '絵', 'イラスト', '作品', 'ポスター'),
+    '撮り直し': ('写真', '動画'),
+}
+_WORK_ITEM = '|'.join(item for group in _REVISED_ITEMS.values() for item in group)
+_WORK_RETRY = (r'(?:何度も|何回も|もう一度|繰り返し|毎日|何日も)?'
+               r'(?P<retry>書き直し|描き直し|作り直し|撮り直し|やり直し|手直しし|修正し|見直し|練習し|挑戦し|失敗し)')
+_WORK_REACTION = (r'(?:(?:少し|ちょっと|とても|すごく|本当に)?'
+                  r'(?:(?:うれし|嬉し|悔し)(?:い|かった)(?:です)?|ほっとし(?:た|ました)|'
+                  r'安心し(?:た|ました)|自信がつ(?:いた|きました)|達成感があった)|'
+                  r'自分でも驚いた|初めて一人でできた|やっとできて(?:うれしい|嬉しい))')
+_WORK_THOUGHT = re.compile(
+    rf'(?:{_WORK_RETRY}(?:(?P<link>て|たけど|たけれども?|たのに)、?|'
+    rf'(?:た|ました)(?:(?:から|ので)、?{_WORK_REACTION})?)|'
+    rf'(?P<stopped>途中で(?:やめ|諦め)たくなったけど、?)|最初はうまくいかなかった|{_WORK_REACTION})')
+_WORK_OUTCOME = re.compile(
+    rf'(?:(?:今日は|今回は|今度は)、?)?(?:{_WORK_RETRY}(?:て|たけど|たけれども?)、?)?'
+    r'(?:(?:やっと|ようやく|ついに|初めて|締め切りまでに|締切までに|期限までに)、?)?'
+    rf'(?:(?P<item>{_WORK_ITEM})(?:が完成し|を(?:提出し|提出でき|完成させ|仕上げ))|'
+    r'(?P<performance>(?:(?:(?:苦手だった|何度も練習した|練習していた)?曲|ピアノ|ギター|バイオリン)を)?'
+    r'(?:人前で)?(?:最後まで)?弾け|(?:人前で(?:最後まで)?|最後まで)(?:話せ|演奏でき))|'
+    r'(?P<sport>(?:最後まで|ゴールまで)(?:走れ|泳げ)|逆上がりができ)|'
+    r'(?P<problem>(?:苦手だった|難しかった)?問題を(?:自分で|一人で)?解け)|'
+    r'(?P<meal>(?:夕飯|夕食|晩ごはん)を作(?:れ|っ(?=た)|り(?=ました)))|(?P<done>完成し))'
+    r'(?P<ending>た|ました|なかった|ませんでした)')
+
+
+def _work_progress(memo, action):
+    thought = _WORK_THOUGHT.fullmatch(re.sub(r'[。！!]$', '', memo))
+    if not thought or not (outcome := _WORK_OUTCOME.fullmatch(action.removesuffix('。'))):
+        return None
+    join = thought['link'] or thought['stopped']
+    if join and memo.endswith(('。', '！', '!')):
+        return None
+    if thought['retry'] and outcome['retry']:
+        return None
+    retry = thought['retry'] or outcome['retry']
+    if retry in _REVISED_ITEMS and outcome['item'] not in _REVISED_ITEMS[retry]:
+        return None
+    if retry in ('作り直し', '手直しし') and not (outcome['item'] or outcome['meal']):
+        return None
+    if retry in ('修正し', '見直し') and not outcome['item']:
+        return None
+    if retry == '練習し' and not (outcome['performance'] or outcome['sport']):
+        return None
+    if outcome['done'] and retry != 'やり直し':
+        return None
+    if ('できた' in memo or 'できて' in memo) and outcome['ending'] in ('なかった', 'ませんでした'):
+        return None
+    return (memo + action,) if join else (memo, action)
+
+
+def _recognized_work(memo, action):
+    """Use only the two complete saved clauses, never the follow-up answers."""
+    from cocolon_meaning_experience_engine import recognized_work
+    from cocolon_meaning_experience_engine.piece_source import _ROLE
+
+    thought = re.sub(r'[。！!]$', '', memo)
+    event = action.removesuffix('。')
+    # The attempt may modify the work itself. Require the actual object
+    # to fit the verb before reading the remainder as a passive report.
+    modifier = re.match(r'(?:何度も|何回も|何日も)(書き直し|描き直し|撮り直し)た', event)
+    if modifier:
+        event = event[modifier.end():]
+    # The single-field parser is not evidence for a second field.
+    if not thought or not event or '\n' in thought or '\r' in thought:
+        return False
+    reading = recognized_work.parse(thought, event)
+    if not reading:
+        return False
+    if modifier and (reading.thought['effort'] or reading.event['work'] not in _REVISED_ITEMS[modifier[1]]):
+        return False
+    # Remove only the matched grammatical role spans for this actor
+    # check. The public safety checks still see the complete original.
+    def outside_role(match, group):
+        if not match[group]:
+            return match[0]
+        start, end = match.span(group)
+        return match[0][:start] + match[0][end:]
+    rest = outside_role(reading.thought, 'partner')
+    if reading.thought['effort']:
+        rest = re.sub(r'^何(?:(?:度|回|日|時間)も|度か)', '', rest, count=1)
+    rest += outside_role(reading.event, 'who' if reading.event['who'] else 'by')
+    return not (_ACTOR_OR_CONTROL.search(rest) or re.search(_ROLE, rest))
+
+
 def _exchange_and_reaction(memo, action):
     """Recognize the two original fields, never a response or a reinterpretation."""
+    if not (1 <= len(memo) <= 96 and 1 <= len(action) <= 96):
+        return False
+    # Either field may contain the writer's reaction. Test complete roles
+    # in both directions but always publish in the order actually saved.
+    return _reaction_to_exchange(memo, action) or _reaction_to_exchange(action, memo)
+
+
+def _reaction_to_exchange(memo, action):
     from cocolon_meaning_experience_engine import mixed_relief, offered_words, receiving_news, spoken_words, waiting_reply
     from cocolon_meaning_experience_engine.piece_source import _ROLE
 
-    if not (1 <= len(memo) <= 96 and 1 <= len(action) <= 96):
-        return False
+    if _recognized_work(memo, action):
+        return True
     if not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。「」]+', memo + action):
         return False
     thought, event = memo.removesuffix('。'), action.removesuffix('。')
@@ -1621,6 +1719,8 @@ def _exchange_and_reaction(memo, action):
         return True
     if not role:
         return False
+    if re.fullmatch(r'喜んでもらえて(?:嬉し|うれし)(?:い|かった)(?:です)?', thought):
+        return bool(re.fullmatch(r'に(?:手紙|プレゼント|贈り物|花束)を渡(?:した|しました)', event[role.end():]))
     if offered_words._OFFER.fullmatch(event):
         return bool(offered_words.reading(thought, event)[0])
     if waiting_reply._PENDING.fullmatch(thought) or waiting_reply._WORRIED.fullmatch(thought):
@@ -1651,6 +1751,8 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return message
     if purchase := _stock_change(memo, action):
         return purchase
+    if progress := _work_progress(memo, action):
+        return progress
     if _considered_options(memo, action) or _decision_check(memo, action) or _exchange_and_reaction(memo, action):
         return memo, action
     if _daily_choice(memo, action):
@@ -1763,6 +1865,8 @@ def linked_diary_fields(source, *, grouped=False):
         # Only a frequency in a fully matched draft can use 何 here.
         rewrite_count = (re.search(r'何(?:度|回)も', action) and _message_progress(memo, action)
                          and not _ACTOR_OR_CONTROL.search(memo + re.sub(r'何(?:度|回)も', '', action, count=1)))
+        repeated_work = ('何' in source.original_text and _work_progress(memo, action)
+                         and not _ACTOR_OR_CONTROL.search(re.sub(r'何(?:度|回|日)も', '', source.original_text)))
         empty_handed = ('何も買わずに' in action and _stock_change(memo, action)
                         and not _ACTOR_OR_CONTROL.search(memo + action.replace('何も買わずに', '', 1)))
         # Indirect questions about the first step or the wording of a
@@ -1773,7 +1877,8 @@ def linked_diary_fields(source, *, grouped=False):
         # Never exempt another 何, an attributed action or a disclosure.
         choice = (_continuation_key(memo) if memo.removesuffix('、').endswith('何もしたくなくて') else memo)
         recipient = _help_recipient_pair(memo, action) or _exchange_and_reaction(memo, action)
-        if (not recipient and not family_check and not rewrite_count and not uncertainty and not empty_handed
+        if (not recipient and not family_check and not rewrite_count and not repeated_work
+                and not uncertainty and not empty_handed
                 and _ACTOR_OR_CONTROL.search(source.original_text) and not (
                 (_daily_pair(memo, action) or _daily_choice(choice, action)
                  or (re.search(r'何となく|何だか', memo) and _state_and_activity(memo, action)))

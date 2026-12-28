@@ -81,14 +81,16 @@ _SHIFT_DETAILS = r"(?:(?:勤務(?:の)?(?:開始|終了)|出勤|退勤|休憩)(?
 _WORK_DETAILS = rf"(?:{_DOCUMENT_DETAILS}|{_SHIFT_DETAILS}|担当範囲|担当内容|(?:作業|勤務|準備)(?:にかかる)?時間|仕事内容|作業内容|作業量|締め?切り|締切|期限)"
 _CHECK_ITEM = rf"(?:{_SCHEDULE}|{_LOGISTICS}|{_WORK_DETAILS})"
 _TIME_INQUIRY = (
-    rf"(?:(?:{_PERSON})に)?(?:(?:(?:作業|確認|準備)に)?(?:必要な|かかる)時間を|"
-    r"(?:作業時間|所要時間)を|(?:何分|どのくらい|どれくらい)かかるかを?)(?:聞い|尋ね|確かめ|確認し)")
+    rf"(?:(?:{_PERSON}|店長|課長|部長)に)?(?:(?:(?:作業|確認|準備)に)?(?:必要な|かかる)時間を|"
+    rf"(?:作業時間|所要時間|勤務時間帯?|{_SHIFT_DETAILS})を|(?:何分|何時間|どのくらい|どれくらい)かかるかを?|"
+    r"何時(?:から何時)?まで(?:働く|勤務する|出勤する)?かを?)(?:聞い|尋ね|確かめ|確認し)")
+_PERSONAL_PLAN = rf"(?:{_CALENDAR_PERSON})との(?:約束|予定)を(?:確認し|思い出し|確かめ|見直し)"
 # The whole phrase must describe what the writer checked. In particular, a
 # second item after と cannot introduce a new speaker, a reason or a reply.
 _ITEM_CHECK = (
     rf"(?:(?:{_CALENDAR_PERSON}(?:に|と|の)|自分の))?"
     rf"{_CHECK_ITEM}(?:と{_CHECK_ITEM})?を(?:確認し|確かめ|見直し|見|調べ)")
-_CALENDAR_CHECK = rf"(?:{_ITEM_CHECK}|{_TIME_INQUIRY})"
+_CALENDAR_CHECK = rf"(?:{_ITEM_CHECK}|{_TIME_INQUIRY}|{_PERSONAL_PLAN})"
 _CHECK_LEAD = re.compile(_CALENDAR_CHECK + r"(?:てから|た(?:あと|後)に?)、?")
 _BEFORE_REPLY = (
     r"(?:(?:(?:即答は?|(?:すぐに?は?|その場では?)返事を?)せずに?、?)?"
@@ -408,7 +410,8 @@ def task_replies(text):
     request = reply = _DIRECT_REPLY.fullmatch(line)
     # An omitted subject can still connect a passive request, a time
     # inquiry and a completed reply within one uninterrupted sentence.
-    if request and not request["subject"] and not re.fullmatch(_TIME_INQUIRY, request["check"] or ""):
+    if request and not request["subject"] and not re.fullmatch(
+            rf"(?:{_TIME_INQUIRY}|{_PERSONAL_PLAN})", request["check"] or ""):
         request = reply = None
     if len(parts) == 2 and (request := _REQUEST.fullmatch(parts[0])):
         reply = _ONLY_REPLY.fullmatch(parts[1])
@@ -444,7 +447,8 @@ def task_replies(text):
             verb = "断る" if act.startswith("断") else "引き受ける"
             detail = display_check(task, checked)
             body = f"{detail}あと、{verb}決め手になったのは何でしたか？"
-            if re.fullmatch(_TIME_INQUIRY, reply["check"]) and not re.fullmatch(_ITEM_CHECK, reply["check"]):
+            if (re.fullmatch(rf"(?:{_TIME_INQUIRY}|{_PERSONAL_PLAN})", reply["check"])
+                    and not re.fullmatch(_ITEM_CHECK, reply["check"])):
                 body = f"{detail}あと、{answer}のはなぜですか？"
             question = f"{who}から{task}を頼まれ、{body}"
             # A generic earlier prompt could refer to checking or to
