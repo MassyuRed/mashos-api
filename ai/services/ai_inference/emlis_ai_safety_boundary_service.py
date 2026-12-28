@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Sequence
 
 from emlis_ai_safety_triage import build_emlis_safety_triage_decision
+from emlis_ai_safety_terms import has_risk_match
 from emlis_ai_types import EvidenceSpan, ObservationGraph, SafetyBoundaryReport
 
 _POLICY_VERSION = "emlis.safety_boundary_policy.v1"
@@ -23,7 +24,7 @@ _KIND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
         "self_harm",
         re.compile(
             r"(死にたい|消えたい|生きていたくない|生きたくない|いなくなりたい|終わりにしたい|"
-            r"自殺|リスカ|OD|オーバードーズ|過量服薬|首を吊|首をつ|首吊|飛び降り)"
+            r"自殺|リスカ|OD|オーバードーズ|過量服薬|首を吊|首をつ|首吊|飛び降り)", re.IGNORECASE
         ),
     ),
     (
@@ -62,7 +63,7 @@ def classify_safety_boundary_text(text: Any) -> List[str]:
         return ["safety_risk"]
     kinds: List[str] = []
     for kind, pattern in _KIND_PATTERNS:
-        if pattern.search(value):
+        if has_risk_match(pattern, value):
             kinds.append(kind)
     return _dedupe(kinds)
 

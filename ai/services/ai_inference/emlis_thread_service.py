@@ -848,6 +848,42 @@ def _public_frames(snapshot):
         "correction_text":feedback.get(row["frame_key"],{}).get("correction_text")} for row in rows]
 
 
+def _can_resume_unsent_initial(snapshot):
+    """Recheck a closed, never-dispatched initial operation under current rules.
+
+    A read can only expose the option. An authenticated retry must pass the
+    checks again with the same source, operation, revision and live consent.
+    Do not revive questions, updates, private receptions or uncertain sends.
+    """
+    t, events = snapshot["thread"], snapshot["events"]
+    data = t["data"]
+    reason = "separate_safety_owner_required"
+    if (t["state"] != "COMPLETED" or data.get("failure_code") != reason
+            or data.get("body_state") != "UNAVAILABLE" or data.get("runtime_profile") != Q3_PROFILE
+            or data.get("response_profile") != NATURAL_REPLY_PROFILE
+            or not data.get("operation_id") or not data.get("attempt_id")
+            or t.get("revision") != 2 or len(events) != 2 or t.get("issued_count") != 0
+            or any(t.get(key) for key in ("active_attempt_id", "active_operation_id", "processing_deadline_at",
+                                          "last_observation_event_id", "current_meaning_event_id", "latest_answer_event_id"))
+            or data.get("started_tier") != snapshot["tier"] or not _generation_current(snapshot)):
+        return False
+    first, last = events
+    if (first.get("idempotency_key") != "initial"
+            or first.get("payload") != {"stage": "INITIAL", "status": "RUNNING"}
+            or last.get("payload") != {"status": "COMPLETED", "failure_code": reason}
+            or any(e.get("kind") != "OPERATION" or e.get("operation_id") != data["operation_id"]
+                   or e.get("attempt_id") != data["attempt_id"] for e in events)):
+        return False
+    from cocolon_meaning_experience_engine.natural_reply import prepare_natural_reply
+
+    try:
+        material, safety = prepare_natural_reply(_request(snapshot))
+    except (KeyError, TypeError, ValueError, ThreadStoreError):
+        return False
+    return (material.source_prefix_ref == t["source_prefix_ref"]
+            and safety.normal_observation_allowed and not safety.requires_separate_safety_surface)
+
+
 def _is_private_reception(snapshot, event):
     # A SAFETY marker alone does not authorize displaying a previous body.
     thread = snapshot["thread"]
@@ -1063,7 +1099,9 @@ class EmlisThreadService:
             retry_scene = (dto['can_write'] and dto['state'] == 'RESPONSE_FAILED'
                            and dto['failure_code'] == 'meaning_or_body_unavailable'
                            and not started and not received and _retryable_received_scene_answer(snapshot))
-            dto["can_retry"] = bool((dto.get("can_retry") or retry_scene) and (received or not started))
+            resume = (dto["can_write"] and dto["failure_code"] == "separate_safety_owner_required"
+                      and not received and not started and _can_resume_unsent_initial(snapshot))
+            dto["can_retry"] = bool(resume or (dto.get("can_retry") or retry_scene) and (received or not started))
         return dto
 
     async def get(self, user_id, input_id):

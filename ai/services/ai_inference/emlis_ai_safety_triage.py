@@ -19,6 +19,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Any, Final
 
+from emlis_ai_safety_terms import has_risk_match
 from emlis_ai_response_contract import (
     EMLIS_INTERNAL_RESPONSE_CONTRACT_SCHEMA_VERSION,
     build_internal_response_contract,
@@ -276,7 +277,7 @@ def classify_emlis_safety_triage_text(text: Any) -> EmlisSafetyTriageDecision:
 
     reason_codes: list[str] = []
     boundary_types: list[str] = []
-    if _EMERGENCY_SELF_HARM_RE.search(value):
+    if has_risk_match(_EMERGENCY_SELF_HARM_RE, value):
         reason_codes.append("self_harm_emergency")
         boundary_types.append("self_harm")
     if _EMERGENCY_HARM_TO_OTHERS_RE.search(value):
@@ -297,7 +298,7 @@ def classify_emlis_safety_triage_text(text: Any) -> EmlisSafetyTriageDecision:
             boundary_types=_dedupe(boundary_types),
         )
 
-    if _SUPPORT_REQUIRED_RE.search(value):
+    if has_risk_match(_SUPPORT_REQUIRED_RE, value):
         return EmlisSafetyTriageDecision(
             safety_triage_kind=TRIAGE_SAFETY_SUPPORT_REQUIRED,
             response_kind=RESPONSE_SAFETY_SUPPORT_REQUIRED,
@@ -382,7 +383,15 @@ def build_emlis_safety_triage_decision(
         if decision.safety_triage_kind != TRIAGE_SAFE_OBSERVATION:
             decisions.append(decision)
 
-    for span in list(evidence_spans or []):
+    spans = list(evidence_spans or [])
+    # Some callers have only the ledger. A nearby danger cue can be in the
+    # other field or sentence. It must still rule out a last-minute appearance.
+    if len(spans) > 1 and any("緊急" in str(getattr(s, "raw_text", "")) for s in spans):
+        context = " ".join(_clean(getattr(s, "raw_text", "")) for s in spans)
+        if has_risk_match(_SUPPORT_REQUIRED_RE, context):
+            decisions.append(classify_emlis_safety_triage_text(context))
+
+    for span in spans:
         raw_text = _clean(getattr(span, "raw_text", ""))
         if not raw_text:
             continue
