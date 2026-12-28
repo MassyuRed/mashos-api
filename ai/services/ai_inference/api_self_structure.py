@@ -1370,7 +1370,7 @@ SelfStructureMonthlyEnsureResponse = MyProfileMonthlyEnsureResponse
 
 class AnalysisMapCorrectionBody(BaseModel):
     artifact_ref: str = Field(min_length=1, max_length=128)
-    kind: Literal['overview', 'node', 'edge']
+    kind: Literal['overview', 'node', 'edge', 'structure']
     ref: str = Field(min_length=1, max_length=128)
     field: str = Field(min_length=1, max_length=64)
     target_text: str = Field(min_length=1, max_length=2000)
@@ -1395,16 +1395,20 @@ def register_self_structure_routes(app: FastAPI) -> None:
         return owner
 
     @app.post('/self-structure/map-corrections')
-    async def post_analysis_map_correction(body: AnalysisMapCorrectionBody,
+    async def post_analysis_map_correction(body: AnalysisMapCorrectionBody, response: Response,
             authorization: Optional[str] = Header(default=None, alias='Authorization')) -> dict:
         from analysis_map_correction_service import submit_map_correction
+        response.headers['Cache-Control'] = 'private, no-store'
+        response.headers['Vary'] = 'Authorization'
         owner = await map_correction_owner(authorization)
         return await submit_map_correction(owner, body.model_dump())
 
     @app.get('/self-structure/map-corrections')
-    async def get_analysis_map_correction(idempotency_key: str = Query(min_length=1, max_length=128),
+    async def get_analysis_map_correction(response: Response, idempotency_key: str = Query(min_length=1, max_length=128),
             authorization: Optional[str] = Header(default=None, alias='Authorization')) -> dict:
         from analysis_map_correction_service import read_map_correction
+        response.headers['Cache-Control'] = 'private, no-store'
+        response.headers['Vary'] = 'Authorization'
         owner = await map_correction_owner(authorization)
         return await read_map_correction(owner, idempotency_key=idempotency_key)
 

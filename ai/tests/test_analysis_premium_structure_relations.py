@@ -55,7 +55,7 @@ def _snapshot(action):
 
 
 def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_structures=False,
-              separate_outcome=False, cite_outcome=True, proposed_axes=None, cited_passages=None):
+              separate_outcome=False, cite_outcome=True, proposed_axes=None, cited_passages=None, proposed_edges=None):
     snapshot = _snapshot(action) if snapshot is None else snapshot
     prepared = maps.prepare_semantic_map(OWNER, snapshot,
         prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3',
@@ -65,9 +65,10 @@ def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_st
     plan = dict(schema_version=core._semantic_v4_schema('PLAN'), nodes=[])
     bodies = dict(schema_version=core._semantic_v4_schema('NODES'), nodes={})
     by_root = []
-    for i, member in enumerate(snapshot['members'], 1):
-        original = member['original']
-        quote = original['memo'] or original['memo_action']
+    quotes = [row['original']['memo'] or row['original']['memo_action'] for row in snapshot['members']]
+    # Extra evidence fields from EIUS are not new records.
+    quotes.extend(field['text'] for field in material['fields'] if field['source_role'] == 'USER_ANALYSIS_MAP_CORRECTION')
+    for i, quote in enumerate(quotes, 1):
         node_id = f'n{i}'
         title = (cited_passages or {}).get(quote, quote)
         row = [(by_text[quote], title)]
@@ -82,7 +83,8 @@ def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_st
                     fact_parts={core._semantic_fact_part_key(evidence, index): source
                                 for index, (_, source) in enumerate(row)})
         meaning = ADDED_RESULT if i == 1 and not authored_axes else ''
-        bodies['nodes'][node_id] = dict(units={'u1': unit}, node_kind='CHOICE_OUTPUT',
+        kind = 'SELF_POSITION' if i > len(snapshot['members']) else 'CHOICE_OUTPUT'
+        bodies['nodes'][node_id] = dict(units={'u1': unit}, node_kind=kind,
                                         perspective='SELF', title=title, meaning=meaning)
     bodies['plan_sha256'] = core.semantic_map_hash(plan)
     nodes = core._semantic_v4_join(plan, bodies)
@@ -97,7 +99,7 @@ def _artifact(action, snapshot=None, *, authored_axes=True, recover_witnessed_st
     if proposed_axes is not None:
         axes = proposed_axes
     relations = dict(schema_version=core._semantic_v4_schema('RELATIONS'), nodes_sha256=core.semantic_map_hash(nodes),
-        qualification_review={}, edges=[], primary_structures=axes if authored_axes else [],
+        qualification_review={}, edges=proposed_edges or [], primary_structures=axes if authored_axes else [],
         overview=dict(title=WholeMapTitle(material, nodes).neutral, title_proposal='',
                       node_refs=[node['node_id'] for node in nodes]))
     receipts = []
@@ -2265,6 +2267,7 @@ def test_last_counterexample_rejects_a_fresh_author_repeating_the_old_proof(monk
         overview_json: str
         meaning_review_json: str
         nodes_json: str
+        edges_json: str = '[]'
         grouped_choice_candidates_json: str = '[]'
 
     @dataclass(frozen=True)

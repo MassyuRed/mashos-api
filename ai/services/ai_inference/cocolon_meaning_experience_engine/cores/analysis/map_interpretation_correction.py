@@ -45,6 +45,8 @@ def checked_target_selector(kind, reference, field):
     _require(type(kind) is str and type(reference) is str and type(field) is str)
     if kind == 'overview':
         _require(reference == 'overview' and field in {'title', 'summary'})
+    elif kind == 'structure':
+        _require(bool(re.fullmatch(r's[1-9][0-9]{0,3}', reference)) and field == 'description')
     elif kind == 'node':
         _require(bool(re.fullmatch(r'n[1-9][0-9]*', reference)))
         _require(field in {'title', 'summary', 'explanation'} or
@@ -60,6 +62,8 @@ def checked_target(kind, reference, field, field_text, target_text):
     checked_target_selector(kind, reference, field)
     _require(type(field_text) is str and bool(field_text.strip()))
     _require(type(target_text) is str and bool(target_text.strip()) and len(target_text) <= 2000)
+    if kind == 'structure':
+        _require(field_text == target_text)
     first = field_text.find(target_text)
     _require(first >= 0 and field_text.find(target_text, first + 1) < 0)
     return field_text
@@ -69,7 +73,15 @@ def map_correction_target_field(projection, *, artifact_ref, kind, reference, fi
     """Bind the actual displayed field, including array items, without I/O."""
     _require(type(projection) is dict and projection.get('wire_kind') == 'watashi.map.v3'
              and projection.get('projection_of') == artifact_ref)
-    if kind == 'overview':
+    checked_target_selector(kind, reference, field)
+    if kind == 'structure':
+        overview = projection.get('overview')
+        _require(type(overview) is dict)
+        paragraphs = overview.get('primary_structures')
+        index = int(reference[1:]) - 1
+        _require(type(paragraphs) is list and index < len(paragraphs))
+        target = paragraphs[index]
+    elif kind == 'overview':
         target = projection.get('overview')
     else:
         family, key = ('nodes', 'node_ref') if kind == 'node' else ('edges', 'edge_ref')

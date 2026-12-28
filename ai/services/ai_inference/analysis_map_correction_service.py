@@ -12,6 +12,7 @@ from uuid import UUID
 from fastapi import HTTPException
 
 import analysis_observed_service as observed
+from user_text import has_user_text
 from cocolon_meaning_experience_engine.cores.analysis.map_interpretation_correction import (
     checked_map_correction, checked_target_selector, map_correction_target_field,
 )
@@ -39,18 +40,15 @@ def _command(value):
     try:
         if (type(value['artifact_ref']) is not str or not re.fullmatch(
                 r'artifact:[0-9a-f]{32}@[1-9][0-9]*', value['artifact_ref'])
-                or any(type(value[key]) is not str or not value[key].strip()
+                or any(type(value[key]) is not str or not has_user_text(value[key])
                     or len(value[key]) > 2000 for key in ('target_text', 'explanation'))):
             raise ValueError
         checked_target_selector(value['kind'], value['ref'], value['field'])
         _key(value['idempotency_key'])
     except ValueError:
         raise HTTPException(422, 'analysis_map_correction_invalid') from None
-    from emlis_thread_service import _needs_correction_detail
-    if _needs_correction_detail(value['explanation']):
-        # Reuse the existing two-input detail boundary before any admission
-        # write, so a person can add detail to the same displayed target.
-        raise HTTPException(422, 'analysis_map_correction_explanation_required')
+    # A disagreement is valid in its own right. Never require a replacement
+    # explanation or infer a positive fact from the rejection.
     return value
 
 
@@ -95,32 +93,56 @@ async def _saved_submission(owner, command):
 
 
 async def _submit_visible_target(owner, command):
-    from analysis_cumulative_service import map_projection_for_plan, read_maps
+    from analysis_cumulative_service import map_projection_for_plan, read_maps, require_watashi_map_plan
 
-    report_id = str(UUID(command['artifact_ref'].split('@', 1)[0][9:]))
-    saved = await read_maps(owner, report_id=report_id, limit=1)
-    payload = dict(p_user_id=owner, **{'p_' + key: value for key, value in command.items()})
-    if saved['items']:
-        tier = saved['subscription_tier']
-        graph = saved['items'][0]['content_json']['watashiMap']
-        projection = map_projection_for_plan(graph, tier)
-        if projection is not None:
-            view, _ = projection
-            field = command['field']
-            try:
-                # The scoped overview summary and the Free diagram's detail
-                # strings are computed views, not original correction targets.
-                if (command['kind'] == 'overview' and field != 'title'
-                        or tier == 'free' and field not in ('title', 'label')):
-                    raise ValueError
-                map_correction_target_field(view, artifact_ref=command['artifact_ref'],
-                    kind=command['kind'], reference=command['ref'], field=field, target_text=command['target_text'])
-            except ValueError:
-                return await _saved_submission(owner, command)
-            payload['p_visible_tier'] = tier
-    elif saved.get('matched'):
-        # The report exists but is outside the viewer's permitted read range.
+    # Looking up a report by ID can return a monthly snapshot. Only the
+    # current, non-retained map is a valid new target. SQL repeats this check
+    # under the owner lock, including a same-source forced rebuild.
+    saved = await read_maps(owner, limit=1)
+    tier = saved['subscription_tier']
+    require_watashi_map_plan(tier)
+    if not saved['items']:
         return await _saved_submission(owner, command)
+    graph = saved['items'][0]['content_json']['watashiMap']
+    projection = map_projection_for_plan(graph, tier)
+    view = graph if projection is None else projection[0]
+    try:
+        if (command['kind'] == 'overview' and command['field'] != 'title' and projection is not None
+                or command['kind'] == 'structure' and projection is None):
+            raise ValueError
+        selector = dict(artifact_ref=command['artifact_ref'], kind=command['kind'],
+                        reference=command['ref'], field=command['field'])
+        shown = map_correction_target_field(view, **selector, target_text=command['target_text'])
+        # Plus and Premium may render a different explanation or shorter
+        # figure label. Recompute that exact display server-side, then bind
+        # both the displayed wording and its saved parent to the same slot.
+        saved_text = None
+        kind, key, ref = command['kind'], command['field'], command['ref']
+        if projection is not None and shown == command['target_text']:
+            if kind == 'structure':
+                index = int(ref[1:]) - 1
+                axis = graph['overview']['primary_structures'][index]
+                if axis['title'] != view['overview']['primary_structures'][index]['title']:
+                    raise ValueError
+                saved_text = axis[key]
+            elif (kind, key) in {('node', 'title'), ('edge', 'label')}:
+                saved_text, = (item[key] for item in graph[kind + 's'] if item[kind + '_ref'] == ref)
+        map_correction_target_field(graph, **selector, target_text=saved_text or command['target_text'])
+    except ValueError:
+        return await _saved_submission(owner, command)
+    payload = dict(p_user_id=owner, **{'p_' + key: value for key, value in command.items()})
+    if projection is not None:
+        from health_consent_guard import require_bound_consent, ConsentRequired, ConsentUnavailable
+        try:
+            receipt = await require_bound_consent(owner)
+        except ConsentRequired:
+            raise HTTPException(403, 'health_consent_required') from None
+        except ConsentUnavailable:
+            raise HTTPException(503, 'analysis_consent_unavailable') from None
+        payload.update(p_visible_tier=tier, p_consent_version=receipt['version'],
+                       p_consent_revision=receipt['revision'])
+        if saved_text and saved_text != shown:
+            payload['p_saved_field'] = saved_text
     try:
         return _row(owner, await observed._rpc('analysis_map_correction_submit', payload))
     except HTTPException as failure:
