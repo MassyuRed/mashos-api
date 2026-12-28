@@ -266,3 +266,71 @@ def test_history_strength_and_map_after_answer(choice_sql_source, monkeypatch, t
         assert "決め手" not in after and "対象外" not in after
         assert "先生と一緒に" in after and "今回の不安" in after
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize(
+    "detail",
+    [
+        "週に一度は使いたい",
+        "週に2回は練習したい",
+        "休日は、試したい",
+        "月に３回は弾きたい",
+        "毎朝は少しずつ練習したい",
+        "休みの日は先生と一緒に試したい",
+        "一週間に二日は使いたい",
+    ],
+)
+def test_a_frequency_is_not_a_different_speaker(detail):
+    item = view.parse("うれしい。でも、心配", "編み機を買った")
+    first = ["続けられるかどうかです。", "家で小物を作りたかったからです。"]
+    rows = view.answers_for(item, [*first, detail + "です。"])
+    assert rows and len(rows) == 3
+    body = view._compose(item, rows, "生活", "")
+    assert detail.split("は")[0] + "は" in body
+    assert "家で小物を作りたかった" in body and "続けられるか" in body
+    for other in (
+        "週に一度は妹が使いたい",
+        "休日は、先生も使いたい",
+        "友人は週に一度は使いたい",
+        "休日は花子は練習したい",
+        "週末は返品したい",
+        "週末は、やっぱり買うのをやめたい",
+    ):
+        assert not view.answers_for(item, [*first, other])
+
+
+def test_frequency_in_the_last_answer_survives_reread(
+    natural_questions, qdb, monkeypatch
+):
+    current = dict(
+        memo="うれしい。でも、心配。",
+        memo_action="編み機を買った",
+        category=["生活"],
+        emotions=["喜び", "不安"],
+        emotion_details=[
+            dict(type="喜び", strength="medium"),
+            dict(type="不安", strength="medium"),
+        ],
+    )
+    user, key, svc, dto = _start(
+        qdb, natural_questions, monkeypatch, "premium", current
+    )
+    for i, response in enumerate(
+        [
+            "続けられるかどうかです。",
+            "家で小物を作りたかったからです。",
+            "週に一度は使いたいです。",
+        ]
+    ):
+        if i:
+            dto = _continue(svc, user, dto)
+        assert not dto["current_observation"] and dto["pending_question"]
+        if i == 2:
+            assert "どんなペース" in dto["pending_question"]["text"]
+        dto = run(answer(svc, user, dto, response, f"pace-{i}"))
+    assert dto == run(svc.get(user, key))
+    assert dto["state"] == "COMPLETED" and dto["issued_count"] == 3
+    assert all(
+        v in dto["current_observation"]["text"]
+        for v in ("週に一度は使いたい", "家で小物", "続けられるか", "心配")
+    )
