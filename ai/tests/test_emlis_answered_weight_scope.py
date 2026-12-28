@@ -107,10 +107,13 @@ def test_plus_praise_answer_keeps_history_and_graph_but_not_a_devices_weight(cho
             updated = replace(request, material_json=json.dumps(changed))
             assert _receive_answered_feelings_in_scope(draft, updated, final_answer=True) is draft
     for phrase in ('「ミシンが重かったから」だったと教えてくださったのですね。',
+                   '「重さ」が単なる物理的な重量ではなく、責任感、あるいは期待への重みなのですね。',
+                   '周囲の期待を重く感じたのかもしれませんね。',
                    'その重さが身体への直接的な感覚だったのですね。'):
         restored = _receive_answered_feelings_in_scope(replace(draft, text=phrase), request, final_answer=True)
         assert REACTION in restored.text and phrase not in restored.text
     for line in ('「ミシンの重さ」という意味ではないのですね。', 'ミシンが重かったとは書かれていません。', 'ミシンの重さの話ではないのですね。',
+                 'その重さが責任感のことだとは限らないのですね。',
                  '褒められたときは、その言葉を重く感じたんですね。'):
         kept = replace(draft, text=line)
         assert _receive_answered_feelings_in_scope(kept, request, final_answer=True) is kept
@@ -119,3 +122,11 @@ def test_plus_praise_answer_keeps_history_and_graph_but_not_a_devices_weight(cho
         changed['current_answers'][0][field] = value
         updated = replace(request, material_json=json.dumps(changed))
         assert _receive_answered_feelings_in_scope(draft, updated, final_answer=True) is draft
+
+
+def test_do_not_decide_what_a_person_found_heavy():
+    from cocolon_meaning_experience_engine.answered_observation_scope import _new_weight_explanation
+    reply = '相手の期待を重く感じたんですね。'
+    assert _new_weight_explanation(reply, [dict(memo='発表で褒められました。')])
+    assert not _new_weight_explanation(reply, [dict(memo='私には相手の期待が重かった。')])
+    assert not _new_weight_explanation('重く感じたんですね。発表では緊張したんですね。', [])

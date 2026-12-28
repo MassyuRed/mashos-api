@@ -309,6 +309,10 @@ _RECONTACT = ("人間関係", "reconnect", "boundary")
 # These pairs need a more precise answer target than the general angle.
 _ROLE_EFFECT = ("これからのこと", "new_role", "outcome")
 _LISTENER_CUE = ("人間関係", "conflict_repair", "cue")
+_WEATHER_CUE = ("日々の過ごし方", "weather", "cue")
+# Keep the time and route when an issued question asks about both.
+WEATHER_ROUTE_CUE = "出かける時間帯や通り道の天気について、何を確かめてから外出するかどうかを決めますか？"
+_TRIP_CUE = ("これからのこと", "long_trip", "cue")
 _COMMUNITY_CUE = ("これからのこと", "community", "cue")
 _FIRST_LIMIT = ("これからのこと", "first_step", "boundary")
 _GAP_CUE = ("日々の過ごし方", "between_tasks", "cue")
@@ -1145,7 +1149,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "waiting", "change"): "もし並んだとしたら、どんなときに途中で列を離れますか？",
     ("これからのこと", "exhibit", "cue"): "発表の場に申し込むとしたら、どんな条件を先に確かめたいですか？",
     ("日々の過ごし方", "weather", "first_action"): "出かけるかどうか決めるために、まず何をしますか？",
-    ("日々の過ごし方", "weather", "cue"): "出かけるか決める前に、天気のどんな情報を確認しますか？",
+    _WEATHER_CUE: "出かけるかどうかを決める前に、天気について何を確かめますか？",
     ("これからのこと", "change_place", "boundary"): "環境に合わせて、今の暮らし方をどこまで変えられそうですか？",
     ("人間関係", "asking_help", "first_action"): "相談するなら、相手にまず何を伝えますか？",
     ("人間関係", "photo", "cue"): "写真を見せる前に、友達に何を確かめておきたいですか？",
@@ -1549,7 +1553,7 @@ THEME_EDITING_FORMS = {
     ("日々の過ごし方", "memory", "priority"): "残したい出来事を選ぶ決め手は何ですか？",
     ("これからのこと", "revisit", "cue"): "もう一度始められそうか判断するために、以前とのどんな違いを確かめたいですか？",
     ("これからのこと", "pass_on", "first_action"): "人に伝える準備として、まず何を用意しますか？",
-    ("これからのこと", "long_trip", "cue"): "旅の計画を立てる前に、行き先について何を知っておきたいですか？",
+    _TRIP_CUE: "計画を立てる前に、行き先について何を知っておきたいですか？",
 }
 
 # Full bodies reviewed against the scene and the editing form above.
@@ -1750,7 +1754,8 @@ THEME_REDUNDANT_BODIES = {
     ("日々の過ごし方", "memory", "priority"): ("どの出来事を残すかは、何を大切にして決めますか？",),
     ("これからのこと", "revisit", "cue"): ("前と状況が変わったかどうか、何を確かめたいですか？",),
     ("これからのこと", "pass_on", "first_action"): ("伝えるための準備は何から始めますか？",),
-    ("これからのこと", "long_trip", "cue"): ("その場所について、何を確かめておきたいですか？",),
+    _TRIP_CUE: (THEME_TARGET_FORMS[_TRIP_CUE], "旅の計画を立てる前に、行き先について何を知っておきたいですか？"),
+    _WEATHER_CUE: (THEME_TARGET_FORMS[_WEATHER_CUE], "出かけるか決める前に、天気のどんな情報を確認しますか？"),
 }
 
 # These question bodies repeated part of the scene or asked the same
@@ -2043,6 +2048,10 @@ _SAME_TARGET_DISPLAY_EDITS = (
 )
 
 THEME_DISPLAY_WORDING_CORRECTIONS = {
+    (
+        _WEATHER_CUE[0], THEME_SCENES[_WEATHER_CUE[0]][_WEATHER_CUE[1]]
+        + "、出かけるかどうかを決める前に、外出時間帯や移動経路の天気について何を確かめますか？"
+    ): THEME_SCENES[_WEATHER_CUE[0]][_WEATHER_CUE[1]] + "、" + WEATHER_ROUTE_CUE,
     **{
         (_QUIET_LIMIT[0], THEME_SCENES[_QUIET_LIMIT[0]]["quiet_time"] + "、" + body):
             THEME_SCENE_WORDING[_QUIET_LIMIT] + "、" + THEME_EDITING_FORMS[_QUIET_LIMIT]
@@ -2110,7 +2119,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], THEME_SCENES[key[0]][key[1]] + "、" + body):
             THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]]) + "、" + THEME_EDITING_FORMS[key]
-        for key in (_GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
+        for key in (_WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
         for old in THEME_REDUNDANT_BODIES[key]
         for body in (old, old.replace("、", ""))
     },

@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import selection_result
+from . import changed_arrangement, selection_result
 
 # Only one witnessed occasion. Leave quotes, reported speech, speculation,
 # competing assessments and explanations to their own richer readers.
@@ -142,6 +142,8 @@ def _exchange_prompt(kind, answers):
 
 
 def _occasion(memo, action):
+    if memo and action and (change := changed_arrangement.parse(memo, action)):
+        return 'arrangement', action, change.question()
     if memo and action and (result := selection_result.parse(memo, action)):
         return 'selection', action, result.question()
     if memo and len(memo) <= 50 and (exchange := _exchange(memo, action)):
@@ -212,6 +214,9 @@ def read(current):
         return None
     memo, action, mood, degree, _ = data
     scene = experience(memo, action)
+    if scene and scene.task_verb == 'arrangement':
+        change = changed_arrangement.parse(memo, action)
+        return scene if change.supports(mood, degree) else None
     if scene and scene.task_verb == 'selection':
         result = selection_result.parse(memo, action)
         return scene._replace(prompt=result.question(mood)) if result.supports(mood) else None
@@ -237,6 +242,9 @@ def rows(scene, answers):
     values = [a.strip().rstrip('。．.') for a in answers]
 
     def uncertain(i, v):
+        if scene.task_verb == 'arrangement':
+            # The なら in 重ならず is not a conditional.
+            return _UNCERTAIN.search(v.replace('重ならず', '重複せず'))
         if scene.task_verb in _EXCHANGE:
             # A smile recalled in reply to the first question is not
             # evidence of another person's thoughts or a later intention.
@@ -263,6 +271,8 @@ def prompt(scene, answers):
         return None
     if scene.task_verb in _EXCHANGE:
         return _exchange_prompt(scene.task_verb, answers)
+    if scene.task_verb == 'arrangement':
+        return changed_arrangement.prompt(scene, answers)
     if scene.task_verb == 'selection':
         return selection_result.prompt(scene, answers)
     if len(answers) == 1:
@@ -541,6 +551,9 @@ def _reading(source, draft, *, respond=False):
         return None
     scene, (memo, action, mood, degree, answers) = bound
     kind = scene.task_verb
+    if kind == 'arrangement':
+        matches = rows(scene, [a['text'] for a in answers]) if answers else []
+        return changed_arrangement.reading(scene, source['current'], degree, matches, draft)
     if kind == 'selection':
         matches = rows(scene, [a['text'] for a in answers]) if answers else []
         revise = (lambda text: _revision(source, draft, text)) if respond else None

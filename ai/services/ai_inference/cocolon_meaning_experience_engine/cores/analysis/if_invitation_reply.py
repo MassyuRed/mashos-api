@@ -2,7 +2,7 @@
 import re
 
 from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_conflict
-from .short_answers import _READING_PREP, _VISIT_REASON
+from .short_answers import _READING_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER
 
 
 INVITATION_REPLY_V1 = """
@@ -43,7 +43,7 @@ unmodelled_factors=["都合が合う日"]"""
 _INVITED = re.compile(
     r'^(?:(?:私|僕|わたし|自分)は、?)?(?:(?:また|再び|今度は|今回は)、?)?(?P<peer>友人|友達|友だち|同僚|仲間|家族)(?:から|に)'
     r'(?:(?P<day>明日|明後日|あさって|来週|今週末|来週末|(?:今週の|来週の)?[月火水木金土日]曜日)の)?'
-    r'(?P<activity>ライブ|コンサート|演奏会|観劇|展覧会|美術館|読書会|勉強会|研究会|食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
+    r'(?P<activity>ライブ|コンサート|演奏会|観劇|展覧会|美術館|読書会|勉強会|研究会|食事|夕食|昼食|ランチ|外食|映画|散歩|登山|ハイキング|山登り|散策|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
 _REPLY = re.compile(r'(?:返事|返信|答え方|返し方)[^。「」]{0,28}(?:考え|し|決め)たい(?:です)?。?$')
 
 
@@ -79,6 +79,9 @@ _CIRCUMSTANCES = (
 _CAUSE = r'(?=ので|ため|から[、。]|ですから|ですので|という前提で|。|$)'
 
 
+_WEATHER_CLAIM = re.compile(
+    r'(?:(?:雨|雪)(?:の予報|が降る|が降りそう)|天気予報が(?:雨|雪)|'
+    r'(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ))(?:だ|です|な)?' + _CAUSE)
 _BOOK_CLAIM = re.compile(
     r'(?:課題図書|指定された本|その本|本)を(?:まだ)?(?:読んでいない|読み終えていない|読み終えた|読み切れない|'
     r'(?:読む|読んでおく|読み終える|読み切る)時間が(?:ない|ある|取れない|取れる))' + _CAUSE)
@@ -88,6 +91,9 @@ def invitation_conflict(context, intent, limits, material, short_reasons):
     """Keep the date of the reply separate from when the friends might meet."""
     current = '。'.join([intent, *limits])
     past = '。'.join(row['text'] for row in context)
+    if (re.search(_WALKING_WEATHER, past)
+            and set(_WEATHER_CLAIM.findall(material)).difference(_WEATHER_CLAIM.findall(current))):
+        return '今回の誘いに返事をする前に、天気について何を確かめたいですか？'
     if (re.search(_READING_PREP, past)
             and set(_BOOK_CLAIM.findall(material)).difference(_BOOK_CLAIM.findall(current))):
         return '今回の誘いに返事をする前に、準備の時間について何を確かめたいですか？'
@@ -144,7 +150,10 @@ def _preferred_return(opening, limits, clock, *, by_then=False, spoken=False):
         timing = '終演予定時刻と会場から家までの移動時間'
     if activity in _VISITS:
         timing = _VISITS[activity] + 'と帰りの移動時間'
-    alternate = '別の日に会うこと' if activity in _PERFORMANCES else '別の日'
+    walking = re.fullmatch(_WALKING_EVENTS, activity)
+    if walking:
+        timing = '解散予定と帰りの移動時間'
+    alternate = '別の日に会うこと' if activity in _PERFORMANCES or walking else '別の日'
     rest = ('帰ってからの時間を、どんなふうに過ごしたいですか？' if by_then
             else '帰ってからどれくらい休めると、気持ちよく出かけられそうですか？')
     if spoken:
@@ -176,6 +185,18 @@ def _return_questions(opening, limits, home, *, arrival=False):
     clock = home[0]
     peer, activity = opening['peer'], opening['activity']
     event = f"{opening['day']}の{activity}" if opening['day'] else activity
+    if re.fullmatch(_WALKING_EVENTS, activity):
+        return {
+            '休む時間を残す自分':
+                f'{event}の解散予定と帰りの移動時間を確かめ、{clock}までに帰れそうかを考えて、{by}返事をします。'
+                '帰宅後にどれくらい自分の時間があれば、ゆっくり休めそうですか？',
+            '自分の希望を確かめる自分':
+                f'{clock}までに帰れるとしたら、{peer}と{event}に行きたいかを考え、{by}返事をします。'
+                '一緒に歩くところを思い浮かべると、どんな気持ちになりますか？',
+            '別の日を提案する自分':
+                f'{event}に行くと{clock}までに帰るのが難しそうなら、{by}{peer}へ返事をして、別の日に会うことを提案します。'
+                f'{peer}と別の日に会えるとしたら、何を一緒にしたいですか？',
+        }
     if activity in ('読書会', '勉強会', '研究会'):
         # An invitation is not a commitment to prepare anything, nor a
         # guarantee that there will be another session on another date.
