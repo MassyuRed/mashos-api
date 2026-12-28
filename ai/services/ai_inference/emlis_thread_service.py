@@ -2638,7 +2638,9 @@ class EmlisThreadService:
         if (answered_id and not correcting and not current_only and same_paid_tier
                 and response_stage == 'REFINED' and comparison and not kokoro_reply):
             kokoro_reply = _open_choice_with_chart(snapshot['original'], candidate.text, comparison)
-            if not kokoro_reply and question_first and reply_rounds in (2, 3):
+            # The same permission and revocation rules apply to the first
+            # answer. The earlier graph point need not share today's cause.
+            if not kokoro_reply and question_first and reply_rounds in (1, 2, 3):
                 kokoro_reply = _answered_feeling_comparison(snapshot['original'], candidate.text, comparison)
         if (not correcting and not current_only and (not t['issued_count'] or answered_id)
                 and scope.premium):

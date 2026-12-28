@@ -6,9 +6,16 @@ import pytest
 from cocolon_meaning_experience_engine.observation_action_context import receive_action_context
 from test_emlis_combined_answer_reception import _replay
 from test_emlis_concern_and_decision_follow import _input
-from test_emlis_natural_question_application import natural_questions, qdb
-from test_emlis_natural_reply_application import insert_past
+from test_emlis_natural_question_application import natural_questions as natural_questions, qdb as qdb
+from test_emlis_natural_reply_application import _synthetic_provider_consent, insert_past
 from test_emlis_q2_application import run
+
+
+def _start_with_history(owner, user, parent, monkeypatch):
+    # natural_questions binds the first account. Each comparison below
+    # creates a new owner whose EIUS context requires its own receipt.
+    with monkeypatch.context() as scoped, _synthetic_provider_consent(user, scoped):
+        return run(owner.start(user, parent))
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
@@ -65,7 +72,7 @@ def test_same_topic_does_not_make_a_practice_session_a_result(tier, natural_ques
             [old, previous, json.dumps([dict(type='不安', strength=then)])])
         calls = []
         owner = _replay(monkeypatch, draft, calls)
-        result = run(owner.start(user, parent))
+        result = _start_with_history(owner, user, parent, monkeypatch)
         assert result['state'] == 'COMPLETED'
         text = result['current_observation']['text']
         assert all(part in text for part in common), text
@@ -168,7 +175,7 @@ def test_whose_interpretation_was_it_and_when_is_the_appointment(tier, natural_q
             [old, act, json.dumps([dict(type='不安', strength=strength)]), parent])
         calls = []
         owner = _replay(monkeypatch, draft, calls)
-        dto = run(owner.start(user, parent))
+        dto = _start_with_history(owner, user, parent, monkeypatch)
         assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 0
         text = dto['current_observation']['text']
         assert all(part in text for part in grounded) and 'Emlis' in text, text

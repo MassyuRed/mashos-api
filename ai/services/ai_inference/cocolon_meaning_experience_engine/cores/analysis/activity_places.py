@@ -41,6 +41,13 @@ _AT = re.compile(rf'(?P<place>{_PLACE})で(?P<activity>[^。、]{{2,24}})')
 _ME = re.compile(r'^(?:私|わたし|僕|ぼく|俺|おれ|自分)(?:は|が)[、 ]?')
 _BEFORE = re.compile(r'(?P<reason>[^。、]{2,42})(?:ので|ため|から)、?(?P<action>[^。]+)')
 _AFTER = re.compile(r'(?P<action>[^。、]{2,42})(?:のは|理由は)、?(?P<reason>[^。、]{2,42})から(?:だ|です)')
+# An explicit "because" can follow a completed action in a sentence of
+# its own.  Match the whole account, never two neighbouring records.
+_EXPLANATION = re.compile(
+    r'(?P<action>[^。、\n]{2,42})。[ 　]?(?:(?:なぜなら|理由は)、?)?'
+    r'(?P<reason>[^。、\n]{2,42})(?:から(?:だ|です)?|ため(?:だ|です))')
+_CONSEQUENCE = re.compile(
+    r'(?P<reason>[^。、\n]{2,42})。[ 　]?(?:だから|そのため|その理由で)、?(?P<action>[^。\n]{2,42})')
 
 
 @dataclass(frozen=True)
@@ -114,7 +121,8 @@ def read(text):
     if not 6 <= len(text) <= 100:
         return
     body, actor = _ME.subn('', text.removesuffix('。'), count=1)
-    clause = _AFTER.fullmatch(body) or _BEFORE.fullmatch(body)
+    clause = (_AFTER.fullmatch(body) or _EXPLANATION.fullmatch(body)
+              or _CONSEQUENCE.fullmatch(body) or _BEFORE.fullmatch(body))
     if not clause:
         return _wish_scene(body, actor)
     if not _REASON.fullmatch(clause['reason']):
@@ -331,7 +339,24 @@ def saved_comparison(explanations, labels):
         return pair
     topics = [next((t for t in _TOPICS if label == f'{s.reason}ので、{_caption(s, t)}'), None)
               for s, label in zip(scenes, labels, strict=True)]
-    return _for_purpose(pair, scenes, topics)
+    result = _for_purpose(pair, scenes, topics)
+    a, b = scenes
+    if (result['labels'] == labels and topics[0] and topics[0] == topics[1]
+            and a.wish and b.wish and a.place != b.place):
+        # Both saved labels identify the same setting. Carry it into the
+        # paragraph as well, so it is visible before opening the diagram.
+        from .activity_series import _setting_summary
+        topic = topics[0]
+        brief = _setting_summary(a, topic) + f'{b.reason}ときには、{b.place}を選びました。'
+        if a.plain.startswith(('原稿を', '資料を', 'レポートを')):
+            obj, _, verb = a.polite.partition('を')
+            detail = (f'{topic}の{obj}は、{a.reason}ときに{a.place}で、'
+                      f'{b.reason}ときに{b.place}で{verb}。')
+        else:
+            detail = f'{topic}では、{a.reason}ときは{a.place}で、{b.reason}ときは{b.place}で{b.polite}。'
+        if max(len(brief), len(detail)) <= 160:
+            return dict(result, plus_reading=brief, detail=detail)
+    return result
 
 
 def _settings_comparison(a, b):
@@ -455,8 +480,20 @@ def _witnessed_place(items, origins, nodes):
     return _witnessed(items, origins, paired=True)
 
 
+def _quoted_explanation(items, origins):
+    # The model may cite the two sentences separately. Keep one complete
+    # source in the diagram and require both quotations from the same field.
+    if len(items) != 1:
+        return False
+    field, = items
+    text = field['text']
+    first, stop, second = text.partition('。')
+    return bool(second and origins.get(field['field']) == [
+        ('RECORDED', first + stop), ('RECORDED', second.strip())])
+
+
 def _complete_place(items, origins, nodes, scene):
-    if _witnessed_place(items, origins, nodes):
+    if _witnessed_place(items, origins, nodes) or _quoted_explanation(items, origins):
         return True
     if len(items) != 1 or not scene.explained:
         return False
@@ -483,8 +520,8 @@ def structures(material, origins, occupied, *, nodes=()):
         # Count even unselected accounts before forming a pair. The
         # model omitting a third occurrence must not change the contrast.
         pair = comparison([item[2] for item in entries]) if len(entries) == 2 else None
-        if pair and all(record not in occupied and _witnessed_place(items, origins, nodes)
-                        for record, items, _, _ in entries):
+        if pair and all(record not in occupied and (_witnessed_place(items, origins, nodes)
+                        or _quoted_explanation(items, origins)) for record, items, _, _ in entries):
             from .activity_media import _one_topic
             topics = [_one_topic(material, e[0]) for e in entries]
             pair = _for_purpose(pair, [e[3] for e in entries], topics)
@@ -514,7 +551,8 @@ def structures(material, origins, occupied, *, nodes=()):
         # A separate situation that cannot be paired is not a reason.
         # Keep independently supported explanations already available.
         entries = [item for item in entries if item[3].explained]
-        if len(entries) not in (1, 3) or any(record in occupied or not _witnessed(items, origins, paired=False)
+        if len(entries) not in (1, 3) or any(record in occupied or not (
+                _witnessed(items, origins, paired=False) or _quoted_explanation(items, origins))
                 for record, items, _, _ in entries):
             continue
         if len(entries) == 3:

@@ -288,6 +288,9 @@ def project(axis, section, nodes, links, tier):
         section['description'] = series.get('premium_reading', series['detail'])
     elif tier == 'plus' and 'plus_reading' in series:
         section['description'] = series['plus_reading']
+    if 'reading_captions' in series:
+        for link, caption in zip(links, series['reading_captions'], strict=True):
+            link['explanation'] = caption
     for i, node in enumerate(nodes):
         node['title'] = series['titles'][i]
         node['summary'] = series['details' if tier == 'premium' else 'summaries'][i]

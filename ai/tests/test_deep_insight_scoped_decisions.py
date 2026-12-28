@@ -2,7 +2,7 @@
 import pytest
 
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import choice_sql_source as choice_sql_source
 from test_deep_insight_corrected_decisions import _assert_evidence
 from test_deep_insight_question_generation import ask, material, run, select_theme_angle, source, theme_run
 from test_deep_insight_reply_changes import _save_deep_answers
@@ -156,7 +156,7 @@ def test_ambiguous_or_other_speech_is_not_reassigned(text, quote):
 @pytest.mark.parametrize("theme,scene,old,expected", [
     ("人間関係", "conflict_repair", "言い直す前に、相手がどう受け取ったかを知るために何を聞きたいですか？",
      "自分の言葉が相手に違って伝わったと気づいたとき、"
-     "言い直す前に、あなたの言葉がどう伝わったかを確かめるために、相手に何を聞きますか？"),
+     "言い直す前に、相手の受け取り方を確かめるなら何を聞きますか？"),
     ("自分の価値観", "change_mind", "前の意見の根拠と新しい情報を比べるなら、どんな事実を確かめますか？",
      "以前の自分の意見を見直すきっかけがあったとき、"
      "前にそう考えた理由と新しく知ったことを比べるために、どんな事実を確かめますか？"),

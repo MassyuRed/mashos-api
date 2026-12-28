@@ -56,6 +56,7 @@ _SEQUENCE = {
     'named_concern': None,
     'mixed_relief': None,
     'recognized_work': None,
+    'everyday_moment': None,
     'offered_words': None,
     'found_words': (_REASON, _VALUE, _FUTURE),
     'received_words': (_DETAIL, _WHY, _FUTURE),
@@ -130,6 +131,9 @@ def rows(scene, answers):
     from . import waiting_reply
     patterns = (waiting_reply.answer_sequence(scene, answers)
                 if scene.reflection == 'waiting_reply' else _SEQUENCE[scene.reflection])
+    if scene.reflection == 'everyday_moment':
+        from . import everyday_moment
+        return everyday_moment.rows(scene, answers)
     if scene.reflection == 'recognized_work':
         from . import recognized_work
         return recognized_work.matches(scene, answers)
@@ -153,6 +157,9 @@ def prompt(scene, matches):
     if not matches or len(matches) >= 3:
         return None
     kind = scene.reflection
+    if kind == 'everyday_moment':
+        from . import everyday_moment
+        return everyday_moment.prompt(scene, matches)
     if kind == 'recognized_work':
         from . import recognized_work
         return recognized_work.prompt(scene, matches)
@@ -554,6 +561,9 @@ def receive(source, draft):
     from . import receiving_news
     from . import mixed_relief
     from . import recognized_work
+    from . import everyday_moment
+    if moment := everyday_moment.receive(source, draft):
+        return moment
     if noticed := recognized_work.receive(source, draft):
         return noticed
     if ending := mixed_relief.receive(source, draft):

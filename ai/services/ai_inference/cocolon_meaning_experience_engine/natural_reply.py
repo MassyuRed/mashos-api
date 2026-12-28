@@ -1159,7 +1159,8 @@ def _initial_observation_follow(admitted, original, response_stage):
     # A bare feeling is not the entire focus if the other field names
     # the actual message or an appointment that fell through.
     from .waiting_reply import paired_news
-    if paired_news(original):
+    from .everyday_moment import read as short_event
+    if paired_news(original) or short_event(original):
         return None
     for kind, grammar in (('対象', _INITIAL_PREFERENCE), ('理由', _INITIAL_REASON),
                           ('場面', _INITIAL_SCENE), ('気持ち', _INITIAL_BARE_FEELING)):
@@ -10460,6 +10461,9 @@ def _weighing_response(scene, answers, original):
 
 
 def _open_experience_response(scene, answer, *, original=None):
+    if scene.reflection == 'everyday_moment':
+        # Preserve the writer's answer-aware draft, including the other field.
+        return None
     unsaid = scene.feeling.endswith(('言えなかった', '話せなかった', '伝えられなかった', '答えられなかった',
                                     '返せなかった', '黙ってしまった', 'ためらった'))
     # A reason for a late reply is not evidence of what caused an emotion.

@@ -1056,6 +1056,33 @@ def receive_timed_relief(current, text, records, *, comparison=None):
         return received
 
 
+def _address_comparison(text, request):
+    """An explanation belongs to its old occasion. Restore a dropped condition only there."""
+    if not text or not getattr(request, 'eius_context_json', None):
+        return None
+    from .natural_reply import _eius_simple_comparison
+    pair = [{}, {'content': request.writer_material_json}]
+    if not _eius_simple_comparison(request, pair):
+        return None
+    paragraphs = re.fullmatch(r'(前回は[^。！？「」]+。)\s*(今回は[^。！？「」]+。)', text)
+    if not paragraphs:
+        return None
+    then, now = paragraphs.groups()
+    shown = json.loads(pair[-1]['content'])
+    current = shown['今回お返事する記録']['本人の言葉'][0]
+    note = shown['以前の記録とその補足'][0]['本人が後から教えてくれたこと'][0]
+    if report := re.fullmatch(r'今回は、?(.+[ただ])と記録されています。', now):
+        if report[1] in current and not re.search(r'[「」『』]|訂正|ではな|じゃな|つもり|予定|はず|かもしれ|らしい', current):
+            now = '今回は' + report[1] + 'んですね。'
+    reason = re.fullmatch(r'(ほっとした|安心した|うれしかった|嬉しかった)のは、?(私が)?'
+                          r'([ぁ-んァ-ヶー一-龥々]{2,48}くれた)からです。?', note)
+    if (reason and then.endswith('と教えてくれました。')
+            and not re.search('ではなく|じゃなく|なかった|とは|指示|命令', note)):
+        actor = 'ご自身が' if reason[2] else ''
+        then = '前回' + reason[1] + 'のは、' + actor + reason[3] + 'からだったんですね。'
+    return then + now if then + now != ''.join(paragraphs.groups()) else None
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -1065,7 +1092,8 @@ def respectful_observation(text, request, *, initial):
     from .observation_focus import receive_short_record
     from .accepted_request import receive as receive_request
     from .spoken_words import receive as receive_words
-    grounded = (receive_words(source, polite) or receive_request(source, polite) or receive_short_record(source, polite)
+    grounded = (_address_comparison(polite, request) or receive_words(source, polite)
+                or receive_request(source, polite) or receive_short_record(source, polite)
                 or receive_review(source, polite))
     if grounded:
         # Keep the original quote that was issued as part of the receipt.

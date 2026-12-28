@@ -42,7 +42,7 @@ unmodelled_factors=["都合が合う日"]"""
 _INVITED = re.compile(
     r'^(?:(?:私|僕|わたし|自分)は、?)?(?:(?:また|再び|今度は|今回は)、?)?(?P<peer>友人|友達|友だち|同僚|仲間|家族)(?:から|に)'
     r'(?:(?P<day>明日|明後日|あさって|来週|今週末|来週末|(?:今週の|来週の)?[月火水木金土日]曜日)の)?'
-    r'(?P<activity>コンサート|演奏会|観劇|食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
+    r'(?P<activity>ライブ|コンサート|演奏会|観劇|食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
 _REPLY = re.compile(r'(?:返事|返信|答え方|返し方)[^。「」]{0,28}(?:考え|し|決め)たい(?:です)?。?$')
 
 
@@ -60,7 +60,13 @@ def considering_invitation(intent, *, replay=False):
 
 # Only assert a conflict if the reason is copied as an established fact.
 # Looking up tomorrow's plans, or asking "予定が入ったらどうするか", remains possible.
+_LAST_RIDE = r'(終電|最終電車|最終バス|帰りの電車|帰りのバス)(?:に間に合|を逃し)'
 _CIRCUMSTANCES = (
+    # Worry about a past journey does not prove that the same train
+    # cannot be caught this time. An open time check remains possible.
+    (_LAST_RIDE, r'{}(?:に間に合(?:わない|いません|いそうにない)|を逃(?:す|します))'),
+    (_LAST_RIDE, r'{}に間に合(?:う|います)'),
+    (_LAST_RIDE, r'{}に間に合うか(?:心配|不安)(?:な|です)?'),
     (r'(用事|仕事|予定|先約)が入(?:った|りました)', r'{}が入(?:った|っている|っています)'),
     (r'(翌朝|次の朝|明日の朝)[はもが]早かった', r'{}[はもが]早(?:い|かった)'),
     (r'(予定|都合|日程)が合わなかった', r'{}が合(?:わない|わなかった)'),
@@ -111,7 +117,7 @@ def _shifted(row):
     return True
 
 
-_PERFORMANCES = ('コンサート', '演奏会', '観劇')
+_PERFORMANCES = ('ライブ', 'コンサート', '演奏会', '観劇')
 
 
 def _preferred_return(opening, limits, clock, *, by_then=False, spoken=False):
