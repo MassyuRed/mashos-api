@@ -13,6 +13,7 @@ from unittest.mock import patch
 from uuid import uuid4
 
 import pytest
+from test_emlis_two_preparations import consent as consent
 import api_account_visibility
 import emlis_thread_store
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE
@@ -48,8 +49,10 @@ def corrected_db(effective_fence_db):
 
 
 def corrected_case(natural_case, db, monkeypatch, *, operation='REVISE', tier='free', issue=True, memo_action='', memo=MEMO,
-                   extra_explanations=(), direct_feeling=False):
+                   extra_explanations=(), direct_feeling=False, bind_consent=None):
     owner, parent, token = str(uuid4()), str(uuid4()), 'synthetic-corrected-piece'
+    if bind_consent:
+        bind_consent(owner)
     _update(db, 'insert into auth.users values ($1)', [owner])
     _update(db, 'insert into public.profiles values ($1,$2)', [owner, tier])
     _update(db, "insert into public.emotions values ($1,$2,(now()-interval '5 seconds') at time zone 'UTC',$3,$4,array['仕事'],array['平穏'],$5::jsonb)",
@@ -145,7 +148,7 @@ def corrected_case(natural_case, db, monkeypatch, *, operation='REVISE', tier='f
         issue_args=issue_args, load_record=load_record, load_preview=load_preview, rpc=call)
 
 
-def test_direct_feeling_correction_is_the_only_piece_model_block_and_survives_save(corrected_db, monkeypatch):
+def test_direct_feeling_correction_is_the_only_piece_model_block_and_survives_save(corrected_db, monkeypatch, consent):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_REALIZATION_PROFILE
     from test_b05_piece_model_saved_pipeline import _provider
 
@@ -154,7 +157,7 @@ def test_direct_feeling_correction_is_the_only_piece_model_block_and_survives_sa
     seen = _provider(monkeypatch, 'direct-feeling-correction-piece', [candidate],
         realization_profile=MODEL_REALIZATION_PROFILE)
     case = corrected_case(None, corrected_db, monkeypatch, tier='premium',
-        memo='つらかったんです。', direct_feeling=True)
+        memo='つらかったんです。', direct_feeling=True, bind_consent=consent)
     owner, token, preview = case['owner'], case['token'], case['issued']
     handoff = case['handoff']
     source = project_saved_corrected_source(handoff)
@@ -342,14 +345,15 @@ def test_complete_correction_history_reaches_saved_piece(corrected_db, monkeypat
     explanation = ('「私は資料を調べた」ではなく「私は約束を守りたい」です。'
         if second == 'REVISE' else '「私は資料を調べた」は取り消します。')
     case = corrected_case(None, corrected_db, monkeypatch, operation=first, tier=tier,
-        memo=MEMO,
-        memo_action='私は資料を調べた。', extra_explanations=(explanation,))
+        memo=MEMO + '私は資料を調べた。',
+        memo_action='私は荷物を届けた。', extra_explanations=(explanation,))
     owner, token, preview = case['owner'], case['token'], case['issued']
     text = preview['piece_text']
     assert '私は本を読みたい。' in text
     assert ('私は家族を守りたい' in text) == (first == 'REVISE')
     assert ('私は約束を守りたい' in text) == (second == 'REVISE')
     assert '私は仕事を続けたい' not in text and '私は資料を調べた' not in text
+    assert '私は荷物を届けた' not in text and case['snapshot']['original']['memo_action'] == '私は荷物を届けた。'
     assert 'ではなく' not in text and '少し安心できた' not in text
     assert len(case['handoff'].prior_corrections) == 1 and len(case['calls']) == 3
     visual = run(case['preview'].mutate_original_visual('Bearer '+token,
