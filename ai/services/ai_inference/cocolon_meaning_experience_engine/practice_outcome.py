@@ -79,12 +79,18 @@ class Attempt(NamedTuple):
         obj = self.act["thing"]
         env = {"仕事": "お仕事で", "学習": "勉強で", "趣味": "趣味で"}.get(setting, "")
         if setting == "趣味" and self.verb == "練習した":
-            env = "趣味の"
-            if first or alone:
-                env = "趣味で"
+            if not first and not alone and obj not in ("歌", "演奏", "朗読", "ダンス"):
+                env = "趣味の"
         act = (
             obj + "の練習をした" if self.act["link"] == "の" else obj + "を" + self.verb
         )
+        if (
+            setting == "趣味"
+            and alone == "一人で"
+            and not first
+            and self.verb != "練習した"
+        ):
+            return "趣味で" + obj + "を一人で" + self.verb
         return env + first + alone + act
 
 
@@ -486,7 +492,11 @@ def _observation(item, setting, mood, degree, answers):
                     + state
                 )
         else:
-            attempt = item.result[0].replace("ません", "ない")
+            attempt = (
+                item.result[0]
+                .replace("いきません", "いかない")
+                .replace("できません", "できない")
+            )
             if step:
                 task = step + answers[0]["form"]
                 if step.endswith(("る", "す", "く", "む")) and attempt.endswith(
