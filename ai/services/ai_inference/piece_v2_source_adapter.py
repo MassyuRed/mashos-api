@@ -5,7 +5,8 @@ emlis_thread_read RPC selects a live emotions row for that verified caller,
 under the saved-input retention policy, even when no Emlis thread exists.
 Original and explicitly selected supplemental partitions retain separate owners.
 
-All saved fields remain separate. The original state-bound path admits only
+Only memo supplies the diary text. The full row is used privately to
+authenticate the selection and to detect edits, never as writer input. The original state-bound path admits only
 an already committed, current INITIAL observation: normal or pre-question,
 without answers. A separate explicitly opted-in refined reader admits
 one resolved answer without extending original stage eligibility.
@@ -677,11 +678,11 @@ class PieceSavedSourceAdapter:
 
 
 def project_saved_original_source(saved: PieceSavedOriginal, *, source_stage: str):
-    """Project both written fields; preserve the complete private record.
+    """Bind the edited row first, then create a separate thought-only view.
 
-    The complete-sentence and semantic admission remain in CMEE. Structured
-    feelings must be interpreted there before they can be omitted or verbalized;
-    this projection neither converts labels to a stance nor assumes eligibility.
+    Emlis and the SQL concurrency guard still own the complete original.
+    The literal writer, model, independent review, edits and layout retries
+    all consume this projection, including its private JSON representation.
     """
     from piece_v2_generation import PieceSourceSnapshot
     if type(saved) is not PieceSavedOriginal:
@@ -692,13 +693,21 @@ def project_saved_original_source(saved: PieceSavedOriginal, *, source_stage: st
     if (original.get('id') != saved.saved_input_id or
             saved.record_commitment != 'sha256:' + canonical_sha256_hex(original)):
         raise _error('PIECE_CONFLICT')
-    fields = [original[key] for key in ('memo', 'memo_action')
-              if original[key] is not None and original[key].strip()]
+    memo = original.get('memo')
+    if not isinstance(memo, str) or not memo.strip():
+        raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
+    original['memo_action'] = None
     return PieceSourceSnapshot(
         saved.authenticated_owner_id, saved.saved_input_id,
-        saved.source_input_version, '\n\n'.join(fields),
+        saved.source_input_version, memo,
         source_role='original', source_stage=source_stage,
-        saved_original_json=saved._original_json)
+        saved_original_json=canonical_json_bytes(original))
+
+
+def _piece_original_commitment(source):
+    # Only this commitment is used inside the expression engine. The adapter
+    # and SQL still compare the original full-row commitment on every write.
+    return 'sha256:' + canonical_sha256_hex(json.loads(source.saved_original_json))
 
 
 def project_saved_deep_insight_source(handoff: PieceSavedDeepInsightHandoff):
@@ -1123,7 +1132,7 @@ def _corrected_observation_handoff(saved, snapshot, answer_id=None):
     from cocolon_meaning_experience_engine.cores.analysis.source_adapter import analysis_circumstance_control
     from cocolon_meaning_experience_engine.emlis_thread_source import admit_emlis_thread
     from cocolon_meaning_experience_engine.natural_reply import ARTIFACT_SCHEMA
-    from cocolon_meaning_experience_engine.piece_refined import corrected_active_ranges
+    from cocolon_meaning_experience_engine.piece_refined import bind_saved_correction, corrected_active_ranges
 
     def require(value):
         if not value:
@@ -1247,9 +1256,11 @@ def _corrected_observation_handoff(saved, snapshot, answer_id=None):
     circumstance = (analysis_circumstance_control(admitted, include_corrected=True)
         if mixed and answer_history['bound_feeling_circumstance'] else None)
     direct_ids = admitted.control.direct_feeling_correction_ids if not mixed and len(sources) == 1 else ()
-    operation, ranges, replacement_range, commitment = corrected_active_ranges(
-        original_source, correction, as_of=source_as_of, prior_corrections=sources[:-1],
+    qualifiers = dict(as_of=source_as_of, prior_corrections=sources[:-1],
         answer_sources=answers, circumstance_control=circumstance, direct_feeling_correction_ids=direct_ids)
+    bound = bind_saved_correction(original_source, saved._original_json, correction, **qualifiers)
+    operation, ranges, replacement_range, commitment = corrected_active_ranges(
+        original_source, correction, correction_binding=bound, **qualifiers)
     if direct_ids:
         require(_direct_feeling_piece_material_matches(observation, saved, correction, replacement_range))
     source_binding = dict(correction_id=correction.correction_id,
@@ -1288,7 +1299,7 @@ def project_saved_corrected_source(handoff):
     from dataclasses import asdict
     from emlis_thread_service import _direct_feeling_correction_ids
     from cocolon_meaning_experience_engine.piece_refined import (
-        PieceCorrectedSourceSnapshot, corrected_active_ranges,
+        PieceCorrectedSourceSnapshot, bind_saved_correction, corrected_active_ranges,
     )
     if type(handoff) is not PieceSavedCorrectedHandoff:
         raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
@@ -1318,9 +1329,14 @@ def project_saved_corrected_source(handoff):
         if (type(circumstance) is not AnalysisCircumstanceControl or question_event is None
                 or circumstance.answer != selected or _json(circumstance.question) != question_event['payload']):
             raise _error('PIECE_CONFLICT')
-    operation, ranges, replacement_range, commitment = corrected_active_ranges(
-        source, handoff.correction, as_of=handoff.as_of, prior_corrections=handoff.prior_corrections,
+    qualifiers = dict(as_of=handoff.as_of, prior_corrections=handoff.prior_corrections,
         answer_sources=handoff.answer_sources, circumstance_control=circumstance, direct_feeling_correction_ids=direct_ids)
+    try:
+        bound = bind_saved_correction(source, handoff.original._original_json, handoff.correction, **qualifiers)
+    except ValueError:
+        raise _error('PIECE_CONFLICT') from None
+    operation, ranges, replacement_range, commitment = corrected_active_ranges(
+        source, handoff.correction, correction_binding=bound, **qualifiers)
     binding = dict(correction_id=handoff.correction.correction_id,
         source_version='sha256:' + canonical_sha256_hex(asdict(handoff.correction)),
         explanation_commitment=commitment, target_event_id=handoff.correction.target_event_id)
@@ -1373,13 +1389,13 @@ def project_saved_corrected_source(handoff):
             or line['observation']['emlis_observation_stage'] != 'corrected_observation'):
         raise _error('PIECE_CONFLICT')
     return PieceCorrectedSourceSnapshot(original=source, correction=handoff.correction,
-        original_commitment=handoff.original.record_commitment, correction_commitment=commitment,
+        original_commitment=_piece_original_commitment(source), correction_commitment=commitment,
         corrected_result_identity=line['observation']['emlis_observation_result_identity'],
         opted_in=True, original_active_ranges=ranges, correction_active_range=replacement_range,
         correction_update_operation=operation, as_of=handoff.as_of, prior_corrections=handoff.prior_corrections,
         answer_sources=handoff.answer_sources,selected_answer_id=selected.answer_id if mixed else None,
         question_need_decision_identity=question, circumstance_control=circumstance,
-        direct_feeling_correction_ids=direct_ids)
+        direct_feeling_correction_ids=direct_ids, correction_binding=bound)
 
 
 def _natural_refined_save_retried(events, received, observation):
@@ -1756,7 +1772,6 @@ def _saved_piece_self_understanding(saved, prepared, answer):
         return None
     original = json.loads(saved._original_json)
     memo = (original['memo'] or '').strip()
-    action = (original['memo_action'] or '').strip()
     if original['emotions'] != ['自己理解'] or not memo:
         return None
     written = saved_open_focus_sentences(memo)
@@ -1767,8 +1782,8 @@ def _saved_piece_self_understanding(saved, prepared, answer):
     answer_text = answer.source.answer_text_private.strip()
     qualified = self_understanding_wish_answer(answer_text, focus['activity']) if focus else None
     wish = _SELF_UNDERSTANDING_CONDITIONAL_WISH.fullmatch(qualified.clause if qualified else answer_text)
-    # The attached answer shares the focus paragraph. Only a separate action takes another paragraph.
-    if (not 1 <= len(sentences) <= 3 or len(_saved_open_focus_paragraphs(memo)) + bool(action) > 3
+    # Only the thought supplies paragraphs alongside the chosen answer.
+    if (not 1 <= len(sentences) <= 3 or len(_saved_open_focus_paragraphs(memo)) > 3
             or focus is None or wish is None
             or wish['wish'].removesuffix('たくない').removesuffix('たい') != focus['activity']
             or 'は' in wish['condition'] or not source_context_allows_finite_hints(wish['condition'], focus['activity'])):
@@ -1811,12 +1826,6 @@ def _saved_piece_self_understanding(saved, prepared, answer):
                            and source_context_allows_finite_hints(discovery['condition'], discovery['aim']))
         if not (is_established_preference or is_written_appraisal or is_written_wish):
             return None
-    if action:
-        # The saved Home question already checked that this field is separate
-        # from its open focus. Keep the authored action or wish verbatim.
-        if action != thread.original.normalized_current_input.get('memo_action'):
-            return None
-        written += (action,)
     return PieceAnsweredSelfUnderstanding(question.question_id, written)
 
 
@@ -1828,11 +1837,14 @@ def _saved_compared_reply_question(saved, rounds):
     selects only the replacement, never a previous unselected ADD.
     """
     from cocolon_meaning_experience_engine.emlis_question import (
-        pending_experience, compared_reply_reasons, schedule_prompt,
+        selected_reply_prompt, compared_reply_reasons, schedule_prompt,
     )
     record = saved.original_payload()
-    scene = pending_experience(record.get('memo') or '', record.get('memo_action') or '')
-    if not scene or scene.comparison != 'reply':
+    first = rounds[0].thread.control.question_control_context.pending_question
+    last = rounds[-1].thread.control.question_control_context.pending_question
+    scene = first and last and selected_reply_prompt(record.get('memo') or '', first.prompt_private,
+                                                     last_prompt=last.prompt_private)
+    if not scene:
         return None
     words = []
     for prepared in rounds:
@@ -2011,9 +2023,9 @@ def _saved_relative_feeling_anchor(saved, prepared, feeling_question_id):
         return None
     answer, = thread.answers
     record = saved.original_payload()
-    memo, action = record['memo'], record['memo_action']
+    memo = record['memo']
     updates = prepared.checkpoint.answer_update.updates
-    if (not memo or not action or any(c in memo + action for c in '\r\n')
+    if (not memo or any(c in memo for c in '\r\n')
             or not answer.source.answer_text_private.startswith('その時は') or len(updates) != 1):
         return None
     item, = updates
@@ -2050,11 +2062,35 @@ def _saved_relative_feeling_anchor(saved, prepared, feeling_question_id):
     start, end = ref.evidence.scalar_start, ref.evidence.scalar_end
     location = memo.find(event_literal, start, end)
     if (not event_literal or location < 0
-            or memo.find(event_literal) != location or memo.find(event_literal, location + 1) != -1
-            or event_literal in action):
+            or memo.find(event_literal) != location or memo.find(event_literal, location + 1) != -1):
         return None
     return PieceRelativeFeelingAnchor(question.question_id, answer.source.answer_id,
                                       (location, location + len(event_literal)))
+
+
+def _retained_memo_ranges(saved, resolver, original_source, removed, require):
+    """Keep only the author's still active spans from the thought field."""
+    ranges = []
+    text = saved.original_payload()['memo'] or ''
+    spans = [resolver.resolve(sid) for sid in resolver.span_ids
+             if resolver.qualified_ref(sid).source_envelope_id == original_source
+             and resolver.qualified_ref(sid).evidence.field_path == 'memo']
+    spans.sort(key=lambda s: s.start_index)
+    cursor = 0
+    for span in spans:
+        start, end = span.start_index, span.end_index
+        require(0 <= cursor <= start < end <= len(text)
+            and not text[cursor:start].strip()
+            and text[start:end] == span.raw_text)
+        # Include only punctuation that is physically present in this
+        # field; never manufacture a sentence boundary in saved evidence.
+        if end < len(text) and text[end] in '。．.!！?？':
+            end += 1
+        if span.span_id not in removed:
+            ranges.append(('memo', start, end))
+        cursor = end
+    require(not text[cursor:].strip())
+    return ranges
 
 
 def _natural_active_answer_ranges(saved, prepared):
@@ -2106,28 +2142,7 @@ def _natural_active_answer_ranges(saved, prepared):
         and not update.temporal_binding.time_expression_evidence_refs)
     require(resolver.resolve(span_id).raw_text.rstrip('。．.')
             == correction.group('old').rstrip('。．.'))
-    raw = saved.original_payload()
-    ranges = []
-    for field_path in ('memo', 'memo_action'):
-        text = raw[field_path] or ''
-        spans = [resolver.resolve(sid) for sid in resolver.span_ids
-                 if resolver.qualified_ref(sid).source_envelope_id == original_source
-                 and resolver.qualified_ref(sid).evidence.field_path == field_path]
-        spans.sort(key=lambda s: s.start_index)
-        cursor = 0
-        for span in spans:
-            start, end = span.start_index, span.end_index
-            require(0 <= cursor <= start < end <= len(text)
-                and not text[cursor:start].strip()
-                and text[start:end] == span.raw_text)
-            # Include only punctuation that is physically present in this
-            # field; never manufacture a sentence boundary in saved evidence.
-            if end < len(text) and text[end] in '。．.!！?？':
-                end += 1
-            if span.span_id != span_id:
-                ranges.append((field_path, start, end))
-            cursor = end
-        require(not text[cursor:].strip())
+    ranges = _retained_memo_ranges(saved, resolver, original_source, {span_id}, require)
     require(bool(ranges))
     answer_range = None
     if update.operation == 'WITHDRAW':
@@ -2517,24 +2532,7 @@ def _natural_effective_round_ranges(saved, prepared_rounds, *, compared_question
             else:
                 require(not prepared.accepted_nuclei and not item.changed_claim_refs)
 
-    raw = saved.original_payload()
-    original_ranges = []
-    for field in ('memo', 'memo_action'):
-        text = raw[field] or ''
-        spans = [resolver.resolve(sid) for sid in resolver.span_ids
-                 if resolver.qualified_ref(sid).evidence.source_envelope_id == original_source
-                 and resolver.qualified_ref(sid).evidence.field_path == field]
-        cursor = 0
-        for span in sorted(spans, key=lambda s:s.start_index):
-            start, end = span.start_index, span.end_index
-            require(cursor <= start < end <= len(text) and not text[cursor:start].strip()
-                and text[start:end] == span.raw_text)
-            if end < len(text) and text[end] in '。．.!！?？':
-                end += 1
-            if span.span_id not in removed_original_spans:
-                original_ranges.append((field, start, end))
-            cursor = end
-        require(not text[cursor:].strip())
+    original_ranges = _retained_memo_ranges(saved, resolver, original_source, removed_original_spans, require)
     require(bool(original_ranges))
     latest = prepared_rounds[-1]
     inactive = set(latest.checkpoint.inactive_claim_refs)
@@ -2754,12 +2752,13 @@ def project_saved_refined_source(handoff: PieceSavedRefinedHandoff, *, opted_in:
         raise _error('PIECE_CONFLICT')
     # The original partition retains its established single-source snapshot;
     # refined stage and separate answer live only in the composite capability.
+    source = project_saved_original_source(handoff.original, source_stage='normal_observation')
     return PieceRefinedSourceSnapshot(
-        original=project_saved_original_source(handoff.original, source_stage='normal_observation'),
+        original=source,
         supplemental=handoff.supplemental,
         supplemental_owner_id=handoff.original.authenticated_owner_id,
         supplemental_update_operation=handoff.supplemental_update_operation,
-        original_active_ranges=handoff.original_active_ranges,
+        original_active_ranges=tuple(row for row in handoff.original_active_ranges if row[0] == 'memo'),
         supplemental_active_range=handoff.supplemental_active_range,
         prior_revisions=handoff.prior_revisions,
         effective_round_sources=handoff._effective_checkpoints_json is not None,
@@ -2771,7 +2770,7 @@ def project_saved_refined_source(handoff: PieceSavedRefinedHandoff, *, opted_in:
         answered_self_understanding=handoff.answered_self_understanding,
         question_need_decision_identity=observation['question_need_decision_identity'],
         refined_result_identity=observation['emlis_observation_result_identity'],
-        original_commitment=handoff.original.record_commitment,
+        original_commitment=_piece_original_commitment(source),
         supplemental_commitment=observation['supplemental_answer_bundle_commitment'], opted_in=True)
 
 

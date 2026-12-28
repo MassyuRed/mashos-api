@@ -14,6 +14,7 @@ from uuid import uuid4
 import pytest
 
 from test_emlis_q3_application import Q3Database
+from test_emlis_two_preparations import consent as consent
 from piece_v2_contract import PieceContractError
 
 _ROOT = Path(__file__).parents[2]
@@ -322,13 +323,16 @@ def _run_saved_request(db, monkeypatch, record, *, tier):
     '私は司書から展示の設営を相談されなかった。',
     '私は司書から展示の設営を伝えられなかった。',
 ])
-def test_finite_request_reaches_saved_artifact_without_second_author(saved_piece_db, monkeypatch, tier, action):
+def test_finite_request_reaches_saved_artifact_without_second_author(saved_piece_db, monkeypatch, tier, action, consent):
     now = saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
     record = dict(id='ar04-public-regression', created_at=now,
                   memo='まだ、決めていません。', memo_action=action,
                   category=['仕事', '生活'], emotions=['自己理解'],
                   emotion_details=[dict(type='自己理解', strength='medium')])
-    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
-    assert result['detail']['content_payload']['body_blocks'] == [record['memo'], record['memo_action']]
-    assert result['detail']['piece_text'] == record['memo'] + '\n\n' + record['memo_action']
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    consent(state['owner'])
+    result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
+    assert result['detail']['content_payload']['body_blocks'] == [record['memo']]
+    assert result['detail']['piece_text'] == record['memo']
+    assert result['original']['memo_action'] == action
     assert result['detail']['format_type'] == 'short_essay'

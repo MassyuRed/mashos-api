@@ -96,6 +96,8 @@ def application(linked_db, selection, monkeypatch):
         assert source_request.source.question_id == question
         assert QUESTION not in prepared.private_json
         slots = piece_model_field_slots(prepared.payload())
+        assert all(slot['field_path'] != 'memo_action' for slot in slots.values())
+        assert not json.loads(source_request.source.original.saved_original_json).get('memo_action')
         model_calls.append(tuple(slot['literal'] for slot in slots.values()))
         return receive_piece_model_candidate(prepared, raw_output=json.dumps({
             'field_blocks': {key: slot['literal'] for key, slot in slots.items()},
@@ -124,16 +126,16 @@ def application(linked_db, selection, monkeypatch):
     pytest.param(LONG_SELECTION | {
         'memo': LONG_SELECTION['memo'] + '\n' + '午後は合奏室の窓を閉めました。',
         'action': '午後は合奏室の窓を閉めました。'},
-        (FOCUS, '午後は合奏室の窓を閉めました。', LATER_ANSWER),
-        (FOCUS, '午後は合奏室の窓を閉めました。', LATER_ANSWER.replace('私は', '私は、', 1)),
+        (FOCUS, LATER_ANSWER), (FOCUS, LATER_ANSWER.replace('私は', '私は、', 1)),
         id='long-original-independent-action-and-later-wish'),
+    pytest.param(LONG_SELECTION | {'action': 'だから、午後は合奏室の窓を閉めました。'},
+        (FOCUS, LATER_ANSWER), (FOCUS, LATER_ANSWER.replace('私は', '私は、', 1)),
+        id='dependent-action-does-not-disqualify-long-memo-and-explicit-answer'),
     ('言い方を大切にしたい。', (RECORD, '言い方を大切にしたい。'), (RECORD, '言い方を大切にしたい。')),
     pytest.param((ANSWER, 'だから、同僚に順番を説明しました。'),
-        (RECORD, 'だから、同僚に順番を説明しました。', ANSWER),
-        (RECORD + 'だから、同僚に順番を説明しました。', ANSWER), id='written-connection'),
+        (RECORD, ANSWER), (RECORD, ANSWER), id='written-connection'),
     pytest.param((ANSWER, '昼休みに公園を散歩した。'),
-        (RECORD, '昼休みに公園を散歩した。', ANSWER),
-        (RECORD, '昼休みに公園を散歩した。', ANSWER), id='independent-action'),
+        (RECORD, ANSWER), (RECORD, ANSWER), id='independent-action'),
 ], indirect=['selection'])
 def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, selection, model_fields, blocks):
     client, model_calls = application
@@ -192,18 +194,6 @@ def test_selected_answer_survives_piece_issue_edit_save_and_reload(application, 
     assert export.status_code == 200, export.text
     assert export.json() == detail.json()
     assert model_calls == [model_fields]
-
-
-@pytest.mark.parametrize('selection', [LONG_SELECTION | {
-    'action': 'だから、午後は合奏室の窓を閉めました。'}], indirect=True)
-def test_long_source_cannot_move_a_dependent_action_to_the_selected_paragraph(application, selection):
-    client, model_calls = application
-    _, _, source, question, _ = selection
-    ref = client.get(f'/emotion/piece/source-ref/{source}', params={'deep_insight_question_id': question})
-    assert ref.status_code == 422, ref.text
-    answer = client.get(f'/deep-insight/questions/{question}').json()
-    assert answer['answer_text'] == LATER_ANSWER
-    assert 'piece_source_input_id' not in answer and model_calls == []
 
 
 @pytest.mark.parametrize('selection', [LONG_SELECTION], indirect=True)

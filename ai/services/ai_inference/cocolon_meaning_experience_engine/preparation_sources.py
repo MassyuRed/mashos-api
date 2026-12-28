@@ -153,7 +153,7 @@ def _corrected_piece_model_material(source, *, expected_owner_id, tier):
     _, rows = corrected_history_ranges(source.original, source.correction, as_of=source.as_of,
         prior_corrections=source.prior_corrections,answer_sources=source.answer_sources,
         circumstance_control=source.circumstance_control,
-        direct_feeling_correction_ids=source.direct_feeling_correction_ids)
+        direct_feeling_correction_ids=source.direct_feeling_correction_ids, correction_binding=source.correction_binding)
     selected_ranges = {}
     from .emlis_thread_source import freeze_supplemental_answer
     for answer,operation,active_range,_,_ in corrected_answer_ranges(source):

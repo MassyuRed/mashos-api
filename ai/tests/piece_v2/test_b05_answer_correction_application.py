@@ -28,13 +28,15 @@ from piece_v2_source_ref_http import source_ref_router
 from test_b05_interpretation_correction_application import corrected_db
 from test_b05_effective_round_sql_fence import effective_fence_db, _apply
 from test_b05_natural_refined_saved_pipeline import _prepare_natural, natural_refined_db, refined_pipeline_db, saved_piece_db
-from test_b05_piece_answer_update_saved_pipeline import ANSWERS, prepare_later_update
+from test_b05_piece_answer_update_saved_pipeline import ANSWERS, RETAINED, prepare_later_update
 from test_b05_refined_source_fence_sql import rpc
+from test_emlis_two_preparations import consent as consent
 
 run = asyncio.run
 MIGRATION = '20261115005742_piece_answer_and_interpretation_corrections.sql'
 RENDERER = 'piece.rn_bitmap_renderer.ios.v2'
 ACTION = '私は資料を調べた。'
+UNRELATED_ACTION = '夜に電車に乗った。'
 LATEST_ADD = '私は嬉しかった。'
 EXPLANATIONS = {
     'REVISE': '「私は資料を調べた」ではなく「私は約束を守りたい」です。',
@@ -63,7 +65,7 @@ def answer_correction_case(db, monkeypatch, *, tier='free', rounds=1,
         texts = ['会議がうまくできませんでした']
         state, _, answer_calls = _prepare_natural(db, monkeypatch, tier=tier,
             memo_text='つらかったんです', first_answer=texts[0])
-        assert state['initial_dto']['pending_question']['text'] == 'どんなことがつらかったですか？'
+        assert state['initial_dto']['pending_question']['text'] == 'お仕事でどんなことがつらかったですか？'
         explanation = '「つらかったんです」ではなく「私は不安だった」です。'
     else:
         # Earlier opaque, unselected ADDs qualify history without being promoted
@@ -75,8 +77,11 @@ def answer_correction_case(db, monkeypatch, *, tier='free', rounds=1,
             state, _, answer_calls = prepare_question_first(db, monkeypatch, tier, rounds,
                 action_text=ACTION, answer_texts=texts, ending=ending)
         else:
-            state, _, answer_calls = prepare_later_update(db, monkeypatch, rounds,
-                answer_operation, tier, action_text=ACTION, answer_texts=texts)
+            # The correction must point to a complete clause in the memo.
+            # The unrelated action still participates in saved-row checks.
+            with patch('test_b05_piece_answer_update_saved_pipeline.RETAINED', RETAINED + ACTION):
+                state, _, answer_calls = prepare_later_update(db, monkeypatch, rounds,
+                    answer_operation, tier, action_text=UNRELATED_ACTION, answer_texts=texts)
         explanation = EXPLANATIONS[operation]
     owner, parent, token = state['owner'], state['source_id'], state['token']
     correction_calls = []
@@ -205,7 +210,7 @@ def _finish_saved_case(case, db, tier):
 @pytest.mark.parametrize('answer_surface', ['会議がうまくできませんでした。',
     '会議がうまくできました。', 'というのも、会議がうまくできませんでした。'])
 def test_proved_meeting_circumstance_survives_correction_without_old_feeling_or_relation(
-        answer_correction_db, monkeypatch, answer_surface):
+        answer_correction_db, monkeypatch, answer_surface, consent):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_REALIZATION_PROFILE
     from test_b05_piece_model_saved_pipeline import _provider
 
@@ -214,6 +219,7 @@ def test_proved_meeting_circumstance_survives_correction_without_old_feeling_or_
     seen = _provider(monkeypatch, case_id, [answer_surface, correction_surface],
         realization_profile=MODEL_REALIZATION_PROFILE)
     case = answer_correction_case(answer_correction_db, monkeypatch, issue=False, meeting=True)
+    consent(case['owner'])
     handoff = case['handoff']
     assert handoff.original_active_ranges == ()
     assert handoff.circumstance_control.answer.answer_id == case['selected_answer_id']
@@ -252,6 +258,7 @@ def test_selected_answer_and_proper_correction_reach_saved_non_generating_read(
     text = case['issued']['piece_text']
     assert LATEST_ADD in text and '私は怖かった。' not in text
     assert '仕事を続けたい' in text
+    assert UNRELATED_ACTION not in text
     assert '資料を調べた' not in text and '記録を受け取る' not in text
     assert ('私は約束を守りたい' in text) == (operation == 'REVISE')
     visual, detail = _finish_saved_case(case, answer_correction_db, tier)
@@ -296,6 +303,41 @@ def test_mixed_source_requires_explicit_current_answer_and_observation(
                 request['source_ref']['emlis_observation_result_identity'] = (
                     case['answer_state']['completed_dto']['current_observation']['event_id'])
                 run(case['preview'].issue_original(auth, request, **case['issue_args']))
+
+
+def test_only_the_verified_memo_and_selected_answer_can_reach_the_correction_reader(
+        answer_correction_db, monkeypatch):
+    from piece_v2_contract import canonical_json_bytes, canonical_sha256_hex
+    from cocolon_meaning_experience_engine.piece_refined import _validate_corrected_source
+    from piece_v2_preview_service import _prepare_model_inputs
+
+    case = answer_correction_case(answer_correction_db, monkeypatch, issue=False)
+    handoff = case['handoff']
+    projected = project_saved_corrected_source(handoff)
+    _validate_corrected_source(projected)
+    assert handoff.original.original_payload()['memo_action'] == UNRELATED_ACTION
+    assert json.loads(projected.original.saved_original_json)['memo_action'] is None
+    assert projected.correction == handoff.correction and projected.answer_sources == handoff.answer_sources
+    _, candidate = _prepare_model_inputs(handoff, case['request'])
+    assert UNRELATED_ACTION not in str(candidate.payload())
+    assert all(part['field_path'] != 'memo_action' for part in candidate.payload()['control']['block_partition'])
+
+    # Even a newly computed row commitment does not authorize the old
+    # interpretation correction against a different saved record.
+    changed = dict(handoff.original.original_payload(), memo_action='歩いて帰った。')
+    stale = replace(handoff.original, _original_json=canonical_json_bytes(changed),
+                    record_commitment='sha256:' + canonical_sha256_hex(changed))
+    with pytest.raises(PieceContractError):
+        project_saved_corrected_source(replace(handoff, original=stale))
+    for ref in ('', 'different-original'):
+        correction = replace(handoff.correction, original_source_ref=ref)
+        with pytest.raises(PieceContractError):
+            project_saved_corrected_source(replace(handoff, correction=correction))
+    bound = projected.correction_binding
+    for altered in (None, replace(bound, original_ref=''), replace(bound, projected_ref='another-memo'),
+                    replace(bound, circumstance_ranges=((0, 3), (0, 3)))):
+        with pytest.raises((PieceContractError, ValueError)):
+            _validate_corrected_source(replace(projected, correction_binding=altered))
 
 
 def test_new_proper_correction_invalidates_existing_mixed_preview_before_save(

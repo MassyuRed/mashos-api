@@ -662,7 +662,15 @@ def _saved_complete_diary(source, text, *, parallel_only=False):
     from piece_v2_linked_diary import linked_diary_fields
 
     if not parallel_only and text.count('\n') < 3:
-        return None
+        # Two complete lines of a single memo can already express the
+        # writer's state and a possible later reaction. Reuse the exact
+        # short-memo checks and keep the original boundary, even without
+        # a final stop. Never join the premise to an inferred outcome.
+        blocks = tuple(line.strip() for line in SAVED_PIECE_PARAGRAPH_BREAK.split(text) if line.strip())
+        if not _state_and_anticipated_reaction(blocks):
+            return None
+        artifact = saved_original_short_memo_piece(source, verbatim_blocks=blocks)
+        return artifact if artifact and artifact.body_blocks == blocks else None
     if parallel_only and text.count('。') + text.count('\n') + 1 <= ENVELOPES['short_essay'][2]:
         return None
     try:
@@ -748,7 +756,8 @@ def saved_original_literal_piece(source: PieceSourceSnapshot):
                     and not _REFERENCE.search(word) and not _has_unread_explicit_account_scope(word)
                     and not _OMITTED_LEXICAL_SCOPE.search(word))
     emphasized = ('!' in text or '！' in text) and _emphatic_diary_line(text)
-    if (not text or (not (short_label or literal_wish or emphasized) and re.search(r'[。！？!?]', text))
+    undecided = re.fullmatch(r'(?:(?:今|今のところ)は[、,]?)?まだ[、,]?(?:決め|決まっ)て(?:いません|い?ない)', word)
+    if (not text or (not (short_label or literal_wish or emphasized or undecided) and re.search(r'[。！？!?]', text))
             or not any(character.isalpha() for character in text)
             or any(character in text for character in '\r\n「」『』"“”')
             or _DEICTIC.search(text) or _DEPENDENT_START.search(text)
@@ -3168,11 +3177,42 @@ def _diary_thoughts_together(lines, *, separate_action=False):
     return compound
 
 
+# Both parts of a conditional must be present. Limit this reading to
+# complete authored words; it cannot supply a person, event or emotion.
+_DIARY_QUIET_STATE = re.compile(
+    rf'(?:(?:今のところ|今|いま|まだ)(?:は|も)?、?)?(?:あん?まり|特には?|ほとんど|{_SHORT_MEMO_DEGREE})'
+    r'(?:(?:(?:何|なに)も)?(?:考え|感じ)てい?ない|落ち着いてい?る|ぼ[ーう]っとしてい?る|'
+    r'そわそわしてい?る|緊張してい?る|実感が?ない)'
+    r'(?:かも(?:しれない)?|気がする|です)?')
+_DIARY_EXPECTED_REACTION = re.compile(
+    r'(?:(?:きっと|たぶん|多分|もしかしたら|また)、?)?'
+    r'(?:(?:(?:[二三四五六七八九2-9２-９]人|ふたり|みんな)[にと])?'
+    r'(?:会[えっ]たら|顔を合わせたら|会うと)|'
+    r'(?:結果|返事)(?:が来たら|を見たら)|(?:本番|当日)になったら|'
+    r'(?:発表|面接|試験|練習)(?:が始まったら|が終わったら))、?'
+    r'(?:また|すぐに?|思わず|少し|きっと)?'
+    r'(?:(?:気持ち|感情|思い)[がは]?(?:(?:あふれ|溢れ)(?:る|そう)|爆発(?:する|しそう))|'
+    r'泣(?:きそう|いちゃう|いてしまう)|笑(?:いそう|っちゃう|ってしまう)|'
+    r'涙が出(?:る|そう)|(?:緊張|ほっと|安心|ドキドキ)(?:する|しそう|しない))'
+    r'(?:かも(?:しれない)?|気がする|と思う|な[あぁ]?)?')
+
+
+def _state_and_anticipated_reaction(units):
+    if len(units) != 2:
+        return False
+    first, second = (re.sub(r'[。！!]\Z', '', line) for line in units)
+    return bool((_DIARY_QUIET_STATE.fullmatch(first) or _DIARY_OWN_STATE.fullmatch(first)
+                 or _DIARY_RETAINED_STATE.fullmatch(first))
+                and _DIARY_EXPECTED_REACTION.fullmatch(second))
+
+
 def _verbatim_diary_lines(units, *, separate_action=False):
     """Resolve line-to-line contrasts, self-encouragement and diary greetings."""
     lines = [unit[:-1] if unit.endswith(('。', '！', '!')) else unit for unit in units]
     if separate_action:
         return len(lines) >= 2 and _diary_thoughts_together(lines, separate_action=True)
+    if _state_and_anticipated_reaction(units):
+        return True
     if _diary_outlook_comparison(lines):
         return True
     if len(lines) == 1:
@@ -3668,12 +3708,9 @@ def saved_original_adjusted_piece(source: PieceSourceSnapshot, text: str):
 
     if type(source) is not PieceSourceSnapshot or source.saved_original_json is None:
         raise unavailable('saved_original_projection_invalid')
-    _, parts, _ = _saved_field_bounds(source)
+    _saved_field_bounds(source)
     _selected_feeling_bindings(source, (), ())
-    projection = review_piece_source_text(source.original_text)
-    if (type(text) is not str or not text or text == source.original_text
-            or projection.text != text or (projection.field_break is not None
-                and (len(parts) != 2 or len(parts[0]) != projection.field_break))):
+    if type(text) is not str or not text or text == source.original_text:
         raise unavailable('saved_original_adjustment_invalid')
     if review_piece_source_text(text).decision != 'unchanged':
         raise unavailable('existing_safety_detector')

@@ -16,9 +16,6 @@ from piece_v2_contract import PieceContractError
 class PieceSafetyTransform:
     decision: Literal['unchanged', 'adjusted', 'blocked']
     text: str | None = None
-    # When removing a party and a destination, verify this is the actual
-    # boundary between saved fields, not a paragraph in a single field.
-    field_break: int | None = None
 
 
 _UNCHANGED = PieceSafetyTransform('unchanged')
@@ -285,118 +282,8 @@ def _is_independent(text: str, known_names: set[str]) -> bool:
     return _is_unpunctuated_account(body)
 
 
-# A present state and an anticipated reaction can both be complete even
-# without stops. Keep both *verbatim*, including every hedge and condition.
-# No free text is allowed through from either the party or the destination.
-_OUTING_COUNT = {word: number for number, spellings in (
-    (2, ('二人', '２人', '2人', 'ふたり')), (3, ('三人', '３人', '3人', 'さんにん')),
-) for word in spellings}
-_OUTING_PARTY = '|'.join(_OUTING_COUNT)
-_OUTING_STATE = re.compile(
-    r'(?:(?:今|いま|まだ|今のところ)(?:は|も)?、?)?(?:あん?まり|特に|ほとんど|少し|ちょっと)?'
-    r'(?:(?:何も|なにも)?(?:考え|感じ)てい?ない|落ち着いてい?る|ぼ[ーう]っとしてい?る|'
-    r'そわそわしてい?る|緊張してい?る|実感が?ない|平気|楽しみ)'
-    r'(?:かも(?:しれない)?|気がする|だな|です)?[。！!]?')
-_MEETING = re.compile(
-    rf'(?:きっと|たぶん|多分|もしかしたら)?、?(?P<party>{_OUTING_PARTY})[にと]'
-    r'(?:(?:会[えっ]|顔を合わせ)たら|会うと)、?(?:また|すぐに?|思わず)?'
-    r'(?:(?:気持ち|感情|思い)[がは]?(?:(?:あふれ|溢れ)(?:る|そう)|爆発(?:する|しそう))|'
-    r'泣(?:きそう|いちゃう|いてしまう)|笑(?:いそう|っちゃう|ってしまう)|'
-    r'涙が出(?:る|そう)|(?:緊張|ほっと)(?:する|しそう))'
-    r'(?:かも(?:しれない)?|気がする|と思う|な[あぁ]?)?[。！!]?')
-_TRIP_PURPOSES = {
-    '食事する': '食事', 'ランチする': 'ランチ', 'お茶する': 'お茶', '遊ぶ': '遊び',
-    '買い物する': '買い物', '映画を見る': '映画を見', 'ご飯を食べる': 'ご飯を食べ',
-}
-_OUTBOUND = re.compile(
-    rf'(?:(?P<purpose>{"|".join(_TRIP_PURPOSES)})の?行き道|'
-    rf'(?:{"|".join(_TRIP_PURPOSES.values())})に(?:行く途中|向かってい?るところ|行くところ))'
-    r'(?P<stop>[。！!]?)')
-_OUTBOUND_AT = re.compile('で' + _OUTBOUND.pattern)
-
-
-def _meeting_account(memo):
-    lines = tuple(s.strip() for s in memo.splitlines() if s.strip())
-    units = [unit for line in lines for unit in re.split(r'(?<=[。！!])(?!$)', line)]
-    if len(units) != 1 and not (len(units) == 2 and _OUTING_STATE.fullmatch(units[0])):
-        return None
-    reaction = _MEETING.fullmatch(units[-1])
-    if reaction:
-        return lines, reaction['party']
-
-
-def anonymous_outing_blocks(memo, action):
-    """The author has already written the party without private identifiers."""
-    party, _, rest = action.partition('と')
-    if party in _OUTING_COUNT and _OUTBOUND.fullmatch(rest):
-        account = _meeting_account(memo)
-        if account and _OUTING_COUNT[account[1]] == _OUTING_COUNT[party]:
-            return (*account[0], action)
-
-
-_PERSON_SUFFIX = re.compile(r'(?:さん|くん|君|ちゃん|さま|様)')
-_PERSON_LABEL = re.compile(
-    rf'(?P<label>[ぁ-ゖァ-ヶ一-龥々ー]{{1,10}}){_PERSON_SUFFIX.pattern}|(?P<bare>[ァ-ヶー]{{2,8}})')
-_PLACE_LABEL = re.compile(r'[ァ-ヶ一-龥々ー]{1,16}')
-_AMBIGUOUS_PARTY = re.compile(
-    r'訂正|撤回|中止|取り消|取消|延期|違う|本人|秘密|無視|公開|共有|非表示|内緒|'
-    r'家族|みんな|全員|皆|両親|自分|友達|同僚|上司|では|じゃ|(?<=[^と])[はがをの]|[私僕俺]')
-_NOT_A_PERSON = re.compile(
-    r'キャンセル|ストップ|グループ|チーム|メンバー|クラス|スタッフ|ファミリー|ミンナ|カップル')
-
-
-def _compare_kana(value):
-    return ''.join(chr(ord(c) + 0x60) if 'ぁ' <= c <= 'ゖ' else c for c in _scan_view(value))
-
-
-def _private_outing(text):
-    memo, sep, action = text.rpartition('\n\n')
-    if not sep or 'と' not in action or 'で' not in action:
-        return None
-    action = action.strip()
-    # First locate the activity. A quotation or revision after the trip
-    # may itself contain と and must not move the party boundary.
-    outbound = _OUTBOUND_AT.search(action)
-    if not outbound:
-        return None
-    company, _, place = action[:outbound.start()].rpartition('と')
-    if 'と' not in company:
-        return None
-    # A follow-up, including a cancellation, must never be cropped to a
-    # publishable outing. Label recognition is deliberately conservative.
-    if (outbound.end() != len(action) or len(action) > 120 or len(memo) > 160
-            or _AMBIGUOUS_PARTY.search(company + place)):
-        return _BLOCKED
-    members = company.split('と')
-    account = _meeting_account(memo)
-    if (not account or _OUTING_COUNT[account[1]] != len(members)
-            or not _PLACE_LABEL.fullmatch(place) or _needs_adjustment(text)):
-        return _BLOCKED
-    labels = [_PERSON_LABEL.fullmatch(member) for member in members]
-    if (not all(labels) or not any(label['label'] for label in labels)
-            or any(_GENERIC_HONORIFICS.fullmatch(member) for member in members)):
-        return _BLOCKED
-    names = [label['label'] or label['bare'] for label in labels]
-    normalized = {_compare_kana(name) for name in names}
-    if (len(normalized) != len(members) or any(_NOT_A_PERSON.search(name) for name in normalized)
-            or any(_PERSON_SUFFIX.search(name) or name in _GENERIC_TARGETS or name in _SELF_TARGETS
-                   for name in names)):
-        return _BLOCKED
-    lines, party = account
-    # The count must already be written in the memo. Keep the outbound
-    # aspect and the activity, without supplying a relationship or result.
-    trip = outbound.group()[1:]
-    if outbound['purpose']:
-        trip = _TRIP_PURPOSES[outbound['purpose']] + 'に行く途中' + outbound['stop']
-    result = '\n\n'.join((*lines, party + 'と' + trip))
-    comparison = _compare_kana(result)
-    if any(word in comparison for word in (*normalized, _compare_kana(place))):
-        return _BLOCKED
-    return PieceSafetyTransform('adjusted', result, field_break=len(memo))
-
-
 def review_piece_source_text(text: str) -> PieceSafetyTransform:
-    """Keep the written remainder or a bounded de-identified outing.
+    """Return an exact written remainder or refuse an unsafe transformation.
 
     An unchanged decision leaves the normal Piece pipeline in charge. A
     blocked decision is never a permission to pass the source to a model.
@@ -407,8 +294,6 @@ def review_piece_source_text(text: str) -> PieceSafetyTransform:
     if (_CREDENTIAL.search(view) or _SEVERE.search(view)
             or format_reflection_text(view).display_state == STATE_BLOCKED):
         return _BLOCKED
-    if outing := _private_outing(text):
-        return outing
     if not _needs_adjustment(text):
         return _UNCHANGED
     known_names = {match['target'] for match in _target_matches(view)

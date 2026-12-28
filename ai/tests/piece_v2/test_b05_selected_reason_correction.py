@@ -5,6 +5,7 @@ import httpx
 import pytest
 
 import piece_model_source as model
+from test_emlis_two_preparations import consent as consent
 import test_b05_question_first_handoff as handoff
 from test_b05_selected_reply_piece_sql import (
     corrected_db, effective_fence_db, history_piece_db, image_quota_db, mixed_fence_db,
@@ -33,7 +34,8 @@ def selected_reason_db(selected_answer_db):
     original = db.query(quota)['rows']
     assert len(original) == 1
     for migration in ('20261213040000_piece_question_first.sql',
-                      '20261221120000_piece_question_first_corrections.sql', MIGRATION):
+                      '20261221120000_piece_question_first_corrections.sql', MIGRATION,
+                      '20261228194000_piece_selected_reason_memo_only.sql'):
         migrate(db, migration)
     assert _catalog(db) == catalog and db.query(quota)['rows'] == original
     return db
@@ -44,28 +46,30 @@ def selected_reason_db(selected_answer_db):
     (INITIAL, FIRST, REST), (INITIAL, SECOND, REST),
     (INITIAL, '先約を優先したかったです。', FIRST),
 ])
-def test_selected_change_preserves_the_authored_range_and_opt_in(selected_reason_db, monkeypatch, answers):
+def test_selected_change_preserves_the_authored_range_and_opt_in(selected_reason_db, monkeypatch, answers, consent):
     db = selected_reason_db
     monkeypatch.setattr(handoff, 'ONE', THOUGHT)
     monkeypatch.setattr(handoff, 'THREE', THOUGHT)
     state, saved, _ = handoff.prepare_question_first(db, monkeypatch, 'premium', len(answers),
         ending='stop' if len(answers) == 2 else None, action_text=ACTION, answer_texts=answers)
+    consent(state['owner'])
     assert saved.compared_reply_question_id == saved.supplemental.question_id
     correction, (start, end) = (saved.prior_revisions[0] if answers[-1] == REST
                                 else (saved.supplemental, saved.supplemental_active_range))
     assert correction.answer_text_private[start:end] == '体調が悪かった'
     if answers[-1] == REST:
-        blocks = [THOUGHT + ACTION, '体調が悪かった', REST]
+        blocks = [THOUGHT, '体調が悪かった', REST]
         keys = ('memo_0', 'answer_text_private_1', 'answer_text_private_2')
     else:
-        blocks = [THOUGHT, ACTION, '体調が悪かった']
-        keys = ('memo_0', 'memo_action_1', 'answer_text_private_2')
+        blocks = [THOUGHT, '体調が悪かった']
+        keys = ('memo_0', 'answer_text_private_1')
     requests = []
 
     def receive(request):
         payload = json.loads(request.content)
         material = json.loads(payload['messages'][1]['content'])
         requests.append(material)
+        assert ACTION not in str(material)
         # The quoted locator and the earlier independent answer are private.
         assert all(text not in str(material) for text in ('先約', '準備する時間', 'ではなく'))
         assert set(material['control']['field_slots']) == set(keys)

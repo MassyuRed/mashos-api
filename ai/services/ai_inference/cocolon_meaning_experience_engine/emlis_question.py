@@ -5069,6 +5069,38 @@ _ACTIVITY_DETAILS = {
 }
 
 
+def _reply_prompt(occasion, now):
+    item = occasion['task'] or occasion['outing'] + 'のお誘い'
+    topic = (f"{occasion['who']}に頼まれた{item}" if occasion['task'] else f"{occasion['who']}からの{item}")
+    if now in ('参加した', '行った'):
+        choice = f"{occasion['who']}に誘われて、{occasion['outing']}に{now}"
+    else:
+        choice = f'{topic}を{now}'
+    return f'今回、{choice}のは、どんな理由からですか？'
+
+
+def selected_reply_prompt(memo, issued, *, last_prompt=None):
+    """Bind a selected reply to the saved prompt, without reconstructing either action."""
+    occasion = _REPEAT_OCCASION.fullmatch(memo.strip().rstrip('。．.！!'))
+    if not occasion:
+        return None
+    choices = ('引き受けた', '断った') if occasion['task'] else ('参加した', '行った', '断った')
+    for choice in choices:
+        if issued != _reply_prompt(occasion, choice):
+            continue
+        # Only the shared-priority follow-up repeats the former choice.
+        # Validate its literal pair against the actual issued question.
+        former = ''
+        if last_prompt and last_prompt.startswith('前回は'):
+            matches = [c for c in choices if (c == '断った') != (choice == '断った')
+                       and last_prompt.startswith(f'前回は{c}一方で、今回は{choice}のですね。')]
+            if len(matches) != 1:
+                return None
+            former, = matches
+        return OpenExperience(issued, '', former, choice, pending=True, comparison='reply')
+    return None
+
+
 def _compared_choices(memo, action):
     if not action:
         return None
@@ -5077,13 +5109,7 @@ def _compared_choices(memo, action):
         allowed = {'引き受けた', '断った'} if occasion['task'] else {'参加した', '行った', '断った'}
         if before not in allowed or now not in allowed or (before == '断った') == (now == '断った'):
             return None
-        item = occasion['task'] or occasion['outing'] + 'のお誘い'
-        topic = (f"{occasion['who']}に頼まれた{item}" if occasion['task'] else f"{occasion['who']}からの{item}")
-        if now in ('参加した', '行った'):
-            choice = f"{occasion['who']}に誘われて、{occasion['outing']}に{now}"
-        else:
-            choice = f'{topic}を{now}'
-        prompt = f'今回、{choice}のは、どんな理由からですか？'
+        prompt = _reply_prompt(occasion, now)
         event = re.sub('ました$', 'た', re.sub('^' + _DECISION_SELF, '', memo))
         observation = f'{event}のですね。前回は{before}一方で、今回は{now}と伺いました。'
         return OpenExperience(prompt, observation, before, now, pending=True, comparison='reply')

@@ -236,8 +236,8 @@ def _source_texts(source) -> tuple[str, ...]:
                 *(answer.answer_text_private for answer, _ in source.prior_revisions))
     if type(source) is PieceCorrectedSourceSnapshot:
         return (source.original.original_text,
-                *(text for correction in (source.correction, *source.prior_corrections)
-                  for text in (correction.explanation, correction.target_text)),
+                # The target is a private locator in the AI response, not authored material.
+                *(item.explanation for item in (source.correction, *source.prior_corrections)),
                 *(answer.answer_text_private for answer in source.answer_sources))
     raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
 

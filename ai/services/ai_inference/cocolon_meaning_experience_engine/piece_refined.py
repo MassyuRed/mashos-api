@@ -76,6 +76,16 @@ class PieceRefinedSourceSnapshot:
 
 
 @dataclass(frozen=True, slots=True, repr=False)
+class _CorrectionBinding:
+    """Only identities and verified ranges survive the saved-row check."""
+    original_ref: str
+    projected_ref: str
+    context: str
+    corrections: tuple[str, ...]
+    circumstance_ranges: tuple[tuple[int, int], tuple[int, int]] | None
+
+
+@dataclass(frozen=True, slots=True, repr=False)
 class PieceCorrectedSourceSnapshot:
     original: object
     correction: InterpretationCorrectionSource
@@ -93,6 +103,7 @@ class PieceCorrectedSourceSnapshot:
     question_need_decision_identity: str | None = None
     circumstance_control: AnalysisCircumstanceControl | None = None
     direct_feeling_correction_ids: tuple[str, ...] = ()
+    correction_binding: _CorrectionBinding | None = None
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -161,6 +172,9 @@ def _source_payload(source):
     result = asdict(source)
     result['original'] = original
     if type(source) is PieceCorrectedSourceSnapshot:
+        # The binding is rechecked on each read. The actual recorded
+        # correction and answer envelopes remain the identity of the work.
+        del result['correction_binding']
         if not source.direct_feeling_correction_ids:
             del result['direct_feeling_correction_ids']
         else:
@@ -234,8 +248,53 @@ def refined_source_ref(source) -> str:
     return prefix + _sha(canonical_json_bytes(payload))
 
 
+def _correction_context(original, answers, circumstance, direct_ids, refs, ranges):
+    from .cores.analysis.source_adapter import commitment
+    return commitment([original.owner_id, original.saved_input_id, original.source_version,
+        _sha(original.saved_original_json), [asdict(a) for a in answers],
+        asdict(circumstance) if circumstance else None, list(direct_ids), refs, ranges])
+
+
+def bind_saved_correction(original, saved_json, correction, *, as_of, prior_corrections=(),
+                          answer_sources=(), circumstance_control=None, direct_feeling_correction_ids=()):
+    """Verify Emlis against all seven fields before discarding the action.
+
+    The private verifier alone sees the full row. No projected reference
+    can stand in for a missing or stale original reference here.
+    """
+    from emlis_ai_current_input_bundle import build_emlis_current_input_bundle
+    from .contracts import GenerationRequest
+    from .source_kernel import freeze_text_source
+    from .cores.analysis.source_adapter import _time, commitment
+
+    _require(type(saved_json) is bytes, 'piece_correction_source_binding')
+    saved = json.loads(saved_json)
+    _require(type(saved) is dict and 'memo_action' in saved and canonical_json_bytes(saved) == saved_json,
+             'piece_correction_source_binding')
+    view = dict(saved, memo_action=None)
+    _require(canonical_json_bytes(view) == original.saved_original_json
+             and original.original_text == view['memo'], 'piece_correction_source_binding')
+    if not saved.get('memo_action'):
+        # The existing freezer checks the identical Emlis input directly.
+        return None
+    verified = _corrected_source_set(replace(original, saved_original_json=saved_json), correction,
+        as_of=as_of, prior_corrections=prior_corrections, answer_sources=answer_sources,
+        circumstance_control=circumstance_control, direct_feeling_correction_ids=direct_feeling_correction_ids)
+    ranges = next((v.feeling_circumstance_ranges for v in verified.sources
+                   if v.envelope.source_role == 'SUPPLEMENTAL_ANSWER'), None)
+    _require(circumstance_control is None or ranges is not None, 'piece_feeling_circumstance_source_binding')
+    adapted = dict(view, created_at=_time(view['created_at'], saved_utc=True).isoformat(), memo_action='')
+    projected_ref = freeze_text_source(GenerationRequest('piece-correction-memo',
+        build_emlis_current_input_bundle(adapted), original.saved_input_id)).envelope.envelope_id
+    corrections = tuple(commitment(asdict(c)) for c in (*prior_corrections, correction))
+    refs = (correction.original_source_ref, projected_ref, corrections)
+    context = _correction_context(original, answer_sources, circumstance_control,
+                                  direct_feeling_correction_ids, refs, ranges)
+    return _CorrectionBinding(correction.original_source_ref, projected_ref, context, corrections, ranges)
+
+
 def _corrected_source_set(original, correction, *, as_of, prior_corrections=(), answer_sources=(),
-                          circumstance_control=None, direct_feeling_correction_ids=()):
+                          circumstance_control=None, direct_feeling_correction_ids=(), correction_binding=None):
     """Reuse the shared source freezer; no Analysis graph or AI text is read."""
     from piece_v2_generation import PieceSourceSnapshot
     from .cores.analysis.source_adapter import (
@@ -265,20 +324,40 @@ def _corrected_source_set(original, correction, *, as_of, prior_corrections=(), 
             and not (raw['memo_action'] or '').strip()
             and correction.target_text == (raw['memo'] or '').strip().rstrip('。．.'))),
         'piece_correction_source_binding')
+    history = (*prior_corrections, correction)
+    if correction_binding is not None:
+        binding = correction_binding
+        _require(type(binding) is _CorrectionBinding and raw['memo_action'] is None
+            and binding.context == _correction_context(original, answer_sources, circumstance_control,
+                direct_feeling_correction_ids, (binding.original_ref, binding.projected_ref, binding.corrections),
+                binding.circumstance_ranges)
+            and all(c.original_source_ref == binding.original_ref for c in (*history, *answer_sources))
+            and tuple(commitment(asdict(c)) for c in history) == binding.corrections[:len(history)],
+            'piece_correction_source_binding')
+        # A local copy is used only to freeze the memo evidence. Preserve
+        # the original question, answer, correction and SQL lineage.
+        history = tuple(replace(c, original_source_ref=binding.projected_ref) for c in history)
     member = AnalysisSavedRecord(original.owner_id, original.saved_input_id,
         commitment(raw), original.saved_original_json.decode('utf-8'),
         supplements=tuple(AnalysisSupplement(a.answer_id, original.owner_id, original.saved_input_id,
             commitment(raw), a.answer_text_private, commitment(a.answer_text_private),
-            circumstance_control=circumstance_control) for a in answer_sources),
-        interpretation_corrections=(*prior_corrections, correction),
+            circumstance_control=None if correction_binding else circumstance_control) for a in answer_sources),
+        interpretation_corrections=history,
         direct_feeling_correction_ids=direct_feeling_correction_ids)
     request = AnalysisObservedMapRequest('piece-corrected-source', original.owner_id,
         start.isoformat(), end.isoformat(), (member,))
-    return freeze_analysis_sources(request)
+    frozen = freeze_analysis_sources(request)
+    if correction_binding and circumstance_control:
+        # The original question anchors only a memo span and an answer
+        # span, already proven against the issued Emlis question above.
+        frozen = replace(frozen, sources=tuple(
+            replace(v, feeling_circumstance_ranges=correction_binding.circumstance_ranges)
+            if v.envelope.source_role == 'SUPPLEMENTAL_ANSWER' else v for v in frozen.sources))
+    return frozen
 
 
 def _corrected_projection(original, correction, *, as_of, prior_corrections=(), answer_sources=(),
-                          circumstance_control=None, direct_feeling_correction_ids=()):
+                          circumstance_control=None, direct_feeling_correction_ids=(), correction_binding=None):
     """Apply the shared original-clause updates without selecting every ADD."""
     from .cores.analysis.intent_compiler import (
         _active_sources, _REPLACEMENT, _WITHDRAWAL, _self_propositions, _corrected_feeling_answer,
@@ -312,7 +391,7 @@ def _corrected_projection(original, correction, *, as_of, prior_corrections=(), 
             freeze_supplemental_answer(a)
     frozen = _corrected_source_set(original, correction, as_of=as_of,
         prior_corrections=prior_corrections, answer_sources=answer_sources, circumstance_control=circumstance_control,
-        direct_feeling_correction_ids=direct_feeling_correction_ids)
+        direct_feeling_correction_ids=direct_feeling_correction_ids, correction_binding=correction_binding)
     # The full freezer retains every real answer. Fully read ADD claims
     # participate in the existing compatibility checks. An unselected,
     # unread prior ADD qualifies history only; it cannot supply a new claim.
@@ -436,10 +515,10 @@ def _corrected_projection(original, correction, *, as_of, prior_corrections=(), 
 
 
 def corrected_history_ranges(original, correction, *, as_of, prior_corrections=(), answer_sources=(),
-                             circumstance_control=None, direct_feeling_correction_ids=()):
+                             circumstance_control=None, direct_feeling_correction_ids=(), correction_binding=None):
     ranges, rows, _ = _corrected_projection(original,correction,as_of=as_of,
         prior_corrections=prior_corrections,answer_sources=answer_sources,circumstance_control=circumstance_control,
-        direct_feeling_correction_ids=direct_feeling_correction_ids)
+        direct_feeling_correction_ids=direct_feeling_correction_ids, correction_binding=correction_binding)
     return ranges,rows
 
 
@@ -447,15 +526,15 @@ def corrected_answer_ranges(source):
     _,_,rows = _corrected_projection(source.original,source.correction,as_of=source.as_of,
         prior_corrections=source.prior_corrections,answer_sources=source.answer_sources,
         circumstance_control=source.circumstance_control,
-        direct_feeling_correction_ids=source.direct_feeling_correction_ids)
+        direct_feeling_correction_ids=source.direct_feeling_correction_ids, correction_binding=source.correction_binding)
     return rows
 
 
 def corrected_active_ranges(original, correction, *, as_of, prior_corrections=(), answer_sources=(),
-                            circumstance_control=None, direct_feeling_correction_ids=()):
+                            circumstance_control=None, direct_feeling_correction_ids=(), correction_binding=None):
     ranges, rows = corrected_history_ranges(original, correction, as_of=as_of,
         prior_corrections=prior_corrections, answer_sources=answer_sources, circumstance_control=circumstance_control,
-        direct_feeling_correction_ids=direct_feeling_correction_ids)
+        direct_feeling_correction_ids=direct_feeling_correction_ids, correction_binding=correction_binding)
     _, operation, active_range, commitment, _ = rows[-1]
     return operation, ranges, active_range, commitment
 
@@ -476,13 +555,13 @@ def _validate_corrected_source(source):
     expected = corrected_active_ranges(source.original, source.correction, as_of=source.as_of,
         prior_corrections=source.prior_corrections, answer_sources=source.answer_sources,
         circumstance_control=source.circumstance_control,
-        direct_feeling_correction_ids=source.direct_feeling_correction_ids)
+        direct_feeling_correction_ids=source.direct_feeling_correction_ids, correction_binding=source.correction_binding)
     _require(expected == (source.correction_update_operation, source.original_active_ranges,
         source.correction_active_range, source.correction_commitment), 'piece_correction_active_range_binding')
     return next(s for s in _corrected_source_set(source.original, source.correction, as_of=source.as_of,
             prior_corrections=source.prior_corrections, answer_sources=source.answer_sources,
             circumstance_control=source.circumstance_control,
-            direct_feeling_correction_ids=source.direct_feeling_correction_ids).sources
+            direct_feeling_correction_ids=source.direct_feeling_correction_ids, correction_binding=source.correction_binding).sources
         if s.envelope.source_role == 'USER_INTERPRETATION_CORRECTION'
         and s.envelope.source_record_id == source.correction.correction_id)
 
@@ -979,7 +1058,7 @@ def relative_feeling_anchor_blocks(meaning, plan):
             or anchor.answer_id != source.supplemental.answer_id
             or meaning.original is None or type(meaning.supplemental) is not PieceSupplementalMeaning
             or len(meaning.supplemental.graph.nodes) != 1
-            or len(plan.original_plan.block_node_ids) != 2
+            or len(plan.original_plan.block_node_ids) != 1
             or len(plan.supplemental_plan.block_node_ids) != 1
             or meaning.original.role_bindings or meaning.supplemental.role_bindings):
         return None
@@ -987,12 +1066,12 @@ def relative_feeling_anchor_blocks(meaning, plan):
     memo, action = record['memo'], record['memo_action']
     answer = source.supplemental.answer_text_private
     start, end = anchor.event_range
-    if (not memo or not action or not answer.startswith('その時は')
+    if (not memo or action or not answer.startswith('その時は')
             or meaning.supplemental.graph.nodes[0].value != answer
             or not 0 <= start < end <= len(memo)):
         return None
     event = memo[start:end]
-    if (memo.find(event) != start or memo.find(event, start + 1) != -1 or event in action
+    if (memo.find(event) != start or memo.find(event, start + 1) != -1
             or re.search(r'[\r\n。！？!?「」『』]', event)):
         return None
     return answer, event + answer[len('その'):]
@@ -1085,7 +1164,7 @@ def build_refined_meaning(request):
             prefix = source.prior_corrections[:i]
             op, ranges, active_range, commitment = corrected_active_ranges(
                 original, previous, as_of=source.as_of, prior_corrections=prefix, answer_sources=source.answer_sources,
-                circumstance_control=source.circumstance_control)
+                circumstance_control=source.circumstance_control, correction_binding=source.correction_binding)
             if op == 'REVISE':
                 child = replace(source, correction=previous, prior_corrections=prefix,
                     original_active_ranges=ranges, correction_update_operation=op,
@@ -1136,11 +1215,11 @@ def build_refined_meaning(request):
     replacement = None
     compared_prior = False
     if source.compared_reply_question_id is not None:
-        from .emlis_question import pending_experience, compared_reply_reasons, _WEIGHING_QUOTED_REVISION, _REASON_PART
-        scene = pending_experience(record.get('memo') or '', record.get('memo_action') or '')
+        from .emlis_question import _REPEAT_OCCASION, compared_reply_reasons, _WEIGHING_QUOTED_REVISION, _REASON_PART
+        occasion = _REPEAT_OCCASION.fullmatch((record.get('memo') or '').strip().rstrip('。．.！!'))
         _require(source.compared_reply_question_id == answer.question_id
             and not received_reason and circumstance is None and self_understanding is None
-            and scene and scene.comparison == 'reply', 'piece_refined_question_binding')
+            and occasion is not None, 'piece_refined_question_binding')
         if answer.round_index == 1:
             _require(source.supplemental_update_operation == 'ADD' and not source.effective_round_sources
                 and answer.answer_text_private.removesuffix('。').endswith('からです')

@@ -40,8 +40,8 @@ def event(n, kind, payload, *, eid=None):
 
 
 def snapshot(profile=RUNTIME_PROFILE, tier='free'):
-    original = dict(id=INPUT, created_at='2026-11-09T00:00:00', memo=None,
-        memo_action=ORIGINAL_TEXT, category=['仕事'], emotions=['自己理解'],
+    original = dict(id=INPUT, created_at='2026-11-09T00:00:00', memo=ORIGINAL_TEXT,
+        memo_action='夕方に部屋の窓を開けた。', category=['仕事'], emotions=['自己理解'],
         emotion_details=[dict(type='自己理解', strength='medium')])
     thread = dict(id=THREAD, user_id=OWNER, original_emotion_id=INPUT, revision=8,
         state='COMPLETED', source_snapshot=copy.deepcopy(original), issued_count=0,
@@ -121,7 +121,7 @@ def test_committed_additive_answer_retains_separate_sources_and_explicit_opt_in(
     assert 'PRIVATE' not in json.dumps(line) and ANSWER_TEXT not in repr(saved)
     projected=project_saved_refined_source(saved,opted_in=True)
     assert projected.original.original_text==ORIGINAL_TEXT
-    assert projected.original.saved_original_json==canonical_json_bytes(value['original'])
+    assert projected.original.saved_original_json==canonical_json_bytes(dict(value['original'],memo_action=None))
     assert projected.supplemental==saved.supplemental and projected.supplemental_owner_id==OWNER
     assert projected.supplemental_update_operation=='ADD'
     assert projected.original_commitment!=projected.supplemental_commitment

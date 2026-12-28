@@ -101,6 +101,26 @@ def test_verified_owner_saved_id_and_all_original_fields_are_preserved():
     assert result.record_commitment == 'sha256:' + canonical_sha256_hex(source()['original'])
 
 
+@pytest.mark.parametrize('stage', ['normal_observation', 'pre_question_observation'])
+def test_piece_material_uses_only_thought_but_retains_whole_record_integrity(stage):
+    saved = run(load())
+    view = module().project_saved_original_source(saved, source_stage=stage)
+    assert view.original_text == TEXT
+    assert json.loads(view.saved_original_json) == dict(saved.original_payload(), memo_action=None)
+    assert saved.original_payload()['memo_action'] == ACTION
+    from dataclasses import replace
+    with pytest.raises(ValueError, match='PIECE_CONFLICT'):
+        module().project_saved_original_source(replace(saved, record_commitment='wrong'), source_stage=stage)
+
+
+@pytest.mark.parametrize('empty', [None, '', '   '])
+def test_no_fallback_to_event_if_thought_is_missing(empty):
+    store = Store()
+    store.value['original']['memo'] = empty
+    with pytest.raises(ValueError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+        module().project_saved_original_source(run(load(store)), source_stage='normal_observation')
+
+
 def test_private_original_and_bundle_copies_cannot_mutate_frozen_revision():
     store = Store()
     result = run(load(store))

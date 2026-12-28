@@ -231,7 +231,8 @@ def test_correction_explanation_reaches_normal_preview_visual_save_and_reread(co
     assert '私は仕事を続けたい' not in first['piece_text']
     assert '私は本を読みたい' in first['piece_text']
     if memo_action:
-        assert memo_action in first['piece_text']
+        assert memo_action not in first['piece_text']
+        assert case['snapshot']['original']['memo_action'] == memo_action
     assert ('私は家族を守りたい' in first['piece_text']) == (operation == 'REVISE')
     assert '少し安心できた' not in first['piece_text'] and 'ではなく' not in first['piece_text']
     # The reply remains unassessed; Piece's own source proof does not rewrite

@@ -14,6 +14,7 @@ import time
 from uuid import uuid4
 
 import pytest
+from test_emlis_two_preparations import consent as consent
 
 from cocolon_meaning_experience_engine.natural_reply import NaturalReply
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE
@@ -151,16 +152,17 @@ def prepare_answer_update(db, monkeypatch, operation, *, tier='premium', resolve
 @pytest.mark.parametrize('tier',['free','plus','premium'])
 @pytest.mark.parametrize('operation',['REVISE','WITHDRAW'])
 def test_genuine_one_answer_update_reaches_preview_visual_save_and_same_reread(
-        answer_update_db,monkeypatch,tier,operation):
+        answer_update_db,monkeypatch,tier,operation, consent):
     state = prepare_answer_update(answer_update_db,monkeypatch,operation,tier=tier)
-    blocks = [RETAINED,ACTION] + (['私は家族を守りたい。'] if operation=='REVISE' else [])
+    blocks = [RETAINED] + (['私は家族を守りたい。'] if operation=='REVISE' else [])
     seen = _provider(monkeypatch,state['case_id'],blocks)
+    consent(state['owner'])
     result = _finish_refined_pipeline(answer_update_db,monkeypatch,state,
         visual_change=tier!='free',expected_blocks=blocks)
     assert len(seen)==1 and result['quota_consumptions']==1
     assert result['source_unchanged'] and result['emlis_unchanged']
     wire = json.dumps(seen[0]['prepared'],ensure_ascii=False)
-    assert '仕事を続けたい' not in wire
+    assert ACTION not in wire and '仕事を続けたい' not in wire
     assert '取り消します' not in wire and 'ではなく' not in wire
     assert '記録を受け取る合成の返事' not in wire
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
@@ -172,10 +174,11 @@ def test_genuine_one_answer_update_reaches_preview_visual_save_and_same_reread(
         (folder/(state['case_id']+'.private.json')).write_text(json.dumps(result,ensure_ascii=False,indent=2))
 
 
-def test_genuine_add_keeps_original_and_answer_after_update_extension(answer_update_db,monkeypatch):
+def test_genuine_add_keeps_original_and_answer_after_update_extension(answer_update_db,monkeypatch, consent):
     state = prepare_answer_update(answer_update_db,monkeypatch,'ADD')
-    blocks = [MEMO,ACTION,ANSWERS['ADD']]
+    blocks = [MEMO,ANSWERS['ADD']]
     seen = _provider(monkeypatch,state['case_id'],blocks)
+    consent(state['owner'])
     result = _finish_refined_pipeline(answer_update_db,monkeypatch,state,
         visual_change=True,expected_blocks=blocks)
     assert len(seen)==1 and result['source_unchanged'] and result['quota_consumptions']==1
@@ -293,7 +296,7 @@ def prepare_later_update(answer_update_db, monkeypatch, rounds, operation, tier,
             visual_selection=dict(theme_id=None,aspect_ratio=None,branding_mode=None)),
         counts=dict(q2_start=1,q2_answer=rounds,piece_generation_entry=0,piece_review=0,
             preview_rpc=0,visual_rpc=0,save_rpc=0,external_model_provider=0))
-    blocks=[RETAINED+'誘われたのに、悲しかった。頼まれたのに、寂しかった。',ACTION]
+    blocks=[RETAINED+'誘われたのに、悲しかった。頼まれたのに、寂しかった。']
     if operation=='REVISE': blocks.append('私は家族を守りたい。')
     return state, blocks, calls
 
@@ -325,14 +328,14 @@ def test_update_fixture_sources_precede_their_initial_fixed_analysis_clock(answe
     ([ANSWERS['REVISE'], ANSWERS['ADD']], '',
      ['家族を守りたい', '今は、私は嬉しい。'], ['仕事を続けたい']),
     ([ANSWERS['WITHDRAW'], ANSWERS['ADD']], ACTION,
-     [ACTION, '今は、私は嬉しい。'], ['仕事を続けたい']),
+     ['今は、私は嬉しい。'], ['仕事を続けたい']),
     ([ANSWERS['REVISE'], '「私は家族を守りたい」ではなく「私は資料を読みたい」です。'], ACTION,
-     [ACTION, '資料を読みたい'], ['仕事を続けたい', '家族を守りたい']),
+     ['資料を読みたい'], ['仕事を続けたい', '家族を守りたい']),
     ([ANSWERS['REVISE'], '「私は家族を守りたい」は取り消します。'], ACTION,
-     [ACTION], ['仕事を続けたい', '家族を守りたい']),
+     [RETAINED], ['仕事を続けたい', '家族を守りたい']),
 ])
 def test_effective_prior_updates_reach_normal_author_and_saved_pipeline(
-        answer_update_db, monkeypatch, texts, action, expected_fragments, removed):
+        answer_update_db, monkeypatch, texts, action, expected_fragments, removed, consent):
     from piece_v2_source_adapter import project_saved_refined_source
     from cocolon_meaning_experience_engine.piece_refined import generate_refined_piece
     from cocolon_meaning_experience_engine.piece_v1c import PieceGenerationRequest
@@ -350,11 +353,14 @@ def test_effective_prior_updates_reach_normal_author_and_saved_pipeline(
         state['owner'], state['source_id'], source.original.source_version))
     assert outcome.artifact is not None, outcome.reason_codes
     text = outcome.artifact.piece_text
+    if action:
+        assert action not in text
     for value in expected_fragments:
         assert value in text
     for value in removed:
         assert value not in text
     monkeypatch.setenv('PIECE_MODEL_SOURCE', 'off')
+    consent(state['owner'])
     result = _finish_refined_pipeline(answer_update_db, monkeypatch, state,
         expected_blocks=list(outcome.artifact.body_blocks))
     assert len(calls) == len(texts)+1
@@ -363,7 +369,7 @@ def test_effective_prior_updates_reach_normal_author_and_saved_pipeline(
 
 
 def test_effective_prior_revision_has_separate_model_sources_and_no_withdrawn_author_text(
-        answer_update_db, monkeypatch):
+        answer_update_db, monkeypatch, consent):
     from piece_v2_source_adapter import project_saved_refined_source
     from cocolon_meaning_experience_engine.piece_refined import generate_refined_piece
     from cocolon_meaning_experience_engine.piece_v1c import PieceGenerationRequest
@@ -388,12 +394,13 @@ def test_effective_prior_revision_has_separate_model_sources_and_no_withdrawn_au
     assert [item['role'] for item in material['sources']] == ['ORIGINAL_INPUT', 'SUPPLEMENTAL_ANSWER', 'SUPPLEMENTAL_ANSWER']
     assert len(material['control']['block_partition']) == 3
     wire = messages[1]['content']
-    assert '仕事を続けたい' not in wire and 'ではなく' not in wire
+    assert ACTION not in wire and '仕事を続けたい' not in wire and 'ではなく' not in wire
     assert '家族を守りたい' in wire and '今は、私は嬉しい。' in wire
     assert prepared.private_json == frozen
     ordinary = generate_refined_piece(request)
     assert ordinary.artifact is not None
     seen = _provider(monkeypatch, 'synthetic-effective-prior', list(ordinary.artifact.body_blocks))
+    consent(state['owner'])
     result = _finish_refined_pipeline(answer_update_db, monkeypatch, state,
         expected_blocks=list(ordinary.artifact.body_blocks))
     assert len(seen) == 1 and result['quota_consumptions'] == 1
@@ -451,15 +458,16 @@ def test_effective_round_fence_rejects_changed_prefix_without_piece_side_effects
 @pytest.mark.parametrize('rounds', [2, 3])
 @pytest.mark.parametrize('operation', ['REVISE', 'WITHDRAW'])
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
-def test_latest_later_exact_update_keeps_one_selected_answer(answer_update_db, monkeypatch, rounds, operation, tier):
+def test_latest_later_exact_update_keeps_one_selected_answer(answer_update_db, monkeypatch, rounds, operation, tier, consent):
     db=answer_update_db
     state,blocks,calls=prepare_later_update(db,monkeypatch,rounds,operation,tier)
     seen=_provider(monkeypatch,state['case_id'],blocks)
+    consent(state['owner'])
     result=_finish_refined_pipeline(db,monkeypatch,state,visual_change=tier!='free',expected_blocks=blocks)
     assert len(calls)==rounds+1 and len(seen)==1
     assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions']==1
     wire=json.dumps(seen[0]['prepared'],ensure_ascii=False)
-    assert '仕事を続けたい' not in wire
+    assert ACTION not in wire and '仕事を続けたい' not in wire
     assert '今は、私は嬉しい。' not in wire and '今は、私は怖い。' not in wire
     assert result['detail']['piece_text']=='\n\n'.join(blocks)
 
@@ -505,7 +513,7 @@ def test_later_update_sql_refuses_changed_chain_without_effects(answer_update_db
 
 
 @pytest.mark.parametrize('operation',['REVISE','WITHDRAW'])
-def test_later_update_uses_normal_existing_author_with_selector_off(answer_update_db,monkeypatch,operation):
+def test_later_update_uses_normal_existing_author_with_selector_off(answer_update_db,monkeypatch,operation, consent):
     from piece_v2_source_adapter import project_saved_refined_source
     state,blocks,_=prepare_later_update(answer_update_db,monkeypatch,3,operation,'free')
     handoff=run(PieceSavedSourceAdapter().resolve_refined_handoff('Bearer '+state['token'],state['source_id'],
@@ -516,10 +524,11 @@ def test_later_update_uses_normal_existing_author_with_selector_off(answer_updat
     outcome=generate_refined_piece(PieceGenerationRequest('normal-later',source,state['owner'],state['source_id'],source.original.source_version))
     assert outcome.artifact, outcome.reason_codes
     text=outcome.artifact.piece_text
-    assert '仕事を続けたい' not in text and ACTION in text
+    assert '仕事を続けたい' not in text and ACTION not in text
     assert ('家族を守りたい' in text)==(operation=='REVISE')
     monkeypatch.setenv('PIECE_MODEL_SOURCE','off')
     from piece_model_source import application_piece_model_source
     assert application_piece_model_source() is None
+    consent(state['owner'])
     result=_finish_refined_pipeline(answer_update_db,monkeypatch,state,expected_blocks=list(outcome.artifact.body_blocks))
     assert result['source_unchanged'] and result['quota_consumptions']==1

@@ -12,7 +12,7 @@ import re
 
 from piece_v2_contract import PieceContractError
 from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
-from piece_v2_safe_transform import anonymous_outing_blocks, review_piece_source_text
+from piece_v2_safe_transform import review_piece_source_text
 
 
 # Inflection is used for matching only, never for generating an account.
@@ -2069,8 +2069,6 @@ def _diary_outcome_blocks(memo, action, *, grouped=False):
         return attempt
     if len(action) > 97:
         return None
-    if outing := anonymous_outing_blocks(memo, action):
-        return outing
     if corrected := _rechecked_action(memo, action):
         return corrected
     if message := _message_progress(memo, action):
@@ -2204,7 +2202,6 @@ def linked_diary_fields(source, *, grouped=False):
         choice = (_continuation_key(memo) if memo.removesuffix('、').endswith('何もしたくなくて') else memo)
         recipient = _help_recipient_pair(memo, action) or _exchange_and_reaction(memo, action)
         if (not recipient and not family_check and not rewrite_count and not repeated_work
-                and not anonymous_outing_blocks(memo, action)
                 and not uncertainty and not empty_handed
                 and _ACTOR_OR_CONTROL.search(source.original_text) and not (
                 (_daily_pair(memo, action) or _daily_choice(choice, action)

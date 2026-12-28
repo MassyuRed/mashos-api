@@ -297,33 +297,6 @@ def _same_written_measure(memo, action, fields):
                 or (len(action) <= 96 and _state_and_activity(memo, action, measured_only=True)))
 
 
-def _aligned_outing_fields(source, slots, fields):
-    """Recover a merged two-line thought followed by two exact copies of the action."""
-    from piece_v2_safe_transform import anonymous_outing_blocks
-
-    original = source['original']
-    memo, action = original.get('memo'), original.get('memo_action')
-    if (type(memo) is not str or type(action) is not str or len(memo) > 160 or len(action) > 97
-            or source.get('text_fields') != {'memo': memo, 'memo_action': action}
-            or fields['memo_1'] != action or fields['memo_action_2'] != action):
-        return fields
-    lines = anonymous_outing_blocks(memo, action)
-    if not lines or len(lines) != 3:
-        return fields
-    first, second, _ = lines
-    merged = fields['memo_0']
-    if (merged != first + second or memo not in (first + '\n' + second, first + '\r\n' + second)
-            or action in merged):
-        return fields
-    spans = (('memo', 0, first), ('memo', len(memo) - len(second), second), ('memo_action', 0, action))
-    for slot, (name, start, text) in zip(slots.values(), spans, strict=True):
-        if (slot.get('source_role') != source['role'] or slot.get('source_id') != source['source_id']
-                or slot.get('field_path') != name or slot.get('literal') != text
-                or (slot.get('scalar_start'), slot.get('scalar_end')) != (start, start + len(text))):
-            return fields
-    return dict(memo_0=merged[:len(first)], memo_1=merged[len(first):], memo_action_2=fields['memo_action_2'])
-
-
 def _aligned_diary_fields(material, slots, fields):
     """The author sometimes repeats the exact action before a reflection.
 
@@ -337,8 +310,7 @@ def _aligned_diary_fields(material, slots, fields):
     )
 
     control = material['control']
-    outing = tuple(slots) == ('memo_0', 'memo_1', 'memo_action_2')
-    if (not (outing or tuple(slots) == ('memo_0', 'memo_action_1')) or len(material['sources']) != 1
+    if (tuple(slots) != ('memo_0', 'memo_action_1') or len(material['sources']) != 1
             or control.get('realization_profile') != MODEL_MEMO_SELECTION_PROFILE
             or control.get('source_stage') != 'normal_observation'
             or control.get('requested_format') not in (None, 'short_essay')
@@ -349,8 +321,6 @@ def _aligned_diary_fields(material, slots, fields):
     if (type(original) is not dict or source.get('role') != 'ORIGINAL_INPUT'
             or source.get('source_id') != original.get('id')):
         return fields
-    if outing:
-        return _aligned_outing_fields(source, slots, fields)
     for slot, name in zip(slots.values(), ('memo', 'memo_action'), strict=True):
         text = original.get(name)
         allowed = (r'(?:[一-龥々ぁ-んァ-ヴー、。0-9０-９]|(?<=[0-9０-９])km|'
