@@ -1,0 +1,140 @@
+"""Build and re-prove a short essay from the entire submitted thought.
+
+The boundary is the saved field. A paragraph break is a layout hint, never
+permission to finish the author's sentence, select a subset or infer a speaker.
+"""
+from __future__ import annotations
+
+import hashlib
+import re
+import unicodedata
+
+from cocolon_meaning_experience_engine.piece_source import (
+    SAVED_PIECE_PARAGRAPH_BREAK, _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
+)
+from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
+from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
+from piece_v2_contract import PieceContractError
+from piece_v2_generation import PieceSourceSnapshot, saved_original_short_memo_piece
+from piece_v2_safe_transform import review_piece_source_text
+
+_STOPS = tuple('。！？!?')
+_TURN = ('ただ、', 'ただし', 'しかし', '一方', 'それでも', 'けれど', 'でも、', 'ところが', 'だから')
+# A named creator attached to a work can be elided without assigning the
+# action to the narrator. Do not delete a repeated referent or edit a quote.
+_CREATOR = re.compile(
+    r'(?P<label>[ァ-ヶー]{2,24})が(?P<verb>(?:作成|出力|生成|公開|投稿|掲載|発表|配信)した|書いた|描いた|撮った)'
+    r'(?=文章|文字列|文面|記事|言葉|作品|動画|画像|写真|絵|曲|詩|短編|物語)')
+# A literal projection has no independent proof of an identity or of
+# the narrator's right to publish another person's sensitive details.
+_IDENTIFIER = re.compile(
+    r'(?:本名|氏名|名前|住所|自宅の場所|学校名|勤務先|勤め先|電話番号|口座(?:番号)?|暗証番号|マイナンバー|'
+    r'パスワード|認証コード|個人情報|カード番号|メールアドレス|パスポート番号|SNSのID|'
+    r'(?:彼女?|友人|友達|同級生|私)の(?:会社|学校|職場))'
+    r'\s*(?:[はが:=]\s*)(?!教え|言え|言わ|知ら|書[きかけ]|分から|わから|秘密|内緒|変わ|変え|まだ|ない)'
+    r'(?:[A-Za-z0-9一-龥々ァ-ヶー]{2}|[ぁ-ゖ]{2,10}(?:です|だよ|という|$))'
+    r'|(?:Mr|Ms|Mrs|Dr)\.?\s+[A-Z][a-z]{1,20}'
+    r'|(?:^|[\s、。！？])(?:[一-龥々]{3,6}|[ァ-ヶー]{2,16})(?:が|は)(?:訪ねて|迎えに|挨拶し|話しかけ|声をかけ)'
+    r'|[A-Z][a-z]{1,20}\s+[A-Z][a-z]{1,20}(?=[^A-Za-z]|$)')
+_RELATION = r'(?:彼女?|家族|友人|友達|同級生|先輩|後輩|同僚|上司|知人|親友|兄|弟|姉|妹|父|母)'
+_ASSOCIATED_DETAIL = re.compile(
+    _RELATION + r'(?:の(?:[一-龥々]{4,8}|[一-龥々]{2,5}[ァ-ヶー]{2,8})(?=[はがをにともへ、。]|$)'
+    r'|の[ァ-ヶー]{2,16}(?:(?:が|は)(?:来|話|言|帰|出|連絡|訪|迎|笑|泣|合格)|[とに](?:会|話|連絡|遊))'
+    r'|(?:が|は|の)[^。！？\r\n]{0,24}?(?:と診断され|と診断を受け|で入院し|で通院し|妊娠中だ|横領(?:し|を)|窃盗(?:し|を)|逮捕され|'
+    r'(?:うつ病|鬱病|統合失調症|双極性障害)(?:だ|です|にな)|病歴は|診断名は|カルテ番号は))')
+_PERSON = re.compile(r'[一-龥々ぁ-ゖァ-ヶーA-Za-z](?:さん|さま|様|くん|ちゃん|君|氏|先生)')
+_COMMON = re.compile(
+    r'の先生|たくさん|皆さん|みなさん|お疲れ(?:様|さま)|ごちそう(?:様|さま)|彼氏|お(?:父|母|兄|姉)さん|'
+    r'お(?:ばあ|じい|兄|姉|にい|ねえ)ちゃん|赤ちゃん|(?:ただ|[はをにで、])ちゃんと')
+_QUOTES = {'「': '」', '『': '』', '（': '）', '(': ')', '“': '”'}
+
+
+def _intact_line(line):
+    """Keep only complete quotation scopes inside an individual layout unit."""
+    stack = []
+    for char in line:
+        if char in _QUOTES:
+            stack.append(_QUOTES[char])
+        elif char in _QUOTES.values() and (not stack or stack.pop() != char):
+            return False
+    return not stack and '"' not in line
+
+
+def _blocks(lines):
+    """Keep the strongest two boundaries, preferring changes of direction."""
+    if len(lines) <= 3:
+        return lines
+    # Merge adjacent short lines first. Never fuse two bare words.
+    groups = list(lines)
+    while len(groups) > 3:
+        index = min(range(1, len(groups)), key=lambda i: (
+            groups[i].startswith(_TURN), len(groups[i - 1]) + len(groups[i])))
+        gap = '' if groups[index - 1].endswith(_STOPS) else '　'
+        groups[index - 1:index + 1] = [groups[index - 1] + gap + groups[index]]
+    return tuple(groups)
+
+
+def private_note_details(text: str) -> bool:
+    normalized = unicodedata.normalize('NFKC', text)
+    joined = ''.join(normalized.split())
+    return any(_IDENTIFIER.search(view) or _ASSOCIATED_DETAIL.search(view)
+               or _PERSON.search(_COMMON.sub(' ', view))
+               for view in (normalized, joined))
+
+
+def _clear(text):
+    check_existing_detectors(text)
+    normalized = unicodedata.normalize('NFKC', text)
+    return (review_piece_source_text(text).decision == 'unchanged'
+            and not private_note_details(text) and not _role_bindings(normalized))
+
+
+def saved_submitted_note(source: PieceSourceSnapshot) -> PieceArtifact | None:
+    """An original-only layout plan. Never accepts or repairs a model candidate."""
+    if (type(source) is not PieceSourceSnapshot or not source.owner_id or not source.saved_input_id
+            or type(source.original_text) is not str
+            or source.source_role != 'original' or source.saved_original_json is None
+            or source.source_stage not in ('normal_observation', 'pre_question_observation')):
+        return None
+    try:
+        record, _, fields = _saved_field_bounds(source)
+        if len(fields) != 1 or fields[0][0] != 'memo' or record['memo_action'] is not None:
+            return None
+        raw = source.original_text
+        if not any(c.isalpha() for c in raw) or len(''.join(raw.split())) > ENVELOPES['short_essay'][1]:
+            return None
+        lines = tuple(s.strip() for s in SAVED_PIECE_PARAGRAPH_BREAK.split(raw) if s.strip())
+        if not lines or not all(_intact_line(line) for line in lines):
+            return None
+        creator = _CREATOR.match(lines[0])
+        if len(lines) <= 3 and not creator and raw.count('「') < 2:
+            if all(line.endswith(_STOPS) for line in lines):
+                return None
+            # Keep established editorial plans for memos they already cover.
+            if saved_original_short_memo_piece(source, verbatim_blocks=lines) is not None:
+                return None
+        _selected_feeling_bindings(source, (), ())
+        if not _clear(raw) or not _clear(''.join(lines)):
+            return None
+        if creator:
+            if unicodedata.normalize('NFKC', ''.join(raw.split())).count(creator['label']) != 1:
+                return None
+            verb = creator['verb']
+            passive = {'書いた': '書かれた', '描いた': '描かれた', '撮った': '撮られた'}
+            first = passive.get(verb, verb[:-2] + 'された') + lines[0][creator.end():]
+            lines = (first, *lines[1:])
+        blocks = _blocks(lines)
+        text = '\n\n'.join(blocks)
+        if not _clear(text) or not _clear(''.join(text.split())):
+            return None
+        artifact = PieceArtifact(blocks, text, hashlib.sha256(text.encode()).hexdigest(),
+                                 'short_essay', ('short_essay',))
+        validate_candidate_text(artifact.content_payload())
+        return artifact
+    except PieceContractError:
+        return None
+
+
+def creator_label(source: PieceSourceSnapshot) -> str | None:
+    match = _CREATOR.match(source.original_text.lstrip())
+    return match['label'] if match else None

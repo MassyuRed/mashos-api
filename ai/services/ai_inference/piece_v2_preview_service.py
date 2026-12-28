@@ -167,8 +167,15 @@ def _prepare_model_inputs(handoff, value):
 
 
 def _literal_original(handoff, value):
-    if type(handoff) is PieceSavedHandoff and value['requested_format'] is None and 'fit' not in value:
-        return saved_original_literal_piece(_project_handoff_source(handoff))
+    if type(handoff) is not PieceSavedHandoff or 'fit' in value:
+        return None
+    from piece_v2_submitted_note import saved_submitted_note
+    requested = value['requested_format']
+    if requested is None:
+        source = _project_handoff_source(handoff)
+        return saved_submitted_note(source) or saved_original_literal_piece(source)
+    if requested == 'short_essay' and handoff.original.subscription_tier == 'premium':
+        return saved_submitted_note(_project_handoff_source(handoff))
     return None
 
 
