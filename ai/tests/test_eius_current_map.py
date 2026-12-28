@@ -128,7 +128,11 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
 
 
 @pytest.mark.parametrize('tier', ['plus', 'premium'])
-def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_source, monkeypatch, tier):
+@pytest.mark.parametrize('note', [
+    '織り機を買ったのは、家でも練習したかったからです。',
+    '家でも練習したくて、織り機を買いました。',
+])
+def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_source, monkeypatch, tier, note):
     from test_eius_observation import bind_eius, install_eius
     from test_emlis_natural_reply_application import _synthetic_provider_consent
     from emlis_thread_service import EmlisThreadService, Q3_PROFILE
@@ -194,7 +198,7 @@ def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_sourc
         original = read()
         observation = dto['current_observation']
         saved = run(updates.reread(service, owner, dto['thread_id'], target_event_id=observation['event_id'],
-            target_text='織り機を買った', explanation='織り機を買ったのは、家でも練習したかったからです。',
+            target_text='織り機を買った', explanation=note,
             expected_revision=dto['revision'], idempotency_key='test'))
         assert saved['state'] == 'ready'
         def change(action, index, explanation=None):
@@ -202,6 +206,9 @@ def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_sourc
                       expected_revision=saved['revision'] + index, explanation=explanation))['ok']
         active = read()
         assert '家でも練習したかった' in active['content_text'] and active['map_context'] == original['map_context']
+        assert '家でも練習したかった' in active['meta']['nodes'][0]['explanation']
+        assert '家でも練習したかった' in active['meta']['edges'][0]['explanation']
+        assert active['meta']['nodes'][1] == original['meta']['nodes'][1]
         change('pause', 0)
         assert read() == original
         change('resume', 1)
@@ -209,8 +216,32 @@ def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_sourc
         change('edit', 2, '織り機を買ったのは、家族にも教えたかったからです。')
         after = read()
         assert '家族にも教えたかった' in after['content_text'] and '家でも練習' not in str(after)
-        change('delete', 3)
+        change('edit', 3, '練習の間を空けたくなくて織り機を買った')
+        revised = read()
+        assert '練習の間を空けたくなかった' in revised['content_text']
+        assert '練習の間を空けたくなかった' in revised['meta']['edges'][0]['explanation']
+        assert '家族にも教え' not in str(revised) and '家でも練習' not in str(revised)
+        change('delete', 4)
         assert read() == original
+
+
+@pytest.mark.parametrize('note,reason', [
+    ('練習の時間を守りたいので、私は係を断りました。', '練習の時間を守りたかった'),
+    ('係を断ったのは、練習の時間を守りたいからです。', '練習の時間を守りたかった'),
+    ('演奏に集中したくて、係を断りました。', '演奏に集中したかった'),
+    ('家族との時間を減らしたくなくて係を断った。', '家族との時間を減らしたくなかった'),
+    ('友人が演奏に集中したくて、係を断りました。', None),
+    ('演奏に集中したくて、係を断らなかった。', None),
+    ('演奏に集中したくて、係を断る予定だ。', None),
+    ('演奏に集中したくて、係を断った。訂正、断っていない。', None),
+    ('演奏に集中したくて、係を断ったと聞いた。', None),
+    ('重たくて係を断った。', None),
+    ('冷たいから係を断った。', None),
+    ('ありがたくて、係を断った。', None),
+])
+def test_the_linked_wish_belongs_to_the_author_and_only_this_choice(note, reason):
+    choice = _written_choice({'memo': '時間がないので、私は係を断りました。'}, 'memo')
+    assert projection._reason(choice, note) == (('係を断った', reason) if reason else None)
 
 
 @pytest.mark.parametrize('reason, draft, expected', [

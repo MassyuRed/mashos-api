@@ -83,7 +83,10 @@ def _save_deep_answers(db, monkeypatch, *, quote, scene, theme_body, answers_by_
                 root, = unit['evidence']
                 field = root['field']
                 parts = {part: key for (owner, key), part in choices.items() if owner == field}
-                if len(parts) >= 3 and (''.join(parts) == root['quote'] or root['quote'].count('訂正') >= 2):
+                # A newline is not an allowed quote character. Select the
+                # two original lines separately, in their original order.
+                paired_lines = len(parts) == 2 and '\n'.join(parts) == root['quote']
+                if paired_lines or (len(parts) >= 3 and (''.join(parts) == root['quote'] or root['quote'].count('訂正') >= 2)):
                     refs = [dict(field=field, quote=key) for key in parts.values()]
                     node['units'] = [dict(evidence=refs[i:i+4]) for i in range(0, len(refs), 4)]
             if record_action:

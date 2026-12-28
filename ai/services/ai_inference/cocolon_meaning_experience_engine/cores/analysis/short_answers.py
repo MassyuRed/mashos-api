@@ -200,10 +200,14 @@ _PAST_DISH = rf'(?:メニューに(?:は)?)?{_DISH}が(?:なかった|あった|
 _FOOD_CHECK = re.compile(
     r'(?:料理の)?(?:量|値段|価格|辛さ|味付け|大きさ|ボリューム|食材|材料|調理方法|調理法)'
     r'|(?:使われている|使っている)(?:食材|材料)|何が入っているか|どのくらい辛いか')
+_BOOK_CHECK = re.compile(
+    r'(?:本の)?(?:表紙|裏表紙|帯|目次|あらすじ|まえがき|前書き|あとがき|後書き|書き出し|冒頭|'
+    r'最初の(?:ページ|数ページ|一文|一章|章)|はじめに|開いたページ|序章|著者紹介|ページ数|文字の大きさ)')
 _STUDY_PREP = r'(?:予習の|予習(?:を)?する|事前資料を(?:読む|読んでおく)|事前課題を(?:する|終える))'
 _PAST_PREP = rf'{_STUDY_PREP}時間が(?:なかった|取れなかった|足りなかった|あった|取れた)'
+_READING_TASK = r'(?:課題図書|指定された本|その本|本)を(?:読む|読んでおく|読み終える|読み切る)'
 _READING_PREP = (
-    r'(?:課題図書|指定された本|その本|本)を(?:読む|読んでおく|読み終える|読み切る)時間が(?:なかった|取れなかった)'
+    rf'{_READING_TASK}時間が(?:なかった|取れなかった|足りなかった|取れた|あった)'
     r'|(?:課題図書|指定された本|その本|本)を(?:まだ)?(?:読み終えていなかった|読み切れなかった)')
 _EVENT_PRICE = r'(?:チケット代|入場料|入館料|観覧料|参加費|会費|食事代)'
 _TRAVEL_COST = r'(?:往復の)?交通費'
@@ -282,6 +286,14 @@ _COMMUNITY_DETAIL = re.compile(
 _MORNING_VALUE = '翌朝の支度に使える時間を見積もる手がかり'
 
 
+def plain_past(clause):
+    """Retain polarity and aspect when reading a complete polite past reply."""
+    for ending, plain in _REASON_ENDINGS:
+        if ending.endswith('した') and clause.endswith(ending):
+            return clause.removesuffix(ending) + plain
+    return clause
+
+
 def _record_reasons(question, text):
     # The question identifies which step is meant. _decision checks its
     # complete wording, source, and exact span again before making a link.
@@ -316,15 +328,25 @@ def _record_reasons(question, text):
                     (re.search(r'(?:休日の?出勤|休日勤務|臨時出勤)を頼まれ', question)
                      and _SHIFT_REASON.fullmatch(clause)))
     if extra:
-        def why(part):
-            clause = _reason_clause(part)
+        def checked_reason(clause):
             if extra(clause):
+                return clause
+            # Inflect only a complete answer licensed by this question.
+            # The saved answer and the span used as proof remain verbatim.
+            candidate = plain_past(clause)
+            if candidate != clause and extra(candidate):
+                return candidate
+
+        def why(part):
+            if clause := checked_reason(_reason_clause(part)):
                 return (clause,)
             return _joined_reasons(part)
 
         def revise(reasons, old, new):
-            if reasons == (old,) and new != old and extra(new):
-                return (new,)
+            if len(reasons) == 1 and (old == reasons[0] or checked_reason(old) == reasons[0]):
+                replacement = checked_reason(new)
+                if replacement and replacement != reasons[0]:
+                    return (replacement,)
             return _revise_reason(reasons, old, new)
 
         return _last_answer(text, why, revise=revise)
@@ -486,7 +508,19 @@ def _same_limit_kind(old, new):
            for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK, _PAYMENT_CHECK, _TRIP_CHECK))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK, _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK))
+
+
+def _cue_items(value, checks):
+    # 「あとがき」 contains と inside the noun. A conjunction is a
+    # boundary only when it separates two independently valid items.
+    if checks.fullmatch(value):
+        return [value]
+    for split in re.finditer('と', value):
+        left, right = value[:split.start()], value[split.end():]
+        if left != right and checks.fullmatch(left) and checks.fullmatch(right):
+            return [left, right]
+    return []
 
 
 def _theme(theme, question, text):
@@ -506,7 +540,7 @@ def _theme(theme, question, text):
             if revised == (*previous[:2], new):
                 return revised
             return
-        terms = previous[2].split('と')
+        terms = _cue_items(previous[2], _BOOK_CHECK) or previous[2].split('と')
         if len(terms) != 2 or terms.count(old) != 1 or new in terms:
             return
         if read(old) != (*previous[:2], old) or read(new) != (*previous[:2], new):
@@ -736,14 +770,16 @@ def _single_theme(theme, question, text):
     # Keep a question about the weather separate from an actual forecast,
     # and a planned trip separate from an invitation already answered.
     for scene, checks, heading, criterion in (
+            ('library', _BOOK_CHECK, '図書館で気になる本を見つけたとき', '読むかどうかを決める前に見るの'),
             ('food', _FOOD_CHECK, '初めての料理を選ぶとき', '注文する前に知っておきたいの'),
             ('money', _PAYMENT_CHECK, '限られた予算の使い道', '使い道を決める前に確かめたい支払い'),
             ('weather', _WEATHER_CHECK, '天気によって外出の予定が変わりそうなとき', '出かけるかどうかを決める前に確かめたいの'),
             ('long_trip', _TRIP_CHECK, '行ってみたい場所への旅', '旅の計画を立てる前に知っておきたいの')):
         if matches(scene, 'cue'):
             cue = re.sub(r'を?(?:(?:確認し|確かめ|調べ)(?:ておき)?(?:たい|ます)|知りたい|知っておきたい)$', '', value)
-            items = cue.split('と')
-            if 1 <= len(items) <= 2 and len(set(items)) == len(items) and all(checks.fullmatch(s) for s in items):
+            if scene == 'library':
+                cue = re.sub(r'を(?:見ます|見る|読みます|読む|読んでみます|確認します|確かめます)$', '', value)
+            if _cue_items(cue, checks):
                 return heading, criterion, cue
     if matches('review', 'cue'):
         recall = re.sub(r'を?(?:自力で)?思い出し(?:てみ)?(?:たい|ます)$', '', value)
@@ -798,7 +834,7 @@ def _reply_evidence(text, question, link, proof):
     selected = _decision(text, question, link['start'], link['end'])
     if not selected:
         return
-    clauses = text.rstrip('。').split('。')
+    clauses = re.split(r'。?\r?\n[ 　]*|。', text.rstrip('。'))
     when = ''
     if delayed := delayed_replies(text):
         last = delayed[-1]

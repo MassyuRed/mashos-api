@@ -10,10 +10,17 @@ import re
 import unicodedata
 
 from cocolon_meaning_experience_engine.piece_source import (
-    SAVED_PIECE_PARAGRAPH_BREAK, _role_bindings, _saved_field_bounds, _selected_feeling_bindings,
+    SAVED_PIECE_PARAGRAPH_BREAK,
+    _role_bindings,
+    _saved_field_bounds,
+    _selected_feeling_bindings,
 )
 from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
-from piece_v2_content_policy import ENVELOPES, check_existing_detectors, validate_candidate_text
+from piece_v2_content_policy import (
+    ENVELOPES,
+    check_existing_detectors,
+    validate_candidate_text,
+)
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import PieceSourceSnapshot, saved_original_short_memo_piece
 from piece_v2_safe_transform import review_piece_source_text
@@ -32,7 +39,7 @@ _IDENTIFIER = re.compile(
     r'パスワード|認証コード|個人情報|カード番号|メールアドレス|パスポート番号|SNSのID|'
     r'(?:彼女?|友人|友達|同級生|私)の(?:会社|学校|職場))'
     r'\s*(?:[はが:=]\s*)(?!教え|言え|言わ|知ら|書[きかけ]|分から|わから|秘密|内緒|変わ|変え|まだ|ない)'
-    r'(?:[A-Za-z0-9一-龥々ァ-ヶー]{2}|[ぁ-ゖ]{2,10}(?:です|だよ|という|$))'
+    r'(?:[「『“"]|[A-Za-z0-9一-龥々ァ-ヶー]{2}|[ぁ-ゖ]{2,10}(?:です|だよ|という|$))'
     r'|(?:Mr|Ms|Mrs|Dr)\.?\s+[A-Z][a-z]{1,20}'
     r'|(?:^|[\s、。！？])(?:[一-龥々]{3,6}|[ァ-ヶー]{2,16})(?:が|は)(?:訪ねて|迎えに|挨拶し|話しかけ|声をかけ)'
     r'|[A-Z][a-z]{1,20}\s+[A-Z][a-z]{1,20}(?=[^A-Za-z]|$)')
@@ -43,21 +50,61 @@ _ASSOCIATED_DETAIL = re.compile(
     r'|(?:が|は|の)[^。！？\r\n]{0,24}?(?:と診断され|と診断を受け|で入院し|で通院し|妊娠中だ|横領(?:し|を)|窃盗(?:し|を)|逮捕され|'
     r'(?:うつ病|鬱病|統合失調症|双極性障害)(?:だ|です|にな)|病歴は|診断名は|カルテ番号は))')
 _PERSON = re.compile(r'[一-龥々ぁ-ゖァ-ヶーA-Za-z](?:さん|さま|様|くん|ちゃん|君|氏|先生)')
+# もちゃんと can be part of a name (ももちゃんと遊んだ). Only a
+# written temporal or degree phrase qualifies the adverb reading here.
+_ADVERB = re.compile(
+    r'(?:(?:^|(?<=[\s、。！？!?]))(?:今|次|今回|今度|今日|昨日|明日|今夜|今朝|今年|来年|来週|最近)(?:も|なら|こそ|より)'
+    r'|(?:^|(?<=[\s、。！？!?はをにで]))(?:もっと|もう少し))ちゃんと')
 _COMMON = re.compile(
     r'の先生|たくさん|皆さん|みなさん|お疲れ(?:様|さま)|ごちそう(?:様|さま)|彼氏|お(?:父|母|兄|姉)さん|'
     r'お(?:ばあ|じい|兄|姉|にい|ねえ)ちゃん|赤ちゃん|(?:ただ|[はをにで、])ちゃんと')
 _QUOTES = {'「': '」', '『': '』', '（': '）', '(': ')', '“': '”'}
+_DOUBLE = ('"', '＂')
+# Only read a standalone family term as a relationship. Do not exempt
+# an arbitrary name ending in さん, or use this view for the visible prose.
+_FAMILY = re.compile(
+    r'(?:^|(?<=[\s、。！？!?]))(?P<prefix>(?:今日|昨日|今朝|昨夜|今夜|朝食|夕飯|夕食)(?:は|も)?|(?:私|僕|うち|実家)の)?'
+    r'お(?P<role>[父母兄姉])さん(?=[がはとのにもをへ、。！？!?]|から|$)')
+_PRIVATE_REQUEST = re.compile(r'(?:公開|投稿|共有|転載)しないで|(?:誰|他の人)にも?言わないで')
+_UNQUOTE = str.maketrans('', '', '「」『』“”"')
+# Keep an unlabelled name out of the new literal layouts. A run of kanji
+# or katakana alone is not a name. Require an interpersonal predicate, a
+# self-introduction or an explicit affiliation with a relative.
+_POSSIBLE_NAME = r'(?:[一-龥々]{3,6}|[ァ-ヶー]{2,16}|[一-龥々]{2,4}[ぁ-ゖァ-ヶー]{2,4})'
+_PERSONAL_CONTEXT = re.compile(
+    _POSSIBLE_NAME + r'(?:[とに](?:会[うえっいわ]|話[しすせ]|連絡|挨拶|声をかけ|電話|遊[びぶん])'
+    r'|[がは](?:迎えに|訪ねて|声をかけ|話しかけ|挨拶し)|と(?:申します|名乗|呼ばれ|紹介し))'
+    r'|[一-龥々]{4,6}が来(?:た|て|ました)'
+    r'|(?:私は|僕は|俺は)?' + _POSSIBLE_NAME + r'です[。！!、]?(?:よろしく|お久しぶり|初めまして|はじめまして|ご無沙汰)'
+    r'|' + _RELATION + r'の(?:[ぁ-ゖ]{2,5}|[一-龥々]{2})[とに](?:会|話|遊|連絡|電話)'
+    r'|(?:お[父母兄姉]さん|家族|父|母|兄|弟|姉|妹)の(?:会社|職場|学校)[はが:=]'
+    r'(?:[一-龥々ァ-ヶーA-Za-z]{3,}|[ぁ-ゖ]{2,10}(?:学園|高校|大学|商事|製作所|株式会社))')
 
 
-def _intact_line(line):
-    """Keep only complete quotation scopes inside an individual layout unit."""
+def _layout_units(lines):
+    """A return inside a quotation is not a new paragraph or speaker."""
+    units = []
     stack = []
-    for char in line:
-        if char in _QUOTES:
-            stack.append(_QUOTES[char])
-        elif char in _QUOTES.values() and (not stack or stack.pop() != char):
-            return False
-    return not stack and '"' not in line
+    for line in lines:
+        if stack:
+            # Keep a visible pause between bare words, but not immediately
+            # after a stop or between a bracket and its content.
+            gap = '' if (units[-1].endswith((*_STOPS, '、', *_QUOTES, *_DOUBLE))
+                         or line.startswith(stack[-1])) else '　'
+            units[-1] += gap + line
+        else:
+            units.append(line)
+        for char in line:
+            if char in _DOUBLE:
+                if stack and stack[-1] == char:
+                    stack.pop()
+                else:
+                    stack.append(char)
+            elif char in _QUOTES:
+                stack.append(_QUOTES[char])
+            elif char in _QUOTES.values() and (not stack or stack.pop() != char):
+                return ()
+    return () if stack else tuple(units)
 
 
 def _blocks(lines):
@@ -77,16 +124,22 @@ def _blocks(lines):
 def private_note_details(text: str) -> bool:
     normalized = unicodedata.normalize('NFKC', text)
     joined = ''.join(normalized.split())
-    return any(_IDENTIFIER.search(view) or _ASSOCIATED_DETAIL.search(view)
-               or _PERSON.search(_COMMON.sub(' ', view))
-               for view in (normalized, joined))
+    return any(_IDENTIFIER.search(view) or _ASSOCIATED_DETAIL.search(view) or _PRIVATE_REQUEST.search(view)
+               or _PERSON.search(_COMMON.sub(' ', _ADVERB.sub(' ', view)))
+               for view in (normalized, joined, joined.translate(_UNQUOTE)))
 
 
 def _clear(text):
     check_existing_detectors(text)
     normalized = unicodedata.normalize('NFKC', text)
-    return (review_piece_source_text(text).decision == 'unchanged'
-            and not private_note_details(text) and not _role_bindings(normalized))
+    relations = _FAMILY.sub(r'\g<prefix>\g<role>', normalized)
+    # Recheck e.g. an illness attributed to お母さん as attributed to 母.
+    if review_piece_source_text(text).decision != 'unchanged' or private_note_details(text):
+        return False
+    if relations != normalized and (review_piece_source_text(relations).decision != 'unchanged'
+                                    or private_note_details(relations)):
+        return False
+    return not _role_bindings(relations)
 
 
 def saved_submitted_note(source: PieceSourceSnapshot) -> PieceArtifact | None:
@@ -103,18 +156,25 @@ def saved_submitted_note(source: PieceSourceSnapshot) -> PieceArtifact | None:
         raw = source.original_text
         if not any(c.isalpha() for c in raw) or len(''.join(raw.split())) > ENVELOPES['short_essay'][1]:
             return None
-        lines = tuple(s.strip() for s in SAVED_PIECE_PARAGRAPH_BREAK.split(raw) if s.strip())
-        if not lines or not all(_intact_line(line) for line in lines):
+        original_lines = tuple(s.strip() for s in SAVED_PIECE_PARAGRAPH_BREAK.split(raw) if s.strip())
+        lines = _layout_units(original_lines)
+        if not lines:
             return None
         creator = _CREATOR.match(lines[0])
-        if len(lines) <= 3 and not creator and raw.count('「') < 2:
+        preserve = (lines != original_lines or any(mark in raw for mark in _DOUBLE)
+                    or _FAMILY.search(raw) or _ADVERB.search(raw))
+        if preserve:
+            compact = ''.join(unicodedata.normalize('NFKC', raw).split()).translate(_UNQUOTE)
+            if _PERSONAL_CONTEXT.search(_ADVERB.sub(' ', compact)):
+                return None
+        if not preserve and len(lines) <= 3 and not creator and raw.count('「') < 2:
             if all(line.endswith(_STOPS) for line in lines):
                 return None
             # Keep established editorial plans for memos they already cover.
             if saved_original_short_memo_piece(source, verbatim_blocks=lines) is not None:
                 return None
         _selected_feeling_bindings(source, (), ())
-        if not _clear(raw) or not _clear(''.join(lines)):
+        if not _clear(raw) or not _clear(''.join(original_lines)):
             return None
         if creator:
             if unicodedata.normalize('NFKC', ''.join(raw.split())).count(creator['label']) != 1:

@@ -79,7 +79,8 @@ _HOME_REASONS = {
 }
 # Keep an explicitly stated wish linked to the completed act in the
 # next field. The full reason still has to match the activity below.
-_THINK = r'(?P<wish>[^。、]{1,42}(?:たい|たくない|ほしい|欲しい))と(?:思って|思い|考えて|考え|(?:思った|考えた)(?:ので|から))'
+_THINK = (r'(?P<wish>[^。、]{1,42}(?:たい|たくない|ほしい|欲しい))'
+          r'(?:(?:ので|から)|と(?:思って|思い|考えて|考え|(?:思った|考えた)(?:ので|から)))')
 _WANT_LINK = re.compile(rf'(?:たく(?:なく)?て|(?:ほし|欲し)くて|ために|ように|{_THINK})、?$')
 _WISH_FOR_OTHERS = re.compile(r'(?P<wish>[^。、]{1,42}(?:ほし|欲し))くて、?(?P<action>[^。]+)')
 _THOUGHT = re.compile(_THINK + r'、?(?P<action>[^。]+)')
@@ -248,6 +249,10 @@ def _read(text, *, same_field=True):
 
 def _read_body(text, *, same_field):
     body, first_person = _ME.subn('', text.removesuffix('。'), count=1)
+    # 「メモしておいた」is also a completed act. Limit this equivalence
+    # to the action, retaining the original evidence and any stated aim.
+    body = re.sub(r'(メモ|記録|録音|録画)して(?:おいた|おきました)$',
+                  r'\1した', body)
     # A second sentence must explicitly explain the first (or point
     # back to it). A synthetic separator between fields is not evidence.
     linked = (_EXPLANATION.fullmatch(body) or _CONSEQUENCE.fullmatch(body)) if same_field else None
@@ -404,6 +409,8 @@ def _distinct(a, b):
 def _aim(use):
     # A setting or a change of wording alone is not a different purpose.
     if use.goal and _NOTE_GOAL.fullmatch(use.note):
+        if use.note == '忘れないように':
+            return 'remember'
         if use.note.endswith(('見てもらうために', '読んでもらうために')):
             return 'share'
         if use.note.endswith(('確認できるように', '見返せるように', '読み返せるように',
@@ -430,6 +437,8 @@ def _same_tool(a, b):
         return
     pair = (a, b)
     if a.goal or b.goal:
+        if {left, right} == {'share', 'remember'}:
+            return _reminder_and_reader(pair, [None, None])
         if {left, right} != {'share', 'reread'}:
             return
         titles = [s.purpose if s.goal else s.note for s in pair]
@@ -452,6 +461,33 @@ def _same_tool(a, b):
                 choice_titles=[s.note for s in pair], choice_summaries=[s.summary for s in pair],
                 flow_titles=[s.note for s in pair], flow_summaries=[s.detail for s in pair],
                 contexts=[['行動の理由', s.note] for s in pair])
+
+
+def _reminder_and_reader(uses, topics):
+    """Two reasons for the same note. Neither implies that someone read it."""
+    a, b = uses
+    named = all(topics) and a.item in _WRITTEN
+    subjects = [_subject(s, t) if named else s.item for s, t in zip(uses, topics, strict=True)]
+    captions = [_caption(s, t if named else None) for s, t in zip(uses, topics, strict=True)]
+    labels = [s.note + ('、' if s.goal else 'ので、') + caption
+              for s, caption in zip(uses, captions, strict=True)]
+    titles = captions if captions[0] != captions[1] else [s.note for s in uses]
+    lines = []
+    for item, s in zip(subjects, uses, strict=True):
+        cause = s.note if s.goal else s.note + 'ので、'
+        lines.append(f'{item}は、{cause}{s.medium}{s.particle}{s.polite}。')
+    reminder = next(i for i, s in enumerate(uses) if _aim(s) == 'remember')
+    other = uses[1 - reminder]
+    reason = other.purpose if other.goal else other.note + 'から'
+    detail = (f'{subjects[reminder]}を忘れないように、{a.medium}{a.particle}{a.polite}。'
+              f'{subjects[1 - reminder]}を同じ{a.medium}{a.particle}{a.past}のは、{reason}です。')
+    if subjects[0] == subjects[1]:
+        detail = (f'{subjects[0]}を忘れないように{a.medium}{a.particle}{a.past}ことがあります。'
+                  f'別のときに同じ方法で残したのは、{reason}です。')
+    return dict(_goal_comparison(a, b), title=f'{a.item}を{a.medium}{a.particle}{a.past}理由',
+                edge=PURPOSES_EDGE, criterion=lines[0], description=''.join(lines), detail=detail,
+                labels=labels, choice_titles=titles, flow_titles=titles,
+                choice_summaries=lines, flow_summaries=lines, contextual=named)
 
 
 def _goal_comparison(a, b):
@@ -819,6 +855,81 @@ def _recording_text(uses, topics):
                 captions=[contrast(i, i+1) for i in range(len(uses)-1)], keys=tools)
 
 
+def _one_medium(uses, topics):
+    """A single medium can serve both a private aim and an intended reader.
+
+    Keep one record per setting and audience. A third record does not
+    establish that the same contrast occurred in both settings.
+    """
+    first = uses[0]
+    if (first.item not in _WRITTEN or first.base not in ('メモする', '書く', '記録する')
+            or len({s.action for s in uses}) != 1 or len(set(topics)) != 2):
+        return
+    aims = [_aim(s) for s in uses]
+    if not set(aims) <= {'reread', 'remember', 'share'}:
+        return
+    readers = [aim == 'share' for aim in aims]
+    if len(set(zip(topics, readers, strict=True))) != len(uses):
+        return
+    rows = [_topic_sentences(s, t, concise=True) for s, t in zip(uses, topics, strict=True)]
+    titles, summaries, details = (list(col) for col in zip(*rows, strict=True))
+    labels = [s.note + ('、' if s.goal else 'ので、') + title for s, title in zip(uses, titles, strict=True)]
+    titles = [label if titles.count(title) > 1 else title for title, label in zip(titles, labels, strict=True)]
+
+    def why(s):
+        return s.note if s.goal else s.note.removesuffix('かった') + 'くて'
+
+    def aim(s):
+        if not s.goal:
+            return s.note.removesuffix('かった') + 'い'
+        if s.note.endswith('もらうために'):
+            return s.note.removesuffix('うために') + 'いたい'
+        if s.note.endswith('ように'):
+            return s.note + 'したい'
+        return re.sub(r'(する|す)ために$', 'したい', s.note)
+
+    def within(indices, *, also=False):
+        i, *rest = indices
+        if not rest:
+            return summaries[i]
+        j, = rest
+        if also:
+            return (f'{_subject(uses[i], topics[i])}も同じ{first.medium}{first.particle}{first.polite}。'
+                    f'{aim(uses[i])[:-1]}かったときと、{aim(uses[j])[:-1]}かったときです。')
+        return summaries[i] + f'{why(uses[j])}残したこともあります。'
+
+    def across(indices):
+        if len(indices) == 1:
+            i, = indices
+            if readers[i]:
+                return f'{_subject(uses[i], topics[i])}は、{why(uses[i])}同じ方法で残したこともあります。'
+            return summaries[i]
+        i, j = indices
+        if readers[i]:
+            return (f'人に向けて残すときも、使ったのは同じ{first.medium}です。'
+                    f'{topics[i]}では{aim(uses[i])}、{topics[j]}では{aim(uses[j])}という思いがありました。')
+        return (f'{_subject(uses[i], topics[i])}は{why(uses[i])}、'
+                f'{_subject(uses[j], topics[j])}は{why(uses[j])}、'
+                f'どちらも{first.medium}{first.particle}{first.polite}。')
+
+    parts = [within([i for i, t in enumerate(topics) if t == topic], also=bool(index))
+             for index, topic in enumerate(dict.fromkeys(topics))]
+    detail = ''.join(across([i for i, reader in enumerate(readers) if reader == kind]) for kind in (False, True))
+    captions = [within([i, i + 1]) if topics[i] == topics[i + 1] else details[i] + summaries[i + 1]
+                for i in range(len(uses) - 1)]
+    if (max(map(len, labels)) > 80 or max(map(len, captions)) > 160
+            or len(parts[0]) > 160 or max(len(''.join(parts)), len(detail)) > 360
+            or max(map(len, summaries + details)) > 120):
+        return
+    return {
+        'title': f'{first.item}を{first.medium}{first.particle}{first.past}理由',
+        'criterion': parts[0], 'description': ''.join(parts), 'detail': detail, 'edge': MEDIA_SERIES_EDGE,
+        'titles': titles, 'labels': labels, 'summaries': summaries, 'details': details,
+        'contexts': [['行動の目的' if s.goal else '選んだ理由', s.note] for s in uses],
+        'captions': captions, 'keys': [s.medium for s in uses],
+    }
+
+
 def media_series(texts, topics):
     """Keep every evidenced use of one activity within the four-anchor limit."""
     from itertools import combinations
@@ -839,7 +950,7 @@ def media_series(texts, topics):
         return
     tools = [s.medium for s in uses]
     if len(set(tools)) < 2 and uses[0].base not in _RECORDING:
-        return
+        return _one_medium(uses, topics)
     for i, j in combinations(range(n), 2):
         if tools[i] == tools[j]:
             if uses[i].base in _RECORDING and _audience(uses[i]) != _audience(uses[j]):
@@ -925,6 +1036,8 @@ def _with_topics(pair, uses, topics):
                     choice_titles=view['titles'], flow_titles=view['titles'], choice_summaries=view['summaries'],
                     flow_summaries=view['details'], contextual=True)
     shared = pair['edge'] == PURPOSES_EDGE
+    if shared and {_aim(u) for u in uses} == {'remember', 'share'}:
+        return _reminder_and_reader(uses, topics)
     if shared and (uses[0].item not in _WRITTEN or not all(topics) or topics[0] == topics[1]
                    or {_aim(u) for u in uses} != {'reread', 'share'}):
         return pair

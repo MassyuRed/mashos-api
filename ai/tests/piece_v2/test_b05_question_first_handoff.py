@@ -14,9 +14,9 @@ from emlis_thread_service import EmlisThreadService, Q3_PROFILE
 from piece_v2_contract import PieceContractError
 from piece_v2_source_adapter import PieceSavedSourceAdapter
 from test_b05_natural_refined_saved_pipeline import _bind, ONE, THREE
-from test_emlis_natural_question_application import natural_questions
+from test_emlis_natural_question_application import natural_questions as natural_questions
 from test_emlis_natural_reply_application import _active_application_owner
-from test_emlis_q3_application import qdb
+from test_emlis_q3_application import qdb as qdb
 
 
 def prepare_question_first(db, monkeypatch, tier, rounds, *, ending=None, failed_saves=0,
@@ -118,11 +118,13 @@ def test_current_source_uses_only_the_final_receipt(qdb, monkeypatch, tier, roun
     '前はいつも一緒に写真を撮っていた友達が、今回は来られないからです。',
     'みんなで撮りに行くのは久しぶりで、前と同じように話せるか心配だったからです。',
 ])
-def test_selected_answer_keeps_the_received_invitation_and_own_reply(
+def test_selected_answer_keeps_the_invitation_in_the_thought_and_excludes_action_dialogue(
         natural_questions, qdb, monkeypatch, answer):
     from dataclasses import replace
     from cocolon_meaning_experience_engine.natural_reply import QWEN_9B_NATURAL_ALIAS
-    from cocolon_meaning_experience_engine.piece_semantic_admission import piece_model_source_plan
+    from cocolon_meaning_experience_engine.piece_semantic_admission import (
+        piece_model_source_plan, prepare_piece_model_request,
+    )
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE, realize_piece_model_artifact
     from piece_v2_preview_service import _model_source_request
 
@@ -160,24 +162,36 @@ def test_selected_answer_keeps_the_received_invitation_and_own_reply(
         request = _model_source_request(saved, {'requested_format': None})
         return piece_model_source_plan(request, realization_profile=profile)
 
-    with pytest.raises(PieceContractError, match='quoted_discourse_not_yet_supported'):
+    # The saved dialogue is needed for freshness, not as an extra Piece
+    # paragraph. Only the actual question licenses this dependent answer.
+    assert handoff.original.original_payload()['memo_action'] == action
+    bound = _model_source_request(handoff, {'requested_format': None})
+    prepared = prepare_piece_model_request(bound, realization_profile=profile)
+    assert 'カレンダー' not in prepared.private_json and '行くよ' not in prepared.private_json
+    assert bound.source.original.original_text == memo
+    assert json.loads(bound.source.original.saved_original_json)['memo_action'] is None
+    with pytest.raises(PieceContractError, match='piece_refined_answer_not_self_contained'):
         plan_for(replace(handoff, received_reason_question_id=None))
     with pytest.raises(PieceContractError, match='piece_refined_question_binding'):
         plan_for(replace(handoff, received_reason_question_id='another-question'))
     meaning, plan = plan_for(handoff)
 
-    def realize(turns, reason):
-        return realize_piece_model_artifact(meaning, plan, body_blocks=(memo, turns, reason),
+    def realize(*blocks):
+        return realize_piece_model_artifact(meaning, plan, body_blocks=blocks,
             tier='plus', requested_format=None, realization_profile=profile)
 
-    assert realize(action, answer).body_blocks == (memo, action, answer)
-    for turns, reason in ((action.replace('友達から', '私から'), answer),
-                          (action.replace('行くよ', '行かないよ'), answer),
-                          (action.replace('と返して', 'と言われて'), answer),
-                          (action.split('。')[0] + '。', answer),
-                          (action, '忙しかったからです。')):
+    assert realize(memo, answer).body_blocks == (memo, answer)
+    for turns in (action, action.replace('友達から', '私から'),
+                  action.replace('行くよ', '行かないよ'), action.replace('と返して', 'と言われて'),
+                  action.split('。')[0] + '。'):
         with pytest.raises(PieceContractError):
-            realize(turns, reason)
+            realize(memo, turns, answer)
+        with pytest.raises(PieceContractError):
+            realize(memo + turns, answer)
+    for blocks in ((memo.replace('誘われた', '誘った'), answer),
+                   (memo, '忙しかったからです。'), (memo,), (answer, memo)):
+        with pytest.raises(PieceContractError):
+            realize(*blocks)
 
 
 @pytest.mark.parametrize('tier,rounds,ending', [

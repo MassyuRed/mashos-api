@@ -2,12 +2,13 @@
 from dataclasses import replace
 
 import pytest
-
+import test_b05_diary_meeting as meeting
 from piece_v2_submitted_note import saved_submitted_note
-from test_b05_diary_meeting import (
-    _finish_saved_request, _request, _saved,
-    consent as consent, saved_piece_db as saved_piece_db, saved_piece_visual_db as saved_piece_visual_db,
-)
+from test_b05_diary_meeting import _finish_saved_request, _request, _saved
+
+consent = meeting.consent
+saved_piece_db = meeting.saved_piece_db
+saved_piece_visual_db = meeting.saved_piece_visual_db
 
 _BRIEF = ['窓を開けると涼しかった。', '昼間より夜の風が好きかも。', 'ただ、外の音は気になる']
 _ESSAY = ['ホシアカリが公開した短編には、昔好きだった風景がいくつも描かれていて、また読み返したくなった。',
@@ -81,9 +82,9 @@ def test_memo_is_proved_from_the_exact_saved_original():
     memo = '\n'.join(_BRIEF)
     source = _request(memo, None, 'plus').source
     assert saved_submitted_note(source) is not None
-    for change in (dict(original_text=memo[:-1]), dict(source_role='supplemental'),
-                   dict(saved_original_json=None), dict(saved_input_id='other'), dict(owner_id=''),
-                   dict(source_stage='refined_observation')):
+    for change in ({'original_text': memo[:-1]}, {'source_role': 'supplemental'},
+                   {'saved_original_json': None}, {'saved_input_id': 'other'}, {'owner_id': ''},
+                   {'source_stage': 'refined_observation'}):
         assert saved_submitted_note(replace(source, **change)) is None
     assert saved_submitted_note(_request(memo, '別の欄', 'free').source) is None
 
@@ -106,10 +107,15 @@ def test_protect_third_party_even_when_a_line_is_unpunctuated(memo):
     assert _note(memo + '。\n気持ちがまとまらない') is None
 
 
-@pytest.mark.parametrize('lines', [_BRIEF, _ESSAY])
+@pytest.mark.parametrize('lines', [
+    _BRIEF, _ESSAY,
+    ['やっと「今日は無理。', '明日ならできる」と言えた。', '少し肩の力が抜けた'],
+    ['本当に"自分のため"にできてるのかな'], ['今日はお母さんと電話した'],
+])
 def test_rebuilt_body_requires_the_same_words_and_redactions(lines):
     import asyncio
     import hashlib
+
     from piece_v2_contract import canonical_json_bytes, canonical_sha256_hex
     from piece_v2_preview_service import PiecePreviewService
     from piece_v2_safety_review import review_prepared_original
@@ -140,3 +146,97 @@ def test_rebuilt_body_requires_the_same_words_and_redactions(lines):
         value['content_payload_hash'] = canonical_sha256_hex(payload)
         edited = replace(prepared, _artifact_json=canonical_json_bytes(value))
         assert asyncio.run(review_prepared_original(edited)) in ('ineligible', 'blocked')
+
+
+# The expected words are written out independently of the layout algorithm.
+_QUOTED_NOTES = (
+    ('「また明日。\n無理しないでね」って言ってくれたのが、ずっと心に残ってる',
+     ['「また明日。無理しないでね」って言ってくれたのが、ずっと心に残ってる']),
+    ('やっと「今日は無理。\r\n明日ならできる」と言えた。\n少し肩の力が抜けた。',
+     ['やっと「今日は無理。明日ならできる」と言えた。', '少し肩の力が抜けた。']),
+    ('まだ迷っている。\n「『やってみたい』って気持ちを、\n大事にしたい」\n今はそう思う',
+     ['まだ迷っている。', '「『やってみたい』って気持ちを、大事にしたい」', '今はそう思う']),
+    ('本当に"自分のため"にできてるのかな', ['本当に"自分のため"にできてるのかな']),
+    ('紙に"今すぐ決めなくてもいい"と書いた。気持ちが軽くなった。',
+     ['紙に"今すぐ決めなくてもいい"と書いた。気持ちが軽くなった。']),
+    ('今日はお母さんと電話した', ['今日はお母さんと電話した']),
+    ('夕飯はお父さんの手料理だった。', ['夕飯はお父さんの手料理だった。']),
+    ('お姉さんからの手紙がうれしかった。まだ返事は書けていない。',
+     ['お姉さんからの手紙がうれしかった。まだ返事は書けていない。']),
+    ('お兄さんが迎えに来てくれて、ほっとした', ['お兄さんが迎えに来てくれて、ほっとした']),
+    ('お母さんが「もう遅いよ。\n明日でいいよ」って笑った。\n少し救われた。',
+     ['お母さんが「もう遅いよ。明日でいいよ」って笑った。', '少し救われた。']),
+    ('苦手なことが少し減った。\n（まだ全部を\n好きにはなれないけど）',
+     ['苦手なことが少し減った。', '（まだ全部を　好きにはなれないけど）']),
+    ('「今日こそ\n歩こう」と思った。\nやっぱり歩けなかった。',
+     ['「今日こそ　歩こう」と思った。', 'やっぱり歩けなかった。']),
+)
+_ADVERB_NOTES = (
+    '今日もちゃんとご飯を食べた', '明日もちゃんと起きたい', '昨日もちゃんと眠れた',
+    '今度こそちゃんと気持ちを伝えたい', '自分の気持ちをもっとちゃんと聞きたい',
+    '今ならちゃんと話せる気がする', '次はもう少しちゃんと準備したい',
+    '今年こそちゃんと日記を続けたい', '昨日よりちゃんと眠れた',
+)
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo,expected', [*_QUOTED_NOTES, *((memo, [memo]) for memo in _ADVERB_NOTES)])
+def test_reread_preserves_quoted_and_ordinary_expressions(
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, expected):
+    action = '別の場所で見本さんと会った。連絡先は sample@example.invalid。'
+    db = saved_piece_visual_db
+    state = _saved(db, monkeypatch, tier, memo, action)
+    consent(state['owner'])
+
+    def no_model(*args, **kwargs):
+        pytest.fail('The complete original thought can be composed locally')
+
+    monkeypatch.setattr('piece_model_source.application_piece_model_source', no_model)
+    result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True, expected_piece_author_calls=0)
+    assert result['original']['memo'] == memo and result['original']['memo_action'] == action
+    assert result['preview']['safety_state'] == result['detail']['content_status'] == 'ready'
+    assert result['detail']['visibility_scope'] == 'private'
+    assert result['detail']['content_payload']['body_blocks'] == expected
+    assert result['preview']['piece_text'] == result['detail']['piece_text'] == '\n\n'.join(expected)
+    assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
+
+
+@pytest.mark.parametrize('memo', [
+    '「帰ろう。\n明日また来よう』', '「ひと息\n（ついて」みよう）', '本当に"大切なのかな',
+    '「明日"こそ\nやろう」"', '「手紙を。\n見本さんに渡したよ」', '「ミ\nカさんと遊んだ」',
+    '「連絡はsample@\nexample.invalidまで」', '本名は"星見ひかる"', '友達の「三角\n晴代」が来た',
+    '名前は"みか"。', '名前は"さくら"だって。', '本名は「あお\nい」。',
+    '「ここからは公\n開しないで」', '「誰にも\n言わないで」と言われた。',
+    'お母さんが妊娠中だと聞いた。', 'お兄さんが肝炎で入院した', 'お母さんの勤務先は見本企画',
+    'お母さんが「電話番号は０９０\n１２３４５６７８」と言った。', 'お父さんの本名は「三角晴代」',
+    '今日はお母さんと見本さんに会った', '今日はお母さんと三角くんに会った', '架空お父さんに連絡した。',
+    'お兄さんは犯罪者だ。', 'お姉さんが「また今度」と言った。\n連絡先はsample@example.invalid',
+    'みかちゃんと話した', 'くみちゃんと遊んだ', '田中ちゃんと歩いた', '今日は友達の花ちゃんと昼食を食べた',
+    '今日ももちゃんと公園に行った', 'ももちゃんと映画を見た', '友達のももちゃんと遊んだ',
+    '今日もちゃんと見本ちゃんと話せた', '今度こそちゃんと友達の見本さんに言いたい',
+])
+def test_grouping_or_family_terms_never_excuse_an_unsafe_or_unbalanced_note(memo):
+    assert _note(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    'お母さんと三角晴代に会った。', '今日もちゃんと三角晴代に挨拶した。', '今日は"三角晴代"と話した。',
+    '「『三角\n晴代』に会えた」と聞いた。', '「三角晴代が\n来たよ」と言われた。',
+    '「三角晴代です。\nお久しぶり」と返事が来た。', 'お兄さんが「私は三角晴代です。\nよろしく」と言った。',
+    'お母さんの会社は見本商事。', 'お母さんは"ミカ"と呼ばれている。',
+    'お父さんのことを"山田太郎"と紹介した。', '今日はお母さんと友達の三角に会えた。',
+    '「ミカ\nと会ったよ」と言われた。', '「友達のゆ\nいと話した」と聞いた。',
+    '「『三角晴代』に\n連絡した」と言った。', '今日もちゃんと星見ひかるに連絡した。',
+])
+def test_reflow_does_not_publish_unlabelled_names(memo):
+    assert _note(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '今日もちゃんと話せた。', '今度こそちゃんと友人に会いたい', 'お母さんと楽しく話した。',
+    '今ならちゃんと素直に話せる気がする', '今日もちゃんと家族に電話した。',
+    '今ならちゃんと「運動不足です」と言える。', 'お父さんの会社は休みだった。',
+    '「自己紹介は、\n緊張する」って言っていた。', '「クリスマスが\n来たよ」って笑った。',
+])
+def test_ordinary_words_in_new_layouts_are_not_names(memo):
+    assert _note(memo) is not None

@@ -51,6 +51,16 @@ def _personal_reason(reason):
                 and source_context_allows_finite_hints(check))
 
 
+def _linked_wish(reason):
+    # Link 「〜したいから」and「〜したくて」to this past decision only.
+    # Keep the negative form intact and require a verbal stem. For
+    # example, 冷たくて and 重たくて are not expressions of intent.
+    wish = re.fullmatch(r'(.{0,46}[いきぎしじちにひびみりえけげせぜてでねへべめれ見来])た(い|くない|くて|くなくて)', reason)
+    if not wish:
+        return reason
+    return wish[1] + ('たくなかった' if wish[2] in ('くない', 'くなくて') else 'たかった')
+
+
 def _reason(choice, explanation):
     target, quote, _, plain, polite = choice
     obj = target + _choice_particle(plain)
@@ -73,12 +83,12 @@ def _reason(choice, explanation):
         # A person may start with the reason. Match the *whole* choice in
         # the same polarity and tense, including its object and particle.
         matched = re.fullmatch(
-            rf'(?:{_SELF}[はが]、?)?(?P<reason>.+?)(?:ので|から)[、 ]?'
+            rf'(?:{_SELF}[はが]、?)?(?P<reason>.+?)(?:(?:ので|から)|(?<=たくて)|(?<=たくなくて))[、 ]?'
             rf'(?:{_SELF}[はが])?{re.escape(obj)}(?:{re.escape(plain)}|{re.escape(polite)})', text)
         if not matched:
             return None
         reason = matched['reason']
-    reason = re.sub(rf'^{_SELF}[はが]', '', reason)
+    reason = _linked_wish(re.sub(rf'^{_SELF}[はが]', '', reason))
     if (not _personal_reason(reason) or reason in quote
             or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
         return None
