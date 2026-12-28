@@ -126,6 +126,42 @@ _UNSAFE = re.compile(
 )
 
 
+# A full answer can already tell us both what happened and why it
+# mattered. Keep its time and viewpoint, even when it changes the scene.
+_TALK = re.compile(
+    rf"(?P<listen>{_OBJECT}(?:話|こと)を[、，]?(?:笑わずに|口を挟まずに|黙って|じっくり|うなずきながら)?"
+    r"(?:最後まで|ゆっくり)?聞いてくれた)|"
+    rf"(?P<laugh>{_OBJECT}(?:話|こと)をせずに[、，]?{_OBJECT}(?:話|こと)で(?:一緒に|二人で)笑えた)|"
+    r"(?P<later>(?:帰り道に|帰りの電車で|帰りのバスで|家に帰ってから|別れたあとに)[、，]?"
+    r"(?:今度は|今度|次は|次に|また)いつ(?:会える|話せる)(?:のかな|かな|だろう)と思った)"
+)
+_ASKED = re.compile(
+    rf"(?P<person>{_PERSON})が(?P<manner>いつもの調子で|いつものように|いつも通りに|いつも通り)"
+    r"(?P<whose>私の|僕の|わたしの)(?P<subject>[一-龥々ァ-ヶーぁ-ん]{1,16})のことを"
+    r"(?P<verb>聞いてきた|聞いてくれた|尋ねてくれた)"
+)
+
+
+def _full_answer(contact, answer):
+    fact = answer.removesuffix("です").removesuffix("から").removesuffix("こと")
+    if re.search(r"訂正|じゃなく|ではなく|違います|と言|指示|命令|誰|本当は", fact):
+        return
+    if heard := _ASKED.fullmatch(fact):
+        if (contact.mood == "平穏"
+                and _TERMS.get(heard["person"], heard["person"]) == contact.who
+                and not _UNSAFE.search(heard["subject"])):
+            return heard
+        return
+    if _UNSAFE.search(fact) or re.search(r"が(?:話|笑|聞)|(?:父|母|人|さん|くん)から", fact):
+        return
+    if moment := _TALK.fullmatch(fact):
+        if moment.lastgroup == "later":
+            if contact.mood in ("悲しみ", "不安"):
+                return moment
+        elif contact.mood in ("喜び", "平穏"):
+            return moment
+
+
 _REACTIONS = {
     "remember": ("喜び", "平穏"),
     "together": ("喜び", "平穏"),
@@ -150,6 +186,10 @@ def answers(scene, words):
     found = []
     for i, word in enumerate(words):
         clean = word.strip().rstrip("。．.")
+        if len(words) == 1:
+            contact = parse(scene.feeling, scene.subject)
+            if detail := _full_answer(contact, clean):
+                return [detail]
         if _UNSAFE.search(clean):
             return
         base = (
@@ -288,6 +328,18 @@ def reading(scene, current, degree, rows, draft):
     topic = rows[2][0] if len(rows) == 3 else ""
     feeling = _feeling(c, degree)
     when = setting + c.occasion + "とき、"
+    if first.re is _ASKED:
+        # The answer explicitly concerns the writer. Switch the viewpoint
+        # without making "my" refer to Emlis, or inferring the caller's intent.
+        asked = {"聞いてきた": "聞かれて", "聞いてくれた": "聞いてもらえて",
+                 "尋ねてくれた": "尋ねてもらえて"}[first["verb"]]
+        return when + f"{first['manner']}{first['subject']}のことを{asked}、" + feeling
+    if first.re is _TALK:
+        if first.lastgroup == "later":
+            return opening + fact + "とき、" + feeling
+        if first.lastgroup == "listen":
+            return when + fact + "んですね。" + feeling
+        return when + fact + "のが、" + feeling
     if first.lastgroup == "remember" and more and more.lastgroup == "expected":
         known = when + more[0] + "のに、" + fact + "んですね。"
         if c.mood == "平穏":

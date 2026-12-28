@@ -276,3 +276,37 @@ def test_no_takeover_of_a_previous_question_or_a_different_strength():
         "prior_answers",
     ):
         assert not moment.messages({"current": current, key: [{}]})
+
+
+@pytest.mark.parametrize("case,answer_text,focus", [
+    (0, "転職してから毎朝早起きしている話を、笑わずに最後まで聞いてくれたことです。", "笑わずに最後まで"),
+    (0, "仕事を辞めた話をせずに、昔のくだらない話で二人で笑えたことです。", "辞めた話をせずに"),
+    (2, "帰り道に、今度はいつ会えるのかなと思ったからです。", "帰り道に"),
+    (2, "家に帰ってから次はいつ話せるかなと思ったからです。", "家に帰ってから"),
+    (3, "母がいつもの調子で私の朝ごはんのことを聞いてきたからです。", "朝ごはん"),
+    (3, "母がいつものように僕の仕事のことを尋ねてくれたからです。", "仕事のことを尋ねてもらえて"),
+])
+def test_answer_can_change_the_time_and_the_focus(case, answer_text, focus):
+    memo, action, _, mood, strength, _ = CASES[case]
+    current = fields(memo, action, mood, strength)
+    source = {"current": current, "current_answers": [
+        {"ai_question_context": moment.read(current).prompt, "text": answer_text}]}
+    draft = "会えた瞬間に、会えた喜びよりも別れへの不安を感じたんですね。二人とも気を遣っていたんですね。"
+    reply = moment.receive(source, draft)
+    assert reply and focus in reply
+    assert all(extra not in reply for extra in ("会えた瞬間", "喜びよりも", "別れへの不安", "二人とも"))
+    if case == 2:
+        assert reply.index(focus) < reply.index("少し寂しかった")
+    if case == 3:
+        assert "電話" in reply and "お母さん" in reply and "ほっとした" in reply
+
+
+@pytest.mark.parametrize("words", [
+    "父がいつものように私の仕事のことを聞いてきたからです。",
+    "母がいつものように友達の朝ごはんのことを聞いてきたからです。",
+    "訂正、母がいつものように私の仕事のことを聞いてきたからです。",
+    "妹が転職の話を最後まで聞いてくれたことです。",
+])
+def test_do_not_take_a_different_person_as_the_caller(words):
+    memo, action, _, mood, strength, _ = CASES[3]
+    assert not moment.rows(moment.read(fields(memo, action, mood, strength)), [words])
