@@ -330,3 +330,25 @@ def test_one_explanation_stays_with_its_own_event_and_never_hides_extra_sources(
         assert not compare(replace(request, writer_material_json=json.dumps({**writer, key: 'keep'})))[0]
     writer['records'][0]['source_updates'] = ['keep']
     assert not compare(replace(request, writer_material_json=json.dumps(writer)))[0]
+
+
+@pytest.mark.parametrize('now,before,keep', [
+    ('友だちに相談した。','友人に相談しました。',True),
+    ('父親に電話で話した。','父に話しました。',True),
+    ('姉に相談した。','妹に相談した。',False),
+    ('母に資料の確認を頼んだ。','父に資料の確認を頼んだ。',False),
+    ('後輩に誘われた。','後輩の資料を見直した。',False),
+    ('佐藤さんと練習した。','高橋さんと練習した。',False),
+    ('佐藤さんを誘った。','佐藤さんと話した。',False),
+    ('佐藤さんと練習した。','佐藤さんと練習しました。',True),
+    ('同僚と後輩に確認した。','同僚と先輩に確認した。',False),
+    ('後輩の資料を見直した。','後輩に資料について確認した。',True),
+    ('友達を誘った。','友人に教えた。',False),
+])
+def test_explanation_stays_with_the_people_and_the_occasion(now, before, keep):
+    history = [dict(input_id='one', original=dict(memo=before, category=['生活']))]
+    row = dict(input_id='one', explanation='時間があったのは、その日だけです。')
+    selected = updates.select_explanations(dict(memo_action=now, category=['生活']), history, [row])
+    assert selected == ([row] if keep else [])
+    assert not updates.select_explanations(dict(memo=now, category=['仕事']), history, [row])
+    assert not updates.select_explanations(dict(memo=now, category=['生活']), [], [row])

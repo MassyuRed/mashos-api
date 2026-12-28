@@ -185,7 +185,8 @@ def _revise_reason(reasons, old, new):
 _HOLD = '返事を保留した'
 _INVITATION_REASON = re.compile(
     r'(?:(?:会費|参加費|食事代)が)?(?:予算(?:内|オーバー)だった|予算を超えていた)'
-    r'|(?:帰りの(?:電車|バス)|終電|最終バス)に間に合(?:った|わなかった|いそうになかった|わないと思った|わなさそうだった)'
+    r'|(?:帰りの(?:電車|バス)|終電|最終(?:電車|バス))に間に合(?:った|わなかった|いそうになかった|わないと思った|わなさそうだった|うか(?:不安|心配)だった)'
+    r'|(?:最終(?:電車|バス)|終電)を逃しそうだった'
     r'|上映時間が長かった'
     r'|(?:久しぶりに|ゆっくり)?(?:会い|話し|顔を合わせ|一緒に過ごし)たかった')
 
@@ -212,6 +213,11 @@ _SHIFT_PRIORITY = re.compile(
     r'|(?:家族|子ども|友達|友人)との約束を守ること'
     r'|(?:自分の(?:予定|時間)|(?:家族|友人|友達|子ども)との(?:約束|時間)|休む時間|先約|仕事内容|勤務時間)')
 _SHIFT_VALUE = '出勤を頼まれたとき、大切にしたいのは'
+_MORNING_CHECK = re.compile(
+    r'(?:(?:翌朝の)?(?:出発|集合|開始|始業|出勤|登校|起床|待ち合わせ|家を出る|起きる|(?:電車|バス)の)(?:時間|時刻)'
+    r'|(?:家を出る|起きる|集合する)のが何時か|何時に(?:家を出る|起きる|集合する)か'
+    r'|(?:(?:駅|職場|学校|会場|目的地|集合場所)までの)?(?:移動時間|所要時間))')
+_MORNING_VALUE = '翌朝の支度に使える時間を見積もる手がかり'
 
 
 def _record_reasons(question, text):
@@ -249,6 +255,26 @@ def _record_reasons(question, text):
 
         return _last_answer(text, why, revise=revise)
     return _answer_reasons(text)
+
+
+def _invitation_wording(reply):
+    lead = f'{reply.checked}あと、' if reply.checked else ''
+    subject = f'{reply.task}の誘いを' if reply.forms[0] == '断った' else ''
+    return lead + subject + reply.forms[0], f'{lead}{subject}{reply.forms[1]}。'
+
+
+def matches_invitation_reason(decision, reason, label):
+    """Recheck the same decision and single reason before following a map link."""
+    from ...deep_insight_decisions import InvitationReply, task_replies
+
+    replies = task_replies(decision['explanation'])
+    if len(replies) != 1 or not isinstance(replies[0], InvitationReply):
+        return False
+    reply, = replies
+    title, _ = _invitation_wording(reply)
+    return (reply.decision_only == (label == '判断の決め手')
+            and title == decision['title']
+            and _record_reasons(reply.question, reason['explanation']) == (reason['title'],))
 
 
 def reason_question_ids(owner, snapshot):
@@ -386,7 +412,7 @@ def _same_limit_kind(old, new):
            for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK))
 
 
 def _theme(theme, question, text):
@@ -512,6 +538,14 @@ def _single_theme(theme, question, text):
             value += '回'
         else:
             return
+    if matches('sleep', 'cue'):
+        # A cue for estimating time is neither a stated departure time nor
+        # evidence that this person actually woke up or travelled then.
+        cue = re.sub(r'を(?:確かめ|確認し|調べ)ます$', '', value)
+        parts = cue.split('と')
+        if 1 <= len(parts) <= 2 and len(set(parts)) == len(parts) and all(_MORNING_CHECK.fullmatch(s) for s in parts):
+            return '前の晩に考える翌朝の支度', _MORNING_VALUE, cue
+        return
     if matches('sleep') and '寝たい' in issued:
         # This is a wish, not an observed bedtime. Keep the writer's own
         # clock and qualifiers. A past event or a duration is not a goal.
@@ -831,10 +865,7 @@ def structures(material, origins, occupied):
             reply = next((r for r in task_replies(source['text']) if r.matches_question(question)), None)
             if isinstance(reply, InvitationReply):
                 title = f'{who}から{task}に誘われたときの' + ('判断' if reply.decision_only else '返事')
-                lead = f'{reply.checked}あと、' if reply.checked else ''
-                subject = f'{task}の誘いを' if reply.forms[0] == '断った' else ''
-                decision = lead + subject + reply.forms[0]
-                criterion = f'{lead}{subject}{reply.forms[1]}。'
+                decision, criterion = _invitation_wording(reply)
                 detail = f'{reason}からです。'
             elif reply and reply.checked:
                 checked = display_check(task, reply.checked)

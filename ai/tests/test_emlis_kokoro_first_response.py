@@ -14,10 +14,10 @@ import api_emlis_thread
 import emlis_thread_service
 import kokoro_weather_service as kokoro
 from emlis_thread_service import EmlisThreadService, Q3_PROFILE, NATURAL_REPLY_PROFILE
-from test_emlis_natural_reply_application import BODY, _piece_adapter, natural_case
-from test_emlis_natural_question_application import natural_questions
+from test_emlis_natural_reply_application import BODY, _piece_adapter, natural_case as natural_case
+from test_emlis_natural_question_application import natural_questions as natural_questions
 from test_emlis_q2_application import answer, run
-from test_emlis_q3_application import qdb
+from test_emlis_q3_application import qdb as qdb
 
 
 _TODAY_JOY_9B = ('今日は、生活の中で「うれしい」という気持ちを抱いた記録ですね。'
@@ -577,7 +577,7 @@ def test_plus_uses_a_repeated_emotion_after_an_answer_when_the_opening_had_no_co
     body = 'その時は重かったのですね。'
     assert final['state'] == 'COMPLETED' and final['issued_count'] == 1
     assert final['current_observation']['text'] == (
-        body + '\n\n同じ日の前の記録にも不安があり、今回はそのときより弱く記録していましたね。')
+        body + '\n\nこの日、先に書いたときにも不安があって、そのときのほうが今より強く感じていたんですね。')
     assert run(service.get(user, parent)) == final
     related['is_secret'] = True
     reopened = run(service.get(user, parent))

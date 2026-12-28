@@ -199,6 +199,9 @@ def focus_messages(messages, request):
     from .spoken_words import messages as conversation_messages
     if focused := conversation_messages(material):
         return focused
+    from .everyday_moment import messages as occasion_messages
+    if focused := occasion_messages(material):
+        return focused
     from .accepted_request import instructions
     if advice := instructions(material):
         messages[0]['content'] += '\n' + advice

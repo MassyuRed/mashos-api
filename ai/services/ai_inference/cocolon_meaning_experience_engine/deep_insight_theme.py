@@ -307,6 +307,9 @@ _BREAK_LIMIT = ("これからのこと", "break", "boundary")
 _RECONTACT = ("人間関係", "reconnect", "boundary")
 
 # These pairs need a more precise answer target than the general angle.
+_ROLE_EFFECT = ("これからのこと", "new_role", "outcome")
+_LISTENER_CUE = ("人間関係", "conflict_repair", "cue")
+_MORNING_CUE = ("日々の過ごし方", "sleep", "cue")
 _SLEEP_GOAL = ("日々の過ごし方", "sleep", "boundary")
 _QUIET_LIMIT = ("日々の過ごし方", "quiet_time", "boundary")
 _MOVE_LIMIT = ("日々の過ごし方", "move", "boundary")
@@ -314,6 +317,8 @@ THEME_SCENE_WORDING = {
     _QUIET_LIMIT: "家で一人でゆっくりしたいとき",
     _MOVE_LIMIT: "ふだんの予定に運動を加えるとき",
     _SLEEP_GOAL: "翌朝に予定があるとき",
+    _MORNING_CUE: "翌朝に予定があるとき",
+    _ROLE_EFFECT: "気になる役割を引き受けたとしたら",
     ("日々の過ごし方", "rest_day", "boundary"): "休みの日の予定を立てるとき",
     _BREAK_LIMIT: "一週間の休みが取れたら",
     _RECONTACT: "しばらく会っていない人に連絡したあと",
@@ -1282,7 +1287,7 @@ THEME_CLARIFIED_FORMS = {
     ("これからのこと", "leave_space", "first_action"): "予定を詰め込みすぎないように、まず何をしますか？",
     ("人間関係", "asking_help", "boundary"): "手伝ってもらうなら、作業のどの部分をお願いしたいですか？",
     ("人間関係", "group", "first_action"): "みんなが意見を出しやすいように、あなたはまず何をしますか？",
-    ("人間関係", "conflict_repair", "cue"): "言い直す前に、あなたの言葉がどう伝わったかを確かめるために、相手に何を聞きますか？",
+    ("人間関係", "conflict_repair", "cue"): "言い直す前に、相手の受け取り方を確かめるなら何を聞きますか？",
     ("人間関係", "listening", "first_action"): "その人が話しやすいように、あなたはまず何をしますか？",
     ("人間関係", "listening", "outcome"): "話を聞いたあと、相手のどんな様子から、少しでも力になれたと感じますか？",
     ("人間関係", "favors", "priority"): "引き受けるかどうかの決め手は何ですか？",
@@ -1466,6 +1471,8 @@ THEME_CLARIFIED_FORMS = {
 THEME_EDITING_FORMS = {
     ("日々の過ごし方", "rest_day", "boundary"): THEME_TARGET_FORMS["日々の過ごし方", "rest_day", "boundary"],
     **THEME_CLARIFIED_FORMS,
+    _ROLE_EFFECT: "自分や周りにどんな変化があれば、その役割を選んでよかったと思えますか？",
+    _MORNING_CUE: "前の晩に何を確かめて、朝の支度に使える時間を見積もりますか？",
     _QUIET_LIMIT: "ほかの予定に響かない範囲で、何分くらい自分の時間を取れそうですか？",
     _MOVE_LIMIT: "ほかの用事に響かない範囲で、一回に何分くらいまで時間を取れそうですか？",
     ("人間関係", "asking_help", "cue"): THEME_VERIFIED_BODIES["人間関係", "asking_help", "cue"][0],
@@ -1684,6 +1691,10 @@ THEME_REDUNDANT_BODIES = {
         "担当を決める話し合いでは、最初に何を話題にしますか？",
     ),
     ("仕事・学び", "new_method", "cue"): ("慣れたやり方と比べておきますか？",),
+    _LISTENER_CUE: (THEME_TARGET_FORMS[_LISTENER_CUE], _EARLIER_GROUP_AND_SPEECH[_LISTENER_CUE],
+                    "言い直す前に、あなたの言葉がどう伝わったかを確かめるために、相手に何を聞きますか？"),
+    _ROLE_EFFECT: (THEME_TARGET_FORMS[_ROLE_EFFECT], THEME_CLARIFIED_FORMS[_ROLE_EFFECT]),
+    _MORNING_CUE: (THEME_TARGET_FORMS[_MORNING_CUE], THEME_CLARIFIED_FORMS[_MORNING_CUE]),
     ("日々の過ごし方", "sleep", "boundary"): (
         THEME_TARGET_FORMS["日々の過ごし方", "sleep", "boundary"],
         _EARLIER_DAILY_BODIES["日々の過ごし方", "sleep", "boundary"],
@@ -1953,8 +1964,6 @@ _SAME_TARGET_DISPLAY_EDITS = (
     ("人間関係", "invitation", "boundary"),
     ("自分の価値観", "giving_credit", "cue"),
     ("仕事・学び", "shift", "boundary"),
-    ("日々の過ごし方", "sleep", "cue"),
-    ("これからのこと", "new_role", "outcome"),
     ("人間関係", "group_entry", "priority"),
     ("自分の価値観", "repair", "boundary"),
     ("日々の過ごし方", "shopping", "boundary"),
@@ -2085,6 +2094,15 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
         (key[0], f"{THEME_SCENES[key[0]][key[1]]}、{THEME_TARGET_FORMS[key]}"):
             f"{THEME_SCENES[key[0]][key[1]]}、{THEME_EDITING_FORMS[key]}"
         for key in _SAME_TARGET_DISPLAY_EDITS
+    },
+    # Match the complete prior question, not a shared fragment or a
+    # neighboring angle with the same opening. Keep the saved answer intact.
+    **{
+        (key[0], THEME_SCENES[key[0]][key[1]] + "、" + body):
+            THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]]) + "、" + THEME_EDITING_FORMS[key]
+        for key in (_MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
+        for old in THEME_REDUNDANT_BODIES[key]
+        for body in (old, old.replace("、", ""))
     },
     ("人間関係", f"{THEME_SCENES['人間関係']['feedback']}、{_FEEDBACK_CHANGE_PREVIOUS_BODY}"):
         f"{THEME_SCENE_WORDING[_FEEDBACK_CHANGE]}、{THEME_EDITING_FORMS[_FEEDBACK_CHANGE]}",

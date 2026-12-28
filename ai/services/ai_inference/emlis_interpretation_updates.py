@@ -131,9 +131,29 @@ async def reread(service, owner, thread_id, *, target_event_id, target_text,
     return result["item"]
 
 
-_ROLES = re.compile(r"後輩|先輩|上司|部下|同僚|新人|友達|友人|先生|生徒|母親|父親|兄弟|姉妹|家族|恋人|夫婦|子ども")
+_ROLES = re.compile(r"後輩|先輩|上司|部下|同僚|新人|友達|友人|友だち|先生|生徒|母親|父親|兄弟|姉妹|家族|恋人|夫婦|子ども|息子|娘|同級生|部長|課長|(?<![一-龯])[父母兄弟姉妹夫妻](?![一-龯])")
 _TERMS = re.compile(r"[一-龯々]{2,}|[ァ-ヶー]{3,}|[a-zA-Z0-9]{3,}")
 _GENERIC = {"今日", "昨日", "明日", "今回", "今度", "自分", "仕事", "気持", "最近", "以前", "普通"}
+
+
+_NAMES = re.compile(r"([A-Za-zＡ-Ｚａ-ｚ一-龥々ァ-ヶー]{1,10})(?:さん|くん|ちゃん|君|氏)(?:から|に|が|と|を|は|も)")
+_ALIAS = {"友だち":"友達", "友人":"友達", "父親":"父", "母親":"母"}
+_INTERACTION = re.compile(r"(手伝|頼まれ|頼ん|引き受け|断っ|誘わ|誘っ|相談|連絡|話し|話せ|伝え|教え|会っ|会え|聞い|練習|弾い|読ん|書い|確認|見直)")
+
+
+def _people(text):
+    roles = {_ALIAS.get(role, role) for role in _ROLES.findall(text)}
+    names = {name for name in _NAMES.findall(text) if name not in roles}
+    return roles, names
+
+
+def _separate_people(today, previous):
+    roles, names = today
+    old_roles, old_names = previous
+    # Multiple people can share a role or a scene. A mutual colleague
+    # mentioned in both records does not make two different people one.
+    return bool((names and old_names and names.isdisjoint(old_names)) or
+                (roles and old_roles and not (roles <= old_roles or old_roles <= roles)))
 
 
 def select_explanations(current, history, rows):
@@ -142,10 +162,12 @@ def select_explanations(current, history, rows):
         return " ".join(str(record.get(key) or "") for key in ("memo", "memo_action"))
 
     def terms(text):
-        return set(_TERMS.findall(text)) - _GENERIC
+        return {word for word in _TERMS.findall(text) if not _ROLES.fullmatch(word)} - _GENERIC
 
     text = scene(current)
-    roles, anchors = set(_ROLES.findall(text)), terms(text)
+    people, anchors = _people(text), terms(text)
+    roles, names = people
+    activities = set(_INTERACTION.findall(text))
     categories = set(current.get("category") or [])
     allowed = {r["input_id"]: r["original"] for r in history}
     ranked = []
@@ -154,13 +176,25 @@ def select_explanations(current, history, rows):
         if not original:
             continue
         previous = scene(original)
-        past_roles = set(_ROLES.findall(previous))
-        if roles and past_roles and not roles.intersection(past_roles):
+        past_people = _people(previous)
+        past_roles, past_names = past_people
+        if _separate_people(people, past_people):
             continue
         old_categories = set(original.get("category") or [])
         if categories and old_categories and categories.isdisjoint(old_categories):
             continue
-        score = len(anchors & terms(previous)) + 2 * len(roles & past_roles)
+        shared = (anchors & terms(previous)) - roles - past_roles - names - past_names
+        same_activity = activities & set(_INTERACTION.findall(previous))
+        same_person = names & past_names
+        same_role = roles & past_roles
+        # "後輩" by itself must not transfer a reason from an unrelated
+        # activity. Bare objections remain constraints on admitted history.
+        if (not row.get("disputed") and not (same_activity or shared)
+                and re.sub(r"\s+", "", previous) != re.sub(r"\s+", "", text)):
+            continue
+        score = len(shared) + 2 * len(same_role) + 3 * len(same_person)
+        if score:
+            score += len(same_activity)
         if not score:
             continue
         if row.get("disputed"):

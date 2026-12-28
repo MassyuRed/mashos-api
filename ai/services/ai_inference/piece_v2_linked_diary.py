@@ -1752,6 +1752,55 @@ def _recognized_work(memo, action):
     return not (_ACTOR_OR_CONTROL.search(rest) or re.search(_ROLE, rest))
 
 
+# Keep a short reflection with its occasion as two independent paragraphs.
+# These are complete public-source patterns. Never use the observation's
+# question, answers or prediction about why the writer felt something.
+_OTHER_PARTY = r'(?:友人|友達|同僚|先輩|後輩|上司|先生|母|父|兄|姉|家族)'
+_FIRST_STEP = r'(?:(?:今日|今回)は?、?)?(?:初めて|やっと|ようやく)?'
+_OWN_STEP = _FIRST_STEP + r'(?:自分から)?'
+_JOY = r'(?:うれし|嬉し)(?:い|かった)(?:です)?'
+_RELIEF = r'(?:ほっと|ホッと|安心)(?:した|しました)'
+_DEGREE = r'(?:ちょっと|少し|すごく|とても|本当に)?'
+_HELPED_TASK = r'(?:片[づ付]け|準備|作業|掃除|引っ越し|料理|荷造り|資料作り|会場設営)を'
+_MOMENT_PAIRS = tuple((re.compile(thought), re.compile(event)) for thought, event in (
+    (_OWN_STEP + rf'(?:言え|伝えられ|話せ)(?:た|ました)(?:のが{_JOY})?',
+     r'(?:(?:今まで|これまで|いつもは)黙ってい?た(?:けど|けれども?)、?)?'
+     + _OWN_STEP + rf'(?:{_OTHER_PARTY}に)?(?:自分の)?(?:意見|考え|気持ち|希望|提案|思い)を'
+     r'(?:伝えた|伝えました|話した|話しました|言った|言いました|言えた|言えました)'),
+    (_OWN_STEP + rf'(?:声をかけ|話しかけ)(?:られ)?(?:た|ました)(?:のが{_JOY})?',
+     rf'(?:(?:練習|授業|仕事|会議|活動)の(?:前|後)(?:に|で)?、?)?(?:自分から)?'
+     rf'(?:新しく入った人|初めて会った人|初めて来た人|{_OTHER_PARTY})に(?:声をかけ|話しかけ)(?:た|ました)'),
+    (_OWN_STEP + rf'誘え(?:た|ました)(?:のが{_JOY})?',
+     rf'(?:自分から)?{_OTHER_PARTY}を(?:映画|食事|お茶|散歩|旅行|ライブ|買い物|練習)に誘(?:った|いました|えた|えました)'),
+    (_FIRST_STEP + rf'(?:一人|ひとり)で(?:でき|出来|やり切れ|やりきれ)(?:た|ました)(?:のが{_JOY})?',
+     r'(?:(?:パン|クッキー|ケーキ|お菓子)を(?:焼いた|焼きました|作った|作りました)|'
+     r'(?:夕食|料理|お弁当|発表資料|資料|動画)を作(?:った|りました)|'
+     r'(?:発表|運転|演奏|料理|準備|買い物)を?し(?:た|ました))'),
+    (rf'{_DEGREE}(?:{_JOY}|{_RELIEF})',
+     _FIRST_STEP + r'(?:一人|ひとり)で(?:発表|演奏|運転|料理|準備|買い物|説明)(?:が|も)?でき(?:た|ました)'),
+    (rf'{_DEGREE}(?:{_JOY}|{_RELIEF})',
+     r'(?:(?:ずっと|前から|以前から)読みたかった|探してい?た)(?:本|絵本|小説|漫画)を'
+     r'(?:(?:図書館|図書室)で)?(?:借りられ|読め|見つけ)(?:た|ました)'),
+    (rf'{_DEGREE}(?:{_RELIEF}|(?:寂し|さびし|さみし)(?:い|かった)(?:です)?)',
+     r'(?:ずっと|よく|昔から)(?:通ってい?た|利用してい?た|行ってい?た)'
+     r'(?:(?:喫茶店|カフェ|お店|本屋|書店|食堂)が閉店|(?:図書館|映画館|美術館)が閉館)し(?:た|ました)'),
+    (r'(?:ただ|まずは?)?話を聞いてほしかった(?:です)?',
+     rf'{_OTHER_PARTY}に(?:相談したら|話したら)、?(?:すぐに?)?(?:アドバイス|助言|提案)を(?:された|されました|もらった|もらいました)'),
+    # The other person can be the helper only in an explicit benefit to
+    # the writer. A named helper or a second party never fits this pair.
+    (r'手伝ってもらえるとは?思っていなかった(?:です)?',
+     rf'(?:{_HELPED_TASK}{_OTHER_PARTY}が|{_OTHER_PARTY}が(?:{_HELPED_TASK})?)手伝ってくれ(?:た|ました)'),
+))
+
+
+def _written_moment(memo, action):
+    # One terminal mark is part of the original account. Ignore it only
+    # for matching. Questions, quotations and a second sentence never fit.
+    thought = re.sub(r'[。！!]\Z', '', memo)
+    event = re.sub(r'[。！!]\Z', '', action)
+    return any(left.fullmatch(thought) and right.fullmatch(event) for left, right in _MOMENT_PAIRS)
+
+
 def _exchange_and_reaction(memo, action):
     """Recognize the two original fields, never a response or a reinterpretation."""
     if not (1 <= len(memo) <= 96 and 1 <= len(action) <= 96):
@@ -1765,7 +1814,7 @@ def _reaction_to_exchange(memo, action):
     from cocolon_meaning_experience_engine import mixed_relief, offered_words, receiving_news, spoken_words, waiting_reply
     from cocolon_meaning_experience_engine.piece_source import _ROLE
 
-    if _recognized_work(memo, action):
+    if _recognized_work(memo, action) or _written_moment(memo, action):
         return True
     if not re.fullmatch(r'[一-龥々ぁ-んァ-ヴー、。「」]+', memo + action):
         return False

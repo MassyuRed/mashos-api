@@ -15,6 +15,7 @@ from .observation_speakers import DECISION_RELATIVES, NAMED_DECISION_ACTOR, OTHE
 
 
 _TOOL_NOUNS = ('道具', '工具', '器具', '機材', '機器', '装置')
+_TOOL_MODIFIER = re.compile(r'^(?:手回し|手動式?|電動式?|足踏み式?|卓上型?|家庭用|業務用|小型|大型)の?')
 _WEIGHT_PREDICATE = r'(?:重(?:た?かった|たい|い|た?くて|た?く感じ)|ずっしり)'
 _WEIGHT_NOUN = r'(?:重た?さ|重量)'
 _WEIGHT_QUALIFIER = r'(?:実際に|物理的に|物理的な|ずいぶん|思ったより(?:も)?|かなり|とても|少し)?'
@@ -30,10 +31,16 @@ def _tool_weight_relation(material):
     choice = _current_choice(current)
     nouns = list(_TOOL_NOUNS)
     if choice and choice[0] + 'を使' in (current.get('memo') or ''):
-        nouns.append(choice[0])
+        nouns.extend((choice[0], '本体'))
+        # The writer can shorten the device name (手回しミシン → ミシン).
+        # Restrict this to the same device the person both used and chose.
+        # Apply the same reading to the person's own evidence below.
+        head = _TOOL_MODIFIER.sub('', choice[0], count=1)
+        if 2 <= len(head) < len(choice[0]):
+            nouns.append(head)
     tool = '(?:' + '|'.join(re.escape(noun) for noun in nouns) + ')'
     return re.compile(
-        rf'{tool}(?:自体|そのもの)?(?:の{_WEIGHT_QUALIFIER}{_WEIGHT_NOUN}'
+        rf'{tool}(?:自体|そのもの|本体)?(?:の{_WEIGHT_QUALIFIER}{_WEIGHT_NOUN}'
         rf'|(?:が|は|って)[、， ]?{_WEIGHT_QUALIFIER}{_WEIGHT_PREDICATE}'
         rf'|を(?:持つと|持ったら|持ってみると|持ち上げると|運ぶと)[、， ]?{_WEIGHT_QUALIFIER}{_WEIGHT_PREDICATE}'
         rf'|(?:の練習を(?:され|して)|を(?:手に取り|持って|使い|使って))[、，] ?その{_WEIGHT_NOUN})'
@@ -351,6 +358,13 @@ def receive_answered_feelings(reply, request, *, final_answer):
                 authored = row.get(field) or ''
                 if relation.search(authored) or _REPORTED_TOOL_WEIGHT.search(authored) or _INFERRED_WEIGHT_MEANING.search(authored):
                     return reply
+        if (final_answer and len(scenes) == 1 and not material.get('interpretation_corrections')
+                and not material.get('prior_answers')):
+            # A single question may still follow a recurring activity. Keep
+            # that history separate from the feeling, with no causal claim.
+            remainder = material['current']['memo'].partition('。')[2].rstrip('。')
+            if remainder.startswith(event) and '。' not in remainder and (practice := _shared_practice(material)):
+                return replace(reply, text=practice + '\n\n' + latest)
     if final_answer and len(scenes) > 1:
         return replace(reply, text=_prior_scene_receptions(scenes[:-1]) + latest)
     if (single_event and scope == 'past' and original != expressed
@@ -370,8 +384,10 @@ def _shared_practice(material):
         return ''
     details = []
     for record in material.get('past_user_records', ()):
-        prior = (record.get('original') or {}).get('memo') or ''
-        if (prior.startswith(first + '。') and not record.get('interpretation_corrections')
+        source = record.get('original') or {}
+        prior = source.get('memo') or ''
+        if (prior.startswith(first + '。') and source.get('category') == material['current'].get('category')
+                and not record.get('interpretation_corrections')
                 and not record.get('answers')):
             if match := _PREVIOUS_PRACTICE_DETAIL.fullmatch(prior[len(first) + 1:]):
                 details.append(match['practice'])

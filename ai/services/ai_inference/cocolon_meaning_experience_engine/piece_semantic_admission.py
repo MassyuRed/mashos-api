@@ -300,7 +300,9 @@ def _aligned_diary_fields(material, slots, fields):
     """
     from .piece_v1c import MODEL_MEMO_SELECTION_PROFILE
     from piece_v2_content_policy import ENVELOPES
-    from piece_v2_linked_diary import _daily_choice, _parallel_choices, _reflection_and_event, _state_and_activity
+    from piece_v2_linked_diary import (
+        _daily_choice, _parallel_choices, _reflection_and_event, _state_and_activity, _written_moment,
+    )
 
     control = material['control']
     if (tuple(slots) != ('memo_0', 'memo_action_1') or len(material['sources']) != 1
@@ -332,6 +334,13 @@ def _aligned_diary_fields(material, slots, fields):
                 and _same_written_measure(memo, action, fields)):
             return {'memo_0': memo, 'memo_action_1': action}
         return fields
+    # A single model-added stop at a previously unpunctuated boundary
+    # can be removed only after both complete authored clauses match.
+    if (source.get('text_fields') == {'memo': memo, 'memo_action': action}
+            and all(value == text or (not text.endswith('。') and value == text + '。')
+                    for text, value in ((memo, fields['memo_0']), (action, fields['memo_action_1'])))
+            and (_written_moment(memo, action) or _written_moment(action, memo))):
+        return dict(memo_0=memo, memo_action_1=action)
     if '。' in memo or '。' in action:
         # The first account may lose a comma after its connective. Only
         # restore a single omitted comma from the fully witnessed pair.

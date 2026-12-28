@@ -228,16 +228,22 @@ def _decision_reason(edges, nodes, selected):
         return
     links = [edge for edge in edges if edge['to_ref'] == selected
              and edge['relation_kind'] == 'CRITERION_EXPRESSION']
-    if len(links) != 1 or links[0]['label'] != '返事の決め手':
+    if len(links) != 1 or links[0]['label'] not in ('返事の決め手', '判断の決め手'):
         return
     link, = links
     reason = nodes[link['from_ref']]
     if (reason['node_kind'] != 'STATE_CONTEXT' or len(reason['record_refs']) != 1
             or reason['record_refs'] == decision['record_refs']
             or reason['perspective'] != 'SELF' or decision['perspective'] != 'SELF'
-            or reason['title'] not in link['explanation'] or _past_reason(reason['explanation']) != reason['title']
-            or len(reason['evidence_refs']) != 1):
+            or reason['title'] not in link['explanation'] or len(reason['evidence_refs']) != 1):
         return
+    if link['label'] != '返事の決め手' or _past_reason(reason['explanation']) != reason['title']:
+        # Some short answers only make sense in the context of the
+        # invitation. Use the same decision and reason binding as the map.
+        from .short_answers import matches_invitation_reason
+
+        if not matches_invitation_reason(decision, reason, link['label']):
+            return
     ref, = reason['evidence_refs']
     if (ref['scalar_start'] == 0 and ref['scalar_end'] == len(reason['explanation'])
             and ref['literal_sha256'] == hashlib.sha256(reason['explanation'].encode()).hexdigest()):

@@ -1,5 +1,5 @@
 """Compare up to eight complete accounts on at most four points."""
-from itertools import groupby, permutations
+from itertools import combinations, groupby, permutations
 
 from . import activity_places as places
 from .activity_series import (
@@ -49,7 +49,32 @@ def _shared_place_readings(scenes, topics):
         return {}
     left, right = paired
     common = {s.place for s in by_topic[left]} & {s.place for s in by_topic[right]}
-    if len(common) != 1 or any(len({s.place for s in by_topic[t]}) != 2 for t in paired):
+    if any(len({s.place for s in by_topic[t]}) != 2 for t in paired):
+        return {}
+    remainder = ''.join(_setting_summary(s, t) for s, t in rows if t not in paired)
+    # Follow a shared aim across the two settings. Another use of the same
+    # place may be explained by quite a different circumstance.
+    shared = [(a, b) for a in by_topic[left] for b in by_topic[right]
+              if a.wish and a.reason == b.reason and a.place != b.place]
+    if len(shared) == 1:
+        a, b = shared[0]
+        other, = [s for s in by_topic[left] if s != a]
+        alternate, = [s for s in by_topic[right] if s != b]
+        if other.place == b.place:
+            a, b, other, alternate, left, right = b, a, alternate, other, right, left
+        plus = (_setting_summary(other, left)
+                + f'{a.reason}ときは、{a.place}を選びました。'
+                f'{right}で{b.place}を選んだのも、{a.reason}からです。'
+                f'{alternate.reason}ときは、{alternate.place}で{alternate.polite}。' + remainder)
+        premium = f'{a.reason}ときに{a.plain}場所は、{left}では{a.place}、{right}では{b.place}でした。'
+        if alternate.place == a.place:
+            premium += f'{right}でも{a.place}を選んだことがありますが、そのときは{alternate.reason}からでした。'
+        else:
+            premium += f'{right}で{alternate.reason}ときには、{alternate.place}を選びました。'
+        premium += f'{left}で{other.place}を選んだのは、{other.reason}からです。' + remainder
+        if max(len(plus), len(premium)) <= 360:
+            return dict(plus_reading=plus, premium_reading=premium)
+    if len(common) != 1:
         return {}
     place, = common
     choices = {t: sorted(by_topic[t], key=lambda s: s.place != place) for t in paired}
@@ -65,7 +90,6 @@ def _shared_place_readings(scenes, topics):
         left, right = right, left
     a, b = choices[left]
     c, d = choices[right]
-    remainder = ''.join(_setting_summary(s, t) for s, t in rows if t not in paired)
     first = (f'{left}で{place}を選んだのは、{a.reason}からです。'
              f'{b.reason}ときには、{b.place}で{b.polite}。')
     second = f'{right}では、{c.reason}ときは{place}を、{d.reason}ときは{d.place}を選びました。'
@@ -231,12 +255,45 @@ def comparison(texts, topics):
     display = _shared_place_readings(
         [scenes[i] for i in reading_order], [topics[i] for i in reading_order]) if has_condition else {}
     if display:
+        # An aim can be shared within a point or across a link. Name both
+        # settings once, then keep any other event with its own reason.
+        def shared_aim(indices):
+            for j, k in combinations(indices, 2):
+                if (scenes[j].wish and scenes[j].reason == scenes[k].reason and topics[j] != topics[k]
+                        and topics[j] in places._TOPICS and topics[k] in places._TOPICS):
+                    pair = (f'{scenes[j].reason}とき、{topics[j]}では{scenes[j].place}で、'
+                            f'{topics[k]}では{scenes[k].place}で{scenes[k].polite}。')
+                    return pair + ''.join(paragraph([n]) for n in indices if n not in (j, k))
+
+        # Keep the saved link text intact for source checks.
+        reading_captions = captions.copy()
+        for i, (first, second) in enumerate(zip(groups[:-1], groups[1:], strict=True)):
+            indices = first + second
+            if contrast := shared_aim(indices):
+                reading_captions[i] = contrast
+            elif len(indices) == 3:
+                # Finish the thought for a repeated category before
+                # describing the other, independently supported event.
+                for j in indices:
+                    k, m = [v for v in indices if v != j]
+                    if topics[k] == topics[m] != topics[j] and topics[k] in places._TOPICS:
+                        reading_captions[i] = paragraph([k, m]) + paragraph([j])
+                        break
+        if max(map(len, reading_captions)) <= 160:
+            display['reading_captions'] = reading_captions
         for index, group in enumerate(groups):
             if len(group) != 1:
+                contrast = shared_aim(group)
+                if contrast and len(contrast) <= 120:
+                    summaries[index] = details[index] = contrast
                 continue
             j, = group
             scene, topic = scenes[j], topics[j]
             if topic not in places._TOPICS:
+                title = f'{scene.activity}理由'
+                if title not in titles:
+                    titles[index] = title
+                details[index] = summaries[index]
                 continue
             if scene.wish:
                 titles[index] = f'{scene.reason.removesuffix("かった")}くて選んだ{scene.place}'
@@ -326,12 +383,55 @@ def first_accounts(nodes, proof):
                  title=n['title'].split('／')[0], explanation=n['explanation'].split('\n')[0]) for n in points]
 
 
+def _same_sentence_sources(nodes, old, proof):
+    """Re-prove an older reading of separate sentences against whole fields."""
+    from .ordinary_choice_evidence import _read_adjacent
+    from .ordinary_structure_evidence import _structure, _topic
+    from .semantic_admission import semantic_map_hash
+
+    choices, ids, anchors, records = [], [], [], []
+    for node in nodes:
+        record = node['record_refs'][0]
+        if record not in proof['records']:
+            continue
+        roots = account_roots(node)[0]
+        text = node['explanation'].split('\n')[0]
+        first, stop, second = text.partition('。')
+        if len(roots) != 1 or not second or second != second.strip():
+            return False
+        root, = roots
+        choice = _read_adjacent(record, dict(field=1, quote=first + stop), dict(field=1, quote=second))
+        if not choice or choice.kind != 'reason':
+            return False
+        choices.append(choice)
+        records.append(record)
+        boundary = len(first + stop)
+        pair = ['analysis-evidence:' + semantic_map_hash([root['source_envelope_id'], root['field_path'], i, j])
+                for i, j in ((0, boundary), (boundary, len(text)))]
+        ids.extend(pair)
+        anchors.append(pair[0])
+    if (not 1 <= len(choices) <= 2 or len(old['node_refs']) != len(choices)
+            or sorted(records) != proof['records'] or sorted(ids) != proof['roots']):
+        return False
+    comparison, contrasts = None, []
+    if len(choices) == 2:
+        left, right = choices
+        common = set(_topic(left, {})) & set(_topic(right, {}))
+        if left.action != right.action or len(common) != 1:
+            return False
+        comparison = ('topic', common.pop())
+        contrasts = [dict(records=sorted(records), roots=sorted(anchors), different_choices=False)]
+    expected = _structure(comparison, choices)
+    return (expected and proof['factor'] == expected['factor'] and proof['contrasts'] == contrasts
+            and all(old.get(key) == value for key, value in expected['visible'].items() if key != 'node_refs'))
+
+
 def includes_earlier_places(axis, fresh, nodes, links, previous, proofs):
     """Verify an older unlabelled pair or isolated places against the complete new map."""
     from .semantic_admission import _primary_structure_text_key
     from .structure_continuity import valid_axis_proof
 
-    if (len(previous) != len(proofs) or len(previous) not in (1, 3)
+    if (len(previous) != len(proofs) or not 1 <= len(previous) <= 3
             or len(nodes) not in (3, 4) or len(links) != len(nodes) - 1
             or axis['scope'] != 'across_records' or axis['node_refs'] != [n['node_ref'] for n in nodes]
             or not valid_axis_proof(fresh) or fresh['factor'] != _primary_structure_text_key(axis['title'])
@@ -348,22 +448,28 @@ def includes_earlier_places(axis, fresh, nodes, links, previous, proofs):
     def matches(old, expected):
         return expected and all(old.get(k) == expected[k] for k in ('title', 'criterion', 'description'))
 
-    if not any(matches(axis, result) and result['captions'] == [e['explanation'] for e in links]
-               and any(not places.read(text).wish for text in texts)
-               for result, texts, _ in reconstruct(nodes)):
+    verified = next((texts for result, texts, _ in reconstruct(nodes)
+                     if matches(axis, result) and result['captions'] == [e['explanation'] for e in links]), None)
+    if not verified:
+        return False
+    sentences = any('。' in text.removesuffix('。') for text in verified)
+    if not sentences and (len(previous) == 2 or all(places.read(text).wish for text in verified)):
         return False
     used = set()
     for old, proof in zip(previous, proofs, strict=True):
         if (not valid_axis_proof(proof) or set(proof) != {'factor', 'records', 'roots', 'contrasts'}
-                or proof['factor'] != _primary_structure_text_key(old['title'])
                 or used.intersection(proof['records'])):
             return False
+        used.update(proof['records'])
+        if sentences:
+            if not _same_sentence_sources(nodes, old, proof):
+                return False
+            continue
         points = [n for n in nodes if n['record_refs'][0] in proof['records']]
-        if (len(old['node_refs']) != len(points)
+        if (proof['factor'] != _primary_structure_text_key(old['title']) or len(old['node_refs']) != len(points)
                 or sorted(n['record_refs'][0] for n in points) != proof['records']
                 or sorted(r['evidence_id'] for n in points for r in account_roots(n)[0]) != proof['roots']):
             return False
-        used.update(proof['records'])
         texts = [n['explanation'].split('\n')[0] for n in points]
         if len(previous) == 1 and old['scope'] == 'across_records':
             # Former comparisons did not encode a category for factual reasons.

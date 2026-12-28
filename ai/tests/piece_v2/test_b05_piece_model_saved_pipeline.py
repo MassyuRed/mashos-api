@@ -15,11 +15,13 @@ from piece_model_source import (CMEE_9B_SELECTOR, CMEE_SELECTOR, NINE_B_MODEL, N
                                 Shared4BPieceModelSource, SharedPieceModelSource)
 from piece_v2_contract import PieceContractError
 import test_cmee_piece_request_saved_pipeline as saved
+import test_emlis_two_preparations as questions
 from test_cmee_piece_request_saved_pipeline import _finish_saved_request, _prepare_saved_request, _run_saved_request
 import test_b05_refined_preview_saved_pipeline as refined
 from test_b05_refined_preview_saved_pipeline import _run_refined_pipeline
 
 # Pytest resolves these fixtures by name.
+consent = questions.consent
 saved_piece_db = saved.saved_piece_db
 refined_pipeline_db = refined.refined_pipeline_db
 
@@ -562,8 +564,8 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '朝から歩いた。' * 6 + '今は川辺で休んでいる', '', None, False),
 ])
 def test_piece_keeps_complete_sentences_across_missing_paragraph_stops(
-        saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
-    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible)
+        saved_piece_db, monkeypatch, consent, tier, memo, action, draft, eligible):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible, consent=consent)
 
 
 @pytest.mark.parametrize('tier, memo, action, draft, eligible', [
@@ -691,10 +693,16 @@ def test_piece_rereads_complete_thoughts_across_written_clause_breaks(
     ('plus', '試合に勝ったけれど、少し寂しい。', ['試合に勝ったけれど、少し寂しい？'], False),
 ])
 def test_piece_restores_written_stops_and_only_proven_clause_pauses(
-        saved_piece_db, monkeypatch, tier, memo, draft, eligible):
+        saved_piece_db, monkeypatch, consent, tier, memo, draft, eligible):
     # Exercise the original-input path, with no intervening question.
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, '', draft, eligible,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
+
+
+def _run_with_consent(db, monkeypatch, consent, record, *, tier):
+    state = _prepare_saved_request(db, monkeypatch, record, tier=tier)
+    consent(state['owner'])
+    return _finish_saved_request(db, monkeypatch, state)
 
 
 def _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible, *,
@@ -739,7 +747,7 @@ def _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, 
      ['資料を読みました', '電気を消しました'], '資料を閉めました。', False),
 ])
 def test_piece_rereads_separate_complete_thought_paragraphs_with_untyped_stops(
-        saved_piece_db, monkeypatch, tier, paragraphs, draft, action, eligible):
+        saved_piece_db, monkeypatch, consent, tier, paragraphs, draft, action, eligible):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     record = dict(id='separate-complete-thought-paragraphs',
@@ -749,12 +757,12 @@ def test_piece_rereads_separate_complete_thought_paragraphs_with_untyped_stops(
     seen = _provider(monkeypatch, record['id'], draft,
                      realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     if eligible:
-        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        result = _run_with_consent(saved_piece_db, monkeypatch, consent, record, tier=tier)
         assert result['detail']['content_payload']['body_blocks'] == paragraphs
         assert result['source_unchanged'] and result['emlis_unchanged']
     else:
         with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
-            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+            _run_with_consent(saved_piece_db, monkeypatch, consent, record, tier=tier)
     assert len(seen) == 1
 
 
@@ -1254,7 +1262,7 @@ def test_ordinary_piece_keeps_an_explicit_action_connection_in_one_paragraph(
                                      'unfinished_result', 'unrelated_action',
                                      'unfinished_action', 'quoted_report'))
 def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
-        saved_piece_db, monkeypatch, tier, variant):
+        saved_piece_db, monkeypatch, consent, tier, variant):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     memo = '臨時の受付場所が分かりづらそうだったので、来場者が入口を見分けられる印を置くことにしました。'
@@ -1293,7 +1301,7 @@ def test_ordinary_piece_keeps_a_linked_action_without_a_final_stop(
                          'written_result', 'written_result_with_stop', 'report_result', 'report_result_with_stop')
     seen = _provider(monkeypatch, case_id, {'memo_0': memo, 'memo_action_1': action},
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    result = _run_with_consent(saved_piece_db, monkeypatch, consent, record, tier=tier)
     fields = ['memo_0', 'memo_action_1'] if linked else ['memo_0']
     paragraph = memo + action if linked else memo
     assert list(seen[0]['prepared']['control']['field_slots']) == fields
@@ -1374,7 +1382,7 @@ def test_ordinary_piece_preserves_speech_and_linked_literal_placement(
     ('そのため、一覧を共有しました。', 'そのため、一覧を共有しませんでした。', True),
 ])
 def test_ordinary_piece_writes_a_linked_complete_field_without_a_final_stop(
-        saved_piece_db, monkeypatch, tier, action, model_action, linked):
+        saved_piece_db, monkeypatch, consent, tier, action, model_action, linked):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     memo = '問い合わせをすぐ探せるように、種類別の一覧を作成しました'
@@ -1386,9 +1394,9 @@ def test_ordinary_piece_writes_a_linked_complete_field_without_a_final_stop(
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     if model_action is not None:
         with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
-            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+            _run_with_consent(saved_piece_db, monkeypatch, consent, record, tier=tier)
     else:
-        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        result = _run_with_consent(saved_piece_db, monkeypatch, consent, record, tier=tier)
         expected = memo + '。' + action if linked else memo
         assert result['detail']['content_payload']['body_blocks'] == [expected]
         assert result['detail']['piece_text'] == expected
@@ -1400,7 +1408,7 @@ def test_ordinary_piece_writes_a_linked_complete_field_without_a_final_stop(
 
 
 def test_completing_the_display_stop_does_not_displace_a_linked_field_at_the_essay_limit(
-        saved_piece_db, monkeypatch):
+        saved_piece_db, monkeypatch, consent):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
     from piece_v2_content_policy import ENVELOPES
 
@@ -1417,7 +1425,7 @@ def test_completing_the_display_stop_does_not_displace_a_linked_field_at_the_ess
         emotion_details=[dict(type='平穏', strength='medium')])
     seen = _provider(monkeypatch, record['id'], [memo, action],
         realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier='free')
+    result = _run_with_consent(saved_piece_db, monkeypatch, consent, record, tier='free')
     assert result['detail']['content_payload']['body_blocks'] == [memo, action]
     assert result['detail']['piece_text'] == memo + '\n\n' + action
     _evidence(record['id'], result, seen)
@@ -1530,7 +1538,7 @@ def test_explicit_refined_name_to_role_remains_adjusted_through_visual_save_relo
     ('QUOTE-PARAGRAPH', '友人が「ゆっくりでいいよ。待っているよ」と言ってくれた。\n私は急がなくても一緒に過ごせることが嬉しかった。'),
 ])
 def test_quote_internal_stops_keep_complete_cpu_text_through_sql_save_and_restart(
-        saved_piece_db, monkeypatch, tier, case_id, memo):
+        saved_piece_db, monkeypatch, consent, tier, case_id, memo):
     # Fixed CPU prose verifies the receipt/save path; no real model is called.
     # The quoted speaker and outer feeling must survive byte for byte.
     blocks = memo.split('\n')
@@ -1539,7 +1547,7 @@ def test_quote_internal_stops_keep_complete_cpu_text_through_sql_save_and_restar
         "SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'], memo=memo, memo_action='',
         category=['生活'], emotions=['喜び'],
         emotion_details=[dict(type='喜び', strength='strong')])
-    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    result = _run_with_consent(saved_piece_db, monkeypatch, consent, record, tier=tier)
     assert result['detail']['content_payload']['body_blocks'] == blocks
     assert result['detail']['piece_text'] == '\n\n'.join(blocks)
     assert result['original']['memo'] == memo
@@ -1723,7 +1731,7 @@ def test_qualified_normal_checkpoint_preserves_source_and_application_messages_b
     ('authored', True), ('without-final-stop', True),
     ('changed-label', False), ('without-inner-stop', False),
 ])
-def test_same_quoted_labels_and_final_stop_fit_essay_envelope(saved_piece_db, monkeypatch, tier, candidate, accepted):
+def test_same_quoted_labels_and_final_stop_fit_essay_envelope(saved_piece_db, monkeypatch, consent, tier, candidate, accepted):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
     from test_cmee_piece_request_saved_pipeline import _prepare_saved_request, _finish_saved_request
 
@@ -1746,6 +1754,7 @@ def test_same_quoted_labels_and_final_stop_fit_essay_envelope(saved_piece_db, mo
         category=['趣味'], emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
     seen = _provider(monkeypatch, record['id'], body, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
     state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier, receive_questions=False)
+    consent(state['owner'])
     if not accepted:
         with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
             _finish_saved_request(saved_piece_db, monkeypatch, state)
@@ -1762,9 +1771,9 @@ def test_same_quoted_labels_and_final_stop_fit_essay_envelope(saved_piece_db, mo
     *((memo, action) for memo in ('また海を見に行きたい！', '今夜は早く寝たい!', '明日の旅行が楽しみ！', '明日も頑張ろう！')
       for action in ('', '駅で切符を買った。')),
 ])
-def test_stopped_thought_keeps_its_own_punctuation(saved_piece_db, monkeypatch, tier, memo, action):
+def test_stopped_thought_keeps_its_own_punctuation(saved_piece_db, monkeypatch, consent, tier, memo, action):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize('memo,action,draft', [
@@ -1774,9 +1783,9 @@ def test_stopped_thought_keeps_its_own_punctuation(saved_piece_db, monkeypatch, 
     ('明日も頑張ろう！！', '', None),
     ('明日の旅行は雨なら！', '', None),
 ])
-def test_stopped_thought_does_not_relax_eligibility(saved_piece_db, monkeypatch, memo, action, draft):
+def test_stopped_thought_does_not_relax_eligibility(saved_piece_db, monkeypatch, consent, memo, action, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'free', memo, action, draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
@@ -1812,9 +1821,9 @@ def test_stopped_thought_does_not_relax_eligibility(saved_piece_db, monkeypatch,
     ('先輩と話してほっとした\n今日は早く寝たい', ''),
     ('友達と話した\n明日も友達と話したいな', '駅で切符を買った。'),
 ])
-def test_diary_plan_does_not_need_a_typed_stop(saved_piece_db, monkeypatch, tier, memo, action):
+def test_diary_plan_does_not_need_a_typed_stop(saved_piece_db, monkeypatch, consent, tier, memo, action):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize('memo,action,draft', [
@@ -2269,9 +2278,9 @@ def test_personal_diary_retains_embedded_doubt_and_intent(saved_piece_db, monkey
     ('静かな部屋で紅茶を飲むのが好き。', ['紅茶を飲むのが好き。']),
     ('頑張っても結果が出ないとやっぱり悔しい。明日また考えよう', ['頑張っても結果が出ない。明日また考えよう']),
 ])
-def test_personal_diary_stops_at_changed_voice_or_lost_words(saved_piece_db, monkeypatch, memo, draft):
+def test_personal_diary_stops_at_changed_voice_or_lost_words(saved_piece_db, monkeypatch, consent, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, 'free', memo, '', draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize('words', ['朝からずっと落ち着かなかったけど、今は', '今はまだ何をしたいのか分からない？'])

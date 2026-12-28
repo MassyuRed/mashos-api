@@ -5436,6 +5436,9 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
         return comparison if issued_prompt in (None, comparison.prompt) else None
     if everyday := _everyday_choice(memo, action):
         return everyday if issued_prompt in (None, everyday.prompt) else None
+    from .everyday_moment import experience as moment
+    if short := moment(memo, action):
+        return short if issued_prompt in (None, short.prompt) else None
     rephrase = False
     response_first = action and _reaction_in_thought(memo, action)
     if response_first:
@@ -5679,7 +5682,14 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     # Explicitly approving the choice and regretting the timing are compatible.
     # Keep both original source spans; never ask why the writer accepted the job.
     approved = None
-    if len(spans) == 3 and spans[1].raw_text in ('でも', 'けれど', 'ただ'):
+    if (len(spans) == 2 and action and spans[0].raw_text == 'ただ'
+            and memo.rstrip('。．.！!') == 'ただ' + spans[1].raw_text
+            and spans[1].raw_text in ('話を聞いてほしかった', '話を聞いてほしかったです')):
+        from .everyday_moment import read
+        if not read(fields):
+            return None
+        spans = spans[1:]
+    elif len(spans) == 3 and spans[1].raw_text in ('でも', 'けれど', 'ただ'):
         approved = _ACCEPTED_CHOICE.fullmatch(spans[0].raw_text)
         from .accepted_request import experience as accepted_request
         request_scene = accepted_request(memo.rstrip('。．.！!'), action)
@@ -5718,6 +5728,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if experience and experience.reflection in ('receiving_news', 'named_concern') and not replay_experience_reason:
         from . import receiving_news
         if not receiving_news.read(fields):
+            experience = None
+    if experience and experience.reflection == 'everyday_moment':
+        from .everyday_moment import read
+        if not read(fields):
             experience = None
     if experience and experience.reflection == 'recognized_work' and not replay_experience_reason:
         from . import recognized_work
@@ -5987,6 +6001,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 exchange and row.retention == 'should' and row.allowed_claim_scope == 'explicit_current_input') or (
                 (trailing or action_reaction) and span is spans[-1] and row.retention == 'optional'
                 and row.allowed_claim_scope == 'explicit_current_input')
+        if (experience and experience.reflection == 'everyday_moment' and span is performed_span
+                and span.raw_text == action and experience.task_verb == 'voice'):
+            from .everyday_moment import _SILENCE
+            return bool(_SILENCE.match(action) and row.retention == 'required'
+                        and row.grounding_kind == 'user_stated_relation'
+                        and row.allowed_claim_scope == 'source_bounded_relation')
         # いつでも inside the other person's offer can be tagged as
         # a relation. Keep that exact span as context for the reaction.
         if (experience and experience.reflection == 'offered_words' and span is performed_span

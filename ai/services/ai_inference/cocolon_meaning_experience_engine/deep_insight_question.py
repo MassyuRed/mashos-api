@@ -3012,7 +3012,11 @@ def _confirm_reading(raw, plan, *, citation_verified=False, decision_review=Fals
                 if not value or not choice.matches_other(value.get("別の判断"), value.get("別の動機")):
                     return False
                 value = {k: v for k, v in value.items() if k not in {"別の判断", "別の動機"}}
-            if isinstance(choice, decisions.TaskReply) and choice.checked and value and "返事を含む原文" in value:
+            if (isinstance(choice, decisions.TaskReply) and choice.checked and value
+                    and (isinstance(choice, decisions.InvitationReply) or "返事を含む原文" in value)):
+                # The invitation reader uses 本人の判断 even when the
+                # verifier returns the two adjacent sentences together.
+                field = "本人の判断" if isinstance(choice, decisions.InvitationReply) else "返事を含む原文"
                 # One request and its adjacent reply can be returned together.
                 # Accept only the whole source or the exact full reply. Never
                 # trim an arbitrary prefix or use a suffix match on the verb.
@@ -3025,7 +3029,7 @@ def _confirm_reading(raw, plan, *, citation_verified=False, decision_review=Fals
                 # span, without modifying the stored citation or its offsets.
                 allowed.update({text + "。" for text in allowed
                                 if anchor.source.text.endswith(text + "。")})
-                return any(value == {"返事を含む原文": text, "動機": "", "判定": "出題"} for text in allowed)
+                return any(value == {field: text, "動機": "", "判定": "出題"} for text in allowed)
             return value == {"本人の判断": anchor.quote, "動機": "", "判定": "出題"}
         return False
     return value == expected and value["premise_supported"] is True and value["new_information"] is True

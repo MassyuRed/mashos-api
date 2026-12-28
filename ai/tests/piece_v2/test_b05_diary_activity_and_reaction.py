@@ -372,3 +372,134 @@ def test_keep_original_words_effort_role_and_actual_outcome(memo, action, change
 def test_preserve_original_order_when_the_event_precedes_the_reaction(
         saved_piece_visual_db, monkeypatch, consent, tier, memo, action, mood):
     _save_reactions(saved_piece_visual_db, monkeypatch, consent, tier, memo, action, '人間関係', {mood: 'medium'})
+
+
+_MOMENTS = [
+    ('言えた。', '今まで黙っていたけど、今日は自分から意見を伝えた。', '仕事', '喜び', 'strong'),
+    ('やっと自分から声をかけられた。', '練習の後で、新しく入った人に話しかけた。', '趣味', '喜び', 'medium'),
+    ('今日は初めて一人でできた。', 'パンを焼いた。', '生活', '喜び', 'strong'),
+    ('ほっとした。', '初めて一人で発表できた。', '学習', '平穏', 'medium'),
+    ('ただ話を聞いてほしかった。', '母に相談したらすぐにアドバイスをされた。', '人間関係', '悲しみ', 'medium'),
+    ('手伝ってもらえると思っていなかった。', '片付けを同僚が手伝ってくれた。', '仕事', '喜び', 'strong'),
+    ('自分から誘えたのが嬉しい。', '友達を映画に誘った。', '人間関係', '喜び', 'medium'),
+    ('うれしい。', '前から読みたかった本を図書館で借りられた。', '趣味', '喜び', 'weak'),
+    ('少し寂しい。', 'ずっと通っていた喫茶店が閉店した。', '生活', '悲しみ', 'weak'),
+    ('少しほっとした。', 'ずっと通っていた喫茶店が閉店した。', '生活', '平穏', 'weak'),
+]
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo,action,category,mood,strength', _MOMENTS)
+def test_keep_the_occasion_with_the_short_reaction_as_written(
+        saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category, mood, strength):
+    _save_reactions(saved_piece_visual_db, monkeypatch, consent, tier, memo, action, category, {mood: strength})
+
+
+@pytest.mark.parametrize('reaction,event', [
+    ('やっと自分から話せました。', '先輩に自分の気持ちを伝えました。'),
+    ('やっと自分から話しかけられた。', '会議の前に、初めて会った人に声をかけた。'),
+    ('今日は誘えた。', '同僚を食事に誘いました。'),
+    ('ようやくひとりでできたのが嬉しい。', 'クッキーを焼いた。'),
+    ('少し安心しました。', '初めて一人で運転ができました。'),
+    ('とてもうれしかったです。', '探していた小説を見つけました。'),
+    ('寂しかった。', '昔から利用していた図書館が閉館した。'),
+    ('まずは話を聞いてほしかったです。', '父に話したら、すぐ助言をもらいました。'),
+    ('手伝ってもらえるとは思っていなかった。', '友人が引っ越しを手伝ってくれた。'),
+])
+@pytest.mark.parametrize('reverse', (False, True))
+def test_keep_the_recorded_order_of_the_occasion_and_reaction(reaction, event, reverse):
+    memo, action = (event, reaction) if reverse else (reaction, event)
+    req = _request(memo, action, 'plus')
+    assert _make_piece(req, dict(memo_0=memo, memo_action_1=action)) == memo + '\n\n' + action
+    for altered in (dict(memo_0=memo), dict(memo_0=action, memo_action_1=memo),
+                    dict(memo_0=memo, memo_action_1=action + '自信がついた。')):
+        with pytest.raises(ValueError):
+            _make_piece(req, altered)
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('言えた。', '部長が自分から希望を伝えた。'),
+    ('言えた。', '夕食を食べた。'),
+    ('やっと言えた。', '友人の田中さんに考えを伝えた。'),
+    ('やっと言えた。', '佐藤に希望を伝えた。'),
+    ('自分から誘えたのが嬉しい。', '友達に映画に誘われた。'),
+    ('自分から誘えたのが嬉しい。', '友達と先輩を映画に誘った。'),
+    ('ようやく自分から話しかけられた。', '母が初めて会った人に声をかけた。'),
+    ('今日は初めて一人でできた。', '娘がパンを焼いた。'),
+    ('今日は初めて一人でできた。', 'パンを焼いてもらった。'),
+    ('今日は初めて一人でできた。', 'パンを焼くつもりだった。'),
+    ('今日は初めて一人でできた。', 'パンを焼いた。訂正、まだ焼いていない。'),
+    ('ほっとした。', '妹が初めて一人で発表できた。'),
+    ('ほっとした。', '初めて一人で発表できたそうだ。'),
+    ('ただ話を聞いてほしかった。', '母に相談された。'),
+    ('ただ話を聞いてほしかった。', '母に相談したら、父にアドバイスをされた。'),
+    ('ただ話を聞いてほしかった。', '母に相談したらすぐにアドバイスをされた。公開しないで。'),
+    ('手伝ってもらえると思っていなかった。', '片付けを同僚に手伝ってもらいたかった。'),
+    ('手伝ってもらえると思っていなかった。', '同僚の片付けを手伝った。'),
+    ('手伝ってもらえると思っていなかった。', '同僚が妹の引っ越しを手伝ってくれた。'),
+    ('手伝ってもらえると思っていなかった。', '片付けを同僚の山本さんが手伝ってくれた。'),
+    ('うれしい。', '母が読みたかった本を図書館で借りられた。'),
+    ('少しほっとした。', 'ずっと通っていた喫茶店が閉店したらしい。'),
+    ('少し寂しい。', 'ずっと通っていた喫茶店が閉店した。これは秘密。'),
+])
+def test_the_occasion_cannot_identify_a_person_or_change_the_subject(memo, action):
+    assert linked_diary_fields(_request(memo, action, 'free').source) is None
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('一人でできた', 'パンを焼いた'),
+    ('母に相談したら、助言をされた', 'ただ話を聞いてほしかった。'),
+    ('少し寂しい。', 'よく通っていた喫茶店が閉店した'),
+])
+def test_only_restore_missing_original_punctuation_on_a_bound_pair(memo, action):
+    req = _request(memo, action, 'free')
+    punctuated = dict(memo_0=memo.removesuffix('。') + '。', memo_action_1=action.removesuffix('。') + '。')
+    assert _make_piece(req, punctuated) == memo + '\n\n' + action
+    for altered in (dict(punctuated, memo_0=memo + '。。'), dict(punctuated, memo_action_1=action + '？')):
+        with pytest.raises(ValueError):
+            _make_piece(req, altered)
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('やっと話せた！', '自分の意見を伝えた。'),
+    ('初めてひとりでできた！', 'お菓子を作った！'),
+    ('嬉しかった。', '初めて一人で演奏できた!'),
+])
+def test_keep_the_authors_exclamation_with_the_occasion(memo, action):
+    req = _request(memo, action, 'premium')
+    assert _make_piece(req, dict(memo_0=memo, memo_action_1=action)) == memo + '\n\n' + action
+    with pytest.raises(ValueError):
+        _make_piece(req, dict(memo_0=memo.rstrip('！!'), memo_action_1=action.rstrip('！!')))
+
+
+@pytest.mark.parametrize('granted,revision', [(False, 1), (True, 2)])
+def test_refusal_or_replaced_consent_stops_the_piece_before_authoring(
+        saved_piece_visual_db, monkeypatch, consent, granted, revision):
+    import health_consent_guard as guard
+    import httpx
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from piece_v2_contract import PieceContractError
+    from test_b05_piece_model_saved_pipeline import _prepare_saved_request, _provider
+
+    db = saved_piece_visual_db
+    memo, action, category, mood, strength = _MOMENTS[4]
+    record = dict(id='listening-trial', memo=memo, memo_action=action, category=[category],
+                  created_at=db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
+                  emotions=[mood], emotion_details=[dict(type=mood, strength=strength)])
+    seen = _provider(monkeypatch, record['id'], [memo, action],
+                     realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    state = _prepare_saved_request(db, monkeypatch, record, tier='premium', receive_questions=False)
+    consent(state['owner'])
+    checked = []
+
+    async def changed(name, payload, **kwargs):
+        checked.append((name, payload))
+        return httpx.Response(200, json=dict(version='test-only', revision=revision, granted=granted))
+
+    monkeypatch.setattr(guard, 'sb_post_rpc', changed)
+    with pytest.raises(PieceContractError, match='PIECE_TEMPORARILY_UNAVAILABLE'):
+        _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
+    assert checked == [('emlis_server_health_consent', {'p_user_id': state['owner']})]
+    assert not seen
+    for table in ('piece_records', 'piece_quota_consumptions'):
+        assert db.query(f'SELECT 1 FROM public.{table} WHERE owner_user_id=$1', [state['owner']])['rows'] == []
