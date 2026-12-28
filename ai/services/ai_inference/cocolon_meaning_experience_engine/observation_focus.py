@@ -479,6 +479,12 @@ def _brief_state(match, mood, degree, topic):
         state = phrase.replace('疲れました', '疲れた')
         return f'{lead}{state}んですね。{degree}悲しい気持ちもあるんですね。'
     if mood == '不安' and '不安' in phrase:
+        # The category describes the subject, not the person's present
+        # location. Preserve 今も separately from 今は.
+        if when in ('今', '今も'):
+            if topic in ('仕事', '学習', '趣味'):
+                place = place.removesuffix('で') + 'のことで'
+            lead = (place + '、' if place else '') + ('今も' if when == '今も' else '今は')
         return f'{lead}{phrase.removesuffix("です").removesuffix("不安")}{degree}不安なんですね。'
     if mood == '不安' and '心細' in phrase:
         return f'{lead}{phrase.removesuffix("です")}んですね。' + (f'{degree}不安だったんですね。' if degree else '')

@@ -203,22 +203,20 @@ def _matching_reception(current, witnesses, records, generated, *, answered=Fals
 
 
 def _place_account(row):
-    """A completed activity and an explicit reason in separate, whole fields."""
-    from cocolon_meaning_experience_engine.cores.analysis.activity_media import _TOPICS
-    from cocolon_meaning_experience_engine.cores.analysis.activity_places import _WANT_LINK, read
+    """The entire written reason and action must still explain each other."""
+    from cocolon_meaning_experience_engine.cores.analysis.activity_places import _WANT_LINK, place_topic, read
 
-    topics = row.get('category')
+    topic = place_topic(row.get('category'))
     memo, action = (row.get(k) or '' for k in _FIELDS)
     # In a fully parsed reason + completed action, したい qualifies
     # the purpose only. All qualifiers on the action still apply.
     context = re.sub(r'したい(?:ので|から)、?$', '', memo)
-    if (not isinstance(topics, list) or len(topics) != 1 or topics[0] not in _TOPICS
-            or not action or not (_WANT_LINK.search(memo) or re.search(r'(?:ので|から|ため)、?$', memo))
-            or not source_context_allows_finite_hints(context, action)):
+    if (not topic or not source_context_allows_finite_hints(context, action)
+            or memo and action and not (_WANT_LINK.search(memo) or re.search(r'(?:ので|から|ため)、?$', memo))):
         return None
     scene = read(memo + action)
     if scene:
-        return scene, topics[0]
+        return scene, topic
 
 
 def _place_points(projection, scene):
@@ -252,6 +250,8 @@ def _place_points(projection, scene):
 
 def _place_witnesses(saved, points, rid):
     """Keep each thought and action attached to the same original record."""
+    from cocolon_meaning_experience_engine.cores.analysis.activity_place_groups import account_roots
+
     if not saved or not saved.get('nodes') or not saved.get('members'):
         return None
     nodes = {n['node_ref']: n for n in saved['nodes']}
@@ -259,15 +259,12 @@ def _place_witnesses(saved, points, rid):
     for point, entries in points:
         node = nodes.get(point['node_ref'])
         if (not node or any(node.get(key) != value for key, value in point.items())
-                or len(node['record_refs']) != len(entries) or len(node['evidence_refs']) != 2 * len(entries)):
+                or len(node['record_refs']) != len(entries) or not (groups := account_roots(node))):
             return None
-        for i, (record, entry) in enumerate(zip(node['record_refs'], entries, strict=True)):
-            roots = node['evidence_refs'][2*i:2*i+2]
+        for record, entry, roots in zip(node['record_refs'], entries, groups, strict=True):
             members = [m for m in saved['members'] if m['saved_record_ref'] == record
                        and m['inclusion_status'] == 'INCLUDED' and m['member_role'] == 'PERIOD_RECORD_IDENTITY']
             if (record == rid or record in witnesses or str(UUID(record)) != record or len(members) != 1
-                    or tuple(r['field_path'] for r in roots) != _FIELDS
-                    or roots[0]['source_envelope_id'] != roots[1]['source_envelope_id']
                     or roots[0]['source_envelope_id'] not in members[0]['child_source_envelope_refs']):
                 return None
             witnesses[record] = (*entry, roots)
@@ -298,7 +295,8 @@ async def _place_reception(owner, original, rid, report, projection, current):
         recorded = parse_iso_utc(row['created_at'])
         account = _place_account(row)
         if (not recorded or recorded >= generated or not account or account[1] != setting
-                or row['memo'] + row['memo_action'] != text):
+                or [r['field_path'] for r in roots] != [k for k in _FIELDS if row.get(k)]
+                or ''.join(row.get(k) or '' for k in _FIELDS) != text):
             return None
         for ref in roots:
             field = row[ref['field_path']]

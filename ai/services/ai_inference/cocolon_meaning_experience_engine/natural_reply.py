@@ -3371,7 +3371,9 @@ def receive_initial_observation(reply, material, thread_request, *, paid, writer
     """
     if not has_history and material.polite_observation:
         from .mixed_relief import read as ending
-        if ending(json.loads(material.material_json)['current']):
+        from .recognized_work import read as recognized
+        current = json.loads(material.material_json)['current']
+        if ending(current) or recognized(current):
             # The final voice checks both feelings against this validated draft.
             return reply
     result = preserve_initial_mirrored_source(reply, material)
@@ -11540,7 +11542,9 @@ def preserve_received_answer_reason(reply, request, prepared=None, *, combined=F
                 from .receiving_news import receive_named_answer
                 from .mixed_relief import receive as receive_ending
                 source = json.loads(request.material_json)
-                response = receive_ending(source, reply.text) or receive_named_answer(source, reply.text) or response
+                from .recognized_work import receive as recognition
+                response = (recognition(source, reply.text) or receive_ending(source, reply.text)
+                            or receive_named_answer(source, reply.text) or response)
             if response:
                 try:
                     if earlier:
@@ -12062,6 +12066,10 @@ def _compact_free_reception(text, request):
     emotions = metadata.get('emotions')
     # The second sentence can be the other half of the observation.
     # Keep it only when both strengths and the complete event match.
+    if emotions == ['喜び']:
+        from .recognized_work import receive as recognition
+        if acknowledged := recognition(json.loads(request.material_json), text):
+            return acknowledged
     if emotions and len(emotions) == 2 and '平穏' in emotions and '悲しみ' in emotions:
         from .mixed_relief import receive as receive_ending
         if ending := receive_ending(json.loads(request.material_json), text):

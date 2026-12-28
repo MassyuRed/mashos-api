@@ -4853,13 +4853,14 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             from itertools import combinations
 
             # One anchor per point fits the four-root continuity contract.
-            # A paired point must retain both original fields for each
-            # independent record, including the one beyond the four anchors.
+            # Each record must retain every contributing field, even when
+            # the person wrote the reason and the action in one sentence.
             sizes = candidate.get('place_group_sizes')
             if sizes is not None:
+                from .activity_place_groups import account_roots
                 if (not candidate.get('place_captions') or len(sizes) != 4 or len(scenes) != 4
                         or not 5 <= sum(sizes) <= 8 or any(size not in (1, 2) for size in sizes)
-                        or any(len(s['roots']) != 2*size for s, size in zip(proofs_by_scene, sizes, strict=True))):
+                        or not all(account_roots(node) for node in scenes)):
                     continue
             else:
                 sizes = [1] * len(scenes)

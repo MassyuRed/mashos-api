@@ -1,8 +1,7 @@
 """Compare up to eight complete accounts on at most four points."""
-from itertools import permutations
+from itertools import groupby, permutations
 
 from . import activity_places as places
-from .activity_media import _TOPICS
 from .activity_series import (
     _comparable_places, _condition_pair, _condition_readings, _lead, _place_detail, _same_place,
     _setting_summary, compare_places,
@@ -37,6 +36,53 @@ def _groups(scenes, topics):
         i = max((i for i, group in enumerate(groups) if len(group) == 1), key=priority)
         groups[i].append(j)
     return groups
+
+
+def _shared_place_readings(scenes, topics):
+    """Follow each setting first, then explain why one place served two different purposes."""
+    rows = list(zip(scenes, topics, strict=True))
+    by_topic = {t: [s for s, label in rows if label == t] for t in dict.fromkeys(topics)}
+    # A repeated location alone does not establish a choice between places.
+    # Keep the complete ordinary reading when more than two paths compete.
+    paired = [t for t in by_topic if len(by_topic[t]) == 2 and t in places._TOPICS]
+    if len(paired) != 2 or any(len(group) != 1 for t, group in by_topic.items() if t not in paired):
+        return {}
+    left, right = paired
+    common = {s.place for s in by_topic[left]} & {s.place for s in by_topic[right]}
+    if len(common) != 1 or any(len({s.place for s in by_topic[t]}) != 2 for t in paired):
+        return {}
+    place, = common
+    choices = {t: sorted(by_topic[t], key=lambda s: s.place != place) for t in paired}
+    if choices[left][0].reason == choices[right][0].reason:
+        return {}
+    # Let the person's explicitly different ways of doing the same thing
+    # explain the branching. No priority, sequence or success is inferred.
+    def together_and_alone(pair):
+        return (any(places._TOGETHER.fullmatch(s.reason) for s in pair)
+                and any(s.reason.startswith('一人で') for s in pair))
+
+    if together_and_alone(choices[left]):
+        left, right = right, left
+    a, b = choices[left]
+    c, d = choices[right]
+    remainder = ''.join(_setting_summary(s, t) for s, t in rows if t not in paired)
+    first = (f'{left}で{place}を選んだのは、{a.reason}からです。'
+             f'{b.reason}ときには、{b.place}で{b.polite}。')
+    second = f'{right}では、{c.reason}ときは{place}を、{d.reason}ときは{d.place}を選びました。'
+    plus = first + second + remainder
+    premium = (f'{left}でも{right}でも、{place}で{a.polite}。'
+               f'{left}でそこを選んだのは、{a.reason}からです。'
+               f'{b.reason}ときは、{b.place}を選びました。')
+    if together_and_alone((c, d)):
+        focus = 'どんなふうに練習したいか' if all(s.reason.endswith('練習したかった') for s in (c, d)) else 'どんなふうに進めたいか'
+        premium += (f'{right}では、{focus}によって場所を選び分けていました。'
+                    f'{c.reason}ときは{place}で、{d.reason}ときは{d.place}で{d.polite}。')
+    else:
+        premium += (f'{right}で同じ{place}を選んだのは、{c.reason}からです。'
+                    f'{d.reason}ときは、{d.place}で{d.polite}。')
+    if max(len(plus), len(premium + remainder)) <= 360:
+        return dict(plus_reading=plus, premium_reading=premium + remainder)
+    return {}
 
 
 def comparison(texts, topics):
@@ -182,7 +228,19 @@ def comparison(texts, topics):
             or max(len(brief), len(detail)) > 360 or max(map(len, captions)) > 160
             or max(map(len, summaries + details)) > 120):
         return
-    display = {}
+    display = _shared_place_readings(
+        [scenes[i] for i in reading_order], [topics[i] for i in reading_order]) if has_condition else {}
+    if display:
+        for index, group in enumerate(groups):
+            if len(group) != 1:
+                continue
+            j, = group
+            scene, topic = scenes[j], topics[j]
+            if topic not in places._TOPICS:
+                continue
+            if scene.wish:
+                titles[index] = f'{scene.reason.removesuffix("かった")}くて選んだ{scene.place}'
+            details[index] = f'{topic}で{scene.place}を選んだのは、{scene.reason}からです。'
     if not has_condition and len(scenes) >= 7 and all(topics):
         plus = by('place', for_reading=True)
         premium = lead + by('reason', for_reading=True)
@@ -208,7 +266,7 @@ def reconstruct(nodes):
             s = places.read(text)
             if not s:
                 return
-            topic = next((t for t in _TOPICS if label == f'{s.reason}ので、{places._caption(s, t)}'), None)
+            topic = next((t for t in places._PLACE_TOPICS if label == f'{s.reason}ので、{places._caption(s, t)}'), None)
             (extra if n else anchors).append((i, text, topic))
     if not extra:
         _, texts, topics = zip(*anchors, strict=True)
@@ -241,16 +299,30 @@ def continues(axis, old, nodes):
     return False
 
 
+def account_roots(node):
+    """One untouched sentence or the two complete fields of the same record."""
+    groups = [list(group) for _, group in groupby(node['evidence_refs'], key=lambda r: r['source_envelope_id'])]
+    texts = node['explanation'].split('\n')
+    if (len(groups) not in (1, 2) or len(groups) != len(texts) or len(groups) != len(node['record_refs'])
+            or len(groups) != node['evidence_badge_count']):
+        return
+    for roots, text in zip(groups, texts, strict=True):
+        if (tuple(r['field_path'] for r in roots) not in (('memo',), ('memo_action',), ('memo', 'memo_action'))
+                or any(r['scalar_start'] != 0 or r['literal_sha256'] != r['field_sha256'] for r in roots)
+                or sum(r['scalar_end'] for r in roots) != len(text)):
+            return
+    return groups
+
+
 def first_accounts(nodes, proof):
     """Recover an earlier pair even when one point now holds two complete entries."""
     points = [n for n in nodes if n['record_refs'] and n['record_refs'][0] in proof['records']]
     if (len(points) != 4 or sorted(n['record_refs'][0] for n in points) != proof['records']
-            or any(len(n['record_refs']) != n['evidence_badge_count']
-                   or len(n['evidence_refs']) != 2 * len(n['record_refs']) for n in points)
+            or not all(account_roots(n) for n in points)
             or sorted(n['evidence_refs'][0]['evidence_id'] for n in points) != proof['roots']
             or not next(reconstruct(points), None)):
         return []
-    return [dict(record_refs=n['record_refs'][:1], evidence_refs=n['evidence_refs'][:2],
+    return [dict(record_refs=n['record_refs'][:1], evidence_refs=account_roots(n)[0],
                  title=n['title'].split('／')[0], explanation=n['explanation'].split('\n')[0]) for n in points]
 
 
@@ -267,8 +339,7 @@ def includes_earlier_places(axis, fresh, nodes, links, previous, proofs):
             or any(e['label'] != places.PLACE_EDGE or e['relation_kind'] != 'CONTEXT_CONTRAST'
                    or [e['from_ref'], e['to_ref']] != axis['node_refs'][i:i+2] for i, e in enumerate(links))
             or any(n['perspective'] != 'SELF' or n['node_kind'] != 'CHOICE_OUTPUT' or n['unknowns']
-                   or len(n['record_refs']) != n['evidence_badge_count']
-                   or [r['field_path'] for r in n['evidence_refs']] != ['memo', 'memo_action'] * len(n['record_refs'])
+                   or not account_roots(n)
                    for n in nodes)
             or sorted(n['record_refs'][0] for n in nodes) != fresh['records']
             or sorted(n['evidence_refs'][0]['evidence_id'] for n in nodes) != fresh['roots']):
@@ -290,7 +361,7 @@ def includes_earlier_places(axis, fresh, nodes, links, previous, proofs):
         points = [n for n in nodes if n['record_refs'][0] in proof['records']]
         if (len(old['node_refs']) != len(points)
                 or sorted(n['record_refs'][0] for n in points) != proof['records']
-                or sorted(r['evidence_id'] for n in points for r in n['evidence_refs'][:2]) != proof['roots']):
+                or sorted(r['evidence_id'] for n in points for r in account_roots(n)[0]) != proof['roots']):
             return False
         used.update(proof['records'])
         texts = [n['explanation'].split('\n')[0] for n in points]

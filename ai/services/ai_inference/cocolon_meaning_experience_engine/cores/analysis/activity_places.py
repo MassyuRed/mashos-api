@@ -1,5 +1,6 @@
 """Compare places for one activity, keeping settings distinct from stated reasons."""
 from collections import defaultdict
+from itertools import combinations
 from dataclasses import dataclass
 import re
 
@@ -223,7 +224,25 @@ def comparison(explanations):
 _TOPICS = ('仕事', '学習', '趣味')
 
 
+# Preserve a multi-selection as one setting of a whole written account.
+# It is not a claim about which of its topics caused the choice.
+_PLACE_TOPICS = tuple('と'.join(group) for size in range(1, len(_TOPICS)+1) for group in combinations(_TOPICS, size))
+
+
+def place_topic(topics):
+    if (isinstance(topics, list) and 1 <= len(topics) <= len(_TOPICS)
+            and all(t in _TOPICS for t in topics) and len(set(topics)) == len(topics)):
+        return 'と'.join(t for t in _TOPICS if t in topics)
+
+
+def _series_topic(material, record):
+    matches = [r.get('selected_categories') for r in material.get('records', ()) if r['record'] == record]
+    return place_topic(matches[0]) if len(matches) == 1 else None
+
+
 def _caption(scene, topic):
+    if topic in _PLACE_TOPICS and topic not in _TOPICS:
+        return f'{topic}に関わる場面で{scene.activity}'
     if topic not in _TOPICS:
         return scene.activity
     if scene.plain in ('作業した', '作業をした'):
@@ -382,7 +401,6 @@ def has_activity(material):
 def preview_repeated_places(material, nodes):
     """Offer RELATIONS a complete purpose to review. Never amend the final evidence."""
     from .activity_series import compare_places
-    from .activity_media import _one_topic
 
     groups = defaultdict(list)
     for entry in source_entries(material, read, open_plan=_WANT_LINK, separate=_setting):
@@ -391,8 +409,7 @@ def preview_repeated_places(material, nodes):
     for entries in groups.values():
         if (not 3 <= len(entries) <= 8
                 or len(entries) <= 4 and len({e[3].place for e in entries}) == len(entries)
-                or len(entries) > 4 and not all(len(e[1]) == 2 for e in entries)
-                or not compare_places([e[2] for e in entries], [_one_topic(material, e[0]) for e in entries])):
+                or not compare_places([e[2] for e in entries], [_series_topic(material, e[0]) for e in entries])):
             continue
         for _, items, _, _ in entries:
             if len(items) == 2:
@@ -438,6 +455,26 @@ def _witnessed_place(items, origins, nodes):
     return _witnessed(items, origins, paired=True)
 
 
+def _complete_place(items, origins, nodes, scene):
+    if _witnessed_place(items, origins, nodes):
+        return True
+    if len(items) != 1 or not scene.explained:
+        return False
+    # A complete explanation of one's own past choice may be classified
+    # as a personal appraisal. Only the explicitly completed action in
+    # "…したのは、…からです" is a fact. The stated aim remains an aim.
+    field, = items
+    text = field['text']
+    if (origins.get(field['field']) != [('PERSON_JUDGMENT', text)]
+            or not _AFTER.fullmatch(_ME.sub('', text.removesuffix('。'), count=1))):
+        return False
+    return any(n['perspective'] == 'SELF' and n['node_kind'] == 'SELF_POSITION'
+               and n['title'] == text and len(n['units']) == 1
+               and n['units'][0]['source_mode'] == 'PERSON_JUDGMENT' and not n['units'][0]['unknowns']
+               and n['units'][0]['evidence'] == [dict(field=field['field'], quote=text)]
+               for n in nodes)
+
+
 def structures(material, origins, occupied, *, nodes=()):
     grouped = defaultdict(list)
     for record, items, text, scene in source_entries(material, read, open_plan=_WANT_LINK, separate=_setting):
@@ -454,11 +491,11 @@ def structures(material, origins, occupied, *, nodes=()):
             visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
             yield _structure(entries, visible, connection=('CONTEXT_CONTRAST', pair['edge']), labels=pair['labels'])
             continue
-        if 3 <= len(entries) <= 8 and all(record not in occupied and (len(entries) <= 4 or len(items) == 2)
-                and _witnessed_place(items, origins, nodes) for record, items, _, _ in entries):
-            from .activity_media import _one_topic
+        if 3 <= len(entries) <= 8 and all(record not in occupied
+                and (len(entries) <= 4 or len(items) == 2 or _series_topic(material, record))
+                and _complete_place(items, origins, nodes, scene) for record, items, _, scene in entries):
             from .activity_series import compare_places
-            series = compare_places([e[2] for e in entries], [_one_topic(material, e[0]) for e in entries])
+            series = compare_places([e[2] for e in entries], [_series_topic(material, e[0]) for e in entries])
             if series:
                 visible = {key: series[key] for key in ('title', 'criterion', 'description')}
                 groups = series.get('groups')
