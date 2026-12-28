@@ -1156,6 +1156,14 @@ _IF_OWN_ACTIONS = """
 きっかけが同じでも「今できる小さな行動から始める」「同じことを別の見方で捉える」「その選択ができる場や仕組みを整える」など、次も迷ったときに大事にすることを変えます。この例をそのまま写さず、希望に具体的に結びつけます。
 各案のchoiceは「〜します。〜します。」の形で二文。二文目に、似た場面で何を目安にどう動く自分かを書きます。台詞や引用符は使いません。frictionsは本人に必要な作業を一つ。unknownとunmodelled_factorsは実行の前に確かめられる同じ一つの条件です。"""
 _IF_DISTINCT_REASONS = _IF_DISTINCT_REASONS_V1 + _IF_OWN_ACTIONS
+_IF_CHORE_CHOICES = """
+家事分担の三案です。条件の全文は訂正を含めてrequired_conditionsにだけ置きます。訂正後の上限を守り、残りを相手に任せたり、相手の都合や気持ちを決めたりしません。unknownは相談できる時間など未確定の事実です。
+各案のchoiceのsource_refsは空配列です。choiceのtextは次の行動を敬語で一つずつ書きます。「相手」は今回の相手に置き換えます。
+一案目「必要な作業を一覧にします。」
+二案目「相手にどの作業を担当したいか聞きます。」
+三案目「自分ができる範囲を相手に伝えます。」
+相手の分担や、その後の結果は付け加えません。"""
+
 _IF_MULTIPLE_LIMITS = """
 条件は案ごとに振り分けず、すべてを同時に守ってください。各案の全anchorからchoiceへの線に全条件のcondition_idを一度ずつ付け、choiceからunknownへの線のcondition_refsは空にします。
 条件を守ること自体は三案の違いに数えません。今日の具体的な行動と、次も同じように迷ったら何を大切にして選ぶ自分かを一文ずつ書きます。どの案も本人の行動だけで始められるものにします。"""
@@ -2006,6 +2014,13 @@ def prepare_if_model_request(request, *, response=None):
                             variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
                         message += _IF_TWO_ADDRESSEES
             variants.insert(0, (message + _IF_CONTACT_METHOD, branch))
+        # Ask for distinct first actions only when the complete, bounded
+        # household goal was recognised. Keep the former prompt for replay.
+        if (not choices and request.requested_candidate_count == 3
+                and variants[0][0] == default + _IF_MULTIPLE_LIMITS
+                and (sharing := household_share([c['text'] for c in constraints], intent['text']))
+                and sharing.minutes is not None):
+            variants.insert(0, (variants[0][0] + _IF_CHORE_CHOICES, variants[0][1]))
         if response is not None:
             # Preserve outstanding requests with their original guidance and anchors.
             variants.extend([(message.removesuffix(_IF_OWN_ACTIONS), branch)
@@ -4788,7 +4803,7 @@ def _realize_model_set(prepared, response, packet):
                                            request.base_observed_map_ref, request.branch_point_id)
     # The added instruction constrains generation only. Keep using the
     # same three-way reading and receipt validation as the original prompt.
-    instruction = (prepared.messages()[0]['content'].removesuffix(_IF_CONTACT_METHOD)
+    instruction = (prepared.messages()[0]['content'].removesuffix(_IF_CHORE_CHOICES).removesuffix(_IF_CONTACT_METHOD)
                    .removesuffix(_IF_TWO_ADDRESSEES).removesuffix(_IF_SEPARATE_METHODS)
                    .removesuffix(_IF_LIMIT_NOTICE).removesuffix(_IF_CONTACT_ROLES)
                    .replace(_IF_VOLUNTARY_VOICE, '').removesuffix(INVITATION_REPLY_V1)
@@ -5070,6 +5085,15 @@ def _realize_model_set(prepared, response, packet):
                 method = (sharing.view(raw_text) if sharing else
                           _listening_view(listener, raw_text, reading) if listener else
                           invitation_step(invitee, raw_text, request.branch_intent.text, budget=budget) if invitee else None)
+                if sharing and prepared.messages()[0]['content'].endswith(_IF_CHORE_CHOICES):
+                    # Never transfer the rest of the work to a named person
+                    # merely because the writer limited their own time.
+                    if not method or re.search(
+                        rf'(?:残り|あと|それ以外|ほか|他)(?:の(?:時間|作業|{sharing.task}))?[はを、]*'
+                        rf'(?:{sharing.peer}|相手)に(?:すべて|全部)?(?:任せ|任す|頼み|やってもら|押し付け)',
+                        raw_text,
+                    ):
+                        invalid_ai_choice = True
                 if method:
                     if method[0] in help_methods:
                         invalid_ai_choice = True

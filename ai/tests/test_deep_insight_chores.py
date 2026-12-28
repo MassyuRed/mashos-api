@@ -190,10 +190,10 @@ def test_time_is_mine_and_a_clock_is_not_a_duration(bound):
 
 
 def test_previously_saved_conditions_keep_their_original_wording(monkeypatch):
-    prepared = if_route.prepare_if_model_request(scenario(_PLAN, _LIMITS))
-    data = _options(prepared)
     with monkeypatch.context() as old:
         old.setattr(if_route, 'household_share', lambda *_: None)
+        prepared = if_route.prepare_if_model_request(scenario(_PLAN, _LIMITS))
+        data = _options(prepared)
         previous = if_route.admit_if_model_response(prepared, response(prepared, data)).artifact.to_storage()
     assert '訂正、20分' in previous['content_text']
     assert if_route.from_storage(previous, authenticated_owner_scope=OWNER).to_storage() == previous
@@ -208,3 +208,51 @@ def test_follow_only_the_reason_for_the_exact_household_reply():
     assert not short.matches_reply_reason(action, dict(reason, explanation='母の仕事が終わっていませんでした。'), label)
     assert not short.matches_reply_reason(dict(action, explanation=_RECORD.replace('断った', '引き受けた')), reason, label)
     assert not short.matches_reply_reason(dict(action, title='掃除を断った'), reason, label)
+
+
+def test_comparing_chores_uses_actions_while_replaying_old_packets(monkeypatch):
+    req = scenario(_PLAN, _LIMITS)
+    current = if_route.prepare_if_model_request(req)
+    advice = if_route._IF_CHORE_CHOICES
+    assert current.messages()[0]['content'].endswith(advice)
+    assert all(term in advice for term in ('作業を一覧', '担当したいか聞き', 'できる範囲'))
+    with monkeypatch.context() as old:
+        old.setattr(if_route, '_IF_CHORE_CHOICES', '')
+        previous = if_route.prepare_if_model_request(req)
+        previous_reply = response(previous, _options(previous))
+    assert current.request_ref != previous.request_ref
+    assert current.messages()[1] == previous.messages()[1]
+    assert if_route.prepare_if_model_request(req, response=previous_reply) == previous
+    outcome = if_route.admit_if_model_response(previous, previous_reply)
+    assert outcome.status is EngineStatus.GENERATED
+    saved = outcome.artifact.to_storage()
+    assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+    for prepared in (previous, current):
+        same_steps = _options(prepared)
+        for row in same_steps['scenarios']:
+            row['nodes'][1]['text'] = '母の担当を私だけで決めず、私が一人で全部の掃除を引き受けない。'
+        result = if_route.admit_if_model_response(prepared, response(prepared, same_steps))
+        assert result.status is EngineStatus.QUESTION_PENDING and not result.artifact
+
+
+@pytest.mark.parametrize('intent,limits', [
+    (_PLAN, _LIMITS[:2]), (_PLAN, _LIMITS[1:]), (_PLAN, _LIMITS[:2] + ('20分以内に話し合う。',)),
+    ('同居人と週末の掃除を分担したい。', _LIMITS), ('母と週末の洗濯を分担したい。', _LIMITS),
+])
+def test_chore_advice_only_for_matched_household_and_duration(intent, limits):
+    prepared = if_route.prepare_if_model_request(scenario(intent, limits))
+    assert if_route._IF_CHORE_CHOICES not in prepared.messages()[0]['content']
+
+
+@pytest.mark.parametrize('action', [
+    '自分が週末に掃除に割けるのは20分だけであることを伝え、それ以外の時間は母に任せる。',
+    '自分ができる範囲を伝え、残りは母に任せます。',
+    '母にできる範囲を伝え、残りの作業は母に全部やってもらいます。',
+    '母の担当を私だけで決めず、私が一人で全部の掃除を引き受けない。',
+])
+def test_a_time_limit_is_not_permission_to_assign_the_rest_to_someone_else(action):
+    prepared = if_route.prepare_if_model_request(scenario(_PLAN, _LIMITS))
+    candidate = _options(prepared)
+    candidate['scenarios'][-1]['nodes'][1]['text'] = action
+    result = if_route.admit_if_model_response(prepared, response(prepared, candidate))
+    assert result.status is EngineStatus.QUESTION_PENDING and not result.artifact
