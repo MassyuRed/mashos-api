@@ -162,7 +162,12 @@ def _opening(draft, event, order, feelings, reasons):
     parts = {}
     for label in order:
         reason = reasons.get(label)
-        before = (re.escape(reason) + r'(?:から|ので|ことで|ことに|のが|と思うと)、?') if reason else ''
+        if label == '悲しみ' and reason and reason.endswith('たかった'):
+            # Wanting to talk is not the loss. Do not let 「のが」 attach
+            # the sadness to that wish instead of the changed arrangement.
+            before = re.escape(reason) + r'(?:だけに|分|ぶん)、?'
+        else:
+            before = (re.escape(reason) + r'(?:から|ので|ことで|ことに|のが|と思うと)、?') if reason else ''
         stem = re.escape(feelings[label])
         parts[label] = before + stem
     ends = r'(?:んですね|のですね|と感じたんですね|という思いもあるんですね|気持ちもあるんですね)。'
@@ -257,7 +262,10 @@ def receive(source, draft):
             else:
                 opening = f'{event[:-1]}て、{rest}ことに{calm}一方で、{sad}気持ちもあるんですね。'
         elif loss:
-            opening = f'{event[:-1]}て、{loss}ことが{sad}一方で、{calm}んですね。'
+            if loss.endswith('たかった'):
+                opening = f'{loss}だけに、{event[:-1]}て{sad}んですね。{calm}気持ちもあるんですね。'
+            else:
+                opening = f'{event[:-1]}て、{loss}のが{sad}一方で、{calm}んですね。'
         elif order[0] == '悲しみ':
             opening = f'{event[:-1]}て、{sad}けれど、{calm}ところもあるんですね。'
         else:
