@@ -165,11 +165,15 @@ _NOUN = r"[一-龯々ァ-ヺーＡ-Ｚａ-ｚA-Za-z0-9０-９]{1,32}"
 _ROLE_PREFIX = re.compile(rf"^(?:{_ROLES.pattern})の")
 _TASK = re.compile(
     rf"(?P<object>{_NOUN}(?:の{_NOUN}){{0,4}})(?P<particle>を|について|に)"
-    r"(?P<action>頼|依頼|相談|確認|見直|連絡|誘|参加|出席|申し込|応募|手伝|引き受け|断|選|買|見送|行[っきか])")
+    r"(?P<action>頼|依頼|相談|確認|見直|見せ|連絡|誘|参加|出席|申し込|応募|手伝|引き受け|断|選|買|見送|行[っきかく]|し(?=[たてまな]))")
 _NEGATED_TASK = re.compile(
-    r"(?:頼まれ?|誘われ?|断ら|買わ|選ば|見送ら|手伝わ|引き受け|見直さ|行か|申し込ま)(?:ない|なかった|ず)"
-    r"|(?:頼み|頼まれ|誘い|誘われ|断り|買い|選び|見送り|手伝い|引き受け|見直し|行き|申し込み)ません"
+    r"(?:頼まれ?|誘われ?|断ら|買わ|選ば|見送ら|手伝わ|引き受け|見直さ|見せ|行か|申し込ま|し)(?:ない|なかった|ず)"
+    r"|(?:頼み|頼まれ|誘い|誘われ|断り|買い|選び|見送り|手伝い|引き受け|見直し|見せ|行き|申し込み|し)ません"
     r"|(?:依頼|相談|確認|連絡|参加|出席|応募)(?:し|され)(?:ない|なかった|ず|ません)")
+_PLANNED_TASK = re.compile(
+    r"(?:頼む|頼もう|誘う|断る|買う|選ぶ|見送る|手伝う|引き受ける|見直す|見せる|行く|申し込む"
+    r"|(?:依頼|相談|確認|連絡|参加|出席|応募)する)(?:予定|つもり|か(?:どうか)?[を、 ]?迷|かどうか|と思)")
+_QUOTED_TASK = re.compile(r"「([^「」]*)」|『([^『』]*)』")
 
 
 def _tasks(text):
@@ -183,7 +187,7 @@ def _tasks(text):
         action = match["action"]
         # に can introduce a recipient or an adverb (e.g. 一緒に確認).
         # Only count a destination where the verb takes one.
-        if match["particle"] == "に" and action not in {"参加", "出席", "応募", "申し込", "行っ", "行き", "行か"}:
+        if match["particle"] == "に" and action not in {"参加", "出席", "応募", "申し込", "行っ", "行き", "行か", "行く"}:
             continue
         if action in {"頼", "依頼"}:
             action = "依頼"
@@ -191,8 +195,24 @@ def _tasks(text):
             action = "確認"
         elif action.startswith("行"):
             action = "行く"
-        tasks.add((obj, action, bool(_NEGATED_TASK.match(text, match.start("action")))))
+        start = match.start("action")
+        tasks.add((obj, action, bool(_NEGATED_TASK.match(text, start)), bool(_PLANNED_TASK.match(text, start))))
     return tasks
+
+
+def _assigned_tasks(text):
+    # Compare who handled each task, even when both records mention
+    # exactly the same two people and exactly the same two activities.
+    assigned = set()
+    for part in re.split(r"[。！？\s]+|(?<![にへがとはを])、", text):
+        actors = frozenset((_ALIAS.get(who, who), case) for who, case in _PARTICIPANT.findall(part))
+        if actors:
+            assigned.update((actors, task) for task in _tasks(part))
+    return assigned
+
+
+def _quoted_tasks(text):
+    return {task for first, second in _QUOTED_TASK.findall(text) for task in _tasks(first or second)}
 
 
 def _different_event(today, previous, people, shared_activity):
@@ -205,6 +225,8 @@ def _different_event(today, previous, people, shared_activity):
         return True
     current, earlier = _tasks(today), _tasks(previous)
     if current and earlier and current != earlier:
+        return True
+    if _quoted_tasks(today) != _quoted_tasks(previous):
         return True
     if sum(map(len, people)) == 1:
         # A coworker who checked the document and one we checked with
@@ -219,6 +241,8 @@ def _different_event(today, previous, people, shared_activity):
         def participants(text):
             return {(_ALIAS.get(who, who), particle) for who, particle in _PARTICIPANT.findall(text)}
         if participants(today) != participants(previous):
+            return True
+        if current and earlier and _assigned_tasks(today) != _assigned_tasks(previous):
             return True
     return False
 

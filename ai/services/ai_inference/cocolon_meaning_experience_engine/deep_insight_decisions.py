@@ -82,7 +82,9 @@ _SHIFT_DETAILS = r"(?:(?:勤務(?:の)?(?:開始|終了)|出勤|退勤|休憩)(?
 _WORK_DETAILS = rf"(?:{_DOCUMENT_DETAILS}|{_SHIFT_DETAILS}|担当範囲|担当内容|(?:作業|勤務|準備)(?:にかかる)?時間|仕事内容|作業内容|作業量|締め?切り|締切|期限)"
 _PREPARATION = r"(?:予習の(?:範囲|内容|分量)|事前(?:資料|課題)の(?:範囲|分量|内容)|事前に読む資料|事前資料|発表の担当範囲)"
 _ADMISSION = r"(?:チケット(?:代|の(?:値段|料金|価格))|入場料|入館料|観覧料|往復の交通費)"
-_CHECK_ITEM = rf"(?:{_SCHEDULE}|{_LOGISTICS}|{_OUTING_DETAILS}|{_WORK_DETAILS}|{_ADMISSION}|{_PREPARATION})"
+_DISH_DETAIL = r"(?:量|値段|価格|食材)"
+_MENU_DETAILS = rf"(?:(?:お?店の)?(?:メニュー|営業時間|定休日)|料理の{_DISH_DETAIL}(?:と{_DISH_DETAIL})?|ラストオーダーの(?:時間|時刻))"
+_CHECK_ITEM = rf"(?:{_MENU_DETAILS}|{_SCHEDULE}|{_LOGISTICS}|{_OUTING_DETAILS}|{_WORK_DETAILS}|{_ADMISSION}|{_PREPARATION})"
 _TIME_INQUIRY = (
     rf"(?:(?:{_PERSON}|店長|課長|部長)に)?(?:(?:(?:作業|確認|準備)に)?(?:必要な|かかる)時間を|"
     rf"(?:作業時間|所要時間|勤務時間帯?|{_SHIFT_DETAILS})を|(?:何分|何時間|どのくらい|どれくらい)かかるかを?|"

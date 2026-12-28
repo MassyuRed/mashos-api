@@ -194,6 +194,12 @@ _WALKING_EVENTS = r'(?:ハイキング|登山|山登り|散策)'
 _WALKING_WEATHER = (
     r'(?:(?:雨|雪)の予報だった|天気予報が(?:雨|雪)だった|(?:雨|雪)が降りそうだった)'
     r'|(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ)だった')
+_FOOD_EVENTS = r'(?:食事|夕食|昼食|ランチ|外食|ご飯|お昼)'
+_DISH = r'(?:食べられる|食べたい)(?:料理|もの|物|メニュー)'
+_PAST_DISH = rf'(?:メニューに(?:は)?)?{_DISH}が(?:なかった|あった|見つからなかった|見つかった)'
+_FOOD_CHECK = re.compile(
+    r'(?:料理の)?(?:量|値段|価格|辛さ|味付け|大きさ|ボリューム|食材|材料|調理方法|調理法)'
+    r'|(?:使われている|使っている)(?:食材|材料)|何が入っているか|どのくらい辛いか')
 _STUDY_PREP = r'(?:予習の|予習(?:を)?する|事前資料を(?:読む|読んでおく)|事前課題を(?:する|終える))'
 _PAST_PREP = rf'{_STUDY_PREP}時間が(?:なかった|取れなかった|足りなかった|あった|取れた)'
 _READING_PREP = (
@@ -292,6 +298,9 @@ def _record_reasons(question, text):
         if re.search(_WALKING_EVENTS + 'に誘われ', question):
             def extra(clause):
                 return _invitation_reason(clause) or re.fullmatch(_WALKING_WEATHER, clause)
+        elif re.search(_FOOD_EVENTS + 'に誘われ', question):
+            def extra(clause):
+                return _invitation_reason(clause) or re.fullmatch(_PAST_DISH, clause)
         elif re.search(r'(?:勉強会|研究会)に誘われ', question):
             def extra(clause):
                 return _invitation_reason(clause) or re.fullmatch(_PAST_PREP, clause)
@@ -537,7 +546,8 @@ def _trip_length(value):
 
 def _single_theme(theme, question, text):
     from ...deep_insight_theme import (
-        THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES, THEME_SCENE_WORDING, THEME_TARGET_FORMS, WEATHER_ROUTE_CUE,
+        FOOD_FEATURE_CUE, THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES,
+        THEME_SCENE_WORDING, THEME_TARGET_FORMS, WEATHER_ROUTE_CUE,
     )
 
     issued = question
@@ -554,6 +564,8 @@ def _single_theme(theme, question, text):
         if not question.startswith(lead):
             return False
         issued_body = question[len(lead):]
+        if key == ('日々の過ごし方', 'food', 'cue') and issued_body == FOOD_FEATURE_CUE:
+            return True
         if key == ('日々の過ごし方', 'weather', 'cue') and issued_body == WEATHER_ROUTE_CUE:
             return True
         return issued_body in (body, body.replace('、', ''))
@@ -724,6 +736,7 @@ def _single_theme(theme, question, text):
     # Keep a question about the weather separate from an actual forecast,
     # and a planned trip separate from an invitation already answered.
     for scene, checks, heading, criterion in (
+            ('food', _FOOD_CHECK, '初めての料理を選ぶとき', '注文する前に知っておきたいの'),
             ('money', _PAYMENT_CHECK, '限られた予算の使い道', '使い道を決める前に確かめたい支払い'),
             ('weather', _WEATHER_CHECK, '天気によって外出の予定が変わりそうなとき', '出かけるかどうかを決める前に確かめたいの'),
             ('long_trip', _TRIP_CHECK, '行ってみたい場所への旅', '旅の計画を立てる前に知っておきたいの')):

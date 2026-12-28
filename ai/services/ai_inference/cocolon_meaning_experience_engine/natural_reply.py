@@ -3384,7 +3384,8 @@ def receive_initial_observation(reply, material, thread_request, *, paid, writer
         from .mixed_relief import read as ending
         from .recognized_work import read as recognized
         current = json.loads(material.material_json)['current']
-        if ending(current) or recognized(current):
+        from .practice_outcome import read as practice
+        if ending(current) or recognized(current) or practice(current):
             # The final voice checks both feelings against this validated draft.
             return reply
     result = preserve_initial_mirrored_source(reply, material)
@@ -11569,7 +11570,8 @@ def preserve_received_answer_reason(reply, request, prepared=None, *, combined=F
                 from .mixed_relief import receive as receive_ending
                 source = json.loads(request.material_json)
                 from .recognized_work import receive as recognition
-                response = (recognition(source, reply.text) or receive_ending(source, reply.text)
+                from .practice_outcome import receive as practice
+                response = (practice(source, reply.text) or recognition(source, reply.text) or receive_ending(source, reply.text)
                             or receive_named_answer(source, reply.text) or response)
             if response:
                 try:
@@ -12092,6 +12094,9 @@ def _compact_free_reception(text, request):
     emotions = metadata.get('emotions')
     # The second sentence can be the other half of the observation.
     # Keep it only when both strengths and the complete event match.
+    from .practice_outcome import receive as practice
+    if effort := practice(json.loads(request.material_json), text):
+        return effort
     if emotions == ['喜び']:
         from .recognized_work import receive as recognition
         if acknowledged := recognition(json.loads(request.material_json), text):
@@ -12250,6 +12255,20 @@ def _receive_explained_pair(text, messages):
     now = scenes['今回お返事する記録']
     previous = scenes['以前の記録とその補足'][0]
     note, = previous['本人が後から教えてくれたこと']
+    memo, = now['本人の言葉']
+    # A line break between occasions must not keep a rejected clause
+    # attached to the first, or prevent the second from being recognized.
+    text = re.sub(r'。\s+(?=今回は)', '。', text)
+    # 頼まれた can reverse the direction of the second request. Join
+    # two tasks only if the author actually made both requests, in that
+    # order, to the exact recipients named in the reply.
+    request = r'([一-龯々ァ-ヺーa-zA-Z]{1,12}(?:さん|くん|ちゃん)?に[一-龯々ァ-ヺーの]{1,32}を)'
+    pair = re.match(request + r'(?:頼んだ|頼みました)。' + request + r'(?:頼んだ|頼みました)。', memo)
+    if pair:
+        first, second = pair.groups()
+        mistaken = first + '頼み、' + second + '頼まれたんですね。'
+        text = re.sub(r'(^|。)(今回は、?)' + re.escape(mistaken),
+                      lambda m: m[1] + m[2] + first + '、' + second + '頼んだんですね。', text, count=1)
     # If a complete correction was repeated verbatim, return the reason
     # the person affirmed, still tied to the action in the earlier entry.
     # Do not trim a qualification, a second speaker or any other sentence.
@@ -12291,10 +12310,11 @@ def _receive_explained_pair(text, messages):
     before = text.removesuffix(tail)
     prefix, _, last = before.rpartition('。')
     event = last.removeprefix('今回は').removeprefix('、')
-    memo, = now['本人の言葉']
     if (prefix and not last.startswith('今回は')) or not event.endswith(('った', 'いた', 'した', 'んだ', 'られた', 'できた')):
         return text
-    if (not memo.rstrip('。').endswith(event) or len(event) < 4
+    # A joined sentence can preserve the two complete written actions.
+    authored = event.replace('頼み、', '頼んだ。', 1)
+    if (not memo.rstrip('。').endswith((event, authored)) or len(event) < 4
             or re.search('なかった|たかった|と言|かもしれ|気がした|ようだ|予定だった|だった|らしい', event)):
         return text
     if event.endswith('した') and 'して' in event:

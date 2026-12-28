@@ -317,6 +317,8 @@ _COMMUNITY_CUE = ("これからのこと", "community", "cue")
 _FIRST_LIMIT = ("これからのこと", "first_step", "boundary")
 _GAP_CUE = ("日々の過ごし方", "between_tasks", "cue")
 _MORNING_CHANGE = ("日々の過ごし方", "free_morning", "change")
+FOOD_FEATURE_CUE = "その料理を注文するか決める前に、どんな特徴を知っておきたいですか？"
+_FOOD_CUE = ("日々の過ごし方", "food", "cue")
 _REVIEW_CUE = ("仕事・学び", "review", "cue")
 _PAYMENT_CUE = ("自分の価値観", "money", "cue")
 _COST_LIMIT = ("自分の価値観", "shared_cost", "boundary")
@@ -1491,7 +1493,7 @@ THEME_EDITING_FORMS = {
     ("日々の過ごし方", "library", "priority"): "気になる本が何冊かあれば、一冊を選ぶ決め手は何ですか？",
     ("仕事・学び", "interrupt", "cue"): "どれくらい急いでいるのかを知るために、相手に何を聞きますか？",
     ("人間関係", "introduce", "change"): "どんな様子が見えたら、あとは二人に話を任せますか？",
-    ("日々の過ごし方", "food", "cue"): "注文する前に、どんなことを確かめたいですか？",
+    _FOOD_CUE: "その料理を注文するか決める前に、何を知っておきたいですか？",
     ("人間関係", "invitation", "priority"): "行くかどうかの決め手になるのは、どんなことですか？",
     ("仕事・学び", "shift", "cue"): "出勤するかどうかを答える前に、何を確かめておきたいですか？",
     ("これからのこと", "future_self", "priority"): "書き残す出来事は、何を基準に選びますか？",
@@ -1626,6 +1628,7 @@ _EARLIER_THEME_BODIES = (
     _EARLIER_INVITATION, _PREVIOUS_INVITATION, _EARLIER_FREQUENCY, _EARLIER_FUTURE_LIMITS, _EARLIER_FAVOR_CUE, _EARLIER_PRIORITY,
     _EARLIER_DAILY_BODIES, _EARLIER_GROUP_AND_SPEECH, _EARLIER_RESPONSIBILITIES, _EARLIER_MEAL_LIMIT,
 )
+_EARLIER_FOOD_CHECKS = (THEME_TARGET_FORMS[_FOOD_CUE], "注文する前に、どんなことを確かめたいですか？")
 THEME_REDUNDANT_BODIES = {
     ("日々の過ごし方", "rest_day", "boundary"): (
         "休みの日に入れる用事の件数は、何件くらいまでですか？",
@@ -1685,7 +1688,7 @@ THEME_REDUNDANT_BODIES = {
         "どれくらい急いでいるのですか？",
     ),
     ("人間関係", "introduce", "change"): ("二人の会話の進行から、自分が離れるのはどんな様子が見えたらいいですか？",),
-    ("日々の過ごし方", "food", "cue"): ("その料理はどんな特徴がありますか？", "その料理はどのような特徴がありますか？"),
+    _FOOD_CUE: (*_EARLIER_FOOD_CHECKS, "その料理はどんな特徴がありますか？", "その料理はどのような特徴がありますか？"),
     ("人間関係", "invitation", "priority"): ("参加するかどうかを決めるいちばん大切なことは何ですか？",),
     ("仕事・学び", "shift", "cue"): ("出勤前の確認として、どんなことを確かめておきますか？",),
     ("これからのこと", "future_self", "priority"): ("今の自分について、何を残すか、何を基準に選びますか？",),
@@ -2118,6 +2121,13 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
         (key[0], f"{THEME_SCENES[key[0]][key[1]]}、{THEME_TARGET_FORMS[key]}"):
             f"{THEME_SCENES[key[0]][key[1]]}、{THEME_EDITING_FORMS[key]}"
         for key in _SAME_TARGET_DISPLAY_EDITS
+    },
+    # The older drafts asking for a dish's features do not establish
+    # what the writer wanted to know. Only remap equivalent questions.
+    **{
+        (_FOOD_CUE[0], THEME_SCENES[_FOOD_CUE[0]]["food"] + "、" + previous):
+            THEME_SCENES[_FOOD_CUE[0]]["food"] + "、" + THEME_EDITING_FORMS[_FOOD_CUE]
+        for earlier in _EARLIER_FOOD_CHECKS for previous in (earlier, earlier.replace("、", ""))
     },
     # Match the complete prior question, not a shared fragment or a
     # neighboring angle with the same opening. Keep the saved answer intact.

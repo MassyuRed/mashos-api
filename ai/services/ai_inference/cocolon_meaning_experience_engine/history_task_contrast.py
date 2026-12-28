@@ -77,11 +77,68 @@ def _original_memos(source, writer):
     )
 
 
+_ASSIGNEE = r"(?:[一-龥ぁ-んァ-ヶ]{1,7}さん|同僚|先輩|後輩|上司|友人|先生)"
+_JOB = (
+    r"(?:会議|展示|発表|研修|講座|説明会|勉強会|発表会|イベント|打ち合わせ|会場|会場設営|資料|座席|会食)"
+    r"の(?:資料|原稿|案内|受付|確認|予約|準備|進行|見直し|手配|チェック|印刷)"
+)
+_REQUEST = re.compile(
+    rf"(?P<recipient>{_ASSIGNEE})に(?P<job>{_JOB})を頼(?:んだ|みました)"
+)
+_CONSIDER = re.compile(
+    rf"(?P<recipient>{_ASSIGNEE})に(?P<job>{_JOB})を頼むか(?:どうか)?迷って(?:いる|います)"
+)
+
+
+def _responsibilities(current, earlier):
+    """Compare who was asked to do what, irrespective of ordering."""
+    then, now = earlier.split("。"), current.split("。")
+    if len(now) != 2:
+        return
+    if len(then) == 1 and now[1] in ("返事は急いでいない", "返事は急いでいません"):
+        a, b = _REQUEST.fullmatch(then[0]), _CONSIDER.fullmatch(now[0])
+        if a and b and a.groups() == b.groups():
+            person = b["recipient"]
+            who = person if person.endswith(("さん", "先生")) else person + "の方"
+            return (
+                f"前回は{who}に{a['job']}を頼んだんですね。今回は、同じように頼むかどうか、まだ迷っているんですね。"
+                "返事は急いでいなくて、今は穏やかな気持ちでいるんですね。"
+            )
+        return
+    if len(then) != 2:
+        return
+
+    def requests(lines):
+        return {
+            m["job"]: m["recipient"]
+            for line in lines
+            if (m := _REQUEST.fullmatch(line))
+        }
+
+    old, new = requests(then), requests(now)
+    if (
+        len(old) != 2
+        or old.keys() != new.keys()
+        or len(set(old.values())) != 2
+        or set(old.values()) != set(new.values())
+        or old == new
+        or not all(p.endswith("さん") for p in old.values())
+    ):
+        return
+    a, b = old
+    return (
+        f"前回は{a}を{old[a]}に、{b}を{old[b]}に頼んだんですね。"
+        f"今回は{a}を{new[a]}に、{b}を{new[b]}に頼んで、穏やかな気持ちだったんですね。"
+    )
+
+
 def receive(source, writer):
     pair = _original_memos(source, writer)
     if not pair:
         return
     current, earlier = pair
+    if tasks := _responsibilities(current, earlier):
+        return tasks
     request, _, note = current.partition("。")
     now, before = _DOCUMENT.fullmatch(request), _DOCUMENT.fullmatch(earlier)
     point = _NOTICED.fullmatch(note.strip())

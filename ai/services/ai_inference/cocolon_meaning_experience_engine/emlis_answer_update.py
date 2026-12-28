@@ -2053,6 +2053,21 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             # The adverb has no independent claim. It is still evidence for
             # the predicate's update and for any subsequent clarification.
             adverb, spans = spans[0], spans[1:]
+    active_repair = None
+    if experience_focus and allow_weighing_revisions and len(spans) == 2 and not adverb:
+        from .emlis_question import open_experience
+        from .feeling_sequence import active_repair as local_repair
+        fields = thread.original.normalized_current_input
+        issued = thread.control.question_control_context.issued_questions
+        words = [a.source.answer_text_private for a in thread.answers]
+        if issued and len(issued) == len(words):
+            pending = open_experience(fields.get('memo') or '', fields.get('memo_action') or '',
+                                      issued_prompt=issued[0].prompt_private)
+            active_repair = local_repair(pending, words, spans)
+            if active_repair:
+                # Only the affirmative clause is an active reason. Keep both
+                # original source spans in the answer evidence.
+                adverb, spans = spans[0], spans[1:]
     explicit_experience_reason = experience_focus and len(spans) == 1
     if explicit_experience_reason:
         fields = thread.original.normalized_current_input
@@ -2086,8 +2101,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                     latest = next(row for row in active if row.position == len(words) - 1)
                     if pending.comparison == 'reply' and len(words) == 1 and len(active) == 2:
                         paired_reasons = tuple(row.words for row in active)
-                    elif latest.words.start():
-                        weighing_revision = latest
+                    elif latest.words.start() and allow_weighing_revisions:
+                        weighing_revision = latest._replace(words=active_repair) if active_repair else latest
 
         hesitation = event and isinstance(event[2], dict) and event[2].get('hesitation')
         reschedule = event and isinstance(event[2], dict) and event[2].get('reschedule')

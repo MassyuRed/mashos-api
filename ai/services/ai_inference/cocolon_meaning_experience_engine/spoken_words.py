@@ -55,6 +55,7 @@ _SEQUENCE = {
     'receiving_news': None,
     'named_concern': None,
     'mixed_relief': None,
+    'practice_outcome': None,
     'recognized_work': None,
     'everyday_moment': None,
     'offered_words': None,
@@ -90,6 +91,9 @@ def experience(memo, action):
     from . import receiving_news
     from . import mixed_relief
     from . import recognized_work
+    from . import practice_outcome
+    if effort := practice_outcome.experience(memo, action):
+        return effort
     if noticed := recognized_work.experience(memo, action):
         return noticed
     if ending := mixed_relief.experience(memo, action):
@@ -134,6 +138,9 @@ def rows(scene, answers):
     if scene.reflection == 'everyday_moment':
         from . import everyday_moment
         return everyday_moment.rows(scene, answers)
+    if scene.reflection == 'practice_outcome':
+        from . import practice_outcome
+        return practice_outcome.rows(scene, answers)
     if scene.reflection == 'recognized_work':
         from . import recognized_work
         return recognized_work.matches(scene, answers)
@@ -162,6 +169,9 @@ def prompt(scene, matches):
     if kind == 'everyday_moment':
         from . import everyday_moment
         return everyday_moment.prompt(scene, matches)
+    if kind == 'practice_outcome':
+        from . import practice_outcome
+        return practice_outcome.prompt(scene, matches)
     if kind == 'recognized_work':
         from . import recognized_work
         return recognized_work.prompt(scene, matches)
@@ -258,6 +268,9 @@ def messages(material):
     from . import receiving_news
     from . import mixed_relief
     from . import recognized_work
+    from . import practice_outcome
+    if effort := practice_outcome.messages(material):
+        return effort
     if noticed := recognized_work.messages(material):
         return noticed
     if ending := mixed_relief.messages(material):
@@ -566,6 +579,9 @@ def receive(source, draft):
     from . import everyday_moment
     if moment := everyday_moment.receive(source, draft):
         return moment
+    from . import practice_outcome
+    if effort := practice_outcome.receive(source, draft):
+        return effort
     if noticed := recognized_work.receive(source, draft):
         return noticed
     if ending := mixed_relief.receive(source, draft):
