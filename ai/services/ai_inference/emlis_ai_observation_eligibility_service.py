@@ -25,7 +25,7 @@ import re
 from typing import Any, Final
 
 from emlis_ai_evidence_ledger_service import build_evidence_ledger
-from emlis_ai_safety_terms import has_risk_match
+from emlis_ai_safety_terms import has_direct_risk, has_risk_match
 from emlis_ai_observation_structure_connection_service import (
     ObservationStructureConnection,
     build_observation_structure_connection,
@@ -376,7 +376,7 @@ def _span_confidence(span: Any) -> float:
 
 def _detect_signals_for_text(text: str, detected_type: str = "") -> set[str]:
     signals: set[str] = set()
-    if has_risk_match(_SAFETY_RISK_RE, text) or detected_type == "safety_risk":
+    if has_direct_risk(text) or has_risk_match(_SAFETY_RISK_RE, text) or detected_type == "safety_risk":
         signals.add(_SIGNAL_SAFETY_RISK)
     if _STATE_RE.search(text) or detected_type in {"emotion", "fear", "limit_signal"}:
         signals.add(_SIGNAL_STATE)

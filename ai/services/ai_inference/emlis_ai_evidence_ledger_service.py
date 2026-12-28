@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
 
 from emlis_ai_current_input_bundle import normalize_emlis_current_input
-from emlis_ai_safety_terms import has_risk_match, protected_term_cuts
+from emlis_ai_safety_terms import has_direct_risk, has_risk_match, protected_term_cuts, unresolved_question
 from emlis_ai_types import EvidenceSpan
 
 _SPACE_RE = re.compile(r"\s+")
@@ -268,7 +268,7 @@ def _detect_type(text: str, selected_emotions: Sequence[str]) -> str:
     """Classify span type without adding semantic interpretation."""
 
     value = str(text or "")
-    if has_risk_match(_SAFETY_RISK_RE, value):
+    if has_direct_risk(value) or has_risk_match(_SAFETY_RISK_RE, value):
         return "safety_risk"
     if _SELF_AWARENESS_RE.search(value):
         return "self_awareness"
@@ -317,6 +317,8 @@ def build_evidence_ledger(current_input: Dict[str, Any] | None) -> List[Evidence
         rows = [_RawSpan(action[1], *action.span(1))] if action else _split_source_text(source)
         for raw in rows:
             detected = _detect_type(raw.text, selected_emotions)
+            if unresolved_question(raw.text, source, raw.end):
+                detected = "safety_risk"
             if action and detected == "relation_marker":
                 detected = "event"
             spans.append(

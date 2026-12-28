@@ -14,12 +14,14 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Sequence
 
 from emlis_ai_safety_triage import build_emlis_safety_triage_decision
-from emlis_ai_safety_terms import has_risk_match
+from emlis_ai_safety_terms import ACUTE_CONDITION, DIRECT_INTENT, has_risk_match
 from emlis_ai_types import EvidenceSpan, ObservationGraph, SafetyBoundaryReport
 
 _POLICY_VERSION = "emlis.safety_boundary_policy.v1"
 _TEXT_SOURCE_FIELDS = {"memo", "memo_action"}
 _KIND_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("self_harm", DIRECT_INTENT),
+    ("safety_support_required", ACUTE_CONDITION),
     (
         "self_harm",
         re.compile(

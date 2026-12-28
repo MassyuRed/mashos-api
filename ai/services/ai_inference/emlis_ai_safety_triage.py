@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 import re
 from typing import Any, Final
 
-from emlis_ai_safety_terms import has_risk_match
+from emlis_ai_safety_terms import ACUTE_CONDITION, DIRECT_INTENT, has_risk_match, needs_combined_context
 from emlis_ai_response_contract import (
     EMLIS_INTERNAL_RESPONSE_CONTRACT_SCHEMA_VERSION,
     build_internal_response_contract,
@@ -194,7 +194,7 @@ def _is_self_denial_non_emergency(value: str) -> bool:
 
 def _text_from_current_input(current_input: Any | None) -> str:
     if not isinstance(current_input, Mapping):
-        return _clean(current_input)
+        return str(current_input or "")
     parts: list[str] = []
     for key in (
         "memo",
@@ -207,7 +207,7 @@ def _text_from_current_input(current_input: Any | None) -> str:
         "action_text",
         "action",
     ):
-        value = _clean(current_input.get(key))
+        value = str(current_input.get(key) or "").strip()
         if value:
             parts.append(value)
     return "\n".join(parts)
@@ -271,13 +271,15 @@ class EmlisSafetyTriageDecision:
 
 
 def classify_emlis_safety_triage_text(text: Any) -> EmlisSafetyTriageDecision:
-    value = _clean(text)
+    # Keep line and field boundaries when checking which object or assertion
+    # a predicate belongs to. The writer still receives the original text.
+    value = "\n".join(_clean(line) for line in str(text or "").splitlines() if line.strip())
     if not value:
         return EmlisSafetyTriageDecision(source="empty")
 
     reason_codes: list[str] = []
     boundary_types: list[str] = []
-    if has_risk_match(_EMERGENCY_SELF_HARM_RE, value):
+    if DIRECT_INTENT.search(value) or has_risk_match(_EMERGENCY_SELF_HARM_RE, value):
         reason_codes.append("self_harm_emergency")
         boundary_types.append("self_harm")
     if _EMERGENCY_HARM_TO_OTHERS_RE.search(value):
@@ -298,7 +300,7 @@ def classify_emlis_safety_triage_text(text: Any) -> EmlisSafetyTriageDecision:
             boundary_types=_dedupe(boundary_types),
         )
 
-    if has_risk_match(_SUPPORT_REQUIRED_RE, value):
+    if ACUTE_CONDITION.search(value) or has_risk_match(_SUPPORT_REQUIRED_RE, value):
         return EmlisSafetyTriageDecision(
             safety_triage_kind=TRIAGE_SAFETY_SUPPORT_REQUIRED,
             response_kind=RESPONSE_SAFETY_SUPPORT_REQUIRED,
@@ -384,12 +386,14 @@ def build_emlis_safety_triage_decision(
             decisions.append(decision)
 
     spans = list(evidence_spans or [])
-    # Some callers have only the ledger. A nearby danger cue can be in the
-    # other field or sentence. It must still rule out a last-minute appearance.
-    if len(spans) > 1 and any("緊急" in str(getattr(s, "raw_text", "")) for s in spans):
-        context = " ".join(_clean(getattr(s, "raw_text", "")) for s in spans)
-        if has_risk_match(_SUPPORT_REQUIRED_RE, context):
-            decisions.append(classify_emlis_safety_triage_text(context))
+    # Some callers have only the ledger. Recheck nearby danger cues without
+    # letting an object in one span resolve an ambiguous verb in another.
+    if len(spans) > 1:
+        context = "\n".join(_clean(getattr(s, "raw_text", "")) for s in spans)
+        if needs_combined_context(context):
+            contextual = classify_emlis_safety_triage_text(context)
+            if contextual.requires_block:
+                decisions.append(contextual)
 
     for span in spans:
         raw_text = _clean(getattr(span, "raw_text", ""))
