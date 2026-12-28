@@ -361,3 +361,36 @@ def test_same_wish_does_not_mean_same_context():
     seq = timing.read(current)
     body = timing._compose(seq, answers)
     assert timing._connected_close(seq, answers, body) == body
+
+
+@pytest.mark.parametrize("tier,limit", [("plus", 1), ("premium", 3)])
+@pytest.mark.parametrize("prefix", ["そのときは", "その時は"])
+@pytest.mark.parametrize("role", ["班長", "リーダー", "司会"])
+def test_assignment_in_one_contrast(
+    natural_questions, qdb, monkeypatch, tier, limit, prefix, role
+):
+    current = dict(
+        _fields(9),
+        memo=prefix + "うれしかったけど、今は不安です。",
+        memo_action=role + "を任された。",
+        category=["学習"],
+    )
+    user, key, owner, dto = _start(qdb, natural_questions, monkeypatch, tier, current)
+    answers = (
+        "時間内に発表できるか心配です。",
+        "準備をほめてもらえたからです。",
+        "まず時間を計りたいです。",
+    )
+    for i, response in enumerate(answers[:limit]):
+        if i:
+            dto = _continue(owner, user, dto)
+        assert dto["state"] == "AWAITING_ANSWER" and not dto["current_observation"]
+        assert dto == run(owner.get(user, key))
+        if not i:
+            assert dto["pending_question"]["text"] == "今は、何が気がかりですか？"
+        dto = run(answer(owner, user, dto, response, f"assignment-{i}"))
+    assert dto["state"] == "COMPLETED" and dto["issued_count"] == limit
+    assert dto == run(owner.get(user, key))
+    text = dto["current_observation"]["text"]
+    assert text.count(role + "を任され") == 1 and "時間内に発表できるか" in text
+    assert ("ほめてもらえた" in text) == ("時間を計りたい" in text) == (limit == 3)
