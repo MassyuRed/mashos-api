@@ -189,6 +189,11 @@ def _undisputed_context(rows):
     # The private RPC returns a dispute only while it is the current
     # response to that observation. It may also return an earlier ready
     # explanation. Never send that explanation, or keep its guard live.
+    # A previously saved explanation may itself be only a disagreement.
+    # Do not turn it into evidence just because it predates this reading.
+    rows = [dict(r, disputed=True, explanation=None)
+            if not r.get("disputed") and needs_explanation(r["explanation"]) else r
+            for r in rows]
     objections = {r["input_id"] for r in rows if r.get("disputed")}
     return [r for r in rows if r.get("disputed") or r["input_id"] not in objections]
 
@@ -207,10 +212,16 @@ def select_explanations(current, history, rows):
     activities = set(_INTERACTION.findall(text))
     categories = set(current.get("category") or [])
     allowed = {r["input_id"]: r["original"] for r in history}
-    ranked = []
+    chosen, ranked = [], []
     for row in _undisputed_context(rows):
         original = allowed.get(row["input_id"])
         if not original:
+            continue
+        if row.get("disputed"):
+            # The writer is already reading this record. Keep its constraint
+            # even for short entries with no shared nouns or named actors.
+            # Neither the AI target nor a new motive goes into this marker.
+            chosen.append(row)
             continue
         previous = scene(original)
         past_people = _people(previous)
@@ -224,20 +235,19 @@ def select_explanations(current, history, rows):
         past_activities = set(_INTERACTION.findall(previous))
         shared = (anchors & past_anchors) - roles - past_roles - names - past_names
         same_activity = activities & past_activities
-        if not row.get("disputed"):
-            if _different_event(text, previous, people, same_activity):
-                continue
-            # A shared verb such as 誘われた or 頼まれた cannot by itself
-            # connect two different, explicitly written tasks or outings.
-            subjects = anchors - roles - names - activities
-            old_subjects = past_anchors - past_roles - past_names - past_activities
-            if same_activity and subjects and old_subjects and subjects.isdisjoint(old_subjects):
-                continue
+        if _different_event(text, previous, people, same_activity):
+            continue
+        # A shared verb such as 誘われた or 頼まれた cannot by itself
+        # connect two different, explicitly written tasks or outings.
+        subjects = anchors - roles - names - activities
+        old_subjects = past_anchors - past_roles - past_names - past_activities
+        if same_activity and subjects and old_subjects and subjects.isdisjoint(old_subjects):
+            continue
         same_person = names & past_names
         same_role = roles & past_roles
         # "後輩" by itself must not transfer a reason from an unrelated
         # activity. Bare objections remain constraints on admitted history.
-        if (not row.get("disputed") and not (same_activity or shared)
+        if (not (same_activity or shared)
                 and re.sub(r"\s+", "", previous) != re.sub(r"\s+", "", text)):
             continue
         score = len(shared) + 2 * len(same_role) + 3 * len(same_person)
@@ -245,22 +255,13 @@ def select_explanations(current, history, rows):
             score += len(same_activity)
         if not score:
             continue
-        if row.get("disputed"):
-            # A bare objection is a constraint. Its AI target never becomes
-            # evidence, even if all three available explanations are in use.
-            ranked.append((score, row))
-            continue
         explanation = row["explanation"]
-        if (needs_explanation(explanation) or not build_emlis_safety_triage_decision(
-                current_input=explanation).normal_observation_allowed):
+        if not build_emlis_safety_triage_decision(current_input=explanation).normal_observation_allowed:
             continue
         ranked.append((score, row))
 
-    chosen = [row for _, row in ranked if row.get("disputed")]
     seen, remaining, slots = set(), 2000, 3
     for _, row in sorted(ranked, key=lambda pair: -pair[0]):
-        if row.get("disputed"):
-            continue
         value = row["explanation"]
         key = re.sub(r"\s+", "", value)
         if key in seen or len(value) > remaining:

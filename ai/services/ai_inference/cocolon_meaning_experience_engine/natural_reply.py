@@ -12766,6 +12766,11 @@ class SelfHostedNaturalReplySource:
                         rebuilt = receive_words(source, None) or receive_request(source, None) or receive_short_record(source, None)
                         if rebuilt and not writer.get('initial_observation_follow'):
                             return validate_reply(replace(reply, text=rebuilt), request, check_pre_question=True)
+                    # Keep a coauthor mentioned only in the trailing question
+                    # when the original entry independently confirms both facts.
+                    received = _receive_shared_praise_before_question(reply, request)
+                    if received != reply:
+                        return validate_reply(received, request, check_pre_question=True)
                     if (request.brief_free_turn and self.model == QWEN_9B_NATURAL_ALIAS
                             and request.polite_observation and not writer.get('source_context_version')
                             and len(writer.get('records', ())) == 1):
@@ -12855,9 +12860,6 @@ class SelfHostedNaturalReplySource:
                             received = recover_quoted_invitation(material['current'])
                             if received:
                                 return validate_reply(replace(reply, text=received), request, check_pre_question=True)
-                    received = _receive_shared_praise_before_question(reply, request)
-                    if received != reply:
-                        return validate_reply(received, request, check_pre_question=True)
                     if initial_insight:
                         opening = _recover_reply_before_question(text, None)
                         received_text = initial_conditional_choice_reception(opening, writer) if opening else None

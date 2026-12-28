@@ -475,7 +475,18 @@ def complete_answered_scenes(reply, request):
     if material.get('interpretation_corrections') or material.get('prior_answers'):
         return reply
     scenes = answered_reception_scenes(material)
-    if not scenes or len(scenes) < 2:
+    if not scenes:
+        return reply
+    if len(scenes) == 1:
+        # With a single answer the writer may have repaired a confusion
+        # about the weight of an object, leaving only an acknowledgement.
+        # Restore only the independently verified practice detail. Don't
+        # turn it into a reason or answer any of the remaining questions.
+        practice = _shared_practice(material)
+        latest = _scene_reception(scenes[0])
+        thanks = 'そのときの気持ちを聞かせてくださって、ありがとうございます。'
+        if practice and reply.text in (latest, latest + thanks):
+            return replace(reply, text=practice + '\n\n' + latest)
         return reply
     # Keep a complete model reply. A feeling written for one occasion
     # cannot supply a missing feeling for another one.

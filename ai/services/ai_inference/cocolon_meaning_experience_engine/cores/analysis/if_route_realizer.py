@@ -17,7 +17,7 @@ import unicodedata
 
 from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (attendance_choices, changes_someones_choice, choice_condition, compact_pair_views,
-                                    contact_limits, conversation_turn, corrected_replies,
+                                    contact_limits, conversation_turn, corrected_replies, current_home_condition,
                                     decides_for_someone, disclosure_limits, express_limits, help_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     invented_outing_time, outing_invitee, outing_limits, pair_outing, publishing_limits, quoted_tasks,
@@ -377,7 +377,7 @@ _IF_READER_OPENING = ('もし、こんなふうに選んでみたら\n'
                       'そのときの自分を思い浮かべてみてください。未来の予測や、おすすめの順番を示すものではありません。')
 
 
-def _if_text(projection, *, legacy=False):
+def _if_text(projection, *, legacy=False, original_conditions=False):
     """Read shared context once. Each choice keeps its own actions and open questions."""
     if legacy:
         return _earlier_if_text(projection, legacy=True)
@@ -401,6 +401,10 @@ def _if_text(projection, *, legacy=False):
     if shared:
         group('わたしマップで見えてきたこと', start(first))
     if common:
+        if not original_conditions:
+            actions = [next((n['visible_label'] for n in row['nodes']
+                             if n['origin'] == 'SIMULATED_EXTENSION'), '') for row in rows]
+            conditions = [current_home_condition(field, actions) for field in conditions]
         group('どの選び方でも大切にしたいこと', conditions)
     for row in rows:
         repeated = any(n['origin'] == 'USER_CHOICE' and n['visible_label'] == row['visible_label']
@@ -702,7 +706,8 @@ def _validate_storage_inner(payload, owner):
         if legacy or payload['content_text'].startswith(_IF_OPENING):
             _require(payload['content_text'] == _earlier_if_text(safe, legacy=legacy))
         else:
-            _require(payload['content_text'] == _if_text(safe))
+            _require(payload['content_text'] == _if_text(safe)
+                     or payload['content_text'] == _if_text(safe, original_conditions=True))
     elif bundle['artifact_kind'] == SAVED_KIND:
         _require(bundle['epistemic_partition'] == 'USER_SAVED_INTENT'
                  and safe.get('wire_kind') == primary.get('wire_kind') == 'watashi.saved-route-intent.v1'

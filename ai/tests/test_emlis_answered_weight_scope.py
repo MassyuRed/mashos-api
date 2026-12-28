@@ -51,12 +51,13 @@ def test_only_the_named_device_can_supply_its_short_form(name, wording):
     assert not matches(memo, '')
 
 
-def test_plus_praise_answer_keeps_history_and_graph_but_not_a_devices_weight(choice_sql_source, monkeypatch):
+@pytest.mark.parametrize('other_events', ['', '展示に誘われたのに、悲しかった。片づけを頼まれたのに、寂しかった。'])
+def test_plus_praise_answer_keeps_history_and_graph_but_not_a_devices_weight(choice_sql_source, monkeypatch, other_events):
     db, owner, current, earlier, later, _, insert, _, calls, _ = _mapped_thread(
         choice_sql_source, monkeypatch, PRACTICE + EARLIER, target=TARGET, positive=REASON,
         negative='替え針が店頭受取の対象ではなかった', prior_calm=True)
     assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [owner])
-    insert(current, '0 seconds', PRACTICE + '褒められたのに、嬉しくなかった。', ACTION, '平穏')
+    insert(current, '0 seconds', PRACTICE + '褒められたのに、嬉しくなかった。' + other_events, ACTION, '平穏')
 
     def complete(request):
         payload = json.loads(request.content)['messages'][-1]['content']

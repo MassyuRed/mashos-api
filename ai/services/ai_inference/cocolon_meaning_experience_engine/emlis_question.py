@@ -5437,7 +5437,7 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
     if everyday := _everyday_choice(memo, action):
         return everyday if issued_prompt in (None, everyday.prompt) else None
     from .everyday_moment import experience as moment
-    if short := moment(memo, action):
+    if short := moment(memo, action, issued=issued_prompt):
         if short.task_verb == 'selection' and issued_prompt:
             from .selection_result import replay
             return replay(short, issued_prompt)
@@ -5734,7 +5734,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             experience = None
     if experience and experience.reflection == 'everyday_moment':
         from .everyday_moment import read
-        bound = read(fields)
+        bound = read(fields, issued=replay_experience_reason)
         if not bound or (experience.task_verb == 'selection' and replay_experience_reason
                          and bound.prompt != replay_experience_reason):
             experience = None

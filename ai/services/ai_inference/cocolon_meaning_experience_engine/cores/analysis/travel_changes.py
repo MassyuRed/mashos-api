@@ -9,9 +9,14 @@ from .activity_places import _ME, _PLACE_TOPICS, _series_topic, source_entries
 TRAVEL_EDGE = '移動手段を変えた理由と実際の移動'
 REASON = '移動手段を変えた理由'
 _OPEN_PLAN = re.compile(r'(?:予定|つもり)(?:だった|でした)(?:が|けど|けれども?)、?$')
+_PLAN = r'(?P<plan>[^。、]{2,34})(?P<kind>予定|つもり)(?:だった|でした)(?:が|けど|けれども?)、?'
+# A change and a stated reason can share a sentence or occupy two
+# complete sentences. A following circumstance alone is not a reason.
+_AFTER = re.compile(
+    _PLAN + r'(?P<actual>[^。、]{2,36})(?:。(?:理由は、?)?|(?:のは|理由は)、?)'
+    r'(?P<why>[^。、]{2,32})から(?:だ|です)?')
 _ACCOUNT = re.compile(
-    r'(?P<plan>[^。、]{2,34})(?P<kind>予定|つもり)(?:だった|でした)(?:が|けど|けれども?)、?'
-    r'(?P<why>[^。、]{2,32})(?:ので|ため|から)、?(?P<actual>[^。、]{2,36})')
+    _PLAN + r'(?P<why>[^。、]{2,32})(?:ので|ため|から)、?(?P<actual>[^。、]{2,36})')
 _DESTINATION = (r'(?:家|自宅|実家|駅|駅前|最寄り駅|会社|職場|勤務先|学校|大学|塾|図書館|市役所|病院|'
                 r'空港|会場|会議場|劇場|美術館|映画館|体育館|公園|スーパー|店|駅ビル|郵便局|目的地|[一-鿿]{1,6}駅)')
 # A bare sequence of kanji before 駅 can be a date, not a station.
@@ -73,6 +78,7 @@ class _Change:
     kind: str
     reason: str
     actual: _Trip
+    reason_follows: bool
 
     @property
     def plan(self):
@@ -99,7 +105,7 @@ def read(text):
     if len(text) > 116:
         return
     body = _ME.sub('', text.removesuffix('。'), count=1)
-    source = _ACCOUNT.fullmatch(body)
+    source = _ACCOUNT.fullmatch(body) or _AFTER.fullmatch(body)
     if not source or not (ground := _GROUND.fullmatch(source['why'])):
         return
     intended = _trip(source['plan'], planned=True)
@@ -108,7 +114,7 @@ def read(text):
             or intended.destination and actual.destination and intended.destination != actual.destination
             or ground['mode'] and _mode(ground['mode']) != intended.mode):
         return
-    change = _Change(intended, source['kind'], source['why'], actual)
+    change = _Change(intended, source['kind'], source['why'], actual, source.re is _AFTER)
     if len(change.label) <= 80:
         return change
 
@@ -119,9 +125,11 @@ def _heading(scene):
     return (scene.destination + 'までの' if scene.destination else '') + '移動手段とその理由'
 
 
-def _single(scene, *, name_action=False):
+def _single(scene, *, name_action=False, topic=None):
     criterion = f'{scene.plan}でしたが、{scene.actual.polite}。'
     title = scene.actual.plain + '理由' if name_action else _heading(scene)
+    if topic:
+        title = topic + 'の外出で、' + title
     return dict(title=title, criterion=criterion, description=criterion + f'{scene.reason}からです。')
 
 
@@ -130,9 +138,13 @@ def verified_change(axis, node):
             or node['unknowns'] or not node['evidence_badge_count']):
         return
     scene = read(node['explanation'])
-    if (scene and scene.label == node['title']
-            and any(all(axis[key] == value for key, value in _single(scene, name_action=named).items())
-                    for named in (False, True))):
+    if not scene:
+        return
+    topic = next((t for t in _PLACE_TOPICS if node['title'] == t + 'で出かけたとき、' + scene.label), None)
+    if not topic and scene.label != node['title']:
+        return
+    if any(all(axis[key] == value for key, value in _single(scene, name_action=named, topic=topic).items())
+           for named in (False, True)):
         return scene
 
 
@@ -196,6 +208,15 @@ def _with_settings(pair, scenes, topics):
                   f'もともとは、どちらも{a.plan}でした。')
     else:
         detail = criterion + first + _actual(a)[0] + f'のは、{a.reason}からです。' + second + summaries[1]
+    if shared and any(item.reason_follows for item in scenes):
+        # These explanations were written after the action. Contrast the
+        # two conditions without suggesting that the person always reacts
+        # this way, or that their category itself caused the switch.
+        brief = (criterion + f'{a.reason}ときは{_actual(a)[1]}。'
+                 f'{b.reason}ときは、' + ('同じように' if a.actual.mode == b.actual.mode else '') + _actual(b)[1] + '。')
+        if a.actual.mode == b.actual.mode:
+            detail = (f'{a.plan}でしたが、二度とも{_actual(a)[1]}。'
+                      f'一度は{a.reason}から、もう一度は{b.reason}からです。')
     if max(map(len, labels)) > 80 or max(map(len, details)) > 120 or len(brief) > 160:
         return pair
     return dict(title=title, edge=TRAVEL_EDGE, criterion=criterion, description=brief, detail=detail,
@@ -224,7 +245,17 @@ def _covered(items, origins):
         if field['field_path'] == 'memo' and len(items) == 2 and _OPEN_PLAN.search(field['text']):
             allowed.add('DECIDED_PLAN')
         sources = origins.get(field['field'])
-        if not sources or any(mode not in allowed or quote != field['text'] for mode, quote in sources):
+        if not sources or any(mode not in allowed for mode, _ in sources):
+            return False
+        if all(quote == field['text'] for _, quote in sources):
+            continue
+        if '。' not in field['text'].removesuffix('。'):
+            return False
+        # Both the change and its explanation must be covered in this
+        # original field. Never borrow a second sentence from another day.
+        parts = set(field['text'].removesuffix('。').split('。'))
+        cited = {quote.removesuffix('。') for _, quote in sources}
+        if not parts <= cited <= parts | {field['text'].removesuffix('。')}:
             return False
     return True
 
@@ -246,11 +277,39 @@ def _structure(entries, visible, connection=None, *, labels=None):
 def _pair(material, entries, *, grouped=False):
     pair = comparison([e[2] for e in entries])
     topics = [_series_topic(material, e[0]) for e in entries]
-    if grouped or topics[0] != topics[1] or not pair:
+    if grouped or topics[0] != topics[1] or not pair or any(e[3].reason_follows for e in entries):
         pair = _with_settings(pair, [e[3] for e in entries], topics)
     if pair and (not grouped or 'choice_titles' in pair):
         visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
         return _structure(entries, visible, ('CONTEXT_CONTRAST', TRAVEL_EDGE), labels=pair['labels'])
+
+
+def _by_setting(material, entries):
+    # Only compare the two journeys in one setting. An unpaired setting
+    # remains a single account. It cannot establish another pattern.
+    settings = defaultdict(list)
+    for entry in entries:
+        settings[_series_topic(material, entry[0])].append(entry)
+    if None in settings or not 2 <= len(settings) <= 3 or any(len(group) > 2 for group in settings.values()):
+        return
+    singles = len(settings) * 2 - len(entries)
+    if singles and (singles != 1 or len(material.get('records', ())) != len(entries)):
+        return
+    results = []
+    for topic, group in settings.items():
+        if len(group) == 2:
+            if not (pair := _pair(material, group, grouped=True)):
+                return
+            results.append(pair)
+        else:
+            scene = group[0][3]
+            label = topic + 'で出かけたとき、' + scene.label
+            if len(label) > 80:
+                return
+            results.append(_structure(group, _single(scene, topic=topic), labels=[label]))
+    # Duplicate sections would be silently dropped by the three-axis view.
+    if len({result['visible']['description'] for result in results}) == len(results):
+        return results
 
 
 def structures(material, origins, occupied):
@@ -258,24 +317,16 @@ def structures(material, origins, occupied):
     for record, items, text, scene in source_entries(material, read, open_plan=_OPEN_PLAN):
         grouped[scene.destination, scene.actual.returning].append((record, items, text, scene))
     for entries in grouped.values():
-        if len(entries) > 4 or any(record in occupied or not _covered(items, origins)
+        if len(entries) > 6 or any(record in occupied or not _covered(items, origins)
                                    for record, items, _, _ in entries):
             continue
-        if len(entries) == 4:
-            # All four records must be assigned by the selected context.
-            # Never pair the first two or infer a setting for a remaining trip.
-            settings = defaultdict(list)
-            for entry in entries:
-                settings[_series_topic(material, entry[0])].append(entry)
-            if None not in settings and len(settings) == 2 and all(len(group) == 2 for group in settings.values()):
-                pairs = [_pair(material, group, grouped=True) for group in settings.values()]
-                if all(pairs):
-                    yield from pairs
+        if len(entries) >= 3 and (compared := _by_setting(material, entries)):
+            yield from compared
         elif len(entries) == 1:
             yield _structure(entries, _single(entries[0][3]))
         elif len(entries) == 2 and (pair := _pair(material, entries)):
             yield pair
-        elif len({entry[3].actual.mode for entry in entries}) == len(entries):
+        elif len(entries) == 3 and len({entry[3].actual.mode for entry in entries}) == 3:
             # Preserve independently verified changes without manufacturing
             # a common plan or selecting just two of three outcomes.
             for entry in entries:

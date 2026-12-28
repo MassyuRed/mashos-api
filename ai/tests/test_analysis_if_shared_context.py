@@ -61,3 +61,32 @@ def test_keep_prior_layout_and_verify_each_displayed_unknown():
     previous['integrity'] = commitment({k: v for k, v in previous.items() if k != 'integrity'})
     with pytest.raises(if_route.AnalysisIfRouteError):
         result_from(previous)
+
+
+@pytest.mark.parametrize('old,new', [
+    ('21時までに帰宅する。', '20時半までに帰宅する。'),
+    ('22時までに帰宅する。', '20:45までには家に着きたいです。'),
+])
+def test_corrected_home_time_in_text_keeps_the_full_condition_on_each_edge(old, new):
+    field = old + '訂正、' + new
+    limits = (_LIMITS[0], field)
+    stored = propose(limits, wish=DINNER).artifact.to_storage()
+    assert old not in stored['content_text'] and new in stored['content_text'].splitlines()
+    for row in stored['safe_projection']['scenarios']:
+        assert row['required_conditions'] == row['edges'][0]['visible_condition_labels'] == list(limits)
+    assert result_from(stored).to_storage() == stored
+    for restored, valid in ((field, True), (old, False)):
+        previous = deepcopy(stored)
+        previous['content_text'] = stored['content_text'].replace(new, restored)
+        previous['integrity'] = commitment({k: v for k, v in previous.items() if k != 'integrity'})
+        if valid:
+            assert result_from(previous).to_storage() == previous
+        else:
+            with pytest.raises(if_route.AnalysisIfRouteError):
+                result_from(previous)
+
+
+@pytest.mark.parametrize('tail', ['今の訂正を取り消す。', '夕食を取る。', '弟も帰宅する。'])
+def test_do_not_drop_an_undo_or_a_separate_clause(tail):
+    field = '21時までに帰宅する。訂正、20時半までに帰宅する。' + tail
+    assert if_route.current_home_condition(field, ['20時半までに帰宅する。']) == field

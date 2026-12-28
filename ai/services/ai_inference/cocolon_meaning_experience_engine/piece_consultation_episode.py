@@ -1079,7 +1079,7 @@ def _target_prefixes(line, keys):
     first, joint, rest = line.partition('と')
     prefix = ''
     targets = ()
-    if joint and len(keys) == 3:
+    if joint and len(keys) in (2, 3):
         targets = tuple(key for key in keys if first in _request_labels(key))
         if len(targets) == 1:
             prefix = first + joint
@@ -1222,8 +1222,8 @@ _EXCHANGED_ANSWERS = re.compile(
     rf'(?P<second>{_TOPIC})だった。(?P=first)は(?P<new>引き受けた|断った)。')
 
 
-def _final_reply_edit(tail, keys, answers):
-    """Verify both sides of an explicit correction against live assignments.
+def _reply_edit(tail, keys, answers):
+    """Return the corrected answers and number of complete clauses used.
 
     Require a closed account before the edit. In particular, moving one
     answer to a different request does not answer the old request by itself.
@@ -1232,28 +1232,32 @@ def _final_reply_edit(tail, keys, answers):
         hits = [key for key in keys if label in _request_labels(key)]
         return hits[0] if len(hits) == 1 else None
 
-    if len(tail) == 1:
-        if edit := _RETRACTED_ANSWER.fullmatch(tail[0]):
-            old = (_ANSWER_STATE[edit['old']] if edit['old'] else
-                   'no' if edit['negative'] == '断らずに' else 'yes')
-            return answers.get(target(edit['task'])) == old != _ANSWER_STATE[edit['new']]
-        if edit := _NARROWED_ANSWER.fullmatch(tail[0]):
-            return (len(keys) == 2 and {target(edit['kept']), target(edit['changed'])} == set(keys)
-                    and set(answers.values()) == {_ANSWER_STATE[edit['old']]}
-                    and edit['old'] != edit['new'])
-    if len(tail) == 2 and (edit := _EXCHANGED_ANSWERS.fullmatch(''.join(tail))):
+    if edit := _RETRACTED_ANSWER.fullmatch(tail[0]):
+        old = (_ANSWER_STATE[edit['old']] if edit['old'] else
+               'no' if edit['negative'] == '断らずに' else 'yes')
+        task = target(edit['task'])
+        if answers.get(task) == old != _ANSWER_STATE[edit['new']]:
+            return answers | {task: _ANSWER_STATE[edit['new']]}, 1
+    elif edit := _NARROWED_ANSWER.fullmatch(tail[0]):
+        changed = target(edit['changed'])
+        if (len(keys) == 2 and {target(edit['kept']), changed} == set(keys)
+                and set(answers.values()) == {_ANSWER_STATE[edit['old']]}
+                and edit['old'] != edit['new']):
+            return answers | {changed: _ANSWER_STATE[edit['new']]}, 1
+    elif len(tail) >= 2 and (edit := _EXCHANGED_ANSWERS.fullmatch(''.join(tail[:2]))):
         first, second = target(edit['first']), target(edit['second'])
-        return (first != second and edit['old'] != edit['new']
+        if (first != second and edit['old'] != edit['new']
                 and answers.get(first) == _ANSWER_STATE[edit['old']]
-                and answers.get(second) == _ANSWER_STATE[edit['new']])
-    return False
+                and answers.get(second) == _ANSWER_STATE[edit['new']]):
+            return answers | {first: answers[second], second: answers[first]}, 2
+    return None
 
 
 # A decision and what actually got done are different claims. Here every
 # task needs its own stated outcome. Never turn an offer into work done.
-_FINISHED = r'(?:済ませた|終わった|終わらせた|完了した|済ませました|終わりました)'
-_UNFINISHED = (r'(?:(?:まだ)?(?:終わっていない|できていない|していない|始めていない|途中だ)|'
-               r'(?:明日|翌日|来週)に回した|(?:まだ)?練習中だ|これからだ)')
+_FINISHED = r'(?:(?:済ませ|終わらせ|完了し)(?:た|ました)|終わ(?:った|りました))'
+_UNFINISHED = (r'(?:(?:まだ)?(?:(?:終わって|できて|して|始めて)い(?:ない|ません)|(?:途中|練習中)(?:だ|です))|'
+               r'(?:明日|翌日|来週)に回し(?:た|ました)|これから(?:だ|です))')
 _TASK_STATE = re.compile(rf'(?:(?P<actor>{_SELF}|{_PEER})が)?(?:もう|昨日|今日|今朝)?(?P<result>{_FINISHED}|{_UNFINISHED})。')
 _SHARED_TASK = re.compile(rf'(?P<first>{_TOPIC})も(?P<second>{_TOPIC})も')
 _WORK_CONTRAST = re.compile(rf'(?P<first>{_TOPIC}{_FINISHED})(?:けど|けれども?|が)、(?P<second>.+)')
@@ -1263,7 +1267,7 @@ _PARTIAL_WORK = re.compile(
     rf'(?P<other>{_TOPIC})は{_UNFINISHED}。')
 
 
-def _reported_progress(request, lines, *, answers=None, writer=None):
+def _reported_progress(request, lines, *, answers=None, writer=None, implicit=False):
     tasks = _task_names(request['task'])
     if len(tasks) < 2 or request['other'] or request['also']:
         return False
@@ -1298,7 +1302,7 @@ def _reported_progress(request, lines, *, answers=None, writer=None):
                 return False
             writer = owner['self']
             sentence = sentence[owner.end():]
-        if not writer:
+        if not writer and not implicit:
             return False
         if contrast := _WORK_CONTRAST.fullmatch(sentence):
             clauses = [contrast['first'] + '。', contrast['second']]
@@ -1355,29 +1359,36 @@ def _request_series(lines, *, reply_start=0):
     if not 2 <= len(lines) <= 6 or not (first := _REQUESTED.fullmatch(lines[0])):
         return False
     from .piece_source import _QUALIFIED_CONTEXT
-    if (not any(_QUALIFIED_CONTEXT.search(line) for line in lines)
-            and _reported_progress(first, lines[1:])):
-        return True
-    reasons = {}
-    keys, owners, answers, retired = [], set(), {}, set()
     # Both fields may omit 私. Only allow this for explicitly targeted
-    # replies to multiple tasks, with no other speaker in the account.
+    # replies or outcomes for multiple tasks, with no other speaker.
     implicit = (0 < reply_start < len(lines) and all(_REQUESTED.fullmatch(s) for s in lines[:reply_start])
                 and not any(_REQUESTED.fullmatch(s) for s in lines[reply_start:])
                 and not any(re.search(rf'{_SELF}|「|」|さん|(?:{_PEER})(?:は|が)', s) for s in lines))
+    if (not any(_QUALIFIED_CONTEXT.search(line) for line in lines)
+            and _reported_progress(first, lines[1:], implicit=implicit)):
+        return True
+    reasons = {}
+    keys, owners, answers, retired = [], set(), {}, set()
     # A bare answer is local only directly after an unambiguous request.
     pending = None
     offered = set()
     for index, sentence in enumerate(lines):
         # The reply may be complete before the work is. Check the entire
         # remaining account, tied to the current state of each request.
-        if (len(owners) == 1 and len(answers) == len(keys) >= 2 and not retired
-                and not any(_QUALIFIED_CONTEXT.search(s) for s in lines[index:])
-                and _reported_progress(first, lines[index:], answers=answers, writer=next(iter(owners)))):
-            return True
-        if (answers and len(answers) == len(keys) and not retired and sentence.startswith(('訂正、', '再訂正、'))
-                and _final_reply_edit(lines[index:], keys, answers)):
-            return True
+        if answers and len(answers) == len(keys) and not retired:
+            rest, current = lines[index:], answers
+            if sentence.startswith(('訂正、', '再訂正、')) and (edit := _reply_edit(rest, keys, answers)):
+                current, used = edit
+                rest = rest[used:]
+                if not rest:
+                    return True
+            # A later progress report must agree with the corrected reply,
+            # even if both fields omitted the writer's pronoun.
+            if (len(keys) >= 2 and (len(owners) == 1 or implicit)
+                    and not any(_QUALIFIED_CONTEXT.search(s) for s in rest)
+                    and _reported_progress(first, rest, answers=current,
+                                           writer=next(iter(owners), None), implicit=implicit)):
+                return True
         if reasons and (changed := _changed_request_reason(sentence, keys, answers, reasons)) is not None:
             # Only the exact contrast between the checked old and new grounds
             # is a permitted qualification. Other uncertainty stays unresolved.

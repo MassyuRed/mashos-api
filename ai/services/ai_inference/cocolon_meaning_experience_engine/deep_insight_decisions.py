@@ -80,7 +80,8 @@ _LOGISTICS = r"(?:(?:最終バス|最終電車)(?:の(?:時刻|時間))?|(?:リ�
 _DOCUMENT_DETAILS = r"(?:(?:提出|入稿)(?:期限|日|の締め?切り)|(?:(?:発表|会議|研修)?資料の|原稿の)?(?:ページ数|枚数|分量|文字数))"
 _SHIFT_DETAILS = r"(?:(?:勤務(?:の)?(?:開始|終了)|出勤|退勤|休憩)(?:時間|時刻))"
 _WORK_DETAILS = rf"(?:{_DOCUMENT_DETAILS}|{_SHIFT_DETAILS}|担当範囲|担当内容|(?:作業|勤務|準備)(?:にかかる)?時間|仕事内容|作業内容|作業量|締め?切り|締切|期限)"
-_CHECK_ITEM = rf"(?:{_SCHEDULE}|{_LOGISTICS}|{_OUTING_DETAILS}|{_WORK_DETAILS})"
+_ADMISSION = r"(?:チケット(?:代|の(?:値段|料金|価格))|入場料|入館料|観覧料|往復の交通費)"
+_CHECK_ITEM = rf"(?:{_SCHEDULE}|{_LOGISTICS}|{_OUTING_DETAILS}|{_WORK_DETAILS}|{_ADMISSION})"
 _TIME_INQUIRY = (
     rf"(?:(?:{_PERSON}|店長|課長|部長)に)?(?:(?:(?:作業|確認|準備)に)?(?:必要な|かかる)時間を|"
     rf"(?:作業時間|所要時間|勤務時間帯?|{_SHIFT_DETAILS})を|(?:何分|何時間|どのくらい|どれくらい)かかるかを?|"
@@ -90,7 +91,7 @@ _PERSONAL_PLAN = rf"(?:{_CALENDAR_PERSON})との(?:約束|予定)を(?:確認し
 # second item after と cannot introduce a new speaker, a reason or a reply.
 _ITEM_CHECK = (
     rf"(?:(?:{_CALENDAR_PERSON}(?:に|と|の)|自分の))?"
-    rf"{_CHECK_ITEM}(?:と{_CHECK_ITEM})?を(?:確認し|確かめ|見直し|見|調べ)")
+    rf"{_CHECK_ITEM}(?:[と、]{_CHECK_ITEM}){{0,2}}を(?:確認し|確かめ|見直し|見|調べ)")
 _CALENDAR_CHECK = rf"(?:{_ITEM_CHECK}|{_TIME_INQUIRY}|{_PERSONAL_PLAN})"
 _CHECK_LEAD = re.compile(_CALENDAR_CHECK + r"(?:てから|た(?:あと|後)に?)、?")
 _BEFORE_REPLY = (

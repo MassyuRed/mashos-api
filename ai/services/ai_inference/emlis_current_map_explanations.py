@@ -18,29 +18,48 @@ from cocolon_meaning_experience_engine.natural_reply_cognition import source_con
 
 # Limit this reading to an explicit reason, not a guess, reported speech,
 # advice, a correction to the action itself or another person's intention.
-_PURPOSE = re.compile(r'[ぁ-んァ-ヺー一-龠々]{1,47}(?:たかった|たくなかった|たいと思った|たくないと思った)')
+_PURPOSE = re.compile(
+    r'[ぁ-んァ-ヺー一-龠々]{1,47}(?<![冷重眠煙])(?<!ありが)(?<!めで)'
+    r'(?:たかった|たくなかった|たいと思った|たくないと思った)')
 _CIRCUMSTANCE = re.compile(
     r'[ぁ-んァ-ヺー一-龠々]{1,40}(?:が壊れた|が壊れていた|が使えなくなった|が手元にあった|が手元になかった'
-    r'|が残っていた|があった|がなかった|が空いていた|が空いていなかった|が重なった|が重なっていた)')
-_UNCLEAR = re.compile(r'訂正|違[いうっ]|ではなく|じゃなく|本当は|だけど|勘違い|ではなかった|と言|そうです|らしい|かもしれ|と言われ|例えば|もしも')
+    r'|が残っていた|があった|がなかった|が空いていた|が空いていなかった|が重なった|が重なっていた'
+    r'|が入った|が入っていた|が必要になった|が間に合わなかった)')
+_UNCLEAR = re.compile(r'訂正|違[いうっ]|ではなく|じゃなく|本当は|だけど|勘違い|ではなかった|と言|そうです|らしい|かもしれ|と言われ|例えば|もしも|けれど|けど|のでは|んじゃ|から|ので')
+_SELF = r'(?:私|わたし|僕|ぼく|自分|俺)'
+_OTHER_ACTOR = re.compile(
+    r'(?:先輩|後輩|同僚|上司|部下|友人|友達|友だち|家族|先生|子供|子ども|息子|娘|夫|妻|'
+    r'さん|くん|ちゃん|彼|彼女|母|父|妹|弟|兄|姉)(?:は|が|も)')
+_OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]')
 
 
 def _reason(choice, explanation):
-    target, quote, _, plain, _ = choice
-    action = target + _choice_particle(plain) + plain
+    target, quote, _, plain, polite = choice
+    obj = target + _choice_particle(plain)
+    action = obj + plain
     text = explanation.strip().removesuffix('。')
-    matched = re.fullmatch(r'(?:私が|わたしが|僕が|自分が)?' + re.escape(action)
-                           + r'のは[、 ]?(?P<reason>.+?)から(?:です|だ)?', text)
+    matched = re.fullmatch(rf'(?:{_SELF}が)?{re.escape(action)}のは[、 ]?'
+                           r'(?P<reason>.+?)から(?:です|だ|なんです)?', text)
+    if not matched:
+        # A person may start with the reason. Match the *whole* choice in
+        # the same polarity and tense, including its object and particle.
+        matched = re.fullmatch(
+            rf'(?:{_SELF}[はが]、?)?(?P<reason>.+?)(?:ので|から)[、 ]?'
+            rf'(?:{_SELF}[はが])?{re.escape(obj)}(?:{re.escape(plain)}|{re.escape(polite)})', text)
     if not matched:
         return None
-    reason = matched['reason']
+    reason = re.sub(rf'^{_SELF}[はが]', '', matched['reason'])
     # 「〜したいと思った」 is itself the reported intention, not a
     # claim that the intended action actually happened. Keep this exact
     # ending in the receipt, checking the rest for reported/hypothetical content.
-    check = re.sub(r'た(?:い|くない)と思った(?=から(?:です|だ)?$)', 'たかった', text)
-    if (not (_PURPOSE.fullmatch(reason) or _CIRCUMSTANCE.fullmatch(reason))
+    check = re.sub(r'た(?:い|くない)と思った$', 'たかった', reason)
+    purpose = _PURPOSE.fullmatch(reason)
+    # In a personal wish even an unfamiliar name or title can introduce
+    # another speaker. Do not resolve an ambiguous subject by guessing.
+    if (not (purpose or _CIRCUMSTANCE.fullmatch(reason))
             or _UNCLEAR.search(reason) or reason in quote
-            or re.search(r'(?:先輩|後輩|同僚|友人|友達|家族|先生|[一-龠]さん|彼|彼女|母|父|妹|弟|兄|姉)(?:は|が|も)', reason)
+            or _OTHER_ACTOR.search(reason) or _OTHER_TOPIC.search(reason)
+            or reason.count('が') > (0 if purpose else 1)
             or not source_context_allows_finite_hints(check)
             or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
         return None
@@ -63,7 +82,12 @@ def receive_choice_purpose(material, explanation, candidate):
     action, reason = purpose
     if not _PURPOSE.fullmatch(reason):
         # Do not turn a stated circumstance into a wish or an outcome.
-        if re.fullmatch(re.escape(action) + 'のは、?' + re.escape(reason)
+        # Once the object is named, 前のもの can refer back to that object.
+        previous = f'前の{choice[0]}が'
+        alternatives = [reason]
+        if reason.startswith(previous):
+            alternatives.append('前のものが' + reason[len(previous):])
+        if re.fullmatch(re.escape(action) + 'のは、?(?:' + '|'.join(map(re.escape, alternatives)) + ')'
                         + r'から(?:だったん|なん|なの|だったの)?ですね。', candidate.strip()):
             return candidate
         return f'{reason}ので、{action}んですね。'
@@ -73,9 +97,11 @@ def receive_choice_purpose(material, explanation, candidate):
             return opening
     # A specific wish is not evidence that it was fulfilled. Preserve an
     # accurate paraphrase, but never turn this wish into a finished event.
-    stem = re.sub(r'(?:たかった|たくなかった|たいと思った|たくないと思った)$', '', reason)
-    if (not re.search(r'でき(?:る|た|ました)|できるように|叶[いうっ]|実現|始め|続け|喜び|達成|ようにな|自由に|嬉し|うれし|楽しめ', candidate)
-            and stem in candidate):
+    # A shared stem also occurs in the opposite wish ("したかった" /
+    # "したくなかった") or a sentence attributing it to somebody else.
+    wish = re.sub(r'たかった$', 'たい', reason)
+    wish = re.sub(r'たくなかった$', 'たくない', wish).removesuffix('と思った')
+    if re.fullmatch(rf'(?:{re.escape(reason)}|{re.escape(wish)}と思っていた)(?:ん|の)ですね。', candidate):
         return candidate
     if reason.endswith('たかった'):
         return f'{reason[:-4]}たくて、{action}んですね。'
@@ -132,8 +158,8 @@ def _purchase_reading(section, pair, reasons):
         return None
     eligible = next(c[2][0] for c, m in zip(parsed, matches) if m['ending'] == 'だった')
     heading = f'この二つの場面では、{eligible}かどうかによって、{target}を買うかが分かれました。'
-    original = heading + ''.join(f'{c[2][0]}ので、{target}を{c[4]}。' for c in parsed)
-    if section['description'] != original:
+    comparison = ''.join(f'{c[2][0]}ので、{target}を{c[4]}。' for c in parsed)
+    if section['description'] != heading + comparison:
         return None
     lines = []
     for node, choice, pickup in zip(pair, parsed, matches):
@@ -146,7 +172,7 @@ def _purchase_reading(section, pair, reasons):
             else:
                 line += f'{reason}ことも、そのときの理由の一つでした。'
         lines.append(line)
-    return '一方、'.join(lines)
+    return comparison, lines
 
 
 async def _with_reasons(owner, report_id, graph, tier):
@@ -210,8 +236,24 @@ async def _with_reasons(owner, report_id, graph, tier):
         if section['description'] != original['description']:
             pair = [nodes[k] for k in section['node_refs']]
             reading = _purchase_reading(original, pair, included)
-            if reading and len(reading) <= 360:
-                section['description'] = reading
+            if not reading:
+                continue
+            comparison, lines = reading
+            description = '一方、'.join(lines)
+            if len(description) > 360:
+                continue
+            section['description'] = description
+            # The point describes just its own decision. On the line, keep
+            # the added reason beside that decision, not after the opposite
+            # choice. Preserve any separately written explanation.
+            for node, line in zip(pair, lines):
+                if node['node_ref'] in included and len(line) <= 160:
+                    node['explanation'] = line
+            for old, edge in zip(graph['edges'], result['edges']):
+                if (edge['relation_kind'] == 'CONTEXT_CONTRAST'
+                        and {edge['from_ref'], edge['to_ref']} == set(section['node_refs'])
+                        and old['explanation'] == comparison and len(description) <= 160):
+                    edge['explanation'] = description
     result['overview']['summary'] = '\n\n'.join(s['title'] + '\n' + s['description'] for s in sections)
     # A pause, edit or deletion while sources were loading invalidates
     # this reading. Do not retain the supplemental text beyond this request.

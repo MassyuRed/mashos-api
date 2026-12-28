@@ -367,13 +367,17 @@ def compile_piece_artifact_plan(meaning: PieceSourceMeaning, *, answered_self_un
         if emphasis := supplemental_task_emphasis_span(meaning, node):
             admitted.append((semantic.source_start + emphasis[0], semantic.source_start + emphasis[1]))
         temporal = _calendar_time_adverb_span(sentence)
-        # これからだ is a future status only for the already matched task.
+        # これから is a future status only for the already matched task.
         # Do not resolve standalone これ or an object in a quotation.
-        if (index and sentence.endswith('はこれからだ。') and type(meaning) is PieceSourceMeaning
-                and meaning.saved_snapshot is not None and {e.field_path for e in meaning.evidence} == {'memo', 'memo_action'}):
+        if (index and sentence.endswith(('はこれからだ。', 'はこれからです。'))
+                and type(meaning) is PieceSourceMeaning and meaning.saved_snapshot is not None
+                and {e.field_path for e in meaning.evidence} == {'memo', 'memo_action'}):
             from .piece_consultation_episode import _request_series
-            if _request_series([n.value for n in text_nodes]):
-                start = len(sentence) - len('これからだ。')
+            # A long diary may have dozens of unselected sentences.
+            # Count the selected memo nodes before the separate reply.
+            reply_start = sum(e.field_path == 'memo' for e in meaning.evidence)
+            if _request_series([n.value for n in text_nodes], reply_start=reply_start):
+                start = sentence.rindex('これから')
                 temporal = (start, start + len('これから'))
         if index and sentence.startswith(('その後、', 'そのあと、')) and type(meaning) is PieceSourceMeaning:
             from .piece_interactions import interaction_starts
