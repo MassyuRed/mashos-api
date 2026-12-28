@@ -119,6 +119,10 @@ async def reread(service, owner, thread_id, *, target_event_id, target_text,
             service._require_write()
             reply = await asyncio.wait_for(service.natural_reply_source(material), timeout=180)
             candidate = validate_reply(reply, material).text
+            from emlis_current_map_explanations import receive_choice_purpose
+            reading = receive_choice_purpose(json.loads(material.material_json), explanation, candidate)
+            if reading != candidate:
+                candidate = validate_reply(replace(reply, text=reading), material).text
             if candidate.strip() not in (target_text.strip(), explanation.strip()):
                 reply_text = candidate
     except (ValueError, TimeoutError, httpx.HTTPError, RuntimeError):

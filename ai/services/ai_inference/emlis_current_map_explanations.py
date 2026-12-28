@@ -31,12 +31,47 @@ def _reason(choice, explanation):
     if not matched:
         return None
     reason = matched['reason']
+    # 「〜したいと思った」 is itself the reported intention, not a
+    # claim that the intended action actually happened. Keep this exact
+    # ending in the receipt, checking the rest for reported/hypothetical content.
+    check = re.sub(r'た(?:い|くない)と思った(?=から(?:です|だ)?$)', 'たかった', text)
     if (not _PURPOSE.fullmatch(reason) or _UNCLEAR.search(reason) or reason in quote
             or re.search(r'(?:先輩|後輩|同僚|友人|友達|家族|先生|[一-龠]さん|彼|彼女|母|父|妹|弟|兄|姉)(?:は|が|も)', reason)
-            or not source_context_allows_finite_hints(text)
+            or not source_context_allows_finite_hints(check)
             or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
         return None
     return action, reason
+
+
+def receive_choice_purpose(material, explanation, candidate):
+    """Keep the person's purpose distinct from an outcome after the choice.
+
+    Reuse the same action/subject check as the current map. The first
+    sentence may already express the whole clarification, while a later
+    clause speculates that the person has achieved what they wanted.
+    """
+    if (material.get('current_answers') or material.get('user_frame_feedback')
+            or len(material.get('interpretation_corrections', [])) != 1):
+        return candidate
+    choice = _current_choice(material['current'])
+    if not choice or not (purpose := _reason(choice, explanation)):
+        return candidate
+    action, reason = purpose
+    for opening in (f'{action}のは、{reason}からですね。', f'{action}のは、{reason}からなんですね。',
+                    f'{action}のは、{reason}からだったんですね。'):
+        if candidate.startswith(opening):
+            return opening
+    # A specific wish is not evidence that it was fulfilled. Preserve an
+    # accurate paraphrase, but never turn this wish into a finished event.
+    stem = re.sub(r'(?:たかった|たくなかった|たいと思った|たくないと思った)$', '', reason)
+    if (not re.search(r'でき(?:る|た|ました)|できるように|叶[いうっ]|実現|始め|続け|喜び|達成|ようにな|自由に|嬉し|うれし|楽しめ', candidate)
+            and stem in candidate):
+        return candidate
+    if reason.endswith('たかった'):
+        return f'{reason[:-4]}たくて、{action}んですね。'
+    if reason.endswith('たくなかった'):
+        return f'{reason[:-6]}たくなくて、{action}んですね。'
+    return f'{action}のは、{reason}からだったんですね。'
 
 
 def _witnesses(graph, private_nodes, tier):

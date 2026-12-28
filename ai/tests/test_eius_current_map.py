@@ -195,3 +195,21 @@ def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_sourc
         assert '家族にも教えたかった' in after['content_text'] and '家でも練習' not in str(after)
         change('delete', 3)
         assert read() == original
+
+
+@pytest.mark.parametrize('reason, draft, expected', [
+    ('家でも練習したかった', '織り機を買ったのは、家でも練習したかったからですね。自宅で自由に練習できる喜びを感じていました。',
+     '織り機を買ったのは、家でも練習したかったからですね。'),
+    ('家族にも教えたかった', '家族にも教えることができたんですね。', '家族にも教えたくて、織り機を買ったんですね。'),
+    ('練習の間を空けたくなかった', '練習が続けられたんですね。', '練習の間を空けたくなくて、織り機を買ったんですね。'),
+    ('一人でも試したいと思った', '一人でもできましたね。', '織り機を買ったのは、一人でも試したいと思ったからだったんですね。'),
+    ('家でも練習したかった', '家でも練習したいと思っていたんですね。', '家でも練習したいと思っていたんですね。'),
+])
+def test_receiving_a_purpose_does_not_claim_it_was_achieved(reason, draft, expected):
+    source = dict(current=dict(memo='手織りの練習をしました。', memo_action='店頭で受け取れるので、私は織り機を買いました。'),
+                  interpretation_corrections=[{}])
+    explanation = '織り機を買ったのは、' + reason + 'からです。'
+    receive = projection.receive_choice_purpose
+    assert receive(source, explanation, draft) == expected
+    assert receive(dict(source, current_answers=[{}]), explanation, draft) == draft
+    assert receive(source, explanation.replace('買った', '買わなかった'), draft) == draft
