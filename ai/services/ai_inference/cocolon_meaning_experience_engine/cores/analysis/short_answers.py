@@ -202,6 +202,12 @@ _PAST_DISH = rf'(?:メニューに(?:は)?)?{_DISH}が(?:なかった|あった|
 _FOOD_CHECK = re.compile(
     r'(?:料理の)?(?:量|値段|価格|辛さ|味付け|大きさ|ボリューム|食材|材料|調理方法|調理法)'
     r'|(?:使われている|使っている)(?:食材|材料)|何が入っているか|どのくらい辛いか')
+_SHARE_CHECK = re.compile(
+    r'(?:(?:お互い|それぞれ|二人|相手)の(?:予定|都合|希望|体調|得意なこと|自由な時間|負担)|'
+    r'負担の偏り|公平さ|得意なこと|(?:一人に|どちらかに)?負担が偏らないこと|無理なく続けられること)')
+_CHORE_CHECK = re.compile(
+    r'(?:緊急度|優先度|締め?切り|期限|所要時間|かかる時間|家族の予定|自分の体調|自分の予定|'
+    r'時間のかかるもの|期限が近いもの|今日中に済ませる必要があるもの)')
 _EXPECTATION_CHECK = re.compile(
     r'(?:(?:自分の)?(?:体調|気持ち|予定|負担)|(?:相手|周囲|周り|自分|家族)への影響|'
     r'(?:自分が|自分で)?納得できるか(?:どうか)?|(?:あとで|後で)?後悔しないか(?:どうか)?|無理なく続けられるか(?:どうか)?)')
@@ -235,6 +241,9 @@ def _invitation_reason(text):
     return _INVITATION_SCHEDULE.fullmatch(text) or _INVITATION_REASON.fullmatch(text)
 
 
+_CHORE_REASON = re.compile(
+    r'(?:(?:自分の)?(?:仕事|用事|課題)が(?:終わっていなかった|残っていた|終わっていた)|'
+    r'(?:先に済ませたい|別の)用事があった)')
 _AVAILABLE_TIME = re.compile(
     rf'(?:{_AMOUNT}分|{_DAY_HOURS.pattern}時間(?:半|{_MINUTE}分)?)(?:くらい|ぐらい|ほど)?'
     r'(?:(?:なら|は)(?:時間が|時間を)?(?:取れた|確保できた)|で(?:終わりそうだった|済みそうだった|終わると思った))'
@@ -298,6 +307,10 @@ def plain_past(clause):
     for ending, plain in _REASON_ENDINGS:
         if ending.endswith('した') and clause.endswith(ending):
             return clause.removesuffix(ending) + plain
+    if clause.endswith('ていませんでした'):
+        return clause.removesuffix('ていませんでした') + 'ていなかった'
+    if clause.endswith('ていました'):
+        return clause.removesuffix('ていました') + 'ていた'
     if clause.endswith('でした') and not clause.endswith('ませんでした'):
         return clause.removesuffix('でした') + 'だった'
     return clause
@@ -334,6 +347,8 @@ def _record_reasons(question, text):
         # how long the work actually took, or the author's future limit.
         def extra(clause):
             return (_AVAILABLE_TIME.fullmatch(clause) or
+                    (re.search(r'(?:家事|掃除|片付け|洗濯|料理|食器洗い|夕食作り|食事の準備)を頼まれ', question)
+                     and _CHORE_REASON.fullmatch(clause)) or
                     (re.search(r'(?:休日の?出勤|休日勤務|臨時出勤)を頼まれ', question)
                      and _SHIFT_REASON.fullmatch(clause)))
     if extra:
@@ -368,18 +383,27 @@ def _invitation_wording(reply):
     return lead + subject + reply.forms[0], f'{lead}{subject}{reply.forms[1]}。'
 
 
-def matches_invitation_reason(decision, reason, label):
+def matches_reply_reason(decision, reason, label):
     """Recheck the same decision and single reason before following a map link."""
-    from ...deep_insight_decisions import InvitationReply, task_replies
+    from ...deep_insight_decisions import InvitationReply, display_check, task_replies
 
     replies = task_replies(decision['explanation'])
-    if len(replies) != 1 or not isinstance(replies[0], InvitationReply):
+    if len(replies) != 1:
         return False
     reply, = replies
-    title, _ = _invitation_wording(reply)
-    return (reply.decision_only == (label == '判断の決め手')
-            and title == decision['title']
+    if isinstance(reply, InvitationReply):
+        if reply.decision_only != (label == '判断の決め手'):
+            return False
+        title, _ = _invitation_wording(reply)
+    elif (reply.kind == '依頼への返事' and reply.checked and label == '返事の決め手'
+          and _CHORE_REASON.fullmatch(reason['title'])):
+        action = '断った' if reply.act.startswith('断') else '引き受けた'
+        title = f'{display_check(reply.task, reply.checked)}あと、{reply.task}を{action}'
+    else:
+        return False
+    return (title == decision['title']
             and _record_reasons(reply.question, reason['explanation']) == (reason['title'],))
+
 
 
 def reason_question_ids(owner, snapshot):
@@ -519,7 +543,8 @@ def _same_limit_kind(old, new):
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
                for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK,
                                _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK,
-                               _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK, _EXPECTATION_CHECK, _LEARNING_CHECK))
+                               _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK, _EXPECTATION_CHECK, _LEARNING_CHECK,
+                               _SHARE_CHECK, _CHORE_CHECK))
 
 
 def _cue_items(value, checks):
@@ -551,7 +576,8 @@ def _theme(theme, question, text):
             if revised == (*previous[:2], new):
                 return revised
             return
-        terms = _cue_items(previous[2], _BOOK_CHECK) or previous[2].split('と')
+        terms = (_cue_items(previous[2], _BOOK_CHECK) or _cue_items(previous[2], _SHARE_CHECK)
+                 or previous[2].split('と'))
         if len(terms) != 2 or terms.count(old) != 1 or new in terms:
             return
         if read(old) != (*previous[:2], old) or read(new) != (*previous[:2], new):
@@ -756,6 +782,24 @@ def _single_theme(theme, question, text):
         priority = re.sub(r'との約束を守りたい$', 'との約束を守ること', priority)
         if _SHIFT_PRIORITY.fullmatch(priority):
             return _TIME_TOPICS['shift'][0], _SHIFT_VALUE, priority
+    if matches('together', 'priority'):
+        cue = re.sub(r'(?:を大切にしたい|を大切にします|を重視します|が大切)$', '', value)
+        if _cue_items(cue, _SHARE_CHECK):
+            return '誰かと一緒に暮らすとしたら', '家事を分担するときに気を配りたいの', cue
+    if theme == '日々の過ごし方':
+        # Older questions concerned the length of a task. A newer one
+        # asks when it is due. Their scene and angle alone are identical.
+        lead = THEME_SCENES[theme]['housework'] + '、'
+        duration = THEME_TARGET_FORMS[theme, 'housework', 'cue']
+        cue = re.sub(r'を(?:確認し|確かめ|調べ)(?:たい|ます)$', '', value)
+        if issued in (lead + duration, lead + duration.replace('、', '')) and re.fullmatch(
+                r'(?:所要時間|(?:準備|片付け|作業|移動|それぞれの用事)にかかる時間|何分かかるか|何時間かかるか)', cue):
+            return '家の用事を始める前に', '作業時間を見積もるときに確かめたいの', cue
+        if matches('housework', 'cue') and re.fullmatch(
+                r'(?:締め?切り|期限|期日|提出期限|いつまでに済ませる必要があるか|今日中に済ませる必要があるか)', cue):
+            return '家の用事を始める前に', '順番を決める前に確かめたいの', cue
+    if matches('housework', 'priority') and _cue_items(value, _CHORE_CHECK):
+        return '家の用事がいくつかたまったとき', 'どれから始めるかを決める手がかり', value
     if matches('outside_expectations', 'priority'):
         cue = re.sub(r'(?:が決め手|を基準にします|を大切にします)$', '', value)
         if _cue_items(cue, _EXPECTATION_CHECK):
@@ -1041,7 +1085,7 @@ def structures(material, origins, occupied):
                 checked = display_check(task, reply.checked)
                 decision = f'{checked}あと、{decision}'
                 criterion = f'{checked}あと、{criterion}'
-                if _AVAILABLE_TIME.fullmatch(reason) or _SHIFT_REASON.fullmatch(reason):
+                if _AVAILABLE_TIME.fullmatch(reason) or _SHIFT_REASON.fullmatch(reason) or _CHORE_REASON.fullmatch(reason):
                     detail = f'{reason}からです。'
             elif action == _HOLD:
                 decision = f'{task}について返事を保留した'

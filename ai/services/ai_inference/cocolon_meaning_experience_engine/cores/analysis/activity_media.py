@@ -1077,6 +1077,139 @@ def _distinct_purposes(uses, topics):
                 captions=captions, keys=[s.medium for s in uses])
 
 
+_STUDY_CONDITIONS = (
+    ('机が使えた', '机が使えなかった', '机を使えるかどうか'),
+    ('時間があった', '時間がなかった', '時間があるかどうか'),
+    ('余裕があった', '余裕がなかった', '余裕があるかどうか'),
+    ('電車が空いていた', '電車が混んでいた', '電車の混み具合'),
+    ('バスが空いていた', 'バスが混んでいた', 'バスの混み具合'),
+)
+
+
+def _study_aim(use):
+    if not (use.goal or use.note.endswith(('復習したかった', '勉強したかった'))):
+        return
+    if use.note.startswith(('移動中に', '電車の中で', '通勤中に', '出先で')):
+        return 'travel'
+    if use.note.startswith(('ゆっくり', 'じっくり', '落ち着いて')):
+        return 'pace'
+    if use.note.startswith(('繰り返し', '何度も')):
+        return 'repeat'
+    if use.note.startswith(('苦手な', '新しい')) and '覚え' in use.note:
+        return 'learn'
+
+
+def _study_series(uses, topics):
+    """Compare the same two conditions in two settings, without filling a missing cell."""
+    from itertools import combinations
+
+    first = uses[0]
+    task = first.item + 'の' + first.base.removesuffix('する')
+    tools = [s.medium for s in uses]
+    notes = [s.note for s in uses]
+    places = list(dict.fromkeys(topics))
+    conditions = list(dict.fromkeys(notes))
+    positions = {(topic, note): i for i, (topic, note) in enumerate(zip(topics, notes, strict=True))}
+    if (len(places) != 2 or len(conditions) != 2 or len(positions) != len(uses)
+            or any(not _distinct(a, b) for a, b in combinations(set(tools), 2))):
+        return
+    contrast = next((row for row in _STUDY_CONDITIONS if set(row[:2]) == set(notes)), None)
+    if contrast:
+        conditions = list(contrast[:2])
+    else:
+        aims = {_study_aim(s) for s in uses}
+        if None in aims or len(aims) != 2:
+            return
+
+    rows = [_topic_sentences(s, t) for s, t in zip(uses, topics, strict=True)]
+    titles, summaries, details = (list(col) for col in zip(*rows, strict=True))
+    labels = [s.note + ('、' if s.goal else 'ので、') + title for s, title in zip(uses, titles, strict=True)]
+    titles = [label if titles.count(title) > 1 else title for title, label in zip(titles, labels, strict=True)]
+
+    for i, s in enumerate(uses):
+        if s.goal:
+            details[i] = f'{topics[i]}では、{s.note}{s.medium}で{s.item}を{s.polite}。'
+
+    def when(i):
+        return notes[i] if uses[i].goal else notes[i] + 'ときに'
+
+    def condition(i):
+        return notes[i] if uses[i].goal else notes[i] + 'とき'
+
+    def compare(i, j):
+        a, b = tools[i], tools[j]
+        left, right = topics[i], topics[j]
+        if left == right:
+            if a == b:
+                return (f'{left}では、{when(i)}{a}を使いました。'
+                        f'{when(j)}、同じ{b}を選びました。')
+            return f'{left}では、{when(i)}{a}を、{when(j)}{b}を使いました。'
+        if notes[i] == notes[j]:
+            if a == b:
+                return f'{condition(i)}、{left}でも{right}でも{a}を使いました。'
+            return f'{condition(i)}、{left}では{a}を、{right}では{b}を選びました。'
+        # Non-adjacent comparisons in the text do not belong on an edge
+        # between two other choices. Keep the original pair of reasons.
+        return summaries[i] + details[j]
+
+    by_topic = [[positions[t, n] for n in conditions if (t, n) in positions] for t in places]
+    by_reason = [[positions[t, n] for t in places if (t, n) in positions] for n in conditions]
+
+    def read_group(indices):
+        return compare(*indices) if len(indices) == 2 else summaries[indices[0]]
+
+    brief = ''.join(read_group(pair) for pair in by_topic)
+    shared = [pair for pair in by_reason if len(pair) == 2 and tools[pair[0]] == tools[pair[1]]]
+    if len(uses) == 3:
+        # Only one condition appears in both contexts.
+        pair, = [pair for pair in by_reason if len(pair) == 2]
+        single, = [pair[0] for pair in by_reason if len(pair) == 1]
+        detail = compare(*pair) + details[single]
+    elif len(shared) == 2:
+        i, j = by_topic[0]
+        common = f'{places[0]}でも{places[1]}でも、'
+        if tools[i] == tools[j]:
+            if contrast:
+                brief = (common + f'{task}に使ったのは{tools[i]}でした。'
+                         f'{notes[i]}ときも、{notes[j]}ときも選んでいます。')
+                detail = (f'{task}に選んだのは、{notes[i]}ときも{notes[j]}ときも{tools[i]}でした。'
+                          f'{places[0]}でも{places[1]}でも、この点は変わりませんでした。')
+            else:
+                brief = read_group(by_reason[0]) + read_group(by_reason[1])
+                detail = common + f'{task}には{tools[i]}を使いました。' + compare(i, j)
+        else:
+            choices = f'{when(i)}{tools[i]}を、{when(j)}{tools[j]}を使いました。'
+            brief = choices + common + 'この使い分けは同じでした。'
+            basis = contrast[2] if contrast else '何をしたいか'
+            detail = (common + f'{task}に何を使うかは、{basis}で分かれていました。'
+                      + choices)
+    elif len(shared) == 1:
+        same, = shared
+        other, = [pair for pair in by_reason if pair != same]
+        detail = compare(*same) + compare(*other)
+        if contrast:
+            i = same[0]
+            detail = (f'{places[0]}でも{places[1]}でも、{notes[i]}ときの{task}には'
+                      f'{tools[i]}を使いました。' + compare(*other))
+    else:
+        a, b = by_topic
+        reverse = tools[a[0]] == tools[b[1]] and tools[a[1]] == tools[b[0]]
+        lead = (f'{task}では、{places[0]}と{places[1]}で使い分けが逆になっていました。'
+                if reverse else '')
+        detail = lead + ''.join(read_group(pair) for pair in by_reason)
+
+    captions = [compare(i, i + 1) for i in range(len(uses) - 1)]
+    criterion = brief.partition('。')[0] + '。'
+    if (max(map(len, labels + titles)) > 80 or max(map(len, captions)) > 160
+            or len(criterion) > 160 or max(len(brief), len(detail)) > 360
+            or max(map(len, summaries + details)) > 120):
+        return
+    return dict(title=series_title(first), criterion=criterion, description=brief, detail=detail,
+                edge=MEDIA_SERIES_EDGE, labels=labels, titles=titles, summaries=summaries,
+                details=details, contexts=[['行動の目的' if s.goal else '選んだ理由', s.note] for s in uses],
+                captions=captions, keys=tools)
+
+
 def media_series(texts, topics):
     """Keep every evidenced use of one activity within the four-anchor limit."""
     from itertools import combinations
@@ -1090,6 +1223,8 @@ def media_series(texts, topics):
     first = uses[0]
     if any(use.subject_topic and use.subject_topic != topic for use, topic in zip(uses, topics, strict=True)):
         return
+    if first.base in ('復習する', '勉強する'):
+        return _study_series(uses, topics)
     if first.base not in _RECORDING and (
             (any(s.goal for s in uses) and first.item not in _WRITTEN)
             or first.item not in (*_WRITTEN, '資料', '教科書')
