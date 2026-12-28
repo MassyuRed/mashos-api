@@ -189,6 +189,9 @@ _VISIT_REASON = (
     r'(閉館)まで(?:に)?(?:(?:作品を|展示を)?(?:じっくり|ゆっくり)?'
     r'(?:見られ(?:なかった|そうになかった)|見(?:る|て回る)時間が(?:なかった|取れなかった))'
     r'|(?:あまり|ほとんど)?時間がなかった)')
+_READING_PREP = (
+    r'(?:課題図書|指定された本|その本|本)を(?:読む|読んでおく|読み終える|読み切る)時間が(?:なかった|取れなかった)'
+    r'|(?:課題図書|指定された本|その本|本)を(?:まだ)?(?:読み終えていなかった|読み切れなかった)')
 _INVITATION_REASON = re.compile(
     r'(?:(?:会費|参加費|食事代)が)?(?:予算(?:内|オーバー)だった|予算を超えていた)'
     r'|(?:帰りの(?:電車|バス)|終電|最終(?:電車|バス))に間に合(?:った|わなかった|いそうになかった|わないと思った|わなさそうだった|うか(?:不安|心配)だった)'
@@ -237,6 +240,11 @@ _GAP_CHECK = re.compile(
     r'|(?:移動と準備|準備と移動)に(?:必要な|かかる)時間'
     r'|(?:(?:次の用事の)?準備|移動)(?:に(?:必要な|かかる))?時間'
     r'|(?:電車|バス)の(?:出発)?(?:時間|時刻)|(?:何時に出れば間に合うか|次の用事が何時に始まるか))')
+_COMMUNITY_DETAIL = re.compile(
+    r'(?:集まる|開催される|活動の|開催の|集まりの)?頻度|(?:開催|活動)(?:頻度|日|場所|時間|日時|曜日)'
+    r'|(?:一回|1回|１回)(?:の|あたりの)(?:時間|所要時間|長さ)|(?:参加|活動)費|会費|人数|参加人数|集まりの雰囲気'
+    r'|どんな人が(?:いる|来る|参加する)か|初めてでも参加できるか|途中(?:参加|退出)ができるか'
+    r'|(?:事前の)?準備が必要か|(?:参加者|メンバー)の(?:年齢層|人数)|活動内容|どのくらいの頻度で集まるか')
 _MORNING_VALUE = '翌朝の支度に使える時間を見積もる手がかり'
 
 
@@ -253,6 +261,9 @@ def _record_reasons(question, text):
     extra = None
     if isinstance(question, str) and 'に誘われ' in question and question.endswith('のはなぜですか？'):
         extra = _invitation_reason
+        if '読書会に誘われ' in question:
+            def extra(clause):
+                return _invitation_reason(clause) or re.fullmatch(_READING_PREP, clause)
     elif isinstance(question, str) and 'を頼まれ' in question and re.search(
             r'(?:引き受けた|断った)のはなぜですか？$|(?:引き受ける|断る)決め手になったのは何でしたか？$', question):
         # An estimate can explain a completed reply. It does not establish
@@ -432,7 +443,7 @@ def _same_limit_kind(old, new):
            for t in (_TIME_BOUND.sub('', old), _TIME_BOUND.sub('', new))):
         return True
     return any(pattern.fullmatch(old) and pattern.fullmatch(new)
-               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE))
+               for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK, _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL))
 
 
 def _theme(theme, question, text):
@@ -671,6 +682,14 @@ def _single_theme(theme, question, text):
             return '人から頼み事を受けたとき', '返事の前に相手に確認したいこと', topic['topic']
     if matches('favors', 'priority') and _CRITERION.fullmatch(value):
         return '頼み事への返事', '引き受けるかどうかの決め手', value
+    if matches('community', 'cue'):
+        # These are questions the writer wants to ask, not a report of
+        # attending an event or a commitment to take part that frequently.
+        cue = re.sub(r'を?(?:確認し|確かめ|知り|聞き|確認しておき|確かめておき|知っておき|聞いておき)たい$', '', value)
+        parts = cue.split('と')
+        if 1 <= len(parts) <= 2 and len(set(parts)) == len(parts) and all(_COMMUNITY_DETAIL.fullmatch(s) for s in parts):
+            return '新しい集まりへの参加を考えるとき', '参加を決める前に確かめたいこと', cue
+        return
     if matches('community') and '月に何回' in issued:
         # An explicit interval belongs to the writer. Do not turn every
         # other week into a fixed number of visits per calendar month.

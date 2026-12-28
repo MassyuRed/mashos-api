@@ -2,7 +2,7 @@
 import re
 
 from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_conflict
-from .short_answers import _VISIT_REASON
+from .short_answers import _READING_PREP, _VISIT_REASON
 
 
 INVITATION_REPLY_V1 = """
@@ -43,7 +43,7 @@ unmodelled_factors=["都合が合う日"]"""
 _INVITED = re.compile(
     r'^(?:(?:私|僕|わたし|自分)は、?)?(?:(?:また|再び|今度は|今回は)、?)?(?P<peer>友人|友達|友だち|同僚|仲間|家族)(?:から|に)'
     r'(?:(?P<day>明日|明後日|あさって|来週|今週末|来週末|(?:今週の|来週の)?[月火水木金土日]曜日)の)?'
-    r'(?P<activity>ライブ|コンサート|演奏会|観劇|展覧会|美術館|食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
+    r'(?P<activity>ライブ|コンサート|演奏会|観劇|展覧会|美術館|読書会|勉強会|研究会|食事|夕食|昼食|ランチ|外食|映画|散歩|買い物|旅行|温泉|カラオケ|お茶|ご飯|お昼|お花見)に誘われ(?:た|ました)(?:。|ので|けど|ら|、)')
 _REPLY = re.compile(r'(?:返事|返信|答え方|返し方)[^。「」]{0,28}(?:考え|し|決め)たい(?:です)?。?$')
 
 
@@ -79,10 +79,18 @@ _CIRCUMSTANCES = (
 _CAUSE = r'(?=ので|ため|から[、。]|ですから|ですので|という前提で|。|$)'
 
 
+_BOOK_CLAIM = re.compile(
+    r'(?:課題図書|指定された本|その本|本)を(?:まだ)?(?:読んでいない|読み終えていない|読み終えた|読み切れない|'
+    r'(?:読む|読んでおく|読み終える|読み切る)時間が(?:ない|ある|取れない|取れる))' + _CAUSE)
+
+
 def invitation_conflict(context, intent, limits, material, short_reasons):
     """Keep the date of the reply separate from when the friends might meet."""
     current = '。'.join([intent, *limits])
     past = '。'.join(row['text'] for row in context)
+    if (re.search(_READING_PREP, past)
+            and set(_BOOK_CLAIM.findall(material)).difference(_BOOK_CLAIM.findall(current))):
+        return '今回の誘いに返事をする前に、準備の時間について何を確かめたいですか？'
     for source, statement in _CIRCUMSTANCES:
         for noun in set(re.findall(source, past)):
             condition = statement.format(noun) + _CAUSE
@@ -168,6 +176,21 @@ def _return_questions(opening, limits, home, *, arrival=False):
     clock = home[0]
     peer, activity = opening['peer'], opening['activity']
     event = f"{opening['day']}の{activity}" if opening['day'] else activity
+    if activity in ('読書会', '勉強会', '研究会'):
+        # An invitation is not a commitment to prepare anything, nor a
+        # guarantee that there will be another session on another date.
+        interest = '読んだ感想を話し合う' if activity == '読書会' else '一緒に学ぶ'
+        return {
+            '休む時間を残す自分':
+                f'{event}の終了予定と帰りの移動時間を確かめ、{clock}までに帰って休めそうかを考えて、{by}返事をします。'
+                '帰宅後にどれくらいの時間があれば、ゆっくり休めそうですか？',
+            '自分の希望を確かめる自分':
+                f'{clock}までに帰れるとしたら、{peer}と{event}に参加したいかを考え、{by}返事をします。'
+                f'{interest}場面を思い浮かべると、どんな気持ちになりますか？',
+            '別の日を提案する自分':
+                f'{event}に参加すると{clock}までに帰るのが難しそうなら、{by}{peer}に別の日に会うことを提案します。'
+                f'{peer}と過ごす時間を別に取れるとしたら、何を一緒にしたいですか？',
+        }
     if activity in _VISITS:
         # Latest entry isn't the end of a visit. Check how much time might
         # remain and avoid assuming this exhibition runs on another day.

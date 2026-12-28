@@ -9,6 +9,8 @@ from __future__ import annotations
 import json
 import re
 
+from . import selection_result
+
 # Only one witnessed occasion. Leave quotes, reported speech, speculation,
 # competing assessments and explanations to their own richer readers.
 _UNCERTAIN = re.compile(
@@ -140,6 +142,8 @@ def _exchange_prompt(kind, answers):
 
 
 def _occasion(memo, action):
+    if memo and action and (result := selection_result.parse(memo, action)):
+        return 'selection', action, result.question()
     if memo and len(memo) <= 50 and (exchange := _exchange(memo, action)):
         return exchange
     if (not memo or len(memo) > 50 or (_UNCERTAIN.search(memo) and not _HELP.fullmatch(memo))
@@ -208,6 +212,9 @@ def read(current):
         return None
     memo, action, mood, degree, _ = data
     scene = experience(memo, action)
+    if scene and scene.task_verb == 'selection':
+        result = selection_result.parse(memo, action)
+        return scene._replace(prompt=result.question(mood)) if result.supports(mood) else None
     if scene and scene.task_verb in _EXCHANGE:
         return scene if mood == _EXCHANGE[scene.task_verb] else None
     if scene and scene.task_verb == 'listening' and mood not in ('悲しみ', '不安', '怒り'):
@@ -256,6 +263,8 @@ def prompt(scene, answers):
         return None
     if scene.task_verb in _EXCHANGE:
         return _exchange_prompt(scene.task_verb, answers)
+    if scene.task_verb == 'selection':
+        return selection_result.prompt(scene, answers)
     if len(answers) == 1:
         if re.search('たかった|ほしかった|大切にし|大事にし', last):
             return 'reason', 'その思いには、どんな背景があったのですか？'
@@ -525,13 +534,17 @@ def _exchange_reading(kind, memo, raw_action, degree, answers):
     return body
 
 
-def _reading(source, draft):
+def _reading(source, draft, *, respond=False):
     """Read one occasion. Answers can change the focus, never supply an actor by default."""
     bound = _bound(source)
     if not bound:
         return None
     scene, (memo, action, mood, degree, answers) = bound
     kind = scene.task_verb
+    if kind == 'selection':
+        matches = rows(scene, [a['text'] for a in answers]) if answers else []
+        revise = (lambda text: _revision(source, draft, text)) if respond else None
+        return selection_result.reading(scene, source['current'], mood, degree, matches, revise)
     if kind in _EXCHANGE:
         return _exchange_reading(kind, memo, action, degree, answers)
     event = _address(_plain(action or memo))
@@ -710,11 +723,14 @@ def _equivalent(text):
             .replace('練習の後で', '練習の後').replace('待っていた分', '待っていたから'))
 
 
-def receive(source, draft):
-    reading = _reading(source, draft)
+def _revision(source, draft, reading):
     if not reading or not draft:
         return reading
     if (draft.count('。') <= (len(source['current_answers']) + 3 if source.get('current_answers') else 2)
             and _equivalent(draft) == _equivalent(reading)):
         return draft
     return reading
+
+
+def receive(source, draft):
+    return _revision(source, draft, _reading(source, draft, respond=True))

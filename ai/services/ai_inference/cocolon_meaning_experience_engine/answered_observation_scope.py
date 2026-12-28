@@ -30,8 +30,23 @@ def _tool_weight_relation(material):
     current = material['current']
     choice = _current_choice(current)
     nouns = list(_TOOL_NOUNS)
+    # A model or abbreviation with Latin letters can fall outside the
+    # map's choice vocabulary. It still cannot explain the feeling.
+    if not choice and re.search('ノート(?:PC|ＰＣ)を使', current.get('memo') or '') and re.search(
+            r'(?:^|、)私はノート(?:PC|ＰＣ)を買(?:った|いました)[。.]?$', current.get('memo_action') or ''):
+        nouns.extend(('パソコン', 'ノートPC', 'ノートＰＣ'))
     if choice and choice[0] + 'を使' in (current.get('memo') or ''):
         nouns.extend((choice[0], '本体'))
+        # A writer can substitute the class of a tool or instrument for
+        # the name given by the person. Do not infer that person's reason
+        # even if the draft puts its new statement inside quotation marks.
+        for names, category in (
+            (('一眼レフ', 'ミラーレス', 'デジカメ', 'カメラ'), 'カメラ'),
+            (('バイオリン', 'ヴァイオリン', 'ギター', 'チェロ', 'フルート', 'サックス'), '楽器'),
+            (('ノートPC', 'パソコン', 'ノートパソコン'), 'パソコン'),
+        ):
+            if choice[0].endswith(names):
+                nouns.append(category)
         # The writer can shorten the device name (手回しミシン → ミシン).
         # Restrict this to the same device the person both used and chose.
         # Apply the same reading to the person's own evidence below.
@@ -348,9 +363,13 @@ def receive_answered_feelings(reply, request, *, final_answer):
         if not any(scope == 'past' and feeling.endswith('重かった') for _, _, scope, feeling in scenes):
             return reply
         relation = _tool_weight_relation(material)
+        # Quotation marks may conceal an invented quote in a causal
+        # explanation. Check what was attributed, retaining its negation.
+        wording = re.sub('[「」『』“”]', '', reply.text)
         physical = any(not _WEIGHT_DISCLAIMER.search(clause[match.end():])
-                       for clause in re.split(r'[。！？\n]', visible) for match in relation.finditer(clause))
-        if not physical and not _INFERRED_WEIGHT_MEANING.search(visible):
+                       for clause in re.split(r'[。！？\n]', wording) for match in relation.finditer(clause))
+        if not physical and not _INFERRED_WEIGHT_MEANING.search(visible) and not re.search(
+                r'(?:重さ|重かった)[^。！？]{0,32}(?:物理的な|身体への直接的な)感覚', visible):
             return reply
         originals = [material['current'], *(row['original'] for row in material.get('past_user_records', []))]
         for row in originals:

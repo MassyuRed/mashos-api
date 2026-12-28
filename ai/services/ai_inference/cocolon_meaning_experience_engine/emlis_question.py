@@ -5438,6 +5438,9 @@ def open_experience(memo, action, *, anxiety_degree='', issued_prompt=None):
         return everyday if issued_prompt in (None, everyday.prompt) else None
     from .everyday_moment import experience as moment
     if short := moment(memo, action):
+        if short.task_verb == 'selection' and issued_prompt:
+            from .selection_result import replay
+            return replay(short, issued_prompt)
         return short if issued_prompt in (None, short.prompt) else None
     rephrase = False
     response_first = action and _reaction_in_thought(memo, action)
@@ -5731,8 +5734,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             experience = None
     if experience and experience.reflection == 'everyday_moment':
         from .everyday_moment import read
-        if not read(fields):
+        bound = read(fields)
+        if not bound or (experience.task_verb == 'selection' and replay_experience_reason
+                         and bound.prompt != replay_experience_reason):
             experience = None
+        elif experience.task_verb == 'selection':
+            experience = bound
     if experience and experience.reflection == 'recognized_work' and not replay_experience_reason:
         from . import recognized_work
         if not recognized_work.read(fields):

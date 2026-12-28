@@ -6,7 +6,7 @@ import re
 from unicodedata import normalize
 
 from .activity_options import _REPLY_WISH
-from .activity_places import _AFTER, _BEFORE, _ME, source_entries
+from .activity_places import _AFTER, _BEFORE, _CONSEQUENCE, _EXPLANATION, _ME, source_entries
 from .timed_contacts import _contact
 
 
@@ -94,7 +94,10 @@ def read(text):
     # A comma exactly after the time is not a second actor or event.
     if (leading := _AT.match(body)) and leading[0].endswith('、'):
         body = leading['when'] + 'に' + body[leading.end():]
-    clause = _AFTER.fullmatch(body) or _BEFORE.fullmatch(body)
+    # The second sentence has to explain the first, or explicitly
+    # follow from it. A separate field or a neighbouring event cannot.
+    clause = (_EXPLANATION.fullmatch(body) or _CONSEQUENCE.fullmatch(body)
+              or _AFTER.fullmatch(body) or _BEFORE.fullmatch(body))
     if not clause:
         return
     action, result = clause['action'], ''
@@ -236,11 +239,105 @@ def comparison(explanations):
                     flow_summaries=[a.detail, b.detail])
 
 
+# Keep the setting of each contact separate from the person's reason.
+# In particular, the category alone cannot supply the recipient, say
+# what the exchange was about, or establish how the other person felt.
+_SETTINGS = {
+    '仕事': '仕事', '学習': '学習', '趣味': '趣味', '生活': '日常生活',
+    '学校': '学校', '家庭': '家庭', '家族': '家族', '人間関係': '人間関係',
+}
+
+
+def _topic(material, record):
+    rows = [r.get('selected_categories') for r in material.get('records', ()) if r['record'] == record]
+    if len(rows) == 1 and isinstance(rows[0], list) and len(rows[0]) == 1 and isinstance(rows[0][0], str):
+        return _SETTINGS.get(rows[0][0])
+
+
+def _why(scene):
+    """Keep an action, wish or supposition distinct from its result."""
+    reason = scene.reason
+    if reason.endswith('たかった'):
+        return reason.removesuffix('たかった') + 'たくて'
+    if reason.endswith('と思った'):
+        return reason.removesuffix('と思った') + 'と思って'
+    return reason + 'ので'
+
+
+def _contextual(base, scenes, topics):
+    a, b = scenes
+    if a.when or b.when or not all(topics):
+        return base
+    shared = topics[0] == topics[1]
+    same_method = a.method == b.method
+    same_reason = _reason_key(a.reason) == _reason_key(b.reason)
+    captions, labels, sentences, accounts = [], [], [], []
+    for item, topic in zip(scenes, topics, strict=True):
+        caption = f'{topic}のことで{item.plain}'
+        captions.append(caption)
+        labels.append(f'{caption}のは、{item.reason}から')
+        # Omit a repeated recipient but preserve と思った as the writer's own view.
+        lead = '' if shared else f'{topic}では、'
+        verb = item.polite.removeprefix(item.person + 'に') if item.reason.startswith(item.person) else item.polite
+        sentences.append(f'{lead}{_why(item)}、{verb}。')
+        why = '相手' + item.reason[len(item.person):] if item.reason.startswith(item.person) else item.reason
+        accounts.append(f'{caption}のは、{why}からです。')
+    title = (topics[0] + 'で' if shared else '') + a.person + 'に連絡した二つの場面'
+    if same_method:
+        title = (topics[0] + 'のことで' if shared else '') + a.plain + '理由'
+    # The first sentence is the criterion in the stored structure.
+    criterion = sentences[0]
+    second = ('' if shared else f'{topics[1]}では、') + f'{b.reason}ので、' + (
+        b.polite.removeprefix(b.person + 'に') if b.reason.startswith(b.person) else b.polite) + '。'
+    brief = criterion + second
+    if same_reason:
+        detail = f'{a.reason}ので、{a.person}に連絡しました。' + ''.join(
+            (f'{topic}では' if not shared else '') + item.polite.removeprefix(item.person + 'に') + '。'
+            for topic, item in zip(topics, scenes, strict=True))
+    elif same_method:
+        detail = accounts[0] + (f'{topics[1]}では、' if not shared else '別のときは、') + (
+            f'{b.reason}ので、同じように{a.method}で連絡しました。')
+    else:
+        detail = accounts[0] + sentences[1]
+    if max(map(len, labels)) > 80 or max(map(len, accounts)) > 120 or len(brief) > 160 or len(detail) > 360:
+        return base
+    if len(set(captions)) != 2:
+        captions = labels
+    return dict(base, title=title, criterion=criterion, description=brief, detail=detail, labels=labels,
+                choice_titles=captions, flow_titles=captions, choice_summaries=sentences, flow_summaries=accounts)
+
+
+def saved_comparison(explanations, labels):
+    # Projection still checks all captions, details and the axis text.
+    # Old saved maps have no category in the title and keep their wording.
+    pair = comparison(explanations)
+    if not pair or pair['labels'] == labels:
+        return pair
+    scenes = [read(text) for text in explanations]
+    topics = [next((name for name in _SETTINGS.values() if label.startswith(name + 'のことで')), None)
+              for label in labels]
+    return _contextual(pair, scenes, topics)
+
+
 def has_contact(material):
     return any(source_entries(material, read))
 
 
 def _covered(items, origins):
+    if len(items) == 1:
+        field, = items
+        first, stop, last = field['text'].partition('。')
+        if stop and last:
+            # Both exact sentences from the same original can be separate
+            # citations. Never substitute the other person's reply.
+            citations = origins.get(field['field'], ())
+            expected = {first, last.strip().removesuffix('。')}
+            cited = {q.removesuffix('。') for _, q in citations}
+            # A model can cite both sentences once as a unit and again
+            # separately. Each original still accounts for one contact.
+            if (citations and all(mode == 'RECORDED' for mode, _ in citations)
+                    and expected <= cited <= expected | {field['text'].removesuffix('。')}):
+                return True
     for f in items:
         citations = origins.get(f['field'])
         if not citations or any(mode != 'RECORDED' or quote != f['text'] for mode, quote in citations):
@@ -248,11 +345,12 @@ def _covered(items, origins):
     return True
 
 
-def _structure(entries, visible, connection=None):
+def _structure(entries, visible, connection=None, *, labels=None):
     from .semantic_admission import _primary_structure_text_key
 
-    scenes = [([dict(field=f['field'], quote=f['text']) for f in items], s.label, text)
-              for _, items, text, s in entries]
+    labels = labels or [s.label for _, _, _, s in entries]
+    scenes = [([dict(field=f['field'], quote=f['text']) for f in items], label, text)
+              for (_, items, text, _), label in zip(entries, labels, strict=True)]
     scope = 'across_records' if connection else 'in_this_record'
     shared = bool(connection) and entries[0][3].method == entries[1][3].method
     return dict(visible=dict(visible, scope=scope, node_refs=[]), scenes=scenes, connection=connection,
@@ -260,19 +358,42 @@ def _structure(entries, visible, connection=None):
                 contact_reasons=True, factor=_primary_structure_text_key(visible['title']))
 
 
+def _pair_structure(material, entries, *, require_setting=False):
+    pair = comparison([row[2] for row in entries])
+    if not pair:
+        return
+    topics = [_topic(material, row[0]) for row in entries]
+    if require_setting or any('。' in row[2].removesuffix('。') for row in entries) or topics[0] != topics[1]:
+        pair = _contextual(pair, [row[3] for row in entries], topics)
+    if require_setting and 'choice_titles' not in pair:
+        return
+    visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
+    return _structure(entries, visible, ('CONTEXT_CONTRAST', pair['edge']), labels=pair['labels'])
+
+
 def structures(material, origins, occupied):
     grouped = defaultdict(list)
     for record, items, text, scene in source_entries(material, read):
         grouped[scene.person].append((record, items, text, scene))
     for entries in grouped.values():
-        if len(entries) > 3 or any(record in occupied or not _covered(items, origins)
+        if len(entries) > 4 or any(record in occupied or not _covered(items, origins)
                                    for record, items, _, _ in entries):
             continue
-        if len(entries) == 1:
+        if len(entries) == 4:
+            # The same word (e.g. 友達) does not identify an individual across
+            # records. Partition only by explicit, complete categories. Do
+            # not pick two convenient records or drop an unmatched account.
+            settings = defaultdict(list)
+            for entry in entries:
+                settings[_topic(material, entry[0])].append(entry)
+            if None not in settings and len(settings) == 2 and all(len(group) == 2 for group in settings.values()):
+                pairs = [_pair_structure(material, group, require_setting=True) for group in settings.values()]
+                if all(pairs):
+                    yield from pairs
+        elif len(entries) == 1:
             yield dict(_structure(entries, _single(entries[0][3])), single_contact=True)
-        elif len(entries) == 2 and (pair := comparison([text for _, _, text, _ in entries])):
-            visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
-            yield _structure(entries, visible, ('CONTEXT_CONTRAST', pair['edge']))
+        elif len(entries) == 2 and (pair := _pair_structure(material, entries)):
+            yield pair
         elif all(_distinct(a, b) for a, b in combinations((s for _, _, _, s in entries), 2)):
             for entry in entries:
                 yield _structure([entry], _single(entry[3], named=True))
