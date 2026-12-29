@@ -205,6 +205,12 @@ _FOOD_CHECK = re.compile(
 _SHARE_CHECK = re.compile(
     r'(?:(?:お互い|それぞれ|二人|相手)の(?:予定|都合|希望|体調|得意なこと|自由な時間|負担)|'
     r'負担の偏り|公平さ|得意なこと|(?:一人に|どちらかに)?負担が偏らないこと|無理なく続けられること)')
+_DEADLINE_CHANGE = re.compile(
+    r'(?:(?:提出期限|締め?切り|締切|期限|納期)が(?:早まった|延びた|変わった|前倒しになった)'
+    r'|(?:急ぎの|新しい)(?:仕事|依頼|作業)が入った|(?:作業量|所要時間|優先度)が変わった)(?:とき|場合|ら)')
+_DEADLINE_CHECK = re.compile(
+    r'(?:提出期限|締め?切り|締切|期限|納期)(?:の近さ|までの(?:時間|日数))?'
+    r'|(?:作業(?:にかかる時間|量)|所要時間|必要な時間|重要度|緊急度|優先度|ほかの人への影響|他の人への影響)')
 _TOOLS_CHECK = re.compile(
     r'(?:(?:お互い|それぞれ|相手|自分)の)?(?:予定|都合|作業時間|所要時間|使用時間|期限|締め?切り|'
     r'締め?切りの近さ|作業の緊急度|緊急度|作業にかかる時間|待ち時間|公平さ)')
@@ -248,7 +254,10 @@ _CHORE_REASON = re.compile(
     r'(?:(?:自分の)?(?:仕事|用事|課題)が(?:終わっていなかった|残っていた|終わっていた)|'
     r'(?:先に済ませたい|別の)用事があった)')
 _REVIEW_DEADLINE = re.compile(
-    rf'自分の(?:(?:{_DOCUMENT}|仕事|作業|課題)の)?(?:締め?切り|提出期限|入稿日)が(?:近かった|迫っていた|延びた)')
+    rf'自分の(?:(?:{_DOCUMENT}|仕事|作業|課題)の)?(?:締め?切り|提出期限|入稿日)が(?:近かった|迫っていた|延びた)'
+    r'|(?:提出期限|締め?切り|期限|入稿日)まで(?:に)?(?:時間(?:の|に))?余裕が(?:あった|なかった)'
+    r'|(?:提出期限|締め?切り|期限|入稿日)までに(?:確認|チェック)(?:できそうだった|できそうになかった)'
+    r'|自分の(?:仕事|作業|課題)が(?:早く終わった|終わっていた|終わっていなかった)')
 _AVAILABLE_TIME = re.compile(
     rf'(?:{_AMOUNT}分|{_DAY_HOURS.pattern}時間(?:半|{_MINUTE}分)?)(?:くらい|ぐらい|ほど)?'
     r'(?:(?:なら|は)(?:時間が|時間を)?(?:取れた|確保できた)|で(?:終わりそうだった|済みそうだった|終わると思った))'
@@ -551,7 +560,7 @@ def _same_limit_kind(old, new):
                for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK,
                                _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK,
                                _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK, _EXPECTATION_CHECK, _LEARNING_CHECK,
-                               _SHARE_CHECK, _CHORE_CHECK, _TOOLS_CHECK))
+                               _SHARE_CHECK, _CHORE_CHECK, _TOOLS_CHECK, _DEADLINE_CHECK, _DEADLINE_CHANGE))
 
 
 def _cue_items(value, checks):
@@ -793,6 +802,12 @@ def _single_theme(theme, question, text):
         cue = re.sub(r'(?:を大切にしたい|を大切にします|を重視します|が大切)$', '', value)
         if _cue_items(cue, _SHARE_CHECK):
             return '誰かと一緒に暮らすとしたら', '家事を分担するときに気を配りたいの', cue
+    if matches('deadlines', 'change') and _DEADLINE_CHANGE.fullmatch(value):
+        return '締め切りの近い作業が重なったとき', '作業の順番を変えるの', value
+    if matches('deadlines', 'priority'):
+        cue = re.sub(r'(?:を(?:基準にし|目安にし|重視し|優先し)(?:ます|たい)|が決め手)$', '', value)
+        if _cue_items(cue, _DEADLINE_CHECK):
+            return '締め切りの近い作業が重なったとき', 'どの作業から始めるかを決める目安', cue
     if matches('tools', 'priority'):
         cue = re.sub(r'(?:を(?:大切にし|重視し|優先し)(?:ます|たい)|が大切)$', '', value)
         if _cue_items(cue, _TOOLS_CHECK):
@@ -969,7 +984,7 @@ def distinguish_answered_records(material, nodes):
                     node['title'] += marker
 
 
-def _restated_change(text, quote):
+def _restated_change(text, quote, question=None):
     # A single correction can repeat the complete original answer. Bind
     # both sides to the saved field even when the model selected only that
     # sentence. Never infer a missing clause, chain or unquoted revision.
@@ -983,10 +998,15 @@ def _restated_change(text, quote):
     old, new = change.groups()
     if first.removesuffix('です') == old and _same_limit_kind(old, new):
         return True
+    if _REVIEW_DEADLINE.fullmatch(old) and _REVIEW_DEADLINE.fullmatch(new):
+        # The correction quotes the complete former reason. Both readings
+        # still have to be answers to this exact review question.
+        return (_reason_clause(first) == old and _record_reasons(question, first) == (old,)
+                and _record_reasons(question, text) == (new,))
     return _single_reason(first) == old and _answer_reasons(text) == (new,)
 
 
-def _covered_answer(text, quotes, allowed):
+def _covered_answer(text, quotes, allowed, question=None):
     if not quotes or any(mode not in allowed or not quote for mode, quote in quotes):
         return False
     # A PLAN can split explicit corrections into separate sentences. Keep
@@ -994,7 +1014,7 @@ def _covered_answer(text, quotes, allowed):
     complete = (text, text.removesuffix('。'))
     if all(quote in complete for _, quote in quotes):
         return True
-    if len(quotes) == 1 and _restated_change(text, quotes[0][1]):
+    if len(quotes) == 1 and _restated_change(text, quotes[0][1], question):
         return True
     # A selected sentence and a larger selection starting at that same
     # sentence can overlap. Accept only ordered complete sentences, including
@@ -1073,9 +1093,9 @@ def structures(material, origins, occupied):
             # The model can label even a complete past scheduling fact as
             # a wish. Only the separately witnessed reply supplies the action.
             allowed += ('PERSON_WISH',)
-        if not _covered_answer(answer['text'], quotes, allowed):
-            continue
         question = row['deep_insight_question']
+        if not _covered_answer(answer['text'], quotes, allowed, question):
+            continue
         if link:
             if not reasons or row['record'] not in decisions:
                 continue

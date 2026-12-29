@@ -10,7 +10,9 @@ from .observation_setting import _single_setting
 
 # Match the same pickup wording as the saved map, keeping the part
 # and both outcomes intact. Never turn eligibility into a collection.
-_PICKUP = r"(?:替え糸|替え芯|交換部品|部品|交換レンズ|替え刃|消耗品)が店頭受け?取り?の対象"
+_PICKUP = (
+    r"(?:替え糸|替え芯|交換部品|部品|交換レンズ|替え刃|消耗品)が店頭受け?取り?の対象"
+)
 _BUY = re.compile(
     r"(?:(?P<why>予算内だった|予算に収まった|置く場所があった|必要だった|"
     rf"{_PICKUP}だった)(?:ので|から)、?)?"
@@ -37,15 +39,16 @@ _CONCERN = re.compile(
     rf"(?P<focus>{_FOCUS})(?:どうか)?(?:が)?(?:心配|不安)?(?:です)?|{_UNKNOWN}"
 )
 _CAUSE = re.compile(
-    rf"(?P<reason>前に失敗した|前にうまくいかなかった|初めて(?:使う)?|練習する時間がない|以前は続かなかった|操作が難しそう)(?:だ)?(?:から|ので|ん)(?:です)?|{_UNKNOWN}"
+    rf"(?P<reason>前に失敗した|前にうまくいかなかった|初めて(?:使う)?|練習する時間がない|以前は続かなかった|操作が難しそう)(?:(?:だ)?(?:から|ので|ん)(?:です)?)?|{_UNKNOWN}"
 )
 _PART = r"[ぁ-んァ-ヶー一-龥々〇0-9０-９]{0,38}"
 _HOPE = re.compile(
-    rf"(?P<aim>{_PART}(?:作る|縫う|撮る|弾く|織る|使う|描く|練習する|できる|使える|作れる|弾ける|試す|乗る))こと(?:です)?|"
+    rf"(?P<aim>{_PART}(?:作る|縫う|撮る|弾く|織る|使う|描く|練習する|できる|使える|作れる|弾ける|試す|乗る))(?:こと(?:です)?)?|"
     rf"(?P<reason>{_PART}(?:み|し|作り|織り|撮り|描き|縫い|使い|弾き|続け|乗り)たかった)(?:から|ので)?(?:です)?|{_UNKNOWN}"
 )
 _STEP = re.compile(
-    rf"(?P<step>{_PART}(?:し|作り|読み|聴き|使い|弾き|撮り|描き|織り|縫い|試し|始め|続け|み|乗り)たい)(?:です)?|{_UNKNOWN}"
+    rf"(?P<step>{_PART}(?:し|作り|読み|聴き|使い|弾き|撮り|描き|織り|縫い|試し|始め|続け|み|乗り)たい|"
+    rf"{_PART}(?:試す|練習する|使ってみる|撮ってみる|弾いてみる|作ってみる|説明書を読む))(?:です)?|{_UNKNOWN}"
 )
 # Only strip a leading time expression while checking who wants to act.
 # Keep it intact in the answer and in the wish returned to the person.
@@ -375,6 +378,17 @@ def _compose(item, rows, setting, past):
     elif looking and not (reason or aim) and not why:
         body = opening + "今、" + joy + "な一方で、" + concern + "なんですね。"
     elif step and "一人で" in focus and "一緒に" in step and aim and looking:
+        if step.endswith("試す"):
+            return (
+                opening
+                + "んですね。"
+                + positive
+                + "な一方で、"
+                + concern
+                + "で、"
+                + step.removesuffix("試す")
+                + "試してみようと思っているんですね。"
+            )
         body = (
             opening
             + "んですね。"
@@ -429,6 +443,8 @@ def _compose(item, rows, setting, past):
         )
     if step:
         # Wishes are not achievements, obligations, or recommendations.
+        if not step.endswith("たい"):
+            return body + step + "と考えているんですね。"
         if step.endswith("練習したい") and "時間" in focus:
             return (
                 body

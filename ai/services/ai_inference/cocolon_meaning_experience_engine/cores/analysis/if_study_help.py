@@ -172,8 +172,37 @@ def _duration_text(text):
 
 
 _MINUTES = r'([1-9][0-9]{0,2})分(?:まで|以内|だけ)(?:です)?'
-_DURATION = re.compile(r'(?:一緒に(?:考えられる|勉強できる)|手伝える|手伝う)(?:時間)?(?:の)?は' + _MINUTES)
+_TIME_FOR_HELP = r'(?:一緒に(?:考えられる|勉強できる)|手伝える|手伝う)(?:時間)?(?:の)?は'
+_DURATION = re.compile(_TIME_FOR_HELP + _MINUTES)
 _CORRECTED_DURATION = re.compile(_MINUTES)
+# The student and the goal are checked separately. Keep a casual correction
+# local to this clause, not to another person's schedule or an earlier day.
+_REVISED_TIME = re.compile(
+    rf'(?P<prefix>{_TIME_FOR_HELP})[1-9][0-9]{{0,2}}分(?:まで|以内|だけ)?'
+    r'(?:(?:じゃ|では)なく(?:て)?[、,]?\s*|(?:です)?。\s*やっぱり[、,]?\s*)'
+    r'(?P<minutes>[1-9][0-9]{0,2})分(?P<bound>まで|以内|だけ)(?:です)?'
+)
+
+
+def current_study_condition(field, actions):
+    """Expose only a confirmed, shared limit. Leave evidence as submitted."""
+    if not actions or len(actions) != 3:
+        return field
+    # Read exactly the same local correction as timed_study, including
+    # a comma within the correction itself. Keep spacing around it.
+    text = _duration_text(field)
+    clauses = re.compile(
+        rf'(?:^|[。、\n])\s*(?P<clause>{_REVISED_TIME.pattern})(?=\s*(?:[。、\n]|$))'
+    )
+    revisions = list(clauses.finditer(text))
+    if len(revisions) != 1:
+        return field
+    match = revisions[0]
+    minutes = match['minutes']
+    if not all(re.search(rf'(?<![0-9]){minutes}分(?:まで|以内|、声をかけられるまで)', action)
+               for action in actions):
+        return field
+    return text[:match.end('prefix')] + text[match.start('minutes'):]
 
 
 @dataclass(frozen=True)
@@ -186,8 +215,9 @@ class TimedStudy:
         if self.help.search(text):
             return f'{self.help.learner}に答えを教えずに手伝うとしたら、どんなことができそうですか？'
         # Compare durations, not a time of day or a proposed start time.
-        words = _duration_text(text)
-        for span in re.finditer(r'(?<![0-9時])([1-9][0-9]{0,2})(?:分間?|(時間)(?:半|([0-9]{1,2})分)?)'
+        words = re.sub(r'(?<=[0-9])\s+(?=分|時間)|(?<=時間)\s+(?=[0-9半])|(?<=分)\s+(?=間)',
+                       '', _duration_text(text))
+        for span in re.finditer(r'(?<![0-9時])([1-9][0-9]{0,2})(?:分間?|(時間)(?:半|([0-9]{1,2})分間?)?)'
                                 r'(?![0-9]|間|半|後|前|の休憩)', words):
             duration = int(span[1]) * (60 if span[2] else 1) + int(span[3] or 0)
             if duration + (30 if span[0].endswith('半') else 0) > self.minutes:
@@ -233,12 +263,18 @@ def timed_study(limits, intent=None):
     if len(limits) == 1:
         # Keep a correction attached to its duration, in either field order.
         text = re.sub(r'(?:。|\n)\s*', '。', limits[0]).rstrip('。')
-        limits = re.split(r'。(?!訂正、|修正、)', text)
+        limits = re.split(r'。(?!訂正、|修正、|やっぱり)', text)
         if len(limits) == 1:
             # A comma may also follow a qualifier such as 前回は. Never
             # discard it or convert a past restriction to a present one.
             first, comma, second = text.partition('、')
             if comma:
+                # A correction can contain an internal comma before the
+                # revised duration. Only move to the last separator when
+                # the entire first clause is a recognised correction.
+                start, _, end = text.rpartition('、')
+                if _REVISED_TIME.fullmatch(_duration_text(start)):
+                    first, second = start, end
                 if first.endswith('ず'):
                     first = first[:-1] + 'ない'
                 limits = first, second.lstrip()
@@ -249,6 +285,10 @@ def timed_study(limits, intent=None):
         if not help_with:
             continue
         pieces = re.split(r'。(?:訂正|修正)、', _duration_text(duration.rstrip('。')))
+        correction = _REVISED_TIME.fullmatch(pieces[0]) if len(pieces) == 1 else None
+        if correction:
+            goal = _GOAL.fullmatch(intent or '')
+            return TimedStudy(help_with, int(correction['minutes']), goal['topic'] if goal else '')
         limit = _DURATION.fullmatch(pieces[0])
         if not limit:
             continue
@@ -258,3 +298,32 @@ def timed_study(limits, intent=None):
                 return None
         goal = _GOAL.fullmatch(intent or '')
         return TimedStudy(help_with, int(limit[1]), goal['topic'] if goal else '')
+
+
+# Each of these captions is already expressed by the action or open
+# question of the same study option. Match the whole group so a separate
+# concern or a person's own alternative is never hidden.
+_STUDY_REPETITIONS = {
+    '考えてきたことに耳を傾ける自分': (
+        'どこまで考えたかを聞きます。', '途中までの考えを聞くこと',
+        'すでにどんな方法を試したかは、聞くまで分かりません。', 'すでに試した方法'),
+    '問題を読み取るところまで手伝う自分': (
+        'の問題文を読み、何を問われているかを一緒に確かめます。', '問題文に一緒に目を通すこと',
+        _READ_POINT, _READ_FACTOR),
+    '声をかけられるまで見守る自分': (
+        '声をかけられるまで待ちます。', 'すぐに口を挟まず待つこと', _WAIT_POINT, _WAIT_FACTOR),
+    'どこで手が止まったかを一緒に探す自分': (
+        'どこから先で迷ったのかを確かめます。', '手が止まったところを一緒に探すこと',
+        '一緒に見直す部分は、話を聞くまで分かりません。', '一緒に見直す部分'),
+}
+
+
+def repeated_study_captions(row):
+    captions = _STUDY_REPETITIONS.get(row['visible_label'])
+    origins = [n['origin'] for n in row['nodes']]
+    if (not captions or len(origins) < 3 or origins[-2:] != ['SIMULATED_EXTENSION', 'UNKNOWN']
+            or any(origin != 'OBSERVED_ANCHOR' for origin in origins[:-2])):
+        return False
+    clause, step, unknown, factor = captions
+    return (clause in row['nodes'][-2]['visible_label'] and row['nodes'][-1]['visible_label'] == unknown
+            and row['frictions'] == [step] and row['unmodelled_factors'] == [factor])

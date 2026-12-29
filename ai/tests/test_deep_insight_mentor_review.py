@@ -74,9 +74,12 @@ def test_both_answers_reopen_with_their_own_evidence(choice_sql_source, monkeypa
     if doc != '発表資料':
         check = _CHECK.replace('ページ数', doc + 'の枚数')
         record = _RECORD.replace('発表資料', doc).replace(_CHECK, check)
-        question = _ASK.replace('発表資料', doc).replace('ページ数を確認し', '枚数を確かめ')
+        previous = _ASK.replace('発表資料', doc).replace('ページ数を確認し', '枚数を確かめ')
+        question = f'後輩から{doc}の確認を頼まれ、提出期限と枚数を確かめたあと、引き受けたのはなぜですか？'
         result, _ = run(material(record_source(record)), ask(quote=check), 'そうした理由は何ですか？')
         assert result.candidate and result.candidate.text == question
+        receipt = result.candidate.receipt
+        assert short._decision(record, previous, receipt['start'], receipt['end']) == ('後輩', doc + 'の確認', '引き受けた')
     sql_script(choice_sql_source, '20261121194000_deep_insight_question_by_id.sql')
     saved, call, answers = _save_deep_answers(
         choice_sql_source, monkeypatch, quote=check, record_text=record, record_target=question,

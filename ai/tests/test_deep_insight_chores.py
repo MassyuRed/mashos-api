@@ -275,9 +275,9 @@ def test_corrected_duration_agrees_in_text_and_diagram_without_rewriting_the_rec
     shown = [*limits[:2], '私が掃除に使える時間は20分まで。']
     assert shown[2] in content and bound not in content
     view = artifact.safe_projection(authenticated_owner_scope=OWNER)
-    service._display_chore_conditions(view, content.replace(shown[2], bound))
+    service._display_shared_conditions(view, content.replace(shown[2], bound))
     assert view == stored['safe_projection']
-    service._display_chore_conditions(view, content)
+    service._display_shared_conditions(view, content)
     for row in view['scenarios']:
         assert row['edges'][0]['visible_condition_labels'] == row['required_conditions'] == shown
         assert '20分以内' in row['nodes'][1]['visible_label']

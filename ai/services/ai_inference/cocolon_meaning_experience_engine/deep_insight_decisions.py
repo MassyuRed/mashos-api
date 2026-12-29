@@ -289,6 +289,11 @@ class TaskReply(Decision):
                 and (len(self.context) == 1 or sum(line.endswith(quote) for line in self.context[1:]) == 1))
 
     def matches_question(self, prompt):
+        # One earlier revision already named the document just once
+        # but still asked for the deciding factor. Match the whole prompt.
+        if (prompt and self.checked and self.previous_question and self.task.startswith(("会議資料の", "研修資料の"))
+                and prompt == self.previous_question.replace(self.checked, display_check(self.task, self.checked), 1)):
+            return True
         # Older questions about a changed reply had two variants, with
         # and without the redundant その後に. Keep both exact readings.
         return bool(prompt and (prompt in (self.question, self.previous_question)
@@ -499,7 +504,7 @@ def task_replies(text):
             # replying. Only the old explicit decision question is usable.
             previous = (f"「{quote}」と書いていましたが、{body}"
                         if quote.endswith("予定を確認してから" + act) else "")
-            if task.startswith(("資料の", "発表資料の", "原稿の")) and detail != checked:
+            if task.startswith(("資料の", "発表資料の", "会議資料の", "研修資料の", "原稿の")) and detail != checked:
                 previous = f"{who}から{task}を頼まれ、{checked}あと、{verb}決め手になったのは何でしたか？"
                 question = f"{who}から{task}を頼まれ、{detail}あと、{answer}のはなぜですか？"
         return (TaskReply(quote, act, question, "依頼への返事", parts, "", task, "", (), who, previous, checked),)

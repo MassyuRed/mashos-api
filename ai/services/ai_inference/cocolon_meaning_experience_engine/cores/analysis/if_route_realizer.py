@@ -31,7 +31,10 @@ from .if_first_reading import first_reading, reading_step
 from .if_invitation_reply import (INVITATION_REPLY, INVITATION_REPLY_V1, considering_invitation,
                                   invitation_conflict, invitation_views)
 from .if_shared_work import current_chore_condition, household_scope, household_share
-from .if_study_help import TIMED_HELP, TIMED_HELP_V1, _duration_text, study_help, timed_study
+from .if_study_help import (
+    TIMED_HELP, TIMED_HELP_V1, _duration_text, current_study_condition,
+    repeated_study_captions, study_help, timed_study,
+)
 from .if_route_contracts import (
     MAX_REFLECTION_ANSWERS, AnalysisIfModelPrepared, AnalysisIfRouteOutcome, AnalysisIfRouteRequest,
     AnalysisSimulationSource,
@@ -404,7 +407,8 @@ def _if_text(projection, *, legacy=False, original_conditions=False):
         if not original_conditions:
             actions = [next((n['visible_label'] for n in row['nodes']
                              if n['origin'] == 'SIMULATED_EXTENSION'), '') for row in rows]
-            conditions = [current_chore_condition(current_home_condition(field, actions), actions)
+            conditions = [current_study_condition(current_chore_condition(
+                              current_home_condition(field, actions), actions), actions)
                           for field in conditions]
         group('どの選び方でも大切にしたいこと', conditions)
     for row in rows:
@@ -417,6 +421,11 @@ def _if_text(projection, *, legacy=False, original_conditions=False):
             group('このときに大切にしたいこと', row['required_conditions'])
         sections.extend(n['visible_label'] for n in row['nodes']
                         if n['origin'] not in ('OBSERVED_ANCHOR', 'UNKNOWN'))
+        if not original_conditions and repeated_study_captions(row):
+            # Keep the open point next to the complete example that explains it.
+            # Do not repeat either sentence as a disconnected caption.
+            sections.append(row['nodes'][-1]['visible_label'])
+            continue
         group('試す前に考えておきたいこと', row['frictions'])
         # An unknown may already repeat the exact factor. Keep one copy in
         # the text while leaving the graph and original receipt untouched.
