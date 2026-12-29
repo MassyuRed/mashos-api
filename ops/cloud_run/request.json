@@ -1,7 +1,4 @@
 {
-  "serial": 546,
-  "action": "replace",
-  "role": "worker",
-  "before": "sha256:3dcdde871dc07a47026464b821365e1e6348f22d22f2f0f2a9b5c1886e6a8772",
-  "after": "sha256:453431b7a62e554fed1cf99719ca62ef9a13ab89ecd32e5d02b0f6d95ffbcc7d"
+  "serial": 547,
+  "action": "inspect"
 }
