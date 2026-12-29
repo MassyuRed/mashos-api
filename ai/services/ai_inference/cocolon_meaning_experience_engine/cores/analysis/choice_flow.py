@@ -447,7 +447,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                 originals = [node['explanation'] for node in pair]
                 if links[0]['label'] in (*MEDIA_EDGES, *PLACE_EDGES, *CONTACT_EDGES, TIME_EDGE, TRAVEL_EDGE):
                     branches = compare(originals, [node['title'] for node in pair])
-                elif links[0]['label'] == DECISION_EDGE:
+                elif links[0]['label'] in (DECISION_EDGE, REQUESTS_EDGE):
                     branches = compare(originals, labels=[node['title'] for node in pair], heading=axis['title'])
                 else:
                     branches = compare(originals)

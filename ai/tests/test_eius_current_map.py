@@ -380,3 +380,17 @@ def test_negative_choice_and_stated_wish_do_not_imply_the_wish_came_true():
 def test_explicit_reason_after_a_choice(note,expected):
     choice = _written_choice({'memo': '時間がないので、私は係を断りました。'}, 'memo')
     assert projection._reason(choice,note) == (('係を断った',expected) if expected else None)
+
+
+def test_reread_separates_the_withdrawn_item_and_the_revised_purchase_reason():
+    record = dict(memo='野鳥観察をしました。', memo_action='専用のケースが店頭受取の対象だったので、私は双眼鏡を買いました。')
+    material = dict(current=record, interpretation_corrections=[{}])
+    note = ('双眼鏡を買ったのは、運動会で使いたかったからです。望遠鏡を買ったのは、月を見たかったからです。'
+            '望遠鏡の理由は取り消します。訂正、双眼鏡を買ったのは、森で野鳥を観察したかったからです。')
+    draft = '双眼鏡を買ったのは運動会ではなく、森で野鳥を観察したかったからですね。'
+    assert projection.receive_choice_purpose(material, note, draft) == '森で野鳥を観察したくて、双眼鏡を買ったんですね。'
+    withdrawn = note + '双眼鏡の理由も取り消します。'
+    actual = projection.receive_choice_purpose(material, withdrawn, draft)
+    assert actual == '双眼鏡を買った理由については、先ほどの受け取り方をいったん取り下げますね。'
+    assert projection.receive_choice_purpose(material, '望遠鏡の理由を撤回します。', draft) == draft
+    assert projection.receive_choice_purpose(material, '双眼鏡を買わなかった理由を撤回します。', draft) == draft

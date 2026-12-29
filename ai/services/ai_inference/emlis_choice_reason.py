@@ -176,11 +176,17 @@ _RETRACTION = re.compile(rf'。\s*{_REVISION}')
 _NAMED_REPLACEMENT = re.compile(
     rf'{_REVISION}\s*(?P<sentence>{_TARGET}の(?:方|ほう|理由)は、?'
     rf'(?P<reason>{_PAIR_REASON})から(?:です|だ|なんです)?(?:。|$))')
+_CLAIM = r'(?:理由|説明)(?:だけ)?[はをも]?、?'
+_MAY_WITHDRAW = re.compile(_CLAIM + r'(?:取り消|取消|撤回|取り下げ)')
+_WITHDRAWAL = re.compile(
+    rf'{_PREFIX}{_TARGET}(?:の|を(?P<action>{"|".join(_ACTIONS)})){_CLAIM}'
+    r'(?:取り消し|取消し|撤回し|取り下げ)(?:ます|た|ました|て(?:ください|ほしい(?:です)?))(?:。|$)')
 
 
 def needs_choice_scope(text):
     named = _NAMED_CHOICE.findall(text)
-    return bool(named and (len(named) > 1 or text.count('のは') >= 2 or _RETRACTION.search(text)))
+    return bool(_MAY_WITHDRAW.search(text)
+                or named and (len(named) > 1 or text.count('のは') >= 2 or _RETRACTION.search(text)))
 
 
 def _decision(text):
@@ -205,15 +211,19 @@ def different_named_choice(original, explanation):
                if (action := _STANDALONE_CHOICE.fullmatch((original.get(field) or '').strip())))
 
 
-def scoped_reason(choice, explanation):
-    """Return the matching reason and its intact sentence, or no inference."""
+def read_choice_reason(choice, explanation):
+    """Return (reason, literal words), (None, explicit withdrawal), or no reading."""
+    if not needs_choice_scope(explanation):
+        value = _single_reason(choice, explanation)
+        return (value, explanation) if value else None
     if not build_emlis_safety_triage_decision(current_input=explanation).normal_observation_allowed:
         return None
     text = explanation.strip()
     # After a single named choice the correction may omit the action.
     # Pass on the author's exact replacement clause only if the full note
     # links it to that choice. Never stitch together a new quotation.
-    if (len(_NAMED_CHOICE.findall(text)) == 1 and (revision := _RETRACTION.search(text))
+    if (not _MAY_WITHDRAW.search(text) and len(_NAMED_CHOICE.findall(text)) == 1
+            and (revision := _RETRACTION.search(text))
             and not _NAMED_REPLACEMENT.match(text[revision.start() + 1:].lstrip())):
         value = _single_reason(choice, text)
         if not value or not _NAMED_CHOICE.search(text[:revision.start()]):
@@ -221,6 +231,25 @@ def scoped_reason(choice, explanation):
         return value, text[revision.end():].strip()
     seen = {}
     while text:
+        # Withdrawing the explanation does not undo the choice. Keep the
+        # original verb as a constraint, never the superseded motive. A
+        # subsequent correction must restate both object and action.
+        withdrawn = _WITHDRAWAL.match(text)
+        if withdrawn:
+            target = withdrawn['target']
+            if target in seen:
+                action, value, _ = seen[target]
+                if not value:
+                    return None
+            elif not seen and target == choice[0] and withdrawn.end() == len(text):
+                action = choice[3]
+            else:
+                return None
+            if withdrawn['action'] and withdrawn['action'] != action:
+                return None
+            seen[target] = action, None, withdrawn[0]
+            text = text[withdrawn.end():].lstrip()
+            continue
         # A short correction may name the object without repeating the
         # verb. Only a prior, validated statement can supply that verb.
         # Keep the exact correction in the next observation, never the
@@ -228,7 +257,7 @@ def scoped_reason(choice, explanation):
         short = _NAMED_REPLACEMENT.match(text)
         if short:
             target, reason = short['target'], short['reason']
-            if target not in seen or _CHANGE_OF_SCENE.search(reason):
+            if target not in seen or not seen[target][1] or _CHANGE_OF_SCENE.search(reason):
                 return None
             action, (decision, _), _ = seen[target]
             quote = choice[1] if target == choice[0] else ''
@@ -260,7 +289,5 @@ def scoped_reason(choice, explanation):
 
 
 def _reason(choice, explanation):
-    if not needs_choice_scope(explanation):
-        return _single_reason(choice, explanation)
-    reading = scoped_reason(choice, explanation)
+    reading = read_choice_reason(choice, explanation)
     return reading[0] if reading else None

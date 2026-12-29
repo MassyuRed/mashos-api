@@ -187,7 +187,7 @@ def test_uncertainty_then_an_explanation_about_one_decision(client_case, qdb, ti
     assert run(updates.read_context(user, [parent]))[0]["disputed"]
     kept = "当番の方は、一人で休みたかったからです。"
     explanation = ("当番を断ったのは、出かけたかったからです。係を引き受けたのは、経験を積みたかったからです。"
-                   "訂正、" + kept)
+                   "係の理由は取り消します。訂正、" + kept)
 
     async def writer(material):
         calls.append(material)

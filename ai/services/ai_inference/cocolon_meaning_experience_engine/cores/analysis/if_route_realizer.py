@@ -3438,23 +3438,29 @@ def _named_job_wording(row, stage, text, *, job=None):
         # sentence and repeats the uncertain factor as its reason.
         copied = (len(row['frictions']) == 1 and point['unknown_reasons'] == factors
                   and point['text'].endswith('分かりません。' + row['frictions'][0]))
-        if repeated or copied:
+        # An action ending in the heading's 自分 can be recovered only if
+        # the model repeated the exact effort and factor in its last node.
+        heading = (len(row['frictions']) == len(factors) == 1 and point['unknown_reasons'] == factors
+                   and text.endswith('自分')
+                   and point['text'].endswith('分かりません。' + row['frictions'][0] + '。' + factors[0]))
+        if repeated or copied or heading:
+            action = text.removesuffix('自分') if heading else text
             effort = point['unknown_reasons'] if repeated else row['frictions']
-            if (m := re.fullmatch(role + r'の担当する範囲を(?:([一-龥々ァ-ヴー]{1,20}(?:さん)?)に)?確かめる', text)):
+            if (m := re.fullmatch(role + r'の担当する範囲を(?:([一-龥々ァ-ヴー]{1,20}(?:さん)?)に)?確かめる', action)):
                 if job and (m[1] != job.role or m[2] not in (None, job.person)):
                     return text
-                if (row['label'] == '範囲を確かめる自分' and effort == ['担当の範囲を尋ねること']
+                if (row['label'] in ('範囲を確かめる自分', '範囲を明確にする自分') and effort == ['担当の範囲を尋ねること']
                         and factors == ['担当する範囲'] and '担当' in point['text']):
                     if repeated:
                         row['frictions'] = ['確認したいことを整理する時間']
                     return f'{m[1]}でどこまで自分が担当するのか、{m[2] or "頼んだ人"}に尋ねます。'
-            if (m := re.fullmatch(role + r'の自分の予定と両立させる', text)):
-                if (row['label'] == '予定を両立させる自分' and effort == ['作業ごとの時間を見積もること']
+            if (m := re.fullmatch(role + r'の自分の予定と両立させる', action)):
+                if (row['label'] in ('予定を両立させる自分', '時間を確保する自分') and effort == ['作業ごとの時間を見積もること']
                         and factors == ['準備に必要な時間'] and '準備' in point['text']):
                     row['frictions'] = effort
                     return f'{m[1]}の準備にかかる時間を見積もり、自分の予定と照らし合わせます。'
-            if (m := re.fullmatch(role + r'の事前に試してみる', text)):
-                if (row['label'] == '事前に試してみる自分' and effort in (['練習に使える時間'], ['一度練習する時間'])
+            if (m := re.fullmatch(role + r'の事前に試してみる', action)):
+                if (row['label'] in ('事前に試してみる自分', '練習する自分') and effort in (['練習に使える時間'], ['一度練習する時間'])
                         and factors == ['練習に使える時間'] and '通して練習' in point['text']):
                     if repeated:
                         row['frictions'] = ['一度通して練習すること']

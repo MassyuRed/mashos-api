@@ -12,7 +12,7 @@ import os
 import re
 from uuid import UUID
 
-from emlis_choice_reason import _PURPOSE, _reason
+from emlis_choice_reason import _PURPOSE, _reason, read_choice_reason
 from emlis_watashi_map_context import _PICKUP, _current_choice, _visible_records, _written_choice
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _choice_particle
 
@@ -28,8 +28,12 @@ def receive_choice_purpose(material, explanation, candidate):
             or len(material.get('interpretation_corrections', [])) != 1):
         return candidate
     choice = _current_choice(material['current'])
-    if not choice or not (purpose := _reason(choice, explanation)):
+    if not choice or not (reading := read_choice_reason(choice, explanation)):
         return candidate
+    purpose, _ = reading
+    if purpose is None:
+        action = choice[0] + _choice_particle(choice[3]) + choice[3]
+        return f'{action}理由については、先ほどの受け取り方をいったん取り下げますね。'
     action, reason = purpose
     if not _PURPOSE.fullmatch(reason):
         # Do not turn a stated circumstance into a wish or an outcome.

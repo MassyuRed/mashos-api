@@ -91,6 +91,17 @@ _CONTACT_LABEL = re.compile(
     r'(?:は|[:=])[ \t]*[+（(]?[0-9]{3,}|'
     r'\b(?:address|phone(?: number)?|email|handle|full name|workplace)[ \t]*[:=][ \t]*\S)'
 )
+# A bare full name has no stated relationship to substitute. Short entries
+# without quotes must be checked before model preparation as well. Require
+# an entire recipient phrase and an interpersonal predicate together. A
+# date or a group (卒業式当日に会った, 関係者全員に連絡した) is not a name.
+_BARE_RECIPIENT = re.compile(
+    r'(?:^|[、，,。！？!?「『“"\s])(?:[私僕俺]は)?(?P<recipient>[一-龥々]{2}\s*[一-龥々]{2,4})'
+    r'\s*(?:に(?:連絡|電話|挨拶|声をかけ)|[とに]会[うえっいわ]|と話[しすせ])')
+_CONTACT_CONTEXT_END = re.compile(
+    r'(?:友人|友達|親友|同級生|同僚|上司|先輩|後輩|家族|両親|祖父母|先生|学校|会社|職場|実家|'
+    r'全員|一同|担当者|関係者|保護者|委員会|保護者会|施設|事務所|病院|相談所|窓口|'
+    r'前|後|中|当日|翌日|以降|以来|時間|時半|直近|途中|同時|一緒)$')
 _UNIT = re.compile(_JP_NUMBER + r'(?:丁目|番地|号室|階[ \t]*' + _JP_NUMBER + r'号)')
 _DIGIT_HYPHEN = re.compile(r'(?<=[0-9])[‐‑‒–—―ー−](?=[0-9])')
 _SENTENCE_END = re.compile(r'[。！？]+|[.!?]+(?=[ \t]|$)')
@@ -209,6 +220,11 @@ def _scan_view(text: str) -> str:
     return _DIGIT_HYPHEN.sub('-', unicodedata.normalize('NFKC', text))
 
 
+def _unlabelled_recipient(view: str) -> bool:
+    return any(not _CONTACT_CONTEXT_END.search(''.join(m['recipient'].split()))
+               for m in _BARE_RECIPIENT.finditer(view))
+
+
 def _target_matches(view: str):
     for pattern in (_TARGETED_ATTACK, _TARGETED_ALLEGATION):
         yield from (match for match in pattern.finditer(view) if match['target'] not in _SELF_TARGETS)
@@ -291,7 +307,7 @@ def review_piece_source_text(text: str) -> PieceSafetyTransform:
     if not isinstance(text, str) or _UNSAFE_CONTROL.search(text):
         return _BLOCKED
     view = _scan_view(text)
-    if (_CREDENTIAL.search(view) or _SEVERE.search(view)
+    if (_CREDENTIAL.search(view) or _SEVERE.search(view) or _unlabelled_recipient(view)
             or format_reflection_text(view).display_state == STATE_BLOCKED):
         return _BLOCKED
     if not _needs_adjustment(text):

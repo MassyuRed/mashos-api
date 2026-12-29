@@ -586,6 +586,12 @@ def receive(source, draft):
     from . import recognized_work
     from . import everyday_moment
     if moment := everyday_moment.receive(source, draft):
+        # The short diary reading can omit the setting and follow-up
+        # when the work itself carries the writer's repeated effort.
+        current = source.get('current') or {}
+        if (not source.get('current_answers') and re.search('褒め|ほめ', current.get('memo_action') or '')
+                and (reading := recognized_work.read(current)) and reading.before):
+            return recognized_work.receive(source, draft) or moment
         return moment
     from . import practice_outcome
     if effort := practice_outcome.receive(source, draft):

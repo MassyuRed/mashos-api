@@ -1666,6 +1666,10 @@ _JOB_GROUP = re.compile(
     rf'(?:[一-龥々ァ-ヴー]{{1,20}}の)?(?P<roles>{_JOB_NAME}(?:(?:、|と){_JOB_NAME})*)'
     r'を(?:頼まれ|依頼され)(?:た|ました)')
 _JOB_PARTY = rf'(?:(?P<person>{_REQUESTER})(?:からの|から頼まれた|の))?'
+_JOINT_ACCEPTANCE = re.compile(
+    rf'(?P<self>{_WRITER}は、?)?(?:最初は|いったん|一度)?(?:両方(?:とも)?|どちらも|二つとも)を?引き受け(?:た|ました)')
+_PARTIAL_WITHDRAWAL = re.compile(
+    rf'(?:翌日|その後|後日|次の日)、?(?P<self>{_WRITER}は、?)?(?P<role>{_JOB_NAME})だけを?(?:辞退し(?:た|ました)|断った|断りました)')
 _JOB_CHANGE = re.compile(
     rf'(?:(?:翌日|後日|次の日)、?)?{_JOB_PARTY}(?P<old>{_JOB_NAME})(?:の依頼|の担当)?[がは]'
     rf'(?P<new>{_JOB_NAME})に(?:変わ(?:った|りました)|変更にな(?:った|りました))')
@@ -1816,6 +1820,20 @@ def _job_focus_or_question(intent):
     if len(parts) < 3 or not (goal := _job_goal(parts[-1])):
         return None
     stage, person, role = goal
+    # A joint agreement followed by one explicit withdrawal still leaves
+    # the other commitment intact. Only the retained role can be prepared.
+    if (len(parts) == 4 and (group := _JOB_GROUP.fullmatch(parts[0]))
+            and (agreed := _JOINT_ACCEPTANCE.fullmatch(parts[1]))
+            and (withdrawn := _PARTIAL_WITHDRAWAL.fullmatch(parts[2]))):
+        roles = re.split(r'[、と]', group['roles'])
+        writers = {v.rstrip('、') for v in ('私は' if parts[0].startswith('私は') else '',
+                                              agreed['self'], withdrawn['self']) if v}
+        other = withdrawn['role']
+        if (len(writers) != 1 or not (agreed['self'] or parts[0].startswith('私は'))
+                or len(roles) != 2 or set(roles) != {other, role} or role in other or other in role
+                or stage != 'prepare' or person and person != group['person']):
+            return None
+        return JobFocus(stage, role, (other,), group['person'], False, False)
     dialogue = _QUOTED.search(intent) or _SPEAKER_LABEL.search(intent)
     if dialogue:
         lines = _job_dialogue(parts[:-1])
