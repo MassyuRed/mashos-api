@@ -128,6 +128,21 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     assert render()['meta'] == output['meta']
     rows[0].update(revision=6, explanation=motives + '両方取り消します。')
     assert render()['meta'] == original['meta']
+    triple = motives.replace('二つです', '三つです') + '三つ目は、家族に教えたかったからです。'
+    rows[0].update(revision=7, explanation=triple + '二つ目を取り下げます。')
+    revised = render()
+    for text in (revised['content_text'], revised['meta']['nodes'][0]['explanation'], revised['meta']['edges'][0]['explanation']):
+        assert '布を織りたかったのと、家族に教えたかったからです。' in text
+        assert '家でも' not in text
+    assert revised['meta']['nodes'][1] == original['meta']['nodes'][1]
+    rows[0].update(revision=8, explanation=motives + '訂正、二つ目は、家族に教えたかったからです。')
+    assert render()['meta'] == revised['meta']
+    rows[0].update(revision=9, explanation=triple)
+    complete = render()
+    assert all(part in complete['content_text'] for part in ('布を織りたかった', '家でも練習したかった', '家族に教えたかった'))
+    rows[0].update(revision=10, explanation=triple + '三つとも撤回します。')
+    assert render()['meta'] == original['meta']
+    rows[0].update(revision=11, explanation=triple)
     rows.append(dict(input_id=first, disputed=True, explanation=None))
     assert render()['meta'] == original['meta']
     rows.pop()
@@ -426,3 +441,21 @@ def test_distinguish_purpose_from_success_when_two_reasons_were_given():
     assert '取り下げ' in both and '講義' not in both and '演奏' not in both
     family = '母が録音機を買ったのは、講義を聞き直したかったからです。私が録音機を買ったのは、演奏を録音したかったからです。'
     assert receive(material, family, draft) == '演奏を録音したくて、録音機を買ったんですね。'
+
+
+def test_shared_predicate_survives_a_middle_withdrawal_without_repeating_the_verb():
+    material = dict(current=dict(memo='予備の電池が手元にあったので、私はカメラを買いました。'),
+                    interpretation_corrections=[{}])
+    note = ('カメラを買った理由は三つです。一つ目は、運動会を撮りたかったからです。'
+            '二つ目は、旅の思い出を残したかったからです。三つ目は、星空を撮りたかったからです。二つ目だけ撤回します。')
+    draft = '運動会と星空を撮りたいという気持ちからカメラを買われたんですね。'
+    receive = projection.receive_choice_purpose
+    assert receive(material, note, draft) == draft
+    for wrong in (draft.replace('星空', '旅'), draft.replace('撮りたい', '撮りたくない'), draft + '撮れてよかったですね。'):
+        assert receive(material, note, wrong) == '運動会と星空を撮りたいと思って、カメラを買ったんですね。'
+    assert projection._linked_reasons(('講義を録音したかった', '演奏を録音したかった')) == '講義と演奏を録音したかったから'
+    for first, second in (('運動会を撮りたかった', '星空を撮りたくなかった'),
+                          ('運動会を撮りたかった', '星空を描きたかった'),
+                          ('運動会を撮りたかった', '友達と星空を撮りたかった'),
+                          ('空を比べたかった', '海を比べたかった')):
+        assert projection._linked_reasons((first, second)) == f'{first}のと、{second}から'

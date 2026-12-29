@@ -183,19 +183,23 @@ _WITHDRAWAL = re.compile(
     r'(?:取り消し|取消し|撤回し|取り下げ)(?:ます|た|ました|て(?:ください|ほしい(?:です)?))(?:。|$)')
 
 
-# Two reasons for a single decision are not two decisions. Require the
-# entire list and a unique, explicit reference before removing either one.
-_FIRST = r'(?:一つ目|ひとつ目|[1１]つ目|前者|最初の理由)'
-_SECOND = r'(?:二つ目|ふたつ目|[2２]つ目|後者|もう一つ|もうひとつ|もう[1１]つ)'
+# Several reasons for one decision are not several decisions. Only a
+# pair has a 前者 and 後者. A triple needs an explicit count and ordinals.
+_THREE_INDICES = (r'(?:一つ目|ひとつ目|[1１]つ目|最初の理由)', r'(?:二つ目|ふたつ目|[2２]つ目)', r'(?:三つ目|みっつ目|[3３]つ目)')
+_TWO_INDICES = (rf'(?:{_THREE_INDICES[0]}|前者)', rf'(?:{_THREE_INDICES[1]}|後者|もう一つ|もうひとつ|もう[1１]つ)')
+_INDEX = rf'(?:{_TWO_INDICES[0]}|{_TWO_INDICES[1]}|{_THREE_INDICES[2]})(?:の理由)?'
 _TWO = r'(?:二つ|ふたつ|[2２]つ)'
-_TWO_REASONS = re.compile(
+_THREE = r'(?:三つ|みっつ|[3３]つ)'
+_REASON_COUNT = re.compile(
     rf'(?:{_SELF}が)?{_OBJECT}(?P<action>{"|".join(_ACTIONS)})理由[はが]、?'
-    rf'{_TWO}(?:あります|ありました|ある|です|でした)?[。\n]\s*')
-_INDEXED = re.compile(
-    rf'(?P<index>{_FIRST}|{_SECOND})(?:の理由)?[はが]、?'
-    rf'(?P<literal>(?P<reason>{_PAIR_REASON})から(?:です|だ|なんです)?(?:。|$))')
-# Detect the start of a list even if a third or unclear item prevents
-# the stricter two-reason parser from consuming the full explanation.
+    rf'(?P<count>{_TWO}|{_THREE})(?:あります|ありました|ある|です|でした)?[。\n]\s*')
+_REASON_CLAUSE = rf'(?P<literal>(?P<reason>{_PAIR_REASON})から(?:です|だ|なんです)?(?:。|$))'
+_INDEXED = re.compile(rf'(?P<index>{_INDEX})[はが]、?' + _REASON_CLAUSE)
+_REPLACE_REASON = re.compile(
+    rf'(?:{_REVISION}\s*(?P<index>{_INDEX})は、?|'
+    rf'(?:{_REVISION})?\s*「(?P<old>{_PAIR_REASON})」(?:では|じゃ)なく(?:て)?、?)' + _REASON_CLAUSE)
+# Detect an incomplete or ambiguous list too, so that it cannot be
+# mistaken for one simple reason.
 _JOINED_START = (
     rf'(?:{_SELF}が)?{_OBJECT}(?P<action>{"|".join(_ACTIONS)})(?:理由は|のは)、?'
     rf'(?P<first>{_PAIR_REASON})(?:ことと|のと)(?!き)、?')
@@ -203,31 +207,46 @@ _JOINED_HEAD = re.compile(_JOINED_START)
 _JOINED = re.compile(_JOINED_START + rf'(?P<second>{_PAIR_REASON})'
     r'から(?:です|だ|なんです)?(?:。|$)')
 _DROP_REASON = re.compile(
-    rf'(?:{_REVISION})?\s*(?:(?P<index>{_FIRST}|{_SECOND})(?:の理由)?|'
-    rf'(?P<both>{_TWO}とも|両方(?:の理由)?|どちらも)|'
-    rf'「(?P<literal>{_PAIR_REASON})」(?:の(?:方|ほう|理由))?)'
+    rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|'
+    rf'(?P<both>{_TWO}とも|両方(?:の理由)?|どちらも)|(?P<three>{_THREE}とも)|'
+    rf'(?P<all>(?:理由[はを])?(?:全部|全て|すべて))|'
+    rf'「(?P<old>{_PAIR_REASON})」(?:の(?:方|ほう|理由))?)'
     r'(?:だけ)?[はを]?、?(?:取り消し|取消し|撤回し|取り下げ)'
-    r'(?:ます|た|ました|て(?:ください|ほしい(?:です)?))。?')
-# An explicit second speaker must give their *own* reason. If a speaker
-# is omitted in a comparison, do not guess which person a reason belongs to.
+    r'(?:ます|た|ました|て(?:ください|ほしい(?:です)?))(?:。|$)')
+# Each speaker must name their own choice. A trailing correction after
+# someone else's sentence cannot reach back across that sentence.
+_SPEAKER = rf'(?:{_SELF}|{_OTHER_PERSON}|[一-龠々ァ-ヺー]{{1,8}}さん)が'
+_SPEAKER_BOUNDARY = re.compile(rf'(?<=。)\s*(?={_SPEAKER})')
 _SPOKEN_CHOICE = re.compile(
-    rf'(?P<speaker>{_SELF}|{_OTHER_PERSON}|[一-龠々ァ-ヺー]{{1,8}}さん)が'
+    rf'{_SPEAKER}'
     rf'{_OBJECT}(?P<action>{"|".join(_ACTIONS)})(?:のは|理由は)、?'
     rf'(?P<reason>{_PAIR_REASON})から(?:です|だ|なんです)?(?:。|$)')
 _NUMBERED = re.compile(
-    rf'理由[はが]、?{_TWO}|(?:{_FIRST}|{_SECOND})(?:の理由)?(?:[はがを]|だけ|取り消|取消|撤回|取り下げ)')
+    rf'理由[はが]、?(?:{_TWO}|{_THREE})|{_INDEX}(?:[はがを]|だけ|取り消|取消|撤回|取り下げ)')
 _NAMED_OTHER = re.compile(
     rf'(?:^|[。\n])\s*(?!{_SELF}が)[一-龠々ぁ-んァ-ヺー]{{1,12}}が'
     rf'{_TARGET}を(?:{"|".join(_ACTIONS)})(?:のは|理由は)')
 
 
-def _two_reasons(choice, text):
-    """An ordered pair of explicitly labelled, separately retractable clauses."""
+def _listed_reasons(choice, text):
+    """Read the whole list first, then resolve edits against the original positions."""
     target, quote, _, plain, _ = choice
     action = target + _choice_particle(plain) + plain
     joined = _JOINED.match(text)
-    header = _TWO_REASONS.match(text)
-    items = []
+    header = _REASON_COUNT.match(text)
+    indices = _TWO_INDICES
+    items = {}
+
+    def put(index, reason, literal):
+        # Keep the person's original words separate from the normalized
+        # reading. Never combine contradictory wishes or a nested list.
+        if (_CHANGE_OF_SCENE.search(reason) or re.search(r'のと|ことと', reason)
+                or not _fits_choice(reason, quote, plain)):
+            return False
+        items[index] = reason, literal
+        stems = {re.sub(r'た(?:かった|くなかった|いと思った|くないと思った)$', '', r) for r, _ in items.values()}
+        return len(stems) == len(items)
+
     if joined:
         # The causal ending belongs to both clauses. Only use the literal
         # reason itself if one is later removed, never add a new ending.
@@ -235,13 +254,14 @@ def _two_reasons(choice, text):
             return None
         for field in ('first', 'second'):
             reason = joined[field]
-            if _CHANGE_OF_SCENE.search(reason) or not _fits_choice(reason, quote, plain):
+            if not put(len(items), reason, reason):
                 return None
-            items.append((reason, reason))
         rest = text[joined.end():].lstrip()
     elif header:
         if (header['target'], header['action']) != (target, plain):
             return None
+        if re.fullmatch(_THREE, header['count']):
+            indices = _THREE_INDICES
         rest = text[header.end():]
     else:
         # 「…からです。もう一つは…」 supplies the first reason itself.
@@ -252,57 +272,66 @@ def _two_reasons(choice, text):
         resolved = _single_reason(choice, first['sentence'])
         if not resolved or resolved[1] not in first['sentence']:
             return None
-        items.append((resolved[1], first['sentence']))
+        items[0] = resolved[1], first['sentence']
         rest = text[first.end():].lstrip()
-    for expected in (_FIRST, _SECOND)[len(items):]:
+    for expected in indices[len(items):]:
         item = _INDEXED.match(rest)
-        if not item or not re.fullmatch(expected, item['index']):
+        if not item or not re.fullmatch(expected + r'(?:の理由)?', item['index']):
             return None
         reason = re.sub(rf'^{_SELF}[はが]', '', item['reason'])
-        if _CHANGE_OF_SCENE.search(reason) or not _fits_choice(reason, quote, plain):
+        if not put(len(items), reason, item['literal']):
             return None
-        items.append((reason, item['literal']))
         rest = rest[item.end():].lstrip()
-    reasons = tuple(item[0] for item in items)
-    if reasons[0] == reasons[1] or any(re.search(r'のと|ことと', r) for r in reasons):
-        return None
     if not rest:
-        if reasons[0].replace('たくなかった', 'たかった') == reasons[1].replace('たくなかった', 'たかった'):
+        return (action, tuple(r for r, _ in items.values())), text
+    while rest:
+        drop = _DROP_REASON.match(rest)
+        edit = drop or _REPLACE_REASON.match(rest)
+        if not edit:
             return None
-        return (action, reasons), text
-    drop = _DROP_REASON.fullmatch(rest)
-    if not drop:
-        return None
-    if drop['both']:
-        return None, rest
-    if drop['literal']:
-        if drop['literal'] not in reasons:
+        rest = rest[edit.end():].lstrip()
+        if drop and (drop['all'] or drop['both'] or drop['three']):
+            if rest or (drop['both'] and len(items) != 2) or (drop['three'] and len(items) != 3):
+                return None
+            return None, drop[0]
+        if edit['old']:
+            index = next((i for i, (reason, _) in items.items() if reason == edit['old']), None)
+        else:
+            index = next((i for i, label in enumerate(indices)
+                          if re.fullmatch(label + r'(?:の理由)?', edit['index'])), None)
+        if index not in items:
             return None
-        removed = reasons.index(drop['literal'])
-    else:
-        removed = int(bool(re.fullmatch(_SECOND, drop['index'])))
-    reason, literal = items[1 - removed]
-    return (action, reason), literal
+        if drop:
+            del items[index]
+            if not items:
+                return None if rest else (None, drop[0])
+        elif not put(index, re.sub(rf'^{_SELF}[はが]', '', edit['reason']), edit['literal']):
+            return None
+    reasons, excerpts = zip(*items.values())
+    # Each line is a literal excerpt. Keep one record/revision guard
+    # for the whole explanation, including non-adjacent surviving clauses.
+    return (action, reasons[0] if len(reasons) == 1 else reasons), '\n'.join(excerpts)
 
 
 def _different_speakers(choice, text):
-    first = _SPOKEN_CHOICE.match(text)
-    if not first:
+    personal = None
+    for block in _SPEAKER_BOUNDARY.split(text):
+        if re.match(rf'{_SELF}が', block):
+            if personal is not None:
+                return None
+            personal = block
+        else:
+            other = _SPOKEN_CHOICE.fullmatch(block)
+            if not other or other['target'] != choice[0] or not _personal_reason(other['reason']):
+                return None
+    if personal is None:
         return None
-    second = _SPOKEN_CHOICE.fullmatch(text[first.end():].lstrip())
-    if not second:
+    if _NUMBERED.search(personal) or _JOINED_HEAD.match(personal):
+        return _listed_reasons(choice, personal)
+    if not _SPOKEN_CHOICE.fullmatch(personal):
         return None
-    personal = []
-    for entry in (first, second):
-        if entry['target'] != choice[0] or not _personal_reason(entry['reason']):
-            return None
-        if re.fullmatch(_SELF, entry['speaker']):
-            personal.append(entry)
-    if len(personal) != 1:
-        return None
-    stated, = personal
-    value = _single_reason(choice, stated[0])
-    return (value, stated[0]) if value else None
+    value = _single_reason(choice, personal)
+    return (value, personal) if value else None
 
 
 def needs_choice_scope(text):
@@ -345,7 +374,7 @@ def read_choice_reason(choice, explanation):
     if _NAMED_OTHER.search(text):
         return _different_speakers(choice, text)
     if _NUMBERED.search(text) or _JOINED_HEAD.match(text):
-        return _two_reasons(choice, text)
+        return _listed_reasons(choice, text)
     # After a single named choice the correction may omit the action.
     # Pass on the author's exact replacement clause only if the full note
     # links it to that choice. Never stitch together a new quotation.

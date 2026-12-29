@@ -22,6 +22,26 @@ def _wish(reason):
     return re.sub(r'たくなかった$', 'たくない', wish).removesuffix('と思った')
 
 
+# Two things someone wanted to record can share one verb. Keep other
+# predicates separate: combining two comparisons, for example, could
+# imply that the person wanted to compare the two objects to each other.
+_CAPTURE_WISH = re.compile(r'([一-龠々ァ-ヺー]+)を((?:撮り|写し|録り|描き|撮影し|録音し|録画し)たかった)')
+
+
+def _shared_wish(reasons):
+    if len(reasons) == 2:
+        first, second = map(_CAPTURE_WISH.fullmatch, reasons)
+        if first and second and first[2] == second[2]:
+            return f'{first[1]}と{second[1]}を{first[2]}'
+    return None
+
+
+def _linked_reasons(reasons):
+    if shared := _shared_wish(reasons):
+        return shared + 'から'
+    return 'のと、'.join(reasons) + 'から'
+
+
 def receive_choice_purpose(material, explanation, candidate):
     """Keep the person's purpose distinct from an outcome after the choice.
 
@@ -41,16 +61,26 @@ def receive_choice_purpose(material, explanation, candidate):
         return f'{action}理由については、先ほどの受け取り方をいったん取り下げますね。'
     action, reason = purpose
     if isinstance(reason, tuple):
-        first, second = reason
-        if _PURPOSE.fullmatch(first) and _PURPOSE.fullmatch(second):
+        if all(_PURPOSE.fullmatch(r) for r in reason):
             wishes = [_wish(r) for r in reason]
+            if len(wishes) == 3:
+                return f'{wishes[0]}、{wishes[1]}、それに{wishes[2]}。そんな思いがあって、{action}んですね。'
+            if shared := _shared_wish(reason):
+                wish = _wish(shared)
+                forms = [action]
+                if choice[3] == '買った':
+                    forms.append(choice[0] + 'を買われた')
+                if re.fullmatch(rf'{re.escape(wish)}という(?:気持ち|思い)(?:から|で)、?'
+                                rf'(?:{"|".join(map(re.escape, forms))})(?:ん|の)ですね。', candidate):
+                    return candidate
+                return f'{wish}と思って、{action}んですね。'
             # Preserve the model's wording only if the two intentions, the
             # action and the subject survive intact, without a promised result.
             if re.fullmatch(rf'{re.escape(action)}理由は、?{re.escape(wishes[0])}という思いと、?'
                             rf'{re.escape(wishes[1])}という思いの両方だった(?:ん|の)ですね。', candidate):
                 return candidate
             return f'{wishes[0]}という思いも、{wishes[1]}という思いもあって、{action}んですね。'
-        return f'{first}ことも、{second}ことも、{action}理由だったんですね。'
+        return f'{action}のは、{_linked_reasons(reason)}なんですね。'
     if not _PURPOSE.fullmatch(reason):
         # Do not turn a stated circumstance into a wish or an outcome.
         # Once the object is named, 前のもの can refer back to that object.
@@ -162,7 +192,7 @@ def _purchase_reading(section, pair, reasons):
         if reason:
             if isinstance(reason, tuple):
                 decision = '買う' if choice[3] == '買った' else '買わない'
-                line += f'{reason[0]}ことも、{reason[1]}ことも、{decision}と決めた理由でした。'
+                line += f'{decision}と決めたのは、{_linked_reasons(reason)}です。'
             elif _PURPOSE.fullmatch(reason):
                 decision = '買う' if choice[3] == '買った' else '買わない'
                 line += f'{reason}のも、{decision}と決めた理由の一つです。'
@@ -222,8 +252,8 @@ async def _with_reasons(owner, report_id, graph, tier):
         polite_action = choice[0] + _choice_particle(choice[3]) + choice[4]
         if any(action in n['title'] or polite_action in n['title'] for n in pair if n['node_ref'] != ref):
             continue
-        if len(reasons) == 2:
-            sentence = addition = f'{reasons[0]}ことも、{reasons[1]}ことも、{action}理由でした。'
+        if len(reasons) > 1:
+            sentence = addition = f'{action}のは、{_linked_reasons(reasons)}です。'
         else:
             sentence = f'{action}のは、{reason}からです。'
             addition = (f'{action}ときには、「{reason}」という思いもありました。'

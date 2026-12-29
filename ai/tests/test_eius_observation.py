@@ -184,6 +184,10 @@ def test_unexplained_disagreement_and_duplicates(client_case):
      "一人で休みたかった"),
     ("先輩が当番を断ったのは、出かけたかったからです。私が当番を断ったのは、一人で休みたかったからです。",
      "私が当番を断ったのは、一人で休みたかったからです。"),
+    ("当番を断った理由は二つです。一つ目は、出かけたかったからです。二つ目は、約束を守りたかったからです。"
+     "訂正、一つ目は、一人で休みたかったからです。", "一人で休みたかったからです。\n約束を守りたかったからです。"),
+    ("当番を断った理由は三つです。一つ目は、一人で休みたかったからです。二つ目は、出かけたかったからです。"
+     "三つ目は、約束を守りたかったからです。二つ目を撤回します。", "一人で休みたかったからです。\n約束を守りたかったからです。"),
 ])
 def test_uncertainty_then_an_explanation_about_one_decision(client_case, qdb, tier, explanation, kept):
     request, start, user, parent, service, calls = client_case
@@ -204,7 +208,9 @@ def test_uncertainty_then_an_explanation_about_one_decision(client_case, qdb, ti
     service.natural_reply_source = writer
     update = dict(body, explanation=explanation, idempotency_key="later-explanation")
     saved = request(update, path)
-    assert saved["state"] == "ready" and saved["reply_text"] == "一人で休みたくて、当番を断ったんですね。"
+    expected = ("一人で休みたいという思いも、約束を守りたいという思いもあって、当番を断ったんですね。"
+                if "約束" in kept else "一人で休みたくて、当番を断ったんですね。")
+    assert saved["state"] == "ready" and saved["reply_text"] == expected
     assert request(update, path) == saved and request()["items"] == [saved, awaiting]
     assert saved["explanation"] == explanation and len(calls) == 2
     later = str(uuid4())
@@ -214,7 +220,9 @@ def test_uncertainty_then_an_explanation_about_one_decision(client_case, qdb, ti
     assert run(service.start(user, later))["current_observation"]
     context, = json.loads(calls[-1].eius_context_json)
     assert context["person_explanation"] == kept
-    assert "出かけたかった" not in build_natural_reply_messages(calls[-1])[-1]["content"]
+    prompt = build_natural_reply_messages(calls[-1])[-1]["content"]
+    assert "出かけたかった" not in prompt
+    assert all(part in prompt for part in kept.splitlines())
     assert "出かけたい" not in str(run(service.get(user, later)))
     url = "/emlis/interpretation-updates/" + saved["id"]
     assert request(dict(action="pause", expected_revision=saved["revision"]), url)["ok"]

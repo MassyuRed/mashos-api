@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import re
 
 from .ordinary_choice_evidence import (
-    WrittenChoice, _FORECAST, _PLAN_CHANGE, _REPLY_EXPLANATION, _REQUEST_EVENT, _REPLY_STATE, _SELF,
+    WrittenChoice, _FORECAST, _PLAN_CHANGE, _REPLY_EXPLANATION, _REQUEST_EVENT, _REPLY_STATE, _SELF, _SELF_REFERENCE,
     _request_reply, _schedule_basis,
 )
 from .reply_sequence import passage
@@ -24,6 +24,15 @@ _FINAL = re.compile(
     r'|(?:予定|時間)が(?:空いていた|空かなかった)|(?:予定|先約)がなかった|(?:家族|同僚)に相談できた')
 _NEXT = re.compile(r'(?:。|けど、|けれど、|が、)(?:翌日|次の日)(?:には|は|に)?[、 ]*')
 _LINK = re.compile(r'(?:(?P<reason>[^。、「」]+)(?:ので|から)|(?P<want>[^。、「」]+)たくて)[、 ]*')
+# An action the writer actually took after waiting. A wish to check,
+# a forecast or a second speaker cannot occupy this place in the account.
+CHECK_BEFORE_REPLY = (
+    rf'(?:(?:{_SELF_REFERENCE})[はが]、?)?'
+    r'(?P<checked>(?:(?:自分|家族|仕事|子ども|学校|当日|週末)の)?'
+    r'(?:予定表?|勤務表|日程|シフト|時間割|空き時間|都合|先約|スケジュール)(?:を確認し|を確かめ|を見)'
+    r'|(?:家族|夫|妻|友人|同僚|上司|担当者|仲間|両親|親|後輩|先輩)(?:に|と)相談し)'
+    r'(?:てから、?|た(?:あと|後)に?、?|(?:た|ました)。)')
+_CHECKED = re.compile(CHECK_BEFORE_REPLY)
 
 
 @dataclass(frozen=True)
@@ -35,6 +44,7 @@ class _Reply:
     action: str
     plain: str
     polite: str
+    checked: str
 
     @property
     def accepted(self):
@@ -54,7 +64,10 @@ class _Reply:
     def summary(self):
         first = f'{self.waiting}ので、返事を保留しました。' if self.waiting else '返事を保留しました。'
         last = f'{self.reason}ので、' if self.reason else ''
-        return f'{first}翌日、{last}{self.polite}。'
+        step = ''
+        if self.checked:
+            step = self.checked + ('ました。' if self.reason else 'てから')
+        return f'{first}翌日、{step}{last}{self.polite}。'
 
 
 def _clause(text):
@@ -76,6 +89,7 @@ def _clause(text):
 
 
 def _read(text):
+    text = re.sub(rf'^{_SELF_REFERENCE}は、?', '', text, count=1)
     event = _REQUEST_EVENT.match(text)
     if not event or not text[event.end():].startswith('。'):
         return
@@ -83,7 +97,8 @@ def _read(text):
     if len(parts) != 2:
         return
     waiting, pause = _clause(parts[0])
-    reason, action = _clause(parts[1])
+    check = _CHECKED.match(parts[1])
+    reason, action = _clause(parts[1][check.end():] if check else parts[1])
     if (waiting and not (_WAIT.fullmatch(waiting) or _FORECAST.fullmatch(waiting))
             or reason and not (_FINAL.fullmatch(reason) or _PLAN_CHANGE.fullmatch(reason)
                                or _REPLY_STATE.fullmatch(reason) or _schedule_basis(reason))):
@@ -94,7 +109,7 @@ def _read(text):
     if (not held or not held.forms[0].endswith('保留した') or not reply
             or reply.forms[0] not in ('引き受けた', '断った', 'お断りした', 'お引き受けした')):
         return
-    return _Reply(event[0], event['target'], waiting, reason, action, *reply.forms)
+    return _Reply(event[0], event['target'], waiting, reason, action, *reply.forms, check['checked'] if check else '')
 
 
 def deferred_choice(record, fields, origins):
@@ -134,13 +149,87 @@ def prefer_stated_reasons(cases):
     return sorted(cases, key=lambda case: case.record in incomplete)
 
 
-def comparison(explanations):
+def _timeline(pair, settings):
+    """Compare the steps that actually coincide. A check is never a motive."""
+    a, b = pair
+    same = a.event == b.event
+    named = all(settings) and settings[0] != settings[1]
+    shared = settings[0] + 'で' if settings[0] and settings[0] == settings[1] else ''
+    heading = re.sub(r'ました$', 'た', a.event) if same else a.task + 'を頼まれた'
+    title = shared + heading + 'ときの返事'
+    checked = a.checked if a.checked == b.checked else ''
+    waited = a.waiting if a.waiting == b.waiting else ''
+    criterion = (f'どちらもいったん返事を保留し、翌日に{checked}ました。' if checked
+                 else 'どちらもいったん保留し、翌日に返事をしました。')
+    brief = criterion
+    detail = f'返事をいったん保留したのは、どちらも{waited}からです。' if waited else ''
+    labels, stages, summaries, outcomes = [], [], [], []
+    for i, (r, context) in enumerate(zip(pair, settings, strict=True)):
+        setting = context + 'では' if named else ''
+        label = setting + r.title
+        step = r.checked + 'てから' if r.checked else ''
+        why = f'{r.reason}ので' if r.reason else ''
+        # If the checks differed, let the figure show what was checked
+        # in each setting. Keep the full reasons in the expanded text.
+        stage = setting + (step if step and not checked else why or step or '翌日に') + r.plain
+        labels.append(label)
+        stages.append(stage if len(stage) <= 52 else label)
+        summaries.append(r.summary)
+        lead = setting
+        if not same:
+            lead += ('、' if setting else '') + r.event.replace('ました', 'た') + 'ときは'
+        elif not setting:
+            lead = 'もう一方では' if i else '一方では'
+        if step and not checked:
+            brief += f'{lead}、{step}{r.polite}。' + (r.reason + 'からです。' if why else '')
+        else:
+            brief += f'{lead}、{why}{r.polite}。'
+        if checked and a.waiting == b.waiting:
+            outcomes.append(lead + (r.polite if i else r.polite.removesuffix('ました')))
+        else:
+            detail += lead + '、'
+            if not waited:
+                if r.waiting.endswith('たかった'):
+                    detail += r.waiting.removesuffix('たかった') + 'たくて、'
+                elif r.waiting:
+                    detail += r.waiting + 'ので、'
+                detail += '返事をいったん保留しました。'
+            if r.checked and r.reason:
+                detail += f'翌日、{step}{r.plain}のは、{r.reason}からです。'
+            else:
+                detail += f'翌日、{step}{why}{r.polite}。'
+    if outcomes:
+        if named and same and not a.reason and not b.reason:
+            brief = criterion + '、'.join(outcomes) + '。'
+        if not detail:
+            detail = 'どちらもいったん返事を保留しました。'
+        detail += f'翌日、{checked}たあと、' + '、'.join(outcomes) + '。'
+        if a.reason and b.reason:
+            detail += f'{a.plain}のは{a.reason}からで、{b.plain}のは{b.reason}からです。'
+        elif a.reason or b.reason:
+            r = a if a.reason else b
+            detail += f'{r.plain}のは、{r.reason}からです。'
+    if max(len(brief), len(detail)) > 360 or len(title) > 52:
+        return
+    return dict(title=title, criterion=criterion, description=brief, detail=detail, labels=labels,
+                choice_titles=stages, choice_summaries=summaries,
+                flow_titles=stages, flow_summaries=summaries, contexts=[[DEFERRED_EDGE, s] for s in summaries])
+
+
+def comparison(explanations, *, categories=None, labels=None, heading=None):
     parsed = [_read(text) for text in explanations]
     if len(parsed) != 2 or not all(parsed):
         return
     a, b = parsed
     if a.task != b.task or a.accepted == b.accepted:
         return
+    from .paired_requests import _settings
+    settings = _settings(categories, labels, heading)
+    if (not all(settings) or settings == ['人間関係', '人間関係']
+            or any(re.match(r'(?:仕事|職場|会社|学校|家庭|家|私生活|プライベート)で', r.event) for r in parsed)):
+        settings = ['', '']
+    if a.checked or b.checked or any(settings):
+        return _timeline(parsed, settings)
     title = f'{a.task}を頼まれたときの返事'
     criterion = 'どちらもいったん返事を保留しましたが、翌日の返事は異なりました。'
     brief, detail = criterion, criterion

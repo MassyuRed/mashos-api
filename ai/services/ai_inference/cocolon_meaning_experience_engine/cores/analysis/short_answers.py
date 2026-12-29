@@ -212,6 +212,10 @@ _DEADLINE_CHANGE = re.compile(
 _DEADLINE_CHECK = re.compile(
     r'(?:提出期限|締め?切り|締切|期限|納期)(?:の近さ|までの(?:時間|日数))?'
     r'|(?:作業(?:にかかる時間|量)|所要時間|必要な時間|重要度|緊急度|優先度|ほかの人への影響|他の人への影響)')
+_FAVOR_CHECK = re.compile(
+    r'締め?切り|期限|期日|作業内容|所要時間|必要な時間|作業にかかる時間|待ち合わせの時間|'
+    r'いつまでに必要か|いつまでに終えればいいか|何時までに必要か|どれくらい時間がかかるか|'
+    r'どんな手伝いが必要か|急ぎかどうか')
 _TOOLS_CHECK = re.compile(
     r'(?:(?:お互い|それぞれ|相手|自分)の)?(?:予定|都合|作業時間|所要時間|使用時間|期限|締め?切り|'
     r'締め?切りの近さ|作業の緊急度|緊急度|作業にかかる時間|待ち時間|公平さ)')
@@ -626,6 +630,7 @@ def _theme(theme, question, text):
             return
         terms = (_cue_items(previous[2], _BOOK_CHECK) or _cue_items(previous[2], _SHARE_CHECK)
                  or _cue_items(previous[2].replace('と、', 'と'), _FAVOR_CRITERION)
+                 or _cue_items(previous[2].replace('と、', 'と'), _FAVOR_CHECK)
                  or previous[2].split('と'))
         if len(terms) != 2 or terms.count(old) != 1 or new in terms:
             return
@@ -934,12 +939,10 @@ def _single_theme(theme, question, text):
             r'(?:(?:それぞれ|一人ひとり|本人|各自|みんな)の)?(?:希望|得意なこと|得意分野|経験|負担の偏り|都合|空き時間)|公平さ', value):
         return '共同作業で担当を決めるとき', '大切にしたいこと', value
     if matches('favors', 'cue'):
-        topic = re.fullmatch(
-            r'(?:相手に)?(?P<topic>締め切り|締切|期限|期日|作業内容|所要時間|必要な時間|待ち合わせの時間|'
-            r'いつまでに必要か|いつまでに終えればいいか|何時までに必要か|どれくらい時間がかかるか|'
-            r'どんな手伝いが必要か|急ぎかどうか)(?:を?(?:確認し|確かめ|聞き|確認しておき|確かめておき|聞いておき)たい)?', value)
-        if topic:
-            return '人から頼み事を受けたとき', '返事の前に相手に確認したいこと', topic['topic']
+        topic = re.sub(r'を?(?:確認し|確かめ|聞き|確認しておき|確かめておき|聞いておき)たい$',
+                       '', value.removeprefix('相手に'))
+        if _cue_items(topic.replace('と、', 'と'), _FAVOR_CHECK):
+            return '人から頼み事を受けたとき', '返事の前に相手に確認したいこと', topic
     if matches('favors', 'priority') and (
             _CRITERION.fullmatch(value) or _SHIFT_PRIORITY.fullmatch(value)
             or _cue_items(value.replace('と、', 'と'), _FAVOR_CRITERION)):
@@ -1033,7 +1036,9 @@ def _reply_evidence(text, question, link, proof):
         # A reason for waiting needs both the request and the hold. The
         # later reply is not part of that claim. When it is the target,
         # its exact span is also bound by the verified issuing receipt.
-        if len(clauses) == 3 and clauses[-1] == last.quote:
+        if selected[2] == _HOLD and len(clauses) == 4:
+            clauses = clauses[:2]
+        elif len(clauses) in (3, 4) and clauses[-1] == last.quote:
             clauses = clauses[:-1]
     if all(any(clause in quote for _, quote in proof) for clause in clauses):
         return (*selected, when)
@@ -1140,7 +1145,7 @@ def _covered_answer(text, quotes, allowed, question=None):
 
 
 def structures(material, origins, occupied):
-    from ...deep_insight_decisions import InvitationReply, display_check, task_replies, timed_reply
+    from ...deep_insight_decisions import InvitationReply, delayed_replies, display_check, task_replies, timed_reply
     from .semantic_admission import _primary_structure_text_key
 
     fields = {f['field']: f for f in material['fields'] if f.get('fragment_is_complete_field', True)}
@@ -1235,6 +1240,11 @@ def structures(material, origins, occupied):
                 title = f'{who}から頼まれた{task}を{later}とき'
                 decision = f'{task}について返事を保留し、{later}'
                 criterion = f'いったん返事を保留し、{when}、{task}を{verb.removeprefix(when)}。'
+                if checked := delayed_replies(source['text'])[-1].checked:
+                    step = timed_reply(when, checked) + 'てから'
+                    decision = f'{step}{task}を{action.removeprefix(when)}'
+                    criterion = f'{who}から{task}を頼まれ、いったん返事を保留しました。{step}{verb.removeprefix(when)}。'
+                    detail = f'{reason}からです。'
             elif group and group.changed:
                 # The question targets only the revised reply. Keep both
                 # decisions visible and attach the answer to the change.
