@@ -53,6 +53,10 @@ class _Trip:
 
 
 def _trip(text, *, planned):
+    if not planned:
+        # This is a reading of the completed journey only. Keep the
+        # original text for citations and retain every other qualifier.
+        text = re.sub(r'(路線バス|バス|電車|地下鉄|新幹線|タクシー)に乗って', r'\1で', text, count=1)
     match = _ROUTE.fullmatch(text)
     if not match or match['first'] and match['last']:
         return
@@ -148,11 +152,22 @@ def verified_change(axis, node):
         return scene
 
 
+def _same_plan(a, b):
+    if a.plan == b.plan:
+        return True
+    # Word order and まで/へ/に do not change an explicit destination.
+    # Never fill a missing destination from the other diary entry.
+    x, y = a.intended, b.intended
+    return bool(x.destination and x.destination == y.destination and x.mode == y.mode
+                and x.returning == y.returning and a.kind == b.kind
+                and x.plain.endswith('向かう') == y.plain.endswith('向かう'))
+
+
 def comparison(explanations):
     if len(explanations) != 2:
         return
     a, b = map(read, explanations)
-    if (not a or not b or a.plan != b.plan or a.destination != b.destination
+    if (not a or not b or not _same_plan(a, b) or a.destination != b.destination
             or not a.destination and not a.actual.returning or a.actual.mode == b.actual.mode
             or a.reason == b.reason):
         return
@@ -179,7 +194,7 @@ def _with_settings(pair, scenes, topics):
     # must already have a complete plan, a reason and a completed action.
     a, b = scenes
     if (not all(topics) or not a or not b or not a.destination
-            or a.destination != b.destination or a.plan != b.plan or a.reason == b.reason):
+            or a.destination != b.destination or not _same_plan(a, b) or a.reason == b.reason):
         return pair
     shared = topics[0] == topics[1]
     action = '帰り方' if a.actual.returning else '行き方'
@@ -207,7 +222,9 @@ def _with_settings(pair, scenes, topics):
         detail = (f'{a.reason}ときは{a.actual.mode}に、{b.reason}ときは{b.actual.mode}に乗りました。'
                   f'もともとは、どちらも{a.plan}でした。')
     else:
-        detail = criterion + first + _actual(a)[0] + f'のは、{a.reason}からです。' + second + summaries[1]
+        timing = 'の帰りに' if a.actual.returning else 'で出かけた日に'
+        where = '' if shared else topics[0] + timing
+        detail = criterion + where + _actual(a)[0] + f'のは、{a.reason}からです。' + second + summaries[1]
     if shared and any(item.reason_follows for item in scenes):
         # These explanations were written after the action. Contrast the
         # two conditions without suggesting that the person always reacts

@@ -43,14 +43,15 @@ CHECK_SEQUENCE = (_RECHECK, _SHARED, _CHANNEL)
 
 
 def answer_sequence(scene, answers):
-    if (answers and _PENDING.fullmatch(scene.feeling)
+    if (answers and (_PENDING.fullmatch(scene.feeling) or _WORRIED.fullmatch(scene.feeling))
             and _RECHECK.fullmatch(answers[0].strip().rstrip('。．.'))):
         return CHECK_SEQUENCE
     return SEQUENCE
 _TOPIC = re.compile(rf'(?P<who>{_PERSON})(?:から(?P<what>[^。、]{{1,12}})の(?:返事|返信)が(?:来た|来ました)|'
                     r'を(?P<invite>食事|旅行|映画|ランチ|夕食)に誘(?:った|いました))')
 _RECEIVED = re.compile(r'(?:やっと|ようやく)(?:返事|返信|連絡)が(?:来た|きた|来ました|きました)')
-_WORRIED = re.compile(r'(?:まだ)?(?:返事|返信|連絡)が(?:来|こ)なくて(?:不安|心配)(?:です)?')
+_WORRIED = re.compile(r'(?:まだ|なかなか)?(?:返事|返信|連絡)が(?:まだ|なかなか)?'
+                      r'(?:(?:来|こ|届か)なくて|なくて|返ってこなくて)[、，,]?(?:不安|心配)(?:です)?')
 _RECEIPT = re.compile(rf'({_PERSON})から(無事に(?:着いた|帰った)|到着した|家に着いた)と(?:連絡|返事|返信)が(?:来た|来ました)')
 _INVITATION = re.compile(rf'({_PERSON})から(一緒に(?:行こう|行きたい|やろう)|ぜひ行きたい)と(?:返事|返信|連絡)が(?:来た|来ました)')
 _CHANGE = re.compile(rf'({_PERSON})から(企画書|資料|原稿|レポート)の(修正|書き直し|変更)を頼まれ(?:た|ました)')
@@ -89,9 +90,13 @@ def sent_event(sent):
 
 def experience(memo, action):
     from .emlis_question import OpenExperience
-    if _PENDING.fullmatch(memo) and (sent := _SENT.fullmatch(action)):
+    if (_PENDING.fullmatch(memo) or _WORRIED.fullmatch(memo)) and (sent := _SENT.fullmatch(action)):
         event = sent_event(sent)
-        question = f"{event}あと、返事を待つ間にどんなことが気になっていますか？"
+        if _WORRIED.fullmatch(memo):
+            about = sent['item'] or sent['question']
+            question = f"{_person(sent['who'])}からの返事を待っている今、{about}のことで何が気になっていますか？"
+        else:
+            question = f"{event}あと、返事を待つ間にどんなことが気になっていますか？"
     elif _SPECULATION.fullmatch(memo) and (wait := _ABSENT.fullmatch(action)):
         event = f'{_person(wait[1])}からまだ返事が来ていない'
         question = f'{_person(wait[1])}からの返事を待つうちに、「{memo}」と思ったきっかけは何でしたか？'
@@ -211,6 +216,52 @@ def receive(source, fields, matches, draft):
     doubt = _SPECULATION.fullmatch(memo)
     possible = f'「{memo}」と、' if doubt else ''
     state = f'{degree}不安なんですね。'
+    if sent and _WORRIED.fullmatch(memo) and not prior:
+        who = _person(sent['who'])
+        context = _single_setting(source['current'])
+        item = sent['item']
+        if item and context == '仕事' and item in ('原稿', '資料', '見積書', 'レポート', '企画書'):
+            item = 'お仕事の' + item
+        about = f"{who}に送った{item}" if item else f"{who}に聞いた{sent['question']}"
+        feeling = '心配' if '心配' in memo else '不安'
+        if not matches:
+            if sent['question']:
+                return f"{sent['question']}を{who}に聞いたものの、まだ返事がなくて{degree}{feeling}なんですね。"
+            return f"{about}について、まだ返事が来なくて{degree}{feeling}なんですね。"
+        if matches[0].re is _WHY and matches[0]['due'] and item:
+            if len(matches) == 1:
+                due = matches[0]['due']
+                deadline, when = due.split('が')
+                timing = due + '中で' if when == '近い' else f'{when}が{deadline}なのに'
+                return f"{timing}、{about}についてまだ返事がなくて、{degree}{feeling}なんですね。"
+            if matches[1]['fact']:
+                fact = matches[1]['fact']
+                due = matches[0]['due']
+                ending = 'のに' if due.endswith('近い') else 'なのに'
+                intro = f"{due}{ending}、{about}についてまだ返事が来ていなくて、{degree}{feeling}なんですね。"
+                if len(matches) == 2:
+                    return intro + f'{fact}、確かめておきたいんですね。'
+                when, step = matches[2]['time'] or '', matches[2]['step']
+                if step == '確認したい':
+                    return intro + f'{fact}、{when}確かめておきたいところですね。'
+                if step in ('メールしたい', '電話したい', '連絡したい'):
+                    return intro + f"{fact}を確かめるために、{when}{step}と思っているんですね。"
+        if matches[0].re is _WHY and matches[0]['plan'] and sent['question']:
+            plan = matches[0]['plan']
+            prep = matches[1]['prep'] if len(matches) > 1 else None
+            if len(matches) == 1:
+                return (f"{who}に{sent['question']}を聞いたんですね。{plan}のにまだ返事が来なくて、"
+                        + f"{degree}{feeling}なんですね。")
+            if prep:
+                prefix = f'{prep}から、{plan}んですね。'
+                tail = f"{who}に{sent['question']}を聞いたあとも返事がなくて、{degree}{feeling}なんですね。"
+                if len(matches) == 2:
+                    return prefix + tail
+                when = matches[2]['time'] or ''
+                if matches[2]['step'] == 'もう一度連絡したい':
+                    return (f"{who}に{sent['question']}を聞いてもまだ返事がなくて、{degree}{feeling}なんですね。"
+                            + f"{prep}から、{plan}という思いもあって、"
+                            + f"{when}もう一度連絡したいのですね。")
     if not matches:
         if change:
             return f'{event}ことが、今は{state}'

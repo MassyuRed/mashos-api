@@ -13,6 +13,15 @@ def entry(memo='少し悔しい。でも、嬉しい。', action='目標は5キ�
 
 @pytest.mark.parametrize('tier,limit', [('free', 0), ('plus', 1), ('premium', 3)])
 @pytest.mark.parametrize('current,answers,details,quantities', [
+    (entry('うれしいけど少し残念。', '報告書を今日は40分で6ページ書けた。目標は9ページ。', ('仕事',)),
+     ['初めて一人で書けたことです', '今までは上司に手伝ってもらっていたから', '明日は残りを仕上げたい'],
+     ('初めて一人で', '上司', '明日'), ('9ページ', '6ページ', '40分', '仕事')),
+    (entry(action='今日は30分で5キロ走れた。目標は8キロだった。'),
+     ['前より楽に走れたこと', '毎日少しずつ練習してきたから', '次は6キロ走りたい'],
+     ('前より楽', '少しずつ練習', '6キロ'), ('8キロ', '5キロ', '30分')),
+    (entry('少し悔しいけど、うれしい。', '練習問題を25問中17問解けた。', ('学習',)),
+     ['苦手な問題が解けたこと', '前は解き方が分からなかったから', '今日はここまでにしたい'],
+     ('苦手な問題', '解き方', '一区切り'), ('25問', '17問')),
     (entry(action='目標は8キロ。今日は30分で4キロ走れた。'),
      ['前より楽に走れたことです', '毎日練習してきたから', '次は6キロ走りたい'],
      ('前より楽', '毎日練習', '6キロ'), ('8キロ', '4キロ', '30分で')),
@@ -50,9 +59,12 @@ def test_different_milestones(natural_questions, qdb, monkeypatch, tier, limit, 
     assert dto['issued_count'] == limit and dto == run(service.get(user, parent))
     text = dto['current_observation']['text']
     assert all(word in text for word in (*quantities, 'とてもうれしい', '少し'))
+    assert '一人で40分で' not in text and '一人で45分で' not in text
     assert not any(word in text for word in ('しか', '？', '失敗', '証拠', '複雑な気持ち'))
     if not limit:
         assert text.count('。') <= 2
+    if '25問中' in current['memo_action']:
+        assert '目標' not in text and '届かず' not in text
     for i, fragment in enumerate(details):
         assert (fragment in text) == (i < limit)
 
@@ -115,3 +127,23 @@ def test_spaces_near_numbers_do_not_erase_readable_punctuation_or_change_counts(
     assert progress.receive(source, polished.replace('3キロ', ' 3 キロ')) == polished
     for invalid in ('30キロ', '３キロ', '歩いた', '6 キロ', '3キロしか'):
         assert progress.receive(source, polished.replace('3キロ', invalid)) == body
+
+
+@pytest.mark.parametrize('text', [
+    '弟が今日は5キロ走れた。目標は8キロ。', '今日は5キロ走りたかった。目標は8キロ。',
+    '今日は5キロ走れた。明日の目標は8キロ。', '今日は5キロ走れなかった。目標は8キロ。',
+    '今日は5キロ走れた。目標は8分。', '練習問題を25問中17ページ読んだ。',
+    '今日はギターを5ページ読めた。目標は10ページ。', '25問中17問解けたと先生が言った。',
+])
+def test_read_only_compatible_goals_and_results(text):
+    assert not progress.read(entry(action=text))
+
+
+def test_previous_totals_cannot_become_a_goal_or_another_setting():
+    current = entry(action='練習問題を25問中17問解けた。', labels=('学習',))
+    old = entry(action='練習問題を25問のうち12問解けた。', labels=('学習',))
+    pair = dict(current=current, past_user_records=[dict(original=old)])
+    text = progress.receive(pair, '')
+    assert text and '目標' not in text and '12問' in text and '17問' in text
+    assert progress.receive(dict(pair, current=dict(current,category=['仕事'])), '') is None
+    assert progress.receive(dict(pair, current=dict(current, memo_action='練習問題を25問解く予定で、17問解けた。')), '') is None
