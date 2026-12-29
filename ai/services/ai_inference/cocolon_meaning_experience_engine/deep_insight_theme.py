@@ -1173,7 +1173,7 @@ THEME_CLARIFIED_FORMS = {
     ("日々の過ごし方", "waiting", "change"): "もし並んだとしたら、どんなときに途中で列を離れますか？",
     ("これからのこと", "exhibit", "cue"): "発表の場に申し込むとしたら、どんな条件を先に確かめたいですか？",
     ("日々の過ごし方", "weather", "first_action"): "出かけるかどうか決めるために、まず何をしますか？",
-    _WEATHER_CUE: "出かけるかどうかを決める前に、天気について何を確かめますか？",
+    _WEATHER_CUE: "どんな気象情報を確かめてから、出かけるかどうかを決めますか？",
     ("これからのこと", "change_place", "boundary"): "環境に合わせて、今の暮らし方をどこまで変えられそうですか？",
     ("人間関係", "asking_help", "first_action"): "相談するなら、相手にまず何を伝えますか？",
     ("人間関係", "photo", "cue"): "写真を見せる前に、友達に何を確かめておきたいですか？",
@@ -1809,7 +1809,7 @@ THEME_REDUNDANT_BODIES = {
     ("これからのこと", "revisit", "cue"): ("前と状況が変わったかどうか、何を確かめたいですか？",),
     ("これからのこと", "pass_on", "first_action"): ("伝えるための準備は何から始めますか？",),
     _TRIP_CUE: (THEME_TARGET_FORMS[_TRIP_CUE], "旅の計画を立てる前に、行き先について何を知っておきたいですか？"),
-    _WEATHER_CUE: (THEME_TARGET_FORMS[_WEATHER_CUE], "出かけるか決める前に、天気のどんな情報を確認しますか？"),
+    _WEATHER_CUE: ("出かけるかどうかを決める前に、天気について何を確かめますか？", THEME_TARGET_FORMS[_WEATHER_CUE], "出かけるか決める前に、天気のどんな情報を確認しますか？"),
 }
 
 # These question bodies repeated part of the scene or asked the same

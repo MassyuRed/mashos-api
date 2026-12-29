@@ -212,12 +212,15 @@ _RESTORE_REASON = re.compile(
     r'(?:一つ前|ひとつ前|直前|[1１]つ前)(?:の(?:理由|内容|説明))?)に戻し' + _EDIT_END)
 # Detect an incomplete or ambiguous list too, so that it cannot be
 # mistaken for one simple reason.
-_JOINED_START = (
-    rf'(?:{_SELF}が)?{_OBJECT}(?P<action>{"|".join(_ACTIONS)})(?:理由は|のは)、?'
-    rf'(?P<first>{_PAIR_REASON})(?:ことと|のと)(?!き)、?')
-_JOINED_HEAD = re.compile(_JOINED_START)
-_JOINED = re.compile(_JOINED_START + rf'(?P<second>{_PAIR_REASON})'
-    r'から(?:です|だ|なんです)?(?:。|$)')
+_REASON_INTRO = re.compile(
+    rf'(?:{_SELF}が)?{_OBJECT}(?P<action>{"|".join(_ACTIONS)})(?:理由は|のは)、?')
+# 「母のところ」「そのとき」 belong inside the same explanation.
+# The next part must independently support this same completed choice.
+_CONTINUING = re.compile(
+    rf'(?P<reason>{_PAIR_REASON}?)(?:(?:ことと|のと)(?!き|ころ)、?|(?<=[っれい]た)し、?|'
+    r'から(?:です|だ|なんです)?。\s*(?:それと|それに|あと|さらに)、)')
+_JOINED_HEAD = re.compile(_REASON_INTRO.pattern + _CONTINUING.pattern)
+_QUOTED_EDIT = re.compile(r'」(?:の(?:方|ほう|理由))?(?:だけ)?[をは]?、?(?:取り消|取消|撤回|取り下げ|(?:では|じゃ)なく)')
 _DROP_REASON = re.compile(
     rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|'
     rf'(?P<both>{_TWO}とも|両方(?:の理由)?|どちらも)|(?P<three>{_THREE}とも)|(?P<four>{_FOUR}とも)|'
@@ -244,7 +247,7 @@ def _listed_reasons(choice, text):
     """Read the whole list first, then resolve edits against the original positions."""
     target, quote, _, plain, _ = choice
     action = target + _choice_particle(plain) + plain
-    joined = _JOINED.match(text)
+    joined = _JOINED_HEAD.match(text)
     header = _REASON_COUNT.match(text)
     indices = _TWO_INDICES
     items = {}
@@ -252,7 +255,7 @@ def _listed_reasons(choice, text):
     def put(index, reason, literal):
         # Keep the person's original words separate from the normalized
         # reading. Never combine contradictory wishes or a nested list.
-        if (_CHANGE_OF_SCENE.search(reason) or re.search(r'のと|ことと', reason)
+        if (_CHANGE_OF_SCENE.search(reason) or re.search(r'ことと|のと(?!き|ころ)', reason)
                 or not _fits_choice(reason, quote, plain)):
             return False
         items[index] = reason, literal
@@ -264,11 +267,16 @@ def _listed_reasons(choice, text):
         # reason itself if one is later removed, never add a new ending.
         if (joined['target'], joined['action']) != (target, plain):
             return None
-        for field in ('first', 'second'):
-            reason = joined[field]
-            if not put(len(items), reason, reason):
+        rest = text[joined.start('reason'):]
+        while part := _CONTINUING.match(rest):
+            if len(items) >= 3 or not put(len(items), part['reason'], part['reason']):
                 return None
-        rest = text[joined.end():].lstrip()
+            rest = rest[part.end():].lstrip()
+        end = re.match(_REASON_CLAUSE, rest)
+        if not end or not put(len(items), end['reason'], end['reason']):
+            return None
+        indices = {2: _TWO_INDICES, 3: _THREE_INDICES, 4: _FOUR_INDICES}[len(items)]
+        rest = rest[end.end():].lstrip()
     elif header:
         if (header['target'], header['action']) != (target, plain):
             return None
@@ -397,7 +405,8 @@ def needs_choice_scope(text):
     named = _NAMED_CHOICE.findall(text)
     return bool(_MAY_WITHDRAW.search(text) or _BARE_EDIT.search(text) or named and (
         len(named) > 1 or text.count('のは') >= 2 or _RETRACTION.search(text)
-        or _NUMBERED.search(text) or _NAMED_OTHER.search(text) or _JOINED_HEAD.match(text.strip())))
+        or _NUMBERED.search(text) or _QUOTED_EDIT.search(text) or _NAMED_OTHER.search(text)
+        or _JOINED_HEAD.match(text.strip())))
 
 
 def _decision(text):

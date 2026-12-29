@@ -200,3 +200,25 @@ def test_withdraw_a_single_explanation_without_repeating_the_subject(ending):
 @pytest.mark.parametrize('ending', ['撤回しますか？', '取り消しません。', 'それを撤回しそうです。'])
 def test_dont_assume_the_meaning_of_an_uncertain_edit(ending):
     check(f'当番を断ったのは、{ONE}からです。' + ending)
+
+
+@pytest.mark.parametrize('link', ['し、', 'のと、', 'ことと、', 'からです。それと、', 'からです。あと、',
+                                  'からです。さらに、', 'からです。それに、'])
+def test_only_the_remaining_explanation_reaches_the_next_record(link):
+    note = f'当番を断ったのは、{ONE}{link}{THREE}からです。'
+    check(note, (ONE, THREE))
+    check(note + f'「{THREE}」だけ撤回します。', (ONE,))
+    check(note + f'「{ONE}」だけ撤回します。', (THREE,))
+    check(note + f'「{ONE}」ではなく、{NEW}からです。', (NEW, THREE))
+    check(note + '「別の理由」だけ撤回します。')
+    check(note + f'「{THREE}」だけ撤回します。今の撤回を取り消します。', (ONE, THREE))
+
+
+def test_no_new_reason_starts_inside_a_destination_or_a_time():
+    single = '母のところへ寄りたかった'
+    check(f'当番を断ったのは、{single}からです。', (single,))
+    many = f'当番を断ったのは、{ONE}し、{single}のと、{THREE}からです。'
+    check(many, (ONE, single, THREE))
+    check(many + f'「{single}」を撤回しました。', (ONE, THREE))
+    check(many + '後者だけ撤回します。')
+    check(many + f'「{single}」を撤回しますか？')

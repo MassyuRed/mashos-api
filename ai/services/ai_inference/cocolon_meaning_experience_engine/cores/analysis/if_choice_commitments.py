@@ -2128,6 +2128,7 @@ _EVENING_HOURS = {word: str(hour) for hour, word in enumerate(
 
 def _spoken_clock(text, *, kanji=True):
     if kanji:
+        text = re.sub(r'夕方の?([四五六456])(?=時)', lambda m: '午後' + m[1], text)
         text = re.sub(r'(午後|夜)の?(十一|十|[一二三四五六七八九])(?=時)',
                       lambda m: m[1] + _EVENING_HOURS[m[2]], text)
     # Normalize a single linking particle only inside an evening time.

@@ -23,10 +23,11 @@ _DRAFT = '中程度の不安があるのは、上司があなたを無視して�
 _TONE = ('言い方がきつかったかもしれないからです。', '感謝の気持ちです。', '直接会って話したいです。')
 
 
+@pytest.mark.parametrize('memo', [_PENDING, '返信が来なくて不安です。'])
 @pytest.mark.parametrize('previous_category', ['仕事', '趣味'], ids=['same','other'])
 @pytest.mark.parametrize('tier,count', [('plus',1),('premium',3)])
-def test_request(natural_questions, qdb, monkeypatch, consent, tier, count, previous_category):
-    memo, action, strength, answers = _PENDING, _SENT, 'strong', _ANSWERS
+def test_request(natural_questions, qdb, monkeypatch, consent, tier, count, previous_category, memo):
+    action, strength, answers = _SENT, 'strong', _ANSWERS
     user, key = _input(natural_questions, qdb, tier, memo, action, ['仕事'], '不安', strength)
     consent(user)
     previous = insert_past(qdb, user, _BEFORE, days=3)
@@ -69,6 +70,9 @@ def test_request(natural_questions, qdb, monkeypatch, consent, tier, count, prev
 
 @pytest.mark.parametrize('tier,limit', [('free', 0), ('plus', 1), ('premium', 3)])
 @pytest.mark.parametrize('memo,action,mood,category,answers,first,last', [
+    ('まだ返事が来なくて不安。', '先輩に原稿を送った。', '不安', '仕事', _ANSWERS, '明日', '今日中'),
+    ('連絡がまだ来なくて心配。', '友達に明日の待ち合わせ場所を聞いた。', '不安', '人間関係',
+     ('明日の予定を決めたいからです。', '電車の時間を調べたいです。', '今夜もう一度連絡したいです。'), '決めたい', '電車'),
     (_PENDING, _SENT, '不安', '仕事', _ANSWERS, '明日', '今日中'),
     ('まだ返事が来ない。', '友人に明日の集合時間を聞いた。', '不安', '人間関係',
      ('明日の集合時間を決めたいからです。', '電車の時間を調べたいです。', '今夜までにもう一度連絡したいです。'), '決めたい', '電車'),
@@ -80,7 +84,7 @@ def test_request(natural_questions, qdb, monkeypatch, consent, tier, count, prev
      (_ANSWERS[0], 'どこまで直せばいいか知りたいです。', _ANSWERS[2]), '明日', 'どこまで直せばいいか'),
     ('やっと返事が来た。', '', '平穏', '学習', ('先生からレポートの返事が来ました。',), 'レポート', ''),
     ('まだ返事がない。', '', '悲しみ', '人間関係', ('友人を食事に誘いました。',), '食事', ''),
-], ids=['deadline', 'train', 'family', 'wording', 'fear', 'received', 'reply', 'waiting'])
+], ids=['reply-anxiety','reply-concern','deadline', 'train', 'family', 'wording', 'fear', 'received', 'reply', 'waiting'])
 def test_a_follow_up_uses_the_answer_not_the_event_alone(
         natural_questions, qdb, monkeypatch, tier, limit, memo, action, mood, category, answers, first, last):
     user, key = _input(natural_questions, qdb, tier, memo, action, [category], mood, 'medium')

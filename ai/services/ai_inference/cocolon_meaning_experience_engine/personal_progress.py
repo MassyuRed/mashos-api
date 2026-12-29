@@ -12,13 +12,17 @@ from typing import NamedTuple
 _COUNT = r'[1-9１-９][0-9０-９]{0,5}'
 _UNIT = r'ページ|枚|本|問|キロ|km|ｋｍ|曲|個|字|文字|分|冊|周'
 _DAY = r'(?:今日|きょう|昨日|きのう|今朝|今夜|今回)'
-_TASK = re.compile(
+_SUBJECT = (
     rf'(?:(?P<day>{_DAY})は?、?)?(?:(?P<thing>資料|スライド|企画書|報告書|レポート|原稿|小説|文章|'
     r'発表資料|課題|宿題|問題|過去問|練習問題|英単語|単語|漢字|動画|写真|本|曲|ピアノ|ギター|イラスト|絵)を)?'
+)
+_GOAL = (
     rf'(?:(?:目標は|目標が)(?P<goal>{_COUNT})(?P<unit>{_UNIT})(?:だった|でした)?|'
     rf'(?P<plan>{_COUNT})(?P<size>{_UNIT})(?P<verb>書く|描く|走る|弾く|作る|読む|解く|覚える|編集する|練習する|歩く|勉強する)'
     r'(?:(?:つもり|予定)(?:だった|でした)?|のが目標(?:だった|でした)?))'
     r'(?:で、|だけど、?|けど、?|けれども?、?|が、|[。．.]\s*|\n+)'
+)
+_RESULT = (
     rf'(?:(?P<today>{_DAY})は?、?)?'
     # Elapsed time and a completed warm-up are context, not quantities
     # to subtract from a goal. Preserve the wording next to the result.
@@ -28,6 +32,18 @@ _TASK = re.compile(
     r'走(?:った|れた|りました|れました)|弾(?:いた|けた|きました|けました)|作(?:った|れた|りました|れました)|'
     r'読(?:んだ|めた|みました|めました)|解(?:いた|けた|きました|けました)|覚え(?:た|られた|ました|られました)|'
     r'歩(?:いた|けた|きました|けました)|(?:編集|練習|勉強)(?:し|でき)(?:た|ました))')
+
+_TASK = re.compile(_SUBJECT + _GOAL + _RESULT)
+_RESULT_FIRST = re.compile(
+    _SUBJECT + _RESULT + rf'(?:[。．.]\s*|\n+|[、，,])(?:目標は|目標が)(?P<goal>{_COUNT})(?P<unit>{_UNIT})(?:だった|でした)?')
+_PART = re.compile(_SUBJECT + rf'(?P<goal>{_COUNT})(?P<unit>{_UNIT})(?:中|のうち)[、，,]?' + _RESULT)
+
+
+def _task(text):
+    # The size of a set (25問中17問) is not a personal target.
+    return _TASK.fullmatch(text) or _RESULT_FIRST.fullmatch(text) or _PART.fullmatch(text)
+
+
 # Dictionary form, completed action, valid units. Preserve both numbers
 # exactly as written, including full-width digits.
 _VERB = {
@@ -54,7 +70,7 @@ _POINT = re.compile(
     r'書き始められた|始められた|取りかかれた|集中できた|手をつけられた|諦めなかった|あきらめなかった|'
     r'締め切りに間に合いそうな|締切に間に合いそうな|楽しかった))(?:ところ|こと|の)?(?:です|んです)?')
 _WHY = re.compile(
-    r'(?P<why>(?:前は|これまで|昨日は|いつも|今まで|ずっと|毎日|以前は)?'
+    r'(?P<why>(?:前は|これまで|昨日は|いつも|今までは?|ずっと|毎日|以前は)?'
     r'(?:(?:先輩|上司|先生|友達|家族|同僚)に(?:手伝って|教えて|見て)もらっていた|'
     r'途中で(?:歩いていた|止まってしまった|やめていた|諦めていた)|初めてだった|苦手だった|心配だった|不安だった|'
     r'先延ばしにしていた|後回しにしていた|解き方が分からなかった|自信がなかった|'
@@ -78,27 +94,45 @@ class Progress(NamedTuple):
     states: dict
     focus: str
     context: str
+    part: bool
+    result_first: bool
 
 
 def parts(memo, action):
     if not action and len(memo) <= 180:
         for sep in re.finditer(r'[。．.]\s*|\n+', memo):
-            if _TASK.fullmatch(memo[:sep.start()]):
+            if _task(memo[:sep.start()]):
                 return memo[sep.end():], memo[:sep.start()]
     return memo, action
 
 
 def parse(memo, action):
     memo, action = parts(memo, action)
-    if len(memo) > 130 or len(action) > 130 or not (act := _TASK.fullmatch(action)):
+    if len(memo) > 130 or len(action) > 130 or not (act := _task(action)):
         return None
     goal = act['goal'] or act['plan']
     unit = act['unit'] or act['size']
     verb, past, valid = _VERB[act['result'][0]]
     if (unit != act['amount'] or unit.replace('ｋｍ', 'km') not in valid.split()
-            or act['verb'] and act['verb'] != verb or int(act['actual']) >= int(goal)
+            or act.groupdict().get('verb') and act['verb'] != verb or int(act['actual']) >= int(goal)
             or act['day'] and act['today'] and act['day'] != act['today']):
         return None
+    if act.re is not _TASK:
+        # Require an ordinary pairing of the named task and the activity.
+        # Never infer that the second amount is a previous or future goal.
+        topic = act['thing']
+        if topic:
+            allowed = {
+                '解く': ('問題', '練習問題', '過去問', '課題', '宿題'),
+                '練習する': ('ギター', 'ピアノ', '曲'), '弾く': ('ギター', 'ピアノ', '曲'),
+                '編集する': ('動画', '写真', '原稿'), '描く': ('絵', 'イラスト'),
+                '覚える': ('漢字', '単語', '英単語', '曲'), '勉強する': ('漢字', '英単語', '単語'),
+                '作る': ('資料', 'スライド', '企画書', '報告書', '発表資料', '動画'),
+                '書く': ('資料', 'レポート', '原稿', '小説', '文章', '企画書', '報告書', '課題', '宿題'),
+                '読む': ('本', 'レポート', '原稿', '資料', '小説', '文章', '企画書', '報告書'),
+            }
+            if topic not in allowed.get(verb, ()):
+                return None
     context = act['context'] or ''
     if context:
         if unit == '分':
@@ -124,7 +158,7 @@ def parse(memo, action):
     focus = states['喜び']['source'] or ''
     focus = focus[:-1] + 'た' if focus.startswith('初めて') else ''
     return Progress(act['thing'] or '', act['today'] or act['day'] or '', goal+unit,
-                    act['actual'] + unit, verb, past, states, focus, context)
+                    act['actual'] + unit, verb, past, states, focus, context, act.re is _PART, act.re is _RESULT_FIRST)
 
 
 def _fields(current):
@@ -167,6 +201,10 @@ def _potential(item):
 def _question(item, replies):
     stage = _stage(item, replies)
     if stage is _POINT:
+        if item.verb == '練習する' and item.thing:
+            return f'{item.thing}を{item.actual}練習してみて、何がいちばんうれしかったですか？'
+        if item.part and item.verb == '解く':
+            return f'{item.actual}解けた中で、どんなことがうれしかったですか？'
         if item.context:
             # Do not presume that speed was the reason for the feeling.
             result = item.actual + _potential(item)
@@ -195,6 +233,8 @@ def _question(item, replies):
             return 'これまでは、自分の言葉で書くことについて、どう感じていましたか？'
         if point.startswith('昨日より'):
             return '昨日と比べて、今日はどんなところが違いましたか？'
+        if point == '集中できた':
+            return '集中できたことが特にうれしかったのは、どうしてですか？'
         if point.startswith('前より'):
             return point + 'のは、何が変わったからだと思いますか？'
         if point.startswith(('初めて一人で', '初めて自分で')):
@@ -212,7 +252,9 @@ def _question(item, replies):
             return point[3:] + 'ことがうれしかったのは、どうしてですか？'
         return point + 'ことがうれしかったのは、どうしてですか？'
     if stage is _NEXT:
-        if item.context and item.thing and item.verb in ('作る', '書く', '編集する'):
+        if item.verb == '練習する' and item.thing:
+            return f'次に{item.thing}を練習するとしたら、どんなふうに取り組みたいですか？'
+        if (item.context or item.result_first) and item.thing and item.verb in ('作る', '書く', '編集する'):
             return f'{item.thing}の続きは、どうしたいですか？'
         if item.verb in ('走る', '歩く'):
             return '次に' + item.verb + 'としたら、どんなふうに' + ('走り' if item.verb == '走る' else '歩き') + 'たいですか？'
@@ -249,6 +291,8 @@ def rows(scene, answers):
             return None
         if row.re is _POINT:
             result = row['point']
+            if result.startswith(('苦手な問題が', '難しい問題が')) and item.verb != '解く':
+                return None
             endings = ('書けた', '描けた', '弾けた', '走れた', '作れた', '解けた', '覚えられた', '歩けた', '読めた', '編集できた')
             if result.endswith(endings) and not result.endswith(_potential(item)):
                 return None
@@ -261,6 +305,8 @@ def rows(scene, answers):
                 return None
         if row.re is _NEXT:
             wish = row['next']
+            if wish.endswith('ここまでにしたい') and '仕上げ' in wish:
+                return None
             if count := re.search(rf'{_COUNT}({_UNIT})', wish):
                 if re.sub(_COUNT, '', item.actual) != count[1]:
                     return None
@@ -327,7 +373,8 @@ def _known(source):
         old = prior[0].get('original') or {}
         earlier = read(old)
         if (not earlier or not setting or _setting(old) != setting or earlier.thing != item.thing
-                or earlier.target != item.target or earlier.verb != item.verb or item.day in ('昨日', 'きのう')):
+                or earlier.target != item.target or earlier.verb != item.verb or earlier.part != item.part
+                or item.day in ('昨日', 'きのう')):
             return None
     return item, _activity(item, setting), levels, facts, earlier
 
@@ -410,6 +457,8 @@ def _follow(facts):
     wish = facts.get('next')
     if not wish:
         return ''
+    if wish.endswith('残りを自分で仕上げたい'):
+        return wish.removesuffix('残りを自分で仕上げたい') + '残りをご自身で仕上げたいんですね。'
     if wish.endswith('休みたい'):
         return wish.removesuffix('休みたい').removesuffix('ゆっくり') + 'ゆっくり休めますように。'
     if wish.endswith('ここまでにしたい'):
@@ -438,13 +487,45 @@ def _measured_reply(item, subject, levels, facts, earlier):
     hurt = _loss(item, levels) if '悲しみ' in levels else ''
     setback = f'目標の{item.target}には届かず' + hurt
     join = '気持ちもありますが、' if hurt.endswith('な') else 'けれど、'
+    if item.result_first and point and not earlier and hurt:
+        if subject and point == 'やっと書き始められた' and reason.endswith(('先延ばしにしていた', '後回しにしていた')):
+            return (f'{reason}{subject}を、{day}{item.context}{item.actual}書けたんですね。'
+                    + f'{setback}{join}やっと書き始められたことが{joy}のですね。' + _follow(facts))
+        if subject and item.verb == '練習する' and point == '集中できた' and reason.endswith('続かなかった'):
+            return (f'{reason}{subject}の練習に、{day or "今回は"}集中して取り組めたんですね。'
+                    + f'目標の{item.target}には届かず{hurt}{join}{result}ことが{joy}のですね。'
+                    + _follow(facts))
+    if item.part:
+        original = f'{subject + "は" if subject else ""}{item.target}のうち{result}'
+        if earlier:
+            original = f'{subject + "は" if subject else ""}同じ{item.target}のうち、前回は{earlier.actual}、今回は{result}'
+        opening = day + original + 'んですね。'
+        if point:
+            if point in ('苦手な問題が解けた', '難しい問題が解けた') and reason.endswith('解き方が分からなかった'):
+                if not earlier and not item.context and item.verb == '解く':
+                    task = subject or '問題'
+                    lead = f'{day}{task}{item.target}のうち、解けた{item.actual}の中には、{reason}問題もあったんですね。'
+                else:
+                    lead = opening + f'その中には、{reason}問題もありました。'
+                return lead + (hurt + join if hurt else '') + f'{point}ことが{joy}のですね。' + _follow(facts)
+            detail = _importance(item, levels, facts)
+            return opening + ((hurt + join) if hurt else '') + detail + _follow(facts)
+        if hurt:
+            return day + original + f'ことが{joy}一方で、{hurt}気持ちもあるんですね。'
+        return day + original + f'ことが{joy}んですね。'
     if not earlier and not point:
         if not hurt:
             return f'目標の{item.target}には届かなくても、{day}{topic}{result}のが{joy}んですね。'
+        if item.result_first and subject and item.verb == '読む':
+            return f'{day}{topic}{result}ことは{joy}けれど、目標の{item.target}に届かなかったのは{hurt}んですね。'
+        if item.result_first and item.verb in ('走る', '歩く'):
+            return f'{day}{result}のが{joy}一方で、目標の{item.target}に届かなかったのは{hurt}んですね。'
         if next(iter(item.states)) == '喜び':
             return f'{day}{topic}{result}のは{joy}けれど、目標の{item.target}に届かなかったのは{hurt}んですね。'
+        if subject and item.verb == '練習する':
+            return f'{day}{topic}{result}ことが{joy}反面、目標の{item.target}に届かなかったのは{hurt}んですね。'
         if subject:
-            return f'{subject}の目標は{item.target}。届かず{hurt}{join}{day}{result}のが{joy}んですね。'
+            return f'{setback}{join}{day}{topic}{result}ことが{joy}んですね。'
         return f'{setback}{join}{day}{result}のが{joy}んですね。'
 
     if earlier:
@@ -455,6 +536,23 @@ def _measured_reply(item, subject, levels, facts, earlier):
         lead = f'{day}{topic}{result}んですね。'
     if not point:
         meaning = f'ここまで進めたことが{joy}ですね。'
+    elif point.startswith(('初めて一人で', '初めて自分で')) and not earlier and subject:
+        # Name what changed before returning to the amount still to do.
+        if not reason or reason.endswith('もらっていた'):
+            main = f'{day}{topic}{result}んですね。'
+            if reason:
+                if item.verb == '書く' and point == '初めて一人で書けた':
+                    return (f'{reason}{subject}を、{day or "今回は"}{item.context}{item.actual}書けたんですね。'
+                            + (f'{setback}{join}' if hurt else f'目標の{item.target}までいかなくても、')
+                            + f'初めて一人でここまで書けたことが{joy}のですね。' + _follow(facts))
+                main = f'{subject}は、{reason}んですね。'
+                meaning = f'{day or "今回は"}{item.context}{item.actual}、{point}ことが{joy}のですね。'
+            else:
+                meaning = f'{joy}のは、{point}ことなんですね。'
+            if not reason and hurt:
+                return f'{day}{topic}{item.context}{item.actual}、{point}んですね。{setback}{join}ご自身の力でここまで進めたのは{joy}ですね。'
+            return main + (f'{setback}{join}' if hurt else f'目標の{item.target}に届かなくても、') + meaning + _follow(facts)
+        meaning = _importance(item, levels, facts)
     elif reason.endswith('もらっていた'):
         meaning = f'{reason}分、今回は{point}のが{joy}ですね。'
     elif not earlier and point.startswith(('初めて一人で', '自分の力で', '一人で')) and not reason:
@@ -462,11 +560,20 @@ def _measured_reply(item, subject, levels, facts, earlier):
         meaning = f'{day}{topic}{item.context}{item.actual}、{point}のが{joy}んですね。'
     elif not earlier and point.startswith('時間内に') and item.actual in point:
         meaning = (f'{reason}だけに、' if reason else '') + f'時間内にここまで進められたのが{joy}ですね。'
+    elif point == '集中できた' and not earlier and item.verb == '練習する':
+        if not reason and hurt:
+            return f'{setback}{join}{day}{topic}集中して{result}ことが{joy}んですね。'
+        prefix = reason + 'だけに、' if reason else ''
+        return (f'{day}{topic}{result}んですね。' + (f'{setback}{join}' if hurt else f'目標の{item.target}に届かなくても、')
+                + f'{prefix}集中できたことが{joy}んですね。' + _follow(facts))
     elif not earlier and point == '途中で歩かずに走れた' and reason.endswith('歩いていた'):
         meaning = f'{reason}分、今回は途中で歩かずに走りきれたのが{joy}ですね。'
     else:
         meaning = _importance(item, levels, facts).replace('うれしいんですね。', 'うれしいですね。')
     if hurt:
+        if point == '前より楽に走れた' and not earlier and reason.endswith('練習してきた'):
+            return (f'{day}{result}んですね。目標の{item.target}に届かなかったのは{hurt}{join}'
+                    + f'{reason}ぶん、前より楽に走れたことが{joy}のですね。' + _follow(facts))
         meaning = setback + join + meaning
     elif not earlier:
         meaning = f'目標の{item.target}に届かなくても、' + meaning
@@ -474,7 +581,7 @@ def _measured_reply(item, subject, levels, facts, earlier):
 
 
 def _compose(item, subject, levels, facts, earlier):
-    if item.context:
+    if item.context or item.result_first or item.part:
         return _measured_reply(item, subject, levels, facts, earlier)
     if not facts['point']:
         return _without_point(item, subject, levels, earlier)

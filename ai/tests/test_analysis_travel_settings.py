@@ -110,3 +110,25 @@ def test_no_enrichment_after_a_partial_change(monkeypatch, update):
     if update == 'heading':
         saved['overview']['primary_structures'][0]['title'] = '仕事の外出'
     assert map_projection_for_plan(saved, 'plus') == map_projection_for_plan(saved, 'premium')
+
+
+@pytest.mark.parametrize('actual', ['タクシーで行った', '駅までタクシーに乗って行った', 'バスに乗って駅へ行った'])
+def test_reordered_plan_and_spoken_trip_keep_their_sources(monkeypatch, actual):
+    rows = [('駅まで自転車で行く予定だったけど、雨が降り出したので、バスで行った。', '仕事'),
+            (f'自転車で駅へ行く予定だったけど、荷物が多かったので、{actual}。', '趣味')]
+    saved = _save(monkeypatch, rows)
+    for plan in ('plus', 'premium'):
+        graph, body = map_projection_for_plan(saved, plan)
+        assert map_projection_for_plan(json.loads(json.dumps(saved)), plan) == (graph, body)
+        assert len(graph['edges']) == 1 and len(graph['nodes']) == 2
+        assert {n['explanation'] for n in graph['nodes']} == {r[0] for r in rows}
+        assert '仕事' in body and '趣味' in body and 'のときは、バスに乗ったのは' not in body
+        assert '雨が降り出した' in body and '荷物が多かった' in body
+
+
+@pytest.mark.parametrize('plan', ['駅へバスで行く', '自転車で図書館へ行く', '自転車で駅へ帰る',
+                                  '自転車で駅へ向かう', '自転車で行く'])
+def test_different_plans_never_gain_a_link_from_a_shared_mode(plan):
+    from cocolon_meaning_experience_engine.cores.analysis.travel_changes import comparison
+    assert not comparison(['駅まで自転車で行く予定だったけど、雨が降り出したので、バスに乗って駅へ行った。',
+                           f'{plan}予定だったけど、荷物が多かったので、タクシーで駅へ行った。'])
