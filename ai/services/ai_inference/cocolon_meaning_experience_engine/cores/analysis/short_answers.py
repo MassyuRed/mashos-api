@@ -3,7 +3,7 @@ from collections import Counter, defaultdict
 import hashlib
 import re
 
-from .acceptance_reasons import DUTY
+from .acceptance_reasons import DUTY, PERSONAL_REASON
 from .deferred_replies import _FINAL, _WAIT
 from .if_choice_commitments import _YEN
 from .ordinary_choice_evidence import _INVITATION_SCHEDULE, _PLAN_CHANGE, _REPLY_STATE, _SELF_REFERENCE
@@ -284,10 +284,10 @@ _AVAILABLE_TIME = re.compile(
 _SHIFT_REASON = re.compile(
     r'(?:(?:部下|後輩|先輩)として)?(?:上司|店長|同僚|先輩|後輩)の力になりたかった'
     r'|(?:その)?仕事(?:そのもの|の内容)?に興味があった'
-    r'|(?:家族|友人|友達|子ども)との約束を(?:守りたかった|優先したかった|変えたくなかった)'
-    r'|(?:自分の(?:予定|時間)|家族との時間|休む時間)[もを](?:大切にしたかった|大事にしたかった|残したかった|確保したかった)')
+    rf'|{PERSONAL_REASON.pattern}')
 _SHIFT_PRIORITY = re.compile(
     r'(?:(?:家族|子ども|友人|友達)との約束を守れる|(?:自分の時間|家族との時間|休む時間)を(?:取れる|確保できる)'
+    r'|(?:家族|友人|友達|子ども)と過ごす時間を(?:確保できる|取れる|大切にできる|大事にできる)'
     r'|(?:自分の)?予定に無理がない|(?:自分の)?予定を(?:大事|大切)にできる'
     r'|(?:その)?仕事(?:そのもの|の内容)?に興味がある|(?:上司|店長|同僚|先輩|後輩)の力になれる'
     r'|自分の担当(?:の仕事)?(?:である)?|自分が担当(?:する仕事)?|自分が引き受けたい(?:と思える)?|先約がある)か(?:どうか)?'
@@ -434,10 +434,12 @@ def matches_reply_reason(decision, reason, label):
         if reply.decision_only != (label == '判断の決め手'):
             return False
         title, _ = _invitation_wording(reply)
-    elif (reply.kind == '依頼への返事' and reply.checked and label == '返事の決め手'
-          and any(p.fullmatch(reason['title']) for p in (_CHORE_REASON, _REVIEW_DEADLINE, _COOKING_REASON, DUTY))):
+    elif (reply.kind == '依頼への返事' and label == '返事の決め手'
+          and (_SHIFT_REASON.fullmatch(reason['title']) or reply.checked and any(
+              p.fullmatch(reason['title']) for p in (_CHORE_REASON, _REVIEW_DEADLINE, _COOKING_REASON, DUTY)))):
         action = '断った' if reply.act.startswith('断') else '引き受けた'
-        title = f'{display_check(reply.task, reply.checked)}あと、{reply.task}を{action}'
+        lead = f'{display_check(reply.task, reply.checked)}あと、' if reply.checked else ''
+        title = f'{lead}{reply.task}を{action}'
     else:
         return False
     return (title == decision['title']
@@ -931,7 +933,7 @@ def _single_theme(theme, question, text):
             r'どんな手伝いが必要か|急ぎかどうか)(?:を?(?:確認し|確かめ|聞き|確認しておき|確かめておき|聞いておき)たい)?', value)
         if topic:
             return '人から頼み事を受けたとき', '返事の前に相手に確認したいこと', topic['topic']
-    if matches('favors', 'priority') and _CRITERION.fullmatch(value):
+    if matches('favors', 'priority') and (_CRITERION.fullmatch(value) or _SHIFT_PRIORITY.fullmatch(value)):
         return '頼み事への返事', '引き受けるかどうかの決め手', value
     # Keep a question about the weather separate from an actual forecast,
     # and a planned trip separate from an invitation already answered.
@@ -1213,6 +1215,8 @@ def structures(material, origins, occupied):
                         or _CHORE_REASON.fullmatch(reason) or _REVIEW_DEADLINE.fullmatch(reason) or DUTY.fullmatch(reason)
                         or _COOKING_REASON.fullmatch(reason)):
                     detail = f'{reason}からです。'
+            elif reply and not reply.other_tasks and reply.kind == '依頼への返事' and _SHIFT_REASON.fullmatch(reason):
+                detail = f'{reason}からです。'
             elif action == _HOLD:
                 decision = f'{task}について返事を保留した'
                 criterion = f'{who}から{task}を頼まれ、いったん返事を保留しました。'

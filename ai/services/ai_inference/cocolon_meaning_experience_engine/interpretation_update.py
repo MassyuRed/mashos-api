@@ -1,6 +1,12 @@
 """Shared interpretation of a bare disagreement on an observation or a map."""
 import re
 
+_UNRESOLVED = re.compile(
+    r"(?:理由は)?(?:今は|今のところ)?(?:まだ)?(?:自分でも)?"
+    r"(?:(?:よく|はっきり(?:とは)?|ちゃんと)?(?:わか|分か)(?:らない(?:んです|です)?|りません)"
+    r"|(?:うまく|上手く|ちゃんと)?(?:言え|いえ|説明でき|言葉に(?:でき|出来)(?:てい)?)"
+    r"(?:ない(?:んです|です)?|ません))"
+)
 _OBJECTION = re.compile(
     r"(?:いや|いえ|いいえ)?"
     r"(?:(?:ここ|そこ|それ)(?:は|が|の)?|(?:こ|そ)の)?"
@@ -17,10 +23,26 @@ _OBJECTION = re.compile(
 )
 
 
-def needs_explanation(text: str) -> bool:
-    """An objection alone cannot supply a new motive or reason."""
+# A comma may connect a disagreement to "I can't put it into words".
+# Do not discard an explanation or an exception that follows it.
+_STILL_UNSURE = re.compile(rf"(?:{_OBJECTION.pattern})[,、，]{_UNRESOLVED.pattern}")
+
+
+def needs_explanation(text: str, *, objection_only: bool = False) -> bool:
+    """An objection or uncertainty alone cannot supply a new motive."""
 
     # Keep a real explanation after a disagreement, even if it comes last.
-    parts = [re.sub(r"[,、，\s~〜ーｗ…]+", "", part)
+    parts = [re.sub(r"[\s~〜ーｗ…]+", "", part)
              for part in re.split(r"[！!？?。．.]+", text)]
-    return any(parts) and all(_OBJECTION.fullmatch(part) for part in parts if part)
+    found = False
+    for part in parts:
+        reduced = re.sub("[,、，]", "", part)
+        if not reduced:
+            continue
+        found = True
+        if _UNRESOLVED.fullmatch(reduced) or _STILL_UNSURE.fullmatch(part):
+            if objection_only:
+                return False
+        elif not _OBJECTION.fullmatch(reduced) or (objection_only and re.search(r"(?:わか|分か)[らり]", reduced)):
+            return False
+    return found

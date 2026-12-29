@@ -24,6 +24,7 @@ _OTHER_PERSON = (
     r'さん|くん|ちゃん|彼|彼女|母|父|妹|弟|兄|姉)')
 _OTHER_ACTOR = re.compile(_OTHER_PERSON + r'(?:は|が|も)')
 _OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]')
+_WHILE = re.compile(r'(?<=[いきぎしじちにひびみりえけげせぜてでねへべめれ見来])ながら')
 _CORRECTED_CAUSE = re.compile(
     r'(?P<rejected>[^。、「」]{1,68})(?:(?:から|わけ)(?:では|じゃ)'
     r'(?:なく(?:て)?[、 ]?|(?:ない(?:です|んです)?|ありません)[。！]\s*)|から(?:です|だ)?。\s*(?:訂正[、。]|いや、|正確には、?)\s*)'
@@ -44,7 +45,9 @@ def _personal_reason(reason):
     return bool((purpose or _CIRCUMSTANCE.fullmatch(reason))
                 and not _UNCLEAR.search(reason) and not _OTHER_ACTOR.search(reason)
                 and not _OTHER_TOPIC.search(reason)
-                and reason.count('が') <= (0 if purpose else 1)
+                # In 見ながら the が is part of a conjunction, not a subject
+                # marker. Never remove an actual subject from the quotation.
+                and _WHILE.sub('', reason).count('が') <= (0 if purpose else 1)
                 and source_context_allows_finite_hints(check))
 
 
@@ -58,6 +61,16 @@ def _linked_wish(reason):
     return wish[1] + ('たくなかった' if wish[2] in ('くない', 'くなくて') else 'たかった')
 
 
+def _fits_choice(reason, quote, plain):
+    if reason in _STATED_DUTY and ('担当' in quote or plain not in (
+            '引き受けた', '引き受けなかった', '断った', '断らなかった')):
+        return False
+    return _personal_reason(reason) and reason not in quote
+
+
+_CHANGE_OF_SCENE = re.compile(r'のは|^(?:今回は|今は|前回は|次は|今度は|やっぱり|本当は|それで|だから)')
+
+
 def _single_reason(choice, explanation):
     target, quote, _, plain, polite = choice
     obj = target + _choice_particle(plain)
@@ -67,7 +80,7 @@ def _single_reason(choice, explanation):
     # An objection can introduce the person's own explanation. Keep it
     # intact in the saved note and still require a complete, named choice.
     lead = re.match(r'([^。！？!?\r\n]{1,48})[。！？!?\r\n]+\s*', text)
-    if lead and needs_explanation(lead[1]) and not re.search('わから|分から|わかり|分かり', lead[1]):
+    if lead and needs_explanation(lead[1], objection_only=True):
         text = text[lead.end():]
     matched = re.fullmatch(rf'(?:{_SELF}が)?{re.escape(action)}(?:のは|理由は)[、 ]?'
                            r'(?P<reason>.+?)(?:から(?:です|だ|なんです)?|ため(?:です|だ)|(?P<spoken>[んの]です))',
@@ -87,7 +100,7 @@ def _single_reason(choice, explanation):
             reason = correction['accepted']
             if ((not _personal_reason(rejected) and rejected not in {'忙しかった', '時間が足りなかった'})
                     or rejected in quote or rejected in reason
-                    or re.search(r'のは|^(?:今回は|今は|前回は|次は|今度は|やっぱり|本当は|それで|だから)', reason)):
+                    or _CHANGE_OF_SCENE.search(reason)):
                 return None
     elif '。' in text:
         # Two adjacent sentences can be one explanation. Require an
@@ -124,10 +137,7 @@ def _single_reason(choice, explanation):
             return None
         reason = matched['reason']
     reason = _linked_wish(re.sub(rf'^{_SELF}[はが]', '', reason))
-    if reason in _STATED_DUTY and ('担当' in quote or plain not in (
-            '引き受けた', '引き受けなかった', '断った', '断らなかった')):
-        return None
-    if (not _personal_reason(reason) or reason in quote
+    if (not _fits_choice(reason, quote, plain)
             or not build_emlis_safety_triage_decision(current_input=explanation).normal_observation_allowed):
         return None
     return action, reason
@@ -141,7 +151,8 @@ _PLAIN = {form: plain for plain, polite in _ACTIONS.items() for form in (plain, 
 _NAMED_CHOICE = re.compile(rf'を(?:{"|".join(_PLAIN)})(?=のは|理由は|。|$)')
 _REVISION = r'(?:訂正(?:します)?[、。]|いや、|正確には、?|やっぱり、?)'
 _PREFIX = rf'(?P<revision>{_REVISION})?\s*'
-_OBJECT = r'(?P<target>[一-龠々ァ-ヺー]{1,24}(?:[いきぎしじちづてびみりれわ][一-龠々ァ-ヺー]{1,16})?)を'
+_TARGET = r'(?P<target>[一-龠々ァ-ヺー]{1,24}(?:[いきぎしじちづてびみりれわ][一-龠々ァ-ヺー]{1,16})?)'
+_OBJECT = _TARGET + 'を'
 _STATEMENT = re.compile(
     rf'{_PREFIX}(?P<sentence>(?:{_SELF}が)?{_OBJECT}'
     rf'(?P<action>{"|".join(_ACTIONS)})(?:のは|理由は)[、 ]?[^。！？!?「」\n]{{1,68}}(?:。|$))')
@@ -153,6 +164,7 @@ _REASON_FIRST = re.compile(
 # (including the speaker and tense) and the entire note must be consumed.
 _PAIR_BREAK = r'。[ 　]*(?:\r?\n[ 　]*)?'
 _PAIR_CHOICE = rf'(?:{_SELF}[はが]、?)?{_OBJECT}(?P<action>{"|".join(_PLAIN)})'
+_STANDALONE_CHOICE = re.compile(_PAIR_CHOICE + '。?')
 _PAIR_REASON = r'[^。！？!?「」、\r\n]{1,58}'
 _CHOICE_PAIR = re.compile(
     rf'{_PREFIX}(?P<sentence>{_PAIR_CHOICE}{_PAIR_BREAK}(?:(?:その)?理由は、?[ 　]*)?'
@@ -161,11 +173,36 @@ _REASON_PAIR = re.compile(
     rf'{_PREFIX}(?P<sentence>(?:{_SELF}[はが]、?)?{_PAIR_REASON}{_PAIR_BREAK}'
     rf'(?:それで|だから)、?[ 　]*{_PAIR_CHOICE}(?:。|$))')
 _RETRACTION = re.compile(rf'。\s*{_REVISION}')
+_NAMED_REPLACEMENT = re.compile(
+    rf'{_REVISION}\s*(?P<sentence>{_TARGET}の(?:方|ほう|理由)は、?'
+    rf'(?P<reason>{_PAIR_REASON})から(?:です|だ|なんです)?(?:。|$))')
 
 
 def needs_choice_scope(text):
     named = _NAMED_CHOICE.findall(text)
     return bool(named and (len(named) > 1 or text.count('のは') >= 2 or _RETRACTION.search(text)))
+
+
+def _decision(text):
+    return (_STATEMENT.match(text) or _REASON_FIRST.match(text)
+            or _CHOICE_PAIR.match(text) or _REASON_PAIR.match(text))
+
+
+def different_named_choice(original, explanation):
+    """Do not transfer an explicit reason for a different object or opposite action."""
+    from emlis_watashi_map_context import _current_choice
+
+    named = _decision(explanation.strip())
+    if not named:
+        return False
+    key = named['target'], _PLAIN[named['action']]
+    if choice := _current_choice(original):
+        return key != (choice[0], choice[3])
+    # A bare action does not establish a map comparison, but it can still
+    # rule out a different decision. Use it only as negative evidence.
+    return any(key != (action['target'], _PLAIN[action['action']])
+               for field in ('memo', 'memo_action')
+               if (action := _STANDALONE_CHOICE.fullmatch((original.get(field) or '').strip())))
 
 
 def scoped_reason(choice, explanation):
@@ -176,15 +213,31 @@ def scoped_reason(choice, explanation):
     # After a single named choice the correction may omit the action.
     # Pass on the author's exact replacement clause only if the full note
     # links it to that choice. Never stitch together a new quotation.
-    if len(_NAMED_CHOICE.findall(text)) == 1 and (revision := _RETRACTION.search(text)):
+    if (len(_NAMED_CHOICE.findall(text)) == 1 and (revision := _RETRACTION.search(text))
+            and not _NAMED_REPLACEMENT.match(text[revision.start() + 1:].lstrip())):
         value = _single_reason(choice, text)
         if not value or not _NAMED_CHOICE.search(text[:revision.start()]):
             return None
         return value, text[revision.end():].strip()
     seen = {}
     while text:
-        match = (_STATEMENT.match(text) or _REASON_FIRST.match(text)
-                 or _CHOICE_PAIR.match(text) or _REASON_PAIR.match(text))
+        # A short correction may name the object without repeating the
+        # verb. Only a prior, validated statement can supply that verb.
+        # Keep the exact correction in the next observation, never the
+        # superseded sentence or a reconstructed quotation.
+        short = _NAMED_REPLACEMENT.match(text)
+        if short:
+            target, reason = short['target'], short['reason']
+            if target not in seen or _CHANGE_OF_SCENE.search(reason):
+                return None
+            action, (decision, _), _ = seen[target]
+            quote = choice[1] if target == choice[0] else ''
+            if not _fits_choice(reason, quote, action):
+                return None
+            seen[target] = action, (decision, reason), short['sentence']
+            text = text[short.end():].lstrip()
+            continue
+        match = _decision(text)
         if not match:
             return None
         target, action, sentence = match['target'], _PLAIN[match['action']], match['sentence']

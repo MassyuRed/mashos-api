@@ -115,6 +115,7 @@ def _before_reply(check):
 _MEAL_TASK = re.compile(r"(?:料理|夕食作り|食事の準備)")
 _MEAL_ITEM = r"(?:冷蔵庫の中身|残っている食材|家にある食材|食べる人数|帰宅時間|食事の時間)"
 _MEAL_CHECK = rf"{_MEAL_ITEM}(?:と{_MEAL_ITEM})?を(?:確認し|確かめ|調べ)"
+_SHIFT_TASK = re.compile(r"休日の?出勤|休日勤務|臨時出勤")
 _DUTY_CHECK = r"(?:自分の)?担当(?:範囲)?を(?:確認し|確かめ|見直し)"
 _CHECK_LEAD = re.compile(rf"(?:{_DUTY_CHECK}|{_CALENDAR_CHECK}|{_MEAL_CHECK})(?:てから|た(?:あと|後)に?)、?")
 _HOUSE_DETAIL = r"(?:掃除する場所|掃除の範囲|片付ける場所|洗濯物の量|食器の量|作業範囲|分担する作業)"
@@ -311,7 +312,7 @@ class TaskReply(Decision):
             return True
         # The calendar-only form also appeared with the complete reply
         # as its citation. Never match it by the verb alone.
-        if (self.checked == "予定を確認した" and _MEAL_TASK.fullmatch(self.task)
+        if (self.checked == "予定を確認した" and (_MEAL_TASK.fullmatch(self.task) or _SHIFT_TASK.fullmatch(self.task))
                 and self.quote.endswith("予定を確認してから" + self.act)):
             verb = "断る" if self.act.startswith("断") else "引き受ける"
             if prompt == f"「{self.quote}」と書いていましたが、予定を確認したあと、{verb}決め手になったのは何でしたか？":
@@ -548,7 +549,9 @@ def task_replies(text):
             # replying. Only the old explicit decision question is usable.
             previous = (f"「{quote}」と書いていましたが、{body}"
                         if quote.endswith("予定を確認してから" + act) else "")
-            if _REVIEW_TASK.fullmatch(task) and _OWN_CHECK.fullmatch(reply["check"]):
+            if ((_REVIEW_TASK.fullmatch(task) and _OWN_CHECK.fullmatch(reply["check"]))
+                    or (_SHIFT_TASK.fullmatch(task) and re.fullmatch(
+                        rf"(?:{_DUTY_CHECK}|(?:自分の)?{_SCHEDULE}を(?:確認し|確かめ|見直し|見))", reply["check"]))):
                 previous = question
                 question = f"{who}から{task}を頼まれ、{detail}あと、{answer}のはなぜですか？"
             if cooking:

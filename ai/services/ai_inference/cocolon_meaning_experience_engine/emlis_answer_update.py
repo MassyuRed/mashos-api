@@ -2054,7 +2054,9 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             # the predicate's update and for any subsequent clarification.
             adverb, spans = spans[0], spans[1:]
     active_repair = None
-    if experience_focus and allow_weighing_revisions and len(spans) == 2 and not adverb:
+    cue_prefix = ()
+    if experience_focus and allow_weighing_revisions and len(spans) in (2, 3) and not adverb:
+        from .asking_for_help import qualified_cue
         from .emlis_question import open_experience
         from .feeling_sequence import active_repair as local_repair
         fields = thread.original.normalized_current_input
@@ -2064,7 +2066,12 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
             pending = open_experience(fields.get('memo') or '', fields.get('memo_action') or '',
                                       issued_prompt=issued[0].prompt_private)
             active_repair = local_repair(pending, words, spans)
-            if active_repair:
+            if (pending and pending.prompt == issued[0].prompt_private
+                    and qualified_cue(pending, words, spans)):
+                # "まだ分からない。でも、…" leaves the cause open. Keep
+                # every span as evidence for the detail the writer did give.
+                cue_prefix, spans = spans[:-1], spans[-1:]
+            elif active_repair:
                 # Only the affirmative clause is an active reason. Keep both
                 # original source spans in the answer evidence.
                 adverb, spans = spans[0], spans[1:]
@@ -2220,6 +2227,8 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
         extra_reason = None
         text = span.raw_text
         ev = (resolver.qualified_ref(span.span_id).evidence.evidence_id,)
+        if cue_prefix:
+            ev = tuple(resolver.qualified_ref(s.span_id).evidence.evidence_id for s in cue_prefix) + ev
         if adverb:
             ev = (resolver.qualified_ref(adverb.span_id).evidence.evidence_id, *ev)
         # The legacy ledger can split a reported quotation at punctuation.

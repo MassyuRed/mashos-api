@@ -6,7 +6,9 @@ alternative alone is insufficient to put a reason above an action.
 from collections import Counter
 import re
 
-from .acceptance_reasons import DECISION_EDGE, REPLY_EDGES, comparison as acceptance_comparison
+from .acceptance_reasons import (
+    ACCEPTANCE_EDGE, DECISION_EDGE, REPLY_EDGES, comparison as acceptance_comparison, repeated_reply,
+)
 from .daily_alternatives import CAPACITY_EDGE, DAILY_EDGES, capacity_comparison, comparison as alternative_comparison
 from .paired_requests import REQUESTS_EDGE, comparison as requests_comparison
 from .deferred_replies import DEFERRED_EDGE, comparison as deferred_comparison
@@ -436,7 +438,8 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                            **dict.fromkeys(REVIEW_EDGES, review_comparison), TOPIC_EDGE: topic_comparison,
                            REVISION_EDGE: revision_comparison, SPEAKER_EDGE: speaker_comparison,
                            CORRECTION_EDGE: correction_comparison, **dict.fromkeys(SCOPED_EDGES, scoped_comparison),
-                           **dict.fromkeys(REPLY_EDGES, acceptance_comparison), DEFERRED_EDGE: deferred_comparison,
+                           **dict.fromkeys(REPLY_EDGES, acceptance_comparison), ACCEPTANCE_EDGE: repeated_reply,
+                           DEFERRED_EDGE: deferred_comparison,
                            REQUESTS_EDGE: requests_comparison, **dict.fromkeys(PLACE_EDGES, place_comparison),
                            TIME_EDGE: time_comparison, **dict.fromkeys(MEDIA_EDGES, media_comparison),
                            TRAVEL_EDGE: travel_comparison, **dict.fromkeys(CONTACT_EDGES, contact_reasons), **dict.fromkeys(DAILY_EDGES, alternative_comparison),

@@ -3985,6 +3985,14 @@ async def generate_question(prepared, sources, *, material, generate):
                     reading["出力形式"]["返事を含む原文"] = "依頼と確認と返事が一文にあるので、依頼の冒頭から返事までを句点なしで転記"
                     reading["出力形式"]["動機"] = ("『確認してから』は順序です。確認した行動は動機に書きません。"
                                                   "確認した結果など、本人が選んだ理由を明記した箇所だけを転記。なければ空文字")
+            elif isinstance(choice, decisions.TaskReply) and choice.adjacent_reply:
+                # Read the two sentences together without relaxing the
+                # verbatim second-sentence and independent verdict checks.
+                reading["出力形式"] = {
+                    "本人の判断": "依頼とその直後の返事を続けて読み、同じ依頼への本人の返事なら二文目を句点なしで転記",
+                    "動機": "返事の理由を明記した箇所。理由が書かれていなければ空文字",
+                    "判定": "返事が明確で理由だけが未記載なら出題。返事自体が分からなければ不明。ほかは審査基準どおり",
+                }
             if isinstance(choice, decision_occurrences.Alternating):
                 reader = _ALTERNATING_READ_MESSAGE
                 reading["personal_decision"] = choice.read_fields()
