@@ -633,6 +633,41 @@ _TWO_WISHES = re.compile(
 
 # Either desire may come first. A duration next to 休む is a wish
 # about time alone, never a new deadline or the duration of the outing.
+_DURATION = (
+    r'(?:半時間|[1-9１-９一二三四五六七八九]時間(?:半)?|(?:[1-5１-５][0-9０-９]|[1-9１-９])分|'
+    r'[二三四五]?十[一二三四五六七八九]?分)(?:くらい|ぐらい|ほど)?')
+_TIMED_REST = re.compile(
+    rf'(?P<after>帰ってから|帰ったら|帰宅後(?:に|は)?)?、?'
+    rf'(?P<where>一人で|ひとりで|家で)(?P<duration>{_DURATION})(?P<minimum>は)?'
+    r'(?P<rest>休み|ゆっくりし|のんびりし)たい(?:です)?')
+_WANT_TO_GO = re.compile(
+    r'(?:自分も|私も|本当は|今回は)?(?P<event>[ぁ-ん一-龠ァ-ヺー]{1,14}?(?:には|にも|に|は|も))?'
+    r'行きたい(?:気持ちもあ(?:る|ります)|のだ|んだ|です)?')
+
+
+def _rest_interval(wish, activity):
+    # Attach the duration only to the wish to rest. A walk of 30 minutes,
+    # someone else's wish and a negative or tentative wish do not match.
+    reply = re.search(r'。(?:どう|どんなふうに)返事をするか考えたい(?:です)?。?$', wish)
+    if not reply:
+        return None
+    parts = re.split(r'(?:けれども?|けど|が)、?', wish[:reply.start()])
+    if len(parts) != 2:
+        return None
+    for rest, outing in (parts, parts[::-1]):
+        match = _TIMED_REST.fullmatch(rest)
+        go = _WANT_TO_GO.fullmatch(outing)
+        if not match or not go:
+            continue
+        if go['event'] and not re.fullmatch(re.escape(activity) + r'(?:には|にも|に|は|も)', go['event']):
+            return None
+        when = '帰ってから' if match['after'] else ''
+        span = match['duration'] + (match['minimum'] or '')
+        verb = '休む' if match['rest'] == '休み' else match['rest'][:-1] + 'する'
+        return when + match['where'] + span + verb
+    return None
+
+
 _REST_FIRST = re.compile(
     r'(?:(?P<rest>(?:一人|ひとり)で休む|家で(?:ゆっくりする|休む)|のんびりする)'
     r'時間(?:は|も|が)?(?P<duration>(?:半時間|[1-9１-９一二三四五六七八九]時間(?:半)?|[1-5１-５][0-9０-９]分|[二三四五]?十分)(?:くらい|ぐらい|ほど)?)?'
@@ -647,7 +682,10 @@ def _balance_rest(intent, limits):
     opening = _INVITED.match(intent)
     wish = intent[opening.end():]
     duration = ''
-    if direct := _REST_AND_OUTING.fullmatch(wish):
+    interval = _rest_interval(wish, opening['activity'])
+    if interval:
+        rest = interval
+    elif direct := _REST_AND_OUTING.fullmatch(wish):
         rest = direct['rest']
     elif pair := _TWO_WISHES.fullmatch(wish):
         stem = pair['rest']
@@ -684,6 +722,20 @@ def _balance_rest(intent, limits):
         detail = '出発時刻と歩く時間'
     first = f'{clock}も踏まえて、' if clock else ''
     second = f'{clock}を踏まえ、' if clock else ''
+    if interval:
+        possible = interval[:-1] + 'め' if interval.endswith('休む') else interval[:-2] + 'でき'
+        plan = f'{clock}に合わせて、' if clock else ''
+        return {
+            '休む時間を残す自分':
+                f'{plan}{event}に行く場合の{detail}を確かめます。'
+                f'{possible}そうなら、{by}どんな返事をしたいですか？',
+            '自分の希望を確かめる自分':
+                f'{event}に行って、{interval}日と、今回は{activity}を見送る日を思い浮かべます。'
+                f'{second}{by}返事をするとしたら、今の自分にはどちらの過ごし方が合いそうですか？',
+            '別の日を提案する自分':
+                f'{second}{possible}そうにないときは、{event}に行きたい気持ちを{peer}に伝えます。'
+                f'{by}別の日を提案するとしたら、どんなふうに声をかけたいですか？',
+        }
     if returns:
         third = (f'{clock}も、{rest}時間も大切にしたいときは' if prefer else
                  f'{time}までに帰っても{rest}時間が足りそうにないなら')

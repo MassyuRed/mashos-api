@@ -6123,6 +6123,21 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         rows = [row for row in plan.nuclei if row.source_fields == (span.source_field,)
                 and row.source_span_ids == (span.span_id,) and row.semantic_frame.actor == 'current_user'
                 and supports_span(row, span)]
+        # A single contrast such as 不安だったけど、やってみたらうれしかった
+        # can yield three explicit facts on one span. Only the change
+        # names the later feeling the question asks about. Retain both
+        # source spans, without using the earlier anxiety as a cause.
+        if (len(rows) == 3 and span is spans[-1] and experience
+                and experience.reflection == 'mixed_relief' and experience.task_verb == 'sequence'
+                and span.source_field == 'memo' and span.raw_text == experience.feeling
+                and {r.kind for r in rows} == {'reaction', 'action', 'change'}
+                and all(r.grounding_kind == 'explicit' and r.retention == 'required'
+                        and r.allowed_claim_scope == 'explicit_current_input' for r in rows)):
+            from . import feeling_sequence
+            timing = feeling_sequence.read(fields)
+            if timing and feeling_sequence._try_point(timing):
+                rows = [r for r in rows if r.kind == 'change' and r.semantic_frame.polarity == 'positive'
+                        and 'semantic_dependency:contrast_before_action_result' in r.semantic_frame.attribute_codes]
         if len(rows) != 1:
             return None
         bound.append(rows[0].nucleus_id)

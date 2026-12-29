@@ -2831,6 +2831,13 @@ def _accept_surface(raw, *, plan, theme):
                     if echoed := choice.checked_reply:
                         body = body.removeprefix(f"{echoed}のは、")
                 elif isinstance(choice, decisions.TaskReply):
+                    # A single checked request may be echoed with a
+                    # subordinate 頼まれたとき. Require the entire original
+                    # remainder, including whose deadline and which reply.
+                    if (choice.checked and len(choice.context) == 1
+                            and choice.quote == plan.quote and "頼まれ、" in plan.quote):
+                        echoed = plan.quote.replace("頼まれ、", "頼まれたとき、", 1)
+                        body = body.removeprefix(echoed + "のは、")
                     # In an echoed reason question 発表は断った becomes
                     # 発表を断ったのは. Only this specific task may be echoed.
                     verb = "断った" if choice.act.startswith("断") else "引き受けた"

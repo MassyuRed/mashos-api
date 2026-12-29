@@ -79,3 +79,45 @@ def test_older_invitation_keeps_its_own_words(monkeypatch):
 def test_a_previous_answer_is_not_a_prediction(text, allowed):
     old = [dict(text='暗くなる前に帰れそうになかったからです。')]
     assert (if_route.invitation_conflict(old, WALK, PLANS, text, ()) is None) == allowed
+
+
+@pytest.mark.parametrize('phrase,rest', [
+    ('行きたいけど、帰ってから一人で30分は休みたい', '帰ってから一人で30分は休む'),
+    ('一人で30分休みたいけど、散歩には行きたい', '一人で30分休む'),
+    ('帰宅後に家で１時間ほどゆっくりしたいけれど、行きたい', '帰ってから家で１時間ほどゆっくりする'),
+    ('行きたいけれども、帰ったらひとりで十五分のんびりしたい', '帰ってからひとりで十五分のんびりする'),
+])
+def test_rest_length_is_neither_a_reply_deadline_nor_a_walk_length(phrase, rest, monkeypatch):
+    intent = WALK.replace('行きたいけど、一人で休む時間もほしい', phrase)
+    current = propose(PLANS, wish=intent).artifact.to_storage()
+    view = if_route.from_storage(current, authenticated_owner_scope=OWNER).safe_projection(authenticated_owner_scope=OWNER)
+    service._display_shared_conditions(view, current['content_text'])
+    questions = []
+    for card in view['scenarios']:
+        step = card['nodes'][1]['visible_label']
+        expected = rest
+        if card['visible_label'] != '二つの過ごし方を思い描く自分':
+            expected = rest.replace('休む', '休めそう').replace('する', 'できそう')
+        assert step in current['content_text'] and step.count(expected) == 1
+        assert all(word in step for word in ('来週末の散歩', '17時までに', '今日中に'))
+        assert '行きたいかどうか' not in step and '明日' not in step
+        assert card['required_conditions'] == card['edges'][0]['visible_condition_labels'] == [
+            '17時までに帰宅する。', '返事は今日中にする。']
+        questions.append(step.split('。')[-1])
+    assert len(set(questions)) == 3
+    with monkeypatch.context() as old:
+        old.setattr(if_route, '_INVITATION_READINGS', tuple(
+            k for k in if_route._INVITATION_READINGS if k != if_route._INVITED_REST))
+        earlier = propose(PLANS, wish=intent).artifact.to_storage()
+    assert earlier != current
+    assert if_route.from_storage(earlier, authenticated_owner_scope=OWNER).to_storage() == earlier
+
+
+@pytest.mark.parametrize('phrase', [
+    '一人で30分休みたいけど、映画には行きたい', '行きたいけど、妹が一人で30分休みたい',
+    '行きたいけど、一人で30分は休みたくない', '行きたいけど、一人で30分は休みたいかもしれない',
+    '30分歩きたいけど、一人で休みたい', '行きたいけど、一人で0分休みたい',
+])
+def test_rest_does_not_move_between_actors_events_and_activities(phrase):
+    from cocolon_meaning_experience_engine.cores.analysis.if_invitation_reply import _balance_rest
+    assert not _balance_rest(WALK.replace('行きたいけど、一人で休む時間もほしい', phrase), PLANS)

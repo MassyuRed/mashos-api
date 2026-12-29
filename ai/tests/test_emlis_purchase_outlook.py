@@ -398,3 +398,41 @@ def test_shooting_conditions_do_not_turn_a_wish_into_a_finished_photo(setting, c
     assert not view.with_choice_context(current, combined, context.replace("一眼レフカメラ", "ミシン"))
     assert not view.answers_for(item, ["妹が" + concern])
     assert not view.answers_for(item._replace(tool="編み機"), [concern])
+
+
+@pytest.mark.parametrize("place", ["家のベランダ", "自宅の庭", "公園", "近所の川沿い", "家のリビング"])
+def test_a_place_answer_is_not_the_subject_or_a_finished_photo(place):
+    current = dict(
+        memo="楽しみだけど少し不安",
+        memo_action="交換レンズが店頭受取の対象だったので、私はデジカメを買いました。",
+        emotions=["喜び", "不安"],
+        emotion_details=[dict(type="喜び", strength="medium"), dict(type="不安", strength="weak")],
+    )
+    item = view.read(current)
+    concern = "逆光でもきれいに撮れるか"
+    answers = [concern, "海辺の夕日を撮りたいです。", place + "です。"]
+    rows = view.answers_for(item, answers)
+    assert len(rows) == 3 and answers[2] == place + "です。"
+    text = view._compose(item, rows, "生活", "体験教室でデジカメを試した")
+    assert "海辺の夕日を撮るのが楽しみ" in text and concern in text
+    assert place in text and place + "で海辺" not in text and "撮れた" not in text
+    context = ("以前、デジカメを買わなかったときは、交換レンズが店頭受け取りの対象外でした。"
+               "前に買ったときも今回も、店頭で受け取れることが決め手の一つだったんですね。")
+    assembled = view.with_choice_context(current, text, context)
+    assert assembled.index("体験教室") < assembled.index("対象外") < assembled.index("決め手") < assembled.index(concern)
+    assert "受け取った" not in assembled and "以前" not in assembled
+    assert view.with_choice_context(current, text, context + "別の条件です。").count(context + "別の条件です。") == 1
+    one = view._compose(item, rows[:1], "生活", "体験教室でデジカメを試した")
+    assert "逆光でも、思い描いた一枚" in one and "海辺の夕日" not in one and "決め手" not in one
+    assert not view.answers_for(item, [concern, "妹が海辺の夕日を撮りたいです。"])
+    assert not view.answers_for(item, [concern, "夕日を撮りたくないです。"])
+    assert not view.answers_for(item, [concern, "夕日を撮った。"])
+    assert not view.answers_for(item, [concern, "公園です。"])
+    assert not view.answers_for(item, [concern, answers[1], "友人は公園です。"])
+    assert not view.answers_for(item, [concern, answers[1], "公園ではありません。"])
+    assert not view.answers_for(item, ["使いこなせるか", "夕日を撮る", "公園です。"])
+    assert not view.answers_for(item._replace(tool="ミシン"), answers)
+    scene = view.experience(current["memo"], current["memo_action"].rstrip("。"))
+    assert view.prompt(scene, rows[:2])[1] == "まずはどんな場所で撮ってみたいですか？"
+    answered = view.answers_for(item, [concern, "まずは公園で花を撮りたいです。"])
+    assert answered and view.prompt(scene, answered) is None

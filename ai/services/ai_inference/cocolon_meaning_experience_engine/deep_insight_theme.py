@@ -336,10 +336,12 @@ _COST_LIMIT = ("自分の価値観", "shared_cost", "boundary")
 _MORNING_CUE = ("日々の過ごし方", "sleep", "cue")
 _SLEEP_GOAL = ("日々の過ごし方", "sleep", "boundary")
 _QUIET_LIMIT = ("日々の過ごし方", "quiet_time", "boundary")
+_RETURN_TO_TASK = ("仕事・学び", "interrupt", "first_action")
 _FOCUS_PREP = ("仕事・学び", "routine", "first_action")
 _MOVE_PRIORITY = ("日々の過ごし方", "move", "priority")
 _MOVE_LIMIT = ("日々の過ごし方", "move", "boundary")
 THEME_SCENE_WORDING = {
+    _RETURN_TO_TASK: "急ぎの質問に答えるために作業を中断するとしたら",
     _FOCUS_PREP: "集中が途切れやすい日は",
     _SHARE_PRIORITY: "誰かと一緒に暮らすとしたら",
     _QUIET_LIMIT: "家で一人でゆっくりしたいとき",
@@ -1500,6 +1502,7 @@ THEME_CLARIFIED_FORMS = {
 THEME_EDITING_FORMS = {
     ("日々の過ごし方", "rest_day", "boundary"): THEME_TARGET_FORMS["日々の過ごし方", "rest_day", "boundary"],
     **THEME_CLARIFIED_FORMS,
+    _RETURN_TO_TASK: "あとで作業に戻りやすいよう、まず何をしておきますか？",
     _FOCUS_PREP: "勉強や作業の前にまずどんな準備をしますか？",
     _ROLE_EFFECT: "自分や周りにどんな変化があれば、その役割を選んでよかったと思えますか？",
     _PAYMENT_CUE: "このあと必要になる支払いのうち、先に確認しておきたいのは何ですか？",
@@ -1772,6 +1775,7 @@ THEME_REDUNDANT_BODIES = {
         "短時間で作れそうな料理から、何を目安にその日の献立を選びますか？",
         "短時間で作れそうな料理から、その日の献立を何を目安に選びますか？",
     ),
+    _RETURN_TO_TASK: (THEME_TARGET_FORMS[_RETURN_TO_TASK], THEME_CLARIFIED_FORMS[_RETURN_TO_TASK]),
     _FOCUS_PREP: (THEME_TARGET_FORMS[_FOCUS_PREP], THEME_CLARIFIED_FORMS[_FOCUS_PREP]),
     _MOVE_PRIORITY: (
         "空いている時間帯が複数あるとしたら、何を手がかりに自分が動きやすい時間を選びますか？",
@@ -2183,7 +2187,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], THEME_SCENES[key[0]][key[1]] + "、" + body):
             THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]]) + "、" + THEME_EDITING_FORMS[key]
-        for key in (_FOCUS_PREP, _MEAL_CUE, _MEAL_PRIORITY, _DEADLINE_CHANGE, _DEADLINE_PRIORITY, _TOOLS_PRIORITY, _CHORE_PRIORITY, _CHORE_CUE, _SHARE_PRIORITY, _EXPECTATION_PRIORITY, _LEARNING_CUE, _BOOK_CUE, _REVIEW_CUE, _PAYMENT_CUE, _WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
+        for key in (_RETURN_TO_TASK, _FOCUS_PREP, _MEAL_CUE, _MEAL_PRIORITY, _DEADLINE_CHANGE, _DEADLINE_PRIORITY, _TOOLS_PRIORITY, _CHORE_PRIORITY, _CHORE_CUE, _SHARE_PRIORITY, _EXPECTATION_PRIORITY, _LEARNING_CUE, _BOOK_CUE, _REVIEW_CUE, _PAYMENT_CUE, _WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
         for old in THEME_REDUNDANT_BODIES[key]
         for body in (old, old.replace("、", ""))
     },

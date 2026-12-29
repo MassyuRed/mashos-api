@@ -653,6 +653,10 @@ def _trip_length(value):
         return value
 
 
+_INTERRUPTION_LEAD = '急ぎの質問に答えるために作業を中断するなら、'
+_RESUME_NOTES = re.compile(
+    r'(?:(?:作業を)?どこまで(?:進めた|やった|終えた)か|次に(?:やる|する)こと|(?:作業の)?続き)'
+    r'を?(?:メモ(?:しておく|しておきます|する|します)|書き留め(?:る|ます)|書いて(?:おく|おきます))')
 _DESK_LEAD = '集中が途切れやすい日、勉強や作業で机に向かってまずするのは、'
 _FOCUS_LEAD = '集中が途切れやすい日、勉強や作業の前にまずするのは、'
 _PREPARATIONS = (
@@ -664,6 +668,24 @@ _PREPARATIONS = (
     (r'(?:必要な)?(?:道具|資料|教材|文房具|教科書|ノート)を', 'そろえる', 'そろえます'),
     (r'(?:今日の)?(?:やること|課題|作業の順番)を', '書き出す', '書き出します'),
 )
+
+
+def _polite_note(note):
+    if note.endswith('する'):
+        return note[:-2] + 'します'
+    if note.endswith('く'):
+        return note[:-1] + 'きます'
+    return note[:-1] + 'ます'
+
+
+def verified_resumption(axis, node):
+    # Only the reported preparation belongs to the single-node figure,
+    # never an inference that the task was later resumed successfully.
+    prefix = _INTERRUPTION_LEAD + 'まず'
+    note = node['title'].removeprefix(prefix)
+    return (axis['criterion'] == _INTERRUPTION_LEAD and node['title'].startswith(prefix)
+            and note.endswith(('する', 'おく', '留める')) and _RESUME_NOTES.fullmatch(note)
+            and axis['description'] == prefix + _polite_note(note) + '。')
 
 
 def _first_preparation(text):
@@ -924,6 +946,14 @@ def _single_theme(theme, question, text):
                 cue = re.sub(r'を(?:見ます|見る|読みます|読む|読んでみます|確認します|確かめます)$', '', value)
             if _cue_items(cue, checks):
                 return heading, criterion, cue
+    if theme == '仕事・学び' and matches('interrupt', 'first_action'):
+        note = re.sub(r'^(?:まず|最初に)、?', '', text.removesuffix('。'))
+        if _RESUME_NOTES.fullmatch(note):
+            for polite, plain in (('します', 'する'), ('おきます', 'おく'), ('留めます', '留める')):
+                if note.endswith(polite):
+                    note = note.removesuffix(polite) + plain
+                    break
+            return 'あとで作業を再開するための準備', _INTERRUPTION_LEAD, note
     if theme == '仕事・学び' and (matches('routine', 'first_action') or question == DESK_PREPARATION):
         if action := _first_preparation(text):
             lead = _DESK_LEAD if question == DESK_PREPARATION else _FOCUS_LEAD
@@ -1230,7 +1260,12 @@ def structures(material, origins, occupied):
             if not report:
                 continue
             title, criterion, value = report
-            if criterion in (_FOCUS_LEAD, _DESK_LEAD):
+            if criterion == _INTERRUPTION_LEAD:
+                # Keep the answer conditional. Add a missing particle in
+                # prose only; the evidence retains the exact reply.
+                note = re.sub(r'(?<=[かとき])(?=メモ|書き|書い)', 'を', value)
+                label, detail = criterion + 'まず' + note, 'まず' + _polite_note(note) + '。'
+            elif criterion in (_FOCUS_LEAD, _DESK_LEAD):
                 label, detail = criterion + value + 'こと', value + 'ことです。'
             elif criterion == '休む時間を残すために入れたい用事の数':
                 criterion = '休む時間も取れるように、用事を入れるなら'

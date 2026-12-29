@@ -27,21 +27,23 @@ _TOGETHER = re.compile(
 _DISTRACTION = re.compile(
     rf'(?:(?P<where>{_PLACE})(?:だと|では?))?'
     r'(?:(?:つい|どうしても)?(?:スマホ|スマートフォン|テレビ|動画|SNS)を見てしま(?:う|った)'
-    r'|(?:周りの話し声|周りの音|周囲の音|生活音|雑音|人目|仕事のメール|スマホの通知|家事)が'
-    r'(?:気になる|気になった|気になってしまう)|なかなか集中できなかった|集中できない)')
+    r'|(?:周りの話し声|周りの声|周りの音|周囲の音|生活音|雑音|人目|仕事のメール|スマホの通知|家事)が'
+    r'(?:気になる|気になった|気になってしまう)|(?:なかなか)?集中できなかった|集中できない)')
 _QUIET = re.compile(rf'{_PLACE}では?(?:子ども|子供|家族|赤ちゃん)が(?:寝ていた|眠っていた)')
 _STUDY = ('勉強した', '勉強をした', '自習した')
 # The aim and the completed activity must describe compatible actions.
 # A reason for practising an instrument cannot explain a reading session.
 _PURPOSES = (
     (r'(?:声に出して(?:覚え|練習し)|発音を練習し|音読し|(?:友達|友人|同級生)と問題を出し合い)', _STUDY),
-    (r'(?:声に出して|時間を気にせずに?|じっくり|静かなところでゆっくり)読み', ('読んだ',)),
+    (r'(?:声に出して|集中して|時間を気にせずに?|じっくり|静かなところでゆっくり)読み', ('読んだ',)),
     (r'(?:大きな|大きい|広い)画面で(?:確認し|作業し)', ('作業した', '作業をした', '仕事をした', '資料を読んだ')),
     (r'(?:録音|録画)しながら練習し', ('弾いた', '練習した', '練習をした')),
 )
+_COMPANY = re.compile(
+    r'(?:一人でゆっくり|(?:同僚|家族|友人|友達|後輩|先輩)と(?:話し|おしゃべりし)ながら)食べたかった')
 _METHOD = re.compile('(?:' + '|'.join(pattern for pattern, _ in _PURPOSES) + ')たかった')
 _REASON = re.compile(
-    '|'.join(p.pattern for p in (_SETTING, _TOGETHER, _DISTRACTION, _QUIET, _METHOD)) +
+    '|'.join(p.pattern for p in (_SETTING, _TOGETHER, _DISTRACTION, _QUIET, _METHOD, _COMPANY)) +
     r'|(?:(?:静かな|涼しい|暖かい|落ち着ける|人の少ない)(?:場所|ところ)で|一人で|ひとりで|ゆっくり|外で)'
     r'(?:本を読み|読み|書き|食べ|集中し|勉強し|練習し|作業し|仕事をし|休み|過ごし)たかった'
     r'|静かに集中したかった|(?:周り|家族|近所)に迷惑をかけたくなかった|(?:人混み|混雑|暑さ|寒さ)を避けたかった')
@@ -140,20 +142,66 @@ def _compatible_purpose(scene):
         return scene
 
 
+# The sentence between an action and its explanation cannot supply
+# either one. Require a return to that very place or the full action.
+_ASIDE = re.compile(
+    r'(?P<speaker>友人|友達|同僚|先輩|後輩|先生|兄|姉|妹|弟)(?:は|が)「[^「」。！？\n]{1,28}」と(?:言った|話した|言いました|話しました)'
+    r'|(?:別の|次の)?(?:会議|授業|打ち合わせ)は(?:午後|午前|夕方|[0-9０-９一二三四五六七八九十]{1,2}時)から(?:だった|でした)')
+_RETURN = re.compile(
+    r'(?P<owner>私|わたし|僕|ぼく|俺|おれ|自分)?(?(owner)が)'
+    r'(?P<target>[^。、]{2,40})(?:のは|理由は)、?(?P<why>[^。、]{2,42})から(?:です|だ)?')
+
+
+def _returned_place(body):
+    parts = body.split('。')
+    if len(parts) not in (2, 3):
+        return
+    action = _ME.sub('', parts[0], count=1)
+    last = _RETURN.fullmatch(parts[-1])
+    if not last or not _REASON.fullmatch(last['why']):
+        return
+    if len(parts) == 3:
+        aside = _ASIDE.fullmatch(parts[1])
+        if (not aside or aside['speaker'] and last['owner'] in (None, '自分')
+                or re.search(r'訂正|間違い|誤り|取り消|違う|ではなく', parts[1])):
+            return
+    scene = _activity(action, last['why'].replace('ひとりで', '一人で'))
+    if scene and last['target'] in (scene.place + 'を選んだ', scene.place + 'にした', scene.activity):
+        return scene
+
+
+def _distraction_clause(body):
+    # An obstacle at one place does not establish success at another.
+    if match := re.fullmatch(rf'(?P<setting>{_PLACE}(?:では?|だと)(?:なかなか)?集中)'
+                             r'できなくて、?(?P<action>[^。、]+)', body):
+        return _activity(_ME.sub('', match['action'], count=1), match['setting'] + 'できなかった')
+
+
+def _lunch(body):
+    if not body.startswith('昼休みは'):
+        return
+    match = _BEFORE.fullmatch(body.removeprefix('昼休みは'))
+    if match and _COMPANY.fullmatch(match['reason']):
+        scene = _activity(match['action'], match['reason'])
+        if scene and scene.plain.endswith('食べた'):
+            return scene
+
+
 def read(text):
     if not 6 <= len(text) <= 100:
         return
     body, actor = _ME.subn('', text.removesuffix('。'), count=1)
     clause = (_AFTER.fullmatch(body) or _EXPLANATION.fullmatch(body)
               or _CONSEQUENCE.fullmatch(body) or _BEFORE.fullmatch(body))
-    if not clause:
-        return _wish_scene(body, actor)
-    if not _REASON.fullmatch(clause['reason']):
-        return _wish_scene(body, actor)
-    action = clause['action']
-    if not actor:
-        action = _ME.sub('', action, count=1)
-    scene = _activity(action, clause['reason'].replace('ひとりで', '一人で'))
+    if clause and _REASON.fullmatch(clause['reason']):
+        action = clause['action']
+        if not actor:
+            action = _ME.sub('', action, count=1)
+        scene = _activity(action, clause['reason'].replace('ひとりで', '一人で'))
+    else:
+        scene = _returned_place(body) or _distraction_clause(body) or _lunch(body)
+        if not scene:
+            return _wish_scene(body, actor)
     if scene and (distraction := _DISTRACTION.fullmatch(scene.reason)) and distraction['where']:
         if _place_key(distraction['where']) == _place_key(scene.place):
             return
@@ -354,6 +402,33 @@ def _for_purpose(pair, scenes, topics):
                 choice_titles=captions, flow_titles=captions, choice_summaries=summaries, flow_summaries=details)
 
 
+def place_guidance(material, phase):
+    # Only a complete, repeated activity and an unambiguous reason in
+    # each record can justify keeping these sentences together.
+    entries = list(source_entries(material, read))
+    if (len(entries) != len(material['fields']) or len(entries) != 2
+            or entries[0][3].plain != entries[1][3].plain
+            or not any(_returned_place(e[2].removesuffix('。')) for e in entries)):
+        return ''
+    if phase == 'PLAN':
+        if any('「' in text and scene.activity + 'のは' in text for _, _, text, scene in entries):
+            return (' 途中で他の人の発言が挟まれても、本人が同じ行動を繰り返して理由を明記しています。'
+                    '先頭の行動と末尾の説明だけを引用し、他人の発言はこの判断の引用に混ぜません。'
+                    '各記録のnode一つ、unit一つに、先頭の一文と末尾の一文をそれぞれ別のevidenceとして選びます。')
+        return (' 各記録で本人が何をしたかと、同じ場所を選んだ理由を後から説明した文を一緒に読みます。'
+                '途中の他者の発言や別の予定を本人の理由にしません。各fieldの全文をそのまま一つの引用にし、'
+                '一つの記録にnode一つ、unit一つ、evidence一つを使います。')
+    if any('「' in text and scene.activity + 'のは' in text for _, _, text, scene in entries):
+        return (' 行動の後の他者の発言は、その人がそう言ったという記録だけです。'
+                '発言の内容を事実とみなしたり、本人の希望にしません。'
+                'その次に「私が」と書いた文が説明しているのは、最初に本人がした行動の理由です。'
+                '同じ箇所の再引用でも、誰の言葉かを変えません。'
+                '本人が行動したこと、相手がそう言ったこと、本人が理由を述べたことはそれぞれRECORDEDです。')
+    return (' 本人がその場所で実際にした行動と、自分で明記した理由を一緒に記録した箇所は'
+            'SELFのCHOICE_OUTPUTでsource_modeはRECORDEDです。途中の他人の話を本人の理由にせず、'
+            '希望が実現したかは補いません。')
+
+
 def _activity_caption(scene, topic):
     # Name the setting once. 「学習で英語を勉強した」 repeats the same
     # information, while 「仕事の資料」 and 「勉強の資料」 distinguish it.
@@ -367,6 +442,8 @@ def _activity_caption(scene, topic):
         return f'{scene.place}で仕事をした' if topic == '仕事' else f'{scene.place}で{name}の作業をした'
     if scene.plain.endswith('弾いた') and topic == '趣味':
         return f'{scene.place}で趣味の{scene.plain}'
+    if scene.plain.endswith('食べた') and topic == '仕事':
+        return f'仕事の日に{scene.activity}'
     return f'{name}のときに{scene.activity}'
 
 
@@ -375,7 +452,7 @@ def focused_places(scenes, topics):
     if (not 2 <= len(scenes) <= 4 or not all(t in _TOPICS for t in topics)
             or not all(s.explained for s in scenes)
             or not any(_DISTRACTION.fullmatch(s.reason) or _METHOD.fullmatch(s.reason)
-                       or _QUIET.fullmatch(s.reason) for s in scenes)):
+                       or _QUIET.fullmatch(s.reason) or _COMPANY.fullmatch(s.reason) for s in scenes)):
         return
     titles = [_activity_caption(s, t) for s, t in zip(scenes, topics, strict=True)]
     if len(set(titles)) != len(titles):
@@ -398,7 +475,11 @@ def focused_places(scenes, topics):
     captions = [pair(i, i + 1) for i in range(len(scenes) - 1)]
     if len(scenes) == 2:
         brief = captions[0]
-        if topics[0] != topics[1]:
+        if all(_COMPANY.fullmatch(s.reason) for s in scenes) and topics == ['仕事','仕事']:
+            brief = details[0] + summaries[1]
+            detail = (f'仕事の日に{a.plain}場所は、{a.place}と{b.place}でした。'
+                      f'{a.reason}ときは{a.place}を、{b.reason}ときは{b.place}を選びました。')
+        elif topics[0] != topics[1]:
             left, right = ['勉強' if t == '学習' else t for t in topics]
             if a.place == b.place:
                 detail = (f'{left}でも{right}でも、{a.place}で{a.polite}。'
@@ -455,6 +536,8 @@ def saved_comparison(explanations, labels):
         name = scenes[0].plain
         heading = (name + '場所と理由' if name.endswith(_STUDY) and topics == ['学習', '学習']
                    else result['title'])
+        if name.endswith('食べた') and topics == ['仕事','仕事']:
+            heading = '仕事の日に' + name + '場所と理由'
         return dict(result, reading_title=heading, plus_reading=view['plus_reading'], detail=view['premium_reading'],
                     choice_titles=view['titles'], flow_titles=view['titles'],
                     choice_summaries=view['summaries'], flow_summaries=view['details'])
@@ -598,7 +681,7 @@ def _witnessed_place(items, origins, nodes):
     return _witnessed(items, origins, paired=True)
 
 
-def _quoted_explanation(items, origins):
+def _quoted_explanation(items, origins, nodes=()):
     # The model may cite the two sentences separately. Keep one complete
     # source in the diagram and require both quotations from the same field.
     if len(items) != 1:
@@ -606,8 +689,87 @@ def _quoted_explanation(items, origins):
     field, = items
     text = field['text']
     first, stop, second = text.partition('。')
-    return bool(second and origins.get(field['field']) == [
-        ('RECORDED', first + stop), ('RECORDED', second.strip())])
+    citations = origins.get(field['field'])
+    if second and citations == [('RECORDED', first + stop), ('RECORDED', second.strip())]:
+        return True
+    if not citations or not read(text):
+        return False
+    if any(mode != 'RECORDED' for mode, _ in citations):
+        # A written reason may have been classified as the author's
+        # judgment. It can explain only the action recorded on this node.
+        # A repeated schedule can never stand in for either sentence.
+        parts = re.findall(r'[^。]+。?', text)
+        if len(parts) != 3 or not _returned_place(text.removesuffix('。')):
+            return False
+        first, aside, last = parts
+        context = _ASIDE.fullmatch(aside.removesuffix('。'))
+        if not context:
+            return False
+        if context['speaker']:
+            # If the model grouped a friend's remark and the writer's
+            # explanation, the sole unresolved span must be exactly the
+            # intervening remark. The writer's own last sentence must
+            # independently confirm the same action and its reason.
+            # The qualification review may subsequently mark the remark
+            # as stated. Its content is still not the writer's own account.
+            mode = citations[0][0]
+            if mode not in (None, 'RECORDED') or citations != [
+                    (mode, first), (mode, aside + last), ('PERSON_JUDGMENT', aside + last)]:
+                return False
+            unresolved = [dict(source_field=field['field'], source_quote=aside)] if mode is None else []
+            root = dict(field=field['field'], quote=aside + last)
+            for n in nodes:
+                if (n['perspective'] != 'SELF' or n['node_kind'] != 'CHOICE_OUTPUT'
+                        or n['title'] != first or len(n['units']) != 2):
+                    continue
+                action, reason = n['units']
+                if (action['source_mode'] == 'RECORDED' and reason['source_mode'] == 'PERSON_JUDGMENT'
+                        and action['evidence'] == [dict(field=field['field'], quote=first), root]
+                        and action['unknowns'] == unresolved
+                        and reason['evidence'] == [root] and not reason['unknowns']):
+                    return True
+            return False
+        if citations != [('RECORDED', first), ('RECORDED', aside),
+                         ('PERSON_JUDGMENT', last), ('PERSON_JUDGMENT', aside)]:
+            return False
+        return any(n['perspective'] == 'SELF' and n['node_kind'] == 'CHOICE_OUTPUT'
+                   and n['title'] == first and len(n['units']) == 2
+                   and all(not u['unknowns'] and u['source_mode'] == mode and u['evidence'] == [
+                       dict(field=field['field'], quote=q) for q in (statement, aside)]
+                       for u, (mode, statement) in zip(n['units'], citations[::2], strict=True))
+                   for n in nodes)
+    # A node can quote the action on its own as well as alongside the
+    # explanation. Count complete sentences once. Never use a partial
+    # quotation or an unresolved unit to supply the action or reason.
+    sentences = re.findall(r'[^。]+。?', text)
+    if len(sentences) > 3 or len(set(sentences)) != len(sentences):
+        return False
+    if len(citations) > len(sentences):
+        # Repeated evidence only supports the comparison when the same
+        # person reported it on a single node. Never combine separate nodes.
+        references = [n for n in nodes if any(e['field'] == field['field']
+                      for u in n['units'] for e in u['evidence'])]
+        if (len(references) != 1 or references[0]['perspective'] != 'SELF'
+                or len(citations) != len(sentences) + 1):
+            return False
+        units = references[0]['units']
+        if (any(u['unknowns'] or u['source_mode'] != 'RECORDED' for u in units)
+                or [e for u in units for e in u['evidence']] != [
+                    dict(field=field['field'], quote=q) for _, q in citations]):
+            return False
+    seen = set()
+    for _, quote in citations:
+        if not quote or quote not in text:
+            return False
+        seen.update(re.findall(r'[^。]+。?', quote))
+    # The quoted remark or schedule in the middle is not part of the
+    # comparison. The first and last sentences must each be complete, and
+    # the last must explicitly return to the same place. The evidence panel
+    # retains the whole field, so both statements can be read in context.
+    if (len(sentences) == 3 and _returned_place(text.removesuffix('。'))
+            and citations == [('RECORDED', sentences[0]), ('RECORDED', sentences[2])]):
+        return True
+    return seen == set(sentences)
 
 
 def _complete_place(items, origins, nodes, scene):
@@ -639,7 +801,7 @@ def structures(material, origins, occupied, *, nodes=()):
         # model omitting a third occurrence must not change the contrast.
         pair = comparison([item[2] for item in entries]) if len(entries) == 2 else None
         if pair and all(record not in occupied and (_witnessed_place(items, origins, nodes)
-                        or _quoted_explanation(items, origins)) for record, items, _, _ in entries):
+                        or _quoted_explanation(items, origins, nodes)) for record, items, _, _ in entries):
             from .activity_media import _one_topic
             topics = [_one_topic(material, e[0]) for e in entries]
             pair = _for_purpose(pair, [e[3] for e in entries], topics)

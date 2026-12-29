@@ -154,6 +154,32 @@ def experience(memo, action):
     )
 
 
+# A direct answer to "where?" need not repeat "撮ってみる". Resolve
+# the ellipsis only for the actual camera question. Keep saved answers
+# unchanged and do not attach the hoped-for subject to the trial location.
+_TRIAL_PLACE = re.compile(
+    r"(?:まずは|最初は)?[、,]?(?P<place>(?:(?:近所|家の近く|近く)の|いつも行く)(?:公園|川沿い|広場)|"
+    r"公園|家|自宅|(?:家|自宅)の(?:庭|ベランダ|リビング)|庭|海辺|河原|川沿い|近所|室内|屋外)(?:で|です)?"
+)
+
+
+def _camera_answer(item, rows, phrase):
+    if not rows or item.tool not in _CAMERA or not item.joy.endswith("楽しみ"):
+        return phrase
+    focus = item.focus or rows[0]["focus"]
+    if not focus or not focus.endswith("撮れるか"):
+        return phrase
+    if len(rows) == 1:
+        # This is the answer to what the person looks forward to. Keep
+        # a past wish, a completed photo and somebody else's reply apart.
+        if wish := re.fullmatch(r"([ぁ-んァ-ヶー一-龥々〇0-9０-９]{1,32}を)撮(?:りたい|ってみたい)(?:です)?", phrase):
+            return wish[1] + "撮る"
+    elif rows[1]["aim"] and rows[1]["aim"].endswith("撮る"):
+        if where := _TRIAL_PLACE.fullmatch(phrase):
+            return where["place"] + "で撮ってみる"
+    return phrase
+
+
 def answers_for(item, answers):
     if not item or not 1 <= len(answers) <= 3:
         return
@@ -164,6 +190,7 @@ def answers_for(item, answers):
         if result and result[-1]["unknown"]:
             return
         phrase = answer.strip().rstrip("。．.！!")
+        phrase = _camera_answer(item, result, phrase)
         pace = _PACE.match(phrase) if pattern is _STEP else None
         if pace:
             phrase = pace[0].rstrip("、,") + phrase[pace.end() :]
@@ -193,6 +220,9 @@ def prompt(scene, rows):
         )
     focus = item.focus or rows[0]["focus"]
     if item.tool in _CAMERA and focus.endswith("撮れるか") and rows[1]["aim"]:
+        if re.match(r"(?:まずは|最初は).+で.+を撮る$", rows[1]["aim"]):
+            # The answer already names where the person wants to start.
+            return None
         return "pending_priority", "まずはどんな場所で撮ってみたいですか？"
     if focus.endswith("録音できるか"):
         return "pending_priority", "録音するとき、まず試してみたいことはありますか？"
@@ -376,12 +406,14 @@ def _compose(item, rows, setting, past):
         # A worry about light, a hoped-for subject, and a place to test
         # the camera are distinct. Do not assume the trial happened,
         # or even that the person wants to shoot that subject there.
-        body = (opening + "んですね。\n\n" + positive + "な気持ちと、"
-                + focus + "という少しの不安が、どちらも伝わってきました。")
+        body = (opening + "んですね。\n\n" + positive + "な一方で、"
+                + focus + "という少しの不安もあるのですね。")
         if step:
             place = step.removeprefix("まずは").removesuffix("撮ってみる")
             return body + "\n\n" + place + "最初にどんな一枚が撮れるか、Emlisも楽しみです。"
-        return body + "\n\n思い描いたとおりの一枚が撮れますように。"
+        condition = re.match(r"(.+?(?:で|に)も?)", focus)
+        light = condition[1] + "、" if condition else ""
+        return body + "\n\n" + light + "思い描いた一枚が撮れますように。"
     if (
         looking
         and item.first == "喜び"
@@ -588,7 +620,7 @@ def chart(current, reply, comparison, score):
     # Keep the comparison next to the feeling. Leave the closing wish
     # last and keep the original response intact for a withdrawn chart.
     body, separator, follow = reply.rpartition("\n\n")
-    if separator and body.endswith("どちらも伝わってきました。"):
+    if separator and body.endswith(("どちらも伝わってきました。", "少しの不安もあるのですね。", "少しの不安もあるんですね。")):
         return body + line + separator + follow
     return reply + "\n\n" + line
 
@@ -601,8 +633,22 @@ def with_choice_context(current, reply, context):
     paragraphs = reply.split("\n\n")
     if (len(paragraphs) == 3 and "を買わなかったときは" in context
             and item.tool in context and item.tool in paragraphs[0]
-            and "という少しの不安が" in paragraphs[1]):
-        paragraphs[0] += context
+            and "という少しの不安" in paragraphs[1]):
+        # Only merge the complete, revalidated pair. In particular, never
+        # build a contrast out of a trial record and today's purchase alone.
+        part = item.why.split("が", 1)[0]
+        contrast = (f"以前、{item.tool}を買わなかったときは、{part}が店頭受け取りの対象外でした。"
+                    "前に買ったときも今回も、店頭で受け取れることが決め手の一つだったんですね。")
+        trial = re.fullmatch(
+            rf"以前は((?:教室|体験教室|写真教室|学校|職場|家)で{re.escape(item.tool)}を(?:試し|使ってみ|借り|使う練習をし))て、?"
+            rf"今回は{re.escape(part)}を店頭で受け取れるので買った(?:ん|の)ですね。", paragraphs[0])
+        if trial and context == contrast and "少しの不安もある" in paragraphs[1]:
+            paragraphs[0] = (
+                f"{trial[1]}たことがありましたね。"
+                f"{part}が店頭受け取りの対象外だったときは、{item.tool}を買いませんでした。"
+                f"前に買ったときも今回も、{part}を店頭で受け取れることが決め手の一つだったんですね。")
+        else:
+            paragraphs[0] += context
         return "\n\n".join(paragraphs)
 
 

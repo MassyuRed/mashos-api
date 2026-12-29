@@ -8158,6 +8158,13 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
                 from .quoted_speakers import node_guidance
                 from .daily_alternatives import node_guidance as daily_node_guidance
                 guidance = node_guidance(material) or daily_node_guidance(material)
+        if (not guidance and phase in ('PLAN', 'NODES') and direct_structure_reading and correction_plan
+                and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+                and material.get('primary_structure_reading') == 'karen.v3'
+                and not material.get('history_stage') and not material.get('map_corrections')
+                and any('のは' in f['text'] or '理由は' in f['text'] for f in material['fields'])):
+            from .activity_places import place_guidance
+            guidance = place_guidance(material, phase)
         messages = _semantic_occurrence_v6_messages(prepared, material, phase, nodes,
             merge_source_reading=merge_source_reading, direct_structure_reading=direct_structure_reading)
         if guidance:

@@ -142,7 +142,8 @@ def _purchase_reading(section, pair, reasons):
         reason = reasons.get(node['node_ref'])
         if reason:
             if _PURPOSE.fullmatch(reason):
-                line += f'そのときは「{reason}」という思いもありました。'
+                decision = '買う' if choice[3] == '買った' else '買わない'
+                line += f'{reason}のも、{decision}と決めた理由の一つです。'
             else:
                 line += f'{reason}ことも、そのときの理由の一つでした。'
         lines.append(line)

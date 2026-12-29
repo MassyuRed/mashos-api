@@ -453,6 +453,7 @@ def map_projection_for_plan(projection, tier, *, branch_edges=()):
         return None
     is_free = tier not in ('plus', 'premium')
     chosen, figure = _free_figure(axes, projection['edges']) if is_free else (None, set())
+    from cocolon_meaning_experience_engine.cores.analysis.short_answers import verified_resumption
     sections, explanations = [], {}
     for index, axis in enumerate(axes):
         refs = set(axis['node_refs'])
@@ -479,7 +480,8 @@ def map_projection_for_plan(projection, tier, *, branch_edges=()):
                 connected.update(refs)
         if (not is_free and axis['scope'] == 'self_report' and len(refs) == 1
                 and any(n['node_ref'] in refs and n['node_kind'] == 'SELF_POSITION'
-                        and axis['description'] == n['title'] + 'です。' for n in projection['nodes'])):
+                        and (axis['description'] == n['title'] + 'です。' or verified_resumption(axis, n))
+                        for n in projection['nodes'])):
             # A stated personal limit is meaningful on its own. No edge to
             # a decision is implied merely because the same task is named.
             connected.update(refs)
@@ -515,7 +517,13 @@ def map_projection_for_plan(projection, tier, *, branch_edges=()):
         from cocolon_meaning_experience_engine.cores.analysis.choice_flow import add_choice_flows
         add_choice_flows(axes, sections, nodes, edges, tier=tier)
     body = '\n\n'.join(section['title'] + '\n' + section['description'] for section in sections) or _NO_SUPPORTED_STRUCTURE
-    overview = dict(title=projection['overview']['title'], summary=body, primary_structures=sections)
+    heading = projection['overview']['title']
+    if (not is_free and len(axes) == len(sections) == 1 and heading == axes[0]['title']
+            and sections[0]['title'] != heading):
+        # Carry an edited single heading through to the diagram. A custom
+        # heading for the map as a whole is independent of its sections.
+        heading = sections[0]['title']
+    overview = dict(title=heading, summary=body, primary_structures=sections)
     view = dict(projection, overview=overview, nodes=nodes, edges=edges,
                 accessibility_linear_order=[node['node_ref'] for node in nodes])
     return view, body

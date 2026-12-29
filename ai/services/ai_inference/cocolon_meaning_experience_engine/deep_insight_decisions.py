@@ -136,6 +136,10 @@ _INVITED = re.compile(
     r"(?P<reply>(?:(?:その)?お?誘いを)?(?:断った|断りました|お断りした|お断りしました)|"
     r"(?:(?:その)?お?誘いに)?応じ(?:た|ました)|"
     rf"(?:行く|参加する|行かない|参加しない)と(?:返事を?し|返信し|答え|伝え)(?:た|ました)|{_INVITATION_DECISION.pattern})")
+# “自分の締め切り” belongs to the writer, not to the document
+# someone else asked them to review. Keep the whole request and reply.
+_REVIEW_TASK = re.compile(r"(?:(?:研修|会議|発表)?資料|原稿)の(?:確認|チェック)")
+_OWN_CHECK = re.compile(r"自分の(?:締め?切り|提出期限|入稿日)を(?:確認し|確かめ|見直し)")
 _DIRECT_REPLY = re.compile(
     rf"(?P<subject>{_SELF})?(?P<who>{_REQUESTER})(?:に|から)(?P<task>{_REQUEST_TASK})を"
     r"(?:頼まれ|依頼され|お願いされ)(?:て、?|、|た(?:が|けど|けれども?)、)" + _ANSWER)
@@ -485,8 +489,10 @@ def task_replies(text):
     request = reply = _DIRECT_REPLY.fullmatch(line)
     # An omitted subject can still connect a passive request, an explicit
     # check and a completed reply within one uninterrupted sentence.
-    if request and not request["subject"] and not re.fullmatch(
-            rf"(?:{_TIME_INQUIRY}|{_PERSONAL_PLAN}|{_MEAL_CHECK})", request["check"] or ""):
+    if (request and not request["subject"]
+            and not (_REVIEW_TASK.fullmatch(request["task"]) and _OWN_CHECK.fullmatch(request["check"] or ""))
+            and not re.fullmatch(
+            rf"(?:{_TIME_INQUIRY}|{_PERSONAL_PLAN}|{_MEAL_CHECK})", request["check"] or "")):
         request = reply = None
     if len(parts) == 2 and (request := _REQUEST.fullmatch(parts[0])):
         reply = _ONLY_REPLY.fullmatch(parts[1])
@@ -541,6 +547,9 @@ def task_replies(text):
             # replying. Only the old explicit decision question is usable.
             previous = (f"「{quote}」と書いていましたが、{body}"
                         if quote.endswith("予定を確認してから" + act) else "")
+            if _REVIEW_TASK.fullmatch(task) and _OWN_CHECK.fullmatch(reply["check"]):
+                previous = question
+                question = f"{who}から{task}を頼まれ、{detail}あと、{answer}のはなぜですか？"
             if cooking:
                 previous = "" if meal else question
                 question = f"{who}から{task}を頼まれ、{detail}あと、{answer}のはなぜですか？"

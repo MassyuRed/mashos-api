@@ -76,7 +76,7 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     assert '家でも練習したかった' in description and description in output['content_text']
     assert description == (
         '織り機を買ったときは、専用のシャトルが店頭受け取りの対象でした。'
-        'そのときは「家でも練習したかった」という思いもありました。'
+        '家でも練習したかったのも、買うと決めた理由の一つです。'
         '一方、織り機を買わなかったときは、専用のシャトルが店頭受け取りの対象外でした。')
     assert graph['overview']['summary'] == output['content_text']
     assert '家でも練習したかった' in graph['nodes'][0]['explanation']
@@ -132,6 +132,8 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     '織り機を買ったのは、家でも練習したかったからです。',
     '織り機を買ったのは、贈りたかったからです。ミシンを買ったのは、服を作りたかったからです。'
     '訂正、織り機を買ったのは、布を織りたかったからです。正確には、織り機を買ったのは、家でも練習したかったからです。',
+    '贈りたかったので、私は織り機を買いました。服を作りたかったので、ミシンを買いました。'
+    '訂正、家でも練習したかったので、私は織り機を買いました。',
     '家でも練習したくて、織り機を買いました。',
     '織り機を買いました。理由は、家でも練習したかったからです。',
     '織り機を買いました。家でも練習したかったからです。',
