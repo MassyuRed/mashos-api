@@ -1,7 +1,8 @@
 {
-  "serial": 575,
-  "action": "replace",
-  "role": "api",
-  "before": "sha256:ca91b673977a845a4fa6a210cea3c5366a8fcb1f74893c883171a097aafde84e",
-  "after": "sha256:ff653e8bad636e2ae6726c3daacb96f7faeb4350c6206f54165669a0530d5ee5"
+  "serial": 576,
+  "action": "publish",
+  "sources": {
+    "api": "4ae560fb2da6e7d31e89b7b02fc5146513b7dee3",
+    "worker": "38ee8c435dcabc67ea59d2e1ac96786938b6023e"
+  }
 }
