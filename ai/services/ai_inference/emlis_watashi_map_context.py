@@ -434,9 +434,8 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
         # it once, without repeating the current purchase or its feelings.
         if pickup['ending']=='だった':
             part = pickup['part']
-            line = (f"以前、{current[0]}を買わなかったときは、{part}が店頭受け取りの対象外でしたね。"
-                    f"今回も含めて、{part}を店頭で受け取れるかどうかが、"
-                    "選ぶときの決め手になっていたんですね。")
+            line = (f"以前、{current[0]}を買わなかったときは、{part}が店頭受け取りの対象外でした。"
+                    "前に買ったときも今回も、店頭で受け取れることが決め手の一つだったんですね。")
     ids = [record for record, _ in witnesses]
     used_records = {record: records[record] for record in (*ids, rid)}
     return {'text': line, 'binding': {'report_id': report['id'], 'generated_at': report['generated_at'],

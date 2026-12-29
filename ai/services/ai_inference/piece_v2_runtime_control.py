@@ -170,6 +170,7 @@ def create_piece_preview_application(*, preview_requested: bool = False,
                              owner_history, owner_detail, owner_export, owner_export_receipt, owner_delete,
                              owner_visibility, owner_saved_appearance, owner_image_use)
     from piece_v2_source_ref_http import read_original_source_ref
+    import piece_v2_openapi as docs
 
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
     app.state.piece_v2_runtime = configuration
@@ -180,28 +181,41 @@ def create_piece_preview_application(*, preview_requested: bool = False,
     # Register the preview handlers directly, without a version-dependent
     # included-router wrapper. The full Piece router remains unmounted.
     app.add_api_route('/emotion/piece/source-ref/{saved_input_id}',
-                      read_original_source_ref, methods=['GET'])
-    app.add_api_route('/emotion/piece/preview', create_preview, methods=['POST'])
+                      read_original_source_ref, methods=['GET'],
+                      responses=docs.success(docs.SOURCE_REF))
+    app.add_api_route('/emotion/piece/preview', create_preview, methods=['POST'],
+                      responses=docs.success(docs.PREVIEW))
     app.add_api_route('/emotion/piece/preview/{preview_id}',
-                      mutate_preview_visual, methods=['PATCH'])
+                      mutate_preview_visual, methods=['PATCH'],
+                      responses=docs.success(docs.PREVIEW))
     # Existing owner/revision-bound cleanup remains available after preview
     # generation is stopped; cancellation neither saves nor consumes quota.
     app.add_api_route('/emotion/piece/preview/{preview_id}',
-                      cancel_preview, methods=['DELETE'])
+                      cancel_preview, methods=['DELETE'],
+                      responses=docs.success(docs.CANCEL))
     register_app_bootstrap_routes(app)
     # Quota uses the existing preview flag and reports saved usage only;
     # can_save is display data, never permission to invoke the save operation.
-    app.add_api_route('/emotion/piece/quota', read_quota, methods=['GET'])
-    app.add_api_route('/emotion/piece/save', save_preview, methods=['POST'])
-    app.add_api_route('/emotion/piece/history', owner_history, methods=['GET'])
-    app.add_api_route('/emotion/piece/{piece_id}/export', owner_export, methods=['GET'])
-    app.add_api_route('/emotion/piece/{piece_id}/export-receipt', owner_export_receipt, methods=['POST'])
-    app.add_api_route('/emotion/piece/{piece_id}/image-use', owner_image_use, methods=['POST'])
+    app.add_api_route('/emotion/piece/quota', read_quota, methods=['GET'],
+                      responses=docs.success(docs.QUOTA))
+    app.add_api_route('/emotion/piece/save', save_preview, methods=['POST'],
+                      responses=docs.success(docs.SAVE))
+    app.add_api_route('/emotion/piece/history', owner_history, methods=['GET'],
+                      responses=docs.success(docs.HISTORY))
+    app.add_api_route('/emotion/piece/{piece_id}/export', owner_export, methods=['GET'],
+                      responses=docs.success(docs.DETAIL))
+    app.add_api_route('/emotion/piece/{piece_id}/export-receipt', owner_export_receipt, methods=['POST'],
+                      responses=docs.success(docs.EXPORT_RECEIPT))
+    app.add_api_route('/emotion/piece/{piece_id}/image-use', owner_image_use, methods=['POST'],
+                      responses=docs.success(docs.IMAGE_USE))
     app.add_api_route('/emotion/piece/{piece_id}/appearance', owner_saved_appearance, methods=['GET'])
     app.add_api_route('/emotion/piece/{piece_id}/appearance', owner_saved_appearance, methods=['PATCH'])
     # Keep static paths before the owner-ID path. Shared composition also
     # preserves its additional static legacy paths before this same route.
-    app.add_api_route('/emotion/piece/{piece_id}', owner_detail, methods=['GET'])
-    app.add_api_route('/emotion/piece/{piece_id}', owner_delete, methods=['DELETE'])
-    app.add_api_route('/emotion/piece/{piece_id}/visibility', owner_visibility, methods=['PATCH'])
+    app.add_api_route('/emotion/piece/{piece_id}', owner_detail, methods=['GET'],
+                      responses=docs.success(docs.DETAIL))
+    app.add_api_route('/emotion/piece/{piece_id}', owner_delete, methods=['DELETE'],
+                      responses=docs.success(docs.DELETE))
+    app.add_api_route('/emotion/piece/{piece_id}/visibility', owner_visibility, methods=['PATCH'],
+                      responses=docs.success(docs.VISIBILITY))
     return app

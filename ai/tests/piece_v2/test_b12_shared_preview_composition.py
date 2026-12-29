@@ -30,7 +30,7 @@ import piece_v2_preview_service as real_preview_service
 import piece_v2_runtime_control as runtime
 import piece_v2_source_ref_http as source_api
 # Save imports its typed handoff before wire installs its source-only stub.
-import piece_v2_save_service
+import piece_v2_save_service  # noqa: F401
 from api_contract_registry import get_contract_entry, iter_public_api_contracts
 from piece_v2_contract import PieceContractError
 import test_b14a_piece_v2_runtime_control as runtime_cases
@@ -118,9 +118,35 @@ def no_network(monkeypatch):
     assert attempts == []
 
 
+def synthetic_consent(monkeypatch, sessions):
+    # Keep the real account-bound middleware; provide only its remote lookups.
+    import health_consent_middleware as gate
+
+    async def resolve(token):
+        return sessions.get(token)
+
+    async def receipt(user_id):
+        assert user_id in sessions.values()
+        return {'version': 'fixture', 'revision': 1}
+
+    monkeypatch.setattr(gate, 'resolve_user_id_verified_fresh', resolve)
+    monkeypatch.setattr(gate, 'require_consent', receipt)
+
+
+def assert_missing_auth(response, kind='shared'):
+    assert response.status_code == 401
+    if kind == 'shared':
+        assert response.json() == {'detail': 'Unauthorized'}
+        assert response.headers['cache-control'] == 'private, no-store'
+        assert 'x-cocolon-contract-id' not in response.headers
+    else:
+        assert response.json() == {'code': 'PIECE_AUTH_REQUIRED'}
+        assert response.headers['www-authenticate'] == 'Bearer'
+
+
 @pytest.fixture
 def shared_env(monkeypatch, wire):
-    # Keep shared middleware installed; replace only its external auth lookup.
+    synthetic_consent(monkeypatch, {AUTH.removeprefix('Bearer '): OWNER})
     async def no_active_user(_token):
         return None
     monkeypatch.setattr(active_touch, 'resolve_user_id_verified_cached', no_active_user)
@@ -214,14 +240,17 @@ def test_candidate_retires_legacy_draft_writes_without_delegation(shared_env, mo
                               content=b'SYNTHETIC PRIVATE INVALID JSON')
                 # A generic owner-ID GET/DELETE may yield 405 rather than 404;
                 # neither response dispatches a legacy or v2 write handler.
-                assert result.status_code in (404, 405)
+                if headers:
+                    assert result.status_code in (404, 405)
+                else:
+                    assert_missing_auth(result)
                 assert 'x-cocolon-contract-id' not in result.headers
                 assert 'SYNTHETIC PRIVATE' not in result.text
     assert shared_env['auth'] == shared_env['source'] == shared_env['service'] == shared_env['rpc'] == 0
     assert shared_env['quota_calls'] == shared_env['submit'] == 0
 
 
-def test_default_factory_keeps_legacy_draft_writes_and_contracts(shared_env):
+def test_default_factory_keeps_registered_writes_with_retired_reflection_contracts(shared_env):
     before = [(m, p, r.endpoint) for m, p, r in routes(shared.app)]
     registry = iter_public_api_contracts()
     candidate()
@@ -230,8 +259,10 @@ def test_default_factory_keeps_legacy_draft_writes_and_contracts(shared_env):
         keys = Counter((method, path) for method, path, _ in routes(default))
         schema = default.openapi()['paths']
         for path in LEGACY_DRAFT_WRITES:
-            assert keys[('POST', path)] == 1
-            assert 'post' in schema[path]
+            # Retired reflection aliases survive only as registry metadata.
+            registered = path.startswith('/emotion/piece/')
+            assert keys[('POST', path)] == int(registered)
+            assert ('post' in schema.get(path, {})) is registered
             entry = get_contract_entry(method='POST', path=path)
             assert entry is not None and entry.contract_id.endswith('.v1')
         assert not any(runtime.piece_feature_flags_for_app(default).values())
@@ -302,8 +333,8 @@ def test_contract_selection_is_per_app_even_when_runtime_is_switched_off(shared_
     app = candidate()
     for selected, version in [(shared.app, 'v1'), (app, 'v2'),
                               (shared.create_application(), 'v1')]:
-        result = send(selected, 'POST', PREVIEW_PATH, headers={}, json={})
-        assert result.status_code in (401, 422)
+        result = send(selected, 'POST', PREVIEW_PATH, json={'unexpected': 'invalid'})
+        assert result.status_code == (400 if version == 'v2' else 422)
         assert result.headers['x-cocolon-contract-id'] == 'emotion.piece.preview.' + version
     app.state.piece_v2_runtime = {}
     stopped = send(app, 'POST', PREVIEW_PATH, json=preview_request())
@@ -345,8 +376,7 @@ def test_explicit_empty_candidate_is_off_and_does_not_parse_private_body(shared_
 @pytest.mark.parametrize('method,path', [('GET', SOURCE_PATH), ('POST', PREVIEW_PATH), ('PATCH', VISUAL_PATH)])
 def test_shared_candidate_preserves_auth_before_feature_checks(shared_env, method, path):
     result = send(candidate(preview_ready=False), method, path, headers={}, json={})
-    assert result.status_code == 401 and result.json() == {'code': 'PIECE_AUTH_REQUIRED'}
-    assert result.headers['www-authenticate'] == 'Bearer'
+    assert_missing_auth(result)
     assert shared_env['source'] == shared_env['service'] == shared_env['rpc'] == 0
 
 
@@ -414,26 +444,25 @@ def test_shared_lifespan_closes_client_once_even_on_error(shared_env, monkeypatc
 
 def test_visual_contract_is_selected_only_by_explicit_candidate(shared_env):
     for app in (shared.app, shared.create_application()):
-        result = send(app, 'PATCH', VISUAL_PATH, headers={})
+        result = send(app, 'PATCH', VISUAL_PATH)
         assert result.status_code == 404
         assert 'x-cocolon-contract-id' not in result.headers
     assert get_contract_entry(method='PATCH', path=VISUAL_ROUTE) is None
     entry = get_contract_entry(method='PATCH', path=VISUAL_ROUTE, piece_preview=True)
     assert entry.contract_id == 'emotion.piece.preview.visual.v2'
     app = candidate(preview_ready=False)
-    for headers, status, code in [({}, 401, 'PIECE_AUTH_REQUIRED'),
-            ({'Authorization': AUTH}, 503, 'PIECE_FEATURE_DISABLED')]:
-        result = send(app, 'PATCH', VISUAL_PATH, headers=headers,
-                      content=b'SYNTHETIC INVALID PRIVATE BODY')
-        assert result.status_code == status and result.json() == {'code': code}
-        assert result.headers['x-cocolon-contract-id'] == entry.contract_id
-        assert result.headers['cache-control'] == 'no-store'
+    body = b'SYNTHETIC INVALID PRIVATE BODY'
+    assert_missing_auth(send(app, 'PATCH', VISUAL_PATH, headers={}, content=body))
+    result = send(app, 'PATCH', VISUAL_PATH, headers={'Authorization': AUTH}, content=body)
+    assert result.status_code == 503 and result.json() == DISABLED
+    assert result.headers['x-cocolon-contract-id'] == entry.contract_id
+    assert result.headers['cache-control'] == 'no-store'
     assert shared_env['quota_calls'] == shared_env['source'] == shared_env['service'] == shared_env['rpc'] == 0
 
 
 def test_cancel_contract_is_candidate_only_and_keeps_cleanup_after_preview_stop(shared_env, monkeypatch):
     for app in (shared.app, shared.create_application()):
-        result = send(app, 'DELETE', VISUAL_PATH, headers={})
+        result = send(app, 'DELETE', VISUAL_PATH)
         assert result.status_code == 404
         assert 'x-cocolon-contract-id' not in result.headers
     assert get_contract_entry(method='DELETE', path=VISUAL_ROUTE) is None
@@ -465,6 +494,7 @@ def owner_env(monkeypatch):
     from cocolon_meaning_experience_engine.engine import MeaningExperienceEngine
     from piece_v2_source_adapter import PieceSavedSourceAdapter
     helper = runpy.run_path(str(Path(__file__).with_name('test_b07_piece_v2_owner_api.py')))
+    synthetic_consent(monkeypatch, {'synthetic-owner': helper['OWNER'], 'synthetic-viewer': helper['VIEWER']})
     state = {'rows': [helper['_row']()], 'reads': [], 'after_read': None,
              'helper': helper}
     async def verified(authorization):
@@ -608,7 +638,7 @@ def test_owner_candidate_requires_both_explicit_booleans_before_any_read(owner_e
     for path in ('history', owner_env['rows'][0]['id']):
         # Auth precedes OFF, which precedes untrusted query/body parsing.
         result = owner_get(app, path, headers={}, content=b'SYNTHETIC INVALID BODY')
-        assert result.status_code == 401 and result.json() == {'code': 'PIECE_AUTH_REQUIRED'}
+        assert_missing_auth(result, kind)
         result = owner_get(app, path, params={'owner': 'SYNTHETIC PRIVATE'})
         assert result.status_code == 503 and result.json() == DISABLED
         assert result.headers['cache-control'] == 'no-store'
@@ -644,12 +674,17 @@ def test_owner_flags_are_independent_and_project_only_effective_state(shared_env
     assert not any(runtime.piece_feature_flags_for_app(runtime.create_piece_preview_application()).values())
 
 
-def test_shared_owner_detail_does_not_shadow_existing_static_quota(shared_env):
+def test_shared_owner_detail_does_not_shadow_existing_static_quota(shared_env, monkeypatch):
+    import api_emotion_piece as old
+    monkeypatch.setattr(old, 'ResolveEmotionPieceAuthenticatedUserId', AsyncMock(return_value=OWNER))
+    monkeypatch.setattr(old, 'BuildEmotionPieceQuotaStatus', AsyncMock(return_value=dict(
+        subscription_tier='free', month_key='2026-10', published_count=0, can_publish=True)))
     app = owner_candidate('shared')
-    default = send(shared.app, 'GET', '/emotion/piece/quota', headers={})
-    candidate_response = send(app, 'GET', '/emotion/piece/quota', headers={})
-    assert candidate_response.status_code == 401
-    assert candidate_response.json() == {'code': 'PIECE_AUTH_REQUIRED'}
+    default = send(shared.app, 'GET', '/emotion/piece/quota')
+    assert default.status_code == 200
+    candidate_response = send(app, 'GET', '/emotion/piece/quota')
+    assert candidate_response.status_code == 503
+    assert candidate_response.json() == DISABLED
     assert default.headers['x-cocolon-contract-id'] == 'emotion.piece.quota.v1'
     assert candidate_response.headers['x-cocolon-contract-id'] == 'emotion.piece.quota.v2'
     counts = Counter((method, path) for method, path, _ in routes(app))
@@ -657,7 +692,7 @@ def test_shared_owner_detail_does_not_shadow_existing_static_quota(shared_env):
         assert counts[('GET', path)] == 1
         assert get_contract_entry(method='GET', path=path) is None
     for path in ('history', INPUT):
-        result = send(shared.app, 'GET', '/emotion/piece/' + path, headers={})
+        result = send(shared.app, 'GET', '/emotion/piece/' + path)
         assert result.status_code == 404
         assert 'x-cocolon-contract-id' not in result.headers
 
@@ -673,7 +708,7 @@ def test_owner_delete_requires_explicit_read_and_delete_readiness(owner_env, kin
     path = '/emotion/piece/' + owner_env['rows'][0]['id']
     assert runtime.piece_feature_flags_for_app(app)['piece_v2_delete_enabled'] is False
     unauth = send(app, 'DELETE', path, headers={}, content=b'SYNTHETIC PRIVATE INVALID JSON')
-    assert unauth.status_code == 401 and unauth.json() == {'code': 'PIECE_AUTH_REQUIRED'}
+    assert_missing_auth(unauth, kind)
     stopped = send(app, 'DELETE', path, headers={'Authorization': 'Bearer synthetic-owner'},
                    content=b'SYNTHETIC PRIVATE INVALID JSON')
     assert stopped.status_code == 503 and stopped.json() == DISABLED
@@ -720,7 +755,9 @@ def test_owner_recovery_delete_reuses_terminal_without_source_or_artifact_read(
     assert not any(runtime.piece_feature_flags_for_app(shared.app).values())
 
 
-def test_owner_recovery_bootstrap_projects_deletion_and_dependency_stop(shared_env):
+def test_owner_recovery_bootstrap_projects_deletion_and_dependency_stop(shared_env, monkeypatch):
+    import startup_snapshot_store
+    monkeypatch.setattr(startup_snapshot_store, 'get_startup_snapshot', AsyncMock(return_value={}))
     app = owner_candidate('shared', owner_delete_requested=True, owner_delete_ready=True)
     for path in ('/app/bootstrap', '/app/startup'):
         response = send(app, 'GET', path)
@@ -739,8 +776,7 @@ def test_composed_quota_is_preview_gated_and_auth_precedes_body(shared_env, kind
            else runtime.create_piece_preview_application(**settings))
     path = '/emotion/piece/quota'
     unauth = send(app, 'GET', path, headers={}, content=b'SYNTHETIC PRIVATE BODY')
-    assert unauth.status_code == 401 and unauth.json() == {'code': 'PIECE_AUTH_REQUIRED'}
-    assert unauth.headers['www-authenticate'] == 'Bearer'
+    assert_missing_auth(unauth, kind)
     off = send(app, 'GET', path, content=b'SYNTHETIC PRIVATE BODY')
     assert off.status_code == 503 and off.json() == DISABLED
     assert off.headers['cache-control'] == 'no-store'
@@ -903,3 +939,18 @@ def test_piece_request_performance_metrics_and_serialized_logs_omit_url_identifi
         assert all(snapshot['path'] == '/emotion/piece/{route}' for snapshot in observed)
         assert all('synthetic-sensitive' not in json.dumps(snapshot) for snapshot in observed)
 
+
+
+@pytest.mark.parametrize('path', [PREVIEW_PATH, SAVE_PATH])
+def test_no_consent_stops_piece_before_body_or_generation(shared_env, monkeypatch, path):
+    import health_consent_middleware as gate
+
+    check = AsyncMock(side_effect=gate.ConsentRequired())
+    monkeypatch.setattr(gate, 'require_consent', check)
+    app = candidate(save_requested=True, save_ready=True)
+    result = send(app, 'POST', path, content=b'SYNTHETIC PRIVATE INVALID JSON')
+    check.assert_awaited_once_with(OWNER)
+    assert result.status_code == 403 and result.json() == {'detail': 'health_consent_required'}
+    assert result.headers['cache-control'] == 'private, no-store'
+    assert 'x-cocolon-contract-id' not in result.headers
+    assert shared_env['source'] == shared_env['service'] == shared_env['rpc'] == 0

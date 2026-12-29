@@ -13,12 +13,22 @@ from typing import NamedTuple
 
 from .observation_setting import _single_setting
 
+# Bound the whole name, not an arbitrary prefix. A name of a person,
+# a quoted statement or a plan must never become our writer's action.
+_SESSION = (
+    r"(?:(?:英会話|英語|中国語|韓国語|日本語|数学|理科|歴史|プログラミング|簿記|デザイン|"
+    r"写真|料理|お菓子作り|パン作り|陶芸|絵画|書道|手芸|編み物|ダンス|ヨガ|水泳|テニス|"
+    r"音楽|歌|合唱|合奏|ピアノ|ギター|バイオリン|ヴァイオリン|ウクレレ)の"
+    r"(?:体験会|体験授業|体験レッスン|体験教室|教室|レッスン|授業|練習会|練習|勉強会|発表会|講習会|講座|研修|セミナー)|"
+    r"(?:チーム|部署|部活|サークル|委員会|プロジェクト)の(?:会議|打ち合わせ|ミーティング|練習会|発表会)|"
+    r"(?:新人|新入社員|社内|防災|防犯|接客|救命|安全|リーダー)研修|個人面談|三者面談|進路面談)"
+)
 _EVENT = re.compile(
-    r"(?P<end>(?:初めての|最後の|今日の|今学期の|今年の|今週の)?"
+    rf"(?P<end>{_SESSION}|(?:初めての|最後の|今日の|今学期の|今年の|今週の)?"
     r"(?:面談|面接|試験|テスト|発表会|発表|演奏会|コンサート|プレゼン|実習|研修|練習|部活|試合|大会|合宿|"
     r"授業|講義|レッスン|練習会|ゼミ|セミナー|講座|講習会|読書会|勉強会|交流会|説明会|体験会|懇親会|送別会|歓迎会|同窓会|食事会|卒業式|入学式|展示会|展覧会|公演|文化祭|学園祭|イベント|会議|打ち合わせ|プロジェクト))"
     r"が終わ(?:った|りました)|"
-    r"(?P<outing>会議|打ち合わせ|練習会|レッスン|ゼミ|セミナー|授業|講義|読書会|講座|講習会|勉強会|交流会|説明会|体験会|懇親会|同窓会|歓迎会|送別会|食事会|演奏会|発表会|研修|大会|イベント)"
+    rf"(?P<outing>{_SESSION}|会議|打ち合わせ|練習会|レッスン|ゼミ|セミナー|授業|講義|読書会|講座|講習会|勉強会|交流会|説明会|体験会|懇親会|同窓会|歓迎会|送別会|食事会|演奏会|発表会|研修|大会|イベント)"
     r"に参加し(?:た|ました)|"
     r"(?P<since>久しぶりに|初めて)?(?P<met>友達|友人|同僚|先生|先輩|後輩|家族|仲間|同級生)(?:と|に)会(?:った|いました)|"
     r"(?P<role>リーダー|班長|部長|進行役|代表|司会|発表|幹事|当番|新しい仕事)を任され(?:た|ました)|"
@@ -167,6 +177,17 @@ def _moment(part, selected):
 
 
 def _event(match, category):
+    session = match["end"] or match["outing"]
+    if session and re.fullmatch(_SESSION, session):
+        if match["outing"]:
+            setting = {"仕事": "お仕事で", "趣味": "趣味で"}.get(category, "")
+            if category == "学習" and session.endswith(
+                ("体験会", "発表会", "練習会", "研修")
+            ):
+                setting = "勉強の一環で"
+            return setting + session + "に参加した"
+        setting = {"仕事": "お仕事の", "趣味": "趣味の"}.get(category, "")
+        return setting + session + "が終わった"
     if match["end"]:
         title = match["end"]
         if title in (
@@ -339,7 +360,46 @@ def _subject(seq):
     )
 
 
+def _session_question(seq, moment):
+    """Name the activity on the first turn. On the return to an earlier
+    feeling, use the time or part of the event that has not been explained."""
+    title = _subject(seq)
+    if not re.fullmatch(_SESSION, title) or _before_event(seq.early.time):
+        return
+    when = moment.time
+    if moment is seq.early:
+        if when in ("前半は", "最初は") and moment.stem == "緊張":
+            return title.split("の")[-1] + "の" + when + "、何に緊張していましたか？"
+        if when == "最初は" and moment.mood == "怒り":
+            return (
+                "最初は、何に"
+                + moment.stem
+                + ("ちましたか？" if moment.stem == "腹が立" else "しましたか？")
+            )
+        return moment.question()
+    if when.startswith(("帰り", "帰って", "帰宅")):
+        if when == "帰り道は" and moment.stem == "寂し" and moment.ending == "かった":
+            return f"{title}の帰り道、何を寂しく感じましたか？"
+        return moment.question()
+    if when.startswith(("後半", "途中", "終盤", "最後", "終わる")):
+        if moment.stem == "楽し" and moment.ending == "かった":
+            if when == "後半は":
+                return f"{title}で、後半に楽しかったのはどんなことでしたか？"
+            return title + "で、" + moment.question()
+        if moment.ending == "くなった" and when == "途中から":
+            return f"{title}で、途中から{moment.stem}くなったのは何がきっかけでしたか？"
+        if moment.mood == "平穏" and moment.ending.endswith("た"):
+            if when.startswith("終わる"):
+                return f"{title}が終わる頃、何に{moment.stem}しましたか？"
+            if when in ("後半は", "最後は", "終盤は"):
+                return f"{title}の{when}、何に{moment.stem}しましたか？"
+            return f"{title}で、" + moment.question()
+    return moment.question()
+
+
 def _question(seq, moment):
+    if prompt := _session_question(seq, moment):
+        return prompt
     if seq.early.time == "前半は" and seq.event.endswith("に参加した"):
         topic = _subject(seq)
         if moment is seq.early or moment.time.startswith("後半"):
@@ -422,6 +482,10 @@ _PERFORMED = (
     r"(?:曲|課題曲|楽曲|一曲|伴奏|ピアノ|ギター|バイオリン|ヴァイオリン|ベース|ウクレレ)[をが]"
     r"(?:最後まで|通して|止まらずに|間違えずに|一人で|初めて|うまく|ちゃんと)?弾けた"
 )
+_LANGUAGE = r"(?:英語|日本語|韓国語|中国語)"
+_CONVERSATION = rf"(?:同僚と|先生と|先輩と|友達と|仲間と|みんなで)?(?:初めて|自分から)?{_LANGUAGE}で(?:話せた|質問できた|発表できた)"
+_CRAFT = r"(?:初めて|一人で|自分で|やっと|ようやく)?(?:お?皿|お?茶碗|カップ|湯のみ|湯呑み|作品|パン|ケーキ|クッキー|お菓子|マフラー)[をが](?:作れた|できた|焼けた|編めた)"
+_GROUP = r"(?:みんなで|一緒に|二人で|友達と|仲間と|同僚と|先輩と)"
 _CAUSE = re.compile(
     rf"(?P<focus>{_PART}か)(?:どうか)?(?:が)?(?:心配|不安)(?P<tense>でした|だった|です)?(?:からです)?|"
     rf"(?P<reason>{_PERFORMED}|{_PART}(?:できた|いた|なった|なかった|届いた|くれた|解けた|終わった|られた|"
@@ -436,7 +500,9 @@ _ENDING = (
     r"(?:予定通りに?|無事に|時間通りに?|定刻に|時間内に|早く|やっと|ようやく)終わった"
 )
 _BRIEF_REASON = re.compile(
-    rf"(?P<reason>{_PERFORMED}|{_ENDING}|"
+    rf"(?P<reason>{_PERFORMED}|{_ENDING}|{_CONVERSATION}|{_CRAFT}|{_GROUP}歌えた|"
+    r"(?:最後まで|通して)(?:曲|課題曲)[をが]弾けた|"
+    r"(?:何度も)?形が崩れた|(?:みんなに|先生に|同僚に|先輩に)意見を聞いてもらえた|"
     r"(?:みんなで|一緒に|二人で|友達と|仲間と|同僚と|先生と|先輩と|自分から|一人で)?"
     r"(?:ゆっくり|最後まで|初めて)?(?:話せた|話ができた|質問できた|演奏できた|練習できた|発表できた|参加できた|問題を解けた|課題を解けた)|"
     r"(?:話|意見|発言)を(?:聞いてもらえた|聞いてもらえなかった|聞いてくれた|聞いてくれなかった)|"
@@ -444,10 +510,10 @@ _BRIEF_REASON = re.compile(
     r"(?:手順|やり方|使い方|解き方)を(?:覚えられた|思い出せた)|"
     r"(?:何度も)?(?:同じところで|同じ場所で)?(?:何度も)?失敗した|"
     r"誤解が解けた|(?:予定|方針|日程|時間)が決まった|何も決まらなかった|"
-    r"(?:(?:みんな|仲間|友達|同僚)に)?(?:毎日|もう)?会えなくなる|時間が足りなかった)(?:んだよ?|よ)?|"
+    r"(?:(?:みんな|仲間|友達|同僚)に)?(?:毎日|毎週|もう)?会えなくなる|時間が足りなかった)(?:んだよ?|よ)?|"
     r"(?P<focus>(?:知っている人がいる|時間が足りる|間に合う|(?:内容に)?ついていける|"
     r"(?:一人で|自分で|最後まで|うまく)?(?:話せる|弾ける|使える|答えられる|できる)|"
-    r"(?:実演|演奏|発表|質問|説明|準備)ができる|質問に答えられる)か)(?:どうか)?(?P<tense>です)?|"
+    r"(?:実演|演奏|発表|質問|説明|準備)ができる|質問に答えられる|(?:発音|英語|言葉)が通じる)か)(?:どうか)?(?P<tense>です)?|"
     rf"{_UNCLEAR}"
 )
 _WISH = re.compile(
@@ -578,6 +644,37 @@ def _third_after_anger(sequence, later):
         return "また練習するとしたら、何をやってみたいですか？"
 
 
+def _next_activity(seq, later, earlier):
+    """Follow the concrete activity they mentioned, never infer it from the title."""
+    if seq.late.mood == "平穏":
+        if re.fullmatch(
+            r"(?:手順|やり方|使い方|解き方)を(?:覚えられた|思い出せた)", later
+        ):
+            return f"その{later.partition('を')[0]}を試してみたい場面はありますか？"
+        if later.endswith("意見を聞いてもらえた"):
+            return "次の機会には、どんなことを話してみたいですか？"
+    if seq.late.mood == "悲しみ" and later.endswith("会えなくなる"):
+        return "これからも一緒にしたいことはありますか？"
+    if seq.late.mood != "喜び":
+        return
+    if re.fullmatch(_CONVERSATION, later):
+        language = re.search(_LANGUAGE, later)[0]
+        if earlier == "質問に答えられるか":
+            return f"次に{language}で話すとしたら、やってみたいことはありますか？"
+        return f"今度は{language}で、どんなことを話してみたいですか？"
+    if re.fullmatch(_CRAFT, later):
+        verb = (
+            "編んで"
+            if later.endswith("編めた")
+            else "焼いて"
+            if later.endswith("焼けた")
+            else "作って"
+        )
+        return f"次に{verb}みたいものはありますか？"
+    if re.fullmatch(r"(?:最後まで|通して)(?:曲|課題曲)[をが]弾けた", later):
+        return "次はどんなふうに演奏してみたいですか？"
+
+
 def prompt(scene, matches):
     if not matches or len(matches) >= 3 or any(m["unknown"] for m in matches):
         return
@@ -586,6 +683,10 @@ def prompt(scene, matches):
         # The earlier reaction is independent. Don't assume it persisted.
         return "pending_wish", _question(sequence, sequence.early)
     later = matches[0]["reason"] or matches[0]["focus"]
+    if re.fullmatch(_SESSION, _subject(sequence)) and (
+        specific := _next_activity(sequence, later, matches[1]["focus"])
+    ):
+        return "pending_priority", specific
     # A short reply can name what they did without naming a motive.
     # Keep already-issued questions for the longer forms replayable.
     if matches[0].re is _BRIEF_REASON:
@@ -710,7 +811,9 @@ def _earlier_ending(source, seq):
         and seq.early.stem == earlier.early.stem
         and seq.late.mood != earlier.late.mood
     ):
-        return f"前に参加した{_subject(seq)}の後半は、{earlier.late.wording}と話してくれましたね。"
+        title = _participation_title(seq)
+        label = "以前" + title if "参加した" in title else "前に参加した" + title
+        return f"{label}の後半は、{earlier.late.wording}と話してくれましたね。"
     if (
         not earlier
         or earlier.event != seq.event
@@ -794,7 +897,7 @@ def _clause(moment, evidence):
     if (
         moment.mood == "喜び"
         and cause.endswith("た")
-        and ("ことが" in cause or moment.stem == "楽し")
+        and ("ことが" in cause or moment.stem == "楽し" or moment.ending == "くなった")
     ):
         return head + cause[:-1] + "て、" + moment.wording
     if moment.mood == "怒り":
@@ -966,8 +1069,175 @@ def _before_and_after(seq, early, late, evidence):
     return body + _wish_line(wish)
 
 
+def _participation_title(seq):
+    """Use the category as the context for attending, not the reason for going."""
+    if not seq.event.endswith("に参加した"):
+        return
+    subject = _subject(seq)
+    for prefix in (
+        "お仕事での",
+        "お仕事で",
+        "趣味の",
+        "趣味で",
+        "勉強の場での",
+        "勉強の一環で",
+    ):
+        if subject.startswith(prefix):
+            activity = subject[len(prefix) :]
+            if prefix == "勉強の一環で" and "の" in activity:
+                topic, _, occasion = activity.partition("の")
+                return f"{topic}の勉強で参加した{occasion}"
+            lead = {
+                "お仕事での": "お仕事で",
+                "勉強の場での": "勉強で",
+                "趣味の": "趣味で",
+            }.get(prefix, prefix)
+            return lead + "参加した" + activity
+    return subject
+
+
+def _during_activity(seq, early, late, evidence):
+    """Focus a short reply on the change. Separate a concrete success from
+    a wish about next time, and keep a loss distinct from the good moment."""
+    if (
+        seq.early.time not in ("最初は", "前半は")
+        or not seq.late.ending.endswith("た")
+        or not seq.late.time.startswith(
+            ("後半", "途中", "最後", "終盤", "終わる", "帰り道")
+        )
+        or not seq.event.endswith(("に参加した", "が終わった"))
+    ):
+        return
+    title = _participation_title(seq) or _subject(seq)
+    lead = (
+        "、" if "参加した" in title else "の" if seq.early.time == "前半は" else "で、"
+    )
+    start = title + lead + early.replace("は、", "は", 1)
+    when = seq.late.time
+    if when == "途中から":
+        when += "は"
+    finish = when + late.removeprefix(seq.late.time).lstrip("、")
+    if seq.late.mood == "怒り" or evidence and evidence[-1]["unknown"]:
+        return
+    wish = evidence[2]["wish"] if len(evidence) == 3 else ""
+    reason = evidence[0]["reason"] if evidence else ""
+    change = f"{start}けれど、{finish}"
+    if seq.late.mood == "喜び" and seq.late.stem in ("楽し", "うれし"):
+        if not reason:
+            # Do not claim a first conversation or a successful exercise
+            # from attendance alone. The contrast may be enough.
+            if seq.early.mood == "不安" and seq.late.stem == "楽し":
+                if seq.early.level == "とても":
+                    return f"{change}と聞いて、Emlisもほっとしました。"
+                return f"{change}んですね。"
+            if seq.early.mood == "怒り" and seq.late.ending == "くなった":
+                return f"{change}と聞いて、Emlisもほっとしました。"
+            return change + "んですね。"
+        if wish and not wish.endswith("たい"):
+            # Keep the author's plan or request separate from a personal wish.
+            return
+        if re.fullmatch(_CONVERSATION, reason) or re.fullmatch(_CRAFT, reason):
+            if reason.startswith("初めて") and seq.late.time in (
+                "途中から",
+                "後半は",
+                "終盤は",
+                "最後は",
+            ):
+                if not wish:
+                    # A first success deserves its own sentence. It need
+                    # not be translated into an achievement or a lesson.
+                    if re.fullmatch(_CRAFT, reason):
+                        return (
+                            f"{reason}こと、Emlisも一緒に喜びたいです。"
+                            f"{start}けれど、{when}{seq.late.wording}んですね。"
+                        )
+                    return (
+                        f"{reason}んですね。{start}けれど、"
+                        f"{when}{seq.late.wording}と聞いて、Emlisまでうれしくなりました。"
+                    )
+                if seq.late.ending == "くなった":
+                    at = seq.late.time.removesuffix("は") + (
+                        "に" if seq.late.time.endswith("は") else ""
+                    )
+                    turn = f"{at}{seq.late.wording}のは、{reason}からだったんですね。"
+                else:
+                    turn = f"{when}{reason}ことが{seq.late.wording}んですね。"
+                if re.fullmatch(_CONVERSATION, reason):
+                    if (
+                        seq.late.stem == "楽し"
+                        and reason.endswith("話せた")
+                        and wish.endswith("自己紹介もしたい")
+                    ):
+                        language = re.search(_LANGUAGE, reason)[0]
+                        return f"{start}けれど、{turn}「{wish}」という言葉からも、{language}で話す楽しさが伝わってきます。"
+                    return f"{start}けれど、{turn}「{wish}」という今の気持ちを、Emlisも応援しています。"
+                return f"{start}けれど、{turn}「{wish}」と聞いて、Emlisも楽しみになりました。"
+            if not wish:
+                if seq.late.ending == "かった":
+                    return f"{start}けれど、{when}{reason}ことが{seq.late.wording}んですね。"
+                return f"{start}んですね。{finish}と聞けて、Emlisもうれしいです。"
+            if (
+                seq.early.stem == "緊張"
+                and evidence[1]["focus"] == "質問に答えられるか"
+                and re.fullmatch(r"(?:今度は|次は)、?自分から質問したい", wish)
+            ):
+                return f"{change}んですね。今は「{wish}」と、質問する側にも気持ちが向いているのが伝わってきます。"
+            return f"{change}んですね。{wish}というお気持ち、Emlisも応援しています。"
+        if not wish and re.fullmatch(
+            rf"{_GROUP}(?:演奏できた|練習できた|歌えた|問題を解けた|話せた)", reason
+        ):
+            if seq.late.ending == "かった":
+                return (
+                    f"{start}けれど、{when}{reason}ことが{seq.late.wording}んですね。"
+                )
+            return f"{change}んですね。"
+        if re.fullmatch(r"(?:最後まで|通して)(?:曲|課題曲)[をが]弾けた", reason):
+            if not wish:
+                if seq.late.time == "途中から":
+                    return f"{start}けれど、途中から{seq.late.wording}のは、{reason}からだったんですね。"
+                return f"{change}んですね。"
+            return f"{change}んですね。{wish}という気持ちを、Emlisも応援しています。"
+    if seq.late.mood == "平穏" and seq.early.mood == "不安":
+        echo = "安心しました。" if seq.late.stem == "ほっと" else "ほっとしました。"
+        if not reason:
+            if seq.early.level == "とても":
+                return f"{change}と聞いて、Emlisも{echo}"
+            return change + "んですね。"
+        if re.fullmatch(r"(?:予定|方針|日程|時間)が決まった", reason):
+            return change + "んですね。" + (_wish_line(wish) if wish else "")
+        if re.fullmatch(
+            r"(?:手順|やり方|使い方|解き方)を覚えられた|(?:みんなに|先生に|同僚に|先輩に)意見を聞いてもらえた",
+            reason,
+        ):
+            if wish:
+                if reason.endswith("意見を聞いてもらえた") and wish.endswith(
+                    "提案したい"
+                ):
+                    return f"{change}んですね。「{wish}」という言葉から、ご自分の考えを伝えたい気持ちも感じました。"
+                return change + "んですね。" + _wish_line(wish)
+            return f"{change}と聞いて、Emlisも{echo}"
+    if seq.late.mood == "悲しみ" and when == "帰り道は" and seq.early.mood == "喜び":
+        if (
+            wish
+            and reason
+            and reason.endswith("会えなくなる")
+            and re.fullmatch(r"また(?:みんなで|仲間と|一緒に)歌いたい", wish)
+            and re.fullmatch(_GROUP + "歌えた", evidence[1]["reason"] or "")
+        ):
+            return (
+                f"{change}んですね。{wish}という言葉からも、"
+                "一緒に歌う時間への思いが伝わってきます。"
+            )
+        if not wish:
+            if not reason and seq.late.level == "とても":
+                return f"{start}ことも、{finish}ことも、Emlisに伝わってきました。"
+            return change + "んですね。"
+
+
 def _change_in_context(seq, early, late, evidence):
     """Connect each answer to the moment it explained; don't name a culprit."""
+    if activity := _during_activity(seq, early, late, evidence):
+        return activity
     if (
         seq.early.time == "最初は"
         and seq.event.endswith("が終わった")
@@ -1133,6 +1403,9 @@ def _compose(seq, evidence):
 def _with_history(seq, earlier, body):
     if seq.event.endswith("に参加した"):
         body = body.removeprefix(seq.event[:-1] + "て、")
+        title = _participation_title(seq)
+        for sep in ("、", "の"):
+            body = body.replace(title + sep + "前半は", "前半は", 1)
     return earlier + "今回は、" + body
 
 
@@ -1562,13 +1835,13 @@ def chart(current, reply, comparison, score):
         and set(changed) == {"不安", "喜び"}
         and stronger("喜び") != stronger("不安")
     ):
-        when = "この日のひとつ前の記録" if comparison["same_day"] else "前日の記録"
+        when = "ひとつ前の記録" if comparison["same_day"] else "前日の記録"
         shift = (
             "不安が小さく、喜びが大きかった"
             if stronger("喜び")
             else "喜びが小さく、不安が大きかった"
         )
-        return reply + "\n\n" + f"{when}と比べると、今回は{shift}んですね。"
+        return reply + "\n\n" + f"{when}よりも、今回は{shift}んですね。"
     if len(changed) == 2 and stronger(changed[0]) != stronger(changed[1]):
         more, less = sorted(changed, key=stronger, reverse=True)
         if "平穏" in changed:

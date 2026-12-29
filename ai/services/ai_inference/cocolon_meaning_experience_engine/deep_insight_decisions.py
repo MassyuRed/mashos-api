@@ -110,7 +110,6 @@ def _before_reply(check):
         r"(?:てから|た(?:(?:あと|後)に?|(?:上|うえ)で))、?)?")
 
 
-_BEFORE_REPLY = _before_reply(_CALENDAR_CHECK)
 # A room or list of chores is something the writer checked, not the
 # reason for their choice. Require the chore named in the original request.
 _MEAL_TASK = re.compile(r"(?:料理|夕食作り|食事の準備)")
@@ -123,9 +122,14 @@ _HOUSE_CHECK = rf"(?:{_HOUSE_DETAIL}(?:と{_HOUSE_TIME})?|{_HOUSE_TIME}と{_HOUS
 _REQUEST_CHECK = _before_reply(rf"(?:{_CALENDAR_CHECK}|{_HOUSE_CHECK}|{_MEAL_CHECK})")
 _ANSWER = _REQUEST_CHECK + r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))"
 _INVITATION_DECISION = re.compile(r"(?:行く|行かない|参加する|参加しない)(?:ことにし|と決め)(?:た|ました)")
+# Daylight belongs to the invitation the writer considered. A time
+# they checked is neither a deadline nor an explanation for their reply.
+_DAYLIGHT = r"(?:(?:当日|現地)の)?(?:日の入り|日没|日の出)(?:の)?(?:時刻|時間)"
+_WALK_CHECK = rf"(?:{_DAYLIGHT}(?:と(?:{_OUTING_DETAILS}|{_LOGISTICS}))?|(?:{_OUTING_DETAILS}|{_LOGISTICS})と{_DAYLIGHT})を(?:確認し|調べ|確かめ)"
+_INVITATION_CHECK = _before_reply(rf"(?:{_CALENDAR_CHECK}|{_WALK_CHECK})")
 _INVITED = re.compile(
     rf"(?P<first>{_SELF})?(?P<who>{_INVITER})(?:に|から)(?P<task>{_INVITED_ACTIVITY})(?:に|へ)誘われ"
-    rf"(?:(?:た|ました)。|て、?|、|た(?:が|けど|けれども?)、)(?P<last>{_SELF})?" + _BEFORE_REPLY +
+    rf"(?:(?:た|ました)。|て、?|、|た(?:が|けど|けれども?)、)(?P<last>{_SELF})?" + _INVITATION_CHECK +
     r"(?P<reply>(?:(?:その)?お?誘いを)?(?:断った|断りました|お断りした|お断りしました)|"
     r"(?:(?:その)?お?誘いに)?応じ(?:た|ました)|"
     rf"(?:行く|参加する|行かない|参加しない)と(?:返事を?し|返信し|答え|伝え)(?:た|ました)|{_INVITATION_DECISION.pattern})")
@@ -356,6 +360,14 @@ class InvitationReply(TaskReply):
     def decision_only(self):
         return _INVITATION_DECISION.fullmatch(self.act) is not None
 
+    @property
+    def checked_reply(self):
+        # In one sentence, the draft can repeat just the check and reply.
+        # Keep the exact conjunction, speaker and response from the record.
+        if self.checked and (match := _INVITED.fullmatch(self.quote)) and match["check"]:
+            return self.quote[match.start("check"):]
+        return ""
+
     def review(self):
         step = {"判断の前にしたこと": self.checked} if self.checked else {}
         return {**step, "誘った人": self.requester, "誘いの内容": self.task,
@@ -381,6 +393,9 @@ def _invitation_reply(text, parts):
         return ()
     speakers = {actor.rstrip("、")[:-1] for actor in match.group("first", "last") if actor}
     who, task, act = match.group("who", "task", "reply")
+    if (match["check"] and re.fullmatch(_WALK_CHECK, match["check"])
+            and task not in ("散歩", "散策", "ハイキング", "登山", "山登り")):
+        return ()
     # A final 行くと伝えた has an explicit speaker and a closed reply.
     # Check the rest for quotations, corrections or another speaker.
     context = text[:match.start("reply")] if "と伝え" in act else text

@@ -255,6 +255,12 @@ _COOKING_REASON = re.compile(
     r'(?:作れそうだった|作れそうになかった|作れると思った|用意できそうだった)'
     r'|(?:食材|材料)が(?:足りなかった|そろっていた|揃っていた|残っていた)'
     r'|(?:家族|子ども)と一緒に食べたかった|(?:夕食|食事)の時間に(?:間に合いそうだった|間に合いそうになかった)')
+_EXERCISE_PRIORITY = re.compile(
+    r'(?:(?:その日の|自分の)?(?:体調|疲れ具合|予定|生活リズム)|睡眠時間|天気|気温|暑さ|寒さ|明るさ|日没の時刻'
+    r'|(?:仕事|家事|食事|家族|ほかの用事|前後)の(?:予定|時間)|(?:続けやすさ|動きやすさ|混み具合)'
+    r'|(?:無理なく続けられる|時間に余裕がある|ほかの予定に響かない|明るいうちに帰れる)か(?:どうか)?)')
+_DAYLIGHT_REASON = re.compile(
+    r'(?:暗くなる前|日没まで|日の入りまで|明るいうち)に(?:帰れ|戻れ|歩き終われ)(?:そうだった|そうになかった)')
 _MEAL_PRIORITY = re.compile(
     r'(?:調理時間|調理にかかる時間|栄養(?:の)?バランス|栄養|家族の好み|家族の希望|食べたいもの|'
     r'(?:家にある|残っている|手元の|冷蔵庫の)?食材|洗い物の少なさ|片付けのしやすさ|作りやすさ|費用|食費)')
@@ -353,9 +359,11 @@ def _record_reasons(question, text):
     extra = None
     if isinstance(question, str) and 'に誘われ' in question and question.endswith('のはなぜですか？'):
         extra = _invitation_reason
-        if re.search(_WALKING_EVENTS + 'に誘われ', question):
+        if re.search(r'(?:散歩|散策|ハイキング|登山|山登り)に誘われ', question):
+            walking = re.search(_WALKING_EVENTS + 'に誘われ', question)
             def extra(clause):
-                return _invitation_reason(clause) or re.fullmatch(_WALKING_WEATHER, clause)
+                return (_invitation_reason(clause) or _DAYLIGHT_REASON.fullmatch(clause)
+                        or (walking and re.fullmatch(_WALKING_WEATHER, clause)))
         elif re.search(_FOOD_EVENTS + 'に誘われ', question):
             def extra(clause):
                 return _invitation_reason(clause) or re.fullmatch(_PAST_DISH, clause)
@@ -573,7 +581,7 @@ def _same_limit_kind(old, new):
                                _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK,
                                _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK, _EXPECTATION_CHECK, _LEARNING_CHECK,
                                _SHARE_CHECK, _CHORE_CHECK, _TOOLS_CHECK, _DEADLINE_CHECK, _DEADLINE_CHANGE,
-                               _MEAL_CUE, _MEAL_PRIORITY))
+                               _MEAL_CUE, _MEAL_PRIORITY, _EXERCISE_PRIORITY))
 
 
 def _cue_items(value, checks):
@@ -815,6 +823,10 @@ def _single_theme(theme, question, text):
         cue = re.sub(r'(?:を大切にしたい|を大切にします|を重視します|が大切)$', '', value)
         if _cue_items(cue, _SHARE_CHECK):
             return '誰かと一緒に暮らすとしたら', '家事を分担するときに気を配りたいの', cue
+    if matches('move', 'priority'):
+        cue = re.sub(r'(?:を(?:基準にし|目安にし|重視し|優先し)(?:ます|たい)|が決め手)$', '', value)
+        if _cue_items(cue, _EXERCISE_PRIORITY):
+            return '運動できる時間帯がいくつかあるとき', '運動する時間帯を選ぶときの決め手', cue
     if matches('meal', 'priority'):
         cue = re.sub(r'を(?:基準にし|大切にし|重視し|優先し)(?:ます|たい)$', '', value)
         if _cue_items(cue, _MEAL_PRIORITY):

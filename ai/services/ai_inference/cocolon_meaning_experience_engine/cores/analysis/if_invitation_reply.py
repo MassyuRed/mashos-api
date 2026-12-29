@@ -85,6 +85,9 @@ _CAUSE = r'(?=ので|ため|から[、。]|ですから|ですので|という�
 _COST_CLAIM = re.compile(
     r'予算(?:内|オーバー|を(?:超え(?:る|た|ている|ています|そう)|上回る)|に収ま(?:る|った|らない))'
     r'(?:です|な|だ)?' + _CAUSE)
+_DAYLIGHT_CLAIM = re.compile(
+    r'(?:暗くなる前|日没まで)に(?:は)?帰れ(?:る|ます|ない|ません|そうにない|そうにありません|そうにないです)'
+    + _CAUSE)
 _WEATHER_CLAIM = re.compile(
     r'(?:(?:雨|雪)(?:の予報|が降る(?:予報)?|が降りそう)|天気予報が(?:雨|雪)|'
     r'(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ)|'
@@ -112,6 +115,9 @@ def invitation_conflict(context, intent, limits, material, short_reasons):
     if (re.search(_PAST_COST, past)
             and set(_COST_CLAIM.findall(material)).difference(_COST_CLAIM.findall(current))):
         return '今回の誘いに返事をする前に、費用について何を確かめたいですか？'
+    if (re.search(r'(?:暗くなる前|日没まで)に帰れ(?:そうに|そうも)?なかった', past)
+            and set(_DAYLIGHT_CLAIM.findall(material)).difference(_DAYLIGHT_CLAIM.findall(current))):
+        return '今回の誘いに返事をする前に、帰る時間について先に確かめたいことはありますか？'
     if (re.search(_WALKING_WEATHER, past)
             and set(_WEATHER_CLAIM.findall(material)).difference(_WEATHER_CLAIM.findall(current))):
         return '今回の誘いに返事をする前に、天気について何を確かめたいですか？'
@@ -611,7 +617,73 @@ def _priority_questions(intent, limits, *, open_questions=False, home=None, arri
     return {}
 
 
-def invitation_views(rows, intent, *, reply_times=False, priorities=False, open_questions=False, home_by=False,
+# A wish to go is already an answer. The open issue is how to make room
+# for time off. Do not silently turn that wish into a wish to see the host.
+_REST_AND_OUTING = re.compile(
+    r'(?:自分も|私も|本当は|今回は)?行きたい(?:気持ちもある|のだ|んだ|です)?(?:けれども?|けど|が)、?'
+    r'(?P<rest>(?:一人|ひとり)で休む|家で(?:ゆっくりする|休む)|のんびりする)'
+    r'時間も(?:ほしい|欲しい|取りたい|大切にしたい)(?:です)?。'
+    r'(?:どう|どんなふうに)返事をするか考えたい(?:です)?。?')
+_TWO_WISHES = re.compile(
+    r'行きたい気持ちもある(?:けれども?|けど|が)、?'
+    r'(?P<rest>(?:一人|ひとり)で休み|家で(?:ゆっくりし|休み)|のんびりし)'
+    r'たい気持ちもあ(?:る|ります)。'
+    r'(?:どう|どんなふうに)返事をするか考えたい(?:です)?。?')
+
+
+def _balance_rest(intent, limits):
+    opening = _INVITED.match(intent)
+    wish = intent[opening.end():]
+    if direct := _REST_AND_OUTING.fullmatch(wish):
+        rest = direct['rest']
+    elif pair := _TWO_WISHES.fullmatch(wish):
+        stem = pair['rest']
+        rest = stem[:-1] + ('む' if stem.endswith('み') else 'する')
+    else:
+        return {}
+    # Keep the commitment and the preference distinct. A proposed return
+    # time must never become an asserted travel time or a guaranteed result.
+    limits = [reply_condition(field) for field in limits]
+    deadlines, returns = invitation_deadlines(limits), invitation_home_plans(limits)
+    if len(deadlines) > 1 or len(returns) > 1 or len(deadlines) + len(returns) != len(limits):
+        return {}
+    by = deadlines[0] if deadlines else ''
+    clock = ''
+    if returns:
+        time, prefer = returns[0]
+        clock = f'{time}までに帰りたいという希望' if prefer else f'{time}までに帰る予定'
+    activity = opening['activity']
+    event = (opening['day'] + 'の' if opening['day'] else '') + activity
+    peer = opening['peer']
+    detail = '帰りの移動時間'
+    if activity == '映画':
+        detail = '上映が終わる時刻と帰りの移動時間'
+    elif activity in _PERFORMANCES:
+        detail = '終演予定と帰りの移動時間'
+    elif activity == '散歩' or re.fullmatch(_WALKING_EVENTS, activity):
+        detail = '出発時刻と歩く時間'
+    first = f'{clock}も踏まえて、' if clock else ''
+    second = f'{clock}を踏まえ、' if clock else ''
+    if returns:
+        third = (f'{clock}も、{rest}時間も大切にしたいときは' if prefer else
+                 f'{time}までに帰っても{rest}時間が足りそうにないなら')
+    else:
+        third = f'{rest}時間が十分に取れそうにないなら'
+    return {
+        '休む時間を残す自分':
+            f'{rest}時間をどれくらい残したいか、先に決めます。{first}{event}に行く場合の'
+            f'{detail}を確かめ、{by}返事をします。休む時間も予定に入れてみると、どんな返事ができそうですか？',
+        '自分の希望を確かめる自分':
+            f'{event}に行く自分と、{rest}自分を順に思い浮かべます。'
+            f'{second}今の気持ちに合う過ごし方を選んで、{by}返事をします。'
+            'あとで振り返ったとき、どちらを選んでよかったと思えそうですか？',
+        '別の日を提案する自分':
+            f'{third}、{event}への返事で、行きたい気持ちを{peer}に伝えます。'
+            f'{by}別の日を提案するとしたら、どんなふうに声をかけたいですか？',
+    }
+
+
+def invitation_views(rows, intent, *, balance=False, reply_times=False, priorities=False, open_questions=False, home_by=False,
                      bounded=False, single=False, digital=True, preferences=False, arrival=False, by_then=False, spoken=False, kanji=False):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
@@ -622,7 +694,11 @@ def invitation_views(rows, intent, *, reply_times=False, priorities=False, open_
         return None
     event = _INVITED.match(intent)['activity'] if intent is not None else None
     questions = {}
-    if priorities and intent is not None:
+    if balance and intent is not None:
+        questions = _balance_rest(intent, [c['text'] for c in rows[0]['required_conditions']])
+        if not questions:
+            return None
+    elif priorities and intent is not None:
         limits = [c['text'] for c in rows[0]['required_conditions']]
         if reply_times:
             revised = [reply_condition(field) for field in limits]
@@ -659,7 +735,7 @@ def invitation_views(rows, intent, *, reply_times=False, priorities=False, open_
                     '次に誘われたときも、休む時間を予定の一つとして考えて返事をする自分をどう感じますか？')
         elif (row['label'] == '自分の希望を確かめる自分' and
                 (shifted or action == '誘われていなくても自分から行きたいかどうかを考えます。')):
-            label = '行きたい気持ちを確かめる自分'
+            label = '二つの過ごし方を思い描く自分' if balance else '行きたい気持ちを確かめる自分'
             text = (f'誘われていなくても、自分から{event}に行きたいと思うか考えてみます。'
                     '声をかけてもらったとき、まず自分の気持ちを確かめてから答える自分でいたいですか？')
         elif (row['label'] == '別の日を提案する自分' and

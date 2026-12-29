@@ -32,6 +32,12 @@ _DUTY = (r'(?:予定|用事|授業|仕事|会議|来客|約束|残業|部活)が
 _CONTEXT = re.compile(
     rf'(?:(?:{_TIME})(?:に|は|には))?(?:{_DUTY}|(?:雨|雪)が降っていた|風が強かった|'
     r'暑かった|寒かった|涼しかった|静かだった|集中(?:できた|できなかった|しやすかった))')
+# A calendar setting may include the time of a different obligation.
+# Only explicit causal links license reading these as reasons.
+_DAY_CONTEXT = re.compile(
+    rf'(?:(?:{_TIME})(?:が|も|には|は|に))?(?:静かだった|暑かった|涼しかった|寒かった|'
+    r'暗くなっていた|暗くなった|明るかった|忙しかった|雨が降りそうだった|雨が降っていた)')
+_OPTIONAL_OBJECT = re.compile(r'(散歩|運動|筋トレ|ストレッチ|洗濯|掃除|買い物|復習|予習)をした')
 _WISH = re.compile(
     r'(?:一日|今日|その日|今日のこと|一日の出来事)を振り返りたかった|'
     r'(?:(?:忘れない|明るい|涼しい|静かな)うちに|早めに|ゆっくり|一人で)'
@@ -105,6 +111,17 @@ class _Moment:
     day: str = ''
 
     @property
+    def activity_key(self):
+        # Compare 洗濯した to 洗濯をした, but preserve the original register
+        # and object in each explanation. Do not fold unrelated tasks.
+        return _OPTIONAL_OBJECT.sub(r'\1した', self.plain) if self.day else self.plain
+
+    @property
+    def situation(self):
+        return self.explained and bool(_CONTEXT.fullmatch(self.note)
+                                       or self.day and _DAY_CONTEXT.fullmatch(self.note))
+
+    @property
     def household(self):
         return self.plain.endswith(_COOK + _CLEAN + _WASH + _SHOP)
 
@@ -159,8 +176,9 @@ def _read(text):
         for task, plain, polite in _TASKS:
             if hit := re.fullmatch(rf'({task})(?:{plain}|{polite})', timed['task']):
                 task = hit[1] + plain
-                if purpose and not task.endswith(_aim(note)) and not any(
-                        p.fullmatch(note) and task.endswith(ends) for p, ends in _PURPOSES):
+                if (purpose and not (day and reason and (_CONTEXT.fullmatch(note) or _DAY_CONTEXT.fullmatch(note)))
+                        and not task.endswith(_aim(note)) and not any(
+                        p.fullmatch(note) and task.endswith(ends) for p, ends in _PURPOSES)):
                     return
                 if day and not purpose:
                     return
@@ -177,9 +195,12 @@ def comparison(explanations, topics=(None, None)):
     if len(explanations) != 2 or len(topics) != 2:
         return
     a, b = pair = tuple(_read(s) for s in explanations)
-    if not a or not b or a.plain != b.plain:
+    if not a or not b or a.activity_key != b.activity_key:
         return
     if a.day or b.day or (a.household and a.purpose and b.purpose):
+        return _daily_comparison(pair, topics)
+    if (_different_contexts(pair, topics) and a.note != b.note
+            and (_time_key(a.when) != _time_key(b.when) or a.when == b.when)):
         return _daily_comparison(pair, topics)
     if _time_key(a.when) == _time_key(b.when):
         if not _distinct_settings(pair, topics):
@@ -233,16 +254,90 @@ def _timed_title(scene, topic):
     return f'{topic}では{scene.action}' if topic else scene.action
 
 
+def _different_contexts(scenes, topics):
+    # Two independent fields without a causal link must keep their
+    # neutral reading, even if the categories differ.
+    return (all(t in _TIME_TOPICS for t in topics) and len(set(topics)) == len(topics)
+            and all(s.situation for s in scenes))
+
+
+def _circumstance(scene):
+    # Spare time and a scheduled activity may share a clock. In that
+    # case we can say "余裕のあった昼休みに", without repeating 昼休み.
+    return re.fullmatch(rf'{scene.when}(?:に|は|には)(時間|余裕|空き時間)があった', scene.note)
+
+
+def _schedule_lines(scene, head, time):
+    reason = re.sub(rf'^({_TIME})は(?={_DUTY}$)', r'\1に', scene.note)
+    day = scene.day + 'は' if scene.day else ''
+    if re.fullmatch(rf'{scene.when}(?:が|は)静かだった', scene.note):
+        brief = f'{head}{day}静かな{scene.when}を選んで{scene.polite}。'
+        detail = f'{head}{time}に{scene.plain}のは、静かだったからです。'
+    elif spare := _circumstance(scene):
+        lead = head + (scene.day + 'は、' if scene.day else '')
+        brief = f'{lead}{spare[1]}のあった{scene.when}に{scene.polite}。'
+        detail = f'{head}{time}に{scene.plain}のは、{spare[1]}があったからです。'
+    else:
+        brief = f'{head}{day}{reason}ので、{scene.when}に{scene.polite}。'
+        detail = f'{head}{time}に{scene.plain}のは、{reason}からです。'
+    if head:
+        detail = f'{head}{time}に{scene.polite}。{reason}からです。'
+    return brief, detail
+
+
+def _calendar_detail(scenes, topics, captions, summaries, details):
+    # State the comparison itself before its individual grounds. A
+    # shared clock says nothing about whether the same goal was achieved.
+    action = scenes[0].plain
+    if len({s.when for s in scenes}) == 1:
+        when = scenes[0].when
+        same = 'どちらも' if len(scenes) == 2 else 'いずれも'
+        first = f'{action}のは{same}{when}でした。'
+        clauses = []
+        for s, t in zip(scenes, topics, strict=True):
+            subject = s.day or _named(t)
+            if s.day and len(set(topics)) > 1 and t:
+                subject += f'（{t}）'
+            reason = _circumstance(s)
+            why = f'{reason[1]}があった' if reason else s.note
+            clauses.append(f'{subject}は{why}から')
+        return first + 'で、'.join(clauses) + 'です。'
+    scheduled = [s for s in scenes if re.fullmatch(
+        rf'(?:{_TIME})(?:に|は|には)(?:予定|用事|授業|仕事|会議|来客|約束|残業|部活)が(?:あった|入っていた)', s.note)]
+    if len(scheduled) == len(scenes):
+        if len(scenes) == 2 and (not any(s.day for s in scenes) or len(set(topics)) == 1):
+            a, b = scenes
+            left, right = [s.day + 'は' if s.day else _named(t) + 'では'
+                           for s, t in zip(scenes, topics, strict=True)]
+            first, last = (re.sub(rf'^({_TIME})は', r'\1に', s.note) for s in scenes)
+            first = re.sub(r'あった$', 'あり', first)
+            first = re.sub(r'入っていた$', '入っており', first)
+            last = re.sub(r'あった$', 'ありました', last)
+            last = re.sub(r'入っていた$', '入っていました', last)
+            return (f'{left}{first}、{right}{last}。'
+                    f'その予定に合わせて、{left}{a.when}に、{right}{b.when}に{b.polite}。')
+        return f'{action}時間は、その日の予定によって変わっていました。' + summaries[0] + details[1] + ''.join(summaries[2:])
+    if len(scenes) == 2:
+        return details[0] + summaries[1]
+    if len(scenes) == 3 and all(s.day for s in scenes) and len(set(topics)) == 1:
+        a, b, _ = scenes
+        if (spare := _circumstance(b)) and re.fullmatch(rf'(?:{_TIME})(?:に|は|には)時間がなかった', a.note):
+            reason = re.sub(r'は時間がなかった$', 'に時間がなかった', a.note)
+            return (f'{a.day}は{reason}ので{a.when}に、'
+                    f'{b.day}は{spare[1]}のあった{b.when}に{b.polite}。' + summaries[2])
+    return details[0] + (summaries[1] if len(scenes) == 3 else captions[1]) + details[-1]
+
+
 def _daily_comparison(scenes, topics):
     # Keep the full group. Missing days, repeated circumstances and
     # partial accounts cannot establish a change from one day to another.
     days = [s.day for s in scenes]
     aliases = {'出社する日': '出勤日', '出勤する日': '出勤日', '晴れた日': '晴れの日',
                '仕事がある日': '仕事のある日', '雨が降った日': '雨の日', '休みの日': '休日'}
-    if (not all(s.purpose for s in scenes) or len({s.note for s in scenes}) != len(scenes)
+    if (not all(s.purpose or s.situation for s in scenes) or len({s.note for s in scenes}) != len(scenes)
             or (any(days) and (not all(days) or len({aliases.get(d, d) for d in days}) != len(days)))):
         return
-    if not any(days) and len({_time_key(s.when) for s in scenes}) != len(scenes):
+    if not any(days) and not _different_contexts(scenes, topics) and len({_time_key(s.when) for s in scenes}) != len(scenes):
         if len(scenes) != 2 or not _distinct_settings(scenes, topics):
             return
         return _purposes(scenes, topics)
@@ -257,9 +352,14 @@ def _daily_comparison(scenes, topics):
                f'{time}に{s.plain}のは、{s.note}からです。'
                for head, time, s in zip(headings, times, scenes, strict=True)]
 
+    calendar = any(s.situation for s in scenes)
+    if calendar:
+        for i, s in enumerate(scenes):
+            summaries[i], details[i] = _schedule_lines(s, headings[i], times[i])
+
     def contrast(i, j):
         a, b = scenes[i], scenes[j]
-        if headings[i] != headings[j]:
+        if calendar or headings[i] != headings[j]:
             return details[i] + summaries[j]
         if a.when == b.when:
             return (f'{headings[i]}{a.day}も{b.day}も、{a.plain}のは{a.when}でした。'
@@ -284,6 +384,8 @@ def _daily_comparison(scenes, topics):
         detail = details[0] + captions[1]
     elif len(scenes) == 4:
         detail += captions[2]
+    if calendar:
+        detail = _calendar_detail(scenes, topics, captions, summaries, details)
     title = scenes[0].plain + '時間と理由'
     if (len(title) > 40 or max(map(len, labels)) > 80 or max(map(len, captions)) > 160
             or max(map(len, details + summaries)) > 120 or max(len(brief), len(detail)) > 360):
@@ -419,7 +521,7 @@ def saved_comparison(explanations, labels):
     topics = []
     for explanation, label in zip(explanations, labels, strict=True):
         scene = _read(explanation)
-        if not scene or not scene.purpose:
+        if not scene or not (scene.purpose or scene.situation):
             return pair
         topics.append(next((t for t in _TIME_TOPICS if label == f'{_timed_title(scene, t)}（{scene.note}）'), None))
     return comparison(explanations, topics)
@@ -429,7 +531,7 @@ def _pairs(material):
     from .activity_media import _one_topic
     by_task = defaultdict(list)
     for record, items, text, activity in source_entries(material, _read, open_plan=_WANT_LINK, separate=_read):
-        by_task[activity.plain].append(((record, items, text), activity))
+        by_task[activity.activity_key].append(((record, items, text), activity))
     for group in by_task.values():
         # Never select two convenient occurrences out of a longer sequence.
         if 2 <= len(group) <= 4:
@@ -448,12 +550,34 @@ def has_pair(material):
     return any(_pairs(material))
 
 
+def _witnessed_schedule(items, origins, nodes, text):
+    # A model can cite a day's circumstances both with the completed
+    # action and separately as a personal assessment. Require both entire
+    # fields in one recorded unit; the assessment alone is not evidence.
+    if len(items) != 2 or not ((scene := _read(text)) and scene.day and scene.situation):
+        return False
+    thought, act = items
+    refs = origins.get(thought['field'], ())
+    if (len(refs) != 2 or ('RECORDED', thought['text']) not in refs
+            or ('PERSON_JUDGMENT', thought['text']) not in refs
+            or origins.get(act['field']) != [('RECORDED', act['text'])]):
+        return False
+    roots = [{'field': f['field'], 'quote': f['text']} for f in items]
+    return any(n['perspective'] == 'SELF' and n['node_kind'] == 'CHOICE_OUTPUT'
+               and any(u['source_mode'] == 'RECORDED' and not u['unknowns'] and u['evidence'] in (roots, roots[::-1])
+                       for u in n['units'])
+               and any(u['source_mode'] == 'PERSON_JUDGMENT' and not u['unknowns'] and u['evidence'] == roots[:1]
+                       for u in n['units'])
+               for n in nodes)
+
+
 def structures(material, origins, occupied, *, nodes=()):
     from .semantic_admission import _primary_structure_text_key
     for entries, pair in _pairs(material):
         if not all(record not in occupied and (
-                   _witnessed_place(items, origins, nodes) or _quoted_explanation(items, origins))
-                   for record, items, _ in entries):
+                   _witnessed_place(items, origins, nodes) or _quoted_explanation(items, origins)
+                   or _witnessed_schedule(items, origins, nodes, text))
+                   for record, items, text in entries):
             continue
         visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
         scenes = [([dict(field=f['field'], quote=f['text']) for f in items], label, text)
