@@ -53,9 +53,11 @@ _IDENTIFIER = re.compile(
     r'|[A-Z][a-z]{1,20}\s+[A-Z][a-z]{1,20}(?=[^A-Za-z]|$)')
 _RELATION = r'(?:彼女?|家族|友人|友達|同級生|先輩|後輩|同僚|上司|知人|親友|兄|弟|姉|妹|父|母)'
 _ASSOCIATED_DETAIL = re.compile(
-    _RELATION + r'(?:の(?:[一-龥々]{4,8}|[一-龥々]{2,5}[ァ-ヶー]{2,8})(?=[はがをにともへ、。]|$)'
+    rf'(?:{_RELATION}|友だち|ともだち|彼氏|親戚|いとこ|妻|夫|親|恋人|配偶者|きょうだい|兄弟|姉妹|パートナー|子供|子ども|息子|娘|両親|パパ|ママ|'
+    r'お?(?:ばあ|じい|兄|姉|にい|ねえ|父|母|とう|かあ)(?:さん|ちゃん))'
+    r'(?:の(?:[一-龥々]{4,8}|[一-龥々]{2,5}[ァ-ヶー]{2,8})(?=[はがをにともへ、。]|$)'
     r'|の[ァ-ヶー]{2,16}(?:(?:が|は)(?:来|話|言|帰|出|連絡|訪|迎|笑|泣|合格)|[とに](?:会|話|連絡|遊))'
-    r'|(?:が|は|の)[^。！？\r\n]{0,24}?(?:と診断され|と診断を受け|入院し|通院し|妊娠中だ|横領(?:し|を)|窃盗(?:し|を)|逮捕され|'
+    r'|(?:が|は|の|も|、)[^。！？!?\r\n]{0,24}?(?:と診断され|と診断を受け|(?:入院|通院|退院)(?:し|中|する|先|予定|が決ま|にな|です|だ|[がをのはも。、!?！？]|$)|妊娠中|横領(?:し|を)|窃盗(?:し|を)|逮捕され|'
     r'(?:うつ病|鬱病|統合失調症|双極性障害)(?:だ|です|にな)|病歴は|診断名は|カルテ番号は))')
 _PERSON = re.compile(r'[一-龥々ぁ-ゖァ-ヶーA-Za-z](?:さん|さま|様|くん|ちゃん|君|氏|先生)')
 # もちゃんと can be part of a name (ももちゃんと遊んだ). Only a
@@ -280,8 +282,30 @@ _COMPANION = re.compile(
     r'(?=と(?:一緒に)?(?:旅行|映画|食事|ランチ|ご飯|ごはん|散歩|買い物|遊[びぶん]|出かけ|会[うえっいわ]|話[しすせ]|電話)|'
     r'に(?:会[うえっいわ]|連絡|電話|話[しすせ]))')
 _GENERIC_COMPANION = re.compile(
-    r'(?:(?:昨日|今日|明日|今度|週末|来週|先週|今週|今夜|今朝)(?:は|も)?)?'
-    rf'(?:{_RELATION}|友だち|両親|親|祖父|祖母|祖父母|きょうだい|兄弟|姉妹|いとこ|みんな|仲間|クラスメイト|チームメイト)')
+    r'(?:(?:昨日|今日|明日|今度|週末|来週|先週|今週|今夜|今朝|今年|来年|去年|一度|今週末)(?:は|も)?)?'
+    rf'(?:{_RELATION}|友だち|両親|親|祖父|祖母|祖父母|きょうだい|兄弟|姉妹|先輩後輩|いとこ|みんな|仲間|クラスメイト|チームメイト|'
+    r'パパ|ママ|ペット|夫婦|配偶者|パートナー|チーム|メンバー|子ども|こども|子供|恋人|親戚|家族全員)')
+
+
+# A bare name with a joint activity can be written without spaces.
+# Restrict this reading to と. に can introduce a time, place or purpose.
+def visible_private_detail(text: str) -> bool:
+    joined = ''.join(unicodedata.normalize('NFKC', text).split()).translate(_UNQUOTE)
+    if _ASSOCIATED_DETAIL.search(joined):
+        return True
+    speech = _ADVERB.sub(' ', joined)
+    for m in _COMPANION.finditer(speech):
+        label = m['label']
+        if speech[m.end()] != 'と' or _GENERIC_COMPANION.fullmatch(label):
+            continue
+        # Distinguish an independent companion from the end of a
+        # predicate in reported speech (e.g. 大切にしたいと話した).
+        if m.start() and not re.search(r'(?:[、。！？!?はものがにで ]|から|今日|昨日|明日|今週末|もう一度)$',
+                                       speech[:m.start()]):
+            continue
+        if re.fullmatch(_POSSIBLE_NAME, label) and not re.search(r'(?:たい|たかった|べき|だった|られる)$', label):
+            return True
+    return False
 
 
 def _split_companion(text: str, joined: str) -> bool:
@@ -297,7 +321,7 @@ def _split_companion(text: str, joined: str) -> bool:
 def private_note_details(text: str) -> bool:
     normalized = unicodedata.normalize('NFKC', text)
     joined = ''.join(normalized.split())
-    if _split_companion(normalized, joined):
+    if _split_companion(normalized, joined) or visible_private_detail(normalized):
         return True
     if any(q in joined for q in '「『“"'):
         speaker_view = joined
@@ -320,7 +344,7 @@ def private_note_details(text: str) -> bool:
     if 'おつかれ' in normalized and _written_reactions(tuple(filter(str.strip, normalized.splitlines()))):
         normalized = normalized.replace('おつかれ', 'お疲れ')
         joined = ''.join(normalized.split())
-    return any(_IDENTIFIER.search(view) or _ASSOCIATED_DETAIL.search(view) or _PRIVATE_REQUEST.search(view)
+    return any(_IDENTIFIER.search(view) or _PRIVATE_REQUEST.search(view)
                or _PERSON.search(_COMMON.sub(' ', _ADVERB.sub(' ', view)))
                for view in (normalized, joined, joined.translate(_UNQUOTE)))
 

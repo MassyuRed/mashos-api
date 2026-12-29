@@ -13,7 +13,7 @@ from cocolon_meaning_experience_engine.piece_semantic_admission import (
 )
 from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 from cocolon_meaning_experience_engine.preparation_sources import piece_model_field_slots
-from piece_v2_contract import canonical_json_bytes
+from piece_v2_contract import PieceContractError, canonical_json_bytes
 from piece_v2_preview_service import PiecePreviewService, _model_source_request
 from piece_v2_safety_review import review_prepared_original
 from piece_v2_source_adapter import _saved_original
@@ -21,8 +21,17 @@ from test_b05b_piece_visual_change import Adapter, request
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
-def test_literal_model_response_cannot_reintroduce_family_health_detail(tier):
-    memo = '星が見える！家族が入院した！'
+@pytest.mark.parametrize('memo', [
+    '家族が入院した', '友だちが入院した', '夫が入院した', '妻が通院中', '友人は入院中', '母が入院中で心配',
+    'おばあちゃんが入院した', '同僚が通院中', 'お母さんが入院した', '明日は友人が入院する',
+    '見本太郎と遊んだ', '三角晴代と映画を見た', '星見ひかると遊んだ', 'ミカと映画',
+])
+def test_literal_model_response_cannot_reintroduce_family_health_detail(tier, memo):
+    from piece_v2_submitted_note import visible_private_detail
+    assert visible_private_detail(memo)
+    # A short unpunctuated literal may already have been rejected by the
+    # model admission path. Use the multi-clause form to reach final review.
+    memo = '星が見える！' + memo + '！'
     adapter = Adapter(tier)
     original = adapter.handoff.original
     row = dict(original.original_payload(), memo=memo, category=['仕事'], emotions=['平穏', '不安'],
@@ -40,6 +49,24 @@ def test_literal_model_response_cannot_reintroduce_family_health_detail(tier):
         raw_output=json.dumps({'field_blocks': fields}, ensure_ascii=False),
         finish_reason='stop', candidate_format=PIECE_FIELD_SLOTS_FORMAT,
         realization_profile=MODEL_MEMO_SELECTION_PROFILE)
-    preview = PiecePreviewService._assemble_original(handoff, value, PieceModelInputV1(prepared, reply))
+    try:
+        preview = PiecePreviewService._assemble_original(handoff, value, PieceModelInputV1(prepared, reply))
+    except PieceContractError as error:
+        # A decline before final review is also safe. The original
+        # admitted model case must still exercise final review.
+        assert memo != '星が見える！家族が入院した！'
+        assert error.code == 'PIECE_SOURCE_NOT_ELIGIBLE'
+        return
     assert preview.artifact_payload()['piece_text'] == memo
     assert asyncio.run(review_prepared_original(preview)) == 'blocked'
+
+
+@pytest.mark.parametrize('memo', [
+    '今日もちゃんとご飯を食べた', '明日もちゃんと話せるかな', '自分の気持ちを大切にしたいと話した',
+    'もう一度家族と話したい', '今週末家族と旅行', '先輩後輩と話した', '営業開始前に電話',
+    'ママと散歩', 'パパと映画', 'パートナーと旅行', 'ペットと散歩', '配偶者と食事',
+    '友だちと一緒に映画を見た', '今年家族と旅行', '友人は優しい',
+])
+def test_an_adverb_or_relationship_is_not_a_name(memo):
+    from piece_v2_submitted_note import visible_private_detail
+    assert not visible_private_detail(memo)

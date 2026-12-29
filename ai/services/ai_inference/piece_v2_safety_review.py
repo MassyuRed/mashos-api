@@ -196,13 +196,12 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
                 or (meaning.supplemental is not None and meaning.supplemental.role_bindings)) else 'ready'
         if type(handoff) is PieceSavedHandoff:
             from piece_v2_submitted_note import (
-                _ASSOCIATED_DETAIL, creator_label, private_note_details, saved_submitted_note,
+                creator_label, private_note_details, saved_submitted_note, visible_private_detail,
             )
             # A model can return the literal field after the submitted-note
             # route declined it. Recheck a third party's identifying or
             # sensitive details in the visible text on that route as well.
-            visible = ''.join(unicodedata.normalize('NFKC', artifact.piece_text).split())
-            if _ASSOCIATED_DETAIL.search(visible):
+            if visible_private_detail(artifact.piece_text):
                 return 'blocked'
             label = creator_label(source)
             if label and label in unicodedata.normalize('NFKC', ''.join(artifact.piece_text.split())):

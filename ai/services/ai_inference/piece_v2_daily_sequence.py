@@ -73,7 +73,7 @@ _END = (
     rf'(?:{_TASK}(?:[はがも]|[、，,])?)?(?:終了|お?しまい|終わり|おわり|終わった|おわった|'
     r'店じまい|ここまで(?:にしよ[うっ]?)?|やりきった|やり切った|進まない|進まん)')
 _STATE = (
-    rf'(?:{_DIARY_OWN_STATE.pattern}|(?:疲|つか)れた|ねむい|眠すぎる|(?:寝|食べ)(?:す|過)ぎた|'
+    rf'(?:{_DIARY_OWN_STATE.pattern}|(?:疲|つか)れた|ねむい|眠すぎる|だるい|怠い|(?:寝|食べ)(?:す|過)ぎた|'
     r'無理|むり|限界|ダメダメ|めんどい|めんどくさい|面倒くさい|達成感|後悔|'
     r'(?:もやもや|モヤモヤ)(?:する|した|してい?る)?|スッキリ|すっきり|風呂上がり|お(?:腹|なか)(?:いっぱい|すいた)|'
     r'頭が重い|やる気(?:が)?(?:出ない|出えへん)|どうでもいい|もういい|いいや|'
@@ -86,9 +86,9 @@ _ACTIVITY = (
     r'(?:(?:寝|ね|起き|食べ|やめ|考え)(?:る|た|よ(?:う)?|なきゃ|たくない|たい)|'
     rf'(?:{_TASK}|早起き|昼寝|散歩|運動)(?:する|しよ(?:う)?|しなきゃ|したい|したくない)|'
     r'(?:帰り|戻り|動き|休み|眠り)(?:たい|たくない)|(?:お?風呂に?入|帰|戻)(?:る|ろう|らなきゃ)|'
-    r'横になる|休める|休(?:む|もう)|頑張る|がんばる|やめる|考えるのやめよ(?:う)?|'
+    r'横になる|休める|休(?:む|もう)|(?:がんば|頑張)(?:る|れる)|(?:一息|ひと息)つける|やめる|考えるのやめよ(?:う)?|'
     r'(?:水|お茶|コーヒー|紅茶)を?飲んでも(?:眠い|ねむい)|'
-    r'やることが?(?:いっぱい|多すぎる)|(?:何|なに|どれ)から(?:手をつけよう|やろう|しよう)|(?:何|なに)しよう|'
+    r'やることが?(?:いっぱい|多すぎる)|(?:何|なに|どれ)から(?:手をつけよう|やろう|しよう)|(?:何|なに|どれ)を?(?:しよ|やろ)う?|どれにしよう?|'
     r'(?:寝られ|眠れ|起きられ)(?:る|そう)|'
     r'(?:続き|あと|後のこと)は(?:明日|あした|来週)(?:考える|の自分に任せる)?|'
     r'(?:明日|あした)は(?:明日|あした))')
@@ -865,6 +865,12 @@ def _surroundings(clauses: list[str], questions: set[int]) -> bool:
     return seen
 
 
+_SHORT_THOUGHT = re.compile(
+    rf'{_TOPIC}{_PACE}(?:(?:ひと|一)休みしよう?|(?:もう少し|ちょっと)だけ休もう?|'
+    r'(?:話せ|会え|言え|聞け|眠れ|休め)て(?:よかった|良かった)|'
+    r'やることが?多い|いつもありがとう(?:ございます)?)' + _VOICE)
+
+
 def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     """Keep pauses, negation and uncertainty in place. Never admit a fragment."""
     clauses = []
@@ -887,7 +893,11 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     # every clause independently, without deleting any punctuation or
     # changing the sentence limit. This never applies to model output.
     surroundings = _surroundings(clauses, questions)
-    whole = mixed or plans or surroundings or (repeated_stop and all(map(_plan_comment, clauses)))
+    # A single thought can stand on its own with any final punctuation.
+    # For multiple clauses, keep the existing checks on their relationship.
+    standalone = len(clauses) == 1 and bool(
+        _plan_comment(clauses[0]) or _SHORT_THOUGHT.fullmatch(clauses[0]))
+    whole = mixed or plans or surroundings or standalone or (repeated_stop and all(map(_plan_comment, clauses)))
     worry = _written_worry(clauses)
     own = len(clauses) == 1 and _TAKE_BACK.fullmatch(clauses[0])
     aside = False
@@ -916,7 +926,8 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
         same_hope = plans and len(clauses) > 1 and lines[-1].endswith(('！', '!')) and _HOPE.fullmatch(clauses[-1])
         same_impression = (len(clauses) == 2 and lines[-1].endswith(('！', '!'))
                            and _SCENE.fullmatch(clauses[0]) and re.fullmatch(_SENSE + _VOICE, clauses[1]))
-        if short.body_blocks != lines or not (same_worry or same_hope or same_impression):
+        same_thought = standalone and lines[-1].endswith(('！', '!'))
+        if short.body_blocks != lines or not (same_thought or same_worry or same_hope or same_impression):
             return False
     try:
         meaning = build_piece_source_meaning(source, expected_owner_id=source.owner_id,

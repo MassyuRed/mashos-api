@@ -21,6 +21,12 @@ _ACTION = '今日はカレーを食べた。連絡先は sample@example.invalid�
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', [
     _MENU, _RAIN, _FLOWERS, _TIME, _WALK,
+    '今日は早く寝よう！', 'もう少しだけ休もう？', 'ひと休みしよう！', '話せてよかった？',
+    'いつもありがとう！', 'やることが多い！', 'ゆっくりしたい！', '早く寝たい！',
+    '何からやろう？', 'どれから手をつけよう？', 'ちょっと休憩しよう！', 'もう眠れそう！',
+    '朝からずっと眠い！', 'もう寝られそう？', 'ひとまず休もう！', 'そろそろ起きよう！',
+    'もう起きなきゃ！', 'とりあえず横になる！', '今日は何をしよう？', 'どれをやろう？',
+    '今夜はどれをやろうかな？', 'なにをしよ？', 'なんかだるい！', 'まだ頑張れる！', 'やっと一息つける！',
     'この時間が好き。', 'こんな日もあっていいよね。', 'こんな日もあっていいよね？',
     'この時間が好き',
     '昼ごはんはうどんにしよう。',
@@ -80,6 +86,8 @@ def test_daily_question_does_not_license_a_fragment_or_private_detail(memo):
 
 
 @pytest.mark.parametrize(('memo', 'changes'), [
+    ('何からやろう？', ['何からやろう。']),
+    ('もう眠れそう！', ['もう眠れそう！！']),
     (_MENU, ['夕飯、カレーにしよう。']),
     (_RAIN, ['雨やむかな？']),
     ('雨が降りそうだから、傘を持っていこう。', ['雨が降りそう。傘を持っていこう。']),
@@ -96,7 +104,10 @@ def test_resealed_piece_cannot_invent_an_answer_reason_or_action(memo, changes):
     _reject_resealed_edit(memo, _ACTION, changes)
 
 
-@pytest.mark.parametrize(('tier', 'memo'), [('free', _MENU), ('plus', _FLOWERS), ('premium', _WALK)])
+@pytest.mark.parametrize(('tier', 'memo'), [
+    ('free', _MENU), ('plus', _FLOWERS), ('premium', _WALK),
+    ('free', 'どれから手をつけよう？'), ('plus', 'ちょっと休憩しよう！'), ('premium', '今日は何をしよう？'),
+])
 def test_save_and_reread_only_the_writers_question(saved_piece_visual_db, monkeypatch, consent, tier, memo):
     db = saved_piece_visual_db
     state = _saved(db, monkeypatch, tier, memo, _ACTION)
