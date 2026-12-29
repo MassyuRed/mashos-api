@@ -28,7 +28,7 @@ _DISTRACTION = re.compile(
     rf'(?:(?P<where>{_PLACE})(?:だと|では?))?'
     r'(?:(?:つい|どうしても)?(?:スマホ|スマートフォン|テレビ|動画|SNS)を見てしま(?:う|った)'
     r'|(?:周りの話し声|周りの声|周りの音|周囲の音|生活音|雑音|人目|仕事のメール|スマホの通知|家事)が'
-    r'(?:気になる|気になった|気になってしまう)|(?:なかなか)?集中できなかった|集中できない)')
+    r'(?:気になる|気になった|気になってしまう)|なかなか集中できなかった|集中できない)')
 _QUIET = re.compile(rf'{_PLACE}では?(?:子ども|子供|家族|赤ちゃん)が(?:寝ていた|眠っていた)')
 _STUDY = ('勉強した', '勉強をした', '自習した')
 # The aim and the completed activity must describe compatible actions.
@@ -172,9 +172,11 @@ def _returned_place(body):
 
 def _distraction_clause(body):
     # An obstacle at one place does not establish success at another.
-    if match := re.fullmatch(rf'(?P<setting>{_PLACE}(?:では?|だと)(?:なかなか)?集中)'
+    if match := re.fullmatch(rf'(?P<setting>(?P<where>{_PLACE})(?:では?|だと)(?:なかなか)?集中)'
                              r'できなくて、?(?P<action>[^。、]+)', body):
-        return _activity(_ME.sub('', match['action'], count=1), match['setting'] + 'できなかった')
+        scene = _activity(_ME.sub('', match['action'], count=1), match['setting'] + 'できなかった')
+        if scene and _place_key(scene.place) != _place_key(match['where']):
+            return scene
 
 
 def _lunch(body):
