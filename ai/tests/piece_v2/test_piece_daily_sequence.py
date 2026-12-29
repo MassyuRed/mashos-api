@@ -151,6 +151,9 @@ _REFLECTIONS = (
 
 
 _REFLECTION_VARIANTS = (
+    '誘いを断った。やっぱり引き受けた。これでよかったのかな。',
+    '掃除して洗濯した。それでよかったのかな。',
+    '今朝は疲れていた。これでよかったのかも。',
     '誘いは断った。これでよかったのかな。',
     '先輩に頼まれた仕事を断った。これでよかったのかな。',
     '予約を取り消した。これでいいのかな？',
@@ -216,11 +219,11 @@ def test_routine_note_keeps_the_same_text_after_save_and_retries(
     '母は書類を送った。これで一安心。',
     '洗濯物を片付けた？これで一安心。',
     '断るつもりだった。これでよかったのかな。',
-    '誘いを断った。やっぱり引き受けた。これでよかったのかな。',
+    '誘いを断った。やっぱりあの人が引き受けた。これでよかったのかな。',
     '誘いを断った。やっぱり違う。これでよかったのかな。',
     '悩んだ。これでよかったのかな。',
     '誘いを断った。これであの人は満足だ。',
-    '掃除して洗濯した。それでよかったのかな。',
+    '掃除して洗濯した？それでよかったのかな。',
     '今日はそれをした。今日はこれでおしまい。',
     '仕事が終わった。これでやっと。',
     '授業を休んだ。それでよかったのか、まだ。',
@@ -229,7 +232,7 @@ def test_routine_note_keeps_the_same_text_after_save_and_retries(
     '見本さんと仕事を終えた。これで帰れる。',
     '誘いを断った。これでよかったと姉は言った。',
     '家事が終わった。これで一安心。誰にも言わないで。',
-    '今朝は疲れていた。これでよかったのかも。',
+    '今朝は疲れていた。これであの件もよかったのかも。',
     '見本先生へのメールを送った。これで一安心。',
     '先生へのメールを送った。これで一安心。本名は三角晴代。',
     '友人が先輩に頼まれた仕事を断った。これでよかったのかな。',
@@ -243,9 +246,7 @@ def test_existing_routine_author_keeps_its_own_input(memo):
     assert saved_submitted_note(_request(memo, None, 'free').source) is None
 
 
-@pytest.mark.parametrize('change', ('plan', 'hedge', 'order', 'action', 'ending'))
-def test_a_resealed_edit_is_not_the_same_written_intention(change):
-    memo, action = '今日は早く寝る！\nたぶん！', '夕方に出かけた。'
+def _reject_resealed_edit(memo, action, edited):
     adapter = Adapter('premium')
     original = adapter.handoff.original
     row = dict(original.original_payload(), memo=memo, memo_action=action)
@@ -258,6 +259,18 @@ def test_a_resealed_edit_is_not_the_same_written_intention(change):
     artifact = prepared.artifact_payload()
     blocks = artifact['content_payload']['body_blocks']
     assert blocks == memo.splitlines()
+    blocks[:] = edited
+    artifact['piece_text'] = '\n\n'.join(blocks)
+    artifact['piece_text_hash'] = hashlib.sha256(artifact['piece_text'].encode()).hexdigest()
+    artifact['content_payload_hash'] = canonical_sha256_hex(artifact['content_payload'])
+    changed = replace(prepared, _artifact_json=canonical_json_bytes(artifact))
+    assert asyncio.run(review_prepared_original(changed)) in ('blocked', 'ineligible')
+
+
+@pytest.mark.parametrize('change', ('plan', 'hedge', 'order', 'action', 'ending'))
+def test_a_resealed_edit_is_not_the_same_written_intention(change):
+    memo, action = '今日は早く寝る！\nたぶん！', '夕方に出かけた。'
+    blocks = memo.splitlines()
     if change == 'plan':
         blocks[0] = '今日は早く寝た！'
     elif change == 'hedge':
@@ -268,8 +281,20 @@ def test_a_resealed_edit_is_not_the_same_written_intention(change):
         blocks.insert(0, action)
     else:
         blocks[1] = 'たぶん。'
-    artifact['piece_text'] = '\n\n'.join(blocks)
-    artifact['piece_text_hash'] = hashlib.sha256(artifact['piece_text'].encode()).hexdigest()
-    artifact['content_payload_hash'] = canonical_sha256_hex(artifact['content_payload'])
-    changed = replace(prepared, _artifact_json=canonical_json_bytes(artifact))
-    assert asyncio.run(review_prepared_original(changed)) in ('blocked', 'ineligible')
+    _reject_resealed_edit(memo, action, blocks)
+
+
+@pytest.mark.parametrize('memo,edit', [
+    ('今朝は疲れていた。これでよかったのかも。', '今朝は疲れていた。授業を休んだ。これでよかったのかも。'),
+    ('今朝は疲れていた。これでよかったのかも', '今朝は疲れていた。これでよかったのかも。'),
+    ('今朝は疲れていた。これでよかったのかも…', '今朝は疲れていた。これでよかったのかも'),
+    ('昨日は断った。今日は引き受けた。これでよかったのかな。', '昨日は断った。これでよかったのかな。'),
+    ('昨日は断った。今日は引き受けた。これでよかったのかな。', '昨日は断った。今日は引き受けた。引き受けてよかった。'),
+    ('今日は授業を休んだ。練習も休んだ。これでよかったのかな。', '今日は授業を休んだ。練習も休んだ。両方ともこれでよかったのかな。'),
+    ('仕事を断った。いや、断ろうと思っただけだ。これでよかったのかも。', '仕事を断った。これでよかったのかも。'),
+    ('誘いを断った。いや、断っていない。これでよかったのかな。', '誘いを断った。いや、断った。これでよかったのかな。'),
+    ('昨日は会議を休んだ。訂正、休んだのは今日。再訂正、休んだのは一昨日。これでよかったのかな。',
+     '昨日は会議を休んだ。訂正、休んだのは一昨日。再訂正、休んだのは今日。これでよかったのかな。'),
+])
+def test_whole_diary_cannot_be_reinterpreted_after_preview(memo, edit):
+    _reject_resealed_edit(memo, '授業を休んだ。', edit.splitlines())

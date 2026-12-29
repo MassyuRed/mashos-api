@@ -95,14 +95,15 @@ _LINK = re.compile(r'(?:でも|だけど|けど|いや|ううん|それでも|�
 _CONCESSION = re.compile(r'(?:けど|けれども?|のに)[、，,]?')
 _ASIDE = re.compile(r'(?:…{0,2}(?:たぶん|多分)|あと(?:少し|ちょっと)だけ|なんで(?:だろう?)?|何してたんだろう?)')
 
-# In 「誘いを断った。それでよかったのかな？」 the second sentence
-# reflects on the single decision in the first. Never resolve a pointer
-# from the action field or supply an object, an actor or a conclusion.
+# Keep a complete diary together. In 「昨日は断った。今日は引き受けた。
+# これでよかったのかな？」 the writer may be reflecting on either choice
+# or on both. This is permission to copy the entire field, never to select
+# an antecedent, extract one of the alternatives or add a conclusion.
 _WHEN = (rf'(?:(?:一昨日|昨日|今日)(?:の{_DIARY_DAYPART})?|昨夜|今朝|今夜|今週|先週|今回|さっき|'
          rf'{_DIARY_DAYPART}(?!食|ご飯|ごはん))')
 _LEAD = re.compile(
-    rf'(?:{_DIARY_SELF}[はが][、，,]?)?(?:{_WHEN}(?:[はものに]|から)?[、，,]?)?'
-    rf'(?:(?:最後は|思い切って|ようやく|少し)[、，,]?|{_PACE})')
+    rf'(?:{_DIARY_SELF}[はが][、，,]?)?(?:(?P<when>{_WHEN})(?:[はものに]|から)?[、，,]?)?'
+    rf'(?:(?:最後は|思い切って|ようやく|少し(?:だけ)?)[、，,]?|{_PACE})')
 _HESITATION = re.compile(
     r'(?:(?:あの時|あのとき|最初)は)?(?:ずっと|少し|最後まで|かなり)?'
     r'(?:迷った|悩んだ|迷ってい?た|悩んでい?た)')
@@ -119,43 +120,81 @@ _PLAN = re.compile(
     r'(?:と|って)思(?:った|ってい?た))')
 _DECISION = re.compile(
     rf'{_REQUEST}'
-    r'(?:断った|断りました|断れた|引き受けた|引き受けました|引き受けなかった|お断りした|受けた)'
-    rf'|(?:{_VENUE}[をはも])?(?:休んだ|休みました|欠席した)'
-    rf'|(?:{_VENUE}に[はも]?)?(?:行った|行かなかった|出なかった|出た)'
+    r'(?:断った|断りました|断れた|断[れら]なかった|引き受けた|引き受けました|引き受けなかった|お断りした|受けた)'
+    rf'|(?:{_VENUE}[をはも])?(?:休んだ|休みました|休[めま]なかった|欠席した)'
+    rf'|(?:{_VENUE}に[はも]?)?(?:行[っけ]た|行[けか]なかった|出(?:られ)?なかった|出(?:られ)?た)'
     rf'|{_SCHEDULE}(?:変更した|延期した|取り消した|キャンセルした|保留にした)'
     rf'|(?:{_SCHEDULE})?見送った')
+_COMMITTED = re.compile(
+    r'(?:(?:明日|あした|来週)(?:は|も)?[、，,]?)?'
+    rf'(?:{_REQUEST}(?:引き受ける|引き受けない|断る|断らない)|(?:{_VENUE}を)?(?:休む|休まない)|'
+    rf'(?:{_VENUE}に)?(?:行く|行かない|出る|出ない)|{_SCHEDULE}(?:見送る|見送らない|'
+    r'(?:キャンセル|変更|延期)?(?:する|しない)))ことにした')
+_PAIR = re.compile(rf'{_VENUE}も{_VENUE}も(?:休んだ|休まなかった|欠席した)')
 _ACTIVITY_NAME = rf'(?:{_TASK}|{_DIARY_ACTIVITY_TOPIC}|宿題|課題|用事|残業|テスト|一日)'
 _COMPLETION = re.compile(
     rf'(?:{_ACTIVITY_NAME}[がはも]?)?(?:終わった|終わりました|片[付づ]いた|済んだ|終わり|終了)'
-    rf'|(?:{_ACTIVITY_NAME}を)?(?:終えた|(?:早めに)?切り上げた|終わらせた|済ませた|片[付づ]けた)'
+    rf'|(?:{_ACTIVITY_NAME}を)?(?:早めに)?(?:終えた|切り上げた|終わらせた|済ませた|片[付づ]けた)'
     rf'|{_DIARY_CHORE}もした|家事[をはも]?した'
-    rf'|(?:{_DIARY_WORK_ITEM}|宿題|課題|レポート|作品|手紙)を(?:出した|出せた|提出した|提出できた|送った|送れた)'
+    rf'|(?:{_DIARY_WORK_ITEM}|宿題|課題|レポート|作品|手紙)[をも](?:出した|出せた|提出した|提出できた|送った|送れた)'
     rf'|(?:{_RELATION}|先生)(?:への|に)(?:メール|手紙|返事)を(?:送った|送れた)'
     r'|(?:家に)?帰った|散歩には?行[けっ]た|頑張った|がんばった')
-_DOUBT = r'(?:少し|ちょっと)?(?:迷ってい?る|分からない|わからない)'
+_DOUBT = r'(?:少し|ちょっと)?(?:迷ってい?る|分からない|わからない|自信がない|答えが出ない)'
 _RECONSIDER = re.compile(
     r'(?:(?:やっぱり|本当に)[、，,]?)?(?:これ|それ)でも?[、，,]?(?:本当に)?(?:(?:よ|良)かった|[い良]い)'
-    r'(?:のかな[ぁあ]?|(?:ん|の)だろうか|んだ|です|のかも(?:しれない)?|(?:んだ)?と(?:思う|思った|思います|思いたい)|'
-    rf'のか[、，,]?(?:まだ|今も)?{_DOUBT})?' + _VOICE)
+    r'(?:のかな[ぁあ]?|(?:ん|の)だろうか|んだ|です|のかも(?:しれない)?|'
+    r'(?:んだ)?と(?:思う|思った|思います|思いたい|思ってい?る|は思えない)|'
+    rf'の?かは?[、，,]?(?:まだ|今も)?{_DOUBT})?' + _VOICE)
 _AFTER = re.compile(
     r'これで[、，,]?(?:(?:やっと|ようやく|安心して|ゆっくり|少しは?|ひとまず)[、，,]?){0,2}'
     r'(?:(?:休め|眠れ|寝られ|帰れ|遊べ|落ち着け|一息つけ|ひと息つけ|ゆっくりでき)(?:る|そう|ます)|'
     r'(?:ひと安心|一安心|一段落|ひと段落|自由)(?:だ|です)?|(?:ほっ|ホッ)とした|間に合った)' + _VOICE)
 _ENOUGH = re.compile(
-    r'(?:(?:今日|今夜|今回)(?:のところ)?は)?(?:これで(?:今日は)?(?:十分|充分|満足|おしまい|終わり|[よ良]し)(?:だ|です)?|'
+    r'(?:(?:今日|今夜|今回)(?:のところ)?は)?(?:これで(?:今日は)?(?:十分|充分|満足|おしまい|終わり|[よ良]し)'
+    r'(?:だ(?:と(?:思う|思った|思いたい))?|です)?|'
     r'これで寝よ[うっ]?|この(?:辺|へん)(?:で|(?:にしよ|でやめよ)う?))' + _VOICE)
 _LIMIT = re.compile(
     rf'{_PACE}(?:何もできなかった|なにもできなかった|無理|むり|限界|明日も?早い|'
-    r'(?:あまり)?眠れなかった|疲れてい?た|寝不足だった|'
+    r'(?:あまり)?眠れなかった|疲れてい?た|寝不足だった|焦ってい?た|(?:本当に)?忙しかった|楽になった|'
     rf'{_DIARY_OWN_STATE.pattern}|{_SHORT_MEMO_SENSATION.pattern})')
 _HANDOFF = re.compile(rf'(?:{_DIARY_SIGN_OFF.pattern}|続きは(?:また)?(?:明日|あした|来週)){_VOICE}')
 _CHORES = re.compile(rf'{_DIARY_CHORE}を?して[、，,]?{_DIARY_CHORE}を?した')
+_EDIT = r'(?:再?訂正|いや|正確には)[、，,]?'
 _CORRECTED_TIME = re.compile(
-    rf'(?:訂正|いや|正確には)[、，,]?(?P<event>[^、，,]{{1,40}})のは{_WHEN}(?:だ|だった|です|でした)')
+    rf'{_EDIT}(?:(?P<event>[^、，,]{{1,40}})のは|(?P<old>{_WHEN})(?:じゃ|では)なくて?)?'
+    rf'(?P<new>{_WHEN})(?:だ|だった|です|でした)?')
 _REPEATED_VERB = re.compile(
     r'(?:断った|引き受けた|休んだ|出た|行った|欠席した|見送った|取り消した|変更した|終えた|終わった|送った|提出した)$')
-_UNCERTAIN = re.compile(r'(?:まだ|今も)' + _DOUBT + _VOICE)
+_UNCERTAIN = re.compile(r'(?:やっぱり[、，,]?)?(?:まだ|今も|今は)' + _DOUBT + _VOICE)
 _BACKGROUND = re.compile(r'(?:けど|けれども?|ので|から)[、，,]?')
+_NEXT = re.compile(r'(?:その後|そのあと|後で|あとで|代わりに|帰りに|実は)[、，,]?')
+_NO_ALTERNATIVE = re.compile(r'そうするしか(?:なかった|ないと(?:思った|思ってい?た))' + _VOICE)
+_BOTH = re.compile(r'(?:両方とも|どちらも|どっちも|二つとも|ふたつとも)[、，,]?')
+_RETRACTION = re.compile(rf'{_EDIT}(?:{_WHEN}[はに]?[、，,]?)?(?:まだ)?(?P<revision>.+)')
+# Do not infer that a retracted choice happened. Require the very same
+# verb, with its original negative or intended reading left in place.
+_RETRACTED = {
+    past: re.compile(
+        rf'(?:{negative}|{past}わけ(?:では|じゃ)ない|'
+        rf'(?:{base}つもりだった|{volition}(?:と|って)思った)だけ(?:だ|です)?)')
+    for past, base, volition, negative in (
+        ('断った', '断る', '断ろう', '断っては?い?ない|断らなかった'),
+        ('引き受けた', '引き受ける', '引き受けよう', '引き受けては?い?ない|引き受けなかった'),
+        ('休んだ', '休む', '休もう', '休んでは?い?ない|休まなかった'),
+        ('行った', '行く', '行こう', '行っては?い?ない|行かなかった'),
+        ('出た', '出る', '出よう', '出ては?い?ない|出なかった'),
+        ('取り消した', '取り消す', '取り消そう', '取り消しては?い?ない|取り消さなかった'),
+    )
+}
+
+
+def _written_actions(event: str) -> int:
+    if _CHORES.fullmatch(event) or _PAIR.fullmatch(event):
+        return 2
+    action = _diary_list_action(event)
+    if action:
+        return int(not action.actor)
+    return int(any(p.fullmatch(event) for p in (_DECISION, _COMMITTED, _COMPLETION)))
 
 
 def _local_reflection(clauses: list[str], questions: set[int]) -> bool:
@@ -168,55 +207,75 @@ def _local_reflection(clauses: list[str], questions: set[int]) -> bool:
     if len(clauses) < 2 or (questions and questions != {len(clauses) - 1}):
         return False
     after = clauses[-1]
+    both = _BOTH.match(after)
+    if both:
+        after = after[both.end():]
     enough, outcome = _ENOUGH.fullmatch(after), _AFTER.fullmatch(after)
     if not (enough or outcome or _RECONSIDER.fullmatch(after)):
         return False
     events = 0
     previous_event = ''
+    previous_time = None
     limit = False
     for i, words in enumerate(clauses[:-1]):
         if correction := _CORRECTED_TIME.fullmatch(words):
-            # A time correction must repeat the immediately preceding
-            # predicate. Keep both times, never choose or rewrite either.
+            # A second correction can repeat the same predicate. Keep
+            # every version in order. A bare date needs a local time.
             verb = _REPEATED_VERB.search(previous_event)
-            if not verb or correction['event'] not in (verb[0], previous_event):
+            if not verb or (correction['event'] and correction['event'] not in (verb[0], previous_event)):
+                return False
+            if not (correction['event'] or correction['old'] or previous_time):
+                return False
+            if correction['old'] and previous_time and correction['old'] != previous_time:
+                return False
+            previous_time = correction['new']
+            continue
+        if previous_event and (edit := _RETRACTION.fullmatch(words)):
+            verb = _REPEATED_VERB.search(previous_event)
+            if not verb or verb[0] not in _RETRACTED:
+                return False
+            if not (_RETRACTED[verb[0]].fullmatch(edit['revision'])
+                    or (verb[0] in ('断った', '引き受けた') and edit['revision'] == '返事をしていない')):
                 return False
             previous_event = ''
             continue
         if i and (link := _LINK.match(words)):
             words = words[link.end():]
-        event = words[_LEAD.match(words).end():]
+        if next_step := _NEXT.match(words):
+            words = words[next_step.end():]
+        lead = _LEAD.match(words)
+        event, previous_time = words[lead.end():], lead['when']
         previous_event = ''
         limit = bool(_LIMIT.fullmatch(event))
         if limit:
+            continue
+        if events and (_UNCERTAIN.fullmatch(words) or _NO_ALTERNATIVE.fullmatch(words)):
             continue
         if _PLAN.fullmatch(event) or _HESITATION.fullmatch(event):
             # An intended action cannot serve as a completed one.
             if events:
                 return False
             continue
-        # 「迷ったけど、断った」 and 「迷った。断った」 share a
-        # single decision. A second decision cannot be a background state.
+        # Both sides of a contrast stay on the page. A wish and a
+        # decision are distinct even when they use the same verb.
         parts = _BACKGROUND.split(event, maxsplit=1)
-        if len(parts) == 2 and (_LIMIT.fullmatch(parts[0]) or _HESITATION.fullmatch(parts[0])
-                                or _PLAN.fullmatch(parts[0])):
-            event = parts[1][_LEAD.match(parts[1]).end():]
-        if _CHORES.fullmatch(event):
-            events += 2
-            continue
-        action = _diary_list_action(event)
-        if action:
-            if action.actor:
-                return False
-        elif not (_DECISION.fullmatch(event) or _COMPLETION.fullmatch(event)):
+        if len(parts) == 2:
+            before, rest = parts
+            first = _written_actions(before)
+            if first or _LIMIT.fullmatch(before) or _HESITATION.fullmatch(before) or _PLAN.fullmatch(before):
+                events += first
+                lead = _LEAD.match(rest)
+                event, previous_time = rest[lead.end():], lead['when']
+        count = _written_actions(event)
+        if not count:
             return False
-        previous_event = event
-        events += 1
-    if not events:
-        return bool(limit and (enough or after.startswith('それでも')))
-    # A result or a stopping point can follow a whole series of activities.
-    # A judgment needs a unique event, even when several times were explicit.
-    return bool(outcome or enough or (events == 1 and not limit))
+        previous_event = event if count == 1 else ''
+        events += count
+    if both:
+        return events == 2
+    # A feeling is itself a complete thought. It can precede the writer's
+    # doubt, but cannot by itself establish completion of an unnamed task.
+    return bool(events or (limit and not outcome))
 
 
 def _read(words: str, *, previous: str | None, last: bool) -> bool:
