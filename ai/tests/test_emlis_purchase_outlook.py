@@ -274,7 +274,13 @@ def test_history_strength_and_map_after_answer(
     )
     for detail in ("自分の好きな色", "先生と一緒に", "対象外", "決め手"):
         assert (detail in text) == (tier == "premium")
+    assert text.count("を店頭で受け取れる") == 1
+    assert text.index("体験教室") < text.index("一人で使えるか") < text.index("今回の不安")
+    if tier == "plus":
+        assert text.index("今回の不安") < text.index("織る時間")
     if tier == "premium":
+        assert text.index("対象外") < text.index("決め手") < text.index("自分の好きな色")
+        assert text.index("今回の不安") < text.index("先生と一緒に")
         if brief:
             assert "先生と一緒に試してみよう" in text and "先生と一緒に試した" not in text
         assert "code" not in db.query(
@@ -505,3 +511,35 @@ def test_a_short_answer_about_time_is_a_wish_not_a_completed_practice(tool, slot
         assert not view.answers_for(item, [concern, other])
     assert not view.answers_for(item, [concern, wish, "母が" + slot])
     assert not view.answers_for(item._replace(tool="ミシン"), [concern, wish])
+
+
+@pytest.mark.parametrize("tool,project", [
+    ("ミシン", "自分の服を作る"), ("ギター", "好きな曲を弾く"),
+    ("織り機", "好きな色で織る"), ("デジカメ", "景色を撮る"),
+])
+def test_solo_concern_after_a_trial_belongs_beside_the_comparison(tool, project):
+    current = dict(
+        memo="楽しみだけど少し不安",
+        memo_action=f"消耗品が店頭受取の対象だったので、私は{tool}を買いました。",
+        emotions=["喜び", "不安"],
+        emotion_details=[dict(type="喜び", strength="medium"), dict(type="不安", strength="weak")],
+    )
+    item = view.read(current)
+    answers = ["一人で使えるか", project, "まず先生と一緒に試す"]
+    rows = view.answers_for(item, answers)
+    assert len(rows) == 3
+    trial = f"体験教室で{tool}を試した"
+    text = view._compose(item, rows, "生活", trial)
+    assert "決め手" not in text and "対象外" not in text and "一緒に試した" not in text
+    comparison = dict(same_day=True, current={"喜び": "medium", "不安": "weak"}, previous={"不安": "medium"})
+    chart = view.chart(current, text, comparison, {"weak": 1, "medium": 2})
+    assert chart.index("一人で使えるか") < chart.index("今回の不安") < chart.index("先生と一緒に")
+    context = (f"以前、{tool}を買わなかったときは、消耗品が店頭受け取りの対象外でした。"
+               "前に買ったときも今回も、店頭で受け取れることが決め手の一つだったんですね。")
+    for original in (text, chart):
+        combined = view.with_choice_context(current, original, context)
+        assert combined.index(trial) < combined.index("対象外") < combined.index("決め手") < combined.index(project)
+        assert combined.index(project) < combined.index("一人で使えるか") < combined.index("先生と一緒に")
+        assert ("今回の不安" in combined) == (original == chart)
+        assert combined.count("店頭で受け取れる") == 1
+    assert not view.with_choice_context(current, chart, context.replace(tool, "オーブン"))

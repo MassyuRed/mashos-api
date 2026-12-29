@@ -28,6 +28,7 @@ _DRAWING = {"鉛筆", "色鉛筆", "シャープペン", "シャープペンシ�
 _CRAFT_FOCUS = r"(?:まっすぐ|真っ直ぐ|曲線をきれいに|厚い布を|細かいところまで)(?:縫える|描ける)か"
 _AUDIO = {"録音機", "レコーダー", "マイク"}
 _CAMERA = {"カメラ", "デジカメ", "一眼レフ", "一眼レフカメラ"}
+_CHOICE_TOOLS = _CAMERA | _AUDIO | _STRINGS_AND_KEYS | _SEWING | _DRAWING | {"織り機"}
 _SHOOTING = (
     r"(?:暗い(?:場所|ところ|所)|夜|夕方|室内|屋外|逆光|雨の日|曇りの日)(?:で|でも|に|にも)"
     r"(?:うまく|きれいに|ちゃんと|ぶれずに|思ったように)?撮れるか"
@@ -484,6 +485,24 @@ def _compose(item, rows, setting, past):
             + concern
         )
     positive = (reason + "だけに、" if reason else aim + "のが" if aim else "") + joy
+    # Trying something earlier does not answer whether it can be used
+    # alone. Keep the future plan after the choice and the feeling.
+    if (past and not env and item.tool in _CHOICE_TOOLS and why.endswith("を店頭で受け取れる")
+            and looking and item.first == "喜び" and worry == "少し不安"
+            and not cause and focus in ("一人で使えるか", "一人で使いこなせるか", "自分で使えるか")
+            and (len(rows) == 1 or (aim and "一緒に" in step and step.endswith(("試す", "試したい"))))):
+        if step:
+            if step.endswith("試す"):
+                follow = step.removesuffix("試す") + "試してみようと思っているんですね。"
+            else:
+                follow = step + "と思っているんですね。"
+        elif item.tool == "織り機":
+            follow = "今度はご自身の織り機で、織る時間を楽しめますように。"
+        else:
+            follow = f"これからご自身の{item.tool}を使う時間も、楽しめるといいですね。"
+        trial = past + "ことがありましたね。今回は" + why + "ので、購入を決めたんですね。"
+        return (trial + "\n\n" + positive + "な一方で、"
+                + focus + "どうかは少し不安なんですね。\n\n" + follow)
     craft = _craft(item.tool, focus)
     if (craft and looking and not cause and item.first == "喜び" and worry == "少し不安"
             and (len(rows) == 1 or (rows[1]["project"] and (not step or step.endswith("たい"))))):
@@ -748,7 +767,8 @@ def chart(current, reply, comparison, score):
     # Keep the comparison next to the feeling. Leave the closing wish
     # last and keep the original response intact for a withdrawn chart.
     body, separator, follow = reply.rpartition("\n\n")
-    if separator and body.endswith(("どちらも伝わってきました。", "少しの不安もあるのですね。", "少しの不安もあるんですね。")):
+    if separator and body.endswith(("どちらも伝わってきました。", "少しの不安もあるのですね。", "少しの不安もあるんですね。",
+                                      "かどうかは少し不安なんですね。", "かどうかは少し不安なのですね。")):
         return body + line + separator + follow
     return reply + "\n\n" + line
 
@@ -756,12 +776,12 @@ def chart(current, reply, comparison, score):
 def with_choice_context(current, reply, context):
     """Keep the verified purchase comparison beside the decision it explains."""
     item = read(current or {})
-    if not item or item.tool not in (_CAMERA | _AUDIO | _STRINGS_AND_KEYS | _SEWING | _DRAWING) or not re.fullmatch(_PICKUP + "だった", item.why):
+    if not item or item.tool not in _CHOICE_TOOLS or not re.fullmatch(_PICKUP + "だった", item.why):
         return
     paragraphs = reply.split("\n\n")
     if (len(paragraphs) == 3 and "を買わなかったときは" in context
             and item.tool in context and item.tool in paragraphs[0]
-            and "という少しの不安" in paragraphs[1]):
+            and ("という少しの不安" in paragraphs[1] or "かどうかは少し不安" in paragraphs[1])):
         # Only merge the complete, revalidated pair. In particular, never
         # build a contrast out of a trial record and today's purchase alone.
         part = item.why.split("が", 1)[0]
@@ -770,10 +790,17 @@ def with_choice_context(current, reply, context):
         trial = re.fullmatch(
             rf"以前は((?:教室|体験教室|写真教室|学校|職場|家)で{re.escape(item.tool)}を(?:試し|使ってみ|借り|使う練習をし))て、?"
             rf"今回は{re.escape(part)}を店頭で受け取れるので買った(?:ん|の)ですね。", paragraphs[0])
-        if trial and context == contrast and "少しの不安もある" in paragraphs[1]:
+        solo = re.fullmatch(
+            rf"((?:教室|体験教室|写真教室|手芸教室|学校|職場|家)で{re.escape(item.tool)}を(?:試し|使ってみ|借り|使う練習をし)たことがありましたね。)"
+            rf"今回は{re.escape(part)}を店頭で受け取れるので、?購入を決めた(?:ん|の)ですね。", paragraphs[0])
+        intro = ""
+        if solo and "かどうかは少し不安" in paragraphs[1]:
+            intro = solo[1]
+        elif trial and "少しの不安もある" in paragraphs[1]:
+            intro = f"{trial[1]}たことがありましたね。"
+        if intro and context == contrast:
             paragraphs[0] = (
-                f"{trial[1]}たことがありましたね。"
-                f"{part}が店頭受け取りの対象外だったときは、{item.tool}を買いませんでした。"
+                intro + f"{part}が店頭受け取りの対象外だったときは、{item.tool}を買いませんでした。"
                 f"前に買ったときも今回も、{part}を店頭で受け取れることが決め手の一つだったんですね。")
         else:
             paragraphs[0] += context
