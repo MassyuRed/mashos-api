@@ -7,10 +7,17 @@ from cocolon_meaning_experience_engine.piece_source import build_piece_source_me
 from cocolon_meaning_experience_engine.piece_v1c import compile_piece_artifact_plan
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import (
+    _DIARY_ACTIVITY_TOPIC,
+    _DIARY_APPOINTMENT,
+    _DIARY_CHORE,
     _DIARY_DAY_END,
     _DIARY_OWN_STATE,
+    _DIARY_SELF,
     _DIARY_SIGN_OFF,
+    _DIARY_WORK_ITEM,
+    _SHORT_MEMO_SENSATION,
     _SHORT_MEMO_THANKS,
+    _diary_list_action,
     saved_original_literal_piece,
     saved_original_short_memo_piece,
 )
@@ -87,6 +94,72 @@ _LINK = re.compile(r'(?:でも|だけど|けど|いや|ううん|それでも|�
 _CONCESSION = re.compile(r'(?:けど|けれども?|のに)[、，,]?')
 _ASIDE = re.compile(r'(?:…{0,2}(?:たぶん|多分)|あと(?:少し|ちょっと)だけ|なんで(?:だろう?)?|何してたんだろう?)')
 
+# In 「誘いを断った。それでよかったのかな？」 the second sentence
+# reflects on the single decision in the first. Never resolve a pointer
+# from the action field or supply an object, an actor or a conclusion.
+_HESITATION = re.compile(r'(?:(?:あの時|あのとき|最初)は)?(?:ずっと|少し|最後まで|かなり)?(?:迷った|悩んだ)')
+_LEAD = re.compile(
+    rf'(?:{_DIARY_SELF}[はが][、，,]?)?(?:(?:昨日|今日|今朝|今夜|今週|今回|さっき)[はもの]?[、，,]?)?'
+    rf'(?:(?:思い切って|ようやく|少し)[、，,]?|{_PACE})')
+_RELATION = r'(?:友人|友達|家族|同僚|上司|先輩|後輩|父|母|祖父|祖母)'
+_DECISION = re.compile(
+    rf'(?:(?:(?:{_RELATION}(?:から)?の)?(?:お?誘い|頼み(?:事|ごと)?|お願い|依頼|仕事|手伝い|世話)|'
+    rf'(?:{_RELATION}に)?頼まれた(?:仕事|手伝い|用事))[をはも])?'
+    r'(?:断った|断りました|断れた|引き受けた|引き受けました|引き受けなかった|お断りした|受けた)'
+    rf'|(?:{_DIARY_APPOINTMENT}|{_DIARY_ACTIVITY_TOPIC}|学校|部活|バイト)'
+    r'(?:を(?:休んだ|休みました|欠席した)|に(?:行った|行かなかった|出なかった|出た))'
+    rf'|(?:{_DIARY_ACTIVITY_TOPIC}の)?(?:参加|出席|申し込み|申込み|予約|予定|返事)(?:は|を)'
+    r'(?:変更した|延期した|取り消した|キャンセルした|見送った|保留にした)')
+_ACTIVITY_NAME = rf'(?:{_TASK}|{_DIARY_ACTIVITY_TOPIC}|宿題|課題|用事|残業|テスト|一日)'
+_COMPLETION = re.compile(
+    rf'(?:{_ACTIVITY_NAME}[がは]?)?(?:終わった|終わりました|片[付づ]いた|済んだ|終わり|終了)'
+    rf'|(?:{_ACTIVITY_NAME}を)?(?:終えた|切り上げた|終わらせた|済ませた|片[付づ]けた)'
+    rf'|(?:{_DIARY_WORK_ITEM}|宿題|課題|レポート|作品|手紙)を(?:出した|出せた|提出した|提出できた|送った|送れた)'
+    rf'|(?:{_RELATION}|先生)(?:への|に)(?:メール|手紙|返事)を(?:送った|送れた)'
+    r'|(?:家に)?帰った|散歩には?行[けっ]た|頑張った|がんばった')
+_RECONSIDER = re.compile(
+    r'(?:これ|それ)でも?[、，,]?(?:(?:よ|良)かった|[い良]い)'
+    r'(?:のかな[ぁあ]?|(?:ん|の)だろうか|んだ|です|のかも(?:しれない)?|と(?:思う|思った|思います|思いたい)|'
+    r'のか[、，,]?(?:まだ|今も)?(?:分からない|わからない|迷ってい?る))?' + _VOICE)
+_AFTER = re.compile(
+    r'これで[、，,]?(?:(?:やっと|ようやく|安心して|ゆっくり|少しは?|ひとまず)[、，,]?){0,2}'
+    r'(?:(?:休め|眠れ|寝られ|帰れ|遊べ|落ち着け|一息つけ|ひと息つけ|ゆっくりでき)(?:る|そう|ます)|'
+    r'(?:ひと安心|一安心|一段落|ひと段落|自由)(?:だ|です)?|(?:ほっ|ホッ)とした|間に合った)' + _VOICE)
+_ENOUGH = re.compile(
+    r'(?:(?:今日|今夜|今回)(?:のところ)?は)?(?:これで(?:今日は)?(?:十分|充分|満足|おしまい|終わり|[よ良]し)(?:だ|です)?|'
+    r'これで寝よ[うっ]?|この(?:辺|へん)(?:で|(?:にしよ|でやめよ)う?))' + _VOICE)
+_LIMIT = re.compile(
+    rf'{_PACE}(?:何もできなかった|なにもできなかった|無理|むり|限界|明日も?早い|'
+    rf'{_DIARY_OWN_STATE.pattern}|{_SHORT_MEMO_SENSATION.pattern})')
+_HANDOFF = re.compile(rf'(?:{_DIARY_SIGN_OFF.pattern}|続きは(?:また)?(?:明日|あした|来週)){_VOICE}')
+_CHORES = re.compile(rf'{_DIARY_CHORE}を?して[、，,]?{_DIARY_CHORE}を?した')
+
+
+def _local_reflection(clauses: list[str]) -> bool:
+    if len(clauses) == 3 and _HESITATION.fullmatch(clauses[0]):
+        clauses = clauses[1:]
+    elif len(clauses) == 3 and _ENOUGH.fullmatch(clauses[1]) and _HANDOFF.fullmatch(clauses[2]):
+        clauses = clauses[:2]
+    if len(clauses) != 2:
+        return False
+    before, after = clauses
+    enough, outcome = _ENOUGH.fullmatch(after), _AFTER.fullmatch(after)
+    if not (enough or outcome or _RECONSIDER.fullmatch(after)):
+        return False
+    event = before[_LEAD.match(before).end():]
+    if _LIMIT.fullmatch(event):
+        # A writer can decide to stop because they are tired without
+        # having stated which task, if any, was finished.
+        return bool(enough or after.startswith('それでも'))
+    if _CHORES.fullmatch(event):
+        # The result follows the whole series. Never pick which of the
+        # two activities the writer is having second thoughts about.
+        return bool(outcome or enough)
+    action = _diary_list_action(event)
+    if action:
+        return not action.actor
+    return bool(_DECISION.fullmatch(event) or _COMPLETION.fullmatch(event))
+
 
 def _read(words: str, *, previous: str | None, last: bool) -> bool:
     if previous is not None:
@@ -124,8 +197,11 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     if not clauses or (len(clauses) == 1 and not (
             re.search(r'[、，,]', clauses[0]) or re.search(_STEP, clauses[0]) or _CONCESSION.search(clauses[0]))):
         return False
-    if not all(_read(words, previous=clauses[i - 1] if i else None, last=i == len(clauses) - 1)
-               for i, words in enumerate(clauses)):
+    reflection = (_local_reflection(clauses)
+                  and not re.search(r'[？?]', ''.join(lines).rstrip('。！？!?')))
+    if not reflection and not all(
+            _read(words, previous=clauses[i - 1] if i else None, last=i == len(clauses) - 1)
+            for i, words in enumerate(clauses)):
         return False
     # A familiar ending must not replace an existing expression plan, open
     # an unresolved reference or give a model candidate a second attempt.
@@ -137,5 +213,6 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
             expected_saved_input_id=source.saved_input_id, expected_source_version=source.source_version)
         compile_piece_artifact_plan(meaning)
     except PieceContractError as error:
-        return error.detail == 'expression_meaning_not_admitted'
+        return (error.detail == 'expression_meaning_not_admitted'
+                or (reflection and error.detail == 'unresolved_reference'))
     return False
