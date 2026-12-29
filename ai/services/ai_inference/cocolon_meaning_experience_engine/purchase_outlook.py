@@ -23,9 +23,10 @@ _BUY = re.compile(
 )
 _LEVEL = {"weak": "少し", "medium": "", "strong": "とても"}
 _FOCUS = (
+    r"(?:(?:きれいに|ちゃんと|うまく|一人で|思ったように)?録音できるか|"
     r"(?:自分で|ちゃんと|一人で|うまく|最後まで|毎日|長く|きちんと|思ったように)?"
     r"(?:使える|使いこなせる|続けられる|撮れる|作れる|弾ける|織れる|描ける|縫える|練習できる|"
-    r"設定ができる|使い方が分かる|(?:練習する|使う|作る|撮影する|練習の)?時間が取れる)か"
+    r"設定ができる|使い方が分かる|(?:練習する|使う|作る|撮影する|練習の)?時間が取れる)か)"
 )
 _STATE = re.compile(
     rf"(?:(?P<focus>{_FOCUS})(?:どうか)?が?)?(?P<amount>少し|ちょっと|とても|すごく)?"
@@ -43,12 +44,12 @@ _CAUSE = re.compile(
 )
 _PART = r"[ぁ-んァ-ヶー一-龥々〇0-9０-９]{0,38}"
 _HOPE = re.compile(
-    rf"(?P<aim>{_PART}(?:作る|縫う|撮る|弾く|織る|使う|描く|印刷する|練習する|できる|使える|作れる|弾ける|試す|乗る))(?:こと(?:です)?)?|"
+    rf"(?P<aim>{_PART}(?:作る|縫う|撮る|弾く|織る|使う|描く|印刷する|録音する|練習する|できる|使える|作れる|弾ける|試す|乗る))(?:こと(?:です)?)?|"
     rf"(?P<reason>{_PART}(?:み|し|作り|織り|撮り|描き|縫い|使い|弾き|続け|乗り)たかった)(?:から|ので)?(?:です)?|{_UNKNOWN}"
 )
 _STEP = re.compile(
     rf"(?P<step>{_PART}(?:し|作り|読み|聴き|使い|弾き|撮り|描き|織り|縫い|試し|始め|続け|み|乗り)たい|"
-    rf"{_PART}(?:試す|練習する|使ってみる|撮ってみる|弾いてみる|作ってみる|説明書を読む))(?:です)?|{_UNKNOWN}"
+    rf"{_PART}(?:試す|練習する|録音してみる|録音する|使ってみる|撮ってみる|弾いてみる|作ってみる|説明書を読む))(?:です)?|{_UNKNOWN}"
 )
 # Only strip a leading time expression while checking who wants to act.
 # Keep it intact in the answer and in the wish returned to the person.
@@ -181,6 +182,8 @@ def prompt(scene, rows):
             f"{item.tool}を買えたことで、特にうれしいのはどんなことですか？",
         )
     focus = item.focus or rows[0]["focus"]
+    if focus.endswith("録音できるか"):
+        return "pending_priority", "録音するとき、まず試してみたいことはありますか？"
     if "時間" in focus or "続け" in focus:
         return "pending_priority", "どんなペースで続けていけたらいいと思いますか？"
     if "設定" in focus:
@@ -282,6 +285,9 @@ def _compose(item, rows, setting, past):
             + "を買った"
         )
     opening = history + condition + event
+    # _material supplies exactly one earlier trial with the same tool.
+    if past and not env and rows and why.endswith("を店頭で受け取れる"):
+        opening = "以前は" + past.removesuffix("た") + "て、今回は" + why + "ので買った"
     worry, joy = item.worry, item.joy
     looking = joy.endswith("楽しみ")
     concern = (focus + "どうかは、" if focus else "") + worry
@@ -350,6 +356,30 @@ def _compose(item, rows, setting, past):
             + concern
         )
     positive = (reason + "だけに、" if reason else aim + "のが" if aim else "") + joy
+    if (
+        looking
+        and item.first == "喜び"
+        and not cause
+        and focus.endswith("録音できるか")
+        and worry == "少し不安"
+        and (
+            len(rows) == 1
+            or (
+                step.endswith(("録音してみる", "録音する")) and aim.endswith("録音する")
+            )
+        )
+    ):
+        trial = step + "とき、" if step else ""
+        return (
+            opening
+            + "んですね。"
+            + positive
+            + "な気持ちも、"
+            + focus
+            + "という少しの不安も、Emlisに伝わってきました。"
+            + trial
+            + "思い描いた音を残せますように。"
+        )
     if not looking and not aim and not why:
         body = (
             history
@@ -426,6 +456,8 @@ def _compose(item, rows, setting, past):
             body += "使い始めるまでの準備が、無事に進みますように。"
         elif "続け" in focus:
             body += "ご自身のペースで" + item.tool + "を楽しめるといいですね。"
+        elif focus.endswith("録音できるか"):
+            body += "思い描いた音を残せるといいですね。"
         elif focus.endswith("撮れるか"):
             body += "思い描いた一枚が撮れますように。"
         elif "使いこなせる" in focus:
@@ -442,6 +474,28 @@ def _compose(item, rows, setting, past):
             + "読んで、設定の手順がつかめるといいですね。"
         )
     if step:
+        if (
+            step.endswith(("録音してみる", "録音する"))
+            and focus.endswith("録音できるか")
+            and looking
+            and aim
+            and aim.endswith("録音する")
+            and item.first == "喜び"
+            and not cause
+        ):
+            # The first trial is still a plan, distinct from the activity
+            # the person looks forward to. Never treat either as completed.
+            return (
+                opening
+                + "んですね。"
+                + positive
+                + "な一方で、"
+                + focus
+                + worry
+                + "もあるんですね。"
+                + step
+                + "とき、思い描いた音が残せますように。"
+            )
         # Wishes are not achievements, obligations, or recommendations.
         if step.endswith("説明書を読む") and "設定" in focus:
             next_step = step.removesuffix("読む") + "読んでみようと思っているんですね。"
@@ -499,12 +553,12 @@ def chart(current, reply, comparison, score):
     if len(changed) != 1:
         return
     label = changed[0]
-    when = "この日のひとつ前の記録" if comparison["same_day"] else "前日の記録"
+    when = "ひとつ前の記録" if comparison["same_day"] else "前日の記録"
     feeling = "不安" if label == "不安" else "喜び"
     if score[now[label]] < score[old[label]]:
-        line = f"{when}と比べると、今回の{feeling}は小さかったんですね。"
+        line = f"{when}に比べて、今回の{feeling}は小さくなっています。"
     else:
-        line = f"{when}と比べると、今回は{feeling}をより強く感じたんですね。"
+        line = f"{when}に比べて、今回は{feeling}が強くなっています。"
     return reply + "\n\n" + line
 
 

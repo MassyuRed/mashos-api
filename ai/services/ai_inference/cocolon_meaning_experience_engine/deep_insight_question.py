@@ -2822,7 +2822,10 @@ def _accept_surface(raw, *, plan, theme):
                 if isinstance(choice, decision_occurrences.Occurrence):
                     # Only an exact echo of the verified utterance can be removed.
                     body = body.removeprefix(f"「{plan.quote}」としたのは、")
-                if isinstance(choice, decisions.TaskReply) and not isinstance(choice, decisions.InvitationReply):
+                if isinstance(choice, decisions.InvitationReply):
+                    if echoed := choice.checked_reply:
+                        body = body.removeprefix(f"{echoed}のは、")
+                elif isinstance(choice, decisions.TaskReply):
                     # In an echoed reason question 発表は断った becomes
                     # 発表を断ったのは. Only this specific task may be echoed.
                     verb = "断った" if choice.act.startswith("断") else "引き受けた"

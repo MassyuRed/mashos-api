@@ -39,7 +39,7 @@ def compare(texts, topics):
         return
     scenes = [_read(text) for text in texts]
     if (not all(s and s.purpose for s in scenes)
-            or len({s.plain for s in scenes}) != 1):
+            or len({s.activity_key for s in scenes}) != 1):
         return
     if any(s.day or s.household for s in scenes):
         return _daily_comparison(scenes, topics)

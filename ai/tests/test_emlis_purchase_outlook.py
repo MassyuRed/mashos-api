@@ -353,3 +353,20 @@ def test_frequency_in_the_last_answer_survives_reread(
         v in dto["current_observation"]["text"]
         for v in ("週に一度は使いたい", "家で小物", "続けられるか", "心配")
     )
+
+
+@pytest.mark.parametrize("count", [1, 3])
+def test_trial_before_purchase_is_distinct_from_plans_for_the_new_recorder(count):
+    item = view.parse(
+        "楽しみだけど少し不安",
+        "交換部品が店頭受取の対象だったので、私は録音機を買いました",
+    )
+    answers = ["きれいに録音できるか", "自分の歌を録音する", "まずは家で短く録音してみる"]
+    rows = view.answers_for(item, answers[:count])
+    text = view._compose(item, rows, "生活", "職場で録音機を試した")
+    assert "職場で録音機を試して、今回は交換部品を店頭で受け取れるので買った" in text
+    assert "きれいに録音できるか" in text and "少しの不安" in text
+    assert text.count("んですね。") == 1
+    assert ("自分の歌を録音するのが楽しみ" in text) == (count == 3)
+    assert ("家で短く録音してみるとき" in text) == (count == 3)
+    assert "録音できた" not in text and "録音した" not in text

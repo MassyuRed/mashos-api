@@ -2943,10 +2943,13 @@ _RETURN_SPOKEN = {key + '-spoken': key for key in _RETURN_BY_THEN}
 _RETURN_KANJI = {key + '-kanji': key for key in _RETURN_SPOKEN}
 # Replay saved cards using the date grammar present at creation time.
 _REPLY_TIMES = {key + '-reply': key for key in _RETURN_KANJI}
-_SAVED_INVITATION_READINGS = (_INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN, _INVITED_HOME,
+# Preserve the original text of cards created before the two wishes
+# were considered together, including when a saved choice is replayed.
+_INVITED_REST = 'consider-outing-and-rest-v1'
+_SAVED_INVITATION_READINGS = (_INVITED_REST, _INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN, _INVITED_HOME,
                               _INVITED_BOUNDED, _INVITED_SINGLE, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES,
                               *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI, *_REPLY_TIMES)
-_INVITATION_READINGS = (*_REPLY_TIMES, *_RETURN_KANJI, _INVITED_OPEN, _INVITED_AGAIN)
+_INVITATION_READINGS = (_INVITED_REST, *_REPLY_TIMES, *_RETURN_KANJI, _INVITED_OPEN, _INVITED_AGAIN)
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
 _LISTENING_PAUSE = 'listening-in-conversation-v3'
@@ -3921,7 +3924,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         step, unknown = row['nodes'][-2:]
         if step['origin'] != 'SIMULATED_EXTENSION' or unknown['origin'] != 'UNKNOWN':
             return None
-        if reading in (_INVITATION_TERMS, _TIMED_CHORES, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES, *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI, *_REPLY_TIMES):
+        if reading in (_INVITED_REST, _INVITATION_TERMS, _TIMED_CHORES, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES, *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI, *_REPLY_TIMES):
             # A correction must still follow the original condition in both
             # the route and its diagram if the model swapped the fields.
             conditions = sorted(conditions, key=lambda c: c['source_refs'])
@@ -3963,7 +3966,8 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         reading = _RETURN_PREFERENCES.get(reading, reading)
         digital = reading in _DIGITAL_INVITATIONS
         reading = _DIGITAL_INVITATIONS.get(reading, reading)
-        views = invitation_views(rows, intent, reply_times=reply_times, priorities=reading != _INVITED_AGAIN, digital=digital,
+        views = invitation_views(rows, intent, balance=reading == _INVITED_REST, reply_times=reply_times,
+                                 priorities=reading != _INVITED_AGAIN, digital=digital,
                                  preferences=preferences, arrival=arrival, by_then=by_then, spoken=spoken, kanji=kanji,
                                  open_questions=reading == _INVITED_OPEN, home_by=reading == _INVITED_HOME,
                                  bounded=reading == _INVITED_BOUNDED, single=reading == _INVITED_SINGLE)

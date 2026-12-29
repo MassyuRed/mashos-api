@@ -578,12 +578,12 @@ def chart(current, reply, comparison, score):
     delta = [k for k in old if now[k] != old[k]]
     if not delta:
         return
-    when = "この日のひとつ前の記録" if comparison["same_day"] else "前日の記録"
+    when = "ひとつ前の記録" if comparison["same_day"] else "前日の記録"
     changes = []
     for k in delta:
         name = "不安" if k == "不安" else "穏やかな気持ち"
         changes.append(
             name + "は" + ("強く" if score[now[k]] > score[old[k]] else "弱く")
         )
-    line = when + "と比べると、今回の" + "、".join(changes) + "なっていたんですね。"
+    line = when + "に比べて、今回の" + "、".join(changes) + "なっています。"
     return reply + "\n\n" + line

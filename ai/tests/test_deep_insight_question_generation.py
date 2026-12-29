@@ -1433,7 +1433,7 @@ def test_theme_replays_redundant_production_question_through_the_independent_rea
     ("日々の過ごし方", "meal", "priority", "短時間で作れそうな料理から、その日の献立を何を目安に選びますか？",
      "何を基準に献立を決めますか？"),
     ("日々の過ごし方", "move", "priority", "空いている時間帯が複数あるとしたら、自分が動きやすい時間を何を手がかりに選びますか？",
-     "空いている時間帯が複数あるとしたら、何を手がかりに自分が動きやすい時間を選びますか？"),
+     "空いている時間帯がいくつかあれば、何を基準に選びますか？"),
 ])
 def test_theme_edits_awkward_catalog_bodies_before_reading(theme, scene_id, angle, draft, body):
     result, calls = theme_run(theme, draft, choose_theme=select_theme_angle(scene_id, angle))

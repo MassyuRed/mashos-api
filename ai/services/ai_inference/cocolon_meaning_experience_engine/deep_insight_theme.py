@@ -336,10 +336,12 @@ _COST_LIMIT = ("自分の価値観", "shared_cost", "boundary")
 _MORNING_CUE = ("日々の過ごし方", "sleep", "cue")
 _SLEEP_GOAL = ("日々の過ごし方", "sleep", "boundary")
 _QUIET_LIMIT = ("日々の過ごし方", "quiet_time", "boundary")
+_MOVE_PRIORITY = ("日々の過ごし方", "move", "priority")
 _MOVE_LIMIT = ("日々の過ごし方", "move", "boundary")
 THEME_SCENE_WORDING = {
     _SHARE_PRIORITY: "誰かと一緒に暮らすとしたら",
     _QUIET_LIMIT: "家で一人でゆっくりしたいとき",
+    _MOVE_PRIORITY: "ふだんの予定に運動を加えるとき",
     _MOVE_LIMIT: "ふだんの予定に運動を加えるとき",
     _SLEEP_GOAL: "翌朝に予定があるとき",
     _MORNING_CUE: "翌朝に予定があるとき",
@@ -1549,7 +1551,7 @@ THEME_EDITING_FORMS = {
     ("日々の過ごし方", "short_day", "priority"): "やりたいことが重なったら、残すものは何を目安に選びますか？",
     _MEAL_CUE: "献立を決める前に、手元の食材のどんな点を確かめますか？",
     _MEAL_PRIORITY: "何を基準に献立を決めますか？",
-    ("日々の過ごし方", "move", "priority"): "空いている時間帯が複数あるとしたら、何を手がかりに自分が動きやすい時間を選びますか？",
+    _MOVE_PRIORITY: "空いている時間帯がいくつかあれば、何を基準に選びますか？",
     ("日々の過ごし方", "move", "outcome"): "しばらく続けてみて、どんな変化があると、日常に無理なく取り入れられたと感じますか？",
     ("これからのこと", "learning_goal", "first_action"): "学びたいことの候補を探すために、まず何をしますか？",
     ("これからのこと", "learning_goal", "priority"): "どれから学ぶかを決めるうえで、何を一番重視しますか？",
@@ -1767,7 +1769,8 @@ THEME_REDUNDANT_BODIES = {
         "短時間で作れそうな料理から、何を目安にその日の献立を選びますか？",
         "短時間で作れそうな料理から、その日の献立を何を目安に選びますか？",
     ),
-    ("日々の過ごし方", "move", "priority"): (
+    _MOVE_PRIORITY: (
+        "空いている時間帯が複数あるとしたら、何を手がかりに自分が動きやすい時間を選びますか？",
         "空いている時間帯が複数あるとしたら、自分が動きやすい時間を何を手がかりに選びますか？",
     ),
     ("これからのこと", "new_role", "cue"): (
@@ -2103,6 +2106,11 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
             THEME_SCENE_WORDING[_MOVE_LIMIT] + "、" + THEME_EDITING_FORMS[_MOVE_LIMIT]
         for version in (THEME_CLARIFIED_FORMS, THEME_TARGET_FORMS, _PREVIOUS_CONDITIONAL_BODIES)
         for body in (version[_MOVE_LIMIT], version[_MOVE_LIMIT].replace("、", ""))
+    },
+    **{
+        (_MOVE_PRIORITY[0], THEME_SCENES[_MOVE_PRIORITY[0]]["move"] + "、" + previous):
+            THEME_SCENE_WORDING[_MOVE_PRIORITY] + "、" + THEME_EDITING_FORMS[_MOVE_PRIORITY]
+        for body in THEME_REDUNDANT_BODIES[_MOVE_PRIORITY] for previous in (body, body.replace("、", ""))
     },
     # Preserve the recorded question. Only these complete older sleep
     # questions ask for the same desired time on the preceding night.
