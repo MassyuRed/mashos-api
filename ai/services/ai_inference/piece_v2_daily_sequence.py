@@ -377,26 +377,103 @@ def _recovered_time(clauses: list[str]) -> bool:
     return not change[2] and (len(parts) == 2 or bool(_MOOD.fullmatch(parts[1])))
 
 
+# Keep the date, the plan and the reaction together. A plan can be a
+# noun phrase (明日は面接。), and an author's hesitation or change of
+# mind is part of the work. None of these imply that an outing happened.
+_FUTURE = re.compile(r'(?:明日|あした|明後日|あさって|週末|来週|来月|今度)(?:から|こそ|は|も|に)?[、，,]?')
+_OCCASION = rf'(?:{_VENUE}|{_TASK}|練習試合|家族旅行|休み|休日|早起き|テスト|約束)'
+_OUTING = rf'(?:{_FOOD}|食事|ランチ|映画|買い物|旅行|お出かけ|散歩)'
+_MEET = rf'(?:(?:{_RELATION}|友だち|兄|弟|姉|妹)(?:[とで](?:{_OUTING}(?:に行く)?|遊ぶ|出かける|会う|会える)|に会(?:う|える)))'
+_UPCOMING = re.compile(
+    r'(?:(?:また|久しぶりに|久々に|朝から|やっと)[、，,]?){0,2}'
+    rf'(?:{_OCCASION}|{_MEET}|(?:{_VENUE}に)?(?:行く|行かない|行こう)|(?:{_VENUE}を)?(?:休む|休まない|休もう))'
+    rf'(?:予定|つもり|ことにした)?(?:だ|です|だった|か[あぁ]?)?{_VOICE}')
+_LOOK_AHEAD = re.compile(
+    r'(?:また|きっと)?(?:(?:いい|良い)(?:一日|日)に(?:なる(?:といい)?|なりますように)|大丈夫|'
+    r'(?:頑張|がんば)(?:ろう|るぞ?|りたい|らなきゃ))' + _VOICE)
+_ANTICIPATION = re.compile(
+    r'(?:今から|もう|まだ)?(?:少し|ちょっと|すごく)?(?:'
+    r'(?:ドキドキ|どきどき|ワクワク|わくわく|緊張)(?:する|してい?る)?|'
+    rf'(?:やっと)?(?:ゆっくり|のんびり)できる|{_NOUN}(?:だ|です)?)' + _VOICE)
+_REST_EARLY = re.compile(rf'{_TOPIC}{_PACE}(?:寝る|休む|寝よう|休もう)')
+_EMPHASIS = re.compile(
+    r'(?:早く|もう|また|やっと|あー[、，,]?){0,2}'
+    r'(?:(?:帰り|休み|会い|寝|行き|眠)た[ー〜～]い|キツい|休みだ|疲れた|疲れすぎた)' + _VOICE)
+_DECORATION = re.compile(r'(?:😮\u200d💨|[\U0001F600-\U0001F64F🥲🥹🥳🥰☺🎉💦]\ufe0f?){1,3}$')
+
+
+def _plan_comment(words: str) -> bool:
+    from piece_v2_submitted_note import _written_reactions
+
+    return all(part and (any(form.fullmatch(part) for form in (
+        _ANTICIPATION, _LOOK_AHEAD, _MOOD, _PAIRED, _ENTRY,
+    )) or _written_reactions((part,))) for part in _CONCESSION.split(words))
+
+
+def _plans_and_reactions(clauses: list[str]) -> bool:
+    if not any(_FUTURE.search(c) or _DECORATION.search(c) or _EMPHASIS.fullmatch(c) for c in clauses):
+        return False
+    dated = expressive = False
+    for i, phrase in enumerate(clauses):
+        # Only disregard a final pictograph in recognition. The submitted
+        # field, including all marks, must pass the normal detectors intact.
+        words = _DECORATION.sub('', phrase)
+        expressive |= words != phrase
+        if i and (link := _LINK.match(words)):
+            words = words[link.end():].removeprefix('やっぱり').lstrip('、，,')
+        if not words:
+            return False
+        if when := _FUTURE.match(words):
+            words = words[when.end():]
+            dated = True
+            if (i == 1 and len(clauses) == 2 and _REST_EARLY.fullmatch(clauses[0])
+                    and words.endswith('だし') and _UPCOMING.fullmatch(words[:-2])):
+                continue
+            if words.startswith('の') and (topic := re.fullmatch(rf'の{_OCCASION}が(.+)', words)):
+                words = topic[1]
+            if not words:
+                return False
+        if dated and (_UPCOMING.fullmatch(words) or _UNCERTAIN.fullmatch(words)):
+            continue
+        if _EMPHASIS.fullmatch(words):
+            expressive = True
+            continue
+        if i == 0 and words == '休みが終わる':
+            continue
+        if i and dated and i == len(clauses) - 1 and (words in ('あと少し', 'あとちょっと') or _ASIDE.fullmatch(words)):
+            continue
+        if not _plan_comment(words):
+            return False
+    return dated or expressive
+
+
 def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     """Keep pauses, negation and uncertainty in place. Never admit a fragment."""
     clauses = []
     questions = set()
+    repeated_stop = False
     for line in lines:
         at = 0
         while at < len(line):
             match = _CLAUSE.match(line, at)
             if not match:
                 return False
+            repeated_stop |= len(match[2]) > 1
             if '?' in match[2] or '？' in match[2]:
                 questions.add(len(clauses))
             clauses.append(match[1].strip())
             at = match.end()
     mixed = _mixed_feelings(clauses)
-    if not clauses or (not mixed and len(clauses) == 1 and not (
+    plans = not mixed and _plans_and_reactions(clauses)
+    # Repeated stops in a saved thought are the author's emphasis. Read
+    # every clause independently, without deleting any punctuation or
+    # changing the sentence limit. This never applies to model output.
+    whole = mixed or plans or (repeated_stop and all(map(_plan_comment, clauses)))
+    if not clauses or (not whole and len(clauses) == 1 and not (
             re.search(r'[、，,]', clauses[0]) or re.search(_STEP, clauses[0]) or _CONCESSION.search(clauses[0]))):
         return False
     reflection = _local_reflection(clauses, questions) or (not questions and _recovered_time(clauses))
-    if not reflection and not mixed and not all(
+    if not reflection and not whole and not all(
             _read(words, previous=clauses[i - 1] if i else None, last=i == len(clauses) - 1)
             for i, words in enumerate(clauses)):
         return False
@@ -414,5 +491,6 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
         # anchors それでも. The first clause cannot borrow that context.
         contrast = mixed and any(words.startswith('それでも') for words in clauses[1:])
         return (error.detail == 'expression_meaning_not_admitted'
+                or (repeated_stop and whole and error.detail == 'complete_sentence_required')
                 or ((reflection or contrast) and error.detail == 'unresolved_reference'))
     return False

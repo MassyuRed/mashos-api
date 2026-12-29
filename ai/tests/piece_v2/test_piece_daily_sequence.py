@@ -195,8 +195,43 @@ _MIXED_FEELINGS = (
 )
 
 
+_PLANS_AND_REACTIONS = (
+    '明日は試験。ちょっと不安。',
+    '明日は友達と遊ぶ予定。楽しみ！',
+    '明日は休む。いや、行く。やっぱり休む。',
+    '明日は仕事に行く予定。いや、休む。まだ迷ってる。',
+    '疲れた😓。もう寝よう😴。',
+    '明日はいい日になりますように。',
+    '嬉しい☺️！',
+    '明日は仕事。明後日は休み。あと少し。',
+    '今日は早く寝る。明日も仕事だし。',
+    '明日は友達と映画。\n今からわくわく。',
+    '明日から仕事かぁ。憂鬱。',
+    '明日は休むつもり。いや、やっぱり行こうかな。',
+    '明日は試合。緊張するけど、楽しみ。',
+    '明日は妹と出かける。すごく楽しみ！',
+    '週末は友達と買い物。今から楽しみ！',
+    '来週は家族と旅行。楽しみ半分、不安半分。',
+    '今度は友人と旅行に行く予定。楽しみ！',
+    '明日も仕事かぁ。また頑張ろう。',
+    '明日こそいい日になりますように。',
+    '明日の試験が不安😢。',
+    'やったー🥳！',
+    'やっと休みだ🥹！',
+    'つかれた😮\u200d💨。',
+    '早く帰りたーい！',
+    '早く休みた〜い！',
+    '疲れすぎた。。。',
+    '明日は試験。。ちょっと不安。。',
+    '明日は休み！！嬉しい！！',
+    '早く帰りたい。。。',
+    '楽しみ半分、不安半分。。',
+)
+
+
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-@pytest.mark.parametrize('memo', _SAVED_CASES + _MORE_CASES + _REFLECTIONS + _REFLECTION_VARIANTS + _MIXED_FEELINGS)
+@pytest.mark.parametrize('memo', _SAVED_CASES + _MORE_CASES + _REFLECTIONS + _REFLECTION_VARIANTS
+                         + _MIXED_FEELINGS + _PLANS_AND_REACTIONS)
 def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
     note = saved_submitted_note(_request(memo, None, tier).source)
     assert note is not None and note.body_blocks == tuple(memo.splitlines())
@@ -205,7 +240,7 @@ def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', _SAVED_CASES + _REFLECTIONS[:4] + _REFLECTIONS[14:17] + _REFLECTION_VARIANTS
-                         + _MIXED_FEELINGS[:4])
+                         + _MIXED_FEELINGS[:4] + _PLANS_AND_REACTIONS[:7])
 def test_routine_note_keeps_the_same_text_after_save_and_retries(
         saved_piece_visual_db, monkeypatch, consent, tier, memo):
     db = saved_piece_visual_db
@@ -228,6 +263,12 @@ def test_routine_note_keeps_the_same_text_after_save_and_retries(
 
 
 @pytest.mark.parametrize('memo', [
+    '明日は三角晴代と遊ぶ予定。楽しみ！', '明日は友達のミカと映画。嬉しい☺️！',
+    '嬉しいけど。。', '明日は休み！！！！！！！', '早く帰りたい。。三角晴代に会いたい。',
+    '明日は予定。いや、やっぱり。', '明日は友達と。楽しみ！', '明日も仕事だし。',
+    '明日は仕事。連絡先はsample@example.invalid。', '明日は友人が入院する。ちょっと不安。',
+    '明日は試験。誰にも言わないで。', '嬉しい☺️！見本さんと会う。', '明日からあれ。頑張ろう。',
+    '明日は面接。いや、三角晴代が休む。', '明日は試験。嬉しいけど。', '休みだ🥹。三角晴代。',
     '嬉しい気持ちと、見本さんの気持ちがある。', '嬉しい気持ちと、三角晴代。',
     '嬉しい。でも、三角晴代は悲しい😢。', '楽しみ半分、心配半分。\n共有しないで。',
     '楽しかったけど、連絡先はsample@example.invalid。', '不安。でも、友人が入院した。',
@@ -326,6 +367,13 @@ def test_a_resealed_edit_is_not_the_same_written_intention(change):
 
 
 @pytest.mark.parametrize('memo,edit', [
+    ('明日は友達と遊ぶ予定。楽しみ！', '友達と遊んだ。楽しみ！'),
+    ('明日は休む。いや、行く。やっぱり休む。', '明日は休む。いや、行く。'),
+    ('明日は仕事に行く予定。いや、休む。まだ迷ってる。', '明日は仕事に行く予定。いや、休む。'),
+    ('明日はいい日になりますように。', '明日はいい日になる。'),
+    ('嬉しい☺️！', '嬉しい！'),
+    ('早く帰りたーい！', '早く帰りたい。'),
+    ('疲れすぎた。。。', '疲れすぎた。'),
     ('頑張りたい気持ちと、もう休みたい気持ちがある。', '頑張りたい気持ちがある。'),
     ('うれしいけど、ちょっと悲しい😢。', 'うれしいけど、ちょっと悲しい。'),
     ('大丈夫。いや、大丈夫じゃないかも。', '大丈夫。いや、大丈夫じゃない。'),
