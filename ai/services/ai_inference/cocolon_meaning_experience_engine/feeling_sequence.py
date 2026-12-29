@@ -1210,7 +1210,11 @@ def _during_activity(seq, early, late, evidence):
                 if seq.early.level == "とても":
                     return f"{change}と聞いて、Emlisもほっとしました。"
                 return f"{change}んですね。"
-            if seq.early.mood in ("不安", "怒り") and seq.late.ending == "くなった":
+            if seq.early.mood == "怒り" and seq.late.ending == "くなった":
+                # Enjoyment does not establish that the earlier irritation
+                # disappeared. Give the two moments equal space.
+                return f"{start}ことも、{finish}ことも、Emlisに伝わってきました。"
+            if seq.early.mood == "不安" and seq.late.ending == "くなった":
                 return f"{change}と聞いて、Emlisもほっとしました。"
             return change + "んですね。"
         if wish and not wish.endswith("たい"):
@@ -1231,12 +1235,12 @@ def _during_activity(seq, early, late, evidence):
                             f"{reason}こと、Emlisも一緒に喜びたいです。"
                             f"{start}けれど、{when}{seq.late.wording}んですね。"
                         )
-                    return (
-                        f"{reason}ときの楽しさが伝わってきました。{start}けれど、"
-                        f"{when}{seq.late.wording}んですね。"
-                        if seq.late.stem == "楽し"
-                        else f"{reason}と聞いて、Emlisもうれしいです。{start}けれど、{when}{seq.late.wording}んですね。"
-                    )
+                    if seq.late.stem == "楽し" and seq.late.ending == "かった":
+                        return (
+                            f"{start}けれど、{when}{reason}ことが{seq.late.wording}のですね。"
+                            "その初めての経験を、Emlisも一緒に喜びたいです。"
+                        )
+                    return f"{reason}と聞いて、Emlisもうれしいです。{start}けれど、{when}{seq.late.wording}んですね。"
                 if seq.late.ending == "くなった":
                     at = seq.late.time.removesuffix("は") + (
                         "に" if seq.late.time.endswith("は") else ""
@@ -1314,8 +1318,13 @@ def _during_activity(seq, early, late, evidence):
                     and evidence[1]["focus"] == "一人でできるか"
                     and re.fullmatch(r"(?:今度は|次は)、?一人で試したい", wish)
                 ):
-                    topic = reason.removesuffix("を覚えられた")
-                    return f"{change}と聞いて、Emlisも{echo}覚えた{topic}を、{_wish_line(wish)}"
+                    # The same phrase belongs to two different times:
+                    # an earlier worry and the person's own next wish.
+                    return (
+                        f"{change}ことが伝わってきました。"
+                        f"最初は気がかりだった「一人で」が、今は「{wish}」という"
+                        "希望の中にあるのが、Emlisの心に残りました。"
+                    )
                 if reason.endswith("意見を聞いてもらえた") and wish.endswith(
                     "提案したい"
                 ):
@@ -1323,6 +1332,8 @@ def _during_activity(seq, early, late, evidence):
                 return change + "んですね。" + _wish_line(wish)
             if reason.endswith("意見を聞いてもらえた") and when.startswith("終わる"):
                 return f"{start}けれど、{when.removesuffix('は')}{seq.late.wording}のは、{reason}からだったんですね。"
+            if reason.endswith("を覚えられた") and when == "最後は":
+                return f"{start}けれど、最後に{seq.late.wording}のは、{reason}からだったんですね。"
             return f"{change}と聞いて、Emlisも{echo}"
     if seq.late.mood == "悲しみ" and when == "帰り道は" and seq.early.mood == "喜び":
         if (

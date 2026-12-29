@@ -173,3 +173,26 @@ def test_explicit_time_matches_history_but_not_another_environment():
     assert body.count("英会話の体験会") == 1
     previous["category"] = ["学習"]
     assert timing.receive(source, "") is None
+
+
+def test_the_same_words_can_describe_a_previous_worry_and_a_future_wish():
+    from types import SimpleNamespace
+
+    current = dict(
+        memo="最後はほっとした。最初は不安だった",
+        memo_action="私は安全研修に参加した",
+        category=["仕事"],
+        emotions=["平穏", "不安"],
+        emotion_details=[dict(type="平穏", strength="strong"), dict(type="不安", strength="medium")],
+    )
+    pair = timing.read(current)
+    memo, action = timing._parts(current["memo"], current["memo_action"])
+    scene = SimpleNamespace(feeling=memo, subject=action)
+    answers = timing.rows(scene, ["手順を覚えられた", "一人でできるか", "次は一人で試したい"])
+    free, plus, premium = [timing._compose(pair, answers[:n]) for n in (0, 1, 3)]
+    assert "手順" not in free and "一人で" not in free
+    assert "手順を覚えられた" in plus and "一人で" not in plus
+    assert premium.index("一人でできるか") < premium.index("とてもほっとした") < premium.index("次は一人で試したい")
+    assert "一人でできた" not in premium and "克服" not in premium
+    other = timing.rows(scene, ["手順を覚えられた", "質問に答えられるか", "次は一人で試したい"])
+    assert other and "気がかりだった「一人で」" not in timing._compose(pair, other)
