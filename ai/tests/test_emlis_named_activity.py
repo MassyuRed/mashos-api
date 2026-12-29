@@ -174,7 +174,12 @@ def test_saved_replies_keep_both_moments(
         )
     if idx in (0, 1, 2, 4, 5):
         assert "と聞けて、Emlisもうれしいです" not in text
-    if idx in (1, 4) and limit == 1:
+    if idx == 1 and limit == 1:
+        # The first conversation belongs to the later joy. Keep its
+        # position relative to the earlier worry, independent of greetings.
+        assert text.index(pair.early.wording) < text.index("初めて英語で話せた") < text.index(pair.late.wording)
+        assert text.count("初めて英語で話せた") == 1
+    if idx == 4 and limit == 1:
         assert text.startswith("初めて")
     if idx in (0, 2) and limit == 1:
         assert text.index(expected[1]) < text.index(pair.late.wording)
