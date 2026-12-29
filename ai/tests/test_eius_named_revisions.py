@@ -50,3 +50,45 @@ def test_two_feelings_do_not_require_an_unrelated_choice():
     scene = dict(memo='同僚と一緒に発表会に参加した。')
     history = [dict(input_id='one', original=scene)]
     assert updates.select_explanations(scene, history, [row]) == [row]
+
+
+FRONT = '家族と過ごしたかったので、私は当番を断りました。'
+FRONT_OTHER = '経験を積みたかったので、私は係を引き受けました。'
+FRONT_LATEST = '一人で休みたかったので、私は当番を断りました。'
+
+
+@pytest.mark.parametrize('note,retained', [
+    (FIRST + 'いや、一人で休みたかったから。', '一人で休みたかったから。'),
+    (FIRST + '正確には、一人で休みたかったんです。', '一人で休みたかったんです。'),
+    (FRONT + FRONT_OTHER + '訂正、' + FRONT_LATEST, FRONT_LATEST),
+    (FIRST + FRONT_OTHER + '正確には、' + FRONT_LATEST, FRONT_LATEST),
+    (FRONT + OTHER + 'いや、' + LAST, LAST),
+    (FRONT + '訂正、' + FRONT_LATEST + OTHER + 'いや、' + FRONT_OTHER, FRONT_LATEST),
+])
+def test_retains_only_the_literal_reason_for_the_linked_decision(note, retained):
+    row = dict(input_id='one', id='note', revision=7, explanation=note)
+    assert _reason(_current_choice(EARLIER), note) == ('当番を断った', '一人で休みたかった')
+    chosen = updates.select_explanations(EARLIER, HISTORY, [row])
+    assert chosen == [dict(row, explanation=retained)]
+    assert row['explanation'] == note
+    assert retained in note
+    assert updates.guards(chosen) == [['note', 7]]
+    assert not updates.select_explanations(dict(EARLIER, category=['家庭']), HISTORY, [row])
+
+
+@pytest.mark.parametrize('note', [
+    FIRST + '訂正、母が休みたかったから。',
+    FIRST + '訂正、休みたかったから。いや、練習したかったから。',
+    FIRST + 'いや、一人で休みたかったから。今は違います。',
+    FRONT + FRONT_OTHER + '訂正、休みたかったから。',
+    FRONT + FRONT_OTHER + 'いや、' + FRONT_LATEST.replace('私は', '先輩が'),
+    FRONT + FRONT_LATEST,
+    FRONT + '訂正、' + FRONT_LATEST.replace('断りました', '断りませんでした'),
+    FRONT + '訂正、' + FRONT_LATEST.replace('当番', '別の当番'),
+    FRONT + '訂正、' + FRONT_LATEST.replace('一人で', '妹が'),
+    FRONT + '訂正、' + FRONT_LATEST + '実は違います。',
+    FRONT + '訂正、' + FRONT_LATEST.replace('ので', 'のかもしれないので'),
+])
+def test_unresolved_retraction_not_propagated(note):
+    assert not _reason(_current_choice(EARLIER), note)
+    assert not updates.select_explanations(EARLIER, HISTORY, [dict(input_id='one', explanation=note)])

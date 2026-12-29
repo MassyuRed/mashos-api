@@ -128,15 +128,23 @@ def _single_reason(choice, explanation):
 # Never take the last reason in the paragraph just because it is last.
 _ACTIONS = {form: polite for _, yes, polite_yes, no, polite_no in _CHOICE_ACTION
             for form, polite in ((yes, polite_yes), (no, polite_no))}
-_NAMED_CHOICE = re.compile(rf'を(?:{"|".join(_ACTIONS)})のは')
+_PLAIN = {form: plain for plain, polite in _ACTIONS.items() for form in (plain, polite)}
+_NAMED_CHOICE = re.compile(rf'を(?:{"|".join(_PLAIN)})(?=のは|。|$)')
+_REVISION = r'(?:訂正(?:します)?[、。]|いや、|正確には、?|やっぱり、?)'
+_PREFIX = rf'(?P<revision>{_REVISION})?\s*'
+_OBJECT = r'(?P<target>[一-龠々ァ-ヺー]{1,24}(?:[いきぎしじちづてびみりれわ][一-龠々ァ-ヺー]{1,16})?)を'
 _STATEMENT = re.compile(
-    rf'(?P<revision>訂正(?:します)?[、。]|いや、|正確には、?|やっぱり、?)?\s*(?P<sentence>(?:{_SELF}が)?'
-    rf'(?P<target>[一-龠々ァ-ヺー]{{1,24}}(?:[いきぎしじちづてびみりれわ][一-龠々ァ-ヺー]{{1,16}})?)を'
+    rf'{_PREFIX}(?P<sentence>(?:{_SELF}が)?{_OBJECT}'
     rf'(?P<action>{"|".join(_ACTIONS)})のは[、 ]?[^。！？!?「」\n]{{1,68}}(?:。|$))')
+_REASON_FIRST = re.compile(
+    rf'{_PREFIX}(?P<sentence>[^。！？!?「」、\r\n]{{1,58}}(?:ので|から|ため|たくて|たくなくて)[、 ]?'
+    rf'(?:{_SELF}[はが])?{_OBJECT}(?P<action>{"|".join(_PLAIN)})(?:。|$))')
+_RETRACTION = re.compile(rf'。\s*{_REVISION}')
 
 
-def has_named_reason(explanation):
-    return bool(_NAMED_CHOICE.search(explanation))
+def needs_choice_scope(text):
+    named = _NAMED_CHOICE.findall(text)
+    return bool(named and (len(named) > 1 or text.count('のは') >= 2 or _RETRACTION.search(text)))
 
 
 def scoped_reason(choice, explanation):
@@ -144,12 +152,20 @@ def scoped_reason(choice, explanation):
     if not build_emlis_safety_triage_decision(current_input=explanation).normal_observation_allowed:
         return None
     text = explanation.strip()
+    # After a single named choice the correction may omit the action.
+    # Pass on the author's exact replacement clause only if the full note
+    # links it to that choice. Never stitch together a new quotation.
+    if len(_NAMED_CHOICE.findall(text)) == 1 and (revision := _RETRACTION.search(text)):
+        value = _single_reason(choice, text)
+        if not value or not _NAMED_CHOICE.search(text[:revision.start()]):
+            return None
+        return value, text[revision.end():].strip()
     seen = {}
     while text:
-        match = _STATEMENT.match(text)
+        match = _STATEMENT.match(text) or _REASON_FIRST.match(text)
         if not match:
             return None
-        target, action, sentence = match['target'], match['action'], match['sentence']
+        target, action, sentence = match['target'], _PLAIN[match['action']], match['sentence']
         if target in seen:
             if not match['revision'] or seen[target][0] != action:
                 return None
@@ -169,7 +185,7 @@ def scoped_reason(choice, explanation):
 
 
 def _reason(choice, explanation):
-    if explanation.count('のは') < 2:
+    if not needs_choice_scope(explanation):
         return _single_reason(choice, explanation)
     reading = scoped_reason(choice, explanation)
     return reading[0] if reading else None
