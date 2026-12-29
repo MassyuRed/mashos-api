@@ -397,8 +397,13 @@ def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) 
                 if not retain_daily_sequence(source, lines):
                     return None
             # Keep established editorial plans for memos they already cover.
-            elif saved_original_short_memo_piece(source, verbatim_blocks=lines) is not None:
-                return None
+            elif (short := saved_original_short_memo_piece(source, verbatim_blocks=lines)) is not None:
+                # A waiting note may be eligible for both layouts when the
+                # last full stop is absent. Do not send it for rewriting if
+                # both preserve the same checked sequence and every block.
+                from piece_v2_daily_sequence import paired_daily_lines
+                if short.body_blocks != lines or not paired_daily_lines(lines):
+                    return None
         _selected_feeling_bindings(source, (), ())
         if not _clear(raw) or not _clear(''.join(original_lines)):
             return None

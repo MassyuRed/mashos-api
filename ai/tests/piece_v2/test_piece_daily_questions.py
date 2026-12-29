@@ -30,6 +30,17 @@ _WAITS = (
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo', _WAITS)
+@pytest.mark.parametrize('divider', ['。', '\n', '　'])
+def test_waiting_words_keep_their_own_ending_when_layouts_overlap(tier, memo, divider):
+    original = memo.replace('。\n', '。').rstrip('。').replace('。', divider)
+    note = saved_submitted_note(_request(original, None, tier).source)
+    assert note is not None
+    assert note.body_blocks == tuple(original.splitlines())
+    assert note.piece_text == '\n\n'.join(original.splitlines())
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', [
     *_WAITS, _MENU, _RAIN, _FLOWERS, _TIME, _WALK,
     '今日は早く寝よう！', 'もう少しだけ休もう？', 'ひと休みしよう！', '話せてよかった？', '会えてよかった！', '聞けてよかった?',
@@ -127,6 +138,9 @@ def test_resealed_piece_cannot_invent_an_answer_reason_or_action(memo, changes):
     ('free', '話せてよかった？'), ('plus', '話せてよかった？'), ('premium', '話せてよかった？'),
     ('free', _WAITS[0]), ('plus', _WAITS[3]), ('premium', _WAITS[7]),
     ('free', _WAITS[10]), ('plus', _WAITS[2]), ('premium', _WAITS[9]),
+    ('free', '1時間待った。まだ返信がない'), ('plus', '返事が来た。うれしい。いや、安心した'),
+    ('premium', '1時間待った\nまだ返信がない'), ('premium', '返事が来た\nうれしい\nいや、安心した'),
+    ('plus', '返信が遅い　心配になる'), ('free', '返事が来なくて不安　何度もスマホを見てしまう'),
     ('free', _MENU), ('plus', _FLOWERS), ('premium', _WALK),
     ('free', 'どれから手をつけよう？'), ('plus', 'ちょっと休憩しよう！'), ('premium', '今日は何をしよう？'),
 ])

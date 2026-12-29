@@ -917,6 +917,14 @@ def _paired_daily_words(clauses):
     return message
 
 
+def paired_daily_lines(lines: tuple[str, ...]) -> bool:
+    # Read separators without modifying the original text or its layout.
+    # Only whole, independently recognized clauses can share this path.
+    parts = [part.strip() for line in lines
+             for part in re.split(r'[。！？!?　]+', line) if part.strip()]
+    return _paired_daily_words(parts)
+
+
 def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     """Keep pauses, negation and uncertainty in place. Never admit a fragment."""
     clauses = []
