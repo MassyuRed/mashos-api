@@ -29,6 +29,26 @@ _WAITS = (
 )
 
 
+_THOUGHTS = (
+    '明日は何を着ようかな', '今日は何を着ていこうかな', '今日の服、どうしよう', 'どの服にしようかな',
+    '何を履いていこうかな', '今度はどこへ行こうかな', '週末はどこに行こうかな', '次はどこに行こう',
+    '休みの日、何しようかな', 'お休みの日は何をしようかな', '休日は何をしよう',
+    '久しぶりに散歩しようかな', 'やっぱり散歩に行こうかな', 'どうしよう。迷う',
+    'どうしよう。まだ迷ってる', '明日のことは明日考えよう', 'お腹すいた。何食べようかな',
+    '散歩しようかな。やっぱりやめた', '嬉しい。というより、安心した', '寂しい。いや、会いたいだけ',
+)
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('thought', _THOUGHTS)
+@pytest.mark.parametrize('end', ('', '。', '？', '！'))
+def test_a_complete_choice_does_not_depend_on_the_final_mark(tier, thought, end):
+    memo = thought + end
+    note = saved_submitted_note(_request(memo, None, tier).source)
+    assert note is not None
+    assert note.body_blocks == (memo,) and note.piece_text == memo
+
+
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', _WAITS)
 @pytest.mark.parametrize('divider', ['。', '\n', '　'])
@@ -91,6 +111,9 @@ def test_saved_question_and_its_punctuation_stay_together(tier, memo):
     'この時間が好き。あれも好き。',
     '誰かとのこの時間が好き。',
     '寝る前のこの時間が好き。あれも好き。',
+    '明日は何を。', '見本さんに何を着ていこうかな？', '何を着ようかな。三角晴代と会う。',
+    'お腹すいた。何を。', '嬉しい。いや、友達が安心した。', '散歩しようかな。やっぱり。',
+    '散歩に行こうかな。公開しないで。', '明日どうしよう。そっち。', 'どうしよう。弟が迷ってる。',
     '夕飯、何に。',
     '今日は雨。だから。',
     '雨が降りそう？だから傘を持っていこう。',
@@ -112,6 +135,8 @@ def test_daily_question_does_not_license_a_fragment_or_private_detail(memo):
 
 
 @pytest.mark.parametrize(('memo', 'changes'), [
+    ('嬉しい。というより、安心した。', ['嬉しい。']),
+    ('散歩しようかな。やっぱりやめた。', ['散歩しようかな。']),
     (_WAITS[0], ['返事が来た。そわそわする。']),
     (_WAITS[7], ['眠いだけかも。']),
     (_WAITS[9], ['返事が来た。うれしい。']),
@@ -141,6 +166,9 @@ def test_resealed_piece_cannot_invent_an_answer_reason_or_action(memo, changes):
     ('free', '1時間待った。まだ返信がない'), ('plus', '返事が来た。うれしい。いや、安心した'),
     ('premium', '1時間待った\nまだ返信がない'), ('premium', '返事が来た\nうれしい\nいや、安心した'),
     ('plus', '返信が遅い　心配になる'), ('free', '返事が来なくて不安　何度もスマホを見てしまう'),
+    ('free', '明日は何を着ようかな？'), ('plus', '今度はどこへ行こうかな。'),
+    ('premium', '嬉しい。というより、安心した。'), ('free', '寂しい。いや、会いたいだけ。'),
+    ('plus', '散歩しようかな。やっぱりやめた。'), ('premium', 'どうしよう。まだ迷ってる。'),
     ('free', _MENU), ('plus', _FLOWERS), ('premium', _WALK),
     ('free', 'どれから手をつけよう？'), ('plus', 'ちょっと休憩しよう！'), ('premium', '今日は何をしよう？'),
 ])

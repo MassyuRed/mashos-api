@@ -871,6 +871,16 @@ _SHORT_THOUGHT = re.compile(
     r'やることが?多い|いつもありがとう(?:ございます)?)' + _VOICE)
 
 
+# These questions are already a whole thought. A stop or question mark
+# changes the writer's tone, not whether there is a decision to make.
+_LEISURE = r'(?:(?:今日|明日|あした|週末|今度|休日|お?休みの日|久しぶり)(?:は|も|に|の(?=服|靴))?[、，,]?|' + _TOPIC + r')'
+_EVERYDAY_CHOICE = re.compile(
+    rf'{_LEISURE}{_PACE}(?:何を?(?:着よう|履こう|(?:着|履い)て(?:行|い)こう)|'
+    r'(?:どの|どんな)(?:服|靴)にしよう|(?:服|靴)[、，,]?どうしよう|'
+    r'どこ(?:へ|に)?(?:行|い)こう|何を?しよう|(?:散歩|買い物)(?:しよう|に(?:行|い)こう))' + _VOICE)
+_LATER = re.compile(r'(?:明日のことは明日|あしたのことはあした)考えよう' + _VOICE)
+
+
 _MESSAGE = r'(?:返事|返信|連絡|メール|メッセージ)'
 _WAIT_SPAN = r'(?:(?:[0-9０-９]{1,3}|[一二三四五六七八九十]{1,3})(?:分|時間|日)(?:半|くらい|も)?|一日中)'
 _EXCHANGE = re.compile(
@@ -896,6 +906,15 @@ def _paired_daily_words(clauses):
         return False
     if len(clauses) == 2:
         a, b = clauses
+        if a == 'どうしよう' and re.fullmatch(r'(?:まだ)?迷(?:う|ってい?る)' + _VOICE, b):
+            return True
+        if re.fullmatch(_HUNGER + _VOICE, a) and _MENU.fullmatch(b):
+            return True
+        if _EVERYDAY_CHOICE.fullmatch(a) and re.fullmatch(r'やっぱり[、，,]?やめ(?:た|よう)' + _VOICE, b):
+            return True
+        correction = re.match(r'(?:というより|いや|ううん|というか)[、，,]?', b)
+        if correction and _MOOD.fullmatch(a) and _MOOD.fullmatch(b[correction.end():]):
+            return True
         if change := _REPHRASED_FEELING.fullmatch(b):
             feeling = change['feeling']
             if _plan_comment(a) and (_MOOD.fullmatch(feeling) or re.fullmatch(
@@ -941,6 +960,8 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
                 questions.add(len(clauses))
             clauses.append(match[1].strip())
             at = match.end()
+    if len(clauses) == 1 and (_EVERYDAY_CHOICE.fullmatch(clauses[0]) or _LATER.fullmatch(clauses[0])):
+        return True
     if _paired_daily_words(clauses):
         return True
     mixed = _mixed_feelings(clauses)
