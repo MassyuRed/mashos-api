@@ -24,6 +24,7 @@ from piece_v2_content_policy import (
 )
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import (
+    _REASSURANCE,
     _SHORT_MEMO_DEGREE,
     _SHORT_MEMO_STATE_PREDICATE,
     _SHORT_MEMO_THANKS,
@@ -107,6 +108,26 @@ _SPEECH_IDENTITY = re.compile(
     r'|[「『“"](?:[一-龥々]{4,6}|[一-龥々]{2,4}[ぁ-ゖァ-ヶー]{2,4})[」』”"](?:と|って)答え'
     r'|[「『“"][一-龥々ぁ-ゖァ-ヶーA-Za-z]{2,16}(?:です|だよ)[。！!]?[」』”"](?:と|って)(?:名乗|返事|返信|自己紹介)'
     r'|(?:本名|名前|氏名)(?:は|が|:)[ぁ-ゖ]{2,10}[。！!]?[」』”"]')
+
+# In 「頑張れ」より「頑張ったね」 the middle words compare two
+# expressions. Only disambiguate that position for a whole, closed
+# comparison. A bare より before speech may still be a person's name.
+_COMMON_WORDS = (
+    rf'「(?:{_REASSURANCE}|大丈夫[？?]|平気(?:だよ)?|ありがとう|おかえり|またね|ごめん(?:ね)?|'
+    r'お(?:疲れ|つかれ)(?:様|さま)?|(?:よく)?(?:頑張|がんば)(?:れ|った(?:ね|よ)?)|無理しないで(?:ね)?|'
+    r'わかる|聞くよ|手伝うよ|助けて|好き|嫌い|嬉しい|うれしい|楽しい|寂しい|さみしい|悲しい|'
+    r'(?:もう|今日は)?休んで(?:も)?いい(?:よ)?)」')
+_COMPARISON = re.compile(
+    rf'{_COMMON_WORDS}(?P<bridge>(?:って言葉|という言葉)?よりも?)[、，,]?{_COMMON_WORDS}'
+    r'(?:(?:と|って)言って(?:ほし|欲し)(?:い|かった)|(?:の(?:方|ほう))?が'
+    r'(?:よかった|良かった|近い|うれしい|嬉しい|うれしかった|嬉しかった))(?:です)?[。！？!?…]*')
+_SAYING = re.compile(
+    rf'(?:自分に[、，,]?{_COMMON_WORDS}(?:と|って)|{_COMMON_WORDS}(?:と|って)[、，,]?自分に)'
+    r'(?:言い|言ってあげ|伝え)(?:たい|たかった)(?:です)?|'
+    rf'{_COMMON_WORDS}って[、，,]?(?:いい|良い|すてきな|素敵な)言葉(?:だな[ぁあ]?|だね|だ|です)?|'
+    rf'{_COMMON_WORDS}(?:って|と)(?:言った|答えた|言っちゃった)(?:けど|けれども?|のに)[、，,]?'
+    rf'(?:(?:本当|ほんと|ほんとう|実)は[、，,]?)?{_SHORT_MEMO_STATE_PREDICATE}')
+
 
 # A standalone reaction or self-correction can end at the submitted stop.
 # Match the entire entry, so a person's name followed by ! is not a reaction.
@@ -252,12 +273,20 @@ def private_note_details(text: str) -> bool:
     normalized = unicodedata.normalize('NFKC', text)
     joined = ''.join(normalized.split())
     if any(q in joined for q in '「『“"'):
+        speaker_view = joined
+        comparison = _COMPARISON.fullmatch(joined)
+        # A separate line starting with より may introduce another speaker.
+        if comparison and normalized.lstrip().startswith(joined[:comparison.end('bridge')]):
+            # Only the speaker check sees a boundary between the quotations.
+            # All other identity and safety checks retain the original text.
+            speaker_view = joined[:comparison.start('bridge')] + '、' + joined[comparison.end('bridge'):]
         if any(not _GENERIC_LABEL.fullmatch(label) for label in _TURN_LABEL.findall(joined)):
             return True
         if any(not (_GENERIC_LABEL.fullmatch(label) or _TURN_CONTEXT.fullmatch(label))
-               for label in _SHORT_SPEAKER.findall(joined)):
+               for label in _SHORT_SPEAKER.findall(speaker_view)):
             return True
-        if _SPEECH_IDENTITY.search(joined) or _PERSONAL_CONTEXT.search(_ADVERB.sub(' ', joined.translate(_UNQUOTE))):
+        if (_SPEECH_IDENTITY.search(speaker_view)
+                or _PERSONAL_CONTEXT.search(_ADVERB.sub(' ', joined.translate(_UNQUOTE)))):
             return True
     # All-kana おつかれさま is a greeting only within a whole, verified
     # reaction. Never exempt a name ending in さま by suffix alone.

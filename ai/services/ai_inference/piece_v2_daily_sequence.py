@@ -37,7 +37,7 @@ _TOPIC = (
     r'(?:は|も|こそ|から|まで)?[、，,]?)?')
 _PACE = (
     r'(?:(?:もう|まだ|また|ちゃんと|やっと|ひとまず|とりあえず|なんとか|なんか|なんだか|'
-    r'やっぱり|そろそろ|早く|早めに|ずっと|めっちゃ|ほんとに?|ちょっと|全然|ゆっくり|'
+    r'やっぱり|ほんまに|そろそろ|早く|早めに|ずっと|めっちゃ|ほんとに?|ちょっと|全然|ゆっくり|'
     r'もうちょい|もう少し|もう一回|もう一度|結局|朝から|つい)[、，,]?){0,3}')
 _VOICE = r'(?:よね|よ|ね|な[あぁ]?|かも|かな[あぁ]?|や|だけ)?[ー〜～っ…]{0,3}'
 _TASK = r'(?:お?仕事|会議|授業|勉強|練習|家事|片付け|掃除|洗濯|休憩|バイト)'
@@ -74,7 +74,7 @@ _END = (
 _STATE = (
     rf'(?:{_DIARY_OWN_STATE.pattern}|(?:疲|つか)れた|ねむい|眠すぎる|(?:寝|食べ)(?:す|過)ぎた|'
     r'無理|むり|限界|ダメダメ|めんどい|めんどくさい|面倒くさい|達成感|後悔|'
-    r'スッキリ|すっきり|風呂上がり|お(?:腹|なか)(?:いっぱい|すいた)|'
+    r'(?:もやもや|モヤモヤ)(?:する|した|してい?る)?|スッキリ|すっきり|風呂上がり|お(?:腹|なか)(?:いっぱい|すいた)|'
     r'頭が重い|やる気(?:が)?(?:出ない|出えへん)|どうでもいい|もういい|いいや|'
     r'(?:何も|なにも|なんも|何にも|なんにも)(?:したくない|しない|できず|できなかった)|'
     r'(?:気(?:[付づ]|が[付つ])いたら、?)?(?:もう)?(?:昼|夕方|夜|朝|こんな時間))')
@@ -100,7 +100,7 @@ _WRITTEN_INTENTION = re.compile(rf'{_TOPIC}{_PACE}{_INTENTION}')
 _DAY_CONTEXT = re.compile(rf'{_TOPIC}{_PACE}{_DAY}{_VOICE}')
 _LINK = re.compile(r'(?:でも|だけど|けど|いや|ううん|それでも|やっぱり|というか|だから|とはいえ)[、，,]?')
 _CONCESSION = re.compile(r'(?:けど|けれども?|のに)[、，,]?')
-_ASIDE = re.compile(r'(?:…{0,2}(?:たぶん|多分)|あと(?:少し|ちょっと)だけ|なんで(?:だろう?)?|何してたんだろう?)')
+_ASIDE = re.compile(r'(?:…{0,2}(?:たぶん|多分)|あと(?:少し|ちょっと)だけ|(?:なんで|どうして)(?:だろう?|かな)?|何してたんだろう?)')
 
 # Keep a complete diary together. In 「昨日は断った。今日は引き受けた。
 # これでよかったのかな？」 the writer may be reflecting on either choice
@@ -474,22 +474,59 @@ _MOOD_END = re.compile(rf'{_MOOD_MARK}{{1,3}}$')
 _MOOD_LINK = re.compile(rf'{_CONCESSION.pattern}|(?:(?:はず)?なのに|反面|(?<={_MOOD_MARK})でも)[、，,]?')
 
 
+_REFLECTIVE_ASIDE = re.compile(
+    rf'{_TOPIC}{_PACE}(?:(?:よく|よーく)?(?:やった|頑張った|がんばった)(?:ね|よ|な[あぁ]?)?[、，,]?(?:自分|私|わたし)|'
+    rf'(?:好きな|楽しい)ことをしてい?ると[、，,]?時間[がは]あっという間(?:に(?:過ぎる|過ぎた))?{_VOICE})')
+
+
+# Company and solitude can both be wanted, in either order. Admit only
+# complete, independently recognised thoughts. A name or a pronoun cannot
+# borrow a missing subject from the action field or the other clause.
+_ALONE = r'(?:一人|ひとり)'
+_COMPANY = rf'(?:誰か|だれか|人|{_RELATION}|友だち)'
+_CONTACT = rf'{_COMPANY}と(?:一緒に)?(?:い|過ごし|話し|笑い|食事し|出かけ|関わり)'
+_WANTED = (
+    rf'(?:(?:{_ALONE}で(?:い|過ごし|ゆっくりし)|{_ALONE}になり|{_CONTACT}|'
+    rf'{_COMPANY}に会い|{_COMPANY}の声が聞き|無理し|断り|嫌われ|頼り)(?:たい|たくない|たかった|たくなかった)|'
+    rf'(?:{_ALONE}の時間[がもは]|(?:{_COMPANY}に)?(?:そばにいて|話を聞いて|手伝って|褒めて|聞いて|'
+    rf'{_ALONE}にして))(?:ほし|欲し)(?:い|かった|くない|くなかった))')
+_PREFERENCE = (
+    rf'(?:{_ALONE}(?:の時間|でいるの|で過ごすの)?|{_COMPANY}と(?:関わる|話す|過ごす|いる)の)'
+    r'[がはも](?:楽しい|好き|苦手|嫌|大事|大切|必要|楽)(?:だ|です|だった|でした)?')
+_INTEREST = (
+    r'(?:(?:やり|話し|言い|伝え|試し|やってみ)たいこと[がはも](?:いっぱい|たくさん)?ある|'
+    r'興味[はもが]ある|(?:失敗する|人に会う)のが(?:こわい|怖い)|(?:うまく|上手く|素直に)(?:言えない|喜べない))')
+_DESIRE = re.compile(
+    rf'{_MOOD_PREFIX}(?:{_WANTED}(?:気持ち[がもは]あ(?:る|った))?|{_PREFERENCE}|{_INTEREST}){_VOICE}')
+_BOTH_FEELINGS = re.compile(
+    rf'(?:(?:どちらも|どっちも|両方も?)(?:ある|あった|本当|本心|本音|感じる|あっていい|大切にしたい)|'
+    rf'(?:どちら|どっち)かに決めなくて(?:も)?いい(?:と思(?:った|いました))?){_VOICE}')
+_BRIEF_WISH = re.compile(r'(?:少し|ちょっと)だけでいい(?:から)?')
+
+
 def _mixed_feelings(clauses: list[str]) -> bool:
     count = 0
-    for words in clauses:
+    for i, words in enumerate(clauses):
         if count and (link := _LINK.match(words)):
             words = words[link.end():]
         # A trailing face is ignored for recognition only. The full field
         # still goes through the privacy and exact-text checks.
-        if _PAIRED.fullmatch(_MOOD_END.sub('', words)):
+        words = _MOOD_END.sub('', words)
+        if i == len(clauses) - 1:
+            if count == 2 and _BOTH_FEELINGS.fullmatch(words):
+                return True
+            if count == 1 and clauses[0].endswith('たい') and _BRIEF_WISH.fullmatch(words):
+                return True
+        if _PAIRED.fullmatch(words):
             count += 2
             continue
         parts = _MOOD_LINK.split(words)
         for part in parts:
-            if not _MOOD.fullmatch(_MOOD_END.sub('', part.strip())):
+            phrase = _MOOD_END.sub('', part.strip())
+            if not (_MOOD.fullmatch(phrase) or _DESIRE.fullmatch(phrase)):
                 return False
         count += len(parts)
-    return count >= 2
+    return count >= 2 or (count == 1 and bool(_DESIRE.fullmatch(clauses[0])))
 
 
 # A worry is a complete thought, regardless of whether the writer also
@@ -743,7 +780,11 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     whole = mixed or plans or surroundings or (repeated_stop and all(map(_plan_comment, clauses)))
     worry = _written_worry(clauses)
     own = len(clauses) == 1 and _TAKE_BACK.fullmatch(clauses[0])
-    complete = whole or worry or (not questions and (bool(own and own[1]) or _rest_and_reason(clauses)))
+    aside = False
+    if len(clauses) == 1 and not questions:
+        from piece_v2_submitted_note import _SAYING
+        aside = _REFLECTIVE_ASIDE.fullmatch(clauses[0]) or _SAYING.fullmatch(clauses[0])
+    complete = whole or worry or (not questions and (aside or bool(own and own[1]) or _rest_and_reason(clauses)))
     if not clauses or (not complete and len(clauses) == 1 and not (
             re.search(r'[、，,]', clauses[0]) or re.search(_STEP, clauses[0]) or _CONCESSION.search(clauses[0]))):
         return False
