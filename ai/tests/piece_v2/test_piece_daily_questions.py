@@ -1,0 +1,110 @@
+"""An everyday question remains a question in a private saved Piece."""
+
+import pytest
+import test_b05_diary_meeting as meeting
+from piece_v2_submitted_note import saved_submitted_note
+from test_b05_diary_meeting import _finish_saved_request, _request, _saved
+from test_piece_daily_sequence import _reject_resealed_edit
+
+consent = meeting.consent
+saved_piece_db = meeting.saved_piece_db
+saved_piece_visual_db = meeting.saved_piece_visual_db
+
+_MENU = '夕飯、何にしようかな？'
+_RAIN = '雨やまないかな？'
+_FLOWERS = '桜が咲いた🌸！'
+_TIME = '寝る前のこの時間が好き。'
+_WALK = '朝から雨かあ。\n散歩したかったな。'
+_ACTION = '今日はカレーを食べた。連絡先は sample@example.invalid。'
+
+
+@pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
+@pytest.mark.parametrize('memo', [
+    _MENU, _RAIN, _FLOWERS, _TIME, _WALK,
+    '昼ごはんはうどんにしよう。',
+    '今晩何作ろっかな？',
+    '明日のお弁当はどうしよう？',
+    '寒い。\nあったかいコーヒーでも飲もうかな。',
+    '星が見える。きれい。',
+    '雨上がりの空。きれいだな。',
+    '雪、降るかなあ？',
+    '雨が降ってる☔️！',
+    '明日晴れるかな☀️。',
+    '雨が降らないといいな？',
+    '明日傘いるかな？',
+    '雨が降りそうだから、傘を持っていこう。',
+    '雨が降りそう。だから傘を持っていこう。',
+    '寒いからあったかいコーヒーでも飲もうかな？',
+    'お腹すいたから何か食べようかな？',
+    '晴れてる！気持ちいい！',
+    '桜、まだ咲いてるかな？',
+    'そろそろ梅雨明けかな？',
+    '雨の後の匂い、好き。',
+    'ひとりの時間がやっぱり好き。',
+    'もうこんな時間！？早いなぁ。',
+    'お風呂上がりのアイス最高！',
+    'わあ！きれい！',
+])
+def test_saved_question_and_its_punctuation_stay_together(tier, memo):
+    note = saved_submitted_note(_request(memo, None, tier).source)
+    assert note is not None
+    assert note.body_blocks == tuple(memo.splitlines())
+    assert note.piece_text == '\n\n'.join(memo.splitlines())
+
+
+@pytest.mark.parametrize('memo', [
+    'この時間が好き。',
+    '誰かとのこの時間が好き。',
+    '寝る前のこの時間が好き。あれも好き。',
+    '夕飯、何に。',
+    '今日は雨。だから。',
+    '雨が降りそう？だから傘を持っていこう。',
+    '三角晴代が言ったから傘を持っていこう。',
+    '夕飯、三角晴代に何作ろうかな？',
+    '明日は見本さんに傘いるかな？',
+    '桜ちゃん、まだ咲いてるかな？',
+    'わあ！三角さん、きれい！',
+    '雨が降ってる☔️！家族が入院した。',
+    '今日も雨☔。連絡先は sample@example.invalid。',
+    _RAIN + '誰にも言わないで。',
+    _MENU + '投稿しないで。',
+    _FLOWERS + '公開しないで。',
+    _TIME + '共有しないで。',
+    _WALK + '三角さんに連絡した。',
+])
+def test_daily_question_does_not_license_a_fragment_or_private_detail(memo):
+    assert saved_submitted_note(_request(memo, None, 'free').source) is None
+
+
+@pytest.mark.parametrize(('memo', 'changes'), [
+    (_MENU, ['夕飯、カレーにしよう。']),
+    (_RAIN, ['雨やむかな？']),
+    ('雨が降りそうだから、傘を持っていこう。', ['雨が降りそう。傘を持っていこう。']),
+    (_RAIN, ['雨やまないかな。']),
+    (_WALK, ['朝から雨だから、散歩したかったな。']),
+    (_WALK, ['朝から雨かあ。', '散歩した。']),
+    (_WALK, [_WALK.splitlines()[0], _ACTION]),
+    (_FLOWERS, ['桜が咲いた！🌸']),
+    (_TIME, ['この時間が好き。']),
+])
+def test_resealed_piece_cannot_invent_an_answer_reason_or_action(memo, changes):
+    _reject_resealed_edit(memo, _ACTION, changes)
+
+
+@pytest.mark.parametrize(('tier', 'memo'), [('free', _MENU), ('plus', _FLOWERS), ('premium', _WALK)])
+def test_save_and_reread_only_the_writers_question(saved_piece_visual_db, monkeypatch, consent, tier, memo):
+    db = saved_piece_visual_db
+    state = _saved(db, monkeypatch, tier, memo, _ACTION)
+    consent(state['owner'])
+
+    def no_model(*args, **kwargs):
+        pytest.fail('A complete saved question must remain the writer’s own words')
+
+    monkeypatch.setattr('piece_model_source.application_piece_model_source', no_model)
+    monkeypatch.setattr('piece_model_source.call_piece_model_source', no_model)
+    result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True, expected_piece_author_calls=0)
+    assert result['original']['memo'] == memo and result['original']['memo_action'] == _ACTION
+    assert result['detail']['visibility_scope'] == 'private'
+    assert result['preview']['safety_state'] == result['detail']['content_status'] == 'ready'
+    assert result['detail']['content_payload']['body_blocks'] == memo.splitlines()
+    assert result['preview']['piece_text'] == result['detail']['piece_text'] == '\n\n'.join(memo.splitlines())

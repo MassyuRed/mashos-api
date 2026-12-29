@@ -15,6 +15,7 @@ from piece_v2_generation import (
     _DIARY_DAYPART,
     _DIARY_DRINK,
     _DIARY_MEAL,
+    _DIARY_MEAL_TIME,
     _DIARY_OWN_STATE,
     _DIARY_SELF,
     _DIARY_SIGN_OFF,
@@ -751,30 +752,95 @@ def _rest_and_reason(clauses: list[str]) -> bool:
 # turn a caption into a sentence. Each subject must be recognizable.
 _SENSE = r'(?:気持ちいい|心地[よい]い|好き|静か|きれい|綺麗|美しい|青い|明るい|暗い|まぶしい|眩しい)'
 _TEMPERATURE = r'(?:暑|あつ|寒|さむ|涼し|暖か|温か|あたたか|あったか|冷た|熱)(?:い|かった)'
-_VIEW = r'(?:外|風|空|月|星|夕焼け|朝焼け|景色|空気|雨音|雨の音)'
+_VIEW = r'(?:外|風|空|月|星|虹|夕焼け|朝焼け|景色|空気|雨音|雨の音)'
+_PARTICLE = r'(?:[がはも]|って)?[、，,]?'
+_RAIN = (
+    rf'(?:雨|雪){_PARTICLE}(?:もう|まだ)?(?:'
+    r'(?:降|積も)(?:る|った|ってい?る|ってきた|りそう|らない|ってほしい)|'
+    r'(?:や|止)(?:む|んだ|まない|みそう))(?:といい)?')
+_BLOOM = rf'(?:桜|花){_PARTICLE}(?:もう|まだ)?(?:満開|咲(?:いた|いてい?る|き始めた)|散(?:った|り始めた))'
 _SCENE = re.compile(
     rf'{_MOOD_PREFIX}(?:(?:(?:外|風|空気)[はがも]?)?(?:{_TEMPERATURE}|ぽかぽか)|'
     rf'(?:雨上がりの|朝の|夜の|今日の|きれいな|綺麗な|静かな){_VIEW}|'
     rf'(?:(?:朝|夜|今日)の)?{_VIEW}(?:[がはも]?{_SENSE}|を(?:(?:聞|聴)い|見)(?:た|てい?る))|'
-    r'(?:雨|雪)が降(?:る|った|ってい?る|ってきた)|晴れ(?:た|る(?:といい)?)|'
-    r'(?:いい|良い)天気|晴れ|雨|雪|曇り|快晴|(?:洗濯|散歩|お出かけ)日和)(?:だ|です|だった)?' + _VOICE)
+    rf'(?:月|星|虹|夕焼け|朝焼け){_PARTICLE}見(?:え|られ)(?:る|た|なかった)|'
+    rf'{_RAIN}|{_BLOOM}|晴れ(?:た|る(?:といい)?|てい?る|そう|てほしい)|'
+    r'(?:もうすぐ)?(?:春|夏|秋|冬|梅雨明け|梅雨)(?:なの)?|(?:今日の|明日の)?天気は?どう|'
+    r'(?:いい|良い)天気|天気が?いい|すごい雨|晴れ|雨|雪|曇り|快晴|虹|(?:洗濯|散歩|お出かけ)日和)'
+    r'(?:だ|です|だった|か[あぁ]?)?' + _VOICE)
 _TASTE = r'(?:おいしい|美味しい|おいしかった|美味しかった)'
-_SNACK = rf'(?:{_DIARY_DRINK}|{_DIARY_MEAL}|水|牛乳|飲み物)'
+_SNACK = rf'(?:{_DIARY_DRINK}|{_DIARY_MEAL}|水|牛乳|飲み物|アイス)'
+_ROUTINE = r'(?:朝|夜|お?風呂上がり|仕事終わり|寝る前|一人|ひとり|自分)の'
 _BREAK = re.compile(
-    rf'{_MOOD_PREFIX}(?:(?:{_TEMPERATURE}|{_TASTE})?{_SNACK}(?:と{_SNACK})?|{_TEMPERATURE}もの)'
-    rf'(?:[がはも]?{_TASTE}|[がを]?(?:飲み|食べ)たい)?{_VOICE}')
+    rf'{_MOOD_PREFIX}(?:{_ROUTINE})?(?:(?:{_TEMPERATURE}|{_TASTE})?{_SNACK}(?:と{_SNACK})?|{_TEMPERATURE}もの)'
+    rf'(?:[がはも]?{_TASTE}|[がを]?(?:飲み|食べ)たい|{_PARTICLE}(?:好き|最高)(?:だ)?)?{_VOICE}')
+# A meal question is itself a complete thought. Require a named meal for
+# 「どうしよう」 and keep the question just as written, without answering it.
+_MEAL_TOPIC = rf'(?:(?:今日|明日|今夜)の)?(?:{_DIARY_MEAL_TIME}|夜ごはん|夜ご飯|お昼|お?弁当|おやつ){_PARTICLE}'
+_MENU = re.compile(
+    rf'{_MOOD_PREFIX}(?:今晩[はも]?)?(?:'
+    rf'{_MEAL_TOPIC}(?:どう|何に)しよ[うっ]?|'
+    rf'(?:{_MEAL_TOPIC})?(?:何を?(?:食べよ|作ろ|飲も)[うっ]?|何が?食べたい|'
+    rf'(?:(?:{_TEMPERATURE})?{_SNACK}|何か(?:甘いもの)?)(?:(?:を|でも)?(?:食べよ[うっ]?|飲も[うっ]?|食べたい)|にしよ[うっ]?)))'
+    rf'{_VOICE}')
+_HUNGER = r'お(?:腹|なか)が?(?:すいた|空いた|へった|減った)'
+_UMBRELLA = r'傘[がを]?(?:いらない|いる|持っていこう)'
+_AWARENESS = re.compile(
+    rf'{_MOOD_PREFIX}(?:(?:雨(?:上がり|の後)?の匂い|雨の音|{_DIARY_DRINK}の香り)'
+    rf'(?:{_PARTICLE}(?:好き|落ち着く)(?:だ)?)?|'
+    rf'{_UMBRELLA}|{_HUNGER}|'
+    r'もう(?:お昼|夜)|(?:一日|時間が経つの)(?:が|って)?早(?:い|すぎる))' + _VOICE)
+# Only a modifier in this same thought can identify 「この時間」.
+_MY_TIME = re.compile(
+    rf'{_MOOD_PREFIX}(?:{_ROUTINE}(?:(?:この|静かな|ひとり)?時間|読書){_PARTICLE}'
+    rf'(?:やっぱり)?(?:好き|大事|落ち着く)(?:だ)?|もうこんな時間(?:か[あぁ]?)?){_VOICE}')
 _RESPONSE = re.compile(
-    rf'{_MOOD_PREFIX}(?:{_SENSE}|{_TASTE}|静かでいい|(?:気持ちが)?落ち着く|ほっとする|幸せ|最高|いい気分|気分[がは]いい|'
-    r'(?:散歩に行|歩)(?:こう|きたい)|外に出(?:たい|たくない|よう)|写真を撮(?:りたい|ろう)|'
+    rf'{_MOOD_PREFIX}(?:{_SENSE}|{_TASTE}|(?:きれい|綺麗|好き)だ|静かでいい|(?:気持ちが)?落ち着く|ほっとする|幸せ|最高|いい気分|気分[がは]いい|'
+    r'(?:散歩に行|歩)(?:こう|きたい|きたかった)|外に出(?:たい|たくない|よう)|写真を?撮(?:りたい|ろう)|'
+    r'(?:散歩|洗濯)(?:しよう|したい|したかった)|大丈夫|かわいい|早い|'
     r'(?:家で)?(?:のんびり|ゆっくり)(?:しよう|したい))' + _VOICE)
+# Ignore these only for clause recognition. The saved blocks still contain
+# the original emoji, variation selectors, question marks and pauses.
+_SCENE_MARKS = re.compile(r'(?:[☀☔🌈❄🌸🍙⛄✨🌙☕🍵🥵🥶]\ufe0f?){1,3}$')
+_EXCLAMATION = r'(?:わ[あぁー]{1,5}|うわ[あぁー]{0,5})'
+_IMPRESSION = rf'(?:きれい|綺麗|素敵|かわいい|可愛い|すごい)(?:だ)?{_VOICE}'
 _STAY = re.compile(rf'{_MOOD_PREFIX}(?:しばらく|もう少し)?ここにいたい{_VOICE}')
 _CONTENT = re.compile(rf'これだけで(?:幸せ|満足|十分|嬉しい|うれしい){_VOICE}')
 
 
+# Only recognize a reason the writer supplied. A separate question, a
+# missing consequence or an unrecognized subject cannot supply a premise.
+_REASON = re.compile(
+    rf'{_MOOD_PREFIX}(?:{_RAIN}|{_TEMPERATURE}|{_HUNGER}|晴れ(?:た|そう|てい?る)|'
+    r'(?:雨|雪|お昼|夜|晴れ)(?:だ)?)')
+
+
+def _because(clauses: list[str], questions: set[int]) -> bool:
+    if len(clauses) == 1:
+        reason, _, reaction = clauses[0].rpartition('から')
+    elif len(clauses) == 2 and 0 not in questions and clauses[1].startswith('だから'):
+        reason, reaction = clauses[0], clauses[1][3:]
+    else:
+        return False
+    if reason.endswith('そうだ'):
+        reason = reason[:-1]
+    if not reaction or not _REASON.fullmatch(reason):
+        return False
+    words = re.sub(r'^[、，,]? *', '', reaction)
+    return bool(_MENU.fullmatch(words) or _RESPONSE.fullmatch(words) or re.fullmatch(_UMBRELLA + _VOICE, words))
+
+
 def _surroundings(clauses: list[str], questions: set[int]) -> bool:
+    if _because(clauses, questions):
+        return True
+    if len(clauses) == 1 and re.fullmatch(rf'{_EXCLAMATION}[、，,]{_IMPRESSION}', clauses[0]):
+        return True
+    if (len(clauses) == 2 and re.fullmatch(_EXCLAMATION, clauses[0])
+            and re.fullmatch(_IMPRESSION, clauses[1])):
+        return True
     scene = snack = seen = False
     for i, phrase in enumerate(clauses):
-        words = _DECORATION.sub('', phrase)
+        words = _SCENE_MARKS.sub('', _DECORATION.sub('', phrase))
         if i:
             words = re.sub(r'^(?:でも|だけど|けれども?)[、，,]?', '', words)
         if i == len(clauses) - 1 and i and i - 1 not in questions:
@@ -782,7 +848,7 @@ def _surroundings(clauses: list[str], questions: set[int]) -> bool:
                 return True
         scene = bool(_DIARY_WEATHER.fullmatch(words) or _SCENE.fullmatch(words))
         snack = bool(_BREAK.fullmatch(words))
-        if scene or snack:
+        if scene or snack or _MENU.fullmatch(words) or _AWARENESS.fullmatch(words) or _MY_TIME.fullmatch(words):
             seen = True
         elif not (_RESPONSE.fullmatch(words) or _plan_comment(words)):
             return False
@@ -832,13 +898,15 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     if saved_original_literal_piece(source) is not None:
         return False
     # A final exclamation can make the verbatim short-memo check accept
-    # a wish or worry even when no expression plan exists. Keep only the
-    # identical layout, and still defer to any plan that compiles below.
+    # a wish, worry or impression without an expression plan. Keep only
+    # the identical layout and defer to any plan that compiles below.
     short = saved_original_short_memo_piece(source, verbatim_blocks=lines)
     if short is not None:
         same_worry = worry and len(lines) == 2
         same_hope = plans and len(clauses) > 1 and lines[-1].endswith(('！', '!')) and _HOPE.fullmatch(clauses[-1])
-        if short.body_blocks != lines or not (same_worry or same_hope):
+        same_impression = (len(clauses) == 2 and lines[-1].endswith(('！', '!'))
+                           and _SCENE.fullmatch(clauses[0]) and re.fullmatch(_SENSE + _VOICE, clauses[1]))
+        if short.body_blocks != lines or not (same_worry or same_hope or same_impression):
             return False
     try:
         meaning = build_piece_source_meaning(source, expected_owner_id=source.owner_id,
@@ -848,7 +916,8 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
         # In 「悲しい。それでも頑張りたい。」 the preceding feeling
         # anchors それでも. The first clause cannot borrow that context.
         contrast = mixed and any(words.startswith('それでも') for words in clauses[1:])
-        local = surroundings and (_STAY.fullmatch(clauses[-1]) or _CONTENT.fullmatch(clauses[-1]))
+        local = surroundings and (_STAY.fullmatch(clauses[-1]) or _CONTENT.fullmatch(clauses[-1])
+                                  or (len(clauses) == 1 and 'この時間' in clauses[0] and _MY_TIME.fullmatch(clauses[0])))
         return (error.detail == 'expression_meaning_not_admitted'
                 or (repeated_stop and (whole or reflection) and error.detail == 'complete_sentence_required')
                 or ((reflection or contrast or local) and error.detail == 'unresolved_reference'))
