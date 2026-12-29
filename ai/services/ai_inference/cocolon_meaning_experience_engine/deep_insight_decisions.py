@@ -126,7 +126,10 @@ _INVITATION_DECISION = re.compile(r"(?:行く|行かない|参加する|参加�
 # they checked is neither a deadline nor an explanation for their reply.
 _DAYLIGHT = r"(?:(?:当日|現地)の)?(?:日の入り|日没|日の出)(?:の)?(?:時刻|時間)"
 _WALK_CHECK = rf"(?:{_DAYLIGHT}(?:と(?:{_OUTING_DETAILS}|{_LOGISTICS}))?|(?:{_OUTING_DETAILS}|{_LOGISTICS})と{_DAYLIGHT})を(?:確認し|調べ|確かめ)"
-_INVITATION_CHECK = _before_reply(rf"(?:{_CALENDAR_CHECK}|{_WALK_CHECK})")
+# Match an explicit list of preparations as a whole. Checking supplies
+# is a step before the decision, never its inferred reason.
+_STUDY_CHECK = rf"(?:当日の持ち物と{_PREPARATION}|{_PREPARATION}と当日の持ち物)を(?:確認し|調べ|確かめ)"
+_INVITATION_CHECK = _before_reply(rf"(?:{_CALENDAR_CHECK}|{_WALK_CHECK}|{_STUDY_CHECK})")
 _INVITED = re.compile(
     rf"(?P<first>{_SELF})?(?P<who>{_INVITER})(?:に|から)(?P<task>{_INVITED_ACTIVITY})(?:に|へ)誘われ"
     rf"(?:(?:た|ました)。|て、?|、|た(?:が|けど|けれども?)、)(?P<last>{_SELF})?" + _INVITATION_CHECK +
@@ -395,6 +398,9 @@ def _invitation_reply(text, parts):
     who, task, act = match.group("who", "task", "reply")
     if (match["check"] and re.fullmatch(_WALK_CHECK, match["check"])
             and task not in ("散歩", "散策", "ハイキング", "登山", "山登り")):
+        return ()
+    if (match["check"] and re.fullmatch(_STUDY_CHECK, match["check"])
+            and task not in ("勉強会", "研究会")):
         return ()
     # A final 行くと伝えた has an explicit speaker and a closed reply.
     # Check the rest for quotations, corrections or another speaker.

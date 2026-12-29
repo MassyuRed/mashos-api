@@ -494,6 +494,7 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
             if len(branches['description']) <= 160:
                 links[0]['explanation'] = branches['description']
             if tier in ('plus', 'premium') and links[0]['label'] == PLACE_EDGE and 'plus_reading' in branches:
+                section['title'] = branches.get('reading_title', section['title'])
                 section['description'] = links[0]['explanation'] = branches['plus_reading']
             if 'current_explanations' in branches:
                 # Preserve revision history in the saved evidence only.

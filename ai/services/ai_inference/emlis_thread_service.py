@@ -757,7 +757,8 @@ def _observation_text(snapshot, payload, *, include_recipient_context=False):
         sections = [text]
         watashi_map = payload.get('watashi_map_reception')
         previously_received = payload.get('previously_received_sections', ())
-        if 'map' not in previously_received and _show_watashi_map(snapshot, payload, watashi_map):
+        show_map = 'map' not in previously_received and _show_watashi_map(snapshot, payload, watashi_map)
+        if show_map:
             if already_received := watashi_map.get('repeated_current_choice'):
                 sections[0] = text.removesuffix('\n\n' + already_received)
             sections.append(watashi_map['text'])
@@ -768,6 +769,10 @@ def _observation_text(snapshot, payload, *, include_recipient_context=False):
                 sections[0] = payload['kokoro_reply']
             else:
                 sections.append(comparison['text'])
+        if show_map and len(sections) == 2:
+            from cocolon_meaning_experience_engine.purchase_outlook import with_choice_context
+            if grouped := with_choice_context(snapshot.get('original'), sections[0], sections[1]):
+                return grouped
         return '\n\n'.join(sections)
     return payload["text"]
 

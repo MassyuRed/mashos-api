@@ -5705,17 +5705,22 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     resolver = thread.resolver()
     sources = ('memo', 'memo_action') if exchange else ('memo',)
     spans = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field in sources]
-    # A complete event followed by two timed reactions can live entirely
-    # in the thought field. Reuse the original evidence, never a made-up
-    # action span, and validate the rest as a full contrast below.
+    # An event can precede or follow both timed reactions in the memo.
+    # Bind exactly that boundary span and check the remaining text in
+    # its original order, even when the writer began with the ending.
     inline_event = None
     if not exchange and not action and len(spans) >= 2:
         from . import feeling_sequence
         if feeling_sequence.read(fields):
             memo, action = feeling_sequence._parts(memo, action)
-            if not action or spans[0].raw_text != action:
+            if not action:
                 return None
-            inline_event, *spans = spans
+            if spans[0].raw_text == action:
+                inline_event, *spans = spans
+            elif spans[-1].raw_text == action:
+                *spans, inline_event = spans
+            else:
+                return None
     # Only the terminal comma can be absent from the source span.
     # Keep both fields and both original span identifiers.
     if (not exchange and len(spans) == 1 and action and memo.endswith(('、', '，', ','))
@@ -5759,7 +5764,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         if action:
             from . import feeling_sequence
             if (not feeling_sequence.read(fields)
-                    or re.split(r'\n+', plain) != [span.raw_text for span in spans]):
+                    or re.split(r'[。．.！!]\s*|\n+', plain) != [span.raw_text for span in spans]):
                 return None
         elif (daily_clauses(plain) != tuple(span.raw_text for span in spans)
                 or not _everyday_choice(plain, '')):

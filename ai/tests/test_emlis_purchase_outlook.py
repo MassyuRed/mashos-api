@@ -370,3 +370,31 @@ def test_trial_before_purchase_is_distinct_from_plans_for_the_new_recorder(count
     assert ("自分の歌を録音するのが楽しみ" in text) == (count == 3)
     assert ("家で短く録音してみるとき" in text) == (count == 3)
     assert "録音できた" not in text and "録音した" not in text
+
+
+@pytest.mark.parametrize("setting", ["暗い場所でも", "夜に", "屋外で", "夕方にも", "逆光でも", "曇りの日に"])
+@pytest.mark.parametrize("count", [1, 3])
+def test_shooting_conditions_do_not_turn_a_wish_into_a_finished_photo(setting, count):
+    current = dict(
+        memo="楽しみだけど少し不安",
+        memo_action="交換レンズが店頭受取の対象だったので、私は一眼レフカメラを買いました。",
+        emotions=["喜び", "不安"],
+        emotion_details=[dict(type="喜び", strength="medium"), dict(type="不安", strength="weak")],
+    )
+    item = view.read(current)
+    concern = setting + "うまく撮れるか"
+    rows = view.answers_for(item, [concern, "夕暮れの街を撮る", "まずは近所の公園で撮ってみる"][:count])
+    assert len(rows) == count
+    plain = view._compose(item, rows, "生活", "写真教室で一眼レフカメラを試した")
+    assert concern in plain and "少しの不安" in plain and "撮れた" not in plain
+    assert ("夕暮れの街" in plain) == ("近所の公園" in plain) == (count == 3)
+    assert "ひとつ前" not in plain and "対象外" not in plain
+    comparison = dict(previous={"不安": "medium"}, current={"喜び": "medium", "不安": "weak"}, same_day=True)
+    combined = view.chart(current, plain, comparison, dict(weak=1, medium=2, strong=3))
+    assert combined.index(concern) < combined.index("ひとつ前") < combined.rindex("\n\n")
+    context = "以前、一眼レフカメラを買わなかったときは、交換レンズが店頭受け取りの対象外でした。"
+    with_map = view.with_choice_context(current, combined, context)
+    assert with_map.index("写真教室") < with_map.index("対象外") < with_map.index(concern)
+    assert not view.with_choice_context(current, combined, context.replace("一眼レフカメラ", "ミシン"))
+    assert not view.answers_for(item, ["妹が" + concern])
+    assert not view.answers_for(item._replace(tool="編み機"), [concern])

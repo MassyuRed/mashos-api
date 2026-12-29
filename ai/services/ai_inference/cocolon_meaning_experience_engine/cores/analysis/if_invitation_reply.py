@@ -631,14 +631,34 @@ _TWO_WISHES = re.compile(
     r'(?:どう|どんなふうに)返事をするか考えたい(?:です)?。?')
 
 
+# Either desire may come first. A duration next to 休む is a wish
+# about time alone, never a new deadline or the duration of the outing.
+_REST_FIRST = re.compile(
+    r'(?:(?P<rest>(?:一人|ひとり)で休む|家で(?:ゆっくりする|休む)|のんびりする)'
+    r'時間(?:は|も|が)?(?P<duration>(?:半時間|[1-9１-９一二三四五六七八九]時間(?:半)?|[1-5１-５][0-9０-９]分|[二三四五]?十分)(?:くらい|ぐらい|ほど)?)?'
+    r'(?:ほしい|欲しい|取りたい|大切にしたい)|'
+    r'(?P<stem>(?:一人|ひとり)で休み|家で(?:ゆっくりし|休み)|のんびりし)たい(?:気持ちもある)?)'
+    r'(?:です)?(?:けれども?|けど|が)、?(?P<event>[ぁ-ん一-龠ァ-ヺー]{1,14}?(?:には|にも|に|は|も))?'
+    r'行きたい(?:気持ちもあ(?:る|ります)|です)?。'
+    r'(?:どう|どんなふうに)返事をするか考えたい(?:です)?。?')
+
+
 def _balance_rest(intent, limits):
     opening = _INVITED.match(intent)
     wish = intent[opening.end():]
+    duration = ''
     if direct := _REST_AND_OUTING.fullmatch(wish):
         rest = direct['rest']
     elif pair := _TWO_WISHES.fullmatch(wish):
         stem = pair['rest']
         rest = stem[:-1] + ('む' if stem.endswith('み') else 'する')
+    elif reverse := _REST_FIRST.fullmatch(wish):
+        if reverse['event'] and not re.fullmatch(
+                re.escape(opening['activity']) + r'(?:には|にも|に|は|も)', reverse['event']):
+            return {}
+        stem = reverse['stem']
+        rest = reverse['rest'] or stem[:-1] + ('む' if stem.endswith('み') else 'する')
+        duration = reverse['duration'] or ''
     else:
         return {}
     # Keep the commitment and the preference distinct. A proposed return
@@ -669,6 +689,18 @@ def _balance_rest(intent, limits):
                  f'{time}までに帰っても{rest}時間が足りそうにないなら')
     else:
         third = f'{rest}時間が十分に取れそうにないなら'
+    if duration:
+        return {
+            '休む時間を残す自分':
+                f'{rest}時間を{duration}残せるように、{first}{event}の{detail}を確かめ、{by}返事をします。'
+                'その時間を先に予定に入れておくと、どんな気持ちで返事ができそうですか？',
+            '自分の希望を確かめる自分':
+                f'{event}に行った日の夜と、{duration}{rest}時間を取った日の夜を思い浮かべます。'
+                f'{second}{by}返事をする前に、どちらの過ごし方が今の自分に合うと感じますか？',
+            '別の日を提案する自分':
+                f'{second}{duration}{rest}時間を取るのが難しそうなら、{event}に行きたい気持ちを{peer}に伝えます。'
+                f'{by}別の日を提案するとしたら、どんなふうに声をかけたいですか？',
+        }
     return {
         '休む時間を残す自分':
             f'{rest}時間をどれくらい残したいか、先に決めます。{first}{event}に行く場合の'
