@@ -147,3 +147,35 @@ def test_pausing_an_explanation_affects_only_the_observation_that_used_it(client
         assert bool(run(service.get(user, later))["current_observation"]) is not same
         if action != "resume":
             assert note not in str(run(updates.read_context(user, [parent])))
+
+
+@pytest.mark.parametrize("explanation, expected", [
+    ("当番を断ったのは、予定が重なったからじゃなくて、家で休みたかったんです。", "家で休みたかった"),
+    ("当番を断ったのは、予定が重なったからではありません。家で休みたかったんです。", "家で休みたかった"),
+    ("当番を断ったのは、家で休みたかったためです。", "家で休みたかった"),
+    ("家で休みたかったため、当番を断りました。", "家で休みたかった"),
+    ("当番を断ったのは、時間がなかったからじゃないです。自分の時間を守りたかったんです。", "自分の時間を守りたかった"),
+    ("当番を断ったのは、予定が重なったからです。訂正、早く帰りたかったからです。", "早く帰りたかった"),
+    ("当番を断ったのは、予定が重なったからです。訂正、無理をしたくなかったんです。", "無理をしたくなかった"),
+    ("当番を断ったのは、予定が重なったからじゃなくて、母が家で休みたかったんです。", None),
+    ("当番を断ったのは、予定が重なったからじゃなくて、今は家で休みたかったんです。", None),
+    ("当番を断ったのは、予定が重なったからというより、家で休みたかったからです。", None),
+    ("当番を断ったのは、予定が重なったからです。訂正、早く帰りたかったからです。今は違います。", None),
+    ("当番を断ったのは、予定が重なったからじゃなくて、早く帰りたかったかもしれません。", None),
+    ("当番を断ったのは、別の仕事が入ったからじゃなくて、家で休みたかったんです。", None),
+    ("当番を断ったのは、予定が重なったからではありません。係を断ったのは家で休みたかったんです。", None),
+    ("当番を断ったのは、予定が重なったからではありません。母の予定があったんです。", None),
+    ("当番を断ったのは、予定が重なったからじゃなくて、家で休みたかったんですか？", None),
+    ("家で休みたかったため、当番を引き受けました。", None),
+    ("当番を断ったのは、家で休みたかったためではないです。", None),
+    ("当番を断ったのは、予定が重なったからです。訂正、早く帰りたかったからです。訂正、休みたかったからです。", None),
+])
+def test_a_spoken_correction_stays_with_its_choice(explanation, expected):
+    result = projection._reason(_current_choice(SOURCE["current"]), explanation)
+    assert result == (("当番を断った", expected) if expected else None)
+    draft = "予定が重なったからですね。先に帰れてよかったですね。"
+    reply = projection.receive_choice_purpose(SOURCE, explanation, draft)
+    if not expected:
+        assert reply == draft
+    else:
+        assert "予定が重なった" not in reply and "帰れて" not in reply and "当番を断った" in reply

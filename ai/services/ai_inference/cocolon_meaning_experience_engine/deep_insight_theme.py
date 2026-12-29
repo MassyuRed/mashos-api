@@ -322,6 +322,8 @@ _FOOD_CUE = ("日々の過ごし方", "food", "cue")
 _CHORE_PRIORITY = ("日々の過ごし方", "housework", "priority")
 _CHORE_CUE = ("日々の過ごし方", "housework", "cue")
 _SHARE_PRIORITY = ("これからのこと", "together", "priority")
+_DEADLINE_CHANGE = ("仕事・学び", "deadlines", "change")
+_DEADLINE_PRIORITY = ("仕事・学び", "deadlines", "priority")
 _TOOLS_PRIORITY = ("仕事・学び", "tools", "priority")
 _EXPECTATION_PRIORITY = ("自分の価値観", "outside_expectations", "priority")
 _LEARNING_CUE = ("これからのこと", "learning_goal", "cue")
@@ -1503,6 +1505,8 @@ THEME_EDITING_FORMS = {
     ("人間関係", "introduce", "change"): "どんな様子が見えたら、あとは二人に話を任せますか？",
     _FOOD_CUE: "その料理を注文するか決める前に、何を知っておきたいですか？",
     _SHARE_PRIORITY: "家事の分担で何をいちばん大切にしたいですか？",
+    _DEADLINE_CHANGE: "どんな事情があれば、作業の順番を変えますか？",
+    _DEADLINE_PRIORITY: "どの作業から始めるか、何を基準に決めますか？",
     _TOOLS_PRIORITY: "誰が先に使うかを決めるうえで、いちばん大切なのは何ですか？",
     _BOOK_CUE: "気になる一冊のどこを見て、読むかどうかを決めますか？",
     ("人間関係", "invitation", "priority"): "行くかどうかの決め手になるのは、どんなことですか？",
@@ -1701,6 +1705,8 @@ THEME_REDUNDANT_BODIES = {
     ("人間関係", "introduce", "change"): ("二人の会話の進行から、自分が離れるのはどんな様子が見えたらいいですか？",),
     _FOOD_CUE: (*_EARLIER_FOOD_CHECKS, "その料理はどんな特徴がありますか？", "その料理はどのような特徴がありますか？"),
     _CHORE_PRIORITY: (THEME_TARGET_FORMS[_CHORE_PRIORITY],),
+    _DEADLINE_CHANGE: (THEME_TARGET_FORMS[_DEADLINE_CHANGE], THEME_CLARIFIED_FORMS[_DEADLINE_CHANGE]),
+    _DEADLINE_PRIORITY: (THEME_TARGET_FORMS[_DEADLINE_PRIORITY], THEME_CLARIFIED_FORMS[_DEADLINE_PRIORITY]),
     _TOOLS_PRIORITY: (THEME_TARGET_FORMS[_TOOLS_PRIORITY],),
     _SHARE_PRIORITY: (THEME_TARGET_FORMS[_SHARE_PRIORITY], "家事の分担を決めるとき、何を一番重視しますか？"),
     _EXPECTATION_PRIORITY: (THEME_TARGET_FORMS[_EXPECTATION_PRIORITY],
@@ -2154,7 +2160,7 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     **{
         (key[0], THEME_SCENES[key[0]][key[1]] + "、" + body):
             THEME_SCENE_WORDING.get(key, THEME_SCENES[key[0]][key[1]]) + "、" + THEME_EDITING_FORMS[key]
-        for key in (_TOOLS_PRIORITY, _CHORE_PRIORITY, _CHORE_CUE, _SHARE_PRIORITY, _EXPECTATION_PRIORITY, _LEARNING_CUE, _BOOK_CUE, _REVIEW_CUE, _PAYMENT_CUE, _WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
+        for key in (_DEADLINE_CHANGE, _DEADLINE_PRIORITY, _TOOLS_PRIORITY, _CHORE_PRIORITY, _CHORE_CUE, _SHARE_PRIORITY, _EXPECTATION_PRIORITY, _LEARNING_CUE, _BOOK_CUE, _REVIEW_CUE, _PAYMENT_CUE, _WEATHER_CUE, _TRIP_CUE, _GAP_CUE, _FIRST_LIMIT, _COMMUNITY_CUE, _COST_LIMIT, _MORNING_CHANGE, _MORNING_CUE, _ROLE_EFFECT, _LISTENER_CUE)
         for old in THEME_REDUNDANT_BODIES[key]
         for body in (old, old.replace("、", ""))
     },

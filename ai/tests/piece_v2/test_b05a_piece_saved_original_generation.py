@@ -5,21 +5,20 @@ not issue terminal eligibility or test a production preview endpoint.
 """
 import asyncio
 import copy
-from dataclasses import replace
 import hashlib
 import json
-
-from fastapi import HTTPException
-import pytest
+from dataclasses import replace
 
 import api_account_visibility
 import piece_v2_source_adapter as adapter_module
+import pytest
 from cocolon_meaning_experience_engine.contracts import EngineStatus
 from cocolon_meaning_experience_engine.engine import MeaningExperienceEngine
-from cocolon_meaning_experience_engine.piece_source import build_piece_source_meaning
 from cocolon_meaning_experience_engine.piece_v1c import (
-    PieceGenerationRequest, compile_piece_artifact_plan, realize_piece_artifact,
+    PieceGenerationRequest,
+    realize_piece_artifact,
 )
+from fastapi import HTTPException
 from piece_v2_contract import canonical_json_bytes, canonical_sha256_hex
 from piece_v2_layout import TextMeasurement, build_measured_layout
 from piece_v2_visual import build_visual_recipe
@@ -1223,7 +1222,7 @@ def test_literal_self_accounts_keep_complete_existing_reservations(mode, memo, a
     ('私は本を読みたい！まだ決めていませんが。', None),
     ('私は本を読みたい！まだ決めて。', None),
     ('私は本を読みたい！私はまだ決め', 'ていません。'),
-    ('私は本を読みたい！', '私はまだ決め\nていません。'),
+    ('私は本を読みたい！私はまだ決め\nていません。', None),
     ('私は本を\n読みたい！', None),
     ('私は本を', '読みたい！'),
 ])
@@ -1669,8 +1668,8 @@ def test_complete_line_admission_requires_the_bound_saved_original():
     ('何を読みました\n窓を閉めました', None),
     ('その資料を読みました\n窓を閉めました', None),
     ('資料を読みました\nもし窓を閉めました', None),
-    ('資料を読みました', '窓を閉めました'),
-    ('資料を読みました\n窓を閉めました', '下書きを終えました。'),
+    ('資料を読みました\n窓を', '閉めました'),
+    ('資料を読みました\n窓を閉めました\n下書きを', '終えました。'),
     ('資料を読みました\n窓を閉めました\n下書きを終えました\n予定を確認しました', None),
     ('資料を読みました。窓を閉めました。' * 3 + '下書きを終えました', None),
     ('資料を読みました\n\n' + '窓を閉めました。' * 50, None),
@@ -1681,6 +1680,29 @@ def test_complete_lines_do_not_complete_fragments_or_exceed_existing_limits(memo
     result = outcome(source(value))
     assert result.status == EngineStatus.UNAVAILABLE
     assert result.artifact is None
+
+
+@pytest.mark.parametrize('memo,action,mode', [
+    ('私は本を読みたい！', '私はまだ決め\nていません。', '自己理解'),
+    ('資料を読みました', '窓を閉めました', '平穏'),
+    ('資料を読みました\n窓を閉めました', '下書きを終えました。', '平穏'),
+])
+def test_complete_memo_is_independent_of_action_fragments_or_additional_lines(memo, action, mode):
+    # A break in the excluded action field cannot make a complete memo
+    # ineligible. A complete action cannot give it an extra paragraph.
+    for other_field in (None, action):
+        value = row(memo, other_field)
+        value['original']['emotions'] = [mode]
+        snapshot = source(value)
+        assert snapshot.original_text == memo
+        assert json.loads(snapshot.saved_original_json)['memo_action'] is None
+        result = outcome(snapshot)
+        assert result.status == EngineStatus.GENERATED
+        assert result.artifact.body_blocks == tuple(memo.splitlines())
+        candidate = run(adapter_module.PieceSavedSourceAdapter(store=Store(value))
+                        .generate_original_candidate_for_development(
+                            AUTH, INPUT, source_stage='normal_observation'))
+        assert candidate['piece_text'] == '\n\n'.join(memo.splitlines())
 
 
 @pytest.mark.parametrize('mutation', ['merge', 'reverse', 'punctuation', 'negation'])
@@ -1850,6 +1872,7 @@ def test_existing_sql_saved_read_reaches_actual_cmee_and_revalidation(monkeypatc
     import importlib.util
     import os
     from pathlib import Path
+
     import emlis_thread_store
     assert os.environ.get('Q2_PGLITE_MODULE'), 'retained SQL runtime required'
     path = Path(__file__).parents[1] / 'test_emlis_q2_application.py'

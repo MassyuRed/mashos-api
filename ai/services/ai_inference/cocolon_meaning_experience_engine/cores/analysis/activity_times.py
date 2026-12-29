@@ -17,6 +17,7 @@ from .activity_places import (
     source_entries,
 )
 
+_TIME_TOPICS = ('仕事', '趣味', '学習', '健康', '生活', '恋愛', '人間関係', '人生', '価値観')
 TIME_EDGE = '同じ活動をした時間とそのときの状況'
 _TIME = (r'朝|早朝|午前中?|昼|昼休み|午後|夕方|夜|寝る前|就寝前|起床後|'
          r'(?:朝食|昼食|夕食|出勤|出社|帰宅|仕事|授業|部活)(?:の)?(?:前|後|あと)')
@@ -147,11 +148,15 @@ def _time_key(when):
 
 
 def comparison(explanations, topics=(None, None)):
-    if len(explanations) != 2:
+    if len(explanations) != 2 or len(topics) != 2:
         return
     a, b = pair = tuple(_read(s) for s in explanations)
-    if not a or not b or a.plain != b.plain or _time_key(a.when) == _time_key(b.when):
+    if not a or not b or a.plain != b.plain:
         return
+    if _time_key(a.when) == _time_key(b.when):
+        if not _distinct_settings(pair, topics):
+            return
+        return _purposes(pair, topics)
     if a.purpose and b.purpose and (
             a.note != b.note or all(topics) and topics[0] != topics[1]):
         written = _purposes(pair, topics)
@@ -183,8 +188,56 @@ def comparison(explanations, topics=(None, None)):
                 contexts=[['行動の理由' if s.explained else '一緒に書いたこと', s.note] for s in pair])
 
 
+def _named(topic):
+    if topic == '学習':
+        return '勉強'
+    if topic in _TIME_TOPICS and topic not in ('仕事', '趣味'):
+        return topic + 'についての記録'
+    return topic
+
+
 def _timed_title(scene, topic):
+    if topic and topic not in ('仕事', '趣味', '学習'):
+        return f'{scene.action}（{topic}）'
     return f'{topic}では{scene.action}' if topic else scene.action
+
+
+def _distinct_settings(scenes, topics):
+    # A clock alone does not distinguish two copies of an entry. Each
+    # repeated time needs different, explicitly chosen settings and aims.
+    if not all(t in _TIME_TOPICS for t in topics) or not all(s.purpose for s in scenes):
+        return False
+    groups = defaultdict(list)
+    for i, scene in enumerate(scenes):
+        groups[_time_key(scene.when)].append(i)
+    return all(len({scenes[i].when for i in g}) == 1
+               and len({topics[i] for i in g}) == len({scenes[i].note for i in g}) == len(g)
+               for g in groups.values())
+
+
+def _same_time(scenes, topics):
+    first = scenes[0]
+    separator = 'で、' if len(scenes) == 2 else '、'
+    reasons = separator.join(f'{_named(t)}では{s.note}から'
+                             for t, s in zip(topics, scenes, strict=True))
+    return f'{first.action}のは、{reasons}です。'
+
+
+def _by_setting(scenes, topics):
+    # In the longer reading, contrast purposes within each setting.
+    # No before/after claim: the time on the record is not the event date.
+    groups = defaultdict(list)
+    for t, s in zip(topics, scenes, strict=True):
+        groups[t].append(s)
+    parts = []
+    for topic, group in groups.items():
+        lead = f'{_named(topic)}では、'
+        if len(group) == 1:
+            parts.append(lead + group[0].summary)
+        else:
+            wishes = '、'.join(f'{s.note}ときは{s.when}に' for s in group)
+            parts.append(f'{lead}{wishes}{group[0].polite}。')
+    return ''.join(parts)
 
 
 def _shared_purpose(scenes, topics):
@@ -210,12 +263,16 @@ def _purposes(pair, topics):
     titles, summaries, details, labels, cues = [], [], [], [], []
     for scene, topic in zip(pair, topics, strict=True):
         title = _timed_title(scene, topic)
-        if specific and topic == '学習':
+        if a.when == b.when:
+            topic = _named(topic)
+        elif specific and topic == '学習':
             topic = '勉強'
         lead = f'{topic}では、' if topic else ''
         titles.append(title)
         summaries.append(lead + scene.summary)
-        if specific and topic:
+        if a.when == b.when:
+            details.append(f'{topic}で{scene.detail}' if topic in ('仕事', '趣味', '勉強') else lead + scene.summary)
+        elif specific and topic:
             details.append(f'{lead}{scene.when}に{scene.polite}。{scene.note}からです。')
         elif topic and scene.plain.endswith('を読んだ'):
             obj = scene.plain.removesuffix('を読んだ')
@@ -232,7 +289,11 @@ def _purposes(pair, topics):
             cues.append(f'{context}{scene.note}ときは{scene.when}に')
     criterion = summaries[0] if topics[0] else details[0]
     brief = criterion + (details[1] if topics[1] else summaries[1])
-    if a.note == b.note:
+    if a.when == b.when:
+        criterion = details[0]
+        brief = criterion + f'{_named(topics[1])}でも{b.when}に{b.polite}。{b.note}からです。'
+        detail = _same_time(pair, topics)
+    elif a.note == b.note:
         criterion, brief, detail = _shared_purpose(pair, topics)
     elif topics[0] and topics[0] == topics[1]:
         detail = (f'{topics[0]}で{a.note}ときは{a.when}に、'
@@ -253,17 +314,16 @@ def _purposes(pair, topics):
 
 
 def saved_comparison(explanations, labels):
-    from .activity_media import _TOPICS
     pair = comparison(explanations)
-    if not pair or pair['labels'] == labels or len(labels) != 2:
+    if len(explanations) != 2 or len(labels) != 2 or (pair and pair['labels'] == labels):
         return pair
     # The caller verifies all saved labels, summaries, links and the axis.
     topics = []
     for explanation, label in zip(explanations, labels, strict=True):
         scene = _read(explanation)
-        if not scene.purpose:
+        if not scene or not scene.purpose:
             return pair
-        topics.append(next((t for t in _TOPICS if label == f'{_timed_title(scene, t)}（{scene.note}）'), None))
+        topics.append(next((t for t in _TIME_TOPICS if label == f'{_timed_title(scene, t)}（{scene.note}）'), None))
     return comparison(explanations, topics)
 
 
@@ -271,12 +331,17 @@ def _pairs(material):
     from .activity_media import _one_topic
     by_task = defaultdict(list)
     for record, items, text, activity in source_entries(material, _read, open_plan=_WANT_LINK, separate=_read):
-        by_task[activity.plain].append((record, items, text))
-    for entries in by_task.values():
+        by_task[activity.plain].append(((record, items, text), _time_key(activity.when)))
+    for group in by_task.values():
         # Never select two convenient occurrences out of a longer sequence.
-        if 2 <= len(entries) <= 4:
+        if 2 <= len(group) <= 4:
             from .activity_series import compare
-            topics = tuple(_one_topic(material, e[0]) for e in entries)
+            entries, times = zip(*group, strict=True)
+            # Broader category names contextualize an otherwise identical
+            # time only. Keep the existing labels for distinct times.
+            repeated = len(set(times)) < len(entries)
+            topics = tuple(_one_topic(material, e[0], allowed=_TIME_TOPICS) if repeated
+                           else _one_topic(material, e[0]) for e in entries)
             reader = comparison if len(entries) == 2 else compare
             if reading := reader([e[2] for e in entries], topics):
                 yield entries, reading

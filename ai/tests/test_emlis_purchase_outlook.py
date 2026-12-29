@@ -192,8 +192,13 @@ def test_separate_tense_and_subject():
 
 
 @pytest.mark.parametrize("tier", ["premium", "plus"])
-@pytest.mark.parametrize("pickup", ["店頭受取", "店頭受け取り"])
-def test_history_strength_and_map_after_answer(choice_sql_source, monkeypatch, tier, pickup):
+@pytest.mark.parametrize(
+    "pickup,brief",
+    [("店頭受取", False), ("店頭受け取り", False), ("店頭受け取り", True)],
+)
+def test_history_strength_and_map_after_answer(
+    choice_sql_source, monkeypatch, tier, pickup, brief
+):
     history = "体験教室で織り機を使ってみました。"
     db, owner, current, earlier, later, report, insert, svc, calls, _ = _mapped_thread(
         choice_sql_source,
@@ -238,13 +243,16 @@ def test_history_strength_and_map_after_answer(choice_sql_source, monkeypatch, t
     provider.model = QWEN_9B_NATURAL_ALIAS
     svc = _active_application_owner(monkeypatch, provider, "paid", initial_follow=True)
     dto = run(svc.start(owner, current))
-    for i, response in enumerate(
-        [
+    responses = (
+        ["一人で使えるか", "自分の好きな色で織る", "最初は先生と一緒に試す"]
+        if brief
+        else [
             "一人で使えるか心配です。",
             "自分の好きな色で織ることです。",
             "最初は先生と一緒に試したいです。",
-        ][: 3 if tier == "premium" else 1]
-    ):
+        ]
+    )
+    for i, response in enumerate(responses[: 3 if tier == "premium" else 1]):
         if i:
             dto = _continue(svc, owner, dto)
         assert dto["pending_question"], dto["state"]
@@ -267,6 +275,8 @@ def test_history_strength_and_map_after_answer(choice_sql_source, monkeypatch, t
     for detail in ("自分の好きな色", "先生と一緒に", "対象外", "決め手"):
         assert (detail in text) == (tier == "premium")
     if tier == "premium":
+        if brief:
+            assert "先生と一緒に試してみよう" in text and "先生と一緒に試した" not in text
         assert "code" not in db.query(
             "update public.emotions set is_secret=true where id=$1", [earlier]
         )

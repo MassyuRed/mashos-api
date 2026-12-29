@@ -5,7 +5,7 @@ from dataclasses import replace
 import pytest
 
 from test_analysis_if_multiple_limits import options, scenario
-from test_analysis_if_reflection_context import RELEVANT_ANSWER, RELEVANT_ID, saved_map
+from test_analysis_if_reflection_context import RELEVANT_ANSWER, RELEVANT_ID, saved_map as saved_map  # noqa: PLC0414
 from test_analysis_if_routes import EngineStatus, OWNER, if_route, packet, response, source
 
 
@@ -61,6 +61,11 @@ def test_each_way_of_helping_keeps_the_time_and_the_learners_own_work(wish, limi
 
 @pytest.mark.parametrize('action, allowed', [
     ('娘と40分間、一緒に問題文を読みます。', False),
+    ('娘と30 分間、問題文を一緒に読みます。', False),
+    ('娘と１時間１５分間、問題文を一緒に読みます。', False),
+    ('娘と一時間十五分間、問題文を一緒に読みます。', False),
+    ('娘と15 分間、問題文を一緒に読みます。', True),
+    ('娘と14時30 分から問題文を一緒に読みます。', True),
     ('娘と四十分間、問題文を一緒に読みます。', False),
     ('娘と一時間、問題文を一緒に読みます。', False),
     ('一時間後に娘と問題文を一緒に読みます。', True),
@@ -228,3 +233,71 @@ def test_prior_time_questions_remain_readable_after_the_new_points_are_introduce
     current = if_route.prepare_if_model_request(req)
     latest = if_route.admit_if_model_response(current, response(current, options(current, STEPS))).artifact.to_storage()
     assert 'そばで待てる時間' not in latest['content_text'] and '手助けを求められる' in latest['content_text']
+
+
+@pytest.mark.parametrize("clauses, displayed", [
+    (("娘に答えを教えたくない。 手伝えるのは30分じゃなくて、15分までです。",),
+     ["娘に答えを教えたくない。 手伝えるのは15分までです。"]),
+    (("娘に答えを教えず、 手伝えるのは30分じゃなくて、15分まで。",),
+     ["娘に答えを教えず、 手伝えるのは15分まで。"]),
+    (("手伝えるのは30分じゃなくて、15分まで、私は答えを教えない。",),
+     ["手伝えるのは15分まで、私は答えを教えない。"]),
+    (("娘に答えを教えたくない。", "手伝えるのは三十分じゃなくて、十五分まで。"),
+     ["娘に答えを教えたくない。", "手伝えるのは15分まで。"]),
+    (("娘に答えを教えず、手伝う時間は30分ではなく、15分だけ。",),
+     ["娘に答えを教えず、手伝う時間は15分だけ。"]),
+    (("一緒に考えられるのは３０分までじゃなくて１５分以内、娘に答えを教えない。",),
+     ["一緒に考えられるのは15分以内、娘に答えを教えない。"]),
+    (("手伝えるのは30分まで。やっぱり15分まで。娘に答えを教えない。",),
+     ["手伝えるのは15分まで。娘に答えを教えない。"]),
+])
+def test_duration_is_the_same_in_the_three_readings_and_their_diagrams(clauses, displayed):
+    import analysis_if_route_service as service
+
+    prepared = if_route.prepare_if_model_request(scenario(WISH, clauses))
+    assert prepared.messages()[0]["content"].endswith(if_route.TIMED_HELP)
+    raw = response(prepared, options(prepared, STEPS))
+    result = if_route.admit_if_model_response(prepared, raw)
+    assert result.status is EngineStatus.GENERATED
+    stored = result.artifact.to_storage()
+    content = stored["content_text"]
+    assert "30分" not in content and "三十分" not in content
+    assert "まだ分からないこと\n" not in content
+    assert content.count("？") == 3
+    clean = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    service._display_shared_conditions(clean, content)
+    for row in clean["scenarios"]:
+        assert row["required_conditions"] == row["edges"][0]["visible_condition_labels"] == displayed
+        assert row["unmodelled_factors"] == row["frictions"] == []
+        assert row["nodes"][2]["visible_label"] in content
+    assert stored["safe_projection"]["scenarios"][0]["required_conditions"] == list(clauses)
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+    assert stored["model_receipt"]["raw"] == raw.raw
+
+
+@pytest.mark.parametrize("wrong", [
+    "前回は手伝えるのは30分ではなく15分まで。", "妹が手伝えるのは30分ではなく15分まで。",
+    "手伝えるのは30分じゃなくて15分までかもしれない。", "手伝えるのは30分じゃなくて15分まで。次は1時間。",
+    "手伝えるのは30分じゃなくて0分まで。", "手伝えるのは30分ではなく15分後。",
+])
+def test_a_different_actor_or_date_is_not_an_updated_limit(wrong):
+    assert if_route.timed_study((LIMITS[0], wrong), WISH) is None
+
+
+def test_repetition_filter_leaves_an_unrelated_concern_and_historical_prose_intact():
+    import analysis_if_route_service as service
+
+    prepared = if_route.prepare_if_model_request(scenario(WISH, LIMITS))
+    result = if_route.admit_if_model_response(prepared, response(prepared, options(prepared, STEPS)))
+    projection = result.artifact.safe_projection(authenticated_owner_scope=OWNER)
+    old = if_route._if_text(projection, original_conditions=True)
+    service._display_shared_conditions(projection, old)
+    assert projection["scenarios"][0]["unmodelled_factors"]
+    assert "まだ分からないこと" in old
+    row = projection["scenarios"][0]
+    row["nodes"].insert(0, dict(row["nodes"][0], visible_label="以前の問いへの回答"))
+    assert if_route.repeated_study_captions(row)
+    assert row["nodes"][-1]["visible_label"] in if_route._if_text(projection)
+    row["frictions"].append("私の作業をどこでいったん止めるか")
+    assert not if_route.repeated_study_captions(row)
+    assert "私の作業をどこでいったん止めるか" in if_route._if_text(projection)

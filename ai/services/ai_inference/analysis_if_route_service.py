@@ -66,17 +66,25 @@ def _engine():
     return MeaningExperienceEngine()
 
 
-def _display_chore_conditions(projection, content):
+def _display_shared_conditions(projection, content):
     """Use the same confirmed time as the prose, never edit the saved evidence."""
     rows = projection['scenarios']
     if len(rows) < 2:
         return
     shared = rows[0]['required_conditions']
+    engine = _pure()
+    for row in rows:
+        if (engine.repeated_study_captions(row)
+                and all('\n' + word + '\n' not in content + '\n'
+                        for word in row['frictions'] + row['unmodelled_factors'])):
+            row['frictions'] = []
+            row['unmodelled_factors'] = []
     if not shared or any(row['required_conditions'] != shared for row in rows):
         return
     actions = [next((n['visible_label'] for n in row['nodes']
                      if n['origin'] == 'SIMULATED_EXTENSION'), '') for row in rows]
-    updated = [_pure().current_chore_condition(field, actions) for field in shared]
+    updated = [engine.current_study_condition(engine.current_chore_condition(field, actions), actions)
+               for field in shared]
     # Historical scenarios may still show the original wording. Do not
     # reinterpret those, or replace a different edge's own conditions.
     if updated == shared or 'どの選び方でも大切にしたいこと\n' + '\n'.join(updated) + '\n' not in content:
@@ -103,7 +111,7 @@ def _safe_row(owner, row, kind, *, replay=False):
         if kind == 'scenario_set':
             # safe_projection decodes a new object per read. Only the
             # public view changes, after the stored artifact was verified.
-            _display_chore_conditions(projection, result['content_text'])
+            _display_shared_conditions(projection, result['content_text'])
             result['scenario_set_ref'] = artifact.scenario_set_reference
         else:
             labels = [item['scenario_display_label'] for item in row['storage']['parent_scenario_set']['primary_artifact']['scenarios']

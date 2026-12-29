@@ -12272,13 +12272,15 @@ def _receive_explained_pair(text, messages):
     # Do not trim a qualification, a second speaker or any other sentence.
     contrast = re.fullmatch(
         r'(?:(?:それは|そこは)?(?:違います|違うんです|そうは言っていません)[。！]\s*)?'
-        r'([^。、！？「」\r\n]{2,40})のは、?([^。、！？「」\r\n]{2,50})から(?:では|じゃ)'
-        r'(?:なくて?、?|(?:ありません|ない(?:です|んです)?)[。！]\s*)'
-        r'([^。、！？「」\r\n]{2,50})からです。?', note)
+        r'([^。、！？「」\r\n]{2,40})のは、?([^。、！？「」\r\n]{2,50})から(?:(?:では|じゃ)'
+        r'(?:なくて?、?|(?:ありません|ない(?:です|んです)?)[。！]\s*)|です。\s*訂正[、。]\s*)'
+        r'([^。、！？「」\r\n]{2,50})(?:からです|ためです|(?<=たかった)[んの]です|(?<=たくなかった)[んの]です)。?', note)
     earlier = previous.get('本人の言葉', [])
     if (contrast and len(earlier) == 1 and earlier[0].rstrip('。').endswith(contrast[1])
             and not re.search(r'[。！？、]|(?:さん|くん|ちゃん|[^私])(?:が|は)', earlier[0].rstrip('。'))
             and not re.search(r'もし|かもしれ|らしい|と言|そうです|けど|ただし|だけど|なら|のでは', note)
+            and not re.search(r'のは|^(?:今回は|今は|前回は|次は|今度は|やっぱり|本当は|それで|だから)'
+                              r'|(?:が|さんは|くんは|ちゃんは).+た(?:くな)?かった$', contrast[3])
             and contrast[2] != contrast[3]
             and all(not re.search(r'から|ではなく|じゃなく|(?:が|は)今', part)
                     for part in (contrast[2], contrast[3]))):

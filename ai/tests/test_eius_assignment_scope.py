@@ -90,3 +90,16 @@ def test_denied_previous_motive_is_not_the_reason_today(bridge, draft):
     assert actual == "前回、発表の進行を頼んだのは、後輩にも経験してほしかったからだったんですね。" + today
     for other in (note + "でも、別の話です。", note.replace("進行", "準備"), "同僚が言ったのは、" + note):
         assert receive(previous, now, other, draft + today) == draft + today
+
+
+@pytest.mark.parametrize("change", ["じゃなくて、", "ではありません。", "です。訂正、"])
+@pytest.mark.parametrize("ending", ["んです", "のです", "ためです"])
+def test_the_reason_given_for_an_earlier_assignment_does_not_replace_todays_reason(change, ending):
+    old = "後輩に受付を頼んだ。"
+    now = "今日は時間がなかったから、後輩に受付を頼んだ。"
+    comment = "受付を頼んだのは、時間がなかったから" + change + "準備に集中したかった" + ending + "。"
+    today = "今回は時間がなかったから、後輩に受付を頼んだんですね。"
+    draft = "前回は時間がなかったからだったんですね。" + today
+    assert receive(old, now, comment, draft) == "前回、受付を頼んだのは、準備に集中したかったからだったんですね。" + today
+    for other in ("同僚が準備に", "今は準備に", "次は準備に"):
+        assert receive(old, now, comment.replace("準備に", other), draft) == draft

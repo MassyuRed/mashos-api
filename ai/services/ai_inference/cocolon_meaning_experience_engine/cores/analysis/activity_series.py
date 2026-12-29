@@ -1,18 +1,30 @@
 """Compare complete accounts on three or four points without sampling the history."""
 from . import activity_places as places
 from .activity_media import _TOPICS, MEDIA_SERIES_EDGE, saved_series
-from .activity_times import TIME_EDGE, _read, _shared_purpose, _time_key, _timed_title
+from .activity_times import (
+    _TIME_TOPICS,
+    TIME_EDGE,
+    _by_setting,
+    _distinct_settings,
+    _named,
+    _read,
+    _same_time,
+    _shared_purpose,
+    _time_key,
+    _timed_title,
+)
 
 
 def _lead(topic):
-    if topic == '学習':
-        topic = '勉強'
+    topic = _named(topic)
     return f'{topic}では、' if topic else ''
 
 
 def _contrast(first, other, left, right):
     # These are alternative settings, not events in a causal sequence.
     lead = _lead(left)
+    if first.when == other.when:
+        return _same_time((first, other), (left, right))
     if first.note == other.note:
         return _shared_purpose([first, other], [left, right])[1]
     if left != right:
@@ -26,8 +38,10 @@ def compare(texts, topics):
         return
     scenes = [_read(text) for text in texts]
     if (not all(s and s.purpose for s in scenes)
-            or len({s.plain for s in scenes}) != 1
-            or len({_time_key(s.when) for s in scenes}) != len(scenes)):
+            or len({s.plain for s in scenes}) != 1):
+        return
+    repeated = len({_time_key(s.when) for s in scenes}) != len(scenes)
+    if repeated and not _distinct_settings(scenes, topics):
         return
     size = len(scenes)
     # Repetition alone does not establish a pattern. Compare a purpose
@@ -53,7 +67,21 @@ def compare(texts, topics):
     title = f'{scenes[0].plain}時間と理由'
     # Keep adjacent records from the same setting together. A new
     # setting gets its own sentence rather than another nested topic.
-    if shared:
+    if repeated and not shared:
+        times = {}
+        for i, scene in enumerate(scenes):
+            times.setdefault(scene.when, []).append(i)
+        parts = [_same_time([scenes[i] for i in g], [topics[i] for i in g])
+                 if len(g) > 1 else summaries[g[0]] for g in times.values()]
+        if len(parts) == 1:
+            criterion = summaries[0]
+            brief = criterion + _same_time(scenes[1:], topics[1:])
+            detail = parts[0]
+        else:
+            criterion = parts[0]
+            brief = criterion + ''.join(parts[1:])
+            detail = _by_setting(scenes, topics)
+    elif shared:
         comparisons = [_shared_purpose([scenes[i] for i in g], [topics[i] for i in g])
                        for g in shared]
         criterion = comparisons[0][0]
@@ -82,7 +110,7 @@ def compare(texts, topics):
             detail += captions[-1]
         else:
             detail += details[-1]
-    if (len(title) > 40 or max(map(len, labels)) > 80 or max(map(len, captions)) > 160
+    if (len(title) > 40 or len(criterion) > 160 or max(map(len, labels)) > 80 or max(map(len, captions)) > 160
             or max(len(brief), len(detail)) > 360 or max(map(len, summaries + details)) > 120):
         return
     return {'title': title, 'criterion': criterion, 'description': brief, 'detail': detail,
@@ -290,7 +318,7 @@ def _saved_series(axis, nodes, edge):
             return
         title, reason = (places._caption, scene.reason) if by_place else (_timed_title, scene.note)
         labels = {f'{reason}ので、{title(scene, t)}' if by_place else f'{title(scene, t)}（{reason}）': t
-                  for t in (places._PLACE_TOPICS if by_place else _TOPICS)}
+                  for t in (places._PLACE_TOPICS if by_place else _TIME_TOPICS)}
         topics.append(labels.get(node['title']))
     return (compare_places if by_place else compare)(texts, topics)
 

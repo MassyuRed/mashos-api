@@ -1383,7 +1383,7 @@ def saved_comparison(explanations, labels):
     return _with_topics(pair, uses, topics)
 
 
-def _one_topic(material, record, *, subject_topic=''):
+def _one_topic(material, record, *, subject_topic='', allowed=_TOPICS):
     """Time and place accounts rely on the category alone; a tool use can name a setting."""
     matches = [r.get('selected_categories') for r in material.get('records', ()) if r['record'] == record]
     if len(matches) != 1 or not isinstance(matches[0], list):
@@ -1391,7 +1391,7 @@ def _one_topic(material, record, *, subject_topic=''):
     categories = matches[0]
     if subject_topic:
         return subject_topic if subject_topic in categories or not categories else None
-    if len(categories) == 1 and categories[0] in _TOPICS:
+    if len(categories) == 1 and categories[0] in allowed:
         return categories[0]
 
 

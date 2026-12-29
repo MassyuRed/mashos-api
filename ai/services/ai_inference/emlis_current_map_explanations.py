@@ -35,8 +35,8 @@ _OTHER_PERSON = (
 _OTHER_ACTOR = re.compile(_OTHER_PERSON + r'(?:は|が|も)')
 _OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]')
 _CORRECTED_CAUSE = re.compile(
-    r'(?P<rejected>[^。、「」]{1,68})から(?:では|じゃ)'
-    r'(?:なく(?:て)?[、 ]?|(?:ない(?:です|んです)?|ありません)[。！]\s*)'
+    r'(?P<rejected>[^。、「」]{1,68})から(?:(?:では|じゃ)'
+    r'(?:なく(?:て)?[、 ]?|(?:ない(?:です|んです)?|ありません)[。！]\s*)|です。\s*訂正[、。]\s*)'
     r'(?P<accepted>[^。、「」]{1,68})')
 
 
@@ -76,17 +76,23 @@ def _reason(choice, explanation):
     if lead and needs_explanation(lead[1]) and not re.search('わから|分から|わかり|分かり', lead[1]):
         text = text[lead.end():]
     matched = re.fullmatch(rf'(?:{_SELF}が)?{re.escape(action)}のは[、 ]?'
-                           r'(?P<reason>.+?)から(?:です|だ|なんです)?', text, re.DOTALL)
+                           r'(?P<reason>.+?)(?:から(?:です|だ|なんです)?|ため(?:です|だ)|(?P<spoken>[んの]です))',
+                           text, re.DOTALL)
     if matched:
         reason = matched['reason']
         # Only the explicitly linked reason after a rejection belongs to
         # this decision. Do not silently accept an ambiguous exception,
         # another actor or a contradiction of the original written reason.
         correction = _CORRECTED_CAUSE.fullmatch(reason)
+        # 「休みたかったんです」 explains this decision only when it
+        # completes an explicit contrast. A wish alone does not say why.
+        if matched['spoken'] and (not correction or not _PURPOSE.fullmatch(correction['accepted'])):
+            return None
         if correction:
             rejected = re.sub(rf'^{_SELF}[はが]', '', correction['rejected'])
             reason = correction['accepted']
-            if not _personal_reason(rejected) or rejected in quote or rejected in reason:
+            if (not _personal_reason(rejected) or rejected in quote or rejected in reason
+                    or re.search(r'のは|^(?:今回は|今は|前回は|次は|今度は|やっぱり|本当は|それで|だから)', reason)):
                 return None
     elif '。' in text:
         # Two adjacent sentences can be one explanation. Require an
@@ -116,7 +122,7 @@ def _reason(choice, explanation):
         # A person may start with the reason. Match the *whole* choice in
         # the same polarity and tense, including its object and particle.
         matched = re.fullmatch(
-            rf'(?:{_SELF}[はが]、?)?(?P<reason>.+?)(?:(?:ので|から)|(?<=たくて)|(?<=たくなくて))[、 ]?'
+            rf'(?:{_SELF}[はが]、?)?(?P<reason>.+?)(?:(?:ので|から|(?<=た)ため(?=、))|(?<=たくて)|(?<=たくなくて))[、 ]?'
             rf'(?:{_SELF}[はが])?{completed}', text)
         if not matched:
             return None
