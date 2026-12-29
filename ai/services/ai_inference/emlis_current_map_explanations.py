@@ -35,8 +35,8 @@ _OTHER_PERSON = (
 _OTHER_ACTOR = re.compile(_OTHER_PERSON + r'(?:は|が|も)')
 _OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]')
 _CORRECTED_CAUSE = re.compile(
-    r'(?P<rejected>[^。、「」]{1,68})から(?:(?:では|じゃ)'
-    r'(?:なく(?:て)?[、 ]?|(?:ない(?:です|んです)?|ありません)[。！]\s*)|です。\s*訂正[、。]\s*)'
+    r'(?P<rejected>[^。、「」]{1,68})(?:(?:から|わけ)(?:では|じゃ)'
+    r'(?:なく(?:て)?[、 ]?|(?:ない(?:です|んです)?|ありません)[。！]\s*)|から(?:です|だ)?。\s*(?:訂正[、。]|いや、|正確には、?)\s*)'
     r'(?P<accepted>[^。、「」]{1,68})')
 
 
@@ -91,7 +91,8 @@ def _reason(choice, explanation):
         if correction:
             rejected = re.sub(rf'^{_SELF}[はが]', '', correction['rejected'])
             reason = correction['accepted']
-            if (not _personal_reason(rejected) or rejected in quote or rejected in reason
+            if ((not _personal_reason(rejected) and rejected not in {'忙しかった', '時間が足りなかった'})
+                    or rejected in quote or rejected in reason
                     or re.search(r'のは|^(?:今回は|今は|前回は|次は|今度は|やっぱり|本当は|それで|だから)', reason)):
                 return None
     elif '。' in text:
@@ -103,10 +104,11 @@ def _reason(choice, explanation):
             rf'(?:それで|だから)、?[ 　]*(?:{_SELF}[はが]、?)?{completed}', text)
         if not matched:
             # The person may give the decision first, then explicitly
-            # name their own reason. Never infer a link just from order.
+            # name their own reason. The final から is required even
+            # when they introduce the second sentence with 理由は.
             matched = re.fullmatch(
                 rf'(?:{_SELF}[はが]、?)?{completed}。[ 　]*(?:\r?\n[ 　]*)?'
-                rf'(?:その)?理由は、?[ 　]*(?:{_SELF}[はが]、?)?(?P<reason>[^。、\r\n]{{1,58}})'
+                rf'(?:(?:その)?理由は、?[ 　]*)?(?:{_SELF}[はが]、?)?(?P<reason>[^。、\r\n]{{1,58}})'
                 r'から(?:です|だ|なんです)?', text)
         if not matched:
             return None

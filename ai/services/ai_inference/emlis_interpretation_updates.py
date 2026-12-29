@@ -341,6 +341,40 @@ def _purchase_scope(record):
     return choice
 
 
+# A season or a work schedule can be exactly what made the person choose
+# the same activity for different reasons. Read only explicit modifiers,
+# never the submission timestamp or a category inferred from the activity.
+_SETTING = re.compile(
+    r"(?:^|[。！？、\s]|(?:今回|前回|今日|昨日)[はも]?)"
+    r"(?P<setting>出社する日|出勤する日|出社日|出勤日|在宅勤務の日|在宅勤務日|仕事[のが]ある日|仕事がない日|"
+    r"平日|休みの日|休日|週末|[月火水木金土日]曜日|春|夏|秋|冬|晴れた日|晴れの日|雨の日|雨が降った日|雪の日|曇りの日)"
+    r"(?=には|は|の|に|も|、|[。！？\s]|$)")
+_PERIOD = re.compile(
+    r"(?:^|[。！？、\s]|の|は|も)(早朝|朝|午前中?|昼休み|昼|午後|夕方|夜|寝る前|帰宅後|出勤前)"
+    r"(?=には|は|に|も|、)")
+_EQUIVALENT_SETTINGS = {
+    "出社する日": "出勤日", "出勤する日": "出勤日", "出社日": "出勤日",
+    "在宅勤務の日": "在宅勤務日", "休みの日": "休日", "仕事のある日": "仕事がある日",
+    "晴れた日": "晴れの日", "雨が降った日": "雨の日",
+}
+# A task may be retracted without repeating its noun. A reason may be
+# given in the other input field, after the decision it explains.
+_AMENDMENT = re.compile(
+    r"(?:^|[。！？\s])(?:いや[、,]|やっぱり違|そうじゃなく|正確には|訂正(?:です)?[、。:：]|違いました[。、])"
+    r"|(?:では|じゃ)なく(?:て)?[、,]")
+_SEPARATE_REASON = re.compile(
+    r"(?:^|[。！？\s])(?:今回[はも]、?|今日[はも]、?)?"
+    r"(?:理由は[^。！？\s]+|[^。！？、\s]{1,96}?(?:(?:た|い|る|だ|な|ん)(?:ため|から|ので)"
+    r"(?:です|だ|なんです)?|たく(?:なく)?て|た(?:くな)?かった(?:んです|です)?|"
+    r"(?:時間|余裕|都合|予定|用事)が(?:なかった|あった|重なった|入った)))"
+    r"(?=$|[。！？\s])")
+
+
+def _occasion(text):
+    settings = frozenset(_EQUIVALENT_SETTINGS.get(day, day) for day in _SETTING.findall(text))
+    return settings, frozenset(_PERIOD.findall(text))
+
+
 def _different_event(today, previous, people, shared_activity):
     for sent, received in _DIRECTION:
         now = bool(sent.search(today)), bool(received.search(today))
@@ -424,6 +458,7 @@ def select_explanations(current, history, rows):
     text = scene(current)
     transfers = _transfers(current)
     purchase = _purchase_scope(current)
+    occasion = _occasion(text)
     people, anchors = _people(text), terms(text)
     roles, names = people
     activities = set(_INTERACTION.findall(text))
@@ -445,6 +480,11 @@ def select_explanations(current, history, rows):
         if transfers is None or transfers != _transfers(original):
             continue
         previous = scene(original)
+        if occasion != _occasion(previous):
+            continue
+        if (text != previous and (_AMENDMENT.search(text) or _AMENDMENT.search(previous)
+                or set(_SEPARATE_REASON.findall(text)) != set(_SEPARATE_REASON.findall(previous)))):
+            continue
         past_people = _people(previous)
         past_roles, past_names = past_people
         if _separate_people(people, past_people):

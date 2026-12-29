@@ -126,6 +126,47 @@ _BRIEF_EXCLAMATION = re.compile(
     rf'(?:{_SHORT_MEMO_STATE_PREDICATE}|{_SHORT_MEMO_DEGREE}(?:だる|怠)(?:い|かった|くない|くなかった)(?:です)?)'
     rf'|{_SHORT_MEMO_THANKS.pattern}|(?:明日|来週|次)から[、，,]?(?:また)?(?:頑張|がんば)(?:る|ろう|ります)')
 
+# A stop added to a short reaction (e.g. 最高 → 最高！) must not make its
+# exact wording unavailable. The affixes express tone, not extra sentences.
+# Use only closed predicates and self-address here: an unrestricted stem,
+# subject or addressee could be a name. No match is used to edit the text.
+_CHEER = (
+    r'(?:やった[あぁ]{0,5}|わ[あぁー]{1,5}い?|よっしゃ[あぁ]{0,5}|[いイ][えぇエェー]{1,4}[いイ]|'
+    r'ばんざい|万歳|あーあ|うーん|まじか|マジか|うそ|嘘|どうしよう|なんで|どうして)')
+_FEELING = (
+    r'(?:嬉し|うれし|悲し|かなし|寂し|さみし|さびし|楽し|たのし|眠|ねむ|だる|'
+    r'つら|辛|きつ|しんど|やば|おいし|美味し|うま|おもしろ|面白|くやし|悔し)')
+_REACTION = re.compile(
+    r'(?:(?:今|いま|今日|昨日|今朝|今夜|明日|あした|今回|今週|来週)(?:も|は|こそ)?[、，,]?)?'
+    r'(?:(?:ほんとに?|本当に|とても|めっちゃ|すごく|ちょっと|少し|もう|まだ|やっと|やっぱり|きっと)[、，,]?){0,2}'
+    rf'(?:{_CHEER}|{_FEELING}(?:[ー〜～]?い|かった|すぎる|過ぎる|くない|くなかった|っ|[ー〜～])|'
+    r'ねむ|しんど|だる|つら|きつ|'
+    r'(?:最高|最悪|たのしみ|しあわせ|幸せ|無理|むり|ムリ|びっくり|限界|'
+    r'どきどき|ドキドキ|わくわく|ワクワク|いらいら|イライラ|もやもや|モヤモヤ)'
+    r'(?:だ|です|だった|でした|すぎる|する|した|してい?る)?|'
+    r'でき(?:る|た|なかった)|うまくい(?:く|った|かない)|よかった|良かった|いいね|'
+    r'つかれた|疲れた|(?:帰り|休み|会い|寝)たい|(?:いや|嫌|や)(?:だ|だった)|むかつく|'
+    r'お(?:腹|なか)(?:が?すいた|いっぱい)|(?:がんば|頑張)ろう|ファイト)'
+    r'(?:よね|よ|ね|ぞ|ぜ|や|かな|かも|な[ぁあ]?)?[ぁあー〜～っ…]{0,5}')
+_SELF_ADDRESS = r'(?:私|わたし|僕|ぼく|自分)'
+_GREETING = re.compile(
+    rf'(?:{_SELF_ADDRESS}[、，,]?)?(?:(?:今日|今週|今月|今年)(?:も|は)?(?:一日|一週間|一か月|一年)?[、，,]?)?'
+    r'(?:お(?:疲れ|つかれ)(?:さま|様)?(?:でした)?|(?:よく|本当に)?(?:がんば|頑張)った(?:よ|ね|よね)?|'
+    rf'{_SHORT_MEMO_THANKS.pattern}|おはよう(?:ございます)?|こんにちは|こんばんは|おやすみ(?:なさい)?|また明日|またね|'
+    r'バイバイ|おめでとう(?:ございます)?|ただいま|いってきます|いただきます|ごちそう(?:さま|様)(?:でした)?)'
+    rf'(?:[、，,]?{_SELF_ADDRESS})?[ー〜～っ]{{0,3}}')
+
+
+def _written_reactions(lines):
+    # Keep both sentences in やった！嬉しすぎる！！. Check every part;
+    # never take a recognised exclamation out of a longer statement.
+    for line in lines:
+        for part in re.split(r'[。！？!?]+', line.rstrip('。！？!?')):
+            words = part.strip()
+            if not any(rule.fullmatch(words) for rule in (_BRIEF_EXCLAMATION, _REACTION, _GREETING)):
+                return False
+    return bool(lines)
+
 
 def _layout_units(lines):
     """A return inside a quotation is not a new paragraph or speaker."""
@@ -200,6 +241,11 @@ def private_note_details(text: str) -> bool:
             return True
         if _SPEECH_IDENTITY.search(joined) or _PERSONAL_CONTEXT.search(_ADVERB.sub(' ', joined.translate(_UNQUOTE))):
             return True
+    # All-kana おつかれさま is a greeting only within a whole, verified
+    # reaction. Never exempt a name ending in さま by suffix alone.
+    if 'おつかれ' in normalized and _written_reactions(tuple(filter(str.strip, normalized.splitlines()))):
+        normalized = normalized.replace('おつかれ', 'お疲れ')
+        joined = ''.join(normalized.split())
     return any(_IDENTIFIER.search(view) or _ASSOCIATED_DETAIL.search(view) or _PRIVATE_REQUEST.search(view)
                or _PERSON.search(_COMMON.sub(' ', _ADVERB.sub(' ', view)))
                for view in (normalized, joined, joined.translate(_UNQUOTE)))
@@ -238,8 +284,8 @@ def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) 
         if not lines:
             return None
         creator = _CREATOR.match(lines[0])
-        emphatic = (len(lines) == 1 and lines[0].endswith(('!', '！', '?', '？'))
-                    and _BRIEF_EXCLAMATION.fullmatch(lines[0].rstrip('！!？?')))
+        emphatic = ((any(mark in raw for mark in '！？!?〜～') and all(line.endswith(_STOPS) for line in lines)
+                     or 'おつかれ' in raw) and _written_reactions(lines))
         preserve = (lines != original_lines or any(mark in raw for mark in (*_DOUBLE, '『', '“'))
                     or _FAMILY.search(raw) or _ADVERB.search(raw) or emphatic
                     or _SUBMITTED_REACTION.fullmatch(raw.strip()))
