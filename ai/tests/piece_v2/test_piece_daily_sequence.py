@@ -229,9 +229,38 @@ _PLANS_AND_REACTIONS = (
 )
 
 
+_REST_AND_REASONS = (
+    '今日はもう寝たい。\n昨日はあまり眠れなかったから。',
+    '私は寝不足。私は今日も眠い。',
+    '朝から寝不足で、ずっと眠い。',
+    '寝不足。早く寝たい。',
+    '昨日は夜更かししたから、朝から眠い。',
+    '昨日あまり眠れなかったから、今日はずっと眠い。',
+    '明日も仕事だから、そろそろ寝よう。',
+    '明日も学校だから、早く寝なきゃ。',
+    '明日は休みだから、今日は夜更かししよう。',
+    '明日は休み。だから、ゆっくり過ごしたい。',
+    '明日も早い。早く寝ないと。',
+    '疲れたから、今日はここまでにしよう。',
+    'ちょっと疲れたから休もう。',
+    '早く帰りたい。疲れたから。',
+    '仕事が忙しくて、へとへと。',
+    '仕事が終わったから、やっと休める。',
+    'やっと終わったから、ゆっくりできる。',
+    '疲れたのに、眠れなくてつらい。',
+    '明日も朝が早いし、今日は早めに寝よう。',
+    '仕事が済んだから、ゆっくりできそう。',
+    '掃除が終わったから、やっと休めそう。',
+    '僕は眠れなかったから、僕も眠い。',
+    '明日は休み。\nだから、のんびりしたい。',
+    '今日はもう休む。今週は忙しかったので。',
+    '明日が早いから、もう寝よう。',
+)
+
+
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', _SAVED_CASES + _MORE_CASES + _REFLECTIONS + _REFLECTION_VARIANTS
-                         + _MIXED_FEELINGS + _PLANS_AND_REACTIONS)
+                         + _MIXED_FEELINGS + _PLANS_AND_REACTIONS + _REST_AND_REASONS)
 def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
     note = saved_submitted_note(_request(memo, None, tier).source)
     assert note is not None and note.body_blocks == tuple(memo.splitlines())
@@ -240,7 +269,7 @@ def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', _SAVED_CASES + _REFLECTIONS[:4] + _REFLECTIONS[14:17] + _REFLECTION_VARIANTS
-                         + _MIXED_FEELINGS[:4] + _PLANS_AND_REACTIONS[:7])
+                         + _MIXED_FEELINGS[:4] + _PLANS_AND_REACTIONS[:7] + _REST_AND_REASONS[:2])
 def test_routine_note_keeps_the_same_text_after_save_and_retries(
         saved_piece_visual_db, monkeypatch, consent, tier, memo):
     db = saved_piece_visual_db
@@ -318,6 +347,16 @@ def test_routine_note_keeps_the_same_text_after_save_and_retries(
     '見本先生へのメールを送った。これで一安心。',
     '先生へのメールを送った。これで一安心。本名は三角晴代。',
     '友人が先輩に頼まれた仕事を断った。これでよかったのかな。',
+    '今日は寝不足だから。',
+    '明日は休みだし。',
+    '明日も仕事だから、あの件を。',
+    '妹は寝不足だから、早く寝たい。',
+    '仕事が終わったから、三角晴代に電話した。',
+    '早く寝たい。誰にも言わないで。',
+    '明日も仕事だから、もう寝る。連絡は sample@example.invalid。',
+    '仕事が終わった？やっと休める。',
+    '昨日は寝不足。友人が入院した。',
+    'それが終わったから、やっと休める。',
 ])
 def test_daily_words_cannot_license_a_name_extra_claim_or_fragment(memo):
     assert saved_submitted_note(_request(memo, None, 'free').source) is None
@@ -367,6 +406,10 @@ def test_a_resealed_edit_is_not_the_same_written_intention(change):
 
 
 @pytest.mark.parametrize('memo,edit', [
+    ('明日も仕事だから、そろそろ寝よう。', '明日も仕事だから、そろそろ寝た。'),
+    ('早く帰りたい。疲れたから。', '早く帰りたい。'),
+    ('今日はもう寝たい。\n昨日はあまり眠れなかったから。', '今日はもう寝たい。\n昨日はあまり眠れなかったから'),
+    ('疲れたのに、眠れなくてつらい。', '疲れたのに、眠れた。'),
     ('明日は友達と遊ぶ予定。楽しみ！', '友達と遊んだ。楽しみ！'),
     ('明日は休む。いや、行く。やっぱり休む。', '明日は休む。いや、行く。'),
     ('明日は仕事に行く予定。いや、休む。まだ迷ってる。', '明日は仕事に行く予定。いや、休む。'),

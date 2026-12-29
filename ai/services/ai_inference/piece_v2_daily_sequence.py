@@ -447,6 +447,40 @@ def _plans_and_reactions(clauses: list[str]) -> bool:
     return dated or expressive
 
 
+# The writer can explain an intention before or after stating it. Require
+# a complete reason and a separate, complete response in the thought itself.
+# Do not turn an intention into an action, or infer causality across a stop.
+_REST_CONTEXT = rf'(?:{_DIARY_SELF}[はも][、，,]?)?{_TOPIC}(?:少し|あまり|あんまり|なかなか)?{_PACE}'
+_REST_NOUN = rf'(?:寝不足|{_TASK}|学校|試験|面接|休み|休日)'
+_REST_FACT = (
+    r'(?:(?:(?:朝|明日|あした)が?)?早い|(?:寝|眠)れなかった|寝られなかった|夜(?:更|ふ)かしした|'
+    rf'(?:疲|つか)れた|疲れすぎた|眠い|ねむい|しんどい|(?:{_TASK}が)?忙しかった|'
+    rf'(?:{_TASK}が?)?(?:終わった|済んだ))')
+_REST_REASON = re.compile(
+    rf'{_REST_CONTEXT}(?:{_REST_NOUN}(?:だから|だし|なので|で)|{_REST_FACT}(?:から|ので|し|けど|のに)|'
+    rf'(?:{_TASK}が)?忙しくて|眠くて|疲れて|疲れすぎて)')
+_REST_BACKGROUND = re.compile(rf'{_REST_CONTEXT}(?:{_REST_NOUN}(?:だ|だった)?|{_REST_FACT}){_VOICE}')
+_REST_RESPONSE = re.compile(
+    rf'{_REST_CONTEXT}(?:眠い|ねむい|しんどい|つらい|へとへと|くたくた|疲れた|'
+    r'(?:寝|ね)(?:る|よう?|たい|なきゃ|ないと)|帰(?:る|ろう|りたい)|休(?:む|もう|みたい)|'
+    r'(?:休め|寝られ|帰れ|眠れ)(?:る|そう|ない|なかった|なくて[、，,]?(?:つらい|辛い|しんどい))|'
+    r'ここまで(?:にしよう?)?|(?:何も|なにも)(?:したくない|できなかった)|やる気が出ない|'
+    r'(?:ゆっくり|のんびり)(?:しよう?|したい|過ごしたい|できる|できそう|できなかった)|夜(?:更|ふ)かし(?:する|しよう?))' + _VOICE)
+
+
+def _rest_and_reason(clauses: list[str]) -> bool:
+    if len(clauses) == 1:
+        reason = _REST_REASON.match(clauses[0])
+        return bool(reason and _REST_RESPONSE.fullmatch(re.sub(r'^[、，,]? *', '', clauses[0][reason.end():])))
+    if len(clauses) != 2:
+        return False
+    first, second = clauses
+    if _REST_REASON.fullmatch(second):
+        return second.endswith(('から', 'ので')) and bool(_REST_RESPONSE.fullmatch(first))
+    return bool(_REST_BACKGROUND.fullmatch(first)
+                and _REST_RESPONSE.fullmatch(re.sub(r'^だから[、，,]?', '', second)))
+
+
 def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     """Keep pauses, negation and uncertainty in place. Never admit a fragment."""
     clauses = []
@@ -469,11 +503,12 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     # every clause independently, without deleting any punctuation or
     # changing the sentence limit. This never applies to model output.
     whole = mixed or plans or (repeated_stop and all(map(_plan_comment, clauses)))
-    if not clauses or (not whole and len(clauses) == 1 and not (
+    rest = not questions and _rest_and_reason(clauses)
+    if not clauses or (not whole and not rest and len(clauses) == 1 and not (
             re.search(r'[、，,]', clauses[0]) or re.search(_STEP, clauses[0]) or _CONCESSION.search(clauses[0]))):
         return False
     reflection = _local_reflection(clauses, questions) or (not questions and _recovered_time(clauses))
-    if not reflection and not whole and not all(
+    if not reflection and not whole and not rest and not all(
             _read(words, previous=clauses[i - 1] if i else None, last=i == len(clauses) - 1)
             for i, words in enumerate(clauses)):
         return False
