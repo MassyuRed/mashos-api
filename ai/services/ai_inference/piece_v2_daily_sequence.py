@@ -926,7 +926,11 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
         same_hope = plans and len(clauses) > 1 and lines[-1].endswith(('！', '!')) and _HOPE.fullmatch(clauses[-1])
         same_impression = (len(clauses) == 2 and lines[-1].endswith(('！', '!'))
                            and _SCENE.fullmatch(clauses[0]) and re.fullmatch(_SENSE + _VOICE, clauses[1]))
-        same_thought = brief or (standalone and lines[-1].endswith(('！', '!')))
+        # Defer a conditional wish or prayer to its existing short plan.
+        # Do not treat a direct desire such as 会いたい as conditional.
+        wish = standalone and _HOPE.fullmatch(clauses[0]) and re.search(
+            r'と(?:いい|良い)|たらいい|ますように', clauses[0])
+        same_thought = brief or (standalone and not wish and lines[-1].endswith(('！', '!')))
         if short.body_blocks != lines or not (same_thought or same_worry or same_hope or same_impression):
             return False
     try:

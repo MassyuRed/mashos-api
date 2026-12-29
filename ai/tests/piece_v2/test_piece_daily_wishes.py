@@ -49,6 +49,7 @@ def test_wish_or_correction_preserves_the_entire_saved_thought(memo, tier):
 
 @pytest.mark.parametrize('memo', [
     'また会えるといいな！',
+    'また会えるといいな!',
     '今夜はちゃんと寝られるといいな！',
     '楽しみ。というか。',
     'やることいっぱい。何から。',
