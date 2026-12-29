@@ -16,6 +16,8 @@ from piece_v2_generation import (
     _DIARY_SELF,
     _DIARY_SIGN_OFF,
     _DIARY_WORK_ITEM,
+    _SHORT_FEELING_STEM,
+    _SHORT_MEMO_NOMINAL_STATE,
     _SHORT_MEMO_SENSATION,
     _SHORT_MEMO_THANKS,
     _diary_list_action,
@@ -300,6 +302,81 @@ def _read(words: str, *, previous: str | None, last: bool) -> bool:
     return bool(_ENTRY.fullmatch(before) and _ENTRY.fullmatch(after))
 
 
+# A diary may present competing wishes or describe how the feeling changed.
+# Check both sides as written. A conjunction, a face or a familiar ending
+# must never be enough to admit an unknown subject or an unfinished clause.
+_MOOD_PREFIX = (
+    rf'(?:{_TOPIC}|(?:最初は|最後は|途中から|前半は|後半は|帰り道は|終わってみたら|やってみたら)[、，,]?)'
+    rf'(?:(?:正直|本当は|なぜか|少し|すごく|とても|本当に)[、，,]?)?{_PACE}')
+_WISH = (
+    r'(?:行き|帰り|休み|会い|寝|話し|やり|やってみ|頑張り|がんばり|頑張ってみ|挑戦し|失敗し|笑い|泣き)'
+    r'(?:たい|たくない|たかった|たくなかった)')
+_ADJECTIVE = rf'(?:{_SHORT_FEELING_STEM}|こわ|怖|つら|辛|しんど|きつ)'
+_NOUN = rf'(?:{_SHORT_MEMO_NOMINAL_STATE}|大丈夫|無理|嫌)'
+_FEELING = rf'(?:{_ADJECTIVE}い|{_WISH}|{_NOUN}な)'
+_FEELING_NOUN = rf'(?:{_FEELING}気持ち|{_ADJECTIVE}さ|{_NOUN}|期待|ワクワク|わくわく)'
+_COEXIST = rf'{_MOOD_PREFIX}(?:{_FEELING_NOUN}で?|{_ADJECTIVE}く)も'
+_BALANCE = (
+    r'(?:[がも](?:半々|半分ずつ(?:ある)?|(?:同時に|両方)?(?:ある|あった))|'
+    r'[、，,](?:どちら|どっち|両方)も(?:ある|あった))')
+_PAIRED = re.compile(
+    rf'{_MOOD_PREFIX}{_FEELING_NOUN}と[、，,]?{_MOOD_PREFIX}{_FEELING_NOUN}{_BALANCE}?|'
+    rf'{_MOOD_PREFIX}{_FEELING}ような[、，,]?{_MOOD_PREFIX}{_FEELING}ような(?:[、，,]?複雑な気持ち)?(?:…|\.{{2,3}})?|'
+    rf'{_COEXIST}(?:あれば|あり|あるし)?[、，,]?{_COEXIST}(?:ある|あった)|'
+    rf'{_FEELING_NOUN}半分[、，,]?{_FEELING_NOUN}半分')
+_MOOD = re.compile(
+    rf'{_MOOD_PREFIX}(?:{_DIARY_OWN_STATE.pattern}|{_WISH}|{_NOUN}(?:だ|だった|じゃない|じゃなかった)?|'
+    rf'{_FEELING_NOUN}(?:(?:が|は|も|でも)(?:ある|あった)|の方が(?:強い|大きい))|'
+    rf'{_FEELING}気[もが]する|{_ADJECTIVE}くも(?:ある|あった|ない|なかった)|'
+    rf'{_ADJECTIVE}くなった|{_NOUN}になった|(?:緊張|安心|イライラ)は?し(?:た|てい?た)|'
+    rf'(?:行く|やる|会う)かは?迷う|行ってよかった|落ち着いた|頑張れない|頑張れた|くたくた){_VOICE}')
+_MOOD_MARK = r'[\U0001F600-\U0001F64F🥲🥹💦]'
+_MOOD_END = re.compile(rf'{_MOOD_MARK}{{1,3}}$')
+_MOOD_LINK = re.compile(rf'{_CONCESSION.pattern}|(?:(?:はず)?なのに|反面|(?<={_MOOD_MARK})でも)[、，,]?')
+
+
+def _mixed_feelings(clauses: list[str]) -> bool:
+    count = 0
+    for words in clauses:
+        if count and (link := _LINK.match(words)):
+            words = words[link.end():]
+        # A trailing face is ignored for recognition only. The full field
+        # still goes through the privacy and exact-text checks.
+        if _PAIRED.fullmatch(_MOOD_END.sub('', words)):
+            count += 2
+            continue
+        parts = _MOOD_LINK.split(words)
+        for part in parts:
+            if not _MOOD.fullmatch(_MOOD_END.sub('', part.strip())):
+                return False
+        count += len(parts)
+    return count >= 2
+
+
+# 「その分」 has a local referent only when a single, explicit change of
+# plan and the use of the freed time are both present. Do not supply the
+# change from the action field or promote a question to an event.
+_CHANGE = re.compile(
+    rf'{_TOPIC}(?:楽しみにしてい?た)?(?:{_TASK}|予定|約束)が'
+    rf'(?:変わっ|なくなっ|(?:中止|休み|延期)になっ|早(?:く|めに)終わっ)([たて])[、，,]?(.*)')
+_TIME_USED = re.compile(
+    rf'(?:(?:でも|だけど)[、，,]?)?その分[、，,]?(?:家で)?(?:少し)?{_PACE}'
+    rf'(?:(?:ゆっくり|のんびり)(?:できた|過ごせた)|休めた|寝られた|帰れた|本が読めた|'
+    rf'準備ができた|{_TASK}が進んだ){_VOICE}')
+
+
+def _recovered_time(clauses: list[str]) -> bool:
+    parts = [part for words in clauses for part in _CONCESSION.split(words)]
+    if len(parts) not in (2, 3) or not _TIME_USED.fullmatch(parts[-1]):
+        return False
+    change = _CHANGE.fullmatch(parts[0])
+    if not change:
+        return False
+    if change[1] == 'て':
+        return len(parts) == 2 and bool(_MOOD.fullmatch(change[2]))
+    return not change[2] and (len(parts) == 2 or bool(_MOOD.fullmatch(parts[1])))
+
+
 def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     """Keep pauses, negation and uncertainty in place. Never admit a fragment."""
     clauses = []
@@ -314,11 +391,12 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
                 questions.add(len(clauses))
             clauses.append(match[1].strip())
             at = match.end()
-    if not clauses or (len(clauses) == 1 and not (
+    mixed = _mixed_feelings(clauses)
+    if not clauses or (not mixed and len(clauses) == 1 and not (
             re.search(r'[、，,]', clauses[0]) or re.search(_STEP, clauses[0]) or _CONCESSION.search(clauses[0]))):
         return False
-    reflection = _local_reflection(clauses, questions)
-    if not reflection and not all(
+    reflection = _local_reflection(clauses, questions) or (not questions and _recovered_time(clauses))
+    if not reflection and not mixed and not all(
             _read(words, previous=clauses[i - 1] if i else None, last=i == len(clauses) - 1)
             for i, words in enumerate(clauses)):
         return False
@@ -332,6 +410,9 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
             expected_saved_input_id=source.saved_input_id, expected_source_version=source.source_version)
         compile_piece_artifact_plan(meaning)
     except PieceContractError as error:
+        # In 「悲しい。それでも頑張りたい。」 the preceding feeling
+        # anchors それでも. The first clause cannot borrow that context.
+        contrast = mixed and any(words.startswith('それでも') for words in clauses[1:])
         return (error.detail == 'expression_meaning_not_admitted'
-                or (reflection and error.detail == 'unresolved_reference'))
+                or ((reflection or contrast) and error.detail == 'unresolved_reference'))
     return False

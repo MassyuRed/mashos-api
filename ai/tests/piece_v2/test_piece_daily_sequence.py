@@ -164,9 +164,39 @@ _REFLECTION_VARIANTS = (
     'やっと一日が終わった。これで寝られる。',
 )
 
+_MIXED_FEELINGS = (
+    '頑張りたい気持ちと、もう休みたい気持ちがある。',
+    'うれしいけど、ちょっと悲しい😢。',
+    '疲れたけど、またやりたい！\nでも、今は休みたい。',
+    '大丈夫。いや、大丈夫じゃないかも。',
+    '嬉しい気持ちもあれば、寂しい気持ちもある。',
+    '行きたい気持ちもある。でも、行きたくない気持ちもある。',
+    '楽しみな気持ちもあるけど、不安な気持ちもある。',
+    '楽しい気持ちと、寂しい気持ちが半分ずつ。',
+    '嬉しいような、悲しいような、複雑な気持ち。',
+    '楽しみ半分、不安半分。',
+    '嬉しくもあり、悲しくもある。',
+    '不安。でも、楽しみでもある。',
+    '正直まだ怖い。でも、やってみたい。',
+    '最初は緊張してたけど、今は楽しい😊！',
+    '昨日は楽しかったのに、今日はつらい😢。',
+    '悲しいな。\nそれでも、ちゃんと頑張りたい。',
+    '行きたい気持ちと行きたくない気持ちが両方ある。',
+    'うれしさとさびしさが半々。',
+    '嬉しい気持ちと悲しい気持ち、どっちもある。',
+    '楽しかった😊でもちょっと疲れた💦。',
+    '楽しいけど、少し寂しい🥲。',
+    '嬉しいはずなのに、寂しくもある。',
+    '行きたいような行きたくないような。',
+    '予定が変わってイライラしたけど、その分ゆっくりできた。',
+    '予定がなくなった。その分早く帰れた。',
+    '予定がなくなって、ほっとした。\nその分、のんびりできた。',
+    '会議が中止になって、ちょっとほっとした。その分、仕事が進んだ。',
+)
+
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-@pytest.mark.parametrize('memo', _SAVED_CASES + _MORE_CASES + _REFLECTIONS + _REFLECTION_VARIANTS)
+@pytest.mark.parametrize('memo', _SAVED_CASES + _MORE_CASES + _REFLECTIONS + _REFLECTION_VARIANTS + _MIXED_FEELINGS)
 def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
     note = saved_submitted_note(_request(memo, None, tier).source)
     assert note is not None and note.body_blocks == tuple(memo.splitlines())
@@ -174,7 +204,8 @@ def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-@pytest.mark.parametrize('memo', _SAVED_CASES + _REFLECTIONS[:4] + _REFLECTIONS[14:17] + _REFLECTION_VARIANTS)
+@pytest.mark.parametrize('memo', _SAVED_CASES + _REFLECTIONS[:4] + _REFLECTIONS[14:17] + _REFLECTION_VARIANTS
+                         + _MIXED_FEELINGS[:4])
 def test_routine_note_keeps_the_same_text_after_save_and_retries(
         saved_piece_visual_db, monkeypatch, consent, tier, memo):
     db = saved_piece_visual_db
@@ -197,6 +228,16 @@ def test_routine_note_keeps_the_same_text_after_save_and_retries(
 
 
 @pytest.mark.parametrize('memo', [
+    '嬉しい気持ちと、見本さんの気持ちがある。', '嬉しい気持ちと、三角晴代。',
+    '嬉しい。でも、三角晴代は悲しい😢。', '楽しみ半分、心配半分。\n共有しないで。',
+    '楽しかったけど、連絡先はsample@example.invalid。', '不安。でも、友人が入院した。',
+    '行きたい気持ちもあるけど。', '嬉しいような、悲しい。', 'それでも、やってみたい。',
+    '嬉しい気持ちもあれば、まだ。', '不安。でも、あの人も。', '嬉しい。いや、やっぱり。',
+    '嬉しかった😊でも三角晴代と会った💦。', 'その分、早く帰れた。',
+    '予定が変わった？その分、早く帰れた。', '明日は予定が変わる。その分、休めた。',
+    '予定が変わった。会議が中止になった。その分、ゆっくりできた。',
+    '予定が変わって見本さんに会ったけど、その分ゆっくりできた。',
+    '予定が変わった。その分、友人は早く帰れた。', '予定がなくなって。その分、寝られた。',
     '三角晴代が仕事終わり。\n早く寝よ。', '仕事終了。\n山田、もう寝る。', '仕事終了。見本さん、お疲れ！',
     '仕事終わり。友人のミカが疲れた。', '仕事終了。\n連絡先は sample@example.invalid。',
     '今日はもう無理。\n本名は三角晴代。', '明日は休み！\n誰にも言わないで。',
@@ -285,6 +326,11 @@ def test_a_resealed_edit_is_not_the_same_written_intention(change):
 
 
 @pytest.mark.parametrize('memo,edit', [
+    ('頑張りたい気持ちと、もう休みたい気持ちがある。', '頑張りたい気持ちがある。'),
+    ('うれしいけど、ちょっと悲しい😢。', 'うれしいけど、ちょっと悲しい。'),
+    ('大丈夫。いや、大丈夫じゃないかも。', '大丈夫。いや、大丈夫じゃない。'),
+    ('行きたい気持ちもある。でも、行きたくない気持ちもある。', '行きたい気持ちもある。'),
+    ('予定が変わってイライラしたけど、その分ゆっくりできた。', '予定が変わった。その分ゆっくりできた。'),
     ('今朝は疲れていた。これでよかったのかも。', '今朝は疲れていた。授業を休んだ。これでよかったのかも。'),
     ('今朝は疲れていた。これでよかったのかも', '今朝は疲れていた。これでよかったのかも。'),
     ('今朝は疲れていた。これでよかったのかも…', '今朝は疲れていた。これでよかったのかも'),
