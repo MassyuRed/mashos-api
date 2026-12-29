@@ -222,3 +222,27 @@ def test_no_new_reason_starts_inside_a_destination_or_a_time():
     check(many + f'「{single}」を撤回しました。', (ONE, THREE))
     check(many + '後者だけ撤回します。')
     check(many + f'「{single}」を撤回しますか？')
+
+
+@pytest.mark.parametrize('note,remaining', [
+    (f'当番を断ったのは、{ONE}からです。', ()),
+    (f'当番を断ったのは、{ONE}し、{TWO}からです。', (TWO,)),
+    (PAIR, (TWO,)), (TRIPLE, (TWO, THREE)),
+])
+def test_quoted_replacement_targets_the_current_words_only(note, remaining):
+    updated = note + f'「{ONE}」を「{NEW}」に訂正します。'
+    check(updated, (NEW, *remaining))
+    check(updated + '今の訂正だけ取り消します。', (ONE, *remaining))
+    check(updated + f'「{NEW}」の部分だけ撤回します。', remaining, withdrawal=not remaining)
+    check(updated + f'「{ONE}」を撤回します。')
+    check(updated + f'「{ONE}」を「{NEW}」に変更しました。')
+    check(note + f'「{ONE}」を「母が{NEW}」に訂正します。')
+    check(note + f'「{ONE}」を「{NEW}」に訂正しますか？')
+
+
+@pytest.mark.parametrize('edit', [
+    f'『{ONE}』を撤回します。', f'「{ONE}」を「母が{NEW}」に訂正します。',
+    f'「{ONE}」を「{NEW}」に変更しません。', f'「{ONE}」の部分を撤回しますか？',
+])
+def test_unresolved_edits_never_reuse_the_original_as_a_current_reason(edit):
+    check(f'当番を断ったのは、{ONE}からです。' + edit)

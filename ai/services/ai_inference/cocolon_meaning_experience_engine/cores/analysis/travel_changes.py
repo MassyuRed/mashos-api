@@ -16,13 +16,14 @@ _AFTER = re.compile(
     _PLAN + r'(?P<actual>[^。、]{2,36})(?:。(?:理由は、?)?|(?:のは|理由は)、?)'
     r'(?P<why>[^。、]{2,32})から(?:だ|です)?')
 _ACCOUNT = re.compile(
-    _PLAN + r'(?P<why>[^。、]{2,32})(?:ので|ため|から)、?(?P<actual>[^。、]{2,36})')
+    _PLAN + r'(?P<why>[^。、]{2,32}?)(?:ので|ため|から)、?(?P<actual>[^。、]{2,36})')
 _DESTINATION = (r'(?:家|自宅|実家|駅|駅前|最寄り駅|会社|職場|勤務先|学校|大学|塾|図書館|市役所|病院|'
                 r'空港|会場|会議場|劇場|美術館|映画館|体育館|公園|スーパー|店|駅ビル|郵便局|目的地|[一-鿿]{1,6}駅)')
 # A bare sequence of kanji before 駅 can be a date, not a station.
 _DATE = re.compile(r'(?:一昨日|昨日|今日|明後日|明日|今朝|昨晩|今晩|翌朝|翌日|先週|今週|来週|先月|今月|来月|今度|次回|当日|夕方|今夜|[朝昼夜]駅)')
 _MODE = r'(?:自転車|車|自家用車|バイク|バス|路線バス|電車|地下鉄|新幹線|タクシー|徒歩)'
 _ROUTE = re.compile(
+    rf'(?:(?P<origin>{_DESTINATION})から)?'
     rf'(?:(?P<first>{_DESTINATION})(?:に|へ|まで))?'
     rf'(?:(?P<mode>{_MODE})で|(?P<foot>歩いて))?'
     rf'(?:(?P<last>{_DESTINATION})(?:に|へ|まで))?'
@@ -50,6 +51,7 @@ class _Trip:
     returning: bool
     plain: str
     polite: str
+    origin: str
 
 
 def _trip(text, *, planned):
@@ -61,7 +63,8 @@ def _trip(text, *, planned):
     if not match or match['first'] and match['last']:
         return
     destination = match['first'] or match['last'] or ''
-    if _DATE.match(destination):
+    origin = match['origin'] or ''
+    if _DATE.match(destination) or _DATE.match(origin) or origin and (not destination or origin == destination):
         return
     for future, past, polite in _VERBS:
         if match['verb'] not in ((future,) if planned else (past, polite)):
@@ -73,7 +76,7 @@ def _trip(text, *, planned):
         elif not (mode := match['mode'] or ('徒歩' if match['foot'] else '')):
             return
         stem = text[:match.start('verb')]
-        return _Trip(_mode(mode), destination, future == '帰る', text if planned else stem + past, stem + polite)
+        return _Trip(_mode(mode), destination, future == '帰る', text if planned else stem + past, stem + polite, origin)
 
 
 @dataclass(frozen=True)
@@ -91,6 +94,10 @@ class _Change:
     @property
     def destination(self):
         return self.actual.destination or self.intended.destination
+
+    @property
+    def route(self):
+        return (self.intended.origin + 'から' if self.intended.origin else '') + self.destination
 
     @property
     def label(self):
@@ -115,6 +122,7 @@ def read(text):
     intended = _trip(source['plan'], planned=True)
     actual = _trip(_ME.sub('', source['actual'], count=1), planned=False)
     if (not intended or not actual or intended.mode == actual.mode or intended.returning != actual.returning
+            or actual.origin and actual.origin != intended.origin
             or intended.destination and actual.destination and intended.destination != actual.destination
             or ground['mode'] and _mode(ground['mode']) != intended.mode):
         return
@@ -125,8 +133,8 @@ def read(text):
 
 def _heading(scene):
     if scene.actual.returning:
-        return (scene.destination + 'への' if scene.destination else '') + '帰りの移動手段'
-    return (scene.destination + 'までの' if scene.destination else '') + '移動手段とその理由'
+        return (scene.route + 'への' if scene.destination else '') + '帰りの移動手段'
+    return (scene.route + 'までの' if scene.destination else '') + '移動手段とその理由'
 
 
 def _single(scene, *, name_action=False, topic=None):
@@ -158,7 +166,7 @@ def _same_plan(a, b):
     # Word order and まで/へ/に do not change an explicit destination.
     # Never fill a missing destination from the other diary entry.
     x, y = a.intended, b.intended
-    return bool(x.destination and x.destination == y.destination and x.mode == y.mode
+    return bool(x.destination and x.destination == y.destination and x.origin == y.origin and x.mode == y.mode
                 and x.returning == y.returning and a.kind == b.kind
                 and x.plain.endswith('向かう') == y.plain.endswith('向かう'))
 
@@ -198,12 +206,12 @@ def _with_settings(pair, scenes, topics):
         return pair
     shared = topics[0] == topics[1]
     action = '帰り方' if a.actual.returning else '行き方'
-    title = (topics[0] + 'の外出で、' if shared else '') + f'{a.destination}までの{action}を変えた理由'
+    title = (topics[0] + 'の外出で、' if shared else '') + f'{a.route}までの{action}を変えた理由'
     labels, captions, summaries, details = [], [], [], []
     for scene, topic in zip(scenes, topics, strict=True):
         plain, polite = _actual(scene)
         timing = 'の帰りに' if scene.actual.returning else 'で出かけたとき、'
-        caption = f'{topic}{timing}{scene.destination}まで{plain}'
+        caption = f'{topic}{timing}{scene.route}まで{plain}'
         captions.append(caption)
         labels.append(f'{caption}のは、{scene.reason}から')
         summaries.append(f'{scene.reason}ので、{polite}。')
@@ -294,8 +302,7 @@ def _structure(entries, visible, connection=None, *, labels=None):
 def _pair(material, entries, *, grouped=False):
     pair = comparison([e[2] for e in entries])
     topics = [_series_topic(material, e[0]) for e in entries]
-    if grouped or topics[0] != topics[1] or not pair or any(e[3].reason_follows for e in entries):
-        pair = _with_settings(pair, [e[3] for e in entries], topics)
+    pair = _with_settings(pair, [e[3] for e in entries], topics)
     if pair and (not grouped or 'choice_titles' in pair):
         visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
         return _structure(entries, visible, ('CONTEXT_CONTRAST', TRAVEL_EDGE), labels=pair['labels'])
@@ -332,7 +339,7 @@ def _by_setting(material, entries):
 def structures(material, origins, occupied):
     grouped = defaultdict(list)
     for record, items, text, scene in source_entries(material, read, open_plan=_OPEN_PLAN):
-        grouped[scene.destination, scene.actual.returning].append((record, items, text, scene))
+        grouped[scene.intended.origin, scene.destination, scene.actual.returning].append((record, items, text, scene))
     for entries in grouped.values():
         if len(entries) > 6 or any(record in occupied or not _covered(items, origins)
                                    for record, items, _, _ in entries):

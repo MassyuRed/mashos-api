@@ -78,7 +78,9 @@ def test_time_and_route_can_specify_a_weather_cue_but_not_a_decision():
     issued = insight.Question.model_construct(theme=_THEME, lane='theme', question_text=result.candidate.text)
     display = issued.display_question_text(issued.question_text)
     assert '出かける時間帯や通り道の天気について' in display and display.count('？') == 1
-    for text in (display, issued.question_text):
+    previous = _LEAD + '出かける時間帯や通り道の天気について、何を確かめてから外出するかどうかを決めますか？'
+    assert issued.display_question_text(previous) == display
+    for text in (display, issued.question_text, previous):
         assert short._theme(_THEME, text, '雨が降り始める時刻です。')[2] == '雨が降り始める時刻'
     assert not short._theme(_THEME, _LEAD + body.replace('前に、', '前に、姉が'), '雨が降り始める時刻です。')
 
@@ -105,6 +107,8 @@ def test_weather_for_the_previous_outing_is_not_a_current_forecast(past):
 
 
 @pytest.mark.parametrize('weather,reason,cue,limits', [
+    ('帰り道の風の強さ', '帰りに風が強くなる予報だったからです。', '帰り道の風の強さと降水確率です。',
+     ('今日中に返事をする。', '遅くとも、午後五時半までに家に戻っておきたい。')),
     ('天気予報', '雨の中を歩くのが心配だったからです。', '雨が降り始める時刻と風の強さです。', _LIMITS),
     ('雨が降り出す時間', '帰りに雨が降る予報だったからです。', '雨が降り出す時間と風の強さです。',
      ('今日中に返事をする。', '夕方の五時半までに家に着いていたい。')),
@@ -114,6 +118,8 @@ def test_both_answers_survive_switching_plans_and_only_the_invitation_goes_to_th
     db = choice_sql_source
     sql_script(db, '20261121194000_deep_insight_question_by_id.sql')
     ask = _ASK.replace('天気予報', weather)
+    if '帰り道' in weather:
+        ask = ask.replace('断ったのはなぜですか？', 'どんな理由で誘いを断りましたか？')
     record = _RECORD.replace('天気予報', weather)
     saved, call, answers = _save_deep_answers(
         db, monkeypatch, quote='断った', record_text=record, record_target=ask,
@@ -148,7 +154,8 @@ def test_both_answers_survive_switching_plans_and_only_the_invitation_goes_to_th
         assert packet['reflection_answers'] == [dict(anchors=[link['to_ref']], text=reason)]
         assert cue not in prepared.messages_json
         wrong = _choices(prepared)
-        wrong['scenarios'][0]['nodes'][1]['text'] = '今回も雨の予報なので、断ります。'
+        claim = '今回も風が強くなる予報なので、断ります。' if '風' in reason else '今回も雨の予報なので、断ります。'
+        wrong['scenarios'][0]['nodes'][1]['text'] = claim
         rejected = if_route.admit_if_model_response(prepared, response(prepared, wrong))
         assert rejected.status is EngineStatus.QUESTION_PENDING and not rejected.artifact
         return response(prepared, _choices(prepared))
@@ -203,3 +210,19 @@ def test_existing_walks_can_still_open_in_their_original_wording():
     saved = propose(_LIMITS, wish=_WISH.replace('ハイキング', '散歩')).artifact.to_storage()
     assert '解散予定' not in saved['content_text']
     assert if_route.from_storage(saved, authenticated_owner_scope=OWNER).to_storage() == saved
+
+
+@pytest.mark.parametrize('item', ['帰り道の風の強さ', '雪が強まる時間帯', '行きの降水確率'])
+def test_route_detail_does_not_decide_the_answer(item):
+    note = _RECORD.replace('天気予報', item)
+    old = _ASK.replace('天気予報', item)
+    result, _ = run(material(record_source(note)), ask(quote='断った'), 'そうしたのはなぜですか？')
+    candidate = result.candidate
+    assert candidate.text == old.replace('断ったのはなぜですか？', 'どんな理由で誘いを断りましたか？')
+    start, end = candidate.receipt['start'], candidate.receipt['end']
+    for prompt in (candidate.text, old):
+        assert short._decision(note, prompt, start, end) == ('友人', 'ハイキング', '断った')
+    assert short._theme(_THEME, _QUESTION, item + 'です。')[2] == item
+    past = [dict(text='帰り道に雪が強まる予報だったからです。')]
+    assert if_route.invitation_conflict(past, _WISH, _LIMITS, '今回も雪が強まる予報なので、断ります。', ())
+    assert not if_route.invitation_conflict(past, _WISH, _LIMITS, '雪が強まる時間を調べます。', ())

@@ -199,6 +199,7 @@ _VISIT_REASON = (
 # 散歩 already has saved route wording and must retain that reading.
 _WALKING_EVENTS = r'(?:ハイキング|登山|山登り|散策)'
 _WALKING_WEATHER = (
+    r'(?:行き|帰り|帰り道|行き帰り)に(?:雨|雪|風)が(?:強くなる|強まる)予報だった|'
     r'(?:行き|帰り|帰り道|行き帰り)に(?:雨|雪)が(?:降る|降り始める|降り出す)予報だった|'
     r'(?:(?:雨|雪)の予報だった|天気予報が(?:雨|雪)だった|(?:雨|雪)が降りそうだった)'
     r'|(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ)だった'
@@ -323,8 +324,9 @@ _GAP_CHECK = re.compile(
     r'|(?:(?:次の用事の)?準備|移動)(?:に(?:必要な|かかる))?時間'
     r'|(?:電車|バス)の(?:出発)?(?:時間|時刻)|(?:何時に出れば間に合うか|次の用事が何時に始まるか))')
 _WEATHER_CHECK = re.compile(
-    r'(?:(?:当日|現地|帰り|行き|夕方|午前中|午後|外出先)の)?'
+    r'(?:(?:当日|現地|帰り|帰り道|行き|行き帰り|夕方|午前中|午後|外出先)の)?'
     r'(?:(?:雨|雪)が(?:降る|降り始める|降り出す|やむ)(?:時間帯?|時刻|かどうか)|(?:いつ|何時に)(?:雨|雪)が(?:降る|降り始める|降り出す|やむ)か'
+    r'|(?:雨|雪|風)が(?:強くなる|強まる)(?:時間帯?|時刻|かどうか)'
     r'|降水確率|降水量|降雪量|雨量|雨の強さ|(?:最高|最低)?気温|風速|風の強さ|天気予報)')
 _REVIEW_CHECK = re.compile(
     r'(?:(?:前回|前に|以前)(?:覚えた|間違えた|学んだ))?'
@@ -370,7 +372,8 @@ def _record_reasons(question, text):
 
         return _last_answer(text, waiting)
     extra = None
-    if isinstance(question, str) and 'に誘われ' in question and question.endswith('のはなぜですか？'):
+    if isinstance(question, str) and 'に誘われ' in question and question.endswith((
+            'のはなぜですか？', 'どんな理由で誘いを断りましたか？')):
         extra = _invitation_reason
         if re.search(r'(?:散歩|散策|ハイキング|登山|山登り)に誘われ', question):
             walking = re.search(_WALKING_EVENTS + 'に誘われ', question)
@@ -730,7 +733,7 @@ def _first_preparation(text):
 def _single_theme(theme, question, text):
     from ...deep_insight_theme import (
         DESK_PREPARATION, FOOD_FEATURE_CUE, THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES,
-        THEME_SCENE_WORDING, THEME_TARGET_FORMS, WEATHER_ROUTE_CUE,
+        THEME_SCENE_WORDING, THEME_TARGET_FORMS, WEATHER_ROUTE_CUE, PREVIOUS_WEATHER_ROUTE_CUE,
     )
 
     issued = question
@@ -751,7 +754,7 @@ def _single_theme(theme, question, text):
             return True
         if key == ('日々の過ごし方', 'food', 'cue') and issued_body == FOOD_FEATURE_CUE:
             return True
-        if key == ('日々の過ごし方', 'weather', 'cue') and issued_body == WEATHER_ROUTE_CUE:
+        if key == ('日々の過ごし方', 'weather', 'cue') and issued_body in (WEATHER_ROUTE_CUE, PREVIOUS_WEATHER_ROUTE_CUE):
             return True
         return issued_body in (body, body.replace('、', ''))
 

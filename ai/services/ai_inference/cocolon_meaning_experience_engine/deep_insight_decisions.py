@@ -78,7 +78,7 @@ _REQUEST = re.compile(
 # The preposition and its object are both part of the cited action.
 _CALENDAR_PERSON = rf"(?:{_PERSON}|家族|両親)"
 _SCHEDULE = r"(?:(?:翌朝|翌日|次の日|次の朝)の予定|予定表?|日程|勤務表|シフト|手帳|カレンダー)"
-_OUTING_DETAILS = r"(?:(?:当日|現地|週末)の)?(?:(?:雨|雪)が(?:降る|降り始める|降り出す|やむ)(?:時間帯?|時刻)|天気予報|降水確率|降水量|降雪量|雨の強さ|風の強さ|風速|(?:最高|最低)?気温|天気|コース|歩く距離|歩く時間|登山口までの移動時間)"
+_OUTING_DETAILS = r"(?:(?:当日|現地|週末|行き|帰り|帰り道|行き帰り)の)?(?:(?:雨|雪|風)が(?:強くなる|強まる)(?:時間帯?|時刻)|(?:雨|雪)が(?:降る|降り始める|降り出す|やむ)(?:時間帯?|時刻)|天気予報|降水確率|降水量|降雪量|雨の強さ|風の強さ|風速|(?:最高|最低)?気温|天気|コース|歩く距離|歩く時間|登山口までの移動時間)"
 _LOGISTICS = r"(?:(?:最終バス|最終電車)(?:の(?:時刻|時間))?|(?:リハーサル|本番)の(?:開始|終了)?(?:時刻|時間)|(?:(?:会場|現地|集合場所|目的地)までの|帰りの|往復の)?(?:移動|所要)時間|帰りの(?:電車|バス|新幹線)の(?:時間|時刻)|会費|上映(?:開始|終了)?(?:時刻|時間)|(?:集合|開始|終了|出発|到着|解散|受付|開場|開演|終演|開館|閉館|最終入館|最終入場)(?:予定)?(?:時間|時刻)|集合場所|会場|場所|(?:必要な)?持ち物|交通費|参加費|課題図書|読む範囲|事前課題|課題の範囲|開催(?:日時|場所|時刻|時間)|(?:始発|終電)(?:の?(?:時刻|時間))?)"
 _DOCUMENT_DETAILS = r"(?:(?:提出|入稿)(?:期限|日|の締め?切り)|(?:(?:発表|会議|研修)?資料の|原稿の)?(?:ページ数|枚数|分量|文字数))"
 _SHIFT_DETAILS = r"(?:(?:勤務(?:の)?(?:開始|終了)|出勤|退勤|休憩)(?:時間|時刻))"
@@ -392,6 +392,13 @@ class InvitationReply(TaskReply):
             return self.quote[match.start("check"):]
         return ""
 
+    def matches_question(self, prompt):
+        if self.checked and self.question.endswith("どんな理由で誘いを断りましたか？"):
+            old = f"{self.requester}から{self.task}に誘われ、{self.checked}あと、{self.forms[0]}のはなぜですか？"
+            if prompt == old:
+                return True
+        return super().matches_question(prompt)
+
     def review(self):
         step = {"判断の前にしたこと": self.checked} if self.checked else {}
         return {**step, "誘った人": self.requester, "誘いの内容": self.task,
@@ -437,6 +444,11 @@ def _invitation_reply(text, parts):
     checked = match["check"] + "た" if match["check"] else ""
     lead = f"{who}から{task}に誘われ" + (f"、{checked}あと、" if checked else "たとき、")
     question = f"{lead}{forms[0]}のはなぜですか？"
+    # Name the decision again when details of the route separate it
+    # from the invitation. A weather check is not itself a refusal reason.
+    if (task in ("ハイキング", "散策", "山登り", "登山") and forms[0] == "断った"
+            and re.search(r"行き|帰り|強くなる|強まる", checked)):
+        question = f"{lead}どんな理由で誘いを断りましたか？"
     # Older issued prompts cited the same complete clause. Only a question
     # about the decision, never a question about the check, binds its reason.
     previous = ""

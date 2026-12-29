@@ -11,7 +11,7 @@ from .observation_setting import _single_setting
 # Match the same pickup wording as the saved map, keeping the part
 # and both outcomes intact. Never turn eligibility into a collection.
 _PICKUP = (
-    r"(?:替え糸|替え芯|交換部品|部品|交換レンズ|替え刃|消耗品)が店頭受け?取り?の対象"
+    r"(?:替え針|交換針|替え糸|替え芯|交換部品|部品|交換レンズ|替え刃|消耗品)が店頭受け?取り?の対象"
 )
 _BUY = re.compile(
     r"(?:(?P<why>予算内だった|予算に収まった|置く場所があった|必要だった|"

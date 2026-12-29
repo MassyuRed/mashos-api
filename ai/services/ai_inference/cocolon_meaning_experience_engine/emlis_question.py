@@ -5713,15 +5713,17 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     # Bind exactly that boundary span and check the remaining text in
     # its original order, even when the writer began with the ending.
     inline_event = None
-    progress_step = None
+    progress_steps = ()
     if not exchange and not action and len(spans) >= 2:
         from . import asking_for_help, feeling_sequence, personal_progress, upcoming_event
         asking = asking_for_help.read(fields)
         future = upcoming_event.read(fields)
         if personal_progress.read(fields):
             memo, action = personal_progress.parts(memo, action)
-            if len(spans) >= 3 and action == '。'.join(span.raw_text for span in spans[:2]):
-                inline_event, progress_step, *spans = spans
+            if len(spans) >= 4 and action == '。'.join(span.raw_text for span in spans[:3]):
+                inline_event, progress_steps, spans = spans[0], spans[1:3], spans[3:]
+            elif len(spans) >= 3 and action == '。'.join(span.raw_text for span in spans[:2]):
+                inline_event, progress_steps, spans = spans[0], spans[1:2], spans[2:]
             elif spans[0].raw_text == action:
                 inline_event, *spans = spans
             else:
@@ -5861,10 +5863,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 and action == events[0].raw_text + '、' + events[1].raw_text):
             # The connector supplies no additional action.
             events = events[1:]
-        elif (experience and experience.task_verb == 'progress' and len(events) == 2
+        elif (experience and experience.task_verb == 'progress' and len(events) in (2, 3)
                 and action == '。'.join(e.raw_text for e in events)):
             # Keep the target and what actually happened as separate evidence.
-            progress_step = events[1]
+            progress_steps = events[1:]
         elif (experience and experience.comparison == 'reply' and len(events) == 2
                 and action == '。'.join(e.raw_text for e in events)):
             spans.append(events[0])
@@ -5926,8 +5928,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     elif experience:
         if action:
             # Bind the follow-up to the writer's response, not the request.
-            if progress_step is not None:
-                spans.insert(0, progress_step)
+            if progress_steps:
+                spans[:0] = progress_steps
             if experience.daily_choice or experience.reflection or _reaction_in_thought(first, action):
                 spans.insert(0, performed_span)
             else:
@@ -6103,15 +6105,17 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             related_act = True
 
     def supports_span(row, span):
-        # A measured attempt can span two sentences; in a contrast it
+        # A measured attempt can span several sentences; in a contrast it
         # can instead be labelled as one stated relation. Keep both
         # quantities and require the exact writer's action in either case.
+        # Inline sentences are events. Only the task field calls them
+        # actions. Bind the same whole sequence and keep its original kind.
         if (experience and experience.reflection == 'mixed_relief'
-                and experience.task_verb == 'progress' and row.kind == 'action'
-                and action == experience.subject):
-            if (span is progress_step and row.grounding_kind == 'explicit'
+                and experience.task_verb == 'progress' and action == experience.subject
+                and (row.kind == 'action' or row.kind == 'event' and inline_event and span.source_field == 'memo')):
+            if (any(span is step for step in progress_steps) and row.grounding_kind == 'explicit'
                     and row.retention == 'should' and row.allowed_claim_scope == 'explicit_current_input'
-                    and action == performed_span.raw_text + '。' + span.raw_text):
+                    and action == '。'.join(part.raw_text for part in (performed_span, *progress_steps))):
                 return True
             if (span is performed_span and span.raw_text == action
                     and row.grounding_kind == 'user_stated_relation' and row.retention == 'required'

@@ -2089,7 +2089,7 @@ def invitation_deadlines(limits):
 
 # Keep "leave by" separate from "be home by". Never infer travel time.
 _CLOCK = r'(?:(?:午後|夜)(?:0?[1-9]|1[01])|1[3-9]|2[0-3])時(?:半|[0-5]?[0-9]分)?'
-_HOME_PREFIX = rf'(?P<edit>{_CORRECTION})?(?:(?:私|わたし|自分)は、?)?(?:必ず)?(?P<by>{_CLOCK})までには?'
+_HOME_PREFIX = rf'(?P<edit>{_CORRECTION})?(?:(?:私|わたし|自分)は、?)?(?:必ず|遅くとも、?|遅くても、?)?(?P<by>{_CLOCK})までには?'
 _HOME_BY = re.compile(_HOME_PREFIX +
     r'(?:帰宅(?:する|します|したい(?:です)?)|家に(?:帰る|帰ります|帰りたい(?:です)?|着く|着きます))')
 # A correction can change the time, the speaker's commitment, or both.
