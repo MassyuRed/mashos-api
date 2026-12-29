@@ -496,6 +496,10 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                 if reading:
                     section['title'], section['description'], detail = reading
                     branches = dict(branches, description=section['description'], detail=detail)
+            # A limited commitment compares the same task on two occasions.
+            # Keep the stored evidence label and clarify the displayed link.
+            if links[0]['label'] == REQUESTS_EDGE and branches.get('reading_edge'):
+                links[0]['label'] = branches['reading_edge']
             if len(branches['description']) <= 160:
                 links[0]['explanation'] = branches['description']
             if tier in ('plus', 'premium') and links[0]['label'] == PLACE_EDGE and 'plus_reading' in branches:

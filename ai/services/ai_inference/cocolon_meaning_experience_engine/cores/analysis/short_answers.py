@@ -7,7 +7,10 @@ from .acceptance_reasons import DUTY, PERSONAL_REASON
 from .deferred_replies import _FINAL, _WAIT
 from .if_choice_commitments import _YEN
 from .ordinary_choice_evidence import _INVITATION_SCHEDULE, _PLAN_CHANGE, _REPLY_STATE, _SELF_REFERENCE
-from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group, read_requesters, request_reason
+from .paired_requests import (
+    PERIOD_REASON, _PERIOD, _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group, read_requesters, request_reason,
+    time_reply,
+)
 
 _PERSONAL_REPLY = re.compile(rf'{_SELF_REFERENCE}は、?(?P<task>{_TASK})(?:を|は)(?P<reply>{_REPLY})')
 _UNBOUND_TASK = re.compile(r'(?:仮定|仮想|架空|訂正|例文|前者|後者|両方|片方)')
@@ -36,6 +39,7 @@ _BEDTIME = re.compile(
     r'|(?:[01]?[0-9]|2[0-3])[:：][0-5][0-9])(?:ごろ|頃|くらい|ぐらい)?(?:まで)?')
 _APPROX = r'(?:くらい|ぐらい|ほど|程度)?(?:まで)?'
 _RANGE = rf'(?:(?P<low>{_AMOUNT})[〜～~、])?(?P<high>{_AMOUNT})'
+_FAVOR_LIMIT = re.compile(r'(?:自分の|先に入れた|今ある)?予定を(?:変え|動かさ)ずに済む範囲')
 _TIME_LIMIT = re.compile(_RANGE + rf'(?:分|(?P<hours>時間)(?:(?P<half>半)|(?P<minutes>{_AMOUNT})分)?)' + _APPROX)
 _LONG_MINUTES = re.compile(r'[1-9１-９][0-9０-９]{2}分' + _APPROX)
 _RECONTACT_WAIT = re.compile(
@@ -379,12 +383,16 @@ def _record_reasons(question, text):
         elif '読書会に誘われ' in question:
             def extra(clause):
                 return _invitation_reason(clause) or re.fullmatch(_READING_PREP, clause)
+    elif isinstance(question, str) and re.fullmatch(
+            rf'「{_PERIOD}引き受け(?:た|ました)」と書いていましたが、そのとき、何が決め手になりましたか？', question):
+        extra = PERIOD_REASON.fullmatch
     elif isinstance(question, str) and ('を頼まれ' in question or 'から頼まれた' in question) and re.search(
             r'(?:引き受けた|断った|辞退した)のはなぜですか？$|(?:引き受ける|断る)決め手になったのは何でしたか？$', question):
         # An estimate can explain a completed reply. It does not establish
         # how long the work actually took, or the author's future limit.
         def extra(clause):
             return (_AVAILABLE_TIME.fullmatch(clause) or request_reason(clause) or
+                    (re.search(rf'、{_PERIOD}引き受けたのはなぜですか？$', question) and PERIOD_REASON.fullmatch(clause)) or
                     (re.search(rf'{_DOCUMENT}の(?:確認|チェック)を頼まれ', question)
                      and (_REVIEW_DEADLINE.fullmatch(clause)
                           or DUTY.fullmatch(clause))) or
@@ -438,6 +446,8 @@ def matches_reply_reason(decision, reason, label):
         if reply.decision_only != (label == '判断の決め手'):
             return False
         title, _ = _invitation_wording(reply)
+    elif (label == '返事の決め手' and (timed := time_reply(decision['explanation'])) and timed.slot):
+        title = timed.task + 'を' + timed.plain
     elif (reply.kind == '依頼への返事' and label == '返事の決め手'
           and (_SHIFT_REASON.fullmatch(reason['title']) or reply.checked and any(
               p.fullmatch(reason['title']) for p in (_CHORE_REASON, _REVIEW_DEADLINE, _COOKING_REASON, DUTY)))):
@@ -571,6 +581,8 @@ def _decision(text, question, start, end):
     item, = matches
     if isinstance(item, InvitationReply):
         return item.requester, item.task, item.forms[0]
+    if (timed := time_reply(text)) and timed.slot:
+        return timed.who, timed.task, timed.plain
     who = item.requester or read_request_group(text).who
     action = '辞退した' if item.act.startswith('辞退') else '断った' if item.act.startswith('断') else '引き受けた'
     time = {'翌日': '翌日に', 'その後': 'その後'}.get(item.when, '')
@@ -867,6 +879,8 @@ def _single_theme(theme, question, text):
                         and 60 * _count(duration['high']) + minutes > 24 * 60):
                     return
                 return title, criterion, estimate
+    if matches('favors') and _FAVOR_LIMIT.fullmatch(estimate):
+        return '人からの頼み事', '頼み事を引き受けられそうな範囲', estimate
     if duration or _TASK_LIMIT.fullmatch(estimate):
         if matches('mentor'):
             return '後輩から手伝いを頼まれたとき', ('自分で手伝えそうな時間の目安' if duration else '自分で引き受けるとしたら、その範囲'), estimate
@@ -1221,6 +1235,8 @@ def structures(material, origins, occupied):
                 title = f'{who}から{task}に誘われたときの' + ('判断' if reply.decision_only else '返事')
                 decision, criterion = _invitation_wording(reply)
                 detail = f'{reason}からです。'
+            elif reply and time_reply(source['text']):
+                detail = f'{reason}からです。'
             elif reply and reply.checked:
                 checked = display_check(task, reply.checked)
                 decision = f'{checked}あと、{decision}'
@@ -1328,6 +1344,9 @@ def structures(material, origins, occupied):
                 else:
                     criterion = 'その場で無理なく相手の話を聞けそうなのは'
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
+            elif criterion == '頼み事を引き受けられそうな範囲' and _FAVOR_LIMIT.fullmatch(value):
+                criterion = f'{value}なら、頼み事を引き受けられそう'
+                label, detail = criterion, 'です。'
             elif criterion.endswith('な範囲') and _TIME_LIMIT.fullmatch(value):
                 criterion = criterion.removesuffix('な範囲') + f'なのは、{value}'
                 label, detail = criterion, 'です。'

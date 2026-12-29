@@ -1978,11 +1978,16 @@ def work_reply_stage(intent):
     goal = re.split(r'[。\n]', rest.rstrip('。'))[-1]
     # A completed reply may follow a check without a comma (確認してから
     # 引き受けた). Bind the entire sequence to the same named request.
-    if '保留' in rest and not accepted and not decline and re.fullmatch(
+    if not accepted and not decline and re.fullmatch(
             rf'(?:引き受けた)?{re.escape(task)}(?:の準備の仕方を|(?:の準備)?(?:をどう進めるかを?|の進め方を))'
             r'考えたい(?:です)?', goal):
         from .deferred_replies import _read
-        reply = _read(intent.rstrip('。').removesuffix(goal))
+        from .paired_requests import time_reply
+        account = intent.rstrip('。').removesuffix(goal)
+        timed = time_reply(account)
+        if timed and timed.slot and timed.task == task:
+            return 'prepare'
+        reply = _read(account) if '保留' in rest else None
         if reply and reply.checked and reply.accepted and reply.task == task:
             return 'prepare'
     if accepted and not decline and (not held or held.start() < accepted.start()):
@@ -2177,8 +2182,29 @@ def _late_invitation_reply(late, text):
         r'(?!ません|ない|ず)', text)
 
 
-def reply_conflict(stage, limits, text):
+def _different_work_period(intent, text):
+    # The limit concerns the task itself. An afternoon rehearsal need not
+    # mean taking responsibility for the afternoon session.
+    from .paired_requests import time_reply
+
+    account = intent.rstrip('。').rpartition('。')[0]
+    reply = time_reply(account)
+    if not reply or not reply.slot or reply.period == '終日':
+        return
+    role = re.escape(reply.task)
+    for slot in ('午前', '午後', '夕方', '夜', '終日', '一日'):
+        if reply.period.startswith(slot):
+            continue
+        span = slot + (r'中?' if slot in ('午前', '一日') else '')
+        if re.search(rf'(?:{span}(?:の|も|は|に)?{role}を|{role}を{span}(?:も|まで)?|{span}も)'
+                     r'(?:(?:引き受け|務め)(?:る|ます|て|、)|担当(?:する|し(?:ます|て|、)))', text):
+            return f'{reply.slot}引き受けた{reply.task}について、何から準備したいですか？'
+
+
+def reply_conflict(stage, limits, text, *, intent=''):
     """Check a proposal, not the person's account of why they previously waited."""
+    if stage == 'prepare' and intent and (issue := _different_work_period(intent, text)):
+        return issue
     if stage == 'prepare' and (_REFUSING.search(text) or _REOPEN.search(text) or re.search(
             r'引き受け(?:る|ます)と(?:返事|答え|伝え)', text)):
         return 'すでに引き受けた仕事を進めるうえで、まず何を確かめたいですか？'
