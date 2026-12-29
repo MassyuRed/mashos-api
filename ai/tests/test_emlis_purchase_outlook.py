@@ -192,21 +192,22 @@ def test_separate_tense_and_subject():
 
 
 @pytest.mark.parametrize("tier", ["premium", "plus"])
-def test_history_strength_and_map_after_answer(choice_sql_source, monkeypatch, tier):
+@pytest.mark.parametrize("pickup", ["店頭受取", "店頭受け取り"])
+def test_history_strength_and_map_after_answer(choice_sql_source, monkeypatch, tier, pickup):
     history = "体験教室で織り機を使ってみました。"
     db, owner, current, earlier, later, report, insert, svc, calls, _ = _mapped_thread(
         choice_sql_source,
         monkeypatch,
         history,
         target="織り機",
-        positive="替え糸が店頭受取の対象だった",
-        negative="替え糸が店頭受取の対象ではなかった",
+        positive=f"替え糸が{pickup}の対象だった",
+        negative=f"替え糸が{pickup}の対象ではなかった",
     )
     insert(
         current,
         "0 seconds",
         "楽しみだけど少し不安",
-        "替え糸が店頭受取の対象だったので、私は織り機を買いました。",
+        f"替え糸が{pickup}の対象だったので、私は織り機を買いました。",
         "不安",
         "weak",
     )
@@ -252,6 +253,7 @@ def test_history_strength_and_map_after_answer(choice_sql_source, monkeypatch, t
 
     text = dto["current_observation"]["text"]
     assert "もう自分で織れた" not in text
+    assert "替え糸を店頭で受け取れる" in text and "受け取った" not in text
     assert all(
         x in text
         for x in (

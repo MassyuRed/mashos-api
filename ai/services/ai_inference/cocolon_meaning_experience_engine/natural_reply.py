@@ -12273,20 +12273,27 @@ def _receive_explained_pair(text, messages):
     # the person affirmed, still tied to the action in the earlier entry.
     # Do not trim a qualification, a second speaker or any other sentence.
     contrast = re.fullmatch(
-        r'([^。、！？「」]{2,40})のは、?(([^。、！？「」]{2,50})から(?:では|じゃ)なくて?、?'
-        r'([^。、！？「」]{2,50}))からです。?', note)
+        r'(?:(?:それは|そこは)?(?:違います|違うんです|そうは言っていません)[。！]\s*)?'
+        r'([^。、！？「」\r\n]{2,40})のは、?([^。、！？「」\r\n]{2,50})から(?:では|じゃ)'
+        r'(?:なくて?、?|(?:ありません|ない(?:です|んです)?)[。！]\s*)'
+        r'([^。、！？「」\r\n]{2,50})からです。?', note)
     earlier = previous.get('本人の言葉', [])
     if (contrast and len(earlier) == 1 and earlier[0].rstrip('。').endswith(contrast[1])
             and not re.search(r'[。！？、]|(?:さん|くん|ちゃん|[^私])(?:が|は)', earlier[0].rstrip('。'))
             and not re.search(r'もし|かもしれ|らしい|と言|そうです|けど|ただし|だけど|なら|のでは', note)
+            and contrast[2] != contrast[3]
             and all(not re.search(r'から|ではなく|じゃなく|(?:が|は)今', part)
-                    for part in (contrast[3], contrast[4]))):
-        head, _, rest = text.partition('。')
-        explicit = (re.escape(earlier[0].rstrip('。')) + '|' + re.escape(contrast[1]))
-        if rest.startswith('今回') and re.fullmatch(
-                rf'前回は、?(?:(?:{explicit})のは、?)?' + re.escape(contrast[2])
-                + r'から(?:です|だったんですね|なんですね)', head):
-            text = f'前回、{contrast[1]}のは、{contrast[4]}からだったんですね。' + rest
+                    for part in (contrast[2], contrast[3]))):
+        # The draft may have kept only the reason that was denied. Keep
+        # today's words separate, even when they explicitly affirm it today.
+        action, denied, affirmed = map(re.escape, contrast.groups())
+        explicit = re.escape(earlier[0].rstrip('。')) + '|' + action
+        head = re.match(
+            rf'前回[は、]、?(?:(?:{explicit})のは、?)?{denied}から'
+            rf'(?:(?:では|じゃ)(?:なくて?、?|(?:ありません|ない(?:です|んです)?)[。！]\s*)'
+            rf'{affirmed}から)?(?:です|だったんですね|なんですね|だったのですね)。\s*(?=今回)', text)
+        if head:
+            text = f'前回、{contrast[1]}のは、{contrast[3]}からだったんですね。' + text[head.end():]
     # The "I" in a person's explanation is never the listener. Retain
     # the author's own cause and its time, without reporting a report.
     reason = re.fullmatch(r'(ほっとした|安心した|うれしかった)のは、?私が([^。！？「」]{2,60})からです。?', note)
@@ -12375,6 +12382,8 @@ def _eius_simple_comparison(request, messages):
                  '前回の材料は「本人が後から教えてくれたこと」だけです。本人が否定した部分を除きます。')
         if re.search(r'から(?:では|じゃ)なく', explanation):
             order += '前回の理由は「〜からではなく」の後にある、本人が認めた理由だけを書きます。'
+        elif re.search(r'から(?:では|じゃ)(?:ない(?:です|んです)?|ありません)[。！]\s*[^。！？]+からです。?$', explanation):
+            order += '前回の理由を一文目で否定し、次の文で説明していたら、本人が認めた理由だけを前回のこととして受け取ります。'
     messages[0]['content'] = (
         '聞き手として、ご本人へのお返事だけを短く書いてください。' + order
         + '今回の材料は「今回お返事する記録」の本人の言葉だけです。' + focus

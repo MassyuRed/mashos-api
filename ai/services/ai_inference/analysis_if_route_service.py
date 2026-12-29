@@ -1,7 +1,7 @@
 """Analysis-owned IF generation and explicit Saved-intent lifecycle.
 
 Only generation calls the configured model. Every subsequent read reauthorizes
-the pinned source cohort and returns the same immutable stored text/graph.
+the pinned source cohort before presenting the saved text and graph.
 """
 from __future__ import annotations
 
@@ -66,6 +66,28 @@ def _engine():
     return MeaningExperienceEngine()
 
 
+def _display_chore_conditions(projection, content):
+    """Use the same confirmed time as the prose, never edit the saved evidence."""
+    rows = projection['scenarios']
+    if len(rows) < 2:
+        return
+    shared = rows[0]['required_conditions']
+    if not shared or any(row['required_conditions'] != shared for row in rows):
+        return
+    actions = [next((n['visible_label'] for n in row['nodes']
+                     if n['origin'] == 'SIMULATED_EXTENSION'), '') for row in rows]
+    updated = [_pure().current_chore_condition(field, actions) for field in shared]
+    # Historical scenarios may still show the original wording. Do not
+    # reinterpret those, or replace a different edge's own conditions.
+    if updated == shared or 'どの選び方でも大切にしたいこと\n' + '\n'.join(updated) + '\n' not in content:
+        return
+    for row in rows:
+        row['required_conditions'] = list(updated)
+        for edge in row['edges']:
+            if edge.get('visible_condition_labels') == shared:
+                edge['visible_condition_labels'] = list(updated)
+
+
 def _safe_row(owner, row, kind, *, replay=False):
     try:
         artifact = _pure().from_storage(row['storage'], authenticated_owner_scope=owner)
@@ -79,6 +101,9 @@ def _safe_row(owner, row, kind, *, replay=False):
         result = dict(status='GENERATED', id=identity, artifact_ref=artifact.reference, kind=kind,
             content_text=row['storage']['content_text'], projection=projection, idempotency_replayed=replay)
         if kind == 'scenario_set':
+            # safe_projection decodes a new object per read. Only the
+            # public view changes, after the stored artifact was verified.
+            _display_chore_conditions(projection, result['content_text'])
             result['scenario_set_ref'] = artifact.scenario_set_reference
         else:
             labels = [item['scenario_display_label'] for item in row['storage']['parent_scenario_set']['primary_artifact']['scenarios']

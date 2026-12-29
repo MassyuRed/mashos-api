@@ -8,9 +8,12 @@ from typing import NamedTuple
 
 from .observation_setting import _single_setting
 
+# Match the same pickup wording as the saved map, keeping the part
+# and both outcomes intact. Never turn eligibility into a collection.
+_PICKUP = r"(?:替え糸|替え芯|交換部品|部品|交換レンズ|替え刃|消耗品)が店頭受け?取り?の対象"
 _BUY = re.compile(
     r"(?:(?P<why>予算内だった|予算に収まった|置く場所があった|必要だった|"
-    r"(?:替え糸|替え芯|交換部品|部品|交換レンズ|替え刃|消耗品)が店頭受取の対象だった)(?:ので|から)、?)?"
+    rf"{_PICKUP}だった)(?:ので|から)、?)?"
     r"(?:私[はが]|僕[はが]|自分で)?(?P<tool>ミシン|刺しゅうミシン|カメラ|デジカメ|一眼レフ|一眼レフカメラ|"
     r"織り機|ピアノ|電子ピアノ|キーボード|ギター|バイオリン|フルート|パソコン|ノートパソコン|"
     r"タブレット|ペンタブレット|マイク|録音機|レコーダー|三脚|プリンター|プロジェクター|望遠鏡|顕微鏡|"
@@ -233,7 +236,7 @@ def _material(source):
         old = (original.get("memo") or "").strip().rstrip("。．.")
         action = (original.get("memo_action") or "").strip().rstrip("。．.")
         if action and not re.fullmatch(
-            r"(?:替え糸|替え芯|交換部品|部品|交換レンズ|替え刃|消耗品)が店頭受取の対象(?:だった|ではなかった)ので、私は"
+            rf"{_PICKUP}(?:だった|ではなかった)ので、私は"
             + re.escape(item.tool)
             + r"を買いま(?:した|せんでした)",
             action,
@@ -261,7 +264,7 @@ def _compose(item, rows, setting, past):
     # answer only explains the worry, and must not modify past history.
     focus = item.focus or (rows[0]["focus"] if rows else "")
     env = {"仕事": "お仕事用に", "学習": "勉強用に", "趣味": "趣味で"}.get(setting, "")
-    why = item.why.replace("が店頭受取の対象だった", "を店頭で受け取れる")
+    why = re.sub(r"が店頭受け?取り?の対象だった$", "を店頭で受け取れる", item.why)
     condition = {
         "予算内だった": "予算内で",
         "予算に収まった": "予算に収まったので、",

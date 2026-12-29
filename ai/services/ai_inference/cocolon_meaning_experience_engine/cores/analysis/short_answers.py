@@ -205,6 +205,9 @@ _FOOD_CHECK = re.compile(
 _SHARE_CHECK = re.compile(
     r'(?:(?:お互い|それぞれ|二人|相手)の(?:予定|都合|希望|体調|得意なこと|自由な時間|負担)|'
     r'負担の偏り|公平さ|得意なこと|(?:一人に|どちらかに)?負担が偏らないこと|無理なく続けられること)')
+_TOOLS_CHECK = re.compile(
+    r'(?:(?:お互い|それぞれ|相手|自分)の)?(?:予定|都合|作業時間|所要時間|使用時間|期限|締め?切り|'
+    r'締め?切りの近さ|作業の緊急度|緊急度|作業にかかる時間|待ち時間|公平さ)')
 _CHORE_CHECK = re.compile(
     r'(?:緊急度|優先度|締め?切り|期限|所要時間|かかる時間|家族の予定|自分の体調|自分の予定|'
     r'時間のかかるもの|期限が近いもの|今日中に済ませる必要があるもの)')
@@ -244,6 +247,8 @@ def _invitation_reason(text):
 _CHORE_REASON = re.compile(
     r'(?:(?:自分の)?(?:仕事|用事|課題)が(?:終わっていなかった|残っていた|終わっていた)|'
     r'(?:先に済ませたい|別の)用事があった)')
+_REVIEW_DEADLINE = re.compile(
+    rf'自分の(?:(?:{_DOCUMENT}|仕事|作業|課題)の)?(?:締め?切り|提出期限|入稿日)が(?:近かった|迫っていた|延びた)')
 _AVAILABLE_TIME = re.compile(
     rf'(?:{_AMOUNT}分|{_DAY_HOURS.pattern}時間(?:半|{_MINUTE}分)?)(?:くらい|ぐらい|ほど)?'
     r'(?:(?:なら|は)(?:時間が|時間を)?(?:取れた|確保できた)|で(?:終わりそうだった|済みそうだった|終わると思った))'
@@ -347,6 +352,8 @@ def _record_reasons(question, text):
         # how long the work actually took, or the author's future limit.
         def extra(clause):
             return (_AVAILABLE_TIME.fullmatch(clause) or
+                    (re.search(rf'{_DOCUMENT}の(?:確認|チェック)を頼まれ', question)
+                     and _REVIEW_DEADLINE.fullmatch(clause)) or
                     (re.search(r'(?:家事|掃除|片付け|洗濯|料理|食器洗い|夕食作り|食事の準備)を頼まれ', question)
                      and _CHORE_REASON.fullmatch(clause)) or
                     (re.search(r'(?:休日の?出勤|休日勤務|臨時出勤)を頼まれ', question)
@@ -396,7 +403,7 @@ def matches_reply_reason(decision, reason, label):
             return False
         title, _ = _invitation_wording(reply)
     elif (reply.kind == '依頼への返事' and reply.checked and label == '返事の決め手'
-          and _CHORE_REASON.fullmatch(reason['title'])):
+          and (_CHORE_REASON.fullmatch(reason['title']) or _REVIEW_DEADLINE.fullmatch(reason['title']))):
         action = '断った' if reply.act.startswith('断') else '引き受けた'
         title = f'{display_check(reply.task, reply.checked)}あと、{reply.task}を{action}'
     else:
@@ -544,7 +551,7 @@ def _same_limit_kind(old, new):
                for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK,
                                _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK,
                                _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK, _EXPECTATION_CHECK, _LEARNING_CHECK,
-                               _SHARE_CHECK, _CHORE_CHECK))
+                               _SHARE_CHECK, _CHORE_CHECK, _TOOLS_CHECK))
 
 
 def _cue_items(value, checks):
@@ -786,6 +793,10 @@ def _single_theme(theme, question, text):
         cue = re.sub(r'(?:を大切にしたい|を大切にします|を重視します|が大切)$', '', value)
         if _cue_items(cue, _SHARE_CHECK):
             return '誰かと一緒に暮らすとしたら', '家事を分担するときに気を配りたいの', cue
+    if matches('tools', 'priority'):
+        cue = re.sub(r'(?:を(?:大切にし|重視し|優先し)(?:ます|たい)|が大切)$', '', value)
+        if _cue_items(cue, _TOOLS_CHECK):
+            return '仕事や勉強の道具を共有するとき', '誰が先に使うかを決めるときに大切にしたいの', cue
     if theme == '日々の過ごし方':
         # Older questions concerned the length of a task. A newer one
         # asks when it is due. Their scene and angle alone are identical.
@@ -1085,7 +1096,8 @@ def structures(material, origins, occupied):
                 checked = display_check(task, reply.checked)
                 decision = f'{checked}あと、{decision}'
                 criterion = f'{checked}あと、{criterion}'
-                if _AVAILABLE_TIME.fullmatch(reason) or _SHIFT_REASON.fullmatch(reason) or _CHORE_REASON.fullmatch(reason):
+                if (_AVAILABLE_TIME.fullmatch(reason) or _SHIFT_REASON.fullmatch(reason)
+                        or _CHORE_REASON.fullmatch(reason) or _REVIEW_DEADLINE.fullmatch(reason)):
                     detail = f'{reason}からです。'
             elif action == _HOLD:
                 decision = f'{task}について返事を保留した'

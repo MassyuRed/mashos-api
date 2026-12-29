@@ -416,9 +416,12 @@ def display_check(task, checked):
     """Keep the complete quote for attribution. Name the document only once in the sentence."""
     if task == "掃除":
         return checked.removeprefix("掃除する").removeprefix("掃除の")
-    if doc := re.fullmatch(r"(研修資料|会議資料)の(?:確認|チェック)", task):
-        if doc[1] + "の" in checked:
-            return checked.replace(doc[1] + "の", "").replace("を確認した", "を確かめた")
+    if doc := re.fullmatch(r"((?:研修|会議|発表)?資料|原稿)の(?:確認|チェック)", task):
+        # 「資料」is not the same object as「会議資料」. Keep modifiers
+        # such as 自分の, and shorten only an exact copy of the request.
+        detail, count = re.subn(rf"(^|[と、]){doc[1]}の", r"\1", checked)
+        if count:
+            return detail.replace("を確認した", "を確かめた")
     return checked
 
 
@@ -496,6 +499,9 @@ def task_replies(text):
             # replying. Only the old explicit decision question is usable.
             previous = (f"「{quote}」と書いていましたが、{body}"
                         if quote.endswith("予定を確認してから" + act) else "")
+            if task.startswith(("資料の", "発表資料の", "原稿の")) and detail != checked:
+                previous = f"{who}から{task}を頼まれ、{checked}あと、{verb}決め手になったのは何でしたか？"
+                question = f"{who}から{task}を頼まれ、{detail}あと、{answer}のはなぜですか？"
         return (TaskReply(quote, act, question, "依頼への返事", parts, "", task, "", (), who, previous, checked),)
     if not (request := request_group(text)):
         return _same_work_replies(text) if text.count("頼まれ") + text.count("依頼され") == 2 else ()
