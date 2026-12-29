@@ -17,7 +17,7 @@ import unicodedata
 
 from ...contracts import EngineStatus, SourceEnvelope
 from .if_choice_commitments import (attendance_choices, changes_someones_choice, choice_condition, compact_pair_views,
-                                    contact_limits, conversation_turn, corrected_replies, current_home_condition,
+                                    contact_limits, conversation_turn, corrected_replies, current_home_condition, reply_condition,
                                     decides_for_someone, disclosure_limits, express_limits, help_limits,
                                     invitation_step, kept_decisions, listening_peer, listening_step, meeting_notice_peer,
                                     invented_outing_time, outing_invitee, outing_limits, pair_outing, publishing_limits, quoted_tasks,
@@ -408,7 +408,7 @@ def _if_text(projection, *, legacy=False, original_conditions=False):
             actions = [next((n['visible_label'] for n in row['nodes']
                              if n['origin'] == 'SIMULATED_EXTENSION'), '') for row in rows]
             conditions = [current_study_condition(current_chore_condition(
-                              current_home_condition(field, actions), actions), actions)
+                              current_home_condition(reply_condition(field, actions), actions), actions), actions)
                           for field in conditions]
         group('どの選び方でも大切にしたいこと', conditions)
     for row in rows:
@@ -2941,10 +2941,12 @@ _RETURN_BY_THEN = {key + '-state': key for key in _RETURN_ARRIVALS}
 # Older cards did not apply an evening time spelled with の.
 _RETURN_SPOKEN = {key + '-spoken': key for key in _RETURN_BY_THEN}
 _RETURN_KANJI = {key + '-kanji': key for key in _RETURN_SPOKEN}
+# Replay saved cards using the date grammar present at creation time.
+_REPLY_TIMES = {key + '-reply': key for key in _RETURN_KANJI}
 _SAVED_INVITATION_READINGS = (_INVITED_AGAIN, _INVITED_PRIORITY, _INVITED_OPEN, _INVITED_HOME,
                               _INVITED_BOUNDED, _INVITED_SINGLE, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES,
-                              *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI)
-_INVITATION_READINGS = (*_RETURN_KANJI, _INVITED_OPEN, _INVITED_AGAIN)
+                              *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI, *_REPLY_TIMES)
+_INVITATION_READINGS = (*_REPLY_TIMES, *_RETURN_KANJI, _INVITED_OPEN, _INVITED_AGAIN)
 _LISTENING_TURN = 'listening-in-conversation-v1'
 _LISTENING_OPENING = 'listening-in-conversation-v2'
 _LISTENING_PAUSE = 'listening-in-conversation-v3'
@@ -3919,7 +3921,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         step, unknown = row['nodes'][-2:]
         if step['origin'] != 'SIMULATED_EXTENSION' or unknown['origin'] != 'UNKNOWN':
             return None
-        if reading in (_INVITATION_TERMS, _TIMED_CHORES, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES, *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI):
+        if reading in (_INVITATION_TERMS, _TIMED_CHORES, *_STUDY_READINGS, *_DIGITAL_INVITATIONS, *_RETURN_PREFERENCES, *_RETURN_ARRIVALS, *_RETURN_BY_THEN, *_RETURN_SPOKEN, *_RETURN_KANJI, *_REPLY_TIMES):
             # A correction must still follow the original condition in both
             # the route and its diagram if the model swapped the fields.
             conditions = sorted(conditions, key=lambda c: c['source_refs'])
@@ -3947,6 +3949,8 @@ def _multiple_limits_view(packet, reading, *, intent=None):
     if reading == _NOTICE_ONLY and not _notice_choices(rows, intent):
         return None
     if reading in _SAVED_INVITATION_READINGS:
+        reply_times = reading in _REPLY_TIMES
+        reading = _REPLY_TIMES.get(reading, reading)
         kanji = reading in _RETURN_KANJI
         reading = _RETURN_KANJI.get(reading, reading)
         spoken = reading in _RETURN_SPOKEN
@@ -3959,7 +3963,7 @@ def _multiple_limits_view(packet, reading, *, intent=None):
         reading = _RETURN_PREFERENCES.get(reading, reading)
         digital = reading in _DIGITAL_INVITATIONS
         reading = _DIGITAL_INVITATIONS.get(reading, reading)
-        views = invitation_views(rows, intent, priorities=reading != _INVITED_AGAIN, digital=digital,
+        views = invitation_views(rows, intent, reply_times=reply_times, priorities=reading != _INVITED_AGAIN, digital=digital,
                                  preferences=preferences, arrival=arrival, by_then=by_then, spoken=spoken, kanji=kanji,
                                  open_questions=reading == _INVITED_OPEN, home_by=reading == _INVITED_HOME,
                                  bounded=reading == _INVITED_BOUNDED, single=reading == _INVITED_SINGLE)

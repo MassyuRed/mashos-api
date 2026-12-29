@@ -43,7 +43,7 @@ _CAUSE = re.compile(
 )
 _PART = r"[ぁ-んァ-ヶー一-龥々〇0-9０-９]{0,38}"
 _HOPE = re.compile(
-    rf"(?P<aim>{_PART}(?:作る|縫う|撮る|弾く|織る|使う|描く|練習する|できる|使える|作れる|弾ける|試す|乗る))(?:こと(?:です)?)?|"
+    rf"(?P<aim>{_PART}(?:作る|縫う|撮る|弾く|織る|使う|描く|印刷する|練習する|できる|使える|作れる|弾ける|試す|乗る))(?:こと(?:です)?)?|"
     rf"(?P<reason>{_PART}(?:み|し|作り|織り|撮り|描き|縫い|使い|弾き|続け|乗り)たかった)(?:から|ので)?(?:です)?|{_UNKNOWN}"
 )
 _STEP = re.compile(
@@ -443,6 +443,20 @@ def _compose(item, rows, setting, past):
         )
     if step:
         # Wishes are not achievements, obligations, or recommendations.
+        if step.endswith("説明書を読む") and "設定" in focus:
+            next_step = step.removesuffix("読む") + "読んでみようと思っているんですね。"
+            if looking and aim and not cause and item.first == "喜び":
+                return (
+                    opening
+                    + "んですね。"
+                    + positive
+                    + "な一方、"
+                    + focus
+                    + worry
+                    + "で、"
+                    + next_step
+                )
+            return body + next_step
         if not step.endswith("たい"):
             return body + step + "と考えているんですね。"
         if step.endswith("練習したい") and "時間" in focus:
@@ -488,7 +502,7 @@ def chart(current, reply, comparison, score):
     when = "この日のひとつ前の記録" if comparison["same_day"] else "前日の記録"
     feeling = "不安" if label == "不安" else "喜び"
     if score[now[label]] < score[old[label]]:
-        line = f"{when}と比べると、今回の{feeling}は前より弱かったのですね。"
+        line = f"{when}と比べると、今回の{feeling}は小さかったんですね。"
     else:
         line = f"{when}と比べると、今回は{feeling}をより強く感じたんですね。"
     return reply + "\n\n" + line

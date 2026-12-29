@@ -83,7 +83,7 @@ def _display_shared_conditions(projection, content):
         return
     actions = [next((n['visible_label'] for n in row['nodes']
                      if n['origin'] == 'SIMULATED_EXTENSION'), '') for row in rows]
-    updated = [engine.current_study_condition(engine.current_chore_condition(field, actions), actions)
+    updated = [engine.current_study_condition(engine.current_chore_condition(engine.reply_condition(field, actions), actions), actions)
                for field in shared]
     # Historical scenarios may still show the original wording. Do not
     # reinterpret those, or replace a different edge's own conditions.

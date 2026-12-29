@@ -2,14 +2,18 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
 import subprocess
 import sys
+from pathlib import Path
 
-from fastapi.routing import APIRoute
-
-from api_contract_registry import API_CONTRACT_POLICY_VERSION, contract_ids, contract_route_keys, get_contract_entry, iter_public_api_contracts
-
+import pytest
+from api_contract_registry import (
+    API_CONTRACT_POLICY_VERSION,
+    contract_ids,
+    contract_route_keys,
+    get_contract_entry,
+    iter_public_api_contracts,
+)
 
 REQUIRED_PUBLIC_V1_ROUTE_KEYS = {
     ('GET', '/app/bootstrap'),
@@ -120,24 +124,76 @@ REQUIRED_PUBLIC_V1_ROUTE_KEYS = {
 }
 
 
-def _route_map(app):
-    routes = {}
-    for route in app.router.routes:
-        if not isinstance(route, APIRoute):
-            continue
-        for method in route.methods or set():
-            if method in {"GET", "POST", "PUT", "PATCH", "DELETE"}:
-                routes[(method, route.path)] = route
-    return routes
+# The default v1 registry retains old contract IDs. Only these exact methods
+# and paths are retired outside OpenAPI. Deprecated, still active aliases
+# remain subject to the same schema checks as new entries.
+GONE_ROUTES = {
+    "GET /analysis/reports/ready",
+    "GET /analysis/reports/{report_id}",
+    "GET /analysis/reports/{report_id}/weekly-days",
+    "POST /analysis/reports/ensure",
+    "POST /follow/remove",
+    "POST /follow/request",
+    "POST /follow/requests/{request_id}/accept",
+    "POST /follow/requests/{request_id}/cancel",
+    "POST /follow/requests/{request_id}/reject",
+    "POST /friends/remove",
+    "POST /friends/request",
+    "POST /friends/requests/{request_id}/accept",
+    "POST /friends/requests/{request_id}/cancel",
+    "POST /friends/requests/{request_id}/reject",
+    "GET /global_summary",
+    "POST /mymodel/infer",
+    "GET /mymodel/qna/detail",
+    "GET /mymodel/qna/echoes/history",
+    "GET /mymodel/qna/echoes/reflections",
+    "GET /mymodel/qna/list",
+    "GET /mymodel/qna/unread",
+    "GET /mymodel/qna/unread-status",
+    "POST /mymodel/qna/echoes/delete",
+    "POST /mymodel/qna/echoes/submit",
+    "POST /mymodel/qna/resonance",
+    "POST /mymodel/qna/view",
+    "GET /myweb/reports/ready",
+    "GET /myweb/reports/{report_id}/weekly-days",
+    "POST /myweb/reports/ensure",
+    "GET /piece/detail",
+    "GET /piece/library",
+    "GET /piece/resonances/history",
+    "GET /piece/resonances/pieces",
+    "GET /piece/unread",
+    "GET /piece/unread-status",
+    "POST /piece/resonance",
+    "POST /piece/resonances/delete",
+    "POST /piece/resonances/submit",
+    "POST /piece/view",
+    "GET /report-distribution/settings",
+    "PATCH /report-distribution/settings",
+    "GET /report-reads/myweb-unread-status",
+}
+REMOVED_DRAFT_ALIASES = {
+    "POST /emotion/reflection/publish",
+    "POST /emotion/reflection/cancel",
+}
 
 
-def _clean_subprocess_route_map():
+def _published_contracts():
+    registered = {f"{entry.method} {entry.path}" for entry in iter_public_api_contracts()}
+    return registered - GONE_ROUTES - REMOVED_DRAFT_ALIASES
+
+
+@pytest.fixture(scope="module")
+def application_routes():
     """Read the production route contract without sharing pytest module state."""
 
     root = Path(__file__).resolve().parents[2]
     service_root = root / "services" / "ai_inference"
     script = """
+import asyncio
 import json
+import sys
+
+from fastapi import HTTPException, routing
 import app as app_module
 
 routes = {}
@@ -156,7 +212,34 @@ for path, path_item in app_module.app.openapi().get("paths", {}).items():
             for status, response in operation.get("responses", {}).items()
         )
         routes[f"{method.upper()} {path}"] = has_response_schema
-print(json.dumps(routes, sort_keys=True))
+# Look beyond OpenAPI: an active handler hidden from the schema must fail
+# this check too. Retain duplicate registrations instead of overwriting them.
+retired = {key: [] for key in json.load(sys.stdin)}
+registered = app_module.app.router.routes
+contexts = getattr(routing, "iter_route_contexts", None)
+effective = (
+    ((ctx.path, ctx.original_route) for ctx in contexts(registered))
+    if contexts is not None else
+    ((getattr(route, "path", ""), route) for route in registered)
+)
+for path, route in effective:
+    for method in getattr(route, "methods", None) or ():
+        key = f"{method} {path}"
+        if key not in retired:
+            continue
+        handler = route.endpoint
+        # Never invoke a newly introduced application handler during discovery.
+        if not route.include_in_schema and (handler.__module__, handler.__name__) in {
+            ("api_retired_legacy_compat", "retired_processing"),
+            ("api_piece_runtime", "retired_piece_operation"),
+        }:
+            try:
+                asyncio.run(handler())
+            except HTTPException as error:
+                retired[key].append(error.status_code)
+                continue
+        retired[key].append("unexpected handler")
+print(json.dumps([routes, retired], sort_keys=True))
 """
     env = os.environ.copy()
     env.setdefault("SUPABASE_URL", "https://example.supabase.co")
@@ -170,6 +253,7 @@ print(json.dumps(routes, sort_keys=True))
         [sys.executable, "-c", script],
         cwd=root,
         env=env,
+        input=json.dumps(sorted(GONE_ROUTES | REMOVED_DRAFT_ALIASES)),
         check=False,
         capture_output=True,
         text=True,
@@ -198,19 +282,28 @@ def test_registry_covers_phase6c_required_public_routes():
     assert not missing, f"Required public contract routes missing from registry: {missing}"
 
 
-def test_registry_routes_exist_in_fastapi_app():
-    route_map = _clean_subprocess_route_map()
-    missing = [f"{entry.method} {entry.path}" for entry in iter_public_api_contracts() if f"{entry.method} {entry.path}" not in route_map]
+def test_registry_routes_exist_in_fastapi_app(application_routes):
+    route_map, _ = application_routes
+    missing = sorted(_published_contracts() - route_map.keys())
     assert not missing, f"Missing routes in FastAPI app: {missing}"
 
 
-def test_registry_routes_have_response_models():
-    route_map = _clean_subprocess_route_map()
-    missing = []
-    for entry in iter_public_api_contracts():
-        if route_map.get(f"{entry.method} {entry.path}") is not True:
-            missing.append(f"{entry.method} {entry.path}")
+def test_registry_routes_have_response_models(application_routes):
+    route_map, _ = application_routes
+    missing = sorted(key for key in _published_contracts() if route_map.get(key) is not True)
     assert not missing, f"Routes missing response_model: {missing}"
+
+
+def test_retired_contracts_are_hidden_and_cannot_process_requests(application_routes):
+    route_map, retired = application_routes
+    registered = {f"{method} {path}" for method, path in contract_route_keys()}
+    assert GONE_ROUTES.isdisjoint(REMOVED_DRAFT_ALIASES)
+    assert GONE_ROUTES | REMOVED_DRAFT_ALIASES <= registered
+    assert not (retired.keys() & route_map.keys())
+    assert retired == {
+        **{key: [410] for key in GONE_ROUTES},
+        **{key: [] for key in REMOVED_DRAFT_ALIASES},
+    }
 
 
 def test_legacy_myprofile_and_myweb_aliases_are_marked_deprecated_with_replacements():

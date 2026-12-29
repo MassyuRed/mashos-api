@@ -2005,6 +2005,38 @@ def _invitation_limits(limits, pattern, *, read=lambda match: match['by']):
     return deadlines
 
 
+_REPLY_TIME = r'(?:今日|明日|翌日)(?:中に|までに)'
+_REPLY_ACTION = r'(?:する|します|したい(?:です)?)'
+# The whole field must concern the writer's reply. An outing date, the
+# other person's deadline and a quoted correction are not interchangeable.
+_REVISED_DAY = r'(?:(?:今日|明日|翌日)(?:中に|までに)?(?:じゃ|では)なく(?:て)?、?\s*)'
+_FRONTED_REPLY = re.compile(
+    rf'(?P<who>(?:(?:私は|自分は|わたしは)、?)?)(?P<topic>返事|返信|回答|連絡)は、?'
+    rf'(?P<revised>{_REVISED_DAY})?(?P<by>{_REPLY_TIME})(?P<verb>{_REPLY_ACTION})'
+    rf'(?:。\s*(?:訂正、|やっぱり、?)\s*(?P<new>{_REPLY_TIME})(?P<again>{_REPLY_ACTION}))?。?')
+_REVISED_REPLY = re.compile(
+    rf'(?P<who>(?:(?:私は|自分は|わたしは)、?)?){_REVISED_DAY}(?P<by>{_REPLY_TIME})'
+    rf'(?P<topic>返事|返信|回答|連絡)を?(?P<verb>{_REPLY_ACTION})。?')
+
+
+def reply_condition(field, actions=None):
+    """Read the last explicit reply date while keeping the saved words intact."""
+    front = _FRONTED_REPLY.fullmatch(field.strip())
+    match = front or _REVISED_REPLY.fullmatch(field.strip())
+    if not match or (front and front['revised'] and front['new']):
+        return field
+    by = (front and front['new']) or match['by']
+    verb = (front and front['again']) or match['verb']
+    if actions is not None:
+        if (front and not (front['new'] or front['revised'])) or not actions or not all(
+                by in action for action in actions):
+            return field
+        topic = match['topic']
+        return (match['who'] + (f'{topic}は{by}' if front else f'{by}{topic}を')
+                + verb + ('。' if field.rstrip().endswith('。') else ''))
+    return match['who'] + by + match['topic'] + 'を' + verb + '。'
+
+
 def invitation_deadlines(limits):
     return _invitation_limits(limits, _INVITATION_BY)
 
@@ -2126,7 +2158,7 @@ def reply_conflict(stage, limits, text):
             if all(wish for _, wish in arrivals):
                 return f'{home[0]}までに家に着きたいという希望を、今回の予定にどう取り入れたいですか？'
             return f'{home[0]}までに家に着くには、何時にその場を出られるとよさそうですか？'
-        for deadline in invitation_deadlines(limits):
+        for deadline in invitation_deadlines([reply_condition(field) for field in limits]):
             days = rf'(?:{late}|明日|翌日)' if deadline.startswith('今日') else late
             if _late_invitation_reply(days, text):
                 return f'{deadline}自分から返事をするために、何を確かめておきたいですか？'

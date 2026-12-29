@@ -96,6 +96,31 @@ class UpdatePage(BaseModel):
     next_cursor: UUID | None
 
 
+class MapUpdate(BaseModel):
+    id: UUID
+    kind: Literal["overview", "structure", "node", "edge"]
+    target_text: str
+    explanation: str
+    created_at: str
+    revision: int
+    reuse: bool
+
+
+class MapUpdatePage(BaseModel):
+    items: list[MapUpdate]
+    next_cursor: UUID | None
+
+
+async def _refresh_after_map_note(owner_id):
+    try:
+        from analysis_cumulative_service import request_map_refresh
+        await request_map_refresh(owner_id, force=True, trigger="manual", debounce_seconds=0)
+    except Exception:  # noqa: BLE001 - do not turn an acknowledged save into a retry
+        # The changed source already invalidates the prior current result.
+        # A subsequent map view will ensure the queue if this request fails.
+        logger.warning("Map refresh unavailable after saving a note preference")
+
+
 class UpdateChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["edit", "delete", "pause", "resume"]
@@ -268,3 +293,21 @@ def register_emlis_thread_routes(app: FastAPI, *, service=None):
 
         me = await user(authorization, response, write=True)
         return await call(change(me, str(entry_id), **body.model_dump()))
+
+    @app.get("/emlis/map-updates", response_model=MapUpdatePage)
+    async def list_map_notes(response: Response, cursor: UUID | None = None,
+                             authorization: str | None = Header(default=None)):
+        from emlis_interpretation_updates import list_map_updates
+
+        me = await user(authorization, response)
+        return await call(list_map_updates(me, str(cursor) if cursor else None))
+
+    @app.post("/emlis/map-updates/{entry_id}", response_model=dict[str, bool])
+    async def change_map_note(entry_id: UUID, body: UpdateChange, response: Response, tasks: BackgroundTasks,
+                              authorization: str | None = Header(default=None)):
+        from emlis_interpretation_updates import change_map_update
+
+        me = await user(authorization, response, write=True)
+        saved = await call(change_map_update(me, str(entry_id), **body.model_dump()))
+        tasks.add_task(_refresh_after_map_note, me)
+        return saved

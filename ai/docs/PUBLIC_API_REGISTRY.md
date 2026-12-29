@@ -12,6 +12,8 @@ Deprecated rows remain listed until their compatibility window is closed.
 | POST | `/emlis/threads/{thread_id}/actions` | `emlis.thread.action.v1` | `false` |  | Q4 admitted writes only; skip/stop or confirmed transient failure retry; Q3 explicit continuation within server budget |
 | POST | `/emlis/threads/{thread_id}/frames` | `emlis.thread.frame_feedback.v1` | `false` |  | Q4 admitted writes only; owned tentative frame confirmation, rejection or correction; no question budget |
 | POST | `/emlis/threads/{thread_id}/corrections` | `emlis.thread.interpretation_correction.v1` | `false` |  | Plus/Premium only. An exact displayed excerpt and the owner's explanation. With `eius: true` the private reread is independent of Piece and ordinary question limits |
+| GET | `/emlis/map-updates` | `emlis.map_updates.list.v1` | `false` |  | Owner's eligible notes on map paragraphs, items and links, including paused notes. Optional cursor |
+| POST | `/emlis/map-updates/{entry_id}` | `emlis.map_updates.change.v1` | `false` |  | Edit, delete, pause or resume one map note at the expected revision |
 | GET | `/emlis/interpretation-updates` | `emlis.interpretation_updates.list.v1` | `false` |  | Paginated private rereads. Optional thread_id and cursor |
 | POST | `/emlis/interpretation-updates/{entry_id}` | `emlis.interpretation_updates.change.v1` | `false` |  | Edit, delete, pause or resume at the expected revision |
 | GET | `/app/bootstrap` | `app.bootstrap.v1` | `false` |  | Runtime guardrail / maintenance switch |

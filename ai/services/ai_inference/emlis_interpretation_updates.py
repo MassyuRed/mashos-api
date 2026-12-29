@@ -22,7 +22,7 @@ from supabase_client import sb_post_rpc
 from user_text import has_user_text
 
 
-async def _rpc(owner, action, **body):
+async def _rpc(owner, action, *, map_note=False, **body):
     try:
         consent = await require_bound_consent(owner)
     except ConsentRequired:
@@ -30,7 +30,8 @@ async def _rpc(owner, action, **body):
     except ConsentUnavailable:
         raise ThreadStoreError("health_consent_unavailable", 503) from None
     try:
-        response = await sb_post_rpc("emlis_interpretation_update", {
+        rpc = "emlis_map_update" if map_note else "emlis_interpretation_update"
+        response = await sb_post_rpc(rpc, {
             "p_user_id": owner, "p_action": action, "p_body": body,
             "p_version": consent["version"], "p_revision": consent["revision"]}, timeout=8)
         result = response.json()
@@ -56,6 +57,24 @@ async def list_updates(owner, thread_id, cursor):
     values = await _rpc(owner, "list", thread_id=thread_id, cursor=cursor)
     items = values["items"]
     return {"items": items[:20], "next_cursor": items[19]["id"] if len(items) > 20 else None}
+
+
+async def list_map_updates(owner, cursor):
+    items = (await _rpc(owner, "list", map_note=True, cursor=cursor))["items"]
+    return {"items": items[:20], "next_cursor": items[19]["id"] if len(items) > 20 else None}
+
+
+async def change_map_update(owner, entry_id, *, action, expected_revision, explanation):
+    # A bare disagreement is meaningful for the selected part of a map.
+    if action == "edit":
+        _validate(explanation)
+    elif explanation is not None:
+        raise ThreadStoreError("eius_unexpected_text", 422)
+    result = await _rpc(owner, action, map_note=True, id=entry_id, expected_revision=expected_revision,
+                        explanation=explanation)
+    if result.get("ok") is not True:
+        raise ThreadStoreError("eius_unavailable", 503)
+    return {"ok": True}
 
 
 async def change(owner, entry_id, *, action, expected_revision, explanation):

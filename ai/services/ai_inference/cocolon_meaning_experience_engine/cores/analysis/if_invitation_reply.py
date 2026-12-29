@@ -1,7 +1,7 @@
 """A previous reply to an invitation is a starting point, not today's decision."""
 import re
 
-from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_conflict
+from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_condition, reply_conflict
 from .short_answers import (
     _COST_PAIR, _DISH, _FOOD_EVENTS, _PAST_COST, _PAST_DISH, _PAST_PREP, _READING_PREP, _READING_TASK,
     _STUDY_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER, _WEATHER_CHECK, _cue_items, plain_past,
@@ -611,7 +611,7 @@ def _priority_questions(intent, limits, *, open_questions=False, home=None, arri
     return {}
 
 
-def invitation_views(rows, intent, *, priorities=False, open_questions=False, home_by=False,
+def invitation_views(rows, intent, *, reply_times=False, priorities=False, open_questions=False, home_by=False,
                      bounded=False, single=False, digital=True, preferences=False, arrival=False, by_then=False, spoken=False, kanji=False):
     """Bind each reflection to an actual choice, even when the model swaps the cards.
 
@@ -624,6 +624,11 @@ def invitation_views(rows, intent, *, priorities=False, open_questions=False, ho
     questions = {}
     if priorities and intent is not None:
         limits = [c['text'] for c in rows[0]['required_conditions']]
+        if reply_times:
+            revised = [reply_condition(field) for field in limits]
+            if revised == limits:
+                return None
+            limits = revised
         if preferences:
             arrivals = invitation_home_plans(limits, earlier=not arrival, by_then=by_then, spoken=spoken, kanji=kanji)
             home = [clock for clock, _ in arrivals]
