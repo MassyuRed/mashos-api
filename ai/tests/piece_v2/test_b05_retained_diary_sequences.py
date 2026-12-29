@@ -1,18 +1,24 @@
 """A closed diary keeps the writer's progression, including paragraph boundaries."""
 import pytest
-
+import test_b05_piece_model_saved_pipeline as saved
 from test_b05_piece_model_saved_pipeline import (
-    _check_saved_short_thought, _finish_saved_request, _prepare_saved_request, saved_piece_db,
+    _check_saved_short_thought,
+    _finish_saved_request,
+    _prepare_saved_request,
 )
 
+consent = saved.consent
+saved_piece_db = saved.saved_piece_db
 
-def test_single_unchanged_title_keeps_the_existing_literal_route(saved_piece_db, monkeypatch):
+
+def test_single_unchanged_title_keeps_the_existing_literal_route(saved_piece_db, monkeypatch, consent):
     memo = "明日から新しい職場。"
-    record = dict(id="diary-heading",
-        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")["rows"][0]["stamp"],
-        memo=memo, memo_action="", category=["生活"], emotions=["平穏"],
-        emotion_details=[dict(type="平穏", strength="medium")])
+    record = {"id": "diary-heading",
+        "created_at": saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")["rows"][0]["stamp"],
+        "memo": memo, "memo_action": "", "category": ["生活"], "emotions": ["平穏"],
+        "emotion_details": [{"type": "平穏", "strength": "medium"}]}
     state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier="premium", receive_questions=False)
+    consent(state["owner"])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
     assert result["detail"]["piece_text"] == memo
     assert result["source_unchanged"] and result["emlis_unchanged"]
@@ -31,9 +37,9 @@ def test_single_unchanged_title_keeps_the_existing_literal_route(saved_piece_db,
     ("free", "ゆっくりでいい。今は自分を大切にしたい。"),
     ("plus", "最近、なんでこんなに眠いんだろう。"),
 ])
-def test_diary_progression_is_kept(saved_piece_db, monkeypatch, tier, memo):
+def test_diary_progression_is_kept(saved_piece_db, monkeypatch, consent, tier, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft", [
@@ -48,9 +54,9 @@ def test_diary_progression_is_kept(saved_piece_db, monkeypatch, tier, memo):
     ("今日も一日お疲れさま。明日もぼちぼち頑張ろう。", ["今日も一日お疲れさま。明日も頑張る。"]),
     ("昨日は不安だったのに、今はちょっと楽しみ。少しずつ変わってるのかな。", ["昨日は不安だったのに、今はちょっと楽しみ。少しずつ変わった。"]),
 ])
-def test_diary_progression_rejects_missing_or_changed_context(saved_piece_db, monkeypatch, memo, draft):
+def test_diary_progression_rejects_missing_or_changed_context(saved_piece_db, monkeypatch, consent, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "premium", memo, "", draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("tier,memo,expected", [
@@ -59,7 +65,7 @@ def test_diary_progression_rejects_missing_or_changed_context(saved_piece_db, mo
     ("free", "朝は怖かった。\nそれでも電車に乗った。\n\n無事に着いた。\nほっとした。",
      "朝は怖かった。それでも電車に乗った。\n\n無事に着いた。ほっとした。"),
     ("plus", "楽しかった\r\n嬉しかった\r\n　\r\nもっと話したかった\r\nまた会いたい",
-     "楽しかった。嬉しかった\n\nもっと話したかった。また会いたい"),
+     "楽しかった　嬉しかった\n\nもっと話したかった　また会いたい"),
     ("premium", "緊張した。\nうまく話せなかった。\n\nでも、最後まで話せた。\n嬉しかった。",
      "緊張した。うまく話せなかった。\n\nでも、最後まで話せた。嬉しかった。"),
     ("plus", "少し不安だった。\n\nそれでも行ってみた。\n\n行ってよかった。\n\nまた行きたい。",
@@ -69,12 +75,13 @@ def test_diary_progression_rejects_missing_or_changed_context(saved_piece_db, mo
     ("free", "久しぶりに実家に帰った。\n母と話した。\n\n少し安心した。\n\nまた帰りたい。",
      "久しぶりに実家に帰った。母と話した。\n\n少し安心した。\n\nまた帰りたい。"),
 ])
-def test_blank_lines_separate_complete_thoughts(saved_piece_db, monkeypatch, tier, memo, expected):
-    record = dict(id="diary-paragraphs",
-        created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")["rows"][0]["stamp"],
-        memo=memo, memo_action="", category=["生活"], emotions=["平穏"],
-        emotion_details=[dict(type="平穏", strength="medium")])
+def test_blank_lines_separate_complete_thoughts(saved_piece_db, monkeypatch, consent, tier, memo, expected):
+    record = {"id": "diary-paragraphs",
+        "created_at": saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")["rows"][0]["stamp"],
+        "memo": memo, "memo_action": "", "category": ["生活"], "emotions": ["平穏"],
+        "emotion_details": [{"type": "平穏", "strength": "medium"}]}
     state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier, receive_questions=False)
+    consent(state["owner"])
     result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
     assert result["detail"]["piece_text"] == result["preview"]["piece_text"] == expected
     assert result["source_unchanged"] and result["emlis_unchanged"]
@@ -94,8 +101,8 @@ def test_blank_lines_do_not_waive_source_checks(memo, action):
     from piece_v2_contract import canonical_json_bytes
     from piece_v2_generation import PieceSourceSnapshot, saved_original_literal_piece
 
-    record = dict(id="diary", created_at="2026-12-13T00:00:00Z", memo=memo, memo_action=action,
-                  category=["生活"], emotions=["平穏"], emotion_details=[dict(type="平穏", strength="medium")])
+    record = {"id": "diary", "created_at": "2026-12-13T00:00:00Z", "memo": memo, "memo_action": action,
+                  "category": ["生活"], "emotions": ["平穏"], "emotion_details": [{"type": "平穏", "strength": "medium"}]}
     source = PieceSourceSnapshot("owner", record["id"], "emlis.current_input_bundle.v1",
         "\n\n".join(filter(None, (memo, action))), saved_original_json=canonical_json_bytes(record))
     assert saved_original_literal_piece(source) is None
@@ -109,9 +116,9 @@ def test_blank_lines_do_not_waive_source_checks(memo, action):
 ])
 @pytest.mark.parametrize("unchanged", [True, False])
 def test_elapsed_time_and_intent_keep_their_qualification(
-        saved_piece_db, monkeypatch, tier, memo, action, altered, unchanged):
+        saved_piece_db, monkeypatch, consent, tier, memo, action, altered, unchanged):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action,
-                               None if unchanged else [altered], unchanged, receive_questions=False)
+                               None if unchanged else [altered], unchanged, receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("tier,memo", [
@@ -125,8 +132,9 @@ def test_elapsed_time_and_intent_keep_their_qualification(
     ("premium", "あれからもう半年。まるで昨日のことみたい。"),
     ("plus", "先週は緊張した。この先は自分で決めたい。"),
 ])
-def test_time_contrast_and_retrospect_keep_the_whole_memo(saved_piece_db, monkeypatch, tier, memo):
-    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True, receive_questions=False)
+def test_time_contrast_and_retrospect_keep_the_whole_memo(saved_piece_db, monkeypatch, consent, tier, memo):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "", None, True,
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft", [
@@ -140,9 +148,9 @@ def test_time_contrast_and_retrospect_keep_the_whole_memo(saved_piece_db, monkey
     ("最近ずっと眠い。寝ても寝ても眠い。", ["最近ずっと眠い。寝ても眠い。"]),
     ("今日も雨。\n昨日も雨。\n明日は晴れるといいな。", ["今日も雨。", "昨日も雨。", "明日は晴れる。"]),
 ])
-def test_time_contrast_does_not_justify_inferences_or_edits(saved_piece_db, monkeypatch, memo, draft):
+def test_time_contrast_does_not_justify_inferences_or_edits(saved_piece_db, monkeypatch, consent, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "plus", memo, "", draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo", [
@@ -155,9 +163,9 @@ def test_time_contrast_does_not_justify_inferences_or_edits(saved_piece_db, monk
     "昨日も今日もありがとう。明日もよろしく。",
     "焦らずにいこう。間に合わなくてもいい。",
 ])
-def test_complete_diary_does_not_lose_a_time_or_a_qualification(saved_piece_db, monkeypatch, memo):
+def test_complete_diary_does_not_lose_a_time_or_a_qualification(saved_piece_db, monkeypatch, consent, memo):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "free", memo, "", None, True,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("memo,draft", [
@@ -168,9 +176,9 @@ def test_complete_diary_does_not_lose_a_time_or_a_qualification(saved_piece_db, 
     ("もうすぐ春。去年は何をしてたかな。", ["もうすぐ春。去年は働いていた。"]),
     ("焦らずにいこう。間に合わなくてもいい。", ["焦らずにいこう。間に合う。"]),
 ])
-def test_qualification_must_survive_the_candidate(saved_piece_db, monkeypatch, memo, draft):
+def test_qualification_must_survive_the_candidate(saved_piece_db, monkeypatch, consent, memo, draft):
     _check_saved_short_thought(saved_piece_db, monkeypatch, "free", memo, "", draft, False,
-                               receive_questions=False)
+                               receive_questions=False, consent=consent)
 
 
 @pytest.mark.parametrize("tier,memo,altered", [
@@ -179,6 +187,49 @@ def test_qualification_must_survive_the_candidate(saved_piece_db, monkeypatch, m
     ("premium", "週末から、読書を始める予定。", "週末から、読書を始めた。"),
 ])
 @pytest.mark.parametrize("unchanged", [True, False])
-def test_weekend_start_keeps_the_plan_and_date(saved_piece_db, monkeypatch, tier, memo, altered, unchanged):
+def test_weekend_start_keeps_the_plan_and_date(saved_piece_db, monkeypatch, consent, tier, memo, altered, unchanged):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, "",
-                               None if unchanged else [altered], unchanged, receive_questions=False)
+                               None if unchanged else [altered], unchanged, receive_questions=False, consent=consent)
+
+
+@pytest.mark.parametrize("separator", ["\n", "\r\n", "\r", "\u2028", "\u2029"])
+def test_blank_lines_are_not_inferred_from_crlf_and_do_not_split_a_quote(separator):
+    from piece_v2_submitted_note import saved_submitted_note
+    from test_piece_later_replies import _request
+
+    memo = separator.join(("朝のこと", "「よかったね。", "", "また明日」", "　", "帰り道", "ほっとした"))
+    note = saved_submitted_note(_request(memo, None, "free").source)
+    assert note.body_blocks == ("朝のこと　「よかったね。また明日」", "帰り道　ほっとした")
+
+
+def test_previous_saved_paragraphs_are_still_reproved_without_permitting_an_edit():
+    import asyncio
+    import hashlib
+    from dataclasses import replace
+
+    from piece_v2_contract import canonical_json_bytes, canonical_sha256_hex
+    from piece_v2_preview_service import PiecePreviewService
+    from piece_v2_safety_review import review_prepared_original
+    from test_b05b_piece_visual_change import Adapter, request
+
+    adapter = Adapter("premium")
+    original = adapter.handoff.original
+    memo = "楽しかった\r\n嬉しかった\r\n　\r\nもっと話したかった\r\nまた会いたい"
+    row = dict(original.original_payload(), memo=memo)
+    original = replace(original, record_commitment="sha256:" + canonical_sha256_hex(row),
+                       _original_json=canonical_json_bytes(row))
+    adapter.handoff = replace(adapter.handoff, original=original)
+    service = PiecePreviewService(source_adapter=adapter)
+    prepared = asyncio.run(service.prepare_original(None, request(adapter.handoff, "short_essay")))
+    assert asyncio.run(review_prepared_original(prepared)) == "ready"
+    assert prepared.artifact_payload()["piece_text"] == "楽しかった　嬉しかった\n\nもっと話したかった　また会いたい"
+    previous = ["楽しかった　嬉しかった", "もっと話したかった", "また会いたい"]
+    for blocks, expected in ((previous, "ready"), (previous[:-1] + ["また会う"], "ineligible")):
+        value = prepared.artifact_payload()
+        payload = value["content_payload"]
+        payload["body_blocks"] = blocks
+        value["piece_text"] = "\n\n".join(blocks)
+        value["piece_text_hash"] = hashlib.sha256(value["piece_text"].encode()).hexdigest()
+        value["content_payload_hash"] = canonical_sha256_hex(payload)
+        edited = replace(prepared, _artifact_json=canonical_json_bytes(value))
+        assert asyncio.run(review_prepared_original(edited)) == expected

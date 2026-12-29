@@ -132,6 +132,7 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     '織り機を買ったのは、家でも練習したかったからです。',
     '家でも練習したくて、織り機を買いました。',
     '織り機を買いました。理由は、家でも練習したかったからです。',
+    '違います。織り機を買ったのは、時間があったからじゃないです。家でも練習したかったからです。',
 ])
 def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_source, monkeypatch, tier, note):
     from test_eius_observation import bind_eius, install_eius

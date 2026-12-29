@@ -5705,6 +5705,17 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     resolver = thread.resolver()
     sources = ('memo', 'memo_action') if exchange else ('memo',)
     spans = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field in sources]
+    # A complete event followed by two timed reactions can live entirely
+    # in the thought field. Reuse the original evidence, never a made-up
+    # action span, and validate the rest as a full contrast below.
+    inline_event = None
+    if not exchange and not action and len(spans) >= 2:
+        from . import feeling_sequence
+        if feeling_sequence.read(fields):
+            memo, action = feeling_sequence._parts(memo, action)
+            if not action or spans[0].raw_text != action:
+                return None
+            inline_event, *spans = spans
     # Only the terminal comma can be absent from the source span.
     # Keep both fields and both original span identifiers.
     if (not exchange and len(spans) == 1 and action and memo.endswith(('、', '，', ','))
@@ -5729,7 +5740,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         from . import mixed_relief
         from . import recognized_work
         news = receiving_news.read(fields) or mixed_relief.read(fields) or recognized_work.read(fields)
-        if spans[1].raw_text in ('けど', 'けれども') and not mixed_relief.handover_feelings.read(fields):
+        if spans[1].raw_text in ('けど', 'けれども') and not (
+                mixed_relief.handover_feelings.read(fields) or mixed_relief.feeling_sequence.read(fields)):
             return None
         if not (approved or news or (request_scene and request_scene.reflection == 'expectation')) or not re.fullmatch(
                 re.escape(spans[0].raw_text) + r'[。．.]\s*' + spans[1].raw_text
@@ -5742,8 +5754,14 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         # A line break also separates a decision from its preparation.
         # Both resolved spans must still match the original field in order.
         plain = memo.rstrip('。．.！!')
-        if (exchange or action or len(spans) != 2
-                or daily_clauses(plain) != tuple(span.raw_text for span in spans)
+        if exchange or len(spans) != 2:
+            return None
+        if action:
+            from . import feeling_sequence
+            if (not feeling_sequence.read(fields)
+                    or re.split(r'\n+', plain) != [span.raw_text for span in spans]):
+                return None
+        elif (daily_clauses(plain) != tuple(span.raw_text for span in spans)
                 or not _everyday_choice(plain, '')):
             return None
     # A single event can be recorded in the action field and explicitly
@@ -5791,10 +5809,14 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     if experience and not respect_control and replay_experience_reason != experience.prompt:
         experience = None
     linked = performed_span = None
-    if len(spans) == 1 and action and (
+    if not inline_event and len(spans) == 1 and action and (
             _CONVERSATION_TIME.match(memo) or _QUOTED_WORD_REACTION.fullmatch(spans[0].raw_text)):
         linked = _CONVERSATION_EVENT.fullmatch(action)
-    if linked:
+    if inline_event:
+        if not experience or experience.task_verb != 'sequence':
+            return None
+        performed_span = inline_event
+    elif linked:
         events = [span for span in map(resolver.resolve, resolver.span_ids) if span.source_field == 'memo_action']
         if (len(events) != 1 or events[0].raw_text != action or not action.endswith('た')
                 or re.search(r'もし|仮に|例えば|たとえば|なら|たら|によると|の話では', linked['lead'])

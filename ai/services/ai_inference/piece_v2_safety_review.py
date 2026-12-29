@@ -200,7 +200,11 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
             if label and label in unicodedata.normalize('NFKC', ''.join(artifact.piece_text.split())):
                 return 'blocked'
             note = saved_submitted_note(source)
-            if note is not None and note == artifact:
+            # A previous visual may predate explicit blank-line grouping.
+            # Reprove the exact previous layout from the same saved words
+            # and the same privacy checks, never accept arbitrary reflow.
+            if note is not None and (note == artifact or
+                                     saved_submitted_note(source, previous_layout=True) == artifact):
                 return 'transformed' if label else 'ready'
             if label and note is not None:
                 return 'ineligible'

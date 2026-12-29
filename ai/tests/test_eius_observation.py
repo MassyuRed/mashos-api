@@ -387,7 +387,8 @@ def test_explanation_stays_with_the_people_and_the_occasion(now, before, keep):
 
 
 @pytest.mark.parametrize("tier", ["plus", "premium"])
-def test_new_objection_replaces_prior_explanation_before_reuse(client_case, tier, qdb):
+@pytest.mark.parametrize("objection", ["そう決めつけないでください。", "そうは言っていません。"])
+def test_new_objection_replaces_prior_explanation_before_reuse(client_case, tier, qdb, objection):
     request, start, user, parent, service, calls = client_case
     path, body = start(tier)
     saved = request(body, path)
@@ -399,7 +400,7 @@ def test_new_objection_replaces_prior_explanation_before_reuse(client_case, tier
               [later, user, "会議の資料をもう一度読み直した。", json.dumps([dict(type="平穏", strength="medium")])])
     assert run(service.start(user, later))["current_observation"]
     assert EXPLANATION in calls[-1].eius_context_json
-    dispute = request(dict(body, idempotency_key="withdraw", explanation="そう決めつけないでください。"), path)
+    dispute = request(dict(body, idempotency_key="withdraw", explanation=objection), path)
     assert dispute["state"] == "needs_detail"
     assert not run(service.get(user, later))["current_observation"]
     current = run(updates.read_context(user, [parent]))

@@ -98,7 +98,9 @@ def test_reason_and_preference_then_three_choices(choice_sql_source, sql_source,
         step = option['nodes'][1]['visible_label']
         assert all(k in step for k in ('母', '週末の掃除', '20分以内'))
         assert step in reread['content_text'] and step.count('？') == 1 and '仕事が終わって' not in step
-        assert option['edges'][0]['visible_condition_labels'] == list(_LIMITS)
+        shown = [*_LIMITS[:2], '私が掃除に使える時間は20分まで。']
+        assert option['edges'][0]['visible_condition_labels'] == option['required_conditions'] == shown
+        assert created['projection'] == reread['projection']
         prompts.add(step.split('。')[-1])
         selected = asyncio.run(service.save_intent(OWNER, {
             'source_scenario_set_ref': created['scenario_set_ref'], 'selected_scenario_ref': option['scenario_ref'],
@@ -256,3 +258,39 @@ def test_a_time_limit_is_not_permission_to_assign_the_rest_to_someone_else(actio
     candidate['scenarios'][-1]['nodes'][1]['text'] = action
     result = if_route.admit_if_model_response(prepared, response(prepared, candidate))
     assert result.status is EngineStatus.QUESTION_PENDING and not result.artifact
+
+
+@pytest.mark.parametrize('bound', [
+    '私が掃除に使える時間は30分じゃなくて、20分まで。',
+    '私が掃除に使える時間は三十分ではなく二十分まで。',
+    '私が掃除に使える時間は３０分以内ではなく、２０分までです。',
+])
+def test_corrected_duration_agrees_in_text_and_diagram_without_rewriting_the_record(bound):
+    limits = (*_LIMITS[:2], bound)
+    prepared = if_route.prepare_if_model_request(scenario(_PLAN, limits))
+    out = if_route.admit_if_model_response(prepared, response(prepared, _options(prepared)))
+    artifact = out.artifact
+    stored = artifact.to_storage()
+    content = stored['content_text']
+    shown = [*limits[:2], '私が掃除に使える時間は20分まで。']
+    assert shown[2] in content and bound not in content
+    view = artifact.safe_projection(authenticated_owner_scope=OWNER)
+    service._display_chore_conditions(view, content.replace(shown[2], bound))
+    assert view == stored['safe_projection']
+    service._display_chore_conditions(view, content)
+    for row in view['scenarios']:
+        assert row['edges'][0]['visible_condition_labels'] == row['required_conditions'] == shown
+        assert '20分以内' in row['nodes'][1]['visible_label']
+    assert stored['safe_projection']['scenarios'][0]['required_conditions'] == list(limits)
+    assert if_route.from_storage(stored, authenticated_owner_scope=OWNER).to_storage() == stored
+
+
+@pytest.mark.parametrize('field', [
+    '母が掃除に使える時間は30分ではなく20分まで。',
+    '私が掃除に使える時間は30分ではなく母が掃除に使える時間は20分まで。',
+    '私が掃除に使える時間は30分ではなく20分かもしれない。',
+    '私が掃除に使える時間は30分ではなく20分まで。やっぱり違う。',
+    '私が洗濯に使える時間は30分ではなく20分まで。',
+])
+def test_do_not_infer_a_revised_limit_for_a_different_person_or_task(field):
+    assert not if_route.household_share([*_LIMITS[:2], field], _PLAN)

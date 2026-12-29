@@ -1383,13 +1383,14 @@ def saved_comparison(explanations, labels):
     return _with_topics(pair, uses, topics)
 
 
-def _one_topic(material, record, use):
+def _one_topic(material, record, *, subject_topic=''):
+    """Time and place accounts rely on the category alone; a tool use can name a setting."""
     matches = [r.get('selected_categories') for r in material.get('records', ()) if r['record'] == record]
     if len(matches) != 1 or not isinstance(matches[0], list):
         return
     categories = matches[0]
-    if use.subject_topic:
-        return use.subject_topic if use.subject_topic in categories or not categories else None
+    if subject_topic:
+        return subject_topic if subject_topic in categories or not categories else None
     if len(categories) == 1 and categories[0] in _TOPICS:
         return categories[0]
 
@@ -1400,7 +1401,8 @@ def _pairs(material):
         return _read(text, same_field=False)
 
     for record, items, text, use in source_entries(material, _read, open_plan=_WANT_LINK, separate=separate):
-        groups[use.item, use.base].append(((record, items, text), use, _one_topic(material, record, use)))
+        topic = _one_topic(material, record, subject_topic=use.subject_topic)
+        groups[use.item, use.base].append(((record, items, text), use, topic))
     for group in groups.values():
         entries, uses, topics = (list(column) for column in zip(*group, strict=True))
         if any((use.subject_topic or use.when) and not topic for use, topic in zip(uses, topics, strict=True)):

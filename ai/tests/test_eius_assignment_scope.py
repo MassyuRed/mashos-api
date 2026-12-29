@@ -73,3 +73,20 @@ def test_two_requests_can_be_joined_only_when_both_are_authored_in_the_same_dire
     for changed in (today.replace("確認を頼んだ", "確認を頼まれた"), today.replace("予約を頼んだ", "予約を頼まなかった"),
                     today.replace("後輩", "同僚"), before):
         assert receive(before, changed, note, draft) == draft
+
+
+@pytest.mark.parametrize("bridge", ["ではなく、", "じゃないです。", "ではありません。\n"])
+@pytest.mark.parametrize("draft", [
+    "前回は、忙しかったからだったんですね。",
+    "前回は、発表の進行を頼んだのは、忙しかったからではなく、後輩にも経験してほしかったからです。",
+    "前回は、忙しかったからじゃないです。後輩にも経験してほしかったからなんですね。",
+])
+def test_denied_previous_motive_is_not_the_reason_today(bridge, draft):
+    previous = "後輩に発表の進行を頼んだ。"
+    now = "今日は忙しかったから、後輩に発表の進行を頼んだ。"
+    note = "それは違います。発表の進行を頼んだのは、忙しかったから" + bridge + "後輩にも経験してほしかったからです。"
+    today = "今回は忙しかったから、後輩に発表の進行を頼んだんですね。"
+    actual = receive(previous, now, note, draft + today)
+    assert actual == "前回、発表の進行を頼んだのは、後輩にも経験してほしかったからだったんですね。" + today
+    for other in (note + "でも、別の話です。", note.replace("進行", "準備"), "同僚が言ったのは、" + note):
+        assert receive(previous, now, other, draft + today) == draft + today

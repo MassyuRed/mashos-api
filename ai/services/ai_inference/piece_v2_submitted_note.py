@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
+from itertools import pairwise
 
 from cocolon_meaning_experience_engine.piece_source import (
     SAVED_PIECE_PARAGRAPH_BREAK,
@@ -129,8 +130,13 @@ _BRIEF_EXCLAMATION = re.compile(
 def _layout_units(lines):
     """A return inside a quotation is not a new paragraph or speaker."""
     units = []
+    breaks = []
     stack = []
+    separated = False
     for line in lines:
+        if not line:
+            separated = bool(units and not stack)
+            continue
         if stack:
             # Keep a visible pause between bare words, but not immediately
             # after a stop or between a bracket and its content.
@@ -138,6 +144,9 @@ def _layout_units(lines):
                          or line.startswith(stack[-1])) else '　'
             units[-1] += gap + line
         else:
+            if separated:
+                breaks.append(len(units))
+                separated = False
             units.append(line)
         for char in line:
             if char in _DOUBLE:
@@ -148,14 +157,28 @@ def _layout_units(lines):
             elif char in _QUOTES:
                 stack.append(_QUOTES[char])
             elif char in _QUOTES.values() and (not stack or stack.pop() != char):
-                return ()
-    return () if stack else tuple(units)
+                return (), ()
+    return ((), ()) if stack else (tuple(units), tuple(breaks))
 
 
-def _blocks(lines):
+def _blocks(lines, breaks=()):
     """Keep the strongest two boundaries, preferring changes of direction."""
     if len(lines) <= 3:
         return lines
+    if breaks:
+        # Blank lines are explicit paragraph boundaries. When more than
+        # three paragraphs were submitted, pair the shortest neighbours
+        # by line count, retaining the order of the writer's words.
+        edges = [0, *breaks, len(lines)]
+        while len(edges) > 4:
+            del edges[min(range(1, len(edges) - 1), key=lambda i: edges[i + 1] - edges[i - 1])]
+        blocks = []
+        for start, stop in pairwise(edges):
+            paragraph = lines[start]
+            for line in lines[start + 1:stop]:
+                paragraph += ('' if paragraph.endswith(_STOPS) else '　') + line
+            blocks.append(paragraph)
+        return tuple(blocks)
     # Merge adjacent short lines first. Never fuse two bare words.
     groups = list(lines)
     while len(groups) > 3:
@@ -195,7 +218,7 @@ def _clear(text):
     return not _role_bindings(relations)
 
 
-def saved_submitted_note(source: PieceSourceSnapshot) -> PieceArtifact | None:
+def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) -> PieceArtifact | None:
     """An original-only layout plan. Never accepts or repairs a model candidate."""
     if (type(source) is not PieceSourceSnapshot or not source.owner_id or not source.saved_input_id
             or type(source.original_text) is not str
@@ -209,8 +232,9 @@ def saved_submitted_note(source: PieceSourceSnapshot) -> PieceArtifact | None:
         raw = source.original_text
         if not any(c.isalpha() for c in raw) or len(''.join(raw.split())) > ENVELOPES['short_essay'][1]:
             return None
-        original_lines = tuple(s.strip() for s in SAVED_PIECE_PARAGRAPH_BREAK.split(raw) if s.strip())
-        lines = _layout_units(original_lines)
+        rows = tuple(s.strip() for s in SAVED_PIECE_PARAGRAPH_BREAK.split(raw.replace('\r\n', '\n')))
+        original_lines = tuple(s for s in rows if s)
+        lines, breaks = _layout_units(rows)
         if not lines:
             return None
         creator = _CREATOR.match(lines[0])
@@ -241,7 +265,7 @@ def saved_submitted_note(source: PieceSourceSnapshot) -> PieceArtifact | None:
             passive = {'書いた': '書かれた', '描いた': '描かれた', '撮った': '撮られた'}
             first = passive.get(verb, verb[:-2] + 'された') + lines[0][creator.end():]
             lines = (first, *lines[1:])
-        blocks = _blocks(lines)
+        blocks = _blocks(lines, () if previous_layout else breaks)
         text = '\n\n'.join(blocks)
         if not _clear(text) or not _clear(''.join(text.split())):
             return None

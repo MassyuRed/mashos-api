@@ -15,6 +15,7 @@ from uuid import UUID
 from emlis_ai_safety_triage import build_emlis_safety_triage_decision
 from emlis_watashi_map_context import _PICKUP, _current_choice, _visible_records, _written_choice
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _choice_particle
+from cocolon_meaning_experience_engine.interpretation_update import needs_explanation
 from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
 
 # Limit this reading to an explicit reason, not a guess, reported speech,
@@ -34,7 +35,8 @@ _OTHER_PERSON = (
 _OTHER_ACTOR = re.compile(_OTHER_PERSON + r'(?:は|が|も)')
 _OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]')
 _CORRECTED_CAUSE = re.compile(
-    r'(?P<rejected>[^。、「」]{1,68})から(?:では|じゃ)なく(?:て)?[、 ]?'
+    r'(?P<rejected>[^。、「」]{1,68})から(?:では|じゃ)'
+    r'(?:なく(?:て)?[、 ]?|(?:ない(?:です|んです)?|ありません)[。！]\s*)'
     r'(?P<accepted>[^。、「」]{1,68})')
 
 
@@ -68,8 +70,13 @@ def _reason(choice, explanation):
     action = obj + plain
     completed = rf'{re.escape(obj)}(?:{re.escape(plain)}|{re.escape(polite)})'
     text = explanation.strip().removesuffix('。')
+    # An objection can introduce the person's own explanation. Keep it
+    # intact in the saved note and still require a complete, named choice.
+    lead = re.match(r'([^。！？!?\r\n]{1,48})[。！？!?\r\n]+\s*', text)
+    if lead and needs_explanation(lead[1]) and not re.search('わから|分から|わかり|分かり', lead[1]):
+        text = text[lead.end():]
     matched = re.fullmatch(rf'(?:{_SELF}が)?{re.escape(action)}のは[、 ]?'
-                           r'(?P<reason>.+?)から(?:です|だ|なんです)?', text)
+                           r'(?P<reason>.+?)から(?:です|だ|なんです)?', text, re.DOTALL)
     if matched:
         reason = matched['reason']
         # Only the explicitly linked reason after a rejection belongs to
@@ -116,7 +123,7 @@ def _reason(choice, explanation):
         reason = matched['reason']
     reason = _linked_wish(re.sub(rf'^{_SELF}[はが]', '', reason))
     if (not _personal_reason(reason) or reason in quote
-            or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
+            or not build_emlis_safety_triage_decision(current_input=explanation).normal_observation_allowed):
         return None
     return action, reason
 

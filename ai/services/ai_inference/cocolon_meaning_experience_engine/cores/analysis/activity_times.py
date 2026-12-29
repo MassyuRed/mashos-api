@@ -1,9 +1,21 @@
 """When an activity happened can differ from the time mentioned in its context."""
+import re
 from collections import defaultdict
 from dataclasses import dataclass
-import re
 
-from .activity_places import _ACTIVITIES, _AFTER, _BEFORE, _ME, _WANT_LINK, _WANTED, _witnessed_place, source_entries
+from .activity_places import (
+    _ACTIVITIES,
+    _AFTER,
+    _BEFORE,
+    _CONSEQUENCE,
+    _EXPLANATION,
+    _ME,
+    _WANT_LINK,
+    _WANTED,
+    _quoted_explanation,
+    _witnessed_place,
+    source_entries,
+)
 
 TIME_EDGE = '同じ活動をした時間とそのときの状況'
 _TIME = (r'朝|早朝|午前中?|昼|昼休み|午後|夕方|夜|寝る前|就寝前|起床後|'
@@ -98,13 +110,16 @@ def _read(text):
         return
     body, actor = _ME.subn('', text.removesuffix('。'), count=1)
     wish = _WANTED.fullmatch(body)
-    reason = None if wish else _BEFORE.fullmatch(body) or _AFTER.fullmatch(body)
+    reason = None if wish else (_BEFORE.fullmatch(body) or _AFTER.fullmatch(body)
+                                or _EXPLANATION.fullmatch(body) or _CONSEQUENCE.fullmatch(body))
     purpose = False
     if reason:
         note, action = reason['reason'], reason['action']
         purpose = bool(_aim(note))
-        if not (purpose or _CONTEXT.fullmatch(note) or _WISH.fullmatch(note)):
-            return
+        # A complete purpose such as 「集中して読みたかった」 can
+        # follow the action too. Its verb must still match that action.
+        if not _CONTEXT.fullmatch(note) and ('。' in body or not _WISH.fullmatch(note)):
+            purpose = True
     elif wish:
         ending = 'たくなかった' if wish['ending'].startswith('くな') else 'たかった'
         note, action = wish['stem'] + ending, wish['action']
@@ -137,7 +152,8 @@ def comparison(explanations, topics=(None, None)):
     a, b = pair = tuple(_read(s) for s in explanations)
     if not a or not b or a.plain != b.plain or _time_key(a.when) == _time_key(b.when):
         return
-    if a.purpose and b.purpose and a.note != b.note:
+    if a.purpose and b.purpose and (
+            a.note != b.note or all(topics) and topics[0] != topics[1]):
         written = _purposes(pair, topics)
         if written:
             return written
@@ -171,6 +187,20 @@ def _timed_title(scene, topic):
     return f'{topic}では{scene.action}' if topic else scene.action
 
 
+def _shared_purpose(scenes, topics):
+    """Each purpose must belong to every named setting, once per setting."""
+    names = ['勉強' if t == '学習' else t for t in topics]
+    choices = '、'.join(f'{t}では{s.when}に' for t, s in zip(names, scenes, strict=True))
+    action = choices + scenes[0].polite + '。'
+    why = scenes[0].note
+    shared = ''.join(t + 'でも' for t in names)
+    brief = f'{action}{"どちらも" if len(scenes) == 2 else "いずれも"}、{why}からです。'
+    timing = '、'.join(f'{t}では{s.when}' for t, s in zip(names, scenes, strict=True))
+    detail = (f'{why}のは、{shared}同じです。'
+              f'{scenes[0].plain}のは、{timing}でした。')
+    return action, brief, detail
+
+
 def _purposes(pair, topics):
     # Treat a single category as context, never as the cause of the choice.
     a, b = pair
@@ -202,12 +232,16 @@ def _purposes(pair, topics):
             cues.append(f'{context}{scene.note}ときは{scene.when}に')
     criterion = summaries[0] if topics[0] else details[0]
     brief = criterion + (details[1] if topics[1] else summaries[1])
-    if topics[0] and topics[0] == topics[1]:
+    if a.note == b.note:
+        criterion, brief, detail = _shared_purpose(pair, topics)
+    elif topics[0] and topics[0] == topics[1]:
         detail = (f'{topics[0]}で{a.note}ときは{a.when}に、'
                   f'{b.note}ときは{b.when}に{b.polite}。')
+    elif specific and all(topics):
+        left = '勉強' if topics[0] == '学習' else topics[0]
+        detail = f'{left}で{a.detail}' + summaries[1]
     else:
-        pause = '、' if specific and all(topics) else ''
-        detail = '、'.join(cues) + pause + b.polite + '。'
+        detail = '、'.join(cues) + b.polite + '。'
     title = f'{a.plain}時間と理由'
     if (len(title) > 40 or max(map(len, labels)) > 80 or len(brief) > 160
             or len(detail) > 360 or max(map(len, summaries + details)) > 120):
@@ -255,7 +289,8 @@ def has_pair(material):
 def structures(material, origins, occupied, *, nodes=()):
     from .semantic_admission import _primary_structure_text_key
     for entries, pair in _pairs(material):
-        if not all(record not in occupied and _witnessed_place(items, origins, nodes)
+        if not all(record not in occupied and (
+                   _witnessed_place(items, origins, nodes) or _quoted_explanation(items, origins))
                    for record, items, _ in entries):
             continue
         visible = {key: pair[key] for key in ('title', 'criterion', 'description')}
