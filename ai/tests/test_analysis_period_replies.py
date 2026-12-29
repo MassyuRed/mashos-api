@@ -153,3 +153,51 @@ def test_when_the_model_only_describes_getting_ready_the_saved_steps_keep_the_si
         assert out.status is EngineStatus.QUESTION_PENDING
         assert '返事をする' not in out.clarification_request['prompt_private']
         row['text'] = text
+
+
+@pytest.mark.parametrize('task', ['', '会計は', '会計を'])
+def test_a_comma_and_a_repeated_role_do_not_hide_the_two_choices(task):
+    event = '同僚から会計を頼まれた。'
+    rows = [(event, task + period + 'だけ、引き受けた。') for period in ('午前', '午後')]
+    saved = turns._save(rows, reading='paired_requests')
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(saved, tier)
+        assert '午前だけ' in text and '午後だけ' in text
+        assert graph['edges'][0]['label'] == '引き受けた時間の違い'
+        assert [n['explanation'] for n in graph['nodes']] == [a + b for a,b in rows]
+    assert not comparison([event + '司会は午前だけ引き受けた。', event + rows[1][1]])
+
+
+def test_choose_whole_records_that_give_the_reasons_for_their_hours():
+    event = '同僚から会計を頼まれた。'
+    rows = [(event, reply) for reply in (
+        '午前だけ引き受けた。', '午後だけ引き受けた。',
+        '午後から打ち合わせがあったので、午前だけ引き受けた。',
+        '午前に予定が入っていたので、午後だけ引き受けた。')]
+    saved = turns._save(rows, reading='paired_requests')
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(saved, tier)
+        assert '午後から打ち合わせ' in text and '午前に予定' in text
+        assert {n['explanation'] for n in graph['nodes']} == {a + b for a, b in rows[2:]}
+        assert ('ほかの予定と重ならない時間' in text) == (tier == 'premium')
+
+
+def test_only_two_explicit_complementary_periods_support_a_shared_reason():
+    first = _REQUEST + '午後から会議があったので、午前だけ引き受けた。'
+    for why in ('午前中から会議があったので、', '午前から授業があったので、', '午後に用事があったので、', ''):
+        other = _REQUEST + why + '午後だけ引き受けた。'
+        assert '重ならない時間' not in comparison([first, other])['detail']
+    other = _REQUEST + '午前に用事があったので、午後だけ引き受けた。'
+    assert '重ならない時間' in comparison([other, first])['detail']
+
+
+@pytest.mark.parametrize('ending, allowed', [
+    ('午後も司会をします。', False), ('午後の司会も担当します。', False),
+    ('午後は私が司会を担当します。', False), ('午後からも司会を担当します。', False),
+    ('午後の司会を担当する同僚に確認します。', True), ('午後の司会を担当する必要はありません。', True),
+])
+def test_planning_with_a_colleague_is_not_accepting_another_shift(ending, allowed):
+    prepared, rows = options(_INTENT, 'prepare')
+    rows['scenarios'][0]['nodes'][1]['text'] += ending
+    output = if_route.admit_if_model_response(prepared, response(prepared, rows))
+    assert output.status is (EngineStatus.GENERATED if allowed else EngineStatus.QUESTION_PENDING)

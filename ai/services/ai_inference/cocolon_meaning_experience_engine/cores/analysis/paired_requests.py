@@ -45,10 +45,10 @@ _REASON = re.compile(
 # the afternoon. Keep the time with the verb in the citation and the map.
 _PERIOD = r'(?:(?:午前中?|午後|夕方|夜)(?:だけ|のみ)|終日|一日中?|丸一日)'
 _PERIOD_REPLY = re.compile(
-    _ME + _WHY + rf'(?:(?P<slot>{_PERIOD})(?P<yes>引き受け(?:た|ました))|断(?:った|りました))')
+    _ME + _WHY + rf'(?:(?:(?P<task>{_TASK})(?:は|を)、?)?(?P<slot>{_PERIOD})、?(?P<yes>引き受け(?:た|ました))|断(?:った|りました))')
 PERIOD_REASON = re.compile(
-    r'(?:午前中?|午後|夕方|夜|一日中?|終日)(?:には?|は|ずっと)?'
-    r'(?:先約|別の予定|予定|授業|仕事|会議|用事|約束)(?:があった|が入っていた)'
+    r'(?:午前中?|午後|夕方|夜|一日中?|終日)(?:には?|は|からは?|ずっと)?'
+    r'(?:先約|別の予定|予定|授業|仕事|会議|打ち合わせ|用事|約束)(?:があった|が入っていた)'
     r'|(?:一日中?|丸一日|終日)(?:予定がなかった|空いていた)')
 
 
@@ -83,6 +83,8 @@ def time_reply(text):
         return
     if re.match('仮定|仮想|架空|訂正|例文|前者|後者|両方|片方|依頼|その|この', request['task']):
         return
+    if reply['task'] and reply['task'] != request['task']:
+        return
     why = reply['reason'] or ''
     if (why or not reply['slot']) and not PERIOD_REASON.fullmatch(why):
         return
@@ -99,7 +101,7 @@ def _period_comparison(explanations, settings):
     # Two environments can be contrasted only if each is unambiguous.
     shared = settings[0] if settings[0] == settings[1] else ''
     distinct = bool(all(settings) and not shared)
-    title = (shared + 'で' if shared else '') + f'{a.who}から{a.task}を頼まれたとき'
+    title = (shared + 'で' if shared and shared != '人間関係' else '') + f'{a.who}から{a.task}を頼まれたとき'
     both = bool(a.slot and b.slot)
     edge = '引き受けた時間の違い' if both else '依頼への返事の違い'
     criterion = (f'{a.task}を二度とも引き受けましたが、担当する時間は違いました。' if both
@@ -142,6 +144,14 @@ def _period_comparison(explanations, settings):
                   f'{reasons[1]}ときは{b.polite}。')
     else:
         detail = criterion + ''.join(details)
+    # State what stayed the same across the two choices only when
+    # each record explicitly explains the complementary hours. A
+    # meeting starting in the morning can continue into the afternoon.
+    if {a.period, b.period} == {'午前だけ', '午後だけ'} and all(
+            reason.startswith('午後') if row.period == '午前だけ'
+            else re.match(r'午前中?(?!中|から)', reason)
+            for row, reason in zip(pair, reasons, strict=True)):
+        detail += 'どちらのときも、ほかの予定と重ならない時間を選んでいます。'
     if len(title) > 60 or max(map(len, labels)) > 52 or len(brief) > 160:
         return
     return dict(title=title, criterion=criterion, description=brief, detail=detail, labels=labels,
@@ -469,6 +479,13 @@ def prefer_stated_reasons(cases):
     explained = {a.key for _, a in pairs if a and a.count}
     incomplete = {case.record for case, account in pairs
                   if account and not account.count and account.key in explained}
+    # A short reply may precede another record that says why the same
+    # person accepted this particular shift. Prefer that complete record,
+    # keeping its own citations, never transferring a reason across days.
+    periods = [(case, row) for case in cases if (row := time_reply(passage(case.roots)))]
+    explained_slots = {(row.who, row.task, row.period) for _, row in periods if row.reason}
+    incomplete.update(case.record for case, row in periods
+                      if not row.reason and (row.who, row.task, row.period) in explained_slots)
     return sorted(cases, key=lambda case: case.record in incomplete)
 
 

@@ -184,15 +184,17 @@ _WITHDRAWAL = re.compile(
 
 
 # Several reasons for one decision are not several decisions. Only a
-# pair has a 前者 and 後者. A triple needs an explicit count and ordinals.
+# pair has a 前者 and 後者. Longer lists need an explicit count and ordinals.
 _THREE_INDICES = (r'(?:一つ目|ひとつ目|[1１]つ目|最初の理由)', r'(?:二つ目|ふたつ目|[2２]つ目)', r'(?:三つ目|みっつ目|[3３]つ目)')
+_FOUR_INDICES = (*_THREE_INDICES, r'(?:四つ目|よっつ目|[4４]つ目)')
 _TWO_INDICES = (rf'(?:{_THREE_INDICES[0]}|前者)', rf'(?:{_THREE_INDICES[1]}|後者|もう一つ|もうひとつ|もう[1１]つ)')
-_INDEX = rf'(?:{_TWO_INDICES[0]}|{_TWO_INDICES[1]}|{_THREE_INDICES[2]})(?:の理由)?'
+_INDEX = rf'(?:{_TWO_INDICES[0]}|{_TWO_INDICES[1]}|{_THREE_INDICES[2]}|{_FOUR_INDICES[3]})(?:の理由)?'
 _TWO = r'(?:二つ|ふたつ|[2２]つ)'
 _THREE = r'(?:三つ|みっつ|[3３]つ)'
+_FOUR = r'(?:四つ|よっつ|[4４]つ)'
 _REASON_COUNT = re.compile(
     rf'(?:{_SELF}が)?{_OBJECT}(?P<action>{"|".join(_ACTIONS)})理由[はが]、?'
-    rf'(?P<count>{_TWO}|{_THREE})(?:あります|ありました|ある|です|でした)?[。\n]\s*')
+    rf'(?P<count>{_TWO}|{_THREE}|{_FOUR})(?:あります|ありました|ある|です|でした)?[。\n]\s*')
 _REASON_CLAUSE = rf'(?P<literal>(?P<reason>{_PAIR_REASON})から(?:です|だ|なんです)?(?:。|$))'
 _INDEXED = re.compile(rf'(?P<index>{_INDEX})[はが]、?' + _REASON_CLAUSE)
 _REPLACE_REASON = re.compile(
@@ -218,7 +220,7 @@ _JOINED = re.compile(_JOINED_START + rf'(?P<second>{_PAIR_REASON})'
     r'から(?:です|だ|なんです)?(?:。|$)')
 _DROP_REASON = re.compile(
     rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|'
-    rf'(?P<both>{_TWO}とも|両方(?:の理由)?|どちらも)|(?P<three>{_THREE}とも)|'
+    rf'(?P<both>{_TWO}とも|両方(?:の理由)?|どちらも)|(?P<three>{_THREE}とも)|(?P<four>{_FOUR}とも)|'
     rf'(?P<all>(?:理由[はを])?(?:全部|全て|すべて))|'
     rf'「(?P<old>{_PAIR_REASON})」(?:の(?:方|ほう|理由))?)'
     r'(?:だけ)?[はを]?、?(?:取り消し|取消し|撤回し|取り下げ)'
@@ -232,7 +234,7 @@ _SPOKEN_CHOICE = re.compile(
     rf'{_OBJECT}(?P<action>{"|".join(_ACTIONS)})(?:のは|理由は)、?'
     rf'(?P<reason>{_PAIR_REASON})から(?:です|だ|なんです)?(?:。|$)')
 _NUMBERED = re.compile(
-    rf'理由[はが]、?(?:{_TWO}|{_THREE})|{_INDEX}(?:[はがを]|だけ|取り消|取消|撤回|取り下げ)')
+    rf'理由[はが]、?(?:{_TWO}|{_THREE}|{_FOUR})|{_INDEX}(?:[はがを]|だけ|取り消|取消|撤回|取り下げ)')
 _NAMED_OTHER = re.compile(
     rf'(?:^|[。\n])\s*(?!{_SELF}が)[一-龠々ぁ-んァ-ヺー]{{1,12}}が'
     rf'{_TARGET}を(?:{"|".join(_ACTIONS)})(?:のは|理由は)')
@@ -272,6 +274,8 @@ def _listed_reasons(choice, text):
             return None
         if re.fullmatch(_THREE, header['count']):
             indices = _THREE_INDICES
+        elif re.fullmatch(_FOUR, header['count']):
+            indices = _FOUR_INDICES
         rest = text[header.end():]
     else:
         # 「…からです。もう一つは…」 supplies the first reason itself.
@@ -308,8 +312,8 @@ def _listed_reasons(choice, text):
         if not edit:
             return None
         rest = rest[edit.end():].lstrip()
-        if drop and (drop['all'] or drop['both'] or drop['three']):
-            if rest or (drop['both'] and len(items) != 2) or (drop['three'] and len(items) != 3):
+        if drop and (drop['all'] or drop['both'] or drop['three'] or drop['four']):
+            if rest or any(drop[key] and len(items) != n for n, key in enumerate(('both', 'three', 'four'), 2)):
                 return None
             return None, drop[0]
         old = edit.groupdict().get('old')
@@ -381,9 +385,17 @@ def _different_speakers(choice, text):
     return (value, personal) if value else None
 
 
+# A withdrawal can refer to the preceding explanation without naming
+# the decision again. Route uncertain forms away from verbatim reuse.
+_BARE_START = r'(?:[。！？!?]|\n)\s*(?:(?:これ|それ|今の説明|この理由|今の理由)[をは]?)?[、 ]?'
+_BARE_EDIT = re.compile(_BARE_START + r'(?:取り消|取消|撤回|取り下げ)')
+_BARE_WITHDRAWAL = re.compile(
+    _BARE_START + r'(?:取り消し|取消し|撤回し|取り下げ)(?:ます|た|ました|てください)。?$')
+
+
 def needs_choice_scope(text):
     named = _NAMED_CHOICE.findall(text)
-    return bool(_MAY_WITHDRAW.search(text) or named and (
+    return bool(_MAY_WITHDRAW.search(text) or _BARE_EDIT.search(text) or named and (
         len(named) > 1 or text.count('のは') >= 2 or _RETRACTION.search(text)
         or _NUMBERED.search(text) or _NAMED_OTHER.search(text) or _JOINED_HEAD.match(text.strip())))
 
@@ -418,6 +430,14 @@ def read_choice_reason(choice, explanation):
     if not build_emlis_safety_triage_decision(current_input=explanation).normal_observation_allowed:
         return None
     text = explanation.strip()
+    if _BARE_EDIT.search(text):
+        edit = _BARE_WITHDRAWAL.search(text)
+        if not edit or _NAMED_OTHER.search(text) or _NUMBERED.search(text):
+            return None
+        claim = text[:edit.start()].strip()
+        if _JOINED_HEAD.match(claim) or _RETRACTION.search(claim) or not _single_reason(choice, claim):
+            return None
+        return None, edit[0].lstrip('。！？!?').strip()
     if _NAMED_OTHER.search(text):
         return _different_speakers(choice, text)
     if _NUMBERED.search(text) or _JOINED_HEAD.match(text):

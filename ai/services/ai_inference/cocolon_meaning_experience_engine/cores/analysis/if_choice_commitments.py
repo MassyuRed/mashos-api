@@ -2196,8 +2196,12 @@ def _different_work_period(intent, text):
         if reply.period.startswith(slot):
             continue
         span = slot + (r'中?' if slot in ('午前', '一日') else '')
-        if re.search(rf'(?:{span}(?:の|も|は|に)?{role}を|{role}を{span}(?:も|まで)?|{span}も)'
-                     r'(?:(?:引き受け|務め)(?:る|ます|て|、)|担当(?:する|し(?:ます|て|、)))', text):
+        # Planning with the colleague on the other shift is different
+        # from taking that shift. Keep explicit negative statements too.
+        stated = rf'(?:{span}(?:の|からも?|も|は|に)?(?:私が|自分が)?{role}[をも]|{role}を{span}(?:からも?|も|まで)?)'
+        commitment = (r'(?:(?:引き受け|務め)(?:る|ます|て|、)|担当(?:する|し(?:ます|て|、)))'
+                      r'(?!(?:同僚|先輩|後輩|人|方|担当者|スタッフ|メンバー|予定はな|必要はな|つもりはな|必要はありま|つもりはありま))')
+        if re.search(rf'(?:{stated}|{span}も){commitment}|{stated}します(?=[。！、]|$)', text):
             return f'{reply.slot}引き受けた{reply.task}について、何から準備したいですか？'
 
 

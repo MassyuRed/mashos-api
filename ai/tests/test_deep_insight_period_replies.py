@@ -33,23 +33,34 @@ _CASES = [
 @pytest.mark.parametrize('record,quote,prompt,reason,action', _CASES)
 def test_issued_time_limited_reply_and_future_preference_have_distinct_evidence(
         choice_sql_source, monkeypatch, record, quote, prompt, reason, action):
+    _check_saved_answers(choice_sql_source, monkeypatch, record, quote, prompt, reason, action, _PREFERENCE)
+
+
+def test_recorded_choice_and_nonoverlap_preference_reach_both_plans(choice_sql_source, monkeypatch):
+    _check_saved_answers(
+        choice_sql_source, monkeypatch, '上司から司会を頼まれた。司会は午前だけ引き受けた。',
+        '司会は午前だけ引き受けた', '上司から司会を頼まれたとき、午前だけ引き受けたのはなぜですか？',
+        '午後から用事があったからです。', '司会を午前だけ引き受けました。', '自分の予定と重ならない範囲です。')
+
+
+def _check_saved_answers(choice_sql_source, monkeypatch, record, quote, prompt, reason, action, preference_answer):
     saved, call, answers = _save_deep_answers(
         choice_sql_source, monkeypatch, quote=quote, record_text=record, record_target=prompt,
         theme_name=_THEME, scene='favors', theme_angle='boundary', theme_body=_OLD_BODY,
-        answers_by_lane=[('records', reason), ('theme', _PREFERENCE)])
-    assert set(answers.values()) == {(prompt, reason), (_THEME_Q, _PREFERENCE)}
+        answers_by_lane=[('records', reason), ('theme', preference_answer)])
+    assert set(answers.values()) == {(prompt, reason), (_THEME_Q, preference_answer)}
     for tier in ('plus', 'premium'):
         _execute(choice_sql_source, 'update public.profiles set subscription_tier=$2 where id=$1', OWNER, tier)
         view = maps.map_response_for_renderer(asyncio.run(maps.ensure_map(OWNER, ensure=False)), 'semantic.v3')
         assert view['map_subscription_tier'] == tier and view['report_id'] == saved['report_id']
         decision, preference = view['meta']['overview']['primary_structures']
         assert decision['scope'] == 'in_this_record' and preference['scope'] == 'self_report'
-        assert preference['description'] == '自分の予定を変えずに済む範囲なら、頼み事を引き受けられそうです。'
+        assert preference['description'] == preference_answer.removesuffix('です。') + 'なら、頼み事を引き受けられそうです。'
         assert action + reason in decision['description']
         nodes = {n['node_ref']: n for n in view['meta']['nodes']}
         edge, = view['meta']['edges']
         assert nodes[edge['to_ref']]['explanation'] == record
-        for ref, expected in ((edge['from_ref'], reason), (preference['node_refs'][0], _PREFERENCE)):
+        for ref, expected in ((edge['from_ref'], reason), (preference['node_refs'][0], preference_answer)):
             evidence = call('analysis_cumulative_evidence', p_id=view['report_id'], p_node=ref)
             item, = maps._project_evidence(OWNER, evidence)
             question, original = answers[item['id']]
@@ -93,3 +104,27 @@ def test_previous_wording_and_route_reason_are_bound_to_the_entire_period(record
     for field in ('emlis_open_question', 'emlis_skipped_question'):
         prior = material(source(record, **{field: previous}))
         assert not run(prior, ask(quote=quote), 'そうしたのはなぜですか？')[0].candidate
+
+
+@pytest.mark.parametrize('phrase', ('司会は午前だけ引き受けた', '午前だけ、引き受けた'))
+def test_ask_about_the_given_hours_even_with_a_repeated_task(phrase):
+    record = '上司から司会を頼まれた。' + phrase + '。'
+    prompt = '上司から司会を頼まれたとき、午前だけ引き受けたのはなぜですか？'
+    result, _ = run(material(source(record)), ask(quote=phrase), 'そうしたのはなぜですか？')
+    assert result.candidate.text == prompt
+    start = record.index(phrase)
+    assert short._decision(record, prompt, start, start + len(phrase))
+    assert short._theme(_THEME, _THEME_Q, '自分の予定と重ならない範囲です。')[2] == '自分の予定と重ならない範囲'
+
+
+def test_the_time_before_an_appointment_is_not_a_preference_for_a_continuous_block():
+    topic = '日々の過ごし方'
+    intro = '自由に使える時間が少ない日、'
+    old = intro + '次の予定までに使える時間を見積もるために、何を確かめますか？'
+    new = intro + '次の予定までにどれくらい余裕があるか、何を見て判断しますか？'
+    assert THEME_DISPLAY_WORDING_CORRECTIONS[topic,old] == new
+    for q in (old,new):
+        for a in ('次の予定の開始時刻と移動時間', '移動と準備にかかる時間'):
+            assert short._theme(topic, q, a + 'を確認します。')[2] == a
+        assert short._theme(topic, q, '友達が移動時間を確認します。') is None
+        assert short._theme(topic, q, '予定は未定です。') is None

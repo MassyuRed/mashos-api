@@ -39,7 +39,9 @@ _BEDTIME = re.compile(
     r'|(?:[01]?[0-9]|2[0-3])[:：][0-5][0-9])(?:ごろ|頃|くらい|ぐらい)?(?:まで)?')
 _APPROX = r'(?:くらい|ぐらい|ほど|程度)?(?:まで)?'
 _RANGE = rf'(?:(?P<low>{_AMOUNT})[〜～~、])?(?P<high>{_AMOUNT})'
-_FAVOR_LIMIT = re.compile(r'(?:自分の|先に入れた|今ある)?予定を(?:変え|動かさ)ずに済む範囲')
+_FAVOR_LIMIT = re.compile(
+    r'(?:自分の|先に入れた|今ある)?予定を(?:変え|動かさ)ずに済む範囲'
+    r'|(?:(?:自分の|先に入れた|今ある)?予定|先約)と重ならない範囲')
 _TIME_LIMIT = re.compile(_RANGE + rf'(?:分|(?P<hours>時間)(?:(?P<half>半)|(?P<minutes>{_AMOUNT})分)?)' + _APPROX)
 _LONG_MINUTES = re.compile(r'[1-9１-９][0-9０-９]{2}分' + _APPROX)
 _RECONTACT_WAIT = re.compile(
@@ -804,13 +806,18 @@ def _single_theme(theme, question, text):
             return
     if matches('free_morning', 'change') and _MORNING_CHANGE.fullmatch(value):
         return '予定のない休日の朝', _MORNING_CHANGE_VALUE, value
-    if matches('between_tasks', 'cue') or matches('sleep', 'cue'):
+    short_day = matches('short_day', 'cue') and '次の予定まで' in issued
+    if matches('between_tasks', 'cue') or matches('sleep', 'cue') or short_day:
         # A cue for estimating time is neither a stated departure time nor
         # evidence that this person actually woke up or travelled then.
         cue = re.sub(r'を(?:確かめ|確認し|調べ)ます$', '', value)
         # In 移動と準備にかかる時間 the final noun belongs to the whole phrase.
         parts = [cue] if _GAP_CHECK.fullmatch(cue) else cue.split('と')
         if not 1 <= len(parts) <= 2 or len(parts) != len(set(parts)):
+            return
+        if short_day:
+            if all(_GAP_CHECK.fullmatch(s) for s in parts):
+                return '自由な時間が少ない日', '次の予定までにどれくらい余裕があるか確かめる手がかり', cue
             return
         if matches('between_tasks', 'cue'):
             if all(_GAP_CHECK.fullmatch(s) for s in parts):

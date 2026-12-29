@@ -165,3 +165,38 @@ def test_later_observation_keeps_the_declining_person_and_the_two_occasions_dist
     attributed = draft.replace('一人で', '母が一人で')
     assert receive(note='母が' + reasons, text=attributed) == attributed
     assert receive(text=draft + 'そう言われました。') == draft + 'そう言われました。'
+
+
+FOUR = '家で休みたかった'
+FOUR_REASONS = TRIPLE.replace('三つあります', '四つあります') + f'四つ目は、{FOUR}からです。'
+
+
+@pytest.mark.parametrize('ending, expected', [
+    ('', (ONE, TWO, THREE, FOUR)),
+    ('四つ目だけ撤回します。', (ONE, TWO, THREE)),
+    ('４つ目を取り消します。三つ目を撤回します。', (ONE, TWO)),
+    ('二つ目を撤回します。四つ目を取り消します。二つ目を直前に戻します。', (ONE, TWO, THREE)),
+    ('四つ目を取り消します。今の取り消しを取り消します。', (ONE, TWO, THREE, FOUR)),
+    ('よっつ目を撤回しました。' + REVISE, (NEW, TWO, THREE)),
+])
+def test_four_independent_reasons(ending, expected):
+    check(FOUR_REASONS + ending, expected)
+
+
+@pytest.mark.parametrize('ending', ['後者だけ取り消します。', '三つとも撤回します。', '五つ目だけ撤回します。'])
+def test_ambiguous_list_instruction_is_not_guessed(ending):
+    check(FOUR_REASONS + ending)
+
+
+def test_remove_four_reasons_without_removing_the_decision():
+    check(FOUR_REASONS + '４つとも取り下げます。', withdrawal=True)
+
+
+@pytest.mark.parametrize('ending', ['撤回します。', 'これは取り消します。', 'それを取り下げました。', '今の理由を撤回します。'])
+def test_withdraw_a_single_explanation_without_repeating_the_subject(ending):
+    check(f'当番を断ったのは、{ONE}からです。' + ending, withdrawal=True)
+
+
+@pytest.mark.parametrize('ending', ['撤回しますか？', '取り消しません。', 'それを撤回しそうです。'])
+def test_dont_assume_the_meaning_of_an_uncertain_edit(ending):
+    check(f'当番を断ったのは、{ONE}からです。' + ending)
