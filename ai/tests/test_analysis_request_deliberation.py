@@ -13,7 +13,7 @@ from analysis_plan_source_choices import restore_view
 from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
 from test_analysis_cumulative import OWNER
 from test_analysis_cumulative_model_source import sql_source  # noqa: F401
-from test_analysis_merge_scoped_commitments import choice_sql_source  # noqa: F401
+from test_analysis_merge_scoped_commitments import _map_owner_consent as _map_owner_consent, choice_sql_source as choice_sql_source
 from test_analysis_ordinary_structures import DINNER_INVITATIONS, SUPPORT_SETTINGS, _choices_for_view, _recorded_pairs
 from test_analysis_v24_direct_capacity_recovery import bind_reply
 

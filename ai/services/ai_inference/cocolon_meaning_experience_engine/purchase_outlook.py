@@ -22,6 +22,7 @@ _BUY = re.compile(
     r"オーブン|自転車|編み機|裁縫道具|スケッチブック|画材|絵の具|万年筆)を(?:買った|買いました|購入した|購入しました)"
 )
 _LEVEL = {"weak": "少し", "medium": "", "strong": "とても"}
+_STRINGS_AND_KEYS = {"ピアノ", "電子ピアノ", "キーボード", "ギター", "バイオリン"}
 _AUDIO = {"録音機", "レコーダー", "マイク"}
 _CAMERA = {"カメラ", "デジカメ", "一眼レフ", "一眼レフカメラ"}
 _SHOOTING = (
@@ -51,6 +52,7 @@ _CAUSE = re.compile(
 )
 _PART = r"[ぁ-んァ-ヶー一-龥々〇0-9０-９]{0,38}"
 _HOPE = re.compile(
+    r"(?P<song>[ぁ-んァ-ヶー一-龥々〇0-9０-９]{1,32}を)弾(?:きたい|いてみたい)(?:です)?|"
     rf"(?P<aim>{_PART}(?:作る|縫う|撮る|弾く|織る|使う|描く|印刷する|録音する|練習する|できる|使える|作れる|弾ける|試す|乗る))(?:こと(?:です)?)?|"
     rf"(?P<reason>{_PART}(?:み|し|作り|織り|撮り|描き|縫い|使い|弾き|続け|乗り)たかった)(?:から|ので)?(?:です)?|{_UNKNOWN}"
 )
@@ -181,6 +183,29 @@ def _camera_answer(item, rows, phrase):
     return phrase
 
 
+# Short answers such as "週末に30分ずつ" describe a hoped-for pace,
+# not an accomplished practice session, or the reason for buying.
+_PRACTICE_SLOT = re.compile(
+    r"(?P<time>(?:(?:毎朝|毎晩|毎日|平日|週末|休日|休みの日|朝|夜|土日|土曜日|日曜日|"
+    r"仕事のあと|学校のあと|寝る前|一日|[1１]日|週に[1-7１-７一二三四五六七]回)(?:に|は|、)?"
+    r"|(?:週末|休日|平日)の(?:朝|夜)に?)"
+    r"(?:[1-9１-９][0-9０-９]?分|[1-9１-９一二三四五六七八九]時間(?:半)?|十分|十五分|三十分|少し)"
+    r"(?:ずつ|くらい|ぐらい|程度)?)"
+    r"(?:です|練習したい(?:です)?|弾きたい(?:です)?)?"
+)
+
+
+def _practice(item, rows):
+    if not rows or item.tool not in _STRINGS_AND_KEYS or not item.joy.endswith("楽しみ"):
+        return False
+    concern = item.focus or rows[0]["focus"] or ""
+    return concern in ("練習の時間が取れるか", "練習する時間が取れるか", "練習できるか", "続けられるか")
+
+
+def _music_aim(row):
+    return row["song"] + "弾く" if row["song"] else row["aim"]
+
+
 def answers_for(item, answers):
     if not item or not 1 <= len(answers) <= 3:
         return
@@ -192,6 +217,9 @@ def answers_for(item, answers):
             return
         phrase = answer.strip().rstrip("。．.！!")
         phrase = _camera_answer(item, result, phrase)
+        if pattern is _STEP and _practice(item, result) and (_music_aim(result[1]) or "").endswith("を弾く"):
+            if slot := _PRACTICE_SLOT.fullmatch(phrase):
+                phrase = slot["time"].replace("、", "") + "練習したい"
         # Only the answer to the second question expresses this hope.
         # A wish is neither a past purchase reason nor a completed recording.
         if (pattern is _HOPE and item.tool in _AUDIO and item.joy.endswith("楽しみ")
@@ -206,8 +234,13 @@ def answers_for(item, answers):
             return
         if pattern is _CONCERN and m["focus"] and re.fullmatch(_SHOOTING, m["focus"]) and item.tool not in _CAMERA:
             return
+        if pattern is _HOPE and m["song"] and not _practice(item, result):
+            return
         if pattern in (_HOPE, _STEP) and not m["unknown"]:
             subject = _PACE.sub("", phrase, count=1) if pace else phrase
+            if pattern is _STEP and _practice(item, result) and _PRACTICE_SLOT.fullmatch(phrase):
+                # Time markers can contain は. Their owner is the writer.
+                subject = "練習したい"
             if not subject or _OTHER.search(subject):
                 return
         result.append(m)
@@ -237,6 +270,12 @@ def prompt(scene, rows):
                 return None
             return "pending_priority", "最初に録音するとき、どんなふうに試してみたいですか？"
         return "pending_priority", "録音するとき、まず試してみたいことはありますか？"
+    if _practice(item, rows) and rows[1]["song"]:
+        # Only the newly supported wish uses this wording. Old prompts
+        # for "弾くことです" must remain answerable on replay.
+        if re.search(r"毎朝|毎日|毎晩|毎週|週末|休日|[分時]間?ずつ|週に", rows[1]["song"]):
+            return None
+        return "pending_priority", f"{item.tool}の練習には、いつ、どのくらいの時間を取りたいですか？"
     if "時間" in focus or "続け" in focus:
         return "pending_priority", "どんなペースで続けていけたらいいと思いますか？"
     if "設定" in focus:
@@ -400,7 +439,7 @@ def _compose(item, rows, setting, past):
 
     cause = rows[0]["reason"] if item.focus else ""
     reason = rows[1]["reason"] if len(rows) > 1 else ""
-    aim = rows[1]["aim"] if len(rows) > 1 else ""
+    aim = _music_aim(rows[1]) if len(rows) > 1 else ""
     step = rows[2]["step"] if len(rows) == 3 else ""
     if cause:
         concern = (
@@ -409,6 +448,15 @@ def _compose(item, rows, setting, past):
             + concern
         )
     positive = (reason + "だけに、" if reason else aim + "のが" if aim else "") + joy
+    if (_practice(item, rows) and item.first == "喜び" and not cause and worry == "少し不安"
+            and (len(rows) == 1 or (aim and aim.endswith("を弾く") and step and _PRACTICE_SLOT.fullmatch(step)))):
+        if step:
+            wish = step.removesuffix("練習したい")
+            follow = f"{wish}、{item.tool}を弾く時間が取れるといいですね。"
+        else:
+            follow = f"{item.tool}を楽しめる時間が見つかりますように。"
+        return (opening + "んですね。\n\n" + positive + "な一方で、"
+                + focus + "という少しの不安もあるのですね。\n\n" + follow)
     if (
         item.tool in _CAMERA and looking and item.first == "喜び" and not cause
         and re.fullmatch(_SHOOTING, focus) and worry == "少し不安"
@@ -645,7 +693,7 @@ def chart(current, reply, comparison, score):
 def with_choice_context(current, reply, context):
     """Keep the verified purchase comparison beside the decision it explains."""
     item = read(current or {})
-    if not item or item.tool not in (_CAMERA | _AUDIO) or not re.fullmatch(_PICKUP + "だった", item.why):
+    if not item or item.tool not in (_CAMERA | _AUDIO | _STRINGS_AND_KEYS) or not re.fullmatch(_PICKUP + "だった", item.why):
         return
     paragraphs = reply.split("\n\n")
     if (len(paragraphs) == 3 and "を買わなかったときは" in context

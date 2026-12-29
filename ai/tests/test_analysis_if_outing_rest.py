@@ -129,3 +129,35 @@ def test_rest_length_is_neither_a_reply_deadline_nor_a_walk_length(phrase, rest,
 def test_rest_does_not_move_between_actors_events_and_activities(phrase):
     from cocolon_meaning_experience_engine.cores.analysis.if_invitation_reply import _balance_rest
     assert not _balance_rest(WALK.replace('行きたいけど、一人で休む時間もほしい', phrase), PLANS)
+
+
+@pytest.mark.parametrize('phrase,rest', [
+    ('行きたい。でも、帰宅後は一人で休む時間を30分は取りたい', '帰ってから一人で30分は休'),
+    ('行きたいけど、一人で休む時間も30分ほしい', '一人で30分休'),
+    ('行きたいけど、帰ったら30分は休みたい', '帰ってから30分は休'),
+    ('散歩には行きたいけど、帰ってから家で1時間30分休みたい', '帰ってから家で1時間30分休'),
+    ('帰宅後に休む時間が最低でも三十分はほしい。ただ、散歩には行きたい', '帰ってから最低でも三十分は休'),
+    ('帰ってから一人で休む時間を一時間十五分ほど確保したいけど、散歩には行きたい', '帰ってから一人で一時間十五分ほど休'),
+])
+def test_time_to_set_aside_for_rest_is_not_time_spent_walking(phrase, rest):
+    wish = WALK.replace('行きたいけど、一人で休む時間もほしい', phrase)
+    data = propose(PLANS, wish=wish).artifact.to_storage()
+    restored = if_route.from_storage(data, authenticated_owner_scope=OWNER)
+    assert restored.to_storage() == data
+    cards = restored.safe_projection(authenticated_owner_scope=OWNER)['scenarios']
+    assert len(cards) == 3
+    for card in cards:
+        question = card['nodes'][1]['visible_label']
+        assert question.count(rest) == 1 and '行きたいかどうか' not in question
+        assert '今日中に' in question and '17時までに' in question and '来週末の散歩' in question
+        assert question in data['content_text'] and '明日' not in question
+
+
+@pytest.mark.parametrize('phrase', [
+    '行きたいけど、姉が帰ったら30分は休みたい', '行きたいけど、帰ったら休む時間を30分取りたくない',
+    '行きたいけど、帰ったら最低でも30分ほど休みたい', '行きたいけど、帰ったら1時間60分休みたい',
+    '行きたいけど、帰宅後は食事の時間を30分ほしい', '休む時間も30分取れた。散歩には行きたい',
+])
+def test_only_a_complete_rest_preference_can_be_used(phrase):
+    from cocolon_meaning_experience_engine.cores.analysis.if_invitation_reply import _balance_rest
+    assert not _balance_rest(WALK.replace('行きたいけど、一人で休む時間もほしい', phrase), PLANS)

@@ -132,6 +132,8 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     '織り機を買ったのは、家でも練習したかったからです。',
     '織り機を買ったのは、贈りたかったからです。ミシンを買ったのは、服を作りたかったからです。'
     '訂正、織り機を買ったのは、布を織りたかったからです。正確には、織り機を買ったのは、家でも練習したかったからです。',
+    '織り機を買ったのは、贈りたかったからです。ミシンを買ったのは、服を作りたかったからです。'
+    '訂正、織り機の方は、家でも練習したかったからです。',
     '贈りたかったので、私は織り機を買いました。服を作りたかったので、ミシンを買いました。'
     '訂正、家でも練習したかったので、私は織り機を買いました。',
     '家でも練習したくて、織り機を買いました。',
@@ -173,7 +175,8 @@ def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_sourc
     monkeypatch.setattr('supabase_client.sb_get', saved_nodes)
 
     async def writer(material):
-        text = ('家でも練習したくて、織り機を買ったんですね。' if material.eius_reread
+        text = ('贈りたくて、織り機を買ったんですね。' if material.eius_reread and '織り機の方は' in note else
+                '家でも練習したくて、織り機を買ったんですね。' if material.eius_reread
                 else '専用のシャトルを店頭で受け取れるので、織り機を買ったんですね。')
         return NaturalReply(text, 'synthetic', material.source_prefix_ref)
 

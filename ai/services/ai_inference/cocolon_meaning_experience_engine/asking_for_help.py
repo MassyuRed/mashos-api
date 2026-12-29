@@ -7,7 +7,9 @@ import re
 from dataclasses import dataclass
 
 from .observation_setting import _single_setting
-from .spoken_words import _PERSON, _bound, _person
+from .spoken_words import _PERSON as _KNOWN_PEOPLE, _bound, _person
+
+_PERSON = _KNOWN_PEOPLE + r"|妹|弟"
 
 _JOB = (
     r"(?:(?:資料|書類|報告書|レポート|企画書|原稿|宿題|イベント|会議|発表|引っ越し|引越し|食事|夕飯|明日|今日|週末)の)?"
@@ -21,18 +23,41 @@ _EVENT = re.compile(
     r"(?P<talk>相談し(?:た|ました))|"
     rf"(?:(?P<done>{_JOB})を)?(?P<help>手伝って|助けて)もら(?:った|いました))"
 )
+# A bare worry doesn't say what went wrong. A self-directed question
+# about the other person also isn't a report of how they felt.
+_DOUBTS = {
+    "迷惑だった": "迷惑ではなかったか",
+    "迷惑じゃなかった": "迷惑じゃなかったか",
+    "迷惑をかけた": "迷惑をかけなかったか",
+    "迷惑をかけちゃった": "迷惑をかけなかったか",
+    "迷惑をかけてない": "迷惑をかけていないか",
+    "迷惑をかけていない": "迷惑をかけていないか",
+    "負担になった": "負担にならなかったか",
+    "負担になってない": "負担になっていないか",
+    "負担になっていない": "負担になっていないか",
+    "負担をかけてない": "負担をかけていないか",
+    "負担をかけていない": "負担をかけていないか",
+    "無理させた": "無理をさせなかったか",
+    "無理させちゃった": "無理をさせなかったか",
+    "無理をさせちゃった": "無理をさせなかったか",
+    "無理をさせてない": "無理をさせていないか",
+    "無理をさせていない": "無理をさせていないか",
+}
+_DOUBT = re.compile(
+    rf"(?:(?P<who>{_PERSON})に)?(?P<question>{'|'.join(map(re.escape, _DOUBTS))})かな[ぁあ]?"
+)
 _CARE = re.compile(
-    rf"(?:(?P<who>{_PERSON})に)?(?P<focus>負担をかけてい?ないか|負担をかけなかったか|"
+    rf"(?:(?:(?P<who>{_PERSON})に)?(?P<focus>負担をかけてい?ないか|負担をかけなかったか|"
     r"負担になってい?ないか|負担にならなかったか|無理をさせてい?ないか|無理をさせなかったか|"
     r"迷惑をかけてい?ないか|迷惑をかけなかったか|迷惑じゃなかったか|迷惑ではなかったか)"
-    r"(?:どうか)?が?[、，,]?(?P<degree>少し|ちょっと|とても|すごく)?(?P<word>心配|不安)(?:です|だ)?"
+    r"(?:どうか)?が?[、，,]?)?(?P<degree>少し|ちょっと|とても|すごく)?(?P<word>心配|不安)(?:です|だ)?"
 )
 _CALM = re.compile(
     r"(?P<link>頼めて|お願いできて|相談できて|手伝ってもらえて|助けてもらえて)?[、，,]?"
-    r"(?P<degree>少し|ちょっと|とても|すごく)?(?P<word>ほっと|ホッと|安心)(?:した|しました)"
+    r"(?P<degree>少し|ちょっと|とても|すごく)?(?P<word>ほっと|ホッと|安心)(?:した|しました)(?:のも本当(?:です)?)?"
 )
 _SPLIT = re.compile(
-    r"(?:けれども?|けど|[。．.！!]\s*(?:でも|ただ|けれども?|けど)?)[、，,]?\s*"
+    r"(?:けれども?|けど|(?:[。．.！!]|\n)\s*(?:でも|ただ|だけど|けれども?|けど)?)[、，,]?\s*"
 )
 _DEGREE = {"weak": "少し", "medium": "", "strong": "とても"}
 
@@ -46,11 +71,15 @@ class Request:
     calm: str
     focus: str
     worry: str
+    worry_first: bool
+    doubt: str
 
     @property
     def who(self):
         return {
             "同僚": "同僚の方",
+            "妹": "妹さん",
+            "弟": "弟さん",
             "夫": "ご主人",
             "妻": "奥さん",
             "相手": "相手の方",
@@ -70,18 +99,26 @@ def parts(memo, action):
     memo = memo.strip().rstrip("。．.！!")
     if not action:
         chunks = re.split(r"[。．.！!]\s*|\n+", memo, maxsplit=1)
-        if len(chunks) == 2 and _EVENT.fullmatch(chunks[0]):
-            return chunks[1], chunks[0]
+        if len(chunks) == 2:
+            if _EVENT.fullmatch(chunks[0]):
+                return chunks[1], chunks[0]
+            last = re.split(r"[。．.！!]\s*|\n+", memo)
+            if _EVENT.fullmatch(last[-1]):
+                return memo[: -len(last[-1])].rstrip().rstrip("。．.！!"), last[-1]
     return memo, action
 
 
 def _parse(memo, action, current=None):
     event = _EVENT.fullmatch(action)
-    halves = _SPLIT.split(memo)
+    halves = _SPLIT.split(memo.removesuffix("けど"))
     if not event or len(halves) != 2:
         return
     calm = _CALM.fullmatch(halves[0])
-    worry = _CARE.fullmatch(halves[1])
+    worry_first = calm is None
+    if worry_first:
+        calm = _CALM.fullmatch(halves[1])
+    other = halves[0] if worry_first else halves[1]
+    worry = _CARE.fullmatch(other) or _DOUBT.fullmatch(other)
     if not calm or not worry or worry["who"] not in (None, event["who"]):
         return
     if event["verb"]:
@@ -106,7 +143,15 @@ def _parse(memo, action, current=None):
         levels = {d.get("type"): _DEGREE.get(d.get("strength")) for d in details}
         if levels.keys() != {"平穏", "不安"} or None in levels.values():
             return
+    focus = worry.groupdict().get("focus")
+    if question := worry.groupdict().get("question"):
+        focus = _DOUBTS[question]
+    if not focus and not calm["link"]:
+        return
     for mood, clause in (("平穏", calm), ("不安", worry)):
+        if "degree" not in clause.groupdict():
+            levels.setdefault(mood, "")
+            continue
         explicit = {"すごく": "とても", "ちょっと": "少し"}.get(
             clause["degree"], clause["degree"] or ""
         )
@@ -119,8 +164,10 @@ def _parse(memo, action, current=None):
         action,
         calm["link"] or "",
         levels["平穏"] + calm["word"].replace("ホッと", "ほっと") + "した",
-        worry["focus"],
-        levels["不安"] + worry["word"],
+        focus or "",
+        levels["不安"] + worry.groupdict().get("word", "心配"),
+        worry_first,
+        other if question and not worry["who"] else "",
     )
 
 
@@ -140,7 +187,9 @@ def experience(memo, action):
 
     memo, action = parts(memo, action)
     if item := _parse(memo, action):
-        if "負担" in item.focus:
+        if not item.focus:
+            ask = f"{item.event()}ことについて、何が気になっていますか？"
+        elif "負担" in item.focus:
             ask = f"{item.who}の負担が気になったきっかけは、何かありましたか？"
         elif "迷惑" in item.focus:
             ask = f"{item.who}に迷惑をかけたかもしれないと感じたのは、どんなことからですか？"
@@ -163,6 +212,8 @@ _UNKNOWN = (
 # A report about the other person may be an impression. Never change
 # 忙しそうだった to 忙しかった, or identify a different person as the helper.
 _CUE = re.compile(
+    r"(?:(?P<unsure>(?:まだ|今は)?(?:よく)?(?:わか|分か)(?:らない|りません)(?:です)?)"
+    r"(?:けれども?|けど|が|[。．.]\s*でも)[、，,]?\s*)?"
     rf"(?:(?P<who>{_PERSON}|その人)(?P<particle>にも|は|の|が|も|に)?)?"
     r"(?P<cue>(?:最近|とても|すごく|少し|いつも|かなり|その日も|その日は)?"
     r"(?:忙し(?:い|かった|そうだ|そうだった|そうにしていた)|疲れていた|疲れている|疲れた様子だった|"
@@ -209,8 +260,32 @@ def rows(scene, answers):
             item.actor,
         ):
             return
+        if match.groupdict().get("unsure") and not match["who"]:
+            return
         result.append(match)
     return result
+
+
+def qualified_cue(scene, answers, spans):
+    """Keep the uncertainty with the named detail even across a full stop."""
+    if (
+        scene.task_verb != "asking_for_help"
+        or len(answers) != 1
+        or len(spans) not in (2, 3)
+    ):
+        return False
+    evidence = rows(scene, answers)
+    if not evidence or not evidence[0]["unsure"]:
+        return False
+    detail = evidence[0]
+    first = detail["unsure"]
+    last = detail.string[detail.start("who") :]
+    contents = tuple(s.raw_text for s in spans)
+    return contents in (
+        (first, "でも", last),
+        (first, "でも" + last),
+        (first, "でも、" + last),
+    )
 
 
 def prompt(scene, answers):
@@ -347,6 +422,16 @@ def _event(item, setting):
             "恋愛": "恋愛",
         }.get(setting, "")
         return (subject + "のことで" if subject else "") + item.event(link=True)
+    if (
+        job
+        and setting in ("趣味", "学習")
+        and job.startswith(("資料", "発表", "イベント", "会議", "受付", "練習", "課題"))
+    ):
+        return (
+            item.event(setting, link=True)
+            .replace("勉強のことで、", "勉強で、")
+            .replace("趣味のことで、", "趣味で、")
+        )
     if job:
         return f"{job}{item.who}に{item.link or item.action}"
     return item.event(setting, link=True)
@@ -355,6 +440,8 @@ def _event(item, setting):
 def _follow(wish, who):
     if not wish:
         return ""
+    if wish in ("ありがとうと伝えたい", "お礼を言いたい", "お礼を伝えたい"):
+        return f"{who}に「ありがとう」の気持ちが届くといいですね。"
     if wish == "都合を聞きたい":
         return f"{who}の都合を聞けるといいですね。"
     if wish.endswith("ほしい"):
@@ -379,7 +466,7 @@ def _compose(item, setting, evidence, earlier):
     event = _event(item, setting)
     calm = item.calm
     focus = item.focus.replace("てないか", "ていないか")
-    concern = focus + "、" + item.worry
+    concern = (focus + "、" if focus else "") + item.worry
     lead = earlier + ("今回は、" if earlier else "")
     if item.link:
         start = event + "、" + calm
@@ -388,12 +475,44 @@ def _compose(item, setting, evidence, earlier):
     else:
         start = event + "ときは、" + calm
     if not facts.get("cue"):
+        if evidence and evidence[0]["unknown"]:
+            return (
+                lead
+                + start
+                + "けれど、"
+                + concern
+                + "でもあるんですね。今は、きっかけがはっきりしなくても大丈夫です。"
+            )
+        if item.doubt:
+            # Keep the inner question in the writer's own voice; never
+            # attribute the words (or a judgement) to the person asked.
+            if item.action.endswith("もらった"):
+                return f"{lead}{start}んですね。「{item.doubt}」と、{item.who}のことが{item.worry}ですよね。"
+            if item.worry_first:
+                return (
+                    f"{lead}{start}けれど、「{item.doubt}」と{item.worry}な気持ちもあるんですね。"
+                )
+            return (
+                f"{lead}{start}ものの、「{item.doubt}」と{item.worry}でもあるんですね。"
+            )
+        if item.worry_first:
+            if not focus:
+                return f"{lead}{item.worry}もあるけれど、{start}んですね。"
+            if item.action == "相談した":
+                if focus.startswith("負担にな"):
+                    return f"{lead}{start}けれど、{item.who}の{concern}なんですね。"
+                return f"{lead}{start}けれど、{concern}なんですね。"
+            if item.action.endswith("もらった"):
+                return f"{lead}{start}んですね。{concern}な気持ちも伝わってきました。"
+            return f"{lead}{start}一方で、{concern}なんですね。"
+        if not focus:
+            return f"{lead}{start}けれど、{item.worry}でもあるんですね。"
         if item.action == "相談した":
             person = item.who + (
                 "の"
                 if focus.startswith("負担にな")
                 else "にとって"
-                if focus.startswith("迷惑じゃ")
+                if focus.startswith(("迷惑じゃ", "迷惑では"))
                 else "に"
             )
             if item.worry.startswith("とても"):
@@ -410,11 +529,26 @@ def _compose(item, setting, evidence, earlier):
     particle = cue["particle"] or "が"
     subject = item.who + ("が" if particle == "は" else particle) if cue["who"] else ""
     detail = subject + cue["cue"]
-    why = facts.get("why")
+    why = (
+        facts.get("why", "")
+        .replace("私だけ", "ご自身だけ")
+        .replace("私では", "ご自身では")
+    )
+    if why.startswith(("私で", "私じゃ", "私だと")):
+        why = "ご自身" + why[1:]
     if why:
-        if start.startswith("お仕事で、") and item.link:
-            lead += "お仕事で、"
-            start = start.removeprefix("お仕事で、")
+        if item.link:
+            for environment in (
+                "お仕事で、",
+                "勉強で、",
+                "趣味で、",
+                "お仕事のことで",
+                "勉強のことで",
+            ):
+                if start.startswith(environment):
+                    lead += environment.rstrip("、") + "、"
+                    start = start.removeprefix(environment)
+                    break
         if item.action == "相談した" and not item.link:
             topic, verb = event.split(item.who + "に", 1)
             start = f"{topic}{why}ときに{item.who}に{verb}んですね。{calm}けれど、"
@@ -427,6 +561,47 @@ def _compose(item, setting, evidence, earlier):
     wish = facts.get("wish", "")
     if wish and evidence[-1]["who"] == item.actor:
         wish = wish.replace(item.actor + "の", item.who + "の", 1)
+    if cue["unsure"]:
+        # A detail after "I don't know" is context, not a confirmed reason.
+        if focus:
+            other = cue["cue"]
+            if other and other.endswith("近い") and cue["particle"] == "も":
+                care = f"{item.who}も{other}中で、{concern}ですよね。"
+            elif cue["cue"].endswith(("疲れていた", "忙しそうだった")):
+                care = f"{detail}ときのことを思うと、{concern}ですよね。"
+            else:
+                care = f"{detail}んですね。{concern}という気持ちもあるのですね。"
+            return lead + start + care + _follow(wish, item.who)
+        return (
+            lead
+            + start
+            + f"{detail}んですね。何が気になるのかは、まだ分からないけれど、{item.worry}な気持ちもあるのですね。"
+            + _follow(wish, item.who)
+        )
+    if not focus:
+        return (
+            lead
+            + start
+            + f"{detail}ことが、{item.worry}なんですね。"
+            + _follow(wish, item.who)
+        )
+    if item.doubt and cue["who"] and item.link and not why:
+        if cue["cue"].endswith("忙しそうだった"):
+            return f"{lead}{event}、{calm}けれど、{detail}ので、「{item.doubt}」と{item.worry}にもなりますよね。"
+        if cue["cue"].endswith("近かった"):
+            return f"{lead}{detail}んですね。{event}、{calm}ものの、「{item.doubt}」と{item.worry}でもあるんですね。"
+    if (
+        item.worry_first
+        and cue["who"]
+        and cue["cue"].endswith("忙しそうだった")
+        and not why
+    ):
+        return (
+            lead
+            + f"{detail}んですね。{event}"
+            + ("、" if item.link else "ときは、")
+            + f"{calm}けれど、{concern}ですよね。"
+        )
     # When the other person has their own deadline, the worry belongs
     # to the writer. Keep its strength without turning it into an outcome.
     if (
@@ -499,7 +674,7 @@ def _compose(item, setting, evidence, earlier):
                 + concern
                 + "でもあるんですね。"
             )
-        care = f"{cue['cue']}{item.who}に{concern}にもなりますよね。"
+        care = f"{cue['cue']}{item.who}に{concern}ですよね。"
     elif cue["cue"].endswith(("そうだった", "疲れていた", "遅くなった")):
         care = f"{detail}ことを思うと、{concern}ですよね。"
     else:

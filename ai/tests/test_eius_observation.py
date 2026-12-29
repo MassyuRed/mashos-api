@@ -174,6 +174,45 @@ def test_unexplained_disagreement_and_duplicates(client_case):
     assert request(dict(body, idempotency_key="second"), path)["state"] == "ready"
 
 
+@pytest.mark.parametrize("tier", ["plus", "premium"])
+def test_uncertainty_then_an_explanation_about_one_decision(client_case, qdb, tier):
+    request, start, user, parent, service, calls = client_case
+    memo = "別の仕事が入ったので、私は当番を断りました。"
+    assert "code" not in qdb.query("update public.emotions set memo=$2 where id=$1", [parent, memo])
+    path, body = start(tier)
+    first = dict(body, explanation="違います。今はまだうまく言えません。")
+    awaiting = request(first, path)
+    assert awaiting["state"] == "needs_detail" and awaiting["reply_text"] is None
+    assert request(first, path) == awaiting and len(calls) == 1
+    assert run(updates.read_context(user, [parent]))[0]["disputed"]
+    kept = "当番の方は、一人で休みたかったからです。"
+    explanation = ("当番を断ったのは、出かけたかったからです。係を引き受けたのは、経験を積みたかったからです。"
+                   "訂正、" + kept)
+
+    async def writer(material):
+        calls.append(material)
+        draft = "出かけたくて、当番を断ったんですね。" if material.eius_reread else "今回は別の仕事が入ったんですね。"
+        return NaturalReply(draft, "synthetic", material.source_prefix_ref)
+
+    service.natural_reply_source = writer
+    update = dict(body, explanation=explanation, idempotency_key="later-explanation")
+    saved = request(update, path)
+    assert saved["state"] == "ready" and saved["reply_text"] == "一人で休みたくて、当番を断ったんですね。"
+    assert request(update, path) == saved and request()["items"] == [saved, awaiting]
+    assert saved["explanation"] == explanation and len(calls) == 2
+    later = str(uuid4())
+    assert "code" not in qdb.query(
+        "insert into public.emotions values ($1,$2,now() at time zone 'UTC',$3,'',array['仕事'],array['平穏'],$4)",
+        [later, user, memo, json.dumps([dict(type="平穏", strength="medium")])])
+    assert run(service.start(user, later))["current_observation"]
+    context, = json.loads(calls[-1].eius_context_json)
+    assert context["person_explanation"] == kept
+    assert "出かけたい" not in str(run(service.get(user, later)))
+    url = "/emlis/interpretation-updates/" + saved["id"]
+    assert request(dict(action="pause", expected_revision=saved["revision"]), url)["ok"]
+    assert not run(service.get(user, later))["current_observation"]
+
+
 def test_no_free_write_even_through_legacy_post(client_case):
     request, start, _, _, _, calls = client_case
     path, body = start("free")

@@ -191,6 +191,7 @@ _TASK = re.compile(
     r"(?P<action>頼|依頼|相談|確認|見直|見せ|連絡|誘|参加|出席|申し込|応募|手伝|引き受け|断|選|買|見送|行[っきかく]|し(?=[たてまな]))")
 _NEGATED_TASK = re.compile(
     r"(?:頼まれ?|誘われ?|断ら|買わ|選ば|見送ら|手伝わ|引き受け|見直さ|見せ|行か|申し込ま|し)(?:ない|なかった|ず)"
+    r"|(?:頼んで|頼まれて|依頼して|依頼されて)(?:い?(?:ない|なかった)|いません)"
     r"|(?:頼み|頼まれ|誘い|誘われ|断り|買い|選び|見送り|手伝い|引き受け|見直し|見せ|行き|申し込み|し)ません"
     r"|(?:依頼|相談|確認|連絡|参加|出席|応募)(?:し|され)(?:ない|なかった|ず|ません)")
 _PLANNED_TASK = re.compile(
@@ -232,6 +233,26 @@ def _assigned_tasks(text):
         if actors:
             assigned.update((actors, task) for task in _tasks(part))
     return assigned
+
+
+_REQUEST_REPLY = re.compile(
+    rf"(?P<who>{_NOUN}(?:さん|くん|ちゃん)?|友だち|子ども)(?:から|に)、?"
+    r"(?P<what>[一-龯々ぁ-んァ-ヺーＡ-Ｚａ-ｚA-Za-z0-9０-９]{1,64})"
+    r"を(?:頼まれ|依頼され)(?:て、?|、|(?:た|ました)(?:。\s*|(?:ので|けど|けれども?|が)、?))"
+    r"(?:(?:私|わたし|僕|ぼく|自分|俺)は、?)?"
+    r"(?P<answer>断(?:った|りました)|引き受け(?:た|ました)|断(?:らなかった|りませんでした)"
+    r"|引き受け(?:なかった|ませんでした))(?=[。！？!\s]|$)")
+
+
+def _request_replies(text):
+    # The same task may have been requested by two different people.
+    # Compare each completed reply with its own requester, including
+    # when the verb stands alone in an immediately following sentence.
+    replies = []
+    for who, what, answer in _REQUEST_REPLY.findall(text):
+        negative = answer.endswith(("なかった", "ませんでした"))
+        replies.append((_ALIAS.get(who, who), what, answer.startswith("断"), negative))
+    return sorted(replies)
 
 
 def _quoted_tasks(text):
@@ -361,6 +382,7 @@ _EQUIVALENT_SETTINGS = {
 # given in the other input field, after the decision it explains.
 _AMENDMENT = re.compile(
     r"(?:^|[。！？\s])(?:いや[、,]|やっぱり違|そうじゃなく|正確には|訂正(?:です)?[、。:：]|違いました[。、])"
+    r"|(?:実際には?|実際は|本当は)、?(?:(?:お願い|依頼)して|頼んで)い?(?:ない|なかった|ません)"
     r"|(?:では|じゃ)なく(?:て)?[、,]")
 _SEPARATE_REASON = re.compile(
     r"(?:^|[。！？\s])(?:今回[はも]、?|今日[はも]、?)?"
@@ -385,6 +407,8 @@ def _different_event(today, previous, people, shared_activity):
         return True
     current, earlier = _tasks(today), _tasks(previous)
     if current and earlier and current != earlier:
+        return True
+    if _request_replies(today) != _request_replies(previous):
         return True
     if _quoted_tasks(today) != _quoted_tasks(previous):
         return True
@@ -521,13 +545,15 @@ def select_explanations(current, history, rows):
             continue
         # Leave the original intact in storage. The current map and later
         # observations must agree on which reason still belongs to this action.
-        from emlis_choice_reason import needs_choice_scope, scoped_reason
+        from emlis_choice_reason import different_named_choice, needs_choice_scope, scoped_reason
         if needs_choice_scope(explanation):
             from emlis_watashi_map_context import _current_choice
             choice = _current_choice(original)
             if not choice or not (scoped := scoped_reason(choice, explanation)):
                 continue
             row = dict(row, explanation=scoped[1])
+        elif different_named_choice(original, explanation):
+            continue
         ranked.append((score, row))
 
     seen, remaining, slots = set(), 2000, 3

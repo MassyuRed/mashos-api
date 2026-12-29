@@ -184,6 +184,11 @@ _PERSON = r'(?:後輩|先輩|同僚|部下|新人|家族|子ども|友人|友達
 _AIM = re.compile(rf'(?P<who>{_PERSON})が(?P<can>休める|断れる|経験を積める|練習できる|参加できる|自分で選べる)ように')
 _EXPERIENCE = re.compile(rf'(?:(?:自分で|自分の)?経験を積みたかった|{_PERSON}に経験を積んでほしかった)')
 _PERSONAL = re.compile(rf'(?:{_PERSON}と過ごす時間を(?:大切|大事)にしたかった|生活費を稼ぎたかった)')
+# These are the author's stated grounds for replying, not outcomes.
+# Reuse the same complete phrasing for an answer to a reflection.
+PERSONAL_REASON = re.compile(
+    rf'(?:{_PERSONAL.pattern}|(?:家族|友人|友達|子ども)との約束を(?:守りたかった|優先したかった|変えたくなかった)'
+    r'|(?:自分の(?:予定|時間)|家族との時間|休む時間)[もを](?:大切にしたかった|大事にしたかった|守りたかった|残したかった|確保したかった))')
 _INTENTION = re.compile(rf'(?P<aim>{_AIM.pattern})、?(?P<action>[^。、]+)')
 
 
@@ -203,7 +208,8 @@ def _situated(text):
     reason = clause['aim'] if purpose else clause['why']
     if not event and not purpose:
         return
-    if not (purpose or DUTY.fullmatch(reason) or _EXPERIENCE.fullmatch(reason) or _PERSONAL.fullmatch(reason)):
+    if not (purpose or DUTY.fullmatch(reason) or _EXPERIENCE.fullmatch(reason)
+            or PERSONAL_REASON.fullmatch(reason) or _TIME_REASON.fullmatch(reason)):
         return
     action = _SELF.sub('', clause['action'], count=1)
     completed = _REPLY.fullmatch(action)
@@ -217,9 +223,78 @@ def _situated(text):
     return _Reply(event[0] if event else '', target, action, reason, '')
 
 
+def _requester(reply):
+    event = _REQUEST_EVENT.fullmatch(reply.event)
+    if not event:
+        return ''
+    # Only use the role attached to the passive request. A person named in
+    # the purpose (e.g. 後輩が休めるように) need not be the one who asked.
+    source = reply.event[:event.start('target')]
+    if not source.endswith(('に', 'から')) or re.search(r'で|、|，|,| ', source):
+        return ''
+    return source.removesuffix('から').removesuffix('に')
+
+
+def _different_requesters(pair, aims, leads, title):
+    a, b = pair
+    peers = [_requester(r) for r in pair]
+    if not all(peers) or peers[0] == peers[1] or a.target != b.target:
+        return
+    same = a.forms == b.forms
+    same_reason = a.reason == b.reason
+    reasons = [r.reason + ('と考えて' if aim else 'ので') for r, aim in zip(pair, aims, strict=True)]
+    requests = [f'{lead}{peer}から頼まれた{r.target}' for lead, peer, r in zip(leads, peers, pair, strict=True)]
+    headings = [f'{lead}{why}、{peer}から頼まれた{r.target}を{r.forms[0]}'
+                for lead, why, peer, r in zip(leads, reasons, peers, pair, strict=True)]
+    summaries = [
+        (f'{lead}{why}、{peer}から頼まれた{r.target}を{r.forms[1]}。' if lead else
+         f'{peer}から頼まれた{r.target}は、{why}{r.forms[1]}。')
+        for lead, peer, why, r in zip(leads, peers, reasons, pair, strict=True)]
+    brief = ''.join(summaries)
+    if same_reason:
+        if not same:
+            return
+        # State the shared motive once without merging the two events.
+        sources = (f'{leads[0]}{peers[0]}から、{leads[1]}{peers[1]}から' if any(leads)
+                   else f'{peers[0]}からも{peers[1]}からも')
+        brief = f'{sources}{a.target}を頼まれました。{reasons[0]}、どちらも{a.forms[1]}。'
+        detail = (f'{leads[0]}{peers[0]}から頼まれた{a.target}も、'
+                  f'{leads[1]}{peers[1]}から頼まれた{a.target}も{a.forms[1]}。'
+                  + (f'どちらも{a.reason}と考えての返事でした。' if aims[0] else
+                     f'どちらのときも、{a.reason}ことが理由でした。'))
+    else:
+        duty = all(DUTY.fullmatch(r.reason) for r in pair)
+        if not same and duty and a.reason.endswith('だった') != b.reason.endswith('だった'):
+            point = f'{a.target}を引き受けるかどうかは、自分の担当かどうかで分かれました。'
+        elif all(aims) and aims[0]['who'] == aims[1]['who']:
+            point = f'どちらも{aims[0]["who"]}のことを考えての返事でした。'
+        elif all(_EXPERIENCE.fullmatch(r.reason) for r in pair) and (
+                ('ほしかった' in a.reason) != ('ほしかった' in b.reason)):
+            point = f'{a.target}を頼まれた二つの場面で、誰が経験を積むかを考えていました。'
+        elif all(_TIME_REASON.fullmatch(r.reason) for r in pair):
+            point = f'{a.target}を頼まれた二度とも、時間の都合を考えて返事をしました。'
+        else:
+            point = ''
+        if point:
+            detail = point + ''.join(
+                f'{lead}{reason}、{peer}からの依頼を{r.forms[1]}。' if lead else
+                f'{peer}からの依頼を{r.forms[0]}のは、{r.reason}{"と考えた" if aim else ""}からです。'
+                for lead, peer, r, aim, reason in zip(leads, peers, pair, aims, reasons, strict=True))
+        else:
+            detail = (f'{requests[0]}を{a.forms[0]}のは、'
+                      + (f'{a.reason}と考えたからです。' if aims[0] else f'{a.reason}からです。')
+                      + f'{leads[1] or "一方、"}{peers[1]}から頼まれたときは、{reasons[1]}{b.forms[1]}。')
+    if max(map(len, headings)) > 52 or len(brief) > 160 or len(detail) > 360 or len(title) > 60:
+        return
+    return dict(title=title, criterion=brief.split('。', 1)[0] + '。', description=brief, detail=detail, labels=headings,
+                choice_titles=headings, flow_titles=headings, choice_summaries=summaries, flow_summaries=summaries,
+                edge=DECISION_EDGE, contexts=[['返事に込めた思い' if aim else '返事の理由', r.reason]
+                                              for r, aim in zip(pair, aims, strict=True)])
+
+
 def _considerations(pair, categories=None, labels=None, heading=None):
     a, b = pair
-    if a.reason == b.reason or a.event != b.event:
+    if a.reason == b.reason and a.event == b.event:
         return
     aims = [_AIM.fullmatch(r.reason) for r in pair]
     shared = all(aims) and aims[0]['who'] == aims[1]['who']
@@ -239,7 +314,7 @@ def _considerations(pair, categories=None, labels=None, heading=None):
     title = (f'{a.target}を{a.forms[0]}理由' if same else f'{a.target}を引き受けたときと断ったとき')
     if a.target != b.target:
         title = f'{aims[0]["who"]}のことを考えて決めた二つの返事'
-    if a.event:
+    if a.event and a.event == b.event:
         source = re.sub(r'に$', 'から', a.event.partition(a.target)[0])
         if source:
             request = '依頼された' if 'を依頼され' in a.event else '頼まれた'
@@ -247,6 +322,8 @@ def _considerations(pair, categories=None, labels=None, heading=None):
     if len(set(topics)) == 1 and all(topics):
         title = f'{topics[0]}で{title}'
     leads = [topic + 'では、' if topic and topics[0] != topics[1] else '' for topic in topics]
+    if a.event != b.event:
+        return _different_requesters(pair, aims, leads, title)
     reasons, summaries, headings, contexts = [], [], [], []
     for r, aim, lead in zip(pair, aims, leads, strict=True):
         reason = r.reason if aim else r.reason + 'ので'
@@ -269,6 +346,11 @@ def _considerations(pair, categories=None, labels=None, heading=None):
             criterion = f'{a.target}を{a.forms[0]}理由は、そのときによって違いました。'
             detail = (criterion + f'{leads[i] or "一方では、"}{aims[i]["who"]}が{aims[i]["can"]}ようにと考えました。'
                       + f'{leads[1-i] or "もう一方では、"}{pair[1-i].reason}ことが決め手でした。')
+        elif (all(PERSONAL_REASON.fullmatch(r.reason) for r in pair) and not any(leads)
+              and not all(_PERSONAL.fullmatch(r.reason) for r in pair)):
+            detail = (f'{a.target}を{a.forms[0]}のは、{a.reason}ときと、'
+                      f'{b.reason}ときでした。')
+            brief = f'二度とも{a.target}を{a.forms[1]}。一度は{a.reason}からで、もう一度は{b.reason}からです。'
     elif shared:
         criterion = f'どちらも{aims[0]["who"]}のことを考えての返事でした。'
         detail = criterion + brief
@@ -286,7 +368,7 @@ def _considerations(pair, categories=None, labels=None, heading=None):
     else:
         detail = ''.join(f'{lead}{r.target}を{r.forms[0]}のは、{r.reason}{"と思った" if aim else ""}からです。'
                          for r, aim, lead in zip(pair, aims, leads, strict=True))
-    return dict(title=title, criterion=summaries[0], description=brief, detail=detail, labels=headings,
+    return dict(title=title, criterion=brief.split('。', 1)[0] + '。', description=brief, detail=detail, labels=headings,
                 choice_titles=headings, flow_titles=headings, choice_summaries=summaries, flow_summaries=summaries,
                 edge=DECISION_EDGE, contexts=contexts)
 
@@ -488,6 +570,11 @@ def comparison(explanations, *, categories=None, labels=None, heading=None):
         first, second = map(_explicit_reply, explanations)
         if first and second and first.forms != second.forms:
             return _reply_comparison(first, second)
+    return repeated_reply(explanations)
+
+
+def repeated_reply(explanations):
+    """Reconstruct a saved comparison whose labels were the reasons alone."""
     readings = [_read(text) for text in explanations]
     if len(readings) != 2 or not all(readings):
         return

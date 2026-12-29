@@ -469,3 +469,39 @@ def test_current_recording_wish_keeps_the_concern_the_trial_and_purchase_history
     assert text.index(concern) < text.index("ひとつ前") < text.index("家で短く")
     assert "録音した" not in text and "受け取った" not in text
     assert "決め手" not in chart and "ひとつ前" not in plain
+
+
+@pytest.mark.parametrize("tool", ["電子ピアノ", "ギター", "キーボード", "ピアノ", "バイオリン"])
+@pytest.mark.parametrize("slot", ["週末に30分ずつ", "毎晩10分", "休日の朝に十五分", "一日５分くらい"])
+def test_a_short_answer_about_time_is_a_wish_not_a_completed_practice(tool, slot):
+    current = dict(
+        memo="楽しみだけど少し不安", memo_action=f"消耗品が店頭受取の対象だったので、私は{tool}を買いました。",
+        emotions=["喜び", "不安"],
+        emotion_details=[dict(type="喜び", strength="medium"), dict(type="不安", strength="weak")],
+    )
+    item = view.read(current)
+    scene = view.experience(current["memo"], current["memo_action"].rstrip("。"))
+    concern = "練習する時間が取れるか"
+    wish = "好きな曲を弾いてみたいです。"
+    rows = view.answers_for(item, [concern, wish, slot + "です。"])
+    assert len(rows) == 3
+    assert view.prompt(scene, rows[:2])[1] == f"{tool}の練習には、いつ、どのくらいの時間を取りたいですか？"
+    assert not view.prompt(scene, rows)
+    assert not view.prompt(scene, view.answers_for(item,[concern, "週末に好きな曲を弾きたいです"]))
+    prior = view.answers_for(item, [concern, "好きな曲を弾くことです"])
+    assert view.prompt(scene, prior)[1] == "どんなペースで続けていけたらいいと思いますか？"
+    plain = view._compose(item, rows, "生活", f"教室で{tool}を試した")
+    comparison = dict(previous={"不安": "medium"}, current={"喜び": "medium", "不安": "weak"}, same_day=True)
+    chart = view.chart(current, plain, comparison, dict(weak=1, medium=2, strong=3))
+    context = (f"以前、{tool}を買わなかったときは、消耗品が店頭受け取りの対象外でした。"
+               "前に買ったときも今回も、店頭で受け取れることが決め手の一つだったんですね。")
+    text = view.with_choice_context(current, chart, context)
+    assert text.index("教室") < text.index("対象外") < text.index("好きな曲")
+    assert text.index(concern) < text.index("ひとつ前") < text.index(slot)
+    assert "弾いた" not in text and "練習できた" not in text
+    assert "決め手" not in chart and "ひとつ前" not in plain
+    for other in ("母が好きな曲を弾きたいです", "母は好きな曲を弾きたいです", "好きな曲を弾きました",
+                  "好きな曲を弾きたくない", "好きな曲を弾きたいかも"):
+        assert not view.answers_for(item, [concern, other])
+    assert not view.answers_for(item, [concern, wish, "母が" + slot])
+    assert not view.answers_for(item._replace(tool="ミシン"), [concern, wish])

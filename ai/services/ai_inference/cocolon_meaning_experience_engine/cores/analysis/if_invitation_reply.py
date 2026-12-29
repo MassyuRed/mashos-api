@@ -633,15 +633,20 @@ _TWO_WISHES = re.compile(
 
 # Either desire may come first. A duration next to 休む is a wish
 # about time alone, never a new deadline or the duration of the outing.
-_DURATION = (
-    r'(?:半時間|[1-9１-９一二三四五六七八九]時間(?:半)?|(?:[1-5１-５][0-9０-９]|[1-9１-９])分|'
-    r'[二三四五]?十[一二三四五六七八九]?分)(?:くらい|ぐらい|ほど)?')
+_MINUTES = r'(?:(?:[1-5１-５][0-9０-９]|[1-9１-９一二三四五六七八九])分|[二三四五]?十[一二三四五六七八九]?分)'
+_DURATION = rf'(?:半時間|[1-9１-９一二三四五六七八九]時間(?:半|{_MINUTES})?|{_MINUTES})(?:くらい|ぐらい|ほど)?'
 _REST_PLACE = r'(?P<where>一人で|ひとりで|家で)'
 _REST_SPAN = rf'(?P<at_least>少なくとも|最低でも)?(?P<duration>{_DURATION})(?P<minimum>は)?'
+_AFTER_OUTING = r'(?P<after>帰ってから|帰ったら|帰宅後(?:に|は)?)'
 _TIMED_REST = tuple(re.compile(
-    rf'(?P<after>帰ってから|帰ったら|帰宅後(?:に|は)?)?、?(?P<interval>{phrase})'
+    rf'{_AFTER_OUTING}?、?(?P<interval>{phrase})'
     r'(?P<rest>休み|ゆっくりし|のんびりし)たい(?:です)?')
-    for phrase in (_REST_PLACE + _REST_SPAN, _REST_SPAN + _REST_PLACE))
+    for phrase in (_REST_PLACE + _REST_SPAN, _REST_SPAN + _REST_PLACE, _REST_SPAN))
+# An amount modifying the time to set aside is also a wish, not a
+# duration of the invitation. Preserve the author's own lower bound.
+_REST_TIME = re.compile(
+    rf'{_AFTER_OUTING}?、?{_REST_PLACE}?(?P<rest>休む|ゆっくりする|のんびりする)時間[はもがを]?'
+    rf'(?P<interval>{_REST_SPAN})(?:ほしい|欲しい|取りたい|残したい|確保したい)(?:です)?')
 _WANT_TO_GO = re.compile(
     r'(?:自分も|私も|本当は|今回は)?(?P<event>[ぁ-ん一-龠ァ-ヺー]{1,14}?(?:には|にも|に|は|も))?'
     r'行きたい(?:気持ちもあ(?:る|ります)|のだ|んだ|です)?')
@@ -655,11 +660,16 @@ def _rest_interval(wish, activity):
         return None
     # A full stop separates the two wishes, not two unrelated events.
     # Verify both clauses in full and bind any minimum to rest alone.
-    parts = re.split(r'(?:。\s*(?:でも|ただ|一方で|それでも|けれども?|けど)?|けれども?|けど|が)、?\s*', wish[:reply.start()])
+    # 時間が30分ほしい keeps the が inside the requested duration.
+    parts = re.split(r'(?:。\s*(?:でも|ただ|一方で|それでも|けれども?|けど)?|けれども?|けど|(?<!時間)が)、?\s*',
+                     wish[:reply.start()])
     if len(parts) != 2:
         return None
     for rest, outing in (parts, parts[::-1]):
         match = next((m for order in _TIMED_REST if (m := order.fullmatch(rest))), None)
+        reserve = _REST_TIME.fullmatch(rest)
+        if reserve and not _REST_FIRST.fullmatch(wish):
+            match = reserve
         go = _WANT_TO_GO.fullmatch(outing)
         if not match or not go:
             continue
@@ -668,6 +678,8 @@ def _rest_interval(wish, activity):
         when = '帰ってから' if match['after'] else ''
         if match['at_least'] and match['duration'].endswith(('くらい', 'ぐらい', 'ほど')):
             return None
+        if reserve:
+            return when + (reserve['where'] or '') + reserve['interval'] + reserve['rest']
         # The speaker may put either the time or being alone first.
         span = match['interval']
         verb = '休む' if match['rest'] == '休み' else match['rest'][:-1] + 'する'
