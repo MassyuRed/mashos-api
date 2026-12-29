@@ -130,6 +130,8 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
 @pytest.mark.parametrize('tier', ['plus', 'premium'])
 @pytest.mark.parametrize('note', [
     '織り機を買ったのは、家でも練習したかったからです。',
+    '織り機を買ったのは、贈りたかったからです。ミシンを買ったのは、服を作りたかったからです。'
+    '訂正、織り機を買ったのは、布を織りたかったからです。正確には、織り機を買ったのは、家でも練習したかったからです。',
     '家でも練習したくて、織り機を買いました。',
     '織り機を買いました。理由は、家でも練習したかったからです。',
     '織り機を買いました。家でも練習したかったからです。',
@@ -206,10 +208,13 @@ def test_one_database_from_reply_to_map_pause_edit_and_deletion(choice_sql_sourc
             target_text='織り機を買った', explanation=note,
             expected_revision=dto['revision'], idempotency_key='test'))
         assert saved['state'] == 'ready'
+        assert saved['explanation'] == note
+        assert '家でも練習したくて' in saved['reply_text']
         def change(action, index, explanation=None):
             assert run(updates.change(owner, saved['id'], action=action,
                       expected_revision=saved['revision'] + index, explanation=explanation))['ok']
         active = read()
+        assert not any(word in str(active) for word in ('ミシン', '贈りたかった', '布を織りたかった'))
         assert '家でも練習したかった' in active['content_text'] and active['map_context'] == original['map_context']
         assert '家でも練習したかった' in active['meta']['nodes'][0]['explanation']
         assert '家でも練習したかった' in active['meta']['edges'][0]['explanation']

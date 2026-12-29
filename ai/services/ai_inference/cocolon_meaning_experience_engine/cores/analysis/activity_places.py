@@ -22,8 +22,26 @@ _SETTING = re.compile(
 _TOGETHER = re.compile(
     r'(?:同僚|上司|先輩|後輩|先生|友達|友人|家族)と(?:相談し|話し合い|確認し)ながら'
     r'(?:進め|書き|作業し|勉強し|練習し)たかった')
+# "家だとついスマホを見てしまう" describes a reason the writer
+# gave, not evidence that using a different room solved the problem.
+_DISTRACTION = re.compile(
+    rf'(?:(?P<where>{_PLACE})(?:だと|では?))?'
+    r'(?:(?:つい|どうしても)?(?:スマホ|スマートフォン|テレビ|動画|SNS)を見てしま(?:う|った)'
+    r'|(?:周りの話し声|周りの音|周囲の音|生活音|雑音|人目|仕事のメール|スマホの通知|家事)が'
+    r'(?:気になる|気になった|気になってしまう)|なかなか集中できなかった|集中できない)')
+_QUIET = re.compile(rf'{_PLACE}では?(?:子ども|子供|家族|赤ちゃん)が(?:寝ていた|眠っていた)')
+_STUDY = ('勉強した', '勉強をした', '自習した')
+# The aim and the completed activity must describe compatible actions.
+# A reason for practising an instrument cannot explain a reading session.
+_PURPOSES = (
+    (r'(?:声に出して(?:覚え|練習し)|発音を練習し|音読し|(?:友達|友人|同級生)と問題を出し合い)', _STUDY),
+    (r'(?:声に出して|時間を気にせずに?|じっくり|静かなところでゆっくり)読み', ('読んだ',)),
+    (r'(?:大きな|大きい|広い)画面で(?:確認し|作業し)', ('作業した', '作業をした', '仕事をした', '資料を読んだ')),
+    (r'(?:録音|録画)しながら練習し', ('弾いた', '練習した', '練習をした')),
+)
+_METHOD = re.compile('(?:' + '|'.join(pattern for pattern, _ in _PURPOSES) + ')たかった')
 _REASON = re.compile(
-    _SETTING.pattern + '|' + _TOGETHER.pattern +
+    '|'.join(p.pattern for p in (_SETTING, _TOGETHER, _DISTRACTION, _QUIET, _METHOD)) +
     r'|(?:(?:静かな|涼しい|暖かい|落ち着ける|人の少ない)(?:場所|ところ)で|一人で|ひとりで|ゆっくり|外で)'
     r'(?:本を読み|読み|書き|食べ|集中し|勉強し|練習し|作業し|仕事をし|休み|過ごし)たかった'
     r'|静かに集中したかった|(?:周り|家族|近所)に迷惑をかけたくなかった|(?:人混み|混雑|暑さ|寒さ)を避けたかった')
@@ -102,6 +120,11 @@ def _wish_scene(body, actor):
 def _compatible_purpose(scene):
     reason = scene.reason
     # An intention to eat is not, by itself, a reason for writing.
+    if _METHOD.fullmatch(reason):
+        for pattern, endings in _PURPOSES:
+            if re.fullmatch(pattern, reason.removesuffix('たかった')):
+                return scene if scene.plain.endswith(endings) else None
+        return
     if reason.endswith('本を読みたかった') and not scene.plain.startswith('本を'):
         return
     work = ('書いた', '勉強した', '勉強をした', '自習した', '作業した', '作業をした', '練習した', '練習をした', '仕事をした', '宿題をした')
@@ -131,6 +154,9 @@ def read(text):
     if not actor:
         action = _ME.sub('', action, count=1)
     scene = _activity(action, clause['reason'].replace('ひとりで', '一人で'))
+    if scene and (distraction := _DISTRACTION.fullmatch(scene.reason)) and distraction['where']:
+        if _place_key(distraction['where']) == _place_key(scene.place):
+            return
     if scene and scene.wish:
         return _compatible_purpose(scene)
     return scene
@@ -328,6 +354,91 @@ def _for_purpose(pair, scenes, topics):
                 choice_titles=captions, flow_titles=captions, choice_summaries=summaries, flow_summaries=details)
 
 
+def _activity_caption(scene, topic):
+    # Name the setting once. 「学習で英語を勉強した」 repeats the same
+    # information, while 「仕事の資料」 and 「勉強の資料」 distinguish it.
+    if topic == '学習' and scene.plain.endswith(_STUDY):
+        return scene.activity
+    name = '勉強' if topic == '学習' else topic
+    if scene.plain.startswith(('資料を', '原稿を', 'レポートを')):
+        obj, _, verb = scene.plain.partition('を')
+        return f'{name}の{obj}を{scene.place}で{verb}'
+    if scene.plain in ('作業した', '作業をした'):
+        return f'{scene.place}で仕事をした' if topic == '仕事' else f'{scene.place}で{name}の作業をした'
+    if scene.plain.endswith('弾いた') and topic == '趣味':
+        return f'{scene.place}で趣味の{scene.plain}'
+    return f'{name}のときに{scene.activity}'
+
+
+def focused_places(scenes, topics):
+    """Read a distraction as a reason for this choice, never as a result."""
+    if (not 2 <= len(scenes) <= 4 or not all(t in _TOPICS for t in topics)
+            or not all(s.explained for s in scenes)
+            or not any(_DISTRACTION.fullmatch(s.reason) or _METHOD.fullmatch(s.reason)
+                       or _QUIET.fullmatch(s.reason) for s in scenes)):
+        return
+    titles = [_activity_caption(s, t) for s, t in zip(scenes, topics, strict=True)]
+    if len(set(titles)) != len(titles):
+        return
+    summaries = [f'{s.reason}ので、{s.place}で{s.polite}。' for s in scenes]
+    details = [f'{title}のは、{s.reason}からです。' for title, s in zip(titles, scenes, strict=True)]
+
+    def pair(i, j):
+        a, b = scenes[i], scenes[j]
+        if topics[i] != topics[j]:
+            topic = '勉強' if topics[j] == '学習' else topics[j]
+            if b.plain == '資料を読んだ':
+                return details[i] + f'{topic}の資料は、{b.reason}ので、{b.place}で読みました。'
+            return details[i] + f'{topic}のときは、' + summaries[j]
+        if a.reason == b.reason:
+            return f'{a.place}で{a.plain}のも、{b.place}で{b.plain}のも、{a.reason}からです。'
+        return summaries[i] + f'一方、{b.place}を選んだのは、{b.reason}からです。'
+
+    a, b = scenes[:2]
+    captions = [pair(i, i + 1) for i in range(len(scenes) - 1)]
+    if len(scenes) == 2:
+        brief = captions[0]
+        if topics[0] != topics[1]:
+            left, right = ['勉強' if t == '学習' else t for t in topics]
+            if a.place == b.place:
+                detail = (f'{left}でも{right}でも、{a.place}で{a.polite}。'
+                          f'{left}では{a.reason}からで、{right}では{b.reason}からです。')
+            elif a.plain.startswith('資料を'):
+                detail = (f'{a.reason}ので、{left}の資料は{a.place}で読みました。'
+                          f'一方、{right}の資料を読むのに{b.place}を選んだのは、{b.reason}からです。')
+            else:
+                detail = f'{left}では、' + summaries[0] + f'一方、{right}で{b.place}を選んだのは、{b.reason}からです。'
+        else:
+            if topics[0] == '趣味':
+                brief = details[0] + summaries[1]
+            detail = f'{a.place}で{a.plain}のは、{a.reason}からです。'
+            detail += (f'{b.reason}ときにも同じ{a.place}を選びました。'
+                       if a.place == b.place else '一方、' + summaries[1])
+    elif len(set(topics)) == 1 and len(set(s.place for s in scenes)) == len(scenes):
+        brief = captions[0] + ''.join(f'{s.reason}ときは、{s.place}を選びました。' for s in scenes[2:])
+        detail = details[0] + captions[1] + (details[-1] if len(scenes) == 4 else '')
+    else:
+        return
+
+    # If a setting named as a distraction was itself chosen for another
+    # task method, the two uses of that setting are the interesting contrast.
+    if len(set(topics)) == 1:
+        for scene in scenes:
+            cause = _DISTRACTION.fullmatch(scene.reason)
+            if not cause or not cause['where']:
+                continue
+            alternate = next((s for s in scenes if s.wish and _place_key(s.place) == _place_key(cause['where'])), None)
+            if alternate:
+                detail = (f'{scene.place}で{scene.plain}のは、{scene.reason}からです。'
+                          f'一方、{alternate.reason}ときには、{alternate.place}を選びました。')
+                detail += ''.join(f'{s.reason}ときは、{s.place}で{s.polite}。'
+                                  for s in scenes if s not in (scene, alternate))
+                break
+    if max(map(len, captions + [brief])) <= 160 and len(detail) <= 360 and max(map(len, details)) <= 120:
+        return dict(plus_reading=brief, premium_reading=detail, titles=titles,
+                    summaries=summaries, details=details, reading_captions=captions)
+
+
 def saved_comparison(explanations, labels):
     # The renderer verifies the complete saved axis, links, order and
     # captions after we reconstruct the same wording from the quotes.
@@ -340,6 +451,13 @@ def saved_comparison(explanations, labels):
     topics = [next((t for t in _TOPICS if label == f'{s.reason}ので、{_caption(s, t)}'), None)
               for s, label in zip(scenes, labels, strict=True)]
     result = _for_purpose(pair, scenes, topics)
+    if result['labels'] == labels and (view := focused_places(scenes, topics)):
+        name = scenes[0].plain
+        heading = (name + '場所と理由' if name.endswith(_STUDY) and topics == ['学習', '学習']
+                   else result['title'])
+        return dict(result, reading_title=heading, plus_reading=view['plus_reading'], detail=view['premium_reading'],
+                    choice_titles=view['titles'], flow_titles=view['titles'],
+                    choice_summaries=view['summaries'], flow_summaries=view['details'])
     a, b = scenes
     if (result['labels'] == labels and topics[0] and topics[0] == topics[1]
             and a.wish and b.wish and a.place != b.place):

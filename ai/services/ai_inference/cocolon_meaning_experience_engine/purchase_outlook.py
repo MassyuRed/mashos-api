@@ -22,11 +22,17 @@ _BUY = re.compile(
     r"オーブン|自転車|編み機|裁縫道具|スケッチブック|画材|絵の具|万年筆)を(?:買った|買いました|購入した|購入しました)"
 )
 _LEVEL = {"weak": "少し", "medium": "", "strong": "とても"}
+_CAMERA = {"カメラ", "デジカメ", "一眼レフ", "一眼レフカメラ"}
+_SHOOTING = (
+    r"(?:暗い(?:場所|ところ|所)|夜|夕方|室内|屋外|逆光|雨の日|曇りの日)(?:で|でも|に|にも)"
+    r"(?:うまく|きれいに|ちゃんと|ぶれずに|思ったように)?撮れるか"
+)
 _FOCUS = (
+    rf"(?:{_SHOOTING}|"
     r"(?:(?:きれいに|ちゃんと|うまく|一人で|思ったように)?録音できるか|"
     r"(?:自分で|ちゃんと|一人で|うまく|最後まで|毎日|長く|きちんと|思ったように)?"
     r"(?:使える|使いこなせる|続けられる|撮れる|作れる|弾ける|織れる|描ける|縫える|練習できる|"
-    r"設定ができる|使い方が分かる|(?:練習する|使う|作る|撮影する|練習の)?時間が取れる)か)"
+    r"設定ができる|使い方が分かる|(?:練習する|使う|作る|撮影する|練習の)?時間が取れる)か))"
 )
 _STATE = re.compile(
     rf"(?:(?P<focus>{_FOCUS})(?:どうか)?が?)?(?P<amount>少し|ちょっと|とても|すごく)?"
@@ -83,6 +89,8 @@ def parse(memo, action, current=None):
         if not m:
             return
         mood = "喜び" if m["word"] in ("うれしい", "嬉しい", "楽しみ") else "不安"
+        if m["focus"] and re.fullmatch(_SHOOTING, m["focus"]) and bought["tool"] not in _CAMERA:
+            return
         if mood in states or (
             mood == "喜び" and (m["focus"] or (m["end"] or "").startswith("も"))
         ):
@@ -162,6 +170,8 @@ def answers_for(item, answers):
         m = pattern.fullmatch(phrase)
         if not m:
             return
+        if pattern is _CONCERN and m["focus"] and re.fullmatch(_SHOOTING, m["focus"]) and item.tool not in _CAMERA:
+            return
         if pattern in (_HOPE, _STEP) and not m["unknown"]:
             subject = _PACE.sub("", phrase, count=1) if pace else phrase
             if not subject or _OTHER.search(subject):
@@ -182,6 +192,8 @@ def prompt(scene, rows):
             f"{item.tool}を買えたことで、特にうれしいのはどんなことですか？",
         )
     focus = item.focus or rows[0]["focus"]
+    if item.tool in _CAMERA and focus.endswith("撮れるか") and rows[1]["aim"]:
+        return "pending_priority", "まずはどんな場所で撮ってみたいですか？"
     if focus.endswith("録音できるか"):
         return "pending_priority", "録音するとき、まず試してみたいことはありますか？"
     if "時間" in focus or "続け" in focus:
@@ -356,6 +368,20 @@ def _compose(item, rows, setting, past):
             + concern
         )
     positive = (reason + "だけに、" if reason else aim + "のが" if aim else "") + joy
+    if (
+        item.tool in _CAMERA and looking and item.first == "喜び" and not cause
+        and re.fullmatch(_SHOOTING, focus) and worry == "少し不安"
+        and (len(rows) == 1 or (aim.endswith("撮る") and step.endswith("で撮ってみる")))
+    ):
+        # A worry about light, a hoped-for subject, and a place to test
+        # the camera are distinct. Do not assume the trial happened,
+        # or even that the person wants to shoot that subject there.
+        body = (opening + "んですね。\n\n" + positive + "な気持ちと、"
+                + focus + "という少しの不安が、どちらも伝わってきました。")
+        if step:
+            place = step.removeprefix("まずは").removesuffix("撮ってみる")
+            return body + "\n\n" + place + "最初にどんな一枚が撮れるか、Emlisも楽しみです。"
+        return body + "\n\n思い描いたとおりの一枚が撮れますように。"
     if (
         looking
         and item.first == "喜び"
@@ -559,7 +585,25 @@ def chart(current, reply, comparison, score):
         line = f"{when}に比べて、今回の{feeling}は小さくなっています。"
     else:
         line = f"{when}に比べて、今回は{feeling}が強くなっています。"
+    # Keep the comparison next to the feeling. Leave the closing wish
+    # last and keep the original response intact for a withdrawn chart.
+    body, separator, follow = reply.rpartition("\n\n")
+    if separator and body.endswith("どちらも伝わってきました。"):
+        return body + line + separator + follow
     return reply + "\n\n" + line
+
+
+def with_choice_context(current, reply, context):
+    """Keep the verified purchase comparison beside the decision it explains."""
+    item = read(current or {})
+    if not item or item.tool not in _CAMERA or not re.fullmatch(_PICKUP + "だった", item.why):
+        return
+    paragraphs = reply.split("\n\n")
+    if (len(paragraphs) == 3 and "を買わなかったときは" in context
+            and item.tool in context and item.tool in paragraphs[0]
+            and "という少しの不安が" in paragraphs[1]):
+        paragraphs[0] += context
+        return "\n\n".join(paragraphs)
 
 
 def keeps_choice(original, answers):

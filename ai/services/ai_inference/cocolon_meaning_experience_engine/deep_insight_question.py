@@ -2823,6 +2823,11 @@ def _accept_surface(raw, *, plan, theme):
                     # Only an exact echo of the verified utterance can be removed.
                     body = body.removeprefix(f"「{plan.quote}」としたのは、")
                 if isinstance(choice, decisions.InvitationReply):
+                    # A complete, verified invitation and reply may be
+                    # echoed before a colloquial reason question. Preserve
+                    # the exact subject and let the reader check it again.
+                    if choice.checked and body == f"{plan.quote}のは、どういう理由ですか？":
+                        body = "どういう理由からですか？"
                     if echoed := choice.checked_reply:
                         body = body.removeprefix(f"{echoed}のは、")
                 elif isinstance(choice, decisions.TaskReply):

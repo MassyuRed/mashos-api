@@ -226,7 +226,8 @@ _BOOK_CHECK = re.compile(
     r'(?:本の)?(?:表紙|裏表紙|帯|目次|あらすじ|まえがき|前書き|あとがき|後書き|書き出し|冒頭|'
     r'最初の(?:ページ|数ページ|一文|一章|章)|はじめに|開いたページ|序章|著者紹介|ページ数|文字の大きさ)')
 _STUDY_PREP = r'(?:予習の|予習(?:を)?する|事前資料を(?:読む|読んでおく)|事前課題を(?:する|終える))'
-_PAST_PREP = rf'{_STUDY_PREP}時間が(?:なかった|取れなかった|足りなかった|あった|取れた)'
+_PAST_PREP = (rf'{_STUDY_PREP}時間が(?:なかった|取れなかった|足りなかった|あった|取れた'
+              r'|取れそうになかった|取れなさそうだった|足りそうになかった|取れそうだった)')
 _READING_TASK = r'(?:課題図書|指定された本|その本|本)を(?:読む|読んでおく|読み終える|読み切る)'
 _READING_PREP = (
     rf'{_READING_TASK}時間が(?:なかった|取れなかった|足りなかった|取れた|あった)'
@@ -652,9 +653,30 @@ def _trip_length(value):
         return value
 
 
+_DESK_LEAD = '集中が途切れやすい日、勉強や作業で机に向かってまずするのは、'
+_FOCUS_LEAD = '集中が途切れやすい日、勉強や作業の前にまずするのは、'
+_PREPARATIONS = (
+    (r'(?:(?:スマホ|スマートフォン|携帯|パソコン|メール|LINE)の)?(?:通知|電源)を', '切る', '切ります'),
+    (r'(?:(?:スマホ|スマートフォン|携帯|パソコン|メール|LINE)の)?通知を(?:オフ|OFF)に', 'する', 'します'),
+    (r'(?:スマホ|スマートフォン|携帯)を(?:別の部屋|かばんの中|机の引き出し)に', '置く', '置きます'),
+    (r'(?:机|デスク)(?:の上)?を', '片付ける', '片付けます'),
+    (r'(?:机|デスク)(?:の上)?を整理', 'する', 'します'),
+    (r'(?:必要な)?(?:道具|資料|教材|文房具|教科書|ノート)を', 'そろえる', 'そろえます'),
+    (r'(?:今日の)?(?:やること|課題|作業の順番)を', '書き出す', '書き出します'),
+)
+
+
+def _first_preparation(text):
+    # Require an answer in habitual form, not a wish or a past result.
+    body = re.sub(r'^(?:まず|最初に)、?', '', text.removesuffix('。'))
+    for item, plain, polite in _PREPARATIONS:
+        if match := re.fullmatch(rf'({item})(?:{plain}|{polite})', body):
+            return match[1] + plain
+
+
 def _single_theme(theme, question, text):
     from ...deep_insight_theme import (
-        FOOD_FEATURE_CUE, THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES,
+        DESK_PREPARATION, FOOD_FEATURE_CUE, THEME_DISPLAY_WORDING_CORRECTIONS, THEME_EDITING_FORMS, THEME_SCENES,
         THEME_SCENE_WORDING, THEME_TARGET_FORMS, WEATHER_ROUTE_CUE,
     )
 
@@ -672,6 +694,8 @@ def _single_theme(theme, question, text):
         if not question.startswith(lead):
             return False
         issued_body = question[len(lead):]
+        if key == ('仕事・学び', 'routine', 'first_action') and issued_body == '勉強や作業を始める前にまずどんな準備をしますか？':
+            return True
         if key == ('日々の過ごし方', 'food', 'cue') and issued_body == FOOD_FEATURE_CUE:
             return True
         if key == ('日々の過ごし方', 'weather', 'cue') and issued_body == WEATHER_ROUTE_CUE:
@@ -900,6 +924,10 @@ def _single_theme(theme, question, text):
                 cue = re.sub(r'を(?:見ます|見る|読みます|読む|読んでみます|確認します|確かめます)$', '', value)
             if _cue_items(cue, checks):
                 return heading, criterion, cue
+    if theme == '仕事・学び' and (matches('routine', 'first_action') or question == DESK_PREPARATION):
+        if action := _first_preparation(text):
+            lead = _DESK_LEAD if question == DESK_PREPARATION else _FOCUS_LEAD
+            return '集中が途切れやすい日の準備', lead, action
     if matches('review', 'cue'):
         recall = re.sub(r'を?(?:自力で)?思い出し(?:てみ)?(?:たい|ます)$', '', value)
         recall = re.sub(r'を?(?:自力で)?思い出せるか(?:確かめ|確認し)(?:たい|ます)$', '', recall)
@@ -1202,7 +1230,9 @@ def structures(material, origins, occupied):
             if not report:
                 continue
             title, criterion, value = report
-            if criterion == '休む時間を残すために入れたい用事の数':
+            if criterion in (_FOCUS_LEAD, _DESK_LEAD):
+                label, detail = criterion + value + 'こと', value + 'ことです。'
+            elif criterion == '休む時間を残すために入れたい用事の数':
                 criterion = '休む時間も取れるように、用事を入れるなら'
                 label, detail = f'{criterion}「{value}」', f'「{value}」です。'
             elif title == '後輩から手伝いを頼まれたとき':

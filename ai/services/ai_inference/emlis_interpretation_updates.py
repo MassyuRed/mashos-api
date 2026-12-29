@@ -519,6 +519,16 @@ def select_explanations(current, history, rows):
         explanation = row["explanation"]
         if not build_emlis_safety_triage_decision(current_input=explanation).normal_observation_allowed:
             continue
+        if explanation.count("のは") >= 2:
+            # A correction can name several actions. Retain the complete
+            # note in storage and send only the relevant, confirmed clause.
+            from emlis_choice_reason import has_named_reason, scoped_reason
+            from emlis_watashi_map_context import _current_choice
+            if has_named_reason(explanation):
+                choice = _current_choice(original)
+                if not choice or not (scoped := scoped_reason(choice, explanation)):
+                    continue
+                row = dict(row, explanation=scoped[1])
         ranked.append((score, row))
 
     seen, remaining, slots = set(), 2000, 3

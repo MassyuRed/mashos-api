@@ -13,6 +13,12 @@ PLANS = ('17時までに帰宅する。', '返事は明日じゃなくて、今�
 
 
 @pytest.mark.parametrize('intent,event,rest,detail', [
+    (WALK.replace('行きたいけど、一人で休む時間もほしい', '一人で休む時間もほしいけど、散歩には行きたい'),
+     '来週末の散歩', '一人で休む', '歩く時間'),
+    (MEAL.replace('行きたい気持ちもあるけど、家でゆっくりしたい気持ちもある',
+                  '家でゆっくりしたいけど、行きたい気持ちもある'), '今週末の食事', '家でゆっくりする', '移動時間'),
+    (WALK.replace('行きたいけど、一人で休む時間もほしい', '一人で休む時間は30分ほしいけど、行きたい'),
+     '来週末の散歩', '一人で休む', '歩く時間'),
     (WALK, '来週末の散歩', '一人で休む', '歩く時間'),
     (MEAL, '今週末の食事', '家でゆっくりする', '移動時間'),
     (WALK.replace('散歩', '映画'), '来週末の映画', '一人で休む', '上映が終わる時刻'),
@@ -32,6 +38,8 @@ def test_competing_wishes_have_distinct_questions_and_can_all_be_reread(intent, 
         step = card['nodes'][1]['visible_label']
         assert event in step and rest in step and '行きたいかどうか' not in step
         assert step in stored['content_text'] and step.endswith('？') and step.count('？') == 1
+        if '30分' in intent:
+            assert step.count('30分') == 1 and '30分まで' not in step
         questions.add(step.split('。')[-1])
         if card['visible_label'] == '休む時間を残す自分':
             assert detail in step

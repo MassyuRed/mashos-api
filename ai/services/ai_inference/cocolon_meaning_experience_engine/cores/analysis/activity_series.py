@@ -323,7 +323,12 @@ def _saved_series(axis, nodes, edge):
         labels = {f'{reason}ので、{title(scene, t)}' if by_place else f'{title(scene, t)}（{reason}）': t
                   for t in (places._PLACE_TOPICS if by_place else _TIME_TOPICS)}
         topics.append(labels.get(node['title']))
-    return (compare_places if by_place else compare)(texts, topics)
+    if not by_place:
+        return compare(texts, topics)
+    series = compare_places(texts, topics)
+    if series and (view := places.focused_places([places.read(t) for t in texts], topics)):
+        series.update(view)
+    return series
 
 
 def project(axis, section, nodes, links, tier):
