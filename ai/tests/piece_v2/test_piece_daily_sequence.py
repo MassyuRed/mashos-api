@@ -210,9 +210,9 @@ def test_routine_note_keeps_the_same_text_after_save_and_retries(
     '今日は早く寝るつもりだったのに。\n三角晴代に電話した。',
     '朝ごはんを作る元気がなくて、今日はバナナだけ。\n連絡先はexample@example.invalid。',
     'たぶん！\n早く寝よ。', '仕事終了。\nやっと\u200b休める！', '仕事終了。' * 7,
-    'これでよかったのかな。',
+    'これでよかったのかな。内緒にして。',
     'それでやっと休める。',
-    'それでよかったと思う。',
+    'それでよかったと思う。見本さんに聞いた。',
     'あの件を断った。それでよかったのかな。',
     'それを断った。それでよかったのかな。',
     '友人が誘いを断った。これでよかったのかな。',
@@ -298,3 +298,18 @@ def test_a_resealed_edit_is_not_the_same_written_intention(change):
 ])
 def test_whole_diary_cannot_be_reinterpreted_after_preview(memo, edit):
     _reject_resealed_edit(memo, '授業を休んだ。', edit.splitlines())
+
+
+@pytest.mark.parametrize('memo', [
+    'これでよかったのかな。', 'それでよかったと思う。', 'これでよかったのかな？',
+    '本当にこれでいいのかな？', 'それで良かったとは思えない。',
+])
+def test_standalone_reflection_is_intact_without_guessing_what_it_refers_to(memo):
+    # The complete reflection is meaningful on its own. It doesn't license
+    # an editor to select a referent, assert certainty or change its ending.
+    action = '昨日は断った。今日は引き受けた。'
+    for tier in ('free', 'plus', 'premium'):
+        note = saved_submitted_note(_request(memo, None, tier).source)
+        assert note is not None and note.piece_text == memo and note.body_blocks == (memo,)
+    for edit in (action + memo, '引き受けてよかった。', memo[:-1]):
+        _reject_resealed_edit(memo, action, [edit])

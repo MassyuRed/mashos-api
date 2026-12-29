@@ -140,12 +140,14 @@ _REACTION = re.compile(
     r'(?:(?:今|いま|今日|昨日|今朝|今夜|明日|あした|今回|今週|来週)(?:も|は|こそ)?[、，,]?)?'
     r'(?:(?:ほんとに?|本当に|とても|めっちゃ|すごく|ちょっと|少し|もう|まだ|やっと|やっぱり|きっと)[、，,]?){0,2}'
     rf'(?:{_CHEER}|{_FEELING}(?:[ー〜～]?い|かった|すぎる|過ぎる|くない|くなかった|っ|[ー〜～])|'
-    r'ねむ|しんど|だる|つら|きつ|'
+    r'ねむ|しんど|だる|つら|きつ|やったやった|(?:ほっ|ホッ)とした|助かった|(?:お?腹|おなか)が?減った|'
+    r'(?:家に)?帰れた|終わった|疲れたけど(?:、)?(?:楽|たの)しかった|'
+    r'(?:また|もう一度)?(?:帰り|休み|会い|寝|行き)(?:たい|たくない)|'
     r'(?:最高|最悪|たのしみ|しあわせ|幸せ|無理|むり|ムリ|びっくり|限界|'
     r'どきどき|ドキドキ|わくわく|ワクワク|いらいら|イライラ|もやもや|モヤモヤ)'
     r'(?:だ|です|だった|でした|すぎる|する|した|してい?る)?|'
     r'でき(?:る|た|なかった)|うまくい(?:く|った|かない)|よかった|良かった|いいね|'
-    r'つかれた|疲れた|(?:帰り|休み|会い|寝)たい|(?:いや|嫌|や)(?:だ|だった)|むかつく|'
+    r'つかれた|疲れた|(?:いや|嫌|や)(?:だ|だった)|むかつく|'
     r'お(?:腹|なか)(?:が?すいた|いっぱい)|(?:がんば|頑張)ろう|ファイト)'
     r'(?:よね|よ|ね|ぞ|ぜ|や|かな|かも|な[ぁあ]?)?[ぁあー〜～っ…]{0,5}')
 _SELF_ADDRESS = r'(?:私|わたし|僕|ぼく|自分)'
@@ -157,11 +159,27 @@ _GREETING = re.compile(
     rf'(?:[、，,]?{_SELF_ADDRESS})?[ー〜～っ]{{0,3}}')
 
 
+_FACE_END = re.compile(r'[\U0001F600-\U0001F64F]{1,3}$')
+
+
+def _standalone_reaction(lines):
+    # The author's question can stand on its own. There is no need to
+    # infer a preceding choice or supply an answer from another field.
+    if len(lines) != 1 or not lines[0].endswith(_STOPS):
+        return False
+    from piece_v2_daily_sequence import _RECONSIDER
+    words = lines[0].rstrip('。！？!?')
+    return words == 'どうして' or _RECONSIDER.fullmatch(words) is not None
+
+
 def _written_reactions(lines):
     # Keep both sentences in やった！嬉しすぎる！！. Check every part;
     # never take a recognised exclamation out of a longer statement.
     for line in lines:
-        for part in re.split(r'[。！？!?]+', line.rstrip('。！？!?')):
+        # A trailing face is part of the saved text. Ignore it only
+        # when matching the greeting, never in the privacy checks.
+        phrase = _FACE_END.sub('', line)
+        for part in re.split(r'[。！？!?]+', phrase.rstrip('。！？!?')):
             words = part.strip()
             if not any(rule.fullmatch(words) for rule in (_BRIEF_EXCLAMATION, _REACTION, _GREETING)):
                 return False
@@ -287,7 +305,7 @@ def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) 
         emphatic = ((any(mark in raw for mark in '！？!?〜～') and all(line.endswith(_STOPS) for line in lines)
                      or 'おつかれ' in raw) and _written_reactions(lines))
         preserve = (lines != original_lines or any(mark in raw for mark in (*_DOUBLE, '『', '“'))
-                    or _FAMILY.search(raw) or _ADVERB.search(raw) or emphatic
+                    or _FAMILY.search(raw) or _ADVERB.search(raw) or emphatic or _standalone_reaction(lines)
                     or _SUBMITTED_REACTION.fullmatch(raw.strip()))
         if preserve:
             compact = ''.join(unicodedata.normalize('NFKC', raw).split()).translate(_UNQUOTE)
