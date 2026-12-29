@@ -305,9 +305,47 @@ _REST_AND_REASONS = (
 )
 
 
+_ANTICIPATION_AND_CONCERNS = (
+    '明日は面接。ちゃんと話せるか心配。',
+    '明日は試験。うまくできるか不安。早く寝よう。',
+    '明日は演奏会。楽しみだけど、最後まで弾けるか心配。',
+    '授業を休んだ。これでよかったのかな。休めてよかった。',
+    '上手くいくか心配。でもやってみたい。',
+    '寝よう。明日早いから。おやすみ。',
+    '明日は発表。楽しみ。でもうまく話せるか心配。',
+    '明日は練習。うまくできるか心配。でも楽しみ。',
+    '明日は仕事。無理しないで頑張ろう。',
+    'もう無理。あー、明日も仕事か。',
+    'いよいよ明日。ドキドキする！',
+    'ちょっと頑張りすぎたかな。今日は早めに寝よう。',
+    '行きたいけど、どうしようかな。',
+    '明日は本番。楽しみ。失敗しないか不安。',
+    '旅行楽しみ。寝られるかな。',
+    '明日は面接。うまく話せるか不安だけど、頑張ろう。',
+    '明日は会議。気が重い。',
+    '今日の午後は発表。うまくいくか心配。でも、頑張りたい。',
+    '明日はいよいよ本番。うまくできるか心配だけど頑張りたい。',
+    '明日は初めての発表。楽しみだけど、うまくいくか少し不安。',
+    '明日は久しぶりの会議。楽しみ。でも、間に合うか心配。',
+    '今日は初めての面談。自分の言葉で話せるか少し心配。',
+    '明日は発表がある。ちゃんと話せるかな？',
+    '明日は発表。\nうまく話せるかな？\nドキドキする。',
+    '明日は学校。頑張れるか心配。',
+    '練習を休んだ。これでよかったのかな。でも、休めてよかった。',
+    '楽しみ。だけど、ちょっと不安。うまくいくかな。',
+    'せっかく相談できたのに、負担だったかな。',
+    '無理をさせてないか不安。頼んでよかったのかな。',
+    'いよいよ明日は発表。ちゃんと話せるかな？',
+    '明日はいよいよ試験。落ち着いて頑張りたい。',
+    '週末は初めての発表会。今からドキドキ。',
+    '来月は旅行。無事に行けるか心配。でも楽しみ。',
+)
+
+
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', _SAVED_CASES + _MORE_CASES + _REFLECTIONS + _REFLECTION_VARIANTS
-                         + _MIXED_FEELINGS + _PLANS_AND_REACTIONS + _REST_AND_REASONS + _WORRIES_AND_DECISIONS)
+                         + _MIXED_FEELINGS + _PLANS_AND_REACTIONS + _REST_AND_REASONS + _WORRIES_AND_DECISIONS
+                         + _ANTICIPATION_AND_CONCERNS)
 def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
     note = saved_submitted_note(_request(memo, None, tier).source)
     assert note is not None and note.body_blocks == tuple(memo.splitlines())
@@ -316,7 +354,8 @@ def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', _SAVED_CASES + _REFLECTIONS[:4] + _REFLECTIONS[14:17] + _REFLECTION_VARIANTS
-                         + _MIXED_FEELINGS[:4] + _PLANS_AND_REACTIONS[:7] + _REST_AND_REASONS[:2])
+                         + _MIXED_FEELINGS[:4] + _PLANS_AND_REACTIONS[:7] + _REST_AND_REASONS[:2]
+                         + _ANTICIPATION_AND_CONCERNS[:6])
 def test_routine_note_keeps_the_same_text_after_save_and_retries(
         saved_piece_visual_db, monkeypatch, consent, tier, memo):
     db = saved_piece_visual_db
@@ -339,6 +378,20 @@ def test_routine_note_keeps_the_same_text_after_save_and_retries(
 
 
 @pytest.mark.parametrize('memo', [
+    '明日は面接。ちゃんと話せるか。',
+    '明日は面接。ちゃんと話せるか心配だけど。',
+    '楽しみ。だけど、三角晴代。うまくいくかな。',
+    '無理をさせてないか不安。頼んでよかったのかな。投稿しないで。',
+    'せっかく相談できたのに、負担だったと妹が言った。',
+    '明日は面接。三角晴代がちゃんと話せるか心配。',
+    '明日は演奏会。上手くいくか不安。誰にも言わないで。',
+    '今日は練習。うまくできるか心配。連絡は sample@example.invalid。',
+    '明日は友人が入院する。無事にいくか心配。',
+    'いよいよ明日。友人のミカが出る予定。楽しみ！',
+    '授業を休むつもりだった。これでよかったのかな。休めてよかった。',
+    '授業を休んだ？これでよかったのかな。休めてよかった。',
+    '授業を休んだ。これでよかったのかな。三角晴代が休めてよかった。',
+    '寝よう。明日は。おやすみ。',
     '明日は三角晴代と遊ぶ予定。楽しみ！', '明日は友達のミカと映画。嬉しい☺️！',
     '嬉しいけど。。', '明日は休み！！！！！！！', '早く帰りたい。。三角晴代に会いたい。',
     '明日は予定。いや、やっぱり。', '明日は友達と。楽しみ！', '明日も仕事だし。',
@@ -476,6 +529,13 @@ def test_a_resealed_edit_is_not_the_same_written_intention(change):
 
 
 @pytest.mark.parametrize('memo,edit', [
+    ('明日は面接。ちゃんと話せるか心配。', '明日は面接。ちゃんと話せる。'),
+    ('明日は試験。うまくできるか不安。早く寝よう。', '明日は試験。早く寝よう。'),
+    ('明日は演奏会。楽しみだけど、最後まで弾けるか心配。', '明日は演奏会。最後まで弾けるか心配。'),
+    ('授業を休んだ。これでよかったのかな。休めてよかった。', '授業を休んだ。これでよかった。休めてよかった。'),
+    ('上手くいくか心配。でもやってみたい。', '上手くいくか心配。でもやってみた。'),
+    ('明日は発表。\nうまく話せるかな？\nドキドキする。', '明日は発表。\nうまく話せる。\nドキドキする。'),
+    ('せっかく相談できたのに、負担だったかな。', 'せっかく相談できたのに、負担だった。'),
     ('頼めてほっとしたけど、負担をかけていないか心配。', '頼めてほっとした。'),
     ('ほっとしたけど、負担になってないか心配。', 'ほっとしたけど、負担になった。'),
     ('相談できてよかったけど、迷惑じゃなかったかな？', '相談できてよかったけど、迷惑じゃなかった。'),

@@ -42,10 +42,11 @@ _MEAL = (
     rf'(?:{_FOOD}|(?:納豆|卵かけ|たまごかけ)(?:ご飯|ごはん)|おにぎり|トースト|パン|'
     r'バナナ|ヨーグルト|うどん|そば|カレー|味噌汁|スープ)')
 _PREPARATION = rf'(?:{_FOOD}を?(?:作る|食べる)|お?風呂に?入る|{_TASK}を?する)'
+_MANAGED_STEM = r'(?:食べられ|眠れ|起きられ|休め|動け|でき)'
 _LOW_ENERGY = (
     rf'(?:{_PREPARATION}(?:元気|気力|時間)が?なくて[、，,]?{_TOPIC}{_PACE}{_MEAL}だけ|'
     rf'{_MEAL}で(?:いっか|いいか|いいや)|{_PREPARATION}の(?:が)?(?:めんどい|めんどくさい|面倒くさい)|'
-    r'(?:食べられ|眠れ|起きられ|休め|動け|でき)た(?:から|ので)(?:よし|良し|よかった))')
+    rf'{_MANAGED_STEM}た(?:から|ので)(?:よし|良し|よかった))')
 _DAY = (
     r'(?:(?:何も|なにも|なんも|何にも|なんにも)(?:したくない|してい?ない|できなかった)日|'
     r'(?:いい|良い|悪い)天気(?:だ)?|晴れ|雨|雪)')
@@ -168,6 +169,8 @@ _CORRECTED_TIME = re.compile(
 _REPEATED_VERB = re.compile(
     r'(?:断った|引き受けた|休んだ|出た|行った|欠席した|見送った|取り消した|変更した|終えた|終わった|送った|提出した)$')
 _UNCERTAIN = re.compile(r'(?:やっぱり[、，,]?)?(?:まだ|今も|今は)' + _DOUBT + _VOICE)
+_AFTERTHOUGHT = re.compile(
+    rf'(?:(?:でも|だけど|けれども?)[、，,]?)?{_TOPIC}{_PACE}{_MANAGED_STEM}て(?:よかった|良かった){_VOICE}')
 _BACKGROUND = re.compile(r'(?:けど|けれども?|ので|から)[、，,]?')
 _NEXT = re.compile(r'(?:その後|そのあと|後で|あとで|代わりに|帰りに|実は)[、，,]?')
 _NO_ALTERNATIVE = re.compile(r'そうするしか(?:なかった|ないと(?:思った|思ってい?た))' + _VOICE)
@@ -222,9 +225,12 @@ def _duty_reflection(before: list[str]) -> bool:
 
 
 def _local_reflection(clauses: list[str], questions: set[int]) -> bool:
-    # Only a closing or continued uncertainty may follow the reflection.
+    # A feeling after a decision does not answer the author's question.
+    # Check the decision as before; never turn the closing relief into
+    # agreement with it, or use it to license a missing antecedent.
     if len(clauses) >= 3 and (_HANDOFF.fullmatch(clauses[-1]) or (
-            _UNCERTAIN.fullmatch(clauses[-1]) and _RECONSIDER.fullmatch(clauses[-2]))):
+            _RECONSIDER.fullmatch(clauses[-2]) and
+            (_UNCERTAIN.fullmatch(clauses[-1]) or _AFTERTHOUGHT.fullmatch(clauses[-1])))):
         clauses = clauses[:-1]
     # 「休んだ？これでよかった。」 does not assert an action. A question
     # mark on the reflection itself is fine, including before まだ迷ってる.
@@ -354,7 +360,7 @@ _MOOD = re.compile(
     rf'{_FEELING_NOUN}(?:(?:が|は|も|でも)(?:ある|あった)|の方が(?:強い|大きい))|'
     rf'{_FEELING}気[もが]する|{_ADJECTIVE}くも(?:ある|あった|ない|なかった)|'
     rf'{_ADJECTIVE}くなった|{_NOUN}になった|(?:緊張|安心|イライラ)は?し(?:た|てい?た)|'
-    rf'(?:行く|やる|会う)かは?迷う|行ってよかった|落ち着いた|頑張れない|頑張れた|くたくた){_VOICE}')
+    rf'(?:行く|やる|会う)かは?迷う|どうしよう|行ってよかった|落ち着いた|頑張れない|頑張れた|くたくた){_VOICE}')
 _MOOD_MARK = r'[\U0001F600-\U0001F64F🥲🥹💦]'
 _MOOD_END = re.compile(rf'{_MOOD_MARK}{{1,3}}$')
 _MOOD_LINK = re.compile(rf'{_CONCESSION.pattern}|(?:(?:はず)?なのに|反面|(?<={_MOOD_MARK})でも)[、，,]?')
@@ -383,15 +389,18 @@ def _mixed_feelings(clauses: list[str]) -> bool:
 # as a worry, never a statement about what somebody else experienced.
 _RELIEF = re.compile(
     rf'{_MOOD_PREFIX}(?:楽しみ(?:だ|です)?|たのしみ|'
+    r'(?:せっかく)?(?:頼めた|お願いできた|相談できた)|'
+    r'(?:頼んで|お願いして|相談して)(?:よかった|良かった)(?:のかな[あぁ]?|のだろうか)|'
     r'(?:(?:頼めて|お願いできて|相談できて|(?:助け|手伝っ)てもら(?:えて|って))[、，,]?(?:少し|ちょっと)?)?'
     r'(?:(?:ほっ|ホッ)とした|安心した|よかった|良かった|助かった|ありがたかった))' + _VOICE)
 _OTHER_COST = (
     rf'(?:(?:相手|{_RELATION})に)?(?:(?:負担|迷惑)(?:だった|(?:では|じゃ)なかった|にな(?:ってい?ない|らなかった))|'
     r'(?:(?:負担|迷惑)を?かけ|無理を?させ)(?:た|なかった|てい?ない|てしまった|ちゃった))')
 _PERFORMANCE = (
-    r'(?:(?:きれいに|綺麗に|うまく|上手に|上手く|最後まで|無事に|ちゃんと)[、，,]?){0,2}'
+    r'(?:(?:きれいに|綺麗に|うまく|上手に|上手く|最後まで|無事に|ちゃんと|自分の言葉で)[、，,]?){0,2}'
     r'(?:(?:録音|録画|撮影|演奏|発表|説明|準備)?できる|(?:写真が)?撮れる|(?:音が)?録れる|'
-    r'話せる|歌える|弾ける|間に合う|(?:録音に|発表で|演奏で)?失敗しない)')
+    r'話せる|歌える|弾ける|間に合う|行ける|頑張れる|がんばれる|(?:うまく|上手く|無事に)(?:いく|行く)|'
+    r'(?:録音に|発表で|演奏で)?失敗しない)')
 _WORRY = re.compile(
     rf'{_MOOD_PREFIX}(?:{_OTHER_COST}|{_PERFORMANCE})か(?:な[あぁ]?|もしれない|'
     r'(?:どうか)?[、，,]?(?:少し|ちょっと|すごく|とても)?'
@@ -399,18 +408,18 @@ _WORRY = re.compile(
 
 
 def _written_worry(clauses: list[str]) -> bool:
-    if len(clauses) == 1:
-        parts = re.split(r'(?:だ?けど|だ?けれども?|な反面)[、，,]?', clauses[0], maxsplit=1)
-        if len(parts) == 1:
-            return bool(_WORRY.fullmatch(parts[0]))
-        first, second = parts
-    elif len(clauses) == 2:
-        first, second = clauses
-        second = re.sub(r'^(?:でも|だけど|けれども?|ただ)[、，,]?', '', second)
-    else:
-        return False
-    return bool((_RELIEF.fullmatch(first) and _WORRY.fullmatch(second))
-                or (_WORRY.fullmatch(first) and _RELIEF.fullmatch(second)))
+    # The concern can come before, between or after the other reactions.
+    # Read conjunctions and written stops alike without editing either.
+    found = False
+    for i, words in enumerate(clauses):
+        if i:
+            words = re.sub(r'^(?:でも|だけど|けれども?|ただ)[、，,]?', '', words)
+        for part in re.split(r'(?:だ?けど|だ?けれども?|な反面|のに)[、，,]?', words):
+            if _WORRY.fullmatch(part):
+                found = True
+            elif not any(form.fullmatch(part) for form in (_RELIEF, _MOOD, _LOOK_AHEAD, _ANTICIPATION)):
+                return False
+    return found
 
 
 # 「その分」 has a local referent only when a single, explicit change of
@@ -440,21 +449,24 @@ def _recovered_time(clauses: list[str]) -> bool:
 # Keep the date, the plan and the reaction together. A plan can be a
 # noun phrase (明日は面接。), and an author's hesitation or change of
 # mind is part of the work. None of these imply that an outing happened.
-_FUTURE = re.compile(r'(?:明日|あした|明後日|あさって|週末|来週|来月|今度)(?:から|こそ|は|も|に)?[、，,]?')
-_OCCASION = rf'(?:{_VENUE}|{_TASK}|練習試合|家族旅行|休み|休日|早起き|テスト|約束)'
+_DATE = r'(?:今日|明日|あした|明後日|あさって|週末|来週|来月|今度)'
+_FUTURE = re.compile(rf'(?:(?:あー|いよいよ)[、，,]?)?{_DATE}(?:の{_DIARY_DAYPART})?(?:から|こそ|は|も|に)?[、，,]?')
+_OCCASION = rf'(?:{_VENUE}|{_TASK}|練習試合|演奏会|発表会|本番|家族旅行|休み|休日|早起き|テスト|約束)'
 _OUTING = rf'(?:{_FOOD}|食事|ランチ|映画|買い物|旅行|お出かけ|散歩)'
 _MEET = rf'(?:(?:{_RELATION}|友だち|兄|弟|姉|妹)(?:[とで](?:{_OUTING}(?:に行く)?|遊ぶ|出かける|会う|会える)|に会(?:う|える)))'
 _UPCOMING = re.compile(
-    r'(?:(?:また|久しぶりに|久々に|朝から|やっと)[、，,]?){0,2}'
-    rf'(?:{_OCCASION}|{_MEET}|(?:{_VENUE}に)?(?:行く|行かない|行こう)|(?:{_VENUE}を)?(?:休む|休まない|休もう))'
+    r'(?:(?:また|久しぶりに|久々に|朝から|やっと|いよいよ)[、，,]?){0,2}'
+    rf'(?:(?:初めての|久しぶりの|久々の)?{_OCCASION}(?:がある|があります)?|{_MEET}|'
+    rf'(?:{_VENUE}に)?(?:行く|行かない|行こう)|(?:{_VENUE}を)?(?:休む|休まない|休もう))'
     rf'(?:予定|つもり|ことにした)?(?:だ|です|だった|か[あぁ]?)?{_VOICE}')
 _LOOK_AHEAD = re.compile(
     r'(?:また|きっと)?(?:(?:いい|良い)(?:一日|日)に(?:なる(?:といい)?|なりますように)|大丈夫|'
-    r'(?:頑張|がんば)(?:ろう|るぞ?|りたい|らなきゃ))' + _VOICE)
+    r'(?:うまく|上手く)いく|(?:無理しないで|無理せずに?|落ち着いて)?(?:頑張|がんば)(?:ろう|るぞ?|りたい|らなきゃ))' + _VOICE)
 _ANTICIPATION = re.compile(
     r'(?:今から|もう|まだ)?(?:少し|ちょっと|すごく)?(?:'
-    r'(?:ドキドキ|どきどき|ワクワク|わくわく|緊張)(?:する|してい?る)?|'
+    r'(?:ドキドキ|どきどき|ワクワク|わくわく|緊張)(?:する|してい?る|してきた)?|気が重い|落ち着かない|'
     rf'(?:やっと)?(?:ゆっくり|のんびり)できる|{_NOUN}(?:だ|です)?)' + _VOICE)
+_OCCASION_MOOD = re.compile(rf'{_OCCASION}[がはも]?[、，,]?{_ANTICIPATION.pattern}')
 _REST_EARLY = re.compile(rf'{_TOPIC}{_PACE}(?:寝る|休む|寝よう|休もう)')
 _EMPHASIS = re.compile(
     r'(?:早く|もう|また|やっと|あー[、，,]?){0,2}'
@@ -465,13 +477,19 @@ _DECORATION = re.compile(r'(?:😮\u200d💨|[\U0001F600-\U0001F64F🥲🥹🥳�
 def _plan_comment(words: str) -> bool:
     from piece_v2_submitted_note import _written_reactions
 
+    # A plan, a worry and a resolve can all be in the same field. Check
+    # every clause, including the part after だけど, without selecting
+    # just the last thought or asserting that the worry came true.
+    if _written_worry([words]):
+        return True
     return all(part and (any(form.fullmatch(part) for form in (
-        _ANTICIPATION, _LOOK_AHEAD, _MOOD, _PAIRED, _ENTRY,
+        _ANTICIPATION, _LOOK_AHEAD, _MOOD, _PAIRED, _ENTRY, _WORRY, _REST_RESPONSE,
     )) or _written_reactions((part,))) for part in _CONCESSION.split(words))
 
 
 def _plans_and_reactions(clauses: list[str]) -> bool:
-    if not any(_FUTURE.search(c) or _DECORATION.search(c) or _EMPHASIS.fullmatch(c) for c in clauses):
+    if not any(_FUTURE.search(c) or _OCCASION_MOOD.fullmatch(c)
+               or _DECORATION.search(c) or _EMPHASIS.fullmatch(c) for c in clauses):
         return False
     dated = expressive = False
     for i, phrase in enumerate(clauses):
@@ -483,6 +501,9 @@ def _plans_and_reactions(clauses: list[str]) -> bool:
             words = words[link.end():].removeprefix('やっぱり').lstrip('、，,')
         if not words:
             return False
+        if len(clauses) > 1 and re.fullmatch(rf'いよいよ[、，,]?{_DATE}', words):
+            dated = True
+            continue
         if when := _FUTURE.match(words):
             words = words[when.end():]
             dated = True
@@ -493,6 +514,9 @@ def _plans_and_reactions(clauses: list[str]) -> bool:
                 words = topic[1]
             if not words:
                 return False
+        if _OCCASION_MOOD.fullmatch(words):
+            expressive = True
+            continue
         if dated and (_UPCOMING.fullmatch(words) or _UNCERTAIN.fullmatch(words)):
             continue
         if _EMPHASIS.fullmatch(words):
@@ -514,7 +538,7 @@ _REST_CONTEXT = rf'(?:{_DIARY_SELF}[はも][、，,]?)?{_TOPIC}(?:少し|あま�
 _REST_NOUN = rf'(?:寝不足|{_TASK}|学校|試験|面接|休み|休日)'
 _REST_FACT = (
     r'(?:(?:(?:朝|明日|あした)が?)?早い|(?:寝|眠)れなかった|寝られなかった|夜(?:更|ふ)かしした|'
-    rf'(?:疲|つか)れた|疲れすぎた|眠い|ねむい|しんどい|(?:{_TASK}が)?忙しかった|'
+    rf'(?:疲|つか)れた|(?:疲れ|頑張り|がんばり|働き|動き)すぎた|眠い|ねむい|しんどい|(?:{_TASK}が)?忙しかった|'
     rf'(?:{_TASK}が?)?(?:終わった|済んだ))')
 _REST_REASON = re.compile(
     rf'{_REST_CONTEXT}(?:{_REST_NOUN}(?:だから|だし|なので|で)|{_REST_FACT}(?:から|ので|し|けど|のに)|'
@@ -529,6 +553,8 @@ _REST_RESPONSE = re.compile(
 
 
 def _rest_and_reason(clauses: list[str]) -> bool:
+    if len(clauses) > 1 and _DIARY_SIGN_OFF.fullmatch(clauses[-1]):
+        clauses = clauses[:-1]
     if len(clauses) == 1:
         reason = _REST_REASON.match(clauses[0])
         return bool(reason and _REST_RESPONSE.fullmatch(re.sub(r'^[、，,]? *', '', clauses[0][reason.end():])))
