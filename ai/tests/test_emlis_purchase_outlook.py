@@ -436,3 +436,36 @@ def test_a_place_answer_is_not_the_subject_or_a_finished_photo(place):
     assert view.prompt(scene, rows[:2])[1] == "まずはどんな場所で撮ってみたいですか？"
     answered = view.answers_for(item, [concern, "まずは公園で花を撮りたいです。"])
     assert answered and view.prompt(scene, answered) is None
+
+
+@pytest.mark.parametrize("tool", ["録音機", "レコーダー", "マイク"])
+@pytest.mark.parametrize("ending", ["したいです", "してみたい", "したい。"])
+def test_current_recording_wish_keeps_the_concern_the_trial_and_purchase_history_separate(tool, ending):
+    current = dict(
+        memo="楽しみだけど少し不安", memo_action=f"交換部品が店頭受取の対象だったので、私は{tool}を買いました。",
+        emotions=["喜び", "不安"],
+        emotion_details=[dict(type="喜び", strength="medium"), dict(type="不安", strength="weak")],
+    )
+    item = view.read(current)
+    scene = view.experience(current["memo"], current["memo_action"].rstrip("。"))
+    concern = "きれいに録音できるか"
+    answers = [concern, "自分の歌を録音" + ending, "まずは家で短く録音してみる"]
+    rows = view.answers_for(item, answers)
+    assert len(rows) == 3
+    assert view.prompt(scene, rows[:2])[1] == "最初に録音するとき、どんなふうに試してみたいですか？"
+    assert not view.prompt(scene, rows)
+    assert not view.prompt(scene, view.answers_for(item, [concern, "まずは家で歌を録音したいです"]))
+    for other in ("母が歌を録音したいです", "自分の歌を録音した", "歌を録音したくない", "歌を録音したいかも"):
+        assert not view.answers_for(item, [concern, other])
+    assert not view.answers_for(item._replace(tool="織り機"), answers)
+    assert not view.answers_for(item, [concern, answers[1], "妹が家で録音する"])
+    plain = view._compose(item, rows, "生活", f"職場で{tool}を試した")
+    comparison = dict(previous={"不安": "medium"}, current={"喜び": "medium", "不安": "weak"}, same_day=True)
+    chart = view.chart(current, plain, comparison, dict(weak=1, medium=2, strong=3))
+    context = (f"以前、{tool}を買わなかったときは、交換部品が店頭受け取りの対象外でした。"
+               "前に買ったときも今回も、店頭で受け取れることが決め手の一つだったんですね。")
+    text = view.with_choice_context(current, chart, context)
+    assert text.index("職場") < text.index("対象外") < text.index("決め手") < text.index("自分の歌")
+    assert text.index(concern) < text.index("ひとつ前") < text.index("家で短く")
+    assert "録音した" not in text and "受け取った" not in text
+    assert "決め手" not in chart and "ひとつ前" not in plain

@@ -22,6 +22,7 @@ _BUY = re.compile(
     r"オーブン|自転車|編み機|裁縫道具|スケッチブック|画材|絵の具|万年筆)を(?:買った|買いました|購入した|購入しました)"
 )
 _LEVEL = {"weak": "少し", "medium": "", "strong": "とても"}
+_AUDIO = {"録音機", "レコーダー", "マイク"}
 _CAMERA = {"カメラ", "デジカメ", "一眼レフ", "一眼レフカメラ"}
 _SHOOTING = (
     r"(?:暗い(?:場所|ところ|所)|夜|夕方|室内|屋外|逆光|雨の日|曇りの日)(?:で|でも|に|にも)"
@@ -191,6 +192,12 @@ def answers_for(item, answers):
             return
         phrase = answer.strip().rstrip("。．.！!")
         phrase = _camera_answer(item, result, phrase)
+        # Only the answer to the second question expresses this hope.
+        # A wish is neither a past purchase reason nor a completed recording.
+        if (pattern is _HOPE and item.tool in _AUDIO and item.joy.endswith("楽しみ")
+                and (item.focus or result[0]["focus"] or "").endswith("録音できるか")):
+            if wish := re.fullmatch(r"([ぁ-んァ-ヶー一-龥々〇0-9０-９]{1,32}を)録音し(?:たい|てみたい)(?:です)?", phrase):
+                phrase = wish[1] + "録音する"
         pace = _PACE.match(phrase) if pattern is _STEP else None
         if pace:
             phrase = pace[0].rstrip("、,") + phrase[pace.end() :]
@@ -225,6 +232,10 @@ def prompt(scene, rows):
             return None
         return "pending_priority", "まずはどんな場所で撮ってみたいですか？"
     if focus.endswith("録音できるか"):
+        if item.tool in _AUDIO and rows[1]["aim"] and rows[1]["aim"].endswith("録音する"):
+            if re.match(r"(?:まずは|最初は).+で.+を録音する$", rows[1]["aim"]):
+                return None
+            return "pending_priority", "最初に録音するとき、どんなふうに試してみたいですか？"
         return "pending_priority", "録音するとき、まず試してみたいことはありますか？"
     if "時間" in focus or "続け" in focus:
         return "pending_priority", "どんなペースで続けていけたらいいと思いますか？"
@@ -427,6 +438,12 @@ def _compose(item, rows, setting, past):
             )
         )
     ):
+        if item.tool in _AUDIO:
+            body = (opening + "んですね。\n\n" + positive + "な一方で、"
+                    + focus + "という少しの不安もあるのですね。")
+            if step:
+                return body + "\n\n" + step + "とき、どんなふうに聞こえるか、Emlisも楽しみです。"
+            return body + "\n\n思い描いている音に近い形で残せますように。"
         trial = step + "とき、" if step else ""
         return (
             opening
@@ -628,7 +645,7 @@ def chart(current, reply, comparison, score):
 def with_choice_context(current, reply, context):
     """Keep the verified purchase comparison beside the decision it explains."""
     item = read(current or {})
-    if not item or item.tool not in _CAMERA or not re.fullmatch(_PICKUP + "だった", item.why):
+    if not item or item.tool not in (_CAMERA | _AUDIO) or not re.fullmatch(_PICKUP + "だった", item.why):
         return
     paragraphs = reply.split("\n\n")
     if (len(paragraphs) == 3 and "を買わなかったときは" in context

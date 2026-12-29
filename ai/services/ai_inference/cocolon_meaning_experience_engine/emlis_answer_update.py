@@ -2099,6 +2099,15 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                         if remembered_response(pending, words[0]):
                             decision_detail = 'remembered_response'
                     latest = next(row for row in active if row.position == len(words) - 1)
+                    if (pending.reflection == 'mixed_relief' and pending.task_verb == 'asking_for_help'
+                            and not latest.words['unknown']):
+                        # The cue is what the writer noticed, never a claim
+                        # about what the person helping actually felt. The
+                        # second answer describes the writer at that time.
+                        if len(words) == 1:
+                            decision_detail = 'remembered_response'
+                        elif len(words) == 2:
+                            decision_detail = 'help_reason'
                     if pending.comparison == 'reply' and len(words) == 1 and len(active) == 2:
                         paired_reasons = tuple(row.words for row in active)
                     elif latest.words.start() and allow_weighing_revisions:

@@ -974,7 +974,11 @@ def _paired_context(mode, topic, choices, records, scenes):
             from .activity_options import OPTION_EDGE as edge, comparison
         else:
             from .reply_sequence import SEQUENCE_EDGE as edge, comparison
-        branches = comparison([s[2] for s in scenes])
+        originals = [s[2] for s in scenes]
+        if mode == 'acceptance_reasons':
+            branches = comparison(originals, categories=[records.get(c.record, (None, ()))[0] for c in choices])
+        else:
+            branches = comparison(originals)
         if not branches:
             return None
         scenes = [(s[0], label, s[2]) for s, label in zip(scenes, branches['labels'], strict=True)]

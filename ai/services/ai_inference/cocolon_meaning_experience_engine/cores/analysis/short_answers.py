@@ -3,6 +3,7 @@ from collections import Counter, defaultdict
 import hashlib
 import re
 
+from .acceptance_reasons import DUTY
 from .deferred_replies import _FINAL, _WAIT
 from .if_choice_commitments import _YEN
 from .ordinary_choice_evidence import _INVITATION_SCHEDULE, _PLAN_CHANGE, _REPLY_STATE, _SELF_REFERENCE
@@ -289,7 +290,7 @@ _SHIFT_PRIORITY = re.compile(
     r'(?:(?:家族|子ども|友人|友達)との約束を守れる|(?:自分の時間|家族との時間|休む時間)を(?:取れる|確保できる)'
     r'|(?:自分の)?予定に無理がない|(?:自分の)?予定を(?:大事|大切)にできる'
     r'|(?:その)?仕事(?:そのもの|の内容)?に興味がある|(?:上司|店長|同僚|先輩|後輩)の力になれる'
-    r'|自分が引き受けたい(?:と思える)?|先約がある)か(?:どうか)?'
+    r'|自分の担当(?:の仕事)?(?:である)?|自分が担当(?:する仕事)?|自分が引き受けたい(?:と思える)?|先約がある)か(?:どうか)?'
     r'|(?:家族|子ども|友達|友人)との約束を守ること'
     r'|(?:自分の(?:予定|時間)|(?:家族|友人|友達|子ども)との(?:約束|時間)|休む時間|先約|仕事内容|勤務時間)')
 _SHIFT_VALUE = '出勤を頼まれたとき、大切にしたいのは'
@@ -381,7 +382,8 @@ def _record_reasons(question, text):
         def extra(clause):
             return (_AVAILABLE_TIME.fullmatch(clause) or
                     (re.search(rf'{_DOCUMENT}の(?:確認|チェック)を頼まれ', question)
-                     and _REVIEW_DEADLINE.fullmatch(clause)) or
+                     and (_REVIEW_DEADLINE.fullmatch(clause)
+                          or DUTY.fullmatch(clause))) or
                     (re.search(r'から(?:料理|夕食作り|食事の準備)を頼まれ', question)
                      and _COOKING_REASON.fullmatch(clause)) or
                     (re.search(r'(?:家事|掃除|片付け|洗濯|料理|食器洗い|夕食作り|食事の準備)を頼まれ', question)
@@ -433,7 +435,7 @@ def matches_reply_reason(decision, reason, label):
             return False
         title, _ = _invitation_wording(reply)
     elif (reply.kind == '依頼への返事' and reply.checked and label == '返事の決め手'
-          and any(p.fullmatch(reason['title']) for p in (_CHORE_REASON, _REVIEW_DEADLINE, _COOKING_REASON))):
+          and any(p.fullmatch(reason['title']) for p in (_CHORE_REASON, _REVIEW_DEADLINE, _COOKING_REASON, DUTY))):
         action = '断った' if reply.act.startswith('断') else '引き受けた'
         title = f'{display_check(reply.task, reply.checked)}あと、{reply.task}を{action}'
     else:
@@ -1208,7 +1210,7 @@ def structures(material, origins, occupied):
                 decision = f'{checked}あと、{decision}'
                 criterion = f'{checked}あと、{criterion}'
                 if (_AVAILABLE_TIME.fullmatch(reason) or _SHIFT_REASON.fullmatch(reason)
-                        or _CHORE_REASON.fullmatch(reason) or _REVIEW_DEADLINE.fullmatch(reason)
+                        or _CHORE_REASON.fullmatch(reason) or _REVIEW_DEADLINE.fullmatch(reason) or DUTY.fullmatch(reason)
                         or _COOKING_REASON.fullmatch(reason)):
                     detail = f'{reason}からです。'
             elif action == _HOLD:

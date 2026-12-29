@@ -636,10 +636,12 @@ _TWO_WISHES = re.compile(
 _DURATION = (
     r'(?:半時間|[1-9１-９一二三四五六七八九]時間(?:半)?|(?:[1-5１-５][0-9０-９]|[1-9１-９])分|'
     r'[二三四五]?十[一二三四五六七八九]?分)(?:くらい|ぐらい|ほど)?')
-_TIMED_REST = re.compile(
-    rf'(?P<after>帰ってから|帰ったら|帰宅後(?:に|は)?)?、?'
-    rf'(?P<where>一人で|ひとりで|家で)(?P<duration>{_DURATION})(?P<minimum>は)?'
+_REST_PLACE = r'(?P<where>一人で|ひとりで|家で)'
+_REST_SPAN = rf'(?P<at_least>少なくとも|最低でも)?(?P<duration>{_DURATION})(?P<minimum>は)?'
+_TIMED_REST = tuple(re.compile(
+    rf'(?P<after>帰ってから|帰ったら|帰宅後(?:に|は)?)?、?(?P<interval>{phrase})'
     r'(?P<rest>休み|ゆっくりし|のんびりし)たい(?:です)?')
+    for phrase in (_REST_PLACE + _REST_SPAN, _REST_SPAN + _REST_PLACE))
 _WANT_TO_GO = re.compile(
     r'(?:自分も|私も|本当は|今回は)?(?P<event>[ぁ-ん一-龠ァ-ヺー]{1,14}?(?:には|にも|に|は|も))?'
     r'行きたい(?:気持ちもあ(?:る|ります)|のだ|んだ|です)?')
@@ -651,20 +653,25 @@ def _rest_interval(wish, activity):
     reply = re.search(r'。(?:どう|どんなふうに)返事をするか考えたい(?:です)?。?$', wish)
     if not reply:
         return None
-    parts = re.split(r'(?:けれども?|けど|が)、?', wish[:reply.start()])
+    # A full stop separates the two wishes, not two unrelated events.
+    # Verify both clauses in full and bind any minimum to rest alone.
+    parts = re.split(r'(?:。\s*(?:でも|ただ|一方で|それでも|けれども?|けど)?|けれども?|けど|が)、?\s*', wish[:reply.start()])
     if len(parts) != 2:
         return None
     for rest, outing in (parts, parts[::-1]):
-        match = _TIMED_REST.fullmatch(rest)
+        match = next((m for order in _TIMED_REST if (m := order.fullmatch(rest))), None)
         go = _WANT_TO_GO.fullmatch(outing)
         if not match or not go:
             continue
         if go['event'] and not re.fullmatch(re.escape(activity) + r'(?:には|にも|に|は|も)', go['event']):
             return None
         when = '帰ってから' if match['after'] else ''
-        span = match['duration'] + (match['minimum'] or '')
+        if match['at_least'] and match['duration'].endswith(('くらい', 'ぐらい', 'ほど')):
+            return None
+        # The speaker may put either the time or being alone first.
+        span = match['interval']
         verb = '休む' if match['rest'] == '休み' else match['rest'][:-1] + 'する'
-        return when + match['where'] + span + verb
+        return when + span + verb
     return None
 
 
