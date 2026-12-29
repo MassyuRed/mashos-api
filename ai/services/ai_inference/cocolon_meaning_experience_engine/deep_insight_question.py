@@ -2842,6 +2842,11 @@ def _accept_surface(raw, *, plan, theme):
                     # 発表を断ったのは. Only this specific task may be echoed.
                     verb = "断った" if choice.act.startswith("断") else "引き受けた"
                     body = body.removeprefix(f"{choice.task}を{verb}のは、")
+                    if (choice.requester and len(choice.context) == 4
+                            and choice.quote == f"{choice.requester}からの依頼は{verb}"):
+                        # The task is recoverable only from the verified
+                        # requester. Never accept the other person's echo.
+                        body = body.removeprefix(f"{choice.requester}からの依頼を{verb}のは、")
                     # A role (e.g. 司会) can be mistaken for the speaker in
                     # the draft. Discard that echo only for a verified pair
                     # of personal replies with the very same task and verb.

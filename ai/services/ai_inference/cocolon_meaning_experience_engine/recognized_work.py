@@ -70,12 +70,39 @@ _HELP = re.compile(
     rf'文章を書いて|調べて|相談に乗って|構成を考えて|原稿を直して|手伝って|写真を撮って)くれ)(?:た|ました)|{_UNKNOWN}')
 
 
+# Only the writer can say whether they are satisfied. A compliment
+# about the work does not identify the part they want to revisit.
+_REVIEW = re.compile(
+    rf'(?:(?:自分|私)(?:では|としては|は)[、，,]?)?'
+    rf'(?:(?P<part>{_PART})(?:に|には|は))?(?:まだ|いまひとつ|今ひとつ)?'
+    r'(?P<judgement>納得|満足)(?:でき(?:ない|ません)|(?:できて|して)(?:い?ない|い?ません))(?:です)?')
+_CONTRAST = re.compile(r'(?:けど|けれども?|[。．.]\s*(?:でも|ただ|だけど|けれども?)|\n+でも)[、，,]?\s*')
+_AUDIENCE = re.compile(
+    r'(?P<aim>(?:読んだ|読む|聞いた|聞く|見た|見る)人に(?:も)?'
+    rf'(?:考えて|楽しんで|分かって|わかって|気づいて|感じて|覚えていて)ほしかった)(?:から|ので|ん)?(?:です)?|{_UNKNOWN}')
+_FOCUS = re.compile(rf'(?P<part>{_PART})(?:のところ|の部分)?(?:です|でした)?|{_UNKNOWN}')
+_ATTRIBUTIVE = re.compile(rf'(?P<effort>{_EFFORT})(?P<event>(?:{_WORK})を(?:(?:{_PERSON})に)?{_RECEIVED})')
+
+
 class Reading(NamedTuple):
     event: re.Match
     thought: re.Match
+    review: re.Match | None = None
+    before: str = ''
+    review_first: bool = False
+
+    @property
+    def effort(self):
+        return self.before or self.thought['effort'] or ''
 
     @property
     def route(self):
+        if self.review:
+            return 'named_review' if self.review['part'] else 'review'
+        if self.event['words'] and self.effort:
+            return 'effort_feedback'
+        if self.before:
+            return 'attributed'
         if self.thought['partner']:
             return 'credit'
         if self.event['words']:
@@ -108,15 +135,30 @@ def parse(memo, action):
         action, memo = joined.groups()
     elif action.endswith('て'):
         return None
+    before = ''
+    if phrase := _ATTRIBUTIVE.fullmatch(action):
+        before, action = phrase['effort'], phrase['event']
     event = _EVENT.fullmatch(action)
     feeling = _THOUGHT.fullmatch(memo)
+    review = None
+    reverse = False
+    if not feeling and event and not before:
+        halves = _CONTRAST.split(memo)
+        if len(halves) == 2:
+            reverse = bool(_REVIEW.fullmatch(halves[0]))
+            judgement, joy = halves if reverse else reversed(halves)
+            review = _REVIEW.fullmatch(judgement)
+            if review:
+                feeling = _THOUGHT.fullmatch(joy.removeprefix('褒めてもらえて').removeprefix('褒められて'))
+                if feeling and (feeling['partner'] or feeling['effort']):
+                    return None
     if not event or not feeling or (event['by'] and event['who']):
         return None
     if feeling['partner'] and (event['words'] or feeling['effort'] or feeling['partner'] in (event['who'], event['by'])):
         return None
-    if event['words'] and feeling['effort']:
+    if before and (feeling['effort'] or feeling['partner']):
         return None
-    return Reading(event, feeling)
+    return Reading(event, feeling, review, before, reverse)
 
 
 def read(current):
@@ -132,43 +174,77 @@ def read(current):
     return pair
 
 
+def _goal_prompt(part):
+    if part in ('話す速さ', '話す順番', '説明の順番', '声の大きさ', 'テンポ', '音色', '音の強弱'):
+        if part in ('説明の順番', '話す順番'):
+            return 'どんな順番で伝えたかったですか？'
+        if part == '話す速さ':
+            return '話す速さについて、聞く人にどんなふうに届いてほしかったですか？'
+        return f'{part}は、どんなふうにしたかったですか？'
+    if part in ('最初の一文', '最後の一文', '書き出し', '見出し'):
+        return f'{part}を、どんなふうに読んでもらいたかったですか？'
+    return f'{part}について、どんなところを大切にしたかったですか？'
+
+
 def experience(memo, action):
     from .emlis_question import OpenExperience
     pair = parse(memo, action)
     if not pair:
         return None
     work = pair.subject()
-    if pair.route == 'credit':
+    if pair.review:
+        focus = pair.review['part']
+        topic = pair.event['work'] or re.split('が|は', pair.event['words'], maxsplit=1)[0]
+        question = (_goal_prompt(focus) if focus else
+                    f"{topic}のどんなところが、ご自身ではまだしっくりきていませんか？")
+    elif pair.route == 'effort_feedback':
+        topic = re.split('が|は', pair.event['words'], maxsplit=1)[0]
+        question = f'{topic}で、ご自身が大切にしたかったことは何ですか？'
+    elif pair.route == 'credit':
         question = f"一緒に{pair.thought['made']}{_person(pair.thought['partner'])}の名前が出なかったとき、どんなことを思いましたか？"
     elif pair.route == 'meaning':
         question = f'{work}と言ってもらえて、どんなところが特にうれしかったですか？'
     else:
         question = f'{work}のどんなところを褒めてもらったんですか？'
-    return OpenExperience(question, pair.description() + 'んですね。', pair.description(), pair.thought[0], pending=True,
-                          reflection='recognized_work')
+    variant = pair.route if pair.review or pair.route in ('effort_feedback', 'attributed') else ''
+    return OpenExperience(question, pair.description() + 'んですね。', pair.description(),
+                          memo if pair.review else pair.thought[0], pending=True,
+                          reflection='recognized_work', task_verb=variant)
 
 
 def matches(scene, answers):
     thought = _THOUGHT.fullmatch(scene.feeling)
-    if not thought:
+    if scene.task_verb in ('review', 'named_review', 'effort_feedback', 'attributed'):
+        route = scene.task_verb
+    elif not thought:
         return None
-    if thought['partner']:
+    elif thought['partner']:
         route = 'credit'
     elif '「' in scene.subject:
         route = 'meaning'
     else:
         route = 'revised' if thought['effort'] else 'detail'
-    sequence = {'detail': (_DETAIL, _METHOD, _AIM), 'meaning': (_REASON, _METHOD, _AIM),
+    sequence = {'review': (_FOCUS, _AIM, _NEXT), 'named_review': (_AIM, _NEXT),
+                'effort_feedback': (_AIM, _METHOD, _NEXT), 'attributed': (_DETAIL, _AIM, _NEXT),
+                'detail': (_DETAIL, _METHOD, _AIM), 'meaning': (_REASON, _METHOD, _AIM),
                 'credit': (_SHARED, _HELP, _NEXT), 'revised': (_DETAIL, _AIM, _NEXT)}[route]
-    if not 1 <= len(answers) <= 3:
+    if not 1 <= len(answers) <= len(sequence):
         return None
     rows = [p.fullmatch(a.strip().rstrip('。．.')) for p, a in zip(sequence, answers)]
+    if route in ('review', 'named_review', 'effort_feedback', 'attributed'):
+        for i, pattern in enumerate(sequence[:len(rows)]):
+            if pattern is _AIM and rows[i] is None:
+                rows[i] = _AUDIENCE.fullmatch(answers[i].strip().rstrip('。．.'))
     if not all(rows) or any(row['unclear'] for row in rows[:-1]):
         return None
     for row in rows:
         if row['unclear']:
             continue
         if row.re is _METHOD and (row['method'] in _DONE.split('|') or len(row['method']) < 4):
+            return None
+        if (route in ('review', 'named_review', 'effort_feedback', 'attributed')
+                and row.re in (_AIM, _METHOD, _NEXT)
+                and re.search(r'訂正|取り消|やめた|しない|(?:ちゃん|くん|部長|コーチ|監督|仲間|妹|弟|相手|子供|子ども)[はがも]|ないです', row[0])):
             return None
         if row.re in (_AIM, _NEXT) and (len(row[1]) < 5 or row[1].endswith(('痛かった', '冷たかった', '重たかった', '冷たい', '重たい'))):
             return None
@@ -181,13 +257,25 @@ def prompt(scene, rows):
     if not rows or len(rows) >= 3 or rows[-1]['unclear']:
         return None
     first = rows[0]
+    if scene.task_verb in ('review', 'named_review', 'effort_feedback'):
+        if scene.task_verb == 'named_review' and len(rows) == 2:
+            return None
+        if first.re is _FOCUS and len(rows) == 1:
+            return 'pending_wish', _goal_prompt(first['part'])
+        if scene.task_verb == 'effort_feedback' and len(rows) == 1:
+            return 'pending_wish', 'そのために、実際に工夫したことはありますか？'
+        # Ask for a possible next step, not an assumption that the writer
+        # intends to change their work or agrees with the compliment.
+        ask = ('次の機会にも続けたいことや、試したいことはありますか？'
+               if scene.task_verb == 'effort_feedback' else '今、もう一度試せるなら、どんなふうにしてみたいですか？')
+        return ('pending_wish' if len(rows) == 1 else 'pending_priority'), ask
     if first.re is _SHARED:
         partner = _person(_THOUGHT.fullmatch(scene.feeling)['partner'])
         if len(rows) == 1:
             return 'pending_wish', f'{partner}は、どんなところを担当してくれたんですか？'
         return 'pending_priority', f'{partner}がしてくれたことについて、今はどうしたいと思っていますか？'
     if len(rows) == 2:
-        if rows[1].re is _AIM:
+        if rows[1].re in (_AIM, _AUDIENCE):
             if '図を褒め' in scene.subject:
                 return 'pending_priority', '次に図を描くとしたら、どんなところを工夫したいですか？'
             return 'pending_priority', '次の機会にも続けたいことや、変えてみたいことはありますか？'
@@ -202,7 +290,7 @@ def prompt(scene, rows):
             return 'pending_wish', '練習するとき、どんなところを工夫しましたか？'
         return 'pending_wish', 'どんなところを意識して取り組みましたか？'
     focus = first['part'] or re.split('が|は', first['words'], maxsplit=1)[0]
-    if _THOUGHT.fullmatch(scene.feeling)['effort']:
+    if scene.task_verb == 'attributed' or _THOUGHT.fullmatch(scene.feeling)['effort']:
         return 'pending_wish', f'{focus}について、どんなことを大切にしたかったのですか？'
     return 'pending_wish', f'{focus}について、ご自身で工夫したことはありますか？'
 
@@ -225,7 +313,17 @@ def _material(source):
     if rows is None:
         return None
     feeling = fields[3] + ('うれしかった' if pair.thought['tense'] == 'かった' else 'うれしい')
-    return pair, _single_setting(current), feeling, rows
+    return pair, _setting(current), feeling, rows
+
+
+def _setting(current):
+    labels = current.get('category') or ()
+    if isinstance(labels, (tuple, list)) and len(labels) == 2 and '人間関係' in labels:
+        # A social category can accompany a concrete setting. Leave two
+        # competing settings open instead of picking the first one.
+        other = next((x for x in labels if x in ('仕事', '学習', '趣味')), '')
+        return other
+    return _single_setting(current)
 
 
 def _detail(row):
@@ -234,9 +332,13 @@ def _detail(row):
 
 def messages(source):
     material = _material(source)
-    if not material or source.get('past_user_records'):
+    if not material:
         return None
     pair, setting, feeling, rows = material
+    if pair.review or pair.route in ('effort_feedback', 'attributed'):
+        return _personal_messages(source, pair, setting, feeling, rows)
+    if source.get('past_user_records'):
+        return None
     data = {'出来事': pair.description(setting), '本人の気持ち': feeling}
     if pair.thought['effort']:
         data['うれしさの背景'] = pair.thought['effort']
@@ -273,14 +375,21 @@ def _previous(source, pair, setting):
     if len(records) != 1 or any(records[0].get(k) for k in ('answers', 'interpretation_corrections', 'user_frame_feedback')):
         return None
     prior = records[0].get('original') or {}
-    if not setting or setting != _single_setting(prior):
+    if not setting or setting != _setting(prior):
         return ''
     old = read(prior)
     if (not old or old.who != pair.who or old.subject(setting) != pair.subject(setting)
             or old.thought['partner'] or pair.thought['partner']):
         return None
-    if old.thought['effort'] and not pair.thought['effort']:
-        return f"以前は、{old.thought['effort']}{old.subject(setting)}を褒めてもらえたと話していましたね。"
+    if old.review:
+        if not pair.review:
+            return None
+        aspect = old.review['part']
+        if aspect and aspect != pair.review['part']:
+            return f"以前の{old.subject()}では、{aspect}にまだ{old.review['judgement']}できないと話していましたね。"
+        return ''
+    if old.effort and not pair.effort:
+        return f"以前は、{old.effort}{old.subject(setting)}を褒めてもらえたと話していましたね。"
     return f'前にも{old.description(setting)}ことを喜んでいましたね。'
 
 
@@ -475,4 +584,217 @@ def receive(source, draft):
     past = _previous(source, pair, setting)
     if past is None:
         return None
+    if pair.review or pair.route in ('effort_feedback', 'attributed'):
+        if source.get('watashi_map_reception'):
+            return None
+        return _personal_reply(pair, setting, feeling, rows, draft, past)
     return past + ('今回は、' if past else '') + _reply(pair, setting, feeling, rows, draft)
+
+
+def _personal_messages(source, pair, setting, feeling, rows):
+    if (source.get('watashi_map_reception') or _previous(source, pair, setting) is None):
+        return None
+    detail = {'出来事': pair.description(), '本人の気持ち': feeling}
+    if setting:
+        detail['場面'] = setting
+    if pair.review:
+        detail['本人の見方'] = pair.review[0]
+        guidance = ('褒められた喜びと本人がまだ納得していないところを一緒に受け取ります。'
+                    '気になる点は本人の言葉です。相手の指摘や、特に褒められた点にはしません。')
+    else:
+        detail['本人がしてきたこと'] = pair.effort
+        guidance = '取り組んできたことのどこに褒め言葉が返ってきたかを一緒に喜びます。'
+    answers = source.get('current_answers') or ()
+    if answers:
+        detail['本人の説明'] = [[a['ai_question_context'], a['text']] for a in answers]
+    system = ('あなたは聞き手のEmlisです。日記を書いた方に、話を聞いたあなたから、親しみのある敬語で語りかけてください。'
+              '褒められたのは日記を書いた方です。あなたはその場にいません。相手の話を聞いて「〜だったんですね」と返す立場です。'
+              + guidance + '喜びの大きさと時点を変えず、できたことと望んだことを区別します。評価、助言、性格の推測、質問や挨拶は加えません。'
+              + ('本人の答えをつないで、何を大事にしているのか、その思いに言葉を添えてください。'
+                 if rows else '一、二文で短く受け止めてください。'))
+    return [{'role': 'system', 'content': system},
+            {'role': 'user', 'content': json.dumps(detail, ensure_ascii=False)}]
+
+
+def _next_wish(wish, draft):
+    # Preserve who wants to do what. Do not turn a wish into advice.
+    if not wish:
+        return ''
+    if line := _verified_wish(draft, wish):
+        return line
+    for end, possible in (('練習したい', '練習できる'), ('工夫したい', '工夫できる'), ('試したい', '試せる'), ('取りたい', '取れる'), ('撮りたい', '撮れる'),
+                          ('置きたい', '置ける'), ('書きたい', '書ける'), ('弾きたい', '弾ける'),
+                          ('伝えたい', '伝えられる'), ('話したい', '話せる'), ('終わりたい', '終われる'),
+                          ('くしたい', 'くできる'), ('にしたい', 'にできる')):
+        if wish.endswith(end):
+            stem = wish[:-len(end)]
+            return stem + possible + 'といいですね。'
+    return f'「{wish}」というお気持ちも、Emlisに届きました。'
+
+
+def _verified_wish(draft, wish):
+    for line in _lines(draft):
+        if re.fullmatch(r'(?:今は、?)?' + re.escape(wish)
+                        + r'(?:と思っているんですね|と思っていらっしゃるんですね|のですね|んですね)', line):
+            return line + '。'
+    return ''
+
+
+def _reflection_on_answer(pair, feature, event, feeling, judgement, draft):
+    # A single answer names a reservation, not what the other person
+    # noticed. Let that distinction change the follow-up itself.
+    if not pair.event['work']:
+        return ''
+    acknowledgement = f'{event}のは、{feeling}んですね。'
+    for line in _lines(draft):
+        if re.fullmatch(re.escape(event) + r'(?:こと|の)(?:は|が)、?' + re.escape(feeling)
+                        + r'(?:んですね|のですね|ですね)', line):
+            acknowledgement = line + '。'
+            break
+    if pair.review_first:
+        return (f'まだ{judgement}できないのは、{feature}だったんですね。'
+                f'それでも{event}のは{feeling}というお話に、Emlisもうれしくなりました。')
+    if feeling.startswith('少し'):
+        return (f'{feature}にはまだ{judgement}できなくても、{event}のは{feeling}んですね。'
+                'そのうれしさも大切にしたいです。')
+    if feature in ('最初の一文', '書き出し', '最後の一文', '結論', '見出し'):
+        return (acknowledgement + f'そのうれしさと一緒に、{feature}はまだ{judgement}できていないことも伝わってきました。')
+    if feature in ('声の大きさ', 'リズム', 'テンポ', '音色', '音の強弱', '話す速さ'):
+        return (acknowledgement + f'「{feature}」と聞いて、どこにまだ{judgement}できていないのか、'
+                'Emlisにも伝わってきました。')
+    if judgement == '納得':
+        return (acknowledgement + f'そのうれしさと、{feature}にはまだ納得できないという気持ちを、'
+                'どちらも大切にしたいです。')
+    return acknowledgement + f'それでも{feature}にはまだ満足していないこと、Emlisにも伝わりました。'
+
+
+def _personal_reply(pair, setting, feeling, rows, draft, past):
+    undecided = bool(rows and rows[-1]['unclear'] and not rows[-1]['unclear'].startswith('特に'))
+    rows = [row for row in rows if not row['unclear']]
+    facts = {k: v for row in rows for k, v in row.groupdict().items() if v}
+    aim = facts.get('aim', '')
+    wish = _next_wish(facts.get('next'), draft)
+    who = pair.who + 'に' if pair.who else ''
+    work = pair.event['work']
+    topic = work or re.split('が|は', pair.event['words'], maxsplit=1)[0]
+    subject = _subject_in_context(topic, setting)
+    context = past + ('今回は、' if past else '')
+    if pair.review:
+        feature = pair.review['part'] or facts.get('part')
+        judgement = pair.review['judgement']
+        event = subject + 'を' + who + '褒めてもらえた' if work else pair.description()
+        if len(rows) == 1 and rows[0].re is _FOCUS and not undecided:
+            if answer := _reflection_on_answer(pair, feature, event, feeling, judgement, draft):
+                return context + answer
+        received = event[:-1] + 'て、' + feeling
+        if pair.review_first:
+            aspect = f'{feature}には' if feature else 'ご自身では'
+            body = f'{aspect}まだ{judgement}できないけれど、{event}のは{feeling}んですね。'
+        elif not feature:
+            if judgement == '満足':
+                body = f'{event}のは{feeling}けれど、ご自身ではまだ満足していないんですね。'
+            elif feeling.startswith('少し'):
+                body = f'ご自身ではまだ納得しきれなくても、{event}のは{feeling}んですね。'
+            elif feeling.endswith('かった'):
+                body = f'{event}のは{feeling}けれど、ご自身ではまだ納得しきれないんですね。'
+            else:
+                body = f'{received}一方で、ご自身ではまだ納得できていないんですね。'
+            if undecided:
+                body += 'どこが気になるのかは、まだ言葉になっていなくても大丈夫です。'
+            return context + body
+        elif judgement == '満足':
+            body = f'{received}けれど、{feature}にはまだ満足していないのですね。'
+        elif feeling.startswith('少し'):
+            body = f'{feature}にはまだ納得できていなくても、{event}のは{feeling}んですね。'
+        elif feature in ('図の配置', '構成', '配色', '構図', '文字の大きさ', '色使い', '説明の順番', '話す順番'):
+            body = f'{event}のは{feeling}けれど、{feature}にはまだ納得できていないんですね。'
+        else:
+            body = f'ご自身では{feature}にまだ納得できていないけれど、{event}のは{feeling}んですね。'
+        if aim:
+            if aim.endswith('ようにしたかった'):
+                goal = aim.removesuffix('したかった')
+                if facts.get('next') and not facts['next'].startswith(('次', '今', 'また')):
+                    return context + body + goal + '、' + wish
+                if facts.get('next') and facts['next'].startswith('次は') and wish.startswith('次は'):
+                    return context + body + '次は、' + goal + '、' + wish[2:]
+                body += f'{goal}と考えていたのですね。'
+            elif aim.endswith(('てほしかった', 'でほしかった')):
+                body += f'そこには、「{aim}」という願いがあったのですね。'
+            elif wish and feature in ('書き出し', '説明の順番', '話す順番', '最初の一文'):
+                body = (f'{event}のは{feeling}けれど、{feature}にはまだ{judgement}できていないんですね。'
+                        f'ご自身としては、{aim}のですね。')
+            elif topic == '写真' and aim.endswith('を残したかった'):
+                body += f'写真に残したかったのは、{aim.removesuffix("を残したかった")}だったんですね。'
+            else:
+                body += f'「{aim}」という思いも、Emlisに伝わりました。'
+        return context + body + wish
+
+    # Put the setting before the effort. A label alone never tells us
+    # how the piece of work was used or whether the goal was achieved.
+    situation = {'仕事': 'お仕事で、', '学習': '勉強で、', '趣味': '趣味で、'}.get(setting, '')
+    intro = context or situation
+    if pair.route == 'effort_feedback':
+        method = _plain(facts['method']) if facts.get('method') else ''
+        feedback = f'{pair.subject()}と{who}言ってもらえた'
+        spoken = ''
+        by = re.escape(pair.who) + '(?:から|に)' if who else ''
+        words = re.escape(pair.subject()) + 'と'
+        for line in _lines(draft):
+            if re.fullmatch(rf'(?:{by}{words}|{words}{by})言ってもらえた(?:なんて|のは|ことが)、?'
+                            + re.escape(feeling) + r'(?:んですね|のですね|ですね)', line):
+                spoken = line + '。'
+                break
+        if method and aim:
+            body = _intention(aim, method, draft)
+            if '何度も' in method and '何度も' in pair.effort:
+                if method.endswith(('撮った', '撮り直した')) and pair.effort.endswith('撮り直した'):
+                    body = _intention(aim, method.removesuffix('撮った') + '撮り直した' if method.endswith('撮った') else method, draft)
+                    body += spoken or f'そうして{feedback}のは、{feeling}ですね。'
+                else:
+                    body += ((f'{pair.effort}んですね。' + spoken)
+                             if spoken and '何度も' not in body else f'{pair.effort}あとに{feedback}のは、{feeling}ですね。')
+            else:
+                body += f'{pair.effort}{topic}について、{feedback}のは{feeling}んですね。'
+        elif aim:
+            body = f'{pair.effort}のは、{aim}からなんですね。' + (spoken or f'{feedback}のは{feeling}ですね。')
+        else:
+            body = f'{pair.effort}あとに、{feedback[:-1]}て、{feeling}んですね。'
+            if not feeling.startswith('少し'):
+                body += 'その言葉が返ってきたこと、Emlisもうれしいです。'
+        return intro + body + wish
+
+    subject = pair.effort + work
+    if not rows:
+        body = subject + 'を' + who + '褒めてもらえて、' + feeling + 'んですね。'
+        if not feeling.startswith('少し'):
+            if work in ('図', '写真', 'スライド', '作品', '絵', '資料', 'ポスター'):
+                body += f'そこまで手をかけた{work}を見てもらえたこと、Emlisもうれしいです。'
+            else:
+                body += '取り組んできたことに、そんな言葉が返ってきてうれしいです。'
+        return intro + body
+    detail = _detail(rows[0])
+    if rows[0]['words']:
+        body = f'{subject}について、{who}{detail}と言ってもらえて、{feeling}んですね。'
+    else:
+        body = f'{subject}の{detail}を{who}褒めてもらえて、{feeling}んですね。'
+    if aim:
+        if aim.endswith('ようにしたかった') and not rows[0]['words']:
+            goal = aim.removesuffix('したかった')
+            body = (f'{goal}と、{work}を{pair.effort}んですね。'
+                    f'その{detail}を{who}褒めてもらえて、{feeling}ことが伝わってきます。')
+        else:
+            body += f'「{aim}」という思いで取り組んだところに、目を留めてもらえたのですね。'
+    elif not feeling.startswith('少し'):
+        body += 'そこに目を留めてもらえたことが、Emlisもうれしいです。'
+    return intro + body + wish
+
+
+def _subject_in_context(work, setting):
+    if setting == '仕事':
+        return 'お仕事の' + work
+    if setting == '学習':
+        if work in ('発表', 'プレゼン', 'スピーチ', '演奏'):
+            return '勉強の場での' + work
+    if setting == '趣味':
+        return '趣味の' + work
+    return work

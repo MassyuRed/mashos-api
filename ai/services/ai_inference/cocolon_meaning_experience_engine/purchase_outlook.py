@@ -23,6 +23,9 @@ _BUY = re.compile(
 )
 _LEVEL = {"weak": "少し", "medium": "", "strong": "とても"}
 _STRINGS_AND_KEYS = {"ピアノ", "電子ピアノ", "キーボード", "ギター", "バイオリン"}
+_SEWING = {"ミシン", "刺しゅうミシン", "裁縫道具"}
+_DRAWING = {"スケッチブック", "画材", "絵の具", "ペンタブレット"}
+_CRAFT_FOCUS = r"(?:まっすぐ|真っ直ぐ|曲線をきれいに|厚い布を|細かいところまで)(?:縫える|描ける)か"
 _AUDIO = {"録音機", "レコーダー", "マイク"}
 _CAMERA = {"カメラ", "デジカメ", "一眼レフ", "一眼レフカメラ"}
 _SHOOTING = (
@@ -30,7 +33,7 @@ _SHOOTING = (
     r"(?:うまく|きれいに|ちゃんと|ぶれずに|思ったように)?撮れるか"
 )
 _FOCUS = (
-    rf"(?:{_SHOOTING}|"
+    rf"(?:{_SHOOTING}|{_CRAFT_FOCUS}|"
     r"(?:(?:きれいに|ちゃんと|うまく|一人で|思ったように)?録音できるか|"
     r"(?:自分で|ちゃんと|一人で|うまく|最後まで|毎日|長く|きちんと|思ったように)?"
     r"(?:使える|使いこなせる|続けられる|撮れる|作れる|弾ける|織れる|描ける|縫える|練習できる|"
@@ -52,6 +55,7 @@ _CAUSE = re.compile(
 )
 _PART = r"[ぁ-んァ-ヶー一-龥々〇0-9０-９]{0,38}"
 _HOPE = re.compile(
+    r"(?P<project>[ぁ-んァ-ヶー一-龥々〇0-9０-９]{1,32}を)(?P<make>縫(?:いたい|ってみたい)|描(?:きたい|いてみたい))(?:です)?|"
     r"(?P<song>[ぁ-んァ-ヶー一-龥々〇0-9０-９]{1,32}を)弾(?:きたい|いてみたい)(?:です)?|"
     rf"(?P<aim>{_PART}(?:作る|縫う|撮る|弾く|織る|使う|描く|印刷する|録音する|練習する|できる|使える|作れる|弾ける|試す|乗る))(?:こと(?:です)?)?|"
     rf"(?P<reason>{_PART}(?:み|し|作り|織り|撮り|描き|縫い|使い|弾き|続け|乗り)たかった)(?:から|ので)?(?:です)?|{_UNKNOWN}"
@@ -82,6 +86,23 @@ class Purchase(NamedTuple):
     first: str
 
 
+def _craft(tool, focus):
+    if tool in _SEWING and focus.endswith("縫えるか"):
+        return "縫う"
+    if tool in _DRAWING and focus.endswith("描けるか"):
+        return "描く"
+
+
+def _incompatible(tool, focus):
+    if re.fullmatch(_SHOOTING, focus):
+        return tool not in _CAMERA
+    if re.fullmatch(_CRAFT_FOCUS, focus):
+        if "厚い布" in focus and tool not in _SEWING:
+            return True
+        return not _craft(tool, focus)
+    return False
+
+
 def parse(memo, action, current=None):
     bought = _BUY.fullmatch(action)
     if not bought or len(memo) > 90:
@@ -92,7 +113,7 @@ def parse(memo, action, current=None):
         if not m:
             return
         mood = "喜び" if m["word"] in ("うれしい", "嬉しい", "楽しみ") else "不安"
-        if m["focus"] and re.fullmatch(_SHOOTING, m["focus"]) and bought["tool"] not in _CAMERA:
+        if m["focus"] and _incompatible(bought["tool"], m["focus"]):
             return
         if mood in states or (
             mood == "喜び" and (m["focus"] or (m["end"] or "").startswith("も"))
@@ -202,7 +223,9 @@ def _practice(item, rows):
     return concern in ("練習の時間が取れるか", "練習する時間が取れるか", "練習できるか", "続けられるか")
 
 
-def _music_aim(row):
+def _activity(row):
+    if row["project"]:
+        return row["project"] + ("縫う" if row["make"].startswith("縫") else "描く")
     return row["song"] + "弾く" if row["song"] else row["aim"]
 
 
@@ -217,7 +240,7 @@ def answers_for(item, answers):
             return
         phrase = answer.strip().rstrip("。．.！!")
         phrase = _camera_answer(item, result, phrase)
-        if pattern is _STEP and _practice(item, result) and (_music_aim(result[1]) or "").endswith("を弾く"):
+        if pattern is _STEP and _practice(item, result) and (_activity(result[1]) or "").endswith("を弾く"):
             if slot := _PRACTICE_SLOT.fullmatch(phrase):
                 phrase = slot["time"].replace("、", "") + "練習したい"
         # Only the answer to the second question expresses this hope.
@@ -232,8 +255,12 @@ def answers_for(item, answers):
         m = pattern.fullmatch(phrase)
         if not m:
             return
-        if pattern is _CONCERN and m["focus"] and re.fullmatch(_SHOOTING, m["focus"]) and item.tool not in _CAMERA:
+        if pattern is _CONCERN and m["focus"] and _incompatible(item.tool, m["focus"]):
             return
+        if pattern is _HOPE and m["project"]:
+            intent = _craft(item.tool, item.focus or result[0]["focus"] or "")
+            if not intent or not item.joy.endswith("楽しみ") or not m["make"].startswith(intent[0]):
+                return
         if pattern is _HOPE and m["song"] and not _practice(item, result):
             return
         if pattern in (_HOPE, _STEP) and not m["unknown"]:
@@ -264,6 +291,15 @@ def prompt(scene, rows):
             # The answer already names where the person wants to start.
             return None
         return "pending_priority", "まずはどんな場所で撮ってみたいですか？"
+    if rows[1]["project"]:
+        if re.search(r"まずは|最初に|最初は|試しに", rows[1]["project"]):
+            return None
+        goal = rows[1]["project"][:-1]
+        if not goal or len(goal) > 24:
+            return None
+        if item.tool in _SEWING:
+            return "pending_priority", f"{goal}を縫う前に、試しておきたいことはありますか？"
+        return "pending_priority", f"{goal}を描くとき、まず何を試してみたいですか？"
     if focus.endswith("録音できるか"):
         if item.tool in _AUDIO and rows[1]["aim"] and rows[1]["aim"].endswith("録音する"):
             if re.match(r"(?:まずは|最初は).+で.+を録音する$", rows[1]["aim"]):
@@ -439,7 +475,7 @@ def _compose(item, rows, setting, past):
 
     cause = rows[0]["reason"] if item.focus else ""
     reason = rows[1]["reason"] if len(rows) > 1 else ""
-    aim = _music_aim(rows[1]) if len(rows) > 1 else ""
+    aim = _activity(rows[1]) if len(rows) > 1 else ""
     step = rows[2]["step"] if len(rows) == 3 else ""
     if cause:
         concern = (
@@ -448,6 +484,20 @@ def _compose(item, rows, setting, past):
             + concern
         )
     positive = (reason + "だけに、" if reason else aim + "のが" if aim else "") + joy
+    craft = _craft(item.tool, focus)
+    if (craft and looking and not cause and item.first == "喜び" and worry == "少し不安"
+            and (len(rows) == 1 or (rows[1]["project"] and (not step or step.endswith("たい"))))):
+        if step:
+            follow = f"「{step}」というお気持ちも伝わってきました。"
+            for end, hope in (("試したい", "試せる"), ("描きたい", "描ける"),
+                              ("縫いたい", "縫える"), ("練習したい", "練習できる")):
+                if step.endswith(end):
+                    follow = step.removesuffix(end) + hope + "といいですね。"
+                    break
+        else:
+            follow = f"{aim or craft}時間を楽しめますように。"
+        return (opening + "んですね。\n\n" + positive + "な一方で、"
+                + focus + "という少しの不安もあるのですね。\n\n" + follow)
     if (_practice(item, rows) and item.first == "喜び" and not cause and worry == "少し不安"
             and (len(rows) == 1 or (aim and aim.endswith("を弾く") and step and _PRACTICE_SLOT.fullmatch(step)))):
         if step:
@@ -693,7 +743,7 @@ def chart(current, reply, comparison, score):
 def with_choice_context(current, reply, context):
     """Keep the verified purchase comparison beside the decision it explains."""
     item = read(current or {})
-    if not item or item.tool not in (_CAMERA | _AUDIO | _STRINGS_AND_KEYS) or not re.fullmatch(_PICKUP + "だった", item.why):
+    if not item or item.tool not in (_CAMERA | _AUDIO | _STRINGS_AND_KEYS | _SEWING | _DRAWING) or not re.fullmatch(_PICKUP + "だった", item.why):
         return
     paragraphs = reply.split("\n\n")
     if (len(paragraphs) == 3 and "を買わなかったときは" in context

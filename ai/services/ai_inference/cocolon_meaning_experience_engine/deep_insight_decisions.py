@@ -277,6 +277,10 @@ class TaskReply(Decision):
             step = {"返事の前にしたこと": self.checked, "今回尋ねる返事": self.act} if self.checked else {}
             return {**step, "依頼": self.context[0], "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}",
                     "本人の判断": self.quote, "判断の理由": []}
+        if self.requester and len(self.context) == 4 and "からの" in self.quote:
+            return {"依頼": list(self.context[:2]), "返事": list(self.context[2:]),
+                    "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}",
+                    "本人の判断": self.quote, "判断の理由": [self.reason] if self.reason else []}
         if self.requester:
             return {"一つ目の依頼と返事": list(self.context[:2]), "二つ目の依頼と返事": list(self.context[2:]),
                     "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}", "本人の判断": self.quote,
@@ -440,17 +444,19 @@ def _same_work_replies(text):
         return ()
     lines = tuple(text.removesuffix("。").split("。"))
     replies = []
-    for line, decision in zip(lines[1::2], account.decisions):
+    named = account.decisions[0].requester
+    for line, decision in zip(lines[2:] if named else lines[1::2], account.decisions, strict=True):
         act = re.search(r"引き受け(?:た|ました)$|断(?:った|りました)$", line)
         if not act:
             return ()
-        who = decision.task.removesuffix("からの依頼")
+        who = decision.requester or decision.task.removesuffix("からの依頼")
+        task = decision.task if named else account.work
         verb = "断る" if decision.answer == "断った" else "引き受ける"
-        context = f"{who}から{account.work}を頼まれたとき、"
+        context = f"{who}から{task}を頼まれたとき、"
         previous = f"{context}{verb}決め手になったのは何でしたか？"
         question = f"{context}{decision.answer}のはなぜですか？"
         replies.append(TaskReply(line, act.group(), question, "依頼者ごとの返事", lines, decision.reason,
-                                 account.work, "", (), who, previous_question=previous))
+                                 task, "", (), who, previous_question=previous))
     return tuple(replies)
 
 
@@ -578,12 +584,21 @@ def task_replies(text):
     for line, decision in zip(lines[-len(choices):], choices):
         task = decision.task
         act = re.search(r"引き受け(?:た|ました)$|断(?:った|りました)$", line)
+        if decision.answer == "断った" and account.changed and line.endswith(("辞退した", "辞退しました")):
+            act = re.search(r"辞退し(?:た|ました)$", line)
         if not act or task not in line:
             return ()
         verb = "断る" if decision.answer == "断った" else "引き受ける"
         previous = ""
         if account.changed:
-            if len(lines) == 3 and "だけ" in line:
+            if act.group().startswith("辞退"):
+                timing = "翌日に" if account.when == "翌日" else ""
+                joint = all(d.answer == "引き受けた" for d in account.decisions[:-1])
+                target = listed if joint else task
+                only = f"{task}だけ" if joint else ""
+                question = (f"{account.who}から頼まれた{target}をいったん引き受けたあと、"
+                            f"{timing}{only}辞退したのはなぜですか？")
+            elif len(lines) == 3 and "だけ" in line:
                 question = (f"{listed}をいったん{account.prior}あと、"
                             f"{account.when}に{task}だけ{decision.answer}のはなぜですか？")
                 if account.when == "その後":

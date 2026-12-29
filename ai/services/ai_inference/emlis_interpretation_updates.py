@@ -212,23 +212,43 @@ def _assigned_tasks(text):
     return assigned
 
 
-_REQUEST_REPLY = re.compile(
-    rf"(?P<who>{_NOUN}(?:さん|くん|ちゃん)?|友だち|子ども)(?:から|に)、?"
-    r"(?P<what>[一-龯々ぁ-んァ-ヺーＡ-Ｚａ-ｚA-Za-z0-9０-９]{1,64})"
-    r"を(?:頼まれ|依頼され)(?:て、?|、|(?:た|ました)(?:。\s*|(?:ので|けど|けれども?|が)、?))"
-    r"(?:(?:私|わたし|僕|ぼく|自分|俺)は、?)?"
+_ANSWER = (
     r"(?P<answer>断(?:った|りました)|引き受け(?:た|ました)|断(?:らなかった|りませんでした)"
     r"|引き受け(?:なかった|ませんでした))(?=[。！？!\s]|$)")
+_JOB = r"[一-龯々ぁ-んァ-ヺーＡ-Ｚａ-ｚA-Za-z0-9０-９]{1,64}"
+_REQUEST = re.compile(
+    rf"(?P<who>{_NOUN}(?:さん|くん|ちゃん)?|友だち|子ども)(?:から|に)、?"
+    rf"(?P<what>{_JOB})を(?:頼まれ|依頼され)")
+_REQUEST_REPLY = re.compile(
+    _REQUEST.pattern + r"(?:て、?|、|(?:た|ました)(?:。\s*|(?:ので|けど|けれども?|が)、?))"
+    r"(?:(?:私|わたし|僕|ぼく|自分|俺)は、?)?" + _ANSWER)
+_CANCEL_REQUEST = r"(?:取り消|取消|取り下げ|辞退|撤回|キャンセル)"
+_NAMED_REPLY = re.compile(
+    rf"(?:^|[。！？、\s])(?P<subject>{_JOB}?)"
+    r"(?P<scope>(?:から)?の(?:依頼|お願い|頼み|方|ほう|分))?(?:だけ[はをも]?|[はをも])、?"
+    rf"(?:{_ANSWER}|(?P<cancel>{_CANCEL_REQUEST}[^。！？!、\s]*))")
 
 
 def _request_replies(text):
     # The same task may have been requested by two different people.
     # Compare each completed reply with its own requester, including
     # when the verb stands alone in an immediately following sentence.
-    replies = []
-    for who, what, answer in _REQUEST_REPLY.findall(text):
-        negative = answer.endswith(("なかった", "ませんでした"))
-        replies.append((_ALIAS.get(who, who), what, answer.startswith("断"), negative))
+    def reply(who, what, answer):
+        return (_ALIAS.get(who, who), what, answer.startswith("断"), answer.endswith(("なかった", "ませんでした")))
+
+    replies = [("direct", *reply(*match)) for match in _REQUEST_REPLY.findall(text)]
+    # A later sentence may instead explicitly name the requester or
+    # the job. Use this only to rule out a mismatch, never to fill in
+    # a missing reply or infer that two requests were interchangeable.
+    # Bare topics like "受付は" need an actual match in a written request.
+    # "私は" in an adjacent answer is already handled above.
+    named = {word for request in _REQUEST.findall(text) for word in request}
+    for who, scope, answer, cancel in _NAMED_REPLY.findall(text):
+        if not scope and who not in named:
+            continue
+        # Keep the whole cancellation clause. 辞退した and 辞退しなかった
+        # share a stem, but give opposite answers to the same request.
+        replies.append((cancel or "named", *reply(who, scope, answer)))
     return sorted(replies)
 
 
@@ -360,6 +380,7 @@ _EQUIVALENT_SETTINGS = {
 _AMENDMENT = re.compile(
     r"(?:^|[。！？\s])(?:いや[、,]|やっぱり違|そうじゃなく|正確には|訂正(?:です)?[、。:：]|違いました[。、])"
     r"|(?:実際には?|実際は|本当は)、?(?:(?:お願い|依頼)して|頼んで)い?(?:ない|なかった|ません)"
+    rf"|(?:依頼|お願い|頼み|の方|のほう|の分)(?:だけ)?[をはも]?、?{_CANCEL_REQUEST}"
     r"|(?:では|じゃ)なく(?:て)?[、,]")
 _SEPARATE_REASON = re.compile(
     r"(?:^|[。！？\s])(?:今回[はも]、?|今日[はも]、?)?"
@@ -522,11 +543,11 @@ def select_explanations(current, history, rows):
             continue
         # Leave the original intact in storage. The current map and later
         # observations must agree on which reason still belongs to this action.
-        from emlis_choice_reason import different_named_choice, needs_choice_scope, scoped_reason
+        from emlis_choice_reason import different_named_choice, needs_choice_scope, read_choice_reason
         if needs_choice_scope(explanation):
             from emlis_watashi_map_context import _current_choice
             choice = _current_choice(original)
-            if not choice or not (scoped := scoped_reason(choice, explanation)):
+            if not choice or not (scoped := read_choice_reason(choice, explanation)) or not scoped[0]:
                 continue
             row = dict(row, explanation=scoped[1])
         elif different_named_choice(original, explanation):

@@ -7,7 +7,7 @@ from .acceptance_reasons import DUTY, PERSONAL_REASON
 from .deferred_replies import _FINAL, _WAIT
 from .if_choice_commitments import _YEN
 from .ordinary_choice_evidence import _INVITATION_SCHEDULE, _PLAN_CHANGE, _REPLY_STATE, _SELF_REFERENCE
-from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group, read_requesters
+from .paired_requests import _REASON, _REPLY, _SINGLE, _TASK, _known_reason, read_request_group, read_requesters, request_reason
 
 _PERSONAL_REPLY = re.compile(rf'{_SELF_REFERENCE}は、?(?P<task>{_TASK})(?:を|は)(?P<reply>{_REPLY})')
 _UNBOUND_TASK = re.compile(r'(?:仮定|仮想|架空|訂正|例文|前者|後者|両方|片方)')
@@ -375,12 +375,12 @@ def _record_reasons(question, text):
         elif '読書会に誘われ' in question:
             def extra(clause):
                 return _invitation_reason(clause) or re.fullmatch(_READING_PREP, clause)
-    elif isinstance(question, str) and 'を頼まれ' in question and re.search(
-            r'(?:引き受けた|断った)のはなぜですか？$|(?:引き受ける|断る)決め手になったのは何でしたか？$', question):
+    elif isinstance(question, str) and ('を頼まれ' in question or 'から頼まれた' in question) and re.search(
+            r'(?:引き受けた|断った|辞退した)のはなぜですか？$|(?:引き受ける|断る)決め手になったのは何でしたか？$', question):
         # An estimate can explain a completed reply. It does not establish
         # how long the work actually took, or the author's future limit.
         def extra(clause):
-            return (_AVAILABLE_TIME.fullmatch(clause) or
+            return (_AVAILABLE_TIME.fullmatch(clause) or request_reason(clause) or
                     (re.search(rf'{_DOCUMENT}の(?:確認|チェック)を頼まれ', question)
                      and (_REVIEW_DEADLINE.fullmatch(clause)
                           or DUTY.fullmatch(clause))) or
@@ -568,7 +568,7 @@ def _decision(text, question, start, end):
     if isinstance(item, InvitationReply):
         return item.requester, item.task, item.forms[0]
     who = item.requester or read_request_group(text).who
-    action = '断った' if item.act.startswith('断') else '引き受けた'
+    action = '辞退した' if item.act.startswith('辞退') else '断った' if item.act.startswith('断') else '引き受けた'
     time = {'翌日': '翌日に', 'その後': 'その後'}.get(item.when, '')
     return who, item.task, time + action
 
@@ -933,7 +933,9 @@ def _single_theme(theme, question, text):
             r'どんな手伝いが必要か|急ぎかどうか)(?:を?(?:確認し|確かめ|聞き|確認しておき|確かめておき|聞いておき)たい)?', value)
         if topic:
             return '人から頼み事を受けたとき', '返事の前に相手に確認したいこと', topic['topic']
-    if matches('favors', 'priority') and (_CRITERION.fullmatch(value) or _SHIFT_PRIORITY.fullmatch(value)):
+    if matches('favors', 'priority') and (
+            _CRITERION.fullmatch(value) or _SHIFT_PRIORITY.fullmatch(value)
+            or re.fullmatch(r'(?:自分(?:が|も))?(?:経験を積める|やってみたい|無理なく引き受けられる)か(?:どうか)?', value)):
         return '頼み事への返事', '引き受けるかどうかの決め手', value
     # Keep a question about the weather separate from an actual forecast,
     # and a planned trip separate from an invitation already answered.
@@ -1232,12 +1234,19 @@ def structures(material, origins, occupied):
                 last = group.decisions[-1]
                 prior = '断りました' if group.prior == '断った' else '引き受けました'
                 decision = f'{task}をいったん{group.prior}が、{action}'
-                criterion = f'{task}はいったん{prior}が、{group.when}{last.polite}。'
+                latest = '辞退しました' if group.action.startswith('辞退') else last.polite
+                criterion = f'{task}はいったん{prior}が、{group.when}{latest}。'
+                if group.action.startswith('辞退') and len(group.decisions) == 2:
+                    kept = group.decisions[0]
+                    if kept.answer == '引き受けた':
+                        criterion = f'{kept.task}と{task}をいったん引き受けましたが、{group.when}、{task}だけ辞退しました。'
                 detail = f'返事を変えたのは、{reason}からです。'
-            elif who and read_requesters(source['text']):
+            elif who and (requesters := read_requesters(source['text'])):
                 # The action by itself names neither of the two requesters.
                 decision = f'{title}を{action}'
                 criterion = f'{title}を{verb}。'
+                if any(d.requester for d in requesters.decisions):
+                    detail = f'{reason}からです。'
             elif repeated[who, task] > 1:
                 if group and not group.when:
                     rest = [item for item in group.decisions if item.task != task]
