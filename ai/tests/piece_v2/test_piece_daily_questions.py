@@ -18,9 +18,20 @@ _WALK = '朝から雨かあ。\n散歩したかったな。'
 _ACTION = '今日はカレーを食べた。連絡先は sample@example.invalid。'
 
 
+_WAITS = (
+    '返事を待ってる。そわそわする。', 'いつ返事が来るかな？そわそわする。',
+    '返事待ち。\nそわそわする。', '返事が来なくて不安。何度もスマホを見てしまう。',
+    '早く返事が来るといいな。ちょっと不安。', '返信が遅い。心配になる。',
+    '今日は先に寝よう。明日また考える。', 'だるい。\nいや、眠いだけかも。',
+    '不安。というか、緊張してるだけかも。', '返事が来た。うれしい。いや、安心した。',
+    '昨日メッセージを送った。\n返事が来ない。\nもう少し待とう。',
+    '1時間待った。まだ返信がない。', 'もう眠い。続きは明日考えよう。',
+)
+
+
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', [
-    _MENU, _RAIN, _FLOWERS, _TIME, _WALK,
+    *_WAITS, _MENU, _RAIN, _FLOWERS, _TIME, _WALK,
     '今日は早く寝よう！', 'もう少しだけ休もう？', 'ひと休みしよう！', '話せてよかった？', '会えてよかった！', '聞けてよかった?',
     'いつもありがとう！', 'やることが多い！', 'ゆっくりしたい！', '早く寝たい！',
     '何からやろう？', 'どれから手をつけよう？', 'ちょっと休憩しよう！', 'もう眠れそう！',
@@ -61,6 +72,10 @@ def test_saved_question_and_its_punctuation_stay_together(tier, memo):
 
 
 @pytest.mark.parametrize('memo', [
+    '返事待ち。三角晴代と映画を見た。', '返事待ち。母が入院した。',
+    '返事が来ない。だから。', '返事待ち。そわそわする。投稿しないで。',
+    '不安。いや、見本さんが寂しいだけかも。', 'メールを送った。sample@example.invalid。',
+    '返事がない。電話番号は090-0000-0000。', '会いたい。いや、名前だけかも。',
     'この時間が。',
     'この時間が好き。あれも好き。',
     '誰かとのこの時間が好き。',
@@ -86,6 +101,9 @@ def test_daily_question_does_not_license_a_fragment_or_private_detail(memo):
 
 
 @pytest.mark.parametrize(('memo', 'changes'), [
+    (_WAITS[0], ['返事が来た。そわそわする。']),
+    (_WAITS[7], ['眠いだけかも。']),
+    (_WAITS[9], ['返事が来た。うれしい。']),
     ('何からやろう？', ['何からやろう。']),
     ('もう眠れそう！', ['もう眠れそう！！']),
     (_MENU, ['夕飯、カレーにしよう。']),
@@ -107,6 +125,8 @@ def test_resealed_piece_cannot_invent_an_answer_reason_or_action(memo, changes):
 @pytest.mark.parametrize(('tier', 'memo'), [
     # Even with a model configured, retain the exact text without a rewrite.
     ('free', '話せてよかった？'), ('plus', '話せてよかった？'), ('premium', '話せてよかった？'),
+    ('free', _WAITS[0]), ('plus', _WAITS[3]), ('premium', _WAITS[7]),
+    ('free', _WAITS[10]), ('plus', _WAITS[2]), ('premium', _WAITS[9]),
     ('free', _MENU), ('plus', _FLOWERS), ('premium', _WALK),
     ('free', 'どれから手をつけよう？'), ('plus', 'ちょっと休憩しよう！'), ('premium', '今日は何をしよう？'),
 ])

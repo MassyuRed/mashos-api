@@ -83,14 +83,14 @@ _STEP = (
     rf'(?:{_TASK}を?して|{_FOOD}を?(?:作って|食べて)|食べて|お?風呂に?入って|帰って|'
     r'寝て|起きて|休んで|片付けて|運動して|散歩して)')
 _ACTIVITY = (
-    r'(?:(?:寝|ね|起き|食べ|やめ|考え)(?:る|た|よ(?:う)?|なきゃ|たくない|たい)|'
+    r'(?:(?:(?:先に)?(?:寝|ね)|起き|食べ|やめ|考え)(?:る|た|よ(?:う)?|なきゃ|たくない|たい)|'
     rf'(?:{_TASK}|早起き|昼寝|散歩|運動)(?:する|しよ(?:う)?|しなきゃ|したい|したくない)|'
     r'(?:帰り|戻り|動き|休み|眠り)(?:たい|たくない)|(?:お?風呂に?入|帰|戻)(?:る|ろう|らなきゃ)|'
     r'横になる|休める|休(?:む|もう)|(?:がんば|頑張)(?:る|れる)|(?:一息|ひと息)つける|やめる|考えるのやめよ(?:う)?|'
     r'(?:水|お茶|コーヒー|紅茶)を?飲んでも(?:眠い|ねむい)|'
     r'やることが?(?:いっぱい|多すぎる)|(?:何|なに|どれ)から(?:手をつけよう|やろう|しよう)|(?:何|なに|どれ)を?(?:しよ|やろ)う?|どれにしよう?|'
     r'(?:寝られ|眠れ|起きられ)(?:る|そう)|'
-    r'(?:続き|あと|後のこと)は(?:明日|あした|来週)(?:考える|の自分に任せる)?|'
+    r'(?:続き|あと|後のこと)は(?:明日|あした|来週)(?:考える|考えよう|の自分に任せる)?|'
     r'(?:明日|あした)は(?:明日|あした))')
 _CLOSE = (
     rf'(?:{_DIARY_DAY_END.pattern}|{_DIARY_SIGN_OFF.pattern}|{_SHORT_MEMO_THANKS.pattern}|'
@@ -871,6 +871,52 @@ _SHORT_THOUGHT = re.compile(
     r'やることが?多い|いつもありがとう(?:ございます)?)' + _VOICE)
 
 
+_MESSAGE = r'(?:返事|返信|連絡|メール|メッセージ)'
+_WAIT_SPAN = r'(?:(?:[0-9０-９]{1,3}|[一二三四五六七八九十]{1,3})(?:分|時間|日)(?:半|くらい|も)?|一日中)'
+_EXCHANGE = re.compile(
+    rf'{_TOPIC}(?:{_WAIT_SPAN}|さっき|いつ)?[、，,]?{_PACE}'
+    rf'(?:(?:{_RELATION}|友だち)から)?{_MESSAGE}(?:'
+    r'[がはも]?(?:(?:まだ)?(?:来ない|来なかった|ない|なかった|遅い|来た|来る|届いた|届かない)|まだ)'
+    r'(?:のかな|かな|といい|まで落ち着かない)?|'
+    r'が来(?:なくて|て)[、，,]?(?:不安|心配|嬉しい|うれしかった|ほっとした)|'
+    r'(?:を?待(?:ち|ってい?[るた])|を?送った|した))' + _VOICE)
+_WAIT_REACTION = re.compile(
+    rf'{_TOPIC}{_PACE}(?:{_WAIT_SPAN}待った|(?:明日まで)?待(?:つ|とう|ってみ(?:る|よう))|'
+    r'(?:ソワソワ|そわそわ)(?:する|した|してい?[るた])?|心配にな(?:る|った)|気になる|何かあったのかな|'
+    r'(?:何度も|何回も|つい)?スマホを?見(?:てしまう|ちゃう|てしまった)|'
+    r'(?:ちゃんと)?届いたかな|後悔してい?る|既読になった|前よりは?落ち着いて待てた|'
+    r'まだ読んでないだけかも|落ち着かない|よかった|心配だ)' + _VOICE)
+_REPHRASED_FEELING = re.compile(r'(?:いや|ううん|というか|むしろ)[、，,]?(?P<feeling>.+?)だけ(?:かも(?:しれない)?|だったかも)')
+
+
+def _paired_daily_words(clauses):
+    # Keep every clause, including both halves of a self-correction.
+    # No free text around the turn or the exchange can inherit admission.
+    if not 2 <= len(clauses) <= 3:
+        return False
+    if len(clauses) == 2:
+        a, b = clauses
+        if change := _REPHRASED_FEELING.fullmatch(b):
+            feeling = change['feeling']
+            if _plan_comment(a) and (_MOOD.fullmatch(feeling) or re.fullmatch(
+                    _MOOD_PREFIX + r'(?:(?:疲|つか)れ(?:た|てい?る)|だるい|眠い|ねむい)', feeling)):
+                return True
+        if link := _LINK.match(b):
+            b = b[link.end():]
+        if ((_SHORT_THOUGHT.fullmatch(a) and _plan_comment(b))
+                or (_plan_comment(a) and _SHORT_THOUGHT.fullmatch(b))):
+            return True
+    message = False
+    for i, words in enumerate(clauses):
+        if i and (link := _LINK.match(words)):
+            words = words[link.end():]
+        if _EXCHANGE.fullmatch(words):
+            message = True
+        elif not (_WAIT_REACTION.fullmatch(words) or _plan_comment(words)):
+            return False
+    return message
+
+
 def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     """Keep pauses, negation and uncertainty in place. Never admit a fragment."""
     clauses = []
@@ -887,6 +933,8 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
                 questions.add(len(clauses))
             clauses.append(match[1].strip())
             at = match.end()
+    if _paired_daily_words(clauses):
+        return True
     mixed = _mixed_feelings(clauses)
     plans = not mixed and _plans_and_reactions(clauses)
     # Repeated stops in a saved thought are the author's emphasis. Read
