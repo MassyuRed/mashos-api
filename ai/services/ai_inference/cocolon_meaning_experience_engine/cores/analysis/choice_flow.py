@@ -6,7 +6,7 @@ alternative alone is insufficient to put a reason above an action.
 from collections import Counter
 import re
 
-from .acceptance_reasons import REPLY_EDGES, comparison as acceptance_comparison
+from .acceptance_reasons import DECISION_EDGE, REPLY_EDGES, comparison as acceptance_comparison
 from .daily_alternatives import CAPACITY_EDGE, DAILY_EDGES, capacity_comparison, comparison as alternative_comparison
 from .paired_requests import REQUESTS_EDGE, comparison as requests_comparison
 from .deferred_replies import DEFERRED_EDGE, comparison as deferred_comparison
@@ -444,6 +444,8 @@ def add_choice_flows(axes, sections, nodes, edges, *, tier):
                 originals = [node['explanation'] for node in pair]
                 if links[0]['label'] in (*MEDIA_EDGES, *PLACE_EDGES, *CONTACT_EDGES, TIME_EDGE, TRAVEL_EDGE):
                     branches = compare(originals, [node['title'] for node in pair])
+                elif links[0]['label'] == DECISION_EDGE:
+                    branches = compare(originals, labels=[node['title'] for node in pair], heading=axis['title'])
                 else:
                     branches = compare(originals)
             else:

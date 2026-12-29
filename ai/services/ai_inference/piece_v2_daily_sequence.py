@@ -199,6 +199,28 @@ def _written_actions(event: str) -> int:
     return int(any(p.fullmatch(event) for p in (_DECISION, _COMMITTED, _COMPLETION)))
 
 
+# 「自分の担当だったので断った。これでよかったのかな。」 can
+# refer to the writer's own decision, even if that choice is surprising.
+# A request, a reason, or an intention on its own supplies no decision.
+_DUTY_TASK = rf'(?:{_DIARY_WORK_ITEM}の(?:確認|作成|修正)|休日出勤|残業|受付|司会|片付け|手伝い|当番)'
+_DUTY_REQUEST = re.compile(
+    rf'(?:{_DIARY_SELF}は[、，,]?)?(?:{_RELATION}|店長)(?:に|から)(?P<task>{_DUTY_TASK})を頼まれた')
+_DUTY_DECISION = re.compile(
+    rf'(?:{_DIARY_SELF}は[、，,]?)?(?:(?P<task>{_DUTY_TASK})は[、，,]?)?'
+    rf'(?:(?:(?:{_DIARY_SELF}[のが])?担当(?:だった|ではなかった|じゃなかった)|予定があった)(?:ので|から)|'
+    rf'担当を確認してから)[、，,]?(?:今回は[、，,]?)?(?:{_DIARY_SELF}は[、，,]?)?'
+    r'(?:引き受けた|引き受けました|断った|断りました|(?:引き受ける|断る)ことにした)')
+
+
+def _duty_reflection(before: list[str]) -> bool:
+    if len(before) not in (1, 2) or not (choice := _DUTY_DECISION.fullmatch(before[-1])):
+        return False
+    if len(before) == 1:
+        return True
+    request = _DUTY_REQUEST.fullmatch(before[0])
+    return bool(request and (not choice['task'] or request['task'] == choice['task']))
+
+
 def _local_reflection(clauses: list[str], questions: set[int]) -> bool:
     # Only a closing or continued uncertainty may follow the reflection.
     if len(clauses) >= 3 and (_HANDOFF.fullmatch(clauses[-1]) or (
@@ -213,8 +235,11 @@ def _local_reflection(clauses: list[str], questions: set[int]) -> bool:
     if both:
         after = after[both.end():]
     enough, outcome = _ENOUGH.fullmatch(after), _AFTER.fullmatch(after)
-    if not (enough or outcome or _RECONSIDER.fullmatch(after)):
+    reconsidering = _RECONSIDER.fullmatch(after)
+    if not (enough or outcome or reconsidering):
         return False
+    if not both and reconsidering and _duty_reflection(clauses[:-1]):
+        return True
     events = 0
     previous_event = ''
     previous_time = None
@@ -351,6 +376,41 @@ def _mixed_feelings(clauses: list[str]) -> bool:
                 return False
         count += len(parts)
     return count >= 2
+
+
+# A worry is a complete thought, regardless of whether the writer also
+# expresses relief or anticipation. Keep 「無理をさせてないか心配」
+# as a worry, never a statement about what somebody else experienced.
+_RELIEF = re.compile(
+    rf'{_MOOD_PREFIX}(?:楽しみ(?:だ|です)?|たのしみ|'
+    r'(?:(?:頼めて|お願いできて|相談できて|(?:助け|手伝っ)てもら(?:えて|って))[、，,]?(?:少し|ちょっと)?)?'
+    r'(?:(?:ほっ|ホッ)とした|安心した|よかった|良かった|助かった|ありがたかった))' + _VOICE)
+_OTHER_COST = (
+    rf'(?:(?:相手|{_RELATION})に)?(?:(?:負担|迷惑)(?:だった|(?:では|じゃ)なかった|にな(?:ってい?ない|らなかった))|'
+    r'(?:(?:負担|迷惑)を?かけ|無理を?させ)(?:た|なかった|てい?ない|てしまった|ちゃった))')
+_PERFORMANCE = (
+    r'(?:(?:きれいに|綺麗に|うまく|上手に|上手く|最後まで|無事に|ちゃんと)[、，,]?){0,2}'
+    r'(?:(?:録音|録画|撮影|演奏|発表|説明|準備)?できる|(?:写真が)?撮れる|(?:音が)?録れる|'
+    r'話せる|歌える|弾ける|間に合う|(?:録音に|発表で|演奏で)?失敗しない)')
+_WORRY = re.compile(
+    rf'{_MOOD_PREFIX}(?:{_OTHER_COST}|{_PERFORMANCE})か(?:な[あぁ]?|もしれない|'
+    r'(?:どうか)?[、，,]?(?:少し|ちょっと|すごく|とても)?'
+    r'(?:(?:心配|不安)(?:だ|です|だった|でした)?|気にな(?:る|った|ってい?る)))' + _VOICE)
+
+
+def _written_worry(clauses: list[str]) -> bool:
+    if len(clauses) == 1:
+        parts = re.split(r'(?:だ?けど|だ?けれども?|な反面)[、，,]?', clauses[0], maxsplit=1)
+        if len(parts) == 1:
+            return bool(_WORRY.fullmatch(parts[0]))
+        first, second = parts
+    elif len(clauses) == 2:
+        first, second = clauses
+        second = re.sub(r'^(?:でも|だけど|けれども?|ただ)[、，,]?', '', second)
+    else:
+        return False
+    return bool((_RELIEF.fullmatch(first) and _WORRY.fullmatch(second))
+                or (_WORRY.fullmatch(first) and _RELIEF.fullmatch(second)))
 
 
 # 「その分」 has a local referent only when a single, explicit change of
@@ -503,19 +563,25 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     # every clause independently, without deleting any punctuation or
     # changing the sentence limit. This never applies to model output.
     whole = mixed or plans or (repeated_stop and all(map(_plan_comment, clauses)))
-    rest = not questions and _rest_and_reason(clauses)
-    if not clauses or (not whole and not rest and len(clauses) == 1 and not (
+    worry = _written_worry(clauses)
+    complete = whole or worry or (not questions and _rest_and_reason(clauses))
+    if not clauses or (not complete and len(clauses) == 1 and not (
             re.search(r'[、，,]', clauses[0]) or re.search(_STEP, clauses[0]) or _CONCESSION.search(clauses[0]))):
         return False
     reflection = _local_reflection(clauses, questions) or (not questions and _recovered_time(clauses))
-    if not reflection and not whole and not rest and not all(
+    if not reflection and not complete and not all(
             _read(words, previous=clauses[i - 1] if i else None, last=i == len(clauses) - 1)
             for i, words in enumerate(clauses)):
         return False
     # A familiar ending must not replace an existing expression plan, open
     # an unresolved reference or give a model candidate a second attempt.
-    if (saved_original_literal_piece(source) is not None
-            or saved_original_short_memo_piece(source, verbatim_blocks=lines) is not None):
+    if saved_original_literal_piece(source) is not None:
+        return False
+    # A final exclamation can make the verbatim short-memo check accept
+    # both lines even though no expression plan exists. Keep only the
+    # identical layout, and still defer to any plan that compiles below.
+    short = saved_original_short_memo_piece(source, verbatim_blocks=lines)
+    if short is not None and not (worry and len(lines) == 2 and short.body_blocks == lines):
         return False
     try:
         meaning = build_piece_source_meaning(source, expected_owner_id=source.owner_id,

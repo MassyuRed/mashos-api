@@ -11,6 +11,8 @@ from cocolon_meaning_experience_engine.natural_reply_cognition import source_con
 _PURPOSE = re.compile(
     r'[ぁ-んァ-ヺー一-龠々]{1,47}(?<![冷重眠煙])(?<!ありが)(?<!めで)'
     r'(?:たかった|たくなかった|たいと思った|たくないと思った)')
+# Checking a roster is not evidence that the job was assigned to the writer.
+_STATED_DUTY = {'自分の担当だった', '自分の担当ではなかった'}
 _CIRCUMSTANCE = re.compile(
     r'[ぁ-んァ-ヺー一-龠々]{1,40}(?:が壊れた|が壊れていた|が使えなくなった|が手元にあった|が手元になかった'
     r'|が残っていた|があった|がなかった|が空いていた|が空いていなかった|が重なった|が重なっていた'
@@ -32,6 +34,10 @@ def _personal_reason(reason):
     # 「〜したいと思った」 is itself the reported intention, not a
     # claim that the intended action actually happened.
     check = re.sub(r'た(?:い|くない)と思った$', 'たかった', reason)
+    # Here ではなかった negates a specific assignment, not the
+    # surrounding explanation. Accept only a complete first-person fact.
+    if reason in _STATED_DUTY:
+        return source_context_allows_finite_hints(reason)
     purpose = _PURPOSE.fullmatch(reason)
     # In a personal wish even an unfamiliar name or title can introduce
     # another speaker. Do not resolve an ambiguous subject by guessing.
@@ -63,7 +69,7 @@ def _single_reason(choice, explanation):
     lead = re.match(r'([^。！？!?\r\n]{1,48})[。！？!?\r\n]+\s*', text)
     if lead and needs_explanation(lead[1]) and not re.search('わから|分から|わかり|分かり', lead[1]):
         text = text[lead.end():]
-    matched = re.fullmatch(rf'(?:{_SELF}が)?{re.escape(action)}のは[、 ]?'
+    matched = re.fullmatch(rf'(?:{_SELF}が)?{re.escape(action)}(?:のは|理由は)[、 ]?'
                            r'(?P<reason>.+?)(?:から(?:です|だ|なんです)?|ため(?:です|だ)|(?P<spoken>[んの]です))',
                            text, re.DOTALL)
     if matched:
@@ -105,7 +111,7 @@ def _single_reason(choice, explanation):
         # Require an independent past statement before the connector.
         # In particular, do not reinterpret an unfinished 〜たくて or
         # silently assign another person's circumstances to the author.
-        if (not _personal_reason(reason) or re.search(r'.は', reason)
+        if (not _personal_reason(reason) or (reason not in _STATED_DUTY and re.search(r'.は', reason))
                 or (_CIRCUMSTANCE.fullmatch(reason) and re.search(_OTHER_PERSON + 'の', reason))):
             return None
     else:
@@ -118,6 +124,9 @@ def _single_reason(choice, explanation):
             return None
         reason = matched['reason']
     reason = _linked_wish(re.sub(rf'^{_SELF}[はが]', '', reason))
+    if reason in _STATED_DUTY and ('担当' in quote or plain not in (
+            '引き受けた', '引き受けなかった', '断った', '断らなかった')):
+        return None
     if (not _personal_reason(reason) or reason in quote
             or not build_emlis_safety_triage_decision(current_input=explanation).normal_observation_allowed):
         return None
@@ -129,16 +138,28 @@ def _single_reason(choice, explanation):
 _ACTIONS = {form: polite for _, yes, polite_yes, no, polite_no in _CHOICE_ACTION
             for form, polite in ((yes, polite_yes), (no, polite_no))}
 _PLAIN = {form: plain for plain, polite in _ACTIONS.items() for form in (plain, polite)}
-_NAMED_CHOICE = re.compile(rf'を(?:{"|".join(_PLAIN)})(?=のは|。|$)')
+_NAMED_CHOICE = re.compile(rf'を(?:{"|".join(_PLAIN)})(?=のは|理由は|。|$)')
 _REVISION = r'(?:訂正(?:します)?[、。]|いや、|正確には、?|やっぱり、?)'
 _PREFIX = rf'(?P<revision>{_REVISION})?\s*'
 _OBJECT = r'(?P<target>[一-龠々ァ-ヺー]{1,24}(?:[いきぎしじちづてびみりれわ][一-龠々ァ-ヺー]{1,16})?)を'
 _STATEMENT = re.compile(
     rf'{_PREFIX}(?P<sentence>(?:{_SELF}が)?{_OBJECT}'
-    rf'(?P<action>{"|".join(_ACTIONS)})のは[、 ]?[^。！？!?「」\n]{{1,68}}(?:。|$))')
+    rf'(?P<action>{"|".join(_ACTIONS)})(?:のは|理由は)[、 ]?[^。！？!?「」\n]{{1,68}}(?:。|$))')
 _REASON_FIRST = re.compile(
     rf'{_PREFIX}(?P<sentence>[^。！？!?「」、\r\n]{{1,58}}(?:ので|から|ため|たくて|たくなくて)[、 ]?'
     rf'(?:{_SELF}[はが])?{_OBJECT}(?P<action>{"|".join(_PLAIN)})(?:。|$))')
+# Treat a completed action and its adjacent causal sentence as a unit.
+# This is only segmentation. _single_reason must still verify both sentences
+# (including the speaker and tense) and the entire note must be consumed.
+_PAIR_BREAK = r'。[ 　]*(?:\r?\n[ 　]*)?'
+_PAIR_CHOICE = rf'(?:{_SELF}[はが]、?)?{_OBJECT}(?P<action>{"|".join(_PLAIN)})'
+_PAIR_REASON = r'[^。！？!?「」、\r\n]{1,58}'
+_CHOICE_PAIR = re.compile(
+    rf'{_PREFIX}(?P<sentence>{_PAIR_CHOICE}{_PAIR_BREAK}(?:(?:その)?理由は、?[ 　]*)?'
+    rf'(?:{_SELF}[はが]、?)?{_PAIR_REASON}から(?:です|だ|なんです)?(?:。|$))')
+_REASON_PAIR = re.compile(
+    rf'{_PREFIX}(?P<sentence>(?:{_SELF}[はが]、?)?{_PAIR_REASON}{_PAIR_BREAK}'
+    rf'(?:それで|だから)、?[ 　]*{_PAIR_CHOICE}(?:。|$))')
 _RETRACTION = re.compile(rf'。\s*{_REVISION}')
 
 
@@ -162,7 +183,8 @@ def scoped_reason(choice, explanation):
         return value, text[revision.end():].strip()
     seen = {}
     while text:
-        match = _STATEMENT.match(text) or _REASON_FIRST.match(text)
+        match = (_STATEMENT.match(text) or _REASON_FIRST.match(text)
+                 or _CHOICE_PAIR.match(text) or _REASON_PAIR.match(text))
         if not match:
             return None
         target, action, sentence = match['target'], _PLAIN[match['action']], match['sentence']

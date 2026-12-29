@@ -13,7 +13,8 @@ ACCEPTANCE_EDGE = '引き受けた理由の違い'
 REFUSAL_EDGE = '断った理由の違い'
 TIME_REPLY_EDGE = '時間の事情と返事の違い'
 REASON_REPLY_EDGE = '返事とその理由の違い'
-REPLY_EDGES = (ACCEPTANCE_EDGE, REFUSAL_EDGE, TIME_REPLY_EDGE, REASON_REPLY_EDGE)
+DECISION_EDGE = '何を考えて返事をしたか'
+REPLY_EDGES = (DECISION_EDGE, ACCEPTANCE_EDGE, REFUSAL_EDGE, TIME_REPLY_EDGE, REASON_REPLY_EDGE)
 _REPLY = re.compile(rf'(?:(?P<target>{_REQUEST_TARGET}(?:の{_REQUEST_TARGET})?)を)?'
                     r'(?:引き受け(?:た|ました)|断った|断りました)')
 # In this closed construction なら is part of the writer's account of
@@ -176,6 +177,120 @@ def _two_reasons(event, body):
     return _Reply(event[0] if event else '', target, action, '／'.join(reasons), '', tuple(reasons), tuple(sorted(changed)))
 
 
+# A completed reply and the writer's own explanation. A purpose is not
+# evidence of its outcome: 「後輩が休めるように」 never means 「休めた」.
+DUTY = re.compile(r'自分(?:の担当(?:の仕事)?|が担当)(?P<state>だった|ではなかった|じゃなかった)')
+_PERSON = r'(?:後輩|先輩|同僚|部下|新人|家族|子ども|友人|友達)'
+_AIM = re.compile(rf'(?P<who>{_PERSON})が(?P<can>休める|断れる|経験を積める|練習できる|参加できる|自分で選べる)ように')
+_EXPERIENCE = re.compile(rf'(?:(?:自分で|自分の)?経験を積みたかった|{_PERSON}に経験を積んでほしかった)')
+_PERSONAL = re.compile(rf'(?:{_PERSON}と過ごす時間を(?:大切|大事)にしたかった|生活費を稼ぎたかった)')
+_INTENTION = re.compile(rf'(?P<aim>{_AIM.pattern})、?(?P<action>[^。、]+)')
+
+
+def _situated(text):
+    event = _REQUEST_EVENT.match(text)
+    if event and text[event.end():].startswith('。'):
+        body = text[event.end() + 1:].removesuffix('。')
+    elif _SELF.match(text):
+        body = _SELF.sub('', text.removesuffix('。'), count=1)
+        event = None
+    else:
+        return
+    purpose = _INTENTION.fullmatch(body)
+    clause = purpose or _BEFORE.fullmatch(body) or _AFTER.fullmatch(body)
+    if not clause:
+        return
+    reason = clause['aim'] if purpose else clause['why']
+    if not event and not purpose:
+        return
+    if not (purpose or DUTY.fullmatch(reason) or _EXPERIENCE.fullmatch(reason) or _PERSONAL.fullmatch(reason)):
+        return
+    action = _SELF.sub('', clause['action'], count=1)
+    completed = _REPLY.fullmatch(action)
+    if (not completed or (not event and not completed['target'])
+            or (event and completed['target'] and completed['target'] != event['target'])
+            or not source_context_allows_finite_hints(action, event[0] if event else '')):
+        return
+    target = event['target'] if event else completed['target']
+    if re.match(r'(?:仮定|架空|例文|訂正|両方|片方|明日|来週)', target):
+        return
+    return _Reply(event[0] if event else '', target, action, reason, '')
+
+
+def _considerations(pair, categories=None, labels=None, heading=None):
+    a, b = pair
+    if a.reason == b.reason or a.event != b.event:
+        return
+    aims = [_AIM.fullmatch(r.reason) for r in pair]
+    shared = all(aims) and aims[0]['who'] == aims[1]['who']
+    if a.target != b.target and not shared:
+        return
+    # Store a category only with the choice it accompanies. Reopen the
+    # exact saved headings and recheck the complete axis in choice_flow.
+    allowed = ('仕事', '趣味', '学習', '家庭', '学校', '人間関係', '生活')
+    topics = ['', '']
+    if categories:
+        topics = [row[0] if row and len(row) == 1 and row[0] in allowed else '' for row in categories]
+    elif labels:
+        topics = [next((t for t in allowed if label.startswith(t + 'では、')), '') for label in labels]
+        if heading and not any(topics):
+            topics = [next((t for t in allowed if heading.startswith(t + 'で')), '')] * 2
+    same = a.forms == b.forms
+    title = (f'{a.target}を{a.forms[0]}理由' if same else f'{a.target}を引き受けたときと断ったとき')
+    if a.target != b.target:
+        title = f'{aims[0]["who"]}のことを考えて決めた二つの返事'
+    if a.event:
+        source = re.sub(r'に$', 'から', a.event.partition(a.target)[0])
+        if source:
+            request = '依頼された' if 'を依頼され' in a.event else '頼まれた'
+            title = source + request + title
+    if len(set(topics)) == 1 and all(topics):
+        title = f'{topics[0]}で{title}'
+    leads = [topic + 'では、' if topic and topics[0] != topics[1] else '' for topic in topics]
+    reasons, summaries, headings, contexts = [], [], [], []
+    for r, aim, lead in zip(pair, aims, leads, strict=True):
+        reason = r.reason if aim else r.reason + 'ので'
+        reasons.append(reason)
+        headings.append(f'{lead}{reason}、{r.target}を{r.forms[0]}')
+        summaries.append(f'{lead}{reason}、{r.target}を{r.forms[1]}。')
+        contexts.append(['返事に込めた思い' if aim else '返事の理由', r.reason])
+    if max(map(len, headings)) > 52 or len(title) > 60:
+        return
+    brief = summaries[0] + ('' if any(leads) else '一方、') + summaries[1]
+    if same:
+        criterion = f'どちらのときも{a.target}を{a.forms[1]}。'
+        detail = criterion + ''.join(f'{lead or when}{reason}、{r.forms[1]}。'
+            for lead, when, reason, r in zip(leads, ('一方では、', 'もう一方では、'), reasons, pair, strict=True))
+        if a.target != b.target:
+            criterion = f'どちらの返事も、{aims[0]["who"]}のことを考えて決めていました。'
+            detail = criterion + brief
+        elif any(aims) and any(DUTY.fullmatch(r.reason) for r in pair):
+            i = int(not aims[0])
+            criterion = f'{a.target}を{a.forms[0]}理由は、そのときによって違いました。'
+            detail = (criterion + f'{leads[i] or "一方では、"}{aims[i]["who"]}が{aims[i]["can"]}ようにと考えました。'
+                      + f'{leads[1-i] or "もう一方では、"}{pair[1-i].reason}ことが決め手でした。')
+    elif shared:
+        criterion = f'どちらも{aims[0]["who"]}のことを考えての返事でした。'
+        detail = criterion + brief
+    elif all(DUTY.fullmatch(r.reason) for r in pair) and len({r.reason.endswith('だった') for r in pair}) == 2:
+        first, second = pair
+        detail = (f'同じ{a.target}の依頼でも、自分の担当かどうかが返事の分かれ目でした。'
+                  f'{leads[0]}{first.reason}ときは{first.forms[1].removesuffix("ました")}、'
+                  f'{leads[1]}{second.reason}ときは{second.forms[1]}。')
+    elif all(_PERSONAL.fullmatch(r.reason) for r in pair):
+        detail = (f'同じ{a.target}の依頼でも、{leads[0]}{a.reason}ときは{a.forms[1].removesuffix("ました")}、'
+                  f'{leads[1]}{b.reason}ときは{b.forms[1]}。')
+    elif all(_EXPERIENCE.fullmatch(r.reason) for r in pair) and any('ほしかった' in r.reason for r in pair) and not all('ほしかった' in r.reason for r in pair):
+        criterion = f'{a.target}を頼まれた二つの場面で、誰にとっての経験になるかを考えていました。'
+        detail = criterion + brief
+    else:
+        detail = ''.join(f'{lead}{r.target}を{r.forms[0]}のは、{r.reason}{"と思った" if aim else ""}からです。'
+                         for r, aim, lead in zip(pair, aims, leads, strict=True))
+    return dict(title=title, criterion=summaries[0], description=brief, detail=detail, labels=headings,
+                choice_titles=headings, flow_titles=headings, choice_summaries=summaries, flow_summaries=summaries,
+                edge=DECISION_EDGE, contexts=contexts)
+
+
 def _read(text):
     event = _REQUEST_EVENT.match(text)
     if event and text[event.end():].startswith('。'):
@@ -317,8 +432,9 @@ def accepted_choice(record, fields, origins):
         return
     number = field['field']
     reply = _explicit_reply(text)
-    reading = _read(text)
-    if reply and (_TIME_REASON.fullmatch(reply.reason) or not reading):
+    situated = _situated(text) if field['source_role'] == 'ORIGINAL_INPUT' else None
+    reading = situated or _read(text)
+    if reply and not situated and (_TIME_REASON.fullmatch(reply.reason) or not reading):
         if field['source_role'] != 'ORIGINAL_INPUT' or not _recorded_reply(text, tuple(origins.get(number, ()))):
             return
         return WrittenChoice(record, (dict(field=number, quote=text),), reply.reason, reply.action,
@@ -337,8 +453,10 @@ def accepted_choice(record, fields, origins):
         if not any(clause in q and (mode == 'RECORDED' or reading.action not in clause and clause != reading.event)
                    for mode, q in sources):
             return
+    aim = _AIM.fullmatch(reading.reason) if situated and not situated.event else None
     return WrittenChoice(record, (dict(field=number, quote=text),), reading.reason, reading.action,
-                         reading.forms, 'acceptance_reasons', paired_topic=reading.target)
+                         reading.forms, 'acceptance_reasons',
+                         paired_topic='配慮：' + aim['who'] if aim else reading.target)
 
 
 def _reply_comparison(first, second):
@@ -362,8 +480,11 @@ def _reply_comparison(first, second):
                 flow_summaries=[f'{r.target}を{r.forms[0]}のは、{r.reason}からです。' for r in (first, second)])
 
 
-def comparison(explanations):
+def comparison(explanations, *, categories=None, labels=None, heading=None):
     if len(explanations) == 2:
+        pair = [_situated(t) for t in explanations]
+        if all(pair):
+            return _considerations(pair, categories, labels, heading)
         first, second = map(_explicit_reply, explanations)
         if first and second and first.forms != second.forms:
             return _reply_comparison(first, second)

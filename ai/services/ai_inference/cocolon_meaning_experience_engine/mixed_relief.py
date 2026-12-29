@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import feeling_sequence, purchase_outlook, handover_feelings
+from . import asking_for_help, feeling_sequence, purchase_outlook, handover_feelings
 from .observation_setting import _single_setting
 from .spoken_words import _PERSON, _person, _bound
 
@@ -51,7 +51,7 @@ def _parse(memo, action):
 
 
 def read(current):
-    return _parallel(current) or feeling_sequence.read(current) or purchase_outlook.read(current) or handover_feelings.read(current)
+    return _parallel(current) or asking_for_help.read(current) or feeling_sequence.read(current) or purchase_outlook.read(current) or handover_feelings.read(current)
 
 
 def _parallel(current):
@@ -88,6 +88,8 @@ def _event(event, setting=''):
 
 
 def experience(memo, action):
+    if request := asking_for_help.experience(memo, action):
+        return request
     if handover := handover_feelings.experience(memo, action):
         return handover
     if purchase := purchase_outlook.experience(memo, action):
@@ -106,6 +108,8 @@ def experience(memo, action):
 
 
 def prompt(scene, rows):
+    if scene.task_verb == 'asking_for_help':
+        return asking_for_help.prompt(scene, rows)
     if scene.task_verb == "handover":
         return handover_feelings.prompt(scene, rows)
     if scene.task_verb == "purchase_outlook":
@@ -149,6 +153,8 @@ def _material(source):
 
 
 def messages(source):
+    if request := asking_for_help.messages(source):
+        return request
     if handover := handover_feelings.messages(source):
         return handover
     if purchase := purchase_outlook.messages(source):
@@ -253,6 +259,8 @@ def _past(source, event, feelings):
 
 
 def receive(source, draft):
+    if request := asking_for_help.receive(source, draft):
+        return request
     if handover := handover_feelings.receive(source, draft):
         return handover
     if purchase := purchase_outlook.receive(source, draft):
@@ -309,6 +317,8 @@ def receive(source, draft):
 
 def chart(current, reply, comparison, score):
     """The service stores this separately and withdraws it with the chart evidence."""
+    if request := asking_for_help.chart(current, reply, comparison, score):
+        return request
     if handover := handover_feelings.chart(current, reply, comparison, score):
         return handover
     if purchase := purchase_outlook.chart(current, reply, comparison, score):

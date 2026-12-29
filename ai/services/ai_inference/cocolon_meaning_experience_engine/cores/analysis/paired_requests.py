@@ -3,7 +3,7 @@ from dataclasses import dataclass, replace
 import re
 
 from ...request_reason_revision import read_reason_revision
-from .acceptance_reasons import is_acceptance_motive
+from .acceptance_reasons import DUTY, is_acceptance_motive
 from .deferred_replies import _FINAL
 from .ordinary_choice_evidence import (
     _COMPANION, _PLAN_CHANGE, _REPLY_STATE, _REQUEST_TARGET, _SELF, _SELF_REFERENCE, WrittenChoice,
@@ -26,7 +26,9 @@ _BOTH = re.compile(_ME + rf'(?:いったん|一度|最初は)?(?:両方(?:とも
 _ALL_THREE = re.compile(_ME + rf'(?:いったん|一度|最初は)?(?:三つ|3つ|３つ)ともを?(?P<reply>{_REPLY})')
 _ANSWER = re.compile(
     r'(?:(?P<when>翌日|次の日|その後|後で|あとで|訂正)(?:に|は)?、?)?'
-    + _ME + _WHY + rf'(?P<task>{_TASK})(?P<only>だけ)?(?P<mark>を|は|も)?、?'
+    # The marker must immediately follow the full noun. Otherwise the
+    # けは in 片付けは can be swallowed by the following explanation.
+    + _ME + _WHY + rf'(?P<task>{_TASK})(?=だけ|を|は|も)(?P<only>だけ)?(?P<mark>を|は|も)?、?'
     + _WHY.replace('<reason>', '<after>') + rf'(?P<reply>{_REPLY})')
 _SINGLE = re.compile(
     _ME + rf'(?P<who>{_REQUESTER})(?:から|に)(?P<also>も)?(?P<task>{_TASK})' + _REQUEST)
@@ -110,7 +112,7 @@ def read_request_pair(text):
 def _known_reason(reason):
     return (_FINAL.fullmatch(reason) or _PLAN_CHANGE.fullmatch(reason)
             or _REPLY_STATE.fullmatch(reason) or _REASON.fullmatch(reason)
-            or is_acceptance_motive(reason))
+            or DUTY.fullmatch(reason) or is_acceptance_motive(reason))
 
 
 def read_request_group(text, *, allow_collective=False):
@@ -440,6 +442,19 @@ def comparison(explanations):
         titles.append(f'{left.task}は{left.because}{left.answer}／{timing}{right.task}は{right.because}{right.answer}')
         summaries.append(summary)
         contexts.append([REQUESTS_EDGE, summary])
+    if not fixed and not (a.when or b.when):
+        accepted = [d for r in pair for d in r.decisions if d.answer == '引き受けた']
+        declined = [d for r in pair for d in r.decisions if d.answer == '断った']
+        if (len(accepted) == len(declined) == 2 and accepted[0].task != accepted[1].task
+                and DUTY.fullmatch(accepted[0].reason) and accepted[0].reason == accepted[1].reason
+                and declined[0].reason and declined[0].reason == declined[1].reason
+                and accepted[0].reason != declined[0].reason):
+            yes, no = accepted[0].reason, declined[0].reason
+            criterion = f'{accepted[0].task}を引き受けたときも、{accepted[1].task}を引き受けたときも、理由は{yes}ことです。'
+            brief = criterion + f'もう一つの用件は、{no}ので断りました。'
+            detail = (f'一方では{accepted[0].task}を、もう一方では{accepted[1].task}を引き受けました。'
+                      f'引き受けた用件は入れ替わっても、{yes}ことが共通しています。'
+                      f'{declined[0].task}を断ったのも、{declined[1].task}を断ったのも、{no}からです。')
     if (len(title) > 60 or any(len(label) > 52 for label in labels)
             or max(len(brief), len(detail)) > 360 or max(map(len, summaries)) > 160):
         return

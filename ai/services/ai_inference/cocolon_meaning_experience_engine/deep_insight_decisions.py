@@ -115,11 +115,12 @@ def _before_reply(check):
 _MEAL_TASK = re.compile(r"(?:料理|夕食作り|食事の準備)")
 _MEAL_ITEM = r"(?:冷蔵庫の中身|残っている食材|家にある食材|食べる人数|帰宅時間|食事の時間)"
 _MEAL_CHECK = rf"{_MEAL_ITEM}(?:と{_MEAL_ITEM})?を(?:確認し|確かめ|調べ)"
-_CHECK_LEAD = re.compile(rf"(?:{_CALENDAR_CHECK}|{_MEAL_CHECK})(?:てから|た(?:あと|後)に?)、?")
+_DUTY_CHECK = r"(?:自分の)?担当(?:範囲)?を(?:確認し|確かめ|見直し)"
+_CHECK_LEAD = re.compile(rf"(?:{_DUTY_CHECK}|{_CALENDAR_CHECK}|{_MEAL_CHECK})(?:てから|た(?:あと|後)に?)、?")
 _HOUSE_DETAIL = r"(?:掃除する場所|掃除の範囲|片付ける場所|洗濯物の量|食器の量|作業範囲|分担する作業)"
 _HOUSE_TIME = r"(?:必要な時間|所要時間|作業時間|かかる時間)"
 _HOUSE_CHECK = rf"(?:{_HOUSE_DETAIL}(?:と{_HOUSE_TIME})?|{_HOUSE_TIME}と{_HOUSE_DETAIL})を(?:確認し|確かめ|調べ)"
-_REQUEST_CHECK = _before_reply(rf"(?:{_CALENDAR_CHECK}|{_HOUSE_CHECK}|{_MEAL_CHECK})")
+_REQUEST_CHECK = _before_reply(rf"(?:{_DUTY_CHECK}|{_CALENDAR_CHECK}|{_HOUSE_CHECK}|{_MEAL_CHECK})")
 _ANSWER = _REQUEST_CHECK + r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))"
 _INVITATION_DECISION = re.compile(r"(?:行く|行かない|参加する|参加しない)(?:ことにし|と決め)(?:た|ました)")
 # Daylight belongs to the invitation the writer considered. A time
@@ -139,7 +140,7 @@ _INVITED = re.compile(
 # “自分の締め切り” belongs to the writer, not to the document
 # someone else asked them to review. Keep the whole request and reply.
 _REVIEW_TASK = re.compile(r"(?:(?:研修|会議|発表)?資料|原稿)の(?:確認|チェック)")
-_OWN_CHECK = re.compile(r"自分の(?:締め?切り|提出期限|入稿日)を(?:確認し|確かめ|見直し)")
+_OWN_CHECK = re.compile(rf"(?:自分の(?:締め?切り|提出期限|入稿日)を(?:確認し|確かめ|見直し)|{_DUTY_CHECK})")
 _DIRECT_REPLY = re.compile(
     rf"(?P<subject>{_SELF})?(?P<who>{_REQUESTER})(?:に|から)(?P<task>{_REQUEST_TASK})を"
     r"(?:頼まれ|依頼され|お願いされ)(?:て、?|、|た(?:が|けど|けれども?)、)" + _ANSWER)
