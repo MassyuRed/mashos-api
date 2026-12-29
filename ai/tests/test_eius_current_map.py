@@ -116,6 +116,18 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     assert '前の織り機が壊れた' in circumstances['meta']['nodes'][0]['explanation']
     assert '前の織り機が壊れた' in circumstances['meta']['edges'][0]['explanation']
     assert circumstances['meta']['nodes'][1] == original['meta']['nodes'][1]
+    motives = ('織り機を買った理由は二つです。一つ目は、布を織りたかったからです。'
+               '二つ目は、家でも練習したかったからです。')
+    rows[0].update(revision=4, explanation=motives)
+    both = render()
+    for text in (both['content_text'], both['meta']['nodes'][0]['explanation'], both['meta']['edges'][0]['explanation']):
+        assert '布を織りたかった' in text and '家でも練習したかった' in text
+        assert '布を織れた' not in text and '練習できた' not in text
+    assert both['meta']['nodes'][1] == original['meta']['nodes'][1]
+    rows[0].update(revision=5, explanation=motives + '一つ目を取り消します。')
+    assert render()['meta'] == output['meta']
+    rows[0].update(revision=6, explanation=motives + '両方取り消します。')
+    assert render()['meta'] == original['meta']
     rows.append(dict(input_id=first, disputed=True, explanation=None))
     assert render()['meta'] == original['meta']
     rows.pop()
@@ -130,6 +142,8 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
 @pytest.mark.parametrize('tier', ['plus', 'premium'])
 @pytest.mark.parametrize('note', [
     '織り機を買ったのは、家でも練習したかったからです。',
+    '織り機を買った理由は二つです。一つ目は、布を織りたかったからです。二つ目は、家でも練習したかったからです。一つ目だけ取り消します。',
+    '母が織り機を買ったのは、布を織りたかったからです。私が織り機を買ったのは、家でも練習したかったからです。',
     '織り機を買ったのは、贈りたかったからです。ミシンを買ったのは、服を作りたかったからです。'
     '訂正、織り機を買ったのは、布を織りたかったからです。正確には、織り機を買ったのは、家でも練習したかったからです。',
     '織り機を買ったのは、贈りたかったからです。ミシンを買ったのは、服を作りたかったからです。'
@@ -394,3 +408,21 @@ def test_reread_separates_the_withdrawn_item_and_the_revised_purchase_reason():
     assert actual == '双眼鏡を買った理由については、先ほどの受け取り方をいったん取り下げますね。'
     assert projection.receive_choice_purpose(material, '望遠鏡の理由を撤回します。', draft) == draft
     assert projection.receive_choice_purpose(material, '双眼鏡を買わなかった理由を撤回します。', draft) == draft
+
+
+def test_distinguish_purpose_from_success_when_two_reasons_were_given():
+    material = dict(current=dict(memo='予備の電池が手元にあったので、私は録音機を買いました。'),
+                    interpretation_corrections=[{}])
+    note = ('録音機を買った理由は二つあります。一つ目は、講義を聞き直したかったからです。'
+            '二つ目は、演奏を録音したかったからです。')
+    draft = '録音機を買った理由は、講義を聞き直したいという思いと、演奏を録音したいという思いの両方だったのですね。'
+    receive = projection.receive_choice_purpose
+    assert receive(material, note, draft) == draft
+    assert receive(material, note, draft + '録音もできてよかったですね。') == (
+        '講義を聞き直したいという思いも、演奏を録音したいという思いもあって、録音機を買ったんですね。')
+    assert receive(material, note + '一つ目の理由だけ取り消します。', draft) == '演奏を録音したくて、録音機を買ったんですね。'
+    assert receive(material, note + '後者を撤回します。', draft) == '講義を聞き直したくて、録音機を買ったんですね。'
+    both = receive(material, note + 'どちらも取り下げました。', draft)
+    assert '取り下げ' in both and '講義' not in both and '演奏' not in both
+    family = '母が録音機を買ったのは、講義を聞き直したかったからです。私が録音機を買ったのは、演奏を録音したかったからです。'
+    assert receive(material, family, draft) == '演奏を録音したくて、録音機を買ったんですね。'

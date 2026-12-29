@@ -175,7 +175,17 @@ def test_unexplained_disagreement_and_duplicates(client_case):
 
 
 @pytest.mark.parametrize("tier", ["plus", "premium"])
-def test_uncertainty_then_an_explanation_about_one_decision(client_case, qdb, tier):
+@pytest.mark.parametrize("explanation,kept", [
+    ("当番を断ったのは、出かけたかったからです。係を引き受けたのは、経験を積みたかったからです。"
+     "係の理由は取り消します。訂正、当番の方は、一人で休みたかったからです。", "当番の方は、一人で休みたかったからです。"),
+    ("当番を断った理由は二つです。一つ目は、出かけたかったからです。二つ目は、一人で休みたかったからです。"
+     "一つ目の理由だけ取り消します。", "一人で休みたかったからです。"),
+    ("当番を断ったのは、出かけたかったのと、一人で休みたかったからです。前者を取り消します。",
+     "一人で休みたかった"),
+    ("先輩が当番を断ったのは、出かけたかったからです。私が当番を断ったのは、一人で休みたかったからです。",
+     "私が当番を断ったのは、一人で休みたかったからです。"),
+])
+def test_uncertainty_then_an_explanation_about_one_decision(client_case, qdb, tier, explanation, kept):
     request, start, user, parent, service, calls = client_case
     memo = "別の仕事が入ったので、私は当番を断りました。"
     assert "code" not in qdb.query("update public.emotions set memo=$2 where id=$1", [parent, memo])
@@ -185,9 +195,6 @@ def test_uncertainty_then_an_explanation_about_one_decision(client_case, qdb, ti
     assert awaiting["state"] == "needs_detail" and awaiting["reply_text"] is None
     assert request(first, path) == awaiting and len(calls) == 1
     assert run(updates.read_context(user, [parent]))[0]["disputed"]
-    kept = "当番の方は、一人で休みたかったからです。"
-    explanation = ("当番を断ったのは、出かけたかったからです。係を引き受けたのは、経験を積みたかったからです。"
-                   "係の理由は取り消します。訂正、" + kept)
 
     async def writer(material):
         calls.append(material)
@@ -207,6 +214,7 @@ def test_uncertainty_then_an_explanation_about_one_decision(client_case, qdb, ti
     assert run(service.start(user, later))["current_observation"]
     context, = json.loads(calls[-1].eius_context_json)
     assert context["person_explanation"] == kept
+    assert "出かけたかった" not in build_natural_reply_messages(calls[-1])[-1]["content"]
     assert "出かけたい" not in str(run(service.get(user, later)))
     url = "/emlis/interpretation-updates/" + saved["id"]
     assert request(dict(action="pause", expected_revision=saved["revision"]), url)["ok"]

@@ -17,6 +17,11 @@ from emlis_watashi_map_context import _PICKUP, _current_choice, _visible_records
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _choice_particle
 
 
+def _wish(reason):
+    wish = re.sub(r'たかった$', 'たい', reason)
+    return re.sub(r'たくなかった$', 'たくない', wish).removesuffix('と思った')
+
+
 def receive_choice_purpose(material, explanation, candidate):
     """Keep the person's purpose distinct from an outcome after the choice.
 
@@ -35,6 +40,17 @@ def receive_choice_purpose(material, explanation, candidate):
         action = choice[0] + _choice_particle(choice[3]) + choice[3]
         return f'{action}理由については、先ほどの受け取り方をいったん取り下げますね。'
     action, reason = purpose
+    if isinstance(reason, tuple):
+        first, second = reason
+        if _PURPOSE.fullmatch(first) and _PURPOSE.fullmatch(second):
+            wishes = [_wish(r) for r in reason]
+            # Preserve the model's wording only if the two intentions, the
+            # action and the subject survive intact, without a promised result.
+            if re.fullmatch(rf'{re.escape(action)}理由は、?{re.escape(wishes[0])}という思いと、?'
+                            rf'{re.escape(wishes[1])}という思いの両方だった(?:ん|の)ですね。', candidate):
+                return candidate
+            return f'{wishes[0]}という思いも、{wishes[1]}という思いもあって、{action}んですね。'
+        return f'{first}ことも、{second}ことも、{action}理由だったんですね。'
     if not _PURPOSE.fullmatch(reason):
         # Do not turn a stated circumstance into a wish or an outcome.
         # Once the object is named, 前のもの can refer back to that object.
@@ -54,8 +70,7 @@ def receive_choice_purpose(material, explanation, candidate):
     # accurate paraphrase, but never turn this wish into a finished event.
     # A shared stem also occurs in the opposite wish ("したかった" /
     # "したくなかった") or a sentence attributing it to somebody else.
-    wish = re.sub(r'たかった$', 'たい', reason)
-    wish = re.sub(r'たくなかった$', 'たくない', wish).removesuffix('と思った')
+    wish = _wish(reason)
     if re.fullmatch(rf'(?:{re.escape(reason)}|{re.escape(wish)}と思っていた)(?:ん|の)ですね。', candidate):
         return candidate
     if reason.endswith('たかった'):
@@ -145,7 +160,10 @@ def _purchase_reading(section, pair, reasons):
         line = f"{target}を{choice[3]}ときは、{pickup['part']}が店頭受け取りの{status}でした。"
         reason = reasons.get(node['node_ref'])
         if reason:
-            if _PURPOSE.fullmatch(reason):
+            if isinstance(reason, tuple):
+                decision = '買う' if choice[3] == '買った' else '買わない'
+                line += f'{reason[0]}ことも、{reason[1]}ことも、{decision}と決めた理由でした。'
+            elif _PURPOSE.fullmatch(reason):
                 decision = '買う' if choice[3] == '買った' else '買わない'
                 line += f'{reason}のも、{decision}と決めた理由の一つです。'
             else:
@@ -196,16 +214,20 @@ async def _with_reasons(owner, report_id, graph, tier):
             continue
         action, reason = motivation
         section, = [s for s in sections if ref in s['node_refs']]
-        if reason in section['description'] or choice[0] not in section['description']:
+        reasons = reason if isinstance(reason, tuple) else (reason,)
+        if any(r in section['description'] for r in reasons) or choice[0] not in section['description']:
             continue
         pair = [nodes[k] for k in section['node_refs']]
         # No attaching a purpose to a second occurrence of the same action.
         polite_action = choice[0] + _choice_particle(choice[3]) + choice[4]
         if any(action in n['title'] or polite_action in n['title'] for n in pair if n['node_ref'] != ref):
             continue
-        sentence = f'{action}のは、{reason}からです。'
-        addition = (f'{action}ときには、「{reason}」という思いもありました。'
-                    if _PURPOSE.fullmatch(reason) else f'{action}理由の一つは、{reason}ことでした。')
+        if len(reasons) == 2:
+            sentence = addition = f'{reasons[0]}ことも、{reasons[1]}ことも、{action}理由でした。'
+        else:
+            sentence = f'{action}のは、{reason}からです。'
+            addition = (f'{action}ときには、「{reason}」という思いもありました。'
+                        if _PURPOSE.fullmatch(reason) else f'{action}理由の一つは、{reason}ことでした。')
         links = [edge for edge in result['edges'] if edge['relation_kind'] == 'CONTEXT_CONTRAST'
                  and {edge['from_ref'], edge['to_ref']} == set(section['node_refs'])]
         if len(links) != 1 or len(links[0]['explanation'] + sentence) > 160:

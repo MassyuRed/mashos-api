@@ -3406,12 +3406,19 @@ def _job_action(stage, role, row, unknown):
     return None
 
 
-def _job_preparation(text, point, details):
+def _job_preparation(text, point, details, effort):
     # A heading about preparing to prepare is not a first action. Keep
     # the task, addressee and verb, and drop only copied field values.
     role = r'([一-龥々ァ-ヴー]{1,20})'
     if m := re.fullmatch(role + r'の担当する範囲を([一-龥々ァ-ヴー]{1,20})に確かめる準備をする。?', text):
         text = f'{m[1]}としてどこまで担当するのかを{m[2]}に確かめます。'
+    elif (effort == ['作業ごとの時間を見積もること'] and (m := re.fullmatch(
+            role + r'の準備に必要な作業ごとの時間を([一-龥々ァ-ヴー]{1,20}(?:さん)?)に確認する準備をする。?', text))):
+        # Keep both parts of this proposal: the writer estimates the
+        # effort, then checks the estimate with the named requester.
+        text = f'{m[1]}の準備を作業ごとに分け、かかる時間を見積もって{m[2]}に確かめます。'
+    elif m := re.fullmatch(role + r'の当日の流れを想像して一度練習する準備をする。?', text):
+        text = f'当日の流れを思い浮かべながら、{m[1]}の練習を一度してみます。'
     elif m := re.fullmatch(role + r'の準備に必要な作業ごとの時間を見積もる準備をする。?', text):
         text = f'{m[1]}の準備を作業ごとに分け、それぞれにかかる時間を見積もります。'
     elif m := re.fullmatch(role + r'の当日の流れを想像して通して練習する準備をする。?', text):
@@ -3516,7 +3523,7 @@ def _after_reply_view(rows, stage, *, job=None, saved=False, named=False, reflec
             return None
         if stage == 'prepare' and (saved or job):
             details = {item for record in rows for item in record['frictions'] + record['unmodelled_factors']}
-            text, point = _job_preparation(text, point, details)
+            text, point = _job_preparation(text, point, details, row['frictions'])
         if re.fullmatch(r'[一-龥々ァ-ヴー]{1,20}', text) and (saved or job and text in (job.role, job.role + '役')):
             result = _job_action(stage, text, row, point)
             if not result:

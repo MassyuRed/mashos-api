@@ -277,7 +277,8 @@ class TaskReply(Decision):
             step = {"返事の前にしたこと": self.checked, "今回尋ねる返事": self.act} if self.checked else {}
             return {**step, "依頼": self.context[0], "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}",
                     "本人の判断": self.quote, "判断の理由": []}
-        if self.requester and len(self.context) == 4 and "からの" in self.quote:
+        if (self.requester and len(self.context) == 4
+                and self.context[1].endswith(("頼まれた", "頼まれました", "依頼された", "依頼されました"))):
             return {"依頼": list(self.context[:2]), "返事": list(self.context[2:]),
                     "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}",
                     "本人の判断": self.quote, "判断の理由": [self.reason] if self.reason else []}
@@ -445,7 +446,8 @@ def _same_work_replies(text):
     lines = tuple(text.removesuffix("。").split("。"))
     replies = []
     named = account.decisions[0].requester
-    for line, decision in zip(lines[2:] if named else lines[1::2], account.decisions, strict=True):
+    grouped = lines[1].endswith(("頼まれた", "頼まれました", "依頼された", "依頼されました"))
+    for line, decision in zip(lines[2:] if grouped else lines[1::2], account.decisions, strict=True):
         act = re.search(r"引き受け(?:た|ました)$|断(?:った|りました)$", line)
         if not act:
             return ()
