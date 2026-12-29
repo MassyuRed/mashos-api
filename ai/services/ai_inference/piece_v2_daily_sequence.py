@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 
+from cocolon_meaning_experience_engine.piece_interactions import _PEER
 from cocolon_meaning_experience_engine.piece_source import build_piece_source_meaning
 from cocolon_meaning_experience_engine.piece_v1c import compile_piece_artifact_plan
 from piece_v2_contract import PieceContractError
@@ -12,9 +13,12 @@ from piece_v2_generation import (
     _DIARY_CHORE,
     _DIARY_DAY_END,
     _DIARY_DAYPART,
+    _DIARY_DRINK,
+    _DIARY_MEAL,
     _DIARY_OWN_STATE,
     _DIARY_SELF,
     _DIARY_SIGN_OFF,
+    _DIARY_WEATHER,
     _DIARY_WORK_ITEM,
     _SHORT_FEELING_STEM,
     _SHORT_MEMO_NOMINAL_STATE,
@@ -224,6 +228,106 @@ def _duty_reflection(before: list[str]) -> bool:
     return bool(request and (not choice['task'] or request['task'] == choice['task']))
 
 
+# A request by the writer is distinct from being asked, a reply or a
+# completed job. In 「受付は先輩に、片付けは後輩に頼んだ」 each task
+# retains its own recipient even though the two share a final verb.
+_TO = rf'(?:{_PEER}|家族|新人)'
+_ERRAND = (
+    rf'(?:{_DUTY_TASK}|{_DIARY_CHORE}|(?:{_DIARY_WORK_ITEM}の)?(?:印刷|確認|作成|修正|提出|準備|配布)|'
+    r'予約|連絡|注文|送迎|買い出し|皿洗い|食器洗い|ごみ出し|ゴミ出し|会計|案内)')
+_RECIPIENTS = rf'{_TO}(?:と{_TO})?'
+_TO_FIRST = re.compile(rf'({_RECIPIENTS})に[はも]?({_ERRAND})(?:だけ)?を?')
+_TASK_FIRST = re.compile(rf'({_ERRAND})[をはも]({_RECIPIENTS})に[はも]?')
+_ASKED = r'(?:頼んだ|頼みました|お願いした|お願いしました|依頼した|依頼しました)'
+_OUTGOING = re.compile(rf'(?:(?:{_DIARY_SELF}は|{_WHEN}[はもに]?)[、，,]?)?(?P<body>.+?){_ASKED}')
+_CONSULTED = re.compile(rf'({_RECIPIENTS})に相談(?:した|しました)')
+_ASSIGNMENT = re.compile(rf'({_RECIPIENTS})に{_ASKED}のは({_ERRAND})(?:だ|だった|です|でした)?')
+_CHANGE_TO = re.compile(
+    rf'(?:({_ERRAND})を)?{_ASKED}のは({_TO})(?:だ|だった|です|でした)?')
+_CORRECTION = re.compile(_EDIT)
+_WITHDRAW = re.compile(
+    rf'(?:({_TO})(?:への(?:お願い|依頼)|の分|(?=だけ))|({_ERRAND})(?:の(?:お願い|依頼))?)'
+    r'(?:だけ[はを]?|[はを])[、，,]?'
+    r'(?:やっぱり|やはり)?(?:取り消した|取り消しました|撤回した|取り下げた|キャンセルした)')
+_TAKE_BACK = re.compile(
+    rf'(?:やっぱり|やはり)?(?:({_ERRAND})(?:は|だけ|だけは)[、，,]?)?(?:やっぱり|やはり)?'
+    r'自分で(?:やる|する)(?:ことにした)?')
+_STILL_REQUESTED = re.compile(rf'({_ERRAND})はそのまま(?:にした)?')
+_ASK_AGAIN = re.compile(rf'(?:後で|あとで|その後)[、，,]?(?:やっぱり|改めて|もう一度){_ASKED}')
+
+
+def _requests(words: str) -> list[tuple[str, str]]:
+    if consultation := _CONSULTED.fullmatch(words):
+        return [(person, '相談') for person in consultation[1].split('と')]
+    if assignment := _ASSIGNMENT.fullmatch(words):
+        return [(person, assignment[2]) for person in assignment[1].split('と')]
+    statement = _OUTGOING.fullmatch(words)
+    if not statement:
+        return []
+    pairs = []
+    for part in re.split(r'[、，,]', statement['body']):
+        if pair := _TO_FIRST.fullmatch(part.strip()):
+            people, task = pair.groups()
+        elif pair := _TASK_FIRST.fullmatch(part.strip()):
+            task, people = pair.groups()
+        else:
+            return []
+        pairs.extend((person, task) for person in people.split('と'))
+    return pairs
+
+
+def _request_reflection(before: list[str], *, both: bool) -> bool:
+    """Prove the scope of a correction, never pick a meaning for これ."""
+    active = set()
+    withdrawn = set()
+    for i, words in enumerate(before):
+        if kept := _STILL_REQUESTED.fullmatch(words):
+            return (not both and i == len(before) - 1 and bool(withdrawn)
+                    and sum(task == kept[1] for _, task in active) == 1)
+        if pairs := _requests(words):
+            for pair in pairs:
+                if pair in active:
+                    return False
+                active.add(pair)
+                withdrawn.discard(pair)
+            continue
+        if _ASK_AGAIN.fullmatch(words) and not active and len(withdrawn) == 1:
+            active.add(withdrawn.pop())
+            continue
+        replacement = person = None
+        if correction := _CORRECTION.match(words):
+            revised = words[correction.end():]
+            if edit := _CHANGE_TO.fullmatch(revised):
+                task, replacement = edit.groups()
+            else:
+                pairs = _requests(revised)
+                if len(pairs) != 1:
+                    return False
+                replacement, task = pairs[0]
+        elif cancel := _WITHDRAW.fullmatch(words):
+            person, task = cancel.groups()
+        elif own := _TAKE_BACK.fullmatch(words):
+            task = own[1]
+        else:
+            return False
+        targets = [(p, t) for p, t in active if t != '相談'
+                   and (not person or p == person) and (not task or t == task)]
+        if len(targets) != 1:
+            return False
+        target = targets[0]
+        active.remove(target)
+        if replacement:
+            corrected = replacement, target[1]
+            if corrected == target or corrected in active or corrected in withdrawn:
+                return False
+            active.add(corrected)
+        else:
+            withdrawn.add(target)
+    if both:
+        return len(active) == 2 and not withdrawn
+    return bool(active or withdrawn)
+
+
 def _local_reflection(clauses: list[str], questions: set[int]) -> bool:
     # A feeling after a decision does not answer the author's question.
     # Check the decision as before; never turn the closing relief into
@@ -240,11 +344,15 @@ def _local_reflection(clauses: list[str], questions: set[int]) -> bool:
     both = _BOTH.match(after)
     if both:
         after = after[both.end():]
+    if not both and not questions and _STILL_REQUESTED.fullmatch(after):
+        return _request_reflection(clauses, both=False)
     enough, outcome = _ENOUGH.fullmatch(after), _AFTER.fullmatch(after)
     reconsidering = _RECONSIDER.fullmatch(after)
     if not (enough or outcome or reconsidering):
         return False
     if not both and reconsidering and _duty_reflection(clauses[:-1]):
+        return True
+    if reconsidering and _request_reflection(clauses[:-1], both=bool(both)):
         return True
     events = 0
     previous_event = ''
@@ -567,6 +675,49 @@ def _rest_and_reason(clauses: list[str]) -> bool:
                 and _REST_RESPONSE.fullmatch(re.sub(r'^だから[、，,]?', '', second)))
 
 
+# A sensory observation and a reaction can each end with a stop. Do not
+# require the writer to make a causal claim ("雨だから落ち着く") or to
+# turn a caption into a sentence. Each subject must be recognizable.
+_SENSE = r'(?:気持ちいい|心地[よい]い|好き|静か|きれい|綺麗|美しい|青い|明るい|暗い|まぶしい|眩しい)'
+_TEMPERATURE = r'(?:暑|あつ|寒|さむ|涼し|暖か|温か|あたたか|あったか|冷た|熱)(?:い|かった)'
+_VIEW = r'(?:外|風|空|月|星|夕焼け|朝焼け|景色|空気|雨音|雨の音)'
+_SCENE = re.compile(
+    rf'{_MOOD_PREFIX}(?:(?:(?:外|風|空気)[はがも]?)?(?:{_TEMPERATURE}|ぽかぽか)|'
+    rf'(?:雨上がりの|朝の|夜の|今日の|きれいな|綺麗な|静かな){_VIEW}|'
+    rf'(?:(?:朝|夜|今日)の)?{_VIEW}(?:[がはも]?{_SENSE}|を(?:(?:聞|聴)い|見)(?:た|てい?る))|'
+    r'(?:雨|雪)が降(?:る|った|ってい?る|ってきた)|晴れ(?:た|る(?:といい)?)|'
+    r'(?:いい|良い)天気|晴れ|雨|雪|曇り|快晴|(?:洗濯|散歩|お出かけ)日和)(?:だ|です|だった)?' + _VOICE)
+_TASTE = r'(?:おいしい|美味しい|おいしかった|美味しかった)'
+_SNACK = rf'(?:{_DIARY_DRINK}|{_DIARY_MEAL}|水|牛乳|飲み物)'
+_BREAK = re.compile(
+    rf'{_MOOD_PREFIX}(?:(?:{_TEMPERATURE}|{_TASTE})?{_SNACK}(?:と{_SNACK})?|{_TEMPERATURE}もの)'
+    rf'(?:[がはも]?{_TASTE}|[がを]?(?:飲み|食べ)たい)?{_VOICE}')
+_RESPONSE = re.compile(
+    rf'{_MOOD_PREFIX}(?:{_SENSE}|{_TASTE}|静かでいい|(?:気持ちが)?落ち着く|ほっとする|幸せ|最高|いい気分|気分[がは]いい|'
+    r'(?:散歩に行|歩)(?:こう|きたい)|外に出(?:たい|たくない|よう)|写真を撮(?:りたい|ろう)|'
+    r'(?:家で)?(?:のんびり|ゆっくり)(?:しよう|したい))' + _VOICE)
+_STAY = re.compile(rf'{_MOOD_PREFIX}(?:しばらく|もう少し)?ここにいたい{_VOICE}')
+_CONTENT = re.compile(rf'これだけで(?:幸せ|満足|十分|嬉しい|うれしい){_VOICE}')
+
+
+def _surroundings(clauses: list[str], questions: set[int]) -> bool:
+    scene = snack = seen = False
+    for i, phrase in enumerate(clauses):
+        words = _DECORATION.sub('', phrase)
+        if i:
+            words = re.sub(r'^(?:でも|だけど|けれども?)[、，,]?', '', words)
+        if i == len(clauses) - 1 and i and i - 1 not in questions:
+            if (scene and _STAY.fullmatch(words)) or (snack and _CONTENT.fullmatch(words)):
+                return True
+        scene = bool(_DIARY_WEATHER.fullmatch(words) or _SCENE.fullmatch(words))
+        snack = bool(_BREAK.fullmatch(words))
+        if scene or snack:
+            seen = True
+        elif not (_RESPONSE.fullmatch(words) or _plan_comment(words)):
+            return False
+    return seen
+
+
 def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     """Keep pauses, negation and uncertainty in place. Never admit a fragment."""
     clauses = []
@@ -588,9 +739,11 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     # Repeated stops in a saved thought are the author's emphasis. Read
     # every clause independently, without deleting any punctuation or
     # changing the sentence limit. This never applies to model output.
-    whole = mixed or plans or (repeated_stop and all(map(_plan_comment, clauses)))
+    surroundings = _surroundings(clauses, questions)
+    whole = mixed or plans or surroundings or (repeated_stop and all(map(_plan_comment, clauses)))
     worry = _written_worry(clauses)
-    complete = whole or worry or (not questions and _rest_and_reason(clauses))
+    own = len(clauses) == 1 and _TAKE_BACK.fullmatch(clauses[0])
+    complete = whole or worry or (not questions and (bool(own and own[1]) or _rest_and_reason(clauses)))
     if not clauses or (not complete and len(clauses) == 1 and not (
             re.search(r'[、，,]', clauses[0]) or re.search(_STEP, clauses[0]) or _CONCESSION.search(clauses[0]))):
         return False
@@ -617,7 +770,8 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
         # In 「悲しい。それでも頑張りたい。」 the preceding feeling
         # anchors それでも. The first clause cannot borrow that context.
         contrast = mixed and any(words.startswith('それでも') for words in clauses[1:])
+        local = surroundings and (_STAY.fullmatch(clauses[-1]) or _CONTENT.fullmatch(clauses[-1]))
         return (error.detail == 'expression_meaning_not_admitted'
-                or (repeated_stop and whole and error.detail == 'complete_sentence_required')
-                or ((reflection or contrast) and error.detail == 'unresolved_reference'))
+                or (repeated_stop and (whole or reflection) and error.detail == 'complete_sentence_required')
+                or ((reflection or contrast or local) and error.detail == 'unresolved_reference'))
     return False

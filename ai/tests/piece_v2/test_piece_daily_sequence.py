@@ -342,10 +342,54 @@ _ANTICIPATION_AND_CONCERNS = (
 )
 
 
+_REQUEST_REFLECTIONS = (
+    '父には掃除を、母には洗濯を頼んだ。\n父へのお願いだけ取り消した。\nこれでよかったのか、まだわからない。',
+    '同僚に司会をお願いした。後輩に受付をお願いした。訂正、司会をお願いしたのは先輩だった。それでよかったと思う。',
+    '先輩に受付を頼んだ。後輩に片付けを頼んだ。片付けだけ取り消した。これでよかったのかな。',
+    '受付を先輩に、印刷を後輩にお願いした。\n印刷だけ取り消した。これでよかったのかな。',
+    '後輩に印刷を頼んだ。印刷だけ取り消した。後でやっぱり頼んだ。これでよかったのかな。',
+    '母に掃除を頼んだ。父に買い物を頼んだ。掃除のお願いだけ撤回した。これでよかったんだと思う。',
+    '母に買い物、姉に洗濯を頼んだ。\n姉の分だけ取り消した。これでよかったのかな。',
+    '先輩と同僚に確認を頼んだ。\n先輩への依頼だけ取り消した。\nこれでよかったのかも。',
+    '先輩に受付を頼んだ。後輩に司会を頼んだ。司会だけ自分でやることにした。これでよかったんだろうか。',
+    '同僚に印刷を頼んだ。後輩に配布を頼んだ。後輩へのお願いは取り消した。印刷はそのまま。これでよかったのかな？',
+    '掃除は母に、買い物は父に頼んだ。やっぱり掃除だけは自分でする。買い物はそのまま。',
+    '同僚に受付を頼んだ。後輩に司会を頼んだ。どちらもこれでよかったのかな？',
+    '先輩に司会を頼んだ。いや、頼んだのは後輩だ。これでよかったのかな。',
+    '友達に手伝いを頼んだ。訂正、家族に手伝いを頼んだ。これでよかったのかな。',
+    '友人にお願いしたのは受付。後輩にお願いしたのは片付け。片付けだけ取り消した。これでよかったのかな。',
+    '先輩と後輩に相談した。これでよかったと思う。',
+    '先輩に受付を頼んだ。後輩に印刷を頼んだ。\n印刷だけ取り消した！\nこれでよかったのかな？？',
+    '先輩に受付を頼んだ。後輩に印刷を頼んだ。\n印刷だけ取り消した！\nこれでよかったのかな…',
+    '先輩に受付を頼んだ。後輩に印刷を頼んだ。\n印刷だけ取り消した！\nこれでよかったのかな',
+)
+_EVERYDAY_IMPRESSIONS = (
+    '今日はいい天気。\n風が気持ちいい。\n散歩に行きたい。',
+    '寒い！！！\nもう帰りたい。',
+    '寒い！！あったかいコーヒーが飲みたい！',
+    '暑い！！！冷たい麦茶が飲みたい！！',
+    '雨の音が心地いい。なんだか落ち着く。',
+    '雨の音を聞いてる。落ち着く。',
+    '雨音が好き。\n落ち着く。',
+    '雨音が好き。\n落ち着く',
+    '朝からいい天気。洗濯日和！',
+    '風が冷たい。今日は早く帰ろう。',
+    '夜の風が気持ちいい。\nしばらくここにいたい。',
+    '雨上がりの空。きれい。',
+    'きれいな朝焼け。写真を撮りたいな。',
+    '今日は曇り。でも、気分はいい。',
+    '明日も晴れるかな？また歩きたい。',
+    'おいしいパンと紅茶。これだけで十分。',
+    'あったかいスープ。ほっとする。',
+    '寒い！\n温かいお茶が飲みたい。',
+    'さむい。あったかいもの食べたい。',
+)
+
+
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', _SAVED_CASES + _MORE_CASES + _REFLECTIONS + _REFLECTION_VARIANTS
                          + _MIXED_FEELINGS + _PLANS_AND_REACTIONS + _REST_AND_REASONS + _WORRIES_AND_DECISIONS
-                         + _ANTICIPATION_AND_CONCERNS)
+                         + _ANTICIPATION_AND_CONCERNS + _REQUEST_REFLECTIONS + _EVERYDAY_IMPRESSIONS)
 def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
     note = saved_submitted_note(_request(memo, None, tier).source)
     assert note is not None and note.body_blocks == tuple(memo.splitlines())
@@ -355,7 +399,7 @@ def test_daily_sequence_keeps_all_the_written_words_in_order(tier, memo):
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', _SAVED_CASES + _REFLECTIONS[:4] + _REFLECTIONS[14:17] + _REFLECTION_VARIANTS
                          + _MIXED_FEELINGS[:4] + _PLANS_AND_REACTIONS[:7] + _REST_AND_REASONS[:2]
-                         + _ANTICIPATION_AND_CONCERNS[:6])
+                         + _ANTICIPATION_AND_CONCERNS[:6] + _REQUEST_REFLECTIONS[:2] + _EVERYDAY_IMPRESSIONS[:2])
 def test_routine_note_keeps_the_same_text_after_save_and_retries(
         saved_piece_visual_db, monkeypatch, consent, tier, memo):
     db = saved_piece_visual_db
@@ -378,6 +422,19 @@ def test_routine_note_keeps_the_same_text_after_save_and_retries(
 
 
 @pytest.mark.parametrize('memo', [
+    '先輩に受付を、後輩に片付けを頼んだ。訂正、頼んだのは同僚。これでよかったのかな。',
+    '先輩に受付を、後輩に片付けを頼んだ。自分でやることにした。これでよかったのかな。',
+    '母に買い物を頼んだ。父へのお願いを取り下げた。これでよかったのかな。',
+    '母に洗濯を頼んだ？母へのお願いを取り消した。これでよかったのかな。',
+    '後輩に相談した。後輩への依頼を取り消した。これでよかったのかな。',
+    '先輩に配布を頼んだ。配布は取り下げた。配布はそのまま。',
+    '後輩に予約を頼んだ。予約だけ取り消した。どちらもこれでよかったのかな。',
+    '三角晴代に受付を頼んだ。後輩に片付けを頼んだ。これでよかったのかな。',
+    '料理は母に、掃除は父に頼んだ。訂正、掃除を頼んだのは見本さん。これでよかったのかな。',
+    '風が気持ちいい。三角晴代に連絡した。',
+    '寒い！！！！！！！', '寒い！！誰にも見せないで。', '暖かい。投稿しないで。',
+    '雨の音が好き。録音して。', '雨が降る。あれはどうかな。', '事情があって。これだけで幸せ。',
+    '風が気持ちいい。連絡は sample@example.invalid。', '星がきれい。家族が入院した。',
     '明日は面接。ちゃんと話せるか。',
     '明日は面接。ちゃんと話せるか心配だけど。',
     '楽しみ。だけど、三角晴代。うまくいくかな。',
@@ -529,6 +586,12 @@ def test_a_resealed_edit_is_not_the_same_written_intention(change):
 
 
 @pytest.mark.parametrize('memo,edit', [
+    (_REQUEST_REFLECTIONS[0], '父には掃除を、母には洗濯を頼んだ。\n母へのお願いだけ取り消した。\nこれでよかったのか、まだわからない。'),
+    (_REQUEST_REFLECTIONS[1], '同僚に司会をお願いした。後輩に受付をお願いした。それでよかったと思う。'),
+    (_REQUEST_REFLECTIONS[2], '先輩に受付を頼んだ。後輩に片付けを頼んだ。片付けだけ取り消した。これでよかった。'),
+    ('寒い！！！\nもう帰りたい。', '寒い！\nもう帰りたい。'),
+    ('雨音が好き。\n落ち着く', '雨音が好き。\n落ち着く。'),
+    ('風が気持ちいい。散歩に行こう。', '風が気持ちいい。散歩に行った。'),
     ('明日は面接。ちゃんと話せるか心配。', '明日は面接。ちゃんと話せる。'),
     ('明日は試験。うまくできるか不安。早く寝よう。', '明日は試験。早く寝よう。'),
     ('明日は演奏会。楽しみだけど、最後まで弾けるか心配。', '明日は演奏会。最後まで弾けるか心配。'),
