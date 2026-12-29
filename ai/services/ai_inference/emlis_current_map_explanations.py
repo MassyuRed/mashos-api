@@ -39,6 +39,8 @@ def _shared_wish(reasons):
 def _linked_reasons(reasons):
     if shared := _shared_wish(reasons):
         return shared + 'から'
+    if len(reasons) >= 4:
+        return 'こと、'.join(reasons[:-1]) + 'ことに加えて、' + reasons[-1] + 'から'
     return 'のと、'.join(reasons) + 'から'
 
 
@@ -63,8 +65,9 @@ def receive_choice_purpose(material, explanation, candidate):
     if isinstance(reason, tuple):
         if all(_PURPOSE.fullmatch(r) for r in reason):
             wishes = [_wish(r) for r in reason]
-            if len(wishes) == 3:
-                return f'{wishes[0]}、{wishes[1]}、それに{wishes[2]}。そんな思いがあって、{action}んですね。'
+            if len(wishes) >= 3:
+                joined = '、'.join(wishes[:-1]) + '、それに' + wishes[-1]
+                return f'{joined}。そんな思いがあって、{action}んですね。'
             if shared := _shared_wish(reason):
                 wish = _wish(shared)
                 forms = [action]

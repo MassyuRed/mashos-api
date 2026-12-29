@@ -315,6 +315,8 @@ WEATHER_ROUTE_CUE = "出かける時間帯や通り道の天気について、�
 _TRIP_CUE = ("これからのこと", "long_trip", "cue")
 _COMMUNITY_CUE = ("これからのこと", "community", "cue")
 _FIRST_LIMIT = ("これからのこと", "first_step", "boundary")
+_SHORT_DAY_CUE = ("日々の過ごし方", "short_day", "cue")
+_PREVIOUS_SHORT_DAY_CUE = "次の予定までに使える時間を見積もるために、何を確かめますか？"
 _GAP_CUE = ("日々の過ごし方", "between_tasks", "cue")
 _MORNING_CHANGE = ("日々の過ごし方", "free_morning", "change")
 FOOD_FEATURE_CUE = "その料理を注文するか決める前に、どんな特徴を知っておきたいですか？"
@@ -1236,7 +1238,7 @@ THEME_CLARIFIED_FORMS = {
     ("仕事・学び", "deadlines", "cue"): "どれから始めるかを決める前に、各作業の何を確かめますか？",
     ("仕事・学び", "transfer", "boundary"): "覚えた方法を一度に試すなら、作業のどこまでにしますか？",
     ("仕事・学び", "scope", "cue"): "今の作業にどんな影響が出そうか、まず何を確かめますか？",
-    ("日々の過ごし方", "short_day", "cue"): "次の予定までに使える時間を見積もるために、何を確かめますか？",
+    _SHORT_DAY_CUE: "次の予定までにどれくらい余裕があるか、何を見て判断しますか？",
     ("日々の過ごし方", "space", "priority"): "何か所か気になったら、最初に片づける場所をどう選びますか？",
     ("日々の過ごし方", "transition", "priority"): "まずひと休みするか、やりたいことから始めるかの決め手は何ですか？",
     ("日々の過ごし方", "rest_day", "priority"): "時間が足りない日は、用事と休息のどちらを優先するか、何が決め手になりますか？",
@@ -2104,7 +2106,16 @@ _SAME_TARGET_DISPLAY_EDITS = (
 # This earlier draft explicitly asked about sitting down to work.
 # Preserve that qualification for saved answers, without adding it to new questions.
 DESK_PREPARATION = "集中が途切れやすい日、勉強や作業で机に向かったら、まずどんな準備をしますか？"
+THEME_REDUNDANT_BODIES[_SHORT_DAY_CUE] = (
+    *THEME_REDUNDANT_BODIES.get(_SHORT_DAY_CUE, ()), _PREVIOUS_SHORT_DAY_CUE,
+)
 THEME_DISPLAY_WORDING_CORRECTIONS = {
+    **{
+        (key[0], THEME_SCENES[key[0]][key[1]] + "、" + old):
+            THEME_SCENES[key[0]][key[1]] + "、" + THEME_EDITING_FORMS[key]
+        for key in (_SHORT_DAY_CUE,)
+        for old in (_PREVIOUS_SHORT_DAY_CUE, _PREVIOUS_SHORT_DAY_CUE.replace("、", ""))
+    },
     ("仕事・学び", THEME_SCENES["仕事・学び"]["routine"] + "、"
      + "集中が途切れやすい日の作業で、机に向かって最初にどんな準備から始めますか？"): DESK_PREPARATION,
     (

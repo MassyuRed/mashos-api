@@ -150,6 +150,15 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     restored = triple + '二つ目の理由を取り下げます。二つ目の理由の撤回を取り消します。'
     rows[0].update(revision=13, explanation=restored)
     assert render()['meta'] == complete['meta']
+    four = triple.replace('三つです', '四つです') + '四つ目は、友人に贈りたかったからです。'
+    rows[0].update(revision=14, explanation=four)
+    fourth = render()
+    for where in (fourth['content_text'], fourth['meta']['nodes'][0]['explanation'], fourth['meta']['edges'][0]['explanation']):
+        assert '友人に贈りたかった' in where and '家でも練習したかった' in where
+    rows[0].update(revision=15, explanation=four + '四つ目だけ撤回します。')
+    assert render()['meta'] == complete['meta']
+    rows[0].update(revision=16, explanation='織り機を買ったのは、家でも練習したかったからです。これは撤回します。')
+    assert render()['meta'] == original['meta']
     rows.append(dict(input_id=first, disputed=True, explanation=None))
     assert render()['meta'] == original['meta']
     rows.pop()
@@ -164,6 +173,9 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
 @pytest.mark.parametrize('tier', ['plus', 'premium'])
 @pytest.mark.parametrize('note', [
     '織り機を買ったのは、家でも練習したかったからです。',
+    '織り機を買った理由は四つです。一つ目は、布を織りたかったからです。二つ目は、家でも練習したかったからです。'
+    '三つ目は、家族に教えたかったからです。四つ目は、友人に贈りたかったからです。'
+    '三つ目だけ撤回します。四つ目を取り消します。一つ目を撤回します。',
     '織り機を買った理由は二つです。一つ目は、布を織りたかったからです。二つ目は、家でも練習したかったからです。一つ目だけ取り消します。',
     '母が織り機を買ったのは、布を織りたかったからです。私が織り機を買ったのは、家でも練習したかったからです。',
     '織り機を買ったのは、贈りたかったからです。ミシンを買ったのは、服を作りたかったからです。'
