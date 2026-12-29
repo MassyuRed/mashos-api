@@ -311,7 +311,8 @@ _ROLE_EFFECT = ("これからのこと", "new_role", "outcome")
 _LISTENER_CUE = ("人間関係", "conflict_repair", "cue")
 _WEATHER_CUE = ("日々の過ごし方", "weather", "cue")
 # Keep the time and route when an issued question asks about both.
-WEATHER_ROUTE_CUE = "出かける時間帯や通り道の天気について、何を確かめてから外出するかどうかを決めますか？"
+PREVIOUS_WEATHER_ROUTE_CUE = "出かける時間帯や通り道の天気について、何を確かめてから外出するかどうかを決めますか？"
+WEATHER_ROUTE_CUE = "出かける時間帯や通り道の天気について、先に何を確かめますか？"
 _TRIP_CUE = ("これからのこと", "long_trip", "cue")
 _COMMUNITY_CUE = ("これからのこと", "community", "cue")
 _FIRST_LIMIT = ("これからのこと", "first_step", "boundary")
@@ -2118,6 +2119,8 @@ THEME_DISPLAY_WORDING_CORRECTIONS = {
     },
     ("仕事・学び", THEME_SCENES["仕事・学び"]["routine"] + "、"
      + "集中が途切れやすい日の作業で、机に向かって最初にどんな準備から始めますか？"): DESK_PREPARATION,
+    (_WEATHER_CUE[0], THEME_SCENES[_WEATHER_CUE[0]]["weather"] + "、" + PREVIOUS_WEATHER_ROUTE_CUE):
+        THEME_SCENES[_WEATHER_CUE[0]]["weather"] + "、" + WEATHER_ROUTE_CUE,
     (
         _WEATHER_CUE[0], THEME_SCENES[_WEATHER_CUE[0]][_WEATHER_CUE[1]]
         + "、出かけるかどうかを決める前に、外出時間帯や移動経路の天気について何を確かめますか？"

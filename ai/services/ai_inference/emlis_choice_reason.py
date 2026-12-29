@@ -202,11 +202,12 @@ _REPLACE_REASON = re.compile(
     rf'(?:{_REVISION})?\s*「(?P<old>{_PAIR_REASON})」(?:では|じゃ)なく(?:て)?、?)' + _REASON_CLAUSE)
 _EDIT_END = r'(?:ます|た|ました|てください)(?:。|$)'
 _QUOTED_CHANGE = re.compile(
-    rf'(?:{_REVISION})?\s*(?P<index>{_INDEX})(?:だけ)?を、?「(?P<literal>{_PAIR_REASON})」'
+    rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|「(?P<old>{_PAIR_REASON})」(?:の(?:方|ほう|理由|部分))?)'
+    rf'(?:だけ)?を、?「(?P<literal>{_PAIR_REASON})」'
     r'(?:に|と)(?:訂正し|修正し|変更し)' + _EDIT_END)
 _UNDO_REASON = re.compile(
     rf'(?:(?:今|先ほど|直前|さっき)|(?P<index>{_INDEX}))の(?:(?P<drop>撤回|取り消し|取り下げ)|訂正|修正|変更)'
-    r'(?:だけ)?を(?:取り消し|撤回し)' + _EDIT_END)
+    r'(?:だけを?|を)(?:取り消し|撤回し)' + _EDIT_END)
 _RESTORE_REASON = re.compile(
     rf'(?P<index>{_INDEX})(?:だけ)?を、?(?:(?P<original>元|最初)の(?:理由|内容|説明)|'
     r'(?:一つ前|ひとつ前|直前|[1１]つ前)(?:の(?:理由|内容|説明))?)に戻し' + _EDIT_END)
@@ -220,12 +221,16 @@ _CONTINUING = re.compile(
     rf'(?P<reason>{_PAIR_REASON}?)(?:(?:ことと|のと)(?!き|ころ)、?|(?<=[っれい]た)し、?|'
     r'から(?:です|だ|なんです)?。\s*(?:それと|それに|あと|さらに)、)')
 _JOINED_HEAD = re.compile(_REASON_INTRO.pattern + _CONTINUING.pattern)
-_QUOTED_EDIT = re.compile(r'」(?:の(?:方|ほう|理由))?(?:だけ)?[をは]?、?(?:取り消|取消|撤回|取り下げ|(?:では|じゃ)なく)')
+# Route even incomplete edits away from verbatim reuse. Only the fully
+# parsed, unambiguous edits below can supply a replacement.
+_QUOTED_EDIT = re.compile(
+    r'[」』](?:の(?:方|ほう|理由|部分))?(?:だけ)?[をは]?、?\s*'
+    r'(?:取り消|取消|撤回|取り下げ|(?:では|じゃ)なく|[「『]|(?:に|と)(?:訂正|修正|変更))')
 _DROP_REASON = re.compile(
     rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|'
     rf'(?P<both>{_TWO}とも|両方(?:の理由)?|どちらも)|(?P<three>{_THREE}とも)|(?P<four>{_FOUR}とも)|'
     rf'(?P<all>(?:理由[はを])?(?:全部|全て|すべて))|'
-    rf'「(?P<old>{_PAIR_REASON})」(?:の(?:方|ほう|理由))?)'
+    rf'「(?P<old>{_PAIR_REASON})」(?:の(?:方|ほう|理由|部分))?)'
     r'(?:だけ)?[はを]?、?(?:取り消し|取消し|撤回し|取り下げ)'
     r'(?:ます|た|ました|て(?:ください|ほしい(?:です)?))(?:。|$)')
 # Each speaker must name their own choice. A trailing correction after
@@ -296,6 +301,8 @@ def _listed_reasons(choice, text):
             return None
         items[0] = resolved[1], first['sentence']
         rest = text[first.end():].lstrip()
+        if re.match(rf'(?:{_REVISION})?\s*「', rest) and _QUOTED_EDIT.search(rest):
+            indices = indices[:1]
     for expected in indices[len(items):]:
         item = _INDEXED.match(rest)
         if not item or not re.fullmatch(expected + r'(?:の理由)?', item['index']):
@@ -326,7 +333,10 @@ def _listed_reasons(choice, text):
             return None, drop[0]
         old = edit.groupdict().get('old')
         if old:
-            index = next((i for i, (reason, _) in items.items() if reason == old), None)
+            matched = [i for i, (reason, _) in items.items() if reason == old]
+            if len(matched) != 1:
+                return None
+            index = matched[0]
         elif undo and not undo['index']:
             index = last
         else:
@@ -385,7 +395,7 @@ def _different_speakers(choice, text):
                 return None
     if personal is None:
         return None
-    if _NUMBERED.search(personal) or _JOINED_HEAD.match(personal):
+    if _NUMBERED.search(personal) or _JOINED_HEAD.match(personal) or _QUOTED_EDIT.search(personal):
         return _listed_reasons(choice, personal)
     if not _SPOKEN_CHOICE.fullmatch(personal):
         return None
@@ -395,7 +405,7 @@ def _different_speakers(choice, text):
 
 # A withdrawal can refer to the preceding explanation without naming
 # the decision again. Route uncertain forms away from verbatim reuse.
-_BARE_START = r'(?:[。！？!?]|\n)\s*(?:(?:これ|それ|今の説明|この理由|今の理由)[をは]?)?[、 ]?'
+_BARE_START = r'(?:[。！？!?]|\n)\s*(?:(?:これ|それ|今の説明|この理由|今の理由|以上)[をは]?)?[、 ]?'
 _BARE_EDIT = re.compile(_BARE_START + r'(?:取り消|取消|撤回|取り下げ)')
 _BARE_WITHDRAWAL = re.compile(
     _BARE_START + r'(?:取り消し|取消し|撤回し|取り下げ)(?:ます|た|ました|てください)。?$')
@@ -449,7 +459,7 @@ def read_choice_reason(choice, explanation):
         return None, edit[0].lstrip('。！？!?').strip()
     if _NAMED_OTHER.search(text):
         return _different_speakers(choice, text)
-    if _NUMBERED.search(text) or _JOINED_HEAD.match(text):
+    if _NUMBERED.search(text) or _JOINED_HEAD.match(text) or _QUOTED_EDIT.search(text):
         return _listed_reasons(choice, text)
     # After a single named choice the correction may omit the action.
     # Pass on the author's exact replacement clause only if the full note

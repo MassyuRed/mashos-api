@@ -132,3 +132,33 @@ def test_different_plans_never_gain_a_link_from_a_shared_mode(plan):
     from cocolon_meaning_experience_engine.cores.analysis.travel_changes import comparison
     assert not comparison(['駅まで自転車で行く予定だったけど、雨が降り出したので、バスに乗って駅へ行った。',
                            f'{plan}予定だったけど、荷物が多かったので、タクシーで駅へ行った。'])
+
+
+_FROM_STATION = '駅から会場まで歩く予定だったが、荷物が重かったので駅から会場までタクシーで行った。'
+_IN_RAIN = '駅から会場まで歩く予定だったけど、雨が降り出したので、バスで行った。'
+
+
+@pytest.mark.parametrize('other', ['趣味', '仕事'])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_journey_keeps_both_ends_and_the_two_stated_reasons(monkeypatch, other, reverse):
+    rows = [(_FROM_STATION, '仕事'), (_IN_RAIN, other)]
+    if reverse:
+        rows.reverse()
+    saved = _save(monkeypatch, rows)
+    for tier in ('plus', 'premium'):
+        view, body = map_projection_for_plan(json.loads(json.dumps(saved)), tier)
+        assert len(view['nodes']) == 2 and len(view['edges']) == 1
+        assert '駅から会場まで歩く予定' in body and '歩いた' not in body
+        for node in view['nodes']:
+            note = node['explanation']
+            reason, choice = ('荷物が重かった', 'タクシー') if note == _FROM_STATION else ('雨が降り出した', 'バス')
+            assert all(word in node['title'] for word in (dict(rows)[note], '駅から会場まで', choice))
+            assert reason in node['summary'] and reason in body and choice in body
+            assert node['context'] == ([REASON, reason] if tier == 'premium' else [])
+
+
+@pytest.mark.parametrize('other', ['家から会場まで', '明日駅から会場まで', '会場から駅まで', '駅から駅まで'])
+def test_do_not_link_different_or_uncertain_journeys(other):
+    assert read(_FROM_STATION.replace('駅から会場までタクシー', other + 'タクシー')) is None
+    from cocolon_meaning_experience_engine.cores.analysis.travel_changes import comparison
+    assert not comparison([_FROM_STATION, _IN_RAIN.replace('駅から会場まで', other)])
