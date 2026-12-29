@@ -87,7 +87,8 @@ _ACTIVITY = (
     r'(?:帰り|戻り|動き|休み|眠り)(?:たい|たくない)|(?:お?風呂に?入|帰|戻)(?:る|ろう|らなきゃ)|'
     r'横になる|休める|休(?:む|もう)|頑張る|がんばる|やめる|考えるのやめよ(?:う)?|'
     r'(?:水|お茶|コーヒー|紅茶)を?飲んでも(?:眠い|ねむい)|'
-    r'やること(?:が)?いっぱい|どれから手をつけよう|(?:何|なに)しよう|'
+    r'やることが?(?:いっぱい|多すぎる)|(?:何|なに|どれ)から(?:手をつけよう|やろう|しよう)|(?:何|なに)しよう|'
+    r'(?:寝られ|眠れ|起きられ)(?:る|そう)|'
     r'(?:続き|あと|後のこと)は(?:明日|あした|来週)(?:考える|の自分に任せる)?|'
     r'(?:明日|あした)は(?:明日|あした))')
 _CLOSE = (
@@ -467,7 +468,7 @@ _MOOD = re.compile(
     rf'{_MOOD_PREFIX}(?:{_DIARY_OWN_STATE.pattern}|{_WISH}|{_NOUN}(?:だ|だった|じゃない|じゃなかった)?|'
     rf'{_FEELING_NOUN}(?:(?:が|は|も|でも)(?:ある|あった)|の方が(?:強い|大きい))|'
     rf'{_FEELING}気[もが]する|{_ADJECTIVE}くも(?:ある|あった|ない|なかった)|'
-    rf'{_ADJECTIVE}くなった|{_NOUN}になった|(?:緊張|安心|イライラ)は?し(?:た|てい?た)|'
+    rf'{_ADJECTIVE}くなった|{_NOUN}になった|(?:緊張|安心|イライラ)は?し(?:た|てい?[たる])|'
     rf'(?:行く|やる|会う)かは?迷う|どうしよう|行ってよかった|落ち着いた|頑張れない|頑張れた|くたくた){_VOICE}')
 _MOOD_MARK = r'[\U0001F600-\U0001F64F🥲🥹💦]'
 _MOOD_END = re.compile(rf'{_MOOD_MARK}{{1,3}}$')
@@ -595,8 +596,10 @@ def _recovered_time(clauses: list[str]) -> bool:
 # noun phrase (明日は面接。), and an author's hesitation or change of
 # mind is part of the work. None of these imply that an outing happened.
 _DATE = r'(?:今日|明日|あした|明後日|あさって|週末|来週|来月|今度)'
-_FUTURE = re.compile(rf'(?:(?:あー|いよいよ)[、，,]?)?{_DATE}(?:の{_DIARY_DAYPART})?(?:から|こそ|は|も|に)?[、，,]?')
-_OCCASION = rf'(?:{_VENUE}|{_TASK}|練習試合|演奏会|発表会|本番|家族旅行|休み|休日|早起き|テスト|約束)'
+_FUTURE = re.compile(
+    rf'(?:(?:あー|いよいよ)[、，,]?)?(?:もうすぐ|{_DATE}(?:の{_DIARY_DAYPART})?'
+    r'(?:から|こそ|は|も|に|[ぐく]らいは?|だけは)?)[、，,]?')
+_OCCASION = rf'(?:{_VENUE}|{_TASK}|練習試合|演奏会|発表会|本番|(?:家族)?旅行|お?休み|休日|週末|早起き|テスト|約束)'
 _OUTING = rf'(?:{_FOOD}|食事|ランチ|映画|買い物|旅行|お出かけ|散歩)'
 _MEET = rf'(?:(?:{_RELATION}|友だち|兄|弟|姉|妹)(?:[とで](?:{_OUTING}(?:に行く)?|遊ぶ|出かける|会う|会える)|に会(?:う|える)))'
 _UPCOMING = re.compile(
@@ -605,8 +608,10 @@ _UPCOMING = re.compile(
     rf'(?:{_VENUE}に)?(?:行く|行かない|行こう)|(?:{_VENUE}を)?(?:休む|休まない|休もう))'
     rf'(?:予定|つもり|ことにした)?(?:だ|です|だった|か[あぁ]?)?{_VOICE}')
 _LOOK_AHEAD = re.compile(
-    r'(?:また|きっと)?(?:(?:いい|良い)(?:一日|日)に(?:なる(?:といい)?|なりますように)|大丈夫|'
-    r'(?:うまく|上手く)いく|(?:無理しないで|無理せずに?|落ち着いて)?(?:頑張|がんば)(?:ろう|るぞ?|りたい|らなきゃ))' + _VOICE)
+    r'(?:(?:また|きっと)?(?:(?:いい|良い)(?:一日|日)に(?:なる(?:といい)?|なりますように)|大丈夫|'
+    r'(?:うまく|上手く)いく|(?:無理しないで|無理せずに?|落ち着いて)?(?:頑張|がんば)(?:ろう|るぞ?|りたい|らなきゃ))|'
+    r'なんとかなる|(?:まだまだ)?やれる|やればできる|(?:また)?やろう|ぼちぼちいこう|'
+    r'(?:早く)?寝よっと|何もしないで寝よう?|(?:たまには)?(?:のんびり|ゆっくり)しよう?)' + _VOICE)
 _ANTICIPATION = re.compile(
     r'(?:今から|もう|まだ)?(?:少し|ちょっと|すごく)?(?:'
     r'(?:ドキドキ|どきどき|ワクワク|わくわく|緊張)(?:する|してい?る|してきた)?|気が重い|落ち着かない|'
@@ -619,6 +624,27 @@ _EMPHASIS = re.compile(
 _DECORATION = re.compile(r'(?:😮\u200d💨|[\U0001F600-\U0001F64F🥲🥹🥳🥰☺🎉💦]\ufe0f?){1,3}$')
 
 
+# A wish describes neither an accomplished task nor an appointment.
+# Match the writer's complete predicate, including its tense, before
+# retaining the field. Do not infer a person from an unfamiliar noun.
+_HOPE_TIME = (
+    r'(?:(?:次|今度|明日|あした|今夜|今日|来週)(?:こそ|は|も)?|(?:また)?いつか|'
+    r'(?:寝て|朝)起きたら)[、，,]?')
+_HOPE_VERB = (
+    rf'(?:(?:(?:{_RELATION}|友だち)に)?会え|'
+    r'帰れ|休め|起きられ|寝られ|眠れ|でき|行け|話せ|笑え|頑張れ|がんばれ|過ごせ|'
+    r'晴れ|自分を好きになれ)')
+_HOPE = re.compile(
+    rf'(?:{_HOPE_TIME})?{_PACE}(?:もっと|笑って|最後まで|無事に|ぐっすり|穏やかに|うまく|上手く)?'
+    rf'(?:{_HOPE_VERB}(?:ると(?:いい|良い)|たらいい|ますように)|'
+    r'(?:うまく|上手く)い(?:くといい|きますように)|終わりますように|'
+    r'(?:いい|良い)ことが?あるといい|(?:忘れ|元気になっ)てい?るといい|'
+    r'(?:ありがとう(?:って|と))?(?:言い|伝え)たい|(?:話し|会い)たい)' + _VOICE)
+_EARLIER = re.compile(
+    rf'{_TOPIC}{_PACE}(?:休めなかった|眠れなかった|うまくいかなかった|失敗した|'
+    rf'言えなかった|伝えられなかった|話せなかった){_VOICE}')
+
+
 def _plan_comment(words: str) -> bool:
     from piece_v2_submitted_note import _written_reactions
 
@@ -628,12 +654,12 @@ def _plan_comment(words: str) -> bool:
     if _written_worry([words]):
         return True
     return all(part and (any(form.fullmatch(part) for form in (
-        _ANTICIPATION, _LOOK_AHEAD, _MOOD, _PAIRED, _ENTRY, _WORRY, _REST_RESPONSE,
+        _ANTICIPATION, _LOOK_AHEAD, _MOOD, _PAIRED, _ENTRY, _WORRY, _REST_RESPONSE, _HOPE, _EARLIER,
     )) or _written_reactions((part,))) for part in _CONCESSION.split(words))
 
 
 def _plans_and_reactions(clauses: list[str]) -> bool:
-    if not any(_FUTURE.search(c) or _OCCASION_MOOD.fullmatch(c)
+    if not any(_FUTURE.search(c) or _OCCASION_MOOD.fullmatch(c) or _HOPE.fullmatch(c) or _LOOK_AHEAD.fullmatch(c)
                or _DECORATION.search(c) or _EMPHASIS.fullmatch(c) for c in clauses):
         return False
     dated = expressive = False
@@ -648,6 +674,12 @@ def _plans_and_reactions(clauses: list[str]) -> bool:
             return False
         if len(clauses) > 1 and re.fullmatch(rf'いよいよ[、，,]?{_DATE}', words):
             dated = True
+            continue
+        if not i and len(clauses) == 2 and words in ('今度こそ', '次こそ') and _HOPE.fullmatch(clauses[1]):
+            dated = True
+            continue
+        if _HOPE.fullmatch(words) or _LOOK_AHEAD.fullmatch(words):
+            expressive = True
             continue
         if when := _FUTURE.match(words):
             words = words[when.end():]
@@ -669,7 +701,9 @@ def _plans_and_reactions(clauses: list[str]) -> bool:
             continue
         if i == 0 and words == '休みが終わる':
             continue
-        if i and dated and i == len(clauses) - 1 and (words in ('あと少し', 'あとちょっと') or _ASIDE.fullmatch(words)):
+        if i and i == len(clauses) - 1 and (
+                (dated and (words in ('あと少し', 'あとちょっと') or _ASIDE.fullmatch(words)))
+                or (_LOOK_AHEAD.fullmatch(clauses[i - 1]) and words in ('たぶん', '多分'))):
             continue
         if not _plan_comment(words):
             return False
@@ -798,11 +832,14 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     if saved_original_literal_piece(source) is not None:
         return False
     # A final exclamation can make the verbatim short-memo check accept
-    # both lines even though no expression plan exists. Keep only the
+    # a wish or worry even when no expression plan exists. Keep only the
     # identical layout, and still defer to any plan that compiles below.
     short = saved_original_short_memo_piece(source, verbatim_blocks=lines)
-    if short is not None and not (worry and len(lines) == 2 and short.body_blocks == lines):
-        return False
+    if short is not None:
+        same_worry = worry and len(lines) == 2
+        same_hope = plans and len(clauses) > 1 and lines[-1].endswith(('！', '!')) and _HOPE.fullmatch(clauses[-1])
+        if short.body_blocks != lines or not (same_worry or same_hope):
+            return False
     try:
         meaning = build_piece_source_meaning(source, expected_owner_id=source.owner_id,
             expected_saved_input_id=source.saved_input_id, expected_source_version=source.source_version)

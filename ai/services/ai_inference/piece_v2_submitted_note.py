@@ -62,6 +62,9 @@ _PERSON = re.compile(r'[一-龥々ぁ-ゖァ-ヶーA-Za-z](?:さん|さま|様|�
 # written temporal or degree phrase qualifies the adverb reading here.
 _ADVERB = re.compile(
     r'(?:(?:^|(?<=[\s、。！？!?]))(?:今|次|今回|今度|今日|昨日|明日|今夜|今朝|今年|来年|来週|最近)(?:も|なら|こそ|より)'
+    # Also check the joined view of 言えなかった / 今度こそちゃんと言いたい.
+    # Require both predicates, not just the apparent ちゃんと suffix.
+    r'|(?:^|(?<=[\s、。！？!?]))(?:言え|話せ|伝えられ)なかった(?:今度|次)こそ(?=ちゃんと(?:言い|話し|伝え)たい(?:[。！？!?]|$))'
     r'|(?:^|(?<=[\s、。！？!?はをにで]))(?:もっと|もう少し))ちゃんと')
 _COMMON = re.compile(
     r'の先生|たくさん|皆さん|みなさん|お疲れ(?:様|さま)|ごちそう(?:様|さま)|彼氏|お(?:父|母|兄|姉)さん|'
