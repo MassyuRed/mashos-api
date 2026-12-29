@@ -21,7 +21,7 @@ _ACTION = '今日はカレーを食べた。連絡先は sample@example.invalid�
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', [
     _MENU, _RAIN, _FLOWERS, _TIME, _WALK,
-    '今日は早く寝よう！', 'もう少しだけ休もう？', 'ひと休みしよう！', '話せてよかった？',
+    '今日は早く寝よう！', 'もう少しだけ休もう？', 'ひと休みしよう！', '話せてよかった？', '会えてよかった！', '聞けてよかった?',
     'いつもありがとう！', 'やることが多い！', 'ゆっくりしたい！', '早く寝たい！',
     '何からやろう？', 'どれから手をつけよう？', 'ちょっと休憩しよう！', 'もう眠れそう！',
     '朝からずっと眠い！', 'もう寝られそう？', 'ひとまず休もう！', 'そろそろ起きよう！',
@@ -105,6 +105,8 @@ def test_resealed_piece_cannot_invent_an_answer_reason_or_action(memo, changes):
 
 
 @pytest.mark.parametrize(('tier', 'memo'), [
+    # Even with a model configured, retain the exact text without a rewrite.
+    ('free', '話せてよかった？'), ('plus', '話せてよかった？'), ('premium', '話せてよかった？'),
     ('free', _MENU), ('plus', _FLOWERS), ('premium', _WALK),
     ('free', 'どれから手をつけよう？'), ('plus', 'ちょっと休憩しよう！'), ('premium', '今日は何をしよう？'),
 ])

@@ -895,8 +895,8 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     surroundings = _surroundings(clauses, questions)
     # A single thought can stand on its own with any final punctuation.
     # For multiple clauses, keep the existing checks on their relationship.
-    standalone = len(clauses) == 1 and bool(
-        _plan_comment(clauses[0]) or _SHORT_THOUGHT.fullmatch(clauses[0]))
+    brief = len(clauses) == 1 and bool(_SHORT_THOUGHT.fullmatch(clauses[0]))
+    standalone = brief or (len(clauses) == 1 and _plan_comment(clauses[0]))
     whole = mixed or plans or surroundings or standalone or (repeated_stop and all(map(_plan_comment, clauses)))
     worry = _written_worry(clauses)
     own = len(clauses) == 1 and _TAKE_BACK.fullmatch(clauses[0])
@@ -926,7 +926,7 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
         same_hope = plans and len(clauses) > 1 and lines[-1].endswith(('！', '!')) and _HOPE.fullmatch(clauses[-1])
         same_impression = (len(clauses) == 2 and lines[-1].endswith(('！', '!'))
                            and _SCENE.fullmatch(clauses[0]) and re.fullmatch(_SENSE + _VOICE, clauses[1]))
-        same_thought = standalone and lines[-1].endswith(('！', '!'))
+        same_thought = brief or (standalone and lines[-1].endswith(('！', '!')))
         if short.body_blocks != lines or not (same_thought or same_worry or same_hope or same_impression):
             return False
     try:
@@ -943,4 +943,7 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
         return (error.detail == 'expression_meaning_not_admitted'
                 or (repeated_stop and (whole or reflection) and error.detail == 'complete_sentence_required')
                 or ((reflection or contrast or local) and error.detail == 'unresolved_reference'))
-    return False
+    # A complete one-line reaction can also have an editorial plan.
+    # Keep the entire saved question or exclamation verbatim even when
+    # the configured model would otherwise be called to rewrite it.
+    return brief and lines[-1].endswith(('？', '?', '！', '!'))
