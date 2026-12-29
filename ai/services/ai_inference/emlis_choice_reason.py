@@ -198,6 +198,16 @@ _INDEXED = re.compile(rf'(?P<index>{_INDEX})[はが]、?' + _REASON_CLAUSE)
 _REPLACE_REASON = re.compile(
     rf'(?:{_REVISION}\s*(?P<index>{_INDEX})は、?|'
     rf'(?:{_REVISION})?\s*「(?P<old>{_PAIR_REASON})」(?:では|じゃ)なく(?:て)?、?)' + _REASON_CLAUSE)
+_EDIT_END = r'(?:ます|た|ました|てください)(?:。|$)'
+_QUOTED_CHANGE = re.compile(
+    rf'(?:{_REVISION})?\s*(?P<index>{_INDEX})(?:だけ)?を、?「(?P<literal>{_PAIR_REASON})」'
+    r'(?:に|と)(?:訂正し|修正し|変更し)' + _EDIT_END)
+_UNDO_REASON = re.compile(
+    rf'(?:(?:今|先ほど|直前|さっき)|(?P<index>{_INDEX}))の(?:(?P<drop>撤回|取り消し|取り下げ)|訂正|修正|変更)'
+    r'(?:だけ)?を(?:取り消し|撤回し)' + _EDIT_END)
+_RESTORE_REASON = re.compile(
+    rf'(?P<index>{_INDEX})(?:だけ)?を、?(?:(?P<original>元|最初)の(?:理由|内容|説明)|'
+    r'(?:一つ前|ひとつ前|直前|[1１]つ前)(?:の(?:理由|内容|説明))?)に戻し' + _EDIT_END)
 # Detect an incomplete or ambiguous list too, so that it cannot be
 # mistaken for one simple reason.
 _JOINED_START = (
@@ -284,9 +294,17 @@ def _listed_reasons(choice, text):
         rest = rest[item.end():].lstrip()
     if not rest:
         return (action, tuple(r for r, _ in items.values())), text
+    # Keep each ordinal's own literal history within this note. "One step
+    # back" is not necessarily the initial wording. No earlier record or
+    # other speaker may supply a missing reason.
+    history = {i: [] for i in items}
+    last = None
     while rest:
         drop = _DROP_REASON.match(rest)
-        edit = drop or _REPLACE_REASON.match(rest)
+        undo = _UNDO_REASON.match(rest)
+        restore = _RESTORE_REASON.match(rest)
+        change = _QUOTED_CHANGE.match(rest)
+        edit = drop or undo or restore or change or _REPLACE_REASON.match(rest)
         if not edit:
             return None
         rest = rest[edit.end():].lstrip()
@@ -294,20 +312,49 @@ def _listed_reasons(choice, text):
             if rest or (drop['both'] and len(items) != 2) or (drop['three'] and len(items) != 3):
                 return None
             return None, drop[0]
-        if edit['old']:
-            index = next((i for i, (reason, _) in items.items() if reason == edit['old']), None)
+        old = edit.groupdict().get('old')
+        if old:
+            index = next((i for i, (reason, _) in items.items() if reason == old), None)
+        elif undo and not undo['index']:
+            index = last
         else:
             index = next((i for i, label in enumerate(indices)
                           if re.fullmatch(label + r'(?:の理由)?', edit['index'])), None)
+        if undo or restore:
+            if not history.get(index):
+                return None
+            if undo:
+                if bool(undo['drop']) != (index not in items):
+                    return None
+                # "二つ目の訂正" may count corrections, not reasons.
+                # With several possible edits require an explicit 理由.
+                if undo['index'] and not undo['index'].endswith('理由'):
+                    removed = len(history) - len(items)
+                    candidates = removed if undo['drop'] else sum(map(len, history.values())) - removed
+                    if candidates > 1:
+                        return None
+            if restore and restore['original']:
+                previous = history[index][0]
+                history[index].clear()
+            else:
+                previous = history[index].pop()
+            if not put(index, *previous):
+                return None
+            last = None
+            continue
         if index not in items:
             return None
+        last = index
+        history[index].append(items[index])
         if drop:
             del items[index]
             if not items:
                 return None if rest else (None, drop[0])
-        elif not put(index, re.sub(rf'^{_SELF}[はが]', '', edit['reason']), edit['literal']):
-            return None
-    reasons, excerpts = zip(*items.values())
+        else:
+            reason = re.sub(r'から(?:です|だ|なんです)?$', '', change['literal']) if change else edit['reason']
+            if not put(index, re.sub(rf'^{_SELF}[はが]', '', reason), edit['literal']):
+                return None
+    reasons, excerpts = zip(*(items[i] for i in sorted(items)))
     # Each line is a literal excerpt. Keep one record/revision guard
     # for the whole explanation, including non-adjacent surviving clauses.
     return (action, reasons[0] if len(reasons) == 1 else reasons), '\n'.join(excerpts)

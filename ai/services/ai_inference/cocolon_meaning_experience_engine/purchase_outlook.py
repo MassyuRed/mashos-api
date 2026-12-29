@@ -501,6 +501,10 @@ def _compose(item, rows, setting, past):
                     follow = start + "描いてみるとき、細かなところまで思いどおりに描けるといいですね。"
             elif craft == "縫う" and step.endswith("縫ってみたい"):
                 follow = step.removesuffix("縫ってみたい") + "縫ってみるとき、思いどおりに仕上がるといいですね。"
+                if focus == "厚い布を縫えるか" and item.tool == "ミシン":
+                    follow = step.removesuffix("縫ってみたい") + "縫いながら、針の進み具合をつかめるといいですね。"
+        elif focus == "厚い布を縫えるか" and craft == "縫う" and item.tool == "ミシン":
+            follow = "厚みのあるところも、思いどおりに縫えるといいですね。"
         elif focus == "細かいところまで描けるか" and craft == "描く":
             follow = f"{item.tool}で、細かなところも思いどおりに描けるといいですね。"
         else:

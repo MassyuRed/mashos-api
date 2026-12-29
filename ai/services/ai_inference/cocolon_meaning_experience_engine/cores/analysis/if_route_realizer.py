@@ -3521,6 +3521,34 @@ def _named_job_wording(row, stage, text, *, job=None):
     return text
 
 
+def _limited_preparation(rows, intent):
+    """Only combine the same role, period, and three concrete preparatory actions."""
+    actions = [row['nodes'][-2]['text'].removesuffix('。') for row in rows]
+    names = [m[1] for step in actions if (m := re.fullmatch(
+        r'([一-龥々ァ-ヴー]{1,12})の担当範囲を依頼者に確認する準備をする', step))]
+    slots = [m[1] for step in actions if (m := re.fullmatch(
+        r'準備に必要な作業をリスト化し、(午前中?|午後)の空き時間を埋める準備をする', step))]
+    rehearsal = '当日の流れを頭の中で通し、一度練習する時間を作る準備をする'
+    if len(rows) != 3 or len(names) != 1 or len(slots) != 1 or rehearsal not in actions:
+        return
+    role, slot = names[0], slots[0]
+    if intent is not None:
+        from .paired_requests import time_reply
+        reply = time_reply(intent.rstrip('。').rpartition('。')[0])
+        if not reply or reply.task != role or reply.period != slot.replace('午前中', '午前') + 'だけ':
+            return
+    for row, action in zip(rows, actions, strict=True):
+        step = row['nodes'][-2]
+        if action == rehearsal:
+            text = f'当日の流れを思い浮かべ、{slot}の{role}を一度通して練習する時間を取ります。'
+        elif action.startswith('準備に必要な作業を'):
+            text = f'{role}の準備に必要なことを書き出し、{slot}に取り組める時間を探します。'
+        else:
+            text = f'{role}を頼んだ人に、{slot}はどこまでが自分の担当かを確認します。'
+        row['nodes'] = [*row['nodes'][:-2], dict(step, text=text), row['nodes'][-1]]
+    return rows
+
+
 def _prepare_steps(rows, intent):
     """Recover the named work only when it appears in the proposed steps.
 
@@ -3532,7 +3560,7 @@ def _prepare_steps(rows, intent):
         r'（進行時間、質疑応答の有無、資料配布など）を(?:明確に)?確認する準備をする。')
     roles = [m.groups() for row in rows if (m := scope.fullmatch(row['nodes'][-2]['text']))]
     if len(roles) != 1:
-        return
+        return _limited_preparation(rows, intent)
     who, role = roles[0]
     if intent is not None and not re.match(
             rf'^(?:私[はが]、?)?{who}(?:から|に)、?{role}を(?:頼まれ|依頼され)', intent):
@@ -5047,11 +5075,18 @@ def _realize_model_set(prepared, response, packet):
                                    for row in packet['scenarios'] if len(row['nodes']) >= 2):
             return _pending(request, 'analysis_if_choices_required',
                             '今回の誘いに返事をする前に、何を確かめておきたいですか？')
-    if stage == 'prepare' and not current_job and combined is not None:
-        revised = _multiple_limits_view(packet, _PREPARATION_STEPS, intent=request.branch_intent.text)
+    if stage == 'prepare' and not current_job and multiple:
+        # A complete raw action may end in a bare verb. The narrow
+        # period-specific reading can recover it before ordinary wording.
+        timed = None
+        if combined is None:
+            from .paired_requests import time_reply
+            timed = time_reply(request.branch_intent.text.rstrip('。').rpartition('。')[0])
+        revised = (_multiple_limits_view(packet, _PREPARATION_STEPS, intent=request.branch_intent.text)
+                   if combined is not None or timed and timed.slot else None)
         if revised is not None:
             reading, combined = _PREPARATION_STEPS, revised
-        elif any(s['nodes'][-2]['text'].count('「') != s['nodes'][-2]['text'].count('」')
+        elif combined is not None and any(s['nodes'][-2]['text'].count('「') != s['nodes'][-2]['text'].count('」')
                  for s in combined['scenarios']):
             return _pending(request, 'analysis_if_choices_required', '引き受けた仕事で、まず何を確かめたいですか？')
     if current_job:
@@ -5062,6 +5097,8 @@ def _realize_model_set(prepared, response, packet):
     if (work_reply or stage) and combined is None:
         if current_job:
             return _pending(request, 'analysis_if_choices_required', current_job.question())
+        if stage == 'prepare':
+            return _pending(request, 'analysis_if_choices_required', '引き受けた仕事で、まず何を確かめたいですか？')
         return _pending(request, 'analysis_if_choices_required',
                         '今回の依頼に返事をするとき、何を確かめてから決めたいですか？')
     if reading == _LISTENING_TURN and combined is not None:
@@ -5482,7 +5519,7 @@ def _realize_model_set(prepared, response, packet):
                                         or not current_job.matches(proposal['nodes'][-2]['text'], material)
                                         or any(rule.search(material) for rule in prior_only)):
                         conflict = current_job.question()
-                    elif issue := reply_conflict(current_stage, limits, material):
+                    elif issue := reply_conflict(current_stage, limits, material, intent=request.branch_intent.text):
                         conflict = current_job.question() if current_job else issue
                 for pattern, prompt in explicit:
                     if any(pattern.search(word) for word in proposed_words):

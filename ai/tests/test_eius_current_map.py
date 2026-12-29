@@ -142,7 +142,14 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     assert all(part in complete['content_text'] for part in ('布を織りたかった', '家でも練習したかった', '家族に教えたかった'))
     rows[0].update(revision=10, explanation=triple + '三つとも撤回します。')
     assert render()['meta'] == original['meta']
-    rows[0].update(revision=11, explanation=triple)
+    amended = motives + '二つ目の理由を「家族に教えたかったから」に訂正します。'
+    rows[0].update(revision=11, explanation=amended)
+    assert render()['meta'] == revised['meta']
+    rows[0].update(revision=12, explanation=amended + '今の訂正を取り消します。')
+    assert render()['meta'] == both['meta']
+    restored = triple + '二つ目の理由を取り下げます。二つ目の理由の撤回を取り消します。'
+    rows[0].update(revision=13, explanation=restored)
+    assert render()['meta'] == complete['meta']
     rows.append(dict(input_id=first, disputed=True, explanation=None))
     assert render()['meta'] == original['meta']
     rows.pop()
@@ -437,6 +444,12 @@ def test_distinguish_purpose_from_success_when_two_reasons_were_given():
         '講義を聞き直したいという思いも、演奏を録音したいという思いもあって、録音機を買ったんですね。')
     assert receive(material, note + '一つ目の理由だけ取り消します。', draft) == '演奏を録音したくて、録音機を買ったんですね。'
     assert receive(material, note + '後者を撤回します。', draft) == '講義を聞き直したくて、録音機を買ったんですね。'
+    changed = note + '一つ目を「野鳥の声を残したかったから」に訂正します。'
+    stale = receive(material, changed, draft)
+    assert '野鳥の声' in stale and '演奏' in stale and '講義' not in stale
+    for edit in ('今の訂正を取り消します。', '一つ目を一つ前に戻します。'):
+        reread = receive(material, changed + edit, stale)
+        assert '講義' in reread and '演奏' in reread and '野鳥' not in reread
     both = receive(material, note + 'どちらも取り下げました。', draft)
     assert '取り下げ' in both and '講義' not in both and '演奏' not in both
     family = '母が録音機を買ったのは、講義を聞き直したかったからです。私が録音機を買ったのは、演奏を録音したかったからです。'

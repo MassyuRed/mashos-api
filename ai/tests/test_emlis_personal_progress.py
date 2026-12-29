@@ -1,0 +1,106 @@
+"""Measured progress is not a verdict. All cases here are synthetic."""
+import pytest
+
+from cocolon_meaning_experience_engine import personal_progress as progress
+from test_emlis_receiving_news import _start, _continue, answer, run
+from test_emlis_receiving_news import qdb as qdb, natural_questions as natural_questions
+
+
+def entry(memo='少し悔しい。でも、嬉しい。', action='目標は5キロ。今日は3キロ走れた。', labels=('趣味',)):
+    return dict(memo=memo, memo_action=action, category=list(labels), emotions=['喜び', '悲しみ'],
+                emotion_details=[dict(type='喜び', strength='strong'), dict(type='悲しみ', strength='weak')])
+
+
+@pytest.mark.parametrize('tier,limit', [('free', 0), ('plus', 1), ('premium', 3)])
+@pytest.mark.parametrize('current,answers,details,quantities', [
+    (entry(), ['途中で歩かずに走れたこと', '前は途中で歩いていたから', '次は4キロ走りたいです'],
+     ('歩かず', '前は', '4キロ'), ('5キロ', '3キロ')),
+    (entry(), ['前より楽に走れたことです', '毎日練習してきたから', 'しばらくは同じ距離を走りたい'],
+     ('前より楽', '毎日練習', '同じ距離'), ('5キロ', '3キロ')),
+    (entry('うれしいけど少し残念。', '動画を3本編集する予定で、2本編集した。', ('仕事', '人間関係')),
+     ['時間内に2本できたこと', '初めてだったから', '明日続きをやりたいです'],
+     ('時間内', '初めて', '明日'), ('3本', '2本', '仕事')),
+    (entry('目標は1000字。今日は600字書けた。少し悔しいけど、嬉しい。', ''),
+     ['やっと書き始められたこと', 'ずっと先延ばしにしていたから', '今日はここまでにしたい'],
+     ('やっと', '先延ばし', '一区切り'), ('1000字', '600字')),
+])
+def test_different_milestones(natural_questions, qdb, monkeypatch, tier, limit, current, answers, details, quantities):
+    user, parent, service, dto = _start(qdb, natural_questions, monkeypatch, tier, current)
+    questions = []
+    for i, response in enumerate(answers[:limit]):
+        if i:
+            dto = _continue(service, user, dto)
+        assert not dto['current_observation'] and dto == run(service.get(user, parent))
+        question = dto['pending_question']['text']
+        assert question not in questions and question.endswith('？')
+        if not i:
+            assert quantities[1] in question and 'うれし' in question
+        questions.append(question)
+        dto = run(answer(service, user, dto, response, f'progress-{i}'))
+    assert dto['state'] == 'COMPLETED' and not dto['can_continue']
+    assert dto['issued_count'] == limit and dto == run(service.get(user, parent))
+    text = dto['current_observation']['text']
+    assert all(word in text for word in (*quantities, 'とてもうれしい', '少し'))
+    assert not any(word in text for word in ('しか', '？', '失敗', '証拠', '複雑な気持ち'))
+    if not limit:
+        assert text.count('。') <= 2
+    for i, fragment in enumerate(details):
+        assert (fragment in text) == (i < limit)
+
+
+@pytest.mark.parametrize('index', range(3))
+def test_stop_at_a_milestone(natural_questions, qdb, monkeypatch, index):
+    user, parent, service, dto = _start(qdb, natural_questions, monkeypatch, 'premium', entry())
+    for i, response in enumerate(['前より楽に走れたことです', '毎日練習してきたから'][:index]):
+        dto = run(answer(service, user, dto, response, f'progress-{i}'))
+        dto = _continue(service, user, dto)
+    dto = run(service.action(user, dto['thread_id'], action='skip', question_id=dto['pending_question']['question_id'],
+                             expected_revision=dto['revision'], idempotency_key=f'progress-skip-{index}'))
+    assert dto['state'] == 'COMPLETED' and not dto['can_continue'] and dto == run(service.get(user, parent))
+    text = dto['current_observation']['text']
+    assert ('前より楽' in text) == bool(index)
+    assert ('毎日練習' in text) == (index == 2)
+    assert '同じ距離' not in text and '？' not in text
+
+
+@pytest.mark.parametrize('action', ['目標は5キロ。妹が今日は3キロ走れた', '目標は5キロ。今日は3キロ走りたい',
+                                    '目標は5キロ。今日は3分走れた', '昨日の目標は5キロ。今日は3キロ走れた',
+                                    '5キロ走る予定で、3キロ歩いた', '目標は5キロ。今日は5キロ走れた',
+                                    '5キロ走るつもりで、3キロ走ったと同僚が言った', '目標は5キロ。3キロ走れなかった'])
+def test_unrelated_endpoints_are_not_compared(action):
+    assert progress.read(entry(action=action)) is None
+
+
+def test_previous_record_requires_the_same_setting_and_action():
+    current = entry()
+    old = entry(action='目標は5キロ。今日は2キロ走れた')
+    prior = dict(current=current, past_user_records=[dict(original=old)])
+    text = progress.receive(prior, '5キロを走り切りましたね。')
+    assert all(x in text for x in ['前回は2キロ', '今回は3キロ', '5キロ'])
+    assert not progress.receive(dict(prior, current=entry(labels=('仕事',))), '')
+    assert not progress.receive(dict(prior, interpretation_corrections=['訂正']), '')
+    assert not progress.receive(dict(prior, watashi_map_reception=['別の場面']), '')
+    assert not progress.read(entry('とても悔しいけど嬉しい。'))
+    scores = {'weak': 1, 'medium': 2, 'strong': 3}
+    comparison = dict(current={'喜び': 'strong', '悲しみ': 'weak'}, previous={'喜び': 'medium'}, same_day=False)
+    assert '喜びは大きく' in progress.chart(current, '本文', comparison, scores)
+    assert not progress.chart(current, '本文', dict(comparison, previous_day_id='not-available'), scores)
+
+
+def test_an_unknown_answer_does_not_supply_a_reason():
+    scene = progress.experience('少し悔しいけど嬉しい', '目標は5キロ。今日は3キロ走れた')
+    assert not progress.prompt(scene, progress.rows(scene, ['まだわかりません']))
+    assert not progress.rows(scene, ['時間内に5キロ走れたこと'])
+    assert not progress.rows(scene, ['前より楽に書けたこと'])
+    assert not progress.rows(scene, ['妹が走れたこと'])
+    assert not progress.rows(scene, ['前より楽に走れたこと', '毎日練習してきたから', '次は4問解きたい'])
+    assert not progress.rows(scene, ['まだうまく言えません', '毎日練習してきたから'])
+
+
+def test_spaces_near_numbers_do_not_erase_readable_punctuation_or_change_counts():
+    source = dict(current=entry())
+    body = progress.receive(source, '')
+    polished = body.replace('届かず', '届かず、')
+    assert progress.receive(source, polished.replace('3キロ', ' 3 キロ')) == polished
+    for invalid in ('30キロ', '３キロ', '歩いた', '6 キロ', '3キロしか'):
+        assert progress.receive(source, polished.replace('3キロ', invalid)) == body

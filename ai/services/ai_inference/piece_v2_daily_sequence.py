@@ -830,7 +830,17 @@ def _because(clauses: list[str], questions: set[int]) -> bool:
     return bool(_MENU.fullmatch(words) or _RESPONSE.fullmatch(words) or re.fullmatch(_UMBRELLA + _VOICE, words))
 
 
+# A reflection on the present moment can stand on its own. This path
+# only preserves the single saved thought verbatim. It cannot select a
+# sentence from a longer passage, or resolve the reference from an action.
+_PRESENT = re.compile(
+    r'(?:(?:今の|いまの|この)(?:時間|ひととき|瞬間)(?:が|も|って|、)?(?:好き|大好き|幸せ|落ち着く)(?:だ|です)?'
+    r'|(?:こんな|こういう)(?:日|時間|とき)も(?:あって(?:も)?)?(?:いい|良い)(?:です)?)' + _VOICE)
+
+
 def _surroundings(clauses: list[str], questions: set[int]) -> bool:
+    if len(clauses) == 1 and _PRESENT.fullmatch(clauses[0]):
+        return True
     if _because(clauses, questions):
         return True
     if len(clauses) == 1 and re.fullmatch(rf'{_EXCLAMATION}[、，,]{_IMPRESSION}', clauses[0]):
@@ -917,6 +927,7 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
         # anchors それでも. The first clause cannot borrow that context.
         contrast = mixed and any(words.startswith('それでも') for words in clauses[1:])
         local = surroundings and (_STAY.fullmatch(clauses[-1]) or _CONTENT.fullmatch(clauses[-1])
+                                  or (len(clauses) == 1 and _PRESENT.fullmatch(clauses[0]))
                                   or (len(clauses) == 1 and 'この時間' in clauses[0] and _MY_TIME.fullmatch(clauses[0])))
         return (error.detail == 'expression_meaning_not_admitted'
                 or (repeated_stop and (whole or reflection) and error.detail == 'complete_sentence_required')

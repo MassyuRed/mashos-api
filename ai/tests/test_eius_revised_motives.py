@@ -99,6 +99,43 @@ def test_a_mismatch_is_not_a_correction_or_an_explicit_withdrawal(note):
     check(note)
 
 
+@pytest.mark.parametrize('note, expected', [
+    (PAIR + REVISE + '今の訂正を取り消します。', (ONE, TWO)),
+    (PAIR + REVISE + 'さっきの訂正だけを撤回します。', (ONE, TWO)),
+    (PAIR + REVISE + f'訂正、一つ目は、{THREE}からです。一つ目を一つ前に戻します。', (NEW, TWO)),
+    (PAIR + REVISE + f'訂正、一つ目は、{THREE}からです。一つ目を最初の理由に戻します。', (ONE, TWO)),
+    (PAIR + REVISE + f'二つ目の理由を「{THREE}」に変更しました。一つ目の理由の訂正を取り消します。', (ONE, THREE)),
+    (TRIPLE + f'二つ目の理由を「{NEW}から」に訂正します。三つ目は撤回します。', (ONE, NEW)),
+    (TRIPLE + '二つ目を撤回します。二つ目の撤回を取り消します。三つ目だけ取り消します。', (ONE, TWO)),
+    (TRIPLE + REVISE + '一つ目を取り下げます。今の取り下げを取り消します。', (NEW, TWO, THREE)),
+    (TRIPLE + '一つ目を撤回します。二つ目を撤回します。一つ目の理由の撤回を取り消します。', (ONE, THREE)),
+    (OTHER + '私が' + PAIR + REVISE + '先ほどの訂正を取り消してください。', (ONE, TWO)),
+])
+def test_restore_only_the_named_literal_in_original_order(note, expected):
+    check(note, expected)
+    _, literal = read_choice_reason(_current_choice(RECORD), note)
+    assert [next(reason for reason in expected if reason in line) for line in literal.splitlines()] == list(expected)
+
+
+@pytest.mark.parametrize('note', [
+    PAIR + '今の訂正を取り消します。', PAIR + '一つ目を直前に戻します。',
+    PAIR + REVISE + '二つ目を直前に戻します。', PAIR + REVISE + '今の撤回を取り消します。',
+    PAIR + REVISE + '今の訂正を取り消します。今の訂正を取り消します。',
+    PAIR + REVISE + '今の訂正を取り消しますか。', PAIR + REVISE + '今の訂正を取り消すかもしれません。',
+    PAIR + REVISE + '二つ目を取り消します。今の訂正を取り消します。',
+    PAIR + f'二つ目を「{THREE}」に変更しました。' + REVISE + '一つ目の訂正を取り消します。',
+    PAIR + REVISE + f'二つ目を「{ONE}」に修正しました。一つ目を直前に戻します。',
+    PAIR + f'一つ目を「同僚が{NEW}」に変更しました。', PAIR + f'三つ目を「{NEW}から」に訂正します。',
+    PAIR + f'一つ目を「{TWO}」に訂正します。', PAIR + '一つ目を「来週は休みたかったから」に変更します。',
+    '私が' + PAIR + REVISE + OTHER + '今の訂正を取り消します。',
+    TRIPLE + '一つ目を撤回します。二つ目を撤回します。二つ目の撤回を取り消します。',
+    TRIPLE + '三つとも撤回します。今の撤回を取り消します。',
+    TRIPLE + '二つ目を取り消します。二つ目の訂正を取り消します。',
+])
+def test_do_not_reconstruct_a_missing_ambiguous_or_conflicting_reason(note):
+    check(note)
+
+
 def test_later_observation_keeps_the_declining_person_and_the_two_occasions_distinct():
     reasons = '一人で休みたかったからです。\n約束を守りたかったからです。'
     draft = ('前回は、一人で休みたかったからと約束を守りたかったから、と後から教えてくれたんですね。'
@@ -114,6 +151,12 @@ def test_later_observation_keeps_the_declining_person_and_the_two_occasions_dist
 
     assert receive() == ('前回、当番を断ったのは、一人で休みたかったのと、約束を守りたかったからだったんですね。'
                          '今回は、別の仕事が入ったので当番を断り、そのときは穏やかな気持ちだったんですね。')
+    comma = draft.replace('からと約束', 'から、約束').replace('から、と後から', 'からと')
+    assert receive(text=comma) == receive()
+    assert receive(text=comma.replace('穏やか', '平穏')) == receive()
+    assert '不安' in receive(text=comma.replace('穏やかな気持ち', '不安'))
+    assert receive(text=comma, category='家庭') == comma
+    assert receive(text=comma, now=RECORD['memo'].replace('私', '同僚')) == comma
     assert receive(category='家庭') == draft
     assert receive(prior=RECORD['memo'].replace('当番', '係')) == draft
     assert receive(now=RECORD['memo'].replace('私', '同僚')) == draft

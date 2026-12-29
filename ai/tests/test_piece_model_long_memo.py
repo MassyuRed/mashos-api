@@ -19,7 +19,7 @@ from cocolon_meaning_experience_engine.piece_v1c import (
 from piece_model_source import build_piece_model_messages
 from piece_v2_contract import PieceContractError, canonical_json_bytes
 from piece_v2_generation import PieceSourceSnapshot, generate_piece_candidate
-from piece_v2_preview_service import PiecePreviewService
+from piece_v2_preview_service import PiecePreviewService, _model_source_request
 from piece_v2_safety_review import review_prepared_original
 from piece_v2_source_adapter import PieceSavedHandoff, _saved_original
 from test_cmee_piece_request_saved_pipeline import (
@@ -179,12 +179,12 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
         assert '川沿いの地図' not in wire_json
     assert len(control['content_selection']['field_slots']['memo_0']['selected']) == sentence_count
 
-    def candidate_input(body):
-        receipt = receive_piece_model_candidate(prepared,
+    def candidate_input(body, material=prepared):
+        receipt = receive_piece_model_candidate(material,
             raw_output=json.dumps({'field_blocks': {'memo_0': body}}, ensure_ascii=False),
             finish_reason='stop', candidate_format=PIECE_FIELD_SLOTS_FORMAT,
             realization_profile=PROFILE)
-        return PieceModelInputV1(prepared, receipt)
+        return PieceModelInputV1(material, receipt)
 
     def generate(body):
         return generate_piece_candidate(request.source, authenticated_owner_id='owner', tier=tier,
@@ -196,8 +196,18 @@ def test_long_saved_memo_preserves_source_and_admits_only_the_selected_focus(
 
     saved = _saved_original('owner', 'record', full_record, tier)
     handoff = PieceSavedHandoff(saved, 'synthetic-thread', 1, b'{}')
-    preview = PiecePreviewService._assemble_original(handoff, dict(requested_format=None,
-        visual_selection=dict(theme_id=None, aspect_ratio=None, branding_mode=None)), candidate_input(selected))
+    # Preview preparation uses the current thought-only projection. A
+    # candidate prepared with the action field cannot be replayed after it.
+    value = dict(requested_format=None, visual_selection=dict(theme_id=None, aspect_ratio=None, branding_mode=None))
+    projected = _model_source_request(handoff, value)
+    assert projected.source.original_text == full_record['memo']
+    assert json.loads(projected.source.saved_original_json)['memo_action'] is None
+    assert saved.original_payload()['memo_action'] == ACTION
+    with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
+        PiecePreviewService._assemble_original(handoff, value, candidate_input(selected))
+    material = prepare_piece_model_request(projected, realization_profile=PROFILE)
+    preview = PiecePreviewService._assemble_original(handoff, value, candidate_input(selected, material))
+    assert preview.artifact_payload()['piece_text'] == selected
     assert asyncio.run(review_prepared_original(preview)) == 'ready'
 
 

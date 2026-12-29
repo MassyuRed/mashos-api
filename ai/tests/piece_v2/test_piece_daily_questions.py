@@ -21,6 +21,8 @@ _ACTION = '今日はカレーを食べた。連絡先は sample@example.invalid�
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
 @pytest.mark.parametrize('memo', [
     _MENU, _RAIN, _FLOWERS, _TIME, _WALK,
+    'この時間が好き。', 'こんな日もあっていいよね。', 'こんな日もあっていいよね？',
+    'この時間が好き',
     '昼ごはんはうどんにしよう。',
     '今晩何作ろっかな？',
     '明日のお弁当はどうしよう？',
@@ -53,7 +55,8 @@ def test_saved_question_and_its_punctuation_stay_together(tier, memo):
 
 
 @pytest.mark.parametrize('memo', [
-    'この時間が好き。',
+    'この時間が。',
+    'この時間が好き。あれも好き。',
     '誰かとのこの時間が好き。',
     '寝る前のこの時間が好き。あれも好き。',
     '夕飯、何に。',
@@ -86,6 +89,8 @@ def test_daily_question_does_not_license_a_fragment_or_private_detail(memo):
     (_WALK, [_WALK.splitlines()[0], _ACTION]),
     (_FLOWERS, ['桜が咲いた！🌸']),
     (_TIME, ['この時間が好き。']),
+    ('この時間が好き。', [_TIME]),
+    ('こんな日もあっていいよね？', ['こんな日もあっていいよね。']),
 ])
 def test_resealed_piece_cannot_invent_an_answer_reason_or_action(memo, changes):
     _reject_resealed_edit(memo, _ACTION, changes)

@@ -506,6 +506,13 @@ def task_replies(text):
         pair = re.split(r"。?\r?\n[ 　]*", line)
         if len(pair) == 2 and _REQUEST.fullmatch(pair[0]) and _ONLY_REPLY.fullmatch(pair[1]):
             return task_replies("。".join(pair))
+    if len(parts) == 2 and "引き受け" in parts[-1]:
+        from .cores.analysis.paired_requests import time_reply
+        if (timed := time_reply(text)) and timed.slot and not timed.reason and source_context_allows_finite_hints(text):
+            question = f"{timed.who}から{timed.task}を頼まれたとき、{timed.plain}のはなぜですか？"
+            previous = f"「{parts[1]}」と書いていましたが、そのとき、何が決め手になりましたか？"
+            return (TaskReply(parts[1], parts[1], question, "依頼への返事", parts, "", timed.task, "", (),
+                              timed.who, previous_question=previous),)
     request = reply = _DIRECT_REPLY.fullmatch(line)
     # An omitted subject can still connect a passive request, an explicit
     # check and a completed reply within one uninterrupted sentence.

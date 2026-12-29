@@ -12324,8 +12324,9 @@ def _receive_explained_pair(text, messages):
                 and pair[1] != pair[2] and all(_personal_reason(r) for r in pair.groups())):
             target, condition = current[0], current[2][0]
             written = rf'{re.escape(condition)}ので、?私[はが]{re.escape(target)}を(?:断った|断りました)。?'
-            draft = (rf'前回は、?{re.escape(pair[1])}からと{re.escape(pair[2])}から、?と(?:後から)?教えてくれたんですね。'
-                     rf'今回は、?{re.escape(condition)}ので、?{re.escape(target)}を断られました。{re.escape(state)}んですね。')
+            feeling = r'(?:穏やか|平穏)な気持ちだった' if details[0]['type'] == '平穏' else re.escape(state)
+            draft = (rf'前回は、?{re.escape(pair[1])}から[と、]{re.escape(pair[2])}から、?と(?:後から)?教えてくれたんですね。'
+                     rf'今回は、?{re.escape(condition)}ので、?{re.escape(target)}を断られました。{feeling}んですね。')
             if re.fullmatch(written, memo) and re.fullmatch(draft, text):
                 return (f'前回、{target}を断ったのは、{pair[1]}のと、{pair[2]}からだったんですね。'
                         f'今回は、{condition}ので{target}を断り、そのときは{state}んですね。')

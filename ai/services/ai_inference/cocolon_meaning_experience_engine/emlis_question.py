@@ -5713,11 +5713,20 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     # Bind exactly that boundary span and check the remaining text in
     # its original order, even when the writer began with the ending.
     inline_event = None
+    progress_step = None
     if not exchange and not action and len(spans) >= 2:
-        from . import asking_for_help, feeling_sequence, upcoming_event
+        from . import asking_for_help, feeling_sequence, personal_progress, upcoming_event
         asking = asking_for_help.read(fields)
         future = upcoming_event.read(fields)
-        if asking or future or feeling_sequence.read(fields):
+        if personal_progress.read(fields):
+            memo, action = personal_progress.parts(memo, action)
+            if len(spans) >= 3 and action == '。'.join(span.raw_text for span in spans[:2]):
+                inline_event, progress_step, *spans = spans
+            elif spans[0].raw_text == action:
+                inline_event, *spans = spans
+            else:
+                return None
+        elif asking or future or feeling_sequence.read(fields):
             memo, action = (asking_for_help.parts if asking else upcoming_event.parts if future else feeling_sequence._parts)(memo, action)
             if not action:
                 return None
@@ -5828,7 +5837,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             _CONVERSATION_TIME.match(memo) or _QUOTED_WORD_REACTION.fullmatch(spans[0].raw_text)):
         linked = _CONVERSATION_EVENT.fullmatch(action)
     if inline_event:
-        if not experience or experience.task_verb not in ('sequence', 'asking_for_help', 'upcoming'):
+        if not experience or experience.task_verb not in ('sequence', 'asking_for_help', 'upcoming', 'progress'):
             return None
         performed_span = inline_event
     elif linked:
@@ -5852,6 +5861,10 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
                 and action == events[0].raw_text + '、' + events[1].raw_text):
             # The connector supplies no additional action.
             events = events[1:]
+        elif (experience and experience.task_verb == 'progress' and len(events) == 2
+                and action == '。'.join(e.raw_text for e in events)):
+            # Keep the target and what actually happened as separate evidence.
+            progress_step = events[1]
         elif (experience and experience.comparison == 'reply' and len(events) == 2
                 and action == '。'.join(e.raw_text for e in events)):
             spans.append(events[0])
@@ -5913,6 +5926,8 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     elif experience:
         if action:
             # Bind the follow-up to the writer's response, not the request.
+            if progress_step is not None:
+                spans.insert(0, progress_step)
             if experience.daily_choice or experience.reflection or _reaction_in_thought(first, action):
                 spans.insert(0, performed_span)
             else:
@@ -6088,6 +6103,20 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             related_act = True
 
     def supports_span(row, span):
+        # A measured attempt can span two sentences; in a contrast it
+        # can instead be labelled as one stated relation. Keep both
+        # quantities and require the exact writer's action in either case.
+        if (experience and experience.reflection == 'mixed_relief'
+                and experience.task_verb == 'progress' and row.kind == 'action'
+                and action == experience.subject):
+            if (span is progress_step and row.grounding_kind == 'explicit'
+                    and row.retention == 'should' and row.allowed_claim_scope == 'explicit_current_input'
+                    and action == performed_span.raw_text + '。' + span.raw_text):
+                return True
+            if (span is performed_span and span.raw_text == action
+                    and row.grounding_kind == 'user_stated_relation' and row.retention == 'required'
+                    and row.allowed_claim_scope == 'source_bounded_relation'):
+                return True
         if row.grounding_kind == 'explicit':
             return row.retention == 'required' or (
                 exchange and row.retention == 'should' and row.allowed_claim_scope == 'explicit_current_input') or (

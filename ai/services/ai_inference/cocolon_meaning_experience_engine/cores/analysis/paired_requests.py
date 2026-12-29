@@ -41,6 +41,114 @@ _REASON = re.compile(
     r'|(?:時間|体力|予定)に余裕が(?:あった|なかった)|(?:時間|日程|予定|都合)が(?:合った|合わなかった)')
 
 
+# 「午前だけ引き受けた」 says nothing about a separate request for
+# the afternoon. Keep the time with the verb in the citation and the map.
+_PERIOD = r'(?:(?:午前中?|午後|夕方|夜)(?:だけ|のみ)|終日|一日中?|丸一日)'
+_PERIOD_REPLY = re.compile(
+    _ME + _WHY + rf'(?:(?P<slot>{_PERIOD})(?P<yes>引き受け(?:た|ました))|断(?:った|りました))')
+PERIOD_REASON = re.compile(
+    r'(?:午前中?|午後|夕方|夜|一日中?|終日)(?:には?|は|ずっと)?'
+    r'(?:先約|別の予定|予定|授業|仕事|会議|用事|約束)(?:があった|が入っていた)'
+    r'|(?:一日中?|丸一日|終日)(?:予定がなかった|空いていた)')
+
+
+@dataclass(frozen=True)
+class _PeriodReply:
+    who: str
+    task: str
+    event: str
+    action: str
+    slot: str
+    reason: str
+
+    @property
+    def plain(self):
+        return self.slot + '引き受けた' if self.slot else '断った'
+
+    @property
+    def polite(self):
+        return self.slot + '引き受けました' if self.slot else '断りました'
+
+    @property
+    def period(self):
+        if self.slot in ('終日', '一日', '一日中', '丸一日'):
+            return '終日'
+        return self.slot.replace('のみ', 'だけ').replace('午前中', '午前')
+
+
+def time_reply(text):
+    event, _, action = text.removesuffix('。').partition('。')
+    request, reply = _SINGLE.fullmatch(event), _PERIOD_REPLY.fullmatch(action)
+    if not request or request['also'] or not reply or len({request['actor'], reply['actor']} - {None}) > 1:
+        return
+    if re.match('仮定|仮想|架空|訂正|例文|前者|後者|両方|片方|依頼|その|この', request['task']):
+        return
+    why = reply['reason'] or ''
+    if (why or not reply['slot']) and not PERIOD_REASON.fullmatch(why):
+        return
+    return _PeriodReply(request['who'], request['task'], event, action, reply['slot'] or '', why)
+
+
+def _period_comparison(explanations, settings):
+    pair = [time_reply(s) for s in explanations]
+    if len(pair) != 2 or not all(pair):
+        return
+    a, b = pair
+    if a.who != b.who or a.task != b.task or a.period == b.period:
+        return
+    # Two environments can be contrasted only if each is unambiguous.
+    shared = settings[0] if settings[0] == settings[1] else ''
+    distinct = bool(all(settings) and not shared)
+    title = (shared + 'で' if shared else '') + f'{a.who}から{a.task}を頼まれたとき'
+    both = bool(a.slot and b.slot)
+    edge = '引き受けた時間の違い' if both else '依頼への返事の違い'
+    criterion = (f'{a.task}を二度とも引き受けましたが、担当する時間は違いました。' if both
+                 else f'{a.task}を引き受けたときと、断ったときがありました。')
+    labels, summaries, details, reasons = [], [], [], []
+    for setting, row in zip(settings, pair, strict=True):
+        lead = setting + 'では' if distinct else ''
+        labels.append((lead + '、' if lead else '') + row.task + 'を' + row.plain)
+        why = re.sub(r'^(午前中?|午後|夕方|夜)は', r'\1に', row.reason)
+        reasons.append(why)
+        reason = f'{why}ので、' if why else ''
+        if distinct and setting in why:
+            # Keep the selected setting separate from a commitment with
+            # the same name, e.g. work as the reason and as the setting.
+            scene = f'{setting}で{row.task}を頼まれたときは、'
+            sentence = scene + reason + row.polite + '。'
+            summaries.append(sentence)
+            details.append(sentence)
+        else:
+            summaries.append(lead + reason + row.task + 'を' + row.polite + '。')
+            details.append(lead + reason + row.polite + '。')
+    if distinct:
+        brief = criterion + (''.join(details) if any(reasons) else (
+            f'{settings[0]}では{a.slot}、{settings[1]}では{b.slot}でした。'))
+    elif both and all(reasons):
+        brief = (criterion + f'{reasons[0]}ときは{a.slot}、'
+                 f'{reasons[1]}ときは{b.polite}。')
+    elif both and not any(reasons):
+        brief = criterion + f'一度は{a.slot}、もう一度は{b.slot}です。'
+    else:
+        brief = criterion + ''.join(details)
+    if not any(reasons):
+        detail = brief
+    elif both and all(reasons) and distinct:
+        detail = (criterion + f'{settings[0]}で引き受けたのは{a.slot}です。{reasons[0]}からです。'
+                  + '一方、' + details[1])
+    elif all(reasons) and not distinct:
+        first = a.slot + '引き受け' if a.slot else '断り'
+        detail = (f'{reasons[0]}ときは{a.task}を{first}、'
+                  f'{reasons[1]}ときは{b.polite}。')
+    else:
+        detail = criterion + ''.join(details)
+    if len(title) > 60 or max(map(len, labels)) > 52 or len(brief) > 160:
+        return
+    return dict(title=title, criterion=criterion, description=brief, detail=detail, labels=labels,
+                choice_titles=labels, choice_summaries=summaries, flow_titles=labels, flow_summaries=summaries,
+                reading_edge=edge, contexts=[[edge, s] for s in summaries])
+
+
 def request_group(text):
     if '頼まれ' in text or '依頼され' in text:
         found = _GROUP.fullmatch(text.split('。', 1)[0])
@@ -345,6 +453,9 @@ def paired_choice(record, fields, origins):
             if not clause or not any(clause in q for q in quotes):
                 return
         roots.append(dict(field=number, quote=text))
+    if timed := time_reply(passage(roots)):
+        return WrittenChoice(record, tuple(roots), timed.event, timed.action, (timed.plain,), 'paired_requests',
+                             paired_topic=timed.who + 'からの' + timed.task + 'の担当時間')
     if account := _read(passage(roots)):
         answers = tuple(d.task + 'を' + d.answer for d in sorted(account.decisions, key=lambda d: d.task))
         return WrittenChoice(record, tuple(roots), account.event, account.action,
@@ -680,8 +791,10 @@ def _contextual_pair(pair, contexts):
 
 def comparison(explanations, *, categories=None, labels=None, heading=None):
     pair = [_read(s) for s in explanations]
-    if len(pair) != 2 or not all(pair):
+    if len(pair) != 2 or (categories and len(categories) != 2) or (labels and len(labels) != 2):
         return
+    if not all(pair):
+        return _period_comparison(explanations, _settings(categories, labels, heading))
     a, b = pair
     if a.topic != b.topic:
         return
@@ -812,8 +925,13 @@ def plan_guidance(material):
     if not any(accounts) and any(len({field for field, _ in parts}) > 1 for parts in passages):
         # A reply in the action field can be detached from the original
         # request in the memo, especially when the two memos are identical.
+        accounts = [''.join(span for _, span in parts) for parts in passages]
+        if _period_comparison(accounts, ['', '']):
+            return _plan_nodes(material, passages,
+                               ' 各記録の依頼、引き受けた時間帯や断ったこととその理由を、記録ごとに同じノードに残します。'
+                               '同じ文でも記録番号が違えば別の依頼です。')
         from .deferred_replies import _read as read_deferred
-        a, b = (read_deferred(''.join(span for _, span in parts)) for parts in passages)
+        a, b = map(read_deferred, accounts)
         if not a or not b or not (a.checked or b.checked) or a.task != b.task or a.accepted == b.accepted:
             return ''
         return _plan_nodes(material, passages,
