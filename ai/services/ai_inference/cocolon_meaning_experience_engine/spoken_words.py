@@ -146,6 +146,8 @@ def rows(scene, answers):
         return recognized_work.matches(scene, answers)
     if scene.reflection == 'mixed_relief':
         from . import mixed_relief
+        if scene.task_verb == 'upcoming':
+            return mixed_relief.upcoming_event.rows(scene, answers)
         if scene.task_verb == 'declined_invitation':
             return mixed_relief.declined_invitation.rows(scene, answers)
         if scene.task_verb == 'asking_for_help':

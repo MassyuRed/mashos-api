@@ -787,8 +787,6 @@ def comparison(explanations, *, categories=None, labels=None, heading=None):
 
 def plan_guidance(material):
     """Keep each task and its final answer in the same recorded observation."""
-    import json
-    from analysis_plan_source_choices import prepare
     from .semantic_admission import _semantic_qualification_spans
 
     if len(material['records']) != 2:
@@ -807,10 +805,22 @@ def plan_guidance(material):
             if ''.join(spans) != text:
                 return ''
             parts.extend((field['field'], span) for span in spans)
-        if not 2 <= len(parts) <= 5 or not (account := _read(''.join(span for _, span in parts))):
+        if not 2 <= len(parts) <= 5:
             return ''
-        accounts.append(account)
         passages.append(parts)
+    accounts = [_read(''.join(span for _, span in parts)) for parts in passages]
+    if not any(accounts) and any(len({field for field, _ in parts}) > 1 for parts in passages):
+        # A reply in the action field can be detached from the original
+        # request in the memo, especially when the two memos are identical.
+        from .deferred_replies import _read as read_deferred
+        a, b = (read_deferred(''.join(span for _, span in parts)) for parts in passages)
+        if not a or not b or not (a.checked or b.checked) or a.task != b.task or a.accepted == b.accepted:
+            return ''
+        return _plan_nodes(material, passages,
+                           ' 各記録の依頼、保留、翌日の確認や相談と返事を、記録ごとに同じノードに残します。'
+                           '同じ文でも記録番号が違えば別の依頼です。')
+    if not all(accounts):
+        return ''
     opening = ' 二つの用件を同時に頼まれています。依頼と、それぞれの用件への本人の返事を末尾まで残します。'
     if all(account.decisions[0].requester for account in accounts):
         opening = ' 二人から別々の用件を頼まれています。誰から何を頼まれたかと、その人への本人の返事を最後まで残します。'
@@ -819,6 +829,13 @@ def plan_guidance(material):
             return ''
         opening = (' 同じ作業を別々の人から頼まれています。頼んだ人と、その直後の本人の返事を照合します。'
                    if accounts[0].work else ' 三つの用件を頼まれています。用件ごとに本人の返事を末尾まで残します。')
+    return _plan_nodes(material, passages, opening)
+
+
+def _plan_nodes(material, passages, opening):
+    import json
+    from analysis_plan_source_choices import prepare
+
     _, choices, _ = prepare(material)
     cues = {}
     for (field, cue), sentence in choices.items():

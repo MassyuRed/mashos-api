@@ -5714,10 +5714,11 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
     # its original order, even when the writer began with the ending.
     inline_event = None
     if not exchange and not action and len(spans) >= 2:
-        from . import asking_for_help, feeling_sequence
+        from . import asking_for_help, feeling_sequence, upcoming_event
         asking = asking_for_help.read(fields)
-        if asking or feeling_sequence.read(fields):
-            memo, action = (asking_for_help.parts if asking else feeling_sequence._parts)(memo, action)
+        future = upcoming_event.read(fields)
+        if asking or future or feeling_sequence.read(fields):
+            memo, action = (asking_for_help.parts if asking else upcoming_event.parts if future else feeling_sequence._parts)(memo, action)
             if not action:
                 return None
             if spans[0].raw_text == action:
@@ -5750,11 +5751,12 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
         from . import mixed_relief
         from . import recognized_work
         news = receiving_news.read(fields) or mixed_relief.read(fields) or recognized_work.read(fields)
-        if spans[1].raw_text == 'だけど' and not mixed_relief.asking_for_help.read(fields):
+        if spans[1].raw_text == 'だけど' and not (
+                mixed_relief.asking_for_help.read(fields) or mixed_relief.upcoming_event.read(fields)):
             return None
         if spans[1].raw_text in ('けど', 'けれども') and not (
                 mixed_relief.handover_feelings.read(fields) or mixed_relief.feeling_sequence.read(fields)
-                or mixed_relief.asking_for_help.read(fields)):
+                or mixed_relief.asking_for_help.read(fields) or mixed_relief.upcoming_event.read(fields)):
             return None
         if not (approved or news or (request_scene and request_scene.reflection == 'expectation')) or not re.fullmatch(
                 re.escape(spans[0].raw_text) + r'[。．.]\s*' + spans[1].raw_text
@@ -5826,7 +5828,7 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             _CONVERSATION_TIME.match(memo) or _QUOTED_WORD_REACTION.fullmatch(spans[0].raw_text)):
         linked = _CONVERSATION_EVENT.fullmatch(action)
     if inline_event:
-        if not experience or experience.task_verb not in ('sequence', 'asking_for_help'):
+        if not experience or experience.task_verb not in ('sequence', 'asking_for_help', 'upcoming'):
             return None
         performed_span = inline_event
     elif linked:

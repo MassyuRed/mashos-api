@@ -494,6 +494,15 @@ def _compose(item, rows, setting, past):
                 if step.endswith(end):
                     follow = step.removesuffix(end) + hope + "といいですね。"
                     break
+            if craft == "描く" and step.endswith("描いてみたい"):
+                start = step.removesuffix("描いてみたい")
+                follow = start + "描いてみるとき、思い描いた線が引けるといいですね。"
+                if focus == "細かいところまで描けるか":
+                    follow = start + "描いてみるとき、細かなところまで思いどおりに描けるといいですね。"
+            elif craft == "縫う" and step.endswith("縫ってみたい"):
+                follow = step.removesuffix("縫ってみたい") + "縫ってみるとき、思いどおりに仕上がるといいですね。"
+        elif focus == "細かいところまで描けるか" and craft == "描く":
+            follow = f"{item.tool}で、細かなところも思いどおりに描けるといいですね。"
         else:
             follow = f"{aim or craft}時間を楽しめますように。"
         return (opening + "んですね。\n\n" + positive + "な一方で、"

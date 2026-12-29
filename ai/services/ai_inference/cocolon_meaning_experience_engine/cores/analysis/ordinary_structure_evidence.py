@@ -975,7 +975,7 @@ def _paired_context(mode, topic, choices, records, scenes):
         else:
             from .reply_sequence import SEQUENCE_EDGE as edge, comparison
         originals = [s[2] for s in scenes]
-        if mode in ('acceptance_reasons', 'paired_requests'):
+        if mode in ('acceptance_reasons', 'paired_requests', 'deferred_replies'):
             branches = comparison(originals, categories=[records.get(c.record, (None, ()))[0] for c in choices])
         else:
             branches = comparison(originals)

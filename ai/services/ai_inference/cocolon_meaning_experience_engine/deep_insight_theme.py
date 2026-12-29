@@ -1954,6 +1954,7 @@ for _position, _body in _PREVIOUS_CONDITIONAL_BODIES.items():
 # A scene ID alone cannot identify the wording that the person answered.
 _SAME_TARGET_DISPLAY_EDITS = (
     ("人間関係", "favors", "priority"),
+    ("人間関係", "favors", "outcome"),
     ("人間関係", "late", "boundary"),
     ("人間関係", "listening", "boundary"),
     ("仕事・学び", "interrupt", "boundary"),

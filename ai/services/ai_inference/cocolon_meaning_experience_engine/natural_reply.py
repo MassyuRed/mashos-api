@@ -12311,6 +12311,26 @@ def _receive_explained_pair(text, messages):
     state = _EIUS_FEELING.get(details[0].get('type'))
     if not state or f'「{state}んですね」' not in messages[0]['content']:
         return text
+    # A partial withdrawal can leave two separate literal reasons. If the
+    # draft reports both verbatim but reverses who declined today, verify
+    # each decision before joining the old reasons and naming today's actor.
+    pair = re.fullmatch(r'([^。\n]{1,58})からです。\n([^。\n]{1,58})からです。?', note)
+    if (pair and len(earlier) == 1 and now.get('場面') and now['場面'] == previous.get('場面')
+            and '断られました。' in text):
+        from emlis_choice_reason import _personal_reason
+        from emlis_watashi_map_context import _current_choice
+
+        prior = _current_choice({'memo': earlier[0]})
+        current = _current_choice({'memo': memo})
+        if (prior and current and prior[0] == current[0] and prior[3] == current[3] == '断った'
+                and pair[1] != pair[2] and all(_personal_reason(r) for r in pair.groups())):
+            target, condition = current[0], current[2][0]
+            written = rf'{re.escape(condition)}ので、?私[はが]{re.escape(target)}を(?:断った|断りました)。?'
+            draft = (rf'前回は、?{re.escape(pair[1])}からと{re.escape(pair[2])}から、?と(?:後から)?教えてくれたんですね。'
+                     rf'今回は、?{re.escape(condition)}ので、?{re.escape(target)}を断られました。{re.escape(state)}んですね。')
+            if re.fullmatch(written, memo) and re.fullmatch(draft, text):
+                return (f'前回、{target}を断ったのは、{pair[1]}のと、{pair[2]}からだったんですね。'
+                        f'今回は、{condition}ので{target}を断り、そのときは{state}んですね。')
     # Keep the previous and current occasions distinct. No added
     # "because", or conversion of a hope, denial or plan to an event.
     tail = 'んですね。' + state + 'んですね。'

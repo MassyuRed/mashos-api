@@ -1976,6 +1976,15 @@ def work_reply_stage(intent):
     decline = re.search(own + r'(?:断る|辞退する)(?:と決め|ことにし)(?:た|ました)(?=[。\n])', rest)
     held = _WAITING.search(rest)
     goal = re.split(r'[。\n]', rest.rstrip('。'))[-1]
+    # A completed reply may follow a check without a comma (確認してから
+    # 引き受けた). Bind the entire sequence to the same named request.
+    if '保留' in rest and not accepted and not decline and re.fullmatch(
+            rf'(?:引き受けた)?{re.escape(task)}(?:の準備の仕方を|(?:の準備)?(?:をどう進めるかを?|の進め方を))'
+            r'考えたい(?:です)?', goal):
+        from .deferred_replies import _read
+        reply = _read(intent.rstrip('。').removesuffix(goal))
+        if reply and reply.checked and reply.accepted and reply.task == task:
+            return 'prepare'
     if accepted and not decline and (not held or held.start() < accepted.start()):
         if re.search(r'どう(?:進め|準備|取り組)|進め方|準備の仕方|どんな準備|どうやって準備', goal):
             return 'prepare'

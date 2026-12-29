@@ -2,6 +2,7 @@
 from dataclasses import dataclass
 import re
 
+from .cores.analysis.deferred_replies import CHECK_BEFORE_REPLY
 from .cores.analysis.ordinary_choice_evidence import _INVITED_ACTIVITY, _INVITER, _invitation_forms
 from .cores.analysis.paired_requests import multiple_requests, read_request_group, read_requesters, request_group
 from .deep_insight_consultations import _PERSON, _SELF, _TOPIC, _WHY
@@ -151,7 +152,7 @@ _PAUSE = r"(?:いったん|一旦|一度)?(?:返事|返答)[をは](?:いった�
 _HOLD = re.compile(_REPLY_PREFIX + rf"(?P<act>{_PAUSE}(?:た|ました))")
 _NEXT_MORNING = r"(?:翌朝|翌日の朝|次の日の朝)"
 _REPLY_TIME = rf"{_NEXT_MORNING}|翌日|次の日|後日|翌週|その日の夜"
-_LATER = re.compile(rf"(?P<when>{_REPLY_TIME})(?:には?|は)?、?" + _REPLY_PREFIX +
+_LATER = re.compile(rf"(?P<when>{_REPLY_TIME})(?:には?|は)?、?(?:{CHECK_BEFORE_REPLY})?" + _REPLY_PREFIX +
                     r"(?P<act>断(?:った|りました)|引き受け(?:た|ました))")
 
 
@@ -160,6 +161,7 @@ class DelayedReply(Decision):
     task: str
     when: str
     requester: str
+    checked: str = ""
 
     @property
     def time_pattern(self):
@@ -174,16 +176,20 @@ class DelayedReply(Decision):
         # only after the map has verified the issued source, span and ID.
         verb = "引き受ける" if self.act.startswith("引き受け") else "断る"
         return question == self.question or (
-            self.when in ("翌日", "翌朝", "次の日", "後日")
+            not self.checked and self.when in ("翌日", "翌朝", "次の日", "後日")
             and question == _later_question(self.task, self.when, verb))
 
     def review(self):
-        request, hold, answer = self.context
-        return {"依頼": request, "保留したとき": hold, "後の返事": answer,
+        request, hold, *answers = self.context
+        return {"依頼": request, "保留したとき": hold, "後の返事": "。".join(answers),
                 "今回尋ねる場面": self.kind, "本人の判断": self.quote,
                 "判断の理由": [self.reason] if self.reason else []}
 
     def matches(self, quote):
+        # A model can quote both consecutive sentences verbatim. The
+        # question receipt still points only to the reply in the ledger.
+        if self.checked and len(self.context) == 4 and quote == "。".join(self.context[2:]):
+            return True
         if not self.quote.endswith(quote):
             return False
         if quote.endswith(self.act):
@@ -199,7 +205,8 @@ class DelayedReply(Decision):
             target = _PAUSE + "た"
         else:
             verb = "断った" if self.act.startswith("断") else "引き受けた"
-            target = rf"{self.time_pattern}に?、?(?:{self.task}を)?{verb}"
+            step = rf"(?:{re.escape(self.checked)}てから、?)?" if self.checked else ""
+            target = rf"(?:{self.time_pattern})に?、?{step}(?:{self.task}を)?{verb}"
         return bool(re.search(target + r"のは(?:なぜ|どうして)ですか[？?]$", prompt))
 
     def sibling_status(self, text):
@@ -243,18 +250,21 @@ def delayed_replies(text):
     # Each quoted clause must still be a literal substring of the record.
     lines = tuple(s.strip() for s in re.split(
         rf"。|(?<=た)(?:が|けど|けれども?)、(?={_REPLY_TIME})", text.strip().removesuffix("。")))
-    if len(lines) != 3 or not (request := _REQUEST.fullmatch(lines[0])):
+    if len(lines) not in (3, 4) or not (request := _REQUEST.fullmatch(lines[0])):
         return ()
-    hold, later = _HOLD.fullmatch(lines[1]), _LATER.fullmatch(lines[2])
+    hold, later = _HOLD.fullmatch(lines[1]), _LATER.fullmatch("。".join(lines[2:]))
     if not hold or not later:
         return ()
     task, who, when = request["task"], request["who"], later["when"]
     first = f"{who}から{task}を頼まれたとき、返事を保留したのはなぜですか？"
     reply = "引き受けた" if later["act"].startswith("引き受け") else "断った"
     last = f"{who}から{task}を頼まれて返事を保留したあと、{timed_reply(when, reply)}のはなぜですか？"
+    checked = later["checked"] or ""
+    if checked:
+        last = f"{who}から{task}を頼まれたとき、{timed_reply(when, checked)}てから{reply}のはなぜですか？"
     return (
         DelayedReply(lines[1], hold["act"], first, "保留したとき", lines, hold["why"] or "", task, "", who),
-        DelayedReply(lines[2], later["act"], last, "後の返事", lines, later["why"] or "", task, when, who),
+        DelayedReply(lines[-1], later["act"], last, "後の返事", lines, later["why"] or "", task, when, who, checked),
     )
 
 

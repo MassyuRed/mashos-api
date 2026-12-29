@@ -829,6 +829,10 @@ def _bind_anchor(source, quote, *, choice=None):
     # comma. Only a verified request, pause and later reply supply its scope.
     complete_reply = isinstance(choice, decisions.DelayedReply) and choice.when and choice.quote == quote
     minimum = 5 if complete_reply else 6
+    if complete_reply and choice.checked and len(choice.context) == 4:
+        # Only a verified request, wait and completed check can identify
+        # the fourth sentence as a reply in its own right (断った).
+        minimum = 3
     if isinstance(choice, decisions.TaskReply) and choice.adjacent_reply and choice.quote == quote:
         # 断った can be the complete next sentence. Neither the verb alone
         # nor an arbitrary preceding event can establish this association.
@@ -2822,6 +2826,10 @@ def _accept_surface(raw, *, plan, theme):
                 if isinstance(choice, decision_occurrences.Occurrence):
                     # Only an exact echo of the verified utterance can be removed.
                     body = body.removeprefix(f"「{plan.quote}」としたのは、")
+                if isinstance(choice, decisions.DelayedReply) and choice.checked:
+                    # The writer may repeat the check without the timing
+                    # marker. Only strip the same action and the same reply.
+                    body = body.removeprefix(f"{choice.checked}てから{choice.act}のは、")
                 if isinstance(choice, decisions.InvitationReply):
                     # A complete, verified invitation and reply may be
                     # echoed before a colloquial reason question. Preserve
