@@ -4,7 +4,7 @@ import pytest
 from test_analysis_if_invitation_reply_day import propose
 from test_analysis_if_invited_again import _choices
 from test_analysis_if_multiple_limits import scenario
-from test_analysis_if_routes import EngineStatus, OWNER, if_route, response, source
+from test_analysis_if_routes import EngineStatus, OWNER, if_route, source
 
 
 _REST = ('友人から来週の夕食に誘われた。友人に会いたい気持ちも、一人で休む時間も大切にしたい。'
@@ -61,7 +61,7 @@ def test_both_deadlines_must_be_explicit_and_unambiguous(limits):
 
 def test_older_saved_text_does_not_change_when_read_again(monkeypatch):
     with monkeypatch.context() as previous:
-        previous.setattr(if_route, '_INVITATION_READINGS', if_route._INVITATION_READINGS[1:])
+        previous.setattr(if_route, '_INVITATION_READINGS', (if_route._INVITED_OPEN, if_route._INVITED_AGAIN))
         old = propose(_LIMITS, wish=_REST).artifact.to_storage()
     old_text = old['safe_projection']['scenarios'][0]['nodes'][1]['visible_label']
     assert '21時' not in old_text

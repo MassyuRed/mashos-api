@@ -3966,6 +3966,10 @@ async def generate_question(prepared, sources, *, material, generate):
                 reader = _CHECKED_REPLY_READ_MESSAGE
                 reading["出力形式"] = {"返事を含む原文": "citationが返事の前にしたことと返事の全体に一致するか原文で照合し、この一文だけを転記",
                                      "動機": "確認の結果など本人が明記した理由だけを転記。確認しただけなら空文字", "判定": "審査結果"}
+                if len(choice.context) == 1 and choice.checked.endswith(("確認した", "確かめた", "調べた")):
+                    reading["出力形式"]["返事を含む原文"] = "依頼と確認と返事が一文にあるので、依頼の冒頭から返事までを句点なしで転記"
+                    reading["出力形式"]["動機"] = ("『確認してから』は順序です。確認した行動は動機に書きません。"
+                                                  "確認した結果など、本人が選んだ理由を明記した箇所だけを転記。なければ空文字")
             if isinstance(choice, decision_occurrences.Alternating):
                 reader = _ALTERNATING_READ_MESSAGE
                 reading["personal_decision"] = choice.read_fields()

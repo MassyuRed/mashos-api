@@ -99,7 +99,6 @@ _ITEM_CHECK = (
     rf"(?:(?:{_CALENDAR_PERSON}(?:に|と|の)|自分の))?"
     rf"{_CHECK_ITEM}(?:[と、]{_CHECK_ITEM}){{0,2}}を(?:確認し|確かめ|見直し|見|調べ)")
 _CALENDAR_CHECK = rf"(?:{_ITEM_CHECK}|{_TIME_INQUIRY}|{_PERSONAL_PLAN})"
-_CHECK_LEAD = re.compile(_CALENDAR_CHECK + r"(?:てから|た(?:あと|後)に?)、?")
 
 
 def _before_reply(check):
@@ -114,10 +113,14 @@ def _before_reply(check):
 _BEFORE_REPLY = _before_reply(_CALENDAR_CHECK)
 # A room or list of chores is something the writer checked, not the
 # reason for their choice. Require the chore named in the original request.
+_MEAL_TASK = re.compile(r"(?:料理|夕食作り|食事の準備)")
+_MEAL_ITEM = r"(?:冷蔵庫の中身|残っている食材|家にある食材|食べる人数|帰宅時間|食事の時間)"
+_MEAL_CHECK = rf"{_MEAL_ITEM}(?:と{_MEAL_ITEM})?を(?:確認し|確かめ|調べ)"
+_CHECK_LEAD = re.compile(rf"(?:{_CALENDAR_CHECK}|{_MEAL_CHECK})(?:てから|た(?:あと|後)に?)、?")
 _HOUSE_DETAIL = r"(?:掃除する場所|掃除の範囲|片付ける場所|洗濯物の量|食器の量|作業範囲|分担する作業)"
 _HOUSE_TIME = r"(?:必要な時間|所要時間|作業時間|かかる時間)"
 _HOUSE_CHECK = rf"(?:{_HOUSE_DETAIL}(?:と{_HOUSE_TIME})?|{_HOUSE_TIME}と{_HOUSE_DETAIL})を(?:確認し|確かめ|調べ)"
-_REQUEST_CHECK = _before_reply(rf"(?:{_CALENDAR_CHECK}|{_HOUSE_CHECK})")
+_REQUEST_CHECK = _before_reply(rf"(?:{_CALENDAR_CHECK}|{_HOUSE_CHECK}|{_MEAL_CHECK})")
 _ANSWER = _REQUEST_CHECK + r"(?P<reply>断(?:った|りました)|引き受け(?:た|ました))"
 _INVITATION_DECISION = re.compile(r"(?:行く|行かない|参加する|参加しない)(?:ことにし|と決め)(?:た|ました)")
 _INVITED = re.compile(
@@ -294,6 +297,13 @@ class TaskReply(Decision):
         if (prompt and self.checked and self.previous_question and self.task.startswith(("会議資料の", "研修資料の"))
                 and prompt == self.previous_question.replace(self.checked, display_check(self.task, self.checked), 1)):
             return True
+        # The calendar-only form also appeared with the complete reply
+        # as its citation. Never match it by the verb alone.
+        if (self.checked == "予定を確認した" and _MEAL_TASK.fullmatch(self.task)
+                and self.quote.endswith("予定を確認してから" + self.act)):
+            verb = "断る" if self.act.startswith("断") else "引き受ける"
+            if prompt == f"「{self.quote}」と書いていましたが、予定を確認したあと、{verb}決め手になったのは何でしたか？":
+                return True
         # Older questions about a changed reply had two variants, with
         # and without the redundant その後に. Keep both exact readings.
         return bool(prompt and (prompt in (self.question, self.previous_question)
@@ -452,10 +462,10 @@ def task_replies(text):
         if len(pair) == 2 and _REQUEST.fullmatch(pair[0]) and _ONLY_REPLY.fullmatch(pair[1]):
             return task_replies("。".join(pair))
     request = reply = _DIRECT_REPLY.fullmatch(line)
-    # An omitted subject can still connect a passive request, a time
-    # inquiry and a completed reply within one uninterrupted sentence.
+    # An omitted subject can still connect a passive request, an explicit
+    # check and a completed reply within one uninterrupted sentence.
     if request and not request["subject"] and not re.fullmatch(
-            rf"(?:{_TIME_INQUIRY}|{_PERSONAL_PLAN})", request["check"] or ""):
+            rf"(?:{_TIME_INQUIRY}|{_PERSONAL_PLAN}|{_MEAL_CHECK})", request["check"] or ""):
         request = reply = None
     if len(parts) == 2 and (request := _REQUEST.fullmatch(parts[0])):
         reply = _ONLY_REPLY.fullmatch(parts[1])
@@ -487,6 +497,12 @@ def task_replies(text):
         previous = f"「{quote}」と書いていましたが、{body}" if len(quote) >= 6 else ""
         checked = ""
         if reply["check"]:
+            cooking = _MEAL_TASK.fullmatch(task)
+            meal = re.fullmatch(_MEAL_CHECK, reply["check"])
+            if meal:
+                items = meal[0].split("を", 1)[0].split("と")
+                if not cooking or len(set(items)) != len(items):
+                    return ()
             household = re.fullmatch(_HOUSE_CHECK, reply["check"])
             if household and (not re.fullmatch(_HOUSE_TASK, task) or any(
                     word in reply["check"] and task not in (chore, "家事")
@@ -504,6 +520,9 @@ def task_replies(text):
             # replying. Only the old explicit decision question is usable.
             previous = (f"「{quote}」と書いていましたが、{body}"
                         if quote.endswith("予定を確認してから" + act) else "")
+            if cooking:
+                previous = "" if meal else question
+                question = f"{who}から{task}を頼まれ、{detail}あと、{answer}のはなぜですか？"
             if task.startswith(("資料の", "発表資料の", "会議資料の", "研修資料の", "原稿の")) and detail != checked:
                 previous = f"{who}から{task}を頼まれ、{checked}あと、{verb}決め手になったのは何でしたか？"
                 question = f"{who}から{task}を頼まれ、{detail}あと、{answer}のはなぜですか？"

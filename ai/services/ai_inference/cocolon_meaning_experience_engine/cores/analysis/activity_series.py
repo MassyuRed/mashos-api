@@ -5,6 +5,7 @@ from .activity_times import (
     _TIME_TOPICS,
     TIME_EDGE,
     _by_setting,
+    _daily_comparison,
     _distinct_settings,
     _named,
     _read,
@@ -40,6 +41,8 @@ def compare(texts, topics):
     if (not all(s and s.purpose for s in scenes)
             or len({s.plain for s in scenes}) != 1):
         return
+    if any(s.day or s.household for s in scenes):
+        return _daily_comparison(scenes, topics)
     repeated = len({_time_key(s.when) for s in scenes}) != len(scenes)
     if repeated and not _distinct_settings(scenes, topics):
         return

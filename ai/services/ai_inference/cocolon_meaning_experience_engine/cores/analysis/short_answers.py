@@ -250,6 +250,16 @@ def _invitation_reason(text):
     return _INVITATION_SCHEDULE.fullmatch(text) or _INVITATION_REASON.fullmatch(text)
 
 
+_COOKING_REASON = re.compile(
+    r'(?:(?:家にある|残っている|手元の|冷蔵庫の)(?:食材|材料)(?:だけ)?で|買い物に行かずに)'
+    r'(?:作れそうだった|作れそうになかった|作れると思った|用意できそうだった)'
+    r'|(?:食材|材料)が(?:足りなかった|そろっていた|揃っていた|残っていた)'
+    r'|(?:家族|子ども)と一緒に食べたかった|(?:夕食|食事)の時間に(?:間に合いそうだった|間に合いそうになかった)')
+_MEAL_PRIORITY = re.compile(
+    r'(?:調理時間|調理にかかる時間|栄養(?:の)?バランス|栄養|家族の好み|家族の希望|食べたいもの|'
+    r'(?:家にある|残っている|手元の|冷蔵庫の)?食材|洗い物の少なさ|片付けのしやすさ|作りやすさ|費用|食費)')
+_MEAL_CUE = re.compile(
+    r'(?:食材の)?(?:消費期限|賞味期限|残りの量|残りの数|量|種類|鮮度|傷み具合|残り具合|下ごしらえの有無)')
 _CHORE_REASON = re.compile(
     r'(?:(?:自分の)?(?:仕事|用事|課題)が(?:終わっていなかった|残っていた|終わっていた)|'
     r'(?:先に済ませたい|別の)用事があった)')
@@ -363,6 +373,8 @@ def _record_reasons(question, text):
             return (_AVAILABLE_TIME.fullmatch(clause) or
                     (re.search(rf'{_DOCUMENT}の(?:確認|チェック)を頼まれ', question)
                      and _REVIEW_DEADLINE.fullmatch(clause)) or
+                    (re.search(r'から(?:料理|夕食作り|食事の準備)を頼まれ', question)
+                     and _COOKING_REASON.fullmatch(clause)) or
                     (re.search(r'(?:家事|掃除|片付け|洗濯|料理|食器洗い|夕食作り|食事の準備)を頼まれ', question)
                      and _CHORE_REASON.fullmatch(clause)) or
                     (re.search(r'(?:休日の?出勤|休日勤務|臨時出勤)を頼まれ', question)
@@ -412,7 +424,7 @@ def matches_reply_reason(decision, reason, label):
             return False
         title, _ = _invitation_wording(reply)
     elif (reply.kind == '依頼への返事' and reply.checked and label == '返事の決め手'
-          and (_CHORE_REASON.fullmatch(reason['title']) or _REVIEW_DEADLINE.fullmatch(reason['title']))):
+          and any(p.fullmatch(reason['title']) for p in (_CHORE_REASON, _REVIEW_DEADLINE, _COOKING_REASON))):
         action = '断った' if reply.act.startswith('断') else '引き受けた'
         title = f'{display_check(reply.task, reply.checked)}あと、{reply.task}を{action}'
     else:
@@ -560,7 +572,8 @@ def _same_limit_kind(old, new):
                for pattern in (_TASK_LIMIT, _YEN_LIMIT, _FREQUENCY, _ERRAND_COUNT, _SHIFT_PRIORITY, _MORNING_CHECK,
                                _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK,
                                _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK, _EXPECTATION_CHECK, _LEARNING_CHECK,
-                               _SHARE_CHECK, _CHORE_CHECK, _TOOLS_CHECK, _DEADLINE_CHECK, _DEADLINE_CHANGE))
+                               _SHARE_CHECK, _CHORE_CHECK, _TOOLS_CHECK, _DEADLINE_CHECK, _DEADLINE_CHANGE,
+                               _MEAL_CUE, _MEAL_PRIORITY))
 
 
 def _cue_items(value, checks):
@@ -802,6 +815,14 @@ def _single_theme(theme, question, text):
         cue = re.sub(r'(?:を大切にしたい|を大切にします|を重視します|が大切)$', '', value)
         if _cue_items(cue, _SHARE_CHECK):
             return '誰かと一緒に暮らすとしたら', '家事を分担するときに気を配りたいの', cue
+    if matches('meal', 'priority'):
+        cue = re.sub(r'を(?:基準にし|大切にし|重視し|優先し)(?:ます|たい)$', '', value)
+        if _cue_items(cue, _MEAL_PRIORITY):
+            return '食事の支度に時間をかけられないとき', '献立を決めるときに大切にしているの', cue
+    if matches('meal', 'cue'):
+        cue = re.sub(r'を(?:確認し|確かめ|見)(?:ます|たい)$', '', value)
+        if _cue_items(cue, _MEAL_CUE):
+            return '食事の支度に時間をかけられないとき', '献立を決める前に食材について確かめるの', cue
     if matches('deadlines', 'change') and _DEADLINE_CHANGE.fullmatch(value):
         return '締め切りの近い作業が重なったとき', '作業の順番を変えるの', value
     if matches('deadlines', 'priority'):
@@ -1117,7 +1138,8 @@ def structures(material, origins, occupied):
                 decision = f'{checked}あと、{decision}'
                 criterion = f'{checked}あと、{criterion}'
                 if (_AVAILABLE_TIME.fullmatch(reason) or _SHIFT_REASON.fullmatch(reason)
-                        or _CHORE_REASON.fullmatch(reason) or _REVIEW_DEADLINE.fullmatch(reason)):
+                        or _CHORE_REASON.fullmatch(reason) or _REVIEW_DEADLINE.fullmatch(reason)
+                        or _COOKING_REASON.fullmatch(reason)):
                     detail = f'{reason}からです。'
             elif action == _HOLD:
                 decision = f'{task}について返事を保留した'

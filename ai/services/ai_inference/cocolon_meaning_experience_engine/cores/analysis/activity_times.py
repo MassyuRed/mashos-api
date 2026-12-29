@@ -21,6 +21,11 @@ _TIME_TOPICS = ('仕事', '趣味', '学習', '健康', '生活', '恋愛', '人
 TIME_EDGE = '同じ活動をした時間とそのときの状況'
 _TIME = (r'朝|早朝|午前中?|昼|昼休み|午後|夕方|夜|寝る前|就寝前|起床後|'
          r'(?:朝食|昼食|夕食|出勤|出社|帰宅|仕事|授業|部活)(?:の)?(?:前|後|あと)')
+# These are dates and settings described by the writer. In particular,
+# 「休日」 does not establish that someone was off work on the date of entry.
+_DAY = re.compile(r'^(平日|休日|週末|休みの日|仕事のある日|仕事がある日|仕事がない日|'
+                  r'出勤する日|出勤日|出社する日|在宅勤務の日|春|夏|秋|冬|'
+                  r'晴れた日|晴れの日|曇りの日|雨の日|雨が降った日|雪の日)(?:には|は)、?')
 _AT = re.compile(rf'(?P<when>{_TIME})(?:に、?|、)(?P<task>[^。、]{{2,24}})')
 _DUTY = (r'(?:予定|用事|授業|仕事|会議|来客|約束|残業|部活)が(?:あった|入っていた)|'
          r'(?:時間|余裕|空き時間)が(?:あった|なかった|できた)|忙しかった')
@@ -32,6 +37,7 @@ _WISH = re.compile(
     r'(?:(?:忘れない|明るい|涼しい|静かな)うちに|早めに|ゆっくり|一人で)'
     r'(?:書き|読み|勉強し|練習し|集中し|済ませ|終わらせ|歩き|散歩し|休み)たかった')
 _TASKS = _ACTIVITIES + (
+    (r'(?:夕食|晩ご飯|夕飯|朝食|お弁当)を', '作った', '作りました'),
     (r'(?:散歩|運動|筋トレ|ストレッチ|洗濯|掃除|買い物|復習|予習)を?', 'した', 'しました'),
     (r'(?:英語|数学|国語|試験|資格試験)の勉強を', 'した', 'しました'),
 )
@@ -63,14 +69,23 @@ _PURPOSES = tuple((re.compile(pattern), verbs) for pattern, verbs in _PURPOSES)
 _WALK = ('散歩した', '散歩をした')
 _EXERCISE = _WALK + ('筋トレした', '筋トレをした', '運動した', '運動をした', 'ストレッチした', 'ストレッチをした')
 _MUSIC = ('弾いた', 'ピアノの練習をした', '練習した', '練習をした')
+_WASH = ('洗濯した', '洗濯をした')
+_CLEAN = ('掃除した', '掃除をした')
+_SHOP = ('買い物をした', '買い物した')
+_COOK = ('夕食を作った', '晩ご飯を作った', '夕飯を作った', '朝食を作った', 'お弁当を作った')
 _AIMS = (
+    (r'(?:日差しを浴び|雨が降る前に歩き)たかった', _WALK),
+    (r'(?:(?:帰宅後|夜|朝)の家事を減らし|早めに済ませ|家族が帰る前に終わらせ)たかった', _WASH + _CLEAN + _SHOP + _COOK),
+    (r'(?:(?:日が出ている|晴れている|明るい)うちに|夕方までに|外で)(?:洗濯物を)?乾かしたかった', _WASH),
+    (r'(?:混雑を避け|人混みを避け|空いているうちに済ませ|夕食の準備に間に合わせ|新鮮な食材を買い)たかった', _SHOP),
+    (r'(?:(?:家族|子ども)と一緒に|(?:帰って|帰宅して)すぐに?|温かいうちに)食べたかった', _COOK),
     (r'(?:気分転換を?し|気持ちを切り替え|リフレッシュし|体を動かし|運動不足を解消し)たかった', _EXERCISE),
     (r'(?:夕焼けを見|朝日を浴び|外の空気を吸い|暑さを避け|涼しい時間に歩き)たかった', _WALK),
     (r'(?:会議|打ち合わせ|発表|授業|試験|面接)に備えたかった', ('資料を読んだ', '教科書を読んだ')),
     (r'(?:理解を深め|内容を確認し|要点を押さえ|内容を把握し|予習し)たかった',
      ('資料を読んだ', '本を読んだ', '教科書を読んだ')),
     (r'(?:発表会|演奏会|本番|コンクール|レッスン)に備えたかった', _MUSIC),
-    (r'(?:家族|子ども|赤ちゃん|妹|弟|母|父)を起こしたくなかった', _MUSIC),
+    (r'(?:家族|子ども|赤ちゃん|妹|弟|母|父)を起こしたくなかった', _MUSIC + _WASH + _CLEAN),
 )
 _AIMS = tuple((re.compile(pattern), endings) for pattern, endings in _AIMS)
 
@@ -87,6 +102,11 @@ class _Moment:
     note: str
     explained: bool
     purpose: bool = False
+    day: str = ''
+
+    @property
+    def household(self):
+        return self.plain.endswith(_COOK + _CLEAN + _WASH + _SHOP)
 
     @property
     def action(self):
@@ -110,13 +130,16 @@ def _read(text):
     if not 6 <= len(text) <= 100:
         return
     body, actor = _ME.subn('', text.removesuffix('。'), count=1)
+    day = _DAY.match(body)
+    if day:
+        body = body[day.end():]
     wish = _WANTED.fullmatch(body)
     reason = None if wish else (_BEFORE.fullmatch(body) or _AFTER.fullmatch(body)
                                 or _EXPLANATION.fullmatch(body) or _CONSEQUENCE.fullmatch(body))
     purpose = False
     if reason:
         note, action = reason['reason'], reason['action']
-        purpose = bool(_aim(note))
+        purpose = bool(day or _aim(note))
         # A complete purpose such as 「集中して読みたかった」 can
         # follow the action too. Its verb must still match that action.
         if not _CONTEXT.fullmatch(note) and ('。' in body or not _WISH.fullmatch(note)):
@@ -139,7 +162,10 @@ def _read(text):
                 if purpose and not task.endswith(_aim(note)) and not any(
                         p.fullmatch(note) and task.endswith(ends) for p, ends in _PURPOSES):
                     return
-                return _Moment(timed['when'], task, hit[1] + polite, note, bool(reason) or purpose, purpose)
+                if day and not purpose:
+                    return
+                return _Moment(timed['when'], task, hit[1] + polite, note, bool(reason) or purpose, purpose,
+                               day[1] if day else '')
 
 
 def _time_key(when):
@@ -153,6 +179,8 @@ def comparison(explanations, topics=(None, None)):
     a, b = pair = tuple(_read(s) for s in explanations)
     if not a or not b or a.plain != b.plain:
         return
+    if a.day or b.day or (a.household and a.purpose and b.purpose):
+        return _daily_comparison(pair, topics)
     if _time_key(a.when) == _time_key(b.when):
         if not _distinct_settings(pair, topics):
             return
@@ -197,9 +225,79 @@ def _named(topic):
 
 
 def _timed_title(scene, topic):
+    if scene.day or (scene.household and scene.purpose):
+        lead = scene.day + 'の' if scene.day else ''
+        return lead + scene.action + (f'（{topic}）' if topic else '')
     if topic and topic not in ('仕事', '趣味', '学習'):
         return f'{scene.action}（{topic}）'
     return f'{topic}では{scene.action}' if topic else scene.action
+
+
+def _daily_comparison(scenes, topics):
+    # Keep the full group. Missing days, repeated circumstances and
+    # partial accounts cannot establish a change from one day to another.
+    days = [s.day for s in scenes]
+    aliases = {'出社する日': '出勤日', '出勤する日': '出勤日', '晴れた日': '晴れの日',
+               '仕事がある日': '仕事のある日', '雨が降った日': '雨の日', '休みの日': '休日'}
+    if (not all(s.purpose for s in scenes) or len({s.note for s in scenes}) != len(scenes)
+            or (any(days) and (not all(days) or len({aliases.get(d, d) for d in days}) != len(days)))):
+        return
+    if not any(days) and len({_time_key(s.when) for s in scenes}) != len(scenes):
+        if len(scenes) != 2 or not _distinct_settings(scenes, topics):
+            return
+        return _purposes(scenes, topics)
+    times = [(s.day + 'の' if s.day else '') + s.when for s in scenes]
+    titles = [_timed_title(s, t) for s, t in zip(scenes, topics, strict=True)]
+    labels = [f'{title}（{s.note}）' for title, s in zip(titles, scenes, strict=True)]
+    explicit_topics = len(set(topics)) > 1
+    headings = [f'{_named(t)}では、' if explicit_topics and t else '' for t in topics]
+    summaries = [f'{head}{s.note}ので、{time}に{s.polite}。'
+                 for head, time, s in zip(headings, times, scenes, strict=True)]
+    details = [f'{head}{time}に{s.polite}。{s.note}からです。' if head else
+               f'{time}に{s.plain}のは、{s.note}からです。'
+               for head, time, s in zip(headings, times, scenes, strict=True)]
+
+    def contrast(i, j):
+        a, b = scenes[i], scenes[j]
+        if headings[i] != headings[j]:
+            return details[i] + summaries[j]
+        if a.when == b.when:
+            return (f'{headings[i]}{a.day}も{b.day}も、{a.plain}のは{a.when}でした。'
+                    f'{a.day}は{a.note}からで、{b.day}は{b.note}からです。')
+        if a.day:
+            return (f'{headings[i]}{a.day}は{a.note}ので{a.when}に、'
+                    f'{b.day}は{b.note}ので{b.when}に{a.polite}。')
+        return (f'{a.note}ときは{times[i]}に、'
+                f'{b.note}ときは{times[j]}に{a.polite}。')
+
+    captions = [contrast(i, i + 1) for i in range(len(scenes) - 1)]
+    criterion = summaries[0]
+    parts = [criterion]
+    for i in range(1, len(scenes)):
+        line = (summaries if i % 2 == 0 else details)[i]
+        if headings[i] and topics[i - 1] == topics[i]:
+            line = line.removeprefix(headings[i])
+        parts.append(line)
+    brief = ''.join(parts)
+    detail = captions[0]
+    if len(scenes) == 3:
+        detail = details[0] + captions[1]
+    elif len(scenes) == 4:
+        detail += captions[2]
+    title = scenes[0].plain + '時間と理由'
+    if (len(title) > 40 or max(map(len, labels)) > 80 or max(map(len, captions)) > 160
+            or max(map(len, details + summaries)) > 120 or max(len(brief), len(detail)) > 360):
+        return
+    result = {'title': title, 'criterion': criterion, 'description': brief, 'detail': detail,
+              'labels': labels, 'contexts': [['行動の理由', s.note] for s in scenes]}
+    if len(scenes) == 2:
+        if len(brief) > 160:
+            return
+        result.update(edge=TIME_EDGE, choice_titles=titles, choice_summaries=summaries,
+                      flow_titles=titles, flow_summaries=details)
+    else:
+        result.update(titles=titles, summaries=summaries, details=details, captions=captions)
+    return result
 
 
 def _distinct_settings(scenes, topics):
@@ -331,16 +429,15 @@ def _pairs(material):
     from .activity_media import _one_topic
     by_task = defaultdict(list)
     for record, items, text, activity in source_entries(material, _read, open_plan=_WANT_LINK, separate=_read):
-        by_task[activity.plain].append(((record, items, text), _time_key(activity.when)))
+        by_task[activity.plain].append(((record, items, text), activity))
     for group in by_task.values():
         # Never select two convenient occurrences out of a longer sequence.
         if 2 <= len(group) <= 4:
             from .activity_series import compare
-            entries, times = zip(*group, strict=True)
-            # Broader category names contextualize an otherwise identical
-            # time only. Keep the existing labels for distinct times.
-            repeated = len(set(times)) < len(entries)
-            topics = tuple(_one_topic(material, e[0], allowed=_TIME_TOPICS) if repeated
+            entries, scenes = zip(*group, strict=True)
+            scoped = (any(s.day or s.household for s in scenes)
+                      or len({_time_key(s.when) for s in scenes}) < len(entries))
+            topics = tuple(_one_topic(material, e[0], allowed=_TIME_TOPICS) if scoped
                            else _one_topic(material, e[0]) for e in entries)
             reader = comparison if len(entries) == 2 else compare
             if reading := reader([e[2] for e in entries], topics):
