@@ -8,7 +8,7 @@ from __future__ import annotations
 import hashlib
 import re
 import unicodedata
-from itertools import pairwise
+from itertools import accumulate, pairwise
 
 from cocolon_meaning_experience_engine.piece_source import (
     SAVED_PIECE_PARAGRAPH_BREAK,
@@ -272,9 +272,33 @@ def _blocks(lines, breaks=()):
     return tuple(groups)
 
 
+# A return can separate the two halves of a name, or the name from
+# と旅行. Check that boundary only when the next words name a shared
+# activity. Keep a written relationship such as 明日 / 家族と旅行.
+_COMPANION = re.compile(
+    rf'(?P<label>友だち|{_POSSIBLE_NAME}|[一-龥々]{{2}}|[ぁ-ゖ]{{2,5}})'
+    r'(?=と(?:一緒に)?(?:旅行|映画|食事|ランチ|ご飯|ごはん|散歩|買い物|遊[びぶん]|出かけ|会[うえっいわ]|話[しすせ]|電話)|'
+    r'に(?:会[うえっいわ]|連絡|電話|話[しすせ]))')
+_GENERIC_COMPANION = re.compile(
+    r'(?:(?:昨日|今日|明日|今度|週末|来週|先週|今週|今夜|今朝)(?:は|も)?)?'
+    rf'(?:{_RELATION}|友だち|両親|親|祖父|祖母|祖父母|きょうだい|兄弟|姉妹|いとこ|みんな|仲間|クラスメイト|チームメイト)')
+
+
+def _split_companion(text: str, joined: str) -> bool:
+    pieces = text.split()
+    if len(pieces) < 2:
+        return False
+    cuts = set(accumulate(map(len, pieces[:-1])))
+    return any(not _GENERIC_COMPANION.fullmatch(m['label'])
+               and any(i in cuts for i in range(m.start() + 1, m.end() + 1))
+               for m in _COMPANION.finditer(joined))
+
+
 def private_note_details(text: str) -> bool:
     normalized = unicodedata.normalize('NFKC', text)
     joined = ''.join(normalized.split())
+    if _split_companion(normalized, joined):
+        return True
     if any(q in joined for q in '「『“"'):
         speaker_view = joined
         comparison = _COMPARISON.fullmatch(joined)
