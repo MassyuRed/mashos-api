@@ -3964,10 +3964,12 @@ def _decision_followup(thread, plan, parent_request_id, *, replay, replay_prompt
     if len(spans) != 1:
         from .feeling_sequence import active_repair
         from .asking_for_help import qualified_cue
+        from .declined_invitation import joined_reasons
         source = resolver.resolve_many(tuple(spans))
         if not ((count == 1 and isinstance(event, tuple) and split_listening_adverb(event, answers[0], source))
                 or (isinstance(event, OpenExperience) and (active_repair(event, answers, source)
-                                                          or qualified_cue(event, answers, source)))):
+                                                          or qualified_cue(event, answers, source)
+                                                          or joined_reasons(event, answers, source)))):
             return None
     focus = [n for n in plan.nuclei if n.source_span_ids == (spans[-1],)
              and n.source_fields == ('answer_text_private',) and n.semantic_frame.actor == 'current_user']
@@ -6095,6 +6097,14 @@ def _open_conversation_or_choice(thread, plan, *, parent_request_id, respect_con
             return bool(_SILENCE.match(action) and row.retention == 'required'
                         and row.grounding_kind == 'user_stated_relation'
                         and row.allowed_claim_scope == 'source_bounded_relation')
+        # The invitation and refusal can form one contrast in the action
+        # field. Keep that exact action, with the feelings in the memo.
+        if (experience and experience.reflection == 'mixed_relief'
+                and experience.task_verb == 'declined_invitation' and span is performed_span
+                and span.source_field == 'memo_action' and span.raw_text == action == experience.subject
+                and '誘われた' in action and row.kind == 'action'):
+            return (row.retention == 'required' and row.grounding_kind == 'user_stated_relation'
+                    and row.allowed_claim_scope == 'source_bounded_relation')
         # いつでも inside the other person's offer can be tagged as
         # a relation. Keep that exact span as context for the reaction.
         if (experience and experience.reflection == 'offered_words' and span is performed_span

@@ -34,8 +34,7 @@ _SINGLE = re.compile(
     _ME + rf'(?P<who>{_REQUESTER})(?:から|に)(?P<also>も)?(?P<task>{_TASK})' + _REQUEST)
 _NAMED_REPLY = re.compile(
     _ME + rf'(?P<who>{_REQUESTER})からの(?P<task>依頼|{_TASK})(?:を|は)、?' + _WHY + rf'(?P<reply>{_REPLY})')
-_SINGLE_REPLY = re.compile(
-    _ME + _WHY + rf'(?:(?P<task>{_TASK})(?:を|は)、?)?(?P<reply>{_REPLY})')
+_BARE_REPLY = re.compile(_ME + _WHY + rf'(?P<reply>{_REPLY})')
 _REASON = re.compile(
     r'(?:準備|練習|移動|勉強|作業)(?:を?する|に使える)?時間が(?:あった|なかった|取れた|取れなかった)'
     r'|(?:時間|経験|人手|体力)が(?:あった|なかった|足りなかった)'
@@ -83,6 +82,7 @@ class _Account:
     prior: str
     action: str
     work: str = ''
+    by_task: bool = False
 
     @property
     def topic(self):
@@ -91,7 +91,7 @@ class _Account:
 
     @property
     def key(self):
-        return self.who, self.work, tuple(sorted((d.task, d.answer) for d in self.decisions)), self.when, self.prior
+        return self.who, self.work, tuple(sorted((d.requester, d.task, d.answer) for d in self.decisions)), self.when, self.prior
 
     @property
     def count(self):
@@ -189,9 +189,20 @@ def read_request_group(text, *, allow_collective=False):
     return _Account(event['who'], rows[0], (*decisions.values(), last_decision), when, prior, last['reply'])
 
 
+def _task_reply(line, decisions):
+    if not (reply := _ANSWER.fullmatch(line)):
+        return
+    if (reply['when'] or reply['only'] or not reply['mark']
+            or reply['reply'].startswith('辞退') or reply['reason'] and reply['after']):
+        return
+    if reply['mark'] == 'も' and (not decisions or decisions[-1].answer != _answer(reply['reply'])):
+        return
+    return reply
+
+
 def _named_requests(rows):
-    # Two requests first, then two replies explicitly naming the requester.
-    # Bind on the person even if the replies are given in the reverse order.
+    # Two requests first, then two replies naming a person or a task.
+    # Never infer one answer by elimination.
     requests, decisions, actors = {}, [], set()
     for event in rows[:2]:
         item = _SINGLE.fullmatch(event)
@@ -203,19 +214,27 @@ def _named_requests(rows):
             actors.add(item['actor'])
     if len(set(requests.values())) != 2:
         return
+    by_task = False
     for line in rows[2:]:
-        reply = _NAMED_REPLY.fullmatch(line)
-        if not reply or reply['who'] not in requests:
+        if reply := _NAMED_REPLY.fullmatch(line):
+            who = reply['who']
+            reason = reply['reason'] or ''
+        elif reply := _task_reply(line, decisions):
+            by_task = True
+            who = next((k for k, v in requests.items() if v == reply['task']), '')
+            reason = reply['after'] or reply['reason'] or ''
+        else:
             return
-        task = requests.pop(reply['who'])
+        if who not in requests:
+            return
+        task = requests.pop(who)
         if reply['actor']:
             actors.add(reply['actor'])
-        reason = reply['reason'] or ''
         if (len(actors) != 1 or reply['task'] not in ('依頼', task)
                 or reason and not request_reason(reason)):
             return
-        decisions.append(_Decision(task, reason, _answer(reply['reply']), reply['who']))
-    return _Account('', rows[0], tuple(decisions), '', '', reply['reply'])
+        decisions.append(_Decision(task, reason, _answer(reply['reply']), who))
+    return _Account('', rows[0], tuple(decisions), '', '', reply['reply'], by_task=by_task)
 
 
 def read_requesters(text):
@@ -226,22 +245,41 @@ def read_requesters(text):
     if _SINGLE.fullmatch(rows[1]):
         return _named_requests(rows)
     people, tasks, actors, decisions = set(), set(), set(), []
+    all_named = True
     for event, answer in zip(rows[::2], rows[1::2]):
-        received, reply = _SINGLE.fullmatch(event), _SINGLE_REPLY.fullmatch(answer)
-        if not received or not reply or (not people and received['also']):
+        if not (received := _SINGLE.fullmatch(event)) or (not people and received['also']):
             return
         task, who = received['task'], received['who']
-        if (who in people or reply['task'] and task != reply['task']
+        # In 「私は時間があったので引き受けた」 the first は
+        # follows the writer, not the task. Prefer that complete reading.
+        bare = _BARE_REPLY.fullmatch(answer)
+        if bare and (not bare['reason'] or request_reason(bare['reason'])):
+            all_named = False
+            reply = bare
+            reason = reply['reason'] or ''
+        elif reply := _task_reply(answer, decisions):
+            if task != reply['task']:
+                return
+            reason = reply['after'] or reply['reason'] or ''
+        else:
+            return
+        if (who in people
                 or re.match(r'^(?:仮定|架空|訂正|以下|例文|前者|後者|両方|片方)', task)):
             return
         actors.update(a for a in (received['actor'], reply['actor']) if a)
         people.add(who)
         tasks.add(task)
-        reason = reply['reason'] or ''
-        if len(actors) != 1 or len(tasks) != 1 or reason and not _known_reason(reason):
+        if len(actors) != 1 or reason and not request_reason(reason):
             return
-        decisions.append(_Decision(who + 'からの依頼', reason, _answer(reply['reply'])))
-    return _Account('', rows[0], tuple(decisions), '', '', reply['reply'], work=task)
+        decisions.append(_Decision(task, reason, _answer(reply['reply']), who))
+    if len(tasks) == 2:
+        # Require both objects in the replies when switching tasks.
+        # A shared "also" or two bare verbs cannot identify two objects.
+        if received['also'] or not all_named:
+            return
+        return _Account('', rows[0], tuple(decisions), '', '', reply['reply'], by_task=True)
+    decisions = tuple(replace(d, task=d.requester + 'からの依頼', requester='') for d in decisions)
+    return _Account('', rows[0], decisions, '', '', reply['reply'], work=task)
 
 
 def _read(text):
@@ -428,12 +466,53 @@ def _settings(categories, labels, heading):
     # reason, an addressee or a decision. Re-read only the saved labels.
     contexts = ['', '']
     if categories:
-        contexts = [c[0] if c and len(c) == 1 and c[0] in _SETTINGS else '' for c in categories]
+        for i, labels_for_entry in enumerate(categories):
+            if not labels_for_entry:
+                continue
+            candidates = set(labels_for_entry)
+            if len(candidates) == 2:
+                candidates.discard('人間関係')
+            if len(candidates) == 1 and candidates.issubset(_SETTINGS):
+                contexts[i] = next(iter(candidates))
     elif labels:
         contexts = [next((c for c in _SETTINGS if label.startswith(c + 'で')), '') for label in labels]
         if heading and not any(contexts):
             contexts = [next((c for c in _SETTINGS if heading.startswith(c + 'で')), '')] * 2
     return contexts
+
+
+def _same_answers(pair, contexts, other):
+    """Show a different reason for a particular reply only when both were stated."""
+    a, b = pair
+    if (a.when or b.when or not all(contexts) or contexts[0] == contexts[1]
+            or not a.decisions[0].requester):
+        return
+    differences = [d for d in a.decisions if d.reason and other[d.task].reason
+                   and d.reason != other[d.task].reason]
+    if len(differences) != 1:
+        return
+    target, = differences
+    stable = next(d for d in a.decisions if d != target)
+    if stable.reason or other[stable.task].reason:
+        return
+    label = f'{target.requester}から頼まれた{target.task}'
+    also = f'{stable.requester}から頼まれた{stable.task}'
+    criterion = f'{label}は二度とも{target.polite}。'
+    titles, summaries, reasons = [], [], []
+    clauses = []
+    for decision, setting in zip((target, other[target.task]), contexts, strict=True):
+        titles.append(f'{setting}で{label}を{target.answer}')
+        summaries.append(f'{setting}では、{decision.reason}ので{label}を{target.polite}。{also}は{stable.polite}。')
+        reasons.append([target.task + 'を' + target.answer + '理由', decision.reason])
+        clauses.append(f'{setting}では{decision.reason}から')
+    brief = criterion + '、'.join(clauses) + f'です。{also}は、二度とも{stable.polite}。'
+    detail = (f'{also}は二度とも{stable.polite}。{label}を二度とも{target.answer}理由は、'
+              f'場面によって違いました。{clauses[0]}で、{clauses[1]}です。')
+    if max(map(len, titles)) > 52 or max(map(len, summaries)) > 160 or len(brief) > 160:
+        return
+    return dict(title=f'{label}を{target.answer}理由', criterion=criterion, description=brief,
+                detail=detail, labels=titles, choice_titles=titles, choice_summaries=summaries,
+                flow_titles=titles, flow_summaries=summaries, contexts=reasons)
 
 
 def _contextual_pair(pair, contexts):
@@ -445,11 +524,14 @@ def _contextual_pair(pair, contexts):
     other = {d.task: d for d in b.decisions}
     changed = [d for d in a.decisions if d.answer != other[d.task].answer]
     if not changed:
-        return
+        return _same_answers(pair, contexts, other)
     same = contexts[0] == contexts[1]
     setting = contexts[0] + 'で' if same and contexts[0] else ''
     leads = [c + 'では、' if c and not same else '' for c in contexts]
     named = bool(a.decisions[0].requester)
+    # Maps already saved with person-only replies must reproduce the
+    # exact heading, labels and description used at admission.
+    by_task = a.by_task or b.by_task
     subjects = 'と'.join(d.task for d in a.decisions)
     title = setting + (a.who + 'から' if a.who and a.who == b.who else '') + subjects + 'を頼まれたときの返事'
     initial = any(row.when for row in pair)
@@ -460,7 +542,9 @@ def _contextual_pair(pair, contexts):
         criterion = f'どちらのときも、最初は{subjects}を引き受けました。'
     elif len(changed) == 1:
         kept = next(d for d in a.decisions if d not in changed)
-        criterion = f'{kept.task}は二度とも{kept.polite}。'
+        actor = f'{kept.requester}から頼まれた' if by_task else ''
+        place = setting + 'は、' if by_task and setting else ''
+        criterion = f'{place}{actor}{kept.task}は二度とも{kept.polite}。'
     elif all(len({d.answer for d in row.decisions}) == 1 for row in pair):
         criterion = f'{subjects}を両方とも引き受けたときと、両方とも断ったときがありました。'
     else:
@@ -497,9 +581,15 @@ def _contextual_pair(pair, contexts):
             if not first.reason and not last.reason and first.answer != last.answer:
                 summary = f'{lead}{one}を引き受け、{two}を断りました。'
             node = f'{lead}{one}を{first.answer}／{two}を{last.answer}'
-            if len(changed) == 1 and not kept.reason and not other[kept.task].reason and not named:
+            if by_task and setting:
+                summary = f'{setting}は、' + summary
+                node = f'{setting}は、' + node
+            if len(changed) == 1 and not kept.reason and not other[kept.task].reason and (not named or by_task):
                 decision = next(d for d in row.decisions if d.task == changed[0].task)
-                brief = f'{lead}{decision.because}{row.who}から頼まれた{decision.task}を{decision.polite}。'
+                if by_task:
+                    brief = f'{lead}{decision.requester}から頼まれた{decision.task}は、{decision.because}{decision.polite}。'
+                else:
+                    brief = f'{lead}{decision.because}{row.who}から頼まれた{decision.task}を{decision.polite}。'
                 reasons.append([f'{decision.task}を{decision.answer}理由', decision.reason]
                                if decision.reason else [REQUESTS_EDGE, summary])
             else:
@@ -533,15 +623,27 @@ def _contextual_pair(pair, contexts):
         right = other[left.task]
         if time := _time_contrast(pair):
             contrast = f'{left.task}の返事を分けたのは、{time}でした。'
-            if (not named and same and a.who == b.who and kept.answer == '引き受けた'
+            if ((not named or by_task) and same and a.who == b.who and kept.answer == '引き受けた'
                     and not kept.reason and not other[kept.task].reason):
                 yes, no = sorted((left, right), key=lambda d: d.answer == '断った')
-                brief = (criterion + f'{left.task}は、{no.reason}ときは断り、'
+                actor = f'{left.requester}から頼まれた' if named else ''
+                brief = (criterion + f'{actor}{left.task}は、{no.reason}ときは断り、'
                          f'{yes.reason}ときは引き受けました。')
+                if by_task:
+                    contrast = f'{left.requester}から{left.task}を頼まれたときは、{time}で返事が変わりました。'
                 detail = (criterion + contrast + f'{no.reason}ときは{kept.task}だけを引き受け、'
                           f'{yes.reason}ときは{left.task}も引き受けました。')
             else:
                 detail = criterion + contrast + ''.join(details)
+        elif by_task and not same and all(contexts) and not kept.reason and not other[kept.task].reason:
+            yes, no = sorted(range(2), key=lambda i: (left, right)[i].answer == '断った')
+            accepted, declined = (left, right)[yes], (left, right)[no]
+            topic = f'{left.requester}から頼まれた{left.task}'
+            brief = (criterion + f'{topic}は、{contexts[no]}では{declined.because}断り、'
+                     f'{contexts[yes]}では{accepted.because}引き受けました。')
+            detail = criterion + f'一方、{topic}への返事は場面によって違いました。'
+            for i, d in enumerate((left, right)):
+                detail += f'{contexts[i]}で{d.answer}のは、{d.reason}からです。' if d.reason else f'{leads[i]}{d.polite}。'
         elif (not named and left.reason and right.reason and not kept.reason and not other[kept.task].reason
               and (a.who != b.who or not same)):
             detail = criterion

@@ -1847,7 +1847,9 @@ def _job_focus_or_question(intent):
     uncredited = set()
     outstanding = None
     interrupted = False
+    immediate = None
     for line, writer in lines:
+        previous, immediate = immediate, None
         if writer is None:
             reply = _JOB_ANSWER.fullmatch(line)
             key = _which_job(jobs, reply['person'], reply['role'])
@@ -1868,7 +1870,19 @@ def _job_focus_or_question(intent):
                 if key in jobs or name in retired:
                     return None
                 jobs[key] = None
+            # A bare verb may refer only to the single request immediately
+            # before it, in a first-person account outside dialogue.
+            if not dialogue and re.fullmatch(_JOB_NAME, group['roles']) and list(jobs.values()).count(None) == 1:
+                immediate = (group['person'], group['roles'], line.startswith('私は'))
             continue
+        if previous and (short := re.fullmatch(
+                r'(私は、?)?(引き受けた|引き受けました|断った|断りました|保留した|保留しました|断ると決めた)', line)):
+            who, name, own = previous
+            if not (own or short[1]):
+                return f'{who}から頼まれた{name}について、ご自身はどう返事をしましたか？'
+            # Use the same decision, correction and goal checks as a named
+            # reply, keeping the original session evidence untouched.
+            line = f'私は{who}からの{name}を{short[2]}'
         if change := _JOB_CHANGE.fullmatch(line):
             old = _which_job(jobs, change['person'], change['old'])
             if not old or change['new'] in retired or (old[0], change['new']) in jobs:

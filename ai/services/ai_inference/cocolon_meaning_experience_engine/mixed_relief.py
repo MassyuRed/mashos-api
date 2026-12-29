@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 
-from . import asking_for_help, feeling_sequence, purchase_outlook, handover_feelings
+from . import declined_invitation, asking_for_help, feeling_sequence, purchase_outlook, handover_feelings
 from .observation_setting import _single_setting
 from .spoken_words import _PERSON, _person, _bound
 
@@ -51,7 +51,8 @@ def _parse(memo, action):
 
 
 def read(current):
-    return _parallel(current) or asking_for_help.read(current) or feeling_sequence.read(current) or purchase_outlook.read(current) or handover_feelings.read(current)
+    return (_parallel(current) or declined_invitation.read(current) or asking_for_help.read(current)
+            or feeling_sequence.read(current) or purchase_outlook.read(current) or handover_feelings.read(current))
 
 
 def _parallel(current):
@@ -88,6 +89,8 @@ def _event(event, setting=''):
 
 
 def experience(memo, action):
+    if absence := declined_invitation.experience(memo, action):
+        return absence
     if request := asking_for_help.experience(memo, action):
         return request
     if handover := handover_feelings.experience(memo, action):
@@ -108,6 +111,8 @@ def experience(memo, action):
 
 
 def prompt(scene, rows):
+    if scene.task_verb == 'declined_invitation':
+        return declined_invitation.prompt(scene, rows)
     if scene.task_verb == 'asking_for_help':
         return asking_for_help.prompt(scene, rows)
     if scene.task_verb == "handover":
@@ -153,6 +158,8 @@ def _material(source):
 
 
 def messages(source):
+    if absence := declined_invitation.messages(source):
+        return absence
     if request := asking_for_help.messages(source):
         return request
     if handover := handover_feelings.messages(source):
@@ -259,6 +266,8 @@ def _past(source, event, feelings):
 
 
 def receive(source, draft):
+    if absence := declined_invitation.receive(source, draft):
+        return absence
     if request := asking_for_help.receive(source, draft):
         return request
     if handover := handover_feelings.receive(source, draft):
@@ -317,6 +326,8 @@ def receive(source, draft):
 
 def chart(current, reply, comparison, score):
     """The service stores this separately and withdraws it with the chart evidence."""
+    if absence := declined_invitation.chart(current, reply, comparison, score):
+        return absence
     if request := asking_for_help.chart(current, reply, comparison, score):
         return request
     if handover := handover_feelings.chart(current, reply, comparison, score):

@@ -2057,6 +2057,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
     cue_prefix = ()
     if experience_focus and allow_weighing_revisions and len(spans) in (2, 3) and not adverb:
         from .asking_for_help import qualified_cue
+        from .declined_invitation import joined_reasons
         from .emlis_question import open_experience
         from .feeling_sequence import active_repair as local_repair
         fields = thread.original.normalized_current_input
@@ -2067,7 +2068,7 @@ def _prepare_answer(thread, original, *, legacy_unknown_replacement_time=False, 
                                       issued_prompt=issued[0].prompt_private)
             active_repair = local_repair(pending, words, spans)
             if (pending and pending.prompt == issued[0].prompt_private
-                    and qualified_cue(pending, words, spans)):
+                    and (qualified_cue(pending, words, spans) or joined_reasons(pending, words, spans))):
                 # "まだ分からない。でも、…" leaves the cause open. Keep
                 # every span as evidence for the detail the writer did give.
                 cue_prefix, spans = spans[:-1], spans[-1:]

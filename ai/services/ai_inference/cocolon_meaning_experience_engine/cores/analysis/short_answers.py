@@ -586,7 +586,13 @@ def _same_limit_kind(old, new):
                                _GAP_CHECK, _MORNING_CHANGE, _COMMUNITY_DETAIL, _WEATHER_CHECK, _REVIEW_CHECK,
                                _PAYMENT_CHECK, _TRIP_CHECK, _FOOD_CHECK, _BOOK_CHECK, _EXPECTATION_CHECK, _LEARNING_CHECK,
                                _SHARE_CHECK, _CHORE_CHECK, _TOOLS_CHECK, _DEADLINE_CHECK, _DEADLINE_CHANGE,
-                               _MEAL_CUE, _MEAL_PRIORITY, _EXERCISE_PRIORITY))
+                               _MEAL_CUE, _MEAL_PRIORITY, _EXERCISE_PRIORITY, _FAVOR_CRITERION))
+
+
+_FAVOR_CRITERION = re.compile(
+    r'(?:(?:自分の)?担当(?:の範囲)?(?:に入るか|か)|(?:準備|作業|練習)(?:する|に使える)時間が(?:ある|取れる)か|'
+    r'(?:先約|予定|家族との約束)と重ならないか|(?:自分(?:が|も))?(?:経験を積める|やってみたい|無理なく引き受けられる)か)'
+    r'(?:どうか)?')
 
 
 def _cue_items(value, checks):
@@ -619,13 +625,14 @@ def _theme(theme, question, text):
                 return revised
             return
         terms = (_cue_items(previous[2], _BOOK_CHECK) or _cue_items(previous[2], _SHARE_CHECK)
+                 or _cue_items(previous[2].replace('と、', 'と'), _FAVOR_CRITERION)
                  or previous[2].split('と'))
         if len(terms) != 2 or terms.count(old) != 1 or new in terms:
             return
         if read(old) != (*previous[:2], old) or read(new) != (*previous[:2], new):
             return
         terms[terms.index(old)] = new
-        return read('と'.join(terms))
+        return read(('と、' if 'と、' in previous[2] else 'と').join(terms))
 
     return _last_answer(text, read, revise=revise)
 
@@ -935,7 +942,7 @@ def _single_theme(theme, question, text):
             return '人から頼み事を受けたとき', '返事の前に相手に確認したいこと', topic['topic']
     if matches('favors', 'priority') and (
             _CRITERION.fullmatch(value) or _SHIFT_PRIORITY.fullmatch(value)
-            or re.fullmatch(r'(?:自分(?:が|も))?(?:経験を積める|やってみたい|無理なく引き受けられる)か(?:どうか)?', value)):
+            or _cue_items(value.replace('と、', 'と'), _FAVOR_CRITERION)):
         return '頼み事への返事', '引き受けるかどうかの決め手', value
     # Keep a question about the weather separate from an actual forecast,
     # and a planned trip separate from an invitation already answered.
