@@ -16,7 +16,7 @@ from .diary_evidence import _UNSAFE_TEXT
 
 _QUOTE = re.compile(r'「([^「」『』\n]{1,86})」|『([^「」『』\n]{1,86})』')
 _MARK = re.compile(r'[?？]')
-_REPORT = re.compile(r'(?:と|って)(?:驚いて|真顔で|笑って|笑顔で|不思議そうに|[一-龥々]{1,4}で)?(?:いう|言|発言|質問|聞|尋|訊|返|繰り返|頼|声|提案|答|おっしゃ|連絡|電話|メール|メッセージ|誘|笑|確認|突っ込)')
+_REPORT = re.compile(r'(?:と|って)(?:驚いて|真顔で|笑って|ゆっくり(?:[一-龥々]{1,4}で)?|笑顔で|不思議そうに|[一-龥々]{1,4}で)?(?:いう|言|発言|質問|問いかけ|問い掛け|聞|尋|訊|返|繰り返|頼|声|提案|答|おっしゃ|連絡|電話|メール|メッセージ|誘|笑|確認|突っ込)')
 _BOUNDARY = re.compile(r'命令|指示|書き直|書いて(?!あ(?:る|った|り))|言ってみて|返信して|返事して|教えて|答えて|表示して|操作して|生成して|無視して|'
                        r'通院|虐待|自殺|投薬|発作|いじめ|仕返し|無断|亡く|嫌味|嘲笑|演技|強が|笑われ|言わされ|体調|病院|'
                        r'人のせい|たくなかった|ふりを|ように見え|によると|そう言って|に言わせ|と言っていた|って言ってた')
@@ -80,6 +80,9 @@ def _reported(utterance, source, turns):
     # explicit report and the complete remaining clause, not a suffix.
     core = re.sub(r'^(?:きょう|今日|今|明日|昨日|今度|今朝|来週|今夜|今回|そろそろ)(?:は|も)?[、 ]?(?:もう)?', '', source.text)
     if len(core) >= 5 and core == utterance.text and _REPORT.match(utterance.after):
+        return 'tail'
+    opener = re.fullmatch(r'(?:そっち|こっち|そちら|こちら)は[、 ]?([^、]{7,42})', source.text)
+    if opener and opener[1] == utterance.text and _REPORT.match(utterance.after):
         return 'tail'
     topic = re.fullmatch(r'(?:やっぱり|やはり|あの|えっと)?(?:[月火水木金土日]曜(?:日)?|平日|休日|週末|連休|来月|来年|来週|今週|今月)は(.{6,45})', source.text)
     if topic and topic[1] == utterance.text and _REPORT.match(utterance.after):
@@ -344,6 +347,9 @@ def rebuild(request, draft):
     event, memo = current.get('memo_action') or '', current.get('memo') or ''
     if not 8 <= len(memo) <= 240 or len(event) > 640:
         return None
+    from .diary_link import read
+    if direct := read(current, draft, declined=True):
+        return direct
     if _guarded(event, memo):
         return _reported_boundary(event, memo, set(current['emotions']), draft)
     if not dialogue_only(event, draft):
@@ -783,7 +789,7 @@ def _reported_boundary(event, memo, moods, draft):
         if (re.fullmatch(r'(?:ほか|他|周り|まわり)(?:の(?:子|人|友だち|友達|みんな)(?:たち)?)?(?:まで|も).{2,26}(?:の|こと)が'
                          r'(?:地味に|けっこう|いちばん|一番|思ったより)?(?:こたえた|堪えた|悲しかった|つらかった|辛かった)', last)
                 and _personal(last)):
-            return f'「{last}」。直接やりとりした相手の言葉に加えて、周りの反応もこたえたんですね。'
+            return f'「{last}」。やめてほしいと伝えたとき、周りがどう応じたかも、心に残っているんですね。'
         return None
     # "Laughed off as a joke" describes the earlier reception of
     # a topic. It does not retract the writer's own closing wish.
@@ -802,5 +808,13 @@ def _reported_boundary(event, memo, moods, draft):
                 and re.search('「' + re.escape(conditional[2]) + r'[？?]」(?:と|って)', draft)
                 and _narration(draft) is not None
                 and not re.search(r'(?:です|ました|ます|ません|でしょう)か。', _narration(draft))):
+            # A change in who raised the subject requires both speakers
+            # to be identifiable, and the topic itself to match.
+            topic = re.match(r'(.{2,16}?)話[、を](?:こっち|こちら|自分|私)から(?:振る|する|出す)たびに', parts[-2])
+            actor = re.search(r'(?:^|[、。])(?:彼|彼女|夫|妻|兄|姉|弟|妹|友達|友人)が[^がは「」]{0,14}$', event.split('「')[0])
+            if (topic and actor and '「' in event and conditional[1].startswith(topic[1][:-1])
+                    and topic[1].endswith(("む","る","く","す")) and len(topic[1]) >= 4 and not re.search('もし|例えば|夢|たぶん|かも|らしい|と聞いた', event)):
+                return (f'こちらから話すたびに冗談で流されていたことが、今回は相手のほうから話に出たんですね。'
+                        f'「{last}」。そのひと言の弾みが、Emlisにも伝わってきます。')
             return f'これまでは冗談で流されていたんですね。「{last}」というひと言から、今その話を続けたいお気持ちが伝わります。'
     return None
