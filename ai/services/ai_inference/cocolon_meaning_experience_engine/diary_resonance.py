@@ -267,6 +267,9 @@ def receive(request, draft: str) -> str | None:
                 return scene
         if scene := _remembered_words(current, draft) or _without_strength(current, draft):
             return scene
+        from .diary_possibility import review as review_alternatives
+        if scene := review_alternatives(current, draft):
+            return scene
         if scene := mixed_turn(current, draft):
             return scene
         from .personal_progress import period_reply

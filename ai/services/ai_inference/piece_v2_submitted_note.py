@@ -393,7 +393,7 @@ def _split_companion(text: str, joined: str) -> bool:
                for m in _COMPANION.finditer(joined))
 
 
-def private_note_details(text: str) -> bool:
+def private_note_details(text: str, *, line_view: str = '') -> bool:
     normalized = unicodedata.normalize('NFKC', text)
     joined = ''.join(normalized.split())
     if _split_companion(normalized, joined) or visible_private_detail(normalized):
@@ -416,7 +416,14 @@ def private_note_details(text: str) -> bool:
             return True
     # All-kana おつかれさま is a greeting only within a whole, verified
     # reaction. Never exempt a name ending in さま by suffix alone.
-    if 'おつかれ' in normalized and _written_reactions(tuple(filter(str.strip, normalized.splitlines()))):
+    # Joining lines can erase the only boundary between two reactions.
+    # Keep that evidence for the greeting only, never for the other scans.
+    reactions = normalized
+    if 'おつかれ' in normalized and line_view:
+        candidate = unicodedata.normalize('NFKC', line_view)
+        if ''.join(candidate.split()) == joined:
+            reactions = candidate
+    if 'おつかれ' in normalized and _written_reactions(tuple(filter(str.strip, reactions.splitlines()))):
         normalized = normalized.replace('おつかれ', 'お疲れ')
         joined = ''.join(normalized.split())
     return any(_IDENTIFIER.search(view) or _PRIVATE_REQUEST.search(view)
@@ -424,12 +431,12 @@ def private_note_details(text: str) -> bool:
                for view in (normalized, joined, joined.translate(_UNQUOTE)))
 
 
-def _clear(text):
+def _clear(text, *, line_view=''):
     check_existing_detectors(text)
     normalized = unicodedata.normalize('NFKC', text)
     relations = _FAMILY.sub(r'\g<prefix>\g<role>', normalized)
     # Recheck e.g. an illness attributed to お母さん as attributed to 母.
-    if review_piece_source_text(text).decision != 'unchanged' or private_note_details(text):
+    if review_piece_source_text(text).decision != 'unchanged' or private_note_details(text, line_view=line_view):
         return False
     if relations != normalized and (review_piece_source_text(relations).decision != 'unchanged'
                                     or private_note_details(relations)):
@@ -483,7 +490,7 @@ def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) 
                 if short.body_blocks != lines or not paired_daily_lines(lines):
                     return None
         _selected_feeling_bindings(source, (), ())
-        if not _clear(raw) or not _clear(''.join(original_lines)):
+        if not _clear(raw) or not _clear(''.join(original_lines), line_view=raw):
             return None
         if creator:
             if unicodedata.normalize('NFKC', ''.join(raw.split())).count(creator['label']) != 1:
@@ -494,7 +501,7 @@ def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) 
             lines = (first, *lines[1:])
         blocks = _blocks(lines, () if previous_layout else breaks)
         text = '\n\n'.join(blocks)
-        if not _clear(text) or not _clear(''.join(text.split())):
+        if not _clear(text) or not _clear(''.join(text.split()), line_view=text):
             return None
         artifact = PieceArtifact(blocks, text, hashlib.sha256(text.encode()).hexdigest(),
                                  'short_essay', ('short_essay',))
