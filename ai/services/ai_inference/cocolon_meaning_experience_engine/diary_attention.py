@@ -47,7 +47,7 @@ def _narration(text):
     return None if closing else ''.join(outside)
 
 
-def reading(writer, *, check_intent=False, review_dates=False, align=False, postcheck=False):
+def _source_fields(writer):
     if (not isinstance(writer, dict) or writer.get('schema_version') != 'source_grounded_active_meaning.v1'
             or set(writer) - {'schema_version', 'records', 'source_context_version', 'user_frame_feedback'}
             or writer.get('user_frame_feedback') or len(writer.get('records') or []) != 1
@@ -84,6 +84,17 @@ def reading(writer, *, check_intent=False, review_dates=False, align=False, post
         return None
     if not moods or not set(moods) <= {'喜び', '悲しみ', '怒り', '不安', '平穏'}:
         return None
+    return fields, moods
+
+
+def reading(writer, *, check_intent=False, review_dates=False, align=False, postcheck=False):
+    source = _source_fields(writer)
+    if not source:
+        return None
+    return _read(*source, check_intent=check_intent, review_dates=review_dates, align=align, postcheck=postcheck)
+
+
+def _read(fields, moods, *, check_intent, review_dates, align, postcheck):
     raw = '\n'.join(fields.values())
     # Only a separate post-generation check can inspect a short exchange
     # or mixed anxiety after verifying both fields and their metadata.
@@ -185,7 +196,7 @@ def is_diary(messages):
     return len(messages) == 2 and messages[0]['content'].startswith(_OPENING)
 
 
-def bound_reading(request, *, check_intent=False, review_dates=False, align=False, postcheck=False):
+def _bound_source(request):
     """Resolve a single current diary, even if another prompt had priority."""
     if (not request.writer_material_json or request.eius_reread
             or request.eius_context_json or request.eius_record_ids):
@@ -196,17 +207,34 @@ def bound_reading(request, *, check_intent=False, review_dates=False, align=Fals
                                   'watashi_map_reception', 'kokoro_comparison')):
         return None
     writer = json.loads(request.writer_material_json)
-    plan = reading(writer, check_intent=check_intent, review_dates=review_dates, align=align, postcheck=postcheck)
-    if not plan:
+    validated = _source_fields(writer)
+    if not validated:
         return None
     current = source.get('current') or {}
     record = writer['records'][0]
-    fields = {item['field_path']: item['text'] for item in record['active_fields']}
+    fields, _ = validated
     if (any((current.get(k) or '') != fields.get(k, '') for k in ('memo', 'memo_action'))
             or any(current.get(k) != record['metadata'].get(k)
                    for k in ('category', 'emotions', 'emotion_details'))):
         return None
-    return plan, writer, current
+    return writer, current, validated
+
+
+def bound_exchange(request):
+    """Only for re-reading an explicitly quoted conversation, never for generation."""
+    bound = _bound_source(request)
+    if bound and (bound[1].get('memo_action') or '').count('「') >= 2:
+        return bound[1]
+    return None
+
+
+def bound_reading(request, *, check_intent=False, review_dates=False, align=False, postcheck=False):
+    bound = _bound_source(request)
+    if not bound:
+        return None
+    writer, current, validated = bound
+    plan = _read(*validated, check_intent=check_intent, review_dates=review_dates, align=align, postcheck=postcheck)
+    return (plan, writer, current) if plan else None
 
 
 def guide(messages, request):

@@ -198,13 +198,15 @@ _REASON_COUNT = re.compile(
     rf'(?P<count>{_TWO}|{_THREE}|{_FOUR})(?:あります|ありました|ある|です|でした)?[。\n]\s*')
 _REASON_CLAUSE = rf'(?P<literal>(?P<reason>{_PAIR_REASON})から(?:です|だ|なんです)?(?:。|$))'
 _INDEXED = re.compile(rf'(?P<index>{_INDEX})[はが]、?' + _REASON_CLAUSE)
-_CITED_REASON = rf'「(?P<old>{_PAIR_REASON}。?)」'
+_CITATION = rf'{_PAIR_REASON}。?'
+_CITED_REASON = rf'「(?P<old>{_CITATION})」'
+_CITED_PART = r'(?:の(?:方|ほう|理由|部分))?'
 _REPLACE_REASON = re.compile(
     rf'(?:{_REVISION}\s*(?P<index>{_INDEX})は、?|'
     rf'(?:{_REVISION})?\s*{_CITED_REASON}(?:では|じゃ)なく(?:て)?、?)' + _REASON_CLAUSE)
 _EDIT_END = r'(?:ます|た|ました|てください)(?:。|$)'
 _QUOTED_CHANGE = re.compile(
-    rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|{_CITED_REASON}(?:の(?:方|ほう|理由|部分))?)'
+    rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|{_CITED_REASON}{_CITED_PART})'
     rf'(?:だけ)?を、?「(?P<literal>{_PAIR_REASON})」'
     r'(?:に|と)(?:訂正し|修正し|変更し)' + _EDIT_END)
 _UNDO_REASON = re.compile(
@@ -229,14 +231,15 @@ _QUOTED_EDIT = re.compile(
     r'[」』](?:の(?:方|ほう|理由|部分))?(?:だけ)?[をは]?、?\s*'
     r'(?:取り消|取消|撤回|取り下げ|(?:では|じゃ)なく|[「『]|(?:に|と)(?:訂正|修正|変更))')
 _ORDINAL = rf'(?:{"|".join(_FOUR_INDICES)})(?:の理由)?'
+_GROUP_ITEM = rf'(?:{_ORDINAL}|「{_CITATION}」{_CITED_PART})'
 _GROUP_DROP = re.compile(
-    rf'(?P<positions>{_ORDINAL}(?:[、と]{_ORDINAL}){{1,3}})(?:だけ)?[をは]?、?'
+    rf'(?P<positions>{_GROUP_ITEM}(?:[、と]{_GROUP_ITEM}){{1,3}})(?:だけ)?[をは]?、?'
     r'(?:取り消し|取消し|撤回し|取り下げ)(?:ます|た|ました|て(?:ください|ほしい(?:です)?))。?')
 _DROP_REASON = re.compile(
     rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|'
     rf'(?P<both>{_TWO}とも|両方(?:の理由)?|どちらも)|(?P<three>{_THREE}とも)|(?P<four>{_FOUR}とも)|'
     rf'(?P<all>(?:理由[はを])?(?:全部|全て|すべて))|'
-    rf'{_CITED_REASON}(?:の(?:方|ほう|理由|部分))?)'
+    rf'{_CITED_REASON}{_CITED_PART})'
     r'(?:だけ)?[はを]?、?(?:取り消し|取消し|撤回し|取り下げ)'
     r'(?:ます|た|ました|て(?:ください|ほしい(?:です)?))(?:。|$)')
 # Each speaker must name their own choice. A trailing correction after
@@ -334,22 +337,30 @@ def _listed_reasons(choice, text):
         rest = rest[item.end():].lstrip()
     if not rest:
         return (action, tuple(item.reason for item in items.values())), text
+
+    def position(ordinal, old):
+        if old:
+            matched = [i for i, item in items.items() if item.matches_quote(old)]
+            return matched[0] if len(matched) == 1 else None
+        return next((i for i, label in enumerate(indices)
+                     if re.fullmatch(label + r'(?:の理由)?', ordinal)), None)
+
     # Keep each ordinal's own literal history within this note. "One step
     # back" is not necessarily the initial wording. No earlier record or
     # other speaker may supply a missing reason.
     history = {i: [] for i in items}
     last = None
     while rest:
-        # A final list of withdrawals names original positions together.
-        # Validate every position before removing any. After a previous
-        # deletion the numbering may refer to the surviving list instead.
+        # Resolve all references against the same active reasons before
+        # removing any. After a deletion only exact quotes are unambiguous
+        # in a group, since the surviving reasons may have been renumbered.
         if group := _GROUP_DROP.fullmatch(rest):
-            if len(items) != len(indices):
-                return None
             positions = set()
-            for ordinal in re.findall(_ORDINAL, group['positions']):
-                index = next((i for i, label in enumerate(indices)
-                              if re.fullmatch(label + r'(?:の理由)?', ordinal)), None)
+            for reference in re.findall(_GROUP_ITEM, group['positions']):
+                cited = re.match(_CITED_REASON, reference)
+                if not cited and len(items) != len(indices):
+                    return None
+                index = position(reference, cited and cited['old'])
                 if index not in items or index in positions:
                     return None
                 positions.add(index)
@@ -370,17 +381,10 @@ def _listed_reasons(choice, text):
             if rest or any(drop[key] and len(items) != n for n, key in enumerate(('both', 'three', 'four'), 2)):
                 return None
             return None, drop[0]
-        old = edit.groupdict().get('old')
-        if old:
-            matched = [i for i, item in items.items() if item.matches_quote(old)]
-            if len(matched) != 1:
-                return None
-            index = matched[0]
-        elif undo and not undo['index']:
+        if undo and not undo['index']:
             index = last
         else:
-            index = next((i for i, label in enumerate(indices)
-                          if re.fullmatch(label + r'(?:の理由)?', edit['index'])), None)
+            index = position(edit['index'], edit.groupdict().get('old'))
         if undo or restore:
             if not history.get(index):
                 return None
