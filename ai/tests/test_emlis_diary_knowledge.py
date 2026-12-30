@@ -130,3 +130,43 @@ def test_bound_to_original_and_eius_history_guards():
     source = json.loads(req.material_json)
     source['current']['memo_action'] = 'ほかの記録。'
     assert not k.focus(messages, replace(req, material_json=json.dumps(source)))
+
+
+@pytest.mark.parametrize('sender', ['木村さん', '母', '先輩'])
+@pytest.mark.parametrize('who', ['祖母', '姉', '父'])
+@pytest.mark.parametrize('quote', ['「」', '『』'])
+def test_message_from_an_independent_source(sender, who, quote):
+    from cocolon_meaning_experience_engine.diary_relay import compare
+    e = f'今朝、駅で{sender}が{quote[0]}昨日、{who}が一人で店を開けたよ{quote[1]}と教えてくれた。'
+    cur = record(e, 'やっとほっとした。')
+    reply = compare(cur, 'その場で自分で見たのですね。')
+    assert '今朝' in reply and '昨日' in reply and '一人で店を開けた' in reply
+    assert 'から聞いた' in reply and 'ほっとした' in reply
+
+
+def test_heard_from_others_not_assumed_true():
+    from cocolon_meaning_experience_engine.diary_relay import compare
+    for content in ('明日、父が公園に行く予定だよ', '父が小説を書いたらしい', '私は昨日市内に行ったよ'):
+        assert not compare(record(f'今朝、友達が「{content}」と教えてくれた。'), WRONG)
+
+
+def test_report_comes_before_the_speaker():
+    from cocolon_meaning_experience_engine.diary_relay import compare
+    cur = record('朝、姉が初めて出場したんだって。夕方、弟が走りながら教えてくれた。', 'とてもうれしい。')
+    reply = compare(cur, 'その場で見たのですね。')
+    assert '夕方、弟さんから' in reply and '朝、お姉さんが初めて出場した' in reply
+
+
+def test_discard_question_do_not_borrow_model_interpretation():
+    from cocolon_meaning_experience_engine.diary_relay import recover
+    q = entry('私のことかな。そうだったら少しうれしい。', '先輩いわく、友人が「ここに来る？」と聞いたそうだ。', '喜び')
+    text = recover(q, '褒められたのですね。どう思いましたか？')
+    assert text and 'もしそうだったら' in text and '褒め' not in text and '？' not in text
+    assert not recover(replace(q, eius_reread=True), 'どう思いましたか？')
+
+
+def test_do_not_transfer_message_to_the_writer():
+    from cocolon_meaning_experience_engine.diary_dialogue import discarded_inference
+    q = entry('元気なんだと思ったら、少しうれしかった。', '先生に呼ばれた。卒業生が「みんなにもよろしく伝えてください」って言ってたよ、と。会えずじまいだった。', '喜び')
+    result = discarded_inference(q, '返事をしたのではないでしょうか。')
+    assert result and '先生から聞いた' in result and '返事' not in result

@@ -210,8 +210,13 @@ def receive(request, draft: str) -> str | None:
     from .diary_roles import receive as read_roles
     from .diary_witness import receive as read_witness
     from .diary_knowledge import receive as read_knowledge
-    if not getattr(request, 'recipient_display_name_call', None) and (scene := read_knowledge(current, draft)):
-        return scene
+    if not getattr(request, 'recipient_display_name_call', None):
+        if scene := read_knowledge(current, draft):
+            return scene
+        if 'いわく' in (current.get('memo_action') or '') or '伝えてください」' in (current.get('memo_action') or ''):
+            from .diary_relay import recover
+            if scene := recover(request, draft):
+                return scene
     if scene := read_witness(current, draft):
         return scene
     if paired := read_roles(request, draft):

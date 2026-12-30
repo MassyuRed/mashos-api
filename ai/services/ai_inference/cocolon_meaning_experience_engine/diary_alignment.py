@@ -509,6 +509,9 @@ def quoted_turn(request, draft):
     from .diary_follow import _checked
 
     from .diary_witness import from_reported_question
+    from .diary_relay import recover
+    if draft and re.search('[?？]', draft) and (original := recover(request, draft)):
+        return original
     if scene := from_reported_question(request, draft):
         return scene
     if paired := read_roles(request, draft, rejected=True):
