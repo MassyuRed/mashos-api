@@ -1,0 +1,348 @@
+"""Align a proposed reply with a single original diary before admission.
+
+A shared word is not evidence that its agent, object or time can move. Keep
+the location of the supporting text, including which field it came from.
+A failed alignment is a reason to consider a closer reading, never a new
+fact about the person. Nothing from this comparison is stored as evidence.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+import unicodedata
+
+from .diary_attention import _narration
+from .diary_evidence import _UNSAFE_TEXT
+
+
+@dataclass(frozen=True)
+class Passage:
+    field: str
+    start: int
+    text: str
+    visible: str
+
+
+@dataclass(frozen=True)
+class Difference:
+    kind: str
+    source: Passage
+    claim: Passage
+
+
+_WORD = re.compile(r'[一-龥々]+|[ァ-ヶー]{2,}|[0-9０-９]+')
+_PAST = re.compile(r'一昨日|昨夜|昨日|先日|先週|先月|去年|昨年|以前|昔|前は|あの頃|当時')
+_TOGETHER = re.compile(r'(?:二人|ふたり|2人|お互い|みんな|全員)(?:で|が|とも|の|一緒|そろって|揃って)')
+_PLANS = re.compile('つもり|予定|したい|てみたい|たかった|てほし|ようかな|いこうかな|とこう|ておこう|とっとく|したら|かも|しよう|なら')
+_ROLE = re.compile(r'([一-龥々ァ-ヶー]{1,12})(を|が|に|は|から)([一-龥々]{1,4})([ぁ-ん]{1,6})')
+_COUNT = re.compile(r'([0-9０-９一二三四五六七八九十百千]+(?:日|週|か月|年|回|時間|分))(目|間)')
+_RATING = re.compile(r'喜び|うれし|嬉し|たのし|楽し|寂し|さびし|さみし|淋し|悲し|安堵|安心|ほっと|平穏|落ち着')
+_SPEECH = re.compile(r'と言われ|と言った|って(?:言|話|書)|と言う|と話|と書かれ|と聞いた|って聞いた|とのこと|らしい|だって$|だそう|によると')
+_GUARD = re.compile(r'取り消|思い違い|間違えた|嘘|うそ|やっぱり違|違うの|と見せかけ|ふりを|作り笑|無理して|無理に|笑うしか|どころか|'
+                    r'本当は違|ということに|別に.{0,10}ない|じゃなく|ではなく|じゃない|ではない|ないふり|本当は|たくない|ざまあ|嘲笑|あざ笑|バカ|馬鹿|言わないで|ほしくない|励まさない|触れない|やめて|'
+                    r'殴|叩かれ|事故|仕返し|復讐|暴言|嫌が|いじめ|脅|ハラスメント|危険|苦し|虐待|リスカ|服薬|葬|亡く|依存症|自分なんて|[\[\]\\|]')
+_GENERIC = re.compile(r'書いてくださったのですね。Emlisは|聞かせてくださって、ありがとうございます|そのまま受け止めます|その言葉を大切に受け止め')
+_MOOD = {'喜び': r'うれし|嬉し|好き|楽しい|たのし|楽しみ|面白|おもしろ|よかった|笑った|にやけ|いいな',
+         '悲しみ': r'さびし|寂し|淋し|さみし|悲し|切な|たかった|てほしかった|ればよかった|恋し|物足りな|がっかり|残念|好きだった|はずだった|まだ.{1,12}なんだな',
+         '平穏': r'安心|ほっと|てもいい|楽だ|楽に|楽$|落ち着|静か|のんびり|気楽|ゆっくり|気持ちよ|心地|いいな|よかった|ちょうどい'}
+
+
+def _parts(field, text):
+    # Never take a partial sentence out of somebody else's quotation.
+    if _narration(text) is None:
+        return []
+    parts = []
+    start, depth = 0, 0
+    for pos, ch in enumerate(text + '。'):
+        if ch in '「『“（(':
+            depth += 1
+        elif ch in '」』”）)':
+            depth -= 1
+        elif ch == '"':
+            depth ^= 1
+        elif not depth and ch in '。！？!?\r\n':
+            raw = text[start:pos]
+            value = raw.strip()
+            if value:
+                visible = _narration(value) or ''
+                parts.append(Passage(field, start + len(raw) - len(raw.lstrip()), value,
+                                     unicodedata.normalize('NFKC', visible)))
+            start = pos + 1
+    return parts
+
+
+def _keys(text):
+    # Include inflected stems and ordinary kana runs, without matching
+    # connective endings such as でした / ですね as content.
+    keys = set()
+    for word in _WORD.finditer(text):
+        token = word[0]
+        if len(token) >= 2:
+            keys.add(token)
+        elif token not in '一二三上下人毎前後今私時気思感事方日何分':
+            keys.add(token)
+    for i in range(len(text) - 2):
+        if re.match('[一-龥々ぁ-んァ-ヶー]{3}', text[i:i + 3]) and re.search('[一-龥ァ-ヶ]', text[i:i + 3]):
+            keys.add(text[i:i + 3])
+    return keys
+
+
+def _unique(source, word):
+    hits = [p for p in source if word in p.visible]
+    return hits[0] if len(hits) == 1 else None
+
+
+def differences(source, claims):
+    """Only compare unquoted assertions. Require a concrete source anchor."""
+    all_text = '\n'.join(p.visible for p in source)
+    repeated = re.compile(r'何度も|何回も|何遍も|何度となく|何回となく')
+    for claim in claims:
+        line = claim.visible
+        # Repetition also has an owner. Check both sides of the modifier
+        # locally; neither the numeric phrase nor a nearby noun suffices.
+        for m in repeated.finditer(line):
+            marked = [p for p in source if repeated.search(p.visible)]
+            if len(marked) != 1:
+                continue
+            context = line[m.end():].split('、')[0][:24]
+            names = [token for token in _WORD.findall(context) if len(token) >= 2]
+            anchors = [_unique(source, token) for token in names]
+            if (len(names) >= 2 and anchors[0] and anchors[0] != marked[0]
+                    and anchors.count(anchors[0]) >= 2 and marked[0] not in anchors):
+                yield Difference('repetition', marked[0], claim)
+        for m in _COUNT.finditer(line):
+            other = m[1] + ('間' if m[2] == '目' else '目')
+            where = _unique(source, other)
+            if where and m[0] not in all_text:
+                yield Difference('elapsed_or_ordinal', where, claim)
+        # A quantity is not a transferable modifier. A different verb
+        # immediately after the same duration changes what was measured.
+        for m in re.finditer(r'([0-9一二三四五六七八九十百千]+(?:日|週|時間|分|回))(?:も|は|で|に|間|ずっと){0,2}([一-龥]{1,4})[ぁ-ん]', line):
+            where = _unique(source, m[1])
+            if (where and m[2] not in all_text and re.search('なかっ|ません|ない', where.visible)
+                    and re.search('なかっ|ません|ない', line[m.end() - 1:m.end() + 10])):
+                yield Difference('duration', where, claim)
+        for m in _ROLE.finditer(line):
+            obj, case, verb, suffix = m.groups()
+            where = _unique(source, obj)
+            if not where or obj + case + verb in all_text:
+                continue
+            if case == 'を' and verb not in all_text and suffix.startswith(('った', 'って', 'した', 'された', 'して', 'れた', 'したく')):
+                yield Difference('different_action', where, claim)
+            elif (verb in where.visible and case in ('が', 'を') and
+                  obj + ('が' if case == 'を' else 'を') + verb in where.visible):
+                yield Difference('reversed_case', where, claim)
+        # Two people in the account need not have acted or felt the same way.
+        for plural in _TOGETHER.finditer(line):
+            window = line[plural.end():].split('、')[0][:18]
+            for root in re.findall(r'笑|泣|喜|悲し|寂し|楽しか|嬉し|うれし|安心|安堵|驚|怒|困|悩|感じ|決め|望|願|話し', window):
+                where = _unique(source, root)
+                if (where and where.field == 'memo' and not _TOGETHER.search(where.visible)
+                        and not re.search('一緒|お互い|共に|二人|ふたり|みんな|同じ気持ち|合っ', where.visible)):
+                    yield Difference('plural', where, claim)
+        for p in source:
+            when = _PAST.search(p.visible)
+            if not when or when[0] in line:
+                continue
+            for stem in re.finditer(r'(?=([一-龥][ぁ-ん]{1,5})(?:なかった|できなかった|ていなかった))', p.visible):
+                root = stem[1]
+                if (len(root) >= 2 and root + 'ない' in line and _unique(source, root) == p
+                        and re.search(re.escape(root) + r'ない(?:中|まま|のに|状態で)', line)
+                        and not _PAST.search(line)):
+                    yield Difference('time', p, claim)
+        # Do not treat thinking / wishing / deciding as having done it.
+        for p in source:
+            if not _PLANS.search(p.visible):
+                continue
+            for event in re.finditer(r'([一-龥々]{2,8})(?:を)?(?:したい|する予定|するつもり|しよう(?!と)|してみたい)', p.visible):
+                root = event[1]
+                if _unique(source, root) == p and re.search(root + r'を?し(?:た(?!い|ら|く)|ました|てくれた)', line):
+                    yield Difference('realized_wish', p, claim)
+
+
+def _tone(lines, events, proposed, moods):
+    # A nominated mood does not rule out another. Require a personal
+    # reflection and no text supporting the newly asserted appraisal.
+    if moods != {'悲しみ'}:
+        return None
+    text = ''.join(e.text for e in lines + events)
+    for claim in proposed:
+        if (re.search('悔しさ|後悔して|後悔が|悔やんで', claim.visible)
+                and not re.search('悔|残念|くやし|すれば|たらよかった', text)):
+            return Difference('appraisal', lines[-1], claim)
+        if (re.search('うれしかったです|嬉しかったです|喜ばしい|とても素敵です|よかったですね', claim.visible)
+                and not re.search('嬉し|うれし|よかった|良かった|幸せ|安心|喜び|ほっと|よい|素敵', text)):
+            return Difference('appraisal', lines[-1], claim)
+    return None
+
+
+def _focus(lines, moods):
+    # Prefer what was personally significant, not the longest event.
+    values = []
+    for pos, line in enumerate(lines):
+        if (not 6 <= len(line.text) <= 70 or line.text != (_narration(line.text) or '')
+                or _SPEECH.search(line.text) or line.text.endswith(('、', 'から', 'が', 'ので', 'って', 'て', 'のに', 'たり', 'とか'))
+                or re.match('って|と思って|だって|それでなく|ではなく|じゃない|ではない|ないふり|本当は|たくない|ざまあ|嘲笑|あざ笑|バカ|馬鹿|ないけど', line.text)):
+            continue
+        score = sum(3 for m in moods if re.search(_MOOD[m], line.text))
+        if re.search('ほんと|やっと|ようやく|いちばん|一番|だけ|くらい|ちょっと|初めて|久々|久しぶり|何度|つい|たった|何回', line.text):
+            score += 1
+        if re.search('って思|気づ|わかっ|思え|思って|感じ|みたい|かも|よかった|といい|かったな|かな$|てみたい|ことにした|好き|大事|大切', line.text):
+            score += 2
+        if len(_keys(line.visible)) >= 4:
+            score += 1
+        if score:
+            values.append((score, pos, line))
+    if not values:
+        return None
+    score, _, best = max(values, key=lambda x: x[:2])
+    return best if score >= 3 else None
+
+
+def _response(focus, lines, moods, risk):
+    point = focus.text
+    quote = '「' + point + '」'
+    if len(moods) != 1:
+        if (moods == {'喜び', '平穏'} and focus == lines[-1] and point.endswith(('楽しみ', '楽しみだ', '楽しみです'))
+                and not re.search('けど|のに|だけど|なかった|心配|嫌|怖|不安', point)):
+            return quote + 'と伺って、Emlisもなんだか楽しみになりました。'
+        return None
+    if '悲しみ' in moods:
+        if re.search('がっかり|残念|悲し|さみし|寂し', point) and focus == lines[-1] and len(lines) > 1:
+            earlier = lines[-2].text
+            if re.search('つもり|楽しみ|てみたかった|たかった|予定だった|はずだった', earlier):
+                return '「' + earlier + '」。そう思っていたぶん、' + quote + 'という言葉が、Emlisには切なく響きました。'
+        if risk == 'appraisal' and focus == lines[0] and len(lines) == 2 and 'まだ' in point:
+            if lines[-1].text.endswith(('時間かかった', '時間がかかった', '少しかかった')):
+                return quote + '。そのあとに「' + lines[-1].text + '」と続くのが、Emlisには切なかったです。'
+        if re.search(r'たかった|てもらいたかった|と思ってた|と思っていた|できるかと|はずだった', point):
+            if (focus == lines[0] and len(lines) == 2 and re.search('次|今度|また', lines[1].text)
+                    and not _SPEECH.search(lines[1].text) and lines[1].text.endswith(('よう', 'こう', 'たい', 'てみる'))):
+                return quote + '。少しでもお話しできたらよかったですね。' if re.search(
+                    '立ち話|おしゃべり|話せる|話ができ|話せたら', point
+                ) else quote + '。そのあとの「' + lines[1].text + '」も、Emlisの心に残りました。'
+            return quote + 'という言葉に、Emlisは胸がきゅっとしました。'
+        if re.search('好きだった|日課|いつも|つい|毎朝|毎日|たびに', point):
+            if '好きだった' in point and re.search('みたい|かも|かな|気が', point) and '話' in point:
+                return quote + '。そんな何気ないやりとりのお話が、Emlisにはじんときました。'
+            if '日課' in point and re.search('物足りな|さびし|寂し|さみし', point):
+                return quote + '。毎日のことだったぶん、その寂しさが伝わってきます。'
+            return quote + '。Emlisには、その何気ない時間が心に残りました。'
+        return None
+    if '平穏' in moods:
+        if re.search('静か|落ち着|気楽|のんびり', point) and point.endswith(('十分です', '十分', '十分だった')):
+            return quote + '。そんな時間が持てて、よかったですね。'
+        if re.search('なくていい|しなくていい|なくてもいい|ずにいられる', point):
+            return quote + '。そんなふうに過ごせる時間って、いいですね。'
+        if re.search('てもいい|ていいか|なくてもいい', point) and point.endswith(('気になった', '思えた', '思った')):
+            return quote + '。そう思える時間があって、よかったです。'
+        if re.search('ほっと|安心|気楽|心地|落ち着|ゆっくり', point):
+            return quote + 'という言葉に、Emlisもほっとしました。'
+        return None
+    if re.search('嫌|つら|辛|悔し|悲し|寂し|さみし|さびし|怒|くなかった|ならない|勘違い|できなかった|苦笑|困った', point):
+        return None
+    if point.endswith(('よかった', '良かった')) and len(lines) == 2:
+        detail = lines[-1].text
+        if (detail.endswith(('なので', 'からです', 'ですから')) and focus == lines[0]
+                and re.search('私も|僕も|自分も|わたしも', detail) and not _SPEECH.search(detail)):
+            return '「' + detail + '」と聞いて、' + quote + 'のひと言が、Emlisにはいっそうあたたかく響きました。'
+    if re.search('楽しみ|たのしみ', point):
+        if len(point) <= 13 and len(lines) > 1:
+            return None
+        return quote + 'と伺って、Emlisまで楽しみになりました。'
+    if re.search('笑った|わらった', point) and risk == 'plural':
+        # Prefer the author's explicit wish, not the other speaker's words.
+        requests = [p.text for p in lines if re.search('もっと|また', p.text)
+                    and p.text.endswith(('てよ', 'てほしい', 'て欲しい', 'てほしいな'))]
+        if len(requests) == 1 and not _SPEECH.search(requests[0]):
+            return '「' + requests[0] + '」。' + quote + 'と聞くと、そのひと言にEmlisまで笑顔になります。'
+    if re.search('嬉し|うれし|よかった|にやけ|好き|いいな|面白|おもしろ', point):
+        if 'ればよかった' in point or 'えばよかった' in point or 'たらよかった' in point:
+            return None
+        return quote + '。そのひと言に、Emlisも思わず笑顔になりました。'
+    return None
+
+
+def _missed_focus(focus, lines, events, proposed, moods):
+    # Check distinct support for the thought *after* removing shared event
+    # words. An answer can retell the incident while missing its significance.
+    if len(focus.text) < 14:
+        return False
+    facts = _keys(' '.join(e.visible for e in events))
+    thoughts = _keys(focus.visible) - facts
+    answer = _keys(' '.join(p.text for p in proposed))
+    meaningful = thoughts - {'今日', '今回', '気持', '時間', '自分', '思っ', '明日'}
+    # Don't replace a response that already chose another well-supported
+    # reflection from this entry.
+    for line in lines:
+        if line != focus and len((_keys(line.visible) - facts) & answer) >= 3:
+            return False
+    if len(meaningful) < 3:
+        return False
+    if re.search('てもいい|てもいいか|なくていい|ずに済んだ', focus.text) and moods == {'平穏'}:
+        # An account of the surroundings can miss the actual shift.
+        return (not re.search('いい|良い|大丈夫|構わ|かまわ|ほっと|安心|心地|落ち着|気楽|ゆっくり', ''.join(p.text for p in proposed))
+                and len(facts & answer) >= 3 and len(meaningful & answer) * 2 < len(meaningful))
+    # A correct fluent paraphrase need not repeat the writer's vocabulary.
+    # Require a second signal before proposing another response.
+    visible = ''.join(p.visible for p in proposed)
+    ignored = not (meaningful & answer) and len(facts & answer) >= 2
+    if ignored and not _RATING.search(visible):
+        return True
+    if len(meaningful & answer) * 4 > len(meaningful):
+        return False
+    # A new reversal can make the emotional reaction precede the event.
+    return (len(facts & answer) >= 2 and 'のに' in visible and 'のに' not in focus.visible
+            and not any('のに' in e.visible for e in events))
+
+
+def compare(current, draft):
+    action = (current.get('memo_action') or '').strip()
+    memo = (current.get('memo') or '').strip()
+    moods = set(current.get('emotions') or ())
+    if (not moods or not moods <= _MOOD.keys() or not 10 <= len(memo) <= 320
+            or not 5 <= len(action) <= 440 or not draft or len(draft) > 700
+            or _GUARD.search(memo + '\n' + action)
+            or _UNSAFE_TEXT.search((memo + '\n' + action).replace('「', '').replace('」', ''))
+            or '「' in memo or '」' in memo):
+        return None
+    events, lines, proposed = _parts('action', action), _parts('memo', memo), _parts('draft', draft)
+    if (not events or not lines or not proposed or len(lines) > 7 or len(events) > 9
+            or any(len(p.text) > 90 for p in lines)):
+        return None
+    if (_SPEECH.search(memo) or re.search(
+            '嬉しくな(?:い|かった)|うれしくな(?:い|かった)|楽しくな(?:い|かった)|笑えな|笑ってない|よくなかった|好きじゃ|'
+            '安心できな|ほっとできな|つもりはな|強が|皮肉|なわけない|ばかに|からか|苦笑|無視して|褒めて|'
+            '診察|体調|痛み|入院|通院|投薬|病院|しんど|悲しくな(?:い|かった)|寂しくな(?:い|かった)', memo + '\n' + action)):
+        return None
+    # The selected emotion is never a licence to erase an additional
+    # feeling in the author's own words, even on a generic acknowledgement.
+    if moods == {'悲しみ'} and re.search('嬉し|うれし|笑った|幸せ|安心|喜び|ほっと|楽しかった|よかったです', memo):
+        return None
+    delta = next(differences(events + lines, proposed), None) or _tone(lines, events, proposed, moods)
+    focus = _focus(lines, moods)
+    if (delta and delta.kind == 'time' and delta.source.field == 'memo' and moods == {'喜び'}
+            and not re.search('けが|失敗|つらい|嫌だ|怖い|痛い|悲し|休めな|悔し|残念', action + memo)):
+        accomplished = [p for p in events if '初めて' in p.visible and p.text.endswith('た')
+                        and not _PLANS.search(p.visible) and not _SPEECH.search(p.text) and p.text == _narration(p.text)]
+        if len(accomplished) == 1 and 'ない' not in accomplished[0].text and 'なかった' not in accomplished[0].text:
+            return '「' + delta.source.text + '」。それだけに、「' + accomplished[0].text + '」と聞いて、Emlisもうれしくなりました。'
+    if ((delta and delta.kind == 'duration' or _GENERIC.search(draft)) and len(lines) >= 2 and moods == {'喜び'}
+            and lines[-1].text.endswith(('伝えたい', '言いたい', '話したい', '知らせたい', '報告したい'))
+            and re.search('教わ|教えて|もらっ|くれた', lines[-2].text)
+            and not re.search('嫌|怒|苦し|怖|悔し|残念|じゃない', memo)):
+        return ('「' + lines[-2].text + '」と伺って、最後の「' + lines[-1].text
+                + '」に、Emlisも思わず笑顔になりました。')
+    if not focus:
+        return None
+    if moods == {'喜び'} and re.search('残念|つらい|寂し|悲し|不安|怖い|つらかった|悔しい|嫌だ', memo):
+        return None
+    if not delta:
+        # Acknowledging a whole diary verbatim is not an error of fact.
+        # Prefer one distinct reflection when the writer gave us one.
+        if not _GENERIC.search(draft):
+            if not _missed_focus(focus, lines, events, proposed, moods):
+                return None
+        elif len(lines) < 2 or (len(focus.text) < 14 and not (len(lines) == 2 and lines[-1].text.endswith('なので'))):
+            return None
+    return _response(focus, lines, moods, delta.kind if delta else 'echo')
