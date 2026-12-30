@@ -234,3 +234,16 @@ def test_the_wish_to_repeat_is_not_another_speakers_question(wish):
     assert wish in text and '？' not in text and '約束' not in text
     assert not quoted_turn(entry, draft + 'いつですか？')
     assert not quoted_turn(request_for(memo, '本当は無理していた。' + event), draft)
+
+
+@pytest.mark.parametrize('frequency', ['何度でも', '何回でも', 'また'])
+def test_repeat_does_not_introduce_a_different_count(frequency):
+    from cocolon_meaning_experience_engine.diary_alignment import quoted_turn
+    from cocolon_meaning_experience_engine.diary_follow import _checked
+
+    action = '週末に、友人が「次はどの曲をやる？」とピアノの前から声をかけてくれた。ずっと練習していた曲を二人で演奏した。'
+    note = '息がぴったりだった。あの音がひとつに重なるところを、' + frequency + '一緒に演奏したい。'
+    req = request_for(note, action)
+    result = quoted_turn(req, '「次はどの曲をやる？」とピアノの前で聞かれたのですね。')
+    assert result and frequency in result and '一度' not in result
+    assert _checked(result, json.loads(req.material_json)['current']) == result

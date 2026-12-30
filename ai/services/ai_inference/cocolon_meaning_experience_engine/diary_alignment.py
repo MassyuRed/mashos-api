@@ -286,7 +286,7 @@ def quoted_turn(request, draft):
                     return ('「' + lines[-2].text + '」。そのあとの「' + point
                             + '」に、Emlisも思わず笑顔になりました。')
                 if len(point) >= 15:
-                    return '「' + point + '」。もう一度、と思えるそんなひとときがあったこと、Emlisもうれしいです。'
+                    return '「' + point + '」。そんなひとときがあったこと、Emlisもうれしいです。'
             if len(point) >= 15 and point.endswith(('てしまう', 'ちゃう', 'でしまう', 'ている', 'ていた', 'てた', 'ちゃった')):
                 return '「' + point + '」。その様子を聞いて、Emlisも思わず笑顔になりました。'
         if (len(point) >= 15 and re.search('楽しみ|待ち遠し|うれし|嬉し', point)
