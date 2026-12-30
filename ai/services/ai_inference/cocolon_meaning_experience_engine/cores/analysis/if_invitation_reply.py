@@ -3,7 +3,7 @@ import re
 
 from .if_choice_commitments import invitation_deadlines, invitation_home_limits, invitation_home_plans, reply_condition, reply_conflict
 from .short_answers import (
-    _COST_PAIR, _DISH, _FOOD_EVENTS, _PAST_COST, _PAST_DISH, _PAST_PREP, _READING_PREP, _READING_TASK,
+    _COST_PAIR, _DISH, _FOOD_EVENTS, _PAST_COST, _PAST_DISH, _PAST_PREP, _PRECIPITATION, _READING_PREP, _READING_TASK,
     _STUDY_PREP, _VISIT_REASON, _WALKING_EVENTS, _WALKING_WEATHER, _WEATHER_CHECK, _cue_items, plain_past,
 )
 
@@ -89,11 +89,15 @@ _DAYLIGHT_CLAIM = re.compile(
     r'(?:暗くなる前|日没まで)に(?:は)?帰れ(?:る|ます|ない|ません|そうにない|そうにありません|そうにないです)'
     + _CAUSE)
 _WEATHER_CLAIM = re.compile(
-    r'(?:(?:雨|雪)(?:の予報|が降る(?:予報)?|が降りそう)|天気予報が(?:雨|雪)|'
+    # Retain the leg of the trip when comparing claims against today's
+    # conditions. The outbound forecast cannot justify the return forecast.
+    # The copula changes before ので but is not part of the forecast.
+    r'(?:(?P<leg>行き帰り|行き|帰り道|帰り)(?:には?|は)、?)?(?P<forecast>'
+    rf'(?:(?:雨|雪)(?:の予報|が降りそう)|{_PRECIPITATION}(?:予報)?|天気予報が(?:雨|雪)|'
     r'(?:雨|雪)の中を歩くのが(?:心配|不安|楽しみ)|'
     r'(?:強風|大雨|大雪|風の強さ|寒さ|暑さ)が(?:心配|不安)|'
     r'(?:(?:強風|大雨|大雪)(?:の予報)?|(?:風が強い|(?:風|雨|雪)が(?:強くなる|強まる)|気温が下がる)(?:予報)?))'
-    r'(?:だ|です|な)?' + _CAUSE)
+    r')(?:だ|です|な)?' + _CAUSE)
 _DISH_CLAIM = re.compile(
     rf'{_DISH}[がは](?:ない|ありません|ある|あります|あった|なかった|見つかる|見つからない|見つかった|見つからなかった)' + _CAUSE)
 _PREP_CLAIM = re.compile(
@@ -103,6 +107,19 @@ _BOOK_CLAIM = re.compile(
     r'(?:課題図書|指定された本|その本|本)を(?:まだ)?(?:読んでいない|読み終えていない|読み終えた|読み切れない|'
     r'(?:読む|読んでおく|読み終える|読み切る)時間が(?:ない|ある|取れない|取れる|取れます|取れません|'
     r'足りない|足りる|足りません|ありません|あります|確保できる|確保できない|取れそうにない))' + _CAUSE)
+
+
+def _weather_claims(text):
+    # Compare each leg separately. A forecast for both covers either
+    # direction, but a single leg never implies the other one.
+    claims = set()
+    for match in _WEATHER_CLAIM.finditer(text):
+        leg = match['leg']
+        if leg == '行き帰り':
+            claims.update((side, match['forecast']) for side in ('行き', '帰り'))
+        else:
+            claims.add(('帰り' if leg == '帰り道' else leg, match['forecast']))
+    return claims
 
 
 def invitation_conflict(context, intent, limits, material, short_reasons):
@@ -118,8 +135,7 @@ def invitation_conflict(context, intent, limits, material, short_reasons):
     if (re.search(r'(?:暗くなる前|日没まで)に帰れ(?:そうに|そうも)?なかった', past)
             and set(_DAYLIGHT_CLAIM.findall(material)).difference(_DAYLIGHT_CLAIM.findall(current))):
         return '今回の誘いに返事をする前に、帰る時間について先に確かめたいことはありますか？'
-    if (re.search(_WALKING_WEATHER, past)
-            and set(_WEATHER_CLAIM.findall(material)).difference(_WEATHER_CLAIM.findall(current))):
+    if re.search(_WALKING_WEATHER, past) and _weather_claims(material) - _weather_claims(current):
         return '今回の誘いに返事をする前に、天気について何を確かめたいですか？'
     if (re.search(_PAST_DISH, past)
             and set(_DISH_CLAIM.findall(material)).difference(_DISH_CLAIM.findall(current))):

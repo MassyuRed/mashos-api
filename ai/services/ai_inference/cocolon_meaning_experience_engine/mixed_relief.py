@@ -277,7 +277,54 @@ def _past(source, event, feelings):
     return None
 
 
+# A negative quoted verdict from the draft is not evidence. If a speaker
+# reports two distinct outcomes, bind each feeling to its own complete
+# clause. Do not guess what a listener understood or which feeling "won".
+_NEW_VERDICT = re.compile(r'[「『“](?:失敗|挫折|敗北|ミス|しくじり)[」』”]')
+_WITHOUT_NOTES = re.compile(
+    r'(?P<occasion>注文|発表|説明|スピーチ|自己紹介|プレゼン|面接|会話|発表会|演奏)(?:のとき|の時|では)、?'
+    r'(?P<notes>メモ|原稿|台本|資料|楽譜|カンペ)を(?P<once>一度も|一回も)?見なかった[！!。]\s*'
+    r'(?:(?P<listener>相手|先生|店員さん|先輩|友達|同僚)に聞き返され(?:も)?しなかったし、?)?'
+    r'(?:もう)?(?:すごく|めちゃくちゃ|とても|本当に)(?:うれしい|嬉しい)(?:です)?[！!。]\s*'
+    r'(?P<other>数字|金額|発音|語順|最後の部分|最後の一音|最後の一問|日付|名前|敬語|自己紹介|単位|時間配分)は'
+    r'(?:(?P<day>昨日|きのう|今朝|さっき)(?P<prep>おさらい|練習|確認|復習)した(?:ばっかり|ばかり)だったから)?'
+    r'(?:少し|ちょっと)(?P<loss>悔しい|くやしい|残念)(?:けど|ですけど|だけど|でした)?[。！!]?')
+
+
+def _separate_outcomes(source, draft):
+    if not draft or not _NEW_VERDICT.search(draft):
+        return None
+    if any(source.get(k) for k in ('current_answers', 'past_user_records', 'interpretation_corrections',
+                                   'prior_answers', 'user_frame_feedback', 'watashi_map_reception')):
+        return None
+    current = source.get('current') or {}
+    memo = (current.get('memo') or '').strip()
+    action = current.get('memo_action') or ''
+    if len(memo) > 150 or re.search(r'失敗|挫折|敗北|ミス|しくじ|[「『“]', action):
+        return None
+    m = _WITHOUT_NOTES.fullmatch(memo)
+    if not m or m['occasion'] == m['other']:
+        return None
+    details = current.get('emotion_details') or []
+    if (len(details) != 2 or [d.get('type') for d in details] != current.get('emotions')
+            or {d['type']: d.get('strength') for d in details} != {'喜び': 'strong', '悲しみ': 'weak'}):
+        return None
+    lead = f"{m['occasion']}のときは{m['notes']}を{m['once'] or ''}見ず"
+    if m['listener']:
+        if m['occasion'] in ('演奏', '発表会'):
+            return None
+        lead += f"、{m['listener']}に聞き返されることもなかった"
+    else:
+        lead += 'に済んだ'
+    detail = f"{m['day']}{m['prep']}したばかりの" if m['day'] else ''
+    loss = '残念でも' if m['loss'] == '残念' else '悔しくても'
+    return (f"{detail}{m['other']}のことは少し{loss}、{lead}んですね。"
+            "そのときの大きな喜びを、Emlisも一緒に味わいたいです。")
+
+
 def receive(source, draft):
+    if separate := _separate_outcomes(source, draft):
+        return separate
     if progress := personal_progress.receive(source, draft):
         return progress
     if future := upcoming_event.receive(source, draft):

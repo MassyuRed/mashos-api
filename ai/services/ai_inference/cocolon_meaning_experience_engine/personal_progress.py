@@ -111,8 +111,16 @@ _JOY = re.compile(r'(?P<source>(?:ここまで|これだけ|少しでも|初め�
                   + _SCALE + r'(?:嬉しい|うれしい)(?:です)?')
 _SEP = re.compile(r'(?:(?:だ)?(?:けど|けれども?)|[。．.!！]\s*(?:でも|だけど|ただ)?|\n+)[、，,]?\s*')
 _UNKNOWN = re.compile(r'(?:まだ|今は)?(?:よく|うまく)?(?:わからない|分からない|分かりません|わかりません|言えない|言えません|決めていない|決めていません|特にありません)')
+# Keep the comparison and the decision distinct.  In particular a choice
+# to stop is not a new numeric target or evidence of exhaustion.
+_EASIER = r'(?:前|以前)よりも?(?:楽|ラク|らく)に(?:走れた|歩けた|書けた|読めた|解けた|弾けた|描けた|覚えられた|編集できた)'
+_BOUNDARY = (r'(?:初めて)?(?:自分で(?:ここまで(?:と|って)|(?:やめ時|止め時|切り上げるタイミング)を)決められた|'
+             r'(?:止め時|やめ時|切り上げるタイミング)を自分で決められた|自分で(?:区切れた|区切りをつけられた))')
+_DECISION = re.compile(_BOUNDARY)
+_EXPLICIT_JOY = re.compile(
+    rf'(?P<point>{_EASIER}|{_BOUNDARY})(?:こと|の)が、?{_SCALE}(?:嬉し|うれし)(?:い|かった)(?:です)?')
 _POINT = re.compile(
-    rf'(?P<point>(?:初めて|やっと|ようやく)?(?:一人で|自分で|最後まで|一気に|自分の言葉で|自分の力で|'
+    rf'(?P<point>{_EASIER}|{_BOUNDARY}|(?:初めて|やっと|ようやく)?(?:一人で|自分で|最後まで|一気に|自分の言葉で|自分の力で|'
     r'途中で歩かずに|途中で止まらずに|止まらずに|休まずに|前より楽に|前より早く|昨日より多く|昨日より長く|'
     rf'苦手な問題が|難しい問題が|時間内に(?:{_COUNT}(?:{_UNIT}))?)?'
     r'(?:書けた|描けた|弾けた|走れた|作れた|解けた|覚えられた|歩けた|読めた|編集できた|できた|続けられた|進められた|'
@@ -200,19 +208,32 @@ def parse(memo, action):
     if not 1 <= len(segments) <= 2:
         return None
     for segment in segments:
-        if m := _JOY.fullmatch(segment):
+        if m := _JOY.fullmatch(segment) or _EXPLICIT_JOY.fullmatch(segment):
+            if '喜び' in states:
+                return None
             states['喜び'] = m
         elif m := _LOSS.fullmatch(segment):
             states['悲しみ'] = m
         elif not _SHORT.fullmatch(segment):
             return None
-    if '喜び' not in states or len(segments) == 2 and all(_JOY.fullmatch(x) for x in segments):
+    if '喜び' not in states:
         return None
-    focus = states['喜び']['source'] or ''
-    focus = focus[:-1] + 'た' if focus.startswith('初めて') else ''
-    return Progress(act['thing'] or '', act['today'] or act['day'] or '', goal+unit,
+    joy = states['喜び']
+    if joy.re is _EXPLICIT_JOY:
+        focus = _normalize_point(joy['point'])
+    else:
+        focus = joy['source'] or ''
+        focus = focus[:-1] + 'た' if focus.startswith('初めて') else ''
+    item = Progress(act['thing'] or '', act['today'] or act['day'] or '', goal+unit,
                     act['actual'] + unit, verb, past, states, focus, context, act.re is _PART, act.re is _RESULT_FIRST,
                     previous_goal, scoped)
+    if focus.startswith('前より楽に') and not focus.endswith(_potential(item)):
+        return None
+    return item
+
+
+def _normalize_point(point):
+    return re.sub(r'^(?:前|以前)よりも?(?:楽|ラク|らく)に', '前より楽に', point)
 
 
 def _fields(current):
@@ -236,6 +257,8 @@ def read(current):
 
 def _stage(item, replies):
     if len(replies) >= 3 or any(m.re in (_NEXT, _UNKNOWN) for m in replies):
+        return None
+    if replies and replies[0].re is _POINT and _DECISION.fullmatch(replies[0]['point']):
         return None
     if not item.focus and not replies:
         return _POINT
@@ -330,7 +353,7 @@ def _question(item, replies):
 def experience(memo, action):
     from .emlis_question import OpenExperience
     item = parse(memo, action)
-    if not item:
+    if not item or item.states['喜び'].re is _EXPLICIT_JOY:
         return None
     return OpenExperience(_question(item, []), item.actual + item.past + 'んですね。', action, memo,
                           pending=True, reflection='mixed_relief', task_verb='progress')
@@ -346,6 +369,19 @@ def rows(scene, answers):
         if not stage:
             return None
         answer = raw.strip().rstrip('。．.！!')
+        if stage is _POINT:
+            # Only remove a complete first-person comparison frame.  Never
+            # search inside a denial, a quote or someone else's experience.
+            frame = re.fullmatch(
+                rf'(?P<usual>いつもは無理をするけど、?)?(?P<today>今日は、?)?'
+                rf'(?P<point>{_EASIER}|{_BOUNDARY})(?:(?:の|こと)が(?:うれし|嬉し)(?:かった|い)|こと|の|ところ)?(?:です)?',
+                answer)
+            if frame:
+                if frame['today'] and item.day in ('昨日', 'きのう'):
+                    return None
+                if frame['usual'] and (not frame['today'] or not _DECISION.fullmatch(frame['point'])):
+                    return None
+                answer = _normalize_point(frame['point'])
         row = _UNKNOWN.fullmatch(answer) or stage.fullmatch(answer)
         if not row:
             return None
@@ -423,6 +459,8 @@ def _known(source):
             facts['unknown'] = row[0]
         else:
             facts.update(row.groupdict())
+    if answers and _DECISION.fullmatch(facts['point']):
+        facts['usually'] = answers[0]['text'].strip().startswith('いつもは無理をするけど')
     levels = {e['type']: _LEVEL[e['strength']] for e in current['emotion_details']}
     setting = _setting(current)
     prior = source.get('past_user_records') or []
@@ -661,7 +699,60 @@ def _measured_reply(item, subject, levels, facts, earlier):
     return lead + meaning + _follow(facts)
 
 
+def _personal_change(item, subject, levels, facts, earlier):
+    """Anchor the follow-up in the person's own comparison or decision."""
+    point = facts['point']
+    choice = _DECISION.fullmatch(point)
+    if not choice and not re.fullmatch(_EASIER, point):
+        return None
+    # A total such as 25問中 is not a goal. Keep its own existing rendering.
+    if item.part:
+        return None
+    reason = facts.get('why', '')
+    if reason and not reason.endswith(('してきた', 'していた')):
+        return None
+    when = item.day + 'は' if item.day else ''
+    topic = subject + 'を' if subject else ''
+    if earlier:
+        when = f'前回は{earlier.actual}、今回は'
+    target = (f'目標を{item.previous_goal}から{item.target}に変えて、' if item.previous_goal
+              else f'{item.target}を目指して、')
+    joy = levels['喜び'] + 'うれしい'
+    # A shortfall and an emotion may coexist without the former being
+    # the stated cause of the latter. Only bind the focus of joy.
+    loss = _loss(item, levels) if '悲しみ' in levels else ''
+    contrast = (loss.removesuffix('な') + ('ですが、' if loss.endswith('な') else 'けれど、')) if loss else ''
+    measure = when + topic + item.context + item.actual
+    scene = f'{target}{measure}{_potential(item)}んですね。'
+    if choice:
+        # The person chose a stopping point. It says nothing about the
+        # wisdom of stopping, nor about a desire to go further next time.
+        if '区切' in point:
+            decision = 'ご自身で区切りをつけられた'
+        elif 'ここまで' in point:
+            decision = '「ここまで」とご自身で決められた'
+        else:
+            decision = '切り上げるタイミングをご自身で決められた'
+        if point.startswith('初めて'):
+            decision = '初めて' + decision
+        usual = 'いつもは無理をするところで' if facts.get('usually') else ''
+        return scene + f'{contrast}{usual}{decision}のは、{joy}ですね。'
+    # Preserve an explicit wish. Let a question about the cause end
+    # without further explanation if the person said they did not know.
+    lead = reason + '分、' if reason else ''
+    if facts.get('next') or facts.get('unknown') or earlier:
+        return scene + f'{contrast}{lead}{point}のが{joy}ですね。' + _follow(facts)
+    result = f'{measure}を{point}' if not topic else f'{measure}、{point}'
+    observation = f'{target}{lead}{result}のが{joy}んですね。'
+    if item.verb in ('走る', '歩く') and item.actual.endswith(('キロ', 'km', 'ｋｍ')):
+        parallel = loss + '気持ちもある中で、' if loss else ''
+        return observation + parallel + '距離だけでは見えないその変化を、Emlisも一緒に喜びたいです。'
+    return scene + f'{contrast}{lead}{point}のは、{joy}ですね。'
+
+
 def _compose(item, subject, levels, facts, earlier):
+    if response := _personal_change(item, subject, levels, facts, earlier):
+        return response
     if item.previous_goal:
         topic = subject + 'を' if subject else ''
         when = item.day + 'は' if item.day else ''

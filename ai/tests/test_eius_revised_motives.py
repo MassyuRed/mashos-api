@@ -246,3 +246,38 @@ def test_quoted_replacement_targets_the_current_words_only(note, remaining):
 ])
 def test_unresolved_edits_never_reuse_the_original_as_a_current_reason(edit):
     check(f'当番を断ったのは、{ONE}からです。' + edit)
+
+
+@pytest.mark.parametrize('ending', ['から', 'からです', 'からです。'])
+def test_quoted_causal_ending_selects_only_the_current_personal_reason(ending):
+    other = f'先輩が当番を断ったのは、{ONE}からです。'
+    personal = '私が' + TRIPLE
+    edit = f'「{ONE}{ending}」だけ取り消します。'
+    check(other + personal + edit, (TWO, THREE))
+    check(personal + edit + other, (TWO, THREE))
+    check(personal + other + edit)
+    check(other + personal + REVISE + edit)
+    check(personal + edit + '今の取り消しを取り消します。', (ONE, TWO, THREE))
+    check(personal + f'「{ONE}{ending}」ではなく、{NEW}からです。', (NEW, TWO, THREE))
+
+
+@pytest.mark.parametrize('start', [
+    f'当番を断ったのは、{ONE}からです。',
+    f'当番を断ったのは、{ONE}し、{THREE}からです。「{THREE}から」だけ撤回します。',
+])
+def test_cited_causal_phrase_can_be_corrected_and_retracted(start):
+    changed = start + f'「{ONE}からです」を「{NEW}から」に訂正します。'
+    if 'し、' in start:
+        # A shared から belongs to the second literal only.
+        check(start, (ONE,))
+        check(changed)
+        return
+    check(changed, (NEW,))
+    check(changed + f'「{NEW}から」を取り下げます。', withdrawal=True)
+    check(changed + f'「{NEW}からです」を取り下げます。')
+    check(changed + f'「{ONE}からです」だけ撤回します。')
+
+
+@pytest.mark.parametrize('suffix', ['からだ', 'からなんです', 'からではない', 'からではありません。', '。'])
+def test_a_quoted_ending_must_itself_be_present_in_the_active_clause(suffix):
+    check(PAIR + f'「{ONE}{suffix}」だけ撤回します。')
