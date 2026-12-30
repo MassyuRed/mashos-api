@@ -122,7 +122,7 @@ def _account(relay):
 
     sender = _RELATIVE.get(relay.sender, relay.sender)
     detail = detail.replace('みんな知っていた', 'みんなが知っていた')
-    if re.search('から[^、。]{1,10}(?:切った|切ってしまった|捨てた|外した|処分した)$', detail) and 'を' not in detail:
+    if re.search('から[^、。]{0,10}(?:切った|切ってしまった|捨てた|外した|処分した)$', detail) and 'を' not in detail:
         return ''
     report = _address(detail).replace('が初めてご自身で', 'が初めて自分で')
     timing = '帰宅したときに' if relay.received == '帰宅して' else relay.received + '、'

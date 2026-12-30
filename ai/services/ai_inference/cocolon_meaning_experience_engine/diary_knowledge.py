@@ -17,12 +17,15 @@ from .diary_roles import _PERSON
 
 
 _SELF = r'(?:私|わたし|僕|ぼく|俺|あたし|自分|あなた)'
-_WHO = rf'(?:祖母|祖父|叔母|叔父|伯母|伯父|おばあちゃん|おじいちゃん|お兄ちゃん|お姉ちゃん|おばちゃん|おじちゃん|兄ちゃん|姉ちゃん|親友|同級生|同期|同僚|監督|コーチ|顧問|担任|店員さん|友だち|親戚|家族|{_PERSON}|{_SELF})'
+# A title is one role. Splitting a deputy's or former holder's title
+# can give a report to the very person whose actions were reported.
+_TITLE = r'(?:(?:元|前|新|現)?(?:副|代理)?(?:工場長|支店長|店長|社長|校長|院長|部長|課長|係長|班長|主任|担任|監督)(?:代理|補佐)?)'
+_WHO = rf'(?:{_TITLE}|祖母|祖父|叔母|叔父|伯母|伯父|おばあちゃん|おじいちゃん|お兄ちゃん|お姉ちゃん|おばちゃん|おじちゃん|兄ちゃん|姉ちゃん|親友|同級生|同期|同僚|監督|コーチ|顧問|担任|店員さん|友だち|親戚|家族|{_PERSON}|{_SELF})'
 _PERSONAL = re.compile(_SELF)
 _SUBJECT = re.compile(rf'({_WHO})(が|は|も)')
 _TIME = re.compile(
     r'ついさっき|さっき|今さっき|今朝|一昨日|昨日の(?:朝|昼|夕方|夜)|昨日|昨夜|昨晩|おととい|きのう|ゆうべ|'
-    r'今日の(?:朝|昼|夕方|夜)|今日|きょう|先日|この前|その日の(?:朝|昼|夕方|夜)|その晩|'
+    r'今日の(?:朝|昼休み|お昼|昼|夕方|夜)|今日|きょう|先日|この前|その日の(?:朝|昼|夕方|夜)|その晩|'
     r'翌朝|次の朝|次の日|翌日|後日|数日後|一週間後|先週|今週|先月|先ほど|あとになって|後になって|'
     r'帰りの(?:車|電車|バス|道)(?:の中)?|帰り道|帰り際|帰り|帰宅後|帰宅してから|帰ってから|'
     r'後から|あとから|後で|あとで|その後|そのあと|家に帰ってから|帰宅したら|夕飯のとき|夕食のとき|夜ご飯のとき|仕事帰り|昼休み|夕方|朝食時|夜になって|夜(?![勤間])|朝(?![食礼])|昼(?!食)' )
@@ -191,7 +194,12 @@ def read(current):
         # quotative. An event date alone isn't a date of learning.
         separators = [x for x in _RELAY.finditer(prefix)
                       if x[0] != 'って' or not re.search('(?:な|行|知|帰|思|言|や|持|買|笑)$',prefix[:x.start()])]
-        if separators:
+        following = after_topic(spoken[hit.end():])
+        if following and _SUBJECT.search(following) and not _SUBJECT.search(prefix):
+            content, at = following.rstrip('。'), prefix
+        elif '。' in prefix and re.search('(?:んだって|そうだ|そうです|らしい|とのこと)。', prefix):
+            content, at = prefix.rsplit('。', 1)
+        elif separators:
             end = separators[-1].end()
             content = prefix[:end].rstrip('、')
             at = prefix[end:]
@@ -387,6 +395,7 @@ def _reported(plan, event):
     # Don't drop a guess or collapse a discovery into the original event.
     if plan.uncertain and not _GUESS.search(clause):
         return ''
+    clause = re.sub('んだそうだ$', 'そうだ', clause)
     clause = _address(clause).replace('こっちを見てた', 'あなたを見ていた')
     clause = re.sub(r'^((?:昨日|今朝|昨夜|先週|夕方))(?=あなたが)', r'\1、', clause)
     clause = re.sub(r'^あなたが(.{1,20})でいない間に', r'\1でいない間に', clause)
@@ -506,6 +515,9 @@ def receive(current, draft):
             prior = _parts('memo', current['memo'])
             if len(prior) == 2 and re.search(r'かな$', prior[0].text) and not _SENSITIVE.search(prior[0].text):
                 return _checked(first + _address(prior[0].text) + 'と思うと、' + second, current)
+            if (len(prior) == 2 and re.fullmatch(r'[^。]{3,26}(?:間に合わない|行けない|帰れない)', prior[0].text)
+                    and not _SENSITIVE.search(prior[0].text) and not _SUBJECT.search(prior[0].text)):
+                return _checked(first + prior[0].text + 'のに、' + second, current)
             if len(prior) == 1:
                 return _checked(first.removesuffix('聞いたんですね。') + '聞いて、' + second, current)
         return _checked(first + second, current)

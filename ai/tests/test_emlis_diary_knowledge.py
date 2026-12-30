@@ -170,3 +170,18 @@ def test_do_not_transfer_message_to_the_writer():
     q = entry('元気なんだと思ったら、少しうれしかった。', '先生に呼ばれた。卒業生が「みんなにもよろしく伝えてください」って言ってたよ、と。会えずじまいだった。', '喜び')
     result = discarded_inference(q, '返事をしたのではないでしょうか。')
     assert result and '先生から聞いた' in result and '返事' not in result
+
+
+@pytest.mark.parametrize('source', ['副店長', '店長代理', '元店長', '副支店長', '副校長', '副部長'])
+def test_title_cannot_be_shortened(source):
+    cur = record(f'昨日、店長が荷物を運んだそうだ。今日の昼休み、食堂で{source}が私に教えてくれた。')
+    p = k.read(cur)
+    assert p.speaker == source and p.actions[0].person == '店長'
+    assert (p.occurred, p.received) == ('昨日', '今日の昼休み')
+    assert 'speaker' in k.differences(p, '今日の昼休みに店長から聞いたのですね。')
+
+
+def test_report_before_its_subject():
+    p = k.read(record('今日のお昼、食堂で同僚が教えてくれたんだけど、先週の水曜、工場長が出張に行ったらしい。'))
+    assert p.speaker == '同僚' and p.actions[0].person == '工場長'
+    assert p.received == '今日のお昼' and p.occurred == '先週' and p.uncertain
