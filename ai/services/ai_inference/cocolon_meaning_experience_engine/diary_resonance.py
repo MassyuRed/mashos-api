@@ -205,4 +205,6 @@ def receive(request, draft: str) -> str | None:
     if not bound:
         return None
     current = bound[1]
-    return _exchange(request, draft) or _checked(_listening(current, draft), current)
+    from .diary_link import read
+    return (_exchange(request, draft) or _checked(read(current, draft), current)
+            or _checked(_listening(current, draft), current))
