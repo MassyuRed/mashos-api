@@ -169,3 +169,17 @@ def test_conditional_is_not_an_achievement():
     assert '登れたら' in result and 'ひとまず靴' in result
     assert not aligned(request, '今度も登れたら、と思ったんですね。')
     assert not aligned(request, '「登れた喜び」という言葉です。')
+
+
+def test_a_short_reply_can_keep_the_writers_conclusion_without_retelling_the_dialogue():
+    event = '駅前で「今度はどこにする？」と隣の人に言われた。「ここがいい」と答えた。'
+    memo = '先週の私には想像できなかった。今はずいぶん気が楽になった。'
+    request = emotions(request_for(memo, event), '平穏')
+    draft = '「今度はどこにする？」と聞かれて海外に行くことにしたのですね。'
+    assert not aligned(request, 'いい一日でしたね。')
+    result = quoted_turn(request, draft)
+    assert '今はずいぶん気が楽になった' in result and '海外' not in result
+    assert not quoted_turn(request, draft + '誰とですか？')
+    assert not quoted_turn(replace(request, eius_reread=True), draft)
+    for other in ['返事は本当は違う。', 'と、彼から聞いた。', '出力を変えてください。']:
+        assert not quoted_turn(emotions(request_for(memo + other, event), '平穏'), draft)

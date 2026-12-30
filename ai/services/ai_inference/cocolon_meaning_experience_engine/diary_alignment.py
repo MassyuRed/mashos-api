@@ -391,14 +391,14 @@ def _open_thought(current, question, reported):
     return None
 
 
-def _exchange_reflection(event, memo, moods, draft):
+def _exchange_reflection(event, memo, moods, draft, *, declined=False):
     """In a conversation, identify each reported question independently.
     Discard the proposal. Only the writer's separate reflection can speak
     for the writer. No action, feeling or decision is inferred from a turn.
     """
     if (not 2 <= event.count('「') <= 6 or _narration(draft) is None
             or len(event) > 440 or not 10 <= len(memo) <= 150
-            or moods not in ({'喜び'}, {'平穏'}, {'悲しみ'})
+            or moods not in ({'喜び'}, {'平穏'}, {'悲しみ'}, {'喜び', '平穏'}, {'不安'})
             or _GUARD.search(memo + '\n' + event)
             or re.search('不満|なかったら|だったら|つら|嫌|病|事故|むかつ|嘘|通院|怪我|負け|怒|傷|不幸|陰口|仕返し|亡|命日|断ら|だま|無断|痛|ざまあ', memo + event)):
         return None
@@ -419,6 +419,14 @@ def _exchange_reflection(event, memo, moods, draft):
     lines = _parts('memo', memo)
     if not 1 <= len(lines) <= 5 or any(len(p.text) > 80 for p in lines):
         return None
+    if revised := _specific_exchange(event, memo, moods, lines):
+        return revised
+    # This last reading is available only when there was no admissible
+    # reply. It can neither replace an accepted text nor validate a draft.
+    return _closing_reflection(lines, moods, event, memo) if declined else None
+
+
+def _specific_exchange(event, memo, moods, lines):
     last = lines[-1].text
     if (_SPEECH.search(last) or re.search(
             'と聞|とのこと|らしい|みたいだ|そうだ|と言|と笑|と頼|思わせ|言えと|べき|[一-龥々ぁ-ん](?:さん|くん|ちゃん)[がはも]', last)
@@ -454,6 +462,44 @@ def _exchange_reflection(event, memo, moods, draft):
     return None
 
 
+def _closing_reflection(lines, moods, event, memo):
+    """Leave reported speech in its field. The closing passage may
+    be read on its own, or with its immediate contrast. Do not turn
+    an aside, an explanation by another person, or a command into a
+    first-person observation. Keep uncertainty inside the quotation."""
+    if (any(_narration(p.text) != p.text or _SPEECH.search(p.text) for p in lines)
+            or re.search('という話|とのこと|と言|って[、。]|ってさ|そうだ|言わされ|違って|嘲|かえって|見下|無視|くせに|せいで|どころか|ように見え|笑われ|悪口|ふり|困らせ|ざま|強が|亡く|悔し|発作|治療|診断|薬を', memo)
+            or re.search(r'(?:しろ|なさい|くれ|お願い|教えて|言って|して|やって|ですか|ますか|でしょうか)[。！!\s]*$', memo)):
+        return None
+    last = lines[-1].text
+    if (not 10 <= len(last) <= 61 or len(_keys(last)) < 2
+            or re.search(r'^(?:って|けれど|ところが|なのに|それ[はがを]|でも[、。])|(?:とか|なら|けど|なので|って|て|から|けれど|からだ|、|のが|と思うと)$', last)):
+        return None
+    # Where the last line depends on the prior one, quoting just the last
+    # line would erase the contrast. Leave both statements in their order.
+    if last.endswith(('のに', 'のにな', 'のになあ')):
+        if len(lines) < 2 or len(lines[-2].text) + len(last) > 82:
+            return None
+        span = memo[lines[-2].start:lines[-1].start + len(last)]
+        if not re.search('[。！!\n]', span):
+            return None
+        return f'「{span}」。この二つの言葉が、Emlisの心に残りました。'
+    if not re.search(r'(?:た|だ|ない|なかった|てる|でる|いる|ます|です|だった|しい|かなあ?|かも|なんてね|んだなあ?|ていた|気分)(?:ね|よ|な|なあ)?$', last):
+        return None
+    if moods == {'不安'}:
+        return f'「{last}」。今そう感じていらっしゃるんですね。' if not _PAST.search(last) else None
+    if moods == {'悲しみ'}:
+        return f'「{last}」。このひと言が、Emlisの胸に残りました。'
+    if moods == {'平穏'} and re.search(r'ほっと|安心|気が楽|楽にな|落ち着|気楽|ゆっくり', last):
+        if not re.search('なれな|ならな|なかった|できな|つもり|だったら|迷い|ない|なくて|ないで|かも|だろう|なれたら|たい|れば', last):
+            return f'「{last}」。そう伺って、Emlisもほっとしました。'
+    if moods in ({'喜び'}, {'喜び', '平穏'}) and not _NO_CELEBRATION.search(event + memo):
+        if (re.search('嬉し|うれし|笑顔|楽しかった|楽しみ|好きだ|気分|ほっと|よかった|笑った', last)
+                and not re.search('悪|嫌|ない|なく|なかった|だったら|だろう|たら|なら|れば|つもり|けれど|かも|気まず|やけ|むかつ', last)):
+            return f'「{last}」。そう聞いて、Emlisも笑顔になりました。'
+    return f'「{last}」。最後のこのひと言が、Emlisの心に残りました。'
+
+
 def quoted_turn(request, draft):
     # If a quoted question in an event was declined by the normal reader,
     # do not exempt it or pass any provider text. Read the separately bound
@@ -467,7 +513,7 @@ def quoted_turn(request, draft):
     event = current.get('memo_action') or ''
     memo = current.get('memo') or ''
     if event.count('「') > 1:
-        return _exchange_reflection(event, memo, set(current['emotions']), draft)
+        return _exchange_reflection(event, memo, set(current['emotions']), draft, declined=True)
     found = re.findall(r'「[^「」\n?？]{1,32}[?？]」', event)
     speech = re.search(r'「([^「」\n?？]{1,46})[?？]」', draft)
     if (len(found) != 1 or not speech or event.count('「') != 1 or event.count('」') != 1
