@@ -217,6 +217,83 @@ def _open_choice(request):
                     f'その思いも大切にしながら、{choice}選ぶか考えたいのですね。', current)
 
 
+def _surprised_reaction(event, memo, current):
+    """A self-quotation can be followed by a complete, positive experience.
+
+    Recognize the whole reported thought, never delete a question mark from
+    the author's text or a provider response. Check the two assertions on
+    their own terms; the question is not evidence of a change over time.
+    """
+    if memo.count('？') + memo.count('?') != 1 or current['emotions'] != ['喜び']:
+        return None
+    thought = re.fullmatch(
+        r'(?:[^。、！？!?]{1,32}(?:とき|時|たら)、)?'
+        r'(こんな(?:に)?(?:いい|良い|きれいな|綺麗な|素敵な|おいしい|美味しい)[一-龥ァ-ヶー]{1,8})'
+        r'(?:だった|した|だ)っけ[？?]って(?:思った|なった)。'
+        r'(?:気持ちよくて|心地よくて|楽しくて)([^。、！？!?]{2,30}(?:て|で))い?た。?', memo)
+    if not thought:
+        return None
+    description, continued = thought.groups()
+    checked = memo.replace('？って', 'って').replace('?って', 'って')
+    raw = event + '\n' + checked
+    if (len(raw) > 440 or _UNSAFE_TEXT.search(raw) or not _safe(event, checked)
+            or _OUTSIDE.search(raw) or _OTHER.search(raw) or _RECOUNT.search(raw)
+            or not _personal(checked) or re.search('けれど|のに|けど|なくて|なかった|じゃな|ないで|してほしい|と言', raw)):
+        return None
+    feeling = '楽しさ' if '。楽しくて' in memo else '心地よさ'
+    return _checked(f'「{description}」と思ったんですね。{continued}いたと聞くと、その{feeling}が伝わってきます。', current)
+
+
+def _unanswered_thought(event, memo, current):
+    """A rhetorical wish or a gap between an arrangement and its reality.
+
+    Only the author's own clause may supply the wish. Never assert why
+    another person acted, whether they apologised or what will happen.
+    """
+    from .diary_alignment import _GUARD
+    from .diary_attention import _narration
+    from .diary_roles import _PERSON
+
+    raw = event + '\n' + memo
+    if (not event or len(raw) > 480 or _GUARD.search(raw) or _narration(raw) != raw
+            or re.search('訂正|皮肉|ふりを|嘘|冗談|言い直|仕返し|暴言|命令|[a-zA-Z]', raw)):
+        return None
+    if current['emotions'] == ['怒り']:
+        # A separate, complete rhetorical question in the reflection.
+        # The wording is desired, not evidence of an actual conversation.
+        wish = re.search(
+            r'(?:^|[。\n])(?:せめて|まず|せめてまず)?[、 ]?'
+            r'(ごめん(?:なさい)?|ありがとう(?:ございます)?|すみません|大丈夫|お疲れさま|お疲れ様)'
+            r'(?:の|っていう|という)(?:一言|ひと言|ひとこと)(?:くらい|ぐらい)(?:は)?'
+            r'あっても(?:よくない|いいんじゃない|いいのに)[？?](?P<after>[^？?]*)$', memo)
+        if (not wish or len(re.findall('[?？]', raw)) != 1
+                or _UNSAFE_TEXT.search(raw.replace('？', '').replace('?', ''))):
+            return None
+        if re.search(r'と言|って言|って聞|かと思|私が|私の方|私のほう|私から|だって[。]|なんて', wish['after']):
+            return None
+        if wish['after'].strip() and not re.fullmatch(r'[^。！？!?]{2,40}のに[。…]*', wish['after'].strip()):
+            return None
+        after = wish['after'].strip()
+        contrast = re.fullmatch(r'(昨日|今日|明日|その日)(?:は)?([^。、]{0,14}(?:予約|支度|準備|約束|計画))を?して(?:い)?たのに。?', after)
+        lead = ''
+        if contrast and not re.search(_PERSON, after) and not re.search(r'が|から|けど|らしい|そう|って|ない|なかった', after):
+            lead = f'{contrast[1]}は{contrast[2]}をしていたんですね。'
+        return _checked(lead + f'せめて「{wish[1]}」のひと言はほしいですよね。', current)
+    if current['emotions'] != ['不安'] or _UNSAFE_TEXT.search(raw) or not _safe(event, memo):
+        return None
+    # Keep a first appointment separate from the writer's inability to
+    # picture doing the activity. Neither is evidence of ability or failure.
+    date = re.search(r'(?:^|[。！!])\s*((?:初回|最初|一回目)の[一-龥ァ-ヶー]{1,10})は'
+                     r'((?:来週|再来週|今週)の[月火水木金土日]曜(?:日)?|明日|明後日|週末)。?$', event)
+    image = re.fullmatch(r'(?:[^。、]{1,22}(?:けど|のに|ものの)、?)?(?:本当に|まだ|全然)?'
+                         r'(自分が[^。、]{1,24}(?:ところ|とこ|姿))(?:を|が)?(?:まだ|全然)?想像できない'
+                         r'(?:。[^。]{0,52})?。?', memo)
+    if (not date or not image or _OUTSIDE.search(raw) or _OTHER.search(raw) or _RECOUNT.search(raw)
+            or re.search(r'できないわけ|なくなった|延期|取り消|中止|行かない|やめた|と思ったけど|今は|できるように|想像できた|想像がついた|だめだったら', raw)):
+        return None
+    return _checked(f'{date[1]}は{date[2]}と決まっても、「{image[1]}」はまだ想像がつかないんですね。', current)
+
+
 def recompose(request, reason: str) -> str | None:
     """Offer a new, grounded candidate. A declined draft is never an input."""
     if reason not in _REWRITABLE:
@@ -228,6 +305,13 @@ def recompose(request, reason: str) -> str | None:
     memo, event = (str(current.get(k) or '').strip() for k in ('memo', 'memo_action'))
     raw = memo + '\n' + event
     moods = current['emotions']
+    if reason == 'question_marker' and not observation and not getattr(request, 'recipient_display_name_call', None):
+        if result := _surprised_reaction(event, memo, current):
+            return result
+    if (reason in ('question_marker', 'question_ending') and not observation
+            and not getattr(request, 'recipient_display_name_call', None)):
+        if result := _unanswered_thought(event, memo, current):
+            return result
     if (len(moods) != 1 or len(raw) > 900 or _UNSAFE_TEXT.search(raw)
             # The end of 片づけ + the subject marker is not an injury report.
             or not _safe(event.replace('片づけが', '片付けが'), memo)
