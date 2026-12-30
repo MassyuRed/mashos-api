@@ -469,6 +469,9 @@ def discarded_inference(request, draft):
     Only a repeated event and its stated cost in the original memo
     can be answered here. No inference about anyone else's motives.
     """
+    from .diary_relay import recover
+    if draft and 'ではないでしょうか。' in draft and (original := recover(request, draft)):
+        return original
     if not draft or len(draft) > 700 or _MARK.search(draft) or 'ではないでしょうか。' not in draft:
         return None
     bound = _bound_source(request)
