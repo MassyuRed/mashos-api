@@ -263,3 +263,28 @@ def test_only_the_speaker_spoke_even_if_two_people_saw_it():
     note = 'その声を聞いて二人を見ました。初めて流れ星を見られたと思うと、私までうれしくなりました。'
     out = dw.diary_audience.receive(event, note, {'喜び'}, '二人とも「見えた！」と叫んだんですね。')
     assert out and '弟ものぞいて「見えた！」' in out and 'ご自身までうれしく' in out
+
+
+def test_distinct_performer_and_audience_both_remain():
+    event = '幼稚園で娘が初めてダンスを踊った。'
+    note = '先生が手を叩いているのを見て、私は少し寂しくなった。'
+    out = dw.receive({'memo_action': event, 'memo': note, 'emotions': ['悲しみ']}, 'そのまま受け止めます。')
+    assert '娘が' in out and '先生が' in out and '少し寂しく' in out
+
+
+def test_a_reported_fear_is_not_something_the_diarist_saw():
+    event = '妹が自転車で坂を下りた。'
+    note = '坂を下りるのを見て、兄は心配したと言っていた。私はまた走りたい。'
+    wrong = '兄が心配していたのを見て、また走りたくなったのですね。'
+    out = dw.receive({'memo_action': event, 'memo': note, 'emotions': ['喜び']}, wrong)
+    assert '兄は心配したと言っていた' in out and '「また走りたい」' in out
+    assert '心配していたのを見て' not in out
+    for ending in ['心配しなかったと言っていた', '心配したと言ったのは嘘', '喜んだと言っていた']:
+        assert not dw._separate_reactions(event, note.replace('心配したと言っていた', ending), {'喜び'}, wrong)
+
+
+def test_two_opposite_reactions_and_overheard_words():
+    note = '客席から見てた私はもうヒヤヒヤ。滑ってる子は「楽しい！」って笑ってるし。'
+    out = dw.receive({'memo_action': '友達がスケートを始めた。', 'memo': note,
+                      'emotions': ['不安']}, 'そのまま受け止めます。')
+    assert '滑ってる子は「楽しい」' in out and 'あなたは、もうヒヤヒヤ' in out
