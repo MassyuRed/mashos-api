@@ -21,7 +21,7 @@ def test_explicit_focus_controls_both_the_number_and_the_follow_up(
     assert dto == run(owner.get(user, key))
     body = dto['current_observation']['text']
     assert all(w in body for w in ('5キロ', '8キロ', '少し残念', 'とてもうれしい', kept))
-    assert all(w not in body for w in (not_present, '11キロ', '達成', '残念ん', '次は', '届かなかったのは'))
+    assert all(w not in body for w in (not_present, '11キロ', '達成', '残念ん', '残念ですが', '次は', '届かなかったのは'))
     assert body.count('。') <= 2
 
 
