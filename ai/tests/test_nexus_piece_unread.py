@@ -63,6 +63,10 @@ def _candidate(post, *, unread):
     return {key: post[key] for key in ("public_id", "owner_user_id", "published_at")} | {"is_new": unread}
 
 
+def _plain(post):
+    return {key: post[key] for key in ("public_id", "owner_user_id", "published_at", "body")}
+
+
 def test_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch):
     state = {"eligible": True, "enabled": True, "fail": False, "muted": False}
     viewed = set()
@@ -81,6 +85,8 @@ def test_feed_marks_only_eligible_non_owner_items_and_reloads(monkeypatch):
             viewed.add(public_id)
             return httpx.Response(200, json=public_id)
         visible = posts if state["eligible"] and not state["muted"] else []
+        if name == "piece_read_public_feed_v2":
+            return httpx.Response(200, json=[_plain(row) for row in [own, *visible]])
         if name == "piece_read_resonance_feed_v2":
             assert params["p_following_only"] is False
             if params["p_target_owner_user_id"] == AUTHOR:
@@ -186,6 +192,9 @@ def test_badge_matches_visible_page_and_disabled_reading_has_no_legacy_fallback(
         calls.append(name)
         assert params["p_viewer_user_id"] == VIEWER
         posts = [*own, _native(PIECE, AUTHOR, PREVIOUS)]
+        if name == "piece_read_public_feed_v2":
+            assert params["p_limit"] == limit + 1
+            return httpx.Response(200, json=[_plain(row) for row in posts])
         if name == "piece_read_resonance_feed_v2":
             assert params["p_limit"] == limit + 1
             return httpx.Response(200, json=posts)
@@ -221,6 +230,38 @@ def test_badge_matches_visible_page_and_disabled_reading_has_no_legacy_fallback(
     asyncio.run(verify())
 
 
+@pytest.mark.parametrize("first_body, expected", [("父が明日から入院らしい", True), ("A Piece", False)])
+def test_badge_keeps_feed_boundary_after_own_post_changes(monkeypatch, first_body, expected):
+    limit = pieces.NEXUS_PUBLIC_FEED_DEFAULT_LIMIT
+    own = [_native(f"piece:50000000-0000-4000-8000-{i:012d}", VIEWER, LATEST) for i in range(limit)]
+    posts = [*own, _native(PIECE, AUTHOR, PREVIOUS)]
+
+    async def rpc(name, params, **kwargs):
+        if name == "piece_read_public_unread_v2":
+            if params["p_piece_ids"] is not None:
+                return httpx.Response(200, json={"eligible_ids": [PIECE], "unread_ids": [PIECE]})
+            rows = [_candidate(row, unread=row["owner_user_id"] != VIEWER) for row in posts]
+            own[0].update(body=first_body, published_at="2026-11-29T00:00:00+00:00")
+            return httpx.Response(200, json={"items": rows})
+        if name == "piece_read_public_feed_v2":
+            return httpx.Response(200, json=[_plain(row) for row in posts])
+        assert name == "piece_read_resonance_feed_v2"
+        return httpx.Response(200, json=posts)
+
+    app = _app(monkeypatch, {"eligible": True, "enabled": True}, rpc)
+
+    async def verify():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nexus.test") as client:
+            status = (await client.get(STATUS, headers=HEADERS)).json()
+            feed = (await client.get(FEED, headers=HEADERS)).json()
+            assert len(feed["items"]) == limit
+            assert any(item["viewer_state"]["is_new"] for item in feed["items"]) is expected
+            assert status["has_unread"] is expected
+            assert status["latest_post_id"] == (PIECE if expected else None)
+
+    asyncio.run(verify())
+
+
 @pytest.mark.parametrize('memo', ['三角晴代と明日どこ行こ。', '父が明日から入院らしい', '弟の通院に付き添う'])
 def test_previously_saved_private_detail_does_not_reappear_in_feed_or_resonance(monkeypatch, memo):
     async def profiles(ids):
@@ -240,3 +281,92 @@ def test_previously_saved_private_detail_does_not_reappear_in_feed_or_resonance(
         assert item['body'] == safe['body']
         assert ('saved_at' in item) == history
     assert old['body'] == memo
+
+
+@pytest.mark.parametrize("secret", ["父が明日から入院らしい", "三角晴代と明日どこ行こ。", "弟の通院に付き添う"])
+def test_hidden_saved_piece_cannot_light_badge_or_be_latest(monkeypatch, secret):
+    state = {"eligible": True, "enabled": True}
+    hidden = _native(PIECE, AUTHOR, LATEST) | {"body": secret}
+    visible = _native(OTHER, AUTHOR, PREVIOUS)
+    posts = [hidden]
+    unread = {PIECE}
+    calls = []
+
+    async def rpc(name, params, **kwargs):
+        calls.append(name)
+        assert params["p_viewer_user_id"] == VIEWER
+        if name == "piece_read_public_unread_v2":
+            if params["p_piece_ids"] is None:
+                return httpx.Response(200, json={"items": [
+                    _candidate(row, unread=row["public_id"] in unread) for row in posts]})
+            ids = {"piece:" + item for item in params["p_piece_ids"]}
+            return httpx.Response(200, json={"eligible_ids": sorted(ids), "unread_ids": sorted(ids & unread)})
+        assert params["p_limit"] == pieces.NEXUS_PUBLIC_FEED_DEFAULT_LIMIT + 1
+        assert params["p_target_owner_user_id"] is None and params["p_following_only"] is False
+        assert params["p_sort"] == "latest"
+        if name == "piece_read_public_feed_v2":
+            return httpx.Response(200, json=[_plain(row) for row in posts])
+        assert name == "piece_read_resonance_feed_v2"
+        return httpx.Response(200, json=posts)
+
+    app = _app(monkeypatch, state, rpc)
+
+    async def verify():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nexus.test") as client:
+            for expected_latest, expected_unread in [(None, False), (OTHER, False), (OTHER, True)]:
+                feed = await client.get(FEED, headers=HEADERS)
+                assert feed.status_code == 200
+                items = feed.json()["items"]
+                assert [row["q_instance_id"] for row in items] == ([expected_latest] if expected_latest else [])
+                assert any(row["viewer_state"]["is_new"] for row in items) is expected_unread
+                calls.clear()
+                response = await client.get(STATUS, headers=HEADERS)
+                assert response.status_code == 200 and response.headers["cache-control"] == "private, no-store"
+                assert PIECE not in response.text and secret not in response.text
+                status = response.json()
+                assert status["latest_post_id"] == expected_latest
+                assert status["has_unread"] is status["following_has_unread"] is expected_unread
+                assert calls == ["piece_read_public_unread_v2", "piece_read_public_feed_v2"]
+                if not expected_latest:
+                    posts.append(visible)
+                else:
+                    unread.add(OTHER)
+            assert unread == {PIECE, OTHER}
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("mode", ["new_date", "new_owner", "withdrawn", "failure", "self_only"])
+def test_badge_needs_the_same_publication_in_both_reads(monkeypatch, mode):
+    state = {"eligible": True, "enabled": True}
+    calls = []
+    post = _native(PIECE, VIEWER if mode == "self_only" else AUTHOR, PREVIOUS)
+
+    async def rpc(name, params, **kwargs):
+        calls.append(name)
+        if name == "piece_read_public_unread_v2":
+            return httpx.Response(200, json={"items": [_candidate(post, unread=mode != "self_only")]})
+        assert name == "piece_read_public_feed_v2"
+        if mode == "failure":
+            return httpx.Response(500, json={"message": "PRIVATE TEXT"})
+        if mode == "withdrawn":
+            return httpx.Response(200, json=[])
+        if mode == "new_owner":
+            return httpx.Response(200, json=[_plain(post) | {"owner_user_id": VIEWER}])
+        return httpx.Response(200, json=[_plain(post) | {"published_at": LATEST}])
+
+    app = _app(monkeypatch, state, rpc)
+
+    async def verify():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nexus.test") as client:
+            response = await client.get(STATUS, headers=HEADERS)
+            assert PIECE not in response.text and "PRIVATE TEXT" not in response.text
+            if mode == "failure":
+                assert response.status_code == 503 and "no-store" in response.headers["cache-control"]
+            else:
+                assert response.status_code == 200
+                assert response.json()["has_unread"] is False and response.json()["latest_post_id"] is None
+            if mode == "self_only":
+                assert calls == ["piece_read_public_unread_v2"]
+
+    asyncio.run(verify())

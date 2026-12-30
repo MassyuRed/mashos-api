@@ -79,6 +79,9 @@ def service(monkeypatch):
     async def piece_rpc(name, args, **kwargs):
         viewer = args["p_viewer_user_id"]
         visible = viewer == FOLLOWER and state["linked"] and row_for(FOLLOWER)["can_view_pieces"]
+        if name == "piece_read_public_feed_v2":
+            row = {key: ROW[key] for key in ("public_id", "owner_user_id", "published_at", "body")}
+            return httpx.Response(200, json=[row] if visible else [])
         if name == "piece_read_resonance_feed_v2":
             if state["read_failure"]:
                 return httpx.Response(500, json={"message": "PRIVATE DATABASE DIAGNOSTIC"})

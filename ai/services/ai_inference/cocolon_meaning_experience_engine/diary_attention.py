@@ -47,7 +47,7 @@ def _narration(text):
     return None if closing else ''.join(outside)
 
 
-def reading(writer, *, check_intent=False, review_dates=False):
+def reading(writer, *, check_intent=False, review_dates=False, align=False):
     if (not isinstance(writer, dict) or writer.get('schema_version') != 'source_grounded_active_meaning.v1'
             or set(writer) - {'schema_version', 'records', 'source_context_version', 'user_frame_feedback'}
             or writer.get('user_frame_feedback') or len(writer.get('records') or []) != 1
@@ -99,7 +99,7 @@ def reading(writer, *, check_intent=False, review_dates=False):
     reflection = _narration(fields['memo']).strip()
     # Only the downstream certainty check may inspect a tentative ending.
     # It cannot change the plan or the input sent to the language model.
-    intent = check_intent and re.search(r'かな[。…\s]*$', reflection)
+    intent = (check_intent or align) and re.search(r'かな[。…\s]*$', reflection)
     if (len(units) < 3 or not reflection or not intent and re.search(r'(?:だろう|かな|でしょうか|[?？])[。…\s]*$', reflection)):
         return None
     # An answer to one's own question may explicitly reject a reading.
@@ -111,7 +111,7 @@ def reading(writer, *, check_intent=False, review_dates=False):
     if (re.search(r'だったら|だとしたら|だとすれば|たとえば|仮に|もし(?:も|、)|(?:たら|れば).{0,24}(?:どう|嫌|いや|怖|不安)', words)
             or not review_dates and not intent and len(set(re.findall(r'一昨日|昨日|今朝|今晩|今日|明日|明後日', words))) > 1):
         return None
-    if not correction and (any(mark in fields.get('memo_action', '') for mark in '「『“"')
+    if not correction and (not align and any(mark in fields.get('memo_action', '') for mark in '「『“"')
                            or set(moods) & {'怒り', '不安'} or re.search(r'[？?]', reflection)):
         return None
     seen = set()
@@ -182,7 +182,7 @@ def is_diary(messages):
     return len(messages) == 2 and messages[0]['content'].startswith(_OPENING)
 
 
-def bound_reading(request, *, check_intent=False, review_dates=False):
+def bound_reading(request, *, check_intent=False, review_dates=False, align=False):
     """Resolve a single current diary, even if another prompt had priority."""
     if (not request.writer_material_json or request.eius_reread
             or request.eius_context_json or request.eius_record_ids):
@@ -193,7 +193,7 @@ def bound_reading(request, *, check_intent=False, review_dates=False):
                                   'watashi_map_reception', 'kokoro_comparison')):
         return None
     writer = json.loads(request.writer_material_json)
-    plan = reading(writer, check_intent=check_intent, review_dates=review_dates)
+    plan = reading(writer, check_intent=check_intent, review_dates=review_dates, align=align)
     if not plan:
         return None
     current = source.get('current') or {}

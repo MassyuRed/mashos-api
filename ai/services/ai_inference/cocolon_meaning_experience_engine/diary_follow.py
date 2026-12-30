@@ -371,6 +371,15 @@ def _checked(result, current):
     return result
 
 
+def aligned(request, draft):
+    from .diary_alignment import compare
+
+    bound = bound_reading(request, review_dates=True, align=True)
+    if not bound or bound[0].correction:
+        return None
+    return _checked(compare(bound[2], draft), bound[2])
+
+
 def review(request, draft):
     from .diary_evidence import review_claim
 

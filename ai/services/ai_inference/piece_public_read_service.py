@@ -111,11 +111,15 @@ async def build_nexus_reflections_payload(
     }
 
 
-async def _project_native_posts(rows: list[dict], *, unread_ids: Optional[Set[str]] = None) -> list[dict]:
+def _disclosable_posts(rows: list[dict]) -> list[dict]:
     # Posts saved before the disclosure check may still be present. Omit
-    # the row on both public surfaces without rewriting the owner's copy.
+    # them from displayed posts and the NEW badge without rewriting the owner's copy.
     from piece_v2_submitted_note import private_piece_disclosure
-    rows = [row for row in rows if not private_piece_disclosure(row["body"])]
+    return [row for row in rows if not private_piece_disclosure(row["body"])]
+
+
+async def _project_native_posts(rows: list[dict], *, unread_ids: Optional[Set[str]] = None) -> list[dict]:
+    rows = _disclosable_posts(rows)
     if not rows:
         return []
     profiles = await fetch_profiles_by_ids(sorted({row["owner_user_id"] for row in rows}))
@@ -149,26 +153,44 @@ async def build_native_resonance_history(*, viewer_user_id: str, order: str, lim
     return await _project_native_posts(rows), total
 
 
+async def _visible_following_posts(viewer_id: str, *, use_feed_window: bool) -> list[dict]:
+    limit = NEXUS_PUBLIC_FEED_DEFAULT_LIMIT
+    state = await fetch_native_piece_unread_state(viewer_id, limit=limit + 1)
+    if not any(row["owner_user_id"] != viewer_id for row in state["items"]):
+        return []
+    # The unread RPC has no body. Check the same latest window once, including
+    # the viewer's posts, before applying the feed's display limit.
+    rows = await fetch_native_public_piece_posts(
+        viewer_user_id=viewer_id, target_user_id=None, following_only=False, sort="latest", limit=limit + 1,
+    )
+
+    def publication(row):
+        return row["public_id"], row["owner_user_id"], row["published_at"]
+
+    states = {publication(row): row["is_new"] for row in state["items"]}
+    candidates = _sort_nexus_items([{
+        "q_instance_id": row["public_id"], "created_at": row["published_at"],
+        "owner_user_id": row["owner_user_id"], "is_new": states.get(publication(row)),
+    } for row in _disclosable_posts(rows)], "latest")
+    if use_feed_window:
+        candidates = candidates[:limit]
+    # A new or republished post can take a slot between reads. Don't report
+    # its status until both snapshots agree, or pull an older post into its slot.
+    return [row for row in candidates if row["owner_user_id"] != viewer_id and row["is_new"] is not None]
+
+
 async def build_qna_public_unread_status_payload(
     *, viewer_user_id: str, include_piece_v2: bool = False, use_feed_window: bool = False,
 ) -> Dict[str, Any]:
     viewer_id = str(viewer_user_id or "").strip()
     if not viewer_id:
         raise HTTPException(status_code=401, detail="Invalid token")
-    limit = NEXUS_PUBLIC_FEED_DEFAULT_LIMIT
     if include_piece_v2:
-        followed, native = await asyncio.gather(
+        followed, following_posts = await asyncio.gather(
             fetch_followed_owner_ids(viewer_user_id=viewer_id, limit=5000, require_available=True),
-            fetch_native_piece_unread_state(viewer_id, limit=limit + 1),
+            _visible_following_posts(viewer_id, use_feed_window=use_feed_window),
         )
         accessible_target_count = 1 + len(followed - {viewer_id})
-        candidates = _sort_nexus_items([{
-            "q_instance_id": row["public_id"], "created_at": row["published_at"],
-            "owner_user_id": row["owner_user_id"], "is_new": row["is_new"],
-        } for row in native["items"]], "latest")
-        if use_feed_window:
-            candidates = candidates[:limit]
-        following_posts = [row for row in candidates if row["owner_user_id"] != viewer_id]
     else:
         accessible_target_count = 1
         following_posts = []

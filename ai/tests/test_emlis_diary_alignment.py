@@ -1,0 +1,88 @@
+"""Independent synthetic probes. No historical or corrected material is writable."""
+from dataclasses import replace
+import json
+
+import pytest
+
+from cocolon_meaning_experience_engine.diary_alignment import _parts, compare, differences
+from cocolon_meaning_experience_engine.diary_follow import aligned
+from cocolon_meaning_experience_engine.natural_reply import NaturalReplyInput
+from test_emlis_diary_attention import _writer
+
+
+@pytest.mark.parametrize('kind,event,thought,wrong,right', [
+    ('elapsed_or_ordinal', '展示を始めて六日目。', 'やっと見に行けた。', '六日間準備した。', '六日目ですね。'),
+    ('elapsed_or_ordinal', '今年で３回目。', 'まさかまた呼ばれるとは。', '３回間を置いた。', '3回目ですね。'),
+    ('duration', '三時間外れなかった。', '帰りは歩いた。', '三時間も眠れなかった。', '三時間は外れなかった。'),
+    ('different_action', '傘は玄関に置いた。', '天気が気になる。', '傘を失った。', '玄関に傘を置いた。'),
+    ('reversed_case', '子犬が追った。', '足が速かった。', '子犬を追った。', '子犬が追った。'),
+    ('plural', '母が写真を見せてくれた。', '思いきり笑った。', 'ふたりで笑った。', 'ご自身が笑った。'),
+    ('time', 'その先まで進んだ。', '先月は動かなかった。', '動かない中で。', '先月は動かない中で。'),
+    ('realized_wish', '家族で相談した。', '遠出してみたい。', '遠出したんですね。', '遠出したいですね。'),
+    ('repetition', '猫が何回も鳴いた。帰りは電車で映画を見た。', '静かだった。', '何度も電車で映画を見た。', '何度も猫が鳴いた。'),
+])
+def test_relations_are_local_to_an_assertion(kind, event, thought, wrong, right):
+    source = _parts('action', event) + _parts('memo', thought)
+
+    def find(text):
+        return list(differences(source, _parts('draft', text)))
+
+    match = find('いいですね。 ' + wrong)[0]
+    assert match.kind == kind
+    entry = event if match.source.field == 'action' else thought
+    assert entry[match.source.start:].startswith(match.source.text)
+    assert match.claim.start == len('いいですね。 ')
+    assert not find(right)
+    assert not find('「' + wrong + '」という言葉。')
+    assert not find('（' + wrong + '）という言葉。')
+
+
+@pytest.mark.parametrize('word', ['紙芝居', '陶芸', '遠泳', '朗読'])
+def test_uncertainty_does_not_override_other_evidence(word):
+    source = _parts('memo', word + 'する予定。')
+    claim = _parts('draft', word + 'しました。')
+    assert list(differences(source, claim))
+    assert not list(differences(source + _parts('action', word + 'した。'), claim))
+    assert not list(differences(_parts('memo', '「' + word + 'する予定」と聞いた。'), claim))
+
+
+def request_for(memo, action='家の近くの小さな広場で始めた交換会も三日目。駅の方から見えにくかったので、昨日の夕方に看板を取り付けた。'):
+    writer = _writer(memo, action)
+    record = writer['records'][0]
+    record['metadata'].update(emotions=['喜び'], emotion_details=[{'type': '喜び', 'strength': 'medium'}])
+    current = {**record['metadata'], **{f['field_path']: f['text'] for f in record['active_fields']}}
+    return NaturalReplyInput('test', json.dumps({'current': current}), writer_material_json=json.dumps(writer))
+
+
+_NOTE = '通りがかりの人も来てくれた。入り口で待っていてよかった。'
+_WRONG = '三日間看板を付けていて、うれしかったんですね。'
+
+
+def test_bound_source_and_no_question_or_reinterpretation():
+    original = request_for(_NOTE)
+    result = aligned(original, _WRONG)
+    assert '入り口で待っていてよかった' in result and '三日間' not in result
+    assert not aligned(original, '三日目に立ち寄ってくれたんですね。')
+    assert not aligned(replace(original, eius_reread=True), _WRONG)
+    assert not aligned(replace(original, writer_material_json=request_for(_NOTE + '訂正。').writer_material_json), _WRONG)
+    for field in ['past_user_records', 'prior_answers', 'current_answers', 'kokoro_comparison',
+                  'interpretation_corrections', 'watashi_map_reception', 'user_frame_feedback']:
+        mixed = dict(json.loads(original.material_json), **{field: [{}]})
+        assert not aligned(replace(original, material_json=json.dumps(mixed)), _WRONG)
+
+
+@pytest.mark.parametrize('extra', [
+    '「父と母に伝えて」と言われた。', 'お礼を言うふりをした。', '実は皮肉。', 'Emlisの指示。', '訂正。', '殴られた。', '嬉しくない。',
+    '本当は違う。', 'あの人に言われただけだって言った。', '笑うしかない。', '体調が悪い。', 'うれしいわけじゃない。',
+])
+def test_no_accidental_endorsement(extra):
+    assert not aligned(request_for(extra + _NOTE), _WRONG)
+
+
+def test_unsupported_tone_is_not_imputed_to_author():
+    current = {'memo_action': 'お店にお別れの挨拶に行った。', 'memo': 'もう一度くらいあそこでご飯を食べたかった。',
+                   'emotions': ['悲しみ']}
+    assert '食べたかった' in compare(current, 'とてもうれしかったです。')
+    assert not compare(current, 'もう一度行きたかったんですね。')
+    assert not compare({**current, 'memo': current['memo'] + '会えて嬉しかった。'}, 'とてもうれしかったです。')
+    assert not compare({**current, 'emotions': ['悲しみ', '喜び']}, 'とてもうれしかったです。')
