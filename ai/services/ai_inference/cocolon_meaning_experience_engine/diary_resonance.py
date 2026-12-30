@@ -209,8 +209,17 @@ def receive(request, draft: str) -> str | None:
     from .diary_moments import receive as read_moments
     from .diary_roles import receive as read_roles
     from .diary_witness import receive as read_witness
-    from .diary_knowledge import receive as read_knowledge
+    from .diary_knowledge import mixed_turn, receive as read_knowledge
     if not getattr(request, 'recipient_display_name_call', None):
+        if scene := mixed_turn(current, draft):
+            return scene
+        from .personal_progress import period_reply
+        if scene := _checked(period_reply(current), current):
+            return scene
+        if getattr(request, 'diary_attention', False):
+            from .diary_knowledge import receive_pending
+            if scene := receive_pending(current, draft):
+                return scene
         if scene := read_knowledge(current, draft):
             return scene
         if 'いわく' in (current.get('memo_action') or '') or '伝えてください」' in (current.get('memo_action') or ''):

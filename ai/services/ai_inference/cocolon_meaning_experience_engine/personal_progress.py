@@ -255,6 +255,35 @@ def read(current):
     return item
 
 
+# A weekly/monthly intention and one day's activity do not describe a
+# shortfall. Keep the writer's units and spelling without subtracting.
+_DISTANCE = rf'(?:{_COUNT}|[一二三四五六七八九十百]{{1,4}})'
+_PERIOD = re.compile(
+    rf'(?P<period>今週|今月)は(?P<goal>{_DISTANCE})(?P<unit>キロ|km|ｋｍ)(?P<verb>走る|歩く)'
+    rf'(?:つもり|予定)で、?今日は(?P<actual>{_DISTANCE})(?P=unit)(?P<done>走った|歩いた)')
+_EASE = re.compile(
+    rf'(?P<before>(?:以前|前)は{_DISTANCE}(?P<unit>キロ|km|ｋｍ)でも苦しかった)。'
+    r'今日は(?:楽|らく|ラク)に(?P<action>走れた|歩けた)(?:の|こと)が(?:嬉しい|うれしい)(?:です)?')
+
+
+def period_reply(current):
+    if (current.get('emotions') != ['喜び']
+            or current.get('emotion_details') != [{'type':'喜び', 'strength':'medium'}]):
+        return None
+    memo, action = _fields(current)
+    plan = _PERIOD.fullmatch(action)
+    if not plan or plan['verb'][0] != plan['done'][0]:
+        return None
+    today = plan['actual'] + plan['unit']
+    if point := _EXPLICIT_JOY.fullmatch(memo):
+        if _DECISION.fullmatch(point['point']) and not point['degree']:
+            valued = point['point'].replace('自分で', 'ご自身で')
+            return f"今日は{today}{plan['done']}んですね。{valued}こと、Emlisも一緒に喜びたいです。"
+    if change := _EASE.fullmatch(memo):
+        if change['unit'] == plan['unit'] and change['action'][0] == plan['verb'][0]:
+            return f"{change['before']}のに、今日は{today}を楽に{change['action']}んですね。その違いがうれしいですね。"
+
+
 def _stage(item, replies):
     if len(replies) >= 3 or any(m.re in (_NEXT, _UNKNOWN) for m in replies):
         return None
