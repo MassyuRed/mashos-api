@@ -1154,6 +1154,11 @@ def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
     current = source.get('current', {})
+    if getattr(request, 'diary_attention', False):
+        from .diary_attention import unbound_perception, unsupported as unsupported_diary
+        if unsupported_diary(text, current):
+            return _source_reception(source)
+        text = unbound_perception(text, current)
     polite = polite_text(text)
     from .commitment_review import receive_review
     from .observation_focus import receive_short_record

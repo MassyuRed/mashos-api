@@ -2269,7 +2269,7 @@ def test_paid_distress_reply_preserves_answered_circumstance_on_reread(
     ('plus', '', 'どんなことがあったのですか。', False),
     ('plus', 'どんなことがあったのですか。「今日は少し悲しかったです」と聞きました。', '', False),
     ('plus', '「今日は少し悲しかったです」と聞きました。', '「どんなことがあったのですか？」', False),
-    ('free', '「今日は少し悲しかったです」と聞きました。', 'どんなことがあったのですか。', False),
+    ('free', '「今日は少し悲しかったです」と聞きました。', 'どんなことがあったのですか。', True),
 ])
 def test_plus_standalone_feeling_keeps_only_the_receiving_text_before_its_question(
         natural_questions, qdb, monkeypatch, tier, opening, question, expected):
@@ -2301,6 +2301,17 @@ def test_plus_standalone_feeling_keeps_only_the_receiving_text_before_its_questi
     assert len(requests) == 1
     if tier == 'plus':
         assert json.loads(requests[0]['messages'][-1]['content'])['今回の本人の言葉'] == memo.rstrip('。')
+    if tier == 'free':
+        # A complete, independently valid opening survives the removal of
+        # the provider's question. Free must never issue it or use history.
+        assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 0
+        assert dto['pending_question'] is None
+        assert dto['current_observation']['text'] == opening
+        receipt, = receipts
+        assert receipt['reply']['text'] == opening
+        assert '昨日の発表' not in str(requests[0]['messages'])
+        assert run(owner.get(user, parent)) == dto and len(requests) == 1
+        return
     if not expected:
         assert dto['state'] == 'RESPONSE_FAILED' and dto['issued_count'] == 0 and not receipts
         return
@@ -4626,14 +4637,25 @@ def test_question_admission_after_missing_database_ack(natural_questions, qdb, m
         [(question['question_id'], params['answer_text'])] if action == 'answer' else [])
 
 
-def _archived_wire(wire):
-    # Compare with the archived bytes after verifying the new instruction.
+def _archived_wire(wire, *, answered):
+    # These archived requests use the original voice on every tier. All have
+    # one emotion, a category, and no history. Verify the *exact* addition
+    # independently of reading_guidance before comparing the remaining bytes.
     from cocolon_meaning_experience_engine.natural_reply import _POLITE_OBSERVATION
 
-    instruction = json.dumps(_POLITE_OBSERVATION, ensure_ascii=False)[1:-1].encode()
-    assert wire.count(instruction) == 1
-    assert json.loads(wire)['messages'][0]['content'].endswith(_POLITE_OBSERVATION)
-    return wire.replace(instruction, b'', 1)
+    reading = ('\n項目を順番に読み上げず、本人にとって何が違いを生んだかを中心に話します。'
+               '選んだ感情の程度を数値や「中程度」などの段階名で説明しません。'
+               '選んだ話題は、どの場面の話かを理解する手がかりです。場所や人物を補いません。')
+    if answered:
+        reading += ('本人の答えで最初の話の意味がどう変わったかを、元の場面と結びます。'
+                    '異なる事情や希望を一文に詰め込まず、関係が分かるように文を分けます。')
+    reading += '最後にひと言添えるなら、その人が今話した具体的なことに応じます。同じ内容を繰り返して締めません。'
+    suffix = _POLITE_OBSERVATION + reading
+    system = json.loads(wire)['messages'][0]
+    assert system['role'] == 'system' and system['content'].endswith(suffix)
+    for part in (_POLITE_OBSERVATION, reading, suffix):
+        assert wire.count(json.dumps(part, ensure_ascii=False)[1:-1].encode()) == 1
+    return wire.replace(json.dumps(suffix, ensure_ascii=False)[1:-1].encode(), b'', 1)
 
 
 @pytest.mark.parametrize('topic', ('invitation', 'praise', 'invitation_with_extra_text',
@@ -4691,7 +4713,7 @@ def test_preserves_archived_9b_contrast_reactions_in_the_current_thread(
 
     def transport(request):
         body = bodies[len(calls)]
-        calls.append(sha256(_archived_wire(request.content)).hexdigest())
+        calls.append(sha256(_archived_wire(request.content, answered=False)).hexdigest())
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body + '\n'}}]})
 
@@ -4793,7 +4815,8 @@ def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(
     assert '問いが指す場面' not in materials[0]
     assert materials[1:] == [expected, expected]
     assert wire[1] == wire[2]
-    assert sha256(_archived_wire(wire[1])).hexdigest() == 'dadd210c0fbea4a5dc79ecec66e01ffec08cdd2c4f025a3654345f72fa3c8e1e'
+    digest = sha256(_archived_wire(wire[1], answered=True)).hexdigest()
+    assert digest == 'dadd210c0fbea4a5dc79ecec66e01ffec08cdd2c4f025a3654345f72fa3c8e1e'
     assert answered['current_observation']['text'] == received
     assert done['state'] == 'COMPLETED' and done['current_observation']['text'] == received
     snapshot = run(owner.store.read(user, input_id=parent))

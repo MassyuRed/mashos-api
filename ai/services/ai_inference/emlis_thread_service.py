@@ -2354,6 +2354,23 @@ class EmlisThreadService:
                 writer_identity["eius_guards"] = eius_guards
         if prior and prior["payload"].get("eius_guards", []) != eius_guards:
             raise NaturalReplyError("natural_reply_writer_identity_changed")
+        # An in-flight observation must resume with exactly the original messages.
+        # Persist the version only if this projection actually won over other readers.
+        saved_diary = prior is not None and 'diary_attention' in prior['payload']
+        if saved_diary and prior['payload']['diary_attention'] != 'v1':
+            raise NaturalReplyError('natural_reply_writer_identity_changed')
+        if saved_diary or (prior is None and response_stage == 'FINAL' and not correcting
+                and not current_only and not has_reply_history and not t['issued_count']
+                and not t.get('latest_answer_event_id') and not t['data'].get('natural_question_stop')
+                and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS
+                and material.meaning_profile and material.writer_material_json):
+            from cocolon_meaning_experience_engine.diary_attention import is_diary
+            proposed = replace(material, diary_attention=True)
+            if is_diary(build_natural_reply_messages(proposed)):
+                writer_identity['diary_attention'] = 'v1'
+                material = proposed
+            elif saved_diary:
+                raise NaturalReplyError('natural_reply_writer_identity_changed')
         history_line = None
         if material.meaning_profile is not None:
             writer_identity.update({'meaning_profile': material.meaning_profile,
@@ -2368,6 +2385,7 @@ class EmlisThreadService:
         def check_writer_identity(event):
             payload = event['payload']
             if ({key: payload[key] for key in writer_identity if key in payload} != writer_identity
+                    or payload.get('diary_attention') != writer_identity.get('diary_attention')
                     or payload.get('meaning_profile') != material.meaning_profile
                     or payload.get('writer_history_sha256') != writer_identity.get('writer_history_sha256')):
                 raise NaturalReplyError('natural_reply_writer_identity_changed')
@@ -2399,9 +2417,10 @@ class EmlisThreadService:
         initial_original_only = bool(received and received['payload'].get('initial_original_only') is True)
         if received:
             check_writer_identity(received)
-            if started and (saved_projection or 'writer_projection_version' in started['payload']):
+            if started and (saved_projection or 'writer_projection_version' in started['payload']
+                            or saved_diary or 'diary_attention' in started['payload']):
                 check_writer_identity(started)
-                if not saved_projection:
+                if not saved_projection and 'writer_projection_version' in started['payload']:
                     raise NaturalReplyError('natural_reply_writer_identity_changed')
             candidate = validate_reply(NaturalReply(**received["payload"]["reply"]), material)
             if history_line:
