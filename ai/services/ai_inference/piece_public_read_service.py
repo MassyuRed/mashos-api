@@ -16,6 +16,7 @@ from piece_public_read_store import (
 )
 
 NEXUS_PUBLIC_FEED_DEFAULT_LIMIT = 20
+_RESONANCE_REFILL_LIMIT = 100
 
 
 def _normalize_public_sort(raw_sort: str) -> str:
@@ -119,7 +120,10 @@ def _disclosable_posts(rows: list[dict]) -> list[dict]:
 
 
 async def _project_native_posts(rows: list[dict], *, unread_ids: Optional[Set[str]] = None) -> list[dict]:
-    rows = _disclosable_posts(rows)
+    return await _project_visible_posts(_disclosable_posts(rows), unread_ids=unread_ids)
+
+
+async def _project_visible_posts(rows: list[dict], *, unread_ids: Optional[Set[str]] = None) -> list[dict]:
     if not rows:
         return []
     profiles = await fetch_profiles_by_ids(sorted({row["owner_user_id"] for row in rows}))
@@ -145,12 +149,28 @@ async def _project_native_posts(rows: list[dict], *, unread_ids: Optional[Set[st
 
 
 async def build_native_resonance_history(*, viewer_user_id: str, order: str, limit: int, offset: int,
-                                         retention: dict, status_only: bool = False) -> tuple[list[dict], int]:
-    rows, total = await fetch_native_resonance_history(viewer_user_id=viewer_user_id,
-        order=order, limit=limit, offset=offset, retention=retention)
+                                         retention: dict, status_only: bool = False) -> tuple[list[dict], int, int]:
+    async def read_page(size):
+        return await fetch_native_resonance_history(viewer_user_id=viewer_user_id,
+            order=order, limit=size, offset=offset, retention=retention)
+
+    rows, total = await read_page(limit)
+    visible = _disclosable_posts(rows)
+    if len(visible) < limit and offset + len(rows) < total:
+        # The badge may request just one row. Widen once at the same position;
+        # never merge in posts whose permission changed between the two reads.
+        rows, total = await read_page(limit + _RESONANCE_REFILL_LIMIT)
+        visible = _disclosable_posts(rows)
+
+    # SQL offsets count all authorized records, including older posts that the
+    # disclosure check hides. Resume *at* the first unreturned visible record.
+    consumed = rows.index(visible[limit]) if len(visible) > limit else len(rows)
+    page = visible[:limit]
     if status_only:
-        return [{"q_instance_id": row["public_id"], "saved_at": row["saved_at"]} for row in rows], total
-    return await _project_native_posts(rows), total
+        items = [{"q_instance_id": row["public_id"], "saved_at": row["saved_at"]} for row in page]
+    else:
+        items = await _project_visible_posts(page)
+    return items, total, consumed
 
 
 async def _visible_following_posts(viewer_id: str, *, use_feed_window: bool) -> list[dict]:

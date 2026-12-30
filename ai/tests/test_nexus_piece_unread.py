@@ -370,3 +370,102 @@ def test_badge_needs_the_same_publication_in_both_reads(monkeypatch, mode):
                 assert calls == ["piece_read_public_unread_v2"]
 
     asyncio.run(verify())
+
+
+HISTORY = "/nexus/history/resonances"
+HIDDEN_MEMO = "父が明日から入院らしい"
+
+
+def _resonance(index, body):
+    public_id = f"piece:60000000-0000-4000-8000-{index:012d}"
+    return _native(public_id, AUTHOR, PREVIOUS) | {
+        "body": body, "saved_at": f"2026-11-28T23:00:00.{index:06d}+00:00",
+        "resonances": 1, "is_resonated": True,
+    }
+
+
+def _history_client(monkeypatch, rows, calls, on_retry=None):
+    async def retention(viewer_id):
+        assert viewer_id == VIEWER
+        return "free", {"gte_iso": PREVIOUS}
+
+    async def rpc(name, params, **kwargs):
+        assert name == "piece_read_resonance_history_v2"
+        assert params["p_viewer_user_id"] == VIEWER and params["p_since"] == PREVIOUS
+        start, size = params["p_offset"], params["p_limit"]
+        calls.append((start, size))
+        if on_retry and len(calls) == 2:
+            on_retry()
+        ordered = rows if params["p_order"] == "oldest" else rows[::-1]
+        return httpx.Response(200, json={"total_items": len(rows), "items": ordered[start:start + size]})
+
+    monkeypatch.setattr(api_nexus, "_resolve_history_retention_for_user", retention)
+    app = _app(monkeypatch, {"eligible": True, "enabled": True}, rpc)
+    return httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://nexus.test", headers=HEADERS)
+
+
+@pytest.mark.parametrize("order", ["newest", "oldest"])
+@pytest.mark.parametrize("status", [True, False])
+def test_resonance_head_and_pages_skip_hidden_entries_without_losing_or_repeating_posts(monkeypatch, order, status):
+    rows = [_resonance(i, "今日は晴れ" if i in (2, 4, 5) else HIDDEN_MEMO) for i in range(7)]
+    calls = []
+
+    async def verify():
+        async with _history_client(monkeypatch, rows, calls) as client:
+            cursor = 0
+            found = []
+            while cursor is not None:
+                params = {"limit": 1, "offset": cursor, "order": order, "status_only": status}
+                response = await client.get(HISTORY, params=params)
+                assert response.status_code == 200 and "no-store" in response.headers["cache-control"]
+                assert HIDDEN_MEMO not in response.text
+                for row in rows:
+                    if row["body"] == HIDDEN_MEMO:
+                        assert row["public_id"] not in response.text and row["saved_at"] not in response.text
+                page = response.json()
+                for item in page["items"]:
+                    if status:
+                        assert set(item) == {"q_instance_id", "saved_at"}
+                    else:
+                        assert item["body"] == "今日は晴れ" and item["viewer_state"]["is_resonated"]
+                    found.append(item["q_instance_id"])
+                start = cursor
+                cursor = page.get("next_offset", start + 1 if page["items"] else None)
+                assert cursor is None or start < cursor <= len(rows)
+            expected = [rows[i]["public_id"] for i in (2, 4, 5)]
+            assert found == (expected if order == "oldest" else expected[::-1])
+            assert calls[0] == (0, 1) and calls[1][0] == 0
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("status", [True, False])
+def test_resonance_bounds_hidden_scan_and_can_continue_after_an_empty_page(monkeypatch, status):
+    rows = [_resonance(0, "海が見えた")] + [_resonance(i, HIDDEN_MEMO) for i in range(1, 106)]
+    calls = []
+
+    async def verify():
+        async with _history_client(monkeypatch, rows, calls) as client:
+            params = {"limit": 1, "status_only": status}
+            first = (await client.get(HISTORY, params=params)).json()
+            assert first["items"] == [] and first["next_offset"] == 101
+            assert calls == [(0, 1), (0, 101)]
+            second = (await client.get(HISTORY, params={**params, "offset": first["next_offset"]})).json()
+            assert [item["q_instance_id"] for item in second["items"]] == [rows[0]["public_id"]]
+            assert second["next_offset"] is None
+
+    asyncio.run(verify())
+
+
+@pytest.mark.parametrize("status", [True, False])
+def test_resonance_refill_discards_first_snapshot_when_access_changes(monkeypatch, status):
+    rows = [_resonance(0, "残る投稿"), _resonance(1, "取り下げる投稿"), _resonance(2, HIDDEN_MEMO)]
+    calls = []
+
+    async def verify():
+        async with _history_client(monkeypatch, rows, calls, lambda: rows.pop(1)) as client:
+            response = await client.get(HISTORY, params={"limit": 2, "status_only": status})
+            assert [item["q_instance_id"] for item in response.json()["items"]] == [rows[0]["public_id"]]
+            assert len(calls) == 2 and response.json()["next_offset"] is None
+
+    asyncio.run(verify())

@@ -372,12 +372,17 @@ def _checked(result, current):
 
 
 def aligned(request, draft):
-    from .diary_alignment import compare
+    from .diary_alignment import check_mixed_time, compare
 
-    bound = bound_reading(request, review_dates=True, align=True)
+    bound = bound_reading(request, review_dates=True, align=True, postcheck=True)
     if not bound or bound[0].correction:
         return None
-    return _checked(compare(bound[2], draft), bound[2])
+    current = bound[2]
+    if '不安' in current['emotions']:
+        return _checked(check_mixed_time(current, draft), current)
+    if len(((current.get('memo_action') or '') + '\n' + current['memo']).strip()) < 80:
+        return None
+    return _checked(compare(current, draft), current)
 
 
 def review(request, draft):

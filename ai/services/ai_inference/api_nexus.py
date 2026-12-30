@@ -250,12 +250,15 @@ async def _native_resonance_history(authorization: Optional[str], order: str,
                                     limit: int, offset: int, *, status_only: bool = False) -> dict:
     viewer_id = await _require_nexus_viewer(authorization)
     _, retention = await _resolve_history_retention_for_user(viewer_id)
-    rows, total = await build_native_resonance_history(
+    rows, total, consumed = await build_native_resonance_history(
         viewer_user_id=viewer_id, order=order, limit=limit, offset=offset,
         retention=retention, status_only=status_only,
     )
-    return {"status": "ok", "order": order, "total_items": total,
-            "limit": limit, "offset": offset, "items": rows}
+    result = {"status": "ok", "order": order, "total_items": total,
+              "limit": limit, "offset": offset, "items": rows}
+    if consumed > len(rows):
+        result["next_offset"] = offset + consumed if offset + consumed < total else None
+    return result
 
 
 def _normalize_include_sections(raw: Optional[str]) -> Set[str]:
@@ -506,6 +509,7 @@ def register_nexus_routes(app: FastAPI) -> None:
         if status_only:
             result = {
                 "status": "ok",
+                **({"next_offset": result["next_offset"]} if "next_offset" in result else {}),
                 "items": [
                     {"q_instance_id": item["q_instance_id"], "saved_at": item.get("saved_at")}
                     for item in result["items"]
