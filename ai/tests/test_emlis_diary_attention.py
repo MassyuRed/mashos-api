@@ -190,3 +190,33 @@ def test_do_not_transfer_a_possessive_to_an_unattributed_perception(owner, noun,
     assert unbound_perception(quote, current) == quote
     for detail in (f"{owner}の{noun}が{verb}た。", f"父の{noun}が{verb}た。", "静かだった。"):
         assert unbound_perception(received, {**current, "memo": detail}) == received
+
+
+@pytest.mark.parametrize("memo,wrong", [
+    ("最後にみんなで送り出せた。", "みんなに送り出されたんですね。"),
+    ("後輩の絵を選べてよかった。", "後輩に選ばれてうれしかったんですね。"),
+    ("無事に届け先まで運べた。", "届け先まで運ばれたのですね。"),
+    ("自分であの子を見送れた。", "見送られたのですね。"),
+    ("久しぶりに気楽に過ごせた。", "その瞬間だけは気楽に過ごせたんですね。"),
+    ("少し空が明るく見えた。", "午前中に比べて午後だけ明るかったんですね。"),
+    ("以前は話題を探した。今はのんびりできる。", "沈黙を恐れず、のんびりできるんですね。"),
+    ("弟が「失敗を恐れていた」と話した。", "失敗を恐れていたんですね。"),
+    ("並べるのにちょうどいい大きさ。色もかわいい。", "その大きさだと、かわいく見えるんですね。"),
+])
+def test_new_predicate_not_licensed_by_another_detail(memo, wrong):
+    from cocolon_meaning_experience_engine.diary_attention import unsupported
+
+    assert unsupported(wrong, {"memo": memo})
+
+
+@pytest.mark.parametrize("memo,reply", [
+    ("大勢に見送られた。", "大勢に見送られたんですね。"),
+    ("みんなで見送れた。", "みんなで見送れたんですね。"),
+    ("今日は失敗を恐れずにできた。", "失敗を恐れずにできたんですね。"),
+    ("その瞬間だけは忘れていた。", "その瞬間だけは忘れていたんですね。"),
+    ("この大きさだと、置きやすい。", "この大きさだと、置きやすいんですね。"),
+])
+def test_keep_written_distinctions(memo, reply):
+    from cocolon_meaning_experience_engine.diary_attention import unsupported
+
+    assert not unsupported(reply, {"memo": memo})
