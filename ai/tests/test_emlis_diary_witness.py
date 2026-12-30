@@ -288,3 +288,53 @@ def test_two_opposite_reactions_and_overheard_words():
     out = dw.receive({'memo_action': '友達がスケートを始めた。', 'memo': note,
                       'emotions': ['不安']}, 'そのまま受け止めます。')
     assert '滑ってる子は「楽しい」' in out and 'あなたは、もうヒヤヒヤ' in out
+
+
+_WATCH = '私が舞台で踊っている間、松本さんが客席で見ていた。'
+_SAID = '終演後に松本さんが「また見せてくれる？」と聞いてくれた。私の踊りをまた見たいと言ってもらえたのが嬉しかった。'
+_ECHO = '「また見せてくれる？」と、松本さんに何度も頼まれたのですね。'
+
+
+def test_question_in_memo_after_watching_is_not_a_repeated_performance():
+    result = dw.from_reported_question(entry(_SAID, _WATCH, '喜び'), _ECHO)
+    assert result == '見ていた松本さんに、あなたの踊りをまた見たいと言ってもらえたのが嬉しかったのですね。'
+
+
+@pytest.mark.parametrize('event,memo,draft', [
+    (_WATCH, _SAID.replace('松本', '中川'), _ECHO),
+    (_WATCH, _SAID, _ECHO.replace('また', 'あとで')),
+    (_WATCH, _SAID, _ECHO + '嬉しかったですか？'),
+    (_WATCH.replace('見ていた', '見ていなかった'), _SAID, _ECHO),
+    (_WATCH, _SAID.replace('嬉しかった', '嬉しくなかった'), _ECHO),
+    (_WATCH.replace('松本さん', '母'), _SAID.replace('松本さん', '祖母'), _ECHO),
+    (_WATCH.replace('私が', '兄が'), _SAID, _ECHO),
+])
+def test_source_must_agree_before_repairing_a_declined_question(event, memo, draft):
+    assert not dw.from_reported_question(entry(memo, event, '喜び'), draft)
+
+
+def test_reported_worry_and_overheard_relief_have_separate_owners():
+    event = '妹と出かけた。遠くで見ていた父が「妹が立ち止まって、見ていて心配だった」と私に話した。'
+    memo = '私は妹が「着いた」と言うのを聞いてほっとした。'
+    draft = 'その後、妹の心配を父が取り除いたんですね。'
+    reply = dw.receive(dict(memo_action=event, memo=memo, emotions=['平穏']), draft)
+    assert reply and '妹が「着いた」' in reply and '父は「妹が' in reply and 'その後' not in reply
+    assert not dw._two_voices(event.replace('妹が', '兄が'), memo, {'平穏'}, draft)
+
+
+def test_the_witness_does_not_determine_the_authors_experience():
+    event = '私が初めて自転車に乗った。横で見ていた母は「転びそうでハラハラした」と話した。'
+    memo = '私はスピードが出るのが面白かった。'
+    draft = '母の心配を乗り越えた達成感ですね。'
+    reply = dw.receive(dict(memo_action=event, memo=memo, emotions=['喜び']), draft)
+    assert reply and '見ていた母は' in reply and 'あなたはスピードが出るのが面白かった' in reply
+    assert not dw._recorded_contrast(event, memo, {'悲しみ'}, draft)
+
+
+def test_hearing_that_someone_asked_is_not_evidence_of_an_agreement():
+    event = '妹が兄に「明日の買い物はどうする」と聞く声が聞こえた。兄は「もう葵に頼んだ」と答えた。'
+    memo = '葵って私のことだけど、明日の買い物の話は今初めて聞いた。頼んでもいないのに頼んだと言われて、腹が立った。'
+    draft = '勝手に決まったのですね。'
+    result = dw._recorded_contrast(event, memo, {'怒り'}, draft)
+    assert result and '兄は「もう葵に頼んだ」と答えた' in result and '決まった' not in result
+    assert not dw._recorded_contrast(event, memo.replace('葵', '緑'), {'怒り'}, draft)

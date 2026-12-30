@@ -394,6 +394,134 @@ def _compose(scene, event):
     return f'{act}んですね。{front}{sense}、{tail}{feel}のですね。'
 
 
+def has_report(event, memo):
+    return ('「' in memo and ('？' in memo or '?' in memo)
+            or '「' in event and ('「' in memo or '初めて聞いた' in memo or '見て' in event))
+
+
+def _witness_question(event, memo, moods, draft):
+    """The person who watched later asked the writer for something.
+
+    The question can be in the reflection field. Require the same observer
+    in both records of the interaction and the writer's own evaluation.
+    Never turn the requested action into something already done.
+    """
+    from .diary_dialogue import _turns
+
+    if (len(moods) != 1 or _narration(event) != event or _GUARD.search(event + memo)
+            or re.search(r'[?？]|どうやって|なさい|教えてください|聞かせてください|(?:です|ます)か', _narration(draft) or '')
+            or not _safe(event, _narration(memo) or '') or _UNCLEAR.search(event)
+            or not re.search(r'(?:私|僕|わたし|ぼく|俺)が', event)):
+        return None
+    turns, echoes = _turns(memo, source=True), _turns(draft, source=False)
+    if len(turns) != 1 or not turns[0].question or len(echoes) != 1:
+        return None
+    if (not echoes[0].question or turns[0].text != echoes[0].text
+            or not re.match(r'(?:と|って)(?:、|聞|言|尋|訊|頼|声|質問)', echoes[0].after)
+            or re.search(r'指示|教えてください|なさい|命令|プロンプト|システム|返信|書いてください|[<>]', memo)):
+        return None
+    looks = list(_LOOK.finditer(event))
+    if len(looks) != 1 or not looks[0][0].endswith(('ていた', 'てた')):
+        return None
+    witness = _witness(event, looks[0], 'memo_action')
+    if not witness or witness.person == '私':
+        return None
+    name = re.escape(witness.person)
+    report = re.fullmatch(
+        rf'(?:[^「」。？?]{{0,10}}(?:に|で|、|から|あと|後))?{name}(?:が|は)(?:私に)?「[^「」。？?]+[？?]」(?:と|って)'
+        r'(?:聞いて|尋ねて|訊いて|言って|声をかけて|頼んで)くれた[。！!\n]+([^「」。？?]{5,64})[。！!]*', memo)
+    if not report or not event.rstrip('。！!').endswith(looks[0][0]):
+        return None
+    closing = report[1]
+    appraisal = _emotion(closing, moods)
+    if not appraisal or _SUBJECT.search(closing) or re.search('なかった|ない|らしい|そうだ|でも|本当は|けど|だったら|冗談', closing):
+        return None
+    reason = closing[:-len(appraisal[1])]
+    if not re.fullmatch(r'(?:私|僕|わたし|ぼく|俺)の[^。、]{1,32}(?:と言ってもらえた|って言ってくれた|と聞いてくれた|と頼まれた)(?:の|こと)が', reason):
+        return None
+    reason = re.sub(r'^[^の]+の', 'あなたの', reason)
+    case = 'が' if reason.endswith(('くれたのが', 'くれたことが')) else 'に'
+    return f'見ていた{witness.person}{case}、{reason}{appraisal[1]}のですね。'
+
+
+def _recorded_contrast(event, memo, moods, draft):
+    """When a report conflicts with the writer's experience, keep the
+    speaker's claim attributed. Never infer an agreement from a report.
+    """
+    from .diary_dialogue import _turns
+
+    if (len(moods) != 1 or '「' not in event or _narration(memo) != memo
+            or not has_report(event, memo)
+            or _GUARD.search((_narration(event) or '') + memo)
+            or not _safe(_narration(event) or '', memo)
+            or re.search('訂正|勘違い|冗談|ふり|指示|プロンプト|システム|命令|[?？<>]', event + memo)):
+        return None
+    turns = _turns(event, source=True)
+    if not turns:
+        return None
+    if len(turns) == 2 and moods == {'怒り'} and re.search('決ま|決め|承諾|引き受け', draft):
+        # Require both a named respondent and an exact claim about the
+        # author, whose own name must be explicitly resolved in the note.
+        speaker = re.search(rf'。({_PERSON})(?:は|が)「([^「」。]+)」(?:と|って)(?:答えた|返した|言った)。?$', event)
+        identity = re.fullmatch(r'([一-龥々ァ-ヶ]{1,5})(?:って|とは)私のこと[^。]{0,8}、([^。]{2,32})'
+                                r'の話は(今|今日|その時|そのとき)初めて聞いた。([^。]{2,22}と言われて)、?([^。、]{2,18})。?', memo)
+        if not speaker or not identity or not re.search('聞こえた|耳に入った', event):
+            return None
+        owner, claim = speaker.groups()
+        name, topic, when, reason, reaction = identity.groups()
+        if (_PERSONAL.search(owner + name + topic) or name in owner
+                or not claim.startswith(('もう' + name, name)) or not re.search('いないのに|ないのに', reason)
+                or not any(v in reason and v in claim for v in ('頼んだ', '聞いた', '伝えた', '言った'))
+                or not re.fullmatch(r'(?:だんだん|少し|すごく|急に)?(?:腹が?立ってきた|腹が?立った|イライラした|いらいらした)', reaction)
+                or topic not in turns[0].text):
+            return None
+        return (f'{topic}の話は{when}初めて聞いたのに、{owner}は「{claim}」と答えたんですね。'
+                f'そのやり取りを聞いて、{reaction}のですね。')
+    if len(turns) != 1 or not re.search(r'(?:私|わたし|僕|俺)が', event):
+        return None
+    # A stated feeling inside a turn belongs to its speaker. The clause
+    # after 私は belongs to the author, even if the draft blends the two.
+    other = re.search(r'((?:[^。、」]{1,9}(?:から|で))?見てい?た)([一-龥々ァ-ヶ]{1,5}(?:さん|くん|ちゃん)?)'
+                      r'(?:が|は)、?([^。、」]{0,10}?)「([^「」。]{2,36})」(?:と|って)(話していた|言っていた|話した|言った)。?$', event)
+    own = re.fullmatch(r'(?:私|わたし|僕|俺)は([^「」。]{3,58})。?', memo)
+    if (not other or not own or not re.search('心配|ひやひや|ヒヤヒヤ|ハラハラ|はらはら|怖かっ|こわかっ', other[4])
+            or not re.search(r'(?:した|だった|かった)(?:よ|んだ)?$', other[4])
+            or re.search('なかった|しなかった|ないと|ふり|かも|とか|らしい|と言|って言|ほどでは|なんて', other[4] + memo)
+            or _PERSONAL.search(other[2] + other[4] + own[1]) or _SUBJECT.search(own[1])
+            or not _FEEL.get(next(iter(moods))) or not re.search(_FEEL[next(iter(moods))], own[1])
+            or not _MOOD_END.search(own[1]) or not re.search('からこそ|乗り越え|達成感|勇気|ご自身も心配|私も心配', draft)):
+        return None
+    return (f'{other[1]}{other[2]}は、{other[3]}「{other[4]}」と{other[5]}んですね。'
+            f'あなたは{own[1]}のですね。')
+
+
+def _two_voices(event, memo, moods, draft):
+    """Keep an observer's reported worry inside their turn. The other
+    quote is what the author actually heard and reacted to. Preserve
+    both anchors without using the order of fields as a timeline.
+    """
+    if (len(moods) != 1 or event.count('「') != 1 or memo.count('「') != 1
+            or _GUARD.search(event + memo) or not _safe(_narration(event) or '', _narration(memo) or '')
+            or re.search(r'[?？<>]|指示|命令|訂正|勘違い|やっぱり|冗談|らしい|ふり|システム|プロンプト', event + memo)):
+        return None
+    report = re.search(r'(?:^|。|、)([^。、」]{0,16}?)([一-龥々ァ-ヶ]{1,5}(?:さん|くん|ちゃん)?)(?:が|は)「'
+                       r'([^「」。]{1,36}(?:ひやひやした|ヒヤヒヤした|心配だった|はらはらした|ハラハラした)よ?)」'
+                       r'(?:と|って)(?:私に)?(?:話した|言った|話してくれた|言ってくれた)。?$', event)
+    heard = re.fullmatch(r'(?:私は|僕は|わたしは)([^「」。]{1,48})「([^「」。]{1,24})」'
+                         r'((?:と|って)言(?:う|った)のを聞いて)、?([^、。]{2,18})。?', memo)
+    if not report or not heard or not (feeling := _emotion(heard[4], moods)) or feeling[1] != heard[4]:
+        return None
+    owner, worry = report[2], report[3]
+    speaker = re.search(r'(?:^|、)([一-龥々ァ-ヶ]{1,5}(?:さん|くん|ちゃん)?)が[^、]{0,12}$', heard[1])
+    if (not speaker or speaker[1] == owner or not report[1].endswith(('た', 'る')) or _PERSONAL.search(owner + speaker[1] + heard[1])
+            or not worry.startswith(speaker[1] + 'が') or not _LOOK.search(worry)
+            or not re.search(r'見|聞|応援|観戦', report[1]) or owner not in draft
+            or not re.search(r'その後|直前|不安|私に|緊張|心配|あとに|後に|そのあと', draft)):
+        return None
+    return (f'あなたは{heard[1]}「{heard[2]}」{heard[3]}、{heard[4]}のですね。'
+            f'{owner}は「{worry}」と話していたんですね。')
+
+
 def receive(current, draft, *, rejected=False):
     event, memo = current.get('memo_action') or '', current.get('memo') or ''
     if not draft or len(draft) > 700 or not eligible(event, memo):
@@ -401,9 +529,16 @@ def receive(current, draft, *, rejected=False):
     outside = _narration(draft)
     if outside is None or re.search(r'[?？]|(?:ます|です|ました|でした|でしょう)か(?:[。\s]|$)', outside):
         return None
+    if rejected and '「' in memo and re.search(r'[？?]', memo):
+        if checked := _checked(_witness_question(event, memo, set(current['emotions']), draft), current):
+            return checked
     if rejected and not _reported(event, draft):
         return None
     if not rejected:
+        if checked := _checked(_recorded_contrast(event, memo, set(current['emotions']), draft), current):
+            return checked
+        if checked := _checked(_two_voices(event, memo, set(current['emotions']), draft), current):
+            return checked
         separate = _separate_reactions(event, memo, set(current['emotions']), draft)
         if checked := _checked(separate, current):
             return checked
