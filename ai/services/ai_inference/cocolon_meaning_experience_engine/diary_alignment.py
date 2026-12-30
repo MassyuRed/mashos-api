@@ -269,6 +269,35 @@ def quoted_turn(request, draft):
 
 
 
+def _reported_exchange(events, lines, moods):
+    # Keep who spoke to whom even if the thought is the same in both
+    # directions. Only admit one explicit, completed, first-person turn.
+    if moods != {'喜び'} or len(lines) != 1 or any('「' in p.text for p in events):
+        return None
+    thought = lines[0].text
+    if (not re.search(r'話|言葉|話せ|やりとり|会話|言え|伝え|聞け', thought)
+            or not re.search(r'(うれし|嬉し)(い|かった)(です)?$', thought)
+            or re.search(r'迷惑|怖|残念|無理|嫌|なかったら|だったら|勘違い|からか|つらい|悔し|悪口', thought)):
+        return None
+    person = r'[一-龥々ァ-ヶー]{1,8}(?:さん|君|ちゃん|くん)?'
+    turns = []
+    for event in events:
+        m = re.fullmatch(r'([^「」!?？]{5,34})って[、，]?(?:(?:私|わたし|僕|俺)が(' + person
+                         + r')に言った|(' + person + r')が(?:私|わたし|僕|俺)に言ってくれた)', event.text)
+        if not m:
+            continue
+        message, recipient, speaker = m.groups()
+        if (re.search(r'私|僕|俺|自分|あなた|って|けど|のに|言[わっ]|と聞|なら|命令|頼む|つもり|だったら|ですか$', message)
+                or not re.search('よかった|易かった|やすかった|助かった|ありがとう|すごい|素敵|嬉しい|うれしい|楽しかった', message)
+                or (recipient or speaker) in {'私', '僕', '俺', '自分'}):
+            return None
+        role = 'と、ご自身から伝えたんですね。' if recipient else 'と、声をかけてもらったんですね。'
+        turns.append('「' + message + '」' + role)
+    if len(turns) == 1 and events[-1].text.endswith(('に言った', 'に言ってくれた')):
+        return turns[0] + '「' + thought + '」という言葉に、Emlisも笑顔になりました。'
+    return None
+
+
 def _scope_change(events, lines, proposed, moods):
     # These checks keep entire clauses intact. In particular, never
     # complete an omitted object from the closest event in a different
@@ -291,6 +320,12 @@ def _scope_change(events, lines, proposed, moods):
                     if len(later) > 32 or not re.search('ずっと|何度も|今も|まだ', later):
                         return None
                     sentence = '「' + start + '」。「' + wish + '」のあとに続く「' + later + '」も、Emlisの胸に残りました。'
+                # Where the diarist heard an explicit end date, that
+                # bound must survive even when the wish omits its object.
+                limits = [m[1] for e in events if (m := re.fullmatch(
+                    r'([^「」、]{3,24}のは(?:今|来|再来)(?:年|月|週)まで)だって、[^、]{0,26}から聞いた', e.text))]
+                if len(limits) == 1 and not re.search('撤回|延長|変わ|変更|になったら|もし|違っ|実は|じゃなく', source):
+                    return '「' + limits[0] + '」と聞いたんですね。' + sentence
                 return sentence
     # Possibility is not a neutral paraphrase of a committed reading.
     if moods == {'喜び'} and not re.search('かも|たぶん|多分|はず|おそらく|予定|かな|らしい|まだ', source):
@@ -410,7 +445,9 @@ def _response(focus, lines, moods, risk):
 def _missed_focus(focus, lines, events, proposed, moods):
     # Check distinct support for the thought *after* removing shared event
     # words. An answer can retell the incident while missing its significance.
-    if len(focus.text) < 14:
+    if (len(focus.text) < 14
+            or any(re.search(r'に(?:言った|言ってくれた|伝えた|話した)|から言われた', e.visible) for e in events)):
+        # Never lose an attribution to improve a generic emotional focus.
         return False
     facts = _keys(' '.join(e.visible for e in events))
     thoughts = _keys(focus.visible) - facts
@@ -467,7 +504,7 @@ def compare(current, draft):
              or next(differences(events + lines, proposed), None) or _tone(lines, events, proposed, moods))
     if moods == {'喜び'} and re.search('嫌|寂し|怖|不安|残念|悔し|無理|つらい|悲し|苦し|腹が立|腹立', memo):
         return None
-    revised = _scope_change(events, lines, proposed, moods)
+    revised = _reported_exchange(events, lines, moods) or _scope_change(events, lines, proposed, moods)
     if revised:
         return revised
     if not delta and _GENERIC.search(draft) and len(lines) > 1:

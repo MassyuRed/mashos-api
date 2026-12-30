@@ -165,3 +165,22 @@ def test_partial_speech_is_discarded_and_not_treated_as_evidence():
     assert not quoted_turn(request_for(note, event), draft.replace('来年', '去年'))
     assert not quoted_turn(request_for(note, event + '本当は困っていた。'), draft)
     assert not quoted_turn(request_for(note + '本当は違う。', event), draft)
+
+
+@pytest.mark.parametrize('actor,role', [('僕が先輩に言った', 'ご自身から'), ('先輩が僕に言ってくれた', '声をかけてもらった')])
+def test_an_identical_thought_preserves_the_speaker(actor, role):
+    current = {'memo_action': '駅で会った。昨日は本当に助かったよって、' + actor + '。',
+               'memo': 'こんな話ができるようになったのがうれしい。', 'emotions': ['喜び']}
+    result = compare(current, '昨日のお礼ができてよかったですね。')
+    assert result and role in result and '昨日は本当に助かったよ' in result
+    assert not compare({**current, 'memo_action': current['memo_action'] * 2}, 'いいですね。')
+    assert not compare({**current, 'memo_action': current['memo_action'].replace('言った。', '言ったらしい。')
+                        .replace('言ってくれた。', '言ってくれたら。')}, 'いいですね。')
+
+
+@pytest.mark.parametrize('when', ['今週', '来週', '再来月'])
+def test_do_not_drop_the_end_date_to_avoid_an_unstated_object(when):
+    current = {'memo_action': '教室が開いているのは' + when + 'までだって、兄から聞いた。',
+               'memo': 'やっと一緒に通えるようになったのに。もう少し続けたかったな。', 'emotions': ['悲しみ']}
+    text = compare(current, 'その瞬間をずっと覚えていたかったのですね。')
+    assert when + 'まで' in text and '瞬間を' not in text
