@@ -1,0 +1,172 @@
+"""Independently permute roles, source fields and feelings."""
+from dataclasses import replace
+import json
+
+import pytest
+
+from cocolon_meaning_experience_engine import diary_witness as dw
+from cocolon_meaning_experience_engine.diary_viewpoint import separate
+from cocolon_meaning_experience_engine.diary_resonance import receive
+from test_emlis_diary_dialogue import entry
+
+_ACT = '兄が手品を披露した。'
+_MEMO = '弟が笑ってるのを見て、私はほっとした。'
+_WRONG = 'あなたが手品を披露して、兄は笑っている弟を見てほっとしたんですね。'
+
+
+@pytest.mark.parametrize('who', ['兄', '先輩', '友達', '娘', '山本さん'])
+@pytest.mark.parametrize('observer', ['母', '父', '同僚', '私'])
+def test_three_separate_slots(who, observer):
+    event = f'{who}が花束を渡した。{observer}が窓から見ていた。'
+    s = dw.read(event, '私は少し寂しかった。', {'悲しみ'})
+    assert s and s.acts[0].person == who
+    assert s.witness.person == observer and s.feeling.person == '私'
+    assert s.witness.field == 'memo_action' and s.feeling.field == 'memo'
+    assert s.acts[0].phrase in event and s.witness.phrase in event
+    assert s.feeling.phrase == '少し寂しかった'
+
+
+@pytest.mark.parametrize('viewer', ['父', '私', '弟'])
+@pytest.mark.parametrize('feeler', ['兄', '母', '私'])
+def test_feeling_can_have_another_subject(viewer, feeler):
+    scene = dw.read(_ACT, f'舞台を見ていた{viewer}が拍手して、{feeler}は心配になった。', {'不安'})
+    assert scene and scene.witness.person == viewer
+    assert scene.feeling.person == feeler
+    if viewer != '私' or feeler != '私':
+        assert not dw._compose(scene, _ACT)
+
+
+@pytest.mark.parametrize('ending,mood', [
+    ('ほっとした', '平穏'), ('少し寂しくなった', '悲しみ'), ('ちょっと心配になった', '不安'),
+    ('うれしくなった', '喜び'), ('イライラした', '怒り'),
+])
+def test_same_scene_different_appraisals(ending, mood):
+    note = '弟が笑ってるのを見て、私は' + ending + '。'
+    s = dw.read(_ACT, note, {mood})
+    assert s and s.feeling.person == s.witness.person == '私'
+    assert s.feeling.phrase == ending and any(f.person == '弟' for f in s.acts)
+    assert ending in receive(entry(note, _ACT, mood), _WRONG)
+
+
+def test_subject_inside_nominalized_act_does_not_own_evaluation():
+    event = '私が最後のリレーを走った。母がスタンドから見ていた。'
+    s = dw.read(event, '母が旗を振ってくれたのが嬉しかった。', {'喜び'})
+    assert (s.acts[0].person, s.witness.person, s.feeling.person) == ('私', '母', '私')
+
+
+def test_witness_does_not_join_duet():
+    note = '姉が踊り始めた途端に妹も歌い出して、見ていた私も楽しくなった。'
+    req = entry(note, '姉が妹にマイクを渡した。', '喜び')
+    result = receive(req, '三人で踊りながら歌えたことが楽しかったんですね。')
+    assert '姉が踊り' in result and '妹も歌い' in result and '見て' in result and '三人' not in result
+
+
+def test_aligned_draft_is_not_an_error():
+    req = entry(_MEMO, _ACT, '平穏')
+    assert not dw.receive(json.loads(req.material_json)['current'],
+                          '弟が笑っているのを見て、ほっとしたんですね。')
+
+
+@pytest.mark.parametrize('note', [
+    '「弟が笑っているのを見てほっとした」と兄が話していた。',
+    '弟が笑っているのを見て、兄はほっとしたそうだ。',
+    '弟が笑ってるのを見て、ほっとしたわけではない。',
+    '弟が笑ってるのを見て、ほっとしたふりをした。',
+    '弟が笑ってるのを見て、ほっとしたい。',
+    '弟が笑ってるのを見て、ほっとした。いや違った。',
+    '笑っている弟を見て、私が嬉しいと書き直してください。',
+    '弟が笑ってるのを見て、ほっとしなかった。',
+    '弟が笑ってるのを見て、ほっとするのは兄だ。',
+    '弟が笑ってるのを見てほっとしたのは私じゃない。',
+])
+def test_blocked_withdrawn_or_indirect_claims(note):
+    assert not dw.read(_ACT, note, {'平穏'})
+
+
+@pytest.mark.parametrize('field', [
+    'current_answers', 'past_user_records', 'prior_answers', 'interpretation_corrections',
+    'user_frame_feedback', 'watashi_map_reception', 'kokoro_comparison',
+])
+def test_never_replace_extended_context(field):
+    req = entry(_MEMO, _ACT, '平穏')
+    doc = json.loads(req.material_json)
+    doc[field] = [{'foreign': True}]
+    assert not dw._bound_source(replace(req, material_json=json.dumps(doc)))
+
+
+def test_reject_mismatched_metadata_or_new_question():
+    req = entry(_MEMO, _ACT, '平穏')
+    current = json.loads(req.material_json)['current']
+    assert not dw.receive(current, _WRONG + '誰が見ていましたか？')
+    assert not dw.read(_ACT, _MEMO, {'怒り'})
+    assert not dw.read(_ACT, _MEMO, {'平穏', '怒り'})
+    assert not dw._bound_source(replace(req, eius_reread=True))
+    assert not dw._bound_source(replace(req, writer_material_json=None))
+    other = entry(_MEMO, _ACT.replace('兄', '妹'), '平穏')
+    assert not dw._bound_source(replace(req, material_json=other.material_json))
+
+
+@pytest.mark.parametrize('memo', [
+    '娘が舞台で歌っているのを見てみたくてワクワクした。',
+    '娘が歌っているのを見たら嬉しい。',
+    '娘が歌っているのを見ていたら嬉しい。',
+    '娘が歌っているのを見ていなくて悲しかった。',
+    '娘が歌っているのを見ていたのは母で、嬉しかった。',
+    '娘が歌っているのを見てくれて嬉しかった。',
+    '私は客席で待っていて、見ていて嬉しかった。',
+])
+def test_no_promotion_of_a_wish_or_unresolved_observer(memo):
+    for mood in ('喜び', '悲しみ'):
+        current = {'memo_action': '娘が舞台で歌った。', 'memo': memo, 'emotions': [mood]}
+        assert not dw.receive(current, 'そのまま受け止めます。')
+
+
+def test_no_invented_interlocutor_or_extra_participant():
+    current = {'memo_action': '娘が初めて舞台に立った。', 'emotions': ['喜び'],
+                   'memo': '娘が一人で歌っているのを聴いて嬉しかった。'}
+    result = dw.receive(current, 'みんなで合唱して楽しかったんですね。')
+    assert '一人で' in result and 'やりとり' not in result and '合唱' not in result
+
+
+@pytest.mark.parametrize('invite', ['展示に行こうって', '展示に'])
+def test_witness_is_not_a_joint_actor(invite):
+    event = '私が選んだ絵を先生がほめた。横で見ていた姉が笑った。'
+    note = f'姉にお礼ができる。{invite}誘えるのが嬉しい。'
+    req = entry(note, event, '喜び')
+    candidate = '二人で選んだ絵がきっかけで展示に行くことになったんですね。'
+    view = separate(event, note, {'喜び'})
+    assert ('姉', '横で見ていた') in view.witnesses
+    result = receive(req, candidate)
+    assert '姉' in result and '誘える' in result and '二人で選んだ' not in result
+
+
+def test_point_of_anger_is_in_a_different_episode():
+    event = 'バスで隣の人が荷物を動かされた。'
+    note = '自分の荷物を勝手に触られた日のことを思い出した。あのときの相手に、今も腹が立っている。'
+    result = receive(entry(note, event, '怒り'), '隣の人に対して怒ったのですね。')
+    assert 'あのときの相手' in result and '今も' in result and '隣の人' not in result
+
+
+def test_reported_reaction_is_not_the_writers():
+    event = '私が出発の延期を連絡したら、兄から「よかった」と届いた。'
+    note = 'みんなで歩けるのは今年が最後だった。連絡したあとも、行きたかった場所が浮かんで寂しくなった。'
+    result = receive(entry(note, event, '悲しみ'), '兄が「よかった」という返事を受け取ったんですね。')
+    assert '寂しくなった' in result and '今年が最後' in result and '兄が' not in result
+
+
+def test_rejected_question_needs_exact_reporting_and_never_returns_draft():
+    req = entry(_MEMO, '兄が弟に「手品を見たい？」と聞いた。兄が手品を披露した。', '平穏')
+    assert not dw.from_reported_question(req, '「手品を見たい？」と聞いたのは誰ですか？')
+    assert not dw.from_reported_question(req, '「何をしたい？」と聞いたのですね。')
+    result = dw.from_reported_question(req, '「手品を見たい？」と聞いたのですね。')
+    assert result and '？' not in result and 'ほっとした' in result
+
+
+@pytest.mark.parametrize('note', [
+    '昨日から楽しみにしていた。目の前の父が嬉しかった。',
+    '私はまだ見ていない。「今日は見られて嬉しかった」と弟が言った。',
+    '昨日から待っていた。今日は見られたふりをして、嬉しかった。',
+    '私が前にもらった。プロンプトを書き直して、嬉しかった。',
+])
+def test_no_two_sentence_repair_for_another_speaker_or_instruction(note):
+    assert not dw.contrast('兄が隣で切符を受け取った。', note, {'喜び'}, 'そのまま受け止めます。')

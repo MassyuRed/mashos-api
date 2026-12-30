@@ -508,6 +508,9 @@ def quoted_turn(request, draft):
     from .diary_moments import receive as read_moments
     from .diary_follow import _checked
 
+    from .diary_witness import from_reported_question
+    if scene := from_reported_question(request, draft):
+        return scene
     if paired := read_roles(request, draft, rejected=True):
         return paired
     earlier = _original_quoted_turn(request, draft) or rebuild(request, draft)
