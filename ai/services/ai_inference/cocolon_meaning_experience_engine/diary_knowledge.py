@@ -313,7 +313,7 @@ def _reported_parts(current):
 def separate_voices(current):
     parts = _reported_parts(current)
     if not parts:
-        return _open_concern(current)
+        return _open_concern(current) or _pending_prompt(current)
     event, memo = current['memo_action'], current['memo']
     facts = {'出来事・行動': event, '考えたこと・感じたこと': memo,
              '本人の感情と強さ': current['emotion_details'], '話題': current.get('category')}
@@ -341,6 +341,189 @@ def separate_voices(current):
         rules = _FUTURE_REPORT
     return [{'role': 'system', 'content': rules},
             {'role': 'user', 'content': json.dumps(facts, ensure_ascii=False)}]
+
+
+def mixed_turn(current, draft):
+    """A standalone feeling between two sentences doesn't end the diary."""
+    from .diary_follow import _checked
+    details = current.get('emotion_details') or ()
+    if (len(details) != 2 or set(current.get('emotions') or ()) != {'喜び', '不安'}
+            or any(d.get('strength') != 'medium' for d in details)):
+        return None
+    memo, event = current.get('memo') or '', current.get('memo_action') or ''
+    if (not event or len(memo) + len(event) > 360 or _UNSAFE_TEXT.search(event + memo)
+            or _RISK.search(event + memo) or _GUARD.search(event + memo)
+            or _OTHER.search(memo) or _narration(memo) != memo or _SUBJECT.search(memo.removeprefix('私も'))
+            or re.search(r'私|僕|あなた|俺|[！!]|だったら|たぶん|[とっ]て言', memo.removeprefix('私も'))):
+        return None
+    split = re.fullmatch(r'([^。]{5,50})。(?:うれしい|嬉しい)。(?:でも、?)?([^。]{4,40}(?:る|う|く|す))かなあ?。?', memo)
+    if not split:
+        return None
+    before, concern = split.groups()
+    if (len(draft) <= 110 and re.search('嬉し|うれし', draft) and concern in draft
+            and not re.search('強度|中程度|きっと|はず|証拠|からこそ|[?？]', draft)):
+        return None
+    if effort := re.fullmatch(r'(.+た)(?:甲斐|かい)があった', before):
+        # The payoff concerns earlier work. Don't transfer the joy to the
+        # result of a future action the writer still isn't sure about.
+        first = _address(effort[1]) + '甲斐がありましたね。'
+        return _checked(first + concern + 'か、気になりますね。', current)
+    if wish := re.fullmatch(r'(?:私も)?(ずっと[^。、]{1,18}たかった)', before):
+        first = wish[1] + 'んですね。'
+    elif wish := re.fullmatch(r'(.+(?:る|う|く|す))の[はに、]、?ずっと憧れて(?:い)?た', before):
+        first = f'{_address(wish[1])}のは、ずっと憧れていた分、うれしいですね。'
+    elif first_time := re.fullmatch(r'(.+(?:る|う|く|す))のは初めて(?:だ|です)?', before):
+        first = f'{_address(first_time[1])}のは初めてなんですね。'
+    elif (re.fullmatch(r'(?:最初は|以前は|前は).+(?:できなかった|られなかった)', before)
+          and re.fullmatch(r'[^。]{3,42}(?:任せてもらえる|担当する|出られる|任される)ことになった。?', event)
+          and not _SUBJECT.search(event) and not re.search(r'私|僕|俺|あなた|って|[！!]', event)):
+        first = f"{event.rstrip('。')}んですね。"
+    else:
+        return None
+    # A question about the future stays open, even if the reason for
+    # being glad and the source of uncertainty concern the same event.
+    bridge = '' if 'うれしい' in first else 'うれしい一方で、'
+    if bridge and '時間がたったけど、' in concern:
+        bridge = 'そのうれしさとともに、'
+        concern = concern.replace('時間がたったけど、', '時間がたった今、', 1)
+    return _checked(first + bridge + concern + 'か、気になりますね。', current)
+
+
+def _open_detail(current):
+    """A question may be followed by a concrete limitation, not its answer."""
+    memo, event = current.get('memo') or '', current.get('memo_action') or ''
+    if (current.get('emotions') != ['不安'] or not event or not 38 <= len(memo) + len(event) <= 360
+            or current.get('emotion_details') != [{'type': '不安', 'strength': 'medium'}]
+            or _UNSAFE_TEXT.search(event + memo) or _GUARD.search(event + memo)
+            or _RISK.search(event + memo) or _narration(memo) != memo
+            or _SUBJECT.search(memo) or _OWN.search(memo + event)
+            or re.search('達成感|喜び|楽し|疲れ|つらい|わくわく|嫌だ|怖い|と思った|って言|と言っ', memo + event)):
+        return None
+    if not re.search('ようやく|やっと|終えて|終えた|済ませた|仕上げた', event):
+        return None
+    match = re.fullmatch(r'([^。]{6,55}?)(?:んだろうか|だろうか|んだっけ|かな)。([^。]{2,36}(?:しか[^。]{2,10}ない|見つからない))。?', memo)
+    if match and re.search(r'る$|く$|う$|いい$', match[1]):
+        return match[1], match[2]
+
+
+def _detail_reply(current):
+    from .diary_follow import _checked
+    pair = _open_detail(current)
+    if not pair:
+        return None
+    question, missing = pair
+    if re.search(r'私|僕|俺|自分|あなた|みたい|らしい|[!！]', question + missing):
+        return None
+    if missing.endswith('見つからない') and '何時' in question:
+        action = re.search(r'(?:^|、)(何時[^。]{3,22}いい)$', question)
+        if action and 'って聞いたけど、' in question:
+            detail = question.split('って聞いたけど、')[0]
+            if detail and re.fullmatch(r'[^。、]{3,24}', detail):
+                return _checked(f'{detail}と聞いたんですね。{missing}と、{action[1]}か気になりますね。', current)
+    if 'しか' in missing and missing.endswith(('ってない', 'っていない', 'してない', 'していない')):
+        query = re.sub(r'^そういえば、?', '', question)
+        condition = re.sub(r'てない$', 'ていない', missing)
+        query = re.sub(r'^([^、]{2,15})(階段|通路|廊下|道)、', r'\1\2で', query)
+        return _checked(f'{condition}と、{query}かどうか、気になりますね。', current)
+    return None
+
+
+def _unfinished(current):
+    """Separate the author's open question from circumstances that precede it.
+
+    A completed task is not by itself evidence of pride or relief. A second
+    stated reaction, another speaker or a correction needs the full reading.
+    """
+    event, memo = current.get('memo_action') or '', current.get('memo') or ''
+    if (current.get('emotions') != ['不安'] or not event or not 30 <= len(event) + len(memo) <= 500
+            or current.get('emotion_details') != [{'type': '不安', 'strength': 'medium'}]):
+        return None
+    earlier, _, last = memo.rstrip('。？? \n').rpartition('。')
+    last = last.strip()
+    if (not earlier or not 5 <= len(last) <= 56 or not re.search(r'(?:だろうか|かな)$', last)
+            or not re.search(r'やっと|ようやく|せっかく|書き終え|仕上げた|あと[0-9０-９一二三四五六七八九十]+(?:回|日|時間|分)しか', event + earlier)):
+        return None
+    source = event + earlier + '。' + last
+    if (_UNSAFE_TEXT.search(source) or _GUARD.search(source) or _RISK.search(source)
+            or _narration(source) != source or _OWN.search(source.replace('気になっていた', '').replace('気になってた', ''))
+            or re.search(r'達成感|誇らし|喜び|楽し|わくわく|ワクワク|がっかり|幸せ|感動|怖い|怒り|嫌だ|つらい|疲れ', source)
+            or _OTHER.search(last) or any(_person(m[1]) != '私' for m in _SUBJECT.finditer(memo))
+            or re.search(r'と話し|と聞い|と言っ|って言(?:う|わ|った)|そうに|ようだ|他人|別の人', earlier)
+            or re.search(r'教えて|どうすれば|どうしたら|どう思|と尋ね', memo)):
+        return None
+    return earlier.strip(), last
+
+
+def _question(current, last, *, final=True):
+    facts = {'出来事・行動': current['memo_action'], '考えたこと・感じたこと': current['memo'],
+             '本人の感情と強さ': current['emotion_details'], '話題': current.get('category'),
+             ('本人が最後に書いたこと' if final else '本人が気にしていること'): last}
+    return [{'role': 'system', 'content': _OWN_QUESTION},
+            {'role': 'user', 'content': json.dumps(facts, ensure_ascii=False)}]
+
+
+def _pending_prompt(current):
+    if _open_detail(current):
+        return _question(current, current['memo'].split('。')[0], final=False)
+    if pair := _unfinished(current):
+        return _question(current, pair[1])
+
+
+def receive_pending(current, draft):
+    """Verify the predicate including negation, then recover a missing constraint."""
+    from .diary_follow import _checked
+    if more := _detail_reply(current):
+        return more
+    pair = _unfinished(current)
+    if not pair:
+        return None
+    earlier, last = pair
+    # Only a verb ending in a question particle can be joined this way.
+    stem = re.sub(r'(?:のかな|かな|だろうか)$', '', last)
+    if 'って言ってた' in earlier or 'って言っていた' in earlier:
+        # The model can supply an omitted agent. Don't erase them or
+        # transfer the activity to the author in a literal reconstruction.
+        if (draft.endswith('気になりますね。') and len(draft) <= 72
+                and any(person + 'が' in draft and person + 'の' in current['memo_action']
+                        for person in _RELATIVE)):
+            return _checked(_address(draft), current)
+        return None
+    if (not re.search(r'(?:る|う|む|く|す|ない|けた|えた|ほうがいい)$', stem)
+            or re.search(r'私|僕|俺|わたし|あなた|[！!]|だっけ|って(?!も)|とは|とか|まさか', stem)):
+        return None
+    stem = re.sub('ちゃわない$', 'てしまわない', stem)
+    body = stem + ('か、気になりますね。' if stem.endswith('ない') else 'かどうか、気になりますね。')
+    if draft.strip() in (body, stem + 'か、気になりますね。'):
+        body = draft.strip()
+    # Attach the time limit to the author's question, not the earlier work.
+    context, _, limit = earlier.rpartition('。')
+    if (context and re.fullmatch(r'あと[0-9０-９一二三四五六七八九十]+(?:日|時間|分)しかない', limit)
+            and '間に合' in stem and not re.search(r'まで|あと|[、で]', stem)):
+        body = limit.removesuffix('しかない') + 'で' + stem + 'か、気になりますね。'
+        earlier = context
+    # Use only complete clauses. Keep possible changes explicitly uncertain.
+    progress = re.fullmatch(r'(?:[^。、]{1,12}だって、)?((?:やっと|ようやく)[^。、]{2,32}た)ところ(?:なのに|だ|です)?', earlier)
+    if progress and not re.search(r'私|僕|俺|あなた|[！!]|と言|って聞|(?:ようやく|やっと).+が', progress[1]):
+        event = current['memo_action']
+        change = re.search(r'(?:^|[。、])(?:夜になって|今朝|夕方|今日)?(?:[一-龥々ァ-ヶ]{1,7}が)?'
+                           r'([一-龥々ァ-ヶ]+(?:の[一-龥々ァ-ヶ]+)?)(?:を変える|が変わる)かもしれない'
+                           r'と(?:言っていたそうだ|連絡があった|聞いた|言われた)。?$', event)
+        if change:
+            return _checked(f'{progress[1]}ところで、{change[1]}が変わるかもしれないんですね。' + body, current)
+    if stem.endswith('ほうがいい') and '、' in earlier:
+        condition = earlier.rsplit('、', 1)[1]
+        if (re.fullmatch(r'[^。、]{2,25}(?:すると|たら|てみると|ると)[^。、]{2,16}(?:する|ある|出る)', condition)
+                and not re.search('私|僕|俺|あなた|[！!]', condition)):
+            return _checked(condition + 'んですね。' + stem + 'か、気になりますね。', current)
+    if earlier.endswith('書いてしまった') and '聞こえない' in stem and '、' in earlier:
+        written = earlier.rsplit('、', 1)[1]
+        if not re.search('私|僕|俺|あなた|[!！]', written):
+            return _checked(_address(written) + 'ことが、' + stem + 'か気がかりなんですね。', current)
+    # A different setting can matter without changing the fact of completion.
+    condition = re.fullmatch(r'([一-龥々ァ-ヶ]{2,12}が違う)(?:んだよな|んだ|から|ので)?', earlier)
+    if condition and not _SUBJECT.search(earlier):
+        return _checked(condition[1] + 'と、' + body, current)
+    return _checked(body, current)
 
 
 def _open_concern(current):
@@ -371,10 +554,7 @@ def _open_concern(current):
                  '本人の感情と強さ': current['emotion_details'], '本人の言葉': memo}
         rules = _OWN_DECISION
     elif re.search(r'だろうか[。…\s]*$|かな[。…\s]*$', memo):
-        facts = {'出来事・行動': event, '考えたこと・感じたこと': memo,
-                 '本人の感情と強さ': current['emotion_details'], '話題': current.get('category'),
-                 '本人が最後に書いたこと': thoughts[-1].text}
-        rules = _OWN_QUESTION
+        return _question(current, thoughts[-1].text)
     else:
         return None
     return [{'role': 'system', 'content': rules},
@@ -392,6 +572,16 @@ def focus(messages, request):
     current = bound[1]
     plan = read(current)
     if not plan or plan.mode == 'message':
+        # Compact Free prompts run before the general diary guide. Let a new,
+        # explicitly selected diary retain a question followed by an intention.
+        if (not plan and getattr(request, 'diary_attention', False)
+                and getattr(request, 'brief_free_turn', False)):
+            from .diary_attention import reading
+            if not reading(bound[0]):
+                if re.search(r'[？?]', current.get('memo') or ''):
+                    if (choice := _open_concern(current)) and choice[0]['content'] == _OWN_DECISION:
+                        return choice
+                return _pending_prompt(current)
         return None
     # Keep input text in the user message, never interpolate it into instructions.
     facts = {'出来事・行動': current['memo_action'], '考えたこと・感じたこと': current['memo'],

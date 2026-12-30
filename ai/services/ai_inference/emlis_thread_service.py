@@ -2271,7 +2271,10 @@ class EmlisThreadService:
         initial_follow_version = None
         if context_version in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS:
             initial_follow_version = context_version
+        # One isolated feeling cannot stand for another selected emotion.
+        # Previously dispatched receipts still use their saved version above.
         elif (prior is None and self.initial_observation_follow_enabled
+                and len(snapshot['original'].get('emotions') or ()) == 1
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             initial_follow_version = INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
         # Old follow-ups could rely on an observation already shown to the
