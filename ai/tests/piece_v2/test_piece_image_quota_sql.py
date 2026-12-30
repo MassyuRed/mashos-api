@@ -55,11 +55,11 @@ def test_migration_retains_the_current_source_fences_and_closes_internal_rpcs(im
     }
 
 
-def prepare(db, monkeypatch):
+def prepare(db, monkeypatch, memo='余裕がある日は、ゆっくり本を読みたいです。'):
     stamp = db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp']
-    record = dict(id='image-quota', created_at=stamp, memo='余裕がある日は、ゆっくり本を読みたいです。',
-                  memo_action='', category=['生活'], emotions=['平穏'],
-                  emotion_details=[dict(type='平穏', strength='medium')])
+    record = {'id': 'image-quota', 'created_at': stamp, 'memo': memo,
+              'memo_action': '', 'category': ['生活'], 'emotions': ['平穏'],
+              'emotion_details': [{'type': '平穏', 'strength': 'medium'}]}
     return _prepare_saved_request(db, monkeypatch, record, tier='free')
 
 
@@ -110,6 +110,34 @@ def image_payload(artifact):
 def quota_rows(db, owner):
     return db.query('SELECT piece_id,reason,consumption_id FROM public.piece_quota_consumptions WHERE owner_user_id=$1',
                     [owner])['rows']
+
+
+@pytest.mark.parametrize('memo', ['三角晴代と明日どこ行こ。', '三角晴代と何しよっかな。'])
+def test_older_private_piece_stays_readable_but_cannot_be_released(image_quota_db, monkeypatch, memo):
+    db = image_quota_db
+    # Reproduce a save made before the companion check was introduced.
+    with monkeypatch.context() as previous:
+        previous.setattr('piece_v2_submitted_note.private_choice_companion', lambda text: False)
+        state = prepare(db, previous, memo)
+        result = _finish_saved_request(db, previous, state, defer_image_quota=True, expected_piece_author_calls=0)
+    row = result['persisted_row']
+    assert row['safety_state'] == 'ready' and row['visibility_scope'] == 'private'
+    client = client_for(db, monkeypatch, state['owner'])
+    path = f"/emotion/piece/{row['id']}"
+    assert client.get(path).json()['piece_text'] == memo
+    version = {'expected_row_version': row['row_version']}
+    for response in (
+        client.get(path + '/export'),
+        client.post(path + '/image-use', json=image_payload(row)),
+        client.patch(path + '/visibility', json=version | {'visibility_scope': 'public'}),
+    ):
+        assert response.status_code == 422
+        assert response.json() == {'code': 'PIECE_PUBLICATION_NOT_ALLOWED'}
+    assert quota_rows(db, state['owner']) == []
+    assert client.get(path + '/export', headers={'Authorization': 'Bearer other'}).status_code == 404
+    kept = client.patch(path + '/visibility', json=version | {'visibility_scope': 'private'})
+    assert kept.status_code == 200 and kept.json()['row_version'] == row['row_version']
+    assert client.get(path).json()['piece_text'] == memo
 
 
 @pytest.mark.parametrize('post_first', [False, True])

@@ -71,7 +71,21 @@ def harness(monkeypatch, database):
             raise httpx.ReadTimeout(_PRIVATE)
         return httpx.Response(200, json=value)
 
+    def saved_text(params):
+        assert params['select'] == 'id,owner_user_id,lifecycle_status,row_version,piece_text'
+        assert params['lifecycle_status'] == 'eq.saved'
+        with pg.connect(url, autocommit=True, connect_timeout=3) as conn:
+            rows = conn.execute("""SELECT to_jsonb(r) FROM (
+                SELECT id,owner_user_id,lifecycle_status,row_version,piece_text FROM public.piece_records
+                WHERE id=%s AND owner_user_id=%s AND lifecycle_status='saved' LIMIT 2
+            ) r""", (params['id'][3:], params['owner_user_id'][3:])).fetchall()
+        return httpx.Response(200, json=[row[0] for row in rows])
+
     async def upstream(request):
+        if request.method == 'GET':
+            assert request.url.path == '/rest/v1/piece_records'
+            assert request.headers['authorization'] == 'Bearer synthetic-service-only'
+            return await asyncio.to_thread(saved_text, request.url.params)
         assert request.method == 'POST'
         name = request.url.path.rsplit('/', 1)[-1]
         assert name in ('piece_set_visibility_v2', 'piece_delete_v2')
@@ -162,7 +176,7 @@ def test_native_other_owner_and_missing_are_concealed(harness, database, op):
     assert other.content == missing.content
     assert _row(conn, row['id']) == before
     assert _B4['_used'](conn) == 1
-    assert len(state['calls']) == 2
+    assert len(state['calls']) == (0 if op == 'visibility' else 2)
 
 
 @pytest.mark.parametrize('op', ['visibility', 'delete'])
@@ -240,7 +254,10 @@ def test_native_concurrent_same_version_requests(harness, database, op):
         assert results[0].json()['receipt_id'] == results[1].json()['receipt_id']
         assert sorted(r.json()['idempotency_replayed'] for r in results) == [False, True]
         assert conn.execute('SELECT count(*) FROM public.piece_delete_receipts').fetchone() == (1,)
-    assert len(state['calls']) == 2 and _B4['_used'](conn) == 1
+    # Concurrent publishes may observe the new version on the safety read
+    # or wait for the locked SQL write. Both paths must report conflict.
+    assert len(state['calls']) in ((1, 2) if op == 'visibility' else (2,))
+    assert _B4['_used'](conn) == 1
 
 
 @pytest.mark.parametrize('op', ['visibility', 'delete'])

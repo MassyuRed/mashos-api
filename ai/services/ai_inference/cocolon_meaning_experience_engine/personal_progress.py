@@ -721,7 +721,8 @@ def _personal_change(item, subject, levels, facts, earlier):
     # A shortfall and an emotion may coexist without the former being
     # the stated cause of the latter. Only bind the focus of joy.
     loss = _loss(item, levels) if '悲しみ' in levels else ''
-    contrast = (loss.removesuffix('な') + ('ですが、' if loss.endswith('な') else 'けれど、')) if loss else ''
+    # 残念ですが can sound as if Emlis is passing judgment on the decision.
+    contrast = (loss + ('気持ちもあるけれど、' if loss.endswith('な') else 'けれど、')) if loss else ''
     measure = when + topic + item.context + item.actual
     scene = f'{target}{measure}{_potential(item)}んですね。'
     if choice:

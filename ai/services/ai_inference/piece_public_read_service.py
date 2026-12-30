@@ -112,6 +112,12 @@ async def build_nexus_reflections_payload(
 
 
 async def _project_native_posts(rows: list[dict], *, unread_ids: Optional[Set[str]] = None) -> list[dict]:
+    # Posts saved before the companion check may still be present. Omit
+    # the row on both public surfaces without rewriting the owner's copy.
+    from piece_v2_submitted_note import private_choice_companion
+    rows = [row for row in rows if not private_choice_companion(row["body"])]
+    if not rows:
+        return []
     profiles = await fetch_profiles_by_ids(sorted({row["owner_user_id"] for row in rows}))
     unread_ids = unread_ids or set()
     items = []

@@ -287,11 +287,32 @@ _GENERIC_COMPANION = re.compile(
     r'パパ|ママ|ペット|夫婦|配偶者|パートナー|チーム|メンバー|子ども|こども|子供|恋人|親戚|家族全員)')
 
 
+# A question can name the other person just as explicitly as a report of
+# joint plans. Keep this test available for older saved visuals as well.
+_SHARED_CHOICE = re.compile(
+    rf'(?P<label>{_POSSIBLE_NAME})と(?:一緒に)?[、,]?'
+    r'(?:(?:明日|あした|明後日|あさって|今日|きょう|今度|来週|今週末|週末|今夜|次)(?:は|も)?[、,]?)?'
+    r'(?:どこ(?:に|へ|か)?(?:行[こくきっ]|い[こくきっ]|出かけ|寄[ろるっ])|'
+    r'(?:何|なに)(?:を|から)?(?:し[よま]|する|や[ろるっ]|食べ|飲[もむ]|見[よる]|観[よる]))')
+
+
+def private_choice_companion(text: str) -> bool:
+    joined = ''.join(unicodedata.normalize('NFKC', text).split()).translate(_UNQUOTE)
+    for m in _SHARED_CHOICE.finditer(_ADVERB.sub(' ', joined)):
+        label = m['label']
+        if _GENERIC_COMPANION.fullmatch(label) or re.search(r'(?:たい|たかった|べき|だった|られる)$', label):
+            continue
+        if not m.start() or re.search(r'(?:[、。！？!?はものがにで ]|から|今日|昨日|明日|今週末|もう一度)$',
+                                      m.string[:m.start()]):
+            return True
+    return False
+
+
 # A bare name with a joint activity can be written without spaces.
 # Restrict this reading to と. に can introduce a time, place or purpose.
 def visible_private_detail(text: str) -> bool:
     joined = ''.join(unicodedata.normalize('NFKC', text).split()).translate(_UNQUOTE)
-    if _ASSOCIATED_DETAIL.search(joined):
+    if _ASSOCIATED_DETAIL.search(joined) or private_choice_companion(text):
         return True
     speech = _ADVERB.sub(' ', joined)
     for m in _COMPANION.finditer(speech):

@@ -36,8 +36,18 @@ class Reply:
 
 @pytest.fixture
 def harness(monkeypatch):
-    state = SimpleNamespace(calls=[], auth_calls=[], reply=None, error=None,
+    state = SimpleNamespace(calls=[], reads=[], auth_calls=[], reply=None, error=None,
                             auth_value=OWNER, auth_error=None)
+
+    async def read(path, *, params, timeout):
+        assert path == '/rest/v1/piece_records'
+        assert params == {'select': 'id,owner_user_id,lifecycle_status,row_version,piece_text',
+            'id': 'eq.' + PID, 'owner_user_id': 'eq.' + state.auth_value, 'lifecycle_status': 'eq.saved', 'limit': '2'}
+        state.reads.append(state.auth_value)
+        if state.auth_value != OWNER:
+            return Reply(200, [])
+        return Reply(200, [{'id': PID, 'owner_user_id': OWNER, 'lifecycle_status': 'saved',
+                            'row_version': 7, 'piece_text': '明日の服、どうしよう。'}])
 
     async def verify(value):
         state.auth_calls.append(value)
@@ -63,7 +73,7 @@ def harness(monkeypatch):
         raise AssertionError('Unexpected RPC')
 
     monkeypatch.setattr(api, '_verify_bearer', verify)
-    monkeypatch.setitem(sys.modules, 'supabase_client', SimpleNamespace(sb_post_rpc=rpc))
+    monkeypatch.setitem(sys.modules, 'supabase_client', SimpleNamespace(sb_post_rpc=rpc, sb_get=read))
     app = FastAPI()
     app.include_router(api.router)
     from piece_v2_runtime_control import PIECE_FEATURE_NAMES
@@ -110,6 +120,7 @@ def test_visibility_uses_existing_terminal_and_authenticated_owner(harness, scop
     response = request(harness, 'visibility', body={'expected_row_version': 7, 'visibility_scope': scope})
     assert response.status_code == 200
     assert response.json() == {'piece_id': PID, 'visibility_scope': scope, 'row_version': 8}
+    assert harness.reads == ([OWNER] if scope == 'public' else [])
     assert response.headers['cache-control'] == 'no-store'
     assert harness.calls == [('piece_set_visibility_v2', {'p_owner_user_id': OWNER,
         'p_piece_id': PID, 'p_expected_row_version': 7, 'p_visibility_scope': scope}, 8.0)]
@@ -290,13 +301,30 @@ def test_explicit_same_key_delete_replay_keeps_receipt_and_authenticates_again(h
 
 
 @pytest.mark.parametrize('op', OPS)
-def test_each_request_forwards_its_fresh_owner_without_owner_pre_read(harness, op):
+def test_each_request_uses_its_fresh_owner_and_only_publication_reads_text(harness, op):
     assert request(harness, op).status_code == 200
     harness.auth_value = OTHER
     harness.reply = Reply(400, {'code': 'P0001', 'message': 'PIECE_NOT_FOUND'})
     assert_error(request(harness, op), 404, 'PIECE_NOT_FOUND')
-    assert len(harness.auth_calls) == len(harness.calls) == 2
-    assert harness.calls[-1][1]['p_owner_user_id'] == OTHER
+    assert len(harness.auth_calls) == 2
+    if op == 'visibility':
+        assert harness.reads == [OWNER, OTHER]
+        assert len(harness.calls) == 1 and harness.calls[0][1]['p_owner_user_id'] == OWNER
+    else:
+        assert harness.reads == [] and len(harness.calls) == 2
+        assert harness.calls[-1][1]['p_owner_user_id'] == OTHER
+
+
+@pytest.mark.parametrize('status,rows', [(503, []), (200, [{}] * 2), (200, None)])
+def test_unavailable_publication_check_cannot_issue_a_write(harness, monkeypatch, status, rows):
+    async def failed(*args, **kwargs):
+        return Reply(status, rows)
+
+    monkeypatch.setattr(sys.modules['supabase_client'], 'sb_get', failed)
+    assert_error(request(harness, 'visibility'), 503, 'PIECE_TEMPORARILY_UNAVAILABLE')
+    assert harness.calls == []
+    private = request(harness, 'visibility', body={'expected_row_version': 7, 'visibility_scope': 'private'})
+    assert private.status_code == 200
 
 
 @pytest.mark.parametrize('op', OPS)

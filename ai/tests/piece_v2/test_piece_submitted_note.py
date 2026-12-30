@@ -240,3 +240,45 @@ def test_reflow_does_not_publish_unlabelled_names(memo):
 ])
 def test_ordinary_words_in_new_layouts_are_not_names(memo):
     assert _note(memo) is not None
+
+
+@pytest.mark.parametrize('memo', [
+    '三角晴代と明日どこ行こ。', '三角晴代と何しよっかな。', '三角\n晴代と明日どこ行こう？',
+    '三角晴代 と 何しよう', '「星見あおい」と一緒に、何食べようかな！', '見本太郎と週末はどこへ行く？',
+])
+def test_joint_choices_keep_the_identifying_companion_out_of_the_visible_text(memo):
+    from piece_v2_submitted_note import private_choice_companion, visible_private_detail
+    assert private_choice_companion(memo)
+    assert visible_private_detail(memo)
+    assert _note(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '今日は何食べようかな。', '明日どこ行こ？', '家族と明日どこ行こう。', 'お母さんと何しようかな',
+    '今日友達と何しよう？', 'クラスメイトと明日どこ行こ。', 'あしたは何しよっかな。', '友だちと何をしようかな。',
+])
+def test_joint_choice_without_a_name_keeps_its_existing_path(memo):
+    from piece_v2_submitted_note import private_choice_companion
+    assert not private_choice_companion(memo)
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+@pytest.mark.parametrize('memo', ['三角晴代と明日どこ行こ。', '三角晴代と何しよっかな。'])
+def test_alternate_literal_candidate_cannot_bypass_the_companion_check(tier, memo):
+    import asyncio
+
+    from piece_v2_contract import canonical_json_bytes, canonical_sha256_hex
+    from piece_v2_preview_service import PiecePreviewService
+    from piece_v2_safety_review import review_prepared_original
+    from test_b05b_piece_visual_change import Adapter, request
+
+    adapter = Adapter(tier)
+    saved = adapter.handoff.original
+    row = dict(saved.original_payload(), memo=memo, memo_action='')
+    saved = replace(saved, record_commitment='sha256:' + canonical_sha256_hex(row),
+                    _original_json=canonical_json_bytes(row))
+    adapter.handoff = replace(adapter.handoff, original=saved)
+    preview = PiecePreviewService(source_adapter=adapter)
+    prepared = asyncio.run(preview.prepare_original(None, request(adapter.handoff)))
+    assert prepared.artifact_payload()['piece_text'] == memo
+    assert asyncio.run(review_prepared_original(prepared)) == 'blocked'

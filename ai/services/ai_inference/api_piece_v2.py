@@ -276,6 +276,45 @@ async def owner_history(request: Request) -> JSONResponse:
         return features.failure(exc, OWNER_READ_STATUS)
 
 
+def _require_releasable_text(text: str) -> None:
+    """A saved private preview may predate the companion check."""
+    from piece_v2_submitted_note import private_choice_companion
+    if type(text) is not str or not text.strip():
+        raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
+    if private_choice_companion(text):
+        raise PieceContractError('PIECE_PUBLICATION_NOT_ALLOWED')
+
+
+def _release_rpc(features, operation):
+    """Check the saved text after store validation, before granting new exposure.
+
+    The mutation still locks and checks the same owner, piece and row version.
+    Neither a device's rendering capabilities nor a caller's text control this read.
+    """
+    async def checked(name, args):
+        from piece_v2_owner_service import load_saved_records
+        owner, pid = args['p_owner_user_id'], args['p_piece_id']
+        rows = await features.wrap(load_saved_records)({
+            'select': 'id,owner_user_id,lifecycle_status,row_version,piece_text',
+            'id': 'eq.' + pid, 'owner_user_id': 'eq.' + owner,
+            'lifecycle_status': 'eq.saved', 'limit': '2',
+        })
+        if not rows:
+            raise PieceContractError('PIECE_NOT_FOUND')
+        if len(rows) != 1 or type(rows[0]) is not dict:
+            raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
+        row = rows[0]
+        if row.get('id') != pid or row.get('owner_user_id') != owner or row.get('lifecycle_status') != 'saved':
+            raise PieceContractError('PIECE_NOT_FOUND')
+        if type(row.get('row_version')) is not int:
+            raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
+        if row['row_version'] != args['p_expected_row_version']:
+            raise PieceContractError('PIECE_CONFLICT')
+        _require_releasable_text(row.get('piece_text'))
+        return await features.wrap(operation)(name, args)
+    return checked
+
+
 async def _read_owner_artifact(piece_id: str, request: Request, *, exporting: bool = False) -> JSONResponse:
     from piece_v2_owner_service import PieceOwnerService, OWNER_READ_STATUS, load_saved_records
     features = _OperationFeatures(request, 'piece_v2_export_enabled' if exporting else 'piece_v2_owner_read_enabled')
@@ -289,6 +328,8 @@ async def _read_owner_artifact(piece_id: str, request: Request, *, exporting: bo
             authenticated_user_id=owner, piece_id=piece_id,
             **_owner_visual_options(request))
         features.require()
+        if exporting:
+            _require_releasable_text(result['piece_text'])
         response = _response(result)
         if exporting and getattr(request.app.state, 'piece_export_receipt_ready', False) is True:
             from piece_v2_export_receipt_service import ACK_HEADER, ACK_VALUE, RENDERERS
@@ -296,7 +337,7 @@ async def _read_owner_artifact(piece_id: str, request: Request, *, exporting: bo
                 response.headers[ACK_HEADER] = ACK_VALUE
         return response
     except Exception as exc:
-        return features.failure(exc, OWNER_READ_STATUS)
+        return features.failure(exc, {**OWNER_READ_STATUS, 'PIECE_PUBLICATION_NOT_ALLOWED': 422})
 
 
 @router.get('/{piece_id}/export')
@@ -325,11 +366,11 @@ async def owner_image_use(piece_id: str, request: Request) -> JSONResponse:
         except (ValueError, UnicodeError):
             raise PieceContractError('PIECE_REQUEST_INVALID') from None
         result = await record_piece_image_use(authenticated_user_id=owner, piece_id=piece_id,
-            request=value, rpc=features.wrap(save_rpc))
+            request=value, rpc=_release_rpc(features, save_rpc))
         features.require()
         return _response(result)
     except Exception as exc:
-        return features.failure(exc, SAVE_STATUS)
+        return features.failure(exc, {**SAVE_STATUS, 'PIECE_PUBLICATION_NOT_ALLOWED': 422})
 
 
 async def _export_receipt_rpc(name: str, args: dict) -> dict:
@@ -473,10 +514,12 @@ async def _mutate_saved_piece(piece_id: str, request: Request,
             # Closed errors, not FastAPI's body-echoing validation response.
             raise PieceContractError('PIECE_REQUEST_INVALID') from None
         if operation == 'visibility':
+            rpc = features.wrap(_owner_mutation_rpc)
             if normalize_visibility_scope(value.get('visibility_scope')) == 'public':
                 features.require('piece_v2_public_write_enabled')
+                rpc = _release_rpc(features, _owner_mutation_rpc)
             result = await set_piece_visibility(authenticated_user_id=owner,
-                piece_id=str(pid), request=value, rpc=features.wrap(_owner_mutation_rpc))
+                piece_id=str(pid), request=value, rpc=rpc)
             # Compare with the same canonical scope that the unchanged store sent.
             # Otherwise an accepted padded value reports failure after a write.
             if result['visibility_scope'] != normalize_visibility_scope(value['visibility_scope']):

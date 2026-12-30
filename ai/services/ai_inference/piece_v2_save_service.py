@@ -136,6 +136,11 @@ class PieceSaveService:
                 _preview_content(content)
             except PieceContractError:
                 _fail('PIECE_HASH_MISMATCH')
+            # A private preview issued by an earlier release must pass
+            # the current companion check before it becomes a saved piece.
+            from piece_v2_submitted_note import private_choice_companion
+            if private_choice_companion(row['piece_text']):
+                _fail('PIECE_SAFETY_UNAVAILABLE')
             selection = visual_selection_from_recipe(row['visual_recipe'])
             capable_renderer = row['renderer_version'] in EXPANDED_PALETTE_RENDERERS
             require_piece_visual_selection(selection, expanded_palette=expanded_palette and capable_renderer,

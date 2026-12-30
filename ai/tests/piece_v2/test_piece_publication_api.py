@@ -91,6 +91,13 @@ def application(monkeypatch):
 
     def upstream(request):
         assert request.headers['authorization'] == 'Bearer synthetic-service-only'
+        if request.method == 'GET':
+            assert request.url.path == '/rest/v1/piece_records'
+            params = request.url.params
+            assert params['id'] == 'eq.' + PIECE and params['lifecycle_status'] == 'eq.saved'
+            entry = {'id': PIECE, 'owner_user_id': OWNER, 'lifecycle_status': 'saved',
+                     'row_version': state['row_version'], 'piece_text': BODY}
+            return httpx.Response(200, json=[entry] if params['owner_user_id'] == 'eq.' + OWNER else [])
         assert request.method == 'POST'
         path = request.url.path.removeprefix('/rest/v1/rpc/')
         args = json.loads(request.content)
