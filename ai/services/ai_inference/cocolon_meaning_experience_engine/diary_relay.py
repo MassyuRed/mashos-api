@@ -186,7 +186,18 @@ def _original(event, memo, moods):
     sender = re.search(rf'({_PERSON})に呼ばれた。[^。]+「[^「」]{{4,60}}伝えてください」って言ってたよ、と。', event)
     thought = re.fullmatch(r'(?:ああ、)?([^。、]{3,24}と思ったら)、([^。、]{3,30}かった)。?', memo)
     if sender and thought and moods == {'喜び'} and '会えずじまい' in event:
-        return ('会えずじまいだった方の伝言を' + sender[1] + 'から聞いたんですね。'
+        # Preserve both occasions. The person leaving the message
+        # need not have met the author when doing so.
+        call = re.fullmatch(r'([^。、]{2,20}(?:のあと|の後|終わってから|終えたあと|帰りに))', event[:sender.start()])
+        visit = re.match(r'([^。、「」]{2,20}(?:子|方|人|さん|先生))が([^。、「」]{2,20})に来て、', event.split('。', 1)[-1])
+        detail = ''
+        if (call and visit and not re.search(r'私|自分|僕|俺|あなた|「|」', call[1] + visit[0])
+                and not re.search('かも|みたい|らしい|もし|ない|なかった', visit[0])):
+            visitor = visit[1].removesuffix('子') + '方' if visit[1].endswith('た子') else visit[1]
+            later = call[1].replace('終わってから', '終わったあと')
+            detail = (visitor.replace('うちの店', 'お店') + 'が' + visit[2] + 'に来たときの伝言を、'
+                      + later + '、' + sender[1] + 'から聞いたんですね。')
+        return ((detail or '会えずじまいだった方の伝言を' + sender[1] + 'から聞いたんですね。')
                 + thought[1].replace('してる', 'している') + '、' + thought[2] + 'のですね。')
     return None
 
