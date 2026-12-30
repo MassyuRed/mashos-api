@@ -155,3 +155,38 @@ def test_gratitude_for_an_offer_is_neither_assent_nor_reconciliation():
     assert not receive(req, draft + 'もっと教えてください。', rejected=True)
     assert not receive(req, draft + 'どうですか？', rejected=True)
     assert not receive(req, draft.replace('持とう', '借りよう'), rejected=True)
+
+
+def test_reported_answer_without_quotes_still_belongs_to_the_person_asked():
+    event = '同僚に次の予定を聞かれた。知らないって答えた。'
+    note = '私も聞こうと思ってたから笑った。二人で悩んだ時間まで楽しかった。'
+    bad = '「知らない」と答えた同僚と笑ったのですね。'
+    result = receive(entry(note, event, '喜び'), bad)
+    assert result and '同僚に聞かれて「知らない」と答えた' in result
+    for other in ('同僚に次の予定を聞いた。知らないって答えた。',
+                  '同僚に次の予定を聞かれた。妹が知らないって答えた。'):
+        assert not receive(entry(note, other, '喜び'), bad)
+    assert not receive(entry(note, event, '喜び'), '同僚に聞かれて知らないと答えたんですね。')
+
+
+def test_offer_is_not_reverse_request_or_acceptance():
+    event = '父が私に買い物を手伝ってくれるって言ってくれた。返事はまだ。'
+    note = '助かるけど、休みが減るので頼みづらい。'
+    draft = '父から買い物の手伝いを頼まれたのですね。'
+    result = receive(entry(note, event, '不安'), draft)
+    assert result and '父から「買い物を手伝ってくれる」という申し出' in result and '頼みづらい' in result
+    assert not receive(entry(note, event.replace('返事はまだ', '引き受けた'), '不安'), draft)
+    assert not receive(entry(note, event.replace('父が私に', '私が父に'), '不安'), draft)
+    assert not receive(entry(note, event, '不安'), 'お父さんの申し出をどうするか迷いますね。')
+
+
+def test_teaching_error_is_not_an_eius_instruction():
+    event = '私が弟に教えた順番が逆だった。'
+    memo = '弟が教わった通りにやって怒られたりしないかな。早く訂正したい。'
+    wrong = '弟が怒られないかもしれないという不安がありますね。'
+    req = entry(memo, event, '不安')
+    result = receive(req, wrong)
+    assert result and '怒られたりしないかな' in result and '怒られないかも' not in result
+    assert not receive(replace(req, eius_reread=True), wrong)
+    assert not receive(entry(memo + '前の解釈を変えて。', event, '不安'), wrong)
+    assert not receive(entry(memo, '弟が私に教えた順番が逆だった。', '不安'), wrong)

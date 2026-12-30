@@ -524,6 +524,68 @@ def _declined_offer(event, lines, moods, draft, rejected):
             f'お断りはしても、声をかけてもらえたことが{feeling}んですね。')
 
 
+def _plain_turn(event, lines, moods, draft):
+    """Resolve a single exchange even when the diary has no quotation marks.
+
+    誰に聞かれた and 誰に聞いた have opposite subjects. てくれる is a
+    proposed service when followed by a deferred decision, not a request
+    made of its recipient. Avoid resolving a dropped subject over a switch
+    of speakers, multiple answers, a correction or a change of subject.
+    """
+    if (not 1 <= len(lines) <= 2 or any(len(line) > 55 for line in lines)
+            or re.search('[「」『』？?]|と言われ|らしい|と聞いた|伝聞|勘違い|夢だった|頼まれたふり|実は違|訂正した|代わりに答え', event)
+            or re.search('誰かの話|気のせい|やっぱり|実は違|冗談|と言われ|わざと|だそう|だったら', ''.join(lines))):
+        return None
+
+    reply = re.fullmatch(
+        r'([^。]{0,39}?)(' + _PERSON + r')(?:に|から)、?([^。]{0,23}?)(?:聞かれた|訊かれた|尋ねられた)[。、]'
+        r'(?:私は|僕は|私が|僕が)?([^。、「」]{1,19}?)(?:って|と)(?:答えた|返した|返事した)[。！!]?', event)
+    if reply and _role(reply[2]) != '私' and not _SUBJECT.search(''.join(reply.groups())):
+        other, answer = reply[2], reply[4]
+        # Look for the answer attached to the wrong actor, not just for
+        # both words in the same text. No claim of an identical reply.
+        if (not _SUBJECT.search(answer) and not _PARTY.search(answer)
+                and not re.search('言わされ|本当は|誰|だったか|答え|友達|友人|同僚', answer)
+                and not re.search('が|は、|言って|って言|に聞かれ|にも', reply[1] + reply[3])):
+            text = re.escape(answer) + r'[」』]?(?:と|って)(?:答えた|返した|返事した)'
+            wrong = re.search(text + re.escape(other), draft) or re.search(
+                re.escape(other) + r'(?:さん)?(?:が|は)[「『]?' + text, draft)
+            if (wrong and moods == {'喜び'} and len(lines) == 2
+                    and re.search('(?:自分|私|僕|俺|こっち)も.{0,12}(?:聞こう|尋ねよう|訊こう|聞きたかった)', lines[0])
+                    and re.search('面白かった|楽しかった|笑った|うれしかった', lines[1])):
+                return (f'{other}に聞かれて「{answer}」と答えたけれど、ご自身も聞きたかったんですね。'
+                        f'「{lines[1]}」と伺って、Emlisも笑みがこぼれました。')
+
+    offer = re.fullmatch('(' + _PERSON + r')が(私|僕|俺|わたし)に、?([^。]{2,33}[てで]くれる)'
+                         r'(?:って|と)(?:言って|申し出て|声をかけて)くれた。[。 ]*(?:返事|返答|回答|決断)は(?:まだ|保留|明日)[。！!]?', event)
+    if (offer and _role(offer[1]) != '私' and '不安' in moods and len(lines) == 1
+            and not _SUBJECT.search(offer[3]) and not re.search('断っ|お願いした|頼んだ|引き受け|頼まれ', offer[3])):
+        contrast = re.fullmatch('(.{1,15}(?:助かる|嬉しい|うれしい)|助かる|うれしい|嬉しい)(?:けど|けれど)、?(.{2,35}頼み(?:づらい|にくい))', lines[0])
+        reversed_actor = re.search(re.escape(offer[1]) + r'(?:さん)?(?:から|に).{0,33}(?:頼まれ|お願いされ|依頼され)', draft)
+        if contrast and (reversed_actor or _CLAIM.search(draft) or _GENERIC.search(draft)):
+            return (f'{offer[1]}から「{offer[3]}」という申し出があったんですね。'
+                    f'「{contrast[1]}」けれど、「{contrast[2]}」という迷いもあるんですね。')
+
+    return None
+
+
+def _teaching_concern(event, memo, draft, moods):
+    # Only an error in an instruction the writer gave to another person.
+    # A standalone correction, a retraction or an EIUS entry is out of scope.
+    if (moods != {'不安'} or not re.search('れないかもしれないという不安|れないことが心配', draft)
+            or not re.search('(?:私|僕|わたし|俺)が' + _PERSON + 'に教えた', event)
+            or not re.search('逆だった|間違っていた|違っていた|誤っていた', event)
+            or _OTHER_VOICE.search(event)):
+        return None
+    concern = re.fullmatch(r'([^。]{2,35}教わった(?:通り|とおり)に[^。]{2,24}れたりしないかな)。'
+                           r'(早く|すぐ|今すぐ)(?:訂正|修正|連絡)したい[。！!]?', memo)
+    if (not concern or not _safe(event, concern[1]) or _GUARD.search(event + memo)
+            or _OTHER_VOICE.search(concern[1]) or _REPORTED.search(concern[1])):
+        return None
+    return (f'「{concern[1]}」と気にかかっているんですね。'
+            f'ご自身が教えたことだからこそ、{concern[2]}伝え直したいお気持ちもよくわかります。')
+
+
 def receive(request, draft, *, rejected=False):
     if not isinstance(draft, str) or not draft or len(draft) > 700:
         return None
@@ -532,6 +594,9 @@ def receive(request, draft, *, rejected=False):
         return None
     current = bound[1]
     event, memo = current.get('memo_action') or '', current.get('memo') or ''
+    if not rejected and len(event) <= 490 and len(memo) <= 130 and _narration(draft) is not None:
+        if repair := _teaching_concern(event, memo, draft, set(current['emotions'])):
+            return _checked(repair, current)
     # Check a highlighted time expression as text. A literal reference
     # to distinguishing objects is not an injury report.
     plain = re.sub(r'^もう「([^「」]{2,10}も)」(?=なんだ(?:ね|な)?。)', r'もう\1', memo)
@@ -552,6 +617,8 @@ def receive(request, draft, *, rejected=False):
     if (not lines or _REPORTED.search(memo) or _UNREALIZED.search(re.sub('楽しみたい[な。！!]*$', '', memo))
             or re.search(r'[「」『』？?]|誰かに言わ|と言われ|だろう|かのよう|思わされた', memo)):
         return None
+    if not rejected and (response := _plain_turn(event, lines, moods, draft)):
+        return _checked(response, current)
     act = exchange(event, source=True)
     if act and (rejected or _mismatch(act, draft, memo)):
         result = _spoken_change(act, event, lines, moods) or _true_action(act, memo, moods)
