@@ -12946,6 +12946,13 @@ class SelfHostedNaturalReplySource:
                         rebuilt = receive_words(source, None) or receive_request(source, None) or receive_short_record(source, None)
                         if rebuilt and not writer.get('initial_observation_follow'):
                             return validate_reply(replace(reply, text=rebuilt), request, check_pre_question=True)
+                        if exc.reason == 'question_marker' and not writer.get('initial_observation_follow'):
+                            from .diary_alignment import quoted_turn
+                            from .diary_follow import _checked
+
+                            prose = quoted_turn(request, reply.text)
+                            if prose and _checked(prose, source['current']):
+                                return validate_reply(replace(reply, text=prose), request, check_pre_question=True)
                         if exc.reason == 'question_marker' and (limit := _receive_stated_limit(reply, request, writer)):
                             return validate_reply(replace(reply, text=limit), request, check_pre_question=True)
                     # Keep a coauthor mentioned only in the trailing question

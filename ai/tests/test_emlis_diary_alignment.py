@@ -86,3 +86,41 @@ def test_unsupported_tone_is_not_imputed_to_author():
     assert not compare(current, 'もう一度行きたかったんですね。')
     assert not compare({**current, 'memo': current['memo'] + '会えて嬉しかった。'}, 'とてもうれしかったです。')
     assert not compare({**current, 'emotions': ['悲しみ', '喜び']}, 'とてもうれしかったです。')
+
+
+@pytest.mark.parametrize('kind,event,thought,wrong,right', [
+    ('recipient', '弟に写真を見せた。', '両親に報告したい。', '弟に報告したくて。', '両親に報告したくて。'),
+    ('intention', '昨夜も買った。', '今日も買っとこ。', '今日も買った。', '今日も買おう。'),
+    ('intention', '週末に散歩した。', '今度は歩いておこう。', '今度は歩いた。', '今度は歩こう。'),
+    ('verb', '友人に声をかけられた。', '振り返した。', '振り返った。', '振り返した。'),
+    ('experience', '姉が鍵盤を弾いた。', '私は聞いていられる。', '姉が聞いていられる。', '聞いていられる。'),
+])
+def test_recipients_and_intentions(kind, event, thought, wrong, right):
+    from cocolon_meaning_experience_engine.diary_alignment import _actions
+
+    def risks(text):
+        return list(_actions(_parts('action', event), _parts('memo', thought), _parts('draft', text)))
+
+    assert risks(wrong)[0].kind == kind
+    assert not risks(right)
+    assert not risks('「' + wrong + '」という言葉。')
+
+
+@pytest.mark.parametrize('quoted', ['「空いてる？」', '「席ある?」', '「行こうか？」'])
+def test_no_question_can_be_issued_from_a_declined_literal_quote(quoted):
+    from cocolon_meaning_experience_engine.diary_alignment import quoted_turn
+
+    note = '久しぶりに二人で話せるのがこんなに楽しみだなんて。早く週末になれ。'
+    event = '電車で帰る途中に大学時代の友人から電話がかかってきた。' + quoted + 'が最初のひと言。土曜に会うことに。'
+    draft = quoted + 'という第一声を覚えているのですね。'
+    entry = request_for(note, event)
+    result = quoted_turn(entry, draft)
+    assert result and '早く週末になれ' in result and not any(c in result for c in '？?')
+    assert not quoted_turn(entry, '「次はどこへ？」という第一声。')
+    assert not quoted_turn(entry, draft + '何をしますか？')
+    assert not quoted_turn(entry, draft + draft)
+    assert not quoted_turn(entry, '次は何をしますか？')
+    assert not quoted_turn(replace(entry, eius_reread=True), draft)
+    assert not quoted_turn(request_for('本当は違う。' + note, event), draft)
+    assert not quoted_turn(request_for(note, event.replace(quoted, '「今は忙しい」')), draft)
+    assert not quoted_turn(request_for(note, event + '本当は嫌な気分だった。'), draft)
