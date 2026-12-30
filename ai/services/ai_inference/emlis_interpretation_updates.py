@@ -395,7 +395,43 @@ def _occasion(text):
     return settings, frozenset(_PERIOD.findall(text))
 
 
+# Only veto a comparison when both entries identify the same interaction.
+# A reported conversation, regretted omission and stated wish are not
+# evidence that the writer completed the action. Never infer a new fact.
+_REPORT_CONTACT = re.compile(r"(?:と|って)(?:言|聞|話|教|伝)")
+_CONTACT = re.compile(
+    r"(?P<verb>言い返|伝え|話|聞|言|断|答え|教え|相談|連絡|返信|報告|電話|質問|返事|説明|確認|お願い)"
+    r"(?:(?P<regret>(?:すれば|[えけせれ]ば|(?:し|っ|い)?ておけば|(?:し|っ|い)?たら)(?:良|よ)かった)"
+    r"|(?P<wish>(?:し|い|き|り)?たかった)"
+    r"|(?P<unwanted>(?:し|い|き|り)?たくなかった)"
+    r"|(?P<absent>(?:でき|出来|られ|[しえけせれわかさら])?(?:なかった|ませんでした))"
+    r"|(?P<passive>[わかさら]れ(?:た|ました))"
+    r"|(?P<past>(?:っ|い|し)?た|(?:し|い|き|り)?ました))"
+    rf"(?=$|[。．.!！、，\s]|んです|のに|けど|けれど|{_REPORT_CONTACT.pattern})")
+
+
+def _contact_states(text):
+    states = {}
+
+    def collect(passage, quoted):
+        for part in _CONTACT.finditer(passage):
+            reported = quoted or bool(_REPORT_CONTACT.match(passage, part.end()))
+            states.setdefault(part["verb"], set()).add((reported, part.lastgroup))
+
+    # A sentence boundary inside a quote does not change the speaker.
+    start = 0
+    for quote in _QUOTED_TASK.finditer(text):
+        collect(text[start:quote.start()], False)
+        collect(quote[1] or quote[2] or "", True)
+        start = quote.end()
+    collect(text[start:], False)
+    return states
+
+
 def _different_event(today, previous, people, shared_activity):
+    now, old = _contact_states(today), _contact_states(previous)
+    if any(now[key] != old[key] for key in now.keys() & old.keys()):
+        return True
     for sent, received in _DIRECTION:
         now = bool(sent.search(today)), bool(received.search(today))
         old = bool(sent.search(previous)), bool(received.search(previous))

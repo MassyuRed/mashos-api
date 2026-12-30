@@ -306,6 +306,9 @@ def recompose(request, reason: str) -> str | None:
     raw = memo + '\n' + event
     moods = current['emotions']
     if reason == 'question_marker' and not observation and not getattr(request, 'recipient_display_name_call', None):
+        from .diary_possibility import recover_intent
+        if result := recover_intent(current):
+            return result
         if result := _surprised_reaction(event, memo, current):
             return result
     if (reason in ('question_marker', 'question_ending') and not observation
