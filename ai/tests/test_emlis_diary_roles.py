@@ -1,0 +1,157 @@
+"""Compare an act and a reaction in the original current record only."""
+from dataclasses import replace
+
+import pytest
+
+from cocolon_meaning_experience_engine.diary_roles import exchange, receive
+from cocolon_meaning_experience_engine.diary_alignment import quoted_turn
+from cocolon_meaning_experience_engine.diary_resonance import receive as final_reading
+from test_emlis_diary_dialogue import entry
+
+
+def actual(line):
+    return exchange(line, source=True)
+
+
+@pytest.mark.parametrize('a,b,c', [
+    ('兄が姉から自転車を借りた', '姉が兄に自転車を貸した', '兄が姉に自転車を貸した'),
+    ('娘が友達に傘を貸してもらった', '友達が娘に傘を貸してくれた', '娘さんが友達に傘を貸した'),
+    ('私が先輩に辞書を渡した', '先輩が僕から辞書を受け取った', 'あなたが先輩から辞書をもらった'),
+    ('母が父に花を贈った', '父が母から花をもらった', '母が父から花を受け取った'),
+    ('兄が妹に荷物を預けた', '妹が兄から荷物を預かった', '兄が妹に荷物を預かった'),
+    ('姉が弟に手順を教えた', '弟が姉に手順を教わった', '弟が姉に手順を教えた'),
+])
+def test_same_act_from_either_view_or_swapped(a, b, c):
+    original = actual(a)
+    assert original and actual(b) and actual(c)
+    assert not original.contradicts(actual(b))
+    assert original.contradicts(actual(c))
+    assert actual(b).contradicts(actual(c))
+
+
+@pytest.mark.parametrize('uncertain', [
+    '兄が姉に傘を貸したい。', '兄が姉に傘を貸したらどうか。', '兄が姉に傘を貸したと思っていた。',
+    '兄が姉に傘を貸したそうだ。', '兄が姉に傘を貸していない。', '兄が姉に傘を貸したかもしれない。',
+    '兄が姉に傘を貸したとは言っていない。', '兄が姉に傘を貸したのではない。', '兄が姉に傘を貸したという話。',
+    '兄が姉に「傘を貸したよ」と言った。', '兄が姉に「傘を貸してくれる？」と聞いた。',
+    '兄が姉に「傘を貸してくれる？」と聞いた。妹が傘を借りた。',
+    '兄が姉に「傘を貸してくれる？」と聞いた。翌日、父が本を借りた。',
+    '兄が姉に傘を貸した。姉が兄に本を貸した。', '兄が姉に「貸した。', '兄が姉に「傘貸して？」と聞いた。父に借りた。',
+])
+def test_not_a_single_unambiguous_exchange(uncertain):
+    assert not actual(uncertain)
+
+
+def test_objects_need_to_match():
+    assert not actual('兄が姉に本を貸した').contradicts(actual('兄が姉に傘を借りた'))
+
+
+_EVENT = '駅で娘が友達に「ノートを貸してくれる？」って言えた。ノートを借りてすぐに写した。'
+_MEMO = '昨日は話せなかったのに。次も会えるといいな。'
+_WRONG = '娘さんが友達にノートを貸したんですね。'
+_ECHO = '「貸してくれる？」と声をかけ、' + _WRONG
+
+
+def test_speaker_and_recipient_and_hope_survive():
+    req = entry(_MEMO, _EVENT, '喜び')
+    for output in (final_reading(req, _WRONG), quoted_turn(req, _ECHO)):
+        assert output and '娘さん' in output and 'ノートを借りた' in output
+        assert '貸した' not in output and '会えるといいな' in output and '？' not in output
+
+
+@pytest.mark.parametrize('other', [
+    _ECHO + 'どう感じましたか。', _ECHO + 'どうでしたか？', '「貸してくれる？」', '「本を借りた？」と聞いたそうですね。',
+])
+def test_extra_question_or_other_object_does_not_open_recovery(other):
+    assert not receive(entry(_MEMO, _EVENT, '喜び'), other, rejected=True)
+
+
+def test_correction_and_mixed_sources_out_of_scope():
+    req = entry(_MEMO, _EVENT, '喜び')
+    assert receive(req, _WRONG)
+    assert not receive(replace(req, eius_reread=True), _WRONG)
+    assert not receive(replace(req, eius_record_ids=('r1',)), _WRONG)
+    assert not receive(replace(req, writer_material_json=None), _WRONG)
+    assert not receive(replace(req, material_json=entry('喜んだ。', _EVENT, '喜び').material_json), _WRONG)
+
+
+def test_decision_is_deferred():
+    req = entry('出たいけど予定を見てから決めたい。', '姉が私に「招待券、あげようか？」と尋ねた。明日返事をする。', '不安')
+    result = receive(req, '招待券をもらったんですね。')
+    assert result and '出たい' in result and '予定を見てから決めたい' in result and 'もらった' not in result
+
+
+def test_fact_and_first_impression_cannot_be_swapped():
+    req = entry('先生の声だと思ってたのが校長の声だったのには笑った。もう一回聞きたい。', '校内放送を聞いた。', '喜び')
+    result = receive(req, '先生の声を校長の声だと思って笑ったのですね。')
+    assert result and '「先生の声」だと思って' in result and '「校長の声」だった' in result
+    assert not receive(req, '先生の声だと思っていたのが校長の声だったのですね。')
+
+
+def test_thinking_is_not_telling_and_an_invitation_is_not_agreement():
+    req = entry('毎回行くつもりはないんだよな。今度は家でゆっくりしたい。', '先生に「また来る？」と誘われた。', '平穏')
+    result = receive(req, '行くつもりはないと先生に伝えられたんですね。')
+    assert result and 'ゆっくりしたい' in result and '伝えられた' not in result
+    assert not receive(req, '家でゆっくりしたいんですね。')
+
+
+@pytest.mark.parametrize('action,feeling,source,draft,must,avoid', [
+    ('弟に自転車を貸した。', '玄関がこんなに広いとは。しばらくあっちに置いてほしいな。',
+     '喜び', '弟に自転車を借りたのですね。', '自転車を貸した', '自転車を借りた'),
+    ('友人に椅子を貸した。', '部屋がこんなに広いとは。もう少し向こうに置いてほしいな。',
+     '喜び', '友人に椅子を借りて新しい家具を置きたいのですね。', '向こうに置いてほしいな', '新しい家具'),
+    ('「原稿、確かめてくれない？」と僕が先生に頼んだ。明日見てくれるって。', '締切前に頼めてよかった。これで発表に間に合いそう。',
+     '平穏', '先生から頼まれ、発表に間に合うと確信したのですね。', '先生にお願いして', '確信'),
+    ('姉に「これ、譲っていい？」と聞かれて、うんって答えた。', 'あとで裏のサインを思い出した。あれだけ取っておきたかったな。まだ家にあるかな。',
+     '悲しみ', '返事をした瞬間に悲しかったんですね。', 'まだ家にあるかな', '瞬間'),
+    ('「寝てた？」と姉から電話。', 'それで目が覚めたんだってば。せっかく眠れたところだったのに。',
+     '怒り', '「寝てた？」と電話があったんですね。', '姉からの電話', '台無し'),
+])
+def test_report_and_factual_limit(action, feeling, source, draft, must, avoid):
+    result = receive(entry(feeling, action, source), draft, rejected='？' in draft)
+    assert result and must in result and avoid not in result
+
+
+def test_inverted_request_does_not_mean_the_writer_will_receive():
+    event = '「原稿、確かめてくれない？」と先生が僕に頼んだ。明日見ると答えた。'
+    req = entry('締切前に頼めてよかった。これで発表に間に合いそう。', event, '平穏')
+    assert not receive(req, '先生に頼んだことで確信につながったのですね。')
+
+
+def test_asked_question_can_never_be_discarded_as_reported_speech():
+    event = '「起きてる？」と兄から電話。'
+    note = 'それで起きたんだってば。せっかく眠れたところだったのに。'
+    draft = '「起きてる？」と電話を受けたのですね。誰からでしょうか。'
+    assert not receive(entry(note, event, '怒り'), draft, rejected=True)
+
+
+@pytest.mark.parametrize('continuation', [
+    '貸したがっている。', '貸したことは一度もない。', '貸したと勘違いしていた。', '渡したいみたい。',
+    '預けたつもりだった。', '借りたように見えた。', '貸したところを想像した。', '渡していいか尋ねた。',
+    '貸した。というのは勘違いだった。', '借りてみたかった。', 'あげたい。', '渡してほしい。',
+])
+def test_past_form_inside_a_longer_expression_is_not_a_completed_transfer(continuation):
+    event = '兄が弟に本を' + continuation
+    assert not actual(event)
+    req = entry('すごくほっとした。', event, '平穏')
+    assert not receive(req, '聞かせてくださって、ありがとうございます。')
+
+
+def test_counterparty_can_be_an_omitted_subject_after_the_request():
+    prefix = '娘が友達に「傘を貸してくれる？」と聞けた。'
+    memo = '前回は言えなかったのに。'
+    generic = '聞かせてくださって、ありがとうございます。'
+    assert not receive(entry(memo, prefix + '傘を貸してくれた。', '喜び'), generic)
+    positive = receive(entry(memo, prefix + '傘を貸してもらった。', '喜び'), generic)
+    assert positive and '娘さん' in positive and '傘を借りた' in positive
+
+
+def test_gratitude_for_an_offer_is_neither_assent_nor_reconciliation():
+    req = entry('前回は口論したのに、今日は普通に話しかけてくれた。それがありがたかった。',
+                '「荷物を持とうか？」って先輩が言ってくれた。自分で運べるから断った。', '喜び')
+    draft = '「荷物を持とうか？」と声をかけてくれたんですね。仲直りできたからでしょうか。'
+    read = receive(req, draft, rejected=True)
+    assert read and 'お断り' in read and 'ありがたかった' in read and '仲直り' not in read
+    assert not receive(req, draft + 'もっと教えてください。', rejected=True)
+    assert not receive(req, draft + 'どうですか？', rejected=True)
+    assert not receive(req, draft.replace('持とう', '借りよう'), rejected=True)

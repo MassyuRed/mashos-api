@@ -207,5 +207,8 @@ def receive(request, draft: str) -> str | None:
     current = bound[1]
     from .diary_link import read
     from .diary_moments import receive as read_moments
+    from .diary_roles import receive as read_roles
+    if paired := read_roles(request, draft):
+        return paired
     return (_exchange(request, draft) or _checked(read(current, draft), current)
             or _checked(_listening(current, draft), current) or read_moments(request, draft, bare=True))
