@@ -124,3 +124,29 @@ def test_no_question_can_be_issued_from_a_declined_literal_quote(quoted):
     assert not quoted_turn(request_for('本当は違う。' + note, event), draft)
     assert not quoted_turn(request_for(note, event.replace(quoted, '「今は忙しい」')), draft)
     assert not quoted_turn(request_for(note, event + '本当は嫌な気分だった。'), draft)
+
+
+@pytest.mark.parametrize('ending', ['しばらく動けそうにない', '今でも涙が止まらない', '頭から離れない'])
+def test_generic_repair_must_not_omit_the_effect_on_the_author(ending):
+    current = {'memo_action': '久しぶりに会う約束が延期になった。', 'memo': '映画を一緒に見たかったな。' + ending + '。',
+               'emotions': ['悲しみ']}
+    assert not compare(current, 'その言葉を大切に受け止めています。')
+
+
+@pytest.mark.parametrize('speech', ['ようやく一緒に練習できるようになったのに', 'やっと笑ってくれるようになったところなのに'])
+def test_new_progress_is_not_an_implied_object(speech):
+    current = {'memo_action': '来年から担当の先生が交代する。', 'memo': speech + '。あと一年見ていたかったな。',
+               'emotions': ['悲しみ']}
+    result = compare(current, 'その瞬間をもっと見ていたかったのですね。')
+    assert speech in result and 'あと一年' in result and '瞬間を' not in result
+    assert not compare(current, 'あと一年見ていたかったんですね。')
+    assert not compare({**current, 'memo': speech + '。その瞬間を何度も見ていたかったな。'},
+                       'その瞬間をもっと見ていたかったのですね。')
+
+
+def test_a_certain_reading_can_be_preserved_without_predicting_an_outcome():
+    current = {'memo_action': '土曜のチケットが届いた。', 'memo': 'ここで歌えるんだと思うと、本当に嬉しい。', 'emotions': ['喜び']}
+    assert '歌えるんだ' in compare(current, '歌えるかもしれないのが嬉しいんですね。')
+    assert not compare(current, '歌えるのが嬉しいんですね。')
+    assert not compare({**current, 'memo': 'まだ予定だけど、ここで歌えるんだと思うと、本当に嬉しい。'},
+                       '歌えるかもしれないのが嬉しいんですね。')

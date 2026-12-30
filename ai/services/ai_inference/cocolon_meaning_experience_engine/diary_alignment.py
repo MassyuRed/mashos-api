@@ -253,6 +253,40 @@ def quoted_turn(request, draft):
     return _personal_pair(lines, 'echo', {'喜び'})
 
 
+
+def _scope_change(events, lines, proposed, moods):
+    # These checks keep entire clauses intact. In particular, never
+    # complete an omitted object from the closest event in a different
+    # sentence. A cue about progress isn't itself the object of a wish.
+    source = ''.join(p.visible for p in events + lines)
+    claims = ''.join(p.visible for p in proposed)
+    if moods == {'悲しみ'} and len(lines) in (2, 3):
+        start, wish = lines[0].text, lines[1].text
+        if (len(start) <= 42 and len(wish) <= 36 and 'ようになった' in start
+                and re.search(r'やっと|ようやく|せっかく|ばかり|ところ', start)
+                and re.search(r'たかった(?:なあ?|んだ|です)?$', wish)
+                and 'を' not in wish and re.search(r'のに|けど|なのに|ばかり', start)):
+            # Is the reply adding a particular moment as object, or
+            # describing a new action in progress or already completed?
+            added = re.findall(r'(?:瞬間を|最中|ときに|ことができた|している間|していた間)', claims)
+            if any(word not in source for word in added):
+                sentence = '「' + start + '」。「' + wish + '」という言葉が、Emlisには切なく響きました。'
+                if len(lines) == 3:
+                    later = lines[-1].text
+                    if len(later) > 32 or not re.search('ずっと|何度も|今も|まだ', later):
+                        return None
+                    sentence = '「' + start + '」。「' + wish + '」のあとに続く「' + later + '」も、Emlisの胸に残りました。'
+                return sentence
+    # Possibility is not a neutral paraphrase of a committed reading.
+    if moods == {'喜び'} and not re.search('かも|たぶん|多分|はず|おそらく|予定|かな|らしい|まだ', source):
+        for line in lines:
+            for verb in re.findall(r'([一-龥][ぁ-ん]{1,4}る)んだと思うと', line.visible):
+                if (verb + 'かもしれない' in claims and len(line.text) <= 56
+                        and re.search('うれし|嬉し|楽しみ|にやけ', line.text)):
+                    return '「' + line.text + '」。その喜びが、Emlisにも伝わってきました。'
+    return None
+
+
 def _tone(lines, events, proposed, moods):
     # A nominated mood does not rule out another. Require a personal
     # reflection and no text supporting the newly asserted appraisal.
@@ -418,6 +452,15 @@ def compare(current, draft):
              or next(differences(events + lines, proposed), None) or _tone(lines, events, proposed, moods))
     if moods == {'喜び'} and re.search('嫌|寂し|怖|不安|残念|悔し|無理|つらい|悲し|苦し|腹が立|腹立', memo):
         return None
+    revised = _scope_change(events, lines, proposed, moods)
+    if revised:
+        return revised
+    if not delta and _GENERIC.search(draft) and len(lines) > 1:
+        # The last line may carry the degree or the consequences of
+        # what came before. Do not shorten it into a weaker reflection.
+        if re.search(r'できそうにない|れそうにない|そうもない|れない|られない|てしまう|止まらな|'
+                     r'眠れ|涙|泣|動け|ずっと|何度も|たまらな|ほどに|今もまだ', lines[-1].text):
+            return None
     if delta or _GENERIC.search(draft):
         pair = _personal_pair(lines, delta.kind if delta else 'echo', moods)
         if pair:
