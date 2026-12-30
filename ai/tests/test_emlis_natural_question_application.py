@@ -2269,7 +2269,7 @@ def test_paid_distress_reply_preserves_answered_circumstance_on_reread(
     ('plus', '', 'どんなことがあったのですか。', False),
     ('plus', 'どんなことがあったのですか。「今日は少し悲しかったです」と聞きました。', '', False),
     ('plus', '「今日は少し悲しかったです」と聞きました。', '「どんなことがあったのですか？」', False),
-    ('free', '「今日は少し悲しかったです」と聞きました。', 'どんなことがあったのですか。', False),
+    ('free', '「今日は少し悲しかったです」と聞きました。', 'どんなことがあったのですか。', True),
 ])
 def test_plus_standalone_feeling_keeps_only_the_receiving_text_before_its_question(
         natural_questions, qdb, monkeypatch, tier, opening, question, expected):
@@ -2301,6 +2301,17 @@ def test_plus_standalone_feeling_keeps_only_the_receiving_text_before_its_questi
     assert len(requests) == 1
     if tier == 'plus':
         assert json.loads(requests[0]['messages'][-1]['content'])['今回の本人の言葉'] == memo.rstrip('。')
+    if tier == 'free':
+        # A complete, independently valid opening survives the removal of
+        # the provider's question. Free must never issue it or use history.
+        assert dto['state'] == 'COMPLETED' and dto['issued_count'] == 0
+        assert dto['pending_question'] is None
+        assert dto['current_observation']['text'] == opening
+        receipt, = receipts
+        assert receipt['reply']['text'] == opening
+        assert '昨日の発表' not in str(requests[0]['messages'])
+        assert run(owner.get(user, parent)) == dto and len(requests) == 1
+        return
     if not expected:
         assert dto['state'] == 'RESPONSE_FAILED' and dto['issued_count'] == 0 and not receipts
         return

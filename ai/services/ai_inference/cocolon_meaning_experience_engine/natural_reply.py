@@ -530,6 +530,7 @@ class NaturalReplyInput:
     eius_context_json: str | None = None
     eius_record_ids: tuple[str, ...] = ()
     brief_free_turn: bool = False
+    diary_attention: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -12491,6 +12492,9 @@ def build_natural_reply_messages(request, *, correction_target_context=False):
         messages = focus_messages(messages, request)
         if messages[0]['content'] == unfocused:
             messages = _brief_free_messages(request, messages)
+            if request.diary_attention and messages[0]['content'] == unfocused:
+                from .diary_attention import guide
+                messages = guide(messages, request)
     if request.eius_reread and len(messages) == 3:
         # Keep every source identifier in the three-message correction
         # protocol. A single added explanation needs no second paraphrase.
