@@ -179,26 +179,37 @@ def is_diary(messages):
     return len(messages) == 2 and messages[0]['content'].startswith(_OPENING)
 
 
-def guide(messages, request):
-    if (len(messages) != 2 or messages[1]['content'] != request.writer_material_json
-            or request.eius_reread or request.eius_context_json or request.eius_record_ids):
-        return messages
+def bound_reading(request):
+    """Resolve a single current diary, even if another prompt had priority."""
+    if (not request.writer_material_json or request.eius_reread
+            or request.eius_context_json or request.eius_record_ids):
+        return None
     source = json.loads(request.material_json)
     if any(source.get(k) for k in ('current_answers', 'past_user_records', 'prior_answers',
                                   'interpretation_corrections', 'user_frame_feedback',
                                   'watashi_map_reception', 'kokoro_comparison')):
-        return messages
-    writer = json.loads(messages[1]['content'])
+        return None
+    writer = json.loads(request.writer_material_json)
     plan = reading(writer)
     if not plan:
-        return messages
+        return None
     current = source.get('current') or {}
     record = writer['records'][0]
     fields = {item['field_path']: item['text'] for item in record['active_fields']}
     if (any((current.get(k) or '') != fields.get(k, '') for k in ('memo', 'memo_action'))
             or any(current.get(k) != record['metadata'].get(k)
                    for k in ('category', 'emotions', 'emotion_details'))):
+        return None
+    return plan, writer, current
+
+
+def guide(messages, request):
+    if len(messages) != 2 or messages[1]['content'] != request.writer_material_json:
         return messages
+    bound = bound_reading(request)
+    if not bound:
+        return messages
+    plan, writer, _ = bound
     return [{'role': 'system', 'content': instructions(plan)},
             {'role': 'user', 'content': present(writer)}]
 
