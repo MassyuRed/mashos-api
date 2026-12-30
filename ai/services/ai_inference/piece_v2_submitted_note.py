@@ -54,7 +54,7 @@ _IDENTIFIER = re.compile(
     r'|[A-Z][a-z]{1,20}\s+[A-Z][a-z]{1,20}(?=[^A-Za-z]|$)')
 _RELATION = r'(?:彼女?|家族|友人|友達|同級生|先輩|後輩|同僚|上司|知人|親友|兄|弟|姉|妹|父|母)'
 _CLOSE_PERSON = (
-    rf'(?:{_RELATION}|友だち|ともだち|彼氏|親戚|いとこ|妻|夫|親|恋人|配偶者|きょうだい|兄弟|姉妹|パートナー|子供|子ども|息子|娘|両親|パパ|ママ|'
+    rf'(?:{_RELATION}|友だち|ともだち|彼氏|親戚|いとこ|妻|(?<!丈)夫|親|恋人|配偶者|きょうだい|兄弟|姉妹|パートナー|子供|子ども|息子|娘|両親|パパ|ママ|'
     r'お?(?:ばあ|じい|兄|姉|にい|ねえ|父|母|とう|かあ)(?:さん|ちゃん))')
 _ASSOCIATED_DETAIL = re.compile(
     _CLOSE_PERSON +
@@ -66,13 +66,29 @@ _ASSOCIATED_DETAIL = re.compile(
 # disclosed even in a fragment or hearsay (父入院 / 父が明日から入院らしい).
 # Do not cross an intervening subject or possession (姉のパソコンが入院),
 # or treat a place or an expense (入院棟 / 入院費) as a patient.
-_CARE_DETAIL = re.compile(
-    rf'(?:{_CLOSE_PERSON}|甥|姪|孫|相方|先生|部長|課長|店長)'
-    r'(?:が|は|の|も|、)?[、,]?'
+_CARE_SUBJECT = rf'(?:{_CLOSE_PERSON}|甥|姪|孫|相方|先生|部長|課長|店長)'
+_CARE_TIME = (
     r'(?:(?:今日|昨日|明日|あした|きのう|明後日|先日|今朝|今夜|今週|先週|来週|来月|今月|先月|'
-    r'(?:[0-9]{1,2}月)?[0-9]{1,2}日|[月火水木金土日]曜(?:日)?|急に|突然|また|再び|ついに|やっと)'
-    r'(?:から|まで|に|より)?[、,]?){0,3}'
-    r'再?(?:入院|通院|退院)(?=$|[^一-龥々ァ-ヶー]|中|先|予定|決定|生活|当日|以来)')
+    r'(?:[0-9]{1,2}月)?[0-9]{1,2}日|[月火水木金土日]曜(?:日)?|急に|突然|また|再び|ついに|やっと|さっき|もうすぐ)'
+    r'(?:から|まで|に|より|の)?[、,]?){0,3}')
+# An operation on the patient is different from a hospital workplace,
+# charge or acting as a surgeon. Require a patient predicate or a direct
+# report of the operation, including a scheduled date or outcome.
+_CARE_EVENT = (
+    r'(?:(?:緊急|検査|短期|長期|日帰り|即日|予定外の)?再?(?:入院|通院|退院)'
+    r'(?=$|[^一-龥々ァ-ヶー]|中|先|予定|決定|生活|当日|以来)'
+    r'|(?:緊急|日帰り)?再?手術'
+    r'(?=$|[、。!?]|を受け|を終え|[がはも](?:決ま|終わ|成功|無事|うまくい|上手くい|失敗|延期|中止|今日|明日|来週|来月)|'
+    r'の(?:予定|日程|結果|日[がはも])|にな|だ(?:っ|よ|ね|$)|です|らしい|予定|中|成功|失敗|当日|日が|後|前日|決定|を控え|が必要))')
+_CARE_DETAIL = re.compile(_CARE_SUBJECT + r'(?:が|は|の|も|、)?[、,]?' + _CARE_TIME + _CARE_EVENT)
+# The visitor's first-person account and a relative quoting their
+# own announcement have different speakers. Keep the opening quote.
+_REPORTED_CARE = re.compile(_CARE_SUBJECT + r'(?:が|は|も|:)?[、,]?[「『“"](?:私|わたし|僕|ぼく|俺)[がはの、,]?'
+                            + _CARE_TIME + _CARE_EVENT)
+# Do not assign a clearly marked first-person hospital stay to the
+# visitor in the same sentence. Suppress only the particular stay in
+# the attribution check; another disclosure in that sentence still counts.
+_OTHER_PATIENT = re.compile(r'(?:(?:私|わたし|僕|ぼく|俺)の|パソコン[がは])(?:入院|退院|通院)')
 _PERSON = re.compile(r'[一-龥々ぁ-ゖァ-ヶーA-Za-z](?:さん|さま|様|くん|ちゃん|君|氏|先生)')
 # もちゃんと can be part of a name (ももちゃんと遊んだ). Only a
 # written temporal or degree phrase qualifies the adverb reading here.
@@ -335,15 +351,18 @@ def private_choice_companion(text: str) -> bool:
 
 def private_piece_disclosure(text: str) -> bool:
     """Checked again before an older piece can reach another reader."""
-    joined = ''.join(unicodedata.normalize('NFKC', text).split()).translate(_UNQUOTE)
-    return bool(_CARE_DETAIL.search(joined)) or private_choice_companion(text)
+    compact = ''.join(unicodedata.normalize('NFKC', text).split())
+    return (bool(_CARE_DETAIL.search(compact.translate(_UNQUOTE)) or _REPORTED_CARE.search(compact))
+            or private_choice_companion(text))
 
 
 # A bare name with a joint activity can be written without spaces.
 # Restrict this reading to と. に can introduce a time, place or purpose.
 def visible_private_detail(text: str) -> bool:
     joined = ''.join(unicodedata.normalize('NFKC', text).split()).translate(_UNQUOTE)
-    if _ASSOCIATED_DETAIL.search(joined) or private_piece_disclosure(text):
+    # A first-person pronoun in a quotation may belong to somebody else.
+    attribution = joined if any(mark in text for mark in '「『“"＂') else _OTHER_PATIENT.sub('', joined)
+    if _ASSOCIATED_DETAIL.search(attribution) or private_piece_disclosure(text):
         return True
     speech = _ADVERB.sub(' ', joined)
     for m in _COMPANION.finditer(speech):

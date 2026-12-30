@@ -554,7 +554,23 @@ _WORRY = re.compile(
     r'(?:(?:心配|不安)(?:だ|です|だった|でした)?|気にな(?:る|った|ってい?る)))' + _VOICE)
 
 
+# A message may already have been sent while its arrival or a mistake
+# is still hypothetical. Keep the conditional intact and require the
+# following reaction, if any, to be independently complete.
+_MESSAGE_WORRY = re.compile(
+    r'(?:(?:もう|すぐ|さっき)?(?:(?:メール|資料|書類)を)?(?:転送|連絡|送信|提出)した(?:けど|のに)[、，,]?)?'
+    r'(?:もし|先に|もう|すでに)?(?:(?:向こうの|先方の)?(?:上司|先輩|同僚|相手|担当者)(?:に|から))?'
+    r'(?:(?:話|連絡|メール|返事|返信)が)?(?:伝わっ|届い|いっ|行っ|間違っ|遅れ|抜け)'
+    r'(?:てい?|てい?なかっ)?たらどうしよう')
+_CHECKING_MESSAGE = re.compile(
+    r'(?:返信|返事|メール|通知)が(?:来る|届く)たびに[、，,]?(?:つい|何度も)?'
+    r'(?:件名|スマホ|受信箱|画面)を(?:見|確認し)(?:てしまう|ちゃう|てしまった)')
+
+
 def _written_worry(clauses: list[str]) -> bool:
+    if 1 <= len(clauses) <= 2 and _MESSAGE_WORRY.fullmatch(clauses[0]):
+        return len(clauses) == 1 or bool(
+            _CHECKING_MESSAGE.fullmatch(clauses[1]) or _WAIT_REACTION.fullmatch(clauses[1]))
     # The concern can come before, between or after the other reactions.
     # Read conjunctions and written stops alike without editing either.
     found = False

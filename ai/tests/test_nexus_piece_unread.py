@@ -262,7 +262,7 @@ def test_badge_keeps_feed_boundary_after_own_post_changes(monkeypatch, first_bod
     asyncio.run(verify())
 
 
-@pytest.mark.parametrize('memo', ['三角晴代と明日どこ行こ。', '父が明日から入院らしい', '弟の通院に付き添う'])
+@pytest.mark.parametrize('memo', ['三角晴代と明日どこ行こ。', '父が明日から入院らしい', '弟の通院に付き添う', '妹が緊急入院', '弟の再手術が決まった'])
 def test_previously_saved_private_detail_does_not_reappear_in_feed_or_resonance(monkeypatch, memo):
     async def profiles(ids):
         assert ids == [AUTHOR]
@@ -283,7 +283,7 @@ def test_previously_saved_private_detail_does_not_reappear_in_feed_or_resonance(
     assert old['body'] == memo
 
 
-@pytest.mark.parametrize("secret", ["父が明日から入院らしい", "三角晴代と明日どこ行こ。", "弟の通院に付き添う"])
+@pytest.mark.parametrize("secret", ["父が明日から入院らしい", "三角晴代と明日どこ行こ。", "弟の通院に付き添う", "弟の再手術が決まった"])
 def test_hidden_saved_piece_cannot_light_badge_or_be_latest(monkeypatch, secret):
     state = {"eligible": True, "enabled": True}
     hidden = _native(PIECE, AUTHOR, LATEST) | {"body": secret}
