@@ -12958,6 +12958,13 @@ class SelfHostedNaturalReplySource:
                             prose = quoted_turn(request, reply.text)
                             if prose and _checked(prose, source['current']):
                                 return validate_reply(replace(reply, text=prose), request, check_pre_question=True)
+                        if exc.reason == 'question_ending' and not writer.get('initial_observation_follow'):
+                            from .diary_dialogue import discarded_inference
+                            from .diary_follow import _checked
+
+                            prose = discarded_inference(request, reply.text)
+                            if prose and _checked(prose, source['current']):
+                                return validate_reply(replace(reply, text=prose), request, check_pre_question=True)
                         if exc.reason == 'question_marker' and (limit := _receive_stated_limit(reply, request, writer)):
                             return validate_reply(replace(reply, text=limit), request, check_pre_question=True)
                     # Keep a coauthor mentioned only in the trailing question

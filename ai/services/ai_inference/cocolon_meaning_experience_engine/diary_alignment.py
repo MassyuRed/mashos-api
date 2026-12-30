@@ -501,6 +501,12 @@ def _closing_reflection(lines, moods, event, memo):
 
 
 def quoted_turn(request, draft):
+    from .diary_dialogue import rebuild
+
+    return _original_quoted_turn(request, draft) or rebuild(request, draft)
+
+
+def _original_quoted_turn(request, draft):
     # If a quoted question in an event was declined by the normal reader,
     # do not exempt it or pass any provider text. Read the separately bound
     # reflection, without a question. All original validation runs again.
@@ -641,7 +647,12 @@ def separate_follow(request, writer, draft):
     # Only strip presentation-specific fields when checking the bound
     # source. The provider, receipt and original input remain untouched.
     reading = {k: v for k, v in writer.items() if k not in ('initial_observation_follow', 'source_context_version')}
-    binding = bound_reading(replace(request, writer_material_json=json.dumps(reading)), review_dates=True, align=True)
+    from .diary_attention import _bound_source
+    from .diary_dialogue import shared_intent
+    projected = replace(request, writer_material_json=json.dumps(reading))
+    if (source := _bound_source(projected)) and (paired := shared_intent(source[1], excerpt)):
+        return paired
+    binding = bound_reading(projected, review_dates=True, align=True)
     if not binding or binding[0].correction:
         return None
     current = binding[2]
