@@ -503,17 +503,20 @@ def _closing_reflection(lines, moods, event, memo):
 def quoted_turn(request, draft):
     from .diary_dialogue import rebuild
     from .diary_link import episode_focus, from_reported_episode, separate_appraisal
+    from .diary_moments import receive as read_moments
     from .diary_follow import _checked
 
     earlier = _original_quoted_turn(request, draft) or rebuild(request, draft)
     if earlier:
         return earlier
     reading = from_reported_episode(request, draft) or episode_focus(request, draft)
+    if reading and 'そう書いたあとに続く' in reading:
+        return read_moments(request, draft) or reading
     if reading:
         import json
         if _checked(reading, json.loads(request.material_json)['current']):
             return reading
-    return separate_appraisal(request, draft) or reading
+    return separate_appraisal(request, draft) or read_moments(request, draft) or reading
 
 
 def _original_quoted_turn(request, draft):
