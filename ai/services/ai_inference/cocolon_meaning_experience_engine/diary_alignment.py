@@ -7,7 +7,7 @@ fact about the person. Nothing from this comparison is stored as evidence.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import re
 import unicodedata
 
@@ -230,14 +230,16 @@ def quoted_turn(request, draft):
     memo = current.get('memo') or ''
     found = re.findall(r'「[^「」\n?？]{1,32}[?？]」', event)
     speech = re.search(r'「([^「」\n?？]{1,46})[?？]」', draft)
-    if (len(found) != 1 or not speech or event.count('「') != 1
+    if (len(found) != 1 or not speech or event.count('「') != 1 or event.count('」') != 1
             or len(re.findall('[?？]', draft)) != 1 or len(re.findall('[?？]', event)) != 1
             or _narration(draft) is None or re.search('[「」?？]', memo)
-            or not re.search('声|言|話|聞|電話|返事|返って|返ってき|返し|会話', event.replace(found[0], ''))
-            or not re.search('うれし|嬉し|楽しみ', memo) or set(current['emotions']) != {'喜び'}):
+            or not re.search('」って|」と|声|言|話|聞|電話|返事|返信|連絡|返って|返し|会話', event)
+            or set(current['emotions']) not in ({'喜び'}, {'平穏'}, {'悲しみ'})):
         return None
     identical = speech[0] == found[0]
-    if not identical:
+    excerpt = len(speech[1]) >= 4 and speech[1] in found[0] and re.match(
+        r'(?:と|って)(?:聞|訊|質問|尋ね|言)', draft[speech.end():])
+    if not identical and not excerpt:
         # An approximate quotation is never evidence, even when its opening
         # matches. Discard the entire draft. Only an independently complete
         # personal reflection may answer a reported, not a live, question.
@@ -251,14 +253,39 @@ def quoted_turn(request, draft):
             or _GUARD.search(event + '\n' + memo)
             or _UNSAFE_TEXT.search(event.replace('「', '').replace('」', '').replace('?', '').replace('？', '') + '\n' + memo)
             or re.search('不安|不満|なかったら|だったら|うれしくな(?:い|かった)|嬉しくな(?:い|かった)|'
-                         'やめ|つら|怖|嫌|病|事故|むかつ|嘘|やけ|通院|悲し|寂し|困っ|ふり|返して|しろ', memo + event)):
+                         'やめ|つら|怖|嫌|病|事故|むかつ|嘘|やけ|通院|困っ|ふり|返して|しろ', memo + event)):
         return None
     lines = _parts('memo', memo)
+    # No part of a rejected draft is carried into the response, even
+    # when a speaker shortened a literal quote. Preserve the degree.
+    if not 1 <= len(lines) <= 3 or any(p.text != _narration(p.text) for p in lines):
+        return None
+    moods = set(current['emotions'])
+    if moods == {'悲しみ'}:
+        if (len(lines) == 1 and 14 <= len(lines[0].text) <= 65
+                and re.search('涙が止まらなかった|涙が出た|寂しかった|さびしかった|悲しかった|切なかった', memo)
+                and not re.search('嬉し|うれし|笑|ありがと|安心|ほっと', memo)):
+            return '「' + lines[0].text + '」。そのひと言に、Emlisも胸がきゅっとしました。'
+        return None
+    if moods == {'平穏'}:
+        focus = _focus(lines, moods)
+        if focus and focus == lines[-1] and re.search('ほっとした|安心した|落ち着いた', focus.text):
+            return '「' + focus.text + '」と聞いて、Emlisもほっとしました。'
+        return None
+    if (not re.search('うれし|嬉し|楽しみ', memo)
+            or re.search('悲し|寂し|さびし|さみし|不幸|笑えない|つら|怖|泣|痛|失敗|怪我|怒|意地悪|傷|ざまあ', memo + event)):
+        return None
     if len(lines) == 1 and 15 <= len(lines[0].text) <= 62:
         point = lines[0].text
         if (re.search('(?:のが|ことが|のは|ことは)(?:ちょっと|少し|とても|本当に|すごく)?(?:うれし|嬉し)(?:い|かった)(?:です)?$', point)
                 and not re.search('他人|意地悪|失敗|困る|ざまあ|泣|怒|転ん|負け|なくな|倒れ|辛|怪我|笑われ|傷', event + memo)):
             return '「' + point + '」。そのひと言に、Emlisも思わず笑顔になりました。'
+    if identical and 2 <= len(lines) <= 3:
+        point = lines[-1].text
+        if (15 <= len(point) <= 60 and re.search('嬉しくて|うれしくて|うれしくなって|嬉しくなって', point)
+                and re.search('(?:なった|しまった|てしまう|ちゃった|てた|していた|そうになった|ている|てる)$', point)
+                and not re.search('だって|言って|笑われ|のふり|らしい|してない|なのに|けれど|けど|ただし|皮肉', point)):
+            return '「' + point + '」。そう聞いて、Emlisも思わず笑顔になりました。'
     if not identical or len(lines) != 2 or not re.search('うれし|嬉し|楽しみ', lines[0].text):
         return None
     anticipated = re.fullmatch(r'早く(明日|明後日|週末|来週|[月火水木金土日]曜(?:日)?)になれ', lines[1].text)
@@ -267,6 +294,46 @@ def quoted_turn(request, draft):
                 + anticipated[1] + 'が待ち遠しくなりました。')
     return _personal_pair(lines, 'echo', {'喜び'})
 
+
+
+def separate_follow(request, writer, draft):
+    # The short-feeling writer has already quoted the feeling. If it is
+    # repeated verbatim, go back to the immediately preceding thought.
+    # Never use quoted dialogue or an AI question as the thought.
+    import json
+
+    from .diary_attention import bound_reading
+
+    if (not request.writer_material_json or json.loads(request.writer_material_json) != writer
+            or writer.get('source_context_version') != 'bound_field_and_answer_context.v29'):
+        return None
+    focus = writer.get('initial_observation_follow') or {}
+    excerpt = focus.get('excerpt') or ''
+    if (focus.get('kind') != '気持ち' or not re.fullmatch('(?:ちょっと|少し|ほんの少し)?(?:うれしい|嬉しい)。?', excerpt)
+            or not draft.startswith('「' + excerpt + '」\n\n')
+            or '「' + excerpt.rstrip('。') + '」' not in draft.split('\n\n', 1)[-1]):
+        return None
+    # Only strip presentation-specific fields when checking the bound
+    # source. The provider, receipt and original input remain untouched.
+    reading = {k: v for k, v in writer.items() if k not in ('initial_observation_follow', 'source_context_version')}
+    binding = bound_reading(replace(request, writer_material_json=json.dumps(reading)), review_dates=True, align=True)
+    if not binding or binding[0].correction:
+        return None
+    current = binding[2]
+    event = current.get('memo_action') or ''
+    memo = current.get('memo') or ''
+    if (set(current['emotions']) != {'喜び'} or not memo.endswith(excerpt)
+            or not re.search('「[^「」?？]{3,40}[?？]」', event) or event.count('「') != 1
+            or _GUARD.search(event + '\n' + memo) or _UNSAFE_TEXT.search(memo)
+            or _UNSAFE_TEXT.search(re.sub('「([^「」?？]+)[?？]」', r'\1', event))
+            or _SPEECH.search(memo)):
+        return None
+    phrase = memo[:-len(excerpt)]
+    if (not re.fullmatch(r'自分の[^。!?！？]{8,46}(?:もの|こと)が、[^。!?！？]{3,26}だったのか。', phrase)
+            or re.search('私|俺|僕|なのに|けど|嫌|不安|悲し|寂し|つら|痛|迷惑|嘘|笑われ|病|事故|怒|悪口|気の毒', memo + event)):
+        return None
+    thought = 'ご自身の' + phrase[3:-3] + 'のかもしれませんね。'
+    return '「' + excerpt + '」\n\n' + thought + 'そう思うと、Emlisも笑顔になります。'
 
 
 def _reported_exchange(events, lines, moods):

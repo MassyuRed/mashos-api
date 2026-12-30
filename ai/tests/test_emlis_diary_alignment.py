@@ -184,3 +184,39 @@ def test_do_not_drop_the_end_date_to_avoid_an_unstated_object(when):
                'memo': 'やっと一緒に通えるようになったのに。もう少し続けたかったな。', 'emotions': ['悲しみ']}
     text = compare(current, 'その瞬間をずっと覚えていたかったのですね。')
     assert when + 'まで' in text and '瞬間を' not in text
+
+
+def test_the_memo_can_express_a_possibility_without_repeating_or_confirming_it():
+    from cocolon_meaning_experience_engine.diary_alignment import separate_follow
+    from cocolon_meaning_experience_engine.observation_voice import respectful_observation
+
+    event = '以前作っておいたカレンダーを「今年も使っていい？」と友人に聞かれた。去年のものを参考にして今年用を作って送った。'
+    note = '自分の練習のために作ったものが、友達にも役に立つものだったのか。ちょっとうれしい。'
+    request = request_for(note, event)
+    writer = json.loads(request.writer_material_json)
+    writer.update(source_context_version='bound_field_and_answer_context.v29',
+                  initial_observation_follow={'kind': '気持ち', 'excerpt': 'ちょっとうれしい。'})
+    request = replace(request, writer_material_json=json.dumps(writer))
+    draft = '「ちょっとうれしい。」\n\nその「ちょっとうれしい」という言葉を受け取りました。'
+    result = separate_follow(request, writer, draft)
+    assert result and result.count('ちょっとうれしい') == 1 and 'のかもしれませんね' in result
+    assert respectful_observation(result, request, initial=True) == result
+    assert not separate_follow(replace(request, eius_reread=True), writer, draft)
+    assert not separate_follow(request, writer, 'ちょっとうれしいですね。')
+    assert not separate_follow(request, {**writer, 'source_context_version': 'other'}, draft)
+
+
+@pytest.mark.parametrize('topic', ['この本、ほかに読む人いる？', 'この写真、見たい人いる？'])
+def test_an_excerpt_cannot_be_accepted_as_the_full_question(topic):
+    from cocolon_meaning_experience_engine.diary_alignment import quoted_turn
+
+    event = '昔の教室の荷物を片付けに行った。手伝ってくれた先輩が「' + topic + '」とみんなに呼びかけた。'
+    memo = 'お世話になった先生の顔が浮かんで、家に戻ってからも涙が止まらなかった。'
+    req = request_for(memo, event)
+    source, writer = json.loads(req.material_json), json.loads(req.writer_material_json)
+    for metadata in [source['current'], writer['records'][0]['metadata']]:
+        metadata.update(emotions=['悲しみ'], emotion_details=[{'type': '悲しみ', 'strength': 'medium'}])
+    req = replace(req, material_json=json.dumps(source), writer_material_json=json.dumps(writer))
+    result = quoted_turn(req, '「' + topic.split('、')[-1] + '」と聞かれたのですね。')
+    assert result and '涙が止まらなかった' in result and '？' not in result
+    assert not quoted_turn(req, '「どこに行くの？」と聞かれたのですね。')
