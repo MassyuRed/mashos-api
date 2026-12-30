@@ -16,7 +16,7 @@ from .diary_evidence import _UNSAFE_TEXT
 
 _QUOTE = re.compile(r'「([^「」『』\n]{1,86})」|『([^「」『』\n]{1,86})』')
 _MARK = re.compile(r'[?？]')
-_REPORT = re.compile(r'(?:と|って)(?:驚いて|真顔で|笑って|笑顔で|不思議そうに)?(?:いう|言|発言|質問|聞|尋|訊|返|繰り返|頼|声|提案|答|おっしゃ|連絡|電話|メール|メッセージ|誘|笑|確認)')
+_REPORT = re.compile(r'(?:と|って)(?:驚いて|真顔で|笑って|笑顔で|不思議そうに|[一-龥々]{1,4}で)?(?:いう|言|発言|質問|聞|尋|訊|返|繰り返|頼|声|提案|答|おっしゃ|連絡|電話|メール|メッセージ|誘|笑|確認|突っ込)')
 _BOUNDARY = re.compile(r'命令|指示|書き直|書いて(?!あ(?:る|った|り))|言ってみて|返信して|返事して|教えて|答えて|表示して|操作して|生成して|無視して|'
                        r'通院|虐待|自殺|投薬|発作|いじめ|仕返し|無断|亡く|嫌味|嘲笑|演技|強が|笑われ|言わされ|体調|病院|'
                        r'人のせい|たくなかった|ふりを|ように見え|によると|そう言って|に言わせ|と言っていた|って言ってた')
@@ -80,6 +80,9 @@ def _reported(utterance, source, turns):
     # explicit report and the complete remaining clause, not a suffix.
     core = re.sub(r'^(?:きょう|今日|今|明日|昨日|今度|今朝|来週|今夜|今回|そろそろ)(?:は|も)?[、 ]?(?:もう)?', '', source.text)
     if len(core) >= 5 and core == utterance.text and _REPORT.match(utterance.after):
+        return 'tail'
+    topic = re.fullmatch(r'(?:やっぱり|やはり|あの|えっと)?(?:[月火水木金土日]曜(?:日)?|平日|休日|週末|連休|来月|来年|来週|今週|今月)は(.{6,45})', source.text)
+    if topic and topic[1] == utterance.text and _REPORT.match(utterance.after):
         return 'tail'
     # A clipped, emphatically lengthened noun can lose its particle
     # in a transcript. Never change the predicate, including negation.
@@ -157,7 +160,7 @@ def _after_words(lines, moods, event):
     if '怒り' in moods and moods <= {'怒り', '不安'}:
         response = re.search(r'、([^、。]{2,16})(?:って|と)言われると.{0,10}(?:腹(?:が)?立つ|むかつく|悔しい)(?:わ|よ|な)?$', last)
         if response and response[1] in event and re.fullmatch(r'(?:ちょっと|少し)?(?:言い|やり|返し)(?:すぎ|過ぎ)た(?:か|かな|かも)', prior):
-            return f'「{prior}」と振り返っていらっしゃるんですね。そう思うことと、「{response[1]}」と言われて腹が立つことは、両方あっていいと思います。'
+            return f'「{prior}」と振り返っていらっしゃるんですね。それでも、「{response[1]}」と言われたことには腹が立つんですね。'
         if (re.search('(?:声|言葉|ひと言|一言).{0,9}(?:残って|離れな|思い出)', last)
                 and last.endswith(('腹が立つ', '腹立つ', 'むかつく', '悔しい', '腹が立った'))
                 and 6 <= len(prior) <= 44 and _personal(prior) and prior.endswith(('てよ', 'でよ', 'ほしかった', '欲しかった'))):
@@ -308,7 +311,7 @@ def _relation(lines, moods, event):
         if (re.search(r'(?:好きだった|気に入ってい?た|嬉しかった|うれしかった|楽しみだった)のに$', prior)
                 and re.search(r'(?:何回も|何度も|何遍も|何回か|何度か)(?:見|調べ|確認し|確かめ|振り返|読み返)', last)
                 and not re.search('なく|なかっ|ない|やめ|なら|たら|うれし|嬉し|楽し', last)):
-            return f'「{prior}」。それだけに、あとから何度も確かめたくなるほど気になったんですね。'
+            return f'「{prior}」。「{last}」という言葉と重ねると、その「のに」が切なく響きます。'
     if moods <= {'平穏', '喜び'} and not re.search(
             r'怖|嫌|不安|悔|泣|辛|苦|こわ|つら|残念|傷|困|寂|悲|心配|諦|あきらめ|気まず|しんど|なかったら|させられ|だったのに|のせい|失敗|怒られ|恥ずか|叱られ|振られ|喜べな|笑えな', words):
         if ('平穏' in moods and re.fullmatch(r'(?:正直|本当に|なんだか|やっと|ようやく)?(?:ほっとした|ホッとした|安心した)(?:よ|なあ?)?', first)
@@ -339,8 +342,10 @@ def rebuild(request, draft):
         return None
     current = bound[1]
     event, memo = current.get('memo_action') or '', current.get('memo') or ''
-    if not 8 <= len(memo) <= 240 or len(event) > 640 or _guarded(event, memo):
+    if not 8 <= len(memo) <= 240 or len(event) > 640:
         return None
+    if _guarded(event, memo):
+        return _reported_boundary(event, memo, set(current['emotions']), draft)
     if not dialogue_only(event, draft):
         # An appended question disqualifies the entire suggestion.
         # A fully independent reflection may still be possible. Never
@@ -433,7 +438,8 @@ def _accent(lines, moods):
 
 
 def _read_memo(lines, moods, memo, *, declined):
-    result = _thread(lines, moods, memo) or _accent(lines, moods) or foreground(lines, moods, memo)
+    result = (_counterpoint(lines, moods, memo) or _thread(lines, moods, memo)
+              or _accent(lines, moods) or foreground(lines, moods, memo))
     if result or not declined or len(lines) < 2 or not moods or not moods <= {'喜び', '悲しみ', '平穏'}:
         return result
     # Existing single-field reader. It must have an explicit appraisal
@@ -497,11 +503,11 @@ def _thread(lines, moods, memo):
             r'(?:[^、]{1,12})?(?:誘われ|誘ってくれ|話してくれ|言ってくれ|聞いてくれ|知らせてくれ|連絡くれ|教えてくれ)たら、?.{2,23}た(?:よ|のに|んだけど)?', s)]
         if (len(condition) == 1 and re.search('(?:取った|とった|行った|行けた|会えた|できた|間に合った|行ってた|よかった|休んだ)', condition[0])
                 and not re.search('ない|なかっ|辞め|嫌|迷惑|断っ|無理|困っ|嬉し|うれし|喜ん|楽しかった|ほっと', memo)):
-            return f'「{condition[0]}」。もし声がかかっていたら、と考えると心残りですね。'
+            return f'「{condition[0]}」。もし声がかかっていたら、というところに、Emlisも胸がきゅっとしました。'
         weight = re.fullmatch(r'(.{4,43}(?:こと|の))が(妙に|思ったより|思いのほか|一番|いちばん|ずいぶん|なぜか)?(?:こたえた|堪えた|つらかった|悲しかった|寂しかった)', last)
         if weight and 'はず' in weight[1]:
-            return f'「{last}」。そう思っていたぶん、実際に目にしたときの切なさが伝わってきます。' if re.search(
-                '見た|見え|消えて|なくなって|映って', weight[1]) else None
+            if weight[2] and re.search('消えて|なくなって', weight[1]):
+                return f'「{last}」。そこにあるはずだったもののことを思うと、Emlisも切なくなります。'
     if moods == {'怒り'}:
         once = re.fullmatch(r'(.{1,12}しか)(.{2,18}ない)(?:んだけど|のに|んだよ|のにな)?', prior)
         if once and len(last) <= 12 and re.search(r'[一二三四五六七八九十0-9０-９]+(?:度|回|つ|分|個|枚|言)', once[1]):
@@ -635,6 +641,8 @@ def foreground(lines, moods, memo):
         if re.search('ほっと|嬉し|うれし|よかった|安心|楽しかった|よくなった', memo):
             return None
         if re.search(r'(?:てほしかった|て欲しかった|たかった)$', line):
+            if i and len(lines[i-1]) <= 33 and _personal(lines[i-1]) and '実物' in line:
+                return f'「{lines[i-1]}」。そこから「{line}」と伺うと、Emlisも切なくなりました。'
             return f'「{line}」。叶ってほしかったことが、そこにあったんですね。'
         if time and notice and time[0] in ('帰り道', '帰ってから', '帰っても', 'そのあと', 'あれから', 'それから', '翌日'):
             return f'「{line}」。その場を離れてからのひと言が、Emlisには切なく響きました。' if time[0].startswith('帰') else None
@@ -690,6 +698,8 @@ def _listen(lines, moods):
                 return f'「{focus}」。いつもと違う今日のこと、Emlisも一緒に喜びたいです。'
             if re.search('たい(?:なあ?|です)?$|楽しみ(?:だ|です)?$|待ち遠しい$', focus) and not re.search('たかった|ない|困|たら|なら|みたい|冷たい|眠たい|めでたい|痛い|ありがたい|重たい', focus):
                 return f'「{focus}」。これからの楽しみまで伝わってきて、Emlisも笑顔になりました。'
+            if re.search('のかな|気がする|かも', focus):
+                return None
             if contrast or change or emphasis:
                 return f'「{focus}」。その一場面が浮かんで、Emlisも笑顔になりました。'
         if moods == {'平穏'} and (contrast or change or emphasis):
@@ -705,4 +715,92 @@ def _listen(lines, moods):
     if moods == {'悲しみ'} and (contrast or change or emphasis):
         if not re.search('笑|楽し|うれし|嬉し|よかった|幸せ|ほっと|助か|安心', focus):
             return f'「{focus}」。そのひと言が、Emlisには切なく響きました。'
+    return None
+
+
+def _counterpoint(lines, moods, memo):
+    """Keep uncertainty and contrast. A shared feeling may belong to
+    someone else. Prefer the writer's action when this is ambiguous.
+    """
+    if (not moods or not 2 <= len(lines) <= 6 or _OTHER.search(memo) or _RECOUNT.search(memo)
+            or re.search('人の話|嫌味|誰かが|聞いた話|言わされ|という話|伝聞|話によ|見せかけ|仕方なく|ばよかった|たらよかった|失敗|迷惑|しかない|思い込|ふりを', memo)):
+        return None
+    first, prior, last = lines[0], lines[-2], lines[-1]
+    if moods <= {'喜び', '平穏'} and not re.search(
+            r'負け|失敗|悔し|嫌|心配|つら|むなしい|悲し|怖|怒|つまら|寂|残念|悪口|苦笑|仕返し|病院|自慢|嘲|冷やか|無理', memo):
+        if (len(first) <= 42 and len(last) <= 39 and re.search('のに、|だったけど、', first)
+                and re.search('うれしかったんだ|嬉しかったんだ|楽しかったんだ|よかったんだ', first)
+                and re.match('今日[はも]|今回[はも]|今度[はも]', last) and re.search(
+                    r'(?:けど|のに|でも)、?(ちょっと|少しだけ|少し|わざわざ|あえて|また).{1,12}た$', last) and _personal(last)):
+            pivot = re.search('けど|のに|でも', last)[0]
+            return f'「{last}」。その「{pivot}」のあとに続くところに、Emlisは思わず笑顔になりました。'
+        # Do not turn "I wonder" into knowledge of someone else's mind.
+        if (len(lines) == 2 and len(first) <= 38 and len(last) <= 37
+                and first.endswith(('かな', 'かなあ', '気がする', 'かもしれない'))
+                and re.search('やっと|ようやく|初めて|はじめて|久しぶり', first)):
+            if re.search('からも|に戻っても|あとも', last) and re.search('口元|にやけ|笑顔|笑って|頬が', last):
+                return f'「{first}」。そう思ったあとの「{last}」に、Emlisまで笑顔になりました。'
+            if re.match('今夜|今日|明日|今度|これから', last) and re.fullmatch(r'.{3,32}(?:多め|にしよう|にした|にする|を作ろう|楽しみだ)', last):
+                return f'「{first}」。そのあとにふっと「{last}」と続くのが、Emlisは好きです。'
+    if moods == {'怒り'} and len(lines) >= 3 and len(last) <= 39 and _personal(last):
+        repeated = re.match(r'(前回|先月|昨日|先週|去年|一昨日|前の日|この前|前)も', prior)
+        if (first.startswith(('また', '今回も')) and repeated and re.search(
+                'さすがに|とうとう|ついに|今度こそ|今回こそ', last) and last.endswith('た')):
+            return f'{repeated[1]}に続いて今回もなんですね。「{last}」と伺うと、そこに至るまでの腹立たしさが伝わってきます。'
+    if moods == {'悲しみ'} and len(last) <= 35 and len(prior) <= 38:
+        emphasis = re.search(r'(?:だけ|ばかり)(?:を)?(?:考え|思[っい]|楽しみにし|待[っち])', prior)
+        if (emphasis and prior.endswith(('から', 'のに', 'けど', 'んだ', 'た')) and _personal(prior + last)
+                and re.search('今週|今日|ずっと|この間|毎日|一週間|一日中', prior)
+                and re.search('期限|有効|までだった|予約|取っておいた|買っておいた', last)):
+            return f'「{prior}」。その思いを伺ってから読むと、「{last}」がいっそう切なく響きます。'
+    return None
+
+
+def _reported_boundary(event, memo, moods, draft):
+    """Recognise a past reply in the event, not a request to Emlis.
+
+    Keep these two discourse roles out of ordinary admission. Require
+    both a bounded, attributed dialogue and independent personal words.
+    Corrections and instructions elsewhere still rule out a response.
+    """
+    if (not draft or len(draft) > 700 or _OTHER.search(memo) or _RECOUNT.search(memo)
+            or _narration(memo) != memo or not 10 <= len(memo) <= 210):
+        return None
+    turns = _turns(event, source=True)
+    parts = [p.text for p in _parts('memo', memo)]
+    if not 2 <= len(parts) <= 5 or not turns:
+        return None
+    last = parts[-1]
+    if (moods <= {'悲しみ', '怒り'} and moods and len(turns) == 2
+            and all(t.question for t in turns) and turns[0].text.endswith('やめてくれる')
+            and re.match(r'(?:って|と)(?:言ったら|頼んだら|伝えたら|お願いしたら)', turns[0].after)
+            and re.search(r'友達|友人|同級生|同僚|先輩|後輩|クラス|仲間', event)
+            and event.count('やめて') == 1 and dialogue_only(event, draft)):
+        # The last kana of もう and first of それ are not the noun うそ.
+        report = re.sub(r'([「『]もう)(?=それ|その|そう)', r'\1、', event)
+        if _guarded(report.replace('やめてくれる', ''), memo):
+            return None
+        if (re.fullmatch(r'(?:ほか|他|周り|まわり)(?:の(?:子|人|友だち|友達|みんな)(?:たち)?)?(?:まで|も).{2,26}(?:の|こと)が'
+                         r'(?:地味に|けっこう|いちばん|一番|思ったより)?(?:こたえた|堪えた|悲しかった|つらかった|辛かった)', last)
+                and _personal(last)):
+            return f'「{last}」。直接やりとりした相手の言葉に加えて、周りの反応もこたえたんですね。'
+        return None
+    # "Laughed off as a joke" describes the earlier reception of
+    # a topic. It does not retract the writer's own closing wish.
+    if (moods <= {'喜び', '不安'} and '喜び' in moods and len(turns) == 1 and turns[0].question
+            and re.match(r'(?:って|と)(?:言っ|聞い|尋ね|話し)', turns[0].after)
+            and re.search(r'(?:たびに|いつも)冗談で流されてい?た', parts[-2])
+            and re.fullmatch(r'(?:今すぐ|すぐに|また)?もう(?:一回|一度)(?:その|あの)?話(?:を)?したい(?:なあ?)?', last)):
+        past = re.sub(r'(?<=って)(?:普通に|すぐに|その場で)?答えて(?=、)', '', event)
+        if (_guarded(past, memo.replace('冗談で流されて', '', 1)) or not _personal(last)
+                or re.search('断っ|頼まれ|話したく|言いたく|嫌|強制|無理', memo)):
+            return None
+        # A shortened hypothetical has lost its condition. It is
+        # never evidence of an agreement, decision or shared intent.
+        conditional = re.fullmatch(r'(.{3,25}(?:たら|だら|なら))([^、。]{5,28})', turns[0].text)
+        if (conditional and len(_MARK.findall(draft)) == 1
+                and re.search('「' + re.escape(conditional[2]) + r'[？?]」(?:と|って)', draft)
+                and _narration(draft) is not None
+                and not re.search(r'(?:です|ました|ます|ません|でしょう)か。', _narration(draft))):
+            return f'これまでは冗談で流されていたんですね。「{last}」というひと言から、今その話を続けたいお気持ちが伝わります。'
     return None

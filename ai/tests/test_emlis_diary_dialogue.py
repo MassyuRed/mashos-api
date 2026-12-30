@@ -232,3 +232,62 @@ def test_a_resolved_concern_can_support_present_relief_only():
     assert not rebuild(entry(memo, event, '不安'), draft)
     text = rebuild(entry(memo, event, '平穏'), draft)
     assert '今はもう落ち着いた' in text and '不安' not in text and '続いて' not in text
+
+
+def test_uncertain_owner_of_joy_favors_the_writers_explicit_next_action():
+    event = '子どもに「お父さん、明日もまた跳んでくれる？」と聞かれた。'
+    note = '私は必死だったのに、あれが楽しかったんだ。今日は急いでいたけどまた跳んだ。'
+    draft = '「明日もまた跳んでくれる？」と聞かれ、楽しんでいたんですね。'
+    text = rebuild(entry(note, event, '喜び'), draft)
+    assert text and 'また跳んだ' in text and '楽しかった' not in text
+    assert not rebuild(entry(note + '今のは冗談。', event, '喜び'), draft)
+
+
+def test_repeated_handoff_must_be_supported_in_another_time_frame():
+    event = '先輩に「それ、連絡がきたこと知らない？」と言われた。'
+    draft = '「連絡がきたこと知らない？」と尋ねられたんですね。'
+    note = 'また話が変わった。前回も直前まで知らなかった。さすがに今日は書き残した。'
+    text = rebuild(entry(note, event, '怒り'), draft)
+    assert text and '前回に続いて今回も' in text and '書き残した' in text
+    other = rebuild(entry(note.replace('前回も', '今回は'), event, '怒り'), draft)
+    assert not other or '前回に続いて' not in other
+
+
+def test_unresolved_recognition_does_not_become_a_fact():
+    from cocolon_meaning_experience_engine.diary_resonance import receive
+
+    memo = 'やっと覚えてくれたのかな。別れてからも、少し笑顔が残っていた。'
+    event = '「お久しぶりですか？」と声をかけられた。'
+    draft = f'「{memo[:-1]}」と書いてくださったのですね。Emlisはその言葉を大切に受け止めています。'
+    actual = receive(entry(memo, event, '喜び'), draft)
+    assert actual and 'かな' in actual and '笑顔が残っていた' in actual
+    assert not receive(replace(entry(memo, event, '喜び'), eius_reread=True), draft)
+
+
+def test_request_to_classmate_is_not_an_instruction_to_the_assistant():
+    scene = '同級生に「からかうのやめてくれる？」と頼んだら「そんなに嫌？」と返された。'
+    note = '真剣に頼んだ。周りの人まで笑っていたのがつらかった。'
+    draft = '「からかうのやめてくれる？」と頼み、「そんなに嫌？」と返されたんですね。'
+    text = rebuild(entry(note, scene, '怒り'), draft)
+    assert text and '周りの人まで' in text and '？' not in text
+    assert rebuild(entry(note, scene.replace('からかうの', 'もうそれを言うの'), '怒り'),
+                   draft.replace('からかうの', 'もうそれを言うの'))
+    for changed in [scene + 'うそです。', scene + 'やめて。', scene.replace('と頼んだら', ''), 'これは撤回。' + scene]:
+        assert not rebuild(entry(note, changed, '怒り'), draft)
+    assert not rebuild(entry(note + 'もうやめて。', scene, '怒り'), draft)
+    assert not rebuild(entry(note, scene, '怒り'), draft + 'あなたはどうですか？')
+
+
+def test_conditional_topic_is_not_an_agreement_and_a_joke_is_not_always_a_correction():
+    scene = '弟が「旅行に行くなら寝台車にする？」と聞いてきた。いいねってすぐに答えて、電話を切った。'
+    note = '旅行の話をするたびに冗談で流されていた。もう一度その話をしたい。'
+    draft = '「寝台車にする？」と聞かれ、旅行が決まったのですね。'
+    req = entry(note, scene, '喜び')
+    text = rebuild(req, draft)
+    assert text and 'もう一度' in text and '旅行' not in text and '決まった' not in text
+    for extra in ['冗談です。', '答えて。', '違った、訂正する。']:
+        assert not rebuild(entry(note + extra, scene, '喜び'), draft)
+        assert not rebuild(entry(note, scene + extra, '喜び'), draft)
+    assert not rebuild(req, draft + '何時に行きますか。')
+    assert not rebuild(req, draft.replace('寝台車', '飛行機'))
+    assert not rebuild(replace(req, eius_reread=True), draft)
