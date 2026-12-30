@@ -217,7 +217,22 @@ def _remove_overreach(draft, raw, lines):
         return first + stop
 
 
-def _changed_state(lines, mood, draft):
+def _reassigned_destination(event, draft):
+    """The place where something was put need not be where it was returned."""
+    if not event or _narration(event) != event or re.search('たら|のに|なら|もし|そうだ|つもり|はず', event):
+        return False
+    boundary = r'(?:^|[。、「」\nでたのはがもに])'
+    placement = re.search(
+        boundary + r'((?:(?![でたのはがもにを])[一-龥々ァ-ヶーぁ-ん]){1,16}を[一-龥々ァ-ヶー]{1,10}に)'
+        r'(?:載せて|のせて|置いて|入れて)、?(?:すぐ|やっぱり)?戻した。?$', event)
+    if not placement or event.count('戻') != 1:
+        return False
+    claim = _narration(draft) or ''
+    return bool(re.search(boundary + re.escape(placement[1]) + r'戻し(?:た|まし)', claim)
+                and not re.search('わけ|じゃな|ではな|なかった|たら|かも|なら|のでは|というより|つもり|はず', claim))
+
+
+def _changed_state(lines, mood, draft, event=''):
     """Check agreement before inferring a change of state.
 
     Require both an intact predicate and a change in its assertion in
@@ -234,8 +249,9 @@ def _changed_state(lines, mood, draft):
         still = re.fullmatch(r'まだ、?([^、]{2,24}?)([一-龥][ぁ-ん]{0,5}[てで])い?ない(?:んだ)?', first)
         elapsed = re.fullmatch(r'(?:もう)?([0-9０-９一二三四五六七八九十半]{1,3}(?:日|週間|か月|ヶ月|年))(?:も)?(?:たつ|経つ|経った|たった)のに(?:なあ?)?', last)
         if (still and elapsed and not re.search(_PERSON + r'|思って|言って|って聞|かも|なら|もし|だれ|誰', first)
-                and not re.search(r'[てで]い?な|ません|わけ|かもしれ|とは限', draft)
-                and re.search(re.escape(still[2]) + r'(?:い(?:て|る|た|ま)|る|た)', draft)):
+                and (_reassigned_destination(event, draft)
+                     or (not re.search(r'[てで]い?な|ません|わけ|かもしれ|とは限', draft)
+                         and re.search(re.escape(still[2]) + r'(?:い(?:て|る|た|ま)|る|た)', draft)))):
             return f'もう{elapsed[1]}経つのに、まだ{still[1]}{still[2]}いないんですね。その「まだ」が切なく響きます。'
     if mood == '不安' and len(lines) == 2:
         # Compare the actual outcome verb with the prospective one. Do not
@@ -273,7 +289,7 @@ def review(current, draft):
     if not 1 <= len(lines) <= 4:
         return None
     added = any(m[0] not in raw for m in _ADDED.finditer(draft))
-    result = _changed_state(lines, moods[0], draft)
+    result = _changed_state(lines, moods[0], draft, event)
     if not result and moods[0] in ('怒り', '悲しみ', '不安') and (added or _ALLEGED.search(draft) or len(draft) > 115):
         result = _looking_back(event, lines, moods[0])
     if not result and moods == ['不安'] and (added or len(draft) > 130):

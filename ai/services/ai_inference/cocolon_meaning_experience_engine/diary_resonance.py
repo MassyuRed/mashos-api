@@ -253,6 +253,11 @@ def receive(request, draft: str) -> str | None:
 
     bound = _bound_source(request)
     if not bound:
+        # A bare-feeling prompt can yield a valid but context-free echo.
+        # Recheck the complete record, never the feeling alone.
+        if draft.startswith(('「うれしい。」\n\n', '「嬉しい。」\n\n')) and not re.search('返事|震え|ふるえ', draft):
+            from .reply_recomposition import after_short_reply
+            return after_short_reply(request)
         return None
     current = bound[1]
     from .diary_link import read
