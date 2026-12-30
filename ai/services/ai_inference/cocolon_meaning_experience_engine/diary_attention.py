@@ -248,10 +248,18 @@ def bound_reading(request, *, check_intent=False, review_dates=False, align=Fals
 def guide(messages, request):
     if len(messages) != 2 or messages[1]['content'] != request.writer_material_json:
         return messages
-    bound = bound_reading(request)
-    if not bound:
+    source = _bound_source(request)
+    if not source:
         return messages
-    plan, writer, _ = bound
+    writer, current, _ = source
+    plan = reading(writer)
+    if not plan:
+        # Only newly eligible diaries. Old full requests replay without
+        # the diary flag. Existing compact requests keep their exact prompt.
+        if not getattr(request, 'recipient_display_name_call', None):
+            from .diary_knowledge import separate_voices
+            return separate_voices(current) or messages
+        return messages
     return [{'role': 'system', 'content': instructions(plan)},
             {'role': 'user', 'content': present(writer)}]
 
