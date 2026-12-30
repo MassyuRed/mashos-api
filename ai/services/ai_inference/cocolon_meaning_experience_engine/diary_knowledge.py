@@ -630,10 +630,14 @@ def focus(messages, request):
     if not plan or plan.mode == 'message':
         # Compact Free prompts run before the general diary guide. Let a new,
         # explicitly selected diary retain a question followed by an intention.
-        if (not plan and getattr(request, 'diary_attention', False)
-                and getattr(request, 'brief_free_turn', False)):
+        if not plan and getattr(request, 'diary_attention', False):
             from .diary_attention import reading
+            from .diary_scope import prompt
             if not reading(bound[0]):
+                if focused := prompt(current):
+                    return focused
+                if not getattr(request, 'brief_free_turn', False):
+                    return None
                 if re.search(r'[？?]', current.get('memo') or ''):
                     if (choice := _open_concern(current)) and choice[0]['content'] == _OWN_DECISION:
                         return choice

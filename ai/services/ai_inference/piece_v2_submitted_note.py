@@ -215,7 +215,9 @@ _GREETING = re.compile(
     rf'(?:[、，,]?{_SELF_ADDRESS})?[ー〜～っ]{{0,3}}')
 
 
-_FACE_END = re.compile(r'(?:[\U0001F600-\U0001F64F☺🥱🥹🥰🤗🤩🥲🙂🙃🤔🫠🫡🫢🫣🥺]\uFE0F?){1,3}$')
+_FACE = r'(?:[\U0001F600-\U0001F64F☺🥱🥹🥰🤗🤩🥲🙂🙃🤔🫠🫡🫢🫣🥺]\uFE0F?){1,3}'
+_FACE_END = re.compile(_FACE + '$')
+_REACTION_BREAK = re.compile(rf'[。！？!?]+(?:\s*{_FACE})?|{_FACE}(?:[。！？!?]+|$)')
 
 # An omitted subject before a result and an explicit first-person question
 # can each stand alone. Never strip an arbitrary prefix (it may name someone)
@@ -243,10 +245,12 @@ def _written_reactions(lines):
     # Keep both sentences in やった！嬉しすぎる！！. Check every part;
     # never take a recognised exclamation out of a longer statement.
     for line in lines:
-        # A trailing face is part of the saved text. Ignore it only
-        # when matching the greeting, never in the privacy checks.
-        phrase = _FACE_END.sub('', line)
-        for part in re.split(r'[。！？!?]+', phrase.rstrip('。！？!?')):
+        # Privacy checks also run with line breaks removed. A face on
+        # either side of a stop belongs to that reaction in both views.
+        parts = _REACTION_BREAK.split(line)
+        if not parts[-1]:
+            parts.pop()
+        for part in parts:
             words = part.strip()
             if not any(rule.fullmatch(words) for rule in (_BRIEF_EXCLAMATION, _REACTION, _GREETING)):
                 return False
