@@ -42,7 +42,7 @@ _GUARD = re.compile(r'取り消|思い違い|間違えた|嘘|うそ|やっぱ�
                     r'本当は違|ということに|別に.{0,10}ない|じゃなく|ではなく|じゃない|ではない|ないふり|本当は|たくない|ざまあ|嘲笑|あざ笑|バカ|馬鹿|言わないで|ほしくない|励まさない|触れない|やめて|'
                     r'殴|叩かれ|事故|仕返し|復讐|暴言|嫌が|いじめ|脅|ハラスメント|危険|苦し|虐待|リスカ|服薬|葬|亡く|依存症|自分なんて|[\[\]\\|]')
 _GENERIC = re.compile(r'書いてくださったのですね。Emlisは|聞かせてくださって、ありがとうございます|そのまま受け止めます|その言葉を大切に受け止め')
-_MOOD = {'喜び': r'うれし|嬉し|好き|楽しい|たのし|楽しみ|面白|おもしろ|よかった|笑った|にやけ|いいな',
+_MOOD = {'喜び': r'うれし|嬉し|好き|楽しい|楽しかった|たのし|楽しみ|面白|おもしろ|よかった|笑った|にやけ|いいな',
          '悲しみ': r'さびし|寂し|淋し|さみし|悲し|切な|たかった|てほしかった|ればよかった|恋し|物足りな|がっかり|残念|好きだった|はずだった|まだ.{1,12}なんだな',
          '平穏': r'安心|ほっと|てもいい|楽だ|楽に|楽$|落ち着|静か|のんびり|気楽|ゆっくり|気持ちよ|心地|いいな|よかった|ちょうどい'}
 
@@ -160,6 +160,99 @@ def differences(source, claims):
                     yield Difference('realized_wish', p, claim)
 
 
+
+def _actions(events, lines, proposed):
+    # Bind the recipient of a wish to that predicate, even if a different
+    # person occurs repeatedly in the event. An ellipsis supplies no agent.
+    author = '\n'.join(p.visible for p in lines)
+    facts = '\n'.join(p.visible for p in events)
+    for claim in proposed:
+        for line in lines:
+            for m in re.finditer(r'([一-龥々ァ-ヶー]{1,10})に([一-龥々]{2,7})(?:を)?し(?:たい|よう|たかった)', line.visible):
+                for other in re.finditer(r'([一-龥々ァ-ヶー]{1,10})に' + m[2] + 'を?し', claim.visible):
+                    if other[1] in facts and other[1] not in author and m[1] not in other[1]:
+                        yield Difference('recipient', line, claim)
+            # Colloquial intention ("…っとこ") versus a completed verb.
+            for m in re.finditer(r'([一-龥々][ぁ-ん]{0,3}[っいしん])(?:とこ(?:う|っ)?|ておこう|でおこう)$', line.visible):
+                stem = m[1]
+                done = re.escape(stem) + r'(?:た|だ|[てで](?:くれ|くださ|しまっ|あげ|もらっ))'
+                if (re.search(done, claim.visible) and not re.search(done, author)
+                        and re.search('今日|今度|次|これから|今から', line.visible)):
+                    yield Difference('intention', line, claim)
+            # Do not give the other participant the writer's experience.
+            subject = re.match(r'([一-龥々ァ-ヶー]{1,8}(?:さん|ちゃん)?)が', claim.visible)
+            if subject and subject[1] in facts and subject[1] not in author and not re.search('さん|ちゃん|彼[女が]|[はが]私', line.visible):
+                for shared in re.findall(r'[一-龥][ぁ-ん]{1,6}[てで]いられ', line.visible):
+                    if shared in claim.visible and shared not in facts:
+                        yield Difference('experience', line, claim)
+            # A reciprocal action can have a different meaning if the
+            # second verb is silently dropped ("…返し" vs "…った").
+            for m in re.finditer(r'([一-龥][ぁ-ん]{1,3})返し', line.visible):
+                if (m[1] + '返し' not in claim.visible and re.search(m[1] + '返(?:っ|りま)', claim.visible)
+                        and m[1] + '返' not in facts):
+                    yield Difference('verb', line, claim)
+            if 'ましたんです' in claim.visible:
+                yield Difference('grammar', line, claim)
+
+
+def _personal_pair(lines, risk, moods):
+    # Preserve two related thoughts where reporting only the event would
+    # hide the writer's own response. Do not infer why someone else acted.
+    if len(lines) != 2 or any(len(p.text) > 50 for p in lines):
+        return None
+    left, right = [p.text for p in lines]
+    if moods == {'喜び'}:
+        if risk == 'recipient' and re.search('初めて|ようやく|久しぶり|やっと', left) and right.endswith('したい'):
+            return '「' + left + '」。そのあとの「' + right + '」に、Emlisまでうれしくなりました。'
+        if risk == 'intention' and re.search('やめよう|やめる|やめた|もういい|どうしよう|迷っ', left):
+            return '「' + left + '」からの「' + right + '」。この二つの言葉を続けて読んで、Emlisも思わず笑顔になりました。'
+        if risk == 'echo' and re.search('初めて|楽しみ|嬉し|うれし', left) and right.endswith(('待ち遠しい', '楽しみ', 'になれ')):
+            return '「' + left + '」。「' + right + '」と続くのが、Emlisにはたまらなくうれしかったです。'
+    if moods == {'平穏'} and risk == 'experience' and re.search('ゆったり|のんびり|穏やか|静か', right):
+        return '「' + left + '」。「' + right + '」と伺って、Emlisもほっとしました。'
+    if (moods == {'悲しみ'} and risk == 'echo' and re.search('たかった', left)
+            and re.search('できなかった|言えなかった|そびれた|間に合わなかった', right)):
+        return '「' + left + '」。「' + right + '」というひと言も、Emlisの胸に残りました。'
+    return None
+
+
+def quoted_turn(request, draft):
+    # If a quoted question in an event was declined by the normal reader,
+    # do not exempt it or pass any provider text. Read the separately bound
+    # reflection, without a question. All original validation runs again.
+    from .diary_attention import bound_reading
+
+    binding = bound_reading(request, review_dates=True, align=True)
+    if not binding or binding[0].correction or not draft or len(draft) > 700:
+        return None
+    current = binding[2]
+    event = current.get('memo_action') or ''
+    memo = current.get('memo') or ''
+    found = re.findall(r'「[^「」\n?？]{1,32}[?？]」', event)
+    if (len(found) != 1 or draft.count(found[0]) != 1 or event.count('「') != 1
+            or len(re.findall('[?？]', draft)) != 1 or len(re.findall('[?？]', event)) != 1
+            or _narration(draft) is None or re.search('[「」?？]', memo)
+            or not re.search('声|言|話|聞|電話|返事|返って|返ってき|返し|会話', event.replace(found[0], ''))
+            or not re.search('うれし|嬉し|楽しみ', memo) or set(current['emotions']) != {'喜び'}):
+        return None
+    # Only the punctuation of the matched speech may be skipped in the
+    # safety scan. The wording, offsets and ownership remain unchanged.
+    if (len(memo) > 100 or len(event) > 440 or _SPEECH.search(memo)
+            or _GUARD.search(event + '\n' + memo)
+            or _UNSAFE_TEXT.search(event.replace('「', '').replace('」', '').replace('?', '').replace('？', '') + '\n' + memo)
+            or re.search('不安|不満|なかったら|だったら|うれしくな(?:い|かった)|嬉しくな(?:い|かった)|'
+                         'やめ|つら|怖|嫌|病|事故|むかつ|嘘|やけ|通院|悲し|寂し|困っ|ふり|返して|しろ', memo + event)):
+        return None
+    lines = _parts('memo', memo)
+    if len(lines) != 2 or not re.search('うれし|嬉し|楽しみ', lines[0].text):
+        return None
+    anticipated = re.fullmatch(r'早く(明日|明後日|週末|来週|[月火水木金土日]曜(?:日)?)になれ', lines[1].text)
+    if anticipated:
+        return ('「' + lines[0].text + '」。そのあとの「' + lines[1].text + '」に、Emlisまで'
+                + anticipated[1] + 'が待ち遠しくなりました。')
+    return _personal_pair(lines, 'echo', {'喜び'})
+
+
 def _tone(lines, events, proposed, moods):
     # A nominated mood does not rule out another. Require a personal
     # reflection and no text supporting the newly asserted appraisal.
@@ -246,6 +339,8 @@ def _response(focus, lines, moods, risk):
         if (detail.endswith(('なので', 'からです', 'ですから')) and focus == lines[0]
                 and re.search('私も|僕も|自分も|わたしも', detail) and not _SPEECH.search(detail)):
             return '「' + detail + '」と聞いて、' + quote + 'のひと言が、Emlisにはいっそうあたたかく響きました。'
+    if risk == 'verb' and re.search('楽しかった|うれしかった|嬉しかった', point):
+        return quote + '。そのときの楽しさが、Emlisにも伝わってきました。'
     if re.search('楽しみ|たのしみ', point):
         if len(point) <= 13 and len(lines) > 1:
             return None
@@ -319,7 +414,14 @@ def compare(current, draft):
     # feeling in the author's own words, even on a generic acknowledgement.
     if moods == {'悲しみ'} and re.search('嬉し|うれし|笑った|幸せ|安心|喜び|ほっと|楽しかった|よかったです', memo):
         return None
-    delta = next(differences(events + lines, proposed), None) or _tone(lines, events, proposed, moods)
+    delta = (next(_actions(events, lines, proposed), None)
+             or next(differences(events + lines, proposed), None) or _tone(lines, events, proposed, moods))
+    if moods == {'喜び'} and re.search('嫌|寂し|怖|不安|残念|悔し|無理|つらい|悲し|苦し|腹が立|腹立', memo):
+        return None
+    if delta or _GENERIC.search(draft):
+        pair = _personal_pair(lines, delta.kind if delta else 'echo', moods)
+        if pair:
+            return pair
     focus = _focus(lines, moods)
     if (delta and delta.kind == 'time' and delta.source.field == 'memo' and moods == {'喜び'}
             and not re.search('けが|失敗|つらい|嫌だ|怖い|痛い|悲し|休めな|悔し|残念', action + memo)):
@@ -334,8 +436,6 @@ def compare(current, draft):
         return ('「' + lines[-2].text + '」と伺って、最後の「' + lines[-1].text
                 + '」に、Emlisも思わず笑顔になりました。')
     if not focus:
-        return None
-    if moods == {'喜び'} and re.search('残念|つらい|寂し|悲し|不安|怖い|つらかった|悔しい|嫌だ', memo):
         return None
     if not delta:
         # Acknowledging a whole diary verbatim is not an error of fact.
