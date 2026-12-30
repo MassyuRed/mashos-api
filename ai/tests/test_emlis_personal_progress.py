@@ -172,3 +172,25 @@ def test_previous_totals_cannot_become_a_goal_or_another_setting():
     assert text and '目標' not in text and '12問' in text and '17問' in text
     assert progress.receive(dict(pair, current=dict(current,category=['仕事'])), '') is None
     assert progress.receive(dict(pair, current=dict(current, memo_action='練習問題を25問解く予定で、17問解けた。')), '') is None
+
+
+@pytest.mark.parametrize('verb,past,able', [('走る', '走った', '走れた'), ('歩く', '歩いた', '歩けた')])
+@pytest.mark.parametrize('term,total,amount,unit', [('今週', '六', '四', 'キロ'), ('今月', '５０', '７', 'ｋｍ'), ('今週', '3', '5', 'km')])
+def test_period_intention_is_not_a_daily_target(verb, past, able, term, total, amount, unit):
+    current = dict(memo_action=f'{term}は{total}{unit}{verb}つもりで、今日は{amount}{unit}{past}。',
+                   emotions=['喜び'], emotion_details=[dict(type='喜び', strength='medium')])
+    easier = progress.period_reply(dict(current, memo=f'前は二{unit}でも苦しかった。今日は楽に{able}のが嬉しい。'))
+    decision = progress.period_reply(dict(current, memo='初めて自分で止め時を決められたのが嬉しい。'))
+    assert '楽に' in easier and '止め時' not in easier
+    assert 'ご自身で止め時' in decision and '楽に' not in decision
+    for reply in (easier, decision):
+        assert amount + unit in reply
+        assert not any(x in reply for x in ('届か', '達成', '限界', '体力', '悔し', '残念', '足り'))
+
+
+@pytest.mark.parametrize('event', ['今日は六キロ走るつもりで、今日は四キロ走った。', '今週は六キロ走るつもりで、今日は四キロ歩いた。',
+                                   '今週は六キロ歩くつもりで、今日は四分歩いた。', '兄は今週は六キロ走るつもりで、今日は四キロ走った。'])
+def test_no_cross_period_rewrite_without_consistent_units_and_actions(event):
+    current = dict(memo_action=event, memo='初めて自分で止め時を決められたのが嬉しい。',
+                   emotions=['喜び'], emotion_details=[dict(type='喜び', strength='medium')])
+    assert progress.period_reply(current) is None
