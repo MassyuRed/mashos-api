@@ -24,7 +24,7 @@ _PERSON = (
     r'(?:男の子|女の子|子ども|子|人|友達|友だち|子供))|'
     r'彼女|彼氏|長男|次男|長女|次女|息子|娘|甥っ子|姪っ子|甥|姪|祖父|祖母|孫|'
     r'兄|姉|弟|妹|夫|妻|母|父|先生|先輩|後輩|友人|友達|友だち|同僚|同級生|'
-    r'上司|店長|部長|課長|主任|相手|いとこ|わたし|私|僕|自分|あなた|俺|[一-龥々ァ-ヶ]{1,5}(?:さん|くん|ちゃん))')
+    r'上司|店長|部長|課長|主任|相手|いとこ|叔母|伯母|叔父|伯父|わたし|私|僕|自分|あなた|俺|[一-龥々ァ-ヶ]{1,5}(?:さん|くん|ちゃん))')
 _SUBJECT = re.compile('(' + _PERSON + ')(?:が|は)')
 _PARTY = re.compile('(' + _PERSON + ')(?:に|へ|から)')
 _PAIR = re.compile('(' + _PERSON + ')(?:が|は)、?(' + _PERSON + ')(に|へ|から)')
@@ -212,6 +212,8 @@ def _true_action(act, memo, moods):
     if moods == {'喜び'} and re.search(r'(?:うれし|嬉し|ありがた)(?:い|かった|くなった)|楽しかった|よかった|楽しみ', words):
         return text + f'「{words}」と伺って、Emlisもうれしくなりました。'
     if moods == {'不安'} and re.search('心配|気がかり|不安|かな|どうしよう', words):
+        if concern := re.fullmatch('(.{3,22}く)て、(.{3,24}ないか)心配になった', words):
+            return text + f'{concern[1]}ては、「{concern[2]}」と気にかかりますよね。'
         if '。' in words:
             a, b = words.split('。', 1)
             if not a.endswith('かな') or not b.endswith(('心配', '心配だ', '気がかり')):
@@ -579,11 +581,94 @@ def _teaching_concern(event, memo, draft, moods):
         return None
     concern = re.fullmatch(r'([^。]{2,35}教わった(?:通り|とおり)に[^。]{2,24}れたりしないかな)。'
                            r'(早く|すぐ|今すぐ)(?:訂正|修正|連絡)したい[。！!]?', memo)
-    if (not concern or not _safe(event, concern[1]) or _GUARD.search(event + memo)
+    # In a closed statement Xが私に教えてくれた describes past
+    # feedback. A standalone 教えて is still a request, never evidence.
+    past = re.sub('(' + _PERSON + r'が(?:私|僕|わたし|俺)に)教えてくれた(?=[。！!]|$)',
+                  r'\1伝えてくれた', event)
+    if (not concern or not _safe(past, concern[1]) or _GUARD.search(event + memo)
             or _OTHER_VOICE.search(concern[1]) or _REPORTED.search(concern[1])):
         return None
     return (f'「{concern[1]}」と気にかかっているんですね。'
             f'ご自身が教えたことだからこそ、{concern[2]}伝え直したいお気持ちもよくわかります。')
+
+
+def _name(person):
+    return person + 'さん' if person in ('息子', '娘') else person
+
+
+def _confirmed_loan(event):
+    """Bind the speaker of one request to the explicitly completed loan.
+
+    聞かれた reverses the speaker, and an offer need not be a request
+    to borrow. Neither is interchangeable with 聞いた. In the second
+    clause, require the same parties even when one of them is elided.
+    """
+    turns = _turns(event, source=True)
+    if (len(turns) != 1 or not turns[0].question
+            or not re.search('貸して|借りて|借りられ|借りたい|貸し(?:てもら|てくれ)', turns[0].text)
+            or re.search('代わり|又貸し|代役|嫌|以外|だったら|じゃなく|らしい|誰が|どっち', turns[0].text)
+            or not _narration(event)):
+        return None
+    outside = _narration(event)
+    # Here と聞いた directly follows the single attributed question.
+    # Other reports, including indirect speech, stay out of scope.
+    voice = re.sub(r' (?:と|って)聞いた(?=[。、])', ' ', outside)
+    if _UNSETTLED.search(voice) or _OTHER_VOICE.search(voice):
+        return None
+    match = re.fullmatch(
+        r'([^ 。！？]{0,28}?)' + _PAIR.pattern +
+        r' (?:と|って)(?:聞い|訊い|尋ね|声をかけ|頼ん|お願いし|言っ|聞け|言え|頼め)(?:た|て|だ|で)[。、]?'
+        r'([^ 。！？]{2,56})[。！!]?', outside)
+    if not match:
+        return None
+    start, who, whom, particle, after = match.groups()
+    if (particle != 'に' or _SUBJECT.search(start) or _PARTY.search(start) or _role(who) == _role(whom)
+            or _role(who) in ('私', '自分') or _role(whom) in ('私', '自分')):
+        return None
+    if other := exchange(after, source=True):
+        if other.kind != 'loan' or (other.receiver, other.giver) != (_role(who), _role(whom)):
+            return None
+        return other
+    if re.search(r'[^。]*[はが]', re.sub('^' + re.escape(who) + '[はが]', '', after)):
+        return None
+    # Only accept a repeated counterparty or the original questioner.
+    # Never resolve a new name or third-party pronoun to the asker.
+    m = re.fullmatch('(?:' + re.escape(who) + '[がは])?(?:' + re.escape(whom)
+                     + '(?:から|に))?([^、。]{1,19}?)を(?:借りた|貸してもらった|借りて(?:出かけた|帰った|使った))', after)
+    if (not m or _SUBJECT.search(m[1]) or _PARTY.search(m[1])
+            or re.search('他の人|ほかの人|別の|代わり|[がはにへ]|から|けど|のに', m[1])):
+        return None
+    return Exchange('loan', _role(whom), _role(who), after, m[1], who)
+
+
+def _loan_response(event, lines, moods, draft, rejected):
+    if len(lines) != 1 or len(lines[0]) > 47 or len(moods) != 1:
+        return None
+    loan = _confirmed_loan(event)
+    if not loan or not loan.item or re.search('他の|別の|代わり|という|ふり|噂', event):
+        return None
+    if not (rejected or _GENERIC.search(draft) or loan.contradicts(exchange(draft, source=False))
+            or loan.receiver not in draft or loan.giver not in draft
+            or re.search('貸そう|貸し出そう|借りようとした|貸すことに|貸してしまった|記録されています|知らせを聞い|申し出た|貸してあげ|貸すと', draft)):
+        return None
+    words = lines[0]
+    if re.search('そうな|見えた|ようだった|ふり|気がしない|かのよう|みたい|かわいそう|だろう|と聞いた|べき|のはず|そうだ', words):
+        return None
+    who, whom = _name(loan.receiver), _name(loan.giver)
+    phrase = f'{who}が{whom}から{loan.item}を借りたんですね。'
+    if moods == {'喜び'}:
+        if (focus := re.fullmatch(re.escape(loan.receiver) + 'が(.{2,33})(?:のが|ことが)(?:うれし|嬉し)かった', words)):
+            return phrase + f'「{focus[1]}」ことがうれしかったと伺って、Emlisも一緒に喜びたいです。'
+        if words.endswith(('嬉しかった', 'うれしかった', '嬉しくなった', 'うれしくなった')) and not _SUBJECT.search(words):
+            return phrase + f'「{words}」と伺って、Emlisも笑みがこぼれました。'
+    if moods == {'平穏'} and not re.search('(?:さん|娘|子供|母|父|兄|姉|弟|妹|友達)もほっと', words) and (relief := re.fullmatch('(.{3,32}[てで])、?(?:私も|僕も)?(?:ほっとした|安心した)', words)):
+        return phrase + f'「{relief[1]}」、ほっとひと息つけたことが伝わってきました。'
+    if moods == {'不安'} and words.endswith(('心配になった', '心配だった', '心配')):
+        if doubt := re.fullmatch('(.{2,20})から、(.{2,23}か)心配(?:になった|だった)?', words):
+            return phrase + f'「{doubt[1]}」だけに、「{doubt[2]}」と気にかかりますよね。'
+        if cause := re.fullmatch('(.{3,28}く)て、(?:見ていて|そばで見ていて)心配(?:になった|だった)?', words):
+            return phrase + f'{cause[1]}て、見守っている間も気がかりですね。'
+    return None
 
 
 def receive(request, draft, *, rejected=False):
@@ -619,6 +704,9 @@ def receive(request, draft, *, rejected=False):
         return None
     if not rejected and (response := _plain_turn(event, lines, moods, draft)):
         return _checked(response, current)
+    if '？' in event or '?' in event:
+        if paired := _loan_response(event, lines, moods, draft, rejected):
+            return _checked(paired, current)
     act = exchange(event, source=True)
     if act and (rejected or _mismatch(act, draft, memo)):
         result = _spoken_change(act, event, lines, moods) or _true_action(act, memo, moods)
