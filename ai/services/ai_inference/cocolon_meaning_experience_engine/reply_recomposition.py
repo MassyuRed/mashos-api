@@ -66,7 +66,7 @@ _INTERVAL = re.compile(
 _SETTLED = re.compile(r'(?:ほっとした|安心した|うれしい|嬉しい|うれしかった|嬉しかった)。?$')
 
 
-def _single_record(request):
+def _single_record(request, *, opening=False):
     """Keep a separately bound short observation, if the writer had one."""
     from .natural_reply import INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
 
@@ -87,10 +87,66 @@ def _single_record(request):
     if not bound:
         return None
     current = bound[1]
-    if observation and not (current['memo'].strip().endswith(observation)
-                            and current['memo'].count(observation.removesuffix('。')) == 1):
-        return None
+    if observation:
+        memo = current['memo'].strip()
+        if not (memo.startswith(observation) if opening else memo.endswith(observation)):
+            return None
+        if memo.count(observation.removesuffix('。')) != 1:
+            return None
     return current, observation
+
+
+def after_short_reply(request):
+    """The compact writer saw only a feeling. Re-read both bound fields.
+
+    Never interpret the meaning of the answer, turn it into the diarist's
+    words or infer the cause of a bodily reaction.
+    """
+    if getattr(request, 'recipient_display_name_call', None):
+        return None
+    bound = _single_record(request, opening=True)
+    if not bound:
+        return None
+    current, observation = bound
+    if (observation not in ('うれしい。', '嬉しい。') or current['emotions'] != ['喜び']
+            or current['emotion_details'][0]['strength'] != 'medium'):
+        return None
+    message = re.fullmatch(
+        r'(告白した|気持ちを伝えた|思いを伝えた|本音を話した|好きだと伝えた)。'
+        r'(?:お?返事|返信|答え)は「(?:私も|わたしも|僕も|ぼくも|俺も|うちも|うん|ありがとう)」。?',
+        (current.get('memo_action') or '').strip())
+    sensation = re.fullmatch(
+        r'今(?:も)?、?まだ(手|指先|声|膝)が(?:震え|ふるえ)てい?る。?',
+        current['memo'].strip()[len(observation):])
+    if not message or not sensation:
+        return None
+    return _checked(f'「{observation}」\n\n{message[1]}あと、短いお返事をもらったんですね。'
+                    f'今もまだ{sensation[1]}が震えていると伺って、Emlisも一緒に喜びたい気持ちです。', current)
+
+
+def _unsent_invitation(event, memo, current):
+    """A message imagined in the future is neither sent nor an AI question."""
+    from .diary_alignment import _GUARD
+
+    if (current['emotions'] != ['悲しみ'] or current['emotion_details'][0]['strength'] != 'medium'
+            or not event or len(event) > 460 or len(memo) > 180):
+        return None
+    thought = re.fullmatch(
+        r'(?:(?:ずっと)?前から(?:聞いて|知って)い?たのに、?)?'
+        r'((?:今になって|いまになって|今ごろになって|今頃になって)'
+        r'(?:寂し|さみし|さびし|淋し)(?:い|くなった|くて(?:しょうがない|仕方ない|たまらない)))。'
+        r'(明日|来週|来月|次の休み|週末)(あたり|くらいに|に)?、?(?:つい|普通に|いつも通りに?)?'
+        r'「([^「」。！？!?]{1,30}(?:しない|行かない|来ない|会わない|食べない|飲まない|遊ばない))[？?]」'
+        r'(?:とか|って|と)(?:つい)?送っ(?:ちゃい|てしまい)そう。?', memo)
+    if not thought:
+        return None
+    raw = event + '\n' + thought[4]
+    if (_GUARD.search(raw) or _UNSAFE_TEXT.search(raw)
+            or re.search(r'夢|例えば|冗談|作り話|人づて|と言って|って言って|の話だ|らしい|送った|送ってしまった|[a-zA-Z]', raw)):
+        return None
+    when = thought[2] + (thought[3] or '')
+    return _checked(f'{when}、ふとお誘いの連絡をしてしまいそうなんですね。'
+                    f'「{thought[1]}」という言葉が、Emlisにも切なく響きました。', current)
 
 
 def _comfort(lines, mood, observation):
@@ -298,6 +354,8 @@ def recompose(request, reason: str) -> str | None:
     """Offer a new, grounded candidate. A declined draft is never an input."""
     if reason not in _REWRITABLE:
         return None
+    if reason == 'initial_observation_follow' and (result := after_short_reply(request)):
+        return result
     resolved = _single_record(request)
     if not resolved:
         return _open_choice(request)
@@ -307,6 +365,8 @@ def recompose(request, reason: str) -> str | None:
     moods = current['emotions']
     if reason == 'question_marker' and not observation and not getattr(request, 'recipient_display_name_call', None):
         from .diary_possibility import recover_intent
+        if result := _unsent_invitation(event, memo, current):
+            return result
         if result := recover_intent(current):
             return result
         if result := _surprised_reaction(event, memo, current):

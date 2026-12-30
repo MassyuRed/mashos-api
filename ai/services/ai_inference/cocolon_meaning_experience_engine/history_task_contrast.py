@@ -132,7 +132,68 @@ def _responsibilities(current, earlier):
     )
 
 
+_NOT_DONE = re.compile(
+    r"(?P<who>同僚|先輩|後輩|上司|部長|先生|友人|友達)に"
+    r"(?P<topic>(?:(?:今週|来週|今月|来月|明日|今日)の)?[一-龥々ァ-ヶー]{1,12})について"
+    r"(?P<verb>相談|連絡|確認|報告|説明|質問|提案)でき(?:なかった|ませんでした)。?"
+)
+
+
+def _uncompleted(source, writer):
+    """Contrast an inability with past actions without importing their causes.
+
+    A correction may rightly be out of scope for a different action today.
+    Even then, an earlier action followed by relief is not a causal statement.
+    Check every admitted row, irrespective of the order of retrieval.
+    """
+    current = source.get("current") or {}
+    now = _NOT_DONE.fullmatch((current.get("memo") or "").strip())
+    if not now:
+        return
+    from .diary_alignment import _GUARD
+    from .diary_evidence import _UNSAFE_TEXT
+
+    history = source.get("past_user_records") or []
+    records = writer.get("records") or []
+    if (
+        not history or len(records) != len(history) + 1
+        or writer.get("source_context_version") != "bound_field_and_answer_context.v1"
+        or writer.get("user_frame_feedback") or source.get("kokoro_comparison")
+        or source.get("response_purpose")
+        or _GUARD.search(now[0]) or _UNSAFE_TEXT.search(now[0])
+    ):
+        return
+    # All later prose must be independent, affirmative statements. An
+    # authored reason, second topic or correction belongs to the full reader.
+    past = re.compile(
+        re.escape(now["who"] + "に" + now["topic"] + "について" + now["verb"])
+        + r"(?:した|しました)(?:。(?:少し|ちょっと|とても)?(?:安心できた|安心した|ほっとした|落ち着いた))?"
+    )
+    for row, record in zip([current] + [h.get("original") or {} for h in history], records):
+        if (record.get("active_state") != "RESOLVED" or record.get("meaning_state") != "NOT_GENERATED"
+                or any(record.get(k) for k in ("source_updates", "annotations", "conflicts", "unknowns"))
+                or any(row.get(k) != (record.get("metadata") or {}).get(k)
+                       for k in ("emotion_details", "emotions", "category", "created_at"))):
+            return
+    for prior, record in zip(history, records[1:]):
+        # Reuse the same checks of both literal fields, scope, strength and
+        # answer binding used for the other initial history comparisons.
+        pair = _original_memos(
+            dict(source, past_user_records=[prior]),
+            dict(writer, records=[records[0], record]),
+        )
+        if not pair or not past.fullmatch(pair[1]):
+            return
+    who = {"先生": "先生", "友人": "ご友人", "友達": "お友達"}.get(now["who"], now["who"] + "の方")
+    return (
+        f"今回は、{who}に{now['topic']}について{now['verb']}できなかったんですね。"
+        f"以前、{now['verb']}したときの記録と同じく、今回も穏やかなお気持ちだったと伺いました。"
+    )
+
+
 def receive(source, writer):
+    if contrast := _uncompleted(source, writer):
+        return contrast
     pair = _original_memos(source, writer)
     if not pair:
         return

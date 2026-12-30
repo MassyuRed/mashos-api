@@ -1150,6 +1150,53 @@ def _declined_invitation(current):
             f"{choice.checked}うえでお断りしたけれど、{words['limit']}そうになかったこと、{degree}残念でしたね。")
 
 
+def _history_opening(text, source, request):
+    """A plain comparison must not erase a separately supported first sentence."""
+    from .diary_alignment import _GUARD, _SPEECH
+    from .diary_evidence import _UNSAFE_TEXT
+    from .observation_setting import _single_setting
+
+    if (not source.get('past_user_records') or getattr(request, 'eius_context_json', None)
+            or getattr(request, 'recipient_display_name_call', None)
+            or any(source.get(k) for k in ('current_answers', 'interpretation_corrections',
+                    'user_frame_feedback', 'response_purpose', 'watashi_map_reception', 'kokoro_comparison'))):
+        return
+    current = source.get('current') or {}
+    memo = current.get('memo') or ''
+    topic = _single_setting(current)
+    if (not topic or current.get('memo_action') or current.get('emotions') != ['喜び']
+            or current.get('emotion_details') != [{'type': '喜び', 'strength': 'medium'}]
+            or _GUARD.search(memo) or _SPEECH.search(memo) or _UNSAFE_TEXT.search(memo)
+            or re.search(r'の話|によれば|の言葉|の手紙|の日記|聞いた|語っ|言っ|続けた|引用|書いてあった', memo)):
+        return
+    # Only the person's own final appraisal in the currently admitted memo.
+    # No inferences from a shared word in the earlier records or in the tail.
+    last = memo.strip().removesuffix('。').rsplit('。', 1)[-1].strip()
+    match = re.fullmatch(
+        r'(?:(?:早く|速く|時間内に|予定より早く)(?:終わった|済んだ|終えた|できた)ことよりも?、)?'
+        r'(今回|今日)は(自分(?:から|で)[一-龥々ぁ-んァ-ヶー]{2,42}たことが(?:うれし|嬉し)かった)(?:です)?', last)
+    if not match:
+        return
+    opening, _, tail = text.partition('。')
+    point = opening.removeprefix(topic + 'の場面で、').removeprefix(match[1] + 'は')
+    if not tail.strip() or point not in (match[2] + 'のですね', match[2] + 'んですね'):
+        return
+    writer = json.loads(getattr(request, 'writer_material_json', None) or '{}')
+    records = writer.get('records') or []
+    if (len(records) < 2 or records[0].get('scope') != 'CURRENT_INPUT'
+            or any(record.get('scope') != 'PAST_RECORD' for record in records[1:])
+            or writer.get('response_purpose') or writer.get('watashi_map_reception')
+            or writer.get('initial_observation_follow') or writer.get('user_frame_feedback')
+            or records[0].get('source_updates') or records[0].get('conflicts')):
+        return
+    fields = records[0].get('active_fields') or []
+    if (len(fields) == 1 and fields[0].get('source_role') == 'ORIGINAL_INPUT'
+            and fields[0].get('field_path') == 'memo' and fields[0].get('text') == memo
+            and records[0].get('metadata') == {k: current.get(k) for k in
+                ('created_at', 'category', 'emotions', 'emotion_details')}):
+        return opening + '。'
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -1231,4 +1278,8 @@ def respectful_observation(text, request, *, initial):
             safe = ''.join(text[m.start():m.end()] for m in spans
                            if not _unwritten_conclusion(text[m.start():m.end()], current))
             polite = polite_text(safe.strip())
+    if not polite and initial:
+        opening = _history_opening(text, source, request)
+        if opening:
+            return opening
     return polite or _source_reception(source)

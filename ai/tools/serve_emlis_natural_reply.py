@@ -3630,6 +3630,43 @@ class _NaturalPairGate:
             pending.set_result((None, limit))
 
 
+class _ParallelAdmission:
+    """FIFO among eligible waiters. Leave foreground capacity for diary replies."""
+    def __init__(self, slots):
+        self._condition = threading.Condition()
+        self._slots = slots
+        self._waiting = []
+        self._active = {}
+
+    def acquire(self, *, timeout, analysis):
+        end = time.monotonic() + timeout
+        with self._condition:
+            if len(self._waiting) >= 128:
+                return False
+            ticket = (object(), analysis)
+            self._waiting.append(ticket)
+            try:
+                while True:
+                    remaining = end - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    if len(self._active) < self._slots:
+                        allow_analysis = sum(self._active.values()) < max(1, self._slots // 2)
+                        first = next((t for t in self._waiting if allow_analysis or not t[1]), None)
+                        if first is ticket:
+                            self._active[threading.get_ident()] = analysis
+                            return True
+                    self._condition.wait(remaining)
+            finally:
+                self._waiting.remove(ticket)
+                self._condition.notify_all()
+
+    def release(self):
+        with self._condition:
+            del self._active[threading.get_ident()]
+            self._condition.notify_all()
+
+
 class _ServingHTTPServer(ThreadingHTTPServer):
     # Accept a burst of connections independently of GPU forward admission.
     request_queue_size = 128
@@ -3642,7 +3679,7 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                  map_phase_wait_seconds=0, piece_pair_window_ms=0, compact_free_four=False, compact_free_max_rows=0,
                  plus_initial_pair=False, plus_initial_four=False, foreground_deadlines=False, ordinary_free_four=False,
                  piece_four=False, mixed_service_deadlines=False, prefer_ready_piece_four=False,
-                 ordinary_free_eight=False):
+                 ordinary_free_eight=False, parallel_slots=None):
     if (type(correction_target_context) is not bool
             or correction_target_context and not natural_reply):
         raise ValueError('correction_target_context_configuration_invalid')
@@ -3666,6 +3703,13 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
     lock = (_GenerationQueue(foreground_deadlines=foreground_deadlines, mixed_service_deadlines=mixed_service_deadlines,
                              prefer_ready_piece_four=prefer_ready_piece_four)
             if map_phase_wait_seconds else threading.Lock())
+    if parallel_slots is not None:
+        # A concurrent backend accepts separate forwards, never legacy batch gates.
+        if (type(parallel_slots) is not int or not 1 <= parallel_slots <= 8
+                or map_phase_wait_seconds or natural_pair_window_ms or piece_pair_window_ms
+                or max_requests):
+            raise ValueError('parallel_service_configuration_invalid')
+        lock = _ParallelAdmission(parallel_slots)
     if (type(natural_pair_window_ms) is not int or not 0 <= natural_pair_window_ms <= 1000
             or natural_pair_window_ms and (max_requests or not natural_reply
                                            or natural_reply['model_name'] != QWEN_9B_NATURAL_ALIAS
@@ -3881,7 +3925,13 @@ def make_handler(generate, *, api_key, model_name, deadline, max_requests,
                     generation_failure(exc)
                     return self.reply(503, {"error": "generation_unavailable"})
             map_phase = map_phase_wait_seconds and staged and event_plan_model == OCCURRENCE_V24_9B_MODEL
-            if map_phase:
+            if parallel_slots is not None:
+                if not natural:
+                    request_deadline = min(request_deadline, request_started + selected_seconds)
+                remaining = request_deadline - time.monotonic()
+                wait = min(natural_queue_seconds, remaining) if natural else min(65, remaining - 8)
+                admitted = wait > 0 and lock.acquire(timeout=wait, analysis=not natural)
+            elif map_phase:
                 # The shared phase budget includes queue time. Leave useful
                 # time for generation and let a timed-out worker retry later.
                 request_deadline = min(deadline, request_started + selected_seconds)
