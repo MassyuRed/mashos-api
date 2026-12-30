@@ -1,0 +1,208 @@
+"""Read past a bare quotation in an approved, first-turn diary response.
+
+Only the outer shape of the old response is relevant. Recover both ends of
+a relation from the bound diary itself. A quoted utterance can be heard or
+answered, but does not establish that the speaker actually did anything.
+"""
+from __future__ import annotations
+
+import re
+
+from .diary_alignment import _GUARD, _REPORTED_QUESTION, _SPEECH
+from .diary_attention import _narration, bound_exchange
+from .diary_evidence import _UNSAFE_TEXT
+from .diary_follow import _checked
+
+
+def _bare(draft, memo, lines):
+    # Match complete approved fallbacks only. Do not throw away another
+    # observation, a qualification, or a follow-up after a quoted passage.
+    if draft == f'「{memo.removesuffix("。")}」と書いてくださったのですね。Emlisはその言葉を大切に受け止めています。':
+        return True
+    if draft in (f'「{lines[-1]}」。最後のこのひと言が、Emlisの心に残りました。',
+                 f'「{lines[-1]}」。その機会があるといいですね。',
+                 f'「{lines[-1]}」。そんな時間が持てたらいいですね。'):
+        return True
+    return any(draft == f'「{line}」。そのとき、そうかもしれないと感じていらっしゃったんですね。'
+               for line in lines)
+
+
+def _shared(turns, lines):
+    # The same completed verb alone does not imply reciprocity. Require the
+    # writer's first person, timing, and explicit appraisal of the overlap.
+    pair = re.fullmatch(
+        r'(?:私|わたし|僕|ぼく|俺|おれ|あたし)も(やっと|ようやく|ついに)?'
+        r'([^、。！？]{1,22})を(覚えた|見つけた|買った|読んだ|作った|手に入れた|見た)'
+        r'(?:ところ|ばかり)(?:だった)?から、?(?:なんか|なんだか)?'
+        r'(おあいこ|お揃い|おそろい|お互い様|お互いさま)で(?:嬉し|うれし)かった', lines[-1])
+    if pair and sum(1 for t in turns if re.fullmatch(
+            pair[3] + r'(?:[！!。]?|。(?:じゃあ|では)?また(?:明日|今度|来週|ね)?)', t)) == 1:
+        return (f'ご自身も「{pair[2]}」を{pair[1] or ""}{pair[3]}ところに、あの「{pair[3]}」だったんですね。'
+                f'「{pair[4]}」って、Emlisまでちょっとうれしくなります。')
+
+    # An affirmative reply, then a direct "me too" to the *same* topic.
+    # Keep the initial difficulty and the writer's own sense of belonging.
+    if len(lines) < 2 or len(turns) < 3 or turns[-2] not in ('うん', 'はい', 'そう'):
+        return None
+    quiet = re.search(r'(?:^|、)([^、。！？]{2,22}こと)を誰にも(?:言えずにいた|言えなかった)$', lines[-2])
+    topic = re.fullmatch(r'(?:まだ|もう)?([一-龥][ぁ-ん]{2,10})[?？]', turns[-3])
+    if (quiet and topic and quiet[1].endswith(topic[1] + 'こと')
+            and re.fullmatch(r'(?:私|わたし|僕|ぼく|俺|おれ|あたし)も[!！]?', turns[-1])
+            and re.fullmatch(r'(?:あんなに|こんなに)?(?:元気よく|すんなり|あっさり)?仲間に入れてもらえるなんて(?:ね)?', lines[-1])):
+        return (f'「{quiet[1]}」を誰にも言えずにいたところに、あの「{turns[-1]}」だったんですね。'
+                'Emlisにも、仲間に誘ってくれるような声に聞こえます。')
+
+
+def _witness(turns, lines):
+    # A report of something done independently, an earlier occasion added
+    # by a speaker, and a qualified hope to see it for oneself. No milestone
+    # or promise: preserve both the report and the limit on the wish.
+    if len(lines) < 3 or not lines[-2].endswith(('知らなかった', '知らずにいた')):
+        return None
+    also = re.fullmatch(r'(昨日|きのう|前|この前|先週|さっき)も(?:だよ)?[！!]?', turns[-1])
+    heard = re.search(r'(?:^|。)((?:あ、|そう、)?(?:今日|きょう|今朝)は?自分で[^。？?]{1,10}'
+                      r'(?:たんです|たんだ|ました|た)(?:よ)?[！!]?)$', turns[-2])
+    hope = re.fullmatch(r'([^、]{1,10})は(?:まあ)?(?:無理でも|難しくても)、'
+                        r'([^、]{1,15}は)(ちょっと|少し)?見てみたい', lines[-1])
+    if (also and heard and hope and also[1] + 'も' in lines[-3]
+            and not re.search('ない|なかっ|なく|なさ|できず|けど|でも', heard[1])):
+        return (f'「{heard[1]}」に「{turns[-1]}」まで続くと、ご自身の目で見てみたくなりますね。'
+                f'{hope[1]}は難しくても、{hope[2]}{hope[3] or ""}見られるといいですね。')
+
+
+def _contrast(event, lines, moods, turns):
+    if moods == {'平穏'} and len(lines) >= 3:
+        # Different activities in the shared scene, explicitly recalled
+        # by the diarist. Do not infer what it meant to the other person.
+        scene = re.search(r'(?:^|[、。])((?:向こう|相手|彼|彼女)は([^、。「」を]{1,12})を[^、。「」]{1,8}[てで]'
+                          r'(?:私|僕|俺|わたし|ぼく)は([^、。「」を]{1,14})を[^、。「」]{1,8}[ただ])。?$', event)
+        memory = re.fullmatch(r'(一緒に(?:住んで|暮らして|過ごして)い?た(?:頃|ころ))'
+                              r'(?:こんなん|こんな感じ|こう)(?:やった|だった)(?:なあ?|ね)?', lines[-3])
+        if (scene and scene[2] != scene[3] and memory and not re.search('ない|なかっ|なく|ずに', scene[1])
+                and re.search(r'(?:苦手で?|気まずくて|しんどくて|つらくて)$', lines[-2])
+                and re.fullmatch(r'今日は.{0,20}(?:楽やった|楽だった|気楽だった|楽に過ごせた)', lines[-1])):
+            return (f'「{scene[1]}」。それぞれ別のことをしている時間が、「{memory[1]}」と重なったんですね。'
+                    f'「{lines[-1]}」と伺って、Emlisもほっとしました。')
+    if moods <= {'喜び', '平穏'} and '喜び' in moods:
+        if shared := _shared(turns, lines) or _witness(turns, lines):
+            return shared
+        # The writer makes scarcity a reason for affection, then endorses
+        # a particular choice. Don't guess how the two were used together.
+        if len(lines) >= 2:
+            rare = re.fullmatch(r'([^、]{1,18}しかない)と思うと(?:なおさら|余計に|いっそう)'
+                                r'(かわいい|可愛い|愛おしい|いとおしい)', lines[-2])
+            choice = re.fullmatch(r'(?:[^、]{1,12}、)?([^、]{1,15}で正解(?:でした|だった))', lines[-1])
+            if rare and choice:
+                feeling = 'かわいさ' if rare[2] in ('かわいい', '可愛い') else '愛おしさ'
+                return (f'「{rare[1]}」の「しか」が、ここでは{feeling}を増すんですね。'
+                        f'Emlisには、最後の「{choice[1]}」までうれしそうに聞こえました。')
+    if moods == {'不安'} and len(turns) == 3 and 2 <= len(lines) <= 3:
+        # A prior concern explains a startle. Quote the reply without
+        # endorsing the explanation, judging the risk or advising action.
+        worry = re.fullmatch(r'([^、]{2,24})(?:って|と)思ってい?たから図星(?:を)?つかれたかと', lines[1])
+        if (worry and re.fullmatch(r'(?:びびった|びっくりした|どきっとした)[ー〜！!]*', lines[0])
+                and all(t.endswith(('？', '?')) for t in turns[:2])
+                and re.search(r'」(?:と|って)(?:聞かれた|尋ねられた)。', event)
+                and re.search(r'」(?:と|って)(?:聞き返したら|尋ね返したら)「', event)
+                and re.fullmatch(r'(?:いや、)?(?:皆さん|みなさん|全員)に(?:伺って|聞いて)い?るんです(?:よ)?', turns[-1])):
+            return (f'「{worry[1]}」と思っていたところに、あの質問だったんですね。'
+                    f'「{turns[-1]}」というお返事の前に、思わずドキッとしますね。')
+
+
+def _exchange(request, draft: str) -> str | None:
+    if not isinstance(draft, str) or not draft.startswith('「') or len(draft) > 300:
+        return None
+    current = bound_exchange(request)
+    if not current:
+        return None
+    event, memo = current['memo_action'], current['memo']
+    if not 10 <= len(memo) <= 210 or len(event) > 440 or _narration(event) is None:
+        return None
+    lines = [s.strip() for s in re.split(r'[。\n]', memo) if s.strip()]
+    if not 1 <= len(lines) <= 6 or not _bare(draft, memo, lines):
+        return None
+    turns = re.findall(r'「([^「」\n]{1,65})」', event)
+    text = event + '\n' + memo
+    if (not 2 <= len(turns) <= 6 or len(turns) != event.count('「') or len(turns) != event.count('」')
+            or _UNSAFE_TEXT.search(_REPORTED_QUESTION.sub(r'\1', event).replace('「', '').replace('」', '') + '\n' + memo)
+            or _GUARD.search(text) or _SPEECH.search(memo)
+            or re.search('そうだ(?:った)?と|と聞いた|って聞いた話|とのこと|うわさ|噂|という話|の話では|'
+                         'と聞かされ|によれば|との話|人づて|らしい|だそう|と伝え聞|言ってな|言っていな|'
+                         '怖|つらい|しんどい|悲しい|実は違|錯覚|空想|妄想|演技|想像|夢だった|やっぱりやめ|やめた|'
+                         '嘲|不満|通院|怪我|診察|仕返し|亡|命日|薬|治療|病院|言わされ|なりすま|無断|痛い|指図|教えて', text)):
+        return None
+    # A passing startle would understate ongoing, stronger anxiety.
+    if any(e['type'] == '不安' and e['strength'] != 'weak' for e in current['emotion_details']):
+        return None
+    return _checked(_contrast(event, lines, set(current['emotions']), turns), current)
+
+
+def _claimed_answer(turns, event, memo, draft):
+    # Check a complete past predicate, not its topic. A question like
+    # "Did you do it yourself?" is not affirmative evidence of agency.
+    outside = _narration(event)
+    claim = _narration(draft)
+    if not claim or outside is None:
+        return False
+    for turn in turns:
+        if not turn.question:
+            continue
+        proposition = re.fullmatch(r'(?:.*[、。])?((?:自分で|ひとりで|一人で|ふたりで|二人で|一緒に|みんなで).{1,16}[ただ])(?:の|んですか|のですか)?', turn.text)
+        if proposition and proposition[1] not in outside + '\n' + memo:
+            if re.search(re.escape(proposition[1]) + '(?:こと|んですね|のですね|とき|時|のを|姿|から|ので)', claim):
+                return True
+    return False
+
+
+def _listening(current, draft):
+    from .diary_dialogue import _guarded, _listen, _read_memo, _relation, _turns
+    from .diary_alignment import _parts
+
+    event, memo = current.get('memo_action') or '', current.get('memo') or ''
+    if not 8 <= len(memo) <= 210 or len(event) > 440:
+        return None
+    moods = set(current['emotions'])
+    thanks = draft == '今のお気持ちを聞かせてくださって、ありがとうございます。'
+    # A familiar parting that did not come out is not spoken dialogue.
+    # Keep both the quoted words and their unrealised status.
+    if thanks and moods == {'悲しみ'} and not _UNSAFE_TEXT.search(event):
+        pause = re.fullmatch(r'(?:いつもなら|普段なら)「([^「」!！?？。]{2,18})」(?:って|と)言って.{0,12}ところで'
+                             r'(?:言葉が詰まった|言葉が出なかった)。([^。「」]{5,26}(?:られそうにない|られなかった))。?', memo)
+        if pause and not _guarded(event, memo.replace('「', '').replace('」', '')):
+            return f'いつもの「{pause[1]}」が出てこなかったんですね。「{pause[2]}」と続くのが、Emlisには切なく響きました。'
+    if _guarded(event, memo):
+        return None
+    turns = _turns(event, source=True) if event else []
+    if event and not turns and (_UNSAFE_TEXT.search(event) or _narration(event) != event):
+        return None
+    lines = [part.text for part in _parts('memo', memo)]
+    if not 1 <= len(lines) <= 6 or any(len(line) > 78 for line in lines):
+        return None
+    # An intensity label is not the writer's own wording. Nor does an
+    # omitted reason authorise the model to rank what mattered most.
+    label = re.search('(?:中程度|弱め|中くらい|強め|弱い強度|強い強度)の(?:怒り|喜び|悲しみ|不安|平穏)', draft)
+    ranked = (re.search(r'(?:一番|いちばん|最大|最も)の?(?:喜び|楽しみ|悲しみ|幸せ|不安|理由)', draft)
+              and not re.search('一番|いちばん|最も|最大|何より', memo + event))
+    if not (thanks or _bare(draft, memo, lines) or _claimed_answer(turns, event, memo, draft) or label or ranked):
+        return None
+    result = _relation(lines, moods, event) or _read_memo(lines, moods, memo, declined=False)
+    if result or not any(t.question for t in turns):
+        return result
+    # When the prior response is merely a receipt, keep one complete
+    # thought. Require a marked contrast or emphasis in the reflection.
+    if (thanks or _bare(draft, memo, lines)) and re.search(
+            r'けど、|のに、|以前|いつも|たびに|何度も|せっかく|やっと|初めて|ようやく|ふだん|普段|何回も|たった|今でも|今日は|一番|いちばん', memo):
+        return _listen(lines, moods)
+    return None
+
+
+def receive(request, draft: str) -> str | None:
+    if not isinstance(draft, str) or not draft or len(draft) > 700:
+        return None
+    from .diary_attention import _bound_source
+
+    bound = _bound_source(request)
+    if not bound:
+        return None
+    current = bound[1]
+    return _exchange(request, draft) or _checked(_listening(current, draft), current)

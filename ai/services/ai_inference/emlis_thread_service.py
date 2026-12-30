@@ -2595,18 +2595,26 @@ class EmlisThreadService:
                         and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))):
                 from cocolon_meaning_experience_engine.diary_follow import aligned, review, suggest
                 reader = suggest if material.diary_attention or material.brief_free_turn else review
+                reflection = None
                 alternative = reader(material, respectful.text)
-                if (not alternative and not t['issued_count'] and not t['data'].get('natural_question_stop')
+                if (not t['issued_count'] and not t['data'].get('natural_question_stop')
                         and material.meaning_profile and material.writer_material_json
                         and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
-                    alternative = aligned(material, respectful.text)
-                if alternative and alternative != respectful.text:
+                    from cocolon_meaning_experience_engine.diary_resonance import receive as receive_reflection
+
+                    alternative = alternative or aligned(material, respectful.text)
+                    # A single-record repair can still amount to a bare echo.
+                    # Never discard a previously accepted reply on validation failure.
+                    reflection = receive_reflection(material, alternative or respectful.text)
+                for proposed in (reflection, alternative):
+                    if not proposed or proposed == respectful.text:
+                        continue
                     try:
-                        respectful = validate_reply(replace(respectful, text=alternative), material,
+                        respectful = validate_reply(replace(respectful, text=proposed), material,
                                                     check_initial_availability=True)
                     except NaturalReplyError:
-                        # Only a fully validated repair can replace the approved response.
-                        pass
+                        continue
+                    break
             if history_line or respectful != candidate:
                 provider_evidence.setdefault('provider_reply_text', candidate.text)
                 candidate = with_history(respectful) if history_line else respectful
