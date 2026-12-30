@@ -180,7 +180,7 @@ def _missed(memo, draft, current):
     # New labels for someone's character or feelings and figurative
     # embellishments must not take the place of an explicit appraisal.
     if any(m[0] not in source for m in re.finditer(
-            r'ふざけ|勇気|決意|踏み出|見守|まるで|心地よ|いとおし|愛おし|静寂|新しい命|ワクワク|染み付', visible)):
+            r'待てないほど|戻りたい|任せていた|任されていた|悔しさ|ふざけ|勇気|決意|踏み出|見守|まるで|心地よ|いとおし|愛おし|静寂|新しい命|ワクワク|染み付', visible)):
         return True
     if (re.search(r'(?:来月|明日|来週|来年|今度|次回).{0,30}(?:つもり|予定|気でいた|と思っていた)', memo)
             and re.search(r'(?:来月|明日|来週|来年|今度|次回).{0,24}(?:ていた|ました|たのに)', visible)
@@ -277,6 +277,43 @@ def _closing(lines, moods, draft, missed):
     return None
 
 
+# A single *explicit* appraisal may occur anywhere in prose. The adjacent
+# sentence can be about something else. These are endings of complete
+# clauses, not instructions to infer an emotion from its subject.
+_APPRAISAL = {
+    '喜び': re.compile(r'(.{7,52}(?:た|だ|る|い|く|う))(?:の|こと)[はが](?:嬉し|うれし)(?:い|かった)$'),
+    '平穏': re.compile(r'(.{7,52})と思(?:うと|ったら|ったとき)[、，]?(?:やっと|少し|ちょっと|ようやく)?'
+                     r'(?:ほっとした|安心した|肩の力が抜けた|ホッとした)$'),
+    '悲しみ': re.compile(r'(.{7,52})(?:の|こと)[はが](?:悲し|寂し|さみし|つら)(?:い|かった)$'),
+}
+
+
+def _explicit_point(lines, moods, draft, missed):
+    if (not missed or _REPORTED.search(''.join(lines))
+            or any(re.search('わけ|違った|撤回|無理に笑|苦笑|笑うしか|そう見え|ふりを|作り笑|逆に|くなかった', line)
+                   for line in lines)):
+        return None
+    hits = [(mood, match) for line in lines for mood, pattern in _APPRAISAL.items()
+            if (match := pattern.fullmatch(line))]
+    if len(hits) != 1:
+        return None
+    mood, match = hits[0]
+    # Never pick one side of two written evaluations, or override a
+    # correction or qualification in the remaining text.
+    if mood not in moods or any(
+            re.search('うれし|嬉し|悲し|ほっと|寂し|つらい|安心|さみし|でも|けど|ただ、|だけど|本当は|やっぱり|実は|とはいえ', line)
+            for line in lines if line != match[0]):
+        return None
+    point = match[1]
+    if point.startswith(('でも', 'ただ、', 'けど', 'それなのに')) or point.endswith(('、', '。')):
+        return None
+    if mood == '喜び':
+        return '「' + point + '」と聞いて、Emlisもうれしいです。'
+    if mood == '平穏':
+        return '「' + point + '」って、そう思えたことにEmlisもほっとしました。'
+    return '「' + match[0] + '」という言葉が、Emlisには切なく響きました。'
+
+
 def compose(current, draft):
     """A suggestion, subject to the normal product validation before saving."""
     memo = (current.get('memo') or '').strip()
@@ -323,6 +360,8 @@ def compose(current, draft):
         result = _change(lines) or _wish(lines)
         if not result and '喜び' in moods:
             result = _delight(lines, memo)
+    if not result:
+        result = _explicit_point(lines, moods, draft, missed)
     return _checked(result, current)
 
 
