@@ -196,6 +196,56 @@ def _listening(current, draft):
     return None
 
 
+_STRENGTH = re.compile(
+    r'(?<![a-zA-Z])(?:[「『"“]?(weak|medium|strong)(?:（(?:弱め|中程度|強め)）)?[」』"”]?'
+    r'|中程度|中くらい|弱い強度|強い強度)の(?P<mood>怒り|喜び|悲しみ|不安|平穏)', re.I)
+
+
+def _remembered_words(current, draft):
+    # A past remark remembered by someone else matters in its own right.
+    # Do not turn the person's reaction into a theory about the relationship.
+    if current['emotions'] != ['喜び'] or (not _STRENGTH.search(draft) and '覚えて' in draft and '証' not in draft):
+        return None
+    memo, event = current.get('memo') or '', current.get('memo_action') or ''
+    if (len(memo + event) > 400 or _GUARD.search(memo + event) or _UNSAFE_TEXT.search(memo)
+            or _UNSAFE_TEXT.search(event.replace('「', '').replace('」', '')) or _narration(event) is None):
+        return None
+    past = re.search(
+        r'(?:前に|こないだ|この前|以前)私が(?:[^。、]{1,18}(?:とき|時)に)?'
+        r'(おいしい|美味しい|楽しい|好き|いいな|きれい|可愛い|欲しい|ほしい)って言って(?:い)?たからって。'
+        r'(?:そんなの|そんなこと|それを|あのことを)?覚えて(?:い)?てくれた(?:んだ|んだな|んだね)?[。！!]*$', memo)
+    if not past or re.search('覚えていな|覚えてな|喜べない|冗談|なんて言ってな', memo + event):
+        return None
+    return _checked(f'前に「{past[1]}」って言ったこと、ちゃんと覚えていてくれたんですね。'
+                    'Emlisまでうれしくなりました。', current)
+
+
+def _without_strength(current, draft):
+    """Keep personal language. A metadata label isn't a second observation."""
+    match = _STRENGTH.search(draft)
+    if not match or current['emotions'] != [match['mood']]:
+        return None
+    event, memo = current.get('memo_action') or '', current.get('memo') or ''
+    source = event + '\n' + memo
+    if (_STRENGTH.search(source) or re.search(r'weak|medium|strong|中程度|中くらい|強度', source, re.I)
+            or _GUARD.search(source) or _UNSAFE_TEXT.search(source)):
+        return None
+    # A complete first sentence may already address the author's thought.
+    # Don't keep the model's later attempt to derive a scale from the event.
+    start, stop, _ = draft.partition('。')
+    first = memo.split('。', 1)[0].strip()
+    if (stop and len(start) < match.start() and len(first) >= 6 and first.replace('ていた', 'てた') in start.replace('ていた', 'てた')
+            and not re.search(r'(?:^|[。\n])でも|なのに|けれど|一方|わけ|反面|だけど|はず|きっと|たぶん', source + start)
+            and not re.search(r'じゃな|ではな|というより|のでは|わけ|否定', draft)
+            and start.endswith(('ですね', 'でしたね', 'ますね', 'ましたね'))):
+        if kept := _checked(start + stop, current):
+            return kept
+    # Never remove a negation or a sentence around the label. Only remove
+    # the attached modifier, then require the usual complete reply checks.
+    if not re.search(r'じゃな|ではな|というより|のでは|わけ|否定|選ん|強度', draft):
+        return _checked(_STRENGTH.sub(r'\g<mood>', draft), current)
+
+
 def receive(request, draft: str) -> str | None:
     if not isinstance(draft, str) or not draft or len(draft) > 700:
         return None
@@ -211,6 +261,12 @@ def receive(request, draft: str) -> str | None:
     from .diary_witness import receive as read_witness
     from .diary_knowledge import mixed_turn, receive as read_knowledge
     if not getattr(request, 'recipient_display_name_call', None):
+        if getattr(request, 'diary_attention', False):
+            from .diary_scope import receive as review_scope
+            if scene := review_scope(current, draft):
+                return scene
+        if scene := _remembered_words(current, draft) or _without_strength(current, draft):
+            return scene
         if scene := mixed_turn(current, draft):
             return scene
         from .personal_progress import period_reply
