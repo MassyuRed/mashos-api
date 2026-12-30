@@ -24,6 +24,7 @@ from piece_v2_content_policy import (
 )
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import (
+    _DIARY_SELF,
     _REASSURANCE,
     _SHORT_MEMO_DEGREE,
     _SHORT_MEMO_STATE_PREDICATE,
@@ -200,6 +201,17 @@ _GREETING = re.compile(
 
 _FACE_END = re.compile(r'[\U0001F600-\U0001F64F]{1,3}$')
 
+# An omitted subject before a result and an explicit first-person question
+# can each stand alone. Never strip an arbitrary prefix (it may name someone)
+# or carry this reading over to other sentences in the same field.
+_SELF_ONLY = re.compile(
+    rf'(?:(?:{_INTERJECTION}|あれっ?|もしかして|ひょっとして)[、，,]?)?{_DIARY_SELF}だけ'
+    r'(?:なの|なんだろう|ですか|(?:なの)?かな[あぁ]?)?')
+_PERSONAL_RESULT = re.compile(
+    r'(?:初めて|はじめて|久しぶりに|ようやく)[、，,]?'
+    r'(?:(?:でき|出来)(?:た|なかった|ました|ませんでした)|うまくい(?:った|かなかった))'
+    r'(?:よね|よ|ね|かな[あぁ]?|かも)?[ー〜～っ…]{0,3}')
+
 
 def _standalone_reaction(lines):
     # The author's question can stand on its own. There is no need to
@@ -208,7 +220,7 @@ def _standalone_reaction(lines):
         return False
     from piece_v2_daily_sequence import _RECONSIDER
     words = lines[0].rstrip('。！？!?')
-    return words == 'どうして' or _RECONSIDER.fullmatch(words) is not None
+    return words == 'どうして' or any(rule.fullmatch(words) for rule in (_RECONSIDER, _SELF_ONLY, _PERSONAL_RESULT))
 
 
 def _written_reactions(lines):

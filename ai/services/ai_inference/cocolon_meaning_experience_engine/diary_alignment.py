@@ -505,7 +505,10 @@ def quoted_turn(request, draft):
     # do not exempt it or pass any provider text. Read the separately bound
     # reflection, without a question. All original validation runs again.
     from .diary_attention import bound_reading
+    from .diary_perspective import receive
 
+    if response := receive(request, draft, declined=True):
+        return response
     binding = bound_reading(request, review_dates=True, align=True, postcheck=True)
     if not binding or binding[0].correction or not draft or len(draft) > 700:
         return None

@@ -7,6 +7,7 @@ Never stitch together fragments of the model's rejected interpretation.
 """
 from __future__ import annotations
 
+import json
 import re
 
 from .diary_attention import _narration, bound_reading, unsupported
@@ -373,6 +374,10 @@ def _checked(result, current):
 
 def aligned(request, draft):
     from .diary_alignment import check_mixed_time, compare
+    from .diary_perspective import receive
+
+    if result := receive(request, draft):
+        return _checked(result, json.loads(request.material_json)['current'])
 
     bound = bound_reading(request, review_dates=True, align=True, postcheck=True)
     if not bound or bound[0].correction:

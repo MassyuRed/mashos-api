@@ -30,6 +30,8 @@ _WAITS = (
 
 
 _THOUGHTS = (
+    'え、私だけ', 'ぼくだけかな', 'もしかして自分だけなの', 'あれ、俺だけ', 'わたしだけですか',
+    '初めてできた', 'はじめて出来ました', '久しぶりにうまくいった', 'ようやくできたよ', '初めてできなかった',
     '明日なに着ようかな', '何しよっかな', '明日の服、どうしよ', '明日どこ行こ',
     '明日は散歩しよっかな', 'なにを履いていこうかな', '今日は何食べようかな', '今日の晩ご飯どうしよう',
     '明日は何を着ようかな', '今日は何を着ていこうかな', '今日の服、どうしよう', 'どの服にしようかな',
@@ -105,6 +107,9 @@ def test_saved_question_and_its_punctuation_stay_together(tier, memo):
 
 
 @pytest.mark.parametrize('memo', [
+    'え、見本さんだけ？', '私だけが！', '私だけ？誰にも言わないで。', 'え、私だけ？父が入院した。',
+    '三角晴代だけ？', '初めてできた！\n連絡はsample@example.invalid。', '初めてできた！共有しないで。',
+    '友達のミカが初めてできた！', '初めてできたら！', '初めてできた！！！！！？？', '初めてできた！資料を。',
     '返事待ち。三角晴代と映画を見た。', '返事待ち。母が入院した。',
     '返事が来ない。だから。', '返事待ち。そわそわする。投稿しないで。',
     '不安。いや、見本さんが寂しいだけかも。', 'メールを送った。sample@example.invalid。',
@@ -139,6 +144,9 @@ def test_daily_question_does_not_license_a_fragment_or_private_detail(memo):
 
 
 @pytest.mark.parametrize(('memo', 'changes'), [
+    ('え、私だけ？', ['え、私だけ。']),
+    ('初めてできた！', ['できた！']),
+    ('初めてできなかった。', ['初めてできた。']),
     ('嬉しい。というより、安心した。', ['嬉しい。']),
     ('散歩しようかな。やっぱりやめた。', ['散歩しようかな。']),
     (_WAITS[0], ['返事が来た。そわそわする。']),
@@ -167,6 +175,7 @@ def test_resealed_piece_cannot_invent_an_answer_reason_or_action(memo, changes):
 
 @pytest.mark.parametrize(('tier', 'memo'), [
     # Even with a model configured, retain the exact text without a rewrite.
+    *((tier, memo) for tier in ('free', 'plus', 'premium') for memo in ('え、私だけ？', '初めてできた！')),
     ('free', '明日なに着ようかな？'), ('plus', '明日は散歩しよっかな！'), ('premium', '何しよっかな。'),
     ('free', '今日は何食べようかな。'), ('plus', '明日の服、どうしよ。'), ('premium', '明日どこ行こ？'),
     ('free', '話せてよかった？'), ('plus', '話せてよかった？'), ('premium', '話せてよかった？'),
