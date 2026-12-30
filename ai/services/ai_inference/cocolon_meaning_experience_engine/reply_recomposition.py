@@ -217,6 +217,33 @@ def _open_choice(request):
                     f'その思いも大切にしながら、{choice}選ぶか考えたいのですね。', current)
 
 
+def _surprised_reaction(event, memo, current):
+    """A self-quotation can be followed by a complete, positive experience.
+
+    Recognize the whole reported thought, never delete a question mark from
+    the author's text or a provider response. Check the two assertions on
+    their own terms; the question is not evidence of a change over time.
+    """
+    if memo.count('？') + memo.count('?') != 1 or current['emotions'] != ['喜び']:
+        return None
+    thought = re.fullmatch(
+        r'(?:[^。、！？!?]{1,32}(?:とき|時|たら)、)?'
+        r'(こんな(?:に)?(?:いい|良い|きれいな|綺麗な|素敵な|おいしい|美味しい)[一-龥ァ-ヶー]{1,8})'
+        r'(?:だった|した|だ)っけ[？?]って(?:思った|なった)。'
+        r'(?:気持ちよくて|心地よくて|楽しくて)([^。、！？!?]{2,30}(?:て|で))い?た。?', memo)
+    if not thought:
+        return None
+    description, continued = thought.groups()
+    checked = memo.replace('？って', 'って').replace('?って', 'って')
+    raw = event + '\n' + checked
+    if (len(raw) > 440 or _UNSAFE_TEXT.search(raw) or not _safe(event, checked)
+            or _OUTSIDE.search(raw) or _OTHER.search(raw) or _RECOUNT.search(raw)
+            or not _personal(checked) or re.search('けれど|のに|けど|なくて|なかった|じゃな|ないで|してほしい|と言', raw)):
+        return None
+    feeling = '楽しさ' if '。楽しくて' in memo else '心地よさ'
+    return _checked(f'「{description}」と思ったんですね。{continued}いたと聞くと、その{feeling}が伝わってきます。', current)
+
+
 def recompose(request, reason: str) -> str | None:
     """Offer a new, grounded candidate. A declined draft is never an input."""
     if reason not in _REWRITABLE:
@@ -228,6 +255,9 @@ def recompose(request, reason: str) -> str | None:
     memo, event = (str(current.get(k) or '').strip() for k in ('memo', 'memo_action'))
     raw = memo + '\n' + event
     moods = current['emotions']
+    if reason == 'question_marker' and not observation and not getattr(request, 'recipient_display_name_call', None):
+        if result := _surprised_reaction(event, memo, current):
+            return result
     if (len(moods) != 1 or len(raw) > 900 or _UNSAFE_TEXT.search(raw)
             # The end of 片づけ + the subject marker is not an injury report.
             or not _safe(event.replace('片づけが', '片付けが'), memo)
