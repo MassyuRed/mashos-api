@@ -502,8 +502,9 @@ def _closing_reflection(lines, moods, event, memo):
 
 def quoted_turn(request, draft):
     from .diary_dialogue import rebuild
+    from .diary_link import from_reported_episode
 
-    return _original_quoted_turn(request, draft) or rebuild(request, draft)
+    return _original_quoted_turn(request, draft) or rebuild(request, draft) or from_reported_episode(request, draft)
 
 
 def _original_quoted_turn(request, draft):
@@ -640,17 +641,25 @@ def separate_follow(request, writer, draft):
         return None
     focus = writer.get('initial_observation_follow') or {}
     excerpt = focus.get('excerpt') or ''
-    if (focus.get('kind') != '気持ち' or not re.fullmatch('(?:ちょっと|少し|ほんの少し)?(?:うれしい|嬉しい|ほっとした|安心した)。?', excerpt)
-            or not draft.startswith('「' + excerpt + '」\n\n')
-            or '「' + excerpt.rstrip('。') + '」' not in draft.split('\n\n', 1)[-1]):
+    if focus.get('kind') != '気持ち' or not draft.startswith('「' + excerpt + '」\n\n'):
         return None
     # Only strip presentation-specific fields when checking the bound
     # source. The provider, receipt and original input remain untouched.
     reading = {k: v for k, v in writer.items() if k not in ('initial_observation_follow', 'source_context_version')}
     from .diary_attention import _bound_source
     from .diary_dialogue import shared_intent
+    from .diary_feeling_context import after_exchange
+    from .diary_link import named_in_conversation
     projected = replace(request, writer_material_json=json.dumps(reading))
-    if (source := _bound_source(projected)) and (paired := shared_intent(source[1], excerpt)):
+    source = _bound_source(projected)
+    if not source:
+        return None
+    if sequence := after_exchange(source[1], focus, draft) or named_in_conversation(source[1], focus, draft):
+        return sequence
+    if (not re.fullmatch('(?:ちょっと|少し|ほんの少し)?(?:うれしい|嬉しい|ほっとした|安心した)。?', excerpt)
+            or '「' + excerpt.rstrip('。') + '」' not in draft.split('\n\n', 1)[-1]):
+        return None
+    if paired := shared_intent(source[1], excerpt):
         return paired
     binding = bound_reading(projected, review_dates=True, align=True)
     if not binding or binding[0].correction:
