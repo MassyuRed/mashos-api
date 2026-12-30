@@ -122,3 +122,33 @@ def test_same_detail_does_not_cover_a_different_appraisal():
     memo = '昔は弟も色を塗っていたなあ。赤い線が二本あるところまで同じでうれしかった。'
     line = reply(memo, ['喜び'], '赤い線を見つけたんですね。')
     assert '弟' in line and '同じ' in line
+
+
+@pytest.mark.parametrize('last', ['せめて一曲は弾きたかったな', '本当はピアノを弾きたかったなって母が言った'])
+def test_speaker_shift(last):
+    memo = '拍手をしながら客席に戻った。みんなはうれしそうだった。' + last + '。'
+    line = reply(memo, ['悲しみ'], 'みんなと一緒に喜んだんですね。')
+    if '母' in last:
+        assert line is None
+    else:
+        assert last in line and '喜んだ' not in line
+
+
+def test_keep_written_source_of_pain_not_a_guessed_cause():
+    memo = '隣の人はにこにこしていた。家まで歩いて少し泣いた。一緒に帰れないのがつらい。'
+    line = reply(memo, ['悲しみ'], '笑顔が温かくて泣けたんですね。')
+    assert '一緒に帰れない' in line and '温かくて' not in line
+    assert reply(memo, ['悲しみ'], '一緒に帰れないのがつらかったんですね。') is None
+
+
+def test_keep_a_new_prospect_when_only_the_trigger_was_received():
+    memo = '古い棚を見つけた。中にあった本が面白かった。寝る前の読書が楽しみになった。'
+    line = reply(memo, ['喜び'], '棚の本が面白かったんですね。')
+    assert '寝る前の読書' in line
+    assert not reply(memo, ['喜び'], '寝る前の読書が楽しみになったんですね。')
+
+
+def test_mentioning_the_wish_does_not_license_the_opposite_desire():
+    line = reply('また残業かと笑うしかなかった。せめて今日は一緒に夕食を食べたかったな。', ['悲しみ'],
+                 '残業を心待ちにしていたんですね。一緒に夕食を食べたかった思いもあったのですね。')
+    assert line and '一緒に夕食' in line and '心待ち' not in line

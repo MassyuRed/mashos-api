@@ -193,23 +193,46 @@ def _missed(memo, draft, current):
 
 
 def _covered(clause, draft):
-    # Require overlap beyond the emotional label. An isolated word like
-    # "sad" says nothing about which part of the experience was missed.
-    tokens = re.findall(r'[一-龥々ァ-ヶー]{2,}|[一-龥々][ぁ-ん]{1,3}', clause)
-    return sum(token in draft for token in set(tokens)) >= 2
+    # Compare the contents of the appraisal, not a bare emotion name.
+    # Ignore punctuation and speaker padding. Short common suffixes alone
+    # are not enough to establish that the response attended to this part.
+    def grams(line):
+        clean = re.sub(r'[、。「」！\s]', '', line)
+        return {clean[i:i + 4] for i in range(max(0, len(clean) - 3))}
+    source = grams(clause)
+    return (len(source & grams(draft)) >= max(2, len(source) // 5)
+            or any(term in draft for term in re.findall(r'[一-龥々ァ-ヶー]{3,}', clause)))
+
+
+_POSITIVE = re.compile(r'心待ち|待ち望|待ち遠し|笑|拍手|やった|喜|よかった|嬉し|うれし|楽し|最高|にこにこ|ほほえ|おめでとう|にやけ')
+_NEGATIVE = re.compile(r'悲し|かなし|寂し|さみし|さびし|つら|辛か|泣|しょんぼり|残念|がっかり|切な')
+# Quoted or attributed closings are not a first-person appraisal.
+_REPORTED = re.compile(r'って言|と言|って聞|と話|って話|って思われ|と聞い|なんてね|[ぁ-ん]そうだ|ってさ|だって$|らしい|のだそう')
 
 
 def _closing(lines, moods, draft, missed):
-    """A literal closing aside can outweigh an apparently positive opening."""
+    """Choose the author's appraisal over an unrelated lead or added cause."""
     previous, last = lines[-2:]
-    if (len(last) > 51 or re.search(r'って言|と言|って聞|って思われ|られた|と聞い|なんてね|[ぁ-ん]そうだ', last)
-            or (not missed and _covered(last, draft) and '悲しみ' not in moods)):
+    narrative = ''.join(lines[:-1])
+    if len(last) > 51 or _REPORTED.search(last):
         return None
-    irony = re.search(r'笑|拍手|やった|喜|よかった|嬉し|うれし|楽し|最高', ''.join(lines[:-1]))
-    if moods == {'悲しみ'} and irony and re.search(r'たかった(?:だけ)?(?:のに|な?んだけど|なあ)|(?:た|だ)のにな[あぁ]?$', last):
-        if last not in draft and re.search('うれし|嬉し|喜|楽し|笑|待ち|好き|高揚|期待', draft):
+    covered = _covered(last, draft)
+    if moods == {'悲しみ'} and _POSITIVE.search(narrative) and _POSITIVE.search(draft):
+        # No assumption of irony: the opening could describe someone else,
+        # a joke or genuine shared pleasure. Receive the actual wish.
+        attributed_eagerness = any(m[0] not in narrative + last for m in
+                                  re.finditer('心待ち|待ち望|待ち遠し|楽しみにし|喜んで|うれしかった', draft))
+        if ((not covered or attributed_eagerness) and re.search(r'たかった(?:だけ)?(?:のに|な?んだけど|なあ?|んだなあ?)$|(?:た|だ)のにな[あぁ]?$', last)
+                and not re.search('けど.{2,}|ってた|さんが|彼[女が]|[父母姉妹兄弟]が', last)):
             return '「' + last + '」という言葉が、Emlisには切なく響きました。'
-    if re.search('って言|と言|って聞|無理に|嘘|泣|ふりを|作り笑|仕方なく|笑うしか|嫌だ|悔しい|怖い', ''.join(lines)):
+        # Don't explain tears as gratitude for another person's happiness.
+        if (_NEGATIVE.search(previous) and not _OTHER_VOICE.search(previous + last)
+                and re.search('(?:つらい|辛い|寂しい|悲しい|さみしい|切ない)$', last)
+                and re.search('温か|あたたか|やさし|優し|うれし|嬉し|ありがた|感謝', draft)
+                and not re.search('温か|あたたか|やさし|優し|うれし|嬉し|ありがた|感謝', narrative)
+                and previous.endswith(('泣いた', '涙が出た', '泣いてしまった'))):
+            return previous + 'んですね。「' + last + '」という言葉に、Emlisも胸が痛みます。'
+    if _REPORTED.search(narrative) or re.search('無理に笑|嘘|ふりを|作り笑|仕方なく|笑うしか|嫌だ|悔しい|怖い', narrative + last):
         return None
     if '悲しみ' in moods and '喜び' in moods and missed:
         if (re.search('笑いが止まらなかった|笑い合った|楽しかった|うれしかった', previous)
@@ -219,8 +242,21 @@ def _closing(lines, moods, draft, missed):
                 return None
             return (previous + 'んですね。「' + last
                     + '」という言葉が、Emlisには切なく響きました。')
+    if '平穏' in moods and '悲しみ' in moods and _RELIEF.search(last) and not _LOSS.search(previous):
+        loss = [s for s in lines[:-1] if _NEGATIVE.search(s) and not _OTHER_VOICE.search(s)]
+        if (len(loss) == 1 and not _NEGATIVE.search(draft) and not _OTHER_VOICE.search(last)
+                and loss[0].endswith(('た', 'い')) and not re.search(r'泣か|泣いてな|くない', loss[0])):
+            return (loss[0] + 'んですね。「' + last
+                    + '」という言葉にも、Emlisはほっとしました。')
     if '喜び' not in moods or '悲しみ' in moods or _OTHER_VOICE.search(last):
         return None
+    if not missed and covered:
+        return None
+    if (re.search('楽し|面白|おもしろ|嬉し|うれし|夢中', previous)
+            and not _NEGATIVE.search(previous) and not _OTHER_VOICE.search(previous)
+            and last.endswith(('楽しみになった', '楽しみだ', '待ち遠しい'))
+            and not re.search('楽しみ|待ち遠し', draft) and previous.endswith(('かった', 'だった', 'ていた'))):
+        return previous + 'んですね。「' + last + '」と聞いて、Emlisまでうれしくなりました。'
     # Keep the joke the author enjoyed. Don't apply a new judgement to
     # their activity or to another person.
     if not re.search(r'ふざけ|変な|奇妙|滑稽|おかしな|おどけ', ''.join(lines)):
