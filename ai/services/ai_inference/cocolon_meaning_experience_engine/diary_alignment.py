@@ -501,11 +501,15 @@ def _closing_reflection(lines, moods, event, memo):
 
 
 def quoted_turn(request, draft):
+    from .diary_roles import receive as read_roles
+    from .diary_offer import receive as read_offer
     from .diary_dialogue import rebuild
     from .diary_link import episode_focus, from_reported_episode, separate_appraisal
     from .diary_moments import receive as read_moments
     from .diary_follow import _checked
 
+    if paired := read_roles(request, draft, rejected=True):
+        return paired
     earlier = _original_quoted_turn(request, draft) or rebuild(request, draft)
     if earlier:
         return earlier
@@ -516,7 +520,7 @@ def quoted_turn(request, draft):
         import json
         if _checked(reading, json.loads(request.material_json)['current']):
             return reading
-    return separate_appraisal(request, draft) or read_moments(request, draft) or reading
+    return separate_appraisal(request, draft) or read_moments(request, draft) or read_offer(request, draft) or reading
 
 
 def _original_quoted_turn(request, draft):
