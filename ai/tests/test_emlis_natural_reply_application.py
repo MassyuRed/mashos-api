@@ -3051,7 +3051,9 @@ def test_current_record_quoted_question_keeps_its_words_without_issuing_another_
     service = _active_application_owner(monkeypatch, source, None)
     result = run(service.start(user, parent))
     assert result['issued_count'] == 0
-    if case in {'changed-quote', 'direct-question', 'quote-alone'}:
+    # Both tiers may keep a complete, valid reception after removing a
+    # separate question. A changed quote or a quote alone is still invalid.
+    if case in {'changed-quote', 'quote-alone'}:
         assert result['state'] == 'RESPONSE_FAILED' and result['current_observation'] is None
     else:
         assert result['state'] == 'COMPLETED' and result['current_observation']['text'] == reception

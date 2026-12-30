@@ -6293,6 +6293,58 @@ _FREE_PRESENTATION_MALFORMED_RECEIPT = re.compile(
     r'(?:その気持ち|(?:その)?不安)[、，][ \t]*Emlis[ \t]*は[、，]?[ \t]*(?:ちゃんと|確かに)?伝わりました。')
 
 
+# An optional reported question is not the writer's permission. Keep the
+# complete conditional, including any limit, together with the act of saying it.
+_STATED_LIMIT = re.compile(
+    r'(?:(?:[^、。「」]{1,12}の(?:日|時|とき)に?|私は|僕は|俺は)、)?'
+    r'(?P<words>[一-龥々ぁ-んァ-ヶー０-９0-9]{1,18}(?P<limit>だけ|まで)なら'
+    r'(?:いい|良い|大丈夫|かまわない|構わない)(?:です)?(?:よ)?)'
+    r'(?:と|って)(?P<count>(?:[一二三四五六七八九十何0-9０-９]{1,3}(?:回|度)も)?)'
+    r'(?:言った|伝えた|言いました|伝えました)(?:よね|のに)?。')
+
+
+def _receive_stated_limit(reply, request, writer):
+    """Rebuild from the current record only, never relax question validation."""
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if (request.eius_context_json or request.eius_reread or request.eius_record_ids
+            or writer.get('source_context_version') not in (None, SOURCE_CONTEXT_VERSION)
+            or writer.get('response_purpose') or writer.get('user_frame_feedback')
+            or len(writer.get('records', ())) != 1):
+        return None
+    record = writer['records'][0]
+    if (record.get('scope') != 'CURRENT_INPUT' or record.get('active_state') != 'RESOLVED'
+            or record.get('source_updates') or record.get('conflicts') or record.get('unknowns')
+            or any(f.get('source_role') != 'ORIGINAL_INPUT' for f in record.get('active_fields', ()))):
+        return None
+    source = json.loads(request.material_json)
+    current = source.get('current') or {}
+    memo = (current.get('memo') or '').strip()
+    if (current.get('emotions') != ['怒り'] or any(source.get(k) for k in (
+            'current_answers', 'prior_answers', 'past_user_records', 'interpretation_corrections',
+            'user_frame_feedback', 'watashi_map_reception', 'kokoro_comparison'))
+            or not any(f.get('field_path') == 'memo' and f.get('text', '').strip() == memo
+                       for f in record.get('active_fields', ()))):
+        return None
+    limit = _STATED_LIMIT.match(memo)
+    if (not limit or limit['words'] not in reply.text
+            or re.search(r'が|は|って|によると|から聞', limit['words'])):
+        return None
+    # A single intact source quote is the only permitted origin of the
+    # marker. Omit it entirely, including any model-invented attribution.
+    question = re.search(r'「[^「」？?\r\n]{1,64}[？?]」(?=って|と)', memo)
+    if not question or question[0] not in reply.text:
+        return None
+    for text in (memo, reply.text):
+        visible = _top_level_text(text)
+        if visible is None or len(_QUESTION_MARKER.findall(text)) != 1 or _QUESTION_MARKER.search(visible):
+            return None
+    if re.search(r'訂正|撤回|取り消|言い直|というより|やっぱり|本当は|じゃない|ではない|勘違い|許可し', memo[limit.end():]):
+        return None
+    return (f"「{limit['words']}」と{limit['count']}伝えていたんですね。"
+            f"Emlisは、その「{limit['limit']}」こそ大切にしてほしいと思います。")
+
+
 def _receive_shared_praise_before_question(reply, request):
     """Keep both statements when a Free draft asks about a missing acknowledgement."""
     if not request.standard_free_initial_pair or reply.model != QWEN_9B_NATURAL_ALIAS:
@@ -12894,6 +12946,8 @@ class SelfHostedNaturalReplySource:
                         rebuilt = receive_words(source, None) or receive_request(source, None) or receive_short_record(source, None)
                         if rebuilt and not writer.get('initial_observation_follow'):
                             return validate_reply(replace(reply, text=rebuilt), request, check_pre_question=True)
+                        if exc.reason == 'question_marker' and (limit := _receive_stated_limit(reply, request, writer)):
+                            return validate_reply(replace(reply, text=limit), request, check_pre_question=True)
                     # Keep a coauthor mentioned only in the trailing question
                     # when the original entry independently confirms both facts.
                     received = _receive_shared_praise_before_question(reply, request)
