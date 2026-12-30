@@ -56,10 +56,75 @@ _FORM = re.compile(r'^(?:見[てた守]|聞い|聴い|眺め|耳に|目に)')
 _TOPIC = re.compile(rf'^{_SELF}{_CASE}、?')
 
 
+def additional(event, memo):
+    """Closed set of constructions requiring an extra check of the subject."""
+    return (bool(_LOOK.search(memo) or _LOOK.search(event))
+            and bool(re.search(r'ているのを|てるのを|でいるのを|んでるのを|くれた(?:の|こと)が|'
+                               r'聞い|見たら|見てた|ひやひや|ヒヤヒヤ|はらはら|ハラハラ|心配', memo)))
+
+
+def _separate_reactions(event, memo, moods, draft):
+    """Do not present a reported feeling as something the writer observed."""
+    if not additional(event, memo):
+        return None
+    # Keep the reported status in the evidence. For the safety scan only,
+    # recognise a completed utterance about the speaker's own reaction.
+    plain = re.sub('(?<=した)と言っていた(?=。)', 'と話した', _narration(memo) or '')
+    if (len(moods) != 1 or _GUARD.search(event + memo)
+            or not plain or not _safe(event, plain) or _narration(event) != event
+            or re.search('教えて|命令|書いて|訂正|やっぱり|見間違|違った|そうに見え|ふりを|[?？]|<|>|指示|システム|プロンプト', event + memo)):
+        return None
+    parts = _parts('memo', memo)
+    if len(parts) != 2:
+        return None
+    first, last = [part.text for part in parts]
+    if _narration(first) != first or len(first) > 80 or re.search('(?<!した)と言っていた', first):
+        return None
+    if moods == {'不安'} and _GENERIC.search(draft):
+        onlooker = re.fullmatch(r'([^、。]{1,14}(?:で|から)見てい?た)' + _SELF + 'は(もう|ずっと)?(ハラハラ|はらはら|ヒヤヒヤ|ひやひや)', first)
+        contrast = re.fullmatch(r'([^「」]{2,16}は)「(楽しい|たのしい|面白い|うれしい)[！!]?」って笑って(?:る|いた)し?', last)
+        if onlooker and contrast and not _PERSONAL.search(contrast[1]) and re.search('子|人|さん|家族|兄|弟|姉|妹|父|母|友', contrast[1]):
+            return (f'{contrast[1]}「{contrast[2]}」って笑っていたんですね。'
+                    f'{onlooker[1]}あなたは、{onlooker[2] or ""}{onlooker[3]}していたのですね。')
+    if _narration(last) != last:
+        return None
+    if moods == {'悲しみ'} and not _LOOK.search(event):
+        sight = re.fullmatch(r'それを?見たら、?((?:なんか|なんだか)?(?:急に|少し|ちょっと)?(?:寂し|さびし|悲し)くな)(?:った|っちゃった)', first)
+        if (sight and '私の' in last and last.endswith(('あるんだよね', 'あるんだ', 'ある'))
+                and len(last) <= 36 and _LOOK.search(draft)):
+            action = _scene_line(event)
+            if action and _SUBJECT.search(action) and re.search('見ていた|見ている', draft):
+                action = re.sub('ってた$', 'っていた', action)
+                return f'{action}んですね。それを見たら、{sight[1]}ったのですね。'
+    if moods != {'喜び'} or not re.search('(?:のを|とこ(?:ろ)?を)見て|面白がって|一緒に(?:楽し|心配)', draft):
+        return None
+    reported = re.fullmatch(
+        rf'(.{{1,40}}?(?:のを見て、?|を見て、?|、[^、。]{{0,12}}見てい?た))({_PERSON})(は|が|も)'
+        r'((?:ヒヤヒヤ|ひやひや|ハラハラ|はらはら|心配|緊張)した)(と言っていた|と話していた|らしい)', first)
+    writer = re.fullmatch(_SELF + r'(は|も)([^。]{0,24}(?:嬉しかった|面白かった|楽しかった|うれしかった|たい))', last)
+    if (not reported or not writer or _name(reported[2]) == '私' or _PERSONAL.search(writer[2])
+            or re.search('ない|なかった|他人|かも|かどう|そう|ふり|なんて|って', writer[2])):
+        return None
+    prefix, person, particle, feeling, ending = reported.groups()
+    if _SUBJECT.search(writer[2]) or re.search('見たかった|見たふり|てみたい|しない|てない|ていない|わけ|ように|ふりを|ないと|うそ|とは|なかった|聞いた|と言', prefix):
+        return None
+    evidence = prefix.replace('私が', 'あなたが')
+    if _PERSONAL.search(evidence.replace('あなたが', '')) or not re.search('のを見て|を見て|見てい?た$', evidence):
+        return None
+    # らしい must remain hearsay. Only explicit speech gets a speaker.
+    if ending == 'らしい':
+        label = f'{evidence}{person}{particle}{feeling}らしいのですね。'
+    else:
+        label = f'{evidence}{person}{particle}{feeling}{ending}んですね。'
+    if writer[2].endswith('たい'):
+        return label + f'あなた{writer[1]}「{writer[2]}」というお気持ちなのですね。'
+    return label + f'あなた{writer[1]}{writer[2]}のですね。'
+
+
 def eligible(event, memo):
     return bool(event and memo and len(event) <= 490 and len(memo) <= 130
                 and (((_LOOK.search(memo) or _LOOK.search(event)) and _AFFECT.search(memo))
-                     or viewpoint_candidate(event, memo) or diary_audience.candidate(event, memo)))
+                     or viewpoint_candidate(event, memo) or diary_audience.candidate(event, memo) or additional(event, memo)))
 
 
 def _name(word):
@@ -281,6 +346,14 @@ def _compose(scene, event):
         seen = front[:-2]
         if seen.endswith(('ている', 'てる', 'でいる', 'んでる')):
             act = re.sub('([てで])い?る$', r'\1いた', seen)
+            # Retain a distinct performer when the watched reaction
+            # has its own subject. The audience does not replace the act.
+            performance = _scene_line(event)
+            if (performance and len(_parts('memo_action', event)) == 1 and _SUBJECT.search(seen)
+                    and _SUBJECT.search(performance)[1] not in seen
+                    and not re.search('つもり|はず|思った|ようだ|たかった|たら|という|かもしれ', performance)
+                    and not tail and look[0] in ('見て', '聞いて', '聴いて')):
+                return f'{performance}んですね。{front}{look[0]}、{feel}のですね。'
             if listen != '見て':
                 reaction = f'{listen}いるうちに、{tail}{feel}のですね。'
             return f'{act}んですね。{reaction}'
@@ -331,6 +404,9 @@ def receive(current, draft, *, rejected=False):
     if rejected and not _reported(event, draft):
         return None
     if not rejected:
+        separate = _separate_reactions(event, memo, set(current['emotions']), draft)
+        if checked := _checked(separate, current):
+            return checked
         heard = diary_audience.receive(event, memo, set(current['emotions']), draft)
         if checked := _checked(heard, current):
             return checked
@@ -341,7 +417,12 @@ def receive(current, draft, *, rejected=False):
         return None
     transfer = exchange(event, source=True)
     candidate = exchange(draft, source=False) if transfer else None
-    if not (rejected or _conflicts(scene, draft, event + memo)
+    # When one person watched the author and later helped them, the
+    # reply must not switch the witness just before the appraisal.
+    lost_witness = (scene.witness.field == 'memo_action' and scene.witness.person != '私'
+                    and scene.feeling.person == '私' and re.search('くれた(?:の|こと)が', memo)
+                    and _LOOK.search(draft) and scene.witness.phrase not in draft)
+    if not (rejected or lost_witness or _conflicts(scene, draft, event + memo)
             or transfer and candidate and transfer.contradicts(candidate)):
         return None
     return _checked(_compose(scene, event), current)
