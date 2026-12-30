@@ -277,11 +277,11 @@ async def owner_history(request: Request) -> JSONResponse:
 
 
 def _require_releasable_text(text: str) -> None:
-    """A saved private preview may predate the companion check."""
-    from piece_v2_submitted_note import private_choice_companion
+    """A saved private preview may predate the disclosure check."""
+    from piece_v2_submitted_note import private_piece_disclosure
     if type(text) is not str or not text.strip():
         raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
-    if private_choice_companion(text):
+    if private_piece_disclosure(text):
         raise PieceContractError('PIECE_PUBLICATION_NOT_ALLOWED')
 
 

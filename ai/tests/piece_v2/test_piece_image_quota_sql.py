@@ -112,12 +112,12 @@ def quota_rows(db, owner):
                     [owner])['rows']
 
 
-@pytest.mark.parametrize('memo', ['三角晴代と明日どこ行こ。', '三角晴代と何しよっかな。'])
+@pytest.mark.parametrize('memo', ['三角晴代と明日どこ行こ。', '三角晴代と何しよっかな。', '父が明日から入院らしい'])
 def test_older_private_piece_stays_readable_but_cannot_be_released(image_quota_db, monkeypatch, memo):
     db = image_quota_db
-    # Reproduce a save made before the companion check was introduced.
+    # Reproduce a save made before the disclosure check was introduced.
     with monkeypatch.context() as previous:
-        previous.setattr('piece_v2_submitted_note.private_choice_companion', lambda text: False)
+        previous.setattr('piece_v2_submitted_note.private_piece_disclosure', lambda text: False)
         state = prepare(db, previous, memo)
         result = _finish_saved_request(db, previous, state, defer_image_quota=True, expected_piece_author_calls=0)
     row = result['persisted_row']

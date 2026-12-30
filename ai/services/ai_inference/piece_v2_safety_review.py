@@ -154,8 +154,8 @@ async def review_prepared_original(prepared: PreparedPiecePreview) -> str:
         payload, artifact = _artifact(prepared)
         # All handoffs, including an adjusted or model-written work, must
         # check the actual visible text before a successful verdict.
-        from piece_v2_submitted_note import private_choice_companion
-        if private_choice_companion(artifact.piece_text):
+        from piece_v2_submitted_note import private_piece_disclosure
+        if private_piece_disclosure(artifact.piece_text):
             return 'blocked'
         handoff = prepared.handoff
         source = _project_handoff_source(handoff)

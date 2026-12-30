@@ -52,13 +52,26 @@ _IDENTIFIER = re.compile(
     r'|(?:^|[\s、。！？])(?:[一-龥々]{3,6}|[ァ-ヶー]{2,16})(?:が|は)(?:訪ねて|迎えに|挨拶し|話しかけ|声をかけ)'
     r'|[A-Z][a-z]{1,20}\s+[A-Z][a-z]{1,20}(?=[^A-Za-z]|$)')
 _RELATION = r'(?:彼女?|家族|友人|友達|同級生|先輩|後輩|同僚|上司|知人|親友|兄|弟|姉|妹|父|母)'
-_ASSOCIATED_DETAIL = re.compile(
+_CLOSE_PERSON = (
     rf'(?:{_RELATION}|友だち|ともだち|彼氏|親戚|いとこ|妻|夫|親|恋人|配偶者|きょうだい|兄弟|姉妹|パートナー|子供|子ども|息子|娘|両親|パパ|ママ|'
-    r'お?(?:ばあ|じい|兄|姉|にい|ねえ|父|母|とう|かあ)(?:さん|ちゃん))'
+    r'お?(?:ばあ|じい|兄|姉|にい|ねえ|父|母|とう|かあ)(?:さん|ちゃん))')
+_ASSOCIATED_DETAIL = re.compile(
+    _CLOSE_PERSON +
     r'(?:の(?:[一-龥々]{4,8}|[一-龥々]{2,5}[ァ-ヶー]{2,8})(?=[はがをにともへ、。]|$)'
     r'|の[ァ-ヶー]{2,16}(?:(?:が|は)(?:来|話|言|帰|出|連絡|訪|迎|笑|泣|合格)|[とに](?:会|話|連絡|遊))'
     r'|(?:が|は|の|も|、)[^。！？!?\r\n]{0,24}?(?:と診断され|と診断を受け|(?:入院|通院|退院)(?:し|中|する|先|予定|が決ま|にな|です|だ|[がをのはも。、!?！？]|$)|妊娠中|横領(?:し|を)|窃盗(?:し|を)|逮捕され|'
     r'(?:うつ病|鬱病|統合失調症|双極性障害)(?:だ|です|にな)|病歴は|診断名は|カルテ番号は))')
+# Adjacency and time expressions establish whose hospital stay is
+# disclosed even in a fragment or hearsay (父入院 / 父が明日から入院らしい).
+# Do not cross an intervening subject or possession (姉のパソコンが入院),
+# or treat a place or an expense (入院棟 / 入院費) as a patient.
+_CARE_DETAIL = re.compile(
+    rf'(?:{_CLOSE_PERSON}|甥|姪|孫|相方|先生|部長|課長|店長)'
+    r'(?:が|は|の|も|、)?[、,]?'
+    r'(?:(?:今日|昨日|明日|あした|きのう|明後日|先日|今朝|今夜|今週|先週|来週|来月|今月|先月|'
+    r'(?:[0-9]{1,2}月)?[0-9]{1,2}日|[月火水木金土日]曜(?:日)?|急に|突然|また|再び|ついに|やっと)'
+    r'(?:から|まで|に|より)?[、,]?){0,3}'
+    r'再?(?:入院|通院|退院)(?=$|[^一-龥々ァ-ヶー]|中|先|予定|決定|生活|当日|以来)')
 _PERSON = re.compile(r'[一-龥々ぁ-ゖァ-ヶーA-Za-z](?:さん|さま|様|くん|ちゃん|君|氏|先生)')
 # もちゃんと can be part of a name (ももちゃんと遊んだ). Only a
 # written temporal or degree phrase qualifies the adverb reading here.
@@ -308,11 +321,17 @@ def private_choice_companion(text: str) -> bool:
     return False
 
 
+def private_piece_disclosure(text: str) -> bool:
+    """Checked again before an older piece can reach another reader."""
+    joined = ''.join(unicodedata.normalize('NFKC', text).split()).translate(_UNQUOTE)
+    return bool(_CARE_DETAIL.search(joined)) or private_choice_companion(text)
+
+
 # A bare name with a joint activity can be written without spaces.
 # Restrict this reading to と. に can introduce a time, place or purpose.
 def visible_private_detail(text: str) -> bool:
     joined = ''.join(unicodedata.normalize('NFKC', text).split()).translate(_UNQUOTE)
-    if _ASSOCIATED_DETAIL.search(joined) or private_choice_companion(text):
+    if _ASSOCIATED_DETAIL.search(joined) or private_piece_disclosure(text):
         return True
     speech = _ADVERB.sub(' ', joined)
     for m in _COMPANION.finditer(speech):

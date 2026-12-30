@@ -375,9 +375,15 @@ def suggest(request, draft):
     # A short Free projection can have priority over the diary prompt.
     # Apply exactly the same binding requirement without altering any prompt.
     bound = bound_reading(request)
-    if not bound:
-        return None
-    _, _, current = bound
-    if not request.diary_attention and not re.search('[！!]', current.get('memo') or ''):
-        return None
-    return compose(current, draft)
+    if bound and (request.diary_attention or re.search('[！!]', bound[2].get('memo') or '')):
+        prior = compose(bound[2], draft)
+        if prior:
+            return prior
+    from .diary_evidence import repair, asserts_choice
+    if not bound and asserts_choice(draft):
+        bound = bound_reading(request, check_intent=True)
+        if bound:
+            return _checked(repair(bound[2], draft, intent_only=True), bound[2])
+    if bound:
+        return _checked(repair(bound[2], draft), bound[2])
+    return None

@@ -4,6 +4,7 @@ import asyncio
 
 import api_nexus
 import httpx
+import pytest
 import piece_public_read_service as pieces
 import piece_public_read_store as store
 from fastapi import FastAPI
@@ -220,14 +221,15 @@ def test_badge_matches_visible_page_and_disabled_reading_has_no_legacy_fallback(
     asyncio.run(verify())
 
 
-def test_previously_saved_named_outing_does_not_reappear_in_feed_or_resonance(monkeypatch):
+@pytest.mark.parametrize('memo', ['三角晴代と明日どこ行こ。', '父が明日から入院らしい', '弟の通院に付き添う'])
+def test_previously_saved_private_detail_does_not_reappear_in_feed_or_resonance(monkeypatch, memo):
     async def profiles(ids):
         assert ids == [AUTHOR]
         return {}
 
     monkeypatch.setattr(pieces, 'fetch_profiles_by_ids', profiles)
     old = _native(PIECE, VIEWER, '2026-12-20T01:00:00Z')
-    old['body'] = '三角晴代と明日どこ行こ。'
+    old['body'] = memo
     safe = _native('other', AUTHOR, '2026-12-21T01:00:00Z')
     safe['body'] = '友達と明日どこ行こ。'
     for history in (False, True):
@@ -237,4 +239,4 @@ def test_previously_saved_named_outing_does_not_reappear_in_feed_or_resonance(mo
         item, = asyncio.run(pieces._project_native_posts([old, safe]))
         assert item['body'] == safe['body']
         assert ('saved_at' in item) == history
-    assert old['body'] == '三角晴代と明日どこ行こ。'
+    assert old['body'] == memo

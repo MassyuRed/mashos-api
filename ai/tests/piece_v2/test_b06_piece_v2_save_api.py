@@ -138,6 +138,20 @@ def _error(response, status, code):
     assert PRIVATE not in response.text
 
 
+def test_earlier_ready_preview_with_private_medical_detail_cannot_be_saved(harness):
+    import hashlib
+    from piece_v2_contract import reconstruct_piece_text
+
+    call, state = harness
+    row = state['row']
+    row['content_payload']['body_blocks'][1] = '父が明日から入院らしい'
+    row['piece_text'] = reconstruct_piece_text(row['content_payload'])
+    row['content_payload_hash'] = canonical_sha256_hex(row['content_payload'])
+    row['piece_text_hash'] = hashlib.sha256(row['piece_text'].encode()).hexdigest()
+    _error(call(), 422, 'PIECE_SAFETY_UNAVAILABLE')
+    assert state['posts'] == state['source'] == []
+
+
 def test_http_first_save_binds_current_source_tier_and_private_default(harness):
     call, s = harness
     response = call()
