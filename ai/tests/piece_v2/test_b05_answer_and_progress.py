@@ -1,4 +1,4 @@
-"""A Piece may contain the assignment, the answer and the actual outcome."""
+"""Keep assignment edits scoped to the words actually eligible for a Piece."""
 from hashlib import sha256
 
 import pytest
@@ -91,6 +91,12 @@ CASES = (
 def test_reported_progress_round_trip(saved_piece_visual_db, monkeypatch, consent, tier,
                                       focus, action, edited, diary):
     db = saved_piece_visual_db
+    if diary:
+        # An oversized diary must name its focus. The withheld event
+        # field is not a hint for choosing an arbitrary paragraph.
+        from cocolon_meaning_experience_engine.piece_source import long_piece_memo_span
+        assert long_piece_memo_span(BEFORE + focus + AFTER) is None
+        focus = '私が今回の記録に残したいのは、' + focus.removeprefix('私は').removesuffix('。') + 'ことです。'
     memo = BEFORE + focus + AFTER if diary else focus
     if diary:
         assert len(memo) > 420
@@ -98,17 +104,21 @@ def test_reported_progress_round_trip(saved_piece_visual_db, monkeypatch, consen
     record = dict(id='tasks-replies', memo=memo, memo_action=action, category=[category],
                   created_at=db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
                   emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
-    expected = edited or action
-    seen = _provider(monkeypatch, record['id'], [focus, action],
+    # The event field stays private even when it contains the answer to the request.
+    expected = focus
+    seen = _provider(monkeypatch, record['id'], [focus],
                      realization_profile=PROFILE, qwen9b=True)
     state = _prepare_saved_request(db, monkeypatch, record, tier=tier, receive_questions=False)
     consent(state['owner'])
     result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
     assert len(seen) == 1
     slots = seen[0]['prepared']['control']['field_slots']
-    assert [(s['field_path'], s['literal']) for s in slots.values()] == [('memo', focus), ('memo_action', action)]
+    assert [(s['field_path'], s['literal']) for s in slots.values()] == [('memo', focus)]
     detail = result['detail']
-    assert detail['content_payload']['body_blocks'] == [focus, expected]
+    assert detail['content_payload']['body_blocks'] == [expected]
+    assert action not in detail['piece_text']
+    if edited:
+        assert edited not in detail['piece_text']
     assert detail['piece_text'] == result['preview']['piece_text'] == '\n\n'.join(detail['content_payload']['body_blocks'])
     assert detail['visual_recipe']['aspect_ratio'] == '9:16'
     assert (result['original']['memo'], result['original']['memo_action']) == (memo, action)
