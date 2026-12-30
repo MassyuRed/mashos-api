@@ -212,6 +212,37 @@ _EXTRA = re.compile(r'宛名|おうちで過ご|言葉を交わさず|ただ並�
                     r'[0-9０-９一二三四五六七八九十百千]+(?:回|人|度|日|分|時間|年ぶり|年|か月|ヶ月|問|枚|冊|円|個)')
 
 
+# Godan verbs have distinct potential and passive forms. A shared stem
+# is not enough to treat being acted upon as the diarist's achievement.
+_PASSIVE = re.compile(r'([一-龥々]{1,6}[ぁ-ん]{0,2}?)([わかがさたなばまら])れ(?:た|て|まし|る|ず|な)')
+_POTENTIAL = dict(zip('わかがさたなばまら', 'えけげせてねべめれ', strict=True))
+_RESTRICTION = re.compile(r'(?:瞬間|一瞬|当時|当日|あの日|その日|その時|その間|時間帯|今|今日|午前|午後|朝|夜)(?:だけ|しか|に限)')
+_MENTAL = re.compile(r'恐れ|怖が|怯え|おびえ|恐怖|怖さ|怖か|怖い|こわい|憎ん|恨ん|嫉妬|劣等感|罪悪感|自己嫌悪')
+
+
+def _added_claim(line, fields):
+    # Only unquoted narration can license a new predicate. In particular
+    # another person's quoted fear does not establish the author's fear.
+    visible = _narration(line)
+    if visible is None:
+        return True
+    source = ' '.join(_narration(field) or '' for field in fields)
+    for verb in _PASSIVE.finditer(visible):
+        passive = verb[1] + verb[2] + 'れ'
+        potential = verb[1] + _POTENTIAL[verb[2]]
+        if passive not in source and re.search(re.escape(potential) + r'(?:た|て|まし|る|ず|な)', source):
+            return True
+    if any(item[0] not in source for pattern in (_MENTAL, _RESTRICTION)
+           for item in pattern.finditer(visible)):
+        return True
+    # A condition joining two details can quietly change what someone
+    # appreciated. Check the actual join instead of the topic words alone.
+    for cause in re.finditer(r'([一-龥々ァ-ヶー][ぁ-ん]{0,2})(?:だと、|だからこそ|のおかげで|のせいで)', visible):
+        if cause[0] not in source:
+            return True
+    return False
+
+
 def unsupported(text, current):
     import unicodedata
 
@@ -221,6 +252,8 @@ def unsupported(text, current):
     fields = [normalize(current.get(key) or '') for key in ('memo', 'memo_action')]
     source = ' '.join(fields)
     line = normalize(text)
+    if _added_claim(line, fields):
+        return True
     # An existing date on another event is not a date for this one.
     for match in re.finditer(r'(?:昨日|今日|今朝|昨夜|明日|先週|来週|先月|来月)の[一-龥々ァ-ヶ]', line):
         if match[0] not in source:
