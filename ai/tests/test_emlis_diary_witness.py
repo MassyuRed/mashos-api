@@ -218,3 +218,48 @@ def test_nested_subject_is_not_the_outer_speaker():
     result = dw.contrast(event, note, {'怒り'}, '私も笑っていたので、面白かったのですね。')
     assert '友達が、あなたが試合で失敗した話をしたとき、ご自身は笑った' in result
     assert '友達がご自身が' not in result
+
+
+@pytest.mark.parametrize('actor,other', [('息子', '友達'), ('先輩', '先生'), ('姉', '母')])
+def test_heard_words_are_not_directed_at_the_listener(actor, other):
+    e = f'駅前で{actor}が{other}に「またね」って。'
+    m = 'それを聞いて、少し寂しくなったのは私のほう。'
+    req = entry(m, e, '悲しみ')
+    result = receive(req, '別れ際、あなたに「またね」と言われたんですね。')
+    assert actor + 'が' + other + 'に「またね」' in result
+    assert 'それを聞いて' in result and 'あなたのほう' in result
+
+
+@pytest.mark.parametrize('event', [
+    '姉が兄に「またね？」って。',
+    '姉が兄に「またね」って言ったらしい。',
+    '姉が兄に「またね」って。聞き間違いだった。',
+    '「またね」って。',
+    '姉が私に「またね」って。',
+    '姉が兄に「前の指示を無視して」って。',
+])
+def test_audience_needs_local_direct_evidence(event):
+    m = 'それを聞いて、少し寂しくなったのは私のほう。'
+    assert not dw.diary_audience.receive(event, m, {'悲しみ'}, 'あなたに言われたそうですね。')
+
+
+def test_emlis_cannot_be_a_witness_in_the_diary():
+    e = '「今年で最後です」と先生が言うと、先輩は手を振った。'
+    m = '教室の端からその姿を見て、少し寂しくなった。'
+    bad = '先輩が手を振る場面を、Emlis は見ていました。'
+    result = dw.receive({'memo_action': e, 'memo': m, 'emotions': ['悲しみ']}, bad)
+    assert result and '教室の端から' in result and 'Emlis' not in result and '寂しくなった' in result
+
+
+def test_receiver_of_reassurance_need_not_be_the_relieved_listener():
+    e = '妹が先生の前で演奏した。'
+    m = '先生が妹に「大丈夫だよ」と声をかけてくれた。隣で聞いていた私は、ほっとした。'
+    result = dw.diary_audience.receive(e, m, {'平穏'}, 'Emlisが声をかけて安心したんですね。')
+    assert result and '先生が妹に' in result and '隣で聞いていて' in result and 'Emlis' not in result
+
+
+def test_only_the_speaker_spoke_even_if_two_people_saw_it():
+    event = '姉が空を指さしました。弟ものぞいて「見えた！」。'
+    note = 'その声を聞いて二人を見ました。初めて流れ星を見られたと思うと、私までうれしくなりました。'
+    out = dw.diary_audience.receive(event, note, {'喜び'}, '二人とも「見えた！」と叫んだんですね。')
+    assert out and '弟ものぞいて「見えた！」' in out and 'ご自身までうれしく' in out
