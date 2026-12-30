@@ -518,7 +518,7 @@ def _declined_offer(event, lines, moods, draft, rejected):
         outside = _narration(draft) or ''
         if (len(echoes) != 1 or echoes[0].text != turns[0].text
                 or not re.match('(?:と|って)(?:普通に|いつも通りに)?(?:声をかけ|話しかけ|言っ|聞い)', echoes[0].after)
-                or re.search('[?？]|(?:ます|です|ました|でした|ません)か(?:[。\s]|$)|教えて|聞かせて|ください', outside)
+                or re.search(r'[?？]|(?:ます|です|ました|でした|ません)か(?:[。\s]|$)|教えて|聞かせて|ください', outside)
                 or outside.count('でしょうか') > 1):
             return None
     feeling = 'ありがたかった' if 'ありがた' in lines[1] else 'うれしかった'
