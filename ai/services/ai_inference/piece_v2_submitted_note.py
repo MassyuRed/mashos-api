@@ -215,7 +215,7 @@ _GREETING = re.compile(
     rf'(?:[、，,]?{_SELF_ADDRESS})?[ー〜～っ]{{0,3}}')
 
 
-_FACE_END = re.compile(r'[\U0001F600-\U0001F64F]{1,3}$')
+_FACE_END = re.compile(r'(?:[\U0001F600-\U0001F64F☺🥱🥹🥰🤗🤩🥲🙂🙃🤔🫠🫡🫢🫣🥺]\uFE0F?){1,3}$')
 
 # An omitted subject before a result and an explicit first-person question
 # can each stand alone. Never strip an arbitrary prefix (it may name someone)
@@ -453,9 +453,11 @@ def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) 
         if not lines:
             return None
         creator = _CREATOR.match(lines[0])
-        emphatic = ((any(mark in raw for mark in '！？!?〜～')
-                      and all(_FACE_END.sub('', line).endswith(_STOPS) for line in lines)
-                     or 'おつかれ' in raw) and _written_reactions(lines))
+        # A closing face or one emphatic line can carry the whole reaction.
+        # Still require every line to be a reaction and screen the full text.
+        marked = ('おつかれ' in raw or any(_FACE_END.search(line) for line in lines)
+                  or (any(mark in raw for mark in '！？!?〜～') and any(line.endswith(_STOPS) for line in lines)))
+        emphatic = marked and _written_reactions(lines)
         preserve = (lines != original_lines or any(mark in raw for mark in (*_DOUBLE, '『', '“'))
                     or _FAMILY.search(raw) or _ADVERB.search(raw) or emphatic or _standalone_reaction(lines)
                     or _SUBMITTED_REACTION.fullmatch(raw.strip()))

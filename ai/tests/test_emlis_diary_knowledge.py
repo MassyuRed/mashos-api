@@ -7,6 +7,7 @@ import pytest
 from cocolon_meaning_experience_engine import diary_knowledge as k
 from cocolon_meaning_experience_engine.diary_resonance import receive
 from test_emlis_diary_dialogue import entry
+from test_emlis_receiving_news import natural_questions as natural_questions, qdb as qdb
 
 
 EVENT = '昨日、私が駅で歌っていたとき、父が改札から見ていたと、今朝、妹から聞いた。'
@@ -296,3 +297,112 @@ def test_only_an_exact_system_instruction_selects_a_new_diary_projection(event, 
     assert is_diary(messages)
     assert not is_diary([dict(messages[0], content=messages[0]['content'] + '別用途'), messages[1]])
     assert not is_diary([{'role': 'system', 'content': 'unchanged'}, messages[0]])
+
+
+_WORRY_EVENT = '夕方、仲間と電話で話した。先生が発表会の曲を変えるかもしれないと言っていたそうだ。'
+_WORRY_NOTE = '今の曲だって、やっと譜面を見ずに歌えるようになったところだ。本番まであと三回の練習で間に合うのかな。'
+
+
+def _single(event=_WORRY_EVENT, memo=_WORRY_NOTE):
+    return dict(record(event, memo), emotion_details=[dict(type='不安', strength='medium')])
+
+
+@pytest.mark.parametrize('bad', ['達成感がありますね。', 'すでに曲が変わったのですね。', '間に合いますよ。', '間に合うかどうか、気になりますね。'])
+def test_finished_work_can_be_context_for_an_unresolved_question(bad):
+    from cocolon_meaning_experience_engine.diary_attention import is_diary
+    current = _single()
+    guide = k.separate_voices(current)
+    assert is_diary(guide) and _WORRY_NOTE not in guide[0]['content']
+    assert json.loads(guide[1]['content'])['本人が最後に書いたこと'] == _WORRY_NOTE.split('。')[1]
+    reply = k.receive_pending(current, bad)
+    for span in ('やっと譜面を見ずに', '発表会の曲が変わるかもしれない', '本番まであと三回の練習で間に合うか'):
+        assert span in reply
+    assert not any(x in reply for x in ('達成感', '喜び', '間に合います', '確定', '変わった'))
+
+
+def test_time_left_belongs_to_the_unfinished_work():
+    current = _single('ようやく下書きが済んだ。仕様が変わるかもしれないと聞いた。',
+                      'やっと全員分できたところだ。あと二日しかない。書き直しが間に合うだろうか。')
+    reply = k.receive_pending(current, '書き直しが間に合うかどうか、気になりますね。')
+    assert '仕様が変わるかもしれない' in reply and 'あと二日で書き直しが間に合うか' in reply
+    assert 'あと二日でやっと' not in reply
+
+
+@pytest.mark.parametrize('extra', ['本当にうれしい。', 'やっとできて嬉しかった。', '先生が喜んだ。', '祖母が言っていた。',
+                                  'いったん訂正。', '「そうかな」と聞かれた。', '気持ちは書かないでください。'])
+def test_another_voice_or_feeling_stays_in_the_full_reading(extra):
+    current = _single(memo=extra + _WORRY_NOTE)
+    assert k._pending_prompt(current) is None
+    assert k.receive_pending(current, 'とても楽しみですね。') is None
+
+
+def test_keep_original_request_identity_when_a_free_diary_has_no_projection():
+    from cocolon_meaning_experience_engine.diary_attention import is_diary
+    event = '大家さんから連絡が来た。今度の日曜に、うちのベランダを少し見せてほしいそうだ。'
+    memo = '下の階に水でも漏れているんだろうか？　明るいうちに植木鉢をどけて、排水口のあたりを見てみよう。'
+    req = replace(entry(memo, event, '不安'), brief_free_turn=True, diary_attention=False)
+    messages = [{'role':'system', 'content':'original'}, {'role':'user', 'content':req.writer_material_json}]
+    assert k.focus(messages, req) is None
+    selected = replace(req, diary_attention=True)
+    projected = k.focus(messages, selected)
+    assert is_diary(projected) and json.loads(projected[1]['content'])['本人の言葉'] == memo
+    assert k.focus(messages, replace(selected, eius_reread=True)) is None
+    assert k.focus(messages, replace(selected, recipient_display_name_call='見本さん')) is None
+    for field in ('past_user_records', 'user_frame_feedback', 'current_answers', 'watashi_map_reception'):
+        payload = dict(json.loads(req.material_json), **{field: [{}]})
+        assert k.focus(messages, replace(selected, material_json=json.dumps(payload))) is None
+
+
+@pytest.mark.parametrize('tier', ['free', 'plus', 'premium'])
+def test_isolated_joy_must_not_displace_the_next_concern(tier, natural_questions, qdb, monkeypatch):
+    from test_emlis_receiving_news import _input, _replay, run
+    event = 'お店で今度、自分で考えたメニューを出してもらえることになった。'
+    memo = 'お店の黒板に載るの、ずっと憧れてた。うれしい。混む時間も手早く包めるかな。'
+    user, key = _input(natural_questions, qdb, tier, memo, event, ['仕事'])
+    moods = ['喜び', '不安']
+    details = [dict(type=m, strength='medium') for m in moods]
+    assert 'code' not in qdb.query('update public.emotions set emotions=$2,emotion_details=$3 where id=$1',
+                                   [key, moods, json.dumps(details)])
+    calls = []
+    owner = _replay(monkeypatch, 'うれしい気持ちを感じたのですね。Emlisも一緒に喜びたいです。', calls)
+    result = run(owner.start(user, key))
+    assert len(calls) == 1 and memo in json.dumps(calls, ensure_ascii=False)
+    assert result['state'] == 'COMPLETED'
+    text = result['current_observation']['text']
+    assert all(x in text for x in ('うれしい', '黒板', '手早く包めるか'))
+    assert result == run(owner.get(user, key))
+
+
+def test_open_question_preserves_the_qualification_and_the_following_detail():
+    shift = _single('やっと来週のシフトを組み終えた。', '土曜日は新人さんと私しかいない。予約が重なっても二人で回せるかな。')
+    assert '予約が重なっても二人で回せるか' in k.receive_pending(shift, '二人で回せるか気になりますね。')
+    move = _single('やっと明日の荷物をまとめ終えた。', '階段で机を持って曲がれるんだろうか。玄関の幅しか測ってない。')
+    assert '玄関の幅しか測っていない' in k.receive_pending(move, '測ったから大丈夫ですね。')
+    assert k._open_detail(dict(move, memo=move['memo'] + 'その後確認した。')) is None
+    other = dict(shift, memo='妹が帰ってきた。用意したのは妹かな。')
+    assert k._unfinished(other) is None
+    assert k._unfinished(dict(shift, emotion_details=[dict(type='不安', strength='strong')])) is None
+
+@pytest.mark.parametrize('prior,closing,anchor', [
+    ('何度も撮り直した甲斐があった。', '引き伸ばしても細かい線まで見えるかな。', '甲斐がありましたね'),
+    ('私もずっと会いたかった。', '昔みたいに話せるかな。', 'ずっと会いたかった'),
+])
+def test_only_the_first_event_has_happened(prior, closing, anchor):
+    current = dict(memo_action='今日、連絡があった。', memo=prior + 'うれしい。' + closing,
+                   emotions=['喜び', '不安'], emotion_details=[dict(type=x, strength='medium') for x in ('喜び', '不安')])
+    body = k.mixed_turn(current, '責任の重さに戸惑っているんですね。')
+    assert anchor in body and closing.removesuffix('かな。') + 'か' in body
+    assert '責任' not in body and '戸惑' not in body
+    assert k.mixed_turn(dict(current, memo='妹が' + current['memo']), '喜びですね。') is None
+    assert k.mixed_turn(dict(current, memo=current['memo'] + '翌日、解決した。'), '喜びですね。') is None
+
+@pytest.mark.parametrize('context,question,retain', [
+    ('説明するところだけ少し早口になった', '最後まで聞き取れるかな', 'だけ少し早口になった'),
+    ('箱が少し傾いていた気がする', '中身が片寄っていないかな', '傾いていた気がする'),
+    ('普段のことほど書き忘れていることがありそう', '初めての人に伝わるかな', 'ありそう'),
+    ('明日の朝は先輩と私しかいない', '混んでも二人で回せるかな', '先輩とお二人'),
+])
+def test_keep_constraint_without_turning_a_hunch_into_a_fact(context, question, retain):
+    current = _single('ようやく準備が一通り終わった。', context + '。' + question + '。')
+    text = k.receive_pending(current, '準備ができたことに達成感がありますね。')
+    assert retain in text and question.removesuffix('かな') in text and '達成感' not in text
