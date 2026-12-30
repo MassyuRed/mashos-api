@@ -349,7 +349,8 @@ def _compose_clauses(scene, event):
     tail = _TOPIC.sub('', back)
     if (re.fullmatch(r'[一-龥々ァ-ヶぁ-ん]{1,14}(?:から|で)', front)
             and look[0] in ('見ていた', '聴いていた', '聞いていた', '見てた', '聞いてた')
-            and _TOPIC.match(back) and len(_parts('memo_action', event)) == 1
+            and not front.endswith(('そうで', 'ようで', 'くて', 'なので', 'なくて', 'みたいで', 'ので', 'からで'))
+            and re.match(_SELF + 'は', back) and len(_parts('memo_action', event)) == 1
             and len(scene.acts) == 1 and scene.acts[0].person != '私'
             and not _PERSONAL.search(front + tail) and not _SUBJECT.search(tail)
             and (not tail or re.fullmatch(r'[^、。]{1,18}ないかと', tail))

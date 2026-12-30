@@ -396,3 +396,11 @@ def test_simultaneous_verb_cannot_move_the_act_to_the_distant_observer():
     reply = dw.receive(dict(memo_action=event, memo=memo, emotions=['不安']), bad)
     assert '姉が大きな箱を支えていた' in reply and '窓から見ていたあなたは' in reply
     assert not dw._conflicts(scene, '窓から見ていたあなたはひやひやしたのですね。', event + memo)
+
+
+def test_apparent_risk_is_not_a_location_and_emphasis_is_not_a_topic():
+    event = '弟が階段を駆け下りた。'
+    scene = dw.read(event, '転びそうで、見ていたこっちがヒヤヒヤした。', {'不安'})
+    assert '転びそうで、見ていて' in dw._compose(scene, event)
+    scene = dw.read(event, '後ろから見てた私までうれしくなっちゃった。', {'喜び'})
+    assert '見てたあなたは' not in dw._compose(scene, event)
