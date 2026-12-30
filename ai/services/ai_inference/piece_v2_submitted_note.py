@@ -453,7 +453,8 @@ def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) 
         if not lines:
             return None
         creator = _CREATOR.match(lines[0])
-        emphatic = ((any(mark in raw for mark in '！？!?〜～') and all(line.endswith(_STOPS) for line in lines)
+        emphatic = ((any(mark in raw for mark in '！？!?〜～')
+                      and all(_FACE_END.sub('', line).endswith(_STOPS) for line in lines)
                      or 'おつかれ' in raw) and _written_reactions(lines))
         preserve = (lines != original_lines or any(mark in raw for mark in (*_DOUBLE, '『', '“'))
                     or _FAMILY.search(raw) or _ADVERB.search(raw) or emphatic or _standalone_reaction(lines)
