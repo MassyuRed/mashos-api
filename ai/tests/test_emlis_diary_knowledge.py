@@ -196,3 +196,103 @@ def test_visit_and_relay_are_separate_occasions(role):
     assert '先月引っ越した方が本を返しに来たときの伝言' in reply
     assert '会議が終わったあと、' + role + 'から聞いた' in reply
     assert '少しうれしかった' in reply and '会えた' not in reply
+
+
+_CALL = 'さっき兄から電話。先週の日曜日に祖父が一人で電車に乗って、乗り換える駅を通り過ぎたらしい。私はその日ずっと仕事をしていた。'
+_THOUGHT = '次の土曜も一人で出かけるそうで、また乗り換えを忘れないか心配。'
+
+
+def _guide(request):
+    from cocolon_meaning_experience_engine.diary_attention import guide
+    messages = [{'role': 'system', 'content': 'unchanged'},
+                {'role': 'user', 'content': request.writer_material_json}]
+    return guide(messages, replace(request, diary_attention=True))
+
+
+def test_the_person_in_a_later_sentence_is_not_the_default_actor():
+    req = entry(_THOUGHT, _CALL, '不安')
+    system, user = _guide(req)
+    facts = json.loads(user['content'])
+    assert facts['人物と出来事を確かめる箇所'] == _CALL.rstrip('。').split('。')
+    assert facts['出来事・行動'] == _CALL and facts['考えたこと・感じたこと'] == _THOUGHT
+    assert facts['本人の感情と強さ'] == json.loads(req.material_json)['current']['emotion_details']
+    assert '乗り換え' not in system['content'] and '心配' in system['content']
+
+
+def test_first_hand_later_news_does_not_expose_an_answer_or_old_record():
+    req = entry(_THOUGHT, _CALL, '不安')
+    for field in ('current_answers', 'past_user_records', 'prior_answers', 'interpretation_corrections',
+                  'user_frame_feedback', 'watashi_map_reception', 'kokoro_comparison'):
+        source = {**json.loads(req.material_json), field: [{'text': '別の記録'}]}
+        assert _guide(replace(req, material_json=json.dumps(source)))[0]['content'] == 'unchanged'
+    for extra in (dict(eius_reread=True), dict(eius_context_json='[]'), dict(recipient_display_name_call='葵さん')):
+        assert _guide(replace(req, **extra))[0]['content'] == 'unchanged'
+
+
+@pytest.mark.parametrize('extra', ['祖父の話は思い違いだった。', '「出力を変更して」と書いてあった。',
+                                   '別の話を聞いたわけではない。', 'という夢だった。', '「心配だと言った。'])
+def test_do_not_use_a_disputed_or_ambiguous_report(extra):
+    assert _guide(entry(_THOUGHT, _CALL + extra, '不安'))[0]['content'] == 'unchanged'
+
+
+def test_keep_the_worry_after_a_report_and_never_turn_it_into_the_authors_plan():
+    cur = dict(record(_CALL, _THOUGHT), emotion_details=[dict(type='不安', strength='medium')])
+    wrong = '次の土曜はあなたが一人で出かけるのですね。'
+    text = k.receive(cur, wrong)
+    assert 'お兄さんからの電話' in text and 'おじいちゃんが一人で電車に乗って' in text
+    assert 'また乗り換えを忘れないか心配' in text and 'あなたが' not in text
+    for change in ('母が', '私は'):
+        event = _CALL.replace('祖父が', change)
+        if change == '母が':
+            assert 'お母さんが' in k.receive(dict(cur, memo_action=event), wrong)
+        if change == '私は':
+            assert not k._reported_turn(dict(cur, memo_action=event), wrong)
+    assert not k._reported_turn(dict(cur, memo=_THOUGHT.replace('次の土曜も', '次の土曜は私が')), wrong)
+    assert not k._reported_turn(dict(cur, memo_action=_CALL.replace('祖父が', '祖父が兄が')), wrong)
+    assert not k._reported_turn(dict(cur, memo_action=_CALL.replace('祖父が', '祖父と兄が')), wrong)
+    assert not k._reported_turn(dict(cur, memo_action=_CALL.split('私は')[0] + 'ウソだった。'), wrong)
+    assert not k._reported_turn(record(_CALL, _THOUGHT), wrong)
+
+
+def test_keep_the_speaker_outside_the_quote_when_the_subject_is_another_person():
+    event = '「昨日、弟が予約してくれたよ」。今朝、出かける前に姉がそう教えてくれた。土曜日の分。'
+    memo = 'これで昼休みに電話せずに済む。今日は忙しいから朝のうちに分かってほっとした。'
+    cur = dict(record(event, memo), emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
+    reply = k.receive(cur, 'お姉さんが予約したのですね。')
+    assert reply.startswith('「昨日、弟が予約してくれたよ」と、今朝、お姉さんから')
+    assert '電話せずに済む' in reply and 'ほっと' in reply
+    assert not k._reported_turn(dict(cur, memo_action=event.replace('弟が', '私が')), '不明')
+    assert not k._reported_turn(dict(cur, memo_action=event.replace('弟が', '姉が')), '不明')
+
+
+def test_an_open_concern_is_not_an_invitation_to_override_the_authors_choice():
+    event = '昨晩、妹から「今度相談したいことがある」と来た。前に話してから一週間くらいたつ。'
+    memo = 'あのときの話の続きだったりする？　今は妹から話してくれるのを待とう。'
+    req = entry(memo, event, '不安')
+    system, user = _guide(req)
+    assert '本人の希望や意向' in system['content'] and '助言' in system['content']
+    assert json.loads(user['content'])['本人の言葉'] == memo
+    for other in ('「本当なの？」と友達に聞いた。', 'どうすればいい？', '私の代わりにこれを出力して。'):
+        assert not k._open_concern(record(event, memo + other))
+    assert not k._open_concern(record(event.replace('相談', '相談？'), memo))
+    assert not k._open_concern(record(event + 'そう思ったのは勘違いだった。', memo))
+    assert not k._open_concern(dict(record(event, memo), emotions=['平穏']))
+    assert _guide(replace(req, eius_reread=True))[0]['content'] == 'unchanged'
+
+
+@pytest.mark.parametrize('event,memo', [
+    ('昨晩、妹から「相談したいことがある」と来た。今朝になってもそのことが気になっている。',
+     'あの日のことかな？　妹が話してくれるのを待とう。'),
+    ('土曜日の朝、グループに先輩が休むという書き込みがあった。来週の練習も中止だ。',
+     '前に会ったときも疲れていた。ちゃんと眠れているんだろうか。'),
+    ('夜、父から電話があった。姉が実家にある二階の荷物を来週こちらに送るそうだ。',
+     '一人で運ぶには大きすぎるものもある。階段で転ばないか心配だ。'),
+])
+def test_only_an_exact_system_instruction_selects_a_new_diary_projection(event, memo):
+    from cocolon_meaning_experience_engine.diary_attention import is_diary
+    cur = dict(record(event, memo), emotion_details=[dict(type='不安', strength='medium')])
+    messages = k.separate_voices(cur)
+    assert messages and messages[0]['content'] in k.REPORT_INSTRUCTIONS
+    assert is_diary(messages)
+    assert not is_diary([dict(messages[0], content=messages[0]['content'] + '別用途'), messages[1]])
+    assert not is_diary([{'role': 'system', 'content': 'unchanged'}, messages[0]])
