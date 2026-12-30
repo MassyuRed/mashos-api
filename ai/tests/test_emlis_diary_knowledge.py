@@ -185,3 +185,14 @@ def test_report_before_its_subject():
     p = k.read(record('今日のお昼、食堂で同僚が教えてくれたんだけど、先週の水曜、工場長が出張に行ったらしい。'))
     assert p.speaker == '同僚' and p.actions[0].person == '工場長'
     assert p.received == '今日のお昼' and p.occurred == '先週' and p.uncertain
+
+
+@pytest.mark.parametrize('role', ['店長', '先生', '先輩'])
+def test_visit_and_relay_are_separate_occasions(role):
+    from cocolon_meaning_experience_engine.diary_relay import recover
+    event = f'会議が終わってから{role}に呼ばれた。先月引っ越した方が本を返しに来て、「みんなによろしく伝えてください」って言ってたよ、と。前回は会えずじまいだった。'
+    q = entry('元気なんだと思ったら、少しうれしかった。', event, '喜び')
+    reply = recover(q, '声をかけてくれたのでしょうか。')
+    assert '先月引っ越した方が本を返しに来たときの伝言' in reply
+    assert '会議が終わったあと、' + role + 'から聞いた' in reply
+    assert '少しうれしかった' in reply and '会えた' not in reply
