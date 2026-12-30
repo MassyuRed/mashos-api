@@ -118,3 +118,63 @@ def test_rhetorical_question_keeps_its_reason_without_another_question():
     assert not recompose(entry('弟が' + memo, event, '怒り'), 'question_marker')
     assert not recompose(entry(memo + '先生に言われた。', event, '怒り'), 'question_marker')
     assert not recompose(replace(req, recipient_display_name_call='見本さん'), 'question_marker')
+
+
+@pytest.mark.parametrize('question', ['なんで謝るの', 'どうして私が片づけるわけ', '何で私のせいなの'])
+def test_an_earlier_protest_is_not_a_question_from_the_listener(question):
+    from cocolon_meaning_experience_engine.reply_recomposition import recompose
+
+    event = '発注の控えを確認した。'
+    memo = question + '？　あの時控えを見せればよかった。家に着いてからじわじわ腹が立ってきた。'
+    req = entry(memo, event, '怒り')
+    result = recompose(req, 'question_marker')
+    assert '見せればよかった' in result and '家に着いてから' in result and '？' not in result
+    assert not recompose(req, 'empty_reply')
+    for note in (memo + '実は違う。', memo.replace('見せればよかった', '見せた'),
+                 memo.replace('あの時', 'あの時友人が'), memo.replace('あの時', '弟はあの時')):
+        assert not recompose(entry(note, event, '怒り'), 'question_marker')
+
+
+@pytest.mark.parametrize('after', [
+    'いや、言い返さなくて正解だった。', '言い返さなくて良かった。', 'そう言っていたのは母。',
+    'そう思ってたのは姉。', 'って帰りに妹が言ってた。', 'と、帰りに姉が話した。',
+    'なんて父の独り言だった。', 'やっぱり撤回します。',
+])
+def test_a_later_attribution_or_reversal_changes_the_entire_thought(after):
+    from cocolon_meaning_experience_engine.reply_recomposition import recompose
+
+    memo = 'あの場で言い返せばよかった。' + after
+    current = case(memo)
+    assert not review(current, FALSE)
+    assert not receive(entry(memo, current['memo_action'], '怒り'), FALSE)
+    req = entry('なんで私が謝るの？' + memo, '控えを見た。', '怒り')
+    assert not recompose(req, 'question_marker')
+
+
+@pytest.mark.parametrize('words,claim', [
+    ('まだ匂いが消えていない', '匂いが消えていて'),
+    ('まだ荷物を片付けてない', '荷物を片付けていた'),
+    ('まだ二人分買う癖が抜けてない', '二人分買う癖が抜けていて'),
+])
+def test_duration_does_not_cancel_a_negative(words, claim):
+    note = words + '。もう三週間たつのに。'
+    request = entry(note, '棚を見た。', '悲しみ')
+    reply = receive(request, claim + '、寂しかったんですね。')
+    assert '三週間' in reply and 'まだ' in reply and 'ていない' in reply
+    assert not review(case(note, '悲しみ'), words + 'んですね。')
+    assert not review(case(note + '今はもう平気。', '悲しみ'), claim + '、寂しいですね。')
+
+
+def test_the_worried_outcome_and_the_unverified_favour_are_not_finished_events():
+    worry = '余裕があると思ってた。本番で焦ったら、音が聞こえなくなりそう。'
+    draft = '緊張して音が聞こえなくなりましたね。'
+    result = receive(entry(worry, '発表会の準備をした。', '不安'), draft)
+    assert '本番で焦ったら' in result and 'なくなりそう' in result
+    assert not review(case(worry, '不安'), '本番で聞こえなくなりそうなんですね。')
+    assert not review(case(worry.replace('焦ったら', '焦って'), '不安'), draft)
+    favour = '先週も運んでくれたの？ずっと弟だと思ってた。会ったらお礼を言おう。'
+    said = '先週も運んでくれたんですね。'
+    result = receive(entry(favour, '玄関に箱があった。', '喜び'), said)
+    assert 'くれたのか' in result and '会ったらお礼' in result
+    assert not review(case(favour, '喜び'), '先週も運んでくれたのか気になったんですね。')
+    assert not review(case(favour.replace('の？', 'んだ。'), '喜び'), said)

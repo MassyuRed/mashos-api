@@ -27,6 +27,12 @@ _ADDED = re.compile(
     r'本心|心の奥|心から|胸に刺|胸が締|心を動か|本当の気持ち|強さ|何よりも大切|大切にして|大切な一歩|'
     r'成長|これからも|きっと|間違いなく|はず|家族全員|皆さんも|中程度|中くらい|medium|一緒に出勤')
 _AGAIN = re.compile(r'やっぱり|後から|あとから|そのあと|その後|結局|今は|実は|やめた|やり直|もういい|そんなこと|と思わな|思ってな|思わない')
+# A full stop can precede the attribution or the writer's withdrawal
+# of a thought. Never stop reading at the end of the conditional.
+_REFRAMED = re.compile(
+    r'^(?:いや(?:[、,。]|$)|ううん|なんて|って|と[、,]?[^。、]{0,24}(?:が|は|も).{0,10}(?:言|話|書|つぶや|呟))|'
+    r'なくて(?:正解|よかった|良かった)|(?:そう|そういうことを)?(?:言って|思って|話して|書いて)い?たの(?:は|が)|'
+    r'の発言|の独り言|と言い直|取り消|撤回|訂正|そうは思|とは思って|違った|間違いだった')
 _WISH = re.compile(r'(?:「([^「」]{1,32})」|([^「」、]{1,26}))(?:って|と)(?:言い|伝え|話し|返し|答え)たかった(?:なあ?)?$')
 _UNSAID = re.compile(r'(?:言え|言わ|伝えられ|伝え|話せ|返せ|答えられ)なかった')
 _ALLEGED = re.compile(r'言い返(?:され|し[たて])|言われ|言えた|伝えた|伝わった|後悔しているはず|気持ちに応えて')
@@ -58,7 +64,8 @@ def _looking_back(event, lines, mood):
             continue
         if re.search(r'ほしかった|くれれば|なら|たら|っていう|と言う|って聞|[がはも]言えば|誰か|[がは]先に|[がは]もっと', p.text):
             continue
-        if any(_AGAIN.search(s.visible) or _BACK.search(s.visible) for s in lines[i+1:]):
+        if any(_AGAIN.search(s.visible) or _BACK.search(s.visible) or _REFRAMED.search(s.visible)
+               for s in lines[i+1:]):
             continue
         if re.search(_PERSON + r'(?:が|は|も|なら)', p.text) or _AGAIN.search(p.text):
             continue
@@ -82,6 +89,12 @@ def _looking_back(event, lines, mood):
         if (_TIME.match(p.text) and not re.search(_PERSON, p.text) and not (i and re.search('と[はも]?思|が$|は$|に$|って$|なら$', lines[i-1].text))
                 and not re.search('が|誰|ほかの人|みんな|全員|はず|って|しか|ほしかった|たほう', p.text)):
             if mood == '怒り':
+                if i == len(lines) - 2:
+                    later = lines[-1].text
+                    if re.fullmatch(r'(?:帰って(?:きて)?から|家に着いてから|今になって|時間が経ってから|思い出すと)'
+                                    r'、?(?:どんどん|だんだん|じわじわ|余計に|また)?'
+                                    r'(?:腹が立ってきた|腹が立つ|悔しくなってきた|むかむかしてきた|イライラしてきた)', later):
+                        return f'{later}んですね。「{p.text}」という悔しさが伝わってきます。'
                 return f'「{p.text}」と振り返っているんですね。悔しさが伝わってきます。'
             if mood == '悲しみ' and not re.search('なければ|ないで|しなけれ', p.text):
                 if i == 0 and len(lines) == 2:
@@ -204,6 +217,45 @@ def _remove_overreach(draft, raw, lines):
         return first + stop
 
 
+def _changed_state(lines, mood, draft):
+    """Check agreement before inferring a change of state.
+
+    Require both an intact predicate and a change in its assertion in
+    the proposed reply. A shared noun, or a synonym alone, is insufficient.
+    """
+    if not 2 <= len(lines) <= 3 or any(_narration(p.text) != p.text for p in lines):
+        return None
+    if any(_REFRAMED.search(p.visible) or re.search(
+            r'後で|訂正|違った|その後|実際|今は|うそ|冗談|だっけ|でも今|言われ|と思ったけど', p.visible) for p in lines):
+        return None
+    first, last = lines[0].text, lines[-1].text
+    if mood == '悲しみ' and len(lines) == 2:
+        # The elapsed time does not imply that the state has changed.
+        still = re.fullmatch(r'まだ、?([^、]{2,24}?)([一-龥][ぁ-ん]{0,5}[てで])い?ない(?:んだ)?', first)
+        elapsed = re.fullmatch(r'(?:もう)?([0-9０-９一二三四五六七八九十半]{1,3}(?:日|週間|か月|ヶ月|年))(?:も)?(?:たつ|経つ|経った|たった)のに(?:なあ?)?', last)
+        if (still and elapsed and not re.search(_PERSON + r'|思って|言って|って聞|かも|なら|もし|だれ|誰', first)
+                and not re.search(r'[てで]い?な|ません|わけ|かもしれ|とは限', draft)
+                and re.search(re.escape(still[2]) + r'(?:い(?:て|る|た|ま)|る|た)', draft)):
+            return f'もう{elapsed[1]}経つのに、まだ{still[1]}{still[2]}いないんですね。その「まだ」が切なく響きます。'
+    if mood == '不安' and len(lines) == 2:
+        # Compare the actual outcome verb with the prospective one. Do not
+        # promote a consequence of a future condition into the day's result.
+        later = re.fullmatch(r'((?:本番|次|明日|今度|来週|来月|当日).{1,28}(?:たら|だら))、?(.{0,14}?)([一-龥][ぁ-ん]{0,5}なくな)りそう(?:です)?', last)
+        if (later and re.search(r'と思って(?:い)?た$', first) and not re.search(_PERSON + r'|実は|じゃな|ほかの人|誰', first + last)
+                and re.search(re.escape(later[3]) + r'(?:りまし|った|って)', draft)
+                and not re.search(r'そう|かも|たら|だら|不安|心配|思うと|どうか', draft)):
+            return f'{later[1]}、{later[2]}{later[3]}りそうで、不安なんですね。'
+    if mood == '喜び' and len(lines) == 3:
+        # A question about a past favour is not a second confirmed event.
+        who = re.fullmatch(r'(?:えっ?、)?((?:昨日|おととい|一昨日|前回|先週|この前)も)(.{1,14}[てで]くれた)の', first)
+        thanks = re.fullmatch(r'((?:帰ってき|会え|会っ|見かけ|戻ってき)たら)、?お礼を?言おう', last)
+        if (who and thanks and not re.search(_PERSON + r'|なら|たら|もし|誰|って聞', who[2])
+                and re.fullmatch(r'(?:ずっと)?' + _PERSON + r'だと思って(?:い)?た', lines[1].text)
+                and re.search(re.escape(who[1] + who[2]) + r'(?:んです|のです|のは|こと)', draft)
+                and not re.search(r'のか|かも|だろう|かな|誰か|どなた|でしょう', draft)):
+            return f'{who[1]}{who[2]}のか、気になったんですね。{thanks[1]}お礼を言おうという気持ちが伝わります。'
+
+
 def review(current, draft):
     event, memo = (current.get(key) or '' for key in ('memo_action', 'memo'))
     moods = current['emotions']
@@ -221,8 +273,8 @@ def review(current, draft):
     if not 1 <= len(lines) <= 4:
         return None
     added = any(m[0] not in raw for m in _ADDED.finditer(draft))
-    result = None
-    if moods[0] in ('怒り', '悲しみ', '不安') and (added or _ALLEGED.search(draft) or len(draft) > 115):
+    result = _changed_state(lines, moods[0], draft)
+    if not result and moods[0] in ('怒り', '悲しみ', '不安') and (added or _ALLEGED.search(draft) or len(draft) > 115):
         result = _looking_back(event, lines, moods[0])
     if not result and moods == ['不安'] and (added or len(draft) > 130):
         result = _uncertain(lines)
@@ -281,6 +333,15 @@ def recover_intent(current):
         return _checked(f'「{intention[1]}」と伝えたかったんですね。'
                         f'「{reading[1]}」という意味にも聞こえたかもしれないと思うと、気になりますね。', current)
     if current['emotions'] == ['怒り']:
+        # The question is a protest in the reflection, not a request for
+        # an answer. Recover an independently written alternative only.
+        lines = _parts('memo', memo)
+        if (2 <= len(lines) <= 4 and _narration(event) == event
+                and not _REPORTED.search(memo) and not re.search('らしい|言われ|と聞|聞いた|とのこと|と話|そうです|でしたか', raw)
+                and re.fullmatch(r'(?:なんで|何で|どうして|なぜ)[^。！？!?]{2,42}(?:の|なの|わけ|のさ|んだ|のよ)', lines[0].text)
+                and re.search(r'[?？]', memo) and _TIME.match(lines[1].text) and _BACK.search(lines[1].text)):
+            if result := _checked(_looking_back(event, lines, '怒り'), current):
+                return result
         why = re.fullmatch(
             r'(?:ていうか|というか|だって|そもそも)?、?([^「」、。?!？！]{1,20}?(?:わかんない|分かんない|わからない|分からない|できない|出来ない|知らない))'
             r'(?:から|ので)(習い|学び|練習し|教わり|聞き|相談し|質問し)に来て(?:い)?る(?:んですけど|んだけど|のに)[?？]{1,4}', memo)
