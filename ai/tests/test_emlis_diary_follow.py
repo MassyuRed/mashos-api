@@ -152,3 +152,22 @@ def test_mentioning_the_wish_does_not_license_the_opposite_desire():
     line = reply('また残業かと笑うしかなかった。せめて今日は一緒に夕食を食べたかったな。', ['悲しみ'],
                  '残業を心待ちにしていたんですね。一緒に夕食を食べたかった思いもあったのですね。')
     assert line and '一緒に夕食' in line and '心待ち' not in line
+
+
+@pytest.mark.parametrize('index', [0, 1, 2])
+@pytest.mark.parametrize('mood,point,ending', [
+    ('喜び', '途中で迷いながらも自分でやり直せた', 'のがうれしい'),
+    ('平穏', '好きなところで休んでいいんだ', 'と思うと安心した'),
+    ('悲しみ', '来年からは一緒に通えない', 'のがさみしい'),
+])
+def test_explicit_appraisal_stays_with_its_whole_clause(index, mood, point, ending):
+    lines = ['明日は日曜日だ', 'もう日が暮れた']
+    lines.insert(index, point + ending)
+    memo = '。'.join(lines) + '。'
+    received = reply(memo, [mood])
+    assert received and point in received and '日曜日' not in received and '暮れた' not in received
+
+
+@pytest.mark.parametrize('other', ['でも違った', '元に戻れないのが寂しい', '明日も行けるのが嬉しい'])
+def test_do_not_reduce_competing_points_to_the_first_or_last_one(other):
+    assert not reply('久しぶりに自分でやれたのがうれしい。' + other + '。', ['喜び'])
