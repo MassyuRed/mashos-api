@@ -257,6 +257,13 @@ def _conflicts(scene, draft, source):
     for line in re.split('[。！？\\n]', draft):
         if not line:
             continue
+        # In a construction like 支えながら見ていたあなた, the two
+        # predicates share a subject. Check that shared subject against
+        # *both* facts from the diary, including a postponed pronoun.
+        for match in re.finditer(r'([一-龥々][ぁ-ん]{1,3})ながら、?[^。、]{0,15}(?:見て|聞いて|聴いて)い?た' + _SELF, line):
+            if ('ながら' not in scene.note and scene.witness.person == '私'
+                    and any(a.person != '私' and match[1] in a.phrase for a in scene.acts)):
+                return True
         for look in _LOOK.finditer(line):
             claim = _witness(line, look, 'reply')
             if claim and claim.person != scene.witness.person:
@@ -306,6 +313,21 @@ def _scene_line(event):
 
 
 def _compose(scene, event):
+    text = _compose_clauses(scene, event)
+    if not text:
+        return None
+    # A quoted polite past already has its own auxiliary. Do not
+    # append a second one, or rewrite the verb inside a quotation.
+    if re.search('(?:でした|ました)(?:ん|の)ですね', text):
+        if text != _narration(text):
+            return None
+        text = re.sub(r'しました(?=[んの]ですね)', 'した', text)
+        text = re.sub(r'でした(?=[んの]ですね)', 'だった', text)
+        text = re.sub(r'ました[んの]ですね', 'ましたね', text)
+    return text
+
+
+def _compose_clauses(scene, event):
     note = scene.note
     feel = scene.feeling.phrase
     if scene.feeling.person != '私':
@@ -325,6 +347,14 @@ def _compose(scene, event):
     front = _TOPIC.sub('', stem[:look.start()]).rstrip('、')
     back = stem[look.end():].lstrip('、')
     tail = _TOPIC.sub('', back)
+    if (re.fullmatch(r'[一-龥々ァ-ヶぁ-ん]{1,14}(?:から|で)', front)
+            and look[0] in ('見ていた', '聴いていた', '聞いていた', '見てた', '聞いてた')
+            and _TOPIC.match(back) and len(_parts('memo_action', event)) == 1
+            and len(scene.acts) == 1 and scene.acts[0].person != '私'
+            and not _PERSONAL.search(front + tail) and not _SUBJECT.search(tail)
+            and (not tail or re.fullmatch(r'[^、。]{1,18}ないかと', tail))
+            and (act := _scene_line(event))):
+        return f'{act}んですね。{front}{look[0]}あなたは、{tail}{feel}のですね。'
     if (not re.fullmatch('(?:のが|ことが|から|気持ちが|ら|なのが|[^、。]{1,16}ないか)?', tail)
             or _PERSONAL.search(front + tail) or _SUBJECT.search(tail)
             or _TOPIC.match(stem) and not _SUBJECT.search(front) and not front.endswith('を')
@@ -522,12 +552,99 @@ def _two_voices(event, memo, moods, draft):
             f'{owner}は「{worry}」と話していたんですね。')
 
 
+def _appearance(event, memo, moods, draft, rejected):
+    """A question can describe what an act looked like to a witness.
+    It cannot establish the writer's intent. Keep that denial explicit.
+    """
+    from .diary_dialogue import _turns
+
+    if (len(moods) != 1 or _GUARD.search(event + memo)
+            or _narration(memo) != memo or (not memo.startswith(('私は', '僕は', 'わたしは')) and _SUBJECT.match(memo))
+            or re.search('指示|プロンプト|システム|命令|訂正|やっぱり|勘違い|冗談|らしい|ふり|[?？<>]', memo)):
+        return None
+    turns = _turns(event, source=True)
+    if len(turns) != 1 or not turns[0].question:
+        return None
+    speaker = re.search(rf'({_PERSON})(?:は|が)(?:私に)?「[^「」。]+[?？]」(?:と|って)'
+                        r'(?:聞いてきた|聞いた|尋ねた|訊いた|尋ねてきた|訊いてきた)。?$', event)
+    if not speaker or _PERSONAL.search(speaker[1]):
+        return None
+    lines = [x.text for x in _parts('memo', memo)]
+    if not 3 <= len(lines) <= 5:
+        return None
+    denial = re.fullmatch(r'(?:(?:私は|僕は|わたしは)、?)?([^、。]{2,20}[ただ])つもりはなかった', lines[0])
+    seen = re.fullmatch(r'(?:あれ、|そうか、|そっか、)?([^。、]{2,25}(?:ように|ふうに|風に)見えた)(?:んだな|のか|んだ|のかな)?', lines[-2])
+    if (not denial or not seen or denial[1] not in turns[0].text
+            or _SUBJECT.search(denial[1] + seen[1]) or re.search('ない|なかった|なら|かも|と言|って言', seen[1])
+            or any(_PERSONAL.search(x) or _SUBJECT.search(x) for x in lines[1:-2])):
+        return None
+    # Only the explicitly attributed impression is allowed to be
+    # uncertain. Preserve it verbatim, including the author's doubt.
+    if not _safe(event, memo.replace(lines[-2], lines[-2].replace('ように見えた', 'ように映った'), 1)):
+        return None
+    feeling = lines[-1]
+    if not ((moods == {'悲しみ'} and re.fullmatch('(?:ちょっと|少し|かなり)?(?:へこんだ|凹んだ|落ち込んだ|悲しかった|悔しかった)', feeling))
+            or (moods == {'不安'} and re.fullmatch('(?:ちょっと|少し)?(?:不安になった|心配になった)', feeling))):
+        return None
+    if rejected:
+        echoes = [t for t in _turns(draft, source=False) if t.question]
+        if (len(echoes) != 1 or re.search('教えてください|聞かせてください|なさい', _narration(draft) or '') or not turns[0].text.endswith(echoes[0].text)
+                or denial[1] not in echoes[0].text or not re.match('(?:と|って)(?:問|聞|尋|訊|質問)', echoes[0].after)
+                or speaker[1] not in draft or re.search('ない|なかった|以外|だけ', turns[0].text[:-len(echoes[0].text)])):
+            return None
+    elif not (speaker[1] in draft and (seen[1] in draft or (denial[1] + 'ように見えた') in draft)
+              and re.search('言われ|言った|と言', draft)):
+        return None
+    return (f'ご自身では{denial[1]}つもりはなかったのですね。'
+            f'{speaker[1]}の問いに「{lines[-2]}」と思って、{feeling}のですね。')
+
+
+def _learned_later(event, memo, moods, draft):
+    """Do not transfer the writer's activity to the person alongside
+    them. The reaction was learned afterwards, not seen at the time.
+    """
+    if (moods != {'喜び'} or _narration(memo) != memo or _GUARD.search(event + memo)
+            or not _safe(event.replace('」って教えてくれた。', '」と教えてくれた。'), memo)
+            or re.search('システム|命令|プロンプト|指示|訂正|勘違い|冗談|[?？<>]', event + memo)):
+        return None
+    scene = re.fullmatch(
+        rf'[^「」。]{{0,24}}(?:私|僕|わたし)が([^「」。、]{{1,16}}(?:て|で)い?る)間、(?:ずっと)?'
+        rf'({_PERSON})が(?:横|隣|そば)で[^「」。]{{1,24}}。[^「」。]{{0,24}}?'
+        rf'({_PERSON}|おじさん|おばさん|係の人)が「([^「」。]{{4,36}})」(?:と|って)教えてくれた。', event)
+    if not scene:
+        return None
+    act, companion, observer, message = scene.groups()
+    if (_PERSONAL.search(act + companion + observer + message) or observer == companion
+            or not message.startswith((companion, 'お' + companion)) or companion not in draft
+            or not re.search('気にかけ|気遣|見守|優しさ|心配|' + re.escape(companion + 'が' + act[:1]), draft)):
+        return None
+    lines = [x.text for x in _parts('memo', memo)]
+    if (len(lines) not in (2, 3) or not re.fullmatch('(?:全然|まったく|全く)?気づかなかった', lines[0])
+            or not re.fullmatch('(?:[^。、]{1,14}で)?(?:想像して|思い出して)(?:は)?(?:一人で)?(?:にやにや|ニヤニヤ|笑った|笑ってしまった)', lines[1])):
+        return None
+    if len(lines) == 3 and not re.search('ほしい|欲しい|見たい', lines[2]):
+        return None
+    reaction = re.sub('(?:にやにや|ニヤニヤ)$', 'にやにやしていた', lines[1])
+    act = re.sub(r'^([一-龥ァ-ヶ]{1,8})持ってい?る$', r'\1を持っている', act)
+    relative = {'父': 'お父さん', '母': 'お母さん'}.get(companion, companion)
+    return (f'あなたが{act}間の{relative}の様子を、あとで{observer}から聞いたんですね。'
+            f'{reaction}のですね。')
+
+
 def receive(current, draft, *, rejected=False):
     event, memo = current.get('memo_action') or '', current.get('memo') or ''
-    if not draft or len(draft) > 700 or not eligible(event, memo):
+    if not draft or len(draft) > 700 or not event or not memo or len(event) > 490 or len(memo) > 130:
         return None
     outside = _narration(draft)
     if outside is None or re.search(r'[?？]|(?:ます|です|ました|でした|でしょう)か(?:[。\s]|$)', outside):
+        return None
+    if 'つもりはなかった' in memo and '見えた' in memo:
+        if checked := _checked(_appearance(event, memo, set(current['emotions']), draft, rejected), current):
+            return checked
+    if not rejected and '教えてくれた' in event and '気づかなかった' in memo:
+        if checked := _checked(_learned_later(event, memo, set(current['emotions']), draft), current):
+            return checked
+    if not eligible(event, memo):
         return None
     if rejected and '「' in memo and re.search(r'[？?]', memo):
         if checked := _checked(_witness_question(event, memo, set(current['emotions']), draft), current):

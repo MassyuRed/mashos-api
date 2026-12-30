@@ -338,3 +338,61 @@ def test_hearing_that_someone_asked_is_not_evidence_of_an_agreement():
     result = dw._recorded_contrast(event, memo, {'怒り'}, draft)
     assert result and '兄は「もう葵に頼んだ」と答えた' in result and '決まった' not in result
     assert not dw._recorded_contrast(event, memo.replace('葵', '緑'), {'怒り'}, draft)
+
+
+_DENIAL = '断ったつもりはなかった。返事を考えていた。諦めたように見えたんだな。少し落ち込んだ。'
+_QUESTION = '後輩が「昨日の帰り、どうして断ったんですか？」と聞いてきた。'
+_REPORT = '後輩に「どうして断ったんですか？」と聞かれたんですね。'
+
+
+def test_what_an_action_looked_like_is_not_an_intention():
+    result = dw.from_reported_question(entry(_DENIAL, _QUESTION), _REPORT)
+    assert result and '断ったつもりはなかった' in result and '後輩の問い' in result
+    assert '諦めたように見えたんだな' in result and '？' not in result
+
+
+@pytest.mark.parametrize('memo,event,draft', [
+    (_DENIAL.replace('断った', '帰った'), _QUESTION, _REPORT),
+    (_DENIAL.replace('少し落ち込んだ', '落ち込まなかった'), _QUESTION, _REPORT),
+    (_DENIAL, _QUESTION, _REPORT + 'なぜですか？'),
+    (_DENIAL, _QUESTION, _REPORT.replace('後輩', '姉')),
+    (_DENIAL, _QUESTION.replace('後輩', '私'), _REPORT),
+    (_DENIAL.replace('返事を考えていた', '兄が断った'), _QUESTION, _REPORT),
+])
+def test_conflicting_speech_cannot_be_reconstructed(memo, event, draft):
+    assert not dw._appearance(event, memo, {'悲しみ'}, draft, True)
+
+
+def test_person_alongside_did_not_perform_the_writers_act():
+    event = '私がマイクを持っている間、母が隣で笑っていた。先生が「お母さんも歌ってたよ」と教えてくれた。'
+    memo = '全然気づかなかった。帰り道で思い出して笑った。'
+    draft = '母がマイクを持っていたんですね。'
+    result = dw.receive(dict(memo_action=event, memo=memo, emotions=['喜び']), draft)
+    assert result and 'あなたがマイクを持っている間' in result and '先生から聞いた' in result
+    assert not dw._learned_later(event.replace('私が', '兄が'), memo, {'喜び'}, draft)
+
+
+def test_mixed_register_keeps_one_polite_ending_per_clause():
+    event = '兄が鞄を棚に置きました。'
+    memo = '兄が鞄を下ろすのを見てほっとしました。'
+    scene = dw.read(event, memo, {'平穏'})
+    assert scene
+    reply = dw._compose(scene, event)
+    assert '置きましたね。' in reply and 'ほっとしたのですね。' in reply
+
+
+def test_other_quoted_phrases_are_never_echoed_as_new_claims():
+    reply = dw.from_reported_question(entry(_DENIAL, _QUESTION), _REPORT + '「もう話さない」という意味ですね。')
+    assert reply and '話さない' not in reply
+    assert not dw._appearance(_QUESTION, _DENIAL, {'悲しみ'}, _REPORT + '「なぜ？」と聞いた。', True)
+
+
+def test_simultaneous_verb_cannot_move_the_act_to_the_distant_observer():
+    event = '姉が大きな箱を支えていた。'
+    memo = '窓から見ていた私は、落ちないかとひやひやした。'
+    bad = '箱を支えながら、窓から見ていたあなたはひやひやしたのですね。'
+    scene = dw.read(event, memo, {'不安'})
+    assert scene and dw._conflicts(scene, bad, event + memo)
+    reply = dw.receive(dict(memo_action=event, memo=memo, emotions=['不安']), bad)
+    assert '姉が大きな箱を支えていた' in reply and '窓から見ていたあなたは' in reply
+    assert not dw._conflicts(scene, '窓から見ていたあなたはひやひやしたのですね。', event + memo)
