@@ -209,6 +209,9 @@ def receive(request, draft: str) -> str | None:
     from .diary_moments import receive as read_moments
     from .diary_roles import receive as read_roles
     from .diary_witness import receive as read_witness
+    from .diary_knowledge import receive as read_knowledge
+    if not getattr(request, 'recipient_display_name_call', None) and (scene := read_knowledge(current, draft)):
+        return scene
     if scene := read_witness(current, draft):
         return scene
     if paired := read_roles(request, draft):

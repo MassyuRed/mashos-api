@@ -196,6 +196,9 @@ def focus_messages(messages, request):
     if any(material.get(k) for k in ('past_user_records', 'prior_answers', 'interpretation_corrections',
                                       'user_frame_feedback')):
         return messages
+    from .diary_knowledge import focus as knowledge_focus
+    if focused := knowledge_focus(messages, request):
+        return focused
     from .spoken_words import messages as conversation_messages
     if focused := conversation_messages(material):
         return focused
