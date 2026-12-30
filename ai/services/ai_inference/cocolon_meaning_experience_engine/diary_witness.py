@@ -10,6 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 import re
 
+from . import diary_audience
 from .diary_alignment import _GENERIC, _GUARD, _parts
 from .diary_attention import _bound_source, _narration
 from .diary_follow import _checked
@@ -58,7 +59,7 @@ _TOPIC = re.compile(rf'^{_SELF}{_CASE}、?')
 def eligible(event, memo):
     return bool(event and memo and len(event) <= 490 and len(memo) <= 130
                 and (((_LOOK.search(memo) or _LOOK.search(event)) and _AFFECT.search(memo))
-                     or viewpoint_candidate(event, memo)))
+                     or viewpoint_candidate(event, memo) or diary_audience.candidate(event, memo)))
 
 
 def _name(word):
@@ -329,6 +330,10 @@ def receive(current, draft, *, rejected=False):
         return None
     if rejected and not _reported(event, draft):
         return None
+    if not rejected:
+        heard = diary_audience.receive(event, memo, set(current['emotions']), draft)
+        if checked := _checked(heard, current):
+            return checked
     scene = read(event, memo, set(current['emotions']))
     if not scene:
         if not rejected:
