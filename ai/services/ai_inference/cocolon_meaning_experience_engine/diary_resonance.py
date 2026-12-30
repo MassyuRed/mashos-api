@@ -208,6 +208,9 @@ def receive(request, draft: str) -> str | None:
     from .diary_link import read
     from .diary_moments import receive as read_moments
     from .diary_roles import receive as read_roles
+    from .diary_witness import receive as read_witness
+    if scene := read_witness(current, draft):
+        return scene
     if paired := read_roles(request, draft):
         return paired
     return (_exchange(request, draft) or _checked(read(current, draft), current)

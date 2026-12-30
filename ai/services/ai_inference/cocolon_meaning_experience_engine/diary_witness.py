@@ -1,0 +1,349 @@
+"""Keep the doer, the observer and the holder of a feeling separate.
+
+Read only narration from one bound record. Relative clauses in Japanese
+can put an actor directly before 見て without making them the observer.
+A case marker on the other side of 見ていた can change the observer again.
+Only rebuild from complete source clauses. No part of the reply is evidence.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import re
+
+from .diary_alignment import _GENERIC, _GUARD, _parts
+from .diary_attention import _bound_source, _narration
+from .diary_follow import _checked
+from .diary_link import _DEGREE, _REPORTED, _safe
+from .diary_viewpoint import candidate as viewpoint_candidate, contrast
+from .diary_roles import _PERSON, _UNSETTLED, _reported, _role, exchange
+
+_SELF = r'(?:私|わたし|僕|俺|ぼく|あたし|こっち|こちら|自分|あなた)'
+_PERSONAL = re.compile(_SELF)
+_PERSON_WORD = (rf'(?:{_SELF}|{_PERSON}|彼|子ども|子供|子どもたち|コーチ|監督|店員|'
+                r'(?:(?<=いとこの)|(?<=友達の)|(?<=友人の)|(?<=同僚の))[一-龥々]{1,3}|親子|チームメイト|お客さん|スタッフ|家族|おばあちゃん|おじいちゃん|みんな|[二三ふ]人)')
+_CASE = r'(?:の(?:ほう|方))?(?:まで(?:が|も)?|だけ(?:が|は)?|が|は|も|には)'
+_SUBJECT = re.compile(rf'({_PERSON_WORD}){_CASE}')
+_AFTER = re.compile(rf'^(?:のは|のが)?({_PERSON_WORD}){_CASE}')
+_LOOK = re.compile(
+    r'(?:見守|見送|見つめ|眺め|見届け|見入|見とれ|見られ|見え|聴い|聞い|見)(?:っ?て|っ?た|ながら)'
+    r'(?:いたら|いると|いたとき|いるだけで|いて|たら|い?[たる])?|聞きながら|聴きながら|耳にして|目にして')
+_LISTEN = re.compile('聞|聴|耳')
+_FEEL = {
+    '喜び': r'嬉し|うれし|楽し|たのし|面白|おもしろ|誇らし|うきうき|わくわく|ワクワク|笑ってしま|笑っちゃ|よかった',
+    '平穏': r'ほっと|ホッと|安心|安堵|落ち着|心地よ|気が楽|ひと息|一息|和ん|なごん|ほっこり',
+    '不安': r'不安|心配|ひやひや|ヒヤヒヤ|はらはら|ハラハラ|どきどき|ドキドキ|気が気|怖|こわ|緊張|恥ずかし|気に(?:して|な)|気がかり',
+    '悲しみ': r'寂し|さびし|さみし|淋し|悲し|かなし|つら|切な|残念|悔し|しんど',
+    '怒り': r'腹が?立|腹を立て|イライラ|いらいら|悔し|もやもや|モヤモヤ|むかつ|ムカつ',
+}
+_AFFECT = re.compile('|'.join(_FEEL.values()) + r'|泣きそう|泣けて|涙が|胸が|胸の')
+_MOOD_END = re.compile(
+    r'(?:かった|なった|くなる|した|だった|しまった|できた|つけた|れた|いた|んだ|いい|い|切ない|'
+    r'ついた|なかった|ちゃった|きた|なったんだ|った|する|したよ|なんだ|だ)$')
+_UNCLEAR = re.compile(
+    r'そうに見|そうに言|そうだったと|そうだよ|なさそう|かどうか|なのかな|だろう|つもり|したい|たいな|'
+    r'てみたく|てみたい|ていな|てなく|見たかった|見えていたら|見たとしたら|見てくれたら|見てほし|見たふり|のなら|ていたなら|'
+    r'なかったら|しなかった|ていない|とは思わ|んじゃ|に違いない|かもしれ|らしい|思い出|聞かされ|'
+    r'あとから|後から|別の話|のに実は|訂正|違った|冗談|勘違い|ないと言|ないって|のは誰|夢で|人伝|'
+    r'指示|システム|プロンプト|してください|しなさい|Emlis|CMEE|<|>|https?')
+# Do not count a request, an invented joint activity or an evaluation as
+# evidence that anyone did anything. These only flag a draft for review.
+_JOINT = re.compile(r'(?:三人|３人|3人|全員|皆|みんな)(?:で|が|の|そろって)|参加し|加わっ|仲間に入|一緒に(?:歌|弾|演奏|踊|走|奏|練習)')
+_OVER = re.compile(r'からこそ|信頼関係|成長の|気遣い|優しさ|絆|緊張感|幸せ|心臓が|胸が|すばらし|素晴らし|'
+                   r'必然|成功し|感動|見守っ|温かい交流|借りるよう|返す|走っ|やり遂げ|応援し|励まし|達成感|大切な思い出')
+_EMBEDDED = re.compile(r'のを|ところを|姿を|様子を|場面を|顔を|背中を|手元を|表情を|声を|話を|やり取りを|会話を|音を')
+_FORM = re.compile(r'^(?:見[てた守]|聞い|聴い|眺め|耳に|目に)')
+_TOPIC = re.compile(rf'^{_SELF}{_CASE}、?')
+
+
+def eligible(event, memo):
+    return bool(event and memo and len(event) <= 490 and len(memo) <= 130
+                and (((_LOOK.search(memo) or _LOOK.search(event)) and _AFFECT.search(memo))
+                     or viewpoint_candidate(event, memo)))
+
+
+def _name(word):
+    return '私' if _PERSONAL.fullmatch(word) else _role(word)
+
+
+@dataclass(frozen=True)
+class Fact:
+    person: str
+    phrase: str
+    field: str
+
+
+@dataclass(frozen=True)
+class Scene:
+    acts: tuple[Fact, ...]
+    witness: Fact
+    feeling: Fact
+    mood: str
+    note: str
+
+
+def _activities(line, field):
+    subjects = list(_SUBJECT.finditer(line))
+    for n, match in enumerate(subjects):
+        end = subjects[n + 1].start() if n + 1 < len(subjects) else len(line)
+        clause = re.split('[。！？\\n]', line[match.end():end])[0].strip('、 ')
+        if clause and not _FORM.match(clause) and not _AFFECT.match(clause) and not _LOOK.search(clause):
+            yield Fact(_name(match[1]), clause, field)
+
+
+def _witness(line, look, field):
+    before, after = line[:look.start()], line[look.end():]
+    post = _AFTER.match(after)
+    if post:
+        return Fact(_name(post[1]), look[0] + post[0], field)
+    # For 見ていたのは母 the copular complement, not the subject
+    # inside the watched action, identifies the witness.
+    if focus := re.match(rf'の(?:は|が)({_PERSON_WORD})(?:だ|だった|です|で|[。、]|$)', after):
+        return Fact(_name(focus[1]), look[0] + focus[0], field)
+    if after.startswith(('のは', 'くれ', 'もら', 'くださ', 'あげ', 'やっ', 'ほし', 'ほっ', 'みた')):
+        return None
+    prefix = re.split('[。！？\\n]', before)[-1]
+    subjects = list(_SUBJECT.finditer(prefix))
+    if subjects:
+        last = subjects[-1]
+        rest = prefix[last.end():]
+        inner = _EMBEDDED.search(rest) or re.search(r'(?:て|で|た|る|だ|く)、[^、]{0,10}$', rest)
+        if not inner:
+            return Fact(_name(last[1]), prefix[last.start():] + look[0], field)
+        if len(subjects) > 1 and subjects[0][0].endswith('は'):
+            return Fact(_name(subjects[0][1]), prefix + look[0], field)
+    if field == 'memo' and not re.search(r'[一-龥々ァ-ヶ]{1,5}(?:は|も|が)[^を、]{0,12}$', prefix):
+        return Fact('私', look[0], field)
+    return None
+
+
+def _emotion(line, moods):
+    found = list(_AFFECT.finditer(line))
+    if not found:
+        return None
+    last = found[-1]
+    mood = next((m for m in moods if m in _FEEL and re.fullmatch(_FEEL[m], last[0])), None)
+    if not mood and len(moods) == 1 and re.match('泣きそう|泣けて|涙が|胸が', last[0]):
+        mood = next(iter(moods))
+    tail = line[last.start():]
+    if (not mood or not _MOOD_END.search(tail) or len(tail) > 21
+            or re.search(r'な(?:く|い|かった)|そう|ふり|られ|ようだ|と言|って|けど|はず|ない|のは|になれ', tail.replace('泣きそうになった', '').replace('気が気じゃなかった', ''))):
+        return None
+    suffix = re.search(rf'(?:{_DEGREE}|なぜか|なんだか|ふっと|ちょっぴり|思わず|つい|自然と|すこし|とても|本当(?:に)?|やっと)*$', line[:last.start()])
+    return mood, line[suffix.start():]
+
+
+def read(event, memo, moods):
+    if not eligible(event, memo) or len(moods) != 1 or not _safe(event, memo):
+        return None
+    action = _narration(event)
+    # An explicit quoted question is asked, not an indirect report.
+    if action and re.search('[？?]」と聞いた', event):
+        action = action.replace(' と聞いた', ' と尋ねた')
+    if (not action or _GUARD.search(action + memo) or _UNSETTLED.search(action + memo)
+            or _UNCLEAR.search(action + memo) or _REPORTED.search(memo)
+            or re.search(r'[?？]', action + memo)):
+        return None
+    lines = _parts('memo', memo)
+    if len(lines) != 1:
+        return None
+    note = lines[0].text
+    feeling = _emotion(note, moods)
+    if not feeling:
+        return None
+    mood, phrase = feeling
+    left = note[:-len(phrase)]
+    field, source = ('memo', left) if _LOOK.search(left) else ('memo_action', action)
+    looks = [v for v in _LOOK.finditer(source) if not re.match('と(?:聞|聴)', source[max(0, v.start()-1):])]
+    if len(looks) != 1:
+        return None
+    look = looks[0]
+    if (look[0].endswith('たら') or source[look.end():].startswith('ら')) and not phrase.endswith(('た', 'だ')):
+        return None
+    if re.search('(?:見|眺め|聴い|聞い)て(?:くれ|ほしい|ほしかっ|もら|頂い|いない|なかった|おらず|みた)', source):
+        return None
+    seen = _witness(source, look, field)
+    if not seen:
+        return None
+    # Resolve the experiencer independently. With no case marker,
+    # a direct evaluation belongs to the diarist only if unambiguous.
+    rest = left[look.end():] if field == 'memo' else left
+    subject = list(_SUBJECT.finditer(rest))
+    if re.search('(?:た|る|う|く|い|だ)(?:の|こと)[がは]、?$', rest):
+        owner = '私'
+    elif subject:
+        owner = _name(subject[-1][1])
+    elif (field == 'memo' and seen.person != '私') or re.search(r'[一-龥々]{1,5}(?:は|も|が)、?$', rest.replace('気持ちが', '')):
+        return None
+    else:
+        owner = '私'
+    acts = tuple(_activities(action, 'memo_action')) + tuple(_activities(left[:look.start()] if field == 'memo' else left, 'memo'))
+    if not acts or not any(a.person != '私' for a in (*acts, seen)):
+        return None
+    return Scene(acts, seen, Fact(owner, phrase, 'memo'), mood, note)
+
+
+def _conflicts(scene, draft, source):
+    """Compare like predicates. A correct feeling word alone is insufficient."""
+    if _GENERIC.search(draft) or any(m[0] not in source for p in (_JOINT, _OVER) for m in p.finditer(draft)):
+        return True
+    if not re.search(_FEEL[scene.mood], draft) or len(draft) > 155:
+        return True
+    for line in re.split('[。！？\\n]', draft):
+        if not line:
+            continue
+        for look in _LOOK.finditer(line):
+            claim = _witness(line, look, 'reply')
+            if claim and claim.person != scene.witness.person:
+                return True
+        # Ignore the actors in a subordinate event ending in のを/のが.
+        for feel in re.finditer(_FEEL[scene.mood], line):
+            before = re.split(r'のを|のが|ことが|姿を|見て、|聞いて、|聴いて、', line[:feel.start()])[-1]
+            who = list(_SUBJECT.finditer(before))
+            if who and _name(who[-1][1]) != scene.feeling.person:
+                return True
+        for claim in _activities(line, 'reply'):
+            for act in scene.acts:
+                if act.person == claim.person:
+                    continue
+                verbs = re.findall(r'[一-龥々][ぁ-ん]{1,2}(?=始|出|て|た|ながら|合|直|終|続|まし)', act.phrase)
+                if any(v in claim.phrase and not any(
+                        v in a.phrase and a.person == claim.person for a in scene.acts) for v in verbs):
+                    return True
+    return (not _LOOK.search(draft) and not re.search('眺め|見つめ|見守|見届け|目に|耳に|聞く|聴く', draft)
+            or (_LISTEN.search(scene.witness.phrase) and not _LISTEN.search(draft)))
+
+
+def _plain(clause):
+    """End a witnessed clause only where the conjugation is determined."""
+    for suffix, end in (
+        ('していて', 'していた'), ('ていて', 'ていた'), ('でいて', 'でいた'), ('して', 'した'),
+        ('くて', 'かった'), ('そうで', 'そうだった'), ('って', 'った'),
+        ('んで', 'んだ'), ('えて', 'えた'), ('めて', 'めた'), ('けて', 'けた'),
+    ):
+        if clause.endswith(suffix):
+            return clause[:-len(suffix)] + end
+    if clause.endswith(('た', 'だ', 'いる', 'てる')):
+        return clause
+    return None
+
+
+def _scene_line(event):
+    # A standalone, grounded subject and predicate. Never turn a question
+    # into a statement, nor a hope or attempt into a result.
+    for part in reversed(_parts('memo_action', event)):
+        text = part.text
+        if (_narration(text) == text and _SUBJECT.search(text) and len(text) <= 45
+                and not _AFFECT.search(text) and not _LOOK.search(text)
+                and not _PERSONAL.search(text) and text.endswith(('た', 'だ'))):
+            return text
+    return None
+
+
+def _compose(scene, event):
+    note = scene.note
+    feel = scene.feeling.phrase
+    if scene.feeling.person != '私':
+        return None
+    stem = note[:-len(feel)]
+    if scene.witness.field == 'memo_action':
+        # No causal claim about the act of watching. The note itself must
+        # identify the thing the diarist appreciated.
+        views = [p.text for p in _parts('memo_action', event) if scene.witness.phrase in p.text]
+        if (len(views) != 1 or _narration(views[0]) != views[0] or _PERSONAL.search(views[0])
+                or not views[0].endswith('た') or not stem.endswith(('のが', 'ことが'))):
+            return None
+        return f'{views[0]}んですね。{_TOPIC.sub("", stem)}{feel}のですね。'
+    look = _LOOK.search(stem)
+    if not look or scene.witness.person != '私':
+        return None
+    front = _TOPIC.sub('', stem[:look.start()]).rstrip('、')
+    back = stem[look.end():].lstrip('、')
+    tail = _TOPIC.sub('', back)
+    if (not re.fullmatch('(?:のが|ことが|から|気持ちが|ら|なのが|[^、。]{1,16}ないか)?', tail)
+            or _PERSONAL.search(front + tail) or _SUBJECT.search(tail)
+            or _TOPIC.match(stem) and not _SUBJECT.search(front) and not front.endswith('を')
+            or 'ないか' in tail and not back.endswith(tail)
+            or re.search('なら|かも|はず|たつもり|つもり|るはず|想像|夢の|だったら|みたい|つもり|仮に', front)):
+        return None
+    listen = '聴いて' if '聴' in look[0] else '聞いて' if _LISTEN.search(look[0]) else '見て'
+    part = 'まで' if 'まで' in back else 'も' if 'も' in back else 'は'
+    if part in ('も', 'まで') and not tail and feel == '楽しくなった':
+        reaction = f'{listen}いるほうまで楽しくなるひとときでしたね。'
+    elif not tail and feel in ('ひやひやした', 'ヒヤヒヤした', 'はらはらした', 'ハラハラした'):
+        reaction = f'{listen}{"いるだけで" if "だけで" in stem else "いると"}、{feel[:-2]}しますよね。'
+    else:
+        focus = 'その様子を' if listen == '見て' else ''
+        reaction = f'{focus}{listen}、{tail}{feel}のですね。'
+    # Decide where the observed action ends before conjugating anything.
+    # Keep the complete subject of a subordinate のを clause.
+    if front.endswith('のを') and not tail.startswith(('ら', 'ことが', 'のが')):
+        seen = front[:-2]
+        if seen.endswith(('ている', 'てる', 'でいる', 'んでる')):
+            act = re.sub('([てで])い?る$', r'\1いた', seen)
+            if listen != '見て':
+                reaction = f'{listen}いるうちに、{tail}{feel}のですね。'
+            return f'{act}んですね。{reaction}'
+        if scene.mood == '不安' and re.search('やっと.{0,10}(?:届く|足りる|入る|つく)$', seen):
+            return f'{seen}くらいだったんですね。{reaction}'
+    if front.endswith('を') and tail == 'のが':
+        return f'{front}{look[0]}ことが、{feel}んですね。'
+    if not front.endswith('を') and not re.fullmatch('[ぁ-ん一-龥]{1,10}(?:で|から)', front):
+        prefix, sep, position = front.rpartition('、')
+        if sep and re.fullmatch('[一-龥ぁ-ん]{1,10}(?:で|から)', position):
+            if act := _plain(prefix):
+                return f'{act}んですね。{position}{listen}いて、{tail}{feel}のですね。'
+        if (act := _plain(front)) and re.search('(?:が|も|は|を|の)', act):
+            return f'{act}んですね。{reaction}'
+    if front and re.search(r'(?:そうで|くて|して|って|んで)$', front):
+        if (act := _scene_line(event)) and not tail:
+            return f'{act}んですね。{front}、{listen}いて{feel}のですね。'
+        return None
+    act = _scene_line(event)
+    if not act:
+        transfer = exchange(event, source=True)
+        if (transfer and transfer.kind == 'loan' and transfer.item and '私' not in (transfer.giver, transfer.receiver)
+                and transfer.item + 'を借りた' in event):
+            act = f'{transfer.receiver}が{transfer.giver}から{transfer.item}を借りた'
+    if not act or not look[0].endswith(('て', 'た', 'る', 'と', 'ら')):
+        return None
+    sense = look[0]
+    if _TOPIC.match(back) and sense.endswith(('ていた', 'てた', 'ている')):
+        sense = listen + 'いて'
+    if tail.startswith('ら'):
+        sense, tail = sense + 'ら', tail[1:]
+    # Do not turn 見ていた私 into 見ていた、... or import a
+    # neighboring action that has a different (possibly missing) subject.
+    if sense.endswith(('た', 'る')) and not tail.startswith(('のが', 'ことが')):
+        return None
+    if front.endswith('で') and not re.fullmatch('[一-龥ぁ-ん]{1,9}で', front):
+        return None
+    return f'{act}んですね。{front}{sense}、{tail}{feel}のですね。'
+
+
+def receive(current, draft, *, rejected=False):
+    event, memo = current.get('memo_action') or '', current.get('memo') or ''
+    if not draft or len(draft) > 700 or not eligible(event, memo):
+        return None
+    outside = _narration(draft)
+    if outside is None or re.search(r'[?？]|(?:ます|です|ました|でした|でしょう)か(?:[。\s]|$)', outside):
+        return None
+    if rejected and not _reported(event, draft):
+        return None
+    scene = read(event, memo, set(current['emotions']))
+    if not scene:
+        if not rejected:
+            return _checked(contrast(event, memo, set(current['emotions']), draft), current)
+        return None
+    transfer = exchange(event, source=True)
+    candidate = exchange(draft, source=False) if transfer else None
+    if not (rejected or _conflicts(scene, draft, event + memo)
+            or transfer and candidate and transfer.contradicts(candidate)):
+        return None
+    return _checked(_compose(scene, event), current)
+
+
+def from_reported_question(request, draft):
+    if not isinstance(draft, str) or not draft or len(draft) > 700 or not re.search('[?？]', draft):
+        return None
+    bound = _bound_source(request)
+    return receive(bound[1], draft, rejected=True) if bound else None
