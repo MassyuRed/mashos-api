@@ -2598,9 +2598,13 @@ class EmlisThreadService:
             respectful = address_recipient(candidate)
             if (initial_final and not history_line and not correcting and not current_only
                     and not has_reply_history and not t.get('latest_answer_event_id')
-                    and (material.diary_attention or material.brief_free_turn)):
-                from cocolon_meaning_experience_engine.diary_follow import suggest
-                alternative = suggest(material, respectful.text)
+                    and (material.diary_attention or material.brief_free_turn or (
+                        not t['issued_count'] and not t['data'].get('natural_question_stop')
+                        and material.meaning_profile and material.writer_material_json
+                        and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS))):
+                from cocolon_meaning_experience_engine.diary_follow import review, suggest
+                reader = suggest if material.diary_attention or material.brief_free_turn else review
+                alternative = reader(material, respectful.text)
                 if alternative and alternative != respectful.text:
                     try:
                         respectful = validate_reply(replace(respectful, text=alternative), material,

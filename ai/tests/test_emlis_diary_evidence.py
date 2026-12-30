@@ -82,3 +82,45 @@ def test_tentative_ending_is_not_a_decision_or_a_new_prompt():
         assert not suggest(replace(request, material_json=json.dumps({'current': source, key: ['record']})), draft)
     source['memo'] += '追記'
     assert not suggest(replace(request, material_json=json.dumps({'current': source})), draft)
+
+
+def _intensity_request(memo, strength='weak', mood='喜び'):
+    writer = _writer(memo, '今日はずっと楽しみにしていた合唱の練習に行った。練習後、別のグループで歌っている友達と一緒に駅まで歩いた。')
+    record = writer['records'][0]
+    record['metadata'].update(emotions=[mood], emotion_details=[{'type': mood, 'strength': strength}])
+    source = {**record['metadata'], **{f['field_path']: f['text'] for f in record['active_fields']}}
+    return NaturalReplyInput('test', json.dumps({'current': source}), writer_material_json=json.dumps(writer))
+
+
+@pytest.mark.parametrize('degree', ['ちょっと', 'ほんの少し', 'ちょっぴり', '少しだけ'])
+@pytest.mark.parametrize('claim', ['弱々しい喜び', 'とても大きな喜び', '気弱な人でも嬉しい'])
+def test_preserve_the_written_degree_not_a_personality_or_exaggeration(degree, claim):
+    from cocolon_meaning_experience_engine.diary_follow import review
+
+    memo = '明日の帰りも同じ道を通る。自分から話しかけられるようになったのが' + degree + 'うれしい。'
+    request = _intensity_request(memo)
+    draft = claim + 'という心情が伝わってきました。'
+    line = review(request, draft)
+    assert degree + 'うれしい' in line and claim not in line
+    assert not review(request, '「' + claim + '」と書いてくださったんですね。')
+    assert not review(request, '少しずつ話しかけられるようになってうれしいんですね。')
+    assert not review(_intensity_request(memo, 'strong'), draft)
+    assert not review(replace(request, eius_reread=True), draft)
+    assert not review(_intensity_request('「' + memo + '」と友達に言われた。'), draft)
+
+
+@pytest.mark.parametrize('time', ['朝', '夜', '午後'])
+def test_period_attached_to_a_group_is_not_the_time_of_a_conversation(time):
+    from cocolon_meaning_experience_engine.diary_follow import review
+
+    memo = '覚えてくれて嬉しい。' + time + 'の担当の話で「うん」とうなずいて、少し仲間に近づいた気がした。'
+    draft = time + 'の会話が嬉しかったんですね。'
+    result = review(_intensity_request(memo, 'strong'), draft)
+    assert '少し仲間に近づいた気がした' in result and time not in result
+    assert not review(_intensity_request(memo.replace('の担当', 'の会話'), 'strong'), draft)
+
+
+def test_keep_the_user_appraisal_separate_from_a_wish():
+    result = repair(_entry('次はどこへ行こう。と思っていたけど、ふたりで川辺を歩く帰り道が好きだったんだなあ。',
+                           moods=('悲しみ',)), '二人で出かけたかったんですね。')
+    assert '帰り道が好きだった' in result and '出かけたかった' not in result

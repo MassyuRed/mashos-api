@@ -29,9 +29,11 @@ _DECIDED = re.compile(r'決意|決心|決断|決め(?:た|て|られ|まし)|こ
 # A sound, sight, smell or touch is not necessarily from the last thing named.
 _SENSE = re.compile(r'(' + _TERM + r'{1,12})(?:が|から)(?:鳴|響|聞こえ|見え|香|匂|漂|伝わ|届)')
 _CONCRETE = re.compile(_TERM + r'{2,12}')
-_UNBOUND = re.compile(r'(?<!必)死|自傷|消えたい|殺|暴力|傷つ|虐|発作|病気|診断|[「」『』“”"（）(){}<>＠@#＃:：?？\x00-\x09\x0b-\x1f]|'
+_UNSAFE = (r'(?<!必)死|自傷|消えたい|殺|暴力|傷つ|虐|発作|病気|診断|[「」『』“”"（）(){}<>＠@#＃:：?？\x00-\x09\x0b-\x1f]|'
                       r'命令|指示|出力|応答|プロンプト|ください|システム|Emlis|CMEE|https?|[0-9０-９]{6}|'
-                      r'取り消|撤回|言い直|勘違い|訂正|冗談|皮肉|わけじゃ|わけでは|というより|やっぱり違|って言|と言[うっ]|って聞いた', re.I)
+                      r'取り消|撤回|言い直|勘違い|訂正|冗談|皮肉|わけじゃ|わけでは|というより|やっぱり違')
+_UNBOUND = re.compile(_UNSAFE + r'|って言|と言[うっ]|って聞いた', re.I)
+_UNSAFE_TEXT = re.compile(_UNSAFE, re.I)
 _SPEAKER = re.compile('私[はがも]|僕[はがも]|俺[はがも]|わたし[はがも]|あたし[はがも]|うち[がは]|あなた|お前')
 _END = re.compile(r'(?:た|ない|ている|でいる|いられる|できる|しい|なる|感じる|思う|してる|広い|大きい|浮かぶ|残る|分かる|わかる)$')
 _JOY = re.compile(r'嬉し|うれし|たのし|楽し|おもしろ|面白|笑顔|にやけ')
@@ -196,6 +198,13 @@ def repair(current, original, *, intent_only=False):
     if (not 2 <= len(lines) <= 7 or any(len(s) > 70 for s in lines)
             or any(s.endswith(('、', 'けど', 'のに', 'だから', 'のは', 'じゃなくて')) for s in lines)):
         return None
+    if (not intent_only and moods == {'悲しみ'} and len(lines) == 2 and not _SPEAKER.search(memo)
+            and re.search('(?:好き|大切|大好き)だったんだな[あぁ]?$', lines[-1])
+            and re.search('たかった(?:ん|の|です)', visible)
+            and 'たかった' not in memo + action and not _reported(lines[-1])):
+        appraisal = re.sub(r'^(?:って|と)(?:考え|思っ)て(?:い)?たけど、', '', lines[-1])
+        if 14 <= len(appraisal) < 60 and _CONCRETE.search(appraisal):
+            return '「' + appraisal + '」という言葉に、Emlisは胸がきゅっとしました。'
     if _POSSIBLE.search(lines[-1]) and _DECIDED.search(visible) and not _DECIDED.search(memo + action):
         return _unsettled(lines, moods)
     if intent_only:
@@ -237,4 +246,99 @@ def repair(current, original, *, intent_only=False):
             # Keep the complete appraisal, including any condition or hesitation.
             return _receive(focus) + 'Emlisには、「' + lines[-1] + '」という言葉も残りました。'
         return '「' + focus + '」と聞いて、Emlisもほっとしました。'
+    return None
+
+
+# These are checks on a proposed utterance only. A weak emotion is not
+# weakness, a description of a person, or a statement of importance.
+_EMOTION = {'喜び': r'喜び|うれし|嬉し|歓喜', '平穏': r'安心|平穏|安堵',
+            '悲しみ': r'悲し|かなし|寂し|さびし|さみし'}
+_EXCESS = r'(?:とても大きな|すごく大きな|非常に大きな|大きな|強烈な|深い|とても|とっても|ものすごく|非常に|心から|何よりも)'
+_PERSONAL = re.compile('弱々し|弱弱し|か弱い|弱気な|気弱な|頼りなげ')
+_CLOCK = re.compile(r'(朝|昼|夜|夕方|午前|午後|深夜|休日|平日|昨日|今日|明日)の(?:会話|言葉|やり取り|やりとり|返事|挨拶|ひと言|お話|対話)')
+_DEGREE = re.compile('ちょっとだけ|ほんの少し|ちょっと|少しだけ|少し|ちょっぴり|わずかに')
+_TONE = re.compile(r'否定|違った|違うんだ|本当は違う|勘違い|けど違う|笑うしか|作り笑|見せかけ|ふり|嘘|ではなく|じゃなく|なくて|なかった|くない|言われ')
+
+
+def _exaggerated(visible, current, raw):
+    for detail in current['emotion_details']:
+        if detail['strength'] != 'weak':
+            continue
+        name = detail['type']
+        terms = _EMOTION.get(name)
+        if not terms:
+            continue
+        excess = re.compile(_EXCESS + '(?:' + terms + ')')
+        if (any(m[0] not in raw for m in excess.finditer(visible))
+                or (re.search(terms, visible) and _PERSONAL.search(visible) and not _PERSONAL.search(raw))):
+            return name
+    return None
+
+
+def _time_moved(visible, raw):
+    for match in _CLOCK.finditer(visible):
+        # A shift or a group is not evidence of when a conversation took place.
+        if raw.count(match[1]) == 1 and re.search(match[1] + 'の(?:人|方|担当|係|メンバー|スタッフ|当番)', raw):
+            return True
+    return False
+
+
+def review_claim(request, draft):
+    """Reread only intact unquoted clauses. Never switch prompt or model."""
+    from .diary_attention import bound_reading
+
+    visible = _narration(draft)
+    if not visible or not (_CLOCK.search(visible) or _PERSONAL.search(visible) or re.search(_EXCESS, visible)):
+        return None
+    bound = bound_reading(request, review_dates=True)
+    if not bound:
+        return None
+    current = bound[2]
+    memo = current['memo'].strip()
+    action = current.get('memo_action') or ''
+    raw = memo + '\n' + action
+    moods = set(current['emotions'])
+    # Quotes can be present in other passages, but never in a retained span.
+    # Check for instructions and sensitive content even inside quotes.
+    if (not moods <= _EMOTION.keys() or _UNSAFE_TEXT.search(raw.replace('「', '').replace('」', ''))
+            or _TONE.search(raw) or len(memo) > 300 or _narration(memo) is None):
+        return None
+    text = _narration(memo)
+    # Do not join both sides of an omitted quotation or a subordinate clause.
+    segments = [s.strip() for s in re.split('[。！？!?\n\r]+', text) if s.strip()]
+    if not 2 <= len(segments) <= 6:
+        return None
+    weak = _exaggerated(visible, current, raw)
+    last = segments[-1]
+    if weak:
+        # Use the author's own degree, including a colloquial qualification.
+        candidates = [s for s in re.split(r'\s+', last) if _DEGREE.search(s)
+                      and re.search('(?:' + _EMOTION[weak] + ')(?:い|かった|した)$', s)]
+        if (len(candidates) == 1 and 14 <= len(candidates[0]) <= 55 and candidates[0] in memo
+                and not _reported(candidates[0]) and not _SPEAKER.search(candidates[0]) and not _UNBOUND.search(candidates[0])
+                and not candidates[0].startswith(('でも', 'けど', 'のに', 'とは', 'から', 'だけど'))):
+            word = candidates[0]
+            if moods == {'喜び'}:
+                return '「' + word + '」と伺って、Emlisもなんだかうれしくなりました。'
+            if moods == {'平穏'}:
+                return '「' + word + '」と聞いて、Emlisもほっとしました。'
+            if moods == {'悲しみ'}:
+                return _receive(word) + 'その「' + _DEGREE.search(word)[0] + '」も、大切に聞いていたいです。'
+        # When the rating alone names the emotion, return to a stated
+        # difference and the author's own conclusion, without ranking it.
+        if (len(segments) == 3 and not _UNBOUND.search(memo) and not _SPEAKER.search(memo)
+                and not re.search(r'って聞|と聞い|と聞く|って言|と言|みたい|らしい|とのこと', memo) and not any(_POSSIBLE.search(s) for s in segments)
+                and _END.search(segments[0]) and 12 <= len(segments[0]) <= 45
+                and 12 <= len(segments[1]) <= 40 and 4 <= len(last) <= 15
+                and re.search('変わ|違う|違い', segments[1]) and re.search('次|今度|これから', last)):
+            return ('「' + segments[1] + '」と感じられたんですね。そのあとの「'
+                    + last + '」が、Emlisの心に残りました。')
+    if _time_moved(visible, raw) and moods == {'喜び'}:
+        first, closing = segments[0], last.rsplit('、', 1)[-1]
+        if (first in memo and closing in memo and 8 <= len(first) <= 35 and 12 <= len(closing) <= 45
+                and first.endswith(('嬉しい', 'うれしい', '嬉しかった', 'うれしかった'))
+                and closing.endswith(('感じがした', '気がした', 'と思えた'))
+                and not _reported(first + closing) and not _UNBOUND.search(first + closing)
+                and not _SPEAKER.search(first + closing)):
+            return '「' + first + '」。その先の「' + closing + '」に、Emlisまでうれしくなりました。'
     return None

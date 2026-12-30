@@ -371,9 +371,22 @@ def _checked(result, current):
     return result
 
 
+def review(request, draft):
+    from .diary_evidence import review_claim
+
+    result = review_claim(request, draft)
+    if not result:
+        return None
+    bound = bound_reading(request, review_dates=True)
+    return _checked(result, bound[2]) if bound else None
+
+
 def suggest(request, draft):
     # A short Free projection can have priority over the diary prompt.
     # Apply exactly the same binding requirement without altering any prompt.
+    checked = review(request, draft)
+    if checked:
+        return checked
     bound = bound_reading(request)
     if bound and (request.diary_attention or re.search('[！!]', bound[2].get('memo') or '')):
         prior = compose(bound[2], draft)
