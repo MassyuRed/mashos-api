@@ -854,6 +854,135 @@ def _public_frames(snapshot):
         "correction_text":feedback.get(row["frame_key"],{}).get("correction_text")} for row in rows]
 
 
+def _can_regenerate_initial(snapshot):
+    """Only a concluded, unanswered initial call. Absence of a receipt alone
+    is never evidence of failure. A retry interrupted before its own
+    dispatch marker must have a matching terminal interruption event.
+    """
+    t, events = snapshot['thread'], snapshot['events']
+    d = t['data']
+    if (t['state'] != 'RESPONSE_FAILED' or d.get('failure_code') not in RETRYABLE_FAILURES | {'natural_reply_unavailable'}
+            or d.get('runtime_profile') != Q3_PROFILE or d.get('response_profile') != NATURAL_REPLY_PROFILE
+            or d.get('natural_response_stage') != 'FINAL' or d.get('body_state') != 'UNAVAILABLE'
+            or d.get('started_tier') != snapshot['tier'] or snapshot['tier'] not in _APPLICATION_QUESTION_LIMITS
+            or not d.get('operation_id') or not d.get('attempt_id') or t['issued_count'] != 0
+            or len(events) < 3 or t['revision'] != len(events)
+            or any(t.get(k) for k in ('active_attempt_id', 'active_operation_id', 'processing_deadline_at',
+                                     'last_observation_event_id', 'latest_answer_event_id', 'current_meaning_event_id'))
+            or not _in_material_window(snapshot, snapshot['original']) or not _generation_current(snapshot)):
+        return False
+    seen = set()
+    i = 0
+    while i < len(events):
+        begin = events[i]
+        if i + 1 >= len(events):
+            return False
+        sent = events[i+1]['payload'].get('stage') == 'NATURAL_REPLY_CALL_STARTED'
+        stop = i + (3 if sent else 2)
+        if stop > len(events) or (not sent and i == 0):
+            return False
+        end = events[stop-1]
+        attempt = begin.get('attempt_id')
+        if (not attempt or attempt in seen
+                or any(e.get('kind') != 'OPERATION' or e.get('round_index') != 0
+                       or e.get('operation_id') != d['operation_id'] or e.get('attempt_id') != attempt
+                       for e in events[i:stop])):
+            return False
+        seen.add(attempt)
+        if i == 0:
+            if (begin.get('idempotency_key') != 'initial'
+                    or begin['payload'] != {'stage': 'INITIAL', 'status': 'RUNNING'}):
+                return False
+        elif (begin['payload'].get('stage') != 'REGENERATE_INITIAL'
+              or begin['payload'].get('status') != 'RUNNING' or not begin.get('idempotency_key')):
+            return False
+        failure = end['payload']
+        if failure.get('status') != 'RESPONSE_FAILED' or 'stage' in failure:
+            return False
+        if sent:
+            marker = events[i+1]['payload']
+            if (marker.get('response_stage') != 'FINAL'
+                    or marker.get('source_prefix_ref') != t['source_prefix_ref']
+                    or marker.get('context_ref') != _context_ref(snapshot)
+                    or failure.get('failure_code') != 'natural_reply_unavailable'):
+                return False
+        elif failure.get('failure_code') not in RETRYABLE_FAILURES:
+            return False
+        i = stop
+    return (events[-1]['attempt_id'] == d['attempt_id']
+            and events[-1]['payload']['failure_code'] == d['failure_code'])
+
+
+def _regenerating(snapshot):
+    """Only the new attempt, before its own durable call marker."""
+    t, events = snapshot['thread'], snapshot['events']
+    return bool(events and t.get('active_attempt_id') and events[-1]['kind'] == 'OPERATION'
+                and events[-1]['payload'].get('stage') == 'REGENERATE_INITIAL'
+                and events[-1]['attempt_id'] == t['active_attempt_id']
+                and events[-1]['operation_id'] == t['active_operation_id'])
+
+
+def _review_relay_and_sensation(material, candidate):
+    from cocolon_meaning_experience_engine.diary_relay import review_relay
+    from cocolon_meaning_experience_engine.natural_reply import validate_reply, NaturalReplyError
+    from cocolon_meaning_experience_engine.reply_recomposition import recompose
+    from emlis_cloud_events import reply_diagnostic
+
+    # An explicit action (e.g. stretching tired legs) cannot establish pain.
+    # Rebuild only when the new reading is independently supported.
+    reason = 'reported_as_witnessed'
+    revised = review_relay(material, candidate.text)
+    if not revised and re.search(r'(?:足|脚|腰|背中|肩|体|全身)が(?:とても|少し)?痛(?:かった|く|い)', candidate.text):
+        current = json.loads(material.material_json)['current']
+        raw = (current.get('memo') or '') + (current.get('memo_action') or '')
+        if not re.search(r'痛|いたい|いたかった|いたく|疼|ずきずき|ズキズキ', raw):
+            reason = 'unwritten_pain'
+            revised = recompose(material, reason)
+    if revised and revised != candidate.text:
+        try:
+            checked = validate_reply(replace(candidate, text=revised), material,
+                                     check_initial_availability=True, check_pre_question=True)
+        except NaturalReplyError:
+            return candidate, None
+        return checked, reply_diagnostic('reply_validation', 200, reason, recovered=True)
+    return candidate, None
+
+
+def _recover_rejected_reply(error, source, material, initial_final):
+    """Keep rejected drafts out of receipts and rebuild only from admitted sources."""
+    from cocolon_meaning_experience_engine.natural_reply import (
+        NaturalReply, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
+        _NaturalReplyValidationError, validate_reply,
+    )
+    from emlis_cloud_events import reply_diagnostic
+
+    status = getattr(error, 'provider_status', None)
+    stage = getattr(error, 'provider_stage', 'internal')
+    reason = None
+    recovered = None
+    if stage == 'answer_review':
+        reason = 'answer_conflict'
+    if isinstance(error, _NaturalReplyValidationError):
+        stage, reason = 'reply_validation', error.reason
+        if (type(source) is SelfHostedNaturalReplySource and source.model == QWEN_9B_NATURAL_ALIAS
+                and material.polite_observation and reason != 'reply_binding'):
+            try:
+                from cocolon_meaning_experience_engine.reply_recomposition import recompose
+                text = recompose(material, reason)
+                if text:
+                    rebuilt = NaturalReply(text, source.model, material.source_prefix_ref)
+                    recovered = validate_reply(rebuilt, material, check_initial_availability=initial_final,
+                                               check_pre_question=True)
+            except (TypeError, KeyError, ValueError, AttributeError):
+                # A rejected repair is never sent to the user.
+                recovered = None
+    elif isinstance(error, (asyncio.TimeoutError, httpx.TimeoutException)):
+        stage = 'deadline' if isinstance(error, asyncio.TimeoutError) else 'transport_timeout'
+    elif isinstance(error, httpx.TransportError):
+        stage = 'transport'
+    return recovered, reply_diagnostic(stage, status, reason, recovered=recovered is not None)
+
+
 def _can_resume_unsent_initial(snapshot):
     """Recheck a closed, never-dispatched initial operation under current rules.
 
@@ -1107,7 +1236,10 @@ class EmlisThreadService:
                            and not started and not received and _retryable_received_scene_answer(snapshot))
             resume = (dto["can_write"] and dto["failure_code"] == "separate_safety_owner_required"
                       and not received and not started and _can_resume_unsent_initial(snapshot))
-            dto["can_retry"] = bool(resume or (dto.get("can_retry") or retry_scene) and (received or not started))
+            regenerate = (self.enforce_application_policy and self.paid_question_policy
+                          and dto['can_write'] and started and not received and _can_regenerate_initial(snapshot))
+            dto["can_retry"] = bool(resume or regenerate
+                                    or (dto.get("can_retry") or retry_scene) and (received or not started))
         return dto
 
     async def get(self, user_id, input_id):
@@ -1780,9 +1912,15 @@ class EmlisThreadService:
             raise ThreadStoreError("retry_not_available", 409)
         if not _generation_current(snapshot) or admit_emlis_thread(_request(snapshot)).source_prefix_ref != t["source_prefix_ref"]:
             raise ThreadStoreError("retry_source_changed",409)
+        regenerate = bool(self.enforce_application_policy and self.paid_question_policy
+                          and t['data'].get('response_profile') == NATURAL_REPLY_PROFILE
+                          and _can_regenerate_initial(snapshot))
+        if regenerate and question_id is not None:
+            raise ThreadStoreError("retry_not_available", 409)
         t["state"] = "REFINING" if t.get("latest_answer_event_id") else "INITIALIZING"
         self._begin(t, snapshot, operation_id)
-        event = _event("OPERATION", {"status": "RUNNING", "request_fingerprint": fingerprint}, t, key=idempotency_key)
+        event = _event("OPERATION", {"status": "RUNNING", "request_fingerprint": fingerprint,
+            **({"stage": "REGENERATE_INITIAL"} if regenerate else {})}, t, key=idempotency_key)
         try:
             snapshot = await self._commit(user_id, snapshot, t, [event])
         except ThreadStoreError as exc:
@@ -2036,7 +2174,9 @@ class EmlisThreadService:
                                               observation=observation)
             code = "safe_state_answer_owner_required" if safety.safe_state_answer_allowed else "separate_safety_owner_required"
             return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="COMPLETED", failure=code)
-        if correcting:
+        regenerating = _regenerating(snapshot)
+        if correcting or regenerating:
+            # A retry of a failed FINAL must not introduce a new question.
             # Free-form correction is not a finite answer checkpoint or a new question.
             next_question, prepared_meaning = None, None
         else:
@@ -2069,7 +2209,7 @@ class EmlisThreadService:
         snapshot["thread"]["data"]["natural_response_stage"] = response_stage
         t = snapshot["thread"]
         received = self._natural_receipt(snapshot, "NATURAL_REPLY_RECEIVED")
-        started = self._natural_receipt(snapshot, "NATURAL_REPLY_CALL_STARTED")
+        started = None if regenerating else self._natural_receipt(snapshot, "NATURAL_REPLY_CALL_STARTED")
         prior = received or started
         thread_request = _request(snapshot)
         # A later skip keeps the full issued timeline, but the single reply
@@ -2371,6 +2511,9 @@ class EmlisThreadService:
                 material = proposed
             elif saved_diary:
                 raise NaturalReplyError('natural_reply_writer_identity_changed')
+        if regenerating or (prior and prior['payload'].get('regenerate_initial') == 'v1'):
+            material = replace(material, regenerate_initial=True)
+            writer_identity['regenerate_initial'] = 'v1'
         history_line = None
         if material.meaning_profile is not None:
             writer_identity.update({'meaning_profile': material.meaning_profile,
@@ -2448,21 +2591,30 @@ class EmlisThreadService:
             if remaining <= 0:
                 raise NaturalReplyError("natural_reply_deadline")
             self._require_write()
+            diagnostic = None
+            initial_final = (response_stage == 'FINAL' and not t['issued_count']
+                             and not t['data'].get('natural_question_stop'))
             try:
-                initial_final = (response_stage == 'FINAL' and not t['issued_count']
-                                 and not t['data'].get('natural_question_stop'))
                 candidate = validate_reply(await asyncio.wait_for(self.natural_reply_source(material),
                     timeout=min(240.0, remaining)), material, check_initial_availability=initial_final)
                 if t.get("latest_answer_event_id") and material.analysis_material_json:
                     answer_review = compare_reply_meaning(material.material_json, candidate.text,
                         material.source_prefix_ref, active_answer_analysis=json.loads(material.analysis_material_json))
                     if answer_review.verdict == "CONFLICT":
-                        raise NaturalReplyError("natural_reply_current_answer_conflict")
+                        conflict = NaturalReplyError("natural_reply_current_answer_conflict")
+                        conflict.provider_stage = "answer_review"
+                        raise conflict
             except asyncio.CancelledError:
                 raise
-            except Exception:
-                return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
-                                          failure="natural_reply_unavailable")
+            except Exception as exc:
+                candidate, diagnostic = _recover_rejected_reply(exc, self.natural_reply_source, material, initial_final)
+                if candidate is None:
+                    return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
+                                              failure="natural_reply_unavailable", diagnostic=diagnostic)
+            if (diagnostic is None and initial_final and not correcting and not history_line
+                    and not has_reply_history and candidate.model == QWEN_9B_NATURAL_ALIAS
+                    and material.polite_observation and material.meaning_profile and material.writer_material_json):
+                candidate, diagnostic = _review_relay_and_sensation(material, candidate)
             # All writers cross the same text and source checks before the receipt.
             provider_evidence = {}
             if self.paid_question_policy and response_stage == 'REFINED' and not history_line:
@@ -2635,6 +2787,7 @@ class EmlisThreadService:
                 "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
                 "response_stage": response_stage, "reply": asdict(candidate),
                 **({'initial_original_only': True} if initial_original_only else {}),
+                **({'reply_diagnostic': diagnostic} if diagnostic else {}),
                 **provider_evidence, **writer_identity}, t)
             try:
                 snapshot = await self._commit(user_id, snapshot, copy.deepcopy(t), [event], finishing_attempt=t["active_attempt_id"])
@@ -2932,7 +3085,8 @@ class EmlisThreadService:
         # cannot leave an otherwise finished attempt running.
         return await self.get(user_id, fresh["original"]["id"])
 
-    async def _finish(self, user_id, snapshot, *, body_state, state, failure=None, observation=None, question=None, paused=False):
+    async def _finish(self, user_id, snapshot, *, body_state, state, failure=None, observation=None,
+                      question=None, paused=False, diagnostic=None):
         t = copy.deepcopy(snapshot["thread"])
         attempt = t["active_attempt_id"]
         events = [e for e in (observation, question) if e]
@@ -2940,7 +3094,8 @@ class EmlisThreadService:
             t["last_observation_event_id"] = observation["id"]
         if question:
             t["issued_count"] += 1
-        events.append(_event("OPERATION", {"status": state, "failure_code": failure}, t))
+        events.append(_event("OPERATION", {"status": state, "failure_code": failure,
+            **({"reply_diagnostic": diagnostic} if diagnostic else {})}, t))
         t.update(state=state, active_operation_id=None, active_attempt_id=None, processing_deadline_at=None)
         t["data"].update(body_state=body_state, failure_code=failure)
         if paused:

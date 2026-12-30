@@ -224,3 +224,55 @@ def recover(request, draft):
         return None
     answer = _original(event, memo, set(current['emotions']))
     return _checked(answer, current)
+
+
+_RESULT = re.compile(
+    rf'(?P<actor>{_WHO})が(?:(?:描いた|書いた|作った|撮った|提出した|応募した)?[一-龥々ァ-ヶー]{{1,14}}[がにで])?'
+    r'(?:入選した|選ばれた|採用された|当選した|受賞した|優勝した|合格した)')
+_INFORMANT = re.compile(
+    rf'(?:その)?結果[はを]、?(?P<before>帰りに|{_WHEN.pattern})?、?(?P<sender>{_WHO})から、?'
+    rf'(?P<after>帰りに|{_WHEN.pattern})?聞いた')
+_REPORTED_REACTION = re.compile(
+    rf'(?P<actor>{_WHO})[はが]、?(?P<reaction>(?:とても|すごく|少し)?'
+    r'(?:びっくりしていた|驚いていた|喜んでいた|笑っていた|ほっとしていた))そう(?:だ|です)?')
+_SHARED_JOY = re.compile(r'(?:私|わたし|僕|ぼく|自分)((?:まで|も)(?:ちょっと|少し|すごく|とても)?(?:嬉し|うれし)(?:くなった|かった))')
+_WITNESSED = re.compile(
+    r'(?:驚き|様子|笑顔|表情|反応|姿|驚いているところ|喜んでいるところ)を(?:直接|その場で)?'
+    r'(?:見て[、，]?|目にして[、，]?|目の当たりにして[、，]?)(?=(?:自分|ご自身|あなた|私|僕|嬉し|うれし))')
+
+
+def review_relay(request, text):
+    """Do not turn a relayed reaction into a sight witnessed by the writer."""
+    from .diary_attention import _bound_source
+    from .diary_follow import _checked
+
+    if (not text or len(text) > 700 or request.recipient_display_name_call
+            or not _WITNESSED.search(_narration(text) or '')
+            or re.search(r'見ていない|たわけ|たのでは|たのでなく|たのなら|[？?]', text)):
+        return None
+    bound = _bound_source(request)
+    if not bound:
+        return None
+    current = bound[1]
+    event, memo = current.get('memo_action') or '', current.get('memo') or ''
+    if (current.get('emotions') != ['喜び'] or not event or not memo or len(event) + len(memo) > 180
+            or any(pattern.search(event + memo) for pattern in (_GUARD, _UNSAFE_TEXT, _AVOID))
+            or _POSSIBLE.search(event)):
+        return None
+    facts, feelings = _parts('memo_action', event), _parts('memo', memo)
+    if len(facts) != 2 or len(feelings) != 2:
+        return None
+    result, report = _RESULT.fullmatch(facts[0].text), _INFORMANT.fullmatch(facts[1].text)
+    reaction, own = _REPORTED_REACTION.fullmatch(feelings[0].text), _SHARED_JOY.fullmatch(feelings[1].text)
+    if not (result and report and reaction and own):
+        return None
+    # Only the result has a named source. Do not assume that the same
+    # person also reported the reaction, or that this was the first news.
+    actor, sender = _person(result['actor']), _person(report['sender'])
+    if (len({actor, sender, '私'}) != 3 or _person(reaction['actor']) != actor
+            or bool(report['before']) == bool(report['after'])):
+        return None
+    when = report['before'] or report['after']
+    account = _address(result[0]) + 'と、' + when + _RELATIVE.get(sender, sender) + 'から聞いたんですね。'
+    sentiment = _RELATIVE.get(actor, actor) + 'は' + reaction['reaction'] + 'そうで、ご自身' + own[1] + 'のですね。'
+    return _checked(account + sentiment, current)

@@ -66,3 +66,41 @@ def install(role):
         os.dup2(null.fileno(), 2)
     logging.getLogger().addHandler(SeverityOnly(logging.WARNING))
     metric("boot")
+
+
+# Never copy strings from exceptions, requests or model output. Only enumerated
+# values and the upstream status code may cross the cloud log boundary.
+_REPLY_STAGES = frozenset({
+    "consent", "request_build", "transport", "transport_timeout", "http_status",
+    "response_size", "response_json", "response_contract", "generation_length",
+    "generation_finish", "reply_validation", "deadline", "answer_review", "internal",
+})
+_REPLY_REASONS = frozenset({
+    "reply_binding", "empty_reply", "reply_length", "internal_format", "question_marker",
+    "question_ending", "control_character", "initial_observation_source",
+    "initial_observation_follow", "initial_observation_added_experience",
+    "initial_observation_preference_time", "initial_observation_learned_event_change",
+    "initial_observation_loan_direction", "initial_observation_unwritten_availability_change",
+    "initial_observation_availability_polarity", "initial_feeling_source",
+    "initial_feeling_first_person", "direct_feeling_first_person",
+    "direct_feeling_instruction_echo", "direct_feeling_quote_source",
+    "bound_answer_source", "bound_answer_follow_repetition", "bound_answer_follow_experience",
+    "answer_conflict", "reported_as_witnessed", "unwritten_pain",
+})
+
+
+def reply_diagnostic(stage, status, reason, *, recovered=False):
+    """Same body-free diagnosis for one private operation and anonymous metrics."""
+    item = {
+        "stage": stage if type(stage) is str and stage in _REPLY_STAGES else "internal",
+        "http_status": status if type(status) is int and 100 <= status <= 599 else None,
+        "reason": reason if type(reason) is str and reason in _REPLY_REASONS else None,
+        "outcome": "recomposed" if recovered is True else "failed",
+    }
+    if _sink is not None:
+        try:
+            event = dict(item, role=_role, event="reply_issue", severity="WARNING")
+            os.write(_sink, (json.dumps(event, separators=(",", ":")) + "\n").encode())
+        except (OSError, TypeError, ValueError, OverflowError):
+            pass
+    return item
