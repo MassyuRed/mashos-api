@@ -190,3 +190,35 @@ def test_teaching_error_is_not_an_eius_instruction():
     assert not receive(replace(req, eius_reread=True), wrong)
     assert not receive(entry(memo + '前の解釈を変えて。', event, '不安'), wrong)
     assert not receive(entry(memo, '弟が私に教えた順番が逆だった。', '不安'), wrong)
+
+
+def test_completed_feedback_cannot_be_an_instruction_to_the_model():
+    event = '私が後輩に教えた順序が逆だった。主任が私に教えてくれた。'
+    memo = '後輩が教わった通りに動いて注意されたりしないかな。すぐ訂正したい。'
+    bad = '注意されないことが心配なのですね。'
+    assert receive(entry(memo, event, '不安'), bad)
+    assert not receive(entry(memo, event.replace('教えてくれた', '教えて'), '不安'), bad)
+    assert not receive(entry(memo, event + '教えて。', '不安'), bad)
+
+
+@pytest.mark.parametrize('ending', [
+    'と聞いた。友達が娘にノートを貸した。',
+    'と聞いて、友達からノートを借りた。',
+    'って頼んだ。娘は友達からノートを借りた。',
+])
+def test_confirmed_loan_matches_the_parties_in_the_second_clause(ending):
+    event = '学校で娘が友達に「ノート借りてもいい？」' + ending
+    note = '娘が声をかけられたのが嬉しかった。'
+    result = receive(entry(note, event, '喜び'), '娘さんが友達にノートを貸そうとしたんですね。')
+    assert result and '娘さんが友達からノートを借りた' in result and '声をかけられた' in result
+
+
+@pytest.mark.parametrize('ending', [
+    'と聞いた。弟が友達にノートを貸した。', 'と聞いた。娘が友達にノートを貸した。',
+    'と聞いて、別の人からノートを借りた。', 'と聞いた。借りてない。',
+    'と聞いた。友達は娘にノートを貸したい。', 'と聞いて、弟からノートを借りた。',
+    'と聞いた。友達からノートを借りたらしい。', 'と聞いた。友達にノートを渡した。',
+])
+def test_second_act_cannot_be_assigned_to_the_wrong_parties(ending):
+    from cocolon_meaning_experience_engine.diary_roles import _confirmed_loan
+    assert not _confirmed_loan('学校で娘が友達に「ノート借りてもいい？」' + ending)
