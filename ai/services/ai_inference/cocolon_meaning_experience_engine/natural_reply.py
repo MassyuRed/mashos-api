@@ -12937,6 +12937,11 @@ class SelfHostedNaturalReplySource:
                         pass
                 return valid
             except _NaturalReplyValidationError as exc:
+                if (exc.reason == 'initial_observation_follow' and self.model == QWEN_9B_NATURAL_ALIAS
+                        and writer.get('source_context_version') == INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION):
+                    from .diary_alignment import separate_follow
+                    if recovered := separate_follow(request, writer, reply.text):
+                        return validate_reply(replace(reply, text=recovered), request, check_pre_question=True)
                 if exc.reason in {'question_marker', 'question_ending'}:
                     if self.model == QWEN_9B_NATURAL_ALIAS and request.polite_observation:
                         from .accepted_request import receive as receive_request
