@@ -881,6 +881,22 @@ _EVERYDAY_CHOICE = re.compile(
 _LATER = re.compile(r'(?:明日のことは明日|あしたのことはあした)考えよう' + _VOICE)
 
 
+# When only a final mark distinguishes two saved notes, use the same
+# closed predicate recognizers for both. Keep the mark on the source
+# throughout the safety checks, evidence binding and rendering.
+_SPOKEN_END = re.compile(rf'(?<=[おこごそとのぼもろよ])っ?(?={_VOICE}\Z)')
+
+
+def _standalone_choice(words: str) -> bool:
+    # Spoken volition can omit う or replace it with a pause. Apply
+    # spelling equivalences only to the matching view. A bare suffix
+    # never licenses a novel speaker, subject or arbitrary object.
+    forms = (_EVERYDAY_CHOICE, _MENU)
+    reading = words.replace('なに', '何')
+    return any(rule.fullmatch(view) for view in (reading, _SPOKEN_END.sub('う', reading, count=1))
+               for rule in forms)
+
+
 _MESSAGE = r'(?:返事|返信|連絡|メール|メッセージ)'
 _WAIT_SPAN = r'(?:(?:[0-9０-９]{1,3}|[一二三四五六七八九十]{1,3})(?:分|時間|日)(?:半|くらい|も)?|一日中)'
 _EXCHANGE = re.compile(
@@ -962,6 +978,10 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
             at = match.end()
     if len(clauses) == 1 and (_EVERYDAY_CHOICE.fullmatch(clauses[0]) or _LATER.fullmatch(clauses[0])):
         return True
+    if (len(clauses) == 1 and not repeated_stop and source.original_text == lines[0]
+            and lines[0][:-1] == clauses[0] and _standalone_choice(clauses[0])):
+        from piece_v2_submitted_note import _clear
+        return _clear(clauses[0])
     if _paired_daily_words(clauses):
         return True
     mixed = _mixed_feelings(clauses)

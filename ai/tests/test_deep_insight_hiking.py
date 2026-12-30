@@ -106,7 +106,38 @@ def test_weather_for_the_previous_outing_is_not_a_current_forecast(past):
         assert not if_route.invitation_conflict([dict(text=reason)], _WISH, _LIMITS, open_choice, ())
 
 
+@pytest.mark.parametrize('forecast', ['雨が降り始める', '雪が降り出す', '雨が降る', '風が強まる'])
+def test_an_outbound_forecast_cannot_substitute_for_a_return_forecast(forecast):
+    past = f'帰り道に{forecast}予報だった'
+    reason = past + 'からです。'
+    assert short._record_reasons(_ASK, reason) == (past,)
+    context = [{'text': reason}]
+    claim = f'今回も帰り道に{forecast}予報なので、断ります。'
+    assert if_route.invitation_conflict(context, _WISH, _LIMITS, claim, ())
+    outbound = (*_LIMITS, f'行きに{forecast}予報です。')
+    assert if_route.invitation_conflict(context, _WISH, outbound, claim, ())
+    assert not if_route.invitation_conflict(context, _WISH, outbound, claim.replace('帰り道', '行き'), ())
+    for check in (f'帰り道に{forecast}予報か調べます。', f'帰り道に{forecast}なら、別の日に会います。'):
+        assert not if_route.invitation_conflict(context, _WISH, _LIMITS, check, ())
+
+
+@pytest.mark.parametrize('given,claimed,conflicts', [
+    ('帰りに', '帰り道に', False), ('帰り道に', '帰りに', False),
+    ('帰り道には、', '帰りは', False), ('行き帰りに', '帰り道に', False),
+    ('行き帰りに', '行きは', False), ('帰りに', '行き帰りに', True),
+    ('行きには、', '帰りに', True), ('帰り道に', '行きに', True),
+    ('', '行きに', True),
+])
+def test_a_new_claim_must_be_supported_for_each_leg_of_the_trip(given, claimed, conflicts):
+    context = [{'text': '帰り道に雨が降る予報だったからです。'}]
+    limits = (*_LIMITS, given + '雨が降る予報です。')
+    claim = claimed + '雨が降る予報なので、断ります。'
+    assert bool(if_route.invitation_conflict(context, _WISH, limits, claim, ())) == conflicts
+    assert if_route.invitation_conflict(context, _WISH, limits, claim.replace('雨', '雪'), ())
+
+
 @pytest.mark.parametrize('weather,reason,cue,limits', [
+    ('雪が降り出す時刻', '帰り道に雪が降り出す予報だったからです。', '雪が降り出す時刻と風の強さです。', _LIMITS),
     ('帰り道の風の強さ', '帰りに風が強くなる予報だったからです。', '帰り道の風の強さと降水確率です。',
      ('今日中に返事をする。', '遅くとも、午後五時半までに家に戻っておきたい。')),
     ('天気予報', '雨の中を歩くのが心配だったからです。', '雨が降り始める時刻と風の強さです。', _LIMITS),
@@ -155,6 +186,8 @@ def test_both_answers_survive_switching_plans_and_only_the_invitation_goes_to_th
         assert cue not in prepared.messages_json
         wrong = _choices(prepared)
         claim = '今回も風が強くなる予報なので、断ります。' if '風' in reason else '今回も雨の予報なので、断ります。'
+        if '雪が降り出す' in reason:
+            claim = '今回も帰り道に雪が降り出す予報なので、断ります。'
         wrong['scenarios'][0]['nodes'][1]['text'] = claim
         rejected = if_route.admit_if_model_response(prepared, response(prepared, wrong))
         assert rejected.status is EngineStatus.QUESTION_PENDING and not rejected.artifact

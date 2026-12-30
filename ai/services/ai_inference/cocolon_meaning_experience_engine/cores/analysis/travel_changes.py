@@ -10,6 +10,12 @@ TRAVEL_EDGE = '移動手段を変えた理由と実際の移動'
 REASON = '移動手段を変えた理由'
 _OPEN_PLAN = re.compile(r'(?:予定|つもり)(?:だった|でした)(?:が|けど|けれども?)、?$')
 _PLAN = r'(?P<plan>[^。、]{2,34})(?P<kind>予定|つもり)(?:だった|でした)(?:が|けど|けれども?)、?'
+_DESTINATION = (r'(?:家|自宅|実家|駅|駅前|最寄り駅|会社|職場|勤務先|学校|大学|塾|図書館|市役所|病院|'
+                r'空港|会場|会議場|劇場|美術館|映画館|体育館|公園|スーパー|店|駅ビル|郵便局|目的地|[一-鿿]{1,6}駅)')
+# Only a stated revision can reconcile two different starting points.
+# Keep the changed departure separate from the reason for using a vehicle.
+_PLAN += (rf'(?:(?:出発地|出発場所)を(?:(?P<old>{_DESTINATION})から)?'
+          rf'(?P<new>{_DESTINATION})(?:に|へ)(?:変え|変更し)(?:て?、?|(?:た|ました)。))?')
 # A change and a stated reason can share a sentence or occupy two
 # complete sentences. A following circumstance alone is not a reason.
 _AFTER = re.compile(
@@ -17,8 +23,6 @@ _AFTER = re.compile(
     r'(?P<why>[^。、]{2,32})から(?:だ|です)?')
 _ACCOUNT = re.compile(
     _PLAN + r'(?P<why>[^。、]{2,32}?)(?:ので|ため|から)、?(?P<actual>[^。、]{2,36})')
-_DESTINATION = (r'(?:家|自宅|実家|駅|駅前|最寄り駅|会社|職場|勤務先|学校|大学|塾|図書館|市役所|病院|'
-                r'空港|会場|会議場|劇場|美術館|映画館|体育館|公園|スーパー|店|駅ビル|郵便局|目的地|[一-鿿]{1,6}駅)')
 # A bare sequence of kanji before 駅 can be a date, not a station.
 _DATE = re.compile(r'(?:一昨日|昨日|今日|明後日|明日|今朝|昨晩|今晩|翌朝|翌日|先週|今週|来週|先月|今月|来月|今度|次回|当日|夕方|今夜|[朝昼夜]駅)')
 _MODE = r'(?:自転車|車|自家用車|バイク|バス|路線バス|電車|地下鉄|新幹線|タクシー|徒歩)'
@@ -86,6 +90,13 @@ class _Change:
     reason: str
     actual: _Trip
     reason_follows: bool
+    revised_origin: str = ''
+
+    @property
+    def revised_plan(self):
+        if self.revised_origin:
+            return f'{self.plan}でしたが、出発地を{self.revised_origin}に変更しました。'
+        return self.plan + 'でした。'
 
     @property
     def plan(self):
@@ -97,15 +108,17 @@ class _Change:
 
     @property
     def route(self):
-        return (self.intended.origin + 'から' if self.intended.origin else '') + self.destination
+        origin = self.revised_origin or self.intended.origin
+        return (origin + 'から' if origin else '') + self.destination
 
     @property
     def label(self):
-        return f'{self.plan}だったが、{self.reason}ので、{self.actual.plain}'
+        revision = f'出発地を{self.revised_origin}に変更し、' if self.revised_origin else ''
+        return f'{self.plan}だったが、{revision}{self.reason}ので、{self.actual.plain}'
 
     @property
     def detail(self):
-        return f'{self.plan}でした。{self.actual.plain}のは、{self.reason}からです。'
+        return self.revised_plan + f'{self.actual.plain}のは、{self.reason}からです。'
 
     @property
     def account(self):
@@ -121,23 +134,32 @@ def read(text):
         return
     intended = _trip(source['plan'], planned=True)
     actual = _trip(_ME.sub('', source['actual'], count=1), planned=False)
+    revised = source['new'] or ''
     if (not intended or not actual or intended.mode == actual.mode or intended.returning != actual.returning
-            or actual.origin and actual.origin != intended.origin
+            or revised and (not intended.origin or _DATE.match(revised)
+                            or revised in (intended.origin, intended.destination)
+                            or source['old'] and source['old'] != intended.origin)
+            or actual.origin and actual.origin != (revised or intended.origin)
             or intended.destination and actual.destination and intended.destination != actual.destination
             or ground['mode'] and _mode(ground['mode']) != intended.mode):
         return
-    change = _Change(intended, source['kind'], source['why'], actual, source.re is _AFTER)
+    change = _Change(intended, source['kind'], source['why'], actual, source.re is _AFTER, revised)
     if len(change.label) <= 80:
         return change
 
 
 def _heading(scene):
+    if scene.revised_origin:
+        direction = '帰り方' if scene.actual.returning else '行き方'
+        return f'出発地を{scene.revised_origin}に変えたときの{scene.destination}への{direction}'
     if scene.actual.returning:
         return (scene.route + 'への' if scene.destination else '') + '帰りの移動手段'
     return (scene.route + 'までの' if scene.destination else '') + '移動手段とその理由'
 
 
 def _single(scene, *, name_action=False, topic=None):
+    if scene.revised_origin:
+        return {'title': _heading(scene), 'criterion': scene.revised_plan, 'description': scene.revised_plan + scene.account}
     criterion = f'{scene.plan}でしたが、{scene.actual.polite}。'
     title = scene.actual.plain + '理由' if name_action else _heading(scene)
     if topic:
@@ -153,7 +175,7 @@ def verified_change(axis, node):
     if not scene:
         return
     topic = next((t for t in _PLACE_TOPICS if node['title'] == t + 'で出かけたとき、' + scene.label), None)
-    if not topic and scene.label != node['title']:
+    if (not topic or scene.revised_origin) and scene.label != node['title']:
         return
     if any(all(axis[key] == value for key, value in _single(scene, name_action=named, topic=topic).items())
            for named in (False, True)):
@@ -161,6 +183,8 @@ def verified_change(axis, node):
 
 
 def _same_plan(a, b):
+    if a.revised_origin or b.revised_origin:
+        return False
     if a.plan == b.plan:
         return True
     # Word order and まで/へ/に do not change an explicit destination.
@@ -339,6 +363,12 @@ def _by_setting(material, entries):
 def structures(material, origins, occupied):
     grouped = defaultdict(list)
     for record, items, text, scene in source_entries(material, read, open_plan=_OPEN_PLAN):
+        # A changed starting point is not another journey along the planned
+        # route. Retain it independently, without borrowing either endpoint.
+        if scene.revised_origin:
+            if record not in occupied and _covered(items, origins):
+                yield _structure([(record, items, text, scene)], _single(scene))
+            continue
         grouped[scene.intended.origin, scene.destination, scene.actual.returning].append((record, items, text, scene))
     for entries in grouped.values():
         if len(entries) > 6 or any(record in occupied or not _covered(items, origins)

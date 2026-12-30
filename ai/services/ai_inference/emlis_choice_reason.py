@@ -1,5 +1,6 @@
 """Read an explicit explanation against its own recorded choice."""
 import re
+from typing import NamedTuple
 
 from emlis_ai_safety_triage import build_emlis_safety_triage_decision
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _CHOICE_ACTION, _choice_particle
@@ -197,12 +198,13 @@ _REASON_COUNT = re.compile(
     rf'(?P<count>{_TWO}|{_THREE}|{_FOUR})(?:あります|ありました|ある|です|でした)?[。\n]\s*')
 _REASON_CLAUSE = rf'(?P<literal>(?P<reason>{_PAIR_REASON})から(?:です|だ|なんです)?(?:。|$))'
 _INDEXED = re.compile(rf'(?P<index>{_INDEX})[はが]、?' + _REASON_CLAUSE)
+_CITED_REASON = rf'「(?P<old>{_PAIR_REASON}。?)」'
 _REPLACE_REASON = re.compile(
     rf'(?:{_REVISION}\s*(?P<index>{_INDEX})は、?|'
-    rf'(?:{_REVISION})?\s*「(?P<old>{_PAIR_REASON})」(?:では|じゃ)なく(?:て)?、?)' + _REASON_CLAUSE)
+    rf'(?:{_REVISION})?\s*{_CITED_REASON}(?:では|じゃ)なく(?:て)?、?)' + _REASON_CLAUSE)
 _EDIT_END = r'(?:ます|た|ました|てください)(?:。|$)'
 _QUOTED_CHANGE = re.compile(
-    rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|「(?P<old>{_PAIR_REASON})」(?:の(?:方|ほう|理由|部分))?)'
+    rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|{_CITED_REASON}(?:の(?:方|ほう|理由|部分))?)'
     rf'(?:だけ)?を、?「(?P<literal>{_PAIR_REASON})」'
     r'(?:に|と)(?:訂正し|修正し|変更し)' + _EDIT_END)
 _UNDO_REASON = re.compile(
@@ -230,7 +232,7 @@ _DROP_REASON = re.compile(
     rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|'
     rf'(?P<both>{_TWO}とも|両方(?:の理由)?|どちらも)|(?P<three>{_THREE}とも)|(?P<four>{_FOUR}とも)|'
     rf'(?P<all>(?:理由[はを])?(?:全部|全て|すべて))|'
-    rf'「(?P<old>{_PAIR_REASON})」(?:の(?:方|ほう|理由|部分))?)'
+    rf'{_CITED_REASON}(?:の(?:方|ほう|理由|部分))?)'
     r'(?:だけ)?[はを]?、?(?:取り消し|取消し|撤回し|取り下げ)'
     r'(?:ます|た|ました|て(?:ください|ほしい(?:です)?))(?:。|$)')
 # Each speaker must name their own choice. A trailing correction after
@@ -248,6 +250,20 @@ _NAMED_OTHER = re.compile(
     rf'{_TARGET}を(?:{"|".join(_ACTIONS)})(?:のは|理由は)')
 
 
+class _ActiveReason(NamedTuple):
+    reason: str
+    excerpt: str
+    clause: str
+
+    def matches_quote(self, old):
+        # A copied reason may include its own causal ending. Match only
+        # this revision's clause, not another speaker or a superseded
+        # explanation. Keep the shorter excerpt for the next observation.
+        return (old == self.reason or
+                (old in self.clause and old.startswith(self.reason) and
+                 re.fullmatch(r'から(?:です|だ|なんです)?。?', old[len(self.reason):]) is not None))
+
+
 def _listed_reasons(choice, text):
     """Read the whole list first, then resolve edits against the original positions."""
     target, quote, _, plain, _ = choice
@@ -257,14 +273,15 @@ def _listed_reasons(choice, text):
     indices = _TWO_INDICES
     items = {}
 
-    def put(index, reason, literal):
+    def put(index, reason, literal, clause=None):
         # Keep the person's original words separate from the normalized
         # reading. Never combine contradictory wishes or a nested list.
         if (_CHANGE_OF_SCENE.search(reason) or re.search(r'ことと|のと(?!き|ころ)', reason)
                 or not _fits_choice(reason, quote, plain)):
             return False
-        items[index] = reason, literal
-        stems = {re.sub(r'た(?:かった|くなかった|いと思った|くないと思った)$', '', r) for r, _ in items.values()}
+        items[index] = _ActiveReason(reason, literal, clause or literal)
+        stems = {re.sub(r'た(?:かった|くなかった|いと思った|くないと思った)$', '', item.reason)
+                 for item in items.values()}
         return len(stems) == len(items)
 
     if joined:
@@ -274,11 +291,11 @@ def _listed_reasons(choice, text):
             return None
         rest = text[joined.start('reason'):]
         while part := _CONTINUING.match(rest):
-            if len(items) >= 3 or not put(len(items), part['reason'], part['reason']):
+            if len(items) >= 3 or not put(len(items), part['reason'], part['reason'], part[0]):
                 return None
             rest = rest[part.end():].lstrip()
         end = re.match(_REASON_CLAUSE, rest)
-        if not end or not put(len(items), end['reason'], end['reason']):
+        if not end or not put(len(items), end['reason'], end['reason'], end[0]):
             return None
         indices = {2: _TWO_INDICES, 3: _THREE_INDICES, 4: _FOUR_INDICES}[len(items)]
         rest = rest[end.end():].lstrip()
@@ -299,7 +316,7 @@ def _listed_reasons(choice, text):
         resolved = _single_reason(choice, first['sentence'])
         if not resolved or resolved[1] not in first['sentence']:
             return None
-        items[0] = resolved[1], first['sentence']
+        items[0] = _ActiveReason(resolved[1], first['sentence'], first['sentence'])
         rest = text[first.end():].lstrip()
         if re.match(rf'(?:{_REVISION})?\s*「', rest) and _QUOTED_EDIT.search(rest):
             indices = indices[:1]
@@ -312,7 +329,7 @@ def _listed_reasons(choice, text):
             return None
         rest = rest[item.end():].lstrip()
     if not rest:
-        return (action, tuple(r for r, _ in items.values())), text
+        return (action, tuple(item.reason for item in items.values())), text
     # Keep each ordinal's own literal history within this note. "One step
     # back" is not necessarily the initial wording. No earlier record or
     # other speaker may supply a missing reason.
@@ -333,7 +350,7 @@ def _listed_reasons(choice, text):
             return None, drop[0]
         old = edit.groupdict().get('old')
         if old:
-            matched = [i for i, (reason, _) in items.items() if reason == old]
+            matched = [i for i, item in items.items() if item.matches_quote(old)]
             if len(matched) != 1:
                 return None
             index = matched[0]
@@ -376,7 +393,7 @@ def _listed_reasons(choice, text):
             reason = re.sub(r'から(?:です|だ|なんです)?$', '', change['literal']) if change else edit['reason']
             if not put(index, re.sub(rf'^{_SELF}[はが]', '', reason), edit['literal']):
                 return None
-    reasons, excerpts = zip(*(items[i] for i in sorted(items)))
+    reasons, excerpts, _ = zip(*(items[i] for i in sorted(items)))
     # Each line is a literal excerpt. Keep one record/revision guard
     # for the whole explanation, including non-adjacent surviving clauses.
     return (action, reasons[0] if len(reasons) == 1 else reasons), '\n'.join(excerpts)
