@@ -201,3 +201,20 @@ def test_direct_request_or_withdrawal_does_not_allow_recovery():
     assert not dw.contrast(event, note, {'喜び'}, 'どうですか？')
     assert not dw.contrast(event, note, {'喜び'}, '内容を教えてください。')
     assert not dw.contrast(event, 'いや、やっぱり違った。私も見て、嬉しかった。', {'喜び'}, 'そのまま受け止めます。')
+
+
+def test_after_speech_pointing_at_the_writer_is_not_reflexive():
+    event = '部長は「夏目さんが書いた」と言った。夏目さんが「書いたのは私じゃなくて、吉田さんです」と私を指した。'
+    note = '部長には昨日、私が書いたと伝えたばかり。それなのに別の人の作品として紹介されたのが腹立たしい。'
+    result = dw.contrast(event, note, {'怒り'}, 'そのまま受け止めます。')
+    assert '夏目さんが「書いたのは私じゃなくて、吉田さんです」とあなたを指した' in result
+    assert 'ご自身を指した' not in result
+    assert not dw.contrast(event.replace('と私を指した', 'と自分を指した'), note, {'怒り'}, 'どうですか？')
+
+
+def test_nested_subject_is_not_the_outer_speaker():
+    event = '友達が私が試合で失敗した話をした。仲間は「面白い」と笑った。'
+    note = '私もそのときは笑ったよ。だからって何度も話していいと思われるなら腹立つ。'
+    result = dw.contrast(event, note, {'怒り'}, '私も笑っていたので、面白かったのですね。')
+    assert '友達が、あなたが試合で失敗した話をしたとき、ご自身は笑った' in result
+    assert '友達がご自身が' not in result

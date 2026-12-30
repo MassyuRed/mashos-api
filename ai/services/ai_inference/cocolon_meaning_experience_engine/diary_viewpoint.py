@@ -316,7 +316,12 @@ def _spoken(event, memo, moods, draft):
                 action = _parts('memo_action', event)[0].text
                 if (action.endswith('た') and _narration(action) == action and _OWNER.search(action)
                         and len(action) <= 40 and '私が' in action):
-                    return f'{_plain(action)}ときは笑ったんですね。それでも、{concern}、{affect}。' if earlier.endswith('笑った') else None
+                    if not earlier.endswith('笑った'):
+                        return None
+                    # The subject of the outer verb can be a third party.
+                    # Retain the writer inside the nested clause explicitly.
+                    act = _plain(action.replace('が私が', 'が、私が').replace('私が', 'あなたが'))
+                    return f'{act}とき、ご自身は笑ったんですね。それでも、{concern}、{affect}。'
                 return f'{earlier}んですね。それでも、{concern}、{affect}。'
     if (generic or swapped) and not _WATCH.search(line) and (_WATCH.search(scene) or _VIEW.search(scene)):
         action = _witnessed(event)
@@ -373,7 +378,10 @@ def _voice(event, point):
                 before = before.rsplit('、', 1)[1]
             if len(before) > 30 and re.search('から.+?と届いた$', before + after):
                 before = before.rsplit('、', 1)[-1]
-            label = _plain(before) + '「' + words + '」' + _plain(after)
+            # When another person points to the writer, ご自身 can
+            # refer back to the speaker. Address the writer explicitly.
+            addressed = after.replace('私を指した', 'あなたを指した')
+            label = _plain(before) + '「' + words + '」' + _plain(addressed)
             if not re.search(_SELF, _narration(label) or ''):
                 choices.append(_explain(label))
     if not choices:
