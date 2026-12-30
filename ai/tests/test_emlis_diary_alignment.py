@@ -150,3 +150,18 @@ def test_a_certain_reading_can_be_preserved_without_predicting_an_outcome():
     assert not compare(current, '歌えるのが嬉しいんですね。')
     assert not compare({**current, 'memo': 'まだ予定だけど、ここで歌えるんだと思うと、本当に嬉しい。'},
                        '歌えるかもしれないのが嬉しいんですね。')
+
+
+def test_partial_speech_is_discarded_and_not_treated_as_evidence():
+    from cocolon_meaning_experience_engine.diary_alignment import quoted_turn
+
+    event = '駅から帰る途中、友人が「来年の夏休みにまた一緒に行ってくれる？」と聞いた。夕方の公園を二人で歩いて帰った。'
+    note = '今年は会えなかった友達のほうから誘ってくれたことが本当に嬉しい。'
+    draft = '「来年の夏休みに絶対に旅行に行く？」と聞かれたんですね。'
+    result = quoted_turn(request_for(note, event), draft)
+    assert note[:-1] in result and '？' not in result and '旅行' not in result
+    assert not quoted_turn(request_for(note, event), draft + 'どこへ行きますか？')
+    assert not quoted_turn(request_for(note, event), '「来年の夏休みに絶対に旅行に行く？」')
+    assert not quoted_turn(request_for(note, event), draft.replace('来年', '去年'))
+    assert not quoted_turn(request_for(note, event + '本当は困っていた。'), draft)
+    assert not quoted_turn(request_for(note + '本当は違う。', event), draft)

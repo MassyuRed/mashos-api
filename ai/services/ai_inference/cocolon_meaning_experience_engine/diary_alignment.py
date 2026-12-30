@@ -229,12 +229,22 @@ def quoted_turn(request, draft):
     event = current.get('memo_action') or ''
     memo = current.get('memo') or ''
     found = re.findall(r'「[^「」\n?？]{1,32}[?？]」', event)
-    if (len(found) != 1 or draft.count(found[0]) != 1 or event.count('「') != 1
+    speech = re.search(r'「([^「」\n?？]{1,46})[?？]」', draft)
+    if (len(found) != 1 or not speech or event.count('「') != 1
             or len(re.findall('[?？]', draft)) != 1 or len(re.findall('[?？]', event)) != 1
             or _narration(draft) is None or re.search('[「」?？]', memo)
             or not re.search('声|言|話|聞|電話|返事|返って|返ってき|返し|会話', event.replace(found[0], ''))
             or not re.search('うれし|嬉し|楽しみ', memo) or set(current['emotions']) != {'喜び'}):
         return None
+    identical = speech[0] == found[0]
+    if not identical:
+        # An approximate quotation is never evidence, even when its opening
+        # matches. Discard the entire draft. Only an independently complete
+        # personal reflection may answer a reported, not a live, question.
+        if (len(speech[1]) < 6 or not found[0][1:-2].startswith(speech[1][:6])
+                or not re.match(r'(?:と|って)(?:声をかけ|尋ね|聞|訊|言|頼|質問)', draft[speech.end():])
+                or not re.search(r'」(?:と|って)(?:声をかけ|尋ね|聞|訊|言|頼|質問)', event)):
+            return None
     # Only the punctuation of the matched speech may be skipped in the
     # safety scan. The wording, offsets and ownership remain unchanged.
     if (len(memo) > 100 or len(event) > 440 or _SPEECH.search(memo)
@@ -244,7 +254,12 @@ def quoted_turn(request, draft):
                          'やめ|つら|怖|嫌|病|事故|むかつ|嘘|やけ|通院|悲し|寂し|困っ|ふり|返して|しろ', memo + event)):
         return None
     lines = _parts('memo', memo)
-    if len(lines) != 2 or not re.search('うれし|嬉し|楽しみ', lines[0].text):
+    if len(lines) == 1 and 15 <= len(lines[0].text) <= 62:
+        point = lines[0].text
+        if (re.search('(?:のが|ことが|のは|ことは)(?:ちょっと|少し|とても|本当に|すごく)?(?:うれし|嬉し)(?:い|かった)(?:です)?$', point)
+                and not re.search('他人|意地悪|失敗|困る|ざまあ|泣|怒|転ん|負け|なくな|倒れ|辛|怪我|笑われ|傷', event + memo)):
+            return '「' + point + '」。そのひと言に、Emlisも思わず笑顔になりました。'
+    if not identical or len(lines) != 2 or not re.search('うれし|嬉し|楽しみ', lines[0].text):
         return None
     anticipated = re.fullmatch(r'早く(明日|明後日|週末|来週|[月火水木金土日]曜(?:日)?)になれ', lines[1].text)
     if anticipated:
