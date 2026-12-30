@@ -170,3 +170,34 @@ def test_rejected_question_needs_exact_reporting_and_never_returns_draft():
 ])
 def test_no_two_sentence_repair_for_another_speaker_or_instruction(note):
     assert not dw.contrast('兄が隣で切符を受け取った。', note, {'喜び'}, 'そのまま受け止めます。')
+
+
+@pytest.mark.parametrize('person', ['妹', '兄', '先輩'])
+def test_reported_worry_remains_separate_from_personal_relief(person):
+    event = f'従兄弟から旅先の動画。「いつ戻るか心配だよ」って{person}。'
+    note = 'それはそうだよね。私は連絡する係だったんで、到着した姿を見て安心しました。'
+    response = dw.contrast(event, note, {'平穏'}, 'あなたも心配で仕方がなかったのですね。')
+    assert person + 'は「' in response and 'ご自身は' in response and '安心した' in response
+
+
+def test_quoting_the_reason_does_not_turn_the_appraisal_into_speech():
+    event = '部屋を替えたいって頼んでた。'
+    note = '広さはむしろいいんだよね。文句はないよねって言われたのが一番ムカついた。'
+    result = dw.contrast(event, note, {'怒り'}, '広さが一番嫌だったんですね。')
+    assert '「文句はないよね」と言われた' in result
+    assert '「広さ' not in result
+
+
+def test_someone_who_smiled_was_not_necessarily_amused():
+    event = '友達が私の前で昔の失敗を話した。先輩は「面白い」と笑った。'
+    note = '私もその場では笑ったよ。だからっていつでも笑っていいと思われるなら腹立つ。'
+    result = dw.contrast(event, note, {'怒り'}, '私も笑っていたので、面白かったのですね。')
+    assert 'なら' in result and '腹が立ちます' in result
+
+
+def test_direct_request_or_withdrawal_does_not_allow_recovery():
+    event = '先生が写真を撮った。後ろで妹が見ていた。'
+    note = 'そのあと娘が写ってるのを見て、嬉しかった。'
+    assert not dw.contrast(event, note, {'喜び'}, 'どうですか？')
+    assert not dw.contrast(event, note, {'喜び'}, '内容を教えてください。')
+    assert not dw.contrast(event, 'いや、やっぱり違った。私も見て、嬉しかった。', {'喜び'}, 'そのまま受け止めます。')
