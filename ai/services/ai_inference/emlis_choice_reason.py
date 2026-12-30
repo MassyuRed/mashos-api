@@ -228,6 +228,10 @@ _JOINED_HEAD = re.compile(_REASON_INTRO.pattern + _CONTINUING.pattern)
 _QUOTED_EDIT = re.compile(
     r'[」』](?:の(?:方|ほう|理由|部分))?(?:だけ)?[をは]?、?\s*'
     r'(?:取り消|取消|撤回|取り下げ|(?:では|じゃ)なく|[「『]|(?:に|と)(?:訂正|修正|変更))')
+_ORDINAL = rf'(?:{"|".join(_FOUR_INDICES)})(?:の理由)?'
+_GROUP_DROP = re.compile(
+    rf'(?P<positions>{_ORDINAL}(?:[、と]{_ORDINAL}){{1,3}})(?:だけ)?[をは]?、?'
+    r'(?:取り消し|取消し|撤回し|取り下げ)(?:ます|た|ました|て(?:ください|ほしい(?:です)?))。?')
 _DROP_REASON = re.compile(
     rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|'
     rf'(?P<both>{_TWO}とも|両方(?:の理由)?|どちらも)|(?P<three>{_THREE}とも)|(?P<four>{_FOUR}とも)|'
@@ -336,6 +340,24 @@ def _listed_reasons(choice, text):
     history = {i: [] for i in items}
     last = None
     while rest:
+        # A final list of withdrawals names original positions together.
+        # Validate every position before removing any. After a previous
+        # deletion the numbering may refer to the surviving list instead.
+        if group := _GROUP_DROP.fullmatch(rest):
+            if len(items) != len(indices):
+                return None
+            positions = set()
+            for ordinal in re.findall(_ORDINAL, group['positions']):
+                index = next((i for i, label in enumerate(indices)
+                              if re.fullmatch(label + r'(?:の理由)?', ordinal)), None)
+                if index not in items or index in positions:
+                    return None
+                positions.add(index)
+            if len(positions) == len(items):
+                return None, group[0]
+            for index in positions:
+                del items[index]
+            break
         drop = _DROP_REASON.match(rest)
         undo = _UNDO_REASON.match(rest)
         restore = _RESTORE_REASON.match(rest)
