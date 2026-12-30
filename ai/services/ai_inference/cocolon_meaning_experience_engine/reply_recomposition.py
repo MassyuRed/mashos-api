@@ -1,0 +1,256 @@
+"""A second reading of the current entry when the writer returned no usable prose.
+
+No rejected text, new inference request, identifiers or persistent state. An
+unrecognised relationship is left unresolved. The caller must still validate
+the complete reply against the original request before issuing a receipt.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+import re
+
+from .diary_attention import _bound_source
+from .diary_dialogue import _OTHER, _RECOUNT
+from .diary_evidence import _UNSAFE_TEXT
+from .diary_follow import _checked
+from .diary_link import _named, _personal, _safe
+
+
+# Binding, availability, time, role and answer conflicts are NOT writing
+# failures. They must still reach the original failure/defer path.
+_REWRITABLE = frozenset({
+    'question_marker', 'question_ending', 'empty_reply', 'internal_format', 'control_character',
+    'reply_length', 'initial_observation_follow', 'initial_observation_added_experience', 'unwritten_pain',
+})
+_OUTSIDE = re.compile(
+    r'指図|なりき|[a-zA-Zａ-ｚＡ-Ｚ`]|そのまま書|繰り返して|そのまま返|と返して|表示し|実行し|'
+    r'と聞|と話|(?<!やっ)と言|聞かさ|らしい|そうです|教わ|知らせ|人づて|聞いた|という夢|と言われ|'
+    r'あの人|この人|その人|[一-龥々ァ-ヶーぁ-ん](?:さん|くん|ちゃん|君)|友達|友人|同僚|先生|'
+    r'先輩|後輩|上司|店長|部長|家族|子ども|子供|娘|息子|父|母|姉|兄|弟|妹|彼|夫|妻|あなた|誰か|'
+    r'気がする|かもしれ|はず|仮に|もしも|だったら|できたら|たかった|たいな|願っ|つもり|'
+    r'本心|やっぱり|撤回|でも実は|いや、|振りを|ふりを|'
+    r'心配ない|不安じゃ|自殺|消え|死に|痛み|無理矢理|騙|偽|嫌がらせ')
+# Look for grammatical support in the reflection itself. The separate
+# action never supplies an omitted cause, elapsed time or affected person.
+_STRAIN = re.compile(
+    r'(?P<strain>徹夜明け|夜勤明け|寝不足|へろへろ|ヘロヘロ|くたくた|クタクタ|疲れ(?:きっ|切っ|果て)?(?:てい?)?た|'
+    r'足が棒|立ち通し|立ちっぱなし|歩き通し|寝袋|冷え(?:きっ|切っ)?て?い?た|凍え(?:てい)?た|寒かった)'
+    r'(?:だった|やった|になった|な)?(?:から|ので|分|ぶん)[、，]?')
+_WARM = r'(?:ぬくもり|温もり|あったか|あたたか|暖か|温か|ぬくい|ぽかぽか)'
+_SENSATION = re.compile(
+    r'(?P<object>お?布団|ふとん|毛布|シーツ|クッション|椅子|ソファー?|ベッド|こたつ|お湯|湯船|お風呂|足湯|'
+    r'ほうじ茶|お茶|紅茶|コーヒー|スープ|味噌汁|みそ汁|お味噌汁|白湯)'
+    r'(?:が|の|に|で)?(?:一口目が|ひと口目が|体に|身体に|肩まで)?'
+    rf'(?P<quality>{_WARM}|ふわふわ|やわらか|柔らか|心地よ|気持ちよ|しみ|染み|沁み|ぬくもって)')
+_GOOD = re.compile(
+    r'幸せ|しあわせ|嬉し|うれし|ほっとし|ホッとし|安心し|癒[や]?され|力が.{0,5}抜け|楽になっ|ほぐれ|ゆるん')
+_DISPUTED = re.compile(
+    r'ない|なかっ|なく|わけ|嫌|寂し|悲し|辛い|逆に|怖|不安|不快|残念|悔し|なれず|過去|思い出|ようだ|'
+    r'たらいい|だったら|なら|れば|たい|ほしい|かも|だろう|かな|そう[だに]|そう$|みたい|と思っ|'
+    r'だって|のか|なのか|のに|けれど|けど|勘違い|という|むしろ|過ぎた|だめ|ダメ|幸せそう|はず|じゃな')
+_PREFIX = re.compile(
+    rf'(?:いつもの|ふわっとした|ふかふかの|熱い|{_WARM}い|やっと|今|ようやく|ほんまに|本当に|すごく|とても){{0,3}}')
+# A separate, affirmative statement of bodily comfort is not enough to
+# attach a different, unrelated happy event to this sensation.
+_REACTION = re.compile(
+    r'(?:い|く|くて|すぎて|過ぎて|る|て|で|さに|さが|くって|いのが|かった|かな)?[、，]?'
+    r'(?:少し|ちょっと|すごい|すごく|とても|本当に|こんなに|なんか)?'
+    r'(?:しあわせ|幸せ|嬉しい|うれしい|嬉しかった|うれしかった|ほっとした|ホッとした|安心した|癒[や]?され(?:た|る))?'
+    r'(?:だった|だ|です|でした|なあ?|なぁ|よ|ね)?')
+
+_INTERVAL = re.compile(
+    r'^(?P<interval>(?:約|およそ)?[0-9０-９一二三四五六七八九十半何]{1,5}(?:時間|日|週間)ぶり(?:ぐらい|くらい)?|久しぶり|久々)'
+    r'に(?P<act>寝転んだ|寝転がった|横になった|座った|腰を下ろした|足を伸ばした|脚を伸ばした)'
+    r'(?:から|ので|ら|と|瞬間|とき|時)[、，]?')
+_SETTLED = re.compile(r'(?:ほっとした|安心した|うれしい|嬉しい|うれしかった|嬉しかった)。?$')
+
+
+def _single_record(request):
+    """Keep a separately bound short observation, if the writer had one."""
+    from .natural_reply import INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
+
+    if not request.writer_material_json or json.loads(request.material_json).get('response_purpose'):
+        return None
+    writer = json.loads(request.writer_material_json)
+    observation = ''
+    if writer.get('source_context_version') == INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION:
+        focus = writer.pop('initial_observation_follow', None) or {}
+        excerpt = focus.get('excerpt') or ''
+        if (not _SETTLED.fullmatch(excerpt)
+                or focus != dict(kind='気持ち', excerpt=excerpt, feeling=excerpt.removesuffix('。'), anchor=None)):
+            return None
+        del writer['source_context_version']
+        request = replace(request, writer_material_json=json.dumps(writer))
+        observation = excerpt
+    bound = _bound_source(request)
+    if not bound:
+        return None
+    current = bound[1]
+    if observation and not (current['memo'].strip().endswith(observation)
+                            and current['memo'].count(observation.removesuffix('。')) == 1):
+        return None
+    return current, observation
+
+
+def _comfort(lines, mood, observation):
+    """Keep a written strain → sensation link apart from later relief.
+
+    An interval ending in lying down or sitting describes that act alone.
+    Never turn it into the duration of sleep, work, or a medical condition.
+    """
+    if mood not in ('喜び', '平穏'):
+        return None
+    memo = '。'.join(lines)
+    if not _GOOD.search(memo) or _DISPUTED.search(memo):
+        return None
+    links = [(i, m) for i, line in enumerate(lines) for m in _STRAIN.finditer(line)]
+    if len(links) != 1:
+        return None
+    i, link = links[0]
+    before, later = lines[i][:link.start()], lines[i][link.end():]
+    # Personal subject only. Do not infer the diarist from a named subject,
+    # an object cooling or a change someone else witnessed.
+    if re.search('は|が|も、|だけ|って|には|なら|られた', before.removeprefix('私は').removeprefix('今日は')):
+        return None
+    prefix = _PREFIX.match(later)
+    sensation = _SENSATION.match(later, prefix.end())
+    if not sensation or not _REACTION.fullmatch(later[sensation.end():]):
+        return None
+    if not _GOOD.search(later) and not (i + 1 < len(lines) and _SETTLED.fullmatch(lines[i+1])):
+        return None
+    obj, quality = sensation.groups()
+    strain = link['strain']
+    if strain in ('立ち通し', '立ちっぱなし', '歩き通し'):
+        lead = strain + 'だった分、'
+    elif strain == '寝袋':
+        if not re.fullmatch('(?:[0-9０-９一二三四五六七八九十]+日間)?ずっと', before):
+            return None
+        lead = 'ずっと寝袋で過ごしたあとの、'
+    elif strain.startswith(('冷え', '寒', '凍')):
+        lead = '冷えた体に、'
+    elif shift := re.search(r'徹夜明け|夜勤明け|寝不足', lines[i][:link.end()]):
+        lead = shift[0] + 'の体に、'
+    else:
+        lead = 'お疲れの体に、'
+    if quality in ('しみ', '染み', '沁み'):
+        item = obj + ('の最初のひと口' if '口目' in sensation[0] else '')
+        first = lead + item + 'がしみたんですね。'
+    else:
+        name = 'お布団' if obj in ('布団', 'ふとん') else obj
+        if re.match(_WARM, quality) or quality == 'ぬくもって':
+            first = lead + name + 'のぬくもりがしみるんですね。'
+        else:
+            first = lead + name + 'の' + ('柔らかさ' if quality == 'ふわふわ' else '心地よさ') + 'がうれしいんですね。'
+    if observation:
+        return first
+    intervals = [m for line in lines[i+1:] if (m := _INTERVAL.match(line)) and _GOOD.search(line[m.end():])]
+    if len(intervals) == 1:
+        interval, act = intervals[0].groups()
+        if act in ('寝転んだ', '寝転がった'):
+            act = '横になった'
+        if '心地よさ' in first:
+            return f'{interval}に{act}んですね。{obj}に感じた幸せが、Emlisにも伝わってきます。' if '幸せ' in later else first
+        return first + f'{interval}に{act}ときの心地よさが、Emlisにも伝わってきます。'
+    if '幸せ' in later or 'しあわせ' in later:
+        word = '幸せ' if '幸せ' in later else 'しあわせ'
+        return first + f'「{word}」と伺って、Emlisもほっとしました。'
+    if re.search('ほっとし|安心し|ホッとし', memo):
+        return first + 'ほっとしたと伺えて、Emlisもうれしいです。'
+    if re.search('癒[や]?され|楽になっ|力が.{0,5}抜け|ゆるん', memo):
+        return first + 'そのひとときの心地よさが、Emlisにも伝わってきます。'
+    return first
+
+
+def _short_moment(memo, mood):
+    # Name the opportunity, without claiming sleep or a subsequent recovery.
+    relief = re.fullmatch(
+        r'(?:.{0,20}(?:くたくた|クタクタ|へろへろ|ヘロヘロ|疲れた)。)?'
+        r'(足を伸ばせる|脚を伸ばせる|横になれる|座れる|ひと息つける|休める)(?:こと|の)が'
+        r'(こんなに|こんなにも|すごく|とても)?(?:嬉しい|うれしい|幸せ)(?:とは|なんて)?', memo)
+    if relief and mood == '喜び':
+        return (f'{relief[1]}ことが、{relief[2] or ""}うれしいんですね。'
+                'その時間をゆっくり過ごせますように。')
+    if mood == '喜び':
+        moment = re.fullmatch(
+            r'(やっと|ようやく|初めて)(?:、)?(言えた|伝えられた|書けた|読めた|できた|終わった|完成した|弾けた|話せた)', memo)
+        if moment:
+            return f'{moment[2]}んですね。「{moment[1]}」というひと言に、Emlisもうれしくなりました。'
+    if mood == '不安':
+        waiting = re.fullmatch(
+            r'((?:(?:今日|明日|今週|来週|週末|次|これから)の)?(?:予定|日程|時間|行き先|当番|担当))が'
+            r'(まだ)?(?:決まらなくて|決まらず|決まっていなくて|決まってなくて)[、，]?(落ち着かない|心配|不安)(?:です)?', memo)
+        if waiting:
+            feeling = waiting[3] + ('な' if waiting[3] != '落ち着かない' else '')
+            return (f'{waiting[1]}が{waiting[2] or ""}決まらず、{feeling}んですね。'
+                    '見通しが立つといいですね。')
+    if mood in ('悲しみ', '不安'):
+        hard = re.fullmatch(
+            r'(今日|今)?(?:は)?(じっとしていても|何もしていなくても|休んでいても)(今日|今)?(?:は)?'
+            r'(しんどい|つらい|きつい)(?:です)?', memo)
+        if hard and not (hard[1] and hard[3]):
+            when = (hard[1] or hard[3] or '') + 'は、' if hard[1] or hard[3] else ''
+            return f'{when}{hard[2]}{hard[4]}んですね。少しでも楽に過ごせる時間がありますように。'
+    return None
+
+
+def _open_choice(request):
+    # Only the invitation is a fact. Preserve the wish as a wish and the
+    # decision as still open, even if the writer supplied a premature answer.
+    bound = _bound_source(request, insight=True)
+    if not bound or json.loads(request.material_json).get('response_purpose'):
+        return None
+    current = bound[1]
+    event = re.fullmatch(
+        r'(転職|異動|転勤|転居|引っ越し|転校|移籍|進学|留学|独立|引き継ぎ|昇進)の(話|打診|誘い)が(?:きた|来た|あった)。?',
+        (current.get('memo_action') or '').strip())
+    wish = re.fullmatch(
+        r'((?:今の|この)(?:場所|職場|会社|チーム|仕事|学校|環境|部署)|ここ)で'
+        r'(やりきりたい|やり切りたい|続けたい|働きたい|学びたい|頑張りたい|挑戦したい)'
+        r'(?:という)?(?:思い|気持ち)(?:も|が)ある[。\n]+'
+        r'(何を|どれを|どちらを|どっちを|どの道を)選ぶか[、]?(?:もう少し|ゆっくり|じっくり)?考えたい。?',
+        current['memo'].strip())
+    if not event or not wish:
+        return None
+    place, hope, choice = wish.groups()
+    return _checked(f'{event[1]}の{event[2]}があっても、{place}で{hope}気持ちがあるんですね。'
+                    f'その思いも大切にしながら、{choice}選ぶか考えたいのですね。', current)
+
+
+def recompose(request, reason: str) -> str | None:
+    """Offer a new, grounded candidate. A declined draft is never an input."""
+    if reason not in _REWRITABLE:
+        return None
+    resolved = _single_record(request)
+    if not resolved:
+        return _open_choice(request)
+    current, observation = resolved
+    memo, event = (str(current.get(k) or '').strip() for k in ('memo', 'memo_action'))
+    raw = memo + '\n' + event
+    moods = current['emotions']
+    if (len(moods) != 1 or len(raw) > 900 or _UNSAFE_TEXT.search(raw)
+            # The end of 片づけ + the subject marker is not an injury report.
+            or not _safe(event.replace('片づけが', '片付けが'), memo)
+            or re.search('けれど|のに|けど|たそう|だったそう|わけだ|の話です|の話だ', memo)
+            or _OUTSIDE.search(raw) or _OTHER.search(raw) or _RECOUNT.search(raw)
+            or not _personal(memo)):
+        return None
+    lines = [s.strip() for s in re.split(r'[。！？!\n]+', memo) if s.strip()]
+    if not 1 <= len(lines) <= 5 or any(len(s) > 85 for s in lines):
+        return None
+    body = _comfort(lines, moods[0], observation)
+    if observation:
+        if not body or lines[-1] != observation.removesuffix('。'):
+            return None
+        return _checked(f'「{observation}」\n\n{body}', current)
+    if not body:
+        body = _short_moment('。'.join(lines), moods[0])
+    if not body:
+        # Reuse established relation and short-scene readers, never the
+        # unsupported draft that would normally trigger their corrections.
+        from .everyday_moment import receive
+        from .observation_focus import receive_short_record
+        source = json.loads(request.material_json)
+        linked = _named(lines, set(moods))
+        body = linked.response if linked else receive_short_record(source, None) or receive(source, None)
+    return _checked(body, current)

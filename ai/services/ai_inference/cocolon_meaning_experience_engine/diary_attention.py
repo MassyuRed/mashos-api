@@ -47,11 +47,15 @@ def _narration(text):
     return None if closing else ''.join(outside)
 
 
-def _source_fields(writer):
+def _source_fields(writer, *, insight=False):
+    versions = (None, 'bound_field_and_answer_context.v1')
+    if insight:
+        from .natural_reply import SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS
+        versions = SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS
     if (not isinstance(writer, dict) or writer.get('schema_version') != 'source_grounded_active_meaning.v1'
             or set(writer) - {'schema_version', 'records', 'source_context_version', 'user_frame_feedback'}
             or writer.get('user_frame_feedback') or len(writer.get('records') or []) != 1
-            or writer.get('source_context_version') not in (None, 'bound_field_and_answer_context.v1')):
+            or writer.get('source_context_version') not in versions):
         return None
     record = writer['records'][0]
     duties = record.get('source_duties') or {}
@@ -79,6 +83,9 @@ def _source_fields(writer):
     metadata = record.get('metadata') or {}
     moods = metadata.get('emotions') or []
     details = metadata.get('emotion_details') or []
+    if insight:
+        # The insight writer intentionally has no intensity.
+        return (fields, moods) if moods == ['自己理解'] and not details else None
     if (len(details) != len(moods) or any(item.get('strength') not in ('weak', 'medium', 'strong')
                                          for item in details) or {item.get('type') for item in details} != set(moods)):
         return None
@@ -196,7 +203,7 @@ def is_diary(messages):
     return len(messages) == 2 and messages[0]['content'].startswith(_OPENING)
 
 
-def _bound_source(request):
+def _bound_source(request, *, insight=False):
     """Resolve a single current diary, even if another prompt had priority."""
     if (not request.writer_material_json or request.eius_reread
             or request.eius_context_json or request.eius_record_ids):
@@ -207,15 +214,16 @@ def _bound_source(request):
                                   'watashi_map_reception', 'kokoro_comparison')):
         return None
     writer = json.loads(request.writer_material_json)
-    validated = _source_fields(writer)
+    validated = _source_fields(writer, insight=insight)
     if not validated:
         return None
     current = source.get('current') or {}
     record = writer['records'][0]
     fields, _ = validated
+    keys = ('category', 'emotions', 'created_at') if insight else ('category', 'emotions', 'emotion_details')
     if (any((current.get(k) or '') != fields.get(k, '') for k in ('memo', 'memo_action'))
             or any(current.get(k) != record['metadata'].get(k)
-                   for k in ('category', 'emotions', 'emotion_details'))):
+                   for k in keys)):
         return None
     return writer, current, validated
 
