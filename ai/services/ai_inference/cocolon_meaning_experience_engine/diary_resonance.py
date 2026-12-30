@@ -211,6 +211,10 @@ def receive(request, draft: str) -> str | None:
     from .diary_witness import receive as read_witness
     from .diary_knowledge import mixed_turn, receive as read_knowledge
     if not getattr(request, 'recipient_display_name_call', None):
+        if getattr(request, 'diary_attention', False):
+            from .diary_scope import receive as review_scope
+            if scene := review_scope(current, draft):
+                return scene
         if scene := mixed_turn(current, draft):
             return scene
         from .personal_progress import period_reply
