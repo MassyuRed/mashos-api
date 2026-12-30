@@ -220,3 +220,17 @@ def test_an_excerpt_cannot_be_accepted_as_the_full_question(topic):
     result = quoted_turn(req, '「' + topic.split('、')[-1] + '」と聞かれたのですね。')
     assert result and '涙が止まらなかった' in result and '？' not in result
     assert not quoted_turn(req, '「どこに行くの？」と聞かれたのですね。')
+
+
+@pytest.mark.parametrize('wish', ['もう一度行きたい', 'また見たいな', 'もう一回あの場所にみんなで集まりたい'])
+def test_the_wish_to_repeat_is_not_another_speakers_question(wish):
+    from cocolon_meaning_experience_engine.diary_alignment import quoted_turn
+
+    memo = '駅前にこんな場所があったなんて。目の前を小さな船がゆっくり通ったよ。' + wish + '。'
+    event = '帰りに寄り道した。幼なじみが「この道を覚えてる？」と小さな声で話しかけてくれた。'
+    entry = request_for(memo, event)
+    draft = '「この道を覚えてる？」と小さな声で言われたんですね。'
+    text = quoted_turn(entry, draft)
+    assert wish in text and '？' not in text and '約束' not in text
+    assert not quoted_turn(entry, draft + 'いつですか？')
+    assert not quoted_turn(request_for(memo, '本当は無理していた。' + event), draft)

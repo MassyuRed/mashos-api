@@ -233,12 +233,12 @@ def quoted_turn(request, draft):
     if (len(found) != 1 or not speech or event.count('「') != 1 or event.count('」') != 1
             or len(re.findall('[?？]', draft)) != 1 or len(re.findall('[?？]', event)) != 1
             or _narration(draft) is None or re.search('[「」?？]', memo)
-            or not re.search('」って|」と|声|言|話|聞|電話|返事|返信|連絡|返って|返し|会話', event)
+            or not re.search('」って|」と|声|言|話|聞|電話|返事|返信|連絡|返って|返し|会話', event.replace(found[0], '「」'))
             or set(current['emotions']) not in ({'喜び'}, {'平穏'}, {'悲しみ'})):
         return None
     identical = speech[0] == found[0]
     excerpt = len(speech[1]) >= 4 and speech[1] in found[0] and re.match(
-        r'(?:と|って)(?:聞|訊|質問|尋ね|言)', draft[speech.end():])
+        r'(?:と|って)(?:聞|訊|質問|尋ね|言|いう.{0,8}言葉)', draft[speech.end():])
     if not identical and not excerpt:
         # An approximate quotation is never evidence, even when its opening
         # matches. Discard the entire draft. Only an independently complete
@@ -272,8 +272,27 @@ def quoted_turn(request, draft):
         if focus and focus == lines[-1] and re.search('ほっとした|安心した|落ち着いた', focus.text):
             return '「' + focus.text + '」と聞いて、Emlisもほっとしました。'
         return None
-    if (not re.search('うれし|嬉し|楽しみ', memo)
-            or re.search('悲し|寂し|さびし|さみし|不幸|笑えない|つら|怖|泣|痛|失敗|怪我|怒|意地悪|傷|ざまあ', memo + event)):
+    if re.search('悲し|寂し|さびし|さみし|不幸|笑えない|つら|怖|泣|痛|失敗|怪我|怒|意地悪|傷|ざまあ|'
+                 '暴れ|叱|悔し|不快|負け|攻撃|仕返し|笑われ|無断|隠し撮|悪口|ばかに|断ら|放って|消え', memo + event):
+        return None
+    # Joy may be expressed in wanting to do something again. Do not
+    # manufacture a promise, future event, or an emotion for the speaker.
+    if identical or excerpt:
+        point = lines[-1].text
+        if (6 <= len(point) <= 62 and not re.search('つもりは|くない|じゃない|ないで|気がしない|たいけど', point)
+                and re.search('もう一|もう1|何回|何度|何遍|また|繰り返し|くりかえし', point)):
+            if point.endswith(('たい', 'たいな', 'たいです', 'たいなあ')):
+                if len(point) < 15 and len(lines) > 1 and 12 <= len(lines[-2].text) <= 55:
+                    return ('「' + lines[-2].text + '」。そのあとの「' + point
+                            + '」に、Emlisも思わず笑顔になりました。')
+                if len(point) >= 15:
+                    return '「' + point + '」。もう一度、と思えるそんなひとときがあったこと、Emlisもうれしいです。'
+            if len(point) >= 15 and point.endswith(('てしまう', 'ちゃう', 'でしまう', 'ている', 'ていた', 'てた', 'ちゃった')):
+                return '「' + point + '」。その様子を聞いて、Emlisも思わず笑顔になりました。'
+        if (len(point) >= 15 and re.search('楽しみ|待ち遠し|うれし|嬉し', point)
+                and point.endswith(('楽しみ', '楽しみです', '待ち遠しい', 'うれしい', '嬉しい'))):
+            return _response(lines[-1], lines, moods, 'echo')
+    if not re.search('うれし|嬉し|楽しみ', memo):
         return None
     if len(lines) == 1 and 15 <= len(lines[0].text) <= 62:
         point = lines[0].text
