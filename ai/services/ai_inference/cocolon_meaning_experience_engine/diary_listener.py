@@ -41,12 +41,77 @@ _RESERVED = re.compile(r'もやっと|盗|勝手に|無断|嫌|迷惑|無視|馬
 _ECHO = re.compile(r'(?:うれし|嬉し)(?:い|かった)(?:ものだった|こと)?(?:の|ん)?です(?:ね)?。$')
 
 
-def _said(speech):
+def _family(who):
     family = {'父': 'お父さん', '母': 'お母さん', '姉': 'お姉さん', '妹': '妹さん',
               '弟': '弟さん', '兄': 'お兄さん', '祖母': 'おばあさま', '祖父': 'おじいさま',
               '同僚': '同僚の方', '友人': 'ご友人', '友達': 'お友達'}
-    who = family.get(speech['who'], speech['who'])
+    return family.get(who, who)
+
+
+def _said(speech):
+    who = _family(speech['who'])
     return (speech['when'] or '') + who + 'が「' + speech['words'] + '」と言ってくれた'
+
+
+def _explicit_choice(lines, draft):
+    """Resolve both sides of an explicit correction together. No ranking.
+
+    'It was not X. It was Y.' and 'It was not X but Y.' only license Y
+    when the writer actually supplies a second complete complement.
+    """
+    if (len(lines) != 2 or 'Emlis' in draft or re.search('よりも|ほうが|一番|何より|どちら|も嬉し|もうれし|という話', ''.join(lines))
+            or not re.search('以上に|よりも|何より|とても|本当に|すごく|一番|どちらも|両方|同じくらい', draft)
+            or re.search('とても|本当に|すごく|少し|ちょっと|ものすごく', ''.join(lines))):
+        return None
+    first, last = lines
+    head = r'(?:(?:私|わたし|僕)が)?(うれしかった|嬉しかった)のは、?'
+    rejected = r'([^、。「」『』]{2,30}た)こと'
+    if pair := re.fullmatch(head + rejected + '(?:ではない|じゃない)', first):
+        chosen = re.fullmatch(r'(.{3,50}た)こと(?:だ|です|だった)', last)
+        if not chosen:
+            return None
+        target = chosen[1]
+    elif re.fullmatch(r'[^。「」]{1,16}[はが](?:帰り際に|その時に|最後に|帰りに|後で)?「[^「」]{1,32}」'
+                      r'(?:と|って)(?:言った|話した|言ってくれた)', first) and (pair := re.fullmatch(
+            head + rejected + r'(?:ではなく|じゃなく)、?([^、。「」『』]{2,42}た)こと(?:だ|です|だった)?', last)):
+        target = pair[3]
+    else:
+        return None
+    if target == pair[2] or _CAUTION.search(pair[2]) or _OTHER.search(pair[2]):
+        return None
+    # Do not interpret a third party's words. The invitation itself can be
+    # the writer's reason, including when it contains a quote.
+    invitation = re.fullmatch(
+        r'[^、。「」『』]{1,20}から「[^「」『』]{1,26}」(?:と|って)(?:誘って|声をかけて|言って)もらえた', target)
+    if not invitation and (_OTHER.search(target) or _UNSAFE_TEXT.search(target)
+                           or not re.search('自分で|一人で|ひとりで|初めて', target)):
+        return None
+    if _CAUTION.search(re.sub('「[^「」]*」', '', target)) or (not invitation and _RESERVED.search(target)):
+        return None
+    return f'{pair[1]}のは、{target}ことなんですね。'
+
+
+def _remembered_time(lines, draft, moods):
+    # The writer put a past preference next to a *new* thought. Keep the
+    # time and the actual feeling separate, even with the same companion.
+    if len(lines) != 2 or not re.search(r'穏やか|素敵|書いてくださった|今も|大切な時間', draft):
+        return None
+    memory, thought = lines
+    if (_UNSAFE_TEXT.search(memory + thought) or _RESERVED.search(memory + thought)
+            or _CAUTION.search(memory) or re.search('言っ|らしい|かもしれ|ではなく|じゃな|という話|と聞|きっと', thought)):
+        return None
+    past = re.fullmatch(r'(母|父|妹|弟|姉|兄|祖母|祖父)と([^、。]{3,35}時間)が好きだった', memory)
+    if not past or re.search(r'[はが]|言われ|一人で|会えず', past[2].replace('ながら', '')):
+        return None
+    opening = _family(past[1]) + 'と' + past[2] + 'が好きだったんですね。'
+    if moods == ['悲しみ'] and re.fullmatch(r'(?:来月|来週|来年|明日)からは?一人で[^、。]{1,16}(?:んだ)?と思うと(?:寂しい|さびしい)', thought):
+        return opening + '「' + thought + '」というひと言が、Emlisには切なく響きました。'
+    if moods == ['喜び'] and re.fullmatch(r'(?:来月|来週|来年|明日)からは?[^、。]{1,16}けど、[^、。]{2,28}約束ができて(?:うれしい|嬉しい)', thought):
+        # Keep the time and the new agreement. Do not imply a frequency,
+        # an end to the shared activity, or how the relative feels.
+        circumstances, plan = thought.split('、')
+        return (opening + circumstances.removesuffix('けど') + 'けれど、'
+                + plan.rsplit('約束ができて', 1)[0] + '約束ができたこと、うれしいですね。')
 
 
 def named_feeling(memo, event, moods, draft):
@@ -56,6 +121,11 @@ def named_feeling(memo, event, moods, draft):
     lines = memo.removesuffix('。').split('。')
     if len(lines) not in (1, 2):
         return None
+    if moods == ['喜び'] and (chosen := _explicit_choice(lines, draft)):
+        return chosen
+    if 'Emlis' not in draft or '書いてくださった' in draft:
+        if remembered := _remembered_time(lines, draft, moods):
+            return remembered
     last = lines[-1]
     if match := _OBJECT.fullmatch(last):
         what, feeling = match['what'], match['feeling']
@@ -82,6 +152,16 @@ def named_feeling(memo, event, moods, draft):
         return f'{detail}こと、Emlisもうれしいです。'
     if len(lines) != 2 or 'Emlis' in draft:
         return None
+    # A first publication, performance or use is not a first attempt.
+    # When the response shifts 初めて to an earlier verb, acknowledge the
+    # exact remark that the author selected without repeating the error.
+    if (moods == ['喜び'] and '初めて' in lines[0] and not _CAUTION.search(lines[0])
+            and not _UNSAFE_TEXT.search(lines[0]) and not _OTHER.search(lines[0])
+            and (scope := re.fullmatch(r'[^。、]{0,16}(書いた|作った|描いた|撮った|選んだ)[^。、]{1,16}が初めて[^。、]{1,22}た', lines[0]))
+            and '初めて' + scope[1] in draft
+            and (why := re.fullmatch(r'(.+?)(?:の|こと)が(?:うれし|嬉し)かった', last))
+            and (said := _SPEECH.fullmatch(why[1])) and said['words'] in draft):
+        return _said(said) + 'ことが、うれしかったんですね。'
     if (moods == ['喜び'] and _ECHO.search(draft) and not _JOY.search(lines[0]) and not _CAUTION.search(lines[0])
             and not _OTHER.search(lines[0]) and not _UNSAFE_TEXT.search(lines[0])
             and (end := re.fullmatch(r'(.+?)(?:の|こと)が(?:うれし|嬉し)かった', last))
@@ -145,9 +225,8 @@ def past_preference(current, focus, reply):
         return None
     line = prior[:-1]
     # Only address a companion directly following the time expression.
-    kin = {'祖母': 'おばあさま', '祖父': 'おじいさま', '父': 'お父さん', '母': 'お母さん'}
     line = re.sub(r'^(来週|来月|来年|明日|春|夏|秋|冬)から(祖母|祖父|父|母)と',
-                  lambda m: m[1] + 'から' + kin[m[2]] + 'と', line)
+                  lambda m: m[1] + 'から' + _family(m[2]) + 'と', line)
     if re.fullmatch(r'.+が(?:今|来|次の|この)(?:週|月|年|春|夏|秋|冬)(?:末)?で(?:閉まる|閉店する|閉館する|終わる)(?:と知った)?', line):
         return line + 'んですね。最後のひと言が、Emlisには切なく響きました。'
     if (re.fullmatch(r'(?:来週|来月|来年|明日|春|夏|秋|冬)から[^。、がは]{1,24}(?:散歩|立ち話|おしゃべり|朝食|食事|夕食|練習|通学|通勤|寄り道)ができなくなる', line)
