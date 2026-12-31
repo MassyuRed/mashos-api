@@ -115,6 +115,7 @@ def quota_rows(db, owner):
 @pytest.mark.parametrize('memo', [
     '三角晴代と明日どこ行こ。', '三角晴代と何しよっかな。', '父が明日から入院らしい', '弟の再手術が決まった',
     '玲奈に靴の紐を結んでもらった', '帰り道でサトシが温かいお茶をくれた',
+    '亜紀の傘を借りたままだった', '涼が洗濯物を畳んでくれた',
 ])
 def test_older_private_piece_stays_readable_but_cannot_be_released(image_quota_db, monkeypatch, memo):
     db = image_quota_db

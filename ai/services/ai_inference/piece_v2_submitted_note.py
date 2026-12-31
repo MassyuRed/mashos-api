@@ -486,17 +486,58 @@ def _named_participant(compact, text):
 # space can begin a participant or split a name; test both readings.
 _TASK_INTERVAL = (r'(?:(?:途中|最初|初め|はじめ|一|イチ|続き|前半|中盤|後半|ここ|そこ)から'
                   r'|(?:途中|最後|終わり|半分|前半|中盤|後半|ここ|そこ)まで)')
+# の can indicate an owner, but also a material, a design, or a place.
+# Require a personal effect and evidence of a hand-off or a memory of
+# the other person. A matching noun by itself is not evidence of a name.
+_PERSONAL_EFFECT = (
+    r'(?:持ち物|忘れ物|私物|財布|定期入れ|名札|鍵|かぎ|傘|かさ|折り畳み傘|眼鏡|メガネ|めがね|腕時計|'
+    r'靴|くつ|帽子|手袋|マフラー|ハンカチ|上着|制服|シャツ|鞄|かばん|カバン|バッグ|リュック|'
+    r'水筒|弁当箱|(?:マグ)?カップ|コップ|マグ|湯[飲呑]み|茶碗|お?箸|歯ブラシ|タオル|'
+    r'手帳|日記帳?|ノート|楽譜|筆箱|ペン|鉛筆|スマホ|携帯|イヤホン|自転車)')
+_EFFECT_QUALIFIER = (
+    r'(?:(?:[一-龥々]{1,3}[ぁ-ゖ]{0,3}|[ぁ-ゖ]{2,5})[いた]|'
+    r'(?:いつも|お揃い|お気に入り|手作り|[一-龥々]{1,3}[色柄])の)')
+# The narrator can recall their own similar possession. Keep the
+# comparison and the remembered action together in the same clause.
+_SHARED_MEMORY = re.compile(
+    rf'{_DIARY_SELF}も[^。、!?]{{0,5}}(?:似た|同じ)[^。、!?]{{0,12}}[てで]い?た')
+_THEN_AND_NOW = re.compile(
+    r'(?:あの頃|昔|以前|当時)は[^。、!?]{1,14}(?:た|だった)(?:のに|けど|が)今は')
+_OWNER_CONTEXT = re.compile(
+    r'(?:を|も|は)(?:そっと|本人に|直接)?(?:借り|返[しすせ]|渡[しす]|届け|預か|拾[っう]|探[しす])'
+    r'|持ち主|取りに来|置き忘れ|(?:顔|声|言葉|約束|仕草|会話)を思い出[しす]|会[うえっい]|一緒に|二人で|並んで|'
+    r'言い合い|けんか|喧嘩|仲直り|謝[っりる]|ごめん|連絡し|書き込[みん]|筆跡|手書き|走り書き')
+_EFFECT_DESCRIPTION = re.compile(
+    r'.*(?:用|製|模様|色|柄|形|産|素材|記念|土産|みやげ|入り|売り場|置き場|場所|品|時代|先|教室|屋|園|革)|'
+    r'赤|青|白|黒|緑|黄|あか|あお|しろ|くろ|みどり|ピンク|オレンジ|グレー|ベージュ|ブルー|'
+    r'透明|水玉|星空|ガラス|陶器|磁器|木彫り|金属|ステンレス|プラスチック|手作り|手づくり|手編み|'
+    r'いつも|普段|ふだん|予備|新品|中古|プレゼント|形見|お揃い|おそろい|思い出|昔|むかし|去年|今年|昨年|きょう|この前|'
+    r'[こそあ]っち|[こそあ]ちら|[こそあ]れ|どこか|手前|向こう|食器棚|テーブル|食卓|窓辺|うち|実家|'
+    r'自転車|バイク|倉庫|学校|職場|事務所|ホテル|店頭|ロッカー|金庫|戸棚')
+_ANONYMOUS_CONTACT = re.compile(
+    r'ひと|ちち|はは|あに|あね|おとうと|いもうと|主人|婿|嫁|隣人|先方|自分自身|同期生?|園児|'
+    r'(?:小|中|高|大)?学生|高校生|.+(?:方|達|たち)|みなさま|皆様|他人|周り|誰か|ここで|そこで|さっき')
+# A single kanji has too many non-human readings for a generic 〜てくれた
+# (e.g. the rain stopped). Require an intentional task with an object.
+_DELIBERATE_HELP = re.compile(
+    r'を[^がはもを。、!?]{0,10}(?:済ませ|終わらせ|片[付づ]け|引き受け|手伝っ|用意し|準備し|やっ|'
+    r'作っ|買っ|運ん|届け|渡し|拾っ|探し|直し|結ん|たたん|畳ん|洗っ|洗い終え|干し|取り込ん|'
+    r'入れ|淹れ|いれ|書い|読ん|教え|見せ|見つけ|貸し|取っ|予約し)$'
+    rf'|^{_TASK_INTERVAL}(?:待っ|見守っ|付き合っ|手伝っ)$')
+_HANDLED_ITEM = re.compile(
+    rf'(?:{_PERSONAL_EFFECT}|{_DIARY_WORK_ITEM}|{_DIARY_DELIVERY}|{_DIARY_MEAL})を'
+    r'(?:[一-龥々][いきぎしちにびみり])?[一-龥々]{1,3}[ぁ-ゖ]{1,4}')
 _LOCAL_HELP = re.compile(
     # A relative clause can end in た. Do not cut inside わたしたち.
     rf'(?:^|[、。!?をはもにへでが]|たら|けど|(?P<relative>(?<!わ)た)|の|{_TASK_INTERVAL}'
     r'|(?P<quote>[」』”"](?:って|と)[、,]?))(?:(?:ここ|そこ|あそこ)で|さっき)?'
-    r'(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{2,6}|[ぁ-ゖ]{2,6}?|[ァ-ヶー]{2,10}|[A-Za-z]{2,12})'
+    r'(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{2,6}|[一-龥](?=[がは]|の(?:日記|手帳))|[ぁ-ゖ]{2,6}?|[ァ-ヶー]{2,10}|[A-Za-z]{2,12})'
     r'(?P<title>さん|くん|ちゃん|君|様)?'
     # The object of giving (本をくれた), the action itself (読んでくれた)
     # and an additional share (私の分も) have the same giver.
     # A topical は may describe the task itself. Require independent
     # evidence of collaboration or help before treating it as an actor.
-    r'(?:(?:が|(?P<topic>は)(?=一緒に|代わりに|交代で|手伝っ|助け|(?:私|僕|わたし|ぼく)(?:に|の分)))'
+    rf'(?:(?:が|(?P<topic>は)(?=一緒に|代わりに|交代で|手伝っ|助け|(?:私|僕|わたし|ぼく)(?:に|の分)|{_TASK_INTERVAL}(?:待っ|見守っ|付き合っ|手伝っ)))'
     r'(?:(?P<help>(?:[^がはも。、!?「」『』“”"]|分も){1,28}?)[てでを])?くれ[たてる]'
     # In a passive report から can name the speaker, but can also
     # mark time. Require the quoted words and the reporting verb.
@@ -511,6 +552,12 @@ _LOCAL_HELP = re.compile(
     r'奢っ|おごっ|借り|貸し|読ん|渡し|見せ)[てで](?:もら[いうえっ]|貰[いうえっ]|あげ[たてる])'
     # のために can also be a purpose. Require a personal action.
     r'|のために(?P<benefit>[^がはも。、!?「」『』“”"]{0,22}?)(?:付き合[いうっ]|手伝[いうっ]|励ま[しす]|応援し|寄り添[いうっ])'
+    # A short modifier may precede a compound noun. A modified loanword
+    # outside known item classes needs a first-person comparison below.
+    rf'|の(?P<modifier>{_EFFECT_QUALIFIER})?(?P<effect>(?:[ァ-ヶー]{{1,6}})?{_PERSONAL_EFFECT}'
+    r'|(?(modifier)(?P<other_item>[ァ-ヶー]{3,12})|(?!)))'
+    r'|(?P<voice>の声[がを](?:また|もう一度)?聞きた[いくか])'
+    r'|(?P<depend>に(?:だけは|ばかり)?頼(?:るの|るしか|りた[いく]|ってしま))'
     r'|から(?P<report>[^はも。、!?「」『』“”"]{1,28}?)(?:と|って)(?:連絡|返信|返事|電話|メール|メッセージ)'
     r'(?=[がはをも来届。、!?]|今日|昨日|明日|$))')
 _OTHER_REFERENT = re.compile(
@@ -530,8 +577,51 @@ def _named_helper_or_sender(text):
             matches.append(first)
     for match in matches:
         label = match['label']
-        if _GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label):
+        if (_GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label)
+                or _ANONYMOUS_CONTACT.fullmatch(label)):
             continue
+        # After a clause boundary 君 can be a pronoun rather than an
+        # honorific attached to the end of the preceding predicate.
+        if match['title'] == '君' and label.endswith(('たら', 'けど', 'ので', 'から')):
+            continue
+        if len(label) == 1:
+            # A diary can identify an author. On other objects a lone
+            # character can denote a motif or a location (空のカップ).
+            if match['effect']:
+                if label in '木火土水雨風雪雲波光日月年花星鳥虫店車絵色物上下左右奥棚机赤青白黒緑黄前後象':
+                    continue
+            else:
+                # With a fronted object (荷物を X が …てくれた) the
+                # object marker is adjacent to the subject on the left.
+                # Do not carry it over a stop or a different clause.
+                action = match['help'] or ''
+                start = match.start('label')
+                if start and match.string[start-1] == 'を' and 'を' not in action:
+                    action = 'を' + action
+                if (label in '店車雨風波水' or re.fullmatch(_PERSONAL_EFFECT, label)
+                        or not (_DELIBERATE_HELP.search(action) or _HANDLED_ITEM.fullmatch(action))):
+                    continue
+        if match['effect'] or match['voice'] or match['depend']:
+            if _TASK_OR_OCCASION.fullmatch(label):
+                continue
+            if match['effect']:
+                if _EFFECT_DESCRIPTION.fullmatch(label):
+                    continue
+                # A journal also identifies its author when the narrator
+                # considers reading it. Do not infer ownership across a stop.
+                following = re.split(r'[。!?]', match.string[match.end():match.end()+40], 1)[0]
+                if match['other_item'] and not _SHARED_MEMORY.search(following):
+                    continue
+                if not (_OWNER_CONTEXT.search(following) or _SHARED_MEMORY.search(following) or
+                        (match['modifier'] and _THEN_AND_NOW.search(following)) or
+                        (match['effect'] in ('日記', '日記帳', '手帳', 'ノート') and
+                         re.search(r'読[みんむ]|開[いく]|めく[っる]|閉じ', following))):
+                    continue
+            if match['voice'] and re.fullmatch(r'.*(?:鳥|虫|セミ|蝉|蛙|カエル)|自然|心|本音|世間|周り', label):
+                continue
+            if match['depend'] and re.fullmatch(
+                    r'道具|機器|道順|地図|ナビ|ネット|検索|技術|便利|経験|記憶|直感|偶然|運動|無理|安易|簡単|すぐ|さすが|AI', label):
+                continue
         if match['title'] and (_COMMON.fullmatch(label + match['title']) or
                                _GENERIC_PARTICIPANT.fullmatch(label + match['title'])):
             continue

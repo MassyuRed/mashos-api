@@ -502,3 +502,74 @@ def test_explicit_first_person_in_a_temporal_clause(reply):
     rows = [s.replace('た。私は', 'たときに、私が').replace('欠席します', reply) for s in (LIBRARY, SHIFT)]
     item, = comparison(*_pair(*rows))
     assert f'私が「夜勤と重なるから今回は{reply}」と返信しました。' in item['visible']['description']
+
+
+TOGETHER = '従妹に湖畔のキャンプに誘われた。私は「愛犬も一緒に連れて行けるから行く」と返した。'
+ON_DUTY = '従妹からまた湖畔のキャンプに誘われた。私は「水曜日は当番だから今回は行かない」と答えた。'
+
+
+def test_a_calendar_topic_and_an_object_are_not_alternative_speakers():
+    rows = (TOGETHER, ON_DUTY)
+    saved = _saved_projection(rows, rows, [s.partition('。')[0] for s in rows])
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(json.loads(json.dumps(saved)), tier)
+        assert graph['overview']['title'] == '湖畔のキャンプについての二つの返事'
+        assert len(graph['nodes']) == 2 and len(graph['edges']) == 1
+        assert '「愛犬も一緒に連れて行けるから行く」と返しました。' in text
+        assert '「水曜日は当番だから今回は行かない」と答えました。' in text
+        assert text.count('従妹') == 2 and '参加しました' not in text
+
+
+@pytest.mark.parametrize('person,object_reason,calendar_reason', [
+    ('従兄', '猫も連れていける', '金曜は予定がある'),
+    ('従姉', '楽器も持っていける', '土曜の午前中は仕事だ'),
+    ('従弟', '自転車も持ち込める', '今度の日曜日も当番だ'),
+    ('義姉', 'カメラも持って行ける', '来週の木曜は夜勤だ'),
+    ('姪', 'ペットも同伴できる', '祝日は休めない'),
+    ('従妹のユカ', 'テントも持参できる', '月曜日の夜は先約がある'),
+    ('義弟', '愛猫も一緒に行ける', '朝は講義がある'),
+    ('叔母', 'ペットも一緒に来られる', '夜は仕事だ'),
+    ('伯父', '野菜も買える', '昼は会議がある'),
+    ('いとこ', '教材も購入できる', '明日の午後は試験だ'),
+])
+def test_the_actual_reply_keeps_both_qualifications(person, object_reason, calendar_reason):
+    first = TOGETHER.replace('従妹', person).replace('愛犬も一緒に連れて行ける', object_reason)
+    second = ON_DUTY.replace('従妹', person).replace('水曜日は当番だ', calendar_reason)
+    item, = comparison(*_full_positions((first, second), separate=True))
+    assert [scene[0][0]['quote'] for scene in item['scenes']] == [first, second]
+    assert item['scenes'][0][1] == f'「{object_reason}から行く」と返しました'
+    assert item['scenes'][1][1] == f'「{calendar_reason}から今回は行かない」と答えました'
+
+
+@pytest.mark.parametrize('before,after', [
+    ('従妹', '従姉'), ('従妹', '従弟'), ('従妹', 'いとこ'), ('従妹', '従妹たち'),
+    ('従妹', '従妹のミキ'), ('湖畔のキャンプ', '海辺のキャンプ'),
+    ('私は', '従妹が'), ('私は', ''), ('私は', '私は従妹に代わって'),
+    ('行かない', '行きたい'), ('行かない', '行くかも'), ('行かない', '未定'),
+    ('と答えた', 'と答えるつもりだ'), ('と答えた', 'と答えたかった'),
+    ('と答えた', 'と答えようか迷った'), ('と答えた', 'と答えた。翌日撤回した'),
+])
+def test_matching_the_calendar_does_not_invent_a_speaker_or_decision(before, after):
+    assert not comparison(*_full_positions((TOGETHER, ON_DUTY.replace(before, after))))
+
+
+@pytest.mark.parametrize('reason', [
+    '水曜は従兄が休みだ', '金曜日は姪も遊びに来る', '日曜は同僚が担当する',
+    '来週の土曜はユキが来る', '平日は友人も忙しい', '火曜は用事があるらしい',
+    '日曜は晴れるかもしれない', '木曜は予定があるって聞いた', '週末は保留だ',
+    '犬も連れていけたらいい', '犬も連れていけるって聞いた', '従姉も連れていける',
+    '従妹も行ける', '土曜は従弟も持っていける', '猫も来る', '先生も持参できる',
+    '日曜日は三浦さんが持っていける', '猫も一緒に連れて行けるかも',
+    '妹も一緒に行ける', 'ユキも一緒に行ける', '猫も一緒に行けるらしい',
+    '父も買える', '同僚も購入できる', '楽器も買えるなら行きたい',
+    '午後は奈緒が来る', '夕方は子どもが忙しい', '朝は先生も買える',
+])
+def test_day_or_additive_particle_do_not_license_a_reported_or_uncertain_condition(reason):
+    changed = TOGETHER.replace('愛犬も一緒に連れて行ける', reason)
+    assert not comparison(*_full_positions((changed, ON_DUTY), separate=True))
+
+
+def test_named_relatives_stay_distinct_even_when_the_activity_is_identical():
+    first = TOGETHER.replace('従妹', '従妹のアキ')
+    for person in ('従妹のユキ', '従姉のアキ', '同僚のアキ', '従妹'):
+        assert not comparison(*_full_positions((first, ON_DUTY.replace('従妹', person))))
