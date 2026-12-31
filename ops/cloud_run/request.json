@@ -1,8 +1,8 @@
 {
-  "serial": 792,
+  "serial": 793,
   "action": "publish",
   "sources": {
-    "api": "9c489e12774b77c44bbb8975bc963cd5fb882a28",
-    "worker": "9e256d9541987e81d161b921b8be53bcf00ad2b6"
+    "api": "6892049dd8f42020255b856aa4a664bf9098a0d0",
+    "worker": "9ce56a0e53085c3f25963c70d2cfc071e4f884c2"
   }
 }
