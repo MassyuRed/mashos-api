@@ -853,7 +853,7 @@ def _public_frames(snapshot):
         "correction_text":feedback.get(row["frame_key"],{}).get("correction_text")} for row in rows]
 
 
-def _can_regenerate_initial(snapshot):
+def _can_regenerate_initial(snapshot, *, reselect=False):
     """Only a concluded, unanswered initial call. Absence of a receipt alone
     is never evidence of failure. A retry interrupted before its own
     dispatch marker must have a matching terminal interruption event.
@@ -863,13 +863,18 @@ def _can_regenerate_initial(snapshot):
     if (t['state'] != 'RESPONSE_FAILED' or d.get('failure_code') not in RETRYABLE_FAILURES | {'natural_reply_unavailable'}
             or d.get('runtime_profile') != Q3_PROFILE or d.get('response_profile') != NATURAL_REPLY_PROFILE
             or d.get('natural_response_stage') != 'FINAL' or d.get('body_state') != 'UNAVAILABLE'
-            or d.get('started_tier') != snapshot['tier'] or snapshot['tier'] not in _APPLICATION_QUESTION_LIMITS
+            or snapshot['tier'] not in _APPLICATION_QUESTION_LIMITS
+            or (not reselect and d.get('started_tier') != snapshot['tier'])
             or not d.get('operation_id') or not d.get('attempt_id') or t['issued_count'] != 0
             or len(events) < 3 or t['revision'] != len(events)
             or any(t.get(k) for k in ('active_attempt_id', 'active_operation_id', 'processing_deadline_at',
                                      'last_observation_event_id', 'latest_answer_event_id', 'current_meaning_event_id'))
-            or not _in_material_window(snapshot, snapshot['original']) or not _generation_current(snapshot)):
+            or not _in_material_window(snapshot, snapshot['original'])
+            or (not reselect and not _generation_current(snapshot))):
         return False
+    # A new plan selection ends the previous source binding. Validate every
+    # call against the persisted binding in force for its own group of retries.
+    binding = None
     seen = set()
     i = 0
     while i < len(events):
@@ -895,11 +900,18 @@ def _can_regenerate_initial(snapshot):
         elif (begin['payload'].get('stage') != 'REGENERATE_INITIAL'
               or begin['payload'].get('status') != 'RUNNING' or not begin.get('idempotency_key')):
             return False
+        previous = begin['payload'].get('previous_plan_binding')
+        if previous is not None:
+            if (not isinstance(previous, list) or len(previous) != 2 or not all(previous)
+                    or (binding is not None and previous != binding)):
+                return False
+            binding = None
         failure = end['payload']
         if i == 0 and not sent:
             # A later explicit attempt may itself fail after dispatch. Its
             # preceding unsent operation must be the exact two-event hold.
-            if failure != {'status': 'COMPLETED', 'failure_code': 'safe_state_answer_owner_required'}:
+            if failure not in ({'status': 'COMPLETED', 'failure_code': 'safe_state_answer_owner_required'},
+                               {'status': 'COMPLETED', 'failure_code': 'separate_safety_owner_required'}):
                 return False
             i = stop
             continue
@@ -907,16 +919,18 @@ def _can_regenerate_initial(snapshot):
             return False
         if sent:
             marker = events[i+1]['payload']
-            if (marker.get('response_stage') != 'FINAL'
-                    or marker.get('source_prefix_ref') != t['source_prefix_ref']
-                    or marker.get('context_ref') != _context_ref(snapshot)
+            current = [marker.get('source_prefix_ref'), marker.get('context_ref')]
+            if (marker.get('response_stage') != 'FINAL' or not all(current)
+                    or (binding is not None and binding != current)
                     or failure.get('failure_code') != 'natural_reply_unavailable'):
                 return False
+            binding = current
         elif failure.get('failure_code') not in RETRYABLE_FAILURES:
             return False
         i = stop
     return (events[-1]['attempt_id'] == d['attempt_id']
-            and events[-1]['payload']['failure_code'] == d['failure_code'])
+            and events[-1]['payload']['failure_code'] == d['failure_code']
+            and (binding is None or binding == [t['source_prefix_ref'], _context_ref(snapshot, tier=d['started_tier'])]))
 
 
 def _regenerating(snapshot):
@@ -990,7 +1004,7 @@ def _recover_rejected_reply(error, source, material, initial_final, *, backend_m
     return recovered, reply_diagnostic(stage, status, reason, recovered=recovered is not None)
 
 
-def _can_resume_unsent_initial(snapshot):
+def _can_resume_unsent_initial(snapshot, *, reselect=False):
     """Recheck a closed, never-dispatched initial operation under current rules.
 
     A read can only expose the option. An authenticated retry must pass the
@@ -1008,7 +1022,7 @@ def _can_resume_unsent_initial(snapshot):
             or t.get("revision") != 2 or len(events) != 2 or t.get("issued_count") != 0
             or any(t.get(key) for key in ("active_attempt_id", "active_operation_id", "processing_deadline_at",
                                           "last_observation_event_id", "current_meaning_event_id", "latest_answer_event_id"))
-            or data.get("started_tier") != snapshot["tier"] or not _generation_current(snapshot)):
+            or (not reselect and (data.get("started_tier") != snapshot["tier"] or not _generation_current(snapshot)))):
         return False
     first, last = events
     if (first.get("idempotency_key") != "initial"
@@ -1018,20 +1032,71 @@ def _can_resume_unsent_initial(snapshot):
                    or e.get("operation_id") != data["operation_id"]
                    or e.get("attempt_id") != data["attempt_id"] for e in events)):
         return False
+    return _eligible_initial_source(snapshot, reselect=reselect)
+
+
+def _eligible_initial_source(snapshot, *, reselect=False):
     from cocolon_meaning_experience_engine.natural_reply import prepare_natural_reply
 
+    t = snapshot['thread']
     try:
-        material, safety = prepare_natural_reply(_request(snapshot))
-        if (material.source_prefix_ref != t["source_prefix_ref"]
+        # A different plan must not read the previous attempt's paid material.
+        material, safety = prepare_natural_reply(_request(snapshot, include_context=not reselect))
+        if ((not reselect and material.source_prefix_ref != t["source_prefix_ref"])
                 or safety.requires_separate_safety_surface or safety.requires_block):
             return False
         if safety.normal_observation_allowed:
             return True
         # Never offer a retry for an unresolved assessment. Only the local
         # protected response can handle one, without calling the model.
-        return bool(reason == "safe_state_answer_owner_required" and safety.safe_state_answer_allowed
+        return bool(t["data"].get("failure_code") == "safe_state_answer_owner_required"
+                    and safety.safe_state_answer_allowed
                     and receive_self_appraisal(json.loads(material.material_json), safety))
     except (KeyError, TypeError, ValueError, ThreadStoreError):
+        return False
+
+
+def _can_reselect_initial(snapshot):
+    """Only closed, provably empty attempts can be admitted under a different plan."""
+    t = snapshot['thread']
+    d = t['data']
+    if (d.get('started_tier') not in _APPLICATION_QUESTION_LIMITS
+            or d['started_tier'] == snapshot['tier'] or snapshot['tier'] not in _APPLICATION_QUESTION_LIMITS
+            or d.get('natural_question_policy') != NATURAL_QUESTION_POLICY
+            or not d.get('original_source_ref') or t['source_snapshot'] != snapshot['original']
+            or not _in_material_window(snapshot, snapshot['original'])):
+        return False
+    if t['state'] == 'COMPLETED':
+        return _can_resume_unsent_initial(snapshot, reselect=True)
+    return (d.get('failure_code') == 'natural_reply_unavailable'
+            and _can_regenerate_initial(snapshot, reselect=True)
+            and _eligible_initial_source(snapshot, reselect=True))
+
+
+def _reselected_initial(snapshot):
+    operation = snapshot['thread'].get('active_operation_id')
+    return operation and any(e.get('operation_id') == operation and e['kind'] == 'OPERATION'
+                             and e['payload'].get('previous_plan_binding') for e in snapshot['events'])
+
+
+async def _retry_sources_visible(user_id, snapshot):
+    """The ordinary source snapshot omits privacy flags. Check IDs only."""
+    from supabase_client import sb_get
+
+    context = snapshot.get('context', {})
+    ids = {snapshot['original']['id']}
+    ids.update(item['original']['id'] for item in context.get('history', ()))
+    ids.update(dep[2] for dep in context.get('frame_target_dependencies', ()))
+    try:
+        response = await sb_get('/rest/v1/emotions', params={
+            'select': 'id', 'user_id': 'eq.' + user_id, 'is_secret': 'eq.false',
+            'id': 'in.(' + ','.join(sorted(ids)) + ')', 'limit': str(len(ids)),
+        }, read_retry_count=0, timeout=3.0)
+        if response.status_code != 200:
+            return False
+        rows = response.json()
+        return isinstance(rows, list) and len(rows) == len(ids) and {row['id'] for row in rows} == ids
+    except (HTTPException, httpx.HTTPError, RuntimeError, TimeoutError, ValueError, TypeError, KeyError):
         return False
 
 
@@ -1254,8 +1319,13 @@ class EmlisThreadService:
                       and not received and not started and _can_resume_unsent_initial(snapshot))
             regenerate = (self.enforce_application_policy and self.paid_question_policy
                           and dto['can_write'] and started and not received and _can_regenerate_initial(snapshot))
-            dto["can_retry"] = bool(resume or regenerate
-                                    or (dto.get("can_retry") or retry_scene) and (received or not started))
+            if (self.enforce_application_policy and self.paid_question_policy
+                    and t["data"].get("started_tier") != snapshot["tier"] and not t["issued_count"]
+                    and not t.get("latest_answer_event_id")):
+                dto["can_retry"] = bool(dto["can_write"] and snapshot.get("reselect_initial"))
+            else:
+                dto["can_retry"] = bool(resume or regenerate
+                                        or (dto.get("can_retry") or retry_scene) and (received or not started))
         return dto
 
     async def get(self, user_id, input_id):
@@ -1280,6 +1350,17 @@ class EmlisThreadService:
         snapshot.pop('kokoro_comparison', None)
         snapshot.pop('watashi_map_binding', None)
         t = snapshot.get("thread")
+        snapshot.pop("reselect_initial", None)
+        if (t and not fresh and self.enforce_application_policy and self.paid_question_policy
+                and t.get("user_id") == user_id and t["data"].get("response_profile") == NATURAL_REPLY_PROFILE
+                and t["data"].get("started_tier") != snapshot["tier"]
+                and not t.get("last_observation_event_id") and not t["issued_count"]
+                and t["state"] in ("COMPLETED", "RESPONSE_FAILED")):
+            snapshot["context"] = {"history": [], "feedback": [], "frame_target_dependencies": []}
+            if (_can_reselect_initial(snapshot) and self._writable() and self._semantic_writable(snapshot)
+                    and await _retry_sources_visible(user_id, snapshot)):
+                snapshot["reselect_initial"] = True
+            return snapshot
         if viewing_history and t is None or (t["data"].get("runtime_profile") if t else self.runtime_profile) != Q3_PROFILE:
             return snapshot
         profile = t['data'].get('response_profile') if t is not None else self.response_profile
@@ -1505,8 +1586,8 @@ class EmlisThreadService:
             raise ThreadStoreError("initial_resume_source_changed", 409)
         return await worker._process(user_id, snapshot)
 
-    async def _admit_initial(self, user_id, input_id, snapshot):
-        t = {"id": str(uuid4()), "state": "INITIALIZING", "issued_count": 0,
+    def _initial_state(self, snapshot, *, thread_id=None, operation_id=None):
+        t = {"id": thread_id or str(uuid4()), "state": "INITIALIZING", "issued_count": 0,
             "started_question_limit": 3 if self.runtime_profile == Q3_PROFILE and (
                 snapshot["tier"] == "premium" or self.response_profile == NATURAL_REPLY_PROFILE) else 1,
             "data": {"runtime_profile": self.runtime_profile, "execution_mode": APPLICATION_EXECUTION_MODE,
@@ -1544,7 +1625,7 @@ class EmlisThreadService:
                     # Pin context at thread start so changing the deployment setting
                     # cannot change the prompt of an in-flight generation.
                     t["data"]["natural_context_update_enabled"] = True
-        self._begin(t, snapshot)
+        self._begin(t, snapshot, operation_id, new_sources=True)
         if self.runtime_profile == Q3_PROFILE:
             t["data"].update(context_guards=[h["guard"] for h in snapshot["context"]["history"]],
                 context_feedback=[[f["frame_key"],f["version"]] for f in snapshot["context"]["feedback"]])
@@ -1554,6 +1635,10 @@ class EmlisThreadService:
         req = _request(initial)
         t["data"]["original_source_ref"] = req.emlis_thread.original_source_ref
         t["source_prefix_ref"] = admit_emlis_thread(req).source_prefix_ref
+        return t
+
+    async def _admit_initial(self, user_id, input_id, snapshot):
+        t = self._initial_state(snapshot)
         event = _event("OPERATION", {"status": "RUNNING", "stage": "INITIAL"}, t, key="initial")
         try:
             snapshot = await self._commit(user_id, snapshot, t, [event])
@@ -1594,12 +1679,12 @@ class EmlisThreadService:
             return self.offline_model_attempt_seconds
         return ATTEMPT_SECONDS
 
-    def _begin(self, t, snapshot, operation_id=None):
+    def _begin(self, t, snapshot, operation_id=None, *, new_sources=False):
         t["active_operation_id"] = operation_id or str(uuid4())
         t["active_attempt_id"] = str(uuid4())
         t["processing_deadline_at"] = (_now(snapshot) + timedelta(seconds=self._attempt_seconds(t))).isoformat()
         t["data"].update(failure_code=None, operation_id=t["active_operation_id"], attempt_id=t["active_attempt_id"])
-        if operation_id is None and t['data'].get('natural_meaning_profile') == ACTIVE_MEANING_PROFILE:
+        if (operation_id is None or new_sources) and t['data'].get('natural_meaning_profile') == ACTIVE_MEANING_PROFILE:
             # A new generation fixes its source interpretation time. A retry
             # of the same operation keeps the original material identity.
             t['data']['natural_meaning_as_of'] = _now(snapshot).isoformat()
@@ -1926,21 +2011,38 @@ class EmlisThreadService:
                 raise
         if action != "retry_response" or not self._dto(snapshot)["can_retry"] or operation_id != t["data"].get("operation_id"):
             raise ThreadStoreError("retry_not_available", 409)
-        if not _generation_current(snapshot) or admit_emlis_thread(_request(snapshot)).source_prefix_ref != t["source_prefix_ref"]:
+        previous = None
+        if snapshot.get("reselect_initial"):
+            if question_id is not None or not _can_reselect_initial(snapshot):
+                raise ThreadStoreError("retry_not_available", 409)
+            previous = [t["source_prefix_ref"], _context_ref(snapshot, tier=t["data"]["started_tier"])]
+            # Select the current plan's sources from scratch. No old tier,
+            # source selection, writer material or previous map is carried in.
+            fresh = await self._hydrate(user_id, {**snapshot, "thread": None, "events": []})
+            if not await _retry_sources_visible(user_id, fresh):
+                raise ThreadStoreError("retry_source_changed", 409)
+            try:
+                t = self._initial_state(fresh, thread_id=thread_id, operation_id=operation_id)
+            except (KeyError, ValueError, TypeError) as exc:
+                raise ThreadStoreError("retry_source_changed", 409) from exc
+            snapshot["context"] = fresh["context"]
+        elif not _generation_current(snapshot) or admit_emlis_thread(_request(snapshot)).source_prefix_ref != t["source_prefix_ref"]:
             raise ThreadStoreError("retry_source_changed",409)
         # A previously withheld self-appraisal has no earlier observation
         # or question. Its explicit retry should deliver a reply directly.
         resume_assessment = (t['state'] == 'COMPLETED'
                              and t['data'].get('failure_code') == 'safe_state_answer_owner_required')
-        regenerate = resume_assessment or bool(self.enforce_application_policy and self.paid_question_policy
+        regenerate = previous is not None or resume_assessment or bool(self.enforce_application_policy and self.paid_question_policy
                           and t['data'].get('response_profile') == NATURAL_REPLY_PROFILE
                           and _can_regenerate_initial(snapshot))
         if regenerate and question_id is not None:
             raise ThreadStoreError("retry_not_available", 409)
         t["state"] = "REFINING" if t.get("latest_answer_event_id") else "INITIALIZING"
-        self._begin(t, snapshot, operation_id)
+        if previous is None:
+            self._begin(t, snapshot, operation_id)
         event = _event("OPERATION", {"status": "RUNNING", "request_fingerprint": fingerprint,
-            **({"stage": "REGENERATE_INITIAL"} if regenerate else {})}, t, key=idempotency_key)
+            **({"stage": "REGENERATE_INITIAL"} if regenerate else {}),
+            **({"previous_plan_binding": previous} if previous else {})}, t, key=idempotency_key)
         try:
             snapshot = await self._commit(user_id, snapshot, t, [event])
         except ThreadStoreError as exc:
@@ -2623,6 +2725,9 @@ class EmlisThreadService:
             remaining = (parse_iso_utc(t["processing_deadline_at"]) - _now(snapshot)).total_seconds() - 3
             if remaining <= 0:
                 raise NaturalReplyError("natural_reply_deadline")
+            if _reselected_initial(snapshot) and not await _retry_sources_visible(user_id, snapshot):
+                return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
+                                          failure="retry_source_changed")
             self._require_write()
             diagnostic = None
             backend_model = None
@@ -3152,6 +3257,9 @@ class EmlisThreadService:
                       question=None, paused=False, diagnostic=None):
         t = copy.deepcopy(snapshot["thread"])
         attempt = t["active_attempt_id"]
+        if observation and _reselected_initial(snapshot) and not await _retry_sources_visible(user_id, snapshot):
+            observation, question, diagnostic = None, None, None
+            body_state, state, failure = "UNAVAILABLE", "RESPONSE_FAILED", "retry_source_changed"
         events = [e for e in (observation, question) if e]
         if observation:
             t["last_observation_event_id"] = observation["id"]
