@@ -346,3 +346,37 @@ def test_copy_does_not_bypass_non_disclosure_request(copy_db, monkeypatch, conse
                         [state['owner']])['rows']
     assert not quota_rows(db, state['owner'])
     _unchanged(db, state)
+
+
+@pytest.mark.parametrize('tier', TIERS)
+@pytest.mark.parametrize('thought,companion', [
+    ('少し不安だけど、自分から電話するほど踏み込まない方がいいかなと思うから何もできずにもどかしい。', None),
+    ('網戸と窓を外して水洗いできてすっきりした。達成感すごい。全部で45分弱で済んだ。', None),
+    ('嬉しすぎる。やっぱり薫。時間を忘れて一緒にいられるし何時間でも話せる。嬉しすぎ。', '薫'),
+])
+def test_whole_report_or_owner_copy_without_a_model(copy_db, monkeypatch, consent, tier, thought, companion):
+    def no_model(*args, **kwargs):
+        pytest.fail('The saved words or an owner-selected copy should be sufficient')
+
+    state = _saved(copy_db, monkeypatch, tier, thought, ACTION)
+    consent(state['owner'])
+    client = _client(copy_db, state, monkeypatch)
+    monkeypatch.setattr('piece_model_source.application_piece_model_source', no_model)
+    monkeypatch.setattr('piece_model_source.call_piece_model_source', no_model)
+    response = _preview(client, state['request'], key='original')
+    if companion is None:
+        preview = _ok(response)
+        assert preview['piece_text'] == thought
+    else:
+        # The Web composer offers selection for this refusal, but cannot
+        # use the general source error to establish that the memo is editable.
+        _reject(response, {422})
+        assert response.json()['code'] == 'PIECE_SAFETY_UNAVAILABLE'
+        unrelated = _copy(state, 'memo', thought, [_range(thought, '一緒に', '…')])
+        _reject(_preview(client, unrelated, key='unrelated'), {422})
+        assert not quota_rows(copy_db, state['owner'])
+        body = _copy(state, 'memo', thought, [_range(thought, companion, '友人')])
+        preview = _issue_copy(client, body, thought.replace(companion, '友人'))
+        assert companion not in json.dumps(preview, ensure_ascii=False)
+    assert ACTION not in json.dumps(preview, ensure_ascii=False)
+    _roundtrip(client, copy_db, state, preview)

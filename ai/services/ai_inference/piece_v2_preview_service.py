@@ -255,6 +255,12 @@ def _adjusted_original(handoff, value):
     from piece_v2_safe_transform import review_piece_source_text
 
     source = _project_handoff_source(handoff)
+    # Let the owner choose a replacement before any model sees the label.
+    # The memo-copy route checks the selected ranges and the result itself.
+    if type(handoff) is PieceSavedHandoff:
+        from piece_v2_submitted_note import unmasked_companion
+        if unmasked_companion(source.original_text):
+            raise _error('PIECE_SAFETY_UNAVAILABLE')
     try:
         for text in _source_texts(source):
             review = review_piece_source_text(text)

@@ -883,12 +883,56 @@ def _named_helper_or_sender(text):
     return False
 
 
+# An isolated label can be a companion even without a suffix or the
+# particle と. Require a reference to being together AND conversing in
+# the adjacent clause. Never infer a companion from やっぱり alone.
+_FAMILIAR_LABEL = re.compile(
+    r'(?:^|[。!?])やっぱ(?:り)?[、,]?(?P<label>[一-龥々]{1,4}|[ァ-ヶー]{2,10}|[ぁ-ゖ]{2,7}|[A-Za-z]{2,14})'
+    r'[。!?]+(?P<context>[^。!?「」『』“”"]{1,64})')
+_TOGETHER = re.compile(r'(?:一緒|いっしょ)に(?:おれ|いられ|居られ|いれ|いて|居て|おって|過ごせ)|(?:ふたり|二人|2人)で')
+_CONVERSE = re.compile(r'(?:話せ|話し|喋れ|喋っ|しゃべれ|しゃべっ|おしゃべり|会話が?でき)')
+_COMMON_TOPIC = re.compile(
+    r'最高|楽しい|嬉しい|幸せ|好き|大好き|いい|良い|すごい|安心|幸せだ|休日|休み|週末|旅行|旅|'
+    r'カラオケ|映画|温泉|散歩|電話|通話|対面|会話|食事|ごはん|ご飯|居酒屋|カフェ|家|実家|地元|ある場所|ある日|ある人')
+
+
+def _compact_label(text):
+    return ''.join(unicodedata.normalize('NFKC', text).split()).translate(_UNQUOTE)
+
+
+def unmasked_companion(text, selections=()):
+    """Selections are verified Python offsets into the immutable original."""
+    if 'や' not in text:
+        return False
+    view = _compact_label(text)
+    for match in _FAMILIAR_LABEL.finditer(view):
+        label, context = match['label'], match['context']
+        if (not _TOGETHER.search(context) or not _CONVERSE.search(context)
+                or _GENERIC_PARTICIPANT.fullmatch(label)
+                or _ANONYMOUS_CONTACT.fullmatch(label) or _COMMON_TOPIC.fullmatch(label)):
+            continue
+        if not selections:
+            return True
+        # An edit to the surrounding clue must not hide a remaining name.
+        # Project the verified ranges only for comparison, never for output.
+        start, end = match.span('label')
+        for left, right in selections:
+            if len(_compact_label(text[:left])) > start:
+                break
+            start = max(start, len(_compact_label(text[:right])))
+            if start >= end:
+                break
+        if start < end:
+            return True
+    return False
+
+
 def private_piece_disclosure(text: str) -> bool:
     """Checked again before an older piece can reach another reader."""
     compact = ''.join(unicodedata.normalize('NFKC', text).split())
     return (bool(_CARE_DETAIL.search(compact.translate(_UNQUOTE)) or _REPORTED_CARE.search(compact))
             or private_choice_companion(text) or _named_participant(compact, text)
-            or _named_helper_or_sender(text))
+            or _named_helper_or_sender(text) or unmasked_companion(text))
 
 
 # A bare name with a joint activity can be written without spaces.

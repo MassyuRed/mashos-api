@@ -990,6 +990,63 @@ def paired_daily_lines(lines: tuple[str, ...]) -> bool:
     return _paired_daily_words(parts)
 
 
+# A reservation about reaching out and a finished household task both
+# carry their own context. Keep the entire thought, including hesitations,
+# intensifiers and durations. Never fill the subject from the event field.
+_PAUSE = r'[、，,]?'
+_REACH_OUT = (
+    r'(?:(?:個人的に|直接|こちらから|こっちから|自分から|わざわざ|私から|今さら|今更|勝手に){0,2}'
+    r'(?:連絡を?(?:取る|とる|する|入れる)|電話を?(?:する|かける)|メッセージを?送る|声を?かける))')
+_CONTACT_RESERVATION = re.compile(
+    rf'(?:少し|少しだけ|ちょっと|ちょっぴり|すごく|とても|かなり)?(?:心配|不安|気になる)'
+    rf'(?:な?ん)?(?:だ|や)?(?:けど|けれども?|のに){_PAUSE}'
+    rf'(?:{_REACH_OUT}(?:程|ほど|まで){_PAUSE})?'
+    rf'(?:踏み込ま|立ち入ら|深入りし|干渉し|連絡し|口を出さ|関わら)(?:ない|ん)'
+    rf'(?:方|ほう)が(?:良い|いい|ええ)(?:の)?(?:かも|かな|かなあ|かも知れない|かもしれない)?'
+    rf'(?:(?:って|と)?思(?:う|っている|ってる))?(?:から|ので|し){_PAUSE}'
+    rf'(?:何も|なにも|何にも)?(?:出来|でき|言え|動け)(?:なくて|ずに?|ないのが){_PAUSE}'
+    rf'(?:もどかしい|歯がゆい|歯痒い|つらい|辛い|悔しい|くやしい){_VOICE}')
+# Only objects with a household reading. A broad <noun> + も pattern
+# would also admit people's names and unrelated third-party accounts.
+_FIXTURE = (r'(?:エプロン|ドア|扉|とびら|窓|網戸|あみど|窓ガラス|カバー|カーテン|シーツ|'
+            r'換気扇|フィルター|棚|ふた|蓋|排水口|浴槽|バスタブ|浴室|風呂場|お風呂|風呂|'
+            r'キッチン|台所|フライパン|鍋|食器|椅子|床|壁|タイル|洗面台|玄関|ベランダ|マット)')
+_CLEANED = re.compile(
+    rf'(?:今日(?:は|も)?|朝から|やっと|ようやく)?(?:{_FIXTURE}(?:も|と|、)){{0,4}}{_FIXTURE}(?:も|を|まで)?'
+    rf'(?:(?:取り)?(?:外して|はずして|出して|どけて){_PAUSE})?(?:全部|すべて|まとめて|一気に|きれいに|綺麗に)?'
+    rf'(?:丸洗い|水洗い|掃除|大掃除|洗濯|片[付づ]け)(?:が?(?:でき|出来)|し|し終え|を終え)て{_PAUSE}'
+    rf'(?:すごく|とても|めっちゃ)?(?:スッキリ|すっきり|さっぱり|サッパリ)(?:した|しました)?{_VOICE}')
+_SATISFACTION = re.compile(
+    rf'(?:達成感|充実感)(?:が|は)?(?:すごい|凄い|えぐい|半端ない|ある|あった|でいっぱい){_VOICE}')
+_ELAPSED = re.compile(
+    rf'(?:意外と|意外に|思ったより(?:も)?|結局|全部で|たった)?{_PAUSE}'
+    rf'(?:[0-9０-９一二三四五六七八九十]{{1,2}}時間(?:半|[0-9０-９]{{1,2}}分)?|'
+    rf'[0-9０-９一二三四五六七八九十]{{1,3}}分|半日)(?:弱|強)?(?:くらい|ぐらい|ほど)?で'
+    rf'(?:終わった|終わりました|片付いた|済んだ|できた|出来た){_VOICE}')
+
+
+_FAMILIAR_ROLE = re.compile(r'やっぱ(?:り)?[、,]?(?:友達|友人|友だち|親友|家族|仲間|兄弟|姉妹|いとこ|知人|ある人)')
+_SHARED_TIME = re.compile(
+    rf'(?:時間を?忘れて{_PAUSE})?(?:ずっと|いつまでも)?(?:一緒|いっしょ)に(?:いられる|おれる|いれる)'
+    rf'(?:し|から){_PAUSE}(?:ずっと|いつまでも|何時間でも)?(?:喋れる|しゃべれる|話せる){_VOICE}')
+_DELIGHT = re.compile(r'(?:楽し|嬉し|うれし)すぎ(?:る|た)?' + _VOICE)
+
+
+def _personal_report(clauses):
+    if len(clauses) == 1:
+        return bool(_CONTACT_RESERVATION.fullmatch(clauses[0]) or _CLEANED.fullmatch(clauses[0]))
+    # An explicit relationship can stand alone between two reactions.
+    # Do not use the activity to guess a name or replace one with a role.
+    if (len(clauses) in (3, 4) and _DELIGHT.fullmatch(clauses[0])
+            and _FAMILIAR_ROLE.fullmatch(clauses[1]) and _SHARED_TIME.fullmatch(clauses[2])):
+        return len(clauses) == 3 or bool(_DELIGHT.fullmatch(clauses[3]))
+    if len(clauses) not in (2, 3) or not _CLEANED.fullmatch(clauses[0]):
+        return False
+    if len(clauses) == 2:
+        return bool(_SATISFACTION.fullmatch(clauses[1]) or _ELAPSED.fullmatch(clauses[1]))
+    return bool(_SATISFACTION.fullmatch(clauses[1]) and _ELAPSED.fullmatch(clauses[2]))
+
+
 def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
     """Keep pauses, negation and uncertainty in place. Never admit a fragment."""
     clauses = []
@@ -1006,6 +1063,8 @@ def retain_daily_sequence(source, lines: tuple[str, ...]) -> bool:
                 questions.add(len(clauses))
             clauses.append(match[1].strip())
             at = match.end()
+    if not questions and _personal_report(clauses):
+        return True
     if len(clauses) == 1 and (_EVERYDAY_CHOICE.fullmatch(clauses[0]) or _LATER.fullmatch(clauses[0])):
         return True
     if (len(clauses) == 1 and not repeated_stop and source.original_text == lines[0]

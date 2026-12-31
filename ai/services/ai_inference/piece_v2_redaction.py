@@ -75,18 +75,23 @@ def replace_selected(text, change):
         offset += 2 if ord(char) > 0xFFFF else 1
         positions[offset] = i
     pieces = []
+    selected = []
     stop = 0
     for item in change['ranges']:
         start, end = (positions.get(item[k]) for k in ('start', 'end'))
         if (start is None or end is None or not _boundary(text, start) or not _boundary(text, end)
                 or not text[start:end].strip() or item['replacement'] == text[start:end]):
             _fail()
+        selected.append((start, end))
         pieces.extend((text[stop:start], item['replacement']))
         stop = end
     pieces.append(text[stop:])
     output = ''.join(pieces)
     if output == text:
         _fail()
+    from piece_v2_submitted_note import unmasked_companion
+    if unmasked_companion(text, selected):
+        _fail('PIECE_SAFETY_UNAVAILABLE')
     return output
 
 
