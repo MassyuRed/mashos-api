@@ -32,12 +32,15 @@ _ACTIVITY = r'[ぁ-んァ-ヶー一-龥々]{1,16}'
 # Do not map two named friends back to the generic label "friend".
 _NAME = r'[一-龥々ァ-ヶー]{1,6}(?:さん|くん|ちゃん)?'
 _NAMED_PERSON = rf'(?:友人|友達|友だち|同級生|同僚|先輩|後輩|親友)の(?P<name>{_NAME})'
-_PERSON = rf'(?:{_INVITER}|(?:祖|伯|叔|義)[父母]|幼なじみ|幼馴染|{_NAMED_PERSON})'
+# Preserve the complete description. A person from work and one from the
+# neighbourhood are not interchangeable, even for an identical invitation.
+_AFFILIATED = r'(?:近所|お隣|職場|会社|学校|大学|部活|サークル|町内会|同じクラス|同じ部署|同じマンション)の(?:人|方)'
+_PERSON = rf'(?:{_INVITER}|(?:祖|伯|叔|義)[父母]|幼なじみ|幼馴染|{_AFFILIATED}|{_NAMED_PERSON})'
 _SCENE_TIME = r'(?:帰り際|帰り道|仕事帰り|放課後|昼休み|休み時間|帰宅後|仕事の後|授業の後)(?:に、?|、)'
 # Keep a complete invitation and the response adjacent. An independent
 # sentence or a temporal clause needs its own explicit first-person subject.
 _VERB_LINK = r'(?:て、|たけど、|たが、|たので、|たけれど、)'
-_TIME_LINK = r'(?:た(?:とき|時)、|(?:た|ました)。[ \t　]*|、)'
+_TIME_LINK = r'(?:た(?:とき|時)に?、|(?:た|ました)。[ \t　]*|、)'
 # The final causal link is outside the captured reason. An initial
 # time + から inside that reason can instead mark when a condition began.
 _TIME_ORIGIN = re.compile(
@@ -51,13 +54,14 @@ _REPORTED = re.compile(
     rf'|から{_OCCASION}(?P<offer>{_ACTIVITY})のお?誘いが'
     rf'(?:来て、|あって、|来たけど、|あったけど、|(?:来た|あった)ので、(?={_FIRST_PERSON}は「)'
     r'|(?P<offer_time>(?:来た|あった)(?:とき|時)、|(?:来た|あった|来ました|ありました)。[ \t　]*)))'
-    rf'(?P<self>{_FIRST_PERSON}は、?)?'
+    rf'(?P<self>{_FIRST_PERSON}[はが]、?)?'
     r'(?:(?P<reason>[^「」『』、。！？!?\n]{2,38}?)(?P<link>から|ので|くて|ため)、?)?'
     r'「(?P<words>(?:(?P<inside>[ぁ-んァ-ヶー一-龥々]{2,16}(?:[いだたるうむすくぐぶぬ]|な(?=ので)))(?:から|ので)、?)?'
     r'(?P<answer>[^「」『』。！？!?\n]{1,20}[！!]?))」(?P<particle>と|って)'
     r'(?P<verb>答え|言っ|返し|返事を?し|返信し|伝え|断っ|言い|断り)(?P<ending>た|ました)。?')
 _DECLINE = re.compile(r'(?:(?:ごめん(?:なさい)?|今回は|今日は|今度は)[、，]?){0,2}'
-                      r'(?:行かない|行けない|行けません|やめとく|やめておく|見送ります|見送る|パス(?:します|する)?|遠慮します|参加できません)(?:よ|ね)?')
+                      r'(?:行かない|行けない|行けません|やめとく|やめておく|見送ります|見送る|パス(?:します|する)?|遠慮します|'
+                      r'(?:参加|出席)(?:できません|できない|しない|しません)|欠席(?:する|します))(?:よ|ね)?')
 _ACCEPT = re.compile(r'(?:私(?:も|は))?(?:行く|行きます|参加する|参加します|行こう|出席します)(?:よ|ね)?')
 _REPORT_END = {'言っ': '言い', '断っ': '断り'}
 # A second clause must itself be a first-person offer to prepare something.
@@ -122,6 +126,9 @@ def _quoted(text):
         # A terminal ～ってみたい is a wish to try an action, not a
         # reported utterance. Leave any earlier quotative って in scope.
         condition = re.sub(r'(?<=[一-龥々ぁ-ん])ってみた(?:い|かった)$', '', condition)
+        # The contraction of ～っていた still describes a past state.
+        # Do not remove reported speech before it, e.g. ～って言ってた.
+        condition = re.sub(r'ってた$', 'っていた', condition)
         if ('に' in activity or re.search(r'(?:家族|両親|仲間|みんな|皆|メンバー|チーム)$', match['from'])
                 or re.search(r'なら|たら|れば|かもしれ|らしい|そうだ|って(?!る|いる|いた|きた)|だろう|[はが]行[くけき]', condition)
                 or re.search(r'[はがも].+[がは]|^[一-龥々ァ-ヶー]+[はも]', condition)):
@@ -211,6 +218,26 @@ def _witnessed(text, title, evidence):
     return parts[0] in sentences and (title == whole or {parts[0], title} == set(sentences))
 
 
+def _explicit_reply(text, node):
+    """A recorded position can include an actual reply in the writer's own words.
+
+    Require verbatim coverage from both the admitted facts and their ordered
+    sources. A title, paraphrase or an isolated quote cannot supply a speaker.
+    """
+    match = _REPORTED.fullmatch(text)
+    if not (match and match['self'] and match['inside'] and match['verb'] not in ('言っ', '言い')):
+        return False
+    if node['title'].removesuffix('。') not in (text.partition('。')[0], text.removesuffix('。')):
+        return False
+    facts = []
+    for unit in node['units']:
+        fact = ''.join(root['quote'] for root in unit['evidence'])
+        if not fact or unit.get('fact') != fact:
+            return False
+        facts.append(fact)
+    return ''.join(facts) == text
+
+
 def comparison(prepared, nodes):
     from .semantic_admission import (SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
         _primary_structure_text_key, _semantic_v14_visible_text)
@@ -229,12 +256,11 @@ def comparison(prepared, nodes):
     originals = {field['field']: field for field in fields}
     seen = {}
     for node in nodes:
-        if (node['perspective'] != 'SELF' or node.get('node_kind') != 'CHOICE_OUTPUT'
-                or len(node['units']) != 1):
+        if (node['perspective'] != 'SELF' or node.get('node_kind') not in ('CHOICE_OUTPUT', 'SELF_POSITION')
+                or len(node['units']) not in (1, 2)):
             return []
-        unit = node['units'][0]
-        evidence = unit['evidence']
-        if (unit['source_mode'] != 'RECORDED' or unit['unknowns']
+        evidence = [root for unit in node['units'] for root in unit['evidence']]
+        if (any(unit['source_mode'] != 'RECORDED' or unit['unknowns'] for unit in node['units'])
                 or len(evidence) not in (1, 2) or len({root['field'] for root in evidence}) != 1):
             return []
         field = originals.get(evidence[0]['field'])
@@ -244,6 +270,9 @@ def comparison(prepared, nodes):
         text = field['text']
         if sources.get(field['field']) != text or not _witnessed(text, node['title'], evidence):
             return []
+        if node['node_kind'] == 'SELF_POSITION' or len(node['units']) == 2:
+            if not _explicit_reply(text, node):
+                return []
         seen[field['field']] = _read(text)
     pair = [seen.get(f['field']) for f in fields]
     if (not all(pair) or pair[0][0] != pair[1][0] or not _same_inviter(pair[0][4], pair[1][4])

@@ -86,7 +86,7 @@ def test_missing_or_untrusted_basis(mode):
     assert not comparison(prepared, nodes)
 
 
-def _saved_projection(rows, anchors, titles):
+def _saved_projection(rows, anchors, titles, *, positions=False):
     prepared, _ = _pair(*rows)
     phases, plan, nodes = [], None, None
     for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES:
@@ -98,6 +98,8 @@ def _saved_projection(rows, anchors, titles):
             _, _, raw = bind_reply(messages)
             for i, title in enumerate(titles, 1):
                 raw['nodes'][f'n{i}']['title'] = title
+                if positions:
+                    raw['nodes'][f'n{i}']['node_kind'] = 'SELF_POSITION'
             nodes = core.admit_semantic_node_local_v4_nodes_response(prepared, plan, raw)
         else:
             _, _, raw = bind_reply(messages)
@@ -421,3 +423,82 @@ def test_time_does_not_excuse_a_missing_reason_or_another_voice(reason):
 ])
 def test_trying_something_is_not_itself_consent(changed):
     assert not comparison(*_pair(changed, EARLY))
+
+
+LIBRARY = '職場の人から朗読会に誘われた。私は「好きな詩の朗読を待ってたから参加する」と答えた。'
+SHIFT = '職場の人からまた朗読会に誘われた。私は「夜勤と重なるから今回は欠席します」と返信した。'
+
+
+def test_position_with_a_fully_witnessed_actual_reply_survives_reopening():
+    rows = LIBRARY, SHIFT
+    saved = _saved_projection(rows, rows, [s.partition('。')[0] for s in rows], positions=True)
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(json.loads(json.dumps(saved)), tier)
+        assert graph['overview']['title'] == '朗読会についての二つの返事'
+        assert len(graph['nodes']) == 2 and len(graph['edges']) == 1
+        assert '「好きな詩の朗読を待ってたから参加する」と答えました。' in text
+        assert '「夜勤と重なるから今回は欠席します」と返信しました。' in text
+        assert '参加しました' not in text and '欠席しました' not in text
+
+
+def _full_positions(rows=(LIBRARY, SHIFT), separate=False):
+    prepared, nodes = _pair(*rows)
+    for i, (node, text) in enumerate(zip(nodes, rows, strict=True), 1):
+        invite, _, reply = text.partition('。')
+        quotes = [dict(field=i, quote=s) for s in (invite + '。', reply)]
+        groups = [[q] for q in quotes] if separate else [quotes]
+        node.update(node_kind='SELF_POSITION', title=invite, units=[
+            dict(source_mode='RECORDED', unknowns=[], evidence=group,
+                 fact=''.join(q['quote'] for q in group)) for group in groups])
+    return prepared, nodes
+
+
+@pytest.mark.parametrize('separate', [True, False])
+def test_one_or_two_recorded_units_cover_both_sentences_in_order(separate):
+    item, = comparison(*_full_positions(separate=separate))
+    assert [scene[0][0]['quote'] for scene in item['scenes']] == [LIBRARY, SHIFT]
+
+
+@pytest.mark.parametrize('mode', [
+    'unconfirmed', 'plan', 'partial', 'fact', 'reversed', 'other_record', 'other_title', 'foreign',
+])
+def test_a_recorded_opinion_cannot_borrow_or_imply_a_reply(mode):
+    prepared, nodes = _full_positions(separate=True)
+    node = nodes[1]
+    last = node['units'][-1]
+    if mode == 'unconfirmed':
+        last['unknowns'] = [dict(source_field=2, source_quote='欠席します')]
+    elif mode == 'plan':
+        last['source_mode'] = 'DECIDED_PLAN'
+    elif mode == 'partial':
+        last['fact'] = last['evidence'][0]['quote'] = '夜勤と重なるから今回は欠席します'
+    elif mode == 'fact':
+        last['fact'] = '夜勤と重なるから欠席したい。'
+    elif mode == 'reversed':
+        node['units'].reverse()
+    elif mode == 'other_record':
+        last['evidence'][0]['field'] = 1
+    elif mode == 'other_title':
+        node['title'] = nodes[0]['title']
+    elif mode == 'foreign':
+        node['perspective'] = 'OBSERVED_INTERACTION'
+    assert not comparison(prepared, nodes)
+
+
+@pytest.mark.parametrize('before,after', [
+    ('職場の人', '近所の人'), ('職場の人', '職場の人たち'), ('朗読会', '合唱会'),
+    ('私は', '妹は'), ('私は', ''), ('欠席します', '欠席したい'), ('欠席します', '欠席するかも'),
+    ('欠席します', '欠席しますか'), ('欠席します', '参加します'), ('返信した', '返信しなかった'),
+    ('返信した', '下書きした'), ('返信した', '言った'), ('返信した', '返信したいと思った'),
+    ('夜勤と重なる', '休みって言ってた'), ('夜勤と重なる', '行くか迷ってた'),
+    ('夜勤と重なる', '妹が困ってた'), ('夜勤と重なる', '代理で返事する'),
+])
+def test_position_needs_an_unambiguous_first_person_reply(before, after):
+    assert not comparison(*_full_positions((LIBRARY, SHIFT.replace(before, after))))
+
+
+@pytest.mark.parametrize('reply', ['参加できない', '出席しない', '出席できません', '参加しません'])
+def test_explicit_first_person_in_a_temporal_clause(reply):
+    rows = [s.replace('た。私は', 'たときに、私が').replace('欠席します', reply) for s in (LIBRARY, SHIFT)]
+    item, = comparison(*_pair(*rows))
+    assert f'私が「夜勤と重なるから今回は{reply}」と返信しました。' in item['visible']['description']

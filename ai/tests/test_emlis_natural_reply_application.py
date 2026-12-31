@@ -1008,6 +1008,13 @@ def test_initial_free_keeps_weak_selection_out_of_the_saved_reply(variant, natur
     elif variant == 'paid-history':
         recent = insert_past(qdb, user, '貨物列車の低い響きで、少し落ち着いた。')
     expected = raw.replace('弱くても', '') if variant in {'baseline', 'candidate', 'other-feeling'} else raw
+    if variant == 'quoted':
+        # The invented quotation is not a statement by the author.
+        expected = ('遠くの貨物列車のあの低い響きを聞くと、以前から落ち着いていたことに、今朝気づいたんですね。'
+                    'どんな音なのか、Emlisも聞いてみたくなりました。')
+    if variant == 'authored-weak':
+        expected = ('遠くの貨物列車のあの低い響きを聞くと、以前から落ち着いていたんですね。'
+                    '今朝気づいた、弱くても確かに残る穏やかさがEmlisにも伝わってきました。')
     if variant == 'baseline':
         expected = expected.replace(_TRAIN_FLATTENED_STATE, _TRAIN_WRITTEN_STATE).replace(
             _TRAIN_JOINED_FINISH, '帰りに乾電池を四本買ったんですね。')
@@ -1058,6 +1065,10 @@ def test_free_recognition_keeps_the_earlier_reaction_in_its_own_time(variant, na
         raw = raw.replace('ふと「その明かりでほっとするんだ」と', '前々からその明かりを見るとほっとしていたことに')
     expected = (raw.replace('ふと「その明かりでほっとするんだ」と',
                             '前々からその明かりを見るとほっとしていたことに') if variant == 'same-perception' else raw)
+    if variant in {'different-object', 'different-day', 'other-knower'}:
+        # A wrong day, speaker or place must never reach the saved reply.
+        expected = ('工房の窓の柔らかな光を見ると、前々からほっとしていたことに、昨日気づいたんですね。'
+                    'どんな明かりなのか、Emlisも見てみたくなりました。')
     qdb.query("update public.emotions set memo=$2,memo_action=$3,emotions=array['平穏'],emotion_details=$4 where id=$1",
               [parent, memo, action, json.dumps([dict(type='平穏', strength='medium')])])
     calls = []
@@ -1501,10 +1512,10 @@ def test_free_reply_receives_the_later_realization_without_appraising_a_separate
         expected = raw
     elif variant == 'quoted-source':
         memo = '「' + memo + '」と妹が言いました。'
-        expected = raw
+        expected = '妹さんが今朝気づいたのは、路地の植木鉢を見ると前からほっとしていたことなんですね。'
     elif variant == 'other-object':
         raw = raw.replace('植木鉢', '街灯')
-        expected = raw
+        expected = '今朝気づかれたのは、路地の植木鉢を見ると前からほっとしていたことなんですね。'
     elif variant == 'listener-follow':
         raw += '\n' + follow
 
