@@ -25,7 +25,12 @@ from piece_v2_content_policy import (
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import (
     _DIARY_ACTION_PLACE,
+    _DIARY_BOOK,
+    _DIARY_DELIVERY,
+    _DIARY_PET,
+    _DIARY_VEHICLE,
     _DIARY_SELF,
+    _DIARY_SLOT,
     _REASSURANCE,
     _SHORT_MEMO_DEGREE,
     _SHORT_MEMO_STATE_PREDICATE,
@@ -354,11 +359,86 @@ def private_choice_companion(text: str) -> bool:
     return False
 
 
+# Relationships and names can occupy the same participant slot.
+# Do not decide from the length or script alone. Require a boundary
+# and a predicate that identifies a companion, recipient or acting person.
+# Look beyond the location marker before reading kana (ここでゆいと).
+_PARTICIPANT = re.compile(
+    r'(?:^|[、。!?をはもがにで]|から)(?:(?:ここ|そこ|あそこ)で|(?P<report>そう|こう))?(?!ここで|そこで|あそこで)'
+    r'(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{1,7}|[ぁ-ゖ]{2,7}|[ァ-ヶー]{2,12}|[A-Za-z]{2,12})'
+    r'(?=(?P<role>と(?:また|一緒に)?(?:遊[びぶん]|会[うえっいわ]|待ち合わせ|出かけ|電話し)'
+    # The sender of a message or the giver of an item.
+    r'|から(?:の?(?:返事|返信|連絡|電話|メール|伝言|便り|手紙|はがき|葉書)(?:[がはもを、。]|来|届|あっ|$)'
+    r'|(?:[一-龥々ァ-ヶー]{1,10}を)?(?:借り|もら[っう]|貰[っう]|教わ|受け取|預か))'
+    # A recipient may precede the direct object. Preserve restrictive
+    # particles such as にだけは, including across paragraph breaks.
+    r'|(?:に|へ)(?:も|は|だけ[はも]?|こそ)?(?:そっと|直接)?(?:[一-龥々ァ-ヶー]{1,10}を)?'
+    r'(?:手?渡(?:す|し(?!船))|貸[しす]|教わ|見せ|届け|贈[っる]|声をかけ|話しかけ)'
+    r'|に[一二三四五六七八九十]+(?:つ|枚|個|本|冊)(?:あげ|贈|渡)'
+    r'|に(?:だけ[はも]?|こそ|も)(?:伝え|話[せしす]|言[いえうっ]|聞[いきく]|相談)'
+    r'|に[一-龥々ァ-ヶー]{1,8}を言[いえうっ]'
+    # A reported question names the questioner. A passive verb by itself
+    # cannot establish which participant it refers to.
+    r'|(?(report)に(?:聞かれ|言われ|尋ねられ|褒められ|教えてもら)|(?!))'
+    r'|の(?:勧め|すすめ|誘い|紹介|助言)で'
+    # The sighting, arrival or result alone could be about a thing.
+    r'|を(?:見かけ|見つけ)(?=[^。!?]{0,14}(?:手を振|挨拶|声をかけ|呼び止め|目が合))'
+    r'|(?P<arrival>[がもは](?:まだ|もう|やっと|先に)?(?:着[いきく]|到着|来[てたな]))'
+    r'|(?P<opponent>に(?:初めて|やっと|また|どうしても)?(?:勝[ったてつ]|負け))'
+    r'|[がはも](?:そっと|また|小さく)?(?:手を振|笑[っいう]|迎えに来|うなず|話しかけ|喜[ぶびん]|黙[っりる]|泣[いきく]'
+    r'|(?:預かっ|助け|手伝っ|貸し|教え|守っ|贈っ)てくれ'
+    r'|[一-龥々]{1,5}[にへを][一-龥々]{1,3}[えいれきけしっん]?(?:て|で)くれ[たてる])'
+    r'))')
+_COMPETITION = re.compile(r'試合|対戦|対局|勝負|決勝|盤上|一局|一手')
+_GENERIC_PARTICIPANT = re.compile(
+    rf'{_GENERIC_COMPANION.pattern}|{_DIARY_SELF}|{_CARE_SUBJECT}|{_DIARY_PET}|{_DIARY_SLOT}|{_CARE_TIME}|'
+    r'誰|だれ|みな|みなさん|皆|相手|人|[一二三四五六七八九十何]+人|ふたり|子|親子|今|ひとり|あの人|この人|その人|あなた|きみ|君|友|だれか|わたしたち|ぼくら|こどもたち|どこ|ここ|そこ|あそこ|どなた|お(?:ば|じ|にい|ねえ)(?:さん|ちゃん)')
+
+
+def _named_participant(compact, text):
+    # A line can start a name or split one. Check the start of each line
+    # against the joined suffix; keep every other character of the source.
+    lines = [s for s in (''.join(line.split()).translate(_UNQUOTE)
+                        for line in unicodedata.normalize('NFKC', text).splitlines()) if s]
+    joined = compact.translate(_UNQUOTE)
+    matches = list(_PARTICIPANT.finditer(joined))
+    for start in accumulate(map(len, lines[:-1])):
+        if start and (first := _PARTICIPANT.match(joined[start:start+64])):
+            matches.append(first)
+    for match in matches:
+        label = match['label']
+        if _GENERIC_PARTICIPANT.fullmatch(label):
+            continue
+        role = match['role']
+        if match['arrival'] and (not re.search(r'待ち合わせ|集合|落ち合', joined) or
+                                re.fullmatch(rf'{_DIARY_DELIVERY}|{_DIARY_VEHICLE}', label)):
+            continue
+        # 試合に勝った names the event, not an opponent. The event
+        # must be attested independently of the possible participant.
+        if match['opponent'] and (_COMPETITION.search(label) or not _COMPETITION.search(joined)
+                                  or re.fullmatch(r'緊張|不安|恐怖|重圧|プレッシャー|誘惑|睡魔|眠気|空腹|自分自身', label)):
+            continue
+        if role.startswith('の') and re.fullmatch(rf'{_DIARY_BOOK}|{_DIARY_ACTION_PLACE}', label):
+            continue
+        # In やっと会えた the と belongs to an adverb.
+        if role.startswith('と') and label.endswith(('っ', 'たい', 'たかった', 'べき', 'だった')):
+            continue
+        # The particle に can describe the manner or order of a handoff.
+        if role.startswith(('から', 'に', 'へ')) and re.fullmatch(_DIARY_ACTION_PLACE, label):
+            continue
+        if role.startswith('に') and re.fullmatch(r'先|最初|最後|次|順番|先方|無事|直接|同時|丁寧|大切', label):
+            continue
+        if '笑' in role and re.fullmatch(r'[膝足目顔]|ひざ|あし|かお', label):
+            continue
+        return True
+    return False
+
+
 def private_piece_disclosure(text: str) -> bool:
     """Checked again before an older piece can reach another reader."""
     compact = ''.join(unicodedata.normalize('NFKC', text).split())
     return (bool(_CARE_DETAIL.search(compact.translate(_UNQUOTE)) or _REPORTED_CARE.search(compact))
-            or private_choice_companion(text))
+            or private_choice_companion(text) or _named_participant(compact, text))
 
 
 # A bare name with a joint activity can be written without spaces.

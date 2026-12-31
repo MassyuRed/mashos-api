@@ -25,7 +25,7 @@ def _pair(one=NO, two=YES):
     nodes = []
     for field in json.loads(prepared.material_json)['fields']:
         n, text = field['field'], field['text']
-        evidence = dict(field=n, quote=text.split('、')[0])
+        evidence = dict(field=n, quote=text.partition('。')[0].split('、')[0])
         unit = dict(source_mode='RECORDED', unknowns=[], evidence=[evidence])
         nodes.append(dict(node_id=f'n{n}', node_kind='CHOICE_OUTPUT', perspective='SELF', title=text, units=[unit]))
     return prepared, nodes
@@ -86,18 +86,18 @@ def test_missing_or_untrusted_basis(mode):
     assert not comparison(prepared, nodes)
 
 
-def test_saved_reason_only_plan_with_complete_node_titles():
-    prepared, expected = _pair()
+def _saved_projection(rows, anchors, titles):
+    prepared, _ = _pair(*rows)
     phases, plan, nodes = [], None, None
     for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES:
         messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
         if phase == 'PLAN':
-            raw = packet(prepared, [[[(i, t.split('、')[0])]] for i, t in enumerate((NO, YES), 1)])
+            raw = packet(prepared, [[[(i, t)]] for i, t in enumerate(anchors, 1)])
             plan = core.admit_semantic_node_local_v4_plan_response(prepared, raw)
         elif phase == 'NODES':
             _, _, raw = bind_reply(messages)
-            for n in expected:
-                raw['nodes'][n['node_id']]['title'] = n['title']
+            for i, title in enumerate(titles, 1):
+                raw['nodes'][f'n{i}']['title'] = title
             nodes = core.admit_semantic_node_local_v4_nodes_response(prepared, plan, raw)
         else:
             _, _, raw = bind_reply(messages)
@@ -105,7 +105,12 @@ def test_saved_reason_only_plan_with_complete_node_titles():
         phases.append(receipt(phase, messages, raw))
     data = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=phases)
     result, _ = maps.build_semantic_map(prepared, response(prepared, data))
-    saved = result.safe_projection(authenticated_owner_scope=OWNER)
+    return result.safe_projection(authenticated_owner_scope=OWNER)
+
+
+def test_saved_reason_only_plan_with_complete_node_titles():
+    rows = (NO, YES)
+    saved = _saved_projection(rows, [t.split('、')[0] for t in rows], rows)
     for tier in ('plus', 'premium'):
         graph, text = map_projection_for_plan(json.loads(json.dumps(saved)), tier)
         assert all(node['context'] == ['人間関係：平穏・中'] for node in graph['nodes'])
@@ -223,3 +228,196 @@ def test_explicit_spoken_reason_is_still_part_of_the_reply(first, second):
 ])
 def test_dont_promote_someone_elses_or_conditional_reply(changed):
     assert not comparison(*_pair(SPOKEN_YES, changed))
+
+
+SPLIT_YES = '叔母に写真展に誘われた。私は午後の予定が空いたので「今回は行くよ」と答えた。'
+SPLIT_NO = '叔母からまた写真展のお誘いが来た。私は「その日は仕事だから行けない」と返信した。'
+
+
+@pytest.mark.parametrize('head', [
+    '叔母に写真展に誘われたとき、', '叔母から写真展へ誘われた時、',
+    'また叔母に写真展に誘われ、', '叔母が私を写真展に誘ってくれた。',
+    '叔母から写真展の誘いがあった。', '叔母に写真展に誘われました。',
+])
+def test_adjacent_first_person_reply_keeps_the_invitation_and_reason(head):
+    one = head + SPLIT_YES.partition('。')[2]
+    item, = comparison(*_pair(one, SPLIT_NO))
+    first, second = item['scenes']
+    assert first[0] == [dict(field=1, quote=one)]
+    assert second[0] == [dict(field=2, quote=SPLIT_NO)]
+    assert first[1] == '「今回は行くよ」と答えました'
+    assert second[1] == '「その日は仕事だから行けない」と返信しました'
+    assert '午後の予定が空いたので' in first[2] and '仕事だから' in second[2]
+
+
+def test_self_reply_with_comma_preserves_the_spoken_words():
+    yes = SPLIT_YES.replace('私は', '私は、').replace('今回は行くよ', 'うん、行くよ')
+    item, = comparison(*_pair(yes, SPLIT_NO))
+    assert '私は、午後の予定が空いたので「うん、行くよ」と答えました。' in item['visible']['description']
+
+
+def test_saved_two_sentence_replies_compare_the_actual_responses():
+    rows = (SPLIT_YES, SPLIT_NO)
+    saved = _saved_projection(rows, rows, [s.partition('。')[0] + '。' for s in rows])
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(json.loads(json.dumps(saved)), tier)
+        assert graph['overview']['title'] == '写真展についての二つの返事'
+        assert len(graph['nodes']) == 2 and len(graph['edges']) == 1
+        assert '午後の予定が空いたので「今回は行くよ」と答えました。' in text
+        assert '「その日は仕事だから行けない」と返信しました。' in text
+        assert '参加しました' not in text and '行きました' not in text
+
+
+def test_preserve_exact_inviter_and_quoted_speech_in_a_complete_title():
+    one = '同僚の由紀が僕を登山に誘ってくれて、僕は「明日は休みだから行く」って返した。'
+    two = '同僚の由紀が僕を登山に誘ってくれて、僕は「明日は出勤だから行けない」って返した。'
+    prepared, nodes = _pair(one, two)
+    nodes[1]['units'][0]['evidence'][0]['quote'] = '明日は出勤だから行けない'
+    item, = comparison(prepared, nodes)
+    assert '同僚の由紀' in item['visible']['description']
+    assert '「明日は出勤だから行けない」って返しました' in item['visible']['description']
+    nodes[1]['units'][0]['evidence'][0]['quote'] = '行けない'
+    assert not comparison(prepared, nodes)
+    assert not comparison(*_pair(one, two.replace('由紀', '美咲')))
+    assert not comparison(*_pair(one, two.replace('の由紀', '')))
+
+
+@pytest.mark.parametrize('before,after', [
+    ('叔母', '伯母'), ('写真展', '写真教室'), ('私は', '兄は'), ('私は', ''),
+    ('私は', '私は友人の代わりに'), ('私は', '私は弟が'), ('私は', '私はたぶん'),
+    ('午後の予定が空いたので', ''), ('午後の予定が空いたので', '会社から'),
+    ('午後の予定が空いたので', '別の誘いが来たので'), ('午後の予定が空いたので', '出席を聞かれたので'),
+    ('午後の予定が空いたので', '予定が空いたらいいから'),
+    ('行くよ', '行くかもしれない'), ('行くよ', '行きたい'), ('行くよ', '行かない'),
+    ('行くよ', '行けたら行く'), ('行くよ', '行くかは未定'), ('行くよ', '待って'),
+    ('と答えた', 'と答えたかった'), ('と答えた', 'と答えていない'), ('と答えた', 'と姉が答えた'),
+    ('と答えた。', 'と答えた。あとで断った。'), ('。私は', '。別の誘いも来た。私は'),
+])
+def test_never_bridge_a_change_of_subject_topic_modality_or_correction(before, after):
+    assert not comparison(*_pair(SPLIT_YES.replace(before, after), SPLIT_NO))
+
+
+@pytest.mark.parametrize('mode', ['whole-title', 'invite-title', 'reply-title', 'ordered', 'fragment',
+                                  'other-field', 'reversed', 'duplicate', 'borrowed-title', 'only-invite'])
+def test_two_sentence_evidence_must_cover_one_complete_record_in_one_node(mode):
+    prepared, nodes = _pair(SPLIT_YES, SPLIT_NO)
+    first, _, second = SPLIT_YES.partition('。')
+    node = nodes[0]
+    root = dict(field=1, quote=first + '。')
+    answer = dict(field=1, quote=second)
+    evidence = [root]
+    if mode == 'invite-title':
+        node['title'], evidence = first, [answer]
+    elif mode == 'reply-title':
+        node['title'] = second
+    elif mode == 'ordered':
+        evidence = [root, answer]
+    elif mode == 'fragment':
+        evidence = [root, dict(answer, quote='行くよ')]
+    elif mode == 'other-field':
+        evidence = [root, dict(answer, field=2)]
+    elif mode == 'reversed':
+        evidence = [answer, root]
+    elif mode == 'duplicate':
+        evidence = [root, root]
+    elif mode == 'borrowed-title':
+        node['title'] = SPLIT_NO.partition('。')[2]
+    elif mode == 'only-invite':
+        node['title'] = first
+    node['units'][0]['evidence'] = evidence
+    assert bool(comparison(prepared, nodes)) == (mode in {'whole-title', 'invite-title', 'reply-title', 'ordered'})
+
+
+NAMED = '放課後、同級生のサキに美術館に誘われた。僕は「ずっと気になってるから行く」と答えた。'
+SHORT = 'サキからまた美術館に誘われた。僕は「明日は用事があるから行けない」と返した。'
+
+
+def _spoken_anchors(first=NAMED, second=SHORT):
+    prepared, nodes = _pair(first, second)
+    for i, (node, text) in enumerate(zip(nodes, (first, second), strict=True), 1):
+        event, _, answer = text.partition('。')
+        node['title'] = event + '。'
+        node['units'][0]['evidence'] = [
+            dict(field=i, quote=event.removeprefix('放課後、')),
+            dict(field=i, quote=answer.partition('「')[2].partition('」')[0]),
+        ]
+    return prepared, nodes
+
+
+@pytest.mark.parametrize('rows', [(NAMED, SHORT), (SHORT, NAMED)])
+def test_two_verbatim_anchors_keep_the_speaker_and_stated_reason(rows):
+    item, = comparison(*_spoken_anchors(*rows))
+    assert [scene[0][0]['quote'] for scene in item['scenes']] == list(rows)
+    assert '僕は「ずっと気になってるから行く」と答えました。' in item['visible']['description']
+    assert '僕は「明日は用事があるから行けない」と返しました。' in item['visible']['description']
+
+
+@pytest.mark.parametrize('changed', [
+    SHORT.replace('サキ', 'サキコ'), SHORT.replace('サキ', '先輩のサキ'),
+    SHORT.replace('僕は', '兄は'), SHORT.replace('僕は', ''),
+    SHORT.replace('返した。', '下書きした。'), SHORT.replace('返した。', '返した。あとで撤回した。'),
+    SHORT.replace('用事がある', '雨だって聞いた'), SHORT.replace('美術館', '水族館'),
+    SHORT.replace('行けない', '行けないかもしれない'), SHORT.replace('行けない', '行く'),
+])
+def test_short_name_does_not_override_the_actual_reply_or_invitation(changed):
+    assert not comparison(*_spoken_anchors(NAMED, changed))
+
+
+@pytest.mark.parametrize('mode', ['speaker', 'label', 'reason', 'action', 'partial', 'quote-of-other', 'source'])
+def test_split_quotes_do_not_lose_node_attribution(mode):
+    prepared, nodes = _spoken_anchors()
+    node = nodes[1]
+    lead, reply = node['units'][0]['evidence']
+    if mode == 'speaker':
+        node['perspective'] = 'OBSERVED_INTERACTION'
+    elif mode == 'label':
+        node['node_kind'] = 'SELF_POSITION'
+    elif mode == 'reason':
+        reply['quote'] = '明日は用事があるから'
+    elif mode == 'action':
+        reply['quote'] = '行けない'
+    elif mode == 'partial':
+        lead['quote'] = '美術館に誘われた'
+    elif mode == 'quote-of-other':
+        reply['field'] = 1
+    elif mode == 'source':
+        node['title'] = nodes[0]['title']
+    assert not comparison(prepared, nodes)
+
+
+TRY = '友人の奈緒に料理教室に誘われたとき、私は「生地を自分で練ってみたいから行く」と答えた。'
+EARLY = '友人の奈緒に料理教室に誘われたとき、私は「朝から授業があるから今回は行けない」と返した。'
+
+
+@pytest.mark.parametrize('start,action', [
+    ('朝から', '生地を自分で練ってみたい'), ('午後から', '新しい道具を使ってみたい'),
+    ('明日の夜から', '一度やってみたかった'), ('来週から', 'パンを焼いてみたい'),
+])
+def test_start_time_and_trial_auxiliary_are_not_extra_speakers_or_causes(start, action):
+    one = TRY.replace('生地を自分で練ってみたい', action)
+    two = EARLY.replace('朝から', start)
+    item, = comparison(*_pair(one, two))
+    assert [scene[0][0]['quote'] for scene in item['scenes']] == [one, two]
+    assert f'「{action}から行く」' in item['visible']['description']
+    assert f'「{start}授業があるから今回は行けない」' in item['visible']['description']
+
+
+@pytest.mark.parametrize('reason', [
+    '朝', '明日の朝', '午前中', '朝から', '朝から母が出かける', '朝から兄が作ってみたい',
+    '朝から妹が仕事だって聞いた', '翌日から店長が休みって言った', '先週からたぶん忙しい',
+    '午後から友人が来るらしい', '明日から都合がよければ行ける', '昼から予定があるから困る',
+    '昨日から同僚が行くって聞いた', '姉から予定を聞いた', '朝から太郎さんが休む',
+    '昨日から誰かが来るって聞いた', 'いいって聞いて作ってみたい', '忙しいって言ってみたい',
+])
+def test_time_does_not_excuse_a_missing_reason_or_another_voice(reason):
+    assert not comparison(*_pair(TRY, EARLY.replace('朝から授業がある', reason)))
+
+
+@pytest.mark.parametrize('changed', [
+    TRY.replace('私は', '弟は'), TRY.replace('私は', ''),
+    TRY.replace('から行く', 'から行きたい'), TRY.replace('から行く', 'から返事は待って'),
+    TRY.replace('から行く', 'からたぶん行く'), TRY.replace('から行く', 'から行けたら行く'),
+    TRY.replace('と答えた', 'と答えたかった'), TRY.replace('と答えた', 'と母が答えた'),
+])
+def test_trying_something_is_not_itself_consent(changed):
+    assert not comparison(*_pair(changed, EARLY))

@@ -303,3 +303,91 @@ def test_alternate_literal_candidate_cannot_bypass_the_companion_check(tier, mem
 ])
 def test_place_or_pause_does_not_identify_another_subject(memo):
     assert _note(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '公園で遊んだ。ここで凛と遊んだ。',
+    '話が途切れた。あの沈黙が好きだ。あやかが笑った。',
+    '本を読んだ。\n父に聞いた。\nその本を井上に貸した。\n読んでほしい。',
+    '庭で待った。ここで結\n衣と会った。',
+    '校門で\u3000ひ な が手を振った。',
+    'その本を﨑山に貸した。',
+    'カードをＲｉｎに手渡した。',
+    'ここでシュウが迎えに来た。',
+    '秀樹から返信があった。', '正子にだけは\n伝えられた。', 'シュンにも見せたい。',
+    'いつか、果歩からノートを借りた。', '眠る前\n圭が助けてくれた。', '明日\n乃木にだけは話せる。',
+    'レオが机を運んでくれた。', '卓に道を教わった。', 'エリが喜んだ。',
+    '駅でほのかと待ち合わせた。', 'ノートを渡辺にそっと渡した。',
+    '屋上で律が小さく手を振った。',
+])
+def test_unlabelled_participant_cannot_be_released(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    from piece_public_read_service import _disclosable_posts
+
+    assert _note(memo) is None
+    assert private_piece_disclosure(memo)
+    normal = {'body': '今日は友達と遊んだ。'}
+    assert _disclosable_posts([{'body': memo}, normal]) == [normal]
+
+
+@pytest.mark.parametrize('memo', [
+    '公園で遊んだ。ここで犬と遊んだ。', '庭で休んだ。ここでみんなと会った。',
+    'その本を課長に渡した。', '妹が手を振った。', '友だちが笑った。',
+    'おばちゃんが笑った。', 'ここでまた同僚に相談できた。', '図書館から本を借りた。', '家族から電話があった。',
+    'どこからもらった資料かな。', '姉にだけは話せる。', 'おばあちゃんの手紙。',
+    'みなさんの気持ち。', '赤ちゃんが泣いた。', '店員さんに声をかけた。',
+    'ふたりと会うとほっとする。', 'やっと会えた。', '週末に渡し船が動く。',
+    '荷物を先に渡した。', '坂を下りたら膝が笑った。', '今朝は笑った。',
+    'だれかと遊びたい。', 'ここでふと会った。', '家族と食事をした。',
+    '私は父から洗濯と買い物を頼まれた。', '今日は同僚と遊んだ。', '朝に手渡した。', '図書館で友人と会った。',
+])
+def test_joint_activity_or_handoff_without_a_name_remains_visible(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    from piece_public_read_service import _disclosable_posts
+
+    assert not private_piece_disclosure(memo)
+    assert _disclosable_posts([{'body': memo}]) == [{'body': memo}]
+
+
+@pytest.mark.parametrize('tier, memo', [
+    ('free', '公園で遊んだ。ここで凛と遊んだ。'),
+    ('plus', '話が途切れた。あの沈黙が好きだ。あやかが笑った。'),
+    ('premium', '本を読んだ。\n父に聞いた。\nその本を井上に貸した。\n読んでほしい。'),
+])
+def test_identifying_participant_stays_out_of_fallback_and_quota(
+        saved_piece_visual_db, monkeypatch, consent, tier, memo):
+    from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
+    from piece_v2_contract import PieceContractError
+    from test_b05_piece_model_saved_pipeline import _provider
+
+    db = saved_piece_visual_db
+    state = _saved(db, monkeypatch, tier, memo, '庭で休んだ。')
+    consent(state['owner'])
+    _provider(monkeypatch, state['case_id'], memo.splitlines(),
+              realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    with pytest.raises(PieceContractError) as exc:
+        _finish_saved_request(db, monkeypatch, state, fixed_image_format=True)
+    assert str(exc.value) in ('PIECE_SAFETY_UNAVAILABLE', 'PIECE_SOURCE_NOT_ELIGIBLE')
+    assert db.query('SELECT piece_id FROM public.piece_quota_consumptions WHERE owner_user_id=$1',
+                    [state['owner']])['rows'] == []
+
+
+@pytest.mark.parametrize('memo', [
+    '広場で\n菜月を見かけて声をかけた。', '待ち合わせの店で、蒼も先に着いた。',
+    '試合でツバサにやっと勝てた。', 'そう優斗に言われた。', 'けいこの紹介で始めた。',
+])
+def test_additional_participants(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    assert private_piece_disclosure(memo)
+
+
+@pytest.mark.parametrize('memo', [
+    '窓から虹を見かけた。', '公園で猫を見かけて声をかけた。', '父の勧めで始めた。',
+    '待ち合わせに遅れそう。電車がまだ着いてない。', '先輩に誘われた。', '誘惑に負けた。',
+    '早く寝ようと思ったのに、眠気に勝った。', '姉にそう言われた。', '待ち合わせの時間に妹が着いた。',
+    '試合に勝ったけれど、少し寂しい。', '大会の決勝に負けた。', '友達から映画に誘われた。', '試合で緊張に負けた。', '母から散歩に誘われた。', 'そう先生に尋ねられた。',
+    '上司に仕事を頼まれた。', '家に荷物が到着した。', '新しい店を見つけた。',
+])
+def test_no_person_inferred_from_sighting_result_or_arrival(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    assert not private_piece_disclosure(memo)
