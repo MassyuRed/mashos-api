@@ -392,3 +392,180 @@ def test_food_description_or_generic_recipient_is_not_a_definite_name(memo):
     from piece_v2_inspection import protected_personal_detail
     assert not protected_personal_detail(memo)
     assert inspect_text(memo) in ('allow', 'review')
+
+
+@pytest.mark.parametrize('memo,person', [
+    ('バスを降りたら、真っ赤な自転車を押して陽太が待っててくれた。', '陽太'),
+    ('改札を抜けて真帆が傘を持って待っていてくれた。', '真帆'),
+    ('うれしかった🌙\n大輔が駅の前で一時間も待っててくれた。', '大輔'),
+    ('翔太も向こうから手を振ってくれた。', '翔太'),
+    ('今年も麻里と年越しそばを食べられた。', '麻里'),
+    ('来年も結衣とあったかいスープを飲みたい。', '結衣'),
+    ('莉子と二人でケーキを食べた。', '莉子'),
+    ('今年は里奈とお弁当を半分こした。', '里奈'),
+    ('今夜はエリカと通訳なしでずっと話せた！', 'エリカ'),
+    ('うれしい！\nナオミと初めて翻訳機を使わずに会話できた。', 'ナオミ'),
+    ('今日は千夏とは電話で三十分も話した。', '千夏'),
+    ('ミカと筆談で少しおしゃべりした。', 'ミカ'),
+])
+def test_participant_survives_intervening_manner_time_or_meal(memo, person):
+    from piece_v2_inspection import protected_personal_detail
+    assert inspect_copy(memo) == ('protect', None)
+    assert memo[slice(*hint_span(memo))] == person
+    assert protected_personal_detail(memo)
+    changed = memo.replace(person, '○○')
+    assert inspect_copy(changed) == ('allow', None)
+    assert not protected_personal_detail(changed)
+
+
+@pytest.mark.parametrize('memo', [
+    '今年も妹と年越しそばを食べた。', '友人と一緒にケーキを食べて帰った。',
+    '今日は魚介と温かいうどんを食べた。', '大葉と天ぷらを食べた。', '白菜と豚肉を食べた。',
+    '海苔とおにぎりを食べた。', 'パンとスープを食べた。',
+    '電車を降りて父が待っていてくれた。', '駅の前でバスが待っててくれた。',
+    'グループと通訳なしで少し話せた！', '母と電話でたくさん話した。',
+    '英語と日本語で初めて会話できた。', '友人と手話でゆっくり話した。',
+    'すぐ「大丈夫」って言っちゃう。全然大丈夫じゃなかったな今日',
+    'つい「ありがとう」って言った。', '思わず「はい」と答えた。',
+    'お隣さんのおすそ分けでプリンを作った。', 'ご近所さんに道を教えてもらった。',
+    'お花屋さんの前を通ったらもうチューリップが並んでた。', 'お魚屋さんで買った。',
+    '歯医者さんに磨き方を褒められた。', '店員さんに「いつものですね」って言われた。',
+    '「明日も来てくれる？」って、あんなふうに聞かれたらうれしい。',
+    '本当はお父さんに最後まで見届けてほしかったな', '昔交換した ○○ にまだ届くんだね',
+])
+def test_generic_roles_food_lists_and_speech_keep_the_authors_words(memo):
+    assert inspect_copy(memo) == ('allow', None)
+
+
+@pytest.mark.parametrize('memo', [
+    'すぐ「見本さんにも聞いて」と言われた。', 'つい「母が入院した」と言ってしまった。',
+    '歯医者さんが肺炎になった。', 'お隣さんが手術で入院した。', 'ご近所さんが来週から通院する。',
+    'お花屋さんの前で田中さんが待っていた。', '店員さんに「見本さんですよね」と聞かれた。',
+    '見本お隣さんと話した。', 'やっぱり歩くんだった。', '明日、まだ陸くんだと信じてる。',
+])
+def test_role_and_speech_contexts_do_not_exempt_a_name_or_health_detail(memo):
+    assert inspect_copy(memo) == ('protect', None)
+
+
+@pytest.mark.parametrize('memo', [
+    '大輔が家に帰った。父が待っててくれた。',
+    '大輔が言った。母がずっと待っててくれた。',
+    '大輔が帰ったら、父が改札で待ってくれた。', '結衣と遊んだ。私はケーキを食べた。',
+    '今夜はミカと話したくて、私は通訳なしでずっと話せた。'
+])
+def test_no_new_personal_action_can_borrow_another_subject(memo):
+    import piece_v2_inspection as inspection
+    assert not any(m.re in (inspection._HELPING_ACTOR, inspection._SHARED_MEAL, inspection._SPOKEN_WITH)
+                   for m in inspection._contacts(memo))
+
+
+@pytest.mark.parametrize('memo,person', [
+    ('試合の最後に走ってきたのが悠真だった。\nあの顔を見たらなんか泣けてきた。', '悠真'),
+    ('校門で駆け寄って来たのは、優斗でした。', '優斗'),
+    ('いちばん後ろから手を振ってくれたのが美咲だった。', '美咲'),
+    ('雨宿りしてるうちに、美月と傘を交換した日のことを思い出した。', '美月'),
+    ('放課後に大輔と写真を交換した。', '大輔'),
+    ('そういえば\n結衣とお互いのノートを取り替えた。', '結衣'),
+])
+def test_named_exchange_or_arrival_is_protected_even_without_a_title(memo, person):
+    from piece_v2_inspection import protected_personal_detail
+    assert inspect_copy(memo) == ('protect', None)
+    assert memo[slice(*hint_span(memo))] == person
+    assert protected_personal_detail(memo)
+    assert inspect_copy(memo.replace(person, '○○')) == ('allow', None)
+
+
+@pytest.mark.parametrize('memo', [
+    '夫が来月から休職することになった。', '同僚の休職が決まった。',
+    '親友が離婚の手続きを始めたと話してくれた。', '兄は別居の手続を進めている。',
+    '弟は休学中だった。', '水道屋さんが入院したらしい。', '見本水道屋さんが来るまで待った。'
+])
+def test_personal_leave_and_family_proceedings_are_not_public(memo):
+    from piece_v2_inspection import protected_personal_detail
+    assert inspect_copy(memo) == ('protect', None)
+    if '見本' not in memo:
+        assert protected_personal_detail(memo)
+
+
+@pytest.mark.parametrize('memo', [
+    '水道屋さんが来るまでの一時間で台所が見違えた。', '電気屋さんが来るまで窓を開けた。',
+    '走ってきたのが親友だった。', '駆け寄ってきたのが弟だった。',
+    '友人と傘を交換した。', '姉と手紙を交換した。', '古い電池と新品を交換した。',
+    '父が休職制度について学んだ。', '同僚は休職する人への支援を担当している。',
+    '兄から離婚の手続きについての本を借りた。', '私の休職が決まったと夫に伝えた。'
+])
+def test_generic_trade_participant_or_procedure_topic(memo):
+    assert inspect_copy(memo) == ('allow', None)
+
+
+def test_a_private_request_remains_after_replacing_the_disclosure():
+    text = '妹が妊娠したことを今日聞いた。まだ誰にも言わないでねって。うれしいのでここにだけ。'
+    assert inspect_copy(text) == ('protect', None)
+    assert inspect_copy(text.replace('妹が妊娠した', '○○')) == ('protect', None)
+
+
+@pytest.mark.parametrize('text,person', [
+    ('駅前でばったり会った！　小学校で隣の席だった西村あかり。', '西村あかり'),
+    ('昔の友達と再会した。前に隣にいた木村かおり。', '木村かおり'),
+    ('ちょっと泣いた。莉子から初めて手紙をもらった。', '莉子'),
+    ('今年は陽太から久々に写真が届いた。', '陽太'),
+    ('サンドイッチを半分こした。\n拓海とだと、なんでもおいしい。', '拓海'),
+    ('結衣と一緒なら、なんとかなる。', '結衣'),
+    ('帰りのバスで席を取ってくれてたの、梨沙だった。', '梨沙'),
+    ('待ってくれていたのは美咲でした。', '美咲'),
+    ('遅くまで付き合ってくれてありがとう、航平。', '航平'),
+    ('また明日ね。おやすみ、悠斗。', '悠斗'),
+])
+def test_sender_vocative_and_name_after_action(text, person):
+    from piece_v2_inspection import protected_personal_detail
+    assert inspect_copy(text) == ('protect', None)
+    assert protected_personal_detail(text)
+    assert text[slice(*hint_span(text))] == person
+    assert inspect_copy(text.replace(person, '○○')) == ('allow', None)
+
+
+@pytest.mark.parametrize('text', [
+    '母から初めて手紙をもらった。', '写真を送ってくれたの、友達だった。',
+    'ありがとう、みんな。', '海水浴。一人とだと、どうだろう。',
+    '祖父の古いラジオ、まだちゃんと鳴る。', '今でもちゃんと動く。',
+    'やっとちゃんと聞こえた。', '今もちゃんと使える。'
+])
+def test_ordinary_contact_and_adverb_sequence(text):
+    assert inspect_copy(text) == ('allow', None)
+
+
+def test_real_title_after_adverb_still_needs_protection():
+    assert inspect_copy('まだ花ちゃんと遊んでいた。') == ('protect', None)
+
+
+@pytest.mark.parametrize('text,detail', [
+    ('娘が学校でいじめを受けていることを、やっと私に話してくれた。', 'いじめを受けている'),
+    ('息子が前の学校でいじめられていたと聞いた。', 'いじめられていた'),
+    ('妹が暴力を受けてるらしい。', '暴力を受けてる'),
+    ('友人は虐待を受けたそうだ。', '虐待を受けた'),
+    ('帰り際に、同僚が夫と別居しているとこっそり教えてくれた。', '別居している'),
+    ('兄は去年から別居中です。', '別居中'),
+    ('友達が「私は別居してます」と話した。', '別居してます'),
+])
+def test_disclosed_harm_or_separation_belongs_to_someone_else(text, detail):
+    from piece_v2_inspection import protected_personal_detail
+    assert inspect_copy(text) == ('protect', None)
+    assert text[slice(*hint_span(text))] == detail
+    assert protected_personal_detail(text)
+    assert inspect_copy(text.replace(detail, '○○')) == ('allow', None)
+
+
+@pytest.mark.parametrize('text', [
+    '私は夫と別居している。', '私が学校でいじめを受けていたことを母に伝えた。',
+    '娘が私のいじめ被害について聞いてくれた。', 'いじめを受けていることを初めて打ち明けた。',
+    '同僚は別居しているというわけではない。', '同僚は別居したことはない。', '夫は別居するつもりはない。',
+    '娘が学校でいじめを受けているとしたら…', '父がいじめを受けていたという記事を読んだ。',
+    '同僚は別居してないって。', '兄は別居していません。', '姉は別居しているわけではない。',
+    '親友は別居中じゃない。', '同僚が別居しているとは限らない。', '父は別居についての本を読んだ。',
+    '妹がいじめを受けている子への支援について学んだ。', '弟はいじめを受けていない。',
+    '娘は学校でいじめを受けたことはない。', '友達が暴力を受けている人の相談窓口で働いている。'
+])
+def test_first_person_generic_and_negative_reports_keep_the_original(text):
+    from piece_v2_inspection import protected_personal_detail
+    assert not protected_personal_detail(text)
+    assert inspect_copy(text) == ('allow', None)

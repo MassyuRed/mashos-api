@@ -205,6 +205,73 @@ def _purchase_reading(section, pair, reasons):
     return comparison, lines
 
 
+async def _waiting_update(owner, graph, tier, saved):
+    from cocolon_meaning_experience_engine.cores.analysis import deferred_replies as dr
+    from emlis_interpretation_updates import read_context
+
+    # This specific two-event comparison has a derived title. Only reuse
+    # the complete supporting memo, never a clipped or combined passage.
+    sections = graph['overview']['primary_structures']
+    if (len(graph.get('edges', ())) != 1 or graph['edges'][0]['label'] != dr.DEFERRED_EDGE
+            or len(sections) != 1 or len(graph['nodes']) != 2 or len(saved['nodes']) != 2
+            or saved.get('map_corrections')):
+        return graph
+    section, = sections
+    edge, = graph['edges']
+    refs = [edge['from_ref'], edge['to_ref']]
+    if (refs[0] == refs[1] or section['scope'] != 'across_records' or section['node_refs'] != refs
+            or [n['node_ref'] for n in graph['nodes']] != refs):
+        return graph
+    private = {n['node_ref']: n for n in saved['nodes']}
+    ids, texts = [], []
+    for node in graph['nodes']:
+        original = private.get(node['node_ref'])
+        text = node['explanation']
+        if (not original or original['explanation'] != text or original['perspective'] != 'SELF'
+                or original['node_kind'] != 'CHOICE_OUTPUT' or len(original['record_refs']) != 1
+                or len(original['evidence_refs']) != 1):
+            return graph
+        evidence, = original['evidence_refs']
+        rid, = original['record_refs']
+        if (str(UUID(rid)) != rid or rid in ids or evidence['field_path'] != 'memo'
+                or evidence['scalar_start'] != 0 or evidence['scalar_end'] != len(text)
+                or evidence['literal_sha256'] != sha256(text.encode()).hexdigest()):
+            return graph
+        ids.append(rid)
+        texts.append(text)
+    old = dr.comparison(texts)
+    key = 'detail' if tier == 'premium' else 'description'
+    if (not old or section['description'] != old[key] or section['title'] != old['title']
+            or graph['overview']['summary'] != section['title'] + '\n' + section['description']
+            or [n['title'] for n in graph['nodes']] != old['flow_titles']
+            or [n['summary'] for n in graph['nodes']] != old['flow_summaries' if tier == 'premium' else 'flow_titles']
+            or [n['context'] for n in graph['nodes']] != (old['contexts'] if tier == 'premium' else [[], []])
+            or edge['explanation'] != old['description']):
+        return graph
+    rows = await read_context(owner, ids)
+    if len(rows) != 1 or rows[0]['disputed'] or rows[0]['input_id'] not in ids:
+        return graph
+    index = ids.index(rows[0]['input_id'])
+    new = dr.corrected_waiting(texts, index, rows[0]['explanation'])
+    if not new or len(new['description']) > 160:
+        return graph
+    sources = await _visible_records(owner, ids)
+    if (any(sources.get(rid, {}).get('memo') != text or sources[rid].get('memo_action')
+            for rid, text in zip(ids, texts))
+            or rows != await read_context(owner, ids)):
+        return graph
+    result = deepcopy(graph)
+    result['overview']['primary_structures'][0]['description'] = new[key]
+    result['overview']['summary'] = section['title'] + '\n' + new[key]
+    result['edges'][0]['explanation'] = new['description']
+    title, summary = new['flow_titles'][index], new['flow_summaries'][index]
+    description = texts[index].partition('。')[0] + '。' + summary
+    result['nodes'][index].update(title=title, explanation=description,
+                                  summary=summary if tier == 'premium' else title,
+                                  context=new['contexts'][index] if tier == 'premium' else [])
+    return result
+
+
 async def _with_reasons(owner, report_id, graph, tier):
     from analysis_cumulative_service import _saved_branch_review
     from emlis_interpretation_updates import read_context
@@ -216,7 +283,7 @@ async def _with_reasons(owner, report_id, graph, tier):
         return graph
     witnesses = _witnesses(graph, saved['nodes'], tier, _directly_corrected(owner, saved))
     if not witnesses:
-        return graph
+        return await _waiting_update(owner, graph, tier, saved)
     rows = await read_context(owner, list(witnesses))
     # An unresolved objection or conflicting explanations may not restore
     # an older interpretation. The RPC already checks visibility and reuse.

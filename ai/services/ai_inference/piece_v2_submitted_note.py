@@ -78,8 +78,10 @@ _ASSOCIATED_DETAIL = re.compile(
 # disclosed even in a fragment or hearsay (父入院 / 父が明日から入院らしい).
 # Do not cross an intervening subject or possession (姉のパソコンが入院),
 # or treat a place or an expense (入院棟 / 入院費) as a patient.
-_OCCUPATION = r'(?:美容師|理容師|看護師|運転手|配達員|店員|駅員)さん'
-_CARE_SUBJECT = rf'(?:{_CLOSE_PERSON}|{_OCCUPATION}|甥|姪|孫|相方|先生|部長|課長|店長)'
+_COMMON_ROLE = (
+    r'(?:美容師|理容師|看護師|歯医者|お医者|運転手|配達員|店員|駅員|お隣|ご近所|'
+    r'(?:水道|電気|ガス|鍵|修理|クリーニング|引っ越し)屋)さん')
+_CARE_SUBJECT = rf'(?:{_CLOSE_PERSON}|{_COMMON_ROLE}|甥|姪|孫|相方|先生|部長|課長|店長)'
 _CARE_TIME = (
     r'(?:(?:今日|昨日|明日|あした|きのう|明後日|先日|今朝|今夜|今週|先週|来週|来月|今月|先月|'
     r'(?:[0-9]{1,2}月)?[0-9]{1,2}日|[月火水木金土日]曜(?:日)?|急に|突然|また|再び|ついに|やっと|さっき|もうすぐ)'
@@ -88,7 +90,8 @@ _CARE_TIME = (
 # charge or acting as a surgeon. Require a patient predicate or a direct
 # report of the operation, including a scheduled date or outcome.
 _CARE_EVENT = (
-    r'(?:(?:緊急|検査|短期|長期|日帰り|即日|予定外の)?再?(?:入院|通院|退院)'
+    r'(?:(?:(?:手術|治療|検査|病気|けが|怪我)(?:のために?|で))?'
+    r'(?:緊急|検査|短期|長期|日帰り|即日|予定外の)?再?(?:入院|通院|退院)'
     r'(?=$|[^一-龥々ァ-ヶー]|中|先|予定|決定|生活|当日|以来)'
     r'|(?:緊急|日帰り)?再?手術'
     r'(?=$|[、。!?]|を受け|を終え|[がはも](?:決ま|終わ|成功|無事|うまくい|上手くい|失敗|延期|中止|今日|明日|来週|来月)|'
@@ -106,21 +109,28 @@ _PERSON = re.compile(r'[一-龥々ぁ-ゖァ-ヶーA-Za-z](?:さん|さま|様|�
 # もちゃんと can be part of a name (ももちゃんと遊んだ). Only a
 # written temporal or degree phrase qualifies the adverb reading here.
 _ADVERB = re.compile(
+    # Treat two adjacent adverbs as such only with evidence of continued
+    # operation or perception. A bare ちゃんと can introduce a companion.
+    r'(?:^|(?<=[\s、。！？!?はもが]))(?:まだ|今も|今でも|もう|やっと|ようやく|ずっと)ちゃんと'
+    r'(?=鳴[るりっ]|動[くきい]|使え|聞こえ|見え|読め|書け|光[るっ]|映[るっ]|残[るっ])|'
     r'(?:(?:^|(?<=[\s、。！？!?]))(?:今|次|今回|今度|今日|昨日|明日|今夜|今朝|今年|来年|来週|最近)(?:も|なら|こそ|より)'
     # Also check the joined view of 言えなかった / 今度こそちゃんと言いたい.
     # Require both predicates, not just the apparent ちゃんと suffix.
     r'|(?:^|(?<=[\s、。！？!?]))(?:言え|話せ|伝えられ)なかった(?:今度|次)こそ(?=ちゃんと(?:言い|話し|伝え)たい(?:[。！？!?]|$))'
     r'|(?:^|(?<=[\s、。！？!?はをにで]))(?:もっと|もう少し))ちゃんと')
 _STANDALONE_PERSON = re.compile(
-    # Only a standalone family term can use the kana reading. A suffix on
+    # Only a standalone relationship or role is generic. A suffix on
     # a longer label must not conceal a name. Keep all care checks active.
-    rf'(?:^|(?<=[\s、。!?！？「」『』“”"のはもとで]))(?:お(?:とう|かあ|にい|ねえ|じい|ばあ)(?:さん|ちゃん)|{_OCCUPATION})'
+    rf'(?:^|(?<=[\s、。!?！？「」『』“”"のはもとで]))(?:お(?:とう|かあ|にい|ねえ|じい|ばあ)(?:さん|ちゃん)|{_COMMON_ROLE})'
     r'(?=[がはとのにもをへ、。！？!?「」『』“”"\s]|から|$)')
 _COMMON = re.compile(
     _STANDALONE_PERSON.pattern + r'|'
     r'(?:^|(?<=[\s、。!?！？]))また先生(?=[にと](?:会|話))|'
     # おさまる is a verb, not a title attached to a name.
     r'(?:^|(?<=[がはもを、。!?！？\s])|(?<=まだ))おさま(?=[らりるれっ])|'
+    # Verb + explanatory んだ after a written time or degree modifier.
+    # Do not remove くん after arbitrary kanji (e.g. a name like 歩).
+    r'(?:まだ|また|やっと|ようやく|ちゃんと|今も)(?:届|続)くん(?=だ|です|でした)|'
     r'の先生|たくさん|皆さん|みなさん|お疲れ(?:様|さま)|ごちそう(?:様|さま)|彼氏|お(?:父|母|兄|姉)さん|'
     r'お(?:ばあ|じい|兄|姉|にい|ねえ)ちゃん|赤ちゃん|(?:ただ|[はをにで、])ちゃんと')
 _QUOTES = {'「': '」', '『': '』', '（': '）', '(': ')', '“': '”'}
@@ -129,12 +139,12 @@ _DOUBLE = ('"', '＂')
 # an arbitrary name ending in さん, or use this view for the visible prose.
 _FAMILY = re.compile(
     r'(?:^|(?<=[\s、。！？!?「」『』“”"])|(?<=お[父母兄姉]さん[とも]))'
-    r'(?P<prefix>(?:今日|昨日|今朝|昨夜|今夜|朝食|夕飯|夕食)(?:は|も)?|(?:私|僕|うち|実家)の)?'
+    r'(?P<prefix>(?:今日|昨日|今朝|昨夜|今夜|朝食|夕飯|夕食)(?:は|も)?|(?:本当|ほんとう|実)は|(?:私|僕|うち|実家)の)?'
     r'お(?P<role>[父母兄姉])さん(?=[がはとのにもをへ、。！？!?「」『』“”"]|:[「『“"]|から|$)')
 # A common shop with a location or change of premises is not a person's
 # name. Keep a proprietor, a named shop and all other people in scope.
 _SHOP = re.compile(
-    r'(?:^|(?<=[\s、。!?！？たるのがはにでを]))(?P<kind>花|本|パン|ケーキ|お菓子|果物|魚|肉|八百|靴|自転車|お?豆腐)屋さん'
+    r'(?:^|(?<=[\s、。!?！？たるのがはにでを]))(?P<kind>お?(?:花|魚|肉|豆腐)|本|パン|ケーキ|お菓子|果物|八百|靴|自転車)屋さん'
     r'(?=で(?:買|見|探|選)|に(?:行|寄|立ち寄)|の(?:前|隣|跡地|ラッパ(?:の音)?が(?:聞こえ|鳴))|[がは][^。!?！？]{0,24}(?:閉店|開店|移転|になって|に変わ))')
 _PRIVATE_REQUEST = re.compile(r'(?:公開|投稿|共有|転載)しないで|(?:誰|他の人)にも?言わないで')
 _UNQUOTE = str.maketrans('', '', '「」『』“”"')
@@ -165,6 +175,9 @@ _TURN_CONTEXT = re.compile(
     r'じゃなくて?|ではなくて?|やっぱり|それとも|または|って|とか|なのに')
 # An explicitly described turn of phrase or a generic message source
 # can resemble a mixed-script name immediately before a quotation.
+_ATTRIBUTED_QUOTE = re.compile(
+    rf'(?:^|(?<=[。！？!?、はもにで]))(?:すぐ|つい|思わず|とっさに|{_COMMON_ROLE}に)'
+    r'(?=[「『“"][^」』”"]{1,64}[」』”"](?:と|って)(?:言[いうっわえ]|い[いうっわえ]|答え|返[しせす]|聞[いかく]))')
 _QUOTE_PREFIX = re.compile(
     r'(?:^|(?<=[。！？!?、はもに]))(?:(?:合言葉|挨拶|あいさつ|口癖)(?:みたいに|のように)'
     r'|(?:手紙|葉書|はがき|メモ|日記|メール|メッセージ)(?:には|では)'
@@ -598,6 +611,7 @@ _EFFECT_DESCRIPTION = re.compile(
     r'自転車|バイク|倉庫|学校|職場|事務所|ホテル|店頭|ロッカー|金庫|戸棚|'
     r'電動|手動|折り畳み|折りたたみ|充電式|写真|野球|運動|体操|映画|演劇|洋裁|裁縫|手芸|図工|体育|[一二三四五六七八九十]{1,2}月')
 _ANONYMOUS_CONTACT = re.compile(
+    r'[こそあど]んな(?:ふう|風)|[こそあど]の(?:よう|様)|'
     r'ひと|ちち|はは|あに|あね|おとうと|いもうと|主人|婿|嫁|隣人|先方|自分自身|同期生?|園児|'
     r'(?:小|中|高|大)?学生|高校生|.+(?:方|達|たち)|みなさま|皆様|他人|周り|誰か|ここで|そこで|さっき')
 # A single kanji has too many non-human readings for a generic 〜てくれた
@@ -690,8 +704,9 @@ _RETRIEVAL = re.compile(
 # The two characters must form a plausible given-name stem and ending,
 # not just any two kanji (写真の…, 野球の…). This evidence matters
 # only alongside a qualified possession and a connected human action.
+_GIVEN_INITIAL = r'[陽結優和直智勇美愛千大悠海一真明夏健拓翔颯涼蒼菜彩紗里莉航遥詩壮梨香啓隼芽晴陸光日咲蓮花葵怜琴圭若]'
 _SHORT_OWNER = re.compile(
-    r'[陽結優和直智勇美愛千大悠海一真明夏健拓翔颯涼蒼菜彩紗里莉航遥詩壮梨香啓隼芽晴陸光日咲蓮花葵怜琴圭若]'
+    _GIVEN_INITIAL +
     r'[太斗翔真央帆織花華希樹哉也介輔平馬美里衣音香菜奈乃子郎人陽輝月咲莉佳生羽桜摘季澄夏海葉]')
 # Keep this reading separate so a non-owner match cannot consume the
 # start of a different protected disclosure. Require a described item
@@ -1023,7 +1038,7 @@ def private_note_details(text: str, *, line_view: str = '') -> bool:
     if _split_companion(normalized, joined) or visible_private_detail(normalized):
         return True
     if any(q in joined for q in '「『“"'):
-        speaker_view = joined
+        speaker_view = _ATTRIBUTED_QUOTE.sub('、', joined)
         comparison = _COMPARISON.fullmatch(joined)
         # A separate line starting with より may introduce another speaker.
         if comparison and normalized.lstrip().startswith(joined[:comparison.end('bridge')]):
@@ -1066,9 +1081,9 @@ def _clear(text, *, line_view=''):
                                     or private_note_details(relations)):
         return False
     # Check all the original identity and care evidence first. Only a
-    # standalone occupational title may drop さん for the role parser.
+    # standalone generic title may drop さん for the role parser.
     roles = _STANDALONE_PERSON.sub(
-        lambda m: m[0][:-2] if re.fullmatch(_OCCUPATION, m[0]) else m[0], relations)
+        lambda m: m[0][:-2] if re.fullmatch(_COMMON_ROLE, m[0]) else m[0], relations)
     return not _role_bindings(_SHOP.sub(r'\g<kind>屋', roles))
 
 

@@ -53,6 +53,11 @@ _HEALTH = re.compile(
     r'(?:肺炎|気管支炎|胃腸炎|髄膜炎|肝炎)(?!球菌|ウイルス|ワクチン)|'
     r'癌|がん(?!ば|バ|こ|じ|も)|(?:と|の)診断(?:を受け|され|が出)|診断名(?:は|[:=])|'
     r'抗(?:がん|癌|うつ)剤|不妊治療|陽性(?:だった|です|と判明)|余命[0-9一二三四五六七八九十]')
+# A denial, hypothetical or topic description does not assert a
+# personal event. Check the immediate complement, not a later clause.
+_ASSERTED = (
+    r'(?!(?:(?:という|っていう)?(?:わけ|訳|こと|事|つもり|の)|と|って)(?:は|も)?'
+    r'(?:ない|なかった|ありませ|じゃ|では|限らな)|と(?:したら|すれば|仮定|いう(?:本|記事|話題)))')
 _OTHER_DETAIL = re.compile(
     r'(?:人工|腹膜|血液)?透析(?=を(?:受け|始め|続け|やめ|終え|し)|の(?:日|予定|ため|時間|通院)|中|[はがにで、。!?]|$)|'
     r'手術(?:を受け|を控え|が必要|後|の予定|[がは](?:無事に?)?(?:終わ(?:っ[たて]|[るり])?|済ん[だで]?|成功|失敗)|(?:の日程?)?[がは]'
@@ -65,7 +70,17 @@ _OTHER_DETAIL = re.compile(
     r'(?:給料|給与|収入|所得|手取り|手取額|賞与|ボーナス|年俸|年収|月収|月給|時給|貯金|預金|退職金|年金)'
     r'(?:額)?(?:は|が|、|:|で|だいたい|約|およそ|今月|先月|今年|去年|の|手取り){0,6}'
     r'[0-9〇零一二三四五六七八九十百千万億,.]+(?:円|万|億)|'
-    r'(?:離婚|別居|親権|養育費)(?:する|した|しそう|を考え|調停|の相談|の話し合い|を請求)|'
+    # Require a personal decision, status or ongoing procedure. Reading
+    # about a system or its application form is not itself a disclosure.
+    r'(?:休職|休学)(?:中|する(?!人|社員|職員|学生|場合|とき|ための制度)|した|してい|に入|が決ま|を申請)|'
+    # An affirmative report about the nearest named relation. Keep
+    # negated forms, general descriptions and support for others apart.
+    r'(?:(?:(?:いじめ|イジメ|虐待|暴力)(?:の被害)?を受け|いじめられ)(?:てい?(?:る|た|ます|ました)|ました|た)'
+    r'|別居(?:中|してい?(?:る|た|ます|ました)))' + _ASSERTED +
+    r'(?=$|[、。!?」』”"]|こと|のを|と|って|そう|らし|んだ|んです|だ|です|で[、,]|から|けど|ため)|'
+    r'別居(?:する|した|しそう)' + _ASSERTED + r'|(?:離婚|親権|養育費)(?:する|した|しそう)|'
+    r'(?:離婚|別居|親権|養育費)(?:を考え|調停|の相談|の話し合い|を請求)|'
+    r'(?:離婚|別居|親権|養育費|休職|休学)の?手続き?[をが](?:始め|始ま|進め|進ん|済ませ|終え|終わ|開始|完了)|'
     r'借金|自己破産|年収[はが:]?[0-9]|性被害|性的指向|不倫(?:を?し|が)|解雇され|クビにな|逮捕され')
 _SUBJECT = re.compile(
     rf'(?P<other>{_RELATION}|祖母|祖父|同じ組の子)'
@@ -114,12 +129,75 @@ _NAMED_PARTICIPANT = re.compile(
     rf'(?P<label>{note._SHORT_OWNER.pattern})'
     r'(?:[をも](?:誘|さそ)[っいうわえお]|の(?:方|ほう)が(?:先に|早く)(?:来[たてる]|着[いく]|到着|声をかけ|話し)'
     r'|の(?:かばん|鞄|カバン|バッグ|財布|ポケット|リュック|筆箱)(?:の中)?から(?:出てき|出て来|見つか|取り出))')
+# A participant can follow a preceding verb (〜して…が), with a
+# location, manner or object between their name and the action. Keep
+# each reading inside one clause. A different written subject, quotation
+# or list must not supply the predicate for this participant.
+_PARTICIPANT_START = r'(?:^|[。、!?「『はがもにでへをて]|けど|たら|から|やっぱり?)'
+_PERSON_STEM = rf'(?:{note._SHORT_OWNER.pattern}|[一-龥々][太斗哉也介輔里衣奈帆莉佳])'
+_HELPING_ACTOR = re.compile(
+    _PARTICIPANT_START + rf'(?P<label>{_PERSON_STEM})'
+    r'[がはも][、,]?(?:[^がはも。!?、,「」『』“”"]|(?<=[間分秒日])も){0,24}?'
+    r'(?:待っ|迎えに(?:来|き)|送っ|見送っ|手を振っ|声を[掛か]け|駆け寄っ|付き合っ|寄り添っ)'
+    r'て(?:い?て)?くれ[たてるな]')
+# The name may come *after* the completed movement. Keep the
+# nominalizer and copula, so an unrelated following noun is not bound.
+_IDENTIFIED_ACTOR = re.compile(
+    r'(?:走っ|歩い|駆け寄っ|近づい|戻っ|追いかけ|手を振っ|声をかけ|迎えに来)'
+    r'(?:て(?:き|来|い|くれ)?)?たの[がは][、,]?'
+    rf'(?P<label>{_PERSON_STEM})(?=だった|でした|です|だよ|[。!?]|$)')
+# A named person exchanges a personal item. A material substitution
+# or the replacement of a part does not identify the other party.
+_EXCHANGE_PARTNER = re.compile(
+    _PARTICIPANT_START + rf'(?P<label>{_PERSON_STEM})'
+    rf'と(?:お互いの|お互いに|持っていた)?(?:{note._PERSONAL_EFFECT}|本|写真|カード|手紙|プレゼント|贈り物|席)を'
+    r'(?:交換(?:し|す)|取り[換替]え|貸し借り|渡し合[っいう])')
+# と can join food items as well as companions. A meal needs a
+# plausible name, an explicit object, and the act of sharing or eating.
+_SHARED_MEAL = re.compile(
+    _PARTICIPANT_START + rf'(?P<label>{_PERSON_STEM})'
+    r'と(?:(?P<pair>ふたりで|二人で)|一緒に|久しぶりに|久々に|また)?'
+    r'[^がはもをと。!?、,「」『』“”"]{1,18}を(?:一緒に|半分ずつ|ゆっくり)?'
+    r'(?:食べ|たべ|飲[みむんめ]|分け合[いうえっ]|半分こし)')
+# A qualified conversation can also be attributed to a kana name.
+# Require the medium, language or manner and a conversational verb.
+_SPOKEN_WITH = re.compile(
+    _PARTICIPANT_START + rf'(?P<label>{_PERSON_STEM}|[ァ-ヶー]{{2,3}})'
+    r'と[はも]?(?:初めて|やっと|また|ようやく|久しぶりに)?'
+    r'(?:(?:(?:同時)?通訳|翻訳機|翻訳アプリ|辞書)(?:なしで|抜きで|を(?:使わず|介さず|挟まず)(?:に)?)'
+    r'|(?:[一-龥々ァ-ヶー]{1,8}語|電話|ビデオ通話|手話|筆談|身振り手振り|二人きり|ふたりきり)で)'
+    r'(?:[、,]?(?:ずっと|ゆっくり|たくさん|たっぷり|少し|長く|初めて|直接|ちゃんと|やっと|久しぶりに|'
+    r'[0-9一二三四五六七八九十数]+(?:時間|分)(?:も|ほど|くらい)?)){0,3}'
+    r'(?:話[せしす]|はな[せしす]|お?しゃべ[っれろるり]|喋[っれろるり]|会話[しすで]|語り合)')
+# The addressee, helper or person just encountered can follow the
+# report. Require a completed act and the end of the identifying phrase.
+# A bare label here needs both a plausible initial and a name ending.
+# Leave common person/plant nouns ending in 人/葉 to the other checks.
+_DIRECT_NAME = rf'(?![一-龥々][人葉])(?:{note._SHORT_OWNER.pattern}|{note._GIVEN_INITIAL}[亜穂沙紗恵絵実緒凛加])'
+_ADDRESSEE = re.compile(
+    r'(?:ありがと(?:う|ね)|お疲れ(?:さま|様)|ごめん(?:ね|なさい)?|またね|おやすみ|助かったよ|[てで]ね)[、,]'
+    rf'(?P<label>{_DIRECT_NAME})(?=[。!?…]|$)')
+_HELPER_AFTER_ACTION = re.compile(
+    r'[てで]くれ(?:てい?)?たの(?:[がは][、,]?|[、,])'
+    rf'(?P<label>{_DIRECT_NAME})(?=(?:だった|でした|だよ|です)(?:[。!?]|$))')
+_ENCOUNTER_NAME = re.compile(
+    r'(?:会[っえ]|再会し|見かけ|声をかけ|話し)た[。!?]+[^。!?「」『』]{1,24}?(?:だった|していた|にいた)'
+    r'(?P<label>[一-龥々]{2,3}[ぁ-ゖァ-ヶー]{2,4})(?=[。!?]|$)')
+# An adverb can separate a sender from the message, and と before a
+# condition can introduce the companion in a shared experience.
+_MESSAGE_FROM = re.compile(
+    _PARTICIPANT_START + rf'(?P<label>{_DIRECT_NAME})'
+    r'から(?:初めて|はじめて|久しぶりに|久々に|ようやく|やっと|また|直接)'
+    r'(?:手紙|絵はがき|はがき|ハガキ|メール|メッセージ|返信|返事|写真|プレゼント)'
+    r'(?:を(?:もら|貰|受け取)|が(?:届|来))')
+_WITH_CONDITION = re.compile(
+    _PARTICIPANT_START + rf'(?P<label>{_DIRECT_NAME})'
+    r'と(?:だと|一緒だと|いっしょだと|いると|一緒なら)[、,]')
 # A named driver or the intended recipient of a wish can be given
 # without a title. Require a personal action and a plausible name.
 # Restrict suffix-only evidence to deliberate acts by the subject.
 _ACTIVE_SUBJECT = re.compile(
-    r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から|やっぱり?)'
-    rf'(?P<label>{note._SHORT_OWNER.pattern}|[一-龥々][太斗哉也介輔])'
+    _PARTICIPANT_START + rf'(?P<label>{note._SHORT_OWNER.pattern}|[一-龥々][太斗哉也介輔])'
     r'[がは](?:代わりに|自分で|先に|また|いつも)?'
     r'(?:運転(?:す[るれ]|し[てたま]|を(?:代わ|替わ|担当))|ハンドルを握|車を出[しす]|迎えに[来行]|手を[挙上]げ)')
 _WISHED_FOR = re.compile(
@@ -165,7 +243,10 @@ _LOST_ITEM = re.compile(
     r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から)' + _LABEL +
     r'の(?:忘れ物|落とし物|忘れもの|落としもの|預かり物|私物|持ち物)(?:を|は|が|も)?'
     r'[^。!?]{0,14}(?:預か[っるり]|届け[たてるに]|返[しすさせそ]|渡[さしすせそ])')
-_ATTRIBUTED = (_REPLY, _QUOTED_SENDER, _LOST_ITEM, _ARRIVAL, _NAMED_TITLE, _ACTIVE_SUBJECT, _WISHED_FOR, _SOCIAL_SUBJECT, _WISH_RECIPIENT)
+_PERSON_ACTION = (_ACTIVE_SUBJECT, _WISHED_FOR, _SOCIAL_SUBJECT, _WISH_RECIPIENT,
+                  _HELPING_ACTOR, _SHARED_MEAL, _SPOKEN_WITH, _IDENTIFIED_ACTOR, _EXCHANGE_PARTNER,
+                  _ADDRESSEE, _HELPER_AFTER_ACTION, _ENCOUNTER_NAME, _MESSAGE_FROM, _WITH_CONDITION)
+_ATTRIBUTED = (_REPLY, _QUOTED_SENDER, _LOST_ITEM, _ARRIVAL, _NAMED_TITLE, *_PERSON_ACTION)
 _COMPANION = re.compile(
     r'(?:^|[。!?、])(?:やっぱり?|やはり)[、,]?' + _LABEL +
     r'[。!?]+[^。!?]{0,48}(?:笑い合[っえうい]|笑いあ[っえうい]|語り合[っえうい]|分かり合[っえうい]|ふざけ合[っえうい])')
@@ -200,9 +281,16 @@ def _contacts(view):
             if (pattern in _ATTRIBUTED
                     and re.fullmatch(r'わたし|私|自分|俺|僕|ぼく|昔|過去|昨日|今日|いつか|前回|当日|先日|学校|図書館|会社|職場|実家|家|駅|施設|お店|店', label)):
                 continue
-            if pattern in (_ACTIVE_SUBJECT, _WISHED_FOR, _SOCIAL_SUBJECT, _WISH_RECIPIENT) and (
+            if pattern in _PERSON_ACTION and (
                     note._SEASON.fullmatch(label) or note._EFFECT_DESCRIPTION.fullmatch(label)
                     or note._COMMON_TOPIC.fullmatch(label) or re.fullmatch(r"[春夏秋冬][季期場]", label)):
+                continue
+            # Without a written pair, the first noun can be a quantity
+            # or food (魚介, 大葉, 白菜, 餃子) in an ordinary list.
+            if pattern is _SHARED_MEAL and not m['pair'] and re.fullmatch(
+                    r'[一二三四五六七八九十]+里|[海魚]介|[一-龥々][葉菜子]', label):
+                continue
+            if pattern is _SPOKEN_WITH and label.endswith(('語', '弁')):
                 continue
             if pattern is _ARRIVAL and re.fullmatch(r'始発|電車|バス|列車|自転車', label):
                 continue

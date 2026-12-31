@@ -220,6 +220,42 @@ def comparison(explanations, *, categories=None, labels=None, heading=None):
     parsed = [_read(text) for text in explanations]
     if len(parsed) != 2 or not all(parsed):
         return
+    return _compare(parsed, categories, labels, heading)
+
+
+def corrected_waiting(explanations, index, note):
+    """Change only the named waiting motive in a temporary reading."""
+    from dataclasses import replace
+    parsed = [_read(text) for text in explanations]
+    if len(parsed) != 2 or not all(parsed) or index not in (0, 1):
+        return
+    reply = parsed[index]
+    if not reply.waiting:
+        return
+    # Bind one complete assertion to both a stage and its literal old
+    # reason. Do not infer the stage from an isolated quoted phrase.
+    stage = r'(?:私が)?(?:返事|返答)(?:を|は)(?:保留に?した|待ってもらった)'
+    old = re.escape(reply.waiting)
+    note = note.strip().translate(str.maketrans('『』', '「」'))
+    quoted = rf'「{old}」'
+    original = rf'(?:{quoted}|{old}から|「{old}から」)'
+    if (re.fullmatch(rf'{stage}理由の{quoted}(?:だけ|を)(?:取り消します|撤回します|取り下げます)。?', note)
+            or re.fullmatch(rf'{stage}のは、?{original}(?:ではありません|じゃありません|じゃなかったです)。?', note)):
+        new = ''
+    else:
+        edit = (re.fullmatch(rf'{stage}理由を{quoted}から「([^「」]+)」に(?:訂正|修正)します。?', note)
+                or re.fullmatch(rf'{stage}のは、?{original}(?:ではなく|じゃなく)(?:て)?、?'
+                                r'(?:「([^「」]+)」|([^「」。]+)から)(?:です|でした)。?', note))
+        if not edit:
+            return
+        new = next(group for group in edit.groups() if group).removesuffix('から')
+        if not _WAIT.fullmatch(new) or new == reply.waiting:
+            return
+    parsed[index] = replace(reply, waiting=new)
+    return _compare(parsed, None, None, None)
+
+
+def _compare(parsed, categories, labels, heading):
     a, b = parsed
     if a.task != b.task or a.accepted == b.accepted:
         return
