@@ -114,3 +114,16 @@ def test_other_person_nominalized_preference_retains_grammar():
     out = review(req, prefix + '旅の手紙が、とても好きでした。')
     assert 'お母さんは、旅先の写真を見るのが好きだったと話して' in out
     assert 'とても' not in out
+
+
+@pytest.mark.parametrize('degree,phrase', [
+    ('本当に', 'うれしいことですね。'),
+    ('とても', '嬉しいことだと思います。'),
+    ('とても', '嬉しいものだったことが伝わってきます。'),
+    ('とても', '嬉しい出来事だったのですね。'),
+])
+def test_nominalized_predicates_retain_the_feeling_without_invented_degree(degree, phrase):
+    req = _request('手紙が届いてうれしかった。')
+    assert review(req, 'それは、' + degree + phrase) == 'それは、' + phrase
+    assert not review(req, '母は、' + degree + phrase)
+    assert not review(_request('手紙が届いてとてもうれしかった。'), 'それは、' + degree + phrase)

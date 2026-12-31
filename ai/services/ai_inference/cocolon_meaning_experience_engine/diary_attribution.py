@@ -423,9 +423,14 @@ def _intensity(current, draft):
     predicate = draft[match.start('feeling'):].split('。', 1)[0]
     # A modifier of a different noun (e.g. 嬉しい知らせ), question,
     # comparison, denial or reported speech cannot be removed in isolation.
-    if not re.fullmatch(r'(?:(?:嬉|うれ|悲|かな|寂|さび|悔)し(?:い|かった)|'
-                        r'(?:好き|心配|不安|安心)(?:だった|な)?|(?:ほっと|安心)した)'
-                        r'(?:の|ん)?です(?:ね|よね)?', predicate):
+    simple = re.fullmatch(
+        r'(?:(?:嬉|うれ|悲|かな|寂|さび|悔)し(?:い|かった)|'
+        r'(?:好き|心配|不安|安心)(?:だった|な)?|(?:ほっと|安心)した)'
+        r'(?:の|ん)?です(?:ね|よね)?', predicate)
+    nominal = re.fullmatch(
+        r'(?:嬉|うれ|悲|かな|寂|さび|悔)しい(?:こと|もの|出来事)'
+        r'(?:(?:だった)?(?:の|ん)?です(?:ね|よね)?|だと思います|だったことが伝わってきます)', predicate)
+    if not (simple or nominal):
         return None
     if (re.search(r'私[はがも]|わたし[はがも]|(?:母|父|姉|兄|妹|弟|祖母|祖父|先輩|後輩|上司|相手|友人|友達|同僚|彼女|彼|先生|さん|くん|様)[はがも]、?$', before)
             or re.search('もう|あと|もっと|より|だけ|ほんの|一層|ずつ|少しでも|かえって', before)
