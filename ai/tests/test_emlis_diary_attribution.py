@@ -72,7 +72,7 @@ def test_intensity_is_not_an_extra_fact(level):
     phrase = '使ってもらえたのがうれしい。'
     draft = '使ってもらえたのが、とてもうれしいですね。'
     result = attribution.review(_request(phrase, degree=level), draft)
-    assert result == (draft.replace('とても', '') if level == 'medium' else None)
+    assert result == draft.replace('とても', '')
     assert attribution.review(_request('使ってもらえたのがとてもうれしい。', degree=level), draft) is None
     for draft in ['Emlisもとてもうれしいです。', '「とてもうれしい」と言われたのですね。']:
         assert attribution.review(_request(phrase, degree=level), draft) is None

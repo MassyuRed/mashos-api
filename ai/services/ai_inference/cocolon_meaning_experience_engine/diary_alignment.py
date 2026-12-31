@@ -676,6 +676,10 @@ def separate_follow(request, writer, draft):
     source = _bound_source(projected)
     if not source:
         return None
+    from .diary_tone import repeated_feeling
+    if not request.recipient_display_name_call and request.polite_observation:
+        if restored := repeated_feeling(source[1], focus, draft.split('\n\n', 1)[1]):
+            return '「' + excerpt + '」\n\n' + restored
     if sequence := after_exchange(source[1], focus, draft) or named_in_conversation(source[1], focus, draft):
         return sequence
     if (not re.fullmatch('(?:ちょっと|少し|ほんの少し)?(?:うれしい|嬉しい|ほっとした|安心した)。?', excerpt)
