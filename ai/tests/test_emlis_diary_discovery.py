@@ -200,3 +200,80 @@ def test_first_person_from_a_draft_cannot_turn_uncertainty_into_a_discovery(endi
     # A qualification with a different object must not be collapsed into this one.
     other = memo.replace(ending, '帰り道がまだ分からない')
     assert not diary_accounts.recollection({'memo': other})
+
+
+@pytest.mark.parametrize('memo,phrases', [
+    ('昨日、電話が鳴ると前から肩に力が入ってたのかもって思った。まだよく分からない。',
+     ('電話が鳴ると、前から肩に力が入っていたのかも', '昨日思った', 'まだよく分からない')),
+    ('今朝ふと、姉の返事を待つ間、前からこんなにそわそわしてたのかなと思った。自分でもまだ分からない。',
+     ('お姉さんの返事を待つ間、前からこんなにそわそわしていたのかな', '今朝ふと思った', 'ご自身でもまだ分からない')),
+    ('昨夜、ふと風の音を聞くと、以前から緊張していたのかもしれないと思ったけど、確信はない。',
+     ('風の音を聞くと、以前から緊張していたのかもしれない', '昨夜ふと思った', '確信はない')),
+    ('先ほど、昔から同じ伝票を捨てたのかもと思った。実際は分からない。',
+     ('昔から同じ伝票を捨てたのかも', '先ほど思った', '実際は分からない')),
+    ('昨夜、校内放送を聞くと昔から身構えていたのかもしれないと思った。今もはっきりしない。',
+     ('校内放送を聞くと、昔から身構えていたのかもしれない', '昨夜思った', '今もはっきりしない')),
+])
+def test_leading_date_belongs_to_wondering_and_the_question_remains_open(memo, phrases):
+    request = replace(reading(memo), account_scope=True, diary_attention=True)
+    messages = natural_reply.build_natural_reply_messages(request)
+    assert '迷い' in messages[0]['content']
+    fields = json.loads(messages[1]['content'])
+    assert fields['考えたこと・感じたこと'] == memo
+    assert '段ボール' in messages[1]['content']
+    result = diary_resonance.receive(request, '段ボールを買いながら、昨日気づいたのですね。')
+    assert result and not any(word in result for word in ('段ボール', '気づ', 'ながら'))
+    assert result.index(phrases[0]) < result.index(phrases[1]) < result.index(phrases[2])
+
+
+@pytest.mark.parametrize('when', ['今朝になってやっと', 'きょうようやく', '昨日ふと'])
+def test_tentative_thought_alone_does_not_say_whether_it_is_still_unresolved(when):
+    memo = f'{when}、誰かと話しているときも前から寂しかったのかもしれないって思った。'
+    request = replace(reading(memo), account_scope=True, diary_attention=True)
+    assert diary_accounts.project(request)
+    result = diary_resonance.receive(request, '段ボールを買って、寂しさに気づいたのですね。')
+    assert f'寂しかったのかもしれない、と{when}思った' in result
+    assert '誰かと話しているときも' in result and '前から' in result
+    assert not any(word in result for word in ('気づ', '分からない', 'まだ', '段ボール'))
+
+
+@pytest.mark.parametrize('memo', [
+    '昨日の朝、前から玄関が怖かったのかもと思った。まだ分からない。',
+    '昨日、ずっと緊張してたのかもと思った。まだ分からない。',
+    '昨日、駅前から緊張してたのかもと思った。まだ分からない。',
+    '昨日、鈴の音を聞いて、前から緊張してたのかもと思った。まだ分からない。',
+    '昨日、鈴が鳴ったとき、前から緊張してたのかもと思った。まだ分からない。',
+    '昨日、姉が鈴を聞くと前から緊張してたのかもと思った。まだ分からない。',
+    '昨日、ミナは前から緊張してたのかもと思った。まだ分からない。',
+    '昨夜、前から緊張してたと話してたのかもと思った。まだ分からない。',
+    '昨日、前から緊張してたのかもって思った。理由はまだ分からない。',
+    '昨日、前から緊張してたのかなと思った。でも違った。',
+    '昨日、前から緊張してたのかもって思った。まだ分からないと兄が言った。',
+    '昨日、前から緊張してたのかもって思った。まだ分からない。訂正します。',
+    '今朝、「昔から緊張してたのかな」と思った。まだ分からない。',
+    '今朝、前から指示を聞いてたのかなと思った。まだ分からない。',
+])
+def test_ambiguous_date_speaker_or_scope_of_doubt_cannot_be_reassigned(memo):
+    assert not diary_accounts.recollection({'memo': memo})
+    assert not diary_resonance._unsettled_past({'memo': memo}, '昨日気づいたんですね。')
+
+
+@pytest.mark.parametrize('action', [
+    '鈴を鳴らした。', '音を録った。', '歩きながら考えた。', 'そのとき段ボールを買った。',
+    '落ち着かなかったので、外へ出た。', 'その間に玄関を片付けた。',
+])
+def test_explicit_connection_with_the_action_keeps_the_joint_reading(action):
+    memo = 'きのう、鈴の音がすると前から緊張してたのかもと思った。まだ分からない。'
+    assert diary_accounts.project(reading(memo))
+    assert not diary_accounts.project(reading(memo, action))
+    assert not diary_resonance._unsettled_past({'memo': memo, 'memo_action': action}, '気づいたのですね。')
+
+
+@pytest.mark.parametrize('activity', ['人に頼るのが', '人前で話すことが', '初めての場所に行くのが'])
+def test_a_nominalized_action_is_not_a_different_speaker(activity):
+    memo = f'今朝になってやっと、{activity}昔から怖かったのかもしれないって思った。'
+    answer = diary_resonance._unsettled_past({'memo': memo, 'memo_action': '靴を磨いた。'}, '靴を磨きながら気づいたのですね。')
+    assert answer and activity + '昔から怖かったのかもしれない' in answer
+    assert '今朝になってやっと思った' in answer and '靴' not in answer and '気づ' not in answer
+    for speaker in ('妹が', '彼は', 'コーチが'):
+        assert not diary_accounts.recollection({'memo': memo.replace(activity, speaker + activity)})

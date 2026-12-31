@@ -363,6 +363,21 @@ def _unsettled_past(current, draft):
         return
     # The diarist wondered this on a given day; it does not follow that
     # the sound, place or action they mention occurred on that same day.
+    if parts.start('day') == 0:
+        from .diary_knowledge import _RELATIVE
+
+        # Expand common contractions without changing a past verb like 捨てた.
+        claim = re.sub(r'(って|して|いて|んで)た$', r'\1いた', parts['claim'])
+        # A relative in "waiting for my sister's reply" is not the speaker.
+        person, link, detail = claim.partition('の')
+        if link and person in _RELATIVE:
+            claim = _RELATIVE[person] + link + detail
+        claim = re.sub(r'([るうくすつむぐぶぬ]と)(?=(?:以前|昔|前々|ずっと前|前)から)', r'\1、', claim)
+        when = parts['day'] + (parts['later'] or '') + (parts['how'] or '')
+        thought = f"{claim}{parts['hedge']}、と{when}思った"
+        if parts['open']:
+            thought += 'けれど、' + parts['open'].replace('自分でも', 'ご自身でも')
+        return _checked(thought + 'んですね。', current)
     claim = re.sub(r'([てで])た$', r'\1いた', parts['claim'])
     thought = f"{parts['day']}{parts['how'] or ''}思われたんですね。"
     if '確信' in memo or '確か' in memo:
