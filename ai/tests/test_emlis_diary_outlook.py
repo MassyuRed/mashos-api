@@ -1,0 +1,89 @@
+"""A completed action and a possible next step need separate grounds."""
+from dataclasses import replace
+
+import pytest
+
+from cocolon_meaning_experience_engine.diary_attribution import review
+from test_emlis_diary_attribution import _request
+
+
+@pytest.mark.parametrize('level', ['weak', 'medium', 'strong'])
+@pytest.mark.parametrize('reaction,event,mood,opening,wrong', [
+    ('三時間かかったけど、自分で机を直せてすごく嬉しい。', '明日からやっとまた使えそう。',
+     '喜び', '自分で机を直せてすごく嬉しい', '明日から机が使えるようになるのが楽しみですね。'),
+    ('時間がかかったけど、最後まで弾けて本当にうれしい。', '来週は舞台に出られそう。',
+     '喜び', '最後まで弾けて本当にうれしい', '来週、舞台に出られる喜びが伝わってきます。'),
+    ('一人で準備ができて安心した。これなら来月も参加できそう。', '当番を終えた。',
+     '平穏', '準備ができて安心した', 'これならまた参加できるという確信にほっとされましたね。'),
+    ('壊れたところが目立たなくなってほっとした。明日には乾きそう', '飾りを貼り直した。',
+     '平穏', '目立たなくなってほっとした', '明日には乾きそうで安心されたのですね。'),
+    ('いつもの倍くらい時間かかったけど、一人でタイヤ替えられてめっちゃうれしい。腕はちょっとだるい笑',
+     '自転車、明日からまた乗れそう。', '喜び', '一人でタイヤを替えられた', '時間がかかった分だけ喜びも大きいのですね。'),
+    ('二日かかったけれど、自分で編めてとってもうれしかった。', '手袋を渡した。',
+     '喜び', '自分で編めた', '時間をかけたからこそ大きな達成感があったのですね。'),
+])
+def test_current_result_not_replaced_by_expectation(level, reaction, event, mood, opening, wrong):
+    req = _request(reaction, event, mood, degree=level)
+    reply = review(req, wrong)
+    assert reply and opening in reply and '楽しみ' not in reply and 'からこそ' not in reply
+    assert review(req, reply) is None
+    assert review(replace(req, eius_reread=True), wrong) is None
+    assert review(replace(req, recipient_display_name_call='ましゅさん'), wrong) is None
+    for field in ('past_user_records', 'current_answers', 'prior_answers', 'interpretation_corrections',
+                  'kokoro_comparison', 'watashi_map_reception'):
+        assert review(_request(reaction, event, mood, degree=level, **{field: [{'text':'別の説明です'}]}), wrong) is None
+
+
+@pytest.mark.parametrize('note,event', [
+    ('予約できてうれしい。また会えるのが楽しみ。', '来週会えそう。'),
+    ('選ばれてうれしい。わくわくする', '週末から練習に出られそう。'),
+    ('続けられて嬉しい。', '来週の試合が楽しみ。'),
+    ('続けられて嬉しい。', '来週の試合には出られそうにない。'),
+    ('「続けられてうれしい」って言われた。', '来週は行けそう。'),
+    ('妹が続けられてうれしい。', '来週は行けそう。'),
+    ('続けられてうれしいわけじゃない。', '明日は行けそう。'),
+    ('続けられてうれしい。だけど正直不安。', '明日は行けそう。'),
+    ('少しだけうれしい。', '明日には戻れそう。'),
+])
+def test_do_not_reinterpret_qualified_or_other_peoples_accounts(note, event):
+    assert review(_request(note, event), '来週も楽しみですね。') is None
+
+
+def test_completed_and_possible_can_both_stay_and_supported_opening_survives():
+    req = _request('道を覚えられて本当に嬉しい！', '明日からは一人で通えそう。')
+    first = '道を覚えられて本当に嬉しいんですね。'
+    assert review(req, first + '明日からは一人で通えそうなんですね。') is None
+    assert review(req, first + '明日も楽しみですね。') == first
+    assert review(req, first + '明日も楽しみですか？') is None
+    assert review(req, first + 'Emlisも明日が楽しみです。') is None
+
+
+def test_keep_the_declared_reason_when_removing_a_separate_prediction():
+    req = _request('練習したからこそ選ばれたのがうれしい。', '今度は先頭で踊れそう。')
+    first = '練習が実を結び、選ばれた喜びが伝わってきます。'
+    assert review(req, first + '次は先頭で踊れるのも楽しみですね。') == first
+    assert review(req, first) is None
+
+
+def test_the_other_person_is_looking_forward_to_it():
+    req = _request('「週末が楽しみ」って言ってたのは友達。私は予定通りに着けるか不安なほうが大きい',
+                   '日帰りで出かける予定。', '不安')
+    first = '友達は楽しみで、予定通りに着けるか不安な気持ちのほうが大きいんですね。'
+    assert review(req, first + '週末を心待ちにしながらも、落ち着かないのかもしれません。') == first
+    assert review(req, first + '友達が心待ちにしながら準備しているんですね。') is None
+    assert review(req, first) is None
+
+
+def test_concern_for_an_arrangement_is_not_a_reason_to_ascribe_a_motive():
+    req = _request('妹はすごく楽しみにしてる。私は送迎の予定が立たなくて心配だ。', '来週は本番。', '不安')
+    wrong = '妹さんを思うからこそ、楽しみな気持ちと送迎への心配があるんですね。'
+    fixed = review(req, wrong)
+    assert fixed and '妹さんはすごく楽しみ' in fixed and '送迎の予定が立たなくて心配' in fixed
+    assert 'からこそ' not in fixed and review(req, fixed) is None
+
+
+def test_a_written_reason_is_supported_but_a_prediction_can_still_be_wrong():
+    req = _request('練習した分だけ上達してうれしい。', '来週の予定。')
+    assert review(req, '練習した分だけ上達して、嬉しかったですね。') is None
+    fixed = review(req, '来週も楽しみですね。')
+    assert '練習した分だけ上達してうれしい' in fixed and '楽しみ' not in fixed

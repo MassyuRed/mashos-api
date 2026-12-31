@@ -540,6 +540,151 @@ def _memo_reaction(current, draft):
     return _acknowledge(lines[-1])
 
 
+# A forecast is evidence about what might happen. It need not be the
+# object of a feeling attributed to a different, completed action.
+_WHEN = re.compile(r'明後日|明日|来週|来月|来年|週末|今度|次[のは]|[月火水木金土日]曜|これなら|今夜|今晩')
+_FORECAST = re.compile(r'[^。！？!?]{1,53}(?:[ぁ-ん一-龥々]そう|予定)(?:だ|です|かな)?')
+_ANTICIPATION = re.compile(r'楽しみ|たのしみ|心待ち|待ち遠し|待ちきれ|期待|[わワ][くク][わワ][くク]')
+_TIME_SPENT = re.compile(
+    r'(?P<duration>(?:(?:いつも|普段)の)?(?:[一二三四五六七八九十半数0-9０-９]+)?倍(?:くらい|ぐらい)?|'
+    r'(?:いつもより|思ったより)?(?:ずっと|かなり|だいぶ|すごく)?|[一二三四五六七八九十半数0-9０-９]+)'
+    r'(?P<unit>時間|日間?|ヶ月|か月|分|週間|年|晩|長く)(?P<particle>[はがも]?)かかった'
+    r'(?:けれども?|けど|が|ものの)、?')
+_OWN_RESULT = re.compile(
+    rf'(?P<scene>[^、。!?]{{2,42}}(?:て|で|たのが|たことが))、?(?P<degree>{_AMOUNT}|めちゃくちゃ|めっちゃ|すっごく|ほんとに)?'
+    r'(?P<feeling>(?:嬉|うれ)し(?:い|かった)|ほっとした|安心した)(?:なあ?|よ)?')
+_FUTURE_ATTRIBUTION = re.compile(
+    r'喜び|嬉し|うれし|ほっと|ホッと|安心|平穏|安堵|確信|期待|目標|ことが決ま|ことにな[りっ]|'
+    r'(?:でき|[えけせてねべめれ]ら?れ?)(?:る|ます)(?:ようになった|のです|んです|のですね|とのこと|ね[。！]|[。！])')
+_EFFORT_CAUSE = re.compile(
+    r'(?:その(?:分|ぶん)|かかった(?:分|ぶん|からこそ)|(?:かけた|重ねた|費やした)(?:分|ぶん|からこそ))'
+    r'[^。！？]{0,42}(?:達成感|喜び|嬉し|うれし|ほっと|安心)')
+
+
+def _misread_outlook(draft, when):
+    if _ANTICIPATION.search(draft):
+        return True
+    for line in _STOP.split(draft):
+        if when in line:
+            future = line.split(when, 1)[1]
+            if _FUTURE_ATTRIBUTION.search(future):
+                return True
+    return False
+
+
+def _result_before_outlook(current, draft):
+    memo = (current.get('memo') or '').strip()
+    event = (current.get('memo_action') or '').strip()
+    raw = memo + '\n' + event
+    if (len(raw) > 190 or len(draft) > 265 or current.get('emotions') not in (['喜び'], ['平穏'])
+            or _UNSAFE_TEXT.search(raw) or _ANTICIPATION.search(raw)
+            or re.search(r'[?？「」『』]|Emlis|かもしれません|とは限|わけでは|もしも|という意味では', draft)
+            or re.search(r'かもしれ|ならいい|みたい|によると|そうだって|って聞|と言|って言|らしい|だろう|'
+                         r'かどうか|未定|つもり|のに|だけど違|本当は|わけ|ふり|なんて|なんか違|と思|ではな|じゃな|'
+                         r'怖|不安|気が重|残念|さびし|寂し|心配|嫌|苦手|悲し|悔し|困っ|怒っ', raw)
+            or _REGISTERED.search(raw.replace('自分で', ''))
+            or re.search(r'母|父|(?:息子|娘|彼|親友|後輩|妻|夫|上司|子ども|子供|さん|くん|ちゃん)[がはも]|自分では', raw)):
+        return None
+    # When the writer gives a cause explicitly, retain the supported
+    # observation. Only remove a separate, ungrounded forecast of joy.
+    closing = _clean_sentences(draft)
+    if (len(closing) == 2 and 'からこそ' in memo and re.search('からこそ|実を結び', closing[0])
+            and _FORECAST.fullmatch(event.strip('。！!')) and (day := _WHEN.search(event))
+            and day[0] not in closing[0] and not _ANTICIPATION.search(closing[0])
+            and re.search('喜び|嬉し|うれし', closing[0]) and re.search('嬉し|うれし', memo)
+            and re.fullmatch((r'(?:今度|次は)' if day[0] in ('今度', '次は') else re.escape(day[0]))
+                             + r'[^。、]{1,42}(?:のも|のが|は)楽しみですね。', closing[1])
+            and any(word in closing[0] for word in _anchors(memo.split('からこそ')[0]))
+            and any(word in closing[0] for word in re.findall('[一-龥々]+[ぁ-ん]*た', memo.split('からこそ')[-1]))):
+        return closing[0]
+    lines = [x.strip() for x in _STOP.split(memo) if x.strip()]
+    if not 1 <= len(lines) <= 3:
+        return None
+    # Only use whole clauses, never a guess embedded in somebody's account.
+    outlook = None
+    if len(lines) > 1 and _FORECAST.fullmatch(lines[-1]):
+        outlook = lines.pop()
+    elif _FORECAST.fullmatch(event.rstrip('。！!')):
+        outlook = event.rstrip('。！!')
+    when = _WHEN.search(outlook) if outlook else None
+    if outlook and (not when or _MIND.search(outlook) or re.search(r'なさそう|なそう|そうにない|そうもない', outlook)):
+        return None
+    if _MIND.search(event) or _LINK.search(event) or re.search('に違い|だそう|から聞|と聞|って話|そうなだけ|ないと|無理|そうにない', event):
+        return None
+    # A brief physical aside cannot establish how hard someone worked.
+    if len(lines) == 2 and re.fullmatch(r'(?:腕|足|手|肩|腰|体)[はが](?:ちょっと|少し)?(?:だるい|疲れた|重い)(?:笑|w)?', lines[-1]):
+        lines.pop()
+    if len(lines) != 1:
+        return None
+    line = lines[0]
+    spent = _TIME_SPENT.match(line)
+    outcome = line[spent.end():] if spent else line
+    result = _OWN_RESULT.fullmatch(outcome)
+    if (not result or _MIND.search(result['scene']) or _LINK.search(outcome)
+            or _INDIRECT.search(outcome.replace('自分で', '')) or re.search('けど|けれど|だったら|気が|できそう', outcome)):
+        return None
+    peaceful = result['feeling'].endswith('した')
+    if current['emotions'] != (['平穏'] if peaceful else ['喜び']):
+        return None
+    wrong_reason = spent and _EFFORT_CAUSE.search(draft)
+    if not (wrong_reason or (when and _misread_outlook(draft, when[0]))):
+        return None
+    # A supported observation can stand on its own when only its closing
+    # sentence presupposed excitement about a future event.
+    first, separator, tail = draft.partition('。')
+    degree = result['degree'] or ''
+    if (separator and not wrong_reason and tail and when and when[0] in tail
+            and when[0] not in first and not _ANTICIPATION.search(first)
+            and result['scene'] in first and degree + result['feeling'] in first):
+        return first + '。'
+    outcome = outcome.removesuffix('よ').removesuffix('なあ').removesuffix('な')
+    if not spent:
+        return _acknowledge(outcome)
+    before = spent['duration'] + spent['unit']
+    particle = spent['particle'] or ('が' if spent['unit'] == '時間' and not re.search('[一二三四五六七八九十半数0-9０-９]$', spent['duration']) else '')
+    lead = before + particle + 'かかったけれど、'
+    scene = result['scene']
+    if (not peaceful and degree in ('めちゃくちゃ', 'めっちゃ', 'すっごく', 'とっても')
+            and scene.endswith('て') and re.search(r'(?:でき|[えけげせてねべめれ]|られ)て$', scene)):
+        done = scene[:-1] + 'た'
+        done = re.sub(r'([ァ-ヶー]{2,})(?=[替変]えられた$)', r'\1を', done)
+        return lead + done + 'んですね。「' + degree + result['feeling'] + '」が、まっすぐ伝わってきました。'
+    return _acknowledge(lead + outcome)
+
+
+def _separate_anticipation(current, draft):
+    """An explicitly named speaker's anticipation does not belong to the writer."""
+    if current.get('emotions') != ['不安'] or len(draft) > 250:
+        return None
+    memo = current['memo'].strip().removesuffix('。')
+    action = current.get('memo_action') or ''
+    if (len(memo) > 130 or len(action) > 150 or _ANTICIPATION.search(action)
+            or _UNSAFE_TEXT.search(memo.replace('「', '').replace('」', '') + action)
+            or re.search('言い直|わけ|うそ|嘘|かも|たぶん|らしい|気がする|じゃない|冗談|ではな|自分も', memo)):
+        return None
+    people = r'友達|友人|同僚|先輩|姉|妹|兄|弟|母|父'
+    quoted = re.fullmatch(
+        rf'「([^「」]{{1,45}}楽しみ(?:だ|です)?)」(?:と|って)(?:言ってい?た|話してい?た)のは({people})。'
+        r'(?:私|わたし|僕)は([^。]{2,44})(?:不安|心配)(?:なほうが大きい|の方が強い|のほうが強い|だ|です)?', memo)
+    parts = _clean_sentences(draft)
+    if quoted and len(parts) == 2 and not _MIND.search(quoted[3]) and '不安' in memo:
+        first, last = parts
+        if (quoted[2] in first and '楽しみ' in first and quoted[3] in first
+                and '不安' in first and not re.search('Emlis|どちらも|ふたり|二人とも', draft)
+                and re.search(r'心待ちにしながら|楽しみにし(?:つつ|ながら)|期待しながら', last)
+                and not re.search(rf'({people})|彼|相手|ではな|わけ|(?<!か)もし|誰', last)):
+            return first
+    separate = re.fullmatch(
+        rf'({people})は((?:すごく|とても|本当に)?)楽しみにして(?:い)?る。'
+        r'(?:私|わたし|僕)は([^、。]{2,38}(?:なくて|なくって|て|で))(心配|不安)(?:だ|です)?', memo)
+    if (separate and len(parts) in (1, 2) and separate[1] in draft and '楽しみ' in draft
+            and separate[4] in draft and not _MIND.search(separate[3])
+            and re.search(r'(?:思う|想う|大切にしている|気にかけている)からこそ', draft)
+            and not re.search('からこそ|思う|想う|大切に|気にかけ|から心配', action + separate[3])):
+        who = _kinship(separate[1])
+        return f'{who}は{separate[2]}楽しみにしているんですね。一方で、{separate[3]}{separate[4]}なのですね。'
+
+
 def _action_gaps_only(entry):
     ids = {f['field_path']: f.get('field') for f in entry['active_fields']}
     return (set(ids) == {'memo_action', 'memo'} and all(type(i) is int for i in ids.values())
@@ -682,7 +827,8 @@ def review(request, draft):
     from .receiving_news import read as received_event
     if received_event(current):
         return None
-    changed = _memo_reaction(current, draft) or read_scene(current, draft)
+    changed = (_result_before_outlook(current, draft) or _separate_anticipation(current, draft)
+               or _memo_reaction(current, draft) or read_scene(current, draft))
     if not changed and all(d.get('strength') == 'medium' for d in current['emotion_details']):
         changed = _separate(current, draft)
     changed = changed or _intensity(current, draft)
