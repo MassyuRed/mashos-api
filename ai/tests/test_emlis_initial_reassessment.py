@@ -170,7 +170,7 @@ def test_paused_worker_never_reopens_a_previous_thread(
 
 def test_last_minute_participation_does_not_replace_another_source():
     import json
-    from types import SimpleNamespace
+    from cocolon_meaning_experience_engine.natural_reply import NaturalReplyInput
     from cocolon_meaning_experience_engine.observation_focus import focus_messages
 
     current = dict(
@@ -183,7 +183,8 @@ def test_last_minute_participation_does_not_replace_another_source():
     original = [{"role": "system", "content": "ordinary"}, {"role": "user", "content": "{}"}]
 
     def focused(**other):
-        request = SimpleNamespace(
+        request = NaturalReplyInput(
+            source_prefix_ref="synthetic",
             material_json=json.dumps(dict(current=current, **other)),
             writer_material_json="{}",
         )
