@@ -2,7 +2,7 @@
 import json
 import re
 
-from .ordinary_choice_evidence import _INVITED_ACTIVITY, _INVITATION_SCHEDULE, _invitation_forms
+from .ordinary_choice_evidence import _INVITER, _INVITED_ACTIVITY, _INVITATION_SCHEDULE, _invitation_forms
 
 _TOPIC = rf'(?:{_INVITED_ACTIVITY}|[一-龥々ァ-ヶー]{{1,10}}(?:会|展|教室|講座|大会))'
 _REPLY = re.compile(
@@ -20,7 +20,38 @@ _SENTENCE = re.compile(
     r'(?P<reply>[^、。！？\n]{3,42})。?')
 
 
+# Direct speech is useful only as the person's answer. Keep the entire
+# surrounding sentence, including tense, uncertainty and the actual reason.
+_REPORTED = re.compile(
+    rf'(?P<from>{_INVITER})(?:に|から)(?P<activity>[ぁ-んァ-ヶー一-龥々]{{1,16}})に'
+    r'誘われ(?:て|たけど|たが|たので|たけれど)、(?:私は)?'
+    r'(?P<reason>[^「」『』、。！？!?\n]{2,38}?)(?:から|ので|くて|ため)、?'
+    r'「(?P<words>[^「」『』。！？!?\n]{1,20})」と'
+    r'(?P<verb>答え|言っ|返し|返事を?し|返信し|伝え|断っ|言い|断り)(?P<ending>た|ました)。?')
+_DECLINE = re.compile(r'(?:(?:ごめん(?:なさい)?|今回は|今日は|今度は)[、，]?){0,2}'
+                      r'(?:行かない|行けない|行けません|やめとく|やめておく|見送ります|遠慮します|参加できません)(?:よ|ね)?')
+_ACCEPT = re.compile(r'(?:私(?:も|は))?(?:行く|行きます|参加する|参加します|行こう|出席します)(?:よ|ね)?')
+_REPORT_END = {'言っ': '言い', '断っ': '断り'}
+
+
+def _quoted(text):
+    match = _REPORTED.fullmatch(text)
+    if (not match or re.search(rf'誘わ|断っ|誰|変更|訂正|つもり|代わり|と聞|と言|って言|(?:は|が)私に|(?:{_INVITER}|彼女?|あの人)(?:は|が)', match['reason'])
+            or re.search(r'誘|が|は|を|って|から|たい|ない|たら|なら', match['activity'])):
+        return
+    no = bool(_DECLINE.fullmatch(match['words']))
+    if ((match['verb'] in {'言っ', '断っ'} and match['ending'] != 'た')
+            or (match['verb'] in {'言い', '断り'} and match['ending'] != 'ました')):
+        return
+    if not no and (not _ACCEPT.fullmatch(match['words']) or match['verb'].startswith('断')):
+        return
+    reply = '「' + match['words'] + '」と' + _REPORT_END.get(match['verb'], match['verb']) + 'ました'
+    return match['activity'], no, reply, text[:match.start('words') - 1] + reply + '。', match['from']
+
+
 def _read(text):
+    if '「' in text:
+        return _quoted(text)
     match = _SENTENCE.fullmatch(text)
     if not match:
         return
@@ -39,7 +70,7 @@ def _read(text):
         return
     prefix = (topic + ('に' if action['answer'] else 'の')) if topic else ''
     reply = prefix + forms[1]
-    return topic, '断' in (action['inv'] or ''), reply, text[:match.start('reply')] + reply + '。'
+    return topic, '断' in (action['inv'] or ''), reply, text[:match.start('reply')] + reply + '。', ''
 
 
 def comparison(prepared, nodes):
@@ -71,11 +102,12 @@ def comparison(prepared, nodes):
         whole = text.removesuffix('。')
         part = quote.removesuffix('。')
         if (sources.get(field['field']) != text or not part or quote not in text
-                or (part != whole and (part not in whole.split('、') or node['title'].removesuffix('。') != whole))):
+                or (part != whole and (part not in whole.partition('、')[::2] or node['title'].removesuffix('。') != whole))):
             return []
         seen[field['field']] = _read(text)
     pair = [seen.get(f['field']) for f in fields]
-    if not all(pair) or pair[0][0] != pair[1][0] or pair[0][1] == pair[1][1]:
+    if (not all(pair) or pair[0][0] != pair[1][0] or pair[0][4] != pair[1][4]
+            or pair[0][1] == pair[1][1]):
         return []
     topic = pair[0][0]
     title = topic + 'についての二つの返事' if topic else '誘いへの二つの返事'
