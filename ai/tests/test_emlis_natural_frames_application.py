@@ -148,18 +148,28 @@ def test_changed_history_hides_old_frame_without_regenerating(natural_case, qdb,
     assert len(calls) == 1
 
 
-def test_downgrade_hides_premium_frames_without_regenerating(natural_case, qdb):
+@pytest.mark.parametrize('answered', [False, True])
+def test_downgrade_hides_premium_frames_without_regenerating(natural_case, qdb, answered):
+    from test_emlis_saved_reply_access import install_saved_reply_access
+
     user, parent, service, calls, _, _ = _case(natural_case, qdb)
     dto = run(service.start(user, parent))
+    assert dto['state'] == 'AWAITING_ANSWER' and dto['body_state'] == 'PRE_QUESTION'
+    if answered:
+        dto = run(answer(service, user, dto, 'その時は怖かった。'))
+        assert dto['state'] == 'COMPLETED' and dto['current_observation']
     assert dto['interpretive_frames']
-    from test_emlis_saved_reply_access import install_saved_reply_access
     install_saved_reply_access(qdb)
     qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
     reread = run(service.get(user, parent))
-    assert reread['interpretive_frames'] == []
-    assert reread['current_observation'] == dto['current_observation']
-    assert reread['timeline'] == dto['timeline'] and not reread['can_correct']
-    assert len(calls) == 1
+    assert reread['interpretive_frames'] == [] and not reread['can_correct']
+    if answered:
+        assert reread['current_observation'] == dto['current_observation']
+        assert reread['revision'] == dto['revision'] and not reread['can_retry']
+    else:
+        assert reread['pending_question'] == dto['pending_question']
+        assert not any(event['kind'] == 'OBSERVATION' for event in reread['timeline'])
+    assert len(calls) == 1 + int(answered)
 
 
 @pytest.mark.parametrize('explanation', ['違う', '嬉しくないのではなく、ほめ方が気になりました。'])
