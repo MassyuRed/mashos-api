@@ -1201,6 +1201,12 @@ def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
     current = source.get('current', {})
+    # This reconstruction uses only the two authorized sources, never
+    # a draft's quotes. The diary check below has only the current input.
+    if initial and getattr(request, 'eius_context_json', None):
+        from .history_explained_time import receive as receive_explained_time
+        if explanation := receive_explained_time(text, source, request):
+            return explanation
     if getattr(request, 'diary_attention', False):
         from .diary_attention import unbound_perception, unsupported as unsupported_diary
         if unsupported_diary(text, current):
