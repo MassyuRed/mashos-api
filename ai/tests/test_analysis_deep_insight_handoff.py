@@ -21,7 +21,7 @@ from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_merge_scoped_commitments import choice_sql_source
 from test_analysis_node_local_native_profile import accepts, probe
 from test_analysis_v24_progress_transport import successful_response
-from test_emlis_natural_reply_application import natural_case
+from test_emlis_natural_reply_application import _synthetic_provider_consent, natural_case
 from test_emlis_q2_application import answer, run
 from test_emlis_q3_application import qdb
 
@@ -43,6 +43,13 @@ RECEIVED_MAP_MIGRATIONS = (
     '20261121132000_deep_insight_questions.sql',
     '20261121133000_analysis_deep_insight_answer_handoff.sql',
 )
+
+
+@pytest.fixture
+def consent_for_map_owner(monkeypatch):
+    """Bind only the isolated map owner. Natural cases bind their own user."""
+    with _synthetic_provider_consent(OWNER, monkeypatch):
+        yield
 
 
 @pytest.fixture(scope='module')
@@ -273,6 +280,7 @@ def v24_provider(calls, *, received_case=False, plan_packet=None, scoped_node_gu
 
 
 @pytest.mark.parametrize('prior_map', [False, True])
+@pytest.mark.usefixtures('consent_for_map_owner')
 def test_plus_theme_answer_updates_v24_map_through_provider_and_database(sql_source, monkeypatch, prior_map):
     pytest.importorskip('lmformatenforcer')
     db, rpc = sql_source
@@ -578,6 +586,7 @@ def test_v24_whole_plan_keeps_two_answered_thoughts_and_actions_separate(natural
     ('自分でできる範囲を決めてから返事ができると、手伝いたいと思うことがある。', True),
     ('次は自分で範囲を決めてから返事をしたいです。', False),
 ], ids=['stated-reflection', 'future-wish'])
+@pytest.mark.usefixtures('consent_for_map_owner')
 def test_plus_theme_answer_deepens_saved_assignment_comparison(choice_sql_source, monkeypatch, reply, reflects_choices):
     """A saved answer adds the missing first-person basis to the original choices."""
     from fastapi import FastAPI
@@ -756,6 +765,7 @@ def test_plus_theme_answer_deepens_saved_assignment_comparison(choice_sql_source
     ('「作業を分担できなかったので、私は受付を引き受けませんでした。」', False),
 ], ids=['completed', 'reason-after-choice', 'later-reason-other-actor', 'later-reason-hypothetical',
         'wish', 'undecided', 'hypothetical', 'quotation'])
+@pytest.mark.usefixtures('consent_for_map_owner')
 def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, monkeypatch, reply, has_comparison, split):
     from test_analysis_v24_direct_capacity_recovery import bind_reply
     from report_artifact_read_service import get_detail
@@ -847,6 +857,7 @@ def test_plus_theme_answer_gives_a_second_completed_choice(choice_sql_source, mo
 
 @pytest.mark.parametrize("lane", ["theme", "records"])
 @pytest.mark.parametrize('case', ['forecast', 'same-action', 'implicit-actor', 'shared-action'])
+@pytest.mark.usefixtures('consent_for_map_owner')
 def test_written_decision_in_an_answer_uses_its_own_id_and_full_words(
         choice_sql_source, monkeypatch, lane, case):
     from test_analysis_v24_direct_capacity_recovery import bind_reply
