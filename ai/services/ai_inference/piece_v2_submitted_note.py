@@ -377,9 +377,14 @@ def private_choice_companion(text: str) -> bool:
 # Do not decide from the length or script alone. Require a boundary
 # and a predicate that identifies a companion, recipient or acting person.
 # Look beyond the location marker before reading kana (ここでゆいと).
+# Treat 何度も / 何回も as frequency. A named helper before that
+# adverb remains the participant in e.g. 由衣が何度も相談に乗ってくれた.
+_PARTICIPANT_WORD = r'[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{1,7}|[ぁ-ゖ]{2,7}|[ァ-ヶー]{2,12}|[A-Za-z]{2,12}'
 _PARTICIPANT = re.compile(
-    r'(?:^|に来た|たら|[、。!?をはもがにで]|から)(?:(?:ここ|そこ|あそこ)で|(?P<report>そう|こう)|やっぱり|やはり)?(?!ここで|そこで|あそこで)'
-    r'(?!(?:転|広)が(?:っ[たて]|り(?:落ち|出|始)|る))(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{1,7}|[ぁ-ゖ]{2,7}|[ァ-ヶー]{2,12}|[A-Za-z]{2,12})'
+    r'(?:^|に来た|たら|[、。!?をはもがにで]|から|(?=(?:' + _PARTICIPANT_WORD + r')[がはも]何[度回]も))'
+    r'(?:(?:ここ|そこ|あそこ)で|(?P<report>そう|こう)|やっぱり|やはり)?(?!ここで|そこで|あそこで)'
+    r'(?!何[度回]も)'
+    r'(?!(?:転|広)が(?:っ[たて]|り(?:落ち|出|始)|る))(?P<label>' + _PARTICIPANT_WORD + r')'
     r'(?=(?P<role>と(?:また|一緒に)?(?:遊[びぶん]|会[うえっいわ]|待ち合わせ|出かけ|電話し|別れ)'
     # The sender of a message or the giver of an item.
     r'|から(?:の?(?:返事|返信|連絡|電話|メール|伝言|便り|手紙|はがき|葉書)(?:[がはもを、。]|来|届|あっ|$)'
@@ -417,7 +422,7 @@ _PARTICIPANT = re.compile(
     r'|を(?:見かけ|見つけ)(?=[^。!?]{0,14}(?:手を振|挨拶|声をかけ|呼び止め|目が合))'
     r'|(?P<arrival>[がもは](?:まだ|もう|やっと|先に)?(?:着[いきく]|到着|来[てたな]))'
     r'|(?P<opponent>に(?:初めて|やっと|また|どうしても)?(?:勝[ったてつ]|負け))'
-    r'|[がはも](?:そっと|また|小さく)?(?:手を振|笑[っいう]|迎えに来|うなず|話しかけ|喜[ぶびん]|黙[っりる]|泣[いきく]'
+    r'|[がはも](?:何[度回]も)?(?:そっと|また|小さく)?(?:手を振|笑[っいう]|迎えに来|うなず|話しかけ|喜[ぶびん]|黙[っりる]|泣[いきく]'
     r'|(?:預かっ|助け|手伝っ|貸し|教え|守っ|贈っ)てくれ'
     r'|[一-龥々]{1,5}[にへを][一-龥々]{1,3}[えいれきけしっん]?(?:て|で)くれ[たてる])'
     r'))')
