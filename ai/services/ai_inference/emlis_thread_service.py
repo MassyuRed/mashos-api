@@ -2501,7 +2501,8 @@ class EmlisThreadService:
         # An in-flight observation must resume with exactly the original messages.
         # Persist the version only if this projection actually won over other readers.
         saved_diary = prior is not None and 'diary_attention' in prior['payload']
-        if saved_diary and prior['payload']['diary_attention'] != 'v1':
+        saved_reader = prior['payload'].get('diary_attention') if saved_diary else None
+        if saved_diary and saved_reader not in ('v1', 'accounts.v1'):
             raise NaturalReplyError('natural_reply_writer_identity_changed')
         if saved_diary or (prior is None and response_stage == 'FINAL' and not correcting
                 and not current_only and not has_reply_history and not t['issued_count']
@@ -2509,9 +2510,14 @@ class EmlisThreadService:
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS
                 and material.meaning_profile and material.writer_material_json):
             from cocolon_meaning_experience_engine.diary_attention import is_diary
-            proposed = replace(material, diary_attention=True)
-            if is_diary(build_natural_reply_messages(proposed)):
-                writer_identity['diary_attention'] = 'v1'
+            from cocolon_meaning_experience_engine.diary_accounts import project
+            # A receipt pins the actual reading. Never upgrade an interrupted
+            # v1 call to a different prompt, or reinterpret a corrected input.
+            account = saved_reader == 'accounts.v1' or (
+                prior is None and not regenerating and project(material) is not None)
+            proposed = replace(material, diary_attention=True, account_scope=account)
+            if account or is_diary(build_natural_reply_messages(proposed)):
+                writer_identity['diary_attention'] = 'accounts.v1' if account else 'v1'
                 material = proposed
             elif saved_diary:
                 raise NaturalReplyError('natural_reply_writer_identity_changed')

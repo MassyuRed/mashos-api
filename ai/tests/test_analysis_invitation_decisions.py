@@ -135,3 +135,91 @@ def test_direct_replies_keep_the_speaker_reason_and_exact_words():
 ])
 def test_quoted_but_not_a_comparable_answer(before, after):
     assert not comparison(*_pair(FIRST, LAST.replace(before, after)))
+
+
+PASSIVE = '兄にまた陶芸教室に誘われたけど、明日は仕事だから「今回はパス」と答えた。'
+ACTIVE = '兄が今週も陶芸教室に誘ってくれて、予定が空いたので「行くよ、材料は僕が買っとく」と返した。'
+OFFER = '兄からまた陶芸教室のお誘いが来て、やっと時間が取れたので「行く！」と返事した。'
+
+
+@pytest.mark.parametrize('yes', [
+    ACTIVE, OFFER, ACTIVE.replace('今週も', '私を'),
+    ACTIVE.replace('今週も', '').replace('材料は僕が買っとく', '道具は私が用意しておくね'),
+    ACTIVE.replace('今週も', 'また').replace('に誘ってくれて', 'へ誘ってくれたので').replace('、材料は僕が買っとく', ''),
+    OFFER.replace('また', '今回も').replace('お誘いが来て', '誘いがあって').replace('！', '!'),
+    ACTIVE.replace('予定が', '私は予定が').replace('と返した', 'と言った'),
+])
+@pytest.mark.parametrize('reverse', [False, True])
+def test_same_inviter_distinct_replies_preserve_each_original(yes, reverse):
+    rows = [PASSIVE, yes]
+    if reverse:
+        rows.reverse()
+    item, = comparison(*_pair(*rows))
+    assert item['visible']['title'] == '陶芸教室についての二つの返事'
+    for (evidence, answer, description), original in zip(item['scenes'], rows, strict=True):
+        assert evidence[0]['quote'] == original
+        quote = original[original.index('「'):original.index('」') + 1]
+        assert answer.startswith(quote) and description.startswith(original.split('」')[0] + '」')
+    assert '参加しました' not in item['visible']['description']
+
+
+@pytest.mark.parametrize('text', [
+    ACTIVE.replace('兄が', '父が'), ACTIVE.replace('陶芸教室', '工作教室'),
+    ACTIVE.replace('陶芸教室', '妹を陶芸教室'), ACTIVE.replace('陶芸教室', '友人に陶芸教室'),
+    ACTIVE.replace('誘ってくれて', '誘っていて'), ACTIVE.replace('返した', '言った'),
+    ACTIVE.replace('予定が', '晴香は予定が'), ACTIVE.replace('予定が', '美穂が予定が'),
+    ACTIVE.replace('予定が', '妹は予定が'), ACTIVE.replace('予定が', '太郎さんは予定が'),
+    ACTIVE.replace('予定が', '私の代わりに予定が'), ACTIVE.replace('返した', '母が返した'),
+    ACTIVE.replace('予定が空いたので', '父が行くから'),
+    ACTIVE.replace('行くよ、材料は僕が買っとく', '今回はやめとく'),
+    ACTIVE.replace('行くよ、材料は僕が買っとく', '行けたら行く'),
+    ACTIVE.replace('行くよ、材料は僕が買っとく', '行くよ、たぶん'),
+    ACTIVE.replace('行くよ、材料は僕が買っとく', '行くよ、やっぱりやめよう'),
+    ACTIVE.replace('僕が', '弟が'), ACTIVE.replace('買っとく', '買っとくかも'),
+    ACTIVE.replace('買っとく', '買わない'), ACTIVE.replace('買っとく', '断っとく'),
+    ACTIVE.replace('材料', '欠席届'), ACTIVE.replace('。', '。その後取り消した。'),
+    OFFER.replace('兄から', '妹から'), OFFER.replace('行く！', '行く！？'),
+    OFFER.replace('行く！', '行きたい！'), OFFER.replace('行く！', '待って！'),
+    OFFER.replace('行く！', '行かない！'), OFFER.replace('行く！', '行ければ行く！'),
+    OFFER.replace('やっと時間が取れたので', '弟が休みなので'),
+    OFFER.replace('やっと時間が取れたので', '行けるかもしれないから'),
+])
+def test_alternative_constructions_do_not_grant_a_reply(text):
+    assert not comparison(*_pair(PASSIVE, text))
+
+
+@pytest.mark.parametrize('other', ['家族', '両親', 'みんな', 'チーム'])
+def test_group_invitation_does_not_identify_a_single_speaker(other):
+    assert not comparison(*_pair(PASSIVE.replace('兄', other), ACTIVE.replace('兄', other)))
+
+
+SPOKEN_YES = '父から釣りの誘いが来て、私は「新しい竿を試したいから行く」と返信した。'
+SPOKEN_NO = '父からまた釣りの誘いが来たので、私は「その日は引っ越しの手伝いがあるから行けない」と返信した。'
+
+
+@pytest.mark.parametrize('first,second', [
+    (SPOKEN_YES, SPOKEN_NO),
+    (SPOKEN_NO, SPOKEN_YES),
+    ('姉に陶芸教室に誘われて、僕は「その日は仕事だから行けません」と返した。',
+     '姉にまた陶芸教室に誘われて、僕は「今度は休みなので行きます」と返した。'),
+])
+def test_explicit_spoken_reason_is_still_part_of_the_reply(first, second):
+    item, = comparison(*_pair(first, second))
+    description = item['visible']['description']
+    for text in (first, second):
+        assert text[text.index('「'):text.index('」')+1] in description
+    assert '参加した' not in description and '行った' not in description
+
+
+@pytest.mark.parametrize('changed', [
+    SPOKEN_NO.replace('私は', ''), SPOKEN_NO.replace('私は', '兄が'),
+    SPOKEN_NO.replace('行けない', '行けないかも'), SPOKEN_NO.replace('行けない', '迷っている'),
+    SPOKEN_NO.replace('行けない', '今はまだ決められない'),
+    SPOKEN_NO.replace('手伝いがある', '手伝いがあれば困る'),
+    SPOKEN_NO.replace('その日は', '妹が'), SPOKEN_NO.replace('父から', '母から'),
+    SPOKEN_NO.replace('釣り', '卓球'), SPOKEN_NO + '後で行くと返した。',
+    SPOKEN_NO.replace('その日は', 'もしかしたら'), SPOKEN_NO.replace('その日は', 'たぶん'),
+    SPOKEN_NO.replace('「', '用事があるから「'),
+])
+def test_dont_promote_someone_elses_or_conditional_reply(changed):
+    assert not comparison(*_pair(SPOKEN_YES, changed))
