@@ -149,3 +149,22 @@ def test_reply_source_and_owner_of_returned_item(memo, name):
     assert inspect_text(memo) == 'protect'
     a, b = hint_span(memo)
     assert memo[a:b] == name
+
+
+@pytest.mark.parametrize('memo', [
+    '解錠の暗証番号、今週は５４１０らしい。', 'パスコードは昨日から２９０５に変わった。',
+    '父にはまだ内緒だそうだ。転職の相談だった。', '私にだけ打ち明けてくれた。',
+    'おまえみたいな馬鹿は出て行け。', '後輩が三十万円も借りたと聞いた。',
+    '同僚が消費者金融から借りている。', '入院のこと、家族以外には話してないんだって。',
+])
+def test_private_report_or_direct_attack(memo):
+    assert inspect_text(memo) == 'protect'
+    assert review_span(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '暗証番号を変更した。', '暗証番号、今週は○○に変わった。', '消費者金融の広告を見た。',
+    '後輩が図書館で本を借りた。', '先輩が一万円の靴を買った。', '借りた本は三冊あった。',
+])
+def test_topic_without_disclosure(memo):
+    assert inspect_text(memo) == 'allow'
