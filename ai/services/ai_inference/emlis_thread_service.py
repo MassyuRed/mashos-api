@@ -2794,6 +2794,22 @@ class EmlisThreadService:
                     except NaturalReplyError:
                         continue
                     break
+            # Review only the new candidate. A saved receipt, comparison
+            # paragraph or ongoing recovery retains its original identity.
+            if (not history_line and not has_reply_history and not correcting
+                    and diagnostic is None and material.polite_observation
+                    and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
+                from cocolon_meaning_experience_engine.diary_attribution import review as check_attribution
+                if grounded := check_attribution(material, respectful.text):
+                    try:
+                        proposed = validate_reply(replace(respectful, text=grounded), material,
+                                                  check_initial_availability=initial_final)
+                        if (not t.get('latest_answer_event_id') or not material.analysis_material_json
+                                or compare_reply_meaning(material.material_json, proposed.text, material.source_prefix_ref,
+                                    active_answer_analysis=json.loads(material.analysis_material_json)).verdict != 'CONFLICT'):
+                            respectful = proposed
+                    except NaturalReplyError:
+                        pass
             if history_line or respectful != candidate:
                 provider_evidence.setdefault('provider_reply_text', candidate.text)
                 candidate = with_history(respectful) if history_line else respectful
