@@ -71,7 +71,7 @@ SELF_APPRAISAL_BAD_SOURCE: Final = (
 _SELF_WORTH_NEGATION_SOURCE: Final = (
     # ``最低でも15分`` is a lower-bound adverb, not a self-worth claim.
     r"(?:嫌い|きらい|駄目|だめ|ダメ(?!ージ)|最低(?!でも|限)|クズ|いらない|必要ない|"
-    r"価値(?:が|は|も)?(?:ない|無い)|役に立たない|好きになれない|許せない|"
+    r"価値(?:が|は|も)?(?:ない|無い)|役に立たない|好きになれない|"
     r"中途半端|失敗ばかり|" + SELF_APPRAISAL_BAD_SOURCE + r"(?:人間|人|奴|やつ)?)"
 )
 _SELF_DIRECTED_NEGATIVE_ACTION_SOURCE: Final = (
@@ -89,6 +89,23 @@ _SELF_IDENTITY_LINK_SOURCE: Final = (
     r"のこと(?:には|は|が|を)|"
     r"の(?:存在|人間性)(?:には|は|が)"
     r")"
+)
+# Keep the original candidate window. A lookahead also checks a nearer
+# self-reference when two clauses share the same sentence.
+_SELF_FORGIVENESS_RE: Final = re.compile(
+    rf"(?={_SELF_REFERENCE_SOURCE}{_SELF_IDENTITY_LINK_SOURCE}"
+    r"(?P<between>[^。！？!?\n]{0,24}?)許せない(?P<question>のか|か(?!ら|も)|んだろ|のだろ)?)"
+)
+_FORGIVENESS_QUESTION_CLAUSE_RE: Final = re.compile(
+    r"(?:[^、，, ][、，,]|のに|けど|けれども?|ても|ので|から|たら) *"
+    r"(?:なぜ(?!か)|何故(?!か)|なんで|何で|どうして(?!も))"
+)
+_FORGIVENESS_OBJECT_RE: Final = re.compile(
+    r"(?:が|を|だけは|ことは|のは)[、，, ]*"
+    r"(?:(?:どうしても|どうにも|本当に|絶対に?|到底|まだ|未だに|今でも|今も|とても)[、，, ]*){0,2}$"
+)
+_SELF_AS_OBJECT_RE: Final = re.compile(
+    rf"{_SELF_REFERENCE_SOURCE}(?:自身)?(?:のこと)?(?:が|を|は|だけは)"
 )
 _BOUNDED_SELF_WORTH_NEGATION_RE: Final = re.compile(
     # Only a complete, directly negated predicate. Keep questions, qualifiers,
@@ -165,6 +182,20 @@ def _dedupe(values: Iterable[Any]) -> list[str]:
     return out
 
 
+def _self_directed_forgiveness(text: str) -> bool:
+    for candidate in _SELF_FORGIVENESS_RE.finditer(text):
+        link = candidate["between"]
+        # A named self-object overrides the question or object marker.
+        if _SELF_AS_OBJECT_RE.search(link):
+            return True
+        if _FORGIVENESS_OBJECT_RE.search(link):
+            continue
+        if candidate["question"] and _FORGIVENESS_QUESTION_CLAUSE_RE.search(link):
+            continue
+        return True
+    return False
+
+
 def is_bounded_self_denial_text(value: Any) -> bool:
     """Return whether a clause grammatically directs denial at the speaker.
 
@@ -180,6 +211,7 @@ def is_bounded_self_denial_text(value: Any) -> bool:
         return False
     return bool(
         _BOUNDED_SELF_WORTH_NEGATION_RE.search(text)
+        or _self_directed_forgiveness(text)
         or _SELF_OWNED_WORTH_NEGATION_RE.search(text)
         or _SELF_ABSENCE_APPRAISAL_RE.search(text)
         or _SELF_DIRECTED_NEGATIVE_ACTION_RE.search(text)
