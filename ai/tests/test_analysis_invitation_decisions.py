@@ -383,3 +383,41 @@ def test_split_quotes_do_not_lose_node_attribution(mode):
     elif mode == 'source':
         node['title'] = nodes[0]['title']
     assert not comparison(prepared, nodes)
+
+
+TRY = '友人の奈緒に料理教室に誘われたとき、私は「生地を自分で練ってみたいから行く」と答えた。'
+EARLY = '友人の奈緒に料理教室に誘われたとき、私は「朝から授業があるから今回は行けない」と返した。'
+
+
+@pytest.mark.parametrize('start,action', [
+    ('朝から', '生地を自分で練ってみたい'), ('午後から', '新しい道具を使ってみたい'),
+    ('明日の夜から', '一度やってみたかった'), ('来週から', 'パンを焼いてみたい'),
+])
+def test_start_time_and_trial_auxiliary_are_not_extra_speakers_or_causes(start, action):
+    one = TRY.replace('生地を自分で練ってみたい', action)
+    two = EARLY.replace('朝から', start)
+    item, = comparison(*_pair(one, two))
+    assert [scene[0][0]['quote'] for scene in item['scenes']] == [one, two]
+    assert f'「{action}から行く」' in item['visible']['description']
+    assert f'「{start}授業があるから今回は行けない」' in item['visible']['description']
+
+
+@pytest.mark.parametrize('reason', [
+    '朝', '明日の朝', '午前中', '朝から', '朝から母が出かける', '朝から兄が作ってみたい',
+    '朝から妹が仕事だって聞いた', '翌日から店長が休みって言った', '先週からたぶん忙しい',
+    '午後から友人が来るらしい', '明日から都合がよければ行ける', '昼から予定があるから困る',
+    '昨日から同僚が行くって聞いた', '姉から予定を聞いた', '朝から太郎さんが休む',
+    '昨日から誰かが来るって聞いた', 'いいって聞いて作ってみたい', '忙しいって言ってみたい',
+])
+def test_time_does_not_excuse_a_missing_reason_or_another_voice(reason):
+    assert not comparison(*_pair(TRY, EARLY.replace('朝から授業がある', reason)))
+
+
+@pytest.mark.parametrize('changed', [
+    TRY.replace('私は', '弟は'), TRY.replace('私は', ''),
+    TRY.replace('から行く', 'から行きたい'), TRY.replace('から行く', 'から返事は待って'),
+    TRY.replace('から行く', 'からたぶん行く'), TRY.replace('から行く', 'から行けたら行く'),
+    TRY.replace('と答えた', 'と答えたかった'), TRY.replace('と答えた', 'と母が答えた'),
+])
+def test_trying_something_is_not_itself_consent(changed):
+    assert not comparison(*_pair(changed, EARLY))

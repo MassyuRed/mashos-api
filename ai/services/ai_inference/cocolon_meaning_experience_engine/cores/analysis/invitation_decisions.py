@@ -38,6 +38,11 @@ _SCENE_TIME = r'(?:帰り際|帰り道|仕事帰り|放課後|昼休み|休み�
 # sentence or a temporal clause needs its own explicit first-person subject.
 _VERB_LINK = r'(?:て、|たけど、|たが、|たので、|たけれど、)'
 _TIME_LINK = r'(?:た(?:とき|時)、|(?:た|ました)。[ \t　]*|、)'
+# The final causal link is outside the captured reason. An initial
+# time + から inside that reason can instead mark when a condition began.
+_TIME_ORIGIN = re.compile(
+    r'^(?:(?:(?:昨日|今日|明日|翌日|当日|その日)の)?(?:早朝|朝|午前中?|昼|午後|夕方|夜)|'
+    r'今朝|昨夜|昨日|今日|明日|翌日|当日|その日|先週|今週|来週|先月|今月|来月|[月火水木金土日]曜日?)から')
 _REPORTED = re.compile(
     rf'(?P<scene>{_SCENE_TIME})?(?P<prefix>{_OCCASION}(?:同じ)?)(?P<from>{_PERSON}|{_NAME})(?:'
     rf'(?:(?:に|から){_OCCASION}(?P<passive>{_ACTIVITY})[にへ]誘われ'
@@ -87,6 +92,11 @@ def _quoted(text):
     if needs_subject:
         if not match['self']:
             return
+        # Strip the temporal prefix for ambiguity checks only. Check the
+        # remaining clause for a new speaker, another cause or a hedge.
+        reason = _TIME_ORIGIN.sub('', reason)
+        if not reason:
+            return
         if re.search(r'から|ので|未定|保留|迷っ|かも|たぶん|多分|おそらく|場合|仮に|撤回|取り消|'
                      r'誘い|誘っ|聞かれ|尋ねられ|頼まれ|代筆|代理|別件|別の話', reason):
             return
@@ -109,6 +119,9 @@ def _quoted(text):
             condition = re.sub(r'^その日[はも]', '', condition)
         if not match['self'] and 'って' in condition:
             return
+        # A terminal ～ってみたい is a wish to try an action, not a
+        # reported utterance. Leave any earlier quotative って in scope.
+        condition = re.sub(r'(?<=[一-龥々ぁ-ん])ってみた(?:い|かった)$', '', condition)
         if ('に' in activity or re.search(r'(?:家族|両親|仲間|みんな|皆|メンバー|チーム)$', match['from'])
                 or re.search(r'なら|たら|れば|かもしれ|らしい|そうだ|って(?!る|いる|いた|きた)|だろう|[はが]行[くけき]', condition)
                 or re.search(r'[はがも].+[がは]|^[一-龥々ァ-ヶー]+[はも]', condition)):
