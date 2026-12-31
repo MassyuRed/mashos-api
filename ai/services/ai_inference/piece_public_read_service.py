@@ -115,8 +115,8 @@ async def build_nexus_reflections_payload(
 def _disclosable_posts(rows: list[dict]) -> list[dict]:
     # Posts saved before the disclosure check may still be present. Omit
     # them from displayed posts and the NEW badge without rewriting the owner's copy.
-    from piece_v2_submitted_note import private_piece_disclosure
-    return [row for row in rows if not private_piece_disclosure(row["body"])]
+    from piece_v2_inspection import protected_personal_detail
+    return [row for row in rows if not protected_personal_detail(row["body"])]
 
 
 async def _project_native_posts(rows: list[dict], *, unread_ids: Optional[Set[str]] = None) -> list[dict]:

@@ -75,3 +75,13 @@ def test_standalone_companion_requires_the_owners_selection(name):
 ])
 def test_an_ordinary_topic_or_relationship_is_not_a_named_companion(text):
     assert not private_piece_disclosure(text)
+
+
+def test_editing_a_clue_keeps_the_unmasked_companion_after_a_line_break():
+    text = 'いい日だった\nやっぱり陸。一緒にいられるし話せる。'
+    assert private_piece_disclosure(text)
+    with pytest.raises(PieceContractError, match='PIECE_SAFETY_UNAVAILABLE'):
+        _replace(text, '一緒に', '…')
+    copy = _replace(text, '陸', '友人')
+    assert not private_piece_disclosure(copy)
+    assert _disclosable_posts([{'body': text}, {'body': copy}]) == [{'body': copy}]

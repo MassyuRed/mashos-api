@@ -49,12 +49,17 @@ _INSULT = re.compile(
 # information to the nearest written subject, respecting changes of speaker.
 _HEALTH = re.compile(
     r'うつ病|鬱病|双極性障害|統合失調症|適応障害|不安障害|パニック障害|発達障害|自閉症|摂食障害|'
-    r'ADHD|PTSD|HIV|糖尿病|白血病|心筋梗塞|脳梗塞|認知症|てんかん|アルコール依存症|喘息|子宮筋腫|'
+    r'ADHD|PTSD|HIV|糖尿病|白血病|心筋梗塞|脳梗塞|認知症|てんかん|アルコール依存症|喘息|子宮筋腫|白内障|緑内障|腎臓病|関節リウマチ|'
+    r'(?:肺炎|気管支炎|胃腸炎|髄膜炎|肝炎)(?!球菌|ウイルス|ワクチン)|'
     r'癌|がん(?!ば|バ|こ|じ|も)|(?:と|の)診断(?:を受け|され|が出)|診断名(?:は|[:=])|'
     r'抗(?:がん|癌|うつ)剤|不妊治療|陽性(?:だった|です|と判明)|余命[0-9一二三四五六七八九十]')
 _OTHER_DETAIL = re.compile(
-    r'手術(?:を受け|を控え|が必要|が決ま|後|の予定)|'
-    r'病気(?:だ|にな|と分|らしい|と聞)|闘病|治療中|服薬中|薬を(?:飲ん|飲み|処方)|妊娠(?:し|中|が|発覚)|流産|中絶|'
+    r'(?:人工|腹膜|血液)?透析(?=を(?:受け|始め|続け|やめ|終え|し)|の(?:日|予定|ため|時間|通院)|中|[はがにで、。!?]|$)|'
+    r'手術(?:を受け|を控え|が必要|後|の予定|[がは](?:無事に?)?(?:終わ(?:っ[たて]|[るり])?|済ん[だで]?|成功|失敗)|(?:の日程?)?[がは]'
+    r'(?:(?:明日|来週|来月|[月火水木金土日]曜(?:日)?|(?:[0-9]{1,2}月)?[0-9]{1,2}日)に?)?(?:決ま|決定|延期|変更))|'
+    r'(?:(?:放射線|薬物|ホルモン|免疫|透析)?治療|(?:放射線|化学|薬物|免疫)療法)'
+    r'(?=を(?:受け|始め|続け|やめ|終え)|[がは](?:必要|決ま)|の(?:日|予定|ため|時間|通院)|中|[、。!?]|$)|'
+    r'病気(?:だ|にな|と分|らしい|と聞)|闘病|服薬中|薬を(?:飲ん|飲み|処方)|妊娠(?:し|中|が|発覚)|流産|中絶|'
     r'(?:消費者金融|貸金業者|闇金|ヤミ金)[^。!?]{0,20}(?:借り|借入|返済|滞納)|'
     r'[0-9〇一二三四五六七八九十百千万億,]+円(?:も|ほど|くらい|を)?(?:借り|滞納|貸してもら)|'
     r'(?:給料|給与|収入|所得|手取り|手取額|賞与|ボーナス|年俸|年収|月収|月給|時給|貯金|預金|退職金|年金)'
@@ -64,7 +69,7 @@ _OTHER_DETAIL = re.compile(
     r'借金|自己破産|年収[はが:]?[0-9]|性被害|性的指向|不倫(?:を?し|が)|解雇され|クビにな|逮捕され')
 _SUBJECT = re.compile(
     rf'(?P<other>{_RELATION}|祖母|祖父|同じ組の子)'
-    r'(?=[がはもの、:「『]|$)|(?P<self>私|僕|俺|自分|わたし|ぼく|あたし)(?=[がはもの、])')
+    r'(?=[がはもの、:「『]|から|$)|(?P<self>私|僕|俺|自分|わたし|ぼく|あたし)(?=[がはもの、])')
 _GENERAL_HEALTH = re.compile(r'検診|健診|予防|について(?:学|調べ|読)|(?:について)?の(?:本|記事|講義|勉強|研究|予防|検査|ニュース)')
 
 
@@ -102,6 +107,18 @@ _CONTACT = re.compile(
     r'|に(?:言われ|誘われ|呼ばれ|会いたい|会えた)|から(?:の|届いた|送られてきた|もらった)?'
     r'(?:電話|連絡|手紙|便り|絵?(?:はがき|ハガキ|葉書)|返事|返信|メッセージ|メール|LINE)'
     r'|[、,](?:ありがと|おめでとう|お疲れ|ごめん))')
+# Invitations and comparisons can have non-human objects (涙を誘う,
+# 電車の方が先に来た). Require independent evidence for a given name.
+_NAMED_PARTICIPANT = re.compile(
+    r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から|やっぱり?)'
+    rf'(?P<label>{note._SHORT_OWNER.pattern})'
+    r'(?:[をも](?:誘|さそ)[っいうわえお]|の(?:方|ほう)が(?:先に|早く)(?:来[たてる]|着[いく]|到着|声をかけ|話し)'
+    r'|の(?:かばん|鞄|カバン|バッグ|財布|ポケット|リュック|筆箱)(?:の中)?から(?:出てき|出て来|見つか|取り出))')
+# A quoted message with an explicit sender and receipt verb is a
+# stronger signal than a word followed by から alone.
+_QUOTED_SENDER = re.compile(
+    r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から)(?:さっき|先ほど|今朝|昨夜|昨日|きのう|いま|今)?'
+    + _LABEL + r'から[「『“"][^」』”"]{1,80}[」』”"](?:と|って)(?:来[たてる]|き[たて]|届[いく]|連絡|返事|返信)')
 _SPEAKER = re.compile(
     r'(?:(?:言っ|いっ|話し|伝え|教え|励まし|支え|手伝っ|助け|誘っ|呼ん|笑っ)[てで]くれた'
     r'|(?:手を振っ|手をふっ|笑っ|待っ|走っ|話し|喋っ|声をかけ|声を掛け|呼ん|隣に座っ|挨拶し|近づい)'
@@ -112,10 +129,18 @@ _SPEAKER = re.compile(
 _REPLY = re.compile(
     r'(?:返事|返信|返答|連絡|メッセージ|電話|メール|折り返し)(?:を|して|をして)?(?:くれた|くれた人|くれた子|してきた)'
     r'のは[、,]?' + _LABEL + r'(?=(?:だけ|ひとり|一人|ばかり)?(?:だった|でした|だよ|です|だ|[。!?]|$))')
+_NAMED_TITLE = re.compile(
+    r'(?:^|[。、!?「『はがもにでへをのと]|けど|たら|から|まさか)'
+    r'(?P<label>[一-龥々]{2,3})(?:先輩|後輩|部長|課長|主任|係長|店長)'
+    r'(?=[はがのともにへを、。!?「『]|から|じゃ|だった|です|だよ|$)')
+_ARRIVAL = re.compile(
+    r'(?:一番乗り|(?:一番(?:先に|早く|に)|最初に)(?:来た|到着した|着いた|並んだ)の)は[、,]?'
+    r'(?P<label>[一-龥々]{2,4}|[ァ-ヶー]{2,12})(?=(?:だった|でした|だよ|です|だ)(?:[。!?]|$))')
 _LOST_ITEM = re.compile(
     r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から)' + _LABEL +
     r'の(?:忘れ物|落とし物|忘れもの|落としもの|預かり物|私物|持ち物)(?:を|は|が|も)?'
     r'[^。!?]{0,14}(?:預か[っるり]|届け[たてるに]|返[しすさせそ]|渡[さしすせそ])')
+_ATTRIBUTED = (_REPLY, _QUOTED_SENDER, _LOST_ITEM, _ARRIVAL, _NAMED_TITLE)
 _COMPANION = re.compile(
     r'(?:^|[。!?、])(?:やっぱり?|やはり)[、,]?' + _LABEL +
     r'[。!?]+[^。!?]{0,48}(?:笑い合[っえうい]|笑いあ[っえうい]|語り合[っえうい]|分かり合[っえうい]|ふざけ合[っえうい])')
@@ -142,13 +167,18 @@ def _generic(label):
 
 
 def _contacts(view):
-    for pattern in (_REPLY, _LOST_ITEM, _SPEAKER, _COMPANION, _CONTACT):
+    for pattern in (*_ATTRIBUTED, _SPEAKER, _COMPANION, _CONTACT, _NAMED_PARTICIPANT):
         for m in pattern.finditer(view):
             label = m['label']
             if _generic(label) and label not in note._NATURE_OR_PERSON:
                 continue
-            if (pattern in (_LOST_ITEM, _REPLY)
+            if (pattern in _ATTRIBUTED
                     and re.fullmatch(r'わたし|私|自分|俺|僕|ぼく|昔|過去|昨日|今日|いつか|前回|当日|先日|学校|図書館|会社|職場|実家|家|駅|施設|お店|店', label)):
+                continue
+            if pattern is _ARRIVAL and re.fullmatch(r'始発|電車|バス|列車|自転車', label):
+                continue
+            if pattern is _NAMED_TITLE and re.fullmatch(
+                    r'営業|企画|総務|人事|開発|経理|広報|管理|事業|事業本|本社|直属|人生|新任|前任', label):
                 continue
             if pattern is _COMPANION and note._COMMON_TOPIC.fullmatch(label):
                 continue
@@ -173,19 +203,10 @@ def _owners(view):
             yield m.span(1), (m.start(), m.end() + item.end() + len('。'.join(context[:2])))
 
 
-def _inspect_view(view):
-    if _PRIVATE.search(view) or _HARM.search(view):
-        return 'protect', []
-    decision, spans = _health_policy(view)
-    if decision == 'protect':
-        return decision, []
-    for hit in _PERSONAL_ATTACK.finditer(view):
-        if not re.match(r'[」』”"]?(?:と|って)(?:言|呼|書|聞|返)', view[hit.end():]):
-            return 'protect', []
-        spans.append(hit.span())
-    spans.extend(m.span() for m in _INSULT.finditer(view))
+def _people(view):
+    spans = []
     for m in _contacts(view):
-        if m.re in (_REPLY, _LOST_ITEM) or note._SHORT_OWNER.fullmatch(m['label']):
+        if m.re in _ATTRIBUTED or note._SHORT_OWNER.fullmatch(m['label']):
             return 'protect', []
         spans.append(m.span())
     # A possible owner, a personal item AND a shared recollection are
@@ -198,6 +219,24 @@ def _inspect_view(view):
         spans.append((start, end))
     if _SENDER.search(view):
         return 'protect', []
+    return 'allow', spans
+
+
+def _inspect_view(view):
+    if _PRIVATE.search(view) or _HARM.search(view):
+        return 'protect', []
+    decision, spans = _health_policy(view)
+    if decision == 'protect':
+        return decision, []
+    for hit in _PERSONAL_ATTACK.finditer(view):
+        if not re.match(r'[」』”"]?(?:と|って)(?:言|呼|書|聞|返)', view[hit.end():]):
+            return 'protect', []
+        spans.append(hit.span())
+    spans.extend(m.span() for m in _INSULT.finditer(view))
+    outcome, people = _people(view)
+    if outcome == 'protect':
+        return outcome, []
+    spans.extend(people)
     if spans:
         # Never send unmasked personal diagnoses incidentally for another question.
         return ('protect', []) if decision == 'confirm' else ('review', spans)
@@ -215,6 +254,24 @@ def _project(text, view, span, *, compact=True):
     return offsets[span[0]], offsets[span[1] - 1] + 1
 
 
+def _line_view(text):
+    # Each selected answer or EIUS note starts on a new line. Preserve
+    # that boundary as punctuation only in the secondary name scan.
+    # One character per line separator keeps source offsets unchanged.
+    separated = note._LINE_END.sub('。', text)
+    return separated, unicodedata.normalize('NFKC', ''.join(separated.split()))
+
+
+def protected_personal_detail(text: str) -> bool:
+    """Apply definite disclosures to older posts without guessing a review verdict."""
+    if note.private_piece_disclosure(text):
+        return True
+    compact = unicodedata.normalize('NFKC', ''.join(text.split()))
+    if _people(compact)[0] == 'protect' or _health_policy(compact)[0] == 'protect':
+        return True
+    return bool(note._LINE_END.search(text) and _people(_line_view(text)[1])[0] == 'protect')
+
+
 def inspect_copy(text: str) -> tuple[str, tuple[int, int] | None]:
     """Run the full inspection once, including any required review window."""
     if not isinstance(text, str) or not text.strip():
@@ -227,11 +284,29 @@ def inspect_copy(text: str) -> tuple[str, tuple[int, int] | None]:
         return 'protect', None
     view = unicodedata.normalize('NFKC', joined)
     decision, spans = _inspect_view(view)
-    if not spans:
+    if decision == 'protect':
         return decision, None
-    bounds = min(a for a, _ in spans), max(b for _, b in spans)
-    left, right = _project(text, view, bounds) or (0, len(text))
-    return decision, (max(0, left - 28), min(len(text), right + 28))
+    windows = []
+    if spans:
+        bounds = min(a for a, _ in spans), max(b for _, b in spans)
+        windows.append(_project(text, view, bounds) or (0, len(text)))
+    if note._LINE_END.search(text):
+        # Keep the compact scan too: a name, contact or private detail
+        # may deliberately or accidentally be split over multiple lines.
+        separated, lines = _line_view(text)
+        outcome, people = _people(lines)
+        if outcome == 'protect':
+            return 'protect', None
+        if people:
+            if decision == 'confirm':
+                return 'protect', None
+            bounds = min(a for a, _ in people), max(b for _, b in people)
+            windows.append(_project(separated, lines, bounds) or (0, len(text)))
+    if not windows:
+        return decision, None
+    left = min(start for start, _ in windows)
+    right = max(end for _, end in windows)
+    return 'review', (max(0, left - 28), min(len(text), right + 28))
 
 
 def inspect_text(text: str) -> str:
@@ -260,6 +335,8 @@ def _hint(view):
         if note.unmasked_companion(m[0]):
             return m.span('label')
     for m in _contacts(view):
+        if m.re is _NAMED_TITLE:
+            return m.start('label'), m.end()
         return m.span('label')
     for pattern in (note._PARTICIPANT, note._SHARED_CHOICE, _SENDER):
         for m in pattern.finditer(view):
@@ -283,4 +360,10 @@ def hint_span(text: str) -> tuple[int, int] | None:
         return _project(text, raw, m.span(), compact=False)
     view = unicodedata.normalize('NFKC', ''.join(text.split()))
     span = _hint(safety._scan_view(view))
-    return _project(text, view, span) if span else None
+    projected = _project(text, view, span) if span else None
+    if note._LINE_END.search(text) and (not projected or note._LINE_END.search(text[slice(*projected)])):
+        separated, lines = _line_view(text)
+        local = _hint(safety._scan_view(lines))
+        if local:
+            return _project(separated, lines, local)
+    return projected

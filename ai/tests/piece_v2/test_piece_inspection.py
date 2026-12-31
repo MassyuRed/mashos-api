@@ -188,3 +188,154 @@ def test_third_party_disclosure_and_lock_credentials(memo):
 ])
 def test_no_disclosure_in_routine_references(memo):
     assert inspect_text(memo) == 'allow'
+
+
+@pytest.mark.parametrize('separator', ['\n', '\r', '\r\n', '\n\n', '\u2028', '\u2029'])
+@pytest.mark.parametrize('message,word,decision', [
+    ('結衣に会った', '結衣', 'protect'),
+    ('陽斗としゃべって笑った。', '陽斗', 'protect'),
+    ('悠真の筆箱が残っている。二人で勉強した日を思い出す', '悠真', 'protect'),
+    ('ミレイと急いで入った本屋のこと、忘れられない。', 'ミレイ', 'review'),
+    ('光とご飯', '光', 'review'),
+])
+def test_a_line_start_remains_a_possible_name_boundary(separator, message, word, decision):
+    text = '🎻よかった' + separator + '  ' + message
+    assert inspect_text(text) == decision
+    assert text[slice(*hint_span(text))] == word
+    assert review_span(text) == ((0, len(text)) if decision == 'review' else None)
+
+
+@pytest.mark.parametrize('memo', [
+    '明日は父の透析の日だから、早起きしなきゃ。',
+    '同僚が先週から腹膜透析を始めたらしい。',
+    'おかあさんが来週入院。', 'おとうさんの病名は糖尿病。',
+    'こんなに盛り上がるなら、最初から陽菜も誘えばよかった',
+    '明日、悠斗を誘おう。', '美咲もさそった',
+    'うれしい\n見本さんが一緒に来た', '今日も\nパスコー\nドは５６７８',
+    '私が糖尿病で通院中\n光とご飯',
+])
+def test_clear_disclosures_still_prevent_model_calls(memo):
+    assert inspect_copy(memo) == ('protect', None)
+
+
+@pytest.mark.parametrize('memo', [
+    'おかあさんの卵焼き、いくつになっても真似できへんなあ。',
+    'おとうさんと映画を見た。', 'おねえちゃんが焼いてくれたパン。',
+    '父が透析について調べてくれた。', '友人の父は透析室で働いている。',
+    '母が私の透析の日程を確認してくれた。',
+    '涙を誘う映画だった。', '友人も誘えばよかった', '次は弟も誘おう。',
+    'うれしい\n友人に会った', 'うまくいかない\n何度も相談に乗ってくれた。',
+])
+def test_common_words_and_family_roles_remain_available(memo):
+    assert inspect_copy(memo) == ('allow', None)
+
+
+def test_both_compact_and_line_start_context_are_reviewed_together():
+    text = 'ひと息。' * 15 + '光とご飯。' + '㍍の話。' * 19 + 'そう思う\nユウと行った映画館。' + '秋の空。' * 14
+    decision, (start, end) = inspect_copy(text)
+    assert decision == 'review' and 0 < start < end < len(text)
+    assert '光とご飯' in text[start:end] and 'ユウと行った' in text[start:end]
+    assert inspect_copy(text + '\n結衣に会った') == ('protect', None)
+
+
+def test_existing_feed_filters_definite_disclosures_without_editing_or_reclassifying_ambiguity():
+    from piece_public_read_service import _disclosable_posts
+
+    bodies = ['またね\n結衣に会った', '明日は父の透析の日', '陽菜も誘おう',
+              'またね\n友人に会った', '楓とご飯', '父が透析について調べた。']
+    rows = [dict(body=body) for body in bodies]
+    assert _disclosable_posts(rows) == rows[3:]
+    assert [row['body'] for row in rows] == bodies
+
+
+@pytest.mark.parametrize('memo,label', [
+    ('さっき凪から「無事着いたよ」って来た。それだけで眠れそう', '凪'),
+    ('昨日、椿から『ありがとう』と届いた。', '椿'),
+    ('いつも寝坊するのに今日は結衣のほうが先に来ててびっくり', '結衣'),
+    ('悠斗の方が早く着いたね。', '悠斗'),
+    ('退院できるって。兄の肺炎、思ったより長引いて心配だった', '肺炎'),
+    ('おかあさんの胃腸炎が長引いてる。', '胃腸炎'),
+])
+def test_explicit_sender_comparison_and_other_person_diagnosis(memo, label):
+    assert inspect_copy(memo) == ('protect', None)
+    assert memo[slice(*hint_span(memo))] == label
+
+
+@pytest.mark.parametrize('memo', [
+    'さっき友人から「無事着いたよ」って来た。', '昨日、母から『ありがとう』と届いた。',
+    '電車のほうが先に来た。', '弟の方が早く着いた。',
+    '父が肺炎について調べている。', '肺炎球菌のワクチンのことを聞いてみる。',
+    'お豆腐屋さんのラッパが聞こえると、急に実家の台所が恋しくなる',
+    '豆腐屋さんで買った湯葉、また食べたい。',
+    '合言葉みたいに「また来年」って言い合って別れるのが好きだった',
+    '手紙には「また一緒に夏祭り行こうね」って。\n懐かしいな。○○ちゃんの字、昔のままだ',
+    '挨拶のように「お疲れさま」って言った。',
+])
+def test_generic_sender_store_and_figure_of_speech(memo):
+    assert inspect_copy(memo) == ('allow', None)
+
+
+def test_quote_and_store_checks_still_run_for_people():
+    assert inspect_copy('合言葉みたいに「また来年」って見本さんに言った。') == ('protect', None)
+    assert inspect_copy('豆腐屋さんで買った。兄は肺炎だった。') == ('protect', None)
+    assert inspect_copy('手紙には「また一緒に夏祭り行こうね」って。\n懐かしいな。由香ちゃんの字、昔のままだ') == ('protect', None)
+    assert inspect_copy('私の肺炎、ようやく治った。') == ('confirm', None)
+
+
+@pytest.mark.parametrize('memo', [
+    '一番乗りは晃太だった。絶対に私が先だと思ったのに！',
+    '最初に並んだのはサリナでした。',
+    '母の白内障の手術が来週に決まった。付き添えるといいな',
+    '父の膝の手術の日程が来月に決まった。',
+    '友人の手術が１８日に延期になった。',
+])
+def test_arrival_and_scheduled_treatment(memo):
+    assert inspect_copy(memo) == ('protect', None)
+
+
+@pytest.mark.parametrize('memo', [
+    '最初に着いたのは電車だった。', '一番乗りは私だった。', '一番乗りは友人でした。',
+    '母が白内障の本を読んでいる。', '父の病院で手術の見学が決まった。',
+])
+def test_generic_arrival_and_studying_a_treatment(memo):
+    assert inspect_copy(memo) == ('allow', None)
+
+
+@pytest.mark.parametrize('memo', [
+    '弟は来月から放射線治療を受けることにしたらしい。まだ本人とは話せていない',
+    '兄が化学療法を始めた。', '美容師さんが入院した。', '駅員さんは糖尿病らしい。',
+    'なくしたと思ってたペン、莉子のかばんから出てきたんだって。よかったぁ',
+    '明日は晴れかな\n結衣のリュックの中から見つかった。', '見本美容師さんに会った。',
+])
+def test_other_person_care_or_retrieval_from_personal_effect(memo):
+    assert inspect_copy(memo) == ('protect', None)
+
+
+@pytest.mark.parametrize('memo', [
+    '美容師さんに前髪の長さを一ミリずつ聞かれて、なんか笑ってしまった',
+    '駅員さんに道を教えてもらった。', '私のかばんから出てきた', '友達のバッグから出てきた。',
+    '弟が放射線治療について学んだ。', '兄は放射線治療室に勤めている。',
+])
+def test_generic_role_bag_and_learning(memo):
+    assert inspect_copy(memo) == ('allow', None)
+
+
+@pytest.mark.parametrize('memo,word', [
+    ('あのとき傘を差し出してくれたの、藤崎先輩じゃなかったんだ', '藤崎先輩'),
+    ('まさか向井部長が泣くなんて', '向井部長'),
+    ('父の心臓の手術が無事に終わったと連絡がきた。', '手術が無事に終わった'),
+    ('母が関節リウマチの治療を始めることになった。', '関節リウマチ'),
+    ('昨夜、兄から腎臓病で通院していると打ち明けられた。', '腎臓病'),
+    ('母の病院で、妹の治療が必要と聞いた。', '治療'),
+])
+def test_named_senior_and_treatment_with_specific_outcome(memo, word):
+    assert inspect_copy(memo) == ('protect', None)
+    assert memo[slice(*hint_span(memo))] == word
+
+
+@pytest.mark.parametrize('memo', [
+    '営業部長が来る。', '会社の先輩から手紙が届いた。', '先輩が泣いていた。',
+    '父が手術を担当している。', '兄から腎臓病の本を借りた。', '妹の病院に治療室ができた。',
+])
+def test_role_or_general_care_topic_alone_is_not_identifying(memo):
+    assert inspect_copy(memo) == ('allow', None)

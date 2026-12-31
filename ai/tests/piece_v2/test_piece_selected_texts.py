@@ -419,3 +419,30 @@ def test_legacy_explicit_selection_without_a_new_choice_still_works(api, monkeyp
         ttl_seconds=300, renderer_version='synthetic-renderer.v1', load_record=fixture.load_record,
         rpc=fixture.rpc, expected_subscription_tier='plus'))
     assert issued['piece_text'] == legacy.ORIGINAL_TEXT + '\n\n' + legacy.ANSWER_TEXT
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('leading', [[], ['本当は嬉しかった']])
+def test_selected_personal_words_start_a_line_even_after_unpunctuated_text(api, tier, leading):
+    client, binding, _ = api
+    binding['original']['memo'] = 'すこし安心した🌙'
+    binding.update(subscription_tier=tier, texts=[*leading, '結衣に会った'])
+    request = _request(client)
+    fixture = PreviewFixture(tier=tier)
+    service = preview.PiecePreviewService(model_source=None)
+
+    def issue():
+        return asyncio.run(service.issue_original(AUTH, request, idempotency_key='selected-name',
+            ttl_seconds=300, renderer_version='synthetic-renderer.v1', load_record=fixture.load_record,
+            rpc=fixture.rpc, expected_subscription_tier=tier))
+
+    with pytest.raises(PieceContractError, match='PIECE_SAFETY_UNAVAILABLE') as caught:
+        issue()
+    assert not fixture.writes
+    original = '\n'.join([binding['original']['memo'], *binding['texts']])
+    start = len(original[:original.index('結衣')].encode('utf-16-le')) // 2
+    assert caught.value.review_range == (start, start + 2)
+    request['redaction'] = dict(kind='memo', text_hash=hashlib.sha256(original.encode()).hexdigest(),
+        ranges=[dict(start=start, end=start + 2, replacement='友人')])
+    assert issue()['piece_text'] == original.replace('結衣', '友人')
+    assert binding['texts'][-1] == '結衣に会った'

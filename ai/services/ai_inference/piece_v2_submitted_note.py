@@ -78,7 +78,8 @@ _ASSOCIATED_DETAIL = re.compile(
 # disclosed even in a fragment or hearsay (父入院 / 父が明日から入院らしい).
 # Do not cross an intervening subject or possession (姉のパソコンが入院),
 # or treat a place or an expense (入院棟 / 入院費) as a patient.
-_CARE_SUBJECT = rf'(?:{_CLOSE_PERSON}|甥|姪|孫|相方|先生|部長|課長|店長)'
+_OCCUPATION = r'(?:美容師|理容師|看護師|運転手|配達員|店員|駅員)さん'
+_CARE_SUBJECT = rf'(?:{_CLOSE_PERSON}|{_OCCUPATION}|甥|姪|孫|相方|先生|部長|課長|店長)'
 _CARE_TIME = (
     r'(?:(?:今日|昨日|明日|あした|きのう|明後日|先日|今朝|今夜|今週|先週|来週|来月|今月|先月|'
     r'(?:[0-9]{1,2}月)?[0-9]{1,2}日|[月火水木金土日]曜(?:日)?|急に|突然|また|再び|ついに|やっと|さっき|もうすぐ)'
@@ -110,7 +111,13 @@ _ADVERB = re.compile(
     # Require both predicates, not just the apparent ちゃんと suffix.
     r'|(?:^|(?<=[\s、。！？!?]))(?:言え|話せ|伝えられ)なかった(?:今度|次)こそ(?=ちゃんと(?:言い|話し|伝え)たい(?:[。！？!?]|$))'
     r'|(?:^|(?<=[\s、。！？!?はをにで]))(?:もっと|もう少し))ちゃんと')
+_STANDALONE_PERSON = re.compile(
+    # Only a standalone family term can use the kana reading. A suffix on
+    # a longer label must not conceal a name. Keep all care checks active.
+    rf'(?:^|(?<=[\s、。!?！？「」『』“”"のはもとで]))(?:お(?:とう|かあ|にい|ねえ|じい|ばあ)(?:さん|ちゃん)|{_OCCUPATION})'
+    r'(?=[がはとのにもをへ、。！？!?「」『』“”"\s]|から|$)')
 _COMMON = re.compile(
+    _STANDALONE_PERSON.pattern + r'|'
     r'(?:^|(?<=[\s、。!?！？]))また先生(?=[にと](?:会|話))|'
     # おさまる is a verb, not a title attached to a name.
     r'(?:^|(?<=[がはもを、。!?！？\s])|(?<=まだ))おさま(?=[らりるれっ])|'
@@ -127,8 +134,8 @@ _FAMILY = re.compile(
 # A common shop with a location or change of premises is not a person's
 # name. Keep a proprietor, a named shop and all other people in scope.
 _SHOP = re.compile(
-    r'(?:^|(?<=[\s、。!?！？たるのがはにでを]))(?P<kind>花|本|パン|ケーキ|お菓子|果物|魚|肉|八百|靴|自転車)屋さん'
-    r'(?=で(?:買|見|探|選)|に(?:行|寄|立ち寄)|の(?:前|隣|跡地)|[がは][^。!?！？]{0,24}(?:閉店|開店|移転|になって|に変わ))')
+    r'(?:^|(?<=[\s、。!?！？たるのがはにでを]))(?P<kind>花|本|パン|ケーキ|お菓子|果物|魚|肉|八百|靴|自転車|お?豆腐)屋さん'
+    r'(?=で(?:買|見|探|選)|に(?:行|寄|立ち寄)|の(?:前|隣|跡地|ラッパ(?:の音)?が(?:聞こえ|鳴))|[がは][^。!?！？]{0,24}(?:閉店|開店|移転|になって|に変わ))')
 _PRIVATE_REQUEST = re.compile(r'(?:公開|投稿|共有|転載)しないで|(?:誰|他の人)にも?言わないで')
 _UNQUOTE = str.maketrans('', '', '「」『』“”"')
 # Keep an unlabelled name out of the new literal layouts. A run of kanji
@@ -156,6 +163,13 @@ _SHORT_SPEAKER = re.compile(
 _TURN_CONTEXT = re.compile(
     r'今日|昨日|明日|今|今朝|今夜|今度|きょう|やっと|ようやく|さっき|また|'
     r'じゃなくて?|ではなくて?|やっぱり|それとも|または|って|とか|なのに')
+# An explicitly described turn of phrase or a generic message source
+# can resemble a mixed-script name immediately before a quotation.
+_QUOTE_PREFIX = re.compile(
+    r'(?:^|(?<=[。！？!?、はもに]))(?:(?:合言葉|挨拶|あいさつ|口癖)(?:みたいに|のように)'
+    r'|(?:手紙|葉書|はがき|メモ|日記|メール|メッセージ)(?:には|では)'
+    r'|(?:さっき|先ほど|今朝|昨夜|昨日|きのう|いま|今)?(?:友人|友達|友だち|家族|親友|同僚|先輩|後輩)から)'
+    r'(?=[「『“"])')
 _SPEECH_IDENTITY = re.compile(
     _POSSIBLE_NAME + r'(?:[「『“]|[がは](?:[「『“"]|言[いうっわ]|聞[いく]|答え|返し|話[しす]|尋ね|笑[っう]|来る[？?]))'
     r'|(?:私は|僕は|俺は)' + _POSSIBLE_NAME + r'です[。！!]?[」』”"]'
@@ -924,10 +938,21 @@ def _compact_label(text):
     return ''.join(unicodedata.normalize('NFKC', text).split()).translate(_UNQUOTE)
 
 
+_LINE_END = re.compile(r'[\r\n\u2028\u2029]')
+
+
 def unmasked_companion(text, selections=()):
     """Selections are verified Python offsets into the immutable original."""
     if 'や' not in text:
         return False
+    if _remaining_companion(text, selections):
+        return True
+    # Removing surrounding evidence must not release a name which began
+    # a selected answer. The second reading has identical source offsets.
+    return bool(_LINE_END.search(text) and _remaining_companion(_LINE_END.sub('。', text), selections))
+
+
+def _remaining_companion(text, selections):
     view = _compact_label(text)
     for match in _FAMILIAR_LABEL.finditer(view):
         label, context = match['label'], match['context']
@@ -1010,7 +1035,7 @@ def private_note_details(text: str, *, line_view: str = '') -> bool:
         if any(not (_GENERIC_LABEL.fullmatch(label) or _TURN_CONTEXT.fullmatch(label))
                for label in _SHORT_SPEAKER.findall(speaker_view)):
             return True
-        if (_SPEECH_IDENTITY.search(speaker_view)
+        if (_SPEECH_IDENTITY.search(_QUOTE_PREFIX.sub('、', speaker_view))
                 or _PERSONAL_CONTEXT.search(_ADVERB.sub(' ', joined.translate(_UNQUOTE)))):
             return True
     # All-kana おつかれさま is a greeting only within a whole, verified
@@ -1040,7 +1065,11 @@ def _clear(text, *, line_view=''):
     if relations != normalized and (review_piece_source_text(relations).decision != 'unchanged'
                                     or private_note_details(relations)):
         return False
-    return not _role_bindings(_SHOP.sub(r'\g<kind>屋', relations))
+    # Check all the original identity and care evidence first. Only a
+    # standalone occupational title may drop さん for the role parser.
+    roles = _STANDALONE_PERSON.sub(
+        lambda m: m[0][:-2] if re.fullmatch(_OCCUPATION, m[0]) else m[0], relations)
+    return not _role_bindings(_SHOP.sub(r'\g<kind>屋', roles))
 
 
 def _local_scene(lines):

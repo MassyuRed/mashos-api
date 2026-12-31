@@ -477,3 +477,27 @@ def test_issued_body_must_match_both_request_and_inspection(monkeypatch):
     for body, checked in [(altered, expected), (expected, altered), (altered, altered)]:
         with pytest.raises(PieceContractError, match='PIECE_HASH_MISMATCH'):
             asyncio.run(verify_original(build(body), payload, None, checked))
+
+
+@pytest.mark.parametrize('tier', TIERS)
+@pytest.mark.parametrize('text,word', [
+    ('今日はうれしかった🌠\n結衣に会った', '結衣'),
+    ('こんなに楽しいなら、最初から陽菜も誘えばよかった', '陽菜'),
+    ('いつもより早く起きよう。明日は父の透析の日だから', '父の透析'),
+    ('おかあさんの卵焼き、いつか作ってみたい', None),
+])
+def test_personal_reference_across_lines_and_owner_edits(copy_db, monkeypatch, consent, tier, text, word):
+    state = _saved(copy_db, monkeypatch, tier, text, ACTION)
+    consent(state['owner'])
+    client = _client(copy_db, state, monkeypatch)
+    response = _preview(client, state['request'], key='initial-copy')
+    if word:
+        _reject(response, {422})
+        assert response.json()['code'] == 'PIECE_SAFETY_UNAVAILABLE'
+        assert not quota_rows(copy_db, state['owner'])
+        body = _copy(state, 'memo', text, [_range(text, word, '○○')])
+        preview = _issue_copy(client, body, text.replace(word, '○○'))
+    else:
+        preview = _ok(response)
+        assert preview['piece_text'] == text
+    _roundtrip(client, copy_db, state, preview)
