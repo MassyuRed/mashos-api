@@ -18,7 +18,7 @@ Auth
 
 Data source
   - READY account_status_summaries artifact (preferred)
-  - Supabase PostgREST RPC (service role): emlis_consent_account_summary and viewer-scoped emlis_piece_account_counts
+  - Supabase PostgREST RPC (service role): emlis_consent_account_summary
 
 Notes
   - The API returns numbers only (no units) for i18n friendliness.
@@ -41,7 +41,6 @@ from astor_account_status_store import (
     extract_account_status_totals,
     fetch_latest_ready_account_status_summary,
 )
-from piece_generated_metrics import get_piece_account_counts
 from moderation_store import require_contact_available
 
 # Shared Supabase HTTP client (connection pooled)
@@ -185,7 +184,7 @@ def register_account_status_routes(app: FastAPI) -> None:
 
         visibility = await _fetch_visibility_flags(tgt)
 
-        # Viewer-specific Piece counts must never share a target-only cache.
+        # Personal account totals must not be shared across logins.
         response.headers["Cache-Control"] = "private, no-store"
         payload: Optional[Dict[str, int]] = None
 
@@ -224,22 +223,13 @@ def register_account_status_routes(app: FastAPI) -> None:
 
             payload = row
 
-        # Do not expose stale totals from a READY summary or a legacy RPC.
-        # Keep the wire aliases for older applications but fill both from the
-        # same authorized read, including after a privacy or consent change.
+        # Retired counters stay zero for older clients. Never fetch social data.
         totals = {key: _to_int(payload.get(key)) for key in (
             "login_days_total", "login_streak_max", "input_count_total", "input_chars_total",
         )}
-        try:
-            generated, resonances = await get_piece_account_counts(
-                viewer_user_id=str(viewer_user_id), owner_user_id=tgt,
-            )
-        except Exception:
-            raise HTTPException(503, "Piece account totals unavailable",
-                                headers={"Cache-Control": "private, no-store"}) from None
         totals.update(
-            piece_generated_total=generated, mymodel_questions_total=generated,
-            piece_resonances_total=resonances, mymodel_resonances_total=resonances,
+            piece_generated_total=0, mymodel_questions_total=0,
+            piece_resonances_total=0, mymodel_resonances_total=0,
             mymodel_views_total=0, mymodel_discoveries_total=0,
         )
 

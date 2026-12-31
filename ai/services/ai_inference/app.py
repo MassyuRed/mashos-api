@@ -237,11 +237,11 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
     if preview_candidate:
         from piece_v2_runtime_control import create_piece_preview_application
         configuration = dict(piece_preview_configuration)
-        publication_requested = os.getenv("PIECE_V2_PUBLICATION_ENABLED") == "true"
-        publication_ready = os.getenv("PIECE_V2_PUBLICATION_READY") == "true"
+        # The Cloud Run environment may retain publication settings during rollout.
+        # No configuration or legacy client header can restore those routes.
         for feature in ("public_read", "public_write", "visibility_toggle"):
-            configuration.setdefault(f"{feature}_requested", publication_requested)
-            configuration.setdefault(f"{feature}_ready", publication_ready)
+            configuration[f"{feature}_requested"] = False
+            configuration[f"{feature}_ready"] = False
         app = create_piece_preview_application(lifespan=_shared_lifespan, **configuration)
         app.title = APP_NAME
         app.version = "1.0.0"
@@ -343,6 +343,22 @@ def create_application(*, piece_preview_configuration: Optional[Dict[str, Any]] 
                             and getattr(route, 'methods', None) == {'GET'})
         app.router.routes.remove(detail_route)
         app.router.routes.append(detail_route)
+    # Older clients can still hold drafts. Never dispatch an old create/save
+    # or visibility request to SQL, even when a client has cached feature flags.
+    retired = {
+        "/emotion/piece/preview", "/emotion/piece/save", "/emotion/piece/preview/{preview_id}",
+        "/emotion/piece/{piece_id}/visibility", "/emotion/piece/publish", "/emotion/piece/cancel",
+        "/emotion/reflection/preview", "/emotion/reflection/publish", "/emotion/reflection/cancel",
+    }
+    app.router.routes[:] = [r for r in app.router.routes if getattr(r, "path", None) not in retired]
+
+    async def retired_piece_write():
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"code": "PIECE_PUBLICATION_RETIRED"}, status_code=410,
+                            headers={"Cache-Control": "no-store"})
+
+    for path in ("/emotion/piece/preview", "/emotion/piece/save"):
+        app.add_api_route(path, retired_piece_write, methods=["POST"], include_in_schema=False)
     return app
 
 

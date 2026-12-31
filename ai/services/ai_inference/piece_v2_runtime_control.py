@@ -169,7 +169,7 @@ def create_piece_preview_application(*, preview_requested: bool = False,
     from api_piece_v2 import (read_quota, create_preview, mutate_preview_visual, cancel_preview, save_preview,
                              owner_history, owner_detail, owner_export, owner_export_receipt, owner_delete,
                              owner_visibility, owner_saved_appearance, owner_image_use)
-    from piece_v2_source_ref_http import read_original_source_ref
+    from piece_v2_source_ref_http import read_original_source_ref, read_image_source
     import piece_v2_openapi as docs
 
     app = FastAPI(openapi_url=None, docs_url=None, redoc_url=None, lifespan=lifespan)
@@ -180,6 +180,7 @@ def create_piece_preview_application(*, preview_requested: bool = False,
         app.state.piece_preview_runtime = {'ttl_seconds': ttl, 'renderer_version': renderer}
     # Register the preview handlers directly, without a version-dependent
     # included-router wrapper. The full Piece router remains unmounted.
+    app.add_api_route('/emotion/piece/image-source', read_image_source, methods=['POST'])
     app.add_api_route('/emotion/piece/source-ref/{saved_input_id}',
                       read_original_source_ref, methods=['GET'],
                       responses=docs.success(docs.SOURCE_REF))

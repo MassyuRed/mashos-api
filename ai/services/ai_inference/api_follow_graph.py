@@ -53,7 +53,6 @@ from api_self_structure import (
 )
 
 from follow_content_visibility import (
-    CONTENT_VISIBILITY_FIELDS,
     _visibility_rpc,
     NO_STORE,
     canonical_user_id,
@@ -163,7 +162,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
             follower_id = canonical_user_id(follower_user_id)
             changes = await request.json()
             if (follower_id == author_id or request.query_params
-                    or type(changes) is not dict or not changes or not changes.keys() <= CONTENT_VISIBILITY_FIELDS
+                    or type(changes) is not dict or not changes or set(changes) != {"can_receive_emotion_notifications"}
                     or any(type(value) is not bool for value in changes.values())):
                 raise ValueError
         except (ValueError, UnicodeError):
@@ -191,7 +190,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
         target_id = _validate_reception_target(request, viewer_id, owner_user_id)
         try:
             changes = await request.json()
-            if (type(changes) is not dict or not changes or not changes.keys() <= _RECEPTION_FIELDS
+            if (type(changes) is not dict or not changes or set(changes) != {"receive_emotion_notifications"}
                     or any(type(value) is not bool for value in changes.values())):
                 raise ValueError
         except (ValueError, UnicodeError):
@@ -199,7 +198,7 @@ def register_follow_graph_routes(app: FastAPI) -> None:
         row = await _visibility_rpc("follow_reception_patch_v1", {
             "p_viewer_user_id": viewer_id,
             "p_owner_user_id": target_id,
-            "p_receive_piece_posts": changes.get("receive_piece_posts"),
+            "p_receive_piece_posts": None,
             "p_receive_emotion_notifications": changes.get("receive_emotion_notifications"),
         })
         response = _reception_response(row, target_id, changes)

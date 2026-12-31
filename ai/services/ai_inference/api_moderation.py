@@ -50,12 +50,7 @@ def _target_uuid(value: str) -> str:
 async def _report_target(reporter_id: str, body: ContentReport) -> tuple[str, str, str | None]:
     target_id = body.target_id.strip()
     if body.target_type == "piece_post":
-        if target_id.startswith("reflection:"):
-            raise HTTPException(410, "Legacy piece retired", headers=NO_STORE)
-        if target_id.startswith("piece:"):
-            target_uuid = _target_uuid(target_id.removeprefix("piece:"))
-            return f"piece:{target_uuid}", target_uuid, None
-        raise HTTPException(422, "Invalid moderation target", headers=NO_STORE)
+        raise HTTPException(410, "Piece publication retired", headers=NO_STORE)
     if body.target_type == "watashi_map":
         target_id = target_id.removeprefix("artifact:")
     target_uuid = _target_uuid(target_id)

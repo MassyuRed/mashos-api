@@ -56,8 +56,11 @@ def _web_access_flags(app: Optional[FastAPI]) -> Dict[str, bool]:
 
 def _feature_flags(app: Optional[FastAPI] = None, *, piece_publication: bool = False) -> Dict[str, bool]:
     piece_flags = piece_feature_flags_for_app(app)
-    if not piece_publication:
-        piece_flags.update(dict.fromkeys(PIECE_PUBLICATION_FEATURES, False))
+    # Even an old browser with a publication header must not offer a post.
+    piece_flags.update(dict.fromkeys(PIECE_PUBLICATION_FEATURES, False))
+    piece_flags['piece_v2_image_source_enabled'] = piece_flags['piece_v2_preview_enabled']
+    piece_flags['piece_v2_save_enabled'] = False
+    piece_flags['piece_v2_preview_enabled'] = False
     return {
         **piece_flags,
         **_web_access_flags(app),

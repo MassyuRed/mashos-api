@@ -271,6 +271,15 @@ async def owner_history(request: Request) -> JSONResponse:
         features.require()
         pairs = list(request.query_params.multi_items())
         query = dict(pairs)
+        if pairs == [('availability', '1')] and not await request.body():
+            rows = await features.wrap(load_saved_records)({
+                'select': 'owner_user_id,lifecycle_status,visibility_scope',
+                'owner_user_id': 'eq.' + owner, 'lifecycle_status': 'eq.saved',
+                'visibility_scope': 'eq.private', 'limit': '1',
+            })
+            if rows and rows != [dict(owner_user_id=owner, lifecycle_status='saved', visibility_scope='private')]:
+                raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
+            return _response({'has_saved_images': bool(rows)})
         posted_only = query.get('posted_only')
         if (len(query) != len(pairs) or set(query) - {'limit', 'cursor', 'posted_only'}
                 or posted_only not in (None, '1', 'true')
@@ -339,8 +348,10 @@ async def _read_owner_artifact(piece_id: str, request: Request, *, exporting: bo
             authenticated_user_id=owner, piece_id=piece_id,
             **_owner_visual_options(request))
         features.require()
-        if exporting:
-            _require_releasable_text(result['piece_text'])
+        # Export the authenticated owner's older private image without
+        # applying the retired publication filter to the owner's own words.
+        if exporting and result.get('visibility_scope') != 'private':
+            raise PieceContractError('PIECE_NOT_FOUND')
         response = _response(result)
         if exporting and getattr(request.app.state, 'piece_export_receipt_ready', False) is True:
             from piece_v2_export_receipt_service import ACK_HEADER, ACK_VALUE, RENDERERS
@@ -377,7 +388,7 @@ async def owner_image_use(piece_id: str, request: Request) -> JSONResponse:
         except (ValueError, UnicodeError):
             raise PieceContractError('PIECE_REQUEST_INVALID') from None
         result = await record_piece_image_use(authenticated_user_id=owner, piece_id=piece_id,
-            request=value, rpc=_release_rpc(features, save_rpc))
+            request=value, rpc=features.wrap(save_rpc))
         features.require()
         return _response(result)
     except Exception as exc:

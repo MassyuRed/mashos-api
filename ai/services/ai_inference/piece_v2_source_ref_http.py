@@ -148,3 +148,61 @@ async def read_original_source_ref(saved_input_id: str, request: Request) -> JSO
         # No source fragments, tokens or infrastructure details in the reply.
         # BaseException/task cancellation is intentionally not caught.
         return features.failure(exc, _SOURCE_REF_STATUS)
+
+
+def _image_text(handoff) -> str:
+    """Only author-provided words. Never include the event, AI, or unselected notes."""
+    from piece_v2_source_adapter import (
+        PieceSavedSelectedHandoff, PieceSavedDeepInsightHandoff, project_saved_original_source,
+    )
+    parts = [project_saved_original_source(handoff.original, source_stage='normal_observation').original_text]
+    if type(handoff) is PieceSavedSelectedHandoff:
+        parts.extend(handoff.texts)
+    elif type(handoff) is PieceSavedDeepInsightHandoff:
+        # Only this specific answer was chosen via the reflection history.
+        parts.append(handoff.answer_text)
+    # A legacy reference does not establish consent to include older answers.
+    if any(type(text) is not str or not text.strip() for text in parts):
+        raise PieceContractError('PIECE_SOURCE_NOT_ELIGIBLE')
+    return '\n'.join(parts)
+
+
+@source_ref_router.post('/image-source')
+async def read_image_source(request: Request) -> JSONResponse:
+    """Read an owned, current source for the device editor. No draft or publication."""
+    from piece_v2_source_adapter import PieceSavedSourceAdapter
+    from piece_v2_preview_service import (
+        _canonical_handoff_lineage, _request_snapshot, _resolve_handoff,
+        _revalidate_handoff, _source_ref_from_lineage,
+    )
+    features = _OperationFeatures(request, 'piece_v2_preview_enabled')
+    try:
+        owner = await _authenticated_owner(request)
+        features.require()
+        try:
+            raw = await request.json()
+        except (ValueError, UnicodeError):
+            raise PieceContractError('PIECE_REQUEST_INVALID') from None
+        if (request.query_params or type(raw) is not dict
+                or set(raw) != {'source_ref', 'requested_format', 'visual_selection'}
+                or raw['requested_format'] is not None or raw['visual_selection'] != {
+                    'theme_id': None, 'aspect_ratio': None, 'branding_mode': None}):
+            raise PieceContractError('PIECE_REQUEST_INVALID')
+        ref = _request_snapshot(raw)['source_ref']
+        adapter = PieceSavedSourceAdapter()
+        auth = request.headers['authorization']
+        handoff = await features.wrap(_resolve_handoff)(adapter, auth, ref)
+        if handoff.original.authenticated_owner_id != owner:
+            raise PieceContractError('PIECE_SOURCE_NOT_FOUND')
+        if handoff.original.selected_texts_required:
+            raise PieceContractError('PIECE_SOURCE_NOT_ELIGIBLE')
+        if _source_ref_from_lineage(_canonical_handoff_lineage(handoff)) != ref:
+            raise PieceContractError('PIECE_CONFLICT')
+        text = _image_text(handoff)
+        current = await features.wrap(_revalidate_handoff)(adapter, auth, handoff)
+        if current != handoff or current.original.selected_texts_required:
+            raise PieceContractError('PIECE_CONFLICT')
+        features.require()
+        return _response({'piece_text': text})
+    except Exception as exc:
+        return features.failure(exc, _SOURCE_REF_STATUS)
