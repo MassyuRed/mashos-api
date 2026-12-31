@@ -63,9 +63,7 @@ def test_acknowledge_author_diagnosis_locally(memo):
     '楓とご飯を食べた。', '海に会った。', 'あかりとご飯', '凛に会えた。',
     '「消えろ」と言われてつらい', '親にバカと言われた', '胃がんと診断された。',
     '玄関に陣の大きな靴があった。一緒に走ったのにな',
-    '結の銀の指輪を眺めた。ふたりで旅行した日が懐かしい',
     '台所に悠の白い湯のみがあった。明日は渡したい',
-    '机に悠真の筆箱が残っていた。二人で勉強した日を思い出す',
     '千夏の水色のタオルを畳んだ。もう一度一緒に泳ぎたい',
 ])
 def test_ambiguity_needs_context(memo):
@@ -124,8 +122,30 @@ def test_optional_hint_references_exact_source_words(memo, part):
     '紬の糸がほつれた手袋を見つけた。二人で走った道を思い出す',
     '芽衣の白い便箋を見た。二人で手紙を書いた頃を思い出す',
     '春から試合の予定を教えてもらった。明日は本人に会って聞こう',
+    '結の銀の指輪を眺めた。ふたりで旅行した日が懐かしい',
+    '机に悠真の筆箱が残っていた。二人で勉強した日を思い出す',
     '玄関に翠の新しい青い靴があった。ふたりで遠出したのを思い出した。',
 ])
 def test_multiple_cues_require_owner_confirmation(memo):
     assert inspect_copy(memo) == ('protect', None)
     assert hint_span(memo)
+
+
+@pytest.mark.parametrize('memo', [
+    '昨日の忘れ物を届けてきた。', '私の落とし物を預かってくれた。',
+    '友人の忘れ物を返そう。', '返事をくれたのは会社だけだった。',
+    '返信してくれたのは家族だけだった。', '連絡をくれたのは同僚だった。',
+])
+def test_generic_response_or_return_is_not_a_name(memo):
+    assert inspect_text(memo) == 'allow'
+
+
+@pytest.mark.parametrize('memo,name', [
+    ('机に玲の落とし物を預かってる。', '玲'),
+    ('朝になって返事をくれたのは結衣だけだった。', '結衣'),
+    ('メールしてくれたのはレナだった。', 'レナ'),
+])
+def test_reply_source_and_owner_of_returned_item(memo, name):
+    assert inspect_text(memo) == 'protect'
+    a, b = hint_span(memo)
+    assert memo[a:b] == name

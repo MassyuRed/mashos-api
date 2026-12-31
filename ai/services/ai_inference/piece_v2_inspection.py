@@ -91,6 +91,15 @@ _SPEAKER = re.compile(
     r'|(?:手を振っ|手をふっ|笑っ|待っ|走っ|話し|喋っ|声をかけ|声を掛け|呼ん|隣に座っ|挨拶し|近づい)'
     r'(?:[たでだ]|[てで](?:い|くれ)?た))のは[、,]?'
     + _LABEL + r'(?=だった|でした|だよ|です|[。!?]|$)')
+# A specifically attributed reply and something entrusted for return both
+# identify a participant. A bare reference to a lost item is insufficient.
+_REPLY = re.compile(
+    r'(?:返事|返信|返答|連絡|メッセージ|電話|メール|折り返し)(?:を|して|をして)?(?:くれた|くれた人|くれた子|してきた)'
+    r'のは[、,]?' + _LABEL + r'(?=(?:だけ|ひとり|一人|ばかり)?(?:だった|でした|だよ|です|だ|[。!?]|$))')
+_LOST_ITEM = re.compile(
+    r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から)' + _LABEL +
+    r'の(?:忘れ物|落とし物|忘れもの|落としもの|預かり物|私物|持ち物)(?:を|は|が|も)?'
+    r'[^。!?]{0,14}(?:預か[っるり]|届け[たてるに]|返[しすさせそ]|渡[さしすせそ])')
 _COMPANION = re.compile(
     r'(?:^|[。!?、])(?:やっぱり?|やはり)[、,]?' + _LABEL +
     r'[。!?]+[^。!?]{0,48}(?:笑い合[っえうい]|笑いあ[っえうい]|語り合[っえうい]|分かり合[っえうい]|ふざけ合[っえうい])')
@@ -117,10 +126,13 @@ def _generic(label):
 
 
 def _contacts(view):
-    for pattern in (_SPEAKER, _COMPANION, _CONTACT):
+    for pattern in (_REPLY, _LOST_ITEM, _SPEAKER, _COMPANION, _CONTACT):
         for m in pattern.finditer(view):
             label = m['label']
             if _generic(label) and label not in note._NATURE_OR_PERSON:
+                continue
+            if (pattern in (_LOST_ITEM, _REPLY)
+                    and re.fullmatch(r'わたし|私|自分|俺|僕|ぼく|昔|過去|昨日|今日|いつか|前回|当日|先日|学校|図書館|会社|職場|実家|家|駅|施設|お店|店', label)):
                 continue
             if pattern is _COMPANION and note._COMMON_TOPIC.fullmatch(label):
                 continue
@@ -157,7 +169,7 @@ def _inspect_view(view):
         spans.append(hit.span())
     spans.extend(m.span() for m in _INSULT.finditer(view))
     for m in _contacts(view):
-        if note._SHORT_OWNER.fullmatch(m['label']):
+        if m.re in (_REPLY, _LOST_ITEM) or note._SHORT_OWNER.fullmatch(m['label']):
             return 'protect', []
         spans.append(m.span())
     # A possible owner, a personal item AND a shared recollection are
