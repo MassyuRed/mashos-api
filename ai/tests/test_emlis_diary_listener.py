@@ -136,3 +136,38 @@ def test_inflections_are_for_comparison_only(source, echo):
     entry['memo'] = '教室が今月で終わるかもしれない。' + focus['excerpt']
     assert past_preference(entry, focus, response) == response.replace('とても', '')
     assert past_preference(entry, focus, response.replace(echo, '休日')) is None
+
+
+@pytest.mark.parametrize('rank', ['以上に', 'よりも', '同じくらい', 'どちらも'])
+def test_denial_and_a_named_alternative_do_not_make_a_ranking(rank):
+    memo = 'うれしかったのは賞を取れたことではない。帰りに先輩から「また来よう」と誘ってもらえたことだ。'
+    answer = review(_request(memo), f'受賞{rank}誘いが嬉しかったのですね。')
+    assert '先輩から「また来よう」と誘ってもらえたこと' in answer and '賞' not in answer
+    assert rank not in answer
+    other = '先輩が「また来よう」と言ってくれた。嬉しかったのは誘ってもらえたことではなく、初めて自分で賞を取れたこと。'
+    fixed = review(_request(other), f'受賞も誘いも{rank}嬉しいのですね。')
+    assert '初めて自分で賞を取れたこと' in fixed and '誘' not in fixed
+    assert not review(_request(other.replace('取れたこと。', '取れたことかもしれない。')), 'どちらもうれしいですね。')
+
+
+def test_the_first_publication_is_not_necessarily_the_first_work():
+    text = '私の絵が初めて表紙に載った。'
+    voice = '友達が「綺麗な色」と言ってくれたのがうれしかった。'
+    guess = '初めて描いた絵が表紙に載り、ご友人が「綺麗な色」と言ってくれたのですね。'
+    result = review(_request('自分で描いた絵が初めて表紙に載った。' + voice), guess)
+    assert '初めて描いた' not in result and '「綺麗な色」' in result
+    assert not review(_request(text + voice), guess)
+    assert not review(_request('初めて描いた絵が表紙に載った。' + voice), guess)
+
+
+@pytest.mark.parametrize('mood,thought,focus', [
+    ('喜び', '来月からは会えないけど、週末に電話する約束ができてうれしい', '電話する約束'),
+    ('悲しみ', '来週からは一人で歩くんだと思うと寂しい', '一人で歩く'),
+])
+def test_preference_in_the_past_does_not_supply_the_present_feeling(mood, thought, focus):
+    memory = '姉と川沿いを歩く時間が好きだった。'
+    draft = '穏やかな時間を今も大切にしているのですね。'
+    reply = review(_request(memory + thought + '。', mood=mood), draft)
+    assert 'お姉さんと川沿いを歩く時間が好きだった' in reply and focus in reply
+    assert '穏やか' not in reply and '今も' not in reply
+    assert not review(_request(memory + thought + 'かもしれない。', mood=mood), draft)
