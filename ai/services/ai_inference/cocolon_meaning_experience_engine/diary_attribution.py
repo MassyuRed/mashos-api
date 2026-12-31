@@ -13,6 +13,7 @@ from .diary_attention import _bound_source, _narration
 from .diary_evidence import _UNSAFE_TEXT
 from .diary_follow import _checked
 from .diary_listener import named_feeling, past_preference
+from .diary_tone import quoted_reaction, read_scene
 
 _STOP = re.compile(r'[。！？!?\n]+')
 _WORD = re.compile(r'[一-龥々]{2,}|[ァ-ヶー]{3,}|[一-龥々](?=[をがはにで])')
@@ -41,7 +42,7 @@ _UNCERTAIN = re.compile(r'かも|かな|だろう|かしら|らし[いく]|と�
 _REGISTERED = re.compile(r'私|わたし|僕|自分|あの人|彼[女はが]|[父母兄姉弟妹][はが]|(?:さん|くん|先輩|後輩|先生|同僚|友人|友達|上司|相手|家族|両親)[がはも]')
 _ATTRIBUTION = re.compile(r'(?:(?:穏やか|静か|温か|あたたか|和やか|心地よ|安ら|豊か|大切|優し|丁寧|特別|素敵).{0,8}(?:時間|空気|関係|ひととき|やり取り|ひと時)|'
                            r'一歩(?:前に|進)|前向き|やり場のない|達成感|充実感|自信につな|心.{0,4}(?:残|響)|印象深)')
-_DEGREE = re.compile(r'本当に|本当は|とても|すごく|とっても|少し|ちょっと|ほんの|深く|心から')
+_DEGREE = re.compile(r'本当に|本当は|とても|すごく|とっても|かなり|少し|ちょっと|ほんの|深く|心から')
 
 
 def _anchors(field):
@@ -402,33 +403,43 @@ def _additional(source, current, draft):
 
 
 def _intensity(current, draft):
-    # A medium selection alone does not license an added superlative.
+    # A slider is not a verbatim account of how much one detail mattered.
     # Match only a complete feeling word outside quoted dialogue. Never
     # generalize across people, negation, questions or two competing moods.
     memo, action = [current.get(k) or '' for k in ('memo', 'memo_action')]
     raw = memo + '\n' + action
     if (not current.get('emotion_details') or len(current['emotion_details']) != 1
-            or current['emotion_details'][0].get('strength') != 'medium'
+            or current['emotion_details'][0].get('strength') not in ('weak', 'medium', 'strong')
             or _DEGREE.search(raw) or re.search(r'すごい|すっご|嬉しすぎ|嬉し過ぎ|めちゃ|かなり|めっちゃ|すぎる|大好き|ものすご|すごく|こんなに|非常に|！|!', raw)
             or len(raw) > 180 or len(draft) > 220 or _UNSAFE_TEXT.search(re.sub('[「」『』]', ' ', raw))
             or _narration(memo) is None or _narration(action) is None
             or re.search(r'言葉では|に違い|と言え|本当は|というより|かもしれ|じゃな|ではな|嬉しくな|うれしくなかった|よくない|もしも', raw)):
         return None
-    match = re.search(r'(?:とても|本当に|すごく)(?P<feeling>嬉し|うれし|好き|悲し|かなしい|不安|安心|心配|悔し|ほっと)', draft)
+    match = re.search(r'(?<!もう)(?<!ほんの)(?:とても|とっても|本当に|すごく|かなり|少し|ちょっと)'
+                      r'(?P<feeling>嬉し|うれし|好き|悲し|かなし|不安|安心|心配|悔し|ほっと|寂し|さびし)', draft)
     if not match or len(_DEGREE.findall(draft)) != 1:
         return None
     before = draft[:match.start()].rsplit('。', 1)[-1]
-    if (any(x in before for x in ('Emlis', '私も', '私には', '先生が', 'さんは', 'さんが', '様が', '様は'))
+    predicate = draft[match.start('feeling'):].split('。', 1)[0]
+    # A modifier of a different noun (e.g. 嬉しい知らせ), question,
+    # comparison, denial or reported speech cannot be removed in isolation.
+    if not re.fullmatch(r'(?:(?:嬉|うれ|悲|かな|寂|さび|悔)し(?:い|かった)|'
+                        r'(?:好き|心配|不安|安心)(?:だった|な)?|(?:ほっと|安心)した)'
+                        r'(?:の|ん)?です(?:ね|よね)?', predicate):
+        return None
+    if (re.search(r'私[はがも]|わたし[はがも]|(?:母|父|姉|兄|妹|弟|祖母|祖父|先輩|後輩|上司|相手|友人|友達|同僚|彼女|彼|先生|さん|くん|様)[はがも]、?$', before)
+            or re.search('もう|あと|もっと|より|だけ|ほんの|一層|ずつ|少しでも|かえって', before)
+            or any(x in before for x in ('Emlis', '私も', '私には', '先生が', 'さんは', 'さんが', '様が', '様は'))
             or _narration(draft[:match.start()]) is None or _narration(draft) is None):
         return None
     feeling = match['feeling'].replace('嬉し', 'うれし')
     selected = current['emotion_details'][0].get('type')
-    expected = {'うれし': '喜び', '悲し': '悲しみ', 'かなしい': '悲しみ', '心配': '不安',
+    expected = {'うれし': '喜び', '悲し': '悲しみ', 'かなし': '悲しみ', '寂し': '悲しみ', 'さびし': '悲しみ', '心配': '不安',
                 '不安': '不安', '安心': '平穏', 'ほっと': '平穏'}
     outside = _narration(memo).replace('嬉し', 'うれし')
     if (expected.get(feeling, selected) != selected or feeling not in outside
             or re.search(r'誰か|[誰彼相手友人母父弟妹姉兄様]は|友人が|他の人が|と言われ|だろう|ようだ|かも|らしい|かな|じゃない|ではない|わけ|なかった|なくて|くない|[？?]', outside)
-            or re.search(r'そう|たら|なら|なかった|なく|ない|ません|でしょうか|[？?]', draft[match.start():].split('。',1)[0])):
+            or re.search(r'[？?]', draft)):
         return None
     return draft[:match.start()] + draft[match.start('feeling'):]
 
@@ -445,7 +456,7 @@ def _focused(request, current, draft):
         return None
     entry = writer['records'][0]
     if (entry.get('scope') != 'CURRENT_INPUT' or entry.get('active_state') != 'RESOLVED'
-            or any(entry.get(k) for k in ('annotations', 'source_updates', 'conflicts', 'unknowns'))
+            or any(entry.get(k) for k in ('annotations', 'source_updates', 'conflicts'))
             or any(entry['metadata'].get(k) != current.get(k) for k in ('emotions','emotion_details','category'))):
         return None
     fields = {f['field_path']: f['text'] for f in entry['active_fields'] if f['source_role'] == 'ORIGINAL_INPUT'}
@@ -456,6 +467,20 @@ def _focused(request, current, draft):
     excerpt = focus.get('excerpt') or ''
     if not excerpt or not draft.startswith('「' + excerpt + '」\n\n') or not memo.endswith(excerpt):
         return None
+    if gaps := entry.get('unknowns'):
+        # Unknown actor/scene information in a separate action cannot
+        # support a claim. Permit ONLY a literal memo-based follow-up when
+        # every unknown span belongs exclusively to the other input field.
+        ids = {f['field_path']: f.get('field') for f in entry['active_fields']}
+        if (set(ids) != {'memo_action', 'memo'} or len(set(ids.values())) != 2
+                or not all(type(i) is int for i in ids.values()) or focus.get('kind') != '対象'
+                or not all(g.get('reason') in ('NOT_ESTABLISHED_FROM_SOURCE', 'UNSUPPORTED_OR_UNCERTAIN_SOURCE_SCOPE')
+                           and g.get('parts') and all(span.get('field') == ids['memo_action'] for span in g['parts'])
+                           for g in gaps)):
+            return None
+        prefix = '「' + excerpt + '」\n\n'
+        heard = quoted_reaction(current, focus, draft[len(prefix):])
+        return _checked(prefix + heard, current) if heard else None
     if (focus.get('kind') == '気持ち' and current.get('emotions') == ['喜び']
             and len(memo) < 100 and not _UNSAFE_TEXT.search(memo) and not _UNCERTAIN.search(memo)
             and not re.search(r'実は|ない|なかっ|けど|ものの|のに|でも|ようと|しかたなく|言われ|ふり', memo)):
@@ -465,7 +490,8 @@ def _focused(request, current, draft):
             return f'「{excerpt}」\n\n{choice[1]}ご自身への{choice[2]}に、{choice[3]}を{choice[4]}んですね。'
     trimmed = _intensity(current, draft)
     prefix = '「' + excerpt + '」\n\n'
-    if heard := past_preference(current, focus, (trimmed or draft)[len(prefix):]):
+    follow = (trimmed or draft)[len(prefix):]
+    if heard := quoted_reaction(current, focus, follow) or past_preference(current, focus, follow):
         return _checked(prefix + heard, current) or trimmed
     return trimmed
 
@@ -488,8 +514,11 @@ def review(request, draft):
     # already been read together with its topic and per-feeling intensity.
     # The absence of a repeated event noun does not make it a second scene.
     from .receiving_news import read as received_event
-    if received_event(current) or any(d.get('strength') != 'medium' for d in current['emotion_details']):
+    if received_event(current):
         return None
-    changed = _separate(current, draft) or _intensity(current, draft)
+    changed = read_scene(current, draft)
+    if not changed and all(d.get('strength') == 'medium' for d in current['emotion_details']):
+        changed = _separate(current, draft)
+    changed = changed or _intensity(current, draft)
     if changed and changed != draft:
         return _checked(changed, current)

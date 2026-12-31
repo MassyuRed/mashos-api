@@ -369,7 +369,7 @@ def private_choice_companion(text: str) -> bool:
 # Look beyond the location marker before reading kana (ここでゆいと).
 _PARTICIPANT = re.compile(
     r'(?:^|に来た|たら|[、。!?をはもがにで]|から)(?:(?:ここ|そこ|あそこ)で|(?P<report>そう|こう)|やっぱり|やはり)?(?!ここで|そこで|あそこで)'
-    r'(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{1,7}|[ぁ-ゖ]{2,7}|[ァ-ヶー]{2,12}|[A-Za-z]{2,12})'
+    r'(?!(?:転|広)が(?:っ[たて]|り(?:落ち|出|始)|る))(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{1,7}|[ぁ-ゖ]{2,7}|[ァ-ヶー]{2,12}|[A-Za-z]{2,12})'
     r'(?=(?P<role>と(?:また|一緒に)?(?:遊[びぶん]|会[うえっいわ]|待ち合わせ|出かけ|電話し|別れ)'
     # The sender of a message or the giver of an item.
     r'|から(?:の?(?:返事|返信|連絡|電話|メール|伝言|便り|手紙|はがき|葉書)(?:[がはもを、。]|来|届|あっ|$)'
@@ -421,6 +421,39 @@ _GENERIC_PARTICIPANT = re.compile(
     r'親類|従兄弟|従姉妹|知り合い|幼馴染|幼なじみ|コーチ|恩師|担任|生徒|お隣|近所|スタッフ|店主|管理人|誰|だれ|みな|みなさん|皆|相手|人|[一二三四五六七八九十何]+人|ふたり|子|親子|今|ひとり|あの人|この人|その人|あなた|きみ|君|友|だれか|わたしたち|ぼくら|こどもたち|どこ|ここ|そこ|あそこ|どなた|お(?:ば|じ|にい|ねえ)(?:さん|ちゃん)')
 
 
+def _ordinary_help(label, action):
+    # Both participant readers can match the same favour. Keep their
+    # reading of occupations and figurative support consistent. A song
+    # encouraging someone does not excuse a different named helper.
+    if re.fullmatch(r'叔父|伯父|叔母|伯母|従兄|従弟|従姉|従妹|他人|通行人|係員|店員|職員|駅員|担当者|乗客|主任|警備員|'
+                    r'家人|幼児|男子|女子|球児|わんこ|執事|先祖|祖先', label):
+        return True
+    action = re.sub(r'^(?:そっと|優しく|やさしく|静かに)', '', action)
+    # Read a tool together with its ordinary function. A metaphor or
+    # a useful object is not evidence of a person with the same name.
+    if (label in ('磁石', '重石', '文鎮', 'クリップ', '金具', '支柱', '留め具')
+            and re.match(r'.{1,8}を(?:押さえ|固定し|留め|支え)', action)):
+        return True
+    if (label in ('地図', 'ナビ', '標識', '案内板', '掲示板', '看板', '館内図', '路線図', '案内図')
+            and re.match(r'(?:行き先|方向|方角|行き方|道順|道|会場|時刻|[^を。、]{0,10}場所)を(?:教え|示し)', action)):
+        return True
+    if label in ('台車', 'カート', '荷車') and re.match(r'.{1,10}を運(?:ぶのを手伝っ|ん)', action):
+        return True
+    if label in ('鏡', '姿見') and re.match(r'.{0,8}(?:姿|顔|表情)を(?:見せ|映し)', action):
+        return True
+    if (label in ('花', '風', '雪', '光', '草木', '桜')
+            and re.match(r'(?:[春夏秋冬]|季節)の(?:訪れ|始まり|終わり|変わり目|移ろい)を(?:告げ|教え)', action)):
+        return True
+    if (label in ('大地', '地面', '床', '足場') and re.match(
+            r'(?:足|両足|足元|体|身体|体重)を(?:しっかり|どっしり|安定して)?支え', action)):
+        return True
+    if (label in ('歌', '音楽', '曲', '一曲', '歌詞', '言葉', '声', '応援', '風', '追い風', '太陽', '朝日')
+            and action.startswith(('背中を押し', '心を癒し', '心を支え'))):
+        return True
+    return (label in ('光', '月', '太陽', '朝日', '夕日', '街灯', '電灯', '懐中電灯')
+            and re.match(r'(?:道|足元|手元|部屋|室内|街|辺り|辺り一面|廊下)を(?:明るく)?照らし', action) is not None)
+
+
 def _named_participant(compact, text):
     # Saving may turn line breaks into layout spaces. Either can start
     # a name or split one. Recheck each boundary against the joined text.
@@ -436,6 +469,8 @@ def _named_participant(compact, text):
         if _GENERIC_PARTICIPANT.fullmatch(label):
             continue
         role = match['role']
+        if role.startswith(('が', 'は', 'も')) and 'くれ' in role and _ordinary_help(label, role[1:]):
+            continue
         if role.startswith(('の代わりに', 'と半分ずつ', 'と山分け', 'と折半', 'は')) and _TASK_OR_OCCASION.fullmatch(label):
             continue
         title = match['title'] or match['address']
@@ -513,7 +548,8 @@ _EFFECT_DESCRIPTION = re.compile(
     r'透明|水玉|星空|ガラス|陶器|磁器|木彫り|金属|ステンレス|プラスチック|手作り|手づくり|手編み|'
     r'いつも|普段|ふだん|予備|新品|中古|プレゼント|形見|お揃い|おそろい|思い出|昔|むかし|去年|今年|昨年|きょう|この前|'
     r'[こそあ]っち|[こそあ]ちら|[こそあ]れ|どこか|手前|向こう|食器棚|テーブル|食卓|窓辺|うち|実家|'
-    r'自転車|バイク|倉庫|学校|職場|事務所|ホテル|店頭|ロッカー|金庫|戸棚')
+    r'自転車|バイク|倉庫|学校|職場|事務所|ホテル|店頭|ロッカー|金庫|戸棚|'
+    r'電動|手動|折り畳み|折りたたみ|充電式|写真|野球|運動|体操|映画|演劇|洋裁|裁縫|手芸|図工|体育|[一二三四五六七八九十]{1,2}月')
 _ANONYMOUS_CONTACT = re.compile(
     r'ひと|ちち|はは|あに|あね|おとうと|いもうと|主人|婿|嫁|隣人|先方|自分自身|同期生?|園児|'
     r'(?:小|中|高|大)?学生|高校生|.+(?:方|達|たち)|みなさま|皆様|他人|周り|誰か|ここで|そこで|さっき')
@@ -531,14 +567,16 @@ _LOCAL_HELP = re.compile(
     # A relative clause can end in た. Do not cut inside わたしたち.
     rf'(?:^|[、。!?をはもにへでが]|たら|けど|(?P<relative>(?<!わ)た)|の|{_TASK_INTERVAL}'
     r'|(?P<quote>[」』”"](?:って|と)[、,]?))(?:(?:ここ|そこ|あそこ)で|さっき)?'
-    r'(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{2,6}|[一-龥](?=[がは]|の(?:日記|手帳))|[ぁ-ゖ]{2,6}?|[ァ-ヶー]{2,10}|[A-Za-z]{2,12})'
+    r'(?!(?:転|広)が(?:っ[たて]|り(?:落ち|出|始)|る))(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{2,6}|[一-龥](?=[がは]|の(?:日記|手帳))|[ぁ-ゖ]{2,6}?|[ァ-ヶー]{2,10}|[A-Za-z]{2,12})'
     r'(?P<title>さん|くん|ちゃん|君|様)?'
     # The object of giving (本をくれた), the action itself (読んでくれた)
     # and an additional share (私の分も) have the same giver.
     # A topical は may describe the task itself. Require independent
     # evidence of collaboration or help before treating it as an actor.
     rf'(?:(?:が|(?P<topic>は)(?=一緒に|代わりに|交代で|手伝っ|助け|(?:私|僕|わたし|ぼく)(?:に|の分)|{_TASK_INTERVAL}(?:待っ|見守っ|付き合っ|手伝っ)))'
-    r'(?:(?P<help>(?:[^がはも。、!?「」『』“”"]|分も){1,28}?)[てでを])?くれ[たてる]'
+    # In 兄が転がった箱を拾ってくれた the second が is part of
+    # 転がった. Do not drop 兄 and start the name again at 転.
+    r'(?:(?P<help>(?:[^がはも。、!?「」『』“”"]|分も|転が(?=っ|り|る)|広が(?=っ|り|る)){1,28}?)[てでを])?くれ[たてる]'
     # In a passive report から can name the speaker, but can also
     # mark time. Require the quoted words and the reporting verb.
     r'|(?(quote)(?P<speaker>(?:に|から)(?:言われ|聞かれ|尋ねられ|頼まれ|褒められ|注意され))|(?!))'
@@ -575,47 +613,134 @@ _NON_OWNER = frozenset(
     _DESCRIPTION_KANJI + '空春夏秋冬朝昼晩夜夕昔今翌先次間際頃度暇'
     '山海浜川池村森道庭港町市駅家内外中裏表横脇端傍隣元'
     '窓壁床箱袋机席台棚板鏡面絹布紙綿竹鉄金銀革皮毛草石紐'
-    '主係客師我何誰口手耳肌肩胸腕膝頭首馬')
+    '主係客師我何誰口手耳肌肩胸腕膝頭首馬歌唄声音影街辺陰図暦葉宿')
 # An adverb may separate a helper from the item they handled.
 _CAREFULLY = r'(?:そっと|優しく|やさしく|さっと|すっと|ゆっくり|丁寧に|静かに)'
 _CAREFUL_HANDOFF = re.compile(_CAREFULLY + _HANDLED_ITEM.pattern)
 _PERSONAL_GESTURE = re.compile(
     rf'(?:背中|肩|手|頭|腕|腰|お腹|ひざ|膝|足)を{_CAREFULLY}?(?:さすっ|撫で|なで|揉ん|もん|握っ)$')
+# In が…くれた, waiting by someone's side is a much stronger signal
+# than a general favour. Even a word for a natural phenomenon can refer
+# to a person here. Carrying requires a portable object.
+_STAYED_NEARBY = re.compile(
+    rf'{_CAREFULLY}?(?:隣|となり|横|そば|側)で(?:ずっと|静かに|黙って)?(?:待っ|待ってい|見守っ|見守ってい)')
+_CARRIED = re.compile(
+    rf'(?:(?:袋|荷物|荷|鞄|かばん|バッグ|箱|リュック|傘|スーツケース)を{_CAREFULLY}?持っ'
+    rf'|(?:脚立|はしご|梯子|自転車|椅子|ドア|扉|作業台)を{_CAREFULLY}?(?:押さえ|支え)'
+    rf'|(?:傘|かさ)を{_CAREFULLY}?(?:差し掛け|差しかけ|さしかけ|差し出し)'
+    rf'|(?:帽子|ぼうし)を{_CAREFULLY}?かぶせ)$')
+# A specifically human action can disambiguate even a word with a
+# common natural reading. Keep time and place readings for に and から.
+_PERSONAL_DUTY = re.compile(
+    r'代わりに(?:受付に立っ|店番をし|当番を引き受け|店を開け)'
+    rf'|(?:[^がはもを。、!?]{{0,8}}{_DIARY_SELF}に|(?:転んだ|倒れた|困っていた)){_CAREFULLY}?手を差し出し')
+_NATURE_OR_PERSON = frozenset('海空雪花星風光歌音')
+# A location inside the task (棚の奥から…を見つける) is not a new
+# clause. Keep all other から boundaries, especially causal clauses.
+_RETRIEVAL = re.compile(
+    r'(?:棚|引き出し|机|箱|鞄|かばん|バッグ|押し入れ|ロッカー|戸棚)(?:の[奥上下中裏])?から'
+    r'[^がはもをに。、!?「」『』“”"]{1,12}を(?:見つけ|取り出し|探し出し|出し|取っ)')
+# The two characters must form a plausible given-name stem and ending,
+# not just any two kanji (写真の…, 野球の…). This evidence matters
+# only alongside a qualified possession and a connected human action.
+_SHORT_OWNER = re.compile(
+    r'[陽結優和直智勇美愛千大悠海一真明夏健拓翔颯涼蒼菜彩紗里莉航遥詩壮梨香啓隼芽晴陸光日咲蓮花葵怜琴圭若]'
+    r'[太斗翔真央帆織花華希樹哉也介輔平馬美里衣音香菜奈乃子郎人陽輝月咲莉佳生羽桜摘季澄夏海葉]')
 # Keep this reading separate so a non-owner match cannot consume the
 # start of a different protected disclosure. Require a described item
 # with a hand-off or shared memory. For に, which also marks place or
 # time, require an explicit favour and an action on a direct object.
 _ITEM_OR_FAVOUR = re.compile(
-    r'(?:^|[、。!?をはもにへでが]|たら|けど|た)(?P<label>[一-龥])'
+    r'(?:^|[、。!?をはもにへでが]|たら|けど|ていて|た)(?P<label>[一-龥]{1,2})'
     r'(?:に(?P<received>(?P<together>代わりに|一緒に)?[^がもはをに。、!?「」『』“”"]{1,10}を'
     r'[^がもはをに。、!?「」『』“”"]{1,10}?)[てで](?:もら|貰)'
     r'(?(together)[いうえっ]|(?:えて|って|ったら)(?:助か|ありがた|お礼))'
-    rf'|の(?:小さな|大きな|[一-龥]{{1,3}}い込んだ|(?:縁|ふち|端)が欠けた|{_EFFECT_QUALIFIER})'
-    rf'(?:(?:[赤青黄緑紫白黒紺銀金革絹布]|手編み|おそろい)の|{_EFFECT_QUALIFIER})?'
-    rf'(?:長靴|グラブ|グローブ|スニーカー|ランドセル|スカーフ|{_PERSONAL_EFFECT}))')
+    r'|(?P<personal>に(?:運転を(?:代わっ|替わっ)|手を引い|(?:帰りの|行きの|重たい|重い|大きな)?'
+    r'(?:荷物|鞄|かばん|バッグ|スーツケース)を(?:持っ|一緒に運ん))[てで](?:もら|貰)[いうえっ])'
+    r'|(?P<task>に(?:[^をがはもに。、!?「」『』“”"]{1,8}まで)?'
+    r'[^をがはもに。、!?「」『』“”"]{1,12}を(?:代わりに|一緒に)?'
+    r'(?:[^をがはもに。、!?「」『』“”"]{1,8}のを手伝っ|代わっ|替わっ|結ん|ほどい|開け|閉め|直し|畳ん|たたん|運ん|届け|持っ|手伝っ)'
+    r'[てで](?:もら|貰)[いうえっ])'
+    rf'|(?P<transfer>に(?:落とした|忘れた|失くした|なくした){_PERSONAL_EFFECT}を拾って(?:もら|貰)[いうえっ]'
+    r'|(?:に|から)[^がはもをに。、!?「」『』“”"]{1,14}を'
+    r'(?:(?:教え|貸し|見せ|借り|譲っ|送っ)て|一緒に運んで)(?:もら|貰)[いうえっ]'
+    r'|から(?:予備の|替えの|私物の)[一-龥々ァ-ヶー]{1,10}を借り)'
+    rf'|の(?:少しだけ|少し|すっかり|ちょっと)?(?:小さな|大きな|使い古した|[一-龥]{{1,3}}い込んだ|'
+    rf'(?:縁|ふち|端|持ち手|取っ手)が(?:欠けた|割れた|壊れた|外れた)|'
+    rf'(?:手縫い|手編み|傷だらけ|しま模様|縞模様|水玉)の|{_EFFECT_QUALIFIER})'
+    rf'(?:(?:[赤青黄緑紫白黒紺銀金革絹布木]|焦げ茶|手編み|水玉|おそろい)の|小さな|大きな|{_EFFECT_QUALIFIER})?'
+    rf'(?:[一-龥]{{1,3}}帽|長靴|グラブ|グローブ|ラケット|スニーカー|ランドセル|スカーフ|宝箱|万年筆|封筒|便箋|ポーチ|トートバッグ|'
+    rf'長財布|小銭入れ|箱|指輪|湯のみ|{_PERSONAL_EFFECT}))')
 _HANDOFF_OR_RECOLLECTION = re.compile(
-    r'^[をもは](?:本人に|直接|そっと)?(?:借り|返[しすせ]|渡[しす]|届け|預か)'
+    r'^[をもは](?:本人に|直接|そっと)?(?:借り|返[しすせ]|渡[しす]|届け|預か|拾っ)'
     rf'|(?:一緒に|二人で|ふたりで|肩を寄せ|手をつな|手を繋|並んで|{_CARE_SUBJECT}と)[^。!?]{{0,18}}(?:思い出|懐かし|たくな)'
+    rf'|{_CARE_SUBJECT}の(?:こと|事)を思い出'
     r'|(?:顔|笑い声|声|言葉|約束|仕草|会話)(?:を思い出|が懐かし)'
     r'|思い出[しす][^。!?]{0,14}また(?:話し|会い|遊び)た')
 
 
 def _named_owner_or_helper(match):
     label = match['label']
+    if len(label) == 2 and (not _SHORT_OWNER.fullmatch(label) or _EFFECT_DESCRIPTION.fullmatch(label)):
+        return False
+    if ((match['personal'] or match['task']) and label in ('急', '別', '先', '次', '一緒', '近所', '親切')):
+        return False
+    if match['personal'] and label in _NATURE_OR_PERSON:
+        return True
     if (label in _NON_OWNER or _ANONYMOUS_CONTACT.fullmatch(label)
             or _GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label)
             or _TASK_OR_OCCASION.fullmatch(label)):
         return False
     if task := match['received']:
         return bool(_DELIBERATE_HELP.search(task) or re.search(r'を(?:開け|閉め|受け取)$', task))
+    if match['transfer'] or match['personal'] or match['task']:
+        return True
     following = re.split(r'[。!?「」『』“”"]', match.string[match.end():match.end() + 40], 1)[0]
     return bool(_HANDOFF_OR_RECOLLECTION.search(following))
+
+
+# A relative clause may describe the state of part of an object, the
+# owner's use of it, or its location. Anchor both ends of the description
+# within a single clause. An unrelated memory in another sentence or a
+# bare pair of kanji and の is insufficient evidence.
+_EFFECT_HEAD = re.compile(
+    rf'(?:お?{_PERSONAL_EFFECT}(?:入れ|ケース|袋)?|(?:[一-龥]{{1,3}})?(?:靴|帽)|'
+    r'スニーカー|便箋|封筒|万年筆|指輪|くし|櫛|ポーチ|スカーフ)(?=[をにはがも]|の(?:ふた|蓋|紐|ひも|中|取っ手))')
+_POSSIBLE_OWNER = re.compile(r'(?:^|[、。!?をはもにへでが]|たら|けど|た)([一-龥]{1,2})の')
+_OWNERSHIP_CLUE = re.compile(
+    r'(?:名前|名|イニシャル)入り|(?:子供|子ども|幼い|学生)の?頃|愛用|使い込んだ|'
+    r'(?:しまっ|入れ|置い)てあった|(?:年季|手入れ)の入った|[一-龥ぁ-ん]{1,5}が[^。、]{1,6}た')
+_HANDLED_EFFECT = re.compile(
+    r'^(?:の(?:ふた|蓋|紐|ひも|中|取っ手))?[がをもには](?:本人に|そっと|大切に|大事に)?'
+    r'(?:渡|貸|借|返|拾|預|届|直|洗|かぶ|履|使|手に|懐かし|追いつ|したい|見て|見ると|眺め)')
+
+
+def _personal_relation(text):
+    for match in _POSSIBLE_OWNER.finditer(text):
+        label = match[1]
+        if ((len(label) == 2 and not _SHORT_OWNER.fullmatch(label))
+                or label in _NON_OWNER or _EFFECT_DESCRIPTION.fullmatch(label)
+                or _GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label)
+                or _TASK_OR_OCCASION.fullmatch(label) or _ANONYMOUS_CONTACT.fullmatch(label)):
+            continue
+        phrase = re.split(r'[。、!?「」『』“”"]', text[match.end():match.end() + 48], 1)[0]
+        item = _EFFECT_HEAD.search(phrase, 2, 30)
+        if not item:
+            continue
+        description = phrase[:item.start()]
+        if re.search(r'[はを]|けど|たら|として|という|だから|くて|それから|のため', description):
+            continue
+        if (_OWNERSHIP_CLUE.search(description) or
+                re.fullmatch(r'(?:[^。、]{1,5}い|小さな|大きな)[一-龥]{1,3}(?:柄|色)の', description)):
+            if _HANDLED_EFFECT.match(phrase[item.end():]):
+                return True
+    return False
 
 
 def _named_helper_or_sender(text):
     words = unicodedata.normalize('NFKC', text).split()
     raw = ''.join(words)
-    if any(_named_owner_or_helper(m) for m in _ITEM_OR_FAVOUR.finditer(raw)):
+    if _personal_relation(raw) or any(_named_owner_or_helper(m) for m in _ITEM_OR_FAVOUR.finditer(raw)):
         return True
     matches = list(_LOCAL_HELP.finditer(raw))
     for start in accumulate(map(len, words[:-1])):
@@ -626,13 +751,21 @@ def _named_helper_or_sender(text):
             matches.append(first)
     for match in matches:
         label = match['label']
+        if (label in _NATURE_OR_PERSON and match['help']
+                and _PERSONAL_DUTY.fullmatch(match['help'])):
+            return True
         if (_GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label)
                 or _ANONYMOUS_CONTACT.fullmatch(label)):
+            continue
+        if match['help'] and not match['title'] and _ordinary_help(label, match['help']):
             continue
         # After a clause boundary 君 can be a pronoun rather than an
         # honorific attached to the end of the preceding predicate.
         if match['title'] == '君' and label.endswith(('たら', 'けど', 'ので', 'から')):
             continue
+        retrieval = (match['help'] and _RETRIEVAL.fullmatch(match['help'])
+                     and (label not in _NON_OWNER or label in _NATURE_OR_PERSON)
+                     and (len(label) == 1 or _SHORT_OWNER.fullmatch(label)))
         if len(label) == 1:
             # A diary can identify an author. On other objects a lone
             # character can denote a motif or a location (空のカップ).
@@ -649,9 +782,16 @@ def _named_helper_or_sender(text):
                     action = 'を' + action
                 gesture = label not in _NON_OWNER and _PERSONAL_GESTURE.search(action)
                 handled = label not in '主係客師我' and _CAREFUL_HANDOFF.fullmatch(action)
+                carried = label not in _NON_OWNER and (_CARRIED.search(action)
+                    or re.fullmatch(r'(?:昨日の|先日の|前の|集合)?(?:写真|動画|手紙|メール|メッセージ)を送っ', action)
+                    or re.fullmatch(r'(?:[^をはがも。]{1,12}を)?(?:わざわざ|一緒に|急いで)?(?:迎えに来て待っ|迎えに来|迎えにき|迎えに行っ)', action))
+                nearby = _STAYED_NEARBY.fullmatch(action) and (
+                    label not in _NON_OWNER or (
+                        label in _DESCRIPTION_KANJI
+                        and re.search(r'黙っ|言えず|話せず|話し終|泣い', match.string[max(0, start-18):start])))
                 if (label in '店車雨風波水' or re.fullmatch(_PERSONAL_EFFECT, label)
                         or not (_DELIBERATE_HELP.search(action) or _HANDLED_ITEM.fullmatch(action)
-                                or handled or gesture)):
+                                or handled or gesture or carried or nearby or retrieval)):
                     continue
         if match['effect'] or match['voice'] or match['depend']:
             if _TASK_OR_OCCASION.fullmatch(label):
@@ -693,6 +833,8 @@ def _named_helper_or_sender(text):
         # から as a starting point. A subsequent reason still breaks scope.
         if match['exchange'] or match['help']:
             clause = re.sub(rf'^{_TASK_INTERVAL}', '', clause)
+        if retrieval:
+            clause = clause.split('から', 1)[1]
         if clause.count('が') > 1 or re.search(r'から|ので|けれど|けど|のに|たら|なら|つつ', clause):
             continue
         # A seat, location etc. inside an embedded preference is not
@@ -708,7 +850,8 @@ def _named_helper_or_sender(text):
         # additional participant from the end of のために or のように.
         if match['exchange'] and not match['title'] and re.fullmatch(
                 r'.*(?:ため|よう|ごろ)|夜中|午前中|夜間|昼間|日陰|窓際|最初|最後|無事|直接|丁寧|大切|'
-                r'一緒|代わり|途中|特別|久しぶり|普通|本当|すぐ|とき|たち', label):
+                r'一緒|代わり|途中|特別|久しぶり|普通|本当|すぐ|とき|たち|事前|旅行先|同時|親切|再度|'
+                r'案内所|道案内|地図|宿屋|単純', label):
             continue
         # With writing or placement, に can refer to the surface itself.
         if (match['exchange'] and not match['title'] and
