@@ -113,3 +113,25 @@ def test_saved_reason_only_plan_with_complete_node_titles():
         assert len(graph['nodes']) == 2 and len(graph['edges']) == 1
         assert '読書会の誘いを断りました。' in text and '読書会に参加すると返事をしました。' in text
         assert '参加しました' not in text
+
+
+FIRST = '先輩に陶芸教室に誘われて、釉薬を選びたいから「行きます」と返しました。'
+LAST = '先輩に陶芸教室に誘われたけど、用事があるので「今回は行けない」と答えた。'
+
+
+def test_direct_replies_keep_the_speaker_reason_and_exact_words():
+    entry, = comparison(*_pair(FIRST, LAST))
+    assert [(s[0][0]['quote'], s[1]) for s in entry['scenes']] == [
+        (FIRST, '「行きます」と返しました'), (LAST, '「今回は行けない」と答えました')]
+    assert entry['visible']['description'] == FIRST + LAST.replace('答えた。', '答えました。')
+
+
+@pytest.mark.parametrize('before,after', [
+    ('先輩に', '父に'), ('陶芸教室', '絵画教室'), ('行けない', '行く'), ('行けない', '行けないかも'),
+    ('今回は行けない', '待って'), ('今回は行けない', '何時からですか'), ('と答えた', 'と答えたかった'),
+    ('と答えた', 'と答えたらしい'), ('と答えた', 'と答えなかった'), ('と答えた', 'と母が答えた'),
+    ('用事が', '兄は用事が'), ('用事が', '父の代わりに用事が'), ('ので', 'ので妹は'),
+    ('行けない', '行けない？'), ('と答えた。', 'と答えた。翌日、取り消した。'),
+])
+def test_quoted_but_not_a_comparable_answer(before, after):
+    assert not comparison(*_pair(FIRST, LAST.replace(before, after)))
