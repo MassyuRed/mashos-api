@@ -4826,6 +4826,12 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
             continue
         scene_graph = _witnessed_scene_graph(graph, prepared, joined, candidate['scenes'], source_roots=True)
         scenes = json.loads(scene_graph.nodes_json)
+        if candidate.get('preserve_record_context'):
+            previous = json.loads(graph.nodes_json)
+            for scene in scenes:
+                matches = [node for node in previous if node['record_refs'] == scene['record_refs']]
+                if len(matches) == 1:
+                    scene['context'] = matches[0]['context']
         if candidate.get('pending_choice'):
             scenes[0]['node_kind'] = 'STATE_CONTEXT'
         if candidate.get('answer_context'):
@@ -5074,6 +5080,9 @@ def _semantic_event_plan_review(graph, prepared, original, expanded, *, source_p
             ordinary = [raw['witnessed_ordinary_structure'] for visible, raw in retained_axes
                         if raw.get('witnessed_ordinary_structure')
                         and rejected_text.isdisjoint((visible['title'], visible['description'], visible['criterion']))]
+            if not (ordinary or axes or retained_axes or source_parent or rejected_text or json.loads(graph.edges_json)):
+                from .invitation_decisions import comparison
+                ordinary = comparison(prepared, joined['nodes'])
             if ordinary:
                 graph, axes = _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, ordinary, review)
                 if review.get('original_ordinary_structure_roots'):

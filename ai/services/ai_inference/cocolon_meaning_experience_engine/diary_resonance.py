@@ -246,6 +246,70 @@ def _without_strength(current, draft):
         return _checked(_STRENGTH.sub(r'\g<mood>', draft), current)
 
 
+# A medium selection does not justify adding either extreme. Restrict
+# edits to one directly stated feeling, never a quote or a reported mood.
+_DEGREE = re.compile(r'とても|すごく|かなり|すごい|ちょっと|少し|すこし|ほんの|わずか|いっぱい|'
+                     r'すぎ|過ぎ|ものすご|めっちゃ|めちゃ|本当に|ほんと|すごかっ|強い|強く|弱い|弱く|'
+                     r'最高|最低|最悪|こんなに|こんなにも|あんなに|あれほど|超|[！!]|たまら|しかたな|仕方な|しょうがな|ほど|くらい|ぐらい|だいぶ|心から|たいへん|大変')
+_SCALED_MOOD = re.compile(
+    r'(?:^|[。、\n]|ことが|のが)(?P<degree>とても|すごく|かなり|少し|ちょっと)'
+    r'(?P<mood>嬉し|うれし|悲し|かなし|不安|心配|穏やか)'
+    r'(?:かった|い|な|だった)?(?:んですね|のですね|気持ち(?:が|も)伝わってき(?:ます|ました)|'
+    r'気持ちがある(?:ことが伝わってきます|のですね|んですね))[。！!]$')
+_FEELINGS = {'嬉し': '喜び', 'うれし': '喜び', '悲し': '悲しみ', 'かなし': '悲しみ',
+             '不安': '不安', '心配': '不安', '穏やか': '平穏'}
+
+
+def _unstated_degree(current, draft):
+    scaled = _SCALED_MOOD.search(draft)
+    if not scaled:
+        return
+    mood = _FEELINGS[scaled['mood']]
+    if (current.get('emotions') != [mood]
+            or current.get('emotion_details') != [dict(type=mood, strength='medium')]):
+        return
+    raw = (current.get('memo_action') or '') + '\n' + current['memo']
+    both = raw + '\n' + draft
+    if (len(raw) > 250 or _DEGREE.search(raw) or len(_DEGREE.findall(draft)) != 1
+            or _UNSAFE_TEXT.search(both) or _SPEECH.search(both) or _GUARD.search(both)
+            or re.search(r'ようだ|ように|みたい|じゃな|ではな|けれど|けど|のに|それでも|'
+                         r'なら|たら|だら|れば|かも|らしく|そうです|つもり|ふり|しかない|'
+                         r'と感じたのは|(?:私|僕|彼|彼女|相手|家族|みんな|さん|ちゃん|くん)[はがも]', both)):
+        return
+    from .diary_roles import _SUBJECT
+    if _SUBJECT.search(both):
+        return
+    return _checked(draft[:scaled.start('degree')] + draft[scaled.end('degree'):], current)
+
+
+# A person saw Y, which they say looks like X. Restore that whole noun
+# phrase only when the draft reports seeing the very same X as a fact.
+_RESEMBLANCE = re.compile(
+    r'(?:^|[、のにでがはを])(?P<phrase>(?P<label>[一-龠々]{2,8})らしき[一-龠々]{1,6})'
+    r'(?:に気[づ付]いた|に気が[つ付]いた|を見つけた|を見た|を目にした)[。.]?$')
+
+
+def _apparent_object(current, draft):
+    event = current.get('memo_action') or ''
+    if 'らしき' not in event:
+        return
+    from .diary_roles import _SUBJECT
+    match = _RESEMBLANCE.search(event)
+    raw = event + '\n' + current['memo']
+    both = raw + '\n' + draft
+    if (not match or len(raw) > 250 or raw.count('らしき') != 1
+            or raw.count(match['label']) != 1 or draft.count(match['label']) != 1
+            or _UNSAFE_TEXT.search(both) or _SPEECH.search(both) or _GUARD.search(both)
+            or _SUBJECT.search(event) or _SUBJECT.search(draft)
+            or re.search(r"[‘’'〈〉《》]|と言|って[言聞]|とは|違|実は|確か|確認|間違|判明|実際|正体|結局|"
+                         r"だった|分か|わかっ|断[るっり]|否定|なかった|ではな|じゃな|でなく|じゃなく|勘違|取り違", both)
+            or re.search(r'らし|っぽ|みたい|よう[なにだで]|かも|かどうか|似て|に見え|思[えっう]|ない|ません|わけ|はず', draft)):
+        return
+    found = re.search(r'(?:^|[、のにでがは])(' + match['label'] + r')を(?:見つけ|目にし|見[てたる])', draft)
+    if found:
+        return _checked(draft[:found.start(1)] + match['phrase'] + draft[found.end(1):], current)
+
+
 # A potential verb can be just one kana away from a passive. Only
 # intervene when the entire source is an unqualified first-turn action.
 _ACTION_FORMS = {
@@ -298,6 +362,9 @@ def receive(request, draft: str) -> str | None:
                 return scene
         if scene := _who_acted(current, draft) or _remembered_words(current, draft) or _without_strength(current, draft):
             return scene
+        from .diary_offer import invitation_response
+        if scene := invitation_response(current, draft):
+            return scene
         from .diary_possibility import review as review_alternatives
         if scene := review_alternatives(current, draft):
             return scene
@@ -320,5 +387,8 @@ def receive(request, draft: str) -> str | None:
         return scene
     if paired := read_roles(request, draft):
         return paired
-    return (_exchange(request, draft) or _checked(read(current, draft), current)
-            or _checked(_listening(current, draft), current) or read_moments(request, draft, bare=True))
+    scene = (_exchange(request, draft) or _checked(read(current, draft), current)
+             or _checked(_listening(current, draft), current) or read_moments(request, draft, bare=True))
+    if scene or getattr(request, 'recipient_display_name_call', None):
+        return scene
+    return _apparent_object(current, draft) or _unstated_degree(current, draft)
