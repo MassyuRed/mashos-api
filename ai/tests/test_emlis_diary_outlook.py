@@ -110,3 +110,21 @@ def test_completed_act_keeps_ability_and_intensity():
     tail = '明日は試しに一本織ってみるという、次への楽しみも感じられますね。'
     assert review(req, opening + tail) == opening
     assert review(req, opening.replace('張る', '切る') + tail) is None
+
+
+@pytest.mark.parametrize('reaction,plan,event,mood,opening,end', [
+    ('秒針がまた動いてほっとした。', '今度はベルトも自分で替えてみよう。', '時計の電池を替えた。', '平穏',
+     '秒針が再び動き出したことに安堵されているのですね。', '次はご自身でベルトを替えることも楽しみにされているようです。'),
+    ('種からちゃんと育ったの、ものすごくうれしい。', '明日は鉢の位置を変えてみる。', '葉が出た。', '喜び',
+     '種からちゃんと育ったことが、とても大きな喜びとして伝わってきます。', '明日は鉢の位置を変えてみるという、次の楽しみも決まっていますね。'),
+    ('挨拶が伝わって少しうれしい。', '先生は来週ゲームを取り入れてみようって言ってた。', '教室で話した。', '喜び',
+     '挨拶が伝わって少しうれしかったのですね。', '先生が来週からゲームを取り入れてくれるという話も、とても楽しみですね。')
+])
+def test_plan_can_be_separate_even_if_the_wording_changes(reaction, plan, event, mood, opening, end):
+    req = _request(reaction + plan, event, mood)
+    assert review(req, opening + end) == opening
+    assert review(req, opening + end.replace('。', '？')) is None
+    assert review(req, opening + '来月の旅行も楽しみですね。') is None
+    assert review(_request(reaction + plan, '楽しみです。', mood), opening + end) is None
+    assert review(_request(reaction + plan + 'それも楽しみ。', event, mood), opening + end) is None
+    assert review(_request(reaction + plan + '実は気が重い。', event, mood), opening + end) is None
