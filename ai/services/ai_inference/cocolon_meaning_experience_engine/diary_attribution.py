@@ -12,6 +12,7 @@ import re
 from .diary_attention import _bound_source, _narration
 from .diary_evidence import _UNSAFE_TEXT
 from .diary_follow import _checked
+from .diary_listener import named_feeling, past_preference
 
 _STOP = re.compile(r'[。！？!?\n]+')
 _WORD = re.compile(r'[一-龥々]{2,}|[ァ-ヶー]{3,}|[一-龥々](?=[をがはにで])')
@@ -272,10 +273,20 @@ def _separate(current, draft):
     lines = [s.strip() for s in _STOP.split(memo) if s.strip()]
     if not lines or len(lines) > 3:
         return None
+    if response := named_feeling(memo, event, current.get('emotions') or [], draft):
+        return response
     if emphasis := _emphasis(lines, draft, current):
         return emphasis
     if re.search('[「」『』]', raw):
         return _voices(lines, draft) or _two_turns(lines, event, draft)
+    # Preserve a completed negative observation. A past failed attempt
+    # does not imply the same feeling now or a long-standing difficulty.
+    if (len(lines) == 1 and current.get('emotions') == ['悲しみ']
+            and re.fullmatch(r'[^、。]{1,26}(?:しても|ても|でも)、?気持ち[はが]晴れなかった', lines[0])
+            and not _REGISTERED.search(memo) and not _UNCERTAIN.search(memo)
+            and not re.search('らしい|もしか|もしも|という|なら|からと|と聞|による|[?？]', memo)
+            and re.search('気持ち[はが]晴れない(?:ん|の)です', draft)):
+        return lines[0] + 'んですね。'
     # A later report of relief is not a present-tense assessment.
     if (len(lines) == 2 and current.get('emotions') == ['平穏']
             and re.match('昨日|昨夜|先日|先週|前日', lines[0])
@@ -283,7 +294,7 @@ def _separate(current, draft):
             and re.match('今朝|今日|翌朝|その後', lines[1])
             and lines[1].endswith(('安心した', 'ほっとした', 'ホッとした'))
             and not _DEGREE.search(memo) and not _LINK.search(event)
-            and re.search(r'今は|今も|今のあなた|(?:本当に|すごく|とても)(?:安心|ほっと|ホッと)', draft)
+            and re.search(r'今は|今も|今の(?:あなた|平穏|安心)|(?:人間関係|生活|仕事|健康)における不安|(?:本当に|すごく|とても)(?:安心|ほっと|ホッと)', draft)
             and (retold := _thought(lines, current))):
         return retold
     if focus := _marked_focus(lines, event, draft):
@@ -452,7 +463,11 @@ def _focused(request, current, draft):
         if (choice and choice[3] in fields.get('memo_action','') and choice[3] not in draft
                 and not _REGISTERED.search(choice[1]) and not _MIND.search(choice[1])):
             return f'「{excerpt}」\n\n{choice[1]}ご自身への{choice[2]}に、{choice[3]}を{choice[4]}んですね。'
-    return _intensity(current, draft)
+    trimmed = _intensity(current, draft)
+    prefix = '「' + excerpt + '」\n\n'
+    if heard := past_preference(current, focus, (trimmed or draft)[len(prefix):]):
+        return _checked(prefix + heard, current) or trimmed
+    return trimmed
 
 
 def review(request, draft):

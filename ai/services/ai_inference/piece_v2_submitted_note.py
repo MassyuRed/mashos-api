@@ -568,12 +568,61 @@ _OTHER_REFERENT = re.compile(
     r'時間|音楽|機械|エアコン|天気|天候|気温|空模様|晴れ間|日差し|青空|夕日|太陽|雨雲|雨風|自然|スマホ|アプリ|パソコン|ロボット|カメラ|タイマー')
 
 
+_DESCRIPTION_KANJI = '木火土水雨風雪雲波光日月年花星鳥虫店車絵色物上下左右奥棚机赤青白黒緑黄前後象'
+# A short label alone is weak evidence. Exclude times, materials,
+# landmarks, common recipients, and places where an object can be put.
+_NON_OWNER = frozenset(
+    _DESCRIPTION_KANJI + '空春夏秋冬朝昼晩夜夕昔今翌先次間際頃度暇'
+    '山海浜川池村森道庭港町市駅家内外中裏表横脇端傍隣元'
+    '窓壁床箱袋机席台棚板鏡面絹布紙綿竹鉄金銀革皮毛草石紐'
+    '主係客師我何誰口手耳肌肩胸腕膝頭首馬')
+# An adverb may separate a helper from the item they handled.
+_CAREFULLY = r'(?:そっと|優しく|やさしく|さっと|すっと|ゆっくり|丁寧に|静かに)'
+_CAREFUL_HANDOFF = re.compile(_CAREFULLY + _HANDLED_ITEM.pattern)
+_PERSONAL_GESTURE = re.compile(
+    rf'(?:背中|肩|手|頭|腕|腰|お腹|ひざ|膝|足)を{_CAREFULLY}?(?:さすっ|撫で|なで|揉ん|もん|握っ)$')
+# Keep this reading separate so a non-owner match cannot consume the
+# start of a different protected disclosure. Require a described item
+# with a hand-off or shared memory. For に, which also marks place or
+# time, require an explicit favour and an action on a direct object.
+_ITEM_OR_FAVOUR = re.compile(
+    r'(?:^|[、。!?をはもにへでが]|たら|けど|た)(?P<label>[一-龥])'
+    r'(?:に(?P<received>(?P<together>代わりに|一緒に)?[^がもはをに。、!?「」『』“”"]{1,10}を'
+    r'[^がもはをに。、!?「」『』“”"]{1,10}?)[てで](?:もら|貰)'
+    r'(?(together)[いうえっ]|(?:えて|って|ったら)(?:助か|ありがた|お礼))'
+    rf'|の(?:小さな|大きな|[一-龥]{{1,3}}い込んだ|(?:縁|ふち|端)が欠けた|{_EFFECT_QUALIFIER})'
+    rf'(?:(?:[赤青黄緑紫白黒紺銀金革絹布]|手編み|おそろい)の|{_EFFECT_QUALIFIER})?'
+    rf'(?:長靴|グラブ|グローブ|スニーカー|ランドセル|スカーフ|{_PERSONAL_EFFECT}))')
+_HANDOFF_OR_RECOLLECTION = re.compile(
+    r'^[をもは](?:本人に|直接|そっと)?(?:借り|返[しすせ]|渡[しす]|届け|預か)'
+    rf'|(?:一緒に|二人で|ふたりで|肩を寄せ|手をつな|手を繋|並んで|{_CARE_SUBJECT}と)[^。!?]{{0,18}}(?:思い出|懐かし|たくな)'
+    r'|(?:顔|笑い声|声|言葉|約束|仕草|会話)(?:を思い出|が懐かし)'
+    r'|思い出[しす][^。!?]{0,14}また(?:話し|会い|遊び)た')
+
+
+def _named_owner_or_helper(match):
+    label = match['label']
+    if (label in _NON_OWNER or _ANONYMOUS_CONTACT.fullmatch(label)
+            or _GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label)
+            or _TASK_OR_OCCASION.fullmatch(label)):
+        return False
+    if task := match['received']:
+        return bool(_DELIBERATE_HELP.search(task) or re.search(r'を(?:開け|閉め|受け取)$', task))
+    following = re.split(r'[。!?「」『』“”"]', match.string[match.end():match.end() + 40], 1)[0]
+    return bool(_HANDOFF_OR_RECOLLECTION.search(following))
+
+
 def _named_helper_or_sender(text):
     words = unicodedata.normalize('NFKC', text).split()
     raw = ''.join(words)
+    if any(_named_owner_or_helper(m) for m in _ITEM_OR_FAVOUR.finditer(raw)):
+        return True
     matches = list(_LOCAL_HELP.finditer(raw))
     for start in accumulate(map(len, words[:-1])):
-        if first := _LOCAL_HELP.match(raw[start:start + 64]):
+        window = raw[start:start + 64]
+        if (item := _ITEM_OR_FAVOUR.match(window)) and _named_owner_or_helper(item):
+            return True
+        if first := _LOCAL_HELP.match(window):
             matches.append(first)
     for match in matches:
         label = match['label']
@@ -588,7 +637,7 @@ def _named_helper_or_sender(text):
             # A diary can identify an author. On other objects a lone
             # character can denote a motif or a location (空のカップ).
             if match['effect']:
-                if label in '木火土水雨風雪雲波光日月年花星鳥虫店車絵色物上下左右奥棚机赤青白黒緑黄前後象':
+                if label in _DESCRIPTION_KANJI:
                     continue
             else:
                 # With a fronted object (荷物を X が …てくれた) the
@@ -598,8 +647,11 @@ def _named_helper_or_sender(text):
                 start = match.start('label')
                 if start and match.string[start-1] == 'を' and 'を' not in action:
                     action = 'を' + action
+                gesture = label not in _NON_OWNER and _PERSONAL_GESTURE.search(action)
+                handled = label not in '主係客師我' and _CAREFUL_HANDOFF.fullmatch(action)
                 if (label in '店車雨風波水' or re.fullmatch(_PERSONAL_EFFECT, label)
-                        or not (_DELIBERATE_HELP.search(action) or _HANDLED_ITEM.fullmatch(action))):
+                        or not (_DELIBERATE_HELP.search(action) or _HANDLED_ITEM.fullmatch(action)
+                                or handled or gesture)):
                     continue
         if match['effect'] or match['voice'] or match['depend']:
             if _TASK_OR_OCCASION.fullmatch(label):
