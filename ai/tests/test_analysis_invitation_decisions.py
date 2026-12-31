@@ -573,3 +573,42 @@ def test_named_relatives_stay_distinct_even_when_the_activity_is_identical():
     first = TOGETHER.replace('従妹', '従妹のアキ')
     for person in ('従妹のユキ', '従姉のアキ', '同僚のアキ', '従妹'):
         assert not comparison(*_full_positions((first, ON_DUTY.replace('従妹', person))))
+
+
+PENDING_REPLY = '同僚に読書会に誘われたとき、私は「来月の当番が決まっていないから返事は待って」と答えた。'
+DEFINITE_REPLY = '同僚に読書会に誘われたとき、私は「作家に会いたいから行く」と返した。'
+
+
+@pytest.mark.parametrize('confirmed', [DEFINITE_REPLY, DEFINITE_REPLY.replace('作家に会いたいから行く', '用事があるから行けない')])
+@pytest.mark.parametrize('wait_phrase', ['返事は待って', '返事を少し待ってください'])
+def test_reply_deferral_is_distinct_from_either_final_answer(confirmed, wait_phrase):
+    pending = PENDING_REPLY.replace('返事は待って', wait_phrase)
+    rows = (confirmed, pending)
+    saved = _saved_projection(rows, [t.partition('、')[0] for t in rows], rows)
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(json.loads(json.dumps(saved)), tier)
+        assert len(graph['nodes']) == 2 and len(graph['edges']) == 1
+        assert graph['edges'][0]['label'] == '返事の違い'
+        assert f'「来月の当番が決まっていないから{wait_phrase}」と答えました。' in text
+        assert graph['nodes'][1]['title'] == f'「来月の当番が決まっていないから{wait_phrase}」と答えました'
+        assert '参加しました' not in text and '断りました' not in text
+
+
+@pytest.mark.parametrize('before,after', [
+    ('私は', '母は'), ('私は', ''), ('私は', '私は妹に代わり'),
+    ('同僚に', '同級生に'), ('読書会', '上映会'), ('返事は待って', '待って'),
+    ('返事は待って', '返事を待ってる'), ('返事は待って', '返事は待ってほしいかも'),
+    ('返事は待って', '返事は待って、それともやめようか'),
+    ('返事は待って', '返事は待ってくれたら行く'),
+    ('返事は待って', '友達の返事は待って'), ('返事は待って', '返事を待ってと言われた'),
+    ('返事は待って', 'うん、返事は待って'),
+    ('と答えた', 'と断った'), ('と答えた', 'と言った'), ('と答えた', 'と書いたが消した'),
+    ('と答えた', 'と答えるつもりだ'), ('と答えた', 'と答えた。あとで取り消した'),
+    ('来月の当番が決まっていない', '弟が迷っている'), ('来月の当番が決まっていないから', ''),
+])
+def test_do_not_assume_a_request_to_wait(before, after):
+    assert not comparison(*_pair(DEFINITE_REPLY, PENDING_REPLY.replace(before, after)))
+
+
+def test_two_requests_to_wait_are_not_opposite_decisions():
+    assert not comparison(*_pair(PENDING_REPLY, PENDING_REPLY.replace('返事は待って', '返事をちょっと待って')))

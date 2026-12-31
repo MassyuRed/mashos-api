@@ -76,6 +76,9 @@ _DECLINE = re.compile(r'(?:(?:ごめん(?:なさい)?|今回は|今日は|今度
                       r'(?:行かない|行けない|行けません|やめとく|やめておく|見送ります|見送る|パス(?:します|する)?|遠慮します|'
                       r'(?:参加|出席)(?:できません|できない|しない|しません)|欠席(?:する|します))(?:よ|ね)?')
 _ACCEPT = re.compile(r'(?:私(?:も|は))?(?:行く|行きます|参加する|参加します|行こう|出席します)(?:よ|ね)?')
+# Requesting time to reply is itself a response, without accepting or
+# declining. Require the writer's own explicit, completed request.
+_WAIT_FOR_REPLY = re.compile(r'返事[はを](?:もう少し|少し|ちょっと)?待って(?:ください|ね)?')
 _REPORT_END = {'言っ': '言い', '断っ': '断り'}
 # A second clause must itself be a first-person offer to prepare something.
 # An unrestricted tail could instead retract or qualify the first clause.
@@ -104,6 +107,9 @@ def _quoted(text):
     if bool(inside) == bool(match['reason']):
         return
     reason = inside or match['reason']
+    waiting = (match['self'] and inside and match['verb'] not in ('言っ', '言い')
+               and _WAIT_FOR_REPLY.fullmatch(match['answer'])
+               and re.search(r'(?:出てい?ない|決まってい?ない|[分わ]からない|気になる|確認できてい?ない)$', inside))
     needs_subject = (inside or match['scene'] or match['time'] or match['offer_time'] or match['prefix']
                      or match['particle'] == 'って' or not re.fullmatch(_INVITER, match['from']))
     if needs_subject:
@@ -142,6 +148,10 @@ def _quoted(text):
         # The contraction of ～っていた still describes a past state.
         # Do not remove reported speech before it, e.g. ～って言ってた.
         condition = re.sub(r'ってた$', 'っていた', condition)
+        # 決まっていない is a negative continuous form, not reported speech.
+        # Keep the rest of the reason subject to the usual speaker checks.
+        if waiting:
+            condition = re.sub(r'決まってい?ない$', '未確定', condition)
         # A directly attributed answer can name a day or a time of day.
         # Only change the ambiguity check, never the quotation.
         if match['self'] and inside and (day := _CALENDAR_TOPIC.match(condition)):
@@ -166,11 +176,19 @@ def _quoted(text):
     if ((match['verb'] in {'言っ', '断っ'} and match['ending'] != 'た')
             or (match['verb'] in {'言い', '断り'} and match['ending'] != 'ました')):
         return
-    if not no and (not _accepts(words) or match['verb'].startswith('断')):
+    if no:
+        decision = 'decline'
+    elif match['verb'].startswith('断'):
+        return
+    elif _accepts(words):
+        decision = 'accept'
+    elif waiting:
+        decision = 'defer'
+    else:
         return
     reply = ('「' + match['words'] + '」' + match['particle']
              + _REPORT_END.get(match['verb'], match['verb']) + 'ました')
-    return activity, no, reply, text[:match.start('words') - 1] + reply + '。', match['from']
+    return activity, decision, reply, text[:match.start('words') - 1] + reply + '。', match['from']
 
 
 def _read(text):
@@ -194,7 +212,8 @@ def _read(text):
         return
     prefix = (topic + ('に' if action['answer'] else 'の')) if topic else ''
     reply = prefix + forms[1]
-    return topic, '断' in (action['inv'] or ''), reply, text[:match.start('reply')] + reply + '。', ''
+    decision = 'decline' if '断' in (action['inv'] or '') else 'accept'
+    return topic, decision, reply, text[:match.start('reply')] + reply + '。', ''
 
 
 def _same_inviter(first, second):

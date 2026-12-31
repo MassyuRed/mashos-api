@@ -402,6 +402,153 @@ def _additional(source, current, draft):
         return kept
 
 
+# Preserve a degree attached to the author's own predicate. Never transfer
+# it to a different predicate (e.g. 少しだけ歩けて、うれしい).
+_AMOUNT = r'(?:ほんの)?(?:少し|ちょっと)(?:だけ)?|とても|とっても|本当に|すごく|かなり'
+_EXPLICIT = re.compile(
+    r'(?P<scene>[^。！？、]{2,40}(?:て|で|たのが|たことが|たことは|たのは|たから))、?'
+    rf'(?P<amount>{_AMOUNT})(?P<feeling>(?:嬉|うれ|悲|寂|さび)し(?:い|かった)|(?:ほっと|安心)した|不安だった)')
+_INDIRECT = re.compile(
+    r'と言|って言|と聞|って聞|話して|と話|とのこと|による|らしい|でしょう|かも|だろう|ようだ|そうだ|'
+    r'っぽい|(?<![てで])みたい|なら|もし|なかった|じゃな|ではな|ない|なくて|でも|ものの|つもり|わけ|'
+    r'むしろ|どころか|違う|本当は|より|比べ|思った|思う|たぶん|はず|ふり|気がする|'
+    r'お前|君[はが]|彼[はが]|[父母姉妹兄弟娘][はがも]|(?:息子|友人|友達|先生|先輩|同僚|上司|さん|くん|ちゃん|様)[はがも]')
+_SHIFTED = re.compile(r'(?:に|へ)(?:と)?(?:変わ|変化|移[りっ]|切り替わ)|に変え|に代わ|消え|なくな|代わりに')
+
+
+# The writer can state a comparison even if the controls record just one
+# emotion. An unequal comparison must never be turned into equality.
+_COMPARISON = re.compile(
+    r'(?:(?:昨日|さっき|先週|今朝|この前|前)(?:まで)?は?'
+    r'(?P<earlier>楽しみ|期待|うれしさ|嬉しさ|不安|心配|緊張)(?:のほう|の方)?が'
+    r'(?:勝って(?:い)?た|強かった|大きかった)(?:のに|けど|けれど|が)、?)?'
+    r'(?P<now>今(?:日)?は|(?:時間|本番|当日|出発|約束の時間)が近づく(?:ほど|につれて))?、?'
+    r'(?:(?P<less>楽しみ|期待|うれしさ|嬉しさ|不安|心配|緊張)よりも?)?'
+    r'(?P<more>楽しみ|期待|うれしさ|嬉しさ|不安|心配|緊張)(?:のほう|の方)が'
+    r'(?:強い|大きい|勝っている|(?:強く|大きく)なってきた)')
+_STRONGER_MOOD = {'楽しみ': '喜び', '期待': '喜び', 'うれしさ': '喜び', '嬉しさ': '喜び',
+                  '不安': '不安', '心配': '不安', '緊張': '不安'}
+
+
+def _relative_feelings(lines, draft, mood):
+    comparison = _COMPARISON.fullmatch(lines[0])
+    if not comparison or not _WEIGHT.search(draft):
+        return None
+    other = comparison['less'] or comparison['earlier']
+    if (not other or _STRONGER_MOOD[other] == _STRONGER_MOOD[comparison['more']]
+            or _STRONGER_MOOD[comparison['more']] != mood
+            or not all(word in draft for word in (other, comparison['more']))
+            or re.search(r'(?:同じ(?:くらい|ぐらい|程度|強さ)|半々)(?:じゃ|では|でも|と(?:は|も))', draft)):
+        return None
+    opening = lines[0].replace('勝ってた', '勝っていた') + 'んですね。'
+    if len(lines) == 1:
+        return opening
+    continuing = re.fullmatch(r'((?:会い|話し|行き|参加し|やってみ|続け|伝え)たい)(?:の|気持ち)は変わってい?ないよ?', lines[1])
+    if continuing:
+        return opening + f'それでも、{continuing[1]}というお気持ちは変わらないんですね。'
+
+
+def _memo_reaction(current, draft):
+    """Read a complete statement before accepting a proposed causal link."""
+    memo = (current.get('memo') or '').strip().removesuffix('。')
+    event = current.get('memo_action') or ''
+    if (not memo or len(memo) > 95 or len(event) > 150 or len(draft) > 210
+            or len(current.get('emotions') or []) != 1 or _UNSAFE_TEXT.search(memo + event)
+            or _REGISTERED.search(memo.replace('自分で', ''))
+            or re.search('と書|って書|との話|と教|予想|想像|だったら|ときは|ことにする|もしも|仮に|って伝|かもしれ|気もする|と言わ', memo)
+            or re.search(r'[?？「」『』]|Emlis(?:も|は|には|まで)|私[はも]|わたし[はも]|[父母姉妹兄弟娘][はがも]|(?:相手|友人|友達|先生|先輩|同僚|上司|さん|くん|ちゃん|様)[はがも]', draft)):
+        return None
+    mood, = current['emotions']
+    lines = re.split(r'[。！!]+\s*', memo.rstrip('！!'))
+    if not 1 <= len(lines) <= 2:
+        return None
+    if not _INDIRECT.search(event) and _WEIGHT.search(draft):
+        if comparison := _relative_feelings(lines, draft, mood):
+            return comparison
+    if _INDIRECT.search(memo + ' ' + event):
+        return None
+    # For an isolated qualifier, keep speaker, tense and the rest of the
+    # sentence intact. Do not edit a quote, another person's reaction or a
+    # judgement about an object.
+    single = re.fullmatch(rf'({_AMOUNT})(、?)(うれしい|嬉しい|寂しい|悲しい|不安)', memo)
+    if single and not _MIND.search(event) and not re.search('Emlis|と言|と聞|[父母兄弟姉妹]|彼女|(?:さん|くん|様|友達|同僚|友人)の', draft):
+        own = single[3].replace('嬉', 'うれ')
+        if {'うれしい':'喜び', '寂しい':'悲しみ', '悲しい':'悲しみ', '不安':'不安'}[own] != mood:
+            return None
+        target = re.search(rf'({_AMOUNT})、?(?:{own.replace("うれ", "(?:嬉|うれ)")})(?=気持ち|のです|んです|ですね|と感じ)', draft)
+        if (target and target[1] != single[1] and len(_DEGREE.findall(draft.replace('ほんの少し','少し'))) == 1
+                and not re.search('あと|もう|さらに|より|もっと|だれ|誰|わけ|ではな|じゃな|くない|だろう|もし', draft)):
+            return draft[:target.start(1)] + single[1] + draft[target.end(1):]
+    if mood == '喜び' and len(lines) == 2:
+        # Still feeling X while starting to feel Y is not a transition X -> Y.
+        both = re.fullmatch(r'([^、]{0,20}まだ(?:ドキドキして(?:る|いる)|緊張して(?:る|いる)|不安だ|心配だ))'
+                            r'(?:けど|けれども?)、?([^、]{0,26}楽しみになってきた)', lines[-1])
+        if (both and re.fullmatch(r'[^。！？]{1,26}(?:したい|てみたい|でみたい)', lines[0])
+                and _SHIFTED.search(draft) and '楽しみ' in draft and 'まだ' not in draft
+                and not re.search(r'変わ|変化|消え|なくな|もし|だったら|かもしれ', memo)):
+            ongoing = re.sub('してる$', 'している', both[1])
+            return f'{ongoing}けれど、{both[2]}んですね。「{lines[0]}」というお気持ちも伝わってきました。'
+        # A scope word belongs to the activity it actually qualifies.
+        # Watching or reading to the end does not establish full mastery.
+        ability = re.fullmatch(r'(?:自分で|ひとりで|一人で)(聞き取れた|読めた|解けた|弾けた|書けた|訳せた)', lines[0])
+        if (ability and re.fullmatch(r'[^、]{0,30}最後まで(?:(?:見|練習し|続け)(?:てい?た|た)|読ん(?:でい?た|だ)|(?:聞|聴)い(?:てい?た|た))', lines[1])
+                and '最後まで' + ability[1] in draft and '最後まで' + ability[1] not in event
+                and '自分で' not in lines[1] and ability[1] not in lines[1]):
+            detail = re.sub('てた$', 'ていた', lines[1])
+            exclamation = '！' if memo.startswith(lines[0] + '！') else ''
+            return f'{detail}んですね。「{lines[0]}{exclamation}」のひと言に、Emlisまでうれしくなりました。'
+    if len(lines) == 2 and not (re.fullmatch(r'(?:先週|昨日|前回|先月)は楽しかった', lines[0])
+                                and lines[1].startswith(('今日', '今回', '今朝'))):
+        return None
+    claim = _EXPLICIT.fullmatch(lines[-1])
+    if (not claim or _MIND.search(claim['scene']) or _DEGREE.search(claim['scene'])
+            or _LINK.search(memo) or _LINK.search(event) or _MIND.search(event)
+            or re.search(r'かもしれ|たら|なんて|それ|そのこと|あれ|これ|自分で|けど|けれど|のに', claim['scene'])):
+        return None
+    feeling, amount = claim['feeling'], claim['amount']
+    root = feeling.replace('嬉', 'うれ')[:2]
+    expected = {'うれ': '喜び', '悲し': '悲しみ', '寂し': '悲しみ', 'さび': '悲しみ',
+                '安心': '平穏', 'ほっ': '平穏', '不安': '不安'}[root]
+    if expected != mood:
+        return None
+    normalized = draft.replace('嬉', 'うれ')
+    # A listener's evaluation of an event or a modifier of a different
+    # noun is not the writer's predicate (うれしいことですね, うれしい知らせ).
+    forms = {
+        'うれ': r'うれし(?:かった|い)', '悲し': r'悲し(?:かった|い)',
+        '寂し': r'寂し(?:かった|い)', 'さび': r'さびし(?:かった|い)',
+        '安心': r'安心(?:した|できた|できまし|しまし)', 'ほっ': r'ほっと(?:した|できた|できまし|しまし)',
+        '不安': r'不安(?:だった|でした|な)',
+    }
+    reported = re.search(rf'(?P<amount>{_AMOUNT})?{forms[root]}(?=ん|の|です|ですね|気持ち|時間|と|た|[。、])', normalized)
+    # A restatement is not required. Intervene only on a changed degree,
+    # an invented time or cause, or an explicit reduction to generic calm.
+    event_words = _anchors(event) - _anchors(memo)
+    attached = any(word in draft and word not in memo for word in event_words) and bool(
+        re.search(r'つなが|繋が|ながら|道中|車の中|時間を過ご|してまで|気持ちで|感じながら|あえて|おかげ|穏やか', draft))
+    expanded = mood == '喜び' and re.search(r'(?:とても|本当に|すごく)大きな喜び', draft)
+    if not (attached or expanded or (reported and reported['amount'] != amount)
+            or mood == '平穏' and not reported and re.search('安らぎ|穏やか|心が軽', draft)):
+        return None
+    if len(lines) == 2:
+        if mood != '喜び':
+            return None
+        return _acknowledge(lines[0]) + f'{lines[1]}と伺って、Emlisもうれしいです。'
+    if mood == '喜び' and claim['scene'].endswith(('たのが', 'たことが')):
+        scene = re.sub(r'(?:のが|ことが)$', '', claim['scene'])
+        return f'{scene}んですね。{amount}{feeling}というお気持ちが伝わってきました。'
+    return _acknowledge(lines[-1])
+
+
+def _action_gaps_only(entry):
+    ids = {f['field_path']: f.get('field') for f in entry['active_fields']}
+    return (set(ids) == {'memo_action', 'memo'} and all(type(i) is int for i in ids.values())
+            and ids['memo_action'] != ids['memo'] and bool(entry.get('unknowns'))
+            and all(g.get('reason') in ('NOT_ESTABLISHED_FROM_SOURCE', 'UNSUPPORTED_OR_UNCERTAIN_SOURCE_SCOPE')
+                    and g.get('parts') and all(part.get('field') == ids['memo_action'] for part in g['parts'])
+                    for g in entry['unknowns']))
+
+
 def _intensity(current, draft):
     # A slider is not a verbatim account of how much one detail mattered.
     # Match only a complete feeling word outside quoted dialogue. Never
@@ -450,13 +597,14 @@ def _intensity(current, draft):
 
 
 def _focused(request, current, draft):
-    # The quoted-feeling writer has a different contract. Only an explicitly
-    # written purpose may supply the object, keeping the literal prefix.
+    # Verify both fields and their provenance before considering the two
+    # narrower paths: action-only uncertainty and a required literal prefix.
     from .natural_reply import INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
     if not request.writer_material_json or request.eius_reread:
         return None
     writer = json.loads(request.writer_material_json)
-    if (writer.get('source_context_version') != INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
+    version = writer.get('source_context_version')
+    if (version not in (None, 'bound_field_and_answer_context.v1', INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION)
             or len(writer.get('records') or ()) != 1 or writer.get('user_frame_feedback')):
         return None
     entry = writer['records'][0]
@@ -467,21 +615,34 @@ def _focused(request, current, draft):
     fields = {f['field_path']: f['text'] for f in entry['active_fields'] if f['source_role'] == 'ORIGINAL_INPUT'}
     if len(fields) != len(entry['active_fields']) or not fields.get('memo') or any((current.get(k) or '') != fields.get(k, '') for k in ('memo', 'memo_action')):
         return None
+    if version != INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION:
+        duties = entry.get('source_duties') or {}
+        action_id = next((f.get('field') for f in entry['active_fields'] if f['field_path'] == 'memo_action'), None)
+        # Do not use the action to write a reply when only its meaning
+        # remains unresolved. A literal, complete memo can stand alone.
+        if (writer.get('schema_version') == 'source_grounded_active_meaning.v1'
+                and entry.get('meaning_state') == 'GENERATED' and _action_gaps_only(entry)
+                and duties.get('schema_version') == 'analysis.semantic-source-duties.v1'
+                and duties.get('interpretation_status') == 'UNASSESSED' and duties.get('written_relations') == []
+                and duties.get('claims') and all(c.get('field') == action_id for c in duties['claims'])
+                and not writer.get('initial_observation_follow')
+                and len(current.get('emotion_details') or []) == 1
+                and current['emotion_details'][0].get('strength') in ('weak', 'medium', 'strong')
+                and current.get('emotions') == [current['emotion_details'][0].get('type')]):
+            changed = _memo_reaction(current, draft) if _EXPLICIT.fullmatch(fields['memo'].removesuffix('。')) else None
+            if changed and changed != draft:
+                return _checked(changed, current)
+        return None
     memo = fields['memo']
     focus = writer.get('initial_observation_follow') or {}
     excerpt = focus.get('excerpt') or ''
     if not excerpt or not draft.startswith('「' + excerpt + '」\n\n') or not memo.endswith(excerpt):
         return None
-    if gaps := entry.get('unknowns'):
+    if entry.get('unknowns'):
         # Unknown actor/scene information in a separate action cannot
         # support a claim. Permit ONLY a literal memo-based follow-up when
         # every unknown span belongs exclusively to the other input field.
-        ids = {f['field_path']: f.get('field') for f in entry['active_fields']}
-        if (set(ids) != {'memo_action', 'memo'} or len(set(ids.values())) != 2
-                or not all(type(i) is int for i in ids.values()) or focus.get('kind') != '対象'
-                or not all(g.get('reason') in ('NOT_ESTABLISHED_FROM_SOURCE', 'UNSUPPORTED_OR_UNCERTAIN_SOURCE_SCOPE')
-                           and g.get('parts') and all(span.get('field') == ids['memo_action'] for span in g['parts'])
-                           for g in gaps)):
+        if focus.get('kind') != '対象' or not _action_gaps_only(entry):
             return None
         prefix = '「' + excerpt + '」\n\n'
         heard = quoted_reaction(current, focus, draft[len(prefix):])
@@ -521,7 +682,7 @@ def review(request, draft):
     from .receiving_news import read as received_event
     if received_event(current):
         return None
-    changed = read_scene(current, draft)
+    changed = _memo_reaction(current, draft) or read_scene(current, draft)
     if not changed and all(d.get('strength') == 'medium' for d in current['emotion_details']):
         changed = _separate(current, draft)
     changed = changed or _intensity(current, draft)
