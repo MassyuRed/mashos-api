@@ -175,3 +175,27 @@ def test_assigned_speech_keeps_the_event_and_each_emotion_strength(positive, neg
     scale = {'strong':'とても','medium':'','weak':'少し'}
     answer = f"発表を任されて{scale[positive]}うれしい一方で、準備が間に合うか{scale[negative]}不安なんですね。"
     assert attribution.review(req, answer) is None
+
+
+@pytest.mark.parametrize('where', [0, 2])
+@pytest.mark.parametrize('comparison', ['同じくらい', '等しく', '半々'])
+def test_two_selected_values_are_not_an_authored_comparison(where, comparison):
+    lines = ['次の遠足が楽しみ', '遅れそうで不安もある']
+    lines.insert(where, '同級生が「自分は不安」と言っていた')
+    record = dict(memo='。'.join(lines), memo_action='帽子を買った。', emotions=['喜び', '不安'])
+    guess = f'楽しみと不安が{comparison}あるんですね。相手の言葉に気持ちが重なったのでしょう。'
+    corrected = attribution._separate(record, guess)
+    assert '遠足が楽しみ' in corrected and '遅れそうで不安もある' in corrected
+    assert comparison not in corrected and '重な' not in corrected
+    record['memo'] = record['memo'].replace('不安もある', '不安も同じくらいある')
+    assert attribution._separate(record, guess) is None
+
+
+def test_report_is_not_the_time_or_cause_of_authored_joy():
+    action = '口座を確認した。'
+    memo = '講師が「よくできたね」と言ってくれた。私が嬉しかったのは、ようやく自分で曲を書けたこと。'
+    draft = '講師に言われたときに、曲を書けたことが嬉しかったのですね。'
+    fixed = attribution.review(_request(memo, action), draft)
+    assert '自分で曲を書けた' in fixed and '言われ' not in fixed
+    linked = 'ようやく自分で曲を書けた。講師が「よくできたね」と言ってくれたことが嬉しかった。'
+    assert attribution.review(_request(linked, action), '講師の言葉が嬉しかったのですね。') is None
