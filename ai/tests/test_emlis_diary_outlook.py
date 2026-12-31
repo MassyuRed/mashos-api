@@ -87,3 +87,26 @@ def test_a_written_reason_is_supported_but_a_prediction_can_still_be_wrong():
     assert review(req, '練習した分だけ上達して、嬉しかったですね。') is None
     fixed = review(req, '来週も楽しみですね。')
     assert '練習した分だけ上達してうれしい' in fixed and '楽しみ' not in fixed
+
+
+@pytest.mark.parametrize('plan', ['明日は一本織ってみる', '来週は別の色も使ってみよう', '今度は人前で弾いてみる'])
+def test_planning_to_try_something_does_not_mean_excitement(plan):
+    opening = '初めて自分で完成させられたのですね。すっごくうれしい気持ちが伝わります。'
+    memo = '初めて自分で完成させられたことがすっごくうれしい。' + plan + '。'
+    req = _request(memo, '練習した。', degree='strong')
+    end = plan + 'という、次への楽しみも感じられますね。'
+    assert review(req, opening + end) == opening
+    assert review(req, opening) is None
+    assert review(req, opening + plan + 'のですね。') is None
+    assert review(req, opening.replace('すっごく', '') + end) is None
+    assert review(_request(memo, '次も楽しみ。', degree='strong'), opening + end) is None
+    assert review(_request(memo + 'それが楽しみ。', '練習した。', degree='strong'), opening + end) is None
+
+
+def test_completed_act_keeps_ability_and_intensity():
+    req = _request('初めて自分の手で糸を張れたことがすっごくうれしい。明日は試しに一本織ってみる。',
+                   '織り機を借りた。', degree='strong')
+    opening = '初めて自分の手で糸を張ることができたのですね。すっごくうれしい気持ちが伝わります。'
+    tail = '明日は試しに一本織ってみるという、次への楽しみも感じられますね。'
+    assert review(req, opening + tail) == opening
+    assert review(req, opening.replace('張る', '切る') + tail) is None

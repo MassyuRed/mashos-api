@@ -582,7 +582,7 @@ def _result_before_outlook(current, draft):
             or re.search(r'かもしれ|ならいい|みたい|によると|そうだって|って聞|と言|って言|らしい|だろう|'
                          r'かどうか|未定|つもり|のに|だけど違|本当は|わけ|ふり|なんて|なんか違|と思|ではな|じゃな|'
                          r'怖|不安|気が重|残念|さびし|寂し|心配|嫌|苦手|悲し|悔し|困っ|怒っ', raw)
-            or _REGISTERED.search(raw.replace('自分で', ''))
+            or _REGISTERED.search(raw.replace('自分で', '').replace('自分の手で', ''))
             or re.search(r'母|父|(?:息子|娘|彼|親友|後輩|妻|夫|上司|子ども|子供|さん|くん|ちゃん)[がはも]|自分では', raw)):
         return None
     # When the writer gives a cause explicitly, retain the supported
@@ -599,6 +599,28 @@ def _result_before_outlook(current, draft):
         return closing[0]
     lines = [x.strip() for x in _STOP.split(memo) if x.strip()]
     if not 1 <= len(lines) <= 3:
+        return None
+    # A writer can say what they will try next without saying how they
+    # feel about it. Keep the opening only when it carries both the
+    # completed act and the exact degree of feeling that was reported.
+    if (len(lines) == 2 and 2 <= len(closing) <= 3 and _WHEN.match(lines[1])
+            and re.fullmatch(r'[^。、]{3,42}[てで]み(?:る|よう)', lines[1])
+            and not _MIND.search(lines[1]) and not _INDIRECT.search(raw.replace('自分で', ''))
+            and not _LINK.search(raw) and not _MIND.search(event)
+            and (act := _OWN_RESULT.fullmatch(lines[0]))
+            and not _MIND.search(act['scene'])
+            and (act['feeling'].endswith('した') == (current['emotions'] == ['平穏']))
+            and re.fullmatch(re.escape(lines[1]) + r'(?:という|との)、?(?:次への|新たな)?楽しみ(?:も|が)感じられますね。', closing[-1])):
+        opening = draft.removesuffix(closing[-1]).rstrip()
+        subject = re.sub(r'(?:たことが|たのが|て|で)$', '', act['scene'])
+        # Keep the same act when the speaker used a potential verb
+        # and the draft expressed that ability with ことができた.
+        expanded = subject[:-1] + 'ることができた' if subject.endswith('れ') else ''
+        if (len(subject) >= 3 and (subject in opening or (expanded and expanded in opening))
+                and (act['degree'] or '') + act['feeling'] in opening
+                and not _ANTICIPATION.search(opening) and _WHEN.match(lines[1])[0] not in opening):
+            return opening
+    if '自分の手で' in raw:
         return None
     # Only use whole clauses, never a guess embedded in somebody's account.
     outlook = None
