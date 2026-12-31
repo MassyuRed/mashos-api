@@ -535,6 +535,7 @@ class NaturalReplyInput:
     brief_free_turn: bool = False
     diary_attention: bool = False
     regenerate_initial: bool = False
+    account_scope: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -12527,6 +12528,12 @@ def _brief_free_messages(request, messages):
 
 
 def build_natural_reply_messages(request, *, correction_target_context=False):
+    if request.account_scope:
+        from .diary_accounts import project
+        if (not request.diary_attention or request.meaning_profile != ACTIVE_MEANING_PROFILE
+                or correction_target_context or not (messages := project(request))):
+            raise NaturalReplyError('natural_reply_writer_identity_changed')
+        return messages
     if request.eius_reread:
         # The AI excerpt is an object of discussion, never a human assertion.
         messages = _recipient_messages(request, correction_target_context=True)
