@@ -180,17 +180,66 @@ def _two_turns(lines, event, draft):
     return f'{speaker}の「{heard[1]}」に、ご自身は「{said[1]}」と答えたんですね。'
 
 
+_WEIGHT = re.compile(r'同じ(?:くらい|ぐらい|程度|強さ)|等しく|半々|同程度|同じだけ|同じほど|同等|五分五分')
+_DOMINANT = re.compile(r'(?:の)?(?:ほう|方)が(?:強|大き|重)|(?:が|のほうが)勝|よりも?強|圧倒的')
+_SAID = re.compile(r'[^「『」』]{0,32}[がは]「[^「」]{1,50}」(?:って|と)(?:話|言|教え|伝え|笑).{1,10}')
+_CONTRAST = re.compile(
+    r'(?:私[がは]|僕[がは]|自分[がは]|わたし[がは])?'
+    r'((?:今日|昨日|今朝|今回|一番|特に)?(?:うれし|嬉し|悲し|寂し|悔し|怖)かったのは)、?(.{2,50}こと)(?:だった|です)?')
+
+
+def _emphasis(lines, draft, current):
+    """A marked focus or comparison takes precedence over an inferred link.
+
+    A report, even after the writer's own words, is not a trigger unless
+    the author presents it as one. Likewise equal UI intensities do not
+    constitute an authored comparison of two feelings.
+    """
+    if len(lines) not in (2, 3):
+        return None
+    source = ''.join(lines)
+    if re.search('実は違|じゃなく|ではなく|のでは|冗談|とはいえ|という話|人づて|はず|でしょうか|なんて', source):
+        return None
+    if len(lines) == 2 and (focus := _CONTRAST.fullmatch(lines[1])):
+        direct = _SAID.fullmatch(lines[0])
+        extra = re.search('どちらも|両方|二つとも|どれも|どっちも|もまた|達成感', draft)
+        attachment = direct and re.search('とき|時に|聞いて|もらって|くれて|言われ|おかげ|の言葉|きっかけ|ことで|くれたこと', draft)
+        if (not (attachment or extra) or _UNCERTAIN.search(focus[2]) or _REGISTERED.search(focus[2].replace('自分で', ''))
+                or re.search('と、|両方|二つ|どちらも|どっちも|それぞれ|[「『]|それ|ことだったと', focus[2])
+                or re.search('伝え|聞い|言っ|くれた', focus[2])):
+            return None
+        return f'{focus[1]}、{focus[2]}だったんですね。'
+    if set(current.get('emotions', ())) != {'喜び', '不安'} or _WEIGHT.search(source):
+        return None
+    # Any authored comparison and purpose belong to the same speaker.
+    # Keep them, even if the provider only mentions coexistence.
+    if (len(lines) == 2 and _DOMINANT.search(lines[0]) and not _DOMINANT.search(draft)
+            and len(source) < 82 and not _REGISTERED.search(source) and not re.search('[「『]|なら|らしい|と聞', source)
+            and re.search(r'(?:楽しみ|うれしい|嬉しい).{1,30}(?:不安|心配).{0,8}(?:強|大き)かった$', lines[0])
+            and re.fullmatch(r'.{2,22}たくて、?[^、]{2,28}た', lines[1])
+            and _anchors(current.get('memo_action') or '') & _anchors(lines[1])):
+        return lines[0] + 'んですね。' + lines[1] + 'と伺いました。'
+    if len(lines) != 3 or not _WEIGHT.search(draft) or _DOMINANT.search(source):
+        return None
+    turns = [i for i, s in enumerate(lines) if _SAID.fullmatch(s)]
+    if len(turns) != 1 or turns[0] not in (0, 2):
+        return None
+    own = lines[1:] if turns[0] == 0 else lines[:2]
+    if (re.search('言葉|その話|聞いて|言われ|おかげ|自分も|私も|僕も|[「『]', ''.join(own))
+            or _REGISTERED.search(''.join(own)) or any(len(x) > 36 for x in own)):
+        return None
+    positive = next((x for x in own if re.fullmatch(r'.{2,28}が(?:楽しみ|うれしい|嬉しい)', x)), None)
+    worry = next((x for x in own if re.fullmatch(r'.{2,30}(?:不安|心配)(?:もある|もあるんだ|がある|だ)?', x)), None)
+    if positive and worry and (tail := _acknowledge(worry.removesuffix('だ'))):
+        return positive + ('で、' if positive.endswith('楽しみ') else '一方で、') + tail
+
+
 def _marked_focus(lines, event, draft):
     """When the writer specifies what mattered, do not extend it to a list."""
     if (len(lines) != 2 or any(len(x) > 52 or _UNCERTAIN.search(x) for x in lines)
             or re.search('と聞|と言|けれど|本当は|だけど|とはいえ|のでは|だそう|なんて|なかった|じゃない|わけ', ''.join(lines))):
         return None
     context, focus = lines
-    named = re.fullmatch(r'((?:今日|昨日|今朝|今回|一番|特に)?(?:うれし|嬉し|悲し|寂し|悔し|怖)かったのは)、?(.{2,36}こと)', focus)
-    if (named and re.search('両方|二つとも|どちらも|どれも|どっちも|もまた|達成感', draft)
-            and not _REGISTERED.search(focus.replace('自分で', ''))
-            and not re.search('と、|両方|二つ|どちらも|どっちも|それぞれ', focus)):
-        return f'{named[1]}、{named[2]}だったんですね。'
     if (not _unlinked(event, context + focus) or not any(_joins(x, _anchors(event)) for x in _clean_sentences(draft))
             or not re.search(r'(?:時間|ひととき|ながら|日常|大切に過ご|感じながら|抱え)', draft)):
         return None
@@ -216,6 +265,8 @@ def _separate(current, draft):
     lines = [s.strip() for s in _STOP.split(memo) if s.strip()]
     if not lines or len(lines) > 3:
         return None
+    if emphasis := _emphasis(lines, draft, current):
+        return emphasis
     if re.search('[「」『』]', raw):
         return _voices(lines, draft) or _two_turns(lines, event, draft)
     if focus := _marked_focus(lines, event, draft):
