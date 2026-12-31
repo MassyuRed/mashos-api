@@ -421,7 +421,16 @@ _GENERIC_PARTICIPANT = re.compile(
     r'親類|従兄弟|従姉妹|知り合い|幼馴染|幼なじみ|コーチ|恩師|担任|生徒|お隣|近所|スタッフ|店主|管理人|誰|だれ|みな|みなさん|皆|相手|人|[一二三四五六七八九十何]+人|ふたり|子|親子|今|ひとり|あの人|この人|その人|あなた|きみ|君|友|だれか|わたしたち|ぼくら|こどもたち|どこ|ここ|そこ|あそこ|どなた|お(?:ば|じ|にい|ねえ)(?:さん|ちゃん)')
 
 
-def _ordinary_help(label, action):
+def _ordinary_help(match, action):
+    label = match['label']
+    # The も inside 背もたれ is not a topic boundary. Check the whole
+    # noun in both parsers; the same predicate can have a human subject.
+    if (match.string[:match.end('label')].endswith('背もたれ')
+            and re.match(r'(?:腰|背中|体|身体|上半身)を(?:そっと|しっかり)?支え', action)):
+        return True
+    if (label in ('電池', '充電', 'バッテリー', '乾電池')
+            and re.fullmatch(r'(?:最後まで|一日中|一日|朝まで|夜まで|帰るまで|長く)持っ(?:てくれ[たてる])?', action)):
+        return True
     # Both participant readers can match the same favour. Keep their
     # reading of occupations and figurative support consistent. A song
     # encouraging someone does not excuse a different named helper.
@@ -469,7 +478,7 @@ def _named_participant(compact, text):
         if _GENERIC_PARTICIPANT.fullmatch(label):
             continue
         role = match['role']
-        if role.startswith(('が', 'は', 'も')) and 'くれ' in role and _ordinary_help(label, role[1:]):
+        if role.startswith(('が', 'は', 'も')) and 'くれ' in role and _ordinary_help(match, role[1:]):
             continue
         if role.startswith(('の代わりに', 'と半分ずつ', 'と山分け', 'と折半', 'は')) and _TASK_OR_OCCASION.fullmatch(label):
             continue
@@ -539,7 +548,7 @@ _SHARED_MEMORY = re.compile(
 _THEN_AND_NOW = re.compile(
     r'(?:あの頃|昔|以前|当時)は[^。、!?]{1,14}(?:た|だった)(?:のに|けど|が)今は')
 _OWNER_CONTEXT = re.compile(
-    r'(?:を|も|は)(?:そっと|本人に|直接)?(?:借り|返[しすせ]|渡[しす]|届け|預か|拾[っう]|探[しす])'
+    r'(?:を|も|は)(?:そっと|本人に|直接)?(?:借り|返[しすせ]|渡[しすせ]|届け|預か|拾[っう]|探[しす])'
     r'|持ち主|取りに来|置き忘れ|(?:顔|声|言葉|約束|仕草|会話)を思い出[しす]|会[うえっい]|一緒に|二人で|並んで|'
     r'言い合い|けんか|喧嘩|仲直り|謝[っりる]|ごめん|連絡し|書き込[みん]|筆跡|手書き|走り書き')
 _EFFECT_DESCRIPTION = re.compile(
@@ -625,7 +634,7 @@ _PERSONAL_GESTURE = re.compile(
 _STAYED_NEARBY = re.compile(
     rf'{_CAREFULLY}?(?:隣|となり|横|そば|側)で(?:ずっと|静かに|黙って)?(?:待っ|待ってい|見守っ|見守ってい)')
 _CARRIED = re.compile(
-    rf'(?:(?:袋|荷物|荷|鞄|かばん|バッグ|箱|リュック|傘|スーツケース)を{_CAREFULLY}?持っ'
+    rf'(?:(?:袋|荷物|荷|鞄|かばん|バッグ|箱|リュック|傘|スーツケース)を(?:{_CAREFULLY}|半分(?:ずつ)?)?持っ'
     rf'|(?:脚立|はしご|梯子|自転車|椅子|ドア|扉|作業台)を{_CAREFULLY}?(?:押さえ|支え)'
     rf'|(?:傘|かさ)を{_CAREFULLY}?(?:差し掛け|差しかけ|さしかけ|差し出し)'
     rf'|(?:帽子|ぼうし)を{_CAREFULLY}?かぶせ)$')
@@ -672,29 +681,29 @@ _ITEM_OR_FAVOUR = re.compile(
     rf'(?:手縫い|手編み|傷だらけ|しま模様|縞模様|水玉)の|{_EFFECT_QUALIFIER})'
     rf'(?:(?:[赤青黄緑紫白黒紺銀金革絹布木]|焦げ茶|手編み|水玉|おそろい)の|小さな|大きな|{_EFFECT_QUALIFIER})?'
     rf'(?:[一-龥]{{1,3}}帽|長靴|グラブ|グローブ|ラケット|スニーカー|ランドセル|スカーフ|宝箱|万年筆|封筒|便箋|ポーチ|トートバッグ|'
-    rf'長財布|小銭入れ|箱|指輪|湯のみ|{_PERSONAL_EFFECT}))')
+    rf'長財布|小銭入れ|ベルト|箱|指輪|湯のみ|{_PERSONAL_EFFECT}))')
 _HANDOFF_OR_RECOLLECTION = re.compile(
-    r'^[をもは](?:本人に|直接|そっと)?(?:借り|返[しすせ]|渡[しす]|届け|預か|拾っ)'
+    r'^[をもは](?:本人に|直接|そっと)?(?:借り|返[しすせ]|渡[しすせ]|届け|預か|拾っ)'
     rf'|(?:一緒に|二人で|ふたりで|肩を寄せ|手をつな|手を繋|並んで|{_CARE_SUBJECT}と)[^。!?]{{0,18}}(?:思い出|懐かし|たくな)'
     rf'|{_CARE_SUBJECT}の(?:こと|事)を思い出'
     r'|(?:顔|笑い声|声|言葉|約束|仕草|会話)(?:を思い出|が懐かし)'
     r'|思い出[しす][^。!?]{0,14}また(?:話し|会い|遊び)た')
 
 
-_SEASON = re.compile(r'真[夏冬]|[初晩][春夏秋冬]')
+_SEASON = re.compile(r'真[夏冬]|[初晩][春夏秋冬]|[小初深]雪')
 
 
 def _named_owner_or_helper(match):
     label = match['label']
-    if len(label) == 2 and (not _SHORT_OWNER.fullmatch(label) or _EFFECT_DESCRIPTION.fullmatch(label)):
-        return False
     if _SEASON.fullmatch(label):
-        # The season may also be a given name. Only a transfer of the
+        # A weather or season word may also be a given name. Only a transfer of the
         # described possession, not a recollection or a starting date,
         # supports the personal reading here.
         return (match.string[match.end('label')] == 'の'
-                and bool(re.match(r'[をもは](?:本人に|直接|そっと)?(?:借り|返[しすせ]|渡[しす]|届け|預か)',
+                and bool(re.match(r'[をもは](?:本人に|直接|そっと)?(?:借り|返[しすせ]|渡[しすせ]|届け|預か)',
                                   match.string[match.end():match.end() + 12])))
+    if len(label) == 2 and (not _SHORT_OWNER.fullmatch(label) or _EFFECT_DESCRIPTION.fullmatch(label)):
+        return False
     if ((match['personal'] or match['task']) and label in ('急', '別', '先', '次', '一緒', '近所', '親切')):
         return False
     if match['personal'] and label in _NATURE_OR_PERSON:
@@ -769,7 +778,7 @@ def _named_helper_or_sender(text):
         if (_GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label)
                 or _ANONYMOUS_CONTACT.fullmatch(label)):
             continue
-        if match['help'] and not match['title'] and _ordinary_help(label, match['help']):
+        if match['help'] and not match['title'] and _ordinary_help(match, match['help']):
             continue
         # After a clause boundary 君 can be a pronoun rather than an
         # honorific attached to the end of the preceding predicate.
