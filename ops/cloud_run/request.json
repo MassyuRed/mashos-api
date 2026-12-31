@@ -1,4 +1,8 @@
 {
-  "serial": 826,
-  "action": "inspect"
+  "serial": 827,
+  "action": "publish",
+  "sources": {
+    "worker": "2cc33c2f70ed3d64da3240c1458f88190e576013",
+    "api": "a6799a750618b613369e26369b92ecff17c779d9"
+  }
 }
