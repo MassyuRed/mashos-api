@@ -40,18 +40,18 @@ def _web_access_flags(app: Optional[FastAPI]) -> Dict[str, bool]:
     # Site announcement only. Account eligibility and current Stripe price
     # still require authenticated billing status and checkout validation.
     plus_sales = False
-    if public_access is True:
+    registration = os.getenv("EMLIS_WEB_REGISTRATION_ENABLED", "true") == "true"
+    if public_access is True or (public_access is False and registration
+                                 and os.getenv("EMLIS_STRIPE_EARLY_PLUS_ENABLED") == "true"):
         from api_stripe_web import checkout_price_id, settings
         from emlis_private_access import WEB_ORIGIN
 
         config = settings()
         plus_sales = bool(config and config.livemode and config.origin == WEB_ORIGIN
                           and checkout_price_id(config, "plus"))
-    # Registration can be opened for the Free early release independently of
-    # the public homepage and paid checkout. An explicit false can close it.
-    registration = os.getenv("EMLIS_WEB_REGISTRATION_ENABLED", "true") == "true"
+    # Capability marker for the operator's preflight, not an offer or entitlement.
     return {"public_access_enabled": public_access, "web_plus_sales_enabled": plus_sales,
-            "web_registration_enabled": registration}
+            "web_registration_enabled": registration, "web_plus_early_supported": True}
 
 
 def _feature_flags(app: Optional[FastAPI] = None, *, piece_publication: bool = False) -> Dict[str, bool]:

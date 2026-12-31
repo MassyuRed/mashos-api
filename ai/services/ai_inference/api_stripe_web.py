@@ -245,10 +245,20 @@ async def available_price(config: StripeSettings, plan_code: PlanCode, price_id:
 def checkout_price_id(config: StripeSettings, plan_code: PlanCode) -> str | None:
     # Gate new offers and sessions only. Existing contracts, notifications,
     # management and cancellation continue to use the configured price IDs.
-    if production_api() and (not public_access_enabled() or (config.livemode and config.origin != WEB_ORIGIN)):
-        return None
     if not config.checkout_open or (plan_code == "premium" and not config.premium_checkout_open):
         return None
+    if production_api():
+        if config.livemode and config.origin != WEB_ORIGIN:
+            return None
+        if not public_access_enabled():
+            # Early Web registration and sales have separate controls. The
+            # private access middleware still verifies the signed-in user.
+            early_plus = (os.getenv("EMLIS_STRIPE_EARLY_PLUS_ENABLED") == "true"
+                          and os.getenv("EMLIS_WEB_REGISTRATION_ENABLED", "true") == "true"
+                          and os.getenv("EMLIS_PUBLIC_ACCESS_ENABLED", "false") == "false"
+                          and config.livemode and plan_code == "plus" and not config.premium_checkout_open)
+            if not early_plus:
+                return None
     return config.price_for(plan_code)
 
 
