@@ -68,6 +68,13 @@ class TestBilling(unittest.TestCase):
         if url == base + "/app/bootstrap":
             self.assertEqual((method, headers), ("GET", {}))
             flags = {} if self.problem == "old-api" else {"public_access_enabled": B["access"](self.doc)}
+            if flags:
+                flags.update(web_registration_enabled=True, web_plus_early_supported=True,
+                             web_plus_sales_enabled=B["flags"](self.doc) != "closed"
+                             and (B["access"](self.doc) or B["early"](self.doc)))
+                flags.update(getattr(self, "override", {}))
+                if self.writes and self.problem == "sales-stale":
+                    flags["web_plus_sales_enabled"] = False
             return 200, result, json.dumps({"feature_flags": flags}).encode()
         if headers["Origin"] != B["SITE"]:
             return 403, result, b""
@@ -130,6 +137,82 @@ class TestBilling(unittest.TestCase):
         self.doc["template"]["containers"][0]["env"].remove(self.entry(B["ACCESS"]))
         self.assertEqual(self.doc["template"], before)
         self.assertEqual(len(self.writes), 2)
+
+    def test_start_early_plus_requires_closed_app_and_checkout(self):
+        with self.assertRaisesRegex(B["Stop"], "early-access-required"):
+            self.execute("start-early-plus")
+        self.entry(B["ACCESS"])["value"] = "false"
+        self.entry(B["SWITCHES"][0])["value"] = "true"
+        with self.assertRaisesRegex(B["Stop"], "wrong-starting-state"):
+            self.execute("start-early-plus")
+        self.assertFalse(self.writes)
+
+    def test_start_early_plus_and_stop_change_only_billing(self):
+        self.entry(B["ACCESS"])["value"] = "false"
+        original = deepcopy(self.doc["template"])
+        expected = deepcopy(original)
+        env = expected["containers"][0]["env"]
+        next(item for item in env if item["name"] == B["SWITCHES"][0])["value"] = "true"
+        env.append({"name": B["EARLY"], "value": "true"})
+        with patch.dict(B["confirm"].__globals__, getpass=lambda _: self.rows[PREFIX + "PLUS_PRICE_ID"]), \
+                patch("builtins.input", return_value="OPEN EARLY PLUS ONLY"):
+            self.execute("start-early-plus", B["confirm"])
+        self.assertEqual(self.doc["template"], expected)
+        self.assertIn("Emlis-VERIFIED early-plus", self.output.getvalue())
+        self.assertNotIn(self.rows[PREFIX + "PLUS_PRICE_ID"], self.output.getvalue())
+        self.execute("inspect")
+        self.assertNotIn("=CHECK", self.output.getvalue())
+        with self.assertRaisesRegex(B["Stop"], "early-access-required"):
+            self.execute("start-early-plus")
+        with self.assertRaisesRegex(B["Stop"], "open-app-first"):
+            self.execute("add-premium")
+        self.execute("stop")
+        self.assertEqual(self.doc["template"], original)
+        self.assertEqual(len(self.writes), 2)
+
+    def test_early_bootstrap_is_mandatory_and_checked_again(self):
+        self.entry(B["ACCESS"])["value"] = "false"
+        for key, bad in (("web_registration_enabled", False), ("public_access_enabled", True),
+                         ("web_plus_early_supported", None), ("web_plus_sales_enabled", True)):
+            with self.subTest(key=key), self.assertRaisesRegex(B["Stop"], "review-settings"):
+                self.override = {key: bad}
+                self.execute("start-early-plus")
+        self.override = {}
+        with self.assertRaisesRegex(B["Stop"], "concurrent-update"):
+            self.execute("start-early-plus", lambda *_: self.override.update(web_registration_enabled=False))
+        self.assertFalse(self.writes)
+        self.override = {}
+        self.problem = "sales-stale"
+        with self.assertRaisesRegex(B["Stop"], "inspect-before-retry"):
+            self.execute("start-early-plus")
+        self.assertEqual(len(self.writes), 1)
+        self.assertNotIn("Emlis-VERIFIED", self.output.getvalue())
+        self.execute("stop")
+        self.assertFalse(B["early"](self.doc))
+
+    def test_early_approval_is_specific_to_the_action_and_price(self):
+        self.entry(B["ACCESS"])["value"] = "false"
+        for phrase, price, reason in (("OPEN PLUS ONLY", "price_fixturePlus", "cancelled"),
+                                      ("OPEN EARLY PLUS ONLY", "price_other", "approved-price-mismatch")):
+            with patch.dict(B["confirm"].__globals__, getpass=lambda _: price), \
+                    patch("builtins.input", return_value=phrase), self.assertRaisesRegex(B["Stop"], reason):
+                self.execute("start-early-plus", B["confirm"])
+        self.assertFalse(self.writes)
+
+    def test_early_checkout_retains_live_checks_and_requires_valid_switches(self):
+        self.doc["template"]["containers"][0]["env"].remove(self.entry(B["ACCESS"]))
+        for key, bad in ((PREFIX + "MODE", "test"), ("MYMODEL_CORS_ORIGINS", "*"),
+                         (PREFIX + "WEB_ORIGIN", "https://other.invalid")):
+            with patch.dict(self.rows, {key: bad}), self.assertRaisesRegex(B["Stop"], "review-settings"):
+                self.execute("start-early-plus")
+        self.logging = "disabled"
+        with self.assertRaisesRegex(B["Stop"], "review-settings"):
+            self.execute("start-early-plus")
+        self.logging = "enabled"
+        self.doc["template"]["containers"][0]["env"].append({"name": B["EARLY"], "value": "unknown"})
+        with self.assertRaisesRegex(B["Stop"], "early-setting"):
+            self.execute("start-early-plus")
+        self.assertFalse(self.writes)
 
     def test_app_closure_never_silently_toggles_billing(self):
         self.execute("start-plus")

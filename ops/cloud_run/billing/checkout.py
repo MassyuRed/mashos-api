@@ -17,10 +17,12 @@ MANIFEST = "198d444578685e59aae7900dcc7063c976789f6fbe7d420619171601fa8e959e"
 SITE = "https://emlis.app"
 PREFIX = "EMLIS_STRIPE_"
 ACCESS = "EMLIS_PUBLIC_ACCESS_ENABLED"
+EARLY = PREFIX + "EARLY_PLUS_ENABLED"
 APP_ACTIONS = {"open-app": True, "close-app": False}
 SWITCHES = (PREFIX + "CHECKOUT_ENABLED", PREFIX + "PREMIUM_CHECKOUT_ENABLED")
 STATES = {"closed": ("false", "false"), "plus": ("true", "false"), "both": ("true", "true")}
-ACTIONS = {"start-plus": ("closed", "plus"), "add-premium": ("plus", "both")}
+ACTIONS = {"start-plus": ("closed", "plus"), "add-premium": ("plus", "both"),
+           "start-early-plus": ("closed", "early-plus")}
 # Only non-credential settings. Never read a key, hook signature secret or customer data.
 PUBLIC = {"MYMODEL_CORS_ORIGINS", *(PREFIX + s for s in (
     "WEB_ORIGIN", "MODE", "ENABLED", "ACCOUNT_DELETE_GUARD",
@@ -69,6 +71,15 @@ def access(service):
     return rows[0]["value"] == "true"
 
 
+def early(service):
+    rows = [row for row in service["template"]["containers"][0]["env"] if row["name"] == EARLY]
+    if not rows:
+        return False
+    check(len(rows) == 1 and set(rows[0]) == {"name", "value"}
+          and rows[0]["value"] in ("true", "false"), "early-setting")
+    return rows[0]["value"] == "true"
+
+
 def changed(service, state):
     body = {"name": service["name"], "etag": service["etag"],
             "template": {"containers": deepcopy(service["template"]["containers"])}}
@@ -78,6 +89,12 @@ def changed(service, state):
         env[:] = [item for item in env if item["name"] != ACCESS] + [row]
         check(access(body) is APP_ACTIONS[state] and flags(body) == flags(service), "access-patch")
         return body
+    if state in ("early-plus", "closed"):
+        env[:] = [item for item in env if item["name"] != EARLY]
+        if state == "early-plus":
+            check(not access(service) and not early(service) and flags(service) == "closed", "early-patch")
+            env.append({"name": EARLY, "value": "true"})
+            state = "plus"
     for row in env:
         if row["name"] in SWITCHES:
             row["value"] = STATES[state][SWITCHES.index(row["name"])]
@@ -136,14 +153,19 @@ def checks(api, values):
     }
 
 
-def anonymous_checks(api, config, enabled, *, bootstrap_only=False):
+def anonymous_checks(api, config, enabled, *, bootstrap_only=False, early_sales=None):
     # Only GET and OPTIONS. No cloud authorization, data, customer or Checkout request.
     base = api["origin"](config)
     fetch = api["anonymous"]
     code, headers, data = fetch(base + "/app/bootstrap", "GET", {})
     check(code == 200 and "location" not in headers and isinstance(json.loads(data).get("feature_flags"), dict),
           "bootstrap")
-    matches = json.loads(data)["feature_flags"].get("public_access_enabled") is enabled
+    features = json.loads(data)["feature_flags"]
+    matches = features.get("public_access_enabled") is enabled
+    if early_sales is not None:
+        matches = (matches and not enabled and features.get("web_registration_enabled") is True
+                   and features.get("web_plus_early_supported") is True
+                   and features.get("web_plus_sales_enabled") is early_sales)
     if bootstrap_only:
         return matches
     for site, allowed in ((SITE, True), ("https://outside.invalid", False)):
@@ -181,7 +203,10 @@ def inspect(api, query, config, action):
     logging, _, (api_state, *_) = api["G"]["inspect"](query, config)
     check((doc["uid"], doc["etag"]) == (api_state["uid"], api_state["etag"]), "concurrent-update")
     result["request_log_exclusion"] = logging == "enabled"
-    result["api_access_matches"] = anonymous_checks(api, config, enabled)
+    early_sales = None
+    if action == "start-early-plus" or (action == "inspect" and early(doc)):
+        early_sales = state == "plus" and early(doc)
+    result["api_access_matches"] = anonymous_checks(api, config, enabled, early_sales=early_sales)
     return doc, state, values, result
 
 
@@ -190,6 +215,8 @@ def confirm(action, values):
         print("一般利用の受付だけを" + ("開きます。" if APP_ACTIONS[action] else "閉じます。") +
               "購入設定は変わりません。")
     elif action != "stop":
+        if action == "start-early-plus":
+            print("先行利用中のWeb版でPlusの申込だけを開きます。公式トップの導線とPremiumは閉じたままです。")
         print("本番の価格・契約管理・通知先と販売表示を確認し、通常反映を止めてください。")
         print("確認するのは月額の Price ID です。APIキーや署名鍵は入力しないでください。")
         for tier in ("PLUS", "PREMIUM") if action == "add-premium" else ("PLUS",):
@@ -198,16 +225,18 @@ def confirm(action, values):
     else:
         print("新しいWeb申込だけを停止します。発行済みの決済画面、契約、請求、通知は維持されます。")
     phrase = {"open-app": "OPEN APP ONLY", "close-app": "CLOSE APP ONLY",
+              "start-early-plus": "OPEN EARLY PLUS ONLY",
               "start-plus": "OPEN PLUS ONLY", "add-premium": "OPEN PREMIUM ALSO",
               "stop": "STOP WEB CHECKOUT"}[action]
     check(input(f"この変更を承認した場合のみ {phrase} と入力してください。\n") == phrase, "cancelled")
 
 
 def verify_applied(before, after, wanted):
+    state = "plus" if wanted == "early-plus" else wanted
     check(after["uid"] == before["uid"] and after["etag"] != before["etag"]
           and after["latestReadyRevision"] != before["latestReadyRevision"]
           and int(after["generation"]) == int(before["generation"]) + 1
-          and (access(after) is APP_ACTIONS[wanted] if wanted in APP_ACTIONS else flags(after) == wanted),
+          and (access(after) is APP_ACTIONS[wanted] if wanted in APP_ACTIONS else flags(after) == state),
           "revision-not-confirmed")
     for key in ("name", "labels", "ingress", "invokerIamDisabled", "scaling", "traffic", "defaultUriDisabled"):
         check(after.get(key) == before.get(key), "unexpected-service-change")
@@ -228,7 +257,7 @@ def run(api, query, config, action, *, approve=confirm):
     enabled = access(before)
     print("Emlis-ACCESS", "open" if enabled else "closed", "CHECKOUT", state,
           *(k + "=" + ("OK" if value else "CHECK") for k, value in results.items()))
-    if action == "inspect" or action == "stop" and state == "closed":
+    if action == "inspect" or action == "stop" and state == "closed" and not early(before):
         return
     if action == "stop":
         wanted = "closed"
@@ -240,7 +269,10 @@ def run(api, query, config, action, *, approve=confirm):
             check(state == "closed", "stop-checkout-before-reopening")
         wanted = action
     else:
-        check(enabled, "open-app-first")
+        if action == "start-early-plus":
+            check(not enabled and not early(before), "early-access-required")
+        else:
+            check(enabled, "open-app-first")
         check(action in ACTIONS and ACTIONS[action][0] == state, "wrong-starting-state")
         check(all(results.values()), "review-settings")
         wanted = ACTIONS[action][1]
@@ -269,7 +301,7 @@ def run(api, query, config, action, *, approve=confirm):
 def main(argv=None):
     parser = argparse.ArgumentParser(allow_abbrev=False)
     choices = parser.add_mutually_exclusive_group()
-    for name in ("inspect", *APP_ACTIONS, "start-plus", "add-premium", "stop"):
+    for name in ("inspect", *APP_ACTIONS, *ACTIONS, "stop"):
         choices.add_argument("--" + name, const=name, dest="action", action="store_const")
     action = parser.parse_args(argv).action
     if not action:

@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 
 SOURCES = {
-    "billing/checkout.py": "8d36d2f01912b742c47391d490318d5ba104f76829365aa26dd194a56d193cc6",
+    "billing/checkout.py": "9e2da221e1f4512cac814196d886c48268ab4cf31686ae99436e2e7545dd2139",
     "provision/setup_link.py": "198d444578685e59aae7900dcc7063c976789f6fbe7d420619171601fa8e959e",
     "access/bootstrap.py": "f02980b6d673d42d6213c41aee03c72f78cf896a416e0ecd6969631312750620",
     "access/repin.py": "94c5aae425e33fd917cdc2c273245a04f5f2903199c2dbf5084734527ea4ad6d",
@@ -59,7 +59,7 @@ def prepare(root, revision, fetch=subprocess.run):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(allow_abbrev=False)
     parser.add_argument("revision")
-    parser.add_argument("action", choices=["inspect", "open-app", "close-app", "start-plus", "add-premium", "stop"],
+    parser.add_argument("action", choices=["inspect", "open-app", "close-app", "start-plus", "start-early-plus", "add-premium", "stop"],
                         default="inspect", nargs="?")
     args = parser.parse_args()
     try:
