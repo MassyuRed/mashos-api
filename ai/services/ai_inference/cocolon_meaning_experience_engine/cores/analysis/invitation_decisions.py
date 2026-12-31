@@ -28,16 +28,28 @@ _SENTENCE = re.compile(
 _OCCASION = r'(?:また|(?:今日|昨日|今朝|先週|今週|今月|今年|今度|今回)も)?'
 _FIRST_PERSON = r'(?:私|僕|俺|わたし|ぼく)'
 _ACTIVITY = r'[ぁ-んァ-ヶー一-龥々]{1,16}'
+# A name qualifies the relationship, and must match in full across records.
+# Do not map two named friends back to the generic label "friend".
+_NAME = r'[一-龥々ァ-ヶー]{1,6}(?:さん|くん|ちゃん)?'
+_NAMED_PERSON = rf'(?:友人|友達|友だち|同級生|同僚|先輩|後輩|親友)の(?P<name>{_NAME})'
+_PERSON = rf'(?:{_INVITER}|(?:祖|伯|叔|義)[父母]|幼なじみ|幼馴染|{_NAMED_PERSON})'
+_SCENE_TIME = r'(?:帰り際|帰り道|仕事帰り|放課後|昼休み|休み時間|帰宅後|仕事の後|授業の後)(?:に、?|、)'
+# Keep a complete invitation and the response adjacent. An independent
+# sentence or a temporal clause needs its own explicit first-person subject.
+_VERB_LINK = r'(?:て、|たけど、|たが、|たので、|たけれど、)'
+_TIME_LINK = r'(?:た(?:とき|時)、|(?:た|ました)。[ \t　]*|、)'
 _REPORTED = re.compile(
-    rf'(?P<from>{_INVITER})(?:'
-    rf'(?:に|から){_OCCASION}(?P<passive>{_ACTIVITY})[にへ]誘われ(?:て|たけど|たが|たので|たけれど)'
-    rf'|が{_OCCASION}(?:{_FIRST_PERSON}を)?(?P<active>{_ACTIVITY})[にへ]誘ってくれ(?:て|たけど|たが|たので|たけれど)'
+    rf'(?P<scene>{_SCENE_TIME})?(?P<prefix>{_OCCASION}(?:同じ)?)(?P<from>{_PERSON}|{_NAME})(?:'
+    rf'(?:(?:に|から){_OCCASION}(?P<passive>{_ACTIVITY})[にへ]誘われ'
+    rf'|が{_OCCASION}(?:{_FIRST_PERSON}を)?(?P<active>{_ACTIVITY})[にへ]誘ってくれ)'
+    rf'(?:{_VERB_LINK}|(?P<time>{_TIME_LINK}))'
     rf'|から{_OCCASION}(?P<offer>{_ACTIVITY})のお?誘いが'
-    rf'(?:来て|あって|来たけど|あったけど|(?:来た|あった)ので(?=、{_FIRST_PERSON}は「)))'
-    rf'、(?P<self>{_FIRST_PERSON}は)?'
-    r'(?:(?P<reason>[^「」『』、。！？!?\n]{2,38}?)(?:から|ので|くて|ため)、?)?'
+    rf'(?:来て、|あって、|来たけど、|あったけど、|(?:来た|あった)ので、(?={_FIRST_PERSON}は「)'
+    r'|(?P<offer_time>(?:来た|あった)(?:とき|時)、|(?:来た|あった|来ました|ありました)。[ \t　]*)))'
+    rf'(?P<self>{_FIRST_PERSON}は、?)?'
+    r'(?:(?P<reason>[^「」『』、。！？!?\n]{2,38}?)(?P<link>から|ので|くて|ため)、?)?'
     r'「(?P<words>(?:(?P<inside>[ぁ-んァ-ヶー一-龥々]{2,16}(?:[いだたるうむすくぐぶぬ]|な(?=ので)))(?:から|ので)、?)?'
-    r'(?P<answer>[^「」『』。！？!?\n]{1,20}[！!]?))」と'
+    r'(?P<answer>[^「」『』。！？!?\n]{1,20}[！!]?))」(?P<particle>と|って)'
     r'(?P<verb>答え|言っ|返し|返事を?し|返信し|伝え|断っ|言い|断り)(?P<ending>た|ました)。?')
 _DECLINE = re.compile(r'(?:(?:ごめん(?:なさい)?|今回は|今日は|今度は)[、，]?){0,2}'
                       r'(?:行かない|行けない|行けません|やめとく|やめておく|見送ります|見送る|パス(?:します|する)?|遠慮します|参加できません)(?:よ|ね)?')
@@ -69,9 +81,18 @@ def _quoted(text):
     inside = match['inside']
     if bool(inside) == bool(match['reason']):
         return
-    if inside and (not match['self'] or re.search(r'から|ので|未定|保留|迷っ|かも|たぶん|多分|おそらく|場合', inside)):
-        return
     reason = inside or match['reason']
+    needs_subject = (inside or match['scene'] or match['time'] or match['offer_time'] or match['prefix']
+                     or match['particle'] == 'って' or not re.fullmatch(_INVITER, match['from']))
+    if needs_subject:
+        if not match['self']:
+            return
+        if re.search(r'から|ので|未定|保留|迷っ|かも|たぶん|多分|おそらく|場合|仮に|撤回|取り消|'
+                     r'誘い|誘っ|聞かれ|尋ねられ|頼まれ|代筆|代理|別件|別の話', reason):
+            return
+        # A place or time followed by から is not a stated reason.
+        if match['link'] == 'から' and not re.search(r'[いだたるうむすくぐぶぬ]$', reason):
+            return
     if (_OTHER_ACTOR.search(reason)
             or re.search(rf'誘わ|断っ|誰|変更|訂正|つもり|代わり|と聞|と言|って言|(?:は|が)私に|'
                          rf'(?:{_INVITER}|彼女?|あの人|さん|くん|ちゃん)(?:は|が|も)', reason)
@@ -81,23 +102,30 @@ def _quoted(text):
     # that person's speech. Require a reply verb or an explicit speaker.
     if match['active'] and not match['self'] and match['verb'] in {'言っ', '言い', '伝え'}:
         return
-    if match['active'] or match['offer'] or inside:
+    if match['active'] or match['offer'] or needs_subject:
         # A second subject in the explanation makes an implicit reply ambiguous.
         condition = re.sub(r'^(?:今日|昨日|明日|翌日|当日|今週|今月|今回|今度)[はも]', '', reason)
-        if inside:
+        if needs_subject:
             condition = re.sub(r'^その日[はも]', '', condition)
+        if not match['self'] and 'って' in condition:
+            return
         if ('に' in activity or re.search(r'(?:家族|両親|仲間|みんな|皆|メンバー|チーム)$', match['from'])
-                or re.search(r'なら|たら|れば|かもしれ|らしい|そうだ|って|だろう|[はが]行[くけき]', condition)
+                or re.search(r'なら|たら|れば|かもしれ|らしい|そうだ|って(?!る|いる|いた|きた)|だろう|[はが]行[くけき]', condition)
                 or re.search(r'[はがも].+[がは]|^[一-龥々ァ-ヶー]+[はも]', condition)):
             return
     words = match['answer'].rstrip('！!')
+    if match['self']:
+        words = re.sub(r'^(?:今回は|今日は|今度は|今週は|その日は)[、，]?', '', words)
     no = bool(_DECLINE.fullmatch(words))
+    if match['self'] and not no:
+        words = words.removeprefix('うん、')
     if ((match['verb'] in {'言っ', '断っ'} and match['ending'] != 'た')
             or (match['verb'] in {'言い', '断り'} and match['ending'] != 'ました')):
         return
     if not no and (not _accepts(words) or match['verb'].startswith('断')):
         return
-    reply = '「' + match['words'] + '」と' + _REPORT_END.get(match['verb'], match['verb']) + 'ました'
+    reply = ('「' + match['words'] + '」' + match['particle']
+             + _REPORT_END.get(match['verb'], match['verb']) + 'ました')
     return activity, no, reply, text[:match.start('words') - 1] + reply + '。', match['from']
 
 
@@ -125,8 +153,53 @@ def _read(text):
     return topic, '断' in (action['inv'] or ''), reply, text[:match.start('reply')] + reply + '。', ''
 
 
+def _same_inviter(first, second):
+    # A short name alone needs its exact qualified counterpart. Two
+    # different relationships, even with the same name, remain distinct.
+    if first == second:
+        return not first or bool(re.fullmatch(_PERSON, first))
+    for qualified, short in ((first, second), (second, first)):
+        named = re.fullmatch(_NAMED_PERSON, qualified)
+        if (named and named['name'] == short and not re.fullmatch(_PERSON, short)
+                and not re.fullmatch(rf'{_FIRST_PERSON}|彼女?|自分|本人|相手|代理|一同', short)):
+            return True
+    return False
+
+
+def _witnessed(text, title, evidence):
+    """Require both the invitation and reply in the very same choice node."""
+    whole = text.removesuffix('。')
+    title = title.removesuffix('。')
+    parts = tuple(root['quote'].removesuffix('。') for root in evidence)
+    if not all(parts) or any(root['quote'] not in text for root in evidence):
+        return False
+    if parts == (whole,):
+        return True
+    first, stop, second = whole.partition('。')
+    if len(parts) == 1 and title == whole:
+        # An exact spoken answer can be the model's single anchor, but
+        # a fragment of the answer cannot establish what was decided.
+        spoken = whole.partition('「')[2].partition('」')[0]
+        if parts[0] == spoken or (not stop and parts[0] in whole.partition('、')[::2]):
+            return True
+    if not stop or '。' in second:
+        return False
+    sentences = first, second.lstrip(' \t　')
+    if len(parts) == 2:
+        if parts == sentences:
+            return True
+        # PLAN may quote the invitation and the entire spoken answer
+        # separately. The first sentence must be the node title and the
+        # untouched memo must supply the speaker and reporting verb.
+        match = _REPORTED.fullmatch(text)
+        return bool(match and title == first and match['self'] and match['inside']
+                    and parts[0] in (first, first.removeprefix(match['scene'] or ''))
+                    and parts[1] == match['words'])
+    return parts[0] in sentences and (title == whole or {parts[0], title} == set(sentences))
+
+
 def comparison(prepared, nodes):
-    from .semantic_admission import (SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, _primary_structure_origins,
+    from .semantic_admission import (SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
         _primary_structure_text_key, _semantic_v14_visible_text)
     if (prepared.prompt_version != SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
             or not prepared.recover_witnessed_structures or prepared.active_source_updates
@@ -140,25 +213,27 @@ def comparison(prepared, nodes):
     if len({f['record'] for f in fields}) != 2:
         return []
     sources = {number: text for number, text, *_ in prepared.fields}
+    originals = {field['field']: field for field in fields}
     seen = {}
-    for node, unit, field, quote in _primary_structure_origins(material, nodes).values():
+    for node in nodes:
         if (node['perspective'] != 'SELF' or node.get('node_kind') != 'CHOICE_OUTPUT'
-                or unit['source_mode'] != 'RECORDED' or unit['unknowns']
-                or len(node['units']) != 1 or len(unit['evidence']) != 1
-                or field['source_role'] != 'ORIGINAL_INPUT' or field['field_path'] != 'memo'
+                or len(node['units']) != 1):
+            return []
+        unit = node['units'][0]
+        evidence = unit['evidence']
+        if (unit['source_mode'] != 'RECORDED' or unit['unknowns']
+                or len(evidence) not in (1, 2) or len({root['field'] for root in evidence}) != 1):
+            return []
+        field = originals.get(evidence[0]['field'])
+        if (not field or field['source_role'] != 'ORIGINAL_INPUT' or field['field_path'] != 'memo'
                 or not field.get('fragment_is_complete_field', True)):
             return []
         text = field['text']
-        # A quoted reason alone is not evidence of the reply. Also require
-        # the full sentence in this very node, checked against the input.
-        whole = text.removesuffix('。')
-        part = quote.removesuffix('。')
-        if (sources.get(field['field']) != text or not part or quote not in text
-                or (part != whole and (part not in whole.partition('、')[::2] or node['title'].removesuffix('。') != whole))):
+        if sources.get(field['field']) != text or not _witnessed(text, node['title'], evidence):
             return []
         seen[field['field']] = _read(text)
     pair = [seen.get(f['field']) for f in fields]
-    if (not all(pair) or pair[0][0] != pair[1][0] or pair[0][4] != pair[1][4]
+    if (not all(pair) or pair[0][0] != pair[1][0] or not _same_inviter(pair[0][4], pair[1][4])
             or pair[0][1] == pair[1][1]):
         return []
     topic = pair[0][0]
