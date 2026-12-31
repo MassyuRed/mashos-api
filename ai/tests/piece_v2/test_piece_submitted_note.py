@@ -356,6 +356,8 @@ def test_joint_activity_or_handoff_without_a_name_remains_visible(memo):
     ('free', '菜々に自転車を直してもらった'),
     ('plus', '窓際が好きなのを覚えていてくれた。\nミズキが私の分も取ってくれた'),
     ('premium', '寒そうにしていたあきらに\nマフラーを巻いてあげた'),
+    ('free', 'さおりの水筒を見たら\n朝の言い合いを思い出した'),
+    ('plus', '帰ったら\n蓮が片付けを済ませてくれていた'),
 ])
 def test_identifying_participant_stays_out_of_fallback_and_quota(
         saved_piece_visual_db, monkeypatch, consent, tier, memo):
@@ -523,3 +525,51 @@ def test_recheck_saved_spacing_before_a_sharing_partner(separator):
     memo = f'拾った貝殻{separator}ヒロと半分ずつにした\n大きい方を譲ってくれた。'
     assert private_piece_disclosure(memo)
     assert not private_piece_disclosure(memo.replace('ヒロ', '友人'))
+
+
+@pytest.mark.parametrize('template,person,relationship', [
+    ('食卓で\n{}のカップを見たら昨日の言い合いを思い出した', 'あやの', '姉'),
+    ('帰りに\n{}の青い手袋を返した', '夏樹', '同期'),
+    ('{}の楽譜に書き込みがあった', 'マサキ', '先生'),
+    ('{}の日記帳をそっと閉じた', '澄', '妹'),
+    ('昨日は\n{}が片付けを済ませてくれた', '渚', '妻'),
+    ('{}がお茶をいれてくれた', '翼', '夫'),
+    ('{}が財布を見つけてくれた', '恵', '店員'),
+    ('{}は最後まで待ってくれた', '律', '友達'),
+    ('ここで{}に頼るのは悔しい', 'ゆうと', '先輩'),
+    ('ふと、{}の声が聞きたくなった。', 'ゆかり', '祖母'),
+    ('重たい荷物を\n{}が部屋まで運んでくれた', '蒼', '父'),
+    ('降り出した雨の中で\n{}が傘を差し出してくれた', '光', '先輩'),
+    ('{}の緑色のサインペンを借りた', '涼香', '同級生'),
+    ('{}の色あせたリュック\nあの頃は大きく見えたのに今は小さい', 'あずみ', '弟'),
+    ('{}の古いジャケット\n私も同じものを着ていた', 'リョウ', '友人'),
+])
+def test_named_owner_or_helper_requires_personal_context(template, person, relationship):
+    from piece_public_read_service import _disclosable_posts
+    from piece_v2_submitted_note import private_piece_disclosure
+    for sep in ('\n', '　', ''):
+        named = template.format(person).replace('\n', sep)
+        anonymous = template.format(relationship).replace('\n', sep)
+        assert private_piece_disclosure(named)
+        assert not private_piece_disclosure(anonymous)
+        assert _note(named) is None
+        assert _disclosable_posts([{'body': named}, {'body': anonymous}]) == [{'body': anonymous}]
+
+
+@pytest.mark.parametrize('memo', [
+    '陶器のカップを見て昨日のけんかを思い出した。', '青色の傘を返した。', '花柄の手帳を開いた。',
+    '水玉の手袋を探しに行った。', '自転車の鍵を探していた。', 'この前のノートを読んだ。',
+    '駅の傘を借りた。', '玄関の靴を探した。', '先輩のマグカップを見たら昨日のことを思い出した。',
+    '空のコップを渡した。', '子どもの傘を届けた。', '祖父の日記を読んだ。',
+    '家族の声が聞きたい。', '小鳥の声が聞きたい。', '虫の声が聞きたい。',
+    '機械に頼るのは気が引ける。', '地図に頼るしかない。', 'おとうとに頼るのは嫌だ。',
+    '風が洗濯物を乾かしてくれた。', '花がやっと咲いてくれた。', '薬が効いてくれた。',
+    '雨が降ってくれた。', '娘が家事を済ませてくれた。', 'バスは最後まで待ってくれた。',
+    '作業をしていたら\n君の声が聞きたくなった。', 'この前の手帳を開いた。',
+    '雨を傘が防いでくれた。', '手袋を風が運んでくれた。', '洗濯物を母が畳んでくれた。',
+    '冬用の古いジャケット。私も似たのを着ていた。', '水玉の青いバッグを返した。',
+    '以前の写真を眺めた。あの頃は大きく見えたのに今は小さい。',
+])
+def test_ordinary_modifiers_and_natural_events_are_not_named_people(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    assert not private_piece_disclosure(memo)

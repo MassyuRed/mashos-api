@@ -31,11 +31,14 @@ _ACTIVITY = r'[ぁ-んァ-ヶー一-龥々]{1,16}'
 # A name qualifies the relationship, and must match in full across records.
 # Do not map two named friends back to the generic label "friend".
 _NAME = r'[一-龥々ァ-ヶー]{1,6}(?:さん|くん|ちゃん)?'
-_NAMED_PERSON = rf'(?:友人|友達|友だち|同級生|同僚|先輩|後輩|親友)の(?P<name>{_NAME})'
+# Compare these descriptions literally. Two differently described relatives
+# must not collapse to the same cousin, sibling or parent.
+_RELATIVE = r'(?:[祖伯叔義][父母]|[従義][兄姉弟妹]|甥|姪)'
+_NAMED_PERSON = rf'(?:友人|友達|友だち|同級生|同僚|先輩|後輩|親友|{_RELATIVE})の(?P<name>{_NAME})'
 # Preserve the complete description. A person from work and one from the
 # neighbourhood are not interchangeable, even for an identical invitation.
 _AFFILIATED = r'(?:近所|お隣|職場|会社|学校|大学|部活|サークル|町内会|同じクラス|同じ部署|同じマンション)の(?:人|方)'
-_PERSON = rf'(?:{_INVITER}|(?:祖|伯|叔|義)[父母]|幼なじみ|幼馴染|{_AFFILIATED}|{_NAMED_PERSON})'
+_PERSON = rf'(?:{_INVITER}|{_RELATIVE}|幼なじみ|幼馴染|{_AFFILIATED}|{_NAMED_PERSON})'
 _SCENE_TIME = r'(?:帰り際|帰り道|仕事帰り|放課後|昼休み|休み時間|帰宅後|仕事の後|授業の後)(?:に、?|、)'
 # Keep a complete invitation and the response adjacent. An independent
 # sentence or a temporal clause needs its own explicit first-person subject.
@@ -46,6 +49,16 @@ _TIME_LINK = r'(?:た(?:とき|時)に?、|(?:た|ました)。[ \t　]*|、)'
 _TIME_ORIGIN = re.compile(
     r'^(?:(?:(?:昨日|今日|明日|翌日|当日|その日)の)?(?:早朝|朝|午前中?|昼|午後|夕方|夜)|'
     r'今朝|昨夜|昨日|今日|明日|翌日|当日|その日|先週|今週|来週|先月|今月|来月|[月火水木金土日]曜日?)から')
+_DAY_PART = r'(?:早朝|朝|午前中?|昼|午後|夕方|夜)'
+_CALENDAR_TOPIC = re.compile(
+    rf'^(?:{_DAY_PART}|(?:(?:(?:先週|今週|来週|再来週|今度|次)の)?(?:[月火水木金土日]曜日?|土日|週末|平日|祝日)'
+    rf'|先週|来週|再来週|翌朝|今朝|今夜|明後日|明日|翌日|当日|その日)(?:の{_DAY_PART})?)[はも]')
+# Limit additive も to complete predicates about what can be brought,
+# purchased or taken along. A bare name + も行ける remains ambiguous.
+_ADDITIVE_REASON = re.compile(
+    r'(?:[一-龥々ァ-ヶー]{1,10}も(?:一緒に)?'
+    r'(?:(?:連れて|持って)(?:いけ|行け|こられ|来られ)|持ち込め|持参でき|同伴でき|買え|購入でき)'
+    r'|(?:(?:愛|飼い|子|仔)?(?:犬|猫)|ペット)も一緒に(?:いけ|行け|こられ|来られ))(?:る|ない|た|なかった)')
 _REPORTED = re.compile(
     rf'(?P<scene>{_SCENE_TIME})?(?P<prefix>{_OCCASION}(?:同じ)?)(?P<from>{_PERSON}|{_NAME})(?:'
     rf'(?:(?:に|から){_OCCASION}(?P<passive>{_ACTIVITY})[にへ]誘われ'
@@ -109,7 +122,7 @@ def _quoted(text):
             return
     if (_OTHER_ACTOR.search(reason)
             or re.search(rf'誘わ|断っ|誰|変更|訂正|つもり|代わり|と聞|と言|って言|(?:は|が)私に|'
-                         rf'(?:{_INVITER}|彼女?|あの人|さん|くん|ちゃん)(?:は|が|も)', reason)
+                         rf'(?:{_INVITER}|{_RELATIVE}|彼女?|あの人|さん|くん|ちゃん)(?:は|が|も)', reason)
             or re.search(r'誘|が|は|を|って|から|たい|ない|たら|なら|への|と一緒', activity)):
         return
     # With a named subject in the lead, a bare "said" may still be
@@ -129,9 +142,20 @@ def _quoted(text):
         # The contraction of ～っていた still describes a past state.
         # Do not remove reported speech before it, e.g. ～って言ってた.
         condition = re.sub(r'ってた$', 'っていた', condition)
+        # A directly attributed answer can name a day or a time of day.
+        # Only change the ambiguity check, never the quotation.
+        if match['self'] and inside and (day := _CALENDAR_TOPIC.match(condition)):
+            condition = condition[day.end():]
+            # Removing a calendar topic must not hide an additional actor.
+            if (not condition or _OTHER_ACTOR.search(condition)
+                    or ('が' in condition and not re.fullmatch(r'[^はがも]+が(?:ある|ない|あった|なかった)', condition))):
+                return
+        # In these complete predicates neither も nor the って in
+        # 持っていける introduces another speaker.
+        additive = match['self'] and inside and _ADDITIVE_REASON.fullmatch(condition)
         if ('に' in activity or re.search(r'(?:家族|両親|仲間|みんな|皆|メンバー|チーム)$', match['from'])
-                or re.search(r'なら|たら|れば|かもしれ|らしい|そうだ|って(?!る|いる|いた|きた)|だろう|[はが]行[くけき]', condition)
-                or re.search(r'[はがも].+[がは]|^[一-龥々ァ-ヶー]+[はも]', condition)):
+                or re.search(r'なら|たら|れば|かもしれ|らしい|そうだ|だろう|[はが]行[くけき]', condition)
+                or (not additive and re.search(r'って(?!る|いる|いた|きた)|[はがも].+[がは]|^[一-龥々ァ-ヶー]+[はも]', condition))):
             return
     words = match['answer'].rstrip('！!')
     if match['self']:
