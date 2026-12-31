@@ -1,6 +1,6 @@
 # Emlis の通常復旧は Gemma 4 26B-A4B
 
-2026-12-31 JST。本番の RTX A5000（24GB）1枚で公式 QAT Q4_0 を実行する。推論は4枠、1枠16,384トークン。通常の復旧で9Bを選ばない。同じボリューム内の Emlis-9B-20261226 は、運営者が明示的に切り戻すときの控え。9B用ディレクトリ内の手順書は当時のもの。
+2026-12-31 JST。会話の根拠を記録ごとに分ける版は、従来と同じモデル本体・エンジン・依存ライブラリを使い、起動側とアプリを別名で同じ保存先に置く。復旧時はこの版の restore_host.py と restore.py を使う。以前の版のファイル名を手で付け替えない。本番の RTX A5000（24GB）1枚で公式 QAT Q4_0 を実行する。推論は4枠、1枠16,384トークン。通常の復旧で9Bを選ばない。同じボリューム内の Emlis-9B-20261226 は、運営者が明示的に切り戻すときの控え。9B用ディレクトリ内の手順書は当時のもの。
 
 ## 一時的なプロセス障害
 
@@ -19,8 +19,8 @@
 set -eu
 umask 077
 sha256sum -c <<'HASHES'
-c75e0e35d143c0375816c72ffa5c26c3ecd346d557115109c90c5498ad62515e  restore_host.py
-63d0cf3ad388edf4bbec47233f562303b51c05cdda0d502b8845fc306db7d784  restore.py
+fc3c5def6e049b67ba2e1e2a8412b124eb645de6111c45cc9cf91232903ea181  restore_host.py
+378eb46ceb1b85375537f5bf930498a2e51054c2afff8fbbc362ae4a4d742690  restore.py
 HASHES
 src=/workspace-global/Emlis-Gemma4-26B-20261231
 /usr/bin/python3 -IB restore_host.py "$src" --verify-host
@@ -32,7 +32,9 @@ src=/workspace-global/Emlis-Gemma4-26B-20261231
 
 ## 復旧物の識別
 
-- release.json の SHA-256 は 9138147e4121799dcc102c36594f4d55f207e8af3588f1dc295cb85163a69b35。
-- gemma-host.tar.xz の SHA-256 は 3476bec224bd69c21ef7b429c608b9ba298a5988d06e4f3f823e18c8c4a5dab7。起動・監視5ファイルは本番の同一ファイルと照合。9Bの重みや9Bの保存フォルダへの参照は復旧に不要。
+- release-dialogue-1.json の SHA-256 は af5eedf4b22a604c391d00ae390bf2655c51750fad992f0dfaae8d2e9864a7fc。
+- gemma-host-dialogue-1.tar.xz の SHA-256 は 543857af9e532b8b93a8b02ebeb9d227abf3177a85144f0ffc454a8a92ecc1fa。起動・監視5ファイルは本番の同一ファイルと照合。9Bの重みや9Bの保存フォルダへの参照は復旧に不要。
 - Gemma GGUF の SHA-256 は 3eca3b8f6d7baf218a7dd6bba5fb59a56ee25fe2d567b6f5f589b4f697eca51d。エンジンは llama.cpp b13843。
 - 本番で切り戻しが必要な場合、移行直前の起動・監視ファイルとローカルの旧重みを保持している。新規受付と処理中の依頼、監視の排他、対象プロセスと配備版を照合し、切り戻し後に両方の認証と生成を検証する。監視通知の基準も実モデルに合わせ直す。
+
+- アプリは app-dialogue-1.tar.xz を使う。復旧後の runtime-index.json は ef7af7e8a80e1b867aec92522ffc03f8bad87863cd70ac05a8e26ff7d5f13cbf。旧版の復旧資料と旧版の保存物は変更していない。既存の鍵は復旧セットに含めない。
