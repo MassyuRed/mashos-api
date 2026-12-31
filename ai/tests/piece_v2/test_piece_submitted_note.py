@@ -391,3 +391,56 @@ def test_additional_participants(memo):
 def test_no_person_inferred_from_sighting_result_or_arrival(memo):
     from piece_v2_submitted_note import private_piece_disclosure
     assert not private_piece_disclosure(memo)
+
+
+@pytest.mark.parametrize('memo', [
+    '駅で直人に偶然会った。', '校門の前で\n涼に久々に会えた。',
+    'ハルが編んだ帽子をもらった。', '教室で、薫が縫った服を見た。',
+    'よしのが初めて跳び箱に成功。\n得意げに笑っていた。',
+    '実家で\nユウが一輪車に成功\n照れてすぐ降りた。',
+])
+def test_named_encounter_maker_or_personal_achievement(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    assert private_piece_disclosure(memo)
+    assert _note(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '病院で看護師さんに会った。', '店員さんに会いに行く。', '著者が書いた本を読んだ。',
+    '駅で駅員さんに会えた。', '山で鹿にばったり会った。', '森で鳥に偶然会った。',
+    '公園で姪に偶然会った。', '駅で担任にばったり会った。', '久しぶりに会った。',
+    'パン屋が焼いたパンの香り。', '家族が編んだ手袋。', 'お母さんに会いたい。',
+    '印刷がやっと両面に成功した。', 'チームが初めて連覇に成功。みんな得意げだった。',
+    '新しい機械がやっと試運転に成功。', '弟がやっと逆立ちに成功。褒めたら照れた。',
+])
+def test_encounter_or_result_without_a_named_actor(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    assert not private_piece_disclosure(memo)
+
+
+@pytest.mark.parametrize('memo', [
+    '陽太が荷物を駅まで運んでくれた。', 'さきが笛を吹いてくれた。',
+    '帰ってきたら　翔平が留守中に畑の水やりをしてくれた。',
+    'お昼にソラから新居が決まったって返信が来た。',
+    '直\n樹から\n犬が戻ったと連絡が来た。',
+])
+def test_local_sender_or_benefactor(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    assert private_piece_disclosure(memo)
+    assert _note(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '大雨が止んでくれた。', '時間が解決してくれた。', 'エアコンが動いてくれた。',
+    '市役所から書類が届いたと連絡が来た。', '従姉妹が手紙を書いてくれた。',
+    '天気が持ってくれた。', '雨が止んでくれた。', '薬が効いてくれた。',
+    '駅員がホームまで案内してくれた。', '看護師が声をかけてくれた。', '同僚が助けてくれた。',
+    '母が鍵を探してくれた。', '電車が待ってくれた。', '洗濯機が動いてくれた。',
+    '会社から休みが決まったと連絡が来た。', 'クラスメイトが歌ってくれた。',
+    '会場が変わったので、父が地図を送ってくれた。', '仕事が終わったら姉が迎えに来てくれた。',
+    '準備が大変だったけど先生が手伝ってくれた。', '昼から降り続いていた雨が止んでくれた。',
+    '朝から家族から仕事が終わったと連絡が来た。', '仕事が終わった。妹が弾いてくれた。',
+])
+def test_benefactive_requires_its_own_named_subject(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    assert not private_piece_disclosure(memo)

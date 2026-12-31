@@ -29,6 +29,7 @@ from piece_v2_generation import (
     _DIARY_DELIVERY,
     _DIARY_PET,
     _DIARY_VEHICLE,
+    _DIARY_WORK_ITEM,
     _DIARY_SELF,
     _DIARY_SLOT,
     _REASSURANCE,
@@ -377,6 +378,13 @@ _PARTICIPANT = re.compile(
     r'|に[一二三四五六七八九十]+(?:つ|枚|個|本|冊)(?:あげ|贈|渡)'
     r'|に(?:だけ[はも]?|こそ|も)(?:伝え|話[せしす]|言[いえうっ]|聞[いきく]|相談)'
     r'|に[一-龥々ァ-ヶー]{1,8}を言[いえうっ]'
+    # A bare に might mark time. Only read it as a meeting partner
+    # when the encounter is qualified or the label has an honorific.
+    r'|(?P<meeting>(?:(?P<title>さん|くん|ちゃん)に|に(?:ばったり|バッタリ|偶然|たまたま|久しぶりに|久々に))会[えっいうわ])'
+    # Active relative clause: preserve anonymous relationships and
+    # occupations; stop unlabelled makers before exposing their work.
+    r'|(?P<maker>が(?:作った|焼いた|手作りした|縫った|編んだ|撮った|書いた|描いた|育てた)(?=[一-龥々ァ-ヶ]))'
+    r'|(?P<achievement>が(?:初めて|やっと|ついに|とうとう)?[一-龥々ぁ-ゖァ-ヶー]{1,12}(?:に成功|ができた|をやり切った))'
     # A reported question names the questioner. A passive verb by itself
     # cannot establish which participant it refers to.
     r'|(?(report)に(?:聞かれ|言われ|尋ねられ|褒められ|教えてもら)|(?!))'
@@ -392,7 +400,7 @@ _PARTICIPANT = re.compile(
 _COMPETITION = re.compile(r'試合|対戦|対局|勝負|決勝|盤上|一局|一手')
 _GENERIC_PARTICIPANT = re.compile(
     rf'{_GENERIC_COMPANION.pattern}|{_DIARY_SELF}|{_CARE_SUBJECT}|{_DIARY_PET}|{_DIARY_SLOT}|{_CARE_TIME}|'
-    r'誰|だれ|みな|みなさん|皆|相手|人|[一二三四五六七八九十何]+人|ふたり|子|親子|今|ひとり|あの人|この人|その人|あなた|きみ|君|友|だれか|わたしたち|ぼくら|こどもたち|どこ|ここ|そこ|あそこ|どなた|お(?:ば|じ|にい|ねえ)(?:さん|ちゃん)')
+    r'親類|従兄弟|従姉妹|知り合い|幼馴染|幼なじみ|コーチ|恩師|担任|生徒|お隣|近所|スタッフ|店主|管理人|誰|だれ|みな|みなさん|皆|相手|人|[一二三四五六七八九十何]+人|ふたり|子|親子|今|ひとり|あの人|この人|その人|あなた|きみ|君|友|だれか|わたしたち|ぼくら|こどもたち|どこ|ここ|そこ|あそこ|どなた|お(?:ば|じ|にい|ねえ)(?:さん|ちゃん)')
 
 
 def _named_participant(compact, text):
@@ -410,6 +418,24 @@ def _named_participant(compact, text):
         if _GENERIC_PARTICIPANT.fullmatch(label):
             continue
         role = match['role']
+        if match['title'] and (_GENERIC_PARTICIPANT.fullmatch(label + match['title']) or
+                               _COMMON.fullmatch(label + match['title'])):
+            continue
+        # Occupations with honorifics and incidental animal sightings
+        # are not evidence of a personal name.
+        if match['meeting'] and re.fullmatch(
+                r'(?:.+(?:員|師|係|官)|恩師|幼なじみ|同窓生|大家|ご近所|[鳥熊鹿猿狐]|動物|野生動物)', label):
+            continue
+        if match['maker'] or match['achievement'] or match['meeting']:
+            if re.fullmatch(rf'{_DIARY_ACTION_PLACE}|{_DIARY_VEHICLE}|.+(?:屋|店|社|係|選手|職員|委員会|担当者)|'
+                            r'店|お店|作者|著者|作家|職人|担任|先生|生徒|仲間|選手|部員|お隣|近所|隣|AI', label):
+                continue
+        # An achievement need not be human. Require a human reaction
+        # in the continuation, not a result word alone.
+        if match['achievement'] and not re.search(
+                r'照れ|はにか|誇らしげ|得意げ|にっこり|褒め|ほめ|満面の笑み',
+                match.string[match.end('achievement'):match.end('achievement')+28]):
+            continue
         if match['arrival'] and (not re.search(r'待ち合わせ|集合|落ち合', joined) or
                                 re.fullmatch(rf'{_DIARY_DELIVERY}|{_DIARY_VEHICLE}', label)):
             continue
@@ -434,11 +460,47 @@ def _named_participant(compact, text):
     return False
 
 
+# A benefactive binds to the subject of this clause. In a message the
+# sender sits outside the reported clause, which can have its own subject.
+# Keep quotation marks and punctuation as boundaries. A line or layout
+# space can begin a participant or split a name; test both readings.
+_LOCAL_HELP = re.compile(
+    r'(?:^|[、。!?をはもにへで]|たら|けど)'
+    r'(?P<label>[㐀-䶿一-鿿々豈-﫿]{2,4}|[ぁ-ゖ]{2,5}|[ァ-ヶー]{2,6})'
+    r'(?:が(?P<help>[^がはも。、!?「」『』“”"]{1,28}?)(?:て|で)くれ[たてる]'
+    r'|から(?P<report>[^はも。、!?「」『』“”"]{1,28}?)(?:と|って)(?:連絡|返信|返事|電話|メール|メッセージ)'
+    r'(?=[がはをも来届。、!?]|$))')
+_OTHER_REFERENT = re.compile(
+    rf'{_DIARY_ACTION_PLACE}|{_DIARY_BOOK}|{_DIARY_DELIVERY}|{_DIARY_VEHICLE}|{_DIARY_WORK_ITEM}|'
+    r'.+(?:員|師|手|士|官|家|係|店|者|長|会社|事務所|さん|くん|ちゃん|学校|病院|銀行|役所|事務局|医|機|器|計|薬|庫|雨|雪|風|雲)|'
+    r'役所|事務局|受付|学校|会社|お店|'
+    r'時間|音楽|機械|エアコン|天気|天候|気温|空模様|晴れ間|日差し|青空|夕日|太陽|雨雲|雨風|自然|スマホ|アプリ|パソコン|ロボット|カメラ|タイマー')
+
+
+def _named_helper_or_sender(text):
+    words = unicodedata.normalize('NFKC', text).split()
+    raw = ''.join(words)
+    matches = list(_LOCAL_HELP.finditer(raw))
+    for start in accumulate(map(len, words[:-1])):
+        if first := _LOCAL_HELP.match(raw[start:start + 64]):
+            matches.append(first)
+    for match in matches:
+        label = match['label']
+        if _GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label):
+            continue
+        clause = match['help'] or match['report']
+        if clause.count('が') > 1 or re.search(r'から|ので|けれど|けど|のに|たら|なら|つつ', clause):
+            continue
+        return True
+    return False
+
+
 def private_piece_disclosure(text: str) -> bool:
     """Checked again before an older piece can reach another reader."""
     compact = ''.join(unicodedata.normalize('NFKC', text).split())
     return (bool(_CARE_DETAIL.search(compact.translate(_UNQUOTE)) or _REPORTED_CARE.search(compact))
-            or private_choice_companion(text) or _named_participant(compact, text))
+            or private_choice_companion(text) or _named_participant(compact, text)
+            or _named_helper_or_sender(text))
 
 
 # A bare name with a joint activity can be written without spaces.
