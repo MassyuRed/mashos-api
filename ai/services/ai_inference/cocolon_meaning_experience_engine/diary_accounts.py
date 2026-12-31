@@ -118,17 +118,43 @@ _PAST_DENIAL = re.compile(
     r'(?:た|だ|る|い)わけ(?:では|じゃ)ない。[、 ]*'
     r'(?:今日|きょう|今朝|昨日|きのう|さっき|先ほど)[、 ]*(?:やっと|初めて|はじめて|ようやく)[^。！？]{2,80}。?')
 
+_THOUGHT_DAY = r'(?P<day>今朝|昨夜|今晩|昨日|今日|きょう|さっき|きのう|先ほど|たった今)'
+_CONJECTURE = r'(?P<claim>[^。！？]{4,66}?[たいるだ])(?P<hedge>のかな|の?かも(?:しれない)?)'
+_UNRESOLVED = (
+    r'(?P<open>(?:本当のところは?|実際は|今のところは?|自分でも|今は|今も)?(?:まだ)?'
+    r'(?:(?:よく|はっきり)?(?:分からない|わからない)|確信はない|確かじゃない|確かではない|はっきりしない))。?')
+_THOUGHT_AFTER = re.compile(
+    _CONJECTURE + '。' + _THOUGHT_DAY + r'(?P<how>ふと|少し)?そう思った(?:けど|けれど|だけで)、?' + _UNRESOLVED)
+_THOUGHT_BEFORE = re.compile(
+    _THOUGHT_DAY + r'(?P<later>になって)?(?=、|ふと(?!ん)|やっと|ようやく)、?'
+    r'(?:(?P<how>ふと(?!ん)|やっと|ようやく)、?)?' + _CONJECTURE
+    + r'(?:って|と)思った(?:。?|(?:。|けど、?|けれど、?)' + _UNRESOLVED + ')')
+
 
 def tentative_thought(memo):
     """Only a complete (thought, date, qualification) may change the reader."""
-    parts = re.fullmatch(
-        r'(?P<claim>[^。！？]{4,66}?(?:た|い|る|だ))(?:のかな|の?かも(?:しれない)?)。'
-        r'(?P<day>今朝|昨日|今日|さっき|きのう|先ほど)(?P<how>ふと|少し)?そう思った'
-        r'(?:けど|けれど|だけで)、?(?:本当のところは?|実際は|今のところは?|自分でも|今は)?(?:まだ)?(?:よく|はっきり)?'
-        r'(?:分からない|わからない|確信はない|確かじゃない|確かではない)。?', memo)
+    parts = _THOUGHT_AFTER.fullmatch(memo) or _THOUGHT_BEFORE.fullmatch(memo)
     if not parts or re.search('私以外|(?:私|僕|俺|わたし)[はが]|のだと言|はず|らしい|たら|のに|けど|せいで|'
                               'かも|だろう|かどうか|なんて|もしも|かって|ないわけ', parts['claim']):
         return
+    if parts.start('day') == 0:
+        # A duration such as 昨日、ずっと… may refer only to yesterday.
+        # Do not move a date past a separate event or another speaker.
+        claim = parts['claim']
+        earlier = next((m for m in _EARLIER.finditer(claim) if m[0] != 'ずっと'), None)
+        if not earlier:
+            return
+        prefix = claim[:earlier.start()]
+        # In「頼るのが昔から怖かった」the subject is an activity.
+        # A person + が, an extra speaker or a separate event is still ambiguous.
+        activity = (re.search(r'[うくぐすつぬぶむる](?:の|こと)が、?$', prefix)
+                    and not re.search(r'[はが]', prefix.rstrip('、')[:-1]))
+        if ((not activity and re.search(r'(?:[がはてでた]|(?<!とき)(?<!時)も)、?$', prefix))
+                or _WHEN.search(claim)
+                or re.search(r'と話(?!してい?る(?:とき|時|間|たび))|って話|と思|聞いた|言われ|'
+                             r'その時|そのとき|その間|その最中|そのせい|'
+                             r'この時|このとき|そのおかげ|ながら|たあと|た後|たとき|た時', claim)):
+            return
     return parts
 
 
@@ -155,7 +181,11 @@ def recollection(current):
             '二つの時期を対比して、その人がどんな違いを書いたのかを一緒に振り返ります。'
             '前半の「前から～わけではない」に出てくる具体的な物の名前と否定を必ず残し、後半の「初めて」や「やっと」と時点も残してください。'
             '「かも」などの迷いは残し、昔は反対だったと決めません。')
-    elif tentative_thought(memo):
+    elif parts := tentative_thought(memo):
+        if parts.start('day') == 0 and (
+                re.search('ながら|ついでに|そのとき|その時|その間|そのせい|その後|そのまま', action)
+                or any(t in parts['claim'] for t in re.findall(r'[一-龥々ァ-ヶー]+(?=[がはをにでへと])', action))):
+            return
         direction = (
             '本人が以前の自分について「そうだったかもしれない」と思ったことに応じます。'
             'いつそう思ったかを最初に書き、原文の具体的な対象と反応、以前からそうだったかもしれないという迷いを一文に残します。'

@@ -39,7 +39,7 @@ def no_piece_provider(*_args, **_kwargs):
 
 @pytest.mark.parametrize('tier,memo,action,unsafe,retained', [
     ('free', '連絡先は 202-555-0142。何度も連絡が来て疲れた。', '今日は休みたい。',
-     '202-555-0142', '何度も連絡が来て疲れた。\n\n今日は休みたい。'),
+     '202-555-0142', '何度も連絡が来て疲れた。'),
     ('plus', '東京都新宿区西新宿99丁目99番99号で不安になった。', '',
      '東京都新宿区西新宿99丁目99番99号', '不安になった。'),
     ('free', 'あいつは最低。あの言い方に腹が立った。', '',
@@ -63,6 +63,8 @@ def test_owner_reviews_same_adjusted_body_before_saving_exporting_and_posting(
     for surface in (preview, result['replay'], result['save'], detail):
         assert unsafe not in json.dumps(surface, ensure_ascii=False)
         assert 'source_lineage' not in surface
+        if action:
+            assert action not in json.dumps(surface, ensure_ascii=False)
     assert result['source_unchanged'] and result['emlis_unchanged']
 
     client = client_for(db, monkeypatch, state['owner'])
@@ -141,7 +143,7 @@ def test_adjusted_preview_remains_available_when_image_fit_cannot_retain_its_bod
     assert not fixture.model_calls and len(fixture.writes) == 1
 
 
-@pytest.mark.parametrize('kind', ['deep-insight', 'refined-prior', 'corrected-target', 'unrecognized'])
+@pytest.mark.parametrize('kind', ['deep-insight', 'refined-prior', 'corrected-explanation', 'unrecognized'])
 def test_non_original_source_preflight_never_returns_an_adjusted_original(monkeypatch, kind):
     original = PieceSourceSnapshot('owner', 'input', 'version', '今日は早めに休みたい。')
     unsafe_text = '東京都新宿区西新宿99丁目99番99号で不安になった。'
@@ -152,8 +154,8 @@ def test_non_original_source_preflight_never_returns_an_adjusted_original(monkey
     elif kind == 'refined-prior':
         source = PieceRefinedSourceSnapshot(original, safe_answer, 'owner', '', '', '', '', True, 'ADD',
                                             prior_revisions=((unsafe_answer, (0, 3)),))
-    elif kind == 'corrected-target':
-        correction = SimpleNamespace(explanation='今日は早めに休みたい。', target_text=unsafe_text)
+    elif kind == 'corrected-explanation':
+        correction = SimpleNamespace(explanation=unsafe_text, target_text='安心した。')
         source = PieceCorrectedSourceSnapshot(original, correction, '', '', '', True, (), None, 'REVISE', '')
     else:
         source = object()
@@ -161,3 +163,13 @@ def test_non_original_source_preflight_never_returns_an_adjusted_original(monkey
     monkeypatch.setattr(preview_service, '_project_handoff_source', lambda resolved: source)
     with pytest.raises(PieceContractError, match='^PIECE_SAFETY_UNAVAILABLE$'):
         preview_service._adjusted_original(handoff, {'requested_format': None})
+
+
+def test_eius_response_target_never_becomes_piece_source(monkeypatch):
+    # The target is a locator from Emlis. Only the user's explanation is eligible.
+    original = PieceSourceSnapshot('owner', 'input', 'version', '今日は早めに休みたい。')
+    correction = SimpleNamespace(explanation='少し疲れていた。', target_text='東京都新宿区西新宿99丁目99番99号')
+    source = PieceCorrectedSourceSnapshot(original, correction, '', '', '', True, (), None, 'REVISE', '')
+    monkeypatch.setattr(preview_service, '_project_handoff_source', lambda resolved: source)
+    assert preview_service._source_texts(source) == (original.original_text, correction.explanation)
+    assert preview_service._adjusted_original(object(), {'requested_format': None}) is None

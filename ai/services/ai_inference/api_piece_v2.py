@@ -839,6 +839,11 @@ async def create_preview(request: Request) -> JSONResponse:
             raw = await request.json()
         except (ValueError, UnicodeError):
             raise PieceContractError('PIECE_REQUEST_INVALID') from None
+        if type(raw) is dict and 'redaction' in raw:
+            from piece_v2_redaction import bind_request
+            if type(raw['redaction']) is dict and raw['redaction'].get('kind') == 'saved':
+                features.require('piece_v2_owner_read_enabled')
+            raw = await features.wrap(bind_request)(raw, owner)
         value = _request_snapshot(raw)
         layout_fit_enabled = _layout_fit_enabled(request)
         if 'fit' in value and not layout_fit_enabled:
@@ -926,7 +931,7 @@ async def create_preview(request: Request) -> JSONResponse:
             visual_body_layout=body_layout and capable_renderer, visual_plus_editor=plus_editor and capable_renderer,
             fixed_image_format=fixed_image_format,
             format_type=public['format_type']))
-        if layout_fit_enabled and public['visual_recipe']['aspect_ratio'] == '9:16':
+        if layout_fit_enabled and 'redaction' not in value and public['visual_recipe']['aspect_ratio'] == '9:16':
             public['layout_fit_supported'] = True
         return _response(public)
     except Exception as exc:

@@ -339,9 +339,14 @@ def _request_snapshot(request: object) -> dict:
     from piece_v2_store import _hash, _positive, _uuid
 
     try:
-        if type(request) is not dict or not _REQUEST_FIELDS <= request.keys() <= _REQUEST_FIELDS | {'fit'}:
+        if type(request) is not dict or not _REQUEST_FIELDS <= request.keys() <= _REQUEST_FIELDS | {'fit', 'redaction'}:
             raise _error('PIECE_REQUEST_INVALID')
         value = json.loads(canonical_json_bytes(request))
+        if 'redaction' in value:
+            from piece_v2_redaction import validate_selection
+            if 'fit' in value or value['requested_format'] is not None:
+                raise _error('PIECE_REQUEST_INVALID')
+            validate_selection(value['redaction'])
         if 'fit' in value:
             fit = value['fit']
             if (type(fit) is not dict or set(fit) != _LAYOUT_FIT_FIELDS
@@ -477,6 +482,9 @@ async def _load_layout_fit_base(owner, lineage, fit, allowed_renderers, load_rec
         _preview_content(dict(row, eligible_formats=row['preview_eligible_formats']))
     except PieceContractError:
         raise _error('PIECE_HASH_MISMATCH') from None
+    # A new model generation can restore text that the owner hid.
+    if row['safety_state'] == 'adjusted':
+        raise _error('PIECE_FORMAT_NOT_ELIGIBLE')
     if (row['visual_recipe']['aspect_ratio'] != '9:16'
             or fit['max_characters'] >= len(row['piece_text'])):
         raise _error('PIECE_REQUEST_INVALID')
@@ -1176,7 +1184,15 @@ class PiecePreviewService:
                         fixed_image_format=True)
                 except PieceContractError:
                     raise _error('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
-            source_artifact = _adjusted_original(handoff, value) or _literal_original(handoff, value)
+            change = value.get('redaction')
+            basis = None
+            if change is not None:
+                from piece_v2_redaction import checked_copy, load_basis
+                if change['kind'] != 'memo':
+                    basis = await load_basis(owner, change, load_record)
+                source_artifact = checked_copy(handoff, change, basis)
+            else:
+                source_artifact = _adjusted_original(handoff, value) or _literal_original(handoff, value)
             selected = None if source_artifact is not None else self._selected_model()
             fit_base = None
             if fit is not None:
@@ -1246,7 +1262,18 @@ class PiecePreviewService:
             from piece_v2_safety_review import review_prepared_original
             if require_current is not None:
                 require_current()
+            async def review_copy(candidate):
+                # Rebind to the saved text and the exact selected ranges,
+                # not the unedited model's original wording.
+                from piece_v2_safety_review import _artifact
+                _, artifact = _artifact(candidate)
+                if checked_copy(candidate.handoff, change, basis) != artifact:
+                    raise _error('PIECE_HASH_MISMATCH')
+                return 'transformed'
+
             async def current_rpc(name, args):
+                if basis is not None and await load_basis(owner, change, load_record) != basis:
+                    raise _error('PIECE_CONFLICT')
                 if fit_base is not None:
                     latest = await _load_layout_fit_base(owner, lineage, fit, allowed_renderers, load_record)
                     if latest != fit_base:
@@ -1259,7 +1286,8 @@ class PiecePreviewService:
             return await self.issue_prepared_original(authorization, value, prepared,
                 idempotency_key=idempotency_key, ttl_seconds=ttl_seconds,
                 renderer_version=renderer_version, rpc=current_rpc,
-                safety_review=review_prepared_original, allowed_renderers=allowed_renderers,
+                safety_review=review_copy if change is not None else review_prepared_original,
+                allowed_renderers=allowed_renderers,
                 visual_plus_editor=visual_plus_editor, fixed_image_format=fixed_image_format)
         except PieceContractError as exc:
             raise _error(exc.code if exc.code in errors else 'PIECE_TEMPORARILY_UNAVAILABLE') from None
