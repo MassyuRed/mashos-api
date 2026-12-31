@@ -7,7 +7,7 @@ from copy import deepcopy
 
 import piece_v2_export_receipt_service as receipt
 import piece_v2_visual as visual
-from piece_v2_contract import DEEP_INSIGHT_PIECE_SOURCE_KIND
+from piece_v2_contract import DEEP_INSIGHT_PIECE_SOURCE_KIND, SELECTED_TEXTS_PIECE_SOURCE_KIND
 from piece_v2_contract import PIECE_V2_CONTRACT_VERSIONS as VERSIONS
 
 
@@ -64,6 +64,8 @@ SOURCE_REF = {'oneOf': [
     _observation(('normal_observation', 'corrected_observation'), _NULL, _NULL),
     _observation(('pre_question_observation',), _REFERENCE, _NULL),
     _observation(('refined_observation', 'corrected_observation'), _REFERENCE, _UUID),
+    _object({'source_kind': _fixed(SELECTED_TEXTS_PIECE_SOURCE_KIND), 'source_input_id': _UUID,
+             'source_commitment': _COMMITMENT}),
     _object({'source_kind': _fixed(DEEP_INSIGHT_PIECE_SOURCE_KIND), 'source_input_id': _UUID,
              'deep_insight_question_id': _UUID, 'source_commitment': _COMMITMENT}),
 ]}

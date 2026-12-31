@@ -142,9 +142,9 @@ def checked_copy(handoff, change, row):
     """Recompute the whole permitted edit from a server-held version, for full inspection by the issuer."""
     from piece_v2_original_review import make_original
     from piece_v2_preview_service import (_canonical_handoff_lineage, _current_stored_format,
-                                           _project_handoff_source, PieceSavedHandoff)
+                                           _project_handoff_source, _ORIGINAL_HANDOFF_TYPES)
     if change['kind'] == 'memo':
-        if row is not None or type(handoff) is not PieceSavedHandoff:
+        if row is not None or type(handoff) not in _ORIGINAL_HANDOFF_TYPES:
             _fail('PIECE_SOURCE_NOT_ELIGIBLE')
         text = _project_handoff_source(handoff).original_text.replace('\r\n', '\n').replace('\r', '\n')
     else:

@@ -60,11 +60,11 @@ def make_original(text):
 
 
 def _from_source(handoff, value, basis):
-    from piece_v2_preview_service import PieceSavedHandoff, _project_handoff_source
+    from piece_v2_preview_service import _ORIGINAL_HANDOFF_TYPES, _project_handoff_source
     from piece_v2_redaction import checked_copy
     if 'redaction' in value:
         return checked_copy(handoff, value['redaction'], basis)
-    if type(handoff) is not PieceSavedHandoff or basis is not None:
+    if type(handoff) not in _ORIGINAL_HANDOFF_TYPES or basis is not None:
         raise PieceContractError('PIECE_SOURCE_NOT_ELIGIBLE')
     return make_original(_project_handoff_source(handoff).original_text)
 

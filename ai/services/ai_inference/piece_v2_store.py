@@ -16,6 +16,7 @@ from typing import Any
 from uuid import UUID
 
 from piece_v2_contract import (
+    SELECTED_TEXTS_PIECE_SOURCE_KIND,
     DEEP_INSIGHT_PIECE_SOURCE_KIND, PieceContractError, canonical_json_bytes, normalize_visibility_scope,
 )
 
@@ -74,8 +75,9 @@ def _source_state(value: Mapping[str, Any], owner: str, tier: str | None) -> dic
         raise ValueError
     lineage = value.get('lineage')
     deep_insight = isinstance(lineage, Mapping) and lineage.get('source_kind') == DEEP_INSIGHT_PIECE_SOURCE_KIND
-    if deep_insight:
-        if tier != 'premium':
+    selected = isinstance(lineage, Mapping) and lineage.get('source_kind') == SELECTED_TEXTS_PIECE_SOURCE_KIND
+    if deep_insight or selected:
+        if (deep_insight and tier != 'premium') or (selected and tier not in ('plus', 'premium')):
             raise ValueError
         required, optional = {'original', 'lineage'}, set()
     else:
@@ -86,7 +88,7 @@ def _source_state(value: Mapping[str, Any], owner: str, tier: str | None) -> dic
             or source['lineage']['source_input']['source_owner_user_id'] != owner
             or source['original']['id'] != source['lineage']['source_input']['source_input_id']):
         raise ValueError
-    if not deep_insight:
+    if not (deep_insight or selected):
         source['thread_id'] = _uuid(source['thread_id'])
         _positive(source['thread_revision'])
         if ('meaning_checkpoint' in source and type(source['meaning_checkpoint']) is not dict

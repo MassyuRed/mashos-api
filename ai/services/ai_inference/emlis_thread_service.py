@@ -1237,6 +1237,7 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
             timeline.append({**common, "question_id": event["question_id"], "text": p["prompt_private"]})
         elif event["kind"] == "ANSWER":
             timeline.append({**common, "text": p["source"]["answer_text_private"], "question_id": event["question_id"],
+                **({"include_in_piece": p["include_in_piece"]} if type(p.get("include_in_piece")) is bool else {}),
                 "authored_at": p["source"]["authored_at"]})
         elif event in correction_events:
             source = p["source"]
@@ -1821,14 +1822,22 @@ class EmlisThreadService:
         return await self._process(user_id, saved)
 
     async def answer(self, user_id, thread_id, *, question_id, expected_revision, idempotency_key,
-                     answer_text, authored_at=None, on_answer_saved=None):
+                     answer_text, authored_at=None, on_answer_saved=None, include_in_piece=None):
         self._require_write()
         if not isinstance(answer_text, str) or len(answer_text) > MAX_ANSWER_CHARS or not has_user_text(answer_text):
             raise ThreadStoreError("answer_invalid", 422)
         snapshot = await self._hydrate(user_id, await self.store.read(user_id, thread_id=thread_id))
         t = _check(snapshot)
         self._require_thread_write(snapshot)
-        fingerprint = identity("answer-request", question_id, answer_text, authored_at)
+        # Keep old retry receipts intact. Choice is metadata on the same
+        # immutable event, outside the material supplied to the model.
+        choice = {}
+        if include_in_piece is not None:
+            if type(include_in_piece) is not bool:
+                raise ThreadStoreError("invalid_piece_choice", 422)
+            choice["include_in_piece"] = include_in_piece
+        fingerprint = (identity("answer-request", question_id, answer_text, authored_at, choice)
+                       if choice else identity("answer-request", question_id, answer_text, authored_at))
         replay = self._replay(snapshot, idempotency_key, fingerprint)
         if replay:
             return replay
@@ -1845,7 +1854,7 @@ class EmlisThreadService:
         t["latest_answer_event_id"] = answer_id
         source = SupplementalAnswerSource(answer_id, thread_id, question_id, q["round_index"],
             t["data"]["original_source_ref"], answer_text, _now(snapshot).isoformat(), authored_at)
-        answer = _event("ANSWER", {"source": source, "request_fingerprint": fingerprint}, t,
+        answer = _event("ANSWER", {"source": source, "request_fingerprint": fingerprint, **choice}, t,
                         key=idempotency_key, question_id=question_id, event_id=answer_id)
         t["data"].update(body_state="ANSWER_UNREFLECTED", answer_assessment="PENDING", meaning_updated=False)
         proposed = {**snapshot, "thread": t, "events": snapshot["events"] + [answer]}

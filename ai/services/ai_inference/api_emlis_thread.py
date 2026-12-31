@@ -34,6 +34,7 @@ class ThreadOperationBody(BaseModel):
 
 
 class ThreadAnswerBody(ThreadOperationBody):
+    include_in_piece: bool = Field(default=False, strict=True)
     question_id: str = Field(min_length=1, max_length=128, strict=True)
     answer_text: str = Field(min_length=1, max_length=MAX_ANSWER_CHARS, strict=True)
     authored_at: datetime | None = None
@@ -67,6 +68,8 @@ class ThreadFrameFeedbackBody(ThreadOperationBody):
 
 class ThreadInterpretationCorrectionBody(ThreadOperationBody):
     eius: bool = Field(default=False, strict=True)
+    include_in_piece: bool = Field(default=False, strict=True)
+    reread_id: UUID | None = None
     target_event_id: UUID
     target_text: str = Field(min_length=1, max_length=2000, strict=True)
     explanation: str = Field(min_length=1, max_length=2000, strict=True)
@@ -87,7 +90,9 @@ class InterpretationUpdate(BaseModel):
     created_at: str
     revision: int
     reuse: bool
-    state: Literal["pending", "ready", "unavailable", "needs_detail", "edited"]
+    state: Literal["saved", "pending", "ready", "unavailable", "needs_detail", "edited"]
+    include_in_piece: bool | None = None
+    reply_started_at: str | None = None
     reply_text: str | None
 
 
@@ -159,6 +164,7 @@ class ThreadOriginal(BaseModel):
 
 class ThreadTimelineItem(BaseModel):
     model_config = ConfigDict(extra="forbid")
+    include_in_piece: bool | None = None
     event_id: UUID
     round_index: int = Field(default=0, ge=0, le=3)
     kind: Literal["OBSERVATION", "QUESTION", "ANSWER", "CORRECTION"]
@@ -248,7 +254,7 @@ def register_emlis_thread_routes(app: FastAPI, *, service=None):
     async def answer(thread_id: UUID, body: ThreadAnswerBody, response: Response, background_tasks: BackgroundTasks,
                      authorization: str | None = Header(default=None)):
         me = await user(authorization, response, write=True)
-        values = body.model_dump()
+        values = body.model_dump(exclude_unset=True)
         values["authored_at"] = body.authored_at.isoformat() if body.authored_at else None
         return await call(owner().answer(
             me, str(thread_id), **values,
@@ -271,15 +277,21 @@ def register_emlis_thread_routes(app: FastAPI, *, service=None):
     async def interpretation_correction(thread_id: UUID, body: ThreadInterpretationCorrectionBody,
                                         response: Response, authorization: str | None = Header(default=None)):
         me = await user(authorization, response, write=True)
-        values = body.model_dump()
+        values = body.model_dump(exclude_unset=True)
         values["target_event_id"] = str(body.target_event_id)
-        if values.pop("eius"):
+        if values.pop("eius", False):
             from emlis_interpretation_updates import reread
 
+            if "reread_id" in values:
+                if body.reread_id is None or "include_in_piece" in values:
+                    raise HTTPException(422, "eius_invalid_read_request", headers={"Cache-Control": "private, no-store"})
+                values["reread_id"] = str(body.reread_id)
             return await call(reread(owner(), me, str(thread_id), **values))
+        if "reread_id" in values or "include_in_piece" in values:
+            raise HTTPException(422, "eius_required", headers={"Cache-Control": "private, no-store"})
         return await call(owner().correct_interpretation(me, str(thread_id), paid_only=True, **values))
 
-    @app.get("/emlis/interpretation-updates", response_model=UpdatePage)
+    @app.get("/emlis/interpretation-updates", response_model=UpdatePage, response_model_exclude_unset=True)
     async def read_updates(response: Response, thread_id: UUID | None = None, cursor: UUID | None = None,
                            authorization: str | None = Header(default=None)):
         from emlis_interpretation_updates import list_updates

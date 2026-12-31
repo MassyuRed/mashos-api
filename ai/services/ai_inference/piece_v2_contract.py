@@ -24,6 +24,8 @@ class PieceContractError(ValueError):
 
 DEEP_INSIGHT_PIECE_SOURCE_KIND = "deep_insight_record_answer"
 DEEP_INSIGHT_PIECE_SOURCE_VERSION = "piece.deep_insight_answer.v1"
+SELECTED_TEXTS_PIECE_SOURCE_KIND = "selected_texts"
+SELECTED_TEXTS_PIECE_SOURCE_VERSION = "piece.selected_texts.v1"
 SAVED_ORIGINAL_PIECE_SOURCE_KIND = "saved_original"
 _DEEP_INSIGHT_PIECE_REF_FIELDS = {
     "source_kind", "source_input_id", "deep_insight_question_id", "source_commitment"
@@ -40,6 +42,20 @@ def validate_deep_insight_piece_ref(value: object) -> None:
             identity = UUID(value[field])
             if identity.int == 0 or str(identity) != value[field]:
                 raise ValueError
+    except (ValueError, TypeError, AttributeError):
+        raise PieceContractError("PIECE_REQUEST_INVALID") from None
+
+
+def validate_selected_piece_ref(value: object) -> None:
+    """Clients identify a receipt. Only the saved owner can supply its texts."""
+    try:
+        if (type(value) is not dict or set(value) != {"source_kind", "source_input_id", "source_commitment"}
+                or value["source_kind"] != SELECTED_TEXTS_PIECE_SOURCE_KIND
+                or not re.fullmatch("sha256:[0-9a-f]{64}", value["source_commitment"])):
+            raise ValueError
+        identity = UUID(value["source_input_id"])
+        if identity.int == 0 or str(identity) != value["source_input_id"]:
+            raise ValueError
     except (ValueError, TypeError, AttributeError):
         raise PieceContractError("PIECE_REQUEST_INVALID") from None
 

@@ -15,7 +15,7 @@ A frozen object is not ongoing access; later operations revalidate current state
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 import hmac
 import json
@@ -34,6 +34,7 @@ from emlis_ai_current_input_bundle import (
 from emlis_ai_nls_v3_artifact_contract import artifact_sha256
 from emlis_thread_store import EmlisThreadStore, ThreadStoreError
 from piece_v2_contract import (
+    SELECTED_TEXTS_PIECE_SOURCE_KIND, SELECTED_TEXTS_PIECE_SOURCE_VERSION,
     DEEP_INSIGHT_PIECE_SOURCE_KIND, DEEP_INSIGHT_PIECE_SOURCE_VERSION,
     SAVED_ORIGINAL_PIECE_SOURCE_KIND, PieceContractError, canonical_json_bytes, canonical_sha256_hex,
     saved_original_piece_ref,
@@ -72,6 +73,9 @@ class PieceSavedOriginal:
     subscription_tier: str
     _original_json: bytes = field(repr=False)
     _bundle_json: bytes = field(repr=False)
+    # Applies to fresh issuance only. An already inspected, immutable draft
+    # stays bound to its own original selection even after a new EIUS note.
+    selected_texts_required: bool = field(default=False, repr=False, compare=False)
 
     def original_payload(self) -> dict:
         """Private source material; never include in a preview/public response."""
@@ -177,6 +181,35 @@ class PieceSavedDeepInsightHandoff:
         }
 
 
+@dataclass(frozen=True, slots=True, repr=False)
+class PieceSavedSelectedHandoff:
+    """Private author-written additions from the saved per-submission choices."""
+    original: PieceSavedOriginal
+    source_commitment: str
+    texts: tuple[str, ...] = field(repr=False)
+
+    def lineage_payload(self) -> dict:
+        saved = self.original
+        return {
+            'handoff_contract_version': 'cocolon.cross_core.source_handoff.v1',
+            'piece_source_lineage_version': 'piece.source_lineage.v1',
+            'source_kind': SELECTED_TEXTS_PIECE_SOURCE_KIND,
+            'source_input': {
+                'source_input_id': saved.saved_input_id,
+                'source_input_version': saved.source_input_version,
+                'source_input_bundle_commitment': saved.input_bundle_commitment,
+                'source_owner_user_id': saved.authenticated_owner_id,
+                'source_recorded_at': parse_iso_utc(saved.recorded_at).isoformat(),
+            },
+            'selected_texts': {
+                'source_version': SELECTED_TEXTS_PIECE_SOURCE_VERSION,
+                'source_commitment': self.source_commitment,
+            },
+            'semantic_source_roles': ['original_input', 'selected_texts'],
+            'body_free': True,
+        }
+
+
 def _error(code: str) -> PieceContractError:
     # Never propagate token, RPC response, source bytes or arbitrary exceptions.
     return PieceContractError(code)
@@ -272,6 +305,26 @@ def piece_deep_insight_handoff_from_binding(owner: str, input_id: str, question_
     )
 
 
+def piece_selected_handoff_from_binding(owner: str, input_id: str,
+                                        binding: object) -> PieceSavedSelectedHandoff:
+    if binding is None:
+        raise _error('PIECE_SOURCE_NOT_FOUND')
+    if (type(binding) is not dict or set(binding) != {'commitment', 'subscription_tier', 'original', 'texts'}
+            or binding['subscription_tier'] not in ('plus', 'premium')
+            or type(binding['commitment']) is not str or not _COMMITMENT.fullmatch(binding['commitment'])
+            or type(binding['texts']) is not list
+            or len(binding['texts']) > (2 if binding['subscription_tier'] == 'plus' else 4)
+            or any(type(text) is not str or not text.strip() for text in binding['texts'])):
+        raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
+    original, tier = _original({
+        'original': binding['original'], 'tier': binding['subscription_tier'],
+        'now': datetime.now(timezone.utc).isoformat(),
+    }, input_id)
+    return PieceSavedSelectedHandoff(
+        _saved_original(owner, input_id, original, tier), binding['commitment'], tuple(binding['texts']),
+    )
+
+
 async def _verified_piece_owner(authorization: str | None) -> str:
     if authorization is not None and type(authorization) is not str:
         raise _error('PIECE_AUTH_REQUIRED')
@@ -339,7 +392,18 @@ class PieceSavedSourceAdapter:
         if thread is not None and (type(thread) is not dict or
                 thread.get('user_id') != owner or thread.get('original_emotion_id') != input_id):
             raise _error('PIECE_SOURCE_NOT_FOUND')
+        # A legacy request with an answer ID must never opt a person back in
+        # after they submitted an explicit choice (including False).
+        if include_observation_context and type(snapshot.get('events')) is list and any(
+                type(event) is dict and event.get('kind') in ('ANSWER', 'OPERATION')
+                and type(event.get('payload')) is dict and 'include_in_piece' in event['payload']
+                for event in snapshot['events']):
+            raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
         saved = _saved_original(owner, input_id, original, tier)
+        if include_observation_context and 'selected_texts_required' in snapshot:
+            if type(snapshot['selected_texts_required']) is not bool:
+                raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
+            saved = replace(saved, selected_texts_required=snapshot['selected_texts_required'])
         if ((expected_record_commitment is not None and
              not hmac.compare_digest(expected_record_commitment, saved.record_commitment)) or
             (expected_input_bundle_commitment is not None and
@@ -363,6 +427,43 @@ class PieceSavedSourceAdapter:
         else:
             snapshot['context'] = await self._store.context(
                 saved.authenticated_owner_id, saved.saved_input_id)
+
+    async def resolve_selected_handoff(
+        self, authorization: str | None, saved_input_id: str, *, expected_commitment: str | None = None,
+    ) -> PieceSavedSelectedHandoff:
+        from supabase_client import sb_post_rpc
+
+        owner = await _verified_piece_owner(authorization)
+        input_id = _uuid(saved_input_id, 'PIECE_REQUEST_INVALID')
+        _expected(expected_commitment)
+        try:
+            response = await sb_post_rpc('piece_selected_texts_binding', {
+                'p_owner': owner, 'p_saved_input': input_id, 'p_expected_commitment': expected_commitment,
+            }, timeout=8.0)
+            if response.status_code != 200:
+                raise _error('PIECE_TEMPORARILY_UNAVAILABLE')
+            binding = response.json()
+            if binding is None and expected_commitment is not None:
+                raise _error('PIECE_CONFLICT')
+            current = piece_selected_handoff_from_binding(owner, input_id, binding)
+            if expected_commitment is not None and not hmac.compare_digest(
+                    current.source_commitment, expected_commitment):
+                raise _error('PIECE_CONFLICT')
+            return current
+        except PieceContractError:
+            raise
+        except (httpx.HTTPError, ValueError, TypeError, RuntimeError):
+            raise _error('PIECE_TEMPORARILY_UNAVAILABLE') from None
+
+    async def revalidate_selected_handoff(self, authorization: str | None,
+                                          previous: PieceSavedSelectedHandoff) -> PieceSavedSelectedHandoff:
+        if type(previous) is not PieceSavedSelectedHandoff:
+            raise _error('PIECE_REQUEST_INVALID')
+        current = await self.resolve_selected_handoff(
+            authorization, previous.original.saved_input_id, expected_commitment=previous.source_commitment)
+        if current != previous:
+            raise _error('PIECE_CONFLICT')
+        return current
 
     async def resolve_deep_insight_handoff(
         self, authorization: str | None, saved_input_id: str, *, question_id: str,
@@ -702,6 +803,18 @@ def project_saved_original_source(saved: PieceSavedOriginal, *, source_stage: st
         saved.source_input_version, memo,
         source_role='original', source_stage=source_stage,
         saved_original_json=canonical_json_bytes(original))
+
+
+def project_saved_selected_source(handoff: PieceSavedSelectedHandoff):
+    """Keep the SQL guard on the unmodified row. Only project selected words to the writer."""
+    if type(handoff) is not PieceSavedSelectedHandoff:
+        raise _error('PIECE_REQUEST_INVALID')
+    base = project_saved_original_source(handoff.original, source_stage='normal_observation')
+    if not handoff.texts:
+        return base
+    visible = json.loads(base.saved_original_json)
+    visible['memo'] = '\n'.join((base.original_text, *handoff.texts))
+    return replace(base, original_text=visible['memo'], saved_original_json=canonical_json_bytes(visible))
 
 
 def _piece_original_commitment(source):

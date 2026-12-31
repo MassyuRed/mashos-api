@@ -1,7 +1,7 @@
 """Owner-scoped rereads and limited reuse of the person's explanations.
 
-No EIUS entry is an Emlis thread event, answer, Piece source or emotion.
-Only the live, paid observation writer receives the optional context.
+Notes remain separate from observations. Only an explicit per-note choice
+admits the author's explanation to a Piece, never the target or new reply.
 """
 from __future__ import annotations
 
@@ -89,7 +89,7 @@ async def change(owner, entry_id, *, action, expected_revision, explanation):
 
 
 async def reread(service, owner, thread_id, *, target_event_id, target_text,
-                 explanation, expected_revision, idempotency_key):
+                 explanation, expected_revision, idempotency_key, include_in_piece=None, reread_id=None):
     from emlis_thread_service import _request
 
     service._require_write()
@@ -116,10 +116,20 @@ async def reread(service, owner, thread_id, *, target_event_id, target_text,
 
     snap = await current_source()
     binding = dict(thread_id=thread_id, target_event_id=target_event_id, expected_revision=expected_revision)
-    saved = await _rpc(owner, "submit", **binding, key=idempotency_key, target_text=target_text,
-                       explanation=explanation, needs_detail=needs_explanation(explanation))
+    if reread_id is not None and include_in_piece is not None:
+        raise ThreadStoreError("eius_invalid_read_request", 422)
+    extra = {}
+    if reread_id is not None:
+        extra["id"] = reread_id
+    elif include_in_piece is not None:
+        extra["include_in_piece"] = include_in_piece
+    saved = await _rpc(owner, "reread" if reread_id is not None else "submit", **binding,
+                       key=idempotency_key, target_text=target_text, explanation=explanation,
+                       needs_detail=needs_explanation(explanation), **extra)
     row = saved["item"]
-    if not saved["acquired"]:
+    if include_in_piece is not None and row.get("include_in_piece") is not include_in_piece:
+        raise ThreadStoreError("eius_changed", 409)
+    if include_in_piece is not None or not saved["acquired"]:
         return row
 
     # Ephemeral correction retains CMEE's source/answer and safety checks. It is
@@ -158,7 +168,11 @@ async def reread(service, owner, thread_id, *, target_event_id, target_text,
         reply_text = None
     await current_source()
     service._require_write()
-    result = await _rpc(owner, "finish", **binding, id=row["id"], reply_text=reply_text)
+    if reread_id is not None:
+        result = await _rpc(owner, "finish_reread", **binding, id=row["id"],
+                            key=idempotency_key, reply_text=reply_text)
+    else:
+        result = await _rpc(owner, "finish", **binding, id=row["id"], reply_text=reply_text)
     return result["item"]
 
 

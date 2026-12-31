@@ -26,6 +26,7 @@ from uuid import UUID
 
 from emlis_ai_current_input_bundle import EMLIS_CURRENT_INPUT_BUNDLE_SCHEMA_VERSION
 from piece_v2_contract import (
+    SELECTED_TEXTS_PIECE_SOURCE_KIND, validate_selected_piece_ref,
     DEEP_INSIGHT_PIECE_SOURCE_KIND, SAVED_ORIGINAL_PIECE_SOURCE_KIND, PIECE_V2_CONTRACT_VERSIONS, PieceContractError,
     canonical_json_bytes, canonical_sha256_hex, saved_original_piece_ref, validate_deep_insight_piece_ref,
     validate_piece_text_binding,
@@ -34,6 +35,7 @@ from piece_v2_generation import (
     PieceSourceSnapshot, generate_piece_candidate, saved_original_adjusted_piece, saved_original_literal_piece,
 )
 from piece_v2_source_adapter import (
+    PieceSavedSelectedHandoff, project_saved_selected_source,
     PieceSavedHandoff, PieceSavedRefinedHandoff, PieceSavedCorrectedHandoff, PieceSavedDeepInsightHandoff,
     PieceSavedSourceAdapter, project_saved_deep_insight_source,
     project_saved_original_source, project_saved_refined_source,
@@ -74,7 +76,8 @@ _SERVICE_ERRORS = frozenset({
     'PIECE_VISUAL_SELECTION_NOT_ALLOWED', 'PIECE_SAFETY_UNAVAILABLE',
     'PIECE_HASH_MISMATCH', 'PIECE_CONFLICT', 'PIECE_TEMPORARILY_UNAVAILABLE',
 })
-_HANDOFF_TYPES = (PieceSavedHandoff, PieceSavedRefinedHandoff, PieceSavedCorrectedHandoff,
+_ORIGINAL_HANDOFF_TYPES = (PieceSavedHandoff, PieceSavedSelectedHandoff)
+_HANDOFF_TYPES = (*_ORIGINAL_HANDOFF_TYPES, PieceSavedRefinedHandoff, PieceSavedCorrectedHandoff,
                   PieceSavedDeepInsightHandoff)
 _APPLICATION_MODEL = object()
 # Request-private acquisition only. Entries disappear when the last waiter
@@ -167,7 +170,7 @@ def _prepare_model_inputs(handoff, value):
 
 
 def _literal_original(handoff, value):
-    if type(handoff) is not PieceSavedHandoff or 'fit' in value:
+    if type(handoff) not in _ORIGINAL_HANDOFF_TYPES or 'fit' in value:
         return None
     from piece_v2_submitted_note import saved_submitted_note
     requested = value['requested_format']
@@ -187,6 +190,12 @@ def _source_ref_from_lineage(lineage: dict) -> dict:
     """Project only the external references for the lineage's source kind."""
     if lineage.get('source_kind') == SAVED_ORIGINAL_PIECE_SOURCE_KIND:
         return saved_original_piece_ref(lineage)
+    if lineage.get('source_kind') == SELECTED_TEXTS_PIECE_SOURCE_KIND:
+        return {
+            'source_kind': SELECTED_TEXTS_PIECE_SOURCE_KIND,
+            'source_input_id': lineage['source_input']['source_input_id'],
+            'source_commitment': lineage['selected_texts']['source_commitment'],
+        }
     if lineage.get('source_kind') == DEEP_INSIGHT_PIECE_SOURCE_KIND:
         return {
             'source_kind': DEEP_INSIGHT_PIECE_SOURCE_KIND,
@@ -208,12 +217,14 @@ def _canonical_handoff_lineage(handoff) -> dict:
         return handoff.lineage_payload()
     if type(handoff) is PieceSavedRefinedHandoff:
         return project_saved_refined_lineage(handoff, opted_in=True)
-    if type(handoff) in (PieceSavedHandoff, PieceSavedDeepInsightHandoff):
+    if type(handoff) in (*_ORIGINAL_HANDOFF_TYPES, PieceSavedDeepInsightHandoff):
         return handoff.lineage_payload()
     raise _error('PIECE_REQUEST_INVALID')
 
 
 def _project_handoff_source(handoff):
+    if type(handoff) is PieceSavedSelectedHandoff:
+        return project_saved_selected_source(handoff)
     if type(handoff) is PieceSavedDeepInsightHandoff:
         return project_saved_deep_insight_source(handoff)
     if type(handoff) is PieceSavedCorrectedHandoff:
@@ -257,7 +268,7 @@ def _adjusted_original(handoff, value):
     source = _project_handoff_source(handoff)
     # Let the owner choose a replacement before any model sees the label.
     # The memo-copy route checks the selected ranges and the result itself.
-    if type(handoff) is PieceSavedHandoff:
+    if type(handoff) in _ORIGINAL_HANDOFF_TYPES:
         from piece_v2_submitted_note import unmasked_companion
         if unmasked_companion(source.original_text):
             raise _error('PIECE_SAFETY_UNAVAILABLE')
@@ -267,7 +278,7 @@ def _adjusted_original(handoff, value):
             if review.decision == 'unchanged':
                 check_existing_detectors(text)
                 continue
-            if review.decision != 'adjusted' or type(handoff) is not PieceSavedHandoff:
+            if review.decision != 'adjusted' or type(handoff) not in _ORIGINAL_HANDOFF_TYPES:
                 raise _error('PIECE_SAFETY_UNAVAILABLE')
             artifact = saved_original_adjusted_piece(source, review.text)
             choose_format(tier=handoff.original.subscription_tier, requested=value['requested_format'],
@@ -281,7 +292,12 @@ def _adjusted_original(handoff, value):
 
 async def _resolve_handoff(adapter, authorization, source_ref):
     """Only an explicitly selected answer enters the refined source owner."""
-    if source_ref.get('source_kind') == DEEP_INSIGHT_PIECE_SOURCE_KIND:
+    if source_ref.get('source_kind') == SELECTED_TEXTS_PIECE_SOURCE_KIND:
+        validate_selected_piece_ref(source_ref)
+        handoff = await adapter.resolve_selected_handoff(authorization, source_ref['source_input_id'],
+            expected_commitment=source_ref['source_commitment'])
+        expected_type = PieceSavedSelectedHandoff
+    elif source_ref.get('source_kind') == DEEP_INSIGHT_PIECE_SOURCE_KIND:
         validate_deep_insight_piece_ref(source_ref)
         handoff = await adapter.resolve_deep_insight_handoff(authorization, source_ref['source_input_id'],
             question_id=source_ref['deep_insight_question_id'])
@@ -313,6 +329,8 @@ async def _resolve_handoff(adapter, authorization, source_ref):
 
 
 async def _revalidate_handoff(adapter, authorization, handoff):
+    if type(handoff) is PieceSavedSelectedHandoff:
+        return await adapter.revalidate_selected_handoff(authorization, handoff)
     if type(handoff) is PieceSavedDeepInsightHandoff:
         return await adapter.revalidate_deep_insight_handoff(authorization, handoff)
     if type(handoff) is PieceSavedCorrectedHandoff:
@@ -326,7 +344,7 @@ async def _revalidate_handoff(adapter, authorization, handoff):
 
 def _expected_source_state(handoff, lineage: dict) -> dict:
     fence = {'original': handoff.original.original_payload(), 'lineage': lineage}
-    if type(handoff) is PieceSavedDeepInsightHandoff:
+    if type(handoff) in (PieceSavedDeepInsightHandoff, PieceSavedSelectedHandoff):
         return fence
     return dict(fence, thread_id=handoff.thread_id, thread_revision=handoff.thread_revision,
         **project_saved_refined_fence(handoff))
@@ -365,7 +383,9 @@ def _request_snapshot(request: object) -> dict:
         _validate_visual_selection(visual)
         if type(source) is not dict:
             raise _error('PIECE_REQUEST_INVALID')
-        if source.get('source_kind') == DEEP_INSIGHT_PIECE_SOURCE_KIND:
+        if source.get('source_kind') == SELECTED_TEXTS_PIECE_SOURCE_KIND:
+            validate_selected_piece_ref(source)
+        elif source.get('source_kind') == DEEP_INSIGHT_PIECE_SOURCE_KIND:
             validate_deep_insight_piece_ref(source)
         else:
             if set(source) != _SOURCE_FIELDS:
@@ -505,7 +525,7 @@ class PreparedPiecePreview:
     owner. artifact_payload returns a copy containing neither source identity
     nor raw source fields. This object asserts no native layout or safety PASS.
     """
-    handoff: PieceSavedHandoff | PieceSavedRefinedHandoff | PieceSavedCorrectedHandoff | PieceSavedDeepInsightHandoff = field(repr=False)
+    handoff: PieceSavedHandoff | PieceSavedRefinedHandoff | PieceSavedCorrectedHandoff | PieceSavedDeepInsightHandoff | PieceSavedSelectedHandoff = field(repr=False)
     _artifact_json: bytes = field(repr=False)
 
     def artifact_payload(self) -> dict:
@@ -794,7 +814,7 @@ class PiecePreviewService:
                 visual_plus_editor=visual_plus_editor and capable_renderer,
                 fixed_image_format=fixed_image_format)
             expected_decision = 'transformed' if row['safety_state'] == 'adjusted' else 'ready'
-            if type(handoff) is PieceSavedHandoff and row['format_type'] == 'short_essay':
+            if type(handoff) in _ORIGINAL_HANDOFF_TYPES and row['format_type'] == 'short_essay':
                 # Only the appearance of this exact, previously inspected
                 # private draft can change. A body edit must be reissued.
                 from piece_v2_inspection import inspect_text
@@ -1192,6 +1212,10 @@ class PiecePreviewService:
                     visual_plus_editor=visual_plus_editor)
             if replay_only:
                 raise _error('PIECE_NOT_FOUND')
+            # A new EIUS selection supersedes a cached legacy reference for
+            # fresh issuance. Existing drafts retain their own saved choices.
+            if handoff.original.selected_texts_required:
+                raise _error('PIECE_SOURCE_NOT_ELIGIBLE')
             if require_current is not None:
                 require_current()
             if fixed_image_format:
@@ -1204,7 +1228,7 @@ class PiecePreviewService:
                     raise _error('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
             change = value.get('redaction')
             basis = None
-            personal = change is not None or type(handoff) is PieceSavedHandoff
+            personal = change is not None or type(handoff) in _ORIGINAL_HANDOFF_TYPES
             if personal:
                 from piece_v2_original_review import inspect_original, verify_original
                 from piece_v2_redaction import load_basis

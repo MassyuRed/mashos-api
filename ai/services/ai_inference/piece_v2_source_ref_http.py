@@ -5,8 +5,8 @@ The separate router is installed by the existing Piece application factory,
 not included in api_piece_v2.router. Import does not enable a deployed service.
 Importing this module performs no reads or writes. Explicitly mounted test apps
 can exercise it with explicit server readiness; live admission is separate.
-An optional exact saved answer identity selects refined material; its absence
-retains the existing original-only lookup and never selects a latest answer.
+A saved answer identity selects legacy refined material. selected_texts=1
+requests the server's saved choices. Neither option admits a client body.
 Source eligibility belongs to the saved adapter. References do not authorize
 preview, save or image export.
 """
@@ -21,6 +21,7 @@ from fastapi.responses import JSONResponse
 
 from api_piece_v2 import _authenticated_owner, _response, _OperationFeatures
 from piece_v2_contract import (
+    SELECTED_TEXTS_PIECE_SOURCE_KIND, validate_selected_piece_ref,
     DEEP_INSIGHT_PIECE_SOURCE_KIND, PieceContractError, validate_deep_insight_piece_ref,
 )
 
@@ -74,9 +75,9 @@ async def read_original_source_ref(saved_input_id: str, request: Request) -> JSO
 
     The saved-state adapter performs the current-owner/source checks and its
     pre-return revalidation. A later preview request independently revalidates.
-    A single supplemental_answer_identity query explicitly selects one saved
-    answer. Without it the original-only request remains unchanged. A caller
-    stage, owner, tier, answer body or eligibility flag is never accepted.
+    A single selector can name an existing answer or request the saved
+    choices. Without a selector, the original-only lookup remains unchanged.
+    A caller stage, owner, tier, body or eligibility flag is never accepted.
     """
     features = _OperationFeatures(request, 'piece_v2_preview_enabled')
     try:
@@ -84,9 +85,12 @@ async def read_original_source_ref(saved_input_id: str, request: Request) -> JSO
         features.require()
         query = list(request.query_params.multi_items())
         if (query and (len(query) != 1 or query[0][0] not in {
-                'supplemental_answer_identity', 'deep_insight_question_id'})) or await request.body():
+                'supplemental_answer_identity', 'deep_insight_question_id', 'selected_texts'})) or await request.body():
             raise PieceContractError('PIECE_REQUEST_INVALID')
-        selected_answer = query[0][1] if query else None
+        selected_texts = bool(query and query[0][0] == 'selected_texts')
+        if selected_texts and query[0][1] != '1':
+            raise PieceContractError('PIECE_REQUEST_INVALID')
+        selected_answer = query[0][1] if query and not selected_texts else None
         try:
             identifier = UUID(saved_input_id)
             if identifier.int == 0 or str(identifier) != saved_input_id:
@@ -100,6 +104,19 @@ async def read_original_source_ref(saved_input_id: str, request: Request) -> JSO
         features.require()
         from piece_v2_source_adapter import PieceSavedSourceAdapter
         adapter = PieceSavedSourceAdapter()
+        if selected_texts:
+            from piece_v2_source_adapter import project_saved_selected_source
+            handoff = await features.wrap(adapter.resolve_selected_handoff)(
+                request.headers['authorization'], saved_input_id)
+            project_saved_selected_source(handoff)
+            result = {
+                'source_kind': SELECTED_TEXTS_PIECE_SOURCE_KIND,
+                'source_input_id': saved_input_id,
+                'source_commitment': handoff.source_commitment,
+            }
+            validate_selected_piece_ref(result)
+            features.require()
+            return _response(result)
         if query and query[0][0] == 'deep_insight_question_id':
             from cocolon_meaning_experience_engine.piece_deep_insight import validate_deep_insight_piece_source
             from piece_v2_source_adapter import project_saved_deep_insight_source
