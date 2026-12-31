@@ -380,3 +380,100 @@ def test_whole_report_or_owner_copy_without_a_model(copy_db, monkeypatch, consen
         assert companion not in json.dumps(preview, ensure_ascii=False)
     assert ACTION not in json.dumps(preview, ensure_ascii=False)
     _roundtrip(client, copy_db, state, preview)
+
+
+@pytest.mark.parametrize('tier', TIERS)
+@pytest.mark.parametrize('case', ['literal', 'protect', 'length', 'context'])
+def test_inspected_original_through_save_and_share(copy_db, monkeypatch, consent, tier, case):
+    """No authoring, including when a copy is edited or a review is retried."""
+    import piece_model_source as model
+    from piece_v2_original_review import make_original
+
+    db = copy_db
+    sample = 'うーん\n\n\n……。😮‍💨\n' + 'なんやろ。' * 9 + 'やっぱ、'
+    text = {'literal': sample, 'protect': '😴連絡先 foo@example.org。' + sample,
+            'length': 'ん' * 421, 'context': '凛に会えた。'}[case]
+    state = _saved(db, monkeypatch, tier, text, '連絡先 offscreen@example.org。')
+    consent(state['owner'])
+    client = _client(db, state, monkeypatch)
+    calls = []
+
+    class Reviewer:
+        async def inspect_context(self, fragment):
+            assert case == 'context' and fragment in text
+            calls.append(fragment)
+            return None if len(calls) == 1 else 'NAME'
+
+        async def __call__(self, *args, **kwargs):
+            pytest.fail('The reviewer must never author a body')
+
+    def select():
+        assert case == 'context'
+        return Reviewer()
+
+    monkeypatch.setattr(model, 'application_piece_model_source', select)
+    response = _preview(client, state['request'], key='original-check')
+    expected = text
+    if case == 'context':
+        _reject(response, {503})
+        response = _preview(client, state['request'], key='original-check')
+        assert len(calls) == 2
+    if case != 'literal':
+        _reject(response, {422})
+        assert response.headers['X-Piece-Review'] == ('length' if case == 'length' else 'protection')
+        assert 'X-Piece-Review' in response.headers['Access-Control-Expose-Headers']
+        needle, replacement = {'length': ('ん', ''), 'protect': ('foo@example.org', '○○'),
+                               'context': ('凛', '友人')}[case]
+        target = _range(text, needle, replacement)
+        if case == 'protect':
+            assert response.headers['X-Piece-Range'] == f"{target['start']}-{target['end']}"
+        body = _copy(state, 'memo', text, [target])
+        response = _preview(client, body)
+        expected = text.replace(needle, replacement, 1)
+    preview = _ok(response)
+    assert preview['piece_text'] == expected
+    assert preview['piece_text_hash'] == make_original(expected).piece_text_hash
+    assert len(calls) == (2 if case == 'context' else 0)
+    _roundtrip(client, db, state, preview)
+
+
+@pytest.mark.parametrize('raw', [
+    'CLEAR', '{"field_blocks":{"memo_0":"clear"}}', '{"field_blocks":{"memo_0":"CLEAR "}}',
+    '{"field_blocks":{"memo_0":"CLEAR","memo_1":"NAME"}}',
+    '{"field_blocks":{"memo_0":"NAME","memo_0":"CLEAR"}}',
+    '{"field_blocks":{"memo_0":"CLEAR"},"body":"text"}', '{"field_blocks":{"memo_0":true}}',
+])
+def test_inspection_does_not_accept_rewrites_or_ambiguous_receipts(raw):
+    from piece_v2_original_review import verdict
+    assert verdict(raw) is None
+
+
+@pytest.mark.parametrize('label', ['CLEAR', 'HOLD', 'NAME', 'PRIVATE', 'ATTACK'])
+def test_inspection_has_one_closed_decision_slot(label):
+    from piece_v2_original_review import verdict
+    assert verdict(json.dumps(dict(field_blocks=dict(memo_0=label)))) == label
+
+
+def test_issued_body_must_match_both_request_and_inspection(monkeypatch):
+    from dataclasses import replace
+    from piece_v2_original_review import make_original, verify_original
+    from piece_v2_contract import PieceContractError, canonical_json_bytes, canonical_sha256_hex
+    from piece_v2_preview_service import PiecePreviewService
+    from test_b05b_piece_visual_change import Adapter, request
+
+    adapter = Adapter('free')
+    original = adapter.handoff.original
+    text = 'なんか……\n\n\nやっぱり\n少しだけ、'
+    row = dict(original.original_payload(), memo=text)
+    saved = replace(original, record_commitment='sha256:' + canonical_sha256_hex(row),
+                    _original_json=canonical_json_bytes(row))
+    handoff = replace(adapter.handoff, original=saved)
+    payload = request(handoff)
+    expected = make_original(text)
+    altered = make_original(text + '。')
+    def build(body):
+        return PiecePreviewService._assemble_original(handoff, payload, None, source_artifact=body)
+    assert asyncio.run(verify_original(build(expected), payload, None, expected)) == 'ready'
+    for body, checked in [(altered, expected), (expected, altered), (altered, altered)]:
+        with pytest.raises(PieceContractError, match='PIECE_HASH_MISMATCH'):
+            asyncio.run(verify_original(build(body), payload, None, checked))

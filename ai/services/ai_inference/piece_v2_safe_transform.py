@@ -227,7 +227,16 @@ def _unlabelled_recipient(view: str) -> bool:
 
 def _target_matches(view: str):
     for pattern in (_TARGETED_ATTACK, _TARGETED_ALLEGATION):
-        yield from (match for match in pattern.finditer(view) if match['target'] not in _SELF_TARGETS)
+        for match in pattern.finditer(view):
+            if match['target'] in _SELF_TARGETS:
+                continue
+            # An evaluation of the day, e.g. 今日は最低だった, has no
+            # personal target. Never exempt a following insult or allegation.
+            if (pattern is _TARGETED_ATTACK and match['target'] in {'今日', '昨日', '今朝', '今夜', '昨夜'}
+                    and match[0].endswith('最低')
+                    and re.match(r'(?:だった|でした|だ|です)?(?:[。!?！？、,\r\n]|$)', view[match.end():])):
+                continue
+            yield match
 
 
 def _needs_adjustment(text: str) -> bool:

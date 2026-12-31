@@ -13,19 +13,16 @@ saved_piece_visual_db = meeting.saved_piece_visual_db
 _BRIEF = ['窓を開けると涼しかった。', '昼間より夜の風が好きかも。', 'ただ、外の音は気になる']
 _ESSAY = ['ホシアカリが公開した短編には、昔好きだった風景がいくつも描かれていて、また読み返したくなった。',
           '「いつか」には続きがある。', '「また」を楽しみに待ちたい。', 'しかし、今は静かに余韻を味わっていたい。']
-_EDITED = [_ESSAY[0].replace('ホシアカリが公開した', '公開された'), _ESSAY[1] + _ESSAY[2], _ESSAY[3]]
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-@pytest.mark.parametrize('lines,expected,status', [
-    (_BRIEF, _BRIEF, 'ready'),
-    (_ESSAY, _EDITED, 'adjusted'),
-])
+@pytest.mark.parametrize('lines', [_BRIEF, _ESSAY])
 def test_whole_note_saved_and_read_back(saved_piece_visual_db, monkeypatch, consent,
-                                        tier, lines, expected, status):
+                                        tier, lines):
     db = saved_piece_visual_db
     action = '送付先は preview@example.invalid。'
-    state = _saved(db, monkeypatch, tier, '\n'.join(lines), action)
+    memo = '\n'.join(lines)
+    state = _saved(db, monkeypatch, tier, memo, action)
     consent(state['owner'])
 
     def no_model(*args, **kwargs):
@@ -34,9 +31,10 @@ def test_whole_note_saved_and_read_back(saved_piece_visual_db, monkeypatch, cons
     monkeypatch.setattr('piece_model_source.application_piece_model_source', no_model)
     monkeypatch.setattr('piece_model_source.call_piece_model_source', no_model)
     result = _finish_saved_request(db, monkeypatch, state, fixed_image_format=True, expected_piece_author_calls=0)
-    assert result['preview']['safety_state'] == status
-    assert result['detail']['content_payload']['body_blocks'] == expected
-    assert result['preview']['piece_text'] == result['detail']['piece_text'] == '\n\n'.join(expected)
+    assert result['original']['memo'] == memo and result['original']['memo_action'] == action
+    assert result['preview']['safety_state'] == result['detail']['content_status'] == 'ready'
+    assert result['detail']['content_payload']['body_blocks'] == [memo]
+    assert result['preview']['piece_text'] == result['detail']['piece_text'] == memo
     assert result['detail']['visibility_scope'] == 'private'
     assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
 
@@ -148,28 +146,21 @@ def test_rebuilt_body_requires_the_same_words_and_redactions(lines):
         assert asyncio.run(review_prepared_original(edited)) in ('ineligible', 'blocked')
 
 
-# The expected words are written out independently of the layout algorithm.
+# Preserve line breaks inside quotations, including where the old layout
+# used to join lines, replace a break with a space, or add a blank line.
 _QUOTED_NOTES = (
-    ('「また明日。\n無理しないでね」って言ってくれたのが、ずっと心に残ってる',
-     ['「また明日。無理しないでね」って言ってくれたのが、ずっと心に残ってる']),
-    ('やっと「今日は無理。\r\n明日ならできる」と言えた。\n少し肩の力が抜けた。',
-     ['やっと「今日は無理。明日ならできる」と言えた。', '少し肩の力が抜けた。']),
-    ('まだ迷っている。\n「『やってみたい』って気持ちを、\n大事にしたい」\n今はそう思う',
-     ['まだ迷っている。', '「『やってみたい』って気持ちを、大事にしたい」', '今はそう思う']),
-    ('本当に"自分のため"にできてるのかな', ['本当に"自分のため"にできてるのかな']),
-    ('紙に"今すぐ決めなくてもいい"と書いた。気持ちが軽くなった。',
-     ['紙に"今すぐ決めなくてもいい"と書いた。気持ちが軽くなった。']),
-    ('今日はお母さんと電話した', ['今日はお母さんと電話した']),
-    ('夕飯はお父さんの手料理だった。', ['夕飯はお父さんの手料理だった。']),
-    ('お姉さんからの手紙がうれしかった。まだ返事は書けていない。',
-     ['お姉さんからの手紙がうれしかった。まだ返事は書けていない。']),
-    ('お兄さんが迎えに来てくれて、ほっとした', ['お兄さんが迎えに来てくれて、ほっとした']),
-    ('お母さんが「もう遅いよ。\n明日でいいよ」って笑った。\n少し救われた。',
-     ['お母さんが「もう遅いよ。明日でいいよ」って笑った。', '少し救われた。']),
-    ('苦手なことが少し減った。\n（まだ全部を\n好きにはなれないけど）',
-     ['苦手なことが少し減った。', '（まだ全部を　好きにはなれないけど）']),
-    ('「今日こそ\n歩こう」と思った。\nやっぱり歩けなかった。',
-     ['「今日こそ　歩こう」と思った。', 'やっぱり歩けなかった。']),
+    '「また明日。\n無理しないでね」って言ってくれたのが、ずっと心に残ってる',
+    'やっと「今日は無理。\r\n明日ならできる」と言えた。\n少し肩の力が抜けた。',
+    'まだ迷っている。\n「『やってみたい』って気持ちを、\n大事にしたい」\n今はそう思う',
+    '本当に"自分のため"にできてるのかな',
+    '紙に"今すぐ決めなくてもいい"と書いた。気持ちが軽くなった。',
+    '今日はお母さんと電話した',
+    '夕飯はお父さんの手料理だった。',
+    'お姉さんからの手紙がうれしかった。まだ返事は書けていない。',
+    'お兄さんが迎えに来てくれて、ほっとした',
+    'お母さんが「もう遅いよ。\n明日でいいよ」って笑った。\n少し救われた。',
+    '苦手なことが少し減った。\n（まだ全部を\n好きにはなれないけど）',
+    '「今日こそ\n歩こう」と思った。\nやっぱり歩けなかった。',
 )
 _ADVERB_NOTES = (
     '今日もちゃんとご飯を食べた', '明日もちゃんと起きたい', '昨日もちゃんと眠れた',
@@ -180,13 +171,12 @@ _ADVERB_NOTES = (
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-@pytest.mark.parametrize('memo,expected', [*_QUOTED_NOTES, *((memo, [memo]) for memo in _ADVERB_NOTES),
-    *((memo, [memo]) for memo in (
-        'お茶の席で会話が途切れた。その静けさが心地よかった。',
-        '庭にまた枝が落ちてる。前にもここでつまずいた。片付けてほしいな。',
-    ))])
+@pytest.mark.parametrize('memo', [*_QUOTED_NOTES, *_ADVERB_NOTES,
+    'お茶の席で会話が途切れた。その静けさが心地よかった。',
+    '庭にまた枝が落ちてる。前にもここでつまずいた。片付けてほしいな。',
+])
 def test_reread_preserves_quoted_and_ordinary_expressions(
-        saved_piece_visual_db, monkeypatch, consent, tier, memo, expected):
+        saved_piece_visual_db, monkeypatch, consent, tier, memo):
     action = '別の場所で見本さんと会った。連絡先は sample@example.invalid。'
     db = saved_piece_visual_db
     state = _saved(db, monkeypatch, tier, memo, action)
@@ -200,8 +190,9 @@ def test_reread_preserves_quoted_and_ordinary_expressions(
     assert result['original']['memo'] == memo and result['original']['memo_action'] == action
     assert result['preview']['safety_state'] == result['detail']['content_status'] == 'ready'
     assert result['detail']['visibility_scope'] == 'private'
-    assert result['detail']['content_payload']['body_blocks'] == expected
-    assert result['preview']['piece_text'] == result['detail']['piece_text'] == '\n\n'.join(expected)
+    expected = memo.replace('\r\n', '\n')
+    assert result['detail']['content_payload']['body_blocks'] == [expected]
+    assert result['preview']['piece_text'] == result['detail']['piece_text'] == expected
     assert result['source_unchanged'] and result['emlis_unchanged'] and result['quota_consumptions'] == 1
 
 

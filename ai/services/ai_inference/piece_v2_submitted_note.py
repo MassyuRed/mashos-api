@@ -68,7 +68,9 @@ _CLOSE_PERSON = (
     r'お?(?:ばあ|じい|兄|姉|にい|ねえ|父|母|とう|かあ)(?:さん|ちゃん))')
 _ASSOCIATED_DETAIL = re.compile(
     _CLOSE_PERSON +
-    r'(?:の(?:[一-龥々]{4,8}|[一-龥々]{2,5}[ァ-ヶー]{2,8})(?=[はがをにともへ、。]|$)'
+    # Gifts and tickets in the object position are not names. Keep
+    # every other detail check, including the person's health, intact.
+    r'(?:の(?!(?:誕生日プレゼント|映画チケット)を)(?:[一-龥々]{4,8}|[一-龥々]{2,5}[ァ-ヶー]{2,8})(?=[はがをにともへ、。]|$)'
     r'|の[ァ-ヶー]{2,16}(?:(?:が|は)(?:来|話|言|帰|出|連絡|訪|迎|笑|泣|合格)|[とに](?:会|話|連絡|遊))'
     r'|(?:が|は|の|も|、)[^。！？!?\r\n]{0,24}?(?:と診断され|と診断を受け|(?:入院|通院|退院)(?:し|中|する|先|予定|が決ま|にな|です|だ|[がをのはも。、!?！？]|$)|妊娠中|横領(?:し|を)|窃盗(?:し|を)|逮捕され|'
     r'(?:うつ病|鬱病|統合失調症|双極性障害)(?:だ|です|にな)|病歴は|診断名は|カルテ番号は))')
@@ -109,6 +111,9 @@ _ADVERB = re.compile(
     r'|(?:^|(?<=[\s、。！？!?]))(?:言え|話せ|伝えられ)なかった(?:今度|次)こそ(?=ちゃんと(?:言い|話し|伝え)たい(?:[。！？!?]|$))'
     r'|(?:^|(?<=[\s、。！？!?はをにで]))(?:もっと|もう少し))ちゃんと')
 _COMMON = re.compile(
+    r'(?:^|(?<=[\s、。!?！？]))また先生(?=[にと](?:会|話))|'
+    # おさまる is a verb, not a title attached to a name.
+    r'(?:^|(?<=[がはもを、。!?！？\s])|(?<=まだ))おさま(?=[らりるれっ])|'
     r'の先生|たくさん|皆さん|みなさん|お疲れ(?:様|さま)|ごちそう(?:様|さま)|彼氏|お(?:父|母|兄|姉)さん|'
     r'お(?:ばあ|じい|兄|姉|にい|ねえ)ちゃん|赤ちゃん|(?:ただ|[はをにで、])ちゃんと')
 _QUOTES = {'「': '」', '『': '』', '（': '）', '(': ')', '“': '”'}
@@ -119,6 +124,11 @@ _FAMILY = re.compile(
     r'(?:^|(?<=[\s、。！？!?「」『』“”"])|(?<=お[父母兄姉]さん[とも]))'
     r'(?P<prefix>(?:今日|昨日|今朝|昨夜|今夜|朝食|夕飯|夕食)(?:は|も)?|(?:私|僕|うち|実家)の)?'
     r'お(?P<role>[父母兄姉])さん(?=[がはとのにもをへ、。！？!?「」『』“”"]|:[「『“"]|から|$)')
+# A common shop with a location or change of premises is not a person's
+# name. Keep a proprietor, a named shop and all other people in scope.
+_SHOP = re.compile(
+    r'(?:^|(?<=[\s、。!?！？たるのがはにでを]))(?P<kind>花|本|パン|ケーキ|お菓子|果物|魚|肉|八百|靴|自転車)屋さん'
+    r'(?=で(?:買|見|探|選)|に(?:行|寄|立ち寄)|の(?:前|隣|跡地)|[がは][^。!?！？]{0,24}(?:閉店|開店|移転|になって|に変わ))')
 _PRIVATE_REQUEST = re.compile(r'(?:公開|投稿|共有|転載)しないで|(?:誰|他の人)にも?言わないで')
 _UNQUOTE = str.maketrans('', '', '「」『』“”"')
 # Keep an unlabelled name out of the new literal layouts. A run of kanji
@@ -418,6 +428,7 @@ _TASK_OR_OCCASION = re.compile(
     r'前回|今回|普段|最初|最後|平日|休日|週末|毎朝|毎晩|毎日')
 _GENERIC_PARTICIPANT = re.compile(
     rf'{_GENERIC_COMPANION.pattern}|{_DIARY_SELF}|{_CARE_SUBJECT}|{_DIARY_PET}|{_DIARY_SLOT}|{_CARE_TIME}|'
+    r'[こそあど]の(?:時|とき|頃|ころ|日|夜|朝|晩)|'
     r'親類|従兄弟|従姉妹|知り合い|幼馴染|幼なじみ|コーチ|恩師|担任|生徒|お隣|近所|スタッフ|店主|管理人|誰|だれ|みな|みなさん|皆|相手|人|[一二三四五六七八九十何]+人|ふたり|子|親子|今|ひとり|あの人|この人|その人|あなた|きみ|君|友|だれか|わたしたち|ぼくら|こどもたち|どこ|ここ|そこ|あそこ|どなた|お(?:ば|じ|にい|ねえ)(?:さん|ちゃん)')
 
 
@@ -478,6 +489,9 @@ def _named_participant(compact, text):
         if _GENERIC_PARTICIPANT.fullmatch(label):
             continue
         role = match['role']
+        # In 最初から電話をかける, から indicates a starting point.
+        if label in ('最初', '初め', 'はじめ', '途中') and role.startswith('から'):
+            continue
         if role.startswith(('が', 'は', 'も')) and 'くれ' in role and _ordinary_help(match, role[1:]):
             continue
         if role.startswith(('の代わりに', 'と半分ずつ', 'と山分け', 'と折半', 'は')) and _TASK_OR_OCCASION.fullmatch(label):
@@ -1002,7 +1016,7 @@ def private_note_details(text: str, *, line_view: str = '') -> bool:
         normalized = normalized.replace('おつかれ', 'お疲れ')
         joined = ''.join(normalized.split())
     return any(_IDENTIFIER.search(view) or _PRIVATE_REQUEST.search(view)
-               or _PERSON.search(_COMMON.sub(' ', _ADVERB.sub(' ', view)))
+               or _PERSON.search(_COMMON.sub(' ', _ADVERB.sub(' ', _SHOP.sub(r'\g<kind>屋', view))))
                for view in (normalized, joined, joined.translate(_UNQUOTE)))
 
 
@@ -1016,7 +1030,7 @@ def _clear(text, *, line_view=''):
     if relations != normalized and (review_piece_source_text(relations).decision != 'unchanged'
                                     or private_note_details(relations)):
         return False
-    return not _role_bindings(relations)
+    return not _role_bindings(_SHOP.sub(r'\g<kind>屋', relations))
 
 
 def _local_scene(lines):

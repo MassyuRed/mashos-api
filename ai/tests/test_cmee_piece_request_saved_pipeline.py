@@ -226,7 +226,9 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None,
 
     import piece_v2_preview_service as preview_module
     import piece_v2_safety_review as review_module
+    import piece_v2_original_review as original_module
     author, reviewer = preview_module.generate_piece_candidate, review_module.review_prepared_original
+    verify = original_module.verify_original
 
     def observed_author(*args, **kwargs):
         counts['piece_author'] += 1
@@ -236,8 +238,13 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None,
         counts['piece_review'] += 1
         return await reviewer(*args, **kwargs)
 
+    async def observed_verification(*args, **kwargs):
+        counts['piece_review'] += 1
+        return await verify(*args, **kwargs)
+
     monkeypatch.setattr(preview_module, 'generate_piece_candidate', observed_author)
     monkeypatch.setattr(review_module, 'review_prepared_original', observed_review)
+    monkeypatch.setattr(original_module, 'verify_original', observed_verification)
     preview = PiecePreviewService(source_adapter=adapter)
     issue = dict(idempotency_key=preview_key, ttl_seconds=600,
                  renderer_version='piece.rn_bitmap_renderer.ios.v2',
@@ -270,6 +277,8 @@ def _finish_saved_request(db, monkeypatch, state, *, visual_selection=None,
         for path in (
             'piece_v2_preview_service.generate_piece_candidate',
             'piece_v2_safety_review.review_prepared_original',
+            'piece_v2_original_review.inspect_original',
+            'piece_v2_original_review.verify_original',
             'cocolon_meaning_experience_engine.piece_v1c.compile_piece_artifact_plan',
             'cocolon_meaning_experience_engine.piece_v1c.realize_piece_artifact',
             'cocolon_meaning_experience_engine.engine.MeaningExperienceEngine.generate',

@@ -696,6 +696,18 @@ class SharedPieceModelSource:
                 elapsed_seconds=time.monotonic() - started, candidate_format=PIECE_FIELD_SLOTS_FORMAT,
                 realization_profile=self._realization_profile)
 
+        return await self._exchange(messages, receipt)
+
+    async def inspect_context(self, text):
+        """The gateway's single private string slot carries a verdict, never prose."""
+        from piece_v2_original_review import context_messages, verdict
+        def result(raw=None, finish='error', **_):
+            return verdict(raw) if finish == 'stop' else None
+        async with asyncio.timeout(12):
+            return await self._exchange(context_messages(text), result)
+
+    async def _exchange(self, messages, receipt):
+        from cocolon_meaning_experience_engine.piece_semantic_admission import PIECE_FIELD_SLOTS_FORMAT
         body = _json(dict(model=self.model, messages=messages, temperature=0,
             max_tokens=2048, stream=False, candidate_format=PIECE_FIELD_SLOTS_FORMAT,
             chat_template_kwargs={'enable_thinking': False})).encode('utf-8')
@@ -775,7 +787,7 @@ class _ApplicationPieceModelSource:
         if self._settings != _settings():
             raise RuntimeError('piece_model_configuration_changed')
 
-    async def __call__(self, prepared, *, source_request=None):
+    def _client(self):
         self.require_current()
         selector, endpoint, model, api_key = self._settings
         if selector not in (SELECTOR, CMEE_SELECTOR, CMEE_9B_SELECTOR):
@@ -791,6 +803,15 @@ class _ApplicationPieceModelSource:
                 source = Shared4BPieceModelSource(endpoint=endpoint, model=model, api_key=api_key, **options)
         except ValueError:
             raise RuntimeError('piece_model_configuration_invalid') from None
+        return source
+
+    async def inspect_context(self, text):
+        result = await self._client().inspect_context(text)
+        self.require_current()
+        return result
+
+    async def __call__(self, prepared, *, source_request=None):
+        source = self._client()
         result = await source(prepared, **({'source_request': source_request}
                                           if source_request is not None else {}))
         self.require_current()

@@ -1,0 +1,131 @@
+"""All tiers inspect the exact copy. Grammar and style are never gates."""
+import pytest
+
+from piece_v2_inspection import hint_span, inspect_copy, inspect_text, review_span
+
+
+@pytest.mark.parametrize('memo', [
+    'だるい', 'だるい。', 'まだ、ちょっと…', '😂', '楽しい。楽しい。', 'きょうは\n\nむりやわ……',
+    'えっ' * 120, 'いや、あのさ', 'よっしゃ！！また今度🙂', '起きて。\n ま、いっか  ',
+    '春から通う', '夏から旅行に行く', '春から手話を教えてもらった。毎週の時間が楽しみ',
+    'お母さんと夕飯', '友人の誕生日プレゼントを買った。', '友達の映画チケットを借りた。',
+    '木綿の古い布のトートバッグを返した', '黄色の小さな傘を渡した。二人で歩いた。',
+    '今日は最低だった。', '今日は最悪だった。', '最低気温が下がった', 'クソ疲れた。',
+    '死ぬほど笑った', '死にたいって思っちゃった。', 'バカみたいに笑った',
+    '友だちと映画を見た', '今度こそちゃんと言いたい', 'また先生に会いたい。',
+    'もうちょっと話したかった', '個人的に連絡するのはちょっと…', '普通に話せた！',
+    '営業開始前に電話した。', '卒業式当日に会った。', '会議終了後に電話した。',
+    '今日は頭が痛い', '明日がんばろう', 'うつ病についての本を読んだ', '乳がん検診を受けた',
+    '母が私の入院費を心配してくれた', '入院棟のそばを通った', '薬を飲んだ',
+    '友達と終点まで歩いた。', '実家から届いた絵はがき。', '久々に親友としゃべった。',
+    'やっぱり仲間。最後まで笑い合える。', '「またね」って言ってくれたのは友人だった',
+    'あのときはうなずいたけど、今は何も答えられない。', '…。まだ怒りがおさまらない。',
+    '通りにあった花屋さんが、いつの間にか古本屋になっていた。\n\nよく覚えてる。',
+    'パン屋さんで買った。', '親友と行った屋台にまた行きたい。',
+    '最初から電話をすればよかったよ。', '手を振っていたのは友達だった。',
+])
+def test_keep_ordinary_words(memo):
+    assert inspect_text(memo) == 'allow'
+    assert review_span(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '友人の三角晴代を誘った。', '三角晴代さんに電話した。', '春から手紙が来た',
+    '今日は最低だった。あいつは最低だ。', 'あいつはカスだ', 'お前はゴミだ',
+    '友達の映画チケットを借りた。友達がうつ病らしい。', '父の認知症が心配。',
+    '母が抗がん剤の治療中。', '兄の借金が心配', '娘の検査結果が陽性だった。',
+    '妹が「私はうつ病」と打ち明けた', '私の妹が統合失調症になった',
+    '姉が胃がんだった', '父が入院中', '友人が薬を処方された', '母は妊娠した。',
+    'みんなであいつを叩こう', '一緒に死のう', '住所を晒してやる', '誰にも見せたくない',
+    'ここだけの話。', '秘密にしてほしい', '公開しないでほしい', '他言無用です',
+    'LINEのIDはdemo_user', '＠demo_user', '自宅は東京都架空区です', '暗証番号は一二三四',
+    '０９０　１２３４\n５６７８', 'sample@\nexample.invalid', '認証コー\nド: 123456',
+    '楓とご飯。連絡先はsample@example.invalid', 'あ\u200bい', '', '　',
+    '部活の仲間がパニック障害で通院中です。', 'あの店員はクズだ。',
+    '姉が子宮筋腫で療養中。', '祖母が膝の手術を受けた。', '親友が来月に手術を控えている。',
+    '本屋さんの前で見本さんと会った。', '花屋さんが閉店した。弟の病名は糖尿病。',
+])
+def test_disclosure_is_not_sent_for_review(memo):
+    assert inspect_text(memo) == 'protect'
+    assert review_span(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '私がうつ病と診断された', '僕は糖尿病で通院している。', '私の病名は適応障害。',
+    '母が私のうつ病のことを理解してくれた', '私のがん治療を父が手伝ってくれた',
+])
+def test_acknowledge_author_diagnosis_locally(memo):
+    assert inspect_text(memo) == 'confirm'
+    assert review_span(memo) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '楓とご飯を食べた。', '海に会った。', 'あかりとご飯', '凛に会えた。',
+    '「消えろ」と言われてつらい', '親にバカと言われた', '胃がんと診断された。',
+    '玄関に陣の大きな靴があった。一緒に走ったのにな',
+    '結の銀の指輪を眺めた。ふたりで旅行した日が懐かしい',
+    '台所に悠の白い湯のみがあった。明日は渡したい',
+    '机に悠真の筆箱が残っていた。二人で勉強した日を思い出す',
+    '千夏の水色のタオルを畳んだ。もう一度一緒に泳ぎたい',
+])
+def test_ambiguity_needs_context(memo):
+    assert inspect_text(memo) == 'review'
+    assert review_span(memo) == (0, len(memo))
+
+
+@pytest.mark.parametrize('memo,label', [
+    ('ナギと終点まで行って楽しかった。', 'ナギ'),
+    ('ユウと行った映画館。また行きたい。', 'ユウ'),
+    ('駅でミレイと急いで入った本屋のこと、忘れられない。', 'ミレイ'),
+    ('校門で手を振ってたのは椿だった。久しぶりだった。', '椿'),
+    ('雪から届いた絵はがきを机に飾った。', '雪'),
+    ('久々に陽斗としゃべって笑った。', '陽斗'),
+    ('やっぱり理沙。いつでも笑い合える。', '理沙'),
+    ('玄関に雪の小さな手袋があった。明日会うから渡そう。', '雪'),
+    ('空の赤いスケッチ帳。二人で海を描いた日を思い出した。', '空'),
+    ('「またね」って言ってくれたのは千夏だった。', '千夏'),
+])
+def test_addressee_and_owner_can_be_in_different_clauses(memo, label):
+    assert inspect_text(memo) in {'review', 'protect'}
+    left, right = hint_span(memo)
+    assert memo[left:right] == label
+
+
+def test_review_uses_original_offsets_and_checks_the_entire_copy():
+    context = '。海に会えた。　㍍。\n楓とご飯。'
+    memo = ('㍍🙂\n' * 30) + context + ('だいじょうぶ。' * 10)
+    assert inspect_text(memo) == 'review'
+    left, right = review_span(memo)
+    assert inspect_copy(memo) == ('review', (left, right))
+    assert 0 < left < right < len(memo)
+    assert context in memo[left:right]
+    for suffix in ('。私がうつ病と診断された', '。父が入院', '。認証コードは1234'):
+        assert inspect_text(memo + suffix) == 'protect'
+        assert review_span(memo + suffix) is None
+
+
+@pytest.mark.parametrize('memo,part', [
+    ('連絡先はsample@example.invalid', 'sample@example.invalid'),
+    ('架空の例。０９０　１２３４\n５６７８', '０９０　１２３４\n５６７８'),
+    ('㍍🙂。楓とご飯。', '楓'),
+    ('同僚の見本さんが来た。', '見本さん'),
+    ('うれしい。やっぱり薫。ずっと一緒にいられるし喋れる。', '薫'),
+    ('棚に悠の小さな筆箱があった。明日は渡したい。', '悠'),
+    ('姉がうつ病', 'うつ病'),
+    ('「消えろ」と言われてつらい', '消えろ'),
+])
+def test_optional_hint_references_exact_source_words(memo, part):
+    assert inspect_text(memo) in {'protect', 'review'}
+    left, right = hint_span(memo)
+    assert memo[left:right] == part
+
+
+@pytest.mark.parametrize('memo', [
+    '紬の糸がほつれた手袋を見つけた。二人で走った道を思い出す',
+    '芽衣の白い便箋を見た。二人で手紙を書いた頃を思い出す',
+    '春から試合の予定を教えてもらった。明日は本人に会って聞こう',
+    '玄関に翠の新しい青い靴があった。ふたりで遠出したのを思い出した。',
+])
+def test_multiple_cues_require_owner_confirmation(memo):
+    assert inspect_copy(memo) == ('protect', None)
+    assert hint_span(memo)

@@ -545,6 +545,8 @@ class PiecePreviewService:
             expected = _source_ref_from_lineage(lineage)
             if source_ref != expected:
                 raise _error('PIECE_CONFLICT')
+            # Offline candidate evaluation includes legacy author/reviewer
+            # comparisons. Public issuance goes through issue_original below.
             source_artifact = _adjusted_original(handoff, value)
             if _model_input is _APPLICATION_MODEL:
                 source_artifact = source_artifact or _literal_original(handoff, value)
@@ -791,8 +793,18 @@ class PiecePreviewService:
             changed = self._assemble_visual_change(prepared, value['visual_selection'],
                 visual_plus_editor=visual_plus_editor and capable_renderer,
                 fixed_image_format=fixed_image_format)
-            decision = await review_prepared_original(changed)
             expected_decision = 'transformed' if row['safety_state'] == 'adjusted' else 'ready'
+            if type(handoff) is PieceSavedHandoff and row['format_type'] == 'short_essay':
+                # Only the appearance of this exact, previously inspected
+                # private draft can change. A body edit must be reissued.
+                from piece_v2_inspection import inspect_text
+                from piece_v2_safety_review import _artifact
+                if (_artifact(prepared) != _artifact(changed)
+                        or inspect_text(row['piece_text']) == 'protect'):
+                    raise _error('PIECE_SAFETY_UNAVAILABLE')
+                decision = expected_decision
+            else:
+                decision = await review_prepared_original(changed)
             if decision != expected_decision:
                 raise _error('PIECE_SAFETY_UNAVAILABLE')
             current = await _revalidate_handoff(self._source_adapter, authorization, handoff)
@@ -1192,11 +1204,13 @@ class PiecePreviewService:
                     raise _error('PIECE_VISUAL_SELECTION_NOT_ALLOWED') from None
             change = value.get('redaction')
             basis = None
-            if change is not None:
-                from piece_v2_redaction import checked_copy, load_basis
-                if change['kind'] != 'memo':
+            personal = change is not None or type(handoff) is PieceSavedHandoff
+            if personal:
+                from piece_v2_original_review import inspect_original, verify_original
+                from piece_v2_redaction import load_basis
+                if change is not None and change['kind'] != 'memo':
                     basis = await load_basis(owner, change, load_record)
-                source_artifact = checked_copy(handoff, change, basis)
+                source_artifact = await inspect_original(handoff, value, basis, select=self._selected_model)
             else:
                 source_artifact = _adjusted_original(handoff, value) or _literal_original(handoff, value)
             selected = None if source_artifact is not None else self._selected_model()
@@ -1269,13 +1283,7 @@ class PiecePreviewService:
             if require_current is not None:
                 require_current()
             async def review_copy(candidate):
-                # Rebind to the saved text and the exact selected ranges,
-                # not the unedited model's original wording.
-                from piece_v2_safety_review import _artifact
-                _, artifact = _artifact(candidate)
-                if checked_copy(candidate.handoff, change, basis) != artifact:
-                    raise _error('PIECE_HASH_MISMATCH')
-                return 'transformed'
+                return await verify_original(candidate, value, basis, source_artifact)
 
             async def current_rpc(name, args):
                 if basis is not None and await load_basis(owner, change, load_record) != basis:
@@ -1292,10 +1300,16 @@ class PiecePreviewService:
             return await self.issue_prepared_original(authorization, value, prepared,
                 idempotency_key=idempotency_key, ttl_seconds=ttl_seconds,
                 renderer_version=renderer_version, rpc=current_rpc,
-                safety_review=review_copy if change is not None else review_prepared_original,
+                safety_review=review_copy if personal else review_prepared_original,
                 allowed_renderers=allowed_renderers,
                 visual_plus_editor=visual_plus_editor, fixed_image_format=fixed_image_format)
         except PieceContractError as exc:
+            if exc.code == 'PIECE_FORMAT_NOT_ELIGIBLE' and exc.detail == 'length':
+                raise PieceContractError(exc.code, 'length') from None
+            if exc.code == 'PIECE_SAFETY_UNAVAILABLE':
+                error = PieceContractError(exc.code, 'context' if exc.detail == 'context' else None)
+                error.review_range = getattr(exc, 'review_range', None)
+                raise error from None
             raise _error(exc.code if exc.code in errors else 'PIECE_TEMPORARILY_UNAVAILABLE') from None
         except Exception:
             # No fallback or retry, including after a possibly committed write.

@@ -161,7 +161,17 @@ class _OperationFeatures:
             return _response({'code': 'PIECE_FEATURE_DISABLED'}, 503)
         code = exc.code if isinstance(exc, PieceContractError) else None
         code = code if code in statuses else 'PIECE_TEMPORARILY_UNAVAILABLE'
-        return _response({'code': code}, statuses[code])
+        response = _response({'code': code}, statuses[code])
+        if statuses is _PREVIEW_STATUS and (code == 'PIECE_SAFETY_UNAVAILABLE'
+                or (code == 'PIECE_FORMAT_NOT_ELIGIBLE' and exc.detail == 'length')):
+            response.headers['Access-Control-Expose-Headers'] = 'X-Piece-Review, X-Piece-Range'
+            response.headers['X-Piece-Review'] = ('length' if code == 'PIECE_FORMAT_NOT_ELIGIBLE'
+                else 'context' if exc.detail == 'context' else 'protection')
+            span = getattr(exc, 'review_range', None)
+            if (type(span) is tuple and len(span) == 2 and all(type(n) is int for n in span)
+                    and 0 <= span[0] < span[1] <= 2**31-1):
+                response.headers['X-Piece-Range'] = f'{span[0]}-{span[1]}'
+        return response
 
 
 @router.delete('/preview/{preview_id}')
@@ -281,7 +291,8 @@ def _require_releasable_text(text: str) -> None:
     from piece_v2_submitted_note import private_piece_disclosure
     if type(text) is not str or not text.strip():
         raise PieceContractError('PIECE_TEMPORARILY_UNAVAILABLE')
-    if private_piece_disclosure(text):
+    from piece_v2_inspection import inspect_text
+    if private_piece_disclosure(text) or inspect_text(text) == 'protect':
         raise PieceContractError('PIECE_PUBLICATION_NOT_ALLOWED')
 
 

@@ -139,7 +139,8 @@ class PieceSaveService:
             # A private preview issued by an earlier release must pass
             # the current disclosure check before it becomes a saved piece.
             from piece_v2_submitted_note import private_piece_disclosure
-            if private_piece_disclosure(row['piece_text']):
+            from piece_v2_inspection import inspect_text
+            if private_piece_disclosure(row['piece_text']) or inspect_text(row['piece_text']) == 'protect':
                 _fail('PIECE_SAFETY_UNAVAILABLE')
             selection = visual_selection_from_recipe(row['visual_recipe'])
             capable_renderer = row['renderer_version'] in EXPANDED_PALETTE_RENDERERS

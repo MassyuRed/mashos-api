@@ -14,7 +14,7 @@ import unicodedata
 from piece_v2_contract import PieceContractError, canonical_json_bytes
 from piece_v2_store import _hash, _positive, _preview_content, _uuid
 
-REPLACEMENTS = frozenset(('○○', '友人', '家族', '知人', 'ある人', 'ある場所', 'ある日', '…'))
+REPLACEMENTS = frozenset(('○○', '友人', '家族', '知人', 'ある人', 'ある場所', 'ある日', '…', ''))
 
 
 def _fail(code='PIECE_REQUEST_INVALID'):
@@ -80,14 +80,15 @@ def replace_selected(text, change):
     for item in change['ranges']:
         start, end = (positions.get(item[k]) for k in ('start', 'end'))
         if (start is None or end is None or not _boundary(text, start) or not _boundary(text, end)
-                or not text[start:end].strip() or item['replacement'] == text[start:end]):
+                or (item['replacement'] and not text[start:end].strip())
+                or item['replacement'] == text[start:end]):
             _fail()
         selected.append((start, end))
         pieces.extend((text[stop:start], item['replacement']))
         stop = end
     pieces.append(text[stop:])
     output = ''.join(pieces)
-    if output == text:
+    if output == text or not output.strip():
         _fail()
     from piece_v2_submitted_note import unmasked_companion
     if unmasked_companion(text, selected):
@@ -138,13 +139,10 @@ async def bind_request(raw, owner):
 
 
 def checked_copy(handoff, change, row):
-    """Recompute the whole permitted edit from a server-held version, then screen it."""
-    from cocolon_meaning_experience_engine.piece_v1c import PieceArtifact
+    """Recompute the whole permitted edit from a server-held version, for full inspection by the issuer."""
+    from piece_v2_original_review import make_original
     from piece_v2_preview_service import (_canonical_handoff_lineage, _current_stored_format,
                                            _project_handoff_source, PieceSavedHandoff)
-    from piece_v2_content_policy import validate_candidate_text
-    from piece_v2_submitted_note import _clear, private_piece_disclosure
-    from piece_v2_safety_review import _scan
     if change['kind'] == 'memo':
         if row is not None or type(handoff) is not PieceSavedHandoff:
             _fail('PIECE_SOURCE_NOT_ELIGIBLE')
@@ -156,23 +154,4 @@ def checked_copy(handoff, change, row):
         _current_stored_format(row, handoff.original.subscription_tier)
         text = row['piece_text']
     output = replace_selected(text, change)
-    # A single canonical text, no model rewrite even on partial selection.
-    blocks = tuple(output.split('\n\n', 2))
-    if not all(x.strip() for x in blocks):
-        blocks = (output,)
-    artifact = PieceArtifact(blocks, output, sha256(output.encode()).hexdigest(),
-                             'short_essay', ('short_essay',))
-    try:
-        # Count the full visible text. Single line breaks in the owner's
-        # memo are retained verbatim in the actual content, not reflowed.
-        validate_candidate_text(dict(artifact.content_payload(),
-                                     body_blocks=[x.replace('\n', ' ') for x in blocks]))
-    except PieceContractError:
-        _fail('PIECE_FORMAT_NOT_ELIGIBLE')
-    try:
-        if (private_piece_disclosure(output) or _scan(output) or not _clear(output)
-                or not _clear(''.join(output.split()), line_view=output)):
-            _fail('PIECE_SAFETY_UNAVAILABLE')
-    except PieceContractError:
-        _fail('PIECE_SAFETY_UNAVAILABLE')
-    return artifact
+    return make_original(output)
