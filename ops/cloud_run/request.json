@@ -1,4 +1,7 @@
 {
-  "serial": 802,
-  "action": "inspect"
+  "serial": 803,
+  "action": "publish",
+  "sources": {
+    "api": "e07f3b117a2791a65ab17b229e38b9aba2249df4"
+  }
 }
