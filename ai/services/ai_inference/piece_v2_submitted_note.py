@@ -25,8 +25,11 @@ from piece_v2_content_policy import (
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import (
     _DIARY_ACTION_PLACE,
+    _DIARY_ACTIVITY_TOPIC,
     _DIARY_BOOK,
+    _DIARY_CHORE,
     _DIARY_DELIVERY,
+    _DIARY_MEAL,
     _DIARY_PET,
     _DIARY_VEHICLE,
     _DIARY_WORK_ITEM,
@@ -365,9 +368,9 @@ def private_choice_companion(text: str) -> bool:
 # and a predicate that identifies a companion, recipient or acting person.
 # Look beyond the location marker before reading kana (ここでゆいと).
 _PARTICIPANT = re.compile(
-    r'(?:^|[、。!?をはもがにで]|から)(?:(?:ここ|そこ|あそこ)で|(?P<report>そう|こう))?(?!ここで|そこで|あそこで)'
+    r'(?:^|に来た|たら|[、。!?をはもがにで]|から)(?:(?:ここ|そこ|あそこ)で|(?P<report>そう|こう)|やっぱり|やはり)?(?!ここで|そこで|あそこで)'
     r'(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{1,7}|[ぁ-ゖ]{2,7}|[ァ-ヶー]{2,12}|[A-Za-z]{2,12})'
-    r'(?=(?P<role>と(?:また|一緒に)?(?:遊[びぶん]|会[うえっいわ]|待ち合わせ|出かけ|電話し)'
+    r'(?=(?P<role>と(?:また|一緒に)?(?:遊[びぶん]|会[うえっいわ]|待ち合わせ|出かけ|電話し|別れ)'
     # The sender of a message or the giver of an item.
     r'|から(?:の?(?:返事|返信|連絡|電話|メール|伝言|便り|手紙|はがき|葉書)(?:[がはもを、。]|来|届|あっ|$)'
     r'|(?:[一-龥々ァ-ヶー]{1,10}を)?(?:借り|もら[っう]|貰[っう]|教わ|受け取|預か))'
@@ -376,8 +379,15 @@ _PARTICIPANT = re.compile(
     r'|(?:に|へ)(?:も|は|だけ[はも]?|こそ)?(?:そっと|直接)?(?:[一-龥々ァ-ヶー]{1,10}を)?'
     r'(?:手?渡(?:す|し(?!船))|貸[しす]|教わ|見せ|届け|贈[っる]|声をかけ|話しかけ)'
     r'|に[一二三四五六七八九十]+(?:つ|枚|個|本|冊)(?:あげ|贈|渡)'
+    # A lesson may name a complex skill. A return may specify the
+    # portion of an item. Require both the object and the predicate.
+    r'|に[^がはもにをてで。!?、]{1,16}を(?:教わ|(?:[一-龥々]{1,4}だけ)?返[しすせ])'
     r'|に(?:だけ[はも]?|こそ|も)(?:伝え|話[せしす]|言[いえうっ]|聞[いきく]|相談)'
     r'|に[一-龥々ァ-ヶー]{1,8}を言[いえうっ]'
+    # The addressee of thanks or the author of a work can be identified
+    # by an honorific even when there was no direct encounter.
+    r'|(?P<address>さん|くん|ちゃん|君|様)(?:に(?:お?礼|感謝|お詫び|ありがとう)を?(?:伝え|言[いえうっ])'
+    r'|の(?:描いた|書いた|撮った|作った|焼いた|編んだ|縫った)(?=[一-龥々ァ-ヶ]))'
     # A bare に might mark time. Only read it as a meeting partner
     # when the encounter is qualified or the label has an honorific.
     r'|(?P<meeting>(?:(?P<title>さん|くん|ちゃん)に|に(?:ばったり|バッタリ|偶然|たまたま|久しぶりに|久々に))会[えっいうわ])'
@@ -389,6 +399,10 @@ _PARTICIPANT = re.compile(
     # cannot establish which participant it refers to.
     r'|(?(report)に(?:聞かれ|言われ|尋ねられ|褒められ|教えてもら)|(?!))'
     r'|の(?:勧め|すすめ|誘い|紹介|助言)で'
+    # Replacing an ingredient or splitting two materials is not evidence
+    # of a person. Require a duty, or another person's choice of shares.
+    r'|の代わりに(?:店番|当番|留守番|受付(?:をし|に立)|出勤|勤務|引率|代理出席|会議に出)'
+    r'|と(?:半分ずつ|山分け|折半)(?=[^。!?]{0,24}(?:譲[っりる]|分け合|選ばせ|じゃんけん))'
     # The sighting, arrival or result alone could be about a thing.
     r'|を(?:見かけ|見つけ)(?=[^。!?]{0,14}(?:手を振|挨拶|声をかけ|呼び止め|目が合))'
     r'|(?P<arrival>[がもは](?:まだ|もう|やっと|先に)?(?:着[いきく]|到着|来[てたな]))'
@@ -398,16 +412,20 @@ _PARTICIPANT = re.compile(
     r'|[一-龥々]{1,5}[にへを][一-龥々]{1,3}[えいれきけしっん]?(?:て|で)くれ[たてる])'
     r'))')
 _COMPETITION = re.compile(r'試合|対戦|対局|勝負|決勝|盤上|一局|一手')
+_TASK_OR_OCCASION = re.compile(
+    rf'{_DIARY_ACTIVITY_TOPIC}|{_DIARY_CHORE}|{_DIARY_MEAL}|{_DIARY_SLOT}|'
+    r'支度|準備|宿題|家事|部活|当番|役目|受付|勤務|残業|出勤|留守番|店番|選手|町内会|委員会|'
+    r'前回|今回|普段|最初|最後|平日|休日|週末|毎朝|毎晩|毎日')
 _GENERIC_PARTICIPANT = re.compile(
     rf'{_GENERIC_COMPANION.pattern}|{_DIARY_SELF}|{_CARE_SUBJECT}|{_DIARY_PET}|{_DIARY_SLOT}|{_CARE_TIME}|'
     r'親類|従兄弟|従姉妹|知り合い|幼馴染|幼なじみ|コーチ|恩師|担任|生徒|お隣|近所|スタッフ|店主|管理人|誰|だれ|みな|みなさん|皆|相手|人|[一二三四五六七八九十何]+人|ふたり|子|親子|今|ひとり|あの人|この人|その人|あなた|きみ|君|友|だれか|わたしたち|ぼくら|こどもたち|どこ|ここ|そこ|あそこ|どなた|お(?:ば|じ|にい|ねえ)(?:さん|ちゃん)')
 
 
 def _named_participant(compact, text):
-    # A line can start a name or split one. Check the start of each line
-    # against the joined suffix; keep every other character of the source.
-    lines = [s for s in (''.join(line.split()).translate(_UNQUOTE)
-                        for line in unicodedata.normalize('NFKC', text).splitlines()) if s]
+    # Saving may turn line breaks into layout spaces. Either can start
+    # a name or split one. Recheck each boundary against the joined text.
+    lines = [s for s in (word.translate(_UNQUOTE)
+                        for word in unicodedata.normalize('NFKC', text).split()) if s]
     joined = compact.translate(_UNQUOTE)
     matches = list(_PARTICIPANT.finditer(joined))
     for start in accumulate(map(len, lines[:-1])):
@@ -418,15 +436,17 @@ def _named_participant(compact, text):
         if _GENERIC_PARTICIPANT.fullmatch(label):
             continue
         role = match['role']
-        if match['title'] and (_GENERIC_PARTICIPANT.fullmatch(label + match['title']) or
-                               _COMMON.fullmatch(label + match['title'])):
+        if role.startswith(('の代わりに', 'と半分ずつ', 'と山分け', 'と折半', 'は')) and _TASK_OR_OCCASION.fullmatch(label):
+            continue
+        title = match['title'] or match['address']
+        if title and (_GENERIC_PARTICIPANT.fullmatch(label + title) or _COMMON.fullmatch(label + title)):
             continue
         # Occupations with honorifics and incidental animal sightings
         # are not evidence of a personal name.
-        if match['meeting'] and re.fullmatch(
+        if (match['meeting'] or match['address']) and re.fullmatch(
                 r'(?:.+(?:員|師|係|官)|恩師|幼なじみ|同窓生|大家|ご近所|[鳥熊鹿猿狐]|動物|野生動物)', label):
             continue
-        if match['maker'] or match['achievement'] or match['meeting']:
+        if match['maker'] or match['achievement'] or match['meeting'] or match['address']:
             if re.fullmatch(rf'{_DIARY_ACTION_PLACE}|{_DIARY_VEHICLE}|.+(?:屋|店|社|係|選手|職員|委員会|担当者)|'
                             r'店|お店|作者|著者|作家|職人|担任|先生|生徒|仲間|選手|部員|お隣|近所|隣|AI', label):
                 continue
@@ -460,20 +480,44 @@ def _named_participant(compact, text):
     return False
 
 
-# A benefactive binds to the subject of this clause. In a message the
-# sender sits outside the reported clause, which can have its own subject.
+# The same favour may name the giver, the helper or the recipient.
+# A message's sender can sit outside a report with its own subject.
 # Keep quotation marks and punctuation as boundaries. A line or layout
 # space can begin a participant or split a name; test both readings.
+_TASK_INTERVAL = (r'(?:(?:途中|最初|初め|はじめ|一|イチ|続き|前半|中盤|後半|ここ|そこ)から'
+                  r'|(?:途中|最後|終わり|半分|前半|中盤|後半|ここ|そこ)まで)')
 _LOCAL_HELP = re.compile(
-    r'(?:^|[、。!?をはもにへで]|たら|けど)'
-    r'(?P<label>[㐀-䶿一-鿿々豈-﫿]{2,4}|[ぁ-ゖ]{2,5}|[ァ-ヶー]{2,6})'
-    r'(?:が(?P<help>[^がはも。、!?「」『』“”"]{1,28}?)(?:て|で)くれ[たてる]'
+    # A relative clause can end in た. Do not cut inside わたしたち.
+    rf'(?:^|[、。!?をはもにへでが]|たら|けど|(?P<relative>(?<!わ)た)|の|{_TASK_INTERVAL}'
+    r'|(?P<quote>[」』”"](?:って|と)[、,]?))(?:(?:ここ|そこ|あそこ)で|さっき)?'
+    r'(?P<label>[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{2,6}|[ぁ-ゖ]{2,6}?|[ァ-ヶー]{2,10}|[A-Za-z]{2,12})'
+    r'(?P<title>さん|くん|ちゃん|君|様)?'
+    # The object of giving (本をくれた), the action itself (読んでくれた)
+    # and an additional share (私の分も) have the same giver.
+    # A topical は may describe the task itself. Require independent
+    # evidence of collaboration or help before treating it as an actor.
+    r'(?:(?:が|(?P<topic>は)(?=一緒に|代わりに|交代で|手伝っ|助け|(?:私|僕|わたし|ぼく)(?:に|の分)))'
+    r'(?:(?P<help>(?:[^がはも。、!?「」『』“”"]|分も){1,28}?)[てでを])?くれ[たてる]'
+    # In a passive report から can name the speaker, but can also
+    # mark time. Require the quoted words and the reporting verb.
+    r'|(?(quote)(?P<speaker>(?:に|から)(?:言われ|聞かれ|尋ねられ|頼まれ|褒められ|注意され))|(?!))'
+    # With てもらう the helper is marked by に, with てあげる it is
+    # the beneficiary. Do not infer someone from an arbitrary に alone.
+    # も may belong to a noun before を. A shared or delegated task
+    # can omit the object, as in 一緒に選んでもらった.
+    rf'|に(?P<exchange>{_TASK_INTERVAL}[^がはもをに。、!?「」『』“”"]{{1,12}}?'
+    r'|(?:[^がはにを。、!?「」『』“”"]{1,15}を|一緒に|代わりに|交代で)'
+    r'[^がはもを。、!?「」『』“”"]{1,12}?|手伝っ|助け|付き合っ|会っ|教え|頼ん|迎えに来|'
+    r'奢っ|おごっ|借り|貸し|読ん|渡し|見せ)[てで](?:もら[いうえっ]|貰[いうえっ]|あげ[たてる])'
+    # のために can also be a purpose. Require a personal action.
+    r'|のために(?P<benefit>[^がはも。、!?「」『』“”"]{0,22}?)(?:付き合[いうっ]|手伝[いうっ]|励ま[しす]|応援し|寄り添[いうっ])'
     r'|から(?P<report>[^はも。、!?「」『』“”"]{1,28}?)(?:と|って)(?:連絡|返信|返事|電話|メール|メッセージ)'
-    r'(?=[がはをも来届。、!?]|$))')
+    r'(?=[がはをも来届。、!?]|今日|昨日|明日|$))')
 _OTHER_REFERENT = re.compile(
     rf'{_DIARY_ACTION_PLACE}|{_DIARY_BOOK}|{_DIARY_DELIVERY}|{_DIARY_VEHICLE}|{_DIARY_WORK_ITEM}|'
     r'.+(?:員|師|手|士|官|家|係|店|者|長|会社|事務所|さん|くん|ちゃん|学校|病院|銀行|役所|事務局|医|機|器|計|薬|庫|雨|雪|風|雲)|'
-    r'役所|事務局|受付|学校|会社|お店|'
+    r'役所|事務局|受付|学校|会社|お店|女将|大家|叔父|叔母|伯父|伯母|父親|母親|おじ|おば|'
+    r'大人|おとな|周囲|相棒|だれも|小鳥|[小子仔野]?[犬猫]|動物|植物|'
     r'時間|音楽|機械|エアコン|天気|天候|気温|空模様|晴れ間|日差し|青空|夕日|太陽|雨雲|雨風|自然|スマホ|アプリ|パソコン|ロボット|カメラ|タイマー')
 
 
@@ -488,8 +532,46 @@ def _named_helper_or_sender(text):
         label = match['label']
         if _GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label):
             continue
-        clause = match['help'] or match['report']
+        if match['title'] and (_COMMON.fullmatch(label + match['title']) or
+                               _GENERIC_PARTICIPANT.fullmatch(label + match['title'])):
+            continue
+        # The end of a relative clause can introduce the object rather
+        # than the helper. Joining なくした傘 / 友人が… must not turn
+        # the object and the following relationship into a single name.
+        if (match['relative'] and match['help'] and not match['title'] and
+                any(_GENERIC_COMPANION.fullmatch(label[i:]) for i in range(1, len(label) - 1))):
+            continue
+        if not match['title'] and (match['topic'] or match['exchange']) and _TASK_OR_OCCASION.fullmatch(label):
+            continue
+        if match['speaker'] and re.fullmatch(
+                r'周り|周囲|みんな|大勢|以前|前々|昔|小さい頃|子供|子ども|ずっと前|かねて|あちこち|何度も|いつも', label):
+            continue
+        clause = match['help'] or match['report'] or match['exchange'] or match['benefit'] or ''
+        # Only a task boundary directly after the participant can use
+        # から as a starting point. A subsequent reason still breaks scope.
+        if match['exchange'] or match['help']:
+            clause = re.sub(rf'^{_TASK_INTERVAL}', '', clause)
         if clause.count('が') > 1 or re.search(r'から|ので|けれど|けど|のに|たら|なら|つつ', clause):
+            continue
+        # A seat, location etc. inside an embedded preference is not
+        # the person who remembered it (窓際が好きなのを覚えてくれた).
+        if (match['help'] and not match['title'] and
+                re.fullmatch(r'(?:窓|壁|通路|廊下|入口|出口)(?:側|際)|(?:指定|自由|座|禁煙|隣)席', label) and
+                re.match(r'(?:好き|苦手|嫌い|好み)(?:な|だった)(?:の|こと)を', clause)):
+            continue
+        if match['benefit'] is not None and not match['title'] and re.fullmatch(
+                rf'{_DIARY_ACTIVITY_TOPIC}|撮影|準備|健康|本番|趣味|生活|将来|大会|安全|念|万一|自分自身', label):
+            continue
+        # に can describe time, location or manner. Never infer an
+        # additional participant from the end of のために or のように.
+        if match['exchange'] and not match['title'] and re.fullmatch(
+                r'.*(?:ため|よう|ごろ)|夜中|午前中|夜間|昼間|日陰|窓際|最初|最後|無事|直接|丁寧|大切|'
+                r'一緒|代わり|途中|特別|久しぶり|普通|本当|すぐ|とき|たち', label):
+            continue
+        # With writing or placement, に can refer to the surface itself.
+        if (match['exchange'] and not match['title'] and
+                re.fullmatch(r'.+(?:紙|板|帳|欄|面)|ノート|背中|手首|手足|頭上|屋根', label) and
+                re.search(r'を.*(?:書い|描い|塗っ|貼っ|置い|立て|乗せ|載せ|付け|掛け)$', clause)):
             continue
         return True
     return False

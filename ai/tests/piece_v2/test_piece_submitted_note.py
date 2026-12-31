@@ -353,6 +353,9 @@ def test_joint_activity_or_handoff_without_a_name_remains_visible(memo):
     ('free', '公園で遊んだ。ここで凛と遊んだ。'),
     ('plus', '話が途切れた。あの沈黙が好きだ。あやかが笑った。'),
     ('premium', '本を読んだ。\n父に聞いた。\nその本を井上に貸した。\n読んでほしい。'),
+    ('free', '菜々に自転車を直してもらった'),
+    ('plus', '窓際が好きなのを覚えていてくれた。\nミズキが私の分も取ってくれた'),
+    ('premium', '寒そうにしていたあきらに\nマフラーを巻いてあげた'),
 ])
 def test_identifying_participant_stays_out_of_fallback_and_quota(
         saved_piece_visual_db, monkeypatch, consent, tier, memo):
@@ -444,3 +447,79 @@ def test_local_sender_or_benefactor(memo):
 def test_benefactive_requires_its_own_named_subject(memo):
     from piece_v2_submitted_note import private_piece_disclosure
     assert not private_piece_disclosure(memo)
+
+
+@pytest.mark.parametrize('template,person,relationship', [
+    ('券を忘れたら\n{}が予備の券をくれた', 'ナオキ', '友人'),
+    ('帰ったら{}がコーヒーをくれた', 'Ｒｉｎ', '家族'),
+    ('昨日は{}に自転車の鍵を探してもらった', '田中', '同僚'),
+    ('昨日は{}に一緒に探してもらった', 'もえ', '先輩'),
+    ('私が{}に靴ひもを結んであげた', '千秋', '弟'),
+    ('駅で{}に代わりに受け取ってもらった', 'あずさ', '妹'),
+    ('ほどけたところを\n{}に途中から直してもらった', '悠太', '友人'),
+    ('{}に最初から説明してもらった', 'れいか', '上司'),
+    ('閉店前に{}が後半から手伝ってくれた', 'ケント', '同僚'),
+    ('{}に続きから読んであげた', '澄香', '妹'),
+    ('途中から{}に手伝ってもらった', '真穂', '友人'),
+    ('仕上げを{}に\n途中までやってもらった', 'りつこ', '姉'),
+    ('{}に最後まで読んでもらった', '望美', '先生'),
+    ('夕方に\n{}は一緒に財布を探してくれた', 'かずみ', '店員さん'),
+    ('「大丈夫だよ」って\n{}から言われた', '夏帆', '同僚'),
+    ('「お願いね」と{}に頼まれた', 'マサト', '部長'),
+    ('{}の代わりに留守番をした', '裕太', '先輩'),
+    ('{}と半分ずつにして\n大きい方を譲ってくれた', 'カレン', '友人'),
+    ('試合を控えた{}のために\n夜まで練習に付き合った', 'はるか', 'いとこ'),
+    ('寒そうにしていた{}に\n私の上着を掛けてあげた', '和\n也', '子犬'),
+    ('起きたばかりの{}にりんごを切ってあげた', 'ゆうき', '弟'),
+    ('{}が私の分も予約してくれた\n窓際が好きなのを覚えてくれていた', 'ユ リ', '友達'),
+    ('{}が私の分も予約してくれた\n窓が好きなのを覚えてくれていた', 'ユ リ', '友達'),
+    ('やっぱり{}が喜ぶ本がいいな。', 'ユウ', '祖父'),
+    ('{}さんにお礼を伝えた。', '朝美', '駅員'),
+    ('{}ちゃんの描いた絵を見た。', 'まい', 'お姉'),
+    ('迎えに来た{}に\n預かった本を返した。', '真由', '母'),
+    ('公園で{}と別れたあとに図書館に寄った。', 'なおこ', '姉'),
+    ('買い物をしてたら\n{}から鍵が見つかったって電話\n明日は休みだ。', 'ちさと', '妹'),
+    ('工房で{}に\n陶器の磨き方を教わった。', '洋介', '父'),
+])
+def test_benefactor_or_recipient_is_protected_across_layouts(template, person, relationship):
+    from piece_public_read_service import _disclosable_posts
+    from piece_v2_submitted_note import private_piece_disclosure
+    for sep in ('\n', '　', ''):
+        named = template.format(person).replace('\n', sep)
+        anonymous = template.format(relationship).replace('\n', sep)
+        assert private_piece_disclosure(named)
+        assert not private_piece_disclosure(anonymous)
+        assert _disclosable_posts([{'body': named}, {'body': anonymous}]) == [{'body': anonymous}]
+        assert _note(named) is None
+
+
+@pytest.mark.parametrize('memo', [
+    '祖母が私の分も取ってくれた。通路側が好きなのを覚えてくれていた。',
+    '外で震えていた子犬に上着を掛けてあげた。', '学校のために荷物を運んであげた。',
+    '夜中に電球を替えてもらった。', '日陰に鉢を移してあげた。',
+    'おじさんが道を教えてくれた。', 'さっきいとこに荷物を持ってもらった。',
+    '駅員さんが道を教えてくれた。', 'みんなのために弁当を作ってあげた。',
+    'ここでわたしに本を読んでくれた。', '先生のために準備を手伝った。',
+    '撮影のために練習に付き合った。', '支度が終わったら弟に帽子をかぶせてあげた。',
+    '黒板に字を書いてもらった。', '背中に絵を描いてもらった。', '屋根に旗を立ててもらった。',
+    '落とした手帳\n同僚が拾ってくれた。', 'なくした傘友人が預かってくれた。',
+    '午前中に途中から直してもらった。', '教室に最初から来てもらった。',
+    '準備が途中から大変だったから手伝ってくれた。', '時間がないから直してもらった。',
+    '「大丈夫」って以前から言われた。', '「すごい」って大勢から言われた。',
+    '荷造りはまだ。仕事は一緒にやってくれた。', '家事は手伝ってくれた。',
+    '弁当は私の分も作ってくれた。', '当番に途中から入ってもらった。',
+    '旅行の代わりに店番をした。', '牛乳の代わりに豆乳を使った。',
+    '牛乳と半分ずつにした。', '朝から先輩と半分ずつにした。',
+    'どっちに座って将棋を教わったんだっけ。', '祖母に本の読み方を教わった。',
+])
+def test_a_benefactive_does_not_make_a_time_location_or_role_a_name(memo):
+    from piece_v2_submitted_note import private_piece_disclosure
+    assert not private_piece_disclosure(memo)
+
+
+@pytest.mark.parametrize('separator', ['\n', '　', ' '])
+def test_recheck_saved_spacing_before_a_sharing_partner(separator):
+    from piece_v2_submitted_note import private_piece_disclosure
+    memo = f'拾った貝殻{separator}ヒロと半分ずつにした\n大きい方を譲ってくれた。'
+    assert private_piece_disclosure(memo)
+    assert not private_piece_disclosure(memo.replace('ヒロ', '友人'))
