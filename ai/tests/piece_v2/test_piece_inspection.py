@@ -168,3 +168,23 @@ def test_private_report_or_direct_attack(memo):
 ])
 def test_topic_without_disclosure(memo):
     assert inspect_text(memo) == 'allow'
+
+
+@pytest.mark.parametrize('memo', [
+    'あの人は本当に使えないやつだ。', '店員ほんとに最低な人間だ。',
+    'まだ周りには黙っててほしいって。', 'いとこは親権の話し合いをしている。',
+    '玄関の電子錠のコードは１６８９。', '鍵ボックスの番号は八九四二。',
+    '友人の月収は約二十万だと聞いた。', '弟の給料、先月は手取りで十七万円だった。',
+    '姉のボーナスは230,000円らしい。'
+])
+def test_third_party_disclosure_and_lock_credentials(memo):
+    assert inspect_copy(memo) == ('protect', None)
+
+
+@pytest.mark.parametrize('memo', [
+    '使えない道具を片付けた。', '今日は黙って聞いていた。', '図書館で別居についての記事を読んだ。',
+    '鍵を交換した。', '宅配ボックスに荷物が届いた。', '同僚と給料日にランチを食べた。',
+    '家族と一緒に千円のケーキを買った。', '今日は弟の給料日。', '先輩が玄関の前で待っていた。'
+])
+def test_no_disclosure_in_routine_references(memo):
+    assert inspect_text(memo) == 'allow'
