@@ -39,10 +39,11 @@ def transfer(src, out, meta, total=None):
     print('verified', name, size, flush=True)
 
 
-def restore(src, dest, trusted, local=False):
+def restore(src, dest, trusted, local=False, *, release='release.json'):
+    check(release in ('release.json', 'release-dialogue-1.json'), 'manifest')
     os.umask(0o077)
     check(not dest.exists() and not dest.is_symlink(), 'refusing overwrite')
-    raw = (src/'release.json').read_bytes()
+    raw = (src/release).read_bytes()
     check(hashlib.sha256(raw).hexdigest() == trusted, 'untrusted release')
     spec = json.loads(raw)
     parts = spec['parts']

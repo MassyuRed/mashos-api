@@ -8,11 +8,11 @@ import sys
 import tarfile
 import tempfile
 
-RELEASE = '9138147e4121799dcc102c36594f4d55f207e8af3588f1dc295cb85163a69b35'
-RESTORE = '63d0cf3ad388edf4bbec47233f562303b51c05cdda0d502b8845fc306db7d784'
-HOST = '3476bec224bd69c21ef7b429c608b9ba298a5988d06e4f3f823e18c8c4a5dab7'
-RUNTIME = '37007a7677c1b90bc19b65710ed99e91fb3af4aef1ea2654d9b27d0be6038331'
-PROGRAMS = {"boot.py":"7cc071d074f454c5d8d1c69e8af383e9823d3d2309a8e554b86ba223656cda4f","guard.py":"1c618b001be3cd3e92f6ed62abc869d356973864589b4d4c75d87305f5c5fd0d","status.py":"06815e9be957f541330e178a28ab34d45b5c47934b0b284ab83bc906a7e5cde1","gemma_status.py":"2317d314b333285f55b82868cd9a5a2b4e6f929753f83d921d2ea88e7d8cbccf","guard_start.sh":"1dfcb421fac7fbda640c6d792e4cb82d9022769f1d2c295bf304f2fc50cb1089"}
+RELEASE = 'af5eedf4b22a604c391d00ae390bf2655c51750fad992f0dfaae8d2e9864a7fc'
+RESTORE = '378eb46ceb1b85375537f5bf930498a2e51054c2afff8fbbc362ae4a4d742690'
+HOST = '543857af9e532b8b93a8b02ebeb9d227abf3177a85144f0ffc454a8a92ecc1fa'
+RUNTIME = 'ef7af7e8a80e1b867aec92522ffc03f8bad87863cd70ac05a8e26ff7d5f13cbf'
+PROGRAMS = {"boot.py":"fe966397f781963a2fb46b38528034089ef51d0f70daef8a0d11749df5931626","guard.py":"1c618b001be3cd3e92f6ed62abc869d356973864589b4d4c75d87305f5c5fd0d","status.py":"06815e9be957f541330e178a28ab34d45b5c47934b0b284ab83bc906a7e5cde1","gemma_status.py":"2317d314b333285f55b82868cd9a5a2b4e6f929753f83d921d2ea88e7d8cbccf","guard_start.sh":"1dfcb421fac7fbda640c6d792e4cb82d9022769f1d2c295bf304f2fc50cb1089"}
 CONTROL = 'opt/emlis-9b-start'
 INSTALL = [CONTROL, 'workspace/cocolon-jupyter-8888', 'workspace/emlis-dec12-choices-live',
            'workspace/cocolon_a5000_local', 'workspace/cocolon_a5000_venv']
@@ -28,7 +28,7 @@ def verify(p, wanted):
 
 
 def assemble(src, root):
-    path = src/'gemma-host.tar.xz'
+    path = src/'gemma-host-dialogue-1.tar.xz'
     verify(path, HOST)
     with tarfile.open(path) as tf:
         members = tf.getmembers()
@@ -70,7 +70,7 @@ def main(src, dry):
                 'refusing overwrite')
         require(shutil.disk_usage(base).free>17_500_000_000,'disk space')
         dest=base/'emlis-gemma'
-        restore(src,dest,RELEASE)
+        restore(src,dest,RELEASE,release='release-dialogue-1.json')
         verify(dest/'runtime-index.json',RUNTIME)
         for name in INSTALL:
             (root/name).rename(Path('/')/name)

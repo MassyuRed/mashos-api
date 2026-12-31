@@ -69,6 +69,72 @@ def _slots(slots):
     return dict(type='array', prefixItems=slots, minItems=len(slots), maxItems=len(slots))
 
 
+def _dialogue_slots(nodes, original, by_number, owners, lookup, allowed):
+    """Keep short exchanges complete without treating two handles for one span as two facts."""
+    if (original.get('primary_structure_reading') != 'karen.v3' or original.get('history_stage')
+            or original.get('map_corrections') or original.get('received_answer_plan')
+            or not 2 <= len(owners) <= 4 or original.get('emlis_source_materials')):
+        return
+    fields = {row['field']: row for row in original['fields']}
+    slots = []
+    multi = False
+    for i, (primary, local) in enumerate(owners, 1):
+        if primary != local or len(primary) != 1:
+            return
+        number, = primary
+        row = fields[number]
+        text = row['text']
+        if (row['source_role'] != 'ORIGINAL_INPUT' or row['field_path'] != 'memo'
+                or row.get('supplement') or row.get('fragment_scalar_range')
+                or not row.get('fragment_is_complete_field', True)
+                or not 1 <= len(text) <= 120 or number not in by_number
+                or not any(left in text and text.count(left) == text.count(right)
+                           for left, right in [('「', '」'), ('『', '』')])):
+            return
+        sentences, _ = native._semantic_choice_module().choices_for_field(row)
+        if not 1 <= len(sentences) <= 3 or ''.join(sentences) != text:
+            return
+        multi |= len(sentences) > 1
+        # The exact ordered sentence cover (or an existing literal joining
+        # two adjacent sentences) is required. Never invent a new cue.
+        source = by_number[number]
+        cues = source['properties']['quote']['enum']
+        def evidence(span):
+            if span not in allowed[number]:
+                return
+            valid = [s for s in cues if lookup.get((number, s), s) == span]
+            if not valid:
+                return
+            entry = deepcopy(source)
+            entry['properties']['quote']['enum'] = valid
+            return entry
+
+        slot = deepcopy(nodes['items'])
+        props = slot['properties']
+        props['node_id']['enum'] = ['n' + str(i)]
+        # Keep one coherent exchange together or split the record into
+        # separate units at a real sentence boundary. Never cross records.
+        alternatives = []
+        for cut in range(len(sentences)):
+            groups = [sentences] if cut == 0 else [sentences[:cut], sentences[cut:]]
+            units = []
+            for group in groups:
+                unit = deepcopy(props['units']['items'])
+                choices = [evidence(s) for s in group]
+                if not all(choices):
+                    return
+                variants = [_slots(choices)]
+                if len(group) == 2 and (whole := evidence(''.join(group))):
+                    variants.append(_slots([whole]))
+                unit['properties']['evidence'] = dict(oneOf=variants)
+                units.append(unit)
+            alternatives.append(_slots(units))
+        props['units'] = dict(oneOf=alternatives)
+        slots.append(slot)
+    if multi:
+        return slots
+
+
 def _bind_complete_sources(nodes, material, *, merge=False):
     # Several printed cues can restore to exactly the same original answer.
     # Only specialize if *every* record has one complete selectable field.
@@ -81,6 +147,10 @@ def _bind_complete_sources(nodes, material, *, merge=False):
         return
     options = nodes['items']['properties']['units']['items']['properties']['evidence']['items']['oneOf']
     by_number = {item['properties']['field']['enum'][0]: item for item in options}
+    if not merge and (bound := _dialogue_slots(nodes, original, by_number, owners, lookup, allowed)):
+        nodes.update(_slots(bound))
+        del nodes['items']
+        return
     texts = {f['field']: f['text'] for f in fields}
     slots = []
     for i, (primary, local) in enumerate(owners, 1):
