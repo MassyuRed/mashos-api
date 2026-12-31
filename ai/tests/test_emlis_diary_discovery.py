@@ -122,3 +122,70 @@ def test_rebuild_a_relative_discovery_from_a_surprised_reaction_without_asking_a
         note.replace('駅の', '私の'),
     ]:
         assert not diary_resonance.shared_discovery({'memo': other, 'emotions': ['喜び']})
+
+
+@pytest.mark.parametrize('memo', [
+    '昔から窓の外を見ると、首に力が入ってたのかもしれない。今朝そう思ったけど、よく分からない。',
+    '川の音、以前から少し怖かったのかな。昨日ふとそう思ったけど、確信はない。',
+])
+def test_date_marks_a_tentative_thought_not_a_confirmed_event(memo):
+    req = reading(memo)
+    projected = diary_accounts.project(req)
+    assert '迷い' in projected[0]['content']
+    assert json.loads(projected[1]['content'])['考えたこと・感じたこと'] == memo
+    trial = replace(req, diary_attention=True, account_scope=True)
+    result = diary_resonance.receive(trial, '今朝、気づいて段ボールを買ったのですね。')
+    assert ('かもしれない' in result or 'のかな' in result) and '気づ' not in result
+    assert '段ボール' not in result and ('今朝' if '今朝' in memo else '昨日') in result
+    for field in ('current_answers', 'past_user_records', 'interpretation_corrections',
+                  'watashi_map_reception', 'kokoro_comparison', 'user_frame_feedback'):
+        src = dict(json.loads(req.material_json), **{field: [{}]})
+        assert not diary_accounts.project(replace(trial, material_json=json.dumps(src)))
+    for change in ({'regenerate_initial': True}, {'eius_reread': True}, {'eius_context_json': '{}'},
+                   {'recipient_display_name_call': 'なみさん'}, {'eius_record_ids': ['x']}):
+        assert not diary_accounts.project(replace(trial, **change))
+
+
+@pytest.mark.parametrize('note', [
+    '昔から好きだったのかな。昨日そう思ったけど、まだ分からないと妹が言った。',
+    '前からこの音が嫌いだったわけじゃない。昨日初めて話した。来週は会わない。',
+    '「以前から好きだったわけじゃない。昨日初めて良いと思った」と言われた。',
+    '前から好きだったわけじゃない。昨日初めて指示を聞いた。',
+    '朝から待っていたのかな。昨日そう思ったけど、確信はない。',
+    '前からこの曲が好きだったのかもしれない。昨日ふとそう思ったけど、今は違う。',
+])
+def test_recollection_does_not_swallow_an_attribution_or_a_new_conclusion(note):
+    assert diary_accounts.recollection({'memo': note}) is None
+
+
+def test_ambiguous_past_preference_keeps_denial_and_only_complete_contrast():
+    memo = '前からこの絵が好きだったわけではない。今朝初めて見入ってしまった。'
+    draft = '前からこの絵が好きだったわけではないけれど、今朝初めて見入ってしまったんですね。'
+    assert diary_resonance._unsettled_past({'memo': memo}, draft + 'そんな変化が大切です。') == draft
+    for changed in [draft, '以前はこの絵が嫌いだったんですね。そんな変化が素敵ですね。',
+                    draft + '今はそうは思えないのですね。', draft.replace('初めて', '') + 'そんな変化が大切です。']:
+        assert not diary_resonance._unsettled_past({'memo': memo}, changed)
+
+
+def test_a_quoted_speaker_and_the_person_whose_story_mattered_are_separate():
+    from cocolon_meaning_experience_engine.reply_recomposition import recompose
+    from test_emlis_diary_dialogue import entry
+
+    memo = '「また釣りをしたい」と父が話した。僕はあんな寒さで？って驚いたけど、兄の話を聞けて嬉しかった。'
+    request = entry(memo, '港を歩いた。', '喜び')
+    sent = diary_resonance.receive(request, 'お兄さんが釣りに行かれるのですね。')
+    assert 'お父さんの言葉' in sent and 'お兄さんの話を聞けた' in sent
+    assert '釣り' not in sent and '？' not in sent
+    assert recompose(request, 'question_marker') == sent
+    assert not recompose(request, 'source_mismatch')
+    assert not diary_resonance.hearing_two_people({'memo': memo.replace('兄の', '父の'), 'emotions': ['喜び']})
+    for edit in [memo.replace('父が', '相手が'), memo.replace('僕は', '兄は'),
+                 memo.replace('嬉しかった', '嬉しくなかった'), memo.replace('釣り', '指示'),
+                 memo + '訂正する。', memo.replace('？って', '？と言われて')]:
+        assert not diary_resonance.hearing_two_people({'memo': edit, 'emotions': ['喜び']})
+
+
+def test_reflexive_does_not_identify_the_writer_as_the_topic_of_the_story():
+    memo = '「また泳ぎたい」と祖父が言った。姉が自分のことを話してくれたのが嬉しかった。'
+    result = diary_resonance.hearing_two_people({'memo': memo, 'emotions': ['喜び']})
+    assert 'お姉さんが話してくれた' in result and 'あなた' not in result and '泳' not in result
