@@ -52,8 +52,31 @@ class TestBilling(unittest.TestCase):
         self.writes, self.reads, self.fetches = [], [], []
         self.enterContext(patch.dict(self.api, anonymous=self.fetch))
         self.logging = "enabled"
-        self.enterContext(patch.dict(self.api["G"], inspect=lambda *_: (self.logging, [], (deepcopy(self.doc),))))
+        self.enterContext(patch.dict(self.api["G"], inspect=lambda *_, billing: (self.logging, [], (deepcopy(self.doc),))))
         self.problem = None
+
+    def test_billing_inspection_and_existing_uptime_monitor(self):
+        check = self.api["G"]["check_alerts"]
+        metric = ('metric.type="monitoring.googleapis.com/uptime_check/check_passed" '
+                  'AND metric.label.check_id="emlis-9b-readiness-v1-test" AND resource.type="uptime_url"')
+        condition = {"conditionThreshold": {"filter": metric}}
+        policy = {"displayName": "Emlis 9B availability v1", "conditions": [condition]}
+        inventory = {"alertPolicies": [policy], "totalSize": 1}
+        check({})
+        check(inventory, billing=True)
+        with self.assertRaisesRegex(SystemExit, "review-alerts"):
+            check(inventory)
+        for other in (dict(inventory, nextPageToken="more"), dict(inventory, totalSize=2),
+                      {"alertPolicies": [policy, policy]},
+                      {"alertPolicies": [dict(policy, displayName="other")]},
+                      {"alertPolicies": [dict(policy, conditions=[condition, condition])]},
+                      {"alertPolicies": [dict(policy, conditions=[{"conditionMatchedLog": {}}])]}):
+            with self.assertRaisesRegex(SystemExit, "review-alerts"):
+                check(other, billing=True)
+        for extra in ({"denominatorFilter": "log"}, {"filter": metric + " OR something"},
+                      {"filter": metric.replace("monitoring.", "logging.")}):
+            with patch.dict(condition["conditionThreshold"], extra), self.assertRaisesRegex(SystemExit, "review-alerts"):
+                check(inventory, billing=True)
 
     def entry(self, key):
         return next(item for item in self.doc["template"]["containers"][0]["env"] if item["name"] == key)

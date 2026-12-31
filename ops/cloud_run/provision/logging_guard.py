@@ -43,7 +43,29 @@ def status(item, expected):
     return "disabled" if item.get("disabled") else "enabled"
 
 
-def inspect(query, config):
+def check_alerts(policies, *, billing=False):
+    # Changing a log sink still requires the original zero-policy inventory.
+    # A billing inspection never changes logging. Its only allowed dependency
+    # is the single Emlis HTTP uptime check installed on 26 December.
+    rows = policies.get("alertPolicies", [])
+    require(isinstance(rows, list) and not policies.get("nextPageToken")
+            and policies.get("totalSize", len(rows)) == len(rows), "review-alerts")
+    if not rows:
+        return
+    require(billing and len(rows) == 1, "review-alerts")
+    rule = rows[0]
+    conditions = rule.get("conditions", [])
+    require(rule.get("displayName") == "Emlis 9B availability v1"
+            and len(conditions) == 1, "review-alerts")
+    threshold = conditions[0].get("conditionThreshold", {})
+    expression = re.sub(r"\s", "", threshold.get("filter", ""))
+    require(not threshold.get("denominatorFilter") and re.fullmatch(
+        r'metric\.type="monitoring\.googleapis\.com/uptime_check/check_passed"'
+        r'ANDmetric\.labels?\.check_id="[A-Za-z0-9_-]+"ANDresource\.type="uptime_url"',
+        expression), "review-alerts")
+
+
+def inspect(query, config, *, billing=False):
     project, number = config["project"], config["number"]
     root = LOG + project
     # Standalone production project only. Aggregate sinks must be reviewed separately.
@@ -77,10 +99,12 @@ def inspect(query, config):
 
     # Check dependencies without reading alert messages, metric labels or logs.
     metrics = query(root + "/metrics?pageSize=1&fields=metrics(name),nextPageToken")
-    policies = query(MON + project + "/alertPolicies?pageSize=1&fields=alertPolicies(name),nextPageToken,totalSize")
+    # Do not read notification recipients, alert messages, log text or data points.
+    fields = "displayName,conditions(conditionThreshold(filter,denominatorFilter))" if billing else "name"
+    policies = query(MON + project + "/alertPolicies?pageSize=2&fields=alertPolicies("
+                     + fields + "),nextPageToken,totalSize")
     require(not metrics.get("metrics") and not metrics.get("nextPageToken"), "review-log-metrics")
-    require(not policies.get("alertPolicies") and not policies.get("nextPageToken")
-            and not policies.get("totalSize"), "review-alerts")
+    check_alerts(policies, billing=billing)
     default = dict(sinks["_Default"])
     items = default.pop("exclusions", [])
     require(len(items) <= 1 and all(x["name"] == NAME for x in items), "review-exclusions")

@@ -13,7 +13,7 @@ import sys
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
-MANIFEST = "198d444578685e59aae7900dcc7063c976789f6fbe7d420619171601fa8e959e"
+MANIFEST = "d0e1930350f9ac9b6bd9e3d2e36c3a4caebb89513825eb5d1fff011912b89a91"
 SITE = "https://emlis.app"
 PREFIX = "EMLIS_STRIPE_"
 ACCESS = "EMLIS_PUBLIC_ACCESS_ENABLED"
@@ -200,7 +200,7 @@ def inspect(api, query, config, action):
     settings = verify_binding(api, config, doc, keys)
     values = public_settings(query, api, config, settings, keys)
     result = checks(api, values) if keys else {}
-    logging, _, (api_state, *_) = api["G"]["inspect"](query, config)
+    logging, _, (api_state, *_) = api["G"]["inspect"](query, config, billing=True)
     check((doc["uid"], doc["etag"]) == (api_state["uid"], api_state["etag"]), "concurrent-update")
     result["request_log_exclusion"] = logging == "enabled"
     early_sales = None
