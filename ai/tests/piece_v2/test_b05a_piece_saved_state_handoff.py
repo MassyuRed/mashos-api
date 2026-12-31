@@ -29,7 +29,7 @@ THREAD = '60000000-0000-4000-8000-000000000001'
 AUTH = 'Bearer synthetic-owner-session'
 THOUGHT = '余裕があるなら、私が選びたいのは、陶芸です。'
 ACTION = 'まだ、始める日は決めていません。'
-BODY = '余裕があるなら、私は陶芸を選びたい。\n\n' + ACTION
+BODY = '余裕があるなら、私は陶芸を選びたい。'
 STAMP = '2026-09-26T00:30:00+00:00'
 OPERATION = '70000000-0000-4000-8000-000000000001'
 ATTEMPT = '80000000-0000-4000-8000-000000000001'
@@ -155,7 +155,10 @@ def test_source_and_control_payloads_are_immutable_copies_without_visible_body_r
     result = run(adapter_type()(store=Store(snapshot(True)))
         .generate_original_candidate_from_saved_state(AUTH, INPUT))
     assert len(seen) == 1 and result['candidate']['piece_text'] == BODY
-    assert seen[0].source.saved_original_json == saved.original._original_json
+    assert saved.original.original_payload()['memo_action'] == ACTION
+    assert json.loads(seen[0].source.saved_original_json) == {
+        **saved.original.original_payload(), 'memo_action': None,
+    }
 
 
 @pytest.mark.parametrize('change', [
@@ -249,14 +252,22 @@ def test_change_during_actual_piece_generation_prevents_return(monkeypatch,chang
     assert str(error.value) in {'PIECE_CONFLICT','PIECE_SOURCE_NOT_ELIGIBLE','PIECE_AUTH_REQUIRED'}
 
 
-@pytest.mark.parametrize('kind', ['incomplete'])
-def test_state_admission_does_not_override_existing_cmee_content_refusal(kind):
-    s=snapshot()
-    if kind == 'emotion': s['original']['emotions']=['平穏']
-    else: s['original']['memo_action']='まだ決めて'
-    s['thread']['source_snapshot']=copy.deepcopy(s['original'])
+@pytest.mark.parametrize('action', ['まだ決めて', '資料を返した。', ''])
+def test_action_neither_changes_nor_blocks_the_thought_only_candidate(action):
+    s = snapshot()
+    s['original']['memo_action'] = action
+    s['thread']['source_snapshot'] = copy.deepcopy(s['original'])
+    result = run(adapter_type()(store=Store(s)).generate_original_candidate_from_saved_state(AUTH, INPUT))
+    assert result['candidate']['piece_text'] == BODY
+    assert result['source_lineage']['semantic_source_roles'] == ['original_input']
+
+
+def test_an_action_alone_cannot_replace_an_absent_thought():
+    s = snapshot()
+    s['original']['memo'] = ''
+    s['thread']['source_snapshot'] = copy.deepcopy(s['original'])
     with pytest.raises(ValueError):
-        run(adapter_type()(store=Store(s)).generate_original_candidate_from_saved_state(AUTH,INPUT))
+        run(adapter_type()(store=Store(s)).generate_original_candidate_from_saved_state(AUTH, INPUT))
 
 
 @pytest.fixture(scope='module')
