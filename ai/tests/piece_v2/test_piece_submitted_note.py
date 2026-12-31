@@ -180,7 +180,11 @@ _ADVERB_NOTES = (
 
 
 @pytest.mark.parametrize('tier', ('free', 'plus', 'premium'))
-@pytest.mark.parametrize('memo,expected', [*_QUOTED_NOTES, *((memo, [memo]) for memo in _ADVERB_NOTES)])
+@pytest.mark.parametrize('memo,expected', [*_QUOTED_NOTES, *((memo, [memo]) for memo in _ADVERB_NOTES),
+    *((memo, [memo]) for memo in (
+        'お茶の席で会話が途切れた。その静けさが心地よかった。',
+        '庭にまた枝が落ちてる。前にもここでつまずいた。片付けてほしいな。',
+    ))])
 def test_reread_preserves_quoted_and_ordinary_expressions(
         saved_piece_visual_db, monkeypatch, consent, tier, memo, expected):
     action = '別の場所で見本さんと会った。連絡先は sample@example.invalid。'
@@ -282,3 +286,20 @@ def test_alternate_literal_candidate_cannot_bypass_the_companion_check(tier, mem
     prepared = asyncio.run(preview.prepare_original(None, request(adapter.handoff)))
     assert prepared.artifact_payload()['piece_text'] == memo
     assert asyncio.run(review_prepared_original(prepared)) == 'blocked'
+
+
+@pytest.mark.parametrize('memo', [
+    '長い一日だった。あの沈黙が好き。',
+    '言葉が途切れなかった。その沈黙が怖い。',
+    '会話が途切れた。あの人が気になる。',
+    '会話が途切れた。あの沈黙が好き。あの頃を思い出した。',
+    '会話が途切れた。あの沈黙が怖い。佐藤はまだ話さない。',
+    '公園で会話が途切れた。その沈黙が好き。太田さんもそう言った。',
+    '散歩した。ここでつまずいた。',
+    '公園に寄って駅に出た。ここで休んだ。',
+    '公園に田中太郎がいた。ここでいつも会う。',
+    '庭で少し休んだ。ここでミナに会った。',
+    '庭に枝が落ちてる。前にもここでつまずいた。連絡先は test@example.invalid。',
+])
+def test_place_or_pause_does_not_identify_another_subject(memo):
+    assert _note(memo) is None

@@ -28,6 +28,48 @@ _DECISION = re.compile(r'[よこごそとのぼもろお]う(?:かなあ?|かも
 _DESIRE = re.compile(r'(?:し|き|い|り|え|け|べ|せ|め|ぎ|ち|び|れ|[読飲休住踏]み)たい(?:なあ?|よ|んだよね)?$')
 
 
+# Receiving an invitation, answering it and feeling sad are separate
+# pieces of evidence. Only the writer can connect them with a reason.
+_INVITATION = re.compile(
+    r'(?:(?P<who>友人|友達|家族|兄|姉|父|母|同僚|先輩|後輩|先生)(?:から|に))?'
+    r'(?P<topic>[一-龥々ァ-ヶー]{1,16})(?:の(?:お)?誘いを受け|に誘われ)(?:た|ました)')
+_TIMED_REPLY = re.compile(r'(?:お)?(?P<act>返事|返信)(?:は|を)(?P<when>明日|明後日|今夜|今週末|来週|後日)(?:する|します)')
+_DECLINED = re.compile(r'(?:嬉し|うれし)かった(?:けど|けれども?|が)、?(?:お断りし|断っ|断りまし)た')
+
+
+def invitation_response(current, draft):
+    from .diary_alignment import _GUARD
+    from .diary_evidence import _UNSAFE_TEXT
+    from .spoken_words import _person
+
+    details = current.get('emotion_details') or []
+    moods = current.get('emotions') or []
+    if len(moods) != 1 or details != [dict(type=moods[0], strength='medium')]:
+        return
+    memo = current['memo'].strip().removesuffix('。')
+    event = (current.get('memo_action') or '').strip().removesuffix('。')
+    if not event:
+        event, _, memo = memo.partition('。')
+    received = _INVITATION.fullmatch(event)
+    if not received or _UNSAFE_TEXT.search(event) or _GUARD.search(event):
+        return
+    topic = received['topic']
+    who = _person(received['who']) + 'から' if received['who'] else ''
+    if (moods == ['悲しみ'] and _DECLINED.fullmatch(memo)
+            and re.search(r'(?:お断りし|断っ)てしま|後悔|(?:お断りし|断っ)た(?:こと)?(?:による|から|ので|ため|せい)', draft)):
+        return _checked(f'{who}{topic}に誘われて、うれしかったけれどお断りしたんですね。'
+                        '悲しいお気持ちも伝わってきました。', current)
+    # No agreement, refusal or deliberation follows from tomorrow's
+    # reply alone. Recover the actual date even after a bare fallback.
+    reply = _TIMED_REPLY.fullmatch(memo)
+    if (moods == ['平穏'] and reply and re.search(
+            r'書いてくださったのですね|返事をした|お返事をされた|返信した|引き受けた|'
+            r'参加することに|行くことに|断った|考えてから|ゆっくり考え', draft)):
+        lead = f'{who}の' if who else ''
+        act = 'お返事' if reply['act'] == '返事' else '返信'
+        return _checked(f'{lead}{topic}のお誘い、{act}は{reply["when"]}になさるんですね。', current)
+
+
 def _received(event, memo, draft):
     turns = _turns(event, source=True)
     outside = _narration(draft)

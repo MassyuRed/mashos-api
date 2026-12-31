@@ -1,0 +1,115 @@
+"""Recover a reply only from the same complete, witnessed first-person memo."""
+import json
+from dataclasses import replace
+
+import pytest
+
+import analysis_semantic_map as maps
+from analysis_cumulative_service import map_projection_for_plan
+from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
+from cocolon_meaning_experience_engine.cores.analysis.invitation_decisions import comparison
+from test_analysis_cumulative import OWNER
+from test_analysis_merge_scoped_commitments import receipt
+from test_analysis_named_contacts import _prepare
+from test_analysis_node_local_v4_phases import response
+from test_analysis_occurrence_v17_record_owners import packet
+from test_analysis_v24_direct_capacity_recovery import bind_reply
+
+
+NO = '返事を急かされたので、読書会の誘いを断った。'
+YES = '週末まで待ってもらえたので、読書会に参加すると返事をした。'
+
+
+def _pair(one=NO, two=YES):
+    prepared = replace(_prepare(((one, ''), (two, ''))), recover_witnessed_structures=True)
+    nodes = []
+    for field in json.loads(prepared.material_json)['fields']:
+        n, text = field['field'], field['text']
+        evidence = dict(field=n, quote=text.split('、')[0])
+        unit = dict(source_mode='RECORDED', unknowns=[], evidence=[evidence])
+        nodes.append(dict(node_id=f'n{n}', node_kind='CHOICE_OUTPUT', perspective='SELF', title=text, units=[unit]))
+    return prepared, nodes
+
+
+@pytest.mark.parametrize('sentences', [(NO, YES), (YES, NO),
+    ('翌日が仕事なので、誘いを断りました。', '翌朝が休みだから、誘いに応じました。'),
+    ('今回は先約があったので、演奏会の誘いをお断りした。', '前回は予定が合ったので、演奏会の誘いに応じた。')])
+def test_two_explicit_replies(sentences):
+    prepared, nodes = _pair(*sentences)
+    item, = comparison(prepared, nodes)
+    assert [scene[0][0]['quote'] for scene in item['scenes']] == list(sentences)
+    assert '参加しました' not in item['visible']['description']
+
+
+@pytest.mark.parametrize('reply', [
+    '読書会の誘いを受けた。', '読書会に誘われた。', '読書会に参加すると伝えた。', '読書会に行きたい。',
+    '読書会に行くかは決めていない。', '読書会の誘いを受けた。返事はまだだ。',
+    '読書会の誘いに応じなかった。', '読書会の誘いを断りました。',
+    '読書会の誘いに応じることにしたい。', '読書会に参加した。', '読書会の誘いに応じたらよかった。',
+    '読書会に参加すると返事をした。後で取り消した。', '姉は読書会の誘いに応じた。',
+    '「読書会の誘いに応じた」と父が言った。', '講演会の誘いに応じました。', '誘いに応じた。'])
+def test_do_not_infer_a_contrast(reply):
+    assert not comparison(*_pair(NO, '予定が合ったので、' + reply))
+
+
+@pytest.mark.parametrize('mode', ['foreign', 'unknown', 'plan', 'title', 'partial', 'node', 'cross',
+                                  'map_update', 'correction', 'history', 'disabled', 'multi'])
+def test_missing_or_untrusted_basis(mode):
+    prepared, nodes = _pair()
+    first = nodes[0]
+    unit = first['units'][0]
+    if mode == 'foreign':
+        first['perspective'] = 'OBSERVED_INTERACTION'
+    elif mode == 'unknown':
+        unit['unknowns'] = [dict(source_field=1, source_quote='返事')]
+    elif mode == 'plan':
+        unit['source_mode'] = 'DECIDED_PLAN'
+    elif mode == 'title':
+        first['title'] = '返事を急かされた'
+    elif mode == 'partial':
+        unit['evidence'][0]['quote'] = '事'
+    elif mode == 'node':
+        first['node_kind'] = 'STATE_CONTEXT'
+    elif mode == 'cross':
+        unit['evidence'][0]['field'] = 2
+    elif mode == 'map_update':
+        prepared = replace(prepared, map_correction_sources_json='[{}]')
+    elif mode == 'correction':
+        prepared = replace(prepared, active_source_updates=True)
+    elif mode == 'history':
+        prepared = replace(prepared, material_json=json.dumps(dict(json.loads(prepared.material_json),
+                                                                   history_stage={'kind': 'LEAF'})))
+    elif mode == 'disabled':
+        prepared = replace(prepared, recover_witnessed_structures=False)
+    elif mode == 'multi':
+        first['units'].append(dict(unit))
+    assert not comparison(prepared, nodes)
+
+
+def test_saved_reason_only_plan_with_complete_node_titles():
+    prepared, expected = _pair()
+    phases, plan, nodes = [], None, None
+    for phase in core.SEMANTIC_MAP_NODE_LOCAL_V4_PHASES:
+        messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
+        if phase == 'PLAN':
+            raw = packet(prepared, [[[(i, t.split('、')[0])]] for i, t in enumerate((NO, YES), 1)])
+            plan = core.admit_semantic_node_local_v4_plan_response(prepared, raw)
+        elif phase == 'NODES':
+            _, _, raw = bind_reply(messages)
+            for n in expected:
+                raw['nodes'][n['node_id']]['title'] = n['title']
+            nodes = core.admit_semantic_node_local_v4_nodes_response(prepared, plan, raw)
+        else:
+            _, _, raw = bind_reply(messages)
+            raw['primary_structures'] = []
+        phases.append(receipt(phase, messages, raw))
+    data = dict(schema_version=core.semantic_node_local_v4_artifact_schema(prepared), phases=phases)
+    result, _ = maps.build_semantic_map(prepared, response(prepared, data))
+    saved = result.safe_projection(authenticated_owner_scope=OWNER)
+    for tier in ('plus', 'premium'):
+        graph, text = map_projection_for_plan(json.loads(json.dumps(saved)), tier)
+        assert all(node['context'] == ['人間関係：平穏・中'] for node in graph['nodes'])
+        assert graph['overview']['title'] == '読書会についての二つの返事'
+        assert len(graph['nodes']) == 2 and len(graph['edges']) == 1
+        assert '読書会の誘いを断りました。' in text and '読書会に参加すると返事をしました。' in text
+        assert '参加しました' not in text

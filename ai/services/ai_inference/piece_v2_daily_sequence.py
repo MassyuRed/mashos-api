@@ -158,6 +158,17 @@ _AFTER = re.compile(
     r'これで[、，,]?(?:(?:やっと|ようやく|安心して|ゆっくり|少しは?|ひとまず)[、，,]?){0,2}'
     r'(?:(?:休め|眠れ|寝られ|帰れ|遊べ|落ち着け|一息つけ|ひと息つけ|ゆっくりでき)(?:る|そう|ます)|'
     r'(?:ひと安心|一安心|一段落|ひと段落|自由)(?:だ|です)?|(?:ほっ|ホッ)とした|間に合った)' + _VOICE)
+# A private space is now available. Keep 変えられた as written: the
+# author may mean a change made for them or a change they could make.
+_ALONE = r'(?:一人|ひとり|1人|１人)'
+_PRIVATE_SPACE_CHANGE = re.compile(
+    rf'{_TOPIC}(?:{_DIARY_SELF}は[、，,]?)?(?:やっと|ようやく)?'
+    rf'(?:(?:個室|{_ALONE}部屋|自分の部屋)に(?:なった|変わった|変えた|変えられた|移った|移れた|移された)|'
+    rf'自分の部屋ができた|部屋を{_ALONE}で使えるようになった)')
+_PRIVATE_SPACE_RESULT = re.compile(
+    rf'これで[、，,]?(?:(?:朝|昼|夜|今夜|今日|明日|週末)(?:は|も)[、，,]?)?'
+    rf'(?:(?:ようやく|やっと|ちゃんと|ゆっくり|静かに|少しは?)[、，,]?)?'
+    rf'(?:{_ALONE}になれ|{_ALONE}で過ごせ|眠れ|休め|落ち着け|集中でき)(?:る|ます|そう(?:だ|です)?){_VOICE}')
 _ENOUGH = re.compile(
     r'(?:(?:今日|今夜|今回)(?:のところ)?は)?(?:これで(?:今日は)?(?:十分|充分|満足|おしまい|終わり|[よ良]し)'
     r'(?:だ(?:と(?:思う|思った|思いたい))?|です)?|'
@@ -331,6 +342,9 @@ def _request_reflection(before: list[str], *, both: bool) -> bool:
 
 
 def _local_reflection(clauses: list[str], questions: set[int]) -> bool:
+    if (len(clauses) == 2 and not questions and _PRIVATE_SPACE_CHANGE.fullmatch(clauses[0])
+            and _PRIVATE_SPACE_RESULT.fullmatch(clauses[1])):
+        return True
     # A feeling after a decision does not answer the author's question.
     # Check the decision as before; never turn the closing relief into
     # agreement with it, or use it to license a missing antecedent.

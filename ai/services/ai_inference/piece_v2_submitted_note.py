@@ -24,6 +24,7 @@ from piece_v2_content_policy import (
 )
 from piece_v2_contract import PieceContractError
 from piece_v2_generation import (
+    _DIARY_ACTION_PLACE,
     _DIARY_SELF,
     _REASSURANCE,
     _SHORT_MEMO_DEGREE,
@@ -444,6 +445,40 @@ def _clear(text, *, line_view=''):
     return not _role_bindings(relations)
 
 
+def _local_scene(lines):
+    """Keep a single written reference next to the scene it refers to.
+
+    A place or a pause can be described without repeating its name. Keep
+    both sentences and the author's closing thought in one verbatim block.
+    Never resolve from the event field, another paragraph or a model draft.
+    """
+    from piece_v2_expression import _REFERENCE
+
+    if len(lines) != 1 or not re.fullmatch(r'(?:[^。！？!?「」]+[。！!]){2,3}', lines[0]):
+        return False
+    scene, reaction, *_ = re.split('[。！!]', lines[0])
+    if len(_REFERENCE.findall(lines[0])) != 1:
+        return False
+    if re.match(r'(?:前に(?:も)?|以前に(?:も)?|また|今日も|昨日も)?ここで', reaction):
+        # A second setting makes the referent ambiguous.
+        place = re.match(rf'{_DIARY_ACTION_PLACE}[にで]', scene)
+        if not place or len(re.findall(_DIARY_ACTION_PLACE, lines[0])) != 1:
+            return False
+        rest = lines[0][place.end():]
+    else:
+        pause = re.search(r'(?:会話|話し声|話|言葉)が途切れ(?:て|た|る)', scene)
+        reference = re.match(r'(?:あの|この|その)(?:沈黙|静けさ|間)[がはも]', reaction)
+        if not pause or not reference:
+            return False
+        rest = scene[:pause.start()] + '。' + scene[pause.end():] + '。' + lines[0][len(scene)+1+reference.end():]
+    # A nearby place or pause cannot authorize a new named participant.
+    # Check the remaining words, including the final sentence, even if an
+    # honorific is missing. This view is never used for the published text.
+    rest = ''.join(unicodedata.normalize('NFKC', rest).split())
+    rest = re.sub(r'(?<![一-龥々])(?:一緒に|自分の)', ' ', rest)
+    return not re.search(r'[A-Za-zァ-ヶー]{2}|[一-龥々]{3}|[一-龥々]{2}(?=[はがもとにのをへ、。！!])', rest)
+
+
 def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) -> PieceArtifact | None:
     """An original-only layout plan. Never accepts or repairs a model candidate."""
     if (type(source) is not PieceSourceSnapshot or not source.owner_id or not source.saved_input_id
@@ -471,7 +506,7 @@ def saved_submitted_note(source: PieceSourceSnapshot, *, previous_layout=False) 
         emphatic = marked and _written_reactions(lines)
         preserve = (lines != original_lines or any(mark in raw for mark in (*_DOUBLE, '『', '“'))
                     or _FAMILY.search(raw) or _ADVERB.search(raw) or emphatic or _standalone_reaction(lines)
-                    or _SUBMITTED_REACTION.fullmatch(raw.strip()))
+                    or _SUBMITTED_REACTION.fullmatch(raw.strip()) or _local_scene(lines))
         if preserve:
             compact = ''.join(unicodedata.normalize('NFKC', raw).split()).translate(_UNQUOTE)
             if _PERSONAL_CONTEXT.search(_ADVERB.sub(' ', compact)):
