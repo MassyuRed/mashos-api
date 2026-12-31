@@ -142,6 +142,14 @@ async def reread(service, owner, thread_id, *, target_event_id, target_text,
             reading = receive_choice_purpose(json.loads(material.material_json), explanation, candidate)
             if reading != candidate:
                 candidate = validate_reply(replace(reply, text=reading), material).text
+            from cocolon_meaning_experience_engine.diary_attribution import review as check_attribution
+            from cocolon_meaning_experience_engine.natural_reply import NaturalReplyError
+            if (grounded := check_attribution(material, candidate)) and grounded.strip() not in (
+                    target_text.strip(), explanation.strip()):
+                try:
+                    candidate = validate_reply(replace(reply, text=grounded), material).text
+                except NaturalReplyError:
+                    pass
             if candidate.strip() not in (target_text.strip(), explanation.strip()):
                 reply_text = candidate
     except (ValueError, TimeoutError, httpx.HTTPError, RuntimeError):

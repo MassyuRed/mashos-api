@@ -4,6 +4,8 @@ The provider HTTP response is fixed CPU material, or an explicitly supplied
 private recorded 4B response. Replaying recorded raw is not a new GPU call.
 The saved adapter, provider parser, CMEE/B8, Safety, SQL and read owners run.
 """
+from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -24,6 +26,29 @@ from test_b05_refined_preview_saved_pipeline import _run_refined_pipeline
 consent = questions.consent
 saved_piece_db = saved.saved_piece_db
 refined_pipeline_db = refined.refined_pipeline_db
+
+
+def _assert_written_memo(result, paragraphs):
+    """Check what was actually shown, persisted, replayed and read by the owner."""
+    text = '\n\n'.join(paragraphs)
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    for stage in ('preview', 'replay', 'persisted_row', 'detail'):
+        artifact = result[stage]
+        assert artifact['content_payload']['body_blocks'] == paragraphs
+        assert artifact['piece_text'] == text
+        assert artifact['piece_text_hash'] == digest
+    assert result['detail']['visibility_scope'] == 'private'
+    assert result['source_unchanged'] and result['emlis_unchanged']
+    assert result['quota_consumptions'] == 1
+
+
+def _assert_refused_without_writes(db, monkeypatch, state):
+    with pytest.raises(PieceContractError, match='^PIECE_SOURCE_NOT_ELIGIBLE$'):
+        _finish_saved_request(db, monkeypatch, state)
+    for table in ('piece_records', 'piece_quota_consumptions'):
+        assert db.query(f'SELECT 1 FROM public.{table} WHERE owner_user_id=$1', [state['owner']])['rows'] == []
+    assert db.query('SELECT public.emlis_parent_source(e) AS original FROM public.emotions e WHERE id=$1',
+                    [state['source_id']])['rows'][0]['original'] == state['original']
 
 
 @pytest.mark.parametrize(('memo', 'action', 'expected'), [
@@ -61,10 +86,23 @@ def test_saved_original_literal_piece_keeps_the_written_line_through_reread(
         emotion_details=[dict(type='平穏', strength='weak')])
     prepared = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier='free',
                                       receive_questions=False)
+    if not memo:
+        # An action alone must never be substituted for a missing thought.
+        assert action == expected
+        _assert_refused_without_writes(saved_piece_db, monkeypatch, prepared)
+        return
+    lines = memo.splitlines()
+    assert ''.join(lines) == expected.replace('\n', '')
+    # Three blocks at most. With no blank lines the shortest adjacent
+    # lines share a block, retaining every word in its original order.
+    if len(lines) == 4:
+        paragraphs = [lines[0], lines[1] + lines[2], lines[3]]
+    elif len(lines) == 5:
+        paragraphs = [lines[0] + lines[1], lines[2], lines[3] + lines[4]]
+    else:
+        paragraphs = [expected]
     result = _finish_saved_request(saved_piece_db, monkeypatch, prepared, expected_piece_author_calls=0)
-    assert result['detail']['piece_text'] == expected
-    assert result['source_unchanged'] and result['emlis_unchanged']
-    assert result['quota_consumptions'] == 1
+    _assert_written_memo(result, paragraphs)
 
 
 @pytest.mark.parametrize(('memo', 'action'), [
@@ -108,7 +146,7 @@ def test_literal_piece_requires_an_eligible_single_saved_line(memo, action):
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus'])
-def test_piece_preserves_indented_thought_paragraphs(saved_piece_db, monkeypatch, tier):
+def test_piece_preserves_indented_thought_paragraphs(saved_piece_db, monkeypatch, consent, tier):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     paragraphs = [
@@ -121,16 +159,16 @@ def test_piece_preserves_indented_thought_paragraphs(saved_piece_db, monkeypatch
         created_at=saved_piece_db.query("SELECT (now()-interval '5 seconds')::text AS stamp")['rows'][0]['stamp'],
         memo='\n'.join(indented), memo_action='入口の看板はまだ出していない。',
         category=['生活'], emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
-    _provider(monkeypatch, record['id'], indented, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
-    assert result['detail']['content_payload']['body_blocks'] == paragraphs
-    assert result['detail']['piece_text'] == '\n\n'.join(paragraphs)
-    assert result['source_unchanged'] and result['emlis_unchanged']
+    seen = _provider(monkeypatch, record['id'], indented, realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    result = _run_with_consent(saved_piece_db, monkeypatch, consent, record, tier=tier)
+    assert len(seen) == 1
+    _assert_written_memo(result, paragraphs)
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus'])
 @pytest.mark.parametrize('changed', [False, True])
-def test_piece_recovers_copied_paste_padding_but_preserves_the_written_words(saved_piece_db, monkeypatch, tier, changed):
+def test_piece_recovers_copied_paste_padding_but_preserves_the_written_words(
+        saved_piece_db, monkeypatch, consent, tier, changed):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     first, second = '昨日は雨でした。', '道で友達に会いました。'
@@ -142,18 +180,18 @@ def test_piece_recovers_copied_paste_padding_but_preserves_the_written_words(sav
     model_blocks = [first, '\u00a0道で友達に会いませんでした。\u2009'] if changed else original
     seen = _provider(monkeypatch, record['id'], model_blocks,
                      realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    consent(state['owner'])
     if changed:
-        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
-            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+        _assert_refused_without_writes(saved_piece_db, monkeypatch, state)
     else:
-        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
-        assert result['detail']['content_payload']['body_blocks'] == [first, second]
-        assert result['source_unchanged'] and result['emlis_unchanged']
+        _assert_written_memo(_finish_saved_request(saved_piece_db, monkeypatch, state), [first, second])
     assert len(seen) == 1
 
 
 @pytest.mark.parametrize('tier', ['free', 'plus'])
-def test_piece_uses_the_written_focus_when_short_paragraphs_exceed_the_limit(saved_piece_db, monkeypatch, tier):
+def test_piece_uses_the_written_focus_when_short_paragraphs_exceed_the_limit(
+        saved_piece_db, monkeypatch, consent, tier):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     focus = ('私が今回の記録に残したいのは、帰る時刻を聞いてから合唱会の案内を引き受けたいことです。'
@@ -165,10 +203,13 @@ def test_piece_uses_the_written_focus_when_short_paragraphs_exceed_the_limit(sav
         emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
     seen = _provider(monkeypatch, record['id'], [focus],
                      realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
-    assert seen[0]['prepared']['control']['field_slots']['memo_0']['literal'] == focus
-    assert result['detail']['piece_text'] == focus
-    assert result['source_unchanged'] and result['emlis_unchanged']
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    consent(state['owner'])
+    result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
+    # Preserve the complete note including the unanswered invitation.
+    # Four explicitly separated paragraphs become three in authored order.
+    _assert_written_memo(result, [paragraphs[0] + focus, *paragraphs[2:]])
+    assert seen == []
 
 
 @pytest.mark.parametrize(('tier', 'memo', 'action', 'draft', 'expected'), [
@@ -185,7 +226,7 @@ def test_piece_uses_the_written_focus_when_short_paragraphs_exceed_the_limit(sav
     ('plus', '散歩した', '午後の散歩を終えました。', '散歩した', None),
 ])
 def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
-        saved_piece_db, monkeypatch, tier, memo, action, draft, expected):
+        saved_piece_db, monkeypatch, consent, tier, memo, action, draft, expected):
     from cocolon_meaning_experience_engine.piece_v1c import MODEL_MEMO_SELECTION_PROFILE
 
     record = dict(id='short-independent-plain-memo',
@@ -194,15 +235,30 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
         emotion_details=[dict(type='平穏', strength='medium')])
     seen = _provider(monkeypatch, record['id'], [draft],
                      realization_profile=MODEL_MEMO_SELECTION_PROFILE, qwen9b=True)
-    if expected is None:
-        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
-            _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
-    else:
-        result = _run_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    state = _prepare_saved_request(saved_piece_db, monkeypatch, record, tier=tier)
+    consent(state['owner'])
+    # Even when the unused draft reverses the polarity or strengthens a
+    # feeling, no draft and no text from the action field may enter the Piece.
+    result = _finish_saved_request(saved_piece_db, monkeypatch, state, expected_piece_author_calls=0)
+    assert seen == []
+    _assert_written_memo(result, [memo])
+    if expected is not None:
         assert result['detail']['piece_text'] == expected
-        assert result['source_unchanged'] and result['emlis_unchanged']
-        assert result['quota_consumptions'] == 1
-    assert len(seen) == 1
+    elif draft != memo:
+        assert result['detail']['piece_text'] != draft
+
+
+@dataclass(frozen=True)
+class _WrittenMemo:
+    """The whole memo must survive, regardless of old two-field draft eligibility."""
+
+    draft_eligible: bool
+    model_calls: int = 0
+
+
+def _draft_case_id(value):
+    # Preserve the IDs used for independently replaying historical draft cases.
+    return str(value.draft_eligible) if isinstance(value, _WrittenMemo) else None
 
 
 @pytest.mark.parametrize('tier, memo, action, draft, eligible', [
@@ -224,30 +280,30 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', 'たくさん歩いた\n足が痛い', '', ['たくさん歩いた', '足が痛くない'], False),
     ('free', '朝から会議が続いた。頭が重い', '', ['朝から会議が続いた。頭が痛い'], False),
     ('plus', '昨日はよく眠れた\n体が軽い', '', ['昨日はよく眠れた', '体が軽かった'], False),
-    ('free', '雨の中を歩いた\n手が冷たい', '手を洗った。', None, False),
-    ('plus', '雨の中を歩いた\n手が冷たいので', '', None, False),
-    ('free', '雨の中を歩いた\nどこが痛い', '', None, False),
-    ('plus', '雨の中を歩いた\n手が冷たい？', '', None, False),
-    ('free', '雨の中を歩いた\n手が冷たいと聞いた', '', None, False),
-    ('plus', '雨の中を歩いた\n手が', '', None, False),
-    ('free', '雨の中を歩いた\n母の手が冷たい', '', None, False),
-    ('plus', 'たくさん\n足が痛い', '', None, False),
+    ('free', '雨の中を歩いた\n手が冷たい', '手を洗った。', None, _WrittenMemo(False, model_calls=1)),
+    ('plus', '雨の中を歩いた\n手が冷たいので', '', None, _WrittenMemo(False)),
+    ('free', '雨の中を歩いた\nどこが痛い', '', None, _WrittenMemo(False)),
+    ('plus', '雨の中を歩いた\n手が冷たい？', '', None, _WrittenMemo(False)),
+    ('free', '雨の中を歩いた\n手が冷たいと聞いた', '', None, _WrittenMemo(False)),
+    ('plus', '雨の中を歩いた\n手が', '', None, _WrittenMemo(False)),
+    ('free', '雨の中を歩いた\n母の手が冷たい', '', None, _WrittenMemo(False)),
+    ('plus', 'たくさん\n足が痛い', '', None, _WrittenMemo(False)),
     # The selected thought remains complete even when an unrelated action
-    # is present. Check *each* unselected sentence, including later lines.
+    # is present. No unselected sentence may affect the authored text.
     ('free', '午前中に陶芸教室へ行きました\n思っていたより楽しかったです', '帰りに駅で切符を買いました。', None, True),
     ('plus', '久しぶりに友達に会えた！\nすごく嬉しかった', '朝は庭で花を植えました。', None, True),
     ('free', 'やっと仕事が終わった！今日はのんびり休みたい', '帰りにパンを買った。', None, True),
     ('plus', '朝から雪が降っていました\n今はもう晴れています', '昨日は郵便局へ行った。', None, True),
     ('free', '川沿いを歩いた。帰りに桜を見た\nとてもきれいだった', '昼は家で本を読んだ。', None, True),
-    ('plus', '庭で小鳥の声を聞いている', '午前中に窓を閉めました。夕方に郵便局へ行きました。', None, True),
-    ('free', 'まだ来月の予定を決めていない', '朝はパンを焼いた\n夜は本を読んだ', None, True),
-    ('plus', '今年の音楽会を楽しみにしている', '図書館に行きました。\n夕方は郵便局へ行きました。', None, True),
-    ('free', '庭で小鳥の声を聞いている', '窓を閉めた。\nそのため、郵便局へ行った。', None, False),
-    ('plus', 'まだ来月の予定を決めていない', '朝はパンを焼いた。夜は予定を決めた。', None, False),
-    ('free', '庭で小鳥の声を聞いている', '朝はパンを焼いた\nそれを食べた', None, False),
-    ('plus', '庭で小鳥の声を聞いている', '朝はパンを焼いた。\n夕方は図書館へ', None, False),
-    ('free', '庭で小鳥の声を聞いている', '朝はパンを焼いた。\n夕方は図書館へ行きたい', None, False),
-    ('plus', '庭で小鳥の声を聞いている', '朝はパンを焼いた。\n雨が降れば雑誌を買った', None, False),
+    ('plus', '庭で小鳥の声を聞いている', '午前中に窓を閉めました。夕方に郵便局へ行きました。', None, _WrittenMemo(True)),
+    ('free', 'まだ来月の予定を決めていない', '朝はパンを焼いた\n夜は本を読んだ', None, _WrittenMemo(True)),
+    ('plus', '今年の音楽会を楽しみにしている', '図書館に行きました。\n夕方は郵便局へ行きました。', None, _WrittenMemo(True)),
+    ('free', '庭で小鳥の声を聞いている', '窓を閉めた。\nそのため、郵便局へ行った。', None, _WrittenMemo(False)),
+    ('plus', 'まだ来月の予定を決めていない', '朝はパンを焼いた。夜は予定を決めた。', None, _WrittenMemo(False)),
+    ('free', '庭で小鳥の声を聞いている', '朝はパンを焼いた\nそれを食べた', None, _WrittenMemo(False)),
+    ('plus', '庭で小鳥の声を聞いている', '朝はパンを焼いた。\n夕方は図書館へ', None, _WrittenMemo(False)),
+    ('free', '庭で小鳥の声を聞いている', '朝はパンを焼いた。\n夕方は図書館へ行きたい', None, _WrittenMemo(False)),
+    ('plus', '庭で小鳥の声を聞いている', '朝はパンを焼いた。\n雨が降れば雑誌を買った', None, _WrittenMemo(False)),
     ('free', '朝から雪が降っていました\n今はもう晴れています', '昨日は郵便局へ行った。',
      ['朝から雪が降っていました', '昨日は郵便局へ行った。'], False),
     ('plus', '電車に乗りませんでした\n今はほっとしています', '朝はパンを焼いた',
@@ -259,8 +315,8 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '無事に発表が終わった。ちゃんと話せるか心配してたけど、今はほっとしてる\n今日は早く寝たい', '', None, True),
     ('free', '図書館で本を読んでた\nまた行きたいな', '', ['図書館で本を読んでる', 'また行きたいな'], False),
     ('plus', '散歩した\nまた歩きたいな', '', ['散歩した', 'また歩いた'], False),
-    ('free', '散歩した\nどこに行きたいな', '', None, False),
-    ('plus', '今日は家でのんびりしてた\n好きな本も読めたし、', '', None, False),
+    ('free', '散歩した\nどこに行きたいな', '', None, _WrittenMemo(False)),
+    ('plus', '今日は家でのんびりしてた\n好きな本も読めたし、', '', None, _WrittenMemo(False)),
     # Hopes, uncertainty and direct thanks must keep the open ending.
     # A conversation partner is not a report of what somebody said.
     ('free', 'また旅行に行きたい。行けるといいな', '', None, True),
@@ -268,7 +324,7 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('free', '久しぶりに友達と話した\n明日が楽しみ', '', None, True),
     ('plus', '雨が降ってきた\n明日も雨かな', '', None, True),
     ('free', '楽しかった！\n今日は本当にありがとう', '',
-     ['楽しかった！今日は本当にありがとう', ':'], True),
+     ['楽しかった！今日は本当にありがとう', ':'], _WrittenMemo(True)),
     ('plus', 'また会いたい。来月も会えるといいな', '', None, True),
     ('free', '昨日は家族と話した\n今はほっとしている', '',
      ['昨日は家族と話した。今はほっとしている。'] * 2, True),
@@ -277,19 +333,19 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '今日は寒かった\n明日は暖かいといいな', '', ['今日は寒かった', '明日は暖かい'], False),
     ('free', '久しぶりに友達と話した\n明日が楽しみ', '', ['久しぶりに家族と話した', '明日が楽しみ'], False),
     ('plus', '雨が降ってきた\n明日も雨かな', '', ['雨が降ってきた', '明日も雨だ'], False),
-    ('free', '楽しかった！\n今日は本当にありがとう', '', ['楽しかった今日は本当にありがとう', ':'], False),
+    ('free', '楽しかった！\n今日は本当にありがとう', '', ['楽しかった今日は本当にありがとう', ':'], _WrittenMemo(False)),
     ('plus', '昨日は家族と話した\n今はほっとしている', '',
      ['昨日は家族と話した。今はほっとしている。', '昨日は家族と話した。今はほっとした。'], False),
     ('free', '昨日は先生が家族と話した\n明日が楽しみ', '', None, False),
     ('plus', '久しぶりに友人の山田さんと話した\n明日が楽しみ', '', None, False),
-    ('free', '今日は試験だと話した\n明日が楽しみ', '', None, False),
-    ('plus', '昨日は友人と話した\nそれが楽しみ', '', None, False),
-    ('free', 'また会いたい。会えるといいなら', '', None, False),
-    ('plus', 'また会いたい。会えるといいなと聞いた', '', None, False),
-    ('free', '楽しかった！\n今日は誰にありがとう', '', None, False),
-    ('plus', '試験が終わった\n今日はもう休めるかな？', '', None, False),
-    ('free', '雨が降ってきた\n明日も雪かな', '', None, False),
-    ('plus', '今日は寒かった\n明日は暖かいといいな', '傘を買いました。', None, False),
+    ('free', '今日は試験だと話した\n明日が楽しみ', '', None, _WrittenMemo(False)),
+    ('plus', '昨日は友人と話した\nそれが楽しみ', '', None, _WrittenMemo(False)),
+    ('free', 'また会いたい。会えるといいなら', '', None, _WrittenMemo(False)),
+    ('plus', 'また会いたい。会えるといいなと聞いた', '', None, _WrittenMemo(False)),
+    ('free', '楽しかった！\n今日は誰にありがとう', '', None, _WrittenMemo(False)),
+    ('plus', '試験が終わった\n今日はもう休めるかな？', '', None, _WrittenMemo(False)),
+    ('free', '雨が降ってきた\n明日も雪かな', '', None, _WrittenMemo(False)),
+    ('plus', '今日は寒かった\n明日は暖かいといいな', '傘を買いました。', None, _WrittenMemo(False, model_calls=1)),
     # An exclamation can border a complete sentence without a full stop.
     # Preserve both the punctuation and the original paragraph grouping.
     ('free', '今日は映画を見た\n楽しかった！', '', None, True),
@@ -301,11 +357,11 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '今日は映画を見た\n楽しかった！', '', ['今日は映画を見た', '楽しかった。'], False),
     ('free', '楽しかった！また行きたい', '', ['楽しかった！また行った'], False),
     ('plus', '友達に会えた！\n本当にうれしかった', '', ['本当にうれしかった', '友達に会えた！'], False),
-    ('free', '絵本を読んで！少し疲れた', '', None, False),
-    ('plus', '誰に会えた！\n楽しかった', '', None, False),
-    ('free', '楽しかった？また行きたい', '', None, False),
-    ('plus', '楽しかった！それを見たい', '', None, False),
-    ('free', '楽しかった！！明日も頑張ろう', '', None, False),
+    ('free', '絵本を読んで！少し疲れた', '', None, _WrittenMemo(False)),
+    ('plus', '誰に会えた！\n楽しかった', '', None, _WrittenMemo(False)),
+    ('free', '楽しかった？また行きたい', '', None, _WrittenMemo(False)),
+    ('plus', '楽しかった！それを見たい', '', None, _WrittenMemo(False)),
+    ('free', '楽しかった！！明日も頑張ろう', '', None, _WrittenMemo(False)),
     ('plus', '友達の田中さんに会えた！\nとても嬉しかった', '', None, False),
     # Check the finite polite inflection, including the negative. Do not
     # promote a question, a fragment or a different model draft.
@@ -316,11 +372,11 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('free', 'バスに乗りませんでした\n少し不安です', '', None, True),
     ('plus', '電車に乗りました\n少し不安です', '', ['電車に乗りました', '不安です'], False),
     ('free', 'バスに乗りませんでした\n少し不安です', '', ['バスに乗りました', '少し不安です'], False),
-    ('plus', '電車に乗りましたか\n少し不安です', '', None, False),
-    ('free', '電車に乗りましたが\n少し不安です', '', None, False),
-    ('plus', '明日なら電車に乗りました\n少し不安です', '', None, False),
-    ('free', '資料を駅ました\n少し不安です', '', None, False),
-    ('plus', '電車に乗りました\n少し不安です', '電車を降りました。', None, False),
+    ('plus', '電車に乗りましたか\n少し不安です', '', None, _WrittenMemo(False)),
+    ('free', '電車に乗りましたが\n少し不安です', '', None, _WrittenMemo(False)),
+    ('plus', '明日なら電車に乗りました\n少し不安です', '', None, _WrittenMemo(False)),
+    ('free', '資料を駅ました\n少し不安です', '', None, _WrittenMemo(False)),
+    ('plus', '電車に乗りました\n少し不安です', '電車を降りました。', None, _WrittenMemo(False, model_calls=1)),
     # Kana in the object or in the whole evaluation must not lose a
     # complete account. The aspect check is not a tense conversion.
     ('free', '帰りに夕焼けを見た\nとてもきれいだった', '', None, True),
@@ -337,13 +393,13 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '朝から雨が降っていた\n今はもう晴れている', '', ['朝から雨が降っている', '今はもう晴れている'], False),
     ('free', '仕事が終わりました\n今はほっとしています', '', ['仕事が終わりました', '今はほっとしていました'], False),
     ('plus', '映画を観た\nすごくよかった', '', ['映画を見た', 'すごくよかった'], False),
-    ('free', '授業が終わった\n私はていました', '', None, False),
-    ('plus', '何が降っていた\n今はもう晴れている', '', None, False),
-    ('free', '空が晴れたら夕焼けを見た\nとてもきれいだった', '', None, False),
-    ('plus', '今日はを見た\nすごくよかった', '', None, False),
-    ('free', '旅行に行った\n何がいい', '', None, False),
-    ('plus', '映画を観た\nすごくよかったので', '', None, False),
-    ('free', '今日はよく頑張って\n疲れた', '', None, False),
+    ('free', '授業が終わった\n私はていました', '', None, _WrittenMemo(False)),
+    ('plus', '何が降っていた\n今はもう晴れている', '', None, _WrittenMemo(False)),
+    ('free', '空が晴れたら夕焼けを見た\nとてもきれいだった', '', None, _WrittenMemo(False)),
+    ('plus', '今日はを見た\nすごくよかった', '', None, _WrittenMemo(False)),
+    ('free', '旅行に行った\n何がいい', '', None, _WrittenMemo(False)),
+    ('plus', '映画を観た\nすごくよかったので', '', None, _WrittenMemo(False)),
+    ('free', '今日はよく頑張って\n疲れた', '', None, _WrittenMemo(False)),
     # Only a verbatim, complete two-sentence first slot can carry both
     # saved paragraphs. Keep the source line break, not the transport echo.
     ('free', '帰りに夕焼けを見た\nとてもきれいだった', '',
@@ -360,8 +416,10 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
      ['朝から雨が降っていた。今はもう晴れている。', '明日は晴れる。'], False),
     ('free', '帰りに夕焼けを見た\nとてもきれいだった', '',
      ['帰りに夕焼けを見た。とてもきれいだった。', 'きれいだった。'], False),
+    # The exact echo is recoverable even when the excluded action is nonempty.
+    # Only the two original lines may survive, with no duplicate or extra stop.
     ('plus', '朝は海辺を歩いた\n今は少し眠い', '夜に手紙を読みました。',
-     ['朝は海辺を歩いた。今は少し眠い。', '今は少し眠い。'], False),
+     ['朝は海辺を歩いた。今は少し眠い。', '今は少し眠い。'], _WrittenMemo(False, model_calls=1)),
     # An intention stays in the future. An elapsed interval or a local
     # path can accompany a standalone state without inventing a place.
     ('free', '今日は疲れた。明日も頑張ろう', '', None, True),
@@ -373,21 +431,21 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '三年ぶりに踊った\nとても嬉しかった！', '', None, True),
     ('plus', '今日は疲れた。明日も頑張ろう', '', ['今日は疲れた。明日も頑張った'], False),
     ('free', '練習が終わった。次は早く行こう', '', ['練習が終わった。次は早く行こうと思う'], False),
-    ('plus', '今日は疲れた。明日も頑張ろうか', '', None, False),
-    ('free', '今日は疲れた。明日も頑張ろうと聞いた', '', None, False),
-    ('plus', '仲間は疲れたそうだった。明日も頑張ろう', '', None, False),
-    ('free', '先生が言った。明日も頑張ろう', '', None, False),
-    ('plus', '今日は疲れた。明日も頑張ろう', '明日は仕事に行きます。', None, False),
-    ('plus', '今日は疲れた。明日も頑張ろうと', '', None, False),
+    ('plus', '今日は疲れた。明日も頑張ろうか', '', None, _WrittenMemo(False)),
+    ('free', '今日は疲れた。明日も頑張ろうと聞いた', '', None, _WrittenMemo(False)),
+    ('plus', '仲間は疲れたそうだった。明日も頑張ろう', '', None, _WrittenMemo(False)),
+    ('free', '先生が言った。明日も頑張ろう', '', None, _WrittenMemo(False)),
+    ('plus', '今日は疲れた。明日も頑張ろう', '明日は仕事に行きます。', None, _WrittenMemo(False, model_calls=1)),
+    ('plus', '今日は疲れた。明日も頑張ろうと', '', None, _WrittenMemo(False)),
     ('free', '初めてここを歩いた。楽しかった！', '', ['初めて公園を歩いた。楽しかった！'], False),
     ('plus', '初めてそこを歩いた。楽しかった！', '', None, False),
     ('free', '初めてここを見た。楽しかった！', '', None, False),
     ('plus', '初めてここを歩いた。それが楽しかった！', '', None, False),
     ('free', '初めてここを歩いた。楽しかった？', '', None, False),
     ('plus', '初めてここを歩いた。友人は楽しかった！', '', None, False),
-    ('free', '初めてここを歩いた。楽しかった！', '駅へ向かいました。', None, False),
-    ('plus', '久しぶりに泳いで\nちょっと疲れた', '', None, False),
-    ('free', '久しぶりに泳いだと聞いた\nちょっと疲れた', '', None, False),
+    ('free', '初めてここを歩いた。楽しかった！', '駅へ向かいました。', None, _WrittenMemo(False, model_calls=1)),
+    ('plus', '久しぶりに泳いで\nちょっと疲れた', '', None, _WrittenMemo(False)),
+    ('free', '久しぶりに泳いだと聞いた\nちょっと疲れた', '', None, _WrittenMemo(False)),
     ('plus', '久しぶりに泳いだ\nちょっと疲れた', '', ['久しぶりに泳いだ', 'とても疲れた'], False),
     # Only complete states can end with an ellipsis. Do not remove it,
     # turn indecision into a decision or supply a missing predicate.
@@ -400,13 +458,13 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('free', '仕事が終わった。今は眠たい', '', ['仕事が終わった。今は眠たくない'], False),
     ('plus', '仕事が終わった。少し疲れた…', '', ['仕事が終わった。少し疲れた'], False),
     ('free', '長い話だった\nまだ決められない', '', ['長い話だった', 'もう決めた'], False),
-    ('plus', '長い話だった\nまだ決められないので…', '', None, False),
-    ('free', '長い話だった\n何が決められない', '', None, False),
-    ('plus', '長い話だった\nまだ決められませんか…', '', None, False),
-    ('free', '仕事が終わった。今は眠たい？…', '', None, False),
-    ('plus', '仕事が終わった。少し疲れて…', '', None, False),
-    ('free', '仕事が終わった。今は…', '', None, False),
-    ('plus', '仕事が終わった。何が不安…', '', None, False),
+    ('plus', '長い話だった\nまだ決められないので…', '', None, _WrittenMemo(False)),
+    ('free', '長い話だった\n何が決められない', '', None, _WrittenMemo(False)),
+    ('plus', '長い話だった\nまだ決められませんか…', '', None, _WrittenMemo(False)),
+    ('free', '仕事が終わった。今は眠たい？…', '', None, _WrittenMemo(False)),
+    ('plus', '仕事が終わった。少し疲れて…', '', None, _WrittenMemo(False)),
+    ('free', '仕事が終わった。今は…', '', None, _WrittenMemo(False)),
+    ('plus', '仕事が終わった。何が不安…', '', None, _WrittenMemo(False)),
     # A plain past verb can end a diary line without changing the event,
     # the feeling in a later line or the author's paragraph order.
     ('free', '朝は海辺を歩いた\n今は少し眠い', '', None, True),
@@ -418,17 +476,17 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '珍しい花を見た\n気持ちがいい', '', None, True),
     ('free', '今朝、猫が帰ってきた\nほっとした', '', None, True),
     ('plus', '天気がよかった。公園を散歩した', '', None, True),
-    ('free', '今日は本を読んだ', '帰宅後に窓を開けました。', None, True),
+    ('free', '今日は本を読んだ', '帰宅後に窓を開けました。', None, _WrittenMemo(True)),
     ('free', '朝は海辺を歩いた\n今は少し眠い', '', ['朝は海辺を歩いた', '今はとても眠い'], False),
     ('plus', '午後に絵本を読んだ\nとてもうれしかった', '', ['午後に絵本を読まなかった', 'とてもうれしかった'], False),
     ('plus', '図書館で本を借りた\n次も楽しみ', '', ['次も楽しみ', '図書館で本を借りた'], False),
-    ('free', '今日は本を読んだ', '本を返しました。', None, False),
-    ('free', '資料を駅た\n今は少し眠い', '', None, False),
-    ('plus', '絵本を読んで\nとてもうれしかった', '', None, False),
-    ('free', '何が届いた\n今は少し眠い', '', None, False),
-    ('plus', 'どこで絵本を読んだ\nとてもうれしかった', '', None, False),
-    ('free', 'もし晴れたら海辺を歩いた\n今は少し眠い', '', None, False),
-    ('plus', 'それを読んだ\nとてもうれしかった', '', None, False),
+    ('free', '今日は本を読んだ', '本を返しました。', None, _WrittenMemo(False)),
+    ('free', '資料を駅た\n今は少し眠い', '', None, _WrittenMemo(False)),
+    ('plus', '絵本を読んで\nとてもうれしかった', '', None, _WrittenMemo(False)),
+    ('free', '何が届いた\n今は少し眠い', '', None, _WrittenMemo(False)),
+    ('plus', 'どこで絵本を読んだ\nとてもうれしかった', '', None, _WrittenMemo(False)),
+    ('free', 'もし晴れたら海辺を歩いた\n今は少し眠い', '', None, _WrittenMemo(False)),
+    ('plus', 'それを読んだ\nとてもうれしかった', '', None, _WrittenMemo(False)),
     ('free', '友達の佐藤さんと会った\nほっとした', '', None, False),
     # The missing full stop does not turn a spoken ending into a fragment.
     # No final stop is required for the writer's own state. The original
@@ -453,20 +511,20 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('free', '試験を受けた。全然嬉しくなかったです', '', ['試験を受けた。嬉しかったです'], False),
     ('plus', '試験を受けた。\nあまり嬉しくない', '', ['試験を受けた。', 'あまり嬉しくなかった'], False),
     ('plus', '試験を受けた。友人の佐藤さんが不安', '', None, False),
-    ('free', '試験を受けた。何が怖い', '', None, False),
-    ('free', '試験を受けた。あまり嬉しくなくて', '', None, False),
-    ('plus', '試験を受けた。それが心配', '', None, False),
+    ('free', '試験を受けた。何が怖い', '', None, _WrittenMemo(False)),
+    ('free', '試験を受けた。あまり嬉しくなくて', '', None, _WrittenMemo(False)),
+    ('plus', '試験を受けた。それが心配', '', None, _WrittenMemo(False)),
     ('free', '昨日は緊張した。今は安心だ', '', ['昨日は緊張した。ずっと安心だ'], False),
     ('plus', '今は少し心配。\n昨日は不安ではなかった', '', ['今は少し心配。', '昨日は不安だった'], False),
     ('free', '試験を受けた。結果が不安', '', ['試験を受けた。結果がとても不安'], False),
     ('plus', '初めて陶芸を体験した。\n次も楽しみです', '', ['次も楽しみです', '初めて陶芸を体験した。'], False),
-    ('free', '試験を受けた。何が不安', '', None, False),
-    ('free', '試験を受けた。なにが心配です', '', None, False),
-    ('plus', '試験を受けた。結果を不安', '', None, False),
-    ('plus', '試験を受けた。結果が不安なので', '', None, False),
-    ('free', '試験を受けた。もし不合格なら不安', '', None, False),
-    ('free', '試験を受けた。結果が不安', '試験に申し込んだ。', None, False),
-    ('free', '試験を受けた。結果が不安', '結果を確認した。', None, False),
+    ('free', '試験を受けた。何が不安', '', None, _WrittenMemo(False)),
+    ('free', '試験を受けた。なにが心配です', '', None, _WrittenMemo(False)),
+    ('plus', '試験を受けた。結果を不安', '', None, _WrittenMemo(False)),
+    ('plus', '試験を受けた。結果が不安なので', '', None, _WrittenMemo(False)),
+    ('free', '試験を受けた。もし不合格なら不安', '', None, _WrittenMemo(False)),
+    ('free', '試験を受けた。結果が不安', '試験に申し込んだ。', None, _WrittenMemo(False, model_calls=1)),
+    ('free', '試験を受けた。結果が不安', '結果を確認した。', None, _WrittenMemo(False, model_calls=1)),
     ('free', '昨日は山に登った。今日はゆっくり休みたい', '', None, True),
     ('plus', '仕事が終わった。\n少し疲れてる', '', None, True),
     ('free', '試験を受けた。まだ結果は出てない', '', None, True),
@@ -475,7 +533,7 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '封筒を受け取った。まだ手紙は読んでない', '', None, True),
     ('free', '昨日は遠くまで歩いた。今日は歩きたくない', '', None, True),
     ('plus', '秋風が吹いた。\nとても気持ちがいい', '', None, True),
-    ('free', 'また海に行きたい', '夜に手紙を読みました。', None, True),
+    ('free', 'また海に行きたい', '夜に手紙を読みました。', None, _WrittenMemo(True)),
     ('free', '少し疲れてる。今日はゆっくり休みたい', '', None, True),
     ('free', '少し疲れてる。今日はゆっくり休みたい。', '', None, True),
     ('plus', '少し疲れてる。\n今日はゆっくり休みたい。', '', None, True),
@@ -490,53 +548,53 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
     ('plus', '少し疲れてる。今日は早く寝たい', '', None, True),
     ('free', '今日は早く寝たい。\n明日は朝日を見たい', '', None, True),
     ('free', '少し疲れてる。今日はゆっくり休みたい', '', ['少し疲れてる。今日は休んだ。'], False),
-    ('plus', '昨日は山に登った。蛙たい', '', None, False),
-    ('free', '昨日は山に登った。駅たくない', '', None, False),
-    ('plus', '少し疲れてる', '自宅で映画を見たい。', None, False),
+    ('plus', '昨日は山に登った。蛙たい', '', None, _WrittenMemo(False)),
+    ('free', '昨日は山に登った。駅たくない', '', None, _WrittenMemo(False)),
+    ('plus', '少し疲れてる', '自宅で映画を見たい。', None, _WrittenMemo(False)),
     ('plus', '仕事が終わった。\n少し疲れてる', '', ['仕事が終わった。', '少し疲れていた。'], False),
     ('free', '試験を受けた。まだ結果は出てない', '', ['試験を受けた。結果が出た。'], False),
     ('plus', '昨日は山に登った。今日はゆっくり休みたい', '', ['昨日は山に登った。今日はゆっくり休んだ。'], False),
     ('free', 'パンを焼いた。\n上手にできてうれしい', '', ['とてもうれしい。', 'パンを焼いた。'], False),
-    ('free', '昨日は散歩した。今日はたい', '', None, False),
-    ('free', '昨日は散歩した。私はみたい', '', None, False),
-    ('plus', '昨日は散歩した。今日はてる', '', None, False),
-    ('plus', '昨日は散歩した。今日はてない', '', None, False),
-    ('plus', '昨日は散歩した。どこに行きたい', '', None, False),
-    ('free', '昨日は散歩した。昼に時間があれば散歩したい', '', None, False),
-    ('plus', '試験を受けた。結果はまだ出てないので', '', None, False),
-    ('free', '昨日は散歩した。そこに行きたい', '', None, False),
-    ('plus', 'まだ手紙を読んでない', '昼に手紙を読みました。', None, False),
-    ('free', '今は少し疲れてる', 'だから、家に帰りました。', None, False),
+    ('free', '昨日は散歩した。今日はたい', '', None, _WrittenMemo(False)),
+    ('free', '昨日は散歩した。私はみたい', '', None, _WrittenMemo(False)),
+    ('plus', '昨日は散歩した。今日はてる', '', None, _WrittenMemo(False)),
+    ('plus', '昨日は散歩した。今日はてない', '', None, _WrittenMemo(False)),
+    ('plus', '昨日は散歩した。どこに行きたい', '', None, _WrittenMemo(False)),
+    ('free', '昨日は散歩した。昼に時間があれば散歩したい', '', None, _WrittenMemo(False)),
+    ('plus', '試験を受けた。結果はまだ出てないので', '', None, _WrittenMemo(False)),
+    ('free', '昨日は散歩した。そこに行きたい', '', None, _WrittenMemo(False)),
+    ('plus', 'まだ手紙を読んでない', '昼に手紙を読みました。', None, _WrittenMemo(False)),
+    ('free', '今は少し疲れてる', 'だから、家に帰りました。', None, _WrittenMemo(False)),
     # The source plan selects the thought. An independent action need not
     # have an を-object, a particular verb or the thought's punctuation.
-    ('free', '川辺で鳥の声を聞いている', '午後は郵便局へ行った。', None, True),
-    ('plus', '今年の展覧会を楽しみにしている', '駅前で妹と会いました。', None, True),
-    ('free', '手紙が届いてうれしかった', '夕方はベランダの植木に水をやった。', None, True),
-    ('plus', 'まだ出席の返事をしていない', '帰りに図書館で雑誌を借りました', None, True),
+    ('free', '川辺で鳥の声を聞いている', '午後は郵便局へ行った。', None, _WrittenMemo(True)),
+    ('plus', '今年の展覧会を楽しみにしている', '駅前で妹と会いました。', None, _WrittenMemo(True)),
+    ('free', '手紙が届いてうれしかった', '夕方はベランダの植木に水をやった。', None, _WrittenMemo(True)),
+    ('plus', 'まだ出席の返事をしていない', '帰りに図書館で雑誌を借りました', None, _WrittenMemo(True)),
     ('free', '少し風が強かった。\n今は日陰で休んでいる', '坂道を走った',
      ['少し風が強かった。', '今は日陰で休んでいる。'], True),
-    ('plus', '今は少し疲れている', '植物園に行きませんでした', None, True),
-    ('free', '日記を読み返している', '掃除した', None, True),
+    ('plus', '今は少し疲れている', '植物園に行きませんでした', None, _WrittenMemo(True)),
+    ('free', '日記を読み返している', '掃除した', None, _WrittenMemo(True)),
     ('free', 'まだ出席の返事をしていない', '帰りに図書館で雑誌を借りました',
-     ['出席の返事をした。'], False),
+     ['出席の返事をした。'], _WrittenMemo(False)),
     ('plus', '手紙が届いてうれしかった', '夕方はベランダの植木に水をやった。',
-     ['手紙が届いてうれしかったので夕方はベランダの植木に水をやった。'], False),
-    ('free', '川辺で鳥の声を聞いている', 'そのため、午後は郵便局へ行った。', None, False),
-    ('plus', '川辺で鳥の声を聞いている', '結果として、午後は郵便局へ行った。', None, False),
-    ('plus', '川辺で鳥の声を聞いている', 'そこへ妹と行きました。', None, False),
-    ('free', '今年の展覧会を楽しみにしている', '午後は展覧会へ行った。', None, False),
-    ('plus', 'まだ出席の返事をしていない', '昼に返事を書き直しました', None, False),
-    ('free', 'まだ出席の返事をしていない', '午前中に返事は済ませた。', None, False),
-    ('plus', 'まだ出席の返事をしていない', '夕方に出席しました。', None, False),
-    ('free', 'まだ出席の返事をしていない', '返事の手紙を読みました。', None, False),
-    ('plus', '今は日陰で休んでいる', '資料を駅ました', None, False),
-    ('free', '今は日陰で休んでいる', '何冊の本を借りました', None, False),
-    ('free', '手紙が届いてうれしかった', '午前中に郵便局へ', None, False),
-    ('plus', '今は日陰で休んでいる', '午後は何を食べました', None, False),
-    ('free', '今は日陰で休んでいる', 'もし雨が降れば郵便局へ行った。', None, False),
-    ('plus', '今は日陰で休んでいる', '駅前で妹と会ったと聞いた。', None, False),
-    ('free', '今は日陰で休んでいる', '午後は郵便局へ行った。だから、帰りました。', None, False),
-    ('plus', '今は日陰で休んでいる', '昨日は駅前で\n妹と会いました。', None, False),
+     ['手紙が届いてうれしかったので夕方はベランダの植木に水をやった。'], _WrittenMemo(False)),
+    ('free', '川辺で鳥の声を聞いている', 'そのため、午後は郵便局へ行った。', None, _WrittenMemo(False)),
+    ('plus', '川辺で鳥の声を聞いている', '結果として、午後は郵便局へ行った。', None, _WrittenMemo(False)),
+    ('plus', '川辺で鳥の声を聞いている', 'そこへ妹と行きました。', None, _WrittenMemo(False)),
+    ('free', '今年の展覧会を楽しみにしている', '午後は展覧会へ行った。', None, _WrittenMemo(False)),
+    ('plus', 'まだ出席の返事をしていない', '昼に返事を書き直しました', None, _WrittenMemo(False)),
+    ('free', 'まだ出席の返事をしていない', '午前中に返事は済ませた。', None, _WrittenMemo(False)),
+    ('plus', 'まだ出席の返事をしていない', '夕方に出席しました。', None, _WrittenMemo(False)),
+    ('free', 'まだ出席の返事をしていない', '返事の手紙を読みました。', None, _WrittenMemo(False)),
+    ('plus', '今は日陰で休んでいる', '資料を駅ました', None, _WrittenMemo(False)),
+    ('free', '今は日陰で休んでいる', '何冊の本を借りました', None, _WrittenMemo(False)),
+    ('free', '手紙が届いてうれしかった', '午前中に郵便局へ', None, _WrittenMemo(False)),
+    ('plus', '今は日陰で休んでいる', '午後は何を食べました', None, _WrittenMemo(False)),
+    ('free', '今は日陰で休んでいる', 'もし雨が降れば郵便局へ行った。', None, _WrittenMemo(False)),
+    ('plus', '今は日陰で休んでいる', '駅前で妹と会ったと聞いた。', None, _WrittenMemo(False)),
+    ('free', '今は日陰で休んでいる', '午後は郵便局へ行った。だから、帰りました。', None, _WrittenMemo(False)),
+    ('plus', '今は日陰で休んでいる', '昨日は駅前で\n妹と会いました。', None, _WrittenMemo(False)),
     ('free', '朝から歩いた。今は川辺で休んでいる', '', None, True),
     ('plus', 'パンが焼けた。\n家族と朝食を楽しんでいる', '',
      ['パンが焼けた。', '家族と朝食を楽しんでいる。'], True),
@@ -552,17 +610,17 @@ def test_piece_rereads_a_complete_short_thought_in_a_two_field_record(
      ['午後は雨が降った。', '机の引き出しを開けました。'], False),
     ('plus', '朝から歩いた。今は川辺で休んでいる', '', ['今は川辺で休んでいる。'], False),
     ('plus', '朝から歩いた。今は川辺で休んでいる', '', ['朝から歩いた。今は川辺で休んでいた。'], False),
-    ('free', '朝から歩いた。川辺で休んでいるので', '', None, False),
-    ('plus', '駅前の地図を\n小さな神社に入りました', '', None, False),
-    ('free', '朝から歩いた。どこで休んでいる', '', None, False),
-    ('plus', '朝から歩いた。条件が合えば川辺で休んでいる', '', None, False),
-    ('free', '朝から歩いた。今は川辺で休んでいる', 'そのため、手紙を読みました。', None, False),
-    ('plus', '古い手紙を見ました。\n返事を考えている', '手紙を読みました。', None, False),
-    ('free', '朝から歩いた。\nそれを見ました', '', None, False),
-    ('plus', '朝から歩いた。。今は川辺で休んでいる', '', None, False),
+    ('free', '朝から歩いた。川辺で休んでいるので', '', None, _WrittenMemo(False)),
+    ('plus', '駅前の地図を\n小さな神社に入りました', '', None, _WrittenMemo(False)),
+    ('free', '朝から歩いた。どこで休んでいる', '', None, _WrittenMemo(False)),
+    ('plus', '朝から歩いた。条件が合えば川辺で休んでいる', '', None, _WrittenMemo(False)),
+    ('free', '朝から歩いた。今は川辺で休んでいる', 'そのため、手紙を読みました。', None, _WrittenMemo(False, model_calls=1)),
+    ('plus', '古い手紙を見ました。\n返事を考えている', '手紙を読みました。', None, _WrittenMemo(False, model_calls=1)),
+    ('free', '朝から歩いた。\nそれを見ました', '', None, _WrittenMemo(False)),
+    ('plus', '朝から歩いた。。今は川辺で休んでいる', '', None, _WrittenMemo(False)),
     ('free', '朝から歩いた。友人の田中さんと休んでいる', '', None, False),
-    ('plus', '朝から歩いた。' * 6 + '今は川辺で休んでいる', '', None, False),
-])
+    ('plus', '朝から歩いた。' * 6 + '今は川辺で休んでいる', '', None, _WrittenMemo(False)),
+], ids=_draft_case_id)
 def test_piece_keeps_complete_sentences_across_missing_paragraph_stops(
         saved_piece_db, monkeypatch, consent, tier, memo, action, draft, eligible):
     _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible, consent=consent)
@@ -597,25 +655,25 @@ def test_piece_keeps_complete_sentences_across_missing_paragraph_stops(
     ('plus', '今朝はよく眠れた\n体が軽い気がする', '', ['体が軽い気がする', '今朝はよく眠れた'], False),
     ('free', '今日は晴れた。夕方は散歩したいと思う', '朝は手紙を書いた。',
      ['今日は晴れた。朝は手紙を書いた。'], False),
-    ('plus', '作品を提出した\n結果が少し不安かもしれない', '結果を確認した。', None, False),
-    ('free', '公園で犬と遊んだ\nまた会いたいと思ったので', '', None, False),
-    ('plus', '試合が終わった。かもしれない', '', None, False),
-    ('free', '今朝はよく眠れた\n気がする', '', None, False),
-    ('plus', '今日は晴れた。明日は駅たいと思う', '', None, False),
-    ('free', '今日は晴れた。駅にたいと思う', '', None, False),
-    ('plus', '作品を提出した。少し不安だかもしれない', '', None, False),
-    ('free', '作品を提出した。少し不安気がする', '', None, False),
-    ('plus', '体を動かした。体が軽いな気がする', '', None, False),
-    ('free', '今日は晴れた。どこに行きたいと思う', '', None, False),
-    ('plus', '今日は晴れた。友人は散歩したいと思った', '', None, False),
-    ('free', '今日は晴れた。そこに行きたいと思う', '', None, False),
-    ('plus', '今日は晴れた。もし時間があれば散歩したいと思う', '', None, False),
-    ('free', '今日は晴れた。散歩したいと思ったと聞いた', '', None, False),
-    ('plus', '今日は晴れた。散歩したいと思う', '散歩したいと思った。', None, False),
-])
+    ('plus', '作品を提出した\n結果が少し不安かもしれない', '結果を確認した。', None, _WrittenMemo(False, model_calls=1)),
+    ('free', '公園で犬と遊んだ\nまた会いたいと思ったので', '', None, _WrittenMemo(False)),
+    ('plus', '試合が終わった。かもしれない', '', None, _WrittenMemo(False)),
+    ('free', '今朝はよく眠れた\n気がする', '', None, _WrittenMemo(False)),
+    ('plus', '今日は晴れた。明日は駅たいと思う', '', None, _WrittenMemo(False)),
+    ('free', '今日は晴れた。駅にたいと思う', '', None, _WrittenMemo(False)),
+    ('plus', '作品を提出した。少し不安だかもしれない', '', None, _WrittenMemo(False)),
+    ('free', '作品を提出した。少し不安気がする', '', None, _WrittenMemo(False)),
+    ('plus', '体を動かした。体が軽いな気がする', '', None, _WrittenMemo(False)),
+    ('free', '今日は晴れた。どこに行きたいと思う', '', None, _WrittenMemo(False)),
+    ('plus', '今日は晴れた。友人は散歩したいと思った', '', None, _WrittenMemo(False)),
+    ('free', '今日は晴れた。そこに行きたいと思う', '', None, _WrittenMemo(False)),
+    ('plus', '今日は晴れた。もし時間があれば散歩したいと思う', '', None, _WrittenMemo(False)),
+    ('free', '今日は晴れた。散歩したいと思ったと聞いた', '', None, _WrittenMemo(False)),
+    ('plus', '今日は晴れた。散歩したいと思う', '散歩したいと思った。', None, _WrittenMemo(False, model_calls=1)),
+], ids=_draft_case_id)
 def test_piece_preserves_reflected_wishes_and_tentative_states(
-        saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
-    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible)
+        saved_piece_db, monkeypatch, consent, tier, memo, action, draft, eligible):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible, consent=consent)
 
 
 @pytest.mark.parametrize('tier, memo, action, draft, eligible', [
@@ -653,23 +711,23 @@ def test_piece_preserves_reflected_wishes_and_tentative_states(
     ('plus', '発表が終わった。\nほっとしたけれど、\nまだ少し不安', '机を片付けた。',
      ['発表が終わった。', 'ほっとしたけれど、', '机を片付けた。'], False),
     ('free', '試合に勝ったけれど、\n少し寂しい', '', ['試合に勝ったけれど、、', '少し寂しい'], False),
-    ('plus', '荷物を送ったけれど、\n少し心配です。', '荷物を運んだ。', None, False),
-    ('free', '坂道を歩いたので、', '足を休めた。', None, False),
-    ('plus', '手紙を読んだけど\nまだ返事を', '', None, False),
-    ('free', '坂道を歩いた。\n足が痛かったので、', '', None, False),
-    ('plus', '資料をけれど、\n少し不安です', '', None, False),
-    ('free', '資料を読みましたが\n少し疲れた', '', None, False),
-    ('plus', 'そこに行ったので、\n少し疲れた', '', None, False),
-    ('free', '何を読んだけど、\n少し寂しい', '', None, False),
-    ('plus', '雨が降ったけど、\nどこに行きたい', '', None, False),
-    ('free', '手紙を読んだと聞いたので、\n少し安心した', '', None, False),
-    ('plus', 'もし晴れたら散歩したいけど、\n今は眠い', '', None, False),
-    ('free', '試験が終わったのに！\nまだ不安', '', None, False),
-    ('plus', '試験が終わったのに、\n少し疲れたので、\nもう休みたい', '', None, False),
-])
+    ('plus', '荷物を送ったけれど、\n少し心配です。', '荷物を運んだ。', None, _WrittenMemo(False, model_calls=1)),
+    ('free', '坂道を歩いたので、', '足を休めた。', None, _WrittenMemo(False)),
+    ('plus', '手紙を読んだけど\nまだ返事を', '', None, _WrittenMemo(False)),
+    ('free', '坂道を歩いた。\n足が痛かったので、', '', None, _WrittenMemo(False)),
+    ('plus', '資料をけれど、\n少し不安です', '', None, _WrittenMemo(False)),
+    ('free', '資料を読みましたが\n少し疲れた', '', None, _WrittenMemo(False)),
+    ('plus', 'そこに行ったので、\n少し疲れた', '', None, _WrittenMemo(False)),
+    ('free', '何を読んだけど、\n少し寂しい', '', None, _WrittenMemo(False)),
+    ('plus', '雨が降ったけど、\nどこに行きたい', '', None, _WrittenMemo(False)),
+    ('free', '手紙を読んだと聞いたので、\n少し安心した', '', None, _WrittenMemo(False)),
+    ('plus', 'もし晴れたら散歩したいけど、\n今は眠い', '', None, _WrittenMemo(False)),
+    ('free', '試験が終わったのに！\nまだ不安', '', None, _WrittenMemo(False)),
+    ('plus', '試験が終わったのに、\n少し疲れたので、\nもう休みたい', '', None, _WrittenMemo(False)),
+], ids=_draft_case_id)
 def test_piece_rereads_complete_thoughts_across_written_clause_breaks(
-        saved_piece_db, monkeypatch, tier, memo, action, draft, eligible):
-    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible)
+        saved_piece_db, monkeypatch, consent, tier, memo, action, draft, eligible):
+    _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, draft, eligible, consent=consent)
 
 
 @pytest.mark.parametrize('tier, memo, draft, eligible', [
@@ -720,15 +778,18 @@ def _check_saved_short_thought(saved_piece_db, monkeypatch, tier, memo, action, 
                                    receive_questions=receive_questions)
     if consent is not None:
         consent(state['owner'])
+    if isinstance(eligible, _WrittenMemo):
+        result = _finish_saved_request(saved_piece_db, monkeypatch, state,
+                                       expected_piece_author_calls=eligible.model_calls)
+        assert len(seen) == eligible.model_calls
+        _assert_written_memo(result, paragraphs)
+        if action and seen:
+            assert action not in json.dumps(seen[0]['prepared'], ensure_ascii=False)
+        return
     if eligible:
-        result = _finish_saved_request(saved_piece_db, monkeypatch, state)
-        assert result['detail']['content_payload']['body_blocks'] == paragraphs
-        assert result['detail']['piece_text'] == '\n\n'.join(paragraphs)
-        assert result['source_unchanged'] and result['emlis_unchanged']
-        assert result['quota_consumptions'] == 1
+        _assert_written_memo(_finish_saved_request(saved_piece_db, monkeypatch, state), paragraphs)
     else:
-        with pytest.raises(PieceContractError, match='PIECE_SOURCE_NOT_ELIGIBLE'):
-            _finish_saved_request(saved_piece_db, monkeypatch, state)
+        _assert_refused_without_writes(saved_piece_db, monkeypatch, state)
     assert len(seen) == 1
 
 
