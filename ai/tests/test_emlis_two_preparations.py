@@ -113,14 +113,19 @@ def test_two_sentences_keep_both_sources_and_one_question_target(sep):
     assert not verified_reply(axis, dict(node, explanation=explanation.replace('案内を読んだ。', '')))
 
 
-def test_both_preparations_reopen_with_the_saved_answers(choice_sql_source, monkeypatch, consent):
+@pytest.fixture
+def choice_questions(choice_sql_source, monkeypatch):
+    # Keep setup and teardown on the same database as the saved map.
+    yield from natural_questions.__wrapped__(choice_sql_source, monkeypatch)
+
+
+def test_both_preparations_reopen_with_the_saved_answers(choice_sql_source, monkeypatch, consent, choice_questions):
     db = choice_sql_source
     memo, action, category, strength, replies, _, details = CASES[3]
     monkeypatch.setenv('COCOLON_ANALYSIS_PLAN_READ_ROLLOUT', 'free_plus.v1')
     monkeypatch.setenv('COCOLON_ANALYSIS_PREMIUM_RELATION_ROLLOUT', 'grounded.v1')
     monkeypatch.setattr('fcm_push_queue.enqueue_single_user_push_notification', AsyncMock())
-    make = natural_questions.__wrapped__(db, monkeypatch)
-    user, key = _input(make, db, 'premium', memo, action, [category], '不安', strength)
+    user, key = _input(choice_questions, db, 'premium', memo, action, [category], '不安', strength)
     consent(user)
     owner = _replay(monkeypatch, 'もう決めましたね。', [])
     dto = run(owner.start(user, key))
