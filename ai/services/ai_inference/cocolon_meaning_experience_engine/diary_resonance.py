@@ -336,6 +336,127 @@ def _who_acted(current, draft):
     return _checked(f'{when}ご自身で{active}ことができたんですね。', current)
 
 
+def shared_discovery(current):
+    """Keep a relative's discovery distinct from the writer's surprise.
+
+    An embedded question is not an invitation to ask the writer a question.
+    Only an explicit first-person reaction to the same speaker is usable.
+    """
+    from .diary_knowledge import _RELATIVE
+    from .natural_reply import (_DATED_REALIZATION_TIME, _EARLIER_PREFERENCE_TIME,
+                                _EARLIER_REACTION_FORMS, _INITIAL_REALIZATION_WORD)
+    memo = (current.get('memo') or '').strip()
+    action = current.get('memo_action') or ''
+    if (current.get('emotions') != ['喜び'] or len(memo) > 220 or len(action) > 200
+            or _UNSAFE_TEXT.search(action) or re.search('訂正|言い直|嘘|冗談|誤解|勘違い|人違い|取り消', action + memo)):
+        return
+    shared = re.fullmatch(
+        r'「(?P<object>[一-龥々ァ-ヶーぁ-ん]{2,32})を(?P<sense>聞く|見る)と、?'
+        rf'(?P<earlier>{_EARLIER_PREFERENCE_TIME})(?P<feeling>[ぁ-ん一-龥]{{3,12}}?)'
+        r'(?:ことに|んだと|んだって)、?'
+        rf'(?P<day>{_DATED_REALIZATION_TIME})(?:{_INITIAL_REALIZATION_WORD}いた)(?:の|んだ)?。?」'
+        r'(?:と|って)(?P<who>[一-龥]{1,2})が(?:言った|話した|教えてくれた)。'
+        r'(?:私|わたし|僕|ぼく)は(?:あんな|そんな|あれ|それ)[ぁ-ん一-龥ー]{0,14}[？?]って'
+        r'(?:びっくりした|驚いた)(?:けど|けれど)、?(?P=who)の話を聞けて(?:嬉|うれ)しかった。?', memo)
+    if not shared:
+        return
+    who = _RELATIVE.get(shared['who'])
+    feeling = re.sub(r'([てで])た$', r'\1いた', shared['feeling'])
+    subject = shared['object']
+    if (not who or feeling not in _EARLIER_REACTION_FORMS
+            or re.search(r'[がはもをにでと]|って|そう|自分|彼|私|僕|俺|わたし|ぼく', subject)
+            or _UNSAFE_TEXT.search(subject)):
+        return
+    return _checked(f"{who}は、{subject}を{shared['sense']}と{shared['earlier']}{feeling}ことに、"
+                    f"{shared['day']}気づいたんですね。驚きながらも、{who}の話を聞けたことがうれしかったんですね。", current)
+
+
+def _recognition(current, draft, *, focused):
+    """Distinguish a habitual response from the occasion it was noticed.
+
+    A relative's complete utterance is evidence of what they said. Never
+    change who noticed it, or attach an event in a separate field to it.
+    """
+    from .diary_knowledge import _RELATIVE
+    from .natural_reply import (_WRITTEN_LATER_PERCEPTION_REALIZATION,
+                                _WRITTEN_PERCEPTUAL_RECOGNITION)
+
+    memo = (current.get('memo') or '').strip().removesuffix('。')
+    if (current.get('emotions') != ['平穏'] or len(memo) > 170
+            or _UNSAFE_TEXT.search(current.get('memo_action') or '')):
+        return
+    # Require exactly one named speaker before or after the complete quote.
+    reported = re.fullmatch(
+        r'(?:(?P<before>[一-龥]{1,2})[がは]、?)?(?:「(?P<a>[^「」『』]+)」|『(?P<b>[^「」『』]+)』)'
+        r'(?:と|って)(?:(?P<after>[一-龥]{1,2})が)?(?:言った|言いました|話した|話しました)', memo)
+    if reported:
+        if bool(reported['before']) == bool(reported['after']):
+            return
+        who = _RELATIVE.get(reported['before'] or reported['after'])
+        words = (reported['a'] or reported['b']).removesuffix('。')
+        source = _WRITTEN_LATER_PERCEPTION_REALIZATION.fullmatch(words)
+        if not who or not source or _UNSAFE_TEXT.search(words):
+            return
+        if not re.search(r'[「『]|ありがとうございます|心地よい|片付け|穏やかな一日', draft) and who in draft:
+            return
+        return _checked(
+            f"{who}が{source['day']}{source['manner'] or ''}気づいたのは、"
+            f"{source['object']}を{source['condition']}と{source['earlier']}{source['state']}ことなんですね。", current)
+
+    # The second sentence may name how much of that very feeling remains.
+    # Never infer this degree from a selection, or discard a different turn.
+    if _UNSAFE_TEXT.search(memo):
+        return
+    if focused:
+        # The author already knew one thing. The new discovery has its
+        # own complement: attaching it as a cause reverses the account.
+        known = re.fullmatch(
+            r'(以前から|昔から|ずっと前から|前から)([^。！？、]{2,38})のは'
+            r'(?:知って|分かって|わかって)い?た。'
+            r'(今日|昨日|今朝|さっき|先ほど)気[づ付]いたのは、?([^。！？]{2,48})こと', memo)
+        if known:
+            return _checked(f'{known[2]}のは、{known[1]}分かっていたんですね。'
+                            f'{known[3]}気づかれたのは、{known[4]}ことだったんですね。', current)
+    echo = draft.startswith('「' + memo + '」')
+    # Expand only a complete, first-person perception. In a casual
+    # recollection んだって can precede a discovery, not a second speaker.
+    casual = re.sub(r'([てで])た(?:んだ(?:って|と)|ことに)[、，]?(?=今日|昨日|今朝|さっき|先ほど|きょう|きのう)',
+                    r'\1いたことに', memo)
+    simple = _WRITTEN_LATER_PERCEPTION_REALIZATION.fullmatch(casual)
+    if simple and (focused or casual != memo):
+        action = current.get('memo_action') or ''
+        linked = (re.search(r'ので|からこそ|おかげ|ながら|そのため|ために', action)
+                  or any(word in memo for word in re.findall(r'[一-龥々ァ-ヶー]{2,}', action)))
+        both = simple['day'] in draft and re.search(r'以前から|前々から|昔から|前から', draft)
+        if not linked and (echo or not both):
+            return _checked(
+                f"{simple['day']}{simple['manner'] or ''}気づかれたのは、{simple['object']}を"
+                f"{simple['condition']}と{simple['earlier']}{simple['state']}ことなんですね。", current)
+    first, _, last = memo.partition('。')
+    source = _WRITTEN_PERCEPTUAL_RECOGNITION.fullmatch(first)
+    if not source or (source['occurrence'], source['condition']) not in {('聞いて', '聞く'), ('見て', '見る')}:
+        return
+    if last and not re.fullmatch(r'(?:弱くても|かすかでも|淡くても|少しでも)(?:確かに|ちゃんと)残る穏やかさ(?:です|だ)?', last):
+        return
+    if not last and (not focused or (not echo and source['day'] in draft and re.search(r'気[づ付]|分か|わか', draft))):
+        return
+    if (not re.fullmatch(r'[一-龥々ぁ-んァ-ヶー]{1,24}', source['detail'])
+            or not re.fullmatch(r'[一-龥々ァ-ヶー]{1,16}[ぁ-ん]{0,3}', source['perceived'])
+            or re.search(r'[はがをもとに]|(?:ない|なく|ずに|らしい|ようだ|という)', source['object'] + source['detail'])):
+        return
+    ref = first[source.end('earlier'):source.start('detail')].removeprefix('その')
+    # Keep location qualifiers: 隣の家の風鈴 must not become 家の風鈴.
+    subject = first[source.end('day') + 1:source.start('perceived')]
+    event = f"{subject}{ref}{source['detail']}を{source['condition']}と、{source['earlier']}{source['state']}"
+    if last:
+        degree = last.partition('穏やかさ')[0]
+        return _checked(f"{event}んですね。{source['day']}気づいた、"
+                        f"{degree}穏やかさがEmlisにも伝わってきました。", current)
+    sense = '聞いて' if source['condition'] == '聞く' else '見て'
+    return _checked(f"{event}ことに、{source['day']}{source['manner'] or ''}気づいたんですね。"
+                    f"どんな{source['perceived']}なのか、Emlisも{sense}みたくなりました。", current)
+
+
 def receive(request, draft: str) -> str | None:
     if not isinstance(draft, str) or not draft or len(draft) > 700:
         return None
@@ -356,6 +477,10 @@ def receive(request, draft: str) -> str | None:
     from .diary_witness import receive as read_witness
     from .diary_knowledge import mixed_turn, receive as read_knowledge
     if not getattr(request, 'recipient_display_name_call', None):
+        if scene := shared_discovery(current):
+            return scene
+        if scene := _recognition(current, draft, focused=getattr(request, 'account_scope', False)):
+            return scene
         if getattr(request, 'diary_attention', False):
             from .diary_scope import receive as review_scope
             if scene := review_scope(current, draft):

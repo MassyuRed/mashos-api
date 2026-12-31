@@ -365,6 +365,9 @@ def recompose(request, reason: str) -> str | None:
     moods = current['emotions']
     if reason == 'question_marker' and not observation and not getattr(request, 'recipient_display_name_call', None):
         from .diary_possibility import recover_intent
+        from .diary_resonance import shared_discovery
+        if result := shared_discovery(current):
+            return result
         if result := _unsent_invitation(event, memo, current):
             return result
         if result := recover_intent(current):
