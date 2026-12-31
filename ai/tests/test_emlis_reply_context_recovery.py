@@ -109,3 +109,30 @@ def test_return_destination_is_not_the_first_location(object_place, placement):
     assert not receive(req, object_place + placement + '戻したんですね。')
     assert not receive(req, object_place + '戻したわけではないんですね。')
     assert not receive(req, '別の品を' + object_place.split('を')[1] + '戻したんですね。')
+
+
+@pytest.mark.parametrize('source,wrong,infinitive', [
+    ('今日は断れた', '今日は断られたのですね。', '断る'),
+    ('今朝は頼めた。', '今朝は頼まれたんですね。', '頼む'),
+    ('今回は誘えた！', '今回は誘われましたね。', '誘う'),
+    ('昨日も呼べた', '昨日も呼ばれたんですね。', '呼ぶ'),
+    ('聞けた', '聞かれたんですね。', '聞く'),
+    ('言えた', '言われたんですね。', '言う'),
+])
+def test_ability_is_not_receiving_the_action(source, wrong, infinitive):
+    req = entry(source, '', '平穏')
+    revised = receive(req, wrong + 'よかったです。')
+    assert revised and 'ご自身で' + infinitive + 'ことができた' in revised
+    assert not receive(req, revised)
+
+
+@pytest.mark.parametrize('note,reply', [
+    ('断られた', '断られたんですね。'), ('断れなかった', '断られたんですね。'),
+    ('妹は断れた', '断られたんですね。'), ('「今日は断れた」', '断られたんですね。'),
+    ('今日は断れたけれど昨日は違う', '断られたんですね。'),
+    ('今日は断れた', '断られたわけではないんですね。'),
+    ('今日は断れた', '「断られたのですね。」と聞いたんですね。'),
+    ('今日は断れた', '今日は断ることができたんですね。'),
+])
+def test_do_not_replace_another_subject_or_qualified_action(note, reply):
+    assert not receive(entry(note, '', '平穏'), reply)

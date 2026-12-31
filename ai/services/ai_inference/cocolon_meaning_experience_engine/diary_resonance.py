@@ -246,6 +246,32 @@ def _without_strength(current, draft):
         return _checked(_STRENGTH.sub(r'\g<mood>', draft), current)
 
 
+# A potential verb can be just one kana away from a passive. Only
+# intervene when the entire source is an unqualified first-turn action.
+_ACTION_FORMS = {
+    '断れた': ('断る', '断られ'), '頼めた': ('頼む', '頼まれ'),
+    '誘えた': ('誘う', '誘われ'), '呼べた': ('呼ぶ', '呼ばれ'),
+    '言えた': ('言う', '言われ'), '聞けた': ('聞く', '聞かれ'),
+}
+
+
+def _who_acted(current, draft):
+    if current.get('memo_action'):
+        return
+    match = re.fullmatch(r'((?:今日|今回|昨日|今朝)(?:は|も)?、?)?'
+                         r'(断れた|頼めた|誘えた|呼べた|言えた|聞けた)[。！!]?', current['memo'].strip())
+    if not match:
+        return
+    active, passive = _ACTION_FORMS[match[2]]
+    # A quote, a correction, or a separately qualified clause isn't a
+    # declaration that the user was on the receiving end.
+    if not re.match(r'(?:(?:今日|今回|昨日|今朝)(?:は|も)?、?)?'
+                    + passive + r'(?:た(?:ん|の)ですね|ましたね)[。！!]', draft):
+        return
+    when = (match[1] or '').rstrip('、')
+    return _checked(f'{when}ご自身で{active}ことができたんですね。', current)
+
+
 def receive(request, draft: str) -> str | None:
     if not isinstance(draft, str) or not draft or len(draft) > 700:
         return None
@@ -270,7 +296,7 @@ def receive(request, draft: str) -> str | None:
             from .diary_scope import receive as review_scope
             if scene := review_scope(current, draft):
                 return scene
-        if scene := _remembered_words(current, draft) or _without_strength(current, draft):
+        if scene := _who_acted(current, draft) or _remembered_words(current, draft) or _without_strength(current, draft):
             return scene
         from .diary_possibility import review as review_alternatives
         if scene := review_alternatives(current, draft):
