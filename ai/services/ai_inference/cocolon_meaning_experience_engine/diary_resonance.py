@@ -336,6 +336,82 @@ def _who_acted(current, draft):
     return _checked(f'{when}ご自身で{active}ことができたんですね。', current)
 
 
+def _unsettled_past(current, draft):
+    """Keep a thought's date attached to the thought, not to its object."""
+    from .diary_accounts import _PAST_DENIAL, recollection, tentative_thought
+
+    memo = (current.get('memo') or '').strip()
+    if not recollection(current):
+        return
+    if _PAST_DENIAL.fullmatch(memo):
+        # Keep a complete contrast in the writer's own terms. Reject
+        # appended generic advice or commentary, never the qualification.
+        past, _, now = memo.partition('。')
+        first, stop, extra = draft.partition('。')
+        topic = re.split('わけじゃ|わけでは', past)[0]
+        when = re.match(r'[^、 ]*?(?:初めて|はじめて|やっと|ようやく)', now)
+        if (stop and extra.strip() and when and first.startswith(topic)
+                and when[0] in first and re.search('わけ(?:じゃ|では)ない', first)
+                and not re.search('とは限ら|でもな|とは言え|かもしれないけど|分からない', extra)
+                and all(word in first for word in re.findall(r'[一-龥々ァ-ヶー]+|かも', now))
+                and re.match(r'(?:そんな|その|この)変化', extra.strip())
+                and re.search('ですね$|ましたね$', first)):
+            return _checked(first + stop, current)
+        return
+    parts = tentative_thought(memo)
+    if not parts:
+        return
+    # The diarist wondered this on a given day; it does not follow that
+    # the sound, place or action they mention occurred on that same day.
+    claim = re.sub(r'([てで])た$', r'\1いた', parts['claim'])
+    thought = f"{parts['day']}{parts['how'] or ''}思われたんですね。"
+    if '確信' in memo or '確か' in memo:
+        return _checked(f'{claim}のかな、と{thought}', current)
+    return _checked(f'{claim}のかもしれないと、{thought}', current)
+
+
+def hearing_two_people(current):
+    """The speaker of a quote need not be the person mentioned last.
+
+    'X の話' may be about X or from X. Keep that ambiguity, and do not
+    resolve 自分 to the diarist when the subject of the verb has changed.
+    """
+    from .diary_knowledge import _RELATIVE
+
+    memo = (current.get('memo') or '').strip()
+    action = current.get('memo_action') or ''
+    if (current.get('emotions') != ['喜び'] or not 18 <= len(memo) <= 230
+            or len(action) > 200 or _UNSAFE_TEXT.search(action)
+            or re.search('取り違|誤解|作り話|嘘|うそ|間違|夢だった|言い間違', memo + action)):
+        return
+    parts = re.fullmatch(
+        r'(?:「(?P<q>[^「」『』。！？!?]{2,90})。?」|『(?P<q2>[^「」『』。！？!?]{2,90})。?』)'
+        r'(?:と|って)(?P<speaker>[一-龥]{1,2})が(?:言った|話した|教えてくれた)。'
+        r'(?P<surprise>(?:私|わたし|僕|ぼく)は(?:あんな|そんな|あれ|それ)[ぁ-ん一-龥ー]{0,14}'
+        r'[？?]って(?:びっくりした|驚いた)(?:けど|けれど)、?)?'
+        r'(?P<last>[一-龥]{1,2})(?P<topic>の話を(?:聞|聴)けて|が(?:自分のことを)?話してくれた(?:こと|の)が)'
+        r'(?:うれ|嬉)しかった。?', memo)
+    if not parts or parts['speaker'] == parts['last']:
+        return
+    speaker, last = (_RELATIVE.get(parts[k]) for k in ('speaker', 'last'))
+    if not (speaker and last) or _UNSAFE_TEXT.search(parts['q'] or parts['q2']):
+        return
+    # Resolve only the clauses the writer explicitly owns. Never infer
+    # that the two accounts were related or which mattered more.
+    if parts['surprise']:
+        surprise = parts['surprise'].replace('？', '').replace('?', '')
+        if _UNSAFE_TEXT.search(surprise):
+            return
+        lead = f'{speaker}の言葉には驚かれたんですね。'
+    else:
+        lead = ''
+    if parts['topic'].startswith('の話'):
+        joy = f'{last}の話を聞けたこと'
+    else:
+        joy = f'{last}が話してくれたこと'
+    return _checked(lead + f'{joy}が、うれしかったんですね。', current)
+
+
 def shared_discovery(current):
     """Keep a relative's discovery distinct from the writer's surprise.
 
@@ -477,7 +553,9 @@ def receive(request, draft: str) -> str | None:
     from .diary_witness import receive as read_witness
     from .diary_knowledge import mixed_turn, receive as read_knowledge
     if not getattr(request, 'recipient_display_name_call', None):
-        if scene := shared_discovery(current):
+        if getattr(request, 'account_scope', False) and (scene := _unsettled_past(current, draft)):
+            return scene
+        if scene := hearing_two_people(current) or shared_discovery(current):
             return scene
         if scene := _recognition(current, draft, focused=getattr(request, 'account_scope', False)):
             return scene
