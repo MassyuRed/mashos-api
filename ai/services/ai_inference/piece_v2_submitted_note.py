@@ -545,7 +545,7 @@ _OWNER_CONTEXT = re.compile(
 _EFFECT_DESCRIPTION = re.compile(
     r'.*(?:用|製|模様|色|柄|形|産|素材|記念|土産|みやげ|入り|売り場|置き場|場所|品|時代|先|教室|屋|園|革)|'
     r'赤|青|白|黒|緑|黄|あか|あお|しろ|くろ|みどり|ピンク|オレンジ|グレー|ベージュ|ブルー|'
-    r'真[夏冬]|初[春夏秋冬]|晩[春夏秋冬]|透明|水玉|星空|ガラス|陶器|磁器|木彫り|金属|ステンレス|プラスチック|手作り|手づくり|手編み|'
+    r'透明|水玉|星空|ガラス|陶器|磁器|木彫り|金属|ステンレス|プラスチック|手作り|手づくり|手編み|'
     r'いつも|普段|ふだん|予備|新品|中古|プレゼント|形見|お揃い|おそろい|思い出|昔|むかし|去年|今年|昨年|きょう|この前|'
     r'[こそあ]っち|[こそあ]ちら|[こそあ]れ|どこか|手前|向こう|食器棚|テーブル|食卓|窓辺|うち|実家|'
     r'自転車|バイク|倉庫|学校|職場|事務所|ホテル|店頭|ロッカー|金庫|戸棚|'
@@ -681,10 +681,20 @@ _HANDOFF_OR_RECOLLECTION = re.compile(
     r'|思い出[しす][^。!?]{0,14}また(?:話し|会い|遊び)た')
 
 
+_SEASON = re.compile(r'真[夏冬]|[初晩][春夏秋冬]')
+
+
 def _named_owner_or_helper(match):
     label = match['label']
     if len(label) == 2 and (not _SHORT_OWNER.fullmatch(label) or _EFFECT_DESCRIPTION.fullmatch(label)):
         return False
+    if _SEASON.fullmatch(label):
+        # The season may also be a given name. Only a transfer of the
+        # described possession, not a recollection or a starting date,
+        # supports the personal reading here.
+        return (match.string[match.end('label')] == 'の'
+                and bool(re.match(r'[をもは](?:本人に|直接|そっと)?(?:借り|返[しすせ]|渡[しす]|届け|預か)',
+                                  match.string[match.end():match.end() + 12])))
     if ((match['personal'] or match['task']) and label in ('急', '別', '先', '次', '一緒', '近所', '親切')):
         return False
     if match['personal'] and label in _NATURE_OR_PERSON:
@@ -721,7 +731,7 @@ def _personal_relation(text):
     for match in _POSSIBLE_OWNER.finditer(text):
         label = match[1]
         if ((len(label) == 2 and not _SHORT_OWNER.fullmatch(label))
-                or label in _NON_OWNER or _EFFECT_DESCRIPTION.fullmatch(label)
+                or label in _NON_OWNER or _EFFECT_DESCRIPTION.fullmatch(label) or _SEASON.fullmatch(label)
                 or _GENERIC_PARTICIPANT.fullmatch(label) or _OTHER_REFERENT.fullmatch(label)
                 or _TASK_OR_OCCASION.fullmatch(label) or _ANONYMOUS_CONTACT.fullmatch(label)):
             continue
@@ -799,7 +809,7 @@ def _named_helper_or_sender(text):
             if _TASK_OR_OCCASION.fullmatch(label):
                 continue
             if match['effect']:
-                if _EFFECT_DESCRIPTION.fullmatch(label):
+                if _EFFECT_DESCRIPTION.fullmatch(label) or _SEASON.fullmatch(label):
                     continue
                 # A journal also identifies its author when the narrator
                 # considers reading it. Do not infer ownership across a stop.
