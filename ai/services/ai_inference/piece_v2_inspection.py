@@ -114,6 +114,31 @@ _NAMED_PARTICIPANT = re.compile(
     rf'(?P<label>{note._SHORT_OWNER.pattern})'
     r'(?:[をも](?:誘|さそ)[っいうわえお]|の(?:方|ほう)が(?:先に|早く)(?:来[たてる]|着[いく]|到着|声をかけ|話し)'
     r'|の(?:かばん|鞄|カバン|バッグ|財布|ポケット|リュック|筆箱)(?:の中)?から(?:出てき|出て来|見つか|取り出))')
+# A named driver or the intended recipient of a wish can be given
+# without a title. Require a personal action and a plausible name.
+# Restrict suffix-only evidence to deliberate acts by the subject.
+_ACTIVE_SUBJECT = re.compile(
+    r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から|やっぱり?)'
+    rf'(?P<label>{note._SHORT_OWNER.pattern}|[一-龥々][太斗哉也介輔])'
+    r'[がは](?:代わりに|自分で|先に|また|いつも)?'
+    r'(?:運転(?:す[るれ]|し[てたま]|を(?:代わ|替わ|担当))|ハンドルを握|車を出[しす]|迎えに[来行]|手を[挙上]げ)')
+_WISHED_FOR = re.compile(
+    r'[てで](?:ほし|欲し)(?:かった|い)のは[、,]?(?:ずっと|いつも|やっぱり?|本当は|実は|結局)?[、,]?'
+    rf'(?P<label>{note._SHORT_OWNER.pattern})(?=(?:だった|でした|だよ|です|だ)(?:[。!?]|$))')
+# A one-character name can also be an ordinary noun. Only a complete
+# shared meal fragment or a visit by a person supplies the extra cue.
+# Longer object descriptions (sea and food photos, etc.) need context.
+_SOCIAL_SUBJECT = re.compile(
+    r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から)'
+    rf'(?P<label>[{"".join(sorted(note._NATURE_OR_PERSON))}]|{note._SHORT_OWNER.pattern})'
+    r'(?:と(?:一緒に|久々に|久しぶりに)?(?:ごはん|ご飯|ランチ)(?=[。!?]|$)|'
+    r'[がは](?:また|家に|うちに)?遊びに(?:来|き)てくれ[たてる])')
+# に marks the addressee of an explicit wish, not the object of the
+# activity. Require a probable given name and an interpersonal action.
+_WISH_RECIPIENT = re.compile(
+    r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から)'
+    rf'(?P<label>{note._SHORT_OWNER.pattern}|[優美千真和紗莉]琴)'
+    r'に(?:写真を|一緒に|最初に|一番に)?(?:撮っ|読ん|見|聞い|受け取っ|会っ|伝え|来|き)[てで](?:ほし|欲し)(?:かった|い)')
 # A quoted message with an explicit sender and receipt verb is a
 # stronger signal than a word followed by から alone.
 _QUOTED_SENDER = re.compile(
@@ -140,7 +165,7 @@ _LOST_ITEM = re.compile(
     r'(?:^|[。、!?「『はがもにでへを]|けど|たら|から)' + _LABEL +
     r'の(?:忘れ物|落とし物|忘れもの|落としもの|預かり物|私物|持ち物)(?:を|は|が|も)?'
     r'[^。!?]{0,14}(?:預か[っるり]|届け[たてるに]|返[しすさせそ]|渡[さしすせそ])')
-_ATTRIBUTED = (_REPLY, _QUOTED_SENDER, _LOST_ITEM, _ARRIVAL, _NAMED_TITLE)
+_ATTRIBUTED = (_REPLY, _QUOTED_SENDER, _LOST_ITEM, _ARRIVAL, _NAMED_TITLE, _ACTIVE_SUBJECT, _WISHED_FOR, _SOCIAL_SUBJECT, _WISH_RECIPIENT)
 _COMPANION = re.compile(
     r'(?:^|[。!?、])(?:やっぱり?|やはり)[、,]?' + _LABEL +
     r'[。!?]+[^。!?]{0,48}(?:笑い合[っえうい]|笑いあ[っえうい]|語り合[っえうい]|分かり合[っえうい]|ふざけ合[っえうい])')
@@ -174,6 +199,10 @@ def _contacts(view):
                 continue
             if (pattern in _ATTRIBUTED
                     and re.fullmatch(r'わたし|私|自分|俺|僕|ぼく|昔|過去|昨日|今日|いつか|前回|当日|先日|学校|図書館|会社|職場|実家|家|駅|施設|お店|店', label)):
+                continue
+            if pattern in (_ACTIVE_SUBJECT, _WISHED_FOR, _SOCIAL_SUBJECT, _WISH_RECIPIENT) and (
+                    note._SEASON.fullmatch(label) or note._EFFECT_DESCRIPTION.fullmatch(label)
+                    or note._COMMON_TOPIC.fullmatch(label) or re.fullmatch(r"[春夏秋冬][季期場]", label)):
                 continue
             if pattern is _ARRIVAL and re.fullmatch(r'始発|電車|バス|列車|自転車', label):
                 continue

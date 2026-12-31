@@ -196,7 +196,7 @@ def test_no_disclosure_in_routine_references(memo):
     ('陽斗としゃべって笑った。', '陽斗', 'protect'),
     ('悠真の筆箱が残っている。二人で勉強した日を思い出す', '悠真', 'protect'),
     ('ミレイと急いで入った本屋のこと、忘れられない。', 'ミレイ', 'review'),
-    ('光とご飯', '光', 'review'),
+    ('光とご飯', '光', 'protect'),
 ])
 def test_a_line_start_remains_a_possible_name_boundary(separator, message, word, decision):
     text = '🎻よかった' + separator + '  ' + message
@@ -231,10 +231,10 @@ def test_common_words_and_family_roles_remain_available(memo):
 
 
 def test_both_compact_and_line_start_context_are_reviewed_together():
-    text = 'ひと息。' * 15 + '光とご飯。' + '㍍の話。' * 19 + 'そう思う\nユウと行った映画館。' + '秋の空。' * 14
+    text = 'ひと息。' * 15 + '楓とご飯。' + '㍍の話。' * 19 + 'そう思う\nユウと行った映画館。' + '秋の空。' * 14
     decision, (start, end) = inspect_copy(text)
     assert decision == 'review' and 0 < start < end < len(text)
-    assert '光とご飯' in text[start:end] and 'ユウと行った' in text[start:end]
+    assert '楓とご飯' in text[start:end] and 'ユウと行った' in text[start:end]
     assert inspect_copy(text + '\n結衣に会った') == ('protect', None)
 
 
@@ -339,3 +339,56 @@ def test_named_senior_and_treatment_with_specific_outcome(memo, word):
 ])
 def test_role_or_general_care_topic_alone_is_not_identifying(memo):
     assert inspect_copy(memo) == ('allow', None)
+
+
+@pytest.mark.parametrize('memo,person', [
+    ('もう着いたって。駿介が運転するとほんと早いなあ', '駿介'),
+    ('今日は翔太が代わりにハンドルを握った。', '翔太'),
+    ('ほっとした\n大輔が迎えに来てくれた。', '大輔'),
+    ('悠斗が自分で車を出した。', '悠斗'),
+    ('最初に読んでほしかったのは、ずっと真帆だった。やっと渡せた。', '真帆'),
+    ('見て欲しかったのは結衣でした。', '結衣'),
+    ('聞いてほしいのはやっぱり美咲だよ。', '美咲'),
+])
+def test_named_actor_and_intended_person_in_wish(memo, person):
+    assert inspect_copy(memo) == ('protect', None)
+    assert memo[slice(*hint_span(memo))] == person
+    assert inspect_copy(memo.replace(person, '○○')) == ('allow', None)
+
+
+@pytest.mark.parametrize('memo', [
+    '今日は父が運転すると聞いた。', '同僚が車を出した。', '運転手がハンドルを握った。',
+    '電車が運転する時間帯を調べた。', '友人が迎えに来た。', '先輩が手を挙げた。',
+    '最初に読んでほしかったのは、ずっと母だった。', '話してほしかったのは本人だった。',
+    '読んで欲しかったのは手紙だった。', '話を聞いてほしかったのは、友人だった。',
+    '来てほしかったのは一人だった。', '手を挙げてほしかったのは大人だった。',
+    '飾ってほしかったのは写真だった。', '来てほしかったのは来月だった。',
+    '新郎が運転すると聞いた。', '旅行してほしかったのは夏季だった。',
+])
+def test_generic_actor_and_object_or_time_of_wish(memo):
+    assert inspect_copy(memo) == ('allow', None)
+
+
+@pytest.mark.parametrize('memo,person', [
+    ('海とごはん', '海'), ('またね。空とランチ。', '空'),
+    ('楽しかった\n光とご飯', '光'), ('先週、雪が遊びに来てくれた', '雪'),
+    ('久しぶりに光が遊びに来てくれた。声変わりしてた', '光'),
+    ('写真は真琴に撮ってほしかった。', '真琴'), ('手紙を優斗に読んで欲しかったな', '優斗'),
+])
+def test_activity_with_a_person_is_distinct_from_a_description(memo, person):
+    from piece_v2_inspection import protected_personal_detail
+    assert inspect_copy(memo) == ('protect', None)
+    assert memo[slice(*hint_span(memo))] == person
+    assert protected_personal_detail(memo)
+    assert inspect_text(memo.replace(person, '○○')) == 'allow'
+
+
+@pytest.mark.parametrize('memo', [
+    '光とご飯の写真を別々に撮った。', '海とご飯の写真を撮った。',
+    '今日は卵とご飯。', '魚とご飯。', '春の海がきれい。', '光が差し込んできた。',
+    '父に撮ってほしかった。', '自分に読んでほしかった。', '友人が遊びに来てくれた。',
+])
+def test_food_description_or_generic_recipient_is_not_a_definite_name(memo):
+    from piece_v2_inspection import protected_personal_detail
+    assert not protected_personal_detail(memo)
+    assert inspect_text(memo) in ('allow', 'review')
