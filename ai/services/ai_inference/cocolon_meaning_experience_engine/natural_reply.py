@@ -89,6 +89,7 @@ SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS = frozenset({
 SELF_UNDERSTANDING_CONTEXT_VERSIONS = frozenset({
     LEGACY_SELF_UNDERSTANDING_CONTEXT_VERSION, *SCOPED_SELF_UNDERSTANDING_CONTEXT_VERSIONS})
 QWEN_9B_NATURAL_ALIAS = "cocolon-qwen3.5-9b-natural"
+GEMMA_4_NATURAL_BACKEND = "gemma-4-26B-A4B-it-Q4_0"
 DIRECT_FEELING_CORRECTION_CONTEXT_VERSIONS = frozenset({
     LEGACY_DIRECT_FEELING_CORRECTION_CONTEXT_VERSION,
     DIRECT_FEELING_CORRECTION_VOICE_CONTEXT_VERSION,
@@ -542,6 +543,19 @@ class NaturalReply:
     model: str
     source_prefix_ref: str
     schema_version: str = ARTIFACT_SCHEMA
+    # Keep the v1 writer alias throughout CMEE validation. Backend identity
+    # belongs to this one authenticated response, never the shared provider.
+    backend_model: str | None = None
+
+    @property
+    def stored_model(self):
+        return self.backend_model or self.model
+
+    def stored_reply(self):
+        # Piece and tier changes compare this exact four-field receipt to
+        # the observation. Preserve its shape, including for legacy clients.
+        return dict(text=self.text, model=self.stored_model,
+                    source_prefix_ref=self.source_prefix_ref, schema_version=self.schema_version)
 
 
 def _answer_meaning_material(prepared, admitted, *, include_active_relations=False):
@@ -11819,7 +11833,9 @@ def _validate_bound_answer_follow(text, scene):
 def validate_reply(reply, request, *, check_initial_availability=False, check_pre_question=False):
     if (type(reply) is not NaturalReply or reply.schema_version != ARTIFACT_SCHEMA
             or reply.source_prefix_ref != request.source_prefix_ref
-            or not isinstance(reply.model, str) or not reply.model.strip()):
+            or not isinstance(reply.model, str) or not reply.model.strip()
+            or (reply.backend_model is not None and
+                (reply.model != QWEN_9B_NATURAL_ALIAS or reply.backend_model != GEMMA_4_NATURAL_BACKEND))):
         raise _NaturalReplyValidationError("reply_binding")
     if not isinstance(reply.text, str) or not reply.text.strip():
         raise _NaturalReplyValidationError("empty_reply")
@@ -12847,6 +12863,16 @@ def _free_initial_source_only(messages):
             and 0 < len(fields[0]["text"].strip()) <= 178)
 
 
+def _provider_object(pairs):
+    # Avoid accepting the last of multiple conflicting JSON backend claims.
+    obj = {}
+    for key, value in pairs:
+        if key == 'inference_backend' and key in obj:
+            raise NaturalReplyError("natural_reply_provider_contract")
+        obj[key] = value
+    return obj
+
+
 class SelfHostedNaturalReplySource:
     """A single authenticated OpenAI-compatible HTTP call, with no retry."""
     def __init__(self, *, endpoint, model, api_key, transport=None, correction_target_context=False):
@@ -12863,6 +12889,7 @@ class SelfHostedNaturalReplySource:
 
     async def __call__(self, request, *, _free_initial=False):
         stage, status = 'request_build', None
+        backend_model = None
         try:
             async with httpx.AsyncClient(transport=self._transport, follow_redirects=False,
                     timeout=httpx.Timeout(REQUEST_SECONDS, connect=5.0)) as client:
@@ -12898,7 +12925,7 @@ class SelfHostedNaturalReplySource:
             if len(response.content) > 262144:
                 raise NaturalReplyError("natural_reply_provider_unavailable")
             stage = 'response_json'
-            data = response.json()
+            data = response.json(object_pairs_hook=_provider_object)
             stage = 'response_contract'
             choices = data.get("choices")
             if data.get("model") != self.model or not isinstance(choices, list) or len(choices) != 1:
@@ -12911,6 +12938,16 @@ class SelfHostedNaturalReplySource:
             if (message.get("role") != "assistant" or message.get("tool_calls")
                     or message.get("reasoning_content") or not isinstance(message.get("content"), str)):
                 raise NaturalReplyError("natural_reply_provider_contract")
+            # The heartbeat proxy can strip response headers. Both channels
+            # are server metadata, never inferred from generated text. Legacy
+            # 9B responses omit both. Any supplied value must agree exactly.
+            headers = response.headers.get_list('X-Emlis-Backend')
+            if headers or 'inference_backend' in data:
+                if (self.model != QWEN_9B_NATURAL_ALIAS
+                        or headers not in ([], [GEMMA_4_NATURAL_BACKEND])
+                        or data.get('inference_backend', GEMMA_4_NATURAL_BACKEND) != GEMMA_4_NATURAL_BACKEND):
+                    raise NaturalReplyError("natural_reply_provider_contract")
+                backend_model = GEMMA_4_NATURAL_BACKEND
             stage = 'reply_validation'
             text = message["content"].strip()
             if request.recipient_voice_version == FREE_SOURCE_BOUND_VOICE_VERSION:
@@ -12926,7 +12963,7 @@ class SelfHostedNaturalReplySource:
                 text = f"「{focus['excerpt']}」\n\n{text}"
             if writer.get('source_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
                 text = _bound_answer_observation(writer['focused_answer_scene']) + text
-            reply = NaturalReply(text, self.model, request.source_prefix_ref)
+            reply = NaturalReply(text, self.model, request.source_prefix_ref, backend_model=backend_model)
             initial_insight = (self.model == QWEN_9B_NATURAL_ALIAS and writer.get('source_context_version')
                                in {FREE_SELF_UNDERSTANDING_CONTEXT_VERSION, SELF_UNDERSTANDING_CONTEXT_VERSION})
             if initial_insight:
@@ -13097,6 +13134,7 @@ class SelfHostedNaturalReplySource:
                 return validate_reply(replace(reply, text=opening), request, check_pre_question=True)
         except _NaturalReplyValidationError as exc:
             exc.provider_stage, exc.provider_status = stage, status
+            exc.backend_model = backend_model
             logger.warning('emlis_reply_acquisition_failed stage=%s http_status=%s reason=%s',
                            stage, status, exc.reason)
             raise

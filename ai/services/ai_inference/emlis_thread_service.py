@@ -947,7 +947,7 @@ def _review_relay_and_sensation(material, candidate):
     return candidate, None
 
 
-def _recover_rejected_reply(error, source, material, initial_final):
+def _recover_rejected_reply(error, source, material, initial_final, *, backend_model=None):
     """Keep rejected drafts out of receipts and rebuild only from admitted sources."""
     from cocolon_meaning_experience_engine.natural_reply import (
         NaturalReply, QWEN_9B_NATURAL_ALIAS, SelfHostedNaturalReplySource,
@@ -969,7 +969,8 @@ def _recover_rejected_reply(error, source, material, initial_final):
                 from cocolon_meaning_experience_engine.reply_recomposition import recompose
                 text = recompose(material, reason)
                 if text:
-                    rebuilt = NaturalReply(text, source.model, material.source_prefix_ref)
+                    rebuilt = NaturalReply(text, source.model, material.source_prefix_ref,
+                        backend_model=getattr(error, 'backend_model', backend_model))
                     recovered = validate_reply(rebuilt, material, check_initial_availability=initial_final,
                                                check_pre_question=True)
             except (TypeError, KeyError, ValueError, AttributeError):
@@ -2568,7 +2569,10 @@ class EmlisThreadService:
                 check_writer_identity(started)
                 if not saved_projection and 'writer_projection_version' in started['payload']:
                     raise NaturalReplyError('natural_reply_writer_identity_changed')
-            candidate = validate_reply(NaturalReply(**received["payload"]["reply"]), material)
+            saved_reply = received["payload"]["reply"]
+            if 'backend_model' in saved_reply:
+                raise NaturalReplyError('natural_reply_writer_identity_changed')
+            candidate = validate_reply(NaturalReply(**saved_reply), material)
             if history_line:
                 provider_reply = replace(candidate, text=received['payload'].get('provider_reply_text'))
                 base = validate_reply(provider_reply, material)
@@ -2595,6 +2599,7 @@ class EmlisThreadService:
                 raise NaturalReplyError("natural_reply_deadline")
             self._require_write()
             diagnostic = None
+            backend_model = None
             initial_final = (response_stage == 'FINAL' and not t['issued_count']
                              and not t['data'].get('natural_question_stop'))
             try:
@@ -2607,8 +2612,11 @@ class EmlisThreadService:
                     operation = source(material, _free_initial=True)
                 else:
                     operation = source(material)
-                candidate = validate_reply(await asyncio.wait_for(operation,
-                    timeout=min(240.0, remaining)), material, check_initial_availability=initial_final)
+                acquired = await asyncio.wait_for(operation,
+                    timeout=min(240.0, remaining))
+                if type(acquired) is NaturalReply:
+                    backend_model = acquired.backend_model
+                candidate = validate_reply(acquired, material, check_initial_availability=initial_final)
                 if t.get("latest_answer_event_id") and material.analysis_material_json:
                     answer_review = compare_reply_meaning(material.material_json, candidate.text,
                         material.source_prefix_ref, active_answer_analysis=json.loads(material.analysis_material_json))
@@ -2619,7 +2627,8 @@ class EmlisThreadService:
             except asyncio.CancelledError:
                 raise
             except Exception as exc:
-                candidate, diagnostic = _recover_rejected_reply(exc, self.natural_reply_source, material, initial_final)
+                candidate, diagnostic = _recover_rejected_reply(
+                    exc, self.natural_reply_source, material, initial_final, backend_model=backend_model)
                 if candidate is None:
                     return await self._finish(user_id, snapshot, body_state="UNAVAILABLE", state="RESPONSE_FAILED",
                                               failure="natural_reply_unavailable", diagnostic=diagnostic)
@@ -2797,7 +2806,7 @@ class EmlisThreadService:
                 and 'provider_reply_text' not in provider_evidence)
             event = _event("OPERATION", {"stage": "NATURAL_REPLY_RECEIVED",
                 "source_prefix_ref": t["source_prefix_ref"], "context_ref": _context_ref(snapshot),
-                "response_stage": response_stage, "reply": asdict(candidate),
+                "response_stage": response_stage, "reply": candidate.stored_reply(),
                 **({'initial_original_only': True} if initial_original_only else {}),
                 **({'reply_diagnostic': diagnostic} if diagnostic else {}),
                 **provider_evidence, **writer_identity}, t)
@@ -2933,7 +2942,7 @@ class EmlisThreadService:
             **({'previously_received_sections': previously_received} if previously_received else {}),
             **({'watashi_map_reception': watashi_map} if watashi_map else {}),
             "artifact": {"schema_version": ARTIFACT_SCHEMA, "text": candidate.text,
-                         "model": candidate.model, "analysis_state": analysis_state,
+                         "model": candidate.stored_model, "analysis_state": analysis_state,
                          **({'analysis_material': analysis_material,
                              'meaning_profile': material.meaning_profile,
                              'writer_messages_sha256': writer_identity['writer_messages_sha256']}
