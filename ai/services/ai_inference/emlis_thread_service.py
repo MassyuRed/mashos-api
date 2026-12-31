@@ -879,7 +879,7 @@ def _can_regenerate_initial(snapshot):
             return False
         sent = events[i+1]['payload'].get('stage') == 'NATURAL_REPLY_CALL_STARTED'
         stop = i + (3 if sent else 2)
-        if stop > len(events) or (not sent and i == 0):
+        if stop > len(events):
             return False
         end = events[stop-1]
         attempt = begin.get('attempt_id')
@@ -897,6 +897,13 @@ def _can_regenerate_initial(snapshot):
               or begin['payload'].get('status') != 'RUNNING' or not begin.get('idempotency_key')):
             return False
         failure = end['payload']
+        if i == 0 and not sent:
+            # A later explicit attempt may itself fail after dispatch. Its
+            # preceding unsent operation must be the exact two-event hold.
+            if failure != {'status': 'COMPLETED', 'failure_code': 'safe_state_answer_owner_required'}:
+                return False
+            i = stop
+            continue
         if failure.get('status') != 'RESPONSE_FAILED' or 'stage' in failure:
             return False
         if sent:
@@ -993,8 +1000,9 @@ def _can_resume_unsent_initial(snapshot):
     """
     t, events = snapshot["thread"], snapshot["events"]
     data = t["data"]
-    reason = "separate_safety_owner_required"
-    if (t["state"] != "COMPLETED" or data.get("failure_code") != reason
+    reason = data.get("failure_code")
+    if (t["state"] != "COMPLETED"
+            or reason not in ("separate_safety_owner_required", "safe_state_answer_owner_required")
             or data.get("body_state") != "UNAVAILABLE" or data.get("runtime_profile") != Q3_PROFILE
             or data.get("response_profile") != NATURAL_REPLY_PROFILE
             or not data.get("operation_id") or not data.get("attempt_id")
@@ -1007,17 +1015,25 @@ def _can_resume_unsent_initial(snapshot):
     if (first.get("idempotency_key") != "initial"
             or first.get("payload") != {"stage": "INITIAL", "status": "RUNNING"}
             or last.get("payload") != {"status": "COMPLETED", "failure_code": reason}
-            or any(e.get("kind") != "OPERATION" or e.get("operation_id") != data["operation_id"]
+            or any(e.get("kind") != "OPERATION" or e.get("round_index") != 0 or e.get("question_id")
+                   or e.get("operation_id") != data["operation_id"]
                    or e.get("attempt_id") != data["attempt_id"] for e in events)):
         return False
     from cocolon_meaning_experience_engine.natural_reply import prepare_natural_reply
 
     try:
         material, safety = prepare_natural_reply(_request(snapshot))
+        if (material.source_prefix_ref != t["source_prefix_ref"]
+                or safety.requires_separate_safety_surface or safety.requires_block):
+            return False
+        if safety.normal_observation_allowed:
+            return True
+        # Never offer a retry for an unresolved assessment. Only the local
+        # protected response can handle one, without calling the model.
+        return bool(reason == "safe_state_answer_owner_required" and safety.safe_state_answer_allowed
+                    and receive_self_appraisal(json.loads(material.material_json), safety))
     except (KeyError, TypeError, ValueError, ThreadStoreError):
         return False
-    return (material.source_prefix_ref == t["source_prefix_ref"]
-            and safety.normal_observation_allowed and not safety.requires_separate_safety_surface)
 
 
 def _is_private_reception(snapshot, event):
@@ -1235,7 +1251,7 @@ class EmlisThreadService:
             retry_scene = (dto['can_write'] and dto['state'] == 'RESPONSE_FAILED'
                            and dto['failure_code'] == 'meaning_or_body_unavailable'
                            and not started and not received and _retryable_received_scene_answer(snapshot))
-            resume = (dto["can_write"] and dto["failure_code"] == "separate_safety_owner_required"
+            resume = (dto["can_write"] and dto["state"] == "COMPLETED"
                       and not received and not started and _can_resume_unsent_initial(snapshot))
             regenerate = (self.enforce_application_policy and self.paid_question_policy
                           and dto['can_write'] and started and not received and _can_regenerate_initial(snapshot))
@@ -1913,7 +1929,11 @@ class EmlisThreadService:
             raise ThreadStoreError("retry_not_available", 409)
         if not _generation_current(snapshot) or admit_emlis_thread(_request(snapshot)).source_prefix_ref != t["source_prefix_ref"]:
             raise ThreadStoreError("retry_source_changed",409)
-        regenerate = bool(self.enforce_application_policy and self.paid_question_policy
+        # A previously withheld self-appraisal has no earlier observation
+        # or question. Its explicit retry should deliver a reply directly.
+        resume_assessment = (t['state'] == 'COMPLETED'
+                             and t['data'].get('failure_code') == 'safe_state_answer_owner_required')
+        regenerate = resume_assessment or bool(self.enforce_application_policy and self.paid_question_policy
                           and t['data'].get('response_profile') == NATURAL_REPLY_PROFILE
                           and _can_regenerate_initial(snapshot))
         if regenerate and question_id is not None:
