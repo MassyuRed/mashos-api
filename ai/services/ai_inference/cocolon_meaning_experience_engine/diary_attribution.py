@@ -572,6 +572,67 @@ def _misread_outlook(draft, when):
     return False
 
 
+def _plan_closing(current, draft):
+    """Remove only a separate attribution of excitement about a stated plan."""
+    memo = (current.get('memo') or '').strip()
+    event = (current.get('memo_action') or '').strip()
+    raw = memo + '\n' + event
+    if (len(raw) > 190 or len(draft) > 265 or current.get('emotions') not in (['喜び'], ['平穏'])
+            or _UNSAFE_TEXT.search(raw) or _ANTICIPATION.search(raw) or _MIND.search(event)
+            or re.search(r'Emlis|かもしれ|と言え|とは限|わけでは|もしも|という意味では|なさそう|でしょうか', draft)
+            or re.search(r'心配|不安|憂鬱|気が重|ないわけ|こわい|怖|気が進ま|苦手|嫌|残念|実は|本当は|ふり|なんて', raw)):
+        return None
+    lines = [x.strip() for x in _STOP.split(memo) if x.strip()]
+    parts = _clean_sentences(draft)
+    if len(lines) != 2 or len(parts) not in (2, 3):
+        return None
+    reaction, plan = lines
+    last = parts[-1]
+    if (not re.fullmatch(r'[^。、]{3,48}[てで]み(?:る|よう)(?:(?:と|って)言っていた|って言ってた)?', plan)
+            or _MIND.search(plan) or _LINK.search(raw) or _INDIRECT.search(reaction + event)
+            or _REGISTERED.search((reaction + event).replace('自分で', '').replace('自分の手で', ''))
+            or re.search('じゃな|ではな|かどうか|ためら|たぶん|かも|なんとか|らしい|けど|けれど|のに', plan)
+            or not (day := _WHEN.search(plan))):
+        return None
+    opening = draft.removesuffix(last).rstrip()
+    if (_ANTICIPATION.search(opening) or day[0] in opening
+            or not re.search(r'楽しみ(?:です(?:ね)?。|にされている|(?:も|が)(?:感じられ|決ま|持て))', last)
+            or re.search(r'不安|安心|心配|でも|けれど|ものの|だろう|なければ|とは|では|じゃ|というより|なら|なさ|くない', last)):
+        return None
+    # The last sentence must be about this very plan. A shared day or
+    # person alone cannot tell us which action the writer intended.
+    cue = r'(?:今度|次は)' if day[0] in ('今度', '次は') else re.escape(day[0])
+    shared = _anchors(plan) - {day[0], '自分', '友達', '先生', '後輩', '先輩', '同僚', '家族', '試し'}
+    if not re.search(cue, last) or not (plan in last or any(w in last for w in shared)):
+        return None
+    if '言って' in plan:
+        speaker = re.match(r'(先生|友達|同僚|先輩|後輩)[がは]', plan)
+        if (not speaker or speaker[1] not in last or not re.search(r'という話も、?(?:とても)?楽しみですね。$', last)):
+            return None
+    elif not _WHEN.match(plan) or _REGISTERED.search(plan.replace('自分で', '')):
+        return None
+    # Retain a concrete, independently supported reaction in the opening.
+    joy = current['emotions'] == ['喜び']
+    expressed = r'嬉し|うれし' if joy else r'安心|ほっと|落ち着'
+    echoed = expressed + (r'|喜び' if joy else r'|安堵|穏やか')
+    if (not re.search(expressed, reaction) or not re.search(echoed, opening)
+            or re.search(r'(?:(?:嬉|うれ)し|落ち着)(?:くな|かな)|ほっとしな|安心しな', reaction)):
+        return None
+    # A single shared object ("thread") does not establish that the
+    # action agrees ("stretch" vs "cut"). Require the content stems.
+    literal = re.split(expressed, reaction, maxsplit=1)[0]
+    tokens = set(re.findall(r'[一-龥々]|[ァ-ヶー]{2,}', literal)) - set('自分初今日本当一人少')
+    if (not tokens or (len(tokens) == 1 and literal.rstrip('、') not in opening)
+            or any(w not in opening for w in tokens)):
+        return None
+    if re.search('ちょっと|少し', reaction) and not re.search('ちょっと|少し|ささやか', opening):
+        return None
+    if re.search('すっごく|すごく|ものすごく|とっても|めっちゃ', reaction) and not re.search(
+            'すっごく|すごく|ものすごく|とっても|めっちゃ|とても大きな', opening):
+        return None
+    return opening
+
+
 def _result_before_outlook(current, draft):
     memo = (current.get('memo') or '').strip()
     event = (current.get('memo_action') or '').strip()
@@ -582,7 +643,7 @@ def _result_before_outlook(current, draft):
             or re.search(r'かもしれ|ならいい|みたい|によると|そうだって|って聞|と言|って言|らしい|だろう|'
                          r'かどうか|未定|つもり|のに|だけど違|本当は|わけ|ふり|なんて|なんか違|と思|ではな|じゃな|'
                          r'怖|不安|気が重|残念|さびし|寂し|心配|嫌|苦手|悲し|悔し|困っ|怒っ', raw)
-            or _REGISTERED.search(raw.replace('自分で', '').replace('自分の手で', ''))
+            or _REGISTERED.search(raw.replace('自分で', ''))
             or re.search(r'母|父|(?:息子|娘|彼|親友|後輩|妻|夫|上司|子ども|子供|さん|くん|ちゃん)[がはも]|自分では', raw)):
         return None
     # When the writer gives a cause explicitly, retain the supported
@@ -599,28 +660,6 @@ def _result_before_outlook(current, draft):
         return closing[0]
     lines = [x.strip() for x in _STOP.split(memo) if x.strip()]
     if not 1 <= len(lines) <= 3:
-        return None
-    # A writer can say what they will try next without saying how they
-    # feel about it. Keep the opening only when it carries both the
-    # completed act and the exact degree of feeling that was reported.
-    if (len(lines) == 2 and 2 <= len(closing) <= 3 and _WHEN.match(lines[1])
-            and re.fullmatch(r'[^。、]{3,42}[てで]み(?:る|よう)', lines[1])
-            and not _MIND.search(lines[1]) and not _INDIRECT.search(raw.replace('自分で', ''))
-            and not _LINK.search(raw) and not _MIND.search(event)
-            and (act := _OWN_RESULT.fullmatch(lines[0]))
-            and not _MIND.search(act['scene'])
-            and (act['feeling'].endswith('した') == (current['emotions'] == ['平穏']))
-            and re.fullmatch(re.escape(lines[1]) + r'(?:という|との)、?(?:次への|新たな)?楽しみ(?:も|が)感じられますね。', closing[-1])):
-        opening = draft.removesuffix(closing[-1]).rstrip()
-        subject = re.sub(r'(?:たことが|たのが|て|で)$', '', act['scene'])
-        # Keep the same act when the speaker used a potential verb
-        # and the draft expressed that ability with ことができた.
-        expanded = subject[:-1] + 'ることができた' if subject.endswith('れ') else ''
-        if (len(subject) >= 3 and (subject in opening or (expanded and expanded in opening))
-                and (act['degree'] or '') + act['feeling'] in opening
-                and not _ANTICIPATION.search(opening) and _WHEN.match(lines[1])[0] not in opening):
-            return opening
-    if '自分の手で' in raw:
         return None
     # Only use whole clauses, never a guess embedded in somebody's account.
     outlook = None
@@ -849,7 +888,8 @@ def review(request, draft):
     from .receiving_news import read as received_event
     if received_event(current):
         return None
-    changed = (_result_before_outlook(current, draft) or _separate_anticipation(current, draft)
+    changed = (_plan_closing(current, draft) or _result_before_outlook(current, draft)
+               or _separate_anticipation(current, draft)
                or _memo_reaction(current, draft) or read_scene(current, draft))
     if not changed and all(d.get('strength') == 'medium' for d in current['emotion_details']):
         changed = _separate(current, draft)
