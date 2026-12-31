@@ -379,9 +379,14 @@ def private_choice_companion(text: str) -> bool:
 # Look beyond the location marker before reading kana (ここでゆいと).
 # Treat 何度も / 何回も as frequency. A named helper before that
 # adverb remains the participant in e.g. 由衣が何度も相談に乗ってくれた.
-_PARTICIPANT_WORD = r'[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{1,7}|[ぁ-ゖ]{2,7}|[ァ-ヶー]{2,12}|[A-Za-z]{2,12}'
+_PARTICIPANT_WORD = (
+    r'[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{1,7}|[ぁ-ゖ]{2,7}|[ァ-ヶー]{2,12}|[A-Za-z]{2,12}'
+    # Keep a kanji surname and kana given name together for a repeated
+    # favour. A bare honorific must not be extracted from お母さん.
+    r'|[㐀-䶿一-鿿々豈-﫿\U00020000-\U0002FA1F]{1,7}(?!の|さん|くん|ちゃん)[ぁ-ゖ]{1,7}(?=[がはも]何[度回]も)')
 _PARTICIPANT = re.compile(
-    r'(?:^|に来た|たら|[、。!?をはもがにで]|から|(?=(?:' + _PARTICIPANT_WORD + r')[がはも]何[度回]も))'
+    r'(?:^|に来た|たら|[、。!?をはもがにで]|から'
+    r'|(?:の|(?<=[ぁ-ゖ])(?=[一-龥々ァ-ヶA-Za-z]))(?=(?:' + _PARTICIPANT_WORD + r')[がはも]何[度回]も))'
     r'(?:(?:ここ|そこ|あそこ)で|(?P<report>そう|こう)|やっぱり|やはり)?(?!ここで|そこで|あそこで)'
     r'(?!何[度回]も)'
     r'(?!(?:転|広)が(?:っ[たて]|り(?:落ち|出|始)|る))(?P<label>' + _PARTICIPANT_WORD + r')'
