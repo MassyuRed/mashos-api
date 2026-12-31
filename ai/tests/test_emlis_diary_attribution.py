@@ -199,3 +199,21 @@ def test_report_is_not_the_time_or_cause_of_authored_joy():
     assert '自分で曲を書けた' in fixed and '言われ' not in fixed
     linked = 'ようやく自分で曲を書けた。講師が「よくできたね」と言ってくれたことが嬉しかった。'
     assert attribution.review(_request(linked, action), '講師の言葉が嬉しかったのですね。') is None
+
+
+@pytest.mark.parametrize('concern', ['友達ができるか', '友人が出来るか', '相手が見つかるか', '仲間がみつかるのか'])
+def test_a_possible_relationship_is_not_a_speaker(concern):
+    first = '説明会が楽しみ。'
+    quote = '先輩が「懐かしい」と話した。'
+    draft = '楽しみと不安が同じくらいあるんですね。'
+    current = dict(emotions=['喜び', '不安'], memo=first + concern + '不安もある。' + quote)
+    assert concern in attribution._separate(current, draft)
+    assert attribution._separate(current, '先輩の言葉が気にかかっているのですね。')
+    for other in ('友達が心配だ', '妹が不安もある', '友人が行けるか心配'):
+        assert attribution._separate(dict(current, memo=first + other + '。' + quote), draft) is None
+
+
+def test_do_not_extend_morning_relief_into_the_present():
+    r = _request('昨夜は連絡がなくて不安だった。今朝は無事だと聞いて安心した。', '写真を整理した。', '平穏')
+    result = attribution.review(r, '昨夜は不安だったものの、今は穏やかな時間を過ごされているのですね。')
+    assert '今朝' in result and '今は' not in result and '連絡' in result

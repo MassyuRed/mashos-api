@@ -219,14 +219,21 @@ def _emphasis(lines, draft, current):
             and re.fullmatch(r'.{2,22}たくて、?[^、]{2,28}た', lines[1])
             and _anchors(current.get('memo_action') or '') & _anchors(lines[1])):
         return lines[0] + 'んですね。' + lines[1] + 'と伺いました。'
-    if len(lines) != 3 or not _WEIGHT.search(draft) or _DOMINANT.search(source):
+    response = _narration(draft)
+    if (len(lines) != 3 or _DOMINANT.search(source) or not response
+            or not (_WEIGHT.search(response) or re.search(
+                r'(?:言葉|一言|話).{0,12}(?:心に|気にか|気になる|きっかけ|重な|共有|響い)', response))):
         return None
     turns = [i for i, s in enumerate(lines) if _SAID.fullmatch(s)]
     if len(turns) != 1 or turns[0] not in (0, 2):
         return None
     own = lines[1:] if turns[0] == 0 else lines[:2]
+    # In a complement ending in か, the grammatical subject of できる
+    # or 見つかる is not the speaker of the following worry. Do not do this
+    # for human actions or speech (e.g. 友達が言う, 妹が心配している).
+    subjects = re.sub(r'(?:友だち|友達|友人|仲間|相手)が(?:できる|出来る|見つかる|みつかる)(?:の)?か', ' ', ''.join(own))
     if (re.search('言葉|その話|聞いて|言われ|おかげ|自分も|私も|僕も|[「『]', ''.join(own))
-            or _REGISTERED.search(''.join(own)) or any(len(x) > 36 for x in own)):
+            or _REGISTERED.search(subjects) or any(len(x) > 36 for x in own)):
         return None
     positive = next((x for x in own if re.fullmatch(r'.{2,28}が(?:楽しみ|うれしい|嬉しい)', x)), None)
     worry = next((x for x in own if re.fullmatch(r'.{2,30}(?:不安|心配)(?:もある|もあるんだ|がある|だ)?', x)), None)
@@ -269,6 +276,16 @@ def _separate(current, draft):
         return emphasis
     if re.search('[「」『』]', raw):
         return _voices(lines, draft) or _two_turns(lines, event, draft)
+    # A later report of relief is not a present-tense assessment.
+    if (len(lines) == 2 and current.get('emotions') == ['平穏']
+            and re.match('昨日|昨夜|先日|先週|前日', lines[0])
+            and lines[0].endswith(('不安だった', '心配だった'))
+            and re.match('今朝|今日|翌朝|その後', lines[1])
+            and lines[1].endswith(('安心した', 'ほっとした', 'ホッとした'))
+            and not _DEGREE.search(memo) and not _LINK.search(event)
+            and re.search(r'今は|今も|今のあなた|(?:本当に|すごく|とても)(?:安心|ほっと|ホッと)', draft)
+            and (retold := _thought(lines, current))):
+        return retold
     if focus := _marked_focus(lines, event, draft):
         return focus
     # The author names their own reason for an action. Keep the exact
