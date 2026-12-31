@@ -305,10 +305,15 @@ def test_premium_reply_uses_the_matching_contrast_in_a_grown_map(choice_sql_sour
     assert requests.count('/rest/v1/emotions') == 3
     assert len(calls) == 1
 
-    assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [owner])
-    downgraded = run(service.get(owner, current))
-    assert downgraded['revision'] == result['revision']
-    assert expected not in json.dumps(downgraded, ensure_ascii=False)
+    from test_emlis_saved_reply_access import install_saved_reply_access
+    install_saved_reply_access(db)
+    for tier in ('plus', 'free'):
+        assert 'code' not in db.query("update public.profiles set subscription_tier=$2 where id=$1", [owner, tier])
+        downgraded = run(service.get(owner, current))
+        assert downgraded['revision'] == result['revision']
+        assert downgraded['current_observation'] == result['current_observation']
+        assert downgraded['timeline'] == result['timeline']
+        assert not downgraded['can_retry'] and not downgraded['can_correct']
     assert 'code' not in db.query("update public.profiles set subscription_tier='premium' where id=$1", [owner])
     assert run(service.get(owner, current))['current_observation']['text'] == text
     changed = next(record for record in binding['witness_ids'] if record != later)
@@ -366,12 +371,17 @@ def test_saved_map_reception_is_revoked_without_regeneration(mapped_thread, monk
     elif change == 'delete':
         db.query('delete from public.emotions where id=$1', [earlier])
     elif change == 'plan':
+        from test_emlis_saved_reply_access import install_saved_reply_access
+        install_saved_reply_access(db)
         db.query("update public.profiles set subscription_tier='plus' where id=$1", [owner])
     else:
         assert _save_map(owner, monkeypatch) != report
     reopened = run(service.get(owner, current))
     assert reopened['revision'] == created['revision']
-    assert CONTRAST_LINE not in json.dumps(reopened, ensure_ascii=False)
+    if change == 'plan':
+        assert reopened['current_observation'] == created['current_observation']
+    else:
+        assert CONTRAST_LINE not in json.dumps(reopened, ensure_ascii=False)
     if change in {'visibility', 'current-map'}:
         assert BODY in reopened['current_observation']['text'] and '不安' in reopened['current_observation']['text']
     assert len(calls) == 1

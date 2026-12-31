@@ -179,6 +179,7 @@ class ThreadObservation(BaseModel):
     model_config = ConfigDict(extra="forbid")
     event_id: UUID
     text: str
+    recipient_display_name_call: str | None = None
 
 
 class ThreadResponse(BaseModel):

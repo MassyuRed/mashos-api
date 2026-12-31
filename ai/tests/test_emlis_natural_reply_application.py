@@ -1920,6 +1920,30 @@ def test_paid_recipient_voice_reuses_the_writer_and_saves_only_the_repaired_addr
     receipt, = [e['payload'] for e in snapshot['events'] if e['payload'].get('stage') == 'NATURAL_REPLY_RECEIVED']
     assert receipt['reply']['text'] == intended and receipt['recipient_voice_version'] == RECIPIENT_VOICE_VERSION
     assert receipt['recipient_display_name_call'] == 'みなさん'
+    assert dto['current_observation']['recipient_display_name_call'] == 'みなさん'
+    import api_emlis_thread as api
+    from fastapi import FastAPI
+    from test_emlis_saved_reply_access import install_saved_reply_access
+    install_saved_reply_access(qdb)
+
+    async def me(authorization):
+        return user
+
+    monkeypatch.setattr(api, '_require_user_id', me)
+    monkeypatch.setattr(api, 'read_enabled', lambda: True)
+    app = FastAPI()
+    api.register_emlis_thread_routes(app, service=service)
+
+    async def fetch():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url='https://test') as client:
+            return await client.get('/emlis/threads/by-input/' + parent)
+
+    qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
+    response = run(fetch())
+    assert response.status_code == 200 and 'no-store' in response.headers['cache-control']
+    assert response.json()['current_observation'] == dto['current_observation']
+    assert 'saved_reply_access' not in response.json() and len(profile_gets) == 1
+    qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
     saved, = [e for e in snapshot['events'] if e['kind'] == 'OBSERVATION']
     assert saved['id'] == dto['current_observation']['event_id']
     assert saved['payload']['text'] == saved['payload']['artifact']['text'] == intended
@@ -2145,12 +2169,14 @@ def _piece_adapter(user, service, monkeypatch):
     return piece.PieceSavedSourceAdapter(store=service.store)
 
 
-@pytest.mark.parametrize('started,finished,history_count,reply_visible', [
-    ('free', 'plus', 0, True), ('premium', 'plus', 1, True),
-    ('premium', 'plus', 6, False), ('plus', 'free', 1, False), ('plus', 'free', 0, True),
+@pytest.mark.parametrize('started,finished,history_count', [
+    ('free', 'plus', 0), ('free', 'premium', 0), ('premium', 'plus', 1), ('premium', 'free', 6),
+    ('premium', 'plus', 6), ('plus', 'free', 1), ('plus', 'free', 0), ('plus', 'premium', 3),
 ])
 def test_plan_change_rechecks_reply_sources_and_keeps_piece_original_only(
-        natural_case, qdb, monkeypatch, started, finished, history_count, reply_visible):
+        natural_case, qdb, monkeypatch, started, finished, history_count):
+    from test_emlis_saved_reply_access import install_saved_reply_access
+    install_saved_reply_access(qdb)
     from piece_v2_preview_service import _project_handoff_source, _source_ref_from_lineage
 
     user, parent, service, calls = natural_case
@@ -2164,10 +2190,11 @@ def test_plan_change_rechecks_reply_sources_and_keeps_piece_original_only(
 
     qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, finished])
     after = run(service.get(user, parent))
-    assert after['current_observation'] == (before['current_observation'] if reply_visible else None)
+    assert after['current_observation'] == before['current_observation']
+    assert after['revision'] == before['revision'] and after['timeline'] == before['timeline']
     assert after['saved_original_piece_available'] is True and not after['can_correct']
-    if not reply_visible:
-        assert not [event for event in after['timeline'] if event['kind'] == 'OBSERVATION']
+    assert not after['can_retry'] and not after['can_continue']
+    assert run(service.get(user, parent)) == after
 
     handoff = run(adapter.resolve_original_handoff('Bearer synthetic', parent))
     lineage = handoff.lineage_payload()

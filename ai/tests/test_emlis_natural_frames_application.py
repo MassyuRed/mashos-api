@@ -152,10 +152,13 @@ def test_downgrade_hides_premium_frames_without_regenerating(natural_case, qdb):
     user, parent, service, calls, _, _ = _case(natural_case, qdb)
     dto = run(service.start(user, parent))
     assert dto['interpretive_frames']
+    from test_emlis_saved_reply_access import install_saved_reply_access
+    install_saved_reply_access(qdb)
     qdb.query("update public.profiles set subscription_tier='plus' where id=$1", [user])
     reread = run(service.get(user, parent))
     assert reread['interpretive_frames'] == []
-    assert all(event['kind'] != 'OBSERVATION' for event in reread['timeline'])
+    assert reread['current_observation'] == dto['current_observation']
+    assert reread['timeline'] == dto['timeline'] and not reread['can_correct']
     assert len(calls) == 1
 
 

@@ -4418,7 +4418,7 @@ def test_paid_initial_history_does_not_use_only_the_common_decision_ending(
 
 @pytest.mark.parametrize(('used_history', 'change'), [
     (False, 'delete'), (False, 'edit'), (False, 'downgrade'), (False, 'legacy'),
-    (True, 'delete'), (True, 'edit'),
+    (True, 'delete'), (True, 'edit'), (True, 'downgrade'),
 ])
 def test_saved_plus_reply_only_survives_a_change_to_unused_initial_history(
         natural_questions, qdb, monkeypatch, used_history, change):
@@ -4479,10 +4479,12 @@ def test_saved_plus_reply_only_survives_a_change_to_unused_initial_history(
     elif change == 'edit':
         qdb.query('update public.emotions set memo=$2 where id=$1', [prior_id, earlier + '翌朝に追記しました。'])
     else:
+        from test_emlis_saved_reply_access import install_saved_reply_access
+        install_saved_reply_access(qdb)
         qdb.query("update public.profiles set subscription_tier='free' where id=$1", [user])
 
     reread = run(owner.get(user, parent))
-    should_remain = not used_history and change in {'delete', 'edit'}
+    should_remain = change == 'downgrade' or not used_history and change in {'delete', 'edit'}
     if should_remain:
         assert reread['current_observation'] == saved['current_observation']
         assert reread['body_state'] == 'FINAL' and reread['timeline'] == saved['timeline']
@@ -4828,13 +4830,17 @@ def test_normal_9b_uses_the_answered_passage_when_a_later_question_is_skipped(
     assert reread['current_observation'] == done['current_observation']
     assert reread['revision'] == done['revision'] and len(materials) == 3
     if next_tier is not None:
+        from test_emlis_saved_reply_access import install_saved_reply_access
+        install_saved_reply_access(qdb)
         qdb.query('update public.profiles set subscription_tier=$2 where id=$1', [user, next_tier])
         changed = run(owner.get(user, parent))
-        assert changed['body_state'] == 'CONTEXT_CHANGED' and changed['current_observation'] is None
+        assert changed['body_state'] == done['body_state']
+        assert changed['current_observation'] == done['current_observation']
+        assert not changed['can_retry'] and not changed['can_correct']
         assert changed['revision'] == done['revision'] and len(materials) == 3
         history = [event for event in changed['timeline'] if event['kind'] == 'OBSERVATION']
         assert [(event['event_id'], event['text'], event['is_current']) for event in history] == [
-            (step['current_observation']['event_id'], received, False) for step in (answered, done)]
+            (step['current_observation']['event_id'], received, step is done) for step in (answered, done)]
 
 
 def test_stop_after_answer_preserves_current_complete_reply_without_extra_generation(natural_questions):

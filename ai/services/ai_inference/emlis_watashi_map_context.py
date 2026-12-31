@@ -151,8 +151,8 @@ def _records_guard(records, *, places=False):
     return identity('emlis-watashi-map-choices', sources)
 
 
-def _eligible_report(result, before):
-    if (result['subscription_tier'] != 'premium' or result.get('prior_disproven')
+def _eligible_report(result, before, *, saved=False):
+    if ((not saved and result['subscription_tier'] != 'premium') or result.get('prior_disproven')
             or len(result['items']) != 1):
         return None
     report, = result['items']
@@ -386,7 +386,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
         result, records = await asyncio.gather(
             read_maps(owner, retained=True, retained_latest_only=True, metadata_only=True),
             _visible_records(owner, (*ids, rid), places=places))
-        report = _eligible_report(result, before)
+        report = _eligible_report(result, before, saved=True)
         if (report and records and report['id'] == binding['report_id']
                 and report['generated_at'] == binding['generated_at']
                 and (not places or (parse_iso_utc(records[rid]['created_at']) == before
