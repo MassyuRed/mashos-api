@@ -447,3 +447,23 @@ def test_spoken_decline_must_match_the_request_after_the_apology():
     assert not reader.eligible(_prepare([(yes, event), (no.replace('手伝えない', '教えられない'), event)]))
     assert not reader.eligible(_prepare([(yes, event), (no, event.replace('柳さん', '三谷さん'))]))
     assert not reader.eligible(_prepare([(yes, event), (no, event.replace('声をかけられた', '声をかけられたそうだ'))]))
+
+
+def test_one_complete_request_and_reply_with_a_separate_postscript_pointer():
+    ask = '近所の川原さんから「来週の店番を代わってもらえる？」と頼まれた。'
+    no = ask + '私は先約があったので、断った。'
+    yes = ask + '私は予定がなくなったので、引き受けた。'
+    after = '少し帰りが遅くなりそう'
+    parent = prepared(no, yes + after + '。')
+    proof = receipt(parent)
+    payload = json.loads(proof['raw'])
+    payload['nodes'][0]['units'] = [{'evidence': [dict(field=1, quote=no)]}]
+    payload['nodes'][1]['units'] = [{'evidence': [dict(field=2, quote=yes)]},
+                                   {'evidence': [dict(field=2, quote=after)]}]
+    raw = json.dumps(payload, ensure_ascii=False)
+    pick = dict(proof, raw=raw, raw_sha256=hashlib.sha256(raw.encode()).hexdigest())
+    entry = reader.verified(parent, pick, {})
+    assert entry and entry['comparison']
+    assert '予定がなくなった' in entry['visible']['description']
+    assert '帰り' not in entry['visible']['description']
+    assert not reader.eligible(prepared(no, yes + 'しかし、やっぱり断った。'))

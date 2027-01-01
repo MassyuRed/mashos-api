@@ -706,7 +706,10 @@ def verified(parent, receipt, review):
                 pos = field['text'].index(cue)
                 if (not field.get('incoming') and pos < opening[2] <= start
                         and pos + len(cue) == len(field['text'][:decision_end].rstrip(_END))
-                        and '。' not in field['text'][pos:start] and _REQUEST.search(cue)):
+                        and _REQUEST.search(cue)
+                        and ('。' not in field['text'][pos:start]
+                             or (pos == 0 and field['text'][:start].count('。') == 1
+                                 and not field['text'][opening[2]:start].strip(_END)))):
                     # Native expansion can join the request and the reply
                     # within one sentence. Recheck the exact reply below.
                     answers.append(pointer)
