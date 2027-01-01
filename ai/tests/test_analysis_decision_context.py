@@ -305,3 +305,145 @@ def test_explicit_recipient_before_the_request_in_either_layout(ask):
 ])
 def test_no_outgoing_or_unrelated_questions(ask):
     assert not reader.eligible(prepared(ask + '私は引き受けた。', ask + '私は断った。'))
+
+
+def _pair_projection():
+    axes, nodes = [], []
+    for ref, answer, reason in [('n1', '断った', '私は先約があった'), ('n2', '引き受けた', '私は時間が空いた')]:
+        axes.append(dict(scope='in_this_record', node_refs=[ref], title=answer + '場面',
+                         criterion=answer, description=reason + 'と記録しています。'))
+        nodes.append(dict(node_ref=ref, perspective='SELF', node_kind='CHOICE_OUTPUT',
+                          summary=answer, evidence_badge_count=1, unknowns=[], context=[]))
+    return dict(wire_kind='watashi.map.v3', nodes=nodes, edges=[], overview=dict(primary_structures=axes))
+
+
+def _separate_parent():
+    return prepared(ASK + '私は先約があったので、断った。', ASK + '私は時間が空いたので、引き受けた。')
+
+
+@pytest.mark.parametrize('change', ['edge', 'unknown', 'other', 'other_reason', 'duplicate', 'extra', 'mismatch'])
+def test_only_link_distinct_matching_personal_decisions(change):
+    parent, p = _separate_parent(), _pair_projection()
+    assert reader.separate_replies(parent, p)
+    axes = p['overview']['primary_structures']
+    if change == 'edge':
+        p['edges'].append({})
+    if change == 'unknown':
+        p['nodes'][0]['unknowns'].append('不明')
+    if change == 'other':
+        p['nodes'][1]['perspective'] = 'OTHER'
+    if change == 'other_reason':
+        axes[0]['description'] = '迎えが必要だったと記録しています。'
+    if change == 'duplicate':
+        axes[0]['node_refs'] = ['n2']
+    if change == 'extra':
+        axes.append(axes[0])
+    if change == 'mismatch':
+        p['nodes'][0]['summary'] = '保留した'
+    assert not reader.separate_replies(parent, p)
+
+
+@pytest.mark.parametrize('state', ['ok', 'no_witness', 'stale', 'prior', 'missing', 'timeout', 'owner_change'])
+def test_review_both_or_retain_first_reading(monkeypatch, state):
+    from unittest.mock import Mock
+    parent = _separate_parent()
+    artifact = Mock()
+    artifact.safe_projection.return_value = _pair_projection()
+    original = artifact, {}
+    receipt_value = receipt(parent)
+    if state == 'stale':
+        receipt_value['messages_sha256'] = '0' * 64
+    selection = AsyncMock(return_value=None if state == 'no_witness' else receipt_value)
+    if state == 'missing':
+        selection.side_effect = HTTPException(503, 'analysis_model_source_unavailable')
+    if state == 'timeout':
+        selection.side_effect = HTTPException(504, 'analysis_model_source_timeout')
+    if state == 'owner_change':
+        selection.side_effect = HTTPException(409, 'analysis_source_changed')
+    monkeypatch.setattr(service, '_model_response', selection)
+    monkeypatch.setattr(service, '_semantic_history_map', AsyncMock(return_value=original))
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={
+        'subscription_tier': 'plus', 'items': [{}] if state == 'prior' else []}))
+    monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
+    task = service._read_current_history_map(object(), parent, per_phase=False, current_row=None, monthly=False, tier='plus')
+    if state == 'owner_change':
+        with pytest.raises(HTTPException) as exc:
+            asyncio.run(task)
+        assert exc.value.status_code == 409
+        return
+    result = asyncio.run(task)
+    if state == 'ok':
+        review = result[0].private_evidence()['graph']['meaning_review']
+        assert review['original_history']['provider_phase'] == 'DIRECT_SEPARATE_REPLIES'
+        assert review['reply_selection']['phase'] == receipt_value
+        assert result[1]['mapped_count'] == 2
+    else:
+        assert result is original
+    assert selection.await_count == (0 if state == 'prior' else 1)
+
+
+def test_another_persons_reaction_must_follow_the_complete_decision():
+    yes = '私は時間が取れたので引き受けた。'
+    no = '私は電車に間に合わないので断った。'
+    note = '娘も出かけるのを楽しみにしているようだ。'
+    assert reader.eligible(_prepare([(yes + note, ASK), (no, ASK)]))
+    assert reader.eligible(prepared(ASK + yes + note, ASK + no))
+    assert not reader.eligible(_prepare([(note + yes, ASK), (no, ASK)]))
+    for unsafe in ['母がやっぱり断った。', '娘が代わったので喜んでいた。', '弟が本人のふりをして答えた。',
+                   '本人が返事を取り消してほっとしていた。', '本人もそう言って喜んでいた。']:
+        assert not reader.eligible(_prepare([(yes + unsafe, ASK), (no, ASK)]))
+
+
+def test_outgoing_reply_and_thanks_do_not_switch_speakers():
+    ask = '先輩の青木さんに、会場の準備を手伝ってほしいと頼まれた。'
+    no = '電車の時間があるから私は断った。'
+    yes = '午前中は時間があるし、私は引き受けた。'
+    assert reader.eligible(prepared(ask + yes + '先輩が「ありがとう」と笑った。', ask + no))
+    for later in ['先輩が「やはり断る」と笑った。', '別の人が「ありがとう」と笑った。', 'と書いたのは妹だった。']:
+        assert not reader.eligible(prepared(ask + yes + later, ask + no))
+
+
+def test_quote_after_event_and_recipient():
+    ask = '試合が終わると、監督の三木さんが私に「道具を片付けてくれる？」と頼んだ。'
+    no = '明日は用事があるので私は断った。'
+    yes = 'まだ時間があったので、私は「やっておきます」と答えた。'
+    assert reader.eligible(_prepare([(yes, ask), (no, ask)]))
+    for invalid in [yes.replace('私', '弟'), yes.replace('やっておきます', 'できればやっておきます'),
+                    yes + 'でもあとで取り消した。']:
+        assert not reader.eligible(_prepare([(invalid, ask), (no, ask)]))
+
+
+def test_native_sentence_expansion_keeps_only_the_decision():
+    first = '駅で靴を買う予定だった。近所の岸さんから「金曜の配達を手伝ってくれる？」と頼まれたけど、電車に間に合わないので僕は断った。駅前はにぎやかだった。'
+    second = '近所の岸さんから「金曜の配達を手伝ってくれる？」と頼まれたけど、今日は夕方まで時間がある。自転車もあるので、僕は「はい、やります」と答えた。'
+    parent = prepared(first, second)
+    assert reader.eligible(parent)
+    proof = receipt(parent)
+    payload = json.loads(proof['raw'])
+    def selected(a, b, c):
+        payload['nodes'][0]['units'] = [
+            {'evidence': [{'field': 1, 'quote': a}]},
+            {'evidence': [{'field': 1, 'quote': b}, {'field': 1, 'quote': c}]}]
+        payload['nodes'][1]['units'] = [
+            {'evidence': [{'field': 2, 'quote': '今日は夕方まで時間がある'}]},
+            {'evidence': [{'field': 2, 'quote': 'やります'}]}]
+        raw = json.dumps(payload, ensure_ascii=False)
+        return dict(proof, raw=raw, raw_sha256=hashlib.sha256(raw.encode()).hexdigest())
+    pick = selected('駅で靴を買う予定だった', '電車に間に合わないので僕は断った', '駅前はにぎやかだった')
+    out = reader.verified(parent, pick, {})
+    assert out and out['comparison']
+    assert 'にぎやか' not in out['visible']['description']
+    assert '電車に間に合わない' in out['visible']['description']
+
+
+def test_spoken_decline_must_match_the_request_after_the_apology():
+    event = '休憩中に山岳部の柳さんから「荷物を運ぶのを手伝ってくれる？」と声をかけられた。'
+    yes = '今日は時間が取れたので、私は引き受けた。'
+    no = '次の便に間に合わなくて、私は「すみません、今回は手伝えない」と返した。'
+    parent = _prepare([(yes, event), (no, event)])
+    assert reader.eligible(parent)
+    opening = reader._directed_event(event)
+    assert opening[0] == '山岳部の柳さん'
+    assert not reader.eligible(_prepare([(yes, event), (no.replace('手伝えない', '教えられない'), event)]))
+    assert not reader.eligible(_prepare([(yes, event), (no, event.replace('柳さん', '三谷さん'))]))
+    assert not reader.eligible(_prepare([(yes, event), (no, event.replace('声をかけられた', '声をかけられたそうだ'))]))

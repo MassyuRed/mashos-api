@@ -21,7 +21,7 @@ _DECLINE = re.compile(r'(?:断った|断りました|お?断り(?:した|しま�
                       r'(?:と|って)(?:伝え|返し|答え|返事を?し|返信し|送っ)(?:た|ました)|'
                       r'断りの(?:メール|返事|連絡|電話)を(?:送った|返した|した))$')
 _UNCERTAIN = re.compile(r'訂正|撤回|なしにした|なかったこと|間違いだった|取り消し|取消|断り直|やっぱり断|やはり断|別件|別の話|違う依頼|取り消|取りやめ|言い直|とは限ら|という話|と聞いたそう|らしい[。？！]|'
-                        r'本人に代わ|手本|代筆|なりすま|引用|頼まれていない|頼まれたわけ|のつもり|受けたのは|断ったのは|'
+                        r'(?:と|って)(?:書いた|言った|話した|答えた|返した|伝えた)のは|本人に代わ|手本|代筆|なりすま|引用|頼まれていない|頼まれたわけ|のつもり|受けたのは|断ったのは|'
                         r'別の(?:依頼|用件|頼み)|ほかの(?:依頼|用件)|本当は違|代わりに返事|冗談|練習で答え')
 # The subject of a reported fact can differ from the one giving the reply.
 _PERSON = re.compile(r'(?:[一-龥々ぁ-んァ-ヶ]{1,10}(?:さん|君|くん|ちゃん|先生|氏)|'
@@ -151,11 +151,24 @@ def _response(clean, task):
                 r'行きます|無理です|引き受けられない|行けない|できない|できません|無理だ|難しいです|いいよ、(?:私|僕|俺)が(?:行く|する|やる))', speech[1]):
             return None, None
         if not (yes or no):
-            yes = re.search(r'「(?:喜んで|ぜひ|はい、)?(?:任せて|任せてください|お引き受けします|手伝わせてください)」' + _RETURN, clean)
+            yes = re.search(r'「(?:喜んで|ぜひ|はい、)?(?:任せて|任せてください|お引き受けします|手伝わせてください|やっておきます|やっときます|やっておくね)」' + _RETURN, clean)
             no = re.search(r'「(?:すみません、|ごめん、)?(?:今回は|今は)?(?:遠慮します|お断りします|無理だよ|無理)」' + _RETURN, clean)
+        if not yes and not no:
+            no = re.search(r'「(?:ごめん、|すみません、)?(?:明日|今日|今週|今回|今度|今)は'
+                           r'(?:できない|行けない|無理だ|引き受けられない)(?:よ|です)?」' + _RETURN, clean)
     if yes or no:
         return yes, no
     # A request to stay and do something can be echoed in plain form.
+    if '「' in clean:
+        # A qualified decline still has to echo the requested action.
+        # A time, apology, or unrelated verb alone cannot decide a reply.
+        for request, _, decline in _RECIPROCAL:
+            if not re.search(r'(?:^|[、をにへでもら])' + request + r'(?:ほしい|くれ|もらえ)', task):
+                continue
+            no = re.search(r'「(?:ごめん、|すみません、)?(?:今日|明日|今週|今度|今回|今)は'
+                           + re.escape(decline) + r'(?:です|よ)?」' + _RETURN, clean)
+            if no:
+                return None, no
     if '「' in clean and not re.search(r'「(?:もちろん、|うん、|いいよ、|はい、|ごめん、|すみません、)?(?:一緒に)?[^、。「」]{2,16}」', clean):
         return None, None
     stem = re.search(r'([一-龥々][ぁ-ん]{0,4}て)いって(?:ほしい|くれない)', task)
@@ -198,7 +211,7 @@ def _actual(text, task):
         return
     if (re.search(r'他人|の場合|自分なら|の台詞|せりふ|ていたら|であれば|だったなら|誰か|別の人|人づて|代わりに|たそう|そう言って|と言っていた|だろう|たとしたら|もしも|と頼まれ|別件|説明した例', preceding)
             or re.search(r'(?:は|が|も|なら|に代わり)[、 ]*$', preceding)
-            and not re.search(r'(?:(?:^|[。、\s]|けど|けれど|今朝|に|それでも|て|今日)(?:私|僕|俺|自分|わたし)[はが]|(?:^|[。、\s])(?:今度|今回|今日|今朝)は)[、 ]*$', preceding)):
+            and not re.search(r'(?:(?:^|[。、\s]|けど|けれど|今朝|に|それでも|て|今日|から|ので)(?:私|僕|俺|自分|わたし)[はが]|(?:^|[。、\s])(?:今度|今回|今日|今朝)は)[、 ]*$', preceding)):
         return
     # Disallow a different object, third-party report, or an earlier
     # complete reply hidden in the lead-up to the selected answer.
@@ -222,7 +235,7 @@ def _actual(text, task):
     # Never promote a new subject's answer merely because the phrase
     # ends in an unambiguous verb. Embedded facts are checked separately.
     for noun in re.finditer(r'(?:^|[。！？、 \n])([一-龥々ァ-ヶー]{1,10})(?:が|は|も)', preceding):
-        if noun[1] in {'私', '僕', '俺', '自分', '今日', '今朝', '翌日', '翌朝', '今回', '昨日', '当日'}:
+        if noun[1] in {'私', '僕', '俺', '自分', '今日', '今朝', '翌日', '翌朝', '今回', '昨日', '明日', '当日'}:
             continue
         if re.fullmatch(r'[何一二三四五六七八九十数]+(?:度|回|日|時間)', noun[1]):
             continue
@@ -351,6 +364,57 @@ def _incoming(context):
                 or re.search(r'から「[^「」]{3,65}」と(?:電話|連絡|メール|メッセージ)が(?:あった|来た)$', context))
 
 
+def separate_replies(parent, projection):
+    """Revisit only two self decisions whose stated reasons will both survive.
+
+    The first reading is already usable. A second PLAN must independently
+    bind both decisions to their records before it may replace these axes.
+    """
+    axes = projection['overview'].get('primary_structures') or []
+    nodes = projection.get('nodes') or []
+    if (len(nodes) != 2 or len(axes) != 2 or projection['edges']
+            or len(parent.frozen.members) != 2 or not eligible(parent)):
+        return False
+    _, rows = _candidates(json.loads(parent.material_json))
+    if rows[0][-1] == rows[1][-1] or rows[0][2][:2] != rows[1][2][:2]:
+        return False
+    for number, field, _, start, _, accepted in rows:
+        ref = f'n{number}'
+        node = next((n for n in nodes if n.get('node_ref') == ref), None)
+        axis = next((a for a in axes if a.get('node_refs') == [ref]), None)
+        action = '引き受けた' if accepted else '断った'
+        if (not node or not axis or axis['scope'] != 'in_this_record'
+                or node.get('perspective') != 'SELF' or node.get('node_kind') != 'CHOICE_OUTPUT'
+                or node.get('summary') != action or node.get('unknowns') or node.get('context')
+                or node.get('evidence_badge_count') != 1):
+            return False
+        line = field['text'][start:field.get('decision_end')].strip().rstrip(_END)
+        match = re.fullmatch(r'([^。！？「」]{4,80}?)(?:ので|から|ため|たくて|なくて)[、 ]*'
+                             r'(?:(?:私|僕|わたし|俺)[はが][、 ]*)?' + action, line)
+        if not match or match[1] not in axis.get('description', ''):
+            return False
+    return True
+
+
+def _others_after_reply(sentence, tail):
+    """A separate reaction may follow a completed, explicitly personal reply."""
+    if not _PERSON.search(tail):
+        return True
+    return (re.match(r'^(?:私|僕|わたし|俺)[はが]', sentence.strip()) is not None
+            and re.fullmatch(r'[^。！？「」\n]{1,55}(?:楽しみにしている|喜んでいた|ほっとしていた|笑っていた)'
+                             r'(?:みたい|ようだ)?[。！]?', tail.strip()) is not None
+            and not re.search(r'代わ|引き受|承諾|辞退|断|返[事答]|[決頼受言聞伝話答訂直違書読]|取消|撤回|'
+                              r'キャンセル|やめ|嘘|練習|例文|冗談|本当|実は|やっぱり|のは|なかった', tail))
+
+
+def _requester_reaction(line, who):
+    # Another speaker may thank the writer after a reply. Only bind
+    # an explicit reaction from the requester and never use it as the reply.
+    match = re.fullmatch(r'([一-龥々ぁ-んァ-ヶー]{1,14})(?:が|は)「(?:ありがとう(?:ございます|ね)?|助かる(?:よ|わあ?|ね)?|よかった)[！!]?」'
+                         r'(?:と|って)(?:笑った|喜んだ|笑っていた|喜んでいた)[。！]?', line)
+    return bool(match and match[1] in {who, *who.rsplit('の', 1)})
+
+
 def _decision_span(field):
     """Locate one completed reply anywhere after a direct, passive request.
 
@@ -371,7 +435,7 @@ def _decision_span(field):
     who, task, after = opening
     # An explicitly incoming request can share a sentence with the reply.
     first = text[:after].split('。')[-1]
-    linked = re.search(r'(?:頼まれ|依頼され|お願いされ|打診され|聞かれ|言われ)て?[、，]', first)
+    linked = re.search(r'(?:頼まれ|依頼され|お願いされ|打診され|聞かれ|言われ)(?:て|たけど|たけれど)?[、，]', first)
     if linked:
         after -= len(first) - linked.end()
     if not directed and not _incoming(text[:after]):
@@ -400,6 +464,8 @@ def _decision_span(field):
         clean = line.rstrip(_END)
         if any(_response(clean, task)):
             decisions.append(part)
+        elif decisions and _requester_reaction(line, who):
+            continue
         elif re.search(r'引き受け|断っ|断り|承諾|辞退|返した|返したい|伝えた|答えた|見送った|だったのは|'
                        r'(?:答える|断る|引き受ける)つもりだった|ということ|[「」『』]|取りやめ|やめた|考え直|訂正|変更し|違っていた', line):
             return
@@ -411,9 +477,11 @@ def _decision_span(field):
     end = part.end()
     lead = text[after:start]
     tail = text[end:]
+    if _requester_reaction(tail.strip(), who) and re.search(r'(?:私|僕|俺|わたし)[はが]', sentence):
+        tail = ''
     if (not sentence or len(sentence) > 110 or len(tail) > 76
             or re.search(r'[「」『』]|くれたのは|他人|返事|返答|私では|本人では|撤回|本人じゃ|という話', tail)
-            or _PERSON.search(tail) or _PERSON.search(lead)
+            or not _others_after_reply(sentence, tail) or _PERSON.search(lead)
             or re.search(r'(?:^|[。 、\n])(?:[一-龥々ァ-ヶ]{1,9})(?:が|は)(?:頼|言|話|答|返|迷|悩)', lead)
             or re.search(r'代わりに|決めたのは|と話した|のせりふ|なりきって|練習で', rest)):
         return
@@ -429,7 +497,10 @@ def _decision_span(field):
                          and (action[0].endswith('ことにした') or (before and _context(field, (who, task, after), start))))))
     if directed and not re.search(r'(?:^|[、。 ]|から|ので|けど|くて|でも)(?:私|わたし|僕|俺)[はが]', sentence.split('「')[0]):
         return
-    if not (linked or adjacent or re.search(r'(?:私|僕|俺|わたし|自分)[がは]', sentence)
+    personal_reply = (re.match(r'(?:私|わたし|僕|俺)も', sentence) and 'ので「' in sentence
+                      and _response(sentence.rstrip(_END), task)[0]
+                      and not _PERSON.search(sentence))
+    if not (linked or adjacent or personal_reply or re.search(r'(?:私|僕|俺|わたし|自分)[がは]', sentence)
             or re.search(r'一晩|ひと晩|(?:今日|明日|翌朝|翌日|朝)まで(?:返事を)?(?:待|考|迷|悩)|待ってもら|考えた末|保留した', lead+sentence)):
         return
     if re.search(r'翌日(?!、|。|\s)|その日、|もし[も、]|まだ決め|かもしれないと答|とは言えない', sentence):
@@ -452,11 +523,12 @@ def _directed_event(context, *, addressed_only=False):
     line = context.rstrip(_END)
     if re.search(r'私以外|誰か|みんな|他の人|ほかの人|代わりに|という話|練習で|例文|なりき|台詞|冗談|仮に|[。\n]', line):
         return
-    when = re.match(r'[^、。「」]{1,22}(?:ころ|頃|あと|直後|前|帰り|帰り道|途中|休み|合間|夕方|朝|昼|夜|とき|時|終わりに|終わって|終わった後|終わったあと|分後)(?:に)?、', line)
+    when = re.match(r'[^、。「」]{1,22}(?:ころ|頃|あと|直後|前|帰り|帰り道|途中|休み|合間|休憩中|夕方|朝|昼|夜|とき|時|終わりに|終わって|終わると|終わった後|終わったあと|分後)(?:に)?、', line)
     if when:
         if re.search('頼|断|引き受け|代わ|聞い|話し|返事|言っ|という|そうだ', when[0]):
             return
         line = line[when.end():]
+    line = re.sub(r'^(?:休憩中|昼休み|休み時間|仕事帰り)に、?(?=[一-龥々ぁ-んァ-ヶー]{2,16}(?:から|が|に)「)', '', line)
     sender = r'(?P<sender>[一-龥々ぁ-んァ-ヶー]{1,16}?)'
     task = r'「(?P<task>[^「」。\n]{3,65})」'
     active = re.fullmatch(sender + r'が(?:[^、。「」がは]{1,20}(?:来て|きて|寄って|近づいて|声をかけて|出して))?、?'
@@ -468,14 +540,17 @@ def _directed_event(context, *, addressed_only=False):
     addressed = re.fullmatch(sender + r'(?:が|から)' + recipient + r'、?' + task
                              + r'(?:と|って)(?:頼んだ|頼んできた|頼みに来た|お願いした|依頼した|聞いた|声がかかった|'
                                r'(?:メッセージ|メール|電話|連絡)が(?:来た|届いた|あった))', line)
-    match = active or addressed or (None if addressed_only else passive)
+    called = re.fullmatch(sender + r'から、?' + task + r'(?:と|って)声をかけられた', line)
+    if called and not re.search(r'(?:て|で)(?:くれない|くれる|もらえる|ほしい)[？?]?$', called['task']):
+        return
+    match = active or addressed or (None if addressed_only else passive or called)
     if not match or re.search(r'が|は|を|から|私|自分|俺|本人|僕|わたし|という|言っ|他人', match['sender']):
         return
     request = match['task']
     if (not (_REQUEST.search(request) or request.endswith(('？', '?', 'くれ', 'くれますか', 'くれる', 'ください', 'もらえますか')))
             or re.search(r'の話|頼まれ|断っ|辞退|と言っ|が言|と答|伝えて|って聞|聞いてきて|返事して|私なら', request)):
         return
-    if (active or addressed) and not re.search(
+    if (active or addressed or called) and not re.search(
             r'お願い|(?:て|で)(?:くれ|もら|ほしい|欲しい|ください)|(?:て|で)(?:きて|いって)|できますか|やれる', request):
         return
     requester = match['sender']
@@ -504,7 +579,6 @@ def _split_decision(fields):
             or re.search(r'伝聞|らしい|だそう|って言って|と言って|の話だ|の話を|もう一|誰か|代わりに', context)
             or ('と聞いた' in context and not _directed_event(context, addressed_only=True))
             or re.search(r'引き受け|辞退|断り|断っ|了承|承諾|返事をした|と返した|と答えた', context)
-            or _PERSON.search(answer)
             or re.search(r'[『』]|せりふ|台詞|練習で|練習として|(?:返事|返答|答え|断る)(?:の)?練習|冗談|例文|誰か|返答待ち|代わりに|の話だ|作り話|別の|ほかの|やっぱり|仮に|'
                          r'他の|他人|訂正|変更|頼まれ|お願い|断るつもり|依頼|決めていない|まだ返事|だそう|'
                          r'と言っ|と話し|と聞い|らしい|だったら|の場合|考え直し|そう答え|と言われ|私なら', answer)):
@@ -515,7 +589,8 @@ def _split_decision(fields):
         return
     start, end = choices[0].span()
     lead, sentence, tail = answer[:start], answer[start:end], answer[end:]
-    if re.search('[「」]', lead + tail):
+    if (_PERSON.search(lead + sentence) or not _others_after_reply(sentence, tail)
+            or re.search('[「」]', lead + tail)):
         return
     if len(tail) > 70 or re.search(r'引き受け|断|辞退|返事|答え|伝え(?!られて(?:安心|ほっと))|そのつもり|つもりだけ|撤回|取りやめ|未定|やめた|間違|本当は|実際は|嘘|冗談|という|のは私', tail):
         return
@@ -524,7 +599,7 @@ def _split_decision(fields):
         return
     # Require self attribution even if the request is addressed to the
     # writer. An unmarked trailing reply could be reporting someone else.
-    if not re.search(r'(?:^|[、。 \n]|けど|けれど|それでも)(?:私|僕|俺|自分|わたし)[はが]', sentence.split('「')[0]):
+    if not re.search(r'(?:^|[、。 \n]|けど|けれど|それでも|から|ので)(?:私|僕|俺|自分|わたし)[はが]', sentence.split('「')[0]):
         return
     accepted = _actual(sentence, opening[1])
     if accepted is None:
@@ -629,7 +704,25 @@ def verified(parent, receipt, review):
                 if pointer['field'] != field['field'] or field['text'].count(cue) != 1:
                     return
                 pos = field['text'].index(cue)
-                if start <= pos and pos + len(cue) <= decision_end:
+                if (not field.get('incoming') and pos < opening[2] <= start
+                        and pos + len(cue) == len(field['text'][:decision_end].rstrip(_END))
+                        and '。' not in field['text'][pos:start] and _REQUEST.search(cue)):
+                    # Native expansion can join the request and the reply
+                    # within one sentence. Recheck the exact reply below.
+                    answers.append(pointer)
+                elif (not field.get('incoming') and pos < opening[2] < pos + len(cue) <= start
+                      and _REQUEST.search(cue) and '。' not in cue
+                      and not re.search(r'返事|答え|引き受け|断|辞退|決め|保留|未定|伝え|まだ|[「」]',
+                                        field['text'][opening[2]:start])):
+                    # A request and an adjacent circumstance, both
+                    # before the explicitly selected final answer.
+                    continue
+                elif (not field.get('incoming') and pos + len(cue) < opening[2]
+                      and field['text'][pos + len(cue):opening[2]].startswith('。')
+                      and not re.search(r'[「」]|返事|答え|依頼|頼|引き受け|断|辞退|決め|話|発言|練習|言っ|保留|未定|伝え|まだ', cue)):
+                    # An earlier complete scene is background, never a reply.
+                    continue
+                elif start <= pos and pos + len(cue) <= decision_end:
                     # A clause before the answer may be an explanation,
                     # but must not itself be a separate reply.
                     if (pos + len(cue) < len(field['text'][:decision_end].rstrip(_END))
@@ -721,7 +814,7 @@ def verified(parent, receipt, review):
 
         def account(i):
             if (contexts[i] and contexts[0] != contexts[1] and
-                    not re.search(r'ので|だから|ために|困って|と聞いて|とわかって|と分かって|たくて|なくて', accounts[i])):
+                    not re.search(r'ので|だから|から[、 ]*(?:私|わたし|僕|俺)[はが]|ために|困って|と聞いて|とわかって|と分かって|たくて|なくて', accounts[i])):
                 return f'{decisions[i]}ときの記録には「{contexts[i]}」'
             return f'{decisions[i]}ときの記録には{accounts[i]}'
 

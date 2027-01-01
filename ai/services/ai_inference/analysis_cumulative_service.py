@@ -1709,7 +1709,7 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
     """Check current original evidence after a failed PLAN, unbound relation or empty reading."""
     from analysis_job_progress import check_map_job_owner
     from analysis_model_source import MapAcquisitionFailure
-    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import eligible
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import eligible, separate_replies
     from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history
     from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
     from supabase_client import sb_get
@@ -1754,6 +1754,8 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
             if not list(reply_comparisons(json.loads(parent.material_json), set())) and not eligible(parent):
                 return result
             phase = 'DIRECT_SINGLE_REPLY'
+        elif axes and len(axes) == 2 and separate_replies(parent, projection):
+            phase = 'DIRECT_SEPARATE_REPLIES'
         else:
             return result
 
@@ -1771,7 +1773,7 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
     if prior.get('prior_disproven') or prior.get('withheld'):
         return unchanged()
     saved = None
-    if prior['items'] and phase == 'DIRECT_SINGLE_REPLY':
+    if prior['items'] and phase in ('DIRECT_SINGLE_REPLY', 'DIRECT_SEPARATE_REPLIES'):
         return unchanged()
     if prior['items']:
         # Bind the earlier witness to the authenticated, retained artifact.
@@ -1791,14 +1793,25 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
             return unchanged()
         saved = rows[0]
     recovered = None
-    if phase != 'DIRECT_RELATION_UNBOUND':
+    if phase not in ('DIRECT_RELATION_UNBOUND', 'DIRECT_SEPARATE_REPLIES'):
         recovered = await asyncio.to_thread(read_original_history, parent, saved, phase=phase)
     if recovered is None and not per_phase and eligible(parent):
         # Keep the general reader and its checkpoints intact. A second,
         # narrower PLAN can only locate answers on this same frozen source.
         await check_map_job_owner()
         _require_model_write_active()
-        selection = await _model_response(source, parent, reply_selection=True)
+        try:
+            selection = await _model_response(source, parent, reply_selection=True)
+        except HTTPException as exc:
+            # Failure of an optional comparison must not lose a valid
+            # reading. Keep ownership, consent and cancellation checks.
+            if (phase not in ('DIRECT_SINGLE_REPLY', 'DIRECT_SEPARATE_REPLIES')
+                    or (exc.status_code, exc.detail) not in (
+                        (503, 'analysis_model_source_unavailable'), (504, 'analysis_model_source_timeout'))):
+                raise
+            await check_map_job_owner()
+            _require_model_write_active()
+            return unchanged()
         if selection is not None:
             recovered = await asyncio.to_thread(read_original_history, parent, saved,
                                                 phase=phase, selection=selection)
