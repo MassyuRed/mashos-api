@@ -1278,6 +1278,73 @@ def _independent_feeling(text, request, source):
     return candidates[0] if len(candidates) == 1 else None
 
 
+def _revisited_joy(text, request, source):
+    """A writer may revisit a discovery or only want to do so. Keep the original verb."""
+    current = source['current']
+    memo = current.get('memo') or ''
+    if (not re.search(r'何(?:度|回)も', memo) or len(memo) > 120
+            or current.get('emotions') != ['喜び'] or current.get('memo_action')
+            or not getattr(request, 'writer_material_json', None)
+            or not getattr(request, 'polite_observation', False)
+            or request.eius_reread or request.eius_context_json or request.account_scope
+            or any(source.get(k) for k in ('current_answers', 'prior_answers', 'past_user_records',
+                    'interpretation_corrections', 'user_frame_feedback', 'watashi_map_reception',
+                    'kokoro_comparison', 'response_purpose'))):
+        return None
+    from .diary_attention import _source_fields
+    from .diary_evidence import _UNSAFE_TEXT
+    from .diary_follow import _checked
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    writer = json.loads(request.writer_material_json)
+    fields = _source_fields(writer)
+    if (not fields or fields[0].get('memo') != memo or fields[0].get('memo_action')
+            or any(current.get(k) != writer['records'][0]['metadata'].get(k)
+                   for k in ('created_at', 'category', 'emotions', 'emotion_details'))
+            or _UNSAFE_TEXT.search(memo) or _top_level_text(memo) != memo):
+        return None
+    # Two consecutive statements by the author, with an explicit link to joy.
+    # Do not complete the verb from a stem or turn a number of wishes into acts.
+    pair = re.fullmatch(
+        r'([一-龥々ァ-ヶーぁ-ん、]{3,55}(?:た|んだ))。[\n ]*'
+        r'(?:嬉し|うれし)くて、?(何(?:度|回)も[一-龥々ァ-ヶーぁ-ん]{1,24}(?:た|だ|たい))。?', memo)
+    if not pair:
+        return None
+    moment, again = pair.groups()
+    if (re.search('と言|って言|と話|という|と聞|そうだ|ようだ|らしい|誰か|兄弟|家族が|自分以外|'
+                  'さん|[父母姉妹兄弟娘彼友君親人](?:が|は|も)|私たち|一緒に|みんなで|嬉し|うれし|'
+                  'なかった|ない|悲し|嫌な|つらい|けれど|だったら|願い|つもり|想像|冗談|夢だ', moment)
+            or re.search('が|は|と言|と聞|らしい|そうだ|ほしかった|たかった|つもり|なかった|という|夢だ|ふり|たがっ|と話|なかっ|'
+                         '欲しい|なりたい|ようだ|と言わ|いない|られた|された|くれた|もらった|[父母姉妹兄弟]', again)):
+        return None
+    draft = _top_level_text(text)
+    if not draft or re.search('わけでは|とは限ら|[？?]', draft):
+        return None
+    wish = again.endswith('たい')
+    extra = re.search('愛おし|大切|かけがえ|幸せ|目に浮か|姿が|真っ直ぐ|心の支え|特別なもの|してしまうほど|思い出深', draft)
+    if not extra and (again in draft or not wish and not re.search('たくな|たい|たかった', draft)):
+        return None
+    details = current.get('emotion_details') or []
+    if len(details) != 1 or details[0].get('type') != '喜び':
+        return None
+    # Leave the quotation untouched, including the distinction between
+    # a completed action and a wish. Keep the event in the writer's order.
+    moment = re.sub(r'てた$', 'ていた', moment)
+    moment = re.sub(r'(?<![一-龥々])(祖父|祖母)の',
+                    lambda m: ('おじいさん' if m[1] == '祖父' else 'おばあさん') + 'の', moment)
+    if moment.startswith('自分の'):
+        moment = 'ご自身の' + moment[3:]
+    if wish:
+        last = f'「{again}」という言葉から、そのときのうれしさがEmlisにも伝わってきます。'
+    elif '初めて' in moment and details[0].get('strength') != 'weak':
+        last = f'「{again}」というお話に、Emlisまでうれしくなりました。'
+    elif details[0].get('strength') == 'strong':
+        last = f'「{again}」と伺って、どれほどうれしかったかがEmlisにも伝わってきました。'
+    else:
+        last = f'「{again}」というところに、そのときの喜びが表れていますね。'
+    return _checked(f'{moment}んですね。{last}', current)
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -1289,6 +1356,8 @@ def respectful_observation(text, request, *, initial):
         if explanation := receive_explained_time(text, source, request):
             return explanation
     if initial and '喜び' in (current.get('emotions') or ()):
+        if revisited := _revisited_joy(text, request, source):
+            return revisited
         from .shared_joy import receive as receive_shared_joy
         if shared := receive_shared_joy(text, source, request):
             return shared

@@ -397,3 +397,59 @@ def test_short_venue_requires_identical_direct_setting():
     assert '以前は、一人で' in respectful_observation(draft, with_history(memo, prior), initial=True)
     for other in (prior.replace('食堂で', '大食堂で'), prior.replace('食堂で', '食堂の横で')):
         assert respectful_observation(draft, with_history(memo, other), initial=True) == draft
+
+
+@pytest.mark.parametrize('lead, event, previous, reminder', [
+    ('練習に誘うのを迷った', '今日もいつもどおり二人でコートを走れた',
+     '最後までコートを走れた', '「今日も」'),
+    ('今朝は声をかけるのを少しためらった', '普段どおり二人で動画を見て笑えた',
+     '自分の動画を見てもらえた', 'Emlisも笑顔'),
+    ('練習場で話しかけるのをちょっとためらった', '普段通りふたりで演奏を続けられた',
+     '一人で演奏を続けられた', 'Emlisも一緒に'),
+])
+def test_prior_joy_does_not_erase_the_approach_to_todays_activity(lead, event, previous, reminder):
+    old = 'リハーサルの前に動画の並べ方を考えた。' + previous + 'ことが嬉しかった。'
+    memo = 'リハーサルのあとで動画を並べた。' + lead + '。' + event + 'ことが嬉しかった。'
+    body = respectful_observation(DRAFT, with_history(memo, old), initial=True)
+    assert previous.replace('自分の', 'ご自身の') in body
+    assert lead in body and event in body and reminder in body
+    assert '緊張' not in body and '元の関係' not in body and len(body) <= 125
+    assert '以前は' not in respectful_observation(DRAFT, with_history(memo, old, 'mismatch'), initial=True)
+
+
+@pytest.mark.parametrize('first', ['兄が声をかけるのをためらった', '誘うのをためらったと聞いた',
+                                   '誘うのをためらった。昼食をとった', '誘うのをためらったかもしれない'])
+def test_unrelated_or_indirect_hesitation_is_not_a_personal_lead_in(first):
+    past = '発表会場で練習した。一人で合唱曲を歌えたことがうれしかった。'
+    memo = '発表会場で練習した。' + first + '。いつもどおり二人で合唱曲を歌えたのが嬉しかった。'
+    result = respectful_observation(DRAFT, with_history(memo, past), initial=True)
+    assert 'ためらったあと' not in result
+
+
+def test_elapsed_tension_cannot_be_inferred_from_reconciliation_and_joy():
+    memo = ('今朝は稽古場で声をかけるのをためらって緊張した。森さんと仲直りした。'
+            'いつもどおり二人で同じところで笑えたのがうれしかった。')
+    draft = '緊張が、仲直りして一緒に笑えたことで、喜びへと変わったのですね。'
+    body = respectful_observation(draft, diary(memo), initial=True)
+    assert '緊張した' in body and '森さんと仲直りした' in body and '同じところで笑えた' in body
+    assert 'Emlisも笑顔' in body and '変わった' not in body
+    for altered in (memo.replace('今朝は', '母が'), memo.replace('仲直りした', '仲直りできなかった'),
+                    memo.replace('仲直りした', '仲直りしたと聞いた'), memo + '緊張が喜びに変わった。',
+                    memo + 'というのは妹の話だ。'):
+        assert respectful_observation(draft, diary(altered), initial=True) == draft
+    for faithful in ('緊張したことも仲直りしたこともあったのですね。', '緊張が喜びに変わったとは書かれていませんね。'):
+        assert respectful_observation(faithful, diary(memo), initial=True) == faithful
+
+
+def test_a_new_shared_experience_is_not_a_change_in_what_brings_joy():
+    memo = '工作室で制作に誘うのを迷った。いつも通り二人で絵具の色をきれいに合わせられたのが嬉しかった。'
+    old = '工作室で試作をした。絵具の色の違いを自分で見分けられたことが嬉しかった。'
+    draft = '昨日は色の違いを見分ける喜びで、今日は合わせる喜びへと変化していますね。'
+    body = respectful_observation(draft, with_history(memo, old), initial=True)
+    assert '絵具の色の違いを自分で見分けられた' in body and '制作に誘うのを迷ったあと' in body
+    assert '二人で絵具の色をきれいに合わせられた' in body and '変化' not in body
+    for different in (old.replace('工作室', '準備室'), old.replace('絵具', '色鉛筆'),
+                      old.replace('自分で', '友人が')):
+        assert respectful_observation(draft, with_history(memo, different), initial=True) == draft
+    for altered in ('wrong_id', 'mismatch', 'brief', 'answer', 'eius'):
+        assert respectful_observation(draft, with_history(memo, old, altered), initial=True) == draft

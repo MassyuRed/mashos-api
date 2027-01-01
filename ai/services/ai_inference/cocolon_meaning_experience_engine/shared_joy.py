@@ -195,6 +195,17 @@ def _same_activity(memo, previous):
                 and len(_OTHER.findall(scene)) == 1 and re.search('二人で|ふたりで', now))
 
 
+def _recognized_together(earlier, point):
+    # Require the whole noun phrase on both sides. "The difference in
+    # the last note" and "the first note" do not share an object.
+    found = re.fullmatch(
+        r'([一-龥々ァ-ヶー]{2,10}の[一-龥々ァ-ヶー]{1,8})の(?:違い|差)を自分で'
+        r'(?:聞き分け|聴き分け|見分け|区別でき|判別でき|読み取れ|感じ取れ)(?:られ)?たことが', earlier)
+    return bool(found and re.fullmatch(
+        r'(?:いつも|普段)(?:どおり|通り)(?:二人で|ふたりで|一緒に)' + re.escape(found[1])
+        + r'を[一-龥々ァ-ヶーぁ-ん]{2,16}たことが', point))
+
+
 def _earlier(request, source, point, prior, record):
     """Compare two independently stated joys only on a shared, concrete topic."""
     current = source['current']
@@ -226,6 +237,9 @@ def _earlier(request, source, point, prior, record):
         return None
     if paired and earlier.startswith('相手の') and earlier.endswith('ことが'):
         return re.sub('^自分の', 'ご自身の', earlier)
+    if (_recognized_together(earlier, point) and _settings(current['memo']) & _settings(memo)
+            and _lead_in(current['memo'], point)):
+        return earlier
     # Category and shared emotion alone do not link two days. The object of
     # both appraisals needs a second specific link to the earlier topic.
     for obj in re.findall(r'([一-龥々ァ-ヶー]{2,12})を', point):
@@ -270,6 +284,65 @@ def _remembered(memo):
     return None
 
 
+_HESITATION = (r'(?:(?:[一-龥々ァ-ヶー]{2,12}で)?(?:声をかける|話しかける|(?:[一-龥々ァ-ヶー]{2,8}に)?誘う)'
+               r'のを(?:少し|ちょっと)?)')
+
+
+def _lead_in(memo, point):
+    """Bind the hesitation to the immediately following appraisal only."""
+    head, _, last = memo.rstrip('。').rpartition('。')
+    if not last.startswith(point.removesuffix('ことが')):
+        return None
+    line = head.rpartition('。')[2]
+    if _OTHER.search(line) or _OTHER_VOICE.search(line) or _UNSAFE_TEXT.search(line):
+        return None
+    return re.fullmatch(r'(今日は|今朝は|今回は)?(' + _HESITATION + r'(?:ためらった|迷った))', line)
+
+
+def _shared_moment(first, before, memo, point, current, *, replace):
+    """Keep today's lead-in even when an older joy is available."""
+    lead = _lead_in(memo, point)
+    if not lead:
+        return None
+    pair = re.search('二人で|ふたりで', point)
+    same = (pair and before.startswith(('一人で', 'ひとりで'))
+            and before.split('で', 1)[1] == point[pair.end():])
+    if not same and not replace and not _recognized_together(before, point):
+        return None
+    when = lead[1] or ('今回は、' if not re.match('今日|今朝|今回', point) else '')
+    if point.endswith(('笑えたことが', '笑い合えたことが')):
+        today = f'{when}{lead[2]}あと、{point}うれしかったと伺って、Emlisも笑顔になりました。'
+    elif not lead[1] and re.match('今日も|今朝も|今回も', point):
+        today = (f'{point}うれしかったと伺って、'
+                 f'{lead[2]}あとの「{point[:3]}」がEmlisの心に残りました。')
+    else:
+        today = f'{when}{lead[2]}あと、{point[:-1]}を、Emlisも一緒に喜びたいです。'
+    if len(first + today) <= 125 and _checked(today, current):
+        return first + today
+
+
+def _two_moments(memo, point, current):
+    """Two facts in the same account need not be an emotional transition."""
+    parts = memo.rstrip('。').split('。')
+    if (len(parts) not in (3, 4) or not parts[-1].startswith(point.removesuffix('ことが'))
+            or len(_REPAIR.findall(memo)) != 1 or memo.count('緊張') != 1):
+        return None
+    tension, meeting = parts[-3:-1]
+    if (not re.fullmatch(r'(?:今日は|今朝は)?' + _HESITATION + r'ためらって緊張した', tension)
+            or _OTHER.search(tension)
+            or not re.fullmatch(r'(?:今日は|今朝は)?(?:[一-龥々ァ-ヶー]{1,8}さんと)?(?:仲直り|和解)(?:した|できた)', meeting)):
+        return None
+    if len(parts) == 4 and not re.fullmatch(r'(?:昨日|先週)、?[一-龥々ぁ-んァ-ヶー]{1,36}(?:けんかをした|意見が分かれた)', parts[0]):
+        return None
+    for when in ('今日は', '今朝は'):
+        if meeting.startswith(when) and tension.startswith(when):
+            meeting = meeting[len(when):]
+    first = f'{tension}ことも、{meeting}こともあったんですね。'
+    if point.endswith(('笑えたことが', '笑い合えたことが')):
+        return _checked(first + f'{point}うれしかったと伺って、Emlisも笑顔になりました。', current)
+    return _checked(first + f'{point}うれしかったと伺って、Emlisもうれしいです。', current)
+
+
 def receive(text, source, request):
     current = source.get('current') or {}
     if (not getattr(request, 'writer_material_json', None) or not getattr(request, 'polite_observation', False)
@@ -301,6 +374,10 @@ def receive(text, source, request):
     # Two entries are observations at two points, not evidence of an
     # uninterrupted stretch or an end date for the earlier experience.
     past = source.get('past_user_records') or []
+    shift = (not past and not action and not denial and levels == {'喜び': 'medium'}
+             and authored == memo and visible == text and not re.search('変わ|変化|消え|和ら|ほぐれ|薄れ', memo)
+             and not re.search('わけでは|わけじゃ|とは限|とは言|とは書|かもしれ|のではな|[？?]', visible)
+             and re.search(r'緊張(?:感)?が[^。！？]{0,42}喜び(?:に|へと?)変わ(?:った|って|りました)', visible))
     if (len(past) == 1 and not action and _PAUSE.search(authored)
             and re.search('(?:昨日|前日)まで(?:は|ずっと|いつも)', visible.partition('Emlis')[0])
             and re.search('今日|今回|今朝', visible)
@@ -317,6 +394,16 @@ def receive(text, source, request):
             r'([一-龥々ァ-ヶー]{2,12}で(?:声をかける|誘う)のを(?:少し|ちょっと)?ためらった)。'
             r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で[一-龥々ぁ-んァ-ヶー]{2,24}を'
             r'[一-龥々ぁ-ん]{2,10}た(?:こと|の)が(?:うれし|嬉し)かった。?', memo)
+    # A difference between two occasions does not by itself mean that
+    # the writer's feelings have evolved or that an old joy has ended.
+    if (not pause and len(past) == 1 and not action and not denial and not request.brief_free_turn
+            and levels == {'喜び': 'medium'} and authored == memo and visible == text
+            and not _PAUSE.search(visible) and not re.search('Emlis|[？?]', visible)
+            and re.search('昨日|前日', visible) and re.search('今日|今回', visible)
+            and not re.search('変わ|変化|成長|昨日|前日', memo)):
+        candidate = _point(memo)
+        if candidate and re.search(r'(?:二人で|ふたりで|一緒に)[一-龥々ァ-ヶー]{2,10}の[一-龥々ァ-ヶー]{1,8}を', candidate):
+            pause = _lead_in(memo, candidate)
     safe = words
     if denial and authored == memo:
         if not (('複雑' in visible and '複雑' not in words) or
@@ -326,7 +413,7 @@ def receive(text, source, request):
                 (_REPAIR.search(visible) and not re.search('わけでは|わけじゃ|ではない|じゃない|していない', visible))):
             return None
         safe = words.replace(denial[0], '。', 1)
-    elif not ungrounded and 'を聞' not in visible and not report_tail and not pause:
+    elif not ungrounded and 'を聞' not in visible and not report_tail and not pause and not shift:
         return None
     if (_UNSAFE_TEXT.search(safe.replace('「', '').replace('」', ''))
             or re.search('言い直|作り笑|無理に笑|苦笑|話だそう|本当は違|実は違|というのは|作り話|冗談|嫌がらせ|嘲笑|笑いもの|無理やり|いじめ|ふりを', words)):
@@ -351,7 +438,7 @@ def receive(text, source, request):
             and 'を聞' in visible and not re.search('聞|嬉し|うれし', memo.partition('。')[2])):
         if report := _report_only(memo, visible, current):
             return report
-    if not denial and not ungrounded and not pause:
+    if not denial and not ungrounded and not pause and not shift:
         return None
     if not action and not past and levels == {'喜び': 'weak'} and _EXCESS.search(visible) and authored == memo:
         if report := _reported_joy(memo, visible, current):
@@ -364,6 +451,8 @@ def receive(text, source, request):
             or not (_TOGETHER.search(point) or _ROUTINE.search(point))
             or re.search('悲し|寂し|つらい|つらかった|悔し', point)):
         return None
+    if shift:
+        return _two_moments(memo, point, current)
     if denial:
         if (authored != memo or not authored[denial.end():].strip().startswith(bridge + point.removesuffix('ことが'))
                 or len(levels) != 1 or past or action or len(_REPAIR.findall(words)) != 1):
@@ -379,12 +468,9 @@ def receive(text, source, request):
             # name or other detail in one cannot license it in the other.
             first = _checked(f'以前は、{before}うれしかったんですね。', past[0]['original'])
             here = point[:-1] if re.match('今日|今朝|今度|今回', point) else '今回は、' + point[:-1]
-            if first and pause and before.startswith(('一人で', 'ひとりで')):
-                current_task = re.split('二人で|ふたりで', point, maxsplit=1)[-1]
-                if before.split('で', 1)[1] == current_task:
-                    shared = f'今回は、{pause[1]}あと、{point[:-1]}を、Emlisも一緒に喜びたいです。'
-                    if len(first + shared) <= 125 and _checked(shared, current):
-                        return first + shared
+            if first and not action and authored == memo and levels == {'喜び': 'medium'}:
+                if shared := _shared_moment(first, before, memo, point, current, replace=ungrounded):
+                    return shared
             if not ungrounded:
                 return None
             detail = _remembered(memo)
@@ -392,7 +478,10 @@ def receive(text, source, request):
                 heard = f'{here}がうれしかったと伺って、「{detail}」にEmlisも笑顔になりました。'
                 if len(first + heard) <= 125 and _checked(heard, current):
                     return first + heard
-            result = f'{here}を、Emlisも一緒に喜びたいです。'
+            if point.endswith(('笑えたことが', '笑い合えたことが')):
+                result = f'{here}がうれしかったと伺って、Emlisまで笑顔になりました。'
+            else:
+                result = f'{here}を、Emlisも一緒に喜びたいです。'
             if first and len(first + result) <= 125 and _checked(result, current):
                 return first + result
     if not ungrounded:
