@@ -1,0 +1,195 @@
+"""The evidence selected by Gemma must be the author's actual recorded reply."""
+import asyncio
+import hashlib
+import json
+from unittest.mock import AsyncMock
+
+from fastapi import HTTPException
+import pytest
+
+from test_analysis_named_contacts import _prepare
+from test_analysis_reply_anchors import (
+    ASK, NO, YES, answer, core, prepared, reader, receipt, read_original_history, service, source,
+)
+
+
+FIRST = '友人から町内清掃の受付を頼まれて、一晩考えてから引き受けた。腕章はどこにしまったかな。'
+SECOND = '友人から町内清掃の受付を頼まれて、朝まで考えてから断った。今回は帰省する日だった。'
+
+
+def test_postscript_is_not_the_decision():
+    parent = prepared(FIRST, SECOND)
+    assert reader.eligible(parent)
+    result = reader.verified(parent, receipt(parent, 0), {})
+    assert result['comparison'] is True
+    assert '腕章' not in result['visible']['description']
+    assert '引き受けた' in result['scenes'][0][2]
+    assert not reader.verified(parent, receipt(parent, -1), {})
+    assert not reader.verified(prepared(FIRST, SECOND + '書き直す。'), receipt(parent, 0), {})
+
+
+@pytest.mark.parametrize('postscript', [
+    'でもその返事は撤回した。', 'と書いたけど、実際は答えていない。', '違う、答えたのは同僚だ。',
+    'これは本人の返事の練習だった。', '引き受けたのは母だ。', 'あとで辞退した。', '「そう言ったのは弟」と聞いた。',
+])
+def test_postscript_can_invalidate_the_decision(postscript):
+    assert not reader.eligible(prepared(FIRST.split('。')[0] + '。' + postscript, SECOND))
+
+
+def test_context_is_attributed_without_a_new_causal_claim():
+    parent = prepared(ASK + '一度は大鍋を使ってみたかった。私は引き受けた。', ASK + '車検で出かける日だ。私は断った。')
+    projection = reader.verified(parent, receipt(parent), {})['visible']
+    assert '一度は大鍋を使ってみたかった' in projection['description']
+    assert '車検で出かける日だ' in projection['description']
+    assert 'から断った' not in projection['description']
+
+
+def test_same_reply_different_conditions_are_not_a_change_of_decision():
+    parent = prepared(YES, ASK + '予定が気になって返事を保留した。翌日、午後に時間が取れたので引き受けた。')
+    result = reader.verified(parent, receipt(parent), {})
+    assert result['comparison'] is False
+    assert '断った' not in result['visible']['description']
+    assert read_original_history(parent, selection=receipt(parent))
+    assert not reader.eligible(prepared(YES, YES))
+
+
+def chosen(parent, path):
+    messages = reader.selection_messages(parent, core.semantic_node_local_v4_wire_messages(parent, 'PLAN'))
+    material = json.loads(messages[1]['content'])
+    material['fields'] = [f for f in material['fields'] if f['field_path'] == path]
+    raw = answer([messages[0], dict(messages[1], content=json.dumps(material))])
+    return dict(phase='PLAN', raw=raw, messages_sha256=core.semantic_map_hash(messages),
+                raw_sha256=hashlib.sha256(raw.encode()).hexdigest(), finish_reason='stop')
+
+
+def test_split_fields_are_checked_as_one_record_and_both_are_retained():
+    event = '先輩に展示の準備を頼まれた。'
+    parent = _prepare([('もう予定がある。私は断った。', event), ('時間が取れた。私は引き受けた。', event)])
+    assert reader.eligible(parent)
+    assert not reader.verified(parent, chosen(parent, 'memo_action'), {})
+    selected = chosen(parent, 'memo')
+    result = reader.verified(parent, selected, {})
+    assert [{r['field'] for r in roots} for roots, _, _ in result['scenes']] == [{1, 2}, {3, 4}]
+    assert '翌日' not in result['visible']['description']
+    assert read_original_history(parent, selection=selected)
+
+
+@pytest.mark.parametrize('memo,event', [
+    ('私なら引き受けた。', ASK), ('私は迷った。妹が引き受けた。', ASK), ('私は別の件を引き受けた。', ASK),
+    ('私は引き受けた。', ASK.replace('野島', '高橋')), ('私は引き受けた。', ASK.replace('豚汁', '団子')),
+    ('父に言われて、私は引き受けた。', ASK + 'でも撤回された。'), ('私はまだ返事をしていない。', ASK),
+])
+def test_no_splicing_different_speakers_or_tasks(memo, event):
+    assert not reader.eligible(_prepare([(memo, event), ('私は断った。', ASK)]))
+
+
+@pytest.mark.parametrize('stage,status,unbound,success', [
+    ('phase_admission', 200, True, True), ('phase_admission', 200, False, False),
+    ('phase_wire', 200, True, False), ('http_status', 503, True, False), ('transport', None, False, False),
+])
+def test_only_reopen_a_recognized_unbound_relation(monkeypatch, stage, status, unbound, success):
+    parent = prepared(YES, NO)
+
+    async def failed(*args, **kwargs):
+        try:
+            raise source.MapAcquisitionFailure('DIRECT', 'RELATIONS', stage, status, unbound=unbound)
+        except source.MapAcquisitionFailure:
+            raise HTTPException(503, 'analysis_model_source_unavailable') from None
+
+    selection = AsyncMock(return_value=receipt(parent))
+    monkeypatch.setattr(service, '_model_response', selection)
+    monkeypatch.setattr(service, '_semantic_history_map', failed)
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'subscription_tier': 'plus', 'items': []}))
+    monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
+    task = service._read_current_history_map(object(), parent, per_phase=False, current_row=None, monthly=False, tier='plus')
+    if success:
+        artifact, coverage = asyncio.run(task)
+        assert coverage['mapped_count'] == 2
+        assert artifact.private_evidence()['graph']['meaning_review']['original_history']['provider_phase'] == 'DIRECT_RELATION_UNBOUND'
+        selection.assert_awaited_once()
+    else:
+        with pytest.raises(HTTPException):
+            asyncio.run(task)
+        selection.assert_not_awaited()
+
+
+def test_deciding_is_not_saying_yes_and_a_quote_must_match_the_requested_action():
+    ask = '高田さんに休日の店番を代わってほしいと頼まれた。'
+    yes = ask + 'その日は時間があった。代わることにした。'
+    no = ask + '帰省する予定があるので断った。'
+    p = prepared(yes, no)
+    assert reader.eligible(p)
+    result = reader.verified(p, receipt(p), {})
+    assert '引き受けることにした' in result['visible']['description']
+    assert '返事をした' not in result['visible']['description']
+    for text in ['送り迎えをすることにした。', '行くことにした。', '代わろうと思った。',
+                 '代わることにしたらしい。', '友達が代わることにした。', '代わらなくていいよと伝えた。']:
+        assert not reader.eligible(prepared(ask + text, no))
+
+
+def test_split_decision_can_be_followed_by_a_feeling_but_not_a_reversal():
+    parent = _prepare([('私は断った。残念だった。', ASK), ('私は引き受けた。少し心配。', ASK)])
+    selected = chosen(parent, 'memo')
+    assert reader.verified(parent, selected, {}) is None
+    for tail in ('撤回した。', 'でもあとで辞退した。', 'あれは母の話だ。'):
+        assert not reader.eligible(_prepare([('私は断った。', ASK), ('私は引き受けた。' + tail, ASK)]))
+
+
+def test_matching_request_and_an_actual_outgoing_quote():
+    ask = '部長に「説明会の受付を手伝ってくれる？」と聞かれた。'
+    parent = _prepare([('私は「今週は無理です」と返事した。', ask), ('僕は「いいよ」と答えた。', ask)])
+    assert reader.eligible(parent)
+    assert reader.verified(parent, chosen(parent, 'memo'), {})
+    for other in ['妹は「いいよ」と答えた。', '私は「できるかも」と答えた。', '私は「行かなくていいよ」と伝えた。',
+                  '私は「いいよ」と打った。送れなかった。', '私は「いいよ」と答えた。でも撤回した。']:
+        assert not reader.eligible(_prepare([('私は断った。', ask), (other, ask)]))
+
+
+def test_an_incoming_question_in_the_same_sentence_is_not_the_reply():
+    opening = '西さんに「日曜の受付を手伝ってくれる？」と聞かれて、'
+    a = opening + '私は断った。手帳を閉じた。'
+    b = opening + '私は引き受けた。メモを残した。'
+    assert reader.eligible(prepared(a, b))
+    assert not reader.eligible(prepared(a, b.replace('私は', '妹は')))
+    assert not reader.eligible(prepared(a, b.replace('日曜', '土曜')))
+
+
+def test_quoted_question_bound_to_the_named_requester_after_it():
+    prompt = '「来週の朝に荷物を運ぶのを手伝ってくれる？」と小山さんに聞かれた。'
+    yes = '天気はよかった。私は散歩をした。' + prompt + '僕は「いいですよ、手伝います」と答えた。'
+    no = prompt + '僕は用事があるので断った。'
+    assert reader.eligible(prepared(yes, no))
+    assert not reader.eligible(prepared(yes.replace('小山', '西山'), no))
+    assert not reader.eligible(prepared(yes.replace('に聞かれた', 'に聞いた'), no))
+    assert not reader.eligible(prepared(yes.replace('いいですよ、手伝います', '誰かが手伝えばいいよ'), no))
+
+
+def test_quote_may_repeat_the_requested_action_but_not_an_unrelated_one():
+    ask = '叔母に、夕飯を食べていってほしいと頼まれた。'
+    yes = '私は「うん、食べていくよ」と返事した。'
+    no = '私は今回は断った。'
+    assert reader.eligible(_prepare([(yes, ask), (no, ask)]))
+    assert not reader.eligible(_prepare([(yes.replace('食べ', '見'), ask), (no, ask)]))
+
+
+def test_if_plan_also_includes_the_request_both_parts_must_be_admitted():
+    parent = prepared(YES, NO)
+    first, pause, last = (receipt(parent, n) for n in (0, 1, -1))
+
+    def with_lead(lead, final=last):
+        data = json.loads(final['raw'])
+        for n, extra in zip(data['nodes'], json.loads(lead['raw'])['nodes'], strict=True):
+            n['units'] = extra['units'] + n['units']
+        raw = json.dumps(data, ensure_ascii=False)
+        return dict(final, raw=raw, raw_sha256=hashlib.sha256(raw.encode()).hexdigest())
+
+    assert reader.verified(parent, with_lead(first), {})
+    assert not reader.verified(parent, with_lead(pause), {})
+    assert not reader.verified(parent, with_lead(first, pause), {})
+
+
+def test_no_heading_built_from_a_cut_off_verb():
+    ask = '同僚から「棚の扉を直してくれない？」と頼まれた。'
+    parent = _prepare([('私は引き受けた。', ask), ('私は断った。', ask)])
+    result = reader.verified(parent, chosen(parent, 'memo'), {})
+    assert '直の依頼' not in result['visible']['title']

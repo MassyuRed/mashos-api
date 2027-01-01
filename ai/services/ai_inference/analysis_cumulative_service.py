@@ -1706,7 +1706,7 @@ async def _answer_decisions(owner, snapshot):
 
 async def _read_current_history_map(source, parent, *, per_phase, current_row, monthly, tier,
                                     split_fitting_parent=False):
-    """Check current original evidence on a failed PLAN or a completed empty reading."""
+    """Check current original evidence after a failed PLAN, unbound relation or empty reading."""
     from analysis_job_progress import check_map_job_owner
     from analysis_model_source import MapAcquisitionFailure
     from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import eligible
@@ -1724,10 +1724,17 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
         cause = exc.__context__
         expected = ('LEAF' if per_phase else 'DIRECT') + '/PLAN/http_status/503'
         if (exc.status_code != 503 or exc.detail != 'analysis_model_source_unavailable'
-                or type(cause) is not MapAcquisitionFailure or cause.diagnostic != expected):
+                or type(cause) is not MapAcquisitionFailure):
+            raise
+        if cause.diagnostic == expected:
+            phase = 'LEAF_PLAN_UNAVAILABLE' if per_phase else 'DIRECT_PLAN_UNAVAILABLE'
+        elif not per_phase and cause.unbound_relation and eligible(parent):
+            # A proposed relation was ungrounded. Never reuse those nodes,
+            # text or edges. Require a new selection on the frozen source.
+            phase = 'DIRECT_RELATION_UNBOUND'
+        else:
             raise
         failure = exc
-        phase = 'LEAF_PLAN_UNAVAILABLE' if per_phase else 'DIRECT_PLAN_UNAVAILABLE'
     else:
         artifact, _ = result
         if (artifact is None or per_phase or len(getattr(getattr(parent, 'frozen', None), 'members', ())) < 2
@@ -1783,7 +1790,9 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
         if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or not rows[0]:
             return unchanged()
         saved = rows[0]
-    recovered = await asyncio.to_thread(read_original_history, parent, saved, phase=phase)
+    recovered = None
+    if phase != 'DIRECT_RELATION_UNBOUND':
+        recovered = await asyncio.to_thread(read_original_history, parent, saved, phase=phase)
     if recovered is None and not per_phase and eligible(parent):
         # Keep the general reader and its checkpoints intact. A second,
         # narrower PLAN can only locate answers on this same frozen source.

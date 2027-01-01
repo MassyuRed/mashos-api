@@ -92,13 +92,14 @@ class MapAcquisitionFailure(RuntimeError):
         'response_message', 'response_content', 'response_usage', 'phase_json', 'phase_wire',
         'phase_admission', 'checkpoint', 'resume_phase', 'artifact'))
 
-    def __init__(self, kind, phase, stage, status):
+    def __init__(self, kind, phase, stage, status, *, unbound=False):
         super().__init__('analysis_model_source_unavailable')
         scope = kind if kind in ('LEAF', 'MERGE') else 'DIRECT'
         step = phase if phase in ('PLAN', 'NODES', 'RELATIONS', 'ASSEMBLE') else 'UNKNOWN'
         point = stage if stage in self._stages else 'other'
         code = status if type(status) is int and 100 <= status < 600 else 0
         self.diagnostic = f'{scope}/{step}/{point}/{code}'
+        self.unbound_relation = unbound and self.diagnostic == 'DIRECT/RELATIONS/phase_admission/200'
 
 
 class AnalysisDirectHistoryPromptTooLarge(RuntimeError):
@@ -700,7 +701,10 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 # A timeout while reading or closing an observed 429 does not
                 # change the retry outcome or its original Retry-After value.
                 raise rate_limited from None
-            raise MapAcquisitionFailure(getattr(prepared, 'kind', None), phase, stage, status) from None
+            raise MapAcquisitionFailure(
+                getattr(prepared, 'kind', None), phase, stage, status,
+                unbound=isinstance(exc, core.AnalysisSemanticMapError) and reason == 'analysis_primary_structure_unbound',
+            ) from None
 
     async def __call__(self, prepared, *, pipeline_deadline=None, per_phase=False):
         from analysis_semantic_map import SemanticMapInput
