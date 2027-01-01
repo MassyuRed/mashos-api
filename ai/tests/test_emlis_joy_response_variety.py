@@ -128,3 +128,23 @@ def test_dont_let_yesterdays_music_replace_todays_listener(prior):
     assert respectful_observation(body, req, initial=True) == body
     for changed in (replace(req, eius_reread=True), replace(req, eius_context_json='{}')):
         assert respectful_observation(draft, changed, initial=True) == draft
+
+
+@pytest.mark.parametrize('history', [False, True])
+@pytest.mark.parametrize('degree', ['少し', 'ちょっと'])
+def test_weak_current_appraisal_stays_attached_to_the_authored_action(degree, history):
+    memo = f'隣の人が私の弾き方をまねしてて、{degree}うれしかった。'
+    action = '演奏会で隣の人が同じ手つきで演奏した。'
+    draft = '演奏会で練習の成果が出て、とても嬉しい気持ちになりましたね。'
+    request = diary(memo, action, strength='weak', history=history)
+    if history:
+        import json
+        writer = json.loads(request.writer_material_json)
+        assert respectful_observation(draft, request, initial=True) == draft
+        writer['records'][1]['active_state'] = 'RESOLVED'
+        request = replace(request, writer_material_json=json.dumps(writer))
+    result = respectful_observation(draft, request, initial=True)
+    assert '成果' not in result and 'とても' not in result and degree in result and 'まねしていて' in result
+    assert respectful_observation(result, request, initial=True) == result
+    assert respectful_observation(draft, replace(request, eius_reread=True), initial=True) == draft
+    assert respectful_observation(draft, diary(memo, action, strength='strong'), initial=True) == draft

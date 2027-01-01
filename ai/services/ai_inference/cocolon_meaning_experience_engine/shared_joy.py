@@ -603,6 +603,51 @@ def _heard_again(match, draft, source, current, request):
     return _checked(f'{who}の{sound}が聞こえてきて、{match["joy"]}んですね。', current)
 
 
+def _explicit_small_joy(text, source, request, current):
+    """Keep the degree and object of a single explicit reaction together."""
+    memo = current.get('memo') or ''
+    action = current.get('memo_action') or ''
+    if (not action or current.get('is_secret') or _UNSAFE_TEXT.search(memo + action)
+            or re.search('言っ|話し|聞い|らしい|とのこと|だそう|わけで|ではな|じゃな|と思|多分|たぶん|かもしれ|冗談|訂正|'
+                         'まだ分から|本当は|代わり|言われ|夢で|つもり|だったら|だろう|ならば|もしも', memo + action)
+            or re.search('ではな|じゃな|わけで|[「」？?]|とは限', text)):
+        return
+    point = re.fullmatch(r'([一-龥々ァ-ヶーぁ-ん]{3,55}(?:してて|していて|できて|たのが|たことが|てくれて))、?'
+                         r'(ちょっと|少し)(うれしかった|嬉しかった)。?', memo)
+    if not point or _EXCESS.search(memo + action) or point[1].startswith(('あなた', '君', 'お前')):
+        return
+    past = source.get('past_user_records') or []
+    writer = json.loads(request.writer_material_json)
+    records = writer.get('records') or []
+    if (len(past) > 1 or len(records) != 1 + len(past)
+            or any(r.get('answers') or r.get('interpretation_corrections') for r in past)
+            or any(v.get('scope') != 'PAST_RECORD' or v.get('active_state') != 'RESOLVED'
+                   or any(v.get(key) for key in ('source_updates', 'annotations', 'conflicts', 'unknowns'))
+                   for v in records[1:])):
+        return
+    active = _source_fields(dict(writer, records=records[:1]))
+    if (not active or any(active[0].get(k) != current[k] for k in ('memo', 'memo_action'))
+            or any(records[0]['metadata'].get(k) != current.get(k)
+                   for k in ('created_at', 'category', 'emotions', 'emotion_details'))):
+        return
+    # Do not apply today's degree to a previous feeling, another speaker
+    # or the response from Emlis. Rebuild only from the original clause.
+    account = text.partition('Emlis')[0].rstrip('。').split('。')[-1]
+    exaggerated = re.search(r'(?:とても|すごく|大変|本当に)(?:嬉し|うれし)', account)
+    link = past and re.search(r'喜びが[^。]{1,70}(?:につなが|へとつなが|の成果)', text)
+    extra = any(term in text and term not in memo + action for term in ('自分で淹れた', '自分で作った', '自分で育てた'))
+    if not (exaggerated or link or extra):
+        return
+    if not any(t in text for t in re.findall(r'[一-龥々ァ-ヶー]{2,}', action)):
+        return
+    focus = point[1].replace('私の', 'ご自身の')
+    if re.search(r'私|わたし|僕|俺|自分が|あなた|お前|と言|と聞|と話', focus):
+        return
+    focus = re.sub(r'してて$', 'していて', focus)
+    focus = re.sub(r'^自分で', 'ご自身で', focus)
+    return _checked(f'{focus}、{point[2]}{point[3]}んですね。', current)
+
+
 def receive(text, source, request):
     current = source.get('current') or {}
     if (not getattr(request, 'writer_material_json', None) or not getattr(request, 'polite_observation', False)
@@ -618,6 +663,8 @@ def receive(text, source, request):
     memo, action = (current.get(k) or '' for k in ('memo', 'memo_action'))
     if levels == {'喜び': 'weak'} and (heard := _HEARD_AGAIN.fullmatch(memo)):
         return _heard_again(heard, text, source, current, request)
+    if levels == {'喜び': 'weak'} and (small := _explicit_small_joy(text, source, request, current)):
+        return small
     words = memo + '\n' + action
     report_tail = (not source.get('past_user_records') and len(levels) == 1
                    and _SPEAKER_AFTER.fullmatch(memo))
