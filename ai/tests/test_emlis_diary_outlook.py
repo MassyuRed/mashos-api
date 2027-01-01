@@ -156,6 +156,30 @@ def test_one_independent_plan_in_either_field(note, event):
         assert review(_request(note, event, **{field: [{'text': '別の事情'}]}), opening + ending) is None
 
 
+@pytest.mark.parametrize('note,event,draft,expected', [
+    ('今年は実が何個できるかな。', '来週に植える種を買った。', '来週に種を買って、収穫が楽しみですね。',
+     '来週に植える種を買って、今年は実が何個できるか、思いを巡らせているんですね。'),
+    ('今度の練習で仲間に見せたい。', '初めて一人で描けた。',
+     '今度の練習で仲間に見せるのが楽しみですね。', '初めて一人で描けたときのうれしさが伝わってきます。今度の練習で仲間に見せたいんですね。'),
+    ('明日は少し短くしよう。', '美容室の予約を入れた。', '明日の予定を短くするのですね。',
+     '美容室の予約を入れて、明日は少し短くしようと思っているんですね。'),
+])
+def test_keep_the_scope_of_an_intention(note, event, draft, expected):
+    assert review(_request(note, event), draft) == expected
+    assert review(_request(note, event), expected) is None
+    for extra in ('姉は', '弟が', '実は不安。', '楽しみ。', 'そう聞いた。'):
+        assert review(_request(extra + note, event), draft) is None
+    assert review(_request(note, event, current_answers=[{'text': '追加の理由'}]), draft) is None
+    assert review(_request(note, event), '楽しみとは限りませんね。') is None
+
+
+def test_do_not_change_the_original_dates_or_an_explicit_object():
+    req = _request('今年はトマトがいくつ採れるかな。', '週末に植える苗を買った。')
+    assert review(req, '週末に植える苗を買ったのですね。') is None
+    assert review(_request('明日は時間を短くしよう。', '美容院の予約が取れた。'), '明日の時間を短くするのですね。') is None
+    assert review(_request('次の発表で先生に見せたい。', '初めて最後まで書けなかった。'), '楽しみですね。') is None
+
+
 def test_only_an_identified_outing_can_be_removed_from_a_complete_response():
     req = _request('準備ができたのがうれしい。', '地図を買った。明日は公園まで行く予定。')
     opening = '準備ができたのがうれしいんですね。'
