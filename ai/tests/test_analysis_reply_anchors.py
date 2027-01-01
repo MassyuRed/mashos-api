@@ -137,3 +137,24 @@ def test_direct_failure_reads_the_same_owner_and_never_publishes_the_model_text(
                 asyncio.run(request)
             assert failure.value.status_code == 503
     assert len(calls) == (1 if status == 401 else 2)
+
+
+def test_direct_object_must_be_present_in_the_request():
+    assert reader._same_object('翌日、会って伴奏を', '合唱の伴奏')
+    assert not reader._same_object('翌日、会って受付を', '合唱の伴奏')
+    assert not reader._same_object('翌日、展示の受付を', '食事会の受付')
+    base = '友人から合唱の伴奏を頼まれた。予定を調べた。翌日、'
+    assert reader.eligible(prepared(base + '伴奏を引き受けた。', base + '伴奏を断った。'))
+    assert not reader.eligible(prepared(base + '受付を引き受けた。', base + '伴奏を断った。'))
+
+
+def test_first_person_decisions_need_no_invented_day():
+    yes = ASK + '今回は余裕があるので、私は引き受けた。'
+    no = ASK + '仕事が終わらず、私は断った。'
+    p = prepared(yes, no)
+    assert reader.eligible(p)
+    entry = reader.verified(p, receipt(p), {})
+    assert entry and '翌日' not in str(entry) and 'ひと晩' not in str(entry)
+    assert not reader.eligible(prepared(yes.replace('私は', '友達は'), no))
+    assert not reader.eligible(prepared(yes.replace('私は', '私なら'), no))
+    assert not reader.eligible(prepared(yes.replace('私は', '「私は'), no))

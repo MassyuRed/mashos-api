@@ -13,8 +13,8 @@ _REQUEST = re.compile(r'打診され|頼まれ|お願い|依頼|くれない|ほ
 _BEFORE = re.compile(r'昨日|きのう|ゆうべ|昨夜|昨晩')
 _LATER = re.compile(r'翌[日朝晩]|あくる日|次の日|次の朝|今朝|今日|きょう')
 _ACCEPT = re.compile(
-    r'(?:(?:お?引き受け|依頼を受け)(?:た|ました|した|しました)|承諾した|快諾した|'
-    r'(?:私がやるよ?|やるよ|引き受ける|引き受けます|いいよ|行けるよ|手伝うよ?|手伝います|私がやります|やります|やれるよ|行きます)'
+    r'(?:(?:お?引き受け|依頼を受け)(?:た|ました|した|しました)|承諾した|快諾した|承諾(?:の|する)(?:メール|返事|連絡)を(?:送った|送りました|した|しました)|'
+    r'(?:私がやるよ?|やるよ|引き受ける|引き受けます|いいよ|行けるよ|手伝うよ?|手伝います|私がやります|やります|やれるよ|行きます|いいよ、(?:私|僕|俺)が(?:行く|する|やる))'
     r'[」』]?(?:と|って)(?:伝え|返し|答え|連絡し|返事を?し|返信し|送っ)(?:た|ました))$')
 _DECLINE = re.compile(r'(?:断った|断りました|お?断り(?:した|しました)|辞退(?:した|しました)|'
                       r'(?:今回は)?(?:無理です|引き受けられない|行けない|できない|できません|無理だ|難しいです)[」』]?'
@@ -81,7 +81,7 @@ def _topic(a, b):
         return re.sub(r'(?:さん|ちゃん)?の|[、 ，,。]|(?:を|に)(?=[A-Z])', '', text)
     if a[1] == b[1]:
         # Do not duplicate a verbal clause in a noun heading.
-        return a[1] if len(a[1]) <= 32 and not re.search('ほしい|くれ|って|てと|と伝|をして|[ぁ-ん]$|活用|[「『]', a[1]) else ''
+        return a[1] if len(a[1]) <= 32 and not re.search('ほしい|くれ|って|てと|と伝|をして|[ぁ-ん]$|活用|に|[「『]', a[1]) else ''
     left, right = normalize(a[1]), normalize(b[1])
     if left == right and len(left) >= 4:
         return ''
@@ -89,7 +89,17 @@ def _topic(a, b):
     return None
 
 
-def _actual(text):
+def _same_object(phrase, task):
+    # A repeated object must be independently located in the request.
+    phrase = re.sub('を[、 ]*$', '', phrase)
+    obj = re.split(r'、|。|は|から|に|を|で|して|会って|ねて|[「」]', phrase)[-1]
+    obj = re.sub('(?:の話|の件|の依頼)$', '', obj)
+    if not re.fullmatch(r'[一-龥々ぁ-んァ-ヶー]{2,36}', obj):
+        return False
+    return bool(re.search(r'(?:^|[の、でにを])' + re.escape(obj) + r'(?:$|[の、でにを])', task))
+
+
+def _actual(text, task):
     clean = text.rstrip(_END)
     yes, no = _ACCEPT.search(clean), _DECLINE.search(clean)
     if not (yes or no):
@@ -108,7 +118,9 @@ def _actual(text):
     if re.search(r'(?:[一-龥々ァ-ヶ]{2,10}|[ぁ-ん]{2,8}(?:さん|くん|ちゃん))(?:が|は|も)'
                  r'(?:代わり|結局|先に|自分|自ら|快く|喜んで|その場で|黙って|無理|私の|嫌々|[、 ]*(?:[一-龥]{1,5}を))', preceding):
         return
-    if re.search(r'を[、 ]*$', preceding) or re.search(r'(?:なら|場合は|だったら)[^。]{0,28}$', preceding):
+    if re.search(r'を[、 ]*$', preceding) and not _same_object(preceding, task):
+        return
+    if re.search(r'(?:なら|場合は|だったら)[^。]{0,28}$', preceding):
         return
     if re.search(r'(?:^|[。、 　])(?:[一-龥々ァ-ヶ]{2,10}|[ぁ-ん]{2,8}(?:さん|くん|ちゃん))(?:が|は|も)'
                  r'(?:[、 ]*(?:すぐ|昨日|明日|今朝|今日|私|僕|俺|笑|仕方|真っ先|自分|喜|担当|結局|了承|そのまま|今回))', preceding):
@@ -127,7 +139,8 @@ def _candidates(material):
         by_record[f['record']].append(f)
     rows = []
     for number, fields in by_record.items():
-        choices = [f for f in fields if _REQUEST.search(f['text']) and _LATER.search(f['text'])]
+        choices = [f for f in fields if _REQUEST.search(f['text']) and (_LATER.search(f['text'])
+                   or re.search(r'(?:私|わたし|僕|俺|自分)[はが]', f['text']))]
         if len(choices) > 1:
             return
         # A second field can report feelings but cannot carry another
@@ -148,29 +161,36 @@ def _candidates(material):
         opening = _opening(text)
         if not opening or len(text) > 240:
             return
-        # Do not require a particular word for waiting. The request and
-        # the actual reply must be separated by an explicit new day.
-        # Do not use a date modifying an activity or a future plan.
+        # Validate a new day separately from authorship. An explicit
+        # first-person reply is also comparable without a timing claim.
         when = next((d for d in _LATER.finditer(text, opening[2])
                      if text[:d.start()].rstrip().endswith(('。', '！', '!', '？', '?', '」', '』', '、', '，', ','))
                      or text[d.start()-1] == '\n'), None)
-        if not when:
-            return
-        if when[0] in ('今日', '今朝', 'きょう') and not _BEFORE.search(text[:when.start()]):
-            return
-        pause = text[opening[2]:when.start()]
+        if when and when[0] in ('今日', '今朝', 'きょう') and not _BEFORE.search(text[:when.start()]):
+            when = None
+        if when:
+            if re.match(r'の|まで|なら|にしよう|だったら|は[休空]|にする', text[when.end():]):
+                return
+            start = when.start()
+        else:
+            end = text.rstrip(_END)
+            start = max(end.rfind('。'), end.rfind('\n')) + 1
+            final = end[start:]
+            if (start <= opening[2] or not re.search(r'(?:私|わたし|僕|俺|自分)[はが]', final)
+                    or re.search(r'[「」『』]|と聞い|そうだ|話だ|たなら|ならば|と言う|と話し|代わり', final)):
+                return
+        pause = text[opening[2]:start]
         if (re.search(r'保留(?:せず|しな)|考えさせず|その場で答え|すぐに(?:引き受け|断った)|'
                       r'引き受け(?:た|ました)|承諾した|断った|断りました|断りを入れ|辞退した|'
                       r'すでに返事|すぐ返事をした|返事を済ま|断りの連絡|別の|もう一件|追加で|言い換え|'
                       r'頼まれ|お願いされ|依頼され|と答えたそう|とのことだ', pause)
-                or re.match(r'の|まで|なら|にしよう|だったら|は[休空]|にする', text[when.end():])
-                or re.search(r'その場で|即答|予定だった|仮に|もし[も、]|という例|としたら', text[when.end():])
-                or _PERSON.search(pause)):
+                or re.search(r'その場で|即答|予定だった|仮に|もし[も、]|という例|としたら', text[start:])
+                or any(not _EMBEDDED.match(pause[subject.end():]) for subject in _PERSON.finditer(pause))):
             return
-        outcome = _actual(text[when.start():])
+        outcome = _actual(text[start:], opening[1])
         if outcome is None:
             return
-        rows.append((number, field, opening, when.start(), outcome))
+        rows.append((number, field, opening, start, bool(when), outcome))
     if len(rows) == 2 and rows[0][-1] != rows[1][-1]:
         topic = _topic(rows[0][2], rows[1][2])
         if topic is not None:
@@ -214,14 +234,25 @@ def verified(parent, receipt, review):
             return
         locations[i] = root
     scenes, accounts = [], []
-    for number, field, opening, start, accepted in rows:
+    timed = all(row[-2] for row in rows)
+    for number, field, opening, start, dated, accepted in rows:
         answer = locations[number]
         original = field['text']
         quote = answer['quote']
-        if (answer['field'] != field['field'] or original.count(quote) != 1
+        if answer['field'] != field['field'] or not quote:
+            return
+        if quote == original:
+            # Very short inputs can be one indivisible item in the native
+            # source menu. Keep the admitted field and bind the unique
+            # completed answer inside it as a separate verbatim root.
+            if re.search(r'引き受け(?:た|ました)|断った|断りました|承諾した|辞退した|と返事をした', original[:start]):
+                return
+            quote = original[start:]
+            answer = dict(field=field['field'], quote=quote)
+        if (original.count(quote) != 1
                 or original.index(quote) < opening[2]
                 or not original.rstrip(_END).endswith(quote.rstrip(_END))
-                or _actual(quote) is not accepted):
+                or _actual(quote, opening[1]) is not accepted):
             return
         # The source menu may expand the final decision to the sentence
         # containing both a hesitation and the later answer. Both the cue
@@ -233,12 +264,13 @@ def verified(parent, receipt, review):
         if not 1 <= len(line) <= 110 or re.search('[『』]', line):
             return
         outcome = '引き受けた' if accepted else '断った'
-        scenes.append(([answer, whole], '翌日に' + outcome, line + '。'))
+        scenes.append(([answer, whole], ('翌日に' if dated else '') + outcome, line + '。'))
         accounts.append('『' + line + '』' if '「' in line else '「' + line + '」')
-    title = f'{topic}の依頼にどう答えたか' if topic else 'ひと晩おいてからの二つの返事'
-    criterion = '同じ内容の頼みごとに、どちらも翌日に返事をしていました。'
+    title = f'{topic}の依頼にどう答えたか' if topic else '同じ頼みごとへの二つの返事'
+    criterion = ('同じ内容の頼みごとに、どちらも翌日に返事をしていました。' if timed
+                 else '同じ内容の頼みごとに、二つの違う返事をしていました。')
     visible = dict(scope='across_records', title=title, criterion=criterion,
                    description=criterion + f'引き受けたときは{accounts[0 if rows[0][-1] else 1]}、断ったときは{accounts[1 if rows[0][-1] else 0]}と書いていました。')
     review['reply_selection'] = dict(profile='recorded_replies.v1', phase=receipt)
     return dict(factor=core._primary_structure_text_key(title), visible=visible,
-                scenes=scenes, connection=('CONTEXT_CONTRAST', 'ひと晩おいた後に分かれた返事'), comparison=True)
+                scenes=scenes, connection=('CONTEXT_CONTRAST', '同じ依頼への異なる返事'), comparison=True)
