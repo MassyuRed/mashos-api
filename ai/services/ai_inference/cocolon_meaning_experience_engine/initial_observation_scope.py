@@ -45,12 +45,12 @@ _USUAL = r'(?:いつも|普段|ふだん)(?:どおり|通り)(?:に)?'
 _SHARED_WISH = re.compile(
     rf'(?P<wish>(?:{_TOGETHER}(?:{_USUAL})?|{_USUAL}{_TOGETHER})'
     r'(?:[一-龥々ァ-ヶー]{2,10}できたら|(?P<place>(?:(?!は|が|を|に|と|で)[一-龥々ぁ-んァ-ヶー]){1,16})に行けたら)[、，]?(?:うれしい|嬉しい))(?:です)?。\s*'
-    r'(?:まだ)?(?P<topic>出演|参加|出場|開催|出展|公演|日程|予定)[はが](?:まだ)?'
+    r'(?:まだ)?(?P<topic>出演|参加|出場|開催|出展|公演|日程|予定|行く日|出かける日)[はが](?:まだ)?'
     r'(?P<state>決まっていない|決まっていません|未定(?:です)?)')
 _ASSUMED_OUTCOME = re.compile(
     r'パートナー|相棒|友人|友達|親友|恋人|仲間|夫婦|ご家族|ご夫妻|絆|お二人の関係|'
     r'(?:大切|大事|特別|かけがえのない|仲良し)(?:な|にしている)?(?:お?相手|人|方)|'
-    r'心が弾|胸が躍|穏やかな喜び|温か(?:い|な)(?:喜び|願い)|想像する時間|'
+    r'心が弾|胸が躍|穏やかな喜び|温か(?:い|な)(?:喜び|願い)|想像する時間|想像できること|待ち遠し|'
     r'(?:会え|行け|出かけ)(?:たんです|たのです|たことが|ました)|お待ちして|'
     r'決まりました|決まった|できた(?:こと|んです|のです)|うれしかった|嬉しかった|楽しみですね')
 
@@ -63,6 +63,7 @@ def _receive_shared_wish(pair, current, text, request):
     # person is. Leave a faithful conditional reading intact.
     if (not request or not request.writer_material_json or not request.polite_observation
             or request.eius_reread or request.eius_context_json or request.eius_record_ids or request.account_scope
+            or (pair['topic'].endswith('日') and not pair['place'])
             or _RESERVED.search(pair[0])
             or (not _ASSUMED_OUTCOME.search(text) and pair['topic'] in text
                 and not re.search(r'したい|なりたい|してほしい|しようと|しなくては', text)

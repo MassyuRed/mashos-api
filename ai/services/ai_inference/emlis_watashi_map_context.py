@@ -81,9 +81,20 @@ def _supported_choice(original, current):
     # the answer. A bare mention of the same object does not bind the two.
     written_fields = [dict(field=field, text=original.get(field) or '') for field in _FIELDS]
     standalone = _semantic_display_sentences({'fields': written_fields}, include_unpunctuated=True)
-    actions = {bare[len(target) + 1:] for sentences in standalone.values() for sentence in sentences
-               if _CHOICE_SELF_ACTOR.match(sentence)
-               and (bare := _CHOICE_SELF_ACTOR.sub('', sentence.rstrip('。．.'), count=1)).startswith(target + 'を')}
+    actions = set()
+    for field, sentences in standalone.items():
+        for sentence in sentences:
+            if target not in sentence:
+                continue
+            # A reasoned decision inside a longer note can contradict the
+            # proposed comparison. Only whole fields can supply its reason.
+            if sentence != original[field].strip():
+                other = _written_choice({field: sentence}, field)
+                if other and other[0] == target and _choice_key(other) != key:
+                    return None
+            actor = _CHOICE_SELF_ACTOR.match(sentence)
+            if actor and sentence.startswith(target + 'を', actor.end()):
+                actions.add(sentence[actor.end() + len(target) + 1:].rstrip('。．.'))
     supported = set(details[2])
     completed = {form for _, *forms in _CHOICE_ACTION for form in forms}
     if actions & (completed - supported):

@@ -106,3 +106,16 @@ def test_outing_with_mixed_script_does_not_label_the_companion():
     body = respectful_observation('大切な人と秋祭りに行けたらと心が弾むのですね。', diary(memo), initial=True)
     assert 'ふたりで秋祭りに行けたらうれしい' in body and '予定はまだ決まっていない' in body
     assert '大切な人' not in body and '心が弾む' not in body
+
+
+@pytest.mark.parametrize('topic', ['行く日', '出かける日'])
+def test_unscheduled_date_does_not_mean_the_writer_is_impatient(topic):
+    wish = '二人で潮干狩りに行けたらうれしい'
+    req = diary(f'{wish}。{topic}はまだ決まっていない。')
+    for extra in ('そんな日が待ち遠しいですね。', '想像できること自体が楽しみなんですね。'):
+        draft = f'{topic}は未定で、{wish}んですね。'
+        assert respectful_observation(draft, req, initial=True) == draft
+        body = respectful_observation(draft + extra, req, initial=True)
+        assert wish in body and topic + 'はまだ決まっていない' in body and extra not in body
+    other = diary(f'二人で演奏できたらうれしい。{topic}はまだ決まっていない。')
+    assert respectful_observation(DRAFT, other, initial=True) == DRAFT
