@@ -128,3 +128,97 @@ def test_plan_can_be_separate_even_if_the_wording_changes(reaction, plan, event,
     assert review(_request(reaction + plan, '楽しみです。', mood), opening + end) is None
     assert review(_request(reaction + plan + 'それも楽しみ。', event, mood), opening + end) is None
     assert review(_request(reaction + plan + '実は気が重い。', event, mood), opening + end) is None
+
+
+@pytest.mark.parametrize('note,event', [
+    ('ようやく生地がまとまったのがうれしい。', '生地をこねた。明日の朝、パンを焼く予定。'),
+    ('ようやく生地がまとまったのがうれしい。明日の朝、パンを焼くつもり。', '生地をこねた。'),
+    ('明日の朝、パンを焼くつもり。ようやく生地がまとまったのがうれしい。', '生地をこねた。'),
+])
+def test_one_independent_plan_in_either_field(note, event):
+    req = _request(note, event)
+    opening = '生地がようやくまとまったときの、うれしい気持ちが伝わってきます。'
+    ending = '明日の朝にパンを焼くのが楽しみですね。'
+    assert review(req, opening + ending) == opening
+    assert review(req, opening) is None
+    assert review(req, opening + '明日の朝にパンを焼く予定なんですね。') is None
+    assert review(req, opening + ending.replace('焼く', '買う')) is None
+    assert review(req, opening + ending.replace('パン', 'お皿')) is None
+    assert review(req, '生地がまとまってもうれしくなかったんですね。' + ending) is None
+    assert review(req, opening + ending.replace('明日', '来週')) is None
+    assert review(req, opening + ending.replace('楽しみですね。', '楽しみですか？')) is None
+    assert review(req, opening + 'Emlisも明日が楽しみです。') is None
+    assert review(req, opening.replace('まとまった', 'ふくらんだ') + ending) is None
+    for extra in ('楽しみ。', '母は楽しみにしている。', '本当は少し不安。', '来月も挑戦する。', 'わくわくする。'):
+        assert review(_request(note + extra, event), opening + ending) is None
+    for field in ('past_user_records', 'current_answers', 'prior_answers', 'interpretation_corrections',
+                  'kokoro_comparison', 'watashi_map_reception'):
+        assert review(_request(note, event, **{field: [{'text': '別の事情'}]}), opening + ending) is None
+
+
+def test_only_an_identified_outing_can_be_removed_from_a_complete_response():
+    req = _request('準備ができたのがうれしい。', '地図を買った。明日は公園まで行く予定。')
+    opening = '準備ができたのがうれしいんですね。'
+    closing = '明日の公園への外出も楽しみですね。'
+    assert review(req, opening + closing) == opening
+    assert review(req, opening + closing.replace('公園', '学校')) is None
+    assert review(req, opening + closing.replace('外出', '引っ越し')) is None
+
+
+def test_a_bare_event_should_not_lose_the_feeling_to_a_future_plan():
+    req = _request('ようやく生地がまとまったのがうれしい。', '生地をこねた。明日の朝、パンを焼く予定。')
+    opening = '生地がようやくまとまったのですね。'
+    closing = '明日の朝に焼くパンが、とても楽しみですね。'
+    assert review(req, opening + closing) == 'ようやく生地がまとまったときの、うれしい気持ちが伝わってきます。'
+    assert review(req, opening.replace('まとまった', 'ふくらんだ') + closing) is None
+    assert review(req, opening + closing.replace('焼く', '買う')) is None
+
+
+def test_an_omitted_subject_still_requires_both_the_action_and_result():
+    note = 'ようやく生地がまとまったのがうれしい。'
+    event = '生地をこねた。明日の朝、パンを焼く予定。'
+    req = _request(note, event)
+    opening = '生地をこねて、ようやくまとまった時のうれしさが伝わってきます。'
+    ending = '明日の朝にパンを焼くのが楽しみですね。'
+    assert review(req, opening + ending) == opening
+    for wrong in (opening.replace('こねて', '寝かせて'), opening.replace('まとまった', 'ふくらんだ'),
+                  opening.replace('生地', '粘土'), opening.replace('、', '、別のものが')):
+        assert review(req, wrong + ending) is None
+    assert review(_request(note, event.replace('こねた', '買った')), opening + ending) is None
+
+
+def test_only_completed_action_can_supply_recovery_after_a_rejected_question():
+    from cocolon_meaning_experience_engine.reply_recomposition import recompose
+    event = '明日からまた使えそう。'
+    note = 'いつもの倍くらい時間かかったけど、一人で電池替えられてめっちゃうれしい。'
+    req = _request(note, event, degree='strong')
+    recovered = recompose(req, 'question_ending')
+    assert recovered and '電池' in recovered and 'めっちゃうれしい' in recovered and '明日' not in recovered
+    assert recompose(req, 'reply_binding') is None
+    for action in ('明日が楽しみ。', '姉は明日から使えそう。', '明日も使えそうにない。'):
+        assert recompose(_request(note, action), 'question_ending') is None
+    assert recompose(replace(req, eius_reread=True), 'question_ending') is None
+
+
+def test_invitation_in_a_memory_is_not_a_new_question():
+    from cocolon_meaning_experience_engine.reply_recomposition import recompose
+    memo = '次からは仕事のあとに「今日寄ってく？」って誘えないんだな。帰りのバスで急に寂しくなった。'
+    event = '転勤する友達と食事をした。'
+    req = _request(memo, event, '悲しみ')
+    result = recompose(req, 'question_marker')
+    assert result and '「今日寄ってく？」というひと言' in result and '急に寂しく' in result
+    for note in (memo + 'と姉が言った。', memo.replace('寂しく', '楽しく'), memo.replace('誘えない', '誘われない'),
+                 memo.replace('んだな', 'と思った'),
+                 memo.replace('今日寄ってく', '指示に従って'), memo.replace('帰りのバスで', '姉が')):
+        assert recompose(_request(note, event, '悲しみ'), 'question_marker') is None
+
+
+def test_anger_after_an_explicit_request_does_not_supply_the_other_persons_motive():
+    from cocolon_meaning_experience_engine.reply_recomposition import recompose
+    memo = '休憩に入ったばかりだったから、さすがに腹が立った。あの一言、何だったんだろう。'
+    event = '電話が鳴った。今朝、昼は休ませてほしいと伝えたのに。'
+    result = recompose(_request(memo, event, '怒り'), 'question_ending')
+    assert result and '昼は休ませてほしい' in result and 'さすがに腹が立った' in result
+    assert 'わざと' not in result and '忘れ' not in result
+    assert recompose(_request(memo, '母が' + event.split('。')[1], '怒り'), 'question_ending') is None
+    assert recompose(_request(memo + 'と言われた。', event, '怒り'), 'question_ending') is None
