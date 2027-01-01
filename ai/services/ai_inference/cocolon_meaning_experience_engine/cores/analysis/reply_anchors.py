@@ -39,6 +39,10 @@ _END = '。．.!！ 　\n'
 def selection_messages(parent, messages):
     count = len(parent.frozen.members)
     system = _TARGET
+    if independent_replies(parent):
+        system = system.replace('同じ人の同じ依頼に本人がどう返事したのか検討してください。',
+                                '各記録で本人がどんな理由でどう答えたかを個別に確認してください。'
+                                '別の依頼どうしを一つの依頼として扱わないでください。')
     if count != 2:
         system = system.replace('記録2件', f'記録{count}件').replace(
             'n1はrecord 1のfieldだけ、n2はrecord 2のfieldだけを使います。',
@@ -270,7 +274,7 @@ def _actual(text, task):
         return
     # Disallow a different object, third-party report, or an earlier
     # complete reply hidden in the lead-up to the selected answer.
-    if re.search(r'代わっ|代りに|別の|もう一つ|他の|任せ|断った|引き受けた|断りました|答えた|返事をした|'
+    if re.search(r'代わっ|代りに|別の|もう一つ|他の(?!予定が(?:ある|あった)ので(?:私は)?$)|任せ|断った|引き受けた|断りました|答えた|返事をした|'
                  r'と聞いた[。！]|とのこと|[。！]と言|と言うので|と言ったのは|と書いて|と話し|と報告|だそう', preceding):
         return
     if re.search(r'(?:[一-龥々ァ-ヶ]{2,10}|[ぁ-ん]{2,8}(?:さん|くん|ちゃん))(?:が|は|も)'
@@ -712,7 +716,7 @@ def _split_decision(fields):
             or ('と聞いた' in context and not _directed_event(context, addressed_only=True))
             or re.search(r'引き受け|辞退|断り|断っ|了承|承諾|返事をした|と返した|と答えた', context)
             or re.search(r'[『』]|せりふ|台詞|練習で|練習として|(?:返事|返答|答え|断る)(?:の)?練習|冗談|例文|誰か|返答待ち|代わりに|の話だ|作り話|別の|ほかの|やっぱり|仮に|'
-                         r'他の|他人|訂正|変更|頼まれ|お願い|断るつもり|依頼|決めていない|まだ返事|だそう|'
+                         r'他の(?!予定が(?:ある|あった)ので(?:私は)?(?:断った|引き受けた)。?$)|他人|訂正|変更|頼まれ|お願い|断るつもり|依頼|決めていない|まだ返事|だそう|'
                          r'と言っ|と話し|と聞い|らしい|だったら|の場合|考え直し|そう答え|と言われ|私なら', answer)):
         return
     choices = [span for span in _SENTENCE.finditer(answer)
@@ -828,9 +832,8 @@ def _simple_event(fields):
         return _EVENT_ONLY.fullmatch(text)
 
 
-def three_replies(parent):
-    """Keep the three explicit decisions together even across incidental events."""
-    if (type(parent) is not core.AnalysisSemanticMapInput or not 3 <= parent.source_count <= 6
+def _original_replies(parent, minimum, maximum=6):
+    if (type(parent) is not core.AnalysisSemanticMapInput or not minimum <= parent.source_count <= maximum
             or parent.prompt_version != core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
             or len(parent.frozen.members) != parent.source_count or parent.active_source_updates
             or parent.map_correction_sources_json or parent.response is not None
@@ -843,10 +846,122 @@ def three_replies(parent):
     if (data.get('primary_structure_reading') != 'karen.v3'
             or [r['record'] for r in data['records']] != order
             or data.get('emlis_source_materials') or data.get('received_answer_plan') or data.get('map_corrections')
-            or [f['record'] for f in all_fields] != order
+            or list(dict.fromkeys(f['record'] for f in all_fields)) != order
             or any(f['source_role'] != 'ORIGINAL_INPUT' or f['field_path'] not in ('memo', 'memo_action')
                    or not f.get('fragment_is_complete_field', True) for f in all_fields)):
         return
+    return data
+
+
+def _explicit_reply(line):
+    reason = re.fullmatch(r'(?:今回は)?(?:私は)?([一-龥々ァ-ヶーぁ-ん]{2,36})ので(?:私は)?(引き受けた|断った)', line)
+    # The subject has to occupy one of the two speaker slots. It
+    # cannot be embedded inside another person's reported reason.
+    if (not reason or line.count('私は') != 1 or '私は' in reason[1]
+            or _PERSON.search(line)
+            or re.search('伝聞|噂|うわさ|話だと|話によ|聞くと|聞けば|聞いた|そうだ|らしい|とのこと|という'
+                         '|言わせると|言うには|の(?:記憶|証言|説明|見立て)では', reason[1])
+            or re.search('引き受け|断っ|迷っ|保留|頼まれ|と言|と話|返事|やめ|撤回|嘘|想像|夢だ|代わり', reason[1])):
+        return
+    return reason
+
+
+def independent_replies(parent):
+    """Two separately reasoned decisions. Neither is evidence about the other."""
+    data = _original_replies(parent, 2)
+    if not data:
+        return
+    return _independent_rows(data)
+
+
+def _independent_rows(data):
+    groups = defaultdict(list)
+    for f in data['fields']:
+        groups[f['record']].append(f)
+    rows, other = [], []
+    for number, fields in groups.items():
+        event = _simple_event(fields)
+        if event:
+            other.append(event)
+            continue
+        span = (_decision_span(fields[0]) if len(fields) == 1 and fields[0]['field_path'] == 'memo'
+                else _split_decision(fields))
+        if not span:
+            return
+        field, opening, start, dated, accepted = span
+        who, task, end = opening
+        text = field['text']
+        request = field['incoming']['quote'].removesuffix('。') if 'incoming' in field else text[:end]
+        if (dated or field.get('decision_end', len(text)) != len(text)
+                or text[:start] != ('' if 'incoming' in field else request + '。')
+                or not re.fullmatch(r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏)', who)
+                or not re.fullmatch(r'[一-龥々ぁ-んァ-ヶー]{2,25}', task)
+                or request not in (who + 'に' + task + 'を頼まれた', who + 'から' + task + 'を頼まれた')
+                or re.search('誰か|代わり|伝聞|仮に|聞いた|頼まれ|引き受け|断っ|とのこと|と話|と言|らしい', task)
+                or _UNCERTAIN.search(request + text)):
+            return
+        line = text[start:].removesuffix('。')
+        reason = _explicit_reply(line)
+        if not reason or accepted != (reason[2] == '引き受けた'):
+            return
+        rows.append((number, *span))
+    if (len(rows) != 2 or rows[0][2][0] != rows[1][2][0]
+            or _topic(rows[0][2], rows[1][2]) is not None or _candidates(data)):
+        return
+    if any(e['object'] in row[2][1] or _UNCERTAIN.search(e[0]) or re.search('辞退|受諾|保留|断念', e[0])
+           for e in other for row in rows):
+        return
+    return rows
+
+
+def independent_entry(row, reply):
+    _, field, (who, task, end), _, _, accepted = row
+    asking = field.get('incoming') or dict(field=field['field'], quote=field['text'][:end])
+    request = asking['quote'].removesuffix('。')
+    title = f'{task}を頼まれたとき'
+    line = reply['quote'].removesuffix('。')
+    criterion = f'{who}から{task}を頼まれ、' + ('引き受けています。' if accepted else '断っています。')
+    visible = dict(scope='in_this_record', title=title, criterion=criterion,
+                   description=criterion + f'そのときの事情を「{line}」と書いています。')
+    action = '引き受けた' if accepted else '断った'
+    return dict(factor=core._primary_structure_text_key(title), visible=visible,
+                scenes=[([asking], '頼まれたこと', request + '。'), ([reply], action, line + '。')],
+                comparison=False, recorded_reply_context=True, paired_summary=True,
+                connection=('SHARED_MEANING', '依頼と本人の返事'))
+
+
+def reassigned_reply(parent):
+    """Only an explicit, exact attribution and denial withdraws one reply."""
+    data = _original_replies(parent, 3, 7)
+    if not data:
+        return
+    end = [f for f in data['fields'] if f['record'] == parent.source_count]
+    last = {f['field_path']: f['text'] for f in end}
+    if len(end) != 2 or set(last) != {'memo', 'memo_action'}:
+        return
+    memo = last['memo']
+    if '「' not in memo or re.search('本人|自分|私の|僕の|俺の', memo):
+        return
+    rows = _independent_rows(dict(data, records=data['records'][:-1],
+                                  fields=[f for f in data['fields'] if f['record'] != parent.source_count]))
+    if not rows:
+        return
+    for i, (_, f, (who, task, _), start, _, accepted) in enumerate(rows):
+        denial = '引き受けていない' if accepted else '断っていない'
+        line = f['text'][start:].removesuffix('。')
+        if (re.fullmatch(re.escape(who) + '(?:から|に)頼まれた' + re.escape(task) + 'の(?:話|こと)。?', last['memo_action'])
+                and re.fullmatch(r'(?:前に|以前)、?「' + re.escape(line) +
+                    r'」と書いた(?:けど|が)、?(?:あれ|それ)は' + _SPEAKER +
+                    r'の(?:言葉|返事|発言)だった。(?:私|わたし|僕|俺)は' + denial + '。?', memo)):
+            return rows, i
+
+
+def three_replies(parent):
+    """Keep the three explicit decisions together even across incidental events."""
+    data = _original_replies(parent, 3)
+    if not data or len(data['fields']) != parent.source_count:
+        return
+    all_fields = data['fields']
     fields, other = [], []
     for field in all_fields:
         event = _simple_event([field])
@@ -865,14 +980,8 @@ def three_replies(parent):
         if (len(pieces) != 2 or not pieces[0].endswith('頼まれた') or len(pieces[0]) > 48
                 or pieces[0] != fields[0]['text'].partition('。')[0]):
             return
-        reason = re.fullmatch(r'(?:今回は)?(?:私は)?([一-龥々ァ-ヶーぁ-ん]{2,36})ので(?:私は)?(引き受けた|断った)', pieces[1])
-        # The subject has to occupy one of the two speaker slots. It
-        # cannot be embedded inside another person's reported reason.
-        if (not reason or pieces[1].count('私は') != 1 or '私は' in reason[1]
-                or _PERSON.search(pieces[1])
-                or re.search('伝聞|噂|うわさ|話だと|話によ|聞くと|聞けば|聞いた|そうだ|らしい|とのこと|という'
-                             '|言わせると|言うには|の(?:記憶|証言|説明|見立て)では', reason[1])
-                or re.search('引き受け|断っ|迷っ|保留|頼まれ|と言|と話|返事|やめ|撤回|嘘|想像|夢だ|代わり', reason[1])):
+        reason = _explicit_reply(pieces[1])
+        if not reason:
             return
         span = _decision_span(f)
         if (not span or span[-2] or span[2] != len(pieces[0]) + 1
@@ -1055,10 +1164,11 @@ def retracted_reply_roots(parent):
 def verified(parent, receipt, review, *, additional=None):
     """The model locates evidence, never authors the conclusion or the quotation."""
     triple = three_replies(parent) if additional is not None else None
-    if not triple and not eligible(parent):
+    independent = independent_replies(parent) if additional is not None else None
+    if not triple and not independent and not eligible(parent):
         return
     material = json.loads(parent.material_json)
-    topic, rows = triple or _candidates(material)
+    topic, rows = triple or (('', independent) if independent else _candidates(material))
     messages = selection_messages(parent, core.semantic_node_local_v4_wire_messages(parent, 'PLAN'))
     if (receipt.get('phase') != 'PLAN' or receipt.get('finish_reason') != 'stop'
             or receipt.get('messages_sha256') != core.semantic_map_hash(messages)
@@ -1197,6 +1307,17 @@ def verified(parent, receipt, review, *, additional=None):
         decisions.append(outcome)
         scenes.append(([answer, whole], ('翌日に' if dated else '') + outcome, line + '。'))
         accounts.append('『' + line + '』' if '「' in line else '「' + line + '」')
+    if independent:
+        # Keep both complete source passages and a separate link per record.
+        # Never transfer either reason to the other reply, even for two yeses.
+        entries = []
+        for row, (sources, _, line) in zip(rows, scenes):
+            if line[:-1] != sources[0]['quote'].rstrip(_END):
+                return
+            entries.append(independent_entry(row, sources[0]))
+        review['reply_selection'] = dict(profile='recorded_replies.v1', phase=receipt)
+        additional.append(entries[1])
+        return entries[0]
     if triple:
         # A comparison must not reuse an answer as independent evidence.
         # Keep the original pair. Show the later request and actual reply

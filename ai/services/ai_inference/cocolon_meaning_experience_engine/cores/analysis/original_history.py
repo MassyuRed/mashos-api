@@ -38,11 +38,19 @@ def retained_reply_pair(parent, saved):
             and len(contrasts) == 1 and contrasts[0]['different_choices'])
 
 
+def _independent_proofs(rows, members, proofs):
+    return (bool(rows) and isinstance(proofs, list) and len(proofs) == 2
+            and all(i <= len(members) and valid_axis_proof(p) and not p['contrasts']
+                    and p['records'] == [members[i - 1]['saved_record_ref']] and len(p['roots']) == 2
+                    for (i, *_), p in zip(rows, proofs)))
+
+
 def retained_reply_history(parent, saved):
     """Revalidate the precise earlier pair and any separately recorded third answer."""
-    from .reply_anchors import three_replies
+    from .reply_anchors import independent_replies, three_replies
     triple = three_replies(parent)
-    if not triple:
+    independent = independent_replies(parent)
+    if not triple and not independent:
         return retained_reply_pair(parent, saved)
     if not saved or saved.get('scoped'):
         return False
@@ -54,6 +62,8 @@ def retained_reply_history(parent, saved):
     prefix = json.loads(semantic_map_canonical([asdict(m) for m in parent.frozen.members[:len(old)]]))
     if old != prefix:
         return False
+    if independent:
+        return _independent_proofs(independent, old, proofs)
     first, second, third = (row[0] for row in triple[1])
     if second > len(old):
         return False
@@ -132,7 +142,7 @@ def _read_choices(parent, material, saved, graph, review, members, selection):
     entries.extend(reply_comparisons(material, occupied))
     additional = None
     if selection is not None:
-        from .reply_anchors import verified
+        from .reply_anchors import independent_replies, verified
         phase = review['original_history']['provider_phase']
         if ((phase == 'DIRECT_REPLY_PLAN' and saved is None)
                 or (phase == 'DIRECT_REPLY_UPDATE' and retained_reply_history(parent, saved))):
@@ -140,6 +150,8 @@ def _read_choices(parent, material, saved, graph, review, members, selection):
         entry = verified(parent, selection, review, additional=additional)
         if not entry:
             return graph, []
+        if additional and independent_replies(parent):
+            entries = []
         entries.insert(0, entry)
         if additional:
             entries[1:1] = additional
@@ -151,6 +163,38 @@ def _read_choices(parent, material, saved, graph, review, members, selection):
             any(axis['description'] == item['visible']['description'] for axis in axes) for item in additional):
         return graph, []
     return graph, axes
+
+
+def surviving_entry(parent, saved, correction):
+    """Rebind *both* saved requests and answers to today's unedited originals.
+
+    The earlier model selection can witness an unchanged reply only via
+    its two precise evidence IDs. Never reuse the prior display text.
+    """
+    from .reply_anchors import independent_entry
+
+    if not saved or saved.get('scoped'):
+        return
+    rows, withdrawn = correction
+    old, proofs = saved.get('members'), saved.get('proof')
+    if (not isinstance(old, list) or not 2 <= len(old) < parent.source_count
+            or old != json.loads(semantic_map_canonical([asdict(m) for m in parent.frozen.members[:len(old)]]))
+            or not _independent_proofs(rows, old, proofs)):
+        return
+    entries = []
+    for row, proof in zip(rows, proofs):
+        _, field, _, start, *_ = row
+        original = field['text'][start:]
+        for quote in dict.fromkeys((original, original.removesuffix('。'))):
+            candidate = independent_entry(row, dict(field=field['field'], quote=quote))
+            roots = {_semantic_map_evidence(parent, point)[1]['evidence_id']
+                     for points, _, _ in candidate['scenes'] for point in points}
+            if candidate['factor'] == proof['factor'] and roots == set(proof['roots']):
+                entries.append(candidate)
+                break
+        else:
+            return
+    return entries[1 - withdrawn], 1 - withdrawn
 
 
 def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', selection=None):
@@ -189,13 +233,29 @@ def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', 
     graph = AnalysisSemanticMapGraph(parent.frozen.owner_scope, parent.frozen.source_set_ref,
         parent.source_guard, parent.request_ref, None, None, '{}', '[]', '[]',
         semantic_map_canonical(current), semantic_map_canonical(coverage))
-    graph, axes = _read_choices(parent, material, saved, graph, review, members, selection)
+    if phase == 'DIRECT_REASSIGNED_REPLY':
+        from .reply_anchors import reassigned_reply
+        correction = reassigned_reply(parent)
+        survivor = correction and surviving_entry(parent, saved, correction)
+        if not survivor or selection is not None:
+            return
+        entry, kept = survivor
+        graph, axes = _witnessed_ordinary_structure_graph(graph, parent, dict(nodes=[]), [], [entry], review)
+        if review.get(REVIEW_KEY) != [saved['proof'][kept]]:
+            return
+    else:
+        graph, axes = _read_choices(parent, material, saved, graph, review, members, selection)
     proofs = review.get(REVIEW_KEY)
     if (not axes or not proofs or len(proofs) != len(axes)
-            or not all(valid_axis_proof(p) for p in proofs)
-            or not any(p['contrasts'] for p in proofs)):
+            or not all(valid_axis_proof(p) for p in proofs)):
         return
-    if saved and not all(prior in proofs for prior in saved['proof']):
+    if phase != 'DIRECT_REASSIGNED_REPLY' and not any(p['contrasts'] for p in proofs):
+        from .reply_anchors import independent_replies
+        if (not selection or not review.get('reply_selection')
+                or not all(axis['scope'] == 'in_this_record' for axis in axes)
+                or not _independent_proofs(independent_replies(parent), current, proofs)):
+            return
+    if saved and phase != 'DIRECT_REASSIGNED_REPLY' and not all(prior in proofs for prior in saved['proof']):
         return
     overview = dict(title=axes[0]['title'] if len(axes) == 1 else '記録に表れた選び方',
                     summary=''.join(axis['criterion'] for axis in axes), primary_structures=axes)

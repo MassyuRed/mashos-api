@@ -1725,16 +1725,25 @@ async def _retained_map_evidence(owner, row):
     return rows[0]
 
 
+@dataclass(frozen=True)
+class _SurvivingReply:
+    prior_id: str
+    prior_proofs: list
+    kept: int
+    result: tuple
+
+
 async def _retracted_reply_map(source, parent, owner, snapshot, tier):
     from analysis_job_progress import check_map_job_owner
     from analysis_model_source import require_current_analysis_model_source, supports_recorded_replies
-    from cocolon_meaning_experience_engine.cores.analysis.original_history import retained_reply_pair
-    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import retracted_reply_roots
+    from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history, retained_reply_pair, surviving_entry
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import reassigned_reply, retracted_reply_roots
 
     if not supports_recorded_replies(source):
         return
     roots = retracted_reply_roots(parent)
-    if not roots:
+    correction = None if roots else reassigned_reply(parent)
+    if not roots and not correction:
         return
     await check_map_job_owner()
     prior = await read_maps(owner, retained=True, retained_latest_only=True)
@@ -1742,18 +1751,24 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
         raise HTTPException(409, 'analysis_source_changed')
     if prior.get('withheld') or not prior['items']:
         return
-    if prior.get('prior_disproven'):
+    if prior.get('prior_disproven') and not correction:
         return _disproven_map_response(tier=tier)
     row = prior['items'][0]
     saved = await _retained_map_evidence(owner, row)
-    if not retained_reply_pair(parent, saved):
-        return
-    proof = saved['proof'][0]
-    whole, replies = roots
-    if whole not in proof['roots'] or not replies.intersection(proof['roots']):
-        return
-    # The writer has already removed the only contrast. Do not let an
-    # unavailable provider or a second model interpretation resurrect it.
+    if correction:
+        survivor = surviving_entry(parent, saved, correction)
+        if not survivor:
+            return
+        support = [parent.frozen.members[r[0] - 1] for r in correction[0]]
+    else:
+        if not retained_reply_pair(parent, saved):
+            return
+        proof = saved['proof'][0]
+        whole, replies = roots
+        if whole not in proof['roots'] or not replies.intersection(proof['roots']):
+            return
+        support = parent.frozen.members[:2]
+    # Block the stale snapshot first, even if writing a surviving reply fails.
     await check_map_job_owner()
     _require_model_write_active()
     try:
@@ -1762,9 +1777,13 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
         raise HTTPException(503, 'analysis_model_source_unavailable') from None
     recorded = await _rpc('analysis_cumulative_mark_prior_disproven',
         dict(p_user_id=owner, p_guard=snapshot['guard'], p_prior_id=row['id'],
-             p_source_refs=[m.saved_record_ref for m in (*parent.frozen.members[:2], parent.frozen.members[-1])]))
+             p_source_refs=[m.saved_record_ref for m in (*support, parent.frozen.members[-1])]))
     if recorded is not True:
         raise HTTPException(409, 'analysis_source_changed')
+    if correction:
+        rebuilt = await asyncio.to_thread(read_original_history, parent, saved, phase='DIRECT_REASSIGNED_REPLY')
+        if rebuilt:
+            return _SurvivingReply(row['id'], saved['proof'], survivor[1], rebuilt)
     return _disproven_map_response(tier=tier)
 
 
@@ -1772,10 +1791,11 @@ async def _initial_reply_plan(source, parent, tier):
     """Return (attempted, result). Never repeat a rejected selection on the same read."""
     from analysis_job_progress import check_map_job_owner, map_direct_phase_responses
     from analysis_model_source import MapAcquisitionFailure, supports_recorded_replies
-    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import focused_reply_history, three_replies
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import focused_reply_history, independent_replies, three_replies
     from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history, retained_reply_history
 
-    if not supports_recorded_replies(source) or not focused_reply_history(parent) or map_direct_phase_responses(source, parent):
+    if (not supports_recorded_replies(source) or not (focused_reply_history(parent) or independent_replies(parent))
+            or map_direct_phase_responses(source, parent)):
         return False, None
     await check_map_job_owner()
     _require_model_write_active()
@@ -1786,7 +1806,7 @@ async def _initial_reply_plan(source, parent, tier):
         return False, None
     saved = None
     if not prior['items']:
-        if parent.source_count != 2 and not three_replies(parent):
+        if parent.source_count != 2 and not (three_replies(parent) or independent_replies(parent)):
             return False, None
     else:
         if parent.source_count == 2:
@@ -1993,6 +2013,7 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
             if not re.fullmatch(r'analysis-db-cumulative-v1:[0-9a-f]{64}', snapshot['guard']):
                 raise HTTPException(503, 'analysis_saved_source_unavailable')
             per_phase = False
+            survivor = None
             try:
                 if semantic_source:
                     from analysis_semantic_map import prepare_semantic_map, SemanticMapNoMaterial
@@ -2017,12 +2038,16 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         if (current_row is None and not monthly and watashi_map_plan_allowed(tier)
                                 and snapshot is fresh_snapshot and version == 'karen.v3'):
                             withdrawn = await _retracted_reply_map(model_source, prepared, owner, snapshot, tier)
-                            if withdrawn is not None:
+                            if isinstance(withdrawn, _SurvivingReply):
+                                survivor = withdrawn
+                            elif withdrawn is not None:
                                 return withdrawn
                         acquire = partial(_read_current_history_map, model_source, prepared,
                                           current_row=current_row, monthly=monthly, tier=tier)
-                        per_phase = await _v24_history_uses_per_phase(model_source, prepared)
-                        if not per_phase and map_history_has_split_progress(model_source, prepared):
+                        per_phase = not survivor and await _v24_history_uses_per_phase(model_source, prepared)
+                        if survivor:
+                            artifact, coverage = survivor.result
+                        elif not per_phase and map_history_has_split_progress(model_source, prepared):
                             # This fitting parent overflowed in a later direct phase
                             # on a previous attempt. Start with its verified split,
                             # even if the first leaf was rate limited before admission.
@@ -2100,6 +2125,11 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         if error.status_code >= 500 and paid_only and not await has_watashi_map_plan(owner):
                             return _response(None, monthly=monthly, tier='free')
                         raise
+                if survivor:
+                    if (not previous_disproven or not previous or previous['id'] != survivor.prior_id
+                            or proof != survivor.prior_proofs or not axes or len(axes) != 2):
+                        raise HTTPException(409, 'analysis_source_changed')
+                    axes, proof = [axes[survivor.kept]], [proof[survivor.kept]]
                 # An explicit same-source refresh can expand a literal
                 # excerpt only when the comparison keeps every scene.
                 if force and current_row and not monthly:
