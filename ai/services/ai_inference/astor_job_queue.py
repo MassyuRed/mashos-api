@@ -36,6 +36,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import re
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import datetime, timezone, timedelta
@@ -58,6 +59,18 @@ MAP_MATERIAL_CHANGE_TRIGGERS = frozenset({"emlis_answer", "emotion_history_delet
 MAP_MODEL_RATE_LIMITED = "analysis_model_rate_limited"
 MAP_MODEL_PROVIDER_BUSY = "analysis_model_provider_busy"
 _MAP_PROVIDER_WAIT_ERRORS = frozenset({MAP_MODEL_RATE_LIMITED, MAP_MODEL_PROVIDER_BUSY})
+_MAP_SHORTFALL = 'analysis_shortfall_v1'
+
+
+def valid_map_shortfall_guard(value):
+    return type(value) is str and re.fullmatch(r'analysis-db-cumulative-v1:[0-9a-f]{64}', value) is not None
+
+
+def _clear_map_shortfall(job, patch):
+    # Only for writes conditional on this exact revision. A dirty job already
+    # carries the replacement payload, which the old claim must never rewrite.
+    if job.job_type == 'myprofile_latest_refresh_v1' and _MAP_SHORTFALL in job.payload:
+        patch['payload'] = {k: v for k, v in job.payload.items() if k != _MAP_SHORTFALL}
 
 
 class AstorQueueTemporarilyUnavailable(RuntimeError):
@@ -497,6 +510,7 @@ async def claim_job(
                          finished_at=now_iso, updated_at=now_iso)
         else:
             patch.update(run_after=now_iso, last_error=None, attempts=candidate.attempts + 1)
+        _clear_map_shortfall(candidate, patch)
     resp = await sb_patch(
         f"/rest/v1/{JOBS_TABLE}", json=patch, params=params,
         prefer="return=representation", timeout=8.0)
@@ -691,6 +705,7 @@ async def mark_done_if_unchanged(
     worker_id: Optional[str] = None,
     expected_updated_at: Optional[str] = None,
     claim: Optional[AstorJob] = None,
+    map_shortfall_guard: Optional[str] = None,
 ) -> bool:
     """Mark done only if updated_at matches the expected value.
 
@@ -718,13 +733,28 @@ async def mark_done_if_unchanged(
         "run_after": now_iso,
     }
 
+    if map_shortfall_guard is not None:
+        if (not valid_map_shortfall_guard(map_shortfall_guard) or claim is None
+                or claim.job_type != 'myprofile_latest_refresh_v1'
+                or jk != claim.job_key or jk != 'myprofile_latest_refresh:' + claim.user_id
+                or worker_id != claim.worker_id or expected_updated_at != claim.updated_at
+                or not claim.health_consent_version or type(claim.health_consent_revision) is not int
+                or claim.health_consent_revision < 1):
+            raise MapJobClaimUnavailable('map_shortfall_claim_invalid')
+        params.update(user_id='eq.' + claim.user_id, job_type='eq.' + claim.job_type,
+                      health_consent_version='eq.' + claim.health_consent_version,
+                      health_consent_revision=f'eq.{claim.health_consent_revision}', select='job_key')
+        patch['payload'] = {**claim.payload, _MAP_SHORTFALL: map_shortfall_guard}
+    elif claim is not None and expected_updated_at and expected_updated_at == claim.updated_at:
+        _clear_map_shortfall(claim, patch)
+
     if claim is not None:
         resp = await _patch_claim_settlement(params=params, patch=patch, prefer='return=representation')
     else:
         resp = await sb_patch(f'/rest/v1/{JOBS_TABLE}', json=patch, params=params,
             prefer='return=representation', timeout=8.0)
     if resp.status_code not in (200, 204):
-        logger.error("mark_done_if_unchanged failed: %s %s", resp.status_code, (resp.text or "")[:500])
+        logger.error("mark_done_if_unchanged failed: %s", resp.status_code)
         return False
     if resp.status_code == 204:
         return False
@@ -739,6 +769,7 @@ async def _settle_claim_retry(job: AstorJob, patch: Dict[str, Any], *, now: str)
     # Settle only the revision which ran. A new input (same still-owned claim,
     # different revision) gets its own budget without undoing a replacement claim.
     owner = _settlement_claim_params(job)
+    _clear_map_shortfall(job, patch)
     provider_wait = (job.job_type in MAP_JOB_TYPES and patch.get('status') == 'queued'
                      and patch.get('last_error') == MAP_MODEL_PROVIDER_BUSY)
     if job.attempts >= job.max_attempts and not provider_wait:

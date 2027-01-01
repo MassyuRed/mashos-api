@@ -13,8 +13,20 @@ import api_cron_distribution as cron
 import astor_worker as worker
 import astor_job_queue as queue
 import fcm_push_queue as push_queue
+import health_consent_guard as consent
 
 OWNER = '00000000-0000-0000-0000-000000000001'
+
+
+def _owner_consent(test):
+    import httpx
+
+    async def receipt(name, args, **kwargs):
+        test.assertEqual((name, args), ('emlis_server_health_consent', {'p_user_id': OWNER}))
+        return httpx.Response(200, json=dict(version='test-only', revision=1, granted=True))
+
+    test.enterContext(patch.object(consent, 'sb_post_rpc', receipt))
+    test.addCleanup(consent.reset_owner, consent.bind_owner(OWNER, 'test-only', 1))
 
 
 def response(visible=True, tier='plus'):
@@ -148,8 +160,10 @@ class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):
     """Exercise coalescing and completion through the existing HTTP boundary."""
 
     def setUp(self):
+        _owner_consent(self)
         self.row = dict(job_key='myprofile_latest_refresh:' + OWNER,
             job_type='myprofile_latest_refresh_v1', user_id=OWNER,
+            health_consent_version='test-only', health_consent_revision=1,
             payload={}, status='queued', priority=50, attempts=0,
             max_attempts=8, updated_at='2026-11-08T00:00:00Z')
         self.enterContext(patch.object(queue, 'ensure_supabase_config'))
@@ -228,7 +242,7 @@ class QueueLifecycleTests(unittest.IsolatedAsyncioTestCase):
         import httpx
         self.assertEqual(params['user_id'], f'eq.{OWNER}')
         self.assertEqual(params['job_type'], 'eq.myprofile_latest_refresh_v1')
-        fields = ('status', 'updated_at', 'payload', 'last_error')
+        fields = ('status', 'updated_at', 'payload', 'last_error', 'health_consent_version', 'health_consent_revision')
         self.assertEqual(params['select'], ','.join(fields))
         return httpx.Response(200, json=[{field: self.row.get(field) for field in fields}]
             if self.row else [])
@@ -523,7 +537,11 @@ class CumulativeCompletionNotificationTests(unittest.IsolatedAsyncioTestCase):
 
 class CompletionPushDeliveryTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
+        import httpx
         from uuid import UUID
+        _owner_consent(self)
+        self.preference = self.enterContext(patch.object(worker, 'sb_post_rpc',
+            AsyncMock(return_value=httpx.Response(200, json=True))))
         self.rid = str(UUID(int=101))
         self.payload = dict(recipient_mode='user_ids', recipient_user_ids=[OWNER], actor_user_id=OWNER,
             title='Emlis', body='わたしマップが更新されました', event_type='watashi_map_updated',
@@ -539,6 +557,8 @@ class CompletionPushDeliveryTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(result['status'], 'sent')
         self.read.assert_awaited_once_with(OWNER, limit=1, metadata_only=True)
         self.tokens.assert_awaited_once_with([OWNER])
+        self.preference.assert_awaited_once_with('emlis_push_allowed',
+            {'p_owner': OWNER, 'p_kind': 'watashi_map_updated'}, timeout=5.0)
         self.sender.assert_awaited_once_with(tokens=['synthetic-device-token'], title='Emlis',
             body='わたしマップが更新されました', data=self.payload['data'])
 

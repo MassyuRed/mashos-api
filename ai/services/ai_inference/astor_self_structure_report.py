@@ -24,7 +24,7 @@ import json
 import hashlib
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -3527,6 +3527,7 @@ async def refresh_myprofile_latest_report(
     force: bool = False,
     period_override: _Optional[str] = None,
     report_mode_override: _Optional[str] = None,
+    _on_shortfall: Optional[Callable[[str], None]] = None,
 ) -> _Dict[str, _Any]:
     """Generate + upsert the latest MyProfile report (preview).
 
@@ -3548,6 +3549,21 @@ async def refresh_myprofile_latest_report(
             result = await ensure_map(uid, force=force, paid_only=True)
         except AnalysisMapHistoryCapacityExceeded:
             raise AnalysisMapContentUnavailable(MAP_HISTORY_CAPACITY_EXCEEDED) from None
+        if '_shortfall_guard' in result:
+            from astor_job_queue import valid_map_shortfall_guard
+            guard = result['_shortfall_guard']
+            if (not valid_map_shortfall_guard(guard)
+                    or result.get('skip_reason') != INSUFFICIENT_MAP_INPUT
+                    or result.get('reason') != 'insufficient_input'
+                    or result.get('has_visible_content') is not False
+                    or result.get('map_subscription_tier') not in ('plus', 'premium')
+                    or any(result.get(key) is not None for key in
+                           ('refresh_status', 'report_id', 'content_text', 'meta', 'generated_at'))):
+                raise AnalysisMapContentUnavailable(NO_ACCEPTED_MAP_STRUCTURE)
+            # A claim may persist this marker. Keep it out of the loggable
+            # result shared by direct calls and the older analysis jobs.
+            if _on_shortfall is not None:
+                _on_shortfall(guard)
         if (result.get('reason') == NO_ACCEPTED_MAP_STRUCTURE
                 or (result.get('skip_reason') == INSUFFICIENT_MAP_INPUT
                     and result.get('refresh_status') == 'failed')):

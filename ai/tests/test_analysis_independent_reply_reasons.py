@@ -69,8 +69,35 @@ def test_no_inferred_or_borrowed_explanation(other):
     assert not reader.independent_replies(prepared(LEND, CARRY.split('。')[0] + '。' + other))
 
 
+@pytest.mark.parametrize('same_task', [False, True])
+def test_two_requesters_never_form_one_choice_rule(monkeypatch, same_task):
+    other = CARRY.replace('福山', '本田')
+    if same_task:
+        other = other.replace('運搬', '貸し出し')
+    p = prepared(LEND, other)
+    assert not reader.eligible(p)
+    artifact = _read(monkeypatch, p, [])[0]
+    view = artifact.safe_projection(authenticated_owner_scope=p.frozen.owner_scope)
+    proofs = _saved(artifact)['proof']
+    assert len(proofs) == 2 and len({v['factor'] for v in proofs}) == 2
+    assert all(not v['contrasts'] for v in proofs)
+    for tier in ('plus', 'premium'):
+        graph, text = service.map_projection_for_plan(view, tier)
+        left, right = text.split('\n\n')
+        assert '福山' in left and '倉庫' in left and '本田' not in left
+        assert '本田' in right and '腰' in right and '福山' not in right
+        if same_task:
+            assert left.splitlines()[0] != right.splitlines()[0]
+        assert [n['explanation'] for n in graph['nodes']] == [
+            clause + '。' for line in (LEND, other) for clause in line.split('。') if clause]
+        assert len(graph['edges']) == 2
+    saved = _saved(artifact)
+    assert retained_reply_history(prepared(LEND, other, OTHER), saved)
+    assert not retained_reply_history(prepared(LEND, other.replace('本田', '石川'), OTHER), saved)
+
+
 def test_excludes_different_speakers_corrections_and_new_decisions():
-    assert not reader.independent_replies(prepared(LEND, CARRY.replace('福山', '本田')))
+    assert not reader.independent_replies(prepared(LEND, CARRY.replace('福山', '本田').replace('私は', '兄は')))
     assert not reader.independent_replies(prepared(LEND, CARRY.replace('運搬', '貸し出し')))
     assert not reader.independent_replies(prepared(LEND, CARRY, '機材を買った。'))
     assert not reader.independent_replies(prepared(LEND, CARRY, '前の返事を撤回した。'))

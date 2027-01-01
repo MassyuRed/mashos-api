@@ -2046,6 +2046,16 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                     else:
                         if (current_row is None and not monthly and watashi_map_plan_allowed(tier)
                                 and snapshot is fresh_snapshot and version == 'karen.v3'):
+                            from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import unexplained_pair
+                            if (paid_only and not declined_saved and unexplained_pair(prepared)
+                                    and analysis_primary_structure_reading_mode() == 'free_plus.v1'):
+                                prior = await read_maps(owner, retained=True, retained_latest_only=True)
+                                if tier != prior['subscription_tier'] or tier != snapshot['tier']:
+                                    raise HTTPException(409, 'analysis_source_changed')
+                                if not prior['items'] and not prior.get('prior_disproven') and not prior.get('withheld'):
+                                    await check_map_job_owner()
+                                    return dict(_response(None, tier=tier), reason='insufficient_input',
+                                                skip_reason=INSUFFICIENT_MAP_INPUT, _shortfall_guard=snapshot['guard'])
                             withdrawn = await _retracted_reply_map(model_source, prepared, owner, snapshot, tier)
                             if isinstance(withdrawn, _SurvivingReply):
                                 survivor = withdrawn

@@ -1607,10 +1607,13 @@ async def _aggregate_loop(stop_event) -> None:
                                            revision=claimed.health_consent_revision)
                 await require_consent()
             if claimed.job_type == "myprofile_latest_refresh_v1":
+                shortfall = []
                 res = await _run_map_job(
                     claimed, refresh_myprofile_latest_report,
                     trigger=(claimed.payload or {}).get("trigger") or "worker",
                     force=bool((claimed.payload or {}).get("force", False)),
+                    _on_shortfall=(shortfall.append if claimed.job_key == 'myprofile_latest_refresh:' + claimed.user_id
+                                   else None),
                 )
 
                 status = str((res or {}).get("status") or "")
@@ -1622,6 +1625,7 @@ async def _aggregate_loop(stop_event) -> None:
                         job_key=claimed.job_key,
                         worker_id=worker_id,
                         expected_updated_at=claimed.updated_at, claim=claimed,
+                        **({'map_shortfall_guard': shortfall[0]} if shortfall else {}),
                     )
                     if not done:
                         # The job was updated while running; queue it again for a fresh run.

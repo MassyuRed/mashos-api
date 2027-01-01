@@ -897,6 +897,34 @@ def _explicit_reply(line, *, separate=False):
     return cause, action
 
 
+def unexplained_pair(parent):
+    """Two unrelated requests, both with only an answer or its start time.
+
+    Match the full original, never a failed model attempt or the absence
+    of a parsed reason. Leave any extra clause or related choice to the
+    regular reader. In particular, never discard a single stated reason.
+    """
+    data = _original_replies(parent, 2, 2)
+    if not data or len(data['fields']) != 2:
+        return False
+    tasks = []
+    for field in data['fields']:
+        if field['field_path'] != 'memo':
+            return False
+        match = re.fullmatch(
+            r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏)(?:に|から)'
+            r'([一-龥々ぁ-んァ-ヶー]{2,25})を頼まれた。私は'
+            r'(?:(?:朝|昼|夕方|夜|今日|明日|翌日)から)?(?:引き受けた|断った)。?',
+            field['text'])
+        opening = _opening(field['text'])
+        if (not match or not opening or opening[1] != match[1]
+                or re.search('誰か|代わり|仮に|聞いた|頼まれ|引き受け|断っ|伝聞|条件|理由|らしい|なら|ので|ため',
+                             match[1])):
+            return False
+        tasks.append(opening)
+    return tasks[0][1] != tasks[1][1] and _topic(*tasks) is None and not _candidates(data)
+
+
 def independent_replies(parent):
     """Two separately reasoned decisions. Neither is evidence about the other."""
     data = _original_replies(parent, 2)
@@ -937,12 +965,16 @@ def _independent_rows(data):
                 or text[start:end_of_answer].removesuffix('。') != line.partition('。')[0]):
             return
         rows.append((number, *span))
-    if (len(rows) != 2 or rows[0][2][0] != rows[1][2][0]
-            or _topic(rows[0][2], rows[1][2]) is not None or _candidates(data)):
+    if len(rows) != 2 or _topic(rows[0][2], rows[1][2]) is not None or _candidates(data):
         return
     if any(e['object'] in row[2][1] or _UNCERTAIN.search(e[0]) or re.search('辞退|受諾|保留|断念', e[0])
            for e in other for row in rows):
         return
+    # When the same task comes from different people, its name alone
+    # cannot identify a heading. Carry this distinction with the row so
+    # re-binding a surviving decision uses the same factor as its first read.
+    if rows[0][2][0] != rows[1][2][0] and rows[0][2][1] == rows[1][2][1]:
+        rows = [(i, dict(f, requester_heading=True), *span) for i, f, *span in rows]
     return rows
 
 
@@ -951,6 +983,8 @@ def independent_entry(row, reply):
     asking = field.get('incoming') or dict(field=field['field'], quote=field['text'][:end])
     request = asking['quote'].removesuffix('。')
     title = f'{task}を頼まれたとき'
+    if field.get('requester_heading'):
+        title = f'{who}から{title}'
     line = reply['quote'].removesuffix('。')
     criterion = f'{who}から{task}を頼まれ、' + ('引き受けています。' if accepted else '断っています。')
     visible = dict(scope='in_this_record', title=title, criterion=criterion,
