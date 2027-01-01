@@ -67,6 +67,10 @@ def _read_choices(parent, material, saved, graph, review, members):
     # witness stay ineligible. Evaluate all records, including the new ones.
     entries = ordinary_structure_candidates(parent, material, [], consumed=occupied,
         **admission._ordinary_reading_options('activity_media'))
+    # A standalone sequence ("saw X and then Y") is not evidence of
+    # a choice across two records. Do not pad the map with such scenes.
+    entries = [entry for entry in entries if entry['connection']
+               and entry['visible']['scope'] == 'across_records']
     if saved:
         rank = {proof['factor']: i for i, proof in enumerate(saved['proof'])}
         entries.sort(key=lambda entry: rank.get(entry['factor'], len(rank)))

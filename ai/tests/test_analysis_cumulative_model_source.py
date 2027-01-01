@@ -1376,6 +1376,10 @@ def test_real_sql_fresh_source_normal_commit_and_immutable_month(sql_source, mon
         assert value['meta'] == first['meta'] and value['content_text'] == first['content_text']
         assert value['report_id'] == first['report_id'] and not value['refreshed']
     assert detail['content_json']['watashiMap'] == first['meta']
+    with pytest.raises(HTTPException) as denied:
+        run(service.map_evidence(OWNER, first['report_id'], first['meta']['nodes'][0]['node_ref'], month=monthly['snapshot_month']))
+    assert denied.value.status_code == 403 and denied.value.detail == 'watashi_map_paid_plan_required'
+    assert 'code' not in db.query("update public.profiles set subscription_tier='plus' where id=$1", [OWNER])
     evidence = run(service.map_evidence(OWNER, first['report_id'], first['meta']['nodes'][0]['node_ref'], month=monthly['snapshot_month']))
     assert evidence['items'] and all(x['version_state'] == 'CURRENT' for x in evidence['items'])
     # A later valid rebuild updates current, but never rewrites this month's capture.

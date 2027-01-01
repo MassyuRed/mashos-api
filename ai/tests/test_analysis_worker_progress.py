@@ -19,10 +19,17 @@ def response(status, data):
 class MapProgressTests(unittest.IsolatedAsyncioTestCase):
     def setUp(self):
         old = (datetime.now(timezone.utc) - timedelta(hours=1)).isoformat()
-        self.row = dict(job_key='myprofile_latest_refresh:synthetic', user_id='synthetic',
+        uid = '00000000-0000-4000-8000-000000000001'
+        self.row = dict(job_key='myprofile_latest_refresh:' + uid, user_id=uid,
+            health_consent_version='test-only', health_consent_revision=1,
             job_type='myprofile_latest_refresh_v1', status='running', worker_id='worker-A',
             started_at=old, updated_at=old, attempts=1, max_attempts=8,
             payload={'trigger': 'map_view'}, run_after=old)
+        async def consent(name, args, **kwargs):
+            self.assertEqual((name, args), ('emlis_server_health_consent', {'p_user_id': self.row['user_id']}))
+            return response(200, dict(version='test-only', revision=1, granted=True))
+
+        self.enterContext(patch('health_consent_guard.sb_post_rpc', consent))
         self.job = queue._row_to_job(deepcopy(self.row))
         self.trigger = False
         self.unknown_ack = False
@@ -396,35 +403,24 @@ class MapProgressTests(unittest.IsolatedAsyncioTestCase):
                 settled_at = queue._parse_iso_z(self.row['updated_at'])
                 self.assertEqual((retry_at - settled_at).total_seconds(), 180)
 
-    async def test_snapshot_does_not_dispatch_a_second_map_after_input_refresh_check(self):
-        import analysis_observed_service as observed
+    async def test_retired_snapshot_settles_without_dispatching_another_map(self):
         import astor_worker as worker
 
         self.job.job_type = 'snapshot_generate_v1'
-        self.job.user_id = '00000000-0000-4000-8000-000000000001'
-        self.job.payload = {'scope': 'global', 'requested_at': '2026-11-08T00:00:00Z'}
-        snap = dict(status='ok', internal={'source_hash': 'internal'}, public={'source_hash': 'public'})
-        for checked, trigger, cumulative_enabled, expected in (
-            (True, 'emotion_submit', True, False),
-            (False, 'emotion_submit', True, True),
-            (True, 'emotion_submit', False, True),
-            (True, 'recovery', True, True),
-        ):
-            with self.subTest(checked=checked, trigger=trigger, cumulative_enabled=cumulative_enabled):
-                self.job.payload.update(trigger=trigger, cumulative_refresh_checked=checked)
-                with patch.object(observed, 'observed_enabled', return_value=cumulative_enabled), \
-                        patch.object(worker, '_handle_snapshot_generate_v1', AsyncMock(return_value=snap)), \
-                        patch.object(worker, '_run_worker_maintenance', AsyncMock()), \
+        self.assertIn(self.job.job_type, worker.RETIRED_BACKGROUND_JOBS)
+        for checked in (True, False):
+            with self.subTest(checked=checked):
+                self.job.payload = dict(scope='global', trigger='emotion_submit', cumulative_refresh_checked=checked)
+                with patch.object(worker, '_run_worker_maintenance', AsyncMock()), \
                         patch.object(worker, 'fetch_next_queued_job',
                                      AsyncMock(side_effect=[self.job, asyncio.CancelledError()])), \
                         patch.object(worker, 'claim_job', AsyncMock(return_value=self.job)), \
-                        patch.object(worker, 'mark_done_if_unchanged', AsyncMock(return_value=True)), \
+                        patch.object(worker, 'mark_done_if_unchanged', AsyncMock(return_value=True)) as done, \
                         patch.object(worker, 'enqueue_job', AsyncMock()) as enqueue:
                     with self.assertRaises(asyncio.CancelledError):
                         await worker._aggregate_loop(asyncio.Event())
-                job_types = [call.kwargs['job_type'] for call in enqueue.await_args_list]
-                self.assertEqual('analyze_self_structure_standard_v1' in job_types, expected)
-                self.assertEqual(job_types.count('snapshot_generate_v1'), 2)
+                done.assert_awaited_once()
+                enqueue.assert_not_awaited()
 
 
 class WorkerPostgrestPollTests(unittest.IsolatedAsyncioTestCase):
