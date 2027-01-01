@@ -72,6 +72,8 @@ def _read_choices(parent, material, saved, graph, review, members):
     entries = [entry for entry in entries if entry['connection']
                and entry['visible']['scope'] == 'across_records']
     from .recorded_reply_sequence import reply_comparisons
+    if review['original_history']['provider_phase'] == 'DIRECT_SINGLE_REPLY':
+        entries = []
     entries.extend(reply_comparisons(material, occupied))
     if saved:
         rank = {proof['factor']: i for i, proof in enumerate(saved['proof'])}

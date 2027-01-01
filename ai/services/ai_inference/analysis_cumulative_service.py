@@ -1730,9 +1730,20 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
                 or getattr(parent, 'map_correction_sources_json', None)):
             return result
         projection = artifact.safe_projection(authenticated_owner_scope=parent.frozen.owner_scope)
-        if _plan_structures(projection) != []:
+        axes = _plan_structures(projection)
+        if axes == []:
+            phase = 'DIRECT_NO_STRUCTURE'
+        elif (len(parent.frozen.members) == 2 and axes and len(axes) == 1
+                and axes[0]['scope'] == 'in_this_record' and not projection['edges']):
+            # Do not let one isolated reply preempt its verified counterpart.
+            # Require both full passages and exactly the same request. Any
+            # existing comparison, separate scene or prior proof takes priority.
+            from cocolon_meaning_experience_engine.cores.analysis.recorded_reply_sequence import reply_comparisons
+            if not list(reply_comparisons(json.loads(parent.material_json), set())):
+                return result
+            phase = 'DIRECT_SINGLE_REPLY'
+        else:
             return result
-        phase = 'DIRECT_NO_STRUCTURE'
 
     def unchanged():
         if failure is not None:
@@ -1748,6 +1759,8 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
     if prior.get('prior_disproven') or prior.get('withheld'):
         return unchanged()
     saved = None
+    if prior['items'] and phase == 'DIRECT_SINGLE_REPLY':
+        return unchanged()
     if prior['items']:
         # Bind the earlier witness to the authenticated, retained artifact.
         # Fetch only private checksums/identifiers, never the previous prose.

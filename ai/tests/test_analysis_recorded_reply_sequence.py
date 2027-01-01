@@ -133,3 +133,30 @@ def test_requested_action_must_also_match_for_a_delivered_refusal():
     assert _read(sent)[0] == _read(given)[0] and not _read(sent)[1]
     assert _read(sent.replace('描いて', '撮って'))[0] != _read(given)[0]
     assert _read(sent.replace('送った', '送ろうかと思った')) is None
+
+
+def test_complete_pair_precedes_an_isolated_scene_but_not_an_existing_link(monkeypatch):
+    from test_analysis_named_contacts import _prepare
+
+    parent = _prepare([(YES, ''), (NO, '')])
+    view = dict(wire_kind='watashi.map.v3', edges=[], overview=dict(primary_structures=[
+        dict(scope='in_this_record', criterion='断ったときの事情。', title='断った理由',
+             description='断ったときの事情。先約がありました。')]))
+    from unittest.mock import Mock
+    original = (Mock(safe_projection=Mock(return_value=view)), {})
+    monkeypatch.setattr(service, 'observed_mode', lambda: 'development')
+    monkeypatch.setattr(service, '_semantic_history_map', AsyncMock(return_value=original))
+    monkeypatch.setattr(service, 'read_maps', AsyncMock(return_value={'subscription_tier':'plus','items':[]}))
+
+    def acquire():
+        return asyncio.run(service._read_current_history_map(object(), parent, per_phase=False,
+            current_row=None, monthly=False, tier='plus'))
+
+    result, coverage = acquire()
+    assert coverage['mapped_count'] == 2
+    assert result.private_evidence()['graph']['meaning_review']['original_history']['provider_phase'] == 'DIRECT_SINGLE_REPLY'
+    view['edges'].append({'edge_ref':'e1'})
+    assert acquire() is original
+    view['edges'].clear()
+    parent = _prepare([(YES, ''), (NO.replace('同僚', '先生'), '')])
+    assert acquire() is original

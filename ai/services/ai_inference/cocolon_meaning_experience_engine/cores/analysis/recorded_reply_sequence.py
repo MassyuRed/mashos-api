@@ -80,16 +80,16 @@ def _request(text):
 # intervening circumstances are *not* classified into a list of reasons.
 _JOIN = re.compile(r'(?:ので|ため|って|いて|して|きて|みて|くて|なく|れず|らず|られず|ず|'
                    r'知って|知り|分かり|わかり|聞き|思い|なり|痛み|思うと|不安で|心配で|気味で|'
-                   r'重なり|決まり|やめて|見て|けて|めて|せて|べて|合わず|でいて)$')
+                   r'重なり|決まり|やめて|見て|けて|めて|せて|べて|合わず|でいて|で)$')
 # Do not treat an unrecognised subject as the owner. Time expressions,
 # schedules and states can be topics but cannot themselves give a reply.
 _NON_AGENT = re.compile(
     r'(?:予定|予約|日程|都合|先約|用事|仕事|約束|時間|休み|希望|期限|締め切り|'
-    r'日|朝|夜|週末|週|月|時|昼間|午前|午後|夕方|[ヶか]月|'
+    r'日|朝|夜|週末|週|月|年|時|昼間|午前|午後|夕方|[ヶか]月|開始|終了|開演|開店|閉店|開催|話|'
     r'こと|の|自信|体調|気持ち|余裕|方法|本|声|頭|喉|膝|腰|気|試験|模試)$')
 
 
-def _same_voice(clause):
+def _same_voice(clause, task):
     if not clause or len(clause) > 72 or _CHANGE.search(clause):
         return False
     fragments = clause.split('、')
@@ -107,6 +107,11 @@ def _same_voice(clause):
         bound = re.sub(r'^(?:私|僕|俺|自分)も', '', _SELF.sub('', fragment))
         bound = bound.replace('子ども', '子供').replace('でも', 'で').replace('ても', 'て')
         nouns = re.findall(r'([^、はがも]+)[はがも]', bound)
+        # A thing named in the request can itself be the topic of a
+        # passive reported fact. Never admit it as the subject of a choice.
+        if (len(nouns) == 1 and len(nouns[0]) >= 1 and nouns[0] in task
+                and re.fullmatch(r'[^はがも]+は[^はがも]+(?:てある|である|になっている|にある)と(?:知って|聞いて)', fragment)):
+            continue
         if not all(_NON_AGENT.search(noun) for noun in nouns):
             return False
     return True
@@ -125,7 +130,9 @@ def _read(text):
         return
     who, task, kind = event
     if (re.search(r'は|が|の話|だった|から|私に|[をと]$', who)
-            or kind != '動作' and re.search(r'は|が|に|から|を|頼|返事|断っ|引き受け', task)):
+            or kind != '動作' and (
+                re.search(r'は|が|に|から|頼|返事|断っ|引き受け', task)
+                or 'を' in task and not re.fullmatch(r'[^を]+を[^を]+(?:係|当番|役|仕事|作業)', task))):
         return
     waiting = _SELF.sub('', waiting).removeprefix('その日は')
     answer = _SELF.sub('', later[when.end():])
@@ -140,7 +147,7 @@ def _read(text):
         context = context.rsplit('、', 1)[0]
     context = context.removesuffix('、今回は')
     before = before.removesuffix('その日は').rstrip('、').removesuffix('、いったん')
-    if (before and not _same_voice(before)) or not _same_voice(context):
+    if (before and not _same_voice(before, task)) or not _same_voice(context, task):
         return
     kind_key = '交代' if kind.startswith('代わって') else kind
     return (who, task, kind_key), '引き受け' in action[0], later
