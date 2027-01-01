@@ -471,6 +471,17 @@ def receive(text, source, request):
         # what they actually did together. Check the shared clause.
         if joint and joint[1] not in visible[_TOGETHER.search(visible).end():] and joint[1] not in lead[2]:
             ungrounded = True
+    # The order of the two clauses does not turn hesitation into a
+    # reason for joy, or establish that the writer actually invited anyone.
+    if (not action and not denial and authored == memo and memo.rstrip('。').count('。') == 1
+            and levels == {'喜び': 'medium'} and not re.search('とは限|ではな|わけで|[？?]', visible)):
+        focus = _point(memo)
+        lead = focus and _lead_in(memo, focus)
+        if lead and _ROUTINE.match(focus) and _TOGETHER.search(focus):
+            account = visible.partition('Emlis')[0]
+            if (re.search(r'(?:ためら|迷)[^。！？]{0,18}(?:からこそ|おかげで|からだ|あったから|たから)', account)
+                    or re.search(r'(?:誘う|声をかける)(?:時|とき)に(?:は)?(?:感じた|少し|ちょっと)?(?:ためら|迷)', account)):
+                ungrounded = True
     # Two entries are observations at two points, not evidence of an
     # uninterrupted stretch or an end date for the earlier experience.
     past = source.get('past_user_records') or []

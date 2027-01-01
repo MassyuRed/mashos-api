@@ -62,3 +62,23 @@ def test_wish_is_not_a_second_personal_goal():
     draft = '二人で歌えたらうれしいのですね。出場が決まっていない中でも、調和を大切にしたいという願いを感じました。'
     body = respectful_observation(draft, diary(memo), initial=True)
     assert '出場はまだ決まっていない' in body and '調和' not in body
+
+
+@pytest.mark.parametrize('draft', [
+    '声をかけるときに感じたためらいがあったからこそ、いつも通りに二人で過ごせたことがうれしかったのですね。',
+    '誘うときには少しためらいもあり、いつも通り二人で取り組めて嬉しかったのですね。',
+])
+def test_hesitation_is_not_proof_of_initiation_or_cause(draft):
+    memo = '美術室で声をかけるのを少しためらった。いつも通り二人で切り絵を作れたことがうれしかった。'
+    old = '美術室で練習した。一人で切り絵を作れたことがうれしかった。'
+    result = respectful_observation(draft, with_history(memo, old), initial=True)
+    assert 'からこそ' not in result and '誘うとき' not in result and '一人で切り絵' in result
+    assert '声をかけるのを少しためらったあと' in result
+
+
+@pytest.mark.parametrize('person', ['大切な人', '特別な方', '大事にしている相手'])
+def test_two_participants_do_not_establish_a_relationship(person):
+    memo = '二人でいつもどおり演奏できたらうれしい。まだ公演は決まっていない。'
+    draft = f'公演はまだ決まっていないけれど、{person}と演奏できたらいいと願っているのですね。'
+    body = respectful_observation(draft, diary(memo), initial=True)
+    assert '公演はまだ決まっていない' in body and '二人でいつもどおり演奏できたら' in body and person not in body
