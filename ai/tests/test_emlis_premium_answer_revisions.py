@@ -85,7 +85,8 @@ def test_check_the_actual_choice_verb(earlier):
 
 
 @pytest.mark.parametrize('correction', [
-    '買ったのは私ではなく兄だったからです。', '買ったのは私の兄でした。', '買ってはいません。',
+    '買ったのは私ではなく兄だったからです。', '買ったのは私の兄だったからです。', '買ってはいないからです。',
+    '買ったのは私の兄でした。', '買ってはいません。',
 ])
 @pytest.mark.parametrize('other_item', ['', '収納箱を'])
 def test_contradictory_answers_survive_without_an_unwarranted_comparison(mapped_thread, other_item, correction):
@@ -94,7 +95,12 @@ def test_contradictory_answers_survive_without_an_unwarranted_comparison(mapped_
     insert(current, '0 seconds', HISTORY + '褒められたのに、嬉しくなかった。誘われたのに、悲しかった。',
            f'私は{TARGET}を買いました。', '平穏')
     state = run(service.start(owner, current))
-    answers = [other_item + correction, f'{POSITIVE}ので、私は{TARGET}を買いました。']
+    # Explanatory answers leave another open question. A direct
+    # correction can end the exchange before any reason is supplied.
+    answers = [other_item + correction]
+    if correction.endswith('からです。'):
+        answers.append(f'{POSITIVE}ので、私は{TARGET}を買いました。')
+    compare = bool(other_item) and len(answers) == 2
     for i, answer in enumerate(answers):
         if i:
             assert state['state'] == 'AWAITING_CONTINUE'
@@ -103,13 +109,13 @@ def test_contradictory_answers_survive_without_an_unwarranted_comparison(mapped_
         assert state['pending_question'] and not calls
         state = run(service.answer(owner, state['thread_id'], question_id=state['pending_question']['question_id'],
             expected_revision=state['revision'], idempotency_key=f'answer-revision-{i}', answer_text=answer))
-    assert state['state'] == 'COMPLETED' and state['issued_count'] == 2
+    assert state['state'] == 'COMPLETED' and state['issued_count'] == len(answers)
     assert run(service.get(owner, current)) == state
     assert [row['text'] for row in state['timeline'] if row['kind'] == 'ANSWER'] == answers
     text = state['current_observation']['text']
-    assert (ANSWER_MAP_LINE in text) == bool(other_item)
+    assert (ANSWER_MAP_LINE in text) == compare
     assert '不安' in text and '平穏' in text
     saved = run(service.store.read(owner, input_id=current))
     payload, = [event['payload'] for event in saved['events'] if event['kind'] == 'OBSERVATION']
-    assert ('watashi_map_reception' in payload) == bool(other_item)
+    assert ('watashi_map_reception' in payload) == compare
     assert len(calls) == 1

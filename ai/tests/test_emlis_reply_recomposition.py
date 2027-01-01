@@ -101,3 +101,34 @@ def test_no_retry_for_a_binding_conflict_or_a_different_role():
         emotions(req, '喜び', '不安'), emotions(req, '悲しみ'),
     ):
         assert not recompose(unsupported, 'empty_reply')
+
+
+def test_rejected_speculation_requires_the_writers_own_contrast():
+    from test_emlis_ordinary_scene import diary
+
+    def paired(memo, event='娘とカードで遊んだ。'):
+        req = diary(memo, event, history=True, strength='strong')
+        old = diary('楽しい。', 'カードの絵を描いた。')
+        writer, source = json.loads(req.writer_material_json), json.loads(req.material_json)
+        writer['source_context_version'] = 'bound_field_and_answer_context.v1'
+        writer['records'][1] = dict(json.loads(old.writer_material_json)['records'][0], scope='PAST_RECORD')
+        source['past_user_records'][0]['original'] = json.loads(old.material_json)['current']
+        return replace(req, material_json=json.dumps(source), writer_material_json=json.dumps(writer),
+                       recover_question_in_final_reply=True)
+
+    memo = 'まさか帰り際にもう一度遊ぼうと誘われるとは！　私は見学のつもりだったのに、私のほうが夢中になった。'
+    req = paired(memo)
+    answer = recompose(req, 'question_ending')
+    assert '「もう一度遊ぼう」と誘われた' in answer and '「私のほうが夢中になった」' in answer
+    assert '娘' not in answer and 'カード' not in answer and '盛り上が' not in answer
+    result = NaturalReply(answer, 'test', req.source_prefix_ref)
+    assert validate_reply(result, req, check_initial_availability=True, check_pre_question=True) == result
+    for change in (memo.replace('私のほう', '娘のほう'), memo.replace('誘われる', '誘われなかった'),
+                   memo + 'これは夢の中。', '弟が「' + memo + '」と言った。'):
+        assert recompose(paired(change), 'question_ending') is None
+    for changed in (replace(req, eius_reread=True), replace(req, brief_free_turn=True),
+                    replace(req, writer_material_json=paired(memo + '訂正。').writer_material_json),
+                    replace(req, eius_record_ids=('different',)), replace(req, eius_context_json='{}')):
+        assert not recompose(changed, 'question_ending')
+    assert not recompose(req, 'question_marker')
+    assert not recompose(paired(memo, '誰にも誘われていない。'), 'question_ending')
