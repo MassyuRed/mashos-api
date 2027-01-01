@@ -92,7 +92,17 @@ def test_only_the_exact_activity_and_setting_can_supply_a_contrast(monkeypatch, 
             records[i][key] = previous
     assert receive(binding=result["binding"]) == result["binding"]
     state["tier"] = "plus"
-    assert not receive() and not receive(binding=result["binding"])
+    # Reopening the verified, saved Premium reply is distinct from asking
+    # for a new comparison after changing plans. Each source still matters.
+    assert receive() is None
+    assert receive(binding=result["binding"]) == result["binding"]
+    for i in (index, other, -1):
+        for key, value in (("memo", "別の理由です。"), ("memo_action", "書きませんでした。"),
+                           ("category", ["別"]), ("is_secret", True), ("user_id", str(UUID(int=2)))):
+            previous = records[i][key]
+            records[i][key] = value
+            assert receive(binding=result["binding"]) is None
+            records[i][key] = previous
     state["tier"] = "premium"
     state["report"]["generated_at"] = current["created_at"]
     assert not receive() and not receive(binding=result["binding"])

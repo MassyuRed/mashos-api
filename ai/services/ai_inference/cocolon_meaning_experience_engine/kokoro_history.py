@@ -1,0 +1,161 @@
+"""A dated concern shared by the admitted writer history and the optional chart."""
+from __future__ import annotations
+
+from dataclasses import replace
+import json
+import re
+
+from publish_governance import JST, parse_iso_utc
+
+from .diary_alignment import _GUARD
+from .diary_evidence import _UNSAFE_TEXT
+from .emotion_observation import STRENGTH_SCORE
+from .natural_reply import NaturalReplyError, SOURCE_CONTEXT_VERSION, validate_reply
+from .natural_reply_cognition import _DAY_OFFSET, _NOUN_PHRASE, source_context_allows_finite_hints
+from .observation_setting import _single_setting
+
+
+# A complete first-person expression, never a keyword shared by the two
+# entries. The date modifies the named subject, not the time of recording.
+_CONCERN = re.compile(
+    r'(?:(?:私|わたし|僕|ぼく|自分)は[、，,]?)?'
+    r'(?P<day>明後日|明日|今日)の'
+    rf'(?P<subject>{_NOUN_PHRASE})(?P<question>が|(?:で|に|までに|を)[、，,]?'
+    r'(?:ちゃんと|うまく|上手く|きちんと|無事に|一人で|ひとりで)?'
+    rf'(?:{_NOUN_PHRASE}を)?'
+    rf'(?:話せる|答えられる|伝えられる|(?:{_NOUN_PHRASE})?できる|'
+    r'間に合う|終えられる|終わる|行ける|受かる|弾ける|会える|着ける)か(?:どうか)?)'
+    r'[、，,]?(?P<degree>少し|ちょっと|とても|かなり|すごく)?(?P<feeling>不安|心配)(?:だ|です)?[。．.]?')
+
+
+# These are separate completed actions. Neither arrival nor preparation
+# states a cause, even if both entries name the same upcoming event.
+_ACTION = re.compile(
+    rf'{_NOUN_PHRASE}(?:に(?:着いた|到着した|入った|向かった|行った)|'
+    r'を(?:仕上げた|読んだ|見直した|確認した|用意した|練習した|準備した|印刷した|まとめた))')
+_CAUSE = re.compile(r'(?:ことで|ために|からこそ|につれて|ことでしょう|せいで|おかげで|きっかけ|近づくほど|に伴い|によって|ので、)')
+
+
+def _read(original, view, selection):
+    fields = view.get('active_fields') or []
+    strength = selection.get('不安')
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    if action and (not _ACTION.fullmatch(action) or _GUARD.search(action) or _UNSAFE_TEXT.search(action)
+                   or not source_context_allows_finite_hints(action)):
+        return None
+    expected = ['memo', 'memo_action'] if action else ['memo']
+    if (strength not in STRENGTH_SCORE or len(selection) != 1 or original.get('emotions') != ['不安']
+            or original.get('emotion_details') != [{'type': '不安', 'strength': strength}]
+            or [f.get('field_path') for f in fields] != expected
+            or any(f.get('source_role') != 'ORIGINAL_INPUT' or f.get('text') != original.get(f['field_path'])
+                   for f in fields) or view.get('active_state') != 'RESOLVED'
+            or any(view.get(k) for k in ('source_updates', 'annotations', 'conflicts', 'unknowns'))
+            or any((view.get('metadata') or {}).get(k) != original.get(k)
+                   for k in ('created_at', 'category', 'emotions', 'emotion_details'))):
+        return None
+    memo = (original.get('memo') or '').strip()
+    if _GUARD.search(memo) or _UNSAFE_TEXT.search(memo) or not source_context_allows_finite_hints(memo):
+        return None
+    concern = _CONCERN.fullmatch(memo)
+    if concern and concern['degree']:
+        stated = 'weak' if concern['degree'] in ('少し', 'ちょっと') else 'strong'
+        if stated != strength:
+            return None
+    return concern
+
+
+def _arrival(original):
+    action = (original.get('memo_action') or '').strip().removesuffix('。')
+    return action + 'のですね。' if action else ''
+
+
+def separate_action(material, candidate):
+    """The base must remain sound even when the optional source disappears."""
+    if (not _CAUSE.search(candidate.text) or not material.writer_material_json
+            or material.eius_context_json or material.eius_reread):
+        return candidate
+    source = json.loads(material.material_json)
+    writer = json.loads(material.writer_material_json)
+    views = writer.get('records') or []
+    current = source['current']
+    if (not current.get('memo_action') or writer.get('source_context_version') != SOURCE_CONTEXT_VERSION
+            or [v.get('scope') for v in views] != ['CURRENT_INPUT', 'PAST_RECORD']
+            or any(source.get(k) for k in ('user_frame_feedback', 'response_purpose', 'current_answers',
+                                           'interpretation_corrections'))):
+        return candidate
+    details = current.get('emotion_details') or []
+    if len(details) != 1 or not isinstance(details[0], dict):
+        return candidate
+    strength = details[0].get('strength')
+    now = _read(current, views[0], {'不安': strength})
+    if not now:
+        return candidate
+    degree = now['degree'] or {'weak': '少し', 'medium': '', 'strong': 'とても'}[strength]
+    subject = now['day'] + 'の' + now['subject'] + now['question']
+    text = _arrival(current) + f'{subject}、{degree}{now["feeling"]}なのですね。'
+    try:
+        return validate_reply(replace(candidate, text=text), material, check_initial_availability=True)
+    except NaturalReplyError:
+        return candidate
+
+
+def dated_concern(evidence, chart, material, candidate):
+    """Reword only the optional display. Never replace the base or its guards."""
+    if (not material.writer_material_json or material.eius_context_json or material.eius_reread
+            or chart.get('previous_day_id') or material.eius_record_ids != (chart.get('source_id'),)):
+        return evidence
+    writer = json.loads(material.writer_material_json)
+    source = json.loads(material.material_json)
+    views = writer.get('records') or []
+    if (writer.get('source_context_version') != SOURCE_CONTEXT_VERSION
+            or [v.get('scope') for v in views] != ['CURRENT_INPUT', 'PAST_RECORD']
+            or any(source.get(k) for k in ('user_frame_feedback', 'response_purpose', 'current_answers',
+                                           'interpretation_corrections'))):
+        return evidence
+    old = next((row for row in source['past_user_records'] if row['input_id'] == chart['source_id']), None)
+    if not old or old.get('answers') or old.get('interpretation_corrections'):
+        return evidence
+    current, prior = source['current'], old['original']
+    now = _read(current, views[0], chart['current'])
+    before = _read(prior, views[1], chart['previous'])
+    if not now or not before:
+        return evidence
+
+    # Do not present two independently named concerns as a progression.
+    at, then = (parse_iso_utc(row.get('created_at')) for row in (current, prior))
+    if not then or not at or then >= at:
+        return None
+    elapsed = (at.astimezone(JST).date() - then.astimezone(JST).date()).days
+    if (elapsed != (0 if chart['same_day'] else 1)
+            or _DAY_OFFSET[before['day']] != elapsed + _DAY_OFFSET[now['day']]
+            or not _single_setting(current) or _single_setting(current) != _single_setting(prior)
+            or before['subject'] != now['subject']
+            or re.sub('[、，,]', '', before['question']) != re.sub('[、，,]', '', now['question'])):
+        return None
+
+    subject = now['day'] + 'の' + now['subject']
+    topic = subject + ('のことを、' if now['question'] == 'が' else now['question'] + '、')
+    when = '同じ日の前の記録' if chart['same_day'] else '前日の記録'
+    opening = f'{topic}{when}でも気にかけていらっしゃいましたね。'
+    delta = STRENGTH_SCORE[chart['current']['不安']] - STRENGTH_SCORE[chart['previous']['不安']]
+    if delta > 0:
+        text = opening + ('今回はそのときよりも強い不安が伝わってきます。' if now['feeling'] == '不安'
+                          else '今回はそのときよりも、心配なお気持ちが強く伝わってきます。')
+    elif delta < 0:
+        text = opening + f'そのときほど強くはなくても、今回も{now["feeling"]}なのですね。'
+    else:
+        degree = now['degree'] or ''
+        text = f'{subject}{now["question"]}、{when}と同じように、今回も{degree}{now["feeling"]}なのですね。'
+    if action := _arrival(current):
+        if delta > 0:
+            text = (f'{subject}{now["question"]}、{when}にもあった{now["feeling"]}が、'
+                    '今回はいっそう強く伝わってきます。')
+        text = action + text
+    call = material.recipient_display_name_call
+    if call and candidate.text.startswith(call + '、'):
+        text = call + '、\n' + text
+    try:
+        received = validate_reply(replace(candidate, text=text), material, check_initial_availability=True)
+    except NaturalReplyError:
+        return None
+    return dict(evidence, selection_reply=received.text)

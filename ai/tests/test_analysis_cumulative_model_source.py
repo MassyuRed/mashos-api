@@ -1853,7 +1853,8 @@ def test_background_disabled_queue_or_read_only_never_queues(monkeypatch, mode, 
     enqueue.assert_not_awaited()
 
 @pytest.mark.parametrize('tier', ['plus','premium'])
-@pytest.mark.parametrize('fresh', ['emotions','deep_insight_questions','emlis_thread_events',None,
+@pytest.mark.parametrize('fresh', ['emotions','deep_insight_questions','emlis_thread_events',
+                                    'thread_correction','analysis_map_interpretation_corrections',None,
                                     'equal','future','foreign','invalid','technical'])
 def test_new_material_after_unaccepted_map_can_restore_a_missed_refresh(monkeypatch, tier, fresh):
     """A previous insufficient result is not a judgement on subsequently saved records."""
@@ -1872,10 +1873,14 @@ def test_new_material_after_unaccepted_map_can_restore_a_missed_refresh(monkeypa
             return httpx.Response(200, json=[job])
         calls.append(table)
         clock = dict(emotions='created_at', deep_insight_questions='answered_at',
-                     emlis_thread_events='recorded_at')[table]
+                     emlis_thread_events='recorded_at', analysis_map_interpretation_corrections='recorded_at')[table]
         assert params['limit'] == '1'
         if table == 'emlis_thread_events':
-            assert params['emlis_input_threads.user_id'] == owner and params['kind'] == 'eq.ANSWER'
+            assert params['emlis_input_threads.user_id'] == owner
+            if params['kind'] == 'eq.OPERATION':
+                assert params['payload->>stage'] == 'eq.INTERPRETATION_CORRECTION'
+            else:
+                assert params['kind'] == 'eq.ANSWER' and 'payload->>stage' not in params
             assert params['select'] == clock + ',emlis_input_threads!emlis_thread_events_thread_id_fkey!inner(user_id)'
         else:
             assert params['user_id'] == owner and params['select'] == clock + ',user_id'
@@ -1883,7 +1888,8 @@ def test_new_material_after_unaccepted_map_can_restore_a_missed_refresh(monkeypa
         assert params['and'].startswith(f'({clock}.gt.{since.isoformat()},{clock}.lt.')
         if fresh == 'technical':
             return httpx.Response(503)
-        if table != fresh and not (table == 'emotions' and fresh in ('equal','foreign','future','invalid')):
+        source = 'thread_correction' if params.get('kind') == 'eq.OPERATION' else table
+        if source != fresh and not (table == 'emotions' and fresh in ('equal','foreign','future','invalid')):
             return httpx.Response(200, json=[])
         instant = {'equal': finished, 'future': now + timedelta(days=1)}.get(fresh, now - timedelta(minutes=3))
         if table == 'emotions':
@@ -1905,7 +1911,8 @@ def test_new_material_after_unaccepted_map_can_restore_a_missed_refresh(monkeypa
     # Reading the indicator or polling a completed attempt must not touch the input tables.
     assert asyncio.run(service.map_refresh_status(OWNER, include_analysis_outcome=True)) == service.NO_ACCEPTED_MAP_STRUCTURE
     assert not calls
-    expected = fresh in ('emotions','emlis_thread_events','deep_insight_questions')
+    expected = fresh in ('emotions','emlis_thread_events','deep_insight_questions',
+                         'thread_correction','analysis_map_interpretation_corrections')
     assert asyncio.run(service.request_map_refresh(OWNER)) == ('queued' if expected else 'failed')
     if expected:
         enqueue.assert_awaited_once()
@@ -1920,12 +1927,13 @@ def test_new_material_after_unaccepted_map_can_restore_a_missed_refresh(monkeypa
     assert enqueue.await_count == int(expected) and len(calls) == count
 
 @pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('failure', [service.NO_ACCEPTED_MAP_STRUCTURE, service.MAP_HISTORY_CAPACITY_EXCEEDED])
 @pytest.mark.parametrize('material', ['emotions', 'deep_insight_questions', 'emlis_thread_events'])
 @pytest.mark.parametrize('when,expected', [
     ('before', False), ('during', True), ('after', True),
     ('unknown_start', False), ('reversed', False), ('bad_time', False),
 ])
-def test_map_view_recovers_a_save_during_failed_analysis(monkeypatch, tier, material, when, expected):
+def test_map_view_recovers_a_save_during_failed_analysis(monkeypatch, tier, failure, material, when, expected):
     """The worker can miss an input written between its snapshot and a terminal rejection."""
     from datetime import datetime, timezone, timedelta
     now = datetime.now(timezone.utc)
@@ -1936,7 +1944,7 @@ def test_map_view_recovers_a_save_during_failed_analysis(monkeypatch, tier, mate
     started_at = {'unknown_start': None, 'bad_time': 'yesterday',
                   'reversed': now.isoformat()}.get(when, start.isoformat())
     job = dict(status='failed', job_type='myprofile_latest_refresh_v1',
-               last_error=service.NO_ACCEPTED_MAP_STRUCTURE, started_at=started_at, finished_at=end.isoformat())
+               last_error=failure, started_at=started_at, finished_at=end.isoformat())
 
     async def read(path, *, params, **kwargs):
         table = path.rsplit('/', 1)[1]

@@ -2093,7 +2093,7 @@ async def _new_map_material_after(owner, end, *, started_at=None):
     if began is not None and began < after:
         after = began
 
-    async def changed(table, clock):
+    async def changed(table, clock, *, thread_correction=False):
         via_thread = table == 'emlis_thread_events'
         naive = table == 'emotions'
         owner_key = 'emlis_input_threads.user_id' if via_thread else 'user_id'
@@ -2103,7 +2103,13 @@ async def _new_map_material_after(owner, end, *, started_at=None):
         params = {'select': clock + ',' + identity, owner_key: 'eq.' + owner, 'limit': '1',
                   'and': f'({clock}.gt.{start},{clock}.lt.{stop})'}
         if via_thread:
-            params['kind'] = 'eq.ANSWER'
+            # Only saved interpretation corrections belong to the map.
+            # A retry, a skip or any other thread operation adds no answer.
+            if thread_correction:
+                params['kind'] = 'eq.OPERATION'
+                params['payload->>stage'] = 'eq.INTERPRETATION_CORRECTION'
+            else:
+                params['kind'] = 'eq.ANSWER'
         try:
             reply = await sb_get('/rest/v1/' + table, params=params, timeout=2.0, read_retry_count=0)
             rows = reply.json() if reply.status_code == 200 else None
@@ -2117,7 +2123,9 @@ async def _new_map_material_after(owner, end, *, started_at=None):
 
     return any(await asyncio.gather(changed('emotions', 'created_at'),
                                     changed('deep_insight_questions', 'answered_at'),
-                                    changed('emlis_thread_events', 'recorded_at')))
+                                    changed('emlis_thread_events', 'recorded_at'),
+                                    changed('emlis_thread_events', 'recorded_at', thread_correction=True),
+                                    changed('analysis_map_interpretation_corrections', 'recorded_at')))
 
 
 async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_analysis_outcome=False):
@@ -2149,8 +2157,10 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
                 if for_automatic_refresh:
                     if reason not in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
                         return None
-                    if reason == NO_ACCEPTED_MAP_STRUCTURE and await _new_map_material_after(
-                            owner, row.get('finished_at'), started_at=row.get('started_at')):
+                    # A capacity decision also belongs to one snapshot. After
+                    # a change during Free, the paid view can be the first
+                    # opportunity to request a fresh, fully bounded check.
+                    if await _new_map_material_after(owner, row.get('finished_at'), started_at=row.get('started_at')):
                         return None
             if status in {'queued', 'running', 'failed'}:
                 return status

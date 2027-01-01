@@ -1512,7 +1512,7 @@ class EmlisThreadService:
 
     async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None,
                                       previous_day_id=None, viewing_history=False, selection_reply_memo=None,
-                                      matching_only=False, current_reply=None, reply_history=()):
+                                      matching_only=False, current_reply=None, reply_history=(), initial=None):
         if self.kokoro_comparison_source is None or (snapshot['tier'] not in _KOKORO_REPLY_TIERS and not (
                 viewing_history and source_id and _verified_saved_tier(snapshot) in _KOKORO_REPLY_TIERS)):
             return None
@@ -1595,6 +1595,10 @@ class EmlisThreadService:
                     if received:
                         evidence['selection_reply'] = received
                         break
+                if initial and not evidence.get('selection_reply') and original.get('emotions') == ['不安']:
+                    from cocolon_meaning_experience_engine.kokoro_history import dated_concern
+
+                    return dated_concern(evidence, comparison, *initial)
             return evidence
         return None
 
@@ -3010,6 +3014,11 @@ class EmlisThreadService:
                             respectful = proposed
                     except NaturalReplyError:
                         pass
+            if (initial_final and scope.paid and not correcting and not current_only and has_reply_history
+                    and not history_line and snapshot['original'].get('emotions') == ['不安']):
+                from cocolon_meaning_experience_engine.kokoro_history import separate_action
+
+                respectful = separate_action(material, respectful)
             if history_line or respectful != candidate:
                 provider_evidence.setdefault('provider_reply_text', candidate.text)
                 candidate = with_history(respectful) if history_line else respectful
@@ -3085,7 +3094,8 @@ class EmlisThreadService:
                 history = (json.loads(material.material_json).get('past_user_records') or ()) if has_reply_history else ()
                 comparison = await self._read_kokoro_comparison(
                     user_id, snapshot, selection_reply_memo=selection_reply_memo,
-                    current_reply=candidate.text, reply_history=history)
+                    current_reply=candidate.text, reply_history=history,
+                    initial=(material, candidate) if scope.paid and response_stage == 'FINAL' and history else None)
                 if comparison and has_reply_history and snapshot['original'].get('emotions') == ['喜び']:
                     from cocolon_meaning_experience_engine.observation_voice import different_joy_events
 

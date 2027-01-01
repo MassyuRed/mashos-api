@@ -246,3 +246,112 @@ def test_anger_after_an_explicit_request_does_not_supply_the_other_persons_motiv
     assert 'わざと' not in result and '忘れ' not in result
     assert recompose(_request(memo, '母が' + event.split('。')[1], '怒り'), 'question_ending') is None
     assert recompose(_request(memo + 'と言われた。', event, '怒り'), 'question_ending') is None
+
+
+@pytest.mark.parametrize('degree', ['weak', 'medium', 'strong'])
+@pytest.mark.parametrize('recipient', ['お父さん', '母', '先生', '友達'])
+def test_a_person_to_show_the_result_to_is_not_the_person_feeling_joy(degree, recipient):
+    memo = f'もう一回やってもできたのがうれしい。明日{recipient}に見せる。'
+    req = _request(memo, '逆上がり、今日初めて一人でできた！', degree=degree)
+    opening = '今日、初めて一人で逆上がりができたのですね。もう一回挑戦して、またできたことが嬉しかったんですね。'
+    end = f'明日、{recipient}に見せるのが楽しみですね。'
+    assert review(req, opening + end) == opening
+    assert review(req, opening.replace('一回', '一度') + end) == opening
+    assert review(req, opening) is None
+    short = '今日初めて一人で逆上がりができて、もう一回もできたのは本当にうれしいですね。'
+    assert review(req, short + end) == short.replace('一回も', '一回やっても')
+    assert review(req, short.replace('逆上がり', '二重跳び') + end) is None
+    for changed in (end.replace('明日', '明後日'), end.replace(recipient, '友人'),
+                    end.replace('見せる', '教える'), end.replace('に', 'が'),
+                    end.replace('楽しみですね。', '楽しみではないんですね。'),
+                    end.replace('楽しみですね。', '楽しみですか？'), 'Emlisも明日が楽しみです。'):
+        assert review(req, opening + changed) is None
+    for changed in (opening.replace('またできた', 'まだできなかった'), opening.replace('一回', '二回')):
+        assert review(req, changed + end) is None
+
+
+@pytest.mark.parametrize('memo,event,opening,end', [
+    ('できたのでうれしい。明後日はお母さんに聞かせる。', '初めて伴奏ができた。',
+     '初めて伴奏ができたのがうれしいんですね。', '明後日、お母さんに聞かせるのも楽しみですね。'),
+    ('自分で絵を描けたのがうれしい。週末は父に見せる予定。', '絵を仕上げた。',
+     '自分で絵を描けたのがうれしいんですね。', '週末、父に見せるのが楽しみですね。'),
+    ('端っこまできれいなのがうれしくて、切る前に写真撮っちゃった。明日はお弁当に入れていこう。', '朝、初めて卵焼きを破かずに巻けた。',
+     '卵焼きを端まできれいに巻けて、切る前に写真を撮ってしまうほど嬉しかったんですね。',
+     '明日のためにお弁当に入れるのが、今からとても楽しみな気持ちが伝わってきます。'),
+    ('模様がきれいなのが嬉しくて、写真を撮った。来週は玄関に飾る。', 'お皿を焼いた。',
+     '模様がきれいで嬉しくて、写真を撮ったんですね。', '来週は玄関に飾ることも楽しみですね。')
+])
+def test_retain_the_concrete_joy_already_in_the_opening(memo, event, opening, end):
+    req = _request(memo, event)
+    assert review(req, opening + end) == opening
+    assert review(req, opening) is None
+    assert review(req, opening + '来週は庭に植えることも楽しみですね。') is None
+    if '写真' in memo:
+        assert review(req, opening.replace('写真', '動画') + end) is None
+    assert review(_request(memo + 'それが楽しみ。', event), opening + end) is None
+    assert review(_request(memo, event, '平穏'), opening + end) is None
+    assert review(replace(req, eius_reread=True), opening + end) is None
+    assert review(_request(memo, event, current_answers=[{'text': '補足'}]), opening + end) is None
+
+
+@pytest.mark.parametrize('change', [
+    ('明日', '妹が明日'), ('明日', '明日は弟が'), ('見せる。', '見せたい。'),
+    ('見せる。', '見せるのが楽しみ。'), ('見せる。', '見せない。'), ('見せる。', '見せたらいいな。'),
+    ('見せる。', '見せるかもしれない。'), ('見せる。', '見せるって言っていた。'),
+    ('もう一回', '友達がもう一回'), ('うれしい。', 'うれしくない。'), ('うれしい。', 'うれしいふりをした。'),
+    ('うれしい。', 'うれしい。でも明日が待ち遠しい。'),
+])
+def test_a_wish_speaker_negation_or_future_emotion_does_not_become_a_plain_plan(change):
+    memo = 'もう一回やってもできたのがうれしい。明日お父さんに見せる。'
+    opening = '初めて一人で手品ができたんですね。もう一度やってもできたのがうれしいんですね。'
+    end = '明日、お父さんに見せることも楽しみですね。'
+    assert review(_request(memo.replace(*change), '初めて手品ができた。'), opening + end) is None
+
+
+@pytest.mark.parametrize('degree,adverb', [('weak', '少し'), ('medium', ''), ('strong', 'とても')])
+@pytest.mark.parametrize('mood,word', [
+    ('喜び', 'うれしい'), ('不安', '不安な'), ('平穏', '穏やかな'), ('悲しみ', '悲しい'), ('怒り', '腹立たしい')])
+def test_imminence_does_not_establish_readiness_or_erase_the_selected_feeling(mood, word, degree, adverb):
+    req = _request('いよいよだ。', '明日、結果が出る。', mood, degree=degree)
+    for draft in ('いよいよ明日、結果が出るのですね。その時を待つ今の気持ちは、とても大きなものなのだと感じます。',
+                  'いよいよですね。明日、結果が出るその時を、強い気持ちで迎える準備ができているのを感じます。'):
+        corrected = review(req, draft)
+        assert corrected and 'いよいよ明日、結果が出る' in corrected
+        assert adverb + word in corrected and not any(w in corrected for w in ('準備', '覚悟', '楽しみ', '大きなもの'))
+        if not adverb:
+            assert '少し' not in corrected and 'とても' not in corrected
+        assert review(req, corrected) is None
+
+
+@pytest.mark.parametrize('memo,action', [
+    ('ついに。', '来週は面接がある。'), ('とうとうだな。', '金曜日に試験の結果が出る。'),
+    ('いよいよですね。', '明後日、発表会が始まる。')])
+def test_anticipation_does_not_imply_unwritten_restlessness(memo, action):
+    req = _request(memo, action, '不安', degree='weak')
+    draft = action[:-1] + 'のですね。落ち着かない気持ちで、その時を待っているのですね。'
+    corrected = review(req, draft)
+    assert corrected and action[:-1] in corrected and '少し不安' in corrected and '落ち着かない' not in corrected
+    assert review(req, action[:-1] + 'のですね。少し不安な気持ちが伝わってきます。') is None
+
+
+def test_only_an_unqualified_imminent_event_and_a_single_choice_support_a_new_reading():
+    import json
+
+    memo, event = 'いよいよだ。', '明日、結果が出る。'
+    draft = 'いよいよ明日、結果が出るのですね。迎える準備ができているのを感じます。'
+    for thought in ('いよいよだ。楽しみ。', 'いよいよだと妹が話した。', 'いよいよだ。まだ不安はない。',
+                    'いよいよだ。合格してほしい。', 'いよいよだ。準備はできている。'):
+        assert review(_request(thought, event), draft) is None
+    for changed in ('明日、結果が出るかも。', '明日、結果が出る。準備した。', '明日、結果が出るとは限らない。',
+                    '明日、弟の結果が出る。', '明日、田中の結果が出る。', '来週、結果が出る。'):
+        assert review(_request(memo, changed), draft.replace('明日、結果が出る', changed[:-1])
+                      if 'の結果' in changed else draft) is None
+    assert review(_request(memo, event), draft.replace('準備ができている', '準備ができているわけではない')) is None
+    assert review(_request(memo, event, past_user_records=[{'text': '以前の記録'}]), draft) is None
+    assert review(_request(memo, event, current_answers=[{'text': '補足'}]), draft) is None
+    req = _request(memo, event)
+    material, writer = json.loads(req.material_json), json.loads(req.writer_material_json)
+    for data in (material['current'], writer['records'][0]['metadata']):
+        data['emotions'].append('不安')
+        data['emotion_details'].append({'type': '不安', 'strength': 'strong'})
+    assert review(replace(req, material_json=json.dumps(material), writer_material_json=json.dumps(writer)), draft) is None
