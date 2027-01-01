@@ -340,3 +340,53 @@ def test_the_time_of_the_previous_photograph_is_unknown():
     assert reader.keep_past_qualifiers(material, candidate).text == draft.replace('さきほど', '以前')
     _, material, candidate = _setup(current, (old[0], '先ほど' + old[1]), draft)
     assert reader.keep_past_qualifiers(material, candidate) == candidate
+
+
+@pytest.mark.parametrize('degree,feeling', [
+    ('ちょっと', 'うれしかった'), ('ずっと', 'さびしかった'),
+    ('もっと', '悲しい'), ('やっと', '安心した'), ('ふと', '懐かしかった'),
+])
+def test_scene_boundary_never_splits_the_degree_word(degree, feeling):
+    from emlis_thread_service import _split_degree_word
+    assert _split_degree_word('姉が「また会おう」と言った。私はその言葉が' + degree + feeling + '。')
+    assert not _split_degree_word('私はそのとき' + feeling + '。')
+    assert not _split_degree_word('私は会えると' + feeling + '。')
+
+
+@pytest.mark.parametrize('case', ['time', 'visit', 'shop'])
+def test_a_previous_record_cannot_supply_the_object_of_today_s_joy(case):
+    if case == 'time':
+        today = ('夕食後、靴下を編み始めた。', '好きなことのできる時間があって、少し嬉しかった。まだ先の部分だけ。')
+        before = ('編み物の道具を買った。', '手になじむ道具が見つかった。')
+        draft = '靴下を編み始めたのですね。先ほど、道具を見つけた喜びが伝わります。'
+        positive, negative = '時間があって、少し嬉しかった', '先ほど'
+        details = [('喜び', 'weak')]
+    elif case == 'visit':
+        today = ('来週兄が来るので、焼菓子を分けておいた。', 'やっと思っていた味に近くなってうれしい。')
+        before = ('焼菓子を作った。', '兄は喜ぶかな。')
+        draft = '焼菓子が思っていた味に近くなって嬉しいのですね。来週お兄さんが喜んでいる様子を想像して、心が弾んでいるのですね。'
+        positive, negative = '味に近くなって', '心が弾'
+        details = [('喜び', 'strong')]
+    else:
+        today = ('駅で雑誌を買った。', '売店がまだ残っていてうれしかった。花屋がないのは少し寂しい。')
+        before = ('散歩をした。', '新しい道を見つけた。')
+        draft = '駅で雑誌を買えたことに喜びを感じたのですね。'
+        positive, negative = '売店がまだ残っていて', '雑誌'
+        details = [('喜び', 'medium'), ('悲しみ', 'weak')]
+
+    def edit(source, writer, comparison):
+        update = dict(emotions=[k for k, _ in details],
+                      emotion_details=[dict(type=k, strength=v) for k, v in details])
+        source['current'].update(update)
+        writer['records'][0]['metadata'].update(update)
+
+    _, material, candidate = _setup(today, before, draft, amend=edit)
+    result = reader.keep_past_qualifiers(material, candidate)
+    assert positive in result.text and negative not in result.text
+    if case == 'shop':
+        assert '少し寂しい' in result.text
+    assert reader.keep_past_qualifiers(material, result) == result
+    assert reader.keep_past_qualifiers(replace(material, eius_reread=True), candidate) == candidate
+    writer = json.loads(material.writer_material_json)
+    writer['records'][1]['active_state'] = 'PENDING'
+    assert reader.keep_past_qualifiers(replace(material, writer_material_json=json.dumps(writer)), candidate) == candidate
