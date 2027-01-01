@@ -101,7 +101,7 @@ def _speaker_after(report, draft, current):
 
 def _listener_context(report, draft, current):
     """A selected joy does not explain how hearing another person's story felt."""
-    from .diary_attribution import _kinship
+    from .diary_attribution import _MIND, _kinship
 
     story = report['story']
     if (bool(report['first']) == bool(report['last']) or _OTHER.search(story) or _OTHER_VOICE.search(story)
@@ -129,9 +129,13 @@ def _listener_context(report, draft, current):
     # taking part in it. Preserve that time direction independently
     # of whether the draft speculates about the listener.
     expectation_lost = story.endswith('楽しみだ') and not re.search('楽しみ|心待ち|待ち遠し', attributed)
-    if not expectation_lost and not re.search(
-            r'(?:聞[いかくけ]|耳に|伝わ|その場|言葉が|あなた|ご自身)[^。！？]{0,48}'
-            r'(?:穏やか|温か|あたたか|うれし|嬉し|喜び|心地よ|ほっと|寂し|残念)', attributed):
+    # Examine what is predicated of the listener. The relative's words
+    # may contain the very same feeling and must not trigger this check.
+    listener_clauses = re.findall(
+        r'(?:聞[いかくけ]|耳に|伝わ|その場|言葉が|あなた(?:自身)?|ご自身)([^。！？]{0,72})', attributed)
+    if not expectation_lost and not any(
+            _MIND.search(clause) or re.search('温か|あたたか|心地よ|残念', clause)
+            for clause in listener_clauses):
         return None
     account = f'{who}が、{story}と{report["said"]}んですね。'
     circumstance = report['heard'] or 'その場にいなかった'

@@ -82,3 +82,13 @@ def test_two_participants_do_not_establish_a_relationship(person):
     draft = f'公演はまだ決まっていないけれど、{person}と演奏できたらいいと願っているのですね。'
     body = respectful_observation(draft, diary(memo), initial=True)
     assert '公演はまだ決まっていない' in body and '二人でいつもどおり演奏できたら' in body and person not in body
+
+
+@pytest.mark.parametrize('feeling', ['明るい気持ち', '前向きな気分', '楽しみな気持ち'])
+def test_tentative_language_does_not_ground_the_listeners_emotion(feeling):
+    memo = '姉が二人で芝居を観るのが楽しみだと言っていた。私は玄関でその話を聞いた。'
+    reported = 'お姉さんが二人で芝居を観るのを楽しみにしていると玄関で聞いたのですね。'
+    draft = reported + f'その言葉を聞いて、あなた自身もどこか{feeling}になったのかもしれません。'
+    result = respectful_observation(draft, diary(memo), initial=True)
+    assert feeling not in result and '楽しみだ' in result and '玄関でその話を聞いた' in result
+    assert respectful_observation(reported, diary(memo), initial=True) == reported
