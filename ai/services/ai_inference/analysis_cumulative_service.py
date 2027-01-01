@@ -1702,7 +1702,7 @@ async def _answer_decisions(owner, snapshot):
 
 async def _read_current_history_map(source, parent, *, per_phase, current_row, monthly, tier,
                                     split_fitting_parent=False):
-    """An unavailable leaf PLAN is not a completed (or empty) history."""
+    """Check current original evidence on a failed PLAN or a completed empty reading."""
     from analysis_job_progress import check_map_job_owner
     from analysis_model_source import MapAcquisitionFailure
     from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history
@@ -1710,46 +1710,67 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
     from supabase_client import sb_get
 
     options = {'split_fitting_parent': True} if split_fitting_parent else {}
-    try:
+    if monthly or current_row is not None or not watashi_map_plan_allowed(tier):
         return await _semantic_history_map(source, parent, per_phase=per_phase, **options)
+    failure = result = None
+    try:
+        result = await _semantic_history_map(source, parent, per_phase=per_phase, **options)
     except HTTPException as exc:
         cause = exc.__context__
-        if (not per_phase or monthly or current_row is not None or not watashi_map_plan_allowed(tier)
-                or exc.status_code != 503 or exc.detail != 'analysis_model_source_unavailable'
-                or type(cause) is not MapAcquisitionFailure or cause.diagnostic != 'LEAF/PLAN/http_status/503'):
+        expected = ('LEAF' if per_phase else 'DIRECT') + '/PLAN/http_status/503'
+        if (exc.status_code != 503 or exc.detail != 'analysis_model_source_unavailable'
+                or type(cause) is not MapAcquisitionFailure or cause.diagnostic != expected):
             raise
+        failure = exc
+        phase = 'LEAF_PLAN_UNAVAILABLE' if per_phase else 'DIRECT_PLAN_UNAVAILABLE'
+    else:
+        artifact, _ = result
+        if (artifact is None or per_phase or len(getattr(getattr(parent, 'frozen', None), 'members', ())) < 2
+                or getattr(parent, 'active_source_updates', True)
+                or getattr(parent, 'map_correction_sources_json', None)):
+            return result
+        projection = artifact.safe_projection(authenticated_owner_scope=parent.frozen.owner_scope)
+        if _plan_structures(projection) != []:
+            return result
+        phase = 'DIRECT_NO_STRUCTURE'
 
-        await check_map_job_owner()
-        _require_model_write_active()
-        owner = parent.frozen.owner_scope
-        prior = await read_maps(owner, retained=True, retained_latest_only=True)
-        if prior['subscription_tier'] != tier:
-            raise HTTPException(409, 'analysis_source_changed')
-        if prior.get('prior_disproven') or prior.get('withheld'):
-            raise
-        saved = None
-        if prior['items']:
-            # Bind the earlier witness to the authenticated, retained artifact.
-            # Fetch only private checksums/identifiers, never the previous prose.
-            row = prior['items'][0]
-            prefix = 'private_evidence->graph->meaning_review->'
-            reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
-                'select': (f'members:private_evidence->source_members,proof:{prefix}{REVIEW_KEY},'
-                           f'scoped:{prefix}original_scoped_commitment_roots'),
-                'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner,
-                'source_profile': 'eq.' + PROFILE, 'limit': '1',
-            }, timeout=3.0)
-            if reply.status_code != 200:
-                raise
-            saved, = reply.json()
-            if not saved:
-                raise
-        result = await asyncio.to_thread(read_original_history, parent, saved)
-        if result is None:
-            raise
-        await check_map_job_owner()
-        _require_model_write_active()
+    def unchanged():
+        if failure is not None:
+            raise failure from None
         return result
+
+    await check_map_job_owner()
+    _require_model_write_active()
+    owner = parent.frozen.owner_scope
+    prior = await read_maps(owner, retained=True, retained_latest_only=True)
+    if prior['subscription_tier'] != tier:
+        raise HTTPException(409, 'analysis_source_changed')
+    if prior.get('prior_disproven') or prior.get('withheld'):
+        return unchanged()
+    saved = None
+    if prior['items']:
+        # Bind the earlier witness to the authenticated, retained artifact.
+        # Fetch only private checksums/identifiers, never the previous prose.
+        row = prior['items'][0]
+        prefix = 'private_evidence->graph->meaning_review->'
+        reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
+            'select': (f'members:private_evidence->source_members,proof:{prefix}{REVIEW_KEY},'
+                       f'scoped:{prefix}original_scoped_commitment_roots'),
+            'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner,
+            'source_profile': 'eq.' + PROFILE, 'limit': '1',
+        }, timeout=3.0)
+        if reply.status_code != 200:
+            return unchanged()
+        rows = reply.json()
+        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or not rows[0]:
+            return unchanged()
+        saved = rows[0]
+    recovered = await asyncio.to_thread(read_original_history, parent, saved, phase=phase)
+    if recovered is None:
+        return unchanged()
+    await check_map_job_owner()
+    _require_model_write_active()
+    return recovered
 
 
 async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
@@ -2145,7 +2166,7 @@ async def _new_map_material_after(owner, end, *, started_at=None):
     if began is not None and began < after:
         after = began
 
-    async def changed(table, clock):
+    async def changed(table, clock, *, thread_correction=False):
         via_thread = table == 'emlis_thread_events'
         naive = table == 'emotions'
         owner_key = 'emlis_input_threads.user_id' if via_thread else 'user_id'
@@ -2155,7 +2176,13 @@ async def _new_map_material_after(owner, end, *, started_at=None):
         params = {'select': clock + ',' + identity, owner_key: 'eq.' + owner, 'limit': '1',
                   'and': f'({clock}.gt.{start},{clock}.lt.{stop})'}
         if via_thread:
-            params['kind'] = 'eq.ANSWER'
+            # Only saved interpretation corrections belong to the map.
+            # A retry, a skip or any other thread operation adds no answer.
+            if thread_correction:
+                params['kind'] = 'eq.OPERATION'
+                params['payload->>stage'] = 'eq.INTERPRETATION_CORRECTION'
+            else:
+                params['kind'] = 'eq.ANSWER'
         try:
             reply = await sb_get('/rest/v1/' + table, params=params, timeout=2.0, read_retry_count=0)
             rows = reply.json() if reply.status_code == 200 else None
@@ -2169,7 +2196,9 @@ async def _new_map_material_after(owner, end, *, started_at=None):
 
     return any(await asyncio.gather(changed('emotions', 'created_at'),
                                     changed('deep_insight_questions', 'answered_at'),
-                                    changed('emlis_thread_events', 'recorded_at')))
+                                    changed('emlis_thread_events', 'recorded_at'),
+                                    changed('emlis_thread_events', 'recorded_at', thread_correction=True),
+                                    changed('analysis_map_interpretation_corrections', 'recorded_at')))
 
 
 async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_analysis_outcome=False):
@@ -2201,8 +2230,10 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
                 if for_automatic_refresh:
                     if reason not in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
                         return None
-                    if reason == NO_ACCEPTED_MAP_STRUCTURE and await _new_map_material_after(
-                            owner, row.get('finished_at'), started_at=row.get('started_at')):
+                    # A capacity decision also belongs to one snapshot. After
+                    # a change during Free, the paid view can be the first
+                    # opportunity to request a fresh, fully bounded check.
+                    if await _new_map_material_after(owner, row.get('finished_at'), started_at=row.get('started_at')):
                         return None
             if status in {'queued', 'running', 'failed'}:
                 return status

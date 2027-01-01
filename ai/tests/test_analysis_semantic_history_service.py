@@ -19,6 +19,7 @@ import analysis_observed_service as observed
 import analysis_semantic_map as semantic
 from test_analysis_cumulative import OWNER, source_snapshot
 from test_analysis_cumulative_model_source import sql_source
+from test_analysis_merge_scoped_commitments import _map_owner_consent as _map_owner_consent
 from test_analysis_interpretation_correction_sources import sql_script
 from test_emlis_q2_application import run
 
@@ -645,6 +646,19 @@ def test_real_sql_201_record_history_keeps_oldest_and_all_fields_in_three_leaves
 
 def test_small_fit_keeps_one_exact_semantic_request_then_only_reads_saved_sql(history_db, monkeypatch):
     db, rpc, calls = history_db
+    for migration in (
+        '20261121132000_deep_insight_questions.sql',
+        '20261121133000_analysis_deep_insight_answer_handoff.sql',
+        '20261121134000_deep_insight_grounded_questions.sql',
+        '20261122145000_deep_insight_effective_emlis_corrections.sql',
+        '20261125184500_analysis_scoped_map_correction.sql',
+        '20261125191500_analysis_plan_independent_map_identity.sql',
+        '20261125205000_analysis_premium_structure_relations.sql',
+        '20261127080000_analysis_withhold_unaccepted_map.sql',
+        '20261128053557_analysis_cumulative_retained_read.sql',
+        '20261201061302_analysis_capture_saved_map_month.sql',
+    ):
+        sql_script(db, migration)
     insert_history(db, 2)
     received, prepared = [], []
     original_prepare = semantic.prepare_semantic_map
@@ -677,6 +691,12 @@ def test_small_fit_keeps_one_exact_semantic_request_then_only_reads_saved_sql(hi
     def forbidden(request):
         raise AssertionError('saved semantic history read acquired a provider response')
 
+    # A map first generated this month is not a month-boundary snapshot.
+    # Seed an actual stored reference for the independent pinned-read check.
+    assert 'code' not in db.query(
+        "insert into public.analysis_cumulative_months(user_id, snapshot_month, artifact_id) "
+        "values ($1,date_trunc('month',statement_timestamp() at time zone 'Asia/Tokyo')::date,$2)",
+        [OWNER, first['report_id']])
     saved_source = provider(forbidden)
     for options in ({}, dict(ensure=False, force=True), dict(monthly=True, force=True)):
         saved = run(cumulative.ensure_map(OWNER, model_source=saved_source, **options))

@@ -1,4 +1,4 @@
-"""Recover a split map from current, independently witnessed original choices.
+"""Recover a map from current, independently witnessed original choices.
 
 No generated receipt, formerly displayed text or unverified leaf is a source.
 An earlier commitment distinction may guide a search for the recorded reply
@@ -71,13 +71,15 @@ def _read_choices(parent, material, saved, graph, review, members):
     # a choice across two records. Do not pad the map with such scenes.
     entries = [entry for entry in entries if entry['connection']
                and entry['visible']['scope'] == 'across_records']
+    from .recorded_reply_sequence import reply_comparisons
+    entries.extend(reply_comparisons(material, occupied))
     if saved:
         rank = {proof['factor']: i for i, proof in enumerate(saved['proof'])}
         entries.sort(key=lambda entry: rank.get(entry['factor'], len(rank)))
     return _witnessed_ordinary_structure_graph(graph, parent, joined, axes, entries, review)
 
 
-def read_original_history(parent, saved=None):
+def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE'):
     """Return None if the original-only evidence cannot support a current reading."""
     if (type(parent) is not admission.AnalysisSemanticMapInput
             or parent.prompt_version != admission.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -108,7 +110,7 @@ def read_original_history(parent, saved=None):
         exclusion_reasons=reasons, stale_supplement_count=parent.stale_supplement_count)
     review = dict(schema_version='analysis.original-choice-review.v1',
                   interpretation_status='UNASSESSED', unknowns_status='UNASSESSED',
-                  original_history=dict(method='CMEE_ORIGINAL_CHOICES', provider_phase='LEAF_PLAN_UNAVAILABLE',
+                  original_history=dict(method='CMEE_ORIGINAL_CHOICES', provider_phase=phase,
                                         reviewed_count=count, material_sha256=semantic_map_hash(material)))
     graph = AnalysisSemanticMapGraph(parent.frozen.owner_scope, parent.frozen.source_set_ref,
         parent.source_guard, parent.request_ref, None, None, '{}', '[]', '[]',
