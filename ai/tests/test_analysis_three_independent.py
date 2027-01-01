@@ -1,6 +1,8 @@
 """Keep all three personal decisions, including on append and partial withdrawal."""
 from copy import deepcopy
 from dataclasses import replace
+import hashlib
+import json
 from unittest.mock import AsyncMock
 
 import pytest
@@ -12,7 +14,7 @@ from cocolon_meaning_experience_engine.cores.analysis.original_history import (
 from test_analysis_cumulative import OWNER
 from test_analysis_independent_reply_reasons import CHANGE, LEND, CARRY, OTHER
 from test_analysis_initial_reply_plan import _read
-from test_analysis_reply_anchors import _prepare, prepared, reader
+from test_analysis_reply_anchors import _prepare, prepared, reader, receipt
 from test_analysis_single_reason_reply import FAMILY
 from test_analysis_three_reply_history import _saved
 
@@ -88,3 +90,82 @@ def test_the_same_noun_in_a_separate_event_cannot_hide_a_third_reply(monkeypatch
         graph, body = service.map_projection_for_plan(result.safe_projection(authenticated_owner_scope=OWNER), tier)
         assert len(graph['edges']) == 3 and '毎朝庭に出る' in body and '花を見た' not in body + str(graph)
     assert not reader.reasoned_replies(prepared(*data, '水やりを断ったかもしれない。'))
+
+
+ADJACENT = [
+    ('市川さんから例会の司会を頼まれた。', '進行手順を覚えているので引き受けた。'),
+    ('長井さんに棚の移動を頼まれた。', '腕を痛めていて力を出せないので断った。'),
+    ('小田さんから発表会の撮影を頼まれた。', '写真を撮るのが好きなので引き受けた。'),
+]
+SCHEDULE = [
+    (ADJACENT[0][0], '午後に時間があるので引き受けた。'),
+    (ADJACENT[1][0], '腰が痛かったので断った。'),
+    (ADJACENT[2][0], '日曜は休みなので、引き受けた。'),
+]
+
+
+@pytest.mark.parametrize('split', [False, True])
+@pytest.mark.parametrize('entries', [ADJACENT, SCHEDULE])
+def test_direct_requests_keep_original_unmarked_answers_and_exact_corrections(split, entries):
+    records = [(reply, request) if split else (request + reply, '') for request, reply in entries]
+    parent = _prepare(records)
+    plan = receipt(parent)
+    if split:
+        # Select one cue per record, in the memo that actually held the answer.
+        packet = json.loads(plan['raw'])
+        memo = {f['field'] for f in json.loads(parent.material_json)['fields'] if f['field_path'] == 'memo'}
+        nodes = [n for n in packet['nodes'] if n['units'][0]['evidence'][0]['field'] in memo]
+        packet['nodes'] = [dict(node, node_id=f'n{i}') for i, node in enumerate(nodes, 1)]
+        plan['raw'] = json.dumps(packet, ensure_ascii=False)
+        plan['raw_sha256'] = hashlib.sha256(plan['raw'].encode()).hexdigest()
+    result, coverage = read_original_history(parent, phase='DIRECT_REPLY_PLAN', selection=plan)
+    assert coverage['mapped_count'] == 3
+    saved = _saved(result)
+    for tier in ('plus', 'premium'):
+        graph, body = service.map_projection_for_plan(result.safe_projection(authenticated_owner_scope=OWNER), tier)
+        assert len(graph['edges']) == 3 and '私は' not in body
+        assert [n['explanation'] for n in graph['nodes']] == [s for pair in entries for s in pair]
+    correction = (f'以前「{entries[1][1].removesuffix("。")}」と書いたが、それは兄の返事だった。私は断っていない。',
+                  '長井さんに頼まれた棚の移動の話。')
+    revised = _prepare(records + [correction])
+    assert not reader.reasoned_replies(revised)
+    new, _ = read_original_history(revised, saved, phase='DIRECT_REASSIGNED_REPLY')
+    assert _saved(new)['proof'] == saved['proof'][::2]
+
+
+@pytest.mark.parametrize('line', [
+    '弟は忙しいので断った。', '同僚の優香が忙しいので断った。', 'ゆうきも忙しいので断った。',
+    '日曜は父に時間があるので引き受けた。', '美帆は休みなので引き受けた。', '午後に太郎が休みなので断った。',
+    'そこは腰が痛かったので断った。', '妹の予定があるので断った。', '弟は腰が痛かったので断った。',
+    '忙しいと聞いたので断った。', '忙しいらしいので断った。', '忙しいので断ったそうだ。',
+    'たぶん忙しいので断った。', '仮の話なので断った。', '忙しいと書いてあるので断った。',
+    '忙しかったら断った。', '忙しいので断るつもりだ。', '忙しいので断ったわけではない。',
+    '昼まで考えた。忙しいので断った。', '「忙しいので断った」と聞いた。', '忙しいので断った。先ほど撤回した。',
+])
+def test_interrupted_or_uncertain_voice_cannot_supply_an_unmarked_decision(line):
+    request = ADJACENT[0][0]
+    for row in [(line, request), (request + line, '')]:
+        rows = reader.reasoned_replies(_prepare([(LEND, ''), row]))
+        assert not rows or [r[0] for r in rows] == [1]
+
+
+@pytest.mark.parametrize('incoming', [
+    '市川さんから美帆に例会の司会を頼まれた。', '市川さんが妹に例会の司会を頼んだ。', '妹が市川さんから司会を頼まれた。',
+])
+def test_an_available_time_does_not_identify_the_recipient(incoming):
+    reply = '午後に時間があるので引き受けた。'
+    for row in [(reply, incoming), (incoming + reply, '')]:
+        assert not reader.reasoned_replies(_prepare([(LEND, ''), row]))
+
+
+def test_sparse_split_replies_use_original_record_and_field_numbers():
+    entries = [('川で夕日を見た。', '')] * 72
+    for i, (request, answer) in zip((0, 36, 71), ADJACENT):
+        entries[i] = answer, request
+    parent = _prepare(entries)
+    view = reader.reply_view(parent)
+    system, user = reader.selection_messages(parent, reader.core.semantic_node_local_v4_wire_messages(view, 'PLAN'))
+    assert json.loads(user['content'])['history_stage']['records'] == [1, 37, 72]
+    for i, (record, memo) in enumerate([(1, 1), (37, 38), (72, 74)], 1):
+        assert f'n{i}はrecord {record}です。field {memo + 1}（依頼）とfield {memo}（理由と返事）' in system['content']
+    assert all(reply not in system['content'] for _, reply in ADJACENT)

@@ -62,15 +62,52 @@ _OPEN_INVITATION = re.compile(
     _POSSIBLE_ACTIVITY + r'。\s*'
     r'(?:まだ)?(?P<topic>(?:声を(?:かける|掛ける)|誘う|連絡する)か(?:どうか)?)(?:は|を)?(?:まだ)?'
     r'(?P<state>決めていない|決めていません|未定(?:です)?)')
+# The action inside a direct quote is not our proposed activity. Keep
+# the speaker's entire wish, including timing and means of travel, intact.
 _HEARD_WISH = re.compile(
-    r'(?P<who>父|母|兄|姉|弟|妹|娘|息子)が「' + _POSSIBLE_ACTIVITY + r'」と(?:言った|話した|言っていた)。'
-    r'(?:私|わたし|僕)はその言葉が(?P<degree>少し|ちょっと|とても)?(?P<feeling>(?:うれし|嬉し)かった)(?:です)?')
+    r'(?P<who>父|母|兄|姉|弟|妹|娘|息子)が、?「'
+    rf'(?P<wish>(?:今度|いつか|次は|また)?、?(?:{_USUAL})?{_TOGETHER}'
+    r'[一-龥々ぁ-んァ-ヶー]{2,38}(?:たら|れば)[、，]?(?:うれしい|嬉しい)(?:です)?)」'
+    r'と(?:言った|話した|言っていた|話していた)。\s*'
+    r'(?:私|わたし|僕)は、?その(?P<word>言葉|一言|ひと言|ひとこと)が、?'
+    r'(?P<degree>少し|ちょっと|とても)?(?P<feeling>(?:うれし|嬉し)かった)(?:です)?')
 _ASSUMED_OUTCOME = re.compile(
     r'パートナー|相棒|友人|友達|親友|恋人|仲間|夫婦|ご家族|ご夫妻|絆|お二人の関係|'
     r'(?:大切|大事|特別|かけがえのない|仲良し)(?:な|にしている)?(?:お?相手|人|方)|'
     r'心が弾|胸が躍|穏やかな喜び|温か(?:い|な)(?:喜び|願い)|想像する時間|想像できること|待ち遠し|'
     r'(?:会え|行け|出かけ)(?:たんです|たのです|たことが|ました)|お待ちして|'
     r'決まりました|決まった|できた(?:こと|んです|のです)|うれしかった|嬉しかった|楽しみですね')
+
+
+def _heard_words(memo, action, current, text, request):
+    """The listener may quote just the words that mattered, not the whole wish."""
+    from .diary_attribution import _kinship
+    from .diary_attention import _bound_source
+    from .diary_follow import _checked, _RESERVED
+
+    if (not request or not request.polite_observation or request.regenerate_initial
+            or request.recipient_display_name_call or current.get('is_secret')
+            or _RESERVED.search(memo + action.partition('」')[0]) or not (bound := _bound_source(request))
+            or bound[1] != current or bound[0]['records'][0]['metadata'].get('created_at') != current.get('created_at')):
+        return
+    if request.account_scope:
+        from .diary_accounts import project
+        if not request.diary_attention or not project(request):
+            return
+    focus = re.fullmatch(r'「([一-龥々ぁ-んァ-ヶー]{2,26})」(?:って|と)聞けた(?:の|こと)が、?'
+                         r'(ちょっと|少し|とても|すごく)(うれしかった|嬉しかった)(?:です)?', memo)
+    spoken = re.fullmatch(r'(?:[一-龥々ぁ-んァ-ヶー]{1,16}で、?)?(父|母|姉|兄|弟|妹|娘|息子)が、?'
+                          r'「([一-龥々ぁ-んァ-ヶー、]{3,54})」と(?:言った|言っていた|話した)', action)
+    if (not focus or not spoken or not spoken[2].startswith(focus[1]) or spoken[2] == focus[1]
+            or re.search('わけで|ではな|じゃな|なく|なかった|ない|冗談|ふり|夢で|想像|と聞|と言|と話', action.split('」')[0])):
+        return
+    degree = 'weak' if focus[2] in ('ちょっと', '少し') else 'strong'
+    if current.get('emotion_details') != [{'type': '喜び', 'strength': degree}]:
+        return
+    who = _kinship(spoken[1])
+    if who in text and f'「{focus[1]}」' in text and focus[2] + focus[3] in text and '聞け' in text:
+        return
+    return _checked(f'{who}の「{focus[1]}」が聞けたこと、{focus[2]}{focus[3]}んですね。', current)
 
 
 def _receive_heard_wish(pair, current, text, request):
@@ -81,7 +118,7 @@ def _receive_heard_wish(pair, current, text, request):
 
     if (not request or not request.writer_material_json or not request.polite_observation
             or request.eius_reread or request.eius_context_json or request.eius_record_ids
-            or _RESERVED.search(pair['wish'])):
+            or _RESERVED.search(pair['wish']) or re.search(r'なかったら|なければ|ないと|ふり|と言|と聞', pair['wish'])):
         return None
     if request.account_scope:
         # A direct quotation can select the speaker-aware diary prompt.
@@ -100,11 +137,11 @@ def _receive_heard_wish(pair, current, text, request):
         return None
     degree = pair['degree'] or {'weak': '少し', 'medium': '', 'strong': 'とても'}[levels[0]]
     who = _kinship(pair['who'])
-    if (who in text and pair['wish'] in text and 'その言葉' in text
+    if (who in text and pair['wish'] in text and 'その' + pair['word'] in text
             and (degree or not re.search('とても|すごく|少し|ちょっと', text))
             and degree + pair['feeling'] in text and 'くださ' not in text):
         return None
-    return _checked(f'{who}の「{pair["wish"]}」という言葉が、{degree}{pair["feeling"]}んですね。', current)
+    return _checked(f'{who}の「{pair["wish"]}」という{pair["word"]}が、{degree}{pair["feeling"]}んですね。', current)
 
 
 def _receive_shared_wish(pair, current, text, request):
@@ -245,6 +282,9 @@ def receive_initial_scope(current, text, *, request=None):
     emotions = current.get('emotions')
     if not memo or not visible or not emotions:
         return None
+    if action and emotions == ['喜び'] and memo.startswith('「') and '聞けた' in memo:
+        if words := _heard_words(memo, action, current, text, request):
+            return words
     if not action and emotions == ['喜び'] and (heard := _HEARD_WISH.fullmatch(memo)):
         return _receive_heard_wish(heard, current, text, request)
     if not action and emotions == ['喜び'] and (pair := _SHARED_WISH.fullmatch(memo) or _OPEN_INVITATION.fullmatch(memo)):

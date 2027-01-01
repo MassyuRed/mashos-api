@@ -8,12 +8,16 @@ from .cores.analysis.semantic_admission import (
 
 _ANSWER_PREFACE = re.compile(
     r'^(?:(?:今回|あの時|その時|あのとき|そのとき|当時)(?:は|も)?[、，, ]*)?'
-    r'(?:(?:実際に|実際は|本当は|正しくは|訂正します)[、，, ]*)?')
+    r'(?:(?:実際に|実際は|本当は|正しくは|訂正(?:します)?)[、，, ]*)?')
 _IMPLIED_TARGET = re.compile(r'^(?:[こそ]れ|[こそ]の(?:件|依頼|頼み|仕事|お願い))を[、，, ]*')
+_OTHER_PERSON = (r'(?:(?:私|わたし|僕|ぼく|俺)の)?'
+                 r'(?:姉|妹|兄|弟|母|父|友人|友達|同僚|先輩|後輩|上司|相手|[一-鿿々ァ-ヺ]{1,12}さん)(?:の方|のほう)?')
+_REPLACED_SPEAKER = re.compile(
+    rf'^(?:私|わたし|自分|僕|ぼく|俺)(?:では|じゃ)なく(?:て)?[、，, ]*{_OTHER_PERSON}が[、，, ]*')
 _OTHER_CHOOSER = re.compile(
     r'のは[、，, ]*(?:(?:私|わたし|自分|僕|ぼく|俺)(?:では|じゃ)(?:ない(?:です)?|ありません(?:でした)?|なかった(?:です)?|'
     r'なく(?:て)?[、，, ]*[^。！？!?「」『』]+)|'
-    r'(?:姉|妹|兄|弟|母|父|友人|同僚|先輩|後輩|上司|相手|[一-鿿々ァ-ヺ]{1,12}さん)(?:です|でした|だ|だった)?)')
+    rf'{_OTHER_PERSON}(?:です|でした|だ|だった)?)')
 
 
 def _opposite_actions(action):
@@ -22,18 +26,27 @@ def _opposite_actions(action):
 
 
 def _action_denials(action):
-    if not any(action == positive for _, positive, *_ in _CHOICE_ACTION):
-        return set()
-    stem = action[:-1] + ('で' if action.endswith('だ') else 'て')
-    return {stem + ending for ending in ('いない', 'いなかった', 'いません', 'いませんでした',
-                                           'ない', 'なかった', 'ません', 'ませんでした')}
+    for base, positive, *_ in _CHOICE_ACTION:
+        if action == positive:
+            stem = action[:-1] + ('で' if action.endswith('だ') else 'て')
+            # The contrastive は in 引き受けてはいない or 断りはしなかった
+            # limits the denial to that act. It does not assert an alternative.
+            forms = {stem + ending for ending in ('ない', 'なかった', 'ません', 'ませんでした')}
+            for ending in ('いない', 'いなかった', 'いません', 'いませんでした'):
+                forms.update((stem + ending, stem + 'は' + ending))
+            forms.update(base + 'はし' + end for end in ('なかった', 'ませんでした'))
+            return forms
+    return set()
 
 
 def choice_conflicts(answer, action, *, target=None):
     """An omitted object can rule out a comparison, never establish one."""
     opposites = _opposite_actions(action)
+    same = {action}
     contrary = opposites | _action_denials(action)
     for _, positive, polite, negative, neg_polite in _CHOICE_ACTION:
+        if positive == action:
+            same.add(polite)
         if positive in opposites:
             contrary.add(polite)
         if negative in opposites:
@@ -49,6 +62,15 @@ def choice_conflicts(answer, action, *, target=None):
         else:
             text = _IMPLIED_TARGET.sub('', text)
         text = re.sub(r'(?:んです|のです|んだ)$', '', text)
+        # A third person acting too is not a correction. Require an
+        # explicit replacement of the writer and the very same predicate.
+        replacement = _REPLACED_SPEAKER.match(text)
+        if replacement:
+            rest = text[replacement.end():]
+            if target:
+                rest = rest.removeprefix(target + 'を')
+            if rest in same:
+                return True
         if text.startswith(action) and re.fullmatch(
                 r'わけ(?:では|じゃ)(?:ない(?:です)?|ありません(?:でした)?|なかった(?:です)?)',
                 text[len(action):]):
