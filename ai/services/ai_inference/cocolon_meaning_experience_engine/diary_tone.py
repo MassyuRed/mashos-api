@@ -118,6 +118,13 @@ def repeated_feeling(entry, focus, follow):
     # No arbitrary invalid draft can enter through this path.
     prior = _parts(entry, focus)
     word = (focus.get('excerpt') or '').removesuffix('。')
+    if (prior and focus.get('kind') == '気持ち' and not focus.get('anchor')
+            and focus.get('feeling') == word and _single(entry, '平穏')
+            and follow in (word + 'のですね。', word + 'んですね。')):
+        # Keep the literal once. The writer's activity and unconfirmed
+        # wish are independently checked against the entire record.
+        from .diary_moments import _own_time
+        return _own_time(entry.get('memo_action') or '', entry['memo'], excerpt=focus['excerpt'])
     if (not prior or focus.get('kind') != '気持ち' or not _single(entry, '悲しみ')
             or word not in ('寂しかった', 'さびしかった', '悲しかった', 'かなしかった')
             or not _clean(prior) or _OTHER.search(prior)

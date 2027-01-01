@@ -1222,6 +1222,14 @@ def _focused(request, current, draft):
         prefix = '「' + excerpt + '」\n\n'
         heard = quoted_reaction(current, focus, draft[len(prefix):])
         return _checked(prefix + heard, current) if heard else None
+    if (focus.get('kind') == '気持ち' and current.get('emotions') == ['平穏']
+            and not focus.get('anchor') and not re.search('やっと|ようやく|ついに', memo + fields.get('memo_action', ''))):
+        from .diary_moments import own_activity
+
+        prefix = '「' + excerpt + '」\n\n'
+        if re.fullmatch(r'(?:やっと|ようやく|ついに)?、?(?:ほっと|ホッと|安心)(?:でき|され|し)ましたね。', draft[len(prefix):]):
+            if heard := own_activity(fields.get('memo_action', ''), memo, excerpt=excerpt):
+                return _checked(prefix + heard, current)
     if (focus.get('kind') == '気持ち' and current.get('emotions') == ['喜び']
             and len(memo) < 100 and not _UNSAFE_TEXT.search(memo) and not _UNCERTAIN.search(memo)
             and not re.search(r'実は|ない|なかっ|けど|ものの|のに|でも|ようと|しかたなく|言われ|ふり', memo)):

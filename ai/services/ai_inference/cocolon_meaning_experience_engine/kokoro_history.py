@@ -216,8 +216,8 @@ def _decline(original, view):
     return offer['who'], offer['plan'], reason, opening
 
 
-def declined_pair(material, candidate):
-    """A comparison supported by both writer records, independent of the optional chart."""
+def _initial_pair(material):
+    """The two admitted sources of an uncorrected first observation."""
     if not material.writer_material_json or material.eius_context_json or material.eius_reread:
         return
     source = json.loads(material.material_json)
@@ -232,10 +232,19 @@ def declined_pair(material, candidate):
                                            'interpretation_corrections'))):
         return
     current, prior = source['current'], records[0]['original']
-    if not _single_setting(current) or _single_setting(current) != _single_setting(prior):
-        return
     now, then = (parse_iso_utc(row.get('created_at')) for row in (current, prior))
     if not now or not then or (now.astimezone(JST).date() - then.astimezone(JST).date()).days != 1:
+        return
+    return current, prior, views
+
+
+def declined_pair(material, candidate):
+    """A comparison supported by both writer records, independent of the optional chart."""
+    pair = _initial_pair(material)
+    if not pair:
+        return
+    current, prior, views = pair
+    if not _single_setting(current) or _single_setting(current) != _single_setting(prior):
         return
     today, before = _decline(current, views[0]), _decline(prior, views[1])
     if not today or not before or today[:2] != before[:2] or today[2] == before[2]:
@@ -250,3 +259,155 @@ def declined_pair(material, candidate):
         return validate_reply(replace(candidate, text=text), material, check_initial_availability=True)
     except NaturalReplyError:
         return
+
+
+# Keep this narrowly inside the first observation, where both a complete
+# event and the writer's own response are available for each day.
+def _events(material):
+    pair = _initial_pair(material)
+    if not pair:
+        return
+    current, prior, views = pair
+    for original, view in zip((current, prior), views):
+        if (not _bound_fields(original, view, ['memo', 'memo_action'])
+                or not _single_setting(original) or len(original.get('emotions') or []) != 1
+                or not original['memo'].strip() or not original['memo_action'].strip()):
+            return
+    return current, prior
+
+
+_PAST = re.compile(r'昨日|前日|前回|前の記録|先日の記録')
+_PRESENT = re.compile(r'今日|今回|今朝|今夜|今度|実際に')
+_REPORTED = re.compile(r'[」』].{0,15}(?:が|は|から).{0,10}(?:言っ|話し|こぼし|伝え|聞い|教え|相談し)')
+_MEASURE = re.compile(r'([一二三四五六七八九十百数0-9０-９]+(?:時間|日|本|分|秒|週間|年|か月|ヶ月|回|日間)(?:ほど)?[早遅])い')
+
+
+def omit_graph_coda(chart, material, candidate):
+    """Do not tack a selection list onto an already grounded comparison.
+
+    Keep chart-only responses, specialised readings, unrelated chart
+    sources, mixed selections and question follow-ups independent.
+    """
+    if chart.get('same_day') or chart.get('previous_day_id') or material.eius_record_ids != (chart.get('source_id'),):
+        return False
+    pair = _events(material)
+    if not pair:
+        return False
+    current, prior = pair
+    for row, selection in ((current, chart['current']), (prior, chart['previous'])):
+        if (len(selection) != 1 or row['emotions'] != list(selection)
+                or row.get('emotion_details') != [dict(type=k, strength=v) for k, v in selection.items()]):
+            return False
+
+    # A change of setting or another speaker's reported experience
+    # does not give us a reason to connect two matching graph points.
+    if current['emotions'] == prior['emotions'] and (
+            _single_setting(current) != _single_setting(prior)
+            or _REPORTED.search(prior['memo_action']) or _REPORTED.search(current['memo_action'])):
+        return True
+    text = candidate.text
+    past = _PAST.search(text)
+    present = _PRESENT.search(text, past.end()) if past else None
+    return bool(present and 6 <= present.start() - past.end() <= 160)
+
+
+_LINK = re.compile(r'つなが|繋が|結び[付つ]|積み重|きっかけ|おかげ|生かせ|活かせ|糧にな')
+_SOLO = re.compile(r'一人|ひとり|独力|単独|自力|自分だけ|手を借りず')
+
+
+def _separate_wishes(text, current, prior):
+    """Retain the writer's two distinct aims instead of a guessed causal chain."""
+    opening, _, tail = text.partition('\n\n')
+    if (current['emotions'] != ['喜び'] or prior['emotions'] != ['喜び']
+            or not re.fullmatch(r'[^。！？\n「」]{5,85}(?:うれしい|嬉しい)ですね。', opening)
+            or not re.fullmatch(r'(?:昨日|前日|前回)[^。！？\n「」]{8,120}。', tail)
+            or not _LINK.search(tail) or _PAST.search(opening)):
+        return
+    now, before = current['memo'], prior['memo']
+    combined = now + '。' + before
+    events = current['memo_action'] + '。' + prior['memo_action']
+    if (not source_context_allows_finite_hints(now, before)
+            or _GUARD.search(combined + events) or _LINK.search(combined + events)
+            or re.search(r'言[っいうわ]|話し|聞い|伝え|教え|こぼし|頼ま|打ち明け', combined)
+            or _SOLO.search(combined + events)
+            or not any(w in prior['memo_action'] and w in tail for w in
+                       re.findall(r'[一-龥々ァ-ヶー]{2,10}を', current['memo_action']))):
+        return
+    goal = re.fullmatch(r'(今回は(?:自分|私|わたし)[^。]{3,28}たかった)。([^。、「」]{2,18}[てで])(?:うれしい|嬉しい)。?', now)
+    past = re.fullmatch(r'([^。]{4,32}たかった)。[^。]{1,32}。?', before)
+    if (not goal or not past or goal[1][3:] == past[1]
+            or not any(w in opening for w in re.findall(r'[一-龥々ァ-ヶー]{2,10}', goal[1][3:]))
+            or not any(w in tail for w in re.findall(r'[一-龥々ァ-ヶー]{1,10}', past[1]))):
+        return
+    warmth = re.search(r'、((?:本当に|とても)?(?:うれしい|嬉しい)ですね。)$', opening)
+    if not warmth or _LINK.search(opening):
+        return
+    return f'前の記録には「{past[1]}」とありましたね。{goal[1]}のですね。\n\n{goal[2]}、{warmth[1]}'
+
+
+def keep_past_qualifiers(material, candidate):
+    """A modifier belongs to the action it originally described."""
+    text = candidate.text
+    if not _PAST.search(text):
+        return candidate
+    pair = _events(material)
+    if not pair:
+        return candidate
+    current, prior = pair
+    if _single_setting(current) != _single_setting(prior):
+        return candidate
+    before = prior['memo']
+    now = current['memo'] + '。' + current['memo_action']
+    sources = before + '。' + now + '。' + prior['memo_action']
+    if _UNSAFE_TEXT.search(sources):
+        return candidate
+    distinct = _separate_wishes(text, current, prior)
+    if distinct:
+        try:
+            return validate_reply(replace(candidate, text=distinct), material, check_initial_availability=True)
+        except NaturalReplyError:
+            return candidate
+    # Replace a single past clause with a short, verifiable recollection
+    # from the preceding entry. Never assign its qualifier to a new action.
+    past = re.search(r'(?:^|(?<=[。！\n]))(?:昨日|前日)(?:まで)?は、?[^。！？\n]{6,80}が、', text)
+    if not past:
+        return candidate
+    rest = text[past.end():]
+    if not _PRESENT.match(rest):
+        return candidate
+    recollection = None
+    measure = _MEASURE.search(rest)
+    if measure and re.match(r'(?:今日|今回|今朝|今夜)は、?$', rest[:measure.start()]):
+        stem = measure[1]
+        noun = re.match(r'[一-龥々ァ-ヶー]{2,12}', rest[measure.end():])
+        if (not source_context_allows_finite_hints(prior['memo_action'], current['memo'], current['memo_action'])
+                or not noun or noun[0] not in current['memo_action'] or stem in now
+                or before.count(stem + 'く') != 1 or stem in prior['memo_action']):
+            return candidate
+        recollection = next((s for s in before.split('。') if stem + 'く' in s), None)
+        rest = rest[:measure.start()] + rest[measure.end():]
+    elif ('不安' in past[0] and '不安' not in prior['emotions'] and '不安' not in before + prior['memo_action']
+            and prior['emotions'] == current['emotions'] == ['喜び']):
+        # An open question about the event is not, by itself, anxiety.
+        question = re.match(r'([^！？。\n]{2,26}(?:かな|だろうか))[？。]', before)
+        if (question and not re.search(r'不安|心配|怖|緊張|こわ|ドキドキ', before + prior['memo_action'])
+                and any(word in past[0] for word in re.findall(r'[一-龥々ァ-ヶー]{2,}', question[1]))):
+            recollection = question[1]
+    if recollection:
+        if (not source_context_allows_finite_hints(before) or len(recollection) > 32 or recollection in text
+                or re.search(r'[？！\n]', recollection) or re.search(r'[「」『』]', text)):
+            return candidate
+        updated = text[:past.start()] + f'前の記録には「{recollection}」とありましたね。' + rest
+    elif (not measure and current['emotions'] == prior['emotions'] == ['不安']
+            and past[0].startswith(('昨日までは', '前日までは'))
+            and not re.search('まで|ずっと|続い|毎日|長い間', sources)
+            and not re.search(r'[「」『』]', past[0])
+            and any(word in past[0] for word in re.findall(r'[一-龥々ァ-ヶー]{1,8}(?:が|を|で|に|は)', before))):
+        # The previous record shows a point in time, not a duration.
+        updated = text[:past.start()] + '前の記録では' + text[past.start() + len('昨日までは'):]
+    else:
+        return candidate
+    try:
+        return validate_reply(replace(candidate, text=updated), material, check_initial_availability=True)
+    except NaturalReplyError:
+        return candidate

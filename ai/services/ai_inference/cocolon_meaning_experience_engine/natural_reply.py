@@ -12981,6 +12981,18 @@ class SelfHostedNaturalReplySource:
                     received = _receive_shared_praise_before_question(reply, request)
                     if received != reply:
                         return validate_reply(received, request, check_pre_question=True)
+                    # The short-turn fallback can remove an extra question,
+                    # but cannot turn a regret about timing into a fact.
+                    # Prefer the existing source-checked account first.
+                    if (self.model == QWEN_9B_NATURAL_ALIAS and not writer.get('source_context_version')
+                            and request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION
+                            and '予定' in text and re.search('返事|返信', text)):
+                        material = json.loads(request.material_json)
+                        if not any(material.get(key) for key in ('current_answers', 'past_user_records',
+                                                                'interpretation_corrections', 'user_frame_feedback')):
+                            received = _receive_reply_timing(material['current'], before_question=False)
+                            if received:
+                                return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (request.brief_free_turn and self.model == QWEN_9B_NATURAL_ALIAS
                             and request.polite_observation and not writer.get('source_context_version')
                             and len(writer.get('records', ())) == 1):
@@ -13049,15 +13061,6 @@ class SelfHostedNaturalReplySource:
                             received = recover_missed_outing(material['current'], opening, text[len(opening):].strip())
                             if received:
                                 validate_reply(replace(reply, text=opening), request, check_pre_question=True)
-                                return validate_reply(replace(reply, text=received), request, check_pre_question=True)
-                    if (self.model == QWEN_9B_NATURAL_ALIAS and not writer.get('source_context_version')
-                            and request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION
-                            and '予定' in text and re.search('返事|返信', text)):
-                        material = json.loads(request.material_json)
-                        if not any(material.get(key) for key in ('current_answers', 'past_user_records',
-                                                                'interpretation_corrections', 'user_frame_feedback')):
-                            received = _receive_reply_timing(material['current'], before_question=False)
-                            if received:
                                 return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (exc.reason == 'question_marker' and self.model == QWEN_9B_NATURAL_ALIAS
                             and not writer.get('source_context_version') and len(writer.get('records', ())) == 1

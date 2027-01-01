@@ -1595,10 +1595,15 @@ class EmlisThreadService:
                     if received:
                         evidence['selection_reply'] = received
                         break
-                if initial and not evidence.get('selection_reply') and original.get('emotions') == ['不安']:
-                    from cocolon_meaning_experience_engine.kokoro_history import dated_concern
+                if initial and not evidence.get('selection_reply'):
+                    from cocolon_meaning_experience_engine.kokoro_history import dated_concern, omit_graph_coda
 
-                    return dated_concern(evidence, comparison, *initial)
+                    if original.get('emotions') == ['不安']:
+                        dated = dated_concern(evidence, comparison, *initial)
+                        if dated is not evidence:
+                            return dated
+                    if omit_graph_coda(comparison, *initial):
+                        return None
                 if initial and original.get('emotions') == ['平穏']:
                     from cocolon_meaning_experience_engine.kokoro_history import declined_pair
 
@@ -3031,6 +3036,11 @@ class EmlisThreadService:
                 from cocolon_meaning_experience_engine.kokoro_history import declined_pair
 
                 respectful = declined_pair(material, respectful) or respectful
+            if (initial_final and scope.paid and not correcting and not current_only and has_reply_history
+                    and not history_line and not diagnostic):
+                from cocolon_meaning_experience_engine.kokoro_history import keep_past_qualifiers
+
+                respectful = keep_past_qualifiers(material, respectful)
             if history_line or respectful != candidate:
                 provider_evidence.setdefault('provider_reply_text', candidate.text)
                 candidate = with_history(respectful) if history_line else respectful

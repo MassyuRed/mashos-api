@@ -357,7 +357,53 @@ def _contrast(event, memo, moods):
 
 
 
-def _own_time(event, memo):
+def own_activity(event, memo, *, excerpt=None):
+    """Keep a literal desire distinct from an independently recorded activity.
+
+    The memo supplies a wish and a reaction. Only the action field can
+    establish whether the writer was alone. In particular, a short quoted
+    feeling provides no evidence that it took a long time to get there.
+    """
+    if (not 1 <= len(event) <= 76 or not 1 <= len(memo) <= 66 or not _safe(event, memo)
+            or _narration(event) != event or _UNCLEAR.search(event + memo)
+            or _OTHER_VOICE.search(event + memo) or _REPORTED.search(event + memo)):
+        return
+    wish, _, feeling = memo.removesuffix('。').partition('。')
+    if (not re.fullmatch(r'(?:ほんの少し|少し|ちょっと|心底|すっかり|本当に|ああ、)?'
+                         r'(?:くつろげた|落ち着いた|ほっとした|ホッとした|安心した|気が楽になった)'
+                         r'(?:なあ?|なぁ|よ|ね)?', feeling)
+            or excerpt and feeling != excerpt.removesuffix('。')):
+        return
+    wanted = re.fullmatch(r'(ずっと|前から|今日は|今夜は)?(?:ひとり|一人)(?:きり)?'
+                          r'(?:の時間が(?:欲|ほ)しかった|で[一-龥々ぁ-んァ-ヶー]{1,14}たかった)'
+                          r'(?P<fit>(?:ので|から)、?ちょうどよかった)?', wish)
+    if not wanted or re.search(r'たくな|なく|ない|ほか|誰|せず|頼ま|言われ|たら|てもら|させ|ふり|けど|[はがも].+たかった', wish.removeprefix('今日は').removeprefix('今夜は')):
+        return
+    # Discard only a separate temporal preface. A subject anywhere in the
+    # remaining scene, including a bare name, blocks this interpretation.
+    scene = re.sub(r'^[一-龥々ァ-ヶー]{1,8}が[一-龥々ぁ-んァ-ヶー]{2,13}た(?:あと|後)、', '', event.removesuffix('。'))
+    act = re.fullmatch(r'(?:(?:今日|夕方|夜|今夜|昼休み|午後|午前|朝|帰り|帰宅後)(?:は|に)?、?)?'
+                       r'(?:[一-龥々ァ-ヶー]{1,10}(?:の[一-龥々ァ-ヶー]{1,8})?で、?)?'
+                       r'(?P<alone>一人|ひとり)(?:きり)?(?:で、?|、)'
+                       r'(?P<act>[一-龥々ぁ-んァ-ヶー]{1,26}を[一-龥々ぁ-んァ-ヶー]{1,11}[ただ])', scene)
+    if (not act or _OTHER.search(scene) or re.search(
+            r'[はがもと]|なかっ|ない|せず|たく|たい|たかっ|だった|つもり|予定|約束|ように|られ|された|させ|頼|'
+            r'一緒|いっしょ|言っ|聞か|したら|ふり|真似|だけ|代わり|できず|[てで]くれ|思っ|夢', act['act'])):
+        return
+    if excerpt:
+        # The caller retains the required literal feeling on its own line.
+        if wanted['fit']:
+            # Leave the solo qualifier on the wish, instead of repeating it.
+            simpler = scene[:act.start('alone')] + act['act']
+            return f'{simpler}んですね。{wish[:wanted.start("fit")]}お気持ちに、ちょうど合っていたのですね。'
+        return f'{scene}んですね。{wish}というお気持ちも伝わってきます。'
+    if wanted[1] in ('ずっと', '前から') and '時間が' in wish and not wanted['fit']:
+        return (f'{scene}んですね。「{feeling}」というひと言から、'
+                f'{wanted[1]}ほしかったひとりの時間の心地よさが伝わってきます。')
+    return f'{scene}んですね。{wish}という思いも、「{feeling}」という実感も伝わってきます。'
+
+
+def _own_time(event, memo, *, excerpt=None):
     """A finished activity, a wish for time alone, and a direct reaction.
 
     Keep the action and the wish in separate clauses. The activity does
@@ -366,9 +412,9 @@ def _own_time(event, memo):
     if len(event) > 66 or len(memo) > 65 or not _safe(event, memo):
         return
     words = re.fullmatch(
-        r'(?P<wish>(?:一人|ひとり)(?:の|きりの|(?:きり)?で(?:黙って|静かに|ゆっくり|のんびり|ぼんやり|ただ)?'
+        r'(?:(?P<wish>(?:一人|ひとり)(?:の|きりの|(?:きり)?で(?:黙って|静かに|ゆっくり|のんびり|ぼんやり|ただ)?'
         r'(?:[一-龥々ァ-ヶー]{1,10}を)?(?:過ごす|読む|食べる|すする|飲む|聴く|聞く|弾く|描く|書く|見る|眺める|歩く|休む|考える|散歩する|ぼんやりする|のんびりする))時間)'
-        r'(?:が|を)(?:ほしかった|欲しかった)(?:です)?。'
+        r'(?:が|を)(?:ほしかった|欲しかった)|(?P<solo>(?:一人|ひとり)(?:きり)?で過ごしたかった))(?:です)?。'
         r'(?P<feeling>(?:少し|ちょっと|やっぱり|なんだか)?(?:落ち着く|落ち着いた|ほっとした|ホッとした|'
         r'ほっとする|安心した|気が楽だ|気が楽になった|気持ちが静まった)(?:なあ?|なぁ|よ|ね)?)。?', memo)
     if (not words or re.search(r'なく|ない|いな|けど|ずに|ぬまま|なら|より|せず|誰|人と|ふり|ほか|ため|ほしい|って言|たく|たい|たら|させ|られる', memo)):
@@ -393,7 +439,12 @@ def _own_time(event, memo):
             return
         offer = re.sub(r'お?誘い$', 'お誘い', act['offer'])
         opening = f'{act["day"] or ""}{offer}を断って、{opening}'
-    return (f'{opening}んですね。{words["wish"]}がほしかったというお気持ちも、'
+    wish = words['solo'] or words['wish'] + 'がほしかった'
+    if excerpt:
+        if words['feeling'] != excerpt.removesuffix('。'):
+            return
+        return f'{opening}んですね。{wish}というお気持ちも伝わってきます。'
+    return (f'{opening}んですね。{wish}というお気持ちも、'
             f'「{words["feeling"]}」という実感も伝わってきます。')
 
 
@@ -425,9 +476,18 @@ def receive(request, draft, *, bare=False):
             or _OTHER_VOICE.search(memo) or not draft or len(draft) > 700):
         return None
     receipt = draft == f'「{memo.removesuffix("。")}」と書いてくださったのですね。Emlisはその言葉を大切に受け止めています。'
+    if (bare and not receipt and cur['emotions'] == ['平穏']
+            and not getattr(request, 'recipient_display_name_call', None)
+            and not re.search(r'[？?「」]|(^|[、。])(?:私|僕|俺)|ではない|なかった|かもしれない|かどうか', draft)
+            and not _OTHER.search(draft) and not re.search(r'一人|ひとり', event)
+            and re.search(r'(?:一人|ひとり)(?:きり)?(?:で|の時間)[^。]{0,21}(?:過ごせ|過ごし|過ごす時間に|持て|楽しめ|確保でき|取れた|とれた|できた)', draft)
+            and not re.search('たかった|ほしかった|欲しかった|たくて|い気持ち', draft)):
+        # A wish in the memo does not establish that the activity was solo.
+        if personal := _own_time(event, memo):
+            return _checked(personal, cur)
     if bare and receipt:
         if (cur['emotions'] == ['平穏'] and not getattr(request, 'recipient_display_name_call', None)
-                and (personal := _own_time(event, memo))):
+                and (personal := _own_time(event, memo) or own_activity(event, memo))):
             return _checked(personal, cur)
         if simple := _contrast(event, memo, moods):
             return _checked(simple, cur)
