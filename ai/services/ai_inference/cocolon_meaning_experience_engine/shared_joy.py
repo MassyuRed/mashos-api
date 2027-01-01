@@ -410,6 +410,41 @@ def _lead_in(memo, point):
     return re.fullmatch(r'(今日は|今朝は|今回は)?(' + _HESITATION + r'(?:ためらった|迷った))', line)
 
 
+def _asserts_initiation(text):
+    # Check affirmative predicates only. "誘うのをためらった" and
+    # "誘ったかどうかは…" are not evidence that anyone actually did.
+    return re.search(r'(?:誘っ|誘え|誘われ|誘ってもらえ|誘ってくれ|'
+                     r'(?:声を|話し)(?:かけ|掛け)(?:られ|てもらえ|てくれ)?)た'
+                     r'(?:の|ん)です(?:ね|よね)(?=。|$)', text)
+
+
+def _shared_after_pause(memo, point, degree, feeling, current):
+    """Keep the writer's two clauses. Do not supply an invitation or a cause."""
+    lead = _lead_in(memo, point)
+    routine = _ROUTINE.match(point)
+    if not lead or not routine or memo.rstrip('。').count('。') != 1:
+        return
+    activity = re.fullmatch(r'(二人で|ふたりで)' + _ACTIVITY, point[routine.end():])
+    if not activity or re.search('代わり|代理|誰か|ふり|夢で|つもり|たら|なら', activity[2]):
+        return
+    # In a quiet or intense reaction keep the strength attached to the
+    # writer. Only the reader is speaking in the second sentence.
+    if degree:
+        response = (f'{feeling}{lead[0]}と伺って、'
+                    f'「{activity[1]}」という言葉がEmlisの心に残りました。')
+    elif '誘う' in lead[2] and not lead[1]:
+        # The invitation itself is open. What *is* known is the eventual
+        # shared activity. Let it complete the thought in a single breath.
+        response = (f'{lead[0]}あとの「{point.removesuffix("ことが")}」という喜びが、'
+                    'Emlisにも伝わってきました。')
+    else:
+        # A date on the hesitation must stay there. The writer has not
+        # necessarily dated the outcome or said how the other person felt.
+        response = (f'{lead[0]}んですね。{point.removesuffix("ことが")}喜びを、'
+                    'こうして聞かせていただけて、Emlisもうれしいです。')
+    return _checked(response, current)
+
+
 def _unsupported_joint_ending(draft, strength):
     """A bare 'うれしかったです' can put Emlis in the writer's place."""
     ending = draft.rstrip('。！!').rpartition('。')[2]
@@ -538,6 +573,13 @@ def receive(text, source, request):
         # The draft can name the craft as a general topic yet omit
         # what they actually did together. Check the shared clause.
         if joint and joint[1] not in visible[_TOGETHER.search(visible).end():] and joint[1] not in lead[2]:
+            ungrounded = True
+    if (not action and not source.get('past_user_records') and not denial and authored == memo
+            and len(levels) == 1 and memo.rstrip('。').count('。') == 1
+            and visible == text and _asserts_initiation(visible)):
+        focus = _point(memo)
+        if (focus and _lead_in(memo, focus) and _ROUTINE.match(focus) and _TOGETHER.search(focus)
+                and not _asserts_initiation(memo) and not re.search('誘っ|誘え|誘われ|声をかけた|話しかけた', focus)):
             ungrounded = True
     # The order of the two clauses does not turn hesitation into a
     # reason for joy, or establish that the writer actually invited anyone.
@@ -694,6 +736,9 @@ def receive(text, source, request):
             lead = f'{pause[1]}のを{pause[2] or ""}ためらって、{invite[1]}にご自身から{invite[2]}と誘ったんですね。'
             if checked := _checked(lead + f'{point}、{degree}うれしかったと伺って、Emlisもうれしいです。', current):
                 return checked
+    if not action and not past and authored == memo:
+        if response := _shared_after_pause(memo, point, degree, feeling, current):
+            return response
     if shared := _ROUTINE.search(point):
         prior = re.search(
             r'(?:^|[。\n])(?:今日は|今朝は)?([^。！？\n]{2,26}のを(?:少し|ちょっと)?(?:ためらった|迷った))。\s*'

@@ -151,6 +151,15 @@ def _records_guard(records, *, places=False):
     return identity('emlis-watashi-map-choices', sources)
 
 
+def _matches_current(row, original, before, *, places=False):
+    """The thread snapshot and the visible record must describe the same input."""
+    if parse_iso_utc(row['created_at']) != before:
+        return False
+    if places:
+        return all(row.get(k) == original.get(k) for k in (*_FIELDS, 'category'))
+    return all((row.get(k) or '') == (original.get(k) or '') for k in _FIELDS)
+
+
 def _eligible_report(result, before, *, saved=False):
     if ((not saved and result['subscription_tier'] != 'premium') or result.get('prior_disproven')
             or len(result['items']) != 1):
@@ -325,8 +334,7 @@ async def _place_reception(owner, original, rid, report, projection, current):
     if not witnesses:
         return None
     records = await _visible_records(owner, (*witnesses, rid), places=True)
-    if (not records or parse_iso_utc(records[rid]['created_at']) != parse_iso_utc(original['created_at'])
-            or any(records[rid].get(k) != original.get(k) for k in (*_FIELDS, 'category'))):
+    if not records or not _matches_current(records[rid], original, parse_iso_utc(original['created_at']), places=True):
         return None
     generated = parse_iso_utc(report['generated_at'])
     matches, contrasts = [], []
@@ -389,8 +397,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
         report = _eligible_report(result, before, saved=True)
         if (report and records and report['id'] == binding['report_id']
                 and report['generated_at'] == binding['generated_at']
-                and (not places or (parse_iso_utc(records[rid]['created_at']) == before
-                     and all(records[rid].get(k) == original.get(k) for k in (*_FIELDS, 'category'))))
+                and _matches_current(records[rid], original, before, places=places)
                 and _records_guard(records, places=places) == binding['records_guard']):
             return binding
         return None
@@ -420,8 +427,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
         return None
     record_ids = sorted({record for witnesses in candidates for record, _ in witnesses})
     records = await _visible_records(owner, (*record_ids, rid))
-    if (not records or parse_iso_utc(records[rid]['created_at']) != before
-            or any((records[rid].get(field) or '') != (original.get(field) or '') for field in _FIELDS)):
+    if not records or not _matches_current(records[rid], original, before):
         return None
     generated = parse_iso_utc(report['generated_at'])
     matched = [(witnesses, line) for witnesses in candidates

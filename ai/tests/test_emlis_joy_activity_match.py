@@ -31,8 +31,12 @@ def test_a_bare_first_person_ending_is_not_the_writers_or_emlis_explicit_joy(str
     draft = '工作室で誘うのを少しためらってしまったのですね。それでも、いつも通り二人で灯籠を作ることができて、' + ending
     req = diary(memo, strength=strength)
     body = respectful_observation(draft, req, initial=True)
-    assert body == (f'いつもどおり二人で灯籠を作れたことが、{degree}うれしかったんですね。'
-                    '工作室で誘うのを少しためらったあとの「いつもどおり」に、Emlisも笑顔になりました。')
+    assert 'いつもどおり二人で灯籠を作れた' in body and '工作室で誘うのを少しためらった' in body
+    if degree:
+        assert f'{degree}うれしかったんですね。' in body and '「二人で」' in body
+    else:
+        assert body.count('。') == 1 and '喜びが、Emlisにも伝わってきました' in body
+    assert 'うれしかったです' not in body and '本当に' not in body
     assert respectful_observation(body, req, initial=True) == body
 
 
@@ -194,3 +198,31 @@ def test_absence_does_not_turn_one_report_into_two_peoples_feelings(draft):
     result = respectful_observation(draft, req, initial=True)
     assert 'その場にいなかった' in result and '弟さんが話していた' in result
     assert '弟さんたち' not in result and '感じ' not in result and '二人で氷の彫刻を見られた' in result
+
+
+@pytest.mark.parametrize('action,claim', [
+    ('誘う', 'ご自身から誘えたのですね。'),
+    ('声をかける', '自分から声をかけたのですね。'),
+    ('話しかける', '相手から話しかけてもらえたんですね。'),
+])
+@pytest.mark.parametrize('strength,degree', [('weak', '少し'), ('medium', ''), ('strong', 'とても')])
+def test_an_activity_does_not_confirm_who_initiated_it(action, claim, strength, degree):
+    memo = f'今朝は講堂で{action}のをためらった。普段どおりふたりで歌を歌えたのが嬉しかった。'
+    req = diary(memo, strength=strength)
+    result = respectful_observation(claim + '普段どおり歌えたことがうれしかったのですね。', req, initial=True)
+    assert '今朝は講堂で' + action + 'のをためらった' in result
+    assert '普段どおりふたりで歌を歌えた' in result and 'Emlis' in result
+    assert claim not in result and 'からこそ' not in result and result.count('。') <= 2
+    if degree:
+        assert degree + 'うれしかった' in result
+    assert respectful_observation(result, req, initial=True) == result
+
+
+def test_keep_an_explicit_invitation_or_uncertainty_about_who_spoke():
+    memo = '工作室で誘うのを少しためらった。いつもどおり二人で砂絵を作れたことがうれしかった。'
+    draft = '自分から誘ったんですね。いつもどおり二人で砂絵を作れたことがうれしかったんですね。'
+    req = diary(memo, 'そのあと私から誘った。')
+    assert respectful_observation(draft, req, initial=True) == draft
+    for preface in ('自分から誘ったかどうかはわかりませんが、', '自分から誘ったとは書いていませんね。'):
+        qualified = preface + draft.partition('。')[2]
+        assert respectful_observation(qualified, diary(memo), initial=True) == qualified
