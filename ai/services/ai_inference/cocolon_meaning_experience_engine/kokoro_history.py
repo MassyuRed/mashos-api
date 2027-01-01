@@ -120,10 +120,10 @@ def separate_action(material, candidate):
         return candidate
 
 
-def _shared_activity(current, point, earlier, draft):
+def _shared_activity(current, point, earlier, draft, strength, *, different):
     """Recover the author's complete activity when the draft only describes it loosely."""
     from .diary_follow import _checked
-    from .shared_joy import _ACTIVITY, _ROUTINE, _lead_in
+    from .shared_joy import _ACTIVITY, _ROUTINE, _lead_in, _shared_after_pause
 
     memo = current['memo']
     lead = _lead_in(memo, point)
@@ -137,6 +137,17 @@ def _shared_activity(current, point, earlier, draft):
                             point[routine.end():])
     if (not activity or re.search('昨日|今日|今朝|前回|今回|先週|代わり|代理|ふり|夢で|つもり', activity[1])
             or (earlier and not re.fullmatch(r'(?:一人|ひとり)で' + re.escape(activity[1]) + 'ことが', earlier))):
+        return None
+    if not earlier:
+        # With two different activities, require the draft to identify
+        # the present one. Never pass its wording about a prior day through.
+        joint = r'(?:二人|ふたり)で'
+        if (re.search(joint + re.escape(activity[1]), draft)
+                or (not different and re.search(joint + re.escape(activity[1].rsplit('を', 1)[-1]), draft))):
+            degree = {'weak': '少し', 'medium': '', 'strong': 'とても'}[strength]
+            feeling = f'{point}、{degree}うれしかったんですね。'
+            return _shared_after_pause(memo, point, degree, feeling, current)
+    if different or strength != 'medium':
         return None
     # The writer dated only the hesitation. Do not date the result or
     # infer that the writer actually initiated the exchange.
@@ -189,9 +200,18 @@ def shared_joy_comparison(chart, material, candidate):
                 or (at.astimezone(JST).date() - then.astimezone(JST).date()).days != (0 if chart['same_day'] else 1)):
             return None
         earlier = _earlier(material, source, point, past[0], views[1])
-        if not earlier or not earlier.endswith('ことが'):
+        if not earlier:
+            # A resolved but unrelated diary still has a chart selection.
+            # Use only the strength, and rebuild the rest from today's words.
+            if (material.eius_record_ids != (chart['source_id'],)
+                    or old.get('emotions') != ['喜び'] or old.get('memo_action')
+                    or not _bound_fields(old, views[1], ['memo'])
+                    or any(past[0].get(k) for k in ('answers', 'interpretation_corrections', 'user_frame_feedback'))):
+                return None
+            earlier = ''
+        elif not earlier.endswith('ことが'):
             return None
-        first = f'以前は、{earlier}うれしかったんですね。'
+        first = f'以前は、{earlier}うれしかったんですね。' if earlier else None
     elif material.eius_record_ids:
         return None
     else:
@@ -199,11 +219,11 @@ def shared_joy_comparison(chart, material, candidate):
         # insufficient to date the event or to name yesterday's activity.
         degree = {'weak': '少し', 'medium': '', 'strong': 'とても'}[now]
         first = f'{point}、{degree}うれしかったんですね。'
-    if not body.startswith(first) or 'Emlis' not in body:
-        if (now != 'medium' or not material.polite_observation or material.brief_free_turn
+    if not first or not body.startswith(first) or 'Emlis' not in body:
+        if (not material.polite_observation or material.brief_free_turn
                 or writer.get('schema_version') != material.meaning_profile):
             return None
-        body = _shared_activity(current, point, earlier, body)
+        body = _shared_activity(current, point, earlier, body, now, different=bool(past and not earlier))
         if not body:
             return None
     elif earlier:

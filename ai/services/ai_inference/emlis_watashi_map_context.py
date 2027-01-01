@@ -57,21 +57,26 @@ def _keeps_original_choice(answer):
 
 def _answered_choice(original, answers):
     """A new reason can clarify an already written action, without changing it."""
-    if not source_context_allows_finite_hints(*(original.get(field) or '' for field in _FIELDS)):
-        return None
     current = _written_choice({'memo': answers[-1]}, 'memo')
     if current is None:
         return None
-    target, _, details, _, _ = current
+    for earlier in answers[:-1]:
+        if current[0] in earlier:
+            earlier_choice = _written_choice({'memo': earlier}, 'memo')
+            if earlier_choice is None or _choice_key(earlier_choice) != _choice_key(current):
+                return None
+    return _supported_choice(original, current)
+
+
+def _supported_choice(original, current):
+    """Check both fields before using a decision or its reason in a comparison."""
+    if current is None or not source_context_allows_finite_hints(*(original.get(field) or '' for field in _FIELDS)):
+        return None
+    target, _, details, action, _ = current
     key = _choice_key(current)
     original_choices = [choice for field in _FIELDS if (choice := _written_choice(original, field)) is not None]
     if any(choice[0] == target and _choice_key(choice) != key for choice in original_choices):
         return None
-    for earlier in answers[:-1]:
-        if target in earlier:
-            earlier_choice = _written_choice({'memo': earlier}, 'memo')
-            if earlier_choice is None or _choice_key(earlier_choice) != key:
-                return None
     # An explicit, completed choice in the original can gain its reason from
     # the answer. A bare mention of the same object does not bind the two.
     written_fields = [dict(field=field, text=original.get(field) or '') for field in _FIELDS]
@@ -83,6 +88,12 @@ def _answered_choice(original, answers):
     completed = {form for _, *forms in _CHOICE_ACTION for form in forms}
     if actions & (completed - supported):
         return None
+    # A denial of the same act (引き受けていない, 選んでいません) does
+    # not establish the opposite choice, but it rules out this comparison.
+    if action in {positive for _, positive, *_ in _CHOICE_ACTION}:
+        stem = action[:-1] + ('で' if action.endswith('だ') else 'て')
+        if actions & {stem + ending for ending in ('いない', 'いません')}:
+            return None
     if actions & supported or any(_choice_key(choice) == key for choice in original_choices):
         return current
     return None
@@ -221,7 +232,7 @@ def _matching_reception(current, witnesses, records, generated, *, answered=Fals
                 or (ref['scalar_start'], ref['scalar_end']) != (0, len(field))
                 or ref['literal_sha256'] != sha256(field.encode('utf-8')).hexdigest()):
             return None
-        written = _written_choice(row, ref['field_path'])
+        written = _supported_choice(row, _written_choice(row, ref['field_path']))
         if written is None or written[0] != target:
             return None
         _, quote, choice, action, ending = written
@@ -406,7 +417,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
     from cocolon_meaning_experience_engine.purchase_outlook import keeps_choice
     pending_use = not answered and keeps_choice(original, answers)
     if not answered and (pending_use or all(_keeps_original_choice(answer) for answer in answers)):
-        current = _current_choice(original)
+        current = _supported_choice(original, _current_choice(original))
     place = _place_account(original) if current is None and not answers else None
     if current is None and place is None:
         return None

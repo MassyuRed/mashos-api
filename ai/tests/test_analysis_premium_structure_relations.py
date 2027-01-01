@@ -1457,7 +1457,7 @@ def test_only_terminal_empty_map_failure_stops_automatic_requeue(monkeypatch, qu
 
     assert asyncio.run(service.request_map_refresh(OWNER)) == expected
     assert bool(enqueue.await_count) == will_enqueue
-    assert get.await_args.kwargs['params']['select'] == 'status,job_type,last_error,started_at,finished_at'
+    assert get.await_args.kwargs['params']['select'] == 'status,job_type,last_error,shortfall:payload->>analysis_shortfall_v1,started_at,finished_at'
 
 
 @pytest.mark.parametrize(('action', 'kind', 'field'), [
