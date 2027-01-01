@@ -1704,9 +1704,52 @@ async def _answer_decisions(owner, snapshot):
         return {}
 
 
+async def _initial_reply_plan(source, parent, tier):
+    """Return (attempted, result). Never repeat a rejected selection on the same read."""
+    from analysis_job_progress import check_map_job_owner, map_direct_phase_responses
+    from analysis_model_source import MapAcquisitionFailure, supports_recorded_replies
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import initial_pair
+    from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history
+
+    if not supports_recorded_replies(source) or not initial_pair(parent) or map_direct_phase_responses(source, parent):
+        return False, None
+    await check_map_job_owner()
+    _require_model_write_active()
+    prior = await read_maps(parent.frozen.owner_scope, retained=True, retained_latest_only=True)
+    if prior['subscription_tier'] != tier:
+        raise HTTPException(409, 'analysis_source_changed')
+    if prior['items'] or prior.get('prior_disproven') or prior.get('withheld'):
+        return False, None
+
+    await check_map_job_owner()
+    selection = None
+    try:
+        selection = await _model_response(source, parent, reply_selection=True)
+    except HTTPException as exc:
+        cause = exc.__context__
+        # Only retry an unavailable or rejected PLAN. Authentication,
+        # consent, rate limits, owner and provider changes still stop here.
+        timeout = (exc.status_code, exc.detail) == (504, 'analysis_model_source_timeout')
+        rejected = ((exc.status_code, exc.detail) == (503, 'analysis_model_source_unavailable')
+                    and type(cause) is MapAcquisitionFailure and cause.diagnostic in (
+                        'DIRECT/PLAN/http_status/503', 'DIRECT/PLAN/bridge_unavailable/200',
+                        'DIRECT/PLAN/generation_length/200', 'DIRECT/PLAN/phase_json/200',
+                        'DIRECT/PLAN/phase_admission/200'))
+        if not timeout and not rejected:
+            raise
+    await check_map_job_owner()
+    _require_model_write_active()
+    if selection is None:
+        return True, None
+    result = await asyncio.to_thread(read_original_history, parent, phase='DIRECT_REPLY_PLAN', selection=selection)
+    await check_map_job_owner()
+    _require_model_write_active()
+    return True, result
+
+
 async def _read_current_history_map(source, parent, *, per_phase, current_row, monthly, tier,
                                     split_fitting_parent=False):
-    """Check current original evidence after a failed PLAN, unbound relation or empty reading."""
+    """Acquire a current reading, checking original evidence on an eligible pair or after a failed PLAN."""
     from analysis_job_progress import check_map_job_owner
     from analysis_model_source import MapAcquisitionFailure
     from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import eligible, separate_replies
@@ -1717,6 +1760,11 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
     options = {'split_fitting_parent': True} if split_fitting_parent else {}
     if monthly or current_row is not None or not watashi_map_plan_allowed(tier):
         return await _semantic_history_map(source, parent, per_phase=per_phase, **options)
+    attempted_pair = False
+    if not per_phase and not split_fitting_parent:
+        attempted_pair, first = await _initial_reply_plan(source, parent, tier)
+        if first is not None:
+            return first
     failure = result = None
     try:
         result = await _semantic_history_map(source, parent, per_phase=per_phase, **options)
@@ -1795,7 +1843,7 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
     recovered = None
     if phase not in ('DIRECT_RELATION_UNBOUND', 'DIRECT_SEPARATE_REPLIES'):
         recovered = await asyncio.to_thread(read_original_history, parent, saved, phase=phase)
-    if recovered is None and not per_phase and eligible(parent):
+    if recovered is None and not per_phase and not attempted_pair and eligible(parent):
         # Keep the general reader and its checkpoints intact. A second,
         # narrower PLAN can only locate answers on this same frozen source.
         await check_map_job_owner()

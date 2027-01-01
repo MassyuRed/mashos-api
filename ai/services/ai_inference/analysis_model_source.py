@@ -969,21 +969,25 @@ def require_current_analysis_model_source(source):
         source.require_current()
 
 
+def supports_recorded_replies(source):
+    if type(source) is _ApplicationSemanticAnalysisSource:
+        return source._settings[0] == SEMANTIC_SELECTOR and source._settings[2] == SEMANTIC_OCCURRENCE_V24_9B_MODEL
+    return type(source) is SelfHostedSemanticAnalysisModelSource and source.model == SEMANTIC_OCCURRENCE_V24_9B_MODEL
+
 
 async def select_recorded_replies(source, parent):
     """Use the same Analysis endpoint, identity, consent and native PLAN limits."""
     application = type(source) is _ApplicationSemanticAnalysisSource
     if application:
         source.require_current()
-        selector, endpoint, model, api_key = source._settings
-        if selector != SEMANTIC_SELECTOR or model != SEMANTIC_OCCURRENCE_V24_9B_MODEL:
-            return
+    if not supports_recorded_replies(source):
+        return
+    if application:
+        _, endpoint, model, api_key = source._settings
         reader = SelfHostedSemanticAnalysisModelSource(endpoint=endpoint, model=model,
             api_key=api_key, semantic_prompt_version=source.prompt_version)
-    elif type(source) is SelfHostedSemanticAnalysisModelSource and source.model == SEMANTIC_OCCURRENCE_V24_9B_MODEL:
-        reader = source
     else:
-        return
+        reader = source
     receipt = await reader._node_local_v4(parent, reply_selection=True)
     if application:
         source.require_current()

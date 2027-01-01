@@ -24,9 +24,11 @@ _UNCERTAIN = re.compile(r'訂正|撤回|なしにした|なかったこと|間�
                         r'(?:と|って)(?:書いた|言った|話した|答えた|返した|伝えた)のは|本人に代わ|手本|代筆|なりすま|引用|頼まれていない|頼まれたわけ|のつもり|受けたのは|断ったのは|'
                         r'別の(?:依頼|用件|頼み)|ほかの(?:依頼|用件)|本当は違|代わりに返事|冗談|練習で答え')
 # The subject of a reported fact can differ from the one giving the reply.
-_PERSON = re.compile(r'(?:[一-龥々ぁ-んァ-ヶ]{1,10}(?:さん|君|くん|ちゃん|先生|氏)|'
-                     r'父|母|兄|姉|妹|弟|夫|妻|娘|息子|友人|友達|友だち|同僚|先輩|後輩|上司|'
-                     r'店長|部長|彼女|彼|相手|本人|ほかの人|別の人|その人)(?:は|が|も)')
+_SPEAKER = (r'(?:[一-龥々ぁ-んァ-ヶ]{1,10}(?:さん|君|くん|ちゃん|先生|氏)|'
+            r'父|母|兄|姉|妹|弟|夫|妻|娘|息子|友人|友達|友だち|同僚|先輩|後輩|上司|'
+            r'店長|部長|彼女|彼|相手|本人|ほかの人|別の人|その人)')
+_PERSON = re.compile(_SPEAKER + r'(?:は|が|も)')
+_SCENE_INTRO = re.compile(r'(?:今日|昨日|今朝)は[一-龥々ァ-ヶー]{2,12}に(?:行った|寄った|着いた)')
 _EMBEDDED = re.compile(r'[^。！？]{1,55}(?:と聞い|と知っ|とわか|と分か|てくれることにな|と教えて|と言ってくれ)')
 _PREFIX = re.compile(r'^(?:(?:昨日|きのう|昨晩|昨夜|今日|先週|今週|[日月火水木金土]曜(?:日)?)(?:の(?:朝|夜|帰り道|帰り際|夕方|昼|晩))?'
                      r'(?:は|に)?[、 ]*|また|(?:私|自分|僕|俺)[はが]、?)+')
@@ -149,17 +151,38 @@ def _quoted_action(clean, task):
     different action with the same ending as the one requested.
     """
     request = re.fullmatch(
-        r'[^「」『』、。！？?\n]{1,42}を([一-龥々]{1,3}[ぁ-ん]{0,3}?)(んで|いて|いで|して)'
+        r'[^「」『』、。！？?\n]{1,42}を([一-龥々]{1,3}[ぁ-ん]{0,3}?)(んで|いて|いで|して|って)'
         r'(?:くれる|くれない|もらえる|もらえない|ほしい)(?:か|と)?', task)
     if not request or not re.search(r'(?:私|わたし|僕|俺)[はが]、?「', clean):
         return None, None
     stem, ending = request.groups()
+    # A fixed verb pair already identifies its inflection without needing
+    # both replies to echo the verb. Keep those on the existing path.
+    if ending == 'って' and any(stem + ending == verb for verb, *_ in _RECIPROCAL):
+        return None, None
     positive, negative = {'んで': ('[むぶ]', '[めべ]'), 'いて': ('く', 'け'),
-                          'いで': ('ぐ', 'げ'), 'して': ('す', 'せ')}[ending]
+                          'いで': ('ぐ', 'げ'), 'して': ('す', 'せ'),
+                          'って': ('(?P<plain>[うつる])', '(?P<potential>[えてれ])')}[ending]
     yes = re.search(r'「(?:うん、|はい、|いいよ、)?' + stem + positive + r'(?:よ|ね)?」' + _RETURN, clean)
-    no = re.search(r'「(?:ごめん、|すみません、)?(?:(?:今日|明日|今週|今回|今)は)?'
+    no = re.search(r'「(?:ごめん、|すみません、)?(?:(?:今日|明日|今週|今月|今回|今)は)?'
                    + stem + negative + r'(?:ない|ません)(?:よ)?」' + _RETURN, clean)
     return yes, no
+
+
+def _matching_contractions(rows):
+    # The same って can come from three different endings. Require both
+    # outgoing quotes to establish one verb, including its potential form.
+    forms = {}
+    for _, field, opening, start, _, accepted in rows:
+        line = field['text'][start:field.get('decision_end')].strip().rstrip(_END)
+        if '「' not in line or 'って' not in opening[1]:
+            continue
+        yes, no = _quoted_action(line, opening[1])
+        action = yes if accepted else no
+        if action and action.groupdict():
+            forms.update(action.groupdict())
+    return not forms or (rows[0][2][1] == rows[1][2][1]
+                         and (forms.get('plain'), forms.get('potential')) in (('う', 'え'), ('つ', 'て'), ('る', 'れ')))
 
 
 def _response(clean, task):
@@ -433,6 +456,7 @@ def separate_replies(parent, projection):
 # A postscript can change the status or the owner of an otherwise exact
 # quote. This applies to the whole record, including its other input field.
 _DISAVOWAL = re.compile(
+    _SPEAKER + r'の(?:言葉|話|発言|返事|返答|回答|日記|メモ)(?:だった|だ|でした|です|を聞いた)?(?:[。！\n]|$)|'
     r'キャンセル|白紙に|取り消|取りやめ|撤回|辞退し直|なかったこと|'
     r'(?:断る|やめる|取り止める|引き受けない|辞退する|受けない)(?:ことに|と決め|と伝え|と返し|つもりに)|'
     r'(?:受け|受諾し|承諾し|引き受け|断っ|答え|送っ|返し)て(?:は)?(?:い?ない|いません)|'
@@ -478,6 +502,11 @@ def pending_plan(material):
             f'n1のevidenceはrecord 1のfield {fields[0]} だけを使います。n2にはrecord 2のfield {fields[1]} だけを使います。重複して選ばずn2で終わります。')
 
 
+def _requester_gesture(line, who):
+    return re.fullmatch(re.escape(who) + r'(?:が|は)(?:笑顔で|少し|ほっとして|嬉しそうに)?'
+                        r'(?:うなずいた|頷いた|笑った|ほっとした|喜んだ|帰った|頭を下げた)[。！]?', line)
+
+
 def _others_after_reply(sentence, tail, who):
     """A separate reaction may follow a completed, explicitly personal reply."""
     if _DISAVOWAL.search(tail):
@@ -485,8 +514,7 @@ def _others_after_reply(sentence, tail, who):
     # Bind the entire reaction to the previously identified requester.
     # A following quote, reassignment or another clause cannot be discarded.
     if (re.match(r'^(?:私|僕|わたし|俺)[はが]', sentence.strip())
-            and re.fullmatch(re.escape(who) + r'(?:が|は)(?:笑顔で|少し|ほっとして|嬉しそうに)?'
-                             r'(?:うなずいた|頷いた|笑った|ほっとした|喜んだ|帰った|頭を下げた)[。！]?', tail.strip())):
+            and _requester_gesture(tail.strip(), who)):
         return True
     if not _PERSON.search(tail):
         return True
@@ -587,7 +615,7 @@ def _decision_span(field):
         intro = text[:after].removesuffix(request).strip(_END)
         if (directed or not request.startswith(who)
                 or not request.endswith(('頼まれた', '依頼された', '打診された'))
-                or intro and not re.fullmatch(r'(?:今日|昨日|今朝)は[一-龥々ァ-ヶー]{2,12}に(?:行った|寄った|着いた)', intro)
+                or intro and not _SCENE_INTRO.fullmatch(intro)
                 or tail.strip() or len(lead.strip(_END).split('。')) > 1
                 or re.search(r'[はがも「」『』]|なら|って|聞|思|らしい|そうだ|という',
                              re.sub(r'^(?:今回|今度|今日|明日)は', '', lead.strip(_END)))):
@@ -727,7 +755,7 @@ def _candidates(material):
             return
     direct = _direct_candidates(material)
     if direct:
-        return direct
+        return direct if _matching_contractions(direct[1]) else None
     by_record = defaultdict(list)
     for field in material['fields']:
         if field['source_role'] != 'ORIGINAL_INPUT' or not field.get('fragment_is_complete_field', True):
@@ -753,7 +781,7 @@ def _candidates(material):
         rows.append((number, *span))
     if len(rows) == 2 and (rows[0][-1] != rows[1][-1] or _paired_reasons(rows)):
         topic = _topic(rows[0][2], rows[1][2])
-        if topic is not None:
+        if topic is not None and _matching_contractions(rows):
             return topic, rows
 
 
@@ -767,6 +795,60 @@ def eligible(parent):
         return False
     material = json.loads(parent.material_json)
     return material.get('primary_structure_reading') == 'karen.v3' and bool(_candidates(material))
+
+
+def initial_pair(parent):
+    """Only a complete pair with a single shared request can lead on the first PLAN.
+
+    Keep multi-topic histories, delayed replies, a change in wording, and
+    equal outcomes with different reasons on the general reading path.
+    Eligibility only chooses the prompt. Both answers must still be selected
+    by the provider and checked against the complete originals in verified().
+    """
+    if (type(parent) is not core.AnalysisSemanticMapInput or parent.source_count != 2
+            or not eligible(parent)):
+        return False
+    material = json.loads(parent.material_json)
+    if (len(material['records']) != 2 or material.get('emlis_source_materials')
+            or material.get('received_answer_plan') or material.get('map_corrections')
+            or any(f['field_path'] not in ('memo', 'memo_action') or len(f['text']) > 240
+                   or re.search(r'保留|ひと晩|一晩|翌日|待ってもら|訂正|言い直|迷った|つもりだった', f['text'])
+                   for f in material['fields'])):
+        return False
+    _, rows = _candidates(material)
+    if (rows[0][2][:2] != rows[1][2][:2] or rows[0][-1] == rows[1][-1]
+            or any(row[-2] for row in rows)):
+        return False
+    for number, field, opening, start, _, outcome in rows:
+        # Require the entire record to be accounted for by this request,
+        # its context and the answer. Leave separate thoughts to the full reader.
+        sources = [f for f in material['fields'] if f['record'] == number]
+        if len(sources) != (2 if field.get('incoming') else 1):
+            return False
+        text = field['text']
+        if not field.get('incoming'):
+            # Also check the complete sequence. A terminal decision alone
+            # does not establish the direction or ownership of the request.
+            span = _decision_span(field)
+            if not span or (span[1], span[2], span[-1]) != (opening, start, outcome):
+                return False
+            intro = text[:opening[2]].rpartition('。')[0]
+            if intro and not _SCENE_INTRO.fullmatch(intro):
+                return False
+        lead = text[opening[2]:start].strip(_END)
+        if lead and (lead != _context(field, opening, start)
+                     or re.search(r'未回答|返答|回答|の話|の言葉|未定|引き受け|そうだ', lead)):
+            return False
+        decision = text[start:field.get('decision_end')].strip().rstrip(_END)
+        if not (re.search(r'(?:私|わたし|僕|俺|自分)[はが]', decision.split('「')[0])
+                or _SENT_REPLY.fullmatch(decision)):
+            return False
+        # A later explanation or another topic must not disappear because
+        # an earlier sentence was easier to select.
+        tail = text[field.get('decision_end', len(text)):].strip()
+        if tail and not (_requester_reaction(tail, opening[0]) or _requester_gesture(tail, opening[0])):
+            return False
+    return True
 
 
 def verified(parent, receipt, review):
@@ -934,6 +1016,15 @@ def verified(parent, receipt, review):
                     and re.fullmatch(r'[一-龥々ァ-ヶーぁ-ん]+を[一-龥々ぁ-ん]+[てで](?:くれる|くれない|もらえる)', request)
                     and all(question in (f.get('incoming') or {'quote': f['text']})['quote'] for _, f, *_ in rows)):
                 criterion = f'{question}という頼みごとを、引き受けたときと断ったときがありました。'
+            elif 2 <= len(request) <= 32 and re.fullmatch(r'[一-龥々ァ-ヶーぁ-ん]+', request):
+                # A verb phrase or a noun ending in kana is unsuitable as a
+                # stand-alone heading. Show the complete shared request in
+                # the comparison, retaining the exact action and its object.
+                phrase = request + ('頼まれた' if request.endswith(('ほしいと', '欲しいと')) else 'を頼まれた')
+                if all(re.search(re.escape(opening[0]) + r'(?:に|から)' + re.escape(phrase) + r'(?:[。！\n]|$)',
+                                 f['incoming']['quote'] if f.get('incoming') else f['text'][:opening[2]])
+                       for _, f, opening, *_ in rows):
+                    criterion = f'{phrase}とき、引き受けたことも、断ったこともありました。'
         relation = '同じ依頼への異なる返事'
         if decisions[yes] == '引き受けることにした':
             title = '同じ頼みごとでの二つの判断'
