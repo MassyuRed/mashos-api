@@ -43,7 +43,7 @@ def _reply_anchor(parent, material, saved, members):
         return matches[0]
 
 
-def _read_choices(parent, material, saved, graph, review, members):
+def _read_choices(parent, material, saved, graph, review, members, selection):
     axes, occupied = [], set()
     joined = dict(nodes=[])
     if saved and (action := _reply_anchor(parent, material, saved, members)):
@@ -75,13 +75,19 @@ def _read_choices(parent, material, saved, graph, review, members):
     if review['original_history']['provider_phase'] == 'DIRECT_SINGLE_REPLY':
         entries = []
     entries.extend(reply_comparisons(material, occupied))
+    if selection is not None:
+        from .reply_anchors import verified
+        entry = verified(parent, selection, review)
+        if not entry:
+            return graph, []
+        entries.insert(0, entry)
     if saved:
         rank = {proof['factor']: i for i, proof in enumerate(saved['proof'])}
         entries.sort(key=lambda entry: rank.get(entry['factor'], len(rank)))
     return _witnessed_ordinary_structure_graph(graph, parent, joined, axes, entries, review)
 
 
-def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE'):
+def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', selection=None):
     """Return None if the original-only evidence cannot support a current reading."""
     if (type(parent) is not admission.AnalysisSemanticMapInput
             or parent.prompt_version != admission.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -117,7 +123,7 @@ def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE'):
     graph = AnalysisSemanticMapGraph(parent.frozen.owner_scope, parent.frozen.source_set_ref,
         parent.source_guard, parent.request_ref, None, None, '{}', '[]', '[]',
         semantic_map_canonical(current), semantic_map_canonical(coverage))
-    graph, axes = _read_choices(parent, material, saved, graph, review, members)
+    graph, axes = _read_choices(parent, material, saved, graph, review, members, selection)
     proofs = review.get(REVIEW_KEY)
     if (not axes or not proofs or len(proofs) != len(axes)
             or not all(valid_axis_proof(p) for p in proofs)

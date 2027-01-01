@@ -1336,7 +1336,7 @@ def _consume_model_map_completion(task):
         task.exception()
 
 
-async def _model_response(model_source, prepared, *, merge_deadline=None, per_phase=False):
+async def _model_response(model_source, prepared, *, merge_deadline=None, per_phase=False, reply_selection=False):
     _require_model_write_active()
     try:
         from analysis_model_source import (is_semantic_analysis_model_source,
@@ -1355,7 +1355,11 @@ async def _model_response(model_source, prepared, *, merge_deadline=None, per_ph
             expires = merge_deadline
             options['pipeline_deadline'] = expires
         async with asyncio.timeout_at(expires) as deadline:
-            response = await model_source(prepared, **options)
+            if reply_selection:
+                from analysis_model_source import select_recorded_replies
+                response = await select_recorded_replies(model_source, prepared)
+            else:
+                response = await model_source(prepared, **options)
         # A cooperative provider may catch cancellation to finish its cleanup.
         # A response returned after that deadline must still never be committed.
         if deadline.expired():
@@ -1705,6 +1709,7 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
     """Check current original evidence on a failed PLAN or a completed empty reading."""
     from analysis_job_progress import check_map_job_owner
     from analysis_model_source import MapAcquisitionFailure
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import eligible
     from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history
     from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
     from supabase_client import sb_get
@@ -1739,7 +1744,7 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
             # Require both full passages and exactly the same request. Any
             # existing comparison, separate scene or prior proof takes priority.
             from cocolon_meaning_experience_engine.cores.analysis.recorded_reply_sequence import reply_comparisons
-            if not list(reply_comparisons(json.loads(parent.material_json), set())):
+            if not list(reply_comparisons(json.loads(parent.material_json), set())) and not eligible(parent):
                 return result
             phase = 'DIRECT_SINGLE_REPLY'
         else:
@@ -1779,6 +1784,15 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
             return unchanged()
         saved = rows[0]
     recovered = await asyncio.to_thread(read_original_history, parent, saved, phase=phase)
+    if recovered is None and not per_phase and eligible(parent):
+        # Keep the general reader and its checkpoints intact. A second,
+        # narrower PLAN can only locate answers on this same frozen source.
+        await check_map_job_owner()
+        _require_model_write_active()
+        selection = await _model_response(source, parent, reply_selection=True)
+        if selection is not None:
+            recovered = await asyncio.to_thread(read_original_history, parent, saved,
+                                                phase=phase, selection=selection)
     if recovered is None:
         return unchanged()
     await check_map_job_owner()

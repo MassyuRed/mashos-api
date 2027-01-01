@@ -1,6 +1,6 @@
 """Opt-in self-hosted Analysis transport; original material stays Analysis-owned.
 
-No Emlis reply, alternate provider, prompt rewrite, or model selection.
+No Emlis reply, alternate provider or model selection.
 The normal application remains finite unless its own server setting opts in.
 """
 from __future__ import annotations
@@ -289,7 +289,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         self._prompt_version = semantic_prompt_version
         self._progress_source = _progress_source
 
-    async def _node_local_v4(self, prepared, *, pipeline_deadline=None, per_phase=False):
+    async def _node_local_v4(self, prepared, *, pipeline_deadline=None, per_phase=False, reply_selection=False):
         """Admit the three phases in order, with a bounded deadline for each HTTP call.
 
         All unmodified raw/finish/message hashes survive in the final private
@@ -321,7 +321,14 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         # The configured application source stays stable across queue attempts
         # and stages, unlike its short-lived HTTP transport.
         progress_source = self._progress_source or self
-        if per_phase:
+        if reply_selection:
+            # A focused choice of original sentences is not the three-phase
+            # plan. Never take or replace a resume receipt from that stream.
+            core.require(not per_phase and not compact_merge and pipeline_deadline is None
+                         and type(prepared) is core.AnalysisSemanticMapInput
+                         and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
+                         'analysis_semantic_phase_scope_invalid')
+        elif per_phase:
             from analysis_job_progress import map_leaf_phase_responses, map_merge_phase_responses
             if compact_merge:
                 phase_responses = await map_merge_phase_responses(progress_source, prepared)
@@ -365,6 +372,9 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                         raise RuntimeError('analysis_model_source_token_budget_exhausted')
                     stage = 'prompt_build'
                     messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
+                    if reply_selection:
+                        from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import selection_messages
+                        messages = selection_messages(prepared, messages)
                     stage = 'prompt_bytes'
                     cached = phase_responses.get(phase) if phase_responses is not None else None
                     receipt = cached[1] if cached and cached[0] == phase_tokens else None
@@ -544,6 +554,10 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                             merge_anchors=compact_merge, merge_action_sources=compact_merge, context_sources=compact_merge,
                             distinct_context_sources=compact_merge, speaker_context_sources=compact_merge and uses_speaker_context(VERSION),
                             attributed_context_sources=compact_merge and uses_attributed_context(VERSION))
+                        if reply_selection:
+                            # The calibrated source menu has just been admitted.
+                            # The map reader separately checks authorship and time.
+                            return receipt
                     elif phase == 'NODES':
                         from analysis_plan_source_choices import single_original_leaf
                         fresh_leaf = (prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
@@ -950,3 +964,23 @@ def require_current_analysis_model_source(source):
     if type(source) in {_ApplicationAnalysisSource, _ApplicationSemanticAnalysisSource}:
         source.require_current()
 
+
+
+async def select_recorded_replies(source, parent):
+    """Use the same Analysis endpoint, identity, consent and native PLAN limits."""
+    application = type(source) is _ApplicationSemanticAnalysisSource
+    if application:
+        source.require_current()
+        selector, endpoint, model, api_key = source._settings
+        if selector != SEMANTIC_SELECTOR or model != SEMANTIC_OCCURRENCE_V24_9B_MODEL:
+            return
+        reader = SelfHostedSemanticAnalysisModelSource(endpoint=endpoint, model=model,
+            api_key=api_key, semantic_prompt_version=source.prompt_version)
+    elif type(source) is SelfHostedSemanticAnalysisModelSource and source.model == SEMANTIC_OCCURRENCE_V24_9B_MODEL:
+        reader = source
+    else:
+        return
+    receipt = await reader._node_local_v4(parent, reply_selection=True)
+    if application:
+        source.require_current()
+    return receipt
