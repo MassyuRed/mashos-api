@@ -603,19 +603,50 @@ def _heard_again(match, draft, source, current, request):
     return _checked(f'{who}の{sound}が聞こえてきて、{match["joy"]}んですね。', current)
 
 
-def _explicit_small_joy(text, source, request, current):
-    """Keep the degree and object of a single explicit reaction together."""
-    memo = current.get('memo') or ''
-    action = current.get('memo_action') or ''
-    if (not action or current.get('is_secret') or _UNSAFE_TEXT.search(memo + action)
-            or re.search('言っ|話し|聞い|らしい|とのこと|だそう|わけで|ではな|じゃな|と思|多分|たぶん|かもしれ|冗談|訂正|'
-                         'まだ分から|本当は|代わり|言われ|夢で|つもり|だったら|だろう|ならば|もしも', memo + action)
-            or re.search('ではな|じゃな|わけで|[「」？?]|とは限', text)):
+def _purchased_item(source, request, writer):
+    """A shared project supports a comparison, not the identity of its materials."""
+    from publish_governance import parse_iso_utc
+    from .kokoro_history import _bound_fields
+    from .natural_reply import SOURCE_CONTEXT_VERSION
+
+    prior, = source['past_user_records']
+    old = prior.get('original') or {}
+    current = source['current']
+    before, now = (parse_iso_utc(row.get('created_at')) for row in (old, current))
+    if (request.brief_free_turn or request.recipient_display_name_call
+            or writer.get('source_context_version') != SOURCE_CONTEXT_VERSION
+            or not source.get('current_input_id') or not prior.get('input_id')
+            or request.eius_record_ids != (prior['input_id'],) or source['current_input_id'] == prior['input_id']
+            or not before or not now or before >= now or prior.get('user_frame_feedback')
+            or old.get('is_secret') or old.get('emotions') != ['喜び']
+            or len(current.get('category') or []) != 1 or old.get('category') != current['category']
+            or not _bound_fields(old, writer['records'][1], ['memo', 'memo_action'])):
         return
-    point = re.fullmatch(r'([一-龥々ァ-ヶーぁ-ん]{3,55}(?:してて|していて|できて|たのが|たことが|てくれて))、?'
-                         r'(ちょっと|少し)(うれしかった|嬉しかった)。?', memo)
-    if not point or _EXCESS.search(memo + action) or point[1].startswith(('あなた', '君', 'お前')):
+    earlier = old.get('memo_action') or ''
+    words = current['memo'] + '。' + current['memo_action']
+    if (_UNSAFE_TEXT.search(earlier + (old.get('memo') or ''))
+            or _OTHER.search(words + '。' + earlier)
+            or re.search('別の|他の|違う|使|用い|利用|活用|代わり|作り直', words)):
         return
+    return earlier, words
+
+
+def _purchase_before_use(text, source, request, writer):
+    record = _purchased_item(source, request, writer)
+    if not record:
+        return
+    earlier, words = record
+    current = source['current']
+    purchase = re.fullmatch(
+        r'(?:[一-龥々ァ-ヶー]{2,12}で)?'
+        r'((?P<project>[一-龥々ァ-ヶー]{2,14})用の(?P<item>[一-龥々ァ-ヶー]{1,12})を買った)。?', earlier)
+    if (purchase and purchase['item'] not in words
+            and re.search(re.escape(purchase['item']) + r'を(?:使って|使い|使った|用いて|活用し)', text)
+            and re.match(r'(?:手作りの|自作の)?' + re.escape(purchase['project']) + r'[にはを]', current['memo_action'])):
+        return f'以前、{purchase[1]}と書いていましたね。'
+
+
+def _bound_joy_fields(source, request, current):
     past = source.get('past_user_records') or []
     writer = json.loads(request.writer_material_json)
     records = writer.get('records') or []
@@ -630,21 +661,99 @@ def _explicit_small_joy(text, source, request, current):
             or any(records[0]['metadata'].get(k) != current.get(k)
                    for k in ('created_at', 'category', 'emotions', 'emotion_details'))):
         return
+    return writer
+
+
+def _unsupported_tool_use(text, source, request, current):
+    """The result of an activity does not identify the tool used for it."""
+    if not source.get('past_user_records') or source.get('kokoro_comparison') or current.get('is_secret'):
+        return
+    use = re.search(r'([一-龥々ァ-ヶーぁ-ん]{2,30}(?:器|型|鍋|機|道具))を(?:使って|使い|使った|用いて|活用し)', text)
+    if not use or re.search(r'ではな|じゃな|わけで|[「」？?]|とは限|かもしれ', text):
+        return
+    memo, action = (current.get(k) or '' for k in ('memo', 'memo_action'))
+    point = re.fullmatch(r'([一-龥々ァ-ヶーぁ-ん]{4,42}た(?:の|こと)が)(うれしい|嬉しい|うれしかった|嬉しかった)。'
+                         r'([一-龥々ァ-ヶーぁ-ん]{4,20})。?', memo)
+    if (not point or not action or _UNSAFE_TEXT.search(memo + action)
+            or any(p.search(memo + action) for p in (_OTHER_VOICE, _REPORTED, _RESERVED, _CAUTION))
+            or re.search(r'私|自分|わたし|僕|俺|君|あなた|思っ|らしい|言っ|たぶん|訂正|なかった|つもり|けれど|でも|ない', memo + action)):
+        return
+    writer = _bound_joy_fields(source, request, current)
+    record = writer and _purchased_item(source, request, writer)
+    if not record:
+        return
+    earlier, words = record
+    # Look for the very object in the proposed usage and a previous
+    # purchase. The current entry mentions only the product of the work.
+    for obj in re.findall(r'(?:^|[、。]|朝に|昼に|夜に)([一-龥々ァ-ヶーぁ-ん]{2,12})を', action):
+        tool = re.search(re.escape(obj) + r'(?:器|型|鍋|機|道具)$', use[1])
+        if (tool and tool[0] not in words and earlier.rstrip('。').endswith(tool[0] + 'を買った')
+                and not re.search('頼まれ|代わり|予定|冗談|聞い|らしい|と言|[「」]', earlier)):
+            focus = re.sub('てたのが$', 'ていたのが', point[1])
+            return _checked(f'{focus}、{point[2]}んですね。'
+                            f'「{point[3]}」のひと言で、{obj}の様子がEmlisにも目に浮かびました。', current)
+
+
+def _explicit_small_joy(text, source, request, current):
+    """Keep the degree and object of a single explicit reaction together."""
+    memo = current.get('memo') or ''
+    action = current.get('memo_action') or ''
+    if (not action or current.get('is_secret') or _UNSAFE_TEXT.search(memo + action)
+            or re.search('言っ|話し|聞い|らしい|とのこと|だそう|わけで|ではな|じゃな|と思|多分|たぶん|かもしれ|冗談|訂正|'
+                         'まだ分から|本当は|代わり|言われ|夢で|つもり|だったら|だろう|ならば|もしも', memo + action)
+            or re.search('ではな|じゃな|わけで|[「」？?]|とは限', text)):
+        return
+    point = re.fullmatch(r'(?:(?:私|わたし|僕)は、?)?'
+                         r'([一-龥々ァ-ヶーぁ-ん]{3,55}(?:してて|していて|できて|たのが|たことが|てくれて|届いて|分かって|わかって))、?'
+                         r'(ちょっと|少し)(うれしかった|嬉しかった)。?', memo)
+    if not point or _EXCESS.search(memo + action) or point[1].startswith(('あなた', '君', 'お前')):
+        return
+    # Never drop an explicit speaker when normalizing a first-person
+    # topic, or treat a reported arrival or realization as the writer's.
+    if ((not memo.startswith(point[1]) or point[1].endswith(('届いて', '分かって', 'わかって')))
+            and (_OTHER.search(memo + '。' + action) or re.search('つもり|ふり|との話|と聞|みたい|訂正|別人', memo + action))):
+        return
+    writer = _bound_joy_fields(source, request, current)
+    if not writer:
+        return
+    past = source.get('past_user_records') or []
     # Do not apply today's degree to a previous feeling, another speaker
     # or the response from Emlis. Rebuild only from the original clause.
     account = text.partition('Emlis')[0].rstrip('。').split('。')[-1]
     exaggerated = re.search(r'(?:とても|すごく|大変|本当に)(?:嬉し|うれし)', account)
     link = past and re.search(r'喜びが[^。]{1,70}(?:につなが|へとつなが|の成果)', text)
     extra = any(term in text and term not in memo + action for term in ('自分で淹れた', '自分で作った', '自分で育てた'))
-    if not (exaggerated or link or extra):
+    # An omitted degree, an invented duration and a change in the
+    # predicate are distinct from the presence of the right nouns.
+    focus = point[1]
+    purchase = None
+    if not _OTHER.search(memo) and not source.get('kokoro_comparison'):
+        if past and focus.startswith('自分で'):
+            purchase = _purchase_before_use(text, source, request, writer)
+        if not past and focus.startswith('自分で') and re.search('嬉し|うれし|喜び', account):
+            extra |= not re.search('少し|ちょっと|ささやか|ほんのり|わずか|小さな', account)
+        if not past and focus.startswith('待ってい') and focus.endswith('届いて'):
+            extra |= bool(re.search('ずっと|長い間|待ちわび|心が弾|楽しみに', account)
+                          and not re.search('ずっと|長い間|待ちわび|心が弾|楽しみに', memo + action))
+        # Finding something and knowing its name are separate facts.
+        named = re.fullmatch(r'([一-龥々ァ-ヶー]{1,12}を[一-龥々ぁ-ん]{1,8}なくても)'
+                             r'([一-龥々ァ-ヶー]{1,12}の(名前|名称|読み方|意味)が(?:分か|わか)って)', focus)
+        if (named and named[3] not in account and re.search('見つけ|見付け|見られ|発見', account)
+                and any(t in account for t in re.findall(r'[一-龥々ァ-ヶー]{2,}', action))
+                and not _OTHER_VOICE.search(focus)):
+            return _checked(f'「{named[1]}」というところが、Emlisの心に残りました。'
+                            f'{named[2]}、{point[2]}{point[3]}んですね。', current)
+    if not (exaggerated or link or extra or purchase):
         return
     if not any(t in text for t in re.findall(r'[一-龥々ァ-ヶー]{2,}', action)):
         return
-    focus = point[1].replace('私の', 'ご自身の')
+    focus = focus.replace('私の', 'ご自身の')
     if re.search(r'私|わたし|僕|俺|自分が|あなた|お前|と言|と聞|と話', focus):
         return
     focus = re.sub(r'してて$', 'していて', focus)
     focus = re.sub(r'^自分で', 'ご自身で', focus)
+    if purchase:
+        return _checked(purchase + f'{focus}「{point[2]}{point[3]}」と聞いて、Emlisもうれしくなりました。', current)
     return _checked(f'{focus}、{point[2]}{point[3]}んですね。', current)
 
 
@@ -663,6 +772,8 @@ def receive(text, source, request):
     memo, action = (current.get(k) or '' for k in ('memo', 'memo_action'))
     if levels == {'喜び': 'weak'} and (heard := _HEARD_AGAIN.fullmatch(memo)):
         return _heard_again(heard, text, source, current, request)
+    if levels == {'喜び': 'medium'} and (restored := _unsupported_tool_use(text, source, request, current)):
+        return restored
     if levels == {'喜び': 'weak'} and (small := _explicit_small_joy(text, source, request, current)):
         return small
     words = memo + '\n' + action

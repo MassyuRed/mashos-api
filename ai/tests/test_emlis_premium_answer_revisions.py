@@ -84,14 +84,17 @@ def test_check_the_actual_choice_verb(earlier):
     assert context._answered_choice(original, [earlier, answer]) is None
 
 
+@pytest.mark.parametrize('correction', [
+    '買ったのは私ではなく兄だったからです。', '買ったのは私の兄でした。', '買ってはいません。',
+])
 @pytest.mark.parametrize('other_item', ['', '収納箱を'])
-def test_contradictory_answers_survive_without_an_unwarranted_comparison(mapped_thread, other_item):
+def test_contradictory_answers_survive_without_an_unwarranted_comparison(mapped_thread, other_item, correction):
     _, owner, current, _, _, _, insert, service, calls, _ = mapped_thread
     service.natural_questions_enabled = True
     insert(current, '0 seconds', HISTORY + '褒められたのに、嬉しくなかった。誘われたのに、悲しかった。',
            f'私は{TARGET}を買いました。', '平穏')
     state = run(service.start(owner, current))
-    answers = [f'{other_item}買ったのは私ではなく兄だったからです。', f'{POSITIVE}ので、私は{TARGET}を買いました。']
+    answers = [other_item + correction, f'{POSITIVE}ので、私は{TARGET}を買いました。']
     for i, answer in enumerate(answers):
         if i:
             assert state['state'] == 'AWAITING_CONTINUE'

@@ -374,11 +374,35 @@ _PURCHASE = re.compile(r"を(?:買[いうえおわっ]|購入|返品|返却|売[
 _BOUGHT = re.compile(r"を(?:(買った|買いました|購入した|購入しました)|買わなかった|買いませんでした|購入しなかった|購入しませんでした)$")
 
 
+_FIRST_PERSON = r"(?:(?:私|わたし|僕|ぼく|自分|俺)[はが]、?)?"
+_CAUSE = rf"(?P<reason>{_JOB})(?:ので|から|ため)、?"
+_REASONED_REQUEST = re.compile(
+    _REQUEST.pattern + r"(?:た|ました)。\s*" + _FIRST_PERSON + _CAUSE + _FIRST_PERSON + _ANSWER + r"。?")
+_TASK_RESPONSE = re.compile(
+    rf"(?:{_FIRST_PERSON}{_CAUSE})?" + _FIRST_PERSON + rf"(?P<what>{_JOB})を" + _ANSWER + r"。?")
+
+
+def _single_reply(text):
+    match = _REASONED_REQUEST.fullmatch(text) or _TASK_RESPONSE.fullmatch(text)
+    if not match or re.search(r"[はがもを]|ではなく|じゃなく", match["what"]):
+        return None
+    reason = match["reason"] or ""
+    if (any(p["case"] in ("は", "が") for p in _PARTICIPANT.finditer(reason))
+            or re.search(r"ではなく|じゃなく|言った|と聞|らしい|(?:別の人|誰か)[はがも]", reason)):
+        return None
+    return match
+
+
 def _conflicting_reply(record):
     """A single request can be contradicted in either original field."""
     from cocolon_meaning_experience_engine.choice_conflicts import choice_conflicts
     values = [str(record.get(k) or "") for k in ("memo", "memo_action")]
     replies = [match for text in values for match in _REQUEST_REPLY.finditer(text)]
+    if not replies:
+        # A reason may separate the request from the answer, or the
+        # writer may name just the task. These matches can only veto
+        # reuse, never establish who accepted or supply a missing reason.
+        replies = [m for text in values if (m := _single_reply(text.strip()))]
     if len(replies) != 1:
         return False
     match, = replies

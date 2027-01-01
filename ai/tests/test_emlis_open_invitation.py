@@ -103,3 +103,44 @@ def test_hearing_a_wish_keeps_the_writers_own_degree_and_spelling(wish, feeling)
 ])
 def test_uncertain_or_negated_readings_are_left_to_the_full_reader(memo):
     assert respectful_observation(DRAFT, diary(memo), initial=True) == DRAFT
+
+
+@pytest.mark.parametrize('quote,word', [
+    ('今度ふたりで海まで自転車で行けたらうれしい', '一言'),
+    ('いつか一緒に違う街でも歌えたら嬉しい', 'ひと言'),
+    ('また二人で気軽に話せればうれしいです', 'ひとこと'),
+])
+def test_whole_wish_is_evidence_for_the_listeners_degree(quote, word):
+    memo = f'兄が「{quote}」と言った。私はその{word}がちょっとうれしかった。'
+    draft = f'お兄様が「{quote}」と言ってくださったことが、とても嬉しかったのですね。'
+    request = diary(memo, strength='weak')
+    reply = respectful_observation(draft, request, initial=True)
+    assert reply == f'お兄さんの「{quote}」という{word}が、ちょっとうれしかったんですね。'
+    assert respectful_observation(reply, request, initial=True) == reply
+    for changed in (memo.replace('私は', '母は'), memo.replace('うれしかった。', 'うれしくなかった。'),
+                    memo + '今のは妹の話。', memo.replace('と言った', 'と言ったらしい')):
+        assert respectful_observation(draft, diary(changed, strength='weak'), initial=True) == draft
+    assert respectful_observation(draft, replace(request, eius_reread=True), initial=True) == draft
+
+
+@pytest.mark.parametrize('words,rest', [('また二人で', '夜釣りに行きたいな'), ('次も一緒に', '歌いたい')])
+def test_listener_selects_the_words_not_the_whole_outing(words, rest):
+    memo = f'「{words}」って聞けたのが、ちょっとうれしかった。'
+    action = f'帰りの車で弟が「{words}{rest}」と言った。'
+    draft = f'弟さんが「{words}{rest}」と言ってくれたことが、うれしかったのですね。'
+    request = diary(memo, action, strength='weak')
+    result = respectful_observation(draft, request, initial=True)
+    assert result == f'弟さんの「{words}」が聞けたこと、ちょっとうれしかったんですね。'
+    assert respectful_observation(result, request, initial=True) == result
+    for changed in (action.replace(words, 'いつか'), action.replace('言った', '言ったらしい'),
+                    action.replace('言った', '言わなかった'), action + 'さっきのは冗談。'):
+        assert respectful_observation(draft, diary(memo, changed, strength='weak'), initial=True) == draft
+    assert respectful_observation(draft, replace(request, eius_reread=True), initial=True) == draft
+
+
+def test_shared_reaction_precedes_a_standalone_feeling():
+    from emlis_thread_service import _shared_reaction_before_feeling
+    assert _shared_reaction_before_feeling('あの子が笑ったの、そこなんだ！　描いてるときにぼくも一番笑ったとこ。すごくうれしい。')
+    assert _shared_reaction_before_feeling('妹が選んだのは青。私も青を選んだ。ちょっと嬉しい。')
+    assert not _shared_reaction_before_feeling('妹が選んだのは青。私も青を見た。ちょっと嬉しい。')
+    assert not _shared_reaction_before_feeling('すごくうれしい。')

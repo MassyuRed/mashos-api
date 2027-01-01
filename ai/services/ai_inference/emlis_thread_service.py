@@ -1281,6 +1281,22 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
         **({"interpretive_frames":_public_frames(snapshot)} if d["runtime_profile"] == Q3_PROFILE and not waiting_for_person else {})}
 
 
+def _shared_reaction_before_feeling(memo):
+    """A closing feeling alone loses what the writer and another person shared."""
+    from cocolon_meaning_experience_engine.natural_reply import _INITIAL_BARE_FEELING
+
+    lines = [s.strip() for s in re.split(r'[。！？\n]+', memo) if s.strip()]
+    if len(lines) < 3 or not _INITIAL_BARE_FEELING.fullmatch(lines[-1]):
+        return False
+    other, own = lines[-3:-1]
+    actor = re.search(r'(?:私|わたし|僕|ぼく|俺|おれ|自分)も', own)
+    if not actor or not re.search('[がは]', other):
+        return False
+    # Do not decide the actor or event from shared words. Pass the whole
+    # current entry to the usual reader, only for a new request.
+    return any(verb in other for verb in re.findall(r'[一-龥々][ぁ-ん]{0,6}?[ただ]', own[actor.end():]))
+
+
 def _split_degree_word(memo):
     # The final と of an adverb is not a scene boundary. Keep the
     # complete diary on a new request and replay old receipts unchanged.
@@ -2514,6 +2530,7 @@ class EmlisThreadService:
         elif (prior is None and self.initial_observation_follow_enabled
                 and len(snapshot['original'].get('emotions') or ()) == 1
                 and not _split_degree_word(snapshot['original'].get('memo') or '')
+                and not _shared_reaction_before_feeling(snapshot['original'].get('memo') or '')
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             initial_follow_version = INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
         # Old follow-ups could rely on an observation already shown to the

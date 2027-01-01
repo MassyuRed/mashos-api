@@ -148,3 +148,95 @@ def test_weak_current_appraisal_stays_attached_to_the_authored_action(degree, hi
     assert respectful_observation(result, request, initial=True) == result
     assert respectful_observation(draft, replace(request, eius_reread=True), initial=True) == draft
     assert respectful_observation(draft, diary(memo, action, strength='strong'), initial=True) == draft
+
+
+def test_waiting_preserves_duration_and_degree_without_anticipation():
+    memo = '私は待っていた楽譜が届いてちょっと嬉しかった。'
+    action = '注文していた楽譜が届いた。'
+    draft = 'ずっと待っていた楽譜が届いて、少し心が弾むような嬉しい気持ちになれたのですね。'
+    request = diary(memo, action, strength='weak')
+    reply = respectful_observation(draft, request, initial=True)
+    assert reply == '待っていた楽譜が届いて、ちょっと嬉しかったんですね。'
+    assert respectful_observation(reply, request, initial=True) == reply
+    for changed in (memo.replace('待って', 'ずっと待って'), memo.replace('私は', '妹は'),
+                    memo.replace('届いて', '届くと聞いて'), memo + '今のは冗談。'):
+        assert respectful_observation(draft, diary(changed, action, strength='weak'), initial=True) == draft
+
+
+@pytest.mark.parametrize('topic,kind', [('星座', '名前'), ('野鳥', '名前'), ('地名', '読み方')])
+def test_discovery_does_not_replace_recognition(topic, kind):
+    memo = f'図鑑を開かなくても{topic}の{kind}が分かって、ちょっとうれしかった。'
+    action = f'散歩の途中で珍しい{topic}を見つけた。'
+    draft = f'図鑑を使わずに{topic}を見つけられたことに、ささやかな喜びを感じたのですね。'
+    req = diary(memo, action, strength='weak')
+    reply = respectful_observation(draft, req, initial=True)
+    assert f'{topic}の{kind}が分かって、ちょっとうれしかった' in reply
+    assert '図鑑を開かなくても' in reply and '見つけ' not in reply
+    faithful = f'図鑑なしで{topic}の{kind}が分かって、少し嬉しかったのですね。'
+    assert respectful_observation(faithful, req, initial=True) == faithful
+    assert respectful_observation(draft, replace(req, eius_context_json='{}'), initial=True) == draft
+
+
+def _supplies(alter, *, example=None):
+    import json
+    memo = '私は自分で縫ったポケットに鍵がぴったり収まったのが少しうれしかった。'
+    action = '手作りのトートバッグに内ポケットを付けて、家の鍵を入れてみた。'
+    if alter == 'use':
+        action += '前の布を使った。'
+    if example:
+        memo, action, earlier = example
+    req = diary(memo, action, strength='medium' if example else 'weak', history=alter != 'alone')
+    if alter == 'alone':
+        return req
+    previous = (diary('明日は何を作ろう。', earlier) if example else
+                diary('探していた布が見つかってうれしい！', '手芸店でトートバッグ用の布を買った。'))
+    source = json.loads(req.material_json)
+    writer = json.loads(req.writer_material_json)
+    source['current_input_id'] = 'current'
+    writer['source_context_version'] = 'bound_field_and_answer_context.v1'
+    old = json.loads(previous.material_json)['current']
+    view = json.loads(previous.writer_material_json)['records'][0]
+    view['scope'] = 'PAST_RECORD'
+    writer['records'][1] = view
+    source['current']['created_at'] = writer['records'][0]['metadata']['created_at'] = '2026-12-29T05:00:00+00:00'
+    old['created_at'] = view['metadata']['created_at'] = ('2026-12-30' if alter == 'future' else '2026-12-20') + 'T05:00:00+00:00'
+    source['past_user_records'][0].update(original=old, answers=['違う'] if alter == 'answer' else [])
+    if alter == 'hidden':
+        old['is_secret'] = True
+    if alter == 'source':
+        view['active_fields'][1]['text'] = '別の物を買った。'
+    return replace(req, material_json=json.dumps(source), writer_material_json=json.dumps(writer),
+                   brief_free_turn=alter == 'brief', eius_record_ids=('other',) if alter == 'wrong-id' else ('prior',))
+
+
+def test_prior_purchase_is_not_subsequent_use():
+    req = _supplies('ok')
+    draft = '探していた布を使って、内ポケットが完成したのですね。鍵が収まったのが嬉しかったのですね。'
+    reply = respectful_observation(draft, req, initial=True)
+    assert 'トートバッグ用の布を買った' in reply and '鍵がぴったり収まったのが「少しうれしかった」' in reply
+    assert 'Emlisもうれしくなりました' in reply
+    assert '使' not in reply and '完成' not in reply
+    assert respectful_observation(reply, req, initial=True) == reply
+    for alter in ('brief', 'future', 'wrong-id', 'answer', 'hidden', 'source', 'use'):
+        assert respectful_observation(draft, _supplies(alter), initial=True) == draft
+    req = _supplies('alone')
+    draft = '手作りのトートバッグに縫い付けたポケットへ鍵がぴったり収まったのは嬉しい瞬間でしたね。'
+    reply = respectful_observation(draft, req, initial=True)
+    assert '布' not in reply and '少しうれしかった' in reply
+
+
+@pytest.mark.parametrize('obj,device', [('卵焼き', '銅の卵焼き器'), ('クッキー', '星のクッキー型')])
+def test_an_earlier_purchase_is_not_proof_of_the_tool_used(obj, device):
+    memo = '切ったときに模様が真ん中に来てたのがうれしい。端っこまでちゃんとぐるぐる。'
+    action = f'朝、{obj}を焼いてお弁当に詰めた。'
+    earlier = f'ずっと気になってた{device}を買った。'
+    draft = f'{device}を使って、{obj}が理想通りにできたのですね。'
+    req = _supplies('ok', example=(memo, action, earlier))
+    result = respectful_observation(draft, req, initial=True)
+    assert '真ん中に来ていた' in result and 'ぐるぐる' in result and 'Emlis' in result
+    assert obj in result and device not in result and '理想' not in result
+    assert respectful_observation(result, req, initial=True) == result
+    for fields in [(memo, action + f'{device}を使った。', earlier),
+                   (memo, action, '友達のプレゼントを買った。'),
+                   ('妹が' + memo, action, earlier)]:
+        assert respectful_observation(draft, _supplies('ok', example=fields), initial=True) == draft
