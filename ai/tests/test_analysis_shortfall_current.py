@@ -43,6 +43,7 @@ def test_shortfall_read_guard_on_real_snapshot(choice_sql_source, monkeypatch):
            add column health_consent_revision integer""")
     sql('grant select on public.astor_jobs to service_role')
     sql_script(db, '20270101175000_analysis_map_shortfall_current.sql')
+    sql_script(db, '20270101182600_analysis_confirm_withdrawn_replies.sql')
     for role in ['anon','authenticated','service_role']:
         grant = sql("select has_function_privilege($1::name, 'public.analysis_map_shortfall_current(uuid)','execute') as allowed",role)
         assert grant[0]['allowed'] == (role == 'service_role')
@@ -84,6 +85,17 @@ def test_shortfall_read_guard_on_real_snapshot(choice_sql_source, monkeypatch):
         assert await current()
         save(13,'別の日に資料を受け取った。')
         assert not await current()
+        async def confirm_latest_guard():
+            snap = await service._rpc('analysis_cumulative_source_snapshot', dict(p_user_id=OWNER))
+            sql("update public.astor_jobs set payload=jsonb_build_object('analysis_shortfall_v1',$1::text)", snap['guard'])
+
+        await confirm_latest_guard()
+        assert await current()
+        for index in range(14, 20):
+            save(index, '駅で新聞を買った。')
+            assert not await current()
+            await confirm_latest_guard()
+            assert (await current()) is (index <= 18)
         sql("delete from public.emotions where id=$1",str(UUID(int=12)))
         assert not await current()
     with _synthetic_provider_consent(OWNER, monkeypatch):

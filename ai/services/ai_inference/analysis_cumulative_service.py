@@ -1737,7 +1737,7 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
     from analysis_job_progress import check_map_job_owner
     from analysis_model_source import require_current_analysis_model_source, supports_recorded_replies
     from cocolon_meaning_experience_engine.cores.analysis.original_history import (
-        both_replies_withdrawn, read_original_history, retained_reply_pair, surviving_entry,
+        both_replies_withdrawn, only_reply_withdrawn, read_original_history, retained_reply_pair, surviving_entry,
     )
     from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import reassigned_reply, retracted_reply_roots
 
@@ -1746,7 +1746,8 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
     roots = retracted_reply_roots(parent)
     correction = None if roots else reassigned_reply(parent)
     both = None if roots or correction else reassigned_reply(parent, both=True)
-    if not roots and not correction and not both:
+    single = None if roots or correction or both else reassigned_reply(parent, single=True)
+    if not roots and not correction and not both and not single:
         return
     await check_map_job_owner()
     prior = await read_maps(owner, retained=True, retained_latest_only=True)
@@ -1754,11 +1755,16 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
         raise HTTPException(409, 'analysis_source_changed')
     if prior.get('withheld') or not prior['items']:
         return
-    if prior.get('prior_disproven') and not correction:
+    if prior.get('prior_disproven') and not (correction or single or both):
         return _disproven_map_response(tier=tier)
     row = prior['items'][0]
     saved = await _retained_map_evidence(owner, row)
-    if both:
+    if single:
+        if not only_reply_withdrawn(parent, saved, single):
+            return
+        rows, withdrawn, changed_at = single
+        support = [parent.frozen.members[rows[withdrawn][0] - 1]]
+    elif both:
         if not both_replies_withdrawn(parent, saved, both):
             return
         rows, _, (first_change, _) = both
@@ -1777,6 +1783,7 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
         if whole not in proof['roots'] or not replies.intersection(proof['roots']):
             return
         support = parent.frozen.members[:2]
+    change = parent.frozen.members[changed_at - 1] if single else parent.frozen.members[-1]
     # Block the stale snapshot first, even if writing a surviving reply fails.
     await check_map_job_owner()
     _require_model_write_active()
@@ -1786,9 +1793,15 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
         raise HTTPException(503, 'analysis_model_source_unavailable') from None
     recorded = await _rpc('analysis_cumulative_mark_prior_disproven',
         dict(p_user_id=owner, p_guard=snapshot['guard'], p_prior_id=row['id'],
-             p_source_refs=[m.saved_record_ref for m in (*support, parent.frozen.members[-1])]))
+             p_source_refs=[m.saved_record_ref for m in (*support, change)]))
     if recorded is not True:
         raise HTTPException(409, 'analysis_source_changed')
+    if single or both:
+        # Exact re-binding left no personal decision. This is a completed
+        # read of this snapshot only. The old map remains disallowed even
+        # if this job is interrupted before acknowledging the shortfall.
+        return dict(_response(None, tier=tier), reason='insufficient_input',
+                    skip_reason=INSUFFICIENT_MAP_INPUT, _shortfall_guard=snapshot['guard'])
     if correction:
         rebuilt = await asyncio.to_thread(read_original_history, parent, saved, phase='DIRECT_REASSIGNED_REPLY')
         if rebuilt:
@@ -1800,10 +1813,10 @@ async def _initial_reply_plan(source, parent, tier):
     """Return (attempted, result). Never repeat a rejected selection on the same read."""
     from analysis_job_progress import check_map_job_owner, map_direct_phase_responses
     from analysis_model_source import MapAcquisitionFailure, supports_recorded_replies
-    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import focused_reply_history, independent_replies, three_replies
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import focused_reply_history, reasoned_replies, three_replies
     from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history, retained_reply_history
 
-    if (not supports_recorded_replies(source) or not (focused_reply_history(parent) or independent_replies(parent))
+    if (not supports_recorded_replies(source) or not (focused_reply_history(parent) or reasoned_replies(parent))
             or map_direct_phase_responses(source, parent)):
         return False, None
     await check_map_job_owner()
@@ -1815,7 +1828,7 @@ async def _initial_reply_plan(source, parent, tier):
         return False, None
     saved = None
     if not prior['items']:
-        if parent.source_count != 2 and not (three_replies(parent) or independent_replies(parent)):
+        if parent.source_count != 2 and not (three_replies(parent) or reasoned_replies(parent)):
             return False, None
     else:
         if parent.source_count == 2:
@@ -2046,8 +2059,11 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                     else:
                         if (current_row is None and not monthly and watashi_map_plan_allowed(tier)
                                 and snapshot is fresh_snapshot and version == 'karen.v3'):
-                            from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import unexplained_pair
-                            if (paid_only and not declined_saved and unexplained_pair(prepared)
+                            from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import (
+                                unexplained_pair, unreasoned_personal_reply,
+                            )
+                            if (paid_only and not declined_saved
+                                    and (unexplained_pair(prepared) or unreasoned_personal_reply(prepared))
                                     and analysis_primary_structure_reading_mode() == 'free_plus.v1'):
                                 prior = await read_maps(owner, retained=True, retained_latest_only=True)
                                 if tier != prior['subscription_tier'] or tier != snapshot['tier']:

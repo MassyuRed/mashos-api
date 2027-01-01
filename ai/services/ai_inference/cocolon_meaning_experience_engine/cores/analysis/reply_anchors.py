@@ -39,12 +39,16 @@ _END = '。．.!！ 　\n'
 def selection_messages(parent, messages):
     count = len(parent.frozen.members)
     system = _TARGET
-    if independent_replies(parent):
+    independent = reasoned_replies(parent)
+    if independent:
         system = system.replace('同じ人の同じ依頼に本人がどう返事したのか検討してください。',
                                 '各記録で本人がどんな理由でどう答えたかを個別に確認してください。'
                                 '別の依頼どうしを一つの依頼として扱わないでください。')
         if any('からだ' in f['text'] or 'ためだ' in f['text'] for f in json.loads(parent.material_json)['fields']):
             system += '（返事の次に理由があるときも、返事そのものを示す箇所を選んでください。）'
+        if len(independent) == 1:
+            system += ('本人が理由と返事の両方を書いた記録だけを判断の根拠にします。'
+                       '別人の返事を本人の返事にせず、本人の返事がない記録では依頼の箇所を選びます。')
     if count != 2:
         system = system.replace('記録2件', f'記録{count}件').replace(
             'n1はrecord 1のfieldだけ、n2はrecord 2のfieldだけを使います。',
@@ -927,21 +931,94 @@ def unexplained_pair(parent):
 
 def independent_replies(parent):
     """Two separately reasoned decisions. Neither is evidence about the other."""
+    rows = reasoned_replies(parent)
+    if rows and len(rows) == 2:
+        return rows
+
+
+def reasoned_replies(parent):
+    """An unrelated record may lack a personal reason. It cannot supply one."""
     data = _original_replies(parent, 2)
-    if not data:
+    if data:
+        return _independent_rows(data, allow_single=True)
+
+
+def _named_request(request, opening):
+    who, task, _ = opening
+    return (re.fullmatch(r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏)', who)
+            and re.fullmatch(r'[一-龥々ぁ-んァ-ヶー]{2,25}', task)
+            and request in (who + 'に' + task + 'を頼まれた', who + 'から' + task + 'を頼まれた')
+            and not re.search('誰か|代わり|伝聞|仮に|聞いた|頼まれ|引き受け|断っ|とのこと|と話|と言|らしい', task))
+
+
+def _unrelated_answer(fields):
+    """Identify a complete other request, never by a failed reason parse.
+
+    A bare answer can have an unrelated event after it. Nothing in this
+    record is eligible for the map, even if the model points at it.
+    """
+    parts = {f['field_path']: f['text'] for f in fields}
+    if len(parts) != len(fields) or 'memo' not in parts:
         return
-    return _independent_rows(data)
+    if 'memo_action' in parts:
+        request, rest = parts['memo_action'].removesuffix('。'), parts['memo']
+    else:
+        request, _, rest = parts['memo'].partition('。')
+    opening = _opening(request)
+    if not opening or not _named_request(request, opening) or _UNCERTAIN.search(request + rest):
+        return
+    line = rest.removesuffix('。')
+    answer, _, event = line.partition('。')
+    if re.fullmatch(r'私は(?:引き受けた|断った)', answer):
+        if (not event or re.fullmatch(r'(?:小?雨|雪|あられ)が降った', event)
+                or _simple_event([dict(text=event)])):
+            return opening
+    # Require an explicit other actor. Reject quoted, hypothetical,
+    # corrected, or mixed-actor replies, including a change of subject.
+    match = re.fullmatch(r'(?:兄|姉|妹|弟|父|母|夫|妻|息子|娘|友人|同僚)は、?'
+                         rf'(?:({_REASON_TEXT})(?:ので|ため|から)、?)?(?:引き受けた|断った)', line)
+    if match:
+        cause = match[1] or ''
+        if not (_PERSON.search(cause) or re.search(
+                '私|自分|僕|俺|本人|頼まれ|訂正|引き受け|断っ|伝聞|聞い|言わ|言っ|撤回|返事|代わり|違っ|嘘|保留', cause)):
+            return opening
 
 
-def _independent_rows(data):
+def unreasoned_personal_reply(parent):
+    """One bare personal decision plus one explicitly attributed to someone else.
+
+    Only two complete, unrelated requests qualify. A later explanation,
+    another field or an unclear reference must get a full reading.
+    """
+    data = _original_replies(parent, 2, 2)
+    if not data or len(data['fields']) != 2:
+        return False
+    requests, personal = [], 0
+    for field in data['fields']:
+        opening = _unrelated_answer([field])
+        if not opening:
+            return False
+        _, _, reply = field['text'].partition('。')
+        if '。' in reply.removesuffix('。') or re.search('条件|理由|なら|ので|ため', opening[1]):
+            return False
+        personal += reply.startswith('私は')
+        requests.append(opening)
+    return (personal == 1 and requests[0][1] != requests[1][1]
+            and _topic(*requests) is None and not _candidates(data))
+
+
+def _independent_rows(data, *, allow_single=False):
     groups = defaultdict(list)
     for f in data['fields']:
         groups[f['record']].append(f)
-    rows, other = [], []
+    rows, other, skipped = [], [], []
     for number, fields in groups.items():
         event = _simple_event(fields)
         if event:
             other.append(event)
+            continue
+        if allow_single and (unrelated := _unrelated_answer(fields)):
+            skipped.append(unrelated)
             continue
         span = (_decision_span(fields[0]) if len(fields) == 1 and fields[0]['field_path'] == 'memo'
                 else _split_decision(fields))
@@ -952,10 +1029,7 @@ def _independent_rows(data):
         text = field['text']
         request = field['incoming']['quote'].removesuffix('。') if 'incoming' in field else text[:end]
         if (dated or text[:start] != ('' if 'incoming' in field else request + '。')
-                or not re.fullmatch(r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏)', who)
-                or not re.fullmatch(r'[一-龥々ぁ-んァ-ヶー]{2,25}', task)
-                or request not in (who + 'に' + task + 'を頼まれた', who + 'から' + task + 'を頼まれた')
-                or re.search('誰か|代わり|伝聞|仮に|聞いた|頼まれ|引き受け|断っ|とのこと|と話|と言|らしい', task)
+                or not _named_request(request, opening)
                 or _UNCERTAIN.search(request + text)):
             return
         line = text[start:].removesuffix('。')
@@ -965,11 +1039,17 @@ def _independent_rows(data):
                 or text[start:end_of_answer].removesuffix('。') != line.partition('。')[0]):
             return
         rows.append((number, *span))
-    if len(rows) != 2 or _topic(rows[0][2], rows[1][2]) is not None or _candidates(data):
+    if len(rows) + len(skipped) != 2 or not rows:
+        return
+    other_request = skipped[0] if skipped else rows[1][2]
+    if ((skipped and rows[0][2][1] == other_request[1])
+            or _topic(rows[0][2], other_request) is not None or _candidates(data)):
         return
     if any(e['object'] in row[2][1] or _UNCERTAIN.search(e[0]) or re.search('辞退|受諾|保留|断念', e[0])
            for e in other for row in rows):
         return
+    if skipped:
+        return rows
     # When the same task comes from different people, its name alone
     # cannot identify a heading. Carry this distinction with the row so
     # re-binding a surviving decision uses the same factor as its first read.
@@ -1011,7 +1091,7 @@ def _reassigned_index(rows, last):
             return i
 
 
-def reassigned_reply(parent, *, both=False):
+def reassigned_reply(parent, *, both=False, single=False):
     """Match one or two independent reassignments in chronological order."""
     data = _original_replies(parent, 4 if both else 3, 8 if both else 7)
     if not data:
@@ -1025,17 +1105,23 @@ def reassigned_reply(parent, *, both=False):
         if (len(group) == 2 and set(fields) == {'memo', 'memo_action'}
                 and re.match('(?:前に|以前)、?「', fields['memo'])):
             changes[number] = fields
-    if len(changes) != (2 if both else 1) or parent.source_count not in changes:
+    if len(changes) != (2 if both else 1) or (not single and parent.source_count not in changes):
+        return
+    # A new neutral entry can arrive while the correction is still queued.
+    # Bind the correction itself, never the last record merely by position.
+    if single and (both or any(not _simple_event(g) for n, g in groups.items() if n > min(changes))):
         return
     rows = _independent_rows(dict(data, records=[r for r in data['records'] if r['record'] not in changes],
-                                  fields=[f for f in data['fields'] if f['record'] not in changes]))
-    if not rows or rows[-1][0] >= min(changes):
+                                  fields=[f for f in data['fields'] if f['record'] not in changes]), allow_single=single)
+    if not rows or len(rows) != (1 if single else 2) or rows[-1][0] >= min(changes):
         return
     targets = [_reassigned_index(rows, change) for change in changes.values()]
     if both:
         if set(targets) == {0, 1}:
             return rows, targets[0], tuple(changes)
     elif targets[0] is not None:
+        if single:
+            return rows, targets[0], min(changes)
         return rows, targets[0]
 
 
@@ -1247,7 +1333,7 @@ def retracted_reply_roots(parent):
 def verified(parent, receipt, review, *, additional=None):
     """The model locates evidence, never authors the conclusion or the quotation."""
     triple = three_replies(parent) if additional is not None else None
-    independent = independent_replies(parent) if additional is not None else None
+    independent = reasoned_replies(parent) if additional is not None else None
     if not triple and not independent and not eligible(parent):
         return
     material = json.loads(parent.material_json)
@@ -1276,6 +1362,10 @@ def verified(parent, receipt, review, *, additional=None):
             source = next(f for f in material['fields'] if f['field'] == root['field'])
             if source['record'] != i:
                 return
+        if independent and len(independent) == 1 and independent[0][0] != i:
+            # All cues were admitted on this record. None may contribute
+            # a reason or a node to the other record.
+            continue
         if len(roots) > 1:
             # Pointers can name the request, reply and a circumstance.
             # All passed native admission on this record. There must
@@ -1407,7 +1497,7 @@ def verified(parent, receipt, review, *, additional=None):
                 return
             entries.append(independent_entry(row, sources[0]))
         review['reply_selection'] = dict(profile='recorded_replies.v1', phase=receipt)
-        additional.append(entries[1])
+        additional.extend(entries[1:])
         return entries[0]
     if triple:
         # A comparison must not reuse an answer as independent evidence.

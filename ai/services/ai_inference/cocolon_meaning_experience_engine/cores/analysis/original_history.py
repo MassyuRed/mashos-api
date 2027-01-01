@@ -47,9 +47,9 @@ def _independent_proofs(rows, members, proofs, *, expected=2):
 
 def retained_reply_history(parent, saved):
     """Revalidate the precise earlier pair and any separately recorded third answer."""
-    from .reply_anchors import independent_replies, three_replies
+    from .reply_anchors import reasoned_replies, three_replies
     triple = three_replies(parent)
-    independent = independent_replies(parent)
+    independent = reasoned_replies(parent)
     if not triple and not independent:
         return retained_reply_pair(parent, saved)
     if not saved or saved.get('scoped'):
@@ -63,7 +63,7 @@ def retained_reply_history(parent, saved):
     if old != prefix:
         return False
     if independent:
-        return _independent_proofs(independent, old, proofs)
+        return _independent_proofs(independent, old, proofs, expected=len(independent))
     first, second, third = (row[0] for row in triple[1])
     if second > len(old):
         return False
@@ -142,7 +142,7 @@ def _read_choices(parent, material, saved, graph, review, members, selection):
     entries.extend(reply_comparisons(material, occupied))
     additional = None
     if selection is not None:
-        from .reply_anchors import independent_replies, verified
+        from .reply_anchors import reasoned_replies, verified
         phase = review['original_history']['provider_phase']
         if ((phase == 'DIRECT_REPLY_PLAN' and saved is None)
                 or (phase == 'DIRECT_REPLY_UPDATE' and retained_reply_history(parent, saved))):
@@ -150,7 +150,7 @@ def _read_choices(parent, material, saved, graph, review, members, selection):
         entry = verified(parent, selection, review, additional=additional)
         if not entry:
             return graph, []
-        if additional and independent_replies(parent):
+        if additional is not None and reasoned_replies(parent):
             entries = []
         entries.insert(0, entry)
         if additional:
@@ -200,6 +200,13 @@ def surviving_entry(parent, saved, correction):
     rows, withdrawn = correction
     if entries := _rebind_entries(parent, saved, rows):
         return entries[1 - withdrawn], 1 - withdrawn
+
+
+def only_reply_withdrawn(parent, saved, correction):
+    rows, withdrawn, changed_at = correction
+    old = (saved or {}).get('members')
+    return (withdrawn == 0 and isinstance(old, list) and len(old) < changed_at
+            and bool(_rebind_entries(parent, saved, rows, expected=1)))
 
 
 def both_replies_withdrawn(parent, saved, changes):
@@ -268,10 +275,11 @@ def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', 
             or not all(valid_axis_proof(p) for p in proofs)):
         return
     if phase != 'DIRECT_REASSIGNED_REPLY' and not any(p['contrasts'] for p in proofs):
-        from .reply_anchors import independent_replies
-        if (not selection or not review.get('reply_selection')
+        from .reply_anchors import reasoned_replies
+        rows = reasoned_replies(parent)
+        if (not rows or not selection or not review.get('reply_selection')
                 or not all(axis['scope'] == 'in_this_record' for axis in axes)
-                or not _independent_proofs(independent_replies(parent), current, proofs)):
+                or not _independent_proofs(rows, current, proofs, expected=len(rows))):
             return
     if saved and phase != 'DIRECT_REASSIGNED_REPLY' and not all(prior in proofs for prior in saved['proof']):
         return
