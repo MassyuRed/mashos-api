@@ -94,14 +94,14 @@ def test_do_not_isolate_a_bare_feeling_from_the_discovery(pronoun):
 
 @pytest.mark.parametrize('feeling', ['わくわく', 'ウキウキ'])
 def test_thought_and_observation_do_not_prove_that_a_change_worked(feeling):
-    memo = f'そこを開けた！もう一度そっと。見てる私のほうが{feeling}した。'
+    memo = f'そこを開けた！しかももう一度そっと。見てる私のほうが{feeling}した。'
     event = '姪が絵本の花屋の戸を開けた。'
     work = '絵本の花屋の戸に印をつけた。'
     prior = 'この戸は開けられるかなあ。'
     draft = '絵本の工夫が実を結びましたね。'
     assert receive(draft, *pair(memo, event, prior, work)) == (
         f'以前、「この戸は開けられるかなあ」と書いていましたね。'
-        f'「もう一度そっと」のところを読んで、Emlisまで{feeling}しました。')
+        f'「しかももう一度そっと」のところを読んで、Emlisまで{feeling}しました。')
     assert not receive(draft, *pair(memo, event, prior, '絵本に印をつけた。'))
     assert not receive(draft, *pair(memo, event, prior + prior, work))
     assert not receive(draft, *pair(memo.replace('私', '姪'), event, prior, work))
@@ -120,3 +120,29 @@ def test_do_not_turn_a_prior_record_into_something_that_just_happened():
     assert not receive(draft, *pair(memo, 'さっき' + event, prior, work))
     assert not receive(draft, *pair(memo, event, prior, '家で歌った。'))
     assert not receive(draft, *pair(memo, event + '断った。', prior, work))
+
+
+@pytest.mark.parametrize('who', ['姉', '兄ちゃん', '友達'])
+def test_comparison_is_not_exclusive_even_when_the_other_person_speaks(who):
+    memo = f'私のほうがよく覚えてると思ってた。写真一枚で{who}にもわかるんだね。ちょっとうれしい。'
+    event = f'{who}が写真を見て「昔の家だ」って。'
+    draft = '自分だけが覚えていると思ったのに、とても嬉しいのですね。'
+    result = receive(draft, *pair(memo, event))
+    assert result and '私のほうがよく' in result and 'だけ' not in result and 'ちょっと' in result
+    assert not receive(draft, *pair(memo.replace('ほうが', 'ほうだけが'), event))
+    assert not receive(draft, *pair(memo, event.replace('昔の家だ', '訂正した')))
+
+
+def test_bare_recollection_supplies_no_time_and_needs_distinct_details():
+    draft = '曲を編集していたんですね。さっきまで音程や速さの調整をしていましたね。'
+    assert receive(draft, *pair(action='曲の音程と速さの調整をした。')) is None
+    draft = draft.replace('速さ', '速度')
+    assert '以前、音程' in receive(draft, *pair(action='曲の音程と速度を直した。'))
+    assert not receive(draft, *pair(action='さっき曲の音程と速度を直した。'))
+
+
+def test_sample_preference_does_not_establish_another_item_as_a_favourite():
+    draft = '自分の食器を使える喜びが伝わります。お気に入りなのですね。'
+    args = ('食器を使えるのがうれしい。', '初めて使った。')
+    assert receive(draft, *pair(*args, '見本の方が好きだけど。')) == '自分の食器を使える喜びが伝わります。'
+    assert not receive(draft, *pair(*args, '自分の食器が好きだ。'))

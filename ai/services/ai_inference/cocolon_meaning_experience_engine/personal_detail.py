@@ -13,7 +13,7 @@ _EXCLUDE = re.compile(r'言われたそう|らしい|によると|とのこと|�
 _DETAIL = '今回は、現在の記録で、本人が迷った末に選んだ細部と、それに対して相手が実際にしたことを大切にしてください。前の記録に同じものについての迷いがあれば、その原文を短く正確に引用し、以前そう書いていたことを振り返ります。つながりが確かでなければ今の話だけに応じます。本人と一緒にその場面を喜ぶ自然な二文を、どちらも丁寧語で返します。日付や経過、因果関係、相手の内心や意図は書かず、喜びの強さを足しません。'
 
 
-def _entry(source, request):
+def _entry(source, request, *, comparison=False):
     if (not getattr(request, 'writer_material_json', None) or getattr(request, 'eius_context_json', None)
             or getattr(request, 'eius_reread', False) or getattr(request, 'recipient_display_name_call', None)
             or getattr(request, 'account_scope', False) or getattr(request, 'long_entry', False)
@@ -26,7 +26,13 @@ def _entry(source, request):
             or not current.get('memo') or not current.get('memo_action')):
         return
     words = current['memo'] + '。' + current['memo_action']
-    if len(words) > 400 or _UNSAFE_TEXT.search(words) or _EXCLUDE.search(words):
+    # A single utterance in the action field may accompany the
+    # writer's comparison. Only the writer's separate memo can be
+    # quoted in that reading. Screen the utterance itself as well.
+    inspect = words
+    if comparison and re.fullmatch(r'[^「」]{2,100}「[^「」]{1,60}」(?:って|と話した|と言った)?。?', current['memo_action']):
+        inspect = current['memo'] + '。' + current['memo_action'].replace('「', '').replace('」', '')
+    if len(words) > 400 or _UNSAFE_TEXT.search(inspect) or _EXCLUDE.search(words):
         return
     from .shared_joy import _bound_joy_fields
     if _bound_joy_fields(source, request, current):
@@ -119,16 +125,37 @@ def _earlier_question(source, request, current, draft):
     # records. The reader's own feeling remains attached to watching.
     point = parts[-2]
     if not (4 <= len(point) <= 30 and re.search(r'また|もう一度|もう一回|二度|何度', point)
-            and not re.search('なかっ|ない|せず|なら|かも|そうだ|たら|って言', point)):
+            and not re.search('なかっ|ない|せず|なら|かも|そうだ|たら|って言', point.removeprefix('しかも'))):
         return
     response = (f'以前、「{doubts[0]}」と書いていましたね。'
                 f'「{point}」のところを読んで、Emlisまで{feeling[1]}しました。')
     return response if polite_text(response) == response else None
 
 
+def _relative_memory(text, source, request):
+    """Remembering better does not imply being the only one who remembers."""
+    if not re.search('自分だけ|ご自身だけ|あなただけ|とても', text):
+        return
+    memo = (source.get('current') or {}).get('memo') or ''
+    evidence = re.fullmatch(
+        r'([^。！？]{0,18}(?:私|僕|わたし|自分)の(?:方|ほう)がよく覚えて(?:い)?る)と思って(?:い)?た。'
+        r'([^。！？]{2,30}にも(?:分か|わか)るんだね)。((?:なんか|ちょっと|少し)(?:嬉し|うれし)い)。?', memo)
+    if not evidence or re.search('だけ|と聞|と言|本当は|実は|けど|なのに|冗談|かも', memo):
+        return
+    current = _entry(source, request, comparison=True)
+    if not current or not _OTHER.search(evidence[2].replace('ちゃんにも', 'にも').replace('さんにも', 'にも')) or re.search(
+            '否定|らしい|と言ってない|とは言|聞いた話|って聞|だったら|たそう', current['memo_action']):
+        return
+    from .diary_follow import _checked
+    return _checked(f'「{evidence[1]}」と思っていたんですね。'
+                    f'「{evidence[2]}」と気づいて、{evidence[3]}んですね。', current)
+
+
 def receive(text, source, request):
     """Never append a guessed trait, favourite or cause to an already complete scene."""
     from .diary_follow import _checked
+    if memory := _relative_memory(text, source, request):
+        return memory
     if not re.search(r'お気に入り|穏やか|心地よ|優しさ|こだわり|伝わった|届いていた|大切にしていた|とても|幸せ|心強|さっき|先ほど|つなが|繋が|功を奏|おかげ|実を結|報われ', text):
         return
     current = _entry(source, request)
@@ -136,6 +163,20 @@ def receive(text, source, request):
         return
     memo, event = current['memo'], current['memo_action']
     words = memo + '。' + event
+    if ('さっきまで' in text and text.count('さっきまで') == 1 and (past := _pair(source, request))
+            and not re.search('さっき|先ほど|直前|ついさっき', words + past['memo'] + past['memo_action'])):
+        # Two details found only in the earlier record. Neither a recent
+        # time nor a duration follows from having done the activity.
+        prefix, _, tail = text.partition('さっきまで')
+        anchors = {w for w in re.findall('[一-龥々ァ-ヶー]{2,}', past['memo_action'])
+                   if w in tail[:18] and w not in words and not _OTHER.search(w + 'が')
+                   and w not in ('時間', '調整', '練習', '変更', '作業', '昨日', '今回', '以前', '趣味')}
+        if (len(anchors) >= 2 and prefix.rstrip().endswith('。') and tail.startswith(tuple(anchors))
+                and not re.search('否定|ではな|じゃな|という話|らしい|と思ったけど', tail)):
+            from .observation_voice import polite_text
+            retold = prefix + '以前、' + re.sub(r'(?:とても)?(?:嬉し|うれし)い喜びへと', '喜びへと', tail)
+            if polite_text(retold) == retold:
+                return retold
     if source.get('past_user_records') and (memory := _earlier_question(source, request, current, text)):
         return memory
     if source.get('past_user_records') and guidance(source, request):
@@ -205,8 +246,16 @@ def receive(text, source, request):
             and re.search('二人とも|ふたりとも|同じ', event)):
         return _checked(f'「{shared[1]}」と気づいたことが、{shared[2]}んですね。', current)
     old_fields = [r.get('original') or {} for r in source.get('past_user_records') or []]
+    # A preference explicitly attached to a different sample
+    # does not make the item being used for the first time a favourite.
+    def preferences(record):
+        original = (record.get('memo') or '') + '。' + (record.get('memo_action') or '')
+        if '見本' not in words and '見本' not in text:
+            original = re.sub('見本の(?:ほう|方)が好き', '', original)
+        return re.search('好き|嫌い|大切|大事|好み|気に入', original)
+
     if ('お気に入り' in text and not any(
-            re.search('好き|嫌い|大切|大事|好み|気に入', (r.get('memo') or '') + (r.get('memo_action') or ''))
+            preferences(r)
             for r in old_fields) and 'お気に入り' not in words and '気に入' not in words
             and not re.search('好き|嫌い|大切|大事|好み', words)
             and re.search('初めて|はじめて', event)):
