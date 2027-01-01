@@ -11881,9 +11881,18 @@ def validate_reply(reply, request, *, check_initial_availability=False, check_pr
     if context_version in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS:
         focus = writer['initial_observation_follow']
         quoted = f"「{focus['excerpt']}」\n\n"
-        if not reply.text.startswith(quoted):
-            raise _NaturalReplyValidationError('initial_observation_source')
-        _validate_initial_observation_follow(reply.text[len(quoted):], focus, context_version)
+        if reply.text.startswith(quoted):
+            follow = reply.text[len(quoted):]
+        else:
+            # A continuous reading must match the entire original-bound
+            # response, both at acquisition and on a resumed receipt.
+            from .diary_tone import received_offer
+            if (context_version != INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
+                    or reply.model not in (QWEN_9B_NATURAL_ALIAS, GEMMA_4_NATURAL_BACKEND)
+                    or reply.text != received_offer(request, writer)):
+                raise _NaturalReplyValidationError('initial_observation_source')
+            follow = reply.text
+        _validate_initial_observation_follow(follow, focus, context_version)
     if context_version == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION:
         excerpt = writer['initial_standalone_feeling']
         quoted = f'「{excerpt}」'
@@ -12922,7 +12931,12 @@ class SelfHostedNaturalReplySource:
             writer = json.loads(request.writer_material_json) if request.writer_material_json else {}
             if writer.get('source_context_version') in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS:
                 focus = writer['initial_observation_follow']
-                text = f"「{focus['excerpt']}」\n\n{text}"
+                received = None
+                if (self.model == QWEN_9B_NATURAL_ALIAS
+                        and writer['source_context_version'] == INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION):
+                    from .diary_tone import received_offer
+                    received = received_offer(request, writer, follow=text)
+                text = received or f"「{focus['excerpt']}」\n\n{text}"
             if writer.get('source_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
                 text = _bound_answer_observation(writer['focused_answer_scene']) + text
             reply = NaturalReply(text, self.model, request.source_prefix_ref, backend_model=backend_model)

@@ -183,3 +183,125 @@ def test_two_authored_aims_preserve_the_distinction_without_surplus_inference():
     ]:
         _, material, candidate = _setup(current, other, variant)
         assert reader.keep_past_qualifiers(material, candidate) == candidate
+
+
+_PREVIOUS_INVITE = ('同僚たちに飲みに誘われた。もうくたくたで断って帰った。',
+                    '座ったら立てなくなりそうだった。早く寝られると思うとほっとした。')
+_REPEAT = ('仕事帰り、昨日と同じメンバーにまた飲みに誘われたけど、今日も断った。',
+           '体はすっかり元気。今夜は一人でのんびりしたくて、まっすぐ帰れてほっとした。')
+_MERGED = ('昨日も今日も、誘いを断って自分の時間を大切にできたことで、ほっとした気持ちで過ごせているのですね。'
+           '体もすっかり元気になって、一人でのんびりすることを選べたことに、穏やかな充足感を感じているようです。')
+
+
+def test_two_declines_same_feeling_different_reasons_across_fields():
+    chart, m, c = _setup(_REPEAT, _PREVIOUS_INVITE, _MERGED, feelings=('平穏', '平穏'))
+    reply = reader.declined_pair(m, c)
+    assert reply.text == ('昨日はもうくたくたで、今夜は一人でのんびりしたくて、お誘いを断ったのですね。\n\n'
+                          'まっすぐ帰れて、ほっとしたお気持ちが伝わってきます。')
+    assert reader.omit_graph_coda(chart, m, reply)
+    for current, past in [
+        ((_REPEAT[0].replace('同じ', '別の'), _REPEAT[1]), _PREVIOUS_INVITE),
+        ((_REPEAT[0].replace('飲み', '食事'), _REPEAT[1]), _PREVIOUS_INVITE),
+        ((_REPEAT[0].replace('断った。', '断ろうと思った。'), _REPEAT[1]), _PREVIOUS_INVITE),
+        ((_REPEAT[0], '今夜は一人でのんびりしたくて、まっすぐ帰れたらいいな。'), _PREVIOUS_INVITE),
+        (_REPEAT, ('同僚たちに飲みに誘われた。もうくたくたで断って帰った。と兄が言った。', _PREVIOUS_INVITE[1])),
+    ]:
+        _, m, c = _setup(current, past, _MERGED, feelings=('平穏', '平穏'))
+        assert not reader.declined_pair(m, c)
+
+
+def test_distinct_participants_and_subjects_do_not_make_a_progression():
+    before = ('事務所のコピー機の修理に来るはずの業者さん、連絡もなく二時間遅れてきた。', '待たされて腹が立った。')
+    today = ('別の部署の長谷川さんが、私がまだ確認していない数字を「確認済み」で先方に出していた。',
+             '私の名前まで載せるなら、一度は私に聞いてよ。腹が立って仕方なかった。')
+    def omit(prior):
+        return reader.omit_graph_coda(*_setup(today, prior, '名前まで載せられて、腹が立ちますね。',
+                                               labels=('仕事', '仕事'), feelings=('怒り', '怒り')))
+    assert omit(before)
+    assert not omit((before[0].replace('業者', '長谷川'), before[1]))
+    assert not omit((before[0], '数字の確認が進まず、腹が立った。'))
+
+
+def test_other_speaker_does_not_resolve_yesterdays_uncertainty():
+    before = ('夜、寝る前。', 'なんだか胸がざわざわする。何が気になってるのか、自分でも分からない。')
+    today = ('朝、弟と台所で会った。「結果が気になって全然眠れなかった」って弟が言ってた。',
+             '私は昨夜ぐっすり眠れた。今朝はいつもどおりの気分でパンを焼いた。')
+    good = ('昨夜はぐっすり眠れて、今朝はいつもどおりの気分でパンを焼けたのですね。'
+            '昨日の夜に感じていた胸のざわざわとは対照的に、平穏な朝を迎えられたことが伝わってきます。')
+    guess = '弟さんの言葉を聞いて、少し状況が分かったような気持ちもあったかもしれませんね。'
+    for source, expected in [(today, good), ((today[0], today[1] + '話を聞いて、少し状況が分かった。'), good + guess)]:
+        chart, m, c = _setup(source, before, good + guess, feelings=('平穏', '不安'))
+        repaired = reader.keep_past_qualifiers(m, c)
+        assert repaired.text == expected
+        assert reader.omit_graph_coda(chart, m, repaired)
+
+
+def test_invite_with_separate_plans_or_location_only():
+    old = ('先輩に映画に誘われた。予定があって断った。', '用事を済ませられて安心した。')
+    today = ('昨日と同じ人に映画に誘われたけど、今日も断った。', '今日は家で絵を描きたくて、早く帰れて安心した。')
+    graph, m, draft = _setup(today, old, '今日もお誘いを断ったのですね。', feelings=('平穏', '平穏'))
+    answer = reader.declined_pair(m, draft)
+    assert answer.text == ('昨日は予定があって、今日は家で絵を描きたくて、お誘いを断ったのですね。\n\n'
+                           '早く帰れて、安心したお気持ちが伝わってきます。')
+    assert reader.omit_graph_coda(graph, m, answer)
+    _, m, draft = _setup(today, (old[0].replace('予定があって', 'ロビーで'), old[1]), _MERGED,
+                         feelings=('平穏', '平穏'))
+    assert reader.declined_pair(m, draft) is None
+
+
+def test_guess_and_attached_advice_must_not_transfer_the_speakers_worry():
+    before = ('夜、寝る前。', 'なんだか胸がざわざわする。何が気になってるのか、自分でも分からない。')
+    action = '朝、弟と台所で会った。「結果が気になって全然眠れなかった」って弟が言ってた。'
+    memo = '私は昨夜ぐっすり眠れた。今朝はいつもどおりの気分でパンを焼いた。'
+    base = ('昨夜はぐっすり眠れて、今朝はいつもどおりの気分でパンを焼けたのですね。\n\n'
+            '昨日の夜に感じていた胸のざわざわとは対照的に、今は平穏な気持ちで朝を迎えられていることが伝わってきます。')
+    addition = ('弟さんの言葉を聞いて、少し状況が気にかかることもあるかもしれませんが、'
+                'まずはご自身の穏やかな時間を過ごせていることを大切にしてくださいね。')
+    for event, own, sentence, remove in [
+        (action, memo, addition, True),
+        (action.replace('弟', '先輩'), memo, addition.replace('弟さん', '先輩'), True),
+        (action, memo + 'ただ、弟の結果も少し気にかかる。', addition, False),
+        ('弟のことが心配だ。' + action, memo, addition, False),
+        (action, memo, addition.replace('弟さん', '母さん'), False),
+        (action, memo, '弟さんの言葉とは対照的な、穏やかな時間を過ごせて良かったです。', False),
+        (action, memo, '弟さんの言葉を聞いて、いつもどおりに朝を迎えられたのですね。', False),
+    ]:
+        graph, m, c = _setup((event, own), before, base + sentence, feelings=('平穏', '不安'))
+        actual = reader.keep_past_qualifiers(m, c)
+        assert actual.text == (base if remove else base + sentence)
+        assert reader.omit_graph_coda(graph, m, actual)
+
+def test_a_different_happy_opening_cannot_make_the_two_wishes_causally_related():
+    before = ('田辺さんから窓口を代わってほしいと言われて、いいですよと答えた。',
+              'この前残業を手伝ってもらったから、少しでもお返しがしたかった。やっと返せた気がする。')
+    today = ('今日も田辺さんに窓口を代わってくれないかと聞かれて、引き受けた。',
+             '今回は自分でも一度、返品の手続きを最初からやってみたかった。ちゃんとできてうれしい。')
+    text = ('仕事の場面で、返品の手続きを最初から自分で行うことができて、とても晴れやかな気持ちになれたのですね。\n\n'
+            '昨日、田辺さんのお返しとして窓口を引き受けたことともつながっていて、'
+            'そうした積み重ねが、今日のご自身の確かな手応えに結びついたように感じます。')
+    graph, m, c = _setup(today, before, text)
+    revised = reader.keep_past_qualifiers(m, c)
+    assert revised.text == ('前の記録には「この前残業を手伝ってもらったから、少しでもお返しがしたかった」とありましたね。'
+                            '今回は自分でも一度、返品の手続きを最初からやってみたかったのですね。\n\n'
+                            'ちゃんとできて、うれしいですね。')
+    assert reader.omit_graph_coda(graph, m, revised)
+    other = replace(c, text=text.replace('返品の手続き', '受付の業務'))
+    assert reader.keep_past_qualifiers(m, other) == other
+
+
+@pytest.mark.parametrize('change,omit', [
+    ('不安だった気持ちが、平穏な気持ちへと変わったのですね。', True),
+    ('昨日のことを振り返って、不安に感じていた気持ちが、ほっとした平穏な気持ちに変わったことが伝わってきます。', True),
+    ('平穏な気持ちが、不安な気持ちへと変わったのですね。', False),
+    ('悲しみの気持ちが、平穏な気持ちへと変わったのですね。', False),
+    ('不安だった気持ちが、平穏な気持ちへと変わったのでしょうか。', False),
+    ('友人の不安だった気持ちが、平穏な気持ちへと変わったのですね。', False),
+    ('昨日の弟の不安だった気持ちが、平穏な気持ちへと変わったのですね。', False),
+    ('「不安だった気持ちが、平穏な気持ちへと変わったのですね。」', False),
+])
+def test_omit_only_an_already_received_change_in_the_verified_direction(change, omit):
+    today = ('返事が来た。', '昨日は心配だったけど、ほっとした。')
+    before = ('返事はまだ。', '不安だ。')
+    graph, m, c = _setup(today, before, '昨日のことにほっとしたのですね。' + change, feelings=('平穏', '不安'))
+    assert reader.omit_graph_coda(graph, m, c) is omit
+    assert not reader.omit_graph_coda(dict(graph, source_id='independent'), m, c)

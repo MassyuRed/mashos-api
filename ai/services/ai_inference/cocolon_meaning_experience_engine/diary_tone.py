@@ -113,6 +113,77 @@ def _parts(entry, focus):
     return part[1] if part else None
 
 
+_FROM = r'(?P<sender>[一-龥々ァ-ヶー]{1,9}(?:さん|くん|ちゃん)?|[ぁ-ん]{1,5}さん)から'
+_RECEIVED = r'(?:返事|返信|連絡|メッセージ)が(?:来た|きた|届いた|来ました|届きました)'
+_WHEN = r'(?:今週|来週|再来週|今月|来月|明日|明後日|週末|[月火水木金土日]曜日?)(?:の(?:[月火水木金土日]曜日?|午前|午後|夕方|夜))?'
+_REPLY = re.compile(
+    rf'(?P<invitation>(?:昨日|先日|昨夜|今朝)?送った(?:[一-龥々ァ-ヶー]{{1,12}}の)?お?誘いに)?{_FROM}'
+    r'(?:(?:私|僕)(?:宛て)?に)?'
+    rf'(?:(?:{_RECEIVED})。[ 　]*「(?P<after>[^「」]{{1,55}})」(?:だって|とのこと)?'
+    rf'|「(?P<before>[^「」]{{1,55}})」(?:と|って)(?:いう)?{_RECEIVED})。?')
+_DATE_OFFER = re.compile(
+    r'(?P<answer>(?:ぜひ|是非)?(?:(?:行きたい|会いたい|参加したい)(?:です)?|行ける|参加できる|行こう))'
+    rf'[！!。、][ 　]*(?P<when>{_WHEN}(?:は|なら))どう(?:かな|ですか)?[？?]')
+_REVIEWED = re.compile(
+    r'(?:(?:昨日|前|さっき|最初)は(?P<worry>[^。「」]{1,18})かも(?:って|と)(?:思った|書いた|思ってた)けど、?)?'
+    r'(?:さっき|今)?(?:見直し|確認し|見返し)たら、?(?:私|僕|自分)が送ったのは'
+    r'(?P<time>(?:夜中|深夜|早朝|朝|夜|午前|午後)の?[一二三四五六七八九十0-9０-９]{1,3}時(?:半)?)。'
+    r'(?:早とちり(?:してた|していた|だった)。)?')
+
+
+def received_offer(request, writer, *, follow=None):
+    """A reported proposal is neither the diarist's wish nor an agreed date."""
+    from dataclasses import replace
+    import json
+    from .diary_attention import _bound_source
+    from .diary_follow import _checked
+
+    focus = writer.get('initial_observation_follow') or {}
+    if (focus.get('kind') != '気持ち' or focus.get('anchor') or not request.polite_observation
+            or request.recipient_display_name_call or not request.writer_material_json
+            or json.loads(request.writer_material_json) != writer):
+        return None
+    excerpt = focus.get('excerpt') or ''
+    word = excerpt.removesuffix('。')
+    feeling = re.fullmatch(r'(少し|ちょっと)?(ほっと|安心)した', word)
+    if not feeling or focus.get('feeling') != word:
+        return None
+    # A new draft may only be replaced when it adds nothing to the quote.
+    # On replay the validator compares the entire independently rebuilt text.
+    if (follow is not None and follow not in (word + 'のですね。', word + 'んですね。')
+            and not re.fullmatch(r'(?:やっと|ようやく|ついに)?、?(?:ほっと|ホッと|安心)(?:でき|され|し)ましたね。', follow)):
+        return None
+    reading = {k: v for k, v in writer.items() if k not in ('initial_observation_follow', 'source_context_version')}
+    bound = _bound_source(replace(request, writer_material_json=json.dumps(reading)))
+    if not bound or not _single(bound[1], '平穏'):
+        return None
+    entry = bound[1]
+    memo, action = entry.get('memo') or '', entry.get('memo_action') or ''
+    if not memo.endswith(excerpt) or len(memo) > 105 or len(action) > 110:
+        return None
+    report = _REPLY.fullmatch(action)
+    if (not report or _UNSAFE_TEXT.search(memo)
+            or re.search('私|僕|俺|自分|自身|本人|わたし|ぼく', report['sender'])):
+        return None
+    # The question inside the one complete incoming quote belongs to the
+    # sender. Only the proposed time is used, never the question itself.
+    words = report['after'] or report['before']
+    offer = _DATE_OFFER.fullmatch(words)
+    if not offer or _UNSAFE_TEXT.search(action.replace('「' + words + '」', '')):
+        return None
+    prior = memo[:-len(excerpt)]
+    opening = 'お返事には、'
+    if prior:
+        reviewed = _REVIEWED.fullmatch(prior)
+        if not reviewed or _OTHER.search(reviewed['worry'] or '') or not report['invitation']:
+            return None
+        opening = f'{reviewed["time"]}に送ったお誘いへのお返事には、'
+    answer = offer['answer'].removesuffix('です')
+    phrase = f'{answer}という言葉に続いて、{offer["when"]}どうかと日程の提案まであったんですね。'
+    ending = f'{feeling[1] or ""}{feeling[2]}されたお気持ちが伝わってきます。'
+    return _checked(opening + phrase + ending, entry)
+
+
 def repeated_feeling(entry, focus, follow):
     # Also called when first-pass validation rejected an exact repetition.
     # No arbitrary invalid draft can enter through this path.
@@ -154,6 +225,35 @@ def quoted_reaction(entry, focus, follow):
         return prior + 'んですね。'
 
 
+def _activity_and_feeling(entry, memo, event, draft):
+    """Keep the concrete activity when an isolated memo would lose it."""
+    from .observation_setting import _single_setting
+    setting = _single_setting(entry)
+    context = {'仕事': 'お仕事で', '学習': '勉強で', '趣味': '趣味で'}.get(setting)
+    if not context or not _clean(memo):
+        return
+    submitted = re.fullmatch(r'((?:(?:何度も|何回も|何度か|何回か)(?:やり直した|直した|書き直した|見直した))?'
+                             r'(?:原稿|資料|レポート|作品|課題))を、?(今日|今朝|昨日)?(やっと|ようやく)?'
+                             r'提出(?:した|しました|できた|できました)。?', event)
+    relief = re.fullmatch(r'(締め切り|締切|期限)に間に合って、?(ほっと|安心)した', memo)
+    if (submitted and relief and _single(entry, '平穏')
+            and re.search(r'ほっと|ホッと|安心|穏やか', draft) and not re.search('間に合わ|間に合えな|取り消|未提出', draft)):
+        degree = {'weak': '少し', 'medium': '', 'strong': 'とても'}[entry['emotion_details'][0]['strength']]
+        what, when, finally_ = submitted.groups('')
+        return (f'{context}{what}を、{when}{finally_}提出できたのですね。'
+                f'{relief[1]}に間に合って、{degree}{relief[2]}されたお気持ちが伝わってきます。')
+    scheduled = re.fullmatch(r'(明日|明後日|来週|今週末|来月)、?人前で発表'
+                             r'することにな(?:った|りました)。?', event)
+    worry = re.fullmatch(r'((?:最後まで|ちゃんと|うまく|きちんと)?(?:声が出る|話せる|説明できる|伝わる)か)'
+                         r'(?:どうか)?(?:が)?(?:心配|不安)(?:です)?', memo)
+    if (scheduled and worry and _single(entry, '不安') and re.search('不安|心配', draft)
+            and not re.search('できなかった|失敗した|中止|延期', draft)):
+        degree = {'weak': '少し', 'medium': '', 'strong': 'とても'}[entry['emotion_details'][0]['strength']]
+        topic = {'仕事': 'お仕事', '学習': '学習', '趣味': '趣味'}[setting]
+        return (f'{scheduled[1]}、人前で{topic}の発表をするときに、'
+                f'{worry[1]}、{degree}心配なのですね。')
+
+
 def read_scene(entry, draft):
     """Do not use an unrelated action or the price of a treat as a scale."""
     memo = (entry.get('memo') or '').removesuffix('。')
@@ -161,6 +261,8 @@ def read_scene(entry, draft):
     if (not memo or len(memo) > 120 or not _clean(event)
             or re.search(r'[?？]', draft) or not draft.endswith('。')):
         return None
+    if situated := _activity_and_feeling(entry, memo, event, draft):
+        return situated
     # 否定されたのが強さだけなら、気持ちそのものを否定しない。
     limit = re.fullmatch(r'((?:とても|すごく|そんなに)(?:嬉しい|うれしい|悲しい|寂しい))わけ(?:じゃ|では)ない。'
                          r'(?:でも、?)?([^。、]{2,24}(?:て|で)(?:安心|ほっと)した)', memo)

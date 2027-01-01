@@ -216,6 +216,45 @@ def _decline(original, view):
     return offer['who'], offer['plan'], reason, opening
 
 
+# The writer explicitly identifies the earlier invitation. A common feeling
+# or a recurring activity alone cannot establish a shared reason.
+_EARLIER_INVITE = re.compile(
+    rf'(?:{_PERSON}|[一-龥々ァ-ヶー]{{2,8}}さん)(?:たち|達)?に'
+    rf'(?P<plan>{_ACTIVITY}|[一-龥々ァ-ヶー]{{1,8}}[ぁ-ん]{{0,3}})に誘われた[。、]'
+    r'(?P<why>(?:[^。、！？\s]{2,18}(?:ので|たから|くて|があって)|'
+    r'(?:もう|すっかり)?(?P<sound>[ぁ-んァ-ヶ]{2})(?P=sound)で))、?断(?:った|って帰った)。?')
+_REPEAT_INVITE = re.compile(
+    r'(?:[^。、「」！？\sはがの]{1,8}(?:帰り|後|前)に?、)?昨日と同じ(?:メンバー|仲間|人たち|相手|人)に(?:また)?'
+    r'(?P<plan>[^。、！？\s]{2,12})に誘われた(?:けど|けれど|が|。)、?(?:今日|今回)も断った。?')
+_TODAY_WANT = re.compile(
+    r'(?:(?:体|身体|体調|気分|気持ち|私|僕)(?:は|も)[^。、！？\s]{2,16}。)?(?P<why>(?:今日|今夜|今回|今晩)は[^。、！？\s]{2,24}たくて)、'
+    r'(?P<result>[^。、！？\s]{2,20}[てで])(?P<relief>ほっと|ホッと|安心)した。?')
+
+
+def _repeated_invitation(current, prior, views):
+    for original, view in zip((current, prior), views):
+        details = original.get('emotion_details') or []
+        if (original.get('emotions') != ['平穏'] or len(details) != 1 or not isinstance(details[0], dict)
+                or details[0].get('type') != '平穏' or details[0].get('strength') not in STRENGTH_SCORE
+                or not _bound_fields(original, view, ['memo', 'memo_action'])):
+            return
+    before = _EARLIER_INVITE.fullmatch(prior['memo_action'])
+    today = _REPEAT_INVITE.fullmatch(current['memo_action'])
+    want = _TODAY_WANT.fullmatch(current['memo'])
+    if not before or not today or before['plan'] != today['plan'] or not want:
+        return
+    event, memo = current['memo_action'], current['memo']
+    sources = '。'.join([event, memo, prior['memo_action'], prior['memo']])
+    if (_UNSAFE_TEXT.search(sources) or _GUARD.search(sources)
+            or not source_context_allows_finite_hints(event, memo, prior['memo_action'])
+            or re.search(r'言[っいうわ]|話し|聞い|伝え|やっぱり|違って|本当は|断ってない', sources)
+            or re.search(r'昨日|今夜|今日|明日|今週|今度|たくて|のに|けど|は|さん|断', before['why'])
+            or re.search(r'が|は|さん|なら|けど|のに', want['why'].split('は', 1)[1] + want['result'])):
+        return
+    return (f"昨日は{before['why']}、{want['why']}、お誘いを断ったのですね。\n\n"
+            f"{want['result']}、{want['relief']}したお気持ちが伝わってきます。")
+
+
 def _initial_pair(material):
     """The two admitted sources of an uncorrected first observation."""
     if not material.writer_material_json or material.eius_context_json or material.eius_reread:
@@ -247,11 +286,16 @@ def declined_pair(material, candidate):
     if not _single_setting(current) or _single_setting(current) != _single_setting(prior):
         return
     today, before = _decline(current, views[0]), _decline(prior, views[1])
-    if not today or not before or today[:2] != before[:2] or today[2] == before[2]:
+    if not today or not before:
+        text = _repeated_invitation(current, prior, views)
+        if not text:
+            return
+    elif today[:2] != before[:2] or today[2] == before[2]:
         return
-    person, activity, reason, _ = today
-    text = (f'昨日は{before[3]}、{_person(person)}からの{activity}のお誘いを断っていましたね。'
-            f'今日も断ったのは、{reason}からなのですね。')
+    else:
+        person, activity, reason, _ = today
+        text = (f'昨日は{before[3]}、{_person(person)}からの{activity}のお誘いを断っていましたね。'
+                f'今日も断ったのは、{reason}からなのですね。')
     call = material.recipient_display_name_call
     if call and candidate.text.startswith(call + '、'):
         text = call + '、\n' + text
@@ -282,6 +326,49 @@ _REPORTED = re.compile(r'[」』].{0,15}(?:が|は|から).{0,10}(?:言っ|話�
 _MEASURE = re.compile(r'([一二三四五六七八九十百数0-9０-９]+(?:時間|日|本|分|秒|週間|年|か月|ヶ月|回|日間)(?:ほど)?[早遅])い')
 
 
+def _distinct_scenes(current, prior):
+    """Different named participants without a shared subject or reference."""
+    first, second = current['memo_action'], prior['memo_action']
+    if re.search(r'同じ|前回|昨日|前日|先日|また|引き続き|続き|あの件|その件', first + current['memo']):
+        return False
+    people = r'([一-龥々ァ-ヶー]{2,10})さん(?=[がにはをと、]|から)'
+    now, then = re.findall(people, first), re.findall(people, second)
+    if (len(now) != 1 or len(then) != 1 or now[0] in second + prior['memo']
+            or then[0] in first + current['memo']):
+        return False
+    # Treat even a short shared noun or name as a possible link. We
+    # withhold only the generic comparison, never the original observation.
+    def pairs(row):
+        return {word[i:i+2] for key in ('memo', 'memo_action')
+                for word in re.findall(r'[一-龥々ァ-ヶー]{2,}', row[key]) for i in range(len(word) - 1)}
+    left, right = pairs(current), pairs(prior)
+    return len(left) >= 3 and len(right) >= 3 and left.isdisjoint(right)
+
+
+def _reported_inference(text, current, prior):
+    """Hearing another person speak does not resolve our earlier uncertainty."""
+    event = current['memo_action']
+    if (not _REPORTED.search(event) or not re.search(r'分から|わから|不明', prior['memo'])
+            or not re.match(r'(?:私|僕|わたし)は', current['memo'])):
+        return
+    # Only the other person's words may contain the uncertainty. Retain
+    # a reaction the writer reported in either of their own fields.
+    own = current['memo'] + '。' + re.sub(r'「[^「」]*」|『[^『』]*』', '', event)
+    if re.search(r'分か|わか|気づ|理解|聞|知っ|かもしれ|納得|思|心配|気に|気がかり|気掛|不安|引っかか', own):
+        return
+    # Remove an unsupported conjecture as one sentence, including advice
+    # predicated on it. A separate closing or an observation is not advice.
+    tail = re.search(r'(?<=。)([一-龥々ァ-ヶー]{1,8})(?:さん)?の(?:言葉|話|一言)を聞いて、'
+                     r'[^。！？「」『』\n]{3,52}かもしれません(?:ね|が、[^。！？「」『』\n]{4,62}くださいね?)。$', text)
+    if not tail or not re.search(r'[」』](?:って|と)' + re.escape(tail[1]) + r'が(?:言っ|話し)[^。]{0,8}。?$',
+                                 current['memo_action']):
+        return
+    base = text[:tail.start()]
+    if (_PAST.search(base) and _PRESENT.search(base)
+            and re.search(r'対照的|とは違|とは異な', base) and not re.search(r'[「」『』]', base)):
+        return base
+
+
 def omit_graph_coda(chart, material, candidate):
     """Do not tack a selection list onto an already grounded comparison.
 
@@ -303,10 +390,26 @@ def omit_graph_coda(chart, material, candidate):
     # does not give us a reason to connect two matching graph points.
     if current['emotions'] == prior['emotions'] and (
             _single_setting(current) != _single_setting(prior)
+            or _distinct_scenes(current, prior)
             or _REPORTED.search(prior['memo_action']) or _REPORTED.search(current['memo_action'])):
         return True
     text = candidate.text
     past = _PAST.search(text)
+    if (past and _PRESENT.search(text, 0, past.start())
+            and re.search(r'対照的|とは違って|とは異なり', text[past.end():])):
+        return True
+    # A change in the two verified selections may already be stated
+    # without a second date. Keep hypothetical, quoted and reversed changes.
+    old, new = prior['emotions'][0], current['emotions'][0]
+    if past and old != new:
+        sentence = re.split(r'[。！？\n]', text.rstrip('。'))[-1]
+        if ((sentence.startswith(old) or _PAST.match(sentence))
+                and not re.search(r'「|」|『|』|さん|かもしれ|もし|なら|ではなく|むしろ|変わら|他の人', sentence)
+                and not re.search(rf'(?:{_PERSON}|弟|妹|彼女|彼|相手)(?:は|の|が|も)', sentence.split(old)[0])
+                and re.search(re.escape(old) + r'(?:だった|に感じていた|な|の)?気持ちが、?'
+                              r'[^。、]{0,16}' + re.escape(new)
+                              + r'(?:な|の)?気持ち(?:へと|に)変わった(?:のですね|ことが伝わってきます)$', sentence)):
+            return True
     present = _PRESENT.search(text, past.end()) if past else None
     return bool(present and 6 <= present.start() - past.end() <= 160)
 
@@ -319,7 +422,7 @@ def _separate_wishes(text, current, prior):
     """Retain the writer's two distinct aims instead of a guessed causal chain."""
     opening, _, tail = text.partition('\n\n')
     if (current['emotions'] != ['喜び'] or prior['emotions'] != ['喜び']
-            or not re.fullmatch(r'[^。！？\n「」]{5,85}(?:うれしい|嬉しい)ですね。', opening)
+            or not re.fullmatch(r'[^。！？\n「」]{5,85}ですね。', opening)
             or not re.fullmatch(r'(?:昨日|前日|前回)[^。！？\n「」]{8,120}。', tail)
             or not _LINK.search(tail) or _PAST.search(opening)):
         return
@@ -333,16 +436,24 @@ def _separate_wishes(text, current, prior):
             or not any(w in prior['memo_action'] and w in tail for w in
                        re.findall(r'[一-龥々ァ-ヶー]{2,10}を', current['memo_action']))):
         return
-    goal = re.fullmatch(r'(今回は(?:自分|私|わたし)[^。]{3,28}たかった)。([^。、「」]{2,18}[てで])(?:うれしい|嬉しい)。?', now)
+    goal = re.fullmatch(r'(今回は(?:自分|私|わたし)(?:でも|で|も|が)?(?:一度)?、?(?P<topic>[^。]{3,28})たかった)。'
+                        r'(?P<outcome>[^。、「」]{2,18}[てで])(?P<joy>うれしい|嬉しい)。?', now)
     past = re.fullmatch(r'([^。]{4,32}たかった)。[^。]{1,32}。?', before)
-    if (not goal or not past or goal[1][3:] == past[1]
-            or not any(w in opening for w in re.findall(r'[一-龥々ァ-ヶー]{2,10}', goal[1][3:]))
+    if not goal or not past or goal[1][3:] == past[1]:
+        return
+    # A shared modifier after the object (such as 最初から) does not
+    # establish that the provider is describing the same activity.
+    subject = goal['topic'].partition('を')[0]
+    if (not any(w in opening for w in re.findall(r'[一-龥々ァ-ヶー]{2,10}', subject))
             or not any(w in tail for w in re.findall(r'[一-龥々ァ-ヶー]{1,10}', past[1]))):
         return
     warmth = re.search(r'、((?:本当に|とても)?(?:うれしい|嬉しい)ですね。)$', opening)
-    if not warmth or _LINK.search(opening):
+    if _LINK.search(opening):
         return
-    return f'前の記録には「{past[1]}」とありましたね。{goal[1]}のですね。\n\n{goal[2]}、{warmth[1]}'
+    # The writer's stated feeling is sufficient when the candidate
+    # substitutes a different description of what the success meant.
+    response = warmth[1] if warmth else goal['joy'] + 'ですね。'
+    return f"前の記録には「{past[1]}」とありましたね。{goal[1]}のですね。\n\n{goal['outcome']}、{response}"
 
 
 def keep_past_qualifiers(material, candidate):
@@ -358,6 +469,11 @@ def keep_past_qualifiers(material, candidate):
         return candidate
     before = prior['memo']
     now = current['memo'] + '。' + current['memo_action']
+    if grounded := _reported_inference(text, current, prior):
+        try:
+            return validate_reply(replace(candidate, text=grounded), material, check_initial_availability=True)
+        except NaturalReplyError:
+            return candidate
     sources = before + '。' + now + '。' + prior['memo_action']
     if _UNSAFE_TEXT.search(sources):
         return candidate
