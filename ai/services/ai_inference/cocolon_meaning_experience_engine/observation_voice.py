@@ -1288,6 +1288,10 @@ def respectful_observation(text, request, *, initial):
         from .history_explained_time import receive as receive_explained_time
         if explanation := receive_explained_time(text, source, request):
             return explanation
+    if initial and '喜び' in (current.get('emotions') or ()):
+        from .shared_joy import receive as receive_shared_joy
+        if shared := receive_shared_joy(text, source, request):
+            return shared
     if getattr(request, 'diary_attention', False):
         from .diary_attention import unbound_perception, unsupported as unsupported_diary
         if unsupported_diary(text, current):
