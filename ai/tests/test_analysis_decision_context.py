@@ -210,3 +210,20 @@ def test_three_selected_passages_must_contain_one_actual_reply():
     selected = dict(first, raw=raw, raw_sha256=hashlib.sha256(raw.encode()).hexdigest())
     assert reader.verified(p, selected, {})
     assert not reader.verified(p, last, {})
+
+
+def test_two_distinct_cues_expanding_to_the_same_author_sentence_are_one_witness():
+    event = '先輩に会場の設営を頼まれた。'
+    parent = _prepare([('今日の午後は忙しくて、私は断った。', event),
+                       ('休みが取れそうで、私は引き受けた。', event),
+                       ('庭を掃いた。', ''), ('霜が降りた。', '')])
+    selected = chosen(parent, 'memo')
+    plan = json.loads(selected['raw'])
+    plan['nodes'][1]['units'] = [
+        dict(evidence=[dict(field=3, quote='私は引き受けた')]),
+        dict(evidence=[dict(field=3, quote='休みが取れそうで')]),
+    ]
+    raw = json.dumps(plan, ensure_ascii=False)
+    result = reader.verified(parent, dict(selected, raw=raw, raw_sha256=hashlib.sha256(raw.encode()).hexdigest()), {})
+    assert result and len(result['scenes']) == 2
+    assert [root['field'] for root in result['scenes'][1][0]] == [3, 4]

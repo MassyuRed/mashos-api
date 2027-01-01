@@ -531,8 +531,12 @@ def verified(parent, receipt, review):
         if node['node_id'] != f'n{i}' or not 1 <= len(units) <= 2:
             return
         roots = [root for unit in units for root in unit['evidence']]
-        if not 1 <= len(roots) <= 3 or len({(p['field'], p['quote']) for p in roots}) != len(roots):
+        if not 1 <= len(roots) <= 3:
             return
+        # Native admission expands a selected clause to its source
+        # sentence. The reason and reply can expand to the same passage.
+        # Count that exact field and sentence once, never across records.
+        roots = list({(p['field'], p['quote']): p for p in roots}.values())
         for root in roots:
             source = next(f for f in material['fields'] if f['field'] == root['field'])
             if source['record'] != i:
