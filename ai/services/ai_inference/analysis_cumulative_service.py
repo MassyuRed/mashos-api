@@ -1700,6 +1700,58 @@ async def _answer_decisions(owner, snapshot):
         return {}
 
 
+async def _read_current_history_map(source, parent, *, per_phase, current_row, monthly, tier,
+                                    split_fitting_parent=False):
+    """An unavailable leaf PLAN is not a completed (or empty) history."""
+    from analysis_job_progress import check_map_job_owner
+    from analysis_model_source import MapAcquisitionFailure
+    from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history
+    from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
+    from supabase_client import sb_get
+
+    options = {'split_fitting_parent': True} if split_fitting_parent else {}
+    try:
+        return await _semantic_history_map(source, parent, per_phase=per_phase, **options)
+    except HTTPException as exc:
+        cause = exc.__context__
+        if (not per_phase or monthly or current_row is not None or not watashi_map_plan_allowed(tier)
+                or exc.status_code != 503 or exc.detail != 'analysis_model_source_unavailable'
+                or type(cause) is not MapAcquisitionFailure or cause.diagnostic != 'LEAF/PLAN/http_status/503'):
+            raise
+
+        await check_map_job_owner()
+        _require_model_write_active()
+        owner = parent.frozen.owner_scope
+        prior = await read_maps(owner, retained=True, retained_latest_only=True)
+        if prior['subscription_tier'] != tier:
+            raise HTTPException(409, 'analysis_source_changed')
+        if prior.get('prior_disproven') or prior.get('withheld'):
+            raise
+        saved = None
+        if prior['items']:
+            # Bind the earlier witness to the authenticated, retained artifact.
+            # Fetch only private checksums/identifiers, never the previous prose.
+            row = prior['items'][0]
+            prefix = 'private_evidence->graph->meaning_review->'
+            reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
+                'select': (f'members:private_evidence->source_members,proof:{prefix}{REVIEW_KEY},'
+                           f'scoped:{prefix}original_scoped_commitment_roots'),
+                'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner,
+                'source_profile': 'eq.' + PROFILE, 'limit': '1',
+            }, timeout=3.0)
+            if reply.status_code != 200:
+                raise
+            saved, = reply.json()
+            if not saved:
+                raise
+        result = await asyncio.to_thread(read_original_history, parent, saved)
+        if result is None:
+            raise
+        await check_map_job_owner()
+        _require_model_write_active()
+        return result
+
+
 async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model_source=None,
                       paid_only=False, include_branches=False, include_overflow=False):
     """Save/read the normal map; explicit transport may opt into the v7 input.
@@ -1784,24 +1836,24 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                     except SemanticMapNoMaterial as excluded:
                         artifact, coverage = None, _checked_coverage(excluded.coverage)
                     else:
+                        acquire = partial(_read_current_history_map, model_source, prepared,
+                                          current_row=current_row, monthly=monthly, tier=tier)
                         per_phase = await _v24_history_uses_per_phase(model_source, prepared)
                         if not per_phase and map_history_has_split_progress(model_source, prepared):
                             # This fitting parent overflowed in a later direct phase
                             # on a previous attempt. Start with its verified split,
                             # even if the first leaf was rate limited before admission.
                             per_phase = True
-                            artifact, coverage = await _semantic_history_map(model_source, prepared,
-                                per_phase=per_phase, split_fitting_parent=True)
+                            artifact, coverage = await acquire(per_phase=per_phase, split_fitting_parent=True)
                         else:
                             try:
-                                artifact, coverage = await _semantic_history_map(model_source, prepared, per_phase=per_phase)
+                                artifact, coverage = await acquire(per_phase=per_phase)
                             except AnalysisDirectHistoryPromptTooLarge:
                                 # Retry exactly once using the existing full-history
                                 # route, before any artifact is saved or notified.
                                 await check_map_job_owner()
                                 per_phase = True
-                                artifact, coverage = await _semantic_history_map(model_source, prepared,
-                                    per_phase=per_phase, split_fitting_parent=True)
+                                artifact, coverage = await acquire(per_phase=per_phase, split_fitting_parent=True)
                 elif model_source is None:
                     artifact, coverage = await asyncio.to_thread(build_cumulative_map, owner, snapshot)
                 else:

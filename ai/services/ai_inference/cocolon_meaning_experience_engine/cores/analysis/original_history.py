@@ -1,0 +1,125 @@
+"""Recover a split map from current, independently witnessed original choices.
+
+No generated receipt, formerly displayed text or unverified leaf is a source.
+An earlier commitment distinction may guide a search for the recorded reply
+only on a still-admissible map and the exact same frozen record and roots.
+"""
+from dataclasses import asdict, replace
+import json
+
+from . import semantic_admission as admission
+from .intent_compiler import (AnalysisSemanticMapGraph, _witnessed_ordinary_structure_graph,
+                              _witnessed_scene_graph)
+from .observed_route_realizer import realize_analysis_semantic_map
+from .ordinary_structure_evidence import ordinary_structure_candidates
+from .semantic_admission import _semantic_map_evidence, semantic_map_canonical, semantic_map_hash
+from .structure_continuity import REVIEW_KEY, valid_axis_proof
+
+
+def _reply_anchor(parent, material, saved, members):
+    """Rebind the one previously verified SELF/RECORDED decision, never other fields."""
+    groups = saved.get('scoped')
+    if not groups or len(groups) != 2 or len(groups[1]) != 1:
+        return
+    old = {entry['saved_record_ref']: entry for entry in saved['members']}
+    proofs = saved['proof']
+    candidates = admission._v3_commitment_distinction_candidates(parent, material)
+    matches = []
+    for number, (context, replies) in candidates.items():
+        for sentence, _, _ in replies:
+            action = dict(field=number, quote=sentence)
+            record, evidence = _semantic_map_evidence(parent, action)
+            if (members.get(record) != old.get(record) or record not in old
+                    or [evidence['evidence_id']] != groups[1]):
+                continue
+            roots = [_semantic_map_evidence(parent, item) for item in context]
+            if (not all(ref == record for ref, _ in roots)
+                    or [root['evidence_id'] for _, root in roots] != groups[0]):
+                continue
+            if any(proof['records'] == [record] and not proof['contrasts']
+                   and proof['roots'] == sorted(groups[0] + groups[1]) for proof in proofs):
+                matches.append(action)
+    if len(matches) == 1:
+        return matches[0]
+
+
+def _read_choices(parent, material, saved, graph, review, members):
+    axes, occupied = [], set()
+    joined = dict(nodes=[])
+    if saved and (action := _reply_anchor(parent, material, saved, members)):
+        # The previous scoped proof is issued only for a selected, completed
+        # personal reply. Recheck it against both complete fields today.
+        anchor = dict(node_id='n1', perspective='SELF',
+                      units=[dict(evidence=[action], source_mode='RECORDED', unknowns=[])])
+        bindings = []
+        visible, _ = admission._v3_read_witnessed_commitment_distinction(parent, material, [anchor], bindings)
+        if visible:
+            scenes = bindings[0][1]['witnessed_commitment_distinction']
+            graph = _witnessed_scene_graph(graph, parent, joined, scenes, source_roots=True,
+                scene_connection=('先に伝えた範囲と、分けて返事をした内容', visible['criterion']))
+            axes.append(dict(visible, node_refs=['n1', 'n2']))
+            review['original_scoped_commitment_roots'] = [
+                [_semantic_map_evidence(parent, item)[1]['evidence_id'] for item in roots]
+                for roots, _, _ in scenes]
+            occupied = {field['record'] for field in material['fields'] if field['field'] == action['field']}
+
+    # No node perspectives are inferred here. Choices that require a model
+    # witness stay ineligible. Evaluate all records, including the new ones.
+    entries = ordinary_structure_candidates(parent, material, [], consumed=occupied,
+        **admission._ordinary_reading_options('activity_media'))
+    if saved:
+        rank = {proof['factor']: i for i, proof in enumerate(saved['proof'])}
+        entries.sort(key=lambda entry: rank.get(entry['factor'], len(rank)))
+    return _witnessed_ordinary_structure_graph(graph, parent, joined, axes, entries, review)
+
+
+def read_original_history(parent, saved=None):
+    """Return None if the original-only evidence cannot support a current reading."""
+    if (type(parent) is not admission.AnalysisSemanticMapInput
+            or parent.prompt_version != admission.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+            or parent.active_source_updates or parent.map_correction_sources_json
+            or parent.history_merge_stage is not None or parent.complete_choice_source_json
+            or parent.response is not None or len(parent.frozen.members) < 2
+            or parent.source_count != len(parent.frozen.members)
+            or any(s.envelope.source_role != 'ORIGINAL_INPUT' for s in parent.frozen.sources)):
+        return
+    material = json.loads(parent.material_json)
+    if (material.get('primary_structure_reading') != 'karen.v3'
+            or any(field['source_role'] != 'ORIGINAL_INPUT' for field in material['fields'])):
+        return
+    admission._semantic_history_parent(parent)
+    current = json.loads(semantic_map_canonical([asdict(m) for m in parent.frozen.members]))
+    members = {entry['saved_record_ref']: entry for entry in current}
+    count = len(members)
+    if count != len(current) or len(material['records']) != count:
+        return
+    if saved is not None and (not saved.get('proof') or not all(valid_axis_proof(p) for p in saved['proof'])
+                  or not saved.get('members')
+                  or not all(members.get(m['saved_record_ref']) == m for m in saved['members'])):
+        return
+
+    reasons = json.loads(parent.exclusion_reasons_json)
+    coverage = dict(profile='cumulative.v1', source_count=parent.source_count, processed_count=count,
+        mapped_count=0, unparsed_count=count, excluded_count=sum(reasons.values()),
+        exclusion_reasons=reasons, stale_supplement_count=parent.stale_supplement_count)
+    review = dict(schema_version='analysis.original-choice-review.v1',
+                  interpretation_status='UNASSESSED', unknowns_status='UNASSESSED',
+                  original_history=dict(method='CMEE_ORIGINAL_CHOICES', provider_phase='LEAF_PLAN_UNAVAILABLE',
+                                        reviewed_count=count, material_sha256=semantic_map_hash(material)))
+    graph = AnalysisSemanticMapGraph(parent.frozen.owner_scope, parent.frozen.source_set_ref,
+        parent.source_guard, parent.request_ref, None, None, '{}', '[]', '[]',
+        semantic_map_canonical(current), semantic_map_canonical(coverage))
+    graph, axes = _read_choices(parent, material, saved, graph, review, members)
+    proofs = review.get(REVIEW_KEY)
+    if (not axes or not proofs or len(proofs) != len(axes)
+            or not all(valid_axis_proof(p) for p in proofs)
+            or not any(p['contrasts'] for p in proofs)):
+        return
+    if saved and not all(prior in proofs for prior in saved['proof']):
+        return
+    overview = dict(title=axes[0]['title'] if len(axes) == 1 else '記録に表れた選び方',
+                    summary=''.join(axis['criterion'] for axis in axes), primary_structures=axes)
+    graph = replace(graph, overview_json=semantic_map_canonical(overview),
+                    meaning_review_json=semantic_map_canonical(review))
+    outcome = realize_analysis_semantic_map(graph)
+    return outcome.artifact, outcome.coverage
