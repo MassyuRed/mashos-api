@@ -56,14 +56,17 @@ def retained_reply_history(parent, saved):
         return False
     old, proofs = saved.get('members'), saved.get('proof')
     if (not isinstance(old, list) or not 2 <= len(old) < parent.source_count
-            or not isinstance(proofs, list) or not 1 <= len(proofs) <= 2
+            or not isinstance(proofs, list) or not 1 <= len(proofs) <= (3 if independent else 2)
             or not all(valid_axis_proof(p) for p in proofs)):
         return False
     prefix = json.loads(semantic_map_canonical([asdict(m) for m in parent.frozen.members[:len(old)]]))
     if old != prefix:
         return False
     if independent:
-        return _independent_proofs(independent, old, proofs, expected=len(independent))
+        # New decisions need their own model selection. Check the prefix
+        # here, then require every old proof to recur in the new reading.
+        previous = [row for row in independent if row[0] <= len(old)]
+        return _independent_proofs(previous, old, proofs, expected=len(previous))
     first, second, third = (row[0] for row in triple[1])
     if second > len(old):
         return False
@@ -201,8 +204,11 @@ def surviving_entry(parent, saved, correction):
     old = (saved or {}).get('members')
     if not isinstance(old, list) or len(old) >= changed_at:
         return
-    if entries := _rebind_entries(parent, saved, rows):
-        return entries[1 - withdrawn], 1 - withdrawn
+    if len(rows) not in (2, 3) or withdrawn not in range(len(rows)):
+        return
+    if entries := _rebind_entries(parent, saved, rows, expected=len(rows)):
+        kept = tuple(i for i in range(len(entries)) if i != withdrawn)
+        return [entries[i] for i in kept], kept
 
 
 def only_reply_withdrawn(parent, saved, correction):
@@ -284,9 +290,9 @@ def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', 
         survivor = correction and surviving_entry(parent, saved, correction)
         if not survivor or selection is not None:
             return
-        entry, kept = survivor
-        graph, axes = _witnessed_ordinary_structure_graph(graph, parent, dict(nodes=[]), [], [entry], review)
-        if review.get(REVIEW_KEY) != [saved['proof'][kept]]:
+        entries, kept = survivor
+        graph, axes = _witnessed_ordinary_structure_graph(graph, parent, dict(nodes=[]), [], entries, review)
+        if review.get(REVIEW_KEY) != [saved['proof'][i] for i in kept]:
             return
     else:
         graph, axes = _read_choices(parent, material, saved, graph, review, members, selection)

@@ -1729,7 +1729,7 @@ async def _retained_map_evidence(owner, row):
 class _SurvivingReply:
     prior_id: str
     prior_proofs: list
-    kept: int
+    kept: tuple[int, ...]
     result: tuple
 
 
@@ -2177,9 +2177,11 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         raise
                 if survivor:
                     if (not previous_disproven or not previous or previous['id'] != survivor.prior_id
-                            or proof != survivor.prior_proofs or not axes or len(axes) != 2):
+                            or proof != survivor.prior_proofs or not axes or len(axes) != len(proof)
+                            or len(survivor.kept) != len(axes) - 1):
                         raise HTTPException(409, 'analysis_source_changed')
-                    axes, proof = [axes[survivor.kept]], [proof[survivor.kept]]
+                    axes = [axes[i] for i in survivor.kept]
+                    proof = [proof[i] for i in survivor.kept]
                 # An explicit same-source refresh can expand a literal
                 # excerpt only when the comparison keeps every scene.
                 if force and current_row and not monthly:

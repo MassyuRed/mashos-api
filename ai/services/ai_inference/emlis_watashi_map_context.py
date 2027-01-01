@@ -7,13 +7,14 @@ import re
 from uuid import UUID
 
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import (
-    _CHOICE_ACTION, _CHOICE_SELF_ACTOR, _COMPARED_CHOICE_FORMS, _choice_condition_key, _choice_particle,
+    _CHOICE_ACTION, _CHOICE_SELF_ACTOR, _choice_condition_key, _choice_particle,
     _matching_original_choice_pairs,
     _original_complete_choice,
     _semantic_display_sentences,
 )
+from cocolon_meaning_experience_engine.choice_conflicts import choice_conflicts, _opposite_actions
 from cocolon_meaning_experience_engine.emlis_thread_source import identity
-from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _NOW, _THEN, _UNKNOWN
+from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _NOW, _THEN, _UNKNOWN, _WITHDRAWAL
 from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
 from publish_governance import parse_iso_utc
 from supabase_client import sb_get
@@ -57,28 +58,56 @@ def _keeps_original_choice(answer):
 
 def _answered_choice(original, answers):
     """A new reason can clarify an already written action, without changing it."""
-    if not source_context_allows_finite_hints(*(original.get(field) or '' for field in _FIELDS)):
-        return None
     current = _written_choice({'memo': answers[-1]}, 'memo')
     if current is None:
         return None
-    target, _, details, _, _ = current
+    preceding = answers[:-1]
+    if len(preceding) == 2:
+        # Only an explicit withdrawal of the entire earlier answer can
+        # retire it. Neither a new reason nor a generic denial suffices.
+        withdrawal = _WITHDRAWAL.fullmatch(preceding[1].strip().rstrip('。．.'))
+        if (withdrawal and current[0] not in preceding[0]
+                and withdrawal['old'].rstrip('。．.') == preceding[0].strip().rstrip('。．.')):
+            preceding = ()
+    for earlier in preceding:
+        if current[0] in earlier:
+            earlier_choice = _written_choice({'memo': earlier}, 'memo')
+            if earlier_choice is None or _choice_key(earlier_choice) != _choice_key(current):
+                return None
+        elif choice_conflicts(earlier, current[3]):
+            return None
+    return _supported_choice(original, current)
+
+
+def _supported_choice(original, current):
+    """Check both fields before using a decision or its reason in a comparison."""
+    if current is None or not source_context_allows_finite_hints(*(original.get(field) or '' for field in _FIELDS)):
+        return None
+    target, _, details, action, _ = current
     key = _choice_key(current)
     original_choices = [choice for field in _FIELDS if (choice := _written_choice(original, field)) is not None]
     if any(choice[0] == target and _choice_key(choice) != key for choice in original_choices):
         return None
-    for earlier in answers[:-1]:
-        if target in earlier:
-            earlier_choice = _written_choice({'memo': earlier}, 'memo')
-            if earlier_choice is None or _choice_key(earlier_choice) != key:
-                return None
     # An explicit, completed choice in the original can gain its reason from
     # the answer. A bare mention of the same object does not bind the two.
     written_fields = [dict(field=field, text=original.get(field) or '') for field in _FIELDS]
     standalone = _semantic_display_sentences({'fields': written_fields}, include_unpunctuated=True)
-    actions = {bare[len(target) + 1:] for sentences in standalone.values() for sentence in sentences
-               if _CHOICE_SELF_ACTOR.match(sentence)
-               and (bare := _CHOICE_SELF_ACTOR.sub('', sentence.rstrip('。．.'), count=1)).startswith(target + 'を')}
+    actions = set()
+    for field, sentences in standalone.items():
+        for sentence in sentences:
+            if choice_conflicts(sentence, action, target=target):
+                return None
+            if target not in sentence:
+                continue
+            # A reasoned decision inside a longer note can contradict the
+            # proposed comparison. Only whole fields can supply its reason.
+            if sentence != original[field].strip():
+                other = _written_choice({field: sentence}, field)
+                if other and other[0] == target and _choice_key(other) != key:
+                    return None
+            actor = _CHOICE_SELF_ACTOR.match(sentence)
+            if actor and sentence.startswith(target + 'を', actor.end()):
+                actions.add(sentence[actor.end() + len(target) + 1:].rstrip('。．.'))
     supported = set(details[2])
     completed = {form for _, *forms in _CHOICE_ACTION for form in forms}
     if actions & (completed - supported):
@@ -151,8 +180,17 @@ def _records_guard(records, *, places=False):
     return identity('emlis-watashi-map-choices', sources)
 
 
-def _eligible_report(result, before):
-    if (result['subscription_tier'] != 'premium' or result.get('prior_disproven')
+def _matches_current(row, original, before, *, places=False):
+    """The thread snapshot and the visible record must describe the same input."""
+    if parse_iso_utc(row['created_at']) != before:
+        return False
+    if places:
+        return all(row.get(k) == original.get(k) for k in (*_FIELDS, 'category'))
+    return all((row.get(k) or '') == (original.get(k) or '') for k in _FIELDS)
+
+
+def _eligible_report(result, before, *, saved=False):
+    if ((not saved and result['subscription_tier'] != 'premium') or result.get('prior_disproven')
             or len(result['items']) != 1):
         return None
     report, = result['items']
@@ -185,10 +223,8 @@ def choice_reception_covers(choice, map_reception):
     if not map_reception.endswith(closing):
         return False
     opening = map_reception.removesuffix(closing)
-    alternatives = [other for positive, negatives, _ in _COMPARED_CHOICE_FORMS for negative in negatives
-                    for action, other in ((positive, negative), (negative, positive)) if action == completed]
     pickup = _PICKUP.fullmatch(condition)
-    for other in alternatives:
+    for other in _opposite_actions(completed):
         prior = f'以前、{target}{_choice_particle(other)}{other}'
         if pickup:
             status = '対象外' if pickup['ending'] == 'だった' else '対象'
@@ -212,7 +248,7 @@ def _matching_reception(current, witnesses, records, generated, *, answered=Fals
                 or (ref['scalar_start'], ref['scalar_end']) != (0, len(field))
                 or ref['literal_sha256'] != sha256(field.encode('utf-8')).hexdigest()):
             return None
-        written = _written_choice(row, ref['field_path'])
+        written = _supported_choice(row, _written_choice(row, ref['field_path']))
         if written is None or written[0] != target:
             return None
         _, quote, choice, action, ending = written
@@ -325,8 +361,7 @@ async def _place_reception(owner, original, rid, report, projection, current):
     if not witnesses:
         return None
     records = await _visible_records(owner, (*witnesses, rid), places=True)
-    if (not records or parse_iso_utc(records[rid]['created_at']) != parse_iso_utc(original['created_at'])
-            or any(records[rid].get(k) != original.get(k) for k in (*_FIELDS, 'category'))):
+    if not records or not _matches_current(records[rid], original, parse_iso_utc(original['created_at']), places=True):
         return None
     generated = parse_iso_utc(report['generated_at'])
     matches, contrasts = [], []
@@ -386,11 +421,10 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
         result, records = await asyncio.gather(
             read_maps(owner, retained=True, retained_latest_only=True, metadata_only=True),
             _visible_records(owner, (*ids, rid), places=places))
-        report = _eligible_report(result, before)
+        report = _eligible_report(result, before, saved=True)
         if (report and records and report['id'] == binding['report_id']
                 and report['generated_at'] == binding['generated_at']
-                and (not places or (parse_iso_utc(records[rid]['created_at']) == before
-                     and all(records[rid].get(k) == original.get(k) for k in (*_FIELDS, 'category'))))
+                and _matches_current(records[rid], original, before, places=places)
                 and _records_guard(records, places=places) == binding['records_guard']):
             return binding
         return None
@@ -399,7 +433,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
     from cocolon_meaning_experience_engine.purchase_outlook import keeps_choice
     pending_use = not answered and keeps_choice(original, answers)
     if not answered and (pending_use or all(_keeps_original_choice(answer) for answer in answers)):
-        current = _current_choice(original)
+        current = _supported_choice(original, _current_choice(original))
     place = _place_account(original) if current is None and not answers else None
     if current is None and place is None:
         return None
@@ -420,8 +454,7 @@ async def read_emlis_watashi_map_context(owner, original, *, binding=None, answe
         return None
     record_ids = sorted({record for witnesses in candidates for record, _ in witnesses})
     records = await _visible_records(owner, (*record_ids, rid))
-    if (not records or parse_iso_utc(records[rid]['created_at']) != before
-            or any((records[rid].get(field) or '') != (original.get(field) or '') for field in _FIELDS)):
+    if not records or not _matches_current(records[rid], original, before):
         return None
     generated = parse_iso_utc(report['generated_at'])
     matched = [(witnesses, line) for witnesses in candidates

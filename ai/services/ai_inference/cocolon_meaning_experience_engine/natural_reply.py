@@ -536,6 +536,7 @@ class NaturalReplyInput:
     diary_attention: bool = False
     regenerate_initial: bool = False
     account_scope: bool = False
+    long_entry: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -608,6 +609,7 @@ def _answer_meaning_material(prepared, admitted, *, include_active_relations=Fal
     inactive = set(checkpoint.inactive_claim_refs)
     nuclei = {n.nucleus_id: n for n in (*prepared.original_plan.nuclei, *prepared.accepted_nuclei)}
     active_claims, inactive_claims, projected_active_ids = [], [], set()
+    quoted_question_ends = set()
     for nucleus in nuclei.values():
         if (not nucleus.source_fields
                 or not set(nucleus.source_fields) <= {"memo", "memo_action", "answer_text_private"}):
@@ -625,11 +627,26 @@ def _answer_meaning_material(prepared, admitted, *, include_active_relations=Fal
             if (nucleus.source_fields in (('memo',), ('memo_action',))
                     and nucleus.grounding_kind == 'explicit' and len(nucleus.source_span_ids) == 1
                     and resolver.resolve(nucleus.source_span_ids[0]).raw_text == '」'):
+                span_id, = nucleus.source_span_ids
+                evidence = resolver.qualified_ref(span_id).evidence
+                fields = admitted.original.normalized_current_input
+                field = evidence.field_path
+                pos = evidence.scalar_start
+                raw = fields.get(field) or ''
+                opening = raw.rfind('「', 0, pos)
+                # Only a paired question in this original field may leave
+                # a delimiter alone. Require its actual claim below, after
+                # projection, independent of nucleus iteration order.
+                if (evidence.source_envelope_id == admitted.original.envelope.envelope_id
+                        and 1 < pos < len(raw) and raw[pos] == '」' and raw[pos - 1] in '?？'
+                        and opening > raw.rfind('」', 0, pos)
+                        and any(char.isalnum() for char in raw[opening + 1:pos - 1])):
+                    quoted_question_ends.add((field, pos - 1))
+                    continue
                 # A sentence ending in 。」 can leave the closing bracket in
                 # its own span. It is not a claim. Keep the intact quotation
                 # in the record and every labelled utterance in the evidence.
                 from .emlis_question import _quoted_consultation, _discussion_choice
-                fields = admitted.original.normalized_current_input
                 source = '。'.join(value.strip().rstrip('。．.') for name in ('memo', 'memo_action')
                                   if (value := fields.get(name)) and value.strip())
                 if _quoted_consultation(source) or _discussion_choice(source):
@@ -642,6 +659,12 @@ def _answer_meaning_material(prepared, admitted, *, include_active_relations=Fal
         (inactive_claims if nucleus.nucleus_id in inactive else active_claims).append(row)
         if nucleus.nucleus_id not in inactive:
             projected_active_ids.add(nucleus.nucleus_id)
+    if quoted_question_ends:
+        anchored_ends = {(fragment['field'], fragment['scalar_end'])
+            for claim in active_claims for fragment in claim['source_fragments']
+            if any(char.isalnum() for char in fragment['text'])}
+        if not quoted_question_ends <= anchored_ends:
+            raise NaturalReplyError('natural_reply_answer_meaning_anchor_missing')
     inactive_relations = [{"relation": r.type, "source_fragments": fragments(r.source_span_ids),
         "from_claim_anchor": final_reception_source_anchor_text(r.from_nucleus_id, nuclei, resolver),
         "to_claim_anchor": final_reception_source_anchor_text(r.to_nucleus_id, nuclei, resolver)}
@@ -11883,9 +11906,18 @@ def validate_reply(reply, request, *, check_initial_availability=False, check_pr
     if context_version in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS:
         focus = writer['initial_observation_follow']
         quoted = f"「{focus['excerpt']}」\n\n"
-        if not reply.text.startswith(quoted):
-            raise _NaturalReplyValidationError('initial_observation_source')
-        _validate_initial_observation_follow(reply.text[len(quoted):], focus, context_version)
+        if reply.text.startswith(quoted):
+            follow = reply.text[len(quoted):]
+        else:
+            # A continuous reading must match the entire original-bound
+            # response, both at acquisition and on a resumed receipt.
+            from .diary_tone import received_offer
+            if (context_version != INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
+                    or reply.model not in (QWEN_9B_NATURAL_ALIAS, GEMMA_4_NATURAL_BACKEND)
+                    or reply.text != received_offer(request, writer)):
+                raise _NaturalReplyValidationError('initial_observation_source')
+            follow = reply.text
+        _validate_initial_observation_follow(follow, focus, context_version)
     if context_version == INITIAL_STANDALONE_FEELING_CONTEXT_VERSION:
         excerpt = writer['initial_standalone_feeling']
         quoted = f'「{excerpt}」'
@@ -12573,6 +12605,9 @@ def build_natural_reply_messages(request, *, correction_target_context=False):
             if request.diary_attention and messages[0]['content'] == unfocused:
                 from .diary_attention import guide
                 messages = guide(messages, request)
+    if request.long_entry:
+        from .long_entry import guidance
+        messages[0]['content'] += guidance(request)
     if request.eius_reread and len(messages) == 3:
         # Keep every source identifier in the three-message correction
         # protocol. A single added explanation needs no second paraphrase.
@@ -12836,7 +12871,7 @@ source_updatesのtarget_textは訂正・撤回された対象で、現在の事�
 # Bound to one reviewed, unaddressed, current-only Free writer. This hint
 # never changes the writer mode, history projection, receipt or reply checks.
 _initial_load = ContextVar("emlis_initial_load", default=None)
-_FREE_INITIAL_SHA256 = "7b9fabf24f15fd4cf0dc9b90d94645eb9a493c9ee650c9c2d1d24b7d4eaaa728"
+_FREE_INITIAL_SHA256 = "da685f4c3c66f86b628220eb5a3afc8464e39b29ce3925aa7eeae87e0ecacaa8"
 
 
 def _free_initial_source_only(messages):
@@ -12967,7 +13002,12 @@ class SelfHostedNaturalReplySource:
             writer = json.loads(request.writer_material_json) if request.writer_material_json else {}
             if writer.get('source_context_version') in INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSIONS:
                 focus = writer['initial_observation_follow']
-                text = f"「{focus['excerpt']}」\n\n{text}"
+                received = None
+                if (self.model == QWEN_9B_NATURAL_ALIAS
+                        and writer['source_context_version'] == INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION):
+                    from .diary_tone import received_offer
+                    received = received_offer(request, writer, follow=text)
+                text = received or f"「{focus['excerpt']}」\n\n{text}"
             if writer.get('source_context_version') == BOUND_ANSWER_FOLLOW_CONTEXT_VERSION:
                 text = _bound_answer_observation(writer['focused_answer_scene']) + text
             reply = NaturalReply(text, self.model, request.source_prefix_ref, backend_model=backend_model)
@@ -13026,6 +13066,18 @@ class SelfHostedNaturalReplySource:
                     received = _receive_shared_praise_before_question(reply, request)
                     if received != reply:
                         return validate_reply(received, request, check_pre_question=True)
+                    # The short-turn fallback can remove an extra question,
+                    # but cannot turn a regret about timing into a fact.
+                    # Prefer the existing source-checked account first.
+                    if (self.model == QWEN_9B_NATURAL_ALIAS and not writer.get('source_context_version')
+                            and request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION
+                            and '予定' in text and re.search('返事|返信', text)):
+                        material = json.loads(request.material_json)
+                        if not any(material.get(key) for key in ('current_answers', 'past_user_records',
+                                                                'interpretation_corrections', 'user_frame_feedback')):
+                            received = _receive_reply_timing(material['current'], before_question=False)
+                            if received:
+                                return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (request.brief_free_turn and self.model == QWEN_9B_NATURAL_ALIAS
                             and request.polite_observation and not writer.get('source_context_version')
                             and len(writer.get('records', ())) == 1):
@@ -13094,15 +13146,6 @@ class SelfHostedNaturalReplySource:
                             received = recover_missed_outing(material['current'], opening, text[len(opening):].strip())
                             if received:
                                 validate_reply(replace(reply, text=opening), request, check_pre_question=True)
-                                return validate_reply(replace(reply, text=received), request, check_pre_question=True)
-                    if (self.model == QWEN_9B_NATURAL_ALIAS and not writer.get('source_context_version')
-                            and request.recipient_voice_version == CURRENT_RECEPTION_VOICE_VERSION
-                            and '予定' in text and re.search('返事|返信', text)):
-                        material = json.loads(request.material_json)
-                        if not any(material.get(key) for key in ('current_answers', 'past_user_records',
-                                                                'interpretation_corrections', 'user_frame_feedback')):
-                            received = _receive_reply_timing(material['current'], before_question=False)
-                            if received:
                                 return validate_reply(replace(reply, text=received), request, check_pre_question=True)
                     if (exc.reason == 'question_marker' and self.model == QWEN_9B_NATURAL_ALIAS
                             and not writer.get('source_context_version') and len(writer.get('records', ())) == 1

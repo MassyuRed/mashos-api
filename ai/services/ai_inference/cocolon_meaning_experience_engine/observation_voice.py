@@ -1197,6 +1197,154 @@ def _history_opening(text, source, request):
         return opening + '。'
 
 
+def _linked_reflection(text):
+    """Join a plain description to its own polite continuation, never a quotation.
+
+    Only change punctuation in a single paragraph. The following clause
+    must refer back explicitly, with no new speaker or reversals.
+    """
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    visible = _top_level_text(text)
+    if not visible:
+        return None
+    changes = []
+    for part in _SENTENCE.finditer(visible):
+        end = part.end()
+        # A demonstrative must introduce the very next clause. Require
+        # that clause to be polite by itself and keep quotation boundaries.
+        # Do not guess from a dictionary of scene-specific verb endings.
+        following = _SENTENCE.match(visible, end + 1)
+        if (visible[end:end+1] != '。' or not following
+                or not re.match(r'(?:そんな|その|そうした|こうした)(?:ふうに|風に|[ぁ-んァ-ヶ一-鿿々ー]{1,25}(?:が|は|を|も|に|へ|で|こそ))', following[0])
+                or not _POLITE.search(following[0].rstrip())):
+            continue
+        line = part[0].strip()
+        if (not 3 <= len(line) <= 100 or _POLITE.search(line)
+                or re.search(r'(?:なさい|ください|しろ|せよ|すべき|だろう|とのこと|と聞いた|らしい|です|ます|でしょう|という話)$|命令|Emlis|[?？]', line)
+                or not re.search(r'[ぁ-んァ-ヶ一-鿿々ー]$',line)
+                or re.search(r'(?:そんな|その|そうした|こうした)(?:ことはない|はずはない|わけでは|ふうには|風には|後[、でに]|あと[、でに]|翌|一方|日[はも]|人[はが]|頃)', following[0])):
+            continue
+        changes.append(end)
+    if not changes:
+        return None
+    chars = list(text)
+    for end in changes:
+        chars[end] = '、'
+    return polite_text(''.join(chars))
+
+
+def _independent_feeling(text, request, source):
+    """Retain one complete, independently grounded sentence from an admitted reply.
+
+    A disfluent preface can contain a different time or person. Never splice
+    it into a later contrast, and never use a sentence from a rejected draft.
+    """
+    from .long_entry import eligible
+    from .diary_attention import unsupported
+    from .diary_evidence import _UNSAFE_TEXT
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if source.get('current_answers') or not eligible(request):
+        return None
+    current = source['current']
+    mood = {('喜び',): 'うれし|嬉し', ('悲しみ',): '悲し|寂し'}.get(tuple(current.get('emotions') or []))
+    if not mood:
+        return None
+    memo = _top_level_text(current.get('memo') or '')
+    action = _top_level_text(current.get('memo_action') or '')
+    visible = _top_level_text(text)
+    if not memo or action is None or not visible or re.search('撤回|訂正|言い直|嘘だった|違った|勘違い', memo):
+        return None
+    if not re.search(r'(?:'+mood+r')(?:い|かった)',memo):
+        return None
+    candidates = []
+    for part in _SENTENCE.finditer(visible):
+        line = text[part.start():part.end()].strip()
+        if not line.startswith(('でも、', 'そして、', '一方で、', 'それでも、')):
+            continue
+        line = line.split('、', 1)[1]
+        if (not 15 <= len(line) <= 112 or _UNSAFE_TEXT.search(line)
+                or not re.search(r'ことが、?(?:とても|本当に|純粋に|何よりも){0,2}(?:'+mood+r')(?:かった|い)(?:の|ん)ですね$', line)
+                or re.search(r'それ|あれ|その|あの|以前|昔|前回|昨日|だったら|らしい|だから|かもしれ|と言|って言|と聞|私|僕|母は|父は|さん[がは]|未定|わからな', line)
+                or unsupported(line+'。',current)):
+            continue
+        # Independent concrete anchors, with any named party in this record.
+        tokens = re.findall(r'[一-鿿々ァ-ヶー]{2,}(?:さん|くん|ちゃん)?',line)
+        if (len({s for s in tokens if s in memo+action}) < 2
+                or any(s not in memo+action for s in tokens if s.endswith(('さん','くん','ちゃん')))):
+            continue
+        candidates.append(line+'。')
+    return candidates[0] if len(candidates) == 1 else None
+
+
+def _revisited_joy(text, request, source):
+    """A writer may revisit a discovery or only want to do so. Keep the original verb."""
+    current = source['current']
+    memo = current.get('memo') or ''
+    if (not re.search(r'何(?:度|回)も', memo) or len(memo) > 120
+            or current.get('emotions') != ['喜び'] or current.get('memo_action')
+            or not getattr(request, 'writer_material_json', None)
+            or not getattr(request, 'polite_observation', False)
+            or request.eius_reread or request.eius_context_json or request.account_scope
+            or any(source.get(k) for k in ('current_answers', 'prior_answers', 'past_user_records',
+                    'interpretation_corrections', 'user_frame_feedback', 'watashi_map_reception',
+                    'kokoro_comparison', 'response_purpose'))):
+        return None
+    from .diary_attention import _source_fields
+    from .diary_evidence import _UNSAFE_TEXT
+    from .diary_follow import _checked
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    writer = json.loads(request.writer_material_json)
+    fields = _source_fields(writer)
+    if (not fields or fields[0].get('memo') != memo or fields[0].get('memo_action')
+            or any(current.get(k) != writer['records'][0]['metadata'].get(k)
+                   for k in ('created_at', 'category', 'emotions', 'emotion_details'))
+            or _UNSAFE_TEXT.search(memo) or _top_level_text(memo) != memo):
+        return None
+    # Two consecutive statements by the author, with an explicit link to joy.
+    # Do not complete the verb from a stem or turn a number of wishes into acts.
+    pair = re.fullmatch(
+        r'([一-龥々ァ-ヶーぁ-ん、]{3,55}(?:た|んだ))。[\n ]*'
+        r'(?:嬉し|うれし)くて、?(何(?:度|回)も[一-龥々ァ-ヶーぁ-ん]{1,24}(?:た|だ|たい))。?', memo)
+    if not pair:
+        return None
+    moment, again = pair.groups()
+    if (re.search('と言|って言|と話|という|と聞|そうだ|ようだ|らしい|誰か|兄弟|家族が|自分以外|'
+                  'さん|[父母姉妹兄弟娘彼友君親人](?:が|は|も)|私たち|一緒に|みんなで|嬉し|うれし|'
+                  'なかった|ない|悲し|嫌な|つらい|けれど|だったら|願い|つもり|想像|冗談|夢だ', moment)
+            or re.search('が|は|と言|と聞|らしい|そうだ|ほしかった|たかった|つもり|なかった|という|夢だ|ふり|たがっ|と話|なかっ|'
+                         '欲しい|なりたい|ようだ|と言わ|いない|られた|された|くれた|もらった|[父母姉妹兄弟]', again)):
+        return None
+    draft = _top_level_text(text)
+    if not draft or re.search('わけでは|とは限ら|[？?]', draft):
+        return None
+    wish = again.endswith('たい')
+    extra = re.search('愛おし|大切|かけがえ|幸せ|目に浮か|姿が|真っ直ぐ|心の支え|特別なもの|してしまうほど|思い出深', draft)
+    if not extra and (again in draft or not wish and not re.search('たくな|たい|たかった', draft)):
+        return None
+    details = current.get('emotion_details') or []
+    if len(details) != 1 or details[0].get('type') != '喜び':
+        return None
+    # Leave the quotation untouched, including the distinction between
+    # a completed action and a wish. Keep the event in the writer's order.
+    moment = re.sub(r'てた$', 'ていた', moment)
+    moment = re.sub(r'(?<![一-龥々])(祖父|祖母)の',
+                    lambda m: ('おじいさん' if m[1] == '祖父' else 'おばあさん') + 'の', moment)
+    if moment.startswith('自分の'):
+        moment = 'ご自身の' + moment[3:]
+    if wish:
+        last = f'「{again}」という言葉から、そのときのうれしさがEmlisにも伝わってきます。'
+    elif '初めて' in moment and details[0].get('strength') != 'weak':
+        last = f'「{again}」というお話に、Emlisまでうれしくなりました。'
+    elif details[0].get('strength') == 'strong':
+        last = f'「{again}」と伺って、どれほどうれしかったかがEmlisにも伝わってきました。'
+    else:
+        last = f'「{again}」というところに、そのときの喜びが表れていますね。'
+    return _checked(f'{moment}んですね。{last}', current)
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -1207,12 +1355,20 @@ def respectful_observation(text, request, *, initial):
         from .history_explained_time import receive as receive_explained_time
         if explanation := receive_explained_time(text, source, request):
             return explanation
+    if initial and '喜び' in (current.get('emotions') or ()):
+        if revisited := _revisited_joy(text, request, source):
+            return revisited
+        from .shared_joy import receive as receive_shared_joy
+        if shared := receive_shared_joy(text, source, request):
+            return shared
     if getattr(request, 'diary_attention', False):
         from .diary_attention import unbound_perception, unsupported as unsupported_diary
         if unsupported_diary(text, current):
             return _source_reception(source)
         text = unbound_perception(text, current)
     polite = polite_text(text)
+    if not polite and (getattr(request, 'long_entry', False) or source.get('current_answers')):
+        polite = _linked_reflection(text)
     from .commitment_review import receive_review
     from .observation_focus import receive_short_record
     from .accepted_request import receive as receive_request
@@ -1261,7 +1417,7 @@ def respectful_observation(text, request, *, initial):
             'current_answers', 'past_user_records', 'interpretation_corrections', 'user_frame_feedback')):
         from .initial_observation_scope import receive_initial_scope
 
-        received = receive_initial_scope(current, text) or separate_concern(current, text)
+        received = receive_initial_scope(current, text, request=request) or separate_concern(current, text)
         if received:
             return received
     if initial and unresolved_wish(source):
@@ -1288,4 +1444,12 @@ def respectful_observation(text, request, *, initial):
         opening = _history_opening(text, source, request)
         if opening:
             return opening
+    if getattr(request, 'long_entry', False):
+        from .long_entry import preserve_distinction, recover
+
+        grounded = preserve_distinction(request, polite) if polite else recover(request)
+        if not grounded and not polite:
+            grounded = _independent_feeling(text, request, source)
+        if grounded:
+            return grounded
     return polite or _source_reception(source)

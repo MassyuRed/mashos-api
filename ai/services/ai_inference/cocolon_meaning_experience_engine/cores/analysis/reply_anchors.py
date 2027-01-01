@@ -1,6 +1,7 @@
 """Let the analysis reader point at replies. Bind each to a complete author passage."""
 from collections import defaultdict
 from hashlib import sha256
+from itertools import combinations
 import json
 import re
 
@@ -50,11 +51,11 @@ def selection_messages(parent, messages):
                                 '別の依頼どうしを一つの依頼として扱わないでください。')
         if any('からだ' in f['text'] or 'ためだ' in f['text'] for f in json.loads(parent.material_json)['fields']):
             system += '（返事の次に理由があるときも、返事そのものを示す箇所を選んでください。）'
-        if len(independent) == 1:
+        if len(independent) < count:
             system += ('本人が理由と返事の両方を書いた記録だけを判断の根拠にします。'
                        '別人の返事を本人の返事にせず、本人の返事がない記録では依頼の箇所を選びます。')
     if count != 2:
-        system = system.replace('記録2件', f'記録{count}件').replace(
+        system = system.replace('両方の記録', '各記録').replace('記録2件', f'記録{count}件').replace(
             'n1はrecord 1のfieldだけ、n2はrecord 2のfieldだけを使います。',
             'n1はrecord 1、n2はrecord 2のように、各ノードには同じ番号の記録のfieldだけを使います。'
             '依頼のない記録では本人の行動や出来事を示す箇所を一つ選びます。'
@@ -978,7 +979,7 @@ def reasoned_replies(parent):
 def reply_view(parent):
     """Keep complete records and original IDs after reading the entire history.
 
-    For long histories, keep both requests (including one without a
+    For long histories, keep all requests (including those without a
     personal reason) and any simple event mentioning their objects.
     Uncertain statements and decisions always require the full reader.
     """
@@ -1118,11 +1119,14 @@ def _independent_rows(data, *, allow_single=False, context=None):
                 or text[start:end_of_answer].removesuffix('。') != line.partition('。')[0]):
             return
         rows.append((number, *span))
-    if len(rows) + len(skipped) != 2 or not rows:
+    # The map can display at most three independent structures. Never
+    # truncate a longer set or merge two decisions just to make it fit.
+    openings = [row[2] for row in rows] + skipped
+    if not rows or len(openings) not in (2, 3) or _candidates(data):
         return
-    other_request = skipped[0] if skipped else rows[1][2]
-    if ((skipped and rows[0][2][1] == other_request[1])
-            or _topic(rows[0][2], other_request) is not None or _candidates(data)):
+    tasks = [opening[1] for opening in openings]
+    if (any(_topic(left, right) is not None for left, right in combinations(openings, 2))
+            or any(tasks.count(other[1]) > 1 for other in skipped)):
         return
     if any(_UNCERTAIN.search(e[0]) or re.search('辞退|受諾|保留|断念', e[0]) for e in other):
         return
@@ -1130,7 +1134,6 @@ def _independent_rows(data, *, allow_single=False, context=None):
         # Do not drop possible links on the basis of a common noun.
         # The model must also read those complete records. They can
         # neither add an axis nor supply the reason for either reply.
-        tasks = (rows[0][2][1], other_request[1])
         for number, fields in groups.items():
             event = _simple_event(fields)
             if not event or any(event['object'] in task for task in tasks):
@@ -1139,14 +1142,10 @@ def _independent_rows(data, *, allow_single=False, context=None):
             return
     elif any(e['object'] in row[2][1] for e in other for row in rows):
         return
-    if skipped:
-        return rows
-    # When the same task comes from different people, its name alone
-    # cannot identify a heading. Carry this distinction with the row so
-    # re-binding a surviving decision uses the same factor as its first read.
-    if rows[0][2][0] != rows[1][2][0] and rows[0][2][1] == rows[1][2][1]:
-        rows = [(i, dict(f, requester_heading=True), *span) for i, f, *span in rows]
-    return rows
+    # Qualify only colliding headings. The third, distinct task must
+    # retain its factor, including after another reply is withdrawn.
+    return [(i, dict(f, requester_heading=True) if tasks.count(op[1]) > 1 else f, op, *span)
+            for i, f, op, *span in rows]
 
 
 def independent_entry(row, reply):
@@ -1203,9 +1202,10 @@ def reassigned_reply(parent, *, both=False, single=False):
     if any(not _simple_event(g) for n, g in groups.items() if n > max(changes)):
         return
     rows = _independent_rows(dict(data, records=[r for r in data['records'] if r['record'] not in changes],
-                                  fields=[f for f in data['fields'] if f['record'] not in changes]), allow_single=single,
+                                  fields=[f for f in data['fields'] if f['record'] not in changes]), allow_single=not both,
                              context=[] if len(groups) - len(changes) > SHORT_REPLY_HISTORY else None)
-    if not rows or len(rows) != (1 if single else 2) or rows[-1][0] >= min(changes):
+    allowed_sizes = (1,) if single else (2,) if both else (2, 3)
+    if not rows or len(rows) not in allowed_sizes or rows[-1][0] >= min(changes):
         return
     targets = [_reassigned_index(rows, change) for change in changes.values()]
     if both:
@@ -1581,7 +1581,7 @@ def verified(parent, receipt, review, *, additional=None):
         scenes.append(([answer, whole], ('翌日に' if dated else '') + outcome, line + '。'))
         accounts.append('『' + line + '』' if '「' in line else '「' + line + '」')
     if independent:
-        # Keep both complete source passages and a separate link per record.
+        # Keep complete source passages and a separate link per record.
         # Never transfer either reason to the other reply, even for two yeses.
         entries = []
         for row, (sources, _, line) in zip(rows, scenes):

@@ -53,7 +53,7 @@ def test_split_only_after_reading_every_record(monkeypatch, count, other, expect
 @pytest.mark.parametrize('extra', [
     '前の依頼への返事は撤回した。', '今日は機材の貸し出しを断った。',
     '返事を聞いた。', '返答を読んだ。', '機材を買うことにした。', '予定を見た。', '月を見た。あれは兄の話だ。',
-    '川を見た。私は迷っていた。', '木戸さんに夕食の支度を頼まれた。私は仕事なので断った。',
+    '川を見た。私は迷っていた。', '木戸さんに夕食の支度を頼まれた。私は仕事なので返事を保留した。',
 ])
 def test_a_single_unresolved_record_disallows_focusing(extra):
     rows = separated(15)

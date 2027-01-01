@@ -1436,7 +1436,7 @@ class EmlisThreadService:
 
     async def _read_kokoro_comparison(self, user_id, snapshot, *, source_id=None, saved_version=None,
                                       previous_day_id=None, viewing_history=False, selection_reply_memo=None,
-                                      matching_only=False, current_reply=None, reply_history=()):
+                                      matching_only=False, current_reply=None, reply_history=(), initial=None):
         if self.kokoro_comparison_source is None or snapshot['tier'] not in _KOKORO_REPLY_TIERS:
             return None
         original = snapshot['original']
@@ -1518,6 +1518,27 @@ class EmlisThreadService:
                     if received:
                         evidence['selection_reply'] = received
                         break
+                if initial and not evidence.get('selection_reply'):
+                    from cocolon_meaning_experience_engine.kokoro_history import dated_concern, omit_graph_coda
+
+                    if original.get('emotions') == ['不安']:
+                        dated = dated_concern(evidence, comparison, *initial)
+                        if dated is not evidence:
+                            return dated
+                    if omit_graph_coda(comparison, *initial):
+                        return None
+                if initial and original.get('emotions') == ['平穏']:
+                    from cocolon_meaning_experience_engine.kokoro_history import declined_pair
+
+                    # This observation already contrasts the stated reasons.
+                    # Do not imply a causal link to an intensity difference.
+                    if declined_pair(*initial) == initial[1]:
+                        return None
+            if (initial and original.get('emotions') == ['喜び'] and not evidence.get('selection_reply')
+                    and version == _KOKORO_STRENGTH_COMPARISON_VERSION):
+                from cocolon_meaning_experience_engine.kokoro_history import shared_joy_comparison
+
+                evidence['selection_reply'] = shared_joy_comparison(comparison, *initial)
             return evidence
         return None
 
@@ -2646,6 +2667,20 @@ class EmlisThreadService:
         if regenerating or (prior and prior['payload'].get('regenerate_initial') == 'v1'):
             material = replace(material, regenerate_initial=True)
             writer_identity['regenerate_initial'] = 'v1'
+        # Preserve the exact messages of previously dispatched calls, including
+        # those resumed after an interruption during a version change.
+        saved_long = prior is not None and 'long_entry' in prior['payload']
+        if saved_long or (prior is None and not correcting
+                and response_stage in ('FINAL', 'REFINED') and material.meaning_profile
+                and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
+            from cocolon_meaning_experience_engine import long_entry
+            if long_entry.eligible(material):
+                if saved_long and prior['payload']['long_entry'] != long_entry.VERSION:
+                    raise NaturalReplyError('natural_reply_writer_identity_changed')
+                material = replace(material, long_entry=True)
+                writer_identity['long_entry'] = long_entry.VERSION
+            elif saved_long:
+                raise NaturalReplyError('natural_reply_writer_identity_changed')
         history_line = None
         if material.meaning_profile is not None:
             writer_identity.update({'meaning_profile': material.meaning_profile,
@@ -2660,6 +2695,7 @@ class EmlisThreadService:
         def check_writer_identity(event):
             payload = event['payload']
             if ({key: payload[key] for key in writer_identity if key in payload} != writer_identity
+                    or payload.get('long_entry') != writer_identity.get('long_entry')
                     or payload.get('diary_attention') != writer_identity.get('diary_attention')
                     or payload.get('meaning_profile') != material.meaning_profile
                     or payload.get('writer_history_sha256') != writer_identity.get('writer_history_sha256')):
@@ -2693,6 +2729,7 @@ class EmlisThreadService:
         if received:
             check_writer_identity(received)
             if started and (saved_projection or 'writer_projection_version' in started['payload']
+                            or saved_long or 'long_entry' in started['payload']
                             or saved_diary or 'diary_attention' in started['payload']):
                 check_writer_identity(started)
                 if not saved_projection and 'writer_projection_version' in started['payload']:
@@ -2935,6 +2972,21 @@ class EmlisThreadService:
                             respectful = proposed
                     except NaturalReplyError:
                         pass
+            if (initial_final and scope.paid and not correcting and not current_only and has_reply_history
+                    and not history_line and snapshot['original'].get('emotions') == ['不安']):
+                from cocolon_meaning_experience_engine.kokoro_history import separate_action
+
+                respectful = separate_action(material, respectful)
+            elif (initial_final and scope.paid and not correcting and not current_only and has_reply_history
+                    and not history_line and snapshot['original'].get('emotions') == ['平穏']):
+                from cocolon_meaning_experience_engine.kokoro_history import declined_pair
+
+                respectful = declined_pair(material, respectful) or respectful
+            if (initial_final and scope.paid and not correcting and not current_only and has_reply_history
+                    and not history_line and not diagnostic):
+                from cocolon_meaning_experience_engine.kokoro_history import keep_past_qualifiers
+
+                respectful = keep_past_qualifiers(material, respectful)
             if history_line or respectful != candidate:
                 provider_evidence.setdefault('provider_reply_text', candidate.text)
                 candidate = with_history(respectful) if history_line else respectful
@@ -3010,7 +3062,8 @@ class EmlisThreadService:
                 history = (json.loads(material.material_json).get('past_user_records') or ()) if has_reply_history else ()
                 comparison = await self._read_kokoro_comparison(
                     user_id, snapshot, selection_reply_memo=selection_reply_memo,
-                    current_reply=candidate.text, reply_history=history)
+                    current_reply=candidate.text, reply_history=history,
+                    initial=(material, candidate) if scope.paid and response_stage == 'FINAL' else None)
                 if comparison and has_reply_history and snapshot['original'].get('emotions') == ['喜び']:
                     from cocolon_meaning_experience_engine.observation_voice import different_joy_events
 

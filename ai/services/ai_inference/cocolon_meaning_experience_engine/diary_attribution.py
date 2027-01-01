@@ -657,6 +657,224 @@ def _dated_plan(memo, event, last):
     return remaining[0], day[0]
 
 
+
+# A physical image in the writer's own anticipation is not evidence of
+# pain. A practice described once is not evidence of repeated sessions.
+_ANTICIPATION_BODY = re.compile(
+    r'(?:(?:二人|ひとり|一人)でこれ(?:だよ|だ|です)。)?'
+    r'(?P<date>明日|明後日|来週|来月|週末)(?:、)?'
+    r'(?:(?P<scene>(?:みんな|皆|人|大勢|全員)の前(?:に立つ|で(?:話す|発表する|歌う|弾く|演奏する)))'
+    r'(?:の|こと)(?:を|、)|の(?P<task>[一-龥々ァ-ヶー]{2,14})(?:のこと)?を)'
+    r'、?(?P<thought>考えた|考える|想像した|想像する|思った|思う)だけで、?'
+    r'(?P<body>(?:胃|胸|お腹)(?:のあたり)?)が(?P<image>ぎゅ|きゅ|キュ|ギュ)っ(?:と|て)な(?:る|ります)[。.]?')
+_PRACTICE_SCENE = re.compile(
+    r'(?:[^、。]{1,14}、)?(?:[^、。]{1,14}と)?'
+    r'(?P<task>(?:[一-龥々ァ-ヶー]{1,10}の)?(?:発表|演奏|面接|スピーチ|歌|朗読|プレゼン))の練習(?:を?した|を?しました)?。'
+    r'(?P<where>最初の(?:一文|一言|一行|一音|一小節)|出だし|途中)で'
+    r'(?P<stop>つっかえて|詰まって|つまずいて|噛んで)、?'
+    r'(?P<after>その(?:あと|後)(?:全部|すべて|全て|言葉が|頭から)飛んだ|そこから何も出てこなかった)。?')
+
+
+def _anticipation_scale(memo, event, draft):
+    written = _ANTICIPATION_BODY.fullmatch(memo)
+    if (not written or written['date'] not in draft or written['body'] not in draft
+            or _REGISTERED.search(draft) or re.search(r'言われ|[「」『』]|ではない|わけ|というより|なのに|友達|家族', draft)):
+        return
+    if re.search(r'痛|苦し|不調|具合|病院|不安じゃ|落ち着い|心配な[いく]|楽しみ|緊張しな|嬉し|喜び', event):
+        return
+    # Repair only a concrete extra symptom or recurrence, not a competing
+    # interpretation of another speaker or an already accurate expression.
+    extra = re.search(written['body'] + r'(?:のあたり)?(?:が|に|の)?(?:痛|苦しく|重く)', draft)
+    repeated = (re.search(r'練習を(?:積み|何度も)?重ね|何度も練習|練習を繰り返', draft)
+                and not re.search(r'何度|回|毎|何日|繰り返|重ね|ずっと|また', event))
+    attributed = (re.search(r'練習[^。]{0,32}(?:せいで|からこそ|こともあって|ために)[^。]*(?:落ち着か|不安|心配|緊張)', draft)
+                  and _PRACTICE_SCENE.fullmatch(event))
+    if not (extra or repeated or attributed):
+        return
+    task = written['task']
+    opening = ''
+    if event:
+        practice = _PRACTICE_SCENE.fullmatch(event)
+        if (not practice or task and task != practice['task']
+                or re.search(r'言われ|[はがも]、|[「」]|(?:君|さん|くん|ちゃん|先輩|後輩|先生|友達|友人|彼女|彼|母|父|姉|妹|兄|弟|子)[はがもの]', event)):
+            return
+        after = practice['after'].replace('飛んだ', '飛んでしまった')
+        opening = f'{practice["task"]}の練習では、{practice["where"]}で{practice["stop"]}、{after}んですね。'
+    subject = written['date'] + ('の' + task if task else written['scene'] + 'こと')
+    sensation = written['body'] + 'が' + written['image'] + 'っとなる'
+    if opening:
+        return opening + f'{subject}を{written["thought"]}だけで{sensation}ほどの緊張が伝わってきます。'
+    return f'{subject}を{written["thought"]}だけで、{sensation}んですね。'
+
+
+def _slight(current, memo, event, draft):
+    # An explicitly small reservation can coexist with a clear wish to
+    # have been informed. Keep both without deciding anyone's intent.
+    if (current['emotion_details'] != [{'type': '怒り', 'strength': 'weak'}]
+            or re.search('ではない|じゃない|友達|[父母兄弟姉妹][はが]|(?:さん|くん|相手|先生)[はが]|言っていた', draft)):
+        return
+    if _narration(draft) is None or re.search(r'「[^」]*(?:納得|怒|困|腹|悔|不愉快|つら)', draft):
+        return
+    wish = re.fullmatch(
+        r'(?:いや、)?せめて(?P<want>連絡|一言|ひと言|説明)(?:だけ)?(?:は|を)?'
+        r'(?:くれよ|ほしかった|欲しかった|してほしかった|して欲しかった)(?:なあ?|よ|です)?。'
+        r'(?P<detail>軽くあしらわれた|聞き流された|話を聞いてもらえなかった|自分だけ知らなかった|'
+        r'何も言われなかった|直前まで知らなかった)(?:の|こと)が'
+        r'(?P<scale>地味に|少し|ちょっと|少しだけ)(?:引っかかる|引っかかっている|引っかかってる|気になる)。?', memo)
+    notice = re.fullmatch(
+        r'(?P<what>[一-龥々ァ-ヶー]{2,12}(?:の(?:時間|場所|予定|日程|日時|会場))?)が'
+        r'(?P<change>変わった|変更になった|早まった|延期になった|中止になった)(?:の|こと)?[、をは]?'
+        r'(?P<alone>(?:私|自分|僕|俺)だけ)?(?:聞いてなかった|聞いていなかった|知らなかった|知らされていなかった)。'
+        r'(?:[^。]{1,36}って言われた。)?', event)
+    if (not wish or not notice or notice['what'].split('の')[0] not in draft
+            or not re.search(r'(?:とても|本当に|非常に|すごく|かなり)(?:納得が?いか|困り|腹が立|つら|悔し|不愉快)', draft)
+            or re.search(r'本当は|わざと|無視|勘違い|実は|当然|激し|腹が立|怒り|何度も|伝えていた|言い直|でも|けど|思ったら', event)):
+        return
+    want = wish['want']
+    desired = 'ひと言' if want in ('ひと言', '一言') else want
+    recipient = '自分にも' if notice['alone'] else ''
+    first = f'{notice["what"]}が{notice["change"]}なら、せめて{recipient}{desired}はほしかったですよね。'
+    detail = wish['detail']
+    if detail in ('軽くあしらわれた', '聞き流された'):
+        detail += 'ように感じた'
+    degree = '少し' if wish['scale'] == '地味に' else wish['scale']
+    return first + f'{detail}ことが、{degree}引っかかっているのですね。'
+
+
+def _scope_of_reaction(current, draft):
+    memo = (current.get('memo') or '').strip()
+    event = (current.get('memo_action') or '').strip()
+    if (len(memo) > 95 or len(event) > 105 or len(draft) > 210
+            or _UNSAFE_TEXT.search(memo + '\n' + event) or re.search(r'[？?]|Emlis|あなた|けれども|と思いますか', draft)):
+        return
+    if current['emotions'] == ['不安'] and current['emotion_details'][0]['strength'] == 'strong':
+        return _anticipation_scale(memo, event, draft)
+    if (current['emotions'] == ['平穏'] and not _MIND.search(event + memo)
+            and re.search(r'(?:穏やか|平穏|冷静)な(?:判断|選択|決断|行動)', draft)):
+        # The mood is about the entry. Only an explicit scheduling conflict
+        # can support this reading of why an invitation was declined.
+        invitation = re.fullmatch(
+            r'(?:今日[もは]?)?(同僚|友人|友達|友だち|先輩|後輩|上司|仲間)(?:が|から)'
+            r'([一-龥々ァ-ヶー]{2,10})に(?:誘ってくれた|誘われた|誘ってくれました|誘われました)。?', event)
+        decision = re.fullmatch(
+            r'(?:今日は、?)?((?:[一-龥々ァ-ヶー]{1,10}の)?(?:予約|予定|先約|約束|仕事|用事|授業|勤務))と'
+            r'(?:時間が)?重なった(?:ので|から)、?(?:今日の|今回の)?(?:お?誘い[はを])?(?:断った|断りました|お断りした)。?', memo)
+        if (invitation and decision and invitation[1] in draft and decision[1] in draft
+                and '断' in draft and not re.search(r'他人|誰か|一人|本当は|でも|だけ|代わり', draft)):
+            when = '今日は' if '今日' in memo + event else '今回は'
+            person = {'同僚': '同僚の方', '友達': 'お友達', '友だち': 'お友だち'}.get(invitation[1], invitation[1])
+            return f'{person}からの{invitation[2]}のお誘いは、{when}{decision[1]}と重なったのでお断りしたんですね。'
+    if current['emotions'] == ['怒り']:
+        return _slight(current, memo, event, draft)
+
+
+def _imminent_feeling(current, draft):
+    """An imminent date says nothing about readiness, or which feeling is strongest."""
+    # Match only an expression of timing, never a stated hope or reaction.
+    timing = re.fullmatch(r'(いよいよ|ついに|とうとう)(?:だなあ?|だね?|ですね?)?[。！!]*',
+                          (current.get('memo') or '').strip())
+    if not timing:
+        return
+    details = current.get('emotion_details') or ()
+    if len(details) != 1 or current.get('emotions') != [details[0].get('type')]:
+        return
+    mood = details[0]['type']
+    feeling = {'不安': '不安な', '喜び': 'うれしい', '悲しみ': '悲しい',
+               '怒り': '腹立たしい', '平穏': '穏やかな'}.get(mood)
+    if not feeling or details[0].get('strength') not in ('weak', 'medium', 'strong'):
+        return
+    event = (current.get('memo_action') or '').strip().removesuffix('。')
+    if not re.fullmatch(
+            r'(?:今日|今夜|今晩|明日|明後日|週末|来週|来月|[月火水木金土日]曜日?)(?:の(?:朝|夜|午前|午後))?[はに]?、?'
+            r'(?:(?:試験|面接|選考|審査|抽選|検査|入試|大会|コンクール|仕事|採用試験|資格試験)の)?'
+            r'(?:結果|合否|通知|連絡|面接|本番|試験|発表|発表会|大会|試合|説明会)'
+            r'が(?:出る|届く|来る|ある|始まる|分かる|発表される)', event):
+        return
+    if (len(draft) > 150 or len(_clean_sentences(draft)) not in (1, 2)
+            or event.replace('、', '') not in draft.replace('、', '')
+            or _REGISTERED.search(draft) or _UNSAFE_TEXT.search(draft)
+            or _INDIRECT.search(draft.replace('落ち着かない', ''))
+            or re.search('ません|なさそう|でしょうか|かどうか|とは限|けれど|一方', draft)):
+        return
+    # Preserve the writer's prose unless it invents preparedness, turns
+    # a selection into mere magnitude, or adds unreported restlessness.
+    readiness = re.search(r'(?:準備|覚悟|心構え)が(?:でき|出来|整)', draft)
+    vague = (re.search(r'強い(?:お?気持ち|思い)|(?:気持ち|思い|感情)[^。]{0,10}(?:大きなもの|大きい|強い)', draft)
+             and not re.search(r'不安|心配|嬉し|うれし|喜び|悲し|怒り|腹立|平穏|穏やか', draft))
+    if not (readiness or vague or mood == '不安' and '落ち着かない気持ち' in draft):
+        return
+    from .natural_reply import _selected_emotion_degree
+
+    degree = _selected_emotion_degree(current, mood)
+    lead = timing[1] + event
+    opening = lead + ('のですね。' if draft.startswith(lead + 'のですね。') else 'んですね。')
+    return opening + f'今、{degree}{feeling}気持ちでいるのが伝わってきます。'
+
+
+def _targeted_plan_closing(current, reaction, plan, event, opening, last):
+    """A recipient or destination marked by に is not a speaker or a reason for joy."""
+    dated = re.fullmatch(
+        r'(?P<day>明日|明後日|来週|来月|週末|今夜|今晩|[月火水木金土日]曜日?)[はに]?、?'
+        r'(?P<target>[おご]?[一-龥々ァ-ヶー]{1,14}(?:さん|ちゃん|くん|たち|だち)?に)'
+        r'(?P<act>[一-龥々]{1,5}[ぁ-ん]{0,6}[うくぐすつぬぶむる])(?:予定|つもり)?', plan)
+    if not dated or _MIND.search(plan) or _INDIRECT.search(plan.removesuffix('つもり')):
+        return
+    # Compare the complete planned action. A shared date and recipient
+    # cannot ground a different verb, even when both actions are plausible.
+    act = dated['act']
+    activities = {act}
+    if re.search('[えけげせぜてでねべめれ]ていこう$', act):
+        activities.update((act[:-4] + 'る', act[:-2] + 'く'))
+    if not any(re.fullmatch(
+            dated['day'] + r'(?:は|に|のために)?、?' + dated['target'] + verb +
+            r'(?:の|こと)(?:が|も)、?(?:今から)?(?:とても|すごく)?楽しみ'
+            r'(?:ですね|な気持ちが伝わってきます|にされているんですね)。', last) for verb in activities):
+        return
+    # Do not use a plan as evidence about another person's earlier action.
+    earlier = reaction + '\n' + event + '\n' + opening
+    # In 模様が, 様 is part of a noun, not a speaker's honorific.
+    narration = earlier.replace('模様', 'もよう')
+    if (_WHEN.search(earlier) or _ANTICIPATION.search(earlier) or _REGISTERED.search(earlier.replace('自分で', ''))
+            or _INDIRECT.search(narration) or _UNCERTAIN.search(reaction + '\n' + event)
+            or re.search('喜べず|できず|成功せず|たくはな|たくな[いか]', earlier)
+            or re.search(r'たい|なけれ|ません|けど|けれど|のに|言われ|頼まれ|他人|なりそう|と語|と聞|と教え|'
+                         r'(?:息子|娘|親友|彼|妻|夫|子供|子ども|友だち|誰か|仲間|相手)[はがも]', earlier)
+            or not re.search('うれし|嬉し|喜び', opening)):
+        return
+    # A repeat is a separate achievement. Bind both the retry and its
+    # success before accepting a paraphrase; keep the author's counter.
+    # Time and manner alone do not identify what succeeded.
+    objects = _anchors(re.sub(r'初めて|一人で|自分で|今日|今朝|ようやく|やっと', ' ', event))
+    shared = bool(objects) and all(word in opening for word in objects)
+    repeat = re.fullmatch(
+        r'(?P<done>(?P<count>もう一[回度])(?:やっ|試し|挑戦し)ても(?:また)?できた)'
+        r'(?:ことが|のが|ので)、?(?:うれしい|嬉しい)', reaction)
+    if repeat:
+        again = re.search(r'(もう一[回度])(?:(?:やっ|試し|挑戦し)ても?、?(?:また|再び|成功)?|も)できた', opening)
+        if not again or not shared:
+            return
+        if again[0] == again[1] + 'もできた':
+            return opening[:again.start()] + repeat['done'] + opening[again.end():]
+        return opening[:again.start(1)] + repeat['count'] + opening[again.end(1):]
+    if result := _OWN_RESULT.fullmatch(reaction):
+        stem = re.sub(r'(?:のが|ことが|ので)$', '', result['scene'])
+        if len(stem) < 3 or stem not in opening:
+            return
+        if stem == 'できた' and not result['degree'] and shared:
+            return opening
+        return _supported_reaction(current, reaction, opening)
+    # A completed action following うれしくて belongs to the first
+    # episode. Retain its object and predicate as well as the appraisal.
+    joined = re.fullmatch(r'([^、。]{2,40}(?:のが|ことが|ので))、?(?:うれし|嬉し)くて、?([^、。]{2,32}た)', reaction)
+    if joined:
+        evidence = re.search(r'([一-龥々ァ-ヶー]{2,12})を?([一-龥々][ぁ-ん]{1,5})た$', joined[2])
+        if not evidence or not re.search(evidence[1] + 'を?' + evidence[2][:2], opening):
+            return
+        subject = re.sub(r'(?:ことが|のが|ので)$', '', joined[1]).removesuffix('な').replace('っこまで', 'まで')
+        if len(subject) >= 3 and subject in opening.replace('っこまで', 'まで'):
+            return opening
+
+
 def _plan_closing(current, draft):
     """Remove only a separate attribution of excitement about a stated plan."""
     memo = (current.get('memo') or '').strip()
@@ -672,6 +890,10 @@ def _plan_closing(current, draft):
     if len(parts) not in (2, 3):
         return None
     last = parts[-1]
+    if len(lines) == 2 and current['emotions'] == ['喜び'] and _ANTICIPATION.search(last):
+        opening = draft.removesuffix(last).rstrip()
+        if kept := _targeted_plan_closing(current, *lines, event, opening, last):
+            return kept
     if _ANTICIPATION.search(last) and (located := _dated_plan(memo, event, last)):
         reaction, when = located
         opening = draft.removesuffix(last).rstrip()
@@ -895,7 +1117,7 @@ def _intensity(current, draft):
     raw = memo + '\n' + action
     if (not current.get('emotion_details') or len(current['emotion_details']) != 1
             or current['emotion_details'][0].get('strength') not in ('weak', 'medium', 'strong')
-            or _DEGREE.search(raw) or re.search(r'すごい|すっご|嬉しすぎ|嬉し過ぎ|めちゃ|かなり|めっちゃ|すぎる|大好き|ものすご|すごく|こんなに|非常に|！|!', raw)
+            or re.search(r'すごい|すっご|嬉しすぎ|嬉し過ぎ|めちゃ|かなり|めっちゃ|すぎる|大好き|ものすご|すごく|こんなに|非常に|！|!', raw)
             or len(raw) > 180 or len(draft) > 220 or _UNSAFE_TEXT.search(re.sub('[「」『』]', ' ', raw))
             or _narration(memo) is None or _narration(action) is None
             or re.search(r'言葉では|に違い|と言え|本当は|というより|かもしれ|じゃな|ではな|嬉しくな|うれしくなかった|よくない|もしも', raw)):
@@ -931,7 +1153,32 @@ def _intensity(current, draft):
             or re.search(r'誰か|[誰彼相手友人母父弟妹姉兄様]は|友人が|他の人が|と言われ|だろう|ようだ|かも|らしい|かな|じゃない|ではない|わけ|なかった|なくて|くない|[？?]', outside)
             or re.search(r'[？?]', draft)):
         return None
-    return draft[:match.start()] + draft[match.start('feeling'):]
+    if (selected == '喜び' and current['emotion_details'][0]['strength'] == 'strong'
+            and match[0].startswith('とても') and not _DEGREE.search(raw)):
+        # A sole completed event explicitly named as the source of joy can
+        # carry its selected strength. Do not strip it from the grounded
+        # reading, or generalize it to a different part of a longer record.
+        from .observation_voice import _joy_event
+        event = _joy_event(current)
+        if (event and before.removesuffix('、') in (event['event'] + 'ことが', event['event'] + 'のが')
+                and predicate.replace('嬉し', 'うれし') == 'うれし' + event['tense'] + 'のですね'):
+            return None
+    degree = ''
+    if _DEGREE.search(raw):
+        # If the writer already supplied a small degree and selected weak,
+        # carry that exact modifier onto the same single predicate. Never
+        # infer which feeling a modifier of the event or another person rates.
+        if (current['emotion_details'][0]['strength'] != 'weak'
+                or len(_DEGREE.findall(raw)) != 1 or match[0].startswith(('少し', 'ちょっと'))
+                or outside.count(feeling) != 1 or _UNSAFE_TEXT.search(raw + draft)
+                or _REGISTERED.search(raw + draft) or re.search(r'より|ほど|もう|また|本当|って|だけ|と聞|と言|そう|みたい|もっと', outside)):
+            return None
+        stated = re.search(r'(?:^|[、。はがてで])(?P<degree>少し|ちょっと)' + re.escape(feeling)
+                           + r'(?:い|かった|だった|です|だ|した|している|してる)?。?$', outside)
+        if not stated:
+            return None
+        degree = stated['degree']
+    return draft[:match.start()] + degree + draft[match.start('feeling'):]
 
 
 def _focused(request, current, draft):
@@ -985,6 +1232,14 @@ def _focused(request, current, draft):
         prefix = '「' + excerpt + '」\n\n'
         heard = quoted_reaction(current, focus, draft[len(prefix):])
         return _checked(prefix + heard, current) if heard else None
+    if (focus.get('kind') == '気持ち' and current.get('emotions') == ['平穏']
+            and not focus.get('anchor') and not re.search('やっと|ようやく|ついに', memo + fields.get('memo_action', ''))):
+        from .diary_moments import own_activity
+
+        prefix = '「' + excerpt + '」\n\n'
+        if re.fullmatch(r'(?:やっと|ようやく|ついに)?、?(?:ほっと|ホッと|安心)(?:でき|され|し)ましたね。', draft[len(prefix):]):
+            if heard := own_activity(fields.get('memo_action', ''), memo, excerpt=excerpt):
+                return _checked(prefix + heard, current)
     if (focus.get('kind') == '気持ち' and current.get('emotions') == ['喜び']
             and len(memo) < 100 and not _UNSAFE_TEXT.search(memo) and not _UNCERTAIN.search(memo)
             and not re.search(r'実は|ない|なかっ|けど|ものの|のに|でも|ようと|しかたなく|言われ|ふり', memo)):
@@ -1020,8 +1275,9 @@ def review(request, draft):
     from .receiving_news import read as received_event
     if received_event(current):
         return None
-    changed = (_future_clause(current, draft) or _plan_closing(current, draft) or _result_before_outlook(current, draft)
-               or _separate_anticipation(current, draft)
+    changed = (_scope_of_reaction(current, draft) or _imminent_feeling(current, draft)
+               or _future_clause(current, draft) or _plan_closing(current, draft)
+               or _result_before_outlook(current, draft) or _separate_anticipation(current, draft)
                or _memo_reaction(current, draft) or read_scene(current, draft))
     if not changed and all(d.get('strength') == 'medium' for d in current['emotion_details']):
         changed = _separate(current, draft)

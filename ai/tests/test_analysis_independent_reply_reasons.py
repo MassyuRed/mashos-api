@@ -139,7 +139,8 @@ def test_exact_correction_requires_both_unedited_roots_and_matching_request():
 
 @pytest.mark.parametrize('tier', ['plus', 'premium'])
 @pytest.mark.parametrize('reverse', [True, False])
-def test_correct_one_reply_retain_the_other_across_saved_reads(choice_sql_source, monkeypatch, tier, reverse):
+@pytest.mark.parametrize('third', [False, True])
+def test_correct_one_reply_retain_the_others_across_saved_reads(choice_sql_source, monkeypatch, tier, reverse, third):
     db = choice_sql_source
     sql = _seed(db, monkeypatch)
     stage_resume_storage(db)
@@ -147,7 +148,7 @@ def test_correct_one_reply_retain_the_other_across_saved_reads(choice_sql_source
                       '20261204142649_analysis_retained_disproven_paid_plans.sql',
                       '20261212084000_analysis_paid_comparison_continuity.sql'):
         sql_script(db, migration)
-    ids = [r['original']['id'] for r in source_snapshot(4)['members']]
+    ids = [r['original']['id'] for r in source_snapshot(5)['members']]
 
     def insert(i, memo, action=''):
         sql('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
@@ -155,6 +156,8 @@ def test_correct_one_reply_retain_the_other_across_saved_reads(choice_sql_source
 
     insert(0, CARRY if reverse else LEND)
     insert(1, LEND if reverse else CARRY)
+    if third:
+        insert(2, '木戸さんに夕食の支度を頼まれた。私は仕事なので断った。')
     sql('update public.profiles set subscription_tier=$2 where id=$1', OWNER, tier)
 
     async def check():
@@ -162,14 +165,17 @@ def test_correct_one_reply_retain_the_other_across_saved_reads(choice_sql_source
         initial = await service.ensure_map(OWNER, model_source=_model(calls), paid_only=True)
         assert initial['report_id'] and len(calls) == 1
         month = await service.ensure_map(OWNER, monthly=True, ensure=False)
-        insert(2, OTHER)
-        insert(3, *CHANGE)
+        assert len(initial['meta']['edges']) == (3 if third else 2)
+        insert(3 if third else 2, OTHER)
+        insert(4 if third else 3, *CHANGE)
         updated = await service.ensure_map(OWNER, model_source=_model(calls, 503), paid_only=True)
         assert updated['report_id'] and updated['report_id'] != initial['report_id'] and len(calls) == 1
         reread = await service.ensure_map(OWNER, ensure=False, paid_only=True)
         assert updated['content_text'] == reread['content_text'] and updated['meta'] == reread['meta']
         assert '腰が痛かった' in reread['content_text'] and '倉庫' not in str(reread['meta']) + reread['content_text']
-        assert len(reread['meta']['nodes']) == 2 and len(reread['meta']['edges']) == 1
+        count = 2 if third else 1
+        assert ('夕食の支度' in reread['content_text']) == third
+        assert len(reread['meta']['nodes']) == count * 2 and len(reread['meta']['edges']) == count
         assert (await service.ensure_map(OWNER, monthly=True, ensure=False))['content_text'] == month['content_text']
 
     with _synthetic_provider_consent(OWNER, monkeypatch):
