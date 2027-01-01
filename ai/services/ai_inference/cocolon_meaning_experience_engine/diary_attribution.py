@@ -572,6 +572,44 @@ def _misread_outlook(draft, when):
     return False
 
 
+def _future_clause(current, draft):
+    """Keep a future modifier on its own action and a wish in the author's voice."""
+    event = (current.get('memo_action') or '').strip().removesuffix('。')
+    thought = (current.get('memo') or '').strip().removesuffix('。')
+    raw = event + '\n' + thought
+    if (current.get('emotions') not in (['喜び'], ['平穏']) or len(raw) > 112
+            or _UNSAFE_TEXT.search(raw) or _REGISTERED.search(raw) or _MIND.search(raw)
+            or _INDIRECT.search(raw) or _ANTICIPATION.search(raw)
+            or re.search(r'[「」。！？!?、]|誰か|自分|他人|たら|けど|本当|不明|言われ|頼まれ|[父母娘妻夫兄弟姉妹]', raw)
+            or re.search(r'とは限|わけ|ない|ません|不安|心配|Emlisも|けれど|でしょうか|[？?]', draft)):
+        return
+    # A future verb before the object of a purchase does not date the purchase.
+    # Keep the thought open, including the writer's own quantity or criterion.
+    prep = re.fullmatch(
+        r'(?P<when>明日|明後日|週末|来週|来月|今夜|[月火水木金土日]曜日?)に'
+        r'(?P<use>[一-龥々][ぁ-ん]{0,5}[うくぐすつぬぶむる])'
+        r'(?P<what>[一-龥々ァ-ヶー]{1,14})を(?P<done>買った|買ってきた|用意した|準備した|注文した)', event)
+    if (prep and re.fullmatch(r'[一-龥々ぁ-んァ-ヶー]{0,24}(?:いくつ|どれくらい|何個|何本|何枚)'
+                              r'[一-龥々ぁ-ん]{1,12}るかな', thought)
+            and prep['when'] + 'に' + prep['what'] + 'を' + prep['done'][:-2] in draft):
+        joined = re.sub(r'た$', 'て', event)
+        return joined + '、' + thought[:-1] + '、思いを巡らせているんですね。'
+    # In an elliptical intention the day is not the object being shortened.
+    # Do not guess which exact attribute the writer would like to change.
+    if (re.fullmatch(r'[一-龥々ぁ-んァ-ヶー]{0,10}(?:美容室|美容院|理髪店|ヘアサロン)の予約(?:が取れた|を入れた|をした)', event)
+            and re.fullmatch(r'(?:明日|明後日|週末|来週|[月火水木金土日]曜日?)は(?:思い切って|少し|もっと|かなり)?短くしよう', thought)
+            and re.search(r'短く過ご|(?:予定|時間|日程)を短く', draft)):
+        return event[:-1] + 'て、' + thought + 'と思っているんですね。'
+    # A completed first and a wish to share it are not an expectation.
+    if (current['emotions'] == ['喜び']
+            and re.fullmatch(r'初めて[一-龥々ぁ-んァ-ヶー０-９0-9]{1,24}(?:できた|[えけげせてねべめれ]た|完成した)', event)
+            and not re.search(r'[はが]|もら|くれ|あげ|された|られた|やめた|忘れた', event)
+            and re.fullmatch(r'(?:次の|今度の|来週の|明日の)[一-龥々ァ-ヶー]{1,12}で'
+                             r'[一-龥々ァ-ヶー]{1,10}に(?:聴かせ|聞かせ|見せ|伝え)たいな?', thought)
+            and re.search(r'楽しみ(?:な気持ち|ですね|にして)|素敵な目標', draft)):
+        return event + 'ときのうれしさが伝わってきます。' + thought.removesuffix('な') + 'んですね。'
+
+
 def _dated_plan(memo, event, last):
     """Locate one self-contained plan in either field, independently of the reaction."""
     notes = [line.strip() for line in _STOP.split(memo) if line.strip()]
@@ -982,7 +1020,7 @@ def review(request, draft):
     from .receiving_news import read as received_event
     if received_event(current):
         return None
-    changed = (_plan_closing(current, draft) or _result_before_outlook(current, draft)
+    changed = (_future_clause(current, draft) or _plan_closing(current, draft) or _result_before_outlook(current, draft)
                or _separate_anticipation(current, draft)
                or _memo_reaction(current, draft) or read_scene(current, draft))
     if not changed and all(d.get('strength') == 'medium' for d in current['emotion_details']):
