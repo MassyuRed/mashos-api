@@ -1,4 +1,4 @@
-"""A dated concern shared by the admitted writer history and the optional chart."""
+"""Connect admitted prior observations without inventing causes or times."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -9,10 +9,12 @@ from publish_governance import JST, parse_iso_utc
 
 from .diary_alignment import _GUARD
 from .diary_evidence import _UNSAFE_TEXT
+from .declined_invitation import _ACTIVITY
 from .emotion_observation import STRENGTH_SCORE
 from .natural_reply import NaturalReplyError, SOURCE_CONTEXT_VERSION, validate_reply
 from .natural_reply_cognition import _DAY_OFFSET, _NOUN_PHRASE, source_context_allows_finite_hints
 from .observation_setting import _single_setting
+from .spoken_words import _PERSON, _person
 
 
 # A complete first-person expression, never a keyword shared by the two
@@ -36,8 +38,21 @@ _ACTION = re.compile(
 _CAUSE = re.compile(r'(?:ことで|ために|からこそ|につれて|ことでしょう|せいで|おかげで|きっかけ|近づくほど|に伴い|によって|ので、)')
 
 
-def _read(original, view, selection):
+_INVENTED_TIME = re.compile(r'(?:昨日|前日|今日|当日)の?(?:朝|昼|午前|午後|夕方|夜|晩)|昨夜|昨晩|今朝|今夜|今晩')
+
+
+def _bound_fields(original, view, paths):
     fields = view.get('active_fields') or []
+    return (view.get('active_state') == 'RESOLVED'
+            and [f.get('field_path') for f in fields] == paths
+            and all(f.get('source_role') == 'ORIGINAL_INPUT' and isinstance(f.get('text'), str)
+                    and f['text'] == original.get(f['field_path']) for f in fields)
+            and not any(view.get(k) for k in ('source_updates', 'annotations', 'conflicts', 'unknowns'))
+            and all((view.get('metadata') or {}).get(k) == original.get(k)
+                    for k in ('created_at', 'category', 'emotions', 'emotion_details')))
+
+
+def _read(original, view, selection):
     strength = selection.get('不安')
     action = (original.get('memo_action') or '').strip().removesuffix('。')
     if action and (not _ACTION.fullmatch(action) or _GUARD.search(action) or _UNSAFE_TEXT.search(action)
@@ -46,12 +61,7 @@ def _read(original, view, selection):
     expected = ['memo', 'memo_action'] if action else ['memo']
     if (strength not in STRENGTH_SCORE or len(selection) != 1 or original.get('emotions') != ['不安']
             or original.get('emotion_details') != [{'type': '不安', 'strength': strength}]
-            or [f.get('field_path') for f in fields] != expected
-            or any(f.get('source_role') != 'ORIGINAL_INPUT' or f.get('text') != original.get(f['field_path'])
-                   for f in fields) or view.get('active_state') != 'RESOLVED'
-            or any(view.get(k) for k in ('source_updates', 'annotations', 'conflicts', 'unknowns'))
-            or any((view.get('metadata') or {}).get(k) != original.get(k)
-                   for k in ('created_at', 'category', 'emotions', 'emotion_details'))):
+            or not _bound_fields(original, view, expected)):
         return None
     memo = (original.get('memo') or '').strip()
     if _GUARD.search(memo) or _UNSAFE_TEXT.search(memo) or not source_context_allows_finite_hints(memo):
@@ -71,7 +81,8 @@ def _arrival(original):
 
 def separate_action(material, candidate):
     """The base must remain sound even when the optional source disappears."""
-    if (not _CAUSE.search(candidate.text) or not material.writer_material_json
+    if (not (_CAUSE.search(candidate.text) or _INVENTED_TIME.search(candidate.text))
+            or not material.writer_material_json
             or material.eius_context_json or material.eius_reread):
         return candidate
     source = json.loads(material.material_json)
@@ -90,6 +101,16 @@ def separate_action(material, candidate):
     now = _read(current, views[0], {'不安': strength})
     if not now:
         return candidate
+    if not _CAUSE.search(candidate.text):
+        # A recording timestamp never dates the activity itself. Do not
+        # lose a time the author actually mentioned in a previous field.
+        prior = (source.get('past_user_records') or [])
+        if len(prior) != 1 or prior[0].get('answers') or prior[0].get('interpretation_corrections'):
+            return candidate
+        before = prior[0]['original']
+        if any(_INVENTED_TIME.search(item.get(key) or '') for key in ('memo', 'memo_action')
+               for item in (before, current)):
+            return candidate
     degree = now['degree'] or {'weak': '少し', 'medium': '', 'strong': 'とても'}[strength]
     subject = now['day'] + 'の' + now['subject'] + now['question']
     text = _arrival(current) + f'{subject}、{degree}{now["feeling"]}なのですね。'
@@ -159,3 +180,73 @@ def dated_concern(evidence, chart, material, candidate):
     except NaturalReplyError:
         return None
     return dict(evidence, selection_reply=received.text)
+
+
+# Only contrast the grounds for the writer's own explicit decision. Two
+# matching calm readings do not tell us whether declining brought relief.
+_OFFER = re.compile(
+    rf'(?:今日は?|今日も|今回も|今回は)?、?(?P<who>{_PERSON})'
+    rf'(?P<voice>が|から|に)(?P<plan>{_ACTIVITY})に(?P<verb>誘ってくれた|誘われた)[。．.]?')
+_DECLINE = re.compile(
+    rf'(?:私は、?)?(?:(?P<want>(?:一人で|ひとりで|自宅で|家で|ゆっくり)?'
+    rf'(?:{_NOUN_PHRASE}に集中し|{_NOUN_PHRASE}を進め|休み|過ごし|眠り|帰り))たくて|'
+    rf'(?P<cause>(?:{_NOUN_PHRASE}と(?:重なった|重なっていた)|'
+    rf'{_NOUN_PHRASE}が(?:あった|入っていた)|疲れていた))(?:ので|から))'
+    r'、?(?:今日の|今回の|その)?お?誘い[はを]断(?:った|りました)[。．.]?')
+
+
+def _decline(original, view):
+    details = original.get('emotion_details') or []
+    if (original.get('emotions') != ['平穏'] or len(details) != 1 or not isinstance(details[0], dict)
+            or details[0].get('type') != '平穏' or details[0].get('strength') not in STRENGTH_SCORE
+            or not _bound_fields(original, view, ['memo', 'memo_action'])):
+        return
+    memo, event = original['memo'], original['memo_action']
+    if (_GUARD.search(memo + event) or _UNSAFE_TEXT.search(memo + event)
+            or not source_context_allows_finite_hints(memo, event)
+            or not (event.startswith('今日') or '今日の' in memo)):
+        return
+    offer, reply = _OFFER.fullmatch(event.strip()), _DECLINE.fullmatch(memo.strip())
+    if not offer or not reply or (offer['voice'] == 'が') != (offer['verb'] == '誘ってくれた'):
+        return
+    reason = reply['cause'] or reply['want'] + 'たかった'
+    if re.search(r'明日|昨日|今日|今週|先週|来週|明後日|今夜|当時', reason):
+        return
+    opening = reply['cause'] + 'ので' if reply['cause'] else reply['want'] + 'たくて'
+    return offer['who'], offer['plan'], reason, opening
+
+
+def declined_pair(material, candidate):
+    """A comparison supported by both writer records, independent of the optional chart."""
+    if not material.writer_material_json or material.eius_context_json or material.eius_reread:
+        return
+    source = json.loads(material.material_json)
+    writer = json.loads(material.writer_material_json)
+    views = writer.get('records') or []
+    records = source.get('past_user_records') or []
+    if (writer.get('source_context_version') != SOURCE_CONTEXT_VERSION
+            or [v.get('scope') for v in views] != ['CURRENT_INPUT', 'PAST_RECORD']
+            or len(records) != 1 or material.eius_record_ids != (records[0]['input_id'],)
+            or records[0].get('answers') or records[0].get('interpretation_corrections')
+            or any(source.get(k) for k in ('user_frame_feedback', 'response_purpose', 'current_answers',
+                                           'interpretation_corrections'))):
+        return
+    current, prior = source['current'], records[0]['original']
+    if not _single_setting(current) or _single_setting(current) != _single_setting(prior):
+        return
+    now, then = (parse_iso_utc(row.get('created_at')) for row in (current, prior))
+    if not now or not then or (now.astimezone(JST).date() - then.astimezone(JST).date()).days != 1:
+        return
+    today, before = _decline(current, views[0]), _decline(prior, views[1])
+    if not today or not before or today[:2] != before[:2] or today[2] == before[2]:
+        return
+    person, activity, reason, _ = today
+    text = (f'昨日は{before[3]}、{_person(person)}からの{activity}のお誘いを断っていましたね。'
+            f'今日も断ったのは、{reason}からなのですね。')
+    call = material.recipient_display_name_call
+    if call and candidate.text.startswith(call + '、'):
+        text = call + '、\n' + text
+    try:
+        return validate_reply(replace(candidate, text=text), material, check_initial_availability=True)
+    except NaturalReplyError:
+        return

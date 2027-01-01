@@ -356,6 +356,47 @@ def _contrast(event, memo, moods):
     return None
 
 
+
+def _own_time(event, memo):
+    """A finished activity, a wish for time alone, and a direct reaction.
+
+    Keep the action and the wish in separate clauses. The activity does
+    not prove the writer was alone, or that the wish caused a decision.
+    """
+    if len(event) > 66 or len(memo) > 65 or not _safe(event, memo):
+        return
+    words = re.fullmatch(
+        r'(?P<wish>(?:一人|ひとり)(?:の|きりの|(?:きり)?で(?:黙って|静かに|ゆっくり|のんびり|ぼんやり|ただ)?'
+        r'(?:[一-龥々ァ-ヶー]{1,10}を)?(?:過ごす|読む|食べる|すする|飲む|聴く|聞く|弾く|描く|書く|見る|眺める|歩く|休む|考える|散歩する|ぼんやりする|のんびりする))時間)'
+        r'(?:が|を)(?:ほしかった|欲しかった)(?:です)?。'
+        r'(?P<feeling>(?:少し|ちょっと|やっぱり|なんだか)?(?:落ち着く|落ち着いた|ほっとした|ホッとした|'
+        r'ほっとする|安心した|気が楽だ|気が楽になった|気持ちが静まった)(?:なあ?|なぁ|よ|ね)?)。?', memo)
+    if (not words or re.search(r'なく|ない|いな|けど|ずに|ぬまま|なら|より|せず|誰|人と|ふり|ほか|ため|ほしい|って言|たく|たい|たら|させ|られる', memo)):
+        return
+    # One bounded, affirmative action. A preceding declined invitation is
+    # optional. Never move another person's act into the writer's voice.
+    act = re.fullmatch(
+        r'(?:(?P<offer>(?:いつもの|今日の|夕食の|食事の|飲み会の)?お?誘い)[、はを]、?'
+        r'(?P<day>今日は|今夜は|今回は)?(?:お?断りして|断って)、?)?'
+        r'(?P<scene>(?:(?:今日は|今夜は|昼休みに|帰宅後に)、?)?'
+        r'(?:(?:[一-龥々ァ-ヶー]{1,8}|うち|おうち|ここ|いつもの店|いつもの公園)で)?'
+        r'(?:(?:(?![がはとでをにへて])[一-龥々ぁ-んァ-ヶー]){1,12}を(?:食べた|飲んだ|読んだ|見た|聴いた|聞いた|弾いた|描いた|書いた|'
+        r'作った|眺めた|歩いた|した)|散歩した|休んだ|過ごした|ひと休みした))。?', event)
+    if (not act or _OTHER.search(event) or re.search(
+            r'[はがもと]|られて|一緒|いっしょ|代わり|頼まれ|無理|だけ|言われ|二人|ふたり|みんな|家族|仲間|同僚|友人|友達|彼女|'
+            r'さん|くん|ちゃん|親|兄|姉|弟|妹|母|父|娘|息子|夫|妻|誰|ない|なく|つもり|言う|という|とき|とこ|でも|けど',
+            re.sub(r'^(?:今日は|今夜は|いつもの)', '', act['scene']))):
+        return
+    opening = act['scene']
+    if act['offer']:
+        if act['day'] and opening.startswith(('今日は', '今夜は')):
+            return
+        offer = re.sub(r'お?誘い$', 'お誘い', act['offer'])
+        opening = f'{act["day"] or ""}{offer}を断って、{opening}'
+    return (f'{opening}んですね。{words["wish"]}がほしかったというお気持ちも、'
+            f'「{words["feeling"]}」という実感も伝わってきます。')
+
+
 def _retelling(memo, draft, moods):
     # Keep the writer's first person out of Emlis's own voice.
     if moods == {'喜び'} and re.search('私も.{2,24}(?:経験|ことがあ)', draft):
@@ -385,6 +426,9 @@ def receive(request, draft, *, bare=False):
         return None
     receipt = draft == f'「{memo.removesuffix("。")}」と書いてくださったのですね。Emlisはその言葉を大切に受け止めています。'
     if bare and receipt:
+        if (cur['emotions'] == ['平穏'] and not getattr(request, 'recipient_display_name_call', None)
+                and (personal := _own_time(event, memo))):
+            return _checked(personal, cur)
         if simple := _contrast(event, memo, moods):
             return _checked(simple, cur)
     if 'くれても' in memo and re.search('[?？]', memo):

@@ -1599,6 +1599,13 @@ class EmlisThreadService:
                     from cocolon_meaning_experience_engine.kokoro_history import dated_concern
 
                     return dated_concern(evidence, comparison, *initial)
+                if initial and original.get('emotions') == ['平穏']:
+                    from cocolon_meaning_experience_engine.kokoro_history import declined_pair
+
+                    # This observation already contrasts the stated reasons.
+                    # Do not imply a causal link to an intensity difference.
+                    if declined_pair(*initial) == initial[1]:
+                        return None
             return evidence
         return None
 
@@ -3019,6 +3026,11 @@ class EmlisThreadService:
                 from cocolon_meaning_experience_engine.kokoro_history import separate_action
 
                 respectful = separate_action(material, respectful)
+            elif (initial_final and scope.paid and not correcting and not current_only and has_reply_history
+                    and not history_line and snapshot['original'].get('emotions') == ['平穏']):
+                from cocolon_meaning_experience_engine.kokoro_history import declined_pair
+
+                respectful = declined_pair(material, respectful) or respectful
             if history_line or respectful != candidate:
                 provider_evidence.setdefault('provider_reply_text', candidate.text)
                 candidate = with_history(respectful) if history_line else respectful

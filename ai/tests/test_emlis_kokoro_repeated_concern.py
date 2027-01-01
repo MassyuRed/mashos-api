@@ -179,3 +179,110 @@ def test_reject_changed_binding_or_new_explanation():
     assert kokoro_history.dated_concern(evidence, chart_value, material, replace(candidate, source_prefix_ref="old")) is None
     explained = replace(material, eius_context_json="補足")
     assert kokoro_history.dated_concern(evidence, chart_value, explained, candidate) is evidence
+
+
+@pytest.mark.parametrize("tier", ["plus", "premium"])
+@pytest.mark.parametrize("reason", [True, False])
+def test_situations_survive_optional_chart_loss_but_never_outlive_history(
+        natural_case, qdb, monkeypatch, tier, reason):
+    user, current_id, _, calls = natural_case
+    qdb.query("update public.profiles set subscription_tier=$2 where id=$1", [user, tier])
+    earlier_id = insert_past(qdb, user, "前日の記録です。")
+    now = (datetime.now(chart.JST) - timedelta(days=1)).replace(hour=0, minute=5, second=0, microsecond=0)
+    if reason:
+        mood = "平穏"
+        records = [
+            ("病院の予約と重なったので、今日の誘いは断った。", "今日も同僚が食事に誘ってくれた。", "medium"),
+            ("一人で仕事に集中したくて、今日の誘いは断った。", "同僚が食事に誘ってくれた。", "weak"),
+        ]
+        generated = ("仕事の合間に同僚の方から食事に誘われたのですね。昨日は一人で仕事に集中するために断りましたが、"
+                     "今日は病院の予約があったので、誘いを断るという選択をされたのですね。")
+        base = "昨日は一人で仕事に集中したくて、同僚からの食事のお誘いを断っていましたね。今日も断ったのは、病院の予約と重なったからなのですね。"
+    else:
+        mood = "不安"
+        records = [
+            ("今日の面接でうまく答えられるか心配。", "受付に着いた。", "weak"),
+            ("明日の面接でうまく答えられるか心配。", "資料を見直した。", "strong"),
+        ]
+        generated = "仕事の面接を控えて、受付に到着されたのですね。昨日の夜、資料を見直しながら感じていた強い不安が、今日は少し落ち着いているのですね。"
+        base = "受付に着いたのですね。今日の面接でうまく答えられるか、少し心配なのですね。"
+    rows = []
+    for i, (memo, event, strength) in enumerate(records):
+        key = [current_id, earlier_id][i]
+        when = now - timedelta(minutes=10 * i)
+        details = [dict(type=mood, strength=strength)]
+        assert "code" not in qdb.query(
+            "update public.emotions set memo=$2,created_at=$3,emotions=$4,emotion_details=$5,memo_action=$6 where id=$1",
+            [key, memo, when.astimezone(timezone.utc).replace(tzinfo=None).isoformat(), [mood], json.dumps(details), event])
+        rows.append(dict(id=key, created_at=when.isoformat(), user_id=user, emotions=[mood],
+                         emotion_details=details, is_secret=False))
+
+    async def fetch(owner, *args, **kwargs):
+        assert owner == user
+        return [r for r in rows if not r["is_secret"]]
+
+    async def provider(material):
+        calls.append(material)
+        return NaturalReply(generated, QWEN_9B_NATURAL_ALIAS, material.source_prefix_ref)
+
+    provider.model = QWEN_9B_NATURAL_ALIAS
+    monkeypatch.setattr(chart, "_fetch_live_weather_rows", fetch)
+    owner = _active_application_owner(monkeypatch, provider, "paid", initial_follow=True)
+    owner.natural_questions_enabled = False
+    owner.watashi_map_source = None
+    result = run(owner.start(user, current_id))
+    assert result["state"] == "COMPLETED"
+    text = result["current_observation"]["text"]
+    if reason:
+        assert text == base
+        assert "平穏" not in text and "合間" not in text
+    else:
+        assert "昨日の夜" not in text and "そのときほど強くはなくても" in text
+    assert run(owner.get(user, current_id)) == result
+    rows[1]["is_secret"] = True
+    assert run(owner.get(user, current_id))["current_observation"]["text"] == base
+    assert "code" not in qdb.query("delete from public.emotions where id=$1", [earlier_id])
+    assert run(owner.get(user, current_id))["current_observation"] is None
+    assert len(calls) == 1
+
+
+@pytest.mark.parametrize("case", [
+    "ok", "different_activity", "other_person", "plan_only", "same_reason", "same_day",
+    "different_setting", "correction", "prior_answer", "unbound", "missing_record",
+])
+def test_two_declines_require_the_same_invitation_and_explicit_different_reasons(case):
+    first = "先約があったので、今日の誘いは断った。"
+    old = "一人で休みたくて、今日の誘いは断った。"
+    if case == "plan_only":
+        old = "一人で休みたくて、今日の誘いは断るつもり。"
+    elif case == "same_reason":
+        old = first
+
+    def setup(source, writer, comparison):
+        older = source["past_user_records"][0]
+        events = ["今日も同僚が食事に誘ってくれた。", "同僚が食事に誘ってくれた。"]
+        if case == "different_activity":
+            events[1] = "同僚が映画に誘ってくれた。"
+        elif case == "other_person":
+            events[1] = "友人が食事に誘ってくれた。"
+        for row, view, action in zip((source["current"], older["original"]), writer["records"], events):
+            row.update(emotions=["平穏"], emotion_details=[dict(type="平穏", strength="medium")], memo_action=action)
+            view["metadata"].update(emotions=row["emotions"], emotion_details=row["emotion_details"])
+            view["active_fields"].append(dict(field_path="memo_action", text=action, source_role="ORIGINAL_INPUT"))
+        if case == "different_setting":
+            older["original"]["category"] = writer["records"][1]["metadata"]["category"] = ["家族"]
+        elif case == "correction":
+            older["interpretation_corrections"] = ["断ったのは私ではありません"]
+        elif case == "prior_answer":
+            older["answers"] = ["断っていません"]
+        elif case == "unbound":
+            writer["records"][1]["active_fields"][1]["text"] = "別の場面"
+
+    _, material, candidate = _pair(first, old, change=setup, same_day=case == "same_day")
+    if case == "missing_record":
+        material = replace(material, eius_record_ids=())
+    result = kokoro_history.declined_pair(material, candidate)
+    if case == "ok":
+        assert result and "昨日は一人で休みたくて" in result.text and "先約があったから" in result.text
+    else:
+        assert result is None
