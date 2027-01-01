@@ -169,3 +169,19 @@ def test_sparse_split_replies_use_original_record_and_field_numbers():
     for i, (record, memo) in enumerate([(1, 1), (37, 38), (72, 74)], 1):
         assert f'n{i}はrecord {record}です。field {memo + 1}（依頼）とfield {memo}（理由と返事）' in system['content']
     assert all(reply not in system['content'] for _, reply in ADJACENT)
+
+
+@pytest.mark.parametrize('line, supported', [
+    ('昨年も担当してやり方を知っているので引き受けた。', True),
+    ('次の週末までに準備が間に合わないので断った。', True),
+    ('今朝は自転車を借りられたので引き受けた。', True),
+    ('昨年も美穂が担当しているので断った。', False),
+    ('今朝は姉が自転車を借りられたので引き受けた。', False),
+    ('今年は父に頼まれたので引き受けた。', False),
+    ('今年は美穂が間に合わないので断った。', False),
+])
+def test_time_never_overrides_a_change_of_actor(line, supported):
+    request = ADJACENT[0][0]
+    for row in [(line, request), (request + line, '')]:
+        rows = reader.reasoned_replies(_prepare([(LEND, ''), row])) or []
+        assert any(r[0] == 2 for r in rows) == supported

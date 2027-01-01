@@ -311,6 +311,11 @@ def _actual(text, task, *, independent=False):
             or re.search(r'(?:は|が|も|なら|に代わり)[、 ]*$', preceding)
             and not re.search(r'(?:(?:^|[。、\s]|けど|けれど|今朝|に|それでも|て|今日|から|ので)(?:私|僕|俺|自分|わたし)[はが]|(?:^|[。、\s])(?:今度|今回|今日|今朝)は)[、 ]*$', preceding)):
         return
+    if (independent and (calendar := _calendar_start(preceding))
+            and preceding.endswith('ので') and _unmarked_cause(task, preceding[:-2])):
+        # The role checks below should see a subject after the time
+        # marker, not mistake the marker itself for a person's name.
+        preceding = preceding[calendar.end():]
     # Disallow a different object, third-party report, or an earlier
     # complete reply hidden in the lead-up to the selected answer.
     if re.search(r'代わっ|代りに|別の|もう一つ|他の(?!予定が(?:ある|あった)ので(?:私は)?$)|任せ|断った|引き受けた|断りました|答えた|返事をした|'
@@ -917,6 +922,10 @@ _FOLLOWING_REASON = re.compile(
     rf'私は、?(引き受けた|断った)。({_REASON_TEXT})(からだ|ためだ)')
 
 
+def _calendar_start(cause):
+    return _CALENDAR_TOPIC.match(cause) or re.match(r'(?:昨年|去年|今年|先月|今月|前回)[はも]', cause)
+
+
 def _impersonal_reason(cause):
     """Match a whole circumstance, never a noun inside another person's account."""
     when = _CALENDAR_TOPIC.match(cause) or re.match(_DAY_PART + 'に', cause)
@@ -933,9 +942,20 @@ def _unmarked_cause(task, cause):
         return False
     # An object of a preference can be marked with が. Leave any other
     # change of subject, report or conditional to the whole-history reader.
-    stem = '' if _impersonal_reason(cause) else re.sub(r'が(?:好き|苦手|得意|嫌い)な$', '', cause)
-    if stem and stem != cause and not re.search(r'の[一-龥々ァ-ヶー]+$|[うくぐすつぬぶむる]の$', stem):
+    calendar = _calendar_start(cause)
+    # A calendar topic doesn't change the speaker. Inspect what follows
+    # for a new person even when the time itself is unambiguous.
+    body = cause[calendar.end():] if calendar else cause
+    if not body:
         return False
+    stem = '' if _impersonal_reason(cause) else re.sub(r'が(?:好き|苦手|得意|嫌い)な$', '', body)
+    if stem and stem != body and not re.search(r'の[一-龥々ァ-ヶー]+$|[うくぐすつぬぶむる]の$', stem):
+        return False
+    if re.fullmatch(r'[一-龥々ァ-ヶー]{1,12}を借りられた', stem):
+        stem = stem.removesuffix('借りられた')
+    # A deadline can constrain the preparation itself. Never remove a
+    # bare name + が, or a passive or reported decision in the reason.
+    stem = re.sub(r'(?<=準備|手配|練習|作業|修理|納品|提出)が間に合わな(?:かった|い)$', '', stem)
     if re.search(r'[にを]|他人|(?:お願い|依頼|打診)され', task):
         return False
     return not any(

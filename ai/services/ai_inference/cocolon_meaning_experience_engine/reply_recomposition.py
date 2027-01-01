@@ -382,6 +382,41 @@ def _reaction_after_question(current, memo, event):
                             f"{reaction[1]}から、{reaction[2] or ''}腹が立ったんですね。", current)
 
 
+def _unexpected_invitation(request):
+    """A prior record need not explain a present reversal the writer stated."""
+    from .shared_joy import _bound_joy_fields
+    from .natural_reply import SOURCE_CONTEXT_VERSION
+
+    if (not request.writer_material_json or not request.polite_observation or request.brief_free_turn
+            or request.eius_reread or request.eius_context_json or request.recipient_display_name_call
+            or request.account_scope or request.regenerate_initial or len(request.eius_record_ids) != 1):
+        return
+    source = json.loads(request.material_json)
+    current = source.get('current') or {}
+    memo, event = (current.get(k) or '' for k in ('memo', 'memo_action'))
+    if (not event or current.get('is_secret') or current.get('emotions') != ['喜び']
+            or any(source.get(k) for k in ('current_answers', 'prior_answers', 'response_purpose', 'user_frame_feedback',
+                                           'interpretation_corrections', 'watashi_map_reception', 'kokoro_comparison'))):
+        return
+    # No inviter, outcome of the invitation, or cause for the reaction is inferred.
+    pair = re.fullmatch(
+        r'まさか、?([一-龥々ぁ-んァ-ヶー]{1,18}に)?(もう一(?:回|度)[一-龥々ぁ-んァ-ヶー]{1,12}う)(?:って|と)誘われるとは[！!]\s*'
+        r'(?:こっちは|こちらは|私は|僕は)?([一-龥々ぁ-んァ-ヶー]{1,20}つもりだったのに)、?'
+        r'((?:私|僕|わたし|自分)の(?:方|ほう)が(?:目が覚め|夢中になっ|本気になっ|楽しくなっ)(?:ちゃっ)?た)。?', memo)
+    if (not pair or not _safe(event, memo) or not _personal(memo) or '誘' in event
+            or _UNSAFE_TEXT.search(event.replace('「', '').replace('」', ''))
+            or _OUTSIDE.search((pair[1] or '') + pair[2] + pair[3].removesuffix('つもりだったのに'))
+            or re.search('否定|訂正|勘違い|夢の中|夢で|らしい|と聞|もしも|だったら|かもしれ|なかった', event + memo)):
+        return
+    past = source.get('past_user_records') or []
+    if len(past) != 1 or past[0].get('input_id') != request.eius_record_ids[0]:
+        return
+    writer = _bound_joy_fields(source, request, current)
+    if writer and writer.get('source_context_version') == SOURCE_CONTEXT_VERSION:
+        return _checked(f'{pair[1] or ""}「{pair[2]}」と誘われたんですね。'
+                        f'{pair[3]}、「{pair[4]}」と伺って、Emlisも思わず笑顔になりました。', current)
+
+
 def recompose(request, reason: str) -> str | None:
     """Offer a new, grounded candidate. A declined draft is never an input."""
     if reason not in _REWRITABLE:
@@ -395,6 +430,8 @@ def recompose(request, reason: str) -> str | None:
         return result
     resolved = _single_record(request)
     if not resolved:
+        if reason == 'question_ending' and (received := _unexpected_invitation(request)):
+            return received
         return _open_choice(request)
     current, observation = resolved
     memo, event = (str(current.get(k) or '').strip() for k in ('memo', 'memo_action'))
