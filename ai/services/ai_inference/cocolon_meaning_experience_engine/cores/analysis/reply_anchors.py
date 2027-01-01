@@ -362,7 +362,10 @@ def _decision_span(field):
     if (len(text) > 240 or _UNCERTAIN.search(text) or text.count('「') != text.count('」')
             or text.count('『') != text.count('』')):
         return
-    opening = _opening(text)
+    # A named requester can also be the grammatical subject. Bind the
+    # explicit recipient within this sentence before examining any reply.
+    directed = _directed_event(re.split(r'[。\n]', text, maxsplit=1)[0], addressed_only=True)
+    opening = directed or _opening(text)
     if not opening:
         return
     who, task, after = opening
@@ -371,7 +374,7 @@ def _decision_span(field):
     linked = re.search(r'(?:頼まれ|依頼され|お願いされ|打診され|聞かれ|言われ)て?[、，]', first)
     if linked:
         after -= len(first) - linked.end()
-    if not _incoming(text[:after]):
+    if not directed and not _incoming(text[:after]):
         return
     if 'その場で' in text and not (re.search(r'(?:私|僕|わたし|俺)はその場で', text[after:])
                                     and not re.search('一晩|翌日|翌朝|保留', text)):
@@ -380,7 +383,10 @@ def _decision_span(field):
                  r'作り話|人の話|自分なら|私なら|仮に|もしも|だったら|別の|ふりを|としたら|'
                  r'本人に聞|私以外|言い換|なかったこと|嘘|ウソ|間違え|やり直|実際は|という例', text):
         return
-    if re.search(r'引き受けた|断った|承諾した|お断りした|辞退した|の話だが|と聞いた', text[:after]):
+    if (re.search(r'引き受けた|断った|承諾した|お断りした|辞退した|の話だが', text[:after])
+            or (not directed and 'と聞いた' in text[:after])):
+        return
+    if directed and re.search(r'伝聞|らしい|と聞いたそう|という話|だそう|のふり|代筆|手本', text):
         return
     # Omitted subjects require an uninterrupted single-voice account.
     rest = text[after:]
@@ -421,6 +427,8 @@ def _decision_span(field):
                      or (before in ('今日は', '今朝は', '今回は', '今度は', '')
                          and not re.search(r'返事|保留|即答|予定だった|私以外|誰か|教わった', lead)
                          and (action[0].endswith('ことにした') or (before and _context(field, (who, task, after), start))))))
+    if directed and not re.search(r'(?:^|[、。 ]|から|ので|けど|くて|でも)(?:私|わたし|僕|俺)[はが]', sentence.split('「')[0]):
+        return
     if not (linked or adjacent or re.search(r'(?:私|僕|俺|わたし|自分)[がは]', sentence)
             or re.search(r'一晩|ひと晩|(?:今日|明日|翌朝|翌日|朝)まで(?:返事を)?(?:待|考|迷|悩)|待ってもら|考えた末|保留した', lead+sentence)):
         return
@@ -435,7 +443,7 @@ def _decision_span(field):
 _SENTENCE = re.compile(r'[^。！？!?\n]+[。！？!?]?')
 
 
-def _directed_event(context):
+def _directed_event(context, *, addressed_only=False):
     """In an active phrasing the named sender must ask the writer directly.
 
     Match the whole event, not a quote within a reported conversation.
@@ -454,14 +462,26 @@ def _directed_event(context):
     active = re.fullmatch(sender + r'が(?:[^、。「」がは]{1,20}(?:来て|きて|寄って|近づいて|声をかけて|出して))?、?'
                           + task + r'(?:と|って)(?:私|僕|わたし|俺)に(?:頼んだ|お願いした|依頼した)', line)
     passive = re.fullmatch(sender + r'(?:から|に)、?' + task + r'(?:と|って)(?:頼まれた|聞かれた|言われた|お願いされた)', line)
-    match = active or passive
+    recipient = r'(?:私|僕|わたし|俺)(?:宛て?)?に'
+    # The recipient occurs before or after the quoted request. It must
+    # be explicit for an active clause. Never infer it from a nearby reply.
+    addressed = re.fullmatch(sender + r'(?:が|から)' + recipient + r'、?' + task
+                             + r'(?:と|って)(?:頼んだ|頼んできた|頼みに来た|お願いした|依頼した|聞いた|声がかかった|'
+                               r'(?:メッセージ|メール|電話|連絡)が(?:来た|届いた|あった))', line)
+    match = active or addressed or (None if addressed_only else passive)
     if not match or re.search(r'が|は|を|から|私|自分|俺|本人|僕|わたし|という|言っ|他人', match['sender']):
         return
     request = match['task']
     if (not (_REQUEST.search(request) or request.endswith(('？', '?', 'くれ', 'くれますか', 'くれる', 'ください', 'もらえますか')))
             or re.search(r'の話|頼まれ|断っ|辞退|と言っ|が言|と答|伝えて|って聞|聞いてきて|返事して|私なら', request)):
         return
-    return match['sender'], request.rstrip('？?'), len(context)
+    if (active or addressed) and not re.search(
+            r'お願い|(?:て|で)(?:くれ|もら|ほしい|欲しい|ください)|(?:て|で)(?:きて|いって)|できますか|やれる', request):
+        return
+    requester = match['sender']
+    if requester.startswith('また') and requester.endswith(('さん', '先生', 'くん')) and len(requester) >= 5:
+        requester = requester[2:]
+    return requester, request.rstrip('？?'), len(context)
 
 
 def _split_decision(fields):
@@ -481,7 +501,8 @@ def _split_decision(fields):
         opening = _directed_event(context)
     if (not opening or '。' in context.rstrip(_END)
             or _UNCERTAIN.search(context + answer)
-            or re.search(r'伝聞|らしい|と聞いた|だそう|って言って|と言って|の話だ|の話を|もう一|誰か|代わりに', context)
+            or re.search(r'伝聞|らしい|だそう|って言って|と言って|の話だ|の話を|もう一|誰か|代わりに', context)
+            or ('と聞いた' in context and not _directed_event(context, addressed_only=True))
             or re.search(r'引き受け|辞退|断り|断っ|了承|承諾|返事をした|と返した|と答えた', context)
             or _PERSON.search(answer)
             or re.search(r'[『』]|せりふ|台詞|練習で|練習として|(?:返事|返答|答え|断る)(?:の)?練習|冗談|例文|誰か|返答待ち|代わりに|の話だ|作り話|別の|ほかの|やっぱり|仮に|'
@@ -496,7 +517,7 @@ def _split_decision(fields):
     lead, sentence, tail = answer[:start], answer[start:end], answer[end:]
     if re.search('[「」]', lead + tail):
         return
-    if len(tail) > 70 or re.search(r'引き受け|断|辞退|返事|答え|伝え|そのつもり|つもりだけ|撤回|取りやめ|未定|やめた|間違|本当は|実際は|嘘|冗談|という|のは私', tail):
+    if len(tail) > 70 or re.search(r'引き受け|断|辞退|返事|答え|伝え(?!られて(?:安心|ほっと))|そのつもり|つもりだけ|撤回|取りやめ|未定|やめた|間違|本当は|実際は|嘘|冗談|という|のは私', tail):
         return
     if (len(sentence) > 110 or re.search(r'引き受け|断っ|辞退|返事|受諾|了承|返した|誰か|話した|答え|頼み|'
                                          r'(?:^|[、。])[^。 、]{1,10}[はが](?:返|決|言|話|困|迷)', lead)):

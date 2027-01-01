@@ -278,3 +278,30 @@ def test_going_to_get_something_requires_the_same_requested_verb():
     assert reader.eligible(_prepare([(reply, event), ('私は断った。', event)]))
     for change in ('取ってくるね', '買いたい', '買ってくるつもり'):
         assert not reader.eligible(_prepare([(reply.replace('買ってくるね', change), event), ('私は断った。', event)]))
+
+
+@pytest.mark.parametrize('ask', [
+    '向井さんが私に「来週の受付を手伝ってほしい」と頼んできた。',
+    '向井さんが僕に「来週の受付を手伝ってくれる？」と聞いた。',
+    '向井さんから私宛てに「来週の受付を手伝ってくれる？」とメールが来た。',
+])
+def test_explicit_recipient_before_the_request_in_either_layout(ask):
+    yes = '私は引き受けた。少し緊張する。'
+    no = '時間が合わないので、私は断った。'
+    assert reader.eligible(prepared(ask + yes, ask + no))
+    assert reader.eligible(_prepare([(yes, ask), (no, ask)]))
+    someone_else = ask.replace('私', '妹').replace('僕', '友人')
+    assert not reader.eligible(prepared(ask + yes, someone_else + no))
+    assert not reader.eligible(_prepare([(yes, ask), (no, someone_else)]))
+
+
+@pytest.mark.parametrize('ask', [
+    '向井さんが私に「受付を手伝ってくれる？」と聞いたそうだ。',
+    '向井さんが私に「今日は雨かな？」と聞いた。',
+    '向井さんが弟に「受付を手伝ってくれる？」と聞いた。',
+    '向井さんが私に「受付を手伝ってくれる？」と聞いたと姉から聞いた。',
+    '向井さんが私に「受付を手伝ってくれる？」と聞いたという例文。',
+    '私が向井さんに「受付を手伝ってくれる？」と聞いた。',
+])
+def test_no_outgoing_or_unrelated_questions(ask):
+    assert not reader.eligible(prepared(ask + '私は引き受けた。', ask + '私は断った。'))
