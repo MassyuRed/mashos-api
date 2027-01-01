@@ -62,11 +62,24 @@ def test_a_shared_decision_can_have_its_own_revision_in_a_second_field(revision)
     saved = _save([(_FIRST, revision), (right, '')], reading='paired_requests')
     for tier in ('plus', 'premium'):
         graph, text = map_projection_for_plan(saved, tier)
-        assert '音響はどちらのときも引き受けました。' in text
+        assert '音響は二度とも引き受けました。' in text
+        assert '音響は人手がなかったので引き受けました。' in text
         assert '音響は一度やってみたかったので引き受けました。照明は時間がなかったので断りました。' in text
         assert '経験があった' not in text
-        assert '一度やってみたかった' in graph['nodes'][0]['title']
-        assert '一度やってみたかった' not in graph['nodes'][1]['title']
+        # The short titles name both decisions. Check the corrected reasons
+        # in the per-scene summaries and Premium's separate reason lines.
+        first, second = graph['nodes']
+        assert first['title'] == '先輩から頼まれた音響を引き受けた／照明を断った'
+        assert second['title'] == '先輩から頼まれた照明を引き受けた／音響を引き受けた'
+        assert '音響は一度やってみたかったので引き受けました。' in first['summary']
+        assert '音響は人手がなかったので引き受けました。' in second['summary']
+        assert '一度やってみたかった' not in second['summary'] + ''.join(second['context'])
+        assert '経験があった' not in first['summary'] + ''.join(first['context'])
+        if tier == 'premium':
+            assert '音響を引き受けたのは、一度やってみたかったからです。' in first['context'][1]
+            assert '音響を引き受けたのは、人手がなかったからです。' in second['context'][1]
+        else:
+            assert not first['context'] and not second['context']
         assert graph['nodes'][0]['explanation'] == _FIRST + revision
 
 

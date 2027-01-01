@@ -23,6 +23,14 @@ from test_analysis_node_local_native_profile import probe
 from test_analysis_occurrence_v17_record_owners import packet as plan_packet
 
 
+@pytest.fixture(autouse=True)
+def _test_owner(monkeypatch):
+    # These direct calls run outside the queue's owner and consent binding.
+    from test_emlis_natural_reply_application import _synthetic_provider_consent
+    with _synthetic_provider_consent(OWNER, monkeypatch):
+        yield
+
+
 def stage_resume_storage(db, *, merge_phases=True):
     result = db.query('''create table public.astor_jobs (
         job_key text primary key, user_id uuid, job_type text, payload jsonb default '{}',
@@ -99,7 +107,13 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
     configured = retry_merge == 'configured-leaf-relations-rate-limited'
     if configured:
         retry_merge = 'leaf-relations-rate-limited'
-    sql_script(db, '20261107071033_analysis_semantic_map_wire.sql')
+    if rejected_phase == 'PROVIDER':
+        # A 503 on PLAN first checks the last retained map against current
+        # records. Exercise the real read with the same schema as map creation.
+        from test_analysis_merge_scoped_commitments import install_choice_schema
+        install_choice_schema(db)
+    else:
+        sql_script(db, '20261107071033_analysis_semantic_map_wire.sql')
     snapshot = source_snapshot(2, tier='premium')
     for index, note in enumerate(['私は朝に庭の土を見た。', '私は夕方に植木鉢へ水を足した。']):
         snapshot['members'][index]['original']['memo'] = note
@@ -193,7 +207,8 @@ def test_later_direct_capacity_uses_same_guard_and_saves_once(monkeypatch, sql_s
         assert error.value.status_code == 503
         assert seen == ([('DIRECT', 'PLAN')] if rejected_phase == 'PROVIDER'
                         else [('DIRECT', 'PLAN'), ('DIRECT', 'NODES')])
-        assert not ownership_checks and not commits
+        assert ownership_checks == ([seen] if rejected_phase == 'PROVIDER' else [])
+        assert not commits
         return
     if retry_merge:
         import astor_job_queue as queue

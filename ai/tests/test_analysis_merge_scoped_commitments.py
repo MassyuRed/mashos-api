@@ -420,6 +420,10 @@ def _map_owner_consent(monkeypatch):
 @pytest.fixture
 def choice_sql_source(sql_source):
     db, _ = sql_source
+    return install_choice_schema(db)
+
+
+def install_choice_schema(db):
     for migration in (
         '20261107071033_analysis_semantic_map_wire.sql',
         '20261114032520_analysis_interpretation_correction_sources.sql',
