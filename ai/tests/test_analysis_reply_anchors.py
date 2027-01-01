@@ -158,3 +158,14 @@ def test_first_person_decisions_need_no_invented_day():
     assert not reader.eligible(prepared(yes.replace('私は', '友達は'), no))
     assert not reader.eligible(prepared(yes.replace('私は', '私なら'), no))
     assert not reader.eligible(prepared(yes.replace('私は', '「私は'), no))
+
+
+@pytest.mark.parametrize('tail', [
+    '翌日、葵は部活があるからと断った。',
+    '翌日、私はまだ返事をしていない。葵は部活があるからと断った。',
+    '翌日、ケイが都合をつけて引き受けた。',
+    '翌日、晴人は予定に余裕があるので引き受けた。',
+])
+def test_bare_names_are_not_first_person(tail):
+    rival = NO if '引き受けた' in tail else YES
+    assert not reader.eligible(prepared(ASK + '返事は保留した。' + tail, rival))

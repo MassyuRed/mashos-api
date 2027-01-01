@@ -125,6 +125,21 @@ def _actual(text, task):
     if re.search(r'(?:^|[。、 　])(?:[一-龥々ァ-ヶ]{2,10}|[ぁ-ん]{2,8}(?:さん|くん|ちゃん))(?:が|は|も)'
                  r'(?:[、 ]*(?:すぐ|昨日|明日|今朝|今日|私|僕|俺|笑|仕方|真っ先|自分|喜|担当|結局|了承|そのまま|今回))', preceding):
         return
+    if re.search(r'(?:返事|返答|回答)(?:を|は|が)?(?:まだ)?(?:していない|してない|しなかった|保留中|未定|できていない)|'
+                 r'まだ(?:答え|決め)ていない|代わりを頼|私は未回答|にも声がかか', preceding):
+        return
+    # A bare name may be a single character and have no honorific.
+    # Never promote a new subject's answer merely because the phrase
+    # ends in an unambiguous verb. Embedded facts are checked separately.
+    for noun in re.finditer(r'(?:^|[。！？、 \n])([一-龥々ァ-ヶー]{1,10})(?:が|は|も)', preceding):
+        if noun[1] in {'私', '僕', '俺', '自分', '今日', '今朝', '翌日', '翌朝', '今回', '昨日', '当日'}:
+            continue
+        if re.fullmatch(r'[何一二三四五六七八九十数]+(?:度|回|日|時間)', noun[1]):
+            continue
+        if re.search(r'[、。](?:私|僕|俺|自分|わたし)[はが]', preceding[noun.end():]):
+            continue
+        if not _EMBEDDED.match(preceding[noun.end():]):
+            return
     for subject in _PERSON.finditer(preceding):
         if not _EMBEDDED.match(preceding[subject.end():]):
             return
