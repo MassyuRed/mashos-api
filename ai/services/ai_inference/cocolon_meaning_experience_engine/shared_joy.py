@@ -566,6 +566,43 @@ def _two_moments(memo, point, current):
     return _checked(first + f'{point}うれしかったと伺って、Emlisもうれしいです。', current)
 
 
+_HEARD_AGAIN = re.compile(
+    rf'(?P<who>{_RELATIVE})の(?P<sound>鼻歌|歌声|笑い声|声|ピアノ|演奏|口笛)が聞こえてきて、?'
+    r'(?P<joy>(?:ちょっと|少し)(?:うれし|嬉し)かった)。'
+    r'(?:(?:あの人が(?:歌って|笑って|弾いて|話して)(?:い)?るの(?:を)?|その(?:声|音)を)?'
+    r'久しぶりに(?:聞いた|聴いた)(?:なあ?|よ)?。?)?')
+
+
+def _heard_again(match, draft, source, current, request):
+    """The listener's present joy can be lost behind a previous achievement."""
+    from .diary_attribution import _kinship
+    if (source.get('kokoro_comparison') or current.get('is_secret')
+            or (match['sound'] in draft and match['joy'] in draft and not _EXCESS.search(draft))):
+        return
+    writer = json.loads(request.writer_material_json)
+    records = writer.get('records') or []
+    past = source.get('past_user_records') or []
+    if (len(records) != len(past) + 1 or any(r.get('scope') != 'PAST_RECORD' for r in records[1:])
+            or any(r.get('answers') or r.get('interpretation_corrections') for r in past)):
+        return
+    active = _source_fields(dict(writer, records=records[:1]))
+    if (not active or any((current.get(k) or '') != active[0].get(k, '') for k in ('memo', 'memo_action'))
+            or any(current.get(k) != records[0]['metadata'].get(k)
+                   for k in ('created_at', 'category', 'emotions', 'emotion_details'))):
+        return
+    event = current.get('memo_action') or ''
+    if event and (not re.fullmatch(r'[^。！？\n]{1,52}(?:たら|とき|時|間に)、?[^。！？\n]{1,32}が聞こえた。?', event)
+                  or re.search('気が|かもしれ|違|勘違い|思っ|たぶん|らしい|訂正|錯覚|言っ|誰か|録音|動画', event)
+                  or _UNSAFE_TEXT.search(event.replace('「', '').replace('」', ''))):
+        return
+    who, sound = _kinship(match['who']), match['sound']
+    again = '久しぶりに' if '久しぶりに' in current['memo'] else ''
+    if again:
+        return _checked(f'{who}の{sound}を聞くのは、久しぶりだったんですね。'
+                        f'「{match["joy"]}」と伺って、Emlisもうれしくなりました。', current)
+    return _checked(f'{who}の{sound}が聞こえてきて、{match["joy"]}んですね。', current)
+
+
 def receive(text, source, request):
     current = source.get('current') or {}
     if (not getattr(request, 'writer_material_json', None) or not getattr(request, 'polite_observation', False)
@@ -579,6 +616,8 @@ def receive(text, source, request):
             or set(levels) != set(current['emotions'])):
         return None
     memo, action = (current.get(k) or '' for k in ('memo', 'memo_action'))
+    if levels == {'喜び': 'weak'} and (heard := _HEARD_AGAIN.fullmatch(memo)):
+        return _heard_again(heard, text, source, current, request)
     words = memo + '\n' + action
     report_tail = (not source.get('past_user_records') and len(levels) == 1
                    and _SPEAKER_AFTER.fullmatch(memo))
@@ -632,6 +671,16 @@ def receive(text, source, request):
         lead = focus and _lead_in(memo, focus)
         if lead and _ROUTINE.match(focus) and _TOGETHER.search(focus):
             account = visible.partition('Emlis')[0]
+            # Being able to work together does not establish completion.
+            # Check both records before dropping a potentially real milestone.
+            if (visible == text and re.fullmatch(r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で'
+                                                 + _ACTIVITY, focus)
+                    and re.search('(?:作れ|つくれ|描け|組み立てられ|縫え|編め)たことが$', focus)
+                    and re.search('完成(?:させ(?:られ)?|し|でき)た|仕上げ(?:られ)?た', account)
+                    and not any(re.search('完成|仕上', (entry.get('original') or {}).get(k) or '')
+                                for entry in source.get('past_user_records') or () for k in ('memo', 'memo_action'))
+                    and not re.search('完成|仕上', authored)):
+                allow_current_only = ungrounded = True
             # The selected category describes the entry, not the venue.
             # Check the complete place with its locative particle.
             place = re.match(r'[一-龥々ァ-ヶー]{2,12}で', lead[2])

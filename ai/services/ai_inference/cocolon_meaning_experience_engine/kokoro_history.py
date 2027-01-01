@@ -602,7 +602,7 @@ def _past_sound(text, before, sources):
 def keep_past_qualifiers(material, candidate):
     """A modifier belongs to the action it originally described."""
     text = candidate.text
-    if not _PAST.search(text):
+    if not _PAST.search(text) and not re.search('さきほど|先ほど|思い描いていた|期待通り', text):
         return candidate
     pair = _events(material)
     if not pair:
@@ -612,6 +612,41 @@ def keep_past_qualifiers(material, candidate):
         return candidate
     before = prior['memo']
     now = current['memo'] + '。' + current['memo_action']
+    # Match a detail unique to the earlier source, followed by a
+    # distinct detail from the present one. A timestamp never proves
+    # recency or that an outcome was expected.
+    if (prior['emotions'] == current['emotions'] == ['喜び']
+            and not re.search(r'[「」『』？?]', text)
+            and not re.search('ではな|じゃな|わけで', text.partition('。')[0])
+            and not re.search('さきほど|先ほど|思い描|期待|理想|予想', before + prior['memo_action'] + now)):
+        first, stop, tail = text.partition('。')
+
+        def details(passage):
+            # Japanese words with mixed scripts and kana nouns can occur
+            # immediately after a verb without an intervening space.
+            words = re.findall(r'[一-龥々ァ-ヶー]{2,}|[一-龥][ぁ-ん]{2,5}[一-龥]', passage)
+            words += re.findall(r'(?=([一-龥][ぁ-ん]{2,5}|[ぁ-ん]{4,7})(?:の|が|を|は))', passage)
+            return set(words)
+        old = before + '。' + prior['memo_action']
+        if (stop and any(w in first and w not in now for w in details(old))
+                and any(w in tail and w not in old for w in details(now))):
+            updated = None
+            if re.search('(?:さきほど|先ほど)は', first) and not re.search('さきほど|先ほど', tail):
+                updated = re.sub('(?:さきほど|先ほど)は', '以前は', text, count=1)
+            elif (re.search('思い描いていた(?:とおり|通り)|期待通り', first)
+                  and not re.search('ではな|じゃな|わけで', tail)
+                  and re.search('うれし|嬉し|喜び|幸せ', tail) and not re.match(r'\s*(?:だから|そのため|それで)', tail)):
+                updated = tail.strip()
+                item = re.match(r'そのお気に入りの([一-龥々ァ-ヶー]{1,12})で', updated)
+                if item and '自分で作った' + item[1] + 'で' in current['memo']:
+                    updated = 'ご自身で作った' + updated[len('そのお気に入りの'):]
+            if updated:
+                try:
+                    return validate_reply(replace(candidate, text=updated), material, check_initial_availability=True)
+                except NaturalReplyError:
+                    return candidate
+    if not _PAST.search(text):
+        return candidate
     if grounded := _reported_inference(text, current, prior):
         try:
             return validate_reply(replace(candidate, text=grounded), material, check_initial_availability=True)

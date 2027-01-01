@@ -316,3 +316,27 @@ def test_echo_of_an_earlier_feeling_does_not_duplicate_a_kana():
     assert not _past_sound(line, 'どきどきする。', note)
     assert not _past_sound('「' + line + '」', note, note)
     assert not _past_sound('昨日のそわそわした気持ちが伝わってきます。', 'そわそわした。', note)
+
+
+def test_liking_the_result_does_not_mean_it_was_expected():
+    current = ('この前の青い小鉢を初めて使った。', '自分で作った器で朝ごはんを食べられるのがこんなにうれしいとは。')
+    old = ('陶芸教室で焼き上がった小鉢を受け取った。', '釉薬の見本よりずっと薄い青になった。これくらいの色、好きだなあ。')
+    first = '陶芸教室で焼き上がった青い小鉢が、思い描いていた通りの色合いで手元に届いたのですね。'
+    last = 'そのお気に入りの器で、いつもの朝ごはんをいただく時間が、とても幸せなひとときになったことが伝わってきます。'
+    for memo in (old[1], '思い描いていた通りの青になった。'):
+        _, material, candidate = _setup(current, (old[0], memo), first + '\n\n' + last)
+        text = reader.keep_past_qualifiers(material, candidate).text
+        assert ('思い描いていた通り' in text) == ('思い描いていた通り' in memo)
+        if memo == old[1]:
+            assert text.startswith('ご自身で作った器で、いつもの朝ごはん')
+        assert reader.keep_past_qualifiers(replace(material, eius_reread=True), candidate) == candidate
+
+
+def test_the_time_of_the_previous_photograph_is_unknown():
+    current = ('橋でカメラを鞄から出してるうちにカワセミが川に飛び込んだ。', '今日は写真一枚もないけど、この目で見られたのがうれしい。')
+    old = ('橋からカワセミを撮った。', '拡大したらくちばしの先までくっきり。やっと一枚撮れてうれしい。')
+    draft = 'さきほどはくちばしの先までくっきり写った一枚が撮れて嬉しかったのですね。カメラを準備している間に、写真ではなくその目で見ることができたのですね。'
+    _, material, candidate = _setup(current, old, draft)
+    assert reader.keep_past_qualifiers(material, candidate).text == draft.replace('さきほど', '以前')
+    _, material, candidate = _setup(current, (old[0], '先ほど' + old[1]), draft)
+    assert reader.keep_past_qualifiers(material, candidate) == candidate

@@ -374,6 +374,21 @@ _PURCHASE = re.compile(r"を(?:買[いうえおわっ]|購入|返品|返却|売[
 _BOUGHT = re.compile(r"を(?:(買った|買いました|購入した|購入しました)|買わなかった|買いませんでした|購入しなかった|購入しませんでした)$")
 
 
+def _conflicting_reply(record):
+    """A single request can be contradicted in either original field."""
+    from cocolon_meaning_experience_engine.choice_conflicts import choice_conflicts
+    values = [str(record.get(k) or "") for k in ("memo", "memo_action")]
+    replies = [match for text in values for match in _REQUEST_REPLY.finditer(text)]
+    if len(replies) != 1:
+        return False
+    match, = replies
+    action = match["answer"]
+    if action.endswith(("なかった", "ませんでした")):
+        return False
+    verb = "断った" if action.startswith("断") else "引き受けた"
+    return any(choice_conflicts(text, verb, target=match["what"]) for text in values)
+
+
 def _purchase_scope(record):
     """Bind an earlier explanation to one confirmed choice, including its stated condition."""
     text = "。".join(re.sub(r"\s+", "", str(record.get(k) or "")) for k in ("memo", "memo_action"))
@@ -401,6 +416,11 @@ def _purchase_scope(record):
         if not context or re.search(r"もし|ならば|つもり|はず|予定で|かもしれ", context):
             return None
         choice = context, bool(completed[1])
+    if choice and choice[1]:
+        from cocolon_meaning_experience_engine.choice_conflicts import choice_conflicts
+        if (choice_conflicts(text, "買った") or choice_conflicts(text, "購入した")
+                or re.search(r"(?:買っ|購入し)て(?:は)?(?:い?ません|い?な)|購入しませんでした", text)):
+            return None
     return choice
 
 
@@ -561,6 +581,7 @@ def select_explanations(current, history, rows):
     text = scene(current)
     transfers = _transfers(current)
     purchase = _purchase_scope(current)
+    conflicting = _conflicting_reply(current)
     occasion = _occasion(text)
     people, anchors = _people(text), terms(text)
     roles, names = people
@@ -578,7 +599,7 @@ def select_explanations(current, history, rows):
             # Neither the AI target nor a new motive goes into this marker.
             chosen.append(row)
             continue
-        if purchase is None or purchase != _purchase_scope(original):
+        if conflicting or _conflicting_reply(original) or purchase is None or purchase != _purchase_scope(original):
             continue
         if transfers is None or transfers != _transfers(original):
             continue

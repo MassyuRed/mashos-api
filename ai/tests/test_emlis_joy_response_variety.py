@@ -106,3 +106,25 @@ def test_previous_practice_does_not_turn_the_current_event_into_practice():
     body = respectful_observation(draft, req, initial=True)
     assert '一人で三味線を弾けた' in body and '二人で三味線を弾けた' in body
     assert all(t not in body for t in ('の練習', '昨日', '今日', '趣味'))
+
+
+@pytest.mark.parametrize('history', [None, '模型を作れた', '模型を運べた'])
+def test_shared_activity_does_not_mean_finished(history):
+    memo = '工作室で声をかけるのを少しためらった。いつもどおり二人で模型を作れたことがうれしかった。'
+    req = diary(memo) if not history else with_history(memo, f'工作室で練習した。一人で{history}ことがうれしかった。')
+    body = respectful_observation('いつもどおり二人で模型を完成させられたんですね。', req, initial=True)
+    assert '完成' not in body and '二人で模型を作れた' in body
+    assert ('一人で模型を作れた' in body) == (history == '模型を作れた')
+
+
+@pytest.mark.parametrize('prior', [False, True])
+def test_dont_let_yesterdays_music_replace_todays_listener(prior):
+    memo = '父の鼻歌が聞こえてきて、ちょっとうれしかった。あの人が歌ってるの久しぶりに聞いたな。'
+    draft = 'ピアノの練習で、左手がつられずに弾けるようになって嬉しいですね。'
+    req = diary(memo, 'ピアノを弾いてたら、隣の部屋から同じメロディーが聞こえた。', strength='weak', history=prior)
+    body = respectful_observation(draft, req, initial=True)
+    assert all(s in body for s in ('お父さんの鼻歌', 'ちょっとうれしかった', '久しぶり'))
+    assert '左手' not in body
+    assert respectful_observation(body, req, initial=True) == body
+    for changed in (replace(req, eius_reread=True), replace(req, eius_context_json='{}')):
+        assert respectful_observation(draft, changed, initial=True) == draft

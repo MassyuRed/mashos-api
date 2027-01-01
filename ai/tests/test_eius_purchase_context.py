@@ -67,3 +67,12 @@ def verify(earlier, later, use):
         assert updates.select_explanations(current, history, [row, dispute]) == [
             dispute
         ]
+
+
+@pytest.mark.parametrize("later", [
+    "私は買っていません。", "まだ買ってません。", "購入していませんでした。",
+    "買ったのは私ではありませんでした。", "私が買ったわけではありません。",
+    "購入したのは私ではありません。", "私は買わなかったんです。",
+])
+def test_do_not_restore_explanations_after_the_purchase_is_denied(later):
+    verify("ミシンを買った。", "ミシンを買った。" + later, False)
