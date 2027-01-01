@@ -38,8 +38,8 @@ def retained_reply_pair(parent, saved):
             and len(contrasts) == 1 and contrasts[0]['different_choices'])
 
 
-def _independent_proofs(rows, members, proofs):
-    return (bool(rows) and isinstance(proofs, list) and len(proofs) == 2
+def _independent_proofs(rows, members, proofs, *, expected=2):
+    return (bool(rows) and len(rows) == expected and isinstance(proofs, list) and len(proofs) == expected
             and all(i <= len(members) and valid_axis_proof(p) and not p['contrasts']
                     and p['records'] == [members[i - 1]['saved_record_ref']] and len(p['roots']) == 2
                     for (i, *_), p in zip(rows, proofs)))
@@ -165,8 +165,8 @@ def _read_choices(parent, material, saved, graph, review, members, selection):
     return graph, axes
 
 
-def surviving_entry(parent, saved, correction):
-    """Rebind *both* saved requests and answers to today's unedited originals.
+def _rebind_entries(parent, saved, rows, *, expected=2):
+    """Rebind saved requests and answers to today's unedited originals.
 
     The earlier model selection can witness an unchanged reply only via
     its two precise evidence IDs. Never reuse the prior display text.
@@ -175,11 +175,10 @@ def surviving_entry(parent, saved, correction):
 
     if not saved or saved.get('scoped'):
         return
-    rows, withdrawn = correction
     old, proofs = saved.get('members'), saved.get('proof')
     if (not isinstance(old, list) or not 2 <= len(old) < parent.source_count
             or old != json.loads(semantic_map_canonical([asdict(m) for m in parent.frozen.members[:len(old)]]))
-            or not _independent_proofs(rows, old, proofs)):
+            or not _independent_proofs(rows, old, proofs, expected=expected)):
         return
     entries = []
     for row, proof in zip(rows, proofs):
@@ -194,7 +193,26 @@ def surviving_entry(parent, saved, correction):
                 break
         else:
             return
-    return entries[1 - withdrawn], 1 - withdrawn
+    return entries
+
+
+def surviving_entry(parent, saved, correction):
+    rows, withdrawn = correction
+    if entries := _rebind_entries(parent, saved, rows):
+        return entries[1 - withdrawn], 1 - withdrawn
+
+
+def both_replies_withdrawn(parent, saved, changes):
+    """A prior read can precede both corrections or fall between them."""
+    rows, first, (earlier, later) = changes
+    members = (saved or {}).get('members')
+    if not isinstance(members, list) or len(members) >= later:
+        return False
+    if len(members) < earlier:
+        return bool(_rebind_entries(parent, saved, rows))
+    # Only the reply left by the first correction may still be on the
+    # latest map. Its original request and reply must match exactly.
+    return bool(_rebind_entries(parent, saved, [rows[1 - first]], expected=1))
 
 
 def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', selection=None):

@@ -1736,14 +1736,17 @@ class _SurvivingReply:
 async def _retracted_reply_map(source, parent, owner, snapshot, tier):
     from analysis_job_progress import check_map_job_owner
     from analysis_model_source import require_current_analysis_model_source, supports_recorded_replies
-    from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history, retained_reply_pair, surviving_entry
+    from cocolon_meaning_experience_engine.cores.analysis.original_history import (
+        both_replies_withdrawn, read_original_history, retained_reply_pair, surviving_entry,
+    )
     from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import reassigned_reply, retracted_reply_roots
 
     if not supports_recorded_replies(source):
         return
     roots = retracted_reply_roots(parent)
     correction = None if roots else reassigned_reply(parent)
-    if not roots and not correction:
+    both = None if roots or correction else reassigned_reply(parent, both=True)
+    if not roots and not correction and not both:
         return
     await check_map_job_owner()
     prior = await read_maps(owner, retained=True, retained_latest_only=True)
@@ -1755,7 +1758,13 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
         return _disproven_map_response(tier=tier)
     row = prior['items'][0]
     saved = await _retained_map_evidence(owner, row)
-    if correction:
+    if both:
+        if not both_replies_withdrawn(parent, saved, both):
+            return
+        rows, _, (first_change, _) = both
+        support = [parent.frozen.members[r[0] - 1] for r in rows]
+        support.append(parent.frozen.members[first_change - 1])
+    elif correction:
         survivor = surviving_entry(parent, saved, correction)
         if not survivor:
             return

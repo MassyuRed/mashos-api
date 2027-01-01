@@ -43,6 +43,8 @@ def selection_messages(parent, messages):
         system = system.replace('同じ人の同じ依頼に本人がどう返事したのか検討してください。',
                                 '各記録で本人がどんな理由でどう答えたかを個別に確認してください。'
                                 '別の依頼どうしを一つの依頼として扱わないでください。')
+        if any('からだ' in f['text'] or 'ためだ' in f['text'] for f in json.loads(parent.material_json)['fields']):
+            system += '（返事の次に理由があるときも、返事そのものを示す箇所を選んでください。）'
     if count != 2:
         system = system.replace('記録2件', f'記録{count}件').replace(
             'n1はrecord 1のfieldだけ、n2はrecord 2のfieldだけを使います。',
@@ -853,17 +855,46 @@ def _original_replies(parent, minimum, maximum=6):
     return data
 
 
-def _explicit_reply(line):
-    reason = re.fullmatch(r'(?:今回は)?(?:私は)?([一-龥々ァ-ヶーぁ-ん]{2,36})ので(?:私は)?(引き受けた|断った)', line)
-    # The subject has to occupy one of the two speaker slots. It
-    # cannot be embedded inside another person's reported reason.
-    if (not reason or line.count('私は') != 1 or '私は' in reason[1]
-            or _PERSON.search(line)
-            or re.search('伝聞|噂|うわさ|話だと|話によ|聞くと|聞けば|聞いた|そうだ|らしい|とのこと|という'
-                         '|言わせると|言うには|の(?:記憶|証言|説明|見立て)では', reason[1])
-            or re.search('引き受け|断っ|迷っ|保留|頼まれ|と言|と話|返事|やめ|撤回|嘘|想像|夢だ|代わり', reason[1])):
+_REASON_TEXT = r'[一-龥々ァ-ヶーぁ-ん]{2,36}'
+_PRECEDING_REASON = re.compile(
+    rf'(?:今回は)?(?:私は、?)?({_REASON_TEXT})(ので|から|ため)、?(?:私は、?)?(引き受けた|断った)')
+_FOLLOWING_REASON = re.compile(
+    rf'私は、?(引き受けた|断った)。({_REASON_TEXT})(からだ|ためだ)')
+
+
+def _explicit_reply(line, *, separate=False):
+    """Read only a complete first-person decision with a connected reason.
+
+    から can also introduce a time or origin, and てから marks sequence.
+    A bare second sentence is not an explanation for the previous one.
+    Keep three-way comparisons on their original single-clause contract.
+    """
+    if not separate:
+        match = re.fullmatch(rf'(?:今回は)?(?:私は)?({_REASON_TEXT})ので(?:私は)?(引き受けた|断った)', line)
+        if not match:
+            return
+        cause, action = match.groups()
+    elif match := _PRECEDING_REASON.fullmatch(line):
+        cause, link, action = match.groups()
+        if link == 'から' and not re.search(r'(?:[たるいうむすぐぶだ]|ます|ません)$', cause):
+            return
+    elif match := _FOLLOWING_REASON.fullmatch(line):
+        action, cause, link = match.groups()
+        if link == 'からだ' and not re.search(r'(?:[たるいうむすぐぶだ]|ます|ません)$', cause):
+            return
+    else:
         return
-    return reason
+    # The subject must occupy a speaker slot, never be embedded in a
+    # reported reason, a quoted decision, a different request or a denial.
+    if (line.count('私は') != 1 or '私は' in cause or _PERSON.search(line)
+            or re.search('伝聞|噂|うわさ|話だと|話によ|聞くと|聞けば|聞いた|そうだ|らしい|とのこと|という'
+                         '|言わせると|言うには|の(?:記憶|証言|説明|見立て)では', cause)
+            or re.search('引き受け|断っ|迷っ|保留|頼まれ|と言|と話|返事|やめ|撤回|嘘|想像|夢だ|代わり', cause)):
+        return
+    if separate and re.search(r'聞い|そうな|言われ|伝えられ|ことにした|冗談|例文|仮に|あくまで|もしも|かもしれ|'
+                              r'他人|人づて|本人|によると|だろう|つもり|なりき|訂正|取り消|せりふ|台詞|作り話', cause):
+        return
+    return cause, action
 
 
 def independent_replies(parent):
@@ -892,8 +923,7 @@ def _independent_rows(data):
         who, task, end = opening
         text = field['text']
         request = field['incoming']['quote'].removesuffix('。') if 'incoming' in field else text[:end]
-        if (dated or field.get('decision_end', len(text)) != len(text)
-                or text[:start] != ('' if 'incoming' in field else request + '。')
+        if (dated or text[:start] != ('' if 'incoming' in field else request + '。')
                 or not re.fullmatch(r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏)', who)
                 or not re.fullmatch(r'[一-龥々ぁ-んァ-ヶー]{2,25}', task)
                 or request not in (who + 'に' + task + 'を頼まれた', who + 'から' + task + 'を頼まれた')
@@ -901,8 +931,10 @@ def _independent_rows(data):
                 or _UNCERTAIN.search(request + text)):
             return
         line = text[start:].removesuffix('。')
-        reason = _explicit_reply(line)
-        if not reason or accepted != (reason[2] == '引き受けた'):
+        reason = _explicit_reply(line, separate=True)
+        end_of_answer = field.get('decision_end', len(text))
+        if (not reason or accepted != (reason[1] == '引き受けた')
+                or text[start:end_of_answer].removesuffix('。') != line.partition('。')[0]):
             return
         rows.append((number, *span))
     if (len(rows) != 2 or rows[0][2][0] != rows[1][2][0]
@@ -930,21 +962,10 @@ def independent_entry(row, reply):
                 connection=('SHARED_MEANING', '依頼と本人の返事'))
 
 
-def reassigned_reply(parent):
-    """Only an explicit, exact attribution and denial withdraws one reply."""
-    data = _original_replies(parent, 3, 7)
-    if not data:
-        return
-    end = [f for f in data['fields'] if f['record'] == parent.source_count]
-    last = {f['field_path']: f['text'] for f in end}
-    if len(end) != 2 or set(last) != {'memo', 'memo_action'}:
-        return
+def _reassigned_index(rows, last):
+    """A quotation needs both a specific request and explicit self-denial."""
     memo = last['memo']
-    if '「' not in memo or re.search('本人|自分|私の|僕の|俺の', memo):
-        return
-    rows = _independent_rows(dict(data, records=data['records'][:-1],
-                                  fields=[f for f in data['fields'] if f['record'] != parent.source_count]))
-    if not rows:
+    if re.search('本人|自分|私の|僕の|俺の', memo):
         return
     for i, (_, f, (who, task, _), start, _, accepted) in enumerate(rows):
         denial = '引き受けていない' if accepted else '断っていない'
@@ -953,7 +974,35 @@ def reassigned_reply(parent):
                 and re.fullmatch(r'(?:前に|以前)、?「' + re.escape(line) +
                     r'」と書いた(?:けど|が)、?(?:あれ|それ)は' + _SPEAKER +
                     r'の(?:言葉|返事|発言)だった。(?:私|わたし|僕|俺)は' + denial + '。?', memo)):
-            return rows, i
+            return i
+
+
+def reassigned_reply(parent, *, both=False):
+    """Match one or two independent reassignments in chronological order."""
+    data = _original_replies(parent, 4 if both else 3, 8 if both else 7)
+    if not data:
+        return
+    groups = defaultdict(list)
+    for field in data['fields']:
+        groups[field['record']].append(field)
+    changes = {}
+    for number, group in groups.items():
+        fields = {f['field_path']: f['text'] for f in group}
+        if (len(group) == 2 and set(fields) == {'memo', 'memo_action'}
+                and re.match('(?:前に|以前)、?「', fields['memo'])):
+            changes[number] = fields
+    if len(changes) != (2 if both else 1) or parent.source_count not in changes:
+        return
+    rows = _independent_rows(dict(data, records=[r for r in data['records'] if r['record'] not in changes],
+                                  fields=[f for f in data['fields'] if f['record'] not in changes]))
+    if not rows or rows[-1][0] >= min(changes):
+        return
+    targets = [_reassigned_index(rows, change) for change in changes.values()]
+    if both:
+        if set(targets) == {0, 1}:
+            return rows, targets[0], tuple(changes)
+    elif targets[0] is not None:
+        return rows, targets[0]
 
 
 def three_replies(parent):
@@ -985,11 +1034,11 @@ def three_replies(parent):
             return
         span = _decision_span(f)
         if (not span or span[-2] or span[2] != len(pieces[0]) + 1
-                or span[-1] != (reason[2] == '引き受けた')
+                or span[-1] != (reason[1] == '引き受けた')
                 or span[0].get('decision_end', len(text)) != len(text)):
             return
         replies.append((f['record'], *span))
-        reasons.append(reason[1])
+        reasons.append(reason[0])
     pair = _candidates(dict(data, fields=fields[:2]))
     if (not pair or replies[0][-1] == replies[1][-1]
             or any(r[2][:2] != replies[0][2][:2] for r in replies)
@@ -1293,6 +1342,14 @@ def verified(parent, receipt, review, *, additional=None):
         # and the whole source must establish the same completed action.
         if original.index(quote) < start and '。' in original[original.index(quote):start]:
             return
+        # The model must locate the actual answer, even if the reason
+        # follows it. Bind both sentences as one contiguous exact root
+        # only after checking that the second one explicitly explains it.
+        if independent and end < len(original):
+            if quote.rstrip(_END) != inside or not _FOLLOWING_REASON.fullmatch(original[start:].removesuffix('。')):
+                return
+            end = len(original)
+            answer = dict(field=field['field'], quote=original[start:])
         whole = dict(field=field['field'], quote=original)
         if field.get('incoming'):
             # The selection must locate the answer in the memo. Both
