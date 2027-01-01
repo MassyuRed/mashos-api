@@ -313,7 +313,8 @@ def _earlier(request, source, point, prior, record):
     old = prior.get('original') or {}
     fields = record.get('active_fields') or []
     memo = old.get('memo') or ''
-    if (old.get('emotions') != ['喜び'] or old.get('memo_action') or _UNSAFE_TEXT.search(memo)
+    if (current.get('is_secret') or old.get('is_secret')
+            or old.get('emotions') != ['喜び'] or old.get('memo_action') or _UNSAFE_TEXT.search(memo)
             or len(current.get('category') or []) != 1 or current['category'] != old.get('category')
             or any(record.get('metadata', {}).get(k) != old.get(k)
                    for k in ('created_at', 'category', 'emotions', 'emotion_details'))
@@ -483,6 +484,11 @@ def _shared_moment(first, before, memo, point, current, *, replace):
         activity = point.removesuffix('ことが')
         if '誘う' in lead[2]:
             today = f'{when}{lead[2]}あと、「{activity}」と伺って、Emlisもうれしくなりました。'
+        elif not replace:
+            # Keep the writer's joy on the whole result, rather than
+            # isolating "as usual" as a reason for the listener's joy.
+            today = (f'{when}{lead[2]}あと、{point}うれしかったと伺って、'
+                     'Emlisも笑顔になりました。')
         else:
             ordinary = point[:pair.start()]
             today = (f'{when}{activity}と伺いました。'
@@ -554,6 +560,8 @@ def receive(text, source, request):
     # A self-contained denial immediately before the appraisal is evidence
     # about that relationship only. Leave every other qualification in place.
     denial = _DENIAL.search(authored)
+    allow_current_only = False
+    prefer_current_only = False
     ungrounded = _overreach(visible, authored + '\n' + event, levels)
     # In a current-only account, keep the writer's own activity and
     # appraisal distinct from Emlis's response to hearing about them.
@@ -584,13 +592,38 @@ def receive(text, source, request):
     # The order of the two clauses does not turn hesitation into a
     # reason for joy, or establish that the writer actually invited anyone.
     if (not action and not denial and authored == memo and memo.rstrip('。').count('。') == 1
-            and levels == {'喜び': 'medium'} and not re.search('とは限|ではな|わけで|[？?]', visible)):
+            and len(levels) == 1 and not re.search('とは限|ではな|じゃな|わけで|とは書|とは言|かどうか|[？?]', visible)):
         focus = _point(memo)
         lead = focus and _lead_in(memo, focus)
         if lead and _ROUTINE.match(focus) and _TOGETHER.search(focus):
             account = visible.partition('Emlis')[0]
+            # The selected category describes the entry, not the venue.
+            # Check the complete place with its locative particle.
+            place = re.match(r'[一-龥々ァ-ヶー]{2,12}で', lead[2])
+            if (place and visible == text and any(
+                    isinstance(label, str) and label and label + 'の' + place[0] in account
+                    and label + 'の' + place[0] not in authored
+                    for label in current.get('category') or [])):
+                # If the draft also attaches a date to the earlier event,
+                # leave that comparison to the separately checked chart.
+                # Otherwise still let _earlier verify the undated contrast.
+                prefer_current_only = bool(re.search(r'(?:昨日|前日)(?:は|に|、)+(?:一人|ひとり)で', account))
+                allow_current_only = ungrounded = True
+            # Two daily facts do not by themselves explain one another.
+            # Use the prior only if _earlier can independently link it.
+            if (len(source.get('past_user_records') or []) == 1 and visible == text
+                    and re.search(r'(?:昨日|前日)[^。！？]{0,18}(?:一人|ひとり)で[^。！？]{2,52}'
+                                  r'(?:ので|からこそ|おかげで)、?(?:今日|今回)', account)):
+                prefer_current_only = allow_current_only = ungrounded = True
+            # "A little" can qualify the feeling itself. Neither its
+            # degree nor the shared result establishes an invitation or
+            # tells us what the writer values.
             if (re.search(r'(?:ためら|迷)[^。！？]{0,18}(?:からこそ|おかげで|からだ|あったから|たから)', account)
-                    or re.search(r'(?:誘う|声をかける)(?:時|とき)に(?:は)?(?:感じた|少し|ちょっと)?(?:ためら|迷)', account)):
+                    or re.search(r'(?:誘う|声をかける|話しかける)(?:時|とき)に(?:は)?、?'
+                                 r'(?:少し|ちょっと)?(?:感じた|感じていた)?(?:少しの|ちょっとした)?(?:ためら|迷)', account)
+                    or (not re.search('大切|大事', authored)
+                        and re.search(r'(?:喜び|こと|時間|ひととき)[がをもは]、?(?:とても)?'
+                                      r'(?:大切|大事)に(?:され|し)てい', account))):
                 ungrounded = True
     # Two entries are observations at two points, not evidence of an
     # uninterrupted stretch or an end date for the earlier experience.
@@ -618,10 +651,13 @@ def receive(text, source, request):
                      and re.search('一人で|ひとりで', visible)
                      and re.search('二人で|ふたりで', visible)
                      and re.search(r'(?:綴ら|つづら|書か)れています。$', visible)))):
-        pause = re.fullmatch(
-            r'([一-龥々ァ-ヶー]{2,12}で(?:声をかける|誘う)のを(?:少し|ちょっと)?ためらった)。'
-            r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で[一-龥々ぁ-んァ-ヶー]{2,24}を'
-            r'[一-龥々ぁ-ん]{2,10}た(?:こと|の)が(?:うれし|嬉し)かった。?', memo)
+        # Use the same complete object and verb as _earlier. A second
+        # minimum noun length here used to discard one-kanji objects.
+        candidate = _point(memo)
+        if (candidate and memo.rstrip('。').count('。') == 1 and not re.search('[！!\r\n]', memo)
+                and re.match(r'[一-龥々ァ-ヶー]{2,12}で', memo)
+                and re.fullmatch(r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で' + _ACTIVITY, candidate)):
+            pause = _lead_in(memo, candidate)
     # A difference between two occasions does not by itself mean that
     # the writer's feelings have evolved or that an old joy has ended.
     if (not pause and len(past) == 1 and not action and not denial and not request.brief_free_turn
@@ -689,7 +725,10 @@ def receive(text, source, request):
             return None
         return _checked(f'{denial[1]}のですね。{bridge}{point}、うれしかったと伺って、Emlisもうれしいです。', current)
     # Do not use unconfirmed details or fragments of the rejected explanation.
-    if (len(past) == 1 and len(levels) == 1 and not request.brief_free_turn
+    # For a dated attribution or a causal bridge, keep this repair local
+    # to the current account. A separately checked chart comparison can
+    # still add the earlier activity while that source remains available.
+    if (not prefer_current_only and len(past) == 1 and len(levels) == 1 and not request.brief_free_turn
             and writer.get('source_context_version') == 'bound_field_and_answer_context.v1'
             and writer.get('schema_version') == request.meaning_profile):
         before = _earlier(request, source, point, past[0], records[1])
@@ -736,7 +775,7 @@ def receive(text, source, request):
             lead = f'{pause[1]}のを{pause[2] or ""}ためらって、{invite[1]}にご自身から{invite[2]}と誘ったんですね。'
             if checked := _checked(lead + f'{point}、{degree}うれしかったと伺って、Emlisもうれしいです。', current):
                 return checked
-    if not action and not past and authored == memo:
+    if not action and (not past or allow_current_only) and authored == memo:
         if response := _shared_after_pause(memo, point, degree, feeling, current):
             return response
     if shared := _ROUTINE.search(point):

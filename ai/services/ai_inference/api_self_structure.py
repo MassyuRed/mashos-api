@@ -1270,9 +1270,14 @@ def register_self_structure_routes(app: FastAPI) -> None:
                         refresh_status = await request_map_refresh(uid, force=force, trigger='manual' if force else 'map_view')
                         if refresh_status == 'failed':
                             refresh_status = await map_refresh_status(uid, include_analysis_outcome=True) or refresh_status
+                    elif ensure and disproven:
+                        refresh_status = await map_refresh_status(
+                            uid, include_analysis_outcome=True, on_expired_shortfall=request_map_refresh)
                     else:
                         refresh_status = await map_refresh_status(uid, include_analysis_outcome=True)
                     if refresh_status == INSUFFICIENT_MAP_INPUT:
+                        if disproven:
+                            result['refresh_status'] = None
                         if (not result['has_visible_content'] and not disproven
                                 and result['skip_reason'] == 'analysis_saved_map_unavailable'):
                             result['skip_reason'] = INSUFFICIENT_MAP_INPUT

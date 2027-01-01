@@ -2042,6 +2042,9 @@ async def map_status(user_id, *, retained_read=False):
         if disproven:
             skip_reason = INSUFFICIENT_MAP_INPUT
     if refresh_status == INSUFFICIENT_MAP_INPUT:
+        if disproven and not confirmed_no_structure:
+            # The saved map stays hidden. Its withdrawal completed.
+            analysis_unavailable = False
         if row is None and not analysis_unavailable:
             skip_reason = INSUFFICIENT_MAP_INPUT
         refresh_status = None
@@ -2132,7 +2135,8 @@ async def _new_map_material_after(owner, end, *, started_at=None):
                                     changed('analysis_map_interpretation_corrections', 'recorded_at')))
 
 
-async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_analysis_outcome=False):
+async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_analysis_outcome=False,
+                             on_expired_shortfall=None):
     """Read only the authenticated owner's existing refresh-job state."""
     owner = _owner(user_id)
     if not _map_refresh_queue_enabled():
@@ -2163,6 +2167,10 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
                     raise ValueError
                 if current:
                     return INSUFFICIENT_MAP_INPUT
+                if on_expired_shortfall is not None:
+                    # Only a positively identified, now out-of-date completed
+                    # job can reopen an automatic read on a withdrawn map.
+                    return await on_expired_shortfall(owner)
             if status == 'failed':
                 reason = row.get('last_error')
                 if include_analysis_outcome and reason in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
