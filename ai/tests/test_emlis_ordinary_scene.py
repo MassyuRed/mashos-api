@@ -510,7 +510,7 @@ def test_pause_before_speaking_and_pause_before_inviting_do_not_establish_an_inv
         return respectful_observation(draft, with_history(note, past), initial=True)
 
     speaking, inviting = read('声をかける'), read('誘う')
-    assert '声をかけるのを少しためらったあとの「いつもどおり」' in speaking
+    assert '声をかけるのを少しためらったあと、いつもどおり二人で生地を伸ばせたこと' in speaking
     assert '誘うのを少しためらったあと、「いつもどおり二人で生地を伸ばせた」' in inviting
     for body in (speaking, inviting):
         assert '一人で生地を伸ばせた' in body and '二人で生地を伸ばせた' in body

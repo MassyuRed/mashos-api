@@ -13,7 +13,7 @@ from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import 
     _semantic_display_sentences,
 )
 from cocolon_meaning_experience_engine.emlis_thread_source import identity
-from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _NOW, _THEN, _UNKNOWN
+from cocolon_meaning_experience_engine.emlis_answer_update import _FEELING, _NOW, _THEN, _UNKNOWN, _WITHDRAWAL
 from cocolon_meaning_experience_engine.natural_reply_cognition import source_context_allows_finite_hints
 from publish_governance import parse_iso_utc
 from supabase_client import sb_get
@@ -55,16 +55,68 @@ def _keeps_original_choice(answer):
             and source_context_allows_finite_hints(text) and _FEELING.fullmatch(text[time.end():]) is not None)
 
 
+_ANSWER_PREFACE = re.compile(
+    r'^(?:(?:今回|あの時|その時|あのとき|そのとき|当時)(?:は|も)?[、，, ]*)?'
+    r'(?:(?:実際に|実際は|本当は|正しくは|訂正します)[、，, ]*)?')
+_IMPLIED_TARGET = re.compile(r'^(?:[こそ]れ|[こそ]の(?:件|依頼|頼み|仕事|お願い))を[、，, ]*')
+_OTHER_CHOOSER = re.compile(
+    r'のは[、，, ]*(?:(?:私|わたし|自分|僕|ぼく|俺)(?:では|じゃ)(?:ない(?:です)?|ありません|なかった|'
+    r'なく(?:て)?[、，, ]*[^。！？!?「」『』]+)|'
+    r'(?:姉|妹|兄|弟|母|父|友人|同僚|先輩|後輩|上司|相手|[一-鿿々ァ-ヺ]{1,12}さん)(?:です|でした|だ|だった)?)')
+
+
+def _opposite_actions(action):
+    return {other for positive, negatives, _ in _COMPARED_CHOICE_FORMS for negative in negatives
+            for choice, other in ((positive, negative), (negative, positive)) if choice == action}
+
+
+def _action_denials(action):
+    if not any(action == positive for _, positive, *_ in _CHOICE_ACTION):
+        return set()
+    stem = action[:-1] + ('で' if action.endswith('だ') else 'て')
+    return {stem + ending for ending in ('いない', 'いません', 'ない', 'ません')}
+
+
+def _unnamed_choice_conflicts(answer, action):
+    """An omitted object can rule out a comparison, never establish one."""
+    opposites = _opposite_actions(action)
+    contrary = opposites | _action_denials(action)
+    for _, positive, polite, negative, neg_polite in _CHOICE_ACTION:
+        if positive in opposites:
+            contrary.add(polite)
+        if negative in opposites:
+            contrary.add(neg_polite)
+    sentences = _semantic_display_sentences(
+        {'fields': [dict(field='memo', text=answer)]}, include_unpunctuated=True)
+    for sentence in sentences.get('memo', ()):
+        text = _ANSWER_PREFACE.sub('', sentence.strip().rstrip('。．.!！'))
+        text = re.sub(r'(?:から|ため)(?:です|でした)$', '', text)
+        text = _IMPLIED_TARGET.sub('', _CHOICE_SELF_ACTOR.sub('', text))
+        if text in contrary or (text.startswith(action) and _OTHER_CHOOSER.fullmatch(text[len(action):])):
+            return True
+    return False
+
+
 def _answered_choice(original, answers):
     """A new reason can clarify an already written action, without changing it."""
     current = _written_choice({'memo': answers[-1]}, 'memo')
     if current is None:
         return None
-    for earlier in answers[:-1]:
+    preceding = answers[:-1]
+    if len(preceding) == 2:
+        # Only an explicit withdrawal of the entire earlier answer can
+        # retire it. Neither a new reason nor a generic denial suffices.
+        withdrawal = _WITHDRAWAL.fullmatch(preceding[1].strip().rstrip('。．.'))
+        if (withdrawal and current[0] not in preceding[0]
+                and withdrawal['old'].rstrip('。．.') == preceding[0].strip().rstrip('。．.')):
+            preceding = ()
+    for earlier in preceding:
         if current[0] in earlier:
             earlier_choice = _written_choice({'memo': earlier}, 'memo')
             if earlier_choice is None or _choice_key(earlier_choice) != _choice_key(current):
                 return None
+        elif _unnamed_choice_conflicts(earlier, current[3]):
+            return None
     return _supported_choice(original, current)
 
 
@@ -101,10 +153,8 @@ def _supported_choice(original, current):
         return None
     # A denial of the same act (引き受けていない, 選んでいません) does
     # not establish the opposite choice, but it rules out this comparison.
-    if action in {positive for _, positive, *_ in _CHOICE_ACTION}:
-        stem = action[:-1] + ('で' if action.endswith('だ') else 'て')
-        if actions & {stem + ending for ending in ('いない', 'いません')}:
-            return None
+    if actions & _action_denials(action):
+        return None
     if actions & supported or any(_choice_key(choice) == key for choice in original_choices):
         return current
     return None
@@ -216,10 +266,8 @@ def choice_reception_covers(choice, map_reception):
     if not map_reception.endswith(closing):
         return False
     opening = map_reception.removesuffix(closing)
-    alternatives = [other for positive, negatives, _ in _COMPARED_CHOICE_FORMS for negative in negatives
-                    for action, other in ((positive, negative), (negative, positive)) if action == completed]
     pickup = _PICKUP.fullmatch(condition)
-    for other in alternatives:
+    for other in _opposite_actions(completed):
         prior = f'以前、{target}{_choice_particle(other)}{other}'
         if pickup:
             status = '対象外' if pickup['ending'] == 'だった' else '対象'
