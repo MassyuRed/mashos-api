@@ -4835,8 +4835,9 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
         if candidate.get('pending_choice'):
             scenes[0]['node_kind'] = 'STATE_CONTEXT'
         if candidate.get('recorded_reply_context'):
+            caption = '返事とその理由' if candidate.get('separate_reason') else '依頼と本人の返事'
             if (len(scenes) != 2 or visible['scope'] != 'in_this_record'
-                    or candidate['connection'] != ('SHARED_MEANING', '依頼と本人の返事')
+                    or candidate['connection'] != ('SHARED_MEANING', caption)
                     or scenes[0]['record_refs'] != scenes[1]['record_refs']
                     or len(scenes[0]['record_refs']) != 1
                     or any(len(scene['evidence_refs']) != 1 for scene in scenes)

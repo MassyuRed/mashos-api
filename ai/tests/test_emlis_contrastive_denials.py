@@ -101,3 +101,46 @@ def test_another_person_or_report_does_not_establish_a_conflict(phrase):
 ])
 def test_the_correction_is_not_a_second_independent_action(edit, conflict):
     assert updates._conflicting_reply(dict(memo_action='私は受付を引き受けました。', memo=edit)) == conflict
+
+
+@pytest.mark.parametrize('reply, correction', [
+    ('断った', '断りませんでした。'), ('断りました', '断らなかった。'),
+    ('断った', 'まだ断っていません。'), ('引き受けました', '私はまだ引き受けてない。'),
+    ('断らなかった', '私は断りました。'), ('断りませんでした', '断った。'),
+    ('引き受けませんでした', '引き受けました。'), ('引き受けなかった', '私は引き受けた。'),
+    ('引き受けた', '私が引き受けたんじゃないんです。'), ('断りました', '断ったのではありません。'),
+    ('引き受けなかった', '引き受けなかったのは母です。'),
+    ('断りませんでした', '私ではなく姉が断りませんでした。'),
+])
+def test_declining_and_not_declining_cannot_share_an_explanation(reply, correction):
+    original = dict(memo_action='南さんに受付を頼まれた。私は' + reply + '。', category=['仕事'])
+    prior = dict(input_id='prev', original=original)
+    note = dict(input_id='prev', id='note', revision=4, explanation='夕方に予定があったからです。')
+    assert updates.select_explanations(original, [prior], [note]) == [note]
+    for key in ('memo', 'memo_action'):
+        other = 'memo' if key == 'memo_action' else 'memo_action'
+        changed = {key: original['memo_action'], other: correction, 'category': original['category']}
+        assert updates._conflicting_reply(changed)
+        for now, past in ((changed, original), (original, changed)):
+            history = [dict(prior, original=past)]
+            assert updates.select_explanations(now, history, [note]) == []
+            dispute = dict(note, explanation=None, disputed=True)
+            assert updates.select_explanations(now, history, [note, dispute]) == [dispute]
+
+
+@pytest.mark.parametrize('correction', [
+    '姉は断らなかった。', '「まだ断っていない」と母に言われました。',
+    '撮影は断りませんでした。', '私は断らなかったでしょうか。', '断ったのは会場が遠いからではありません。',
+    'まだ断っていないかもしれない。', '断ったのは姉ではなく私です。', '断ったんじゃないですか？',
+    'まだ断ったことがありませんか？', '断ったのではないかと思う。', '断らなかったら困る。',
+])
+def test_reason_or_different_party_does_not_retract_the_decision(correction):
+    assert not choice_conflicts(correction, '断った', target='受付')
+
+
+def test_not_declining_is_not_the_same_as_receiving_or_accepting():
+    assert not choice_conflicts('断らなかった。', '引き受けた')
+    assert not choice_conflicts('引き受けなかった。', '断った')
+    assert not choice_conflicts('断りませんでした。', '断らなかった')
+    assert not choice_conflicts('私は引き受けました。', '断らなかった')
+    assert not choice_conflicts('断りました。', '引き受けなかった')

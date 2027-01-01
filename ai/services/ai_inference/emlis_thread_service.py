@@ -1224,7 +1224,13 @@ def _shared_reaction_before_feeling(memo):
     from cocolon_meaning_experience_engine.natural_reply import _INITIAL_BARE_FEELING
 
     lines = [s.strip() for s in re.split(r'[。！？\n]+', memo) if s.strip()]
-    if len(lines) < 3 or not _INITIAL_BARE_FEELING.fullmatch(lines[-1]):
+    if len(lines) < 2 or not _INITIAL_BARE_FEELING.fullmatch(lines[-1]):
+        return False
+    # "I wasn't the only one" is the discovery. The last sentence
+    # alone gives the writer no access to the scene or the other person.
+    if re.search(r'(?:私|わたし|僕|ぼく|自分|俺)だけ(?:じゃ|では)なかった(?:んだ|んですね)?$', lines[-2]):
+        return True
+    if len(lines) < 3:
         return False
     other, own = lines[-3:-1]
     actor = re.search(r'(?:私|わたし|僕|ぼく|俺|おれ|自分)も', own)

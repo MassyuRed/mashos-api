@@ -770,6 +770,10 @@ def receive(text, source, request):
             or set(levels) != set(current['emotions'])):
         return None
     memo, action = (current.get(k) or '' for k in ('memo', 'memo_action'))
+    if len(levels) == 1 and action and memo:
+        from .personal_detail import receive as receive_detail
+        if detail := receive_detail(text, source, request):
+            return detail
     if levels == {'喜び': 'weak'} and (heard := _HEARD_AGAIN.fullmatch(memo)):
         return _heard_again(heard, text, source, current, request)
     if levels == {'喜び': 'medium'} and (restored := _unsupported_tool_use(text, source, request, current)):
