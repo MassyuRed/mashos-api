@@ -61,13 +61,13 @@ def test_no_unwritten_intensity_on_a_weak_selection():
 @pytest.mark.parametrize('memo,draft,expected', [
     ('姉が二人で陶芸をするのが楽しみだと話していた。私は家でその話を聞いた。',
      'そんなお話をご自宅で聞いている時間は、とても穏やかで嬉しいひとときだったのでしょう。',
-     'お姉さんが、二人で陶芸をするのが楽しみだと話していたんですね。ご自身は家でその話を聞いたのですね。'),
+     'お姉さんのお話を家で聞いたんですね。「二人で陶芸をするのが楽しみだ」という言葉に、Emlisは心が弾みました。'),
     ('いつもどおり二人で陶器を作れたのがうれしかったと母が話してくれた。私はその場にはいなかった。',
      'その場にいられなかった分、伝わってきた言葉が温かく感じられます。',
-     'お母さんが、いつもどおり二人で陶器を作れたのがうれしかったと話してくれたんですね。ご自身はその場にいなかったのですね。'),
+     'ご自身はその場にいなかったんですね。Emlisの心に残ったのは、お母さんが話してくれた「いつもどおり二人で陶器を作れたのがうれしかった」という言葉です。'),
     ('父が公園で走れたことが嬉しかったと言っていた。僕は電話でその話を聞いた。',
      'お父さんからそう伝わってきたことが嬉しく感じられたのだと思います。',
-     'お父さんが、公園で走れたことが嬉しかったと言っていたんですね。ご自身は電話でその話を聞いたのですね。'),
+     'お父さんのお話を電話で聞いたんですね。「公園で走れたことが嬉しかった」という言葉が、Emlisの心に残りました。'),
 ])
 def test_listener_does_not_inherit_reported_feeling(brief, memo, draft, expected):
     req = replace(diary(memo), brief_free_turn=brief)
@@ -82,8 +82,8 @@ def test_listener_and_speaker_each_have_a_reason_for_joy(brief, draft):
     memo = '妹が二人で買い物に行けたのがうれしかったと話していた。その話を聞けたのが私はうれしかった。'
     req = replace(diary(memo), brief_free_turn=brief)
     assert respectful_observation(draft, req, initial=True) == (
-        '妹さんは二人で買い物に行けたことを喜んでいて、ご自身はその話を聞けたのがうれしかったんですね。'
-        'そう伺って、Emlisも笑顔になりました。')
+        '妹さんの「二人で買い物に行けた」という喜びと、ご自身の「その話を聞けた」という喜びを、'
+        '今度はEmlisがこうして伺えてうれしいです。')
     faithful = '妹さんは二人で買い物に行けたのがうれしくて、ご自身はその話を聞けたのがうれしかったのですね。'
     assert respectful_observation(faithful, req, initial=True) == faithful
     for changed in (memo.replace('私は', '母は'), memo.replace('私は', '私はあまり').replace('あまりうれしかった', 'あまりうれしくなかった'),

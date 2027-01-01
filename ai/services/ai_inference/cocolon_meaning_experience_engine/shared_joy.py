@@ -39,7 +39,7 @@ _LISTENER = re.compile(
     rf'(?:(?P<first>{_RELATIVE})が、?)?'
     r'(?P<story>[一-龥々ぁ-んァ-ヶー]{3,50}(?:の|こと)が(?:(?:うれし|嬉し)かった|楽しみだ))と、?'
     rf'(?:(?P<last>{_RELATIVE})が)?(?P<said>話していた|話してくれた|言っていた|言ってくれた|話した|言った)。'
-    r'(?:(?:私|わたし|僕)は、?(?:(?P<heard>(?:[一-龥々ァ-ヶー]{1,10}で)?その話を聞いた)|その場には?いなかった)'
+    r'(?:(?:私|わたし|僕)は、?(?:(?P<heard>(?P<where>[一-龥々ァ-ヶー]{1,10}で)?その話を聞いた)|その場には?いなかった)'
     r'|(?P<joy>その(?:お)?話を聞けた)(?:の|こと)が、?(?:私|わたし|僕)は(?:うれし|嬉し)かった)。?')
 _REPORT = re.compile(
     r'(?P<story>[一-龥々ぁ-んァ-ヶー]{3,48}た(?:の|こと)が(?:うれし|嬉し)かった)と、?'
@@ -125,24 +125,60 @@ def _listener_context(report, draft, current):
                 and re.fullmatch(r'、?そのお?話を聞けた(?:こと|の)が、?(?:うれし|嬉し)かった(?:ん|の)ですね。?', second)
                 and not re.search('同じくらい|それ以上|とても|すごく', first)):
             return None
-        return _checked(f'{who}は{activity[1]}ことを喜んでいて、ご自身は{report["joy"]}のがうれしかったんですね。'
-                        'そう伺って、Emlisも笑顔になりました。', current)
+        # The listener's own "聞けた" is also what Emlis can respond to:
+        # this time Emlis gets to hear both accounts. Only the listener's
+        # joy has a selected strength, never the speaker's.
+        strength = next(d['strength'] for d in current['emotion_details'] if d['type'] == '喜び')
+        if strength == 'weak':
+            own = report.string.partition('。')[2].removesuffix('。')
+            return _checked(f'{who}が、{story}と{report["said"]}んですね。'
+                            f'ご自身の「{own}」という言葉が、Emlisの心に残りました。', current)
+        if strength == 'strong':
+            return _checked(f'{who}が{activity[1]}ことを喜んでいて、'
+                            f'{report["joy"]}のがご自身にはとてもうれしかったんですね。'
+                            '今度はEmlisも、そのお話を聞かせていただけてうれしいです。', current)
+        # Keep the focus of a grounded clause in the draft. Never copy
+        # its added intensifiers, rankings or assumptions about the listener.
+        heard = report['joy']
+        hearing_focus = (f'{who}が、{story}と{report["said"]}んですね。'
+                         f'ご自身の「{heard}」という言葉から、Emlisにもそのうれしさが伝わってきました。')
+        speaker_focus = (f'{who}が{activity[1]}ことを喜んでいて、ご自身は{heard}のがうれしかったんですね。'
+                         '今度はEmlisにも聞かせてくださって、ありがとうございます。')
+        if draft in (_top_level_text(hearing_focus), _top_level_text(speaker_focus)):
+            return None
+        if activity[1] in attributed and re.search(r'お?話を聞け(?:た|て)', attributed):
+            return _checked(hearing_focus, current)
+        if activity[1] in attributed and 'ことを喜んで' in attributed:
+            return _checked(speaker_focus, current)
+        return _checked(f'{who}の「{activity[1]}」という喜びと、ご自身の「{heard}」という喜びを、'
+                        '今度はEmlisがこうして伺えてうれしいです。', current)
     # Both the speaker's account and the listener's circumstance
     # must survive. Only the first has an explicit feeling. Checking
     # only for a cue such as "heard" would miss guesses in a new sentence.
     reported, *rest = [line for line in re.split(r'[。！？\n]+', attributed) if line.strip()] or ['']
-    hearing = r'(?:聞[いかくけ]|耳に|伺[いうっ])' if report['heard'] else r'その場に(?:は)?(?:いな|いらっしゃらな|おられな)'
+    hearing = r'(?:聞[いかくけ]|耳に|伺[いうっ])' if report['heard'] else r'その場に(?:は)?(?:いな|いらっしゃらな|おられな)かった'
     mark = re.search(hearing, reported)
     feeling = '楽しみ|心待ち|待ち遠し' if story.endswith('楽しみだ') else '嬉し|うれし|喜'
     account_parts = [reported[mark.end():]] if mark else []
     account_parts.extend(rest)
-    if (who in reported and re.search(feeling, reported) and re.search(hearing, attributed)
-            and not any(_MIND.search(part) or re.search('温か|あたたか|残念', part)
+    # A message about the speaker is not a feeling shared by everyone
+    # present. An absence clause must not justify a listener appraisal.
+    if (re.search(re.escape(who) + r'(?:が|は)', reported) and re.search(feeling, reported)
+            and re.search(hearing, attributed)
+            and not re.search('とても|すごく|大変|それ以上|同じくらい', reported)
+            and not any(_MIND.search(part) or re.search('温か|あたたか|残念|喜ん|素敵|感じ', part)
                         for part in account_parts)):
         return None
-    account = f'{who}が、{story}と{report["said"]}んですね。'
-    circumstance = report['heard'] or 'その場にいなかった'
-    return _checked(account + f'ご自身は{circumstance}のですね。', current)
+    # There is no writer appraisal here. Respond to the reported words
+    # without implying the writer was addressed or shared that feeling.
+    if report['heard']:
+        where = report['where'] or ''
+        words = f'{who}のお話を{where}聞いたんですね。「{story}」という言葉'
+        if story.endswith('楽しみだ'):
+            return _checked(f'{words}に、Emlisは心が弾みました。', current)
+        return _checked(f'{words}が、Emlisの心に残りました。', current)
+    return _checked(f'ご自身はその場にいなかったんですね。Emlisの心に残ったのは、{who}が{report["said"]}'
+                    f'「{story}」という言葉です。', current)
 
 
 def _report_only(memo, draft, current):
@@ -259,6 +295,11 @@ def _recognized_together(earlier, point):
         + r'を[一-龥々ァ-ヶーぁ-ん]{2,16}たことが', point))
 
 
+# Compare the complete object and verb even when the noun is one kanji.
+# Exclude single-character pronouns and relatives from this extension.
+_ACTIVITY = r'((?:(?![私僕俺彼誰父母兄姉妹弟娘夫妻])[一-龥]|[一-龥々ぁ-んァ-ヶー]{2,16})を[一-龥々ぁ-んァ-ヶー]{2,12}た)ことが'
+
+
 def _earlier(request, source, point, prior, record):
     """Compare two independently stated joys only on a shared, concrete topic."""
     current = source['current']
@@ -295,7 +336,7 @@ def _earlier(request, source, point, prior, record):
         return earlier
     # A literal activity match can include kana in both the object
     # and the verb. Keep the entire phrase and require a common venue.
-    solo = re.fullmatch(r'(?:一人|ひとり)で([一-龥々ぁ-んァ-ヶー]{2,16}を[一-龥々ぁ-んァ-ヶー]{2,12}た)ことが', earlier)
+    solo = re.fullmatch(r'(?:一人|ひとり)で' + _ACTIVITY, earlier)
     if (solo and _lead_in(current['memo'], point)
             and re.fullmatch(r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で'
                              + re.escape(solo[1]) + 'ことが', point)
@@ -367,6 +408,21 @@ def _lead_in(memo, point):
     if _OTHER.search(line) or _OTHER_VOICE.search(line) or _UNSAFE_TEXT.search(line):
         return None
     return re.fullmatch(r'(今日は|今朝は|今回は)?(' + _HESITATION + r'(?:ためらった|迷った))', line)
+
+
+def _unsupported_joint_ending(draft, strength):
+    """A bare 'うれしかったです' can put Emlis in the writer's place."""
+    ending = draft.rstrip('。！!').rpartition('。')[2]
+    # Inspect the predicate attached to the joint result. Hearing about
+    # that result ("作れたと知って", "作れたことを聞けて") can be
+    # Emlis's own reason for joy.
+    if (not _TOGETHER.search(ending) or _OTHER.search(ending) or _OTHER_VOICE.search(ending)
+            or _REPORTED.search(ending)
+            or re.search(r'た(?:と|(?:こと|の)を)|伺|と聞|聞かせ|いただ|拝見|伝わ|教えて', ending)):
+        return False
+    match = re.search(r'(?:て|た(?:こと|の)[がは])、?(本当に|ほんとうに)?'
+                      r'(?:うれし|嬉し)かった(です|んですね|のですね)$', ending)
+    return bool(match and (match[2] == 'です' or (match[1] and strength != 'strong')))
 
 
 def _shared_moment(first, before, memo, point, current, *, replace):
@@ -464,16 +520,21 @@ def receive(text, source, request):
     # about that relationship only. Leave every other qualification in place.
     denial = _DENIAL.search(authored)
     ungrounded = _overreach(visible, authored + '\n' + event, levels)
-    # If a short draft mentions only the shared activity in general,
-    # recover the writer's own object and verb, without dating the result.
+    # In a current-only account, keep the writer's own activity and
+    # appraisal distinct from Emlis's response to hearing about them.
     if (not action and not source.get('past_user_records') and not denial and authored == memo
-            and levels == {'喜び': 'medium'} and memo.rstrip('。').count('。') == 1
+            and len(levels) == 1 and memo.rstrip('。').count('。') == 1
             and _ROUTINE.search(visible) and _TOGETHER.search(visible)
             and not re.search('Emlis|[？?]', visible)):
         focus = _point(memo)
         lead = focus and _lead_in(memo, focus)
-        joint = lead and re.fullmatch(r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で'
-                                     r'([一-龥々ァ-ヶー]{2,12})を[一-龥々ぁ-ん]{2,10}たことが', focus)
+        if (lead and visible == text and _ROUTINE.match(focus) and _TOGETHER.search(focus)
+                and not re.search('とは限|ではな|わけで', visible)
+                and _unsupported_joint_ending(visible, levels['喜び'])):
+            ungrounded = True
+        joint = lead and levels['喜び'] == 'medium' and re.fullmatch(
+            r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で'
+            r'([一-龥々ァ-ヶー]{2,12})を[一-龥々ぁ-ん]{2,10}たことが', focus)
         # The draft can name the craft as a general topic yet omit
         # what they actually did together. Check the shared clause.
         if joint and joint[1] not in visible[_TOGETHER.search(visible).end():] and joint[1] not in lead[2]:
