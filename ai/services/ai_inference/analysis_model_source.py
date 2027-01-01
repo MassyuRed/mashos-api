@@ -83,6 +83,24 @@ _RATE_LIMIT_REASON_MAX_BYTES = 64
 _RATE_LIMIT_REASON_TIMEOUT_SECONDS = 0.05
 
 
+class MapAcquisitionFailure(RuntimeError):
+    """Keep phase metadata separate from model content and from public errors."""
+    _stages = frozenset((
+        'prepare', 'token_budget', 'prompt_build', 'prompt_bytes', 'deadline', 'request_bytes',
+        'transport', 'http_status', 'response_read', 'response_json', 'bridge_unavailable',
+        'response_model', 'response_choices', 'generation_length', 'generation_finish',
+        'response_message', 'response_content', 'response_usage', 'phase_json', 'phase_wire',
+        'phase_admission', 'checkpoint', 'resume_phase', 'artifact'))
+
+    def __init__(self, kind, phase, stage, status):
+        super().__init__('analysis_model_source_unavailable')
+        scope = kind if kind in ('LEAF', 'MERGE') else 'DIRECT'
+        step = phase if phase in ('PLAN', 'NODES', 'RELATIONS', 'ASSEMBLE') else 'UNKNOWN'
+        point = stage if stage in self._stages else 'other'
+        code = status if type(status) is int and 100 <= status < 600 else 0
+        self.diagnostic = f'{scope}/{step}/{point}/{code}'
+
+
 class AnalysisDirectHistoryPromptTooLarge(RuntimeError):
     """A whole-history v24 request grew beyond its bound after PLAN was admitted."""
 
@@ -668,7 +686,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 # A timeout while reading or closing an observed 429 does not
                 # change the retry outcome or its original Retry-After value.
                 raise rate_limited from None
-            raise RuntimeError('analysis_model_source_unavailable') from None
+            raise MapAcquisitionFailure(getattr(prepared, 'kind', None), phase, stage, status) from None
 
     async def __call__(self, prepared, *, pipeline_deadline=None, per_phase=False):
         from analysis_semantic_map import SemanticMapInput

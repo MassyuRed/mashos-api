@@ -1436,6 +1436,16 @@ _map_history_retry_limit = 4
 _map_history_retry_ttl_seconds = 1200
 
 
+def _map_failure_label(exc):
+    """A queue-only marker. Never persist the cause, provider text or input."""
+    from analysis_model_source import MapAcquisitionFailure
+    if (isinstance(exc, HTTPException) and exc.status_code == 503
+            and exc.detail == 'analysis_model_source_unavailable'
+            and type(exc.__context__) is MapAcquisitionFailure):
+        return f'503: analysis_model_source_unavailable {exc.__context__.diagnostic}'
+    return str(exc)
+
+
 async def _run_map_job(claimed, handler, **kwargs):
     key = claimed.job_type, claimed.job_key, claimed.user_id
     previous = _map_history_retries.pop(key, None)
@@ -2003,7 +2013,8 @@ async def _aggregate_loop(stop_event) -> None:
                                   error=MAP_MODEL_PROVIDER_BUSY, delay_seconds=max(provider_delay, 5) + randrange(4))
                     logger.info('MAP waiting for provider capacity. type=%s', claimed.job_type)
                     continue
-                last_error = exc.detail if model_limited else str(exc)
+                last_error = exc.detail if model_limited else (
+                    _map_failure_label(exc) if map_claim is not None else str(exc))
                 fcm_failure = isinstance(exc, native_fcm.FcmFailure) and claimed.job_type == "send_fcm_push_v1"
                 if dispatch is not None and not fcm_failure:
                     last_error = "native_notification_not_sent"
