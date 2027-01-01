@@ -132,6 +132,7 @@ _RECIPROCAL = (
     ('送って', '送る', '送れない'),
     ('迎えて', '迎える', '迎えられない'),
     ('教えて', '教える', '教えられない'),
+    ('付き合って', '付き合う', '付き合えない'),
 )
 _RETURN = r'(?:よ|ね)?[」』]?(?:と|って)(?:伝え|返し|答え|連絡し|返事を?し|返信し|送っ)(?:た|ました)$'
 
@@ -155,9 +156,16 @@ def _response(clean, task):
     if yes or no:
         return yes, no
     # A request to stay and do something can be echoed in plain form.
+    if '「' in clean and not re.search(r'「(?:もちろん、|うん、|いいよ、|はい、|ごめん、|すみません、)?(?:一緒に)?[^、。「」]{2,16}」', clean):
+        return None, None
     stem = re.search(r'([一-龥々][ぁ-ん]{0,4}て)いって(?:ほしい|くれない)', task)
     if stem:
         yes = re.search(re.escape(stem[1]) + 'いく' + _RETURN, clean)
+        if yes:
+            return yes, None
+    bring = re.search(r'([一-龥々][ぁ-ん]{0,4}て)きて(?:ほしい|くれ|ください)', task)
+    if bring:
+        yes = re.search(re.escape(bring[1]) + 'くる' + _RETURN, clean)
         if yes:
             return yes, None
     for request, accept, decline in _RECIPROCAL:
@@ -319,6 +327,13 @@ def _paired_reasons(rows):
 def _context(field, opening, start):
     # The statement preceding "I accepted/declined" may identify what
     # mattered. Retain it as an observation, never as an inferred cause.
+    if field.get('decision_end'):
+        after = field['text'][field['decision_end']:].strip()
+        explanation = re.split(r'[。\n]', after)[0]
+        if (6 <= len(explanation) <= 68 and explanation.endswith(('からだ', 'からです', 'ためだ', 'ためです'))
+                and not _PERSON.search(explanation)
+                and not re.search(r'[「」『』？！!?]|別の|それとは|と聞いた|そうだ|という', explanation)):
+            return explanation
     history = field['text'][opening[2]:start].strip(_END)
     line = re.split(r'[。\n]', history)[-1].strip()
     if (not 6 <= len(line) <= 74 or _PERSON.search(line)
@@ -420,6 +435,35 @@ def _decision_span(field):
 _SENTENCE = re.compile(r'[^。！？!?\n]+[。！？!?]?')
 
 
+def _directed_event(context):
+    """In an active phrasing the named sender must ask the writer directly.
+
+    Match the whole event, not a quote within a reported conversation.
+    Retain the entire requested task for the comparison.
+    """
+    line = context.rstrip(_END)
+    if re.search(r'私以外|誰か|みんな|他の人|ほかの人|代わりに|という話|練習で|例文|なりき|台詞|冗談|仮に|[。\n]', line):
+        return
+    when = re.match(r'[^、。「」]{1,22}(?:ころ|頃|あと|直後|前|帰り|帰り道|途中|休み|合間|夕方|朝|昼|夜|とき|時|終わりに|終わって|終わった後|終わったあと|分後)(?:に)?、', line)
+    if when:
+        if re.search('頼|断|引き受け|代わ|聞い|話し|返事|言っ|という|そうだ', when[0]):
+            return
+        line = line[when.end():]
+    sender = r'(?P<sender>[一-龥々ぁ-んァ-ヶー]{1,16}?)'
+    task = r'「(?P<task>[^「」。\n]{3,65})」'
+    active = re.fullmatch(sender + r'が(?:[^、。「」がは]{1,20}(?:来て|きて|寄って|近づいて|声をかけて|出して))?、?'
+                          + task + r'(?:と|って)(?:私|僕|わたし|俺)に(?:頼んだ|お願いした|依頼した)', line)
+    passive = re.fullmatch(sender + r'(?:から|に)、?' + task + r'(?:と|って)(?:頼まれた|聞かれた|言われた|お願いされた)', line)
+    match = active or passive
+    if not match or re.search(r'が|は|を|から|私|自分|俺|本人|僕|わたし|という|言っ|他人', match['sender']):
+        return
+    request = match['task']
+    if (not (_REQUEST.search(request) or request.endswith(('？', '?', 'くれ', 'くれますか', 'くれる', 'ください', 'もらえますか')))
+            or re.search(r'の話|頼まれ|断っ|辞退|と言っ|が言|と答|伝えて|って聞|聞いてきて|返事して|私なら', request)):
+        return
+    return match['sender'], request.rstrip('？?'), len(context)
+
+
 def _split_decision(fields):
     """The event establishes the request, the writer's note the actual reply.
 
@@ -433,12 +477,14 @@ def _split_decision(fields):
     if not (4 <= len(context) <= 170 and 3 <= len(answer) <= 180):
         return
     opening = _opening(context)
-    if (not opening or '。' in context.rstrip(_END) or not _incoming(context.rstrip(_END))
+    if not opening or not _incoming(context.rstrip(_END)) or _PERSON.search(context):
+        opening = _directed_event(context)
+    if (not opening or '。' in context.rstrip(_END)
             or _UNCERTAIN.search(context + answer)
             or re.search(r'伝聞|らしい|と聞いた|だそう|って言って|と言って|の話だ|の話を|もう一|誰か|代わりに', context)
             or re.search(r'引き受け|辞退|断り|断っ|了承|承諾|返事をした|と返した|と答えた', context)
-            or _PERSON.search(context) or _PERSON.search(answer)
-            or re.search(r'[『』]|せりふ|台詞|練習|冗談|例文|誰か|返答待ち|代わりに|の話だ|作り話|別の|ほかの|やっぱり|仮に|'
+            or _PERSON.search(answer)
+            or re.search(r'[『』]|せりふ|台詞|練習で|練習として|(?:返事|返答|答え|断る)(?:の)?練習|冗談|例文|誰か|返答待ち|代わりに|の話だ|作り話|別の|ほかの|やっぱり|仮に|'
                          r'他の|他人|訂正|変更|頼まれ|お願い|断るつもり|依頼|決めていない|まだ返事|だそう|'
                          r'と言っ|と話し|と聞い|らしい|だったら|の場合|考え直し|そう答え|と言われ|私なら', answer)):
         return
@@ -450,7 +496,7 @@ def _split_decision(fields):
     lead, sentence, tail = answer[:start], answer[start:end], answer[end:]
     if re.search('[「」]', lead + tail):
         return
-    if len(tail) > 70 or re.search(r'引き受け|断|辞退|返事|答え|伝え|つもり|撤回|取りやめ|未定|やめた|間違|本当は|実際は|嘘|冗談|という|のは私', tail):
+    if len(tail) > 70 or re.search(r'引き受け|断|辞退|返事|答え|伝え|そのつもり|つもりだけ|撤回|取りやめ|未定|やめた|間違|本当は|実際は|嘘|冗談|という|のは私', tail):
         return
     if (len(sentence) > 110 or re.search(r'引き受け|断っ|辞退|返事|受諾|了承|返した|誰か|話した|答え|頼み|'
                                          r'(?:^|[、。])[^。 、]{1,10}[はが](?:返|決|言|話|困|迷)', lead)):

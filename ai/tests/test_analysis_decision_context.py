@@ -227,3 +227,54 @@ def test_two_distinct_cues_expanding_to_the_same_author_sentence_are_one_witness
     result = reader.verified(parent, dict(selected, raw=raw, raw_sha256=hashlib.sha256(raw.encode()).hexdigest()), {})
     assert result and len(result['scenes']) == 2
     assert [root['field'] for root in result['scenes'][1][0]] == [3, 4]
+
+
+@pytest.mark.parametrize('event', [
+    '桜井さんが「棚の整理を手伝ってほしい」と私に頼んだ。',
+    '桜井さんがここまで来て、「棚の整理を手伝ってほしい」と僕にお願いした。',
+    '閉店の時、桜井さんに「棚の整理を手伝ってほしい」と頼まれた。',
+    '会議が終わるころ、桜井さんから「棚の整理を手伝ってほしい」と頼まれた。',
+])
+def test_incoming_request_uses_its_recorded_subject_and_recipient(event):
+    p = _prepare([('私は断った。用事があったからだ。', event), ('僕は引き受けた。', event)])
+    assert reader.eligible(p)
+    assert not reader.eligible(_prepare([('私は断った。', event), ('僕は引き受けた。', event.replace('桜井', '川井'))]))
+    assert not reader.eligible(_prepare([('私は断った。', event), ('僕は引き受けた。', event.replace('整理', '掃除'))]))
+
+
+@pytest.mark.parametrize('event', [
+    '私が「棚の整理を手伝ってほしい」と桜井さんに頼んだ。',
+    '桜井さんが「棚の整理を手伝ってほしい」と妹に頼んだ。',
+    '桜井さんが「棚の整理を手伝ってほしい」と僕に頼んだそうだ。',
+    '桜井さんが「棚の整理を手伝ってほしい」と私に頼んだ。訂正。頼まれたのは姉。',
+    '先輩が代わりに「棚の整理を手伝ってほしい」と僕に頼んだ。',
+    '誰かが「棚の整理を手伝ってほしい」と僕に頼んだ。',
+])
+def test_reject_reversed_or_reported_requests(event):
+    assert not reader.eligible(_prepare([('私は断った。', event), ('私は引き受けた。', event)]))
+
+
+def test_later_explicit_explanation_is_not_lost():
+    first = ASK + '私は引き受けた。前の鍋が借りられたからだ。次は何を作ろう。'
+    second = ASK + '私は断った。翌朝、散歩をした。'
+    p = prepared(first, second)
+    assert reader.eligible(p)
+    result = reader.verified(p, receipt(p, 1), {})
+    assert '前の鍋が借りられたからだ' in result['visible']['description']
+    assert '散歩' not in result['visible']['description']
+
+
+def test_preparing_for_an_activity_is_distinct_from_rehearsing_the_reply():
+    event = '楽団の泉が「合奏に加わってほしい」と私に頼んだ。'
+    parent = _prepare([('私は引き受けた。ずっと練習してきた曲だからだ。', event), ('私は断った。', event)])
+    assert reader.eligible(parent)
+    for attempt in ('返事の練習で私は引き受けた。', '練習として私は引き受けた。', '私は引き受けるつもりだった。'):
+        assert not reader.eligible(_prepare([(attempt, event), ('私は断った。', event)]))
+
+
+def test_going_to_get_something_requires_the_same_requested_verb():
+    event = '昼休みの少し前に、古川さんから「スープを買ってきてくれる？」と頼まれた。'
+    reply = '私は「いいよ、買ってくるね」と答えた。'
+    assert reader.eligible(_prepare([(reply, event), ('私は断った。', event)]))
+    for change in ('取ってくるね', '買いたい', '買ってくるつもり'):
+        assert not reader.eligible(_prepare([(reply.replace('買ってくるね', change), event), ('私は断った。', event)]))
