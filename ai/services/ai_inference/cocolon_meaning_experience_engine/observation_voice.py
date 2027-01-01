@@ -1211,10 +1211,13 @@ def _linked_reflection(text):
     changes = []
     for part in _SENTENCE.finditer(visible):
         end = part.end()
-        if not re.match(r'。(?:そんな(?:ふうに、|風に、|思い[をがはも]|気持ち[をがはも])|その一連の)', visible[end:]):
+        # Refer back within the same sentence pair, not across a change
+        # of speaker or a paragraph. Noun descriptions may be longer than
+        # the anaphor ("そんな山の上の景色が…").
+        if not re.match(r'。(?:そんな(?:ふうに、|風に、|[ぁ-んァ-ヶ一-鿿々ー]{1,25}(?:が|は|を|も))|その一連の)', visible[end:]):
             continue
         line = part[0].strip()
-        if (not re.search(r'(?:する|来る|いる|できない|出来ない|ない|した|いた|なった)$', line)
+        if (not re.search(r'(?:する|来る|いる|できない|出来ない|ない|した|いた|なった|[てで](?:いく|くる|ゆく)|言葉|姿|瞬間|風景|光景|時間|ひととき)$', line)
                 or len(line) > 100 or re.search(r'です|ます|でしょう|らしい|なさい|命令|べき|Emlis|[?？]', line)):
             continue
         changes.append(end)
