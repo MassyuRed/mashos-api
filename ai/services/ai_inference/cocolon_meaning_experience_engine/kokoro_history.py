@@ -456,6 +456,20 @@ def _separate_wishes(text, current, prior):
     return f"前の記録には「{past[1]}」とありましたね。{goal[1]}のですね。\n\n{goal['outcome']}、{response}"
 
 
+def _past_sound(text, before, sources):
+    """Undo a duplicated final kana only on the writer's own recorded word."""
+    if re.search(r'[「」『』]', text + before):
+        return
+    matches = list(re.finditer(r'(ざわざわ|そわそわ|どきどき|もやもや|わくわく|いらいら|はらはら)([ぁ-ん])(?=が|を|に|は)', text))
+    if len(matches) != 1:
+        return
+    found, = matches
+    if (found[1][-1] == found[2] and found[0] not in sources
+            and re.search(re.escape(found[1]) + r'(?:する|して|した|しな|が|を|。)', before)
+            and _PAST.search(text[:found.start()])):
+        return text[:found.start()] + found[1] + text[found.end():]
+
+
 def keep_past_qualifiers(material, candidate):
     """A modifier belongs to the action it originally described."""
     text = candidate.text
@@ -475,9 +489,12 @@ def keep_past_qualifiers(material, candidate):
         except NaturalReplyError:
             return candidate
     sources = before + '。' + now + '。' + prior['memo_action']
-    if _UNSAFE_TEXT.search(sources):
-        return candidate
-    distinct = _separate_wishes(text, current, prior)
+    # A quote in today's action never supplies the word used for yesterday.
+    distinct = None if _UNSAFE_TEXT.search(before) else _past_sound(text, before, sources)
+    if not distinct:
+        if _UNSAFE_TEXT.search(sources):
+            return candidate
+        distinct = _separate_wishes(text, current, prior)
     if distinct:
         try:
             return validate_reply(replace(candidate, text=distinct), material, check_initial_availability=True)

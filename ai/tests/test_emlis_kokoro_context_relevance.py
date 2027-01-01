@@ -305,3 +305,14 @@ def test_omit_only_an_already_received_change_in_the_verified_direction(change, 
     graph, m, c = _setup(today, before, '昨日のことにほっとしたのですね。' + change, feelings=('平穏', '不安'))
     assert reader.omit_graph_coda(graph, m, c) is omit
     assert not reader.omit_graph_coda(dict(graph, source_id='independent'), m, c)
+
+
+def test_echo_of_an_earlier_feeling_does_not_duplicate_a_kana():
+    from cocolon_meaning_experience_engine.kokoro_history import _past_sound
+    note = '胸がざわざわする。'
+    line = '昨日の胸のざわざわわが、今は落ち着いたのですね。'
+    assert _past_sound(line, note, note) == line.replace('ざわざわわ', 'ざわざわ')
+    assert not _past_sound(line, note, note + 'ざわざわわ')
+    assert not _past_sound(line, 'どきどきする。', note)
+    assert not _past_sound('「' + line + '」', note, note)
+    assert not _past_sound('昨日のそわそわした気持ちが伝わってきます。', 'そわそわした。', note)
