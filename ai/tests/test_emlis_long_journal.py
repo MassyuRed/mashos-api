@@ -196,6 +196,7 @@ def test_unconfirmed_answer_keeps_possibility_and_open_check():
 
 
 @pytest.mark.parametrize('description, link', [
+    ('言葉が次の言葉を呼んでいく', 'そんな人の輪に、心を動かされたのですね。'),
     ('みんなで声を重ねていく', 'そんな夕方の時間が嬉しかったのですね。'),
     ('支えてくれた人の言葉', 'そんな言葉に背中を押されたのですね。'),
     ('数年後もここに来る', 'そんなふうに、自然に思い描けたことがうれしいのですね。'),
