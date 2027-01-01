@@ -350,6 +350,38 @@ def _unanswered_thought(event, memo, current):
     return _checked(f'{date[1]}は{date[2]}と決まっても、「{image[1]}」はまだ想像がつかないんですね。', current)
 
 
+def _reaction_after_question(current, memo, event):
+    """A quoted invitation or a self-question can be separate from a definite feeling."""
+    raw = event + '\n' + memo
+    if (len(raw) > 300 or re.search(r'らしい|と聞いた|だそう|ふりを|と言われ|と話して|訂正|じゃなく|わけでは|[a-zA-Z]', raw)):
+        return
+    if current['emotions'] == ['悲しみ']:
+        # The loss concerns being able to invite, not a refusal or an
+        # end to the relationship. Require exactly one quoted invitation.
+        loss = re.fullmatch(
+            r'(?:次からは|これからは|もう)(?P<time>[^。、「」『』？?]{0,20}(?:に|あと|後))?'
+            r'(?P<invite>「[^。、「」『』？?]{2,20}[？?]」)(?:って|と)誘えない(?:んだな|んだ|な)?。'
+            r'(?P<where>[^。、「」『』？?]{1,22}?(?:で|に))(?P<degree>急に|ふと|少し|すごく|とても)?'
+            r'(?:さび|寂)しくなった。?', memo)
+        if (loss and not _UNSAFE_TEXT.search(re.sub(r'「([^「」\n？?]{1,22})[？?]?」', r'\1', raw))
+                and not re.search(r'[がは]|さん|友人|友達|親友|先輩|後輩|家族|両親|[父母姉妹兄弟]', (loss['time'] or '') + loss['where'])
+                and not re.search('かどうか|未定|かも|そうだ|もし|たら|なら|つもり|予定|まだ|わから|分から|ない|なかった', event)
+                and re.search(r'(?:引っ越す|引越す|転勤する|転校する|卒業する|異動する|退職する|遠くに行く)(?:友達|友人|同僚|親友|先輩|後輩)', event)):
+            return _checked(f"{loss['invite']}というひと言を、{loss['time'] or ''}もうかけられないんですね。"
+                            f"{loss['where']}{loss['degree'] or ''}寂しくなったこと、Emlisにも伝わってきました。", current)
+    if current['emotions'] == ['怒り']:
+        # The author gave a reason for the anger. Do not infer whether
+        # the other person heard the request, forgot it or meant harm.
+        wish = re.search(r'(?:^|。)(?:昨日|今朝|前に|さっき|先に)、?([^。、「」？?]{2,25}ほしい)(?:って|と)伝えたのに。?$', event)
+        reaction = re.fullmatch(r'([^。、「」？?]{2,26}(?:ところ|ばかり)だった)から、?'
+                                r'(さすがに|本当に|すごく|とても)?腹が立った。'
+                                r'(?:あの|その)(?:一言|ひと言|ひとこと)、?何だったんだろう[。？?]?', memo)
+        if (wish and reaction and not _UNSAFE_TEXT.search(raw.rstrip('?？'))
+                and not re.search(r'が|さん|だけど|らしい|言った|聞いた|[「」]|(?:私|彼|母|父|友人|同僚|相手)は', wish[1] + reaction[1])):
+            return _checked(f"{wish[1]}と、前もって伝えていたんですよね。"
+                            f"{reaction[1]}から、{reaction[2] or ''}腹が立ったんですね。", current)
+
+
 def recompose(request, reason: str) -> str | None:
     """Offer a new, grounded candidate. A declined draft is never an input."""
     if reason not in _REWRITABLE:
@@ -377,6 +409,11 @@ def recompose(request, reason: str) -> str | None:
     if (reason in ('question_marker', 'question_ending') and not observation
             and not getattr(request, 'recipient_display_name_call', None)):
         if result := _unanswered_thought(event, memo, current):
+            return result
+        from .diary_attribution import _result_before_outlook
+        if result := _checked(_result_before_outlook(current), current):
+            return result
+        if result := _reaction_after_question(current, memo, event):
             return result
     if (len(moods) != 1 or len(raw) > 900 or _UNSAFE_TEXT.search(raw)
             # The end of 片づけ + the subject marker is not an injury report.

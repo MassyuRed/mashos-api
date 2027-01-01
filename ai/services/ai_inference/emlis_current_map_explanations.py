@@ -249,10 +249,19 @@ async def _waiting_update(owner, graph, tier, saved):
             or edge['explanation'] != old['description']):
         return graph
     rows = await read_context(owner, ids)
-    if len(rows) != 1 or rows[0]['disputed'] or rows[0]['input_id'] not in ids:
+    if not rows or len(rows) > len(ids):
         return graph
-    index = ids.index(rows[0]['input_id'])
-    new = dr.corrected_waiting(texts, index, rows[0]['explanation'])
+    # Each active explanation must identify a different original entry.
+    # Never let arrival order arbitrate competing edits to the same day.
+    notes = {}
+    for row in rows:
+        if row['disputed'] or row['input_id'] not in ids:
+            return graph
+        index = ids.index(row['input_id'])
+        if index in notes:
+            return graph
+        notes[index] = row['explanation']
+    new = dr.corrected_waiting_pair(texts, notes)
     if not new or len(new['description']) > 160:
         return graph
     sources = await _visible_records(owner, ids)
@@ -264,11 +273,12 @@ async def _waiting_update(owner, graph, tier, saved):
     result['overview']['primary_structures'][0]['description'] = new[key]
     result['overview']['summary'] = section['title'] + '\n' + new[key]
     result['edges'][0]['explanation'] = new['description']
-    title, summary = new['flow_titles'][index], new['flow_summaries'][index]
-    description = texts[index].partition('。')[0] + '。' + summary
-    result['nodes'][index].update(title=title, explanation=description,
-                                  summary=summary if tier == 'premium' else title,
-                                  context=new['contexts'][index] if tier == 'premium' else [])
+    for index in notes:
+        title, summary = new['flow_titles'][index], new['flow_summaries'][index]
+        description = texts[index].partition('。')[0] + '。' + summary
+        result['nodes'][index].update(title=title, explanation=description,
+                                      summary=summary if tier == 'premium' else title,
+                                      context=new['contexts'][index] if tier == 'premium' else [])
     return result
 
 

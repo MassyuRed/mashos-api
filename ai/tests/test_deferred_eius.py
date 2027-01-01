@@ -31,7 +31,7 @@ def pair():
         return _save(_NOTES, reading='deferred_replies'), review
 
 
-def _project(pair, tier, explanation, condition=''):
+def _project(pair, tier, explanation, condition='', second=None):
     saved, review = deepcopy(pair)
     graph, text = cs.map_projection_for_plan(saved, tier)
     sources = {n['record_refs'][0]: {'memo': n['explanation']} for n in review['nodes']}
@@ -40,12 +40,17 @@ def _project(pair, tier, explanation, condition=''):
                    meta=graph, map_subscription_tier=tier, content_text=text)
     note = dict(id=str(uuid4()), input_id=rid, revision=5, explanation=explanation, disputed=False)
     rows = [note]
+    if second:
+        rows.insert(0, dict(note, id=str(uuid4()), input_id=list(sources)[1], explanation=second))
+    reread = deepcopy(rows)
+    if condition == 'second_changed':
+        reread[0]['revision'] += 1
     if condition == 'action':
         sources[rid]['memo_action'] = '追記。'
     if condition == 'history':
         payload['snapshot_month'] = '2026-02'
     if condition == 'race':
-        note = dict(note, revision=6)
+        reread[-1]['revision'] += 1
     if condition == 'disputed':
         rows.append(dict(note, disputed=True))
     if condition == 'conflict':
@@ -60,11 +65,44 @@ def _project(pair, tier, explanation, condition=''):
     before = deepcopy(payload)
     with patch.object(consent, 'require_bound_consent', AsyncMock()), \
             patch.object(cs, '_saved_branch_review', AsyncMock(return_value=review)), \
-            patch.object(updates, '_rpc', AsyncMock(side_effect=[{'items': rows}, {'items': [note]}])), \
+            patch.object(updates, '_rpc', AsyncMock(side_effect=[{'items': rows}, {'items': reread}])), \
             patch.object(em, '_visible_records', AsyncMock(return_value=sources)):
         result = asyncio.run(em.explain_current_map(OWNER, payload))
     assert payload == before
     return before, result
+
+
+@pytest.mark.parametrize('tier', ['plus', 'premium'])
+@pytest.mark.parametrize('first', [_EDIT, _WITHDRAW])
+@pytest.mark.parametrize('next_reason', ['一晩考えたかった', '予定を確認したかった'])
+def test_waiting_notes_from_two_records_do_not_cancel_each_other(pair, tier, first, next_reason):
+    second = _EDIT.replace('家族に相談したかった', '勤務表を確認したかった').replace('一晩考えたかった', next_reason)
+    before, result = _project(pair, tier, first, second=second)
+    graph = result['meta']
+    assert graph != before['meta']
+    for original in ('家族に相談したかった', '勤務表を確認したかった'):
+        assert original not in json.dumps(result, ensure_ascii=False)
+    for text in (result['content_text'], graph['edges'][0]['explanation']):
+        assert next_reason in text and '予定が空いた' in text and '先約と重なっていた' in text
+    a, b = graph['nodes']
+    assert '引き受け' in a['explanation'] and '断った' not in a['explanation']
+    assert ('一晩考えたかった' in a['explanation']) == (first == _EDIT)
+    assert next_reason in b['explanation'] and '断' in b['explanation']
+    assert result['content_text'] == graph['overview']['summary']
+    assert (result['content_text'].count('どちらも一晩考えたかった') == 1) == (
+        tier == 'premium' and first == _EDIT and next_reason == '一晩考えたかった')
+
+
+@pytest.mark.parametrize('condition', ['history', 'second_changed', 'edited', 'corrected', 'stale', 'disputed'])
+def test_both_notes_need_the_same_visible_current_version(pair, condition):
+    other = _WITHDRAW.replace('家族に相談したかった', '勤務表を確認したかった')
+    before, result = _project(pair, 'premium', _EDIT, condition, second=other)
+    assert result == before
+
+
+def test_the_same_explanation_cannot_be_transferred_to_another_record(pair):
+    before, result = _project(pair, 'premium', _EDIT, second=_EDIT)
+    assert result == before
 
 
 @pytest.mark.parametrize('tier', ['plus', 'premium'])

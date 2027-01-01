@@ -224,12 +224,26 @@ def comparison(explanations, *, categories=None, labels=None, heading=None):
 
 
 def corrected_waiting(explanations, index, note):
-    """Change only the named waiting motive in a temporary reading."""
+    return corrected_waiting_pair(explanations, {index: note})
+
+
+def corrected_waiting_pair(explanations, notes):
+    """Apply one complete statement per record before comparing shared reasons."""
     from dataclasses import replace
     parsed = [_read(text) for text in explanations]
-    if len(parsed) != 2 or not all(parsed) or index not in (0, 1):
+    if len(parsed) != 2 or not all(parsed) or not notes:
         return
-    reply = parsed[index]
+    for index, note in notes.items():
+        if index not in (0, 1):
+            return
+        waiting = _revised_reason(parsed[index], note)
+        if waiting is None:
+            return
+        parsed[index] = replace(parsed[index], waiting=waiting)
+    return _compare(parsed, None, None, None)
+
+
+def _revised_reason(reply, note):
     if not reply.waiting:
         return
     # Bind one complete assertion to both a stage and its literal old
@@ -251,8 +265,7 @@ def corrected_waiting(explanations, index, note):
         new = next(group for group in edit.groups() if group).removesuffix('から')
         if not _WAIT.fullmatch(new) or new == reply.waiting:
             return
-    parsed[index] = replace(reply, waiting=new)
-    return _compare(parsed, None, None, None)
+    return new
 
 
 def _compare(parsed, categories, labels, heading):

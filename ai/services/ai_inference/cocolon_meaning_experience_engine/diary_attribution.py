@@ -572,6 +572,53 @@ def _misread_outlook(draft, when):
     return False
 
 
+def _dated_plan(memo, event, last):
+    """Locate one self-contained plan in either field, independently of the reaction."""
+    notes = [line.strip() for line in _STOP.split(memo) if line.strip()]
+    events = [line.strip() for line in _STOP.split(event) if line.strip()]
+    if (not notes or len(notes) + len(events) > 4
+            or _FORECAST.fullmatch(event.rstrip('。！!'))
+            or len(notes) > 1 and _FORECAST.fullmatch(notes[-1])):
+        return
+    plans = [s for s in notes + events if _WHEN.search(s)]
+    if len(plans) != 1:
+        return
+    plan, = plans
+    # Keep the established potential-form and quoted-speaker checks for
+    # a trial described as a second sentence of the reflection.
+    if len(notes) == 2 and notes[-1] == plan and re.search(r'[てで]み(?:る|よう)$', plan):
+        return
+    day = re.match(r'(?:次の|今度の)[月火水木金土日]曜', plan) or _WHEN.search(plan)
+    raw = memo + '\n' + event
+    if (not re.fullmatch(r'(?:今度の|次の)?(?:明日|明後日|来週|来月|来年|週末|今度|今夜|今晩|[月火水木金土日]曜)'
+                         r'[^。！？]{1,54}(?:予定|つもり|ことにした|ことになった|[うくぐすつぬぶむる])(?:です|だ)?', plan)
+            or _MIND.search(plan) or _INDIRECT.search(raw.replace('つもり', ''))
+            or _REGISTERED.search(raw.replace('自分で', '').replace('自分の手で', ''))
+            or re.search(r'予定だった|未定|[「」『』?？]|たら|けれど|けど|のに|たいな|だそう|待ちきれ|楽し|心躍|胸が躍|待ち望', raw)
+            or re.search(r'母|父|(?:友だち|息子|娘|彼|親友|妻|夫|子ども|子供|ちゃん)[はがも]', raw + last)):
+        return
+    remaining = [s for s in notes if s != plan]
+    if len(remaining) != 1 or not _OWN_RESULT.fullmatch(remaining[0]):
+        return
+    # Date alone is not a binding. Require a substantive object or the
+    # same action as well, and no second speaker or question in the closing.
+    body = re.sub(r'(?:予定|つもり|ことにした|ことになった)(?:です|だ)?$', '', plan[day.end():])
+    predicate = re.search(r'[一-龥々][ぁ-ん]{0,4}[うくぐすつぬぶむる]$', body)
+    if not predicate:
+        return
+    if predicate[0] not in last:
+        destination = re.fullmatch(r'[はに、]?([一-龥々ァ-ヶー]{1,18})(?:まで|に|へ)行く', body)
+        if not destination or destination[1] + 'への外出' not in last:
+            return
+    objects = re.findall(r'[一-龥々]+|[ァ-ヶー]{2,}', body[:predicate.start()])
+    if (day[0] not in last or _REGISTERED.search(last)
+            or any(t not in last for t in objects)
+            or not re.search(r'楽しみ(?:ですね|にされてい|な気持ち|も感じ|にしてい)|待ち遠しいですね', last)
+            or re.search(r'ない|なさ|なく|では|じゃ|とは|不安|安心|迷い|けれど|心配|だろう|なら|理由|自信|大切', last)):
+        return
+    return remaining[0], day[0]
+
+
 def _plan_closing(current, draft):
     """Remove only a separate attribution of excitement about a stated plan."""
     memo = (current.get('memo') or '').strip()
@@ -584,10 +631,47 @@ def _plan_closing(current, draft):
         return None
     lines = [x.strip() for x in _STOP.split(memo) if x.strip()]
     parts = _clean_sentences(draft)
-    if len(lines) != 2 or len(parts) not in (2, 3):
+    if len(parts) not in (2, 3):
+        return None
+    last = parts[-1]
+    if _ANTICIPATION.search(last) and (located := _dated_plan(memo, event, last)):
+        reaction, when = located
+        opening = draft.removesuffix(last).rstrip()
+        # A shared subject does not establish the action. Cover kana-only
+        # predicates too. A qualification in the opening must not be lost.
+        scene = _OWN_RESULT.fullmatch(reaction)['scene']
+        stem = re.sub(r'(?:のが|ことが|[てで])$', '', scene)
+        stem = re.sub(r'^(?:ようやく|やっと|ついに)', '', stem)
+        lead = re.sub(r'ようやく|やっと|ついに|、', '', opening)
+        # The object of an explicitly completed action can be the subject
+        # of its result. Require the full action and the unchanged result
+        # next to each other if the draft omits the repeated subject.
+        matched = stem in lead
+        if not matched and (solo := re.fullmatch(r'([^、。]{1,19}を)一人で([^、。]{2,18})', stem)):
+            matched = '一人で' + solo[1] + solo[2] in lead
+        if not matched and (pair := re.fullmatch(r'([一-龥々ァ-ヶー]{1,12})が([ぁ-ん一-龥]{3,20})', stem)):
+            matched = any(
+                re.fullmatch(re.escape(pair[1]) + r'を[一-龥ぁ-んァ-ヶー]{1,18}た', action)
+                and action[:-1] + 'て' + pair[2] in lead
+                for action in _STOP.split(event))
+        if (when in opening or _ANTICIPATION.search(opening)
+                or len(stem) < 3 or not matched
+                or re.search(r'なかった|くない|ません|ではな|じゃな|わけ|けれど|ものの|不安|心配', opening)):
+            return None
+        if supported := _supported_reaction(current, reaction, opening):
+            return supported
+        # The opening may only acknowledge the event. Retain the author's
+        # own emphasis and joy when their completed clause is unambiguous.
+        if (current['emotions'] == ['喜び'] and lead in (stem + 'のですね。', stem + 'んですね。')
+                and re.fullmatch(r'(?:ようやく|やっと|ついに)?[一-龥々ァ-ヶー]{1,12}が[一-龥ぁ-ん]{2,15}た', scene[:-2])
+                and scene.endswith('たのが') and not re.search(r'ない|なかった|では|やめ|なくて', scene)
+                and reaction.endswith(('うれしい', '嬉しい'))):
+            degree = _OWN_RESULT.fullmatch(reaction)['degree'] or ''
+            return scene[:-2] + 'ときの、' + degree + 'うれしい気持ちが伝わってきます。'
+        return None
+    if len(lines) != 2:
         return None
     reaction, plan = lines
-    last = parts[-1]
     if (not re.fullmatch(r'[^。、]{3,48}[てで]み(?:る|よう)(?:(?:と|って)言っていた|って言ってた)?', plan)
             or _MIND.search(plan) or _LINK.search(raw) or _INDIRECT.search(reaction + event)
             or _REGISTERED.search((reaction + event).replace('自分で', '').replace('自分の手で', ''))
@@ -611,10 +695,14 @@ def _plan_closing(current, draft):
             return None
     elif not _WHEN.match(plan) or _REGISTERED.search(plan.replace('自分で', '')):
         return None
-    # Retain a concrete, independently supported reaction in the opening.
+    return _supported_reaction(current, reaction, opening)
+
+
+def _supported_reaction(current, reaction, opening):
+    """Retain a concrete, independently supported reaction in the opening."""
     joy = current['emotions'] == ['喜び']
     expressed = r'嬉し|うれし' if joy else r'安心|ほっと|落ち着'
-    echoed = expressed + (r'|喜び' if joy else r'|安堵|穏やか')
+    echoed = expressed + (r'|喜び|おめでとうございます' if joy else r'|安堵|穏やか')
     if (not re.search(expressed, reaction) or not re.search(echoed, opening)
             or re.search(r'(?:(?:嬉|うれ)し|落ち着)(?:くな|かな)|ほっとしな|安心しな', reaction)):
         return None
@@ -622,7 +710,9 @@ def _plan_closing(current, draft):
     # action agrees ("stretch" vs "cut"). Require the content stems.
     literal = re.split(expressed, reaction, maxsplit=1)[0]
     tokens = set(re.findall(r'[一-龥々]|[ァ-ヶー]{2,}', literal)) - set('自分初今日本当一人少')
-    if (not tokens or (len(tokens) == 1 and literal.rstrip('、') not in opening)
+    completed = re.sub(r'(?:ことが|のが|、)$', '', literal).removeprefix('ようやく')
+    if (not tokens or (len(tokens) == 1 and literal.rstrip('、') not in opening
+                       and not (len(completed) >= 4 and completed in opening))
             or any(w not in opening for w in tokens)):
         return None
     if re.search('ちょっと|少し', reaction) and not re.search('ちょっと|少し|ささやか', opening):
@@ -633,7 +723,11 @@ def _plan_closing(current, draft):
     return opening
 
 
-def _result_before_outlook(current, draft):
+def _result_before_outlook(current, draft=None):
+    # With no draft, recompose only from a complete result and a separate
+    # explicit outlook. Rejected wording must never supply evidence.
+    rebuilding = draft is None
+    draft = draft or ''
     memo = (current.get('memo') or '').strip()
     event = (current.get('memo_action') or '').strip()
     raw = memo + '\n' + event
@@ -688,7 +782,7 @@ def _result_before_outlook(current, draft):
     if current['emotions'] != (['平穏'] if peaceful else ['喜び']):
         return None
     wrong_reason = spent and _EFFORT_CAUSE.search(draft)
-    if not (wrong_reason or (when and _misread_outlook(draft, when[0]))):
+    if not (wrong_reason or (when and (rebuilding or _misread_outlook(draft, when[0])))):
         return None
     # A supported observation can stand on its own when only its closing
     # sentence presupposed excitement about a future event.
