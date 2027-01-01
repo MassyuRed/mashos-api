@@ -5,6 +5,7 @@ history. They never change a stored source, a question, or the model request.
 """
 from __future__ import annotations
 
+import json
 import re
 
 from .observation_feeling_time import (
@@ -39,6 +40,68 @@ _COMPARISON = re.compile(
 _PRACTICE = re.compile(
     r'[^。！？「」『』、，はが\s]{0,40}(?:練習|復習|音読|反復|確認)(?:を)?した')
 _WISH_AS_DECISION = re.compile(r'ことにし(?:た|ました)|決め(?:た|ました)|決心|決意|決断|すでに|もう選んだ')
+_TOGETHER = r'(?:二人で|ふたりで|一緒に|いっしょに)'
+_USUAL = r'(?:いつも|普段|ふだん)(?:どおり|通り)(?:に)?'
+_SHARED_WISH = re.compile(
+    rf'(?P<wish>(?:{_TOGETHER}(?:{_USUAL})?|{_USUAL}{_TOGETHER})'
+    r'[一-龥々ァ-ヶー]{2,10}できたら[、，]?(?:うれしい|嬉しい))(?:です)?。\s*'
+    r'(?:まだ)?(?P<topic>出演|参加|出場|開催|出展|公演|日程|予定)[はが](?:まだ)?'
+    r'(?P<state>決まっていない|決まっていません|未定(?:です)?)')
+_ASSUMED_OUTCOME = re.compile(
+    r'パートナー|相棒|友人|友達|親友|恋人|仲間|夫婦|ご家族|ご夫妻|絆|お二人の関係|'
+    r'決まりました|決まった|できた(?:こと|んです|のです)|うれしかった|嬉しかった|楽しみですね')
+
+
+def _receive_shared_wish(pair, current, text, request):
+    from .diary_attention import _source_fields
+    from .diary_follow import _RESERVED
+
+    # The selection does not establish either an outcome or who the other
+    # person is. Leave a faithful conditional reading intact.
+    if (not request or not request.writer_material_json or not request.polite_observation
+            or request.eius_reread or request.eius_context_json or request.eius_record_ids or request.account_scope
+            or _RESERVED.search(pair[0])
+            or (not _ASSUMED_OUTCOME.search(text) and pair['topic'] in text
+                and not re.search(r'したい|なりたい|してほしい|しようと|しなくては', text)
+                and re.search(r'未定|決まって(?:い)?(?:ない|いません)|決まらず', text)
+                and re.search(r'できたら|できれば|できるといい|願|希望', text))):
+        return None
+    writer = json.loads(request.writer_material_json)
+    records = writer.get('records') or []
+    if (len(records) != 1 or writer.get('user_frame_feedback')
+            or writer.get('schema_version') != 'source_grounded_active_meaning.v1'
+            or writer.get('source_context_version') not in (None, 'bound_field_and_answer_context.v1')):
+        return None
+    record = records[0]
+    if any((record.get('metadata') or {}).get(key) != current.get(key)
+           for key in ('created_at', 'category', 'emotions', 'emotion_details')):
+        return None
+    if record.get('meaning_state') == 'GENERATED':
+        # The analysis can establish "not yet" while leaving the speaker,
+        # scene and action unknown. Keep the wish verbatim in that case.
+        fields = record.get('active_fields') or []
+        duties = record.get('source_duties') or {}
+        claims = duties.get('claims') or []
+        if (record.get('scope') != 'CURRENT_INPUT' or record.get('active_state') != 'RESOLVED'
+                or any(record.get(k) for k in ('source_updates', 'annotations', 'conflicts'))
+                or len(fields) != 1 or fields[0].get('source_role') != 'ORIGINAL_INPUT'
+                or fields[0].get('field_path') != 'memo' or fields[0].get('text') != current['memo']
+                or duties.get('schema_version') != 'analysis.semantic-source-duties.v1'
+                or duties.get('interpretation_status') != 'UNASSESSED'
+                or duties.get('written_relations') or len(claims) != 1
+                or claims[0].get('field') != fields[0].get('field')):
+            return None
+        reading = claims[0].get('reading') or {}
+        if (reading.get('actor') != 'UNSPECIFIED' or reading.get('time') != 'current_input'
+                or reading.get('result') != 'NOT_YET' or reading.get('predicate') != '決まる'
+                or reading.get('polarity') != 'negative' or reading.get('modality') != 'fact'
+                or reading.get('arguments') not in ([['は', pair['topic']]], [['が', pair['topic']]])):
+            return None
+    elif _source_fields(writer) != ({'memo': current['memo']}, ['喜び']):
+        return None
+    state = '未定な' if pair['state'].startswith('未定') else '決まっていない'
+    return (f'{pair["topic"]}はまだ{state}んですね。'
+            f'「{pair["wish"]}」という今の願いが、Emlisにも伝わってきました。')
 
 
 def _notice_reception(memo, visible):
@@ -95,7 +158,7 @@ def _receive_then_now(pair, current, text, visible, inferred):
     return f'{then}{past}のですね。今は{now}{present}というお気持ちも、Emlisに伝わってきました。'
 
 
-def receive_initial_scope(current, text):
+def receive_initial_scope(current, text, *, request=None):
     from emlis_ai_grounded_observation_plan import _top_level_text
     from .natural_reply import _decision_reception
     from .observation_voice import _independent_action
@@ -106,6 +169,8 @@ def receive_initial_scope(current, text):
     emotions = current.get('emotions')
     if not memo or not visible or not emotions:
         return None
+    if not action and emotions == ['喜び'] and (pair := _SHARED_WISH.fullmatch(memo)):
+        return _receive_shared_wish(pair, current, text, request)
     if not action and emotions == ['悲しみ']:
         notice = _notice_reception(memo, visible)
         if notice:

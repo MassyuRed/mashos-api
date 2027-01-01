@@ -1611,6 +1611,11 @@ class EmlisThreadService:
                     # Do not imply a causal link to an intensity difference.
                     if declined_pair(*initial) == initial[1]:
                         return None
+            if (initial and original.get('emotions') == ['喜び'] and not evidence.get('selection_reply')
+                    and version == _KOKORO_STRENGTH_COMPARISON_VERSION):
+                from cocolon_meaning_experience_engine.kokoro_history import shared_joy_comparison
+
+                evidence['selection_reply'] = shared_joy_comparison(comparison, *initial)
             return evidence
         return None
 
@@ -3133,7 +3138,7 @@ class EmlisThreadService:
                 comparison = await self._read_kokoro_comparison(
                     user_id, snapshot, selection_reply_memo=selection_reply_memo,
                     current_reply=candidate.text, reply_history=history,
-                    initial=(material, candidate) if scope.paid and response_stage == 'FINAL' and history else None)
+                    initial=(material, candidate) if scope.paid and response_stage == 'FINAL' else None)
                 if comparison and has_reply_history and snapshot['original'].get('emotions') == ['喜び']:
                     from cocolon_meaning_experience_engine.observation_voice import different_joy_events
 

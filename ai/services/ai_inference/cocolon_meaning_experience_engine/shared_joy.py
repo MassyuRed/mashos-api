@@ -34,6 +34,13 @@ _SPEAKER_AFTER = re.compile(
     r'(?P<said>話してくれた|言ってくれた|言っていた|話した|言った)。'
     r'(?:(?P<apart>(?:私|わたし|僕)は(?:まだ|その時は|今回は)?(?:誘われ|呼ばれ|参加し|行っ|会っ|一緒に行っ)ていない)。?)?')
 _LOCATION = re.compile(r'(そのとき|その時|その頃)、?(?:私|わたし|僕)は([一-龥々ァ-ヶー]{1,12})にいた。?')
+_RELATIVE = r'母|父|姉|兄|妹|弟|娘|息子'
+_LISTENER = re.compile(
+    rf'(?:(?P<first>{_RELATIVE})が、?)?'
+    r'(?P<story>[一-龥々ぁ-んァ-ヶー]{3,50}(?:の|こと)が(?:(?:うれし|嬉し)かった|楽しみだ))と、?'
+    rf'(?:(?P<last>{_RELATIVE})が)?(?P<said>話していた|話してくれた|言っていた|言ってくれた|話した|言った)。'
+    r'(?:(?:私|わたし|僕)は、?(?:(?P<heard>(?:[一-龥々ァ-ヶー]{1,10}で)?その話を聞いた)|その場には?いなかった)'
+    r'|(?P<joy>その(?:お)?話を聞けた)(?:の|こと)が、?(?:私|わたし|僕)は(?:うれし|嬉し)かった)。?')
 _REPORT = re.compile(
     r'(?P<story>[一-龥々ぁ-んァ-ヶー]{3,48}た(?:の|こと)が(?:うれし|嬉し)かった)と、?'
     r'(?P<from>母|父|姉|兄|妹|弟|娘|息子|友人|友達|同僚|先生)から(?P<how>電話で|メールで|直接)?聞いた。?')
@@ -90,6 +97,45 @@ def _speaker_after(report, draft, current):
         account = f'{speaker}、{story}と{said}'
         return _checked(account + f'{place[1]}、ご自身は{place[2]}にいらしたのですね。', current)
     return _checked(f'{story}と、{speaker}{said}「{report["apart"]}」というひと言も、Emlisの心に残りました。', current)
+
+
+def _listener_context(report, draft, current):
+    """A selected joy does not explain how hearing another person's story felt."""
+    from .diary_attribution import _kinship
+
+    story = report['story']
+    if (bool(report['first']) == bool(report['last']) or _OTHER.search(story) or _OTHER_VOICE.search(story)
+            or _CAUTION.search(_ROUTINE.sub('', story)) or _RESERVED.search(story)
+            or re.search('言っ|話し|伝え|聞い|思っ|らしい|だそう|という', story)
+            or re.search('わけでは|とは限|とは言|ではな|[？?]', draft)):
+        return None
+    who = _kinship(report['first'] or report['last'])
+    attributed = draft.partition('Emlis')[0]
+    if report['joy']:
+        # Both reasons are explicit. Nothing ranks their intensity or
+        # makes the reported activity a second reason for the writer.
+        activity = re.fullmatch(r'(.+た)(?:の|こと)が(?:うれし|嬉し)かった', story)
+        if not activity:
+            return None
+        compared = re.search(r'(?:同じ(?:くらい|ぐらい|ほど|程度)|それ以上|負けないくらい)[^。]{0,22}(?:嬉し|うれし|喜び)', attributed)
+        transferred = re.search(re.escape(activity[1]) + r'(?:の|こと)[をが]、?(?:あなた|ご自身)[がはも]、?'
+                                r'(?:とても|すごく)?(?:嬉し|うれし|喜ん)', attributed)
+        levels = {item['type']: item['strength'] for item in current['emotion_details']}
+        if not (compared or transferred or _overreach(attributed, current['memo'], levels)):
+            return None
+        return _checked(f'{who}は{activity[1]}ことを喜んでいて、ご自身は{report["joy"]}のがうれしかったんですね。'
+                        'そう伺って、Emlisも笑顔になりました。', current)
+    # A relative looking forward to an activity has not reported
+    # taking part in it. Preserve that time direction independently
+    # of whether the draft speculates about the listener.
+    expectation_lost = story.endswith('楽しみだ') and not re.search('楽しみ|心待ち|待ち遠し', attributed)
+    if not expectation_lost and not re.search(
+            r'(?:聞[いかくけ]|耳に|伝わ|その場|言葉が|あなた|ご自身)[^。！？]{0,48}'
+            r'(?:穏やか|温か|あたたか|うれし|嬉し|喜び|心地よ|ほっと|寂し|残念)', attributed):
+        return None
+    account = f'{who}が、{story}と{report["said"]}んですね。'
+    circumstance = report['heard'] or 'その場にいなかった'
+    return _checked(account + f'ご自身は{circumstance}のですね。', current)
 
 
 def _report_only(memo, draft, current):
@@ -240,6 +286,23 @@ def _earlier(request, source, point, prior, record):
     if (_recognized_together(earlier, point) and _settings(current['memo']) & _settings(memo)
             and _lead_in(current['memo'], point)):
         return earlier
+    # A literal activity match can include kana in both the object
+    # and the verb. Keep the entire phrase and require a common venue.
+    solo = re.fullmatch(r'(?:一人|ひとり)で([一-龥々ぁ-んァ-ヶー]{2,16}を[一-龥々ぁ-んァ-ヶー]{2,12}た)ことが', earlier)
+    if (solo and _lead_in(current['memo'], point)
+            and re.fullmatch(r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で'
+                             + re.escape(solo[1]) + 'ことが', point)
+            and not re.search('代わり|代理|誰か|他の|別の|ふり|と言|と聞|ゆめ|夢で|たつもり', solo[1])):
+        if _settings(current['memo']) & _settings(memo):
+            return earlier
+        # A short place name may not be in the general setting list.
+        # Only accept identical direct locatives and two complete accounts.
+        location = re.fullmatch(r'([一-龥々ァ-ヶー]{2,10})で練習した', memo.partition('。')[0])
+        if (location and memo.rstrip('。').count('。') == current['memo'].rstrip('。').count('。') == 1
+                and location[1] not in ('現場', '会場', '場所', '一人', '自分', '別室', '他所')
+                and not re.search('別|違|他|代理|想像|架空', location[1])
+                and current['memo'].startswith(location[1] + 'で')):
+            return earlier
     # Category and shared emotion alone do not link two days. The object of
     # both appraisals needs a second specific link to the earlier topic.
     for obj in re.findall(r'([一-龥々ァ-ヶー]{2,12})を', point):
@@ -315,6 +378,27 @@ def _shared_moment(first, before, memo, point, current, *, replace):
     elif not lead[1] and re.match('今日も|今朝も|今回も', point):
         today = (f'{point}うれしかったと伺って、'
                  f'{lead[2]}あとの「{point[:3]}」がEmlisの心に残りました。')
+    elif same and _ROUTINE.fullmatch(point[:pair.start()]):
+        # The writer was unsure about approaching someone. That does not
+        # establish who eventually spoke, let alone whether they made up.
+        # The two activities match; what differs is the writer's company.
+        activity = point.removesuffix('ことが')
+        if '誘う' in lead[2]:
+            today = f'{when}{lead[2]}あと、「{activity}」と伺って、Emlisもうれしくなりました。'
+        else:
+            ordinary = point[:pair.start()]
+            today = (f'{when}{activity}と伺いました。'
+                     f'{lead[2]}あとの「{ordinary}」、Emlisもうれしいです。')
+    elif _recognized_together(before, point):
+        # Hearing a difference and achieving a match are distinct joys.
+        # Retain the quality of the result when the writer described it.
+        activity = point.removesuffix('ことが')
+        how = re.search(r'を(ぴたりと|ぴったりと|ぴったり|きれいに|綺麗に|そっと)合わせられた$', activity)
+        if how:
+            today = (f'{when}{lead[2]}あと、{activity}と伺いました。'
+                     f'「{how[1]}」のひと言に、Emlisまで笑顔になりました。')
+        else:
+            today = f'{when}{lead[2]}あと、{activity}と伺って、Emlisもうれしくなりました。'
     else:
         today = f'{when}{lead[2]}あと、{point[:-1]}を、Emlisも一緒に喜びたいです。'
     if len(first + today) <= 125 and _checked(today, current):
@@ -359,18 +443,34 @@ def receive(text, source, request):
     words = memo + '\n' + action
     report_tail = (not source.get('past_user_records') and len(levels) == 1
                    and _SPEAKER_AFTER.fullmatch(memo))
-    if not (report_tail or _ROUTINE.search(words) or _PAUSE.search(words)):
+    listener = (not source.get('past_user_records') and not action and len(levels) == 1
+                and _LISTENER.fullmatch(memo))
+    if not (report_tail or listener or _ROUTINE.search(words) or _PAUSE.search(words)):
         return None
     visible = _top_level_text(text)
     authored = _top_level_text(memo)
     event = _top_level_text(action)
     if (not visible or not authored or event is None
-            or not (report_tail or _ROUTINE.search(authored + '\n' + event) or _PAUSE.search(authored + '\n' + event))):
+            or not (report_tail or listener or _ROUTINE.search(authored + '\n' + event) or _PAUSE.search(authored + '\n' + event))):
         return None
     # A self-contained denial immediately before the appraisal is evidence
     # about that relationship only. Leave every other qualification in place.
     denial = _DENIAL.search(authored)
     ungrounded = _overreach(visible, authored + '\n' + event, levels)
+    # If a short draft mentions only the shared activity in general,
+    # recover the writer's own object and verb, without dating the result.
+    if (not action and not source.get('past_user_records') and not denial and authored == memo
+            and levels == {'喜び': 'medium'} and memo.rstrip('。').count('。') == 1
+            and _ROUTINE.search(visible) and _TOGETHER.search(visible)
+            and not re.search('Emlis|[？?]', visible)):
+        focus = _point(memo)
+        lead = focus and _lead_in(memo, focus)
+        joint = lead and re.fullmatch(r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で'
+                                     r'([一-龥々ァ-ヶー]{2,12})を[一-龥々ぁ-ん]{2,10}たことが', focus)
+        # The draft can name the craft as a general topic yet omit
+        # what they actually did together. Check the shared clause.
+        if joint and joint[1] not in visible[_TOGETHER.search(visible).end():] and joint[1] not in lead[2]:
+            ungrounded = True
     # Two entries are observations at two points, not evidence of an
     # uninterrupted stretch or an end date for the earlier experience.
     past = source.get('past_user_records') or []
@@ -379,17 +479,24 @@ def receive(text, source, request):
              and not re.search('わけでは|わけじゃ|とは限|とは言|とは書|かもしれ|のではな|[？?]', visible)
              and re.search(r'緊張(?:感)?が[^。！？]{0,42}喜び(?:に|へと?)変わ(?:った|って|りました)', visible))
     if (len(past) == 1 and not action and _PAUSE.search(authored)
-            and re.search('(?:昨日|前日)まで(?:は|ずっと|いつも)', visible.partition('Emlis')[0])
-            and re.search('今日|今回|今朝', visible)
+            and (re.search('(?:昨日|前日)までの(?:一人|ひとり)で', visible.partition('Emlis')[0])
+                 or (re.search('(?:昨日|前日)まで(?:は|ずっと|いつも)', visible.partition('Emlis')[0])
+                     and re.search('今日|今回|今朝', visible)))
             and not re.search('(?:昨日|前日)まで', authored + ((past[0].get('original') or {}).get('memo') or ''))):
         ungrounded = True
-    # A faithful one-sentence draft can still omit a meaningful contrast.
+    # A faithful draft can still omit a meaningful contrast or describe
+    # the two occasions in the third person without the writer's "as usual".
     # Consider an explicit solo/shared pair, but never replace a good draft
     # unless both activities and the earlier source are independently verified.
     pause = None
     if (len(past) == 1 and not action and not denial and not request.brief_free_turn
             and levels == {'喜び': 'medium'} and authored == memo and visible == text
-            and not re.search('一人|ひとり|前は|先日|昨日|[？?]|Emlis', visible)):
+            and not re.search('前は|先日|[？?]|Emlis', visible)
+            and (not re.search('一人|ひとり|昨日', visible)
+                 or (not _ROUTINE.search(visible)
+                     and re.search('一人で|ひとりで', visible)
+                     and re.search('二人で|ふたりで', visible)
+                     and re.search(r'(?:綴ら|つづら|書か)れています。$', visible)))):
         pause = re.fullmatch(
             r'([一-龥々ァ-ヶー]{2,12}で(?:声をかける|誘う)のを(?:少し|ちょっと)?ためらった)。'
             r'(?:いつも|普段)(?:どおり|通り)(?:二人|ふたり)で[一-龥々ぁ-んァ-ヶー]{2,24}を'
@@ -413,7 +520,7 @@ def receive(text, source, request):
                 (_REPAIR.search(visible) and not re.search('わけでは|わけじゃ|ではない|じゃない|していない', visible))):
             return None
         safe = words.replace(denial[0], '。', 1)
-    elif not ungrounded and 'を聞' not in visible and not report_tail and not pause and not shift:
+    elif not ungrounded and 'を聞' not in visible and not report_tail and not listener and not pause and not shift:
         return None
     if (_UNSAFE_TEXT.search(safe.replace('「', '').replace('」', ''))
             or re.search('言い直|作り笑|無理に笑|苦笑|話だそう|本当は違|実は違|というのは|作り話|冗談|嫌がらせ|嘲笑|笑いもの|無理やり|いじめ|ふりを', words)):
@@ -432,6 +539,8 @@ def receive(text, source, request):
                    for k in ('created_at', 'category', 'emotions', 'emotion_details'))):
         return None
 
+    if listener and authored == memo:
+        return _listener_context(listener, visible, current)
     if report_tail and authored == memo and event == action and (report := _speaker_after(report_tail, visible, current)):
         return report
     if (not action and not past and len(levels) == 1 and authored == memo and visible == text

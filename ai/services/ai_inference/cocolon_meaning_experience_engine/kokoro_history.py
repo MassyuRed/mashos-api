@@ -120,6 +120,86 @@ def separate_action(material, candidate):
         return candidate
 
 
+def shared_joy_comparison(chart, material, candidate):
+    """Keep the writer's own moment and Emlis's response together, after the comparison."""
+    from .shared_joy import _ROUTINE, _earlier, _lead_in, _point
+
+    if (not material.writer_material_json or material.eius_context_json or material.eius_reread
+            or chart.get('previous_day_id') or not chart.get('source_id')
+            or 'Emlis' not in candidate.text):
+        return None
+    source = json.loads(material.material_json)
+    writer = json.loads(material.writer_material_json)
+    views = writer.get('records') or []
+    past = source.get('past_user_records') or []
+    current = source['current']
+    if (writer.get('source_context_version') != SOURCE_CONTEXT_VERSION or len(past) > 1
+            or [v.get('scope') for v in views] != ['CURRENT_INPUT'] + ['PAST_RECORD'] * len(past)
+            or any(source.get(k) for k in ('user_frame_feedback', 'response_purpose', 'current_answers',
+                                           'interpretation_corrections', 'prior_answers'))
+            or not source.get('current_input_id') or source['current_input_id'] == chart['source_id']
+            or not _bound_fields(current, views[0], ['memo']) or current.get('memo_action')
+            or current.get('emotions') != ['喜び']):
+        return None
+    before, now = (chart[key].get('喜び') for key in ('previous', 'current'))
+    if (before not in STRENGTH_SCORE or now not in STRENGTH_SCORE or before == now
+            or chart['previous'] != {'喜び': before} or chart['current'] != {'喜び': now}
+            or current.get('emotion_details') != [{'type': '喜び', 'strength': now}]):
+        return None
+    point = _point(current['memo'])
+    if not point or not point.endswith('ことが'):
+        return None
+    # A graph point alone supplies a selection, never a reason. Only date
+    # the earlier appraisal when the writer and chart read the very same row.
+    call = material.recipient_display_name_call
+    address = call + '、' if call and candidate.text.startswith(call + '、') else ''
+    body = candidate.text[len(address):].lstrip()
+    earlier = ''
+    if past:
+        old = past[0]['original']
+        if (past[0].get('input_id') != chart['source_id']
+                or old.get('emotion_details') != [{'type': '喜び', 'strength': before}]):
+            return None
+        at, then = (parse_iso_utc(row.get('created_at')) for row in (current, old))
+        if (not at or not then or then >= at
+                or (at.astimezone(JST).date() - then.astimezone(JST).date()).days != (0 if chart['same_day'] else 1)):
+            return None
+        earlier = _earlier(material, source, point, past[0], views[1])
+        if not earlier or not earlier.endswith('ことが'):
+            return None
+        first = f'以前は、{earlier}うれしかったんですね。'
+        if not body.startswith(first):
+            return None
+        body = body[len(first):]
+    elif material.eius_record_ids:
+        return None
+    else:
+        # Keep "today" tied to the writer's words. A chart timestamp is
+        # insufficient to date the event or to name yesterday's activity.
+        degree = {'weak': '少し', 'medium': '', 'strong': 'とても'}[now]
+        first = f'{point}、{degree}うれしかったんですね。'
+        if not body.startswith(first):
+            return None
+        lead = _lead_in(current['memo'], point)
+        if (lead and lead[1] in ('今日は', '今回は') and _ROUTINE.match(point)
+                and not re.search('日|朝|昼|夜|晩|時|先週|今週|前回|今回|翌|後で', point)):
+            body = f'{lead[1]}、{point}{degree}うれしかったと伺いました。' + body[len(first):]
+    if point.removesuffix('ことが') not in body.partition('Emlis')[0]:
+        return None
+    when = '同じ日の前の入力では' if chart['same_day'] else '前日は'
+    delta = STRENGTH_SCORE[before] - STRENGTH_SCORE[now]
+    steps = '一段' if abs(delta) == 1 else '二段'
+    direction = '強く' if delta > 0 else '弱く'
+    subject = earlier.removesuffix('ことが') + '喜びを、' if earlier else '喜びを'
+    opening = f'{when}、{subject}今回より{steps}{direction}記録していましたね。'
+    if address:
+        opening = address + '\n' + opening
+    try:
+        return validate_reply(replace(candidate, text=opening + body), material, check_initial_availability=True).text
+    except NaturalReplyError:
+        return None
+
+
 def dated_concern(evidence, chart, material, candidate):
     """Reword only the optional display. Never replace the base or its guards."""
     if (not material.writer_material_json or material.eius_context_json or material.eius_reread

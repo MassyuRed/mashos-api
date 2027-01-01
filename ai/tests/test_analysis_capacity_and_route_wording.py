@@ -88,7 +88,7 @@ def test_decision_and_theme_limit_reach_the_map_separately(choice_sql_source, mo
     sql_script(choice_sql_source, '20261121194000_deep_insight_question_by_id.sql')
     note = '私は先輩から発表会の司会を頼まれた。' + step[:-1] + 'てから断った。'
     body = THEME_EDITING_FORMS['仕事・学び', 'mentor', 'boundary']
-    assert 'としたら' in body
+    assert body == 'どこまでなら無理なく手伝えそうですか？'
     saved, _, _ = _save_deep_answers(
         choice_sql_source, monkeypatch, quote='断った', record_text=note,
         record_target='先輩から発表会の司会を頼まれ、' + step + 'あと、断る決め手になったのは何でしたか？',

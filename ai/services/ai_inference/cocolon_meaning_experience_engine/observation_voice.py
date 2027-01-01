@@ -1417,7 +1417,7 @@ def respectful_observation(text, request, *, initial):
             'current_answers', 'past_user_records', 'interpretation_corrections', 'user_frame_feedback')):
         from .initial_observation_scope import receive_initial_scope
 
-        received = receive_initial_scope(current, text) or separate_concern(current, text)
+        received = receive_initial_scope(current, text, request=request) or separate_concern(current, text)
         if received:
             return received
     if initial and unresolved_wish(source):
