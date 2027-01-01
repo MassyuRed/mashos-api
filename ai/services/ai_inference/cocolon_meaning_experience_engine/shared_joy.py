@@ -117,25 +117,28 @@ def _listener_context(report, draft, current):
         activity = re.fullmatch(r'(.+た)(?:の|こと)が(?:うれし|嬉し)かった', story)
         if not activity:
             return None
-        compared = re.search(r'(?:同じ(?:くらい|ぐらい|ほど|程度)|それ以上|負けないくらい)[^。]{0,22}(?:嬉し|うれし|喜び)', attributed)
-        transferred = re.search(re.escape(activity[1]) + r'(?:の|こと)[をが]、?(?:あなた|ご自身)[がはも]、?'
-                                r'(?:とても|すごく)?(?:嬉し|うれし|喜ん)', attributed)
-        levels = {item['type']: item['strength'] for item in current['emotion_details']}
-        if not (compared or transferred or _overreach(attributed, current['memo'], levels)):
+        # Only retain a draft that actually binds both appraisals.
+        # The speaker's experience must precede the listener's own joy.
+        first, boundary, second = attributed.partition('ご自身は')
+        if (boundary and who in first and activity[1] in first
+                and re.search('うれし|嬉し|喜', first)
+                and re.fullmatch(r'、?そのお?話を聞けた(?:こと|の)が、?(?:うれし|嬉し)かった(?:ん|の)ですね。?', second)
+                and not re.search('同じくらい|それ以上|とても|すごく', first)):
             return None
         return _checked(f'{who}は{activity[1]}ことを喜んでいて、ご自身は{report["joy"]}のがうれしかったんですね。'
                         'そう伺って、Emlisも笑顔になりました。', current)
-    # A relative looking forward to an activity has not reported
-    # taking part in it. Preserve that time direction independently
-    # of whether the draft speculates about the listener.
-    expectation_lost = story.endswith('楽しみだ') and not re.search('楽しみ|心待ち|待ち遠し', attributed)
-    # Examine what is predicated of the listener. The relative's words
-    # may contain the very same feeling and must not trigger this check.
-    listener_clauses = re.findall(
-        r'(?:聞[いかくけ]|耳に|伝わ|その場|言葉が|あなた(?:自身)?|ご自身)([^。！？]{0,72})', attributed)
-    if not expectation_lost and not any(
-            _MIND.search(clause) or re.search('温か|あたたか|心地よ|残念', clause)
-            for clause in listener_clauses):
+    # Both the speaker's account and the listener's circumstance
+    # must survive. Only the first has an explicit feeling. Checking
+    # only for a cue such as "heard" would miss guesses in a new sentence.
+    reported, *rest = [line for line in re.split(r'[。！？\n]+', attributed) if line.strip()] or ['']
+    hearing = r'(?:聞[いかくけ]|耳に|伺[いうっ])' if report['heard'] else r'その場に(?:は)?(?:いな|いらっしゃらな|おられな)'
+    mark = re.search(hearing, reported)
+    feeling = '楽しみ|心待ち|待ち遠し' if story.endswith('楽しみだ') else '嬉し|うれし|喜'
+    account_parts = [reported[mark.end():]] if mark else []
+    account_parts.extend(rest)
+    if (who in reported and re.search(feeling, reported) and re.search(hearing, attributed)
+            and not any(_MIND.search(part) or re.search('温か|あたたか|残念', part)
+                        for part in account_parts)):
         return None
     account = f'{who}が、{story}と{report["said"]}んですね。'
     circumstance = report['heard'] or 'その場にいなかった'

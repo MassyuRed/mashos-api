@@ -92,3 +92,16 @@ def test_tentative_language_does_not_ground_the_listeners_emotion(feeling):
     result = respectful_observation(draft, diary(memo), initial=True)
     assert feeling not in result and '楽しみだ' in result and '玄関でその話を聞いた' in result
     assert respectful_observation(reported, diary(memo), initial=True) == reported
+
+
+@pytest.mark.parametrize('ending', [
+    'その姿を思い浮かべて幸せな気持ちになったんですね。',
+    '誰かの言葉を受け取れたことが、喜びとして伝わります。',
+])
+def test_another_sentence_cannot_supply_a_feeling_to_the_listener(ending):
+    memo = '弟が二人で散歩できたことがうれしかったと話していた。私はその場にいなかった。'
+    heard = '弟さんが二人で散歩できたことを喜んでいたんですね。'
+    body = respectful_observation(heard + ending, diary(memo), initial=True)
+    assert 'その場にいなかった' in body and ending not in body
+    faithful = heard + 'ご自身はその場にいなかったのですね。'
+    assert respectful_observation(faithful, diary(memo), initial=True) == faithful
