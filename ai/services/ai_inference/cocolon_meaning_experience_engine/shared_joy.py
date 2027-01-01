@@ -419,6 +419,44 @@ def _asserts_initiation(text):
                      r'(?:の|ん)です(?:ね|よね)(?=。|$)', text)
 
 
+def _joint_focus(lead, point, action, *, comparison=False):
+    """Return to the result the writer named, not to the act of telling us."""
+    activity = point.removesuffix('ことが')
+    # Only the hesitation has a date. Keep that sentence independent.
+    if comparison and not lead[1]:
+        opening = f'今回は、{lead[2]}あと、'
+    else:
+        opening = f'{lead[0]}んですね。'
+    # Bind a detail to its whole completed predicate. "最後まで読めずに
+    # 終わった" does not license celebrating "最後まで".
+    detail = re.fullmatch(r'[^を]{1,16}を(最後まで|ゆっくり|じっくり|思いきり|思いっきり|'
+                          r'ぴたりと|ぴったりと|きれいに|綺麗に)'
+                          r'(?:読めた|聴けた|見られた|歌えた|演奏できた|合わせられた|走れた|泳げた|'
+                          r'歩けた|楽しめた|続けられた|作れた|描けた|織れた|編めた|仕上げられた)', action)
+    predicate = action.partition('を')[2]
+    if detail or predicate in ('楽しめた', '続けられた', 'やり遂げられた'):
+        word = detail[1] if detail else predicate
+        return f'{opening}{activity}と伺って、Emlisは「{word}」のところでうれしくなりました。'
+    # An instrument alone says nothing about its sound. Carrying it or
+    # seeing it is not playing it. Never assert harmony or a performance.
+    if re.fullmatch(r'[一-龥々ァ-ヶー]{1,16}を(?:歌えた|演奏できた)'
+                    r'|(?:ピアノ|琴|箏|ギター|バイオリン|ヴァイオリン|三味線)を弾けた'
+                    r'|(?:笛|横笛|縦笛|フルート|リコーダー|トランペット)を吹けた', action):
+        sound = '歌声' if predicate == '歌えた' else '音'
+        return f'{opening}{activity}ときの{sound}を思い浮かべると、Emlisまでうれしくなります。'
+    if comparison:
+        return f'{opening}{activity}こと、Emlisもうれしいです。'
+    if not lead[1]:
+        # Whether the writer issued the invitation remains open.
+        if '誘う' in lead[2]:
+            return f'{lead[0]}あとの「{activity}」という喜びが、Emlisにも伝わってきました。'
+        making = {'作れた': '作る', 'つくれた': 'つくる', '描けた': '描く', '組み立てられた': '組み立てる'}
+        if predicate in making:
+            return (f'{point}、うれしかったんですね。{lead[0]}あとに、'
+                    f'一緒に{making[predicate]}時間が持てたこと、Emlisもうれしいです。')
+    return f'{opening}「{activity}」と伺って、Emlisも一緒に喜んでいます。'
+
+
 def _shared_after_pause(memo, point, degree, feeling, current):
     """Keep the writer's two clauses. Do not supply an invitation or a cause."""
     lead = _lead_in(memo, point)
@@ -433,16 +471,8 @@ def _shared_after_pause(memo, point, degree, feeling, current):
     if degree:
         response = (f'{feeling}{lead[0]}と伺って、'
                     f'「{activity[1]}」という言葉がEmlisの心に残りました。')
-    elif '誘う' in lead[2] and not lead[1]:
-        # The invitation itself is open. What *is* known is the eventual
-        # shared activity. Let it complete the thought in a single breath.
-        response = (f'{lead[0]}あとの「{point.removesuffix("ことが")}」という喜びが、'
-                    'Emlisにも伝わってきました。')
     else:
-        # A date on the hesitation must stay there. The writer has not
-        # necessarily dated the outcome or said how the other person felt.
-        response = (f'{lead[0]}んですね。{point.removesuffix("ことが")}喜びを、'
-                    'こうして聞かせていただけて、Emlisもうれしいです。')
+        response = _joint_focus(lead, point, activity[2])
     return _checked(response, current)
 
 
@@ -482,6 +512,11 @@ def _shared_moment(first, before, memo, point, current, *, replace):
         # establish who eventually spoke, let alone whether they made up.
         # The two activities match; what differs is the writer's company.
         activity = point.removesuffix('ことが')
+        if memo.rstrip('。').count('。') == 1 and '誘う' not in lead[2]:
+            action = activity[pair.end():]
+            focused = _joint_focus(lead, point, action, comparison=True)
+            if focused and len(first + focused) <= 125 and _checked(focused, current):
+                return first + focused
         if '誘う' in lead[2]:
             today = f'{when}{lead[2]}あと、「{activity}」と伺って、Emlisもうれしくなりました。'
         elif not replace:
@@ -600,6 +635,15 @@ def receive(text, source, request):
             # The selected category describes the entry, not the venue.
             # Check the complete place with its locative particle.
             place = re.match(r'[一-龥々ァ-ヶー]{2,12}で', lead[2])
+            # The entry category need not be an ongoing pursuit. Remove
+            # that embellishment and independently recheck an undated
+            # comparison if the two records actually support it.
+            if (place and visible == text and any(
+                    isinstance(label, str) and label and label not in authored
+                    and re.search(re.escape(label) + r'(?:で|として)(?:取り組んで|続けて|楽しんで)い[るた]'
+                                  + re.escape(place[0][:-1]) + r'(?:の|で|に|は|を)', account)
+                    for label in current.get('category') or [])):
+                allow_current_only = ungrounded = True
             if (place and visible == text and any(
                     isinstance(label, str) and label and label + 'の' + place[0] in account
                     and label + 'の' + place[0] not in authored
@@ -775,7 +819,10 @@ def receive(text, source, request):
             lead = f'{pause[1]}のを{pause[2] or ""}ためらって、{invite[1]}にご自身から{invite[2]}と誘ったんですね。'
             if checked := _checked(lead + f'{point}、{degree}うれしかったと伺って、Emlisもうれしいです。', current):
                 return checked
-    if not action and (not past or allow_current_only) and authored == memo:
+    # When a single prior failed to match the activity, receive the same
+    # present experience as in the absence of that comparison.
+    if (not action and authored == memo and
+            (not past or allow_current_only or (len(past) == 1 and levels == {'喜び': 'medium'}))):
         if response := _shared_after_pause(memo, point, degree, feeling, current):
             return response
     if shared := _ROUTINE.search(point):

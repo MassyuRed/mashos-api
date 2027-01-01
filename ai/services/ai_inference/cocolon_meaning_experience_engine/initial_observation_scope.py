@@ -47,6 +47,20 @@ _SHARED_WISH = re.compile(
     r'(?:[一-龥々ァ-ヶー]{2,10}できたら|(?P<place>(?:(?!は|が|を|に|と|で)[一-龥々ぁ-んァ-ヶー]){1,16})に行けたら)[、，]?(?:うれしい|嬉しい))(?:です)?。\s*'
     r'(?:まだ)?(?P<topic>出演|参加|出場|開催|出展|公演|日程|予定|行く日|出かける日)[はが](?:まだ)?'
     r'(?P<state>決まっていない|決まっていません|未定(?:です)?)')
+# A shared wish can coexist with a personal choice the writer has not
+# made. Neither an invitation nor a feeling of hesitation follows from it.
+_POSSIBLE_ACTIVITY = (
+    rf'(?P<wish>(?:また)?(?:{_TOGETHER}(?:{_USUAL})?|{_USUAL}{_TOGETHER})'
+    r'(?:[一-龥々ァ-ヶー]{2,12}できたら|(?P<place>[一-龥々ァ-ヶー]{1,14})に行けたら|'
+    r'[一-龥々ァ-ヶー]{1,14}[をが](?:指せ|観られ|見られ|作れ|読め|弾け|歌え|描け|楽しめ|食べられ)たら)'
+    r'[、，]?(?:うれしい|嬉しい))(?:です)?')
+_OPEN_INVITATION = re.compile(
+    _POSSIBLE_ACTIVITY + r'。\s*'
+    r'(?:まだ)?(?P<topic>(?:声を(?:かける|掛ける)|誘う|連絡する)か(?:どうか)?)(?:は|を)?(?:まだ)?'
+    r'(?P<state>決めていない|決めていません|未定(?:です)?)')
+_HEARD_WISH = re.compile(
+    r'(?P<who>父|母|兄|姉|弟|妹|娘|息子)が「' + _POSSIBLE_ACTIVITY + r'」と(?:言った|話した|言っていた)。'
+    r'(?:私|わたし|僕)はその言葉が(?P<degree>少し|ちょっと|とても)?(?:うれし|嬉し)かった(?:です)?')
 _ASSUMED_OUTCOME = re.compile(
     r'パートナー|相棒|友人|友達|親友|恋人|仲間|夫婦|ご家族|ご夫妻|絆|お二人の関係|'
     r'(?:大切|大事|特別|かけがえのない|仲良し)(?:な|にしている)?(?:お?相手|人|方)|'
@@ -55,17 +69,57 @@ _ASSUMED_OUTCOME = re.compile(
     r'決まりました|決まった|できた(?:こと|んです|のです)|うれしかった|嬉しかった|楽しみですね')
 
 
+def _receive_heard_wish(pair, current, text, request):
+    """The quoted wish belongs to the speaker. The joy is the writer's."""
+    from .diary_attribution import _kinship
+    from .diary_attention import _source_fields
+    from .diary_follow import _checked, _RESERVED
+
+    if (not request or not request.writer_material_json or not request.polite_observation
+            or request.eius_reread or request.eius_context_json or request.eius_record_ids
+            or _RESERVED.search(pair['wish'])):
+        return None
+    if request.account_scope:
+        # A direct quotation can select the speaker-aware diary prompt.
+        # Recheck its original single-source admission before responding.
+        from .diary_accounts import project
+        if not request.diary_attention or not project(request):
+            return None
+    writer = json.loads(request.writer_material_json)
+    if _source_fields(writer) != ({'memo': current['memo']}, ['喜び']):
+        return None
+    meta = writer['records'][0]['metadata']
+    if any(meta.get(k) != current.get(k) for k in ('created_at', 'category', 'emotions', 'emotion_details')):
+        return None
+    levels = [d.get('strength') for d in current.get('emotion_details') or () if d.get('type') == '喜び']
+    if len(levels) != 1 or levels[0] not in ('weak', 'medium', 'strong'):
+        return None
+    degree = pair['degree'] or {'weak': '少し', 'medium': '', 'strong': 'とても'}[levels[0]]
+    who = _kinship(pair['who'])
+    if (who in text and pair['wish'] in text and 'その言葉' in text
+            and (degree or not re.search('とても|すごく|少し|ちょっと', text))
+            and degree + 'うれしかった' in text and 'くださ' not in text):
+        return None
+    return _checked(f'{who}の「{pair["wish"]}」という言葉が、{degree}うれしかったんですね。', current)
+
+
 def _receive_shared_wish(pair, current, text, request):
     from .diary_attention import _source_fields
     from .diary_follow import _RESERVED
 
+    invitation = pair.re is _OPEN_INVITATION
+    if invitation and (not re.search(r'迷|ためら|揺れ|葛藤|悩|緊張|不安|勇気|慎重|楽しんでいた|ください|てみて|ましょう|ほうが', text)
+                       and not _ASSUMED_OUTCOME.search(text)
+                       and pair['wish'] in text and pair['topic'] in text
+                       and re.search(r'未定|決めて(?:い)?(?:ない|いません)', text)):
+        return None
     # The selection does not establish either an outcome or who the other
     # person is. Leave a faithful conditional reading intact.
     if (not request or not request.writer_material_json or not request.polite_observation
             or request.eius_reread or request.eius_context_json or request.eius_record_ids or request.account_scope
             or (pair['topic'].endswith('日') and not pair['place'])
             or _RESERVED.search(pair[0])
-            or (not _ASSUMED_OUTCOME.search(text) and pair['topic'] in text
+            or (not invitation and not _ASSUMED_OUTCOME.search(text) and pair['topic'] in text
                 and not re.search(r'したい|なりたい|してほしい|しようと|しなくては', text)
                 and re.search(r'未定|決まって(?:い)?(?:ない|いません)|決まらず', text)
                 and (not pair['place'] or pair['place'] in text)
@@ -97,13 +151,23 @@ def _receive_shared_wish(pair, current, text, request):
                 or claims[0].get('field') != fields[0].get('field')):
             return None
         reading = claims[0].get('reading') or {}
-        if (reading.get('actor') != 'UNSPECIFIED' or reading.get('time') != 'current_input'
+        if invitation:
+            if not (reading.get('actor') in ('UNSPECIFIED', 'SELF') and reading.get('time') == 'current_input'
+                    and reading.get('predicate') == '決める' and reading.get('result') == 'NOT_YET'
+                    and reading.get('polarity') == 'negative' and reading.get('modality') == 'fact'
+                    and reading.get('arguments') in ([['は', pair['topic']]], [['を', pair['topic']]])):
+                return None
+        elif (reading.get('actor') != 'UNSPECIFIED' or reading.get('time') != 'current_input'
                 or reading.get('result') != 'NOT_YET' or reading.get('predicate') != '決まる'
                 or reading.get('polarity') != 'negative' or reading.get('modality') != 'fact'
                 or reading.get('arguments') not in ([['は', pair['topic']]], [['が', pair['topic']]])):
             return None
     elif _source_fields(writer) != ({'memo': current['memo']}, ['喜び']):
         return None
+    if invitation:
+        state = '未定な' if pair['state'].startswith('未定') else '決めていない'
+        return (f'「{pair["wish"]}」というお気持ち、Emlisにも伝わってきました。'
+                f'{pair["topic"]}は、まだ{state}んですね。')
     state = '未定な' if pair['state'].startswith('未定') else '決まっていない'
     if pair['place']:
         return (f'{pair["topic"]}はまだ{state}んですね。'
@@ -177,7 +241,9 @@ def receive_initial_scope(current, text, *, request=None):
     emotions = current.get('emotions')
     if not memo or not visible or not emotions:
         return None
-    if not action and emotions == ['喜び'] and (pair := _SHARED_WISH.fullmatch(memo)):
+    if not action and emotions == ['喜び'] and (heard := _HEARD_WISH.fullmatch(memo)):
+        return _receive_heard_wish(heard, current, text, request)
+    if not action and emotions == ['喜び'] and (pair := _SHARED_WISH.fullmatch(memo) or _OPEN_INVITATION.fullmatch(memo)):
         return _receive_shared_wish(pair, current, text, request)
     if not action and emotions == ['悲しみ']:
         notice = _notice_reception(memo, visible)

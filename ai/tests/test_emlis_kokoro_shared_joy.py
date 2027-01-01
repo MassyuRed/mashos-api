@@ -46,8 +46,8 @@ _CUP_DRAFT = ("趣味の工房での出来事について、大切にされて�
     ("premium", _CUP, "工房で練習した。一人で湯のみを作れたことがうれしかった。", _CUP_DRAFT,
      # Hiding the optional earlier comparison must not leave yesterday or
      # the invented category label in the independently saved observation.
-     "工房で声をかけるのを少しためらったんですね。いつもどおり二人で湯のみを作れた喜びを、"
-     "こうして聞かせていただけて、Emlisもうれしいです。",
+     "いつもどおり二人で湯のみを作れたことが、うれしかったんですね。"
+     "工房で声をかけるのを少しためらったあとに、一緒に作る時間が持てたこと、Emlisもうれしいです。",
      "前日は、一人で湯のみを作れた喜びを、今回より一段強く記録していましたね。"
      "今回は、工房で声をかけるのを少しためらったんですね。いつもどおり二人で湯のみを作れたことがうれしかったと伺って、Emlisも笑顔になりました。"),
 ], ids=["graph", "history", "loose-graph", "loose-history"])
