@@ -193,3 +193,16 @@ def test_unconfirmed_answer_keeps_possibility_and_open_check():
     body = long_entry.preserve_distinction(r, 'もう来られないのですね。')
     assert '来られないかもしれない' in body and 'まだ聞いていない' in body
     assert '皆の顔を見るところまでが好き' in body
+
+
+@pytest.mark.parametrize('description, link', [
+    ('数年後もここに来る', 'そんなふうに、自然に思い描けたことがうれしいのですね。'),
+    ('あの人にもう「聞いて」と報告できない', 'そんな思いが心に残っているのですね。'),
+    ('作った器をお客さまにお渡しする', 'その一連の流れが好きなのですね。'),
+])
+def test_fragment_and_continuation_share_one_polite_sentence(description, link):
+    from cocolon_meaning_experience_engine.observation_voice import _linked_reflection
+    assert _linked_reflection(description+'。'+link) == description+'、'+link
+    assert _linked_reflection(description+'。\n'+link) is None
+    assert _linked_reflection('「'+description+'。'+link+'」') is None
+    assert _linked_reflection(description+'。次はどうしますか？') is None

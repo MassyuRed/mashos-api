@@ -110,8 +110,8 @@ def _possibility(answer, mood):
     wish = ''
     if point and not re.search(r'私(?!の)|僕|俺|わたし|自分以外|彼|友人|先生|母|父|本人|さんは|他の人',point[1]):
         wish = point[1].replace('私の','ご自身の')+'なのですね。'
-    return (wish + f'{possible}と思ったときに、{m[2]}くなったのですね。'
-            + m[3][:-3] + 'ないのですね。')
+    return (wish + m[3][:-3] + 'ない中で、'
+            + f'{possible}と思うと、{m[2]}い気持ちになったのですね。')
 
 
 def _answers(rows):
@@ -169,7 +169,7 @@ def preserve_distinction(request, polite):
     answer = rows[0]['text']
     # Avoid ambiguous "ご自身" for both people or a presupposed positive
     # feeling when a different actor performed the work being discussed.
-    if 'かもしれないと思ったら' in answer and 'まだ' not in polite:
+    if 'かもしれないと思ったら' in answer and not re.search(r'まだ(?:確認して|聞いて|わかって|分かって)', polite):
         return recover(request)
     actor = re.search(r'([^。！？、\s]{1,10})(?:自身|本人)が', answer)
     if (actor and '本当は' in answer

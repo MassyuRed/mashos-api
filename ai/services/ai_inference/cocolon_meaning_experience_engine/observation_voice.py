@@ -1197,6 +1197,35 @@ def _history_opening(text, source, request):
         return opening + '。'
 
 
+def _linked_reflection(text):
+    """Join a plain description to its own polite continuation, never a quotation.
+
+    Only change punctuation in a single paragraph. The following clause
+    must refer back explicitly, with no new speaker or reversals.
+    """
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    visible = _top_level_text(text)
+    if not visible:
+        return None
+    changes = []
+    for part in _SENTENCE.finditer(visible):
+        end = part.end()
+        if not re.match(r'。(?:そんな(?:ふうに、|風に、|思い[をがはも]|気持ち[をがはも])|その一連の)', visible[end:]):
+            continue
+        line = part[0].strip()
+        if (not re.search(r'(?:する|来る|いる|できない|出来ない|ない|した|いた|なった)$', line)
+                or len(line) > 100 or re.search(r'です|ます|でしょう|らしい|なさい|命令|べき|Emlis|[?？]', line)):
+            continue
+        changes.append(end)
+    if not changes:
+        return None
+    chars = list(text)
+    for end in changes:
+        chars[end] = '、'
+    return polite_text(''.join(chars))
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -1213,6 +1242,8 @@ def respectful_observation(text, request, *, initial):
             return _source_reception(source)
         text = unbound_perception(text, current)
     polite = polite_text(text)
+    if not polite and (getattr(request, 'long_entry', False) or source.get('current_answers')):
+        polite = _linked_reflection(text)
     from .commitment_review import receive_review
     from .observation_focus import receive_short_record
     from .accepted_request import receive as receive_request
