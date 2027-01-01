@@ -196,6 +196,8 @@ def test_unconfirmed_answer_keeps_possibility_and_open_check():
 
 
 @pytest.mark.parametrize('description, link', [
+    ('数年後に同じ窓口へ行く', 'そんな当たり前の日常がうれしいのですね。'),
+    ('雪を踏みしめながら歩く', 'そんな静かな帰り道を大切にしているのですね。'),
     ('言葉が次の言葉を呼んでいく', 'そんな人の輪に、心を動かされたのですね。'),
     ('みんなで声を重ねていく', 'そんな夕方の時間が嬉しかったのですね。'),
     ('支えてくれた人の言葉', 'そんな言葉に背中を押されたのですね。'),
@@ -209,3 +211,15 @@ def test_fragment_and_continuation_share_one_polite_sentence(description, link):
     assert _linked_reflection(description+'。\n'+link) is None
     assert _linked_reflection('「'+description+'。'+link+'」') is None
     assert _linked_reflection(description+'。次はどうしますか？') is None
+
+
+@pytest.mark.parametrize("body", [
+    "来年も歩く。そんなことはないのですね。",
+    "今すぐ行きなさい。そんな返事がつらかったのですね。",
+    "去年と同じ道を歩く。そう思ったのでしょうか。",
+    "山を歩く。そんな時間は大切。次の日は海ですね。",
+    "去年も歩きました。そんな一日が喜びだったのですね。",
+])
+def test_no_join_across_commands_negation_or_separate_sentences(body):
+    from cocolon_meaning_experience_engine.observation_voice import _linked_reflection
+    assert _linked_reflection(body) is None

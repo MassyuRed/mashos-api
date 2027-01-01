@@ -1211,14 +1211,19 @@ def _linked_reflection(text):
     changes = []
     for part in _SENTENCE.finditer(visible):
         end = part.end()
-        # Refer back within the same sentence pair, not across a change
-        # of speaker or a paragraph. Noun descriptions may be longer than
-        # the anaphor ("そんな山の上の景色が…").
-        if not re.match(r'。(?:そんな(?:ふうに、|風に、|[ぁ-んァ-ヶ一-鿿々ー]{1,25}(?:が|は|を|も|に|へ|で|こそ))|その一連の)', visible[end:]):
+        # A demonstrative must introduce the very next clause. Require
+        # that clause to be polite by itself and keep quotation boundaries.
+        # Do not guess from a dictionary of scene-specific verb endings.
+        following = _SENTENCE.match(visible, end + 1)
+        if (visible[end:end+1] != '。' or not following
+                or not re.match(r'(?:そんな(?:ふうに|風に|[ぁ-んァ-ヶ一-鿿々ー]{1,25}(?:が|は|を|も|に|へ|で|こそ))|その一連の)', following[0])
+                or not _POLITE.search(following[0].rstrip())):
             continue
         line = part[0].strip()
-        if (not re.search(r'(?:する|来る|いる|できない|出来ない|ない|した|いた|なった|[てで](?:いく|くる|ゆく)|言葉|姿|瞬間|風景|光景|時間|ひととき)$', line)
-                or len(line) > 100 or re.search(r'です|ます|でしょう|らしい|なさい|命令|べき|Emlis|[?？]', line)):
+        if (not 3 <= len(line) <= 100 or _POLITE.search(line)
+                or re.search(r'(?:なさい|ください|しろ|せよ|すべき|だろう|とのこと|と聞いた|らしい|です|ます|でしょう|という話)$|命令|Emlis|[?？]', line)
+                or not re.search(r'[ぁ-んァ-ヶ一-鿿々ー]$',line)
+                or re.search(r'そんな(?:ことはない|はずはない|わけでは|ふうには|風には)', following[0])):
             continue
         changes.append(end)
     if not changes:
