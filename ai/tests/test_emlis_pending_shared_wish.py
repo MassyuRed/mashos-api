@@ -74,3 +74,35 @@ def test_not_yet_is_the_only_established_fact():
     assert response() == DRAFT
     reading.update(arguments=[['は', '出演']], result='COMPLETED')
     assert response() == DRAFT
+
+
+@pytest.mark.parametrize('draft', [
+    '予定はまだ決まっていませんが、大切な人と映画館に行けたらうれしいのですね。',
+    '映画館に行けたらうれしいという穏やかな喜びですね。予定は未定なんですね。',
+    '映画館に行けたことがうれしかったんですね。',
+    '予定は未定でも、映画館に行けたらと想像するだけで心が弾みますね。',
+])
+def test_unsettled_outing_keeps_the_wish_without_inventing_a_relationship(draft):
+    wish = 'ふたりで映画館に行けたらうれしい'
+    req = diary(wish + '。まだ予定は決まっていない。')
+    body = respectful_observation(draft, req, initial=True)
+    assert wish in body and '予定はまだ決まっていない' in body
+    assert 'Emlis' in body and all(s not in body for s in ('大切な人', '穏やか', '心が弾', '行けたこと'))
+    original = '予定はまだ未定で、ふたりで映画館に行けたらうれしいんですね。'
+    assert respectful_observation(original, req, initial=True) == original
+
+
+@pytest.mark.parametrize('memo', [
+    '妹が「二人で映画館に行けたらうれしい」と言った。まだ予定は決まっていない。',
+    '二人で映画館に行けたらうれしい。もう予定は決まった。',
+    '二人で映画館に行けたらうれしい。予定は未定。これは私の話ではない。',
+])
+def test_outing_preserves_speaker_and_actual_outcome(memo):
+    assert respectful_observation(DRAFT, diary(memo), initial=True) == DRAFT
+
+
+def test_outing_with_mixed_script_does_not_label_the_companion():
+    memo = 'ふたりで秋祭りに行けたらうれしい。まだ予定は決まっていない。'
+    body = respectful_observation('大切な人と秋祭りに行けたらと心が弾むのですね。', diary(memo), initial=True)
+    assert 'ふたりで秋祭りに行けたらうれしい' in body and '予定はまだ決まっていない' in body
+    assert '大切な人' not in body and '心が弾む' not in body

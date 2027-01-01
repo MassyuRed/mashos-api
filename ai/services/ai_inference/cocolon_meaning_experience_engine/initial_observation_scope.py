@@ -44,12 +44,14 @@ _TOGETHER = r'(?:二人で|ふたりで|一緒に|いっしょに)'
 _USUAL = r'(?:いつも|普段|ふだん)(?:どおり|通り)(?:に)?'
 _SHARED_WISH = re.compile(
     rf'(?P<wish>(?:{_TOGETHER}(?:{_USUAL})?|{_USUAL}{_TOGETHER})'
-    r'[一-龥々ァ-ヶー]{2,10}できたら[、，]?(?:うれしい|嬉しい))(?:です)?。\s*'
+    r'(?:[一-龥々ァ-ヶー]{2,10}できたら|(?P<place>(?:(?!は|が|を|に|と|で)[一-龥々ぁ-んァ-ヶー]){1,16})に行けたら)[、，]?(?:うれしい|嬉しい))(?:です)?。\s*'
     r'(?:まだ)?(?P<topic>出演|参加|出場|開催|出展|公演|日程|予定)[はが](?:まだ)?'
     r'(?P<state>決まっていない|決まっていません|未定(?:です)?)')
 _ASSUMED_OUTCOME = re.compile(
     r'パートナー|相棒|友人|友達|親友|恋人|仲間|夫婦|ご家族|ご夫妻|絆|お二人の関係|'
     r'(?:大切|大事|特別|かけがえのない|仲良し)(?:な|にしている)?(?:お?相手|人|方)|'
+    r'心が弾|胸が躍|穏やかな喜び|温か(?:い|な)(?:喜び|願い)|想像する時間|'
+    r'(?:会え|行け|出かけ)(?:たんです|たのです|たことが|ました)|お待ちして|'
     r'決まりました|決まった|できた(?:こと|んです|のです)|うれしかった|嬉しかった|楽しみですね')
 
 
@@ -65,7 +67,8 @@ def _receive_shared_wish(pair, current, text, request):
             or (not _ASSUMED_OUTCOME.search(text) and pair['topic'] in text
                 and not re.search(r'したい|なりたい|してほしい|しようと|しなくては', text)
                 and re.search(r'未定|決まって(?:い)?(?:ない|いません)|決まらず', text)
-                and re.search(r'できたら|できれば|できるといい|願|希望', text))):
+                and (not pair['place'] or pair['place'] in text)
+                and re.search(r'行けたら|行ければ|行けるといい|できたら|できれば|できるといい|願|希望', text))):
         return None
     writer = json.loads(request.writer_material_json)
     records = writer.get('records') or []
@@ -101,6 +104,9 @@ def _receive_shared_wish(pair, current, text, request):
     elif _source_fields(writer) != ({'memo': current['memo']}, ['喜び']):
         return None
     state = '未定な' if pair['state'].startswith('未定') else '決まっていない'
+    if pair['place']:
+        return (f'{pair["topic"]}はまだ{state}んですね。'
+                f'「{pair["wish"]}」という言葉が、Emlisの心に残りました。')
     return (f'{pair["topic"]}はまだ{state}んですね。'
             f'「{pair["wish"]}」という今の願いが、Emlisにも伝わってきました。')
 

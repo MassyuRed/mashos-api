@@ -2041,6 +2041,10 @@ async def map_status(user_id, *, retained_read=False):
         skip_reason = NO_ACCEPTED_MAP_STRUCTURE if analysis_unavailable else 'analysis_saved_map_unavailable'
         if disproven:
             skip_reason = INSUFFICIENT_MAP_INPUT
+    if refresh_status == INSUFFICIENT_MAP_INPUT:
+        if row is None and not analysis_unavailable:
+            skip_reason = INSUFFICIENT_MAP_INPUT
+        refresh_status = None
     capacity_exceeded = refresh_status == MAP_HISTORY_CAPACITY_EXCEEDED
     if refresh_status == NO_ACCEPTED_MAP_STRUCTURE:
         refresh_status = 'failed' if row is None else None
@@ -2150,6 +2154,14 @@ async def map_refresh_status(user_id, *, for_automatic_refresh=False, include_an
         row = rows[0] if rows else None
         if row and row.get('job_type') == 'myprofile_latest_refresh_v1':
             status = row.get('status')
+            if status == 'done' and include_reason:
+                # Only a positive result for the exact job, consent and complete
+                # current snapshot may avoid a new read. No journal data here.
+                current = await _rpc('analysis_map_shortfall_current', {'p_user_id': owner})
+                if type(current) is not bool:
+                    raise ValueError
+                if current:
+                    return INSUFFICIENT_MAP_INPUT
             if status == 'failed':
                 reason = row.get('last_error')
                 if include_analysis_outcome and reason in (NO_ACCEPTED_MAP_STRUCTURE, MAP_HISTORY_CAPACITY_EXCEEDED):
@@ -2194,6 +2206,8 @@ async def request_map_refresh(user_id, *, force=False, trigger='map_view', reque
     status = (await map_refresh_status(owner, for_automatic_refresh=True) if automatic_refresh and not declined_fallback
               else await map_refresh_status(owner))
     if not force and trigger in {'map_view', 'manual'} and status in {'queued', 'running'}:
+        return status
+    if automatic_refresh and status == INSUFFICIENT_MAP_INPUT:
         return status
     if automatic_refresh and (declined_fallback or status == 'failed'):
         return 'failed'
