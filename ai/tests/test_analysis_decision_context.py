@@ -193,3 +193,20 @@ def test_no_heading_built_from_a_cut_off_verb():
     parent = _prepare([('私は引き受けた。', ask), ('私は断った。', ask)])
     result = reader.verified(parent, chosen(parent, 'memo'), {})
     assert '直の依頼' not in result['visible']['title']
+
+
+def test_three_selected_passages_must_contain_one_actual_reply():
+    yes = ASK + '私は引き受けた。久々に早起きだ。'
+    no = ASK + '私は断った。家を出たら風が冷たかった。'
+    p = prepared(yes, no)
+    first, middle, last = (receipt(p, n) for n in (0, 1, 2))
+    payload = json.loads(first['raw'])
+    for i, node in enumerate(payload['nodes']):
+        reply = json.loads(middle['raw'])['nodes'][i]['units'][0]
+        extra = json.loads(last['raw'])['nodes'][i]['units'][0]
+        reply['evidence'] += extra['evidence']
+        node['units'].append(reply)
+    raw = json.dumps(payload, ensure_ascii=False)
+    selected = dict(first, raw=raw, raw_sha256=hashlib.sha256(raw.encode()).hexdigest())
+    assert reader.verified(p, selected, {})
+    assert not reader.verified(p, last, {})

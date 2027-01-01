@@ -531,15 +531,15 @@ def verified(parent, receipt, review):
         if node['node_id'] != f'n{i}' or not 1 <= len(units) <= 2:
             return
         roots = [root for unit in units for root in unit['evidence']]
-        if not 1 <= len(roots) <= 2:
+        if not 1 <= len(roots) <= 3 or len({(p['field'], p['quote']) for p in roots}) != len(roots):
             return
         for root in roots:
             source = next(f for f in material['fields'] if f['field'] == root['field'])
             if source['record'] != i:
                 return
-        if len(roots) == 2:
-            # A second pointer can name the request or a circumstance.
-            # Both have passed native admission on this record. There must
+        if len(roots) > 1:
+            # Pointers can name the request, reply and a circumstance.
+            # All passed native admission on this record. There must
             # be exactly one answer pointer, even when order is reversed.
             row = next((r for r in rows if r[0] == i), None)
             if not row:
@@ -566,6 +566,11 @@ def verified(parent, receipt, review):
                             and not re.search(r'引き受け|断|返事|[「」]|承諾|辞退', cue)):
                         continue
                     answers.append(pointer)
+                elif pos >= decision_end:
+                    # A later reflection is never an answer. The entire
+                    # postscript has already passed the reversal checks.
+                    if re.search(r'返事|判断|決め|断|引き受け|承諾|伝え|答え|送った|辞退|保留', cue):
+                        return
                 elif (pos + len(cue) > start or pos < opening[2]
                       or re.search('保留|まだ|未定|返事|返答|決め|即答|迷っ|断|頼まれ|引き受け', cue)):
                     return
