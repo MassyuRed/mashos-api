@@ -841,19 +841,26 @@ def initial_pair(parent):
 # the original request was fulfilled. Only accept a complete simple event.
 # More clauses, qualifications, a second field or a new choice go to the
 # general reader. Do not discard these records from the model input.
-_EVENT_ONLY = re.compile(
+_EVENT_START = (
     r'(?:(?:今朝|今日|昨日|昼|夕方|夜)[、 ]?)?'
-    r'(?:[一-龥々ァ-ヶー]{1,10}(?:で|に))?(?P<object>[一-龥々ァ-ヶー]{1,12})を'
+    r'(?:[一-龥々ァ-ヶー]{1,10}(?:で|に))?')
+_EVENT_ONLY = re.compile(
+    _EVENT_START + r'(?P<object>[一-龥々ァ-ヶー]{1,12})を'
     r'(?:見た|眺めた|読んだ|聞いた|買った|食べた|飲んだ|撮った|洗った|磨いた|掃除した|やった|植えた|歩いた|作った|焼いた)。?'
 )
+# The shortfall check permits a noun with trailing kana, but excludes
+# communication, reading and purchases. Never expand the history selector.
+_EVERYDAY_ACTIVITY = re.compile(
+    _EVENT_START + r'(?P<object>[一-龥々ァ-ヶー]{1,12}[いきぎしちびみりえけげせてべめれ]?)を'
+    r'(?:食べた|飲んだ|焼いた|植えた|撮った|磨いた|眺めた|掃除した)。?')
 
 
-def _simple_event(fields):
+def _simple_event(fields, *, pattern=_EVENT_ONLY):
     if len(fields) != 1:
         return
     text = fields[0]['text']
     if not re.search('以前|前回|本当|代筆|取消|変更|修正|依頼|返答|回答|決定|返事|理由|条件|予定|伝言|事実|判断|選択|約束|承諾', text):
-        return _EVENT_ONLY.fullmatch(text)
+        return pattern.fullmatch(text)
 
 
 # Above the short-history window a one-node-per-record PLAN cannot
@@ -1047,6 +1054,36 @@ def unreasoned_personal_reply(parent):
         requests.append(opening)
     return (personal == 1 and requests[0][1] != requests[1][1]
             and _topic(*requests) is None and not _candidates(data))
+
+
+def reply_without_reason_and_event(parent):
+    """Require positive evidence for both complete records before deferring.
+
+    A request with just the writer's answer (or somebody else's decision)
+    and a separate everyday activity supply no personal rationale. Do not
+    infer absence from a failed parse, a model failure or an incomplete view.
+    """
+    data = _original_replies(parent, 2, 2)
+    if not data or len(data['fields']) != 2 or any(f['field_path'] != 'memo' for f in data['fields']):
+        return False
+    answer, activity = data['fields']
+    if _simple_event([answer], pattern=_EVERYDAY_ACTIVITY):
+        answer, activity = activity, answer
+    event = _simple_event([activity], pattern=_EVERYDAY_ACTIVITY)
+    if not event or _UNCERTAIN.search(event[0]) or re.search(_SPEAKER, event[0]):
+        return False
+    # Exclude reports, messages, decisions and references to the request.
+    # A shared noun, including a part of a compound or a location, is
+    # enough to require normal reading but never proves a relationship.
+    if re.search('辞退|受諾|保留|断念|事情|連絡|伝達|意向|意見|説明|希望|都合', event[0]):
+        return False
+    text = answer['text']
+    opening = _unrelated_answer([answer])
+    if (not opening or text.removesuffix('。').count('。') != 1
+            or re.search('条件|理由|なら|ので|ため', opening[1])):
+        return False
+    shared = set(re.findall('[一-龥々ァ-ヶ]', event[0])).intersection(text)
+    return not shared and not _candidates(data)
 
 
 def _independent_rows(data, *, allow_single=False, context=None):

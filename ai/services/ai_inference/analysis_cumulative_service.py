@@ -2074,10 +2074,11 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                         if (current_row is None and not monthly and watashi_map_plan_allowed(tier)
                                 and snapshot is fresh_snapshot and version == 'karen.v3'):
                             from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import (
-                                unexplained_pair, unreasoned_personal_reply,
+                                reply_without_reason_and_event, unexplained_pair, unreasoned_personal_reply,
                             )
                             if (paid_only and not declined_saved
-                                    and (unexplained_pair(prepared) or unreasoned_personal_reply(prepared))
+                                    and (unexplained_pair(prepared) or unreasoned_personal_reply(prepared)
+                                         or reply_without_reason_and_event(prepared))
                                     and analysis_primary_structure_reading_mode() == 'free_plus.v1'):
                                 prior = await read_maps(owner, retained=True, retained_latest_only=True)
                                 if tier != prior['subscription_tier'] or tier != snapshot['tier']:
