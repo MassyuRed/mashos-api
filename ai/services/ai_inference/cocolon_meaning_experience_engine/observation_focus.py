@@ -193,7 +193,12 @@ def reading_guidance(source, *, free):
 def focus_messages(messages, request):
     """Keep the full author for history, corrections, multiple speakers and complex inputs."""
     material = json.loads(request.material_json)
-    if any(material.get(k) for k in ('past_user_records', 'prior_answers', 'interpretation_corrections',
+    if material.get('past_user_records'):
+        from .personal_detail import guidance
+        if instruction := guidance(material, request):
+            messages[0]['content'] += '\n' + instruction
+        return messages
+    if any(material.get(k) for k in ('prior_answers', 'interpretation_corrections',
                                       'user_frame_feedback')):
         return messages
     from .diary_knowledge import focus as knowledge_focus

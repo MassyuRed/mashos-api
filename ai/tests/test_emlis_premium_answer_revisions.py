@@ -87,6 +87,7 @@ def test_check_the_actual_choice_verb(earlier):
 @pytest.mark.parametrize('correction', [
     '買ったのは私ではなく兄だったからです。', '買ったのは私の兄だったからです。', '買ってはいないからです。',
     '買ったのは私の兄でした。', '買ってはいません。',
+    'まだ買っていなかったからです。', '買ったのではなかったからです。',
 ])
 @pytest.mark.parametrize('other_item', ['', '収納箱を'])
 def test_contradictory_answers_survive_without_an_unwarranted_comparison(mapped_thread, other_item, correction):
@@ -119,3 +120,14 @@ def test_contradictory_answers_survive_without_an_unwarranted_comparison(mapped_
     payload, = [event['payload'] for event in saved['events'] if event['kind'] == 'OBSERVATION']
     assert ('watashi_map_reception' in payload) == compare
     assert len(calls) == 1
+
+
+@pytest.mark.parametrize('earlier', [
+    '断らなかった。', '私は断りませんでした。', '私はまだ断っていません。',
+    '断ったんじゃないんです。', '断ったのではありません。',
+])
+def test_decline_comparison_requires_a_consistent_decision(comparison, earlier):
+    compare, saved, _ = comparison
+    assert compare(earlier, final=_DECLINE) is None
+    saved.assert_not_awaited()
+    assert compare('展示を' + earlier.removeprefix('私は'), final=_DECLINE)['text'] == compare(final=_DECLINE)['text']

@@ -406,11 +406,9 @@ def _conflicting_reply(record):
     if len(replies) != 1:
         return False
     match, = replies
-    action = match["answer"]
-    if action.endswith(("なかった", "ませんでした")):
-        return False
-    verb = "断った" if action.startswith("断") else "引き受けた"
-    return any(choice_conflicts(text, verb, target=match["what"]) for text in values)
+    # Preserve the polarity of the actual reply. A correction may
+    # negate a refusal or contradict an earlier negative answer too.
+    return any(choice_conflicts(text, match["answer"], target=match["what"]) for text in values)
 
 
 def _purchase_scope(record):

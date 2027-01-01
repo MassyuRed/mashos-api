@@ -39,18 +39,25 @@ def _action_denials(action):
     return set()
 
 
+def _past_forms(action):
+    # Keep inflection distinct from a decision contrast. 断らなかった
+    # rules out 断った without establishing 引き受けた, or vice versa.
+    for _, yes, yes_polite, no, no_polite in _CHOICE_ACTION:
+        if action in (yes, yes_polite):
+            return (yes, yes_polite), (no, no_polite)
+        if action in (no, no_polite):
+            return (no, no_polite), (yes, yes_polite)
+    return (action,), ()
+
+
 def choice_conflicts(answer, action, *, target=None):
     """An omitted object can rule out a comparison, never establish one."""
-    opposites = _opposite_actions(action)
-    same = {action}
-    contrary = opposites | _action_denials(action)
-    for _, positive, polite, negative, neg_polite in _CHOICE_ACTION:
-        if positive == action:
-            same.add(polite)
-        if positive in opposites:
-            contrary.add(polite)
-        if negative in opposites:
-            contrary.add(neg_polite)
+    same, opposite_polarity = _past_forms(action)
+    action = same[0]
+    contrary = set(opposite_polarity)
+    for other in _opposite_actions(action):
+        contrary.update(_past_forms(other)[0])
+    denials = _action_denials(action)
     sentences = _semantic_display_sentences(
         {'fields': [dict(field='memo', text=answer)]}, include_unpunctuated=True)
     for sentence in sentences.get('memo', ()):
@@ -72,11 +79,13 @@ def choice_conflicts(answer, action, *, target=None):
             if rest in same:
                 return True
         if text.startswith(action) and re.fullmatch(
-                r'わけ(?:では|じゃ)(?:ない(?:です)?|ありません(?:でした)?|なかった(?:です)?)',
+                r'(?:わけ|の|ん)(?:では|じゃ)(?:ない(?:です)?|ありません(?:でした)?|なかった(?:です)?)',
                 text[len(action):]):
             return True
         if text.endswith(('ないです', 'なかったです')):
             text = text[:-2]
-        if text in contrary or (text.startswith(action) and _OTHER_CHOOSER.fullmatch(text[len(action):])):
+        if text in contrary or text.removeprefix('まだ') in denials:
+            return True
+        if text.startswith(action) and _OTHER_CHOOSER.fullmatch(text[len(action):]):
             return True
     return False
