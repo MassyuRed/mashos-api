@@ -65,3 +65,41 @@ def test_destination_keeps_kana_and_quote_does_not_supply_degree():
     draft = 'お父様が「ふたりで釣りに行けたらうれしい」とおっしゃったことが、とても嬉しかったのですね。'
     assert respectful_observation(draft, diary(memo), initial=True) == (
         'お父さんの「ふたりで釣りに行けたらうれしい」という言葉が、うれしかったんですね。')
+
+
+@pytest.mark.parametrize('wish', [
+    'また二人でお弁当を作れたらうれしい', '一緒にご飯を食べられたら嬉しい',
+    'ふたりで写真を撮りに行けたらうれしい', 'また一緒にお花を見に行けたら嬉しい',
+    '一緒に夕焼けを撮りに行けたらうれしい',
+])
+def test_unmade_invitation_keeps_the_object_and_purpose(wish):
+    memo = wish + '。誘うかはまだ決めていない。'
+    draft = wish + 'んですね。誘うかはまだ決めていない、その揺れる気持ちも大切にしてくださいね。'
+    body = respectful_observation(draft, diary(memo), initial=True)
+    assert f'「{wish}」' in body and '誘うかは、まだ決めていない' in body
+    assert '揺れる' not in body and 'ください' not in body
+
+
+@pytest.mark.parametrize('wish,feeling', [
+    ('また二人で星を見に行けたらうれしい', '少しうれしかった'),
+    ('ふたりでご飯を食べに行けたら嬉しい', 'ちょっと嬉しかった'),
+    ('一緒にお茶を楽しめたら嬉しい', 'とてもうれしかった'),
+])
+def test_hearing_a_wish_keeps_the_writers_own_degree_and_spelling(wish, feeling):
+    memo = f'妹が「{wish}」と言った。私はその言葉が{feeling}。'
+    draft = f'妹さんが「{wish}」と言ってくれたことが、うれしかったのですね。'
+    body = respectful_observation(draft, diary(memo), initial=True)
+    assert body == f'妹さんの「{wish}」という言葉が、{feeling}んですね。'
+
+
+@pytest.mark.parametrize('memo', [
+    'また二人でお弁当を作れたらうれしい。誘うかはまだ決めていない。正直迷っている。',
+    'また二人でお弁当を作れたらうれしい。誘うと決めた。',
+    'ふたりで星を見に行けたらうれしいわけではない。誘うかはまだ決めていない。',
+    '二人で星を見に行けなかったらうれしい。誘うかはまだ決めていない。',
+    '妹が「また二人で星を見に行けたらうれしい」と言った。兄はその言葉が少しうれしかった。',
+    '妹が「また二人で星を見に行けたらうれしい」と言った。私はその言葉がうれしくなかった。',
+    '一緒に兄が星を見に行けたら嬉しい。連絡するかはまだ決めていない。',
+])
+def test_uncertain_or_negated_readings_are_left_to_the_full_reader(memo):
+    assert respectful_observation(DRAFT, diary(memo), initial=True) == DRAFT

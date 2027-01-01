@@ -52,7 +52,11 @@ _SHARED_WISH = re.compile(
 _POSSIBLE_ACTIVITY = (
     rf'(?P<wish>(?:また)?(?:{_TOGETHER}(?:{_USUAL})?|{_USUAL}{_TOGETHER})'
     r'(?:[一-龥々ァ-ヶー]{2,12}できたら|(?P<place>(?:(?!は|が|を|に|と|で)[一-龥々ぁ-んァ-ヶー]){1,14})に行けたら|'
-    r'[一-龥々ァ-ヶー]{1,14}[をが](?:指せ|観られ|見られ|作れ|読め|弾け|歌え|描け|楽しめ|食べられ)たら)'
+    # Keep the object, its prefix and its particle in the original wish.
+    # A purpose of going (を…に行く) needs an object, never a new が subject.
+    r'[おご]?[一-龥々ァ-ヶー]{1,14}[いきぎしちびみりえけげせてべめれ]?'
+    r'(?:[をが](?:指せ|観られ|見られ|作れ|読め|弾け|歌え|描け|楽しめ|食べられ)たら|'
+    r'を[一-龥々]{1,6}[いきぎしちびみりえけげせてべめれ]?に行けたら))'
     r'[、，]?(?:うれしい|嬉しい))(?:です)?')
 _OPEN_INVITATION = re.compile(
     _POSSIBLE_ACTIVITY + r'。\s*'
@@ -60,7 +64,7 @@ _OPEN_INVITATION = re.compile(
     r'(?P<state>決めていない|決めていません|未定(?:です)?)')
 _HEARD_WISH = re.compile(
     r'(?P<who>父|母|兄|姉|弟|妹|娘|息子)が「' + _POSSIBLE_ACTIVITY + r'」と(?:言った|話した|言っていた)。'
-    r'(?:私|わたし|僕)はその言葉が(?P<degree>少し|ちょっと|とても)?(?:うれし|嬉し)かった(?:です)?')
+    r'(?:私|わたし|僕)はその言葉が(?P<degree>少し|ちょっと|とても)?(?P<feeling>(?:うれし|嬉し)かった)(?:です)?')
 _ASSUMED_OUTCOME = re.compile(
     r'パートナー|相棒|友人|友達|親友|恋人|仲間|夫婦|ご家族|ご夫妻|絆|お二人の関係|'
     r'(?:大切|大事|特別|かけがえのない|仲良し)(?:な|にしている)?(?:お?相手|人|方)|'
@@ -98,9 +102,9 @@ def _receive_heard_wish(pair, current, text, request):
     who = _kinship(pair['who'])
     if (who in text and pair['wish'] in text and 'その言葉' in text
             and (degree or not re.search('とても|すごく|少し|ちょっと', text))
-            and degree + 'うれしかった' in text and 'くださ' not in text):
+            and degree + pair['feeling'] in text and 'くださ' not in text):
         return None
-    return _checked(f'{who}の「{pair["wish"]}」という言葉が、{degree}うれしかったんですね。', current)
+    return _checked(f'{who}の「{pair["wish"]}」という言葉が、{degree}{pair["feeling"]}んですね。', current)
 
 
 def _receive_shared_wish(pair, current, text, request):
