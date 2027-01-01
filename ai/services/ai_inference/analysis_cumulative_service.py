@@ -1704,22 +1704,96 @@ async def _answer_decisions(owner, snapshot):
         return {}
 
 
+async def _retained_map_evidence(owner, row):
+    from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
+    from supabase_client import sb_get
+
+    # Bind the earlier witness to the authenticated, retained artifact.
+    # Fetch only private checksums/identifiers, never the previous prose.
+    prefix = 'private_evidence->graph->meaning_review->'
+    reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
+        'select': (f'members:private_evidence->source_members,proof:{prefix}{REVIEW_KEY},'
+                   f'scoped:{prefix}original_scoped_commitment_roots'),
+        'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner,
+        'source_profile': 'eq.' + PROFILE, 'limit': '1',
+    }, timeout=3.0)
+    if reply.status_code != 200:
+        return None
+    rows = reply.json()
+    if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or not rows[0]:
+        return None
+    return rows[0]
+
+
+async def _retracted_reply_map(source, parent, owner, snapshot, tier):
+    from analysis_job_progress import check_map_job_owner
+    from analysis_model_source import require_current_analysis_model_source, supports_recorded_replies
+    from cocolon_meaning_experience_engine.cores.analysis.original_history import retained_reply_pair
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import retracted_reply_roots
+
+    if not supports_recorded_replies(source):
+        return
+    roots = retracted_reply_roots(parent)
+    if not roots:
+        return
+    await check_map_job_owner()
+    prior = await read_maps(owner, retained=True, retained_latest_only=True)
+    if prior['subscription_tier'] != tier:
+        raise HTTPException(409, 'analysis_source_changed')
+    if prior.get('withheld') or not prior['items']:
+        return
+    if prior.get('prior_disproven'):
+        return _disproven_map_response(tier=tier)
+    row = prior['items'][0]
+    saved = await _retained_map_evidence(owner, row)
+    if not retained_reply_pair(parent, saved):
+        return
+    proof = saved['proof'][0]
+    whole, replies = roots
+    if whole not in proof['roots'] or not replies.intersection(proof['roots']):
+        return
+    # The writer has already removed the only contrast. Do not let an
+    # unavailable provider or a second model interpretation resurrect it.
+    await check_map_job_owner()
+    _require_model_write_active()
+    try:
+        require_current_analysis_model_source(source)
+    except RuntimeError:
+        raise HTTPException(503, 'analysis_model_source_unavailable') from None
+    recorded = await _rpc('analysis_cumulative_mark_prior_disproven',
+        dict(p_user_id=owner, p_guard=snapshot['guard'], p_prior_id=row['id'],
+             p_source_refs=[m.saved_record_ref for m in parent.frozen.members]))
+    if recorded is not True:
+        raise HTTPException(409, 'analysis_source_changed')
+    return _disproven_map_response(tier=tier)
+
+
 async def _initial_reply_plan(source, parent, tier):
     """Return (attempted, result). Never repeat a rejected selection on the same read."""
     from analysis_job_progress import check_map_job_owner, map_direct_phase_responses
     from analysis_model_source import MapAcquisitionFailure, supports_recorded_replies
-    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import initial_pair
-    from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import focused_reply_history
+    from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history, retained_reply_pair
 
-    if not supports_recorded_replies(source) or not initial_pair(parent) or map_direct_phase_responses(source, parent):
+    if not supports_recorded_replies(source) or not focused_reply_history(parent) or map_direct_phase_responses(source, parent):
         return False, None
     await check_map_job_owner()
     _require_model_write_active()
     prior = await read_maps(parent.frozen.owner_scope, retained=True, retained_latest_only=True)
     if prior['subscription_tier'] != tier:
         raise HTTPException(409, 'analysis_source_changed')
-    if prior['items'] or prior.get('prior_disproven') or prior.get('withheld'):
+    if prior.get('prior_disproven') or prior.get('withheld'):
         return False, None
+    saved = None
+    if parent.source_count == 2:
+        if prior['items']:
+            return False, None
+    else:
+        if not prior['items']:
+            return False, None
+        saved = await _retained_map_evidence(parent.frozen.owner_scope, prior['items'][0])
+        if not retained_reply_pair(parent, saved):
+            return False, None
 
     await check_map_job_owner()
     selection = None
@@ -1741,7 +1815,8 @@ async def _initial_reply_plan(source, parent, tier):
     _require_model_write_active()
     if selection is None:
         return True, None
-    result = await asyncio.to_thread(read_original_history, parent, phase='DIRECT_REPLY_PLAN', selection=selection)
+    phase = 'DIRECT_REPLY_UPDATE' if saved else 'DIRECT_REPLY_PLAN'
+    result = await asyncio.to_thread(read_original_history, parent, saved, phase=phase, selection=selection)
     await check_map_job_owner()
     _require_model_write_active()
     return True, result
@@ -1754,8 +1829,6 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
     from analysis_model_source import MapAcquisitionFailure
     from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import eligible, separate_replies
     from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history
-    from cocolon_meaning_experience_engine.cores.analysis.structure_continuity import REVIEW_KEY
-    from supabase_client import sb_get
 
     options = {'split_fitting_parent': True} if split_fitting_parent else {}
     if monthly or current_row is not None or not watashi_map_plan_allowed(tier):
@@ -1824,22 +1897,9 @@ async def _read_current_history_map(source, parent, *, per_phase, current_row, m
     if prior['items'] and phase in ('DIRECT_SINGLE_REPLY', 'DIRECT_SEPARATE_REPLIES'):
         return unchanged()
     if prior['items']:
-        # Bind the earlier witness to the authenticated, retained artifact.
-        # Fetch only private checksums/identifiers, never the previous prose.
-        row = prior['items'][0]
-        prefix = 'private_evidence->graph->meaning_review->'
-        reply = await sb_get('/rest/v1/analysis_observed_artifacts', params={
-            'select': (f'members:private_evidence->source_members,proof:{prefix}{REVIEW_KEY},'
-                       f'scoped:{prefix}original_scoped_commitment_roots'),
-            'id': 'eq.' + _owner(row['id']), 'user_id': 'eq.' + owner,
-            'source_profile': 'eq.' + PROFILE, 'limit': '1',
-        }, timeout=3.0)
-        if reply.status_code != 200:
+        saved = await _retained_map_evidence(owner, prior['items'][0])
+        if saved is None:
             return unchanged()
-        rows = reply.json()
-        if not isinstance(rows, list) or len(rows) != 1 or not isinstance(rows[0], dict) or not rows[0]:
-            return unchanged()
-        saved = rows[0]
     recovered = None
     if phase not in ('DIRECT_RELATION_UNBOUND', 'DIRECT_SEPARATE_REPLIES'):
         recovered = await asyncio.to_thread(read_original_history, parent, saved, phase=phase)
@@ -1954,6 +2014,11 @@ async def _ensure_map(user_id, *, ensure=True, force=False, monthly=False, model
                     except SemanticMapNoMaterial as excluded:
                         artifact, coverage = None, _checked_coverage(excluded.coverage)
                     else:
+                        if (current_row is None and not monthly and watashi_map_plan_allowed(tier)
+                                and snapshot is fresh_snapshot and version == 'karen.v3'):
+                            withdrawn = await _retracted_reply_map(model_source, prepared, owner, snapshot, tier)
+                            if withdrawn is not None:
+                                return withdrawn
                         acquire = partial(_read_current_history_map, model_source, prepared,
                                           current_row=current_row, monthly=monthly, tier=tier)
                         per_phase = await _v24_history_uses_per_phase(model_source, prepared)

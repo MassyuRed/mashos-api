@@ -4834,6 +4834,15 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
                     scene['context'] = matches[0]['context']
         if candidate.get('pending_choice'):
             scenes[0]['node_kind'] = 'STATE_CONTEXT'
+        if candidate.get('recorded_reply_context'):
+            if (len(scenes) != 2 or visible['scope'] != 'in_this_record'
+                    or candidate['connection'] != ('SHARED_MEANING', '依頼と本人の返事')
+                    or scenes[0]['record_refs'] != scenes[1]['record_refs']
+                    or len(scenes[0]['record_refs']) != 1
+                    or any(len(scene['evidence_refs']) != 1 for scene in scenes)
+                    or scenes[0]['evidence_refs'][0]['evidence_id'] == scenes[1]['evidence_refs'][0]['evidence_id']):
+                continue
+            scenes[0]['node_kind'] = 'STATE_CONTEXT'
         if candidate.get('answer_context'):
             scenes[0]['node_kind'] = 'STATE_CONTEXT' if candidate['connection'] else 'SELF_POSITION'
         series_captions = (candidate.get('time_captions') or candidate.get('place_captions')
@@ -4892,6 +4901,10 @@ def _witnessed_ordinary_structure_graph(graph, prepared, joined, axes, candidate
                     zip(anchors, keys, strict=True), 2):
                 contrasts.append(dict(records=sorted([record, other_record]), roots=sorted([root, other_root]),
                                       different_choices=key != other_key))
+        elif candidate.get('recorded_reply_context'):
+            # One explicitly linked request and answer is not a contrast.
+            if len(records) != 1 or len(chosen_roots) != 2:
+                continue
         elif connection:
             if len(records) != 2 or any(len(scene['records']) != 1 for scene in proofs_by_scene):
                 continue

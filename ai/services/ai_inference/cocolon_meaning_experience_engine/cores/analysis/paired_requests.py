@@ -919,7 +919,7 @@ def plan_guidance(material):
     """Keep each task and its final answer in the same recorded observation."""
     from .semantic_admission import _semantic_qualification_spans
 
-    if len(material['records']) != 2:
+    if len(material['records']) not in (2, 3):
         return ''
     passages, accounts = [], []
     for row in material['records']:
@@ -938,6 +938,44 @@ def plan_guidance(material):
         if not 2 <= len(parts) <= 5:
             return ''
         passages.append(parts)
+    if len(passages) == 3:
+        # Three responses to one request can include an exception to
+        # the pattern in the first two. Preserve all reasons separately.
+        if (len(material['fields']) != 3 or material.get('emlis_source_materials')
+                or material.get('received_answer_plan') or material.get('map_corrections')):
+            return ''
+        from .reply_anchors import _opening, _UNCERTAIN, _PERSON
+        texts = [''.join(span for _, span in parts) for parts in passages]
+        opened = [_opening(line) for line in texts]
+        if (not all(opened) or len({op[:2] for op in opened}) != 1
+                or not all(len(row) == 2 for row in passages)):
+            return ''
+        for request, reply in passages:
+            if (not request[1].endswith(('頼まれた。', '依頼された。'))
+                    or _UNCERTAIN.search(reply[1]) or _PERSON.search(reply[1])
+                    or not re.fullmatch(r'(?:今回は)?(?:私は)?[一-龥々ァ-ヶーぁ-ん]{2,36}ので(?:私は)?(?:引き受けた|断った)。?', reply[1])
+                    or reply[1].count('私は') != 1):
+                return ''
+        return _plan_nodes(material, passages,
+                           ' 三つの記録をそれぞれ独立に読みます。n1はrecord 1、n2はrecord 2、n3はrecord 3の'
+                           '依頼と本人の返事・理由だけを各1 unitで選びます。同じ依頼でも理由を他の日に移さないでください。',
+                           prefer_request=True)
+    # Similar vocabulary can lead the planner to put both records in
+    # n1, then quote the two tasks again in n2. Bind each request to its
+    # own response. This guides source selection only, not the comparison.
+    if (len(material['fields']) == 2 and not material.get('emlis_source_materials')
+            and not material.get('received_answer_plan') and not material.get('map_corrections')):
+        from .reply_anchors import _opening
+        texts = [''.join(span for _, span in parts) for parts in passages]
+        opened = [_opening(text) for text in texts]
+        if (all(opened) and opened[0][0] == opened[1][0] and opened[0][1] != opened[1][1]
+                and all(re.fullmatch(r'[^。「」『』！？\n]{3,64}(?:頼まれた|依頼された)。'
+                                     r'(?:私|僕|わたし)(?:は|が)(?:引き受けた|断った)。?', line)
+                        for line in texts)):
+            return _plan_nodes(material, passages,
+                               ' 記録ごとに依頼の文言が異なります。各依頼とその直後の返事を同じノードに残し、'
+                               '別の記録の返事を混ぜず、二つの用件が同じだと決めないでください。'
+                               'n1はrecord 1だけ、n2はrecord 2だけで各1 unitです。', prefer_request=True)
     accounts = [_read(''.join(span for _, span in parts)) for parts in passages]
     if not any(accounts) and any(len({field for field, _ in parts}) > 1 for parts in passages):
         # A reply in the action field can be detached from the original
@@ -967,14 +1005,19 @@ def plan_guidance(material):
     return _plan_nodes(material, passages, opening)
 
 
-def _plan_nodes(material, passages, opening):
+def _plan_nodes(material, passages, opening, *, prefer_request=False):
     import json
     from analysis_plan_source_choices import prepare
 
     _, choices, _ = prepare(material)
     cues = {}
     for (field, cue), sentence in choices.items():
-        cues.setdefault((field, sentence), cue)
+        # A time marker can be a valid alias for the whole sentence,
+        # but the actual task is a better cue when both days start alike.
+        if prefer_request and ('頼まれ' in cue or '依頼され' in cue):
+            cues[(field, sentence)] = cue
+        else:
+            cues.setdefault((field, sentence), cue)
     nodes = []
     for index, parts in enumerate(passages, 1):
         if any(key not in cues for key in parts):

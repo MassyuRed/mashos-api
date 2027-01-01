@@ -16,6 +16,28 @@ from .semantic_admission import _semantic_map_evidence, semantic_map_canonical, 
 from .structure_continuity import REVIEW_KEY, valid_axis_proof
 
 
+def retained_reply_pair(parent, saved):
+    """Require an append to the exact retained prefix and a single witnessed contrast.
+
+    This only authorizes a *search*. read_original_history re-establishes
+    all of the saved evidence IDs, including the specific passages, against
+    the current selection before it may return a map.
+    """
+    if not saved or saved.get('scoped'):
+        return False
+    proof, old = saved.get('proof'), saved.get('members')
+    if (not isinstance(proof, list) or len(proof) != 1 or not valid_axis_proof(proof[0])
+            or not isinstance(old, list) or not 2 <= len(old) < parent.source_count):
+        return False
+    prefix = json.loads(semantic_map_canonical([asdict(m) for m in parent.frozen.members[:len(old)]]))
+    if prefix != old:
+        return False
+    pair = {member['saved_record_ref'] for member in prefix[:2]}
+    contrasts = proof[0]['contrasts']
+    return (len(pair) == 2 and set(proof[0]['records']) == pair
+            and len(contrasts) == 1 and contrasts[0]['different_choices'])
+
+
 def _reply_anchor(parent, material, saved, members):
     """Rebind the one previously verified SELF/RECORDED decision, never other fields."""
     groups = saved.get('scoped')
@@ -75,16 +97,25 @@ def _read_choices(parent, material, saved, graph, review, members, selection):
     if review['original_history']['provider_phase'] == 'DIRECT_SINGLE_REPLY':
         entries = []
     entries.extend(reply_comparisons(material, occupied))
+    additional = None
     if selection is not None:
         from .reply_anchors import verified
-        entry = verified(parent, selection, review)
+        additional = [] if (review['original_history']['provider_phase'] == 'DIRECT_REPLY_UPDATE'
+                            and retained_reply_pair(parent, saved)) else None
+        entry = verified(parent, selection, review, additional=additional)
         if not entry:
             return graph, []
         entries.insert(0, entry)
+        if additional:
+            entries[1:1] = additional
     if saved:
         rank = {proof['factor']: i for i, proof in enumerate(saved['proof'])}
         entries.sort(key=lambda entry: rank.get(entry['factor'], len(rank)))
-    return _witnessed_ordinary_structure_graph(graph, parent, joined, axes, entries, review)
+    graph, axes = _witnessed_ordinary_structure_graph(graph, parent, joined, axes, entries, review)
+    if additional and not all(
+            any(axis['description'] == item['visible']['description'] for axis in axes) for item in additional):
+        return graph, []
+    return graph, axes
 
 
 def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', selection=None):

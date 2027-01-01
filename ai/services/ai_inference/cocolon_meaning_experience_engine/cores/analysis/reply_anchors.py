@@ -805,20 +805,87 @@ def initial_pair(parent):
     Eligibility only chooses the prompt. Both answers must still be selected
     by the provider and checked against the complete originals in verified().
     """
-    if (type(parent) is not core.AnalysisSemanticMapInput or parent.source_count != 2
-            or not eligible(parent)):
+    return (type(parent) is core.AnalysisSemanticMapInput and parent.source_count == 2
+            and focused_reply_history(parent))
+
+
+# A later activity does not say *why* the writer agreed, or establish that
+# the original request was fulfilled. Only accept a complete simple event.
+# More clauses, qualifications, a second field or a new choice go to the
+# general reader. Do not discard these records from the model input.
+_EVENT_ONLY = re.compile(
+    r'(?:(?:今朝|今日|昨日|昼|夕方|夜)[、 ]?)?'
+    r'(?:[一-龥々ァ-ヶー]{1,10}(?:で|に))?[一-龥々ァ-ヶー]{1,12}を'
+    r'(?:見た|眺めた|読んだ|聞いた|買った|食べた|飲んだ|撮った|洗った|磨いた|掃除した|やった|植えた|歩いた|作った|焼いた)。?'
+)
+
+
+def _three_replies(parent):
+    """A previous comparison can coexist with a new reason for the same decision."""
+    if (type(parent) is not core.AnalysisSemanticMapInput or parent.source_count != 3
+            or parent.prompt_version != core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+            or len(parent.frozen.members) != 3 or parent.active_source_updates or parent.map_correction_sources_json
+            or parent.response is not None or parent.complete_choice_source_json or parent.history_merge_stage is not None
+            or any(s.envelope.source_role != 'ORIGINAL_INPUT' for s in parent.frozen.sources)):
+        return
+    data = json.loads(parent.material_json)
+    fields = data['fields']
+    if (data.get('primary_structure_reading') != 'karen.v3' or len(data['records']) != 3
+            or data.get('emlis_source_materials') or data.get('received_answer_plan') or data.get('map_corrections')
+            or [f['record'] for f in fields] != [1, 2, 3]):
+        return
+    replies, reasons = [], []
+    for f in fields:
+        if (f['source_role'] != 'ORIGINAL_INPUT' or f['field_path'] != 'memo'
+                or not f.get('fragment_is_complete_field', True)):
+            return
+        text = f['text']
+        pieces = text.removesuffix('。').split('。')
+        if (len(pieces) != 2 or not pieces[0].endswith('頼まれた') or len(pieces[0]) > 48
+                or pieces[0] != fields[0]['text'].partition('。')[0]):
+            return
+        reason = re.fullmatch(r'(?:今回は)?(?:私は)?([一-龥々ァ-ヶーぁ-ん]{2,36})ので(?:私は)?(引き受けた|断った)', pieces[1])
+        if (not reason or pieces[1].count('私は') != 1 or _PERSON.search(pieces[1])
+                or re.search('引き受け|断っ|迷っ|保留|頼まれ|と言|と話|聞いた|返事|やめ|撤回|嘘|想像|夢だ|代わり', reason[1])):
+            return
+        span = _decision_span(f)
+        if (not span or span[-2] or span[2] != len(pieces[0]) + 1
+                or span[-1] != (reason[2] == '引き受けた')
+                or span[0].get('decision_end', len(text)) != len(text)):
+            return
+        replies.append((f['record'], *span))
+        reasons.append(reason[1])
+    pair = _candidates(dict(data, fields=fields[:2]))
+    if (not pair or replies[0][-1] == replies[1][-1]
+            or any(r[2][:2] != replies[0][2][:2] for r in replies)
+            or len(set(reasons)) != 3):
+        return
+    return pair[0], replies
+
+
+def focused_reply_history(parent):
+    """Consider the same original pair plus a small number of simple events."""
+    if _three_replies(parent):
+        return True
+    if not eligible(parent):
         return False
     material = json.loads(parent.material_json)
-    if (len(material['records']) != 2 or material.get('emlis_source_materials')
+    if (len(material['records']) != parent.source_count or material.get('emlis_source_materials')
             or material.get('received_answer_plan') or material.get('map_corrections')
             or any(f['field_path'] not in ('memo', 'memo_action') or len(f['text']) > 240
                    or re.search(r'保留|ひと晩|一晩|翌日|待ってもら|訂正|言い直|迷った|つもりだった', f['text'])
                    for f in material['fields'])):
         return False
     _, rows = _candidates(material)
-    if (rows[0][2][:2] != rows[1][2][:2] or rows[0][-1] == rows[1][-1]
+    if ([row[0] for row in rows] != [1, 2]
+            or rows[0][2][:2] != rows[1][2][:2] or rows[0][-1] == rows[1][-1]
             or any(row[-2] for row in rows)):
         return False
+    for number in range(3, parent.source_count + 1):
+        extra = [f for f in material['fields'] if f['record'] == number]
+        if (len(extra) != 1 or not _EVENT_ONLY.fullmatch(extra[0]['text'])
+                or re.search('以前|前回|本当|代筆|取消|変更|修正|依頼|返答|回答|決定|返事|理由|条件|予定|伝言|事実|判断|選択|約束|承諾', extra[0]['text'])):
+            return False
     for number, field, opening, start, _, outcome in rows:
         # Require the entire record to be accounted for by this request,
         # its context and the answer. Leave separate thoughts to the full reader.
@@ -851,12 +918,101 @@ def initial_pair(parent):
     return True
 
 
-def verified(parent, receipt, review):
-    """The model locates evidence, never authors the conclusion or the quotation."""
-    if not eligible(parent):
+def retracted_reply_roots(parent):
+    """Only a complete, unambiguous third record can invalidate a pair here.
+
+    Require the original incoming request, the writer's actual acceptance,
+    and either explicit reassignment plus denial or withdrawal plus refusal.
+    The caller must also match these roots to the retained comparison.
+    """
+    from datetime import timedelta, timezone
+    from .source_adapter import _time
+
+    if (type(parent) is not core.AnalysisSemanticMapInput or parent.source_count != 3
+            or len(parent.frozen.members) != 3 or parent.active_source_updates
+            or parent.prompt_version != core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+            or parent.map_correction_sources_json or parent.history_merge_stage is not None
+            or parent.complete_choice_source_json or parent.response is not None
+            or any(s.envelope.source_role != 'ORIGINAL_INPUT' for s in parent.frozen.sources)):
         return
     material = json.loads(parent.material_json)
-    topic, rows = _candidates(material)
+    if (material.get('primary_structure_reading') != 'karen.v3' or len(material['records']) != 3
+            or material.get('emlis_source_materials') or material.get('received_answer_plan')
+            or any(f['source_role'] != 'ORIGINAL_INPUT' or f['field_path'] not in ('memo', 'memo_action')
+                   or len(f['text']) > 240 for f in material['fields'])):
+        return
+    last = {f['field_path']: f['text'] for f in material['fields'] if f['record'] == 3}
+    memo = last.get('memo') or ''
+    if '「' not in memo or not re.search('引き受けていない|取り消して|撤回して', memo):
+        return
+    earlier = [f for f in material['fields'] if f['record'] in (1, 2)]
+    pair = _candidates(dict(material, fields=earlier))
+    if not pair:
+        return
+    _, rows = pair
+    if (rows[0][2][:2] != rows[1][2][:2] or rows[0][-1] == rows[1][-1]
+            or any(row[-2] for row in rows)):
+        return
+    number, field, (who, task, _), start, _, _ = next(row for row in rows if row[-1])
+    original = field['text'][start:field.get('decision_end')]
+    answer = original.strip(_END)
+    if not re.match('(?:私|わたし|僕|俺)[はが]', answer):
+        return
+    event = last.get('memo_action') or ''
+    if event:
+        # A self-quotation is explicitly reattributed. Require both the
+        # entire original answer and the request, not just a shared verb.
+        if (not answer.endswith('引き受けた') or re.search('本人|自分|私の|僕の|俺の', memo)
+                or not re.fullmatch(re.escape(who) + '(?:から|に)頼まれた' + re.escape(task) + 'の(?:話|こと)。?', event)
+                or not re.fullmatch(r'(?:前に|以前)、?「' + re.escape(answer) +
+                    r'」と書いた(?:けど|が)、?(?:あれ|それ)は' + _SPEAKER +
+                    r'の(?:言葉|返事|発言)だった。(?:私|わたし|僕|俺)は引き受けていない。?', memo)):
+            return
+    else:
+        said = re.fullmatch(r'(?:私|わたし|僕|俺)[はが]、?(「[^「」]+」と(?:答えた|返した|伝えた))', answer)
+        asked = re.fullmatch(r'([^「」]+)を[^を]+(?:くれる|もらえる|くれない)', task)
+        if not said or not asked:
+            return
+        # A named event can qualify the same object with で in the
+        # original request and の when referring back to the performance.
+        # Keep the full event and object, the original answer and its date.
+        item = re.escape(asked[1])
+        event_task = re.fullmatch(r'([一-龥々ァ-ヶー]{1,10}(?:会|祭|式|公演))で([一-龥々ァ-ヶー]{1,12})', asked[1])
+        if event_task:
+            item = re.escape(event_task[1]) + '[での]' + re.escape(event_task[2])
+        if not re.fullmatch(
+                r'昨日、?' + re.escape(who) + r'に' + re.escape(said[1]) + item +
+                r'の(?:こと|話)。引き受けた(?:の|こと)を(?:取り消して|撤回して)、?'
+                r'(?:今朝|今日)、?(?:私|わたし|僕|俺)[はが]断った。?', memo):
+            return
+        jst = timezone(timedelta(hours=9))
+        days = {r['record']: _time(r['recorded_at'], saved_utc=True).astimezone(jst).date()
+                for r in material['records']}
+        if days[3] - days[number] != timedelta(days=1):
+            return
+    # The evidence for a split response includes the whole memo and
+    # incoming event. For a direct answer it includes the whole account
+    # plus the quoted reply, with or without its sentence terminator.
+    whole = dict(field=field['field'], quote=field['text'])
+    if field.get('incoming'):
+        choices = [field['incoming']]
+    else:
+        choices = [dict(field=field['field'], quote=part) for part in (original, answer)
+                   if field['text'].count(part) == 1]
+
+    def root(item):
+        return core._semantic_map_evidence(parent, item)[1]['evidence_id']
+
+    return root(whole), {root(item) for item in choices}
+
+
+def verified(parent, receipt, review, *, additional=None):
+    """The model locates evidence, never authors the conclusion or the quotation."""
+    triple = _three_replies(parent) if additional is not None else None
+    if not triple and not eligible(parent):
+        return
+    material = json.loads(parent.material_json)
+    topic, rows = triple or _candidates(material)
     messages = selection_messages(parent, core.semantic_node_local_v4_wire_messages(parent, 'PLAN'))
     if (receipt.get('phase') != 'PLAN' or receipt.get('finish_reason') != 'stop'
             or receipt.get('messages_sha256') != core.semantic_map_hash(messages)
@@ -995,6 +1151,26 @@ def verified(parent, receipt, review):
         decisions.append(outcome)
         scenes.append(([answer, whole], ('翌日に' if dated else '') + outcome, line + '。'))
         accounts.append('『' + line + '』' if '「' in line else '「' + line + '」')
+    if triple:
+        # A comparison must not reuse an answer as independent evidence.
+        # Keep the original pair. Show the later request and actual reply
+        # together, with their own roots and no general rule about the writer.
+        sources, action, line = scenes[2]
+        if any(accounts[i][1:-1] != scenes[i][0][0]['quote'].strip(_END) for i in range(3)):
+            return
+        request = rows[2][1]['text'].partition('。')[0]
+        if not request or rows[2][1]['text'].count(request) != 1:
+            return
+        asking = dict(field=sources[0]['field'], quote=request)
+        title = '同じ依頼へのもう一つの返事'
+        criterion = 'この記録では、同じ頼みごとを' + ('引き受けています。' if rows[2][-1] else '断っています。')
+        visible = dict(scope='in_this_record', title=title, criterion=criterion,
+                       description=criterion + f'その理由も含めて、{accounts[2]}と書いています。')
+        additional.append(dict(factor=core._primary_structure_text_key(title), visible=visible,
+                               scenes=[([asking], '頼まれたこと', request + '。'), ([sources[0]], action, line)],
+                               comparison=False, recorded_reply_context=True, paired_summary=True,
+                               connection=('SHARED_MEANING', '依頼と本人の返事')))
+        scenes = scenes[:2]
     title = f'{topic}の依頼にどう答えたか' if topic else '同じ頼みごとへの二つの返事'
     different = rows[0][-1] != rows[1][-1]
     if not different:
