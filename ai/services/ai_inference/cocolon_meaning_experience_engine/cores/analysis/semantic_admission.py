@@ -8167,6 +8167,14 @@ def semantic_node_local_v4_messages(prepared, phase='PLAN', *, plan=None, nodes=
             guidance = place_guidance(material, phase)
         messages = _semantic_occurrence_v6_messages(prepared, material, phase, nodes,
             merge_source_reading=merge_source_reading, direct_structure_reading=direct_structure_reading)
+        if (not guidance and phase == 'PLAN' and direct_structure_reading and correction_plan
+                and prepared.prompt_version == SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
+                and material.get('primary_structure_reading') == 'karen.v3'
+                and not material.get('history_stage') and not material.get('map_corrections')
+                and not prepared.active_source_updates and not prepared.map_correction_sources_json):
+            from .reply_anchors import pending_plan
+            if instruction := pending_plan(material):
+                return [dict(messages[0], content=instruction), messages[1]]
         if guidance:
             expanded = [dict(messages[0], content=messages[0]['content'] + guidance), messages[1]]
             if len(semantic_map_canonical(expanded).encode()) <= SEMANTIC_MAP_MAX_PROMPT_BYTES:

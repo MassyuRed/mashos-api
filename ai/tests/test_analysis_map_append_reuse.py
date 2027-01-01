@@ -21,6 +21,7 @@ from test_analysis_interpretation_correction_sources import sql_script
 from test_analysis_merge_scoped_commitments import CHOICE_RECORDS, choice_sql_source  # noqa: F401
 from test_analysis_saved_period import with_answer
 from test_analysis_v24_direct_capacity_recovery import bind_reply
+from test_emlis_natural_reply_application import _synthetic_provider_consent
 
 
 def test_production_packing_keeps_the_full_earlier_leaves_after_append():
@@ -317,4 +318,6 @@ def test_worker_reuses_only_unchanged_leaf_receipts(monkeypatch, sql_source, cho
         for owner in list(progress._map_append_cache):
             progress._drop_map_append_leaves(owner)
 
-    asyncio.run(exercise())
+    # Calling _run_map_job directly skips the worker loop's owner binding.
+    with _synthetic_provider_consent(OWNER, monkeypatch):
+        asyncio.run(exercise())

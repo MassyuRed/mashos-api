@@ -1313,7 +1313,22 @@ def test_plus_watashi_map_saves_and_rereads_choices_bound_to_written_past_times(
             assert 'シフトの交代' not in saved['content_text']
             assert all(word in saved['content_text'] for word in ('引き受けた理由', '断った理由'))
             return
-        if not read_temporal_connection:
+        if reading in ('field_time', 'written_time', 'written_order', 'role_appraisal'):
+            # The old guidance still produces no structure. The full original
+            # records now independently support the same comparison. Verify
+            # how it was recovered before checking the saved text and graph.
+            assert saved['report_id'] and saved['has_visible_content']
+            proof, = db.query(
+                "select private_evidence->'graph'->'meaning_review'->'original_history' as recovery "
+                "from public.analysis_observed_artifacts where id=$1 and user_id=$2",
+                [saved['report_id'], OWNER])['rows']
+            if read_temporal_connection:
+                assert proof['recovery'] is None
+            else:
+                assert proof['recovery']['provider_phase'] == 'DIRECT_NO_STRUCTURE'
+                assert proof['recovery']['method'] == 'CMEE_ORIGINAL_CHOICES'
+                assert proof['recovery']['reviewed_count'] == len(records)
+        elif not read_temporal_connection:
             assert saved['report_id'] is None and not saved['has_visible_content']
             assert saved['skip_reason'] == 'analysis_primary_structure_unavailable'
             return
