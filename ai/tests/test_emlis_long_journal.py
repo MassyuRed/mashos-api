@@ -196,6 +196,7 @@ def test_unconfirmed_answer_keeps_possibility_and_open_check():
 
 
 @pytest.mark.parametrize('description, link', [
+    ('誰かの声が次の人に届く', 'その温かなつながりに、心を動かされたのですね。'),
     ('数年後に同じ窓口へ行く', 'そんな当たり前の日常がうれしいのですね。'),
     ('雪を踏みしめながら歩く', 'そんな静かな帰り道を大切にしているのですね。'),
     ('言葉が次の言葉を呼んでいく', 'そんな人の輪に、心を動かされたのですね。'),
@@ -214,6 +215,7 @@ def test_fragment_and_continuation_share_one_polite_sentence(description, link):
 
 
 @pytest.mark.parametrize("body", [
+    "夕方まで歩く。その翌日も散歩をしました。",
     "来年も歩く。そんなことはないのですね。",
     "今すぐ行きなさい。そんな返事がつらかったのですね。",
     "去年と同じ道を歩く。そう思ったのでしょうか。",

@@ -1216,14 +1216,14 @@ def _linked_reflection(text):
         # Do not guess from a dictionary of scene-specific verb endings.
         following = _SENTENCE.match(visible, end + 1)
         if (visible[end:end+1] != '。' or not following
-                or not re.match(r'(?:そんな(?:ふうに|風に|[ぁ-んァ-ヶ一-鿿々ー]{1,25}(?:が|は|を|も|に|へ|で|こそ))|その一連の)', following[0])
+                or not re.match(r'(?:そんな|その|そうした|こうした)(?:ふうに|風に|[ぁ-んァ-ヶ一-鿿々ー]{1,25}(?:が|は|を|も|に|へ|で|こそ))', following[0])
                 or not _POLITE.search(following[0].rstrip())):
             continue
         line = part[0].strip()
         if (not 3 <= len(line) <= 100 or _POLITE.search(line)
                 or re.search(r'(?:なさい|ください|しろ|せよ|すべき|だろう|とのこと|と聞いた|らしい|です|ます|でしょう|という話)$|命令|Emlis|[?？]', line)
                 or not re.search(r'[ぁ-んァ-ヶ一-鿿々ー]$',line)
-                or re.search(r'そんな(?:ことはない|はずはない|わけでは|ふうには|風には)', following[0])):
+                or re.search(r'(?:そんな|その|そうした|こうした)(?:ことはない|はずはない|わけでは|ふうには|風には|後[、でに]|あと[、でに]|翌|一方|日[はも]|人[はが]|頃)', following[0])):
             continue
         changes.append(end)
     if not changes:
