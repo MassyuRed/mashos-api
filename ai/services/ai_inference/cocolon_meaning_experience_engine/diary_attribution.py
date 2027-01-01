@@ -1153,6 +1153,16 @@ def _intensity(current, draft):
             or re.search(r'誰か|[誰彼相手友人母父弟妹姉兄様]は|友人が|他の人が|と言われ|だろう|ようだ|かも|らしい|かな|じゃない|ではない|わけ|なかった|なくて|くない|[？?]', outside)
             or re.search(r'[？?]', draft)):
         return None
+    if (selected == '喜び' and current['emotion_details'][0]['strength'] == 'strong'
+            and match[0].startswith('とても') and not _DEGREE.search(raw)):
+        # A sole completed event explicitly named as the source of joy can
+        # carry its selected strength. Do not strip it from the grounded
+        # reading, or generalize it to a different part of a longer record.
+        from .observation_voice import _joy_event
+        event = _joy_event(current)
+        if (event and before.removesuffix('、') in (event['event'] + 'ことが', event['event'] + 'のが')
+                and predicate.replace('嬉し', 'うれし') == 'うれし' + event['tense'] + 'のですね'):
+            return None
     degree = ''
     if _DEGREE.search(raw):
         # If the writer already supplied a small degree and selected weak,

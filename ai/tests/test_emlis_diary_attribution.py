@@ -217,3 +217,14 @@ def test_do_not_extend_morning_relief_into_the_present():
     r = _request('昨夜は連絡がなくて不安だった。今朝は無事だと聞いて安心した。', '写真を整理した。', '平穏')
     result = attribution.review(r, '昨夜は不安だったものの、今は穏やかな時間を過ごされているのですね。')
     assert '今朝' in result and '今は' not in result and '連絡' in result
+
+
+@pytest.mark.parametrize('level', ['weak', 'medium', 'strong'])
+def test_a_single_named_achievement_keeps_only_its_own_selected_strength(level):
+    memo = '自分で切符を買えたのが嬉しい。'
+    draft = '自分で切符を買えたことが、とてもうれしいのですね。'
+    reviewed = attribution.review(_request(memo, degree=level), draft)
+    assert reviewed == (None if level == 'strong' else draft.replace('とても', ''))
+    # A second joy or a different event makes the modifier ambiguous.
+    for text, candidate in ((memo + 'あとで本を買えたのも嬉しい。', draft), (memo, draft.replace('切符', '本'))):
+        assert attribution.review(_request(text, degree=level), candidate) == candidate.replace('とても', '')
