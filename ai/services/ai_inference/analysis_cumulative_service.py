@@ -1767,10 +1767,11 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
     elif both:
         if not both_replies_withdrawn(parent, saved, both):
             return
-        rows, _, (first_change, _) = both
+        rows, _, (first_change, changed_at) = both
         support = [parent.frozen.members[r[0] - 1] for r in rows]
         support.append(parent.frozen.members[first_change - 1])
     elif correction:
+        changed_at = correction[2]
         survivor = surviving_entry(parent, saved, correction)
         if not survivor:
             return
@@ -1783,7 +1784,8 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
         if whole not in proof['roots'] or not replies.intersection(proof['roots']):
             return
         support = parent.frozen.members[:2]
-    change = parent.frozen.members[changed_at - 1] if single else parent.frozen.members[-1]
+        changed_at = parent.source_count
+    change = parent.frozen.members[changed_at - 1]
     # Block the stale snapshot first, even if writing a surviving reply fails.
     await check_map_job_owner()
     _require_model_write_active()
@@ -1813,7 +1815,9 @@ async def _initial_reply_plan(source, parent, tier):
     """Return (attempted, result). Never repeat a rejected selection on the same read."""
     from analysis_job_progress import check_map_job_owner, map_direct_phase_responses
     from analysis_model_source import MapAcquisitionFailure, supports_recorded_replies
-    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import focused_reply_history, reasoned_replies, three_replies
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import (
+        SHORT_REPLY_HISTORY, focused_reply_history, reasoned_replies, three_replies,
+    )
     from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history, retained_reply_history
 
     if (not supports_recorded_replies(source) or not (focused_reply_history(parent) or reasoned_replies(parent))
@@ -1838,6 +1842,12 @@ async def _initial_reply_plan(source, parent, tier):
             return False, None
 
     await check_map_job_owner()
+    if saved and parent.source_count > SHORT_REPLY_HISTORY:
+        result = await asyncio.to_thread(read_original_history, parent, saved, phase='UNCHANGED_REPLIES')
+        if result:
+            await check_map_job_owner()
+            _require_model_write_active()
+            return False, result
     selection = None
     try:
         selection = await _model_response(source, parent, reply_selection=True)
@@ -1867,16 +1877,20 @@ async def _initial_reply_plan(source, parent, tier):
 async def _read_current_history_map(source, parent, *, per_phase, current_row, monthly, tier,
                                     split_fitting_parent=False):
     """Acquire a current reading, checking original evidence on an eligible pair or after a failed PLAN."""
-    from analysis_job_progress import check_map_job_owner
+    from analysis_job_progress import check_map_job_owner, map_history_has_split_progress
     from analysis_model_source import MapAcquisitionFailure
-    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import eligible, separate_replies
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import (
+        SHORT_REPLY_HISTORY, eligible, reasoned_replies, separate_replies,
+    )
     from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history
 
     options = {'split_fitting_parent': True} if split_fitting_parent else {}
     if monthly or current_row is not None or not watashi_map_plan_allowed(tier):
         return await _semantic_history_map(source, parent, per_phase=per_phase, **options)
     attempted_pair = False
-    if not per_phase and not split_fitting_parent:
+    if not split_fitting_parent and (not per_phase or (
+            getattr(parent, 'source_count', 0) > SHORT_REPLY_HISTORY
+            and not map_history_has_split_progress(source, parent) and reasoned_replies(parent))):
         attempted_pair, first = await _initial_reply_plan(source, parent, tier)
         if first is not None:
             return first

@@ -197,7 +197,10 @@ def _rebind_entries(parent, saved, rows, *, expected=2):
 
 
 def surviving_entry(parent, saved, correction):
-    rows, withdrawn = correction
+    rows, withdrawn, changed_at = correction
+    old = (saved or {}).get('members')
+    if not isinstance(old, list) or len(old) >= changed_at:
+        return
     if entries := _rebind_entries(parent, saved, rows):
         return entries[1 - withdrawn], 1 - withdrawn
 
@@ -258,7 +261,24 @@ def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', 
     graph = AnalysisSemanticMapGraph(parent.frozen.owner_scope, parent.frozen.source_set_ref,
         parent.source_guard, parent.request_ref, None, None, '{}', '[]', '[]',
         semantic_map_canonical(current), semantic_map_canonical(coverage))
-    if phase == 'DIRECT_REASSIGNED_REPLY':
+    if phase == 'UNCHANGED_REPLIES':
+        from .reply_anchors import reasoned_replies, reply_view
+        rows = reasoned_replies(parent)
+        if not rows or not saved or selection is not None:
+            return
+        entries = _rebind_entries(parent, saved, rows, expected=len(rows))
+        if not entries:
+            return
+        # The second request may have no reason (and hence no proof).
+        # Require that it too predates the append. Every new record must
+        # be an unrelated event, checked against both complete requests.
+        view = reply_view(parent)
+        if view is parent or not set(view.record_refs) <= {m['saved_record_ref'] for m in saved['members']}:
+            return
+        graph, axes = _witnessed_ordinary_structure_graph(graph, parent, dict(nodes=[]), [], entries, review)
+        if review.get(REVIEW_KEY) != saved['proof']:
+            return
+    elif phase == 'DIRECT_REASSIGNED_REPLY':
         from .reply_anchors import reassigned_reply
         correction = reassigned_reply(parent)
         survivor = correction and surviving_entry(parent, saved, correction)
@@ -277,7 +297,7 @@ def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', 
     if phase != 'DIRECT_REASSIGNED_REPLY' and not any(p['contrasts'] for p in proofs):
         from .reply_anchors import reasoned_replies
         rows = reasoned_replies(parent)
-        if (not rows or not selection or not review.get('reply_selection')
+        if (not rows or (phase != 'UNCHANGED_REPLIES' and (not selection or not review.get('reply_selection')))
                 or not all(axis['scope'] == 'in_this_record' for axis in axes)
                 or not _independent_proofs(rows, current, proofs, expected=len(rows))):
             return

@@ -96,6 +96,14 @@ def test_shortfall_read_guard_on_real_snapshot(choice_sql_source, monkeypatch):
             assert not await current()
             await confirm_latest_guard()
             assert (await current()) is (index <= 18)
+        # No change to the input. A completed job with the same exact
+        # receipt can now acknowledge a withdrawal beyond record eight.
+        sql_script(db, '20270101185500_analysis_shortfall_long_history.sql')
+        assert await current()
+        sql("update public.astor_jobs set health_consent_revision=3")
+        assert not await current()
+        sql("update public.astor_jobs set health_consent_revision=4")
+        assert await current()
         sql("delete from public.emotions where id=$1",str(UUID(int=12)))
         assert not await current()
     with _synthetic_provider_consent(OWNER, monkeypatch):

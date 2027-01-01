@@ -37,7 +37,11 @@ _END = '。．.!！ 　\n'
 
 
 def selection_messages(parent, messages):
-    count = len(parent.frozen.members)
+    # Node IDs are local to this PLAN. Field and record numbers always
+    # refer to the original history, even when the two requests are far apart.
+    data = json.loads(messages[1]['content'])
+    records = list(dict.fromkeys(field['record'] for field in data['fields']))
+    count = len(records)
     system = _TARGET
     independent = reasoned_replies(parent)
     if independent:
@@ -55,9 +59,23 @@ def selection_messages(parent, messages):
             'n1はrecord 1、n2はrecord 2のように、各ノードには同じ番号の記録のfieldだけを使います。'
             '依頼のない記録では本人の行動や出来事を示す箇所を一つ選びます。'
         ).replace('合計2ノード', f'合計{count}ノード').replace('2つ目のノード', f'{count}つ目のノード')
-    if len(json.loads(parent.material_json)['fields']) > count:
+    elif len(parent.frozen.members) > count:
+        system = system.replace('n1はrecord 1のfieldだけ、n2はrecord 2のfieldだけ',
+                                f'n1はrecord {records[0]}のfieldだけ、n2はrecord {records[1]}のfieldだけ')
+    if len(data['fields']) > count:
         system += ('\n一つの記録に複数のfieldがあるときは両方を読んでください。'
                    '出来事の欄で依頼を受け、気持ちの欄に実際の返事がある場合、後者の返事を選びます。')
+    if independent and count < len(parent.frozen.members):
+        # The leaf may start in the middle of the history. Node numbers
+        # are local but all source references must remain global.
+        if count != 2:
+            system = system.replace(
+                'n1はrecord 1、n2はrecord 2のように、各ノードには同じ番号の記録のfieldだけを使います。',
+                '各ノードに使える箇所は次の一覧のとおりです。')
+        if count != 2 or len(data['fields']) > count:
+            for index, number in enumerate(records, 1):
+                fields = [str(f['field']) for f in data['fields'] if f['record'] == number]
+                system += f'\nn{index}はrecord {number}のfield {"、".join(fields)}から1か所だけ選びます。'
     return [dict(messages[0], content=system), messages[1]]
 
 
@@ -838,8 +856,14 @@ def _simple_event(fields):
         return _EVENT_ONLY.fullmatch(text)
 
 
-def _original_replies(parent, minimum, maximum=6):
-    if (type(parent) is not core.AnalysisSemanticMapInput or not minimum <= parent.source_count <= maximum
+# Above the short-history window a one-node-per-record PLAN cannot
+# scale. Keep the previous short path for existing qualified prompts.
+SHORT_REPLY_HISTORY = 6
+
+
+def _original_replies(parent, minimum, maximum=SHORT_REPLY_HISTORY):
+    if (type(parent) is not core.AnalysisSemanticMapInput or parent.source_count < minimum
+            or (maximum is not None and parent.source_count > maximum)
             or parent.prompt_version != core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
             or len(parent.frozen.members) != parent.source_count or parent.active_source_updates
             or parent.map_correction_sources_json or parent.response is not None
@@ -938,9 +962,27 @@ def independent_replies(parent):
 
 def reasoned_replies(parent):
     """An unrelated record may lack a personal reason. It cannot supply one."""
-    data = _original_replies(parent, 2)
+    data = _original_replies(parent, 2, None)
     if data:
-        return _independent_rows(data, allow_single=True)
+        return _independent_rows(data, allow_single=True,
+                                 context=[] if parent.source_count > SHORT_REPLY_HISTORY else None)
+
+
+def reply_view(parent):
+    """Keep complete records and original IDs after reading the entire history.
+
+    For long histories, keep both requests (including one without a
+    personal reason) and any simple event mentioning their objects.
+    Uncertain statements and decisions always require the full reader.
+    """
+    if parent.source_count <= SHORT_REPLY_HISTORY:
+        return parent
+    data = _original_replies(parent, 2, None)
+    context = []
+    if not data or not _independent_rows(data, allow_single=True, context=context):
+        return parent
+    refs = tuple(parent.frozen.members[i - 1].saved_record_ref for i in context)
+    return core.prepare_semantic_leaf(parent, refs)
 
 
 def _named_request(request, opening):
@@ -1007,7 +1049,7 @@ def unreasoned_personal_reply(parent):
             and _topic(*requests) is None and not _candidates(data))
 
 
-def _independent_rows(data, *, allow_single=False):
+def _independent_rows(data, *, allow_single=False, context=None):
     groups = defaultdict(list)
     for f in data['fields']:
         groups[f['record']].append(f)
@@ -1045,8 +1087,20 @@ def _independent_rows(data, *, allow_single=False):
     if ((skipped and rows[0][2][1] == other_request[1])
             or _topic(rows[0][2], other_request) is not None or _candidates(data)):
         return
-    if any(e['object'] in row[2][1] or _UNCERTAIN.search(e[0]) or re.search('辞退|受諾|保留|断念', e[0])
-           for e in other for row in rows):
+    if any(_UNCERTAIN.search(e[0]) or re.search('辞退|受諾|保留|断念', e[0]) for e in other):
+        return
+    if context is not None:
+        # Do not drop possible links on the basis of a common noun.
+        # The model must also read those complete records. They can
+        # neither add an axis nor supply the reason for either reply.
+        tasks = (rows[0][2][1], other_request[1])
+        for number, fields in groups.items():
+            event = _simple_event(fields)
+            if not event or any(event['object'] in task for task in tasks):
+                context.append(number)
+        if not 2 <= len(context) <= SHORT_REPLY_HISTORY:
+            return
+    elif any(e['object'] in row[2][1] for e in other for row in rows):
         return
     if skipped:
         return rows
@@ -1093,7 +1147,7 @@ def _reassigned_index(rows, last):
 
 def reassigned_reply(parent, *, both=False, single=False):
     """Match one or two independent reassignments in chronological order."""
-    data = _original_replies(parent, 4 if both else 3, 8 if both else 7)
+    data = _original_replies(parent, 4 if both else 3, None)
     if not data:
         return
     groups = defaultdict(list)
@@ -1105,14 +1159,15 @@ def reassigned_reply(parent, *, both=False, single=False):
         if (len(group) == 2 and set(fields) == {'memo', 'memo_action'}
                 and re.match('(?:前に|以前)、?「', fields['memo'])):
             changes[number] = fields
-    if len(changes) != (2 if both else 1) or (not single and parent.source_count not in changes):
+    if len(changes) != (2 if both else 1) or (both and single):
         return
     # A new neutral entry can arrive while the correction is still queued.
     # Bind the correction itself, never the last record merely by position.
-    if single and (both or any(not _simple_event(g) for n, g in groups.items() if n > min(changes))):
+    if any(not _simple_event(g) for n, g in groups.items() if n > max(changes)):
         return
     rows = _independent_rows(dict(data, records=[r for r in data['records'] if r['record'] not in changes],
-                                  fields=[f for f in data['fields'] if f['record'] not in changes]), allow_single=single)
+                                  fields=[f for f in data['fields'] if f['record'] not in changes]), allow_single=single,
+                             context=[] if len(groups) - len(changes) > SHORT_REPLY_HISTORY else None)
     if not rows or len(rows) != (1 if single else 2) or rows[-1][0] >= min(changes):
         return
     targets = [_reassigned_index(rows, change) for change in changes.values()]
@@ -1120,9 +1175,7 @@ def reassigned_reply(parent, *, both=False, single=False):
         if set(targets) == {0, 1}:
             return rows, targets[0], tuple(changes)
     elif targets[0] is not None:
-        if single:
-            return rows, targets[0], min(changes)
-        return rows, targets[0]
+        return rows, targets[0], min(changes)
 
 
 def three_replies(parent):
@@ -1338,18 +1391,20 @@ def verified(parent, receipt, review, *, additional=None):
         return
     material = json.loads(parent.material_json)
     topic, rows = triple or (('', independent) if independent else _candidates(material))
-    messages = selection_messages(parent, core.semantic_node_local_v4_wire_messages(parent, 'PLAN'))
+    view = reply_view(parent) if independent else parent
+    records = [r['record'] for r in json.loads(view.material_json)['records']]
+    messages = selection_messages(parent, core.semantic_node_local_v4_wire_messages(view, 'PLAN'))
     if (receipt.get('phase') != 'PLAN' or receipt.get('finish_reason') != 'stop'
             or receipt.get('messages_sha256') != core.semantic_map_hash(messages)
             or receipt.get('raw_sha256') != sha256(receipt['raw'].encode()).hexdigest()):
         return
-    plan = core.admit_semantic_node_local_v4_plan_response(parent, core._load(receipt['raw']))
-    if len(plan['nodes']) != len(material['records']):
+    plan = core.admit_semantic_node_local_v4_plan_response(view, core._load(receipt['raw']))
+    if len(plan['nodes']) != len(records):
         return
     locations = {}
-    for i, node in enumerate(plan['nodes'], 1):
+    for ordinal, (i, node) in enumerate(zip(records, plan['nodes'], strict=True), 1):
         units = node['units']
-        if node['node_id'] != f'n{i}' or not 1 <= len(units) <= 2:
+        if node['node_id'] != f'n{ordinal}' or not 1 <= len(units) <= 2:
             return
         roots = [root for unit in units for root in unit['evidence']]
         if not 1 <= len(roots) <= 3:
@@ -1362,7 +1417,7 @@ def verified(parent, receipt, review, *, additional=None):
             source = next(f for f in material['fields'] if f['field'] == root['field'])
             if source['record'] != i:
                 return
-        if independent and len(independent) == 1 and independent[0][0] != i:
+        if independent and not any(r[0] == i for r in independent):
             # All cues were admitted on this record. None may contribute
             # a reason or a node to the other record.
             continue

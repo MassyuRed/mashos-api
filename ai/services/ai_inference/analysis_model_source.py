@@ -299,6 +299,16 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         get at most one source-bound regeneration within their phase budget.
         """
         from cocolon_meaning_experience_engine.cores.analysis import semantic_admission as core
+        original = prepared
+        if reply_selection:
+            # A focused choice of original sentences is not the three-phase
+            # plan. Never take or replace a resume receipt from that stream.
+            core.require(not per_phase and pipeline_deadline is None
+                         and type(prepared) is core.AnalysisSemanticMapInput
+                         and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
+                         'analysis_semantic_phase_scope_invalid')
+            from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import reply_view
+            prepared = reply_view(original)
         core.require(semantic_analysis_input_fits(prepared), 'analysis_semantic_history_capacity_exceeded')
         loop = asyncio.get_running_loop()
         receipts, plan, nodes = [], None, None
@@ -322,20 +332,13 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
         # The configured application source stays stable across queue attempts
         # and stages, unlike its short-lived HTTP transport.
         progress_source = self._progress_source or self
-        if reply_selection:
-            # A focused choice of original sentences is not the three-phase
-            # plan. Never take or replace a resume receipt from that stream.
-            core.require(not per_phase and not compact_merge and pipeline_deadline is None
-                         and type(prepared) is core.AnalysisSemanticMapInput
-                         and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE,
-                         'analysis_semantic_phase_scope_invalid')
-        elif per_phase:
+        if per_phase:
             from analysis_job_progress import map_leaf_phase_responses, map_merge_phase_responses
             if compact_merge:
                 phase_responses = await map_merge_phase_responses(progress_source, prepared)
             elif prepared.kind == 'LEAF':
                 phase_responses = map_leaf_phase_responses(progress_source, prepared)
-        elif (type(prepared) is core.AnalysisSemanticMapInput
+        elif (not reply_selection and type(prepared) is core.AnalysisSemanticMapInput
                 and prepared.prompt_version == core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE):
             from analysis_job_progress import check_map_job_owner, map_direct_phase_responses
 
@@ -375,7 +378,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                     messages = core.semantic_node_local_v4_wire_messages(prepared, phase, plan=plan, nodes=nodes)
                     if reply_selection:
                         from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import selection_messages
-                        messages = selection_messages(prepared, messages)
+                        messages = selection_messages(original, messages)
                     stage = 'prompt_bytes'
                     cached = phase_responses.get(phase) if phase_responses is not None else None
                     receipt = cached[1] if cached and cached[0] == phase_tokens else None
@@ -702,7 +705,7 @@ class SelfHostedSemanticAnalysisModelSource(SelfHostedAnalysisModelSource):
                 # change the retry outcome or its original Retry-After value.
                 raise rate_limited from None
             raise MapAcquisitionFailure(
-                getattr(prepared, 'kind', None), phase, stage, status,
+                getattr(original, 'kind', None), phase, stage, status,
                 unbound=isinstance(exc, core.AnalysisSemanticMapError) and reason == 'analysis_primary_structure_unbound',
             ) from None
 
