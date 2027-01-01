@@ -1234,6 +1234,50 @@ def _linked_reflection(text):
     return polite_text(''.join(chars))
 
 
+def _independent_feeling(text, request, source):
+    """Retain one complete, independently grounded sentence from an admitted reply.
+
+    A disfluent preface can contain a different time or person. Never splice
+    it into a later contrast, and never use a sentence from a rejected draft.
+    """
+    from .long_entry import eligible
+    from .diary_attention import unsupported
+    from .diary_evidence import _UNSAFE_TEXT
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if source.get('current_answers') or not eligible(request):
+        return None
+    current = source['current']
+    mood = {('喜び',): 'うれし|嬉し', ('悲しみ',): '悲し|寂し'}.get(tuple(current.get('emotions') or []))
+    if not mood:
+        return None
+    memo = _top_level_text(current.get('memo') or '')
+    action = _top_level_text(current.get('memo_action') or '')
+    visible = _top_level_text(text)
+    if not memo or action is None or not visible or re.search('撤回|訂正|言い直|嘘だった|違った|勘違い', memo):
+        return None
+    if not re.search(r'(?:'+mood+r')(?:い|かった)',memo):
+        return None
+    candidates = []
+    for part in _SENTENCE.finditer(visible):
+        line = text[part.start():part.end()].strip()
+        if not line.startswith(('でも、', 'そして、', '一方で、', 'それでも、')):
+            continue
+        line = line.split('、', 1)[1]
+        if (not 15 <= len(line) <= 112 or _UNSAFE_TEXT.search(line)
+                or not re.search(r'ことが、?(?:とても|本当に|純粋に|何よりも){0,2}(?:'+mood+r')(?:かった|い)(?:の|ん)ですね$', line)
+                or re.search(r'それ|あれ|その|あの|以前|昔|前回|昨日|だったら|らしい|だから|かもしれ|と言|って言|と聞|私|僕|母は|父は|さん[がは]|未定|わからな', line)
+                or unsupported(line+'。',current)):
+            continue
+        # Independent concrete anchors, with any named party in this record.
+        tokens = re.findall(r'[一-鿿々ァ-ヶー]{2,}(?:さん|くん|ちゃん)?',line)
+        if (len({s for s in tokens if s in memo+action}) < 2
+                or any(s not in memo+action for s in tokens if s.endswith(('さん','くん','ちゃん')))):
+            continue
+        candidates.append(line+'。')
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -1331,6 +1375,8 @@ def respectful_observation(text, request, *, initial):
         from .long_entry import preserve_distinction, recover
 
         grounded = preserve_distinction(request, polite) if polite else recover(request)
+        if not grounded and not polite:
+            grounded = _independent_feeling(text, request, source)
         if grounded:
             return grounded
     return polite or _source_reception(source)

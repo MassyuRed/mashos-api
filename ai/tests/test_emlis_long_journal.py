@@ -225,3 +225,18 @@ def test_fragment_and_continuation_share_one_polite_sentence(description, link):
 def test_no_join_across_commands_negation_or_separate_sentences(body):
     from cocolon_meaning_experience_engine.observation_voice import _linked_reflection
     assert _linked_reflection(body) is None
+
+
+def test_do_not_attach_an_unsupported_preamble_to_an_independent_grounded_feeling():
+    from cocolon_meaning_experience_engine.observation_voice import _independent_feeling
+    r = request('休日。'*310+'中村さんに日記を見せられたことが純粋にうれしかった。')
+    src = json.loads(r.material_json)
+    writer = json.loads(r.writer_material_json)
+    src['current']['emotions'] = writer['records'][0]['metadata']['emotions'] = ['喜び']
+    r = replace(r, material_json=json.dumps(src), writer_material_json=json.dumps(writer))
+    main = '中村さんに日記を見せられたことが、純粋に嬉しかったのですね。'
+    text = '話しづらい時間。でも、'+main
+    assert _independent_feeling(text, r, src) == main
+    for altered in (text.replace('中村','上田'), text.replace('中村さんに','中村さんが'),
+                    text.replace('嬉しかった','悲しかった'), text.replace('でも、','だから、')):
+        assert _independent_feeling(altered, r, src) is None
