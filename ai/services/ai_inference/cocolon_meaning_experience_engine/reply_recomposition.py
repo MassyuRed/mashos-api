@@ -386,6 +386,11 @@ def recompose(request, reason: str) -> str | None:
     """Offer a new, grounded candidate. A declined draft is never an input."""
     if reason not in _REWRITABLE:
         return None
+    if reason in ('question_marker', 'question_ending') and getattr(request, 'long_entry', False):
+        from .long_entry import recover
+
+        if result := recover(request):
+            return result
     if reason == 'initial_observation_follow' and (result := after_short_reply(request)):
         return result
     resolved = _single_record(request)

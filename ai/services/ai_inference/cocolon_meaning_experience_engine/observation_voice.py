@@ -1288,4 +1288,10 @@ def respectful_observation(text, request, *, initial):
         opening = _history_opening(text, source, request)
         if opening:
             return opening
+    if getattr(request, 'long_entry', False):
+        from .long_entry import preserve_distinction, recover
+
+        grounded = preserve_distinction(request, polite) if polite else recover(request)
+        if grounded:
+            return grounded
     return polite or _source_reception(source)

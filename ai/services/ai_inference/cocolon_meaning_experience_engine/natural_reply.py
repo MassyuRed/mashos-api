@@ -534,6 +534,7 @@ class NaturalReplyInput:
     diary_attention: bool = False
     regenerate_initial: bool = False
     account_scope: bool = False
+    long_entry: bool = False
 
 
 @dataclass(frozen=True, slots=True, repr=False)
@@ -606,6 +607,7 @@ def _answer_meaning_material(prepared, admitted, *, include_active_relations=Fal
     inactive = set(checkpoint.inactive_claim_refs)
     nuclei = {n.nucleus_id: n for n in (*prepared.original_plan.nuclei, *prepared.accepted_nuclei)}
     active_claims, inactive_claims, projected_active_ids = [], [], set()
+    quoted_question_ends = set()
     for nucleus in nuclei.values():
         if (not nucleus.source_fields
                 or not set(nucleus.source_fields) <= {"memo", "memo_action", "answer_text_private"}):
@@ -623,11 +625,26 @@ def _answer_meaning_material(prepared, admitted, *, include_active_relations=Fal
             if (nucleus.source_fields in (('memo',), ('memo_action',))
                     and nucleus.grounding_kind == 'explicit' and len(nucleus.source_span_ids) == 1
                     and resolver.resolve(nucleus.source_span_ids[0]).raw_text == '」'):
+                span_id, = nucleus.source_span_ids
+                evidence = resolver.qualified_ref(span_id).evidence
+                fields = admitted.original.normalized_current_input
+                field = evidence.field_path
+                pos = evidence.scalar_start
+                raw = fields.get(field) or ''
+                opening = raw.rfind('「', 0, pos)
+                # Only a paired question in this original field may leave
+                # a delimiter alone. Require its actual claim below, after
+                # projection, independent of nucleus iteration order.
+                if (evidence.source_envelope_id == admitted.original.envelope.envelope_id
+                        and 1 < pos < len(raw) and raw[pos] == '」' and raw[pos - 1] in '?？'
+                        and opening > raw.rfind('」', 0, pos)
+                        and any(char.isalnum() for char in raw[opening + 1:pos - 1])):
+                    quoted_question_ends.add((field, pos - 1))
+                    continue
                 # A sentence ending in 。」 can leave the closing bracket in
                 # its own span. It is not a claim. Keep the intact quotation
                 # in the record and every labelled utterance in the evidence.
                 from .emlis_question import _quoted_consultation, _discussion_choice
-                fields = admitted.original.normalized_current_input
                 source = '。'.join(value.strip().rstrip('。．.') for name in ('memo', 'memo_action')
                                   if (value := fields.get(name)) and value.strip())
                 if _quoted_consultation(source) or _discussion_choice(source):
@@ -640,6 +657,12 @@ def _answer_meaning_material(prepared, admitted, *, include_active_relations=Fal
         (inactive_claims if nucleus.nucleus_id in inactive else active_claims).append(row)
         if nucleus.nucleus_id not in inactive:
             projected_active_ids.add(nucleus.nucleus_id)
+    if quoted_question_ends:
+        anchored_ends = {(fragment['field'], fragment['scalar_end'])
+            for claim in active_claims for fragment in claim['source_fragments']
+            if any(char.isalnum() for char in fragment['text'])}
+        if not quoted_question_ends <= anchored_ends:
+            raise NaturalReplyError('natural_reply_answer_meaning_anchor_missing')
     inactive_relations = [{"relation": r.type, "source_fragments": fragments(r.source_span_ids),
         "from_claim_anchor": final_reception_source_anchor_text(r.from_nucleus_id, nuclei, resolver),
         "to_claim_anchor": final_reception_source_anchor_text(r.to_nucleus_id, nuclei, resolver)}
@@ -12580,6 +12603,9 @@ def build_natural_reply_messages(request, *, correction_target_context=False):
             if request.diary_attention and messages[0]['content'] == unfocused:
                 from .diary_attention import guide
                 messages = guide(messages, request)
+    if request.long_entry:
+        from .long_entry import guidance
+        messages[0]['content'] += guidance(request)
     if request.eius_reread and len(messages) == 3:
         # Keep every source identifier in the three-message correction
         # protocol. A single added explanation needs no second paraphrase.

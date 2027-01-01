@@ -2746,6 +2746,20 @@ class EmlisThreadService:
         if regenerating or (prior and prior['payload'].get('regenerate_initial') == 'v1'):
             material = replace(material, regenerate_initial=True)
             writer_identity['regenerate_initial'] = 'v1'
+        # Preserve the exact messages of previously dispatched calls, including
+        # those resumed after an interruption during a version change.
+        saved_long = prior is not None and 'long_entry' in prior['payload']
+        if saved_long or (prior is None and not correcting
+                and response_stage in ('FINAL', 'REFINED') and material.meaning_profile
+                and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
+            from cocolon_meaning_experience_engine import long_entry
+            if long_entry.eligible(material):
+                if saved_long and prior['payload']['long_entry'] != long_entry.VERSION:
+                    raise NaturalReplyError('natural_reply_writer_identity_changed')
+                material = replace(material, long_entry=True)
+                writer_identity['long_entry'] = long_entry.VERSION
+            elif saved_long:
+                raise NaturalReplyError('natural_reply_writer_identity_changed')
         history_line = None
         if material.meaning_profile is not None:
             writer_identity.update({'meaning_profile': material.meaning_profile,
@@ -2760,6 +2774,7 @@ class EmlisThreadService:
         def check_writer_identity(event):
             payload = event['payload']
             if ({key: payload[key] for key in writer_identity if key in payload} != writer_identity
+                    or payload.get('long_entry') != writer_identity.get('long_entry')
                     or payload.get('diary_attention') != writer_identity.get('diary_attention')
                     or payload.get('meaning_profile') != material.meaning_profile
                     or payload.get('writer_history_sha256') != writer_identity.get('writer_history_sha256')):
@@ -2793,6 +2808,7 @@ class EmlisThreadService:
         if received:
             check_writer_identity(received)
             if started and (saved_projection or 'writer_projection_version' in started['payload']
+                            or saved_long or 'long_entry' in started['payload']
                             or saved_diary or 'diary_attention' in started['payload']):
                 check_writer_identity(started)
                 if not saved_projection and 'writer_projection_version' in started['payload']:

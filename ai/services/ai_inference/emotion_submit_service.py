@@ -1216,6 +1216,13 @@ def normalize_submission_payload(
     }
 
 
+def _check_new_memo_length(text: Optional[str], label: str, limit: int) -> None:
+    # Count Unicode code points as in the web editor. CRLF is one line break,
+    # as are single CR and LF. Keep the original text for storage and retries.
+    if text is not None and len(text) - text.count("\r\n") > limit:
+        raise HTTPException(status_code=400, detail=f"{label}は{limit:,}文字以内で入力してください。")
+
+
 async def persist_emotion_submission(
     *,
     user_id: str,
@@ -1232,6 +1239,8 @@ async def persist_emotion_submission(
     """Persist one emotion submission and trigger the existing post-submit flow."""
     if type(receive_emlis_questions) is not bool:
         raise HTTPException(status_code=400, detail="Invalid Emlis question setting")
+    _check_new_memo_length(memo, "考えたこと・感じたこと", 3000)
+    _check_new_memo_length(memo_action, "出来事・行動", 300)
     submit_started_at = _phase14_perf_counter()
     normalized = normalize_submission_payload(
         emotions=emotions,

@@ -107,6 +107,14 @@ _FORGIVENESS_OBJECT_RE: Final = re.compile(
 _SELF_AS_OBJECT_RE: Final = re.compile(
     rf"{_SELF_REFERENCE_SOURCE}(?:自身)?(?:のこと)?(?:が|を|は|だけは)"
 )
+# Only an explicit non-reflexive object followed by a transitive predicate
+# disambiguates this use of 駄目. Keep bare labels and ambiguous objects.
+_OBJECT_DAMAGE_RE: Final = re.compile(
+    rf"(?P<prefix>{_SELF_REFERENCE_SOURCE}(?:自身)?(?:は|が|も)[、，, ]*"
+    rf"(?![一-鿿々〆〇ァ-ヶー]*(?:{_SELF_REFERENCE_SOURCE}|自身))"
+    rf"{_APPRAISAL_OBJECT_NOMINAL_SOURCE}を)"
+    r"(?:駄目|だめ|ダメ)(?=に(?:した|して|しました|する))"
+)
 _BOUNDED_SELF_WORTH_NEGATION_RE: Final = re.compile(
     # Only a complete, directly negated predicate. Keep questions, qualifiers,
     # double negations and every other clause eligible for normal safety checks.
@@ -210,7 +218,9 @@ def is_bounded_self_denial_text(value: Any) -> bool:
     if not text:
         return False
     return bool(
-        _BOUNDED_SELF_WORTH_NEGATION_RE.search(text)
+        # Mask only the two predicate characters in this one check. Preserve
+        # the 24-character window and every other judgement in the clause.
+        _BOUNDED_SELF_WORTH_NEGATION_RE.search(_OBJECT_DAMAGE_RE.sub(r"\g<prefix>  ", text))
         or _self_directed_forgiveness(text)
         or _SELF_OWNED_WORTH_NEGATION_RE.search(text)
         or _SELF_ABSENCE_APPRAISAL_RE.search(text)
