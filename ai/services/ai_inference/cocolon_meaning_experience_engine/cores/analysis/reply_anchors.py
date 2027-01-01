@@ -1141,7 +1141,11 @@ def _independent_rows(data, *, allow_single=False, context=None):
         if not 2 <= len(context) <= SHORT_REPLY_HISTORY:
             return
     elif any(e['object'] in row[2][1] for e in other for row in rows):
-        return
+        # A short history is submitted in full. For three clearly
+        # attributed replies, allow a separate completed event even
+        # when its object also occurs in the name of a request.
+        if len(rows) != 3 or len(groups) > SHORT_REPLY_HISTORY:
+            return
     # Qualify only colliding headings. The third, distinct task must
     # retain its factor, including after another reply is withdrawn.
     return [(i, dict(f, requester_heading=True) if tasks.count(op[1]) > 1 else f, op, *span)

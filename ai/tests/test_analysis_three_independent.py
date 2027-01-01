@@ -74,3 +74,17 @@ def test_check_every_pair_and_do_not_trim_other_sources():
     repeat = CARRY.replace('福山', '上原')
     rows = reader.reasoned_replies(prepared(LEND, CARRY, repeat))
     assert [bool(row[1].get('requester_heading')) for row in rows] == [False, True, True]
+
+
+def test_the_same_noun_in_a_separate_event_cannot_hide_a_third_reply(monkeypatch):
+    gardening = '山中さんから花壇の水やりを頼まれた。私は毎朝庭に出るので引き受けた。'
+    data = [gardening, LEND, THIRD, OTHER, '庭で花を見た。']
+    parent = prepared(*data)
+    assert reader.reply_view(parent) is parent
+    calls = []
+    result, coverage = _read(monkeypatch, parent, calls)
+    assert len(calls) == 1 and coverage['processed_count'] == 5 and coverage['mapped_count'] == 3
+    for tier in ('plus', 'premium'):
+        graph, body = service.map_projection_for_plan(result.safe_projection(authenticated_owner_scope=OWNER), tier)
+        assert len(graph['edges']) == 3 and '毎朝庭に出る' in body and '花を見た' not in body + str(graph)
+    assert not reader.reasoned_replies(prepared(*data, '水やりを断ったかもしれない。'))
