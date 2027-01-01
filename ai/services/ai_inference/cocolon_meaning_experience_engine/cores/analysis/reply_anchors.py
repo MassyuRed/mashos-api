@@ -20,7 +20,7 @@ _DECLINE = re.compile(r'(?:断った|断りました|お?断り(?:した|しま�
                       r'(?:今回は)?(?:無理です|引き受けられない|行けない|できない|できません|無理だ|難しいです)[」』]?'
                       r'(?:と|って)(?:伝え|返し|答え|返事を?し|返信し|送っ)(?:た|ました)|'
                       r'断りの(?:メール|返事|連絡|電話)を(?:送った|返した|した))$')
-_UNCERTAIN = re.compile(r'訂正|撤回|なしにした|なかったこと|間違いだった|取り消し|取消|断り直|やっぱり断|やはり断|別件|別の話|違う依頼|取り消|取りやめ|言い直|とは限ら|という話|と聞いたそう|らしい[。？！]|'
+_UNCERTAIN = re.compile(r'によると|によれば|の話では|に聞いた話|から聞いた話|いわく|曰く|訂正|撤回|なしにした|なかったこと|間違いだった|取り消し|取消|断り直|やっぱり断|やはり断|別件|別の話|違う依頼|取り消|取りやめ|言い直|とは限ら|という話|と聞いたそう|らしい[。？！]|'
                         r'(?:と|って)(?:書いた|言った|話した|答えた|返した|伝えた)のは|本人に代わ|手本|代筆|なりすま|引用|頼まれていない|頼まれたわけ|のつもり|受けたのは|断ったのは|'
                         r'別の(?:依頼|用件|頼み)|ほかの(?:依頼|用件)|本当は違|代わりに返事|冗談|練習で答え')
 # The subject of a reported fact can differ from the one giving the reply.
@@ -815,29 +815,50 @@ def initial_pair(parent):
 # general reader. Do not discard these records from the model input.
 _EVENT_ONLY = re.compile(
     r'(?:(?:今朝|今日|昨日|昼|夕方|夜)[、 ]?)?'
-    r'(?:[一-龥々ァ-ヶー]{1,10}(?:で|に))?[一-龥々ァ-ヶー]{1,12}を'
+    r'(?:[一-龥々ァ-ヶー]{1,10}(?:で|に))?(?P<object>[一-龥々ァ-ヶー]{1,12})を'
     r'(?:見た|眺めた|読んだ|聞いた|買った|食べた|飲んだ|撮った|洗った|磨いた|掃除した|やった|植えた|歩いた|作った|焼いた)。?'
 )
 
 
-def _three_replies(parent):
-    """A previous comparison can coexist with a new reason for the same decision."""
-    if (type(parent) is not core.AnalysisSemanticMapInput or parent.source_count != 3
+def _simple_event(fields):
+    if len(fields) != 1:
+        return
+    text = fields[0]['text']
+    if not re.search('以前|前回|本当|代筆|取消|変更|修正|依頼|返答|回答|決定|返事|理由|条件|予定|伝言|事実|判断|選択|約束|承諾', text):
+        return _EVENT_ONLY.fullmatch(text)
+
+
+def three_replies(parent):
+    """Keep the three explicit decisions together even across incidental events."""
+    if (type(parent) is not core.AnalysisSemanticMapInput or not 3 <= parent.source_count <= 6
             or parent.prompt_version != core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
-            or len(parent.frozen.members) != 3 or parent.active_source_updates or parent.map_correction_sources_json
-            or parent.response is not None or parent.complete_choice_source_json or parent.history_merge_stage is not None
+            or len(parent.frozen.members) != parent.source_count or parent.active_source_updates
+            or parent.map_correction_sources_json or parent.response is not None
+            or parent.complete_choice_source_json or parent.history_merge_stage is not None
             or any(s.envelope.source_role != 'ORIGINAL_INPUT' for s in parent.frozen.sources)):
         return
     data = json.loads(parent.material_json)
-    fields = data['fields']
-    if (data.get('primary_structure_reading') != 'karen.v3' or len(data['records']) != 3
+    all_fields = data['fields']
+    order = list(range(1, parent.source_count + 1))
+    if (data.get('primary_structure_reading') != 'karen.v3'
+            or [r['record'] for r in data['records']] != order
             or data.get('emlis_source_materials') or data.get('received_answer_plan') or data.get('map_corrections')
-            or [f['record'] for f in fields] != [1, 2, 3]):
+            or [f['record'] for f in all_fields] != order
+            or any(f['source_role'] != 'ORIGINAL_INPUT' or f['field_path'] not in ('memo', 'memo_action')
+                   or not f.get('fragment_is_complete_field', True) for f in all_fields)):
+        return
+    fields, other = [], []
+    for field in all_fields:
+        event = _simple_event([field])
+        if event:
+            other.append(event)
+        else:
+            fields.append(field)
+    if len(fields) != 3:
         return
     replies, reasons = [], []
     for f in fields:
-        if (f['source_role'] != 'ORIGINAL_INPUT' or f['field_path'] != 'memo'
-                or not f.get('fragment_is_complete_field', True)):
+        if f['field_path'] != 'memo':
             return
         text = f['text']
         pieces = text.removesuffix('。').split('。')
@@ -845,8 +866,13 @@ def _three_replies(parent):
                 or pieces[0] != fields[0]['text'].partition('。')[0]):
             return
         reason = re.fullmatch(r'(?:今回は)?(?:私は)?([一-龥々ァ-ヶーぁ-ん]{2,36})ので(?:私は)?(引き受けた|断った)', pieces[1])
-        if (not reason or pieces[1].count('私は') != 1 or _PERSON.search(pieces[1])
-                or re.search('引き受け|断っ|迷っ|保留|頼まれ|と言|と話|聞いた|返事|やめ|撤回|嘘|想像|夢だ|代わり', reason[1])):
+        # The subject has to occupy one of the two speaker slots. It
+        # cannot be embedded inside another person's reported reason.
+        if (not reason or pieces[1].count('私は') != 1 or '私は' in reason[1]
+                or _PERSON.search(pieces[1])
+                or re.search('伝聞|噂|うわさ|話だと|話によ|聞くと|聞けば|聞いた|そうだ|らしい|とのこと|という'
+                             '|言わせると|言うには|の(?:記憶|証言|説明|見立て)では', reason[1])
+                or re.search('引き受け|断っ|迷っ|保留|頼まれ|と言|と話|返事|やめ|撤回|嘘|想像|夢だ|代わり', reason[1])):
             return
         span = _decision_span(f)
         if (not span or span[-2] or span[2] != len(pieces[0]) + 1
@@ -860,12 +886,16 @@ def _three_replies(parent):
             or any(r[2][:2] != replies[0][2][:2] for r in replies)
             or len(set(reasons)) != 3):
         return
+    task = replies[0][2][1]
+    if any(e['object'] in re.split('[のでにを]', task) or _UNCERTAIN.search(e[0])
+           or re.search('辞退|受諾|保留|断念', e[0]) for e in other):
+        return
     return pair[0], replies
 
 
 def focused_reply_history(parent):
     """Consider the same original pair plus a small number of simple events."""
-    if _three_replies(parent):
+    if three_replies(parent):
         return True
     if not eligible(parent):
         return False
@@ -883,8 +913,7 @@ def focused_reply_history(parent):
         return False
     for number in range(3, parent.source_count + 1):
         extra = [f for f in material['fields'] if f['record'] == number]
-        if (len(extra) != 1 or not _EVENT_ONLY.fullmatch(extra[0]['text'])
-                or re.search('以前|前回|本当|代筆|取消|変更|修正|依頼|返答|回答|決定|返事|理由|条件|予定|伝言|事実|判断|選択|約束|承諾', extra[0]['text'])):
+        if not _simple_event(extra):
             return False
     for number, field, opening, start, _, outcome in rows:
         # Require the entire record to be accounted for by this request,
@@ -919,7 +948,7 @@ def focused_reply_history(parent):
 
 
 def retracted_reply_roots(parent):
-    """Only a complete, unambiguous third record can invalidate a pair here.
+    """Only a complete, unambiguous final record can invalidate a pair here.
 
     Require the original incoming request, the writer's actual acceptance,
     and either explicit reassignment plus denial or withdrawal plus refusal.
@@ -928,20 +957,28 @@ def retracted_reply_roots(parent):
     from datetime import timedelta, timezone
     from .source_adapter import _time
 
-    if (type(parent) is not core.AnalysisSemanticMapInput or parent.source_count != 3
-            or len(parent.frozen.members) != 3 or parent.active_source_updates
+    # The previous targeted reading covers two replies and up to four
+    # events. Only the newly appended correction may add one more record.
+    if (type(parent) is not core.AnalysisSemanticMapInput or not 3 <= parent.source_count <= 7
+            or len(parent.frozen.members) != parent.source_count or parent.active_source_updates
             or parent.prompt_version != core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE
             or parent.map_correction_sources_json or parent.history_merge_stage is not None
             or parent.complete_choice_source_json or parent.response is not None
             or any(s.envelope.source_role != 'ORIGINAL_INPUT' for s in parent.frozen.sources)):
         return
     material = json.loads(parent.material_json)
-    if (material.get('primary_structure_reading') != 'karen.v3' or len(material['records']) != 3
+    final = parent.source_count
+    if (material.get('primary_structure_reading') != 'karen.v3' or material.get('map_corrections')
+            or [r['record'] for r in material['records']] != list(range(1, final + 1))
             or material.get('emlis_source_materials') or material.get('received_answer_plan')
             or any(f['source_role'] != 'ORIGINAL_INPUT' or f['field_path'] not in ('memo', 'memo_action')
+                   or not f.get('fragment_is_complete_field', True) or not 1 <= f['record'] <= final
                    or len(f['text']) > 240 for f in material['fields'])):
         return
-    last = {f['field_path']: f['text'] for f in material['fields'] if f['record'] == 3}
+    ending = [f for f in material['fields'] if f['record'] == final]
+    last = {f['field_path']: f['text'] for f in ending}
+    if len(last) != len(ending):
+        return
     memo = last.get('memo') or ''
     if '「' not in memo or not re.search('引き受けていない|取り消して|撤回して', memo):
         return
@@ -950,10 +987,19 @@ def retracted_reply_roots(parent):
     if not pair:
         return
     _, rows = pair
-    if (rows[0][2][:2] != rows[1][2][:2] or rows[0][-1] == rows[1][-1]
+    if ([row[0] for row in rows] != [1, 2]
+            or rows[0][2][:2] != rows[1][2][:2] or rows[0][-1] == rows[1][-1]
             or any(row[-2] for row in rows)):
         return
     number, field, (who, task, _), start, _, _ = next(row for row in rows if row[-1])
+    # An intervening answer, possible fulfilment of the task, another
+    # speaker, or a second correction belongs with the full reader.
+    for index in range(3, final):
+        between = [f for f in material['fields'] if f['record'] == index]
+        simple = _simple_event(between)
+        if (not simple or simple['object'] in re.split('[のでにを]', task)
+                or _UNCERTAIN.search(simple[0]) or re.search('辞退|受諾|保留|断念', simple[0])):
+            return
     original = field['text'][start:field.get('decision_end')]
     answer = original.strip(_END)
     if not re.match('(?:私|わたし|僕|俺)[はが]', answer):
@@ -988,7 +1034,7 @@ def retracted_reply_roots(parent):
         jst = timezone(timedelta(hours=9))
         days = {r['record']: _time(r['recorded_at'], saved_utc=True).astimezone(jst).date()
                 for r in material['records']}
-        if days[3] - days[number] != timedelta(days=1):
+        if days[final] - days[number] != timedelta(days=1):
             return
     # The evidence for a split response includes the whole memo and
     # incoming event. For a direct answer it includes the whole account
@@ -1008,7 +1054,7 @@ def retracted_reply_roots(parent):
 
 def verified(parent, receipt, review, *, additional=None):
     """The model locates evidence, never authors the conclusion or the quotation."""
-    triple = _three_replies(parent) if additional is not None else None
+    triple = three_replies(parent) if additional is not None else None
     if not triple and not eligible(parent):
         return
     material = json.loads(parent.material_json)

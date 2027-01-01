@@ -38,6 +38,39 @@ def retained_reply_pair(parent, saved):
             and len(contrasts) == 1 and contrasts[0]['different_choices'])
 
 
+def retained_reply_history(parent, saved):
+    """Revalidate the precise earlier pair and any separately recorded third answer."""
+    from .reply_anchors import three_replies
+    triple = three_replies(parent)
+    if not triple:
+        return retained_reply_pair(parent, saved)
+    if not saved or saved.get('scoped'):
+        return False
+    old, proofs = saved.get('members'), saved.get('proof')
+    if (not isinstance(old, list) or not 2 <= len(old) < parent.source_count
+            or not isinstance(proofs, list) or not 1 <= len(proofs) <= 2
+            or not all(valid_axis_proof(p) for p in proofs)):
+        return False
+    prefix = json.loads(semantic_map_canonical([asdict(m) for m in parent.frozen.members[:len(old)]]))
+    if old != prefix:
+        return False
+    first, second, third = (row[0] for row in triple[1])
+    if second > len(old):
+        return False
+    pair = {old[i - 1]['saved_record_ref'] for i in (first, second)}
+    comparisons = proofs[0]['contrasts']
+    if (len(pair) != 2 or set(proofs[0]['records']) != pair or len(comparisons) != 1
+            or not comparisons[0]['different_choices']):
+        return False
+    if third > len(old):
+        return len(proofs) == 1
+    # Never drop a saved explanation to make a new selection pass.
+    # The exact proof objects must recur in read_original_history.
+    return (len(proofs) == 2 and not proofs[1]['contrasts']
+            and proofs[1]['records'] == [old[third - 1]['saved_record_ref']]
+            and len(proofs[1]['roots']) == 2)
+
+
 def _reply_anchor(parent, material, saved, members):
     """Rebind the one previously verified SELF/RECORDED decision, never other fields."""
     groups = saved.get('scoped')
@@ -100,8 +133,10 @@ def _read_choices(parent, material, saved, graph, review, members, selection):
     additional = None
     if selection is not None:
         from .reply_anchors import verified
-        additional = [] if (review['original_history']['provider_phase'] == 'DIRECT_REPLY_UPDATE'
-                            and retained_reply_pair(parent, saved)) else None
+        phase = review['original_history']['provider_phase']
+        if ((phase == 'DIRECT_REPLY_PLAN' and saved is None)
+                or (phase == 'DIRECT_REPLY_UPDATE' and retained_reply_history(parent, saved))):
+            additional = []
         entry = verified(parent, selection, review, additional=additional)
         if not entry:
             return graph, []

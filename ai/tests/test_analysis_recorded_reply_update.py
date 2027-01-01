@@ -203,8 +203,9 @@ REVOKED = ('昨日、山下さんに「描くよ」と答えた地図の目印�
 
 
 @pytest.mark.parametrize('original,change,tier', [(ASSIGNED, OTHER, 'plus'), (SPOKEN, REVOKED, 'premium')])
+@pytest.mark.parametrize('intervening', [(), (FIRST, NEXT)])
 def test_later_correction_removes_only_current_comparison_without_another_inference(
-        choice_sql_source, monkeypatch, original, change, tier):
+        choice_sql_source, monkeypatch, original, change, tier, intervening):
     db = choice_sql_source
     sql = _seed(db, monkeypatch)
     stage_resume_storage(db)
@@ -213,11 +214,13 @@ def test_later_correction_removes_only_current_comparison_without_another_infere
                       '20261212084000_analysis_paid_comparison_continuity.sql'):
         sql_script(db, migration)
     sql("update public.profiles set subscription_tier=$2 where id=$1", OWNER, tier)
-    ids = [row['original']['id'] for row in source_snapshot(4)['members']]
+    last = 2 + len(intervening)
+    ids = [row['original']['id'] for row in source_snapshot(last + 2)['members']]
 
     def insert(i, note):
+        day, hour = (12, i) if 2 <= i < last else (11 + i if i < 2 else 13 + i - last, 1)
         sql('insert into public.emotions values ($1,$2,$3,$4,$5,$6,$7,$8)',
-            ids[i], OWNER, f'2026-11-{11+i}T01:00:00', *note, ['生活'], ['平穏'], '[]')
+            ids[i], OWNER, f'2026-11-{day}T{hour:02d}:00:00', *note, ['生活'], ['平穏'], '[]')
 
     def choose_memo(messages, part):
         from test_analysis_reply_anchors import answer
@@ -234,19 +237,44 @@ def test_later_correction_removes_only_current_comparison_without_another_infere
     async def check():
         initial = await service.ensure_map(OWNER, model_source=model, paid_only=True)
         assert initial['report_id'] and len(calls) == 1
+        for i, memo in enumerate(intervening, 2):
+            insert(i, (memo, ''))
+        if intervening and tier == 'premium':
+            # The earlier comparison can itself be a successful refresh.
+            current = await service.ensure_map(OWNER, model_source=model, paid_only=True)
+            assert current['report_id'] != initial['report_id'] and current['report_id']
+            assert current['content_text'] == initial['content_text'] and len(calls) == 2
+            initial = current
         month = await service.ensure_map(OWNER, monthly=True, ensure=False)
-        insert(2, change)
+        before = len(calls)
+        insert(last, change)
         updated = await service.ensure_map(OWNER, model_source=_model(calls, 503), paid_only=True)
         assert not updated['report_id'] and updated['skip_reason'] == service.INSUFFICIENT_MAP_INPUT
-        assert len(calls) == 1
+        assert len(calls) == before
         retained = await service.read_maps(OWNER, retained=True, retained_latest_only=True)
         assert retained['prior_disproven'] and retained['items'][0]['id'] == initial['report_id']
+        read = await service.ensure_map(OWNER, ensure=False, paid_only=True, retained_read=True)
+        assert not read['report_id'] and not read['content_text'] and not read['meta']
         assert await service.ensure_map(OWNER, monthly=True, ensure=False) == month
         marker, = sql("select prior_id, source_refs from analysis_history_internal.disproven_retained_map where user_id=$1", OWNER)
-        assert marker['prior_id'] == initial['report_id'] and set(marker['source_refs']) == set(ids[:3])
-        insert(3, (FIRST, ''))
+        assert marker['prior_id'] == initial['report_id'] and set(marker['source_refs']) == {*ids[:2], ids[last]}
+        insert(last + 1, (FIRST, ''))
         assert (await service.read_maps(OWNER, retained=True, retained_latest_only=True))['prior_disproven']
-        sql("update public.emotions set memo=$1 where id=$2", '別の件について話した。', ids[2])
+        if intervening:
+            def marked():
+                row, = sql('select public.analysis_cumulative_retained_map_disproven('
+                           '$1,$2,public.analysis_cumulative_source_snapshot($1)) as applies',
+                           OWNER, initial['report_id'])
+                return row['applies']
+
+            sql('update public.emotions set memo=$1 where id=$2', '駅で雑誌を買った。', ids[2])
+            assert marked()
+            for i in (0, 1):
+                sql('update public.emotions set memo=$1 where id=$2', '別の記録に変更した。', ids[i])
+                assert not marked()
+                sql('update public.emotions set memo=$1 where id=$2', original[i][0], ids[i])
+                assert marked()
+        sql("update public.emotions set memo=$1 where id=$2", '別の件について話した。', ids[last])
         assert not (await service.read_maps(OWNER, retained=True, retained_latest_only=True)).get('prior_disproven')
 
     with _synthetic_provider_consent(OWNER, monkeypatch):
@@ -268,21 +296,45 @@ def test_reassignment_needs_same_requester_task_exact_accepted_reply_and_self_de
     assert not reader.retracted_reply_roots(replace(p, map_correction_sources_json='{}'))
 
 
+def test_late_reassignment_requires_every_intervening_record_to_be_unrelated():
+    neutral = [(FIRST, ''), ('', NEXT), ('庭で花を見た。', ''), ('夕方、鏡を磨いた。', '')]
+    for count in range(1, 5):
+        assert reader.retracted_reply_roots(_prepare(ASSIGNED + neutral[:count] + [OTHER]))
+    for other in [(FIRST, '私は別の依頼を引き受けた。'), ('同じ依頼を引き受けた。', ''),
+                  ('弟が店番を引き受けた。', ''), ('明日の予定を聞いた。', ''), ('私は断るつもりだ。', ''),
+                  ('店番をやった。', ''), ('訂正を聞いた。', ''), ('返事を読んだ。', ''), OTHER]:
+        assert not reader.retracted_reply_roots(_prepare(ASSIGNED + [neutral[0], other, OTHER]))
+    assert not reader.retracted_reply_roots(_prepare(ASSIGNED + neutral + [neutral[0], OTHER]))
+    assert not reader.retracted_reply_roots(_prepare(ASSIGNED + [neutral[0], OTHER, ASSIGNED[0]]))
+    for memo, action in [(OTHER[0], OTHER[1].replace('吉川', '森田')),
+                         (OTHER[0].replace('休日', '休校日'), OTHER[1]),
+                         (OTHER[0].replace('言葉だった', '言葉かもしれない'), OTHER[1]),
+                         (OTHER[0] + 'でも、もう一度引き受けた。', OTHER[1])]:
+        assert not reader.retracted_reply_roots(_prepare(ASSIGNED + [neutral[0], (memo, action)]))
+
+
 def test_reversal_requires_the_same_reply_to_the_same_person_on_the_recorded_day():
     import analysis_semantic_map as maps
 
     def parent(change=REVOKED, when='2026-10-01T16:00:00', earlier=SPOKEN):
-        snapshot = source_snapshot(3, tier='plus')
+        snapshot = source_snapshot(len(earlier) + 1, tier='plus')
         for row, (memo, action) in zip(snapshot['members'], earlier + [change], strict=True):
             row['original'].update(memo=memo, memo_action=action, category=['生活'],
                                    emotions=['平穏'], emotion_details=[dict(type='平穏', strength='medium')])
-        snapshot['members'][2]['original']['created_at'] = when
+        snapshot['members'][-1]['original']['created_at'] = when
         return maps.prepare_semantic_map(OWNER, snapshot,
             prompt_version=core.SEMANTIC_MAP_OCCURRENCE_V24_PROFILE, primary_structures='karen.v3')
 
     assert reader.retracted_reply_roots(parent())
     assert not reader.retracted_reply_roots(parent(when='2026-10-01T12:00:00'))
     assert not reader.retracted_reply_roots(parent(when='2026-10-03T09:00:00'))
+    delayed = SPOKEN + [(NEXT, ''), (FIRST, '')]
+    assert reader.retracted_reply_roots(parent(earlier=delayed))
+    assert not reader.retracted_reply_roots(parent(earlier=delayed, when='2026-10-01T14:59:59'))
+    assert not reader.retracted_reply_roots(parent(earlier=delayed, when='2026-10-02T15:00:00'))
+    assert not reader.retracted_reply_roots(parent(earlier=delayed + [SPOKEN[1]]))
+    assert not reader.retracted_reply_roots(parent(earlier=delayed + [REVOKED, SPOKEN[1]]))
+    assert not reader.retracted_reply_roots(parent((REVOKED[0] + 'その後やっぱり引き受けた。', ''), earlier=delayed))
     for old, replacement in [('山下', '山本'), ('目印', '記号'), ('描くよ', '書くよ'), ('私は', '弟は'),
                              ('断った', '断るつもりだ'), ('取り消して', '取り消さずに')]:
         assert not reader.retracted_reply_roots(parent((REVOKED[0].replace(old, replacement), '')))

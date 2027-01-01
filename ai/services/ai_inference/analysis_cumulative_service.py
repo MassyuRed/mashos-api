@@ -1762,7 +1762,7 @@ async def _retracted_reply_map(source, parent, owner, snapshot, tier):
         raise HTTPException(503, 'analysis_model_source_unavailable') from None
     recorded = await _rpc('analysis_cumulative_mark_prior_disproven',
         dict(p_user_id=owner, p_guard=snapshot['guard'], p_prior_id=row['id'],
-             p_source_refs=[m.saved_record_ref for m in parent.frozen.members]))
+             p_source_refs=[m.saved_record_ref for m in (*parent.frozen.members[:2], parent.frozen.members[-1])]))
     if recorded is not True:
         raise HTTPException(409, 'analysis_source_changed')
     return _disproven_map_response(tier=tier)
@@ -1772,8 +1772,8 @@ async def _initial_reply_plan(source, parent, tier):
     """Return (attempted, result). Never repeat a rejected selection on the same read."""
     from analysis_job_progress import check_map_job_owner, map_direct_phase_responses
     from analysis_model_source import MapAcquisitionFailure, supports_recorded_replies
-    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import focused_reply_history
-    from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history, retained_reply_pair
+    from cocolon_meaning_experience_engine.cores.analysis.reply_anchors import focused_reply_history, three_replies
+    from cocolon_meaning_experience_engine.cores.analysis.original_history import read_original_history, retained_reply_history
 
     if not supports_recorded_replies(source) or not focused_reply_history(parent) or map_direct_phase_responses(source, parent):
         return False, None
@@ -1785,14 +1785,14 @@ async def _initial_reply_plan(source, parent, tier):
     if prior.get('prior_disproven') or prior.get('withheld'):
         return False, None
     saved = None
-    if parent.source_count == 2:
-        if prior['items']:
+    if not prior['items']:
+        if parent.source_count != 2 and not three_replies(parent):
             return False, None
     else:
-        if not prior['items']:
+        if parent.source_count == 2:
             return False, None
         saved = await _retained_map_evidence(parent.frozen.owner_scope, prior['items'][0])
-        if not retained_reply_pair(parent, saved):
+        if not retained_reply_history(parent, saved):
             return False, None
 
     await check_map_job_owner()
