@@ -1219,6 +1219,16 @@ def thread_dto(snapshot, *, requested_attempt_id=None, can_write=True, applicati
         **({"interpretive_frames":_public_frames(snapshot)} if d["runtime_profile"] == Q3_PROFILE and not waiting_for_person else {})}
 
 
+def _split_degree_word(memo):
+    # The final と of an adverb is not a scene boundary. Keep the
+    # complete diary on a new request and replay old receipts unchanged.
+    return bool(re.search(
+        r'(?:^|[。！？\n])(?:私|わたし|僕|ぼく|俺|おれ)は[^、，,。！？\r\n]{0,200}'
+        r'(?:ちょっと|ちょこっと|もっと|ずっと|やっと|ふと|ほっと|そっと|ぐっと|なんと)'
+        r'[、，, ]*(?:嬉し|うれし|悲し|かなし|寂し|さびし|悔し|くやし|怖|こわ|苦し|くるし|楽し|たのし|つら|辛|懐かし|なつかし|安心し)',
+        memo))
+
+
 class EmlisThreadService:
     def __init__(self, store=None, engine=None, *, runtime_profile=RUNTIME_PROFILE, enforce_application_policy=False,
                  semantic_profile=None, offline_candidate_source=None, offline_model_attempt_seconds=None,
@@ -2419,6 +2429,7 @@ class EmlisThreadService:
         # Previously dispatched receipts still use their saved version above.
         elif (prior is None and self.initial_observation_follow_enabled
                 and len(snapshot['original'].get('emotions') or ()) == 1
+                and not _split_degree_word(snapshot['original'].get('memo') or '')
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             initial_follow_version = INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
         # Old follow-ups could rely on an observation already shown to the

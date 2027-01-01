@@ -599,9 +599,71 @@ def _past_sound(text, before, sources):
         return text[:found.start()] + found[1] + text[found.end():]
 
 
+def _current_appraisal(material, text):
+    """A previous feeling, a planned visit and an incidental action are not today's reasons."""
+    from .diary_follow import _checked, _RESERVED
+
+    pair = _initial_pair(material)
+    if not pair or material.account_scope or material.recipient_display_name_call:
+        return
+    current, prior, views = pair
+    if (not _single_setting(current) or _single_setting(current) != _single_setting(prior)
+            or not all(_bound_fields(row, view, ['memo', 'memo_action']) and not row.get('is_secret')
+                       for row, view in zip((current, prior), views))
+            or prior.get('emotions') != ['喜び'] or not current.get('memo') or not current.get('memo_action')):
+        return
+    memo, event = current['memo'], current['memo_action']
+    words = memo + '。' + event
+    if (_RESERVED.search(words) or _UNSAFE_TEXT.search(words)
+            or re.search(r'[「」『』？?]|というより|ではな|じゃな|わけで|かもしれ|言った|話した|聞いた|気がする', words + text)
+            or any(attr in words for attr in ('さきほど', '先ほど', '心が弾', '想像して'))):
+        return
+    levels = {item['type']: item['strength'] for item in current.get('emotion_details') or []}
+    if set(levels) != set(current.get('emotions') or []):
+        return
+    first, _, tail = text.partition('。')
+    if levels == {'喜び': 'weak'} and re.search('さきほど|先ほど', tail):
+        # Preserve the verified action in the draft and the first-person
+        # feeling intact. Do not turn an unfinished task into a metaphor.
+        direct = re.fullmatch(r'([^。！？\n]{3,42}(?:あって|できて|持てて|取れて|とれて)、?(?:ちょっと|少し)(?:うれし|嬉し)かった)。'
+                              r'(?:まだ[^。！？\n]{1,14}だけ。?)?', memo)
+        activity = re.search(r'([一-龥々ァ-ヶー]{1,12}を[一-龥ぁ-ん]{1,10}始めた)。?$', event)
+        if (direct and activity and activity[1] in first and first.endswith(('のですね', 'んですね'))
+                and '時間' in direct[1] and '時間' not in first.replace('趣味の時間', '')
+                and 'ちょっと' not in tail and '少し' not in tail
+                and not re.search('うれし|嬉し|喜び|以前|前回|さきほど|先ほど', first)):
+            scene = first.removeprefix('趣味の時間として、')
+            return _checked(f'{scene}。「{direct[1]}」と伺って、Emlisもうれしくなりました。', current)
+    if levels == {'喜び': 'strong'} and re.search('想像して|心が弾', tail):
+        # A previous question about someone else's reaction is still open.
+        if (re.search('喜ぶかな|気に入るかな|喜んでくれるかな', prior['memo'])
+                and re.search('明日|あした|来週', tail) and re.search('明日|あした|来週', event)
+                and re.search('嬉し|うれし', first) and re.search('うれし|嬉し', memo)
+                and re.search('喜んで|気に入', tail)
+                and any(t in first for t in re.findall(r'[一-龥々ァ-ヶー]{2,}', event))
+                and not re.search('喜んで|気に入|心待ち|楽しみ|わくわく|ワクワク', words)):
+            return _checked(first + '。', current)
+    if levels == {'喜び': 'medium', '悲しみ': 'weak'}:
+        # A purchase in the action field cannot replace either object of
+        # feeling the author explicitly named in the other field.
+        both = re.fullmatch(r'([^。！？\n]{1,30}がまだ(?:あって|残っていて|開いていて))(?:うれし|嬉し)かった(?:なあ?)?。'
+                            r'([^。！？\n]{2,35}のは)(ちょっと|少し)(寂しい|さびしい|悲しい)。?', memo)
+        other = re.search(r'([一-龥々ァ-ヶー]{1,10})を(?:[一二三四五六七八九十]+[本個冊枚点])?買った。?$', event)
+        if (both and other and other[1] not in memo and other[1] in text
+                and re.search('買え?たことに(?:喜び|嬉しさ|うれしさ)', text)):
+            return _checked(f'{both[1]}、うれしかったんですね。'
+                            f'「{both[2]}{both[3]}{both[4]}」というお気持ちも伝わってきました。', current)
+
+
 def keep_past_qualifiers(material, candidate):
     """A modifier belongs to the action it originally described."""
     text = candidate.text
+    if re.search('さきほど|先ほど|想像して|心が弾|買え?たことに', text):
+        if grounded := _current_appraisal(material, text):
+            try:
+                return validate_reply(replace(candidate, text=grounded), material, check_initial_availability=True)
+            except NaturalReplyError:
+                return candidate
     if not _PAST.search(text) and not re.search('さきほど|先ほど|思い描いていた|期待通り', text):
         return candidate
     pair = _events(material)
