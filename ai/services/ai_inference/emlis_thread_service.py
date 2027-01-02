@@ -1308,8 +1308,9 @@ def _result_beside_feeling(original):
     from cocolon_meaning_experience_engine.natural_reply import _INITIAL_BARE_FEELING
     from emlis_ai_grounded_observation_plan import _top_level_text
 
+    details = original.get('emotion_details') or []
     if (original.get('is_secret') or original.get('emotions') != ['喜び']
-            or original.get('emotion_details') != [dict(type='喜び', strength='strong')]):
+            or details not in ([dict(type='喜び', strength=level)] for level in ('weak', 'medium', 'strong'))):
         return False
     memo = original.get('memo') or ''
     action = _top_level_text(original.get('memo_action') or '')
@@ -1323,7 +1324,7 @@ def _result_beside_feeling(original):
     # Send both original fields to the existing reader. Do not infer
     # what caused the reaction, who acted or what the result meant.
     return (len(reactions) == 1 and bool(re.search('嬉し|うれし', reactions[0]))
-            and any(s != reactions[0] and s.endswith('た') for s in lines))
+            and any(s != reactions[0] and s.endswith(('た', 'てる', 'ている')) for s in lines))
 
 
 def _split_degree_word(memo):
