@@ -26,7 +26,9 @@ _SECOND_TASK = re.compile('発言|返事|返信|返答|代行|伝言|代読|連�
 _WHEN = r'(?:(?:今日|明日|明後日|今週|来週|週末|土日|[月火水木金土日]曜(?:日)?)(?:の(?:朝|午前中?|昼|午後|夕方|夜))?|留守の間|不在の間|休みの間|今夜|今朝)'
 _PLACE = r'(?:[一-龥々ァ-ヶー]{1,12}の)?(?:動画|画像|写真|資料|地図|図面|書類|原稿|画面|表|名簿|一覧|紙|袋|箱|封筒|鞄)'
 _PURPOSE = re.compile(r'(?:[^。、!?！？「」\n]{1,20}(?:に間に合う|に間に合わせる|に戻れる|に帰れる|を終えられる)ように)、')
-_DETAIL = re.compile(r'[^。「」！？、]{1,22}(?:場所|時刻|時間|住所|行き方|手順|持ち物|集合場所|置き場|連絡先)(?:を|も)(?:確認した|聞いた|聞いておいた|確かめた)。?')
+_DETAIL = re.compile(r'[^。「」！？、]{1,22}(?:場所|時刻|時間|住所|行き方|手順|持ち物|集合場所|置き場|連絡先)(?:を|も)'
+                     r'(?:(?:[一-龥々ァ-ヶー]{1,10}の)?(?:回覧板|案内|予定表|資料|手帳|メール|地図|チラシ|連絡網|カレンダー|アプリ)で)?'
+                     r'(?:確認した|聞いた|聞いておいた|確かめた)。?')
 
 
 def _addressee(task):
@@ -83,10 +85,10 @@ def read(fields):
     request = re.fullmatch(
         rf'(?:(?:今度|今回|今朝|明日|今日|昨日)は、?)?(?P<who>{sender})(?P<case>に|から|が)、?(?P<task>(?:{_WHEN}、)?[^。、「」！？!?\n]{{2,44}}?)'
         r'(?:を頼まれた|をお願いされた|(?:って|と)(?:頼まれ[たて]?|言われ[たて]?)|[てで]ほしいって|'
-        r'[てで]くれないかと電話があった|を代わってほしいと(?:声をかけられた|頼まれた)|[てで]くれないかって)', title)
+        r'[てで](?:くれないか|ほしい)と(?:電話があった|連絡が来た)|を代わってほしいと(?:声をかけられた|頼まれた|言われた)|[てで]くれないかって)', title)
     if not request or (title.endswith(('ほしいって', 'くれないかって')) and not re.fullmatch(p._SENDER, request['who'])):
         return
-    if title.endswith('電話があった') and request['case'] != 'から':
+    if title.endswith(('電話があった', '連絡が来た')) and request['case'] != 'から':
         return
     who, task, words = request['who'], request['task'], said['words']
     if said['verb'].startswith('引き受け') and re.search(
@@ -113,14 +115,19 @@ def read(fields):
     # Asking the writer to cover a shift is not a proxy response.
     # The exception is only for this request suffix. No other mention
     # of delegation in the subject, background or reply is exempt.
-    cover = re.search(r'を代わってほしいと(?:声をかけられた|頼まれた)$', title)
+    cover = re.search(r'を代わってほしいと(?:声をかけられた|頼まれた|言われた)$', title)
     checked_title = title[:cover.start()] if cover else title
+    contact = title.endswith('と連絡が来た')
+    if contact:
+        checked_title = checked_title.removesuffix('と連絡が来た')
     checked_words = words
     if cover and not _SECOND_TASK.search(task):
-        # Declining to cover a task is different from replying on
-        # someone else's behalf. Only exempt the negative predicate.
+        # A time-bounded offer to cover a task or a refusal is not
+        # permission to speak on behalf of somebody else.
         if re.fullmatch(rf'(?:ごめん、|ごめんなさい、)?(?:{_WHEN}|今回)は?代われない(?:よ|です)?', words):
             checked_words = words.partition('代われない')[0]
+        elif re.fullmatch(r'(?:[一二三四五六七八九十0-9０-９]+時(?:半)?|午前中|午後|夕方|夜)までなら代われ(?:るよ?|ます)', words):
+            checked_words = words.partition('代われ')[0]
     elif cover:
         return
     # A meeting going away is a calendar change, not a new speaker.
@@ -167,6 +174,8 @@ def read(fields):
         spoken = declined['reason'] + '、' + words + 'と' + _POLITE.get(verb, verb) + '。'
     tag = dict(request=title, reported_reply=spoken, note=context.rstrip('。'), roots=(p._root(note), p._root(out)),
                linked=True, split=True, inline_quote=bool(start), outcome=said['reply'], exchange=True)
+    if detail and re.search('で(?:確認した|確かめた)', detail):
+        tag['checked_details'] = True
     if detail or declined or purpose:
         tag['reply_with_context'] = True
     return (dict(out, episode=tag, decision_end=said.end('reply'), answer_word=word),

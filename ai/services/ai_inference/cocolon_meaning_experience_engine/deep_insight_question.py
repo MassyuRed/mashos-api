@@ -2267,8 +2267,14 @@ def _read_plan(value, *, lane, sources) -> _Plan | QuestionPlanRejectionReason:
             stage = matches[0] if len(matches) == 1 else None
             if stage is None or (condition and condition != stage.when):
                 return "quote_unbound"
-            if stage.kind == "依頼者ごとの返事" and not selected.record_intact:
-                return "quote_unbound"
+            if stage.kind == "依頼者ごとの返事":
+                if not selected.record_intact:
+                    return "quote_unbound"
+                # A unique short predicate can be expanded above. When
+                # two people requested the same task, the model itself
+                # must have selected the reply with its addressee.
+                if stage.shared_request and value["quote"].removesuffix("。") != stage.quote:
+                    return "quote_unbound"
             effective, quote, condition = stage, stage.quote, ""
         if (isinstance(effective, decision_occurrences.Occurrence) and selected.text.count(quote) > 1
                 and ask != effective.target):
@@ -3922,6 +3928,10 @@ async def generate_question(prepared, sources, *, material, generate):
         if isinstance(reply, decisions.TaskReply):
             act = "断った" if reply.act.startswith("断") else "引き受けた"
             targets = [f"{reply.task}を{act}理由"]
+            if reply.shared_request and reply.quote == plan.quote and plan.quote.endswith(act):
+                # A literal possessive reply is unambiguous here only
+                # after binding both requesters and the sibling reason.
+                targets.append(plan.quote + "理由")
             if plan.quote == f"{reply.task}は{act}":
                 targets.append(f"{plan.quote}理由")
             selected_pair = any(decision == {**planning["decision_candidate"], "ask": target} for target in targets)

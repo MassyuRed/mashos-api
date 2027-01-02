@@ -527,7 +527,7 @@ def _separate_voice(current):
 
 
 def _context(source, request, *, quoted=False, invited=False, recalled=False, scene=False, separate=False, witnessed=False,
-             prior_memo_only=False, contrast=False):
+             prior_memo_only=False, contrast=False, addressed=False):
     # Nothing in this reading may supersede a later answer, a correction
     # or a private record. Check both views before using a writer cue.
     current = source.get('current') or {}
@@ -551,6 +551,13 @@ def _context(source, request, *, quoted=False, invited=False, recalled=False, sc
     if invited and not _second_round(current):
         return
     checked = memo
+    if addressed:
+        heard = _DIRECT_RECALL.fullmatch(memo)
+        if not heard:
+            return
+        # Only the delimiters and the literal reporting verb were
+        # resolved. Still check the original speech and its surroundings.
+        checked = '。'.join(heard.group('before', 'words', 'reaction'))
     if contrast:
         item = _CONTRAST.fullmatch(memo) or _DENIAL_FIRST.fullmatch(memo)
         if not item:
@@ -558,8 +565,8 @@ def _context(source, request, *, quoted=False, invited=False, recalled=False, sc
         checked = memo[:item.start('negative')] + '。' + memo[item.end('negative'):]
     if (len(words) > 400 or not _narration(event) or (not quoted and not witnessed and _UNSAFE_TEXT.search(checked))
             or (not invited and not recalled and _UNSAFE_TEXT.search(event.replace('「', '').replace('」', '')))
-            or _EXCLUDE.search(checked + '。' + event) or _REPORT.search(memo)
-            or (not separate and re.search('って言|と言|言われ|によれば', memo))):
+            or _EXCLUDE.search(checked + '。' + event) or _REPORT.search(checked)
+            or (not separate and re.search('って言|と言|言われ|によれば', checked))):
         return
     from .shared_joy import _bound_joy_fields
     writer = _bound_joy_fields(source, request, current)
@@ -849,7 +856,8 @@ def quiet_scene(current):
             and current.get('emotions') == ['喜び'] and _level(current) == 'weak'):
         return False
     words = memo + '。' + event
-    if _shown_to_writer(memo, event) or (_REMEMBERED.search(memo) and _gentle_scene(current)):
+    if (_shown_to_writer(memo, event)
+            or (_REMEMBERED.search(memo) or '「' in memo) and _gentle_scene(current)):
         return True
     reaction = _REACTION.search(memo)
     return bool(reaction and len(words) <= 400 and not _UNSAFE_TEXT.search(words)
@@ -1334,9 +1342,81 @@ _CONTRAST = re.compile(
     r'(?:こういうのも|これも|それでも|なんだか|これだけでも)?' + _SOFT_END.pattern)
 _DENIAL_FIRST = re.compile(
     r'(?P<other>[^。！？!?\n]{2,40}[ただ])(?P<negative>わけ(?:じゃ|では)ない(?:んだ)?(?:け(?:ど|れど)、?|。))'
-    r'(?P<seen>[^。！？!?\n]{3,74}(?:見つけて|見えて|気づいて|出てい?て|残ってい?て|響いて|聞こえて))、?'
+    r'(?P<seen>[^。！？!?\n]{3,74}(?:見つけて|見えて|気づいて|出て[いき]?て|残ってい?て|響いて|聞こえて))、?'
     + _SOFT_END.pattern)
 _REMEMBERED = re.compile(r'覚えて(?:くれて)?い?[るた]人がい[たる]')
+
+
+# Only the other speaker remembers the work. The writer's own feeling
+# must follow the completed report, entirely outside the quotation.
+_DIRECT_RECALL = re.compile(
+    rf'(?P<before>[^「」『』。！？!?\n]{{0,22}}(?:{_SPEAKER}|友だち|仲間|同級生|知人|[一-龥々]{{1,5}}さん)(?P<case>から|に|が))'
+    r'「(?P<words>[^「」『』。！？!?\n]{2,58}覚えてい?る(?:よ|ね)?)」(?:と|って)'
+    r'(?P<report>言われた|言ってくれた)。(?P<reaction>(?:(?:まだ|今も)?覚えて(?:くれて)?い?[るた]人がいたのが、?)?'
+    r'(?:それが|なんだか)?' + _SOFT_END.pattern + ')')
+
+
+def _heard_recall(memo, event):
+    m = _DIRECT_RECALL.fullmatch(memo)
+    if not m or (m['case'] == 'が') != (m['report'] == '言ってくれた'):
+        return
+    other = m['before'][:-len(m['case'])] + '。' + m['words'] + '。' + event
+    if (re.search(rf'(?:{_SPEAKER}|さん|君|くん|仲間|同級生)(?:に|へ|から)', m['before'][:-len(m['case'])])
+            or re.search('(?:は|が|(?<!今)も)覚えて|きっと|伝言|伝え|第三者|自分宛|台本|取り次|代筆|本当は|記憶違い|聞き違|勘違', other)
+            or any(p.search(other) for p in (_OTHER, _NON_LITERAL, _UNSAFE_TEXT, _EXCLUDE, _REPORT))
+            or re.search('もしか|なら|なかった|ない|仮に|られる|のために|と言|練習|せりふ|台詞|聞い|冗談|嘘|うそ|だろう|かも|代わ|本人|ふり|メモ|忘れ|夢|たぶん|悲し|悔し|不安|心配|嫌|残念', other)):
+        return
+    return True
+
+
+def _visible_subjects(item):
+    # A shared visual predicate by itself does not mean the subjects
+    # are the same. Keep the ambiguity when one is missing or nested.
+    def seen(clause):
+        return re.search(r'([一-龥々ァ-ヶー][一-龥々ぁ-んァ-ヶー]{1,17})(?:が見え|を見つけ|を見られ)', clause)
+    a, b = seen(item['seen']), seen(item['other'])
+    return (a and b and not any(v[1] in w[1] for v, w in ((a, b), (b, a)))
+            and not re.search('これ|それ|あれ|この|その|あの|同じ', a[1] + b[1]))
+
+
+def _explicit_joy(old):
+    words = old['memo'] + '。' + old['memo_action']
+    # In the affirmative construction うれしくてたまらない the last
+    # syllables do not negate the reaction.
+    checked = re.sub(r'((?:嬉し|うれし)くて)たまらない(?=[。！!])', r'\1', words)
+    return (re.search('嬉し|うれし', old['memo'])
+            and not any(p.search(words) for p in (_OTHER, _NON_LITERAL, _RECENT))
+            and not re.search('たら|なら|できれば|ったのに|予定|代筆|つもり|そうな|けれど|だろう|わけ|たかった|なかった|ない|なくて|かもしれ|きっと|'
+                              '嘘|夢で|冗談|心配|残念|悲し|悔し|不安|複雑|そうに|かどうか', checked))
+
+
+def _related_observation(memo, event, old):
+    """Compare only a past explicit joy with a recurring subject or activity."""
+    from .diary_alignment import _WORD
+
+    if not _explicit_joy(old):
+        return
+    prior, action = old['memo'], old['memo_action']
+
+    def terms(field):
+        return {w for w in _WORD.findall(field) if len(w) > 1 and not _QUANTITY.fullmatch(w)
+                and not re.fullmatch('以前|今回|最近|初回|最初|最後|本当|念願|自分|[日月火水木金土]曜日|今[日夜朝週]|(?:昨|先|来)[日週月年]|何回|一緒|時間|全部|目当', w)}
+    shared = terms(memo) & terms(prior)
+    # A shared verb or place is insufficient. Look for two separate
+    # words in the thoughts, or both a topic and a recurring action.
+    same_action = terms(event) & terms(action)
+    if len(shared) >= 2 or (shared and same_action - shared):
+        return True
+    if not same_action:
+        return
+    repeated = set(_WORD.findall(event)) & set(_WORD.findall(action)) & set(_WORD.findall(prior)) & set(_WORD.findall(memo))
+    if any(len(w) == 1 and not re.fullmatch('[一二三四五六七八九十人日家年月時私見行買言思今前後]', w)
+           and w + 'の' in memo and w + 'の' in prior for w in repeated):
+        return True
+    # Mixed-script noun and case marker, or a noun and the first
+    # character of its predicate, in both statements.
+    phrases = set(re.findall(r'[一-龥々ァ-ヶー]+[ぁ-ん]{1,2}[一-龥々ァ-ヶー]+', memo))
+    return any(len(w) >= 3 and w in prior and not re.search('一人|最後|最初|前回|初めて', w) for w in phrases)
 
 
 def _gentle_scene(current):
@@ -1348,15 +1428,20 @@ def _gentle_scene(current):
             or not re.fullmatch(r'[^。！？!?\n]{3,84}[ただ]。?', event)):
         return
     words = memo + '。' + event
-    if (len(re.findall('嬉し|うれし', words)) != 1 or _NON_LITERAL.search(words)
-            or _RECENT.search(words) or _REPORT.search(event)
-            or re.search(r'[「」『』]|代筆|きっと|たぶん|かも|とても|すごく|本当に|大喜び|嘘|うそ|なかった', words)):
+    if (len(re.findall('嬉し|うれし', words)) != 1 or _RECENT.search(words) or _REPORT.search(event)
+            or re.search('とても|すごく|本当に|大喜び|嘘|うそ|なかった', words)):
+        return
+    if _heard_recall(memo, event):
+        return mark[1], 'heard'
+    if (_NON_LITERAL.search(words)
+            or re.search(r'[「」『』]|代筆|きっと|たぶん|かも', words)):
         return
     contrast = _CONTRAST.fullmatch(memo) or _DENIAL_FIRST.fullmatch(memo)
     if contrast:
         rest = contrast['seen'] + '。' + contrast['other'] + '。' + event
         shared = set(_WORD.findall(contrast['seen'])) & set(_WORD.findall(contrast['other']))
-        if (_OTHER.search(rest) or _DISPUTED.search(rest) or 'ない' in rest or shared
+        if (_OTHER.search(rest) or _DISPUTED.search(rest) or 'ない' in rest
+                or (shared and not (shared == {'見'} and _visible_subjects(contrast)))
                 or re.search(r'仮に|夢で|誰か|彼女|あの人|その人|相手|さん|ちゃん|くん', rest)):
             return
         return mark[1], 'first' if contrast.re is _CONTRAST else 'last'
@@ -1378,10 +1463,38 @@ def _gentle_reaction(current, source, request):
     if not scene:
         return
     degree, contrast = scene
+    if contrast == 'heard':
+        pair = _context(source, request, addressed=True)
+        if not pair:
+            return
+        old = pair[1]
+        past = ''
+        if old:
+            from .diary_alignment import _WORD
+            topic = _DIRECT_RECALL.fullmatch(current['memo'])['words']
+            shared = set(_WORD.findall(topic)) & set(_WORD.findall(old['memo']))
+            # Say nothing about a past event without a specific shared
+            # object. A mention of the person or place does not suffice.
+            if (any(len(w) >= 3 and not _QUANTITY.fullmatch(w)
+                    and not re.fullmatch('[月火水木金土日]曜日|自分自身|前回分', w) for w in shared)
+                    and _explicit_joy(old)):
+                past = ('一文目は「以前は」から始め、前の記録の思考欄で何を喜んでいたのかを短く振り返ります。'
+                        '同じもののことでも、出来事の時期や間隔は推測しません。二文目は、')
+            else:
+                past = '以前の記録に触れません。'
+        return (_INTRO + past + '今回の記録で相手が何を今も覚えてくれていて、本人はそのことをどう感じていますか。'
+                '具体的なものの名前と本人の気持ちをつなげて「〜を覚えていてくれて、' + degree +
+                'うれしいですね。」と一文だけで受け止めます。引用も強調も感想も加えず丁寧な会話文にします。')
     pair = _context(source, request, contrast=bool(contrast))
     if not pair:
         return
     history = ''
+    if contrast and pair[1] and _related_observation(current['memo'], current['memo_action'], pair[1]):
+        return (_INTRO + '別々の記録にある喜びを二文で受け止めます。一文目は「以前は、〜がうれしかったのですね。」のように、前の思考欄で喜んでいたことを具体的に思い出します。'
+                '二文目は、今回の思考欄で実際に見つけたことや気づいた細部を取り上げ、'
+                '「〜のは、' + degree + 'うれしいですね。」のように一緒に喜びます。'
+                '今回否定していることを今回の喜びとして書きません。起きた順番や時間の間隔、成長や理由は想像しません。'
+                '感想や評価を足さず、自然な敬語の二文だけを返します。')
     if contrast == 'last':
         focus = ('今回の思考欄（memo）で否定が終わった後、本人がうれしいと感じたのは何がどうなったことですか。'
                  'その細部にだけ触れます。否定された出来事や以前の記録には触れません。')

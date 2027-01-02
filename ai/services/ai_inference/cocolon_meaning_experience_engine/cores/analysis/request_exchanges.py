@@ -82,9 +82,9 @@ def _addressed(out, note, title, context, sender, task):
 
 def read(fields):
     from . import request_passages as p, request_outcomes as o, reply_anchors as r
-    from . import quoted_request_reply
+    from . import quoted_request_reply, bound_reply
 
-    if exchange := quoted_request_reply.read(fields):
+    if exchange := quoted_request_reply.read(fields) or bound_reply.read(fields):
         return exchange
 
     by_path = {f['field_path']: f for f in fields}
