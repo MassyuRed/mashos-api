@@ -278,7 +278,7 @@ def read_original_history(parent, saved=None, *, phase='LEAF_PLAN_UNAVAILABLE', 
         # The second request may have no reason (and hence no proof).
         # Require that it too predates the append. Every new record must
         # be an unrelated event, checked against both complete requests.
-        view = reply_view(parent)
+        view = reply_view(parent, retained=True)
         if view is parent or not set(view.record_refs) <= {m['saved_record_ref'] for m in saved['members']}:
             return
         graph, axes = _witnessed_ordinary_structure_graph(graph, parent, dict(nodes=[]), [], entries, review)

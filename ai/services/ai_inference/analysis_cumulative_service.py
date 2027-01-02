@@ -1842,7 +1842,7 @@ async def _initial_reply_plan(source, parent, tier):
             return False, None
 
     await check_map_job_owner()
-    if saved and parent.source_count > SHORT_REPLY_HISTORY:
+    if saved and (parent.source_count > SHORT_REPLY_HISTORY or len(saved['proof']) == 3):
         result = await asyncio.to_thread(read_original_history, parent, saved, phase='UNCHANGED_REPLIES')
         if result:
             await check_map_job_owner()

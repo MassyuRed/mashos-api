@@ -1190,19 +1190,28 @@ def reasoned_replies(parent):
                                  context=[] if parent.source_count > SHORT_REPLY_HISTORY else None)
 
 
-def reply_view(parent):
+def reply_view(parent, *, retained=False):
     """Keep complete records and original IDs after reading the entire history.
 
     For long histories, keep all requests (including those without a
     personal reason) and any simple event mentioning their objects.
     Uncertain statements and decisions always require the full reader.
     """
-    if parent.source_count <= SHORT_REPLY_HISTORY:
+    short = parent.source_count <= SHORT_REPLY_HISTORY
+    if short and not retained:
         return parent
     data = _original_replies(parent, 2, None)
     context = []
-    if not data or not _independent_rows(data, allow_single=True, context=context):
+    rows = data and _independent_rows(data, allow_single=True, context=context)
+    if not rows:
         return parent
+    if short:
+        # An initial read still includes every field. Only an exact rebind
+        # of three already witnessed request/reply pairs may omit a new
+        # standalone event. A shared object keeps that event in context.
+        if (len(rows) != 3 or not all(field.get('episode') for _, field, *_ in rows)
+                or context != [i for i, *_ in rows] or len(context) >= parent.source_count):
+            return parent
     refs = tuple(parent.frozen.members[i - 1].saved_record_ref for i in context)
     return core.prepare_semantic_leaf(parent, refs)
 

@@ -24,6 +24,11 @@ _OTHER_PERSON = (
     r'(?:先輩|後輩|同僚|上司|部下|友人|友達|友だち|家族|先生|子供|子ども|息子|娘|夫|妻|'
     r'さん|くん|ちゃん|彼|彼女|母|父|妹|弟|兄|姉)')
 _OTHER_ACTOR = re.compile(_OTHER_PERSON + r'(?:は|が|も)')
+# A companion in a wish to talk is not a speaker reporting a quotation.
+# Require the entire desire, including an explicit person before と.
+_TALK_WITH = re.compile(
+    rf'(?P<person>(?:(?!さん|くん|ちゃん){_OTHER_PERSON}|同級生|[一-龠々ァ-ヺー]{{1,12}}(?:さん|くん|ちゃん|の人))'
+    r'(?:たち|達)?)と話した(?:かった|くなかった)')
 _OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]|(?<=[ぁ-ん])は')
 _WHILE = re.compile(r'(?<=[いきぎしじちにひびみりえけげせぜてでねへべめれ見来])ながら')
 _CORRECTED_CAUSE = re.compile(
@@ -41,6 +46,7 @@ def _personal_reason(reason):
     if reason in _STATED_DUTY:
         return source_context_allows_finite_hints(reason)
     purpose = _PURPOSE.fullmatch(reason)
+    conversation = _TALK_WITH.fullmatch(check)
     # In a personal wish even an unfamiliar name or title can introduce
     # another speaker. Do not resolve an ambiguous subject by guessing.
     return bool((purpose or _CIRCUMSTANCE.fullmatch(reason))
@@ -49,7 +55,7 @@ def _personal_reason(reason):
                 # In 見ながら the が is part of a conjunction, not a subject
                 # marker. Never remove an actual subject from the quotation.
                 and _WHILE.sub('', reason).count('が') <= (0 if purpose else 1)
-                and source_context_allows_finite_hints(check))
+                and source_context_allows_finite_hints(conversation['person'] if conversation else check))
 
 
 def _linked_wish(reason):
@@ -200,7 +206,7 @@ _REASON_CLAUSE = rf'(?P<literal>(?P<reason>{_PAIR_REASON})から(?:です|だ|�
 _INDEXED = re.compile(rf'(?P<index>{_INDEX})[はが]、?' + _REASON_CLAUSE)
 _CITATION = rf'{_PAIR_REASON}。?'
 _CITED_REASON = rf'「(?P<old>{_CITATION})」'
-_CITED_PART = r'(?:の(?:方|ほう|理由|部分))?'
+_CITED_PART = r'(?:の(?:方|ほう|理由|部分)|という(?:部分|理由|説明))?'
 _REPLACE_REASON = re.compile(
     rf'(?:{_REVISION}\s*(?P<index>{_INDEX})は、?|'
     rf'(?:{_REVISION})?\s*{_CITED_REASON}(?:では|じゃ)なく(?:て)?、?)' + _REASON_CLAUSE)
@@ -209,6 +215,13 @@ _QUOTED_CHANGE = re.compile(
     rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|{_CITED_REASON}{_CITED_PART})'
     rf'(?:だけ)?を、?「(?P<literal>{_PAIR_REASON})」'
     r'(?:に|と)(?:訂正し|修正し|変更し)' + _EDIT_END)
+# In a correction such as 「…」は誤りで「…」です the second quotation
+# replaces only the first. Without a replacement the motive is disputed.
+_CITED_DISPUTE = re.compile(
+    rf'(?:{_REVISION})?\s*{_CITED_REASON}{_CITED_PART}(?:だけ)?'
+    rf'(?:は、?(?:違います|違う|誤りです|間違いです)|'
+    rf'(?:(?:では|じゃ)なく(?:て)?|は(?:誤り|間違い)で)[、,]?'
+    rf'「(?P<literal>{_CITATION})」(?:です|でした)?)(?:。|(?<=。」)|$)')
 _UNDO_REASON = re.compile(
     rf'(?:(?:今|先ほど|直前|さっき)|(?P<index>{_INDEX}))の(?:(?P<drop>撤回|取り消し|取り下げ)|訂正|修正|変更)'
     r'(?:だけを?|を)(?:取り消し|撤回し)' + _EDIT_END)
@@ -228,8 +241,8 @@ _JOINED_HEAD = re.compile(_REASON_INTRO.pattern + _CONTINUING.pattern)
 # Route even incomplete edits away from verbatim reuse. Only the fully
 # parsed, unambiguous edits below can supply a replacement.
 _QUOTED_EDIT = re.compile(
-    r'[」』](?:の(?:方|ほう|理由|部分))?(?:だけ)?[をは]?、?\s*'
-    r'(?:取り消|取消|撤回|取り下げ|(?:では|じゃ)なく|[「『]|(?:に|と)(?:訂正|修正|変更))')
+    rf'[」』]{_CITED_PART}(?:だけ)?[をは]?、?\s*'
+    r'(?:取り消|取消|撤回|取り下げ|違|誤り|間違い|(?:では|じゃ)なく|[「『]|(?:に|と)?(?:訂正|修正|変更))')
 _ORDINAL = rf'(?:{"|".join(_FOUR_INDICES)})(?:の理由)?'
 _GROUP_ITEM = rf'(?:{_ORDINAL}|「{_CITATION}」{_CITED_PART})'
 _GROUP_DROP = re.compile(
@@ -316,8 +329,8 @@ def _listed_reasons(choice, text):
         rest = text[header.end():]
     else:
         # 「…からです。もう一つは…」 supplies the first reason itself.
-        first = _STATEMENT.match(text)
-        if (not first or first['revision'] or (first['target'], first['action']) != (target, plain)
+        first = _decision(text)
+        if (not first or first['revision'] or (first['target'], _PLAIN[first['action']]) != (target, plain)
                 or not first['sentence'].endswith('。')):
             return None
         resolved = _single_reason(choice, first['sentence'])
@@ -373,7 +386,8 @@ def _listed_reasons(choice, text):
         undo = _UNDO_REASON.match(rest)
         restore = _RESTORE_REASON.match(rest)
         change = _QUOTED_CHANGE.match(rest)
-        edit = drop or undo or restore or change or _REPLACE_REASON.match(rest)
+        dispute = _CITED_DISPUTE.match(rest)
+        edit = drop or undo or restore or change or dispute or _REPLACE_REASON.match(rest)
         if not edit:
             return None
         rest = rest[edit.end():].lstrip()
@@ -381,7 +395,13 @@ def _listed_reasons(choice, text):
             if rest or any(drop[key] and len(items) != n for n, key in enumerate(('both', 'three', 'four'), 2)):
                 return None
             return None, drop[0]
-        if undo and not undo['index']:
+        if dispute:
+            index = position(None, dispute['old'])
+            if dispute['literal']:
+                change = dispute
+            else:
+                drop = dispute
+        elif undo and not undo['index']:
             index = last
         else:
             index = position(edit['index'], edit.groupdict().get('old'))
@@ -416,7 +436,7 @@ def _listed_reasons(choice, text):
             if not items:
                 return None if rest else (None, drop[0])
         else:
-            reason = re.sub(r'から(?:です|だ|なんです)?$', '', change['literal']) if change else edit['reason']
+            reason = re.sub(r'から(?:です|だ|なんです)?。?$', '', change['literal']) if change else edit['reason']
             if not put(index, re.sub(rf'^{_SELF}[はが]', '', reason), edit['literal']):
                 return None
     reasons, excerpts, _ = zip(*(items[i] for i in sorted(items)))
