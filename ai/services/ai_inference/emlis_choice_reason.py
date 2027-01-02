@@ -23,9 +23,9 @@ _SELF = r'(?:私|わたし|僕|ぼく|自分|俺)'
 # Count and workload are stated circumstances, not intentions. Limit
 # possessors to the writer and preserve any time qualifier in the quote.
 _WORKLOAD = re.compile(
-    r'(?P<subject>(?:(?:今日|昨日|その日|当日|今週|先週|今月|先月|今期|今学期|今年|昨年)の)?'
-    rf'(?:{_SELF}の)?(?:仕事|業務|作業|残業|予定|予約|注文|案件|授業|課題|宿題|シフト|出勤日|休み)'
-    r'(?:量|時間|日数|件数|の量|の数|の時間|の日数|の件数)?)が(?:少なかった|多かった)')
+    r'(?P<subject>(?:(?:今日|昨日|その日|当日|その週|今週|先週|今月|先月|今期|今学期|今年|昨年)[のは])?'
+    rf'(?:{_SELF}の)?(?:仕事|業務|作業|残業|予定|予約|注文|案件|授業|課題|宿題|シフト|出勤日|休み|打ち合わせ|打合せ|会議)'
+    r'(?:量|時間|日数|件数|の量|の数|の時間|の日数|の件数)?)が(?:少なかった|多かった|立て込んでいた)')
 _OTHER_PERSON = (
     r'(?:先輩|後輩|同僚|上司|部下|友人|友達|友だち|家族|先生|子供|子ども|息子|娘|夫|妻|'
     r'さん|くん|ちゃん|彼|彼女|母|父|妹|弟|兄|姉)')
@@ -34,9 +34,9 @@ _OTHER_ACTOR = re.compile(_OTHER_PERSON + r'(?:は|が|も)')
 # Require the entire desire, including an explicit person before と.
 _TALK_WITH = re.compile(
     r'(?P<person>(?:(?:前|今|次|以前|当時|現在|元)の|新しい)?'
-    rf'(?:(?!さん|くん|ちゃん){_OTHER_PERSON}|同級生|担当者|担当の(?:方|人)|前任者|後任者|責任者|'
+    rf'(?:(?!さん|くん|ちゃん){_OTHER_PERSON}|同級生|担当者|担当の(?:方|人)|前任者|後任者|責任者|(?:編集|部|課|室|所|店|班|会|委員|学|校|社)長|'
     r'[一-龠々ァ-ヺー]{1,12}(?:さん|くん|ちゃん|の人))'
-    r'(?:たち|達)?)と話した(?:かった|くなかった)')
+    r'(?:たち|達)?)と(?:二人で|ゆっくり|直接)?話した(?:かった|くなかった)')
 _OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]|(?<=[ぁ-ん])は')
 _WHILE = re.compile(r'(?<=[いきぎしじちにひびみりえけげせぜてでねへべめれ見来])ながら')
 _CORRECTED_CAUSE = re.compile(
@@ -57,9 +57,10 @@ def _personal_reason(reason):
     conversation = _TALK_WITH.fullmatch(check)
     # In a personal wish even an unfamiliar name or title can introduce
     # another speaker. Do not resolve an ambiguous subject by guessing.
-    return bool((purpose or _CIRCUMSTANCE.fullmatch(reason) or _WORKLOAD.fullmatch(reason))
+    workload = _WORKLOAD.fullmatch(reason)
+    return bool((purpose or _CIRCUMSTANCE.fullmatch(reason) or workload)
                 and not _UNCLEAR.search(reason) and not _OTHER_ACTOR.search(reason)
-                and not _OTHER_TOPIC.search(reason)
+                and (workload or not _OTHER_TOPIC.search(reason))
                 # In 見ながら the が is part of a conjunction, not a subject
                 # marker. Never remove an actual subject from the quotation.
                 and _WHILE.sub('', reason).count('が') <= (0 if purpose else 1)
@@ -83,7 +84,8 @@ def _fits_choice(reason, quote, plain):
     if reason in _STATED_DUTY and ('担当' in quote or plain not in _DUTY_ACTIONS):
         return False
     if quantity := _WORKLOAD.fullmatch(reason):
-        if re.search(re.escape(quantity['subject']) + r'が(?:少なかった|多かった)', quote):
+        subject = re.escape(quantity['subject'].replace('は', 'の')).replace('の', '[はの]')
+        if re.search(subject + r'が(?:少なかった|多かった|立て込んでいた)', quote):
             return False
     return _personal_reason(reason) and reason not in quote
 
@@ -309,7 +311,7 @@ def _reason_subject(reason):
     # Retain the time and topic. Two opposing amounts for that same
     # subject cannot both explain one choice unless one was retracted.
     if quantity := _WORKLOAD.fullmatch(reason):
-        return quantity['subject']
+        return quantity['subject'].replace('は', 'の')
     return re.sub(r'た(?:かった|くなかった|いと思った|くないと思った)$', '', reason)
 
 
@@ -522,6 +524,88 @@ _BARE_START = r'(?:[。！？!?]|\n)\s*(?:(?:これ|それ|今の説明|この�
 _BARE_EDIT = re.compile(_BARE_START + r'(?:取り消|取消|撤回|取り下げ)')
 _BARE_WITHDRAWAL = re.compile(
     _BARE_START + r'(?:取り消し|取消し|撤回し|取り下げ)(?:ます|た|ました|てください)。?$')
+
+
+# A person can reject a quoted explanation without first writing it
+# themselves. Bind this shorter form only to an unqualified reply. It
+# cannot establish a new condition for a comparison on the map.
+_REPLY_VERB = r'引き受けた|引き受けました|断った|断りました'
+_OPEN_REPLY_EDIT = re.compile(
+    rf'^(?:(?:さっき|先ほど|前)の|(?:{_REPLY_VERB})理由は、?)?「[^」]{{1,120}}」'
+    r'[^。！？]{0,20}(?:違|訂正|誤り|間違|ではな|じゃな|ではあり|撤回|取り消)')
+_ONE_REPLY = re.compile(
+    rf'(?:{_SELF}[はが]、?)?(?P<task>[一-龠々ァ-ヺーぁ-ん]{{1,32}})を(?P<verb>{_REPLY_VERB})。?')
+_REVISION_REPLY = re.compile(
+    rf'(?:(?:さっき|先ほど|前)の|(?P<head>{_REPLY_VERB})理由は、?)?{_CITED_REASON}'
+    rf'(?:(?:では|じゃ)なく(?:て)?、?|'
+    rf'(?:(?:というの|ん)?(?:{_CITED_DENIAL}|は訂正します)よ?|と書いたけど、あれは違う)。\s*)'
+    rf'(?:正しくは|正確には|実際は)?、?(?P<literal>(?:{_SELF}が(?P<decision>{_REPLY_VERB})のは、?)?'
+    rf'(?P<cause>[一-龠々ァ-ヺーぁ-ん]{{2,48}}?)(?:から(?:(?P<verb>{_REPLY_VERB})|です|だ|なんです)?|(?P<spoken>んです|んだ))。?)')
+_REJECTED = re.compile(rf'(?P<form>[一-龠々ァ-ヺーぁ-ん]{{2,50}}?)(?:から(?P<verb>{_REPLY_VERB})?)?')
+
+
+# A denied explanation may be a previously assumed lack of time, a
+# dislike, etc. Recognizing it never licenses it as a positive reason.
+_OLD_REASON = re.compile(
+    r'時間が余っていた|忙しかった|暇だった|時間が足りなかった|断りづらかった|'
+    r'[一-龠々ァ-ヺー]{1,10}(?:が|に|を)[一-龠々ぁ-ん]{1,8}のが(?:嫌|苦手)だった')
+_OLD_PREFERENCE = re.compile(r'[一-龠々ァ-ヺーぁ-ん]{1,12}が(?:好き|苦手|嫌い)だ')
+_NEARBY = re.compile(rf'{_OTHER_PERSON}の(?:そば|隣|近く)にい(?:たかった|たくなかった)')
+_REPLY_CONFLICT = re.compile(
+    r'依頼|引き受け|断っ|断りま|誰か|代わり|と聞|取り消|撤回|のは|の理由|そう伝え|そのこと|そのため|'
+    r'もし|仮に|別の件|代理|という|って(?:言|話|伝|聞)|頼まれ|とのこと|うそ|冗談|他人|代返')
+
+
+def opens_reply_edit(record, text):
+    """Route even an unresolved objection away from literal reuse."""
+    return bool(_OPEN_REPLY_EDIT.match(text.strip())
+                and any(re.search(rf'{_REPLY_VERB}|依頼を受け(?:た|ました)', record.get(key) or '')
+                        for key in ('memo', 'memo_action')))
+
+
+def _sole_reply(record):
+    fields = [str(record.get(k) or '').strip() for k in ('memo', 'memo_action')]
+    present = [f for f in fields if f]
+    if len(present) != 1 or not source_context_allows_finite_hints(*present):
+        return None
+    match = _ONE_REPLY.fullmatch(present[0])
+    if not match:
+        return None
+    task = match['task']
+    if (re.search(r'代理|代わり|本人|以外|代行|代返|別人|二人|委任|代筆|代読|別件', task)
+            or not re.fullmatch(r'[一-龠々ァ-ヺー]+(?:[のいりしけみかせえつづてびわ]{1,4}[一-龠々ァ-ヺー]+)*[いえけしりせ]?(?:に行くの)?', task)):
+        return None
+    return task, _PLAIN[match['verb']]
+
+
+def quoted_reply_revision(record, text, *, current=None):
+    """Return (reply, personal reason, exact replacement) for one event."""
+    claim = _REVISION_REPLY.fullmatch(text.strip())
+    if not claim:
+        return None
+    key = _sole_reply(record)
+    if not key or (current is not None and _sole_reply(current) != key):
+        return None
+    task, verb = key
+    old = _REJECTED.fullmatch(claim['old'].removesuffix('。'))
+    if not old or any(v and _PLAIN[v] != verb for v in
+                      (old['verb'], claim['head'], claim['decision'], claim['verb'])):
+        return None
+    rejected, reason = old['form'], claim['cause']
+    # A quotation about a different act, speaker or feeling is not
+    # evidence for the reason behind this reply. Do not guess the link
+    # between two bare statements without a causal marker on either.
+    if ((claim['spoken'] and not old['verb'] and not claim['old'].rstrip('。').endswith('から'))
+            or reason in rejected or rejected in reason
+            or any(_REPLY_CONFLICT.search(part) for part in (rejected, reason))
+            or re.search(_OTHER_PERSON + 'の', rejected)
+            or (re.search(_OTHER_PERSON + 'の', reason) and not _NEARBY.fullmatch(reason))
+            or not (_personal_reason(rejected) or _OLD_REASON.fullmatch(rejected)
+                    or (claim['decision'] and _OLD_PREFERENCE.fullmatch(rejected)))
+            or not _fits_choice(reason, task + 'を' + verb, verb)
+            or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
+        return None
+    return task + 'を' + verb, reason, claim['literal']
 
 
 def needs_choice_scope(text):

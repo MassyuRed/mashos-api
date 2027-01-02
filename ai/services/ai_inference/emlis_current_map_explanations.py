@@ -12,7 +12,7 @@ import os
 import re
 from uuid import UUID
 
-from emlis_choice_reason import _PURPOSE, _reason, read_choice_reason
+from emlis_choice_reason import _PURPOSE, _reason, quoted_reply_revision, read_choice_reason
 from emlis_watashi_map_context import _PICKUP, _current_choice, _visible_records, _written_choice
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _choice_particle
 
@@ -54,6 +54,9 @@ def receive_choice_purpose(material, explanation, candidate):
     if (material.get('current_answers') or material.get('user_frame_feedback')
             or len(material.get('interpretation_corrections', [])) != 1):
         return candidate
+    if revision := quoted_reply_revision(material['current'], explanation):
+        action, reason, _ = revision
+        return _receive_one_reason(action, reason, candidate)
     choice = _current_choice(material['current'])
     if not choice or not (reading := read_choice_reason(choice, explanation)):
         return candidate
@@ -84,12 +87,16 @@ def receive_choice_purpose(material, explanation, candidate):
                 return candidate
             return f'{wishes[0]}という思いも、{wishes[1]}という思いもあって、{action}んですね。'
         return f'{action}のは、{_linked_reasons(reason)}なんですね。'
+    return _receive_one_reason(action, reason, candidate, target=choice[0])
+
+
+def _receive_one_reason(action, reason, candidate, *, target=None):
     if not _PURPOSE.fullmatch(reason):
         # Do not turn a stated circumstance into a wish or an outcome.
         # Once the object is named, 前のもの can refer back to that object.
-        previous = f'前の{choice[0]}が'
+        previous = f'前の{target}が'
         alternatives = [reason]
-        if reason.startswith(previous):
+        if target and reason.startswith(previous):
             alternatives.append('前のものが' + reason[len(previous):])
         if re.fullmatch(re.escape(action) + 'のは、?(?:' + '|'.join(map(re.escape, alternatives)) + ')'
                         + r'から(?:だったん|なん|なの|だったの)?ですね。', candidate.strip()):

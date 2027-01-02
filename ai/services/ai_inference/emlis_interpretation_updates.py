@@ -660,15 +660,25 @@ def select_explanations(current, history, rows):
         score = len(shared) + 2 * len(same_role) + 3 * len(same_person)
         if score:
             score += len(same_activity)
-        if not score:
-            continue
         explanation = row["explanation"]
+        from emlis_choice_reason import (different_named_choice, needs_choice_scope, opens_reply_edit,
+                                         quoted_reply_revision, read_choice_reason)
+        repairing = opens_reply_edit(original, explanation)
+        if not score and not repairing:
+            continue
         if not build_emlis_safety_triage_decision(current_input=explanation).normal_observation_allowed:
             continue
         # Leave the original intact in storage. The current map and later
         # observations must agree on which reason still belongs to this action.
-        from emlis_choice_reason import different_named_choice, needs_choice_scope, read_choice_reason
-        if needs_choice_scope(explanation):
+        if repairing:
+            revision = quoted_reply_revision(original, explanation, current=current)
+            if not revision:
+                continue
+            # A short mixed-script task can have no two adjacent kanji.
+            # Exact agreement of the complete task and answer is required.
+            score = max(1, score)
+            row = dict(row, explanation=revision[2])
+        elif needs_choice_scope(explanation):
             from emlis_watashi_map_context import _current_choice
             choice = _current_choice(original)
             if not choice or not (scoped := read_choice_reason(choice, explanation)) or not scoped[0]:
