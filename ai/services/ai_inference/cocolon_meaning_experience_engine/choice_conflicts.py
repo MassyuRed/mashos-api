@@ -20,6 +20,32 @@ _OTHER_CHOOSER = re.compile(
     rf'{_OTHER_PERSON}(?:です|でした|だ|だった)?)')
 
 
+# Keep the decision and the response separate from generic doubts. The
+# writer can be unsure of a reason, or someone else's answer, after
+# making a perfectly clear choice. A past hold can also have ended.
+_PENDING_DECISION = re.compile(
+    r'(?:引き受けるか(?:断るか|どうか)?|断るか(?:引き受けるか|どうか)?)'
+    r'は?[、，, ]*(?:まだ)?(?:(?:決めて|決まって)(?:い?ない|い?ません)|(?:迷って|悩んで)(?:い?る|います))')
+_PENDING_RESPONSE = re.compile(
+    r'(?:私の|(?:[こそ]の(?:件|依頼|頼み|仕事|お願い))(?:へ)?の)?(?:返事|返答|回答)'
+    r'(?:は|を)?[、，, ]*(?:まだ)?(?:保留(?:中)?(?:だ|です)?|保留して(?:い?る|います)|して(?:い?ない|い?ません))')
+
+
+def _pending_reply(text, target):
+    text = re.sub(r'^(?:今は|今も|今のところは?|現時点では)?[、，, ]*(?:まだ)?', '', text)
+    text = _IMPLIED_TARGET.sub('', _CHOICE_SELF_ACTOR.sub('', text))
+    text = re.sub(r'(?:んです|のです|んだ|(?<=ない)です)$', '', text)
+    if target:
+        for particle in ('を', 'は', 'については', 'への', 'の'):
+            if text.startswith(target + particle):
+                text = text[len(target + particle):].lstrip('、，, ')
+                if particle.endswith('の'):
+                    return bool(_PENDING_RESPONSE.fullmatch(text))
+                text = _CHOICE_SELF_ACTOR.sub('', text).removeprefix('まだ')
+                break
+    return bool(_PENDING_DECISION.fullmatch(text) or _PENDING_RESPONSE.fullmatch(text))
+
+
 def _opposite_actions(action):
     return {other for positive, negatives, _ in _COMPARED_CHOICE_FORMS for negative in negatives
             for choice, other in ((positive, negative), (negative, positive)) if choice == action}
@@ -64,6 +90,10 @@ def choice_conflicts(answer, action, *, target=None):
         text = _ANSWER_PREFACE.sub('', sentence.strip().rstrip('。．.!！'))
         text = re.sub(r'(?:から|ため)(?:です|でした)$', '', text)
         text = _CHOICE_SELF_ACTOR.sub('', text)
+        if (action in ('引き受けた', '断った')
+                and not sentence.lstrip().startswith(('あの時', 'その時', 'あのとき', 'そのとき', '当時'))
+                and _pending_reply(text, target)):
+            return True
         if target and text.startswith((target + 'を', target + 'は')):
             text = _CHOICE_SELF_ACTOR.sub('', text[len(target) + 1:].lstrip('、，, '))
         else:
