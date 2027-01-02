@@ -81,6 +81,57 @@ _EARLIER_DAY = (
     '二文目は本人の喜びが表れた様子を温かく受け止めます。'
     '努力や成功の理由は補いません。'
 )
+_RECALLED = (
+    '一文目では、以前の行動欄（memo_action）から今回と同じものについて本人が実際にしたことを一つだけ思い出します。'
+    '「以前は」と始め、したことと、しようかなと思ったことや、ふりをしたことを区別します。'
+    '日付、本人の気持ち、練習の成果や因果関係は補いません。'
+)
+_SEEN = (
+    '次の一文では、今回初めて何ができ、そのとき本人がどうしたかを一緒に喜びます。'
+    '本人の言動を具体的に残し、言葉にない感情や気持ちの強さを推測しません。'
+    '引用や助言は不要です。自然な敬語で二文だけです。'
+)
+_SEEN_ALONE = (
+    '行動欄にある初めてのことは何ですか。書き手がそのとき何をしたかに触れながら、'
+    '自然で温かい敬語の一文で一緒に喜びます。想像した気持ちや強調は含めません。'
+)
+_SEEN_QUOTED = (
+    '今回、本人が自分で初めて目にしたものや、できたことに対して、どんな反応をしたのか、'
+    'その人の言葉にある一瞬を一緒に味わいます。'
+    '話した人と見ていた人を混ぜず、書いていない気持ちや願い、長さや強さは足しません。'
+)
+_TWO_DAYS = (
+    '前回の日記に出てくる「昨日」「今日」は前回の日記を書いた人から見た日付です。'
+    '前回については行動欄（memo_action）だけを使います。'
+    '「以前は」で始めて、前回は何をしていたかを一つだけ短く思い出します。'
+    '続けて、今回は初めて何ができたのか、特に本人がどの細部を喜んでいるかを具体的に受け止めます。'
+    '日付や目標、練習の成果、本人が書いていない気持ちや強調は加えません。'
+)
+_OFFERED = (
+    '今回の記録だけを読みます。以前の日記にある予定や考えは含めません。'
+    '本人がもう少し何をしたかった時に、相手からどんなお誘いがあったのでしょう。'
+    '本人の希望とお誘いが重なったうれしさを、具体的な行動に触れながら自然な敬語の一文だけで受け止めます。'
+    '気持ちは本人の書いた程度のまま。「とても」などの強調、相手の気持ち、その後の行動は加えません。'
+    '引用や質問、助言は不要です。'
+)
+_AGREEMENT = (
+    '日記の書き手と相手が、今回どこが好きだったのでしょう。書き手に「お二人とも」から始め、どこが好きだったかの具体的な細部まで入れて、自然な敬語の一文だけで返します。過去や感想、気持ちの強調、推測は加えません。'
+)
+_RECONSIDERED = (
+    '本人がいいなと感じたものは何ですか。その物の名前や具体的な特徴を残し、本人にどう見えたのかを、'
+    '本人と同じ控えめな調子で受け止めます。「とても」「すごく」「よく」などの強調は不要です。'
+    '「かも」を含む本人の最後の一言を一字も変えずに文中に引用します。'
+)
+_RETRY_SEEN = (
+    'その場で初めて成功した人と、本人があとで別の挑戦を撮ったことを区別します。'
+    '本人の言葉の中から、最初に何ができた誰をそばで見て喜んだのかだけを具体的に受け止めます。'
+    '敬語の一文だけで、強調や以前の記録、撮影への言及は不要です。'
+)
+_SHOWN_RESULT = (
+    '今回の行動欄にある「初めて」は直後の動作にかかります。'
+    '何をどんなふうにできたことがうれしくて、誰に見せたのでしょうか。'
+    '書き手の喜びを具体的な敬語の一文で受け止めます。前の記録や相手の反応、推測を加えません。'
+)
 _CURRENT_ONLY = (
     '相手のひと言と、本人もそこが好きだと思えたことを、当回の記録だけから言葉にします。'
     '以前の記録は同じものを指すと確認できないので、返事に含めません。'
@@ -137,6 +188,24 @@ _THINKING = (
 )
 
 _SPEAKER = r'(?:父|母|兄|姉|弟|妹|祖母|祖父|夫|妻|娘|息子|友人|友達|同僚|先輩|後輩|隣の子)'
+_WITNESS = (
+    '書き手本人が今回「見られてうれしかった」ものだけを具体的に受け止めます。何を初めてできた誰の姿を見たのでしょう。出来事と書き手の喜びだけを自然な敬語の一文で書きます。以前の記録や感情の強調、質問は不要です。'
+)
+_WITNESS_NOTE = re.compile(
+    rf'「([^「」]{{1,42}}(?:初めて|はじめて)[^「」]{{0,16}})」(?:って|と)({_SPEAKER}|姪|甥)が(?:言った|話した|笑った)。'
+    r'(?:あの|その)(?:瞬間|場面|姿)を(?:隣|そば|近く|側)で(?:見られた|見届けられた)のが(?:うれし|嬉し)かった。?')
+
+
+def _witnessed_first(memo, event):
+    # Require the quoted speaker to be the actor in the other field,
+    # and the writer to describe seeing the moment in their own words.
+    m = _WITNESS_NOTE.fullmatch(memo)
+    if not m or not event.startswith(m[2] + 'が') or _UNSAFE_TEXT.search(m[1] + event):
+        return False
+    return not (_NON_LITERAL.search(m[1] + event) or _OTHER.search(m[1] + event[len(m[2]) + 1:])
+                or re.search('できず|なかっ|できな|なかった|たかった|つもり|だったら|らしい|予定|なら|私が|だって|と聞い', m[1] + event))
+
+
 _BEFORE_QUOTE = re.compile(rf'^{_SPEAKER}[のが]$')
 _NAMED = re.compile(r'(?:(?:[一-龥々ぁ-んァ-ヶー]{1,10})(?:で|に|、))?([ァ-ヶー]{2,8}(?:さん|ちゃん|くん)?)が')
 _AFTER_QUOTE = re.compile(
@@ -147,6 +216,7 @@ _OTHER = re.compile(rf'{_SPEAKER}(?:さん)?(?:は|が|も)|(?:さん|ちゃん|
 _NON_LITERAL = re.compile(r'見本|例文|もしも|別人|他人|勘違い|間違[えい]|想像|空想|演じ|まね|真似|ふりを|聞いた話|'
                           r'そうだ|そうです|らしい|という話|言われ|と言|って言|だって|だったら|の代わり|引用|かもしれ')
 _FIRST_DONE = re.compile(r'(?:できた|けた|れた|見えた|ったのは今日が初めて|終えた|通せた|弾けた)')
+_RETHOUGHT = re.compile(r'(?:かえって|むしろ|逆に)よかったかも[。！!]?$')
 _REFLECTION = re.compile(r'(?:にして|を選んで|を買って)よかった(?:かな|かも)(?:あ|な)?[。！]?$')
 
 
@@ -267,17 +337,145 @@ def _earlier_day(current, old):
     return bool(activities(current['memo_action']) & activities(old['memo_action']))
 
 
-def _current_agreement(source, request, current):
+def _safe_scene(text):
+    # One line of dialogue may contain a final question mark. Validate
+    # its contents too, and never use the quotation to match two events.
+    if '「' not in text:
+        return not _UNSAFE_TEXT.search(text)
+    line = re.fullmatch(r'([^「」]*)「([^「」]{1,48}?)[？?]?」([^「」]*)', text)
+    return bool(line and not _UNSAFE_TEXT.search('。'.join(line.groups())))
+
+
+def _repeat_on_camera(memo, action):
+    """The writer saw the first result and recorded another attempt."""
+    subject = re.fullmatch(
+        rf'({_SPEAKER}|姪|甥)が[一-龥々ぁ-んァ-ヶー]{{1,25}}を(?:初めて|はじめて)'
+        r'(?:決めた|跳べた|弾けた|成功させた|やり遂げた|完成させた)。'
+        r'(?:そば|隣|近く)で(?:見られて|見届けられて)(?:私|僕|わたし)も(?:うれし|嬉し)かった。?', memo)
+    if not subject or _NON_LITERAL.search(memo + action) or re.search(r'代わり|まね|真似|仮に|撮影用|例文', memo):
+        return False
+    return bool(re.fullmatch(
+        re.escape(subject[1]) + r'に頼まれて、?(?:もう一回|もう一度|再び)(?:やる|試す|挑戦する)'
+        r'(?:ところ|様子)を(?:スマホで|カメラで|動画で)?(?:撮った|録画した)。?', action))
+
+
+def _showing_result(memo, action):
+    """First success concerns a later step, not the making of the item or anyone's reaction."""
+    return bool(re.fullmatch(r'自分で[一-龥々ぁ-んァ-ヶー]{1,12}た[一-龥々ぁ-んァ-ヶー]{1,14}を、?'
+                             r'(?:初めて|はじめて)[^。、]{1,32}(?:けた|せた|できた|終えた)。?', action)
+                and re.search(rf'(?:うれし|嬉し)くて[^。「」]{{0,20}}{_SPEAKER}に見せた。?$', memo)
+                and not (_OTHER.search(action) or _NON_LITERAL.search(memo + action)
+                         or re.search(r'ではない|見せたかった|ないでと|しなかった|なかった|つもり|希望|と聞い', memo + action)))
+
+
+def _recalled_scene(current):
+    note, action = current['memo'], current['memo_action']
+    visible = _narration(action)
+    if (not visible or not _safe_scene(action) or _UNSAFE_TEXT.search(note) or _OTHER.search(note + visible)
+            or _level(current) not in ('medium', 'strong')
+            or not re.search(r'(?:小さい頃|子どもの頃|昔|昨日|去年|昨年|先月|以前|先週).{1,100}(?:今朝|今夜|今回|今日|自分の)', note)
+            or not re.search('初めて|やっと|とうとう|まさか', note + visible)
+            or re.search(r'なかった|なさそう|のふり|ふりを|想像|見本|例文|たら|仮定|ていない|できたのに|てない', note + visible)
+            or re.search(r'もし|なら|だったら|まだ見|はず|らしい|つもり|予定|できな|見られな|たそう|'
+                         r'だそう|もらった|聞いた話|と言|誰か|代わり|勘違い|かもしれ|たらいい|仮に', note + visible)):
+        return False
+    return bool(re.search(r'思わず|笑ってしま|笑っちゃ|見てしま|見ちゃ|声が出|にやにや', note)
+                and re.search(r'成功した|見えた|見られた|収めた|撮った|できた', visible))
+
+
+def _same_scene_object(current, old):
+    action = old['memo_action']
+    before = old['memo'] + '。' + action
+    if (len(before) > 400 or '「' in action or not _safe_scene(before)
+            or _EXCLUDE.search(before) or _OTHER.search(action)
+            or _REPORT.search(re.sub(r'ふりを(?:何度か)?した。?$', '', before))
+            or re.search(r'もしも|だったら|予定|つもり|はず|かもしれ|できず|なかった|たかった|たいと思|ていない|想像|まねる', action)):
+        return False
+    # Compare only the unquoted action fields, without equating places,
+    # a shared category or someone's nickname with the same object.
+    event = _narration(current['memo_action']) or ''
+    for noun in re.findall(r'[一-龥々ァ-ヶー]{2,}', action):
+        if noun in ('今日', '昨日', '今朝', '以前', '自分', '趣味', '撮影', '練習', '写真', '動画', '一緒', '何度', '最後', '最初', '時間'):
+            continue
+        if (re.search(noun + r'[をがの]', event) and re.search(noun + r'[をがの]', action)):
+            return True
+    return False
+
+
+def _dated_activity(current, old):
+    """Compare two action fields, without inferring practice or adopting a prior relative date."""
+    now, before = current['memo_action'], old['memo_action']
+    note = current['memo']
+    words = now + '。' + note + '。' + before + '。' + old['memo']
+    if (_level(current) not in ('weak', 'medium', 'strong')
+            or not re.search(r'(?<!一)(?:昨日|きのう)(?:は|の|より|、)', old['memo'])
+            or not re.search(r'(?:初めて|はじめて)[^。！!]{1,55}(?:できた|成功した|終えた)(?=[。！!]|$)', now)
+            or not re.search(r'(?:うれし|嬉し)(?:い|かった)(?=[。！!]|$)', note)
+            or _OTHER.search(words) or _NON_LITERAL.search(words)
+            or re.search(r'昨日|きのう|一昨日|明日|一昨|さっき|先ほど|今度|来週|前日|前回', now + note + before)
+            or re.search(r'[「」]|予定|つもり|はず|もし|なら|たら|たそう|もらった|代わり|初めて(?:じゃ|では)|'
+                         r'うれしく|嬉しく|とは違|たのに|なかったこと|だろう|そうな|先生|友人|友達|誰か|さん[はがも]', words)
+            or re.search(r'[一-龥々ァ-ヶー]{2,}(?:が|は|も)[^。！!]{0,36}(?:初めて|はじめて)', now)
+            or re.search(r'たかった|なかった|できず|と思った|と聞い', before)
+            or not re.search(r'た(?:[。！!]|$)', before)):
+        return False
+    # A venue or an unspecific movement does not by itself identify the activity.
+    terms = set(re.findall(r'[一-龥々][ぁ-ん][一-龥々]+|[一-龥々ァ-ヶー]{2,}', before))
+    terms -= {'練習', '稽古', '訓練', '反復', '今回', '自分', '今日', '時間', '一緒', '最後', '最初',
+              '場所', '前半', '後半', '朝食', '昼食', '夕食', '成功', '撮影', '途中', '動画'}
+    for term in terms:
+        if term not in now:
+            continue
+        if term in ('両手', '片手', '片足', '両足', '一人', '二人', '右手', '左手'):
+            if any(re.search(stem + r'[きぎしちびみりいけくぐ]', now)
+                   for stem in re.findall(r'([一-龥])[きぎしちびみりいけくぐ]', before)):
+                return True
+        elif term + 'で' not in before and (term + 'で' not in now or term + 'に乗' in before):
+            return True
+    return False
+
+
+def _same_detail(current):
+    """An unattributed quote can be echoed without naming a speaker."""
+    if _level(current) != 'weak':
+        return False
+    event = current['memo_action']
+    quote = re.fullmatch(r'「([^「」]{2,48}が好き(?:です)?)」って[。、]そこ(?:私|わたし|僕|俺)も[！!。]', current['memo'])
+    return bool(quote and not _UNSAFE_TEXT.search(quote[1] + event)
+                and not _NON_LITERAL.search(quote[1] + event) and not _OTHER.search(quote[1])
+                and not re.search('二人と|ふたりと|たちと|みんな|全員|複数', event)
+                and re.search(rf'(?:{_SPEAKER}|人|方|さん|くん|ちゃん)と[^。]{{0,30}}(?:話した|話をした|語り合った|話していた)。?$', event))
+
+
+def _second_round(current):
+    """A completed invitation in the action field, a wish in the writer's own words."""
+    if _level(current) != 'weak':
+        return False
+    note, event = current['memo'], current['memo_action']
+    wish = re.fullmatch(
+        r'(?:私|僕|わたし|俺|こっち)も(もう一[^。！!]{1,18})たかった。'
+        r'(?:向こう|相手|あちら)から誘ってくれて、?(?:ちょっと|少し|少しだけ)(?:うれし|嬉し)(?:い|かった)。?', note)
+    offer = re.fullmatch(
+        r'([^「」]{1,55}が[^「」]{0,28})「(もう一[^「」]{1,32}ませんか?)[？?]」と(?:声をかけて|誘って)くれた。?', event)
+    if not wish or not offer or _UNSAFE_TEXT.search(note + offer[1] + offer[2]) or _NON_LITERAL.search(note + event):
+        return False
+    # A different activity or contradictory wish cannot establish agreement.
+    return (offer[2] in (wish[1] + 'ません', wish[1] + 'ませんか')
+            and not re.search(r'断|やめ|止め|辞め|帰|せず|他の|誰か|代わり|なら|もし|仮に', event + note))
+
+
+def _current_agreement(source, request, current, *, invited=False):
     """Uncertain historical scope cannot identify the object of a current quote."""
     from .diary_attention import _source_fields
     from .kokoro_history import _bound_fields, _initial_pair
     start, _, rest = current['memo'].partition('「')
     statement, _, reply = rest.partition('」')
     past = source.get('past_user_records') or []
-    if (len(past) != 1 or not past[0].get('input_id') or not _named_companion(start, current['memo_action'])
-            or _OTHER.search(statement) or not re.search(r'好き(?:だ|です)?$', statement)
-            or not re.match(r'って[。、]そこ(?:私|わたし|僕|俺)も[！!。]', reply)
-            or source != json.loads(request.material_json)):
+    if (len(past) != 1 or not past[0].get('input_id') or source != json.loads(request.material_json)):
+        return False
+    if not invited and (not _named_companion(start, current['memo_action'])
+                        or _OTHER.search(statement) or not re.search(r'好き(?:だ|です)?$', statement)
+                        or not re.match(r'って[。、]そこ(?:私|わたし|僕|俺)も[！!。]', reply)):
         return False
     pair = _initial_pair(request)
     if not pair:
@@ -301,7 +499,7 @@ def _current_agreement(source, request, current):
                     for k in ('created_at', 'category', 'emotions', 'emotion_details')))
 
 
-def _context(source, request, *, quoted=False):
+def _context(source, request, *, quoted=False, invited=False, recalled=False):
     # Nothing in this reading may supersede a later answer, a correction
     # or a private record. Check both views before using a writer cue.
     current = source.get('current') or {}
@@ -318,16 +516,18 @@ def _context(source, request, *, quoted=False):
     if not isinstance(memo, str) or not isinstance(event, str):
         return
     words = memo + '。' + event
-    if quoted and not _heard_in_memo(current):
+    if quoted and not (_heard_in_memo(current) or _same_detail(current) or _witnessed_first(memo, event)):
+        return
+    if invited and not _second_round(current):
         return
     if (len(words) > 400 or not _narration(event) or (not quoted and _UNSAFE_TEXT.search(memo))
-            or _UNSAFE_TEXT.search(event.replace('「', '').replace('」', ''))
+            or (not invited and not recalled and _UNSAFE_TEXT.search(event.replace('「', '').replace('」', '')))
             or _EXCLUDE.search(words) or _REPORT.search(memo) or re.search('って言|と言|言われ|によれば', memo)):
         return
     from .shared_joy import _bound_joy_fields
     writer = _bound_joy_fields(source, request, current)
     if not writer:
-        if quoted and _current_agreement(source, request, current):
+        if (quoted or invited) and _current_agreement(source, request, current, invited=invited):
             return current, None
         return
     if not source.get('past_user_records'):
@@ -345,6 +545,8 @@ def _context(source, request, *, quoted=False):
             or _single_setting(current) != _single_setting(old)
             or not past.get('input_id')):
         return
+    if recalled:
+        return (current, old) if _same_scene_object(current, old) else None
     history = old['memo'] + '。' + old['memo_action']
     if len(history) <= 400 and not (_UNSAFE_TEXT.search(history) or _EXCLUDE.search(history) or _REPORT.search(history)):
         return current, old
@@ -388,16 +590,37 @@ def prompts(messages, source, request):
     memo = current.get('memo') or ''
     if not isinstance(memo, str) or not isinstance(current.get('memo_action'), str):
         return
-    quoted = '「' in memo and bool(_LIGHT.search(memo))
-    if not (quoted or _DEGREE.search(memo) or _REFLECTION.search(memo)
-            or '正解だったかも' in memo or _FIRST.search(memo + current['memo_action'])):
+    witnessed = bool(source.get('past_user_records')) and _witnessed_first(memo, current['memo_action'])
+    quoted = witnessed or '「' in memo and bool(_LIGHT.search(memo) or _same_detail(current))
+    invited = '誘ってくれ' in memo and _second_round(current)
+    recalled = (bool(source.get('past_user_records') or 'いいな' in memo)
+                and _recalled_scene(current))
+    if not (quoted or invited or recalled or _DEGREE.search(memo) or _REFLECTION.search(memo)
+            or _RETHOUGHT.search(memo) or '正解だったかも' in memo or _FIRST.search(memo + current['memo_action'])):
         return
-    pair = _context(source, request, quoted=quoted)
+    pair = _context(source, request, quoted=quoted, invited=invited, recalled=recalled)
     if (not pair or len(messages) != 2 or messages[0].get('role') != 'system'
             or messages[1].get('role') != 'user' or messages[1].get('content') != request.writer_material_json):
         return
     current, old = pair
-    if quoted:
+    if _repeat_on_camera(memo, current['memo_action']):
+        cue = _INTRO + _RETRY_SEEN
+    elif _showing_result(memo, current['memo_action']):
+        cue = _INTRO + _SHOWN_RESULT
+    elif witnessed:
+        cue = _INTRO + _WITNESS
+    elif recalled:
+        if '「' in current['memo_action']:
+            # Preserve the writer's reaction. The other person's question
+            # cannot become a new question addressed to the writer.
+            cue = _INTRO + (_RECALLED if old else '') + _SEEN_QUOTED + _END
+        else:
+            cue = _INTRO + (_RECALLED + _SEEN if old else _SEEN_ALONE)
+    elif invited:
+        cue = _INTRO + _OFFERED
+    elif quoted and _same_detail(current) and not (old and _specific_detail(current, old)):
+        cue = _INTRO + _AGREEMENT
+    elif quoted:
         if not old and source.get('past_user_records'):
             cue = _INTRO + _CURRENT_ONLY + _END
         elif old and _specific_detail(current, old):
@@ -411,8 +634,17 @@ def prompts(messages, source, request):
             cue = _INTRO + _TIME + _QUOTE + _END
         else:
             cue = _INTRO + (_RELATED if old else '') + _QUOTE + _END
+    elif (not old and _level(current) == 'weak' and _RETHOUGHT.search(memo)
+          and re.search('似合|しっくり|ぴったり|ぴたり|気に入|よく合|映え', memo)
+          and not _OTHER.search(memo + current['memo_action']) and '「' not in current['memo_action']
+          and not re.search('仮に|もし|だったら|例文|かどうか|よくない|違う|言った', memo + current['memo_action'])):
+        cue = _INTRO + _RECONSIDERED + _END
     elif old and _earlier_day(current, old):
         cue = _INTRO + _EARLIER_DAY + _END
+    elif old and _dated_activity(current, old):
+        degree = ('今回の文では「初めて」を残し、「とても」「本当に」のような強調をせずに応じます。'
+                  if _level(current) != 'strong' else '')
+        cue = _INTRO + _TWO_DAYS + degree + _END
     elif old and _partial_result(current):
         cue = _INTRO + _PART_CUE + _END
     elif old and _connected_attempt(current, old):
