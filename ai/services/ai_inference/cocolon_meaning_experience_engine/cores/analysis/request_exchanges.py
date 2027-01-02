@@ -1,0 +1,97 @@
+"""A request in the thought field, its reply in the action field.
+
+Keep the words of the incoming request, the surrounding note and the
+recorded response separate. Do not treat the note as a reason or turn
+a conditional answer into a general willingness to help.
+"""
+import re
+
+
+def _request(text, sender):
+    return re.fullmatch(
+        rf'(?:(?:朝|夕方|今朝|昨日|今日|夜|昼)、|また)?(?P<who>{sender})'
+        r'(?:から、?|に、?|、)(?P<task>[^。！？、]{2,40}?)'
+        r'(?:を頼まれた|てほしいと頼まれた|のお願い|の相談|のお誘い|てほしいって|ないかって|'
+        r'をお願いできる(?:かしら|か)って|をお願いされた)', text)
+
+
+# The action itself must report a completed reply. A prospective response,
+# an unowned quotation or a third party's speech never suffices.
+_ANSWER = re.compile(
+    r'(?:せっかく声をかけてもらったけど、)?(?:(?:今日は|今回は|明日は|私が|私は|僕が|僕は|じゃあ|なら)、?){0,2}'
+    r'(?P<word>(?:いいよ|いいですよ|やるよ|任せて|わかった)(?:と|って)(?:返事(?:を)?し|返し|答え|送っ)(?:た|て)|'
+    r'(?:行け|受けられ|でき|手伝え|引き受けられ)ない(?:と|って)(?:昼休みに|その場で|すぐに)?(?:伝えた|電話した|返した|送った)|'
+    r'(?:(?:土日|[月火水木金土日]曜(?:日)?|両日|明日|今日)(?:とも|は)?私が、?とお?返事した)|'
+    r'(?:お安い御用ですと)?引き受けた|(?:ごめんなさいと)?お断りした|断った)')
+_FOLLOW = re.compile(
+    r'、(?:[一二三四五六七八九十0-9]+時(?:半)?に)?(?:迎えに行った|届けた|渡した|手伝った|出かけた|引き受けた)')
+_OTHER = re.compile(
+    r'第三者|代わり|他の人|ほかの人|別人|なりすまし|練習用|転記|メッセージの例|書き写|'
+    r'言われ|返事はまだ|答えていない|かもしれ|わけでは|という話|を聞いた|他人|別件|'
+    r'断り直|話していた|だと聞|とのこと|伝聞|取り下げ|うそ|嘘|やっぱり|本当は|冗談|ふり|'
+    r'台詞|セリフ|代理|代筆|と聞|日記|頼んだ|返事をもら|返事が来|頼まれていない|やめた|宛')
+_SECOND = re.compile(r'頼まれ|相談|お願い|返事|引き受け|断り|断っ|答えた|言った|伝えた|誘い|声をかけ|送った|依頼')
+
+
+def read(fields):
+    from . import request_passages as p, request_outcomes as o, reply_anchors as r
+
+    by_path = {f['field_path']: f for f in fields}
+    if set(by_path) != {'memo', 'memo_action'}:
+        return
+    note, out = by_path['memo'], by_path['memo_action']
+    title, _, context = note['text'].partition('。')
+    reply, _, later = out['text'].partition('。')
+    if not (4 <= len(context) <= 98 and 4 <= len(title) <= 58 and len(out['text']) <= 115):
+        return
+    request = _request(title, p._SENDER)
+    if not request:
+        return
+    # Some replies repeat the object of the request. Only a literal
+    # suffix of this same task can precede the response verb.
+    start = 0
+    repeated = re.fullmatch(r'([一-龥々ァ-ヶーぁ-ん]{2,18})を(?:引き受けた|断った)', reply)
+    if repeated:
+        if (not request['task'].endswith(repeated[1])
+                or re.search(r'が|は|私|母|姉|兄|弟|妹|父|誰|本人|の代わり', repeated[1])):
+            return
+        start = repeated.end(1) + 1
+    answer = _ANSWER.match(reply, start)
+    if not answer:
+        return
+    word = answer['word']
+    rest = reply[answer.end():]
+    if (word.endswith('て') and not _FOLLOW.fullmatch(rest)) or (not word.endswith('て') and rest):
+        return
+    # A reported exemption after the response is never evidence of
+    # the response itself. Keep the original field, including its caveat.
+    conditional = re.fullmatch(r'(?:雨|雪|荒天|悪天候)なら(?:やら|行か|来|し)なくていいそうだ。?', later)
+    if any(pattern.search(text) for text in (note['text'], reply if conditional else out['text'])
+           for pattern in (p._BARRIER, p._SCOPE, r._UNCERTAIN, r._DISAVOWAL, o._REPORT, _OTHER)):
+        return
+    # A free-form honorific must not swallow the subject or addressee.
+    who, task = request['who'], request['task']
+    if re.search(r'が|は|も|から|宛|への|に対し|伝言|曰く|いわく', who):
+        return
+    if p._EXCLUDE.search(note['text']) or re.search(
+            r'他人|からの|の発言|の文面|のメール|として|の場合|[「」『』].*(?:発言|文面|返答)', later):
+        return
+    if (re.search(r'が|は|宛|本人|自身|に代わ|への|に対し|(?:私|僕|わたし)以外|、|[「」『』]', task)
+            or re.search(rf'(?:{r._SPEAKER}|誰か|別人|いとこ)(?:に|へ|のため)', task)
+            or _SECOND.search(task) or _SECOND.search(context) or _SECOND.search(later)
+            or re.search(r'[「」『』]|そうだ|らしい|って聞|[?？]', note['text'] + reply)
+            or re.search(r'返し|受けた|と言|って言|代行|変更|保留|頼み|取り止め|見送|やめ|断る|撤回|無理|無関係|あとで断|結局|中止|キャンセル|なかった|返答|承諾|拒否|不参加|別の|伝え|やっぱり|辞退|行けない', later)
+            or not re.search(r'なら|予定|予約|余裕|都合|時間|時半|時に|まで|十分|無理|でき|一人|気が重|気楽|間に合|ついで', context)):
+        return
+    # The only non-writer subject allowed in the surrounding note
+    # is this same sender returning. Never borrow that person's reply.
+    nearby = context.replace(who + 'が帰ってから', '') + later
+    if r._PERSON.search(nearby) or o._NAMED_ROLE.search(nearby) or p._ROLE_AS_ACTOR.search(nearby):
+        return
+    if out['text'].count(word) != 1:
+        return
+    tag = dict(request=title, note=context.rstrip('。'), roots=(p._root(note), p._root(out)),
+               linked=True, split=True, outcome=reply, exchange=True)
+    # Keep the actual answer as recorded. No yes/no inference is used.
+    return (dict(out, episode=tag, decision_end=len(reply), answer_word=word),
+            (who, task, 0), 0, False, None)

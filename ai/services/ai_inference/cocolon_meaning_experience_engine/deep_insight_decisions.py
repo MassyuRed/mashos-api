@@ -4,7 +4,10 @@ import re
 
 from .cores.analysis.deferred_replies import CHECK_BEFORE_REPLY
 from .cores.analysis.ordinary_choice_evidence import _INVITED_ACTIVITY, _INVITER, _invitation_forms
-from .cores.analysis.paired_requests import multiple_requests, read_request_group, read_requesters, request_group
+from .cores.analysis.paired_requests import (
+    _REQUESTER as _NAMED_REQUESTER, _TASK as _NAMED_TASK, multiple_requests, read_request_group,
+    read_requesters, request_group,
+)
 from .cores.analysis.short_answers import explicit_request_reason
 from .deep_insight_consultations import _PERSON, _SELF, _TOPIC, _WHY
 from .natural_reply_cognition import source_context_allows_finite_hints
@@ -288,6 +291,10 @@ class TaskReply(Decision):
             step = {"返事の前にしたこと": self.checked, "今回尋ねる返事": self.act} if self.checked else {}
             return {**step, "依頼": self.context[0], "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}",
                     "本人の判断": self.quote, "判断の理由": []}
+        if self.kind == "依頼者ごとの返事" and len(self.context) == 2:
+            return {"一つ目の依頼と返事": self.context[0], "二つ目の依頼と返事": self.context[1],
+                    "今回尋ねる作業": f"{self.requester}から頼まれた{self.task}",
+                    "本人の判断": self.quote, "判断の理由": []}
         if (self.requester and len(self.context) == 4
                 and self.context[1].endswith(("頼まれた", "頼まれました", "依頼された", "依頼されました"))):
             return {"依頼": list(self.context[:2]), "返事": list(self.context[2:]),
@@ -308,6 +315,9 @@ class TaskReply(Decision):
                 "判断の理由": [self.reason] if self.reason else []}
 
     def matches(self, quote):
+        if self.kind == "依頼者ごとの返事" and len(self.context) == 2:
+            # Keep the requester in the same sentence as the decision.
+            return quote == self.quote
         # A bare verb repeated in both clauses cannot identify just one.
         # Only a whole, explicitly checked lead-in may recover the one
         # directly attached reply. Rebind and review its literal sentence.
@@ -469,10 +479,61 @@ def _invitation_reply(text, parts):
                             who, previous_question=previous, checked=checked, forms=forms),)
 
 
+# In these accounts the request and its reply share one sentence.
+# Task and actor must be explicit in each, not carried over from a
+# preceding request. A requester is not necessarily the person replying.
+_INLINE_WHO = rf"(?:{_NAMED_REQUESTER}|{_PERSON}|叔父|叔母|伯父|伯母|隣人|[一-龥々]{{1,4}}さん)"
+_INLINE_TASK = rf"(?:{_NAMED_TASK}|雪かき|[一-龥々]{{1,8}}までの送迎)"
+_INLINE_REQUESTS = tuple(re.compile(
+    rf"(?P<before>{_SELF})?(?P<who>{_INLINE_WHO})" + form
+    + rf"(?P<after>{_SELF})?(?P<reply>断った|引き受けた)")
+    for form in (
+        r"(?:に|から)頼まれた(?P<task>[^。、]{1,32})を",
+        r"(?:に|から)(?P<task>[^。、]{1,32})を頼まれて、?",
+        r"からの(?P<task>[^。、]{1,32})の依頼(?:を|は)",
+    ))
+
+
+_CAUSE_BEFORE_TASK = re.compile(
+    rf"(?:た|い|る|だ)(?:ので|から)、?(?:{_SELF})?{_INLINE_WHO}(?:に|から)頼まれた{_INLINE_TASK}を")
+
+
+def _inline_reply(line, *, fragment=False):
+    for pattern in _INLINE_REQUESTS:
+        match = pattern.search(line) if fragment else pattern.fullmatch(line)
+        if match and match.end() == len(line):
+            return match
+
+
+def _inline_replies(lines):
+    if len(lines) != 2:
+        return ()
+    replies = []
+    for line in lines:
+        m = _inline_reply(line)
+        if not m or (m["before"] and m["after"]) or not re.fullmatch(_INLINE_TASK, m["task"]):
+            return ()
+        who, task, act = m.group("who", "task", "reply")
+        if re.search("仮|訂正|他人|別人|代わり|本人|前者|後者|代行|代理|誰か|未定|両方|不明|指示|伝聞|依頼", who + task):
+            return ()
+        if replies and (task != replies[0].task or act == replies[0].act
+                        or who.removesuffix("さん") == replies[0].requester.removesuffix("さん")):
+            return ()
+        question = f"{who}から{task}を頼まれたとき、{act}のはなぜですか？"
+        verb = "断る" if act.startswith("断") else "引き受ける"
+        previous = f"「{line}」と書いていましたが、{verb}決め手になったのは何でしたか？"
+        replies.append(TaskReply(line, act, question, "依頼者ごとの返事", lines, "", task, "", (), who, previous))
+    return tuple(replies)
+
+
 def _same_work_replies(text):
-    if not (account := read_requesters(text)) or not source_context_allows_finite_hints(text):
+    if not source_context_allows_finite_hints(text):
         return ()
     lines = tuple(text.removesuffix("。").split("。"))
+    if len(lines) == 2:
+        return _inline_replies(lines)
+    if not (account := read_requesters(text)):
+        return ()
     replies = []
     named = account.decisions[0].requester
     grouped = lines[1].endswith(("頼まれた", "頼まれました", "依頼された", "依頼されました"))
@@ -491,6 +552,24 @@ def _same_work_replies(text):
     return tuple(replies)
 
 
+def _inline_explained(reply, other):
+    # The reason is used solely to avoid a duplicate question. Never
+    # attach it to the other reply or infer it from a nearby topic.
+    who, task = re.escape(reply.requester), re.escape(reply.task)
+    statement = (rf"(?:{who}(?:から|に)頼まれた{task}を|{who}からの{task}の依頼を)"
+                 + reply.act)
+    subject = rf"(?:{_SELF})?"
+    fact = r"([^。、]{2,36})"
+    cause = (re.fullmatch(rf"{subject}{statement}(?:のは、?|理由は、?|。){fact}から(?:だ|です)?。?", other)
+             or re.fullmatch(rf"{subject}{fact}(?:ので|から)、?{statement}。?", other)
+             or re.fullmatch(rf"{fact}(?:ので|から)、?{_SELF}{statement}。?", other))
+    if not cause or re.match(_INLINE_WHO, cause[1]):
+        return False
+    return bool(explicit_request_reason(cause[1] + "から") or re.fullmatch(
+        r"[一-龥々ァ-ヶー]{1,10}(?:を忘れた|が足りな(?:い|かった)|が(?:短|長)かった|と重なった)"
+        r"|(?:行き|帰り|帰り道|通り道)に寄れ(?:る|た)", cause[1]))
+
+
 def unexplained_request(text, other):
     """A complete reason in the other field can close just one of two requests."""
     if not source_context_allows_finite_hints(other):
@@ -500,6 +579,8 @@ def unexplained_request(text, other):
         return None
     shared = replies[0].task == replies[1].task
     for explained, remaining in (replies, replies[::-1]):
+        if len(explained.context) == 2 and _inline_explained(explained, other.strip()):
+            return remaining
         person = re.escape(explained.requester) + r"(?:から|に)"
         task = re.escape(explained.task)
         passive = r"(?:頼まれた|依頼された)"
@@ -633,7 +714,9 @@ def task_replies(text):
                 question = f"{who}から{task}を頼まれ、{detail}あと、{answer}のはなぜですか？"
         return (TaskReply(quote, act, question, "依頼への返事", parts, "", task, "", (), who, previous, checked),)
     if not (request := request_group(text)):
-        return _same_work_replies(text) if text.count("頼まれ") + text.count("依頼され") == 2 else ()
+        if text.count("頼まれ") + text.count("依頼され") == 2 or "の依頼" in text:
+            return _same_work_replies(text)
+        return ()
     # Share the actor, task, timing and reason checks used by the map.
     # Only use a correction the parser can bind to a named task. A correction
     # is not evidence that the writer changed their mind at a later date.
@@ -782,6 +865,21 @@ def protected(text, quote):
         if dialogue and (any(quote in group[1] for group in re.finditer(r"[「『]([^「」『』]*)[」』]", text))
                          or ("相談" in text and re.search(r"決め|選んだ", quote))):
             return True
+    if re.search(r"断った|引き受けた", quote) and ("頼まれ" in text or "の依頼" in text):
+        # A planner must not recover an isolated personal reply from
+        # competing speakers, repeated requests or a later correction.
+        # The bound two-reply case is handled before this fallback.
+        clauses = text.removesuffix("。").split("。")
+        # The planner can instead cite the reason field itself. A
+        # causal lead-in still applies when the citation omits it.
+        if any(quote in line and _CAUSE_BEFORE_TASK.search(line) for line in clauses):
+            return True
+        # Even if the noun was not understood, do not ask about an
+        # isolated verb in a pair whose speakers could not be bound.
+        if len(clauses) >= 2:
+            first, second = (_inline_reply(line, fragment=True) for line in clauses[:2])
+            if first and second and first["task"] == second["task"]:
+                return True
     if re.search(r"断っ|断り|引き受け", quote) and (request := multiple_requests(text)):
         # With repeated requests for the same work a bare reply cannot
         # establish which request it answers, especially after a correction.

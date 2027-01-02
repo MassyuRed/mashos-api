@@ -385,6 +385,10 @@ def _response(clean, task):
 
 def _actual(text, task, *, independent=False):
     clean = text.rstrip(_END)
+    # A complete, attributed reply. The same word within a longer
+    # utterance cannot decide who answered or what they agreed to.
+    if re.fullmatch(r'「(?:いいですよ|任せて)」(?:と|って)(?:答えた|返した|送った|伝えた)', clean):
+        return True
     if independent and (spoken := _SPOKEN_ACCEPT.fullmatch(clean)):
         if not spoken['cause'] or _reason_clauses(spoken['cause']):
             return True
@@ -2069,7 +2073,8 @@ def _independent_rows(data, *, allow_single=False, context=None):
         return original
     new_context = [] if context is not None else None
     rows = _independent_source_rows(data, allow_single=True, context=new_context, passages=True)
-    if rows and len(rows) == 3 and len({r[2][1] for r in rows}) == len(rows):
+    if rows and len(rows) == 3 and (len({r[2][1] for r in rows}) == len(rows)
+                                    or all(f['episode'].get('display_request') for _, f, *_ in rows)):
         if context is not None:
             context[:] = new_context
         return rows
@@ -2086,7 +2091,8 @@ def _independent_source_rows(data, *, allow_single=False, context=None, passages
             other.append(event)
             continue
         if passages:
-            episode = request_passages.read(fields)
+            from . import request_exchanges
+            episode = request_passages.read(fields) or request_exchanges.read(fields)
             if not episode:
                 return
             rows.append((number, *episode))
@@ -2124,8 +2130,37 @@ def _independent_source_rows(data, *, allow_single=False, context=None, passages
     if not rows or len(openings) not in (2, 3) or _candidates(data):
         return
     tasks = [opening[1] for opening in openings]
-    if (any(_topic(left, right) is not None for left, right in combinations(openings, 2))
-            or any(tasks.count(other[1]) > 1 for other in skipped)):
+    related = any(_topic(left, right) is not None for left, right in combinations(openings, 2))
+    if passages and (related or len(set(tasks)) < len(tasks)):
+        # These are individually grounded episodes, never one shared
+        # decision. Distinguish repeat requests by actual recorded words
+        # only. Never disambiguate by ordinal or infer an unspoken reply.
+        from . import request_outcomes
+        if len(rows) != 3:
+            return
+        repeated = []
+        for i, field, *_ in rows:
+            # Reparse both original fields with the same strict grammar,
+            # including any record previously handled by another reader.
+            item = (request_exchanges.read(groups[i]) if field['episode'].get('exchange')
+                    else request_outcomes.read(groups[i]))
+            if not item or not item[1][0] or item[0]['field'] != field['field']:
+                return
+            repeated.append((i, *item))
+        rows = repeated
+        if len({f['episode']['note'] for _, f, *_ in rows}) != len(rows):
+            return
+        titles = [f['episode']['request'] for _, f, *_ in rows]
+        keys = set()
+        for title, (_, field, *_) in zip(titles, rows):
+            tag = field['episode']
+            label = title if titles.count(title) == 1 else title + '／' + tag['outcome']
+            key = core._primary_structure_text_key(label)
+            if not key or key in keys or len(label) > 60:
+                return
+            tag['display_request'] = label
+            keys.add(key)
+    elif related or any(tasks.count(other[1]) > 1 for other in skipped):
         return
     if any(_UNCERTAIN.search(e[0]) or re.search('辞退|受諾|保留|断念', e[0]) for e in other):
         return

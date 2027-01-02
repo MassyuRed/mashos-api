@@ -466,13 +466,8 @@ def _second_round(current):
 
 def _current_agreement(source, request, current, *, invited=False, separate=False):
     """Uncertain historical scope cannot identify the object of a current quote."""
-    from .diary_attention import _source_fields
-    from .kokoro_history import _bound_fields, _initial_pair
     start, _, rest = current['memo'].partition('「')
     statement, _, reply = rest.partition('」')
-    past = source.get('past_user_records') or []
-    if (len(past) != 1 or not past[0].get('input_id') or source != json.loads(request.material_json)):
-        return False
     if separate:
         # No historical observation is inferred from an uncertain role.
         # Require the full attributed speech and the author's own joy.
@@ -481,6 +476,16 @@ def _current_agreement(source, request, current, *, invited=False, separate=Fals
     elif not invited and (not _named_companion(start, current['memo_action'])
                         or _OTHER.search(statement) or not re.search(r'好き(?:だ|です)?$', statement)
                         or not re.match(r'って[。、]そこ(?:私|わたし|僕|俺)も[！!。]', reply)):
+        return False
+    return _uncertain_history_bound(source, request, current)
+
+
+def _uncertain_history_bound(source, request, current):
+    # Confirm the binding only. This never resolves an unknown.
+    from .diary_attention import _source_fields
+    from .kokoro_history import _bound_fields, _initial_pair
+    past = source.get('past_user_records') or []
+    if (len(past) != 1 or not past[0].get('input_id') or source != json.loads(request.material_json)):
         return False
     pair = _initial_pair(request)
     if not pair:
@@ -493,7 +498,6 @@ def _current_agreement(source, request, current, *, invited=False, separate=Fals
             or not any(u.get('scope') == 'SOURCE_SCOPE' and u.get('reason') == 'UNSUPPORTED_OR_UNCERTAIN_SOURCE_SCOPE'
                        for u in prior.get('unknowns') or [])):
         return False
-    # Confirm identity only. The past record is never returned as evidence.
     fields = prior.get('active_fields') or []
     return (prior.get('active_state') == 'RESOLVED'
             and not any(prior.get(k) for k in ('source_updates', 'annotations', 'conflicts'))
@@ -522,7 +526,8 @@ def _separate_voice(current):
         return match['who']
 
 
-def _context(source, request, *, quoted=False, invited=False, recalled=False, scene=False, separate=False, witnessed=False):
+def _context(source, request, *, quoted=False, invited=False, recalled=False, scene=False, separate=False, witnessed=False,
+             prior_memo_only=False):
     # Nothing in this reading may supersede a later answer, a correction
     # or a private record. Check both views before using a writer cue.
     current = source.get('current') or {}
@@ -553,6 +558,14 @@ def _context(source, request, *, quoted=False, invited=False, recalled=False, sc
     from .shared_joy import _bound_joy_fields
     writer = _bound_joy_fields(source, request, current)
     if not writer:
+        if prior_memo_only and _uncertain_history_bound(source, request, current):
+            from .diary_attribution import _action_gaps_only
+            prior = json.loads(request.writer_material_json)['records'][1]
+            old = source['past_user_records'][0]['original']
+            if (_action_gaps_only(prior) and _single_setting(current)
+                    and _single_setting(current) == _single_setting(old)
+                    and 0 < len(old['memo']) <= 180 and not _EXCLUDE.search(old['memo'])):
+                return current, old
         if separate and _current_agreement(source, request, current, separate=True):
             return current, None
         if (quoted or invited) and _current_agreement(source, request, current, invited=invited):
@@ -603,6 +616,66 @@ def _small(current):
         marks = _DEGREE.findall(memo)
         if len(marks) == 1:
             return marks[0]
+
+
+_QUANTITY = re.compile(
+    r'[一二三四五六七八九十百千万0-9０-９]+(?:年|月|週|日|時|分|秒|個|本|回|杯|人|匹|台|枚|冊|小節|時間)?(?:目)?')
+
+
+def _small_moment(current, old, *, memo_only=False):
+    """Anchor a named degree to this event, even after a strongly felt earlier one."""
+    from .diary_alignment import _GUARD, _SPEECH, _WORD
+    from .personal_detail import _OTHER as participant
+
+    memo, action = current['memo'], current['memo_action']
+    reaction = _DEGREE.search(memo)
+    if not reaction or _level(current) != 'weak':
+        return
+    degree = reaction[1]
+    prefix = memo[:reaction.start()]
+    if degree.startswith('少し') and prefix.endswith('ほんの'):
+        degree = 'ほんの' + degree
+        prefix = prefix[:-3]
+    if (not re.fullmatch(r'[^。！？!?\n]{5,84}[てでがに]、?', prefix)
+            or memo[reaction.end():] not in ('', '。', '！', '!')
+            or not re.fullmatch(r'[^。！？!?\n]{3,84}[ただ]。?', action)):
+        return
+    words = memo + '。' + action
+    if (len(re.findall('うれし|嬉し', words)) != 1
+            or any(p.search(words) for p in (_GUARD, _SPEECH, participant, _OTHER, _NON_LITERAL, _DISPUTED))
+            or re.search(r'[「」『』]|他の人|自分以外|代筆|わけで|思わず|本当に|すごく|とても|大喜び|誰|彼女|言っ|言わ|'
+                         r'あの人|その人|彼が|相手|そうで|たぶん|かも|うそ|きっと|られず|くなく|前は|以前|昔は', words)):
+        return
+
+    # A shared date, quantity or emotion is not a shared subject. Require
+    # multiple independent cues for short nouns, and let the reader check
+    # whether they refer to the same thing. Never inject journal words.
+    history = ''
+    if old:
+        earlier = old['memo'] if memo_only else old['memo'] + '。' + old['memo_action']
+        if (_level(old) in ('weak', 'medium', 'strong')
+                and not any(p.search(earlier) for p in (_GUARD, _SPEECH, participant, _NON_LITERAL))
+                and not re.search(r'[「」『』]|誰か[がは]|言っ|言わ|代筆|(?:彼|彼女|相手|子供|子ども|あの人|別の人)[がはも]|'
+                                  r'(?:かも|つもり|しよう|かな|たい|予定|のはず)[。！？]|たくな|わけで|やめた|なかった', earlier)):
+            shared = set(_WORD.findall(old['memo'])) & set(_WORD.findall(words))
+            shared = {w for w in shared if w not in ('今日', '今朝', '昨日', '今回', '以前', '前回', '自分',
+                                                    '同', '私', '時', '今', '前', '後', '気', '嬉', '少', '日')
+                      and not _QUANTITY.fullmatch(w)}
+            same_activity = (not memo_only and any(
+                len(w) >= 3 and not _QUANTITY.fullmatch(w)
+                for w in set(_WORD.findall(old['memo_action'])) & set(_WORD.findall(action))))
+            if (len(shared) >= 2 or any(len(w) >= 3 for w in shared)
+                    or (shared and (same_activity or '昨日と同じ' in words))):
+                history = ('前回は思考欄（memo）だけを読み、行動欄や願いには触れません。'
+                           '今回と同じ具体物があれば、「以前は〜を喜んでいらっしゃいましたね。」と、'
+                           '何がうれしかったのかを短い敬語の一文で振り返ります。'
+                           '日付、上達、強さの比較は足しません。')
+        if not history:
+            history = '以前の話には触れず、今回だけを受け止めます。'
+    return (_INTRO + history + '今回は思考欄（memo）で本人が目を留めた細部を一緒に味わいます。'
+            '何がどんなふうだったのか、本人が感じたとおりの言葉を生かし、'
+            '「' + degree + 'うれしいですね。」とひと続きの一文にして返します。'
+            '強調や評価、書かれていない理由や気持ちは加えません。自然な敬語の会話文だけで、質問や説明は不要です。')
 
 
 def _practice(current, old):
@@ -1231,8 +1304,15 @@ def prompts(messages, source, request):
             or _RETHOUGHT.search(memo) or '正解だったかも' in memo or _FIRST.search(memo + current['memo_action'])):
         return
     pair = _context(source, request, quoted=quoted, invited=invited, recalled=recalled, scene=scene)
-    if (not pair or len(messages) != 2 or messages[0].get('role') != 'system'
+    if (len(messages) != 2 or messages[0].get('role') != 'system'
             or messages[1].get('role') != 'user' or messages[1].get('content') != request.writer_material_json):
+        return
+    if not pair:
+        # An unknown in the prior action cannot support a comparison.
+        # Its independently bound thought may still name the same object.
+        if (_DEGREE.search(memo) and (limited := _context(source, request, prior_memo_only=True))
+                and (cue := _small_moment(*limited, memo_only=True))):
+            return [dict(messages[0], content=cue), messages[1]]
         return
     current, old = pair
     if (heard or occasion) and (focus := _occasion(current, old, heard)):
@@ -1340,6 +1420,8 @@ def prompts(messages, source, request):
                '日付、行動の理由や推測、気持ちの強調は加えません。' + _END)
     elif _practice(current, old):
         cue = _START + _HISTORY + _PRACTICE + _FINISH
+    elif degree := _small_moment(current, old):
+        cue = degree
     elif discovery and (focus := _discovery(current, old)):
         cue = _INTRO + focus
     else:
