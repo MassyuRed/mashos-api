@@ -84,3 +84,13 @@ def test_audience_report_is_context_not_a_fact_about_the_event():
 def test_uncertain_audience_is_not_licence_to_assume_the_speaker(original, change):
     variant = AUDIENCE[0][0].replace(original, change)
     assert not reader.reason_before_reply.audience_response([dict(field_path='memo', text=variant)])
+
+
+@pytest.mark.parametrize('line', [
+    '先輩から廊下の掃除をしてほしいと頼まれた。関係者しか見ないから引き受けた。',
+    '先輩から植木の手入れをしてほしいと頼まれた。隣の班しか見ないので引き受けた。',
+    '同僚に机の移動をしてと頼まれた。聞くのはいつもの三人だけだそうで、それならいいよって答えた。',
+    '友人から寝室の掃除をしてほしいと頼まれた。誰に見られるかわからないのが不安で、お断りした。',
+])
+def test_audience_does_not_establish_publication_for_an_unrelated_task(line):
+    assert not reader.reasoned_replies(_prepare([(line, ''), AUDIENCE[1]]))

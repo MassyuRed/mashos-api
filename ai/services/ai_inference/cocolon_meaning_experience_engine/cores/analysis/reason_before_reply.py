@@ -26,6 +26,11 @@ def outcome(line, task):
     if not match or not r._SELF_REPLY.fullmatch(match['reply']):
         return
     cause = match['why'][:-2]
+    # An audience or distribution clause needs a matching request to
+    # publish the work. Leave it to the destination-aware reader.
+    if (r._AUDIENCE_CONCERN.fullmatch(cause) or r._DISTRIBUTION.fullmatch(cause)
+            or re.search(r'しか(?:見|読ま|聞か|聴か|見られ|読め|聞け|聴け)ない$', cause)):
+        return
     if (r._qualifies_account(cause) or not _EFFECT.search(cause) or _OTHER.search(cause) or r._PERSON.search(cause)
             or re.search(r'なら(?![一-龥々ぁ-んァ-ヶー]{2,30}ずに(?:済む|すむ)$)|なら.*なら|ならば|だったら|'
                          r'たら|場合|は|自分なら|も(?:私|自分)|(?:から|ので).+(?:そうだ|たかった)', cause)):
@@ -79,6 +84,12 @@ def audience_response(fields):
             or re.search('私|自分|が|は|から|練習|実例|代理|受け|ことにして', task)
             or re.search(r'^[一-龥々ァ-ヶー]+に', task) and not re.match(
                 r'^[一-龥々ァ-ヶー]+の(?:サイト|ブログ|広報誌|新聞|会報)に', task)):
+        return
+    # A reported audience cannot turn an unrelated chore into a
+    # request to speak, write or display something.
+    if not re.search(r'(?:(?:話|発表|講演|朗読|スピーチ|説明)を?して|話して|書いて|読んで|'
+                     r'(?:写真|作品|絵|動画|映像|原稿|記事|文)を[^を]{0,22}(?:載せて|使わせて|掲載して|展示して|見せて))'
+                     r'(?:ほしい)?$', task):
         return
     if ask['verb'] == 'って' and (ask['link'] != 'から' or not task.endswith('せて')):
         return
