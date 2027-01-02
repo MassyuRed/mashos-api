@@ -76,8 +76,12 @@ def selection_messages(parent, messages):
     count = len(records)
     system = _TARGET
     independent = reasoned_replies(parent)
+    # If the leaf also contains an ordinary event about the same object,
+    # keep the event-aware instructions below. Otherwise, a location
+    # mentioning the work can take the place of the author's response.
     if independent and any(f.get('related_context') or f.get('action_context') or f.get('direct_errand')
-                           or _AUTHOR_EXHIBIT.fullmatch(opening[1]) for _, f, opening, *_ in independent):
+                           or (count == len(independent) and _AUTHOR_EXHIBIT.fullmatch(opening[1]))
+                           for _, f, opening, *_ in independent):
         return [dict(messages[0], content=_single_passage_plan(records, independent)), messages[1]]
     if independent:
         system = system.replace('同じ人の同じ依頼に本人がどう返事したのか検討してください。',

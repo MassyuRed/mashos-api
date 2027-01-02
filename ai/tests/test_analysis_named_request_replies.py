@@ -61,3 +61,17 @@ def test_only_the_outgoing_answer_locates_the_decision_about_showing_a_work():
 ])
 def test_no_implicit_change_of_author_or_inferred_acceptance(row):
     assert not reader.reasoned_replies(_prepare([row, SCHEDULE[2]]))
+
+
+def test_a_mention_of_the_same_medium_stays_an_event_in_a_sparse_history():
+    records = [(request + answer + '。', '') for request, answer in EXHIBITS]
+    entries = [('庭で月を見た。', '')] * 14
+    entries[0], entries[7], entries[13] = records
+    def plan(rows):
+        p = _prepare(rows)
+        messages = reader.core.semantic_node_local_v4_wire_messages(reader.reply_view(p), 'PLAN')
+        return reader.selection_messages(p, messages)[0]['content']
+    assert 'field 8から返事を示す短句' in plan(entries)
+    mixed = plan(entries + [('美術館で絵を見た。', '')])
+    assert '依頼のない記録では出来事を選びます' in mixed
+    assert 'n4はrecord 15のfield 15' in mixed
