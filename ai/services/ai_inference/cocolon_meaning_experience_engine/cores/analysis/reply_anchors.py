@@ -100,7 +100,13 @@ def selection_messages(parent, messages):
                     original[field['record']].append(field)
                 decisions = {number for number, *_ in independent}
                 event_context = all(_simple_event(original[n]) for n in records if n not in decisions)
-            if event_context:
+            # In a sparse leaf made entirely of two-field decisions,
+            # the general fallback ("choose the request") competes with
+            # selecting one reply per original record. Keep both fields
+            # visible, but give a single instruction about what to quote.
+            checked = {i: f for i, f, *_ in independent if f.get('checked_context')}
+            compact = event_context or len(separate) + len(checked) == count < parent.source_count
+            if compact:
                 system = (system.partition('PLANで')[0]
                           + '一つのノードには一つのunit、一つのevidenceだけです。原文の候補から、本人が答えた箇所を1つ選びます。'
                             '依頼や理由の引用を追加しないでください。依頼のない記録では出来事を選びます。')
@@ -113,6 +119,14 @@ def selection_messages(parent, messages):
                     reason = answer['separate_reason']['field']
                     system += (f"\nn{index}はrecord {number}です。field {answer['field']}（依頼と返事）と"
                                f"field {reason}（理由）を照合し、本人の返事を示すpassagesを1つ選びます。")
+                elif number in checked:
+                    # Looking up a detail may explain the situation,
+                    # but is never the writer's response to the request.
+                    answer = checked[number]['field']
+                    check = next(f['field'] for f in data['fields'] if f['record'] == number
+                                 and f['field_path'] == 'memo_action')
+                    system += (f"\nn{index}はrecord {number}です。field {check}（確認したこと）と"
+                               f"field {answer}（依頼と返事）を照合し、本人の返事を示すpassagesを1つ選びます。")
                 elif number in paired:
                     answer = paired[number]
                     incoming = answer['incoming']['field']
@@ -121,7 +135,7 @@ def selection_messages(parent, messages):
                 else:
                     fields = [str(f['field']) for f in data['fields'] if f['record'] == number]
                     system += f'\nn{index}はrecord {number}のfield {"、".join(fields)}から1か所だけ選びます。'
-            if event_context:
+            if compact:
                 system += f'\nn1からn{count}までの計{count}ノードです。'
     return [dict(messages[0], content=system), messages[1]]
 
@@ -359,6 +373,11 @@ def _actual(text, task, *, independent=False):
     if re.search(r'代わっ|代りに|別の|もう一つ|他の(?!予定が(?:ある|あった)ので(?:私は)?$)|任せ|断った|引き受けた|断りました|答えた|返事をした|'
                  r'と聞いた[。！]|とのこと|[。！]と言|と言うので|と言ったのは|と書いて|と話し|と報告|だそう', preceding):
         return
+    # A location can be the topic of a restriction, never the speaker.
+    # Exclude only a fully parsed restriction, not arbitrary XはYを.
+    if (independent and preceding.endswith(('ので', 'から'))
+            and _PLACE_LIMIT.fullmatch(preceding[:-2]) and action[0] in ('断った', '引き受けた')):
+        preceding = ''
     if re.search(r'(?:[一-龥々ァ-ヶ]{2,10}|[ぁ-ん]{2,8}(?:さん|くん|ちゃん))(?:が|は|も)'
                  r'(?:代わり|結局|先に|自分|自ら|快く|喜んで|その場で|黙って|無理|私の|嫌々|[、 ]*(?:[一-龥]{1,5}を))', preceding):
         return
@@ -1240,11 +1259,13 @@ def reply_without_reason_and_event(parent):
 
 
 _REQUESTER = re.compile(
-    rf'(?:{_INVITER}|{_RELATIVE}|監督|コーチ|店長|部長|課長|(?:町内|自治|保護者)?会長|'
+    rf'(?:{_INVITER}|{_RELATIVE}|監督|コーチ|店長|部長|課長|幹事|(?:町内|自治|保護者)?会長|'
     r'(?:[一-龥々ァ-ヶー]{2,12}の)?(?:座長|司書|[一-龥々]{2,5}委員)(?:さん)?|'
     r'[一-龥々ァ-ヶー]{2,12}の(?:先生|監督|コーチ|団長|会長|部長|代表)(?:さん)?|'
-    r'隣人|(?:近所|お?隣)の(?:おじさん|おばさん|奥さん|ご主人|人|方)|(?:友人|友達|同級生|同僚)の[ァ-ヶー]{2,8}|'
-    r'(?:ゼミ|サークル|研究室)の(?:友達|友人|先輩|後輩))')
+    r'隣人|(?:近所|お?隣)の(?:おじさん|おばさん|奥さん|ご主人|人|方|[一-龥々ァ-ヶー]{1,6}さん)|'
+    r'(?:友人|友達|同級生|同僚)の[ァ-ヶー]{2,8}|'
+    r'(?:ゼミ|サークル|研究室|部活|劇団|楽団|合唱団|チーム)の(?:友達|友人|先輩|後輩)|'
+    r'(?:同窓会|同期会|クラス会|懇親会|交流会)の幹事|(?:ダンス|音楽|登山|練習|趣味|仕事)仲間)')
 _YES_WORDS = r'(?:いいよ|やるよ?|引き受けます)'
 _SPOKEN_YES = rf'(?:「{_YES_WORDS}」|{_YES_WORDS})(?:と|って)(?:返事を?し|答え|言っ|返し)た'
 _SPOKEN_ACCEPT = re.compile(rf'(?:(?P<cause>[一-龥々ぁ-んァ-ヶー、]{{2,56}}(?:ので|から))、?)?(?P<speech>{_SPOKEN_YES})')
@@ -1268,19 +1289,27 @@ _PUBLIC_ACTION = re.compile(
     rf'(?:[一-龥々]{{1,6}}(?:生|員|者)として)?(?:[一-龥々ァ-ヶー]{{2,10}}の)?{_PUBLICATION}に'
     r'(?:出て|載って|(?:寄稿|出演|登場)して|(?:写真|原稿|文章|記事)を載せて)')
 _PRESENTED_WORK = r'(?:顔写真|写真|似顔絵|絵画|イラスト|作品|原稿|文章|記事|感想文?|紹介文|作文|絵)'
-_WRITTEN_WORK = (r'(?:短歌|詩|俳句|随筆|小説|論文|コラム|レシピ|献立|日記|記録|'
+_WRITTEN_WORK = (r'(?:短歌|詩|俳句|随筆|小説|論文|コラム|レシピ|献立|日記|記録|山行記|旅行記|体験記|'
                  r'(?:練習|活動|観察|実験|読書|学習|研究|制作)?(?:ノート|日誌|メモ))')
 _WRITTEN_MEDIUM = (rf'(?:{_PUBLICATION}|(?:活動|行事|大会)記録|記録誌|文集|広報紙|会報誌|機関誌|'
-                   r'冊子|小冊子|作品集|同人誌|(?:校内|部内|学校|学級|学年|地域|社内)(?:新聞|広報誌|通信))')
+                   r'冊子|小冊子|作品集|同人誌|ブログ|(?:校内|部内|学校|学級|学年|地域|社内)(?:新聞|広報誌|通信))')
+# Either the work or the publication can come first. In the former
+# order に belongs to a named destination, never an additional recipient.
+_WORK_FIRST = (
+    rf'(?:(?:私の|手書きの|(?:卒業|入学|在学|入部|学生)の(?:とき|時)に書いた)?'
+    rf'(?:{_PRESENTED_WORK}|{_WRITTEN_WORK})を(?:写真に撮って)?)')
+_MEDIUM_OWNER = r'(?:(?:[一-龥々ァ-ヶー]{2,10}|部|班|会|校)の)?'
 _WORK_DESTINATION = re.compile(
-    rf'(?:(?:[一-龥々ァ-ヶー]{{2,10}}|部|班|会|校)の)?(?:'
-    rf'(?P<publication>{_WRITTEN_MEDIUM})に(?:私の)?(?:{_PRESENTED_WORK}|{_WRITTEN_WORK})を(?:載せて|掲載して)|'
-    rf'(?:会場|展示室|ロビー|教室|廊下|店内|玄関|掲示板)に(?:私の)?{_PRESENTED_WORK}を(?:飾って|展示して|掲示して))'
+    rf'(?:(?P<first>{_WORK_FIRST})?{_MEDIUM_OWNER}(?P<publication>{_WRITTEN_MEDIUM})に'
+    rf'(?(first)|(?:私の)?(?:{_PRESENTED_WORK}|{_WRITTEN_WORK})を)(?:載せて|掲載して)|'
+    rf'{_MEDIUM_OWNER}(?:会場|展示室|ロビー|教室|廊下|店内|玄関|掲示板)に(?:私の)?{_PRESENTED_WORK}を(?:飾って|展示して|掲示して))'
     r'(?:ほしい|くれ(?:ないか)?)?')
-_READERS = r'(?:会員|部員|関係者|参加者|来場者|家族|仲間|保護者|生徒|同級生)'
+_READERS = r'(?:会員|部員|関係者|参加者|来場者|家族|仲間|保護者|生徒|同級生|同期)'
 _DISTRIBUTION = re.compile(
-    rf'{_READERS}(?:にしか(?:配ら|渡さ|配布し)ない|だけに(?:配る|渡す|配布する))')
+    rf'{_READERS}(?:にしか(?:配ら|渡さ|配布し)ない|だけに(?:配る|渡す|配布する)|しか(?:読め|見られ)ない)|'
+    rf'(?:読める|見られる)のは{_READERS}だけだ')
 _AUDIENCE_CONCERN = re.compile(
+    r'(?:自分|私)の(?:字|筆跡|手書きの字)を人に見せるのが(?:苦手|嫌|不安)な|'
     rf'(?:知らない人|不特定多数の人|大勢の人)に(?:顔|{_PRESENTED_WORK})を(?:見せ|公開し)たくない|'
     rf'{_READERS}(?:しか(?:見|読ま)ない|にしか見せない|だけに見せる)|'
     rf'(?:まだ)?(?:(?:自分|私)の(?:字|筆跡|手書きの字|{_PRESENTED_WORK}|{_WRITTEN_WORK})を)?'
@@ -1293,17 +1322,22 @@ _DISPLAY_CONCERN = re.compile(
     r'(?:出る|載る|掲載される|公開される)のは(?:嫌|不安|心配)な')
 
 
+_PRACTICE_VENUE = re.compile(
+    r'(?:(?:発表会|公演|本番|大会|試合|演奏会)に向けた)?(?:合同|全体|自主)?練習の(?:会場|場所|スタジオ)(?:探し|の予約|の手配)')
+
+
 def _request_phrase(match):
     """Separate an incoming verb phrase from the author's outgoing reply."""
     who, task, ending = match['who'], match['task'], match['ending']
     # 私の may modify the displayed object, never the requester or recipient.
     display = _WORK_DESTINATION.fullmatch(task) and not re.search(_SPEAKER, task)
     if (not (_REQUESTER.fullmatch(who) or re.fullmatch(r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏)', who))
-            or '私' in (task.replace('に私の', 'に') if display else task)
+            or '私' in (task.removeprefix('私の').replace('に私の', 'に') if display else task)
             or re.search('自分|誰か|本人|他人|代わり|仮に|依頼され|お願いされ|頼まれ|とのこと|'
                          '例文|聞い(?!て(?:ほしい|くれ)?$)|らしい|のふり|想像|冗談|他の人|取り消|撤回|引き受け|断っ|'
                          '実際は|だそう|伝聞|と言|と話|が|は|から', task)
-            or (not display and re.search('練習(?!後|前|室|を聞いて)', task))):
+            or (not display and not _PRACTICE_VENUE.fullmatch(task)
+                and re.search('練習(?!後|前|室|を聞いて)', task))):
         return
     if (ending.endswith('て') != (match['link'] in ('、', ''))
             or match['open'] and ending.startswith('を')
@@ -1312,6 +1346,8 @@ def _request_phrase(match):
                          r'仮の|架空|なりすま|想定|頼ん|返事|返答|答え|拒否|辞退|断[ろらるり]', task)):
         return
     if ending.startswith('を'):
+        if _PRACTICE_VENUE.fullmatch(task):
+            return True
         return len(task) <= 25 and _direct_recipient(task) and not re.search(r'を|頼|手伝って|ほしい', task)
     # The requested activity must have its own predicate. Unlike a noun
     # request, an object marked by を may belong to that predicate.
@@ -1355,12 +1391,20 @@ _UNSETTLED_REPLY = re.compile(
 
 
 _REGULAR_ACTIVITY = r'(?:作業|仕事|練習|準備)'
+_SCHEDULE_CHANGE = re.compile(
+    r'(?:(?:その日|当日|明日|週末|[月火水木金土日]曜日?)は)?(?:シフト|仕事|勤務|授業|学校|部活)が'
+    r'(?:休み|早番|遅番|夜勤|午前だけ|午後だけ)になった|'
+    r'(?:(?:[一-龥々]{1,6}(?:医者|院|科|店|室|館)|診察|通院|面談|試験)の)?(?:予約|予定|先約)を'
+    r'(?:もう|どうしても)?(?:動かせ|ずらせ|変えられ|変更でき|延期でき)な(?:い|かった)')
+_PLACE_LIMIT = re.compile(
+    r'(?:(?:今|現在)(?:の|住んでい?る))?(?:家|部屋|自宅|寮|マンション|アパート)(?:で)?は'
+    r'(?:(?:動物|ペット|犬|猫|小動物)を(?:飼え|預かれ)|(?:楽器|ピアノ)を(?:弾け|演奏でき))ない')
 # An object may be marked with も inside a relative clause modifying
 # a tool, or with が before a predicate of availability. Check the
 # entire relation rather than stripping particles from any noun.
 _AVAILABLE_RESOURCE = re.compile(
     r'(?:今の)?(?:うち|家|自宅|手元|部屋|職場|作業場|倉庫)に(?:は)?'
-    r'(?:[一-龥々]{1,4}(?:い|きな|さな|な|の))?[一-龥々ァ-ヶー]{1,10}'
+    r'(?:(?:あ|こ|そ)の)?(?:[一-龥々]{1,4}(?:い|きな|さな|な|の))?[一-龥々ァ-ヶー]{1,10}'
     r'(?:[をも][一-龥々][ぁ-ん]{0,3}[えけせてねめれべげ]る'
     r'(?:ミシン|工具|道具|機械|機材|プリンター|複合機|機器)|'
     r'を[一-龥々][ぁ-ん]{0,4}る(?:場所|スペース|時間|余裕))'
@@ -1380,11 +1424,14 @@ def _available_at_time(stem):
 _WORK_PLACE = (r'(?:窓際|屋外|室内|屋内|自宅|家|会場|会社|倉庫|職場|工房|教室|作業場|店|図書館|実家|'
                r'事務所|庭|アトリエ|部屋|駅前|学校|会議室|公民館|スタジオ)')
 _PURPOSE_SPACE = re.compile(
+    r'(?:近所|近く|地元|学校|職場|自宅)に(?:は)?(?:全員|みんな|一緒)で'
+    r'(?:踊れる|集まれる|歌える|(?:作業|練習|演奏)できる)(?:場所|スペース)が(?:ある|ない)|'
     r'(?:[一-龥々ァ-ヶー]{1,8}を)?(?:干す|乾かす|洗う|置く|しまう|並べる|広げる|片付ける|組み立てる|飾る|'
     r'塗る|磨く|切る|削る|貼る|縫う|描く|仕上げる|加工する|塗装する|印刷する|修理する|'
     r'(?:保管|収納|整理|作業|準備|撮影|録音|練習|展示)する)(?:場所|スペース)が(?:ある|ない)')
 _EQUIPMENT = (r'(?:設備|道具|工具|機材|機器|電源|水道|ミシン|プリンター|コピー機|複合機|ラミネーター|'
-              r'スキャナー|プロジェクター|裁断機|印刷機|カメラ|アイロン|ドリル|電動工具|電動ドリル)')
+              r'スキャナー|プロジェクター|裁断機|印刷機|カメラ|アイロン|ドリル|電動工具|電動ドリル|'
+              r'(?:レーザー|ペーパー|大型)カッター|切断機|加工機)')
 _USABLE_RESOURCE = re.compile(
     rf'{_WORK_PLACE}(?:で(?:自然光|日光|照明|{_EQUIPMENT})|の{_EQUIPMENT})'
     r'が(?:使える|使えない|利用できる|利用できない)')
@@ -1424,6 +1471,13 @@ def _reason_clauses(source, *, explicit_author=False, task=''):
         return False
     if _impersonal_reason(match[1]):
         return source_context_allows_finite_hints(match[1])
+    if _SCHEDULE_CHANGE.fullmatch(match[1]) or _PLACE_LIMIT.fullmatch(match[1]):
+        return not re.search(_SPEAKER, match[1]) and source_context_allows_finite_hints(match[1])
+    # も can mark either person. Only accept the writer's explicit
+    # first person and a single object of their own ongoing activity.
+    if re.fullmatch(r'(?:私|僕|わたし|俺)[もはが](?:(?:昔|以前|子どもの頃|学生時代|当時)の)?'
+                    r'[一-龥々ァ-ヶー]{1,12}を(?:探し|集め|調べ|準備し|整理し|練習し)ていた', match[1]):
+        return not re.search(_SPEAKER, match[1]) and source_context_allows_finite_hints(match[1])
     stem = re.sub(r'^(?:ちょうど|もともと|もう|すでに)?(?:(?:私|自分|わたし|僕|俺)[はもが])?', '', match[1])
     # An audience belongs to the stated act of showing a work. Do not
     # transfer this rationale to an unrelated task or treat viewers as speakers.
@@ -1451,7 +1505,7 @@ def _reason_clauses(source, *, explicit_author=False, task=''):
     if explicit_author:
         stem = re.sub(r'^(?:以?前にも|以前も)(?=.+た経験ある$)', '', stem)
         stem = re.sub(r'(?<=[るうくすむつぐぶぬ])のが(?:怖い|不安な)$', '', stem)
-        if _resource_reason(stem):
+        if _resource_reason(stem.removeprefix('今週は')):
             return True
         if (_DISPLAY_CONCERN.fullmatch(stem)
                 or re.fullmatch(rf'(?:{_PUBLICATION}に)?{_PUBLIC_DETAIL}を(?:載せ|公表し|公開し|出し)たくない', stem)):
@@ -1537,6 +1591,91 @@ def _stated_reason(memo, task):
                for part in parts)
 
 
+_ASKED_IN_WORDS = re.compile(
+    r'(?P<who>[一-龥々ァ-ヶーぁ-ん]{1,16}?)(?P<particle>に|から)、?'
+    r'(?P<open>「)?(?P<task>[一-龥々ぁ-んァ-ヶー、]{2,38}?(?:くれない|くれる|もらえる|もらえない|ほしい))'
+    r'(?(open)[？?]」)(?P<ending>と(?:頼まれた|(?:連絡|電話|メール)が(?:来た|あった)))')
+_CHECKED_IN_PERSON = re.compile(
+    r'[一-龥々ぁ-んァ-ヶー、]{0,40}(?:欄|表|時間|時間割|予定|長さ|寸法|大きさ|サイズ|残り|残量|在庫|数|位置)'
+    r'を(?:見直した|調べた|測った|確認した|確かめた)|'
+    r'[一-龥々ぁ-んァ-ヶー、]{1,40}(?:に|まで)(?:メジャー|物差し|定規)を当てた')
+_CHECKED_CONSTRAINT = re.compile(
+    r'(?:(?:[月火水木金土日]曜日?|その日|当日|明日|今日|平日|週末)は)?(?:終電|終バス|最終電車|最後のバス)が早くて、'
+    r'(?:閉店|片付け|最後|終了|夜|終演)まで(?:いたら|残ったら)(?:帰れなくなる|間に合わない|帰れない)|'
+    r'(?:斜めにしても|横にしても|倒しても|畳んでも)?(?:あの|この|その)(?:長さ|幅|高さ|大きさ|サイズ)だと'
+    r'(?:後ろの|車の|荷室の)?(?:扉|ドア|ふた|蓋)が閉まらない')
+_CHECKED_MATERIAL = re.compile(
+    r'(?:(?:昨日|先日|前に|今朝)?(?:(?![はがもにへ])[一-龥々ぁ-んァ-ヶー]){1,10}を'
+    r'(?:縫った|直した|作った|使った|塗った)ときの)?'
+    r'(?:糸|生地|布|材料|塗料|ペンキ)が(?:ちょうど)?同じ[一-龥々ァ-ヶー]{0,4}色で、'
+    r'(?:まだ)?(?:ミシンに通してある|残っている|手元にある|家にある)')
+
+
+def _quoted_outcome(line, task):
+    """The outgoing words and the writer's own reporting verb must agree."""
+    if re.fullmatch(r'(?:(?:それなら)?(?:すぐ|今日中に)?(?:済む|できる|終わる)と思って)?'
+                    r'「(?:いいよ、|うん、|はい、)?(?:今夜|今日|明日|後で|今晩)?'
+                    r'(?:やっとくね|やっておくよ|やっておくね|やるよ|やります|任せて|引き受けます|いいよ)」と引き受けた', line):
+        return True
+    if negative := re.fullmatch(
+            r'(?:悪いけど|申し訳ないけど)?「(?:ごめん、|すみません、)?(?:今回は|その日は)?'
+            r'(?:(?P<part>[一-龥々ぁ-ん]{2,8})には残れない|'
+            r'(?:(?:うちの|自分の)?車(?:じゃ|に)載らないから)?(?P<carry>運べない)|'
+            r'無理です|引き受けられない|手伝えない|できない)(?:よ|ね)?」と(?:断った|お断りした)', line):
+        if (negative['part'] and negative['part'] not in task) or (negative['carry'] and '運んで' not in task):
+            return
+        return False
+
+
+def _checked_exchange(parts):
+    """A request, a circumstance and a quoted reply in the same field.
+
+    The author may describe looking up a timetable or taking a measurement
+    in the other field. That check is neither the answer nor a stated cause.
+    """
+    memo = parts['memo']
+    action = parts['memo_action']['text']
+    pieces = memo['text'].removesuffix('。').split('。')
+    if len(pieces) != 3 or not _CHECKED_IN_PERSON.fullmatch(action.removesuffix('。')):
+        return
+    request, context, answer = pieces
+    if not (ask := _ASKED_IN_WORDS.fullmatch(request)):
+        return
+    who, task = ask['who'], ask['task']
+    if not ask['open'] and not task.endswith('ほしい'):
+        return
+    if 'が' in ask['ending'] and (not ask['open'] or ask['particle'] != 'から'):
+        return
+    role, _, name = who.partition('の')
+    if role in ('幹事', '部長', '先輩', '同級生', '友人', '同僚') and re.fullmatch(r'[一-龥々ァ-ヶー]{2,5}', name):
+        if re.search(r'代理|代弁|発言|応答|依頼|返事|伝言|役割|役$', name):
+            return
+    else:
+        role = who
+    topic, comma, activity = task.rpartition('、')
+    # The preface may specify an event, never a second addressee.
+    if comma and not re.fullmatch(r'(?:[月火水木金土日]曜日?|今日|明日|今週|週末|来週)の'
+                                  r'(?:打ち上げ|食事会|懇親会|歓迎会|送別会|公演|発表会|大会|試合)|'
+                                  r'(?:引っ越し|引越し|公演|発表会|本番|大会|試合)の日', topic):
+        return
+    predicate = re.sub(r'(?:くれない|くれる|もらえる|もらえない)$', '', activity)
+    if (not _request_phrase(dict(ask.groupdict(), who=role, task=predicate, link='。'))
+            or not re.search(r'を|手伝って', activity)):
+        return
+    if (any(_UNCERTAIN.search(t) or _DISAVOWAL.search(t) or _qualifies_account(t)
+            or _UNCERTAIN_CONTEXT.search(t) or _NONACTUAL_ACTION.search(t) for t in (action, *pieces))
+            or any(_UNSETTLED_REPLY.search(t) or re.search(_SPEAKER, t)
+                   or re.search('聞|言|伝|話|答|代[筆理弁]|例文|頼|保留|未定|返し|お願い|つもり|練習中', t)
+                   for t in (action, context, topic))
+            or re.search(r'[はが]|(?:さん|君|くん|ちゃん)|[うる]かどうか', action)):
+        return
+    accepted = _quoted_outcome(answer, task)
+    if accepted is None or not (_CHECKED_MATERIAL if accepted else _CHECKED_CONSTRAINT).fullmatch(context):
+        return
+    field = dict(memo, reported_request=True, decision_end=len(memo['text']), checked_context=context)
+    return field, (who, task, len(request)), len(request) + len(context) + 2, False, accepted
+
+
 def _adjacent_decision(fields):
     """Bind a direct passive request to exactly one completed response.
 
@@ -1549,6 +1688,8 @@ def _adjacent_decision(fields):
         return
     event = parts.get('memo_action', parts['memo'])
     match = _ADJACENT_REPLY.fullmatch(event['text'])
+    if not match and 'memo_action' in parts and '」と' in parts['memo']['text']:
+        return _checked_exchange(parts)
     if not match or _UNCERTAIN.search(event['text']) or _DISAVOWAL.search(event['text']):
         return
     request, line = match['request'], match['answer']
@@ -1672,6 +1813,8 @@ def independent_entry(row, reply):
     _, field, (who, task, end), _, _, accepted = row
     asking = field.get('incoming') or dict(field=field['field'], quote=field['text'][:end])
     request = asking['quote'].removesuffix('。')
+    if field.get('checked_context') and '「' in request:
+        task = request.partition('「')[2].partition('」')[0]
     title = f'「{task}」という依頼' if field.get('reported_request') else f'{task}を頼まれたとき'
     if field.get('requester_heading'):
         title = f'{who}から{title}'
@@ -1687,8 +1830,13 @@ def independent_entry(row, reply):
                     scenes=[([cause], 'そのときの理由', cause['quote']), ([event], '依頼と返事', event['quote'])],
                     comparison=False, recorded_reply_context=True, paired_summary=True, separate_reason=True,
                     connection=('SHARED_MEANING', '返事とその理由'))
+    situation = line
+    if context := field.get('checked_context'):
+        request += '。' + context
+        asking = dict(field=field['field'], quote=request)
+        situation = context
     visible = dict(scope='in_this_record', title=title, criterion=criterion,
-                   description=criterion + f'そのときの事情を「{line}」と書いています。')
+                   description=criterion + f'そのときの事情を「{situation}」と書いています。')
     action = '引き受けた' if accepted else '断った'
     return dict(factor=core._primary_structure_text_key(title), visible=visible,
                 scenes=[([asking], '頼まれたこと', request + '。'), ([reply], action, line + '。')],
@@ -1994,6 +2142,14 @@ def verified(parent, receipt, review, *, additional=None):
         # reply, even when the model is shown two quoted utterances.
         if independent:
             field = next(row[1] for row in independent if row[0] == i)
+            if field.get('checked_context'):
+                # A polite preface may expand to the same full passage as
+                # the reply. Only an answer or its reporting verb suffices.
+                words, verb = field['text'].rstrip(_END).rpartition('「')[2].split('」')
+                cues = (words.rpartition('、')[2], verb)
+                if not any(root['field'] == field['field'] and root['quote'] in cues
+                           for unit in raw_plan['nodes'][ordinal - 1]['units'] for root in unit['evidence']):
+                    return
             if word := field.get('answer_word'):
                 if field['text'].count(word) != 1 or not any(
                         root['field'] == field['field'] and word in root['quote']
@@ -2097,8 +2253,14 @@ def verified(parent, receipt, review, *, additional=None):
             answer = dict(field=field['field'], quote=quote)
         if (original.count(quote) != 1
                 or original.index(quote) < opening[2]
-                or not original[:end].rstrip(_END).endswith(quote.rstrip(_END))
-                or _actual(quote, opening[1], independent=bool(independent)) is not accepted):
+                or not original[:end].rstrip(_END).endswith(quote.rstrip(_END))):
+            return
+        if field.get('checked_context'):
+            # The model must point to the complete outgoing answer. The
+            # circumstance or the follow-up action alone cannot witness it.
+            if quote.rstrip(_END) != inside or _quoted_outcome(inside, opening[1]) is not accepted:
+                return
+        elif _actual(quote, opening[1], independent=bool(independent)) is not accepted:
             return
         # The source menu may expand the final decision to the sentence
         # containing both a hesitation and the later answer. Both the cue
