@@ -1261,7 +1261,7 @@ def _request_phrase(match):
         # Require a request ending or a directed activity in a bare call.
         if (predicate == task and not re.search(r'を[^を]{1,12}$|手伝って$|(?:へ|に)(?:来て|きて|行って|いって)$', task)):
             return
-    target = re.sub(rf'^(?:[月火水木金土日]曜日?の{_DAY_PART}|帰り|行き)に', '', task)
+    target = re.sub(rf'^(?:(?:[月火水木金土日]曜日?の)?{_DAY_PART}|帰り|行き)に', '', task)
     # A destination and a direction of travel belong to the request.
     # A message addressed to someone else cannot supply the author's reply.
     if 'へ' in target and not re.fullmatch(
@@ -1284,7 +1284,10 @@ _UNSETTLED_REPLY = re.compile(
     r'断っ|引き受け|辞退|返事|やっぱり|撤回|変更|未定|かもしれ|仮に|練習で答え')
 
 
-def _reason_clauses(source):
+_REGULAR_ACTIVITY = r'(?:作業|仕事|練習|準備)'
+
+
+def _reason_clauses(source, *, explicit_author=False):
     """Check the grammatical subject on each side of a reason's comma.
 
     A plan for going somewhere is not an intention to accept a request.
@@ -1316,8 +1319,17 @@ def _reason_clauses(source):
     stem = re.sub(r'(?<=に)[はも](?=詳し(?:い|くない)$)', '', stem)
     stem = re.sub(r'(?<=手順|順番|方法|操作|流れ|コツ)が(?=(?:わか|分か)る$)', '', stem)
     stem = re.sub(r'(?<=[たる]経験)が(?=(?:ある|ない)$)', '', stem)
-    if when := _calendar_start(stem):
+    if when := _calendar_start(stem) or re.match(rf'{_DAY_PART}休み[はも]', stem):
         stem = stem[when.end():]
+    if explicit_author:
+        # The responder is explicit. Still require an impersonal predicate
+        # in the reason. Do not discard an arbitrary noun followed by が.
+        stem = re.sub(r'^(?:自分|私)の(?=.+で.+$)', '', stem)
+        stem = re.sub(r'(?<=[るうくすむつぐぶぬ]自信)が(?=ある$|ない$)', '', stem)
+        stem = re.sub(r'(?<=で[出退][社勤])が(?=(?:ぎりぎり|ギリギリ)になる$)', '', stem)
+        stem = re.sub(r'^((?:[一-龥々]{1,6}(?:医者|[院科店室館])の)?(?:予約|予定|先約))が(?=入っている$)', r'\1', stem)
+        if gap := re.fullmatch(rf'{_REGULAR_ACTIVITY}が休みで((?:時間|余裕)が(?:ある|ない))', stem):
+            return _impersonal_reason(gap[1]) and source_context_allows_finite_hints(stem)
     # A pre-existing errand or an appointment with a companion does
     # not make that companion the subject of the following answer.
     stem = re.sub(r'^(?:友達|友人|家族|同僚|親友|妹|兄|姉|弟)と(?=.+約束をしていた$)', '', stem)
@@ -1328,7 +1340,7 @@ def _reason_clauses(source):
     stem = re.sub(r'^親しい仲でも', '', stem)
     # The も in a verb after を does not introduce a new subject.
     # An activity followed by もできない is likewise a limitation.
-    stem = re.sub(r'いつもの(?:作業|仕事|練習|準備)も(?=できな)', '', stem)
+    stem = re.sub(rf'いつもの{_REGULAR_ACTIVITY}も(?=できな)', '', stem)
     stem = re.sub(r'(?<=を)も(?=いで|ぎ取|らっ|って)', '', stem)
     clauses = stem.split('、')
     if len(clauses) > 2:
@@ -1356,7 +1368,7 @@ def _reason_clauses(source):
             stem = place[1] + place[2]
         clauses = [premise, stem]
     if not re.search(r'(?:[るうくすむつぐぶぬ]|間に合わない|[えけせてねへめれべげ]ない|'
-                     r'たかった|たい|約束をしていた|悩んだ|困った|助かった|詳し(?:い|くない)|経験ない|暖かい|近い|早い)$', stem):
+                     r'たかった|たい|約束をしていた|悩んだ|困った|助かった|詳し(?:い|くない)|(?:経験|自信)ない|暖かい|近い|早い)$', stem):
         return False
     return all(part and source_context_allows_finite_hints(part)
                and not re.search(r'[はがも]|私|僕|俺|自分|誰|他人|相手|本人|なら|場合|たら|れば|伝え|例として', part)
@@ -1430,7 +1442,8 @@ def _adjacent_decision(fields):
     elif 'memo_action' in parts:
         cause = parts['memo']
         if not _SELF_REPLY.fullmatch(line) or not (
-                _stated_reason(cause['text'], task) or _reason_clauses(cause['text'])):
+                _stated_reason(cause['text'], task)
+                or _reason_clauses(cause['text'], explicit_author=line.startswith(('私は', '私が')))):
             return
         field['separate_reason'] = dict(field=cause['field'], quote=cause['text'])
     else:
@@ -1445,7 +1458,7 @@ def _adjacent_decision(fields):
                         and why.endswith('苦手で')):
                     return
                 why += 'から'
-            if not _reason_clauses(why):
+            if not _reason_clauses(why, explicit_author=bool(reason and response.startswith('私は'))):
                 return
     accepted = _actual(line, task, independent=True)
     if accepted is not None:

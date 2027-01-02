@@ -230,6 +230,16 @@ def test_a_report_over_the_phone_is_not_a_request(report):
         ('後輩から製本機の使い方を教えてほしいと頼まれた。毎週使っていて手順がわかるので引き受けた。', ''),
         ('友人から結婚式の動画の編集を頼まれた。動画を編集した経験がないので断った。', ''),
     ], ['税金には詳しくない', '手順がわかる', '経験がない'], [False, True, False]),
+    ([
+        ('その日は朝から家で仕事をするので。', '兄から午前中に荷物を受け取ってほしいと頼まれて、私は引き受けた。'),
+        ('昼休みは歯医者の予約が入っているから。', '同僚から昼の電話当番を代わってほしいと頼まれて、私は断った。'),
+        ('土曜の午後は練習が休みで時間があるから。', 'いとこから子どもの自転車選びに付き合ってほしいと頼まれて、私は引き受けた。'),
+    ], ['家で仕事をする', '予約が入っている', '練習が休みで時間がある'], [True, False, True]),
+    ([
+        ('友人に旅行中の猫の世話を頼まれた。毎日決まった時間に通える自信がないので、私は断った。', ''),
+        ('母から古い写真の整理を頼まれた。自分のペースで少しずつ進められるから、私は引き受けた。', ''),
+        ('部長から朝礼の司会を頼まれた。朝は保育園の送りで出社がぎりぎりになるので、私は断った。', ''),
+    ], ['通える自信がない', '自分のペースで', '出社がぎりぎりになる'], [False, True, False]),
 ])
 def test_circumstances_and_experience_do_not_establish_a_general_trait(entries, phrases, outcomes):
     p = _prepare(entries)
@@ -249,3 +259,22 @@ def test_circumstances_and_experience_do_not_establish_a_general_trait(entries, 
 ])
 def test_location_and_experience_cannot_belong_to_another_speaker(cause):
     assert not reader.reasoned_replies(_prepare([(LEND, ''), (cause + '。', QUOTED[2][1])]))
+
+
+@pytest.mark.parametrize('cause', [
+    '昼休みは美帆の予約が入っているから', '朝は姉の予定が入っているから', '父が休みで時間があるから',
+    '土曜は美帆が休みで時間があるから', '週末は姉の練習が休みで時間があるから',
+    '太郎は毎日通える自信がないので', '自分の弟が自宅で進められるから',
+    '朝は送りで美帆がぎりぎりになるので', '姉の出勤がぎりぎりになるので',
+    '予約が入っているらしいから', '時間があると聞いたので',
+])
+def test_an_explicit_answer_does_not_transfer_someone_elses_schedule(cause):
+    for row in [(cause + '。', '先輩から午後に受付を代わってほしいと頼まれて、私は断った。'),
+                ('先輩から受付を頼まれた。' + cause + '、私は断った。', '')]:
+        assert not reader.reasoned_replies(_prepare([(LEND, ''), row]))
+
+
+@pytest.mark.parametrize('recipient', ['美帆に', '母に', '課長へ', '同僚宛に'])
+def test_a_time_phrase_does_not_hide_a_second_addressee(recipient):
+    event = f'先輩から午後に{recipient}荷物を運んでほしいと頼まれて、私は断った。'
+    assert not reader.reasoned_replies(_prepare([(LEND, ''), ('昼休みは予約が入っているから。', event)]))
