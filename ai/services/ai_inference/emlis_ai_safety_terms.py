@@ -7,7 +7,7 @@ import re
 # Unknown abbreviations, isolated OD, numbers and mixed tokens stay with
 # the safety owner. Only recognized, complete words can explain the match.
 _WORD = re.compile(
-    r"(?<![a-z0-9])(?:today|good|goodbye|food|mood|body|code|vscode|codex|coding|node|nodejs|"
+    r"(?<![a-z0-9])(?:today|good|goodbye|food|mood|body|melod(?:y|ies)|code|vscode|codex|coding|node|nodejs|"
     r"mode|models?|methods?|products?|production|productivity|podcasts?|ipod|airpods?|runpod)(?![a-z0-9])",
     re.ASCII | re.IGNORECASE,
 )
