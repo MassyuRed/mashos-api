@@ -207,9 +207,18 @@ _INDEXED = re.compile(rf'(?P<index>{_INDEX})[はが]、?' + _REASON_CLAUSE)
 _CITATION = rf'{_PAIR_REASON}。?'
 _CITED_REASON = rf'「(?P<old>{_CITATION})」'
 _CITED_PART = r'(?:の(?:方|ほう|理由|部分)|という(?:部分|理由|説明))?'
+# 「Aだけは違います」 singles out A. 「Aだけではありません」
+# says A was not the only reason and must not withdraw it.
+_CITED_DENIAL = (r'(?:(?:だけ)?は、?(?:違います|違う|(?:誤り|間違い)(?:です|でした))|'
+                 r'(?:では|じゃ)(?:ありません|ない(?:です)?))')
+# A denial and the next sentence can be one correction. Require a
+# correction marker, an adjacent reason and a unique active quotation.
+# Keep the new literal alone so another edit can refer to its own words.
+_ADJACENT_REPAIR = rf'{_CITED_DENIAL}。\s*(?:正しくは|正確には|実際は)[、,]?[ 　]*'
+_REPAIR_LINK = rf'(?:(?:では|じゃ)なく(?:て)?[、,]?|{_ADJACENT_REPAIR})'
 _REPLACE_REASON = re.compile(
     rf'(?:{_REVISION}\s*(?P<index>{_INDEX})は、?|'
-    rf'(?:{_REVISION})?\s*{_CITED_REASON}(?:では|じゃ)なく(?:て)?、?)' + _REASON_CLAUSE)
+    rf'(?:{_REVISION})?\s*{_CITED_REASON}{_CITED_PART}{_REPAIR_LINK})' + _REASON_CLAUSE)
 _EDIT_END = r'(?:ます|た|ました|てください)(?:。|$)'
 _QUOTED_CHANGE = re.compile(
     rf'(?:{_REVISION})?\s*(?:(?P<index>{_INDEX})|{_CITED_REASON}{_CITED_PART})'
@@ -218,10 +227,9 @@ _QUOTED_CHANGE = re.compile(
 # In a correction such as 「…」は誤りで「…」です the second quotation
 # replaces only the first. Without a replacement the motive is disputed.
 _CITED_DISPUTE = re.compile(
-    rf'(?:{_REVISION})?\s*{_CITED_REASON}{_CITED_PART}(?:だけ)?'
-    rf'(?:は、?(?:違います|違う|誤りです|間違いです)|'
-    rf'(?:(?:では|じゃ)なく(?:て)?|は(?:誤り|間違い)で)[、,]?'
-    rf'「(?P<literal>{_CITATION})」(?:です|でした)?)(?:。|(?<=。」)|$)')
+    rf'(?:{_REVISION})?\s*{_CITED_REASON}{_CITED_PART}'
+    rf'(?:(?:{_REPAIR_LINK}|(?:だけ)?は(?:誤り|間違い)で[、,]?)'
+    rf'「(?P<literal>{_CITATION})」(?:です|でした)?|{_CITED_DENIAL})(?:。|(?<=。」)|$)')
 _UNDO_REASON = re.compile(
     rf'(?:(?:今|先ほど|直前|さっき)|(?P<index>{_INDEX}))の(?:(?P<drop>撤回|取り消し|取り下げ)|訂正|修正|変更)'
     r'(?:だけを?|を)(?:取り消し|撤回し)' + _EDIT_END)
@@ -242,7 +250,7 @@ _JOINED_HEAD = re.compile(_REASON_INTRO.pattern + _CONTINUING.pattern)
 # parsed, unambiguous edits below can supply a replacement.
 _QUOTED_EDIT = re.compile(
     rf'[」』]{_CITED_PART}(?:だけ)?[をは]?、?\s*'
-    r'(?:取り消|取消|撤回|取り下げ|違|誤り|間違い|(?:では|じゃ)なく|[「『]|(?:に|と)?(?:訂正|修正|変更))')
+    r'(?:取り消|取消|撤回|取り下げ|違|誤り|間違い|(?:では|じゃ)(?:なく|ない|ありません)|[「『]|(?:に|と)?(?:訂正|修正|変更))')
 _ORDINAL = rf'(?:{"|".join(_FOUR_INDICES)})(?:の理由)?'
 _GROUP_ITEM = rf'(?:{_ORDINAL}|「{_CITATION}」{_CITED_PART})'
 _GROUP_DROP = re.compile(
@@ -386,8 +394,11 @@ def _listed_reasons(choice, text):
         undo = _UNDO_REASON.match(rest)
         restore = _RESTORE_REASON.match(rest)
         change = _QUOTED_CHANGE.match(rest)
-        dispute = _CITED_DISPUTE.match(rest)
-        edit = drop or undo or restore or change or dispute or _REPLACE_REASON.match(rest)
+        # Try a complete replacement before processing its first
+        # sentence as a withdrawal of an otherwise valid reason.
+        replacement = _REPLACE_REASON.match(rest)
+        dispute = None if replacement else _CITED_DISPUTE.match(rest)
+        edit = drop or undo or restore or change or replacement or dispute
         if not edit:
             return None
         rest = rest[edit.end():].lstrip()

@@ -1153,6 +1153,19 @@ def _intensity(current, draft):
             or re.search(r'誰か|[誰彼相手友人母父弟妹姉兄様]は|友人が|他の人が|と言われ|だろう|ようだ|かも|らしい|かな|じゃない|ではない|わけ|なかった|なくて|くない|[？?]', outside)
             or re.search(r'[？?]', draft)):
         return None
+    if selected == '喜び' and feeling == 'うれし' and predicate in ('うれしいですね', '嬉しいですね'):
+        # A detail named verbatim and an explicit first-person reaction
+        # refer to one and the same discovery. Respect the selected degree
+        # only in that clause, never by a loose match on a topic word.
+        from .joy_context import _FOUND_DETAIL, _DISPUTED
+        level = current['emotion_details'][0].get('strength')
+        if (_FOUND_DETAIL.fullmatch(memo) and not _DISPUTED.search(raw)
+                and {'weak': '少し', 'strong': 'とても'}.get(level) == match[0][:match.start('feeling') - match.start()]):
+            detail, finding = memo.split('。', 1)
+            subject, discovery = detail.split('、')
+            reaction = 'ことに' + finding.split('て', 1)[0] + 'て'
+            if before.rstrip('、') in {subject + join + discovery + reaction for join in ('が', 'が、', '、')}:
+                return None
     if (selected == '喜び' and current['emotion_details'][0]['strength'] == 'strong'
             and match[0].startswith('とても') and not _DEGREE.search(raw)):
         # A verified time contrast binds the selected degree to the

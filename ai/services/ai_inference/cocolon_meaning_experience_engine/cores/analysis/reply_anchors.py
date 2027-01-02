@@ -2549,6 +2549,17 @@ def verified(parent, receipt, review, *, additional=None):
                         root['field'] == field['field'] and word in root['quote']
                         for unit in raw_plan['nodes'][ordinal - 1]['units'] for root in unit['evidence']):
                     return
+            # A punctuation break can put the actual speech and the act
+            # of sending it into separate plan units. Both must have been
+            # admitted from this exact reply, in order, with no other text.
+            if (len(roots) == 2 and field.get('episode')
+                    and all(v['field'] == field['field'] for v in roots)):
+                words, speech = (v['quote'].rstrip(_END) for v in roots)
+                start = next(row[3] for row in independent if row[0] == i)
+                span = field['text'][start:field['decision_end']].rstrip(_END)
+                if (words == field['answer_word'] and speech == 'って送った'
+                        and span == words + '！' + speech and field['text'].count(span) == 1):
+                    roots = roots[:1]
         if len(roots) > 1:
             # Pointers can name the request, reply and a circumstance.
             # All passed native admission on this record. There must

@@ -20,12 +20,21 @@ from test_deep_insight_reply_changes import _save_deep_answers, sql_script
 from test_deep_insight_three_requests import _SAME_JOB
 
 _EXPLAINED = '先輩から頼まれた会場の設営を引き受けたのは、時間があったからです。'
+_TWO_REASONS = '先輩から頼まれた会場の設営を引き受けたのは、日程が合ったし、時間もあったからです。'
+_TRANSLATION = '私は顧客から文書の翻訳を頼まれた。文書の翻訳は引き受けた。先生から地図の翻訳を頼まれた。地図の翻訳は断った。'
 _TARGET = '会場の設営は断った'
 _QUESTION = '同僚から会場の設営を頼まれたとき、断ったのはなぜですか？'
 
 
 @pytest.mark.parametrize('field', ['thought', 'action'])
 @pytest.mark.parametrize('text,reason,clip,explained,who,task,reply', [
+    (_TRANSLATION, '文書の翻訳を引き受けたのは日程が合ったし、時間もあったからです。',
+     '地図の翻訳は断った', '文書の翻訳は引き受けた', '先生', '地図の翻訳', '断った'),
+    (_TRANSLATION, '先生に頼まれた地図の翻訳を断った理由は、先約があったし準備する時間もなかったためです。',
+     '文書の翻訳は引き受けた', '地図の翻訳は断った', '顧客', '文書の翻訳', '引き受けた'),
+    (_SAME_JOB, _TWO_REASONS, _TARGET, '私は会場の設営を引き受けた', '同僚', '会場の設営', '断った'),
+    (_SAME_JOB, '先輩から頼まれた会場の設営を引き受けたのは、時間があったためです。',
+     _TARGET, '私は会場の設営を引き受けた', '同僚', '会場の設営', '断った'),
     (_SAME_JOB, _EXPLAINED, _TARGET, '私は会場の設営を引き受けた', '同僚', '会場の設営', '断った'),
     (_SAME_JOB, '同僚に頼まれた会場の設営を断った理由は先約があったからだ。',
      '私は会場の設営を引き受けた', _TARGET, '先輩', '会場の設営', '引き受けた'),
@@ -57,6 +66,15 @@ def test_question_and_evidence_refer_only_to_unexplained_choice(field, text, rea
     '先輩から頼まれた会場の設営を引き受けたのは、時間があったからではない。',
     '先輩から頼まれた会場の設営を引き受けたのは、時間があったからだと聞いた。',
     '先輩から頼まれた会場の設営を引き受けたのは、同僚が断ったからです。',
+    _TWO_REASONS.replace('先輩から頼まれた', ''),
+    _TWO_REASONS.replace('先輩', '同僚'),
+    _TWO_REASONS.replace('日程が合った', '時間がなかった'),
+    _TWO_REASONS.replace('時間もあった', '同僚が断った'),
+    _TWO_REASONS.replace('日程が合った', '先輩が断った'),
+    _TWO_REASONS.replace('からです。', 'とは限らない。'),
+    _TWO_REASONS.replace('からです。', 'ためだと父が言った。'),
+    _TWO_REASONS + '訂正、どちらにもまだ返事をしていない。',
+    _TWO_REASONS + '同僚に頼まれた会場の設営を断ったのは、先約があったためです。',
     _EXPLAINED + '訂正、返事はまだです。',
     _EXPLAINED + '同僚に頼まれた会場の設営を断ったのは、時間がなかったからです。',
 ])
@@ -74,6 +92,20 @@ def test_skipped_or_pending_question_uses_the_requester_not_the_particle(key, le
     assert not result.candidate and 'decision_candidate' not in calls[0][1]
     another = old.replace('同僚', '先輩').replace('断った', '引き受けた')
     assert run(material(source(_SAME_JOB, action=_EXPLAINED, **{key: another})), ask(quote=_TARGET))[0].candidate
+
+
+@pytest.mark.parametrize('target', ['地図の翻訳を断った理由', '地図の翻訳を引き受けた理由', '文書の翻訳を断った理由'])
+def test_only_a_verbatim_task_and_matching_reply_can_replace_the_generic_focus(target):
+    text = material(source(_TRANSLATION, action='顧客から頼まれた文書の翻訳を引き受けたのは、日程が合ったし、時間もあったからです。'))
+    plan = ask(quote='地図の翻訳は断った')
+    same = target == '地図の翻訳を断った理由'
+    result, calls = run(text, {**plan, 'ask': target}, 'どういう理由からですか？')
+    assert calls[0][1]['decision_candidate'] == plan
+    assert calls[1][1]['quote'] == ('' if same else plan['quote'])
+    if same:
+        assert result.candidate.text == '先生から地図の翻訳を頼まれたとき、断ったのはなぜですか？'
+        assert calls[-1][1]['citation'] == plan['quote']
+        assert not run(text, {**plan, 'ask': target}, reading={'verdict': 'reject'})[0].candidate
 
 
 @pytest.mark.parametrize('fenced', [0, 1, 2])
@@ -104,13 +136,14 @@ def test_two_field_request_still_rejects_non_json_at_each_step(fenced):
         assert calls[2][1]['question'] == _QUESTION and calls[2][1]['material'] == prepared
 
 
-def test_only_the_selected_answer_reaches_the_map_and_routes(choice_sql_source, sql_source, monkeypatch):
+@pytest.mark.parametrize('explained', [_EXPLAINED, _TWO_REASONS])
+def test_only_the_selected_answer_reaches_the_map_and_routes(choice_sql_source, sql_source, monkeypatch, explained):
     db = choice_sql_source
     sql_script(db, '20261121194000_deep_insight_question_by_id.sql')
     answer = '準備する時間がなかったからです。'
     theme = '自分の予定に無理がないかどうかです。'
     saved, call, answers = _save_deep_answers(
-        db, monkeypatch, quote=_TARGET, record_text=_SAME_JOB, record_action=_EXPLAINED,
+        db, monkeypatch, quote=_TARGET, record_text=_SAME_JOB, record_action=explained,
         record_target=_QUESTION, scene='favors', theme_body='引き受けるかどうか、何を一番重視して決めますか？',
         answers_by_lane=[('records', answer), ('theme', theme)])
     for tier in ('plus', 'premium'):
@@ -139,7 +172,8 @@ def test_only_the_selected_answer_reaches_the_map_and_routes(choice_sql_source, 
     async def proposals(prepared):
         data = json.loads(prepared.messages()[1]['content'])
         assert data['reflection_answers'] == [dict(anchors=[selected], text=answer)]
-        assert theme not in prepared.messages_json and _EXPLAINED not in prepared.messages_json
+        assert theme not in prepared.messages_json and explained not in prepared.messages_json
+        assert '日程が合った' not in prepared.messages_json
         proposal = packet(prepared)
         for row, (title, step, unknown) in zip(proposal['scenarios'], (
             ('内容を相談する自分', '一時間以内でどこを担当できるか同僚と相談します。', '担当できる内容'),

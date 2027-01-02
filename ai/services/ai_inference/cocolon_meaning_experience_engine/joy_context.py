@@ -464,7 +464,7 @@ def _second_round(current):
             and not re.search(r'断|やめ|止め|辞め|帰|せず|他の|誰か|代わり|なら|もし|仮に', event + note))
 
 
-def _current_agreement(source, request, current, *, invited=False):
+def _current_agreement(source, request, current, *, invited=False, separate=False):
     """Uncertain historical scope cannot identify the object of a current quote."""
     from .diary_attention import _source_fields
     from .kokoro_history import _bound_fields, _initial_pair
@@ -473,7 +473,12 @@ def _current_agreement(source, request, current, *, invited=False):
     past = source.get('past_user_records') or []
     if (len(past) != 1 or not past[0].get('input_id') or source != json.loads(request.material_json)):
         return False
-    if not invited and (not _named_companion(start, current['memo_action'])
+    if separate:
+        # No historical observation is inferred from an uncertain role.
+        # Require the full attributed speech and the author's own joy.
+        if not _separate_voice(current):
+            return False
+    elif not invited and (not _named_companion(start, current['memo_action'])
                         or _OTHER.search(statement) or not re.search(r'好き(?:だ|です)?$', statement)
                         or not re.match(r'って[。、]そこ(?:私|わたし|僕|俺)も[！!。]', reply)):
         return False
@@ -517,7 +522,7 @@ def _separate_voice(current):
         return match['who']
 
 
-def _context(source, request, *, quoted=False, invited=False, recalled=False, scene=False, separate=False):
+def _context(source, request, *, quoted=False, invited=False, recalled=False, scene=False, separate=False, witnessed=False):
     # Nothing in this reading may supersede a later answer, a correction
     # or a private record. Check both views before using a writer cue.
     current = source.get('current') or {}
@@ -540,7 +545,7 @@ def _context(source, request, *, quoted=False, invited=False, recalled=False, sc
         return
     if invited and not _second_round(current):
         return
-    if (len(words) > 400 or not _narration(event) or (not quoted and _UNSAFE_TEXT.search(memo))
+    if (len(words) > 400 or not _narration(event) or (not quoted and not witnessed and _UNSAFE_TEXT.search(memo))
             or (not invited and not recalled and _UNSAFE_TEXT.search(event.replace('「', '').replace('」', '')))
             or _EXCLUDE.search(words) or _REPORT.search(memo)
             or (not separate and re.search('って言|と言|言われ|によれば', memo))):
@@ -548,6 +553,8 @@ def _context(source, request, *, quoted=False, invited=False, recalled=False, sc
     from .shared_joy import _bound_joy_fields
     writer = _bound_joy_fields(source, request, current)
     if not writer:
+        if separate and _current_agreement(source, request, current, separate=True):
+            return current, None
         if (quoted or invited) and _current_agreement(source, request, current, invited=invited):
             return current, None
         return
@@ -1050,12 +1057,88 @@ def _discovery(current, old):
             '話題名、解説、称賛、質問は不要です。今回については自然な敬語の一文だけで返してください。')
 
 
+_FOUND_DETAIL = re.compile(
+    r'[^。「」！？、]{2,28}、[^。「」！？、]{2,28}だった。'
+    r'(?:気[づ付]け|見つけられ|分かっ|わかっ)て(?:うれし|嬉し)(?:い|かった)。?')
+_MODEST_DETAIL = re.compile(
+    r'[^。「」！？]{3,42}た。(?:こんなこと|それだけ|これだけ)(?:なん)?だけど、'
+    r'(?:少し|ちょっと|ちょっぴり)(?:うれし|嬉し)(?:い|かった)。?')
+
+
+def _detail_reaction(current, source, request):
+    memo, event = current['memo'], current['memo_action']
+    modest = _MODEST_DETAIL.fullmatch(memo)
+    level = _level(current)
+    if not (_FOUND_DETAIL.fullmatch(memo) or (modest and level == 'weak')):
+        return
+    if (level not in ('weak', 'medium', 'strong') or _single_setting(current) != '趣味'
+            or not re.fullmatch(r'[^。！？]{3,63}た。?', event)
+            or _DISPUTED.search(memo + event)
+            or re.search('言っ|言わ|聞い|そうだ|とのこと|そうで|と言|って|らしい|代筆|(?:さん|父|母|弟|妹|娘|息子|兄|姉)[はがも]', memo + event)):
+        return
+    pair = _context(source, request)
+    if not pair:
+        return
+    _, past = pair
+    if modest:
+        return (_INTRO + '出来事と本人の気持ちを一緒に受け止めます。「ちょっとうれしかったのですね。」までが一文です。'
+                '本人の表現の「ちょっと」や「少し」を生かして、対象と出来事を丁寧な一文で返します。'
+                '出来事の大小や価値を決めず、感想や励まし、過去の話は添えません。')
+    shared = (past and re.match(r'^[^、。]{4,24}を', event))
+    history = ('同じ対象について前の記録の喜びもあります。「前は」で始め、その喜びを一言で振り返ってから、'
+               if shared and past['memo_action'].startswith(shared[0]) and not _DISPUTED.search(past['memo'])
+               else '今回の発見だけに応じます。以前の話はしません。')
+    tone = {'weak': '少しうれしいですね。', 'medium': 'うれしいですね。', 'strong': 'とてもうれしいですね。'}[level]
+    return (_INTRO + history + '今回は、何が何だと気づけたのかを、本人の表現を生かし「〜が〜だったことに気づけて、」と続けます。'
+            '「' + tone + '」で結ぶひと続きの一文です。喜びの比較や推測、評価、質問は加えません。')
+
+
+_WITNESSED_WORDS = re.compile(
+    r'「(?P<words>[^。「」！？]{2,28})」(?:って|と)(?P<speaker>娘|息子|弟|妹|兄|姉|父|母|友人|友達)が言った。'
+    r'その(?:瞬間|姿|場面)を(?:隣|そば|近く|目の前)で(?:見られ|見届けられ|聞け)たのが(?:うれし|嬉し)(?:い|かった)。?')
+_EXPLICIT_FOCUS = re.compile(
+    r'(?:自分でも)?(?:意外な|思った以上に|思いのほか|びっくりする)?(?:ほど|くらい)?(?:うれし|嬉し)(?:い|かった)。'
+    r'[^。「」！？]{3,45}たことより、[^。「」！？]{3,44}た(?:の|こと)が。?')
+
+
+def _specific_reaction(current, source, request):
+    memo, event = current['memo'], current['memo_action']
+    witnessed = _WITNESSED_WORDS.fullmatch(memo)
+    if not (witnessed or _EXPLICIT_FOCUS.fullmatch(memo)):
+        return
+    if (len(event) > 85 or not event or _UNSAFE_TEXT.search(event)
+            or _level(current) not in ('weak', 'medium', 'strong') or _single_setting(current) != '趣味'):
+        return
+    if witnessed:
+        if (not event.startswith(witnessed['speaker'] + 'が') or not event.rstrip('。').endswith(('た', 'だ'))
+                or re.search('そうだ|そうで|そうな|とのこと|らしい|と聞|って聞|と言|って言|だって|のだとか|とされ', event)
+                or _UNSAFE_TEXT.search(witnessed['words'])
+                or _DISPUTED.search(witnessed['words'] + event)):
+            return
+        cue = ('発言は相手の言葉です。今回の思考欄の二文目にある本人の喜びに応じます。'
+               '相手が何と言った瞬間をどこで見たり聞いたりできたかが伝わるよう、引用は一字も変えません。'
+               '行動の成果を本人のものにしません。')
+    else:
+        if ('なかった' in memo or _DISPUTED.search(memo + event) or _UNSAFE_TEXT.search(memo)
+                or re.search('言っ|言わ|だそう|とのこと|そうで|と言|って|だって|らしい|かもしれ|見本|代筆', event)):
+            return
+        cue = ('今回の思考欄で「より、」の後に書かれたことこそ、ご本人が喜んでいることです。'
+               '何をどのくらい喜んだか、その一点に本人の言葉で応じてください。'
+               '比較のために挙げたことに達成感や満足を付け加えません。')
+    if not _context(source, request, witnessed=bool(witnessed)):
+        return
+    return (_INTRO + cue + '前の記録は持ち込まず、今回書かれた喜びだけを一緒に受け止めます。'
+            '想像や助言、質問を添えず、丁寧な一文だけで直接お返しします。')
+
+
 def prompts(messages, source, request):
     """Only change the reading instruction. Preserve every admitted source."""
     current = source.get('current') or {}
     memo = current.get('memo') or ''
     if not isinstance(memo, str) or not isinstance(current.get('memo_action'), str):
         return
+    if cue := _specific_reaction(current, source, request) or _detail_reaction(current, source, request):
+        return [dict(messages[0], content=cue), messages[1]]
     if who := _separate_voice(current):
         pair = _context(source, request, separate=True)
         if not pair:

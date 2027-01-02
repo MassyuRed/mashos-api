@@ -1345,6 +1345,35 @@ def _revisited_joy(text, request, source):
     return _checked(f'{moment}んですね。{last}', current)
 
 
+def _receive_selected_feelings(text, source, request):
+    """Keep the admitted scene. A second selection supplies no event or date."""
+    from .observation_focus import _paired_reaction
+    pair = _paired_reaction(source, request)
+    if not pair or not text or re.search(r'[「」『』？?]', text):
+        return
+    reaction, second, other, level = pair
+    first, _, follow = text.partition('。')
+    # Only touch a reply that already received the named feeling with its
+    # own degree. Preserve a natural paraphrase and do not add it twice.
+    if reaction not in first or '。' in follow.strip().rstrip('。'):
+        return
+    alternate = {'喜び': r'嬉し|うれし|喜び', '悲しみ': r'悲し|寂し|さみし|さびし|かなし',
+                 '平穏': r'穏やか|平穏', '不安': r'不安|心配', '怒り': r'怒り|腹立'}[other]
+    if re.search(alternate, first):
+        return
+    # The second mood was selected, not described in the diary. Do not
+    # attribute it to a particular action or say the writer explained it.
+    linked = re.search(r'た(?:際|とき|時|瞬間|ことで|ことに|あと|後)|からこそ|のせい|による|きっかけ|'
+                       r'綴った|書いてくださった|お話ししてくださった', follow)
+    repeated = '伝わって' in follow and '届き' in follow
+    if not linked and not repeated and re.search(alternate, follow):
+        return
+    if level == 'weak' and other in ('悲しみ', '喜び'):
+        quality = '悲しい' if other == '悲しみ' else 'うれしい'
+        return f'{first}。少し{quality}気持ちもあるのですね。'
+    return first + '。' + second + ('も伝わってきました。' if level == 'strong' else 'もあるのですね。')
+
+
 def respectful_observation(text, request, *, initial):
     """Work only on an admitted reply and its current authorized material."""
     source = json.loads(request.material_json)
@@ -1369,6 +1398,9 @@ def respectful_observation(text, request, *, initial):
     polite = polite_text(text)
     if not polite and (getattr(request, 'long_entry', False) or source.get('current_answers')):
         polite = _linked_reflection(text)
+    if initial and polite and len(current.get('emotions') or ()) == 2:
+        if received := _receive_selected_feelings(polite, source, request):
+            return received
     from .commitment_review import receive_review
     from .observation_focus import receive_short_record
     from .accepted_request import receive as receive_request

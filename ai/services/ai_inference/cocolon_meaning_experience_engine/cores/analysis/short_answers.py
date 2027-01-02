@@ -172,6 +172,14 @@ def _joined_reasons(text):
         return _reason_pair(_paired_fact(pair[1], 0), _paired_fact(pair[2], 1))
 
 
+def explicit_request_reason(text):
+    """A sibling field needs an explicit causal ending, unlike a direct answer."""
+    fact = re.fullmatch(r'([^。]{2,86})(?:から(?:だ|です|でした)?|ため(?:です|でした)?)', text)
+    # Use the same two-fact check as a saved answer. Never take only the
+    # last clause or turn a correction into a new reason for a different reply.
+    return bool(fact and (request_reason(fact[1]) or _joined_reasons(text)))
+
+
 def _revise_reason(reasons, old, new):
     if len(reasons) == 1 and old == reasons[0] and new != old and _single_reason(new) == new:
         return (new,)

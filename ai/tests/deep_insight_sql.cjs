@@ -750,6 +750,11 @@ async function verifyDurableAnswerRefresh() {
     started_at=clock_timestamp(),run_after=now()+interval '5 minutes',
     payload='{"force":true}',updated_at=clock_timestamp() where job_key=$1`, [jobKey]);
   const running = await job();
+  // PGlite's clock is millisecond-grained. Start the second transaction
+  // after the running job's timestamp so its freshness check is meaningful.
+  if (await value('select $1::timestamptz >= statement_timestamp() as v', [running.updated_at])) {
+    await new Promise((resolve) => setTimeout(resolve, 3));
+  }
   assert.equal((await answerAndRefresh(owner, themeQuestion, themeAnswer, true)).inserted, true);
   const coalesced = await job();
   for (const field of ['status', 'attempts', 'worker_id', 'started_at', 'run_after']) {
