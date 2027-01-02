@@ -23,15 +23,22 @@ _OTHER_CHOOSER = re.compile(
 # Keep the decision and the response separate from generic doubts. The
 # writer can be unsure of a reason, or someone else's answer, after
 # making a perfectly clear choice. A past hold can also have ended.
+_NOW = r'(?:今のところは?|今でも|(?:今|現在)[はも]|現時点で[はも]?)[、，, ]*'
+_PENDING_TIME = re.compile(rf'^(?:{_NOW})?[、，, ]*(?:まだ)?')
+_REQUEST_TOPIC = re.compile(
+    r'(?!(?:今回|当日|当時|先日|本日|昨日|今日|明日|先週|今週|来週|以前|先程|先刻|前回|回答|返答|返事)(?:の件|について))'
+    r'([一-鿿々ァ-ヺー]{2,16}(?:の[一-鿿々ァ-ヺー]{1,16})?)(?:の件|について)です。')
+_CURRENT_COMPLETION = re.compile(r'^(?:今は|現在は|今では)[、，, ]*(?:もう)?')
+_EARLIER = ('あの時', 'その時', 'あのとき', 'そのとき', '当時')
 _PENDING_DECISION = re.compile(
     r'(?:引き受けるか(?:断るか|どうか)?|断るか(?:引き受けるか|どうか)?)'
-    r'は?[、，, ]*(?:まだ)?(?:(?:決めて|決まって)(?:い?ない|い?ません)|(?:迷って|悩んで)(?:い?る|います))')
+    rf'は?[、，, ]*(?:{_NOW})?(?:まだ)?(?:(?:決めて|決まって)(?:い?ない|い?ません)|(?:迷って|悩んで)(?:い?る|います))')
 _RESPONSE = r'(?:返事|返答|回答)'
 _PENDING_RESPONSE = re.compile(
     rf'(?:私の|[こそ]の(?:件|依頼|頼み|仕事|お願い)(?:へ)?の)?{_RESPONSE}'
-    r'(?:(?:は|を)?[、，, ]*(?:まだ)?保留(?:中(?:です|だ)?|です|だ|して(?:い?る|います))?|'
-    r'[はをも]?[、，, ]*(?:まだ)?(?:し|出し|送っ)て(?:い?ない|い?ません)|'
-    r'は[、，, ]*まだ(?:です|な)?|(?:を?するの)?は[、，, ]*これから(?:です|だ)?)')
+    rf'(?:(?:は|を)?[、，, ]*(?:{_NOW})?(?:まだ)?保留(?:中(?:です|だ)?|です|だ|に?して(?:い?る|います))?|'
+    rf'[はをも]?[、，, ]*(?:{_NOW})?(?:まだ)?(?:し|出し|送っ)て(?:い?ない|い?ません)|'
+    rf'は[、，, ]*(?:{_NOW})?まだ(?:です|な)?|(?:を?するの)?は[、，, ]*これから(?:です|だ)?)')
 _EMPHATIC_NO_REPLY = re.compile(r'(?:返事|返答)(?:すら|さえ)(?:まだ)?して(?:い?ない|い?ません)')
 _NO_ANSWER = re.compile(r'まだ何も答えて(?:い?ない(?:です)?|い?ません)')
 _RESPONDED = rf'(?:{_RESPONSE}を?した|答えた)'
@@ -49,8 +56,8 @@ _HYPOTHETICAL = re.compile(
     r'らという(?:仮の)?話)(?:です|だ|でした|だった)?')
 
 
-def _unconfirmed_reply(text, target, action):
-    text = re.sub(r'^(?:今のところは?|(?:今|現在|現時点で)[はも])?[、，, ]*(?:まだ)?', '', text)
+def _unconfirmed_reply(text, target, action, *, topic=None):
+    text = _PENDING_TIME.sub('', text)
     text = _IMPLIED_TARGET.sub('', _CHOICE_SELF_ACTOR.sub('', text))
     text = re.sub(r'^(?:[こそ]の(?:件|依頼|頼み|仕事|お願い))については[、，, ]*(?:まだ)?', '', text)
     text = re.sub(r'(?:んです|のです|んだ|(?<=ない)です)$', '', text)
@@ -60,11 +67,15 @@ def _unconfirmed_reply(text, target, action):
                 text = text[len(target + particle):].lstrip('、，, ')
                 if particle.endswith('の') and not re.match(_RESPONSE, text):
                     return False
-                text = _CHOICE_SELF_ACTOR.sub('', text).removeprefix('まだ')
+                topic = target
+                text = _PENDING_TIME.sub('', _CHOICE_SELF_ACTOR.sub('', text))
                 break
     if (_PENDING_DECISION.fullmatch(text) or _PENDING_RESPONSE.fullmatch(text)
             or _EMPHATIC_NO_REPLY.fullmatch(text)):
-        return True
+        # An explicit object overrides a preceding topic heading.
+        # A date or an abbreviated heading is not evidence of a different task.
+        return (topic is None or topic == target or bool(target and
+                (topic.startswith(target + 'の') or target.startswith(topic + 'の'))))
     if replaced := _REPLACED_SPEAKER.match(text):
         return bool(re.fullmatch(_RESPONDED, text[replaced.end():]))
 
@@ -128,21 +139,30 @@ def choice_conflicts(answer, action, *, target=None):
     denials = _action_denials(action)
     sentences = _semantic_display_sentences(
         {'fields': [dict(field='memo', text=answer)]}, include_unpunctuated=True)
-    for sentence in sentences.get('memo', ()):
+    spans = sentences.get('memo', ())
+    # Keep only an explicit, adjacent pair from this single field. Neither
+    # a quoted sentence nor another field can provide the missing context.
+    first, stop, last = answer.strip().partition('。')
+    first, last = first + stop, last.strip()
+    paired = len(spans) == 2 and first in spans and last in spans
+    topic = _REQUEST_TOPIC.fullmatch(first) if paired else None
+    for sentence in spans:
         text = _ANSWER_PREFACE.sub('', sentence.strip().rstrip('。．.!！'))
         # The から of これから is temporal, not a reason ending.
         text = re.sub(r'(?:(?<!これ)から|ため)(?:です|でした)$', '', text)
         actor = _CHOICE_SELF_ACTOR.match(text)
         if actor:
             text = text[actor.end():]
-        if (action in ('引き受けた', '断った')
-                and not sentence.lstrip().startswith(('あの時', 'その時', 'あのとき', 'そのとき', '当時'))):
+        reply = action in ('引き受けた', '断った')
+        earlier = sentence.lstrip().startswith(_EARLIER)
+        if reply and not earlier:
             # Without an identified request, silence might refer to an
             # Emlis question. Require an isolated first-person correction.
             if (target and actor and _NO_ANSWER.fullmatch(text) and sentence == answer.strip()
                     and not re.search('問い|質問', target)):
                 return True
-            if _unconfirmed_reply(text, target, action):
+            heading = topic[1] if topic and sentence == last else None
+            if _unconfirmed_reply(text, target, action, topic=heading):
                 return True
         if target and text.startswith((target + 'を', target + 'は')):
             text = _CHOICE_SELF_ACTOR.sub('', text[len(target) + 1:].lstrip('、，, '))
@@ -164,6 +184,13 @@ def choice_conflicts(answer, action, *, target=None):
             return True
         if text.endswith(('ないです', 'なかったです')):
             text = text[:-2]
+        # 'Not yet then' can coexist with an explicit completion now.
+        # A denial without that sequence remains a veto.
+        if (reply and earlier and paired and sentence == first and text.startswith('まだ')
+                and text.endswith(('いませんでした', 'いなかった')) and text[2:] in denials
+                and (now := _CURRENT_COMPLETION.match(last))
+                and last[now.end():].rstrip('。．.!！') in same):
+            continue
         if text in contrary or text.removeprefix('まだ') in denials:
             return True
         if text.startswith(action) and _OTHER_CHOOSER.fullmatch(text[len(action):]):
