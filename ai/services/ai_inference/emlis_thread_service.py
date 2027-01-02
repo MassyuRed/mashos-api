@@ -2477,7 +2477,7 @@ class EmlisThreadService:
                 and len(snapshot['original'].get('emotions') or ()) == 1
                 and not _split_degree_word(snapshot['original'].get('memo') or '')
                 and not _shared_reaction_before_feeling(snapshot['original'].get('memo') or '')
-                and not (snapshot['tier'] == 'free' and response_stage == 'FINAL'
+                and not (response_stage == 'FINAL'
                          and _result_beside_feeling(snapshot['original']))
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             initial_follow_version = INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
