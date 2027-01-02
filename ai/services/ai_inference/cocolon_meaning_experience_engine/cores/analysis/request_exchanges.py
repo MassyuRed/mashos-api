@@ -35,6 +35,10 @@ _SECOND = re.compile(r'頼まれ|相談|お願い|返事|引き受け|断り|断
 
 def read(fields):
     from . import request_passages as p, request_outcomes as o, reply_anchors as r
+    from . import quoted_request_reply
+
+    if exchange := quoted_request_reply.read(fields):
+        return exchange
 
     by_path = {f['field_path']: f for f in fields}
     if set(by_path) != {'memo', 'memo_action'}:
@@ -63,6 +67,11 @@ def read(fields):
     rest = reply[answer.end():]
     if (word.endswith('て') and not _FOLLOW.fullmatch(rest)) or (not word.endswith('て') and rest):
         return
+    # A repeated task establishes the subject of the completed answer.
+    # Keep an earlier finish or nobody at home as context only.
+    availability = repeated and re.fullmatch(
+        r'(?:(?:今日|明日|昨日|その日)は、?)?(?:(?:仕事|授業|会議|用事|部活)が(?:早く|予定より早く)終わった|'
+        r'(?:家|自宅|職場|店)に誰もいない)。?', context)
     # A reported exemption after the response is never evidence of
     # the response itself. Keep the original field, including its caveat.
     conditional = re.fullmatch(r'(?:雨|雪|荒天|悪天候)なら(?:やら|行か|来|し)なくていいそうだ。?', later)
@@ -81,7 +90,7 @@ def read(fields):
             or _SECOND.search(task) or _SECOND.search(context) or _SECOND.search(later)
             or re.search(r'[「」『』]|そうだ|らしい|って聞|[?？]', note['text'] + reply)
             or re.search(r'返し|受けた|と言|って言|代行|変更|保留|頼み|取り止め|見送|やめ|断る|撤回|無理|無関係|あとで断|結局|中止|キャンセル|なかった|返答|承諾|拒否|不参加|別の|伝え|やっぱり|辞退|行けない', later)
-            or not re.search(r'なら|予定|予約|余裕|都合|時間|時半|時に|まで|十分|無理|でき|一人|気が重|気楽|間に合|ついで', context)):
+            or not availability and not re.search(r'なら|予定|予約|余裕|都合|時間|時半|時に|まで|十分|無理|でき|一人|気が重|気楽|間に合|ついで', context)):
         return
     # The only non-writer subject allowed in the surrounding note
     # is this same sender returning. Never borrow that person's reply.

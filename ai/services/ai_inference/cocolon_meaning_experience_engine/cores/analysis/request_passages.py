@@ -166,6 +166,8 @@ def entry(row):
         words = tag['outcome']
         quoted = ('『' + words + '』' if '「' in words else '「' + words + '」')
         criterion = quoted + 'と記録しています。'
+    if 'reported_reply' in tag:
+        criterion = tag['reported_reply']
     if title != tag['request']:
         # Repeated requests already show the complete reply in the
         # heading. Only the contemporaneous note belongs underneath.
@@ -185,6 +187,29 @@ def split_guide(records, rows, fields):
     if any(f['episode'].get('action_only') or f['episode'].get('display_request')
            or f['episode'].get('exchange') for _, f, *_ in rows):
         return _witness_guide(records, {n: f for n, f, *_ in rows}, fields)
+    # When the location of the answer changes between records the model
+    # sometimes copies the request from the neighbouring field. If each
+    # side of a split request is a single sentence, use the unambiguous
+    # ordinal for the answer. Longer passages need the clause guide.
+    split = {n for n, f, *_ in rows if f['episode'].get('split')}
+    if (split and len(split) < len(rows)
+            and all(len(item['passages']) == 1 for item in fields if item['record'] in split)):
+        # Where every answer stays in the same column, use only its
+        # position. Add a cross-field reminder for a column change only
+        # if every unsplit request ends before its reply sentence.
+        answers = {n: f for n, f, *_ in rows}
+        if len({f['field_path'] for f in answers.values()}) == 1:
+            return _witness_guide(records, answers, fields)
+        separated = all(n in split or '。' in f['text'][:start]
+                        for n, f, _, start, *_ in rows)
+        if separated and not any(re.search('そう[だで]|らしい|とのこと', f['text']) for f in answers.values()):
+            guide = _witness_guide(records, answers, fields)
+            if guide:
+                for n, field in answers.items():
+                    if n in split:
+                        guide += (f"\nrecord {n}では依頼と返答が別の欄にあります。"
+                                  f"field {field['field']}の返答だけを使い、依頼の文は選びません。")
+                return guide
     if any(f['episode'].get('linked') for _, f, *_ in rows):
         return _clause_guide(records, {n: f for n, f, *_ in rows}, fields)
     if not any(f['episode'].get('split') for _, f, *_ in rows):
@@ -230,6 +255,12 @@ def _witness_guide(records, by_record, fields):
         lines.append(f"n{index}はrecord {number}のfield {item['field']}。{i}文目の{j}番目の角括弧で{kind}を確認。")
     if list(records) != list(range(1, len(records) + 1)):
         lines.append(f'ノードはn1からn{len(records)}まで。recordとfieldには画面の連番ではなく日記の元の番号を使います。')
+    if any(row['episode'].get('inline_quote') for row in by_record.values()):
+        lines.append('同じ欄に依頼と返事が続く場合、かぎ括弧の中の返事に付いた角括弧を一つ選びます。'
+                     '依頼、返事の前置き、伝えたことを示す動詞は加えません。')
+    elif sum('、' in row['episode'].get('reported_reply', '') for row in by_record.values()) > 1:
+        lines.append('返事に前置きがあっても、選ぶ短句は一つだけです。最後の記録も依頼者の名前を選ばず、'
+                     '本人が答えた範囲や条件を含む言葉を確認します。')
     return '\n'.join(lines)
 
 
