@@ -11,7 +11,8 @@ _ANSWER_PREFACE = re.compile(
     r'(?:(?:実際に|実際は|本当は|正しくは|訂正(?:します)?)[、，, ]*)?')
 _IMPLIED_TARGET = re.compile(r'^(?:[こそ]れ|[こそ]の(?:件|依頼|頼み|仕事|お願い))を[、，, ]*')
 _OTHER_PERSON = (r'(?:(?:私|わたし|僕|ぼく|俺)の)?'
-                 r'(?:姉|妹|兄|弟|母|父|友人|友達|同僚|先輩|後輩|上司|相手|[一-鿿々ァ-ヺ]{1,12}さん)(?:の方|のほう)?')
+                 r'(?:姉|妹|兄|弟|母|父|友人|友達|同僚|先輩|後輩|上司|相手|別の人|他の人|部長|課長|店長|監督|先生|'
+                 r'[一-鿿々ァ-ヺ]{1,12}さん)(?:の方|のほう)?')
 _REPLACED_SPEAKER = re.compile(
     rf'^(?:私|わたし|自分|僕|ぼく|俺)(?:では|じゃ)なく(?:て)?[、，, ]*{_OTHER_PERSON}が[、，, ]*')
 _OTHER_CHOOSER = re.compile(
@@ -25,30 +26,35 @@ _OTHER_CHOOSER = re.compile(
 # making a perfectly clear choice. A past hold can also have ended.
 _NOW = r'(?:今のところは?|今でも|(?:今|現在)[はも]|現時点で[はも]?)[、，, ]*'
 _PENDING_TIME = re.compile(rf'^(?:{_NOW})?[、，, ]*(?:まだ)?')
+_DATE_TOPIC = r'(?:今回|当日|当時|先日|本日|昨日|今日|明日|先週|今週|来週|以前|先程|先刻|前回)'
 _REQUEST_TOPIC = re.compile(
-    r'(?!(?:今回|当日|当時|先日|本日|昨日|今日|明日|先週|今週|来週|以前|先程|先刻|前回|回答|返答|返事)(?:の件|について))'
     r'([一-鿿々ァ-ヺー]{2,16}(?:の[一-鿿々ァ-ヺー]{1,16})?)(?:の件|について)です。')
 _CURRENT_COMPLETION = re.compile(r'^(?:今は|現在は|今では)[、，, ]*(?:もう)?')
 _EARLIER = ('あの時', 'その時', 'あのとき', 'そのとき', '当時')
 _PENDING_DECISION = re.compile(
     r'(?:引き受けるか(?:断るか|どうか)?|断るか(?:引き受けるか|どうか)?)'
     rf'は?[、，, ]*(?:{_NOW})?(?:まだ)?(?:(?:決めて|決まって)(?:い?ない|い?ません)|(?:迷って|悩んで)(?:い?る|います))')
-_RESPONSE = r'(?:返事|返答|回答)'
+_RESPONSE = r'(?:お?返事|返答|回答|返信)'
+_GENERAL_TOPIC = re.compile(
+    rf'(?:(?:{_OTHER_PERSON}|{_DATE_TOPIC}|私|自分|本人|先方)(?:の(?:{_RESPONSE}|依頼|仕事))?|'
+    rf'(?:{_RESPONSE}|連絡|依頼)(?:の(?:内容|訂正|変更|修正))?|'
+    r'仕事|担当|判断|理由|予定|決定|訂正|変更|修正)')
 _PENDING_RESPONSE = re.compile(
     rf'(?:私の|[こそ]の(?:件|依頼|頼み|仕事|お願い)(?:へ)?の)?{_RESPONSE}'
     rf'(?:(?:は|を)?[、，, ]*(?:{_NOW})?(?:まだ)?保留(?:中(?:です|だ)?|です|だ|に?して(?:い?る|います))?|'
     rf'[はをも]?[、，, ]*(?:{_NOW})?(?:まだ)?(?:し|出し|送っ)て(?:い?ない|い?ません)|'
+    rf'は[、，, ]*(?:{_NOW})?(?:まだ)?(?:下書き(?:のまま)?|未送信)(?:です|だ)?|'
+    r'を?(?:下書きした|書いた)だけ(?:です|だ)?|'
     rf'は[、，, ]*(?:{_NOW})?まだ(?:です|な)?|(?:を?するの)?は[、，, ]*これから(?:です|だ)?)')
 _EMPHATIC_NO_REPLY = re.compile(r'(?:返事|返答)(?:すら|さえ)(?:まだ)?して(?:い?ない|い?ません)')
 _NO_ANSWER = re.compile(r'まだ何も答えて(?:い?ない(?:です)?|い?ません)')
-_RESPONDED = rf'(?:{_RESPONSE}を?した|答えた)'
-_RESPONDER = rf'(?:{_OTHER_PERSON}|別の人|他の人|部長|課長|店長|監督|先生)'
+_RESPOND_STEM = rf'(?:{_RESPONSE}を?し|答え)'
 # Emphasizing a different speaker is stronger than simply mentioning
 # another person's answer. Never interpret a proxy or a reported question.
 _DIFFERENT_RESPONDER = re.compile(
-    rf'{_RESPONDED}のは[、，, ]*(?:(?:私|わたし|自分|僕|ぼく|俺)(?:では|じゃ)'
+    rf'{_RESPOND_STEM}たのは[、，, ]*(?:(?:私|わたし|自分|僕|ぼく|俺)(?:では|じゃ)'
     rf'(?:ない(?:です)?|ありません(?:でした)?|なかった(?:です)?|なく(?:て)?[、，, ]*'
-    rf'{_RESPONDER}(?:です|でした|だ|だった)?)|{_RESPONDER}(?:です|でした|だ|だった)?)')
+    rf'{_OTHER_PERSON}(?:です|でした|だ|だった)?)|{_OTHER_PERSON}(?:です|でした|だ|だった)?)')
 _FUTURE_RESPONSE = re.compile(
     rf'(?:{_RESPONSE}を?する|答える)(?:予定|つもり)(?:です|だ)?')
 _HYPOTHETICAL = re.compile(
@@ -56,7 +62,7 @@ _HYPOTHETICAL = re.compile(
     r'らという(?:仮の)?話)(?:です|だ|でした|だった)?')
 
 
-def _unconfirmed_reply(text, target, action, *, topic=None):
+def _unconfirmed_reply(text, target, action):
     text = _PENDING_TIME.sub('', text)
     text = _IMPLIED_TARGET.sub('', _CHOICE_SELF_ACTOR.sub('', text))
     text = re.sub(r'^(?:[こそ]の(?:件|依頼|頼み|仕事|お願い))については[、，, ]*(?:まだ)?', '', text)
@@ -67,17 +73,13 @@ def _unconfirmed_reply(text, target, action, *, topic=None):
                 text = text[len(target + particle):].lstrip('、，, ')
                 if particle.endswith('の') and not re.match(_RESPONSE, text):
                     return False
-                topic = target
                 text = _PENDING_TIME.sub('', _CHOICE_SELF_ACTOR.sub('', text))
                 break
     if (_PENDING_DECISION.fullmatch(text) or _PENDING_RESPONSE.fullmatch(text)
             or _EMPHATIC_NO_REPLY.fullmatch(text)):
-        # An explicit object overrides a preceding topic heading.
-        # A date or an abbreviated heading is not evidence of a different task.
-        return (topic is None or topic == target or bool(target and
-                (topic.startswith(target + 'の') or target.startswith(topic + 'の'))))
+        return True
     if replaced := _REPLACED_SPEAKER.match(text):
-        return bool(re.fullmatch(_RESPONDED, text[replaced.end():]))
+        return bool(re.fullmatch(rf'{_RESPOND_STEM}(?:た|ました)', text[replaced.end():]))
 
     # A conditional or an example can invalidate that same action only.
     # The opposite decision is neither established nor contradicted.
@@ -129,7 +131,25 @@ def _past_forms(action):
     return (action,), ()
 
 
-def choice_conflicts(answer, action, *, target=None):
+def _separate_heading(heading, target):
+    if _GENERAL_TOPIC.fullmatch(heading) or target in heading or heading in target:
+        return False
+    # 機材貸出 and 貸出 can both abbreviate 機材の貸し出し. Compare the
+    # whole task or its final noun, never just a common object (機材).
+    # This ambiguity can only veto a comparison, not establish a match.
+    def compact(label):
+        return re.sub(r'(?<=[一-鿿々])[ぁ-ん]+', '', label)
+
+    task = compact(target)
+    title = compact(heading)
+    if min(len(task), len(title)) >= 2 and (
+            task == title or title == compact(target.rsplit('の', 1)[-1])
+            or task == compact(heading.rsplit('の', 1)[-1])):
+        return False
+    return True
+
+
+def choice_conflicts(answer, action, *, target=None, question_answer=False):
     """An omitted object can rule out a comparison, never establish one."""
     same, opposite_polarity = _past_forms(action)
     action = same[0]
@@ -158,11 +178,16 @@ def choice_conflicts(answer, action, *, target=None):
         if reply and not earlier:
             # Without an identified request, silence might refer to an
             # Emlis question. Require an isolated first-person correction.
-            if (target and actor and _NO_ANSWER.fullmatch(text) and sentence == answer.strip()
+            if (target and not question_answer and actor and _NO_ANSWER.fullmatch(text) and sentence == answer.strip()
                     and not re.search('問い|質問', target)):
                 return True
-            heading = topic[1] if topic and sentence == last else None
-            if _unconfirmed_reply(text, target, action, topic=heading):
+            # A heading scopes denials and speaker corrections just as it
+            # scopes a hold. A stated object takes precedence. A person,
+            # date or shorter form of the same task cannot separate them.
+            if (target and topic and sentence == last and target not in text
+                    and _separate_heading(topic[1], target)):
+                continue
+            if _unconfirmed_reply(text, target, action):
                 return True
         if target and text.startswith((target + 'を', target + 'は')):
             text = _CHOICE_SELF_ACTOR.sub('', text[len(target) + 1:].lstrip('、，, '))
