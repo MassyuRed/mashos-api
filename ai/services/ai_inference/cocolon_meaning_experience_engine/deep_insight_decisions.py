@@ -4,9 +4,8 @@ import re
 
 from .cores.analysis.deferred_replies import CHECK_BEFORE_REPLY
 from .cores.analysis.ordinary_choice_evidence import _INVITED_ACTIVITY, _INVITER, _invitation_forms
-from .cores.analysis.paired_requests import (
-    multiple_requests, read_request_group, read_requesters, request_group, request_reason,
-)
+from .cores.analysis.paired_requests import multiple_requests, read_request_group, read_requesters, request_group
+from .cores.analysis.short_answers import explicit_request_reason
 from .deep_insight_consultations import _PERSON, _SELF, _TOPIC, _WHY
 from .natural_reply_cognition import source_context_allows_finite_hints
 
@@ -507,8 +506,8 @@ def unexplained_request(text, other):
         act = "断った" if explained.act.startswith("断") else "引き受けた"
         cause = re.fullmatch(
             rf"{subject}{re.escape(explained.task)}を{act}(?:のは|理由は)、?"
-            r"([^。、]{2,40})から(?:です|だ)?。?", other.strip())
-        if cause and request_reason(cause[1]):
+            r"([^。]+)。?", other.strip())
+        if cause and explicit_request_reason(cause[1]):
             return remaining
     return None
 

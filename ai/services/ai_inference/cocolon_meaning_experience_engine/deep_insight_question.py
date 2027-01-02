@@ -3915,6 +3915,13 @@ async def generate_question(prepared, sources, *, material, generate):
     }
     writer = WRITE_SYSTEM_MESSAGE
     selected_pair = across_fields and decision == planning["decision_candidate"]
+    if across_fields and not selected_pair and plan.is_record_reason:
+        # A planner may name the task and reply instead of referring to
+        # the citation. Keep all five other fields, including the exact quote.
+        reply = _effective_decision(plan.anchor)
+        if isinstance(reply, decisions.TaskReply):
+            act = "断った" if reply.act.startswith("断") else "引き受けた"
+            selected_pair = decision == {**planning["decision_candidate"], "ask": f"{reply.task}を{act}理由"}
     if selected_pair:
         # Only a reason clause is needed. The bound receipt and reader
         # retain the requester, task and exact reply, including both fields.
