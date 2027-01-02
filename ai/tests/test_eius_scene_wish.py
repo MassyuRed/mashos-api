@@ -226,3 +226,116 @@ def test_explicit_owner_not_the_reported_wish_is_acknowledged():
     material = dict(current=row, interpretation_corrections=[{}])
     assert receive_choice_purpose(material, note, '写真を撮れてよかったですね。') == '引き受けたのは、妹さんだったんですね。'
     assert not select(note, record=row)
+
+
+_PAID_EVENT = '同僚から休日の棚卸しを頼まれた。'
+_TURNED_DOWN = '棚卸しを断った。'
+_NEW_GOAL = '父と古いアルバムを整理したかった'
+_NAMED = '棚卸しを断ったのは、休みたかったからじゃないです。' + _NEW_GOAL + 'からです。'
+_MAKER = '妹が初めて出品した絵を見たかった'
+_CARE = '飼っている犬が新しい家に慣れるまで、夜はそばにいてあげたかった'
+_NEW_WISHES = [
+    (_PAID_EVENT + _TURNED_DOWN, _NAMED, _NEW_GOAL),
+    ('近所の絵画展の受付を引き受けた。', '「人と話すのが好きだから」ではなく、' + _MAKER + 'んです。', _MAKER),
+    ('町内会の夜の見回りを断った。', '怖かったからというのはちょっと違います。' + _CARE + 'んです。', _CARE),
+    ('運動会で撮影を引き受けた。', '暇だったからではなくて、娘がバトンを受け取る瞬間を撮りたかった。', '娘がバトンを受け取る瞬間を撮りたかった'),
+]
+
+
+@pytest.mark.parametrize('field', ['memo', 'memo_action'])
+@pytest.mark.parametrize('entry,note,wish', _NEW_WISHES)
+def test_select_sole_remaining_goal_not_the_rejected_reason(field, entry, note, wish):
+    record = {field: entry, 'category': ['仕事']}
+    literal = note[note.index(wish):]
+    revision = quoted_reply_revision(record, note)
+    assert revision and revision[1:] == (wish, literal)
+    assert select(note, record=record) == [literal]
+    assert not select(note, record=record, current=dict(record, category=['趣味']))
+    assert not select(note + '理由を訂正します。', record=record)
+    assert not select(note, record=record, current={field: '別の受付を引き受けた。', 'category': ['仕事']})
+
+
+def test_request_and_answer_may_be_in_separate_fields_but_cannot_change_people():
+    record = dict(memo=_PAID_EVENT, memo_action=_TURNED_DOWN, category=['仕事'])
+    assert select(_NAMED, record=record) == [_NEW_GOAL + 'からです。']
+    for changed in ('先輩から休日の棚卸しを頼まれた。', '同僚から平日の棚卸しを頼まれた。'):
+        assert not select(_NAMED, record=record, current=dict(record, memo=changed))
+    for changed in ('受付を断った。', '棚卸しを引き受けた。', '母が棚卸しを断った。'):
+        assert not select(_NAMED, record=dict(record, memo_action=changed))
+    for changed in ('受付を断った', '棚卸しを引き受けた', '先輩が棚卸しを断った'):
+        assert not select(_NAMED.replace('棚卸しを断った', changed), record=record)
+    assert not select(_NAMED.replace(_NEW_GOAL, '父がアルバムを整理したかった'), record=record)
+
+
+@pytest.mark.parametrize('wish', [
+    '妹が絵を見たかった', '妹が私の絵を見たかった', '妹が出品したかった', '妹が絵を見たかったと聞いた',
+    '母が妹が作った人形を見たかった', '妹が描いた絵を母も見たかった', '妹が出品した絵を見られた',
+])
+def test_maker_is_not_the_viewer_of_someone_elses_work(wish):
+    row = dict(memo='近所の絵画展の受付を引き受けた。', category=['仕事'])
+    note = '「人と話すのが好きだから」ではなく、' + wish + 'んです。'
+    assert not quoted_reply_revision(row, note)
+    assert not select(note, record=row)
+
+
+def test_the_time_of_care_does_not_open_up_another_speakers_wish():
+    entry, note, _ = _NEW_WISHES[2]
+    row = dict(memo=entry, category=['仕事'])
+    for edit in ('夜は母が', '夜は父も', '夜は妹が'):
+        assert not select(note.replace('夜は', edit), record=row)
+    assert not select(note, record=dict(row, memo='町内会の夜の見回りを引き受けた。'))
+    assert not select(note + '本当は違うんです。', record=row)
+
+
+@pytest.mark.parametrize('entry,note,wish', _NEW_WISHES)
+def test_the_wish_is_retained_in_the_reread_when_the_candidate_overstates_the_outcome(entry, note, wish):
+    from emlis_current_map_explanations import receive_choice_purpose
+
+    material = dict(current=dict(memo=entry), interpretation_corrections=[{}])
+    for proposal in ('写真を撮れてよかったですね。', '忙しかったからですね。'):
+        text = receive_choice_purpose(material, note, proposal)
+        assert wish[:-4] in text and ('たくて' in text or 'たかった' in text)
+        assert proposal not in text
+
+
+@pytest.mark.parametrize('note,actor', [
+    ('「孫が踊る姿を見たかったから」って言っていたのは母です。', 'お母さん'),
+    ('「キリンが走るところを見たかった」って言ってたのは息子です。', '息子さん'),
+    ('父は「孫が初めてゴールするところを見たかった」と言っていました。', 'お父さん'),
+    ('妹が「父が太鼓を叩く姿を見たかったんです」と言っていた。私の理由とは違います。', '妹さん'),
+    ('母は人前に出たくなかったんじゃなくて、孫が卒業証書をもらう姿を見たかったんです。', 'お母さん'),
+])
+def test_recalling_the_other_speaker_is_not_a_new_personal_motive(note, actor):
+    from emlis_current_map_explanations import receive_choice_purpose
+
+    source = '母が図書館の読み聞かせを断った。' if note.startswith('母は') else '町内会のお祭りの司会を断った。'
+    row = dict(memo=source, category=['仕事'])
+    material = dict(current=row, interpretation_corrections=[{}])
+    assert not select(note, record=row)
+    text = receive_choice_purpose(material, note, '写真を撮れてよかったですね。')
+    assert actor in text and '撮れて' not in text and 'たくて' not in text
+    assert '出たくなかった' not in text
+    assert not select(note + '先ほどの発言を取り消します。', record=row)
+
+
+@pytest.mark.parametrize('entry,first,last', [
+    ('妹に犬を預かってほしいと頼まれて断った。', '犬が苦手なわけじゃないです。', 'その日は父と二人で海辺を歩きたかったんです。'),
+    ('学校で文化祭の撮影を頼まれて引き受けた。', '写真を褒められたからっていうのは違いますね。', '息子が初めて舞台に立つ姿を自分のカメラで撮りたかったんです。'),
+    ('兄に祖母の引っ越しを手伝ってほしいと頼まれて断った。', '家を離れたくなかったのは祖母です。', '私はその日、娘の合唱を最後まで聞きたかったんです。'),
+])
+def test_the_subject_in_the_later_correction_is_retained(entry, first, last):
+    row = dict(memo=entry, category=['仕事'])
+    assert select(first + last, record=row) == [last]
+    assert not select(first + '姉が' + last, record=row)
+    assert not select(first + last + '今のは弟の気持ちです。', record=row)
+    assert not select(first + last, record=row, current=dict(row, memo='受付を断った。'))
+
+
+@pytest.mark.parametrize('note', [
+    '作家さんに会いたかったのは友達の方ですよ。私はたまたま暇だっただけです。',
+    '疲れていたというより、転校する息子が最後の試合に出るのを見届けたかった。',
+    '私が競技に出たかったってことじゃないです。競技に出たかったのは同僚なんです。',
+    '家を離れたくなかったのは祖母です。娘の合唱を最後まで聞きたかったんです。',
+])
+def test_no_raw_reuse_of_unresolved_subject_changes(note):
+    assert not select(note, record=dict(memo='同僚から案内係を頼まれて断った。', category=['仕事']))

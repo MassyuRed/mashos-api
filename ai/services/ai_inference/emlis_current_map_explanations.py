@@ -13,7 +13,7 @@ import re
 from uuid import UUID
 
 from emlis_choice_reason import (_PURPOSE, _reason, opens_reply_edit, quoted_reply_revision,
-                                 read_choice_reason, reported_reply_owner)
+                                 other_person_wish, read_choice_reason, reported_reply_owner, reported_wish_speaker)
 from emlis_watashi_map_context import _PICKUP, _current_choice, _visible_records, _written_choice
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _choice_particle
 
@@ -49,6 +49,10 @@ _ACHIEVEMENT = re.compile(
     r'(?:撮れ|写せ|見られ|聞け|残せ|記録でき|叶っ|実現でき|果たせ)(?:て|た|ました)')
 
 
+_RELATIVE = {'母': 'お母さん', '父': 'お父さん', '娘': '娘さん', '息子': '息子さん',
+             '兄': 'お兄さん', '姉': 'お姉さん', '弟': '弟さん', '妹': '妹さん'}
+
+
 def receive_choice_purpose(material, explanation, candidate):
     """Keep the person's purpose distinct from an outcome after the choice.
 
@@ -59,15 +63,20 @@ def receive_choice_purpose(material, explanation, candidate):
     if (material.get('current_answers') or material.get('user_frame_feedback')
             or len(material.get('interpretation_corrections', [])) != 1):
         return candidate
+    if statement := reported_wish_speaker(material['current'], explanation):
+        actor, words = statement
+        return f'「{words}」と話していたのは、{_RELATIVE[actor]}だったんですね。'
+    if others := other_person_wish(material['current'], explanation):
+        actor, wish = others
+        return f'{_RELATIVE[actor]}は、{wish}んですね。'
     if owner := reported_reply_owner(material['current'], explanation):
         reply, actor = owner
-        who = {'兄': 'お兄さん', '姉': 'お姉さん', '弟': '弟さん', '妹': '妹さん'}[actor]
-        return f'{reply}のは、{who}だったんですね。'
+        return f'{reply}のは、{_RELATIVE[actor]}だったんですね。'
     if revision := quoted_reply_revision(material['current'], explanation):
         action, reason, _ = revision
         # The reason belongs to the answer, not the incoming request.
         # Name that answer first so the wish cannot modify both verbs.
-        if 'と言われて' in action or 'を頼まれて' in action or '、' in reason:
+        if 'と言われて' in action or '頼まれて' in action or '、' in reason:
             return f'{action}のは、{reason}からだったんですね。'
         return _receive_one_reason(action, reason, candidate)
     choice = _current_choice(material['current'])
