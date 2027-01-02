@@ -137,3 +137,92 @@ def test_a_new_explanation_stays_with_the_whole_reply(source, edited, match):
 def test_an_unresolved_report_or_correction_is_not_reused_wholesale(note):
     row = dict(memo='公民館の発表会で受付を断った。', category=['仕事'])
     assert select(note, record=row) == []
+
+
+_AT_MEET = '地区の水泳記録会でタイム係を引き受けた。'
+_WATCH = '弟が最後まで泳ぎ切るところをすぐそばで見たかった'
+_ASSIGN = '学芸会で舞台の袖を手伝ってほしいと言われて断った。'
+
+
+@pytest.mark.parametrize('field', ['memo', 'memo_action'])
+@pytest.mark.parametrize('source,denial,reason', [
+    (_AT_MEET, '競技に詳しいからじゃないです。', _WATCH),
+    (_ASSIGN, '「人前が苦手だから」ではなく、', '娘が初めて一人で台詞を言う姿を客席から見たかった'),
+    ('市民マラソンで給水所の当番を引き受けた。', '頼まれたからではなく、', '友人がここまで走ってくる姿を見たかった'),
+    ('図書館の読み聞かせを頼まれて、今回は断った。', '人前に出るのを避けたかったわけじゃないんです。',
+     '弟の卒業式で、弟が名前を呼ばれて返事をするところを見たかった'),
+    ('夏祭りの会場の片付けを引き受けた。', '暇だったからではなくて、', '提灯の明かりを一斉に消す瞬間に立ち会いたかった'),
+])
+def test_a_single_event_and_reply_keep_only_the_explanation_for_that_reply(field, source, denial, reason):
+    from emlis_current_map_explanations import receive_choice_purpose
+
+    rec = {field: source, 'category': ['仕事']}
+    literal = reason + 'んです。'
+    note = denial + literal
+    assert quoted_reply_revision(rec, note) == (source[:-1], reason, literal)
+    assert select(note, record=rec) == [literal]
+    assert not select(note, record=rec, current=dict(rec, category=['趣味']))
+    assert not select(note, record=rec, current=dict(rec, **{field: '別の係を引き受けた。'}))
+    assert not select(note + '前の説明を撤回します。', record=rec)
+    assert not select('妹が「' + note + '」と言った。', record=rec)
+    material = dict(current=rec, interpretation_corrections=[{}])
+    for candidate in ('写真を撮れてよかったですね。', '忙しかったからですね。'):
+        reread = receive_choice_purpose(material, note, candidate)
+        assert source[:-1] in reread and reason[:-4] in reread
+        assert denial not in reread and candidate not in reread
+
+
+@pytest.mark.parametrize('source', [
+    '妹は' + _AT_MEET, '兄が' + _AT_MEET, '妹の代わりに' + _AT_MEET,
+    '上司の代理でタイム係を引き受けた。', _AT_MEET + '後で断った。', _AT_MEET + 'これは弟の話だ。',
+    _AT_MEET.replace('引き受けた', '引き受ける予定だ'), _AT_MEET.replace('引き受けた', '断った'),
+])
+def test_an_unquoted_denial_does_not_identify_the_writer_of_a_different_offer(source):
+    note = '競技に詳しいからじゃないです。' + _WATCH + 'んです。'
+    row = dict(memo=source, category=['仕事'])
+    assert not quoted_reply_revision(row, note)
+    if '引き受けた' in source or '断った' in source:
+        assert not select(note, record=row)
+
+
+@pytest.mark.parametrize('reason', [
+    '弟が泳ぎ切るところを見たかったと聞いたんです。', '弟が写真を撮りたかったんです。',
+    '弟が泳ぎ切るところを母がすぐそばで見たかったんです。', '弟の卒業式で、妹が歌うところを見たかったんです。',
+    '母が「弟が走る姿を見たかった」と話していました。', '息子が泳ぐ瞬間を見られたんです。',
+    '妹が弟が泳ぐところを見たかったんです。', '弟が泳ぐ瞬間を見たかったんです。これは兄の話です。',
+])
+def test_a_reported_speakers_wish_is_not_merged_with_the_current_reply(reason):
+    note = '頼まれたからではなく、' + reason
+    row = dict(memo=_AT_MEET, category=['仕事'])
+    assert not quoted_reply_revision(row, note)
+    if 'たかった' in note:
+        assert not select(note, record=row)
+
+
+def test_another_people_sentence_does_not_detach_the_writers_explicit_response():
+    row = dict(memo='夏祭りの片付けは私が断った。妹も頼まれたそうだ。', category=['仕事'])
+    assert not select('当番を断ったのは、始発の電車がなかったからです。', record=row)
+    assert not select('引き受けたのは妹のほうです。妹は明かりが消える瞬間を見たかったそうです。', record=row)
+    assert not select('夏祭りの片付けを引き受けたのは、時間に余裕があったからです。', record=row)
+
+
+def test_an_unresolved_wish_is_not_proof_of_success():
+    from emlis_current_map_explanations import receive_choice_purpose
+
+    row = dict(memo=_AT_MEET, category=['仕事'])
+    note = '「孫の泳ぐ姿を撮りたかったから」って言っていたのは母です。'
+    material = dict(current=row, interpretation_corrections=[{}])
+    with pytest.raises(ValueError, match='eius_unverified_outcome'):
+        receive_choice_purpose(material, note, '写真を撮れてよかったですね。')
+    safe = 'そう話していたのはお母さまだったんですね。'
+    assert receive_choice_purpose(material, note, safe) == safe
+
+
+def test_explicit_owner_not_the_reported_wish_is_acknowledged():
+    from emlis_current_map_explanations import receive_choice_purpose
+
+    row = dict(memo='夏祭りの片付けは私が断った。妹も頼まれたそうだ。', category=['仕事'])
+    note = '引き受けたのは妹のほうです。妹は明かりが消える瞬間を見たかったそうです。'
+    material = dict(current=row, interpretation_corrections=[{}])
+    assert receive_choice_purpose(material, note, '写真を撮れてよかったですね。') == '引き受けたのは、妹さんだったんですね。'
+    assert not select(note, record=row)

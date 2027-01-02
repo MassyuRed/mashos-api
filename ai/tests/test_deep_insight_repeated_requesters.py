@@ -132,3 +132,67 @@ def test_unresolved_possessive_does_not_allow_detached_reply_from_either_speaker
     for quote in ('古川さんの分は断った', '森さんの分は引き受けた'):
         result, calls = run(packet, ask(quote=quote))
         assert result.candidate is None and 'decision_candidate' not in calls[0][1]
+
+
+# A single request sentence can refer to two separate favours. Retain
+# only the writer's verbatim reply to the person whose reason is unknown.
+_PAIR = '妹と伯父から別々に犬の散歩を頼まれた。妹の分は断って、伯父の分を引き受けた。'
+_FIRST_REASON = '妹の頼みを断ったのは、ちょうど歯医者の予約があったから。'
+
+
+@pytest.mark.parametrize('field', ['thought', 'action'])
+@pytest.mark.parametrize('record,reason,wanted,who,task,act', [
+    (_PAIR, _FIRST_REASON, '伯父の分を引き受けた', '伯父', '犬の散歩', '引き受けた'),
+    (_PAIR, '伯父の分を引き受けたのは、時間があったから。', '妹の分は断って', '妹', '犬の散歩', '断った'),
+    ('父と姉からそれぞれ原稿の校正を頼まれた。父の分は引き受けて、姉の分を断った。',
+     '父の分は原稿を読んでみたかったので引き受けた。', '姉の分を断った', '姉', '原稿の校正', '断った'),
+    ('同僚と部長から別々に買い出しを頼まれた。同僚の依頼を引き受けた。部長の依頼は断った。',
+     '部長からの依頼を断ったのは電車に間に合わなくなるからだ。', '同僚の依頼を引き受けた', '同僚', '買い出し', '引き受けた'),
+    (_WATER.replace('花の水やり', '庭の草むしり'), _BUSY.replace('花の水やり', '庭の草むしり'),
+     '私は祖父の庭の草むしりを引き受けた', '祖父', '庭の草むしり', '引き受けた'),
+])
+def test_distributed_requests_bind_the_named_answer_in_either_field(field, record, reason, wanted, who, task, act):
+    packet = material(source(record, action=reason) if field == 'thought' else source(reason, action=record))
+    plan = ask(source='r1.' + field, quote=wanted)
+    result, calls = run(packet, plan)
+    assert calls[0][1]['decision_candidate'] == plan
+    item = result.candidate
+    assert item.text == f'{who}から{task}を頼まれたとき、{act}のはなぜですか？'
+    start, end = item.receipt['start'], item.receipt['end']
+    assert record[start:end] == wanted and short_answers._decision(record, item.text, start, end) == (who, task, act)
+    assert run(packet, dict(plan, quote=act))[0].candidate is None
+    assert run(packet, plan, reading={'判定': '不明'})[0].candidate is None
+
+
+@pytest.mark.parametrize('record,reason', [
+    (_PAIR.replace('妹と伯父', '妹と妹'), _FIRST_REASON),
+    (_PAIR.replace('妹と伯父', '妹と母'), _FIRST_REASON),
+    (_PAIR.replace('伯父の分', '母の分'), _FIRST_REASON),
+    (_PAIR.replace('断って', '引き受けて'), _FIRST_REASON),
+    ('兄が' + _PAIR, _FIRST_REASON),
+    (_PAIR.replace('別々に', '一緒に'), _FIRST_REASON),
+    (_PAIR + '訂正、二人とも断った。', _FIRST_REASON),
+    (_PAIR, _FIRST_REASON.replace('断った', '引き受けた')),
+    (_PAIR, _FIRST_REASON.replace('妹の', '姉の')),
+    (_PAIR, _FIRST_REASON + '伯父の分は時間があったので引き受けた。'),
+])
+def test_detached_or_revised_replies_never_stand_in_for_identified_speakers(record, reason):
+    packet = material(source(record, action=reason))
+    for quote in ('妹の分は断って', '伯父の分を引き受けた', '妹の分は断って、伯父の分を引き受けた'):
+        if quote in record:
+            result, calls = run(packet, ask(quote=quote))
+            assert 'decision_candidate' not in calls[0][1] and result.candidate is None
+
+
+def test_later_explanation_and_shared_verb_cannot_be_asked_again():
+    packet = material(source(_FIRST_REASON, action=_PAIR))
+    plan = ask(source='r1.action', quote='伯父の分を引き受けた', ask='伯父の分を引き受けた理由')
+    result, calls = run(packet, plan)
+    assert result.candidate.text == '伯父から犬の散歩を頼まれたとき、引き受けたのはなぜですか？'
+    assert not calls[1][1]['quote']
+    for quote in ('妹の分は断って', '妹の分は断って、伯父の分を引き受けた'):
+        assert run(packet, ask(source='r1.action', quote=quote))[0].candidate is None
+    assert run(packet, ask(quote=_FIRST_REASON.rstrip('。')))[0].candidate is None
+    for key in ('emlis_open_question', 'emlis_skipped_question'):
+        packet = material(source(_FIRST_REASON, action=_PAIR, **{key: result.candidate.text}))
+        assert run(packet, plan)[0].candidate is None

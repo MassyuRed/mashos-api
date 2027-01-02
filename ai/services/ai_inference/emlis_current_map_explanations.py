@@ -12,7 +12,8 @@ import os
 import re
 from uuid import UUID
 
-from emlis_choice_reason import _PURPOSE, _reason, quoted_reply_revision, read_choice_reason
+from emlis_choice_reason import (_PURPOSE, _reason, opens_reply_edit, quoted_reply_revision,
+                                 read_choice_reason, reported_reply_owner)
 from emlis_watashi_map_context import _PICKUP, _current_choice, _visible_records, _written_choice
 from cocolon_meaning_experience_engine.cores.analysis.semantic_admission import _choice_particle
 
@@ -44,6 +45,10 @@ def _linked_reasons(reasons):
     return 'のと、'.join(reasons) + 'から'
 
 
+_ACHIEVEMENT = re.compile(
+    r'(?:撮れ|写せ|見られ|聞け|残せ|記録でき|叶っ|実現でき|果たせ)(?:て|た|ました)')
+
+
 def receive_choice_purpose(material, explanation, candidate):
     """Keep the person's purpose distinct from an outcome after the choice.
 
@@ -54,11 +59,26 @@ def receive_choice_purpose(material, explanation, candidate):
     if (material.get('current_answers') or material.get('user_frame_feedback')
             or len(material.get('interpretation_corrections', [])) != 1):
         return candidate
+    if owner := reported_reply_owner(material['current'], explanation):
+        reply, actor = owner
+        who = {'兄': 'お兄さん', '姉': 'お姉さん', '弟': '弟さん', '妹': '妹さん'}[actor]
+        return f'{reply}のは、{who}だったんですね。'
     if revision := quoted_reply_revision(material['current'], explanation):
         action, reason, _ = revision
+        # The reason belongs to the answer, not the incoming request.
+        # Name that answer first so the wish cannot modify both verbs.
+        if 'と言われて' in action or 'を頼まれて' in action or '、' in reason:
+            return f'{action}のは、{reason}からだったんですね。'
         return _receive_one_reason(action, reason, candidate)
     choice = _current_choice(material['current'])
     if not choice or not (reading := read_choice_reason(choice, explanation)):
+        # A model can report success even when the correction only
+        # mentions a wish, possibly someone else's. The saved correction
+        # remains available if the proposed reread cannot be supported.
+        if (opens_reply_edit(material['current'], explanation)
+                and re.search(r'た(?:かった|くなかった)', explanation)
+                and any(m[0] not in explanation for m in _ACHIEVEMENT.finditer(candidate))):
+            raise ValueError('eius_unverified_outcome')
         return candidate
     purpose, _ = reading
     if purpose is None:

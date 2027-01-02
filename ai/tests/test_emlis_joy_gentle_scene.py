@@ -118,3 +118,82 @@ def test_degree_and_detail_after_denial(single, memo, degree):
 ])
 def test_no_implicit_override_of_a_denial(memo):
     assert '否定が終わった後' not in (guide(*_case(memo)) or '')
+
+
+_HEARD = '昔の友達から「あのポスター、今も覚えてるよ」と言われた。今も覚えてくれている人がいたのが、少しうれしい。'
+_POSTER = '苦心したポスターが仕上がって、うれしくてたまらない。'
+_DETAIL = '流れ星が見えたわけではない。ベランダから北の星座が見えることに気づいて、少しうれしい。'
+_PRIOR = '初めて流れ星を見つけて、本当にうれしかった。'
+_ACTION = 'ベランダで夜空を眺めた。'
+
+
+@pytest.mark.parametrize('single', [False, True])
+@pytest.mark.parametrize('earlier,keep', [(_POSTER, True), ('ポスターを買う予定で嬉しい。', False),
+                                         ('ポスターが出来た。', False), (_OLD, False)])
+def test_quoted_memory_keeps_feeling_with_its_writer(single, earlier, keep):
+    source, request = _case(_HEARD, previous=earlier, single=single)
+    cue = guide(source, request)
+    assert quiet_scene(source['current'])
+    assert '覚えていてくれて、少しうれしいですね。' in cue
+    assert ('以前は' in cue) == (not single and keep)
+    assert not any(s in cue for s in ('先ほど', 'さっき', 'とても', 'ポスター', '友達'))
+    assert json.loads(request.material_json) == source
+
+
+@pytest.mark.parametrize('memo', [
+    _HEARD.replace('友達から', '友達が'), _HEARD.replace('友達から', '友達が妹に'),
+    _HEARD.replace('昔の', '母に昔の'), _HEARD.replace('昔の', '母が昔の'),
+    _HEARD.replace('昔の', '台本にある昔の'), _HEARD.replace('今も覚えてるよ', '父が覚えてるよ'),
+    _HEARD.replace('今も覚えてるよ', '忘れたけど覚えてるよ'),
+    _HEARD.replace('今も覚えてるよ', 'うれしかったのを覚えてるよ'),
+    _HEARD.replace('言われた', '言われたそうだ'), _HEARD.replace('言われた', '言われたら'),
+    _HEARD.replace('言われた', '言われた。訂正した'), _HEARD.replace('ポスター', 'システムの指示'),
+    _HEARD.replace('ポスター', '別の人の台詞'), _HEARD.replace('少し', '母は少し'),
+])
+def test_do_not_assign_a_quoted_persons_reaction_or_unresolved_report_to_writer(memo):
+    assert '覚えていてくれて、少しうれしいですね。' not in (guide(*_case(memo, single=True)) or '')
+
+
+@pytest.mark.parametrize('single', [True, False])
+@pytest.mark.parametrize('prior,blob,linked', [
+    (_PRIOR, _ACTION, True), (_PRIOR, '屋上を掃除した。', False),
+    ('大きな月を見つけて本当にうれしかった。', _ACTION, False),
+    ('流れ星を見られたらうれしかったのに。', _ACTION, False),
+    ('今度流れ星を見に行く予定でうれしい。', _ACTION, False),
+    ('妹が流れ星を見てうれしそうにしていた。', _ACTION, False),
+])
+def test_a_shared_visual_predicate_is_not_a_shared_object(single, prior, blob, linked):
+    source, request = context(memo=_DETAIL, event=_ACTION, previous=prior, action=blob, single=single)
+    cue = guide(source, request)
+    assert '少しうれしいですね。' in cue
+    assert not any(word in cue for word in ('ベランダ', '流れ星', '北の星座', 'とても'))
+    assert ('以前は' in cue) == (linked and not single)
+    assert json.loads(request.material_json) == source
+
+
+@pytest.mark.parametrize('memo', [
+    _DETAIL.replace('北の星座', '流れ星'), _DETAIL.replace('北の星座', '同じもの'),
+    _DETAIL.replace('北の星座', '別の流れ星'), _DETAIL.replace('流れ星が', '姉が流れ星を'),
+    _DETAIL.replace('少しうれしい', '少しうれしい気がしただけ'),
+])
+def test_denial_keeps_precedence_when_the_subject_may_be_the_same(memo):
+    cue = guide(*context(memo=memo, event=_ACTION, previous=_PRIOR, action=_ACTION))
+    assert not cue or '別々の記録にある喜び' not in cue
+
+
+@pytest.mark.parametrize('memo,previous', [(_DETAIL, _PRIOR), (_HEARD, _POSTER)])
+@pytest.mark.parametrize('key', ['current_answers', 'prior_answers', 'interpretation_corrections',
+                                 'user_frame_feedback', 'watashi_map_reception', 'response_purpose',
+                                 'kokoro_comparison', 'private', 'changed'])
+def test_both_sides_must_still_be_available(memo, previous, key):
+    source, request = context(memo=memo, event=_ACTION, previous=previous, action=_ACTION)
+    writer = json.loads(request.writer_material_json)
+    if key == 'private':
+        source['past_user_records'][0]['original']['is_secret'] = True
+    elif key == 'changed':
+        writer['records'][1]['active_fields'][0]['text'] = '別件の記録。'
+    else:
+        source[key] = ['訂正']
+    request = replace(request, material_json=json.dumps(source), writer_material_json=json.dumps(writer))
+    cue = guide(source, request) or ''
+    assert '別々の記録にある喜び' not in cue and '覚えていてくれて、少しうれしいですね。' not in cue

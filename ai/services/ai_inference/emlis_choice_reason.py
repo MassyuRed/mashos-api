@@ -55,15 +55,17 @@ _SCENE_WISH = re.compile(
     # Mixed-script subjects (e.g. 飼い犬) still need one explicit が.
     r'(?:友だち|子ども|いとこ|[一-龠々ァ-ヺー]{1,10}(?:[いきしりみて][一-龠々ァ-ヺー]{1,6})?'
     r'(?:さん|くん|ちゃん)?)(?:たち|達)?が'
-    r'(?:初めて)?(?:[一-龠々ァ-ヺー]{1,12}(?:の[一-龠々ァ-ヺー]{1,8})?[でにを]){0,2}'
+    r'(?:初めて)?(?:最後まで|ここまで|そこまで)?'
+    r'(?:[一-龠々ァ-ヺー]{1,12}を[一-龠々]{1,5}[わかがさたなばまら]れて)?'
+    r'(?:[一-龠々ァ-ヺー]{1,12}(?:の[一-龠々ァ-ヺー]{1,8})?[でにを]){0,2}'
     # Bound kana verbs to stems without topic, subject or quotation
     # particles. Do not consume a second person's reported intention.
     r'(?:[一-龠々]{1,8}(?:[いきぎしちびみりけげせべめれ][一-龠々]{1,5})?'
     r'(?:[うくぐすつぬぶむる]|[いきぎじしちびみえけげせぜてでねへべめれ]る|[いきぎしちびみり]こむ|'
-    r'を?する|[いしっ]?てい?る|[いん]でい?る)|'
+    r'を?する|[いしっ]?て(?:い?る|くる|来る)|[いん]でい?る)|'
     r'[あいうえおかきくけこさしすせそたちつてなぬねひふほまみむめやゆよらりるれろわっ]{2,6}[うくぐすつぬぶむる])'
     r'(?:ところ|所|場面|瞬間|様子|姿|の)を'
-    r'(?:自分の目で|この目で|直接|自分で|間近で|自分の[ァ-ヺー一-龠]{1,10}で|'
+    r'(?:自分の目で|この目で|直接|自分で|間近で|(?:すぐ)?(?:そば|近く|隣)で|自分の[ァ-ヺー一-龠]{1,10}で|'
     r'[一-龠]{1,5}(?:前|側|席)で|(?P<seat>[一-龠]{1,5}席から))?'
     r'(?:(?:写真|動画|映像|音声|記録)に(?:残し|収め)|撮り|写し|録り|描き|残し|記録し|撮影し|録音し|録画し|'
     r'(?:見|聞き|聴き)(?:に行き)?|見届け|見守り)'
@@ -601,16 +603,34 @@ _REPLY_CONFLICT = re.compile(
 # The ordinary context selector can otherwise reuse a whole objection,
 # including the rejected premise, or a wish attributed to another speaker.
 _REPORTED_WISH = re.compile(
-    r'「[^」]{1,80}た(?:かった|くなかった)[^」]{0,12}」(?:って|と)(?:言|話|聞|伝|書)')
+    r'[「『][^！？\n]{1,120}た(?:かった|くなかった)[^」』]{0,12}[」』](?:って|と)(?:言|話|聞|伝|書)')
 _UNRESOLVED_REPLY_WISH = re.compile(
-    r'[^「」。！？]{1,54}から(?:では|じゃ)(?:なく|ない|ありません)[^！？]{1,96}た(?:かった|くなかった)')
+    r'[^「」。！？]{1,54}(?:(?:から|わけ|ん)(?:では|じゃ)(?:なく|ない|ありません)|'
+    r'からというのは(?:ちょっと)?違)[^！？]{1,96}た(?:かった|くなかった)')
+_REPORTED_REPLY = re.compile(
+    rf'(?:{_REPLY_VERB})のは{_OTHER_PERSON}(?:のほう|の方)?(?:です|だ)。')
+# A short objection can be spoken without quoting Emlis. Require
+# both the explicit contrast and a complete first-person explanation.
+_DIRECT_WISH = re.compile(
+    r'(?P<denied>[一-龠々ァ-ヺーぁ-ん]{2,42}?)(?:から|わけ)(?:では|じゃ)'
+    r'(?:なく(?:て)?、?|(?:ない(?:です|んです)?|ありません)。\s*)'
+    r'(?P<literal>(?P<reason>(?:(?P<actor>[一-龠々ァ-ヺー]{1,8})の[一-龠々ァ-ヺー]{1,8}(?:式|会|祭|大会)で、)?'
+    r'(?P<purpose>[一-龠々ァ-ヺーぁ-ん]{3,48}た(?:かった|くなかった)))'
+    r'(?:んです|んだ|から(?:です|だ)?)[。]?)')
+# A venue and the task together identify the choice. Do not compare
+# just the last noun or remove the venue to get a later match.
+_EVENT_NOUN = r'[一-龠々ァ-ヺー]{1,14}(?:[いきしりみ][一-龠々ァ-ヺー]{1,6})?[かけえせいり]{0,2}'
+_EVENT_TASK = rf'{_EVENT_NOUN}(?:の{_EVENT_NOUN}){{0,3}}'
+_EVENT_REPLY = re.compile(
+    rf'(?P<task>(?:{_EVENT_TASK}で{_EVENT_TASK}を(?:手伝ってほしいと言われて、?)?|'
+    rf'{_EVENT_TASK}を頼まれて、?(?:今回は)?))(?P<verb>{_REPLY_VERB})。?')
 
 
 def opens_reply_edit(record, text):
     """Route even an unresolved objection away from literal reuse."""
     note = text.strip()
     return bool((_OPEN_REPLY_EDIT.match(note) or _REPORTED_WISH.search(note)
-                 or _UNRESOLVED_REPLY_WISH.match(note))
+                 or _UNRESOLVED_REPLY_WISH.match(note) or _REPORTED_REPLY.match(note))
                 and any(re.search(rf'{_REPLY_VERB}|依頼を受け(?:た|ました)', record.get(key) or '')
                         for key in ('memo', 'memo_action')))
 
@@ -630,14 +650,80 @@ def _sole_reply(record):
     return task, _PLAIN[match['verb']]
 
 
+def reported_reply_owner(record, text):
+    # A new subject may be the only part of a reported explanation
+    # the writer explicitly confirms. Keep the hearsay out of the reply.
+    match = re.fullmatch(
+        rf'(?P<verb>{_REPLY_VERB})のは(?P<actor>姉|妹|兄|弟)(?:のほう|の方)?です。'
+        r'(?P=actor)は[^。「」！？]{2,56}たかったそうです。', text.strip())
+    if not match or re.search('取り消|訂正|違い|ではなく|代わり|代理|撤回', text):
+        return None
+    if not any(re.search(re.escape(match['actor']) + r'も頼まれた', record.get(k) or '')
+               for k in ('memo', 'memo_action')):
+        return None
+    return _PLAIN[match['verb']], match['actor']
+
+
+def _revision_reply(record):
+    if reply := _sole_reply(record):
+        return reply[0] + 'を', reply[1]
+    fields = [(record.get(k) or '').strip() for k in ('memo', 'memo_action')]
+    if sum(bool(f) for f in fields) != 1 or not (event := _EVENT_REPLY.fullmatch(''.join(fields))):
+        return None
+    # A passive request belongs to the original task, not to the reply
+    # or its new reason. No other speech marker can be omitted.
+    task = event['task']
+    content = task.replace('手伝ってほしいと言われて', '')
+    if (not source_context_allows_finite_hints(content)
+            or re.search(r'代理|代わり|本人|以外|代行|代返|別人|二人|委任|代筆|代読|別件|伝言|返信|返事|撤回', task)):
+        return None
+    return task, _PLAIN[event['verb']]
+
+
+_ATTEND = re.compile(
+    rf'{_EVENT_TASK}を(?:一斉に|一緒に)?[一-龠々]{{1,8}}[うくぐすつぬぶむる]'
+    r'(?:瞬間|場面)に立ち会いたかった')
+
+
+def _direct_wish(key, text):
+    wish = _DIRECT_WISH.fullmatch(text)
+    if not wish:
+        return None
+    task, verb = key
+    rejected, reason, purpose = wish['denied'], wish['reason'], wish['purpose']
+    # A named occasion must have the same subject as the action
+    # witnessed. Do not silently drop it from the accepted quotation.
+    scene = _SCENE_WISH.fullmatch(purpose)
+    if wish['actor'] and (not scene or not purpose.startswith(wish['actor'] + 'が')
+                          or not source_context_allows_finite_hints(reason)):
+        return None
+    if not (scene or _ATTEND.fullmatch(purpose)):
+        return None
+    # Bare claims of skill, availability or having been asked can
+    # plausibly describe another task. Only bind these to an acceptance.
+    # A refusal must explicitly reject a competing personal intention.
+    if verb == '断った':
+        if not (_PURPOSE.fullmatch(rejected) and _personal_reason(rejected)):
+            return None
+    elif not (rejected == '頼まれた' or _OLD_REASON.fullmatch(rejected)
+              or _DENIED_ASSESSMENT.fullmatch(rejected) or _DENIED_CONDITION.fullmatch(rejected)):
+        return None
+    if (_OTHER_ACTOR.search(rejected) or re.search(_OTHER_PERSON + 'の', rejected)
+            or (rejected != '頼まれた' and _REPLY_CONFLICT.search(rejected))
+            or rejected in reason or purpose in rejected or not _fits_choice(purpose, task + verb, verb)
+            or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
+        return None
+    return task + verb, reason, wish['literal']
+
+
 def quoted_reply_revision(record, text, *, current=None):
     """Return (reply, personal reason, exact replacement) for one event."""
+    key = _revision_reply(record)
+    if not key or (current is not None and _revision_reply(current) != key):
+        return None
     claim = _REVISION_REPLY.fullmatch(text.strip())
     if not claim:
-        return None
-    key = _sole_reply(record)
-    if not key or (current is not None and _sole_reply(current) != key):
-        return None
+        return _direct_wish(key, text.strip())
     task, verb = key
     old = _REJECTED.fullmatch(claim['old'].removesuffix('。'))
     if not old or any(v and _PLAIN[v] != verb for v in
@@ -664,10 +750,10 @@ def quoted_reply_revision(record, text, *, current=None):
             or (re.search(_OTHER_PERSON + 'の', reason) and not _NEARBY.fullmatch(reason))
             or not (assessment or condition or _personal_reason(rejected) or _OLD_REASON.fullmatch(rejected)
                     or (claim['decision'] and _OLD_PREFERENCE.fullmatch(rejected)))
-            or not _fits_choice(reason, task + 'を' + verb, verb)
+            or not _fits_choice(reason, task + verb, verb)
             or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
         return None
-    return task + 'を' + verb, reason, claim['literal']
+    return task + verb, reason, claim['literal']
 
 
 def needs_choice_scope(text):
@@ -710,6 +796,12 @@ def different_named_choice(original, explanation):
     # a reason newly attached to 当番.
     if key[1] in ('断った', '引き受けた'):
         fields = [(original.get(k) or '').strip() for k in ('memo', 'memo_action')]
+        # A writer's topic (「受付は私が断った」) may precede a
+        # relative's separate experience. Do not reuse the new subject.
+        topics = [(m['task'], _PLAIN[m['verb']]) for field in fields for m in re.finditer(
+            rf'(?:^|。)(?P<task>{_EVENT_TASK})は{_SELF}が(?P<verb>{_REPLY_VERB})(?=。|$)', field)]
+        if topics:
+            return topics != [key]
         if any(re.search(rf'(?:{_REPLY_VERB})。?$', field) for field in fields):
             target, answer = key
             same = re.compile(rf'(?:^|[。で、]|{_SELF}[はが]){re.escape(target)}を'
