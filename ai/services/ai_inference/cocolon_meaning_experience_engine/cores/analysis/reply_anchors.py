@@ -90,6 +90,20 @@ def selection_messages(parent, messages):
                 'n1はrecord 1、n2はrecord 2のように、各ノードには同じ番号の記録のfieldだけを使います。',
                 '各ノードに使える箇所は次の一覧のとおりです。')
         if count != 2 or len(data['fields']) > count:
+            # Keep object-sharing events inside the leaf. Only switch to
+            # this instruction when all non-decisions are complete events.
+            # An unanswered request still requires the full instructions.
+            event_context = False
+            if len(independent) < count < parent.source_count:
+                original = defaultdict(list)
+                for field in json.loads(parent.material_json)['fields']:
+                    original[field['record']].append(field)
+                decisions = {number for number, *_ in independent}
+                event_context = all(_simple_event(original[n]) for n in records if n not in decisions)
+            if event_context:
+                system = (system.partition('PLANで')[0]
+                          + '一つのノードには一つのunit、一つのevidenceだけです。原文の候補から、本人が答えた箇所を1つ選びます。'
+                            '依頼や理由の引用を追加しないでください。依頼のない記録では出来事を選びます。')
             # A sparse history can pair field 39 with 38, not with
             # the next field or with local node 2.
             for index, number in enumerate(records, 1):
@@ -107,6 +121,8 @@ def selection_messages(parent, messages):
                 else:
                     fields = [str(f['field']) for f in data['fields'] if f['record'] == number]
                     system += f'\nn{index}はrecord {number}のfield {"、".join(fields)}から1か所だけ選びます。'
+            if event_context:
+                system += f'\nn1からn{count}までの計{count}ノードです。'
     return [dict(messages[0], content=system), messages[1]]
 
 
@@ -1252,16 +1268,25 @@ _PUBLIC_ACTION = re.compile(
     rf'(?:[一-龥々]{{1,6}}(?:生|員|者)として)?(?:[一-龥々ァ-ヶー]{{2,10}}の)?{_PUBLICATION}に'
     r'(?:出て|載って|(?:寄稿|出演|登場)して|(?:写真|原稿|文章|記事)を載せて)')
 _PRESENTED_WORK = r'(?:顔写真|写真|似顔絵|絵画|イラスト|作品|原稿|文章|記事|感想文?|紹介文|作文|絵)'
+_WRITTEN_WORK = (r'(?:短歌|詩|俳句|随筆|小説|論文|コラム|レシピ|献立|日記|記録|'
+                 r'(?:練習|活動|観察|実験|読書|学習|研究|制作)?(?:ノート|日誌|メモ))')
+_WRITTEN_MEDIUM = (rf'(?:{_PUBLICATION}|(?:活動|行事|大会)記録|記録誌|文集|広報紙|会報誌|機関誌|'
+                   r'冊子|小冊子|作品集|同人誌|(?:校内|部内|学校|学級|学年|地域|社内)(?:新聞|広報誌|通信))')
 _WORK_DESTINATION = re.compile(
-    rf'(?:[一-龥々ァ-ヶー]{{2,10}}の)?(?:'
-    rf'(?:{_PUBLICATION}|(?:活動|行事|大会)記録|記録誌|文集|広報紙|会報誌|機関誌)に'
-    rf'(?:私の)?{_PRESENTED_WORK}を(?:載せて|掲載して)|'
+    rf'(?:(?:[一-龥々ァ-ヶー]{{2,10}}|部|班|会|校)の)?(?:'
+    rf'(?P<publication>{_WRITTEN_MEDIUM})に(?:私の)?(?:{_PRESENTED_WORK}|{_WRITTEN_WORK})を(?:載せて|掲載して)|'
     rf'(?:会場|展示室|ロビー|教室|廊下|店内|玄関|掲示板)に(?:私の)?{_PRESENTED_WORK}を(?:飾って|展示して|掲示して))'
     r'(?:ほしい|くれ(?:ないか)?)?')
+_READERS = r'(?:会員|部員|関係者|参加者|来場者|家族|仲間|保護者|生徒|同級生)'
+_DISTRIBUTION = re.compile(
+    rf'{_READERS}(?:にしか(?:配ら|渡さ|配布し)ない|だけに(?:配る|渡す|配布する))')
 _AUDIENCE_CONCERN = re.compile(
     rf'(?:知らない人|不特定多数の人|大勢の人)に(?:顔|{_PRESENTED_WORK})を(?:見せ|公開し)たくない|'
-    r'(?:会員|部員|関係者|参加者|来場者|家族|仲間)しか(?:見|読ま)ない|'
+    rf'{_READERS}(?:しか(?:見|読ま)ない|にしか見せない|だけに見せる)|'
+    rf'(?:まだ)?(?:(?:自分|私)の(?:字|筆跡|手書きの字|{_PRESENTED_WORK}|{_WRITTEN_WORK})を)?'
+    r'(?:人|大勢(?:の人)?|不特定多数(?:の人)?)に(?:見られ|読まれ)たくない|'
     rf'(?:自分|私)の{_PRESENTED_WORK}を(?:{_PUBLICATION}|ネット上)に(?:残し|載せ|公開し)たくない')
+_TIME_SLOT = rf'(?:{_DAY_PART}|晩|夕方頃|夕暮れ|夕食前|夕食後)'
 _PUBLIC_DETAIL = r'(?:顔写真|写真|名前|本名|実名|連絡先)'
 _DISPLAY_CONCERN = re.compile(
     rf'{_PUBLIC_DETAIL}が(?:街中|{_PUBLICATION})に'
@@ -1277,7 +1302,8 @@ def _request_phrase(match):
             or '私' in (task.replace('に私の', 'に') if display else task)
             or re.search('自分|誰か|本人|他人|代わり|仮に|依頼され|お願いされ|頼まれ|とのこと|'
                          '例文|聞い(?!て(?:ほしい|くれ)?$)|らしい|のふり|想像|冗談|他の人|取り消|撤回|引き受け|断っ|'
-                         '実際は|だそう|伝聞|と言|と話|練習(?!後|前|室|を聞いて)|が|は|から', task)):
+                         '実際は|だそう|伝聞|と言|と話|が|は|から', task)
+            or (not display and re.search('練習(?!後|前|室|を聞いて)', task))):
         return
     if (ending.endswith('て') != (match['link'] in ('、', ''))
             or match['open'] and ending.startswith('を')
@@ -1305,7 +1331,7 @@ def _request_phrase(match):
             return
     if display or (_PUBLIC_ACTION.fullmatch(predicate) and not re.search(_SPEAKER, predicate)):
         return True
-    target = re.sub(rf'^(?:(?:[月火水木金土日]曜日?の)?{_DAY_PART}|帰り|行き)に', '', task)
+    target = re.sub(rf'^(?:(?:[月火水木金土日]曜日?の)?{_TIME_SLOT}|帰り|行き)に', '', task)
     # A destination and a direction of travel belong to the request.
     # A message addressed to someone else cannot supply the author's reply.
     if 'へ' in target and not re.fullmatch(
@@ -1345,8 +1371,9 @@ def _available_at_time(stem):
     # A time qualifies availability, never the completed reply.
     # Check the actual time and its predicate independently, preserving なら.
     when, marker, claim = stem.partition('なら')
-    return (bool(marker) and re.fullmatch(rf'{_DAY_PART}|(?:店の)?(?:開店|閉店|始業|終業|出勤|退勤)[前後]', when)
-            and re.fullmatch(r'(?:時間|余裕)が(?:ある|ない)|(?:通り道|途中|帰り道)で(?:寄れる|立ち寄れる)', claim)
+    return (bool(marker) and re.fullmatch(rf'その(?:時間帯?|頃)|{_TIME_SLOT}|(?:店の)?(?:開店|閉店|始業|終業|出勤|退勤)[前後]', when)
+            and re.fullmatch(rf'(?:時間|余裕)が(?:ある|ない)|(?:通り道|途中|帰り道)で(?:寄れる|立ち寄れる)|'
+                             rf'{_WORK_PLACE}に(?:いる|いない)', claim)
             and source_context_allows_finite_hints(when, claim))
 
 
@@ -1354,9 +1381,12 @@ _WORK_PLACE = (r'(?:窓際|屋外|室内|屋内|自宅|家|会場|会社|倉庫|
                r'事務所|庭|アトリエ|部屋|駅前|学校|会議室|公民館|スタジオ)')
 _PURPOSE_SPACE = re.compile(
     r'(?:[一-龥々ァ-ヶー]{1,8}を)?(?:干す|乾かす|洗う|置く|しまう|並べる|広げる|片付ける|組み立てる|飾る|'
+    r'塗る|磨く|切る|削る|貼る|縫う|描く|仕上げる|加工する|塗装する|印刷する|修理する|'
     r'(?:保管|整理|作業|準備|撮影|練習|展示)する)(?:場所|スペース)が(?:ある|ない)')
+_EQUIPMENT = (r'(?:設備|道具|工具|機材|機器|電源|水道|ミシン|プリンター|コピー機|複合機|ラミネーター|'
+              r'スキャナー|プロジェクター|裁断機|印刷機|カメラ|アイロン|ドリル|電動工具|電動ドリル)')
 _USABLE_RESOURCE = re.compile(
-    rf'{_WORK_PLACE}で(?:自然光|日光|照明|設備|道具|工具|機材|機器|電源|水道|ミシン|プリンター)'
+    rf'{_WORK_PLACE}(?:で(?:自然光|日光|照明|{_EQUIPMENT})|の{_EQUIPMENT})'
     r'が(?:使える|使えない|利用できる|利用できない)')
 _PRESENT_AT_TIME = re.compile(
     rf'(?:その(?:時間帯?|頃)|{_DAY_PART}|[一二三四五六七八九十]{{1,3}}時)(?:には?|は){_WORK_PLACE}に(?:いる|いない)')
@@ -1397,7 +1427,8 @@ def _reason_clauses(source, *, explicit_author=False, task=''):
     stem = re.sub(r'^(?:ちょうど|もともと|もう|すでに)?(?:(?:私|自分|わたし|僕|俺)[はもが])?', '', match[1])
     # An audience belongs to the stated act of showing a work. Do not
     # transfer this rationale to an unrelated task or treat viewers as speakers.
-    if _WORK_DESTINATION.fullmatch(task) and _AUDIENCE_CONCERN.fullmatch(stem):
+    if (work := _WORK_DESTINATION.fullmatch(task)) and (
+            _AUDIENCE_CONCERN.fullmatch(stem) or work['publication'] and _DISTRIBUTION.fullmatch(stem)):
         # In this complete clause 知らない modifies 人, not the truth of the event.
         return source_context_allows_finite_hints(stem.removeprefix('知らない人に'))
     if explicit_author and _PRESENT_AT_TIME.fullmatch(stem):

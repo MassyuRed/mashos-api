@@ -94,9 +94,10 @@ def _supported_choice(original, current):
     standalone = _semantic_display_sentences({'fields': written_fields}, include_unpunctuated=True)
     actions = set()
     for field, sentences in standalone.items():
+        # Keep a topic or a change of time attached to its reply.
+        if choice_conflicts(original.get(field) or '', action, target=target):
+            return None
         for sentence in sentences:
-            if choice_conflicts(sentence, action, target=target):
-                return None
             if target not in sentence:
                 continue
             # A reasoned decision inside a longer note can contradict the

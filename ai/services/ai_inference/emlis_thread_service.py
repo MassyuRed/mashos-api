@@ -1241,6 +1241,29 @@ def _shared_reaction_before_feeling(memo):
     return any(verb in other for verb in re.findall(r'[一-龥々][ぁ-ん]{0,6}?[ただ]', own[actor.end():]))
 
 
+def _result_beside_feeling(original):
+    """Keep a separate outcome and a standalone reaction in the same new observation."""
+    from cocolon_meaning_experience_engine.natural_reply import _INITIAL_BARE_FEELING
+    from emlis_ai_grounded_observation_plan import _top_level_text
+
+    if (original.get('is_secret') or original.get('emotions') != ['喜び']
+            or original.get('emotion_details') != [dict(type='喜び', strength='strong')]):
+        return False
+    memo = original.get('memo') or ''
+    action = _top_level_text(original.get('memo_action') or '')
+    if (not action or _top_level_text(memo) != memo
+            or not re.search(r'(?:初めて|はじめて)[^。！？\n]{0,60}(?:できた|できました|成功した)(?:[。！!]|$)', action)):
+        return False
+    lines = [s.strip() for s in re.split(r'[。！？\n]+', memo) if s.strip()]
+    if len(lines) != 2:
+        return False
+    reactions = [s for s in lines if _INITIAL_BARE_FEELING.fullmatch(s)]
+    # Send both original fields to the existing reader. Do not infer
+    # what caused the reaction, who acted or what the result meant.
+    return (len(reactions) == 1 and bool(re.search('嬉し|うれし', reactions[0]))
+            and any(s != reactions[0] and s.endswith('た') for s in lines))
+
+
 def _split_degree_word(memo):
     # The final と of an adverb is not a scene boundary. Keep the
     # complete diary on a new request and replay old receipts unchanged.
@@ -2453,6 +2476,8 @@ class EmlisThreadService:
                 and len(snapshot['original'].get('emotions') or ()) == 1
                 and not _split_degree_word(snapshot['original'].get('memo') or '')
                 and not _shared_reaction_before_feeling(snapshot['original'].get('memo') or '')
+                and not (snapshot['tier'] == 'free' and response_stage == 'FINAL'
+                         and _result_beside_feeling(snapshot['original']))
                 and getattr(self.natural_reply_source, 'model', None) == QWEN_9B_NATURAL_ALIAS):
             initial_follow_version = INITIAL_OBSERVATION_FOLLOW_CONTEXT_VERSION
         # Old follow-ups could rely on an observation already shown to the
