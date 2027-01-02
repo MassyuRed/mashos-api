@@ -1165,9 +1165,13 @@ def _intensity(current, draft):
         # reading, or generalize it to a different part of a longer record.
         from .observation_voice import _joy_event
         event = _joy_event(current)
-        if (event and before.removesuffix('、') in (event['event'] + 'ことが', event['event'] + 'のが')
-                and predicate.replace('嬉し', 'うれし') == 'うれし' + event['tense'] + 'のですね'):
-            return None
+        if event and predicate.replace('嬉し', 'うれし') == 'うれし' + event['tense'] + 'のですね':
+            if before.removesuffix('、') in (event['event'] + 'ことが', event['event'] + 'のが'):
+                return None
+            # receive_joy keeps an activity ending in ができた in its
+            # conjunctive form. Match the full event, including its date.
+            if event['stem'].endswith('ができ') and before == event['event'][:-1] + 'て、':
+                return None
     degree = ''
     if _DEGREE.search(raw):
         # If the writer already supplied a small degree and selected weak,

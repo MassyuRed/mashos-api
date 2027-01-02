@@ -4,7 +4,9 @@ import re
 
 from .cores.analysis.deferred_replies import CHECK_BEFORE_REPLY
 from .cores.analysis.ordinary_choice_evidence import _INVITED_ACTIVITY, _INVITER, _invitation_forms
-from .cores.analysis.paired_requests import multiple_requests, read_request_group, read_requesters, request_group
+from .cores.analysis.paired_requests import (
+    multiple_requests, read_request_group, read_requesters, request_group, request_reason,
+)
 from .deep_insight_consultations import _PERSON, _SELF, _TOPIC, _WHY
 from .natural_reply_cognition import source_context_allows_finite_hints
 
@@ -350,13 +352,19 @@ class TaskReply(Decision):
         if self.kind == "依頼への返事":
             return bool(self.task in prompt and verb in prompt and re.search("なぜ|どうして|決め手|理由", prompt))
         if self.requester:
-            return (self.requester + "から" in prompt and
-                    (self.task in prompt or self.requester + "からの依頼" in prompt) and verb in prompt)
+            # Both particles can name the requester ("同僚に頼まれた"
+            # and "同僚から頼まれた"). An addressee alone is not enough.
+            if self.requester + "から" in prompt:
+                return (self.task in prompt or self.requester + "からの依頼" in prompt) and verb in prompt
+            return (verb in prompt and self.task in prompt and bool(re.search(
+                rf"{re.escape(self.requester)}に(?:{re.escape(self.task)}を)?(?:頼まれ|依頼され)", prompt)))
         return bool(re.search(rf"{re.escape(self.task)}(?:を|は|だけは?)、?{verb}", prompt))
 
     def sibling_status(self, text):
         if not source_context_allows_finite_hints(text):
             return "quote_unbound"
+        if self.kind == "依頼者ごとの返事" and self == unexplained_request("。".join(self.context), text):
+            return None
         for clause in text.strip().removesuffix("。").split("。"):
             if self.requester and re.search(r"依頼|頼まれ|お願いされ|断っ|断り|引き受け|理由|から(?:だ|です)?$", clause):
                 # A second field naming only the shared task may concern either requester.
@@ -482,6 +490,27 @@ def _same_work_replies(text):
         replies.append(TaskReply(line, act.group(), question, "依頼者ごとの返事", lines, decision.reason,
                                  task, "", (), who, previous_question=previous))
     return tuple(replies)
+
+
+def unexplained_request(text, other):
+    """A complete reason in the other field can close just one of two requests."""
+    if not source_context_allows_finite_hints(other):
+        return None
+    replies = _same_work_replies(text)
+    if len(replies) != 2 or any(item.reason for item in replies):
+        return None
+    shared = replies[0].task == replies[1].task
+    for explained, remaining in (replies, replies[::-1]):
+        who = rf"(?:{re.escape(explained.requester)}(?:から|に)(?:頼まれた|依頼された))"
+        # A task name can stand alone only when it selects a unique request.
+        subject = who if shared else who + "?"
+        act = "断った" if explained.act.startswith("断") else "引き受けた"
+        cause = re.fullmatch(
+            rf"{subject}{re.escape(explained.task)}を{act}(?:のは|理由は)、?"
+            r"([^。、]{2,40})から(?:です|だ)?。?", other.strip())
+        if cause and request_reason(cause[1]):
+            return remaining
+    return None
 
 
 def display_check(task, checked):

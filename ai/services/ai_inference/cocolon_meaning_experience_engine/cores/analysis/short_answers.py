@@ -477,7 +477,7 @@ def reason_question_ids(owner, snapshot):
 
 def verified_targets(owner, snapshot, material):
     """Join the two existing owner-scoped RPCs, rejecting stale IDs, versions and spans."""
-    from ...deep_insight_decisions import separate_replies
+    from ...deep_insight_decisions import separate_replies, unexplained_request
     from ...deep_insight_question import (
         _bind_anchor, _effective_decision, _normal, _record_target_scope, _source, _text_key,
     )
@@ -533,9 +533,11 @@ def verified_targets(owner, snapshot, material):
         if q['question_key'] != identity('deep-insight-target', 'records', scope, 'REASON', None):
             continue
         if other:
-            # Never use a second field as a source of unasked motives. Allow
-            # only a neutral background or the exact request answered here.
-            if not _BACKGROUND.fullmatch(other):
+            # The other field must not supply a motive for this reply. If
+            # it names a different request, recheck the same pair used at issue.
+            distinct = (reply and reply.kind == '依頼者ごとの返事'
+                        and reply == unexplained_request(text, other))
+            if not distinct and not _BACKGROUND.fullmatch(other):
                 event = _SINGLE.fullmatch(other.removesuffix('。')) if other_key == 'thought' else None
                 decision = _PERSONAL_REPLY.fullmatch(text.removesuffix('。'))
                 if not event or event['also'] or not decision or event['task'] != decision['task']:
