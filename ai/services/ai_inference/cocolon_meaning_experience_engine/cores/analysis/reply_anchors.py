@@ -5,6 +5,7 @@ from itertools import combinations
 import json
 import re
 
+from . import reason_before_reply
 from . import semantic_admission as core
 from .acceptance_reasons import _CIRCUMSTANCE, _TIME_REASON
 from .invitation_decisions import _CALENDAR_TOPIC, _DAY_PART, _RELATIVE
@@ -76,10 +77,21 @@ def selection_messages(parent, messages):
     count = len(records)
     system = _TARGET
     independent = reasoned_replies(parent)
+    if independent and any(f.get('stated_cause') or f.get('audience_context') for _, f, *_ in independent):
+        # For separate sentences, distinguish the request from the
+        # final sentence. With a single sentence and appended events
+        # keep the ordinary event-aware guide.
+        separate_sentences = all(f.get('stated_cause') and '。' in f['text'][:start]
+                                 for _, f, _, start, *_ in independent)
+        if len(independent) == count or separate_sentences:
+            guide = reason_before_reply.instructions(records, independent, data['fields'])
+        else:
+            guide = _single_passage_plan(records, independent)
+        return [dict(messages[0], content=guide), messages[1]]
     # If the leaf also contains an ordinary event about the same object,
     # keep the event-aware instructions below. Otherwise, a location
     # mentioning the work can take the place of the author's response.
-    if independent and any(f.get('related_context') or f.get('action_context') or f.get('direct_errand')
+    if independent and any(f.get('timing_context') or f.get('related_context') or f.get('action_context') or f.get('direct_errand')
                            or (count == len(independent) and _AUTHOR_EXHIBIT.fullmatch(opening[1]))
                            for _, f, opening, *_ in independent):
         return [dict(messages[0], content=_single_passage_plan(records, independent)), messages[1]]
@@ -1315,7 +1327,7 @@ _SPOKEN_ACCEPT = re.compile(rf'(?:(?P<cause>[一-龥々ぁ-んァ-ヶー、]{{2,
 _ADJACENT_REPLY = re.compile(
     r'(?P<request>(?P<who>[一-龥々ぁ-んァ-ヶー]{1,18}?)(?P<particle>に|から)、?'
     r'(?P<open>「)?(?P<task>[一-龥々ぁ-んァ-ヶー]{2,38}?)(?(open)」)'
-    r'(?P<ending>を頼まれ[たて]|(?:と|って)(?:頼まれ[たて]|言われた|'
+    r'(?P<ending>(?:を|ように?)頼まれ[たて]|(?:と|って)(?:頼まれ[たて]|言われた|'
     r'(?:電話|連絡|メール)が(?:来た|あった))))(?P<link>。|(?:けど|けれど|が|ので)?、|(?=「))'
     r'(?P<answer>[一-龥々ぁ-んァ-ヶー、]{0,60}?(?:引き受けた|断った|お断りした|と返事を?した|'
     rf'{_SPOKEN_YES}))(?:。(?P<postscript>[一-龥々ぁ-んァ-ヶー、]{{2,60}}))?。?')
@@ -1391,7 +1403,7 @@ def _request_phrase(match):
     """Separate an incoming verb phrase from the author's outgoing reply."""
     who, task, ending = match['who'], match['task'], match['ending']
     named = _REQUESTER.fullmatch(who) or re.fullmatch(r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏|ちゃん)', who)
-    if not named:
+    if not named or ending.startswith('よう'):
         return
     if _AUTHOR_EXHIBIT.fullmatch(task):
         return (not match['open'] and ending.startswith(('と頼まれ', 'って頼まれ'))
@@ -1759,6 +1771,80 @@ def _checked_exchange(parts):
     return field, (who, task, len(request)), len(request) + len(context) + 2, False, accepted
 
 
+# A conditional in the thought field can explain how much time the
+# writer would have. It cannot establish an answer in the action field.
+_CLOCK = r'(?:午前|午後)?[一二三四五六七八九十]{1,3}時(?:半|[一二三四五六七八九十]{1,3}分)?'
+_BOUNDARY = rf'(?:{_CLOCK}|開場|開演|開始|開店|閉店|集合|出発|出勤|退勤|終演|終了|休憩|本番)'
+_DUTY_TIME = re.compile(
+    rf'(?:{_BOUNDARY}に[一-龥々]{{1,3}}[ぁ-ん]{{0,3}}[れせけげ]ば、'
+    rf'{_BOUNDARY}(?:の[一-龥々ァ-ヶー]{{1,8}}[いえせわ]{{0,2}})?までに(?:余裕で|十分)?(?:戻れる|行ける|帰れる|着ける|間に合う)|'
+    rf'{_BOUNDARY}から{_BOUNDARY}まで、(?:私|僕|わたし)[もはが](?:[一-龥々ァ-ヶー]{{1,8}}で)?'
+    r'(?:[一-龥々ァ-ヶー]{1,8}[いきしえり]?[との]){0,3}(?:準備|用事|仕事|練習|約束|予定|出番)がある|'
+    r'(?:出番|仕事|担当|当番|予定|作業)が(?:最初の|最後の)?[一二三四五六七八九十]+(?:曲|回|時間|分|日|件)だけで、'
+    rf'{_BOUNDARY}(?:の頃)?には(?:もう)?(?:手が空い(?:てい?る|た)|時間がある|空い(?:てい?る|た)))(?:から|ので)。?')
+_INDIRECT_DUTY = re.compile(
+    rf'(?:(?:[一-龥々ァ-ヶー]{{1,10}}当日|当日|{_DAY})の{_DAY_PART}に|{_BOUNDARY}に)?'
+    r'[一-龥々ァ-ヶー]{1,10}(?:の[一-龥々ァ-ヶー]{1,10})?を[一-龥々]{1,6}[ぁ-ん]{0,2}[るくすむつぐぶぬう]')
+
+# Quantity notes can describe a surplus, a limit, or an intended use.
+# They are displayed as context, not as a reason or as a completed act.
+_COUNT = r'(?:[一二三四五六七八九十数]+(?:つ|本|枚|個|袋|箱|部|冊|人|束|列)|(?:ひと|ふた|みっ|よっ)つ)'
+_TRANSFER = re.compile(
+    rf'(?P<object>[一-龥々ァ-ヶー]{{1,10}}(?:の[一-龥々ァ-ヶー]{{1,10}})?)を(?:少し|{_COUNT})?'
+    rf'(?:(?:分けて|譲って|貸して|くれ)(?:ほしい|欲しい)?|欲しい|ほしい)')
+_STOCK = re.compile(
+    rf'(?:うち|家|自分|手元)(?:で|に)(?:来年|来月|来週|明日|今度)?(?:使う|食べる|まく|植える|配る)分を'
+    rf'(?:よけ|取っ|残し)ても、(?:まだ)?[一-龥々ァ-ヶー]{{0,6}}{_COUNT}分は(?:余っ|残っ)てい?る。'
+    r'これなら(?:分けられる|譲れる|貸せる|渡せる)(?:な|ね)?。?|'
+    rf'(?:今|手元に)あるのは、(?:うち|家|自分)の[一-龥々ァ-ヶー]{{1,10}}(?:{_COUNT})?に'
+    r'(?:使う|敷く|入れる|植える|配る)分で(?:ちょうど)?(?:おしまい|終わり|全部|精一杯)。?|'
+    rf'(?:うち|家|自分)の[一-龥々ァ-ヶー]{{1,8}}(?:の(?:空いた|残りの)?{_COUNT})?に'
+    rf'(?:全部|すべて)(?:使う|植える|入れる|配る)(?:予定|つもり)で、'
+    rf'余分な(?P<item>[一-龥々ァ-ヶー]{{1,10}})は{_COUNT}もない。?')
+
+
+def _availability_reply(match, event, memo):
+    """Attach the note without promoting an intention to an actual answer."""
+    task, who, line = match['task'], match['who'], match['answer']
+    note, ending = memo['text'], match['ending']
+    if (match['postscript'] or match['open'] or not (
+            _SELF_REPLY.fullmatch(line) or re.fullmatch(r'(?:ごめんね?|すみません)と断った', line))
+            or any(_qualifies_account(t) or _UNCERTAIN.search(t) or _DISAVOWAL.search(t)
+                   or _UNCERTAIN_CONTEXT.search(t) for t in (note, event['text']))
+            or _UNSETTLED_REPLY.search(note) or re.search(_SPEAKER, task + note)):
+        return
+    speaker = _REQUESTER.fullmatch(who) or re.fullmatch(
+        r'(?:[一-龥々ァ-ヶー]{1,6}仲間の)?[一-龥々ァ-ヶー]{1,6}(?:さん|先生|くん|君|氏|ちゃん)', who)
+    if not speaker or ending.endswith('て') != (match['link'] == '、'):
+        return
+    context = dict(field=memo['field'], quote=note)
+    field = dict(event, decision_end=len(event['text']), answer_word=line)
+    if _DUTY_TIME.fullmatch(note) and source_context_allows_finite_hints(note):
+        # A conditional about *answering* can propose the opposite
+        # decision. Do not treat it as an independent scheduling fact.
+        if re.search(r'断[るれらろり]|答え|返[答事]|承諾|受諾|拒否|保留|辞退|中止|取消|仮定|無関係', note):
+            return
+        if ending.startswith('よう'):
+            if not _INDIRECT_DUTY.fullmatch(task) or _UNSETTLED_REPLY.search(task):
+                return
+            field['indirect_request'] = ending.partition('頼まれ')[0]
+        elif not _request_phrase(match):
+            return
+        field.update(timing_context=True, separate_reason=context, reported_request=not ending.startswith('を'))
+    elif (transfer := _TRANSFER.fullmatch(task)) and (quantity := _STOCK.fullmatch(note)):
+        if not (ending.endswith(('頼まれた', '頼まれて')) and not ending.startswith(('を', 'よう'))
+                or match['particle'] == 'から' and 'が' in ending and task.endswith(('ほしい', '欲しい'))):
+            return
+        if quantity['item'] and quantity['item'] != transfer['object'].split('の')[-1]:
+            return
+        field.update(related_context=context, reported_request=True)
+    else:
+        return
+    accepted = _actual(line, task, independent=True)
+    if accepted is not None:
+        return field, (who, task, match.end('request')), match.start('answer'), False, accepted
+
+
 def _adjacent_decision(fields):
     """Bind a direct passive request to exactly one completed response.
 
@@ -1775,6 +1861,8 @@ def _adjacent_decision(fields):
         return _checked_exchange(parts)
     if not match or _UNCERTAIN.search(event['text']) or _DISAVOWAL.search(event['text']):
         return
+    if 'memo_action' in parts and (entry := _availability_reply(match, event, parts['memo'])):
+        return entry
     request, line = match['request'], match['answer']
     if not _request_phrase(match):
         return
@@ -1955,6 +2043,14 @@ def _direct_errand(fields):
     return source, (who, task, match.end('request')), match.start('answer'), False, agreed
 
 
+def _mentions_object(item, task):
+    # A calendar modifier cannot identify the object of a separate
+    # event. Keep other occurrences, even a second 月 in the same task.
+    if item == '月':
+        task = re.sub(r'(?:今|来|再来|先|翌|毎|[一二三四五六七八九十]+)月(?=の|に|まで|中|末|初)', '', task)
+    return item in task
+
+
 def _independent_rows(data, *, allow_single=False, context=None):
     groups = defaultdict(list)
     for f in data['fields']:
@@ -1969,6 +2065,7 @@ def _independent_rows(data, *, allow_single=False, context=None):
             skipped.append(unrelated)
             continue
         adjacent = _adjacent_decision(fields) or _contextual_decision(fields) or _direct_errand(fields)
+        adjacent = adjacent or reason_before_reply.decision(fields) or reason_before_reply.audience_response(fields)
         if adjacent:
             rows.append((number, *adjacent))
             continue
@@ -2008,11 +2105,11 @@ def _independent_rows(data, *, allow_single=False, context=None):
         # neither add an axis nor supply the reason for either reply.
         for number, fields in groups.items():
             event = _simple_event(fields)
-            if not event or any(event['object'] in task for task in tasks):
+            if not event or any(_mentions_object(event['object'], task) for task in tasks):
                 context.append(number)
         if not 2 <= len(context) <= SHORT_REPLY_HISTORY:
             return
-    elif any(e['object'] in row[2][1] for e in other for row in rows):
+    elif any(_mentions_object(e['object'], row[2][1]) for e in other for row in rows):
         # A short history is submitted in full. For three clearly
         # attributed replies, allow a separate completed event even
         # when its object also occurs in the name of a request.
@@ -2030,11 +2127,20 @@ def independent_entry(row, reply):
     request = asking['quote'].removesuffix('。')
     if field.get('checked_context') and '「' in request:
         task = request.partition('「')[2].partition('」')[0]
-    if field.get('direct_errand'):
+    if field.get('audience_context'):
+        title = f'「{task}」という依頼'
+        asked = f'{who}からの依頼を'
+    elif field.get('stated_cause'):
+        title = request + 'とき' if request.endswith('頼まれた') else f'{who}から「{task}」という依頼'
+        asked = 'この依頼を'
+    elif field.get('direct_errand'):
         # The phrase before に may also be a time or place. Preserve
         # it literally, including its particle. Do not invent a sender.
         title = f'{request}たとき'
         asked = 'この依頼を'
+    elif indirect := field.get('indirect_request'):
+        title = f'{task}{indirect}頼まれたとき'
+        asked = f'{who}からの依頼を'
     elif field.get('related_context') or field.get('action_context'):
         title = f'「{task}」という依頼'
         asked = f'{who}からの依頼を'
@@ -2072,12 +2178,21 @@ def independent_entry(row, reply):
                     comparison=False, recorded_reply_context=True, paired_summary=True, separate_reason=True,
                     connection=('SHARED_MEANING', '返事とその理由'))
     situation = line
+    if context := field.get('audience_context'):
+        if not line.startswith(context):
+            request += '。' + context
+            asking = dict(field=field['field'], quote=request)
+        situation = context
     if context := field.get('checked_context'):
         request += '。' + context
         asking = dict(field=field['field'], quote=request)
         situation = context
     visible = dict(scope='in_this_record', title=title, criterion=criterion,
                    description=criterion + f'そのときの事情を「{situation}」と書いています。')
+    if field.get('audience_context'):
+        visible['description'] = criterion + f'そのときの記録には「{situation}」とあります。'
+    if field.get('stated_cause'):
+        visible['description'] = criterion + f"理由を「{field['stated_cause']}」と書いています。"
     if field.get('action_context') or _AUTHOR_EXHIBIT.fullmatch(task):
         # Keep the full statement on the graph. In the summary, quote
         # the explanatory clause once, without repeating the outcome.
@@ -2514,6 +2629,13 @@ def verified(parent, receipt, review, *, additional=None):
             # The model must point to the complete outgoing answer. The
             # circumstance or the follow-up action alone cannot witness it.
             if quote.rstrip(_END) != inside or _quoted_outcome(inside, opening[1]) is not accepted:
+                return
+        elif field.get('audience_context'):
+            if quote.rstrip(_END) != inside or not inside.endswith(field['answer_word']):
+                return
+        elif field.get('stated_cause'):
+            if (quote.rstrip(_END) != inside or reason_before_reply.outcome(inside, opening[1]) !=
+                    (field['stated_cause'], field['answer_word'], accepted)):
                 return
         elif _actual(quote, opening[1], independent=bool(independent)) is not accepted:
             return

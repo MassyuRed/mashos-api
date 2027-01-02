@@ -44,12 +44,13 @@ _GENERAL_TOPIC = re.compile(
     r'仕事|担当|判断|理由|予定|決定|訂正|変更|修正)')
 _DRAFT = r'(?:書(?:いた|きました)|(?:下書き(?:(?:に|として)保存)?|用意|作成)(?:した|しました))'
 _NOT_SENT = r'(?:(?:送っ|送信し|出し)て(?:は)?(?:い?ない|い?ません)|未送信(?:です|だ)?)'
+_UNSENT_DRAFT = rf'{_DRAFT}(?:だけ(?:です|だ)?|(?:が|けど|けれども?)[、，, ]*(?:まだ)?{_NOT_SENT})'
 _PENDING_RESPONSE = re.compile(
     rf'(?:私の|[こそ]の(?:件|依頼|頼み|仕事|お願い)(?:へ)?の)?{_RESPONSE}'
     rf'(?:(?:は|を)?[、，, ]*(?:{_NOW})?(?:まだ)?保留(?:中(?:です|だ)?|です|だ|に?して(?:い?る|います))?|'
     rf'[はをも]?[、，, ]*(?:{_NOW})?(?:まだ)?(?:し|出し|送っ)て(?:い?ない|い?ません)|'
     rf'は[、，, ]*(?:{_NOW})?(?:まだ)?(?:下書き(?:のまま)?|未送信)(?:です|だ)?|'
-    rf'[はを]?{_DRAFT}(?:だけ(?:です|だ)?|(?:が|けど|けれども?)[、，, ]*(?:まだ)?{_NOT_SENT})|'
+    rf'[はを]?{_UNSENT_DRAFT}|'
     rf'は[、，, ]*(?:{_NOW})?まだ(?:です|な)?|(?:を?するの)?は[、，, ]*これから(?:です|だ)?)')
 _EMPHATIC_NO_REPLY = re.compile(r'(?:返事|返答)(?:すら|さえ)(?:まだ)?して(?:い?ない|い?ません)')
 _NO_ANSWER = re.compile(r'まだ何も答えて(?:い?ない(?:です)?|い?ません)')
@@ -65,6 +66,43 @@ _FUTURE_RESPONSE = re.compile(
 _HYPOTHETICAL = re.compile(
     r'(?:(?:のは|というのは|と書いたのは)(?:あくまで)?(?:仮の話|もしもの話|例え話|たとえ話|例文)|'
     r'らという(?:仮の)?話)(?:です|だ|でした|だった)?')
+_REPLY_WORDS = {
+    '引き受けた': re.compile(r'引き受け(?:る|た|ます|ました)|お引き受けし(?:た|ます|ました)'),
+    '断った': re.compile(r'断(?:る|った|ります|りました)|お断りし(?:た|ます|ました)'),
+}
+_RETRACTION = re.compile(
+    r'[、，, ]*(?:(?:あくまで|単なる|ただの)?(?:私の)?'
+    r'(?:予想|推測|憶測|思い込み|勘違い|誤り|間違い)(?:です|だ|でした|だった)|訂正します|取り消します)')
+
+
+def _disputed_message(text, action, target):
+    """Only a correction about this particular reply can disown it."""
+    if closing := {'「': '」', '『': '』'}.get(text[:1]):
+        from .emlis_answer_update import _WITHDRAWAL
+        statement, stop, tail = text[1:].partition(closing)
+        statement = _CHOICE_SELF_ACTOR.sub('', statement.removesuffix('。'))
+        if target:
+            statement = statement.removeprefix(target + 'を')
+        if not stop or not _REPLY_WORDS[action].fullmatch(statement):
+            return False
+        if _WITHDRAWAL.fullmatch(text) or (tail.startswith('は') and _RETRACTION.fullmatch(tail[1:])):
+            return True
+    elif words := _REPLY_WORDS[action].match(text):
+        tail = text[words.end():]
+    else:
+        return False
+    # 引き受けたのは間違いでした can be regret about a real decision.
+    # Require a correction of the statement, not a view of the choice.
+    if not (marker := re.match(r'と|って', tail)):
+        return False
+    after = tail[marker.end():]
+    if report := re.match(r'(?:いう|書いた)のは', after):
+        return bool(_RETRACTION.fullmatch(after[report.end():]))
+    if _DIFFERENT_RESPONDER.fullmatch(after):
+        return True
+    # Merely quoting what was written does not prove it was unsent.
+    return bool((after.startswith('下書き') or re.search(_NOT_SENT, after))
+                and re.fullmatch(_UNSENT_DRAFT, after))
 
 
 def _unconfirmed_reply(text, target, action):
@@ -99,11 +137,7 @@ def _unconfirmed_reply(text, target, action):
     message = text.removeprefix('これから')
     if _FUTURE_RESPONSE.fullmatch(message.removeprefix(future + 'と')):
         return True
-    for form in (action, future):
-        if text.startswith(form + 'と'):
-            text = text[len(form) + 1:]
-            break
-    return bool(_DIFFERENT_RESPONDER.fullmatch(text))
+    return bool(_DIFFERENT_RESPONDER.fullmatch(text)) or _disputed_message(text, action, target)
 
 
 def _opposite_actions(action):
@@ -154,7 +188,7 @@ def _separate_heading(heading, target):
     return True
 
 
-def _reply_scope(answer, sentence, spans, text, target):
+def _reply_scope(previous, text, target):
     """Bind a topic only to its own clause or the immediately following sentence."""
     # An explicit task in the reply overrides a different heading. Do not
     # promote a person or a date to a task when removing an inline heading.
@@ -166,16 +200,31 @@ def _reply_scope(answer, sentence, spans, text, target):
                               and target not in inline[1] and not _separate_heading(inline[1], target)):
             return body
         return text
-    if target not in text:
-        # Admitted sentences are unique. Check the original gap too: the
-        # sentence reader can omit duplicates or enclosed prose.
-        prefix = answer[:answer.index(sentence)].rstrip()
-        if prefix.endswith('。'):
-            previous = re.split(r'[。！？!?\r\n]', prefix[:-1])[-1].strip() + '。'
-            if previous in spans and (topic := _REQUEST_TOPIC.fullmatch(previous)):
-                if _separate_heading(topic[1], target):
-                    return None
+    if target not in text and (topic := _REQUEST_TOPIC.fullmatch(previous)):
+        if _separate_heading(topic[1], target):
+            return None
     return text
+
+
+def _reply_occurrences(answer, spans):
+    # A map quotation needs a unique location. For a veto, the same
+    # correction under two different headings matters at both locations.
+    # Split only plain fields. Never detach words inside reported speech.
+    if not re.search(r'[「」『』]', answer):
+        previous = ''
+        for part in re.split(r'(?<=[。！？!?])(?![。！？!?])|[\r\n]', answer):
+            sentence = part.strip()
+            if not sentence:
+                continue
+            if sentence in spans or sentence in _semantic_display_sentences(
+                    {'fields': [dict(field='memo', text=sentence)]}, include_unpunctuated=True).get('memo', ()):
+                yield previous, sentence
+            previous = sentence
+        return
+    for sentence in spans:
+        prefix = answer[:answer.index(sentence)].rstrip()
+        previous = re.split(r'[。！？!?\r\n]', prefix[:-1])[-1].strip() + '。' if prefix.endswith('。') else ''
+        yield previous if previous in spans else '', sentence
 
 
 def choice_conflicts(answer, action, *, target=None, question_answer=False):
@@ -195,11 +244,13 @@ def choice_conflicts(answer, action, *, target=None, question_answer=False):
     first, last = first + stop, last.strip()
     paired = len(spans) == 2 and first in spans and last in spans
     reply = action in ('引き受けた', '断った')
-    for sentence in spans:
+    occurrences = (_reply_occurrences(answer, spans) if reply and target and 'memo' in sentences
+                   else (('', sentence) for sentence in spans))
+    for previous, sentence in occurrences:
         text = _ANSWER_PREFACE.sub('', sentence.strip().rstrip('。．.!！'))
         earlier = sentence.lstrip().startswith(_EARLIER)
         if reply and target and not earlier:
-            text = _reply_scope(answer, sentence, spans, text, target)
+            text = _reply_scope(previous, text, target)
             if text is None:
                 continue
         # The から of これから is temporal, not a reason ending.

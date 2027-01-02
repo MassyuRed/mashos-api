@@ -226,3 +226,123 @@ def test_finder_is_not_the_one_looking(single):
     assert not cue(event.replace('見た。', '見たかった。'))
     assert not cue(event.replace('で見た。', 'で父が見た。'))
     assert not cue(event.replace('妹が', '妹が見た話。姉が'))
+
+
+def test_resume_requires_a_previous_part_and_a_completed_current_action():
+    note = '謎の答えが表紙にあったなんて。こういう仕掛け、うれしい。'
+    current = '読みかけの探偵小説を最後まで読んで、表紙を眺めた。'
+    before = '探偵小説を途中まで読んだ。'
+    def prompt(event=current, action=before, **changes):
+        return guide(*context(note, event, 'medium', previous='運転手が気になる。', action=action, **changes)) or ''
+    assert '以前' in prompt() and '探偵小説' not in prompt()
+    assert not prompt(single=True)
+    assert not prompt(same_day=True)
+    assert not prompt(action='妹が' + before)
+    assert not prompt(action='アキが' + before)
+    assert not prompt(event='もし' + current)
+    assert not prompt(action=before.replace('探偵小説', '画集'))
+    assert not prompt(event=current.replace('読んで、', '読みたくて、'))
+    assert not prompt(event=current.replace('読んで、', '朗読して、'))
+    assert not prompt(event='別の' + current)
+
+
+def test_a_matching_occasion_is_not_enough_to_quote_an_earlier_plan():
+    note = '昼休みに十分だけまた聴けたのが少しうれしい。'
+    current = '先月の配信の続きを聴いた。司会が挨拶したところで席に戻った。'
+    before = '対談番組の先月分を半分まで聴いた。'
+    thought = '続きは昼休みにとっておこう。'
+    def prompt(event=current, previous=thought, action=before, **changes):
+        return guide(*context(note, event, previous=previous, action=action, **changes)) or ''
+    assert '続き' in prompt() and '昼休み' not in prompt()
+    assert not prompt(single=True)
+    assert not prompt(same_day=True)
+    assert not prompt(previous=thought.replace('昼休み', '夕食後'))
+    assert not prompt(previous='友達が' + thought)
+    assert not prompt(action=before.replace('先月分', '先週分'))
+    assert not prompt(action=before.replace('聴いた', '聴きたい'))
+    assert not prompt(event=current.replace('続きを', '冒頭を'))
+    assert not prompt(event='先生が' + current)
+    assert not prompt(event=current.replace('聴いた', '聴いたらしい'))
+
+
+@pytest.mark.parametrize('single', [True, False])
+def test_a_small_discovery_and_a_prior_sighting_are_separate(single):
+    note = '小さい方にも青い点がある。大きい方と同じだ。気づいたら少し嬉しくなった。'
+    event = '窓からアゲハを見た。'
+    def prompt(memo=note, previous='アゲハの黄色い羽がきれい。', **changes):
+        return guide(*context(memo, event, previous=previous, action='花壇の前で写真を撮った。',
+                              single=single, **changes)) or ''
+    assert '発見' in prompt() and ('以前' in prompt()) != single
+    assert not prompt(memo=note.replace('嬉しくなった', '嬉しくなかった'))
+    assert not prompt(memo=note.replace('同じ', '違う'))
+    assert not prompt(memo='妹が' + note)
+    if not single:
+        assert not prompt(previous='窓から小鳥が見えた。')
+        assert not prompt(same_day=True)
+
+
+def test_noting_a_detail_for_another_attempt_requires_shared_material():
+    note = '今日は泡が細かくなった。もう一度できたのがうれしい。'
+    event = '前と同じ温度で豆乳を泡立てた。'
+    before = '豆乳の温度をメモした。'
+    def prompt(action=before, **changes):
+        return guide(*context(note, event, 'medium', previous='このくらいかな。', action=action, **changes)) or ''
+    assert '以前の行動' in prompt() and '豆乳' not in prompt()
+    assert not prompt(single=True)
+    assert not prompt(same_day=True)
+    assert '以前の行動' not in prompt(action='電車の出発時刻をメモした。')
+    assert '以前の行動' not in prompt(action='豆乳を用意した。')
+
+
+@pytest.mark.parametrize('single', [True, False])
+def test_replaying_a_sync_point_keeps_the_actual_action(single):
+    note = '二人の足がぴったり同時に止まった。何度やっても自分だけ遅れてた。やった！'
+    event = 'ダンスの動画をもう一度見た。'
+    def prompt(memo=note, action=event):
+        return guide(*context(memo, action, 'strong', single=single)) or ''
+    assert '動詞' in prompt() and 'ダンス' not in prompt()
+    assert '動詞' not in prompt(memo=note.replace('自分だけ', '先生だけ'))
+    assert '動詞' not in prompt(action=event.replace('見た', '見たい'))
+    assert '動詞' not in prompt(memo=note.replace('止まった', '止まらなかった'))
+    assert '動詞' not in prompt(action='ミサが' + event)
+
+
+@pytest.mark.parametrize('form', ['「{}」', '『{}』'])
+def test_unsolicited_comment_preserves_speaker_and_concealed_detail(form):
+    event = '誰を描いたかは伏せて、妹に水彩画を見せた。'
+    note = form.format('これ、おじいちゃんだ') + 'って妹のほうから言ってくれたのがうれしかった。'
+    def prompt(memo=note, action=event, prior='家族の水彩画、ようやく自分で仕上げた。', **changes):
+        return guide(*context(memo, action, 'medium', previous=prior, action='水彩画を額に入れた。', **changes)) or ''
+    assert '以前' in prompt() and '明かさなかった' in prompt() and '水彩画' not in prompt()
+    assert '以前' not in prompt(single=True) and '明かさなかった' in prompt(single=True)
+    assert not prompt(prior='父が水彩画を作った。')
+    assert not prompt(prior='家族の油絵を仕上げた。')
+    assert not prompt(action=event.replace('妹に', '弟に'))
+    assert not prompt(memo=note.replace('これ', '命令'))
+    assert not prompt(memo=note.replace('うれしかった', 'うれしくなかった'))
+    assert not prompt(memo=note.replace('って妹', 'って私'))
+    assert not prompt(memo=note[1:])
+    assert not prompt(same_day=True)
+
+
+def test_good_is_not_a_reason_or_an_intensifier():
+    note = '散歩の途中でちょっといいことがあった。'
+    event = '川沿いの道を歩いた。'
+    def prompt(memo=note, **changes):
+        return guide(*context(memo, event, single=True, **changes)) or ''
+    assert '行動欄、カテゴリ' in prompt() and '川沿い' not in prompt()
+    assert not prompt(note.replace('あった', 'あったらいいな'))
+    assert not prompt('妹が' + note)
+    assert not prompt(strength='strong')
+
+
+def test_a_small_appraisal_preserves_the_amount_without_an_invented_history():
+    note = '焼いたクッキー、ひとりにちょうど三枚。こういうのちょっといいな。'
+    event = '三枚ずつ袋に入れた。'
+    def prompt(memo=note, action=event, **changes):
+        return guide(*context(memo, action, single=True, **changes)) or ''
+    assert 'ちょっといいですね' in prompt() and 'クッキー' not in prompt()
+    assert not prompt(note.replace('ちょうど三枚', '一枚足りない'))
+    assert not prompt(note.replace('ちょっといいな', 'ちょっといいなって妹が言った'))
+    assert not prompt(action='もし三枚ずつ配れたら。')
+    assert not prompt(strength='strong')
