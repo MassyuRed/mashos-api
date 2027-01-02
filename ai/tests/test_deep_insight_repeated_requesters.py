@@ -20,8 +20,15 @@ _WHY = f'雨がやんだから、{_FIRST}。'
 _QUESTION = '弟から犬の散歩を頼まれたとき、断ったのはなぜですか？'
 
 
+_WATER = '祖母から花の水やりを頼まれた。私は祖母の花の水やりを断った。祖父からも花の水やりを頼まれた。私は祖父の花の水やりを引き受けた。'
+_BUSY = '祖母の花の水やりは、部活と重なったので断った。'
+
+
 @pytest.mark.parametrize('field', ['thought', 'action'])
 @pytest.mark.parametrize('text,reason,selected,requester,task,act', [
+    (_WATER, _BUSY, '私は祖父の花の水やりを引き受けた', '祖父', '花の水やり', '引き受けた'),
+    (_WATER.replace('花の水やり', '皿洗い'), '私が祖父の皿洗いを引き受けたのは、時間があったから。',
+     '私は祖母の皿洗いを断った', '祖母', '皿洗い', '断った'),
     (_TEXT, _WHY, _LAST, '弟', '犬の散歩', '断った'),
     ('石原さんから朗読会の受付を頼まれた。石原さんの依頼を引き受けた。藤田さんからも朗読会の受付を頼まれた。藤田さんの依頼は断った。',
      '藤田さんに頼まれた朗読会の受付は、旅行と重なったので断った。', '石原さんの依頼を引き受けた', '石原さん', '朗読会の受付', '引き受けた'),
@@ -50,7 +57,19 @@ def test_request_and_personal_reply_bound_across_sentences(field, text, reason, 
     assert run(packet, plan, reading={'判定': '不明'})[0].candidate is None
 
 
+@pytest.mark.parametrize('quote', ['祖母の花の水やりは', '祖母の花の水やり', '部活と重なったので断った'])
+def test_topic_is_not_a_second_decision_in_a_complete_explanation(quote):
+    packet = material(source(_WATER, action=_BUSY))
+    assert run(packet, ask(source='r1.action', quote=quote))[0].candidate is None
+
+
 @pytest.mark.parametrize('text,reason', [
+    (_WATER.replace('祖父の花の水やり', '祖父の分'), _BUSY),
+    (_WATER.replace('私は祖父', '私は祖母'), _BUSY),
+    (_WATER.replace('私は祖父', '兄は祖父'), _BUSY),
+    (_WATER.replace('祖父の花', '祖父の庭'), _BUSY),
+    (_WATER, _BUSY.replace('花の水やり', '野菜の水やり')),
+    (_WATER.replace('花の水やり', '返事の取り消し'), _BUSY.replace('花の水やり', '返事の取り消し')),
     (_TEXT.replace('姉の犬', '母の犬'), _WHY), (_TEXT.replace('弟にも', '兄にも'), _WHY),
     (_TEXT.replace('私は弟', '妹は弟'), _WHY), (_TEXT.replace('私は弟', '僕は弟'), _WHY),
     (_TEXT.replace('私は姉', '弟は姉'), _WHY), (_TEXT.replace('弟の犬の散歩', '弟の猫の世話'), _WHY),

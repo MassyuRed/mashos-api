@@ -69,3 +69,71 @@ def test_an_explicit_choice_still_has_to_match_the_record_and_the_speaker():
 def test_an_objection_to_an_assessment_stays_in_the_original_note_only(old, after, applies):
     row = dict(memo='当番を断った。', category=['生活'])
     assert select(old + after, record=row) == ([after] if applies else [])
+
+
+@pytest.mark.parametrize('field', ['memo', 'memo_action'])
+@pytest.mark.parametrize('source,rejected,wish,ending', [
+    ('水族館の写真係を引き受けた。', '「入館料が無料だから」は違う。', 'ペンギンが泳ぐところを撮りたかった', 'から。'),
+    ('農園の当番を断った。', '「体力がないから」ではなく、', '飼い猫が初めて外を歩く様子を見たかった', 'んです。'),
+    ('祭りの撮影を引き受けた。', '「機材を使いたかったから」は訂正します。', '祖母が太鼓をたたくところを撮りたかった', 'んです。'),
+    ('上映会の案内を断った。', '「座席が有料だから」は違う。', '飼い犬が水に飛びこむ姿を撮りたかった', 'から。'),
+    ('音楽会の録音を引き受けた。', '「時間があるから」じゃない。', 'いとこが歌をうたうところを録りたかった', 'んだ。'),
+    ('取材を引き受けた。', '「報酬が高いから」は違う。', 'ウサギが跳ねる瞬間を写真に残したかった', 'から。'),
+    ('自治会の当番を断った。', '「時間が足りないから」じゃない。', '弟が弁当を食べるところを見たかった', 'から。'),
+    ('試合の記録係を引き受けた。', '「人数が足りなかったから」は違います。', '息子がゴールを決める瞬間を動画に残したかった', 'んです。'),
+    ('音楽会の手伝いを断った。', '「準備が大変だったから」じゃないよ。', '母がピアノを弾くところを客席から見たかった', 'から。'),
+])
+def test_denied_cost_or_availability_is_not_part_of_the_new_explanation(field, source, rejected, wish, ending):
+    row = {field: source, 'category': ['仕事']}
+    note = rejected + wish + ending
+    assert quoted_reply_revision(row, note) == (source[:-1], wish, wish + ending)
+    assert select(note, record=row) == [wish + ending]
+    assert select(note, record=row, current=dict(row, category=['趣味'])) == []
+    assert select(note, record=row, current=dict(row, **{field: '店番を断った。'})) == []
+    assert select(note + 'やっぱり違います。', record=row) == []
+
+
+@pytest.mark.parametrize('after', [
+    '父が飼い犬の姿を撮りたかったから。', 'いとこが写真を撮りたかったから。',
+    '祖母が太鼓をたたくところを撮りたかったらしいから。', 'ゾウが水浴びするところを見たかったのは兄です。',
+    'リスが餌を食べるところを撮りたかったって父が話していた。', '姉がウサギが跳ねるところを撮りたかったから。',
+    '兄は弟が弁当を食べるところを見たかったから。', '母が外を歩くところを撮りたかったと弟が言ったから。',
+    '飼い犬が水を飲むところを撮りたかったんだって。', '私が歩くところを撮りたかったから。',
+    '祖母が太鼓をたたくところを撮りたかったから断った。', '祖母が太鼓をたたくところを撮りたかった。',
+])
+def test_the_rejected_premise_never_establishes_who_wanted_what(after):
+    row = dict(memo='撮影を引き受けた。', category=['仕事'])
+    note = '「費用が安いから」は違う。' + after
+    assert quoted_reply_revision(row, note) is None
+    assert select(note, record=row) == []
+
+
+@pytest.mark.parametrize('source,edited,match', [
+    ('公園の清掃を引き受けた。', '当番を断った', False),
+    ('学芸会で舞台の袖を手伝ってほしいと言われて断った。', '当番を断った', False),
+    ('公民館の発表会で受付を断った。', '当番を断った', False),
+    ('公民館の発表会で受付を断った。', '受付を断った', True),
+    ('市民マラソンで給水所の当番を引き受けた。', '当番を引き受けた', False),
+    ('市民マラソンで給水所の当番を引き受けた。', '給水所の当番を断った', False),
+    ('市民マラソンで給水所の当番を引き受けました。', '給水所の当番を引き受けた', True),
+    ('公園の清掃を引き受けた。', '公園の案内を引き受けた', False),
+    ('当番を断った。', '農園の当番を断った', False),
+    ('農園の当番を断りました。', '農園の当番を引き受けた', False),
+    ('農園の当番を断りました。', '農園の当番を断った', True),
+    ('公園の清掃を引き受けた。', '公園の清掃を引き受けた', True),
+])
+def test_a_new_explanation_stays_with_the_whole_reply(source, edited, match):
+    row = dict(memo_action=source, category=['仕事'])
+    note = edited + 'のは、時間を作りたかったからです。'
+    assert select(note, record=row) == ([note] if match else [])
+
+
+@pytest.mark.parametrize('note', [
+    '「孫が踊る姿を見たかったから」って言っていたのは母です。',
+    '妹が「父が太鼓を叩く姿を見たかったんです」と言っていた。私の理由とは違います。',
+    '競技に詳しいからじゃないです。弟が最後まで泳ぎ切るところをすぐそばで見たかったんです。',
+    '頼まれたからではなく、友人がここまで走ってくる姿を見たかったんです。',
+])
+def test_an_unresolved_report_or_correction_is_not_reused_wholesale(note):
+    row = dict(memo='公民館の発表会で受付を断った。', category=['仕事'])
+    assert select(note, record=row) == []

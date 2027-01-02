@@ -513,9 +513,14 @@ def _inline_reply(line, *, fragment=False):
 # In adjacent sentences, the possessive alone does not identify who
 # asked for the work. Require the matching request, its writer's own
 # response and the same requester and task in both sentences.
+# A noun formed from a verb can end in kana (水やり, 皿洗い).
+# Only try a broader reading with complete, adjacent request/answer
+# pairs. Keep the full object, including its modifier, in both pairs.
+_NOUN_ACTION = r"[一-鿿々ァ-ヺー]{1,10}(?:[きぎしちびみりい][一-鿿々]{1,6})?(?:[いきぎしちびみりけせめれ]|やり)"
+_NAMED_ACTION = rf"(?:[一-鿿々ァ-ヺー]{{1,10}}の)?{_NOUN_ACTION}"
 _REPEATED_REQUEST = re.compile(
     rf"(?P<before>{_SELF})?(?P<who>{_INLINE_WHO}|甥|姪|従[兄姉弟妹])(?:に|から)(?P<also>も)?"
-    rf"(?P<task>{_INLINE_TASK}|(?:引っ?越しの)?荷造り)を(?P<help>手伝ってほしいと)?(?:頼まれた|依頼された)。"
+    rf"(?P<task>{_INLINE_TASK}|(?:引っ?越しの)?荷造り|(?P<named_action>{_NAMED_ACTION}))を(?P<help>手伝ってほしいと)?(?:頼まれた|依頼された)。"
     rf"(?P<author>{_SELF})?(?P=who)(?:(?:の|(?:から|に)頼まれた)(?P=task)|(?P<short>の依頼|の分))"
     r"(?:を|は)(?P<reply>断った|引き受けた)")
 
@@ -534,6 +539,12 @@ def _explicit_replies(lines):
             m = _REPEATED_REQUEST.fullmatch(lines[offset] + "。" + line)
             if not m or (offset == 0 and m["also"]) or not (m["author"] or m["short"]):
                 return ()
+            if m["named_action"]:
+                # Require literal support for every occurrence of a
+                # previously unseen task. Do not expand の分 or の依頼.
+                if (m["short"] or m["help"]
+                        or re.search(r"断り|取り消し|引き受け|言い直し|振り|ふり|撤回|中止|伝言|延期|保留", m["task"])):
+                    return ()
             authors.update(x.rstrip("はが、") for x in (m["before"], m["author"]) if x)
             if len(authors) > 1:
                 return ()
@@ -904,6 +915,12 @@ def protected(text, quote):
     # A lead-in ending in てから is not a decision. If no complete
     # reply recovered it, never ask "そうした理由" about that fragment.
     if _CHECK_LEAD.fullmatch(quote):
+        return True
+    # A topic fragment (「祖母の花の水やりは」) can hide the explanation
+    # in the rest of the same sentence. Check the entire source field.
+    if re.fullmatch(
+            rf"(?:{_SELF})?{_INLINE_WHO}(?:の|(?:から|に)頼まれた)[^。、]{{1,32}}は、?"
+            r"[^。、]{2,36}(?:ので|から|くて)、?(?:断った|引き受けた)。?", text):
         return True
     if "「" in text or "『" in text:
         dialogue = bool(_LABEL.search(text)) or text.count("「") + text.count("『") > 1
