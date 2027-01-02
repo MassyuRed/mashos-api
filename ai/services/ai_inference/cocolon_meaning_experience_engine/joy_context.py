@@ -517,7 +517,8 @@ def _context(source, request, *, quoted=False, invited=False, recalled=False, sc
         return
     words = memo + '。' + event
     if quoted and not (_heard_in_memo(current) or _same_detail(current) or _witnessed_first(memo, event)
-                       or _recorded_words(memo, event) or _unprompted_words(memo, event)):
+                       or _recorded_words(memo, event) or _unprompted_words(memo, event)
+                       or _joy_in_exchange(current)):
         return
     if invited and not _second_round(current):
         return
@@ -834,6 +835,123 @@ def _hands_on(current, old):
             '「素敵」「とても」等の評価・強調や推測、質問はせず、本人への自然な敬語で短く返します。')
 
 
+_OCCASION = re.compile(r'(?:今日|きょう|今回)も楽しかった|(?:なんだか|なんか|何だか)いい|気に入った|も一緒に|回連続')
+_UNCERTAIN_OCCASION = re.compile(
+    r'予定|つもり|もしも|仮に|ならば|そうだったら|はず|かどうか|たらいい|だろう|代わりに|じゃない|ではない|'
+    r'ていない|(?<!仕方)なかった|なさそうだった|できず|うれしくな|嬉しくな|違った|別の|他の')
+
+
+def _joy_in_exchange(current):
+    """Use the writer's reaction outside the quote. The other voice isn't history."""
+    memo, event = current['memo'], current['memo_action']
+    if ('「' not in memo or _level(current) != 'strong' or len(memo) + len(event) > 399
+            or _UNSAFE_TEXT.search(event) or _OTHER.search(event)):
+        return
+    line = re.fullmatch(r'([^「」]+)「([^「」]{2,60})」([^「」]+)', memo)
+    if not line:
+        return
+    start, speech, after = line.groups()
+    if (_UNSAFE_TEXT.search(start + speech + after) or _NON_LITERAL.search(memo + event)
+            or _UNCERTAIN_OCCASION.search(memo + event) or _OTHER.search(after)
+            or re.search('台詞|例として|ふり|らしい|だったら|じゃな|ではな', memo + event)):
+        return
+    # A response from a fellow participant, not a verdict on the occasion.
+    person = re.search(rf'({_SPEAKER})が[^。！!]{{0,24}}$', start)
+    if (person and person[1] + 'と' in event and re.search('うれしい|嬉しい', start)
+            and re.search(person[1] + r'に伝わ(?:ってた|っていた|った)[！!。]?$', after)):
+        return 'understood'
+    if (re.search(r'(?:お便り|投稿|メッセージ|コメント|手紙)[はがに]$', start)
+            and not _OTHER.search(start) and re.search(r'一緒に[^。！!]{1,16}人が同じ', after)
+            and re.search(r'(?:うれし|嬉し)(?:すぎる|い|かった)[！!。]?$', after)):
+        return 'shared'
+
+
+def _occasion(current, old, exchange):
+    """Keep occasions separate. Compare only the detail identified in both entries."""
+    memo, event = current['memo'], current['memo_action']
+    words = memo + '。' + event
+    if old:
+        before = old['memo'] + '。' + old['memo_action']
+        if (_OTHER.search(before) or _NON_LITERAL.search(old['memo_action']) or _ambiguous_visit(old)
+                or _UNCERTAIN_OCCASION.search(before) or _RECENT.search(words + before)):
+            return
+    if exchange == 'understood' and not old:
+        return ('今回の思考欄（memo）だけを読みます。本人の何が誰に伝わっていたとわかったのでしょう。'
+                '数と相手の呼び方も残し、そのことだけを本人と一緒に喜びます。'
+                '引用、行動の説明や意味づけは加えず、自然な敬語の一文だけで返します。')
+    if exchange == 'shared':
+        past = ''
+        if old:
+            # Match a specific subject outside the quotation, not the medium alone.
+            action = old['memo_action'].partition('。')[0]
+            if (not re.search(r'(?:送った|投稿した|出した)$', action)
+                    or not any(noun in memo.partition('「')[0] for noun in re.findall(r'[一-龥々ァ-ヶー]{3,}', action)
+                               if noun not in ('ラジオ', 'メッセージ', 'コメント', 'メール', 'テレビ'))):
+                return
+            past = '以前の行動欄（memo_action）で本人は何のことをどこに送ったのでしょう。「以前、」から始めてそのことだけを一文。'
+        return (past + '今回は、同じものを楽しめる人がいた喜びを具体的に一緒に喜びます。'
+                'かぎ括弧の中は別の人の話です。実際に一緒にしたことにはしません。'
+                '「一番」などの順位や推測、引用は加えません。' + _END)
+    if (_NON_LITERAL.search(words) or _UNCERTAIN_OCCASION.search(words)
+            or re.search(r'[「」]|たかった|じゃなく|ではなく', words)):
+        return
+    if (_level(current) == 'weak' and _LIGHT.search(memo)
+            and re.match(r'(?:昨日|きのう|以前|前)は[^。]{1,30}消したくて', memo)
+            and not _OTHER.search(memo.partition('。')[0])
+            and re.search(r'(?:今日|きょう|今)は[^。]{0,24}も一緒に(?:聴け|聞け|見られ)るのが', memo)
+            and not _OTHER.search(memo.partition('も一緒に')[2])
+            and (not _OTHER.search(event) or (re.match(
+                rf'{_SPEAKER}が[^。]{{0,16}}(?:録音し|歌っ|吹き込ん)[ただ][^。]{{1,12}}を', event)
+                and not _OTHER.search(event.partition('が')[2])))):
+        past = ''
+        if old:
+            if (not re.search(r'消したい[^。]{1,42}のが(?:うれし|嬉し)(?:い|かった)', old['memo'])
+                    or not _same_scene_object(current, old)):
+                return
+            past = '以前の思考欄で、何がうれしかったのかを「以前は〜がうれしかったのですね。」と短く思い出します。'
+        degree = _DEGREE.search(memo)
+        if not degree:
+            return
+        return (past + '今回、前は消したかったどの部分も一緒に楽しめるのがうれしいのでしょう。'
+                f'具体的にその部分に触れて、本人の「{degree[1]}」などの程度を一字も変えず「〜のが、{degree[1]}うれしいですね。」と一緒に喜びます。'
+                '称賛、日付や推測は入れず、自然な敬語だけを返します。')
+    if _OTHER.search(words) or _ambiguous_visit(current):
+        return
+    if old and _level(current) == 'strong' and '回連続' in memo:
+        # The previous uncertainty and the new movement both belong to
+        # the writer. A shared count alone cannot identify the activity.
+        attempt = re.match(r'([一-龥々ァ-ヶー]{2,12}[けりみきし]?)が[一１1]回だけ[^。]{0,10}(?:入った|できた|成功した)。', old['memo'])
+        if (attempt and attempt[1] in memo and not _NON_LITERAL.search(old['memo'])
+                and re.search(r'(?:なんで|なぜ|どうして).{1,20}(?:謎|分からな|わからな)', old['memo'])
+                and re.search(r'[二三四五六七八九十2-9２-９]回連続[！!。]', memo)
+                and re.search(r'(?:手|足|腕|指|腰|膝|肩)[^。]{1,12}ば[^。]{1,18}自分でも(?:分かった|わかった)', memo)
+                and re.search(r'(?:うれし|嬉し)い[。！!]?$', memo)
+                and not re.search('失敗|できな|入らな|外した|違う|ミス|だめ|ダメ', memo)):
+            return ('前回の記録は別の日です。前回できた時には何がわからなかったのでしょう。「以前は」で始めて、一文で振り返ります。'
+                    '今回は具体的にどの動きがわかり、何回連続でできましたか。その喜びを本人と一緒に味わいます。'
+                    '日付や引用、推測は加えず、自然な敬語の二文だけを返します。')
+    place = re.search(r'(?:寄った|行った|訪れた|立ち寄った)([一-龥々ァ-ヶー]{2,16})[、。](?:今日|きょう|今回)も楽しかった', memo)
+    if place and _level(current) == 'medium' and re.search(r'(?:戻し|返し|置い|しまっ)[たて]', event):
+        past = ''
+        if old:
+            if (place[1] not in old['memo'] or not re.search(r'(?:買っ|借り|選ん|手に入れ|見つけ)[ただてで]', old['memo_action'])
+                    or _NON_LITERAL.search(old['memo'])):
+                return
+            past = '前回は別の日です。「以前、」から始めて、その場所で何をどうしたかを一文で具体的に思い出します。'
+        return (past + '今回その場所で何をどれだけ、どう楽しみ、最後はどうしたのでしょう。'
+                '行動欄のその場でのことだけと、今日も楽しかった気持ちをひと続きにして受け止めます。'
+                '帰り道の用事、気持ちの強調、理由や推測は加えません。' + _END)
+    if old or not re.search('色|光|影|音|香り|匂い|形', memo):
+        return
+    if _level(current) == 'weak' and re.search(r'のが、?(?:なんだか|なんか|何だか)いい[。！!]?$', memo):
+        return ('今回の思考欄で、本人は何のどこを見て「なんだかいい」と思ったのでしょう。'
+                'その細部と本人の控えめな言い方を残し、比較、称賛、解説や気持ちを加えず自然な敬語の一文で受け止めます。')
+    if (_level(current) == 'medium' and re.search(r'で描いた[^。]+になった', memo)
+            and '色' in memo and re.search(r'気に入った[。！!]?$', memo)):
+        return ('今回の日記の一行目を読みます。何で何を描いて、どんな色になったところが気に入ったのでしょう。'
+                '材料と絵の名前を原文どおりに続けて「〜が気に入ったのですね。」と、本人に向けた敬語の一文だけ。強調や称賛はしません。')
+
+
 def prompts(messages, source, request):
     """Only change the reading instruction. Preserve every admitted source."""
     current = source.get('current') or {}
@@ -844,7 +962,8 @@ def prompts(messages, source, request):
     recorded = _recorded_words(memo, current['memo_action'])
     exchange = _physical_exchange(memo, current['memo_action'])
     unprompted = _unprompted_words(memo, current['memo_action'])
-    quoted = unprompted or recorded or witnessed or '「' in memo and bool(_LIGHT.search(memo) or _same_detail(current))
+    heard = _joy_in_exchange(current)
+    quoted = bool(heard) or unprompted or recorded or witnessed or '「' in memo and bool(_LIGHT.search(memo) or _same_detail(current))
     invited = '誘ってくれ' in memo and _second_round(current)
     recalled = (bool(source.get('past_user_records') or 'いいな' in memo)
                 and _recalled_scene(current))
@@ -859,7 +978,8 @@ def prompts(messages, source, request):
     revisit = _REVISIT.search(memo + '。' + current['memo_action'])
     slight = not source.get('past_user_records') and re.search('ちょっと(?:いい|良い)', memo)
     handled = '手に取ってみて' in memo
-    if not (handled or slight or revisit or scene or exchange or comparison or quoted or invited or recalled
+    occasion = _OCCASION.search(memo)
+    if not (occasion or handled or slight or revisit or scene or exchange or comparison or quoted or invited or recalled
             or _DEGREE.search(memo) or _REFLECTION.search(memo)
             or _RETHOUGHT.search(memo) or '正解だったかも' in memo or _FIRST.search(memo + current['memo_action'])):
         return
@@ -868,7 +988,11 @@ def prompts(messages, source, request):
             or messages[1].get('role') != 'user' or messages[1].get('content') != request.writer_material_json):
         return
     current, old = pair
-    if handled and (preference := _hands_on(current, old)):
+    if (heard or occasion) and (focus := _occasion(current, old, heard)):
+        cue = _INTRO + focus
+    elif heard:
+        return
+    elif handled and (preference := _hands_on(current, old)):
         cue = preference
     elif _repeat_on_camera(memo, current['memo_action']):
         cue = _INTRO + _RETRY_SEEN

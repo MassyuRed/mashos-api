@@ -4715,14 +4715,19 @@ def test_preserves_archived_9b_contrast_reactions_in_the_current_thread(
 
     def transport(request):
         body = bodies[len(calls)]
-        calls.append(sha256(_archived_wire(request.content, answered=False)).hexdigest())
+        archived = _archived_wire(request.content, answered=False)
+        calls.append(sha256(archived.replace(replay_day, b'2026-11-28')).hexdigest())
         return httpx.Response(200, json={'model': QWEN_9B_NATURAL_ALIAS, 'choices': [
             {'finish_reason': 'stop', 'message': {'role': 'assistant', 'content': body + '\n'}}]})
 
     provider = SelfHostedNaturalReplySource(endpoint='https://model.invalid/v1/chat/completions',
         model=QWEN_9B_NATURAL_ALIAS, api_key='synthetic-only', transport=httpx.MockTransport(transport))
     user, parent, _, _ = natural_questions(memo=memo, tier=tier)
-    assert 'code' not in qdb.query("update public.emotions set created_at='2026-11-28 01:00:01' where id=$1", [parent])
+    # Keep this synthetic record inside the current Free generation window.
+    # A saved response from November is readable but cannot start a new thread.
+    stamp = qdb.query("update public.emotions set created_at=(now() at time zone 'UTC')::date"
+                      " - 1 + time '01:00:01' where id=$1 returning created_at::date::text as day", [parent])
+    replay_day = stamp['rows'][0]['day'].encode()
     owner = _active_application_owner(monkeypatch, provider, 'paid', initial_follow=True, display_name='かれん')
     # Replay the provider requests recorded before the paid-only change.
     owner.paid_question_policy = False
