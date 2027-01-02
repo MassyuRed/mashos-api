@@ -20,7 +20,12 @@ def test_separate_fact_is_not_lost():
     dict(memo='光ったので、私はうれしい。'), dict(memo='今日はできるかな。うれしい。'),
     dict(action='「初めてできた」と言われた。'), dict(action='初めてできたらいいな。'),
     dict(action='初めてではなかった。'), dict(emotions=['喜び', '平穏']), dict(is_secret=True),
-    dict(emotion_details=[dict(type='喜び', strength='weak')]),
+    dict(emotion_details=[]), dict(emotion_details=[dict(type='喜び', strength='unknown')]),
 ])
 def test_separate_fact_requires_a_supported_reading(changes):
     assert not reached(**changes)
+
+
+@pytest.mark.parametrize('level', ['weak', 'medium', 'strong'])
+def test_preserve_the_result_without_selecting_on_intensity(level):
+    assert reached('ランプが点いている。嬉しい。', emotion_details=[dict(type='喜び', strength=level)])
