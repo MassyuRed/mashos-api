@@ -45,6 +45,15 @@ _CORRECTED_CAUSE = re.compile(
     r'(?P<accepted>[^。、「」]{1,68})')
 
 
+# When the subject made the object, distinguish the maker from the
+# observer. A bare possessive such as 妹の絵 cannot tell us who made it.
+_MADE_OBJECT = re.compile(
+    rf'(?:{_OTHER_PERSON}|[一-龠々ァ-ヺー]{{1,8}}さん)(?:たち)?が(?:初めて|自分で)?'
+    r'(?:出品した|展示した|描いた|書いた|作った|撮った|発表した|仕上げた|作曲した|演奏した)'
+    r'(?:作品|絵|絵画|写真|映像|動画|版画|曲|歌|詩|陶器|人形|絵本|彫刻|小説|物語|お話)を'
+    r'(?:自分の目で|この目で|直接|間近で)?(?:見|聴き|聞き|読み)(?:に行き)?た(?:かった|くなかった)')
+
+
 # In 「息子が走るところを撮りたかった」 the subject of 走る
 # belongs inside the object of 撮る. Require the embedded action,
 # its boundary and the outer wish together. A subject followed by
@@ -60,7 +69,7 @@ _SCENE_WISH = re.compile(
     r'(?:[一-龠々ァ-ヺー]{1,12}(?:の[一-龠々ァ-ヺー]{1,8})?[でにを]){0,2}'
     # Bound kana verbs to stems without topic, subject or quotation
     # particles. Do not consume a second person's reported intention.
-    r'(?:[一-龠々]{1,8}(?:[いきぎしちびみりけげせべめれ][一-龠々]{1,5})?'
+    r'(?:もらう|[ァ-ヺー]{2,12}する|[一-龠々]{1,8}(?:[いきぎしちびみりけげせべめれ][一-龠々]{1,5})?'
     r'(?:[うくぐすつぬぶむる]|[いきぎじしちびみえけげせぜてでねへべめれ]る|[いきぎしちびみり]こむ|'
     r'を?する|[いしっ]?て(?:い?る|くる|来る)|[いん]でい?る)|'
     r'[あいうえおかきくけこさしすせそたちつてなぬねひふほまみむめやゆよらりるれろわっ]{2,6}[うくぐすつぬぶむる])'
@@ -81,6 +90,9 @@ def _personal_reason(reason, *, allow_scene=False):
     if reason in _STATED_DUTY:
         return source_context_allows_finite_hints(reason)
     purpose = _PURPOSE.fullmatch(reason)
+    if allow_scene and purpose and _MADE_OBJECT.fullmatch(reason):
+        return (not _REPLY_CONFLICT.search(reason) and not _UNCLEAR.search(reason)
+                and source_context_allows_finite_hints(check))
     if allow_scene and purpose and (scene := _SCENE_WISH.fullmatch(reason)):
         # 「客席から」 gives a vantage point, not a second cause.
         scoped = reason.replace(scene['seat'], '', 1) if scene['seat'] else reason
@@ -606,31 +618,35 @@ _REPORTED_WISH = re.compile(
     r'[「『][^！？\n]{1,120}た(?:かった|くなかった)[^」』]{0,12}[」』](?:って|と)(?:言|話|聞|伝|書)')
 _UNRESOLVED_REPLY_WISH = re.compile(
     r'[^「」。！？]{1,54}(?:(?:から|わけ|ん)(?:では|じゃ)(?:なく|ない|ありません)|'
-    r'からというのは(?:ちょっと)?違)[^！？]{1,96}た(?:かった|くなかった)')
+    r'から(?:という|っていう)のは(?:少し|ちょっと)?違|(?:という|っていう)より)[^！？]{1,96}た(?:かった|くなかった)')
+_REASSIGNED_WISH = re.compile(
+    rf'た(?:かった|くなかった)(?:の[はが](?:祖母|祖父|{_OTHER_PERSON})|ってこと(?:じゃ|では)|というのは違)')
 _REPORTED_REPLY = re.compile(
     rf'(?:{_REPLY_VERB})のは{_OTHER_PERSON}(?:のほう|の方)?(?:です|だ)。')
 # A short objection can be spoken without quoting Emlis. Require
 # both the explicit contrast and a complete first-person explanation.
 _DIRECT_WISH = re.compile(
     r'(?P<denied>[一-龠々ァ-ヺーぁ-ん]{2,42}?)(?:から|わけ)(?:では|じゃ)'
-    r'(?:なく(?:て)?、?|(?:ない(?:です|んです)?|ありません)。\s*)'
+    r'(?:(?P<joined>なく(?:て)?、?)|(?:ない(?:です|んです)?|ありません)。\s*)'
     r'(?P<literal>(?P<reason>(?:(?P<actor>[一-龠々ァ-ヺー]{1,8})の[一-龠々ァ-ヺー]{1,8}(?:式|会|祭|大会)で、)?'
     r'(?P<purpose>[一-龠々ァ-ヺーぁ-ん]{3,48}た(?:かった|くなかった)))'
-    r'(?:んです|んだ|から(?:です|だ)?)[。]?)')
+    r'(?P<ending>んです|んだ|から(?:です|だ)?)?。?)')
 # A venue and the task together identify the choice. Do not compare
 # just the last noun or remove the venue to get a later match.
 _EVENT_NOUN = r'[一-龠々ァ-ヺー]{1,14}(?:[いきしりみ][一-龠々ァ-ヺー]{1,6})?[かけえせいり]{0,2}'
 _EVENT_TASK = rf'{_EVENT_NOUN}(?:の{_EVENT_NOUN}){{0,3}}'
 _EVENT_REPLY = re.compile(
     rf'(?P<task>(?:{_EVENT_TASK}で{_EVENT_TASK}を(?:手伝ってほしいと言われて、?)?|'
-    rf'{_EVENT_TASK}を頼まれて、?(?:今回は)?))(?P<verb>{_REPLY_VERB})。?')
+    rf'(?:{_OTHER_PERSON}(?:に|から)|{_EVENT_TASK}で)?{_EVENT_TASK}(?:の引っ越し)?を'
+    rf'(?:(?:手伝って|預かって|見て|持ってきて)ほしいと)?頼まれて、?(?:今回は)?))(?P<verb>{_REPLY_VERB})。?')
 
 
 def opens_reply_edit(record, text):
     """Route even an unresolved objection away from literal reuse."""
     note = text.strip()
     return bool((_OPEN_REPLY_EDIT.match(note) or _REPORTED_WISH.search(note)
-                 or _UNRESOLVED_REPLY_WISH.match(note) or _REPORTED_REPLY.match(note))
+                 or _UNRESOLVED_REPLY_WISH.match(note) or _REPORTED_REPLY.match(note)
+                 or _REASSIGNED_WISH.search(note))
                 and any(re.search(rf'{_REPLY_VERB}|依頼を受け(?:た|ました)', record.get(key) or '')
                         for key in ('memo', 'memo_action')))
 
@@ -648,6 +664,52 @@ def _sole_reply(record):
             or not re.fullmatch(r'[一-龠々ァ-ヺー]+(?:[のいりしけみかせえつづてびわ]{1,4}[一-龠々ァ-ヺー]+)*[いえけしりせ]?(?:に行くの)?', task)):
         return None
     return task, _PLAIN[match['verb']]
+
+
+def reported_wish_speaker(record, text):
+    # Do not project someone else's quote into a later observation.
+    # A direct attribution is enough to acknowledge who said it now,
+    # without inferring that this was the writer's intention.
+    fields = [(record.get(k) or '').strip() for k in ('memo', 'memo_action')]
+    # Only identify the speaker, so we don't need to interpret the
+    # task name. Still require a single recorded answer.
+    if sum(bool(f) for f in fields) != 1 or not _ONE_REPLY.fullmatch(''.join(fields)):
+        return None
+    speaker = r'(?P<speaker>母|父|息子|娘|姉|妹|兄|弟)'
+    quote = r'「(?P<words>(?P<wish>[^。！？「」『』]{3,48}た(?:かった|くなかった))(?:から|んです)?)」'
+    said = r'(?:って|と)(?:言って|話して)(?:い?た|いました)'
+    note = text.strip()
+    match = (re.fullmatch(quote + said + r'のは' + speaker + r'です。?', note)
+             or re.fullmatch(speaker + r'[はが]' + quote + said + r'。?(?:私の理由とは違います。?)?', note))
+    if not match or not (_SCENE_WISH.fullmatch(match['wish']) or _MADE_OBJECT.fullmatch(match['wish'])):
+        return None
+    if (not _personal_reason(match['wish'], allow_scene=True)
+            or not build_emlis_safety_triage_decision(current_input=note).normal_observation_allowed):
+        return None
+    return match['speaker'], match['words']
+
+
+def other_person_wish(record, text):
+    # An explicit third-person contrast is not quoted speech. It
+    # needs the same subject in the entry and in the correction.
+    note = text.strip()
+    match = re.fullmatch(
+        r'(?P<actor>母|父|息子|娘|姉|妹|兄|弟)は(?P<denied>[ぁ-んァ-ヺー一-龠々]{2,40}た(?:かった|くなかった))'
+        r'ん(?:じゃ|では)なく(?:て)?、(?P<wish>[ぁ-んァ-ヺー一-龠々]{3,48}た(?:かった|くなかった))んです。?', note)
+    if not match or not _SCENE_WISH.fullmatch(match['wish']):
+        return None
+    fields = [(record.get(k) or '').strip() for k in ('memo', 'memo_action')]
+    if sum(bool(f) for f in fields) != 1:
+        return None
+    actor = match['actor']
+    body = ''.join(fields)
+    if (not re.fullmatch(rf'{actor}が{_EVENT_TASK}を(?:{_REPLY_VERB})。?', body)
+            or not source_context_allows_finite_hints(body) or re.search('代わり|代理|代行|代筆|撤回', body)
+            or not _personal_reason(match['denied']) or not _personal_reason(match['wish'], allow_scene=True)
+            or match['denied'] in match['wish'] or _REPLY_CONFLICT.search(note)
+            or not build_emlis_safety_triage_decision(current_input=note).normal_observation_allowed):
+        return None
+    return actor, match['wish']
 
 
 def reported_reply_owner(record, text):
@@ -687,13 +749,15 @@ _ATTEND = re.compile(
 
 def _direct_wish(key, text):
     wish = _DIRECT_WISH.fullmatch(text)
-    if not wish:
+    # 暇だからではなく、…したかった ties the wish to the
+    # objection even without んです. A separate plain sentence does not.
+    if not wish or (not wish['ending'] and not wish['joined']):
         return None
     task, verb = key
     rejected, reason, purpose = wish['denied'], wish['reason'], wish['purpose']
     # A named occasion must have the same subject as the action
     # witnessed. Do not silently drop it from the accepted quotation.
-    scene = _SCENE_WISH.fullmatch(purpose)
+    scene = _SCENE_WISH.fullmatch(purpose) or _MADE_OBJECT.fullmatch(purpose)
     if wish['actor'] and (not scene or not purpose.startswith(wish['actor'] + 'が')
                           or not source_context_allows_finite_hints(reason)):
         return None
@@ -716,10 +780,97 @@ def _direct_wish(key, text):
     return task + verb, reason, wish['literal']
 
 
+# In a two-sentence entry, a request and the reply must name the
+# same task. Include the requester and qualifiers when matching a later
+# entry, even though only the short answer belongs in the response.
+_REQUEST_REPLY = re.compile(
+    rf'(?:{_OTHER_PERSON}|[一-龠々ァ-ヺー]{{1,8}}さん)(?:から|に)'
+    rf'(?:{_EVENT_TASK}の)?(?P<task>{_EVENT_TASK}し?)を頼まれた。'
+    rf'(?P<answer>(?P=task)を(?:{_REPLY_VERB}))。?')
+_CORRECTED_GOAL = re.compile(
+    r'(?P<old>[ぁ-んァ-ヺー一-龠々]{1,30}た(?:かった|くなかった))から(?:じゃ|では)'
+    r'(?:ない(?:です|んです)?。\s*|なく(?:て)?、?)'
+    r'(?P<literal>(?P<why>[ぁ-んァ-ヺー一-龠々]{2,42}た(?:かった|くなかった))から(?:です|だ)?。?)')
+_CARE_WISH = re.compile(
+    r'(?:怖かった|心配だった|不安だった|気が進まなかった|忙しかった)からというのは(?:少し|ちょっと)?違います。'
+    r'(?P<literal>(?P<why>(?:(?:飼っている|迎えたばかりの|うちの)?(?:犬|猫|子犬|子猫)|娘|息子|子ども)が'
+    r'(?:(?:新しい)?(?:家|環境|学校|幼稚園|保育園)に慣れる|眠る|寝る|落ち着く|元気になる)まで、?'
+    r'(?:(?:朝|夜|今夜|今日|夕方)は)?(?:そば|近く|隣)にいて(?:あげ|やり)?たかった)(?:んです|からです)。?)')
+
+
+# A mixed account can end in a separate first-person clarification.
+# Never pass the introductory attribution or rejected claim downstream.
+_SEPARATED_WISH = re.compile(
+    r'(?:(?P<refused>[一-龠々ァ-ヺー]{1,12}が(?:苦手|嫌い)なわけ(?:じゃ|では)ないです)'
+    r'|(?P<accepted>[一-龠々ァ-ヺー]{1,12}を(?:褒め|ほめ|認め)られたから(?:という|っていう)のは違いますね?)'
+    rf'|(?P<other>[ぁ-んァ-ヺー一-龠々]{{2,32}}た(?:かった|くなかった))のは(?:祖母|祖父|{_OTHER_PERSON})です)。'
+    r'(?P<literal>(?P<self>私は)?(?P<when>(?:その日|当日)は?、?)?'
+    r'(?P<goal>[ぁ-んァ-ヺー一-龠々]{2,44}た(?:かった|くなかった))んです。?)')
+_COMPANION = re.compile(
+    rf'{_OTHER_PERSON}と(?:二人で|一緒に)?[一-龠々ァ-ヺー]{{1,12}}を(?:歩き|散歩し|見|回り)たかった')
+_WATCH_EVENT = re.compile(
+    rf'{_OTHER_PERSON}の[一-龠々ァ-ヺー]{{1,12}}を(?:最後まで|最初から)?(?:見|聞き|聴き|見届け)たかった')
+
+
+def _separated_goal(key, note):
+    match = _SEPARATED_WISH.fullmatch(note)
+    if not match:
+        return None
+    task, verb = key
+    goal = match['goal']
+    if match['other']:
+        if (not match['self'] or not _personal_reason(match['other'])
+                or not _WATCH_EVENT.fullmatch(goal) or match['other'] in goal):
+            return None
+    elif match['refused']:
+        if verb != '断った' or not _COMPANION.fullmatch(goal):
+            return None
+    elif verb != '引き受けた' or not _SCENE_WISH.fullmatch(goal):
+        return None
+    if (not source_context_allows_finite_hints(goal) or _REPLY_CONFLICT.search(goal)
+            or _UNCLEAR.search(goal) or not build_emlis_safety_triage_decision(current_input=note).normal_observation_allowed):
+        return None
+    return task + verb, (match['when'] or '') + goal, match['literal']
+
+
+def _named_goal(record, text, current):
+    def source(r):
+        return tuple((r.get(k) or '').strip() for k in ('memo', 'memo_action'))
+    entries = source(record)
+    if current is not None and entries != source(current):
+        return None
+    if not (pair := _REQUEST_REPLY.fullmatch(''.join(entries))):
+        return None
+    if all(entries) and entries[1].removesuffix('。') != pair['answer']:
+        return None
+    prefix = pair['answer'] + 'のは'
+    if not text.startswith(prefix) or re.search(r'代理|代わり|代行|代返|代筆|代読|別件|本人|撤回|伝言|冗談', pair[0]):
+        return None
+    goal = _CORRECTED_GOAL.fullmatch(text[len(prefix):].removeprefix('、'))
+    if not goal or not source_context_allows_finite_hints(pair[0]):
+        return None
+    old, why = goal['old'], goal['why']
+    if (old in why or why in old or not _personal_reason(old)
+            or not _personal_reason(why, allow_scene=True)
+            or any(_REPLY_CONFLICT.search(part) for part in (old, why))
+            or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
+        return None
+    return pair['answer'], why, goal['literal']
+
+
 def quoted_reply_revision(record, text, *, current=None):
     """Return (reply, personal reason, exact replacement) for one event."""
+    if named := _named_goal(record, text.strip(), current):
+        return named
     key = _revision_reply(record)
     if not key or (current is not None and _revision_reply(current) != key):
+        return None
+    if separate := _separated_goal(key, text.strip()):
+        return separate
+    if key[1] == '断った' and (care := _CARE_WISH.fullmatch(text.strip())):
+        if (source_context_allows_finite_hints(care['why'])
+                and build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
+            return ''.join(key), care['why'], care['literal']
         return None
     claim = _REVISION_REPLY.fullmatch(text.strip())
     if not claim:
@@ -732,7 +883,7 @@ def quoted_reply_revision(record, text, *, current=None):
     rejected, reason = old['form'], claim['cause']
     # Keep first-person wording in the user's evidence, not in the
     # voice of Emlis. The inner subject must still be present in both.
-    scene = _SCENE_WISH.fullmatch(reason)
+    scene = _SCENE_WISH.fullmatch(reason) or _MADE_OBJECT.fullmatch(reason)
     if claim['writer'] and (claim['decision'] or not scene):
         return None
     # 「〜だったんじゃない。〜したかったんです」 pairs an

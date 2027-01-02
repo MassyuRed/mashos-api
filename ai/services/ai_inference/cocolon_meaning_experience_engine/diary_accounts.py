@@ -208,7 +208,12 @@ def project(request):
     writer, current, _ = bound
     flags = signals(current)
     if flags:
-        return [{'role': 'system', 'content': directions(flags)},
+        cue = directions(flags)
+        if (flags == (True, True, False) and current.get('emotions') == ['喜び']
+                and not current.get('is_secret') and current.get('memo') and current.get('memo_action')):
+            from .joy_context import account_echo
+            cue += account_echo(current)
+        return [{'role': 'system', 'content': cue},
                 {'role': 'user', 'content': present(writer)}]
     if guidance := realization(current) or recollection(current):
         return [{'role': 'system', 'content': guidance}, {'role': 'user', 'content': present(writer)}]

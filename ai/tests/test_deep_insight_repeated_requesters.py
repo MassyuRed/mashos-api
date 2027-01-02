@@ -196,3 +196,98 @@ def test_later_explanation_and_shared_verb_cannot_be_asked_again():
     for key in ('emlis_open_question', 'emlis_skipped_question'):
         packet = material(source(_FIRST_REASON, action=_PAIR, **{key: result.candidate.text}))
         assert run(packet, plan)[0].candidate is None
+
+
+_REPAIRS = '姉と弟から別々に自転車の修理を頼まれた。姉の分は引き受けて、弟の分は断った。'
+_TOOLS = '姉の自転車の修理は、部品が家にあるから引き受けた。'
+_SHOPPING = '母から買い出しを頼まれた。私は母の買い出しを断った。父からも買い出しを頼まれた。私は父の買い出しを引き受けた。'
+_ROUTE = '父の買い出しを引き受けたのは、帰り道に寄れる店だったから。'
+
+
+@pytest.mark.parametrize('record,reason,wanted,who,task,act', [
+    (_REPAIRS, _TOOLS, '弟の分は断った', '弟', '自転車の修理', '断った'),
+    (_REPAIRS, '弟の分を断ったのは、手元に必要な工具がなかったから。', '姉の分は引き受けて', '姉', '自転車の修理', '引き受けた'),
+    (_SHOPPING, _ROUTE, '私は母の買い出しを断った', '母', '買い出し', '断った'),
+    (_SHOPPING, '母の買い出しは、出勤前に立ち寄れない場所だったので断った。', '私は父の買い出しを引き受けた',
+     '父', '買い出し', '引き受けた'),
+])
+def test_known_practical_reason_closes_only_the_matching_choice(record, reason, wanted, who, task, act):
+    for field in ('thought', 'action'):
+        packet = material(source(record, action=reason) if field == 'thought' else source(reason, action=record))
+        plan = ask(source='r1.' + field, quote=wanted)
+        result, calls = run(packet, plan)
+        assert calls[0][1]['decision_candidate'] == plan
+        item = result.candidate
+        assert item.text == f'{who}から{task}を頼まれたとき、{act}のはなぜですか？'
+        assert short_answers._decision(record, item.text, item.receipt['start'], item.receipt['end']) == (who, task, act)
+        assert run(packet, plan, reading={'判定': '不明'})[0].candidate is None
+    for key in ('emlis_open_question', 'emlis_skipped_question'):
+        assert run(material(source(record, action=reason, **{key: item.text})), ask(quote=wanted))[0].candidate is None
+
+
+@pytest.mark.parametrize('record,reason,quotes', [
+    (_REPAIRS, _TOOLS, ('姉の分は引き受けて', '弟の分は断った')),
+    (_SHOPPING, _ROUTE, ('私は母の買い出しを断った', '私は父の買い出しを引き受けた')),
+])
+def test_resource_or_route_cannot_rescue_a_disputed_or_unattributed_reply(record, reason, quotes):
+    assert run(material(source(record, action=reason)), ask(quote=quotes[0 if record == _REPAIRS else 1]))[0].candidate is None
+    for disputed in (reason[2:], '本人によると' + reason, reason.replace('から', 'らしいから'),
+                     reason.replace('引き受けた', '断った'), reason + 'その後、どちらも撤回した。'):
+        for quote in quotes:
+            item, calls = run(material(source(record, action=disputed)), ask(quote=quote))
+            assert item.candidate is None and 'decision_candidate' not in calls[0][1]
+
+
+_FURNITURE = '姉と弟からそれぞれ家具の組み立てを頼まれた。姉の家具の組み立ては引き受けて、弟の家具の組み立ては断った。'
+_MANUAL = '姉の分を引き受けたのは、説明書を先に見せてもらえたから。'
+_BASKET = '母に買い出しを頼まれて引き受けた。父にも買い出しを頼まれたけど、父の方は断った。'
+_CAPACITY = '父の買い出しは自転車のかごに入りきらないから断った。'
+
+
+@pytest.mark.parametrize('record,reason,wanted,known,question', [
+    (_FURNITURE, _MANUAL, '弟の家具の組み立ては断った', '姉の家具の組み立ては引き受けて', '弟から家具の組み立てを頼まれたとき、断ったのはなぜですか？'),
+    (_BASKET, _CAPACITY, '母に買い出しを頼まれて引き受けた', '父にも買い出しを頼まれたけど、父の方は断った', '母から買い出しを頼まれたとき、引き受けたのはなぜですか？'),
+])
+def test_requester_and_work_are_preserved_even_when_the_explanation_uses_a_short_name(record, reason, wanted, known, question):
+    packet = material(source(record, action=reason))
+    item, calls = run(packet, ask(quote=wanted))
+    assert calls[0][1]['decision_candidate']['quote'] == wanted and item.candidate.text == question
+    for quote in [known] + known.split('、'):
+        assert run(packet, ask(quote=quote))[0].candidate is None
+
+
+@pytest.mark.parametrize('record,reason', [
+    (_FURNITURE.replace('弟の家具', '弟の本棚'), _MANUAL),
+    (_FURNITURE.replace('弟から', '弟に'), _MANUAL),
+    (_BASKET.replace('父の方', '姉の方'), _CAPACITY),
+    ('叔母から犬の散歩を頼まれて断った。祖父からも犬の散歩を頼まれて、そっちは引き受けた。',
+     '叔母の犬の散歩を断ったのは、時間が合わなかったからです。'),
+])
+def test_unresolved_comparison_cannot_be_split_into_standalone_decisions(record, reason):
+    packet = material(source(record, action=reason))
+    for line in record.rstrip('。').split('。'):
+        for quote in set([line] + line.split('、')):
+            item, calls = run(packet, ask(quote=quote))
+            assert item.candidate is None and 'decision_candidate' not in calls[0][1]
+
+
+@pytest.mark.parametrize('record,reason,quote,label', [
+    (_FURNITURE, _MANUAL, '弟の家具の組み立ては断った', '弟の家具の組み立てを断った理由'),
+    (_BASKET, _CAPACITY, '母に買い出しを頼まれて引き受けた', '母に買い出しを頼まれて引き受けたの理由'),
+])
+def test_planner_label_may_change_a_topic_particle_but_not_the_quote_or_requester(record, reason, quote, label):
+    packet = material(source(record, action=reason))
+    result, calls = run(packet, ask(quote=quote, ask=label))
+    assert result.candidate.text.startswith(quote[0] + 'から')
+    assert calls[1][1]['quote'] == ''
+    assert run(packet, ask(quote='姉' + quote[1:], ask=label))[0].candidate is None
+
+
+def test_do_not_split_two_unbound_answers_or_ask_why_about_a_causal_lead_in():
+    record = '父から庭の水やりを頼まれた。兄からも庭の水やりを頼まれた。父の方は断って、兄の方は引き受けた。'
+    reason = '兄の家なら職場から歩いて行けるので、兄の頼みは引き受けた。'
+    packet = material(source(record, action=reason))
+    for field, text in [('thought', record), ('action', reason)]:
+        for line in text.rstrip('。').split('。'):
+            for quote in set([line] + line.split('、')):
+                assert run(packet, ask(source='r1.' + field, quote=quote))[0].candidate is None

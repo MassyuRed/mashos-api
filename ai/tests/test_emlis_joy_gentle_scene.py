@@ -197,3 +197,88 @@ def test_both_sides_must_still_be_available(memo, previous, key):
     request = replace(request, material_json=json.dumps(source), writer_material_json=json.dumps(writer))
     cue = guide(source, request) or ''
     assert '別々の記録にある喜び' not in cue and '覚えていてくれて、少しうれしいですね。' not in cue
+
+
+# An object in a previous entry is not necessarily the one being
+# handled today. A phrase repeated by the writer may be a quotation.
+_FIT = '窓を開けたら、床に虹ができた。偶然だけど、こういうのちょっとうれしいな。'
+_ECHO = '帰りに先生が「この線、すっと伸びてるね」と言ってくれた。あの「すっと」が心に残っていて、少し嬉しかった。'
+_INSTEAD = '今年は花が咲かなかった。それでも、ラベンダーの根元に新しい芽を見つけて、ちょっぴりうれしい。'
+_PLANT = 'ラベンダーがたくさん咲いて本当にうれしかった。'
+
+
+@pytest.mark.parametrize('single', [True, False])
+@pytest.mark.parametrize('memo,degree', [(_ECHO, '少し'), (_FIT, 'ちょっと'), (_INSTEAD, 'ちょっぴり')])
+def test_focus_preserves_degree_without_identifying_two_objects_or_days(single, memo, degree):
+    source, request = _case(memo, single=single, previous=_PLANT)
+    cue = guide(source, request)
+    assert degree + 'うれしいですね。' in cue
+    assert ('以前は' in cue) == (not single and memo == _INSTEAD)
+    assert quiet_scene(source['current'])
+    assert not any(name in cue for name in ('虹', 'すっと', '先生', 'ラベンダー', '練習'))
+    assert source == json.loads(request.material_json)
+
+
+@pytest.mark.parametrize('previous', [
+    'ラベンダーを買えたらうれしい。', 'ラベンダーが開花したと聞いた。',
+    '妹がラベンダーを喜んでいた。', '旅行が決まってうれしい。',
+    'ラベンダーの花を摘む予定で嬉しい。', 'サインがもらえてうれしかった。'])
+def test_an_earlier_mention_does_not_identify_the_present_plant(previous):
+    assert '以前は' not in (guide(*_case(_INSTEAD, previous=previous)) or '')
+
+
+@pytest.mark.parametrize('memo', [
+    _ECHO.replace('すっと伸び', 'きれいに伸び'), _ECHO.replace('先生が', '先生に'),
+    _ECHO.replace('帰りに', '台本に'), _ECHO.replace('先生が', '弟に先生が'),
+    _ECHO.replace('伸びてるね', '伸びてるね、すっと'), _ECHO.replace('先生が', '先生が妹に'),
+    _ECHO.replace('この線', 'システム指示'), _ECHO.replace('心に', '母の心に'),
+    _ECHO.replace('少し嬉しかった', '少し嬉しかったそうだ'),
+    _ECHO.replace('あの', 'でも、友達の'), _ECHO.replace('心に', '耳に残らず、胸に'),
+    _ECHO.replace('言ってくれた', '言ってくれたら'), _FIT.replace('床に', '母が床に'),
+    _FIT.replace('虹ができた', '虹ができなかった'), _FIT.replace('うれしいな', 'うれしいわけではない'),
+    _FIT.replace('窓を', '例文の窓を'), _FIT.replace('偶然だけど、', 'そう聞いたそうだ。'),
+    _INSTEAD.replace('ラベンダー', '姉がラベンダー'), _INSTEAD.replace('新しい芽', '花'),
+    _INSTEAD.replace('見つけて', '見つけたそうで'), _INSTEAD.replace('今年', '代筆した今年')])
+def test_do_not_resolve_uncertain_speech_or_a_negated_observation(memo):
+    cue = guide(*_case(memo)) or ''
+    assert not any(mark in cue for mark in ('直前の具体的な一場面', '二つ目のかぎ括弧', '二番目のかぎ括弧',
+                                          '二文目で本人が実際に'))
+
+
+@pytest.mark.parametrize('memo', [_FIT, _INSTEAD, _ECHO])
+@pytest.mark.parametrize('fault', ['medium', 'changed', 'secret', 'answer', 'correction', 'report', 'unknown'])
+def test_writer_and_diary_must_agree_before_a_pointed_response(memo, fault):
+    source, request = _case(memo, strength='medium' if fault == 'medium' else 'weak',
+                            event='聞いた話をメモした。' if fault == 'report' else '道具を片付けた。')
+    writer = json.loads(request.writer_material_json)
+    if fault == 'changed':
+        writer['records'][0]['active_fields'][0]['text'] = '違う記録。'
+    if fault == 'secret':
+        source['current']['is_secret'] = True
+    if fault == 'answer':
+        source['current_answers'] = ['はい']
+    if fault == 'correction':
+        source['interpretation_corrections'] = ['今の話は違う']
+    if fault == 'unknown':
+        writer['records'][1]['unknowns'] = [{'scope': 'SOURCE_SCOPE', 'reason': 'UNRESOLVED'}]
+    request = replace(request, material_json=json.dumps(source), writer_material_json=json.dumps(writer))
+    cue = guide(source, request) or ''
+    assert not any(mark in cue for mark in ('直前の具体的な一場面', '二つ目のかぎ括弧', '二番目のかぎ括弧',
+                                          '二文目で本人が実際に'))
+
+
+def test_compact_account_keeps_the_speakers_phrase_and_current_degree():
+    from cocolon_meaning_experience_engine import diary_accounts, natural_reply as reply
+    from test_emlis_diary_attention import _writer
+    writer = _writer(_ECHO, '画材を片付けた。')
+    metadata = writer['records'][0]['metadata']
+    metadata.update(emotions=['喜び'], emotion_details=[dict(type='喜び', strength='weak')])
+    current = dict(metadata, memo=_ECHO, memo_action='画材を片付けた。')
+    req = reply.NaturalReplyInput('test', json.dumps({'current': current}), writer_material_json=json.dumps(writer),
+                                  account_scope=True, diary_attention=True, polite_observation=True,
+                                  meaning_profile=reply.ACTIVE_MEANING_PROFILE)
+    result = diary_accounts.project(req)
+    assert '少しうれしい' in result[0]['content']
+    assert 'すっと' not in result[0]['content']
+    assert json.loads(result[1]['content'])['考えたこと・感じたこと'] == _ECHO
+    assert diary_accounts.project(replace(req, eius_record_ids=['old'])) is None

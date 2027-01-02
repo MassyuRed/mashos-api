@@ -28,6 +28,77 @@ _STOP = re.compile(
     r'中止|撤回|取り消|訂正|やっぱり|やめ|まだ返|保留|未定|本当は|断り|再度|辞退|取りやめ')
 
 
+def _progress(task, reply, action):
+    """Keep an explicit partial count in the action, never use it as the offer."""
+    offered = re.search(rf'{_NUMBER}(通|部|枚|個|冊|箱|件|袋|本|束|着)(?:だけ)?なら', reply)
+    if not offered or not action.startswith('。'):
+        return False
+    count = _NUMBER + offered[1]
+    done = action[1:]
+    # A time boundary can refer to another person or a clock. Strip
+    # only a complete temporal adjunct for the count check. The original
+    # action remains intact in the displayed account and the evidence.
+    done = re.sub(r'^(?:(?:子ども|子供|娘|息子|赤ちゃん)が(?:起きる|寝る|帰る)|'
+                  r'(?:昼休み|休憩|授業|会議)が(?:始まる|終わる))までに', '', done)
+    done = re.sub(r'ところで(?:電話|チャイム|ベル|アラーム)が鳴った$', '', done)
+    if re.search('宛名書き|記入', task):
+        return bool(re.fullmatch(rf'{count}(?:分)?(?:だけ)?(?:書いた|記入した)', done))
+    # A named person next to the diarist is not the subject of the action.
+    # A machine stopping is not a retraction of the preceding reply.
+    if re.search('封入|封筒|袋詰め|梱包|箱詰め', task):
+        return bool(re.fullmatch(
+            rf'(?:(?:[^。「」、がはも]{{1,10}}の)?(?:隣|横|そば)で)?{count}(?:分)?(?:だけ)?を?(?:封筒|袋|箱)に入れた', done))
+    if re.search('印刷|コピー|複写', task):
+        return bool(re.fullmatch(
+            rf'(?:(?:印刷機|コピー機|プリンター?)が(?:途中で)?(?:止まって|故障して)、)?{count}'
+            r'(?:しか(?:刷れ|印刷でき|コピーでき)なかった|(?:分)?(?:だけ)?(?:刷った|印刷した|コピーした))', done))
+    return False
+
+
+def _undertaking(note, out, title, context, line):
+    """Accepting a task is an action. It doesn't imply a message was sent."""
+    from . import request_passages as p, request_exchanges as e, reply_anchors as r
+
+    # Require a complete written limit AND a concrete action. Never
+    # replace the limit with the amount observed, or infer a requester
+    # from the subject of a short heading such as a relative's move.
+    activity = re.fullmatch(
+        rf'(?P<part>[一-龥々ぁ-んァ-ヶー0-9０-９]{{2,24}}(?:だけ|まで|を{_NUMBER}(?:つ|箱|件|個|枚|袋)))'
+        r'引き受け(?P<ending>た。|て、)(?P<action>[^。「」！!？?]{2,58}(?:詰めた|包んだ|数えた|届けた|運んだ|配った|並べた|片付けた))', line)
+    if not activity or not context.endswith('。'):
+        return
+    event = re.fullmatch(
+        rf'(?P<who>{p._PERSON})(?:の(?P<event>引っ越し|引越し|転居|展示会|発表会|演奏会|結婚式|出店)|'
+        r'(?:に|から)(?P<work>[^。、]{2,24})(?:を頼まれた|を手伝ってほしいと言われた)|'
+        r'が(?P<help>[^。、]{2,24})に人手がほしいって)', title)
+    if not event:
+        return
+    task = event['event'] or event['work'] or event['help']
+    part, action = activity['part'], activity['action']
+    # The actor may be given without a subject particle (e.g. 妹一人で).
+    # Do not assign that person's words or work to the diary owner. Check
+    # both the part accepted and the following action, even across a comma.
+    participant = (rf'(?:{r._SPEAKER}|{p._SENDER}|彼ら|あの子|誰か|他人|別人|上の子|下の子|子ども|子供|'
+                   r'従妹|従姉|従弟|従兄|いとこ|夫婦|両親|部員|同級生|みんな|全員|業者|スタッフ|'
+                   r'(?:一人|ひとり|独り|単独)で|だけで|だけの力で|だけが|[ァ-ヶー]{2,12}だけ$)')
+    if (any(re.search(participant, value) for value in (part, action))
+            or re.search('が|は|も|に|って|彼|相手|代わ|自分|私|本人|ほかの人', part)
+            or re.search('が|は|も|って|伝言|ので|と言|と思|別の|第三者|断っ|頼まれ|代理|代わり|彼|相手|私|自分|他人', task)
+            or re.search(rf'(?:{r._SPEAKER}|別の人|誰か|弟|妹)(?:に|へ)', task)
+            or re.search('本人以外|実は|後から|後で|取り下げ|白紙|冗談|想像|もしも|人づて|なりすまし|代筆|代役|練習用|彼の話|らしい|から聞|と聞|だったそう|という話|のつもり', context + line)
+            or re.search('が|は|けど|と言|代わ|断っ|頼|らしい|つもり|練習|せず|しか|引き受|ふり|一方|あとで|撤回|なのに|できず|せなかった|やめ', action.replace('私が', ''))
+            or re.search('引き受|承諾|返事|と聞|代わ|断っ|頼まれ|返答|友人の話|他人|伝聞', context)
+            or any(rx.search(value) for value in (context, task, part, action)
+                   for rx in (p._SCOPE, p._EXCLUDE, e._OTHER, r._PERSON, r._DISAVOWAL,
+                              r._UNCERTAIN, p._ROLE_AS_ACTOR))):
+        return
+    span = line[:activity.end('ending') - 1]
+    tag = dict(request=title, note=context[:-1], roots=(p._root(note), p._root(out)),
+               linked=True, split=True, outcome=line, exchange=True, action_only=True, undertaking=True)
+    return (dict(out, episode=tag, decision_end=len(span), answer_word=span),
+            (event['who'], task, 0), 0, False, None)
+
+
 def read(fields):
     from . import request_passages as p, request_outcomes as o, request_exchanges as e
     from . import quoted_request_reply as q, reply_anchors as r
@@ -40,17 +111,20 @@ def read(fields):
     line = out['text'].removesuffix('。')
     if not (4 <= len(title) <= 62 and 4 <= len(context) <= 98 and len(line) <= 110):
         return
+    if '引き受け' in line and '「' not in line:
+        if accepted := _undertaking(note, out, title, context, line):
+            return accepted
     incoming = re.fullmatch(
         rf'(?:(?:昼休み|帰り道|夕方|今日|朝|昼|夜)(?:に|、))?(?P<who>{p._SENDER}|従妹|従姉|従弟|従兄|いとこ)(?P<case>に|から|が)、?'
         r'(?P<task>[^。、「」！？!?]{2,46}?)(?P<end>を頼まれた|をお願いされた|(?:と|って)(?:言われた|頼まれた)|'
         r'(?:て|で)ほしいって|(?:て|で)くれないかと聞かれた)', title)
-    if not incoming or not (q._TIME.search(context) or re.search(r'終わる頃|終わって|都合|空け', context)):
+    if not incoming or not (q._TIME.search(context) or re.search(r'終わる頃|終わって|都合|空け|(?:休憩|授業|会議|昼休み)が(?:始まる|終わる)', context)):
         return
     who, task = incoming['who'], incoming['task']
     # A time of day and a label to be affixed are neither an
     # addressee nor an instruction to forward the reply.
     subject = re.sub(r'^(?:早朝|朝|昼|午前中?|午後|夕方|今夜|夜)に', '', task)
-    subject = re.sub(r'宛名(?=(?:シール|ラベル)?を(?:貼|書))', '名札', subject)
+    subject = re.sub(r'宛名(?=(?:シール|ラベル)?を(?:貼|書)|書き$)', '名札', subject)
     if (re.search(r'が|は|も|から|誰|他人|別人|代わ|相手|私|本人|自分|曰く|宛|[にへ](?!い)', who)
             or incoming['case'] == 'が' and not incoming['end'].endswith('ほしいって')
             or re.search(r'宛て|に対し|もらった|は|誰|本人|私|自分|他人|代理|代わ|[僕俺]|受けた', task)
@@ -73,6 +147,7 @@ def read(fields):
     if refusal and not (re.search(r'(?:行け|でき|手伝え|参加でき)(?:ない|ません)(?:よ)?$', words)
                         and re.fullmatch(r'。[^。「」]{1,28}(?:帰った|帰宅した|戻った)', extra)):
         return
+    progress = quoted and not refusal and said['verb'].endswith('た') and _progress(task, words, extra)
     if message:
         if not incoming['end'].endswith('と聞かれた'):
             return
@@ -81,9 +156,9 @@ def read(fields):
                             or re.search('無理|できず|ない|ません|難し|お断り|厳し', words)):
             return
         sep = '、' if said['verb'].endswith('て') else '。'
-        if not extra.startswith(sep) or not _FOLLOW.fullmatch(extra[1:]):
+        if not extra.startswith(sep) or not (progress or _FOLLOW.fullmatch(extra[1:])):
             return
-        if re.search(r'が|は|けど|けれど|と思|から聞|に聞|ずに|なく|代役|頼まれ|と言|本当|結局|ただし|らしい|中断|見送り|後から断|わけ|つもり|できず|振り|しか', extra):
+        if not progress and re.search(r'が|は|けど|けれど|と思|から聞|に聞|ずに|なく|代役|頼まれ|と言|本当|結局|ただし|らしい|中断|見送り|後から断|わけ|つもり|できず|振り|しか', extra):
             return
     elif not quoted or not to or not said['verb'].endswith('た') or incoming['case'] == 'が':
         return

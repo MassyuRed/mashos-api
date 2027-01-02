@@ -552,7 +552,7 @@ def _context(source, request, *, quoted=False, invited=False, recalled=False, sc
         return
     checked = memo
     if addressed:
-        heard = _DIRECT_RECALL.fullmatch(memo)
+        heard = _DIRECT_RECALL.fullmatch(memo) or _echoed_words(memo, event)
         if not heard:
             return
         # Only the delimiters and the literal reporting verb were
@@ -857,6 +857,7 @@ def quiet_scene(current):
         return False
     words = memo + '。' + event
     if (_shown_to_writer(memo, event)
+            or _pointed_scene(current)
             or (_REMEMBERED.search(memo) or '「' in memo) and _gentle_scene(current)):
         return True
     reaction = _REACTION.search(memo)
@@ -1419,6 +1420,113 @@ def _related_observation(memo, event, old):
     return any(len(w) >= 3 and w in prior and not re.search('一人|最後|最初|前回|初めて', w) for w in phrases)
 
 
+# In "Xと言われた。あのYが..." the writer may be picking out one word
+# from a longer utterance. Keep direct speech distinct from the reaction.
+_ECHO = re.compile(
+    rf'(?P<before>[^「」『』。！？!?\n]{{0,20}}(?:{_SPEAKER}|先生|仲間|友だち|[一-龥々]{{1,5}}さん)(?P<case>から|に|が))'
+    r'「(?P<words>[^「」『』。！？!?\n]{2,42})」(?:と|って)(?P<report>言われた|言ってくれた)。'
+    r'(?:その|あの)?「(?P<echo>[ぁ-んァ-ヶー一-龥々]{2,16})」(?:の(?:一言|ひと言|言葉))?が'
+    r'(?P<reaction>(?:耳|心|頭)に残っ(?:て(?:い?て)?|たのが)、?' + _SOFT_END.pattern + ')')
+# A closing "こういうの" refers back to the immediately preceding scene.
+_POINT = re.compile(
+    r'(?P<seen>[^。！？!?\n]{5,84}[ただ])。'
+    r'(?:(?:(?:偶然|たまたま)(?:だけど|だけれど)|なんだか|なんか)、?(?:こういうの|こういうこと|これが|それが)?|'
+    r'こういうの(?:って)?|こういうこと|これが|それが)、?' + _SOFT_END.pattern)
+_INSTEAD = re.compile(
+    r'(?P<other>[^。！？!?\n]{3,56})なかった。(?:でも|それでも|だけど|けど|その代わり)、?'
+    r'(?P<seen>[^。！？!?\n]{3,70}(?:見つけて|気づいて|見えて|響いて|出てきて|聞こえて|残ってい?て))、?'
+    + _SOFT_END.pattern)
+
+
+def _echoed_words(memo, event):
+    heard = _ECHO.fullmatch(memo)
+    if not heard or (heard['case'] == 'が') != (heard['report'] == '言ってくれた'):
+        return
+    if heard['words'].count(heard['echo']) != 1:
+        return
+    rest = heard['before'][:-len(heard['case'])] + '。' + heard['words'] + '。' + event
+    if (any(p.search(rest) for p in (_OTHER, _NON_LITERAL, _DISPUTED, _UNSAFE_TEXT, _EXCLUDE, _REPORT))
+            or re.search(r'代筆|言っ|聞い|伝言|取り次|伝え|台本|夢|らしい|宛|嘘|冗談|真似|たぶん|きっと|なかった|ない|練習で|なくて|けど|ではなく|'
+                         r'(?:先生|仲間|さん|君|友だち|友達|母|父|弟|姉|妹|兄)(?:に|から|へ|が|は|も)', rest)):
+        return
+    return heard
+
+
+def _pointed_scene(current):
+    memo, event = current['memo'], current['memo_action']
+    degree = _SOFT_END.search(memo)
+    if (not degree or _level(current) != 'weak' or len(memo) > 180
+            or not re.fullmatch(r'[^。！？!?「」『』\n]{3,84}[ただ]。?', event)):
+        return
+    words = memo + '。' + event
+    if (len(re.findall('嬉し|うれし', words)) != 1 or _RECENT.search(words) or _REPORT.search(event)
+            or re.search('とても|本当に|大喜び|すごく(?:うれ|嬉)|嘘|うそ|かも|訂正|代筆|思い違い', words)):
+        return
+    if _echoed_words(memo, event):
+        return degree[1], 'echo'
+    if (any(p.search(words) for p in (_OTHER, _NON_LITERAL, _UNSAFE_TEXT, _REPORT, _EXCLUDE))
+            or re.search('言っ|聞いた話|思った|夢|想像|だけか|らしい|あの人|その人|彼[女ら]?が|彼の|(?:先生|仲間)(?:は|が|も)|'
+                         r'思い出し|人の話|のだとか|気がする|のようだ|かもしれ|〜|なかったら|なかったのに|そうだった', words)):
+        return
+    if missing := _INSTEAD.fullmatch(memo):
+        from .diary_alignment import _WORD
+        rest = missing['other'] + '。' + missing['seen'] + '。' + event
+        if (not (_DISPUTED.search(rest) or 'ない' in rest)
+                and not set(_WORD.findall(missing['other'])) & set(_WORD.findall(missing['seen']))):
+            return degree[1], 'instead'
+    if (_POINT.fullmatch(memo) and not _DISPUTED.search(words)
+            and not re.search('なかった|なかっ|ない|なくて|かも|なら|たらしい|としたら|とすれば|よかったのに|だけだ|どうか', words)):
+        return degree[1], 'point'
+
+
+def account_echo(current):
+    """Use only within an already bound projection of the current account."""
+    scene = _pointed_scene(current)
+    return _echo_cue(current, scene[0]) if scene and scene[1] == 'echo' else ''
+
+
+def _echo_cue(current, degree):
+    place = _ECHO.fullmatch(current['memo'])['reaction'][0]
+    return ('二つ目のかぎ括弧は、本人が相手の言葉の中から選んだひと言です。'
+            '二つ目だけを正確に引用して、誰の言葉がどう残ったのかと本人の気持ちを一文で受け止めます。'
+            '「〇〇の『〜』というひと言が' + place + 'に残って、' + degree + 'うれしいですね。」のように、'
+            '本人が選んだ表現を大切に、自然な敬語で一緒に喜びます。全文の引用や説明は不要です。')
+
+
+def _pointed_reaction(current, source, request):
+    scene = _pointed_scene(current)
+    if not scene:
+        return
+    degree, kind = scene
+    pair = _context(source, request, addressed=kind == 'echo')
+    if not pair:
+        return
+    old = pair[1]
+    history = '今回のことだけに目を向け、以前の話には触れません。'
+    if kind == 'echo':
+        if old:
+            return _INTRO + history + _echo_cue(current, degree)
+        focus = ('今回、本人が相手の発言の中で特に心に留めたのはどのひと言ですか。'
+                 '二番目のかぎ括弧の言葉をそのまま使い、誰のどんな言葉がどう残ったかに寄り添います。')
+    elif kind == 'instead':
+        focus = ('今回の思考欄の二文目で本人が実際に気づいた細部を大切にします。'
+                 '最初に否定されたことは、今回の喜びに含めません。')
+        if old and _explicit_joy(old):
+            from .diary_alignment import _WORD
+            shared = set(_WORD.findall(current['memo'])) & set(_WORD.findall(old['memo']))
+            if _related_observation(current['memo'], current['memo_action'], old) or any(
+                    re.fullmatch('[ァ-ヶー]{3,}', word) and word + 'の' in current['memo']
+                    and re.search(re.escape(word) + '[、のがをは]', old['memo']) for word in shared):
+                history = ('一文目は「以前は」から始めて、以前の思考欄で喜んでいたことを短く振り返ります。'
+                           '次の一文は今回の喜びです。同じ話題でも同じ一つの物とは限りません。')
+    else:
+        return (_INTRO + 'ご本人が「こういうの」などと書き添えた気持ちを、直前の具体的な一場面と一緒に受け止めます。'
+                '今回のmemoの最初の一文にある、何がどうなったかを生かして「〜のは、' + degree + 'うれしいですね。」と自然に話しかけます。'
+                '過去の出来事は持ち込まず、同じ物と決めません。引用、解説、項目名、感想や挨拶も入れず、返事の一文だけを書いてください。')
+    return (_INTRO + history + focus + '今回のことは「〜のは、' + degree + 'うれしいですね。」のように、'
+            '本人の程度を保ち一文で一緒に喜びます。順番、理由、成果、感想を補わず丁寧な会話文だけを返します。')
+
+
 def _gentle_scene(current):
     from .diary_alignment import _WORD
 
@@ -1533,7 +1641,7 @@ def prompts(messages, source, request):
         return
     if (len(messages) == 2 and messages[0].get('role') == 'system' and messages[1].get('role') == 'user'
             and messages[1].get('content') == getattr(request, 'writer_material_json', None)
-            and (cue := _gentle_reaction(current, source, request))):
+            and (cue := _gentle_reaction(current, source, request) or _pointed_reaction(current, source, request))):
         return [dict(messages[0], content=cue), messages[1]]
     if cue := (_specific_reaction(current, source, request) or _detail_reaction(current, source, request)
                or _next_installment(current, source, request)):
