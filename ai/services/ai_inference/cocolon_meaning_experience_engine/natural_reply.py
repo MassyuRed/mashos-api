@@ -1208,6 +1208,10 @@ def _initial_observation_follow(admitted, original, response_stage):
         match = grammar.fullmatch(phrase)
         if not match:
             continue
+        if kind == '気持ち':
+            from .joy_context import quiet_scene
+            if quiet_scene(original):
+                return None
         anchor = match.groupdict().get('anchor')
         if (anchor and any(join in anchor for join in ('けど', 'けれど', 'のに', '一方'))
                 or kind == '対象' and not match['speaker'] and 'は' in anchor):

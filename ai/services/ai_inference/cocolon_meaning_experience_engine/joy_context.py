@@ -499,7 +499,7 @@ def _current_agreement(source, request, current, *, invited=False):
                     for k in ('created_at', 'category', 'emotions', 'emotion_details')))
 
 
-def _context(source, request, *, quoted=False, invited=False, recalled=False):
+def _context(source, request, *, quoted=False, invited=False, recalled=False, scene=False):
     # Nothing in this reading may supersede a later answer, a correction
     # or a private record. Check both views before using a writer cue.
     current = source.get('current') or {}
@@ -516,7 +516,8 @@ def _context(source, request, *, quoted=False, invited=False, recalled=False):
     if not isinstance(memo, str) or not isinstance(event, str):
         return
     words = memo + '。' + event
-    if quoted and not (_heard_in_memo(current) or _same_detail(current) or _witnessed_first(memo, event)):
+    if quoted and not (_heard_in_memo(current) or _same_detail(current) or _witnessed_first(memo, event)
+                       or _recorded_words(memo, event)):
         return
     if invited and not _second_round(current):
         return
@@ -548,6 +549,13 @@ def _context(source, request, *, quoted=False, invited=False, recalled=False):
     if recalled:
         return (current, old) if _same_scene_object(current, old) else None
     history = old['memo'] + '。' + old['memo_action']
+    # An earlier question isn't evidence for the present scene. In this
+    # case keep the full writer view but do not suggest a comparison.
+    if scene and old['memo'].endswith(('？', '?')):
+        history = old['memo'][:-1] + '。' + old['memo_action']
+        if len(history) <= 399 and not (_UNSAFE_TEXT.search(history) or _EXCLUDE.search(history) or _REPORT.search(history)):
+            return current, None
+        return
     if len(history) <= 400 and not (_UNSAFE_TEXT.search(history) or _EXCLUDE.search(history) or _REPORT.search(history)):
         return current, old
 
@@ -584,6 +592,88 @@ def _practice(current, old):
                     for w in re.findall('[一-龥々ァ-ヶー]{2,}', before + '。' + old['memo'])))
 
 
+_REACTION = re.compile(r'(?:ちょっと|少しだけ|少し|ほんのり|地味に|ちょっぴり)(?:うれしい|嬉しい|うれしかった|嬉しかった|にんまり|にっこり)(?=[。！!]|$)')
+_RETELL = re.compile(r'(?:私|僕|わたし|ぼく|俺)[のが][一-龥々ァ-ヶーぁ-ん]{1,12}[ただ][一-龥々ァ-ヶーぁ-ん]')
+
+
+def _recorded_words(memo, action):
+    """Hearing a person's recorded words is distinct from playing music."""
+    if memo.count('「') != 1 or memo.count('」') != 1:
+        return False
+    prefix, _, rest = memo.partition('「')
+    speech, _, reaction = rest.partition('」')
+    return bool(re.search(rf'(?:{_SPEAKER}|[ァ-ヶー]{{2,8}}|[一-龥々]{{1,5}}さん)の$', prefix)
+                and speech.strip() and not _UNSAFE_TEXT.search(prefix + speech + reaction + action)
+                and not _NON_LITERAL.search(memo + action)
+                and re.search(r'録音|録画|動画', action) and re.search(r'聴いた|聞いた|再生した|見た', action)
+                and re.match(r'が[^。]{0,12}(?:入って|入っ|聞こえ|録れ|残って)', reaction)
+                and re.search(r'にやけ|にんまり|笑っ|嬉し|うれし', reaction)
+                and not re.search('なかった|じゃない|うれしく|嬉しく|なかったら|のふり|字幕|台詞', reaction + action))
+
+
+def _physical_exchange(memo, event):
+    # Both dates must be explicit in this entry, even with no past record.
+    dates = re.search(r'(?:昨日|きのう)は([^。]{2,40})(?:今日|きょう)は([^。]{2,70})', event)
+    if not dates or _NON_LITERAL.search(memo + event) or not re.search('うれし|嬉し', memo):
+        return False
+    actor = re.match(rf'({_SPEAKER}|[一-龥々]{{1,5}}さん)が', memo)
+    return bool(actor and all(re.search(r'(?<![一-龥々])' + actor[1] + 'に', part) for part in dates.groups())
+                and re.search('写真|画像|動画', dates[1]) and re.search('送った|見せた', dates[1])
+                and re.search('渡した$', dates[2]) and not re.search('写真|画像|動画|代わり', dates[2])
+                and not re.search('嬉しく|うれしく|違った|訂正|じゃな|[「」]', event + memo))
+
+
+def _shown_to_writer(memo, event):
+    sight = re.fullmatch(r'(?:あ[、！! ]*)?(?:いた|あった|見えた)[。！!](.+)', memo)
+    return bool(sight and _LIGHT.fullmatch(sight[1].rstrip('。！!'))
+                and re.fullmatch(rf'(?:{_SPEAKER}|[一-龥々]{{1,5}}さん)が(?:見つけ|みつけ)た'
+                                 r'[一-龥々ァ-ヶーぁ-ん]{1,18}を(?:[一-龥々ァ-ヶー]{1,12}で)?(?:のぞいた|覗いた|見た)。?', event)
+                and not _UNSAFE_TEXT.search(memo + event))
+
+
+def quiet_scene(current):
+    """A separate reaction can belong to a scene in the preceding sentence."""
+    memo, event = current.get('memo'), current.get('memo_action')
+    if not (isinstance(memo, str) and isinstance(event, str) and event.strip() and not current.get('is_secret')
+            and current.get('emotions') == ['喜び'] and _level(current) == 'weak'):
+        return False
+    words = memo + '。' + event
+    if _shown_to_writer(memo, event):
+        return True
+    reaction = _REACTION.search(memo)
+    return bool(reaction and len(words) <= 400 and not _UNSAFE_TEXT.search(words)
+                and not (_OTHER.search(words) or _EXCLUDE.search(words) or _REPORT.search(words) or _SHARED_VIEW.search(memo))
+                and re.search(r'見[たえつて]|みたい|ように|映[りるっ]|写[りるっ]|眺め|そっくり', memo[:reaction.start()])
+                and re.search(r'[^。！!]{8,}[。！!][^。！!]{0,8}$', memo[:reaction.start()])
+                and not re.search(r'想像|もしも|例文|言った|だそう|そうだ|だろう|代わり|かもしれ|たらいい', words))
+
+
+def _separate_roles(current, old):
+    before = old['memo']
+    people = re.findall(rf'(?:{_SPEAKER}|[一-龥々ァ-ヶー]{{1,8}}さん)(?=から|に|が|は|、)', old['memo_action'])
+    if not (len(people) == 1 and people[0] in current['memo_action'] and _OTHER.search(before) and _RETELL.search(before)
+            and re.search('返事|答え|返した|引き受け|断った', current['memo_action'])
+            and re.search('頼まれ|お願いされ|返事', old['memo_action'])):
+        return False
+    # Compare the actions, not a person's name or something they own.
+    return any(w in current['memo_action'] for w in re.findall(r'[一-龥々ァ-ヶー]{2,}', old['memo_action'])
+               if w not in ('返事', '今日', '昨日', '明日', '自分', '依頼', '予定')
+               and w not in people and w + 'さん' not in old['memo_action'])
+
+
+def _return_to_result(current, old):
+    memo = current['memo']
+    words = memo + current['memo_action'] + old['memo'] + old['memo_action']
+    if (_level(current) != 'medium' or _OTHER.search(words) or _NON_LITERAL.search(words)
+            or not re.search(r'(?:の|こと)が(?:嬉し|うれし)(?:い|かった)', memo)
+            or not re.search(r'(?:初めて|はじめて|もう一回|もう一度|また)[^。！!]{0,36}(?:できた|通せた|れた|けた|成功した)', memo)
+            or re.search('予定|つもり|初めてでは|初めてじゃ|たらいい|できたら|代わり|[「」]|とても|すごく', words)):
+        return False
+    return any(w in memo + current['memo_action'] for w in re.findall(r'[一-龥々ァ-ヶー]{2,}', old['memo_action'])
+               if w not in ('昨日', '今日', '明日', '自分', '一緒', '時間', '最後', '最初', '練習')
+               and not re.search(w + r'(?:室|館|場|園|店|学校)?で', old['memo_action']))
+
+
 def prompts(messages, source, request):
     """Only change the reading instruction. Preserve every admitted source."""
     current = source.get('current') or {}
@@ -591,7 +681,9 @@ def prompts(messages, source, request):
     if not isinstance(memo, str) or not isinstance(current.get('memo_action'), str):
         return
     witnessed = bool(source.get('past_user_records')) and _witnessed_first(memo, current['memo_action'])
-    quoted = witnessed or '「' in memo and bool(_LIGHT.search(memo) or _same_detail(current))
+    recorded = _recorded_words(memo, current['memo_action'])
+    exchange = _physical_exchange(memo, current['memo_action'])
+    quoted = recorded or witnessed or '「' in memo and bool(_LIGHT.search(memo) or _same_detail(current))
     invited = '誘ってくれ' in memo and _second_round(current)
     recalled = (bool(source.get('past_user_records') or 'いいな' in memo)
                 and _recalled_scene(current))
@@ -599,10 +691,14 @@ def prompts(messages, source, request):
         # Repeated looking is not implied by a single sighting or a wish.
         recalled = bool(re.search(r'何度も(?:そっち|そちら|そこ|その.+?)?を?見(?:た|てしま|ちゃ)', memo)
                         and _FIRST.search(current['memo_action']))
-    if not (quoted or invited or recalled or _DEGREE.search(memo) or _REFLECTION.search(memo)
+    scene = quiet_scene(current)
+    comparison = bool(source.get('past_user_records') and re.search('嬉し|うれし', memo)
+                      and re.search('返事|答え|返した|引き受け|断った|初めて|はじめて|もう一回|もう一度|また',
+                                    memo + current['memo_action']))
+    if not (scene or exchange or comparison or quoted or invited or recalled or _DEGREE.search(memo) or _REFLECTION.search(memo)
             or _RETHOUGHT.search(memo) or '正解だったかも' in memo or _FIRST.search(memo + current['memo_action'])):
         return
-    pair = _context(source, request, quoted=quoted, invited=invited, recalled=recalled)
+    pair = _context(source, request, quoted=quoted, invited=invited, recalled=recalled, scene=scene)
     if (not pair or len(messages) != 2 or messages[0].get('role') != 'system'
             or messages[1].get('role') != 'user' or messages[1].get('content') != request.writer_material_json):
         return
@@ -611,6 +707,14 @@ def prompts(messages, source, request):
         cue = _INTRO + _RETRY_SEEN
     elif _showing_result(memo, current['memo_action']):
         cue = _INTRO + _SHOWN_RESULT
+    elif recorded:
+        cue = (_INTRO + '再生したもののどこに誰のどんな一言が残っていましたか。'
+               '本人の作品への言葉ならそのことも残して、本人と一緒に「うれしいですね」と喜んでください。'
+               'かぎ括弧の言葉はそのままで、自然な敬語の一文だけを返します。相手の内心、強調や前回の話を足しません。')
+    elif exchange:
+        cue = (_INTRO + '今日直接手渡したものを相手がどうしていたか、本人はそのどこに喜びを感じたのでしょう。'
+               '相手の姿と書き手が使った感情の言葉をひと続きにして、本人に向かって「〜ですね」とやさしく応じます。'
+               '自然な敬語の一文だけを返します。昨日の話、相手の気持ち、感情の強調は加えません。')
     elif witnessed:
         cue = _INTRO + _WITNESS
     elif recalled:
@@ -661,6 +765,28 @@ def prompts(messages, source, request):
         cue = _START + _HISTORY + _SHARED + _FINISH if old else _FREE
     elif old and len(_CHOICE.findall(memo)) == 1 and '「' not in current['memo_action']:
         cue = _TENTATIVE
+    elif scene and _shown_to_writer(memo, current['memo_action']):
+        cue = (_INTRO + '今回の行動欄を読みます。見つけたのは相手で、それを見たのが日記の本人です。'
+               '誰が見つけた何を本人がどう見たのかと、本人の小さな喜びをまとめて自然な敬語の一文で返します。'
+               '以前の記録、見え方や感想は足さず、程度は本人の言葉を残します。')
+    elif scene:
+        cue = (_INTRO + '今回の本人の思考欄（memo）だけでお返事します。行動欄、過去の話、今後のことには触れません。'
+               '何がどんなふうに見えた時、どんなささやかな反応があったのか。'
+               'その景色と、「ちょっと」などを含む本人の反応をひと続きにして、一緒に喜びます。'
+               '「とても」などの強調、推測、感想や提案は加えず、自然な敬語の一文だけを返します。')
+    elif comparison and old and _separate_roles(current, old):
+        cue = (_INTRO + '前回は行動欄（memo_action）だけを読みます。同じ依頼なら、以前と今回で、'
+               '「返事」はどのように変わったのでしょう。両方の時点の本人の行動を一文にまとめてください。'
+               '続けて、今回決まったことと、どんなものにしたいと書いているかに触れます。'
+               '日付や理由、気持ちの強調、今後の予想や提案は加えません。' + _END)
+    elif comparison and old and _return_to_result(current, old):
+        before = ('以前は何をしていたのでしょう。前回の行動欄（memo_action）だけを読み、'
+                  '誰が何をしたかを変えずに、一文目は「以前は」から始めて短く思い出します。'
+                  if _FIRST.search(memo) else
+                  '前回と今回、同じようにできたことの具体的な細部に注目し、本人と一緒に喜ぶ一文にまとめます。')
+        cue = (_INTRO + before + '今回の思考欄（memo）から、「初めて」や「もう一回」などの本人の言葉を残し、'
+               '何ができたのがうれしいかを、本人に寄り添って「うれしいですね。」と受け止めます。'
+               '日付、行動の理由や推測、気持ちの強調は加えません。' + _END)
     elif _practice(current, old):
         cue = _START + _HISTORY + _PRACTICE + _FINISH
     else:

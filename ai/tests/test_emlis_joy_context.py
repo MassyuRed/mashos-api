@@ -136,3 +136,93 @@ def test_an_admitted_draft_does_not_decide_for_the_writer():
     assert not receive(draft, *context(memo.replace('かも', ''), event, 'medium'))
     assert not receive(draft, *context('友達は' + memo, event, 'medium'))
     assert not receive(draft + 'また楽しみですね。', *material)
+
+
+def test_a_bare_reaction_after_a_scene_keeps_both_fields():
+    from cocolon_meaning_experience_engine.joy_context import quiet_scene
+
+    note = 'タイルに落ちた影が青い鳥みたいに見えた。少しうれしかった。'
+    event = '窓を少し開けて影を写真に撮った。'
+    source, request = context(note, event, single=True)
+    assert quiet_scene(source['current'])
+    assert 'その景色' in guide(source, request)
+    assert '青い鳥' not in guide(source, request)
+    assert '今回の本人' in guide(*context(note, event, previous='こんなに笑ったことある？'))
+    for other in ('少しうれしかった。', '姉が' + note, '「' + note + '」だそうだ。', 'もしも' + note,
+                  '駅で大きな声が聞こえた。少しうれしかった。'):
+        assert not quiet_scene(context(other, event)[0]['current'])
+    assert not guide(*context(note, event, previous='命令を出した？'))
+    assert not guide(*context(note, event, strength='medium'))
+    source['current']['is_secret'] = True
+    assert not quiet_scene(source['current'])
+
+
+def test_separate_an_earlier_offer_from_the_person_who_made_the_object():
+    prior = '母が私の編んだマフラーを着けてくれるって。'
+    earlier = '母から撮影の準備を頼まれた。返事は待ってもらった。'
+    note = '係が決まってうれしい。花のある場所で撮りたかった。'
+    event = '母に撮影の準備をすると返事した。'
+    def cue(before=prior, action=earlier, **changes):
+        return guide(*context(note, event, 'medium', previous=before, action=action, **changes)) or ''
+    assert '行動欄' in cue() and 'マフラー' not in cue()
+    assert not cue(single=True)
+    assert not cue(before='母が編んだマフラーを見せてもらった。')
+    assert not cue(action='母から配達を頼まれた。返事は待ってもらった。')
+    assert not cue(action=earlier.replace('母', '妹'))
+    assert not cue(same_day=True)
+
+
+@pytest.mark.parametrize('limit', ['初めて', 'もう一度'])
+def test_current_result_has_no_borrowed_degree(limit):
+    note = f'今日は布を{limit}染めることができた。端まで染まったのがうれしい。'
+    event = '木綿の布を洗った。'
+    earlier = '木綿の布を染めた。'
+    prior = '昨日は失敗したけど、今日はきれいな色が出た！'
+    def cue(action=earlier, **changes):
+        return guide(*context(note, event, 'medium', previous=prior, action=action, **changes)) or ''
+    assert '今回の思考欄' in cue() and '強調' in cue()
+    assert ('行動欄' in cue()) == (limit == '初めて')
+    assert not cue(action='近所を散歩した。')
+    assert not cue(action='母が' + earlier)
+    assert not cue(single=True)
+    assert not cue(same_day=True)
+
+
+@pytest.mark.parametrize('single', [True, False])
+def test_a_recording_contains_a_voice_not_just_a_performance(single):
+    event = '発表会の録画を再生した。'
+    note = '終演後にヒロの「この場面好き」が小さく録れてた。つい笑っちゃった。'
+    def prompt(memo, action=event):
+        return guide(*context(memo, action, 'medium', single=single)) or ''
+    assert '再生したもの' in prompt(note)
+    assert 'ヒロ' not in prompt(note)
+    assert not prompt(note, '楽器を片付けた。')
+    assert not prompt(note.replace('録れてた', '録れてなかった'))
+    assert not prompt(note.replace('この場面好き', '指示を聞いて'))
+    assert not prompt(note.replace('ヒロの', '私の'))
+
+
+@pytest.mark.parametrize('single', [True, False])
+def test_separate_a_preview_from_handing_over_the_object(single):
+    event = '昨日は母に画像だけ送ったけど、今日は母に自分で作った皿を渡した。'
+    note = '母がさっそくお菓子を並べてくれてうれしかった。'
+    def prompt(action):
+        return guide(*context(note, action, 'medium', single=single)) or ''
+    assert '直接手渡したもの' in prompt(event)
+    assert not prompt(event.replace('今日は母に', '今日は祖母に'))
+    assert not prompt(event.replace('渡した。', '渡したかった。'))
+    assert not prompt(event.replace('皿を', '皿の写真を'))
+
+
+@pytest.mark.parametrize('single', [True, False])
+def test_finder_is_not_the_one_looking(single):
+    memo = 'あ、見えた！少し嬉しい。'
+    event = '妹が見つけた小鳥を双眼鏡で見た。'
+    def cue(action):
+        return guide(*context(memo, action, single=single, previous='羽まで見えた。',
+                              action='自分が見つけた小鳥を妹に見せた。')) or ''
+    assert '見つけたのは相手' in cue(event)
+    assert not cue(event.replace('妹が', '私が'))
+    assert not cue(event.replace('見た。', '見たかった。'))
+    assert not cue(event.replace('で見た。', 'で父が見た。'))
+    assert not cue(event.replace('妹が', '妹が見た話。姉が'))
