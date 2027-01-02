@@ -3932,6 +3932,14 @@ async def generate_question(prepared, sources, *, material, generate):
                 # A literal possessive reply is unambiguous here only
                 # after binding both requesters and the sibling reason.
                 targets.append(plan.quote + "理由")
+            if (reply.kind == "依頼者ごとの返事" and reply.requester and reply.quote == plan.quote
+                    and plan.quote.endswith(act)):
+                # A reason label may turn a topic into a direct object.
+                # Never rewrite the cited text, speaker or the reply itself.
+                if plan.quote == f"{reply.requester}の{reply.task}は{act}":
+                    targets.append(f"{reply.requester}の{reply.task}を{act}理由")
+                if len(reply.context) == 2 and not reply.shared_request:
+                    targets.append(plan.quote + "の理由")
             if plan.quote == f"{reply.task}は{act}":
                 targets.append(f"{plan.quote}理由")
             selected_pair = any(decision == {**planning["decision_candidate"], "ask": target} for target in targets)

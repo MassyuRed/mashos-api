@@ -139,6 +139,16 @@ def read(fields):
                               (p._BARRIER, p._OTHER_DECISION, p._EXCLUDE, o._REPORT, _REPORT, r._UNCERTAIN,
                                r._DISAVOWAL, r._PERSON, o._NAMED_ROLE, p._ROLE_AS_ACTOR))):
             return
+    # A separately scheduled activity may still be an intention. It
+    # cannot make a *completed* reply hypothetical. Restrict the exception
+    # to a single time-qualified activity and keep the entire note.
+    schedule = context
+    if (not prefix and not declined and words and 'なら' in words
+            and re.fullmatch(r'(?:今日|明日|明後日)?(?:午前中?|午後|夕方|夜|朝|昼|[一二三四五六七八九十0-9]+時半?)'
+                             r'(?:から|には|に|は|まで)?(?:[一-龥々ァ-ヶー]{2,10}で)?'
+                             r'(?:(?:買い物|仕事|練習|調べもの|調べ物|勉強|運動|通院|食事|料理)を?する|'
+                             r'(?:学校|病院|図書館|職場|美容院|歯医者)に行く)つもり(?:だった|だ)。?', context)):
+        schedule = context.partition('つもり')[0]
     if (re.search(r'が|は|も|から|宛|への|曰く|いわく|私|自分|誰|相手|他人|一緒|以外', who)
             or re.search(r'^(?:誰|何|彼|他人|別人|家族の誰|みんな|自分|あの人|あの子|相手|その人)$', who)
             or re.search(r'^(?:[私僕俺]|わたし)|宛|代わ|に対し|には|(?:へ|に)も|は', task)
@@ -148,7 +158,7 @@ def read(fields):
             or p._EXCLUDE.search(thought) or p._EXCLUDE.search(title)
             or any(pattern.search(text) for pattern in (
                 p._BARRIER, p._SCOPE, r._UNCERTAIN, r._DISAVOWAL, o._REPORT, _REPORT,
-                r._PERSON, o._NAMED_ROLE) for text in (task if request['case'] == 'が' else checked_title, context, checked_words))
+                r._PERSON, o._NAMED_ROLE) for text in (task if request['case'] == 'が' else checked_title, schedule, checked_words))
             or any(p._ROLE_AS_ACTOR.search(text) for text in (task, actors, words))
             or any(pattern.search(text) for pattern in (p._OTHER_DECISION, e._SECOND, e._OTHER)
                    for text in (task, context))
