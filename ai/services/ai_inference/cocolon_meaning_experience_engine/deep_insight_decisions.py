@@ -1,5 +1,5 @@
 """Separate an author's effective decision from earlier notes and other speakers."""
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 import re
 
 from .cores.analysis.deferred_replies import CHECK_BEFORE_REPLY
@@ -281,6 +281,9 @@ class TaskReply(Decision):
     requester: str = ""
     previous_question: str = ""
     checked: str = ""
+    # None means there was no second mention to bind. The empty string
+    # means an omitted subject in a reply such as「母の依頼は断った」.
+    repeated_author: str | None = field(default=None, kw_only=True)
 
     @property
     def adjacent_reply(self):
@@ -315,7 +318,7 @@ class TaskReply(Decision):
                 "判断の理由": [self.reason] if self.reason else []}
 
     def matches(self, quote):
-        if self.kind == "依頼者ごとの返事" and len(self.context) == 2:
+        if self.kind == "依頼者ごとの返事" and (len(self.context) == 2 or self.repeated_author is not None):
             # Keep the requester in the same sentence as the decision.
             return quote == self.quote
         # A bare verb repeated in both clauses cannot identify just one.
@@ -361,6 +364,8 @@ class TaskReply(Decision):
         if self.kind == "依頼への返事":
             return bool(self.task in prompt and verb in prompt and re.search("なぜ|どうして|決め手|理由", prompt))
         if self.requester:
+            if self.repeated_author is not None and self.requester + "の" + self.task in prompt and verb in prompt:
+                return True
             # Both particles can name the requester ("同僚に頼まれた"
             # and "同僚から頼まれた"). An addressee alone is not enough.
             if self.requester + "から" in prompt:
@@ -505,15 +510,36 @@ def _inline_reply(line, *, fragment=False):
             return match
 
 
-def _inline_replies(lines):
-    if len(lines) != 2:
-        return ()
+# In adjacent sentences, the possessive alone does not identify who
+# asked for the work. Require the matching request, its writer's own
+# response and the same requester and task in both sentences.
+_REPEATED_REQUEST = re.compile(
+    rf"(?P<before>{_SELF})?(?P<who>{_INLINE_WHO}|甥|姪|従[兄姉弟妹])(?:に|から)(?P<also>も)?"
+    rf"(?P<task>{_INLINE_TASK}|(?:引っ?越しの)?荷造り)を(?P<help>手伝ってほしいと)?(?:頼まれた|依頼された)。"
+    rf"(?P<author>{_SELF})?(?P=who)(?:(?:の|(?:から|に)頼まれた)(?P=task)|(?P<short>の依頼|の分))"
+    r"(?:を|は)(?P<reply>断った|引き受けた)")
+
+
+def _explicit_replies(lines):
+    authors = set()
     replies = []
-    for line in lines:
-        m = _inline_reply(line)
-        if not m or (m["before"] and m["after"]) or not re.fullmatch(_INLINE_TASK, m["task"]):
-            return ()
+    for offset in (0, len(lines) // 2):
+        if len(lines) == 2:
+            line = lines[offset]
+            m = _inline_reply(line)
+            if not m or (m["before"] and m["after"]) or not re.fullmatch(_INLINE_TASK, m["task"]):
+                return ()
+        else:
+            line = lines[offset + 1]
+            m = _REPEATED_REQUEST.fullmatch(lines[offset] + "。" + line)
+            if not m or (offset == 0 and m["also"]) or not (m["author"] or m["short"]):
+                return ()
+            authors.update(x.rstrip("はが、") for x in (m["before"], m["author"]) if x)
+            if len(authors) > 1:
+                return ()
         who, task, act = m.group("who", "task", "reply")
+        if len(lines) == 4 and m["help"]:
+            task += "の手伝い"
         if re.search("仮|訂正|他人|別人|代わり|本人|前者|後者|代行|代理|誰か|未定|両方|不明|指示|伝聞|依頼", who + task):
             return ()
         if replies and (task != replies[0].task or act == replies[0].act
@@ -522,7 +548,9 @@ def _inline_replies(lines):
         question = f"{who}から{task}を頼まれたとき、{act}のはなぜですか？"
         verb = "断る" if act.startswith("断") else "引き受ける"
         previous = f"「{line}」と書いていましたが、{verb}決め手になったのは何でしたか？"
-        replies.append(TaskReply(line, act, question, "依頼者ごとの返事", lines, "", task, "", (), who, previous))
+        writer = (m["author"] or "").rstrip("はが、") if len(lines) == 4 else None
+        replies.append(TaskReply(line, act, question, "依頼者ごとの返事", lines, "", task, "", (), who,
+                                 previous, repeated_author=writer))
     return tuple(replies)
 
 
@@ -531,9 +559,9 @@ def _same_work_replies(text):
         return ()
     lines = tuple(text.removesuffix("。").split("。"))
     if len(lines) == 2:
-        return _inline_replies(lines)
+        return _explicit_replies(lines)
     if not (account := read_requesters(text)):
-        return ()
+        return _explicit_replies(lines) if len(lines) == 4 else ()
     replies = []
     named = account.decisions[0].requester
     grouped = lines[1].endswith(("頼まれた", "頼まれました", "依頼された", "依頼されました"))
@@ -552,22 +580,38 @@ def _same_work_replies(text):
     return tuple(replies)
 
 
-def _inline_explained(reply, other):
+def _explicitly_explained(reply, other):
     # The reason is used solely to avoid a duplicate question. Never
     # attach it to the other reply or infer it from a nearby topic.
     who, task = re.escape(reply.requester), re.escape(reply.task)
-    statement = (rf"(?:{who}(?:から|に)頼まれた{task}を|{who}からの{task}の依頼を)"
-                 + reply.act)
-    subject = rf"(?:{_SELF})?"
+    author = _SELF
+    possessive = ""
+    if reply.repeated_author is not None:
+        if reply.repeated_author:
+            author = re.escape(reply.repeated_author) + "[はが]、?"
+        possessive = rf"|{who}の{task}を"
+    statement = rf"(?:{who}(?:から|に)頼まれた{task}を|{who}からの{task}の依頼を{possessive}){reply.act}"
+    subject = rf"(?:{author})?"
     fact = r"([^。、]{2,36})"
+    if reply.repeated_author is not None:
+        # A task before は can precede its explanation and the reply.
+        # Only suppress a question. Do not infer an unstated motive.
+        topic_task = task.removesuffix("の手伝い") if "手伝ってほしいと" in reply.context[0] else task
+        named = rf"(?:{who}(?:から|に)頼まれた{topic_task}|{who}の{topic_task})"
+        topic = re.fullmatch(rf"{subject}{named}は、?{fact}(ので|から|くて)、?{reply.act}。?", other)
+        if topic and not re.search(rf"(?:{_INLINE_WHO})(?:は|が)|訂正|断っ|引き受け|取り消|ではなく", topic[1]):
+            if topic[2] == "くて":
+                return bool(re.fullmatch(r"[^、。「」]{0,24}(?:お礼|恩返し|お返し|お祝い|手伝い)をした", topic[1]))
+            return bool(explicit_request_reason(topic[1] + "から") or
+                        re.fullmatch(r"[一-龥々ァ-ヶー]{1,10}と重なった", topic[1]))
     cause = (re.fullmatch(rf"{subject}{statement}(?:のは、?|理由は、?|。){fact}から(?:だ|です)?。?", other)
              or re.fullmatch(rf"{subject}{fact}(?:ので|から)、?{statement}。?", other)
-             or re.fullmatch(rf"{fact}(?:ので|から)、?{_SELF}{statement}。?", other))
+             or re.fullmatch(rf"{fact}(?:ので|から)、?{author}{statement}。?", other))
     if not cause or re.match(_INLINE_WHO, cause[1]):
         return False
     return bool(explicit_request_reason(cause[1] + "から") or re.fullmatch(
         r"[一-龥々ァ-ヶー]{1,10}(?:を忘れた|が足りな(?:い|かった)|が(?:短|長)かった|と重なった)"
-        r"|(?:行き|帰り|帰り道|通り道)に寄れ(?:る|た)", cause[1]))
+        r"|(?:行き|帰り|帰り道|通り道)に寄れ(?:る|た)|(?:雨|雪)が(?:降ってきた|降り始めた|やんだ)", cause[1]))
 
 
 def unexplained_request(text, other):
@@ -579,7 +623,8 @@ def unexplained_request(text, other):
         return None
     shared = replies[0].task == replies[1].task
     for explained, remaining in (replies, replies[::-1]):
-        if len(explained.context) == 2 and _inline_explained(explained, other.strip()):
+        if ((len(explained.context) == 2 or explained.repeated_author is not None)
+                and _explicitly_explained(explained, other.strip())):
             return remaining
         person = re.escape(explained.requester) + r"(?:から|に)"
         task = re.escape(explained.task)
@@ -714,7 +759,7 @@ def task_replies(text):
                 question = f"{who}から{task}を頼まれ、{detail}あと、{answer}のはなぜですか？"
         return (TaskReply(quote, act, question, "依頼への返事", parts, "", task, "", (), who, previous, checked),)
     if not (request := request_group(text)):
-        if text.count("頼まれ") + text.count("依頼され") == 2 or "の依頼" in text:
+        if text.count("頼まれ") + text.count("依頼され") >= 2 or "の依頼" in text:
             return _same_work_replies(text)
         return ()
     # Share the actor, task, timing and reason checks used by the map.
@@ -864,6 +909,19 @@ def protected(text, quote):
         dialogue = bool(_LABEL.search(text)) or text.count("「") + text.count("『") > 1
         if dialogue and (any(quote in group[1] for group in re.finditer(r"[「『]([^「」『』]*)[」』]", text))
                          or ("相談" in text and re.search(r"決め|選んだ", quote))):
+            return True
+    # A reason on a line of its own still belongs to the preceding
+    # reply. A planner may attempt to quote the reason as a new decision.
+    if "。" in text:
+        head, *rest = text.removesuffix("。").split("。")
+        if (len(rest) == 1 and _inline_reply(head) and quote in rest[0]
+                and re.search(r"から(?:だ|です|でした)?$", rest[0])):
+            return True
+        # If neither requester could be bound, do not fall back to
+        # detached fragments of an alternating request/reply sequence.
+        if (len(rest) >= 3 and any(quote in part for part in (head, *rest[:3]))
+                and all(re.search(r"頼まれた|依頼された", part) for part in (head, rest[1]))
+                and all(part.endswith(("断った", "引き受けた")) for part in (rest[0], rest[2]))):
             return True
     if re.search(r"断った|引き受けた", quote) and ("頼まれ" in text or "の依頼" in text):
         # A planner must not recover an isolated personal reply from

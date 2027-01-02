@@ -81,7 +81,8 @@ def run(original, plan, question=BODY, *, reading=None, extraction=None, premise
         elif system.startswith(_RECORD_ALTERNATIVE_PLAN_MESSAGE):
             assert alternative is not None
             response = alternative
-        elif system in (WRITE_SYSTEM_MESSAGE, _RECORD_ALTERNATIVE_WRITE_MESSAGE):
+        elif system in (WRITE_SYSTEM_MESSAGE, _RECORD_ALTERNATIVE_WRITE_MESSAGE,
+                        WRITE_SYSTEM_MESSAGE + deep_insight_question._TWO_FIELD_OUTPUT):
             response = {"question": rewrite if "rewrite" in payload and rewrite is not None else question}
         elif system == deep_insight_question._ALTERNATING_READ_MESSAGE:
             other = payload["personal_decision"]["別の項目"]["原文の順序"][-1]

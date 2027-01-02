@@ -1296,6 +1296,10 @@ def structures(material, origins, occupied):
                     if kept.answer == '引き受けた':
                         criterion = f'{kept.task}と{task}をいったん引き受けましたが、{group.when}、{task}だけ辞退しました。'
                 detail = f'返事を変えたのは、{reason}からです。'
+            elif reply and reply.kind == '依頼者ごとの返事' and (reply.repeated_author is not None or len(reply.context) == 2):
+                # The graph and route can show the decision without its heading.
+                # Carry the requester from this exact question into that label.
+                decision = f'{title}を{action}'
             elif who and (requesters := read_requesters(source['text'])):
                 # The action by itself names neither of the two requesters.
                 decision = f'{title}を{action}'

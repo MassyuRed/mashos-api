@@ -159,9 +159,22 @@ def test_current_map_only(choice_sql_source, monkeypatch, tier):
     assert render()['meta'] == complete['meta']
     rows[0].update(revision=16, explanation='織り機を買ったのは、家でも練習したかったからです。これは撤回します。')
     assert render()['meta'] == original['meta']
+    # The person learning to weave is not the person who wanted
+    # to see it. Even a matched reason cannot change the saved map.
+    scene = '娘が布を織る姿を見たかった'
+    rows[0].update(revision=17, explanation='織り機を買ったのは、娘が織り機を見たかったからです。')
+    assert render()['meta'] == original['meta']
+    rows[0].update(revision=18, explanation=f'織り機を買ったのは、{scene}からです。')
+    current_view = render()
+    for text in (current_view['content_text'], current_view['meta']['nodes'][0]['explanation'],
+                 current_view['meta']['edges'][0]['explanation']):
+        assert scene in text and '見ることができた' not in text
+    assert current_view['meta']['nodes'][1] == original['meta']['nodes'][1]
+    assert base == original and scene not in str(run(maps.ensure_map(owner, ensure=False)))
     rows.append(dict(input_id=first, disputed=True, explanation=None))
     assert render()['meta'] == original['meta']
     rows.pop()
+    assert render()['meta'] == current_view['meta']
     db.query('update public.emotions set is_secret=true where id=$1', [first])
     assert render()['meta'] == original['meta']
     db.query("update public.emotions set is_secret=false,memo_action='変更しました。' where id=$1", [first])

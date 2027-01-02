@@ -45,7 +45,26 @@ _CORRECTED_CAUSE = re.compile(
     r'(?P<accepted>[^。、「」]{1,68})')
 
 
-def _personal_reason(reason):
+# In 「息子が走るところを撮りたかった」 the subject of 走る
+# belongs inside the object of 撮る. Require the embedded action,
+# its boundary and the outer wish together. A subject followed by
+# just an object and a wish (e.g. 息子が写真を撮りたかった) cannot
+# be given to the writer. Do not infer that either action occurred.
+_SCENE_WISH = re.compile(
+    rf'(?!(?:{_SELF}|誰|本人|他人)(?:たち|達)?が)'
+    r'(?:友だち|子ども|[一-龠々ァ-ヺー]{1,10}(?:さん|くん|ちゃん)?)(?:たち|達)?が'
+    r'(?:初めて)?(?:[一-龠々ァ-ヺー]{1,12}(?:の[一-龠々ァ-ヺー]{1,8})?[でにを]){0,2}'
+    r'[一-龠々]{1,8}(?:[いきぎしちびみりけげせべめれ][一-龠々]{1,5})?'
+    r'(?:[うくぐすつぬぶむる]|を?する|[いしっ]?てい?る|[いん]でい?る)'
+    r'(?:ところ|所|場面|瞬間|様子|姿|の)を'
+    r'(?:自分の目で|この目で|直接|自分で|間近で|自分の[ァ-ヺー一-龠]{1,10}で|'
+    r'[一-龠]{1,5}(?:前|側|席)で|(?P<seat>[一-龠]{1,5}席から))?'
+    r'(?:(?:写真|動画|映像|音声|記録)に(?:残し|収め)|撮り|写し|録り|描き|残し|記録し|撮影し|録音し|録画し|'
+    r'(?:見|聞き|聴き)(?:に行き)?|見届け|見守り)'
+    r'(?:たかった|たくなかった|たいと思った|たくないと思った)')
+
+
+def _personal_reason(reason, *, allow_scene=False):
     # 「〜したいと思った」 is itself the reported intention, not a
     # claim that the intended action actually happened.
     check = re.sub(r'た(?:い|くない)と思った$', 'たかった', reason)
@@ -54,6 +73,11 @@ def _personal_reason(reason):
     if reason in _STATED_DUTY:
         return source_context_allows_finite_hints(reason)
     purpose = _PURPOSE.fullmatch(reason)
+    if allow_scene and purpose and (scene := _SCENE_WISH.fullmatch(reason)):
+        # 「客席から」 gives a vantage point, not a second cause.
+        scoped = reason.replace(scene['seat'], '', 1) if scene['seat'] else reason
+        return (not _UNCLEAR.search(scoped) and not _REPLY_CONFLICT.search(reason)
+                and source_context_allows_finite_hints(check))
     conversation = _TALK_WITH.fullmatch(check)
     # In a personal wish even an unfamiliar name or title can introduce
     # another speaker. Do not resolve an ambiguous subject by guessing.
@@ -87,7 +111,7 @@ def _fits_choice(reason, quote, plain):
         subject = re.escape(quantity['subject'].replace('は', 'の')).replace('の', '[はの]')
         if re.search(subject + r'が(?:少なかった|多かった|立て込んでいた)', quote):
             return False
-    return _personal_reason(reason) and reason not in quote
+    return _personal_reason(reason, allow_scene=True) and reason not in quote
 
 
 _CHANGE_OF_SCENE = re.compile(r'のは|^(?:今回は|今は|前回は|次は|今度は|やっぱり|本当は|それで|だから)')
@@ -146,7 +170,8 @@ def _single_reason(choice, explanation):
         # Require an independent past statement before the connector.
         # In particular, do not reinterpret an unfinished 〜たくて or
         # silently assign another person's circumstances to the author.
-        if (not _personal_reason(reason) or (reason not in _STATED_DUTY and re.search(r'.は', reason))
+        if (not _personal_reason(reason, allow_scene=True)
+                or (reason not in _STATED_DUTY and re.search(r'.は', reason))
                 or (_CIRCUMSTANCE.fullmatch(reason) and re.search(_OTHER_PERSON + 'の', reason))):
             return None
     else:
@@ -538,9 +563,10 @@ _ONE_REPLY = re.compile(
 _REVISION_REPLY = re.compile(
     rf'(?:(?:さっき|先ほど|前)の|(?P<head>{_REPLY_VERB})理由は、?)?{_CITED_REASON}'
     rf'(?:(?:では|じゃ)なく(?:て)?、?|'
-    rf'(?:(?:というの|ん)?(?:{_CITED_DENIAL}|は訂正します)よ?|と書いたけど、あれは違う)。\s*)'
+    rf'(?:(?P<contrast>というの|ん)?(?:{_CITED_DENIAL}|は訂正します)よ?|と書いたけど、あれは違う)。\s*)'
     rf'(?:正しくは|正確には|実際は)?、?(?P<literal>(?:{_SELF}が(?P<decision>{_REPLY_VERB})のは、?)?'
-    rf'(?P<cause>[一-龠々ァ-ヺーぁ-ん]{{2,48}}?)(?:から(?:(?P<verb>{_REPLY_VERB})|です|だ|なんです)?|(?P<spoken>んです|んだ))。?)')
+    rf'(?P<writer>{_SELF}は、?)?(?P<cause>[一-龠々ァ-ヺーぁ-ん]{{2,48}}?)'
+    rf'(?:から(?:(?P<verb>{_REPLY_VERB})|です|だ|なんです)?|(?P<spoken>んです|んだ))。?)')
 _REJECTED = re.compile(rf'(?P<form>[一-龠々ァ-ヺーぁ-ん]{{2,50}}?)(?:から(?P<verb>{_REPLY_VERB})?)?')
 
 
@@ -548,7 +574,12 @@ _REJECTED = re.compile(rf'(?P<form>[一-龠々ァ-ヺーぁ-ん]{{2,50}}?)(?:か
 # dislike, etc. Recognizing it never licenses it as a positive reason.
 _OLD_REASON = re.compile(
     r'時間が余っていた|忙しかった|暇だった|時間が足りなかった|断りづらかった|'
-    r'[一-龠々ァ-ヺー]{1,10}(?:が|に|を)[一-龠々ぁ-ん]{1,8}のが(?:嫌|苦手)だった')
+    r'[一-龠々ァ-ヺー]{1,10}[がにを][一-龠々ぁ-ん]{1,8}のが(?:嫌|苦手)だった|'
+    r'(?:[一-龠々ァ-ヺー]{1,10}[にをと])?[一-龠々]{1,8}(?:[うくぐすつぬぶむる]|[きけえめ]る|する)'
+    r'のが(?:嫌|苦手|好き)(?:だ(?:った)?)?|'
+    r'[一-龠々ァ-ヺー]{1,12}に(?:詳しい|慣れている)|(?:仕事|趣味|本業)で[一-龠々]{1,8}[いしっ]?てい?る')
+_DENIED_ASSESSMENT = re.compile(
+    r'[一-龠々ァ-ヺー]{1,12}[いきしりみ]?が(?:得意|不得意|苦手|嫌|好き|嫌い)だ(?:った)?')
 _OLD_PREFERENCE = re.compile(r'[一-龠々ァ-ヺーぁ-ん]{1,12}が(?:好き|苦手|嫌い)だ')
 _NEARBY = re.compile(rf'{_OTHER_PERSON}の(?:そば|隣|近く)にい(?:たかった|たくなかった)')
 _REPLY_CONFLICT = re.compile(
@@ -592,15 +623,22 @@ def quoted_reply_revision(record, text, *, current=None):
                       (old['verb'], claim['head'], claim['decision'], claim['verb'])):
         return None
     rejected, reason = old['form'], claim['cause']
-    # A quotation about a different act, speaker or feeling is not
-    # evidence for the reason behind this reply. Do not guess the link
-    # between two bare statements without a causal marker on either.
-    if ((claim['spoken'] and not old['verb'] and not claim['old'].rstrip('。').endswith('から'))
+    # Keep first-person wording in the user's evidence, not in the
+    # voice of Emlis. The inner subject must still be present in both.
+    scene = _SCENE_WISH.fullmatch(reason)
+    if claim['writer'] and (claim['decision'] or not scene):
+        return None
+    # 「〜だったんじゃない。〜したかったんです」 pairs an
+    # explicit rejection with an explanatory wish. An unmarked second
+    # sentence or an assessment about another person is insufficient.
+    assessment = scene and _DENIED_ASSESSMENT.fullmatch(rejected) and not _OTHER_ACTOR.search(rejected)
+    if ((claim['spoken'] and not old['verb'] and not claim['old'].rstrip('。').endswith('から')
+         and not (assessment and claim['contrast'] == 'ん'))
             or reason in rejected or rejected in reason
             or any(_REPLY_CONFLICT.search(part) for part in (rejected, reason))
             or re.search(_OTHER_PERSON + 'の', rejected)
             or (re.search(_OTHER_PERSON + 'の', reason) and not _NEARBY.fullmatch(reason))
-            or not (_personal_reason(rejected) or _OLD_REASON.fullmatch(rejected)
+            or not (assessment or _personal_reason(rejected) or _OLD_REASON.fullmatch(rejected)
                     or (claim['decision'] and _OLD_PREFERENCE.fullmatch(rejected)))
             or not _fits_choice(reason, task + 'を' + verb, verb)
             or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):

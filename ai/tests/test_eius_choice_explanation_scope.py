@@ -55,6 +55,21 @@ def test_a_shared_stem_does_not_prove_a_match(draft):
     assert projection.receive_choice_purpose(SOURCE, note, draft) == "時間を作りたくて、係を断ったんですね。"
 
 
+@pytest.mark.parametrize("draft", [
+    "息子さんが写真を撮りたかったんですね。",
+    "走る姿を撮れて良かったですね。",
+    "予定がなかったので、運動会の撮影を引き受けたんですね。",
+    "運動会の撮影を引き受けたのは、息子が走るところを撮りたかったからですね。良い写真になりましたね。",
+])
+def test_revised_scene_preserves_the_authors_wish_without_an_invented_outcome(draft):
+    source = dict(SOURCE, current={"memo": "運動会の撮影を引き受けた。"})
+    note = "「予定がなかったから」じゃない。私は、息子が走るところを撮りたかったから。"
+    assert projection.receive_choice_purpose(source, note, draft) in {
+        "息子が走るところを撮りたくて、運動会の撮影を引き受けたんですね。",
+        "運動会の撮影を引き受けたのは、息子が走るところを撮りたかったからですね。",
+    }
+
+
 @pytest.fixture(scope="module")
 def installed(qdb):
     install_eius(qdb)

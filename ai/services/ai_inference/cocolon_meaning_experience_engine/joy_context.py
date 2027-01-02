@@ -650,7 +650,13 @@ def _small_moment(current, old, *, memo_only=False):
     # A shared date, quantity or emotion is not a shared subject. Require
     # multiple independent cues for short nouns, and let the reader check
     # whether they refer to the same thing. Never inject journal words.
+    # Repeating the object in the action field can tempt the reader to
+    # replace the joy described in the thought with the action itself.
     history = ''
+    if (not old and re.search(r'[一-龥々ァ-ヶー](?:も|を|が|まで)', prefix)
+            and any(len(w) >= 2 and not _QUANTITY.fullmatch(w)
+                    for w in set(_WORD.findall(memo)) & set(_WORD.findall(action)))):
+        history = '思考欄（memo）にある喜びだけを受け止めます。行動欄の出来事を喜びの理由に加えません。'
     if old:
         earlier = old['memo'] if memo_only else old['memo'] + '。' + old['memo_action']
         if (_level(old) in ('weak', 'medium', 'strong')
@@ -670,6 +676,10 @@ def _small_moment(current, old, *, memo_only=False):
                            '今回と同じ具体物があれば、「以前は〜を喜んでいらっしゃいましたね。」と、'
                            '何がうれしかったのかを短い敬語の一文で振り返ります。'
                            '日付、上達、強さの比較は足しません。')
+                if (not memo_only and re.search('うれし|嬉し', old['memo'])
+                        and any(len(w) >= 2 for w in shared & set(_WORD.findall(old['memo_action'])))):
+                    history += ('喜びの対象は、本人が思考欄で述べたことに限ります。'
+                                '行動欄（memo_action）にだけ登場する別の動作と入れ替えません。')
         if not history:
             history = '以前の話には触れず、今回だけを受け止めます。'
     return (_INTRO + history + '今回は思考欄（memo）で本人が目を留めた細部を一緒に味わいます。'
@@ -690,6 +700,58 @@ def _practice(current, old):
             and not _RECENT.search(words)
             and any(w in event and w not in ('今日', '昨日', '自分', '時間', '趣味', '今回', '練習', '一緒', '最後', '最初')
                     for w in re.findall('[一-龥々ァ-ヶー]{2,}', before + '。' + old['memo'])))
+
+
+_OBSERVED_CHANGE = re.compile(r'が[^。！？!]{1,22}(?:くな|にな|に変わ)っ(?:た|てた|ていた)[。！!]')
+
+
+def _scene_memory(current, old):
+    """Two sightings may have a common subject without being the same event.
+
+    A scene and the reaction to it can occupy separate sentences. When the
+    writer names the subject in the activity field, look for it separately
+    in the earlier thought and activity. Do not infer object identity from
+    a shared place, date, or the strength of an emotion.
+    """
+    from .diary_alignment import _GUARD, _SPEECH, _WORD
+    from .personal_detail import _OTHER as participant
+
+    if not old or _level(old) not in ('weak', 'medium', 'strong'):
+        return
+    memo, action = current['memo'], current['memo_action']
+    reaction = _DEGREE.search(memo)
+    if (not reaction or memo[reaction.end():] not in ('', '。', '！', '!')
+            or not re.fullmatch(r'[^。！？!?\n]{6,85}[。！!]\s*(?:ほんの)?', memo[:reaction.start()])
+            or not re.fullmatch(r'[^。！？!?\n]{3,85}[ただ]。?', action)
+            or not re.search(r'うれし|嬉し', old['memo'])):
+        return
+    words = '。'.join((memo, action, old['memo'], old['memo_action']))
+    if (len(re.findall('うれし|嬉し', words)) != 2
+            or any(p.search(words) for p in (_GUARD, _SPEECH, participant, _OTHER, _NON_LITERAL, _DISPUTED))
+            or re.search(r'[「」『』]|誰か|代筆|ふり|言っ|言わ|かも|つもり|たくな|わけで|やめた|なかった|'
+                         r'(?:彼|彼女|相手|子供|子ども|あの人|別の人)[がはも]|そうだ|前は|以前|昔は', words)):
+        return
+
+    def subjects(text):
+        # A repeated expression of place or time is not a common subject.
+        return {m[0] for m in _WORD.finditer(text)
+                if len(m[0]) >= 2 and not _QUANTITY.fullmatch(m[0])
+                and not text.startswith(('で', 'へ', 'から', 'まで'), m.end())
+                and m[0] not in ('昨日', '今日', '今朝', '今夜', '夕方', '先日', '最近', '今回', '前回', '自分',
+                                 '最後', '最初', '本当', '一度', '写真', '動画', '画面', '拡大', '練習', '作業', '時間')}
+
+    if not subjects(action) & subjects(old['memo_action']) & subjects(old['memo']):
+        if not _OBSERVED_CHANGE.search(memo) or len(subjects(memo) & subjects(old['memo'])) < 2:
+            return
+    degree = reaction[1]
+    if degree.startswith('少し') and memo[:reaction.start()].endswith('ほんの'):
+        degree = 'ほんの' + degree
+    return (_INTRO + '以前と今回で、同じ題材のどんなところを喜んでいらしたか、二つの思考欄（memo）を読み分けます。'
+            '前回の思考欄で何が起き、何を喜んでいたかを、動詞まで生かして'
+            '「以前は〜ことを喜んでいらっしゃいましたね。」と短く思い出します。'
+            '行動欄の内容や感情の強さを加えず、待ったことと実際に起きたことを区別します。'
+            '今回は目に留まった具体的な細部とご本人の反応を「〜て、' + degree + 'うれしいですね。」と一文につなぎます。'
+            '別の場面をつなげたり、しぐさ、評価、推測は加えません。どちらも自然な敬語で、二文だけです。')
 
 
 _REACTION = re.compile(r'(?:ちょっと|少しだけ|少し|ほんのり|地味に|ちょっぴり)(?:うれしい|嬉しい|うれしかった|嬉しかった|にんまり|にっこり)(?=[。！!]|$)')
@@ -786,7 +848,8 @@ def quiet_scene(current):
     reaction = _REACTION.search(memo)
     return bool(reaction and len(words) <= 400 and not _UNSAFE_TEXT.search(words)
                 and not (_OTHER.search(words) or _EXCLUDE.search(words) or _REPORT.search(words) or _SHARED_VIEW.search(memo))
-                and re.search(r'見[たえつて]|みたい|ように|映[りるっ]|写[りるっ]|眺め|そっくり', memo[:reaction.start()])
+                and (re.search(r'見[たえつて]|みたい|ように|映[りるっ]|写[りるっ]|眺め|そっくり', memo[:reaction.start()])
+                     or (_OBSERVED_CHANGE.search(memo[:reaction.start()]) and not _DISPUTED.search(words)))
                 and re.search(r'[^。！!]{8,}[。！!][^。！!]{0,8}$', memo[:reaction.start()])
                 and not re.search(r'想像|もしも|例文|言った|だそう|そうだ|だろう|代わり|かもしれ|たらいい', words))
 
@@ -1396,6 +1459,8 @@ def prompts(messages, source, request):
         cue = (_INTRO + '今回の行動欄を読みます。見つけたのは相手で、それを見たのが日記の本人です。'
                '誰が見つけた何を本人がどう見たのかと、本人の小さな喜びをまとめて自然な敬語の一文で返します。'
                '以前の記録、見え方や感想は足さず、程度は本人の言葉を残します。')
+    elif scene and (memory := _scene_memory(current, old)):
+        cue = memory
     elif scene:
         cue = (_INTRO + '今回の本人の思考欄（memo）だけでお返事します。行動欄、過去の話、今後のことには触れません。'
                '何がどんなふうに見えた時、どんなささやかな反応があったのか。'
