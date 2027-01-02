@@ -258,6 +258,26 @@ def _receive_then_now(pair, current, text, visible, inferred):
             or contradicts_feeling(visible, present, now=True, require_degree=True)
             or not polite_text(text) or pair[0] in text):
         return None
+    return _format_then_now(pair, stem, label, present, degree)
+
+
+def _matches_current_joy(current, draft):
+    """Only an exact, grounded rendering of the two separate moments."""
+    from .observation_voice import _independent_action
+
+    memo, action = ((current.get(key) or '').strip().removesuffix('。')
+                    for key in ('memo', 'memo_action'))
+    pair = _THEN_NOW.fullmatch(memo)
+    if (not pair or pair['degree'] or pair['stem'] not in ('嬉し', 'うれし')
+            or current.get('emotions') != ['喜び']
+            or current.get('emotion_details') != [dict(type='喜び', strength='strong')]
+            or not _independent_action(current) or not source_context_allows_finite_hints(memo, action)
+            or _OTHER_OR_REASON.search(memo + '。' + action) or _INFERENCE.search(memo + '。' + action)):
+        return False
+    return draft == _format_then_now(pair, pair['stem'], '喜び', 'とても' + pair['stem'] + 'い', 'とても')
+
+
+def _format_then_now(pair, stem, label, present, degree):
     then, now, past = pair['then'], pair['now'] or '', pair['past']
     if now.endswith('のが') and then.endswith(now):
         then, now = now + '、' + then.removesuffix(now), ''

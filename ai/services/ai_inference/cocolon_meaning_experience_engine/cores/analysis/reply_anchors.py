@@ -5,7 +5,7 @@ from itertools import combinations
 import json
 import re
 
-from . import reason_before_reply
+from . import reason_before_reply, request_passages
 from . import semantic_admission as core
 from .acceptance_reasons import _CIRCUMSTANCE, _TIME_REASON
 from .invitation_decisions import _CALENDAR_TOPIC, _DAY_PART, _RELATIVE
@@ -77,6 +77,9 @@ def selection_messages(parent, messages):
     count = len(records)
     system = _TARGET
     independent = reasoned_replies(parent)
+    if independent and all(f.get('episode') for _, f, *_ in independent):
+        prompt = request_passages.split_guide(records, independent, data['fields'])
+        return [dict(messages[0], content=prompt or _single_passage_plan(records, independent)), messages[1]]
     if independent and any(f.get('stated_cause') or f.get('audience_context') for _, f, *_ in independent):
         # For separate sentences, distinguish the request from the
         # final sentence. With a single sentence and appended events
@@ -2052,6 +2055,18 @@ def _mentions_object(item, task):
 
 
 def _independent_rows(data, *, allow_single=False, context=None):
+    original = _independent_source_rows(data, allow_single=allow_single, context=context)
+    if original or not allow_single:
+        return original
+    new_context = [] if context is not None else None
+    rows = _independent_source_rows(data, allow_single=True, context=new_context, passages=True)
+    if rows and len(rows) == 3 and len({r[2][1] for r in rows}) == len(rows):
+        if context is not None:
+            context[:] = new_context
+        return rows
+
+
+def _independent_source_rows(data, *, allow_single=False, context=None, passages=False):
     groups = defaultdict(list)
     for f in data['fields']:
         groups[f['record']].append(f)
@@ -2060,6 +2075,12 @@ def _independent_rows(data, *, allow_single=False, context=None):
         event = _simple_event(fields)
         if event:
             other.append(event)
+            continue
+        if passages:
+            episode = request_passages.read(fields)
+            if not episode:
+                return
+            rows.append((number, *episode))
             continue
         if allow_single and (unrelated := _unrelated_answer(fields)):
             skipped.append(unrelated)
@@ -2122,6 +2143,8 @@ def _independent_rows(data, *, allow_single=False, context=None):
 
 
 def independent_entry(row, reply):
+    if row[1].get('episode'):
+        return request_passages.entry(row)
     _, field, (who, task, end), _, _, accepted = row
     asking = field.get('incoming') or dict(field=field['field'], quote=field['text'][:end])
     request = asking['quote'].removesuffix('。')
@@ -2612,6 +2635,10 @@ def verified(parent, receipt, review, *, additional=None):
         if speech and quote == speech[1] and _actual(inside, opening[1]) is accepted:
             quote = original[start:end]
             answer = dict(field=field['field'], quote=quote)
+        if (field.get('episode') and quote.rstrip(_END) == field['answer_word']
+                and inside == quote.rstrip(_END) + '！って送った'):
+            quote = inside
+            answer = dict(field=field['field'], quote=quote)
         if quote == original or (field.get('decision_end') and original.index(quote) <= start
                                  and original.index(quote) + len(quote) >= len(original[:end].rstrip(_END))):
             # Very short inputs can be one indivisible item in the native
@@ -2625,7 +2652,10 @@ def verified(parent, receipt, review, *, additional=None):
                 or original.index(quote) < opening[2]
                 or not original[:end].rstrip(_END).endswith(quote.rstrip(_END))):
             return
-        if field.get('checked_context'):
+        if field.get('episode'):
+            if quote.rstrip(_END) != inside:
+                return
+        elif field.get('checked_context'):
             # The model must point to the complete outgoing answer. The
             # circumstance or the follow-up action alone cannot witness it.
             if quote.rstrip(_END) != inside or _quoted_outcome(inside, opening[1]) is not accepted:
@@ -2647,7 +2677,7 @@ def verified(parent, receipt, review, *, additional=None):
         # The model must locate the actual answer, even if the reason
         # follows it. Bind both sentences as one contiguous exact root
         # only after checking that the second one explicitly explains it.
-        if independent and end < len(original):
+        if independent and end < len(original) and not field.get('episode'):
             if quote.rstrip(_END) != inside:
                 return
             if field.get('reason_after_reply'):

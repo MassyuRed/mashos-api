@@ -122,3 +122,22 @@ def test_nominal_fragment_does_not_fall_back_to_quoting_the_whole_record():
         result = receive_initial_scope(record, draft)
         assert 'もらったときは嬉しかった' in result and '今は読み返すと少し寂しい' in result
         assert memo not in result and 'と書いて' not in result
+
+
+def test_only_current_joy_can_keep_its_selected_degree_in_a_time_contrast():
+    from cocolon_meaning_experience_engine.diary_attribution import _intensity
+    from cocolon_meaning_experience_engine.initial_observation_scope import _matches_current_joy
+
+    record = dict(memo='駅を離れたときは寂しかった。今は思い出すと嬉しい。', memo_action='',
+                  emotions=['喜び'], emotion_details=[dict(type='喜び', strength='strong')])
+    response = receive_initial_scope(record, '今は寂しいんですね。')
+    assert _matches_current_joy(record, response) and not _intensity(record, response)
+    assert not _matches_current_joy(record, response.replace('とても嬉しい', '嬉しい'))
+    assert not _matches_current_joy(record, response.replace('寂しかった', 'とても寂しかった'))
+    assert not _matches_current_joy(record, response + '一番大切な駅なのですね。')
+    for change in [dict(memo='姉が' + record['memo']), dict(memo='「' + record['memo'] + '」'),
+                   dict(memo=record['memo'].replace('嬉しい', '少し嬉しい')),
+                   dict(memo_action='あの日のことを思い出したくて写真を見た。'),
+                   dict(emotion_details=[dict(type='喜び', strength='medium')]),
+                   dict(emotion_details=[dict(type='喜び', strength='weak')])]:
+        assert not _matches_current_joy(dict(record, **change), response)

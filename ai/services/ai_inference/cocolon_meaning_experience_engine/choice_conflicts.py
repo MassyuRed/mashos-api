@@ -75,16 +75,40 @@ _RETRACTION = re.compile(
     r'(?:予想|推測|憶測|思い込み|勘違い|誤り|間違い)(?:です|だ|でした|だった)|訂正します|取り消します)')
 
 
+def _replacement_disputes(new, action, target):
+    # Compare only a completed correction of the same decision. For
+    # example, a change in how politely the writer answered is harmless.
+    phrase = new.removesuffix('。')
+    other = re.match(rf'{_OTHER_PERSON}が[、，, ]*', phrase)
+    phrase = phrase[other.end():] if other else _CHOICE_SELF_ACTOR.sub('', phrase)
+    if target:
+        phrase = phrase.removeprefix(target + 'を')
+    if other:
+        # The writer explicitly replaces the actor of this very reply.
+        return phrase.endswith('た') and bool(_REPLY_WORDS[action].fullmatch(phrase))
+    pending = _PENDING_TIME.sub('', phrase)
+    if (_PENDING_RESPONSE.fullmatch(pending) or _PENDING_DECISION.fullmatch(pending)
+            or pending in _action_denials(action) or phrase in _past_forms(action)[1]):
+        return True
+    opposite = '断った' if action == '引き受けた' else '引き受けた'
+    return phrase.endswith('た') and bool(_REPLY_WORDS[opposite].fullmatch(phrase))
+
+
 def _disputed_message(text, action, target):
     """Only a correction about this particular reply can disown it."""
     if closing := {'「': '」', '『': '』'}.get(text[:1]):
-        from .emlis_answer_update import _WITHDRAWAL
+        from .emlis_answer_update import _REPLACEMENT, _WITHDRAWAL
         statement, stop, tail = text[1:].partition(closing)
         statement = _CHOICE_SELF_ACTOR.sub('', statement.removesuffix('。'))
         if target:
             statement = statement.removeprefix(target + 'を')
         if not stop or not _REPLY_WORDS[action].fullmatch(statement):
             return False
+        # Reuse the whole-clause correction grammar for either Japanese
+        # quote style. Do not promote a change of plan to a past act.
+        quoted = text.replace('『', '「').replace('』', '」')
+        if statement.endswith('た') and (swap := _REPLACEMENT.fullmatch(quoted)):
+            return _replacement_disputes(swap['new'], action, target)
         if _WITHDRAWAL.fullmatch(text) or (tail.startswith('は') and _RETRACTION.fullmatch(tail[1:])):
             return True
     elif words := _REPLY_WORDS[action].match(text):
@@ -188,10 +212,21 @@ def _separate_heading(heading, target):
     return True
 
 
+def _unquote_task(text, target):
+    # 「撮影」の件です。 names a task. 「撮影の件です。」 is reported speech.
+    closing = {'「': '」', '『': '』'}.get(text[:1])
+    if closing:
+        label, _, tail = text[1:].partition(closing)
+        if (label == target or re.fullmatch(_REQUEST_LABEL, label)) and re.match(_TOPIC_MARKER, tail):
+            return label + tail
+    return text
+
+
 def _reply_scope(previous, text, target):
     """Bind a topic only to its own clause or the immediately following sentence."""
     # An explicit task in the reply overrides a different heading. Do not
     # promote a person or a date to a task when removing an inline heading.
+    text = _unquote_task(text, target)
     if text.startswith(target) and (marker := _INLINE_MARKER.match(text, len(target))):
         return text[marker.end():]
     if inline := _INLINE_TOPIC.match(text):
@@ -200,31 +235,40 @@ def _reply_scope(previous, text, target):
                               and target not in inline[1] and not _separate_heading(inline[1], target)):
             return body
         return text
-    if target not in text and (topic := _REQUEST_TOPIC.fullmatch(previous)):
+    if target not in text and (topic := _REQUEST_TOPIC.fullmatch(_unquote_task(previous, target))):
         if _separate_heading(topic[1], target):
             return None
     return text
 
 
 def _reply_occurrences(answer, spans):
-    # A map quotation needs a unique location. For a veto, the same
-    # correction under two different headings matters at both locations.
-    # Split only plain fields. Never detach words inside reported speech.
-    if not re.search(r'[「」『』]', answer):
-        previous = ''
-        for part in re.split(r'(?<=[。！？!?])(?![。！？!?])|[\r\n]', answer):
-            sentence = part.strip()
-            if not sentence:
-                continue
-            if sentence in spans or sentence in _semantic_display_sentences(
-                    {'fields': [dict(field='memo', text=sentence)]}, include_unpunctuated=True).get('memo', ()):
-                yield previous, sentence
-            previous = sentence
+    # A literal map quotation needs a unique location. A veto must
+    # consider each occurrence, without detaching words in reported
+    # speech. Validate all brackets before treating any part as standalone.
+    closings = {'「': '」', '『': '』'}
+    stack, parts, start = [], [], 0
+    for token in re.finditer(r'[「」『』]|[。！？!?]+|[\r\n]+', answer):
+        value = token[0]
+        if value in closings:
+            stack.append(closings[value])
+        elif value in closings.values():
+            if not stack or stack.pop() != value:
+                return
+        elif not stack:
+            parts.append(answer[start:token.end()])
+            start = token.end()
+    if stack:
         return
-    for sentence in spans:
-        prefix = answer[:answer.index(sentence)].rstrip()
-        previous = re.split(r'[。！？!?\r\n]', prefix[:-1])[-1].strip() + '。' if prefix.endswith('。') else ''
-        yield previous if previous in spans else '', sentence
+    parts.append(answer[start:])
+    previous = ''
+    for part in parts:
+        sentence = part.strip()
+        if not sentence:
+            continue
+        if sentence in spans or sentence in _semantic_display_sentences(
+                {'fields': [dict(field='memo', text=sentence)]}, include_unpunctuated=True).get('memo', ()):
+            yield previous, sentence
+        previous = sentence
 
 
 def choice_conflicts(answer, action, *, target=None, question_answer=False):

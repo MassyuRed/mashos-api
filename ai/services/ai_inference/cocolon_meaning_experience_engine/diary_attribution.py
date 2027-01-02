@@ -1155,6 +1155,11 @@ def _intensity(current, draft):
         return None
     if (selected == '喜び' and current['emotion_details'][0]['strength'] == 'strong'
             and match[0].startswith('とても') and not _DEGREE.search(raw)):
+        # A verified time contrast binds the selected degree to the
+        # current reaction alone. Other comparisons retain normal checks.
+        from .initial_observation_scope import _matches_current_joy
+        if _matches_current_joy(current, draft):
+            return None
         # A sole completed event explicitly named as the source of joy can
         # carry its selected strength. Do not strip it from the grounded
         # reading, or generalize it to a different part of a longer record.
