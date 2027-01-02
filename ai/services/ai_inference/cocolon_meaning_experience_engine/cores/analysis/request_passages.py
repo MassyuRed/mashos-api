@@ -255,7 +255,14 @@ def _witness_guide(records, by_record, fields):
         lines.append(f"n{index}はrecord {number}のfield {item['field']}。{i}文目の{j}番目の角括弧で{kind}を確認。")
     if list(records) != list(range(1, len(records) + 1)):
         lines.append(f'ノードはn1からn{len(records)}まで。recordとfieldには画面の連番ではなく日記の元の番号を使います。')
-    if any(row['episode'].get('inline_quote') for row in by_record.values()):
+    if any(row['episode'].get('addressed_reply') for row in by_record.values()):
+        lines.append('相手の名前に続いて、返事をした、断った、伝えて、などと書かれている箇所が返答です。'
+                     '返事の後に行動が続く場合は、行動を選ばず、直前の返事そのものを示す一つの短句だけを使います。')
+    elif any(row['episode'].get('reply_with_context') for row in by_record.values()):
+        lines.append('読点で分かれた返事は、あいさつや前置きを飛ばし、具体的に何をするか、しないかが分かる後半を選びます。'
+                     '各nodeで、指定したfieldのpassagesから返事を含む角括弧の中身だけを一つ引用。'
+                     'quoteとfieldを一組書いたらevidence、units、nodeを閉じて次のnodeへ進みます。')
+    elif any(row['episode'].get('inline_quote') for row in by_record.values()):
         lines.append('同じ欄に依頼と返事が続く場合、かぎ括弧の中の返事に付いた角括弧を一つ選びます。'
                      '依頼、返事の前置き、伝えたことを示す動詞は加えません。')
     elif sum('、' in row['episode'].get('reported_reply', '') for row in by_record.values()) > 1:

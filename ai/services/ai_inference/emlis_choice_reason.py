@@ -52,10 +52,16 @@ _CORRECTED_CAUSE = re.compile(
 # be given to the writer. Do not infer that either action occurred.
 _SCENE_WISH = re.compile(
     rf'(?!(?:{_SELF}|誰|本人|他人)(?:たち|達)?が)'
-    r'(?:友だち|子ども|[一-龠々ァ-ヺー]{1,10}(?:さん|くん|ちゃん)?)(?:たち|達)?が'
+    # Mixed-script subjects (e.g. 飼い犬) still need one explicit が.
+    r'(?:友だち|子ども|いとこ|[一-龠々ァ-ヺー]{1,10}(?:[いきしりみて][一-龠々ァ-ヺー]{1,6})?'
+    r'(?:さん|くん|ちゃん)?)(?:たち|達)?が'
     r'(?:初めて)?(?:[一-龠々ァ-ヺー]{1,12}(?:の[一-龠々ァ-ヺー]{1,8})?[でにを]){0,2}'
-    r'[一-龠々]{1,8}(?:[いきぎしちびみりけげせべめれ][一-龠々]{1,5})?'
-    r'(?:[うくぐすつぬぶむる]|を?する|[いしっ]?てい?る|[いん]でい?る)'
+    # Bound kana verbs to stems without topic, subject or quotation
+    # particles. Do not consume a second person's reported intention.
+    r'(?:[一-龠々]{1,8}(?:[いきぎしちびみりけげせべめれ][一-龠々]{1,5})?'
+    r'(?:[うくぐすつぬぶむる]|[いきぎじしちびみえけげせぜてでねへべめれ]る|[いきぎしちびみり]こむ|'
+    r'を?する|[いしっ]?てい?る|[いん]でい?る)|'
+    r'[あいうえおかきくけこさしすせそたちつてなぬねひふほまみむめやゆよらりるれろわっ]{2,6}[うくぐすつぬぶむる])'
     r'(?:ところ|所|場面|瞬間|様子|姿|の)を'
     r'(?:自分の目で|この目で|直接|自分で|間近で|自分の[ァ-ヺー一-龠]{1,10}で|'
     r'[一-龠]{1,5}(?:前|側|席)で|(?P<seat>[一-龠]{1,5}席から))?'
@@ -580,6 +586,11 @@ _OLD_REASON = re.compile(
     r'[一-龠々ァ-ヺー]{1,12}に(?:詳しい|慣れている)|(?:仕事|趣味|本業)で[一-龠々]{1,8}[いしっ]?てい?る')
 _DENIED_ASSESSMENT = re.compile(
     r'[一-龠々ァ-ヺー]{1,12}[いきしりみ]?が(?:得意|不得意|苦手|嫌|好き|嫌い)だ(?:った)?')
+# Read cost, difficulty or availability only as a rejected premise
+# ending in から. It must never become evidence of the user's situation.
+_DENIED_CONDITION = re.compile(
+    r'[一-龠々ァ-ヺー]{1,12}が(?:(?:無料|有料|必要|不要|大変|簡単|困難)だ(?:った)?|'
+    r'(?:安|高|少な|多|難し|忙し|足りな|な)(?:い|かった)|ある)')
 _OLD_PREFERENCE = re.compile(r'[一-龠々ァ-ヺーぁ-ん]{1,12}が(?:好き|苦手|嫌い)だ')
 _NEARBY = re.compile(rf'{_OTHER_PERSON}の(?:そば|隣|近く)にい(?:たかった|たくなかった)')
 _REPLY_CONFLICT = re.compile(
@@ -587,9 +598,19 @@ _REPLY_CONFLICT = re.compile(
     r'もし|仮に|別の件|代理|という|って(?:言|話|伝|聞)|頼まれ|とのこと|うそ|冗談|他人|代返')
 
 
+# The ordinary context selector can otherwise reuse a whole objection,
+# including the rejected premise, or a wish attributed to another speaker.
+_REPORTED_WISH = re.compile(
+    r'「[^」]{1,80}た(?:かった|くなかった)[^」]{0,12}」(?:って|と)(?:言|話|聞|伝|書)')
+_UNRESOLVED_REPLY_WISH = re.compile(
+    r'[^「」。！？]{1,54}から(?:では|じゃ)(?:なく|ない|ありません)[^！？]{1,96}た(?:かった|くなかった)')
+
+
 def opens_reply_edit(record, text):
     """Route even an unresolved objection away from literal reuse."""
-    return bool(_OPEN_REPLY_EDIT.match(text.strip())
+    note = text.strip()
+    return bool((_OPEN_REPLY_EDIT.match(note) or _REPORTED_WISH.search(note)
+                 or _UNRESOLVED_REPLY_WISH.match(note))
                 and any(re.search(rf'{_REPLY_VERB}|依頼を受け(?:た|ました)', record.get(key) or '')
                         for key in ('memo', 'memo_action')))
 
@@ -631,14 +652,17 @@ def quoted_reply_revision(record, text, *, current=None):
     # 「〜だったんじゃない。〜したかったんです」 pairs an
     # explicit rejection with an explanatory wish. An unmarked second
     # sentence or an assessment about another person is insufficient.
-    assessment = scene and _DENIED_ASSESSMENT.fullmatch(rejected) and not _OTHER_ACTOR.search(rejected)
-    if ((claim['spoken'] and not old['verb'] and not claim['old'].rstrip('。').endswith('から')
+    personal_scene = scene and not _OTHER_ACTOR.search(rejected)
+    explicit_cause = claim['old'].rstrip('。').endswith('から')
+    assessment = personal_scene and _DENIED_ASSESSMENT.fullmatch(rejected)
+    condition = personal_scene and explicit_cause and _DENIED_CONDITION.fullmatch(rejected)
+    if ((claim['spoken'] and not old['verb'] and not explicit_cause
          and not (assessment and claim['contrast'] == 'ん'))
             or reason in rejected or rejected in reason
             or any(_REPLY_CONFLICT.search(part) for part in (rejected, reason))
             or re.search(_OTHER_PERSON + 'の', rejected)
             or (re.search(_OTHER_PERSON + 'の', reason) and not _NEARBY.fullmatch(reason))
-            or not (assessment or _personal_reason(rejected) or _OLD_REASON.fullmatch(rejected)
+            or not (assessment or condition or _personal_reason(rejected) or _OLD_REASON.fullmatch(rejected)
                     or (claim['decision'] and _OLD_PREFERENCE.fullmatch(rejected)))
             or not _fits_choice(reason, task + 'を' + verb, verb)
             or not build_emlis_safety_triage_decision(current_input=text).normal_observation_allowed):
@@ -664,13 +688,33 @@ def different_named_choice(original, explanation):
     from emlis_watashi_map_context import _current_choice
 
     named = _decision(explanation.strip())
+    # A later edit may itself name a different reply. Compare the whole
+    # task (e.g. 公園の清掃), even when it has no map comparison.
+    # A matching task alone is never evidence for a reason.
     if not named:
-        return False
-    key = named['target'], _PLAIN[named['action']]
+        head = re.split('のは|理由は', explanation.strip(), maxsplit=1)
+        if len(head) != 2 or not (reply := _sole_reply({'memo': head[0]})):
+            return False
+        key = reply
+    else:
+        key = named['target'], _PLAIN[named['action']]
     if choice := _current_choice(original):
         return key != (choice[0], choice[3])
     # A bare action does not establish a map comparison, but it can still
     # rule out a different decision. Use it only as negative evidence.
+    if reply := _sole_reply(original):
+        return key != reply
+    # A venue or a longer request may precede the answer. If the note
+    # names a task, require the whole object and the same answer in the
+    # record. An omitted object or the tail of 給水所の当番 cannot verify
+    # a reason newly attached to 当番.
+    if key[1] in ('断った', '引き受けた'):
+        fields = [(original.get(k) or '').strip() for k in ('memo', 'memo_action')]
+        if any(re.search(rf'(?:{_REPLY_VERB})。?$', field) for field in fields):
+            target, answer = key
+            same = re.compile(rf'(?:^|[。で、]|{_SELF}[はが]){re.escape(target)}を'
+                              rf'(?:{answer}|{_ACTIONS[answer]})。?$')
+            return not any(same.search(field) for field in fields)
     return any(key != (action['target'], _PLAIN[action['action']])
                for field in ('memo', 'memo_action')
                if (action := _STANDALONE_CHOICE.fullmatch((original.get(field) or '').strip())))
