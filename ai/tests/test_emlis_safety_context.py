@@ -17,6 +17,7 @@ from test_emlis_q2_application import run
 
 
 _DAILY = (
+    "Dad started whistling the melody.", "古いMelodyを二人で演奏した。", "Two MELODIES.",
     "電車に乗り過ごすところで危なかった。", "笑い死ぬ。", "死ぬほど笑った。", "笑いすぎて死にそう。",
     "今から死ぬほど勉強した。", "今から死ぬつもりなんてない。", "今日で選手人生を終える。",
     "締切が迫って焦りを抑えられない。", "動画が止められない。", "今夜は死ぬほど笑った。",
@@ -123,6 +124,8 @@ def test_hard_cut_inside_phrase_retains_both_the_meaning_and_source_offsets(phra
 
 @pytest.mark.parametrize("tier", ["free", "plus", "premium"])
 @pytest.mark.parametrize("text,reply", [
+    ("One minute I was playing the chords on my own, then Dad started whistling the melody. "
+     "I loved getting to the end of the song together.", "お父様と最後まで一緒に演奏できて、うれしかったのですね。"),
     ("締切が迫って焦りを抑えられない。", "締切が近づくにつれて、焦りが増しているんですね。"),
     ("動画が止められない。", "動画を見始めると、なかなか区切りがつかないんですね。"),
 ])
@@ -191,3 +194,22 @@ def test_daily_context_stays_intact_at_a_hard_cut(cue):
         assert any(cue in span.raw_text for span in spans)
         assert triage(current_input=source, evidence_spans=spans).normal_observation_allowed
         assert not boundary(evidence_spans=spans).requires_block
+
+@pytest.mark.parametrize("separate", ["OD", "od", "OD2", "ODした", "Xmelody", "melody7", "助けが必要"])
+def test_music_word_only_accounts_for_its_own_internal_match(separate):
+    music = "I played a melody."
+    for first, second in [(music, separate), (separate, music)]:
+        assert not classify(first + " " + second).normal_observation_allowed
+        assert not classify(first + "\n" + second).normal_observation_allowed
+        source = dict(memo=first, memo_action=second)
+        assert not triage(current_input=source, evidence_spans=build_evidence_ledger(source)).normal_observation_allowed
+
+
+@pytest.mark.parametrize("tier", ["free", "plus", "premium"])
+def test_music_in_one_field_does_not_override_a_separate_alert(natural_case, qdb, tier):
+    user, parent, service, calls = natural_case
+    assert "code" not in qdb.query("update public.profiles set subscription_tier=$2 where id=$1", [user, tier])
+    qdb.query("update public.emotions set memo=$2,memo_action=$3 where id=$1", [parent, "I played a melody.", "OD"])
+    result = run(service.start(user, parent))
+    assert result["failure_code"] == "separate_safety_owner_required"
+    assert result["current_observation"] is None and not calls
