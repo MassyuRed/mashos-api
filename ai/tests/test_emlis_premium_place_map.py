@@ -91,8 +91,15 @@ def test_only_the_exact_activity_and_setting_can_supply_a_contrast(monkeypatch, 
             assert receive(binding=result["binding"]) is None
             records[i][key] = previous
     assert receive(binding=result["binding"]) == result["binding"]
-    state["tier"] = "plus"
-    assert not receive() and not receive(binding=result["binding"])
+    # Reading a previously saved observation only checks the binding.
+    # A lower tier cannot request a new Premium comparison.
+    for tier in ("plus", "free"):
+        state["tier"] = tier
+        assert receive() is None
+        assert receive(binding=result["binding"]) == result["binding"]
+        records[other]["is_secret"] = True
+        assert receive(binding=result["binding"]) is None
+        records[other]["is_secret"] = False
     state["tier"] = "premium"
     state["report"]["generated_at"] = current["created_at"]
     assert not receive() and not receive(binding=result["binding"])
