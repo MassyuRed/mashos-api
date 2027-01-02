@@ -222,3 +222,207 @@ def test_past_pending_reply_blocks_only_its_own_saved_comparison(request_map, in
     past['memo'] = '機材の貸し出しへの返事は保留中です。'
     assert receive() is None
     assert receive(answers=[_ACCEPT]) is None
+
+
+# The identity of the person who answered and the status of the answer
+# are independent of the explanation that the system once associated with it.
+@pytest.mark.parametrize('edit', [
+    'まだ返事を出していない。', '今のところ、返事はまだです。', 'まだ返事もしていません。',
+    '返事はこれからです。', 'その件については、まだ回答を出していません。',
+    '私はこれから返答する予定です。', '今も返事をしていないんです。',
+    '私の返事はまだなんです。', 'まだ返事を送っていません。', '返事をするのはこれからです。',
+    '返事をしたのは私ではありません。', '実際に答えたのは姉です。',
+    '返事をしたのは私ではなく部長です。', '私ではなく先輩が返事をした。',
+    '返答したのは僕じゃなくて、田中さんだった。', '回答したのは別の人です。',
+])
+def test_no_inherited_reason_or_premium_comparison_for_an_unmade_or_misattributed_reply(request_map, edit):
+    receive, original, add_pair, saved, visible, _ = request_map
+    add_pair('機材の貸し出し', ['n1', 'n2'], contrast=True)
+    assert receive(answers=[edit, _ACCEPT]) is None
+    saved.assert_not_awaited()
+    visible.assert_not_awaited()
+    original['memo'] = edit
+    visible.return_value[original['id']].update(original)
+    assert receive() is None
+    assert receive(answers=[_ACCEPT]) is None
+    for action in ('引き受けた', '断った'):
+        _check_disputed_source(edit, action)
+
+
+def _check_disputed_source(edit, action):
+    clean = dict(memo_action=f'川上さんに受付を頼まれた。私は{action}。', category=['仕事'])
+    reason = dict(input_id='old', explanation='地図を見たら会場が近かったからです。')
+    objection = dict(reason, explanation=None, disputed=True)
+    assert updates.select_explanations(clean, [dict(input_id='old', original=clean)], [reason]) == [reason]
+    for field in ('memo', 'memo_action'):
+        other = 'memo' if field == 'memo_action' else 'memo_action'
+        changed = {**clean, field: edit, other: clean['memo_action']}
+        assert updates._conflicting_reply(changed)
+        for past, current in ((changed, clean), (clean, changed)):
+            history = [dict(input_id='old', original=past)]
+            assert updates.select_explanations(current, history, [reason]) == []
+            assert updates.select_explanations(current, history, [reason, objection]) == [objection]
+
+
+@pytest.mark.parametrize('edit, action', [
+    ('もし引き受けたらという仮の話です。', '引き受けた'),
+    ('断ったと書いたのは例え話です。', '断った'),
+    ('引き受けたのは仮の話です。', '引き受けた'),
+    ('仮に断ったらという話です。', '断った'),
+    ('引き受けたと返事したのは兄です。', '引き受けた'),
+    ('断ると答えたのは私ではありません。', '断った'),
+    ('これから引き受けると返事をする予定です。', '引き受けた'),
+    ('私は断ると返事するつもりです。', '断った'),
+])
+def test_hypothetical_intended_or_misattributed_choice_is_not_a_completed_choice(edit, action):
+    _check_disputed_source(edit, action)
+    other = '引き受けた' if action == '断った' else '断った'
+    assert not choice_conflicts(edit, other, target='受付')
+    assert not choice_conflicts(edit, '買った', target='受付')
+    assert not choice_conflicts(edit, '断らなかった', target='受付')
+
+
+@pytest.mark.parametrize('edit', [
+    '受付の返事はまだです。', '受付については返答したのは別の人です。',
+    '受付への回答を送っていません。', '受付を引き受けたと書いたのは仮の話です。',
+    '受付を引き受けると返事する予定です。', '受付への返事をしたのは母です。',
+])
+def test_the_new_conflict_must_address_the_same_decision(edit):
+    assert choice_conflicts(edit, '引き受けた', target='受付')
+    assert not choice_conflicts(edit, '引き受けた', target='撮影')
+    assert not choice_conflicts(edit, '引き受けた')
+    assert not choice_conflicts(edit, '選んだ', target='受付')
+
+
+@pytest.mark.parametrize('edit', [
+    '返事をしたのは姉ではなく私です。', '私の代わりに母が返事をしました。',
+    '返事をしたのは私ではなく姉ですか？', '私ではなくて姉が答えたらどうなっただろう。',
+    '返事をしたのは妹かもしれない。', '友達からの返事はまだです。', '姉も返事をした。',
+    '「返事はこれからです」と言うつもりだった。', '母の返事はまだです。', '私が返事をした。',
+    'その時は返事はまだです。', '当時は返事はこれからです。', '返事はまだでした。',
+    '返事はまだだったけど今は答えた。', '引き受けると返事するつもりでした。',
+    '引き受けたのは仮の話ではありません。', 'もし断ったらと心配した。', '仮に引き受けたら？',
+    'もし引き受けたらという話をした後で実際に引き受けた。', '別件の回答を出していない。',
+    '引き受けた理由を伝えるのはこれからです。', '明日作業をする予定です。', '返事はまだですか？',
+    '返答したのは友人ではなく私です。', '機材の運搬の返事はこれからです。',
+])
+def test_a_draft_another_task_or_someone_elses_delay_does_not_change_the_writers_decision(edit):
+    for action in ('引き受けた', '断った'):
+        assert not choice_conflicts(edit, action, target='受付')
+    assert context._answered_choice(dict(memo_action=_ACCEPT), [edit, _ACCEPT])
+
+
+@pytest.mark.parametrize('index', [0, 1])
+def test_no_reuse_of_the_same_earlier_evidence_if_the_reported_response_is_not_the_writers(request_map, index):
+    receive, _, add_pair, saved, visible, _ = request_map
+    add_pair('機材の貸し出し', ['n1', 'n2'], contrast=True)
+    past = visible.return_value[saved.return_value['nodes'][index]['record_refs'][0]]
+    original = receive()['text']
+    past['memo'] = '機材の運搬への返事をしたのは弟です。'
+    assert receive()['text'] == original
+    past['memo'] = '機材の貸し出しへの返事をしたのは弟です。'
+    assert receive() is None
+    assert receive(answers=[_ACCEPT]) is None
+
+
+@pytest.mark.parametrize('edit', [
+    '引き受けたというのはもしもの話です。', '引き受けたというのは仮の話だった。',
+    'まだ返事すらしていません。', '返答さえしていないんです。',
+    '私はまだ何も答えていません。', '僕はまだ何も答えてない。',
+])
+def test_explicit_silence_or_a_hypothetical_past_action_in_the_record(request_map, edit):
+    _check_disputed_source(edit, '引き受けた')
+    if '引き受けた' in edit:
+        assert not choice_conflicts(edit, '断った', target='受付')
+    else:
+        _check_disputed_source(edit, '断った')
+    receive, original, add_pair, saved, visible, _ = request_map
+    add_pair('機材の貸し出し', ['n1', 'n2'], contrast=True)
+    original['memo'] = edit
+    visible.return_value[original['id']].update(original)
+    assert receive() is None
+    assert receive(answers=[_ACCEPT]) is None
+
+
+@pytest.mark.parametrize('edit', [
+    '私はまだ何も答えていません。', '私はまだ何も答えてない。',
+])
+def test_a_missing_answer_to_a_question_is_not_an_unanswered_request(edit):
+    # An earlier answer with no request target can refer to the question itself.
+    assert not choice_conflicts(edit, '引き受けた')
+    assert context._answered_choice(dict(memo_action=_ACCEPT), [edit, _ACCEPT])
+    assert not choice_conflicts('Emlisの問いを開いた。' + edit, '引き受けた', target='受付')
+    assert not choice_conflicts('質問を読み直した。' + edit, '断った', target='受付')
+
+
+@pytest.mark.parametrize('edit', [
+    '姉はまだ何も答えていません。', '問いにはまだ何も答えていません。', '質問の回答すらしていません。',
+    '私はまだ何も答えていませんか？', '私はまだ何も答えていなかった。', 'まだ仕事すらしていません。',
+    '返事をいつ送ったかは覚えていない。', '期限までに返事を送っていません。', 'まだ資料を送っていません。',
+    '返答を送ったのは翌朝です。', '別の件への返事すらしていません。', '「まだ返事すらしていない」と聞いた。',
+    '返事をどう書いたかは覚えていません。', 'まだ何も始めていない。', '引き受けたというのはもしもの話ではない。',
+    '撮影を引き受けたというのはもしもの話です。', '私はまだ理由を答えていません。',
+    '連絡した日についてはまだ何も答えていません。', '作業の予定はまだです。',
+    '私はまだ何も答えていませんでしたが、午後に返事をしました。',
+])
+def test_an_unanswered_question_or_undone_work_does_not_withdraw_a_reply(edit):
+    assert not choice_conflicts(edit, '引き受けた', target='受付')
+    assert not choice_conflicts(edit, '断った', target='受付')
+    assert context._answered_choice(dict(memo_action=_ACCEPT), [edit, _ACCEPT])
+
+
+@pytest.mark.parametrize('edit', [
+    '現在もまだ返答はしていません。', '私は現在も返答を保留中です。', '現時点でも、まだ返事はしていない。',
+    '現在は引き受けるかどうか決めていない。',
+])
+def test_current_delay_reaches_both_readers_without_deciding_the_answer(request_map, edit):
+    receive, _, add_pair, saved, visible, _ = request_map
+    add_pair('機材の貸し出し', ['n1', 'n2'], contrast=True)
+    assert receive(answers=[edit, _ACCEPT]) is None
+    saved.assert_not_awaited()
+    visible.assert_not_awaited()
+    for action in ('引き受けた', '断った'):
+        _check_disputed_source(edit, action)
+
+
+@pytest.mark.parametrize('edit, action', [
+    ('お断りしたのはたとえ話です。', '断った'),
+    ('お断りしたと書いたのは仮の話でした。', '断った'),
+    ('お引き受けしたというのはもしもの話です。', '引き受けた'),
+    ('お引き受けしたのはあくまで例え話だ。', '引き受けた'),
+])
+def test_polite_hypothesis_denies_only_the_named_action(request_map, edit, action):
+    _check_disputed_source(edit, action)
+    opposite = '断った' if action == '引き受けた' else '引き受けた'
+    assert not choice_conflicts(edit, opposite, target='受付')
+    assert choice_conflicts('受付を' + edit, action, target='受付')
+    assert not choice_conflicts('撮影を' + edit, action, target='受付')
+    receive, _, add_pair, saved, visible, _ = request_map
+    add_pair('機材の貸し出し', ['n1', 'n2'], contrast=True)
+    index = 1 if action == '断った' else 0
+    past = visible.return_value[saved.return_value['nodes'][index]['record_refs'][0]]
+    past['memo'] = '機材の運搬を' + edit
+    assert not choice_conflicts(past['memo'], action, target='機材の貸し出し')
+    # The whole-record qualification guard still withholds a comparison
+    # for の話, even when the hypothetical concerns a different task.
+    if 'の話' in edit:
+        assert receive() is None
+    else:
+        assert receive()
+    past['memo'] = '機材の貸し出しを' + edit
+    assert receive() is None
+    assert receive(answers=[_ACCEPT]) is None
+
+
+@pytest.mark.parametrize('edit', [
+    '現在も上司からの返答はまだです。', '現在は準備が終わっていない。', '現在も他の件の返事をしていない。',
+    '現在も質問への回答はしていません。', '現在は返事の締め切りを覚えていない。', '現在も返事はまだですか？',
+    '現時点ではまだ返答していないそうです。', '現在も返信していないと聞きました。',
+    '姉がお断りしたのはたとえ話です。', 'お断りしたのは仮の話ではない。', 'お断りしたのは忙しかったからです。',
+    'お引き受けしたのは仮の話でしょうか。', 'お引き受けしたものはまだ完成していません。',
+    '「お断りしたのは仮の話です」と同僚が言った。', 'お引き受けしたいと思っている。', 'お断りしたのは妹の依頼です。',
+])
+def test_polite_request_and_current_time_need_the_same_explicit_scope(edit):
+    for action in ('引き受けた', '断った'):
+        assert not choice_conflicts(edit, action, target='受付')
+    assert context._answered_choice(dict(memo_action=_ACCEPT), [edit, _ACCEPT])
