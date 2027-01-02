@@ -30,6 +30,15 @@ def _selection(parent, path='memo_action', part=-1):
     fields = json.loads(parent.material_json)['fields']
     keep = {f['field'] for f in fields if f['field_path'] == path}
     nodes = [n for n in packet['nodes'] if n['units'][0]['evidence'][0]['field'] in keep]
+    if part == -1:
+        # A single passage can contain both the request and the reply.
+        # Simulate selecting the answer, not the first offered clause.
+        wire = reader.core.semantic_node_local_v4_wire_messages(parent, 'PLAN')
+        menu = {f['field']: f['passages'][-1] for f in json.loads(wire[1]['content'])['fields']}
+        for node in nodes:
+            root = node['units'][0]['evidence'][0]
+            if '頼まれ' in root['quote']:
+                root['quote'] = next(c[0] for c in reversed(menu[root['field']]) if isinstance(c, list))
     packet['nodes'] = [dict(node, node_id=f'n{i}') for i, node in enumerate(nodes, 1)]
     selected['raw'] = json.dumps(packet, ensure_ascii=False)
     selected['raw_sha256'] = hashlib.sha256(selected['raw'].encode()).hexdigest()
@@ -45,7 +54,9 @@ def _selection(parent, path='memo_action', part=-1):
 def test_reply_and_reason_keep_their_original_field_on_update(entries, correction):
     parent = _prepare(entries)
     assert len(reader.reasoned_replies(parent) or []) == 3
-    plan = receipt(parent) if entries == ROLES else _selection(parent)
+    plan = _selection(parent, 'memo' if entries == ROLES else 'memo_action')
+    if entries == ROLES:
+        assert not read_original_history(parent, phase='DIRECT_REPLY_PLAN', selection=receipt(parent))
     outcome, coverage = read_original_history(parent, phase='DIRECT_REPLY_PLAN', selection=plan)
     assert coverage['mapped_count'] == 3
     for tier in ('plus', 'premium'):
@@ -154,7 +165,7 @@ EXTRA_ROLES = [
 def test_new_activities_bind_each_reason_to_the_same_writers_reply(entries):
     parent = _prepare(entries)
     assert len(reader.reasoned_replies(parent) or []) == 3
-    selection = _selection(parent) if entries == EXTRA_REASONS else receipt(parent)
+    selection = _selection(parent, 'memo_action' if entries == EXTRA_REASONS else 'memo')
     artifact, coverage = read_original_history(parent, phase='DIRECT_REPLY_PLAN', selection=selection)
     assert coverage['mapped_count'] == 3
     for tier in ('plus', 'premium'):

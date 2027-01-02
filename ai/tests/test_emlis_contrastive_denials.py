@@ -144,3 +144,81 @@ def test_not_declining_is_not_the_same_as_receiving_or_accepting():
     assert not choice_conflicts('断りませんでした。', '断らなかった')
     assert not choice_conflicts('私は引き受けました。', '断らなかった')
     assert not choice_conflicts('断りました。', '引き受けなかった')
+
+
+# A pending decision does not tell us which answer the writer will choose.
+@pytest.mark.parametrize('edit', [
+    '私はまだ引き受けるか決めていません。',
+    '引き受けるかどうか、まだ決めてないんです。',
+    '断るかどうかはまだ決めていない。', '引き受けるか断るか迷っています。',
+    '引き受けるかはまだ迷ってる。', '返事は保留中です。',
+    '私の返事はまだ保留です。', 'その件の返答は保留中。',
+    '今回、私は返事を保留しています。', 'まだ返事はしていない。',
+    '私はまだ回答していません。', '返事はまだしていないんだ。',
+    '今のところ、返答は保留です。', '今はまだ断るかどうか悩んでいます。',
+])
+def test_pending_reply_does_not_inherit_a_reason_or_an_answered_comparison(request_map, edit):
+    receive, original, add_pair, saved, visible, _ = request_map
+    add_pair('機材の貸し出し', ['n1', 'n2'], contrast=True)
+    assert receive(answers=[edit, _ACCEPT]) is None
+    saved.assert_not_awaited()
+    visible.assert_not_awaited()
+    original['memo'] = edit
+    visible.return_value[original['id']].update(original)
+    assert receive() is None
+    assert receive(answers=[_ACCEPT]) is None
+    for reply in ('引き受けました', '断った'):
+        entry = dict(memo_action='川上さんに受付を頼まれた。私は' + reply + '。', category=['仕事'])
+        prior = dict(input_id='prior', original=entry)
+        note = dict(input_id='prior', explanation='夕方は別の用事があったからです。')
+        assert updates.select_explanations(entry, [prior], [note]) == [note]
+        for now, old in ((dict(entry, memo=edit), entry), (entry, dict(entry, memo=edit))):
+            history = [dict(prior, original=old)]
+            assert updates.select_explanations(now, history, [note]) == []
+            dispute = dict(note, explanation=None, disputed=True)
+            assert updates.select_explanations(now, history, [note, dispute]) == [dispute]
+
+
+@pytest.mark.parametrize('edit', [
+    '受付を引き受けるかまだ迷っています。', '受付はまだ断るかどうか決めてない。',
+    '受付の返事はまだ保留中。', '受付への回答を保留している。',
+    '受付については返事を保留しています。', '今はまだ受付を引き受けるか決めていません。',
+])
+def test_pending_replies_must_refer_to_the_same_task(edit):
+    assert choice_conflicts(edit, '断った', target='受付')
+    assert choice_conflicts(edit, '引き受けた', target='受付')
+    assert not choice_conflicts(edit, '引き受けた', target='案内')
+    assert not choice_conflicts(edit, '買った', target='受付')
+
+
+@pytest.mark.parametrize('edit', [
+    '以前は返事を保留していた。', '最初はまだ返事をしていなかった。', 'その時はまだ断るか迷っている。',
+    '今回も一度は返事を保留した。', 'まだ迷っている。', 'まだわかりません。',
+    '姉はまだ引き受けるか決めていません。', '友達の返事はまだ保留中。', '別の件の返事は保留中です。',
+    '返事は保留中ですか？', '返事を保留していない。', '返事はまだしていないかもしれない。',
+    '引き受けるか迷っていたけど、今は決めた。', '「返事は保留中です」と答えるつもりだった。',
+])
+def test_a_previous_hesitation_or_someone_elses_reply_cannot_cancel_this_choice(edit):
+    assert not choice_conflicts(edit, '引き受けた', target='受付')
+    assert not choice_conflicts(edit, '断った', target='受付')
+    assert context._answered_choice(dict(memo_action=_ACCEPT), [edit, _ACCEPT])
+
+
+def test_only_a_request_decision_can_be_held_by_a_pending_reply():
+    assert not choice_conflicts('私はまだ返事をしていません。', '選んだ')
+    assert not choice_conflicts('返事はまだ保留中です。', '買った')
+    entry = dict(memo_action=_ACCEPT)
+    assert context._answered_choice(entry, ['返事は保留中です。', '「返事は保留中です」は誤りです。', _ACCEPT])
+
+
+@pytest.mark.parametrize('index', [0, 1])
+def test_past_pending_reply_blocks_only_its_own_saved_comparison(request_map, index):
+    receive, original, add_pair, saved, visible, _ = request_map
+    add_pair('機材の貸し出し', ['n1', 'n2'], contrast=True)
+    past = visible.return_value[saved.return_value['nodes'][index]['record_refs'][0]]
+    original_line = receive()['text']
+    past['memo'] = '機材の運搬については返事を保留しています。'
+    assert receive()['text'] == original_line
+    past['memo'] = '機材の貸し出しへの返事は保留中です。'
+    assert receive() is None
+    assert receive(answers=[_ACCEPT]) is None

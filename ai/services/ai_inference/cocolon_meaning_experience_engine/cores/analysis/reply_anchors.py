@@ -53,8 +53,11 @@ def selection_messages(parent, messages):
         system = system.replace('同じ人の同じ依頼に本人がどう返事したのか検討してください。',
                                 '各記録で本人がどんな理由でどう答えたかを個別に確認してください。'
                                 '別の依頼どうしを一つの依頼として扱わないでください。')
-        if any('からだ' in f['text'] or 'ためだ' in f['text'] for f in json.loads(parent.material_json)['fields']):
+        if (any('からだ' in f['text'] or 'ためだ' in f['text'] for f in json.loads(parent.material_json)['fields'])
+                or any(f.get('reason_after_reply') for _, f, *_ in independent)):
             system += '（返事の次に理由があるときも、返事そのものを示す箇所を選んでください。）'
+        if any(f.get('spoken_reply') for _, f, *_ in independent):
+            system += '依頼の言葉と返事の言葉が並んでいる場合も、本人が答えた言葉を選んでください。'
         if len(independent) < count:
             system += ('本人が理由と返事の両方を書いた記録だけを判断の根拠にします。'
                        '別人の返事を本人の返事にせず、本人の返事がない記録では依頼の箇所を選びます。')
@@ -303,6 +306,12 @@ def _response(clean, task):
 
 def _actual(text, task, *, independent=False):
     clean = text.rstrip(_END)
+    if independent and (spoken := _SPOKEN_ACCEPT.fullmatch(clean)):
+        if not spoken['cause'] or _reason_clauses(spoken['cause']):
+            return True
+        return
+    if independent and re.fullmatch(r'(?:今回は)?無理ですと断った', clean):
+        return False
     yes, no = _response(clean, task)
     if not (yes or no):
         return
@@ -1035,9 +1044,9 @@ def _reasoned_reply(line, *, independent_task=None):
                          '|言わせると|言うには|の(?:記憶|証言|説明|見立て)では', cause)
             or re.search('引き受け|断っ|迷っ|保留|頼まれ|と言|と話|返事|やめ|撤回|嘘|想像|夢だ|代わり', cause)):
         return
-    if independent_task is not None and re.search(
+    if independent_task is not None and (_UNSETTLED_REPLY.search(cause) or re.search(
             r'聞い|そうな|言われ|伝えられ|ことにした|冗談|例文|仮に|あくまで|もしも|かもしれ|'
-            r'他人|人づて|本人|によると|だろう|つもり|なりき|訂正|取り消|せりふ|台詞|作り話', cause):
+            r'他人|人づて|本人|によると|だろう|つもり|なりき|訂正|取り消|せりふ|台詞|作り話', cause)):
         return
     return cause, action
 
@@ -1196,10 +1205,163 @@ def reply_without_reason_and_event(parent):
     return not shared and not _candidates(data)
 
 
-_REQUESTER = re.compile(rf'(?:{_INVITER}|{_RELATIVE}|監督|コーチ|店長|部長|課長|(?:町内|自治|保護者)?会長)')
+_REQUESTER = re.compile(
+    rf'(?:{_INVITER}|{_RELATIVE}|監督|コーチ|店長|部長|課長|(?:町内|自治|保護者)?会長|'
+    r'[一-龥々ァ-ヶー]{2,12}の(?:先生|監督|コーチ|団長|会長|部長|代表)(?:さん)?|'
+    r'(?:近所|お?隣)の(?:おじさん|おばさん|奥さん|ご主人|人|方)|(?:友人|友達|同級生|同僚)の[ァ-ヶー]{2,8}|'
+    r'(?:ゼミ|サークル|研究室)の(?:友達|友人|先輩|後輩))')
+_YES_WORDS = r'(?:いいよ|やるよ?|引き受けます)'
+_SPOKEN_YES = rf'(?:「{_YES_WORDS}」|{_YES_WORDS})(?:と|って)(?:返事を?し|答え|言っ|返し)た'
+_SPOKEN_ACCEPT = re.compile(rf'(?:(?P<cause>[一-龥々ぁ-んァ-ヶー、]{{2,56}}(?:ので|から))、?)?(?P<speech>{_SPOKEN_YES})')
 _ADJACENT_REPLY = re.compile(
-    r'(?P<request>[一-龥々ぁ-んァ-ヶー]{2,41}?を頼まれた)(?:。|けど、|けれど、|が、)'
-    r'(?P<answer>[一-龥々ぁ-んァ-ヶー、]{0,45}?(?:引き受けた|断った))。?')
+    r'(?P<request>(?P<who>[一-龥々ぁ-んァ-ヶー]{1,18}?)(?P<particle>に|から)、?'
+    r'(?P<open>「)?(?P<task>[一-龥々ぁ-んァ-ヶー]{2,38}?)(?(open)」)'
+    r'(?P<ending>を頼まれ[たて]|(?:と|って)(?:頼まれ[たて]|言われた|'
+    r'(?:電話|連絡|メール)が(?:来た|あった))))(?P<link>。|(?:けど|けれど|が|ので)?、|(?=「))'
+    r'(?P<answer>[一-龥々ぁ-んァ-ヶー、]{0,60}?(?:引き受けた|断った|お断りした|と返事を?した|'
+    rf'{_SPOKEN_YES}))(?:。(?P<postscript>[一-龥々ぁ-んァ-ヶー、]{{2,60}}))?。?')
+_SELF_REPLY = re.compile(
+    r'(?:(?:私|わたし|僕|自分|俺)[はが]、?)?(?:今回は)?(?:喜んで|快く)?(?:引き受けた|断った|お断りした)|'
+    rf'{_SPOKEN_YES}|(?:無理です|難しいです)と返事を?した|(?:今回は)?無理ですと断った|'
+    r'(?:私|僕|わたし)もやりますと引き受けた')
+
+
+def _request_phrase(match):
+    """Separate an incoming verb phrase from the author's outgoing reply."""
+    who, task, ending = match['who'], match['task'], match['ending']
+    if (not (_REQUESTER.fullmatch(who) or re.fullmatch(r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏)', who))
+            or re.search('私|自分|誰か|本人|他人|代わり|仮に|依頼され|お願いされ|頼まれ|とのこと|'
+                         '例文|聞い(?!て(?:ほしい|くれ)?$)|らしい|のふり|想像|冗談|他の人|取り消|撤回|引き受け|断っ|'
+                         '実際は|だそう|伝聞|と言|と話|練習(?!後|前|室|を聞いて)|が|は|から', task)):
+        return
+    if (ending.endswith('て') != (match['link'] in ('、', ''))
+            or match['open'] and ending.startswith('を')
+            or '聞い' in task and 'を聞いて' not in task
+            or re.search(r'別の|もう一つ|替わり|代理|宛(?!名)|例として|言われ|よると|(?:の|から)話|違う|'
+                         r'仮の|架空|なりすま|想定|頼ん|返事|返答|答え|拒否|辞退|断[ろらるり]', task)):
+        return
+    if ending.startswith('を'):
+        # A second recipient, even one without an honorific, prevents
+        # inferring that the writer was the person being asked.
+        bare = re.sub(rf'^[月火水木金土日]曜日?の{_DAY_PART}に', '', task)
+        return len(task) <= 25 and bool(bare) and not re.search(r'[にへを]|頼|手伝って|ほしい', bare)
+    # The requested activity must have its own predicate. Unlike a noun
+    # request, an object marked by を may belong to that predicate.
+    # A particle describing the subject, place or deadline of a phone
+    # call (会議の件で, 駅で, 火曜まで) does not specify an action.
+    predicate = re.sub(r'(?:ほしい|くれ(?:ないか)?)$', '', task)
+    if (not re.search(r'(?:て|[一-龥々][ぁ-ん]{0,3}んで|[泳急繋継注稼漕防脱嗅]いで)$', predicate)
+            or predicate.endswith(('くて', 'なんで', 'について', 'に関して', 'に対して', 'として', 'ていて', 'でいて'))
+            or re.search(r'(?:だ|ない|ません|ます|です|そう|らしい|だった|ある|いる|た|る|う)って$', predicate)):
+        return
+    if 'が' in ending:
+        if match['particle'] != 'から':
+            return
+        # A call can report a condition rather than ask for anything.
+        # Require a request ending or a directed activity in a bare call.
+        if (predicate == task and not re.search(r'を[^を]{1,12}$|手伝って$|(?:へ|に)(?:来て|きて|行って|いって)$', task)):
+            return
+    target = re.sub(rf'^(?:[月火水木金土日]曜日?の{_DAY_PART}|帰り|行き)に', '', task)
+    # A destination and a direction of travel belong to the request.
+    # A message addressed to someone else cannot supply the author's reply.
+    if 'へ' in target and not re.fullmatch(
+            r'(?:会場|駅|駅前|学校|体育館|図書館|公民館|事務所|会社|店|自宅)へ'
+            r'(?:(?:[^にへを]+を)?(?:持って|運んで))?(?:来て|きて|行って|いって)(?:ほしい|くれ(?:ないか)?)?', target):
+        return
+    # In "teach somebody something" the に phrase can be an argument
+    # of 教える. Require the recipient role, object and verb together.
+    if re.fullmatch(r'(?:新入|新)?(?:部員|会員|社員|生徒|学生|児童)(?:たち)?に[^にを]+を教えて(?:ほしい|くれ)?', target):
+        target = target.partition('に')[2]
+    return (not re.search(r'に(?!付き合って|渡す)|伝えて|言って|代わり|[はが]|もらって', target)
+            and not re.search(_SPEAKER, target))
+
+
+_UNSETTLED_REPLY = re.compile(
+    r'かどうか|未決|考え中|検討|[うるす]か(?:悩|考え|迷)|悩んで|迷[いうっ]|決めかね|決められな|'
+    r'(?:会話|回答|返答|応答|記入|発言)例|仮の|別人|他人|他者|第三者|回答|返答|先延ばし|先送り|'
+    r'答えを|あくまで|代弁|例として|セリフ|台詞|せりふ|台本(?:通り|どおり)|(?:会話|発言)を書き起こ|'
+    r'伝聞|らしい|そうだ|と言|と聞|言われ|の話|とのこと|頼まれ|依頼|代わ|別の|違う|噂|他の人|他の用件|'
+    r'断っ|引き受け|辞退|返事|やっぱり|撤回|変更|未定|かもしれ|仮に|練習で答え')
+
+
+def _reason_clauses(source):
+    """Check the grammatical subject on each side of a reason's comma.
+
+    A plan for going somewhere is not an intention to accept a request.
+    The plan may explain a completed reply only when the activity itself
+    is distinct from responding. Never rewrite the original evidence.
+    """
+    body = source.removesuffix('。')
+    if (len(body) > 68 or _UNCERTAIN.search(body) or _DISAVOWAL.search(body)
+            or _qualifies_account(body) or _UNCERTAIN_CONTEXT.search(body)
+            or _UNSETTLED_REPLY.search(body)
+            or re.search(r'断[るらろり]|返答|保留|申し込|代理|見送り|受諾|受ける|決め|答え|人づて|聞い|'
+                         r'言っ|言わ|書い|話し|うわさ|わけで|実は|他人|本人|紹介|入力例|説明して|引用|'
+                         r'取り消|断念|やめ|中止|延期|本当で|仮説|想定|つもり(?!だったから)', body)):
+        return False
+    match = re.fullmatch(r'([一-龥々ぁ-んァ-ヶー、]+)(?:ので|から(?:だ|です)?)', body)
+    if not match:
+        return False
+    if _impersonal_reason(match[1]):
+        return source_context_allows_finite_hints(match[1])
+    stem = re.sub(r'^(?:ちょうど|もともと|もう|すでに)?(?:(?:私|自分|わたし|僕|俺)[はもが])?', '', match[1])
+    # A location on a route is not a new speaker. Bound both the
+    # location and the relation, leaving arbitrary names unclassified.
+    if re.fullmatch(r'(?:(?:配達|配送|訪問|届け|提出|送付|行き)先|目的地|会場|店|職場|図書館|郵便局)が'
+                    r'(?:通勤|通学|帰宅|出勤|帰り道|行き帰り)の?(?:途中|通り道|道沿い)にある', stem):
+        return source_context_allows_finite_hints(stem)
+    # In statements of familiarity, the topic is a domain, and the
+    # grammatical subject can be a procedure or prior experience.
+    # Inspect the rest of the clause for any actual change of speaker.
+    stem = re.sub(r'(?<=に)[はも](?=詳し(?:い|くない)$)', '', stem)
+    stem = re.sub(r'(?<=手順|順番|方法|操作|流れ|コツ)が(?=(?:わか|分か)る$)', '', stem)
+    stem = re.sub(r'(?<=[たる]経験)が(?=(?:ある|ない)$)', '', stem)
+    if when := _calendar_start(stem):
+        stem = stem[when.end():]
+    # A pre-existing errand or an appointment with a companion does
+    # not make that companion the subject of the following answer.
+    stem = re.sub(r'^(?:友達|友人|家族|同僚|親友|妹|兄|姉|弟)と(?=.+約束をしていた$)', '', stem)
+    stem = re.sub(r'(?<=[にへ]行く)つもりだった$', '', stem)
+    stem = re.sub(r'のは(?:どうしても)?(?:苦手で|好きだ|得意だ)$', '', stem)
+    stem = re.sub(r'(?<=[るうくすむつぐぶぬ])のは(?:まだ|少し)?(?:怖い|不安だ)$', '', stem)
+    stem = re.sub(r'(?<=に興味)が(?:ある|あった)$', 'ある', stem)
+    stem = re.sub(r'^親しい仲でも', '', stem)
+    # The も in a verb after を does not introduce a new subject.
+    # An activity followed by もできない is likewise a limitation.
+    stem = re.sub(r'いつもの(?:作業|仕事|練習|準備)も(?=できな)', '', stem)
+    stem = re.sub(r'(?<=を)も(?=いで|ぎ取|らっ|って)', '', stem)
+    clauses = stem.split('、')
+    if len(clauses) > 2:
+        return False
+    if len(clauses) == 2:
+        premise, stem = clauses
+        # Restrict が to things with a specific availability predicate.
+        if when := _calendar_start(premise):
+            premise = premise[when.end():]
+        if availability := re.fullmatch(
+                r'(.+(?:予約|予定|約束|先約|用事|写真|資料|道具|時間|余裕))が(?:あって|(?:手元に)?残っていて)', premise):
+            premise = availability[1]
+        elif tool := re.fullmatch(
+                r'((?:うち|家|自宅|手元)の(?:ミシン|プリンター|複合機|工具|機械|道具))なら'
+                r'([^はがもに]{0,8}(?:布|生地|紙|写真|資料|板|木材))も([一-龥][ぁ-ん]{0,3}[えけせてねめれべげ]る)し',
+                premise):
+            premise = ''.join(tool.groups())
+        elif re.search(r'(?:行く|済む|できる|間に合う)し$', premise):
+            premise = premise[:-1]
+        elif premise.endswith('たら') and stem.endswith('間に合わない'):
+            premise = premise[:-1]
+        else:
+            return False
+        if place := re.fullmatch(r'(.{1,13}(?:階|建物|場所|駅|会場|近く))なら(.+る)', stem):
+            stem = place[1] + place[2]
+        clauses = [premise, stem]
+    if not re.search(r'(?:[るうくすむつぐぶぬ]|間に合わない|[えけせてねへめれべげ]ない|'
+                     r'たかった|たい|約束をしていた|悩んだ|困った|助かった|詳し(?:い|くない)|経験ない|暖かい|近い|早い)$', stem):
+        return False
+    return all(part and source_context_allows_finite_hints(part)
+               and not re.search(r'[はがも]|私|僕|俺|自分|誰|他人|相手|本人|なら|場合|たら|れば|伝え|例として', part)
+               and not re.search(_SPEAKER, part) and not _NONACTUAL_ACTION.search(part)
+               for part in clauses)
 
 
 def _stated_reason(memo, task):
@@ -1208,9 +1370,7 @@ def _stated_reason(memo, task):
     match = re.fullmatch(rf'({_REASON_TEXT})(のが決め手だった|ので|から(?:だ|です)?)', line)
     if (not match or _UNCERTAIN.search(line) or _DISAVOWAL.search(line) or _qualifies_account(line)
             or _NONACTUAL_ACTION.search(line)
-            or re.search(r'かどうか|未決|考え中|検討|[うるす]か(?:悩|考え|迷)|悩んで|迷[いう]|決めかね|決められな|'
-                         r'伝聞|らしい|そうだ|と言|と聞|言われ|の話|とのこと|頼まれ|依頼|代わ|別の|違う|噂|他の人|他の用件|'
-                         r'断っ|引き受け|辞退|返事|やっぱり|撤回|迷っ|変更|未定|かもしれ|仮に|練習で答え', line)):
+            or _UNSETTLED_REPLY.search(line)):
         return False
     # An activity nominalised by の is not a new actor. Check the
     # embedded predicate without changing the displayed quotation.
@@ -1245,33 +1405,48 @@ def _adjacent_decision(fields):
     match = _ADJACENT_REPLY.fullmatch(event['text'])
     if not match or _UNCERTAIN.search(event['text']) or _DISAVOWAL.search(event['text']):
         return
-    request, line = match.groups()
-    opening = _opening(request)
-    if not opening:
+    request, line = match['request'], match['answer']
+    if not _request_phrase(match):
         return
-    who, task, end = opening
-    role = _REQUESTER.fullmatch(who)
-    if (not (role or _named_request(request, opening))
-            or request not in (who + 'から' + task + 'を頼まれた', who + 'に' + task + 'を頼まれた')
-            or not 2 <= len(task) <= 25
-            or re.search(r'誰か|代わり|練習(?!後|前)|伝聞|仮に|頼まれ|とのこと|例文|聞いた|らしい|'
-                         r'のふり|想像|冗談|他の人|取り消|撤回|引き受け|断っ|実際は|だそう', task)):
-        return
-    # Leave established named, two-sentence readings to the original
-    # span checks. Only a role, a clause link or a separate cause is new.
-    if not role and len(parts) == 1 and event['text'][end:].startswith('。'):
+    who, task, end = match['who'], match['task'], len(request)
+    if not _REQUESTER.fullmatch(who) and len(parts) == 1 and event['text'][end:].startswith('。'):
         return
     field = dict(event, decision_end=len(event['text']))
-    if 'memo_action' in parts:
+    if not match['ending'].startswith('を'):
+        field['reported_request'] = True
+    if spoken := _SPOKEN_ACCEPT.fullmatch(line):
+        field['answer_word'] = re.match(r'「?(' + _YES_WORDS + ')', spoken['speech'])[1]
+        if field.get('reported_request'):
+            field['spoken_reply'] = spoken['speech']
+    elif match['link'] != '。':
+        word = re.search(r'(?:引き受けた|断った|お断りした|と返事を?した)$', line)
+        if not word:
+            return
+        field['answer_word'] = word[0]
+    if match['postscript']:
+        if len(parts) != 1 or not _SELF_REPLY.fullmatch(line) or not _reason_clauses(match['postscript']):
+            return
+        field.update(decision_end=match.end('answer'), reason_after_reply=True)
+    elif 'memo_action' in parts:
         cause = parts['memo']
-        if not re.fullmatch('(?:私は、?)?(?:引き受けた|断った)', line) or not _stated_reason(cause['text'], task):
+        if not _SELF_REPLY.fullmatch(line) or not (
+                _stated_reason(cause['text'], task) or _reason_clauses(cause['text'])):
             return
         field['separate_reason'] = dict(field=cause['field'], quote=cause['text'])
     else:
         answer = re.sub('^私は、?', '', line)
         reason = _reasoned_reply(answer, independent_task=task)
         if '私は' in answer or not reason or _qualifies_account(reason[0]):
-            return
+            why, _, response = line.rpartition('、')
+            if not why and (joined := re.fullmatch(r'(.+(?:ので|から))(.+)', line)):
+                why, response = joined.groups()
+            if not _SELF_REPLY.fullmatch(response):
+                if not (response in ('申し訳ないけど断った', '申し訳ないけどお断りした')
+                        and why.endswith('苦手で')):
+                    return
+                why += 'から'
+            if not _reason_clauses(why):
+                return
     accepted = _actual(line, task, independent=True)
     if accepted is not None:
         return field, (who, task, end), match.start('answer'), False, accepted
@@ -1350,11 +1525,12 @@ def independent_entry(row, reply):
     _, field, (who, task, end), _, _, accepted = row
     asking = field.get('incoming') or dict(field=field['field'], quote=field['text'][:end])
     request = asking['quote'].removesuffix('。')
-    title = f'{task}を頼まれたとき'
+    title = f'「{task}」という依頼' if field.get('reported_request') else f'{task}を頼まれたとき'
     if field.get('requester_heading'):
         title = f'{who}から{title}'
     line = reply['quote'].removesuffix('。')
-    criterion = f'{who}から{task}を頼まれ、' + ('引き受けています。' if accepted else '断っています。')
+    asked = f'{who}から「{task}」と頼まれ、' if field.get('reported_request') else f'{who}から{task}を頼まれ、'
+    criterion = asked + ('引き受けています。' if accepted else '断っています。')
     if cause := field.get('separate_reason'):
         event = dict(field=field['field'], quote=field['text'])
         why = cause['quote'].removesuffix('。')
@@ -1642,7 +1818,8 @@ def verified(parent, receipt, review, *, additional=None):
             or receipt.get('messages_sha256') != core.semantic_map_hash(messages)
             or receipt.get('raw_sha256') != sha256(receipt['raw'].encode()).hexdigest()):
         return
-    plan = core.admit_semantic_node_local_v4_plan_response(view, core._load(receipt['raw']))
+    raw_plan = core._load(receipt['raw'])
+    plan = core.admit_semantic_node_local_v4_plan_response(view, raw_plan)
     if len(plan['nodes']) != len(records):
         return
     locations = {}
@@ -1665,6 +1842,16 @@ def verified(parent, receipt, review, *, additional=None):
             # All cues were admitted on this record. None may contribute
             # a reason or a node to the other record.
             continue
+        # A request and answer may share one sentence. Admission expands
+        # either cue to that sentence. A request alone cannot locate a
+        # reply, even when the model is shown two quoted utterances.
+        if independent:
+            field = next(row[1] for row in independent if row[0] == i)
+            if word := field.get('answer_word'):
+                if field['text'].count(word) != 1 or not any(
+                        root['field'] == field['field'] and word in root['quote']
+                        for unit in raw_plan['nodes'][ordinal - 1]['units'] for root in unit['evidence']):
+                    return
         if len(roots) > 1:
             # Pointers can name the request, reply and a circumstance.
             # All passed native admission on this record. There must
@@ -1775,7 +1962,12 @@ def verified(parent, receipt, review, *, additional=None):
         # follows it. Bind both sentences as one contiguous exact root
         # only after checking that the second one explicitly explains it.
         if independent and end < len(original):
-            if quote.rstrip(_END) != inside or not _FOLLOWING_REASON.fullmatch(original[start:].removesuffix('。')):
+            if quote.rstrip(_END) != inside:
+                return
+            if field.get('reason_after_reply'):
+                if not original[end:].startswith('。') or not _reason_clauses(original[end + 1:]):
+                    return
+            elif not _FOLLOWING_REASON.fullmatch(original[start:].removesuffix('。')):
                 return
             end = len(original)
             answer = dict(field=field['field'], quote=original[start:])

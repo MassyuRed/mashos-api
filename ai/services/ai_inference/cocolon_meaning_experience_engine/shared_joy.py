@@ -771,6 +771,9 @@ def receive(text, source, request):
         return None
     memo, action = (current.get(k) or '' for k in ('memo', 'memo_action'))
     if len(levels) == 1 and action and memo:
+        from .joy_context import receive as contextual
+        if grounded := contextual(text, source, request):
+            return grounded
         from .personal_detail import receive as receive_detail
         if detail := receive_detail(text, source, request):
             return detail

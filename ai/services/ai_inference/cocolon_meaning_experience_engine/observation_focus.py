@@ -193,6 +193,9 @@ def reading_guidance(source, *, free):
 def focus_messages(messages, request):
     """Keep the full author for history, corrections, multiple speakers and complex inputs."""
     material = json.loads(request.material_json)
+    from .joy_context import prompts
+    if focused := prompts(messages, material, request):
+        return focused
     if material.get('past_user_records'):
         from .personal_detail import guidance
         if instruction := guidance(material, request):
