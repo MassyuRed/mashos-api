@@ -3921,7 +3921,10 @@ async def generate_question(prepared, sources, *, material, generate):
         reply = _effective_decision(plan.anchor)
         if isinstance(reply, decisions.TaskReply):
             act = "断った" if reply.act.startswith("断") else "引き受けた"
-            selected_pair = decision == {**planning["decision_candidate"], "ask": f"{reply.task}を{act}理由"}
+            targets = [f"{reply.task}を{act}理由"]
+            if plan.quote == f"{reply.task}は{act}":
+                targets.append(f"{plan.quote}理由")
+            selected_pair = any(decision == {**planning["decision_candidate"], "ask": target} for target in targets)
     if selected_pair:
         # Only a reason clause is needed. The bound receipt and reader
         # retain the requester, task and exact reply, including both fields.

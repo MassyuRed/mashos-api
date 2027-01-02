@@ -500,12 +500,18 @@ def unexplained_request(text, other):
         return None
     shared = replies[0].task == replies[1].task
     for explained, remaining in (replies, replies[::-1]):
-        who = rf"(?:{re.escape(explained.requester)}(?:から|に)(?:頼まれた|依頼された))"
+        person = re.escape(explained.requester) + r"(?:から|に)"
+        task = re.escape(explained.task)
+        passive = r"(?:頼まれた|依頼された)"
         # A task name can stand alone only when it selects a unique request.
+        who = rf"(?:{person}{passive})"
         subject = who if shared else who + "?"
+        # A time clause must name both the requester and the task. Only
+        # the writer can be the explicit subject of the following reply.
+        when = rf"{person}{task}を{passive}(?:とき|時)に?、?(?:{_SELF})?"
         act = "断った" if explained.act.startswith("断") else "引き受けた"
         cause = re.fullmatch(
-            rf"{subject}{re.escape(explained.task)}を{act}(?:のは|理由は)、?"
+            rf"(?:{subject}{task}を|{when}){act}(?:のは|理由は)、?"
             r"([^。]+)。?", other.strip())
         if cause and explicit_request_reason(cause[1]):
             return remaining
