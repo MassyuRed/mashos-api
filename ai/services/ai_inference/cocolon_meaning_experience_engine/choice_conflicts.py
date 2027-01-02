@@ -26,24 +26,66 @@ _OTHER_CHOOSER = re.compile(
 _PENDING_DECISION = re.compile(
     r'(?:引き受けるか(?:断るか|どうか)?|断るか(?:引き受けるか|どうか)?)'
     r'は?[、，, ]*(?:まだ)?(?:(?:決めて|決まって)(?:い?ない|い?ません)|(?:迷って|悩んで)(?:い?る|います))')
+_RESPONSE = r'(?:返事|返答|回答)'
 _PENDING_RESPONSE = re.compile(
-    r'(?:私の|(?:[こそ]の(?:件|依頼|頼み|仕事|お願い))(?:へ)?の)?(?:返事|返答|回答)'
-    r'(?:は|を)?[、，, ]*(?:まだ)?(?:保留(?:中)?(?:だ|です)?|保留して(?:い?る|います)|して(?:い?ない|い?ません))')
+    rf'(?:私の|[こそ]の(?:件|依頼|頼み|仕事|お願い)(?:へ)?の)?{_RESPONSE}'
+    r'(?:(?:は|を)?[、，, ]*(?:まだ)?保留(?:中(?:です|だ)?|です|だ|して(?:い?る|います))?|'
+    r'[はをも]?[、，, ]*(?:まだ)?(?:し|出し|送っ)て(?:い?ない|い?ません)|'
+    r'は[、，, ]*まだ(?:です|な)?|(?:を?するの)?は[、，, ]*これから(?:です|だ)?)')
+_EMPHATIC_NO_REPLY = re.compile(r'(?:返事|返答)(?:すら|さえ)(?:まだ)?して(?:い?ない|い?ません)')
+_NO_ANSWER = re.compile(r'まだ何も答えて(?:い?ない(?:です)?|い?ません)')
+_RESPONDED = rf'(?:{_RESPONSE}を?した|答えた)'
+_RESPONDER = rf'(?:{_OTHER_PERSON}|別の人|他の人|部長|課長|店長|監督|先生)'
+# Emphasizing a different speaker is stronger than simply mentioning
+# another person's answer. Never interpret a proxy or a reported question.
+_DIFFERENT_RESPONDER = re.compile(
+    rf'{_RESPONDED}のは[、，, ]*(?:(?:私|わたし|自分|僕|ぼく|俺)(?:では|じゃ)'
+    rf'(?:ない(?:です)?|ありません(?:でした)?|なかった(?:です)?|なく(?:て)?[、，, ]*'
+    rf'{_RESPONDER}(?:です|でした|だ|だった)?)|{_RESPONDER}(?:です|でした|だ|だった)?)')
+_FUTURE_RESPONSE = re.compile(
+    rf'(?:{_RESPONSE}を?する|答える)(?:予定|つもり)(?:です|だ)?')
+_HYPOTHETICAL = re.compile(
+    r'(?:(?:のは|というのは|と書いたのは)(?:あくまで)?(?:仮の話|もしもの話|例え話|たとえ話|例文)|'
+    r'らという(?:仮の)?話)(?:です|だ|でした|だった)?')
 
 
-def _pending_reply(text, target):
-    text = re.sub(r'^(?:今は|今も|今のところは?|現時点では)?[、，, ]*(?:まだ)?', '', text)
+def _unconfirmed_reply(text, target, action):
+    text = re.sub(r'^(?:今のところは?|(?:今|現在|現時点で)[はも])?[、，, ]*(?:まだ)?', '', text)
     text = _IMPLIED_TARGET.sub('', _CHOICE_SELF_ACTOR.sub('', text))
+    text = re.sub(r'^(?:[こそ]の(?:件|依頼|頼み|仕事|お願い))については[、，, ]*(?:まだ)?', '', text)
     text = re.sub(r'(?:んです|のです|んだ|(?<=ない)です)$', '', text)
     if target:
         for particle in ('を', 'は', 'については', 'への', 'の'):
             if text.startswith(target + particle):
                 text = text[len(target + particle):].lstrip('、，, ')
-                if particle.endswith('の'):
-                    return bool(_PENDING_RESPONSE.fullmatch(text))
+                if particle.endswith('の') and not re.match(_RESPONSE, text):
+                    return False
                 text = _CHOICE_SELF_ACTOR.sub('', text).removeprefix('まだ')
                 break
-    return bool(_PENDING_DECISION.fullmatch(text) or _PENDING_RESPONSE.fullmatch(text))
+    if (_PENDING_DECISION.fullmatch(text) or _PENDING_RESPONSE.fullmatch(text)
+            or _EMPHATIC_NO_REPLY.fullmatch(text)):
+        return True
+    if replaced := _REPLACED_SPEAKER.match(text):
+        return bool(re.fullmatch(_RESPONDED, text[replaced.end():]))
+
+    # A conditional or an example can invalidate that same action only.
+    # The opposite decision is neither established nor contradicted.
+    possible = re.sub(r'^(?:もし|仮に)[、，, ]*', '', text)
+    polite = 'お引き受けした' if action == '引き受けた' else 'お断りした'
+    for completed in (action, polite):
+        if possible.startswith(completed) and _HYPOTHETICAL.fullmatch(possible[len(completed):]):
+            return True
+    # Bare plans to do the work say nothing about whether it has already
+    # been accepted. Only the reply itself can still be an unsent plan.
+    future = '引き受ける' if action == '引き受けた' else '断る'
+    message = text.removeprefix('これから')
+    if _FUTURE_RESPONSE.fullmatch(message.removeprefix(future + 'と')):
+        return True
+    for form in (action, future):
+        if text.startswith(form + 'と'):
+            text = text[len(form) + 1:]
+            break
+    return bool(_DIFFERENT_RESPONDER.fullmatch(text))
 
 
 def _opposite_actions(action):
@@ -88,12 +130,20 @@ def choice_conflicts(answer, action, *, target=None):
         {'fields': [dict(field='memo', text=answer)]}, include_unpunctuated=True)
     for sentence in sentences.get('memo', ()):
         text = _ANSWER_PREFACE.sub('', sentence.strip().rstrip('。．.!！'))
-        text = re.sub(r'(?:から|ため)(?:です|でした)$', '', text)
-        text = _CHOICE_SELF_ACTOR.sub('', text)
+        # The から of これから is temporal, not a reason ending.
+        text = re.sub(r'(?:(?<!これ)から|ため)(?:です|でした)$', '', text)
+        actor = _CHOICE_SELF_ACTOR.match(text)
+        if actor:
+            text = text[actor.end():]
         if (action in ('引き受けた', '断った')
-                and not sentence.lstrip().startswith(('あの時', 'その時', 'あのとき', 'そのとき', '当時'))
-                and _pending_reply(text, target)):
-            return True
+                and not sentence.lstrip().startswith(('あの時', 'その時', 'あのとき', 'そのとき', '当時'))):
+            # Without an identified request, silence might refer to an
+            # Emlis question. Require an isolated first-person correction.
+            if (target and actor and _NO_ANSWER.fullmatch(text) and sentence == answer.strip()
+                    and not re.search('問い|質問', target)):
+                return True
+            if _unconfirmed_reply(text, target, action):
+                return True
         if target and text.startswith((target + 'を', target + 'は')):
             text = _CHOICE_SELF_ACTOR.sub('', text[len(target) + 1:].lstrip('、，, '))
         else:

@@ -349,7 +349,9 @@ def _actual(text, task, *, independent=False):
     if re.search(r'を[、 ]*$', preceding) and not _same_object(preceding, task):
         return
     if re.search(r'(?:なら|場合は|だったら)[^。]{0,28}$', re.sub(r'^これなら(?=[^、。]{2,24}、(?:私|僕|わたし)[はが])', '', preceding)):
-        return
+        if not (independent and action[0] in ('引き受けた', '断った')
+                and preceding.endswith(('ので', 'から')) and _available_at_time(preceding[:-2])):
+            return
     if re.search(r'(?:^|[。、 　])(?:[一-龥々ァ-ヶ]{2,10}|[ぁ-ん]{2,8}(?:さん|くん|ちゃん))(?:が|は|も)'
                  r'(?:[、 ]*(?:すぐ|昨日|明日|今朝|今日|私|僕|俺|笑|仕方|真っ先|自分|喜|担当|結局|了承|そのまま|今回))', preceding):
         return
@@ -363,6 +365,11 @@ def _actual(text, task, *, independent=False):
         if noun[1] in {'私', '僕', '俺', '自分', '今日', '今朝', '翌日', '翌朝', '今回', '昨日', '明日', '当日'}:
             continue
         if re.fullmatch(r'[何一二三四五六七八九十数]+(?:度|回|日|時間)', noun[1]):
+            continue
+        # The grammatical subject of a publication can be a photo or
+        # name. Require an explicit author immediately before the reply.
+        if (independent and noun.start() == 0 and preceding.endswith('ので私は')
+                and _DISPLAY_CONCERN.fullmatch(preceding.removesuffix('ので私は'))):
             continue
         if _OPEN_SLOT.fullmatch(preceding[noun.start():].lstrip('、。 ')):
             continue
@@ -1111,10 +1118,21 @@ def reply_view(parent):
     return core.prepare_semantic_leaf(parent, refs)
 
 
+def _direct_recipient(task):
+    """The same addressee check applies even when a named request uses the older reader."""
+    bare = re.sub(rf'^[月火水木金土日]曜日?の{_DAY_PART}に', '', task)
+    # A purpose modifier such as 展示用に must end before the task.
+    # Check both sides for a second addressee or a change of speaker.
+    if '用に' in bare and not re.search(_SPEAKER, bare):
+        bare = re.sub(r'^(?:[一-龥々ァ-ヶー]{2,10}の)?[一-龥々ァ-ヶー]{2,10}用に', '', bare)
+    return bool(bare) and not re.search(r'[にへ]|宛(?!名)', bare)
+
+
 def _named_request(request, opening):
     who, task, _ = opening
     return (re.fullmatch(r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏)', who)
             and re.fullmatch(r'[一-龥々ぁ-んァ-ヶー]{2,25}', task)
+            and _direct_recipient(task)
             and request in (who + 'に' + task + 'を頼まれた', who + 'から' + task + 'を頼まれた')
             and not re.search('誰か|代わり|伝聞|仮に|聞いた|頼まれ|引き受け|断っ|とのこと|と話|と言|らしい', task))
 
@@ -1207,6 +1225,7 @@ def reply_without_reason_and_event(parent):
 
 _REQUESTER = re.compile(
     rf'(?:{_INVITER}|{_RELATIVE}|監督|コーチ|店長|部長|課長|(?:町内|自治|保護者)?会長|'
+    r'(?:[一-龥々ァ-ヶー]{2,12}の)?(?:座長|司書|[一-龥々]{2,5}委員)(?:さん)?|'
     r'[一-龥々ァ-ヶー]{2,12}の(?:先生|監督|コーチ|団長|会長|部長|代表)(?:さん)?|'
     r'(?:近所|お?隣)の(?:おじさん|おばさん|奥さん|ご主人|人|方)|(?:友人|友達|同級生|同僚)の[ァ-ヶー]{2,8}|'
     r'(?:ゼミ|サークル|研究室)の(?:友達|友人|先輩|後輩))')
@@ -1226,11 +1245,37 @@ _SELF_REPLY = re.compile(
     r'(?:私|僕|わたし)もやりますと引き受けた')
 
 
+# A medium is a destination only for a compatible action. Never
+# remove a leading recipient (or any other part of the evidence).
+_PUBLICATION = r'(?:広告|ポスター|チラシ|パンフレット|会報|広報誌|新聞|雑誌|サイト|ホームページ|ネット|ウェブ)'
+_PUBLIC_ACTION = re.compile(
+    rf'(?:[一-龥々]{{1,6}}(?:生|員|者)として)?(?:[一-龥々ァ-ヶー]{{2,10}}の)?{_PUBLICATION}に'
+    r'(?:出て|載って|(?:寄稿|出演|登場)して|(?:写真|原稿|文章|記事)を載せて)')
+_PRESENTED_WORK = r'(?:顔写真|写真|似顔絵|絵画|イラスト|作品|原稿|文章|記事|感想文?|紹介文|作文|絵)'
+_WORK_DESTINATION = re.compile(
+    rf'(?:[一-龥々ァ-ヶー]{{2,10}}の)?(?:'
+    rf'(?:{_PUBLICATION}|(?:活動|行事|大会)記録|記録誌|文集|広報紙|会報誌|機関誌)に'
+    rf'(?:私の)?{_PRESENTED_WORK}を(?:載せて|掲載して)|'
+    rf'(?:会場|展示室|ロビー|教室|廊下|店内|玄関|掲示板)に(?:私の)?{_PRESENTED_WORK}を(?:飾って|展示して|掲示して))'
+    r'(?:ほしい|くれ(?:ないか)?)?')
+_AUDIENCE_CONCERN = re.compile(
+    rf'(?:知らない人|不特定多数の人|大勢の人)に(?:顔|{_PRESENTED_WORK})を(?:見せ|公開し)たくない|'
+    r'(?:会員|部員|関係者|参加者|来場者|家族|仲間)しか(?:見|読ま)ない|'
+    rf'(?:自分|私)の{_PRESENTED_WORK}を(?:{_PUBLICATION}|ネット上)に(?:残し|載せ|公開し)たくない')
+_PUBLIC_DETAIL = r'(?:顔写真|写真|名前|本名|実名|連絡先)'
+_DISPLAY_CONCERN = re.compile(
+    rf'{_PUBLIC_DETAIL}が(?:街中|{_PUBLICATION})に'
+    r'(?:出る|載る|掲載される|公開される)のは(?:嫌|不安|心配)な')
+
+
 def _request_phrase(match):
     """Separate an incoming verb phrase from the author's outgoing reply."""
     who, task, ending = match['who'], match['task'], match['ending']
+    # 私の may modify the displayed object, never the requester or recipient.
+    display = _WORK_DESTINATION.fullmatch(task) and not re.search(_SPEAKER, task)
     if (not (_REQUESTER.fullmatch(who) or re.fullmatch(r'[一-龥々ァ-ヶー]{1,10}(?:さん|先生|くん|君|氏)', who))
-            or re.search('私|自分|誰か|本人|他人|代わり|仮に|依頼され|お願いされ|頼まれ|とのこと|'
+            or '私' in (task.replace('に私の', 'に') if display else task)
+            or re.search('自分|誰か|本人|他人|代わり|仮に|依頼され|お願いされ|頼まれ|とのこと|'
                          '例文|聞い(?!て(?:ほしい|くれ)?$)|らしい|のふり|想像|冗談|他の人|取り消|撤回|引き受け|断っ|'
                          '実際は|だそう|伝聞|と言|と話|練習(?!後|前|室|を聞いて)|が|は|から', task)):
         return
@@ -1241,10 +1286,7 @@ def _request_phrase(match):
                          r'仮の|架空|なりすま|想定|頼ん|返事|返答|答え|拒否|辞退|断[ろらるり]', task)):
         return
     if ending.startswith('を'):
-        # A second recipient, even one without an honorific, prevents
-        # inferring that the writer was the person being asked.
-        bare = re.sub(rf'^[月火水木金土日]曜日?の{_DAY_PART}に', '', task)
-        return len(task) <= 25 and bool(bare) and not re.search(r'[にへを]|頼|手伝って|ほしい', bare)
+        return len(task) <= 25 and _direct_recipient(task) and not re.search(r'を|頼|手伝って|ほしい', task)
     # The requested activity must have its own predicate. Unlike a noun
     # request, an object marked by を may belong to that predicate.
     # A particle describing the subject, place or deadline of a phone
@@ -1261,6 +1303,8 @@ def _request_phrase(match):
         # Require a request ending or a directed activity in a bare call.
         if (predicate == task and not re.search(r'を[^を]{1,12}$|手伝って$|(?:へ|に)(?:来て|きて|行って|いって)$', task)):
             return
+    if display or (_PUBLIC_ACTION.fullmatch(predicate) and not re.search(_SPEAKER, predicate)):
+        return True
     target = re.sub(rf'^(?:(?:[月火水木金土日]曜日?の)?{_DAY_PART}|帰り|行き)に', '', task)
     # A destination and a direction of travel belong to the request.
     # A message addressed to someone else cannot supply the author's reply.
@@ -1285,9 +1329,52 @@ _UNSETTLED_REPLY = re.compile(
 
 
 _REGULAR_ACTIVITY = r'(?:作業|仕事|練習|準備)'
+# An object may be marked with も inside a relative clause modifying
+# a tool, or with が before a predicate of availability. Check the
+# entire relation rather than stripping particles from any noun.
+_AVAILABLE_RESOURCE = re.compile(
+    r'(?:今の)?(?:うち|家|自宅|手元|部屋|職場|作業場|倉庫)に(?:は)?'
+    r'(?:[一-龥々]{1,4}(?:い|きな|さな|な|の))?[一-龥々ァ-ヶー]{1,10}'
+    r'(?:[をも][一-龥々][ぁ-ん]{0,3}[えけせてねめれべげ]る'
+    r'(?:ミシン|工具|道具|機械|機材|プリンター|複合機|機器)|'
+    r'を[一-龥々][ぁ-ん]{0,4}る(?:場所|スペース|時間|余裕))'
+    r'が(?:ある|ない)')
 
 
-def _reason_clauses(source, *, explicit_author=False):
+def _available_at_time(stem):
+    # A time qualifies availability, never the completed reply.
+    # Check the actual time and its predicate independently, preserving なら.
+    when, marker, claim = stem.partition('なら')
+    return (bool(marker) and re.fullmatch(rf'{_DAY_PART}|(?:店の)?(?:開店|閉店|始業|終業|出勤|退勤)[前後]', when)
+            and re.fullmatch(r'(?:時間|余裕)が(?:ある|ない)|(?:通り道|途中|帰り道)で(?:寄れる|立ち寄れる)', claim)
+            and source_context_allows_finite_hints(when, claim))
+
+
+_WORK_PLACE = (r'(?:窓際|屋外|室内|屋内|自宅|家|会場|会社|倉庫|職場|工房|教室|作業場|店|図書館|実家|'
+               r'事務所|庭|アトリエ|部屋|駅前|学校|会議室|公民館|スタジオ)')
+_PURPOSE_SPACE = re.compile(
+    r'(?:[一-龥々ァ-ヶー]{1,8}を)?(?:干す|乾かす|洗う|置く|しまう|並べる|広げる|片付ける|組み立てる|飾る|'
+    r'(?:保管|整理|作業|準備|撮影|練習|展示)する)(?:場所|スペース)が(?:ある|ない)')
+_USABLE_RESOURCE = re.compile(
+    rf'{_WORK_PLACE}で(?:自然光|日光|照明|設備|道具|工具|機材|機器|電源|水道|ミシン|プリンター)'
+    r'が(?:使える|使えない|利用できる|利用できない)')
+_PRESENT_AT_TIME = re.compile(
+    rf'(?:その(?:時間帯?|頃)|{_DAY_PART}|[一二三四五六七八九十]{{1,3}}時)(?:には?|は){_WORK_PLACE}に(?:いる|いない)')
+
+
+def _resource_reason(stem):
+    if re.search(_SPEAKER, stem) or _NONACTUAL_ACTION.search(stem):
+        return False
+    if not (_AVAILABLE_RESOURCE.fullmatch(stem)
+            or _PURPOSE_SPACE.fullmatch(stem) or _USABLE_RESOURCE.fullmatch(stem)
+            or re.fullmatch(r'(?:手元|家|自宅|職場|倉庫)に[一-龥々ァ-ヶー]{1,8}が(?:ある|ない)', stem)
+            or re.fullmatch(r'(?:同じ|必要な|余った|予備の|同じ(?:色|種類|型|サイズ)の)'
+                            r'[一-龥々ァ-ヶー]{1,10}を持ってい(?:た|る)', stem)):
+        return False
+    return source_context_allows_finite_hints(stem)
+
+
+def _reason_clauses(source, *, explicit_author=False, task=''):
     """Check the grammatical subject on each side of a reason's comma.
 
     A plan for going somewhere is not an intention to accept a request.
@@ -1308,6 +1395,13 @@ def _reason_clauses(source, *, explicit_author=False):
     if _impersonal_reason(match[1]):
         return source_context_allows_finite_hints(match[1])
     stem = re.sub(r'^(?:ちょうど|もともと|もう|すでに)?(?:(?:私|自分|わたし|僕|俺)[はもが])?', '', match[1])
+    # An audience belongs to the stated act of showing a work. Do not
+    # transfer this rationale to an unrelated task or treat viewers as speakers.
+    if _WORK_DESTINATION.fullmatch(task) and _AUDIENCE_CONCERN.fullmatch(stem):
+        # In this complete clause 知らない modifies 人, not the truth of the event.
+        return source_context_allows_finite_hints(stem.removeprefix('知らない人に'))
+    if explicit_author and _PRESENT_AT_TIME.fullmatch(stem):
+        return source_context_allows_finite_hints(stem)
     # A location on a route is not a new speaker. Bound both the
     # location and the relation, leaving arbitrary names unclassified.
     if re.fullmatch(r'(?:(?:配達|配送|訪問|届け|提出|送付|行き)先|目的地|会場|店|職場|図書館|郵便局)が'
@@ -1321,7 +1415,16 @@ def _reason_clauses(source, *, explicit_author=False):
     stem = re.sub(r'(?<=[たる]経験)が(?=(?:ある|ない)$)', '', stem)
     if when := _calendar_start(stem) or re.match(rf'{_DAY_PART}休み[はも]', stem):
         stem = stem[when.end():]
+    if _available_at_time(stem):
+        return True
     if explicit_author:
+        stem = re.sub(r'^(?:以?前にも|以前も)(?=.+た経験ある$)', '', stem)
+        stem = re.sub(r'(?<=[るうくすむつぐぶぬ])のが(?:怖い|不安な)$', '', stem)
+        if _resource_reason(stem):
+            return True
+        if (_DISPLAY_CONCERN.fullmatch(stem)
+                or re.fullmatch(rf'(?:{_PUBLICATION}に)?{_PUBLIC_DETAIL}を(?:載せ|公表し|公開し|出し)たくない', stem)):
+            return source_context_allows_finite_hints(stem)
         # The responder is explicit. Still require an impersonal predicate
         # in the reason. Do not discard an arbitrary noun followed by が.
         stem = re.sub(r'^(?:自分|私)の(?=.+で.+$)', '', stem)
@@ -1458,7 +1561,7 @@ def _adjacent_decision(fields):
                         and why.endswith('苦手で')):
                     return
                 why += 'から'
-            if not _reason_clauses(why, explicit_author=bool(reason and response.startswith('私は'))):
+            if not _reason_clauses(why, task=task, explicit_author=bool(reason and response.startswith('私は'))):
                 return
     accepted = _actual(line, task, independent=True)
     if accepted is not None:
