@@ -27,8 +27,11 @@ _OTHER_CHOOSER = re.compile(
 _NOW = r'(?:今のところは?|今でも|(?:今|現在)[はも]|現時点で[はも]?)[、，, ]*'
 _PENDING_TIME = re.compile(rf'^(?:{_NOW})?[、，, ]*(?:まだ)?')
 _DATE_TOPIC = r'(?:今回|当日|当時|先日|本日|昨日|今日|明日|先週|今週|来週|以前|先程|先刻|前回)'
-_REQUEST_TOPIC = re.compile(
-    r'([一-鿿々ァ-ヺー]{2,16}(?:の[一-鿿々ァ-ヺー]{1,16})?)(?:の件|について)です。')
+_REQUEST_LABEL = r'([一-鿿々ァ-ヺー]{2,16}(?:の[一-鿿々ァ-ヺー]{1,16})?)'
+_TOPIC_MARKER = r'(?:の件(?:について)?|について)'
+_REQUEST_TOPIC = re.compile(_REQUEST_LABEL + _TOPIC_MARKER + r'です。')
+_INLINE_MARKER = re.compile(_TOPIC_MARKER + r'(?:は|ですが|ですけど)[、，, ]*')
+_INLINE_TOPIC = re.compile(_REQUEST_LABEL + _INLINE_MARKER.pattern)
 _CURRENT_COMPLETION = re.compile(r'^(?:今は|現在は|今では)[、，, ]*(?:もう)?')
 _EARLIER = ('あの時', 'その時', 'あのとき', 'そのとき', '当時')
 _PENDING_DECISION = re.compile(
@@ -39,12 +42,14 @@ _GENERAL_TOPIC = re.compile(
     rf'(?:(?:{_OTHER_PERSON}|{_DATE_TOPIC}|私|自分|本人|先方)(?:の(?:{_RESPONSE}|依頼|仕事))?|'
     rf'(?:{_RESPONSE}|連絡|依頼)(?:の(?:内容|訂正|変更|修正))?|'
     r'仕事|担当|判断|理由|予定|決定|訂正|変更|修正)')
+_DRAFT = r'(?:書(?:いた|きました)|(?:下書き(?:(?:に|として)保存)?|用意|作成)(?:した|しました))'
+_NOT_SENT = r'(?:(?:送っ|送信し|出し)て(?:は)?(?:い?ない|い?ません)|未送信(?:です|だ)?)'
 _PENDING_RESPONSE = re.compile(
     rf'(?:私の|[こそ]の(?:件|依頼|頼み|仕事|お願い)(?:へ)?の)?{_RESPONSE}'
     rf'(?:(?:は|を)?[、，, ]*(?:{_NOW})?(?:まだ)?保留(?:中(?:です|だ)?|です|だ|に?して(?:い?る|います))?|'
     rf'[はをも]?[、，, ]*(?:{_NOW})?(?:まだ)?(?:し|出し|送っ)て(?:い?ない|い?ません)|'
     rf'は[、，, ]*(?:{_NOW})?(?:まだ)?(?:下書き(?:のまま)?|未送信)(?:です|だ)?|'
-    r'を?(?:下書きした|書いた)だけ(?:です|だ)?|'
+    rf'[はを]?{_DRAFT}(?:だけ(?:です|だ)?|(?:が|けど|けれども?)[、，, ]*(?:まだ)?{_NOT_SENT})|'
     rf'は[、，, ]*(?:{_NOW})?まだ(?:です|な)?|(?:を?するの)?は[、，, ]*これから(?:です|だ)?)')
 _EMPHATIC_NO_REPLY = re.compile(r'(?:返事|返答)(?:すら|さえ)(?:まだ)?して(?:い?ない|い?ません)')
 _NO_ANSWER = re.compile(r'まだ何も答えて(?:い?ない(?:です)?|い?ません)')
@@ -149,6 +154,30 @@ def _separate_heading(heading, target):
     return True
 
 
+def _reply_scope(answer, sentence, spans, text, target):
+    """Bind a topic only to its own clause or the immediately following sentence."""
+    # An explicit task in the reply overrides a different heading. Do not
+    # promote a person or a date to a task when removing an inline heading.
+    if text.startswith(target) and (marker := _INLINE_MARKER.match(text, len(target))):
+        return text[marker.end():]
+    if inline := _INLINE_TOPIC.match(text):
+        body = text[inline.end():]
+        if target in body or (not _GENERAL_TOPIC.fullmatch(inline[1])
+                              and target not in inline[1] and not _separate_heading(inline[1], target)):
+            return body
+        return text
+    if target not in text:
+        # Admitted sentences are unique. Check the original gap too: the
+        # sentence reader can omit duplicates or enclosed prose.
+        prefix = answer[:answer.index(sentence)].rstrip()
+        if prefix.endswith('。'):
+            previous = re.split(r'[。！？!?\r\n]', prefix[:-1])[-1].strip() + '。'
+            if previous in spans and (topic := _REQUEST_TOPIC.fullmatch(previous)):
+                if _separate_heading(topic[1], target):
+                    return None
+    return text
+
+
 def choice_conflicts(answer, action, *, target=None, question_answer=False):
     """An omitted object can rule out a comparison, never establish one."""
     same, opposite_polarity = _past_forms(action)
@@ -165,28 +194,25 @@ def choice_conflicts(answer, action, *, target=None, question_answer=False):
     first, stop, last = answer.strip().partition('。')
     first, last = first + stop, last.strip()
     paired = len(spans) == 2 and first in spans and last in spans
-    topic = _REQUEST_TOPIC.fullmatch(first) if paired else None
+    reply = action in ('引き受けた', '断った')
     for sentence in spans:
         text = _ANSWER_PREFACE.sub('', sentence.strip().rstrip('。．.!！'))
+        earlier = sentence.lstrip().startswith(_EARLIER)
+        if reply and target and not earlier:
+            text = _reply_scope(answer, sentence, spans, text, target)
+            if text is None:
+                continue
         # The から of これから is temporal, not a reason ending.
         text = re.sub(r'(?:(?<!これ)から|ため)(?:です|でした)$', '', text)
         actor = _CHOICE_SELF_ACTOR.match(text)
         if actor:
             text = text[actor.end():]
-        reply = action in ('引き受けた', '断った')
-        earlier = sentence.lstrip().startswith(_EARLIER)
         if reply and not earlier:
             # Without an identified request, silence might refer to an
             # Emlis question. Require an isolated first-person correction.
             if (target and not question_answer and actor and _NO_ANSWER.fullmatch(text) and sentence == answer.strip()
                     and not re.search('問い|質問', target)):
                 return True
-            # A heading scopes denials and speaker corrections just as it
-            # scopes a hold. A stated object takes precedence. A person,
-            # date or shorter form of the same task cannot separate them.
-            if (target and topic and sentence == last and target not in text
-                    and _separate_heading(topic[1], target)):
-                continue
             if _unconfirmed_reply(text, target, action):
                 return True
         if target and text.startswith((target + 'を', target + 'は')):
