@@ -1131,13 +1131,64 @@ def _specific_reaction(current, source, request):
             '想像や助言、質問を添えず、丁寧な一文だけで直接お返しします。')
 
 
+# A continuation is an expectation, not an action already taken by the
+# reader. The preceding sentence describes the story only in this narrow
+# setting: a single work was read or watched and no other speaker intrudes.
+_NEXT_INSTALLMENT = re.compile(
+    r'(?:[^。！？]{2,60}。){0,2}(?P<scene>[^。！？]{4,65})。'
+    r'(?P<next>続き|この先|次回|次の(?:話|巻|章|回)|続編)が楽しみ(?:です)?。?')
+_READING = r'(?:小説|漫画|マンガ|絵本|物語|童話|コミック)'
+_VIEWING = r'(?:ドラマ|アニメ|映画|連続劇)'
+_WORK = re.compile(_READING + '|' + _VIEWING)
+_STORY_ACTIVITY = re.compile(
+    r'(?:(?:[^。、！？はが]{1,16}で|[^。、！？はが]{0,10}(?:前|後|中|時|朝|晩|夜|昼|夕方|帰り)に|今[日朝夜]|昨[日夜])、?)?'
+    r'(?:[^。、！？はが]{1,10}[のな])?'
+    rf'(?:{_READING}を(?:[^。！？]{{0,11}}(?:冊|巻|話|部|章|ページ|まで|途中|少し|半分))?読んだ|'
+    rf'{_VIEWING}を(?:[^。！？]{{0,11}}(?:話|本|回|部|まで|途中|少し|半分))?(?:見た|観た))(?:。|$)')
+
+
+def _next_installment(current, source, request):
+    memo, action = current['memo'], current['memo_action']
+    focus = _NEXT_INSTALLMENT.fullmatch(memo)
+    if (not focus or len(action) > 120 or not _STORY_ACTIVITY.match(action)
+            or len(_WORK.findall(action)) != 1):
+        return
+    level = _level(current)
+    if level not in ('weak', 'medium', 'strong') or _single_setting(current) != '趣味':
+        return
+    scene = focus['scene']
+    words = memo + '。' + action
+    if (not re.fullmatch(r'[^。、]{1,26}(?:が|は|、)[^。]{1,54}(?:た|る|う|す|く|ぐ|む|ぶ|ぬ|んだ|のだ)', scene)
+            or re.search(r'私|僕|俺|自分|わたし|明日|昨日|今朝|今夜|予定|つもり|予想|かも|だろう|だったら|'
+                         r'帰りに|読んだ|見た|観た|届い|借り|予約|買っ|注文|挟ん|用意', scene)
+            or (focus['next'] == '次回' and not re.search('第|話|章|連続|連載', action))
+            or _OTHER.search(words) or _NON_LITERAL.search(words)
+            or re.search(r'言っ|と聞|から聞|と話|伝聞|うわさ|友達|友人|同僚|家族|子ども|予告|別の|題名|'
+                         r'あの人|恋人|彼氏|彼女|知り合い|上司|店長|先生|司書|親戚|親友|甥|姪|兄妹|家の人|で会った|で見かけた|'
+                         r'ではない|じゃない|けど|ないのに|うそ|嘘|不安|悲し|寂し|つらい|怒り', words)
+            or not _context(source, request)):
+        return
+    # The only user-facing fragments in the instruction come from the
+    # closed set of installment terms and the writer's selected strength.
+    strength = {'weak': '少し楽しみ', 'medium': '楽しみ', 'strong': 'とても楽しみ'}[level]
+    close = focus['next'] + 'が' + strength
+    tone = ('既に起こったことを丁寧に受け、続けて「' + close + 'なのですね。」と一文で結びます。'
+            if scene.endswith('た') else
+            '誰が何をするか、作品の中の話として丁寧な一文で返してください。'
+            '次に「' + close + 'ですね。」と短く一緒に楽しみにします。')
+    return (_INTRO + '今回、本人が楽しみにしているのは作品の続きです。'
+            '思考欄の「楽しみ」の直前の一文にある人物や出来事を、本人の言葉を生かして受け止めます。'
+            + tone + '本人が作品に触れた場所、持ち物、予定や以前の話は加えません。感想や展開を想像しません。')
+
+
 def prompts(messages, source, request):
     """Only change the reading instruction. Preserve every admitted source."""
     current = source.get('current') or {}
     memo = current.get('memo') or ''
     if not isinstance(memo, str) or not isinstance(current.get('memo_action'), str):
         return
-    if cue := _specific_reaction(current, source, request) or _detail_reaction(current, source, request):
+    if cue := (_specific_reaction(current, source, request) or _detail_reaction(current, source, request)
+               or _next_installment(current, source, request)):
         return [dict(messages[0], content=cue), messages[1]]
     if who := _separate_voice(current):
         pair = _context(source, request, separate=True)

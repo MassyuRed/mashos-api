@@ -22,12 +22,20 @@ from test_deep_insight_three_requests import _SAME_JOB
 _EXPLAINED = '先輩から頼まれた会場の設営を引き受けたのは、時間があったからです。'
 _TWO_REASONS = '先輩から頼まれた会場の設営を引き受けたのは、日程が合ったし、時間もあったからです。'
 _TRANSLATION = '私は顧客から文書の翻訳を頼まれた。文書の翻訳は引き受けた。先生から地図の翻訳を頼まれた。地図の翻訳は断った。'
+_DURING = '先輩に会場の設営を頼まれたとき、私が引き受けたのは、日程が合ったし、時間もあったからです。'
 _TARGET = '会場の設営は断った'
 _QUESTION = '同僚から会場の設営を頼まれたとき、断ったのはなぜですか？'
 
 
 @pytest.mark.parametrize('field', ['thought', 'action'])
 @pytest.mark.parametrize('text,reason,clip,explained,who,task,reply', [
+    (_SAME_JOB, _DURING, _TARGET, '私は会場の設営を引き受けた', '同僚', '会場の設営', '断った'),
+    (_SAME_JOB, '同僚から会場の設営を頼まれた時に断った理由は先約があったからだ。',
+     '私は会場の設営を引き受けた', _TARGET, '先輩', '会場の設営', '引き受けた'),
+    (_INTERLEAVED, '同僚から撮影を依頼されたときに僕が引き受けたのは時間があったためです。',
+     '編集は断った', '撮影は引き受けた', '先輩', '編集', '断った'),
+    (_GROUPED, '友人に受付を頼まれた時、断ったのは、時間がなかったから。',
+     '案内は引き受けた', '受付は断った', '先輩', '案内', '引き受けた'),
     (_TRANSLATION, '文書の翻訳を引き受けたのは日程が合ったし、時間もあったからです。',
      '地図の翻訳は断った', '文書の翻訳は引き受けた', '先生', '地図の翻訳', '断った'),
     (_TRANSLATION, '先生に頼まれた地図の翻訳を断った理由は、先約があったし準備する時間もなかったためです。',
@@ -59,6 +67,19 @@ def test_question_and_evidence_refer_only_to_unexplained_choice(field, text, rea
 
 
 @pytest.mark.parametrize('reason', [
+    _DURING.replace('先輩に', '同僚に'),
+    _DURING.replace('先輩に', ''),
+    _DURING.replace('設営', '撤収'),
+    _DURING.replace('引き受けた', '断った'),
+    _DURING.replace('私が', '弟が'),
+    _DURING.replace('頼まれたとき', '頼んだとき'),
+    _DURING.replace('頼まれたとき', '頼まれそうなとき'),
+    _DURING.replace('からです。', 'からだそうです。'),
+    _DURING.replace('日程が合った', '時間がなかった'),
+    _DURING.replace('時間もあった', '別の人が引き受けた'),
+    _DURING + 'その後両方断った。',
+    _DURING + '訂正、会場の準備のほうです。',
+
     '会場の設営を引き受けたのは、時間があったからです。',
     '後輩から頼まれた会場の設営を引き受けたのは、時間があったからです。',
     '同僚から頼まれた会場の設営を引き受けたのは、時間があったからです。',
@@ -94,11 +115,12 @@ def test_skipped_or_pending_question_uses_the_requester_not_the_particle(key, le
     assert run(material(source(_SAME_JOB, action=_EXPLAINED, **{key: another})), ask(quote=_TARGET))[0].candidate
 
 
-@pytest.mark.parametrize('target', ['地図の翻訳を断った理由', '地図の翻訳を引き受けた理由', '文書の翻訳を断った理由'])
+@pytest.mark.parametrize('target', ['地図の翻訳を断った理由', '地図の翻訳を引き受けた理由', '文書の翻訳を断った理由',
+                                    '地図の翻訳は断った理由', '地図の翻訳は引き受けた理由', '文書の翻訳は断った理由'])
 def test_only_a_verbatim_task_and_matching_reply_can_replace_the_generic_focus(target):
     text = material(source(_TRANSLATION, action='顧客から頼まれた文書の翻訳を引き受けたのは、日程が合ったし、時間もあったからです。'))
     plan = ask(quote='地図の翻訳は断った')
-    same = target == '地図の翻訳を断った理由'
+    same = target in ('地図の翻訳を断った理由', '地図の翻訳は断った理由')
     result, calls = run(text, {**plan, 'ask': target}, 'どういう理由からですか？')
     assert calls[0][1]['decision_candidate'] == plan
     assert calls[1][1]['quote'] == ('' if same else plan['quote'])
@@ -136,7 +158,7 @@ def test_two_field_request_still_rejects_non_json_at_each_step(fenced):
         assert calls[2][1]['question'] == _QUESTION and calls[2][1]['material'] == prepared
 
 
-@pytest.mark.parametrize('explained', [_EXPLAINED, _TWO_REASONS])
+@pytest.mark.parametrize('explained', [_EXPLAINED, _TWO_REASONS, _DURING])
 def test_only_the_selected_answer_reaches_the_map_and_routes(choice_sql_source, sql_source, monkeypatch, explained):
     db = choice_sql_source
     sql_script(db, '20261121194000_deep_insight_question_by_id.sql')

@@ -64,15 +64,21 @@ def _result(field, req, title, note, roots, start, end, answer, *, split=False):
 
 
 def read(fields):
-    from . import reply_anchors as r
+    from . import reply_anchors as r, request_outcomes
 
     if not 1 <= len(fields) <= 2 or len({f['field_path'] for f in fields}) != len(fields):
         return
-    if any(f['field_path'] not in ('memo', 'memo_action') or len(f['text']) > 240
-           or r._UNCERTAIN.search(f['text']) or r._DISAVOWAL.search(f['text'])
-           or _EXCLUDE.search(f["text"]) for f in fields):
+    if any(f['field_path'] not in ('memo', 'memo_action') or len(f['text']) > 240 for f in fields):
         return
-    return _standard(fields) or _linked(fields)
+    if request_outcomes.transferred(fields):
+        return
+    # Use a narrower grammar for an acted-on request. Its complete
+    # delivery clause and the named cancellation operation have their
+    # own checks. Never erase a correction from either original field.
+    if any(r._UNCERTAIN.search(f['text']) or r._DISAVOWAL.search(f['text'])
+           or _EXCLUDE.search(f['text']) for f in fields):
+        return request_outcomes.read(fields)
+    return _standard(fields) or _linked(fields) or request_outcomes.read(fields)
 
 
 def _standard(fields):
@@ -154,13 +160,17 @@ def entry(row):
     tag = row[1]['episode']
     left, right = tag['roots']
     title = tag['request']
+    action = tag.get('action_only', False)
     criterion = 'この依頼を引き受けています。' if row[-1] else 'この依頼を断っています。'
+    if 'outcome' in tag:
+        criterion = '「' + tag['outcome'] + '」と記録しています。'
     description = criterion + 'そのとき「' + tag['note'] + '」とも書いています。'
     return dict(factor=core._primary_structure_text_key(title),
                 visible=dict(scope='in_this_record', title=title, criterion=criterion, description=description),
-                scenes=[([left], 'そのときの記録', left['quote']), ([right], '本人の返事', right['quote'])],
+                scenes=[([left], 'そのときの記録', left['quote']), ([right], '本人の行動' if action else '本人の返事', right['quote'])],
                 comparison=False, recorded_reply_context=True, paired_summary=True,
-                connection=('SHARED_MEANING', '依頼と本人の返事'))
+                connection=('SHARED_MEANING', '依頼と本人の行動' if action else '依頼と本人の返事'),
+                **({'recorded_action_context': True} if action else {}))
 
 
 def split_guide(records, rows, fields):
@@ -212,6 +222,17 @@ def _clause_guide(records, by_record, fields):
         if len(positions) != 1:
             return
         i, j = positions[0]
+        # The dense guide includes a sentence count. For a single
+        # sentence ending in the actual handover, identify its final
+        # clause instead. Sparse histories already use explicit indices.
+        if (not sparse and field['episode'].get('action_only')
+                and field['episode']['outcome'] == field['text'].rstrip('。')
+                and len(item['passages']) == 1
+                and j == sum(isinstance(v, list) for v in item['passages'][0])):
+            guide += (f"\nn{index}はrecord {number}のfield {item['field']}。"
+                      f"依頼を受けた後に何をしたか、{i}文目の最後の角括弧を1つだけ選びます。"
+                      "途中の動作や依頼を含めません。")
+            continue
         length = '' if sparse else f"（全{len(item['passages'])}文）"
         guide += f"\nn{index}はrecord {number}のfield {item['field']}。{i}文目の{j}番目の角括弧{length}。"
     return guide + f'\n合計{len(records)}ノード。各quoteは短句1つだけです。'
@@ -252,7 +273,7 @@ _OTHER_DECISION = re.compile(
     r'応じ|快諾|回答|答え|押し付け|取り消|受けた|約束した')
 _CONDITION = re.compile(
     r'から$|ので$|ため$|だし$|(?:大き|高|多|少な|長|短|遠|重|安)かった$|まででいいそうだ$|てくれるそうだ$|難しくて$|(?:半|[一二三四五六七八九十0-9]{1,3})ページ|なら|(?:れ|せ|け|べ|え|き|め|げ)る|でき|'
-    r'ない|無理|大丈夫|都合|予定|間に合|時間|必要|窮屈|広い|狭い|逆方向|通り道|いっぱいだ$|満杯だ$|空いてる$')
+    r'ない|無理|大丈夫|都合|予定|間に合|時間|必要|窮屈|広い|狭い|逆方向|通り道|いっぱいだ$|満杯だ$|空いてる$|ぎりぎりだ$|に入る$|に収まる$')
 _DONE = re.compile(
     r'[^。！？]{1,52}(?:置いた|詰めた|しまった|入れた|積んだ|運んだ|行った|帰った|来た|送った|'
     r'書き込んだ|書いた|渡した|確かめた|確認した|見直した|話した|済ませた|届けた)。?')

@@ -20,6 +20,12 @@ _CIRCUMSTANCE = re.compile(
     r'|が入った|が入っていた|が必要になった|が間に合わなかった)')
 _UNCLEAR = re.compile(r'訂正|違[いうっ]|ではなく|じゃなく|本当は|だけど|勘違い|ではなかった|と言|そうです|らしい|かもしれ|と言われ|例えば|もしも|けれど|けど|のでは|んじゃ|から|ので')
 _SELF = r'(?:私|わたし|僕|ぼく|自分|俺)'
+# Count and workload are stated circumstances, not intentions. Limit
+# possessors to the writer and preserve any time qualifier in the quote.
+_WORKLOAD = re.compile(
+    r'(?P<subject>(?:(?:今日|昨日|その日|当日|今週|先週|今月|先月|今期|今学期|今年|昨年)の)?'
+    rf'(?:{_SELF}の)?(?:仕事|業務|作業|残業|予定|予約|注文|案件|授業|課題|宿題|シフト|出勤日|休み)'
+    r'(?:量|時間|日数|件数|の量|の数|の時間|の日数|の件数)?)が(?:少なかった|多かった)')
 _OTHER_PERSON = (
     r'(?:先輩|後輩|同僚|上司|部下|友人|友達|友だち|家族|先生|子供|子ども|息子|娘|夫|妻|'
     r'さん|くん|ちゃん|彼|彼女|母|父|妹|弟|兄|姉)')
@@ -27,7 +33,9 @@ _OTHER_ACTOR = re.compile(_OTHER_PERSON + r'(?:は|が|も)')
 # A companion in a wish to talk is not a speaker reporting a quotation.
 # Require the entire desire, including an explicit person before と.
 _TALK_WITH = re.compile(
-    rf'(?P<person>(?:(?!さん|くん|ちゃん){_OTHER_PERSON}|同級生|[一-龠々ァ-ヺー]{{1,12}}(?:さん|くん|ちゃん|の人))'
+    r'(?P<person>(?:(?:前|今|次|以前|当時|現在|元)の|新しい)?'
+    rf'(?:(?!さん|くん|ちゃん){_OTHER_PERSON}|同級生|担当者|担当の(?:方|人)|前任者|後任者|責任者|'
+    r'[一-龠々ァ-ヺー]{1,12}(?:さん|くん|ちゃん|の人))'
     r'(?:たち|達)?)と話した(?:かった|くなかった)')
 _OTHER_TOPIC = re.compile(r'(?<=[一-龠々ァ-ヺー])[はも]|(?<=[ぁ-ん])は')
 _WHILE = re.compile(r'(?<=[いきぎしじちにひびみりえけげせぜてでねへべめれ見来])ながら')
@@ -49,7 +57,7 @@ def _personal_reason(reason):
     conversation = _TALK_WITH.fullmatch(check)
     # In a personal wish even an unfamiliar name or title can introduce
     # another speaker. Do not resolve an ambiguous subject by guessing.
-    return bool((purpose or _CIRCUMSTANCE.fullmatch(reason))
+    return bool((purpose or _CIRCUMSTANCE.fullmatch(reason) or _WORKLOAD.fullmatch(reason))
                 and not _UNCLEAR.search(reason) and not _OTHER_ACTOR.search(reason)
                 and not _OTHER_TOPIC.search(reason)
                 # In 見ながら the が is part of a conjunction, not a subject
@@ -68,10 +76,15 @@ def _linked_wish(reason):
     return wish[1] + ('たくなかった' if wish[2] in ('くない', 'くなくて') else 'たかった')
 
 
+_DUTY_ACTIONS = ('引き受けた', '引き受けなかった', '断った', '断らなかった')
+
+
 def _fits_choice(reason, quote, plain):
-    if reason in _STATED_DUTY and ('担当' in quote or plain not in (
-            '引き受けた', '引き受けなかった', '断った', '断らなかった')):
+    if reason in _STATED_DUTY and ('担当' in quote or plain not in _DUTY_ACTIONS):
         return False
+    if quantity := _WORKLOAD.fullmatch(reason):
+        if re.search(re.escape(quantity['subject']) + r'が(?:少なかった|多かった)', quote):
+            return False
     return _personal_reason(reason) and reason not in quote
 
 
@@ -292,6 +305,30 @@ class _ActiveReason(NamedTuple):
                  re.fullmatch(r'から(?:です|だ|なんです)?。?', old[len(self.reason):]) is not None))
 
 
+def _reason_subject(reason):
+    # Retain the time and topic. Two opposing amounts for that same
+    # subject cannot both explain one choice unless one was retracted.
+    if quantity := _WORKLOAD.fullmatch(reason):
+        return quantity['subject']
+    return re.sub(r'た(?:かった|くなかった|いと思った|くないと思った)$', '', reason)
+
+
+def _superseded_assignment(sentence, rest, plain):
+    # An assignment already mentioned in the diary cannot be asserted
+    # again. The author can still explicitly *replace* that explanation.
+    # It is only a reference for the first edit. Restoring it later must
+    # pass the usual _fits_choice check in put().
+    if plain not in _DUTY_ACTIONS or not (intro := _REASON_INTRO.match(sentence)):
+        return None
+    clause = re.fullmatch(_REASON_CLAUSE, sentence[intro.end():])
+    if not clause or clause['reason'] not in _STATED_DUTY:
+        return None
+    edit = _REPLACE_REASON.match(rest) or _QUOTED_CHANGE.match(rest) or _CITED_DISPUTE.match(rest)
+    item = _ActiveReason(clause['reason'], sentence, sentence)
+    if edit and edit['literal'] and edit['old'] and item.matches_quote(edit['old']):
+        return item
+
+
 def _listed_reasons(choice, text):
     """Read the whole list first, then resolve edits against the original positions."""
     target, quote, _, plain, _ = choice
@@ -308,8 +345,7 @@ def _listed_reasons(choice, text):
                 or not _fits_choice(reason, quote, plain)):
             return False
         items[index] = _ActiveReason(reason, literal, clause or literal)
-        stems = {re.sub(r'た(?:かった|くなかった|いと思った|くないと思った)$', '', item.reason)
-                 for item in items.values()}
+        stems = {_reason_subject(item.reason) for item in items.values()}
         return len(stems) == len(items)
 
     if joined:
@@ -342,10 +378,13 @@ def _listed_reasons(choice, text):
                 or not first['sentence'].endswith('。')):
             return None
         resolved = _single_reason(choice, first['sentence'])
-        if not resolved or resolved[1] not in first['sentence']:
-            return None
-        items[0] = _ActiveReason(resolved[1], first['sentence'], first['sentence'])
         rest = text[first.end():].lstrip()
+        if resolved and resolved[1] in first['sentence']:
+            items[0] = _ActiveReason(resolved[1], first['sentence'], first['sentence'])
+        elif not resolved and (old := _superseded_assignment(first['sentence'], rest, plain)):
+            items[0] = old
+        else:
+            return None
         if re.match(rf'(?:{_REVISION})?\s*「', rest) and _QUOTED_EDIT.search(rest):
             indices = indices[:1]
     for expected in indices[len(items):]:
