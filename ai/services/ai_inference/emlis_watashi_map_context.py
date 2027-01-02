@@ -74,7 +74,7 @@ def _answered_choice(original, answers):
             earlier_choice = _written_choice({'memo': earlier}, 'memo')
             if earlier_choice is None or _choice_key(earlier_choice) != _choice_key(current):
                 return None
-        elif choice_conflicts(earlier, current[3]):
+        elif choice_conflicts(earlier, current[3], target=current[0], question_answer=True):
             return None
     return _supported_choice(original, current)
 
